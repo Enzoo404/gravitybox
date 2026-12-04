@@ -721,8 +721,9 @@ test('P0-02/P1-15/P1-17/P1-19/P1-20: 维护目录动态双语、resume切回中�
     assert.equal(invalidReorderElem.ok, false, 'account_reorder 传入非字符串元素 ids 必须拒绝');
 
     const mainSource = await readFile(fileURLToPath(new URL('../src/main.ts', import.meta.url)), 'utf8');
+    const readAccountsSource = await readFile(fileURLToPath(new URL('../src/ipc/handlers/read-accounts.ts', import.meta.url)), 'utf8');
     assert.ok(!/if\s*\(\s*\['pause',\s*'restore',\s*'stop'\]/.test(mainSource), 'pause/restore 不得无差别取消所有任务');
-    assert.ok(mainSource.includes("'/Applications/Antigravity - Insiders.app/Contents/'"), 'preflight 必须按 Insiders 目录前缀检测');
+    assert.ok(readAccountsSource.includes("'/Applications/Antigravity - Insiders.app/Contents/'"), 'preflight 必须按 Insiders 目录前缀检测');
     assert.equal(stderr, '');
     await rpc(dir, { command: 'stop' });
     await until(async () => child.exitCode === 0, 10000);
@@ -789,6 +790,73 @@ test('B-02: stop 命令先排空账本与读池并先回包后释放 backend.loc
     if (first?.child) await stopBackendChild(first.child);
     if (second?.child) await stopBackendChild(second.child);
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test('D6-3: IPC 读写并发路由、未知命令兜底及子模块零反向依赖 main 契约', async () => {
+  const {
+    CONCURRENT_ASYNC_READ_COMMANDS,
+    isConcurrentReadCommand,
+    dispatchConcurrentReadCommand,
+    dispatchSerializedWriteCommand,
+  } = await import(new URL('../dist/ipc/router.js', import.meta.url).href);
+
+  assert.equal(CONCURRENT_ASYNC_READ_COMMANDS.size, 21, '并发只读命令集合大小须与协议一致');
+  for (const cmd of ['status', 'dashboard_summary', 'account_list', 'usage_summary', 'quota_refresh', 'release_update_check']) {
+    assert.equal(isConcurrentReadCommand(cmd, { command: cmd }), true, `${cmd} 必须命中并发只读通道`);
+  }
+  assert.equal(isConcurrentReadCommand('auto_switch_best', { command: 'auto_switch_best' }), true, 'auto_switch_best 预估模式须走并发读');
+  assert.equal(isConcurrentReadCommand('auto_switch_best', { command: 'auto_switch_best', execute: false }), true, 'auto_switch_best execute=false 须走并发读');
+  assert.equal(isConcurrentReadCommand('auto_switch_best', { command: 'auto_switch_best', execute: true }), false, 'auto_switch_best execute=true 须入串行写队列');
+  for (const cmd of ['pause', 'restore', 'resume', 'stop', 'account_switch', 'account_delete', 'proxy_set', 'dictionary_sync_now', 'set_locale']) {
+    assert.equal(isConcurrentReadCommand(cmd, { command: cmd }), false, `${cmd} 不得误入并发读通道`);
+  }
+
+  const replies = [];
+  const dummyCtx = {};
+  const readHandled = await dispatchConcurrentReadCommand('__unknown_cmd__', { command: '__unknown_cmd__' }, (r) => replies.push(r), dummyCtx);
+  assert.equal(readHandled, false, '未知只读命令应返回 false');
+  const writeOutcome = await dispatchSerializedWriteCommand('__unknown_cmd__', { command: '__unknown_cmd__' }, (r) => replies.push(r), dummyCtx);
+  assert.equal(writeOutcome, 'unhandled', '未知写命令应返回 unhandled');
+  assert.equal(replies.length, 0, '未知命令不得提前写回响应');
+
+  const extractedFiles = [
+    '../src/release-update-checker.ts',
+    '../src/ipc/utils.ts',
+    '../src/ipc/client.ts',
+    '../src/ipc/dashboard-aggregate.ts',
+    '../src/ipc/pb-activity.ts',
+    '../src/ipc/context.ts',
+    '../src/ipc/router.ts',
+    '../src/ipc/handlers/read-system.ts',
+    '../src/ipc/handlers/read-accounts.ts',
+    '../src/ipc/handlers/read-usage.ts',
+    '../src/ipc/handlers/write-accounts.ts',
+    '../src/ipc/handlers/write-usage.ts',
+    '../src/ipc/handlers/write-localization.ts',
+    '../src/ipc/handlers/write-system.ts',
+  ];
+  for (const rel of extractedFiles) {
+    const src = await readFile(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
+    assert.equal(
+      /from\s+['"][^'"]*\/main\.(?:js|ts)['"]/.test(src),
+      false,
+      `${rel} 不得反向导入 main.ts 以防止循环依赖`
+    );
+  }
+
+  for (const rel of [
+    '../src/ipc/handlers/read-accounts.ts',
+    '../src/ipc/handlers/read-usage.ts',
+    '../src/ipc/handlers/write-accounts.ts',
+    '../src/ipc/handlers/write-usage.ts',
+  ]) {
+    const src = await readFile(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
+    assert.equal(
+      /from\s+['"][^'"]*(?:dictionary|dictionary-feed|localization-coordinator)\.(?:js|ts)['"]/.test(src),
+      false,
+      `${rel} 应与汉化/词典模块保持零导入隔离`
+    );
   }
 });
 });

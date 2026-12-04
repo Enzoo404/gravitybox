@@ -1,12 +1,10 @@
-import { ALLOWED_DATA_DIRECTORY_NAMES, applicationChannel, savedApplicationChannel, applicationTarget, detectInstalledChannels, type ApplicationChannel, type ApplicationTarget } from './application-target.js';
-import { sampleAntigravityProcesses, type DetachedDaemonKind } from './antigravity-processes.js';
+import { applicationChannel, savedApplicationChannel, applicationTarget, detectInstalledChannels, type ApplicationChannel, type ApplicationTarget } from './application-target.js';
 import { GoogleAccountLogin } from './account-oauth.js';
 import { AccountSwitchService } from './account-switch.js';
-import { AccountsManager, accountCredentialReadiness, accountErrorCode, cleanAndLocalizeRefreshError, computeStandbyRefreshStatus, getGoogleClientId, getGoogleClientSecret, hasExpiredQuotaWindow, type Account, type QuotaData } from './accounts.js';
+import { AccountsManager, accountCredentialReadiness, cleanAndLocalizeRefreshError, computeStandbyRefreshStatus, getGoogleClientId, getGoogleClientSecret, hasExpiredQuotaWindow, type Account, type QuotaData } from './accounts.js';
 import { UsageStatsManager } from './usage.js';
 import { getModelMappingEpoch } from './model-catalog.js';
 import { closeSqliteReadPool } from './sqlite-read.js';
-import { parseCustomTimeRange } from './usage-speed.js';
 import {
   buildPricingCatalogPayloadSnapshot,
   readInstalledAppBundleVersion,
@@ -25,15 +23,10 @@ export {
 };
 import {
   EnvironmentRegistry,
-  fuseAccountQuotaAcrossEnvironments,
   mergeLiveQuotaWithSaved,
   normalizeSubscriptionTier,
   projectAccountForIpcNormalized as projectAccountNormalizedWithManager,
-  projectAllUsagePeriodSummaries,
-  projectDatabaseDiagnostics,
   projectQuotaContract,
-  projectSingleUsagePeriod,
-  projectUsagePeriodSummary,
   type EnvironmentRegistryLocalAccountInput,
   type RemoteQuotaCandidate,
 } from './ipc-projections.js';
@@ -47,16 +40,16 @@ export function isManualOnlyQuotaRefreshConfiguredFor(
 }
 export { mergeLiveQuotaWithSaved, normalizeSubscriptionTier, projectQuotaContract };
 import { CacheMaintenance } from './maintenance.js';
-import { mkdir, lstat, chmod, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, lstat, chmod, readFile, writeFile } from 'node:fs/promises';
 import { realpathSync, readFileSync, watch, type FSWatcher } from 'node:fs';
-import { createServer, createConnection } from 'node:net';
+import { createServer } from 'node:net';
 import { StringDecoder } from 'node:string_decoder';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DictionaryStore, loadDictionary, dictionaryFromEntries, validateEntries, validateTemplateRules, resolveDictionaryForLocale } from './dictionary.js';
 import { DictionaryFeedManager } from './dictionary-feed.js';
-import { bt, getActiveLocale, setActiveLocale, resolveInitialRuntimeLanguage, resolveLocale } from './i18n.js';
+import { bt, setActiveLocale, resolveInitialRuntimeLanguage, resolveLocale } from './i18n.js';
 import { Controller, type AssistantStatus, type RemoteSessionState } from './controller.js';
 import {
   RemoteUsageSyncCoordinator,
@@ -66,8 +59,7 @@ import {
 } from './remote-usage-sync.js';
 import { cleanHostLabel } from './ssh-context.js';
 import type { LedgerEvent } from './usage-ledger.js';
-import type { AvailableEnvironmentUsageOption, EnvironmentLifecycleState, KnownEnvironmentContext, SyncReceipt, TokenUsageSummary } from './usage-types.js';
-import { coverageMetricSnapshot } from './coverage.js';
+import type { AvailableEnvironmentUsageOption, EnvironmentLifecycleState, KnownEnvironmentContext, SyncReceipt } from './usage-types.js';
 import { atomicJson, readOptionalJson, sanitizeError } from './files.js';
 import { discover } from './discovery.js';
 import { Tasks } from './tasks.js';
@@ -75,14 +67,46 @@ import { acquireProcessLease, type ProcessLease } from './process-lock.js';
 import { createHash } from 'node:crypto';
 import { IdempotencyStore, canonicalPayload } from './ipc-idempotency.js';
 export { canonicalPayload } from './ipc-idempotency.js';
-import { createProxyFetch, loadProxyConfigFromStateDir, redactProxyUrl, resolveEffectiveProxy, setRuntimeProxyConfig } from './proxy.js';
-import { APP_VERSION } from './version.js';
+import { loadProxyConfigFromStateDir } from './proxy.js';
+import { cliOption, sanitizeErrorMessage, formatResetTime } from './ipc/utils.js';
 import {
-  appProcesses,
-  classifyWindowsProcesses,
+  GITHUB_LATEST_RELEASE_URL,
+  GITHUB_RELEASES_PAGE_URL,
+  checkLatestGitHubRelease,
+  type ReleaseUpdateCheckResult,
+} from './release-update-checker.js';
+import { sendIpcRequestToEndpoint, request } from './ipc/client.js';
+import {
+  resolveUnsavedLiveSubscriptionTier,
+  refreshStandbyAccountViaRemoteSsh,
+  buildDashboardAggregate,
+  type DashboardAggregateDeps,
+  type DashboardAggregate,
+} from './ipc/dashboard-aggregate.js';
+import { detectActivePbConversationWrite } from './ipc/pb-activity.js';
+import type { IpcHandlerContext } from './ipc/context.js';
+import {
+  tryHandleSyncSystemCommand,
+  isConcurrentReadCommand,
+  dispatchConcurrentReadCommand,
+  dispatchSerializedWriteCommand,
+} from './ipc/router.js';
+
+export {
+  GITHUB_LATEST_RELEASE_URL,
+  GITHUB_RELEASES_PAGE_URL,
+  checkLatestGitHubRelease,
+  sendIpcRequestToEndpoint,
+  request,
+  resolveUnsavedLiveSubscriptionTier,
+  refreshStandbyAccountViaRemoteSsh,
+  buildDashboardAggregate,
+  detectActivePbConversationWrite,
+};
+export type { ReleaseUpdateCheckResult, DashboardAggregateDeps, DashboardAggregate };
+import {
   cleanupIpcEndpoint,
   cleanupIpcSession,
-  defaultAntigravityInstallDirs,
   defaultAppSupportDir,
   defaultGravityBoxStateDir,
   finalizeIpcEndpointAfterListen,
@@ -91,620 +115,12 @@ import {
   pathsEqual,
   prepareIpcEndpointForListen,
   prepareWindowsIpcForListen,
-  resolveClientIpcTarget,
   resolveIpcEndpoint,
-  validateIpcEndpointForClient,
   verifyIpcAuthToken,
   writeIpcSession,
   type WindowsIpcSession,
 } from './platform/index.js';
 
-function cliOption(argv: string[], name: string, fallback?: string) {
-  const index = argv.indexOf(name);
-  return index < 0 ? fallback : argv[index + 1];
-}
-
-function sanitizeErrorMessage(err: unknown): string {
-  if (!(err instanceof Error)) return bt('common.action_incomplete');
-  const msg = err.message || '';
-  const redacted = sanitizeError(msg);
-  const sanitized = redacted
-    .replace(/\/(?:Users|private|var|tmp|Volumes)\/[^\s'"]+/g, bt('common.path_token'))
-    .replace(/[A-Za-z]:\\(?:Users|ProgramData|Windows\\Temp)\\[^\s'"]+/gi, bt('common.path_token'));
-  return sanitized.slice(0, 200);
-}
-
-function formatResetTime(resetTime: number | null | undefined): string {
-  if (!resetTime) return '';
-  const tsMs = typeof resetTime === 'number' && resetTime < 1e11 ? resetTime * 1000 : Number(resetTime);
-  const date = new Date(tsMs);
-  return !isNaN(date.getTime()) ? `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}` : String(resetTime);
-}
-
-export function resolveUnsavedLiveSubscriptionTier(
-  liveLs: { tier?: string | null; accountType?: 'consumer' | 'enterprise_vertex' | 'unknown' | null } | null | undefined,
-  quotaOverview: { subscriptionTier?: string | null; models?: unknown[] | null } | null | undefined
-): string {
-  if (liveLs?.tier && !/starter|free/i.test(liveLs.tier)) {
-    return normalizeSubscriptionTier(liveLs.tier);
-  }
-  if (quotaOverview?.subscriptionTier && quotaOverview.subscriptionTier !== 'FREE') {
-    return normalizeSubscriptionTier(quotaOverview.subscriptionTier);
-  }
-  if (
-    liveLs?.accountType !== 'enterprise_vertex' &&
-    quotaOverview?.subscriptionTier === 'FREE' &&
-    (quotaOverview.models?.length ?? 0) > 0
-  ) {
-    return 'FREE';
-  }
-  return normalizeSubscriptionTier(bt('quota.tier.pending'));
-}
-
-export type DashboardAggregateDeps = {
-  listAccounts: () => Promise<any>;
-  getAutoSwitchConfig: () => Promise<any>;
-  probeLiveLanguageServer: () => Promise<any>;
-  getAccount: (id: string) => Promise<any>;
-  getAccountQuotaOverview: (account: any, options?: any) => any;
-  getUsageSummary: () => Promise<any>;
-  getPricingTable: () => Promise<any>;
-  getRemoteSessions?: () => RemoteQuotaCandidate[];
-};
-export type DashboardAggregate = { accounts: any; usage: any; accountsError: string; usageError: string };
-
-/**
- * 若本机非活跃账号正在任意在线 SSH 会话中登录，优先强制通过该 SSH 只读通道实时探测并回写配额展示快照；
- * 成功时返回完整 IPC 响应对象，失败或无匹配在线会话时返回 null 以回退本地刷新路径。
- */
-export async function refreshStandbyAccountViaRemoteSsh(deps: {
-  targetAcc: Account | null;
-  targetIsLocalActive: boolean;
-  hasLocalOAuthClient: boolean;
-  nowMs?: number;
-  getRemoteSessionsSnapshot: (nowMs?: number) => RemoteSessionState[];
-  probeRemoteByEnvironmentId: (environmentId: string) => Promise<unknown>;
-  syncRemoteObservedQuota: (accountId: string, quota: QuotaData, tier?: string | null) => Promise<Account | null>;
-  getAccount: (accountId: string) => Promise<Account | null>;
-  toRemoteCandidates: (sessions: RemoteSessionState[]) => RemoteQuotaCandidate[];
-  getAccountQuotaOverview: (account: Account, options: { nowMs: number }) => any;
-  projectAccount: (account: Account, opts: any) => any;
-  buildEnvironmentSnapshot: (opts: { nowMs: number }) => {
-    remoteSessions: Record<string, unknown>[];
-    environments: unknown[];
-    environmentsRevision: number;
-    remoteSyncRevision: number;
-    focusedEnvironmentId: string;
-  };
-  publishSnapshot: () => void;
-  readOkMessage?: string;
-}): Promise<Record<string, unknown> | null> {
-  const { targetAcc, targetIsLocalActive, hasLocalOAuthClient } = deps;
-  if (!targetAcc || targetIsLocalActive) return null;
-  const nowMs = deps.nowMs ?? Date.now();
-  const targetEmailLower = targetAcc.email.trim().toLowerCase();
-  const currentRemotes = deps.getRemoteSessionsSnapshot(nowMs);
-  const matchingRemote = currentRemotes.find(s =>
-    s.state !== 'disconnected'
-    && (
-      s.matchedLocalAccountId === targetAcc.id
-      || (Boolean(s.email) && s.email.trim().toLowerCase() === targetEmailLower)
-    )
-  );
-  if (!matchingRemote) return null;
-
-  await deps.probeRemoteByEnvironmentId(matchingRemote.environmentId).catch(() => null);
-  const afterNowMs = Date.now();
-  const afterRemotes = deps.getRemoteSessionsSnapshot(afterNowMs);
-  const freshRemote = afterRemotes.find(s =>
-    s.environmentId === matchingRemote.environmentId
-    && s.state === 'connected'
-    && Boolean(s.quota?.models?.length)
-    && (!s.email || s.email.trim().toLowerCase() === targetEmailLower)
-  );
-  if (!freshRemote?.quota) {
-    deps.publishSnapshot();
-    return null;
-  }
-
-  const syncedAcc = (await deps.syncRemoteObservedQuota(targetAcc.id, freshRemote.quota, freshRemote.tier).catch(() => null))
-    ?? (await deps.getAccount(targetAcc.id).catch(() => null))
-    ?? targetAcc;
-  const fused = fuseAccountQuotaAcrossEnvironments({
-    email: syncedAcc.email,
-    savedQuota: syncedAcc.quota,
-    liveLocalQuota: null,
-    remoteSessions: deps.toRemoteCandidates(afterRemotes),
-    nowMs: afterNowMs,
-  });
-  const fusedAcc: Account = { ...syncedAcc, quota: fused.quota };
-  const overview = deps.getAccountQuotaOverview(fusedAcc, { nowMs: afterNowMs });
-  const projected = deps.projectAccount(fusedAcc, {
-    overview,
-    nowMs: afterNowMs,
-    isActive: false,
-    hasLocalOAuthClient,
-    includeOverviewFields: true,
-    revisionWithReadiness: true,
-    quotaSourceEnvironmentId: fused.quotaSourceEnvironmentId ?? freshRemote.environmentId,
-    activeRemoteEnvIds: fused.activeRemoteEnvIds.length > 0 ? fused.activeRemoteEnvIds : [freshRemote.environmentId],
-  });
-  const envSnapshot = deps.buildEnvironmentSnapshot({ nowMs: afterNowMs });
-  deps.publishSnapshot();
-  return {
-    ok: true,
-    partial: false,
-    message: deps.readOkMessage ?? bt('main.quota.read_ok'),
-    quota: projected?.quota ?? null,
-    account: projected,
-    subscription_tier: normalizeSubscriptionTier(projected?.subscription_tier),
-    remoteSessions: envSnapshot.remoteSessions,
-    environments: envSnapshot.environments,
-    environmentsRevision: envSnapshot.environmentsRevision,
-    remoteSyncRevision: envSnapshot.remoteSyncRevision,
-    focusedEnvironmentId: envSnapshot.focusedEnvironmentId,
-  };
-}
-
-/**
- * 总览聚合降级处理：accounts / usage 两段各自独立降级，
- * 失败段返回 null + 脱敏短错误，成功段照常返回可用数据；整体仍由调用方回 ok:true。
- */
-export async function buildDashboardAggregate(deps: DashboardAggregateDeps): Promise<DashboardAggregate> {
-  let accounts: any = null;
-  let usage: any = null;
-  let accountsError = '';
-  let usageError = '';
-  await Promise.all([
-    (async () => {
-      try {
-        const [listRes, autoCfg, liveLs] = await Promise.all([
-          deps.listAccounts(),
-          deps.getAutoSwitchConfig(),
-          Promise.resolve().then(() => deps.probeLiveLanguageServer()).catch(() => null),
-        ]);
-        const activeAcc = listRes.active_account;
-        const liveAccountEmail = liveLs?.email ?? null;
-        let sourceAcc: any = activeAcc;
-        let currentAccountId: string | null = listRes.active_account_id;
-        let activeEmail = activeAcc?.email ?? '';
-        let activeName = activeAcc?.name ?? '';
-        let isLiveVerified = false;
-        let quotaRefreshError = cleanAndLocalizeRefreshError((activeAcc as any)?.quota_refresh_error) ?? '';
-
-        // 同一载荷的顶层/模型/分组/英文描述倒计时统一由 reset_time 按同一参考时刻现算。
-        const dashboardNowMs = Date.now();
-        const remoteCandidates = deps.getRemoteSessions ? deps.getRemoteSessions() : [];
-        let savedQuotaForFusion: QuotaData | null | undefined = activeAcc?.quota ?? null;
-        let liveQuotaForFusion: QuotaData | null | undefined = null;
-        if (liveAccountEmail) {
-          const matchedSummary = listRes.accounts.find((a: any) => a.email.toLowerCase() === liveAccountEmail.toLowerCase());
-          const matchedSaved = matchedSummary ? await deps.getAccount(matchedSummary.id) : null;
-          if (matchedSaved) {
-            savedQuotaForFusion = matchedSaved.quota ?? null;
-            liveQuotaForFusion = liveLs?.quota ?? null;
-            const mergedQuota = mergeLiveQuotaWithSaved(matchedSaved.quota, liveLs?.quota, dashboardNowMs);
-            sourceAcc = { ...matchedSaved, ...(mergedQuota ? { quota: mergedQuota } : {}) };
-            currentAccountId = matchedSaved.id;
-            activeEmail = matchedSaved.email;
-            activeName = matchedSaved.name || liveLs?.name || '';
-            isLiveVerified = true;
-            quotaRefreshError = cleanAndLocalizeRefreshError(matchedSaved.quota_refresh_error) ?? '';
-          } else {
-            // 实机运行账号未保存在本地账号库：严禁混入已存 activeAcc 的姓名、等级或配额
-            savedQuotaForFusion = null;
-            liveQuotaForFusion = liveLs?.quota ?? null;
-            sourceAcc = {
-              email: liveAccountEmail,
-              name: liveLs?.name ?? '',
-              quota: liveLs?.quota ?? null,
-            };
-            currentAccountId = null;
-            activeEmail = liveAccountEmail;
-            activeName = liveLs?.name ?? '';
-            isLiveVerified = false;
-            quotaRefreshError = '';
-          }
-        }
-
-        const fusedDashboardQuota = activeEmail
-          ? fuseAccountQuotaAcrossEnvironments({
-              email: activeEmail,
-              savedQuota: savedQuotaForFusion,
-              liveLocalQuota: liveQuotaForFusion,
-              remoteSessions: remoteCandidates,
-              nowMs: dashboardNowMs,
-            })
-          : { quota: sourceAcc?.quota ?? null, quotaSourceEnvironmentId: sourceAcc?.quota ? 'local' : null, activeRemoteEnvIds: [], freshestObservedAtSec: null };
-        if (sourceAcc && fusedDashboardQuota.quota) {
-          sourceAcc = { ...sourceAcc, quota: fusedDashboardQuota.quota };
-        }
-
-        const quotaOverview = sourceAcc ? deps.getAccountQuotaOverview(sourceAcc, { nowMs: dashboardNowMs }) : null;
-        // 套餐缺失或无账号时统一回落到“待确认”，避免瞬态空值误显示为 FREE。
-        const activeTier = (!isLiveVerified && liveAccountEmail && !currentAccountId)
-          ? resolveUnsavedLiveSubscriptionTier(liveLs, quotaOverview)
-          : (quotaOverview ? normalizeSubscriptionTier(quotaOverview.subscriptionTier) : normalizeSubscriptionTier(''));
-
-        const resetTimeStr = formatResetTime(quotaOverview?.resetTime);
-
-        accounts = {
-          revision: listRes.revision,
-          total: listRes.accounts.length,
-          currentAccountId,
-          activeEmail,
-          configuredEmail: activeAcc?.email ?? '',
-          isLiveVerified,
-          activeName,
-          activeTier,
-          currentEmail: activeEmail,
-          liveAccountEmail,
-          quotaLastUpdated: sourceAcc?.quota?.last_updated ?? null,
-          quotaSourceEnvironmentId: fusedDashboardQuota.quotaSourceEnvironmentId,
-          activeRemoteEnvIds: fusedDashboardQuota.activeRemoteEnvIds,
-          readyCount: listRes.accounts.filter((a: any) => !a.disabled).length,
-          autoSwitchEnabled: autoCfg.enabled,
-          fiveHourRemaining: quotaOverview?.fiveHourRemaining ?? null,
-          weeklyRemaining: quotaOverview?.weeklyRemaining ?? null,
-          geminiFiveHourRemaining: quotaOverview?.geminiFiveHourRemaining ?? null,
-          geminiWeeklyRemaining: quotaOverview?.geminiWeeklyRemaining ?? null,
-          geminiFiveHourResetCountdown: quotaOverview?.geminiFiveHourResetCountdown ?? '',
-          geminiWeeklyResetCountdown: quotaOverview?.geminiWeeklyResetCountdown ?? '',
-          geminiResetCountdown: quotaOverview?.geminiResetCountdown ?? '',
-          claudeFiveHourRemaining: quotaOverview?.claudeFiveHourRemaining ?? null,
-          claudeWeeklyRemaining: quotaOverview?.claudeWeeklyRemaining ?? null,
-          claudeFiveHourResetCountdown: quotaOverview?.claudeFiveHourResetCountdown ?? '',
-          claudeWeeklyResetCountdown: quotaOverview?.claudeWeeklyResetCountdown ?? '',
-          claudeResetCountdown: quotaOverview?.claudeResetCountdown ?? '',
-          argonWeeklyRemaining: quotaOverview?.argonWeeklyRemaining ?? null,
-          argonWeeklyResetCountdown: quotaOverview?.argonWeeklyResetCountdown ?? '',
-          argonResetCountdown: quotaOverview?.argonResetCountdown ?? '',
-          carbonWeeklyRemaining: quotaOverview?.carbonWeeklyRemaining ?? null,
-          carbonWeeklyResetCountdown: quotaOverview?.carbonWeeklyResetCountdown ?? '',
-          carbonResetCountdown: quotaOverview?.carbonResetCountdown ?? '',
-          resetTime: resetTimeStr,
-          resetCountdown: quotaOverview?.resetCountdown ?? '',
-          staleGroups: quotaOverview?.staleGroups ?? [],
-          stale_groups: quotaOverview?.staleGroups ?? [],
-          models: quotaOverview?.models ?? [],
-          lastUpdated: quotaOverview?.lastUpdated ?? null,
-          isStale: quotaOverview?.isStale ?? false,
-          staleHours: quotaOverview?.staleHours ?? 0,
-          quotaRefreshError,
-          ...projectQuotaContract(quotaOverview ?? { familyWindows: null, argonStatus: null, carbonStatus: null, standaloneModels: [], projectedQuotaGroups: [],
-            refreshState: { complete: false }, quotaWarnings: [], quotaWarningCodes: [] }),
-        };
-      } catch (error) { accountsError = sanitizeErrorMessage(error); }
-    })(),
-    (async () => {
-      try {
-        const [rawSummary, pricing] = await Promise.all([
-          deps.getUsageSummary(),
-          deps.getPricingTable(),
-        ]);
-        const summary = rawSummary as TokenUsageSummary;
-        const isUnfilteredEnv = (summary?.selected_environment_id ?? 'all') === 'all';
-        const hasTodaySeries =
-          Array.isArray(summary?.today?.by_model) && Array.isArray(summary?.today_hourly);
-        const allPeriodsProjected =
-          isUnfilteredEnv && hasTodaySeries
-            ? projectAllUsagePeriodSummaries(summary)
-            : undefined;
-        const todayProjected = allPeriodsProjected?.today ?? (hasTodaySeries ? projectSingleUsagePeriod(summary, 'today') : undefined);
-        const envBreakdown = summary.today?.environment_breakdown ?? summary.environment_breakdown ?? null;
-        const selectedEnvId = summary?.selected_environment_id ?? 'all';
-        usage = {
-          todayTokens: summary.today.totals.total_tokens,
-          totalTokens: summary.all_time.totals.total_tokens,
-          estimatedUsd: summary.today.estimated_usd,
-          allTimeEstimatedUsd: summary.all_time.estimated_usd,
-          requestCount: summary.today.totals.request_count,
-          totalRequestCount: summary.all_time.totals.request_count,
-          pricingModels: Object.keys(pricing).length,
-          todayPricedModels: summary.today.priced_models ?? 0,
-          todayUnpricedModels: summary.today.unpriced_models ?? 0,
-          unpricedModels: summary.unpriced_models ?? 0,
-          pricedModels: summary.priced_models ?? 0,
-          databasesScanned: summary.databases_scanned ?? 0,
-          databasesDiscovered: summary.databases_discovered ?? 0,
-          scanScopeDescription: summary.scan_scope_description ?? '',
-          hasError: summary.has_error ?? false,
-          failedDatabasesCount: summary.failed_databases_count ?? 0,
-          skippedLargeRecords: summary.skipped_large_records ?? 0,
-          availability: summary.availability ?? 'complete',
-          unknownTimeRecords: summary.unknown_time_records ?? 0,
-          unknownTimeTokens: summary.unknown_time_tokens ?? 0,
-          databaseDiagnostics: projectDatabaseDiagnostics(summary.database_diagnostics),
-          selectedEnvironmentId: selectedEnvId,
-          selected_environment_id: selectedEnvId,
-          availableEnvironments: summary.available_environments ?? [],
-          ...(envBreakdown ? { environmentBreakdown: envBreakdown, environment_breakdown: envBreakdown } : {}),
-          ...(todayProjected ? {
-            todayHourly: todayProjected.todayHourly,
-            todayByModel: todayProjected.byModel,
-          } : {}),
-          ...(allPeriodsProjected ? { periods: allPeriodsProjected } : {}),
-        };
-      } catch (error) { usageError = sanitizeErrorMessage(error); }
-    })(),
-  ]);
-  return { accounts, usage, accountsError, usageError };
-}
-
-export const GITHUB_LATEST_RELEASE_URL = 'https://api.github.com/repos/Enzoo404/gravitybox/releases/latest';
-export const GITHUB_RELEASES_PAGE_URL = 'https://github.com/Enzoo404/gravitybox/releases';
-
-export interface ReleaseUpdateCheckResult {
-  ok: boolean;
-  currentVersion: string;
-  latestVersion: string | null;
-  hasUpdate: boolean;
-  releaseUrl: string;
-  publishedAt: string | null;
-  changelog?: string | null;
-  error: string | null;
-}
-
-function normalizeReleaseVersion(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  let cleaned = raw.trim();
-  if (/^v/i.test(cleaned)) cleaned = cleaned.slice(1).trim();
-  const dashIdx = cleaned.indexOf('-');
-  if (dashIdx >= 0) cleaned = cleaned.slice(0, dashIdx);
-  return /^\d+(?:\.\d+){1,3}$/.test(cleaned) ? cleaned : '';
-}
-
-function isNewerSemver(remoteVer: string, currentVer: string): boolean {
-  const r = remoteVer.split('.').map(n => Number.parseInt(n, 10) || 0);
-  const c = currentVer.split('.').map(n => Number.parseInt(n, 10) || 0);
-  const len = Math.max(r.length, c.length, 3);
-  for (let i = 0; i < len; i++) {
-    const rv = r[i] ?? 0;
-    const cv = c[i] ?? 0;
-    if (rv !== cv) return rv > cv;
-  }
-  return false;
-}
-
-function sanitizeHttpsGitHubReleaseUrl(raw: unknown): string {
-  if (typeof raw !== 'string') return GITHUB_RELEASES_PAGE_URL;
-  const trimmed = raw.trim();
-  if (!trimmed) return GITHUB_RELEASES_PAGE_URL;
-  try {
-    const parsed = new URL(trimmed);
-    if (
-      parsed.protocol === 'https:' &&
-      !parsed.username &&
-      !parsed.password &&
-      (parsed.hostname === 'github.com' || parsed.hostname.endsWith('.github.com'))
-    ) {
-      return parsed.href;
-    }
-  } catch {}
-  return GITHUB_RELEASES_PAGE_URL;
-}
-
-const GITHUB_RELEASE_ALLOWED_HOSTS = new Set(['api.github.com', 'github.com']);
-const MAX_RELEASE_CHECK_REDIRECTS = 3;
-
-function isAllowedHttpsGitHubReleaseEndpoint(url: URL): boolean {
-  return (
-    url.protocol === 'https:' &&
-    !url.username &&
-    !url.password &&
-    GITHUB_RELEASE_ALLOWED_HOSTS.has(url.hostname.toLowerCase())
-  );
-}
-
-function isRedirectStatusCode(status: number): boolean {
-  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
-}
-
-/** 受控只读 GitHub Release 更新检查：严格 HTTPS-only、禁止降级重定向、超时 8s、零遥测、自动遵循受控代理配置。 */
-export async function checkLatestGitHubRelease(options?: {
-  currentVersion?: string;
-  fetchImpl?: typeof globalThis.fetch;
-  timeoutMs?: number;
-}): Promise<ReleaseUpdateCheckResult> {
-  const currentVersion = normalizeReleaseVersion(options?.currentVersion ?? APP_VERSION) || APP_VERSION;
-  const timeoutMs = Math.max(500, Math.min(8_000, Math.floor(options?.timeoutMs ?? 8_000)));
-  const buildFailure = (error: string): ReleaseUpdateCheckResult => ({
-    ok: false,
-    currentVersion,
-    latestVersion: null,
-    hasUpdate: false,
-    releaseUrl: GITHUB_RELEASES_PAGE_URL,
-    publishedAt: null,
-    error,
-  });
-
-  let currentUrl = new URL(GITHUB_LATEST_RELEASE_URL);
-  if (!isAllowedHttpsGitHubReleaseEndpoint(currentUrl)) {
-    return buildFailure('HTTPS GitHub endpoint required');
-  }
-  const fetchFn = options?.fetchImpl ?? createProxyFetch({ timeoutMs, maxResponseBytes: 512 * 1024 });
-  const signal = AbortSignal.timeout(timeoutMs);
-  try {
-    let response: Response | undefined;
-    for (let hop = 0; hop <= MAX_RELEASE_CHECK_REDIRECTS; hop++) {
-      response = await fetchFn(currentUrl.href, {
-        method: 'GET',
-        redirect: 'manual',
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': 'GravityBox',
-        },
-        signal,
-      });
-
-      if (response.url) {
-        let finalUrl: URL;
-        try {
-          finalUrl = new URL(response.url);
-        } catch {
-          void response.body?.cancel?.().catch(() => {});
-          return buildFailure('HTTPS GitHub endpoint required');
-        }
-        if (!isAllowedHttpsGitHubReleaseEndpoint(finalUrl)) {
-          void response.body?.cancel?.().catch(() => {});
-          return buildFailure('HTTPS GitHub endpoint required');
-        }
-      }
-
-      if (!isRedirectStatusCode(response.status)) {
-        break;
-      }
-
-      const location = response.headers.get('location')?.trim() ?? '';
-      void response.body?.cancel?.().catch(() => {});
-      if (!location) {
-        return buildFailure(`HTTP ${response.status}`);
-      }
-      if (hop >= MAX_RELEASE_CHECK_REDIRECTS) {
-        return buildFailure('Too many redirects');
-      }
-      let nextUrl: URL;
-      try {
-        nextUrl = new URL(location, currentUrl);
-      } catch {
-        return buildFailure('Invalid redirect URL');
-      }
-      if (!isAllowedHttpsGitHubReleaseEndpoint(nextUrl)) {
-        return buildFailure('HTTPS GitHub redirect required');
-      }
-      currentUrl = nextUrl;
-    }
-
-    if (!response) {
-      return buildFailure('Too many redirects');
-    }
-    if (!response.ok) {
-      return buildFailure(`HTTP ${response.status}`);
-    }
-    const body = await response.json() as Record<string, unknown> | null;
-    if (!body || typeof body !== 'object' || Array.isArray(body) || body.draft === true || body.prerelease === true) {
-      return buildFailure(bt('main.response_invalid_format'));
-    }
-    const latestVersion = normalizeReleaseVersion(body.tag_name ?? body.name);
-    if (!latestVersion) {
-      return buildFailure(bt('main.response_invalid_format'));
-    }
-    const releaseUrl = sanitizeHttpsGitHubReleaseUrl(body.html_url);
-    const publishedAt = typeof body.published_at === 'string' && body.published_at.trim()
-      ? body.published_at.trim()
-      : null;
-    const rawChangelog = typeof body.body === 'string' ? body.body.trim() : '';
-    const changelog = rawChangelog ? rawChangelog.slice(0, 16_384) : undefined;
-    let windowsAssetAvailable: boolean | undefined;
-    if (Array.isArray(body.assets)) {
-      const assetNames = new Set(
-        body.assets
-          .map((item: unknown) => (item && typeof item === 'object' ? (item as { name?: unknown }).name : null))
-          .filter((name): name is string => typeof name === 'string' && name.length > 0)
-      );
-      const winZip = `GravityBox-${latestVersion}-win-x64.zip`;
-      const winSetup = `GravityBox-${latestVersion}-win-x64-setup.exe`;
-      windowsAssetAvailable =
-        (assetNames.has(winZip) && assetNames.has(`${winZip}.sha256`)) ||
-        (assetNames.has(winSetup) && assetNames.has(`${winSetup}.sha256`));
-    }
-    return {
-      ok: true,
-      currentVersion,
-      latestVersion,
-      hasUpdate: isNewerSemver(latestVersion, currentVersion),
-      releaseUrl,
-      publishedAt,
-      ...(changelog ? { changelog } : {}),
-      ...(windowsAssetAvailable !== undefined ? { windowsAssetAvailable } : {}),
-      error: null,
-    };
-  } catch (error) {
-    return buildFailure(sanitizeErrorMessage(error));
-  }
-}
-
-export function sendIpcRequestToEndpoint(
-  endpoint: string,
-  requestPayload: Record<string, unknown>,
-  timeoutMs: number,
-): Promise<any> {
-  return new Promise((resolveReply, reject) => {
-    const client = createConnection(endpoint);
-    let buffer = '';
-    let received = 0;
-    let settled = false;
-    const decoder = new StringDecoder('utf8');
-    const finishResolve = (value: any) => {
-      if (!settled) {
-        settled = true;
-        resolveReply(value);
-      }
-    };
-    const finishReject = (err: Error) => {
-      if (!settled) {
-        settled = true;
-        reject(err);
-      }
-    };
-    client.setTimeout(timeoutMs, () => {
-      client.destroy();
-      finishReject(new Error(bt('main.request_timeout')));
-    });
-    client.on('connect', () => client.write(JSON.stringify(requestPayload) + '\n'));
-    client.on('data', bytes => {
-      // CLI 必须与 socket 服务端一样按 UTF-8 流解码：多字节中文可能跨 chunk 边界，
-      // 逐 chunk toString() 会产生 U+FFFD 并损坏 coverage_report/dictionary_export 的 JSON。
-      received += bytes.length;
-      if (received > 4_000_000) {
-        client.destroy();
-        finishReject(new Error(bt('main.response_too_large')));
-        return;
-      }
-      buffer += decoder.write(bytes);
-      if (buffer.includes('\n')) {
-        client.end();
-        try {
-          finishResolve(JSON.parse(buffer.split('\n')[0]!));
-        } catch {
-          finishReject(new Error(bt('main.response_invalid_format')));
-        }
-      }
-    });
-    client.on('end', () => {
-      buffer += decoder.end();
-      if (!settled) {
-        const line = buffer.trim();
-        if (line) {
-          try {
-            finishResolve(JSON.parse(line));
-            return;
-          } catch {}
-        }
-        finishReject(new Error(bt('main.response_invalid_format')));
-      }
-    });
-    client.on('close', () => {
-      if (!settled) {
-        finishReject(new Error(bt('main.assistant_not_running')));
-      }
-    });
-    client.on('error', () => finishReject(new Error(bt('main.assistant_not_running'))));
-  });
-}
-
-export async function request(command: string): Promise<any> {
-  const argv = process.argv.slice(2);
-  const targetStateDir = resolve(cliOption(argv, '--state-dir', defaultGravityBoxStateDir())!);
-  const target = await resolveClientIpcTarget(targetStateDir);
-  if (!target) {
-    throw new Error(bt('main.assistant_not_running'));
-  }
-  await validateIpcEndpointForClient(target.endpoint);
-  const requestPayload = target.authToken ? { command, authToken: target.authToken } : { command };
-  const timeoutMs = ['status', 'ping', 'task_list', 'proxy_get', 'release_update_check'].includes(command) ? 8000 : 120000;
-  return sendIpcRequestToEndpoint(target.endpoint, requestPayload, timeoutMs);
-}
 async function run() {
   const projectRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
   if (process.cwd() !== '/' && pathsEqual(resolve(process.cwd()), projectRoot)) {
@@ -1658,6 +1074,59 @@ async function run() {
     })();
     return shutdownPromise;
   };
+  const ipcCtx: IpcHandlerContext = {
+    stateDir,
+    geminiDir,
+    homeDir,
+    appSupportDir,
+    channel,
+    target,
+    fixture,
+    controller,
+    accountsManager,
+    switchService,
+    accountLogin,
+    usageManager,
+    cacheMaintenance,
+    store,
+    dictionaryFeed,
+    tasks,
+    environmentRegistry,
+    remoteSyncCoordinator,
+    ipcMetrics,
+    isStopping: () => stopping,
+    getAccountSyncedAt: () => accountSyncedAt,
+    setCachedLocalAccountSnapshot: snapshot => { cachedLocalAccountSnapshot = snapshot; },
+    setCachedLocalUsageSyncedAtSec: sec => { cachedLocalUsageSyncedAtSec = sec; },
+    getBackendLease: () => backendLease,
+    probeLiveCached: opts => probeLiveCached(opts),
+    hasLocalOAuthClientConfigured: () => hasLocalOAuthClientConfigured(),
+    resolveActiveIdentityForIpc: () => resolveActiveIdentityForIpc(),
+    isIdentityActiveAccount: (identity, acc) => isIdentityActiveAccount(identity, acc),
+    projectAccountForIpcNormalized: (acc, opts) => projectAccountForIpcNormalized(acc, opts),
+    toRemoteQuotaCandidates: sessions => toRemoteQuotaCandidates(sessions),
+    scheduleExpiredQuotaCorrection: (targetId, quota, nowMs) => scheduleExpiredQuotaCorrection(targetId, quota, nowMs),
+    refreshRemoteSessionsSnapshot: opts => refreshRemoteSessionsSnapshot(opts),
+    buildRemoteSessionsPayload: opts => buildRemoteSessionsPayload(opts),
+    buildUnifiedEnvironmentSnapshot: opts => buildUnifiedEnvironmentSnapshot(opts),
+    onStatus: status => onStatus(status),
+    syncAutoQuotaRefreshTimers: opts => syncAutoQuotaRefreshTimers(opts),
+    syncActiveOfficialModelsToUsageManager: () => syncActiveOfficialModelsToUsageManager(),
+    syncActiveAccountToUsageManager: forceSync => syncActiveAccountToUsageManager(forceSync),
+    syncRemoteTargetStateAndMaybeTriggerSync: () => syncRemoteTargetStateAndMaybeTriggerSync(),
+    runBoundedRemoteSyncForDemand: maxWaitMs => runBoundedRemoteSyncForDemand(maxWaitMs),
+    buildPricingCatalogPayload: () => buildPricingCatalogPayload(),
+    startQuotaRefreshTask: opts => startQuotaRefreshTask(opts),
+    recommendationPreview: (cfg, cached) => recommendationPreview(cfg, cached),
+    saveRuntimePreferences: patch => saveRuntimePreferences(patch),
+    applyLocalePreference: (requested, resolved) => applyLocalePreference(requested, resolved),
+    cancelRunningDeepScan: () => cancelRunningDeepScan(),
+    maybeScheduleAutoPricingSync: (reason, unpricedKeys) => maybeScheduleAutoPricingSync(reason, unpricedKeys),
+    maybeScheduleAutoDictionarySync: reason => maybeScheduleAutoDictionarySync(reason),
+    awaitWriteAndCacheChains: async () => { await writeChain.catch(() => {}); await cacheChain.catch(() => {}); },
+    awaitWriteChain: async () => { await writeChain.catch(() => {}); },
+    runShutdownCleanup: opts => runShutdownCleanup(opts),
+  };
   const server = createServer(client => {
     // 首行请求接收前采用 10s 短超时；解析出合法指令后再切换至 120s 长操作超时
     client.setTimeout(10_000, () => client.destroy());
@@ -1710,678 +1179,15 @@ async function run() {
         if(reservation.state!=='owner'){reply({ok:false,error:reservation.state==='conflict'?bt('main.idempotency_conflict'):bt('main.too_many_requests')});return;}
         idempotencyToken=reservation.token;
       }
-      if (command === 'set_application_channel') {
-        try {
-          applicationChannel(parsed.channel);
-          reply({ ok: true, applicationChannel: 'stable', applicationLabel: target.label,
-            accountSwitchSupported: target.supportsAccountSwitch,
-            bothApplicationsInstalled: false, availableChannels: detectInstalledChannels().channels });
-        } catch (error) { reply({ ok: false, error: sanitizeErrorMessage(error) }); }
+      if (tryHandleSyncSystemCommand(command, parsed, reply, ipcCtx)) {
         return;
       }
-      if(command==='usage_cancel'){reply({ok:true,cancelled:usageManager.cancelRead()});return;}
-      if (command === 'ping') { reply({ ok: true, pid: process.pid }); return; }
-      if (command === 'status') {
-        ipcMetrics.statusRequests++;
-        syncAutoQuotaRefreshTimers();
-        (async () => {
-          let activeAccountEmail = '';
-          let activeFiveHourQuota: number | null = null;
-          let activeSubscriptionTier = normalizeSubscriptionTier('');
-          let liveAccountEmail: string | null = null;
-          let accountsRevision = '';
-          const statusNowMs = Date.now();
-          const remoteCandidatesForStatus = toRemoteQuotaCandidates(controller.getRemoteSessionsSnapshot(statusNowMs));
-          if (parsed.includeAccounts !== false) {
-            try {
-              const liveLs = await probeLiveCached({ identityOnly: parsed.skipLiveQuotaProbe === true }).catch(() => null);
-              const listRes = await accountsManager.listAccounts({ liveEmailHint: liveLs?.email ?? null });
-              accountsRevision = listRes.revision;
-              usageManager.setKnownAccounts(listRes.accounts.map(a => ({ id: a.id, email: a.email, name: a.name ?? null })));
-              const detectedEmail = liveLs?.email ?? await accountsManager.detectCurrentAntigravityEmail({ liveEmailHint: null }).catch(() => null);
-              if (detectedEmail) {
-                liveAccountEmail = liveLs?.email ?? null;
-                const matchedSummary = listRes.accounts.find(a => a.email.toLowerCase() === detectedEmail.toLowerCase());
-                if (liveLs?.email) {
-                  usageManager.setCurrentAccountContext({
-                    id: matchedSummary?.id ?? liveLs.email,
-                    email: liveLs.email,
-                  });
-                }
-                const matchedSaved = matchedSummary ? await accountsManager.getAccount(matchedSummary.id) : null;
-                if (matchedSaved) {
-                  activeAccountEmail = matchedSaved.email;
-                  const liveQuotaForMatched = liveLs?.email?.toLowerCase() === detectedEmail.toLowerCase() ? liveLs.quota : null;
-                  scheduleExpiredQuotaCorrection(matchedSaved.id, liveQuotaForMatched, statusNowMs);
-                  const localMerged = mergeLiveQuotaWithSaved(matchedSaved.quota, liveQuotaForMatched, statusNowMs) ?? null;
-                  const fused = fuseAccountQuotaAcrossEnvironments({
-                    email: matchedSaved.email,
-                    savedQuota: matchedSaved.quota,
-                    liveLocalQuota: liveQuotaForMatched,
-                    remoteSessions: remoteCandidatesForStatus,
-                    nowMs: statusNowMs,
-                  });
-                  const q = accountsManager.getAccountQuotaOverview({ ...matchedSaved, quota: fused.quota }, { nowMs: statusNowMs });
-                  activeFiveHourQuota = q.fiveHourRemaining;
-                  activeSubscriptionTier = normalizeSubscriptionTier(q.subscriptionTier);
-                  cachedLocalAccountSnapshot = {
-                    email: matchedSaved.email,
-                    name: matchedSaved.name || liveLs?.name || '',
-                    tier: activeSubscriptionTier,
-                    quota: localMerged,
-                    observedAtSec: localMerged?.last_updated ?? null,
-                    lastError: cleanAndLocalizeRefreshError(matchedSaved.quota_refresh_error) ?? '',
-                  };
-                } else if (liveLs?.email) {
-                  activeAccountEmail = liveLs.email;
-                  scheduleExpiredQuotaCorrection(null, liveLs.quota);
-                  const fused = fuseAccountQuotaAcrossEnvironments({
-                    email: liveLs.email,
-                    savedQuota: null,
-                    liveLocalQuota: liveLs.quota,
-                    remoteSessions: remoteCandidatesForStatus,
-                    nowMs: statusNowMs,
-                  });
-                  const q = accountsManager.getAccountQuotaOverview({ quota: fused.quota ?? liveLs.quota }, { nowMs: statusNowMs });
-                  activeFiveHourQuota = q.fiveHourRemaining;
-                  activeSubscriptionTier = resolveUnsavedLiveSubscriptionTier(liveLs, q);
-                  cachedLocalAccountSnapshot = {
-                    email: liveLs.email,
-                    name: liveLs.name ?? '',
-                    tier: activeSubscriptionTier,
-                    quota: liveLs.quota ?? null,
-                    observedAtSec: liveLs.quota?.last_updated ?? null,
-                    lastError: '',
-                  };
-                }
-              } else if (listRes.active_account) {
-                usageManager.setCurrentAccountContext(undefined);
-                activeAccountEmail = listRes.active_account.email;
-                const fused = fuseAccountQuotaAcrossEnvironments({
-                  email: listRes.active_account.email,
-                  savedQuota: listRes.active_account.quota,
-                  liveLocalQuota: null,
-                  remoteSessions: remoteCandidatesForStatus,
-                  nowMs: statusNowMs,
-                });
-                const q = accountsManager.getAccountQuotaOverview({ ...listRes.active_account, quota: fused.quota }, { nowMs: statusNowMs });
-                activeFiveHourQuota = q.fiveHourRemaining;
-                activeSubscriptionTier = normalizeSubscriptionTier(q.subscriptionTier);
-                cachedLocalAccountSnapshot = {
-                  email: listRes.active_account.email,
-                  name: listRes.active_account.name ?? '',
-                  tier: activeSubscriptionTier,
-                  quota: listRes.active_account.quota ?? null,
-                  observedAtSec: listRes.active_account.quota?.last_updated ?? null,
-                  lastError: cleanAndLocalizeRefreshError(listRes.active_account.quota_refresh_error) ?? '',
-                };
-              } else {
-                cachedLocalAccountSnapshot = null;
-              }
-            } catch {}
-          }
-          const all = tasks.list(), revision = tasks.revision;
-          const installState = detectInstalledChannels(channel);
-          const remoteSessions = await refreshRemoteSessionsSnapshot({ nonBlocking: true, nowMs: statusNowMs }).catch(() => undefined);
-          const envSnapshot = buildUnifiedEnvironmentSnapshot({
-            nowMs: statusNowMs,
-            ...(remoteSessions ? { remoteSessionsOverride: remoteSessions } : {}),
-          });
-          const snap = controller.snapshot();
-          const omitEnvironments = environmentRegistry.matchesStatusRevision(
-            parsed.environmentsSince, parsed.environmentsInstanceIdSince,
-          );
-          if (parsed.includeTasks !== false && parsed.tasksSince !== revision) ipcMetrics.taskPayloadReplies++;
-          reply({
-            ok: true,
-            status: {
-              ...snap,
-              ...(omitEnvironments ? {} : {
-                remoteSessions: envSnapshot.remoteSessions,
-                environments: envSnapshot.environments,
-              }),
-              environmentsRevision: envSnapshot.environmentsRevision,
-              environmentsInstanceId: environmentRegistry.instanceId,
-              remoteSyncRevision: envSnapshot.remoteSyncRevision,
-              focusedEnvironmentId: envSnapshot.focusedEnvironmentId,
-              oauthClientConfigured: Boolean(getGoogleClientId() && getGoogleClientSecret()),
-              applicationChannel: channel, applicationLabel: target.label, accountSwitchSupported: target.supportsAccountSwitch,
-              bothApplicationsInstalled: installState.bothInstalled, availableChannels: installState.channels,
-              pricingRevision: usageManager.getPricingRevision(),
-              ...(parsed.includeAccounts === false ? {} : { activeAccountEmail, activeFiveHourQuota, activeSubscriptionTier, liveAccountEmail, accountsRevision }),
-            },
-            ipc: { ...ipcMetrics },
-            taskRevision: revision,
-            runningTasks: all.filter(t => t.state === 'running').length,
-            ...(parsed.includeTasks === false || parsed.tasksSince === revision ? {} : { tasks: all })
-          });
-        })().catch(error => reply({ ok: false, error: sanitizeErrorMessage(error) }));
-        return;
-      }
-      if (command === 'task_list') {ipcMetrics.taskPayloadReplies++; reply({ ok: true, tasks: tasks.list() }); return; }
-      if (command === 'task_cancel') { const cancelled = tasks.cancel(parsed.id); reply(cancelled ? { ok: true } : { ok: false, error: bt('main.task_not_cancellable') }); return; }
       if (command === 'stop') { tasks.cancel(); }
       else if (['pause', 'restore'].includes(command)) { cancelRunningDeepScan(); }
-      if (command === 'dashboard_summary') {
-        (async () => {
-        const targetEnvironmentId = typeof parsed.environmentId === 'string' && parsed.environmentId.trim() ? parsed.environmentId.trim() : undefined;
-        const counts = store.layerCounts;
-        const dictTotal = (counts?.builtin ?? 0) + (counts?.incremental ?? 0) + (counts?.personal ?? 0);
-        const livePromise = probeLiveCached({ identityOnly: parsed.skipLiveQuotaProbe === true }).catch(() => null);
-        const pricingSyncPromise = Promise.all([
-          syncActiveOfficialModelsToUsageManager(),
-          syncActiveAccountToUsageManager().catch(() => {}),
-        ]);
-        const [report, aggregate] = await Promise.all([
-          controller.coverageReport(),
-          buildDashboardAggregate({
-            listAccounts: async () => {
-              const liveForDashboard = await livePromise;
-              return accountsManager.listAccounts({ liveEmailHint: liveForDashboard?.email ?? null });
-            },
-            getAutoSwitchConfig: () => accountsManager.getAutoSwitchConfig(),
-            probeLiveLanguageServer: () => livePromise,
-            getAccount: (id: string) => accountsManager.getAccount(id),
-            getAccountQuotaOverview: (account: any, options?: any) => accountsManager.getAccountQuotaOverview(account, options),
-            getUsageSummary: () => {
-              syncRemoteTargetStateAndMaybeTriggerSync();
-              return usageManager.getUsageSummary(false, undefined, targetEnvironmentId);
-            },
-            getPricingTable: async () => {
-              await pricingSyncPromise;
-              return usageManager.getActivePricingTable();
-            },
-            getRemoteSessions: () => toRemoteQuotaCandidates(controller.getRemoteSessionsSnapshot()),
-          }),
-          buildRemoteSessionsPayload().catch(() => []),
-        ]);
-        const dashAvailEnvs = Array.isArray(aggregate.usage?.availableEnvironments)
-          ? aggregate.usage.availableEnvironments as AvailableEnvironmentUsageOption[]
-          : undefined;
-        const envSnapshot = buildUnifiedEnvironmentSnapshot({ availableEnvironments: dashAvailEnvs });
-        const snap = controller.snapshot();
-        if (aggregate.usage && typeof aggregate.usage === 'object') {
-          aggregate.usage.environments = envSnapshot.environments;
-          aggregate.usage.environmentsRevision = envSnapshot.environmentsRevision;
-          aggregate.usage.remoteSyncRevision = envSnapshot.remoteSyncRevision;
-          aggregate.usage.focusedEnvironmentId = envSnapshot.focusedEnvironmentId;
-        }
-        /* 总览“已覆盖”与覆盖页同源（translated / 已抽取），并带上应用版本与生成时间。 */
-        const coverageMetrics = coverageMetricSnapshot(report);
-
-        reply({
-          ok: true,
-          dictionary: {
-            ...counts,
-            /* total 保持为“已覆盖词条数”（覆盖页同源 translated），词典条数改用 dictionaryTotal。 */
-            total: coverageMetrics.translated,
-            dictionaryTotal: dictTotal,
-            covered: coverageMetrics.covered,
-            translated: coverageMetrics.translated,
-            verified: coverageMetrics.verified,
-            extracted: coverageMetrics.extracted,
-            missing: coverageMetrics.missing,
-            review: coverageMetrics.review,
-            dynamic: coverageMetrics.dynamic,
-            nativeCount: coverageMetrics.native,
-            coverageAvailable: coverageMetrics.available,
-          },
-          /* 无扫描结果时保持 null（不伪造 0 覆盖），有结果才给同源快照。 */
-          coverage: report ? coverageMetrics : null,
-          accounts: aggregate.accounts,
-          usage: aggregate.usage,
-          remoteSessions: envSnapshot.remoteSessions,
-          environments: envSnapshot.environments,
-          environmentsRevision: envSnapshot.environmentsRevision,
-          remoteSyncRevision: envSnapshot.remoteSyncRevision,
-          focusedEnvironmentId: envSnapshot.focusedEnvironmentId,
-          focusedContextKey: snap.focusedContextKey ?? 'local',
-          remoteObservedVersion: snap.remoteObservedVersion ?? 0,
-          sshWindowsCount: snap.sshWindowsCount ?? 0,
-          activeSshHosts: snap.activeSshHosts ?? [],
-          /* 局部失败时错误已脱敏，成功段仍返回可用数据，整体保持 ok:true。 */
-          accountsError: aggregate.accountsError,
-          usageError: aggregate.usageError,
-          revision: aggregate.accounts?.revision ?? '',
-          generatedAt: new Date().toISOString(),
-        });
-        })().catch(error => reply({ ok: false, error: sanitizeErrorMessage(error) }));
-        return;
-      }
-      if (command === 'account_list' || command === 'account_get') {
-        (async () => {
-          if (command === 'account_list') {
-            const index = await accountsManager.loadIndex();
-            const listNowMs = Date.now();
-            const live = await probeLiveCached().catch(() => null);
-            const detectedEmail = live?.email ?? await accountsManager.detectCurrentAntigravityEmail({ liveEmailHint: null }).catch(() => null);
-            const remoteCandidates = toRemoteQuotaCandidates(controller.getRemoteSessionsSnapshot(listNowMs));
-            let effectiveActiveId = index.current_account_id;
-            if (detectedEmail) {
-              const matched = index.accounts.find(a => a.email.toLowerCase() === detectedEmail.toLowerCase());
-              effectiveActiveId = matched?.id ?? null;
-            }
-            const accountsWithQuota = await Promise.all(index.accounts.map(async (summary): Promise<Record<string, unknown> & { id: string }> => {
-              let saved;
-              try { saved = await accountsManager.getAccount(summary.id); }
-              catch { return { id: summary.id, email: summary.email, name: summary.name, disabled: true,
-                validation_blocked: true, quota: null, quota_refresh_error: bt('main.account_unreadable'),
-                credentialReadiness: { state: 'needs_authorization', message: bt('main.account_check_files') } }; }
-              if (!saved) return { id: summary.id, email: summary.email, name: summary.name, disabled: true,
-                quota: null, quota_refresh_error: bt('main.account_missing'),
-                credentialReadiness: { state: 'needs_authorization', message: bt('main.account_check_files') } };
-              const isLiveMatched = live?.email?.toLowerCase() === summary.email.toLowerCase() && live.quota;
-              if (isLiveMatched) {
-                scheduleExpiredQuotaCorrection(summary.id, live.quota, listNowMs);
-              }
-              const fused = fuseAccountQuotaAcrossEnvironments({
-                email: saved.email,
-                savedQuota: saved.quota,
-                liveLocalQuota: isLiveMatched ? live.quota : null,
-                remoteSessions: remoteCandidates,
-                nowMs: listNowMs,
-              });
-              const acc: Account = {
-                ...saved,
-                quota: fused.quota,
-              };
-              const projected = projectAccountForIpcNormalized(acc, {
-                nowMs: listNowMs,
-                isActive: acc.id === effectiveActiveId,
-                hasLocalOAuthClient: hasLocalOAuthClientConfigured(),
-                includeOverviewFields: true,
-                formatResetTime,
-                revisionWithReadiness: true,
-                persistedQuotaLastUpdated: saved.quota?.last_updated ?? 0,
-                quotaSourceEnvironmentId: fused.quotaSourceEnvironmentId,
-                activeRemoteEnvIds: fused.activeRemoteEnvIds,
-              });
-              return {
-                id: acc.id,
-                ...(projected ?? {}),
-              };
-            }));
-            accountsWithQuota.sort((a, b) => {
-              const aActive = a.id === effectiveActiveId ? 1 : 0;
-              const bActive = b.id === effectiveActiveId ? 1 : 0;
-              return bActive - aActive;
-            });
-            const recovery = await switchService.recoveryInfo().catch(() => ({ available: true, pending: true, status: 'unreadable' }));
-            const pendingSwitch = 'pending' in recovery && recovery.pending === true;
-            reply({
-              ok: true,
-              activeId: effectiveActiveId,
-              currentAccountId: effectiveActiveId,
-              identityState: live?.email ? 'verified' : 'configured',
-              accounts: accountsWithQuota,
-              targetIde: index.current_target_ide,
-              pendingSwitch,
-              recovery,
-            });
-            return;
-          }
-          if (command === 'account_get') {
-            const getNowMs = Date.now();
-            const acc = await accountsManager.getAccount(parsed.id);
-            const identity = await resolveActiveIdentityForIpc();
-            const remoteCandidates = toRemoteQuotaCandidates(controller.getRemoteSessionsSnapshot(getNowMs));
-            const isActive = isIdentityActiveAccount(identity, acc);
-            const fused = acc
-              ? fuseAccountQuotaAcrossEnvironments({
-                  email: acc.email,
-                  savedQuota: acc.quota,
-                  liveLocalQuota: null,
-                  remoteSessions: remoteCandidates,
-                  nowMs: getNowMs,
-                })
-              : null;
-            const fusedAcc = acc && fused ? { ...acc, quota: fused.quota } : acc;
-            reply({
-              ok: !!acc,
-              account: projectAccountForIpcNormalized(fusedAcc, {
-                nowMs: getNowMs,
-                isActive,
-                hasLocalOAuthClient: hasLocalOAuthClientConfigured(),
-                ...(fused ? { quotaSourceEnvironmentId: fused.quotaSourceEnvironmentId, activeRemoteEnvIds: fused.activeRemoteEnvIds } : {}),
-              }),
-            });
-            return;
-          }
-        })().catch(error => reply({ ok: false, error: sanitizeErrorMessage(error) }));
-        return;
-      }
-      if (command === 'account_switch_preflight') {
-        (async () => {
-          let uiRunning = false;
-          let insidersRunning = false;
-          let detachedDaemons: Array<{ pid: number; kind: DetachedDaemonKind }> = [];
-          let detachedDaemonKinds: DetachedDaemonKind[] = [];
-          let hasRunningTask = false;
-          let taskReason = '';
-          let maxLsCpu = 0;
-          if (isWindows()) {
-            const stableRoots = new Set<string>([target.appPath]);
-            const insidersRoots = new Set<string>();
-            for (const dir of defaultAntigravityInstallDirs()) {
-              stableRoots.add(join(dir, 'Antigravity'));
-              insidersRoots.add(join(dir, 'Antigravity - Insiders'));
-              insidersRoots.add(join(dir, 'Antigravity Insiders'));
-              insidersRoots.add(join(dir, 'Antigravity-Insiders'));
-            }
-            const procs = await appProcesses([...stableRoots, ...insidersRoots]);
-            const classified = classifyWindowsProcesses(procs, target.appPath);
-            uiRunning = classified.uiRunning;
-            insidersRunning = classified.insidersRunning;
-            detachedDaemons = classified.detachedDaemons.map(d => ({ pid: d.pid, kind: d.kind }));
-            detachedDaemonKinds = classified.detachedDaemonKinds;
-          } else {
-            const classified = await sampleAntigravityProcesses({
-              appPath: target.appPath,
-              checkInsiders: true,
-              insidersPrefix: '/Applications/Antigravity - Insiders.app/Contents/',
-            });
-            uiRunning = classified.uiRunning;
-            insidersRunning = classified.insidersRunning;
-            detachedDaemons = classified.detachedDaemons.map(d => ({ pid: d.pid, kind: d.kind }));
-            detachedDaemonKinds = classified.detachedDaemonKinds;
-            maxLsCpu = classified.maxLsCpu;
-          }
-          const stableRunning = uiRunning;
-          const appRunning = uiRunning || insidersRunning;
-          const detachedDaemonCount = detachedDaemons.length;
-          const detachedDaemonPids = detachedDaemons.map(d => d.pid);
-          let cdpChecked = false;
-          if (uiRunning) {
-            const cdpState = await controller.hasRunningAgentTask().catch(() => ({ busy: false, checked: false, reason: '' }));
-            cdpChecked = cdpState.checked === true;
-            if (cdpState.busy) {
-              hasRunningTask = true;
-              taskReason = cdpState.reason || bt('main.task.active_inference');
-            }
-          }
-          // Only fall back to active trajectory write when CDP is not connected to any page.
-          if ((uiRunning || detachedDaemonKinds.includes('language_server')) && !cdpChecked && !hasRunningTask) {
-            if (await detectActivePbConversationWrite(geminiDir, { lsAlive: true, maxLsCpu })) {
-              hasRunningTask = true;
-              taskReason = bt('main.task.active_session');
-            }
-          }
-          const sshSummary = controller.getActiveSshWindowsSummary();
-          reply({
-            ok: true,
-            appRunning,
-            stableRunning,
-            uiRunning,
-            insidersRunning,
-            detachedDaemonCount,
-            detachedDaemonKinds,
-            detachedDaemonPids,
-            safe: !hasRunningTask,
-            state: hasRunningTask ? 'busy' : 'safe',
-            hasRunningTask,
-            taskReason,
-            activeSshWindowsCount: sshSummary.count,
-            activeSshHosts: sshSummary.hosts,
-          });
-        })().catch(error => reply({ ok: false, state: 'unknown', safe: false, error: sanitizeErrorMessage(error) }));
-        return;
-      }
       // 只读及自管理锁的配额刷新命令直接并发响应，不阻塞在全局写锁 commandChain 队列后
-      const isReadOnlyAutoSwitch = command === 'auto_switch_best' && parsed.execute !== true;
-      if (['proxy_get', 'maintenance_scan', 'maintenance_history', 'account_recovery_info', 'auto_switch_get', 'usage_snapshot_release', 'usage_events', 'usage_summary', 'usage_ledger_review', 'api_pricing_get', 'pricing_sync_status', 'dictionary_sync_status', 'quota_refresh', 'quota_refresh_start', 'remote_quota_refresh', 'release_update_check'].includes(command) || isReadOnlyAutoSwitch) {
+      if (isConcurrentReadCommand(command, parsed)) {
         (async () => {
-          if (command === 'release_update_check') {
-            const result = await checkLatestGitHubRelease();
-            reply(result);
-            return;
-          }
-          if (command === 'proxy_get') {
-            const resolved = await resolveEffectiveProxy({ forceRefreshSystem: parsed.force === true });
-            reply({
-              ok: true,
-              proxy: {
-                mode: resolved.mode,
-                manualUrl: redactProxyUrl(resolved.manualUrl) ?? '',
-                effectiveUrl: redactProxyUrl(resolved.effectiveUrl),
-                source: resolved.source,
-              },
-            });
-            return;
-          }
-          if (command === 'remote_quota_refresh') {
-            const remoteKey = typeof parsed.remoteKey === 'string' && parsed.remoteKey.trim()
-              ? parsed.remoteKey.trim()
-              : undefined;
-            const environmentId = typeof parsed.environmentId === 'string' && parsed.environmentId.trim()
-              ? parsed.environmentId.trim()
-              : undefined;
-            await buildRemoteSessionsPayload({ force: true, remoteKey, environmentId });
-            if (!fixture && controller.getConnectedRemoteRpcTargets().length > 0) {
-              remoteSyncCoordinator.triggerSync();
-            }
-            const envSnapshot = buildUnifiedEnvironmentSnapshot();
-            const snap = controller.snapshot();
-            onStatus(snap);
-            reply({
-              ok: true,
-              remoteSessions: envSnapshot.remoteSessions,
-              environments: envSnapshot.environments,
-              environmentsRevision: envSnapshot.environmentsRevision,
-              remoteSyncRevision: envSnapshot.remoteSyncRevision,
-              focusedEnvironmentId: envSnapshot.focusedEnvironmentId,
-              remoteObservedVersion: snap.remoteObservedVersion ?? 0,
-              focusedContextKey: snap.focusedContextKey ?? 'local',
-            });
-            return;
-          }
-          if (command === 'quota_refresh_start') {
-            const taskId = startQuotaRefreshTask();
-            reply({ ok: true, taskId });
-            return;
-          }
-          if (command === 'quota_refresh') {
-            const refreshNowMs = Date.now();
-            const hasLocalOAuthClient = hasLocalOAuthClientConfigured();
-            const identity = await resolveActiveIdentityForIpc();
-            const index = await accountsManager.loadIndex().catch(() => null);
-            const targetId = typeof parsed.id === 'string' && parsed.id ? parsed.id : (index?.current_account_id ?? null);
-            const targetAcc = targetId ? await accountsManager.getAccount(targetId).catch(() => null) : null;
-            const targetIsLocalActive = isIdentityActiveAccount(identity, targetAcc);
-            const remoteRefreshReply = await refreshStandbyAccountViaRemoteSsh({
-              targetAcc,
-              targetIsLocalActive,
-              hasLocalOAuthClient,
-              nowMs: refreshNowMs,
-              getRemoteSessionsSnapshot: ms => controller.getRemoteSessionsSnapshot(ms),
-              probeRemoteByEnvironmentId: environmentId => buildRemoteSessionsPayload({ force: true, environmentId }),
-              syncRemoteObservedQuota: (accountId, quota, tier) => accountsManager.syncRemoteObservedQuota(accountId, quota, tier),
-              getAccount: accountId => accountsManager.getAccount(accountId),
-              toRemoteCandidates: toRemoteQuotaCandidates,
-              getAccountQuotaOverview: (acc, opts) => accountsManager.getAccountQuotaOverview(acc, opts),
-              projectAccount: (acc, opts) => projectAccountForIpcNormalized(acc, { ...opts, formatResetTime }),
-              buildEnvironmentSnapshot: opts => buildUnifiedEnvironmentSnapshot(opts),
-              publishSnapshot: () => onStatus(controller.snapshot()),
-              readOkMessage: bt('main.quota.read_ok'),
-            });
-            if (remoteRefreshReply) {
-              reply(remoteRefreshReply);
-              return;
-            }
-            try {
-              const acc = await accountsManager.refreshQuota(parsed.id);
-              if (acc.quota?.models?.length) {
-                registerObservedModelsFromSource(acc.quota.models);
-              }
-              const overview = accountsManager.getAccountQuotaOverview(acc, { nowMs: refreshNowMs });
-              const projected = projectAccountForIpcNormalized(acc, {
-                overview,
-                nowMs: refreshNowMs,
-                isActive: isIdentityActiveAccount(identity, acc),
-                hasLocalOAuthClient,
-                includeOverviewFields: true,
-                formatResetTime,
-                revisionWithReadiness: true,
-              });
-              const partial = acc.quota?.refresh_state?.complete === false || !!projected?.quota_refresh_error;
-              reply({ ok: true, partial, message: partial ? bt('main.quota.read_partial') : bt('main.quota.read_ok'),
-                quota: acc.quota ? (projected?.quota ?? null) : acc.quota, account: projected, subscription_tier: normalizeSubscriptionTier(projected?.subscription_tier) });
-              return;
-            } catch (err) {
-              if (
-                accountErrorCode(err) === 'missing_oauth_client'
-                && err instanceof Error
-                && err.message !== bt('account_cloud.err.missing_oauth_client_active_live')
-              ) {
-                const acc = targetId ? await accountsManager.getAccount(targetId).catch(() => null) : null;
-                const overview = acc ? accountsManager.getAccountQuotaOverview(acc, { nowMs: refreshNowMs }) : undefined;
-                const projected = acc ? projectAccountForIpcNormalized(acc, {
-                  overview,
-                  nowMs: refreshNowMs,
-                  isActive: false,
-                  hasLocalOAuthClient,
-                  includeOverviewFields: true,
-                  formatResetTime,
-                  revisionWithReadiness: true,
-                }) : null;
-                reply({
-                  ok: true,
-                  partial: false,
-                  standbyDeferred: true,
-                  notice: err.message,
-                  message: err.message,
-                  quota: acc?.quota ? (projected?.quota ?? null) : (acc?.quota ?? null),
-                  account: projected,
-                  subscription_tier: normalizeSubscriptionTier(projected?.subscription_tier),
-                });
-                return;
-              }
-              throw err;
-            }
-          }
-          if (command === 'pricing_sync_status') { await syncActiveOfficialModelsToUsageManager(); reply({ ok: true, status: await usageManager.getPricingSyncStatus() }); return; }
-          if (command === 'dictionary_sync_status') { reply({ ok: true, status: dictionaryFeed.getStatus() }); return; }
-          if (command === 'usage_ledger_review') { reply({ ok: true, review: await usageManager.ledgerReview() }); return; }
-          if (command === 'maintenance_scan') { reply(await cacheMaintenance.scan({ retentionDays: parsed.retentionDays })); return; }
-          if (command === 'maintenance_history') { reply({ ok: true, snapshots: await cacheMaintenance.history() }); return; }
-          if (command === 'account_recovery_info') { reply({ ok: true, ...await switchService.recoveryInfo() }); return; }
-          if (command === 'auto_switch_get') { reply({ ok: true, config: await accountsManager.getAutoSwitchConfig() }); return; }
-          if (isReadOnlyAutoSwitch) {
-            const best = await recommendationPreview(parsed.config, true);
-            if (!best) { reply({ ok: true, currentAccount: null, bestCandidate: null, account: null, shouldSwitch: false, executed: false, preview: true, reason: bt('main.auto_switch.save_current_first') }); return; }
-            const hasLocalOAuthClient = hasLocalOAuthClientConfigured();
-            const previewNowMs = Date.now();
-            const projected = {
-              currentAccount: projectAccountForIpcNormalized(best.currentAccount, { isActive: true, hasLocalOAuthClient, nowMs: previewNowMs }),
-              bestCandidate: projectAccountForIpcNormalized(best.bestCandidate, { isActive: false, hasLocalOAuthClient, nowMs: previewNowMs }),
-              shouldSwitch: best.shouldSwitch,
-              reason: best.reason,
-            };
-            reply({ ok: true, ...projected, account: projected.bestCandidate, executed: false, preview: true, message: best.reason });
-            return;
-          }
-          if (command === 'usage_snapshot_release') { usageManager.releaseSnapshot(String(parsed.snapshotId ?? '')); reply({ ok: true }); return; }
-          if (command === 'usage_events') {
-            const period = ['today', '7d', '30d', 'all', 'custom'].includes(String(parsed.period)) ? String(parsed.period) : 'today';
-            const hasSnapshotId = typeof parsed.snapshotId === 'string' && parsed.snapshotId.trim().length > 0;
-            const hasExplicitDates =
-              parsed.startDate !== undefined ||
-              parsed.endDate !== undefined ||
-              parsed.startSec !== undefined ||
-              parsed.endExclusiveSec !== undefined;
-            const customRange = period === 'custom' && (hasExplicitDates || !hasSnapshotId)
-              ? parseCustomTimeRange({
-                  startDate: parsed.startDate,
-                  endDate: parsed.endDate,
-                  startSec: parsed.startSec,
-                  endExclusiveSec: parsed.endExclusiveSec,
-                  cycleWindow: parsed.cycleWindow,
-                  cycleFamily: parsed.cycleFamily,
-                  cycleResetTime: parsed.cycleResetTime,
-                })
-              : undefined;
-            const force = Boolean(parsed.force);
-            const targetAccountId = typeof parsed.accountId === 'string' && parsed.accountId ? parsed.accountId : undefined;
-            const targetEnvironmentId = typeof parsed.environmentId === 'string' && parsed.environmentId ? parsed.environmentId : undefined;
-            if (force || accountSyncedAt === 0) {
-              await syncActiveAccountToUsageManager().catch(() => {});
-            } else {
-              void syncActiveAccountToUsageManager().catch(() => {});
-            }
-            if (force) {
-              await runBoundedRemoteSyncForDemand(6_000);
-            } else {
-              syncRemoteTargetStateAndMaybeTriggerSync();
-            }
-            reply({
-              ok: true,
-              ...await usageManager.getUsageEvents(
-                period,
-                String(parsed.query ?? ''),
-                Number(parsed.offset),
-                Number(parsed.limit),
-                typeof parsed.snapshotId === 'string' ? parsed.snapshotId : undefined,
-                parsed.pinSnapshot === true,
-                force,
-                targetAccountId,
-                targetEnvironmentId,
-                customRange,
-                typeof parsed.cursor === 'string' && parsed.cursor.trim() ? parsed.cursor.trim() : undefined
-              ),
-            });
-            return;
-          }
-          if (command === 'usage_summary') {
-            const force = Boolean(parsed.force);
-            const rawPeriod = parsed.period;
-            const customRange = rawPeriod === 'custom'
-              ? parseCustomTimeRange({
-                  startDate: parsed.startDate,
-                  endDate: parsed.endDate,
-                  startSec: parsed.startSec,
-                  endExclusiveSec: parsed.endExclusiveSec,
-                  cycleWindow: parsed.cycleWindow,
-                  cycleFamily: parsed.cycleFamily,
-                  cycleResetTime: parsed.cycleResetTime,
-                })
-              : undefined;
-            const targetAccountId = typeof parsed.accountId === 'string' && parsed.accountId ? parsed.accountId : undefined;
-            const targetEnvironmentId = typeof parsed.environmentId === 'string' && parsed.environmentId ? parsed.environmentId : undefined;
-            if (force || accountSyncedAt === 0) {
-              await syncActiveAccountToUsageManager().catch(() => {});
-            } else {
-              void syncActiveAccountToUsageManager().catch(() => {});
-            }
-            if (force) {
-              await runBoundedRemoteSyncForDemand(6_000);
-            } else {
-              syncRemoteTargetStateAndMaybeTriggerSync();
-            }
-            const usage = await usageManager.getUsageSummary(force, targetAccountId, targetEnvironmentId, customRange);
-            if (usage.generated_at && usage.generated_at > 0) {
-              cachedLocalUsageSyncedAtSec = usage.generated_at;
-            }
-            const envSnapshot = buildUnifiedEnvironmentSnapshot({
-              availableEnvironments: usage.available_environments,
-            });
-            reply(
-              projectUsagePeriodSummary(usage, rawPeriod, {
-                includeAllPeriods:
-                  (!targetAccountId || targetAccountId === 'all') &&
-                  (!targetEnvironmentId || targetEnvironmentId === 'all'),
-                environmentsSnapshot: envSnapshot,
-              })
-            );
-            return;
-          }
-          if (command === 'api_pricing_get') {
-            const catalogPayload = await buildPricingCatalogPayload();
-            reply({
-              ok: true,
-              ...catalogPayload,
-              status: await usageManager.getPricingSyncStatus(),
-            });
-            return;
-          }
+          await dispatchConcurrentReadCommand(command, parsed, reply, ipcCtx);
         })().catch(error => reply({ ok: false, error: sanitizeErrorMessage(error) }));
         return;
       }
@@ -2391,302 +1197,9 @@ async function run() {
             reply({ ok: false, error: bt('main.assistant_not_running') });
             return;
           }
-          if(command==='shortcut_set'){if(!fixture)throw new Error(bt('main.shortcut_removed'));await controller.configureShortcut(parsed.enabled===true);reply({ok:true});return;}
-          if(command==='api_pricing_revalue_preview'){reply({ok:true,preview:await usageManager.previewRevalueHistory(parsed.mode === 'unpriced_only' ? 'unpriced_only' : 'force_all')});return;}
-          if(command==='api_pricing_revalue'){const mode = parsed.mode === 'unpriced_only' ? 'unpriced_only' : 'force_all';reply({ok:true,...await usageManager.revalueHistory(parsed.confirm===true, { mode, previewId: typeof parsed.previewId === 'string' ? parsed.previewId : undefined })});return;}
-          if(command==='api_pricing_revalue_rollback'){reply({ok:true,...await usageManager.restoreRevalueHistory(String(parsed.previewId ?? ''),parsed.confirm===true)});return;}
-          if(command==='pricing_sync_set'){await atomicJson(join(stateDir, 'pricing-preferences.json'), {enabled:parsed.enabled===true});usageManager.setAutoRemotePricingSync(parsed.enabled===true);if(parsed.enabled===true)maybeScheduleAutoPricingSync('enabled');reply({ok:true});return;}
-          if (command === 'pricing_sync_check') {
-            // 安全红线：严禁从 IPC 接受外部 feedUrl，仅允许内置官方白名单源或受控测试环境变量
-            if (parsed.feedUrl !== undefined || parsed.url !== undefined) {
-              throw new Error(bt('main.pricing_feed_invalid'));
-            }
-            const res = await usageManager.syncRemotePricing(undefined, true);
-            const catalogPayload = await buildPricingCatalogPayload();
-            reply({ ok: true, ...res, ...catalogPayload, status: await usageManager.getPricingSyncStatus() });
-            return;
-          }
-          if (command === 'dictionary_sync_set') {
-            const enabled = parsed.enabled === true;
-            await dictionaryFeed.setAutoSyncEnabled(enabled);
-            if (enabled) maybeScheduleAutoDictionarySync('enabled');
-            reply({ ok: true, status: dictionaryFeed.getStatus() });
-            return;
-          }
-          if (command === 'dictionary_sync_check') {
-            // 安全红线：严禁从 IPC 接受外部 feedUrl，仅允许内置官方白名单源或受控测试环境变量
-            const res = await dictionaryFeed.syncNow({ force: true });
-            await writeChain.catch(() => {});
-            await cacheChain.catch(() => {});
-            reply({ ok: true, ...res, status: dictionaryFeed.getStatus() });
-            return;
-          }
-          if (command === 'dictionary_sync_clear') {
-            const syncStatus = await dictionaryFeed.clearRemoteCache();
-            await writeChain.catch(() => {});
-            await cacheChain.catch(() => {});
-            reply({ ok: true, status: syncStatus });
-            return;
-          }
-          if (command === 'proxy_set') {
-            setRuntimeProxyConfig({
-              mode: parsed.mode,
-              ...(parsed.manualUrl !== undefined ? { manualUrl: parsed.manualUrl } : {}),
-            });
-            const resolved = await resolveEffectiveProxy({ forceRefreshSystem: true });
-            if (dictionaryFeed.resetFailureCooldown() && dictionaryFeed.isAutoSyncEnabled()) {
-              maybeScheduleAutoDictionarySync('proxy_updated');
-            }
-            if (usageManager.resetRemotePricingFailureCooldown() && usageManager.isAutoRemotePricingSyncEnabled()) {
-              maybeScheduleAutoPricingSync('proxy_updated');
-            }
-            reply({
-              ok: true,
-              proxy: {
-                mode: resolved.mode,
-                manualUrl: redactProxyUrl(resolved.manualUrl) ?? '',
-                effectiveUrl: redactProxyUrl(resolved.effectiveUrl),
-                source: resolved.source,
-              },
-            });
-            return;
-          }
-          if(command==='hud_set'){const nextHud=parsed.enabled!==false;await saveRuntimePreferences({hudEnabled:nextHud});await controller.configureHud(nextHud);await writeChain.catch(()=>{});reply({ok:true,status:controller.snapshot()});return;}
-          if(command==='maintenance_smart_clear'){reply(await cacheMaintenance.smartClear({scopes:parsed.scopes,retentionDays:parsed.retentionDays,keepLocalSnapshots:parsed.keepLocalSnapshots}));return;}
-          if(command==='maintenance_clear'){reply(await cacheMaintenance.clear(parsed.token, parsed.selectedNames));return;}
-          if(command==='maintenance_restore'){reply(await cacheMaintenance.restore(parsed.snapshotId ?? parsed.id));return;}
-          if(command==='maintenance_preflight'){if(tasks.list().some(t=>t.state==='running'))throw new Error(bt('main.preflight_task_running'));if(await cacheMaintenance.hasRunningConversation())throw new Error(bt('main.preflight_agent_running'));reply(await controller.maintenancePreflight());return;}
-          if(command==='metadata_scan_start'){const taskId=tasks.begin('deep-scan',bt('main.task.deep_scan_title'),async(signal,_progress,commit)=>controller.metadataScan(signal,parsed.nativeMenus,commit));reply({ok:true,taskId});return;}
-          if (command === 'account_save_current') {
-            const acc = await accountsManager.saveCurrentAccount({ homeDir, appSupportDir });
-            reply({
-              ok: true,
-              account: projectAccountForIpcNormalized(acc, {
-                isActive: true,
-                hasLocalOAuthClient: hasLocalOAuthClientConfigured(),
-              }),
-            });
-            return;
-          }
-          if (command === 'account_import_json') {
-            const res = await accountsManager.importAccountsFromJson(parsed.paths ?? parsed.files);
-            await syncActiveAccountToUsageManager(true).catch(() => {});
-            reply({
-              ok: true,
-              imported: res.imported,
-              updated: res.updated,
-              skipped: res.skipped,
-              expiredWithoutRefreshConfig: res.expiredWithoutRefreshConfig,
-            });
-            return;
-          }
-          if (command === 'account_export_backup') {
-            const res = await accountsManager.exportAccountsBackup(String(parsed.path ?? ''), parsed.confirmed === true);
-            reply({ ok: true, path: res.path, count: res.count });
-            return;
-          }
-          if (command === 'account_upsert') {
-            const acc = await accountsManager.upsertAccount(parsed.data ?? parsed.account ?? parsed);
-            const identity = await resolveActiveIdentityForIpc();
-            const isActive = isIdentityActiveAccount(identity, acc);
-            reply({
-              ok: true,
-              account: projectAccountForIpcNormalized(acc, {
-                isActive,
-                hasLocalOAuthClient: hasLocalOAuthClientConfigured(),
-              }),
-            });
-            return;
-          }
-          if (command === 'account_rename') {
-            const acc = await accountsManager.renameAccount(String(parsed.id ?? ''), parsed.name);
-            const identity = await resolveActiveIdentityForIpc();
-            const isActive = isIdentityActiveAccount(identity, acc);
-            reply({
-              ok: true,
-              account: projectAccountForIpcNormalized(acc, {
-                isActive,
-                hasLocalOAuthClient: hasLocalOAuthClientConfigured(),
-              }),
-            }); return;
-          }
-          if (command === 'account_delete') {
-            if (typeof parsed.id !== 'string') {
-              throw new Error(bt('accounts.err.invalid_id'));
-            }
-            const deleteId = parsed.id.trim();
-            if (!deleteId) {
-              throw new Error(bt('accounts.err.invalid_id'));
-            }
-            const existingAccount = await accountsManager.getAccount(deleteId).catch(() => null);
-            const indexSummary = !existingAccount
-              ? (await accountsManager.loadIndex().catch(() => null))?.accounts.find(item => item.id === deleteId)
-              : undefined;
-            const deletedEmail = existingAccount?.email ?? indexSummary?.email ?? null;
-            await accountsManager.deleteAccount(deleteId);
-            await switchService.purgeRecoveryForDeletedAccount({ id: deleteId, email: deletedEmail }).catch(() => {});
-            reply({ ok: true });
-            return;
-          }
-          if (command === 'account_reorder') {
-            if (!Array.isArray(parsed.ids) || parsed.ids.some((item: unknown) => typeof item !== 'string')) {
-              throw new Error(bt('main.request_invalid_format'));
-            }
-            const index = await accountsManager.reorderAccounts(parsed.ids);
-            const identity = await resolveActiveIdentityForIpc();
-            const hasLocalOAuthClient = hasLocalOAuthClientConfigured();
-            const reordered = await Promise.all(index.accounts.map(async summary => {
-              const saved = await accountsManager.getAccount(summary.id).catch(() => null);
-              const targetAcc = saved ?? summary;
-              const isActive = isIdentityActiveAccount(identity, targetAcc);
-              return projectAccountForIpcNormalized(targetAcc, { isActive, hasLocalOAuthClient });
-            }));
-            reply({ ok: true, accounts: reordered });
-            return;
-          }
-          if (command === 'account_switch') {
-            const targetId = String(parsed.id || '');
-            if (parsed.autoRefreshToken === true && targetId) {
-              const existing = await accountsManager.getAccount(targetId);
-              if (existing && !existing.disabled && !existing.validation_blocked && existing.token?.refresh_token) {
-                const nowSec = Date.now() / 1000;
-                if (!existing.token.access_token || existing.token.access_token === 'pending_refresh' || existing.token.expiry_timestamp <= nowSec + 60) {
-                  await accountsManager.refreshQuota(targetId).catch(() => {});
-                }
-              }
-            }
-            await usageManager.captureCurrentActiveSessions().catch(() => {});
-            const result = await switchService.switchAccount(targetId, parsed.target || 'all');
-            await syncActiveAccountToUsageManager(true).catch(() => {});
-            usageManager.invalidateCache();
-            reply({ ok: true, ...result }); return;
-          }
-          if(command==='account_recovery_clear'){if(parsed.confirm!==true)throw new Error(bt('main.recovery_clear_confirm'));reply({ok:true,...await switchService.clearRecovery(String(parsed.digest))});return;}
-          if (command === 'account_switch_rollback') {
-            const result = await switchService.rollback();
-            await syncActiveAccountToUsageManager(true).catch(() => {});
-            usageManager.invalidateCache();
-            reply({ ok: true, ...result }); return;
-          }
-          if (command === 'account_oauth_begin') { reply({ ok: true, ...await accountLogin.begin() }); return; }
-          if (command === 'account_oauth_status') { reply({ ok: true, ...accountLogin.status(String(parsed.id || '')) }); return; }
-          if (command === 'account_oauth_cancel') { reply({ ok: true, ...accountLogin.cancel(String(parsed.id || '')) }); return; }
-          if (command === 'account_add_token_start') {
-            const refreshToken = String(parsed.refreshToken || '');
-            const taskId = tasks.begin('account-add', bt('main.task.account_add_title'), async (signal, _progress, _commit) => {
-              signal.throwIfAborted();
-              const acc = await accountsManager.addAccountWithRefreshToken(refreshToken);
-              return { ok: true, message: bt('main.task.account_add_done', { email: acc.email }) };
-            });
-            reply({ ok: true, taskId }); return;
-          }
-
-          // ---- 备用账号推荐与配额 IPC ----
-          if (command === 'auto_switch_set') {
-            reply({ ok: true, config: await accountsManager.setAutoSwitchConfig(parsed.config ?? {}) });
-            return;
-          }
-          if (command === 'auto_switch_best' || command === 'auto_switch_execute') {
-            // 只读推荐是默认语义：preview 或不带 execute 时绝不执行切号。
-            const wantsExecute = command === 'auto_switch_execute' || parsed.execute === true;
-            const confirmed = parsed.confirmed === true;
-            if (wantsExecute && !confirmed) throw new Error(bt('main.auto_switch.confirm_required'));
-            const best = await recommendationPreview(parsed.config, false);
-            if (!best) { reply({ ok: true, currentAccount: null, bestCandidate: null, account: null, shouldSwitch: false, executed: false, preview: true, reason: bt('main.auto_switch.save_current_first') }); return; }
-            const hasLocalOAuthClient = hasLocalOAuthClientConfigured();
-            const autoNowMs = Date.now();
-            const projected = {
-              currentAccount: projectAccountForIpcNormalized(best.currentAccount, { isActive: true, hasLocalOAuthClient, nowMs: autoNowMs }),
-              bestCandidate: projectAccountForIpcNormalized(best.bestCandidate, { isActive: false, hasLocalOAuthClient, nowMs: autoNowMs }),
-              shouldSwitch: best.shouldSwitch,
-              reason: best.reason,
-            };
-            if (wantsExecute && best.shouldSwitch && best.bestCandidate) {
-              await usageManager.captureCurrentActiveSessions().catch(() => {});
-              const result = await switchService.switchAccount(best.bestCandidate.id, 'all');
-              await syncActiveAccountToUsageManager(true).catch(() => {});
-              usageManager.invalidateCache();
-              reply({ ok: true, ...projected, account: projected.bestCandidate, executed: true, preview: false,
-                switchResult: { switchedTo: result.switchedTo, message: result.message }, message: best.reason });
-              return;
-            }
-            reply({ ok: true, ...projected, account: projected.bestCandidate, executed: false, preview: true,
-              message: best.reason, ...(wantsExecute ? { skipReason: bt('main.auto_switch.no_need') } : {}) });
-            return;
-          }
-
-          if (command === 'quota_refresh_all') {
-            const result = await accountsManager.refreshAllQuotas();
-            for (const refreshed of result.accounts) {
-              if (refreshed.quota?.models?.length) {
-                registerObservedModelsFromSource(refreshed.quota.models);
-              }
-            }
-            const identity = await resolveActiveIdentityForIpc();
-            const hasLocalOAuthClient = hasLocalOAuthClientConfigured();
-            const allNowMs = Date.now();
-            const remoteCandidates = toRemoteQuotaCandidates(controller.getRemoteSessionsSnapshot(allNowMs));
-            const accounts = result.accounts.map(account => {
-              const isActive = isIdentityActiveAccount(identity, account);
-              const fused = fuseAccountQuotaAcrossEnvironments({
-                email: account.email,
-                savedQuota: account.quota,
-                liveLocalQuota: isActive ? account.quota : null,
-                remoteSessions: remoteCandidates,
-                nowMs: allNowMs,
-              });
-              const fusedAccount: Account = { ...account, quota: fused.quota };
-              return projectAccountForIpcNormalized(fusedAccount, {
-                isActive,
-                hasLocalOAuthClient,
-                nowMs: allNowMs,
-                quotaSourceEnvironmentId: fused.quotaSourceEnvironmentId,
-                activeRemoteEnvIds: fused.activeRemoteEnvIds,
-              });
-            });
-            reply({ ok: result.failures.length === 0,
-              accounts,
-              failures: result.failures,
-              skippedStandby: (result as { skippedStandby?: number }).skippedStandby ?? 0,
-              partial: (result.failures.length > 0 || accounts.some((account: any) => account?.refreshState?.complete === false)) && accounts.length > 0,
-              staleAccounts: accounts.filter((account: any) => (account?.quota?.stale_groups?.length ?? 0) > 0).length });
-            return;
-          }
-          if (command === 'language_set') {
-            const requested = typeof parsed.language === 'string' && parsed.language.trim() ? parsed.language.trim() : 'system';
-            const systemLocales = Array.isArray(parsed.systemLocales)
-              ? parsed.systemLocales.filter((v: unknown): v is string => typeof v === 'string' && v.trim().length > 0)
-              : undefined;
-            const resolved = resolveLocale(requested, systemLocales?.length ? systemLocales : undefined);
-            await applyLocalePreference(requested, resolved);
-          }
-          else if (command === 'pause' || command === 'restore') { await saveRuntimePreferences({ translationEnabled: false }); cancelRunningDeepScan(); await controller.pause(); }
-          else if (command === 'resume' || command === 'reapply') {
-            if (getActiveLocale() === 'en') {
-              await applyLocalePreference('zh-Hans', 'zh-Hans');
-            } else {
-              await saveRuntimePreferences({ translationEnabled: true });
-              await controller.resume();
-            }
-          }
-          else if (command === 'toggle') {if(!fixture)throw new Error(bt('main.shortcut_removed'));await controller.toggleLanguage();}
-          else if (command === 'reload') await store.reload();
-          else if (command === 'stop') {
-            await runShutdownCleanup({ releaseLease: false });
-            let finalized = false;
-            let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
-            const finalizeExit = async () => {
-              if (finalized) return;
-              finalized = true;
-              if (fallbackTimer) clearTimeout(fallbackTimer);
-              await backendLease?.release().catch(() => {});
-              process.exit(0);
-            };
-            fallbackTimer = setTimeout(() => { void finalizeExit(); }, 500);
-            reply({ ok: true, status: controller.snapshot() }, () => { void finalizeExit(); });
-            return;
-          }
-          else throw new Error(bt('main.unknown_command'));
+          const outcome = await dispatchSerializedWriteCommand(command, parsed, reply, ipcCtx);
+          if (outcome === 'replied') return;
+          if (outcome === 'unhandled') throw new Error(bt('main.unknown_command'));
           await writeChain.catch(() => {}); await cacheChain.catch(() => {});
           reply({ ok: true, status: controller.snapshot() });
         } catch (error) { reply({ ok: false, error: sanitizeErrorMessage(error) }); }
@@ -3032,58 +1545,6 @@ async function run() {
     throw error;
   }
 }
-/**
- * Read-only `.pb` activity probe used by `account_switch_preflight` when CDP is unavailable.
- * Combines high-CPU grace window with short-interval size/mtime verification so low-CPU streaming
- * (both on macOS and Windows) is caught without relying solely on a stale mtime snapshot.
- */
-export async function detectActivePbConversationWrite(
-  geminiDir: string,
-  options: { lsAlive: boolean; maxLsCpu?: number; nowMs?: number; sampleDelayMs?: number }
-): Promise<boolean> {
-  if (!options.lsAlive) return false;
-  const nowMs = options.nowMs ?? Date.now();
-  const maxLsCpu = options.maxLsCpu ?? 0;
-  const sampleDelayMs = Math.max(20, Math.min(500, Math.floor(options.sampleDelayMs ?? 150)));
-  const allowedDataDirs = new Set<string>(ALLOWED_DATA_DIRECTORY_NAMES);
-  try {
-    const entries = await readdir(geminiDir, { withFileTypes: true }).catch(() => [] as any[]);
-    const candidates: Array<{ filePath: string; mtimeMs: number; size: number }> = [];
-    for (const entry of entries) {
-      if (!entry.isDirectory() || !allowedDataDirs.has(entry.name)) continue;
-      const convDir = join(geminiDir, entry.name, 'conversations');
-      const dirSt = await lstat(convDir).catch(() => null);
-      if (!dirSt) continue;
-      const files = (await readdir(convDir).catch(() => [] as string[])).filter(f => f.endsWith('.pb'));
-      for (let i = 0; i < files.length; i += 32) {
-        const batchPaths = files.slice(i, i + 32).map(f => join(convDir, f));
-        const stats = await Promise.all(batchPaths.map(p => lstat(p).catch(() => null)));
-        for (let j = 0; j < batchPaths.length; j++) {
-          const st = stats[j];
-          if (!st) continue;
-          const ageMs = nowMs - st.mtimeMs;
-          if (maxLsCpu >= 20.0 && ageMs < 10_000) return true;
-          if (ageMs < 1_500) return true;
-          if (ageMs < 4_000) {
-            candidates.push({ filePath: batchPaths[j]!, mtimeMs: st.mtimeMs, size: st.size });
-          }
-        }
-      }
-    }
-    if (candidates.length === 0) return false;
-    await new Promise<void>((resolve) => setTimeout(resolve, sampleDelayMs));
-    const rechecked = await Promise.all(candidates.slice(0, 16).map(c => lstat(c.filePath).catch(() => null)));
-    for (let k = 0; k < rechecked.length; k++) {
-      const st2 = rechecked[k];
-      const prev = candidates[k]!;
-      if (st2 && (st2.mtimeMs > prev.mtimeMs || st2.size > prev.size)) {
-        return true;
-      }
-    }
-  } catch {}
-  return false;
-}
-
 // 仅作为入口脚本直接运行时启动助手；被测试/工具 import 时只暴露纯函数，避免误启动真实 socket。
 // 同路径与 realpath 双判定：经由符号链接路径启动（npm start/打包安装目录）也必须正常运行。
 function isDirectEntry(): boolean {

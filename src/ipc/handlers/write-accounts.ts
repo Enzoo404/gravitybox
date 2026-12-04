@@ -1,0 +1,288 @@
+import type { Account } from '../../accounts.js';
+import { bt } from '../../i18n.js';
+import { registerObservedModelsFromSource } from '../../pricing-catalog-runtime.js';
+import { fuseAccountQuotaAcrossEnvironments } from '../../ipc-projections.js';
+import type { IpcHandlerContext, IpcReplyFn } from '../context.js';
+
+export type WriteCommandOutcome = 'replied' | 'status' | 'unhandled';
+
+export async function handleAccountsWriteCommand(
+  command: string,
+  parsed: any,
+  reply: IpcReplyFn,
+  ctx: IpcHandlerContext
+): Promise<WriteCommandOutcome> {
+  if (command === 'account_save_current') {
+    const acc = await ctx.accountsManager.saveCurrentAccount({
+      homeDir: ctx.homeDir,
+      appSupportDir: ctx.appSupportDir,
+    });
+    reply({
+      ok: true,
+      account: ctx.projectAccountForIpcNormalized(acc, {
+        isActive: true,
+        hasLocalOAuthClient: ctx.hasLocalOAuthClientConfigured(),
+      }),
+    });
+    return 'replied';
+  }
+
+  if (command === 'account_import_json') {
+    const res = await ctx.accountsManager.importAccountsFromJson(parsed.paths ?? parsed.files);
+    await ctx.syncActiveAccountToUsageManager(true).catch(() => {});
+    reply({
+      ok: true,
+      imported: res.imported,
+      updated: res.updated,
+      skipped: res.skipped,
+      expiredWithoutRefreshConfig: res.expiredWithoutRefreshConfig,
+    });
+    return 'replied';
+  }
+
+  if (command === 'account_export_backup') {
+    const res = await ctx.accountsManager.exportAccountsBackup(String(parsed.path ?? ''), parsed.confirmed === true);
+    reply({ ok: true, path: res.path, count: res.count });
+    return 'replied';
+  }
+
+  if (command === 'account_upsert') {
+    const acc = await ctx.accountsManager.upsertAccount(parsed.data ?? parsed.account ?? parsed);
+    const identity = await ctx.resolveActiveIdentityForIpc();
+    const isActive = ctx.isIdentityActiveAccount(identity, acc);
+    reply({
+      ok: true,
+      account: ctx.projectAccountForIpcNormalized(acc, {
+        isActive,
+        hasLocalOAuthClient: ctx.hasLocalOAuthClientConfigured(),
+      }),
+    });
+    return 'replied';
+  }
+
+  if (command === 'account_rename') {
+    const acc = await ctx.accountsManager.renameAccount(String(parsed.id ?? ''), parsed.name);
+    const identity = await ctx.resolveActiveIdentityForIpc();
+    const isActive = ctx.isIdentityActiveAccount(identity, acc);
+    reply({
+      ok: true,
+      account: ctx.projectAccountForIpcNormalized(acc, {
+        isActive,
+        hasLocalOAuthClient: ctx.hasLocalOAuthClientConfigured(),
+      }),
+    });
+    return 'replied';
+  }
+
+  if (command === 'account_delete') {
+    if (typeof parsed.id !== 'string') {
+      throw new Error(bt('accounts.err.invalid_id'));
+    }
+    const deleteId = parsed.id.trim();
+    if (!deleteId) {
+      throw new Error(bt('accounts.err.invalid_id'));
+    }
+    const existingAccount = await ctx.accountsManager.getAccount(deleteId).catch(() => null);
+    const indexSummary = !existingAccount
+      ? (await ctx.accountsManager.loadIndex().catch(() => null))?.accounts.find(item => item.id === deleteId)
+      : undefined;
+    const deletedEmail = existingAccount?.email ?? indexSummary?.email ?? null;
+    await ctx.accountsManager.deleteAccount(deleteId);
+    await ctx.switchService.purgeRecoveryForDeletedAccount({ id: deleteId, email: deletedEmail }).catch(() => {});
+    reply({ ok: true });
+    return 'replied';
+  }
+
+  if (command === 'account_reorder') {
+    if (!Array.isArray(parsed.ids) || parsed.ids.some((item: unknown) => typeof item !== 'string')) {
+      throw new Error(bt('main.request_invalid_format'));
+    }
+    const index = await ctx.accountsManager.reorderAccounts(parsed.ids);
+    const identity = await ctx.resolveActiveIdentityForIpc();
+    const hasLocalOAuthClient = ctx.hasLocalOAuthClientConfigured();
+    const reordered = await Promise.all(
+      index.accounts.map(async summary => {
+        const saved = await ctx.accountsManager.getAccount(summary.id).catch(() => null);
+        const targetAcc = saved ?? summary;
+        const isActive = ctx.isIdentityActiveAccount(identity, targetAcc);
+        return ctx.projectAccountForIpcNormalized(targetAcc, { isActive, hasLocalOAuthClient });
+      })
+    );
+    reply({ ok: true, accounts: reordered });
+    return 'replied';
+  }
+
+  if (command === 'account_switch') {
+    const targetId = String(parsed.id || '');
+    if (parsed.autoRefreshToken === true && targetId) {
+      const existing = await ctx.accountsManager.getAccount(targetId);
+      if (existing && !existing.disabled && !existing.validation_blocked && existing.token?.refresh_token) {
+        const nowSec = Date.now() / 1000;
+        if (
+          !existing.token.access_token ||
+          existing.token.access_token === 'pending_refresh' ||
+          existing.token.expiry_timestamp <= nowSec + 60
+        ) {
+          await ctx.accountsManager.refreshQuota(targetId).catch(() => {});
+        }
+      }
+    }
+    await ctx.usageManager.captureCurrentActiveSessions().catch(() => {});
+    const result = await ctx.switchService.switchAccount(targetId, parsed.target || 'all');
+    await ctx.syncActiveAccountToUsageManager(true).catch(() => {});
+    ctx.usageManager.invalidateCache();
+    reply({ ok: true, ...result });
+    return 'replied';
+  }
+
+  if (command === 'account_recovery_clear') {
+    if (parsed.confirm !== true) throw new Error(bt('main.recovery_clear_confirm'));
+    reply({ ok: true, ...(await ctx.switchService.clearRecovery(String(parsed.digest))) });
+    return 'replied';
+  }
+
+  if (command === 'account_switch_rollback') {
+    const result = await ctx.switchService.rollback();
+    await ctx.syncActiveAccountToUsageManager(true).catch(() => {});
+    ctx.usageManager.invalidateCache();
+    reply({ ok: true, ...result });
+    return 'replied';
+  }
+
+  if (command === 'account_oauth_begin') {
+    reply({ ok: true, ...(await ctx.accountLogin.begin()) });
+    return 'replied';
+  }
+
+  if (command === 'account_oauth_status') {
+    reply({ ok: true, ...ctx.accountLogin.status(String(parsed.id || '')) });
+    return 'replied';
+  }
+
+  if (command === 'account_oauth_cancel') {
+    reply({ ok: true, ...ctx.accountLogin.cancel(String(parsed.id || '')) });
+    return 'replied';
+  }
+
+  if (command === 'account_add_token_start') {
+    const refreshToken = String(parsed.refreshToken || '');
+    const taskId = ctx.tasks.begin('account-add', bt('main.task.account_add_title'), async (signal, _progress, _commit) => {
+      signal.throwIfAborted();
+      const acc = await ctx.accountsManager.addAccountWithRefreshToken(refreshToken);
+      return { ok: true, message: bt('main.task.account_add_done', { email: acc.email }) };
+    });
+    reply({ ok: true, taskId });
+    return 'replied';
+  }
+
+  if (command === 'auto_switch_set') {
+    reply({ ok: true, config: await ctx.accountsManager.setAutoSwitchConfig(parsed.config ?? {}) });
+    return 'replied';
+  }
+
+  if (command === 'auto_switch_best' || command === 'auto_switch_execute') {
+    const wantsExecute = command === 'auto_switch_execute' || parsed.execute === true;
+    const confirmed = parsed.confirmed === true;
+    if (wantsExecute && !confirmed) throw new Error(bt('main.auto_switch.confirm_required'));
+    const best = await ctx.recommendationPreview(parsed.config, false);
+    if (!best) {
+      reply({
+        ok: true,
+        currentAccount: null,
+        bestCandidate: null,
+        account: null,
+        shouldSwitch: false,
+        executed: false,
+        preview: true,
+        reason: bt('main.auto_switch.save_current_first'),
+      });
+      return 'replied';
+    }
+    const hasLocalOAuthClient = ctx.hasLocalOAuthClientConfigured();
+    const autoNowMs = Date.now();
+    const projected = {
+      currentAccount: ctx.projectAccountForIpcNormalized(best.currentAccount, {
+        isActive: true,
+        hasLocalOAuthClient,
+        nowMs: autoNowMs,
+      }),
+      bestCandidate: ctx.projectAccountForIpcNormalized(best.bestCandidate, {
+        isActive: false,
+        hasLocalOAuthClient,
+        nowMs: autoNowMs,
+      }),
+      shouldSwitch: best.shouldSwitch,
+      reason: best.reason,
+    };
+    if (wantsExecute && best.shouldSwitch && best.bestCandidate) {
+      await ctx.usageManager.captureCurrentActiveSessions().catch(() => {});
+      const result = await ctx.switchService.switchAccount(best.bestCandidate.id, 'all');
+      await ctx.syncActiveAccountToUsageManager(true).catch(() => {});
+      ctx.usageManager.invalidateCache();
+      reply({
+        ok: true,
+        ...projected,
+        account: projected.bestCandidate,
+        executed: true,
+        preview: false,
+        switchResult: { switchedTo: result.switchedTo, message: result.message },
+        message: best.reason,
+      });
+      return 'replied';
+    }
+    reply({
+      ok: true,
+      ...projected,
+      account: projected.bestCandidate,
+      executed: false,
+      preview: true,
+      message: best.reason,
+      ...(wantsExecute ? { skipReason: bt('main.auto_switch.no_need') } : {}),
+    });
+    return 'replied';
+  }
+
+  if (command === 'quota_refresh_all') {
+    const result = await ctx.accountsManager.refreshAllQuotas();
+    for (const refreshed of result.accounts) {
+      if (refreshed.quota?.models?.length) {
+        registerObservedModelsFromSource(refreshed.quota.models);
+      }
+    }
+    const identity = await ctx.resolveActiveIdentityForIpc();
+    const hasLocalOAuthClient = ctx.hasLocalOAuthClientConfigured();
+    const allNowMs = Date.now();
+    const remoteCandidates = ctx.toRemoteQuotaCandidates(ctx.controller.getRemoteSessionsSnapshot(allNowMs));
+    const accounts = result.accounts.map(account => {
+      const isActive = ctx.isIdentityActiveAccount(identity, account);
+      const fused = fuseAccountQuotaAcrossEnvironments({
+        email: account.email,
+        savedQuota: account.quota,
+        liveLocalQuota: isActive ? account.quota : null,
+        remoteSessions: remoteCandidates,
+        nowMs: allNowMs,
+      });
+      const fusedAccount: Account = { ...account, quota: fused.quota };
+      return ctx.projectAccountForIpcNormalized(fusedAccount, {
+        isActive,
+        hasLocalOAuthClient,
+        nowMs: allNowMs,
+        quotaSourceEnvironmentId: fused.quotaSourceEnvironmentId,
+        activeRemoteEnvIds: fused.activeRemoteEnvIds,
+      });
+    });
+    reply({
+      ok: result.failures.length === 0,
+      accounts,
+      failures: result.failures,
+      skippedStandby: (result as { skippedStandby?: number }).skippedStandby ?? 0,
+      partial:
+        (result.failures.length > 0 || accounts.some((account: any) => account?.refreshState?.complete === false)) &&
+        accounts.length > 0,
+      staleAccounts: accounts.filter((account: any) => (account?.quota?.stale_groups?.length ?? 0) > 0).length,
+    });
+    return 'replied';
+  }
+
+  return 'unhandled';
+}

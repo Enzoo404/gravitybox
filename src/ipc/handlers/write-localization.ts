@@ -1,0 +1,87 @@
+import { bt, getActiveLocale, resolveLocale } from '../../i18n.js';
+import type { IpcHandlerContext, IpcReplyFn } from '../context.js';
+import type { WriteCommandOutcome } from './write-accounts.js';
+
+export async function handleLocalizationWriteCommand(
+  command: string,
+  parsed: any,
+  reply: IpcReplyFn,
+  ctx: IpcHandlerContext
+): Promise<WriteCommandOutcome> {
+  if (command === 'shortcut_set') {
+    if (!ctx.fixture) throw new Error(bt('main.shortcut_removed'));
+    await ctx.controller.configureShortcut(parsed.enabled === true);
+    reply({ ok: true });
+    return 'replied';
+  }
+
+  if (command === 'dictionary_sync_set') {
+    const enabled = parsed.enabled === true;
+    await ctx.dictionaryFeed.setAutoSyncEnabled(enabled);
+    if (enabled) ctx.maybeScheduleAutoDictionarySync('enabled');
+    reply({ ok: true, status: ctx.dictionaryFeed.getStatus() });
+    return 'replied';
+  }
+
+  if (command === 'dictionary_sync_check') {
+    const res = await ctx.dictionaryFeed.syncNow({ force: true });
+    await ctx.awaitWriteAndCacheChains();
+    reply({ ok: true, ...res, status: ctx.dictionaryFeed.getStatus() });
+    return 'replied';
+  }
+
+  if (command === 'dictionary_sync_clear') {
+    const syncStatus = await ctx.dictionaryFeed.clearRemoteCache();
+    await ctx.awaitWriteAndCacheChains();
+    reply({ ok: true, status: syncStatus });
+    return 'replied';
+  }
+
+  if (command === 'metadata_scan_start') {
+    const taskId = ctx.tasks.begin('deep-scan', bt('main.task.deep_scan_title'), async (signal, _progress, commit) =>
+      ctx.controller.metadataScan(signal, parsed.nativeMenus, commit)
+    );
+    reply({ ok: true, taskId });
+    return 'replied';
+  }
+
+  if (command === 'language_set') {
+    const requested = typeof parsed.language === 'string' && parsed.language.trim() ? parsed.language.trim() : 'system';
+    const systemLocales = Array.isArray(parsed.systemLocales)
+      ? parsed.systemLocales.filter((v: unknown): v is string => typeof v === 'string' && v.trim().length > 0)
+      : undefined;
+    const resolved = resolveLocale(requested, systemLocales?.length ? systemLocales : undefined);
+    await ctx.applyLocalePreference(requested, resolved);
+    return 'status';
+  }
+
+  if (command === 'pause' || command === 'restore') {
+    await ctx.saveRuntimePreferences({ translationEnabled: false });
+    ctx.cancelRunningDeepScan();
+    await ctx.controller.pause();
+    return 'status';
+  }
+
+  if (command === 'resume' || command === 'reapply') {
+    if (getActiveLocale() === 'en') {
+      await ctx.applyLocalePreference('zh-Hans', 'zh-Hans');
+    } else {
+      await ctx.saveRuntimePreferences({ translationEnabled: true });
+      await ctx.controller.resume();
+    }
+    return 'status';
+  }
+
+  if (command === 'toggle') {
+    if (!ctx.fixture) throw new Error(bt('main.shortcut_removed'));
+    await ctx.controller.toggleLanguage();
+    return 'status';
+  }
+
+  if (command === 'reload') {
+    await ctx.store.reload();
+    return 'status';
+  }
+
+  return 'unhandled';
+}
