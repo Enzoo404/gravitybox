@@ -13,6 +13,10 @@
 3. 刷新验收摘要与 .cache/verified-release.json，`npm run verify` 严格复核；本地旧 DMG 与暂存包已清理，需重新打包。
 -->
 
+### Changed
+- **纯 HUD 轻量独立运行时拆分与四态按需注入**：将浏览器侧运行时拆分为独立的 `dist/engine.js`（仅翻译引擎与深扫）与 `dist/hud-runtime.js`（新增 `runtime/hud-bootstrap.js` 自带独立 origin/路由准入、焦点上报与 SPA 路由守卫），控制器按 `observeOnly` / `hudOnly` / `translationOnly` / `full` 四态精确按需加载。纯 HUD 模式下不再注入汉化引擎与整本词典，跳过官包指纹校验与后台扫词，并在 `pause` / `resume` / `configureHud` 热切换中通过 `setStandalone` 原地复用活跃 HUD 实例，零闪烁且无重复焦点监听（`runtime/hud-bootstrap.js`、`runtime/hud-manager.js`、`tools/copy-runtime.mjs`、`tools/release-integrity.mjs`）。
+- **核心控制器 `src/controller.ts` 单向模块化拆分与无引擎草稿预检**：按严格单向依赖将 `src/controller.ts` 拆分为 `src/controller/cdp-session-manager.ts`（CDP 连接/窗口生命周期/Isolated World 底座）、`src/controller/remote-session-registry.ts`（SSH 远端会话表与单飞探测）、`src/controller/hud-coordinator.ts`（HUD 运行时与 Bridge 编排）、`src/controller/localization-coordinator.ts`（词典、官包校验、后台扫词、覆盖率与深扫）及 `src/controller/preflight-probe.ts`（运行态与维护预检），并保留 `src/controller.ts` 向后兼容门面。`PreflightProbe` 新增独立只读 DOM 草稿探针，在纯 HUD / 观察模式下无汉化引擎时仍可拦截未发送草稿。
+
 ### Fixed
 - **上下文窗口浮层词条误译**：`dict/base.json` 将 `Free`（未占用的上下文空间）误译为「免费」，现改为「空闲」；该词条属于纯数据词典，经热同步即可生效，无需升级应用。
 - **上下文窗口浮层「用量」面板未汉化**：该面板位于 `data-testid="model-quota-panel"` 容器内，原先被「含 `model` 的容器受保护」规则整体拦截。运行时汉化引擎现仅对其中的固定标签（`Usage`、分组名、`Weekly limit`、`5h limit`、`% left`、`Resets in …`）放行，模型名、正文与显式保护节点仍保持原样，并补充浏览器回归用例；该修复位于运行时引擎，随下一个应用版本发布后生效。
