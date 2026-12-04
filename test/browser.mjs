@@ -551,6 +551,17 @@ try {
     await main.evaluate('document.querySelector("#actual-model-menu").scrollIntoView({block:"start"})');
     const audit=await main.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.auditUi(["View Usage","Settings","Weekly Limit Remaining"])',context.executionContextId);assert.ok(audit.observations.some(e=>e.key==='View Usage'&&e.state==='verified'));assert.ok(audit.observations.some(e=>e.key==='Resets in {duration}'&&e.state==='verified'));
   });
+  await check('上下文窗口弹层内的用量面板（model-quota-panel）固定标签汉化，非菜单容器也生效', async () => {
+    await main.evaluate(`document.body.insertAdjacentHTML('beforeend','<div id="ctx-popover"><div data-testid="model-quota-panel"><div><span id="quota-panel-usage">Usage</span></div><div><h4 id="quota-panel-group">Gemini Models</h4><div><span id="quota-panel-weekly">Weekly limit</span><span id="quota-panel-left">50% left</span><span id="quota-panel-weekly-reset">Resets in 3d 18h</span></div><div><span id="quota-panel-5h">5h limit</span><span id="quota-panel-5h-reset">Resets in 1h 8m</span></div><div data-gravitybox-protect><span id="quota-panel-private">Weekly limit</span></div></div></div></div>')`);
+    await until(async () => await text(main, '#quota-panel-weekly') === '每周限额');
+    assert.equal(await text(main, '#quota-panel-usage'), '用量统计');
+    assert.equal(await text(main, '#quota-panel-group'), 'Gemini 系列模型');
+    assert.equal(await text(main, '#quota-panel-left'), '50% 剩余');
+    assert.equal(await text(main, '#quota-panel-weekly-reset'), '3天 18小时后重置');
+    assert.equal(await text(main, '#quota-panel-5h'), '5小时限额');
+    assert.equal(await text(main, '#quota-panel-5h-reset'), '1小时 8分钟后重置');
+    assert.equal(await text(main, '#quota-panel-private'), 'Weekly limit');
+  });
   await check('模型分组说明保留模型名，动态更新与秒级重置可翻译，受保护内容不变', async () => {
     await main.evaluate(`document.body.insertAdjacentHTML('beforeend','<div id="group-label-fixture" role="tooltip"><div data-testid="model-selector-panel"><span id="group-models">Models within this group: Gemini 3.8 Flash, Claude Sonnet 5.5, GPT-OSS 120B</span><span id="group-seconds">Resets in 3h 21m 9s</span><span id="group-soon">Resets in &lt;1m</span><div data-gravitybox-protect><span id="group-private">Models within this group: Gemini Private</span></div></div></div>')`);
     await until(async () => await text(main, '#group-models') === '此组包含的模型：Gemini 3.8 Flash, Claude Sonnet 5.5, GPT-OSS 120B');
