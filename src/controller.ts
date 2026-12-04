@@ -165,6 +165,7 @@ export class Controller {
   private configuredLanguage = 'zh-Hans';
   private hasTargetDictionary = true;
   private get observeOnly() { return this.paused && !this.hudEnabled; }
+  private get hudOnly() { return this.paused && this.hudEnabled; }
   private get dormant() { return this.observeOnly; }
   private focusPublishTimer?: NodeJS.Timeout;
   private lastPublishedFocusKey = '';
@@ -184,7 +185,9 @@ export class Controller {
   private syncing = false;
   private syncAgain = false;
   private engine = '';
-  private runtimeId='';
+  private runtimeId = '';
+  private hudRuntime = '';
+  private hudRuntimeId = '';
   private bootCache = new Map<string, string>();
   private controlChain: Promise<void> = Promise.resolve();
   private enqueueControl<T>(task: () => Promise<T>): Promise<T> {
@@ -381,7 +384,14 @@ export class Controller {
     }
   }
   async start() {
-    this.engine = await readFile(new URL('./engine.js', import.meta.url), 'utf8');this.runtimeId=createHash('sha256').update(this.engine).digest('hex');
+    const [engineSrc, hudSrc] = await Promise.all([
+      readFile(new URL('./engine.js', import.meta.url), 'utf8'),
+      readFile(new URL('./hud-runtime.js', import.meta.url), 'utf8'),
+    ]);
+    this.engine = engineSrc;
+    this.runtimeId = createHash('sha256').update(this.engine).digest('hex');
+    this.hudRuntime = hudSrc;
+    this.hudRuntimeId = createHash('sha256').update(this.hudRuntime).digest('hex');
     this.watchProfiles();
     await this.tryConnect();
   }
@@ -478,18 +488,42 @@ export class Controller {
     clearTimeout(this.targetTimer);
     this.targetTimer = setTimeout(() => void this.sync().catch(() => this.publish('error', this.t('status.probe_failed'))), delayMs);
   }
-  private boot(url: string, session?: PageSession) {
+  private bootHud(url: string, standalone: boolean) {
+    const page = new URL(url);
+    const effectiveHudLocale = this.effectiveHudLocale();
+    const key = `hud:${page.origin}${page.pathname}:${this.hudRuntimeId}:${standalone}:${effectiveHudLocale}`;
+    const cached = this.bootCache.get(key);
+    if (cached) return cached;
+    const hudBootPayload = {
+      origin: page.origin,
+      path: page.pathname,
+      runtimeId: this.hudRuntimeId,
+      hudEnabled: true,
+      locale: effectiveHudLocale,
+      standalone,
+    };
+    const source = `delete globalThis.__GRAVITYBOX_ATTACH_HUD__;globalThis.__GRAVITYBOX_HUD_BOOT__=${JSON.stringify(hudBootPayload)};\n${this.hudRuntime}`;
+    if (this.bootCache.size < 32) this.bootCache.set(key, source);
+    return source;
+  }
+  private bootEngine(url: string, session?: PageSession) {
     const page = new URL(url);
     const effectiveHudLocale = this.effectiveHudLocale();
     const languageMode = this.paused ? 'en' : (this.locale === 'zh-Hans' ? 'zh' : this.locale);
     const fullTranslation = this.shouldUseFullTranslation(session);
     const conservative = !fullTranslation;
-    const key = `${page.origin}${page.pathname}:${this.options.dictionary.version}:${conservative}:${this.hudEnabled}:${this.paused}:${effectiveHudLocale}`;
+    const key = `engine:${page.origin}${page.pathname}:${this.options.dictionary.version}:${conservative}:${this.hudEnabled}:${this.paused}:${effectiveHudLocale}`;
     const cached = this.bootCache.get(key);
     if (cached) return cached;
-    const source = `delete globalThis.__GRAVITYBOX_ATTACH_DEEP_SCAN__;delete globalThis.__GRAVITYBOX_ATTACH_HUD__;globalThis.__GRAVITYBOX_BOOT__=${JSON.stringify({ origin: page.origin, path: page.pathname, dictionary: this.options.dictionary, conservative,runtimeId:this.runtimeId,shortcutEnabled:this.options.shortcutEnabled!==false,hudEnabled:this.hudEnabled,translationEnabled:!this.paused,languageMode,locale:effectiveHudLocale,shellValidated:true })};\n${this.engine}`;
-    if (this.bootCache.size < 16) this.bootCache.set(key, source);
+    const source = `delete globalThis.__GRAVITYBOX_ATTACH_DEEP_SCAN__;globalThis.__GRAVITYBOX_BOOT__=${JSON.stringify({ origin: page.origin, path: page.pathname, dictionary: this.options.dictionary, conservative, runtimeId: this.runtimeId, shortcutEnabled: this.options.shortcutEnabled !== false, hudEnabled: this.hudEnabled, translationEnabled: !this.paused, languageMode, locale: effectiveHudLocale, shellValidated: true })};\n${this.engine}`;
+    if (this.bootCache.size < 32) this.bootCache.set(key, source);
     return source;
+  }
+  private boot(url: string, session?: PageSession) {
+    if (this.hudOnly) return this.bootHud(url, true);
+    const engineSource = this.bootEngine(url, session);
+    if (!this.hudEnabled) return engineSource;
+    return `${engineSource}\n${this.bootHud(url, false)}`;
   }
   async sync() {
     if (this.syncing) { this.syncAgain = true; return; }
@@ -699,7 +733,7 @@ export class Controller {
           await cdp.send('Page.enable'); await cdp.send('Runtime.enable');
           await cdp.send('Runtime.addBinding',{name:'__gravityboxLanguageChanged',executionContextName:WORLD});
           await cdp.send('Runtime.addBinding',{name:'__gravityboxWindowFocus',executionContextName:WORLD});
-          if (!this.observeOnly) {
+          if (this.hudEnabled) {
             await this.hudBridge.attachToTarget(target.id, cdp, () => session.contextId, WORLD, {
               sourceKind,
               ...(remoteKey ? { remoteKey } : {}),
@@ -795,7 +829,7 @@ export class Controller {
       this.publish(defaultMode, defaultMsg);
 
       const localSession = [...this.pages.values()].find(s => s.sourceKind !== 'remote');
-      if (!this.options.fixture && !this.observeOnly && this.endpoint && localSession && !this.inspectingBundle && (this.lastInspectedAppVersion !== this.endpoint.appVersion || this.lastInspectedSha !== localSession.bundleSha256 || this.lastInspectedDictVersion !== this.options.dictionary.version)) {
+      if (!this.options.fixture && !this.paused && this.endpoint && localSession && !this.inspectingBundle && (this.lastInspectedAppVersion !== this.endpoint.appVersion || this.lastInspectedSha !== localSession.bundleSha256 || this.lastInspectedDictVersion !== this.options.dictionary.version)) {
         try {
           const origin = new URL(localSession.url).origin;
           void this.inspectBundleInBackground(origin, this.endpoint.appVersion,this.initialBundle);this.initialBundle=undefined;
@@ -897,6 +931,78 @@ export class Controller {
         }
         await this.installObserveFocusListener(session);
         session.languageMode = 'en';
+        return;
+      }
+      if (this.hudOnly) {
+        if (!this.options.fixture && this.endpoint && !isRemote) {
+          const activeApp = this.activeAppPath();
+          if (!await this.checkPageService(frame.url, activeApp)) throw new Error(this.t('controller.err.page_unverified'));
+        }
+        session.url = frame.url;
+        await this.ensureHudBridgeAttached(session);
+        let navGeneration = session.navigationGeneration ?? 0;
+        let existingHud: { active?: boolean; runtimeId?: string } | undefined;
+        const existingContextId = session.contextId;
+        if (isValidExecutionContextId(existingContextId)) {
+          try {
+            existingHud = await this.evaluateInIsolatedWorld(
+              session,
+              existingContextId,
+              navGeneration,
+              'globalThis.__GRAVITYBOX_HUD_V1__ ? { active: Boolean(globalThis.__GRAVITYBOX_HUD_V1__.active), runtimeId: globalThis.__GRAVITYBOX_HUD_V1__.runtimeId } : null',
+            );
+          } catch (err) {
+            if (err instanceof StaleExecutionContextError) {
+              if (!session.detaching && !this.stopped) this.scheduleSync(300);
+              return;
+            }
+            if (session.contextId === existingContextId) session.contextId = undefined;
+          }
+        } else {
+          session.contextId = undefined;
+        }
+        if (!isValidExecutionContextId(session.contextId)) {
+          navGeneration = session.navigationGeneration ?? 0;
+          const context = await session.cdp.send('Page.createIsolatedWorld', { frameId: frame.id, worldName: WORLD });
+          if ((session.navigationGeneration ?? 0) !== navGeneration || session.detaching || this.stopped) {
+            if (!session.detaching && !this.stopped) this.scheduleSync(300);
+            return;
+          }
+          if (!isValidExecutionContextId(context?.executionContextId)) {
+            throw new Error(this.t('cdp.connection_closed'));
+          }
+          session.contextId = context.executionContextId;
+        }
+        const hudContextId = session.contextId;
+        navGeneration = session.navigationGeneration ?? 0;
+        if (!isValidExecutionContextId(hudContextId)) {
+          throw new Error(this.t('cdp.connection_closed'));
+        }
+        const evalHudIsolated = (expression: string) =>
+          this.evaluateInIsolatedWorld(session, hudContextId, navGeneration, expression);
+        try {
+          await evalHudIsolated('(globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel?.(),globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.({keepHud:true}))');
+          const effectiveHudLocale = this.effectiveHudLocale();
+          const expectedHudRuntimeId = this.hudRuntimeId || 'runtime';
+          if (existingHud?.active && existingHud.runtimeId === expectedHudRuntimeId) {
+            await evalHudIsolated(
+              `(globalThis.__GRAVITYBOX_HUD_V1__?.setStandalone?.(true),globalThis.__GRAVITYBOX_HUD_V1__?.setLanguage?.(${JSON.stringify(effectiveHudLocale)}),globalThis.__GRAVITYBOX_HUD_V1__?.setEnabled?.(true),globalThis.__GRAVITYBOX_HUD_V1__?.syncAllSessions?.())`,
+            );
+          } else {
+            await evalHudIsolated(this.bootHud(session.url, true));
+            await evalHudIsolated(
+              `(globalThis.__GRAVITYBOX_HUD_V1__?.setStandalone?.(true),globalThis.__GRAVITYBOX_HUD_V1__?.setLanguage?.(${JSON.stringify(effectiveHudLocale)}),globalThis.__GRAVITYBOX_HUD_V1__?.setEnabled?.(true),globalThis.__GRAVITYBOX_HUD_V1__?.syncAllSessions?.())`,
+            );
+          }
+          session.languageMode = 'en';
+          session.bootedConservative = undefined;
+        } catch (err) {
+          if (err instanceof StaleExecutionContextError) {
+            if (!session.detaching && !this.stopped) this.scheduleSync(300);
+            return;
+          }
+          throw err;
+        }
         return;
       }
       if(!this.options.fixture&&this.endpoint&&!isRemote){
@@ -1004,7 +1110,7 @@ export class Controller {
             await evalIsolated(`globalThis.__GRAVITYBOX_ENGINE_V1__?.toggleLanguage?.(${JSON.stringify(desiredLanguageMode)})`);
           }
         }
-        else{if(previous?.active)await evalIsolated(this.hudEnabled?'globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.({keepHud:true})':'(globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.(),globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.())');await evalIsolated(this.boot(session.url,session));session.bootedConservative=desiredConservative;if((this.options.fixture||preservedManualEn)&&!this.paused&&(previous?.languageMode==='en'||preservedManualEn))await evalIsolated('globalThis.__GRAVITYBOX_ENGINE_V1__?.toggleLanguage?.("en")');}
+        else{if(previous?.active)await evalIsolated(this.hudEnabled?'globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.({keepHud:true})':'(globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.(),globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.())');if(this.hudEnabled)await evalIsolated('globalThis.__GRAVITYBOX_HUD_V1__?.setStandalone?.(false)').catch(()=>{});await evalIsolated(this.bootEngine(session.url,session));session.bootedConservative=desiredConservative;if((this.options.fixture||preservedManualEn)&&!this.paused&&(previous?.languageMode==='en'||preservedManualEn))await evalIsolated('globalThis.__GRAVITYBOX_ENGINE_V1__?.toggleLanguage?.("en")');}
         if (session.bootedConservative === undefined) session.bootedConservative = desiredConservative;
         let state: any;
         for (let i = 0; i < 10; i++) {
@@ -1016,11 +1122,24 @@ export class Controller {
         session.languageMode=state.languageMode??'zh';
         const effectiveHudLocale = !this.paused && session.languageMode === 'en' ? 'en' : this.effectiveHudLocale();
         if (this.hudEnabled) {
-          await evalIsolated(`(globalThis.__GRAVITYBOX_ATTACH_HUD__?.(), globalThis.__GRAVITYBOX_HUD_V1__?.setLanguage?.(${JSON.stringify(effectiveHudLocale)}), globalThis.__GRAVITYBOX_HUD_V1__?.setEnabled?.(true), globalThis.__GRAVITYBOX_HUD_V1__?.syncAllSessions?.())`).catch((err) => {
+          await this.ensureHudBridgeAttached(session);
+          const expectedHudRuntimeId = this.hudRuntimeId || 'runtime';
+          const currentHud = await evalIsolated(
+            'globalThis.__GRAVITYBOX_HUD_V1__ ? { active: Boolean(globalThis.__GRAVITYBOX_HUD_V1__.active), runtimeId: globalThis.__GRAVITYBOX_HUD_V1__.runtimeId } : null',
+          ).catch((err) => {
+            if (err instanceof StaleExecutionContextError) throw err;
+            return null;
+          });
+          if (!currentHud?.active || currentHud.runtimeId !== expectedHudRuntimeId) {
+            await evalIsolated(this.bootHud(session.url, false)).catch((err) => {
+              if (err instanceof StaleExecutionContextError) throw err;
+            });
+          }
+          await evalIsolated(`(globalThis.__GRAVITYBOX_ATTACH_HUD__?.(), globalThis.__GRAVITYBOX_HUD_V1__?.setStandalone?.(false), globalThis.__GRAVITYBOX_HUD_V1__?.setLanguage?.(${JSON.stringify(effectiveHudLocale)}), globalThis.__GRAVITYBOX_HUD_V1__?.setEnabled?.(true), globalThis.__GRAVITYBOX_HUD_V1__?.syncAllSessions?.())`).catch((err) => {
             if (err instanceof StaleExecutionContextError) throw err;
           });
         } else {
-          await evalIsolated('globalThis.__GRAVITYBOX_HUD_V1__?.setEnabled?.(false)').catch((err) => {
+          await evalIsolated('globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.()').catch((err) => {
             if (err instanceof StaleExecutionContextError) throw err;
           });
         }
@@ -1171,7 +1290,7 @@ export class Controller {
     return this.enqueueControl(async () => {
       if (!this.endpoint) return;
       this.recomputeSessionVerifications();
-      if (!this.observeOnly) {
+      if (!this.paused) {
         const changedSessions = [...this.pages.values()].filter(session => {
           if (session.detaching) return false;
           const nextVerified = this.verifiedBundle(session);
@@ -1206,6 +1325,10 @@ export class Controller {
     this.bootCache.clear();
     this.status.dictionaryVersion = dictionary.version; this.status.entries = Object.keys(dictionary.entries).length;
     this.status.errors = [];
+    if (this.paused) {
+      this.publish();
+      return;
+    }
     const results = await Promise.allSettled([...this.pages.values()].map(async session => {
       await this.refreshRegistration(session);
       await this.queueBootstrap(session);
@@ -1856,14 +1979,27 @@ export class Controller {
               navGeneration,
               '(globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel?.(),globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.({keepHud:true}))',
             );
-            await this.evaluateInIsolatedWorld(session, hudContextId, navGeneration, this.boot(session.url, session));
+            const expectedHudRuntimeId = this.hudRuntimeId || 'runtime';
+            const currentHud = await this.evaluateInIsolatedWorld(
+              session,
+              hudContextId,
+              navGeneration,
+              'globalThis.__GRAVITYBOX_HUD_V1__ ? { active: Boolean(globalThis.__GRAVITYBOX_HUD_V1__.active), runtimeId: globalThis.__GRAVITYBOX_HUD_V1__.runtimeId } : null',
+            ).catch((err) => {
+              if (err instanceof StaleExecutionContextError) throw err;
+              return null;
+            });
+            if (!currentHud?.active || currentHud.runtimeId !== expectedHudRuntimeId) {
+              await this.evaluateInIsolatedWorld(session, hudContextId, navGeneration, this.bootHud(session.url, true));
+            }
             await this.evaluateInIsolatedWorld(
               session,
               hudContextId,
               navGeneration,
-              `(globalThis.__GRAVITYBOX_ATTACH_HUD__?.(), globalThis.__GRAVITYBOX_HUD_V1__?.setLanguage?.(${JSON.stringify(hudLocale)}), globalThis.__GRAVITYBOX_HUD_V1__?.setEnabled?.(true))`,
+              `(globalThis.__GRAVITYBOX_ATTACH_HUD__?.(), globalThis.__GRAVITYBOX_HUD_V1__?.setStandalone?.(true), globalThis.__GRAVITYBOX_HUD_V1__?.setLanguage?.(${JSON.stringify(hudLocale)}), globalThis.__GRAVITYBOX_HUD_V1__?.setEnabled?.(true), globalThis.__GRAVITYBOX_HUD_V1__?.syncAllSessions?.())`,
             );
             session.languageMode = 'en';
+            session.bootedConservative = undefined;
           } catch (err) {
             if (err instanceof StaleExecutionContextError) {
               if (!session.detaching && !this.stopped) this.scheduleSync(300);
@@ -2101,18 +2237,29 @@ export class Controller {
         if (isValidExecutionContextId(ctxId) && !session.detaching) {
           if (enabled) {
             await this.ensureHudBridgeAttached(session);
+            const expectedHudRuntimeId = this.hudRuntimeId || 'runtime';
+            const currentHud = await this.evaluateInIsolatedWorld(
+              session,
+              ctxId,
+              navGen,
+              'globalThis.__GRAVITYBOX_HUD_V1__ ? { active: Boolean(globalThis.__GRAVITYBOX_HUD_V1__.active), runtimeId: globalThis.__GRAVITYBOX_HUD_V1__.runtimeId } : null',
+            ).catch(() => null);
+            if (!currentHud?.active || currentHud.runtimeId !== expectedHudRuntimeId) {
+              await this.evaluateInIsolatedWorld(session, ctxId, navGen, this.bootHud(session.url, false));
+            }
             await this.evaluateInIsolatedWorld(
               session,
               ctxId,
               navGen,
-              `((globalThis.__GRAVITYBOX_BOOT__&&(globalThis.__GRAVITYBOX_BOOT__.hudEnabled=true)),globalThis.__GRAVITYBOX_ATTACH_HUD__?.(),globalThis.__GRAVITYBOX_HUD_V1__?.setLanguage?.(${JSON.stringify(effectiveHudLocale)}),globalThis.__GRAVITYBOX_HUD_V1__?.setEnabled?.(true),globalThis.__GRAVITYBOX_HUD_V1__?.syncAllSessions?.())`,
+              `((globalThis.__GRAVITYBOX_BOOT__&&(globalThis.__GRAVITYBOX_BOOT__.hudEnabled=true)),globalThis.__GRAVITYBOX_ATTACH_HUD__?.(),globalThis.__GRAVITYBOX_HUD_V1__?.setStandalone?.(false),globalThis.__GRAVITYBOX_HUD_V1__?.setLanguage?.(${JSON.stringify(effectiveHudLocale)}),globalThis.__GRAVITYBOX_HUD_V1__?.setEnabled?.(true),globalThis.__GRAVITYBOX_HUD_V1__?.syncAllSessions?.())`,
             );
           } else {
+            this.hudBridge.detachTarget(session.targetId);
             await this.evaluateInIsolatedWorld(
               session,
               ctxId,
               navGen,
-              '((globalThis.__GRAVITYBOX_BOOT__&&(globalThis.__GRAVITYBOX_BOOT__.hudEnabled=false)),globalThis.__GRAVITYBOX_HUD_V1__?.setEnabled?.(false))',
+              '((globalThis.__GRAVITYBOX_BOOT__&&(globalThis.__GRAVITYBOX_BOOT__.hudEnabled=false)),globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.())',
             );
           }
         }

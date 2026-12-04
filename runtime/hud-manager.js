@@ -1,6 +1,7 @@
 import { normalizeHudLocale } from './hud-i18n.js';
 import { HudInstance } from './hud-instance.js';
 import { computeUpwardPopoverPosition } from './hud-popover.js';
+import { resolveHudBootContext, createHudStandaloneGuards } from './hud-bootstrap.js';
 
 /**
  * 分栏多会话 HUD 顶层生命周期管理器 (AntigravityHudManager v2.1)
@@ -1626,11 +1627,9 @@ export class AntigravityHudManager {
 (function attachGlobalHudController() {
   globalThis.__GRAVITYBOX_ATTACH_HUD__ = attachGlobalHudController;
   if (typeof document === 'undefined') return;
-  const boot = globalThis.__GRAVITYBOX_BOOT__;
-  if (boot !== undefined && !globalThis.__GRAVITYBOX_ENGINE_V1__) return;
-  const initialEnabled = boot?.hudEnabled !== false;
-  const initialLang = normalizeHudLocale(boot?.locale || globalThis.__GRAVITYBOX_ENGINE_V1__?.getLanguageMode?.() || 'zh-Hans');
-  const runtimeIdSig = typeof boot?.runtimeId === 'string' && boot.runtimeId ? boot.runtimeId : 'runtime';
+  const ctx = resolveHudBootContext();
+  if (!ctx.allowed) return;
+  const { boot, bootKey, standalone, initialEnabled, initialLang, runtimeIdSig } = ctx;
   const buildSig = typeof HUD_STYLES_CSS === 'string' && typeof HUD_I18N === 'object'
     ? `${runtimeIdSig}:${HUD_STYLES_CSS.length}:${Object.keys(HUD_I18N['zh-Hans'] || {}).length}`
     : runtimeIdSig;
@@ -1638,6 +1637,7 @@ export class AntigravityHudManager {
     const existingSig = globalThis.__GRAVITYBOX_HUD_V1__.__hudBuildSig;
     if (!existingSig || existingSig === buildSig) {
       if (!existingSig) globalThis.__GRAVITYBOX_HUD_V1__.__hudBuildSig = buildSig;
+      globalThis.__GRAVITYBOX_HUD_V1__.setStandalone?.(standalone, boot);
       globalThis.__GRAVITYBOX_HUD_V1__.setLanguage?.(initialLang);
       globalThis.__GRAVITYBOX_HUD_V1__.setEnabled?.(initialEnabled);
       globalThis.__GRAVITYBOX_HUD_V1__.reconcileMounts?.();
@@ -1647,7 +1647,6 @@ export class AntigravityHudManager {
       globalThis.__GRAVITYBOX_HUD_V1__.dispose?.();
     } catch {}
   }
-  if (!document.body && boot === undefined) return;
   const manager = new AntigravityHudManager({
     locale: initialLang,
     languageMode: initialLang === 'zh-Hans' ? 'zh' : initialLang,
@@ -1657,6 +1656,7 @@ export class AntigravityHudManager {
 
   const hudApi = {
     __hudBuildSig: buildSig,
+    runtimeId: runtimeIdSig,
     get active() {
       return manager.active;
     },
@@ -1670,17 +1670,35 @@ export class AntigravityHudManager {
     setLanguage: (mode) => manager.setLanguage(mode),
     setEnabled: (enabled) => manager.setEnabled(enabled),
     setRouteExcluded: (excluded) => manager.setRouteExcluded(excluded),
+    setStandalone: () => false,
+    isStandalone: () => false,
     computeUpwardPopoverPosition:
       typeof computeUpwardPopoverPosition === 'function'
         ? computeUpwardPopoverPosition
         : globalThis.__GRAVITYBOX_HUD_POPOVER__?.computeUpwardPopoverPosition,
     dispose: () => {
+      guards.dispose();
       manager.dispose();
       delete globalThis.__gravityboxUpdateHudMetrics;
       delete globalThis.__GRAVITYBOX_HUD_V1__;
       delete globalThis.__GRAVITYBOX_ATTACH_HUD__;
+      if (bootKey === '__GRAVITYBOX_HUD_BOOT__' && globalThis.__GRAVITYBOX_HUD_BOOT__ === boot) {
+        delete globalThis.__GRAVITYBOX_HUD_BOOT__;
+      }
     },
   };
+  const guards = createHudStandaloneGuards(hudApi, boot);
+  hudApi.setStandalone = (enabled, nextBoot) => {
+    const flag = Boolean(enabled);
+    if (globalThis.__GRAVITYBOX_HUD_BOOT__ && typeof globalThis.__GRAVITYBOX_HUD_BOOT__ === 'object') {
+      globalThis.__GRAVITYBOX_HUD_BOOT__.standalone = flag;
+    }
+    return guards.setStandalone(flag, nextBoot);
+  };
+  hudApi.isStandalone = () => guards.isStandalone();
+  if (standalone) {
+    guards.setStandalone(true, boot);
+  }
 
   globalThis.__GRAVITYBOX_HUD_V1__ = hudApi;
   globalThis.__gravityboxUpdateHudMetrics = (metrics) => manager.dispatchMetrics(metrics);

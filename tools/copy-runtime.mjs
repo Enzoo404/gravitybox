@@ -7,10 +7,11 @@ import { Script, runInNewContext } from 'node:vm';
  * 由 runtime/ 合并生成到 dist/ 的产物（无 src/*.ts 对应）。
  * tools/clean-dist.mjs 必须保留这些文件，不能当作孤儿删除。
  */
-export const GENERATED_DIST_FILES = ['engine.js'];
+export const GENERATED_DIST_FILES = ['engine.js', 'hud-runtime.js'];
 
 const HUD_RUNTIME_FILES = [
   'hud-i18n.js',
+  'hud-bootstrap.js',
   'hud-styles.js',
   'hud-popover.js',
   'hud-instance.js',
@@ -84,10 +85,14 @@ export async function copyRuntime(distUrl = new URL('../dist/', import.meta.url)
     })
   );
   const formatSource = stripEsmForClassicRuntime(await readFile(new URL('metric-format.js', distUrl), 'utf8'));
+  const engineBundle = baseSources.join('\n');
   const hudBundle = `(function bootstrapGravityBoxHud() {\n'use strict';\n${formatSource}\n${hudSources.join('\n')}\n})();`;
-  const mergedSource = [...baseSources, hudBundle].join('\n');
-  new Script(mergedSource, { filename: 'GravityBox-runtime.js' });
-  await writeFile(new URL('engine.js', distUrl), mergedSource);
+  new Script(engineBundle, { filename: 'GravityBox-engine.js' });
+  new Script(hudBundle, { filename: 'GravityBox-hud-runtime.js' });
+  await Promise.all([
+    writeFile(new URL('engine.js', distUrl), engineBundle),
+    writeFile(new URL('hud-runtime.js', distUrl), hudBundle),
+  ]);
 }
 
 function isDirectEntry() {

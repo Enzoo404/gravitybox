@@ -39,6 +39,7 @@ const requiredFiles = [
   'package-lock.json',
   'node_modules/typescript/bin/tsc',
   'runtime/engine.js',
+  'runtime/hud-bootstrap.js',
   ...(isMac ? ['native/Assistant.swift'] : []),
 ];
 for (const file of requiredFiles) {

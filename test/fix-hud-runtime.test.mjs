@@ -934,8 +934,9 @@ describe('HR-04 & HR-12 & HR-14: 多标签子分栏隔离、热升级签名、HU
     }
   });
 
-  it('HR-12: buildSig 纳入 boot.runtimeId 触发热升级替换；HUD-only 桩标记 hudOnly 并在 translationEnabled=true 重注入时被替换', () => {
+  it('HR-12: buildSig 纳入 boot.runtimeId 触发热升级替换；独立 hud-runtime 与 engine 升级协同工作', () => {
     const engineCode = readFileSync(new URL('../dist/engine.js', import.meta.url), 'utf8');
+    const hudCode = readFileSync(new URL('../dist/hud-runtime.js', import.meta.url), 'utf8');
     const doc = makeFakeDom();
     const sandbox = {
       location: { origin: 'http://127.0.0.1:9999', pathname: '/fixture', href: 'http://127.0.0.1:9999/fixture' },
@@ -963,21 +964,23 @@ describe('HR-04 & HR-12 & HR-14: 多标签子分栏隔离、热升级签名、HU
     };
     sandbox.globalThis = sandbox;
 
-    // 1. 以 translationEnabled: false 启动 HUD-only 桩 (runtimeId = 'v1')
-    sandbox.__GRAVITYBOX_BOOT__ = {
+    // 1. 以独立 hud-runtime 启动 HUD-only 模式 (runtimeId = 'v1')，无需加载 engine.js 与词典
+    sandbox.__GRAVITYBOX_HUD_BOOT__ = {
       origin: 'http://127.0.0.1:9999',
       path: '/fixture',
       runtimeId: 'v1',
-      translationEnabled: false,
       hudEnabled: true,
-      dictionary: { schema: 1, version: '1.0', entries: { Settings: '设置' } },
+      locale: 'en',
+      standalone: true,
     };
-    runInNewContext(engineCode, sandbox, { filename: 'engine-v1.js' });
-    assert.equal(sandbox.__GRAVITYBOX_ENGINE_V1__.state().hudOnly, true, 'HUD-only 桩必须在 state() 暴露 hudOnly: true');
+    runInNewContext(hudCode, sandbox, { filename: 'hud-runtime-v1.js' });
+    assert.equal(sandbox.__GRAVITYBOX_ENGINE_V1__, undefined, '独立 HUD-only 注入不应创建翻译引擎实例');
     const hudV1 = sandbox.__GRAVITYBOX_HUD_V1__;
+    assert.equal(hudV1?.active, true);
+    assert.equal(hudV1?.isStandalone?.(), true);
     assert.ok(hudV1?.__hudBuildSig.startsWith('v1:'), `buildSig 必须前缀包含 runtimeId，实得 ${hudV1?.__hudBuildSig}`);
 
-    // 2. 不调 dispose，切 runtimeId = 'v2' 且 translationEnabled = true 重注入 -> 替换 HUD-only 桩并热替换 HUD
+    // 2. 切 runtimeId = 'v2' 并叠加注入 engine.js + hud-runtime.js -> 热替换 HUD 且启动完整翻译引擎
     let v1Disposed = false;
     const origDispose = hudV1.dispose;
     hudV1.dispose = () => {
@@ -992,10 +995,20 @@ describe('HR-04 & HR-12 & HR-14: 多标签子分栏隔离、热升级签名、HU
       hudEnabled: true,
       dictionary: { schema: 1, version: '1.0', entries: { Settings: '设置' } },
     };
+    sandbox.__GRAVITYBOX_HUD_BOOT__ = {
+      origin: 'http://127.0.0.1:9999',
+      path: '/fixture',
+      runtimeId: 'v2',
+      hudEnabled: true,
+      locale: 'zh-Hans',
+      standalone: false,
+    };
     runInNewContext(engineCode, sandbox, { filename: 'engine-v2.js' });
-    assert.equal(sandbox.__GRAVITYBOX_ENGINE_V1__.state().hudOnly, undefined, 'HUD-only 桩必须被完整翻译引擎替换');
+    runInNewContext(hudCode, sandbox, { filename: 'hud-runtime-v2.js' });
+    assert.equal(sandbox.__GRAVITYBOX_ENGINE_V1__.state().hudOnly, undefined, '完整模式必须运行翻译引擎');
     assert.equal(typeof sandbox.__GRAVITYBOX_ENGINE_V1__.toggleLanguage, 'function');
     assert.equal(v1Disposed, true, 'runtimeId 变更时必须 dispose 旧 HUD 并热替换');
+    assert.equal(sandbox.__GRAVITYBOX_HUD_V1__.isStandalone(), false, '共存模式下应把路由守卫交回 engine');
     assert.ok(sandbox.__GRAVITYBOX_HUD_V1__.__hudBuildSig.startsWith('v2:'));
     sandbox.__GRAVITYBOX_ENGINE_V1__.dispose();
   });

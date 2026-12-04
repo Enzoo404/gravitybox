@@ -634,5 +634,177 @@ describeContractGroup("连接与控制 · debug-port-missing", { concurrency: fa
     }
     assert.equal(evalCalls, 0);
   });
+
+  test('D6-1: 四态按需注入与零词典纯 HUD 通道（hudOnly / translationOnly / full 热切换）', async () => {
+    const dict = dictionaryFromEntries({ Settings: '设置', __SENTINEL_DICT_ENTRY__: '哨兵译文' });
+    let bundleReads = 0;
+    const ctrl = new Controller({
+      appPath: '/tmp/gb-d6-1-nonexistent.app',
+      profile: '/tmp/gb-d6-1-profile',
+      dictionary: dict,
+      initiallyPaused: true,
+      hudEnabled: true,
+      fixture: { port: 19999, origin: 'http://127.0.0.1:19999' },
+      discoverEndpoint: async () => undefined,
+      isAppRunning: async () => false,
+      onStatus: () => {},
+    });
+    ctrl.engine = '/*__ENGINE_MARKER__*/';
+    ctrl.runtimeId = 'eng-v1';
+    ctrl.hudRuntime = '/*__HUD_RUNTIME_MARKER__*/';
+    ctrl.hudRuntimeId = 'hud-v1';
+    ctrl.bundleCache = {
+      read: async () => {
+        bundleReads += 1;
+        return { hash: '0'.repeat(64), cacheHit: true };
+      },
+    };
+
+    const evaluated = [];
+    const registeredScripts = [];
+    let hudMounted = false;
+    let engineMounted = false;
+    const session = {
+      targetId: 'page-d6-1',
+      url: 'http://127.0.0.1:19999/fixture',
+      contextId: 33,
+      navigationGeneration: 0,
+      sourceKind: 'local',
+      detaching: false,
+      updateChain: Promise.resolve(),
+      cdp: {
+        send: async (method, params) => {
+          if (method === 'Page.getFrameTree') {
+            return { frameTree: { frame: { id: 'main', url: 'http://127.0.0.1:19999/fixture' } } };
+          }
+          if (method === 'Page.createIsolatedWorld') {
+            return { executionContextId: 33 };
+          }
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') {
+            registeredScripts.push(params.source);
+            return { identifier: `reg-${registeredScripts.length}` };
+          }
+          return {};
+        },
+        evaluate: async (expr) => {
+          evaluated.push(expr);
+          if (expr.includes('/*__HUD_RUNTIME_MARKER__*/')) hudMounted = true;
+          if (expr.includes('/*__ENGINE_MARKER__*/')) engineMounted = true;
+          if (expr.includes('__GRAVITYBOX_ENGINE_V1__?.dispose')) engineMounted = false;
+          if (expr.includes('__GRAVITYBOX_HUD_V1__?.dispose')) hudMounted = false;
+          if (expr.includes('globalThis.__GRAVITYBOX_HUD_V1__ ? { active:')) {
+            return hudMounted ? { active: true, runtimeId: 'hud-v1' } : null;
+          }
+          if (expr === 'globalThis.__GRAVITYBOX_ENGINE_V1__?.state()') {
+            return engineMounted
+              ? { active: true, version: dict.version, runtimeId: 'eng-v1', languageMode: 'zh' }
+              : undefined;
+          }
+          return true;
+        },
+        close: () => {},
+      },
+    };
+    ctrl.pages.set('page-d6-1', session);
+
+    try {
+      // 1. hudOnly 通道：只注 hud-runtime，不注 engine、不序列化词典、不读 bundleCache
+      await ctrl.queueBootstrap(session, false);
+      assert.equal(bundleReads, 0, 'hudOnly 模式不得触发 bundleCache.read');
+      assert.equal(hudMounted, true, 'hudOnly 模式必须挂载 HUD');
+      assert.equal(engineMounted, false, 'hudOnly 模式不得注入翻译引擎');
+      assert.equal(
+        evaluated.some((e) => e.includes('/*__HUD_RUNTIME_MARKER__*/') && e.includes('__GRAVITYBOX_HUD_BOOT__')),
+        true,
+        'hudOnly 模式必须通过 __GRAVITYBOX_HUD_BOOT__ 注入独立 hud-runtime'
+      );
+      assert.equal(
+        evaluated.some((e) => e.includes('/*__ENGINE_MARKER__*/') || e.includes('__SENTINEL_DICT_ENTRY__')),
+        false,
+        'hudOnly 模式注入载荷严禁携带 engine.js 或词典数据'
+      );
+
+      // 2. hudOnly -> full (resume)：补注 engine.js，复用已活跃同版本 HUD（不重复注入 hud-runtime）
+      evaluated.length = 0;
+      registeredScripts.length = 0;
+      await ctrl.resume();
+      assert.equal(engineMounted, true, 'resume 后必须启动翻译引擎');
+      assert.equal(hudMounted, true, 'resume 后活跃 HUD 必须持续在线');
+      assert.equal(
+        evaluated.some((e) => e.includes('/*__ENGINE_MARKER__*/') && e.includes('__SENTINEL_DICT_ENTRY__')),
+        true,
+        'full 模式必须注入 engine.js 与词典'
+      );
+      assert.equal(
+        evaluated.some((e) => e.includes('/*__HUD_RUNTIME_MARKER__*/')),
+        false,
+        '同版本 HUD 已活跃时，hudOnly -> full 不应重复注入 hud-runtime.js'
+      );
+      assert.equal(
+        evaluated.some((e) => e.includes('setStandalone?.(false)')),
+        true,
+        '切入 full 模式时必须交回独立路由守卫'
+      );
+
+      // 3. full -> translationOnly (configureHud(false))：卸载 HUD，且新文档注册不再带 hud-runtime
+      evaluated.length = 0;
+      registeredScripts.length = 0;
+      await ctrl.configureHud(false);
+      assert.equal(hudMounted, false, '关闭 HUD 后必须卸载 HUD 实例');
+      assert.equal(engineMounted, true, '关闭 HUD 不得影响翻译引擎');
+      assert.equal(
+        registeredScripts.at(-1)?.includes('/*__HUD_RUNTIME_MARKER__*/'),
+        false,
+        'translationOnly 模式的文档注册不得携带 hud-runtime.js'
+      );
+      assert.equal(
+        registeredScripts.at(-1)?.includes('/*__ENGINE_MARKER__*/'),
+        true,
+        'translationOnly 模式的文档注册必须保留 engine.js'
+      );
+
+      // 4. translationOnly -> full (configureHud(true))：按需补注 hud-runtime，不重注 engine.js
+      evaluated.length = 0;
+      registeredScripts.length = 0;
+      await ctrl.configureHud(true);
+      assert.equal(hudMounted, true, '开启 HUD 必须按需补注 hud-runtime');
+      assert.equal(
+        evaluated.some((e) => e.includes('/*__HUD_RUNTIME_MARKER__*/')),
+        true,
+        '从 translationOnly 切回 full 必须补注 hud-runtime.js'
+      );
+      assert.equal(
+        evaluated.some((e) => e.includes('/*__ENGINE_MARKER__*/')),
+        false,
+        '按需开启 HUD 不得重复注入 engine.js'
+      );
+
+      // 5. full -> hudOnly (pause)：卸载翻译引擎并原地复用 HUD，切入 standalone 守卫
+      evaluated.length = 0;
+      registeredScripts.length = 0;
+      await ctrl.pause();
+      assert.equal(engineMounted, false, 'pause 后必须卸载翻译引擎');
+      assert.equal(hudMounted, true, 'pause 切入 hudOnly 后 HUD 必须保留');
+      assert.equal(
+        evaluated.some((e) => e.includes('setStandalone?.(true)')),
+        true,
+        '切入 hudOnly 时必须原地接管独立路由与焦点守卫'
+      );
+      assert.equal(
+        evaluated.some((e) => e.includes('/*__HUD_RUNTIME_MARKER__*/')),
+        false,
+        '同版本 HUD 已活跃时，full -> hudOnly 应原地交接，不重注 hud-runtime.js'
+      );
+      assert.equal(
+        registeredScripts.at(-1)?.includes('/*__ENGINE_MARKER__*/') ||
+          registeredScripts.at(-1)?.includes('__SENTINEL_DICT_ENTRY__'),
+        false,
+        'hudOnly 模式的文档注册严禁包含 engine.js 或词典'
+      );
+    } finally {
+      ctrl.pages.clear();
+      await ctrl.stop();
+    }
+  });
 });
 

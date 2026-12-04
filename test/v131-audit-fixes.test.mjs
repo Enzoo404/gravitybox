@@ -3127,9 +3127,10 @@ test('v1.3.1 全量审计收口回归：并发刷新取消隔离、Controller �
   await controller.probeRemoteSessions({ includeQuota: true, cacheTtlMs: 5_000 });
   assert.equal(rpcCallSeq, 3, 'cacheTtlMs=5000 must treat 10s-old remote quota observation as expired');
 
-  // 3) hudOnly mode change in queueBootstrap & runtime/engine.js translationEnabled recovery guard
+  // 3) hudOnly standalone path in queueBootstrap & runtime/engine.js translationEnabled recovery guard
   const ctrlSrc = await readFile(join(process.cwd(), 'src/controller.ts'), 'utf8');
-  assert.match(ctrlSrc, /const hudOnlyModeChanged = Boolean\(previous\?\.hudOnly\) !== this\.paused/);
+  assert.match(ctrlSrc, /private get hudOnly\(\) \{ return this\.paused && this\.hudEnabled; \}/);
+  assert.match(ctrlSrc, /if \(this\.hudOnly\)/);
   assert.match(ctrlSrc, /hudTransitionTask = session\.updateChain\.catch\(\(\) => \{\}\)\.then/);
   const engineSrc = await readFile(join(process.cwd(), 'runtime/engine.js'), 'utf8');
   assert.match(engineSrc, /state\?\.\(\)\?\.hudOnly === true/);

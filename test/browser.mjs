@@ -168,7 +168,8 @@ try {
     await command('pause');
     assert.equal(await main.evaluate('document.querySelector("#own-project").classList.contains("gravitybox-project-name")'),false);
     assert.equal(await main.evaluate('document.querySelector("#external-project").classList.contains("gravitybox-project-name")'),true);
-    assert.equal(await main.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__.getLanguageMode()',ctx.executionContextId),'en');
+    assert.equal(await main.evaluate('globalThis.__GRAVITYBOX_ENGINE_V1__',ctx.executionContextId),undefined);
+    assert.equal(await main.evaluate('globalThis.__GRAVITYBOX_HUD_V1__?.active === true && globalThis.__GRAVITYBOX_HUD_V1__?.manager?.languageMode === "en"',ctx.executionContextId),true);
     await main.evaluate('document.querySelector("#own-project").remove();document.querySelector("#external-project").remove()');await command('resume');await until(async()=>await text(main,'#settings')==='设置');
   });
   await check('聊天、代码、输入框、终端、标题及未知区域保持英文', async () => {
@@ -3502,6 +3503,61 @@ ${engine}`,auth.executionContextId);assert.equal(await cdp.evaluate('!!globalThi
       cdp?.close();
       if (target?.targetId) await browserCommand('Target.closeTarget', { targetId: target.targetId }).catch(error => { chromeErrors += '\nTarget cleanup: ' + error.message; });
     }
+  });
+  await check('纯 HUD 轻量注入模式（hud-runtime.js）：零引擎挂载、独立 SPA 路由守卫与 pause/resume 热切换无闪烁', async () => {
+    const hudRuntime = await readFile(join(root, 'dist/hud-runtime.js'), 'utf8');
+    let target;
+    let cdp;
+    try {
+      ({ target, cdp } = await openIsolatedPage('/customizations'));
+      const tree = await cdp.send('Page.getFrameTree');
+      const ctx = await cdp.send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: 'GRAVITYBOX-hud-standalone-test' });
+      await cdp.evaluate(`document.body.innerHTML = ${JSON.stringify(
+        '<div data-testid="conversation-view" style="position:relative;width:720px;height:280px;">' +
+          '<button id="hud-only-btn" type="button">Settings</button>' +
+          '<div data-testid="agent-input-box"><textarea placeholder="Ask anything"></textarea></div>' +
+        '</div>'
+      )}`);
+      await cdp.evaluate(
+        `globalThis.__GRAVITYBOX_HUD_BOOT__=${JSON.stringify({ origin, path: '/customizations', runtimeId: 'standalone-e2e', hudEnabled: true, locale: 'en', standalone: true })};\n${hudRuntime}`,
+        ctx.executionContextId
+      );
+      await until(async () => await cdp.evaluate('Boolean(globalThis.__GRAVITYBOX_HUD_V1__?.active)', ctx.executionContextId), 5000, 'standalone HUD active');
+      assert.equal(await cdp.evaluate('Boolean(globalThis.__GRAVITYBOX_ENGINE_V1__)', ctx.executionContextId), false, '纯 HUD 模式不得注入 __GRAVITYBOX_ENGINE_V1__');
+      assert.equal(await cdp.evaluate('globalThis.__GRAVITYBOX_HUD_V1__.isStandalone()', ctx.executionContextId), true, '独立模式必须开启 standalone 路由与焦点守卫');
+      assert.equal(await text(cdp, '#hud-only-btn'), 'Settings', '纯 HUD 模式不得改动任何页面英文文案');
+      await until(async () => await cdp.evaluate(`Boolean(document.querySelector('#__gravitybox_hud_host__')?.shadowRoot)`), 5000, 'standalone HUD shadow host');
+
+      // 独立 SPA 路由守卫：切入 /login 自动隐藏 HUD，回到正常路由自动恢复
+      await cdp.evaluate(`history.pushState(null, '', '/login')`);
+      await until(async () => await cdp.evaluate('globalThis.__GRAVITYBOX_HUD_V1__?.manager?.routeExcluded === true', ctx.executionContextId), 3000, 'standalone routeExcluded=true on /login');
+      await cdp.evaluate(`history.pushState(null, '', '/customizations')`);
+      await until(async () => await cdp.evaluate('globalThis.__GRAVITYBOX_HUD_V1__?.manager?.routeExcluded === false', ctx.executionContextId), 3000, 'standalone routeExcluded=false on /customizations');
+      await cdp.evaluate('globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.()', ctx.executionContextId);
+    } finally {
+      cdp?.close();
+      if (target?.targetId) await browserCommand('Target.closeTarget', { targetId: target.targetId }).catch(error => { chromeErrors += '\nTarget cleanup: ' + error.message; });
+    }
+
+    // 真实 Controller pause (full -> hudOnly) 与 resume (hudOnly -> full) 端到端切换
+    const mainTree = await main.send('Page.getFrameTree');
+    const mainCtx = await main.send('Page.createIsolatedWorld', { frameId: mainTree.frameTree.frame.id, worldName: 'GRAVITYBOX-localization-v1' });
+    await main.evaluate('globalThis.__GRAVITYBOX_HUD_V1__ && (globalThis.__GRAVITYBOX_HUD_V1__.__gbIdentityTag = "keep-alive-hud")', mainCtx.executionContextId);
+    await command('pause');
+    await until(async () => (await status()).mode === 'paused', 8000, 'paused mode');
+    await until(async () => (await text(main, '#settings')) === 'Settings', 8000, 'restored English after pause');
+    assert.equal(await main.evaluate('Boolean(globalThis.__GRAVITYBOX_ENGINE_V1__)', mainCtx.executionContextId), false, 'pause 进入 hudOnly 后必须卸载翻译引擎');
+    assert.equal(await main.evaluate('globalThis.__GRAVITYBOX_HUD_V1__?.active === true', mainCtx.executionContextId), true, 'pause 进入 hudOnly 后 HUD 必须持续在线');
+    assert.equal(await main.evaluate('globalThis.__GRAVITYBOX_HUD_V1__?.isStandalone?.() === true', mainCtx.executionContextId), true, 'pause 进入 hudOnly 后必须接管独立守卫');
+    assert.equal(await main.evaluate('globalThis.__GRAVITYBOX_HUD_V1__?.__gbIdentityTag', mainCtx.executionContextId), 'keep-alive-hud', 'full -> hudOnly 切换不得销毁重建 HUD 实例');
+
+    await command('resume');
+    await until(async () => (await status()).mode === 'connected', 8000, 'connected mode after resume');
+    await until(async () => (await text(main, '#settings')) === '设置', 8000, 're-translated after resume');
+    assert.equal(await main.evaluate('Boolean(globalThis.__GRAVITYBOX_ENGINE_V1__?.state?.()?.active)', mainCtx.executionContextId), true, 'resume 后必须恢复翻译引擎');
+    assert.equal(await main.evaluate('globalThis.__GRAVITYBOX_HUD_V1__?.active === true', mainCtx.executionContextId), true, 'resume 后 HUD 必须持续在线');
+    assert.equal(await main.evaluate('globalThis.__GRAVITYBOX_HUD_V1__?.isStandalone?.() === false', mainCtx.executionContextId), true, 'resume 后应将路由守卫交回 engine');
+    assert.equal(await main.evaluate('globalThis.__GRAVITYBOX_HUD_V1__?.__gbIdentityTag', mainCtx.executionContextId), 'keep-alive-hud', 'hudOnly -> full 切换不得销毁重建 HUD 实例');
   });
   const resources = (await execute('/bin/ps', ['-p', String(backend.pid), '-o', 'rss=,%cpu=,time='])).stdout.trim();
   const finalStatus = await status();

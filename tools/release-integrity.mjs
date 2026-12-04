@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { releaseDmgName } from './native-target.mjs';
+import { GENERATED_DIST_FILES } from './copy-runtime.mjs';
 
 /** Dictionary maintenance files are neither release inputs nor packaged resources. */
 export function includeDictionaryPath(path) {
@@ -290,7 +291,7 @@ export async function listCompiledScripts(root) {
     }
   }
   await walk();
-  return results.concat('engine.js').sort();
+  return results.concat(GENERATED_DIST_FILES).sort();
 }
 
 export async function collectReleaseArtifacts(root) {

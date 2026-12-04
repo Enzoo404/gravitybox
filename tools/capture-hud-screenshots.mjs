@@ -431,7 +431,7 @@ async function until(fn, timeout = 8000, label = 'condition') {
 
 export async function captureHudScreenshots({ outDir = defaultOutDir } = {}) {
   await mkdir(outDir, { recursive: true });
-  const engineCode = await readFile(join(root, 'dist', 'engine.js'), 'utf8');
+  const hudRuntimeCode = await readFile(join(root, 'dist', 'hud-runtime.js'), 'utf8');
   const chromeBin = resolveChromeBinary();
   const profileDir = await mkdtemp(join(tmpdir(), 'gb-hud-shot-'));
 
@@ -511,26 +511,20 @@ export async function captureHudScreenshots({ outDir = defaultOutDir } = {}) {
             `${fileName} ready`
           );
 
-          const bootPayload = {
+          const hudBootPayload = {
             origin,
             path: '/',
-            dictionary: { version: '2.38.0', entries: {} },
-            conservative: true,
             runtimeId: `hud-shot-${fileName}`,
-            shortcutEnabled: false,
             hudEnabled: true,
-            translationEnabled: false,
-            languageMode: locale === 'en' ? 'en' : 'zh',
             locale,
-            shellValidated: true,
+            standalone: true,
           };
 
           await cdp.evaluate(`(() => {
-            delete globalThis.__GRAVITYBOX_ATTACH_DEEP_SCAN__;
             delete globalThis.__GRAVITYBOX_ATTACH_HUD__;
-            globalThis.__GRAVITYBOX_BOOT__ = ${JSON.stringify(bootPayload)};
+            globalThis.__GRAVITYBOX_HUD_BOOT__ = ${JSON.stringify(hudBootPayload)};
           })()`);
-          await cdp.evaluate(engineCode);
+          await cdp.evaluate(hudRuntimeCode);
           await cdp.evaluate(`globalThis.__GRAVITYBOX_HUD_V1__?.reconcileMounts?.()`);
           await until(() => cdp.evaluate(`Boolean(document.querySelector('#__gravitybox_hud_host__')?.shadowRoot)`), 8000, `${fileName} host`);
 

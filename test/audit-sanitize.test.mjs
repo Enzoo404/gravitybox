@@ -20,6 +20,7 @@ async function makeProject() {
   await writeFile(join(root, 'dist', 'a.js'), 'export const a = 1;\n');
   await writeFile(join(root, 'dist', 'orphan.js'), '// 无 src 对应\n');
   await writeFile(join(root, 'dist', 'engine.js'), '// copy-runtime 生成物，必须保留\n');
+  await writeFile(join(root, 'dist', 'hud-runtime.js'), '// copy-runtime 生成物，必须保留\n');
   await writeFile(join(root, 'dist', 'notes.txt'), '资源文件不得删除\n');
   return root;
 }
@@ -30,6 +31,7 @@ test('I06: planDistCleanup 只报告无 src 对应的 js，并保留白名单与
     const plan = await planDistCleanup({ projectRoot: root });
     assert.deepEqual(plan.orphans, ['orphan.js']);
     assert.ok(plan.whitelist.includes('engine.js'));
+    assert.ok(plan.whitelist.includes('hud-runtime.js'));
     assert.ok(plan.expected.includes('a.js'));
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -42,6 +44,7 @@ test('I06: cleanDist 只删孤儿，不删对应产物/白名单/资源文件', 
     assert.equal(existsSync(join(root, 'dist', 'orphan.js')), false);
     assert.equal(existsSync(join(root, 'dist', 'a.js')), true);
     assert.equal(existsSync(join(root, 'dist', 'engine.js')), true);
+    assert.equal(existsSync(join(root, 'dist', 'hud-runtime.js')), true);
     assert.equal(existsSync(join(root, 'dist', 'notes.txt')), true);
     assert.equal(await readFile(join(root, 'dist', 'notes.txt'), 'utf8'), '资源文件不得删除\n');
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -80,7 +83,8 @@ test('I06: 真实仓库 dry-run 只把无对应文件的 js 当孤儿（engine.j
   assert.ok(plan.expected.includes('main.js'));
   assert.ok(plan.expected.includes('ipc-idempotency.js'));
   assert.ok(!plan.orphans.includes('engine.js'), 'engine.js 是 copy-runtime 产物，不能当孤儿');
-  assert.deepEqual(GENERATED_DIST_FILES, ['engine.js']);
+  assert.ok(!plan.orphans.includes('hud-runtime.js'), 'hud-runtime.js 是 copy-runtime 产物，不能当孤儿');
+  assert.deepEqual(GENERATED_DIST_FILES, ['engine.js', 'hud-runtime.js']);
   // 历史孤儿 client-sync.js：clean 之后应不再出现；仍存在时必须被识别。
   if (existsSync(join(repo, 'dist', 'client-sync.js'))) assert.deepEqual(plan.orphans, ['client-sync.js']);
   else assert.deepEqual(plan.orphans, []);
