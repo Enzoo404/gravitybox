@@ -6,6 +6,13 @@
 
 ## [Unreleased]
 
+<!--
+发版前待办（处理完成后删除本注释；不属于发布说明）：
+1. Windows 依赖：在 windows/app/src-tauri 运行 `cargo update -p cookie --precise 0.18.3`（RUSTSEC-2026-0594，cookie 经 tauri / wry 传递引入；仅改 Cargo.lock，需 Windows CI 验证编译；cargo-audit 已装在本机，可复跑 `cargo audit`）。完成后在下方 Fixed 补一条依赖更新说明。
+2. 运行时引擎与 CHANGELOG 的两个本地提交尚未推送；按双端草稿发版流程先推 main，待 ci.yml 与 ci-windows.yml 双端全绿后再打标。
+3. 刷新验收摘要与 .cache/verified-release.json，`npm run verify` 严格复核；本地旧 DMG 与暂存包已清理，需重新打包。
+-->
+
 ### Fixed
 - **上下文窗口浮层词条误译**：`dict/base.json` 将 `Free`（未占用的上下文空间）误译为「免费」，现改为「空闲」；该词条属于纯数据词典，经热同步即可生效，无需升级应用。
 - **上下文窗口浮层「用量」面板未汉化**：该面板位于 `data-testid="model-quota-panel"` 容器内，原先被「含 `model` 的容器受保护」规则整体拦截。运行时汉化引擎现仅对其中的固定标签（`Usage`、分组名、`Weekly limit`、`5h limit`、`% left`、`Resets in …`）放行，模型名、正文与显式保护节点仍保持原样，并补充浏览器回归用例；该修复位于运行时引擎，随下一个应用版本发布后生效。
