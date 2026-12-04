@@ -806,5 +806,54 @@ describeContractGroup("连接与控制 · debug-port-missing", { concurrency: fa
       await ctrl.stop();
     }
   });
+
+  test('D6-2: PreflightProbe 在无汉化引擎时仍拦截未发送草稿，且底座/HUD/预检与汉化模块零耦合', async () => {
+    const { MAINTENANCE_PREFLIGHT_PROBE_SCRIPT } = await import('../dist/controller/preflight-probe.js');
+    const vm = await import('node:vm');
+
+    // 1. 构造无 __GRAVITYBOX_ENGINE_V1__ 的 DOM 沙箱，验证存在未发送草稿时返回 busy=true
+    const makeDomSandbox = ({ draftValue }) => {
+      const textarea = {
+        type: 'textarea',
+        readOnly: false,
+        disabled: false,
+        value: draftValue,
+        textContent: '',
+        getClientRects: () => [{ width: 200, height: 40 }],
+        getAttribute: () => '',
+        closest: () => null,
+      };
+      const sandbox = {
+        document: {
+          querySelectorAll: (sel) => (sel.includes('textarea') ? [textarea] : []),
+        },
+        getComputedStyle: () => ({ visibility: 'visible', display: 'block', opacity: '1' }),
+      };
+      sandbox.globalThis = sandbox;
+      return sandbox;
+    };
+
+    const busyState = vm.runInNewContext(MAINTENANCE_PREFLIGHT_PROBE_SCRIPT, makeDomSandbox({ draftValue: 'unsent draft' }));
+    assert.equal(busyState.busy, true, '无 __GRAVITYBOX_ENGINE_V1__ 时必须识别未发送草稿');
+    assert.equal(busyState.draft, true);
+
+    const idleState = vm.runInNewContext(MAINTENANCE_PREFLIGHT_PROBE_SCRIPT, makeDomSandbox({ draftValue: '   ' }));
+    assert.equal(idleState.busy, false, '空白草稿且无弹窗/流式时应放行维护预检');
+
+    // 2. 验证核心模块单向隔离：CDP 底座、HUD、SSH 注册表、预检探针均不得 import 汉化领域模块
+    for (const rel of [
+      'src/controller/cdp-session-manager.ts',
+      'src/controller/hud-coordinator.ts',
+      'src/controller/preflight-probe.ts',
+      'src/controller/remote-session-registry.ts',
+    ]) {
+      const src = await readFile(join(process.cwd(), rel), 'utf8');
+      assert.doesNotMatch(
+        src,
+        /from ['"]\.\.?\/(?:localization-coordinator|bundle-cache|bundle|coverage|deep-scan|dictionary|candidates|plugin-catalog)\.js['"]/,
+        `${rel} 不得依赖汉化/词典/扫包模块`
+      );
+    }
+  });
 });
 
