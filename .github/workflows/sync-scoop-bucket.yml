@@ -31,6 +31,7 @@ jobs:
       RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
     steps:
       - name: Validate Tag & Token
+        id: guard
         shell: bash
         run: |
           set -euo pipefail
@@ -39,21 +40,32 @@ jobs:
             exit 1
           }
           if [ -z "$BUCKET_TOKEN" ]; then
-            echo "缺少 Secret SCOOP_BUCKET_TOKEN，无法推送至 Enzoo404/scoop-bucket" >&2
-            exit 1
+            # 公开 Release 自动触发时缺少令牌属于“尚未启用 Scoop 自动同步”，仅告警并跳过，避免每次发版都发失败邮件；
+            # 手动派发则必须显式失败，防止误以为已同步。
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              echo "缺少 Secret SCOOP_BUCKET_TOKEN，无法推送至 Enzoo404/scoop-bucket" >&2
+              exit 1
+            fi
+            echo "::warning title=Scoop 同步已跳过::未配置 Secret SCOOP_BUCKET_TOKEN，已跳过 ${RELEASE_TAG} 的自动同步；配置后可在 Actions 中手动派发 Sync Scoop Bucket（tag=${RELEASE_TAG}）补同步。"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
 
       - name: Checkout Main Repository
+        if: steps.guard.outputs.enabled == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: main-repo
 
       - name: Setup Node.js 22
+        if: steps.guard.outputs.enabled == 'true'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
 
       - name: Verify Published Release State & Download Windows Assets
+        if: steps.guard.outputs.enabled == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -110,6 +122,7 @@ jobs:
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Checkout Scoop Bucket Repository
+        if: steps.guard.outputs.enabled == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: Enzoo404/scoop-bucket
@@ -117,6 +130,7 @@ jobs:
           path: bucket-repo
 
       - name: Render & Verify bucket/gravitybox.json
+        if: steps.guard.outputs.enabled == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -136,6 +150,7 @@ jobs:
             --check
 
       - name: Commit & Push Updated Manifest
+        if: steps.guard.outputs.enabled == 'true'
         working-directory: bucket-repo
         shell: bash
         run: |

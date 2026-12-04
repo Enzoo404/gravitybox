@@ -572,6 +572,32 @@ function isRecentTransitionRollback({ entry, officialValid, official, litellm, n
   return null;
 }
 
+/**
+ * 官网页面常在促销期结束后仍保留旧促销价与截止日脚注（如 “through November 30, 2026”）。
+ * 若截止日已过、本地已有以该日结束的历史区间，且官网报价恰好等于该历史区间价格，
+ * 说明官网展示的是已过期的促销价而非当前价：本地区间表早已排期并切换，不应再触发价格漂移黄灯。
+ * 过渡宽限期内（72h）仍保持由 isRecentTransitionRollback 人工复核的既有保守行为。
+ */
+export function isStaleExpiredPromoQuote({ entry, official, nowMs = Date.now() }) {
+  const promoDate = normalizeIsoDateOnly(official?.promoValidUntil);
+  if (!promoDate) return false;
+  const promoEndMs = Date.parse(`${promoDate}T23:59:59Z`);
+  if (!Number.isFinite(promoEndMs) || promoEndMs + 1000 > nowMs) return false;
+  if (getRecentlyExpiredPrevInterval(entry, nowMs)) return false;
+  const intervals = Array.isArray(entry) ? entry : entry?.intervals;
+  if (!Array.isArray(intervals) || intervals.length < 2) return false;
+  const active = findActiveIntervalWithGapTolerance(intervals, nowMs);
+  if (!active) return false;
+  const expired = intervals.find(
+    (iv) => iv && iv !== active && typeof iv.validUntil === 'string' && iv.validUntil.startsWith(promoDate)
+  );
+  if (!expired) return false;
+  return (
+    tupleMatchesRate(expired, official.inputPer1M, official.outputPer1M, official.cachedPer1M, official.cacheWritePer1M) &&
+    tierMatchesRate(expired, true, official, null)
+  );
+}
+
 export function hasPendingFutureInterval(entry, nowMs = Date.now()) {
   const intervals = Array.isArray(entry) ? entry : entry?.intervals;
   if (!Array.isArray(intervals)) return false;
@@ -856,7 +882,7 @@ function buildGeminiGenerationConfig(model) {
   return generationConfig;
 }
 
-export async function extractPricesWithGemini({ url, vendor, cleanText, targetModels, apiKey, model = process.env.GEMINI_MODEL || 'gemini-3.8-flash', fetchImpl = fetch }) {
+export async function extractPricesWithGemini({ url, vendor, cleanText, targetModels, apiKey, model = process.env.GEMINI_MODEL || 'gemini-3.8-flash', fetchImpl = fetch, nowMs = Date.now() }) {
   const modelListText = targetModels
     .map((m) => `- catalogKey: "${m.key}", displayName: "${m.displayName}"`)
     .join('\n');
@@ -865,6 +891,7 @@ export async function extractPricesWithGemini({ url, vendor, cleanText, targetMo
     `You are auditing official LLM API pricing from ${vendor} (${url}).`,
     'Extract ONLY standard pay-as-you-go Global/Standard API text token pricing in USD per 1M tokens.',
     'Ignore Batch API, Provisioned Throughput, regional premiums, audio/image/video modalities, and deprecated models unless listed below.',
+    `Today's date is ${new Date(nowMs).toISOString().slice(0, 10)} (UTC). If a promotional rate's stated end date is before today and the page states the standard list prices, report the standard list prices as the current inputPer1M/outputPer1M/cachedPer1M and do NOT set promoValidUntil; if the page does not state them, still set promoValidUntil so the expired promo can be recognized.`,
     'If a model has single-threshold long-context tiered pricing (e.g. >100k or >200k tokens), record base rates in inputPer1M/outputPer1M/cachedPer1M/cacheWritePer1M, set hasContextTiers=true and contextThresholdTokens (integer token threshold), record high-tier rates in tierInputPer1M/tierOutputPer1M/tierCachedPer1M/tierCacheWritePer1M, and include a verbatim tierEvidenceQuote containing the threshold and $-prefixed tier prices. If there are 2 or more separate context tier breakpoints, set hasMultipleContextTiers=true.',
     'If a model has a limited-time promotional rate with an explicit end date, set promoValidUntil (YYYY-MM-DD); if the page also explicitly states the post-promotion standard list prices, populate postPromoInputPer1M/postPromoOutputPer1M/postPromoCachedPer1M/postPromoCacheWritePer1M and include a verbatim promoEvidenceQuote containing the end date and $-prefixed standard prices.',
     'Also extract any NEW flagship chat models on this page that are not in the target list below (leave catalogKey empty for genuinely new models).',
@@ -950,13 +977,18 @@ export function evaluateModelConsensus({
   const local = resolveCurrentRate(localEntry, nowMs);
   if (!local) return { key, status: 'unchanged' };
 
-  const officialValid =
+  const officialValidRaw =
     official &&
     official.confidence !== 'low' &&
     Number.isFinite(official.inputPer1M) &&
     official.inputPer1M > 0 &&
     Number.isFinite(official.outputPer1M) &&
     official.outputPer1M > 0;
+  // 官网仍展示已过期促销价：忽略该报价，仅按 LiteLLM 与本地当前区间比对（避免每日误报黄灯）。
+  const officialStalePromo = Boolean(
+    officialValidRaw && isStaleExpiredPromoQuote({ entry: localEntry, official, nowMs })
+  );
+  const officialValid = officialStalePromo ? false : officialValidRaw;
 
   const localPrimaryTier =
     Array.isArray(local.contextTiers) && local.contextTiers.length > 0 ? local.contextTiers[0] : null;
@@ -1034,7 +1066,7 @@ export function evaluateModelConsensus({
       litellmTierDiffers);
 
   if (!officialDiffers && !litellmDiffers) {
-    return { key, status: 'unchanged', local, official, litellm, openrouter };
+    return { key, status: 'unchanged', local, official, litellm, openrouter, ...(officialStalePromo ? { officialStalePromo: true } : {}) };
   }
 
   if (isAccountedByFutureInterval({ local, entry: localEntry, officialValid, official, litellm, nowMs })) {
@@ -1051,7 +1083,11 @@ export function evaluateModelConsensus({
   const officialSelfVerified = Boolean(
     officialValid && official.confidence === 'high' && official.evidenceVerified === true
   );
-  if (!officialValid) reasons.push('官网未抓到高/中置信度有效价格（仅 LiteLLM 存在偏移）');
+  if (officialStalePromo) {
+    reasons.push(`官网仍展示已过期促销价（截止 ${normalizeIsoDateOnly(official.promoValidUntil)}），已忽略；仅 LiteLLM 存在偏移`);
+  } else if (!officialValid) {
+    reasons.push('官网未抓到高/中置信度有效价格（仅 LiteLLM 存在偏移）');
+  }
   if (!litellm && !officialSelfVerified) reasons.push('LiteLLM 缺少对应通道报价（且官网证据未通过原文核验）');
 
   if (officialValid && !litellm) {

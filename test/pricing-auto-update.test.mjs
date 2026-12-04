@@ -15,6 +15,7 @@ import {
   extractCleanPricingText,
   extractPricesWithGemini,
   hasSemanticCatalogChanges,
+  isStaleExpiredPromoQuote,
   normalizeUpstreamModelKey,
   parseAntigravityHostModels,
   parseLiteLlmRates,
@@ -218,6 +219,65 @@ test('共识门禁：双源一致放行 green，分歧/孤证/越界波动/未�
     nowMs: Date.parse('2026-11-19T02:00:00Z'),
   });
   assert.equal(neonScheduledExpected.status, 'unchanged');
+});
+
+test('官网仍展示已过期促销价（Issue #48）：忽略过期促销报价，不再每日误报漂移黄灯', () => {
+  const carbonEntry = {
+    model: 'gemini-4-carbon',
+    input: 4,
+    output: 20,
+    cached: 0.2,
+    provenance: { validFrom: '2026-12-01T00:00:00Z', validUntil: null },
+    intervals: [
+      { model: 'gemini-4-carbon', validFrom: null, validUntil: '2026-11-30T23:59:59Z', input: 2, output: 10, cached: 0.1 },
+      { model: 'gemini-4-carbon', validFrom: '2026-12-01T00:00:00Z', validUntil: null, input: 4, output: 20, cached: 0.2 },
+    ],
+  };
+  const stalePromoOfficial = {
+    officialModelName: 'Gemini 4 Carbon',
+    inputPer1M: 2,
+    outputPer1M: 10,
+    cachedPer1M: 0.1,
+    promoValidUntil: '2026-11-30',
+    confidence: 'high',
+    evidenceQuote: 'Gemini 4 Carbon* through November 30, 2026 $2 $10 $0.1',
+  };
+  const litellm = { input: 4, output: 20, cached: 0.2 };
+  const afterGrace = Date.parse('2026-12-04T12:00:00Z');
+
+  assert.equal(isStaleExpiredPromoQuote({ entry: carbonEntry, official: stalePromoOfficial, nowMs: afterGrace }), true);
+  const settled = evaluateModelConsensus({ key: 'gemini-4-carbon', localEntry: carbonEntry, official: stalePromoOfficial, litellm, nowMs: afterGrace });
+  assert.equal(settled.status, 'unchanged');
+  assert.equal(settled.officialStalePromo, true);
+
+  // 过渡宽限期内（72h）保持原有人工复核行为，不被本规则吞掉
+  const inGrace = Date.parse('2026-12-02T12:00:00Z');
+  assert.equal(isStaleExpiredPromoQuote({ entry: carbonEntry, official: stalePromoOfficial, nowMs: inGrace }), false);
+  assert.equal(evaluateModelConsensus({ key: 'gemini-4-carbon', localEntry: carbonEntry, official: stalePromoOfficial, litellm, nowMs: inGrace }).status, 'yellow');
+
+  // 促销尚未到期时，官网价格与本地不符仍需告警
+  assert.equal(isStaleExpiredPromoQuote({ entry: carbonEntry, official: stalePromoOfficial, nowMs: Date.parse('2026-11-20T00:00:00Z') }), false);
+
+  // 官网报价既不等于已过期区间也不等于当前价：真实漂移仍须黄灯
+  const drift = evaluateModelConsensus({
+    key: 'gemini-4-carbon',
+    localEntry: carbonEntry,
+    official: { ...stalePromoOfficial, inputPer1M: 3, outputPer1M: 15, cachedPer1M: 0.15 },
+    litellm,
+    nowMs: afterGrace,
+  });
+  assert.equal(drift.status === 'unchanged', false);
+
+  // 忽略过期促销价后，LiteLLM 若仍偏离本地当前价，依旧黄灯并给出明确原因
+  const litellmDrift = evaluateModelConsensus({
+    key: 'gemini-4-carbon',
+    localEntry: carbonEntry,
+    official: stalePromoOfficial,
+    litellm: { input: 5, output: 25, cached: 0.25 },
+    nowMs: afterGrace,
+  });
+  assert.equal(litellmDrift.status, 'yellow');
+  assert.ok(litellmDrift.reasons.some((r) => r.includes('已过期促销价')));
 });
 
 test('安全增量写入：不篡改历史区间、保持英文 provenance 无中文残留并正确递增 -rN 版本号', () => {
