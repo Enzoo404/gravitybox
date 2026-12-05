@@ -1,4 +1,4 @@
-import { lstat, readdir } from 'node:fs/promises';
+import { lstat, open, readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { bt } from '../i18n.js';
@@ -57,7 +57,32 @@ export {
 const MAX_CACHED_CONVERSATIONS = 128;
 const MAX_TERMINAL_CHILD_CACHE_ENTRIES = 512;
 const ACTIVE_DB_RECENCY_MS = 60 * 60 * 1000;
+const ACTIVE_WAL_FORCE_RECHECK_MS = 500;
+const PRICING_STAT_TTL_MS = 3_000;
+const TERMINAL_CHILD_STAT_THROTTLE_MS = 10_000;
+const MAX_BUILT_METRICS_CACHE_ENTRIES = 32;
+const SQLITE_WAL_INDEX_VERSION = 3_007_000;
 const INLINE_BLOB_LIMIT_BYTES = 65_536;
+
+async function readSqliteWalIndexHeaderHex(shmPath: string): Promise<string | null> {
+  let fh: Awaited<ReturnType<typeof open>> | null = null;
+  try {
+    fh = await open(shmPath, 'r');
+    const buf = Buffer.allocUnsafe(48);
+    const { bytesRead } = await fh.read(buf, 0, 48, 0);
+    if (bytesRead < 48) return null;
+    const vLe = buf.readUInt32LE(0);
+    const vBe = buf.readUInt32BE(0);
+    if (vLe !== SQLITE_WAL_INDEX_VERSION && vBe !== SQLITE_WAL_INDEX_VERSION) {
+      return null;
+    }
+    return buf.toString('hex');
+  } catch {
+    return null;
+  } finally {
+    await fh?.close().catch(() => {});
+  }
+}
 
 interface CachedConversationState {
   fileId: string;
@@ -65,6 +90,11 @@ interface CachedConversationState {
   size: number;
   walMtimeMs: number;
   walSize: number;
+  shmMtimeMs: number;
+  shmCtimeMs: number;
+  shmHeaderHex?: string | null;
+  lastScannedAtMs: number;
+  lastTerminalStatCheckMs?: number;
   lastStepIdx: number;
   lastGenIdx: number;
   parentMetaDigest: string;
@@ -112,11 +142,12 @@ export class ConversationMetricsEngine {
   private readonly summariesDbPath: string;
   private readonly remotePricingCachePath: string | null;
   private readonly pricingCachePath: string | null;
-  private cachedPricingTable: { key: string; table: Record<string, ApiPricingEntry> } | null = null;
+  private cachedPricingTable: { key: string; table: Record<string, ApiPricingEntry>; checkedAtMs: number } | null = null;
   private pricingResolveInFlight: Promise<Record<string, ApiPricingEntry>> | null = null;
   private hasLoadedRemotePricing = false;
   private cacheGeneration = 0;
   private pricingGeneration = 0;
+  private readonly builtMetricsCache = new Map<string, { sig: string; metrics: ConversationHudMetrics }>();
   private readonly cache = new Map<string, CachedConversationState>();
   private readonly terminalChildCache = new Map<string, CachedConversationState>();
   private readonly protectedMainDbPaths = new Map<string, number>();
@@ -147,6 +178,7 @@ export class ConversationMetricsEngine {
     this.pricingGeneration++;
     this.cachedPricingTable = null;
     this.pricingResolveInFlight = null;
+    this.builtMetricsCache.clear();
   }
 
   public getEffectivePricingTable(): Promise<Record<string, ApiPricingEntry>> {
@@ -158,28 +190,39 @@ export class ConversationMetricsEngine {
       return DEFAULT_API_PRICES;
     }
     const gen = this.pricingGeneration;
+    const nowMs = Date.now();
+    if (
+      this.cachedPricingTable &&
+      nowMs - this.cachedPricingTable.checkedAtMs < PRICING_STAT_TTL_MS
+    ) {
+      return this.cachedPricingTable.table;
+    }
     return (this.pricingResolveInFlight ??= (async () => {
       try {
         const [remoteStat, customStat] = await Promise.all([
           lstat(this.remotePricingCachePath!).catch(() => null),
           lstat(this.pricingCachePath!).catch(() => null),
         ]);
+        const checkedAtMs = Date.now();
         const key = `${remoteStat ? `${remoteStat.mtimeMs}:${remoteStat.size}` : 'none'}|${customStat ? `${customStat.mtimeMs}:${customStat.size}` : 'none'}`;
         if (key === 'none|none') {
-          if (this.pricingGeneration === gen && (this.cachedPricingTable !== null || this.hasLoadedRemotePricing)) {
-            this.cachedPricingTable = null;
-            this.hasLoadedRemotePricing = false;
-            resetAndRegisterRemoteModelMetadata({});
+          if (this.pricingGeneration === gen) {
+            if (this.hasLoadedRemotePricing) {
+              this.hasLoadedRemotePricing = false;
+              resetAndRegisterRemoteModelMetadata({});
+            }
+            this.cachedPricingTable = { key, table: DEFAULT_API_PRICES, checkedAtMs };
           }
           return DEFAULT_API_PRICES;
         }
         if (this.pricingGeneration === gen && this.cachedPricingTable?.key === key) {
+          this.cachedPricingTable.checkedAtMs = checkedAtMs;
           return this.cachedPricingTable.table;
         }
         const { billingPrices } = await loadRawPricingTable(this.remotePricingCachePath!, this.pricingCachePath!);
         if (this.pricingGeneration === gen) {
           this.hasLoadedRemotePricing = true;
-          this.cachedPricingTable = { key, table: billingPrices };
+          this.cachedPricingTable = { key, table: billingPrices, checkedAtMs };
         }
         return billingPrices;
       } catch {
@@ -190,6 +233,10 @@ export class ConversationMetricsEngine {
         }
       }
     })());
+  }
+
+  public getConversationsDir(): string {
+    return this.conversationsDir;
   }
 
   public resolveDbPath(conversationId: string): string {
@@ -313,11 +360,25 @@ export class ConversationMetricsEngine {
 
   private async readSingleDbState(
     dbPath: string,
-    selfConversationId: string
+    selfConversationId: string,
+    options?: { forceRescanIfWalActive?: boolean; allowTerminalStatThrottle?: boolean }
   ): Promise<CachedConversationState | null> {
+    if (options?.allowTerminalStatThrottle) {
+      const termCached = this.terminalChildCache.get(dbPath);
+      if (termCached && termCached.isCompactTerminalChild && !termCached.fromErrorFallback) {
+        const nowMs = Date.now();
+        const latestMtime = Math.max(termCached.mtimeMs, termCached.walMtimeMs);
+        if (
+          nowMs - latestMtime > ACTIVE_DB_RECENCY_MS &&
+          nowMs - (termCached.lastTerminalStatCheckMs ?? termCached.lastScannedAtMs) < TERMINAL_CHILD_STAT_THROTTLE_MS
+        ) {
+          return termCached;
+        }
+      }
+    }
     const pending = this.pendingReads.get(dbPath);
     if (pending) return pending;
-    const operation = this.loadSingleDbState(dbPath, selfConversationId);
+    const operation = this.loadSingleDbState(dbPath, selfConversationId, options);
     this.pendingReads.set(dbPath, operation);
     try {
       return await operation;
@@ -328,20 +389,26 @@ export class ConversationMetricsEngine {
 
   private async loadSingleDbState(
     dbPath: string,
-    selfConversationId: string
+    selfConversationId: string,
+    options?: { forceRescanIfWalActive?: boolean; allowTerminalStatThrottle?: boolean }
   ): Promise<CachedConversationState | null> {
     const cacheGen = this.cacheGeneration;
     let dbStat: { mtimeMs: number; size: number; fileId: string } | null = null;
     let walStat: { mtimeMs: number; size: number } | null = null;
+    let shmStat: { mtimeMs: number; ctimeMs: number; size: number } | null = null;
     try {
-      const st = await lstat(dbPath);
+      const [st, wst, sst] = await Promise.all([
+        lstat(dbPath),
+        lstat(`${dbPath}-wal`).catch(() => null),
+        lstat(`${dbPath}-shm`).catch(() => null),
+      ]);
       if (!st.isFile() || st.isSymbolicLink()) return null;
       dbStat = { mtimeMs: st.mtimeMs, size: st.size, fileId: `${st.dev}:${st.ino}` };
-      try {
-        const wst = await lstat(`${dbPath}-wal`);
+      if (wst && wst.isFile() && !wst.isSymbolicLink()) {
         walStat = { mtimeMs: wst.mtimeMs, size: wst.size };
-      } catch {
-        walStat = null;
+      }
+      if (sst && sst.isFile() && !sst.isSymbolicLink()) {
+        shmStat = { mtimeMs: sst.mtimeMs, ctimeMs: sst.ctimeMs, size: sst.size };
       }
     } catch {
       return null;
@@ -351,24 +418,51 @@ export class ConversationMetricsEngine {
     const existing = cached?.fileId === dbStat.fileId ? cached : undefined;
     const walMtimeMs = walStat?.mtimeMs ?? 0;
     const walSize = walStat?.size ?? 0;
+    const shmMtimeMs = shmStat?.mtimeMs ?? 0;
+    const shmCtimeMs = shmStat?.ctimeMs ?? 0;
+    const nowBeforeCheck = Date.now();
+    let shouldRecheckActiveWal = Boolean(
+      options?.forceRescanIfWalActive &&
+      walSize > 0 &&
+      existing &&
+      nowBeforeCheck - existing.lastScannedAtMs >= ACTIVE_WAL_FORCE_RECHECK_MS
+    );
+    let probedShmHeaderHex: string | null | undefined;
+    if (shouldRecheckActiveWal && shmStat && shmStat.size >= 48 && existing?.shmHeaderHex) {
+      // 直接校验 SQLite 48 字节 WalIndexHdr（含 iChange/mxFrame/aSalt/aCksum）：
+      // 若校验头与上次扫描字节一致，证明上游自上次扫描起零 WAL 帧提交，可 0.03ms 安全跳过 Worker 全前缀重扫。
+      probedShmHeaderHex = await readSqliteWalIndexHeaderHex(`${dbPath}-shm`);
+      if (probedShmHeaderHex && probedShmHeaderHex === existing.shmHeaderHex) {
+        shouldRecheckActiveWal = false;
+        existing.lastScannedAtMs = nowBeforeCheck;
+      }
+    }
 
     if (
       existing &&
       !existing.fromErrorFallback &&
+      !shouldRecheckActiveWal &&
       existing.fileId === dbStat.fileId &&
       existing.mtimeMs === dbStat.mtimeMs &&
       existing.size === dbStat.size &&
       existing.walMtimeMs === walMtimeMs &&
-      existing.walSize === walSize
+      existing.walSize === walSize &&
+      existing.shmMtimeMs === shmMtimeMs &&
+      existing.shmCtimeMs === shmCtimeMs
     ) {
       if (this.cacheGeneration === cacheGen) {
         if (existing.isCompactTerminalChild) {
+          existing.lastTerminalStatCheckMs = nowBeforeCheck;
           this.setTerminalChildCache(dbPath, existing);
         } else {
           this.setCachedState(dbPath, existing);
         }
       }
       return existing;
+    }
+
+    if (probedShmHeaderHex === undefined && walSize > 0 && shmStat && shmStat.size >= 48) {
+      probedShmHeaderHex = await readSqliteWalIndexHeaderHex(`${dbPath}-shm`);
     }
 
     const canReuseIncremental = Boolean(
@@ -878,6 +972,10 @@ export class ConversationMetricsEngine {
         size: dbStat.size,
         walMtimeMs,
         walSize,
+        shmMtimeMs,
+        shmCtimeMs,
+        shmHeaderHex: probedShmHeaderHex ?? null,
+        lastScannedAtMs: nowMs,
         lastStepIdx: lastIdx,
         lastGenIdx,
         parentMetaDigest: parentMetaReadError ? existing?.parentMetaDigest ?? '' : parentMetaDigest,
@@ -954,7 +1052,9 @@ export class ConversationMetricsEngine {
 
     const callCacheGen = this.cacheGeneration;
     const dbPath = dbPathOverride || this.resolveDbPath(conversationId);
-    const mainState = await this.readSingleDbState(dbPath, conversationId);
+    const mainState = await this.readSingleDbState(dbPath, conversationId, {
+      forceRescanIfWalActive: Boolean(isStreaming || isSubagentRunning),
+    });
     if (!mainState) {
       return buildConversationHudMetrics({
         conversationId,
@@ -1256,7 +1356,9 @@ export class ConversationMetricsEngine {
         if (wave.length === 0) continue;
         const results = await Promise.all(wave.map(async (item) => {
           try {
-            const childState = await this.readSingleDbState(item.childDbPath, item.childId);
+            const childState = await this.readSingleDbState(item.childDbPath, item.childId, {
+              allowTerminalStatThrottle: true,
+            });
             if (!childState) {
               if (item.edge.explicit) {
                 const childStat = await lstat(item.childDbPath).catch(() => null);
@@ -1607,9 +1709,14 @@ export class ConversationMetricsEngine {
       });
     }
 
-    const latestOwnModelStep = [...normalizedContextSteps]
-      .reverse()
-      .find(step => step.stepType === 15 && step.hasUsage);
+    let latestOwnModelStep: ParsedConversationStep | undefined;
+    for (let i = normalizedContextSteps.length - 1; i >= 0; i--) {
+      const candidate = normalizedContextSteps[i]!;
+      if (candidate.stepType === 15 && candidate.hasUsage) {
+        latestOwnModelStep = candidate;
+        break;
+      }
+    }
     let effectiveGenMetadata = latestOwnModelStep?.generation;
     let inheritedContextStep: ParsedConversationStep | undefined;
     let inheritedGenMetadata: ParsedGenMetadata | undefined;
@@ -1621,9 +1728,13 @@ export class ConversationMetricsEngine {
         effectiveGenMetadata = ownGens[ownGens.length - 1]?.[1];
       }
       if (!latestOwnModelStep) {
-        inheritedContextStep = [...mainState.steps]
-          .reverse()
-          .find(s => s.idx <= forkStepCutoff! && s.stepType === 15 && s.hasUsage);
+        for (let i = mainState.steps.length - 1; i >= 0; i--) {
+          const s = mainState.steps[i]!;
+          if (s.idx <= forkStepCutoff! && s.stepType === 15 && s.hasUsage) {
+            inheritedContextStep = s;
+            break;
+          }
+        }
         inheritedGenMetadata = inheritedContextStep?.generation ?? mainState.genMetadata;
       }
     } else if (!effectiveGenMetadata) {
@@ -1639,6 +1750,46 @@ export class ConversationMetricsEngine {
       : 'ready';
 
     const pricingTable = await this.resolveEffectivePricingTable();
+    const resolvedStreaming = Boolean(
+      isStreaming ||
+        (selfSummaryRunning &&
+          !(() => {
+            const tail = findLastSubstantiveStep(normalizedContextSteps);
+            if (!tail) return false;
+            if (tail.stepType === 2 && (tail.status === 3 || tail.status === 5)) return true;
+            return TERMINAL_ABORTED_STEP_STATUSES.has(tail.status);
+          })())
+    );
+    const allowActiveInference = mainIsRecent || isStreaming || effectiveSubagentRunning || selfSummaryRunning;
+    const canUseIdleMetricsCache =
+      !resolvedStreaming &&
+      !effectiveSubagentRunning &&
+      !selfSummaryRunning &&
+      !allowActiveInference &&
+      !mainState.fromErrorFallback &&
+      this.cacheGeneration === callCacheGen;
+    let idleMetricsSig = '';
+    if (canUseIdleMetricsCache) {
+      const pricingKey = this.cachedPricingTable?.key ?? 'default';
+      const childPart = verifiedChildIds.size > 0
+        ? [...verifiedChildIds].sort().map((cid) => {
+            const cPath = this.resolveDbPath(cid);
+            const st = this.cache.get(cPath) ?? this.terminalChildCache.get(cPath);
+            return st ? `${cid}:${st.fileId}:${st.mtimeMs}:${st.walMtimeMs}:${st.lastStepIdx}:${st.observedAt}` : cid;
+          }).join(',')
+        : '';
+      idleMetricsSig = `${callCacheGen}|${this.pricingGeneration}|${pricingKey}|${mainState.fileId}:${mainState.mtimeMs}:${mainState.size}:${mainState.walMtimeMs}:${mainState.walSize}:${mainState.lastStepIdx}:${mainState.lastGenIdx}:${mainState.observedAt}|${failedChildCount}|${totalSubagentSteps}|${modelId ?? ''}|${modelCapacity ?? ''}|${activityPhase ?? ''}|${dbPathOverride ?? ''}|${childPart}`;
+      const hit = this.builtMetricsCache.get(conversationId);
+      if (hit && hit.sig === idleMetricsSig) {
+        return {
+          ...hit.metrics,
+          paneSlotId,
+          sessionRevision,
+          metricsSequence,
+        };
+      }
+    }
+
     const metrics = buildConversationHudMetrics({
       conversationId,
       paneSlotId,
@@ -1649,23 +1800,14 @@ export class ConversationMetricsEngine {
       lastSuccessAt: mainState.lastSuccessAt,
       failedChildCount,
       // 传入前台流式信号（分屏子智能体无独立停止按钮时结合 summaries.db 实锤 RUNNING 且末步未完结信号保活）
-      isStreaming: Boolean(
-        isStreaming ||
-          (selfSummaryRunning &&
-            !(() => {
-              const tail = findLastSubstantiveStep(normalizedContextSteps);
-              if (!tail) return false;
-              if (tail.stepType === 2 && (tail.status === 3 || tail.status === 5)) return true;
-              return TERMINAL_ABORTED_STEP_STATUSES.has(tail.status);
-            })())
-      ),
+      isStreaming: resolvedStreaming,
       activityPhase,
       isSubagentRunning: effectiveSubagentRunning,
       runningSubagentCount: effectiveRunningSubagents,
       subagentCount: dbPathOverride ? undefined : verifiedChildIds.size,
       subagentSteps: totalSubagentSteps,
       totalStepsOverride: ownSteps.length + totalSubagentSteps,
-      allowDbActiveStepInference: mainIsRecent || isStreaming || effectiveSubagentRunning || selfSummaryRunning,
+      allowDbActiveStepInference: allowActiveInference,
       isSubagentTrajectory,
       isBtwTrajectory,
       inheritedContextStep,
@@ -1687,6 +1829,16 @@ export class ConversationMetricsEngine {
       steps: combinedSteps,
     });
 
+    if (canUseIdleMetricsCache && idleMetricsSig) {
+      if (this.builtMetricsCache.has(conversationId)) {
+        this.builtMetricsCache.delete(conversationId);
+      } else if (this.builtMetricsCache.size >= MAX_BUILT_METRICS_CACHE_ENTRIES) {
+        const oldest = this.builtMetricsCache.keys().next().value;
+        if (oldest !== undefined) this.builtMetricsCache.delete(oldest);
+      }
+      this.builtMetricsCache.set(conversationId, { sig: idleMetricsSig, metrics });
+    }
+
     return metrics;
   }
 
@@ -1695,6 +1847,7 @@ export class ConversationMetricsEngine {
     this.pricingGeneration++;
     this.cache.clear();
     this.terminalChildCache.clear();
+    this.builtMetricsCache.clear();
     this.protectedMainDbPaths.clear();
     this.pendingReads.clear();
     this.verifiedSniffedChildrenByDb.clear();

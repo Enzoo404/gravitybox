@@ -61,19 +61,24 @@ export function resolveVisibleHorizontalBounds(anchorEl, winOverride = null) {
     right = Math.min(right, pRight);
   };
 
-  const convView = lightAnchor.closest(
-    '[data-testid="conversation-view"], [data-media-drop-scope="subpane"], [data-testid="subagent-tab-conversation"], [data-testid="subagent-tab-content"], [data-testid="side-question-tab-conversation"], [data-testid="side-question-tab-content"]'
-  );
+  const layoutSel = globalThis.__GRAVITYBOX_HUD_DOM_SELECTORS__?.ANTIGRAVITY_DOM_SELECTORS?.layout;
+  const popoverPaneBoundary =
+    layoutSel?.popoverPaneBoundary ||
+    '[data-testid="conversation-view"], [data-media-drop-scope="subpane"], [data-testid="subagent-tab-conversation"], [data-testid="subagent-tab-content"], [data-testid="side-question-tab-conversation"], [data-testid="side-question-tab-content"]';
+  const overviewPanelHostSel = layoutSel?.overviewPanelHost || '[data-testid="overview-panel-host"]';
+  const splitRootSel = layoutSel?.splitRoot || '[data-split-root="true"]';
+
+  const convView = lightAnchor.closest(popoverPaneBoundary);
   if (convView) {
     clampWithPane(convView, false);
   }
-  const overviewHost = lightAnchor.closest('[data-testid="overview-panel-host"]');
+  const overviewHost = lightAnchor.closest(overviewPanelHostSel);
   if (overviewHost) {
     clampWithPane(overviewHost, true);
   }
 
   // 遍历外层分栏容器 ([data-split-root="true"])：夹紧到所属分栏槽位，并以右侧分栏/分隔条左边缘为硬上界
-  let splitCursor = lightAnchor.closest('[data-split-root="true"]');
+  let splitCursor = lightAnchor.closest(splitRootSel);
   let guard = 0;
   while (splitCursor && guard++ < 6) {
     const children = splitCursor.children ? [...splitCursor.children] : [];
@@ -102,7 +107,7 @@ export function resolveVisibleHorizontalBounds(anchorEl, winOverride = null) {
         }
       }
     }
-    splitCursor = splitCursor.parentElement?.closest?.('[data-split-root="true"]') || null;
+    splitCursor = splitCursor.parentElement?.closest?.(splitRootSel) || null;
   }
 
   if (!(right > left)) {

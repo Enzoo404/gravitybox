@@ -299,11 +299,23 @@ export function buildSessionReadoutAria({ getShadowEl, t, subagentRunning = fals
 export function renderModelStagesListInto({ listEl, host, stages, isDark, locale, t }) {
   if (!listEl) return;
   if (!Array.isArray(stages) || stages.length === 0) {
+    if (listEl.__gbStagesSig === '') return;
+    listEl.__gbStagesSig = '';
     if (typeof listEl.replaceChildren === 'function') listEl.replaceChildren();
     listEl.textContent = '';
     listEl.innerHTML = '';
     return;
   }
+  const sigParts = [`${isDark ? 1 : 0}|${locale || ''}`];
+  for (const s of stages) {
+    if (!s || typeof s !== 'object') continue;
+    sigParts.push(
+      `${s.role || ''}|${s.shortLabel || ''}|${s.modelId || ''}|${s.modelDisplayName || ''}|${s.hasUsageData === true ? 1 : 0}|${s.isActive ? 1 : 0}|${Math.round((Number(s.usedRatio) || 0) * 1000)}|${s.usedTokensCompact || ''}|${s.capacityCompact || ''}|${s.usedTokens || 0}|${s.peakContextTokens || 0}|${s.compactionCount || 0}`
+    );
+  }
+  const nextSig = sigParts.join('\x1f');
+  if (listEl.__gbStagesSig === nextSig) return;
+  listEl.__gbStagesSig = nextSig;
   const doc =
     listEl.ownerDocument ||
     host?.ownerDocument ||

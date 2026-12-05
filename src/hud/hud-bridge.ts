@@ -1,3 +1,5 @@
+import { watch, type FSWatcher } from 'node:fs';
+import { join } from 'node:path';
 import type { CDP } from '../cdp.js';
 import type {
   ConversationHudMetrics,
@@ -64,8 +66,20 @@ interface RemoteRpcSessionCacheEntry {
 }
 
 const MAX_REMOTE_SESSION_CACHE_ENTRIES = 64;
-const REMOTE_ACTIVE_POLL_INTERVAL_MS = 1000;
-const REMOTE_IDLE_POLL_INTERVAL_MS = 5000;
+const REMOTE_ACTIVE_POLL_INTERVAL_MS = 600;
+const REMOTE_IDLE_POLL_INTERVAL_MS = 8000;
+const LOCAL_IDLE_FALLBACK_POLL_WITH_WATCHER_MS = 4000;
+const LOCAL_FS_WATCH_DEBOUNCE_MS = 60;
+const MAX_LOCAL_FILE_WATCHERS = 32;
+
+const CONVERSATION_DB_FILE_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.db(?:-wal|-shm)?$/i;
+
+export function extractConversationIdFromDbFilename(filename: unknown): string | null {
+  if (typeof filename !== 'string' || !filename) return null;
+  const trimmed = filename.trim();
+  const matched = CONVERSATION_DB_FILE_RE.exec(trimmed);
+  return matched ? matched[1]!.toLowerCase() : null;
+}
 
 export const HUD_BRIDGE_BINDING_NAME = '__gravityboxHudBridge';
 
@@ -105,9 +119,16 @@ export class CdpHudBridge implements ICdpHudBridge {
   private readonly inFlightPaneRefreshes = new Map<string, ActivePaneSession>();
   private readonly inFlightSessionRefreshCounts = new WeakMap<ActivePaneSession, number>();
   private readonly pendingPaneRefreshForce = new Map<string, boolean>();
+  private readonly pendingLocalPaneRefresh = new Set<string>();
   private readonly clientEventHandlers = new Set<(event: HudClientEvent) => void>();
   private pollTimer: NodeJS.Timeout | null = null;
   private pollTimerDueAt = 0;
+  private conversationsWatcher: FSWatcher | null = null;
+  private conversationsWatcherDir = '';
+  private lastWatchedLocalConvKey = '';
+  private readonly conversationFileWatchers = new Map<string, FSWatcher>();
+  private fsWatchDebounceTimer: NodeJS.Timeout | null = null;
+  private readonly pendingFsWatchConvIds = new Set<string>();
   private localPollInFlight = false;
   private lastLocalPollStartedAt = 0;
   private readonly remotePollTokenByTarget = new Map<string, number>();
@@ -143,6 +164,187 @@ export class CdpHudBridge implements ICdpHudBridge {
     this.pollTimerDueAt = 0;
   }
 
+  private closeConversationsWatcher(): void {
+    if (this.fsWatchDebounceTimer) {
+      clearTimeout(this.fsWatchDebounceTimer);
+      this.fsWatchDebounceTimer = null;
+    }
+    this.pendingFsWatchConvIds.clear();
+    if (this.conversationsWatcher) {
+      try {
+        this.conversationsWatcher.close();
+      } catch {}
+      this.conversationsWatcher = null;
+      this.conversationsWatcherDir = '';
+    }
+    for (const watcher of this.conversationFileWatchers.values()) {
+      try {
+        watcher.close();
+      } catch {}
+    }
+    this.conversationFileWatchers.clear();
+    this.lastWatchedLocalConvKey = '';
+  }
+
+  private collectActiveLocalConversationIds(): Set<string> {
+    const ids = new Set<string>();
+    for (const pane of this.activePanes.values()) {
+      const target = this.targets.get(pane.targetId);
+      if (!target || target.sourceKind === 'remote') continue;
+      const mainId = pane.conversationId.trim().toLowerCase();
+      if (mainId) ids.add(mainId);
+      for (const cid of pane.childConversationIds) {
+        const clean = cid.trim().toLowerCase();
+        if (clean) ids.add(clean);
+      }
+    }
+    return ids;
+  }
+
+  private syncConversationFileWatchers(dir: string, forceResync = false): void {
+    // Windows ReadDirectoryChangesW 已在目录级上报文件内容写入，跳过单文件句柄监听以避免锁文件冲突；
+    // macOS / Linux 目录 kqueue/inotify 需要文件级 watcher 才能实时捕获已打开 .db / .db-wal 的持续追加写入。
+    if (process.platform === 'win32') return;
+    const activeIds = this.collectActiveLocalConversationIds();
+    const convKey = `${dir}|${[...activeIds].sort().join(',')}`;
+    if (!forceResync && convKey === this.lastWatchedLocalConvKey) {
+      return;
+    }
+    this.lastWatchedLocalConvKey = convKey;
+    const desiredPaths = new Map<string, string>();
+    for (const convId of activeIds) {
+      if (desiredPaths.size >= MAX_LOCAL_FILE_WATCHERS) break;
+      const cleanId = convId.replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!cleanId) continue;
+      const dbPath = join(dir, `${cleanId}.db`);
+      desiredPaths.set(`${dbPath}-wal`, convId);
+      if (desiredPaths.size < MAX_LOCAL_FILE_WATCHERS) {
+        desiredPaths.set(dbPath, convId);
+      }
+    }
+    for (const [filePath, watcher] of [...this.conversationFileWatchers.entries()]) {
+      if (!desiredPaths.has(filePath)) {
+        try {
+          watcher.close();
+        } catch {}
+        this.conversationFileWatchers.delete(filePath);
+      }
+    }
+    for (const [filePath, convId] of desiredPaths.entries()) {
+      if (this.conversationFileWatchers.has(filePath)) continue;
+      try {
+        const fileWatcher = watch(filePath, (eventType) => {
+          if (this.disposed) return;
+          this.pendingFsWatchConvIds.add(convId);
+          this.scheduleFsWatchFlush();
+          if (eventType === 'rename' && this.conversationFileWatchers.get(filePath) === fileWatcher) {
+            try {
+              fileWatcher.close();
+            } catch {}
+            this.conversationFileWatchers.delete(filePath);
+          }
+        });
+        fileWatcher.on('error', () => {
+          if (this.conversationFileWatchers.get(filePath) === fileWatcher) {
+            try {
+              fileWatcher.close();
+            } catch {}
+            this.conversationFileWatchers.delete(filePath);
+          }
+        });
+        fileWatcher.unref?.();
+        this.conversationFileWatchers.set(filePath, fileWatcher);
+      } catch {
+        // 文件尚未创建（例如新会话尚未生成 -wal），等待目录 watcher 捕获新建后再补挂
+      }
+    }
+  }
+
+  private hasActiveLocalPane(): boolean {
+    for (const pane of this.activePanes.values()) {
+      const target = this.targets.get(pane.targetId);
+      if (target && target.sourceKind !== 'remote') return true;
+    }
+    return false;
+  }
+
+  private syncConversationsWatcher(): void {
+    if (this.disposed || this.basePollIntervalMs <= 0 || !this.hasActiveLocalPane()) {
+      this.closeConversationsWatcher();
+      return;
+    }
+    const dir = typeof (this.engine as { getConversationsDir?: unknown }).getConversationsDir === 'function'
+      ? this.engine.getConversationsDir()
+      : '';
+    if (!dir) return;
+    if (!this.conversationsWatcher || this.conversationsWatcherDir !== dir) {
+      this.closeConversationsWatcher();
+      try {
+        const watcher = watch(dir, (eventType, filename) => {
+          if (this.disposed) return;
+          const convId = extractConversationIdFromDbFilename(filename);
+          if (!convId) return;
+          this.pendingFsWatchConvIds.add(convId);
+          if (eventType === 'rename') {
+            this.syncConversationFileWatchers(dir, true);
+          }
+          this.scheduleFsWatchFlush();
+        });
+        watcher.on('error', () => {
+          if (this.conversationsWatcher === watcher) {
+            this.closeConversationsWatcher();
+          }
+        });
+        watcher.unref?.();
+        this.conversationsWatcher = watcher;
+        this.conversationsWatcherDir = dir;
+      } catch {
+        this.conversationsWatcher = null;
+        this.conversationsWatcherDir = '';
+        return;
+      }
+    }
+    this.syncConversationFileWatchers(dir);
+  }
+
+  private scheduleFsWatchFlush(): void {
+    if (this.disposed || this.fsWatchDebounceTimer !== null) return;
+    this.fsWatchDebounceTimer = setTimeout(() => {
+      this.fsWatchDebounceTimer = null;
+      this.flushFsWatchRefreshes();
+    }, LOCAL_FS_WATCH_DEBOUNCE_MS);
+    this.fsWatchDebounceTimer.unref?.();
+  }
+
+  private flushFsWatchRefreshes(): void {
+    if (this.disposed) return;
+    const changedIds = new Set(this.pendingFsWatchConvIds);
+    this.pendingFsWatchConvIds.clear();
+    if (changedIds.size === 0) return;
+
+    const matchedPaneKeys: string[] = [];
+    for (const [paneKey, pane] of this.activePanes.entries()) {
+      const target = this.targets.get(pane.targetId);
+      if (!target || target.sourceKind === 'remote') continue;
+      const paneConvLower = pane.conversationId.toLowerCase();
+      if (
+        changedIds.has(paneConvLower) ||
+        pane.childConversationIds.some((cid) => changedIds.has(cid.toLowerCase()))
+      ) {
+        matchedPaneKeys.push(paneKey);
+      }
+    }
+    if (matchedPaneKeys.length === 0) return;
+    this.lastLocalPollStartedAt = Date.now();
+    for (const paneKey of matchedPaneKeys) {
+      void this.refreshPaneMetrics(paneKey, false, { queueIfInFlight: true }).catch(() => {});
+    }
+  }
+
+  public isConversationsWatcherActive(): boolean {
+    return this.conversationsWatcher !== null;
+  }
+
   private computeNextPollDelayMs(now: number): number | null {
     if (this.disposed || this.basePollIntervalMs <= 0 || this.activePanes.size === 0) {
       return null;
@@ -175,8 +377,11 @@ export class CdpHudBridge implements ICdpHudBridge {
     const floorMs = Math.min(50, this.basePollIntervalMs);
     if (hasLocal && !this.localPollInFlight) {
       const localInterval = anyLocalActive
-        ? Math.min(this.basePollIntervalMs, 300)
-        : Math.max(this.basePollIntervalMs, 1000);
+        ? Math.min(this.basePollIntervalMs, this.conversationsWatcher ? 250 : 180)
+        : Math.max(
+            this.basePollIntervalMs,
+            this.conversationsWatcher ? LOCAL_IDLE_FALLBACK_POLL_WITH_WATCHER_MS : 1000
+          );
       const remaining = this.lastLocalPollStartedAt > 0
         ? Math.max(floorMs, this.lastLocalPollStartedAt + localInterval - now)
         : localInterval;
@@ -198,6 +403,7 @@ export class CdpHudBridge implements ICdpHudBridge {
   }
 
   private scheduleNextPoll(rescheduleIfSooner = false): void {
+    this.syncConversationsWatcher();
     const now = Date.now();
     const delayMs = this.computeNextPollDelayMs(now);
     if (delayMs === null) {
@@ -314,6 +520,7 @@ export class CdpHudBridge implements ICdpHudBridge {
         this.activePanes.delete(key);
         this.inFlightPaneRefreshes.delete(key);
         this.pendingPaneRefreshForce.delete(key);
+        this.pendingLocalPaneRefresh.delete(key);
       }
     }
     this.scheduleNextPoll(false);
@@ -323,7 +530,9 @@ export class CdpHudBridge implements ICdpHudBridge {
     this.activePanes.clear();
     this.inFlightPaneRefreshes.clear();
     this.pendingPaneRefreshForce.clear();
+    this.pendingLocalPaneRefresh.clear();
     this.clearPollTimer();
+    this.closeConversationsWatcher();
   }
 
   /**
@@ -363,6 +572,7 @@ export class CdpHudBridge implements ICdpHudBridge {
         this.inFlightPaneRefreshes.delete(paneKey);
       }
       this.pendingPaneRefreshForce.delete(paneKey);
+      this.pendingLocalPaneRefresh.delete(paneKey);
       if (paneSlotId === cascadeId) {
         const legacyKey = `${targetId}::${cascadeId}`;
         this.activePanes.delete(legacyKey);
@@ -370,6 +580,7 @@ export class CdpHudBridge implements ICdpHudBridge {
           this.inFlightPaneRefreshes.delete(legacyKey);
         }
         this.pendingPaneRefreshForce.delete(legacyKey);
+        this.pendingLocalPaneRefresh.delete(legacyKey);
       }
       this.scheduleNextPoll(false);
       return;
@@ -429,6 +640,7 @@ export class CdpHudBridge implements ICdpHudBridge {
       parsed.paneKind === 'main' || parsed.paneKind === 'subagent' || parsed.paneKind === 'btw'
         ? parsed.paneKind
         : sameConv?.paneKind;
+    const isSoftWake = parsed.type === 'REQUEST_REFRESH' && parsed.softWake === true;
     const session: ActivePaneSession = {
       targetId,
       paneSlotId,
@@ -449,7 +661,7 @@ export class CdpHudBridge implements ICdpHudBridge {
       lastMetricsKey:
         !sameConv ||
         parsed.type === 'SESSION_ATTACHED' ||
-        parsed.type === 'REQUEST_REFRESH' ||
+        (parsed.type === 'REQUEST_REFRESH' && !isSoftWake) ||
         nextRevision > sameConv.sessionRevision
           ? ''
           : sameConv.lastMetricsKey,
@@ -462,7 +674,11 @@ export class CdpHudBridge implements ICdpHudBridge {
 
     this.activePanes.set(paneKey, session);
     this.scheduleNextPoll(true);
-    void this.refreshPaneMetrics(paneKey, true).catch(() => {});
+    if (isSoftWake) {
+      void this.refreshPaneMetrics(paneKey, false, { queueIfInFlight: true }).catch(() => {});
+    } else {
+      void this.refreshPaneMetrics(paneKey, true).catch(() => {});
+    }
   }
 
   private buildRemoteUnbridgedMetrics(
@@ -600,7 +816,8 @@ export class CdpHudBridge implements ICdpHudBridge {
     session: ActivePaneSession,
     target: AttachedTargetEntry,
     forcePush: boolean,
-    recomputeFromCacheOnly = false
+    recomputeFromCacheOnly = false,
+    sharedTrajectoriesRes?: Awaited<ReturnType<RemoteRpcClientLike['getAllCascadeTrajectories']>>
   ): Promise<void> {
     const isSessionStillActive = (): boolean =>
       !this.disposed && this.activePanes.get(paneKey) === session;
@@ -698,14 +915,133 @@ export class CdpHudBridge implements ICdpHudBridge {
       await this.commitMetricsIfChanged(paneKey, session, unbridged, nextSeq, forcePush);
     };
 
-    const [trajectoriesRes, stepsRes, genRes, execMetaRes] = await Promise.all([
-      rpc.getAllCascadeTrajectories(),
-      rpc.getTrajectorySteps(session.conversationId, 0),
-      rpc.getGeneratorMetadata(session.conversationId, 0),
-      typeof rpc.getExecutorMetadata === 'function'
-        ? rpc.getExecutorMetadata(session.conversationId)
-        : Promise.resolve({ ok: true as const, data: null as ParsedExecutorMetadata | null, latencyMs: 0 }),
-    ]);
+    const isTrulyIdleForFastCheck = Boolean(
+      session.lastActivityAt && Date.now() - session.lastActivityAt >= ACTIVITY_GRACE_WINDOW_MS
+    );
+    const canFastCheckSummary = Boolean(
+      !forcePush &&
+      isTrulyIdleForFastCheck &&
+      cached &&
+      !cached.isStale &&
+      cached.failedChildCount === 0 &&
+      !cached.hasUncollectedChildren &&
+      cached.summary &&
+      cached.summary.lastModifiedTime &&
+      !session.foregroundStreaming &&
+      !session.isSubagentRunning &&
+      !cached.lastMetrics?.isStreaming &&
+      !cached.lastMetrics?.isSubagentRunning
+    );
+
+    let trajectoriesRes: Awaited<ReturnType<RemoteRpcClientLike['getAllCascadeTrajectories']>>;
+    let stepsRes: Awaited<ReturnType<RemoteRpcClientLike['getTrajectorySteps']>>;
+    let genRes: Awaited<ReturnType<RemoteRpcClientLike['getGeneratorMetadata']>>;
+    let execMetaRes:
+      | Awaited<ReturnType<NonNullable<RemoteRpcClientLike['getExecutorMetadata']>>>
+      | { ok: true; data: ParsedExecutorMetadata | null; latencyMs: number };
+
+    if (canFastCheckSummary && cached) {
+      trajectoriesRes = sharedTrajectoriesRes ?? (await rpc.getAllCascadeTrajectories());
+      if (!isSessionStillActive()) return;
+      if (trajectoriesRes.authExpired) {
+        await fallbackToStaleOrUnbridged(true);
+        return;
+      }
+      if (trajectoriesRes.ok) {
+        const allSum = trajectoriesRes.data;
+        const nextMain = allSum.find((s) => s.cascadeId === session.conversationId) ?? null;
+        if (
+          nextMain &&
+          cached.summary &&
+          nextMain.stepCount === cached.summary.stepCount &&
+          nextMain.lastModifiedTime === cached.summary.lastModifiedTime &&
+          nextMain.status === cached.summary.status
+        ) {
+          const sumMap = new Map(allSum.map((s) => [s.cascadeId, s]));
+          const lineage = new Set<string>([session.conversationId]);
+          const nextChildIds = new Set<string>();
+          let expanded = true;
+          while (expanded) {
+            expanded = false;
+            for (const s of allSum) {
+              if (nextChildIds.has(s.cascadeId) || s.cascadeId === session.conversationId) continue;
+              if (!isStrictSubagentSummary(s.cascadeId, s)) continue;
+              if (
+                (s.parentConversationId && lineage.has(s.parentConversationId)) ||
+                (s.rootConversationId && lineage.has(s.rootConversationId))
+              ) {
+                nextChildIds.add(s.cascadeId);
+                lineage.add(s.cascadeId);
+                expanded = true;
+              }
+            }
+          }
+          const prevChildren = cached.childTrajectories;
+          const childrenUnchanged =
+            nextChildIds.size === prevChildren.length &&
+            prevChildren.every((pc) => {
+              if (!nextChildIds.has(pc.cascadeId)) return false;
+              const ns = sumMap.get(pc.cascadeId);
+              return Boolean(
+                ns &&
+                pc.summary &&
+                ns.stepCount === pc.summary.stepCount &&
+                ns.lastModifiedTime === pc.summary.lastModifiedTime &&
+                ns.status === pc.summary.status
+              );
+            });
+          if (childrenUnchanged) {
+            const nextSeq = ++this.sequenceCounter;
+            cached.lastSuccessAt = Date.now();
+            const recomputed = computeRemoteConversationHudMetrics({
+              conversationId: session.conversationId,
+              paneSlotId: session.paneSlotId,
+              sessionRevision: session.sessionRevision,
+              metricsSequence: nextSeq,
+              availability: 'ready',
+              observedAt: cached.lastSuccessAt,
+              lastSuccessAt: cached.lastSuccessAt,
+              allowDbActiveStepInference: false,
+              isStreaming: false,
+              activityPhase: 'idle',
+              isSubagentRunning: false,
+              runningSubagentCount: 0,
+              modelId: session.modelId,
+              modelCapacity: session.modelCapacity,
+              pricingTable,
+              summary: nextMain,
+              steps: cached.steps,
+              generatorMetadata: cached.generatorMetadata,
+              executorMetadata: cached.executorMetadata,
+              childTrajectories: cached.childTrajectories,
+              failedChildCount: 0,
+              remoteHostLabel: target.hostLabel,
+            });
+            cached.summary = nextMain;
+            cached.lastMetrics = recomputed;
+            this.setRemoteCacheEntry(cached);
+            await this.commitMetricsIfChanged(paneKey, session, recomputed, nextSeq, false);
+            return;
+          }
+        }
+      }
+      [stepsRes, genRes, execMetaRes] = await Promise.all([
+        rpc.getTrajectorySteps(session.conversationId, 0),
+        rpc.getGeneratorMetadata(session.conversationId, 0),
+        typeof rpc.getExecutorMetadata === 'function'
+          ? rpc.getExecutorMetadata(session.conversationId)
+          : Promise.resolve({ ok: true as const, data: null as ParsedExecutorMetadata | null, latencyMs: 0 }),
+      ]);
+    } else {
+      [trajectoriesRes, stepsRes, genRes, execMetaRes] = await Promise.all([
+        sharedTrajectoriesRes ? Promise.resolve(sharedTrajectoriesRes) : rpc.getAllCascadeTrajectories(),
+        rpc.getTrajectorySteps(session.conversationId, 0),
+        rpc.getGeneratorMetadata(session.conversationId, 0),
+        typeof rpc.getExecutorMetadata === 'function'
+          ? rpc.getExecutorMetadata(session.conversationId)
+          : Promise.resolve({ ok: true as const, data: null as ParsedExecutorMetadata | null, latencyMs: 0 }),
+      ]);
+    }
 
     if (!isSessionStillActive()) return;
 
@@ -945,7 +1281,11 @@ export class CdpHudBridge implements ICdpHudBridge {
   public async refreshPaneMetrics(
     paneKey: string,
     forcePush = false,
-    options?: { recomputeFromCacheOnly?: boolean }
+    options?: {
+      recomputeFromCacheOnly?: boolean;
+      queueIfInFlight?: boolean;
+      sharedTrajectoriesRes?: Awaited<ReturnType<RemoteRpcClientLike['getAllCascadeTrajectories']>>;
+    }
   ): Promise<void> {
     if (this.disposed) return;
     const session = this.activePanes.get(paneKey);
@@ -970,7 +1310,8 @@ export class CdpHudBridge implements ICdpHudBridge {
           session,
           target,
           forcePush,
-          options?.recomputeFromCacheOnly === true
+          options?.recomputeFromCacheOnly === true,
+          options?.sharedTrajectoriesRes
         );
       } finally {
         const nextCount = Math.max(0, (this.inFlightSessionRefreshCounts.get(session) ?? 1) - 1);
@@ -997,9 +1338,16 @@ export class CdpHudBridge implements ICdpHudBridge {
     }
 
     // 本机路径复用 inFlightPaneRefreshes 对同 session 周期轮询 (forcePush=false) 去重；
-    // 显式事件触发 (forcePush=true) 或新 session 立即推进并在提交时通过 isPaneStillCurrent 过滤旧包。
+    // 若由 fs.watch 明确告知磁盘有新写入 (queueIfInFlight=true)，登记待补刷标记在当前读完后立即补跑；
+    // 显式事件触发 (forcePush=true) 立即推进并消费已有待补刷标记，避免产生多余第 3 轮。
     if (!forcePush && this.inFlightPaneRefreshes.get(paneKey) === session) {
+      if (options?.queueIfInFlight) {
+        this.pendingLocalPaneRefresh.add(paneKey);
+      }
       return;
+    }
+    if (forcePush) {
+      this.pendingLocalPaneRefresh.delete(paneKey);
     }
     this.inFlightPaneRefreshes.set(paneKey, session);
     this.inFlightSessionRefreshCounts.set(session, (this.inFlightSessionRefreshCounts.get(session) ?? 0) + 1);
@@ -1029,6 +1377,14 @@ export class CdpHudBridge implements ICdpHudBridge {
         }
       } else {
         this.inFlightSessionRefreshCounts.set(session, nextCount);
+      }
+      if (
+        !this.disposed &&
+        nextCount === 0 &&
+        this.activePanes.get(paneKey) === session &&
+        this.pendingLocalPaneRefresh.delete(paneKey)
+      ) {
+        void this.refreshPaneMetrics(paneKey, false).catch(() => {});
       }
     }
   }
@@ -1099,8 +1455,11 @@ export class CdpHudBridge implements ICdpHudBridge {
           );
         });
         const localInterval = anyLocalActive
-          ? Math.min(this.basePollIntervalMs, 300)
-          : Math.max(this.basePollIntervalMs, 1000);
+          ? Math.min(this.basePollIntervalMs, this.conversationsWatcher ? 250 : 180)
+          : Math.max(
+              this.basePollIntervalMs,
+              this.conversationsWatcher ? LOCAL_IDLE_FALLBACK_POLL_WITH_WATCHER_MS : 1000
+            );
         shouldPollLocal = now - this.lastLocalPollStartedAt >= localInterval - 20;
       }
       if (shouldPollLocal) {
@@ -1141,9 +1500,20 @@ export class CdpHudBridge implements ICdpHudBridge {
         const pollToken = ++this.pollTokenCounter;
         this.remotePollTokenByTarget.set(targetId, pollToken);
         this.lastRemotePollStartedAtByTarget.set(targetId, now);
-        const remoteTask = Promise.allSettled(
-          paneKeys.map((paneKey) => this.refreshPaneMetrics(paneKey, false))
-        ).finally(() => {
+        const targetEntry = this.targets.get(targetId);
+        const remoteTask = (async () => {
+          let sharedTrajectoriesRes:
+            | Awaited<ReturnType<RemoteRpcClientLike['getAllCascadeTrajectories']>>
+            | undefined;
+          if (paneKeys.length > 1 && targetEntry?.rpcClient) {
+            sharedTrajectoriesRes = await targetEntry.rpcClient.getAllCascadeTrajectories();
+          }
+          await Promise.allSettled(
+            paneKeys.map((paneKey) =>
+              this.refreshPaneMetrics(paneKey, false, sharedTrajectoriesRes ? { sharedTrajectoriesRes } : undefined)
+            )
+          );
+        })().finally(() => {
           if (this.remotePollTokenByTarget.get(targetId) === pollToken) {
             this.remotePollTokenByTarget.delete(targetId);
           }
@@ -1214,11 +1584,13 @@ export class CdpHudBridge implements ICdpHudBridge {
   public dispose(): void {
     this.disposed = true;
     this.clearPollTimer();
+    this.closeConversationsWatcher();
     this.targets.clear();
     this.activePanes.clear();
     this.remoteSessionCache.clear();
     this.inFlightPaneRefreshes.clear();
     this.pendingPaneRefreshForce.clear();
+    this.pendingLocalPaneRefresh.clear();
     this.remotePollTokenByTarget.clear();
     this.lastRemotePollStartedAtByTarget.clear();
     this.clientEventHandlers.clear();

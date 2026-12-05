@@ -46,10 +46,14 @@ export class AntigravityHudManager {
     this.mutationObserver = null;
     this.themeObserver = null;
     this.composerTextObservers = new Map();
+    this.composerContextRingObservers = new Map();
     this.domReadyAbort = null;
     this.visibilityHandler = null;
     this.reconcileTimer = null;
     this.routeTimer = null;
+    this.lastRoutePathname = '';
+    this.lastSafetyReconcileAtMs = 0;
+    this.lastContextWakeupAtBySlot = new Map();
     this.active = false;
     this.enabled = options.enabled !== false;
     this.routeExcluded = false;
@@ -79,8 +83,6 @@ export class AntigravityHudManager {
       const isUrgentChildElement = (node) => {
         if (!node || node.nodeType !== 1) return false;
         if (
-          node.tagName === 'BUTTON' ||
-          node.getAttribute?.('role') === 'button' ||
           node.hasAttribute?.('data-testid') ||
           node.hasAttribute?.('data-cascade-id') ||
           node.hasAttribute?.('data-conversation-id') ||
@@ -99,8 +101,6 @@ export class AntigravityHudManager {
           !t ||
           t === document.body ||
           t === document.documentElement ||
-          t.tagName === 'BUTTON' ||
-          t.getAttribute?.('role') === 'button' ||
           t.hasAttribute?.('data-cascade-id') ||
           t.hasAttribute?.('data-conversation-id') ||
           t.hasAttribute?.('data-subagent-id') ||
@@ -206,7 +206,11 @@ export class AntigravityHudManager {
       });
       // 仅对根节点 (document.body / document.documentElement, subtree: false) 监听主题 class/style，避免流式光标/动画引发全子树回调风暴
       this.themeObserver = new MutationObserver(() => {
-        if (!this.active || !this.enabled || this.reconcileTimer !== null) return;
+        if (!this.active || !this.enabled) return;
+        for (const inst of this.instances.values()) {
+          inst.markThemeDirty?.();
+        }
+        if (this.reconcileTimer !== null) return;
         this.reconcileTimer = setTimeout(() => {
           this.reconcileTimer = null;
           this.checkRoute();
@@ -232,6 +236,9 @@ export class AntigravityHudManager {
       if (!this.visibilityHandler && typeof document.addEventListener === 'function') {
         this.visibilityHandler = () => {
           if (!this.active || document.hidden === true) return;
+          for (const inst of this.instances.values()) {
+            inst.markThemeDirty?.();
+          }
           this.checkRoute();
           if (this.enabled && !this.routeExcluded) {
             this.reconcileMounts();
@@ -256,16 +263,43 @@ export class AntigravityHudManager {
     }
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      this.lastRoutePathname = typeof window.location?.pathname === 'string' ? window.location.pathname : '';
+      this.lastSafetyReconcileAtMs = Date.now();
       this.routeTimer = setInterval(() => {
-        if (this.active) {
-          if (typeof document !== 'undefined' && document.hidden === true) return;
-          if (!this.mutationObserver && typeof document !== 'undefined' && document.body) {
-            attachDomObservers();
-          }
-          this.checkRoute();
-          if (this.enabled && !this.routeExcluded) this.reconcileMounts();
+        if (!this.active) return;
+        if (typeof document !== 'undefined' && document.hidden === true) return;
+        if (!this.mutationObserver && typeof document !== 'undefined' && document.body) {
+          attachDomObservers();
+          return;
         }
-      }, 650);
+        const curPath = typeof window.location?.pathname === 'string' ? window.location.pathname : '';
+        const pathChanged = curPath !== this.lastRoutePathname;
+        if (pathChanged) {
+          this.lastRoutePathname = curPath;
+        }
+        this.checkRoute();
+        if (!this.enabled || this.routeExcluded) return;
+        let needsReconcile = pathChanged || this.instances.size === 0;
+        if (!needsReconcile) {
+          for (const inst of this.instances.values()) {
+            if (!inst.host?.isConnected || !inst.targetComposer?.isConnected) {
+              needsReconcile = true;
+              break;
+            }
+          }
+        }
+        const nowMs = Date.now();
+        if (!needsReconcile && nowMs - this.lastSafetyReconcileAtMs >= 10_000) {
+          needsReconcile = true;
+          for (const inst of this.instances.values()) {
+            inst.markThemeDirty?.();
+          }
+        }
+        if (needsReconcile) {
+          this.lastSafetyReconcileAtMs = nowMs;
+          this.reconcileMounts();
+        }
+      }, 2000);
       if (typeof this.routeTimer?.unref === 'function') {
         this.routeTimer.unref();
       }
@@ -350,6 +384,45 @@ export class AntigravityHudManager {
       } catch {}
     }
     this.composerTextObservers.clear();
+    for (const entry of this.composerContextRingObservers.values()) {
+      try {
+        entry.obs.disconnect();
+      } catch {}
+    }
+    this.composerContextRingObservers.clear();
+  }
+
+  handleComposerContextRingMutations(mutations, ownerSlotId) {
+    if (!this.active || !this.enabled || this.routeExcluded || !ownerSlotId) return;
+    if (!Array.isArray(mutations) || mutations.length === 0) return;
+    let hasContextRingWake = false;
+    for (const m of mutations) {
+      if (m?.type === 'attributes' && m.attributeName === 'stroke-dashoffset') {
+        const t = m.target;
+        if (
+          t &&
+          typeof t.closest === 'function' &&
+          !t.closest(ANTIGRAVITY_DOM_SELECTORS.observer.contextRingSpinnerBoundary)
+        ) {
+          hasContextRingWake = true;
+          break;
+        }
+      }
+    }
+    if (!hasContextRingWake) return;
+    const nowMs = Date.now();
+    const lastAt = this.lastContextWakeupAtBySlot.get(ownerSlotId) || 0;
+    if (nowMs - lastAt >= 200) {
+      this.lastContextWakeupAtBySlot.set(ownerSlotId, nowMs);
+      const inst = this.instances.get(ownerSlotId);
+      if (inst?.currentConvId) {
+        if (typeof inst.requestSoftWake === 'function') {
+          inst.requestSoftWake();
+        } else {
+          inst.requestRefresh?.({ softWake: true });
+        }
+      }
+    }
   }
 
   handleComposerTextMutations(mutations) {
@@ -386,29 +459,63 @@ export class AntigravityHudManager {
     }, 20);
   }
 
-  syncComposerTextObservers(activeComposers) {
+  syncComposerTextObservers(composerToSlot) {
     const canObserve =
       typeof MutationObserver === 'function' && this.active && this.enabled && !this.routeExcluded;
+    const isMap = composerToSlot instanceof Map;
     for (const [composer, obs] of this.composerTextObservers.entries()) {
-      if (!canObserve || !activeComposers.has(composer)) {
+      if (!canObserve || !composerToSlot.has(composer)) {
         try {
           obs.disconnect();
         } catch {}
         this.composerTextObservers.delete(composer);
       }
     }
+    for (const [composer, entry] of this.composerContextRingObservers.entries()) {
+      if (!canObserve || !composerToSlot.has(composer)) {
+        try {
+          entry.obs.disconnect();
+        } catch {}
+        this.composerContextRingObservers.delete(composer);
+      } else if (isMap) {
+        entry.slotId = composerToSlot.get(composer) || entry.slotId;
+      }
+    }
     if (!canObserve) return;
 
-    for (const composer of activeComposers) {
-      if (this.composerTextObservers.has(composer)) continue;
-      const obs = new MutationObserver((mutations) => this.handleComposerTextMutations(mutations));
-      try {
-        obs.observe(composer, { characterData: true, subtree: true });
-        this.composerTextObservers.set(composer, obs);
-      } catch {
+    const entries = isMap
+      ? [...composerToSlot.entries()]
+      : [...composerToSlot].map((c) => [c, null]);
+    for (const [composer, slotId] of entries) {
+      if (!this.composerTextObservers.has(composer)) {
+        const obs = new MutationObserver((mutations) => this.handleComposerTextMutations(mutations));
         try {
-          obs.disconnect();
-        } catch {}
+          obs.observe(composer, { characterData: true, subtree: true });
+          this.composerTextObservers.set(composer, obs);
+        } catch {
+          try {
+            obs.disconnect();
+          } catch {}
+        }
+      }
+      if (slotId && !this.composerContextRingObservers.has(composer)) {
+        const entry = { obs: null, slotId };
+        const ringObs = new MutationObserver((mutations) =>
+          this.handleComposerContextRingMutations(mutations, entry.slotId)
+        );
+        entry.obs = ringObs;
+        try {
+          ringObs.observe(composer, {
+            attributes: true,
+            attributeFilter: ['stroke-dashoffset'],
+            subtree: true,
+          });
+          this.composerContextRingObservers.set(composer, entry);
+        } catch {
+          try {
+            ringObs.disconnect();
+          } catch {}
+        }
       }
     }
   }
@@ -500,9 +607,10 @@ export class AntigravityHudManager {
       if (!activeSlots.has(slot)) {
         instance.dispose();
         this.instances.delete(slot);
+        this.lastContextWakeupAtBySlot.delete(slot);
       }
     }
-    this.syncComposerTextObservers(new Set(panes.map((p) => p.composer)));
+    this.syncComposerTextObservers(new Map(panes.map((p) => [p.composer, p.slotId])));
     const mainPaneCount = panes.filter((p) => !p.isSubpane).length;
     const sharedGlobalSubagentIds = mainPaneCount <= 1 ? this.collectDomSubagentIds() : null;
     for (const { view, index, paneKind, isSubpane, subConvNode, rawCascadeId, slotId, composer } of panes) {
@@ -577,7 +685,7 @@ export class AntigravityHudManager {
         this.instances.set(slotId, instance);
         instance.mount(composer);
       } else {
-        instance.reconcile(composer);
+        instance.reconcile(composer, { skipThemeCheck: true });
       }
       instance.isSubpane = isSubpane;
       instance.paneKind = paneKind;

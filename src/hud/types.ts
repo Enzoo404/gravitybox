@@ -425,6 +425,7 @@ export type HudClientEvent =
     }
   | {
       type: 'REQUEST_REFRESH';
+      softWake?: boolean;
       conversationId: string;
       cascadeId: string;
       paneSlotId?: string;

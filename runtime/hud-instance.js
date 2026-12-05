@@ -8,6 +8,7 @@ import {
   readRootCssVarFromHost,
   readThemeProbeStylesFromHost,
   evaluateNativeThemeSyncState,
+  createBatchedCssVarReader,
   computeDocumentThemeSignature,
   detectHostDarkTheme,
 } from './hud-color-theme.js';
@@ -37,7 +38,9 @@ import {
   syncTurnClockState,
   resolveLiveClockMetrics,
   tickTurnClockStep,
+  unregisterSharedTurnClock,
 } from './hud-clock.js';
+import { ANTIGRAVITY_DOM_SELECTORS } from './hud-dom-selectors.js';
 import {
   buildHudShellHtml,
   syncSubagentTagDom,
@@ -421,13 +424,18 @@ export class HudInstance {
       this.lastMetricsSequence = 0;
       this.lastAppliedUpdatedAt = 0;
     }
-    this.emitBridgeEvent('REQUEST_REFRESH');
+    this.emitBridgeEvent('REQUEST_REFRESH', options?.softWake === true ? { softWake: true } : undefined);
   }
 
-  emitBridgeEvent(type) {
+  requestSoftWake() {
+    this.requestRefresh({ softWake: true });
+  }
+
+  emitBridgeEvent(type, extra = undefined) {
     if (!this.currentConvId) return;
     const payload = {
       type,
+      ...(extra && typeof extra === 'object' ? extra : {}),
       conversationId: this.currentConvId,
       cascadeId: this.cascadeId,
       paneSlotId: this.paneSlotId,
@@ -652,24 +660,37 @@ export class HudInstance {
     return readThemeProbeStylesFromHost(this.host, this.getShadowEl('#hud-theme-probe'));
   }
 
-  evaluateNativeThemeSync(isDark) {
+  evaluateNativeThemeSync(isDark, readCssVar = null) {
     const result = evaluateNativeThemeSyncState({
       isDark,
-      readCssVar: (name) => this.readRootCssVar(name),
+      readCssVar: readCssVar || ((name) => this.readRootCssVar(name)),
       readProbeStyles: () => this.readThemeProbeStyles(),
     });
     this.lastNativeDarkOled = result.isOled;
     return result.useNativeSync;
   }
 
+  markThemeDirty() {
+    this.themeCheckDirty = true;
+  }
+
   computeThemeSignature() {
-    return computeDocumentThemeSignature((name) => this.readRootCssVar(name));
+    const readCssVar =
+      typeof createBatchedCssVarReader === 'function'
+        ? createBatchedCssVarReader(this.host)
+        : (name) => this.readRootCssVar(name);
+    return computeDocumentThemeSignature(readCssVar);
   }
 
   syncTheme() {
     if (!this.host || typeof document === 'undefined') return;
+    this.themeCheckDirty = false;
+    const batchedReadCssVar =
+      typeof createBatchedCssVarReader === 'function'
+        ? createBatchedCssVarReader(this.host)
+        : (name) => this.readRootCssVar(name);
     const isDark = detectHostDarkTheme({
-      readCssVar: (name) => this.readRootCssVar(name),
+      readCssVar: batchedReadCssVar,
       readProbeStyles: () => this.readThemeProbeStyles(),
     });
 
@@ -678,7 +699,7 @@ export class HudInstance {
     if (this.host.getAttribute('data-theme') !== nextThemeAttr) {
       this.host.setAttribute('data-theme', nextThemeAttr);
     }
-    const useNativeSync = this.evaluateNativeThemeSync(isDark);
+    const useNativeSync = this.evaluateNativeThemeSync(isDark, batchedReadCssVar);
     if (useNativeSync) {
       if (this.host.getAttribute('data-theme-sync') !== 'native') {
         this.host.setAttribute('data-theme-sync', 'native');
@@ -748,12 +769,14 @@ export class HudInstance {
     return rawWidth;
   }
 
-  syncVerticalCentering() {
+  syncVerticalCentering(skipHorizontalBounds = false) {
     if (!this.host || !this.targetComposer) return;
     // Own only our box. Never rewrite the host application's ancestor padding.
-    this.host.style.marginTop = '4px';
-    this.host.style.marginBottom = '4px';
-    this.syncHorizontalBounds(this.targetComposer);
+    if (this.host.style.marginTop !== '4px') this.host.style.marginTop = '4px';
+    if (this.host.style.marginBottom !== '4px') this.host.style.marginBottom = '4px';
+    if (!skipHorizontalBounds) {
+      this.syncHorizontalBounds(this.targetComposer);
+    }
     const win = typeof window !== 'undefined' ? window : globalThis.window;
     if (typeof this.host.getBoundingClientRect !== 'function') return;
     const composer = this.targetComposer.getBoundingClientRect?.();
@@ -855,13 +878,14 @@ export class HudInstance {
     this.hostMountedInDom = Boolean(this.host.isConnected);
     this.syncTheme();
     this.lastThemeSig = this.computeThemeSignature();
+    this.themeCheckDirty = false;
 
-    this.syncVerticalCentering();
     const initialRect =
       typeof targetComposer.getBoundingClientRect === 'function'
         ? targetComposer.getBoundingClientRect()
         : null;
     const initialWidth = this.syncHorizontalBounds(targetComposer);
+    this.syncVerticalCentering(true);
     const vh =
       Number((typeof window !== 'undefined' ? window : globalThis.window)?.innerHeight) || 0;
     this.lastCenteringSig = `${Math.round(initialWidth)}:${Math.round(initialRect?.top ?? 0)}:${Math.round(initialRect?.bottom ?? 0)}:${vh}`;
@@ -877,7 +901,7 @@ export class HudInstance {
     }
   }
 
-  reconcile(targetComposer) {
+  reconcile(targetComposer, options = undefined) {
     if (!targetComposer) return;
     if (!this.host || !this.host.isConnected) {
       this.mount(targetComposer);
@@ -907,12 +931,16 @@ export class HudInstance {
     const widthChanged = width > 0 && Math.abs(width - this.lastReconcileWidth) >= 1;
     if (moved || widthChanged || this.lastCenteringSig !== centerSig) {
       this.lastCenteringSig = centerSig;
-      this.syncVerticalCentering();
+      this.syncVerticalCentering(true);
     }
-    const themeSig = this.computeThemeSignature();
-    if (moved || themeSig !== this.lastThemeSig) {
-      this.lastThemeSig = themeSig;
-      this.syncTheme();
+    const skipThemeCheck = Boolean(options?.skipThemeCheck) && !moved && !this.themeCheckDirty;
+    if (!skipThemeCheck) {
+      this.themeCheckDirty = false;
+      const themeSig = this.computeThemeSignature();
+      if (moved || themeSig !== this.lastThemeSig) {
+        this.lastThemeSig = themeSig;
+        this.syncTheme();
+      }
     }
     if (width > 0 && (moved || widthChanged)) {
       this.handleContainerResize(width);
@@ -1116,10 +1144,7 @@ export class HudInstance {
   }
 
   stopTurnClock() {
-    if (this.turnClockTimer) {
-      clearInterval(this.turnClockTimer);
-      this.turnClockTimer = null;
-    }
+    unregisterSharedTurnClock(this);
     this.turnClockAnchor = null;
     this.modelClockAnchor = null;
     this.toolClockAnchor = null;
@@ -1893,7 +1918,15 @@ export class HudInstance {
           if (!this.activePopoverId) return;
           const path = typeof e?.composedPath === 'function' ? e.composedPath() : [];
           if (this.host && path.includes(this.host)) return;
-          this.repositionActivePopover(false);
+          if (this.scrollRepositionRaf) return;
+          if (typeof win.requestAnimationFrame === 'function') {
+            this.scrollRepositionRaf = win.requestAnimationFrame(() => {
+              this.scrollRepositionRaf = 0;
+              if (this.activePopoverId) this.repositionActivePopover(false);
+            });
+          } else {
+            this.repositionActivePopover(false);
+          }
         },
         { signal, passive: true, capture: true }
       );
@@ -2006,17 +2039,15 @@ export class HudInstance {
             if (width > 0) this.handleContainerResize(width);
           }
         }
-        this.syncVerticalCentering();
+        this.syncVerticalCentering(true);
       });
       try {
         this.resizeObserver.observe(targetComposer);
-        const convPane = targetComposer.closest?.(
-          '[data-testid="conversation-view"], [data-media-drop-scope="subpane"], [data-testid="subagent-tab-content"], [data-testid="side-question-tab-content"]'
-        );
+        const convPane = targetComposer.closest?.(ANTIGRAVITY_DOM_SELECTORS.layout.paneResizeBoundary);
         if (convPane && convPane !== targetComposer) {
           this.resizeObserver.observe(convPane);
         }
-        const splitRoot = targetComposer.closest?.('[data-split-root="true"]');
+        const splitRoot = targetComposer.closest?.(ANTIGRAVITY_DOM_SELECTORS.layout.splitRoot);
         if (splitRoot && splitRoot !== targetComposer && splitRoot !== convPane) {
           this.resizeObserver.observe(splitRoot);
         }
@@ -2059,12 +2090,14 @@ export class HudInstance {
   }
 
   handleWindowResize() {
-    this.syncVerticalCentering();
     if (this.targetComposer) {
       const width = this.syncHorizontalBounds(this.targetComposer);
+      this.syncVerticalCentering(true);
       if (width > 0) {
         this.handleContainerResize(width);
       }
+    } else {
+      this.syncVerticalCentering();
     }
     if (this.activePopoverId) {
       this.repositionActivePopover(true);
@@ -2289,6 +2322,13 @@ export class HudInstance {
 
   cleanupListeners() {
     this.stopTurnClock();
+    if (this.scrollRepositionRaf) {
+      const win = typeof window !== 'undefined' ? window : globalThis.window;
+      try {
+        win?.cancelAnimationFrame?.(this.scrollRepositionRaf);
+      } catch {}
+      this.scrollRepositionRaf = 0;
+    }
     if (this.hoverEnterTimer) {
       clearTimeout(this.hoverEnterTimer);
       this.hoverEnterTimer = null;

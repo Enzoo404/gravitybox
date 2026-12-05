@@ -7,6 +7,44 @@ import { isRawNumber, monotonicNowMs } from './hud-format.js';
  * turnHighWaterMark / frozenClockSnapshot / settledIdleTurnState），保持测试契约与生命周期 100% 兼容。
  */
 
+const sharedClockInstances = new Set();
+let sharedClockTimer = null;
+
+function ensureSharedClockRunning() {
+  if (sharedClockTimer || sharedClockInstances.size === 0) return;
+  sharedClockTimer = setInterval(() => {
+    for (const inst of [...sharedClockInstances]) {
+      try {
+        inst.tickTurnClock();
+      } catch {}
+    }
+    if (sharedClockInstances.size === 0 && sharedClockTimer) {
+      clearInterval(sharedClockTimer);
+      sharedClockTimer = null;
+    }
+  }, 250);
+  if (typeof sharedClockTimer?.unref === 'function') {
+    sharedClockTimer.unref();
+  }
+}
+
+export function unregisterSharedTurnClock(inst) {
+  if (!inst) return;
+  sharedClockInstances.delete(inst);
+  if (inst.turnClockTimer) {
+    if (inst.turnClockTimer !== sharedClockTimer) {
+      try {
+        clearInterval(inst.turnClockTimer);
+      } catch {}
+    }
+    inst.turnClockTimer = null;
+  }
+  if (sharedClockInstances.size === 0 && sharedClockTimer) {
+    clearInterval(sharedClockTimer);
+    sharedClockTimer = null;
+  }
+}
+
 export function isSameOrMigratedFirstTurn(hw, turns, refSec = null) {
   return Boolean(
     hw &&
@@ -354,10 +392,9 @@ export function syncTurnClockState(inst, metrics, isWorkingNow) {
     };
   }
   if (!inst.turnClockTimer) {
-    inst.turnClockTimer = setInterval(() => inst.tickTurnClock(), 250);
-    if (typeof inst.turnClockTimer?.unref === 'function') {
-      inst.turnClockTimer.unref();
-    }
+    sharedClockInstances.add(inst);
+    ensureSharedClockRunning();
+    inst.turnClockTimer = sharedClockTimer;
   }
 }
 
@@ -460,7 +497,10 @@ export function tickTurnClockStep(inst) {
     (typeof document !== 'undefined' &&
       (document.hidden === true || document.visibilityState === 'hidden')) ||
     inst.host.style?.display === 'none' ||
-    inst.host.hasAttribute?.('hidden')
+    inst.host.hasAttribute?.('hidden') ||
+    (inst.hostMountedInDom &&
+      typeof inst.host.checkVisibility === 'function' &&
+      !inst.host.checkVisibility())
   ) {
     return;
   }

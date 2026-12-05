@@ -311,3 +311,473 @@ test('P1-20: SSH 超过 32 个子轨迹跨轮完整采集、终态复用且单�
   assert.ok((pushedSingle.at(-1).failedChildCount ?? 0) >= 1, '单侧 RPC 失败必须计入 failedChildCount');
   bridge2.dispose();
 });
+
+test('本机 HUD fs.watch 事件驱动毫秒级唤醒、无关会话零误触发、inFlight 补刷与 dispose 释放', async (t) => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { extractConversationIdFromDbFilename } = await import('../dist/hud/hud-bridge.js');
+
+  assert.equal(
+    extractConversationIdFromDbFilename('11111111-2222-3333-4444-555555555555.db-wal'),
+    '11111111-2222-3333-4444-555555555555'
+  );
+  assert.equal(
+    extractConversationIdFromDbFilename('11111111-2222-3333-4444-555555555555.db-shm'),
+    '11111111-2222-3333-4444-555555555555'
+  );
+  assert.equal(extractConversationIdFromDbFilename('conversation_summaries.db'), null);
+
+  const dir = await mkdtemp(join(tmpdir(), 'gb-hud-fswatch-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const activeId = '11111111-2222-3333-4444-555555555555';
+  const otherId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  let metricVersion = 1;
+  let calls = 0;
+  const pushed = [];
+  const engine = {
+    getConversationsDir: () => dir,
+    getConversationMetrics: async (options) => {
+      calls += 1;
+      const tokens = metricVersion * 1000;
+      return buildConversationHudMetrics({
+        ...options,
+        steps: [
+          {
+            idx: 0,
+            stepType: 15,
+            status: 3,
+            hasUsage: true,
+            rawInputTokens: tokens,
+            outputTokens: 100,
+          },
+        ],
+      });
+    },
+    clearCache() {},
+  };
+
+  // 将兜底轮询设为 10 秒，验证毫秒级唤醒完全来自 fs.watch 而非定时轮询
+  const bridge = new CdpHudBridge({ engine, pollIntervalMs: 10_000 });
+  try {
+    await bridge.attachToTarget(
+      'local-fs',
+      {
+        send: async () => ({}),
+        evaluate: async (expr) => {
+          const m = expr.match(/\)\((.*)\)$/);
+          if (m) pushed.push(JSON.parse(m[1]));
+          return true;
+        },
+      },
+      () => 1
+    );
+
+    bridge.handleRawBindingPayload('local-fs', JSON.stringify({
+      type: 'SESSION_ATTACHED',
+      cascadeId: activeId,
+      paneSlotId: 'slot-fs',
+      conversationId: activeId,
+      sessionRevision: 1,
+      isStreaming: false,
+      timestamp: Date.now(),
+    }));
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(bridge.isConversationsWatcherActive(), true, '活跃本机分栏应挂载 conversations 目录 fs.watch');
+    assert.equal(pushed.at(-1)?.tokens?.totalTokens, 1100);
+
+    // 模拟已过 15 秒活跃宽限期进入 10 秒空闲轮询窗口，确保后续唤醒 100% 来自 fs.watch
+    const activePane = bridge.getActivePanes()[0];
+    activePane.lastActivityAt = Date.now() - 30_000;
+    bridge.clearPollTimer();
+    bridge.scheduleNextPoll(false);
+    await new Promise(r => setTimeout(r, 30));
+
+    // 写入无关会话的 -wal 不应触发额外刷新
+    const callsBeforeOther = calls;
+    await writeFile(join(dir, `${otherId}.db-wal`), 'other-wal-1');
+    await new Promise(r => setTimeout(r, 120));
+    assert.equal(calls, callsBeforeOther, '无关会话 .db-wal 写入不得触发活跃分栏重扫');
+
+    // 写入活跃会话的 -wal 应在远小于 10 秒轮询周期内立即唤醒并推送新数据
+    metricVersion = 2;
+    const t0 = Date.now();
+    await writeFile(join(dir, `${activeId}.db-wal`), 'active-wal-update');
+    const deadline = Date.now() + 1000;
+    while (Date.now() < deadline && pushed.at(-1)?.tokens?.totalTokens !== 2100) {
+      await new Promise(r => setTimeout(r, 15));
+    }
+    const elapsedMs = Date.now() - t0;
+    assert.equal(pushed.at(-1)?.tokens?.totalTokens, 2100, '活跃会话 .db-wal 变更必须由 fs.watch 立即推送最新指标');
+    assert.ok(elapsedMs < 800, `fs.watch 事件驱动唤醒应远快于 10s 轮询周期，实际耗时 ${elapsedMs}ms`);
+  } finally {
+    bridge.dispose();
+  }
+  assert.equal(bridge.isConversationsWatcherActive(), false, 'dispose 后必须释放 conversationsWatcher');
+
+  // 本机 inFlight 期间到达的新非强制刷新必须排队补跑，绝不丢弃最新状态
+  let releaseFirst;
+  let seq = 0;
+  const pushedPending = [];
+  const inFlightEngine = {
+    getConversationMetrics: async (options) => {
+      seq += 1;
+      const cur = seq;
+      if (cur === 1) {
+        await new Promise(r => { releaseFirst = r; });
+      }
+      return buildConversationHudMetrics({
+        ...options,
+        steps: [
+          {
+            idx: 0,
+            stepType: 15,
+            status: 3,
+            hasUsage: true,
+            rawInputTokens: cur * 500,
+            outputTokens: 50,
+          },
+        ],
+      });
+    },
+    clearCache() {},
+  };
+  const bridgePending = new CdpHudBridge({ engine: inFlightEngine, pollIntervalMs: 0 });
+  try {
+    await bridgePending.attachToTarget(
+      'local-p',
+      {
+        send: async () => ({}),
+        evaluate: async (expr) => {
+          const m = expr.match(/\)\((.*)\)$/);
+          if (m) pushedPending.push(JSON.parse(m[1]));
+          return true;
+        },
+      },
+      () => 1
+    );
+    bridgePending.handleRawBindingPayload('local-p', JSON.stringify({
+      type: 'SESSION_ATTACHED',
+      cascadeId: activeId,
+      paneSlotId: 'slot-p',
+      conversationId: activeId,
+      sessionRevision: 1,
+      isStreaming: true,
+      timestamp: Date.now(),
+    }));
+    await new Promise(r => setTimeout(r, 20));
+    // 第 1 次读取进行中时，模拟 fs.watch 事件（queueIfInFlight: true）触发补刷
+    await bridgePending.refreshPaneMetrics('local-p::slot-p', false, { queueIfInFlight: true });
+    releaseFirst();
+    const waitEnd = Date.now() + 500;
+    while (Date.now() < waitEnd && seq < 2) {
+      await new Promise(r => setTimeout(r, 15));
+    }
+    assert.equal(seq, 2, '本机 inFlight 期间到达的新变更必须在当前读取结束后自动补跑一轮');
+    assert.equal(pushedPending.at(-1)?.tokens?.totalTokens, 1050);
+  } finally {
+    bridgePending.dispose();
+  }
+});
+
+test('ConversationMetricsEngine 感知 -shm 变更并在活跃流式 WAL 下防止 stat 缓存假命中', async (t) => {
+  const { mkdtemp, writeFile, utimes, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { DatabaseSync } = await import('node:sqlite');
+  const { ConversationMetricsEngine } = await import('../dist/hud/metrics-engine.js');
+  const { closeSqliteReadPool } = await import('../dist/sqlite-read.js');
+
+  const dir = await mkdtemp(join(tmpdir(), 'gb-hud-shm-'));
+  t.after(async () => {
+    await closeSqliteReadPool().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const convId = '22222222-3333-4444-5555-666666666666';
+  const dbPath = join(dir, `${convId}.db`);
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE steps (
+      idx INTEGER PRIMARY KEY,
+      step_type INTEGER NOT NULL,
+      status INTEGER NOT NULL,
+      metadata BLOB,
+      data BLOB
+    );
+    CREATE TABLE gen_metadata (
+      idx INTEGER PRIMARY KEY,
+      data BLOB
+    );
+  `);
+  db.close();
+  await writeFile(`${dbPath}-wal`, Buffer.alloc(64, 0));
+  await writeFile(`${dbPath}-shm`, Buffer.alloc(32, 0));
+
+  const engine = new ConversationMetricsEngine({ conversationsDir: dir });
+  await engine.getConversationMetrics({ conversationId: convId, isStreaming: false });
+  const firstEntry = engine.cache.get(dbPath);
+  assert.ok(firstEntry, '首次读取应写入缓存');
+  const firstScannedAt = firstEntry.lastScannedAtMs;
+
+  // 1. 仅变更 -shm 的 mtime，即使 .db 与 -wal 不变，也必须失效缓存触发重扫
+  const futureSec = (Date.now() + 10_000) / 1000;
+  await utimes(`${dbPath}-shm`, futureSec, futureSec);
+  await new Promise(r => setTimeout(r, 15));
+  await engine.getConversationMetrics({ conversationId: convId, isStreaming: false });
+  const afterShmEntry = engine.cache.get(dbPath);
+  assert.ok(afterShmEntry.lastScannedAtMs > firstScannedAt, '-shm mtime 变更必须失效 stat 缓存并触发增量重扫');
+
+  // 2. 模拟 WAL 头覆写导致 db/wal/shm stat 均未变化，但处于活跃流式期且距上次扫描 >= 500ms
+  afterShmEntry.lastScannedAtMs = Date.now() - 600;
+  const beforeForceCheck = afterShmEntry.lastScannedAtMs;
+  await engine.getConversationMetrics({ conversationId: convId, isStreaming: true });
+  const afterForceEntry = engine.cache.get(dbPath);
+  assert.ok(afterForceEntry.lastScannedAtMs > beforeForceCheck, '活跃流式期且 walSize > 0 超过阈值时必须执行一次防假命中重扫');
+});
+
+test('端到端实测：已打开 SQLite WAL 持续 INSERT 写入触发文件级 watcher 毫秒级推送最新上下文', async (t) => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { DatabaseSync } = await import('node:sqlite');
+  const { ConversationMetricsEngine } = await import('../dist/hud/metrics-engine.js');
+  const { ProtobufWriter } = await import('../dist/protobuf.js');
+  const { closeSqliteReadPool } = await import('../dist/sqlite-read.js');
+
+  const dir = await mkdtemp(join(tmpdir(), 'gb-hud-e2e-wal-'));
+  let db;
+  let bridge;
+  t.after(async () => {
+    bridge?.dispose();
+    try { db?.close(); } catch {}
+    await closeSqliteReadPool().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const convId = '33333333-4444-5555-6666-777777777777';
+  const dbPath = join(dir, `${convId}.db`);
+  db = new DatabaseSync(dbPath);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE steps (
+      idx INTEGER PRIMARY KEY,
+      step_type INTEGER NOT NULL,
+      status INTEGER NOT NULL,
+      metadata BLOB,
+      data BLOB
+    );
+    CREATE TABLE gen_metadata (
+      idx INTEGER PRIMARY KEY,
+      data BLOB
+    );
+  `);
+  const mkMeta = (inTok, outTok) => ProtobufWriter.encodeLengthDelimited(9, Buffer.concat([
+    ProtobufWriter.encodeVarintField(2, inTok),
+    ProtobufWriter.encodeVarintField(3, outTok),
+  ]));
+  db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)').run(1, 15, 3, mkMeta(10000, 500));
+
+  const engine = new ConversationMetricsEngine({ conversationsDir: dir });
+  bridge = new CdpHudBridge({ engine, pollIntervalMs: 10_000 });
+  const pushed = [];
+  await bridge.attachToTarget(
+    'e2e-wal',
+    {
+      send: async () => ({}),
+      evaluate: async (expr) => {
+        const m = expr.match(/\)\((.*)\)$/);
+        if (m) pushed.push({ at: performance.now(), data: JSON.parse(m[1]) });
+        return true;
+      },
+    },
+    () => 1
+  );
+  bridge.handleRawBindingPayload('e2e-wal', JSON.stringify({
+    type: 'SESSION_ATTACHED',
+    cascadeId: convId,
+    paneSlotId: 'main',
+    conversationId: convId,
+    sessionRevision: 1,
+    isStreaming: false,
+    timestamp: Date.now(),
+  }));
+  const initDeadline = performance.now() + 1000;
+  while (performance.now() < initDeadline && pushed.at(-1)?.data?.context?.usedTokens !== 10000) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  assert.equal(pushed.at(-1)?.data?.context?.usedTokens, 10000);
+
+  // 切入 10 秒空闲轮询态，验证持续向已打开的 .db-wal 追加 INSERT 仍毫秒级唤醒
+  const pane = bridge.getActivePanes()[0];
+  pane.lastActivityAt = Date.now() - 30_000;
+  bridge.clearPollTimer();
+  bridge.scheduleNextPoll(false);
+  await new Promise(r => setTimeout(r, 30));
+
+  const t0 = performance.now();
+  db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)').run(2, 15, 3, mkMeta(25000, 1200));
+  const deadline = performance.now() + 1000;
+  while (performance.now() < deadline && pushed.at(-1)?.data?.context?.usedTokens !== 25000) {
+    await new Promise(r => setTimeout(r, 5));
+  }
+  const hit = pushed.find(x => x.data?.context?.usedTokens === 25000);
+  assert.ok(hit, '真实 SQLite WAL INSERT 必须在 10s 空闲轮询期内由文件 watcher 自动推送到 HUD');
+  const latencyMs = hit.at - t0;
+  assert.ok(latencyMs < 500, `SQLite WAL 写入到 HUD 推送端到端延迟应远低于 500ms，实测 ${latencyMs.toFixed(1)}ms`);
+});
+
+test('Phase 1 HUD 降耗契约：softWake 保持指纹去重、真实 SQLite WalIndexHdr 免重扫与远端空闲摘要短路', async (t) => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { DatabaseSync } = await import('node:sqlite');
+  const { ConversationMetricsEngine } = await import('../dist/hud/metrics-engine.js');
+  const { ProtobufWriter } = await import('../dist/protobuf.js');
+  const { closeSqliteReadPool } = await import('../dist/sqlite-read.js');
+
+  // 1. softWake=true 唤醒若底层数据未变不得绕过 fingerprint 强推 CDP
+  const convId = '44444444-5555-6666-7777-888888888888';
+  const pushedSoft = [];
+  const staticEngine = {
+    getConversationMetrics: async (options) =>
+      buildConversationHudMetrics({
+        ...options,
+        observedAt: 1_700_000_000_000,
+        lastSuccessAt: 1_700_000_000_000,
+        steps: [{ idx: 0, stepType: 15, status: 3, hasUsage: true, rawInputTokens: 2000, outputTokens: 100 }],
+      }),
+    clearCache() {},
+  };
+  const bridgeSoft = new CdpHudBridge({ engine: staticEngine, pollIntervalMs: 0 });
+  try {
+    await bridgeSoft.attachToTarget(
+      'local-soft',
+      {
+        send: async () => ({}),
+        evaluate: async (expr) => {
+          const m = expr.match(/\)\((.*)\)$/);
+          if (m) pushedSoft.push(JSON.parse(m[1]));
+          return true;
+        },
+      },
+      () => 1
+    );
+    bridgeSoft.handleRawBindingPayload('local-soft', JSON.stringify({
+      type: 'SESSION_ATTACHED',
+      cascadeId: convId,
+      paneSlotId: 'main',
+      conversationId: convId,
+      sessionRevision: 1,
+      isStreaming: false,
+      timestamp: Date.now(),
+    }));
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(pushedSoft.length, 1);
+
+    bridgeSoft.handleRawBindingPayload('local-soft', JSON.stringify({
+      type: 'REQUEST_REFRESH',
+      softWake: true,
+      cascadeId: convId,
+      paneSlotId: 'main',
+      conversationId: convId,
+      sessionRevision: 1,
+      isStreaming: false,
+      timestamp: Date.now(),
+    }));
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(pushedSoft.length, 1, 'softWake=true 在指标指纹未变时不得强推重复 JSON');
+  } finally {
+    bridgeSoft.dispose();
+  }
+
+  // 2. 真实 SQLite WAL 数据库：-shm 48 字节 WalIndexHdr 未变时跳过 500ms 强制 Worker 重扫
+  const dir = await mkdtemp(join(tmpdir(), 'gb-hud-walhdr-'));
+  let db;
+  t.after(async () => {
+    try { db?.close(); } catch {}
+    await closeSqliteReadPool().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  });
+  const dbPath = join(dir, `${convId}.db`);
+  db = new DatabaseSync(dbPath);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL, metadata BLOB, data BLOB);
+    CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+  `);
+  const mkMeta = (inTok, outTok) => ProtobufWriter.encodeLengthDelimited(9, Buffer.concat([
+    ProtobufWriter.encodeVarintField(2, inTok),
+    ProtobufWriter.encodeVarintField(3, outTok),
+  ]));
+  db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)').run(1, 15, 3, mkMeta(5000, 200));
+
+  const engine = new ConversationMetricsEngine({ conversationsDir: dir });
+  const m1 = await engine.getConversationMetrics({ conversationId: convId, isStreaming: true });
+  assert.equal(m1.context.usedTokens, 5000);
+  const entry1 = engine.cache.get(dbPath);
+  assert.ok(entry1?.shmHeaderHex && entry1.shmHeaderHex.length === 96, '真实 SQLite WAL 应记录 48 字节 WalIndexHdr');
+  const observedAt1 = entry1.observedAt;
+  entry1.lastScannedAtMs = Date.now() - 800;
+
+  // 零新写入：应命中 WalIndexHdr 短路，不触发 Worker 重扫（observedAt 保持不变）
+  const m2 = await engine.getConversationMetrics({ conversationId: convId, isStreaming: true });
+  assert.equal(m2.context.usedTokens, 5000);
+  assert.equal(engine.cache.get(dbPath)?.observedAt, observedAt1, 'WalIndexHdr 未变时不得重复触发 Worker 全前缀扫描');
+
+  // 写入新 WAL 帧：应立即感知变更并更新指标
+  db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)').run(2, 15, 3, mkMeta(9000, 300));
+  const m3 = await engine.getConversationMetrics({ conversationId: convId, isStreaming: true });
+  assert.equal(m3.context.usedTokens, 9000);
+
+  // 3. 远端 SSH 空闲超时（>15s）且摘要未变时跳过 steps/gen/executor 3 次全量 RPC
+  let remoteStepsCalls = 0;
+  let remoteTrajCalls = 0;
+  const remoteRpc = {
+    getAllCascadeTrajectories: async () => {
+      remoteTrajCalls++;
+      return {
+        ok: true,
+        latencyMs: 1,
+        data: [{ cascadeId: convId, stepCount: 1, lastModifiedTime: '2026-12-05T00:00:00Z', status: 'IDLE' }],
+      };
+    },
+    getTrajectorySteps: async () => {
+      remoteStepsCalls++;
+      return { ok: true, complete: true, latencyMs: 1, data: [{ idx: 0, stepType: 15, status: 3, hasUsage: true, rawInputTokens: 3000, outputTokens: 100 }] };
+    },
+    getGeneratorMetadata: async () => ({ ok: true, complete: true, latencyMs: 1, data: [] }),
+    getExecutorMetadata: async () => ({ ok: true, latencyMs: 1, data: null }),
+  };
+  const bridgeRemote = new CdpHudBridge({ pollIntervalMs: 0 });
+  try {
+    await bridgeRemote.attachToTarget('remote-idle', { send: async () => ({}), evaluate: async () => true }, () => 1, 'GRAVITYBOX-localization-v1', {
+      sourceKind: 'remote',
+      remoteKey: 'rk-idle',
+      hostLabel: 'host-idle',
+      origin: 'https://idle.local',
+      rpcClient: remoteRpc,
+    });
+    bridgeRemote.handleRawBindingPayload('remote-idle', JSON.stringify({
+      type: 'SESSION_ATTACHED',
+      cascadeId: convId,
+      paneSlotId: 'main',
+      conversationId: convId,
+      sessionRevision: 1,
+      isStreaming: false,
+      timestamp: Date.now(),
+    }));
+    await new Promise(r => setTimeout(r, 40));
+    assert.equal(remoteStepsCalls, 1);
+
+    const rPane = bridgeRemote.getActivePanes()[0];
+    rPane.lastActivityAt = Date.now() - 30_000;
+    await bridgeRemote.refreshPaneMetrics('remote-idle::main', false);
+    assert.equal(remoteTrajCalls, 2, '空闲快速巡检仅请求摘要');
+    assert.equal(remoteStepsCalls, 1, '远端摘要未变且处于空闲态时必须跳过全量 steps RPC');
+  } finally {
+    bridgeRemote.dispose();
+  }
+});

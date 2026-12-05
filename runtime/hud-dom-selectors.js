@@ -42,7 +42,7 @@ export const SIDE_QUESTION_HEADER_BUTTON_TESTIDS = new Set([
 ]);
 
 export const URGENT_CHILD_MUTATION_SELECTOR =
-  'button, [role="button"], .surface-composer, .model-selector, [data-testid="agent-input-box"], [data-testid="conversation-view"], [data-testid="subagent-tab-conversation"], [data-testid="subagent-tab-content"], [data-testid="side-question-tab-conversation"], [data-testid="side-question-tab-content"], [data-media-drop-scope="subpane"], [data-testid="input-cancel-button"], [data-testid="agent-loading"], [data-testid="ephemeral-tool-status"], [data-testid="idle-status-text"], [data-testid="model-selector-trigger"], [data-testid="running-subagent-steps-toggle"], [data-testid="running-subagent-browser-steps"], [data-testid="browser-subagent-thinking"], [data-cascade-id], [data-conversation-id], [data-subagent-id]';
+  '.surface-composer, .model-selector, [data-testid="agent-input-box"], [data-testid="conversation-view"], [data-testid="subagent-tab-conversation"], [data-testid="subagent-tab-content"], [data-testid="side-question-tab-conversation"], [data-testid="side-question-tab-content"], [data-media-drop-scope="subpane"], [data-testid="input-cancel-button"], [data-testid="agent-loading"], [data-testid="ephemeral-tool-status"], [data-testid="idle-status-text"], [data-testid="model-selector-trigger"], [data-testid="running-subagent-steps-toggle"], [data-testid="running-subagent-browser-steps"], [data-testid="browser-subagent-thinking"], [data-cascade-id], [data-conversation-id], [data-subagent-id]';
 
 export const URGENT_TARGET_ANCESTOR_SELECTOR =
   '.surface-composer, .model-selector, [data-testid="agent-input-box"], [data-testid="model-selector-trigger"], [data-testid="idle-status-text"], [data-testid="ephemeral-tool-status"], [data-testid="agent-loading"]';
@@ -131,6 +131,18 @@ export const ANTIGRAVITY_DOM_SELECTORS = Object.freeze({
       '.surface-composer, .model-selector, .animate-shimmer-text, .animate-spin, .codicon-loading, .spinner',
     ariaRelevantAncestors:
       '[data-testid="idle-status-text"], [data-testid="ephemeral-tool-status"], [data-testid="agent-loading"], [data-testid="model-selector-trigger"], .surface-composer',
+    contextRingSpinnerBoundary:
+      '.animate-spin, .codicon-loading, .spinner, [data-testid="status-loading-spinner"]',
+    contextRingScopeBoundary:
+      '.surface-composer, [data-testid="agent-input-box"], [data-testid*="context"]',
+  }),
+  layout: Object.freeze({
+    paneResizeBoundary:
+      '[data-testid="conversation-view"], [data-media-drop-scope="subpane"], [data-testid="subagent-tab-content"], [data-testid="side-question-tab-content"]',
+    popoverPaneBoundary:
+      '[data-testid="conversation-view"], [data-media-drop-scope="subpane"], [data-testid="subagent-tab-conversation"], [data-testid="subagent-tab-content"], [data-testid="side-question-tab-conversation"], [data-testid="side-question-tab-content"]',
+    overviewPanelHost: '[data-testid="overview-panel-host"]',
+    splitRoot: '[data-split-root="true"]',
   }),
 });
 

@@ -539,6 +539,8 @@ export function buildConversationHudMetrics(input: ComputeHudMetricsInput): Conv
     }
   }
   let lastExplicitMainStepModel = '';
+  const pricingLookupMemo = new Map<string, ReturnType<typeof lookupPricingEntry>>();
+  const resolvedPriceMemo = new Map<string, ReturnType<typeof resolvePricingFromTable>>();
   for (const item of usageStepsForCost) {
     const step = item.step;
     const explicitStepModel = resolveExplicitStepModel(step);
@@ -554,22 +556,46 @@ export function buildConversationHudMetrics(input: ComputeHudMetricsInput): Conv
     const stepModel =
       explicitStepModel ||
       (item.isChildStep ? '' : contextualMainFallback);
-    const stepTs = [
-      step.t_start,
-      step.startTimeSeconds,
-      step.createdAtSeconds,
-      step.t_end,
-      step.endTimeSeconds,
-      step.completedAtSeconds,
-    ].find((ts) => validSeconds(ts) && ts > 0);
-    const rawPricingEntry = stepModel ? lookupPricingEntry(pricingTable, stepModel) : null;
-    const price = !stepModel
-      ? null
-      : stepTs
-        ? resolvePricingFromTable(pricingTable, stepModel, stepTs)
-        : rawPricingEntry && !isTemporalPricingEntry(rawPricingEntry.entry)
-          ? resolvePricingFromTable(pricingTable, stepModel, defaultPriceTsSeconds)
-          : null;
+    const stepTs =
+      validSeconds(step.t_start) && step.t_start > 0
+        ? step.t_start
+        : validSeconds(step.startTimeSeconds) && step.startTimeSeconds > 0
+          ? step.startTimeSeconds
+          : validSeconds(step.createdAtSeconds) && step.createdAtSeconds > 0
+            ? step.createdAtSeconds
+            : validSeconds(step.t_end) && step.t_end > 0
+              ? step.t_end
+              : validSeconds(step.endTimeSeconds) && step.endTimeSeconds > 0
+                ? step.endTimeSeconds
+                : validSeconds(step.completedAtSeconds) && step.completedAtSeconds > 0
+                  ? step.completedAtSeconds
+                  : undefined;
+    let rawPricingEntry: ReturnType<typeof lookupPricingEntry> = null;
+    if (stepModel) {
+      if (pricingLookupMemo.has(stepModel)) {
+        rawPricingEntry = pricingLookupMemo.get(stepModel) ?? null;
+      } else {
+        rawPricingEntry = lookupPricingEntry(pricingTable, stepModel);
+        pricingLookupMemo.set(stepModel, rawPricingEntry);
+      }
+    }
+    let price: ReturnType<typeof resolvePricingFromTable> = null;
+    if (stepModel && rawPricingEntry) {
+      const isTemporal = isTemporalPricingEntry(rawPricingEntry.entry);
+      if (stepTs || !isTemporal) {
+        const effectiveTs = stepTs ?? defaultPriceTsSeconds;
+        // 静态定价按模型名直接缓存；时序定价按天桶缓存（价格表生效边界为日期粒度），并在跨界日精准回退
+        const memoKey = isTemporal
+          ? `${stepModel}@${Math.floor(effectiveTs / 86_400)}:${effectiveTs}`
+          : `${stepModel}@static`;
+        if (resolvedPriceMemo.has(memoKey)) {
+          price = resolvedPriceMemo.get(memoKey) ?? null;
+        } else {
+          price = resolvePricingFromTable(pricingTable, stepModel, effectiveTs);
+          resolvedPriceMemo.set(memoKey, price);
+        }
+      }
+    }
     const effectivePrice = price
       ? resolveContextTierPricing(price, item.rawInput + item.cached + item.written)
       : null;
@@ -878,16 +904,22 @@ export function buildConversationHudMetrics(input: ComputeHudMetricsInput): Conv
       }
     }
   }
-  const inFlightModelDurationSeconds = Math.max(
-    0,
-    mergeDurationIntervals([...allCompletedModelIntervals, ...activeModelIntervals]) -
-      allCompletedAnchoredTotal
-  );
-  const inFlightToolDurationSeconds = Math.max(
-    0,
-    mergeDurationIntervals([...completedToolIntervals, ...activeToolIntervals]) -
-      toolDurationSeconds
-  );
+  const inFlightModelDurationSeconds =
+    activeModelIntervals.length === 0
+      ? 0
+      : Math.max(
+          0,
+          mergeDurationIntervals([...allCompletedModelIntervals, ...activeModelIntervals]) -
+            allCompletedAnchoredTotal
+        );
+  const inFlightToolDurationSeconds =
+    activeToolIntervals.length === 0
+      ? 0
+      : Math.max(
+          0,
+          mergeDurationIntervals([...completedToolIntervals, ...activeToolIntervals]) -
+            toolDurationSeconds
+        );
 
   const currentTurnModelDurationSeconds =
     mergeDurationIntervals(turnModelIntervals) + unanchoredTurnModelDuration;

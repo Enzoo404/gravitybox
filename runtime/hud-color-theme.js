@@ -479,6 +479,41 @@ export function evaluateNativeThemeSyncState({ isDark, readCssVar, readProbeStyl
   return { useNativeSync: true, isOled: Boolean(isDark && lum < 12) };
 }
 
+export function createBatchedCssVarReader(host) {
+  if (typeof document === 'undefined' || !document.documentElement) {
+    return () => '';
+  }
+  const targets = [host, document.body, document.documentElement].filter(Boolean);
+  const styles = [];
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    for (const el of targets) {
+      try {
+        const cs = window.getComputedStyle(el);
+        if (cs && typeof cs.getPropertyValue === 'function') {
+          styles.push(cs);
+        }
+      } catch {}
+    }
+  }
+  return (name) => {
+    for (const cs of styles) {
+      try {
+        const val = String(cs.getPropertyValue(name) || '').trim();
+        if (val) return val;
+      } catch {}
+    }
+    for (const el of targets) {
+      if (el.style && typeof el.style.getPropertyValue === 'function') {
+        try {
+          const inlineVal = String(el.style.getPropertyValue(name) || '').trim();
+          if (inlineVal) return inlineVal;
+        } catch {}
+      }
+    }
+    return '';
+  };
+}
+
 export function computeDocumentThemeSignature(readCssVar) {
   if (typeof document === 'undefined') return '';
   const bodyCls = document.body?.className || '';
