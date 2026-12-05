@@ -8,9 +8,7 @@
 
 <!--
 发版前待办（处理完成后删除本注释；不属于发布说明）：
-1. Windows 依赖：在 windows/app/src-tauri 运行 `cargo update -p cookie --precise 0.18.3`（RUSTSEC-2026-0594，cookie 经 tauri / wry 传递引入；仅改 Cargo.lock，需 Windows CI 验证编译；cargo-audit 已装在本机，可复跑 `cargo audit`）。完成后在下方 Fixed 补一条依赖更新说明。
-2. 运行时引擎与 CHANGELOG 的两个本地提交尚未推送；按双端草稿发版流程先推 main，待 ci.yml 与 ci-windows.yml 双端全绿后再打标。
-3. 刷新验收摘要与 .cache/verified-release.json，`npm run verify` 严格复核；本地旧 DMG 与暂存包已清理，需重新打包。
+1. 刷新验收摘要与 .cache/verified-release.json，`npm run verify` 严格复核；本地旧 DMG 与暂存包已清理，正式发版前需重新打包。
 -->
 
 ### Changed
@@ -29,6 +27,7 @@
 - **上下文窗口浮层「用量」面板未汉化**：该面板位于 `data-testid="model-quota-panel"` 容器内，原先被「含 `model` 的容器受保护」规则整体拦截。运行时汉化引擎现仅对其中的固定标签（`Usage`、分组名、`Weekly limit`、`5h limit`、`% left`、`Resets in …`）放行，模型名、正文与显式保护节点仍保持原样，并补充浏览器回归用例；该修复位于运行时引擎，随下一个应用版本发布后生效。
 - **Pricing Watch 误报已过期促销价（#48）**：官方价格页在促销结束后仍保留旧促销价与截止日脚注时，脚本此前会把它当作当前官方价并每日报告「价格漂移 / 促销截止日变动」。现在若促销截止日与过渡宽限期均已过、本地已有以该日结束的历史区间且官方报价恰等于该区间价格，则忽略该过期报价，仅与 LiteLLM 及本地当前区间比对；促销未到期或出现真实价差时仍照常告警。Gemini 抽取提示词同步加入当天日期，要求已过期促销优先提取页面声明的标准价。
 - **Sync Scoop Bucket 在未配置令牌时发布即失败**：未设置 `SCOOP_BUCKET_TOKEN` 时，公开 Release 自动触发的同步会因缺少 Secret 而失败并发送失败通知。现在自动触发仅输出警告并跳过，手动派发（`workflow_dispatch`）缺少令牌仍明确失败，避免误以为已同步。
+- **Windows 端 `cookie` 传递依赖安全升级（RUSTSEC-2026-0594）**：将 `windows/app/src-tauri/Cargo.lock` 中由 `tauri` / `wry` 传递引入的 `cookie` 从 `0.18.2` 升级至 `0.18.3`，经 `cargo audit` 验证零漏洞。
 
 ## [1.3.1] - 2026-12-04
 
