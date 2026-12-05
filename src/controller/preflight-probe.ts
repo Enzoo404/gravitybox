@@ -11,32 +11,52 @@ export interface PreflightProbeDeps {
   t: TranslateFn;
 }
 
+/**
+ * Antigravity 官方前端预检 DOM 选择器清单（与 runtime/hud-dom-selectors.js 保持语义对齐）。
+ */
+export const PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS = Object.freeze({
+  idleStatusText: '[data-testid="idle-status-text"]',
+  inputCancelButton: '[data-testid="input-cancel-button"]',
+  inputCancelButtonTestId: 'input-cancel-button',
+  agentLoadingTestId: 'agent-loading',
+  foregroundTurnSignals:
+    '[data-testid="input-cancel-button"],[data-state="streaming"],[data-streaming="true"],[data-testid="agent-loading"],[data-testid="browser-subagent-thinking"],[data-testid="running-subagent-steps-toggle"],[data-testid="running-subagent-browser-steps"]',
+  nonForegroundCardBoundary: '[data-testid="idle-status-text"],[data-testid="running-items-card"]',
+  interactiveButtonsWithCancel: 'button,[role="button"],[data-testid="input-cancel-button"]',
+  interactiveButtons: 'button,[role="button"]',
+  overlayAndRunningRowBoundary:
+    '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-select-popup],[data-testid="running-row"],[data-testid="running-selection-bar"]',
+  composerBoundary: '[data-testid="agent-input-box"],.surface-composer',
+  attachmentChipBoundary: '[data-testid*="attachment"],[data-testid*="file-chip"]',
+} as const);
+
 export function buildRunningAgentTaskProbeScript(streamingBusyMsg: string, agentBusyMsg: string): string {
+  const S = PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS;
   return `(() => {
     const engineState = globalThis.__GRAVITYBOX_ENGINE_V1__?.draftState?.();
     if (engineState?.generating) return { busy: true, checked: true, reason: ${JSON.stringify(streamingBusyMsg)} };
     const rendered = e => !!e?.getClientRects?.().length && getComputedStyle(e).visibility !== 'hidden';
-    const hasIdleBanner = [...document.querySelectorAll('[data-testid="idle-status-text"]')].some(e => rendered(e) && !!(e.textContent || '').trim());
-    const hasTurnSignal = [...document.querySelectorAll('[data-testid="input-cancel-button"],[data-state="streaming"],[data-streaming="true"],[data-testid="agent-loading"],[data-testid="browser-subagent-thinking"],[data-testid="running-subagent-steps-toggle"],[data-testid="running-subagent-browser-steps"]')].some(e => {
+    const hasIdleBanner = [...document.querySelectorAll(${JSON.stringify(S.idleStatusText)})].some(e => rendered(e) && !!(e.textContent || '').trim());
+    const hasTurnSignal = [...document.querySelectorAll(${JSON.stringify(S.foregroundTurnSignals)})].some(e => {
       if (!rendered(e)) return false;
       const tid = e.getAttribute('data-testid') || '';
-      if (tid === 'agent-loading' && hasIdleBanner) return false;
-      if (tid !== 'input-cancel-button' && e.closest?.('[data-testid="idle-status-text"],[data-testid="running-items-card"]')) return false;
+      if (tid === ${JSON.stringify(S.agentLoadingTestId)} && hasIdleBanner) return false;
+      if (tid !== ${JSON.stringify(S.inputCancelButtonTestId)} && e.closest?.(${JSON.stringify(S.nonForegroundCardBoundary)})) return false;
       return true;
     });
     if (hasTurnSignal) return { busy: true, checked: true, reason: ${JSON.stringify(agentBusyMsg)} };
-    const stopBtn = [...document.querySelectorAll('button,[role="button"],[data-testid="input-cancel-button"]')].some(e => {
+    const stopBtn = [...document.querySelectorAll(${JSON.stringify(S.interactiveButtonsWithCancel)})].some(e => {
       if (!rendered(e)) return false;
-      if (e.closest?.('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-select-popup],[data-testid="running-row"],[data-testid="running-selection-bar"]')) return false;
+      if (e.closest?.(${JSON.stringify(S.overlayAndRunningRowBoundary)})) return false;
       const tid = (e.getAttribute('data-testid') || '').toLowerCase();
-      if (tid === 'input-cancel-button') return true;
+      if (tid === ${JSON.stringify(S.inputCancelButtonTestId)}) return true;
       const cls = typeof e.className === 'string' ? e.className.toLowerCase() : '';
       if (/(?:voice|dictat|microphone|audio-record|speech|record-audio)/i.test(tid + ' ' + cls)) return false;
       const label = (e.getAttribute('aria-label') || e.getAttribute('title') || e.textContent || '').trim();
       if (/(?:voice|dictat|recording|microphone|语音|录音|听写|麦克风)/i.test(label)) return false;
       if (/^(?:Stop generating|Cancel generation|Stop subagent|Cancel\\s*[（(][^）)]+[）)]|停止生成|取消生成|终止生成|停止子智能体|取消\\s*[（(][^）)]+[）)])$/i.test(label)) return true;
       if (/(?:stop|cancel)\\s*(?:generation|generating|streaming|agent|response)/i.test(label)) return true;
-      if (/^(?:Stop|Interrupt|停止|中断)$/i.test(label) && Boolean(e.closest?.('[data-testid="agent-input-box"],.surface-composer'))) return true;
+      if (/^(?:Stop|Interrupt|停止|中断)$/i.test(label) && Boolean(e.closest?.(${JSON.stringify(S.composerBoundary)}))) return true;
       return false;
     });
     if (stopBtn) return { busy: true, checked: true, reason: ${JSON.stringify(agentBusyMsg)} };
@@ -62,14 +82,14 @@ export const MAINTENANCE_PREFLIGHT_PROBE_SCRIPT = `(() => {
   );
   const attachments =
     [...document.querySelectorAll('input[type="file"]')].some(e => (e.files?.length ?? 0) > 0) ||
-    [...document.querySelectorAll('[data-testid*="attachment"],[data-testid*="file-chip"]')].some(rendered);
+    [...document.querySelectorAll(${JSON.stringify(PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS.attachmentChipBoundary)})].some(rendered);
   const unsaved = [...document.querySelectorAll('.tab.dirty,[data-dirty="true"],[role="tab"][aria-label*="unsaved" i]')].some(rendered);
-  const generating = [...document.querySelectorAll('button,[role="button"]')].some(e => {
+  const generating = [...document.querySelectorAll(${JSON.stringify(PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS.interactiveButtons)})].some(e => {
     if (!rendered(e)) return false;
-    if (e.getAttribute('data-testid') === 'input-cancel-button') return true;
+    if (e.getAttribute('data-testid') === ${JSON.stringify(PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS.inputCancelButtonTestId)}) return true;
     const label = (e.getAttribute('aria-label') || e.getAttribute('title') || e.textContent || '').trim();
     if (/^(?:Stop generating|Cancel generation|Cancel\\s*[（(][^）)]+[）)]|停止生成|取消生成|终止生成|取消\\s*[（(][^）)]+[）)])$/i.test(label)) return true;
-    if (/^(?:Stop|停止)$/i.test(label) && Boolean(e.closest?.('[data-testid="agent-input-box"],.surface-composer'))) return true;
+    if (/^(?:Stop|停止)$/i.test(label) && Boolean(e.closest?.(${JSON.stringify(PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS.composerBoundary)}))) return true;
     return false;
   });
   const modalOpen = [...document.querySelectorAll('[role="dialog"],[role="menu"]')].some(visibleUi);

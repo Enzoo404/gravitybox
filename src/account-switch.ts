@@ -11,9 +11,20 @@ import { randomUUID, createHash } from 'node:crypto';
 import { atomicJson, atomicText, sanitizeError } from './files.js';
 import { withProcessLease } from './process-lock.js';
 import { AccountsManager, SystemKeychainAdapter, buildGoOauthPayload, decodeKeychainOauthPayload, syncAccountToKeychain, type KeychainAdapter, type Account } from './accounts.js';
-import { ProtobufWriter as Writer } from './protobuf.js';
-import { decodeTopicRow, removeTopicRow, replaceTopicRow } from './account-state.js';
-export { removeTopicRow, replaceTopicRow } from './account-state.js';
+import {
+  ANTIGRAVITY_ALL_TOPIC_SENTINELS,
+  ANTIGRAVITY_NON_SENSITIVE_VSCDB_KEYS,
+  ANTIGRAVITY_SWITCH_VSCDB_KEYS,
+  ANTIGRAVITY_TOPIC_SENTINELS,
+  ANTIGRAVITY_VSCDB_KEYS,
+  decodeTopicRow,
+  encodeEnterpriseProjectTopicPayload,
+  encodeOauthTokenTopicPayload,
+  encodeUserStatusTopicPayload,
+  removeTopicRow,
+  replaceTopicRow,
+} from './upstream/state-vscdb-schema.js';
+export { removeTopicRow, replaceTopicRow } from './upstream/state-vscdb-schema.js';
 import { bt } from './i18n.js';
 import {
   appProcesses,
@@ -27,11 +38,11 @@ import {
   unlinkWithRetry,
 } from './platform/index.js';
 
-const TOKEN = 'antigravityUnifiedStateSync.oauthToken';
-const USER = 'antigravityUnifiedStateSync.userStatus';
-const INIT = 'jetskiStateSync.agentManagerInitState';
-const PROJECT = 'antigravityUnifiedStateSync.enterprisePreferences';
-const KEYS = [TOKEN, USER, INIT, PROJECT, 'antigravityOnboarding'];
+const TOKEN = ANTIGRAVITY_VSCDB_KEYS.OAUTH_TOKEN;
+const USER = ANTIGRAVITY_VSCDB_KEYS.USER_STATUS;
+const INIT = ANTIGRAVITY_VSCDB_KEYS.AGENT_MANAGER_INIT_STATE;
+const PROJECT = ANTIGRAVITY_VSCDB_KEYS.ENTERPRISE_PREFERENCES;
+const KEYS = [...ANTIGRAVITY_SWITCH_VSCDB_KEYS];
 const quote = (s: string) => `'${s.replaceAll("'", "''")}'`;
 type Rows = Record<string, string>;
 type SavedFile = { path: string; before: string; after: string; afterDigest?: string };
@@ -305,23 +316,32 @@ function nextRows(before: Rows, acc: Account): Rows {
   const personal = /@(gmail|outlook|hotmail|qq|163)\.com$/i.test(acc.email);
   const accessToken = token.access_token && token.access_token !== 'pending_refresh' ? token.access_token : '';
   const expirySec = Number.isFinite(token.expiry_timestamp) && token.expiry_timestamp > 0 ? Math.floor(token.expiry_timestamp) : 0;
-  const payload = Buffer.concat([
-    Writer.encodeString(1, accessToken), Writer.encodeString(2, 'Bearer'), Writer.encodeString(3, token.refresh_token),
-    Writer.encodeLengthDelimited(4, Buffer.concat([Writer.encodeVarintField(1, expirySec), Writer.encodeVarintField(2, 0)])),
-    ...(token.id_token ? [Writer.encodeString(5, token.id_token)] : []),
-    Writer.encodeVarintField(6, !personal && token.is_gcp_tos ? 1 : 0),
-  ]);
+  const payload = encodeOauthTokenTopicPayload({
+    accessToken,
+    refreshToken: token.refresh_token,
+    expirySec,
+    idToken: token.id_token,
+    isGcpTos: !personal && Boolean(token.is_gcp_tos),
+  });
   const after: Rows = { ...before,
-    [TOKEN]: replaceTopicRow(before[TOKEN], 'oauthTokenInfoSentinelKey', payload),
-    [USER]: replaceTopicRow(undefined, 'userStatusSentinelKey', Buffer.concat([Writer.encodeString(3, acc.name || acc.email), Writer.encodeString(7, acc.email)])),
-    antigravityOnboarding: 'true',
+    [TOKEN]: replaceTopicRow(before[TOKEN], ANTIGRAVITY_TOPIC_SENTINELS.OAUTH_TOKEN_INFO, payload),
+    [USER]: replaceTopicRow(
+      undefined,
+      ANTIGRAVITY_TOPIC_SENTINELS.USER_STATUS,
+      encodeUserStatusTopicPayload({ displayName: acc.name || acc.email, email: acc.email }),
+    ),
+    [ANTIGRAVITY_VSCDB_KEYS.ONBOARDING]: 'true',
   };
   if (token.project_id) {
-    after[PROJECT] = replaceTopicRow(before[PROJECT], 'enterpriseGcpProjectId', Writer.encodeString(3, token.project_id));
+    after[PROJECT] = replaceTopicRow(
+      before[PROJECT],
+      ANTIGRAVITY_TOPIC_SENTINELS.ENTERPRISE_GCP_PROJECT_ID,
+      encodeEnterpriseProjectTopicPayload(token.project_id),
+    );
   } else if (before[PROJECT] !== undefined) {
     let nextProject: string | null = null;
     try {
-      nextProject = removeTopicRow(before[PROJECT], 'enterpriseGcpProjectId');
+      nextProject = removeTopicRow(before[PROJECT], ANTIGRAVITY_TOPIC_SENTINELS.ENTERPRISE_GCP_PROJECT_ID);
     } catch {
       // Legacy non-protobuf fixture values fall back to deleting the row on personal switch.
       nextProject = null;
@@ -333,7 +353,7 @@ function nextRows(before: Rows, acc: Account): Rows {
   return after;
 }
 
-const NON_SENSITIVE_STATE_ROW_KEYS = new Set<string>(['antigravityOnboarding']);
+const NON_SENSITIVE_STATE_ROW_KEYS = ANTIGRAVITY_NON_SENSITIVE_VSCDB_KEYS;
 
 function sanitizeJournalRows(rows: Rows): Rows {
   const result: Rows = {};
@@ -388,7 +408,7 @@ function tryParseJsonRecord(raw: string): Record<string, any> | null {
   }
 }
 
-const TOPIC_SENTINELS = ['userStatusSentinelKey', 'oauthTokenInfoSentinelKey', 'enterpriseGcpProjectId'] as const;
+const TOPIC_SENTINELS = ANTIGRAVITY_ALL_TOPIC_SENTINELS;
 
 function valueContainsEmail(raw: unknown, emailLower: string): boolean {
   if (typeof raw !== 'string' || !raw || raw.startsWith('[REDACTED')) return false;

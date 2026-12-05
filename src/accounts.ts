@@ -10,8 +10,11 @@ import { atomicJson, commitAccountAndIndex, recoverAccountCommit, commitFileSet,
 import { ReentrantMutex } from './mutex.js';
 import { validateAccountPolicy } from './account-policy.js';
 import { withProcessLease } from './process-lock.js';
-import { ProtobufReader } from './protobuf.js';
-import { decodeTopicRow } from './account-state.js';
+import {
+  ANTIGRAVITY_DESKTOP_EMAIL_VSCDB_KEYS,
+  ANTIGRAVITY_VSCDB_KEYS,
+  decodeUserStatusEmail,
+} from './upstream/state-vscdb-schema.js';
 import {
   MockKeychainAdapter,
   SystemKeychainAdapter,
@@ -42,7 +45,6 @@ import {
   clearLiveEndpointCache,
   cloudOriginFromCommand,
   cloudProviderContextFromCommand,
-  extractTopicDataString,
   isFreeSubscriptionTier,
   isPaidSubscriptionTier,
   localRpcFetch,
@@ -2089,21 +2091,14 @@ export class AccountsManager {
       detected = this.vscdbEmailCache.email;
     } else {
       const stateRows = vscStat
-        ? await readAntigravityStateDb(vscdbPath, [
-            'antigravityUnifiedStateSync.userStatus',
-            'antigravityAuthStatus',
-          ])
+        ? await readAntigravityStateDb(vscdbPath, [...ANTIGRAVITY_DESKTOP_EMAIL_VSCDB_KEYS])
         : new Map<string, string>();
-      const userStatusB64 = extractTopicDataString(stateRows.get('antigravityUnifiedStateSync.userStatus'));
-      if (userStatusB64) {
-        try {
-          const buf = decodeTopicRow(userStatusB64, 'userStatusSentinelKey');
-          const email = buf ? ProtobufReader.findString(buf, 7) : null;
-          if (email && /^[^\s@]+@[^\s@]+$/.test(email)) detected = email;
-        } catch {}
+      const vscdbEmail = decodeUserStatusEmail(stateRows.get(ANTIGRAVITY_VSCDB_KEYS.USER_STATUS));
+      if (vscdbEmail && /^[^\s@]+@[^\s@]+$/.test(vscdbEmail)) {
+        detected = vscdbEmail;
       }
       if (!detected) {
-        const authStatusRaw = stateRows.get('antigravityAuthStatus');
+        const authStatusRaw = stateRows.get(ANTIGRAVITY_VSCDB_KEYS.AUTH_STATUS);
         if (authStatusRaw) {
           try {
             const parsed = JSON.parse(authStatusRaw);

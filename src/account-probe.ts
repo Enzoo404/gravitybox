@@ -316,15 +316,7 @@ export async function readAntigravityStateDb(vscdbPath: string, keys: readonly s
   return out;
 }
 
-export function extractTopicDataString(rawValue: string | undefined): string {
-  if (!rawValue) return '';
-  try {
-    const parsed = JSON.parse(rawValue);
-    return typeof parsed?.data === 'string' ? parsed.data : rawValue;
-  } catch {
-    return rawValue;
-  }
-}
+export { extractTopicDataString } from './upstream/state-vscdb-schema.js';
 
 let cachedLiveEndpoint: {
   targetAppPath: string;

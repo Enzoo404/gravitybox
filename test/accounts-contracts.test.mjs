@@ -1432,5 +1432,68 @@ test('D6-6: account-session-reader / account-backup / usage-events-query 保持�
   const d2 = computeUsageEventsDigest(events, { 'internal-key-1': { usd: 0.5, price: { input: 1, output: 2 } } });
   assert.notEqual(d1, d2);
 });
+
+test('D6-7: state-vscdb-schema 防腐层编解码闭环、单向依赖边界与业务层零键名硬编码', async () => {
+  const schema = await import('../dist/upstream/state-vscdb-schema.js');
+  const legacyState = await import('../dist/account-state.js');
+
+  // 1. 兼容转发：account-state.ts 与 upstream/state-vscdb-schema.ts 导出同一实现
+  assert.equal(legacyState.replaceTopicRow, schema.replaceTopicRow);
+  assert.equal(legacyState.removeTopicRow, schema.removeTopicRow);
+  assert.equal(legacyState.decodeTopicRow, schema.decodeTopicRow);
+
+  // 2. OAuth / UserStatus / EnterpriseProject Topic 编解码往返闭环
+  const oauthPayload = schema.encodeOauthTokenTopicPayload({
+    accessToken: 'acc-tok-d7',
+    refreshToken: 'ref-tok-d7',
+    expirySec: 1890000000,
+    idToken: 'id-tok-d7',
+    isGcpTos: true,
+  });
+  const oauthRow = schema.replaceTopicRow(undefined, schema.ANTIGRAVITY_TOPIC_SENTINELS.OAUTH_TOKEN_INFO, oauthPayload);
+  const decodedOauth = schema.decodeOauthTokenTopicPayload(oauthRow, 1889990000);
+  assert.deepEqual(decodedOauth, {
+    accessToken: 'acc-tok-d7',
+    refreshToken: 'ref-tok-d7',
+    idToken: 'id-tok-d7',
+    expirySec: 1890000000,
+    isGcpTos: true,
+  });
+
+  const userRow = schema.replaceTopicRow(
+    undefined,
+    schema.ANTIGRAVITY_TOPIC_SENTINELS.USER_STATUS,
+    schema.encodeUserStatusTopicPayload({ displayName: 'D7 Tester', email: 'd7@example.invalid' }),
+  );
+  assert.equal(schema.decodeUserStatusEmail(JSON.stringify({ data: userRow })), 'd7@example.invalid');
+
+  const projRow = schema.replaceTopicRow(
+    undefined,
+    schema.ANTIGRAVITY_TOPIC_SENTINELS.ENTERPRISE_GCP_PROJECT_ID,
+    schema.encodeEnterpriseProjectTopicPayload('gcp-proj-d7'),
+  );
+  assert.equal(schema.decodeEnterpriseProjectId(projRow), 'gcp-proj-d7');
+  assert.equal(schema.removeTopicRow(projRow, schema.ANTIGRAVITY_TOPIC_SENTINELS.ENTERPRISE_GCP_PROJECT_ID), null);
+
+  // 3. 单向依赖：state-vscdb-schema 不反向依赖账号/业务模块
+  const schemaSrc = await readFile(join(process.cwd(), 'src/upstream/state-vscdb-schema.ts'), 'utf8');
+  assert.doesNotMatch(schemaSrc, /from ['"]\.\.\/(?:accounts|account-switch|account-session-reader|account-probe|main)\.js['"]/);
+
+  // 4. 消费方消除官方 ItemTable 键名与 Topic Sentinel 字符串硬编码
+  for (const rel of ['src/account-switch.ts', 'src/account-session-reader.ts', 'src/accounts.ts']) {
+    const src = await readFile(join(process.cwd(), rel), 'utf8');
+    for (const rawLiteral of [
+      'antigravityUnifiedStateSync.oauthToken',
+      'antigravityUnifiedStateSync.userStatus',
+      'antigravityUnifiedStateSync.enterprisePreferences',
+      'jetskiStateSync.agentManagerInitState',
+      'oauthTokenInfoSentinelKey',
+      'userStatusSentinelKey',
+      'enterpriseGcpProjectId',
+    ]) {
+      assert.equal(src.includes(`'${rawLiteral}'`), false, `${rel} 不应再硬编码官方 state.vscdb 键或 Sentinel: ${rawLiteral}`);
+    }
+  }
+});
 });
 

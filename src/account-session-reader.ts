@@ -2,8 +2,13 @@ import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import type { ApplicationTarget } from './application-target.js';
-import { ProtobufReader } from './protobuf.js';
-import { decodeTopicRow } from './account-state.js';
+import {
+  ANTIGRAVITY_SESSION_READ_VSCDB_KEYS,
+  ANTIGRAVITY_VSCDB_KEYS,
+  decodeEnterpriseProjectId,
+  decodeOauthTokenTopicPayload,
+  decodeUserStatusEmail,
+} from './upstream/state-vscdb-schema.js';
 import {
   SystemKeychainAdapter,
   decodeKeychainOauthPayload,
@@ -15,10 +20,7 @@ import {
   defaultGravityBoxStateDir,
   pathsEqual,
 } from './platform/index.js';
-import {
-  extractTopicDataString,
-  readAntigravityStateDb,
-} from './account-probe.js';
+import { readAntigravityStateDb } from './account-probe.js';
 import type { TokenData } from './account-quota.js';
 
 /**
@@ -199,67 +201,26 @@ export async function readLocalSessionCredentialsFromHost(
       ));
 
   for (const vscdbPath of candidateVscdbPaths) {
-    const stateRows = await readAntigravityStateDb(vscdbPath, [
-      'antigravityUnifiedStateSync.oauthToken',
-      'antigravityUnifiedStateSync.userStatus',
-      'antigravityUnifiedStateSync.enterprisePreferences',
-    ]);
+    const stateRows = await readAntigravityStateDb(vscdbPath, [...ANTIGRAVITY_SESSION_READ_VSCDB_KEYS]);
     if (stateRows.size === 0) continue;
-    const oauthRawB64 = extractTopicDataString(stateRows.get('antigravityUnifiedStateSync.oauthToken'));
-    const userStatusB64 = extractTopicDataString(stateRows.get('antigravityUnifiedStateSync.userStatus'));
-    const entPrefB64 = extractTopicDataString(stateRows.get('antigravityUnifiedStateSync.enterprisePreferences'));
-    let entProjectId: string | null = null;
-    if (entPrefB64) {
-      try {
-        const entBuf = decodeTopicRow(entPrefB64, 'enterpriseGcpProjectId');
-        if (entBuf) {
-          entProjectId = ProtobufReader.findString(entBuf, 3) || null;
-        }
-      } catch {}
-    }
-
-    let vscdbEmail: string | null = null;
-    if (userStatusB64) {
-      try {
-        const userBuf = decodeTopicRow(userStatusB64, 'userStatusSentinelKey');
-        if (userBuf) {
-          const email = ProtobufReader.findString(userBuf, 7);
-          if (email) vscdbEmail = email;
-        }
-      } catch {}
-    }
+    const entProjectId = decodeEnterpriseProjectId(stateRows.get(ANTIGRAVITY_VSCDB_KEYS.ENTERPRISE_PREFERENCES));
+    const vscdbEmail = decodeUserStatusEmail(stateRows.get(ANTIGRAVITY_VSCDB_KEYS.USER_STATUS));
 
     let vscdbToken: TokenData | null = null;
-    if (oauthRawB64) {
-      try {
-        const payloadBuf = decodeTopicRow(oauthRawB64, 'oauthTokenInfoSentinelKey');
-        if (payloadBuf) {
-          const accessToken = ProtobufReader.findString(payloadBuf, 1) || '';
-          const refreshToken = ProtobufReader.findString(payloadBuf, 3) || '';
-          const idToken = ProtobufReader.findString(payloadBuf, 5) || null;
-          const gcpTosFlag = ProtobufReader.findVarint(payloadBuf, 6);
-          const nowSec = Math.floor(Date.now() / 1000);
-          let expirySec = accessToken ? nowSec + 3600 : 0;
-          const timeBuf = ProtobufReader.findField(payloadBuf, 4);
-          if (timeBuf) {
-            const sec = ProtobufReader.findVarint(timeBuf, 1);
-            if (sec !== null && sec >= 0) expirySec = sec;
-          }
-          if (refreshToken) {
-            vscdbToken = {
-              access_token: accessToken,
-              refresh_token: refreshToken,
-              expires_in: Math.max(0, expirySec - nowSec),
-              expiry_timestamp: expirySec,
-              token_type: 'Bearer',
-              email: vscdbEmail,
-              project_id: entProjectId,
-              is_gcp_tos: Boolean(gcpTosFlag && gcpTosFlag > 0),
-              id_token: idToken,
-            };
-          }
-        }
-      } catch {}
+    const nowSec = Math.floor(Date.now() / 1000);
+    const decodedOauth = decodeOauthTokenTopicPayload(stateRows.get(ANTIGRAVITY_VSCDB_KEYS.OAUTH_TOKEN), nowSec);
+    if (decodedOauth) {
+      vscdbToken = {
+        access_token: decodedOauth.accessToken,
+        refresh_token: decodedOauth.refreshToken,
+        expires_in: Math.max(0, decodedOauth.expirySec - nowSec),
+        expiry_timestamp: decodedOauth.expirySec,
+        token_type: 'Bearer',
+        email: vscdbEmail,
+        project_id: entProjectId,
+        is_gcp_tos: decodedOauth.isGcpTos,
+        id_token: decodedOauth.idToken,
+      };
     }
 
     if (!extractedToken) {

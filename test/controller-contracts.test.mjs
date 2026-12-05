@@ -855,5 +855,49 @@ describeContractGroup("连接与控制 · debug-port-missing", { concurrency: fa
       );
     }
   });
+
+  test('D6-7: PreflightProbe 官方 DOM 选择器清单与 hud-dom-selectors.js 关键信号同步防漂移', async () => {
+    const { PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS } = await import('../dist/controller/preflight-probe.js');
+    const { ANTIGRAVITY_DOM_SELECTORS } = await import('../runtime/hud-dom-selectors.js');
+
+    assert.equal(
+      PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS.idleStatusText,
+      ANTIGRAVITY_DOM_SELECTORS.subagent.idleStatusText,
+      'idle-status-text 选择器必须与 hud-dom-selectors.js 保持一致'
+    );
+    for (const token of [
+      '[data-testid="input-cancel-button"]',
+      '[data-testid="agent-loading"]',
+      '[data-state="streaming"]',
+      '[data-streaming="true"]',
+    ]) {
+      assert.ok(
+        PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS.foregroundTurnSignals.includes(token),
+        `PreflightProbe 缺失前台流式信号 ${token}`
+      );
+      assert.ok(
+        ANTIGRAVITY_DOM_SELECTORS.activity.foregroundTurnSignals.includes(token),
+        `hud-dom-selectors.js 缺失前台流式信号 ${token}`
+      );
+    }
+    for (const marker of [
+      '[data-testid="running-subagent-steps-toggle"]',
+      '[data-testid="running-subagent-browser-steps"]',
+      '[data-testid="browser-subagent-thinking"]',
+    ]) {
+      assert.ok(
+        PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS.foregroundTurnSignals.includes(marker),
+        `PreflightProbe 缺失子智能体运行信号 ${marker}`
+      );
+      assert.ok(
+        ANTIGRAVITY_DOM_SELECTORS.subagent.activeMarkers.includes(marker),
+        `hud-dom-selectors.js 缺失子智能体运行信号 ${marker}`
+      );
+    }
+    assert.ok(PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS.composerBoundary.includes(ANTIGRAVITY_DOM_SELECTORS.composer.inputBox));
+    assert.ok(PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS.composerBoundary.includes(ANTIGRAVITY_DOM_SELECTORS.composer.surfaceComposer));
+    assert.ok(ANTIGRAVITY_DOM_SELECTORS.composer.attachmentChipBoundary.includes('[data-testid*="attachment"]'));
+    assert.ok(PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS.attachmentChipBoundary.includes('[data-testid*="attachment"]'));
+  });
 });
 
