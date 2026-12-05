@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import { atomicJson, readOptionalJson } from './files.js';
 import { APP_VERSION } from './version.js';
 import {
@@ -19,7 +19,7 @@ import {
   type ApiPricingEntry,
   type ApiPricingInterval,
 } from './pricing.js';
-import { bt } from './i18n.js';
+import { bt, getActiveLocale } from './i18n.js';
 import { resolveOutboundFetch } from './proxy.js';
 
 export interface PricingSyncMutableState {
@@ -67,6 +67,34 @@ export function compareFeedFreshness(
   return 0;
 }
 
+interface CachedRawPricingTable {
+  statKey: string;
+  locale: string;
+  remoteParsedForCatalog: unknown | null;
+  remoteIsOlderDated: boolean;
+  merged: Record<string, ApiPricingEntry>;
+  billingPrices: Record<string, ApiPricingEntry>;
+  warnings: string[];
+  publicKeys: Set<string>;
+  pricingDigest: string;
+}
+
+const rawPricingTableCache = new Map<string, CachedRawPricingTable>();
+const rawPricingDigestByTable = new WeakMap<Record<string, ApiPricingEntry>, string>();
+const MAX_RAW_PRICING_CACHE_ENTRIES = 8;
+
+export function getCachedPricingTableDigest(table: Record<string, ApiPricingEntry>): string {
+  const cached = rawPricingDigestByTable.get(table);
+  if (cached) return cached;
+  const digest = createHash('sha256').update(JSON.stringify(table)).digest('hex');
+  rawPricingDigestByTable.set(table, digest);
+  return digest;
+}
+
+export function invalidateRawPricingTableCache(): void {
+  rawPricingTableCache.clear();
+}
+
 export async function loadRawPricingTable(
   remotePricingCachePath: string,
   pricingCachePath: string
@@ -75,13 +103,47 @@ export async function loadRawPricingTable(
   billingPrices: Record<string, ApiPricingEntry>;
   warnings: string[];
   publicKeys: Set<string>;
+  pricingDigest: string;
 }> {
+  const locale = getActiveLocale();
+  const [remoteStat, customStat] = await Promise.all([
+    lstat(remotePricingCachePath).catch(() => null),
+    lstat(pricingCachePath).catch(() => null),
+  ]);
+  const statKey = `${remoteStat ? `${remoteStat.dev}:${remoteStat.ino}:${remoteStat.size}:${remoteStat.mtimeMs}` : 'none'}|${customStat ? `${customStat.dev}:${customStat.ino}:${customStat.size}:${customStat.mtimeMs}` : 'none'}`;
+  const pathKey = `${remotePricingCachePath}\0${pricingCachePath}`;
+  const cached = rawPricingTableCache.get(pathKey);
+  if (cached && cached.statKey === statKey && cached.locale === locale) {
+    // 保持多 stateDir 交替调用时全局远端模型目录一致（同内容时内部返回 changed=false，不递增 modelMappingEpoch）
+    if (cached.remoteParsedForCatalog !== null) {
+      resetAndRegisterRemoteModelMetadata(cached.remoteParsedForCatalog, {
+        onlyNewEntries: cached.remoteIsOlderDated,
+        authoritativeSnapshot: !cached.remoteIsOlderDated,
+      });
+    } else {
+      resetAndRegisterRemoteModelMetadata({});
+    }
+    const mergedCopy: Record<string, ApiPricingEntry> = Object.assign(Object.create(null), cached.merged);
+    const billingCopy: Record<string, ApiPricingEntry> = Object.assign(Object.create(null), cached.billingPrices);
+    rawPricingDigestByTable.set(mergedCopy, cached.pricingDigest);
+    rawPricingDigestByTable.set(billingCopy, cached.pricingDigest);
+    return {
+      merged: mergedCopy,
+      billingPrices: billingCopy,
+      warnings: [...cached.warnings],
+      publicKeys: new Set(cached.publicKeys),
+      pricingDigest: cached.pricingDigest,
+    };
+  }
+
   const warnings: string[] = [];
   const merged: Record<string, ApiPricingEntry> = Object.assign(Object.create(null), DEFAULT_API_PRICES);
   const publicKeys = new Set<string>(FEED_MODEL_KEYS);
+  let remoteParsedForCatalog: unknown | null = null;
+  let remoteIsOlderDated = false;
 
   // 1. 尝试合并本地远程缓存（禁止缺失合法日期或早于内置目录日期的旧远端缓存降级覆盖较新的官方目录）
-  resetAndRegisterRemoteModelMetadata({});
+  // 仅在缺失或不可读分支清空全局远端元数据，杜绝“先清空再重注册”导致每次查价双倍递增 modelMappingEpoch 击穿缓存。
   try {
     const rawRemote = await readFile(remotePricingCachePath, 'utf8');
     const parsedRemote = JSON.parse(rawRemote);
@@ -95,6 +157,8 @@ export async function loadRawPricingTable(
       { version: PRICING_METADATA.version, updatedAt: PRICING_METADATA.updatedAt }
     );
     const isOlderDatedFeed = cmpToBuiltin === null || cmpToBuiltin < 0;
+    remoteParsedForCatalog = parsedRemote;
+    remoteIsOlderDated = isOlderDatedFeed;
     resetAndRegisterRemoteModelMetadata(parsedRemote, {
       onlyNewEntries: isOlderDatedFeed,
       authoritativeSnapshot: !isOlderDatedFeed,
@@ -126,6 +190,7 @@ export async function loadRawPricingTable(
       }
     }
   } catch (error) {
+    resetAndRegisterRemoteModelMetadata({});
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       warnings.push(bt('pricing.warn.remote_cache_unreadable'));
     }
@@ -134,10 +199,10 @@ export async function loadRawPricingTable(
   // 2. 尝试合并用户自定义价格缓存（最高优先级）
   try {
     const rawCustom = await readFile(pricingCachePath, 'utf8');
-    const cached = JSON.parse(rawCustom);
-    if (cached && typeof cached === 'object' && !Array.isArray(cached)) {
+    const cachedCustom = JSON.parse(rawCustom);
+    if (cachedCustom && typeof cachedCustom === 'object' && !Array.isArray(cachedCustom)) {
       const customAccepted = new Set<string>();
-      mergePricingEntries(merged, cached, bt('pricing.warn.custom_entry_prefix'), warnings, customAccepted);
+      mergePricingEntries(merged, cachedCustom, bt('pricing.warn.custom_entry_prefix'), warnings, customAccepted);
       for (const k of customAccepted) {
         if (!isInternalNonChatModelId(k)) publicKeys.add(k);
       }
@@ -153,8 +218,29 @@ export async function loadRawPricingTable(
     DEFAULT_API_PRICES,
     merged
   );
+  const pricingDigest = createHash('sha256').update(JSON.stringify(billingPrices)).digest('hex');
 
-  return { merged, billingPrices, warnings, publicKeys };
+  if (rawPricingTableCache.has(pathKey)) {
+    rawPricingTableCache.delete(pathKey);
+  } else if (rawPricingTableCache.size >= MAX_RAW_PRICING_CACHE_ENTRIES) {
+    const oldest = rawPricingTableCache.keys().next().value;
+    if (oldest !== undefined) rawPricingTableCache.delete(oldest);
+  }
+  rawPricingTableCache.set(pathKey, {
+    statKey,
+    locale,
+    remoteParsedForCatalog,
+    remoteIsOlderDated,
+    merged: Object.assign(Object.create(null), merged),
+    billingPrices: Object.assign(Object.create(null), billingPrices),
+    warnings: [...warnings],
+    publicKeys: new Set(publicKeys),
+    pricingDigest,
+  });
+  rawPricingDigestByTable.set(merged, pricingDigest);
+  rawPricingDigestByTable.set(billingPrices, pricingDigest);
+
+  return { merged, billingPrices, warnings, publicKeys, pricingDigest };
 }
 
 export function resolvePricingTableFromRaw(

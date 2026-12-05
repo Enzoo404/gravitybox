@@ -105,6 +105,7 @@ export class RemoteAccountObservationStore {
   private loaded = false;
   private environments = new Map<string, RemoteObservationEnvironmentRecord>();
   private dirty = false;
+  private lastHeartbeatPersistAtByEnv = new Map<string, number>();
   private writeChain: Promise<void> = Promise.resolve();
   private pendingWrite?: Promise<void>;
 
@@ -335,7 +336,9 @@ export class RemoteAccountObservationStore {
     const cleanHost = sanitizeHostLabel(params.hostLabel);
 
     let rec = this.environments.get(envId);
+    let structuralChange = false;
     if (!rec) {
+      structuralChange = true;
       rec = {
         environment_id: envId,
         host_label: cleanHost || 'ssh-host',
@@ -346,8 +349,14 @@ export class RemoteAccountObservationStore {
       };
       this.environments.set(envId, rec);
     } else {
-      if (cleanHost) rec.host_label = cleanHost;
-      rec.first_observed_at = Math.min(rec.first_observed_at, nowSec);
+      if (cleanHost && rec.host_label !== cleanHost) {
+        rec.host_label = cleanHost;
+        structuralChange = true;
+      }
+      if (nowSec < rec.first_observed_at) {
+        rec.first_observed_at = nowSec;
+        structuralChange = true;
+      }
       rec.updated_at = Math.max(rec.updated_at, nowSec);
     }
 
@@ -358,12 +367,20 @@ export class RemoteAccountObservationStore {
           last.lastObservedAt = Math.max(last.lastObservedAt, nowSec);
         }
         // 时钟回拨（nowSec < last.lastObservedAt）时不倒拉 startedAt，避免与历史闭合段重叠破坏归属状态机
-        if (accountId && !last.accountId) last.accountId = accountId;
-        if (email && !last.email) last.email = email;
+        if (accountId && !last.accountId) {
+          last.accountId = accountId;
+          structuralChange = true;
+        }
+        if (email && !last.email) {
+          last.email = email;
+          structuralChange = true;
+        }
         if (accountType !== 'unknown' && last.accountType === 'unknown') {
           last.accountType = accountType;
+          structuralChange = true;
         }
       } else {
+        structuralChange = true;
         // 连接期检测到账号变化时立即截断上一段观测窗口，避免跨切号窗口继续向后延展。
         last.disconnectedAt = last.lastObservedAt;
         const nextStart = Math.max(nowSec, last.disconnectedAt);
@@ -377,6 +394,7 @@ export class RemoteAccountObservationStore {
         });
       }
     } else {
+      structuralChange = true;
       const nextStart = last
         ? Math.max(nowSec, last.disconnectedAt ?? last.lastObservedAt)
         : nowSec;
@@ -400,7 +418,13 @@ export class RemoteAccountObservationStore {
       rec.segments = rec.segments.slice(-this.maxSegmentsPerEnvironment);
     }
     this.pruneEnvironments();
-    this.scheduleSave();
+    const lastPersistSec = this.lastHeartbeatPersistAtByEnv.get(envId) ?? 0;
+    if (structuralChange || nowSec - lastPersistSec >= 60) {
+      this.lastHeartbeatPersistAtByEnv.set(envId, nowSec);
+      this.scheduleSave();
+    } else {
+      this.dirty = true;
+    }
   }
 
   markDisconnected(environmentId: string, disconnectedAtSec?: number): void {

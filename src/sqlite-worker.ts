@@ -373,6 +373,10 @@ function executeHudScan(req: HudWorkerScanRequest): { result: HudWorkerScanResul
   const transfers = new Set<ArrayBuffer>();
   const detachBuf = (u8: Uint8Array | null | undefined): Uint8Array | null => {
     if (!u8 || u8.byteLength === 0) return null;
+    if (u8.buffer instanceof ArrayBuffer && u8.byteOffset === 0 && u8.byteLength === u8.buffer.byteLength) {
+      transfers.add(u8.buffer);
+      return u8;
+    }
     const copy = Uint8Array.from(u8);
     if (copy.buffer instanceof ArrayBuffer) transfers.add(copy.buffer);
     return copy;
@@ -1171,7 +1175,7 @@ function executeSummariesLookup(req: SummariesLookupRequest): SummariesLookupRes
   }
 }
 
-function hasValidStartedAtField4(startBuf: Uint8Array): boolean {
+function hasValidStartedAtField4(startBuf: Uint8Array, maxValidSec: number): boolean {
   const cStart = { pos: 0 };
   while (cStart.pos < startBuf.length) {
     let tagNum: number;
@@ -1205,7 +1209,6 @@ function hasValidStartedAtField4(startBuf: Uint8Array): boolean {
         if ((tsTag & 0x07) === 0 && (tsTag >>> 3) === 1) {
           try {
             const sec = Number(decodeVarint64(tsBuf, cTs));
-            const maxValidSec = Math.floor(Date.now() / 1000) + 86400;
             if (Number.isFinite(sec) && sec >= 946_684_800 && sec <= maxValidSec) return true;
           } catch {
             break;
@@ -1221,7 +1224,7 @@ function hasValidStartedAtField4(startBuf: Uint8Array): boolean {
   return false;
 }
 
-function hasChatStartTimestamp(modelBuf: Uint8Array): boolean {
+function hasChatStartTimestamp(modelBuf: Uint8Array, maxValidSec: number): boolean {
   const cursor = { pos: 0 };
   while (cursor.pos < modelBuf.length) {
     let tagNum: number;
@@ -1243,7 +1246,7 @@ function hasChatStartTimestamp(modelBuf: Uint8Array): boolean {
       if (!Number.isSafeInteger(len) || len < 0 || cursor.pos + len > modelBuf.length) return false;
       const slice = modelBuf.subarray(cursor.pos, cursor.pos + len);
       cursor.pos += len;
-      if (fn === 9 && hasValidStartedAtField4(slice)) return true;
+      if (fn === 9 && hasValidStartedAtField4(slice, maxValidSec)) return true;
     } else if (!skipProtobufField(modelBuf, cursor, wt)) {
       return false;
     }
@@ -1251,7 +1254,7 @@ function hasChatStartTimestamp(modelBuf: Uint8Array): boolean {
   return false;
 }
 
-export function hasInlineGenerationTimestamp(buf: Uint8Array): boolean {
+export function hasInlineGenerationTimestamp(buf: Uint8Array, maxValidSec = Math.floor(Date.now() / 1000) + 86400): boolean {
   if (!buf || buf.byteLength < 6) return false;
   const cursor = { pos: 0 };
   while (cursor.pos < buf.length) {
@@ -1267,7 +1270,7 @@ export function hasInlineGenerationTimestamp(buf: Uint8Array): boolean {
       const len = Number(rawLen);
       const slice = buf.subarray(cursor.pos, cursor.pos + len);
       cursor.pos += len;
-      if (fn === 1 && hasChatStartTimestamp(slice)) return true;
+      if (fn === 1 && hasChatStartTimestamp(slice, maxValidSec)) return true;
     } else if (!skipProtobufField(buf, cursor, wt)) {
       return false;
     }
@@ -1282,6 +1285,10 @@ function executeUsageScan(req: UsageWorkerScanRequest): { result: UsageWorkerSca
   const transfers = new Set<ArrayBuffer>();
   const detachBuf = (u8: Uint8Array | null | undefined): Uint8Array | null => {
     if (!u8 || u8.byteLength === 0) return null;
+    if (u8.buffer instanceof ArrayBuffer && u8.byteOffset === 0 && u8.byteLength === u8.buffer.byteLength) {
+      transfers.add(u8.buffer);
+      return u8;
+    }
     const copy = Uint8Array.from(u8);
     if (copy.buffer instanceof ArrayBuffer) transfers.add(copy.buffer);
     return copy;
@@ -1348,6 +1355,7 @@ function executeUsageScan(req: UsageWorkerScanRequest): { result: UsageWorkerSca
 
     const genRows: UsageWorkerScanRow[] = [];
     let mayNeedSteps = false;
+    const maxValidSec = Math.floor(Date.now() / 1000) + 86400;
     const inlineStmt = db.prepare(
       `SELECT idx, length(data) AS size, CASE WHEN length(data) <= ${inlineLimit} THEN data ELSE NULL END AS data_blob FROM gen_metadata WHERE data IS NOT NULL ORDER BY idx;`
     );
@@ -1371,7 +1379,7 @@ function executeUsageScan(req: UsageWorkerScanRequest): { result: UsageWorkerSca
               USAGE_PROTO_LIMITS
             );
             const detached = detachBuf(projected.data);
-            if (!detached || !hasInlineGenerationTimestamp(detached)) {
+            if (!mayNeedSteps && (!detached || !hasInlineGenerationTimestamp(detached, maxValidSec))) {
               mayNeedSteps = true;
             }
             genRows.push({ idx, size, data_blob: detached, projected: true });
@@ -1381,7 +1389,7 @@ function executeUsageScan(req: UsageWorkerScanRequest): { result: UsageWorkerSca
           }
         }
         const detached = detachBuf(rawBlob);
-        if (!detached || !hasInlineGenerationTimestamp(detached)) {
+        if (!mayNeedSteps && (!detached || !hasInlineGenerationTimestamp(detached, maxValidSec))) {
           mayNeedSteps = true;
         }
         genRows.push({ idx, size, data_blob: detached });
@@ -1400,7 +1408,7 @@ function executeUsageScan(req: UsageWorkerScanRequest): { result: UsageWorkerSca
           USAGE_PROTO_LIMITS
         );
         const detached = detachBuf(projected.data);
-        if (!detached || !hasInlineGenerationTimestamp(detached)) {
+        if (!mayNeedSteps && (!detached || !hasInlineGenerationTimestamp(detached, maxValidSec))) {
           mayNeedSteps = true;
         }
         genRows.push({ idx, size, data_blob: detached, projected: true });
@@ -1409,11 +1417,12 @@ function executeUsageScan(req: UsageWorkerScanRequest): { result: UsageWorkerSca
           fullRowStmt ??= db.prepare('SELECT data AS data FROM gen_metadata WHERE idx = ?');
           const full = fullRowStmt.get(idx) as { data?: Uint8Array } | undefined;
           const detached = detachBuf(full?.data);
-          if (!detached || !hasInlineGenerationTimestamp(detached)) {
+          if (!mayNeedSteps && (!detached || !hasInlineGenerationTimestamp(detached, maxValidSec))) {
             mayNeedSteps = true;
           }
           genRows.push({ idx, size, data_blob: detached });
         } else {
+          mayNeedSteps = true;
           genRows.push({ idx, size, data_blob: null });
         }
       }

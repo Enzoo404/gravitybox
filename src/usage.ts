@@ -54,6 +54,7 @@ import {
 import {
   buildPricingSyncStatus,
   executeRemotePricingSync,
+  getCachedPricingTableDigest,
   loadPricingSyncState,
   loadRawPricingTable,
   resolvePricingTableFromRaw,
@@ -96,6 +97,8 @@ export class UsageStatsManager {
   private rateLocksLoaded = false;
   private rateLocksLoading?: Promise<void>;
   private rateLocksDirty = false;
+  private rateLocksFullSyncNeeded = false;
+  private dirtyRateLockKeys = new Set<string>();
   private pendingRemovedLockKeys = new Set<string>();
   private rateLocksUnavailable = false;
   private rateLocksFileFatal = false;
@@ -402,7 +405,7 @@ export class UsageStatsManager {
       revision,
       this.calendarKey(),
       pricingWindowSig,
-      rawPricing,
+      getCachedPricingTableDigest(rawPricing),
       accKey,
       envKey,
       this.knownAccounts,
@@ -416,7 +419,7 @@ export class UsageStatsManager {
   private async syncLoadedLedgerWatermarks(): Promise<void> {
     if (!this.usageLedgerLoaded || !this.loadedLedgerInstanceId) return;
     try {
-      const state = await this.ledger.ledgerState();
+      const state = await this.ledger.ledgerState({ includeReceipts: false });
       if (!state.exists || state.instanceId !== this.loadedLedgerInstanceId) return;
       if (
         state.maxSeq >= this.loadedLedgerMaxSeq &&
@@ -480,6 +483,8 @@ export class UsageStatsManager {
       this.rateLocksLoaded = false;
       this.rateLocksFileFatal = false;
       this.rateLocksDirty = false;
+      this.rateLocksFullSyncNeeded = false;
+      this.dirtyRateLockKeys.clear();
       this.rateLocks = Object.create(null);
       this.rateLocksRevision++;
       this.pricingRevisionSeq++;
@@ -494,9 +499,9 @@ export class UsageStatsManager {
   async restoreRevalueHistory(previewId: string, confirmed = false) {
     return this.mutateHistoricalPricing(async () => {
       const result = await this.ledger.revalue({ action: 'restore', previewId, confirmed, prices: await this.getBillingPricingTable(), accounts: [], now: Math.floor(Date.now() / 1000) });
-      this.rateLocksLoaded = false; this.rateLocksFileFatal = false; this.rateLocksDirty = false; this.rateLocks = Object.create(null); this.rateLocksRevision++; this.pricingRevisionSeq++; this.pendingRemovedLockKeys.clear();
+      this.rateLocksLoaded = false; this.rateLocksFileFatal = false; this.rateLocksDirty = false; this.rateLocksFullSyncNeeded = false; this.dirtyRateLockKeys.clear(); this.rateLocks = Object.create(null); this.rateLocksRevision++; this.pricingRevisionSeq++; this.pendingRemovedLockKeys.clear();
       this.clearSummaryCache(); this.invalidateScanBaselines(); this.snapshots.clear();
-      this.loadedLedgerRateRevision = (await this.ledger.ledgerState().catch(() => null))?.rateRevision ?? this.loadedLedgerRateRevision;
+      this.loadedLedgerRateRevision = (await this.ledger.ledgerState({ includeReceipts: false }).catch(() => null))?.rateRevision ?? this.loadedLedgerRateRevision;
       this.onPricingUpdatedHook?.({ version: this.lastSyncedVersion || PRICING_METADATA.version });
       return result;
     });
@@ -536,6 +541,7 @@ export class UsageStatsManager {
         this.pendingRemovedLockKeys.delete(key);
       }
       if (hasLegacyInlinePrice || !data.profiles) {
+        this.rateLocksFullSyncNeeded = true;
         this.rateLocksDirty = true;
       }
     } catch (error) {
@@ -565,6 +571,8 @@ export class UsageStatsManager {
           this.largeLedgerBaselinePresent = true;
           this.rateLocks = Object.create(null);
           this.pendingRemovedLockKeys.clear();
+          this.dirtyRateLockKeys.clear();
+          this.rateLocksFullSyncNeeded = false;
           this.rateLocksDirty = false;
           this.rateLocksUnavailable = false;
           this.rateLocksLoaded = true;
@@ -597,15 +605,32 @@ export class UsageStatsManager {
     }
     const payload = { version: 1, profiles, entries: slimEntries };
     const removeKeys = [...this.pendingRemovedLockKeys];
-    await this.ledger.saveLocks(this.rateLocks, removeKeys.length > 0 ? { removeKeys } : undefined);
+    let entriesToSend: Record<string, { usd: number; price: ApiPricing }>;
+    const sentDirtyKeys = [...this.dirtyRateLockKeys];
+    if (!this.rateLocksFullSyncNeeded && (sentDirtyKeys.length > 0 || removeKeys.length > 0)) {
+      entriesToSend = Object.create(null);
+      for (const k of sentDirtyKeys) {
+        if (this.rateLocks[k]) entriesToSend[k] = this.rateLocks[k]!;
+      }
+    } else {
+      entriesToSend = this.rateLocks;
+    }
+    await this.ledger.saveLocks(entriesToSend, removeKeys.length > 0 ? { removeKeys } : undefined);
     await atomicText(this.rateLocksPath, JSON.stringify(payload) + '\n');
     for (const key of removeKeys) {
       this.pendingRemovedLockKeys.delete(key);
     }
+    for (const key of sentDirtyKeys) {
+      this.dirtyRateLockKeys.delete(key);
+    }
+    this.rateLocksFullSyncNeeded = false;
     await this.syncLoadedLedgerWatermarks();
   }
 
-  private lockedCost(event: GenerationEvent, price: ApiPricing | null): number | null {
+  private lockedCost(
+    event: GenerationEvent,
+    priceOrGetter: ApiPricing | null | (() => ApiPricing | null)
+  ): number | null {
     if (this.rateLocksUnavailable || this.ledgerUnavailable || this.archivedUnavailable || event.timestamp_seconds <= 0) return null;
     const cw = event.cache_write_tokens ?? 0;
     const existing = event.event_key ? this.rateLocks[event.event_key] ?? (event.legacy_event_key && this.usageLedgerEvents.get(event.legacy_event_key)?.timestamp_seconds === event.timestamp_seconds ? this.rateLocks[event.legacy_event_key] : undefined) : undefined;
@@ -619,11 +644,13 @@ export class UsageStatsManager {
           this.rateLocks[event.event_key!] = { usd, price: existing.price };
           this.rateLocksRevision++;
           this.pendingRemovedLockKeys.delete(event.event_key!);
+          this.dirtyRateLockKeys.add(event.event_key!);
           this.rateLocksDirty = true;
         }
         return usd;
       }
     }
+    const price = typeof priceOrGetter === 'function' ? priceOrGetter() : priceOrGetter;
     const effectivePrice = price ? resolveContextTierPricing(price, event.input_tokens + event.cached_tokens + cw) : null;
     if (
       !price ||
@@ -637,6 +664,7 @@ export class UsageStatsManager {
       this.rateLocks[event.event_key] = { usd, price: this.cachedPriceRef(compactPrice) };
       this.rateLocksRevision++;
       this.pendingRemovedLockKeys.delete(event.event_key);
+      this.dirtyRateLockKeys.add(event.event_key);
       this.rateLocksDirty = true;
     }
     return usd;
@@ -748,7 +776,10 @@ export class UsageStatsManager {
     this.rateLocksLoaded = false;
     this.rateLocks = Object.create(null);
     this.pendingRemovedLockKeys.clear();
+    this.dirtyRateLockKeys.clear();
+    this.rateLocksFullSyncNeeded = false;
     this.rateLocksDirty = false;
+    this.syncReceiptsCache = undefined;
     this.snapshots.clear();
     this.clearSummaryCache();
     this.invalidateScanBaselines({ resetArchivedFlush: true });
@@ -1251,6 +1282,8 @@ export class UsageStatsManager {
         this.largeLedgerBaselinePresent = true;
         this.rateLocks = Object.create(null);
         this.pendingRemovedLockKeys.clear();
+        this.dirtyRateLockKeys.clear();
+        this.rateLocksFullSyncNeeded = false;
         this.rateLocksDirty = false;
       }
       // ignore transient sync error; next load will refresh
@@ -1310,11 +1343,24 @@ export class UsageStatsManager {
     }
   }
 
-  async getSyncReceipts(): Promise<Record<string, SyncReceipt>> {
+  private applyIncrementalWrittenLocks(writtenLocks: Record<string, { usd: number; price: ApiPricing }>): void {
+    for (const [key, value] of Object.entries(writtenLocks)) {
+      if (this.pendingRemovedLockKeys.has(key)) continue;
+      if (!this.rateLocksDirty || !this.rateLocks[key]) {
+        this.rateLocks[key] = { usd: value.usd, price: this.cachedPriceRef(value.price) };
+        this.pendingRemovedLockKeys.delete(key);
+      }
+    }
+  }
+
+  async getSyncReceipts(options?: { force?: boolean }): Promise<Record<string, SyncReceipt>> {
+    if (!options?.force && this.syncReceiptsCache) {
+      return { ...this.syncReceiptsCache };
+    }
     try {
       const receipts = await this.ledger.receipts();
       this.syncReceiptsCache = receipts;
-      return receipts;
+      return { ...receipts };
     } catch {
       return this.syncReceiptsCache ? { ...this.syncReceiptsCache } : {};
     }
@@ -1424,7 +1470,11 @@ export class UsageStatsManager {
       }
 
       if ((res.locksWritten ?? 0) > 0 && this.rateLocksLoaded && !this.rateLocksUnavailable && !this.largeLedger) {
-        await this.syncInMemoryRateLocks();
+        if (res.writtenLocks) {
+          this.applyIncrementalWrittenLocks(res.writtenLocks);
+        } else {
+          await this.syncInMemoryRateLocks();
+        }
       }
 
       if ((res.saved ?? 0) > 0 || incomingEvents.length > 0) {
@@ -1432,7 +1482,19 @@ export class UsageStatsManager {
         this.clearSummaryCache();
         this.lastSmallScanCache = null;
       }
-      await this.syncLoadedLedgerWatermarks();
+      if (res.ledgerState && this.usageLedgerLoaded && this.loadedLedgerInstanceId && res.ledgerState.instanceId === this.loadedLedgerInstanceId) {
+        if (
+          res.ledgerState.maxSeq >= this.loadedLedgerMaxSeq &&
+          res.ledgerState.rateRevision >= this.loadedLedgerRateRevision &&
+          (this.largeLedger || res.ledgerState.eventsCount >= this.loadedLedgerEventsCount)
+        ) {
+          this.loadedLedgerMaxSeq = res.ledgerState.maxSeq;
+          this.loadedLedgerRateRevision = res.ledgerState.rateRevision;
+          this.loadedLedgerEventsCount = res.ledgerState.eventsCount;
+        }
+      } else {
+        await this.syncLoadedLedgerWatermarks();
+      }
       return { ...res, revision: this.remoteSyncRevision };
     });
   }
@@ -1467,6 +1529,7 @@ export class UsageStatsManager {
         if (this.rateLocks[oldKey] && !this.rateLocks[key]) {
           this.rateLocks[key] = this.rateLocks[oldKey]!;
           this.pendingRemovedLockKeys.delete(key);
+          this.dirtyRateLockKeys.add(key);
           this.rateLocksDirty = true;
         }
         if (!previous) {
@@ -1711,16 +1774,27 @@ export class UsageStatsManager {
           this.committedLocalSourceReceipts.set(rec.source_id, rec);
         }
         this.loadedLedgerFileIdentity = await this.readCurrentLedgerFileIdentity();
-        try {
-          const st = await this.ledger.ledgerState();
-          if (st.instanceId) this.loadedLedgerInstanceId = st.instanceId;
-          this.loadedLedgerMaxSeq = st.maxSeq;
-          this.loadedLedgerRateRevision = st.rateRevision;
-          this.loadedLedgerEventsCount = st.eventsCount;
-        } catch {}
+        if (res.ledgerState) {
+          if (res.ledgerState.instanceId) this.loadedLedgerInstanceId = res.ledgerState.instanceId;
+          this.loadedLedgerMaxSeq = res.ledgerState.maxSeq;
+          this.loadedLedgerRateRevision = res.ledgerState.rateRevision;
+          this.loadedLedgerEventsCount = res.ledgerState.eventsCount;
+        } else {
+          try {
+            const st = await this.ledger.ledgerState({ includeReceipts: false });
+            if (st.instanceId) this.loadedLedgerInstanceId = st.instanceId;
+            this.loadedLedgerMaxSeq = st.maxSeq;
+            this.loadedLedgerRateRevision = st.rateRevision;
+            this.loadedLedgerEventsCount = st.eventsCount;
+          } catch {}
+        }
         this.usageLedgerDirty = this.pendingLedgerEvents.size > 0 || this.pendingLocalSourceReceipts.size > 0;
         if ((res.locksWritten ?? 0) > 0 && this.rateLocksLoaded && !this.rateLocksUnavailable && !this.largeLedger) {
-          await this.syncInMemoryRateLocks();
+          if (res.writtenLocks) {
+            this.applyIncrementalWrittenLocks(res.writtenLocks);
+          } else {
+            await this.syncInMemoryRateLocks();
+          }
         }
       } catch {
         this.storageWarnings.add(bt('usage.warn.ledger_save_failed'));
@@ -3085,7 +3159,13 @@ export class UsageStatsManager {
     }
 
     if (!reusedSmallScan) {
-      allEvents.sort((a, b) => a.timestamp_seconds - b.timestamp_seconds || (a.event_key ?? '').localeCompare(b.event_key ?? ''));
+      allEvents.sort((a, b) => {
+        const diff = a.timestamp_seconds - b.timestamp_seconds;
+        if (diff !== 0) return diff;
+        const ak = a.event_key ?? '';
+        const bk = b.event_key ?? '';
+        return ak < bk ? -1 : ak > bk ? 1 : 0;
+      });
     }
 
     // 账号下钻过滤

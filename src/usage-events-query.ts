@@ -83,30 +83,31 @@ export function queryInMemoryUsageEventsPage(input: InMemoryUsageEventsQueryInpu
     : (end.getTime() / 1000);
 
   const matcher = createModelQueryMatcher(query);
-  let events = snapshot.events.filter((e) => {
-    if (period !== 'all') {
-      if (period === 'custom' && e.timestamp_seconds <= 0) return false;
-      if (e.timestamp_seconds < cutoff || e.timestamp_seconds >= upper) return false;
-    }
-    return matcher(e.model, e.thinking_effort);
-  });
-
   let targetEmail: string | null = null;
-  if (effectiveAccountId === 'unattributed') {
-    events = events.filter((e) => !e.account_id && !e.account_email);
-  } else if (effectiveAccountId && effectiveAccountId !== 'all') {
+  const filterBySpecificAccount = Boolean(effectiveAccountId && effectiveAccountId !== 'all' && effectiveAccountId !== 'unattributed');
+  if (filterBySpecificAccount) {
     const targetOpt = knownAccounts.find(
       (a) => a.id === effectiveAccountId || (a.email && a.email.toLowerCase() === effectiveAccountId.toLowerCase()),
     );
     targetEmail = targetOpt?.email?.toLowerCase() || (effectiveAccountId.includes('@') ? effectiveAccountId.toLowerCase() : null);
-    events = events.filter((e) => {
-      if (e.account_id && e.account_id === effectiveAccountId) return true;
-      if (targetEmail && e.account_email && e.account_email.toLowerCase() === targetEmail) return true;
-      return false;
-    });
   }
-  if (effectiveEnvironmentId && effectiveEnvironmentId !== 'all') {
-    events = events.filter((e) => normalizeEventEnvironment(e).id === effectiveEnvironmentId);
+  const filterByEnv = Boolean(effectiveEnvironmentId && effectiveEnvironmentId !== 'all');
+  const events: GenerationEvent[] = [];
+  for (const e of snapshot.events) {
+    if (period !== 'all') {
+      if (period === 'custom' && e.timestamp_seconds <= 0) continue;
+      if (e.timestamp_seconds < cutoff || e.timestamp_seconds >= upper) continue;
+    }
+    if (effectiveAccountId === 'unattributed') {
+      if (e.account_id || e.account_email) continue;
+    } else if (filterBySpecificAccount) {
+      const idHit = Boolean(e.account_id && e.account_id === effectiveAccountId);
+      const emailHit = Boolean(targetEmail && e.account_email && e.account_email.toLowerCase() === targetEmail);
+      if (!idHit && !emailHit) continue;
+    }
+    if (filterByEnv && normalizeEventEnvironment(e).id !== effectiveEnvironmentId) continue;
+    if (!matcher(e.model, e.thinking_effort)) continue;
+    events.push(e);
   }
 
   const scopeDigest = createHash('sha256').update(JSON.stringify([
@@ -154,7 +155,13 @@ export function queryInMemoryUsageEventsPage(input: InMemoryUsageEventsQueryInpu
 
   const safeLimit = Math.min(500, Math.max(1, Math.floor(limit) || 200));
   const pricingSource = rawPricing ?? prices;
-  const rows = events.slice().reverse().slice(safeOffset, safeOffset + safeLimit).map((e) => {
+  const pageSlice: GenerationEvent[] = [];
+  const startIdx = events.length - 1 - safeOffset;
+  const endIdx = Math.max(-1, startIdx - safeLimit);
+  for (let i = startIdx; i > endIdx; i -= 1) {
+    pageSlice.push(events[i]!);
+  }
+  const rows = pageSlice.map((e) => {
     const rawModel = e.model;
     const thinkingEffort =
       normalizeThinkingEffort(e.thinking_effort)

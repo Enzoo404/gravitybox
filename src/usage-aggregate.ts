@@ -358,9 +358,11 @@ function createLocalDatePartsResolver() {
         const localDate = formatLocalDate(d);
         const localHour = `${localDate} ${String(d.getHours()).padStart(2, '0')}:00`;
         const parts = { localDate, localHour };
-        if (quarterCache.size < 32_768) {
-            quarterCache.set(quarterBucket, parts);
+        if (quarterCache.size >= 32_768) {
+            const oldest = quarterCache.keys().next().value;
+            if (oldest !== undefined) quarterCache.delete(oldest);
         }
+        quarterCache.set(quarterBucket, parts);
         return parts;
     };
 }
@@ -1527,11 +1529,16 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                 params.push(selectedAccountId, targetEmail || selectedAccountId.toLowerCase());
             }
             const whereSql = conds.join(' AND ');
-            // Check whether every row in the target window already has a valid positive rate_lock without cache-write complexity.
+            // Check whether every row in the target window already has a valid positive rate_lock.
+            // Claude 等含 cache_write_tokens > 0 的事件若已锁定含 cacheWrite 或 contextTiers 的单价，仍可安全走 SQL 下推。
             const needsPerRowPricing = db.prepare(
                 `SELECT 1 AS hit FROM event_index ei
                  LEFT JOIN rate_locks l ON l.event_key=ei.event_key
-                 WHERE ${whereSql} AND (l.event_key IS NULL OR l.usd <= 0 OR ei.cache_write_tokens > 0)
+                 WHERE ${whereSql} AND (
+                   l.event_key IS NULL OR
+                   l.usd <= 0 OR
+                   (ei.cache_write_tokens > 0 AND json_extract(l.unit_price, '$.cacheWrite') IS NULL AND json_extract(l.unit_price, '$.contextTiers') IS NULL)
+                 )
                  LIMIT 1`
             ).get(...params);
 
@@ -2102,37 +2109,44 @@ function parseModelQueryEffort(rawQuery: string): {
 
 export function createModelQueryMatcher(rawQuery: string): (candidate: string, candidateEffort?: string | null) => boolean {
     const { qLower, qNorm, qCleanNorm, standaloneEffort, explicitEffort } = parseModelQueryEffort(rawQuery);
+    if (!qLower) return () => true;
+    const matchCache = new Map<string, boolean>();
     return (candidate: string, candidateEffort?: string | null): boolean => {
-        if (!qLower) return true;
+        const cacheKey = `${candidate}\0${candidateEffort ?? ''}`;
+        const hit = matchCache.get(cacheKey);
+        if (hit !== undefined) return hit;
         const candLower = candidate.toLowerCase();
         const resolvedLower = resolveDatabaseModelFullName(candidate, null).toLowerCase();
         const candNorm = normalizeModelId(candidate);
         const resolvedNorm = normalizeModelId(resolvedLower);
         const candEffort = normalizeThinkingEffort(candidateEffort) ?? extractThinkingEffort(candidate);
 
+        let matched = false;
         if (standaloneEffort) {
-            if (candEffort === standaloneEffort) return true;
-            return candLower.includes(qLower) || resolvedLower.includes(qLower);
+            matched = candEffort === standaloneEffort || candLower.includes(qLower) || resolvedLower.includes(qLower);
+        } else if (explicitEffort) {
+            if (candEffort === explicitEffort) {
+                const candBaseNorm = candNorm.replace(THINKING_EFFORT_OR_LATEST_SUFFIX_RE, '');
+                const resolvedBaseNorm = resolvedNorm.replace(THINKING_EFFORT_OR_LATEST_SUFFIX_RE, '');
+                const baseTarget = qCleanNorm || qNorm;
+                matched =
+                    !baseTarget ||
+                    candBaseNorm.includes(baseTarget) ||
+                    resolvedBaseNorm.includes(baseTarget) ||
+                    candNorm.includes(qNorm) ||
+                    resolvedNorm.includes(qNorm);
+            }
+        } else {
+            matched =
+                candLower.includes(qLower) ||
+                resolvedLower.includes(qLower) ||
+                Boolean(qNorm && (candNorm.includes(qNorm) || resolvedNorm.includes(qNorm))) ||
+                Boolean(qCleanNorm && (candNorm.includes(qCleanNorm) || resolvedNorm.includes(qCleanNorm)));
         }
-
-        if (explicitEffort) {
-            if (candEffort !== explicitEffort) return false;
-            const candBaseNorm = candNorm.replace(THINKING_EFFORT_OR_LATEST_SUFFIX_RE, '');
-            const resolvedBaseNorm = resolvedNorm.replace(THINKING_EFFORT_OR_LATEST_SUFFIX_RE, '');
-            const baseTarget = qCleanNorm || qNorm;
-            if (!baseTarget) return true;
-            return (
-                candBaseNorm.includes(baseTarget) ||
-                resolvedBaseNorm.includes(baseTarget) ||
-                candNorm.includes(qNorm) ||
-                resolvedNorm.includes(qNorm)
-            );
+        if (matchCache.size < 2048) {
+            matchCache.set(cacheKey, matched);
         }
-
-        if (candLower.includes(qLower) || resolvedLower.includes(qLower)) return true;
-        if (qNorm && (candNorm.includes(qNorm) || resolvedNorm.includes(qNorm))) return true;
-        if (qCleanNorm && (candNorm.includes(qCleanNorm) || resolvedNorm.includes(qCleanNorm))) return true;
-        return false;
+        return matched;
     };
 }
 
@@ -2557,19 +2571,34 @@ export function ledgerEventPage(db: DatabaseSync, options: {
         }
     }
     const selectLegacyLock = db.prepare('SELECT unit_price, usd FROM rate_locks WHERE event_key=?');
+    const priceJsonCache = new Map<string, ApiPricing>();
+    const parseUnitPriceCached = (raw: string): ApiPricing => {
+        let parsed = priceJsonCache.get(raw);
+        if (!parsed) {
+            parsed = JSON.parse(raw) as ApiPricing;
+            if (priceJsonCache.size < 256) priceJsonCache.set(raw, parsed);
+        }
+        return parsed;
+    };
+    const modelNameCache = new Map<string, string>();
     const rows = rawPageRows.map(row => {
         const event = JSON.parse(String(row.payload)) as LedgerEvent;
         const rawModel = event.model;
         const thinkingEffort =
             normalizeThinkingEffort(event.thinking_effort) ??
             (rawModel ? extractThinkingEffort(rawModel) : undefined);
-        event.model = resolveDatabaseModelFullName(rawModel, null);
-        let price = row.unit_price ? JSON.parse(String(row.unit_price)) as ApiPricing : null;
+        let resolvedModel = modelNameCache.get(rawModel);
+        if (resolvedModel === undefined) {
+            resolvedModel = resolveDatabaseModelFullName(rawModel, null);
+            modelNameCache.set(rawModel, resolvedModel);
+        }
+        event.model = resolvedModel;
+        let price = row.unit_price ? parseUnitPriceCached(String(row.unit_price)) : null;
         let existingUsd = row.usd !== null && row.usd !== undefined && Number.isFinite(Number(row.usd)) ? Number(row.usd) : null;
         if (!price && event.legacy_event_key) {
             const leg = selectLegacyLock.get(event.legacy_event_key) as { unit_price?: string; usd?: number } | undefined;
             if (leg?.unit_price) {
-                price = JSON.parse(String(leg.unit_price)) as ApiPricing;
+                price = parseUnitPriceCached(String(leg.unit_price));
                 if (existingUsd === null && leg.usd !== null && leg.usd !== undefined && Number.isFinite(Number(leg.usd))) {
                     existingUsd = Number(leg.usd);
                 }

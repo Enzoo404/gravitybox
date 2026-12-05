@@ -535,3 +535,96 @@ test('1.3.1 效率优化: 裁剪 supported_mime_types、IPC 投影瘦身与 CdpH
     bridge.dispose();
   }
 });
+
+test('Phase 2 用量与计费降耗契约：loadRawPricingTable 零缓存雪崩、Claude cacheWrite SQL 下推与增量锁/水位直返', async t => {
+  const { loadRawPricingTable, invalidateRawPricingTableCache } = await import('../dist/usage-pricing.js');
+  const { getModelMappingEpoch, resetAndRegisterRemoteModelMetadata } = await import('../dist/model-catalog.js');
+  const { UsageLedger } = await import('../dist/usage-ledger.js');
+  const { DEFAULT_API_PRICES } = await import('../dist/pricing.js');
+
+  const dir = await createSandbox(t, 'gb-perf-p2-');
+  const stateDir = join(dir, 'state');
+  await mkdir(stateDir, { recursive: true });
+  t.after(() => {
+    invalidateRawPricingTableCache();
+    resetAndRegisterRemoteModelMetadata({});
+  });
+
+  // 1. loadRawPricingTable 含 remote aliases/models 时，重复读取不得触发 modelMappingEpoch 递增（防 30s 缓存雪崩）
+  const remotePath = join(stateDir, 'remote_pricing.json');
+  const customPath = join(stateDir, 'api_pricing.json');
+  await writeFile(
+    remotePath,
+    JSON.stringify({
+      feedVersion: '2099-01-01-r1',
+      feedUpdatedAt: '2099-01-01T00:00:00Z',
+      aliases: { 'remote-test-alias': 'claude-sonnet-4-6' },
+      models: { 'claude-sonnet-4-6': { displayName: 'Claude Sonnet 4.6', capacityTokens: 200000 } },
+      prices: {
+        'claude-sonnet-4-6': { model: 'claude-sonnet-4-6', input: 3, output: 15, cached: 0.3, cacheWrite: 3.75 },
+      },
+    })
+  );
+  const firstLoad = await loadRawPricingTable(remotePath, customPath);
+  const epochAfterFirst = getModelMappingEpoch();
+  const secondLoad = await loadRawPricingTable(remotePath, customPath);
+  const thirdLoad = await loadRawPricingTable(remotePath, customPath);
+  assert.equal(getModelMappingEpoch(), epochAfterFirst, '重复 loadRawPricingTable 不得递增 modelMappingEpoch');
+  assert.equal(secondLoad.pricingDigest, firstLoad.pricingDigest, '缓存命中应复用一致 pricingDigest');
+  assert.equal(thirdLoad.pricingDigest, firstLoad.pricingDigest);
+
+  // 2. ledger.save() 直接返回增量 writtenLocks 与 ledgerState；ledgerState({ includeReceipts: false }) 跳过 receipts 序列化
+  const ledger = new UsageLedger(stateDir);
+  t.after(() => ledger.close());
+  const nowSec = Math.floor(Date.now() / 1000) - 600;
+  const cwEvent = {
+    event_key: shaKey('claude-cw-pushdown-1'),
+    source_id: 'src-cw-1',
+    db_file: 'conv-cw.db',
+    model: 'claude-sonnet-4-6',
+    timestamp_seconds: nowSec,
+    input_tokens: 100_000,
+    output_tokens: 20_000,
+    cached_tokens: 50_000,
+    cache_write_tokens: 40_000,
+    total_tokens: 210_000,
+  };
+  const saveRes = await ledger.save([cwEvent], {
+    billingPrices: firstLoad.billingPrices,
+    localSourceReceipts: [
+      {
+        source_id: 'src-cw-1',
+        mtime_ms: 1000,
+        size: 1024,
+        wal_mtime_ms: 0,
+        wal_size: 0,
+        projection_version: 2,
+        committed_at: nowSec,
+      },
+    ],
+  });
+  assert.equal(saveRes.locksWritten, 1);
+  assert.ok(saveRes.writtenLocks && saveRes.writtenLocks[cwEvent.event_key], 'save 应直接返回增量 writtenLocks');
+  assert.ok(saveRes.ledgerState && saveRes.ledgerState.eventsCount === 1, 'save 应直接返回最新 ledgerState 水位');
+
+  const liteState = await ledger.ledgerState({ includeReceipts: false });
+  assert.equal(liteState.eventsCount, 1);
+  assert.deepEqual(liteState.localSourceReceipts, {}, 'includeReceipts=false 不得全表读回 localSourceReceipts');
+  const fullState = await ledger.ledgerState();
+  assert.ok(fullState.localSourceReceipts['src-cw-1'], '默认 ledgerState 保持返回 localSourceReceipts');
+
+  // 3. 验证 Claude cache_write_tokens > 0 锁定后自定义区间聚合精确一致（恢复 SQL 下推）
+  await ledger.backfillEventIndexStep({ batchSize: 1000, timeBudgetMs: 100 });
+  const dayStr = fmtLocalDay(nowSec);
+  const customRange = parseLocalDateRange(dayStr, dayStr);
+  const agg = await ledger.aggregate({
+    prices: firstLoad.billingPrices ?? DEFAULT_API_PRICES,
+    accounts: [],
+    now: Math.floor(Date.now() / 1000),
+    customRange,
+  });
+  // expected USD = (100k*3 + 20k*15 + 50k*0.3 + 40k*3.75) / 1e6 = (300000 + 300000 + 15000 + 150000)/1e6 = 0.765
+  assert.equal(agg.custom?.totals.total_tokens, 210_000);
+  assert.equal(agg.custom?.totals.cache_write_tokens, 40_000);
+  assert.ok(Math.abs((agg.custom?.estimated_usd ?? 0) - 0.765) < 1e-6, `Claude cacheWrite 费用应精确为 0.765，实得 ${agg.custom?.estimated_usd}`);
+});

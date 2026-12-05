@@ -44,7 +44,7 @@ export interface BuildUsageReportInput {
   calKey: string;
   rateLocks: Record<string, { usd: number; price: ApiPricing }>;
   resolvePricing: (table: Record<string, ApiPricingEntry>, modelName: string, ts: number) => ApiPricing | null;
-  lockedCost: (ev: GenerationEvent, price: ApiPricing | null) => number | null;
+  lockedCost: (ev: GenerationEvent, price: ApiPricing | null | (() => ApiPricing | null)) => number | null;
   dbPathsCount: number;
   archivedDbCount: number;
   lastDiscoveredDatabaseCount: number;
@@ -146,12 +146,13 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
       ? effectiveEvents
       : effectiveEvents.filter(ev => matchesAccount(ev) && matchesEnv(ev));
 
+  const compareAscii = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
   let alreadyOrdered = true;
   for (let i = 1; i < filteredEffectiveEvents.length; i += 1) {
     const prev = filteredEffectiveEvents[i - 1]!;
     const curr = filteredEffectiveEvents[i]!;
     const cmp = prev.timestamp_seconds - curr.timestamp_seconds;
-    if (cmp > 0 || (cmp === 0 && (prev.event_key ?? '').localeCompare(curr.event_key ?? '') > 0)) {
+    if (cmp > 0 || (cmp === 0 && compareAscii(prev.event_key ?? '', curr.event_key ?? '') > 0)) {
       alreadyOrdered = false;
       break;
     }
@@ -159,7 +160,7 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
   const orderedEvents = alreadyOrdered
     ? filteredEffectiveEvents
     : [...filteredEffectiveEvents].sort(
-        (a, b) => a.timestamp_seconds - b.timestamp_seconds || (a.event_key ?? '').localeCompare(b.event_key ?? '')
+        (a, b) => a.timestamp_seconds - b.timestamp_seconds || compareAscii(a.event_key ?? '', b.event_key ?? '')
       );
   const anchorMs = Number.isFinite(now) && now > 0 ? now * 1000 : Date.now();
   const todayDate = new Date(anchorMs);
@@ -419,7 +420,26 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
     }
   }
 
-  // 单遍分桶聚合：同时产出全部周期、每日趋势、今日分时与未知时间统计，且每条事件只查一次价/锁费率
+  const modelNameCache = new Map<string, string>();
+  const modelEffortCache = new Map<string, ThinkingEffortLevel | undefined>();
+  const quarterDateCache = new Map<number, { dateStr: string; hourStr: string }>();
+  const resolveLocalDateParts = (tsSec: number): { dateStr: string; hourStr: string } => {
+    const bucket = Math.floor(tsSec / 900);
+    const hit = quarterDateCache.get(bucket);
+    if (hit) return hit;
+    const d = new Date(tsSec * 1000);
+    const dateStr = formatLocalDate(d);
+    const hourStr = `${dateStr} ${String(d.getHours()).padStart(2, '0')}:00`;
+    const next = { dateStr, hourStr };
+    if (quarterDateCache.size >= 32_768) {
+      const oldest = quarterDateCache.keys().next().value;
+      if (oldest !== undefined) quarterDateCache.delete(oldest);
+    }
+    quarterDateCache.set(bucket, next);
+    return next;
+  };
+
+  // 单遍分桶聚合：同时产出全部周期、每日趋势、今日分时与未知时间统计，且已锁事件跳过重复查价
   for (const ev of orderedEvents) {
     const evEnv = normalizeEventEnvironment(ev);
     if (evEnv.kind === 'ssh') {
@@ -430,13 +450,23 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
       }
     }
     const rawModel = ev.model;
-    const effort =
-      normalizeThinkingEffort(ev.thinking_effort) ??
-      (rawModel ? extractThinkingEffort(rawModel) : undefined);
-    const modelName = resolveDatabaseModelFullName(rawModel, null);
+    let effort = normalizeThinkingEffort(ev.thinking_effort);
+    if (effort === undefined && rawModel) {
+      if (modelEffortCache.has(rawModel)) {
+        effort = modelEffortCache.get(rawModel);
+      } else {
+        effort = extractThinkingEffort(rawModel);
+        modelEffortCache.set(rawModel, effort);
+      }
+    }
+    let modelName = modelNameCache.get(rawModel);
+    if (modelName === undefined) {
+      modelName = resolveDatabaseModelFullName(rawModel, null);
+      modelNameCache.set(rawModel, modelName);
+    }
     const ts = ev.timestamp_seconds;
     const evCost = ts > 0
-      ? lockedCost(ev, resolvePricing(rawPricing, modelName, ts))
+      ? lockedCost(ev, () => resolvePricing(rawPricing, modelName!, ts))
       : null;
     recordEnvStat(evEnv, ev.total_tokens, evCost);
     recordToBucket(allTimeBucket, ev, evCost, modelName, effort, evEnv.kind);
@@ -447,8 +477,7 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
       continue;
     }
 
-    const d = new Date(ts * 1000);
-    const dateStr = formatLocalDate(d);
+    const { dateStr, hourStr } = resolveLocalDateParts(ts);
     const addDailyTrend = (map: Map<string, DailyTokenUsage>) => {
       let dEntry = map.get(dateStr);
       if (!dEntry) {
@@ -470,7 +499,6 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
       dEntry.request_count++;
     };
     const addHourlyTrend = (map: Map<string, HourlyTokenUsage>) => {
-      const hourStr = `${dateStr} ${String(d.getHours()).padStart(2, '0')}:00`;
       let hEntry = map.get(hourStr);
       if (!hEntry) {
         hEntry = {
@@ -500,7 +528,7 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
     if (ts < tomorrowStart) {
       if (!capturedEarliestPositive) {
         capturedEarliestPositive = true;
-        const evDay = new Date(d);
+        const evDay = new Date(ts * 1000);
         evDay.setHours(0, 0, 0, 0);
         const clamped = evDay < maxBackfillDate ? maxBackfillDate : evDay;
         if (clamped < earliestStartDate) earliestStartDate = clamped;
@@ -715,8 +743,15 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
   const sevenDaysPeriod = finalizePeriod(sevenDaysBucket);
   const thirtyDaysPeriod = finalizePeriod(thirtyDaysBucket);
   const customPeriod = customBucket ? finalizePeriod(customBucket) : undefined;
-  const unmatchedReceipts = Object.entries(rateLocks).filter(([key]) => !knownReceiptKeys.has(key));
-  if (unmatchedReceipts.length) reportStorageWarnings.add(bt('usage.warn.receipts_unmatched'));
+  let unmatchedReceiptCount = 0;
+  let unmatchedReceiptUsd = 0;
+  for (const key in rateLocks) {
+    if (!knownReceiptKeys.has(key)) {
+      unmatchedReceiptCount++;
+      unmatchedReceiptUsd += rateLocks[key]!.usd;
+    }
+  }
+  if (unmatchedReceiptCount > 0) reportStorageWarnings.add(bt('usage.warn.receipts_unmatched'));
   const hasUnknownTime = unknownTimeRecords > 0;
   const combinedWarnings = [...pricingWarnings, ...reportStorageWarnings];
   const summary: TokenUsageSummary = {
@@ -727,14 +762,14 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
     ...(customRange && customPeriod ? {
       custom: customPeriod,
       custom_range: customRange,
-      custom_daily_trends: customDailyMap ? [...customDailyMap.values()].sort((a, b) => a.date.localeCompare(b.date)) : [],
-      ...(customHourlyEnabled && customHourlyMap ? { custom_hourly: [...customHourlyMap.values()].sort((a, b) => a.hour.localeCompare(b.hour)) } : {}),
+      custom_daily_trends: customDailyMap ? [...customDailyMap.values()].sort((a, b) => compareAscii(a.date, b.date)) : [],
+      ...(customHourlyEnabled && customHourlyMap ? { custom_hourly: [...customHourlyMap.values()].sort((a, b) => compareAscii(a.hour, b.hour)) } : {}),
     } : {}),
     unattributed_requests: effectiveUnattributedRequests,
     unattributed_tokens: effectiveUnattributedTokens,
-    historical_amount_receipts: { unmatchedCount: unmatchedReceipts.length, unmatchedUsd: unmatchedReceipts.reduce((sum, [, receipt]) => sum + receipt.usd, 0) },
-    daily_trends: [...dailyMap.values()].sort((a, b) => a.date.localeCompare(b.date)),
-    today_hourly: [...hourlyMap.values()].sort((a, b) => a.hour.localeCompare(b.hour)),
+    historical_amount_receipts: { unmatchedCount: unmatchedReceiptCount, unmatchedUsd: unmatchedReceiptUsd },
+    daily_trends: [...dailyMap.values()].sort((a, b) => compareAscii(a.date, b.date)),
+    today_hourly: [...hourlyMap.values()].sort((a, b) => compareAscii(a.hour, b.hour)),
     available_accounts: [...effectiveAccountMap.values()],
     selected_account_id: selectedAccountId,
     available_environments: availableEnvironments,

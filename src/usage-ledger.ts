@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { withProcessLease } from './process-lock.js';
 import type { CustomDateRange, GenerationEvent, LocalSourceReceipt, SyncReceipt, TokenUsageSummary } from './usage-types.js';
-import type { ApiPricingEntry } from './pricing.js';
+import type { ApiPricing, ApiPricingEntry } from './pricing.js';
 import type { AggregateOptions, LedgerSnapshot } from './usage-aggregate.js';
 import { bt, getActiveLocale } from './i18n.js';
 export type LedgerEvent = GenerationEvent & {
@@ -298,14 +298,14 @@ export class UsageLedger {
     }>> { return this.request('locks'); }
     receipts(): Promise<Record<string, SyncReceipt>> { return this.request('receipts'); }
     localSourceReceipts(): Promise<Record<string, LocalSourceReceipt>> { return this.request('local-source-receipts'); }
-    ledgerState(): Promise<{
+    ledgerState(options?: { includeReceipts?: boolean }): Promise<{
         exists: boolean;
         instanceId: string | null;
         maxSeq: number;
         rateRevision: number;
         eventsCount: number;
         localSourceReceipts: Record<string, LocalSourceReceipt>;
-    }> { return this.request('ledger-state'); }
+    }> { return this.request('ledger-state', undefined, options); }
     async saveLocks(
         entries: Record<string, {
             usd: number;
@@ -380,7 +380,19 @@ export class UsageLedger {
             receipts?: SyncReceipt[];
             localSourceReceipts?: LocalSourceReceipt[];
         }
-    ): Promise<{ saved: number; locksWritten?: number; receiptsWritten?: number; localSourceReceiptsWritten?: number }> {
+    ): Promise<{
+        saved: number;
+        locksWritten?: number;
+        receiptsWritten?: number;
+        localSourceReceiptsWritten?: number;
+        writtenLocks?: Record<string, { usd: number; price: ApiPricing }>;
+        ledgerState?: {
+            instanceId: string | null;
+            maxSeq: number;
+            rateRevision: number;
+            eventsCount: number;
+        };
+    }> {
         const eventList = Array.isArray(events) ? events : [];
         const receiptList = Array.isArray(options?.receipts) ? options.receipts : [];
         const localSourceReceiptList = Array.isArray(options?.localSourceReceipts) ? options.localSourceReceipts : [];

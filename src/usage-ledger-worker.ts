@@ -874,7 +874,8 @@ function runRequest(payload: {
             const hasRevisions = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_revisions'").get()?.ok);
             const hasRateChanges = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='rate_changes'").get()?.ok);
             const hasEvents = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='events'").get()?.ok);
-            const hasLocalReceipts = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='local_source_receipts'").get()?.ok);
+            const includeReceipts = options?.includeReceipts !== false;
+            const hasLocalReceipts = includeReceipts && Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='local_source_receipts'").get()?.ok);
             const instanceId = hasMeta
                 ? ((db.prepare("SELECT value FROM ledger_meta WHERE key='ledger_instance_id'").get() as { value?: unknown } | undefined)?.value as string | undefined) ?? null
                 : null;
@@ -1200,15 +1201,28 @@ function runRequest(payload: {
             let changed = false;
             db.exec('BEGIN IMMEDIATE');
             try {
-                const existing = new Map<string, { unit_price: string; usd: number }>();
-                for (const row of db.prepare('SELECT event_key,unit_price,usd FROM rate_locks').iterate() as Iterable<any>) {
-                    existing.set(String(row.event_key), { unit_price: String(row.unit_price), usd: Number(row.usd) });
+                const entryList = Object.entries<any>(options.entries);
+                const removeKeys: string[] = Array.isArray(options?.removeKeys) ? options.removeKeys : [];
+                const usePointLookup = entryList.length + removeKeys.length <= 512;
+                const selectOneLock = usePointLookup
+                    ? db.prepare('SELECT unit_price,usd FROM rate_locks WHERE event_key=?')
+                    : null;
+                const existing = usePointLookup ? null : new Map<string, { unit_price: string; usd: number }>();
+                if (existing) {
+                    for (const row of db.prepare('SELECT event_key,unit_price,usd FROM rate_locks').iterate() as Iterable<any>) {
+                        existing.set(String(row.event_key), { unit_price: String(row.unit_price), usd: Number(row.usd) });
+                    }
                 }
-                for (const [key, entry] of Object.entries<any>(options.entries)) {
+                const getPrevLock = (key: string): { unit_price: string; usd: number } | undefined => {
+                    if (existing) return existing.get(key);
+                    const row = selectOneLock!.get(key) as { unit_price?: unknown; usd?: unknown } | undefined;
+                    return row ? { unit_price: String(row.unit_price), usd: Number(row.usd) } : undefined;
+                };
+                for (const [key, entry] of entryList) {
                     if (!Number.isFinite(entry.usd) || entry.usd < 0 || !entry.price)
                         throw Error(bt('ledger.err.invalid_rate_lock'));
                     const price = JSON.stringify(compactUnitPrice(entry.price));
-                    const prev = existing.get(key);
+                    const prev = getPrevLock(key);
                     if (!prev || prev.unit_price !== price || prev.usd !== Number(entry.usd)) {
                         changed = true;
                         const seq = sequence.get(key)?.seq;
@@ -1217,9 +1231,8 @@ function runRequest(payload: {
                         put.run(key, price, entry.usd);
                     }
                 }
-                const removeKeys: string[] = Array.isArray(options?.removeKeys) ? options.removeKeys : [];
                 for (const key of removeKeys) {
-                    if (existing.has(key) && !Object.hasOwn(options.entries, key)) {
+                    if (!Object.hasOwn(options.entries, key) && getPrevLock(key)) {
                         remove.run(key);
                         changed = true;
                         const seq = sequence.get(key)?.seq;
@@ -1297,6 +1310,17 @@ function runRequest(payload: {
         let localSourceReceiptsWritten = 0;
         let changedRateMinSeq = Number.POSITIVE_INFINITY;
 
+        const writtenLocks: Record<string, { usd: number; price: ApiPricing }> = Object.create(null);
+        const MAX_RETURNED_WRITTEN_LOCKS = 2048;
+        let writtenLocksTruncated = false;
+        const recordWrittenLock = (key: string, usd: number, price: ApiPricing) => {
+            if (writtenLocksTruncated) return;
+            if (!Object.hasOwn(writtenLocks, key) && Object.keys(writtenLocks).length >= MAX_RETURNED_WRITTEN_LOCKS) {
+                writtenLocksTruncated = true;
+                return;
+            }
+            writtenLocks[key] = { usd, price };
+        };
         const applyRateLockForEvent = (finalKey: string, finalEvent: LedgerEvent) => {
             if (!billingPrices || finalEvent.timestamp_seconds <= 0 || isSyntheticRecoveredDb(finalEvent.db_file)) return;
             const rawLockRow = selectRateLock.get(finalKey) as { unit_price?: string; usd?: number } | undefined;
@@ -1337,6 +1361,7 @@ function runRequest(payload: {
                     );
                 if (!rawLock || Number(rawLock.usd) !== nextUsd) {
                     saveRateLock.run(finalKey, lockPriceJson!, nextUsd);
+                    recordWrittenLock(finalKey, nextUsd, locked);
                     locksWritten++;
                     const seqRow = firstSequence.get(finalKey) as { seq?: number } | undefined;
                     if (typeof seqRow?.seq === 'number') {
@@ -1364,8 +1389,10 @@ function runRequest(payload: {
                     resolvedPrice,
                     cw
                 );
-                const compactJson = JSON.stringify(compactUnitPrice(resolvedPrice));
+                const compactPriceObj = compactUnitPrice(resolvedPrice);
+                const compactJson = JSON.stringify(compactPriceObj);
                 saveRateLock.run(finalKey, compactJson, nextUsd);
+                recordWrittenLock(finalKey, nextUsd, compactPriceObj);
                 locksWritten++;
                 const seqRow = firstSequence.get(finalKey) as { seq?: number } | undefined;
                 if (typeof seqRow?.seq === 'number') {
@@ -1637,7 +1664,23 @@ function runRequest(payload: {
         if (locksWritten > 0 || (copiedLocks > 0 && existsSync(ratesPath))) {
             syncRateLocksJsonMirrorIfBounded(db, path, ratesPath);
         }
-        return { saved: eventList.length, locksWritten, receiptsWritten, localSourceReceiptsWritten };
+        const postSaveInstanceId = ((db.prepare("SELECT value FROM ledger_meta WHERE key='ledger_instance_id'").get() as { value?: unknown } | undefined)?.value as string | undefined) ?? null;
+        const postSaveMaxSeq = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
+        const postSaveRateRev = Number(db.prepare('SELECT COALESCE(MAX(version),0) AS n FROM rate_changes').get()?.n ?? 0);
+        const postSaveEventsCount = Number(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n ?? 0);
+        return {
+            saved: eventList.length,
+            locksWritten,
+            receiptsWritten,
+            localSourceReceiptsWritten,
+            ...(locksWritten > 0 && !writtenLocksTruncated && copiedLocks === 0 ? { writtenLocks } : {}),
+            ledgerState: {
+                instanceId: postSaveInstanceId,
+                maxSeq: postSaveMaxSeq,
+                rateRevision: postSaveRateRev,
+                eventsCount: postSaveEventsCount,
+            },
+        };
     }
     finally {
         db.close();

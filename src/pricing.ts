@@ -203,6 +203,23 @@ export function resolveContextTierPricing(pricing: ApiPricing, promptTokens: num
   };
 }
 
+const intervalBoundsCache = new WeakMap<
+  ApiPricingInterval,
+  { validFrom?: string | null; validUntil?: string | null; fromMs: number; untilMs: number }
+>();
+
+function getIntervalBoundsMs(interval: ApiPricingInterval): { fromMs: number; untilMs: number } {
+  const hit = intervalBoundsCache.get(interval);
+  if (hit && hit.validFrom === interval.validFrom && hit.validUntil === interval.validUntil) {
+    return hit;
+  }
+  const fromMs = interval.validFrom ? Date.parse(interval.validFrom) : Number.NEGATIVE_INFINITY;
+  const untilMs = interval.validUntil ? Date.parse(interval.validUntil) : Number.POSITIVE_INFINITY;
+  const next = { validFrom: interval.validFrom, validUntil: interval.validUntil, fromMs, untilMs };
+  intervalBoundsCache.set(interval, next);
+  return next;
+}
+
 export function resolvePricingForTimestamp(
   entry: ApiPricingEntry | undefined,
   timestampSeconds: number,
@@ -225,8 +242,7 @@ export function resolvePricingForTimestamp(
 
   let match: ApiPricingInterval | null = null;
   for (const interval of intervals) {
-    const fromMs = interval.validFrom ? Date.parse(interval.validFrom) : Number.NEGATIVE_INFINITY;
-    const untilMs = interval.validUntil ? Date.parse(interval.validUntil) : Number.POSITIVE_INFINITY;
+    const { fromMs, untilMs } = getIntervalBoundsMs(interval);
     if (eventMs >= fromMs && eventMs < untilMs) {
       match = interval;
       break;
@@ -237,8 +253,7 @@ export function resolvePricingForTimestamp(
   if (!match) {
     for (const interval of intervals) {
       if (interval.validUntil) {
-        const untilMs = Date.parse(interval.validUntil);
-        const fromMs = interval.validFrom ? Date.parse(interval.validFrom) : Number.NEGATIVE_INFINITY;
+        const { fromMs, untilMs } = getIntervalBoundsMs(interval);
         if (eventMs >= fromMs && eventMs >= untilMs && eventMs <= untilMs + 1000) {
           match = interval;
           break;
@@ -373,14 +388,23 @@ export function calculateEstimatedUsd(
   } else {
     resolvedPricing = pricing;
   }
-  if (![inputTokens, outputTokens, cachedTokens, cacheWriteTokens].every(n => Number.isFinite(n) && n >= 0)) {
+  if (
+    !Number.isFinite(inputTokens) || inputTokens < 0 ||
+    !Number.isFinite(outputTokens) || outputTokens < 0 ||
+    !Number.isFinite(cachedTokens) || cachedTokens < 0 ||
+    !Number.isFinite(cacheWriteTokens) || cacheWriteTokens < 0
+  ) {
     throw Error(bt('pricing.err.usage_or_rate_invalid'));
   }
   const effectivePricing = resolveContextTierPricing(resolvedPricing, inputTokens + cachedTokens + cacheWriteTokens);
   if (cacheWriteTokens > 0 && (!Number.isFinite(effectivePricing.cacheWrite) || effectivePricing.cacheWrite! < 0)) {
     throw new Error(bt('pricing.err.cache_write_unconfigured'));
   }
-  if (![effectivePricing.input, effectivePricing.output, effectivePricing.cached].every(n => Number.isFinite(n) && n >= 0)) {
+  if (
+    !Number.isFinite(effectivePricing.input) || effectivePricing.input < 0 ||
+    !Number.isFinite(effectivePricing.output) || effectivePricing.output < 0 ||
+    !Number.isFinite(effectivePricing.cached) || effectivePricing.cached < 0
+  ) {
     throw Error(bt('pricing.err.usage_or_rate_invalid'));
   }
   const cost =
