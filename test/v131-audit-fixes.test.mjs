@@ -3276,9 +3276,9 @@ try {
   const oklchNone = parseCssColor('oklch(0.6 0.1 none)');
   assert.ok(oklchNone && oklchNone.a === 1, `oklch(0.6 0.1 none) must parse: ${JSON.stringify(oklchNone)}`);
 
-  const hudInstSrc = await readFile(join(process.cwd(), 'runtime/hud-instance.js'), 'utf8');
-  assert.match(hudInstSrc, /stepCacheRatio:\s*null/);
-  assert.match(hudInstSrc, /stepCacheRatioFormatted:\s*''/);
+  const hudFormatSrc = await readFile(join(process.cwd(), 'runtime/hud-format.js'), 'utf8');
+  assert.match(hudFormatSrc, /stepCacheRatio:\s*null/);
+  assert.match(hudFormatSrc, /stepCacheRatioFormatted:\s*''/);
 
   // 9) NSIS SetOutPath "$INSTDIR" after STAGE_DIR & rollback MessageBox & Scoop single concurrency
   const nsisSrc = await readFile(join(process.cwd(), 'tools/gravitybox-win.nsi'), 'utf8');

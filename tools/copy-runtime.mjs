@@ -11,10 +11,16 @@ export const GENERATED_DIST_FILES = ['engine.js', 'hud-runtime.js'];
 
 const HUD_RUNTIME_FILES = [
   'hud-i18n.js',
+  'hud-dom-selectors.js',
+  'hud-color-theme.js',
+  'hud-format.js',
+  'hud-clock.js',
+  'hud-templates.js',
   'hud-bootstrap.js',
   'hud-styles.js',
   'hud-popover.js',
   'hud-instance.js',
+  'hud-dom-probe.js',
   'hud-manager.js',
 ];
 

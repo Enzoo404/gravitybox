@@ -1,6 +1,50 @@
-import { compactBarNumber, compactDecimal, compactNumber, compactPercent, compactRate, compactUsd, durationText, formatTurnDurationCompact } from '../dist/metric-format.js';
+import { compactBarNumber, compactUsd, durationText, formatTurnDurationCompact } from '../dist/metric-format.js';
 import { hudText, normalizeHudLocale } from './hud-i18n.js';
 import { HUD_STYLES_CSS } from './hud-styles.js';
+import {
+  computeContextProgressColor,
+  parseCssColor,
+  computeContrastRatio,
+  readRootCssVarFromHost,
+  readThemeProbeStylesFromHost,
+  evaluateNativeThemeSyncState,
+  computeDocumentThemeSignature,
+  detectHostDarkTheme,
+} from './hud-color-theme.js';
+import {
+  isRawNumber,
+  monotonicNowMs,
+  formatDetailCompactNumber,
+  formatBarCompactCount,
+  formatBarTokenCount,
+  formatTokenCount,
+  formatRateMetric,
+  formatPopoverPercent,
+  formatConciseStageModelName,
+  formatPercent,
+  formatDuration,
+  formatBareCompactDuration,
+  createDefaultMetrics,
+} from './hud-format.js';
+import {
+  isSameOrMigratedFirstTurn,
+  isAwaitingPostIdleNewTurnFlush,
+  getLiveClockSeconds,
+  capPostIdleBackendTurnSec,
+  syncSubClockAnchor,
+  updateSubClockDomElement,
+  freezeActiveClocksState,
+  syncTurnClockState,
+  resolveLiveClockMetrics,
+  tickTurnClockStep,
+} from './hud-clock.js';
+import {
+  buildHudShellHtml,
+  syncSubagentTagDom,
+  buildSessionReadoutAria,
+  renderModelStagesListInto,
+  renderUnavailableOrRemoteFallback,
+} from './hud-templates.js';
 import {
   resolveVisibleHorizontalBounds,
   computeUpwardPopoverPosition,
@@ -24,551 +68,6 @@ const POPOVER_WIDTHS = {
   context: 296,
   contextWide: 344,
 };
-
-function isRawNumber(value) {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
-}
-
-/**
- * HR-11: 单调时钟毫秒值，隔离系统墙钟 NTP 校时或手动回拨/前跳对前端走表增量的干扰。
- */
-function monotonicNowMs() {
-  return typeof performance !== 'undefined' && typeof performance.now === 'function'
-    ? performance.now()
-    : Date.now();
-}
-
-function trimFallbackTrailingZeros(text) {
-  return String(text).replace(/(\d+)\.(\d*[1-9])?0+(?=[KMBkmb]?$)/g, (_m, intPart, frac) =>
-    frac ? `${intPart}.${frac}` : intPart
-  );
-}
-
-/**
- * 紧凑数字表示法：全端统一 3 位有效数字，并始终去除尾零。
- */
-function formatDetailCompactNumber(value, sig = 3) { return compactNumber(value, sig); }
-
-function formatBarCompactCount(value, fallback = '0') {
-  if (isRawNumber(value)) {
-    return compactBarNumber(value);
-  }
-  if (!fallback) return '0';
-  if (fallback === '—') return '—';
-  const cleanedText = String(fallback).replace(/[,~\s]|tok$/gi, '');
-  const parsedValue = Number(cleanedText);
-  if (Number.isFinite(parsedValue) && parsedValue >= 0) {
-    return compactBarNumber(parsedValue);
-  }
-  return trimFallbackTrailingZeros(cleanedText || fallback);
-}
-
-function formatBarTokenCount(value, fallback) {
-  if (isRawNumber(value)) {
-    return `${compactBarNumber(value)} tok`;
-  }
-  if (!fallback) return '0 tok';
-  if (fallback === '—') return '—';
-  const cleanedText = String(fallback).replace(/[,~\s]|tok$/gi, '');
-  const parsedValue = Number(cleanedText);
-  if (Number.isFinite(parsedValue) && parsedValue >= 0) {
-    return `${compactBarNumber(parsedValue)} tok`;
-  }
-  const normalized = trimFallbackTrailingZeros(cleanedText);
-  return normalized.endsWith('tok') ? normalized : `${normalized} tok`;
-}
-
-function formatTokenCount(value, fallback) {
-  if (isRawNumber(value)) {
-    return `${formatDetailCompactNumber(value)} tok`;
-  }
-  if (!fallback) return '0 tok';
-  if (fallback === '—') return '—';
-  const cleanedText = String(fallback).replace(/[,~\s]|tok$/gi, '');
-  const parsedValue = Number(cleanedText);
-  if (Number.isFinite(parsedValue) && parsedValue >= 0) {
-    return `${formatDetailCompactNumber(parsedValue)} tok`;
-  }
-  const normalized = trimFallbackTrailingZeros(cleanedText);
-  return normalized.endsWith('tok') ? normalized : `${normalized} tok`;
-}
-
-function formatMetric(value, formatted, digits, suffix) {
-  if (formatted === '—' || !isRawNumber(value)) return '—';
-  return `${digits === 0 ? Math.round(value) : compactDecimal(value, digits)}${suffix}`;
-}
-
-function formatRateMetric(value, formatted, suffix) {
-  if (formatted === '—' || !isRawNumber(value)) return '—';
-  return `${compactRate(value)}${suffix}`;
-}
-
-/** 弹窗百分比：国际简明格式（>=99.95% 取整，>=1% 最多 1 位小数，<1% 最多 2 位小数并去尾零）。 */
-function formatPopoverPercent(value, formatted) {
-  if (formatted === '—' || !isRawNumber(value)) return '—';
-  return compactPercent(value);
-}
-
-function formatConciseStageModelName(rawName) {
-  let text = String(rawName || '').trim();
-  if (!text) return '—';
-  // 兼容 2.34.0 "Orchestrator <Model>" 与历史 "Orchestrator (<Model>)" / "<Model> (Orchestrator)" 包装
-  text = text
-    .replace(/^Orchestrator\s*[（(]\s*([^）)]+?)\s*[）)]$/i, '$1')
-    .replace(/^Orchestrator(?:\s*[:·•/-]\s*|\s+)/i, '')
-    .replace(/\s*[（(]\s*Orchestrator\s*[）)]$/i, '')
-    .trim();
-  if (!text) return '—';
-  const g4Match = text.match(/^Gemini\s+4\s+(.+)$/i);
-  if (g4Match) return g4Match[1];
-  const gVerMatch = text.match(/^Gemini\s+(\d+(?:\.\d+)?\s+.+)$/i);
-  if (gVerMatch) return gVerMatch[1];
-  const claudeMatch = text.match(/^Claude\s+(.+)$/i);
-  if (claudeMatch) return claudeMatch[1];
-  const vendorMatch = text.match(/^(?:OpenAI|Anthropic|Google|Meta|xAI|Mistral)\s+(.+)$/i);
-  if (vendorMatch && vendorMatch[1]) return vendorMatch[1].trim();
-  return text;
-}
-
-function escapeHudHtml(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function formatPercent(value, formatted, digits) {
-  return formatMetric(isRawNumber(value) ? value * 100 : NaN, formatted, digits, '%');
-}
-
-function formatDuration(value, formatted, locale) {
-  if (formatted === '—' || !isRawNumber(value)) return '—';
-  return durationText(value, locale === true ? 'en' : locale === false ? 'zh-Hans' : (locale || 'zh-Hans'));
-}
-
-/**
- * 上下文进度条同色系渐进演进配色（0% → 100%）：
- * 浅色模式由清透天蓝渐深至深钴蓝；深色模式由柔和冰蓝过渡至饱满电光蓝（避免深底吞色）。
- */
-function computeContextProgressColor(ratio, isDark = false) {
-  const r = Math.min(1, Math.max(0, Number(ratio) || 0));
-  const stops = isDark
-    ? [
-        [147, 197, 253], // #93C5FD
-        [88, 155, 255],  // #589BFF
-        [37, 99, 235],   // #2563EB
-      ]
-    : [
-        [132, 186, 255], // #84BAFF
-        [49, 134, 255],  // #3186FF
-        [20, 73, 196],   // #1449C4
-      ];
-  const [start, end, t] =
-    r <= 0.5 ? [stops[0], stops[1], r * 2] : [stops[1], stops[2], (r - 0.5) * 2];
-  const ch = (idx) => Math.round(start[idx] + (end[idx] - start[idx]) * t);
-  return `rgb(${ch(0)}, ${ch(1)}, ${ch(2)})`;
-}
-
-function clampColorByte(value) {
-  return Math.min(255, Math.max(0, value));
-}
-
-function clampUnit(value) {
-  return Math.min(1, Math.max(0, value));
-}
-
-function linearUnitToSrgbByte(c) {
-  const clamped = clampUnit(c);
-  const srgb =
-    clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
-  return clampColorByte(srgb * 255);
-}
-
-function srgbByteToLinearUnit(c255) {
-  const cs = clampUnit(c255 / 255);
-  return cs <= 0.04045 ? cs / 12.92 : Math.pow((cs + 0.055) / 1.055, 2.4);
-}
-
-function parseColorAlphaToken(token) {
-  if (token === undefined || token === null) return 1;
-  const trimmed = String(token).trim();
-  if (!trimmed) return NaN;
-  if (trimmed.toLowerCase() === 'none') return 0;
-  if (trimmed.endsWith('%')) {
-    const pct = parseFloat(trimmed.slice(0, -1));
-    return Number.isFinite(pct) ? clampUnit(pct / 100) : NaN;
-  }
-  const num = parseFloat(trimmed);
-  return Number.isFinite(num) ? clampUnit(num) : NaN;
-}
-
-function parseRgbChannelToken(token) {
-  const trimmed = String(token || '').trim();
-  if (!trimmed) return NaN;
-  if (trimmed.toLowerCase() === 'none') return 0;
-  if (trimmed.endsWith('%')) {
-    const pct = parseFloat(trimmed.slice(0, -1));
-    return Number.isFinite(pct) ? clampColorByte((pct / 100) * 255) : NaN;
-  }
-  const num = parseFloat(trimmed);
-  return Number.isFinite(num) ? clampColorByte(num) : NaN;
-}
-
-function parseUnitOrPercent(token, percentScale = 1) {
-  const trimmed = String(token || '').trim();
-  if (!trimmed) return NaN;
-  if (trimmed.toLowerCase() === 'none') return 0;
-  if (trimmed.endsWith('%')) {
-    const pct = parseFloat(trimmed.slice(0, -1));
-    return Number.isFinite(pct) ? (pct / 100) * percentScale : NaN;
-  }
-  const num = parseFloat(trimmed);
-  return Number.isFinite(num) ? num : NaN;
-}
-
-function parseHslPercentUnit(token) {
-  const trimmed = String(token || '').trim();
-  if (!trimmed) return NaN;
-  if (trimmed.toLowerCase() === 'none') return 0;
-  const rawNum = trimmed.endsWith('%') ? trimmed.slice(0, -1) : trimmed;
-  const pct = parseFloat(rawNum);
-  return Number.isFinite(pct) ? pct / 100 : NaN;
-}
-
-function parseHueDegrees(token) {
-  const trimmed = String(token || '').trim().toLowerCase();
-  if (!trimmed) return NaN;
-  if (trimmed === 'none') return 0;
-  const match = trimmed.match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(deg|rad|grad|turn)?$/i);
-  if (!match) return NaN;
-  const val = Number(match[1]);
-  if (!Number.isFinite(val)) return NaN;
-  const unit = match[2] || 'deg';
-  if (unit === 'rad') return (val * 180) / Math.PI;
-  if (unit === 'grad') return val * 0.9;
-  if (unit === 'turn') return val * 360;
-  return val;
-}
-
-function hslToRgbBytes(hDeg, sUnit, lUnit) {
-  const h = (((hDeg % 360) + 360) % 360) / 360;
-  const s = clampUnit(sUnit);
-  const l = clampUnit(lUnit);
-  if (s === 0) {
-    const gray = clampColorByte(l * 255);
-    return { r: gray, g: gray, b: gray };
-  }
-  const hueToRgb = (p, q, t) => {
-    let tt = t;
-    if (tt < 0) tt += 1;
-    if (tt > 1) tt -= 1;
-    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
-    if (tt < 1 / 2) return q;
-    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
-    return p;
-  };
-  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-  const p = 2 * l - q;
-  return {
-    r: clampColorByte(hueToRgb(p, q, h + 1 / 3) * 255),
-    g: clampColorByte(hueToRgb(p, q, h) * 255),
-    b: clampColorByte(hueToRgb(p, q, h - 1 / 3) * 255),
-  };
-}
-
-/**
- * 解析 CSS 颜色字符串（Hex / rgb / rgba / hsl / hsla / color(srgb...) / color(srgb-linear...) / oklab / oklch）
- * @param {string} raw
- * @returns {{ r: number, g: number, b: number, a: number } | null}
- */
-export function parseCssColor(raw) {
-  if (typeof raw !== 'string') return null;
-  const s = raw.trim().toLowerCase();
-  if (!s || s === 'none' || s === 'inherit' || s === 'initial' || s === 'unset') return null;
-  if (s === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
-
-  const hexMatch = s.match(/^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/);
-  if (hexMatch) {
-    const h = hexMatch[1];
-    if (h.length === 3 || h.length === 4) {
-      return {
-        r: parseInt(h[0] + h[0], 16),
-        g: parseInt(h[1] + h[1], 16),
-        b: parseInt(h[2] + h[2], 16),
-        a: h.length === 4 ? parseInt(h[3] + h[3], 16) / 255 : 1,
-      };
-    }
-    return {
-      r: parseInt(h.slice(0, 2), 16),
-      g: parseInt(h.slice(2, 4), 16),
-      b: parseInt(h.slice(4, 6), 16),
-      a: h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1,
-    };
-  }
-
-  const rgbMatch = s.match(/^rgba?\(\s*([^)]+)\s*\)$/);
-  if (rgbMatch) {
-    const body = rgbMatch[1].trim();
-    const slashParts = body.split('/');
-    if (slashParts.length > 2) return null;
-    const rgbPart = slashParts[0].trim();
-    const alphaToken = slashParts.length === 2 ? slashParts[1] : undefined;
-    const channels = rgbPart.includes(',')
-      ? rgbPart.split(',').map((t) => t.trim())
-      : rgbPart.split(/\s+/);
-    if (channels.length === 4 && alphaToken === undefined) {
-      const r = parseRgbChannelToken(channels[0]);
-      const g = parseRgbChannelToken(channels[1]);
-      const b = parseRgbChannelToken(channels[2]);
-      const a = parseColorAlphaToken(channels[3]);
-      if (![r, g, b, a].every(Number.isFinite)) return null;
-      return { r, g, b, a };
-    }
-    if (channels.length !== 3) return null;
-    const r = parseRgbChannelToken(channels[0]);
-    const g = parseRgbChannelToken(channels[1]);
-    const b = parseRgbChannelToken(channels[2]);
-    const a = parseColorAlphaToken(alphaToken);
-    if (![r, g, b, a].every(Number.isFinite)) return null;
-    return { r, g, b, a };
-  }
-
-  const hslMatch = s.match(/^hsla?\(\s*([^)]+)\s*\)$/);
-  if (hslMatch) {
-    const body = hslMatch[1].trim();
-    const slashParts = body.split('/');
-    if (slashParts.length > 2) return null;
-    const hslPart = slashParts[0].trim();
-    const alphaToken = slashParts.length === 2 ? slashParts[1] : undefined;
-    const channels = hslPart.includes(',')
-      ? hslPart.split(',').map((t) => t.trim())
-      : hslPart.split(/\s+/);
-    if (channels.length !== 3 && !(channels.length === 4 && alphaToken === undefined)) return null;
-    const hDeg = parseHueDegrees(channels[0]);
-    const sUnit = parseHslPercentUnit(channels[1]);
-    const lUnit = parseHslPercentUnit(channels[2]);
-    const a = parseColorAlphaToken(channels.length === 4 ? channels[3] : alphaToken);
-    if (![hDeg, sUnit, lUnit, a].every(Number.isFinite)) return null;
-    const { r, g, b } = hslToRgbBytes(hDeg, sUnit, lUnit);
-    return { r, g, b, a };
-  }
-
-  const colorSpaceMatch = s.match(/^color\(\s*(srgb|srgb-linear)\s+([^)]+)\s*\)$/);
-  if (colorSpaceMatch) {
-    const space = colorSpaceMatch[1];
-    const slashParts = colorSpaceMatch[2].trim().split('/');
-    if (slashParts.length > 2) return null;
-    const channels = slashParts[0].trim().split(/\s+/);
-    if (channels.length !== 3) return null;
-    const c0 = parseUnitOrPercent(channels[0], 1);
-    const c1 = parseUnitOrPercent(channels[1], 1);
-    const c2 = parseUnitOrPercent(channels[2], 1);
-    const a = parseColorAlphaToken(slashParts.length === 2 ? slashParts[1] : undefined);
-    if (![c0, c1, c2, a].every(Number.isFinite)) return null;
-    if (space === 'srgb-linear') {
-      return {
-        r: linearUnitToSrgbByte(c0),
-        g: linearUnitToSrgbByte(c1),
-        b: linearUnitToSrgbByte(c2),
-        a,
-      };
-    }
-    return {
-      r: clampColorByte(clampUnit(c0) * 255),
-      g: clampColorByte(clampUnit(c1) * 255),
-      b: clampColorByte(clampUnit(c2) * 255),
-      a,
-    };
-  }
-
-  const oklabMatch = s.match(/^(oklab|oklch)\(\s*([^)]+)\s*\)$/);
-  if (oklabMatch) {
-    const fn = oklabMatch[1];
-    const slashParts = oklabMatch[2].trim().split('/');
-    if (slashParts.length > 2) return null;
-    const parts = slashParts[0].trim().split(/\s+/);
-    if (parts.length !== 3) return null;
-    const L = parseUnitOrPercent(parts[0], 1);
-    let aLab;
-    let bLab;
-    if (fn === 'oklab') {
-      aLab = parseUnitOrPercent(parts[1], 0.4);
-      bLab = parseUnitOrPercent(parts[2], 0.4);
-    } else {
-      const C = parseUnitOrPercent(parts[1], 0.4);
-      const hDeg = parseHueDegrees(parts[2]);
-      const rad = (hDeg * Math.PI) / 180;
-      aLab = C * Math.cos(rad);
-      bLab = C * Math.sin(rad);
-    }
-    const alpha = parseColorAlphaToken(slashParts.length === 2 ? slashParts[1] : undefined);
-    if (![L, aLab, bLab, alpha].every(Number.isFinite)) return null;
-    const l_ = L + 0.3963377774 * aLab + 0.2158037573 * bLab;
-    const m_ = L - 0.1055613458 * aLab - 0.0638541728 * bLab;
-    const s_ = L - 0.0894841775 * aLab - 1.291485548 * bLab;
-    const l = l_ * l_ * l_;
-    const m = m_ * m_ * m_;
-    const s3 = s_ * s_ * s_;
-    const lr = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s3;
-    const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s3;
-    const lb = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s3;
-    return {
-      r: linearUnitToSrgbByte(lr),
-      g: linearUnitToSrgbByte(lg),
-      b: linearUnitToSrgbByte(lb),
-      a: alpha,
-    };
-  }
-
-  return null;
-}
-
-function perceivedLuminance(rgba) {
-  return 0.2126 * rgba.r + 0.7152 * rgba.g + 0.0722 * rgba.b;
-}
-
-function wcagRelativeLuminance(rgba) {
-  return (
-    0.2126 * srgbByteToLinearUnit(rgba.r) +
-    0.7152 * srgbByteToLinearUnit(rgba.g) +
-    0.0722 * srgbByteToLinearUnit(rgba.b)
-  );
-}
-
-function alphaCompositeColor(fg, bg) {
-  if (!fg || !bg || fg.a >= 0.999) return fg;
-  const a = clampUnit(fg.a);
-  return {
-    r: fg.r * a + bg.r * (1 - a),
-    g: fg.g * a + bg.g * (1 - a),
-    b: fg.b * a + bg.b * (1 - a),
-    a: 1,
-  };
-}
-
-/**
- * 计算两种颜色之间的 WCAG 2.x 相对对比度 (1.0 ~ 21.0)
- * @param {{ r: number, g: number, b: number, a: number }} c1
- * @param {{ r: number, g: number, b: number, a: number }} c2
- * @returns {number}
- */
-export function computeContrastRatio(c1, c2) {
-  if (!c1 || !c2) return 0;
-  const l1 = wcagRelativeLuminance(c1);
-  const l2 = wcagRelativeLuminance(c2);
-  const lighter = Math.max(l1, l2);
-  const darker = Math.min(l1, l2);
-  return (lighter + 0.05) / (darker + 0.05);
-}
-
-function createDefaultMetrics(conversationId = 'default', sessionRevision = 1) {
-  return {
-    conversationId,
-    sessionRevision,
-    updatedAt: Date.now(),
-    availability: 'loading', observedAt: null,
-    isStreaming: false,
-    activityPhase: 'idle',
-    isSubagentRunning: false,
-    runningSubagentCount: 0,
-    session: {
-      turns: 0,
-      steps: 0,
-      modelSteps: 0,
-      toolSteps: 0,
-      compactionCount: 0,
-      subagentCount: 0,
-      runningSubagentCount: 0,
-      subagentSteps: 0,
-      hasSubagentInTurn: false,
-      modelDurationSeconds: 0,
-      modelDurationFormatted: '0秒',
-      modelDurationFormattedEn: '0s',
-      toolDurationSeconds: 0,
-      toolDurationFormatted: '0秒',
-      toolDurationFormattedEn: '0s',
-      averageTtftSeconds: 0,
-      averageTtftFormatted: '—',
-      averageTtftFormattedEn: '—',
-      outputTps: 0,
-      outputTpsFormatted: '—',
-      latestStepOutputTps: 0,
-      latestStepOutputTpsFormatted: '—',
-      latestStepTtftSeconds: 0,
-      latestStepTtftFormatted: '—',
-      latestStepTtftFormattedEn: '—',
-      currentTurnOutputTps: 0,
-      currentTurnOutputTpsFormatted: '—',
-      currentTurnTimedSamples: 0,
-      currentTurnDurationSeconds: 0,
-      currentTurnDurationFormatted: '0秒',
-      currentTurnDurationFormattedEn: '0s',
-      currentTurnDurationCompactZh: '本轮 0s',
-      currentTurnDurationCompactEn: 'Turn 0s',
-      currentTurnModelDurationSeconds: 0,
-      currentTurnToolDurationSeconds: 0,
-      inFlightModelDurationSeconds: 0,
-      activeModelStepCount: 0,
-      inFlightToolDurationSeconds: 0,
-      activeToolStepCount: 0,
-    },
-    tokens: {
-      totalTokens: 0,
-      totalTokensCompact: '0 tok',
-      totalTokensFormatted: '0 tok',
-      cacheHitRate: 0,
-      cacheHitRateFormatted: '0%',
-      uncachedInputTokens: 0,
-      uncachedInputFormatted: '0 tok',
-      cachedReadTokens: 0,
-      cachedReadFormatted: '0 tok',
-      outputTokens: 0,
-      outputFormatted: '0 tok',
-      estimatedCostUsd: undefined,
-      estimatedCostFormatted: '—',
-      cacheSavedUsd: undefined,
-      cacheSavedFormatted: '—',
-    },
-    context: {
-      hasUsageData: false,
-      modelId: '',
-      modelDisplayName: '—',
-      usedTokens: 0,
-      usedTokensCompact: '0',
-      usedTokensFormatted: '0 tok',
-      peakContextTokens: 0,
-      peakContextCompact: '0',
-      peakContextFormatted: '0 tok',
-      capacityTokens: 0,
-      capacityTokensCompact: '—',
-      usedRatio: 0,
-      usedRatioFormatted: '0%',
-      stepCacheRatio: null,
-      stepCacheRatioFormatted: '',
-      breakdown: {
-        cachedContextTokens: 0,
-        cachedContextFormatted: '0 tok',
-        cachedContextRatio: 0,
-        uncachedContextTokens: 0,
-        uncachedContextFormatted: '0 tok',
-        uncachedContextRatio: 0,
-        latestOutputTokens: 0,
-        latestOutputFormatted: '0 tok',
-        systemTokens: 0,
-        systemTokensCompact: '0 tok',
-        systemRatio: 0,
-        toolTokens: 0,
-        toolTokensCompact: '0 tok',
-        toolRatio: 0,
-        messageTokens: 0,
-        messageTokensCompact: '0 tok',
-        messageRatio: 0,
-      },
-    },
-  };
-}
 
 export class HudInstance {
   constructor(cascadeId, options = {}) {
@@ -898,29 +397,11 @@ export class HudInstance {
   }
 
   isSameOrMigratedFirstTurn(hw, turns, refSec = null) {
-    return Boolean(
-      hw &&
-        (hw.turns === turns ||
-          (hw.turns === 0 && turns === 1 && (refSec === null || refSec < hw.seconds)))
-    );
+    return isSameOrMigratedFirstTurn(hw, turns, refSec);
   }
 
   isAwaitingPostIdleNewTurnFlush(metrics) {
-    const s = metrics?.session || {};
-    const rawTurns = isRawNumber(s.turns) ? s.turns : 0;
-    const rawSteps = isRawNumber(s.steps) ? s.steps : 0;
-    const settled = this.settledIdleTurnState;
-    return Boolean(
-      this.domIsStreaming &&
-        !this.isSubagentRunning &&
-        !metrics?.isSubagentRunning &&
-        settled &&
-        settled.convId === this.currentConvId &&
-        settled.turns === rawTurns &&
-        rawSteps <= settled.steps &&
-        !(Number(s.activeModelStepCount) > 0) &&
-        !(Number(s.activeToolStepCount) > 0)
-    );
+    return isAwaitingPostIdleNewTurnFlush(this, metrics);
   }
 
   /**
@@ -928,59 +409,7 @@ export class HudInstance {
    * 避免立刻用过期的 this.lastMetrics 刷旧 DOM，等待真实 updateMetrics 到来后再统一校准或恢复。
    */
   freezeActiveClocksForPendingIdle() {
-    const nowMs = monotonicNowMs();
-    const s = this.lastMetrics?.session || {};
-    const turns = this.turnClockAnchor?.turns ?? (isRawNumber(s.turns) ? s.turns : 0);
-    const cappedBackendSec = isRawNumber(s.currentTurnDurationSeconds)
-      ? this.capPostIdleBackendTurnSec(s.currentTurnDurationSeconds, this.lastMetrics, nowMs)
-      : 0;
-    const matchesTurn = (hw) => this.isSameOrMigratedFirstTurn(hw, turns, cappedBackendSec);
-    const hasSubagent = Boolean(
-      this.isSubagentRunning ||
-      this.lastMetrics?.isSubagentRunning ||
-      (isRawNumber(s.runningSubagentCount) && s.runningSubagentCount > 0) ||
-      (matchesTurn(this.turnHighWaterMark) && this.turnHighWaterMark.hasSubagent)
-    );
-    const liveTurnSec = this.turnClockAnchor
-      ? Math.max(
-          this.turnClockAnchor.baseSeconds + Math.max(0, (nowMs - this.turnClockAnchor.anchorMs) / 1000),
-          matchesTurn(this.turnHighWaterMark) ? (this.turnHighWaterMark.seconds ?? 0) : 0
-        )
-      : Math.max(
-          this.frozenClockSnapshot?.convId === this.currentConvId ? (this.frozenClockSnapshot?.turnSeconds ?? 0) : 0,
-          cappedBackendSec
-        );
-    const liveModelSec = this.modelClockAnchor
-      ? this.getLiveClockSeconds(this.modelClockAnchor, nowMs)
-      : Math.max(
-          this.frozenClockSnapshot?.convId === this.currentConvId ? (this.frozenClockSnapshot?.modelSeconds ?? 0) : 0,
-          (isRawNumber(s.modelDurationSeconds) ? s.modelDurationSeconds : 0) +
-            (isRawNumber(s.inFlightModelDurationSeconds) ? s.inFlightModelDurationSeconds : 0)
-        );
-    const liveToolSec = this.toolClockAnchor
-      ? this.getLiveClockSeconds(this.toolClockAnchor, nowMs)
-      : Math.max(
-          this.frozenClockSnapshot?.convId === this.currentConvId ? (this.frozenClockSnapshot?.toolSeconds ?? 0) : 0,
-          (isRawNumber(s.toolDurationSeconds) ? s.toolDurationSeconds : 0) +
-            (isRawNumber(s.inFlightToolDurationSeconds) ? s.inFlightToolDurationSeconds : 0)
-        );
-    this.frozenClockSnapshot = {
-      convId: this.currentConvId,
-      turns,
-      turnSeconds: Math.max(0, liveTurnSec),
-      modelSeconds: Math.max(0, liveModelSec),
-      toolSeconds: Math.max(0, liveToolSec),
-      hasSubagent,
-    };
-    if (this.turnClockAnchor || this.turnHighWaterMark) {
-      const prevHigh = matchesTurn(this.turnHighWaterMark) ? this.turnHighWaterMark.seconds : 0;
-      this.turnHighWaterMark = {
-        turns,
-        seconds: Math.max(liveTurnSec, prevHigh),
-        hasSubagent,
-      };
-    }
-    this.stopTurnClock();
+    freezeActiveClocksState(this);
   }
 
   requestRefresh(options = {}) {
@@ -1216,302 +645,33 @@ export class HudInstance {
   }
 
   readRootCssVar(name) {
-    if (typeof document === 'undefined' || !document.documentElement) return '';
-    const targets = [this.host, document.body, document.documentElement].filter(Boolean);
-    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-      for (const el of targets) {
-        try {
-          const cs = window.getComputedStyle(el);
-          if (cs && typeof cs.getPropertyValue === 'function') {
-            const val = String(cs.getPropertyValue(name) || '').trim();
-            if (val) return val;
-          }
-        } catch {}
-      }
-    }
-    for (const el of targets) {
-      if (el.style && typeof el.style.getPropertyValue === 'function') {
-        try {
-          const inlineVal = String(el.style.getPropertyValue(name) || '').trim();
-          if (inlineVal) return inlineVal;
-        } catch {}
-      }
-    }
-    return '';
+    return readRootCssVarFromHost(this.host, name);
   }
 
   readThemeProbeStyles() {
-    const probe = this.getShadowEl('#hud-theme-probe');
-    if (
-      !probe ||
-      !this.host?.isConnected ||
-      typeof window === 'undefined' ||
-      typeof window.getComputedStyle !== 'function'
-    ) {
-      return null;
-    }
-    try {
-      return window.getComputedStyle(probe) || null;
-    } catch {
-      return null;
-    }
+    return readThemeProbeStylesFromHost(this.host, this.getShadowEl('#hud-theme-probe'));
   }
 
   evaluateNativeThemeSync(isDark) {
-    if (
-      typeof CSS !== 'undefined' &&
-      typeof CSS.supports === 'function' &&
-      !CSS.supports('color', 'color-mix(in srgb, #ffffff 50%, #000000)')
-    ) {
-      return false;
-    }
-    const rawBg = this.readRootCssVar('--background');
-    const rawCard = this.readRootCssVar('--onyx-raised') || this.readRootCssVar('--card');
-    if (isDark ? !rawCard : !rawBg && !rawCard) return false;
-
-    const probeCs = this.readThemeProbeStyles();
-    let cardRgba;
-    if (probeCs) {
-      cardRgba = parseCssColor(probeCs.backgroundColor);
-    } else if (!isDark) {
-      const bgFallback = rawBg ? parseCssColor(rawBg) : null;
-      const raisedFallback = rawCard ? parseCssColor(rawCard) : null;
-      if (bgFallback && raisedFallback && bgFallback.a >= 0.98 && raisedFallback.a >= 0.98) {
-        cardRgba = {
-          r: bgFallback.r * 0.9 + raisedFallback.r * 0.1,
-          g: bgFallback.g * 0.9 + raisedFallback.g * 0.1,
-          b: bgFallback.b * 0.9 + raisedFallback.b * 0.1,
-          a: 1,
-        };
-      } else {
-        cardRgba = bgFallback || raisedFallback;
-      }
-    } else {
-      cardRgba = parseCssColor(rawCard);
-    }
-    if (!cardRgba || cardRgba.a < 0.98) {
-      return false;
-    }
-
-    if (!isDark) {
-      const bgRgba = probeCs
-        ? parseCssColor(probeCs.borderTopColor)
-        : (rawBg ? parseCssColor(rawBg) : null);
-      if (bgRgba && bgRgba.a > 0) {
-        if (bgRgba.a < 0.98 || perceivedLuminance(bgRgba) < 128) {
-          return false;
-        }
-      } else if (rawBg) {
-        return false;
-      }
-    }
-
-    const lum = perceivedLuminance(cardRgba);
-    if (isDark ? lum >= 128 : lum < 128) {
-      this.lastNativeDarkOled = false;
-      return false;
-    }
-
-    const rawFg = this.readRootCssVar('--foreground');
-    const fgRgba = probeCs
-      ? parseCssColor(probeCs.color)
-      : (rawFg ? parseCssColor(rawFg) : null);
-    if ((rawFg || (fgRgba && fgRgba.a > 0)) && (!fgRgba || fgRgba.a < 0.7)) {
-      this.lastNativeDarkOled = false;
-      return false;
-    }
-
-    const fallbackFg = isDark
-      ? { r: 244, g: 244, b: 246, a: 1 }
-      : { r: 10, g: 10, b: 12, a: 1 };
-    const resolvedFg = fgRgba && fgRgba.a >= 0.7 ? alphaCompositeColor(fgRgba, cardRgba) : fallbackFg;
-    if (computeContrastRatio(cardRgba, resolvedFg) < 4.5) {
-      this.lastNativeDarkOled = false;
-      return false;
-    }
-
-    const rawSecFg = this.readRootCssVar('--secondary-foreground') || this.readRootCssVar('--muted-foreground');
-    const probeSecRgba = probeCs ? parseCssColor(probeCs.borderBottomColor) : null;
-    if (rawSecFg || (probeSecRgba && probeSecRgba.a > 0)) {
-      const secRgba = probeCs ? probeSecRgba : parseCssColor(rawSecFg);
-      if (!secRgba || secRgba.a <= 0) {
-        this.lastNativeDarkOled = false;
-        return false;
-      }
-      const resolvedSec = alphaCompositeColor(secRgba, cardRgba);
-      if (computeContrastRatio(cardRgba, resolvedSec) < 4.0) {
-        this.lastNativeDarkOled = false;
-        return false;
-      }
-    } else {
-      const fallbackSec = isDark
-        ? { r: 161, g: 161, b: 170, a: 1 }
-        : { r: 82, g: 82, b: 91, a: 1 };
-      if (computeContrastRatio(cardRgba, fallbackSec) < 4.0) {
-        this.lastNativeDarkOled = false;
-        return false;
-      }
-    }
-
-    const rawMutedFg = this.readRootCssVar('--muted-foreground');
-    const probeMutedRgba = probeCs ? parseCssColor(probeCs.borderLeftColor) : null;
-    if (rawMutedFg || (probeMutedRgba && probeMutedRgba.a > 0)) {
-      const mutedRgba = probeCs ? probeMutedRgba : parseCssColor(rawMutedFg);
-      if (!mutedRgba || mutedRgba.a <= 0) {
-        this.lastNativeDarkOled = false;
-        return false;
-      }
-      const resolvedMuted = alphaCompositeColor(mutedRgba, cardRgba);
-      if (computeContrastRatio(cardRgba, resolvedMuted) < 2.5) {
-        this.lastNativeDarkOled = false;
-        return false;
-      }
-    } else {
-      const fallbackMutedBase = isDark
-        ? { r: 142, g: 142, b: 152, a: 1 }
-        : { r: 113, g: 113, b: 122, a: 1 };
-      const effectiveFallbackMuted = {
-        r: fallbackMutedBase.r * 0.8 + resolvedFg.r * 0.2,
-        g: fallbackMutedBase.g * 0.8 + resolvedFg.g * 0.2,
-        b: fallbackMutedBase.b * 0.8 + resolvedFg.b * 0.2,
-        a: 1,
-      };
-      if (computeContrastRatio(cardRgba, effectiveFallbackMuted) < 2.5) {
-        this.lastNativeDarkOled = false;
-        return false;
-      }
-    }
-    this.lastNativeDarkOled = Boolean(isDark && lum < 12);
-    return true;
+    const result = evaluateNativeThemeSyncState({
+      isDark,
+      readCssVar: (name) => this.readRootCssVar(name),
+      readProbeStyles: () => this.readThemeProbeStyles(),
+    });
+    this.lastNativeDarkOled = result.isOled;
+    return result.useNativeSync;
   }
 
   computeThemeSignature() {
-    if (typeof document === 'undefined') return '';
-    const bodyCls = document.body?.className || '';
-    const htmlCls = document.documentElement?.className || '';
-    const bodyStyle = document.body?.getAttribute?.('style') || '';
-    const htmlStyle = document.documentElement?.getAttribute?.('style') || '';
-    const bodyDataTheme = document.body?.getAttribute?.('data-theme') || '';
-    const htmlDataTheme = document.documentElement?.getAttribute?.('data-theme') || '';
-    const sysDark =
-      typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)')?.matches
-        ? '1'
-        : '0';
-    const rootOnyxRaised = this.readRootCssVar('--onyx-raised');
-    const rootCard = this.readRootCssVar('--card');
-    const rootBg = this.readRootCssVar('--background');
-    const rootFg = this.readRootCssVar('--foreground');
-    const rootSecFg = this.readRootCssVar('--secondary-foreground');
-    const rootMutedFg = this.readRootCssVar('--muted-foreground');
-    const rootCardBorder = this.readRootCssVar('--card-border');
-    const rootBorder = this.readRootCssVar('--border');
-    return `${bodyCls}|${htmlCls}|${bodyStyle}|${htmlStyle}|${bodyDataTheme}|${htmlDataTheme}|${sysDark}|${rootOnyxRaised}|${rootCard}|${rootBg}|${rootFg}|${rootSecFg}|${rootMutedFg}|${rootCardBorder}|${rootBorder}`;
+    return computeDocumentThemeSignature((name) => this.readRootCssVar(name));
   }
 
   syncTheme() {
     if (!this.host || typeof document === 'undefined') return;
-    const bodyCls = document.body?.classList;
-    const htmlCls = document.documentElement?.classList;
-    const bodyDataTheme = (document.body?.getAttribute?.('data-theme') || '').toLowerCase();
-    const htmlDataTheme = (document.documentElement?.getAttribute?.('data-theme') || '').toLowerCase();
-
-    const bodyExplicitDark = Boolean(
-      bodyCls?.contains('theme-dark') ||
-      bodyCls?.contains('dark') ||
-      bodyCls?.contains('dark-theme') ||
-      bodyCls?.contains('vs-dark') ||
-      bodyDataTheme.includes('dark')
-    );
-    const bodyExplicitLight = Boolean(
-      bodyCls?.contains('theme-light') ||
-      bodyCls?.contains('light') ||
-      bodyCls?.contains('light-theme') ||
-      bodyDataTheme.includes('light')
-    );
-    const htmlExplicitDark = Boolean(
-      htmlCls?.contains('dark') ||
-      htmlCls?.contains('theme-dark') ||
-      htmlDataTheme.includes('dark')
-    );
-    const htmlExplicitLight = Boolean(
-      htmlCls?.contains('light') ||
-      htmlCls?.contains('theme-light') ||
-      htmlDataTheme.includes('light')
-    );
-
-    let isDark = false;
-    // 优先级：body 显式声明 > html 显式声明 > computedStyle (colorScheme/backgroundColor alpha>0.05) > :root 主题变量亮度 > 系统 matchMedia
-    if (bodyExplicitLight && !bodyExplicitDark) {
-      isDark = false;
-    } else if (bodyExplicitDark) {
-      isDark = true;
-    } else if (htmlExplicitLight && !htmlExplicitDark) {
-      isDark = false;
-    } else if (htmlExplicitDark) {
-      isDark = true;
-    } else {
-      let resolvedByComputed = false;
-      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-        try {
-          const bodyScheme = document.body
-            ? (window.getComputedStyle(document.body).colorScheme || '').toLowerCase()
-            : '';
-          const htmlScheme = (window.getComputedStyle(document.documentElement).colorScheme || '').toLowerCase();
-          const csScheme = bodyScheme === 'dark' || bodyScheme === 'light' ? bodyScheme : htmlScheme;
-          if (csScheme === 'dark') {
-            isDark = true;
-            resolvedByComputed = true;
-          } else if (csScheme === 'light') {
-            isDark = false;
-            resolvedByComputed = true;
-          } else if (document.body) {
-            const bg = window.getComputedStyle(document.body).backgroundColor || '';
-            const rgb = bg.match(
-              /rgba?\(\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)(?:\s*[,/]\s*(\d*\.?\d+))?/i
-            );
-            if (rgb) {
-              const alpha = rgb[4] !== undefined ? Number(rgb[4]) : 1;
-              if (Number.isFinite(alpha) && alpha > 0.05) {
-                const lum = 0.2126 * Number(rgb[1]) + 0.7152 * Number(rgb[2]) + 0.0722 * Number(rgb[3]);
-                isDark = lum < 128;
-                resolvedByComputed = true;
-              }
-            }
-          }
-        } catch {}
-      }
-      if (!resolvedByComputed) {
-        const hasHostThemeTokens = Boolean(
-          this.readRootCssVar('--background') ||
-          this.readRootCssVar('--onyx-raised') ||
-          this.readRootCssVar('--card')
-        );
-        const probeCs = hasHostThemeTokens ? this.readThemeProbeStyles() : null;
-        let probeBg = null;
-        if (probeCs) {
-          for (const candidate of [probeCs.borderTopColor, probeCs.borderColor, probeCs.backgroundColor]) {
-            const parsed = parseCssColor(candidate);
-            if (parsed && parsed.a >= 0.98) {
-              probeBg = parsed;
-              break;
-            }
-          }
-        }
-        const rootTokenColor =
-          probeBg ||
-          parseCssColor(this.readRootCssVar('--background') || this.readRootCssVar('--card'));
-        if (rootTokenColor && rootTokenColor.a >= 0.98) {
-          isDark = perceivedLuminance(rootTokenColor) < 128;
-          resolvedByComputed = true;
-        }
-      }
-      if (!resolvedByComputed) {
-        isDark = Boolean(
-          typeof window !== 'undefined' &&
-            window.matchMedia?.('(prefers-color-scheme: dark)')?.matches
-        );
-      }
-    }
+    const isDark = detectHostDarkTheme({
+      readCssVar: (name) => this.readRootCssVar(name),
+      readProbeStyles: () => this.readThemeProbeStyles(),
+    });
 
     this.isDarkTheme = isDark;
     const nextThemeAttr = isDark ? 'dark' : 'light';
@@ -1760,234 +920,10 @@ export class HudInstance {
   }
 
   buildHudHtml() {
-    const zeroDur = durationText(0, this.locale);
-    return `
-      <div class="hud-container" id="hud-toolbar" role="toolbar" aria-label="${this.t('toolbarLabel')}">
-        <div class="hud-dock-surface">
-          <!-- 分段 1: 会话与执行耗时 (移除原生 title 提示，杜绝遮挡上浮卡片) -->
-          <button type="button" class="capsule capsule-session" data-capsule-id="session" aria-haspopup="dialog" aria-expanded="false" aria-label="${this.t('capsuleSessionLabel')}">
-            <span class="hud-status-dot" aria-hidden="true"></span>
-            <span class="capsule-text" id="hud-txt-session">
-              <span class="hud-turns">${this.t('turnsUnit', { count: 0 })}</span><span class="hud-turn-dur"><span class="hud-turn-dot">· </span><span class="hud-turn-text">${this.t('turnCompactDefault')}</span></span><span class="hud-speed"> · —</span><span class="hud-subagent-tag" hidden><span class="hud-subagent-sep" aria-hidden="true"></span><svg class="hud-subagent-icon" viewBox="0 0 12 12" aria-hidden="true"><circle cx="3" cy="3" r="1.5" fill="currentColor"/><circle cx="9.2" cy="3.8" r="1.35" fill="currentColor"/><circle cx="9.2" cy="8.8" r="1.35" fill="currentColor"/><path d="M4.3 3.2H5.8C6.5 3.2 7 3.7 7 4.4M5.8 3.2V7.6C5.8 8.3 6.3 8.8 7 8.8H7.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="hud-subagent-count"></span></span>
-            </span>
-          </button>
-
-          <span class="hud-seg-sep" aria-hidden="true"></span>
-
-          <!-- 分段 2: 累计 Token 账本 (移除原生 title 提示，杜绝遮挡上浮卡片) -->
-          <button type="button" class="capsule capsule-tokens" data-capsule-id="tokens" aria-haspopup="dialog" aria-expanded="false" aria-label="${this.t('capsuleTokensLabel')}">
-            <svg class="capsule-icon" viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M8 1.2L9.9 6.1L14.8 8L9.9 9.9L8 14.8L6.1 9.9L1.2 8L6.1 6.1L8 1.2Z" fill="currentColor"/>
-            </svg>
-            <span class="capsule-text" id="hud-txt-tokens">
-              <span class="hud-tok-total">0 tok</span><span class="hud-tok-cache"><span class="hud-cache-dot"> · </span><span class="hud-cache-prefix">${this.t('cachePrefix')}</span><span class="hud-cache-label">${this.t('cacheLabel')}</span><span class="hud-cache-space"> </span><span class="hud-cache-val">0%</span></span>
-            </span>
-          </button>
-
-          <span class="hud-seg-sep" aria-hidden="true"></span>
-
-          <!-- 分段 3: 当前上下文实况 (左侧显示当前展示模型的上下文压缩次数徽章，0 次隐藏，>=1 次显示；多模型/Orchestrator 时显示模型短标) -->
-          <button type="button" class="capsule capsule-context" data-capsule-id="context" aria-haspopup="dialog" aria-expanded="false" aria-label="${this.t('capsuleContextLabel')}">
-            <span class="hud-compaction-badge" id="hud-compaction-badge" hidden></span>
-            <span class="hud-ctx-model-tag" id="hud-ctx-model-tag" hidden><span class="hud-ctx-model-full" id="hud-ctx-model-full"></span><span class="hud-ctx-model-short" id="hud-ctx-model-short"></span></span>
-            <svg class="capsule-donut" viewBox="0 0 56 8" preserveAspectRatio="none" aria-hidden="true">
-              <rect x="0.5" y="1.5" width="55" height="5" rx="2.5" fill="var(--hud-progress-track)" stroke="var(--hud-divider)" stroke-width="0.6"/>
-              <rect id="hud-meter-fill" x="1" y="2" width="0" height="4" rx="2" fill="var(--hud-seg-sys-color)"/>
-            </svg>
-            <span class="capsule-text" id="hud-txt-context">0%</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- 向上展开详情卡片 1: 会话统计 -->
-      <div class="hud-popover" id="hud-popover-session" data-popover-id="session" popover="manual" role="dialog" aria-label="${this.t('popoverSessionAria')}" hidden>
-        <div class="hud-popover-inner">
-          <div class="hud-popover-header">
-            <span class="hud-popover-title">
-              <span class="hud-status-dot" aria-hidden="true"></span>
-              <span id="pop-session-title">${this.t('popSessionTitle')}</span>
-            </span>
-            <span class="hud-popover-badge" id="pop-session-badge">${this.t('popSessionBadge', { turns: 0, steps: 0 })}</span>
-          </div>
-          <div class="hud-popover-divider"></div>
-          <div class="hud-popover-grid">
-            <div class="hud-popover-row">
-              <span class="hud-popover-label" id="lbl-model-dur">${this.t('lblModelDur')}</span>
-              <span class="hud-popover-val" id="val-model-dur">${zeroDur}</span>
-            </div>
-            <div class="hud-popover-row">
-              <span class="hud-popover-label" id="lbl-tool-dur">${this.t('lblToolDur')}</span>
-              <span class="hud-popover-val" id="val-tool-dur">${zeroDur}</span>
-            </div>
-            <div class="hud-popover-row">
-              <span class="hud-popover-label" id="lbl-ttft">${this.t('lblTtft')}</span>
-              <span class="hud-popover-val" id="val-ttft">—</span>
-            </div>
-            <div class="hud-popover-row">
-              <span class="hud-popover-label" id="lbl-tps">${this.t('lblTps')}</span>
-              <span class="hud-popover-val" id="val-tps">—</span>
-            </div>
-          </div>
-          <div class="hud-popover-divider-dashed" aria-hidden="true"></div>
-          <div class="hud-popover-grid">
-            <div class="hud-popover-row" id="row-turn-dur">
-              <span class="hud-popover-label" id="lbl-turn-dur">${this.t('lblTurnDur')}</span>
-              <span class="hud-popover-val" id="val-turn-dur">${zeroDur}</span>
-            </div>
-            <div class="hud-popover-row" id="row-ttft-latest">
-              <span class="hud-popover-label" id="lbl-ttft-latest">${this.t('lblTtftLatest')}</span>
-              <span class="hud-popover-val" id="val-ttft-latest">—</span>
-            </div>
-            <div class="hud-popover-row" id="row-tps-latest">
-              <span class="hud-popover-label" id="lbl-tps-latest">${this.t('lblTpsLatest')}</span>
-              <span class="hud-popover-val" id="val-tps-latest">—</span>
-            </div>
-            <div class="hud-popover-row" id="row-subagent-status" hidden>
-              <span class="hud-popover-label" id="lbl-subagent-status">${this.t('lblSubagentStatus')}</span>
-              <span class="hud-popover-val" id="val-subagent-status">—</span>
-            </div>
-          </div>
-          <div class="hud-popover-status-note" id="hud-session-status-note" hidden></div>
-        </div>
-        <div class="hud-popover-arrow" id="arrow-session">
-          <svg viewBox="0 0 14 6" aria-hidden="true">
-            <path d="M0 0 L7 6 L14 0 Z" fill="var(--hud-popover-bg)" stroke="none"/>
-            <path d="M0.5 0 L7 5.5 L13.5 0" fill="none" stroke="var(--hud-popover-border)" stroke-width="1" stroke-linejoin="round"/>
-          </svg>
-        </div>
-      </div>
-
-      <!-- 向上展开详情卡片 2: Token 用量 -->
-      <div class="hud-popover" id="hud-popover-tokens" data-popover-id="tokens" popover="manual" role="dialog" aria-label="${this.t('popoverTokensAria')}" hidden>
-        <div class="hud-popover-inner">
-          <div class="hud-popover-header">
-            <span class="hud-popover-title">
-              <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true" style="color:var(--hud-accent-blue)">
-                <path d="M8 1.2L9.9 6.1L14.8 8L9.9 9.9L8 14.8L6.1 9.9L1.2 8L6.1 6.1L8 1.2Z" fill="currentColor"/>
-              </svg>
-              <span id="pop-tokens-title">${this.t('popTokensTitle')}</span>
-            </span>
-            <span class="hud-popover-badge" id="pop-tokens-badge">0 tok</span>
-          </div>
-          <div class="hud-popover-divider"></div>
-          <div class="hud-popover-grid">
-            <div class="hud-popover-row">
-              <span class="hud-popover-label" id="lbl-cache-hit">${this.t('lblCacheHit')}</span>
-              <span class="hud-popover-val" id="val-cache-hit">0%</span>
-            </div>
-            <div class="hud-popover-row">
-              <span class="hud-popover-label" id="lbl-uncached-in">${this.t('lblUncachedIn')}</span>
-              <span class="hud-popover-val" id="val-uncached-in">0 tok</span>
-            </div>
-            <div class="hud-popover-row">
-              <span class="hud-popover-label" id="lbl-cached-read">${this.t('lblCachedRead')}</span>
-              <span class="hud-popover-val" id="val-cached-read">0 tok</span>
-            </div>
-            <div class="hud-popover-row" id="row-cache-write" hidden>
-              <span class="hud-popover-label" id="lbl-cache-write">${this.t('lblCacheWrite')}</span>
-              <span class="hud-popover-val" id="val-cache-write">0 tok</span>
-            </div>
-            <div class="hud-popover-row">
-              <span class="hud-popover-label" id="lbl-output-tok">${this.t('lblOutputTok')}</span>
-              <span class="hud-popover-val" id="val-output-tok">0 tok</span>
-            </div>
-            <div class="hud-popover-row" id="row-reasoning-tok" hidden>
-              <span class="hud-popover-label" id="lbl-reasoning-tok">${this.t('lblReasoningTok')}</span>
-              <span class="hud-popover-val" id="val-reasoning-tok">0 / 0 tok</span>
-            </div>
-          </div>
-          <div class="hud-popover-divider-dashed" aria-hidden="true"></div>
-          <div class="hud-popover-grid">
-            <div class="hud-popover-row" id="row-est-cost">
-              <span class="hud-popover-label" id="lbl-est-cost">${this.t('lblEstCost')}</span>
-              <span class="hud-popover-val" id="val-est-cost">—</span>
-            </div>
-            <div class="hud-popover-row" id="row-cache-saved">
-              <span class="hud-popover-label" id="lbl-cache-saved">${this.t('lblCacheSaved')}</span>
-              <span class="hud-popover-val" id="val-cache-saved">—</span>
-            </div>
-          </div>
-        </div>
-        <div class="hud-popover-arrow" id="arrow-tokens">
-          <svg viewBox="0 0 14 6" aria-hidden="true">
-            <path d="M0 0 L7 6 L14 0 Z" fill="var(--hud-popover-bg)" stroke="none"/>
-            <path d="M0.5 0 L7 5.5 L13.5 0" fill="none" stroke="var(--hud-popover-border)" stroke-width="1" stroke-linejoin="round"/>
-          </svg>
-        </div>
-      </div>
-
-      <!-- 向上展开详情卡片 3: 当前上下文实况 -->
-      <div class="hud-popover" id="hud-popover-context" data-popover-id="context" popover="manual" role="dialog" aria-label="${this.t('popoverContextAria')}" hidden>
-        <div class="hud-popover-inner">
-          <div class="hud-popover-header">
-            <span class="hud-popover-title">
-              <span class="hud-popover-title-regular" id="pop-ctx-prefix">${this.t('popCtxPrefix')}</span>
-              <span class="hud-role-badge" id="pop-ctx-role" hidden></span>
-              <span class="hud-popover-title-strong" id="pop-ctx-pct">0%</span>
-            </span>
-            <span class="hud-popover-badge-muted" id="pop-ctx-capacity">— / —</span>
-          </div>
-          <div class="hud-progress-track" id="pop-ctx-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-            <div class="hud-progress-seg hud-seg-sys" id="seg-sys" style="width: 0%"></div>
-            <div class="hud-progress-seg hud-seg-tool" id="seg-tool" style="width: 0%"></div>
-            <div class="hud-progress-seg hud-seg-msg" id="seg-msg" style="width: 0%"></div>
-          </div>
-          <div class="hud-popover-grid">
-            <div class="hud-popover-row">
-              <span class="hud-popover-label">
-                <span class="hud-legend-dot" style="background-color: var(--hud-seg-sys-color)"></span>
-                <span id="lbl-seg-sys">${this.t('lblSegSys')}</span>
-              </span>
-              <span class="hud-popover-val" id="val-seg-sys">0 tok</span>
-            </div>
-            <div class="hud-popover-row">
-              <span class="hud-popover-label">
-                <span class="hud-legend-dot" style="background-color: var(--hud-seg-tool-color)"></span>
-                <span id="lbl-seg-tool">${this.t('lblSegTool')}</span>
-              </span>
-              <span class="hud-popover-val" id="val-seg-tool">0 tok</span>
-            </div>
-            <div class="hud-popover-row">
-              <span class="hud-popover-label">
-                <span id="lbl-seg-msg">${this.t('lblSegMsg')}</span>
-              </span>
-              <span class="hud-popover-val" id="val-seg-msg">0 tok</span>
-            </div>
-            <div class="hud-popover-row" id="row-ctx-step-cache">
-              <span class="hud-popover-label" id="lbl-ctx-step-cache">${this.t('lblCtxStepCache')}</span>
-              <span class="hud-popover-val" id="val-ctx-step-cache">—</span>
-            </div>
-          </div>
-          <div class="hud-popover-divider-dashed" id="divider-ctx-summary" aria-hidden="true"></div>
-          <div class="hud-popover-grid">
-            <div class="hud-popover-row" id="row-ctx-peak">
-              <span class="hud-popover-label" id="lbl-ctx-peak">${this.t('lblCtxPeak')}</span>
-              <span class="hud-popover-val" id="val-ctx-peak">0 tok</span>
-            </div>
-            <div class="hud-popover-row" id="row-ctx-compactions">
-              <span class="hud-popover-label" id="lbl-ctx-compactions">${this.t('lblCtxCompactions')}</span>
-              <span class="hud-popover-val" id="val-ctx-compactions">—</span>
-            </div>
-            <div class="hud-popover-row" id="row-ctx-model">
-              <span class="hud-popover-label" id="lbl-ctx-model">${this.t('lblCtxModel')}</span>
-              <span class="hud-popover-val" id="val-ctx-model">—</span>
-            </div>
-          </div>
-          <div class="hud-ctx-stages-wrap" id="hud-ctx-stages-wrap" hidden>
-            <div class="hud-ctx-stages-divider" aria-hidden="true"></div>
-            <div class="hud-ctx-stages-title" id="lbl-ctx-stages"></div>
-            <div class="hud-ctx-stages-list" id="hud-ctx-stages-list"></div>
-          </div>
-        </div>
-        <div class="hud-popover-arrow" id="arrow-context">
-          <svg viewBox="0 0 14 6" aria-hidden="true">
-            <path d="M0 0 L7 6 L14 0 Z" fill="var(--hud-popover-bg)" stroke="none"/>
-            <path d="M0.5 0 L7 5.5 L13.5 0" fill="none" stroke="var(--hud-popover-border)" stroke-width="1" stroke-linejoin="round"/>
-          </svg>
-        </div>
-      </div>
-      <span id="hud-theme-probe" class="hud-theme-probe" aria-hidden="true"></span>
-    `;
+    return buildHudShellHtml({
+      locale: this.locale,
+      t: (key, params) => this.t(key, params),
+    });
   }
 
   resetDomCache() {
@@ -2153,55 +1089,21 @@ export class HudInstance {
   }
 
   syncSubagentTagElement(isRunning, activeSubagentsBar = '1', activeSubagents = 1) {
-    const subagentTagEl = this.getShadowEl('#hud-txt-session .hud-subagent-tag');
-    if (!subagentTagEl) return;
-    const sepEl =
-      this.getShadowEl('#hud-txt-session .hud-subagent-sep') ||
-      subagentTagEl.querySelector?.('.hud-subagent-sep') ||
-      null;
-    const countEl =
-      this.getShadowEl('#hud-txt-session .hud-subagent-count') ||
-      subagentTagEl.querySelector?.('.hud-subagent-count') ||
-      null;
-    if (isRunning) {
-      subagentTagEl.removeAttribute?.('hidden');
-      subagentTagEl.setAttribute?.('data-subagent-active', 'true');
-      subagentTagEl.setAttribute?.('data-subagent-count', String(activeSubagents));
-      if (sepEl && sepEl.textContent !== ' · ') sepEl.textContent = ' · ';
-      if (countEl) {
-        const nextCount = activeSubagents > 1 ? String(activeSubagentsBar) : '';
-        if (countEl.textContent !== nextCount) countEl.textContent = nextCount;
-      } else {
-        const fallbackGlyph = activeSubagents > 1 ? ` · ⑂${activeSubagentsBar}` : ' · ⑂';
-        if (subagentTagEl.textContent !== fallbackGlyph) subagentTagEl.textContent = fallbackGlyph;
-      }
-    } else {
-      subagentTagEl.setAttribute?.('hidden', '');
-      subagentTagEl.removeAttribute?.('data-subagent-active');
-      subagentTagEl.removeAttribute?.('data-subagent-count');
-      if (sepEl && sepEl.textContent !== '') sepEl.textContent = '';
-      if (countEl) {
-        if (countEl.textContent !== '') countEl.textContent = '';
-      } else if (subagentTagEl.textContent !== '') {
-        subagentTagEl.textContent = '';
-      }
-    }
+    syncSubagentTagDom({
+      getShadowEl: (sel) => this.getShadowEl(sel),
+      isRunning,
+      activeSubagentsBar,
+      activeSubagents,
+    });
   }
 
   buildSessionReadoutForAria(subagentRunning = false, activeSubagents = 1) {
-    const turnsTxt = (this.getShadowEl('#hud-txt-session .hud-turns')?.textContent || '').trim();
-    const turnDurTxt = (this.getShadowEl('#hud-txt-session .hud-turn-dur')?.textContent || '').replace(/\s+/g, ' ').trim();
-    const speedTxt = (this.getShadowEl('#hud-txt-session .hud-speed')?.textContent || '').replace(/\s+/g, ' ').trim();
-    const baseReadout = `${turnsTxt}${turnsTxt && turnDurTxt ? ' ' : ''}${turnDurTxt}${speedTxt ? ` ${speedTxt}` : ''}`
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (!subagentRunning) return baseReadout;
-    const countBar = formatBarCompactCount(Math.max(1, activeSubagents));
-    const subAria =
-      activeSubagents > 1
-        ? this.t('subagentTagPlural', { count: countBar })
-        : this.t('subagentTagSingle');
-    return `${baseReadout}${subAria}`.replace(/\s+/g, ' ').trim();
+    return buildSessionReadoutAria({
+      getShadowEl: (sel) => this.getShadowEl(sel),
+      t: (key, params) => this.t(key, params),
+      subagentRunning,
+      activeSubagents,
+    });
   }
 
   formatCompactTurnDuration(sec, locale = this.locale) {
@@ -2210,13 +1112,7 @@ export class HudInstance {
   }
 
   formatBareCompactDuration(sec) {
-    if (!Number.isFinite(sec) || sec < 0) return '0s';
-    const rounded = Math.max(0, Math.round(sec));
-    if (rounded < 60) return `${rounded}s`;
-    const hours = Math.floor(rounded / 3600);
-    const minutes = Math.floor((rounded % 3600) / 60);
-    if (hours > 0) return `${hours}h${minutes > 0 ? `${minutes}m` : ''}`;
-    return `${minutes}m`;
+    return formatBareCompactDuration(sec);
   }
 
   stopTurnClock() {
@@ -2230,262 +1126,23 @@ export class HudInstance {
   }
 
   getLiveClockSeconds(anchor, nowMs = monotonicNowMs()) {
-    if (!anchor) return 0;
-    const deltaSec = Math.max(0, (nowMs - anchor.anchorMs) / 1000);
-    return Math.max(0, anchor.baseSeconds + deltaSec * anchor.rate);
+    return getLiveClockSeconds(anchor, nowMs);
   }
 
   syncSubClock(anchorKey, backendTotal, completedBase, rate, isWorkingNow, nowMs, resumeFloor = 0) {
-    if (!isWorkingNow || !this.shadow) {
-      this[anchorKey] = null;
-      return;
-    }
-    const flooredBackend = Math.max(backendTotal, resumeFloor);
-    const existing = this[anchorKey];
-    if (!existing) {
-      this[anchorKey] = {
-        baseSeconds: flooredBackend,
-        anchorMs: nowMs,
-        rate,
-        lastCompletedBase: completedBase,
-        lastRenderedSec: Math.max(0, Math.round(flooredBackend)),
-      };
-      return;
-    }
-    const prevElapsed = this.getLiveClockSeconds(existing, nowMs);
-    const monotonicFloor = Math.max(prevElapsed, flooredBackend);
-    const completedAdvanced = completedBase > existing.lastCompletedBase + 1e-6;
-    if (rate !== existing.rate) {
-      // 运行期切换阶段时严格维持单调不减，杜绝因刚完结步骤略短于客户端预估而向回闪退 1 秒
-      this[anchorKey] = {
-        baseSeconds: monotonicFloor,
-        anchorMs: nowMs,
-        rate,
-        lastCompletedBase: completedBase,
-        lastRenderedSec: existing.lastRenderedSec,
-      };
-      return;
-    }
-    if (rate > 0) {
-      if (
-        flooredBackend > prevElapsed + 0.6 ||
-        (flooredBackend > prevElapsed && Math.round(flooredBackend) > Math.round(prevElapsed))
-      ) {
-        this[anchorKey] = {
-          baseSeconds: flooredBackend,
-          anchorMs: nowMs,
-          rate,
-          lastCompletedBase: completedBase,
-          lastRenderedSec: existing.lastRenderedSec,
-        };
-      } else if (completedAdvanced) {
-        existing.lastCompletedBase = completedBase;
-      }
-    } else if (
-      flooredBackend > prevElapsed + 0.6 ||
-      (flooredBackend > prevElapsed && Math.round(flooredBackend) > Math.round(prevElapsed))
-    ) {
-      this[anchorKey] = {
-        baseSeconds: monotonicFloor,
-        anchorMs: nowMs,
-        rate: 0,
-        lastCompletedBase: completedBase,
-        lastRenderedSec: existing.lastRenderedSec,
-      };
-    } else if (completedAdvanced) {
-      existing.lastCompletedBase = completedBase;
-    }
+    syncSubClockAnchor(this, anchorKey, backendTotal, completedBase, rate, isWorkingNow, nowMs, resumeFloor);
   }
 
   updateSubClockDom(anchor, selector, locale, nowMs) {
-    if (!anchor || !this.shadow || anchor.rate <= 0) return false;
-    const elapsedSec = this.getLiveClockSeconds(anchor, nowMs);
-    const roundedSec = Math.max(0, Math.round(elapsedSec));
-    if (roundedSec <= anchor.lastRenderedSec) return false;
-    anchor.lastRenderedSec = roundedSec;
-    const el = this.getShadowEl(selector);
-    if (el) {
-      const resolved = locale === true ? 'en' : locale === false ? 'zh-Hans' : (locale || this.locale);
-      const nextText = durationText(elapsedSec, resolved);
-      if (el.textContent !== nextText) {
-        el.textContent = nextText;
-      }
-    }
-    return true;
+    return updateSubClockDomElement(this, anchor, selector, locale, nowMs);
   }
 
   capPostIdleBackendTurnSec(rawBackendSec, metrics, nowMs = monotonicNowMs()) {
-    if (!isRawNumber(rawBackendSec)) return rawBackendSec;
-    const s = metrics?.session || {};
-    const rawTurns = isRawNumber(s.turns) ? s.turns : 0;
-    const rawSteps = isRawNumber(s.steps) ? s.steps : 0;
-    const settled = this.settledIdleTurnState;
-    if (
-      settled &&
-      settled.convId === this.currentConvId &&
-      settled.turns === rawTurns &&
-      rawSteps <= settled.steps &&
-      !(Number(s.activeModelStepCount) > 0) &&
-      !(Number(s.activeToolStepCount) > 0) &&
-      !this.isSubagentRunning &&
-      !metrics?.isSubagentRunning
-    ) {
-      const elapsedSinceResume =
-        this.streamResumeAtMs > 0 ? Math.max(0, (nowMs - this.streamResumeAtMs) / 1000) : 0;
-      if (this.isAwaitingPostIdleNewTurnFlush(metrics)) {
-        return elapsedSinceResume;
-      }
-      return Math.min(rawBackendSec, settled.floorSec + elapsedSinceResume);
-    }
-    return rawBackendSec;
+    return capPostIdleBackendTurnSec(this, rawBackendSec, metrics, nowMs);
   }
 
   syncTurnClock(metrics, isWorkingNow) {
-    const s = metrics?.session || {};
-    const nowMs = monotonicNowMs();
-    const rawBackendSec = isRawNumber(s.currentTurnDurationSeconds) ? Math.max(0, s.currentTurnDurationSeconds) : 0;
-    const awaitingNewTurnFlush = isWorkingNow && this.isAwaitingPostIdleNewTurnFlush(metrics);
-    const backendSec = isWorkingNow
-      ? this.capPostIdleBackendTurnSec(rawBackendSec, metrics, nowMs)
-      : rawBackendSec;
-    const turns = isRawNumber(s.turns) ? s.turns : 0;
-    const matchesTurnOrZeroToOne = (hw) =>
-      this.isSameOrMigratedFirstTurn(hw, turns, backendSec);
-    const hasSubagentInTurn = Boolean(
-      this.isSubagentRunning ||
-      metrics?.isSubagentRunning ||
-      (isRawNumber(s.runningSubagentCount) && s.runningSubagentCount > 0) ||
-      (matchesTurnOrZeroToOne(this.turnHighWaterMark) && this.turnHighWaterMark.hasSubagent)
-    );
-    if (!isWorkingNow || !this.shadow) {
-      if (this.turnClockAnchor) {
-        if (!this.turnClockAnchor.awaitingNewTurnFlush) {
-          const liveSec = this.turnClockAnchor.baseSeconds + Math.max(0, (nowMs - this.turnClockAnchor.anchorMs) / 1000);
-          const prevHigh = matchesTurnOrZeroToOne(this.turnHighWaterMark)
-            ? this.turnHighWaterMark.seconds
-            : 0;
-          this.turnHighWaterMark = {
-            turns,
-            seconds: Math.max(backendSec, liveSec, prevHigh),
-            hasSubagent: hasSubagentInTurn,
-          };
-        }
-      }
-      this.stopTurnClock();
-      return;
-    }
-    const frozenMatch =
-      !awaitingNewTurnFlush &&
-      this.frozenClockSnapshot &&
-      this.frozenClockSnapshot.convId === this.currentConvId &&
-      this.isSameOrMigratedFirstTurn(
-        { turns: this.frozenClockSnapshot.turns, seconds: this.frozenClockSnapshot.turnSeconds },
-        turns,
-        backendSec
-      );
-    const frozenTurnFloor = frozenMatch ? this.frozenClockSnapshot.turnSeconds : 0;
-    const frozenModelFloor =
-      !awaitingNewTurnFlush &&
-      this.frozenClockSnapshot &&
-      this.frozenClockSnapshot.convId === this.currentConvId
-        ? this.frozenClockSnapshot.modelSeconds
-        : 0;
-    const frozenToolFloor =
-      !awaitingNewTurnFlush &&
-      this.frozenClockSnapshot &&
-      this.frozenClockSnapshot.convId === this.currentConvId
-        ? this.frozenClockSnapshot.toolSeconds
-        : 0;
-    const modelBase = isRawNumber(s.modelDurationSeconds) ? Math.max(0, s.modelDurationSeconds) : 0;
-    const modelInFlight = isRawNumber(s.inFlightModelDurationSeconds) ? Math.max(0, s.inFlightModelDurationSeconds) : 0;
-    const modelBackendTotal = modelBase + modelInFlight;
-    const activeModels = isRawNumber(s.activeModelStepCount) ? Math.max(0, Math.floor(s.activeModelStepCount)) : 0;
-    const toolBase = isRawNumber(s.toolDurationSeconds) ? Math.max(0, s.toolDurationSeconds) : 0;
-    const toolInFlight = isRawNumber(s.inFlightToolDurationSeconds) ? Math.max(0, s.inFlightToolDurationSeconds) : 0;
-    const toolBackendTotal = toolBase + toolInFlight;
-    const activeTools = isRawNumber(s.activeToolStepCount) ? Math.max(0, Math.floor(s.activeToolStepCount)) : 0;
-    let modelRate = activeModels > 0 ? 1 : 0;
-    let toolRate = activeTools > 0 ? 1 : 0;
-    const isOptimisticBoot =
-      (this.domIsStreaming || (s.isSubagentTrajectory === true && metrics.isStreaming === true)) &&
-      !this.isSubagentRunning &&
-      ((modelBackendTotal === 0 && toolBackendTotal === 0) || s.awaitingFirstTurnStep === true || awaitingNewTurnFlush);
-    if (modelRate === 0 && toolRate === 0 && isOptimisticBoot) {
-      if (this.activityPhase === 'executing') toolRate = 1;
-      else modelRate = 1;
-    }
-    this.syncSubClock('modelClockAnchor', modelBackendTotal, modelBase, modelRate, isWorkingNow, nowMs, frozenModelFloor);
-    this.syncSubClock('toolClockAnchor', toolBackendTotal, toolBase, toolRate, isWorkingNow, nowMs, frozenToolFloor);
-
-    if (!this.turnClockAnchor) {
-      const sameTurnResumeFloor =
-        !awaitingNewTurnFlush && matchesTurnOrZeroToOne(this.turnHighWaterMark)
-          ? this.turnHighWaterMark.seconds
-          : 0;
-      const startSec = Math.max(backendSec, sameTurnResumeFloor, frozenTurnFloor);
-      this.turnClockAnchor = {
-        baseSeconds: startSec,
-        anchorMs: nowMs,
-        turns,
-        lastRenderedSec: Math.round(startSec),
-        ...(awaitingNewTurnFlush ? { awaitingNewTurnFlush: true } : {}),
-      };
-    } else if (turns > this.turnClockAnchor.turns) {
-      const liveSec = this.turnClockAnchor.baseSeconds + Math.max(0, (nowMs - this.turnClockAnchor.anchorMs) / 1000);
-      if (
-        (this.turnClockAnchor.turns === 0 && turns === 1 && backendSec < liveSec) ||
-        (this.turnClockAnchor.awaitingNewTurnFlush && backendSec <= liveSec + 1.5)
-      ) {
-        // Delayed SQLite flush of new turn's USER_INPUT row mid-turn: keep live optimistic timer uninterrupted.
-        this.turnClockAnchor.turns = turns;
-        delete this.turnClockAnchor.awaitingNewTurnFlush;
-        if (this.turnHighWaterMark && this.turnHighWaterMark.turns === 0) {
-          this.turnHighWaterMark.turns = turns;
-        }
-      } else {
-        this.turnClockAnchor = { baseSeconds: backendSec, anchorMs: nowMs, turns, lastRenderedSec: Math.round(backendSec) };
-        this.turnHighWaterMark = null;
-      }
-    } else {
-      if (!awaitingNewTurnFlush && this.turnClockAnchor.awaitingNewTurnFlush) {
-        delete this.turnClockAnchor.awaitingNewTurnFlush;
-      }
-      const liveSec = this.turnClockAnchor.baseSeconds + Math.max(0, (nowMs - this.turnClockAnchor.anchorMs) / 1000);
-      const highFloor =
-        !awaitingNewTurnFlush && matchesTurnOrZeroToOne(this.turnHighWaterMark)
-          ? this.turnHighWaterMark.seconds
-          : 0;
-      const effectiveLive = Math.max(liveSec, highFloor);
-      if (
-        backendSec > effectiveLive + 0.5 ||
-        (backendSec > effectiveLive && Math.round(backendSec) > Math.round(effectiveLive))
-      ) {
-        this.turnClockAnchor = {
-          baseSeconds: backendSec,
-          anchorMs: nowMs,
-          turns,
-          lastRenderedSec: this.turnClockAnchor.lastRenderedSec,
-        };
-      }
-    }
-    this.frozenClockSnapshot = null;
-    if (!awaitingNewTurnFlush) {
-      const currentLive = this.turnClockAnchor.baseSeconds + Math.max(0, (nowMs - this.turnClockAnchor.anchorMs) / 1000);
-      const prevHigh = matchesTurnOrZeroToOne(this.turnHighWaterMark)
-        ? this.turnHighWaterMark.seconds
-        : 0;
-      this.turnHighWaterMark = {
-        turns,
-        seconds: Math.max(backendSec, currentLive, prevHigh),
-        hasSubagent: hasSubagentInTurn,
-      };
-    }
-    if (!this.turnClockTimer) {
-      this.turnClockTimer = setInterval(() => this.tickTurnClock(), 250);
-      if (typeof this.turnClockTimer?.unref === 'function') {
-        this.turnClockTimer.unref();
-      }
-    }
+    syncTurnClockState(this, metrics, isWorkingNow);
   }
 
   setTurnDurationText(label, showDot) {
@@ -2515,98 +1172,7 @@ export class HudInstance {
   }
 
   tickTurnClock() {
-    if (
-      !this.turnClockAnchor ||
-      !this.shadow ||
-      !this.host ||
-      (this.hostMountedInDom && !this.host.isConnected) ||
-      !(this.hasActiveWork || this.isStreaming || this.isSubagentRunning)
-    ) {
-      this.stopTurnClock();
-      return;
-    }
-    if (
-      (typeof document !== 'undefined' &&
-        (document.hidden === true || document.visibilityState === 'hidden')) ||
-      this.host.style?.display === 'none' ||
-      this.host.hasAttribute?.('hidden')
-    ) {
-      return;
-    }
-    const nowMs = monotonicNowMs();
-    const modelAdvanced = this.updateSubClockDom(this.modelClockAnchor, '#val-model-dur', this.locale, nowMs);
-    const toolAdvanced = this.updateSubClockDom(this.toolClockAnchor, '#val-tool-dur', this.locale, nowMs);
-    if (modelAdvanced || toolAdvanced) {
-      const s = this.lastMetrics?.session || {};
-      const rawTurns = isRawNumber(s.turns) ? s.turns : 0;
-      const rawSteps = isRawNumber(s.steps) ? s.steps : 0;
-      const sessionCompCount = Math.max(0, Math.floor(Number(s.compactionCount) || 0));
-      const liveModel = this.modelClockAnchor ? this.getLiveClockSeconds(this.modelClockAnchor, nowMs) : Number(s.modelDurationSeconds || 0);
-      const liveTool = this.toolClockAnchor ? this.getLiveClockSeconds(this.toolClockAnchor, nowMs) : Number(s.toolDurationSeconds || 0);
-      const popSession = this.getShadowEl('#hud-popover-session');
-      if (popSession) {
-        popSession.setAttribute(
-          'data-exact-summary',
-          `turns=${rawTurns}; steps=${rawSteps}; modelSec=${liveModel.toFixed(2)}; toolSec=${liveTool.toFixed(2)}; ttftSec=${Number(s.averageTtftSeconds || 0).toFixed(2)}; tps=${Number(s.outputTps || 0).toFixed(2)}; compactions=${sessionCompCount}`
-        );
-      }
-      const baseModelSnap = Number(s.modelDurationSeconds || 0) + Number(s.inFlightModelDurationSeconds || 0);
-      const baseToolSnap = Number(s.toolDurationSeconds || 0) + Number(s.inFlightToolDurationSeconds || 0);
-      const liveTurnModel = Math.max(0, Number(s.currentTurnModelDurationSeconds || 0) + Math.max(0, liveModel - baseModelSnap));
-      const liveTurnTool = Math.max(0, Number(s.currentTurnToolDurationSeconds || 0) + Math.max(0, liveTool - baseToolSnap));
-      this.getShadowEl('#val-turn-dur')?.setAttribute(
-        'aria-description',
-        this.t('turnBreakdownDesc', {
-          model: durationText(liveTurnModel, this.locale),
-          tool: durationText(liveTurnTool, this.locale),
-        })
-      );
-    }
-    const anchorTurnSec = this.turnClockAnchor.baseSeconds + Math.max(0, (nowMs - this.turnClockAnchor.anchorMs) / 1000);
-    const hwMatchesAnchor = this.isSameOrMigratedFirstTurn(
-      this.turnHighWaterMark,
-      this.turnClockAnchor.turns,
-      anchorTurnSec
-    );
-    const highTurnSec = hwMatchesAnchor ? this.turnHighWaterMark.seconds : 0;
-    const elapsedSec = Math.max(anchorTurnSec, highTurnSec);
-    if (!this.turnClockAnchor.awaitingNewTurnFlush && hwMatchesAnchor && this.turnHighWaterMark) {
-      this.turnHighWaterMark.seconds = Math.max(this.turnHighWaterMark.seconds, elapsedSec);
-    }
-    const roundedSec = Math.max(0, Math.round(elapsedSec));
-    if (roundedSec <= this.turnClockAnchor.lastRenderedSec) return;
-    this.turnClockAnchor.lastRenderedSec = roundedSec;
-    const compactTickDur = this.formatCompactTurnDuration(elapsedSec, this.locale);
-    const tickTurnLabel =
-      this.lastMetrics?.availability === 'remote_unbridged'
-        ? this.t('remoteObservedDur', { dur: this.formatBareCompactDuration(elapsedSec) })
-        : compactTickDur;
-    this.setTurnDurationText(tickTurnLabel);
-    const valTurnDurEl = this.getShadowEl('#val-turn-dur');
-    if (valTurnDurEl) {
-      const nextCardText = durationText(elapsedSec, this.locale);
-      if (valTurnDurEl.textContent !== nextCardText) {
-        valTurnDurEl.textContent = nextCardText;
-      }
-    }
-    const capSession = this.getShadowEl('.capsule-session');
-    if (capSession) {
-      const phase =
-        this.activityPhase === 'generating' || this.activityPhase === 'executing'
-          ? this.activityPhase
-          : 'idle';
-      const phaseText = phase === 'generating'
-        ? this.t('phaseGenerating')
-        : phase === 'executing'
-        ? this.t('phaseExecuting')
-        : this.t('phaseIdle');
-      const activeSubs = Math.max(1, this.runningSubagentCount || 1);
-      const sessionReadout = this.buildSessionReadoutForAria(this.isSubagentRunning, activeSubs);
-      capSession.setAttribute(
-        'aria-label',
-        this.t('ariaSessionSummary', { phase: phaseText, readout: sessionReadout })
-      );
-    }
+    tickTurnClockStep(this);
   }
 
   applyMetricsToDom(metrics) {
@@ -2672,81 +1238,20 @@ export class HudInstance {
       (metrics.availability !== 'cached' || Boolean(this.turnClockAnchor));
     this.syncTurnClock(metrics, clockActive);
     const clockNowMs = monotonicNowMs();
-    const rawBackendTurnSec = isRawNumber(s.currentTurnDurationSeconds)
-      ? (isWorkingNow
-          ? this.capPostIdleBackendTurnSec(Math.max(0, s.currentTurnDurationSeconds), metrics, clockNowMs)
-          : Math.max(0, s.currentTurnDurationSeconds))
-      : null;
-    const hwMatchesRawTurns =
-      !awaitingNewTurnFlush &&
-      this.isSameOrMigratedFirstTurn(this.turnHighWaterMark, rawTurns, rawBackendTurnSec);
-    const frozenMatchesRawTurns = Boolean(
-      !isWorkingNow &&
-        this.frozenClockSnapshot &&
-        this.frozenClockSnapshot.convId === this.currentConvId &&
-        this.isSameOrMigratedFirstTurn(
-          { turns: this.frozenClockSnapshot.turns, seconds: this.frozenClockSnapshot.turnSeconds },
-          rawTurns,
-          rawBackendTurnSec
-        )
-    );
-    const frozenTurnSec = frozenMatchesRawTurns ? this.frozenClockSnapshot.turnSeconds : 0;
-    const highWaterCandidate =
-      !isWorkingNow && hwMatchesRawTurns ? this.turnHighWaterMark.seconds : 0;
-    const sameTurnFloor =
-      Math.max(
-        frozenTurnSec,
-        highWaterCandidate > 0 &&
-          (this.turnHighWaterMark?.hasSubagent ||
-            isRemoteUnbridged ||
-            (s.turnAborted === true &&
-              (rawBackendTurnSec === null ||
-                rawBackendTurnSec <= 0 ||
-                (s.turnAbortedMissingEnd === true && rawBackendTurnSec < highWaterCandidate - 1e-6))) ||
-            rawBackendTurnSec === null)
-          ? highWaterCandidate
-          : 0
-      );
-    const effectiveIdleTurnSec =
-      rawBackendTurnSec !== null
-        ? Math.max(rawBackendTurnSec, sameTurnFloor)
-        : sameTurnFloor > 0
-        ? sameTurnFloor
-        : null;
-    const liveElapsedSec = clockActive && this.turnClockAnchor
-      ? Math.max(
-          this.turnClockAnchor.baseSeconds + Math.max(0, (clockNowMs - this.turnClockAnchor.anchorMs) / 1000),
-          hwMatchesRawTurns ? this.turnHighWaterMark.seconds : 0
-        )
-      : effectiveIdleTurnSec;
-    const liveModelSec = clockActive && this.modelClockAnchor
-      ? this.getLiveClockSeconds(this.modelClockAnchor, clockNowMs)
-      : frozenMatchesRawTurns
-      ? Math.max(Number(s.modelDurationSeconds || 0), this.frozenClockSnapshot.modelSeconds)
-      : s.modelDurationSeconds;
-    const liveToolSec = clockActive && this.toolClockAnchor
-      ? this.getLiveClockSeconds(this.toolClockAnchor, clockNowMs)
-      : frozenMatchesRawTurns
-      ? Math.max(Number(s.toolDurationSeconds || 0), this.frozenClockSnapshot.toolSeconds)
-      : s.toolDurationSeconds;
-    if (this.turnClockAnchor && isRawNumber(liveElapsedSec)) {
-      this.turnClockAnchor.lastRenderedSec = Math.max(
-        this.turnClockAnchor.lastRenderedSec ?? 0,
-        Math.round(liveElapsedSec)
-      );
-    }
-    if (this.modelClockAnchor && isRawNumber(liveModelSec)) {
-      this.modelClockAnchor.lastRenderedSec = Math.max(
-        this.modelClockAnchor.lastRenderedSec ?? 0,
-        Math.round(liveModelSec)
-      );
-    }
-    if (this.toolClockAnchor && isRawNumber(liveToolSec)) {
-      this.toolClockAnchor.lastRenderedSec = Math.max(
-        this.toolClockAnchor.lastRenderedSec ?? 0,
-        Math.round(liveToolSec)
-      );
-    }
+    const {
+      rawBackendTurnSec,
+      sameTurnFloor,
+      liveElapsedSec,
+      liveModelSec,
+      liveToolSec,
+    } = resolveLiveClockMetrics(this, metrics, {
+      rawTurns,
+      clockActive,
+      isWorkingNow,
+      awaitingNewTurnFlush,
+      isRemoteUnbridged,
+      clockNowMs,
+    });
     const isPendingTps =
       s.outputTpsPending === true ||
       s.outputTpsFormatted === '计算中...' ||
@@ -3334,262 +1839,45 @@ export class HudInstance {
       );
     }
 
-    if (unavailable) {
-      this.contextPopoverNeedsWideLayout = false;
-      popContext?.setAttribute?.('data-layout-width', 'compact');
-      const isLoad = metrics.availability === 'loading';
-      const isNewConv = metrics.conversationId === 'default';
-      const sessionEmptyLabel = isLoad
-        ? this.t('statusLoading')
-        : isNewConv
-        ? this.t('statusNewChat')
-        : this.t('statusNoData');
-      const stateLabel = isLoad ? this.t('statusLoading') : this.t('dataUnavailableAria');
-      const sep = locale === 'en' ? ': ' : '：';
-      if (capSession) {
-        capSession.setAttribute('aria-label', `${this.t('capsuleSessionLabel')}${sep}${sessionEmptyLabel}`);
-      }
-      if (capTokens) {
-        capTokens.setAttribute('aria-label', `${this.t('capsuleTokensLabel')}${sep}${stateLabel}`);
-      }
-      if (capContext) {
-        capContext.setAttribute('aria-label', `${this.t('capsuleContextLabel')}${sep}${stateLabel}`);
-      }
-      setTxt('#hud-txt-session .hud-turns', '');
-      this.setTurnDurationText(sessionEmptyLabel, false);
-      setTxt('#hud-txt-session .hud-speed', '');
-      q('#val-tps-latest')?.removeAttribute('hidden');
-      ctxCapsule?.classList?.remove('has-model-tag');
-      modelTagEl?.setAttribute('hidden', '');
-      setElText(modelFullEl, '');
-      setElText(modelShortEl, '');
-      stagesWrapEl?.setAttribute('hidden', '');
-      this.renderModelStagesList(stagesListEl, [], isDark);
-      modelRow?.removeAttribute('hidden');
-      compactionsRow?.removeAttribute('hidden');
-      for (const sel of ['#hud-txt-tokens .hud-tok-total','#hud-txt-tokens .hud-cache-val','#hud-txt-context','#pop-session-badge','#pop-tokens-badge','#val-cache-hit','#val-uncached-in','#val-cached-read','#val-output-tok','#val-est-cost','#val-cache-saved','#val-model-dur','#val-tool-dur','#val-ttft','#val-tps','#val-ttft-latest','#val-tps-latest','#val-turn-dur','#val-ctx-step-cache','#val-ctx-peak','#val-ctx-compactions']) setTxt(sel, '—');
-    } else if (isRemoteUnbridged) {
-      const cleanHost = typeof metrics.remoteHostLabel === 'string' ? metrics.remoteHostLabel.trim() : '';
-      const hostLabel = cleanHost
-        ? this.t('remoteHostBadge', { host: cleanHost })
-        : this.t('remoteHostFallback');
-      const observedSec =
-        isWorkingNow || (liveElapsedSec !== null && liveElapsedSec > 0)
-          ? Math.max(0, Number(liveElapsedSec || 0))
-          : 0;
-      const hasObservedDur = isWorkingNow || observedSec > 0;
-      const durText = hasObservedDur
-        ? this.t('remoteObservedDur', { dur: this.formatBareCompactDuration(observedSec) })
-        : this.t('statusRemoteUnbridged');
-      const sep = locale === 'en' ? ': ' : '：';
-      if (capSession) {
-        capSession.setAttribute('aria-label', `${this.t('capsuleSessionLabel')}${sep}${hostLabel} · ${durText}`);
-      }
-      if (capTokens) {
-        capTokens.setAttribute('aria-label', `${this.t('capsuleTokensLabel')}${sep}${this.t('dataUnavailableAria')}`);
-      }
-      if (capContext) {
-        capContext.setAttribute('aria-label', `${this.t('capsuleContextLabel')}${sep}${this.t('dataUnavailableAria')}`);
-      }
-      setTxt('#hud-txt-session .hud-turns', `${hostLabel} `);
-      this.setTurnDurationText(durText, true);
-      setTxt('#hud-txt-session .hud-speed', '');
-      q('#val-tps-latest')?.removeAttribute('hidden');
-      ctxCapsule?.classList?.remove('has-model-tag');
-      modelTagEl?.setAttribute('hidden', '');
-      setElText(modelFullEl, '');
-      setElText(modelShortEl, '');
-      stagesWrapEl?.setAttribute('hidden', '');
-      this.renderModelStagesList(stagesListEl, [], isDark);
-      modelRow?.removeAttribute('hidden');
-      compactionsRow?.removeAttribute('hidden');
-      for (const sel of ['#hud-txt-tokens .hud-tok-total','#hud-txt-tokens .hud-cache-val','#hud-txt-context','#pop-session-badge','#pop-tokens-badge','#val-cache-hit','#val-uncached-in','#val-cached-read','#val-output-tok','#val-est-cost','#val-cache-saved','#val-model-dur','#val-tool-dur','#val-ttft','#val-tps','#val-ttft-latest','#val-tps-latest','#val-ctx-step-cache','#val-ctx-peak','#val-ctx-compactions']) setTxt(sel, '—');
-      setTxt('#val-turn-dur', hasObservedDur ? durationText(observedSec, locale) : '—');
+    if (unavailable || isRemoteUnbridged) {
+      renderUnavailableOrRemoteFallback({
+        inst: this,
+        metrics,
+        locale,
+        unavailable,
+        isRemoteUnbridged,
+        isWorkingNow,
+        liveElapsedSec,
+        isDark,
+        q,
+        setElText,
+        setTxt,
+        ctxCapsule,
+        modelTagEl,
+        modelFullEl,
+        modelShortEl,
+        stagesWrapEl,
+        stagesListEl,
+        modelRow,
+        compactionsRow,
+        capSession,
+        capTokens,
+        capContext,
+        popContext,
+      });
     }
     if (this.activePopoverId) this.repositionActivePopover(shouldForcePopoverReposition);
   }
 
   renderModelStagesList(listEl, stages, isDark) {
-    if (!listEl) return;
-    if (!Array.isArray(stages) || stages.length === 0) {
-      if (typeof listEl.replaceChildren === 'function') listEl.replaceChildren();
-      listEl.textContent = '';
-      listEl.innerHTML = '';
-      return;
-    }
-    const doc =
-      listEl.ownerDocument ||
-      this.host?.ownerDocument ||
-      (typeof document !== 'undefined' && typeof document.createElement === 'function' ? document : null);
-    const useDomNodes = Boolean(
-      doc && typeof doc.createElement === 'function' && typeof listEl.replaceChildren === 'function'
-    );
-    const nodes = [];
-    const htmlParts = [];
-
-    for (const stage of stages) {
-      if (!stage || typeof stage !== 'object') continue;
-      const isPending = stage.hasUsageData !== true;
-      const isActive = Boolean(stage.isActive);
-      const rawStageShort = String(stage.shortLabel || '').trim();
-      const hasNamedStageShort =
-        Boolean(rawStageShort) && rawStageShort !== 'pending' && rawStageShort !== 'unknown' && rawStageShort !== '—';
-      const shortModel = hasNamedStageShort
-        ? rawStageShort
-        : String(stage.modelDisplayName || stage.modelId || '—');
-      const hasRoleBadge =
-        hasNamedStageShort && (stage.role === 'planner' || stage.role === 'executor');
-      const roleBadgeText = hasRoleBadge
-        ? stage.role === 'planner'
-          ? this.t('stageRolePlannerBadge')
-          : this.t('stageRoleExecutorBadge')
-        : '';
-      const stageTitle =
-        stage.role === 'planner'
-          ? !hasNamedStageShort
-            ? (this.locale === 'en' ? 'Plan Stage' : '规划阶段')
-            : shortModel
-          : stage.role === 'executor'
-          ? !hasNamedStageShort
-            ? this.t('stageRoleExecutorPending')
-            : shortModel
-          : formatConciseStageModelName(stage.modelDisplayName || shortModel);
-
-      let valText;
-      let ratioClamped = 0;
-      if (isPending) {
-        valText = this.t('stagePending');
-      } else {
-        const rawRatio = Number(stage.usedRatio) || 0;
-        ratioClamped = Math.min(1.0, Math.max(0, rawRatio));
-        const prefix = stage.isFallbackCapacity ? '~' : '';
-        const pct = `${prefix}${formatPopoverPercent(rawRatio, stage.usedRatioFormatted)}`;
-        const usedStr = isRawNumber(stage.usedTokens)
-          ? formatDetailCompactNumber(stage.usedTokens)
-          : String(stage.usedTokensCompact || '0').replace(/\s*tok$/i, '');
-        const capStr =
-          isRawNumber(stage.capacityTokens) && stage.capacityTokens > 0
-            ? `${stage.isFallbackCapacity ? '~' : ''}${formatDetailCompactNumber(stage.capacityTokens)}`
-            : '—';
-        valText = `${pct} · ${usedStr} / ${capStr}`;
-      }
-
-      const barWidthPct = isPending ? 0 : Number((ratioClamped * 100).toFixed(2));
-      const barColor = computeContextProgressColor(ratioClamped, isDark);
-      const stageCompCount = Math.max(0, Math.floor(Number(stage.compactionCount) || 0));
-      const stageCompTier =
-        stageCompCount >= 3 ? 'danger' : stageCompCount === 2 ? 'warn' : stageCompCount === 1 ? 'low' : '';
-      const stageCompText = stageCompCount >= 1 ? formatBarCompactCount(stageCompCount) : '';
-      const stageCompAria =
-        stageCompCount === 1
-          ? this.t('compactionAriaOnce')
-          : stageCompCount > 1
-          ? this.t('compactionAria', { count: formatDetailCompactNumber(stageCompCount) })
-          : '';
-      const itemClasses = [
-        'hud-stage-item',
-        isActive ? 'is-active' : '',
-        isPending ? 'is-pending' : '',
-      ]
-        .filter(Boolean)
-        .join(' ');
-
-      if (useDomNodes) {
-        const item = doc.createElement('div');
-        item.className = itemClasses;
-        if (stage.slotKey) item.setAttribute('data-stage-slot', String(stage.slotKey));
-        if (stageCompCount >= 1) item.setAttribute('data-stage-compactions', String(stageCompCount));
-
-        const head = doc.createElement('div');
-        head.className = 'hud-stage-head';
-
-        const nameEl = doc.createElement('span');
-        nameEl.className = 'hud-stage-name';
-
-        const dot = doc.createElement('span');
-        dot.className = 'hud-stage-dot';
-        dot.setAttribute('aria-hidden', 'true');
-        nameEl.appendChild(dot);
-
-        const labelSpan = doc.createElement('span');
-        labelSpan.className = 'hud-stage-label';
-        labelSpan.textContent = stageTitle;
-        nameEl.appendChild(labelSpan);
-
-        if (hasRoleBadge) {
-          const roleBadge = doc.createElement('span');
-          roleBadge.className = `hud-role-badge is-role-${stage.role}`;
-          roleBadge.textContent = roleBadgeText;
-          nameEl.appendChild(roleBadge);
-        }
-
-        if (isActive) {
-          const badge = doc.createElement('span');
-          badge.className = 'hud-stage-badge';
-          badge.textContent = this.t('stageActiveBadge');
-          nameEl.appendChild(badge);
-        }
-
-        if (stageCompCount >= 1 && stageCompTier) {
-          const compBadge = doc.createElement('span');
-          compBadge.className = `hud-stage-compaction is-compaction-${stageCompTier}`;
-          compBadge.setAttribute('data-compaction-tier', stageCompTier);
-          if (stageCompAria) compBadge.setAttribute('aria-label', stageCompAria);
-          compBadge.textContent = stageCompText;
-          nameEl.appendChild(compBadge);
-        }
-
-        const valEl = doc.createElement('span');
-        valEl.className = 'hud-stage-val';
-        valEl.textContent = valText;
-
-        head.appendChild(nameEl);
-        head.appendChild(valEl);
-
-        const track = doc.createElement('div');
-        track.className = 'hud-stage-bar-track';
-
-        const fill = doc.createElement('div');
-        fill.className = 'hud-stage-bar-fill';
-        fill.setAttribute('data-stage-ratio', String(ratioClamped));
-        fill.style.width = `${barWidthPct}%`;
-        fill.style.backgroundColor = barColor;
-
-        track.appendChild(fill);
-        item.appendChild(head);
-        item.appendChild(track);
-        nodes.push(item);
-      } else {
-        const roleBadgeHtml = hasRoleBadge
-          ? `<span class="hud-role-badge is-role-${escapeHudHtml(stage.role)}">${escapeHudHtml(roleBadgeText)}</span>`
-          : '';
-        const badgeHtml = isActive
-          ? `<span class="hud-stage-badge">${escapeHudHtml(this.t('stageActiveBadge'))}</span>`
-          : '';
-        const compAriaAttr = stageCompAria ? ` aria-label="${escapeHudHtml(stageCompAria)}"` : '';
-        const compBadgeHtml =
-          stageCompCount >= 1 && stageCompTier
-            ? `<span class="hud-stage-compaction is-compaction-${stageCompTier}" data-compaction-tier="${stageCompTier}"${compAriaAttr}>${escapeHudHtml(stageCompText)}</span>`
-            : '';
-        const slotAttr = stage.slotKey ? ` data-stage-slot="${escapeHudHtml(String(stage.slotKey))}"` : '';
-        const compAttr = stageCompCount >= 1 ? ` data-stage-compactions="${stageCompCount}"` : '';
-        htmlParts.push(
-          `<div class="${itemClasses}"${slotAttr}${compAttr}>` +
-            `<div class="hud-stage-head">` +
-              `<span class="hud-stage-name"><span class="hud-stage-dot" aria-hidden="true"></span><span class="hud-stage-label">${escapeHudHtml(stageTitle)}</span>${roleBadgeHtml}${badgeHtml}${compBadgeHtml}</span>` +
-              `<span class="hud-stage-val">${escapeHudHtml(valText)}</span>` +
-            `</div>` +
-            `<div class="hud-stage-bar-track"><div class="hud-stage-bar-fill" data-stage-ratio="${ratioClamped}" style="width:${barWidthPct}%;background-color:${barColor}"></div></div>` +
-          `</div>`
-        );
-      }
-    }
-
-    if (useDomNodes) {
-      listEl.replaceChildren(...nodes);
-    } else {
-      listEl.innerHTML = htmlParts.join('');
-    }
+    renderModelStagesListInto({
+      listEl,
+      host: this.host,
+      stages,
+      isDark,
+      locale: this.locale,
+      t: (key, params) => this.t(key, params),
+    });
   }
 
   bindEvents(targetComposer) {
@@ -4042,4 +2330,5 @@ export class HudInstance {
   }
 }
 
+export { parseCssColor, computeContrastRatio };
 globalThis.__GRAVITYBOX_HUD_INSTANCE__ = { HudInstance, parseCssColor, computeContrastRatio };

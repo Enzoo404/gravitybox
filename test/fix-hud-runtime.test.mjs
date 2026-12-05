@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1475,5 +1475,70 @@ describe('HR-13: deep-scan 异步取消、畸形 URL 保护与 begin 竞态防�
     setTimeout(() => engine.dispose(), 40);
     const stepRes = await stepPromise;
     assert.equal(stepRes.ok, false, 'step 挂起期间 dispose 应平滑返回 ok:false 而非抛出 TypeError');
+  });
+
+  it('D6-4: HUD 运行时子模块零顶层符号冲突、DOM 防腐选择器集中收口且与汉化模块零耦合', async () => {
+    const copyRuntimeSrc = await readFile(new URL('../tools/copy-runtime.mjs', import.meta.url), 'utf8');
+    const filesBlock = copyRuntimeSrc.match(/const HUD_RUNTIME_FILES\s*=\s*\[([\s\S]*?)\];/)?.[1] || '';
+    const hudFiles = [...filesBlock.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    assert.ok(hudFiles.length >= 12, `预期 HUD_RUNTIME_FILES 至少包含 12 个模块，实际为 ${hudFiles.length}`);
+
+    const newModules = [
+      'hud-dom-selectors.js',
+      'hud-color-theme.js',
+      'hud-format.js',
+      'hud-clock.js',
+      'hud-templates.js',
+      'hud-dom-probe.js',
+    ];
+    for (const mod of newModules) {
+      assert.ok(hudFiles.includes(mod), `HUD_RUNTIME_FILES 必须包含 ${mod}`);
+    }
+
+    // 1. 校验所有 HUD_RUNTIME_FILES 合并为同一 IIFE 时无重复顶层声明
+    const topLevelOwners = new Map();
+    const duplicates = [];
+    for (const file of hudFiles) {
+      const src = await readFile(new URL(`../runtime/${file}`, import.meta.url), 'utf8');
+      for (const m of src.matchAll(/^(?:export\s+)?(?:async\s+function|function|class|const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)/gm)) {
+        const name = m[1];
+        if (topLevelOwners.has(name)) {
+          duplicates.push(`${name}: ${topLevelOwners.get(name)} vs ${file}`);
+        } else {
+          topLevelOwners.set(name, file);
+        }
+      }
+      // 校验不引入汉化引擎/深扫/词典模块
+      assert.doesNotMatch(
+        src,
+        /from\s+['"][^'"]*(?:engine\.js|deep-scan\.js|dictionary|dict\/base)/,
+        `${file} 不得反向导入汉化或词典模块`
+      );
+    }
+    assert.deepEqual(duplicates, [], `HUD 运行时模块存在顶层符号名冲突: ${duplicates.join(', ')}`);
+
+    // 2. 校验具名官方 data-testid 选择器集中收口在 runtime/hud-dom-selectors.js，不再散落于 manager/probe 代码中
+    const stripBlockAndLineComments = (s) =>
+      s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+    for (const file of ['hud-manager.js', 'hud-dom-probe.js']) {
+      const src = await readFile(new URL(`../runtime/${file}`, import.meta.url), 'utf8');
+      const codeOnly = stripBlockAndLineComments(src);
+      const leakedSelectors = codeOnly.match(/\[data-testid[*^$~|]?=["'][^"']+["']\]/g) || [];
+      assert.deepEqual(
+        leakedSelectors,
+        [],
+        `${file} 不应直接硬编码具名 [data-testid=...] 选择器，应统一收口至 runtime/hud-dom-selectors.js`
+      );
+    }
+
+    // 3. 验证原向后兼容导出与新防腐契约导出可用
+    const selectorsMod = await import('../runtime/hud-dom-selectors.js');
+    assert.ok(selectorsMod.ANTIGRAVITY_DOM_SELECTORS?.pane?.mainConversationView);
+    assert.ok(selectorsMod.ANTIGRAVITY_DOM_SELECTORS?.composer?.inputBox);
+    assert.ok(Array.isArray(selectorsMod.HUD_OBSERVED_ATTRIBUTES) && selectorsMod.HUD_OBSERVED_ATTRIBUTES.length >= 16);
+    assert.equal(typeof HudInstance, 'function');
+    assert.equal(typeof AntigravityHudManager, 'function');
+    assert.equal(typeof parseCssColor, 'function');
+    assert.equal(typeof computeContrastRatio, 'function');
   });
 });
