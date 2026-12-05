@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { buildLiveProbeResultFromRpc } from '../dist/account-probe.js';
 import { CdpHudBridge, buildConversationHudMetrics } from '../dist/hud.js';
@@ -1027,4 +1028,69 @@ test('P1-19: remote_stale 冻结在 lastSuccessAt，断连期间前端走表停�
   inst.updateMetrics({ ...staleSnap, paneSlotId: 'ssh-freeze', sessionRevision: 1, metricsSequence: 2 });
   assert.equal(inst.turnClockAnchor, null, 'remote_stale 时必须停止走表');
   inst.dispose();
+});
+
+test('D6-5: src/upstream/ 防腐层与 remote-observation-store 单向隔离、零反向依赖且完整保留既有导出', async () => {
+  const upstreamFiles = [
+    'src/upstream/ls-protocol.ts',
+    'src/upstream/connect-codec.ts',
+    'src/upstream/user-status-decoder.ts',
+    'src/upstream/trajectory-mapper.ts',
+  ];
+
+  // 1. src/upstream/* 不得反向导入传输/编排层或汉化模块
+  for (const relPath of upstreamFiles) {
+    const src = await readFile(new URL(`../${relPath}`, import.meta.url), 'utf8');
+    assert.doesNotMatch(
+      src,
+      /from\s+['"][^'"]*(?:account-probe|ssh-remote-rpc|remote-usage-sync|remote-observation-store|controller|\/main\.js|dictionary|localization|\/engine\.js)/,
+      `${relPath} 不得反向导入传输/编排或汉化模块`
+    );
+  }
+
+  // 2. ssh-remote-rpc.ts 与 remote-usage-sync.ts 彻底解除对本机进程发现模块 account-probe.ts 的依赖
+  const sshRpcSrc = await readFile(new URL('../src/ssh-remote-rpc.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(sshRpcSrc, /from\s+['"][^'"]*account-probe/, 'ssh-remote-rpc.ts 不得再反向依赖 account-probe.ts');
+  const remoteSyncSrc = await readFile(new URL('../src/remote-usage-sync.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(remoteSyncSrc, /from\s+['"][^'"]*account-probe/, 'remote-usage-sync.ts 不得依赖 account-probe.ts');
+  assert.doesNotMatch(remoteSyncSrc, /from\s+['"][^'"]*ssh-remote-rpc/, 'remote-usage-sync.ts 应直接消费 src/upstream/ 协议层而非耦合 ssh-remote-rpc.ts');
+
+  // 3. remote-observation-store.ts 作为纯本地时间线存储，零依赖上游 RPC/传输与汉化模块
+  const obsStoreSrc = await readFile(new URL('../src/remote-observation-store.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(
+    obsStoreSrc,
+    /from\s+['"][^'"]*(?:upstream\/|ssh-remote-rpc|remote-usage-sync|account-probe|controller|main\.js|dictionary|localization)/,
+    'remote-observation-store.ts 必须保持纯本地时间线存储独立性'
+  );
+
+  // 4. 运行期向后兼容同引用校验 & 统一 isPlannerStepType 契约
+  const [probeMod, sshMod, syncMod, userDecMod, codecMod, mapperMod, obsMod, protoMod] = await Promise.all([
+    import('../dist/account-probe.js'),
+    import('../dist/ssh-remote-rpc.js'),
+    import('../dist/remote-usage-sync.js'),
+    import('../dist/upstream/user-status-decoder.js'),
+    import('../dist/upstream/connect-codec.js'),
+    import('../dist/upstream/trajectory-mapper.js'),
+    import('../dist/remote-observation-store.js'),
+    import('../dist/upstream/ls-protocol.js'),
+  ]);
+
+  assert.equal(probeMod.buildLiveProbeResultFromRpc, userDecMod.buildLiveProbeResultFromRpc);
+  assert.equal(probeMod.resolveProbeSubscriptionTier, userDecMod.resolveProbeSubscriptionTier);
+  assert.equal(probeMod.mergeSubscriptionTier, userDecMod.mergeSubscriptionTier);
+  assert.equal(sshMod.parseConnectDurationSeconds, codecMod.parseConnectDurationSeconds);
+  assert.equal(sshMod.parseConnectTimestampSeconds, codecMod.parseConnectTimestampSeconds);
+  assert.equal(sshMod.mapCortexStepTypeToNumeric, codecMod.mapCortexStepTypeToNumeric);
+  assert.equal(sshMod.mapRemoteRpcToHudInput, mapperMod.mapRemoteRpcToHudInput);
+  assert.equal(sshMod.computeRemoteConversationHudMetrics, mapperMod.computeRemoteConversationHudMetrics);
+  assert.equal(sshMod.isStrictSubagentSummary, mapperMod.isStrictSubagentSummary);
+  assert.equal(syncMod.RemoteAccountObservationStore, obsMod.RemoteAccountObservationStore);
+  assert.equal(syncMod.buildRemoteEnvironmentId, obsMod.buildRemoteEnvironmentId);
+  assert.equal(syncMod.buildRemoteTrajectorySourceId, obsMod.buildRemoteTrajectorySourceId);
+  assert.equal(syncMod.buildRemoteEventKey, obsMod.buildRemoteEventKey);
+
+  assert.equal(protoMod.lsRpcPath(protoMod.LS_RPC_METHODS.GET_USER_STATUS), '/exa.language_server_pb.LanguageServerService/GetUserStatus');
+  assert.equal(codecMod.isPlannerStepType(15), true);
+  assert.equal(codecMod.isPlannerStepType('CORTEX_STEP_TYPE_PLANNER_RESPONSE'), true);
+  assert.equal(codecMod.isPlannerStepType('CORTEX_STEP_TYPE_USER_INPUT'), false);
 });
