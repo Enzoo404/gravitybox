@@ -121,7 +121,7 @@ export function QuotaMeterRow({
               fontSize: compact ? 12.5 : 13,
               fontWeight: 700,
               color: textColor,
-              minWidth: 34,
+              minWidth: 38,
               textAlign: 'right',
             }}
           >

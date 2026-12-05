@@ -707,6 +707,7 @@ final class DashboardPage: NSObject {
         topRow.detachesHiddenViews = true
 
         let subLabel = metricDetail(subtitle)
+        subLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
 
         var stackItems: [NSView] = [topRow]
         if let shareFraction {

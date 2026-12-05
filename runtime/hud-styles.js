@@ -315,7 +315,7 @@ export const HUD_STYLES_CSS = `
   -webkit-user-select: none;
   box-sizing: border-box;
   overflow: hidden;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease, transform 90ms ease;
 }
 
 .capsule:hover,
@@ -335,6 +335,7 @@ export const HUD_STYLES_CSS = `
 
 .capsule:active {
   background-color: var(--hud-bg-active);
+  transform: scale(0.985);
 }
 
 .capsule.is-skeleton {
@@ -1261,6 +1262,9 @@ export const HUD_STYLES_CSS = `
   .capsule.is-executing .hud-status-dot,
   .hud-popover.is-executing .hud-status-dot {
     animation: none !important;
+  }
+  .capsule:active {
+    transform: none !important;
   }
 }
 

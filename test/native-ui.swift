@@ -1884,7 +1884,7 @@ import Cocoa
         let unsupportedPrev = assistant.statusValue
         assistant.statusValue = LiveStatus(["mode": "unsupported", "appVersion": "2.25.0"])
         stableSettings.update()
-        check(stableSettings.languagePopup.isEnabled == false && stableSettings.hudSwitch.isEnabled == false, "languagePopup and hudSwitch must disable in unsupported mode")
+        check(stableSettings.languagePopup.isEnabled == true && stableSettings.hudSwitch.isEnabled == true && stableSettings.translationSwitch.isEnabled == false, "unsupported localization must keep languagePopup and hudSwitch enabled while disabling translationSwitch")
         assistant.statusValue = unsupportedPrev
         stableSettings.update()
 
@@ -10486,13 +10486,14 @@ import Cocoa
                 "locale": "zh-Hans",
                 "windows": 1,
             ])
-            prefs.update()
-            check(prefs.hudSwitch.isEnabled == true, "S1: HUD switch must stay enabled even when localization is unsupported")
-            check(prefs.languagePopup.isEnabled == true, "S1: language popup must stay enabled even when localization is unsupported")
-            check(prefs.translationSwitch.isEnabled == false, "S1: translation switch should disable when localization is unsupported")
+            let s1Prefs = PreferencesController(app: assistant)
+            s1Prefs.update()
+            check(s1Prefs.hudSwitch.isEnabled == true, "S1: HUD switch must stay enabled even when localization is unsupported")
+            check(s1Prefs.languagePopup.isEnabled == true, "S1: language popup must stay enabled even when localization is unsupported")
+            check(s1Prefs.translationSwitch.isEnabled == false, "S1: translation switch should disable when localization is unsupported")
             assistant.statusValue = prevStatusForS1
             assistant.reachable = prevReachableForS1
-            prefs.update()
+            s1Prefs.update()
         }
 
         let result:[String:Any] = ["stableOnlySelectionPassed":true,"nativeLayouts":captures.count,"captures":captures,"enCaptures":enCaptures,"enExtraCaptures":enExtraCaptures,"menuCaptures":6,"safeSwitchSharedFlowPassed":true,"emailWidthPassed":true,"partialPricingPassed":true,"headlessNoVisibleWindowLeaksPassed":true,"nativeAssertions":assertionCount,"scope":"isolated synthetic AppKit fixture; not installed-app acceptance"]

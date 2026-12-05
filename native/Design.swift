@@ -744,7 +744,7 @@ enum MetricKind {
 
 func compactMetric(_ title: String, value: NSTextField, detail: NSTextField, action: NSButton? = nil, target: AnyObject? = nil, onClick: Selector? = nil, kind: MetricKind? = nil) -> NSBox {
     value.font = .monospacedDigitSystemFont(ofSize: 26, weight: .bold)
-    detail.font = .systemFont(ofSize: 11)
+    detail.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
     detail.textColor = Design.secondary
     detail.maximumNumberOfLines = 2
     detail.lineBreakMode = .byWordWrapping

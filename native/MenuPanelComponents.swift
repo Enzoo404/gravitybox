@@ -111,6 +111,7 @@ final class MenuMeterRow: NSView {
         if let cell = titleLabel.cell as? NSTextFieldCell { cell.lineBreakMode = .byTruncatingTail }
         valueLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         valueLabel.alignment = .right
+        resetLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
         resetLabel.alignment = .right
         resetLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -124,7 +125,7 @@ final class MenuMeterRow: NSView {
         addSubview(stack); pin(stack, to: self)
         fillWidth(top, in: stack); fillWidth(bar, in: stack)
         bar.heightAnchor.constraint(equalToConstant: 6).isActive = true
-        valueLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 34).isActive = true
+        valueLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
         setAccessibilityElement(true); setAccessibilityRole(.progressIndicator)
     }
     required init?(coder: NSCoder) { fatalError() }

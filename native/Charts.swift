@@ -127,7 +127,7 @@ final class QuotaBarView: NSView {
 
     private func applyResetTypography(for displayText: String) {
         let isCompactLong = displayText.count > 16 && (staleData || displayText.localizedCaseInsensitiveContains("overdue"))
-        resetLabel.font = .systemFont(ofSize: isCompactLong ? 9.5 : 10, weight: staleData ? .medium : .regular)
+        resetLabel.font = .monospacedDigitSystemFont(ofSize: isCompactLong ? 9.5 : 10, weight: staleData ? .medium : .regular)
         // 过期状态决定数字可信度，窄宽时优先保障「数据已过期 / Stale」完整展示不被截成单字
         resetLabel.setContentCompressionResistancePriority(
             NSLayoutConstraint.Priority(staleData ? 245 : 235),
@@ -230,9 +230,11 @@ final class QuotaBarView: NSView {
         resetLabel.isHidden = resetLabel.stringValue.isEmpty
 
         percentageLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        percentageLabel.alignment = .right
         percentageLabel.stringValue = percentageKnown ? "\(self.percentage)%" : self.unknownPlaceholder
         percentageLabel.setContentHuggingPriority(.required, for: .horizontal)
         percentageLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        percentageLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
 
         addSubview(containerStack)
         containerStack.translatesAutoresizingMaskIntoConstraints = false

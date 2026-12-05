@@ -107,6 +107,10 @@ body,
 }
 
 .gb-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.gb-btn:active:not(:disabled) {
   background: var(--btn-active);
   transform: scale(0.985);
 }
@@ -254,16 +258,28 @@ body,
   .gb-calendar-day {
     transition: none !important;
   }
+  .gb-btn:active:not(:disabled),
+  .gb-nav-item:active,
+  .gb-segmented-btn:active {
+    transform: none !important;
+  }
 }
 
 .gb-btn:focus-visible,
 .gb-nav-item:focus-visible,
 .gb-segmented-btn:focus-visible,
 .gb-switch:focus-visible,
+.gb-select:focus-visible,
+.gb-input:focus-visible,
 .gb-dropdown-item:focus-visible,
 .gb-focusable:focus-visible {
   outline: 2px solid var(--blue-bright);
   outline-offset: 2px;
+}
+
+.gb-nav-item:active,
+.gb-segmented-btn:active:not(.active) {
+  transform: scale(0.985);
 }
 
 .gb-usage-mid-grid {

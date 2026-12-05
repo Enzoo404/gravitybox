@@ -12,6 +12,11 @@
 -->
 
 ### Changed
+- **长期共存闭环、零词典冷启动与双端五维 UI/UX 精修（macOS / Windows）**：
+  - **独立「Antigravity 界面汉化」开关与官中避让 UI 闭环**：`LocalizationState` 独立拆出 `native_upstream` 态，双端总览/侧边栏在检测到官方原生中文时展示正向绿态「已连接 · 官方中文」，设置页自动提示避让并静默休眠 `DictionarySyncScheduler`；macOS 与 Windows 统一提供与显示语言解耦的独立「Antigravity 界面汉化」开关并持久化至 `config.json`，关闭后自动折叠词典同步行与快捷入口进入极简无汉化模式，同时解除双端 HUD 与语言控件对 `unsupported` 汉化版本状态的连带禁用（`src/controller.ts`、`src/main.ts`、`src/dictionary.ts`、`src/background-schedulers.ts`、`native/Preferences.swift`、`native/LiveStatus.swift`、`windows/app/`）。
+  - **冷启动零词典惰性加载与启动内存减负**：无汉化/英文模式冷启动改走 `DictionaryStore.startDeferred()`（零词典读盘与 `fs.watch`，按需热加载），默认汉化模式为 150 ms 首次补检增加目录 `.json` 指纹守卫避免无变更二次全量解析；Windows 前端落地窗口/页面级 `React.lazy` 代码分片与 5 个正交领域 React Context 消费隔离，消除大体积单体 JS 包并降低跨领域重渲染。
+  - **剩余核心大文件纯结构模块化**：将 `runtime/engine.js` 拆分为防误译选择器防腐清单 `runtime/engine-protection-rules.js`、纯函数动态模板库 `runtime/engine-template-rules.js` 与精简扫描核心；将 macOS `Usage.swift`、`Assistant.swift`、`MenuPanelController.swift` 按职责拆分为多个聚焦 extension 文件。
+  - **双端与 HUD 细节精修**：对齐双端配额条百分比右对齐固定等宽基准线与重置时间/总览 KPI 等宽数字字体；修复 macOS 菜单栏趋势图同值赋值误清悬停态；补全 Windows 按钮/导航/分段控件按压微触感反馈、表单 `:focus-visible` 焦点环及 HUD 胶囊按压微反馈（均遵守 `prefers-reduced-motion`）。
 - **双端客户端 UI 轮询与重绘定向减负（macOS / Windows）**：
   - **macOS 原生端**：为总览页配额刷新横幅增加变更指纹守卫，消除每 3 s 无变更整页 `renderSummary` 重排；修复 `QuotaBarView.update` 传入相同 `icon` 时穿透早退守卫及趋势柱状图/环图同值重绘与悬停清除问题；将 120 Hz `CADisplayLink` 呼吸动画切换为 GPU 合成 `CABasicAnimation`；主窗不可见时跳过隐藏页控件刷新、菜单浮窗关闭时跳过总览定时同步，完全后台健康刷新间隔放宽至 60 s（含 15 s 容差）；停止 0 账号场景 15 s `account_list` 空转；`watchState()` 校验 `status.json` `mtime+size` 过滤目录自触发；`Backend.readReply()` 换行扫描降为 O(N)（`native/Pages.swift`、`native/Charts.swift`、`native/Assistant.swift`、`native/AssistantAccountUsage.swift`、`native/Backend.swift`）。
   - **Windows 端**：`AppContext` 对比 `status` 指纹前剥离 `updatedAt`/`rssMB` 消除整棵状态树高频重渲染；状态轮询携带 `environmentsSince`/`environmentsInstanceIdSince` 与按可见性控制的 `includeAccounts`；隐藏窗口时暂停后台周期轮询与 `backend-data-changed` 立即拉取（聚焦恢复时统一补刷），移除 20 s 周期 `fetchProxy` 子进程派生及冷启动/开托盘重复拉取；`OverviewPage` 改为按数据版本与用量摘要稳定标记驱动作用域总览请求，消除每 20 s 重复 `dashboard_summary`（`windows/app/src/context/AppContext.tsx`、`windows/app/src/pages/OverviewPage.tsx`）。
