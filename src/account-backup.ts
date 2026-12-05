@@ -1,0 +1,512 @@
+import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { bt } from './i18n.js';
+import { atomicJson } from './files.js';
+import { isOwnedByCurrentUser } from './platform/index.js';
+import { getGoogleClientId, getGoogleClientSecret } from './account-cloud.js';
+import {
+  computeAccountRevision,
+  generateDeviceProfile,
+  sanitizeJsonString,
+  type Account,
+  type AccountIndex,
+  type AccountSummary,
+} from './account-quota.js';
+import { parseExplicitExpiryTimestamp } from './account-session-reader.js';
+
+/**
+ * 账号批量 JSON 导入与全量备份导出安全事务模块。
+ */
+
+export interface AccountBackupHost {
+  readonly stateDir: string;
+  readonly accountsDir: string;
+  readonly indexPath: string;
+  readonly tombstonesPath: string;
+  init(): Promise<void>;
+  withWriteLock<T>(fn: () => Promise<T>): Promise<T>;
+  loadIndex(): Promise<AccountIndex>;
+  getAccount(id: string): Promise<Account | null>;
+  loadTombstones(): Promise<Array<{ id: string; email: string; at: number }>>;
+  deleteAccountCacheEntry(id: string): void;
+  clearIndexCache(): void;
+}
+
+export function extractCandidatesFromParsedJson(parsed: unknown): { items: any[]; isIndexOnly: boolean } {
+  if (Array.isArray(parsed)) {
+    return { items: parsed, isIndexOnly: false };
+  }
+  if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    if (Array.isArray(obj.accounts)) {
+      const items = obj.accounts;
+      const hasAnyCredentials = items.some((item: any) =>
+        Boolean(item && typeof item === 'object' && (item.refresh_token || item.refreshToken || item.token?.refresh_token || item.token?.refreshToken))
+      );
+      if (items.length > 0 && !hasAnyCredentials && ('current_account_id' in obj || obj.version === '2.0')) {
+        return { items: [], isIndexOnly: true };
+      }
+      return { items, isIndexOnly: false };
+    }
+    return { items: [obj], isIndexOnly: false };
+  }
+  return { items: [], isIndexOnly: false };
+}
+
+/**
+ * 批量从 JSON 文件或目录导入账号（单锁批量事务，仅按标准化 email 去重，隔离外部 id 碰撞）
+ */
+export async function importAccountsFromJsonWithHost(
+  host: AccountBackupHost,
+  rawPaths: unknown
+): Promise<{
+  imported: number;
+  updated: number;
+  skipped: Array<{ source: string; reason: string }>;
+  expiredWithoutRefreshConfig: number;
+}> {
+  if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
+    throw new Error(bt('accounts.import.err.no_paths'));
+  }
+  const inputPaths = Array.from(new Set(
+    rawPaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).map(p => resolve(p.trim()))
+  ));
+  if (inputPaths.length === 0) {
+    throw new Error(bt('accounts.import.err.no_paths'));
+  }
+
+  const MAX_FILE_BYTES = 2 * 1024 * 1024;
+  const MAX_ACCOUNTS_PER_IMPORT = 200;
+  const skipped: Array<{ source: string; reason: string }> = [];
+  const candidateFiles: string[] = [];
+  const seenFiles = new Set<string>();
+
+  for (const inputPath of inputPaths) {
+    const st = await lstat(inputPath).catch(() => null);
+    if (!st) {
+      skipped.push({ source: inputPath, reason: bt('accounts.import.err.not_found') });
+      continue;
+    }
+    if (st.isSymbolicLink() || !isOwnedByCurrentUser(st)) {
+      skipped.push({ source: inputPath, reason: bt('accounts.import.err.unsafe_file') });
+      continue;
+    }
+    if (st.isDirectory()) {
+      const entries = await readdir(inputPath, { withFileTypes: true }).catch(() => null);
+      if (!entries) {
+        skipped.push({ source: inputPath, reason: bt('accounts.import.err.unreadable') });
+        continue;
+      }
+      const jsonEntries = entries
+        .filter(e => e.name.toLowerCase().endsWith('.json') && e.name !== 'accounts.json' && e.name !== 'accounts-deleted.json' && e.name !== 'auto_switch.json')
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of jsonEntries) {
+        const childPath = join(inputPath, entry.name);
+        if (seenFiles.has(childPath)) continue;
+        const childSt = await lstat(childPath).catch(() => null);
+        if (!childSt || !childSt.isFile() || childSt.isSymbolicLink() || !isOwnedByCurrentUser(childSt)) {
+          skipped.push({ source: childPath, reason: bt('accounts.import.err.unsafe_file') });
+          continue;
+        }
+        if (childSt.size > MAX_FILE_BYTES) {
+          skipped.push({ source: childPath, reason: bt('accounts.import.err.file_too_large') });
+          continue;
+        }
+        seenFiles.add(childPath);
+        candidateFiles.push(childPath);
+      }
+    } else if (st.isFile()) {
+      if (st.size > MAX_FILE_BYTES) {
+        skipped.push({ source: inputPath, reason: bt('accounts.import.err.file_too_large') });
+        continue;
+      }
+      if (!seenFiles.has(inputPath)) {
+        seenFiles.add(inputPath);
+        candidateFiles.push(inputPath);
+      }
+    } else {
+      skipped.push({ source: inputPath, reason: bt('accounts.import.err.unsafe_file') });
+    }
+  }
+
+  const rawRecords: Array<{ source: string; data: any }> = [];
+  for (const filePath of candidateFiles) {
+    let rawBuf: Buffer;
+    try {
+      rawBuf = await readFile(filePath);
+    } catch {
+      skipped.push({ source: filePath, reason: bt('accounts.import.err.unreadable') });
+      continue;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(sanitizeJsonString(rawBuf));
+    } catch {
+      skipped.push({ source: filePath, reason: bt('accounts.import.err.invalid_json') });
+      continue;
+    }
+    const extracted = extractCandidatesFromParsedJson(parsed);
+    if (extracted.isIndexOnly) {
+      skipped.push({ source: filePath, reason: bt('accounts.import.err.index_file') });
+      continue;
+    }
+    if (extracted.items.length === 0) {
+      skipped.push({ source: filePath, reason: bt('accounts.import.err.empty_records') });
+      continue;
+    }
+    for (let i = 0; i < extracted.items.length; i++) {
+      if (rawRecords.length >= MAX_ACCOUNTS_PER_IMPORT) {
+        skipped.push({ source: `${filePath}#${i + 1}`, reason: bt('accounts.import.err.limit_exceeded', { max: MAX_ACCOUNTS_PER_IMPORT }) });
+        continue;
+      }
+      rawRecords.push({
+        source: extracted.items.length > 1 ? `${filePath}#${i + 1}` : filePath,
+        data: extracted.items[i],
+      });
+    }
+  }
+
+  await host.init();
+  return host.withWriteLock(async () => {
+    const index = await host.loadIndex();
+    const now = Math.floor(Date.now() / 1000);
+    const oauthConfigured = Boolean(getGoogleClientId() && getGoogleClientSecret());
+    let imported = 0;
+    let updated = 0;
+    let expiredWithoutRefreshConfig = 0;
+    const clearedEmails = new Set<string>();
+    const clearedIds = new Set<string>();
+    const touchedEmailStatus = new Map<string, boolean>();
+    let tombstones = await host.loadTombstones();
+
+    for (const { source, data } of rawRecords) {
+      if (!data || typeof data !== 'object') {
+        skipped.push({ source, reason: bt('accounts.import.err.invalid_record') });
+        continue;
+      }
+      const email = String(data.email ?? data.token?.email ?? data.id_token_email ?? '').trim().toLowerCase();
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.endsWith('@antigravity.user')) {
+        skipped.push({ source, reason: bt('accounts.import.err.invalid_email') });
+        continue;
+      }
+      const rawRefresh = data.refreshToken ?? data.refresh_token ?? data.token?.refresh_token ?? data.token?.refreshToken;
+      const refreshToken = typeof rawRefresh === 'string' ? rawRefresh.trim() : '';
+      if (!refreshToken || refreshToken.length > 8192 || /[\r\n\x00]/.test(refreshToken)) {
+        skipped.push({ source, reason: bt('accounts.import.err.missing_refresh_token') });
+        continue;
+      }
+      const parseOptionalCleanString = (val: unknown, maxLen: number): string | null | undefined => {
+        if (val === undefined) return undefined;
+        if (val === null) return null;
+        if (typeof val !== 'string' || /[\x00]/.test(val)) return undefined;
+        const trimmed = val.trim();
+        if (!trimmed) return null;
+        return trimmed.slice(0, maxLen);
+      };
+      const rawAccess = data.accessToken ?? data.access_token ?? data.token?.access_token ?? data.token?.accessToken;
+      const cleanAccess = typeof rawAccess === 'string' && !/[\r\n\x00]/.test(rawAccess) ? rawAccess.trim().slice(0, 8192) : '';
+      const accessToken = cleanAccess || 'pending_refresh';
+      const rawExpiresIn = data.expiresIn ?? data.expires_in ?? data.token?.expires_in ?? data.token?.expiresIn;
+      const expiresIn = typeof rawExpiresIn === 'number' && Number.isFinite(rawExpiresIn) && rawExpiresIn >= 0 ? Math.floor(rawExpiresIn) : undefined;
+      const explicitExpiryTs = parseExplicitExpiryTimestamp(
+        data.expiryTimestamp ?? data.expiry_timestamp ?? data.token?.expiry_timestamp ?? data.token?.expiryTimestamp,
+        data.expiry ?? data.token?.expiry
+      );
+      const customLabel = parseOptionalCleanString(
+        data.custom_label !== undefined ? data.custom_label : data.customLabel,
+        80
+      );
+      const name = parseOptionalCleanString(data.name, 80);
+      const projectId = parseOptionalCleanString(
+        data.projectId !== undefined ? data.projectId : (data.project_id !== undefined ? data.project_id : (data.token?.project_id !== undefined ? data.token.project_id : data.token?.projectId)),
+        256
+      );
+      const oauthClientKey = parseOptionalCleanString(
+        data.oauthClientKey !== undefined ? data.oauthClientKey : (data.oauth_client_key !== undefined ? data.oauth_client_key : (data.token?.oauth_client_key !== undefined ? data.token.oauth_client_key : data.token?.oauthClientKey)),
+        128
+      );
+      const isGcpTos = data.isGcpTos !== undefined ? data.isGcpTos : (data.is_gcp_tos !== undefined ? data.is_gcp_tos : (data.token?.is_gcp_tos !== undefined ? data.token.is_gcp_tos : data.token?.isGcpTos));
+      const idToken = parseOptionalCleanString(
+        data.idToken !== undefined ? data.idToken : (data.id_token !== undefined ? data.id_token : (data.token?.id_token !== undefined ? data.token.id_token : data.token?.idToken)),
+        16384
+      );
+      const tokenType = data.token_type ?? data.tokenType ?? data.token?.token_type ?? data.token?.tokenType;
+
+      const emailKey = email.toLowerCase();
+      // 严格仅按标准化小写 email 匹配现有账号，绝不按外部 JSON 里的 id 匹配覆盖其他邮箱
+      const existingIdx = index.accounts.findIndex(a => a.email.toLowerCase() === emailKey);
+      const existingSummary = existingIdx >= 0 ? index.accounts[existingIdx] : undefined;
+      const existing = existingSummary ? await host.getAccount(existingSummary.id).catch(() => null) : null;
+
+      let toSave: Account;
+      if (existing && existingSummary) {
+        const refreshTokenChanged = refreshToken !== existing.token.refresh_token;
+        const candidateAccess = rawAccess !== undefined
+          ? accessToken
+          : (refreshTokenChanged ? 'pending_refresh' : existing.token.access_token);
+        const forceResetExpiry =
+          candidateAccess === 'pending_refresh' &&
+          explicitExpiryTs === undefined &&
+          expiresIn === undefined;
+        const candidateExpiryTs = forceResetExpiry
+          ? 0
+          : explicitExpiryTs !== undefined
+            ? explicitExpiryTs
+            : (expiresIn !== undefined ? now + expiresIn : existing.token.expiry_timestamp);
+        const existingAccessValid = Boolean(
+          existing.token.access_token && existing.token.access_token !== 'pending_refresh'
+        );
+        const incomingAccessValid = Boolean(candidateAccess && candidateAccess !== 'pending_refresh');
+        const preserveExistingAccess =
+          !refreshTokenChanged &&
+          existingAccessValid &&
+          Number.isFinite(existing.token.expiry_timestamp) &&
+          (!incomingAccessValid || existing.token.expiry_timestamp > candidateExpiryTs);
+        const nextAccessToken = preserveExistingAccess ? existing.token.access_token : candidateAccess;
+        const resolvedExpiryTs = preserveExistingAccess ? existing.token.expiry_timestamp : candidateExpiryTs;
+        const resolvedExpiresIn = preserveExistingAccess
+          ? existing.token.expires_in
+          : (forceResetExpiry
+            ? 0
+            : explicitExpiryTs !== undefined
+              ? Math.max(0, explicitExpiryTs - now)
+              : (expiresIn ?? existing.token.expires_in));
+        toSave = {
+          ...existing,
+          email: existing.email || email,
+          name: name !== undefined ? name : existing.name,
+          custom_label: customLabel !== undefined ? customLabel : existing.custom_label,
+          disabled: false,
+          disabled_reason: null,
+          disabled_at: null,
+          quota_refresh_error: null,
+          quota_refresh_error_code: null,
+          validation_blocked: false,
+          validation_blocked_until: null,
+          validation_blocked_reason: null,
+          validation_url: null,
+          ...(Array.isArray(data.protected_models) ? {
+            protected_models: data.protected_models.filter((m: unknown): m is string => typeof m === 'string'),
+          } : {}),
+          token: {
+            ...existing.token,
+            refresh_token: refreshToken,
+            access_token: nextAccessToken,
+            expires_in: resolvedExpiresIn,
+            expiry_timestamp: resolvedExpiryTs,
+            token_type: typeof tokenType === 'string' && tokenType ? tokenType : (existing.token.token_type || 'Bearer'),
+            email: email,
+            project_id: projectId !== undefined ? projectId : existing.token.project_id,
+            oauth_client_key: oauthClientKey !== undefined ? oauthClientKey : existing.token.oauth_client_key,
+            is_gcp_tos: isGcpTos !== undefined ? Boolean(isGcpTos) : existing.token.is_gcp_tos,
+            id_token: idToken !== undefined ? idToken : existing.token.id_token,
+          },
+        };
+        updated += 1;
+      } else {
+        // 新增账号始终由 GravityBox 自行生成本地 UUID，杜绝外部 id 碰撞
+        const id = randomUUID();
+        const resolvedExpiryTs = explicitExpiryTs !== undefined
+          ? explicitExpiryTs
+          : (expiresIn !== undefined ? now + expiresIn : (accessToken === 'pending_refresh' ? 0 : now + 3600));
+        const exp = explicitExpiryTs !== undefined
+          ? Math.max(0, explicitExpiryTs - now)
+          : (expiresIn ?? (accessToken === 'pending_refresh' ? 0 : 3600));
+        toSave = {
+          id,
+          email,
+          name: name ?? null,
+          token: {
+            access_token: accessToken,
+            refresh_token: refreshToken,
+            expires_in: exp,
+            expiry_timestamp: resolvedExpiryTs,
+            token_type: typeof tokenType === 'string' && tokenType ? tokenType : 'Bearer',
+            email,
+            project_id: projectId ?? null,
+            oauth_client_key: oauthClientKey ?? null,
+            is_gcp_tos: Boolean(isGcpTos ?? false),
+            id_token: idToken ?? null,
+          },
+          device_profile: generateDeviceProfile(),
+          quota: null,
+          disabled: false,
+          protected_models: Array.isArray(data.protected_models) ? data.protected_models.filter((m: unknown): m is string => typeof m === 'string') : [],
+          validation_blocked: false,
+          created_at: typeof data.created_at === 'number' && Number.isFinite(data.created_at) && data.created_at > 0 ? Math.floor(data.created_at) : now,
+          last_used: typeof data.last_used === 'number' && Number.isFinite(data.last_used) && data.last_used > 0 ? Math.floor(data.last_used) : now,
+          custom_label: customLabel ?? null,
+        };
+        imported += 1;
+      }
+
+      if (tombstones.length > 0) {
+        const nextTombstones = tombstones.filter(item => item.id !== toSave.id && item.email.toLowerCase() !== emailKey);
+        if (nextTombstones.length !== tombstones.length) {
+          await atomicJson(host.tombstonesPath, nextTombstones);
+          tombstones = nextTombstones;
+        }
+      }
+      const accountPath = join(host.accountsDir, `${toSave.id}.json`);
+      await atomicJson(accountPath, toSave);
+      host.deleteAccountCacheEntry(toSave.id);
+      clearedEmails.add(emailKey);
+      clearedIds.add(toSave.id);
+
+      const isExpiredOrMissingAccess =
+        !toSave.token.access_token ||
+        toSave.token.access_token === 'pending_refresh' ||
+        !Number.isFinite(toSave.token.expiry_timestamp) ||
+        toSave.token.expiry_timestamp <= now + 60;
+      touchedEmailStatus.set(emailKey, !oauthConfigured && isExpiredOrMissingAccess);
+
+      const summary: AccountSummary = {
+        id: toSave.id,
+        email: toSave.email,
+        name: toSave.name,
+        disabled: toSave.disabled,
+        disabled_reason: toSave.disabled_reason,
+        disabled_at: toSave.disabled_at,
+        protected_models: toSave.protected_models ?? [],
+        created_at: toSave.created_at,
+        last_used: toSave.last_used,
+        custom_label: toSave.custom_label,
+        quota: toSave.quota,
+        quota_refresh_error: toSave.quota_refresh_error,
+        quota_refresh_error_code: toSave.quota_refresh_error_code ?? null,
+        revision: computeAccountRevision(toSave),
+        quota_last_updated: toSave.quota?.last_updated ?? 0,
+      };
+      if (existingIdx >= 0) {
+        index.accounts[existingIdx] = summary;
+      } else {
+        index.accounts.push(summary);
+      }
+      if (!index.current_account_id) {
+        index.current_account_id = toSave.id;
+      }
+    }
+
+    if (imported + updated > 0) {
+      if (clearedEmails.size > 0 || clearedIds.size > 0) {
+        const latestTombstones = await host.loadTombstones();
+        if (latestTombstones.length > 0) {
+          const nextTombstones = latestTombstones.filter(item => !clearedIds.has(item.id) && !clearedEmails.has(item.email.toLowerCase()));
+          if (nextTombstones.length !== latestTombstones.length) {
+            await atomicJson(host.tombstonesPath, nextTombstones);
+          }
+        }
+      }
+      await atomicJson(host.indexPath, index);
+      host.clearIndexCache();
+    }
+
+    for (const isExpiredNoOAuth of touchedEmailStatus.values()) {
+      if (isExpiredNoOAuth) expiredWithoutRefreshConfig += 1;
+    }
+
+    return {
+      imported,
+      updated,
+      skipped,
+      expiredWithoutRefreshConfig,
+    };
+  });
+}
+
+/**
+ * 导出全量账号备份 JSON（强制 confirmed === true，由后端直接以 0600 权限原子落盘，IPC 零凭据返回）
+ */
+export async function exportAccountsBackupWithHost(
+  host: AccountBackupHost,
+  targetPath: string,
+  confirmed: boolean
+): Promise<{ path: string; count: number }> {
+  if (confirmed !== true) {
+    throw new Error(bt('accounts.export.err.confirm_required'));
+  }
+  const cleanPath = typeof targetPath === 'string' ? targetPath.trim() : '';
+  if (!cleanPath) {
+    throw new Error(bt('accounts.export.err.invalid_path'));
+  }
+  const resolvedPath = resolve(cleanPath);
+  const resolvedStateDir = resolve(host.stateDir);
+  const isCaseInsensitiveFs = process.platform === 'darwin' || process.platform === 'win32';
+  const isInsideStateDir = (candidatePath: string, stateRoot: string): boolean => {
+    const compareTarget = isCaseInsensitiveFs ? candidatePath.toLowerCase() : candidatePath;
+    const compareStateDir = isCaseInsensitiveFs ? stateRoot.toLowerCase() : stateRoot;
+    const relToState = relative(compareStateDir, compareTarget);
+    return (
+      relToState === '' ||
+      (relToState !== '..' &&
+        !relToState.startsWith('..' + sep) &&
+        !relToState.startsWith('../') &&
+        !isAbsolute(relToState))
+    );
+  };
+  if (isInsideStateDir(resolvedPath, resolvedStateDir)) {
+    throw new Error(bt('accounts.export.err.invalid_path'));
+  }
+  const parentDir = dirname(resolvedPath);
+  const parentInfo = await lstat(parentDir).catch(() => null);
+  if (!parentInfo || !parentInfo.isDirectory() || parentInfo.isSymbolicLink() || !isOwnedByCurrentUser(parentInfo)) {
+    throw new Error(bt('accounts.export.err.invalid_parent'));
+  }
+  const realParentDir = await realpath(parentDir).catch(() => parentDir);
+  const canonicalTarget = join(realParentDir, basename(resolvedPath));
+  const realStateDir = await realpath(resolvedStateDir).catch(() => resolvedStateDir);
+  if (isInsideStateDir(canonicalTarget, realStateDir)) {
+    throw new Error(bt('accounts.export.err.invalid_path'));
+  }
+  const existingInfo = await lstat(resolvedPath).catch((err: NodeJS.ErrnoException) => {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
+  });
+  if (existingInfo && (!existingInfo.isFile() || existingInfo.isSymbolicLink() || !isOwnedByCurrentUser(existingInfo))) {
+    throw new Error(bt('files.refuse_non_user_file'));
+  }
+
+  await host.init();
+  return host.withWriteLock(async () => {
+    const index = await host.loadIndex();
+    const exportedAccounts: Array<Record<string, unknown>> = [];
+    for (const summary of index.accounts) {
+      const acc = await host.getAccount(summary.id);
+      if (!acc || !acc.token?.refresh_token) continue;
+      exportedAccounts.push({
+        email: acc.email,
+        name: acc.name ?? null,
+        custom_label: acc.custom_label ?? null,
+        protected_models: acc.protected_models ?? [],
+        created_at: acc.created_at,
+        last_used: acc.last_used,
+        token: {
+          access_token: acc.token.access_token,
+          refresh_token: acc.token.refresh_token,
+          token_type: acc.token.token_type || 'Bearer',
+          expires_in: acc.token.expires_in,
+          expiry_timestamp: acc.token.expiry_timestamp,
+          email: acc.token.email ?? acc.email,
+          project_id: acc.token.project_id ?? null,
+          oauth_client_key: acc.token.oauth_client_key ?? null,
+          is_gcp_tos: Boolean(acc.token.is_gcp_tos),
+          id_token: acc.token.id_token ?? null,
+        },
+      });
+    }
+    if (exportedAccounts.length === 0) {
+      throw new Error(bt('accounts.export.err.no_accounts'));
+    }
+    const exportedIso = new Date().toISOString();
+    const payload = {
+      schema: 'gravitybox.accounts.backup',
+      version: '1.0',
+      exportedAt: exportedIso,
+      exported_at: exportedIso,
+      accounts: exportedAccounts,
+    };
+    await atomicJson(resolvedPath, payload);
+    return { path: resolvedPath, count: exportedAccounts.length };
+  });
+}

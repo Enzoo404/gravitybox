@@ -1266,5 +1266,171 @@ test('Core-P2-4: getAccount / saveAccount / deleteAccount 拒绝非字符串与�
     await assert.rejects(() => mgr.saveAccount({ id: badId }), /无效|invalid/i);
   }
 });
+
+test('D6-6: account-session-reader / account-backup / usage-events-query 保持单向依赖与核心契约稳定', async () => {
+  const repoRoot = fileURLToPath(new URL('../', import.meta.url));
+  const decoupledFiles = [
+    'src/account-session-reader.ts',
+    'src/account-backup.ts',
+    'src/usage-events-query.ts',
+  ];
+  const forbiddenImports = [
+    /from\s+['"][^'"]*\/accounts\.js['"]/,
+    /from\s+['"]\.\/accounts\.js['"]/,
+    /from\s+['"][^'"]*\/usage\.js['"]/,
+    /from\s+['"]\.\/usage\.js['"]/,
+    /from\s+['"][^'"]*\/main\.js['"]/,
+    /from\s+['"]\.\/main\.js['"]/,
+    /from\s+['"][^'"]*\/controller(?:\.js|\/)/,
+    /from\s+['"]\.\/controller(?:\.js|\/)/,
+    /from\s+['"][^'"]*dictionary/,
+    /from\s+['"][^'"]*localization/,
+    /from\s+['"][^'"]*engine\.js['"]/,
+  ];
+  for (const relPath of decoupledFiles) {
+    const src = await readFile(join(repoRoot, relPath), 'utf8');
+    for (const pattern of forbiddenImports) {
+      assert.equal(pattern.test(src), false, `${relPath} 不得反向导入 ${pattern}`);
+    }
+  }
+
+  const { parseExplicitExpiryTimestamp, shouldPreferTokenCandidate } = await import('../dist/account-session-reader.js');
+  const { extractCandidatesFromParsedJson } = await import('../dist/account-backup.js');
+  const { queryInMemoryUsageEventsPage, computeUsageEventsDigest } = await import('../dist/usage-events-query.js');
+  const { randomBytes } = await import('node:crypto');
+
+  // 1) account-session-reader 纯逻辑断言
+  assert.equal(parseExplicitExpiryTimestamp(1700000000000, undefined), 1700000000);
+  assert.equal(parseExplicitExpiryTimestamp('1700000123', undefined), 1700000123);
+  assert.equal(parseExplicitExpiryTimestamp(undefined, '2026-01-01T00:00:00Z'), 1767225600);
+  assert.equal(parseExplicitExpiryTimestamp('invalid', 'not-a-date'), undefined);
+
+  const nowSec = 1760000000;
+  const staleTok = { access_token: 'ya29.old', refresh_token: 'r1', expires_in: 0, expiry_timestamp: nowSec - 60, token_type: 'Bearer', email: null, project_id: null, is_gcp_tos: false, id_token: null };
+  const freshTok = { ...staleTok, access_token: 'ya29.new', expiry_timestamp: nowSec + 3600 };
+  assert.equal(shouldPreferTokenCandidate(staleTok, freshTok, nowSec), true);
+  assert.equal(shouldPreferTokenCandidate(freshTok, staleTok, nowSec), false);
+
+  // 2) account-backup 候选抽取与纯索引拒绝断言
+  assert.deepEqual(
+    extractCandidatesFromParsedJson({ version: '2.0', current_account_id: 'a1', accounts: [{ id: 'a1', email: 'u@example.test' }] }),
+    { items: [], isIndexOnly: true },
+  );
+  const extracted = extractCandidatesFromParsedJson({ accounts: [{ email: 'u@example.test', refresh_token: '1//rt' }] });
+  assert.equal(extracted.isIndexOnly, false);
+  assert.equal(extracted.items.length, 1);
+
+  // 3) usage-events-query 脱敏投影、HMAC 游标分页与摘要一致性断言
+  const cursorKey = randomBytes(32);
+  const events = [
+    {
+      event_key: 'internal-key-1',
+      source_id: 'src-secret-path',
+      legacy_event_key: 'legacy-1',
+      db_file: '/tmp/secret.vscdb',
+      trajectory_id: 'traj-1',
+      execution: 'exec-1',
+      model: 'gemini-2.5-pro (high)',
+      thinking_effort: 'high',
+      timestamp_seconds: 1760000100,
+      input_tokens: 1000,
+      output_tokens: 200,
+      cached_tokens: 100,
+      total_tokens: 1200,
+      streaming_duration_seconds: 2,
+      account_id: 'acc-1',
+      account_email: 'user@example.test',
+      account_confidence: 'exact',
+    },
+    {
+      event_key: 'internal-key-2',
+      source_id: 'src-secret-path-2',
+      db_file: '/tmp/secret2.vscdb',
+      trajectory_id: 'traj-2',
+      model: 'claude-sonnet-4-6',
+      timestamp_seconds: 1760000200,
+      input_tokens: 500,
+      output_tokens: 100,
+      cached_tokens: 0,
+      total_tokens: 600,
+      account_id: 'acc-1',
+      account_email: 'user@example.test',
+      account_confidence: 'exact',
+    },
+  ];
+  const snapshot = {
+    summary: {
+      snapshot_id: 'snap-d6',
+      generated_at: 1760000300,
+      availability: 'full',
+      scan_scope_description: 'test',
+      selected_account_id: 'all',
+      selected_environment_id: 'all',
+    },
+    events,
+    prices: {},
+  };
+  const page1 = queryInMemoryUsageEventsPage({
+    snapshot,
+    period: 'all',
+    query: '',
+    offset: 0,
+    limit: 1,
+    knownAccounts: [{ id: 'acc-1', email: 'user@example.test' }],
+    memoryCursorKey: cursorKey,
+    resolvePricing: () => null,
+    resolveCost: () => 0.12,
+  });
+  assert.equal(page1.total, 2);
+  assert.equal(page1.rows.length, 1);
+  assert.equal(page1.has_more, true);
+  assert.ok(typeof page1.next_cursor === 'string' && page1.next_cursor.length > 10);
+  // 倒序返回最新事件，且内部敏感字段必须被剥离
+  assert.equal(page1.rows[0].timestamp_seconds, 1760000200);
+  for (const forbiddenField of ['event_key', 'source_id', 'legacy_event_key', 'db_file', 'trajectory_id', 'execution']) {
+    assert.equal(forbiddenField in page1.rows[0], false, `分页投影不得暴露内部字段 ${forbiddenField}`);
+  }
+  assert.equal(page1.rows[0].estimated_usd, 0.12);
+  assert.equal(page1.rows[0].priced, true);
+
+  // 使用合法游标读取第 2 页
+  const page2 = queryInMemoryUsageEventsPage({
+    snapshot,
+    period: 'all',
+    query: '',
+    offset: 0,
+    limit: 1,
+    cursor: page1.next_cursor,
+    knownAccounts: [{ id: 'acc-1', email: 'user@example.test' }],
+    memoryCursorKey: cursorKey,
+    resolvePricing: () => null,
+    resolveCost: () => 0.25,
+  });
+  assert.equal(page2.rows.length, 1);
+  assert.equal(page2.has_more, false);
+  assert.equal(page2.next_cursor, null);
+  assert.equal(page2.rows[0].timestamp_seconds, 1760000100);
+  assert.equal(page2.rows[0].thinking_effort, 'high');
+  assert.equal(page2.rows[0].output_tps, 100);
+
+  // 篡改游标必须被 HMAC 校验拦截
+  assert.throws(() => queryInMemoryUsageEventsPage({
+    snapshot,
+    period: 'all',
+    query: '',
+    offset: 0,
+    limit: 1,
+    cursor: `${page1.next_cursor}tampered`,
+    knownAccounts: [{ id: 'acc-1', email: 'user@example.test' }],
+    memoryCursorKey: cursorKey,
+    resolvePricing: () => null,
+    resolveCost: () => 0.12,
+  }));
+
+  // computeUsageEventsDigest 对 rateLocks 变更敏感
+  const d1 = computeUsageEventsDigest(events, {});
+  const d2 = computeUsageEventsDigest(events, { 'internal-key-1': { usd: 0.5, price: { input: 1, output: 2 } } });
+  assert.notEqual(d1, d2);
+});
 });
 

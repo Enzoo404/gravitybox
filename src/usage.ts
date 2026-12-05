@@ -1,7 +1,7 @@
 import { ALLOWED_DATA_DIRECTORY_NAMES, type DataDirectoryName } from './application-target.js';
 import { lstat, readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { homedir } from 'node:os';
 import { atomicJson, atomicText } from './files.js';
@@ -11,10 +11,10 @@ import {
   defaultGravityBoxStateDir,
   pathsEqual,
 } from './platform/index.js';
-import { createModelQueryMatcher, formatLocalDate, isUnpricedZeroSentinel, type LedgerSnapshot } from './usage-aggregate.js';
+import { formatLocalDate, isUnpricedZeroSentinel, type LedgerSnapshot } from './usage-aggregate.js';
 import { UsageLedger, type LedgerEvent } from './usage-ledger.js';
 import { extractThinkingEffort, normalizeThinkingEffort } from './model-identity.js';
-import { computeEventOutputTps, formatCustomRangeCacheKey, roundOutputTps } from './usage-speed.js';
+import { formatCustomRangeCacheKey } from './usage-speed.js';
 import {
   DEFAULT_API_PRICES,
   DEFAULT_PRICING_FEED_URLS,
@@ -68,6 +68,7 @@ import {
   type UsageScanContext,
 } from './usage-scanner.js';
 import { buildPricingWarningCodes, buildUsageSummaryReport } from './usage-report.js';
+import { computeUsageEventsDigest, queryInMemoryUsageEventsPage } from './usage-events-query.js';
 
 export {
   normalizeEventEnvironment,
@@ -2339,116 +2340,27 @@ export class UsageStatsManager {
       });
       return { ...page, generated_at: snapshot.summary.generated_at, snapshot_id: snapshot.summary.snapshot_id, availability: snapshot.summary.availability, scope: snapshot.summary.scan_scope_description };
     }
-    const {summary,prices,rawPricing}=snapshot as any;
-    const snapshotAccountId: string = summary.selected_account_id ?? 'all';
-    if (accountId && snapshotAccountId !== 'all' && accountId !== snapshotAccountId) {
-      throw Error(bt('usage.err.snapshot_account_mismatch'));
-    }
-    const snapshotEnvId: string = summary.selected_environment_id ?? 'all';
-    if (environmentId && snapshotEnvId !== 'all' && environmentId !== snapshotEnvId) {
-      throw Error(bt('usage.err.snapshot_account_mismatch'));
-    }
-    const effectiveAccountId = accountId ?? snapshotAccountId;
-    const effectiveEnvironmentId = environmentId ?? snapshotEnvId;
-    const start = new Date(summary.generated_at*1000); start.setHours(0, 0, 0, 0);
-    if (period === '7d') start.setDate(start.getDate() - 6);
-    if (period === '30d') start.setDate(start.getDate() - 29);
-    const cutoff = period === 'custom' && effectiveCustomRange ? effectiveCustomRange.startSec : (period === 'all' ? 0 : start.getTime() / 1000);
-    const end = new Date(summary.generated_at*1000); end.setHours(24,0,0,0);
-    const upper = period === 'custom' && effectiveCustomRange ? effectiveCustomRange.endExclusiveSec : (end.getTime()/1000);
-    const matcher = createModelQueryMatcher(query);
-    let events = snapshot.events.filter(e => {
-      if (period !== 'all') {
-        if (period === 'custom' && e.timestamp_seconds <= 0) return false;
-        if (e.timestamp_seconds < cutoff || e.timestamp_seconds >= upper) return false;
-      }
-      return matcher(e.model, e.thinking_effort);
-    });
-    let targetEmail: string | null = null;
-    if (effectiveAccountId === 'unattributed') {
-      events = events.filter(e => !e.account_id && !e.account_email);
-    } else if (effectiveAccountId && effectiveAccountId !== 'all') {
-      const targetOpt = this.knownAccounts.find(a => a.id === effectiveAccountId || (a.email && a.email.toLowerCase() === effectiveAccountId.toLowerCase()));
-      targetEmail = targetOpt?.email?.toLowerCase() || (effectiveAccountId.includes('@') ? effectiveAccountId.toLowerCase() : null);
-      events = events.filter(e => {
-        if (e.account_id && e.account_id === effectiveAccountId) return true;
-        if (targetEmail && e.account_email && e.account_email.toLowerCase() === targetEmail) return true;
-        return false;
-      });
-    }
-    if (effectiveEnvironmentId && effectiveEnvironmentId !== 'all') {
-      events = events.filter(e => normalizeEventEnvironment(e).id === effectiveEnvironmentId);
-    }
-    const scopeDigest = createHash('sha256').update(JSON.stringify([
-      summary.snapshot_id, summary.generated_at, period, cutoff, upper, query,
-      effectiveAccountId, targetEmail, effectiveEnvironmentId, events.length,
-    ])).digest('base64url');
-    const signOffset = (nextOffset: number) => createHmac('sha256', this.memoryCursorKey)
-      .update(JSON.stringify([scopeDigest, nextOffset])).digest('base64url');
-    let safeOffset = Math.max(0, Math.floor(offset) || 0);
-    if (typeof cursor === 'string' && cursor.trim()) {
-      try {
-        const parsed = JSON.parse(Buffer.from(cursor.trim(), 'base64url').toString('utf8')) as Record<string, unknown>;
-        const nextOffset = parsed.nextOffset;
-        if (parsed.k !== 'mem' || parsed.f !== scopeDigest || typeof parsed.sig !== 'string' ||
-          typeof nextOffset !== 'number' || !Number.isSafeInteger(nextOffset) || nextOffset < 0 || nextOffset >= events.length) {
-          throw new Error();
-        }
-        const actual = Buffer.from(parsed.sig);
-        const expected = Buffer.from(signOffset(nextOffset));
-        if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) throw new Error();
-        safeOffset = nextOffset;
-      } catch {
-        throw Error(bt('usage.err.snapshot_expired'));
-      }
-    }
-    const safeLimit = Math.min(500, Math.max(1, Math.floor(limit) || 200));
-    const pricingSource = rawPricing ?? prices;
-    const rows = events.slice().reverse().slice(safeOffset, safeOffset + safeLimit).map(e => {
-      const rawModel = e.model;
-      const thinkingEffort =
-        normalizeThinkingEffort(e.thinking_effort) ??
-        (rawModel ? extractThinkingEffort(rawModel) : undefined);
-      const resolvedModel = resolveDatabaseModelFullName(rawModel, null);
-      const price = this.resolvePricing(pricingSource, resolvedModel, e.timestamp_seconds);
-      const cost = this.lockedCost(e, price);
-      const env = normalizeEventEnvironment(e);
-      const outputTpsRaw = computeEventOutputTps(e);
-      const outputTps = outputTpsRaw !== null ? roundOutputTps(outputTpsRaw) : null;
-      const {
-        event_key: _key,
-        source_id: _source,
-        legacy_event_key: _legacy,
-        db_file: _dbFile,
-        trajectory_id: _traj,
-        execution: _exec,
-        thinking_effort: _rawEffort,
-        ...publicEvent
-      } = e as LedgerEvent;
-      return {
-        ...publicEvent,
-        model: resolvedModel,
-        ...(thinkingEffort ? { thinking_effort: thinkingEffort } : {}),
-        ...(outputTps !== null ? { output_tps: outputTps } : {}),
-        environment_kind: env.kind,
-        environment_id: env.id,
-        environment_label: env.label,
-        account_email: e.account_email ?? null,
-        account_confidence: e.account_confidence ?? 'unknown',
-        estimated_usd: cost,
-        priced: cost !== null,
-      };
+    const page = queryInMemoryUsageEventsPage({
+      snapshot: snapshot as any,
+      period,
+      query,
+      offset,
+      limit,
+      accountId,
+      environmentId,
+      customRange: effectiveCustomRange,
+      cursor,
+      knownAccounts: this.knownAccounts,
+      memoryCursorKey: this.memoryCursorKey,
+      resolvePricing: (pricingSource, model, timestampSeconds) =>
+        this.resolvePricing(pricingSource, model, timestampSeconds),
+      resolveCost: (event, price) => this.lockedCost(event, price),
     });
     if (this.rateLocksDirty) {
       this.rateLocksDirty = false;
       await this.saveRateLocks().catch(() => {});
     }
-    const hasMore = safeOffset + rows.length < events.length;
-    const nextOffset = safeOffset + rows.length;
-    const nextCursor = hasMore
-      ? Buffer.from(JSON.stringify({ k: 'mem', nextOffset, f: scopeDigest, sig: signOffset(nextOffset) }), 'utf8').toString('base64url')
-      : null;
-    return { rows, total: events.length, offset: safeOffset, limit: safeLimit, next_cursor: nextCursor, has_more: hasMore, generated_at: summary.generated_at, snapshot_id: summary.snapshot_id, availability: summary.availability, scope: summary.scan_scope_description };
+    return page;
   }
 
   releaseSnapshot(id: string) {
@@ -2475,12 +2387,7 @@ export class UsageStatsManager {
   }
 
   private computeEventsDigest(events: readonly GenerationEvent[]): string {
-    const hash = createHash('sha256');
-    for (const ev of events) {
-      hash.update(`${ev.model}|${ev.thinking_effort ?? ''}|${ev.timestamp_seconds}|${ev.input_tokens}|${ev.output_tokens}|${ev.cached_tokens}|${ev.cache_write_tokens ?? 0}|${ev.total_tokens}|${ev.streaming_duration_seconds ?? ''}|${ev.ttft_seconds ?? ''}\n`);
-      hash.update(`locked-cost:${ev.event_key ? this.rateLocks[ev.event_key]?.usd ?? 'unpriced' : 'unpriced'}\n`);
-    }
-    return hash.digest('hex');
+    return computeUsageEventsDigest(events, this.rateLocks);
   }
 
   /**

@@ -2,8 +2,8 @@ import { applicationTarget, type ApplicationTarget } from './application-target.
 import { bt } from './i18n.js';
 import { resolveOutboundFetch } from './proxy.js';
 import { readFileSync } from 'node:fs';
-import { lstat, mkdir, readFile, readdir, realpath, rmdir, unlink } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstat, mkdir, readFile, readdir, rmdir, unlink } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { atomicJson, commitAccountAndIndex, recoverAccountCommit, commitFileSet, recoverFileSet, sanitizeError } from './files.js';
@@ -24,13 +24,19 @@ import {
   type KeychainPayloadEncoding,
 } from './account-keychain.js';
 import {
-  defaultAntigravityProfileDir,
-  defaultAppSupportDir,
   defaultGravityBoxStateDir,
-  isOwnedByCurrentUser,
   pathsEqual,
   unlinkWithRetry,
 } from './platform/index.js';
+import {
+  parseExplicitExpiryTimestamp,
+  readLocalSessionCredentialsFromHost,
+} from './account-session-reader.js';
+import {
+  importAccountsFromJsonWithHost,
+  exportAccountsBackupWithHost,
+  type AccountBackupHost,
+} from './account-backup.js';
 import {
   CloudQuotaAuthorityError,
   clearLiveEndpointCache,
@@ -781,22 +787,7 @@ export class AccountsManager {
   }
 
   private static parseExplicitExpiryTimestamp(rawExpiryTs: unknown, rawExpiryIso: unknown): number | undefined {
-    if (typeof rawExpiryTs === 'number' && Number.isFinite(rawExpiryTs) && rawExpiryTs > 0) {
-      return rawExpiryTs > 1e11 ? Math.floor(rawExpiryTs / 1000) : Math.floor(rawExpiryTs);
-    }
-    if (typeof rawExpiryTs === 'string' && /^\d+(\.\d+)?$/.test(rawExpiryTs.trim())) {
-      const num = Number(rawExpiryTs.trim());
-      if (Number.isFinite(num) && num > 0) {
-        return num > 1e11 ? Math.floor(num / 1000) : Math.floor(num);
-      }
-    }
-    if (typeof rawExpiryIso === 'string' && rawExpiryIso.trim()) {
-      const ms = Date.parse(rawExpiryIso.trim());
-      if (Number.isFinite(ms) && ms > 0) {
-        return Math.floor(ms / 1000);
-      }
-    }
-    return undefined;
+    return parseExplicitExpiryTimestamp(rawExpiryTs, rawExpiryIso);
   }
 
   async upsertAccount(data: any): Promise<Account> {
@@ -938,25 +929,20 @@ export class AccountsManager {
     });
   }
 
-  private static extractCandidatesFromParsedJson(parsed: unknown): { items: any[]; isIndexOnly: boolean } {
-    if (Array.isArray(parsed)) {
-      return { items: parsed, isIndexOnly: false };
-    }
-    if (parsed && typeof parsed === 'object') {
-      const obj = parsed as Record<string, unknown>;
-      if (Array.isArray(obj.accounts)) {
-        const items = obj.accounts;
-        const hasAnyCredentials = items.some((item: any) =>
-          Boolean(item && typeof item === 'object' && (item.refresh_token || item.refreshToken || item.token?.refresh_token || item.token?.refreshToken))
-        );
-        if (items.length > 0 && !hasAnyCredentials && ('current_account_id' in obj || obj.version === '2.0')) {
-          return { items: [], isIndexOnly: true };
-        }
-        return { items, isIndexOnly: false };
-      }
-      return { items: [obj], isIndexOnly: false };
-    }
-    return { items: [], isIndexOnly: false };
+  private createBackupHost(): AccountBackupHost {
+    return {
+      stateDir: this.stateDir,
+      accountsDir: this.accountsDir,
+      indexPath: this.indexPath,
+      tombstonesPath: this.tombstonesPath,
+      init: () => this.init(),
+      withWriteLock: <T>(fn: () => Promise<T>) => this.withWriteLock(fn),
+      loadIndex: () => this.loadIndex(),
+      getAccount: (id: string) => this.getAccount(id),
+      loadTombstones: () => this.loadTombstones(),
+      deleteAccountCacheEntry: (id: string) => { this.accountCache.delete(id); },
+      clearIndexCache: () => { this.indexCache = null; },
+    };
   }
 
   /**
@@ -968,445 +954,14 @@ export class AccountsManager {
     skipped: Array<{ source: string; reason: string }>;
     expiredWithoutRefreshConfig: number;
   }> {
-    if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
-      throw new Error(bt('accounts.import.err.no_paths'));
-    }
-    const inputPaths = Array.from(new Set(
-      rawPaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).map(p => resolve(p.trim()))
-    ));
-    if (inputPaths.length === 0) {
-      throw new Error(bt('accounts.import.err.no_paths'));
-    }
-
-    const MAX_FILE_BYTES = 2 * 1024 * 1024;
-    const MAX_ACCOUNTS_PER_IMPORT = 200;
-    const skipped: Array<{ source: string; reason: string }> = [];
-    const candidateFiles: string[] = [];
-    const seenFiles = new Set<string>();
-
-    for (const inputPath of inputPaths) {
-      const st = await lstat(inputPath).catch(() => null);
-      if (!st) {
-        skipped.push({ source: inputPath, reason: bt('accounts.import.err.not_found') });
-        continue;
-      }
-      if (st.isSymbolicLink() || !isOwnedByCurrentUser(st)) {
-        skipped.push({ source: inputPath, reason: bt('accounts.import.err.unsafe_file') });
-        continue;
-      }
-      if (st.isDirectory()) {
-        const entries = await readdir(inputPath, { withFileTypes: true }).catch(() => null);
-        if (!entries) {
-          skipped.push({ source: inputPath, reason: bt('accounts.import.err.unreadable') });
-          continue;
-        }
-        const jsonEntries = entries
-          .filter(e => e.name.toLowerCase().endsWith('.json') && e.name !== 'accounts.json' && e.name !== 'accounts-deleted.json' && e.name !== 'auto_switch.json')
-          .sort((a, b) => a.name.localeCompare(b.name));
-        for (const entry of jsonEntries) {
-          const childPath = join(inputPath, entry.name);
-          if (seenFiles.has(childPath)) continue;
-          const childSt = await lstat(childPath).catch(() => null);
-          if (!childSt || !childSt.isFile() || childSt.isSymbolicLink() || !isOwnedByCurrentUser(childSt)) {
-            skipped.push({ source: childPath, reason: bt('accounts.import.err.unsafe_file') });
-            continue;
-          }
-          if (childSt.size > MAX_FILE_BYTES) {
-            skipped.push({ source: childPath, reason: bt('accounts.import.err.file_too_large') });
-            continue;
-          }
-          seenFiles.add(childPath);
-          candidateFiles.push(childPath);
-        }
-      } else if (st.isFile()) {
-        if (st.size > MAX_FILE_BYTES) {
-          skipped.push({ source: inputPath, reason: bt('accounts.import.err.file_too_large') });
-          continue;
-        }
-        if (!seenFiles.has(inputPath)) {
-          seenFiles.add(inputPath);
-          candidateFiles.push(inputPath);
-        }
-      } else {
-        skipped.push({ source: inputPath, reason: bt('accounts.import.err.unsafe_file') });
-      }
-    }
-
-    const rawRecords: Array<{ source: string; data: any }> = [];
-    for (const filePath of candidateFiles) {
-      let rawBuf: Buffer;
-      try {
-        rawBuf = await readFile(filePath);
-      } catch {
-        skipped.push({ source: filePath, reason: bt('accounts.import.err.unreadable') });
-        continue;
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(sanitizeJsonString(rawBuf));
-      } catch {
-        skipped.push({ source: filePath, reason: bt('accounts.import.err.invalid_json') });
-        continue;
-      }
-      const extracted = AccountsManager.extractCandidatesFromParsedJson(parsed);
-      if (extracted.isIndexOnly) {
-        skipped.push({ source: filePath, reason: bt('accounts.import.err.index_file') });
-        continue;
-      }
-      if (extracted.items.length === 0) {
-        skipped.push({ source: filePath, reason: bt('accounts.import.err.empty_records') });
-        continue;
-      }
-      for (let i = 0; i < extracted.items.length; i++) {
-        if (rawRecords.length >= MAX_ACCOUNTS_PER_IMPORT) {
-          skipped.push({ source: `${filePath}#${i + 1}`, reason: bt('accounts.import.err.limit_exceeded', { max: MAX_ACCOUNTS_PER_IMPORT }) });
-          continue;
-        }
-        rawRecords.push({
-          source: extracted.items.length > 1 ? `${filePath}#${i + 1}` : filePath,
-          data: extracted.items[i],
-        });
-      }
-    }
-
-    await this.init();
-    return this.withWriteLock(async () => {
-      const index = await this.loadIndex();
-      const now = Math.floor(Date.now() / 1000);
-      const oauthConfigured = Boolean(getGoogleClientId() && getGoogleClientSecret());
-      let imported = 0;
-      let updated = 0;
-      let expiredWithoutRefreshConfig = 0;
-      const clearedEmails = new Set<string>();
-      const clearedIds = new Set<string>();
-      const touchedEmailStatus = new Map<string, boolean>();
-      let tombstones = await this.loadTombstones();
-
-      for (const { source, data } of rawRecords) {
-        if (!data || typeof data !== 'object') {
-          skipped.push({ source, reason: bt('accounts.import.err.invalid_record') });
-          continue;
-        }
-        const email = String(data.email ?? data.token?.email ?? data.id_token_email ?? '').trim().toLowerCase();
-        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.endsWith('@antigravity.user')) {
-          skipped.push({ source, reason: bt('accounts.import.err.invalid_email') });
-          continue;
-        }
-        const rawRefresh = data.refreshToken ?? data.refresh_token ?? data.token?.refresh_token ?? data.token?.refreshToken;
-        const refreshToken = typeof rawRefresh === 'string' ? rawRefresh.trim() : '';
-        if (!refreshToken || refreshToken.length > 8192 || /[\r\n\x00]/.test(refreshToken)) {
-          skipped.push({ source, reason: bt('accounts.import.err.missing_refresh_token') });
-          continue;
-        }
-        const parseOptionalCleanString = (val: unknown, maxLen: number): string | null | undefined => {
-          if (val === undefined) return undefined;
-          if (val === null) return null;
-          if (typeof val !== 'string' || /[\x00]/.test(val)) return undefined;
-          const trimmed = val.trim();
-          if (!trimmed) return null;
-          return trimmed.slice(0, maxLen);
-        };
-        const rawAccess = data.accessToken ?? data.access_token ?? data.token?.access_token ?? data.token?.accessToken;
-        const cleanAccess = typeof rawAccess === 'string' && !/[\r\n\x00]/.test(rawAccess) ? rawAccess.trim().slice(0, 8192) : '';
-        const accessToken = cleanAccess || 'pending_refresh';
-        const rawExpiresIn = data.expiresIn ?? data.expires_in ?? data.token?.expires_in ?? data.token?.expiresIn;
-        const expiresIn = typeof rawExpiresIn === 'number' && Number.isFinite(rawExpiresIn) && rawExpiresIn >= 0 ? Math.floor(rawExpiresIn) : undefined;
-        const explicitExpiryTs = AccountsManager.parseExplicitExpiryTimestamp(
-          data.expiryTimestamp ?? data.expiry_timestamp ?? data.token?.expiry_timestamp ?? data.token?.expiryTimestamp,
-          data.expiry ?? data.token?.expiry
-        );
-        const customLabel = parseOptionalCleanString(
-          data.custom_label !== undefined ? data.custom_label : data.customLabel,
-          80
-        );
-        const name = parseOptionalCleanString(data.name, 80);
-        const projectId = parseOptionalCleanString(
-          data.projectId !== undefined ? data.projectId : (data.project_id !== undefined ? data.project_id : (data.token?.project_id !== undefined ? data.token.project_id : data.token?.projectId)),
-          256
-        );
-        const oauthClientKey = parseOptionalCleanString(
-          data.oauthClientKey !== undefined ? data.oauthClientKey : (data.oauth_client_key !== undefined ? data.oauth_client_key : (data.token?.oauth_client_key !== undefined ? data.token.oauth_client_key : data.token?.oauthClientKey)),
-          128
-        );
-        const isGcpTos = data.isGcpTos !== undefined ? data.isGcpTos : (data.is_gcp_tos !== undefined ? data.is_gcp_tos : (data.token?.is_gcp_tos !== undefined ? data.token.is_gcp_tos : data.token?.isGcpTos));
-        const idToken = parseOptionalCleanString(
-          data.idToken !== undefined ? data.idToken : (data.id_token !== undefined ? data.id_token : (data.token?.id_token !== undefined ? data.token.id_token : data.token?.idToken)),
-          16384
-        );
-        const tokenType = data.token_type ?? data.tokenType ?? data.token?.token_type ?? data.token?.tokenType;
-
-        const emailKey = email.toLowerCase();
-        // 严格仅按标准化小写 email 匹配现有账号，绝不按外部 JSON 里的 id 匹配覆盖其他邮箱
-        const existingIdx = index.accounts.findIndex(a => a.email.toLowerCase() === emailKey);
-        const existingSummary = existingIdx >= 0 ? index.accounts[existingIdx] : undefined;
-        const existing = existingSummary ? await this.getAccount(existingSummary.id).catch(() => null) : null;
-
-        let toSave: Account;
-        if (existing && existingSummary) {
-          const refreshTokenChanged = refreshToken !== existing.token.refresh_token;
-          const candidateAccess = rawAccess !== undefined
-            ? accessToken
-            : (refreshTokenChanged ? 'pending_refresh' : existing.token.access_token);
-          const forceResetExpiry =
-            candidateAccess === 'pending_refresh' &&
-            explicitExpiryTs === undefined &&
-            expiresIn === undefined;
-          const candidateExpiryTs = forceResetExpiry
-            ? 0
-            : explicitExpiryTs !== undefined
-              ? explicitExpiryTs
-              : (expiresIn !== undefined ? now + expiresIn : existing.token.expiry_timestamp);
-          const existingAccessValid = Boolean(
-            existing.token.access_token && existing.token.access_token !== 'pending_refresh'
-          );
-          const incomingAccessValid = Boolean(candidateAccess && candidateAccess !== 'pending_refresh');
-          const preserveExistingAccess =
-            !refreshTokenChanged &&
-            existingAccessValid &&
-            Number.isFinite(existing.token.expiry_timestamp) &&
-            (!incomingAccessValid || existing.token.expiry_timestamp > candidateExpiryTs);
-          const nextAccessToken = preserveExistingAccess ? existing.token.access_token : candidateAccess;
-          const resolvedExpiryTs = preserveExistingAccess ? existing.token.expiry_timestamp : candidateExpiryTs;
-          const resolvedExpiresIn = preserveExistingAccess
-            ? existing.token.expires_in
-            : (forceResetExpiry
-              ? 0
-              : explicitExpiryTs !== undefined
-                ? Math.max(0, explicitExpiryTs - now)
-                : (expiresIn ?? existing.token.expires_in));
-          toSave = {
-            ...existing,
-            email: existing.email || email,
-            name: name !== undefined ? name : existing.name,
-            custom_label: customLabel !== undefined ? customLabel : existing.custom_label,
-            disabled: false,
-            disabled_reason: null,
-            disabled_at: null,
-            quota_refresh_error: null,
-            quota_refresh_error_code: null,
-            validation_blocked: false,
-            validation_blocked_until: null,
-            validation_blocked_reason: null,
-            validation_url: null,
-            ...(Array.isArray(data.protected_models) ? {
-              protected_models: data.protected_models.filter((m: unknown): m is string => typeof m === 'string'),
-            } : {}),
-            token: {
-              ...existing.token,
-              refresh_token: refreshToken,
-              access_token: nextAccessToken,
-              expires_in: resolvedExpiresIn,
-              expiry_timestamp: resolvedExpiryTs,
-              token_type: typeof tokenType === 'string' && tokenType ? tokenType : (existing.token.token_type || 'Bearer'),
-              email: email,
-              project_id: projectId !== undefined ? projectId : existing.token.project_id,
-              oauth_client_key: oauthClientKey !== undefined ? oauthClientKey : existing.token.oauth_client_key,
-              is_gcp_tos: isGcpTos !== undefined ? Boolean(isGcpTos) : existing.token.is_gcp_tos,
-              id_token: idToken !== undefined ? idToken : existing.token.id_token,
-            },
-          };
-          updated += 1;
-        } else {
-          // 新增账号始终由 GravityBox 自行生成本地 UUID，杜绝外部 id 碰撞
-          const id = randomUUID();
-          const resolvedExpiryTs = explicitExpiryTs !== undefined
-            ? explicitExpiryTs
-            : (expiresIn !== undefined ? now + expiresIn : (accessToken === 'pending_refresh' ? 0 : now + 3600));
-          const exp = explicitExpiryTs !== undefined
-            ? Math.max(0, explicitExpiryTs - now)
-            : (expiresIn ?? (accessToken === 'pending_refresh' ? 0 : 3600));
-          toSave = {
-            id,
-            email,
-            name: name ?? null,
-            token: {
-              access_token: accessToken,
-              refresh_token: refreshToken,
-              expires_in: exp,
-              expiry_timestamp: resolvedExpiryTs,
-              token_type: typeof tokenType === 'string' && tokenType ? tokenType : 'Bearer',
-              email,
-              project_id: projectId ?? null,
-              oauth_client_key: oauthClientKey ?? null,
-              is_gcp_tos: Boolean(isGcpTos ?? false),
-              id_token: idToken ?? null,
-            },
-            device_profile: generateDeviceProfile(),
-            quota: null,
-            disabled: false,
-            protected_models: Array.isArray(data.protected_models) ? data.protected_models.filter((m: unknown): m is string => typeof m === 'string') : [],
-            validation_blocked: false,
-            created_at: typeof data.created_at === 'number' && Number.isFinite(data.created_at) && data.created_at > 0 ? Math.floor(data.created_at) : now,
-            last_used: typeof data.last_used === 'number' && Number.isFinite(data.last_used) && data.last_used > 0 ? Math.floor(data.last_used) : now,
-            custom_label: customLabel ?? null,
-          };
-          imported += 1;
-        }
-
-        if (tombstones.length > 0) {
-          const nextTombstones = tombstones.filter(item => item.id !== toSave.id && item.email.toLowerCase() !== emailKey);
-          if (nextTombstones.length !== tombstones.length) {
-            await atomicJson(this.tombstonesPath, nextTombstones);
-            tombstones = nextTombstones;
-          }
-        }
-        const accountPath = join(this.accountsDir, `${toSave.id}.json`);
-        await atomicJson(accountPath, toSave);
-        this.accountCache.delete(toSave.id);
-        clearedEmails.add(emailKey);
-        clearedIds.add(toSave.id);
-
-        const isExpiredOrMissingAccess =
-          !toSave.token.access_token ||
-          toSave.token.access_token === 'pending_refresh' ||
-          !Number.isFinite(toSave.token.expiry_timestamp) ||
-          toSave.token.expiry_timestamp <= now + 60;
-        touchedEmailStatus.set(emailKey, !oauthConfigured && isExpiredOrMissingAccess);
-
-        const summary: AccountSummary = {
-          id: toSave.id,
-          email: toSave.email,
-          name: toSave.name,
-          disabled: toSave.disabled,
-          disabled_reason: toSave.disabled_reason,
-          disabled_at: toSave.disabled_at,
-          protected_models: toSave.protected_models ?? [],
-          created_at: toSave.created_at,
-          last_used: toSave.last_used,
-          custom_label: toSave.custom_label,
-          quota: toSave.quota,
-          quota_refresh_error: toSave.quota_refresh_error,
-          quota_refresh_error_code: toSave.quota_refresh_error_code ?? null,
-          revision: computeAccountRevision(toSave),
-          quota_last_updated: toSave.quota?.last_updated ?? 0,
-        };
-        if (existingIdx >= 0) {
-          index.accounts[existingIdx] = summary;
-        } else {
-          index.accounts.push(summary);
-        }
-        if (!index.current_account_id) {
-          index.current_account_id = toSave.id;
-        }
-      }
-
-      if (imported + updated > 0) {
-        if (clearedEmails.size > 0 || clearedIds.size > 0) {
-          const tombstones = await this.loadTombstones();
-          if (tombstones.length > 0) {
-            const nextTombstones = tombstones.filter(item => !clearedIds.has(item.id) && !clearedEmails.has(item.email.toLowerCase()));
-            if (nextTombstones.length !== tombstones.length) {
-              await atomicJson(this.tombstonesPath, nextTombstones);
-            }
-          }
-        }
-        await atomicJson(this.indexPath, index);
-        this.indexCache = null;
-      }
-
-      for (const isExpiredNoOAuth of touchedEmailStatus.values()) {
-        if (isExpiredNoOAuth) expiredWithoutRefreshConfig += 1;
-      }
-
-      return {
-        imported,
-        updated,
-        skipped,
-        expiredWithoutRefreshConfig,
-      };
-    });
+    return importAccountsFromJsonWithHost(this.createBackupHost(), rawPaths);
   }
 
   /**
    * 导出全量账号备份 JSON（强制 confirmed === true，由后端直接以 0600 权限原子落盘，IPC 零凭据返回）
    */
   async exportAccountsBackup(targetPath: string, confirmed: boolean): Promise<{ path: string; count: number }> {
-    if (confirmed !== true) {
-      throw new Error(bt('accounts.export.err.confirm_required'));
-    }
-    const cleanPath = typeof targetPath === 'string' ? targetPath.trim() : '';
-    if (!cleanPath) {
-      throw new Error(bt('accounts.export.err.invalid_path'));
-    }
-    const resolvedPath = resolve(cleanPath);
-    const resolvedStateDir = resolve(this.stateDir);
-    const isCaseInsensitiveFs = process.platform === 'darwin' || process.platform === 'win32';
-    const isInsideStateDir = (candidatePath: string, stateRoot: string): boolean => {
-      const compareTarget = isCaseInsensitiveFs ? candidatePath.toLowerCase() : candidatePath;
-      const compareStateDir = isCaseInsensitiveFs ? stateRoot.toLowerCase() : stateRoot;
-      const relToState = relative(compareStateDir, compareTarget);
-      return (
-        relToState === '' ||
-        (relToState !== '..' &&
-          !relToState.startsWith('..' + sep) &&
-          !relToState.startsWith('../') &&
-          !isAbsolute(relToState))
-      );
-    };
-    if (isInsideStateDir(resolvedPath, resolvedStateDir)) {
-      throw new Error(bt('accounts.export.err.invalid_path'));
-    }
-    const parentDir = dirname(resolvedPath);
-    const parentInfo = await lstat(parentDir).catch(() => null);
-    if (!parentInfo || !parentInfo.isDirectory() || parentInfo.isSymbolicLink() || !isOwnedByCurrentUser(parentInfo)) {
-      throw new Error(bt('accounts.export.err.invalid_parent'));
-    }
-    const realParentDir = await realpath(parentDir).catch(() => parentDir);
-    const canonicalTarget = join(realParentDir, basename(resolvedPath));
-    const realStateDir = await realpath(resolvedStateDir).catch(() => resolvedStateDir);
-    if (isInsideStateDir(canonicalTarget, realStateDir)) {
-      throw new Error(bt('accounts.export.err.invalid_path'));
-    }
-    const existingInfo = await lstat(resolvedPath).catch((err: NodeJS.ErrnoException) => {
-      if (err?.code === 'ENOENT') return null;
-      throw err;
-    });
-    if (existingInfo && (!existingInfo.isFile() || existingInfo.isSymbolicLink() || !isOwnedByCurrentUser(existingInfo))) {
-      throw new Error(bt('files.refuse_non_user_file'));
-    }
-
-    await this.init();
-    return this.withWriteLock(async () => {
-      const index = await this.loadIndex();
-      const exportedAccounts: Array<Record<string, unknown>> = [];
-      for (const summary of index.accounts) {
-        const acc = await this.getAccount(summary.id);
-        if (!acc || !acc.token?.refresh_token) continue;
-        exportedAccounts.push({
-          email: acc.email,
-          name: acc.name ?? null,
-          custom_label: acc.custom_label ?? null,
-          protected_models: acc.protected_models ?? [],
-          created_at: acc.created_at,
-          last_used: acc.last_used,
-          token: {
-            access_token: acc.token.access_token,
-            refresh_token: acc.token.refresh_token,
-            token_type: acc.token.token_type || 'Bearer',
-            expires_in: acc.token.expires_in,
-            expiry_timestamp: acc.token.expiry_timestamp,
-            email: acc.token.email ?? acc.email,
-            project_id: acc.token.project_id ?? null,
-            oauth_client_key: acc.token.oauth_client_key ?? null,
-            is_gcp_tos: Boolean(acc.token.is_gcp_tos),
-            id_token: acc.token.id_token ?? null,
-          },
-        });
-      }
-      if (exportedAccounts.length === 0) {
-        throw new Error(bt('accounts.export.err.no_accounts'));
-      }
-      const exportedIso = new Date().toISOString();
-      const payload = {
-        schema: 'gravitybox.accounts.backup',
-        version: '1.0',
-        exportedAt: exportedIso,
-        exported_at: exportedIso,
-        accounts: exportedAccounts,
-      };
-      await atomicJson(resolvedPath, payload);
-      return { path: resolvedPath, count: exportedAccounts.length };
-    });
+    return exportAccountsBackupWithHost(this.createBackupHost(), targetPath, confirmed);
   }
 
   async addAccountWithRefreshToken(raw: string, fetchImpl: typeof fetch = globalThis.fetch): Promise<Account> {
@@ -1877,54 +1432,6 @@ export class AccountsManager {
     }
   }
 
-  private static buildExtractedOAuthToken(rawToken: any, fallbackEmail: string | null): { token: TokenData; email: string | null } {
-    const nowSec = Math.floor(Date.now() / 1000);
-    const explicitTs = AccountsManager.parseExplicitExpiryTimestamp(rawToken.expiry_timestamp, rawToken.expiry);
-    const accessToken = typeof rawToken.access_token === 'string' ? rawToken.access_token : '';
-    const isEpochZeroIso = typeof rawToken.expiry === 'string' && rawToken.expiry.trim().length > 0 && Date.parse(rawToken.expiry.trim()) === 0;
-    const hasZeroExpiry =
-      rawToken.expiry_timestamp === 0 ||
-      isEpochZeroIso ||
-      rawToken.expires_in === 0 ||
-      !accessToken ||
-      accessToken === 'pending_refresh';
-    const expiryTs = explicitTs ?? (hasZeroExpiry ? 0 : nowSec + (Number(rawToken.expires_in) || 3600));
-    const email = rawToken.email || fallbackEmail || null;
-    return {
-      token: {
-        access_token: accessToken,
-        refresh_token: rawToken.refresh_token,
-        expires_in: rawToken.expires_in ?? (expiryTs > nowSec ? expiryTs - nowSec : 0),
-        expiry_timestamp: expiryTs,
-        token_type: rawToken.token_type || 'Bearer',
-        email,
-        project_id: rawToken.project_id || null,
-        is_gcp_tos: Boolean(rawToken.is_gcp_tos),
-        id_token: rawToken.id_token || null,
-      },
-      email,
-    };
-  }
-
-  private static shouldPreferTokenCandidate(current: TokenData, candidate: TokenData, nowSec: number): boolean {
-    const hasValidAccess = (t: TokenData): boolean =>
-      Boolean(t.access_token && t.access_token !== 'pending_refresh');
-    const getExpiry = (t: TokenData): number =>
-      Number.isFinite(t.expiry_timestamp) ? t.expiry_timestamp : 0;
-
-    const curValid = hasValidAccess(current);
-    const candValid = hasValidAccess(candidate);
-    if (candValid !== curValid) return candValid;
-    if (!candValid) return false;
-
-    const curExp = getExpiry(current);
-    const candExp = getExpiry(candidate);
-    const curUnexpired = curExp > nowSec;
-    const candUnexpired = candExp > nowSec;
-    if (candUnexpired !== curUnexpired) return candUnexpired;
-    return candExp > curExp;
-  }
-
   private async readLocalSessionCredentials(options?: {
     keychain?: KeychainAdapter;
     homeDir?: string;
@@ -1933,213 +1440,10 @@ export class AccountsManager {
     expectedEmail?: string;
     strictSandboxGuard?: boolean;
   }): Promise<{ token: TokenData | null; email: string | null }> {
-    const defaultStateDir = defaultGravityBoxStateDir();
-    const isDefaultStateDir = pathsEqual(this.stateDir, defaultStateDir);
-    const defaultProfileDir = defaultAntigravityProfileDir(homedir(), process.env, process.platform, this.target.name);
-    const hasCustomTargetProfile = !pathsEqual(resolve(this.target.profile), resolve(defaultProfileDir));
-    if (
-      options?.strictSandboxGuard
-      && options.homeDir === undefined
-      && options.appSupportDir === undefined
-      && options.keychain === undefined
-      && options.profileDir === undefined
-      && !isDefaultStateDir
-      && !hasCustomTargetProfile
-    ) {
-      return { token: null, email: null };
-    }
-
-    const homeDir = options?.homeDir ?? homedir();
-    const appSupportDir = options?.appSupportDir ?? defaultAppSupportDir();
-    const isSandboxHome = !pathsEqual(homeDir, homedir());
-    const allowHostSessionFiles = options?.homeDir !== undefined || isDefaultStateDir;
-    const allowHostKeychain = Boolean(options?.keychain) || (!isSandboxHome && isDefaultStateDir);
-    const expectedLower = options?.expectedEmail?.trim().toLowerCase() ?? null;
-
-    let extractedToken: TokenData | null = null;
-    let extractedEmail: string | null = null;
-
-    const readSessionToken = async () => {
-      if (!allowHostSessionFiles) return;
-      const candidates = [
-        join(homeDir, '.gemini', 'jetski-standalone-oauth-token'),
-        join(homeDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
-      ];
-      for (const p of candidates) {
-        try {
-          const raw = await readFile(p, 'utf8');
-          const json = JSON.parse(raw);
-          const t = json.token || json;
-          if (t?.refresh_token) {
-            const parsed = AccountsManager.buildExtractedOAuthToken(t, json.id_token_email || null);
-            extractedToken = parsed.token;
-            extractedEmail = parsed.email;
-            return;
-          }
-        } catch {}
-      }
-    };
-
-    // 1. 若在沙箱目录下，优先读取沙箱 session 文件，避免越界读取宿主真实 Keychain
-    if (isSandboxHome) {
-      await readSessionToken();
-    }
-
-    // 2. Keychain 优先读取 (显式传入 keychain 或非沙箱模式)
-    if (!extractedToken && allowHostKeychain) {
-      const keychain = options?.keychain ?? new SystemKeychainAdapter();
-      try {
-        const pass = await keychain.readPassword('gemini', 'antigravity');
-        const raw = decodeKeychainOauthPayload(pass);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed?.token?.refresh_token) {
-            const extracted = AccountsManager.buildExtractedOAuthToken(parsed.token, parsed.id_token_email || null);
-            extractedToken = extracted.token;
-            extractedEmail = extracted.email;
-          }
-        }
-      } catch {}
-    }
-
-    // 3. 检查本地 session 文件 (非沙箱模式回退)
-    if (!extractedToken) {
-      await readSessionToken();
-    }
-
-    // 4. 检查 state.vscdb：在非沙箱模式下始终核对以防旧 Keychain 掩盖较新会话，在沙箱模式下仅读取显式指定的目标配置目录
-    const primaryProfileVscdb = join(options?.profileDir ?? this.target.profile, 'User', 'globalStorage', 'state.vscdb');
-    const fallbackProfileVscdb = options?.appSupportDir
-      ? join(appSupportDir, this.target.name, 'User', 'globalStorage', 'state.vscdb')
-      : primaryProfileVscdb;
-    const candidateVscdbPaths = isSandboxHome
-      ? Array.from(new Set([
-          ...(options?.appSupportDir ? [fallbackProfileVscdb] : []),
-          ...(options?.profileDir || hasCustomTargetProfile ? [primaryProfileVscdb] : []),
-        ]))
-      : Array.from(new Set(
-          options?.appSupportDir ? [fallbackProfileVscdb, primaryProfileVscdb] : [primaryProfileVscdb]
-        ));
-
-    for (const vscdbPath of candidateVscdbPaths) {
-      const stateRows = await readAntigravityStateDb(vscdbPath, [
-        'antigravityUnifiedStateSync.oauthToken',
-        'antigravityUnifiedStateSync.userStatus',
-        'antigravityUnifiedStateSync.enterprisePreferences',
-      ]);
-      if (stateRows.size === 0) continue;
-      const oauthRawB64 = extractTopicDataString(stateRows.get('antigravityUnifiedStateSync.oauthToken'));
-      const userStatusB64 = extractTopicDataString(stateRows.get('antigravityUnifiedStateSync.userStatus'));
-      const entPrefB64 = extractTopicDataString(stateRows.get('antigravityUnifiedStateSync.enterprisePreferences'));
-      let entProjectId: string | null = null;
-      if (entPrefB64) {
-        try {
-          const entBuf = decodeTopicRow(entPrefB64, 'enterpriseGcpProjectId');
-          if (entBuf) {
-            entProjectId = ProtobufReader.findString(entBuf, 3) || null;
-          }
-        } catch {}
-      }
-
-      let vscdbEmail: string | null = null;
-      if (userStatusB64) {
-        try {
-          const userBuf = decodeTopicRow(userStatusB64, 'userStatusSentinelKey');
-          if (userBuf) {
-            const email = ProtobufReader.findString(userBuf, 7);
-            if (email) vscdbEmail = email;
-          }
-        } catch {}
-      }
-
-      let vscdbToken: TokenData | null = null;
-      if (oauthRawB64) {
-        try {
-          const payloadBuf = decodeTopicRow(oauthRawB64, 'oauthTokenInfoSentinelKey');
-          if (payloadBuf) {
-            const accessToken = ProtobufReader.findString(payloadBuf, 1) || '';
-            const refreshToken = ProtobufReader.findString(payloadBuf, 3) || '';
-            const idToken = ProtobufReader.findString(payloadBuf, 5) || null;
-            const gcpTosFlag = ProtobufReader.findVarint(payloadBuf, 6);
-            const nowSec = Math.floor(Date.now() / 1000);
-            let expirySec = accessToken ? nowSec + 3600 : 0;
-            const timeBuf = ProtobufReader.findField(payloadBuf, 4);
-            if (timeBuf) {
-              const sec = ProtobufReader.findVarint(timeBuf, 1);
-              if (sec !== null && sec >= 0) expirySec = sec;
-            }
-            if (refreshToken) {
-              vscdbToken = {
-                access_token: accessToken,
-                refresh_token: refreshToken,
-                expires_in: Math.max(0, expirySec - nowSec),
-                expiry_timestamp: expirySec,
-                token_type: 'Bearer',
-                email: vscdbEmail,
-                project_id: entProjectId,
-                is_gcp_tos: Boolean(gcpTosFlag && gcpTosFlag > 0),
-                id_token: idToken,
-              };
-            }
-          }
-        } catch {}
-      }
-
-      if (!extractedToken) {
-        if (vscdbToken) {
-          extractedToken = vscdbToken;
-          extractedEmail = extractedEmail || vscdbEmail;
-        }
-      } else {
-        const currentEmail = extractedEmail || extractedToken.email;
-        if (vscdbToken) {
-          const candidateEmail = vscdbEmail || vscdbToken.email;
-          const sameRefresh = Boolean(
-            vscdbToken.refresh_token &&
-            extractedToken.refresh_token &&
-            vscdbToken.refresh_token === extractedToken.refresh_token
-          );
-          const sameEmail = Boolean(
-            currentEmail &&
-            candidateEmail &&
-            currentEmail.trim().toLowerCase() === candidateEmail.trim().toLowerCase()
-          );
-          const emailsConflict = Boolean(currentEmail && candidateEmail && !sameEmail);
-          if (
-            expectedLower
-            && candidateEmail?.trim().toLowerCase() === expectedLower
-            && currentEmail?.trim().toLowerCase() !== expectedLower
-          ) {
-            extractedToken = vscdbToken;
-            extractedEmail = candidateEmail;
-          } else if (!emailsConflict && (sameRefresh || sameEmail)) {
-            const nowSec = Math.floor(Date.now() / 1000);
-            const preferVscdb = AccountsManager.shouldPreferTokenCandidate(extractedToken, vscdbToken, nowSec);
-            const winner = preferVscdb ? vscdbToken : extractedToken;
-            const loser = preferVscdb ? extractedToken : vscdbToken;
-            extractedToken = {
-              ...winner,
-              email: winner.email || loser.email || currentEmail || candidateEmail || null,
-              project_id: winner.project_id || loser.project_id || entProjectId || null,
-              id_token: winner.id_token || loser.id_token || null,
-              is_gcp_tos: Boolean(winner.is_gcp_tos || loser.is_gcp_tos),
-            };
-            extractedEmail = extractedEmail || candidateEmail || null;
-          }
-        } else {
-          const vscdbMatchesUser =
-            !vscdbEmail ||
-            !currentEmail ||
-            vscdbEmail.trim().toLowerCase() === currentEmail.trim().toLowerCase();
-          if (vscdbMatchesUser && !extractedToken.project_id && entProjectId) {
-            extractedToken.project_id = entProjectId;
-          }
-        }
-      }
-      break;
-    }
-
-    return { token: extractedToken, email: extractedEmail };
+    return readLocalSessionCredentialsFromHost(
+      { stateDir: this.stateDir, target: this.target },
+      options
+    );
   }
 
   /**

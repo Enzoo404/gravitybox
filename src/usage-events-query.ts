@@ -1,0 +1,225 @@
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { bt } from './i18n.js';
+import { extractThinkingEffort, normalizeThinkingEffort } from './model-identity.js';
+import type { ApiPricing, ApiPricingEntry } from './pricing.js';
+import { createModelQueryMatcher } from './usage-aggregate.js';
+import type { LedgerEvent } from './usage-ledger.js';
+import { computeEventOutputTps, roundOutputTps } from './usage-speed.js';
+import {
+  normalizeEventEnvironment,
+  resolveDatabaseModelFullName,
+  type CustomDateRange,
+  type GenerationEvent,
+  type TokenUsageSummary,
+} from './usage-types.js';
+
+export interface InMemoryUsageSnapshot {
+  summary: TokenUsageSummary;
+  events: readonly GenerationEvent[];
+  prices: Record<string, ApiPricing>;
+  rawPricing?: Record<string, ApiPricingEntry>;
+}
+
+export interface InMemoryUsageEventsQueryInput {
+  snapshot: InMemoryUsageSnapshot;
+  period: string;
+  query: string;
+  offset: number;
+  limit: number;
+  accountId?: string;
+  environmentId?: string;
+  customRange?: CustomDateRange;
+  cursor?: string;
+  knownAccounts: readonly { id: string; email?: string }[];
+  memoryCursorKey: Buffer;
+  resolvePricing: (
+    pricingSource: Record<string, ApiPricing> | Record<string, ApiPricingEntry>,
+    model: string,
+    timestampSeconds: number,
+  ) => ApiPricing | null;
+  resolveCost: (event: GenerationEvent, price: ApiPricing | null) => number | null;
+}
+
+export function queryInMemoryUsageEventsPage(input: InMemoryUsageEventsQueryInput) {
+  const {
+    snapshot,
+    period,
+    query,
+    offset,
+    limit,
+    accountId,
+    environmentId,
+    customRange,
+    cursor,
+    knownAccounts,
+    memoryCursorKey,
+    resolvePricing,
+    resolveCost,
+  } = input;
+
+  const { summary, prices, rawPricing } = snapshot;
+  const snapshotAccountId: string = summary.selected_account_id ?? 'all';
+  if (accountId && snapshotAccountId !== 'all' && accountId !== snapshotAccountId) {
+    throw Error(bt('usage.err.snapshot_account_mismatch'));
+  }
+  const snapshotEnvId: string = summary.selected_environment_id ?? 'all';
+  if (environmentId && snapshotEnvId !== 'all' && environmentId !== snapshotEnvId) {
+    throw Error(bt('usage.err.snapshot_account_mismatch'));
+  }
+
+  const effectiveAccountId = accountId ?? snapshotAccountId;
+  const effectiveEnvironmentId = environmentId ?? snapshotEnvId;
+  const start = new Date(summary.generated_at * 1000);
+  start.setHours(0, 0, 0, 0);
+  if (period === '7d') start.setDate(start.getDate() - 6);
+  if (period === '30d') start.setDate(start.getDate() - 29);
+  const cutoff = period === 'custom' && customRange
+    ? customRange.startSec
+    : (period === 'all' ? 0 : start.getTime() / 1000);
+  const end = new Date(summary.generated_at * 1000);
+  end.setHours(24, 0, 0, 0);
+  const upper = period === 'custom' && customRange
+    ? customRange.endExclusiveSec
+    : (end.getTime() / 1000);
+
+  const matcher = createModelQueryMatcher(query);
+  let events = snapshot.events.filter((e) => {
+    if (period !== 'all') {
+      if (period === 'custom' && e.timestamp_seconds <= 0) return false;
+      if (e.timestamp_seconds < cutoff || e.timestamp_seconds >= upper) return false;
+    }
+    return matcher(e.model, e.thinking_effort);
+  });
+
+  let targetEmail: string | null = null;
+  if (effectiveAccountId === 'unattributed') {
+    events = events.filter((e) => !e.account_id && !e.account_email);
+  } else if (effectiveAccountId && effectiveAccountId !== 'all') {
+    const targetOpt = knownAccounts.find(
+      (a) => a.id === effectiveAccountId || (a.email && a.email.toLowerCase() === effectiveAccountId.toLowerCase()),
+    );
+    targetEmail = targetOpt?.email?.toLowerCase() || (effectiveAccountId.includes('@') ? effectiveAccountId.toLowerCase() : null);
+    events = events.filter((e) => {
+      if (e.account_id && e.account_id === effectiveAccountId) return true;
+      if (targetEmail && e.account_email && e.account_email.toLowerCase() === targetEmail) return true;
+      return false;
+    });
+  }
+  if (effectiveEnvironmentId && effectiveEnvironmentId !== 'all') {
+    events = events.filter((e) => normalizeEventEnvironment(e).id === effectiveEnvironmentId);
+  }
+
+  const scopeDigest = createHash('sha256').update(JSON.stringify([
+    summary.snapshot_id,
+    summary.generated_at,
+    period,
+    cutoff,
+    upper,
+    query,
+    effectiveAccountId,
+    targetEmail,
+    effectiveEnvironmentId,
+    events.length,
+  ])).digest('base64url');
+
+  const signOffset = (nextOffset: number) =>
+    createHmac('sha256', memoryCursorKey)
+      .update(JSON.stringify([scopeDigest, nextOffset]))
+      .digest('base64url');
+
+  let safeOffset = Math.max(0, Math.floor(offset) || 0);
+  if (typeof cursor === 'string' && cursor.trim()) {
+    try {
+      const parsed = JSON.parse(Buffer.from(cursor.trim(), 'base64url').toString('utf8')) as Record<string, unknown>;
+      const nextOffset = parsed.nextOffset;
+      if (
+        parsed.k !== 'mem'
+        || parsed.f !== scopeDigest
+        || typeof parsed.sig !== 'string'
+        || typeof nextOffset !== 'number'
+        || !Number.isSafeInteger(nextOffset)
+        || nextOffset < 0
+        || nextOffset >= events.length
+      ) {
+        throw new Error();
+      }
+      const actual = Buffer.from(parsed.sig);
+      const expected = Buffer.from(signOffset(nextOffset));
+      if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) throw new Error();
+      safeOffset = nextOffset;
+    } catch {
+      throw Error(bt('usage.err.snapshot_expired'));
+    }
+  }
+
+  const safeLimit = Math.min(500, Math.max(1, Math.floor(limit) || 200));
+  const pricingSource = rawPricing ?? prices;
+  const rows = events.slice().reverse().slice(safeOffset, safeOffset + safeLimit).map((e) => {
+    const rawModel = e.model;
+    const thinkingEffort =
+      normalizeThinkingEffort(e.thinking_effort)
+      ?? (rawModel ? extractThinkingEffort(rawModel) : undefined);
+    const resolvedModel = resolveDatabaseModelFullName(rawModel, null);
+    const price = resolvePricing(pricingSource, resolvedModel, e.timestamp_seconds);
+    const cost = resolveCost(e, price);
+    const env = normalizeEventEnvironment(e);
+    const outputTpsRaw = computeEventOutputTps(e);
+    const outputTps = outputTpsRaw !== null ? roundOutputTps(outputTpsRaw) : null;
+    const {
+      event_key: _key,
+      source_id: _source,
+      legacy_event_key: _legacy,
+      db_file: _dbFile,
+      trajectory_id: _traj,
+      execution: _exec,
+      thinking_effort: _rawEffort,
+      ...publicEvent
+    } = e as LedgerEvent;
+    return {
+      ...publicEvent,
+      model: resolvedModel,
+      ...(thinkingEffort ? { thinking_effort: thinkingEffort } : {}),
+      ...(outputTps !== null ? { output_tps: outputTps } : {}),
+      environment_kind: env.kind,
+      environment_id: env.id,
+      environment_label: env.label,
+      account_email: e.account_email ?? null,
+      account_confidence: e.account_confidence ?? 'unknown',
+      estimated_usd: cost,
+      priced: cost !== null,
+    };
+  });
+
+  const hasMore = safeOffset + rows.length < events.length;
+  const nextOffset = safeOffset + rows.length;
+  const nextCursor = hasMore
+    ? Buffer.from(JSON.stringify({ k: 'mem', nextOffset, f: scopeDigest, sig: signOffset(nextOffset) }), 'utf8').toString('base64url')
+    : null;
+
+  return {
+    rows,
+    total: events.length,
+    offset: safeOffset,
+    limit: safeLimit,
+    next_cursor: nextCursor,
+    has_more: hasMore,
+    generated_at: summary.generated_at,
+    snapshot_id: summary.snapshot_id,
+    availability: summary.availability,
+    scope: summary.scan_scope_description,
+  };
+}
+
+export function computeUsageEventsDigest(
+  events: readonly GenerationEvent[],
+  rateLocks: Record<string, { usd: number; price: ApiPricing }>,
+): string {
+  const hash = createHash('sha256');
+  for (const ev of events) {
+    hash.update(
+      `${ev.model}|${ev.thinking_effort ?? ''}|${ev.timestamp_seconds}|${ev.input_tokens}|${ev.output_tokens}|${ev.cached_tokens}|${ev.cache_write_tokens ?? 0}|${ev.total_tokens}|${ev.streaming_duration_seconds ?? ''}|${ev.ttft_seconds ?? ''}\n`,
+    );
+    hash.update(`locked-cost:${ev.event_key ? rateLocks[ev.event_key]?.usd ?? 'unpriced' : 'unpriced'}\n`);
+  }
+  return hash.digest('hex');
+}
