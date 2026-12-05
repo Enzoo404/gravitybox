@@ -258,10 +258,12 @@ export class CdpSessionManager {
           if (inspected?.version) status.appVersion = inspected.version;
           if (this.deps.isObserveOnly()) {
             this.deps.publish('paused', this.deps.t('status.paused_keep'));
+            this.retry(60_000);
           } else {
             this.deps.publish('debug-port-missing', this.deps.t('status.debug_port_missing'));
+            // 指数退避（1s → 2s → 4s → ... → 30s），同时 DevToolsActivePort FSWatcher 仍可毫秒级即时唤醒
+            this.retry();
           }
-          this.retry(3000);
           return;
         }
         if (this.deps.isObserveOnly()) {
@@ -286,9 +288,24 @@ export class CdpSessionManager {
         this.browser = undefined;
         return;
       }
-      browser.on('Target.targetCreated', () => this.scheduleSync());
-      browser.on('Target.targetInfoChanged', () => this.scheduleSync());
-      browser.on('Target.targetDestroyed', () => this.scheduleSync());
+      browser.on('Target.targetCreated', (params?: { targetInfo?: { type?: string } }) => {
+        if (params?.targetInfo?.type && params.targetInfo.type !== 'page') return;
+        this.scheduleSync();
+      });
+      browser.on('Target.targetInfoChanged', (params?: { targetInfo?: { targetId?: string; type?: string; url?: string } }) => {
+        const info = params?.targetInfo;
+        if (info?.type && info.type !== 'page') return;
+        if (info?.targetId && typeof info.url === 'string') {
+          const existing = this.pages.get(info.targetId);
+          // 仅标题变化（如流式标题刷新）但 URL 未变时跳过重型 /json/list + Target.getTargets 同步
+          if (existing && existing.url === info.url) return;
+        }
+        this.scheduleSync();
+      });
+      browser.on('Target.targetDestroyed', (params?: { targetId?: string }) => {
+        if (params?.targetId && !this.pages.has(params.targetId) && !this.pendingRemoteTargets.has(params.targetId)) return;
+        this.scheduleSync();
+      });
       browser.on('disconnected', () => {
         void this.disconnectPages();
         this.browser = undefined;
@@ -385,9 +402,15 @@ export class CdpSessionManager {
             if (target.url !== session.url) {
               let prevOrigin = '';
               let nextOrigin = '';
+              let prevIsFixture = false;
+              let nextIsFixture = false;
               try {
-                prevOrigin = new URL(session.url).origin;
-                nextOrigin = new URL(target.url).origin;
+                const prevU = new URL(session.url);
+                const nextU = new URL(target.url);
+                prevOrigin = prevU.origin;
+                nextOrigin = nextU.origin;
+                prevIsFixture = prevU.pathname === '/fixture';
+                nextIsFixture = nextU.pathname === '/fixture';
               } catch {}
               session.url = target.url;
               if (session.sourceKind === 'remote' && prevOrigin !== nextOrigin) {
@@ -405,7 +428,10 @@ export class CdpSessionManager {
                 if (nextOrigin) this.deps.onTargetOriginChanged(id, nextOrigin);
                 this.remoteRegistry.upsertConnectedRemoteSession(session);
               }
-              if (!this.deps.isObserveOnly()) await this.refreshRegistration(session);
+              // 生产环境 SPA 同 origin 切换对话路径无需经 CDP WS 重传整本词典与引擎脚本
+              if (!this.deps.isObserveOnly() && (prevOrigin !== nextOrigin || prevIsFixture !== nextIsFixture)) {
+                await this.refreshRegistration(session);
+              }
             }
             await this.deps.onQueueBootstrap(session, false);
           } catch {

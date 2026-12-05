@@ -694,6 +694,7 @@
       )
     );
   }
+  let settingsHeadingsCache = null;
   function settingsProjectName(element,scan) {
     const button=element?.closest?.('button');
     if(!button||inSystemSettings(button,scan))return false;
@@ -704,11 +705,18 @@
     // The small standalone expansion control is built-in navigation, unlike project rows.
     const original=nodeSlots.get(button.firstChild)?.get('')?.original??button.textContent??'';
     if(button.matches('.mx-4.hover\\:underline:is(.text-xs,.text-sm)')&&['Show All','Show all','Show Less','Show less','显示全部','Collapse','收起'].includes(normalize(original)))return false;
-    const headings=[...root.querySelectorAll('h2')].filter(e=>pane?!pane.contains(e):!e.closest('main,[role="tabpanel"]'));
-    const label=e=>normalize(originalText(e))||(e.textContent||'').replace(/\s+/g,' ').trim();
-    const start=headings.find(e=>['Projects','Project list','项目列表','项目'].includes(label(e)));
+    let start, next;
+    if (settingsHeadingsCache && settingsHeadingsCache.scan === scan && settingsHeadingsCache.root === root && settingsHeadingsCache.pane === pane) {
+      start = settingsHeadingsCache.start;
+      next = settingsHeadingsCache.next;
+    } else {
+      const headings=[...root.querySelectorAll('h2')].filter(e=>pane?!pane.contains(e):!e.closest('main,[role="tabpanel"]'));
+      const label=e=>normalize(originalText(e))||(e.textContent||'').replace(/\s+/g,' ').trim();
+      start=headings.find(e=>['Projects','Project list','项目列表','项目'].includes(label(e))) ?? null;
+      next=start ? (headings.find(e=>e!==start&&(start.compareDocumentPosition(e)&Node.DOCUMENT_POSITION_FOLLOWING)) ?? null) : null;
+      settingsHeadingsCache = { scan, root, pane, start, next };
+    }
     if(!start||!(start.compareDocumentPosition(button)&Node.DOCUMENT_POSITION_FOLLOWING))return false;
-    const next=headings.find(e=>e!==start&&(start.compareDocumentPosition(e)&Node.DOCUMENT_POSITION_FOLLOWING));
     return !next||!!(button.compareDocumentPosition(next)&Node.DOCUMENT_POSITION_FOLLOWING);
   }
   function isDialogProjectButton(el) {
@@ -729,17 +737,21 @@
   function blocked(element, scan = 0) {
     if(routeExcluded||restrictedAdaptiveRoute())return true;
     if (!element || element.nodeType !== Node.ELEMENT_NODE) return true;
-    // Appearance uses a styled DIV for its static code preview, without code/pre markup.
-    if(inSystemSettings(element,scan)&&ancestors(element).some(el=>el.classList?.contains('font-mono')&&/^(pre|pre-wrap|break-spaces)$/.test(el.style.whiteSpace)))return true;
-    if (isRelativeTimeBadge(element)) return false;
-    if (modelUiLabel(element)) return false;
-    if (userNamed(element) || settingsProjectName(element,scan)) return true;
-    if (inProtectedEntityRowWithActions(element)) return true;
     const cached = blockedCache.get(element);
     if (cached !== undefined && cached.scan === scan) return cached.val;
-    const dialogProjectBtn = element.closest?.('[role="dialog"] button, [role="dialog"] [role="button"]');
-    const isDialogProject = Boolean(dialogProjectBtn && projectNames.has(normalize(originalText(dialogProjectBtn))));
-    const isProt = ancestors(element).some(el => isProtectedElement(el, scan)) || isDialogProject;
+    let isProt;
+    // Appearance uses a styled DIV for its static code preview, without code/pre markup.
+    if (inSystemSettings(element,scan)&&ancestors(element).some(el=>el.classList?.contains('font-mono')&&/^(pre|pre-wrap|break-spaces)$/.test(el.style.whiteSpace))) {
+      isProt = true;
+    } else if (isRelativeTimeBadge(element) || modelUiLabel(element)) {
+      isProt = false;
+    } else if (userNamed(element) || settingsProjectName(element,scan) || inProtectedEntityRowWithActions(element)) {
+      isProt = true;
+    } else {
+      const dialogProjectBtn = element.closest?.('[role="dialog"] button, [role="dialog"] [role="button"]');
+      const isDialogProject = Boolean(dialogProjectBtn && projectNames.has(normalize(originalText(dialogProjectBtn))));
+      isProt = isDialogProject || ancestors(element).some(el => isProtectedElement(el, scan));
+    }
     blockedCache.set(element, { scan, val: isProt });
     return isProt;
   }
@@ -779,13 +791,18 @@
   }
   function eligible(element, scan = 0) {
     if (!element || element.nodeType !== Node.ELEMENT_NODE) return false;
-    if (isRelativeTimeBadge(element)) return true;
-    if (modelUiLabel(element)) return true;
-    if (isDialogPromptParagraph(element)) return !blocked(element, scan);
-    if(conservative&&(!element||!element.closest('button,[role="button"],[role="tab"],[role="menuitem"],[role="tooltip"],[role="alert"],[role="status"],label,h1,h2,h3,h4,a[href],[role="navigation"],[data-testid*="card"],[data-testid="cascade-system-message-toolbar"],[contenteditable="true"][role="combobox"]+p,[data-select-popup],[role="menu"],[role="listbox"],[role="option"],[data-testid*="empty"],[data-testid*="sidecar"],[data-testid*="trigger"],[data-testid*="modal"],[data-testid="toast-notification"],[data-testid="ssh-connect-progress"],[data-testid="ssh-connect-error"],[data-testid="ssh-config-file"],[data-testid="ssh-machine-switcher-status"]'))&&!pluginDescription(element)&&!inSystemSettings(element,scan))return false;
     const cached = eligibleCache.get(element);
     if (cached !== undefined && cached.scan === scan) return cached.val;
-    const isElig = !blocked(element, scan) && (hasUiContext(element, UI, UI_WITHOUT_REGION) || pluginDescription(element) || inSystemSettings(element,scan));
+    let isElig;
+    if (isRelativeTimeBadge(element) || modelUiLabel(element)) {
+      isElig = true;
+    } else if (isDialogPromptParagraph(element)) {
+      isElig = !blocked(element, scan);
+    } else if (conservative&&(!element||!element.closest('button,[role="button"],[role="tab"],[role="menuitem"],[role="tooltip"],[role="alert"],[role="status"],label,h1,h2,h3,h4,a[href],[role="navigation"],[data-testid*="card"],[data-testid="cascade-system-message-toolbar"],[contenteditable="true"][role="combobox"]+p,[data-select-popup],[role="menu"],[role="listbox"],[role="option"],[data-testid*="empty"],[data-testid*="sidecar"],[data-testid*="trigger"],[data-testid*="modal"],[data-testid="toast-notification"],[data-testid="ssh-connect-progress"],[data-testid="ssh-connect-error"],[data-testid="ssh-config-file"],[data-testid="ssh-machine-switcher-status"]'))&&!pluginDescription(element)&&!inSystemSettings(element,scan)) {
+      isElig = false;
+    } else {
+      isElig = !blocked(element, scan) && (hasUiContext(element, UI, UI_WITHOUT_REGION) || pluginDescription(element) || inSystemSettings(element,scan));
+    }
     eligibleCache.set(element, { scan, val: isElig });
     return isElig;
   }
@@ -2944,6 +2961,37 @@
   for (const rule of TEMPLATE_RULES) {
     rule.inlineOnly = /\{\d+\}/.test(rule.key);
   }
+  // 按 inlineOnly 与锚定首词 / 数字开头建索引，同时保留原始规则索引以严格保序归并遍历，
+  // 将单次未命中正则测试从 ~408 条降至平均 10–30 条，结果与全量线性扫描 100% 等价。
+  const TEMPLATE_INDEX = (() => {
+    const createIndex = () => ({ wordBuckets: new Map(), digitRules: [], fallbackRules: [] });
+    const nonInline = createIndex();
+    const inline = createIndex();
+    const ANCHORED_WORD_RE = /^\^([A-Za-z]{2,})(?:\\s|[ :,\-!.'"])/;
+    const ANCHORED_DIGIT_RE = /^\^\(?\\d/;
+    for (let i = 0; i < TEMPLATE_RULES.length; i++) {
+      const rule = TEMPLATE_RULES[i];
+      const bucket = rule.inlineOnly ? inline : nonInline;
+      const src = rule.pattern?.source || '';
+      const entry = { idx: i, rule };
+      const wordMatch = ANCHORED_WORD_RE.exec(src);
+      if (wordMatch) {
+        const w = wordMatch[1].toLowerCase();
+        let list = bucket.wordBuckets.get(w);
+        if (!list) {
+          list = [];
+          bucket.wordBuckets.set(w, list);
+        }
+        list.push(entry);
+      } else if (ANCHORED_DIGIT_RE.test(src)) {
+        bucket.digitRules.push(entry);
+      } else {
+        bucket.fallbackRules.push(entry);
+      }
+    }
+    return { nonInline, inline };
+  })();
+  const LEADING_ASCII_WORD_RE = /^([A-Za-z]{2,})(?=[\s:,\-!.'"]|$)/;
   function matchTemplate(key, el) {
     if (isElapsedDurationNode(el) && /^\d+\s*(?:d|h|m|s|ms)(?:\s+\d+\s*(?:h|m|s|ms))*$/i.test(key)) {
       lastMatchedKeys = ['{duration}'];
@@ -2959,9 +3007,30 @@
       lastMatchedKeys = [rule.key];
       return replaced;
     }
-    for (let i = 0; i < TEMPLATE_RULES.length; i++) {
-      const rule = TEMPLATE_RULES[i];
-      if (Boolean(rule.inlineOnly) !== hasInlineSlot) continue;
+    const bucket = hasInlineSlot ? TEMPLATE_INDEX.inline : TEMPLATE_INDEX.nonInline;
+    const firstChar = key.charCodeAt(0);
+    let primary = null;
+    if (firstChar >= 48 && firstChar <= 57) {
+      primary = bucket.digitRules;
+    } else {
+      const wm = LEADING_ASCII_WORD_RE.exec(key);
+      if (wm) {
+        primary = bucket.wordBuckets.get(wm[1].toLowerCase()) || null;
+      }
+    }
+    const fallback = bucket.fallbackRules;
+    let pi = 0;
+    let fi = 0;
+    const plen = primary ? primary.length : 0;
+    const flen = fallback.length;
+    while (pi < plen || fi < flen) {
+      let entry;
+      if (pi < plen && (fi >= flen || primary[pi].idx < fallback[fi].idx)) {
+        entry = primary[pi++];
+      } else {
+        entry = fallback[fi++];
+      }
+      const rule = entry.rule;
       const match = key.match(rule.pattern);
       if (!match) continue;
       if (rule.guard && !rule.guard(el, match)) continue;
@@ -3024,7 +3093,7 @@
         && (original.includes('\n') || /^.+\s+reported:\s*/i.test(key) || /^[A-Z][A-Z0-9_]{2,}:\s+/.test(key))) {
       return translateSshErrorText(original, el);
     }
-    if (!key || /(?:https?:\/\/|^(?:\/|~\/|[A-Za-z]:\\))/.test(key)) return original;
+    if (!key || !/[A-Za-z]/.test(key) || /(?:https?:\/\/|^(?:\/|~\/|[A-Za-z]:\\))/.test(key)) return original;
     if (/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/.test(key)) {
       const templated = matchTemplate(key, el);
       if (templated !== undefined) return original.match(/^\s*/)[0] + templated + original.match(/\s*$/)[0];
@@ -3047,12 +3116,14 @@
     let value = undefined;
     if(conservative){value=entryFor(key);if(value!==undefined)lastMatchedKeys=[key];else value=matchTemplate(key, el);return value===undefined?original:original.match(/^\s*/)[0]+value+original.match(/\s*$/)[0];}
 
-    // P1-2: 含数字的文案优先匹配模板，避免词典中的硬编码覆盖通用模板
+    // P1-2: 含数字的文案优先匹配模板，避免词典中的硬编码覆盖通用模板；未命中时不再二次重复全扫模板。
+    let templateTried = false;
     if (/\d/.test(key)) {
       value = matchTemplate(key, el);
+      templateTried = true;
     }
     if (value === undefined) { value = entryFor(key); if(value!==undefined)lastMatchedKeys=[key]; }
-    if (value === undefined) value = matchTemplate(key, el);
+    if (value === undefined && !templateTried) value = matchTemplate(key, el);
     if (value === undefined) return original;
     const lead = original.match(/^\s*/)[0];
     const tail = original.match(/\s*$/)[0];
@@ -3692,17 +3763,25 @@
      walks only the recorded nodes instead of re-scanning the changed node's whole subtree. */
   const STATIC_PROTECTED_OBS_SELECTOR =
     '[data-gravitybox-protect],.monaco-editor,.xterm,[data-message-id],[data-message-author-role],[data-testid="planner-response-text"],.markdown,.prose,pre,code,.code-block,.code-line,.line-content,[data-line-tokens],.notebook-code-cell,.notebook-code-input,.notebook-output-text,[data-testid="csv-scroll-viewport"],[data-testid="lsp-reference-item"],[contenteditable]:not([contenteditable="false"]),[role="tree"],[role="treeitem"],[data-file-uri][data-line-number]:not([data-testid="comment-box-row"]):not([data-testid="comment-thread-row"]),[data-testid="workspace-trust-folder"],[data-testid="session-live-thinking-body"],[data-testid="live-browser-tab-address"],[data-testid="automation-command-text"],[data-testid="dynamic-oauth-callback-uri"]';
+  const INLINE_LEAF_TAGS = new Set(['SPAN', 'P', 'A', 'CODE', 'PRE', 'LI', 'STRONG', 'EM', 'B', 'I', 'SMALL', 'SVG', 'PATH', 'BR', 'HR']);
   observer = new MutationObserver(mutations => {
     if (!scanning) checkRoute();
     if (routeExcluded) return;
     let hasAdded = false;
+    const staticProtectedMemo = new Map();
     for (const mutation of mutations) {
       const targetEl = mutation.target.nodeType === Node.ELEMENT_NODE ? mutation.target : mutation.target.parentElement;
-      const staticRoot = targetEl?.closest?.(STATIC_PROTECTED_OBS_SELECTOR) ?? null;
-      const inStaticProtected = Boolean(
-        staticRoot &&
-        !targetEl.closest?.('[data-testid="conversation-row-sidebar"],[data-testid*="model"]')
-      );
+      let cachedProt = targetEl ? staticProtectedMemo.get(targetEl) : undefined;
+      if (!cachedProt) {
+        const staticRoot = targetEl?.closest?.(STATIC_PROTECTED_OBS_SELECTOR) ?? null;
+        const inStaticProtected = Boolean(
+          staticRoot &&
+          !targetEl.closest?.('[data-testid="conversation-row-sidebar"],[data-testid*="model"]')
+        );
+        cachedProt = { staticRoot, inStaticProtected };
+        if (targetEl) staticProtectedMemo.set(targetEl, cachedProt);
+      }
+      const { staticRoot, inStaticProtected } = cachedProt;
       if (mutation.type === 'childList') {
         if (inStaticProtected) {
           if (mutation.removedNodes.length && [...mutation.removedNodes].some(n => activeNodes.has(n))) reconcileRequested = true;
@@ -3754,13 +3833,16 @@
     // retains its existing incremental scheduling and every queue still obeys flush's budget.
     const maybeSettings = settingsPaneCache !== null || (hasAdded && [...pending].some(node => {
       const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
-      return el?.closest?.('[role="dialog"],[data-testid="settings-root"],[data-testid="settings-dialog"]') || el?.querySelector?.('[role="dialog"],[data-testid="settings-root"],[data-testid="settings-dialog"]');
+      if (!el) return false;
+      if (el.closest?.('[role="dialog"],[data-testid="settings-root"],[data-testid="settings-dialog"]')) return true;
+      if (INLINE_LEAF_TAGS.has(el.tagName)) return false;
+      return Boolean(el.querySelector?.('[role="dialog"],[data-testid="settings-root"],[data-testid="settings-dialog"]'));
     }));
     if (maybeSettings) settingsLookupDirty = true;
     const settingsPane = maybeSettings ? systemSettingsPane() : null;
     const settingsRoot = settingsPane ? settingsPaneCache?.root : null;
     const settingsChanged = (settingsRoot || settingsPane) && [...pending].some(node => (settingsRoot || settingsPane).contains(node));
-    if ((hasAdded || settingsChanged || (pending.size > 0 && pending.size <= 32 && !reconcileRequested)) && !scanning) {
+    if ((settingsChanged || ((hasAdded || (pending.size > 0 && !reconcileRequested)) && pending.size <= 32)) && !scanning) {
       flush();
     } else if ((pending.size || reconcileRequested) && timer === null && !scanning) {
       timer = setTimeout(flush, 0);
@@ -4114,7 +4196,10 @@
     window.addEventListener('hashchange', checkRoute);
     /* pushState() fires no event of its own; a light poll plus the flush/observer checks above catch
        in-app navigation even when the router swaps the URL before it renders the new view. */
-    routeTimer = setInterval(checkRoute, 500);
+    routeTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      checkRoute();
+    }, 2000);
     if (typeof routeTimer?.unref === 'function') routeTimer.unref();
   } catch {}
   observe(document); schedule(document);

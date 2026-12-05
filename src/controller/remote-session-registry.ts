@@ -342,11 +342,21 @@ export class RemoteSessionRegistry {
     const observedAtMs = params.observedAtMs ?? Date.now();
     const quotaIncluded = params.quotaIncluded !== false;
     let updated = false;
+    let versionDirty = false;
     for (const entry of this.remoteSessions.values()) {
       if (entry.state === 'disconnected') continue;
       if (entry.environmentId !== params.environmentId && (!params.remoteKey || entry.remoteKey !== params.remoteKey)) {
         continue;
       }
+      const prevState = entry.state;
+      const prevEmail = entry.email;
+      const prevName = entry.name;
+      const prevTier = entry.tier;
+      const prevAccountType = entry.accountType;
+      const prevLastError = entry.lastError;
+      const prevMatchedLocal = entry.matchedLocalAccountId;
+      const prevQuotaSig = quotaIncluded ? JSON.stringify(entry.quota ?? null) : '';
+
       entry.state = 'connected';
       entry.probing = false;
       entry.disconnectedAt = null;
@@ -368,8 +378,21 @@ export class RemoteSessionRegistry {
         entry.quotaOverview = params.getQuotaOverview(entry.quota, observedAtMs);
       }
       updated = true;
+      const nextQuotaSig = quotaIncluded ? JSON.stringify(entry.quota ?? null) : '';
+      if (
+        prevState !== entry.state ||
+        prevEmail !== entry.email ||
+        prevName !== entry.name ||
+        prevTier !== entry.tier ||
+        prevAccountType !== entry.accountType ||
+        prevLastError !== entry.lastError ||
+        prevMatchedLocal !== entry.matchedLocalAccountId ||
+        prevQuotaSig !== nextQuotaSig
+      ) {
+        versionDirty = true;
+      }
     }
-    if (updated) {
+    if (versionDirty) {
       this.remoteObservedVersion++;
     }
     return updated;

@@ -118,6 +118,7 @@ export type PageSession = {
   url: string;
   languageMode?: string;
   upstreamLocale?: string | null;
+  upstreamNativeLocalized?: boolean;
   detaching?: boolean;
   sourceKind?: WindowSourceKind;
   remoteKey?: string;

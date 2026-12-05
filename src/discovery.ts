@@ -218,7 +218,7 @@ export async function inspectBundle(appPath: string): Promise<{ version: string;
         ) {
           const sig = await execute('/usr/bin/codesign', ['-dv', appPath]);
           if (sig.stderr.includes('TeamIdentifier=EQHXZ8M8AV')) {
-            cached.expiresAt = Date.now() + 120_000;
+            cached.expiresAt = Date.now() + 1_800_000;
             return cached.value;
           }
         }

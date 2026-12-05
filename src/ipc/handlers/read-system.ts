@@ -243,7 +243,6 @@ export async function handleSystemReadCommand(
         },
         getRemoteSessions: () => ctx.toRemoteQuotaCandidates(ctx.controller.getRemoteSessionsSnapshot()),
       }),
-      ctx.buildRemoteSessionsPayload().catch(() => []),
     ]);
     const dashAvailEnvs = Array.isArray(aggregate.usage?.availableEnvironments)
       ? (aggregate.usage.availableEnvironments as AvailableEnvironmentUsageOption[])

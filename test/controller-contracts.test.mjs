@@ -1023,5 +1023,101 @@ describeContractGroup("连接与控制 · debug-port-missing", { concurrency: fa
       await ctrl.stop();
     }
   });
+
+  test('D10-1 & D10-2 & O3: 汉化故障硬隔离保 HUD、官中自动避让与切回英文恢复、SPA 路径共享启动脚本缓存', async () => {
+    const { isUpstreamNativeChinese } = await import('../dist/controller.js');
+    assert.equal(isUpstreamNativeChinese('zh-CN'), true);
+    assert.equal(isUpstreamNativeChinese('zh_Hans'), true);
+    assert.equal(isUpstreamNativeChinese('zh'), true);
+    assert.equal(isUpstreamNativeChinese('en-US'), false);
+    assert.equal(isUpstreamNativeChinese(null), false);
+
+    const ctrl = new Controller({
+      appPath: '/tmp/gb-d10-nonexistent.app',
+      profile: '/tmp/gb-d10-profile',
+      dictionary: dictionaryFromEntries({ Settings: '设置' }),
+      locale: 'zh-Hans',
+      hasTargetDictionary: true,
+      initiallyPaused: false,
+      hudEnabled: true,
+      fixture: { port: 19998, origin: 'http://127.0.0.1:19998' },
+      discoverEndpoint: async () => undefined,
+      isAppRunning: async () => false,
+      onStatus: () => {},
+    });
+    ctrl.engine = '/*__ENGINE_MARKER__*/';
+    ctrl.runtimeId = 'eng-d10';
+    ctrl.hudRuntime = '/*__HUD_RUNTIME_MARKER__*/';
+    ctrl.hudRuntimeId = 'hud-d10';
+
+    // 1. O3: 非 /fixture 生产 SPA 对话路径切换复用同一份 bootEngine 脚本缓存（避免重传 150KB+ 词典）
+    const bootA = ctrl.localization.bootEngine('https://antigravity.local/c/11111111-2222-3333-4444-555555555555');
+    const bootB = ctrl.localization.bootEngine('https://antigravity.local/c/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+    assert.equal(bootA, bootB, '同 origin 的 SPA 对话路径切换必须复用完全一致的 bootEngine 缓存脚本');
+
+    // 2. D10-2: 探测到宿主 <html lang="zh-CN"> 时自动退让为纯 HUD 零词典模式（跳过汉化引擎引导）
+    let langVal = 'zh-CN';
+    let hudOnlyBootCount = 0;
+    let locBootCount = 0;
+    let locShouldThrow = false;
+    ctrl.hud.bootstrapHudOnlySession = async (session) => {
+      hudOnlyBootCount++;
+      session.contextId = 42;
+    };
+    ctrl.hud.attachBridge = async () => {};
+    ctrl.hud.ensureMounted = async () => {};
+    ctrl.localization.bootstrapSession = async (session) => {
+      locBootCount++;
+      if (locShouldThrow) throw new Error('upstream /main.js 404');
+      session.contextId = 42;
+      return { contextId: 42, navGeneration: 0 };
+    };
+    const mockSession = {
+      targetId: 't-d10',
+      url: 'http://127.0.0.1:19998/fixture',
+      contextId: 42,
+      navigationGeneration: 0,
+      sourceKind: 'local',
+      updateChain: Promise.resolve(),
+      cdp: {
+        send: async (method) => {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main', url: 'http://127.0.0.1:19998/fixture' } } };
+          if (method === 'Page.createIsolatedWorld') return { executionContextId: 42 };
+          return {};
+        },
+        evaluate: async (expr) => {
+          if (expr.includes("getAttribute?.('lang')")) return langVal;
+          return undefined;
+        },
+        on: () => {},
+        close: () => {},
+      },
+    };
+    try {
+      ctrl.pages.set('t-d10', mockSession);
+      await ctrl.queueBootstrap(mockSession, false);
+      assert.equal(mockSession.upstreamNativeLocalized, true, '官中宿主必须标记 upstreamNativeLocalized');
+      assert.equal(locBootCount, 0, '官中宿主必须跳过汉化引擎引导');
+      assert.equal(hudOnlyBootCount, 1, '官中宿主必须自动退让至纯 HUD 独立通道');
+      ctrl.publish('connected', 'ok');
+      assert.equal(ctrl.snapshot().localizationState, 'disabled_by_locale');
+      assert.equal(ctrl.snapshot().hudState, 'active');
+
+      // 宿主切回英文 -> 自动恢复汉化引导
+      langVal = 'en';
+      await ctrl.queueBootstrap(mockSession, false);
+      assert.equal(mockSession.upstreamNativeLocalized, false, '宿主切回英文后必须解除官中避让');
+      assert.equal(locBootCount, 1, '切回英文后应自动恢复汉化引擎引导');
+
+      // 3. D10-1: 汉化引导抛错时硬隔离故障，仍自动降级挂载纯 HUD 独立通道
+      locShouldThrow = true;
+      const beforeHudFallback = hudOnlyBootCount;
+      await assert.rejects(() => ctrl.queueBootstrap(mockSession, false), /main\.js 404/);
+      assert.equal(hudOnlyBootCount, beforeHudFallback + 1, '汉化引导失败时必须自动降级独立挂载 HUD');
+    } finally {
+      ctrl.pages.clear();
+      await ctrl.stop();
+    }
+  });
 });
 

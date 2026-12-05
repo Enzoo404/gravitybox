@@ -108,6 +108,9 @@ function formatResetDurationEn(resetTime: string | number | null | undefined, no
  * 把英文配额描述里冻结的倒计时句子替换为按同一参考时刻重算的值，其余英文原文保持不变。
  * 覆盖 "in 4 hours, 29 minutes" / "in 4 hours" / "in 29 minutes" / "in 2 days" 等形态。
  */
+const REFRESH_RESET_DESC_RE =
+  /(\bin\s+)(?:\d+\s*(?:days?|hours?|minutes?|seconds?))(?:\s*(?:,|and)?\s*\d+\s*(?:days?|hours?|minutes?|seconds?))*/i;
+
 export function refreshResetDescription(
   description: string | null | undefined,
   resetTime: string | number | null | undefined,
@@ -116,10 +119,8 @@ export function refreshResetDescription(
   if (!description) return description ?? undefined;
   const fresh = formatResetDurationEn(resetTime, nowMs);
   if (!fresh) return description;
-  const duration = '(?:\\d+\\s*(?:days?|hours?|minutes?|seconds?))(?:\\s*(?:,|and)?\\s*\\d+\\s*(?:days?|hours?|minutes?|seconds?))*';
-  const pattern = new RegExp(`(\\bin\\s+)${duration}`, 'i');
-  if (!pattern.test(description)) return description;
-  return description.replace(pattern, `$1${fresh}`);
+  if (!REFRESH_RESET_DESC_RE.test(description)) return description;
+  return description.replace(REFRESH_RESET_DESC_RE, `$1${fresh}`);
 }
 
 export interface DeviceProfile {

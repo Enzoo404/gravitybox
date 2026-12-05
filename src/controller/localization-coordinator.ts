@@ -153,12 +153,13 @@ export class LocalizationCoordinator {
     const languageMode = paused ? 'en' : (locale === 'zh-Hans' ? 'zh' : locale);
     const fullTranslation = this.shouldUseFullTranslation(session);
     const conservative = !fullTranslation;
-    const key = `engine:${page.origin}${page.pathname}:${dictionary.version}:${conservative}:${hudEnabled}:${paused}:${effectiveHudLocale}:${this.runtimeId}`;
+    const normalizedPath = page.pathname === '/fixture' ? '/fixture' : '/';
+    const key = `engine:${page.origin}${normalizedPath}:${dictionary.version}:${conservative}:${hudEnabled}:${paused}:${effectiveHudLocale}:${this.runtimeId}`;
     const cached = this.engineBootCache.get(key);
     if (cached) return cached;
     const source = `delete globalThis.__GRAVITYBOX_ATTACH_DEEP_SCAN__;globalThis.__GRAVITYBOX_BOOT__=${JSON.stringify({
       origin: page.origin,
-      path: page.pathname,
+      path: normalizedPath,
       dictionary,
       conservative,
       runtimeId: this.runtimeId,

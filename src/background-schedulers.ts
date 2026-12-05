@@ -189,6 +189,7 @@ export class QuotaRefreshScheduler {
   private autoQuotaRefreshCheckInFlight = false;
   private lastAutoQuotaRefreshStartAt = 0;
   private lastAutoQuotaRefreshIntervalMinutes = 0;
+  private nextLocalAccountCheckAtMs = 0;
   private lastObservedAutoQuotaRefreshMinutes: number;
   private startupQuotaRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   private periodicQuotaRefreshTimer: ReturnType<typeof setInterval> | undefined;
@@ -297,10 +298,14 @@ export class QuotaRefreshScheduler {
         if (!isAutoRefreshStillValid()) return;
 
         if (!autoIntervalDue || this.deps.hasRunningTask()) return;
+        if (nowMs < this.nextLocalAccountCheckAtMs) return;
         const index = await this.deps.accountsManager.loadIndex();
         if (!isAutoRefreshStillValid()) return;
         const enabledSummaries = index.accounts.filter(acc => !acc.disabled);
-        if (enabledSummaries.length === 0) return;
+        if (enabledSummaries.length === 0) {
+          this.nextLocalAccountCheckAtMs = nowMs + 60_000;
+          return;
+        }
         const intervalSec = minutes * 60;
         const identity = await this.deps.resolveActiveIdentityForIpc();
         if (!isAutoRefreshStillValid()) return;
@@ -311,6 +316,7 @@ export class QuotaRefreshScheduler {
             .map(s => s.email!.trim().toLowerCase()),
         );
         let hasOverdueAccount = false;
+        let earliestNextDueMs = Number.POSITIVE_INFINITY;
         for (const summary of enabledSummaries) {
           if (!isAutoRefreshStillValid()) return;
           const saved = await this.deps.accountsManager.getAccount(summary.id).catch(() => null);
@@ -331,11 +337,22 @@ export class QuotaRefreshScheduler {
           if (standbyStatus.canBackgroundRefresh) {
             if (!lastUpdated || nowSec - lastUpdated >= intervalSec) {
               hasOverdueAccount = true;
+            } else {
+              earliestNextDueMs = Math.min(earliestNextDueMs, (lastUpdated + intervalSec) * 1000);
             }
           }
         }
-        if (!hasOverdueAccount || !isAutoRefreshStillValid()) return;
+        if (!hasOverdueAccount || !isAutoRefreshStillValid()) {
+          // 无到期账号时按最早到期时间或 60s 节流，避免每 30s 空转重读全盘账号文件
+          if (isAutoRefreshStillValid()) {
+            this.nextLocalAccountCheckAtMs = Number.isFinite(earliestNextDueMs)
+              ? Math.max(nowMs + 30_000, Math.min(earliestNextDueMs, nowMs + cooldownMs))
+              : nowMs + Math.min(cooldownMs, 60_000);
+          }
+          return;
+        }
         if (this.deps.hasRunningTask()) return;
+        this.nextLocalAccountCheckAtMs = 0;
         this.lastAutoQuotaRefreshStartAt = Date.now();
         this.lastAutoQuotaRefreshIntervalMinutes = minutes;
         this.deps.startQuotaRefreshTask({ shouldContinue: isAutoRefreshStillValid });
@@ -353,6 +370,7 @@ export class QuotaRefreshScheduler {
     }
     const minutes = this.deps.accountsManager.getConfiguredQuotaRefreshMinutes();
     if (minutes !== this.lastObservedAutoQuotaRefreshMinutes) {
+      this.nextLocalAccountCheckAtMs = 0;
       this.lastObservedAutoQuotaRefreshMinutes = minutes;
       this.autoQuotaRefreshEpoch += 1;
     }

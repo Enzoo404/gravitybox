@@ -45,6 +45,10 @@ export function normalizeUpstreamLocaleTag(raw: unknown): string | null {
   return UPSTREAM_LOCALE_TAG_RE.test(trimmed) ? trimmed : null;
 }
 
+export function isUpstreamNativeChinese(locale: string | null | undefined): boolean {
+  return typeof locale === 'string' && /^zh(?:$|[-_])/i.test(locale.trim());
+}
+
 export function deriveOrthogonalStatusStates(input: {
   mode: string;
   windows: number;
@@ -53,12 +57,13 @@ export function deriveOrthogonalStatusStates(input: {
   locale: string;
   hasTargetDictionary: boolean;
   isVerified: boolean;
+  upstreamNativeLocalized?: boolean;
 }): {
   connectionState: ConnectionState;
   localizationState: LocalizationState;
   hudState: HudState;
 } {
-  const { mode, windows, paused, hudEnabled, locale, hasTargetDictionary, isVerified } = input;
+  const { mode, windows, paused, hudEnabled, locale, hasTargetDictionary, isVerified, upstreamNativeLocalized } = input;
   let connectionState: ConnectionState;
   if (mode === 'stopped') connectionState = 'stopped';
   else if (mode === 'error') connectionState = 'error';
@@ -71,7 +76,7 @@ export function deriveOrthogonalStatusStates(input: {
   let localizationState: LocalizationState;
   if (mode === 'unsupported') localizationState = 'unsupported';
   else if (mode === 'legacy-blocked') localizationState = 'legacy_blocked';
-  else if (locale === 'en' || !hasTargetDictionary) localizationState = 'disabled_by_locale';
+  else if (upstreamNativeLocalized || locale === 'en' || !hasTargetDictionary) localizationState = 'disabled_by_locale';
   else if (paused) localizationState = 'paused';
   else if (mode === 'adaptive' || !isVerified) localizationState = 'adaptive';
   else localizationState = 'active';
@@ -350,6 +355,12 @@ export class Controller {
     const effectiveLocale = this.effectiveStatusLocale();
     const isVerified = this.localization.effectiveVerifiedStatus();
     const windowCount = this.sessions.pages.size;
+    const pages = [...this.sessions.pages.values()];
+    const localUpstreamLocale = pages.find(p => p.sourceKind !== 'remote' && p.upstreamLocale)?.upstreamLocale;
+    const anyUpstreamLocale = pages.find(p => p.upstreamLocale)?.upstreamLocale;
+    this.status.upstreamLocale = localUpstreamLocale ?? anyUpstreamLocale ?? null;
+    const allUpstreamNativeLocalized =
+      pages.length > 0 && pages.every(p => p.upstreamNativeLocalized === true);
     const orthogonal = deriveOrthogonalStatusStates({
       mode: this.status.mode,
       windows: windowCount,
@@ -358,14 +369,11 @@ export class Controller {
       locale: this.locale,
       hasTargetDictionary: this.hasTargetDictionary,
       isVerified,
+      upstreamNativeLocalized: allUpstreamNativeLocalized,
     });
     this.status.connectionState = orthogonal.connectionState;
     this.status.localizationState = orthogonal.localizationState;
     this.status.hudState = orthogonal.hudState;
-    const pages = [...this.sessions.pages.values()];
-    const localUpstreamLocale = pages.find(p => p.sourceKind !== 'remote' && p.upstreamLocale)?.upstreamLocale;
-    const anyUpstreamLocale = pages.find(p => p.upstreamLocale)?.upstreamLocale;
-    this.status.upstreamLocale = localUpstreamLocale ?? anyUpstreamLocale ?? null;
     this.status.translationEnabled = !this.paused;
     this.status.hudEnabled = this.hudEnabled;
     this.status.locale = effectiveLocale;
@@ -470,8 +478,19 @@ export class Controller {
       const normalized = normalizeUpstreamLocaleTag(raw);
       if (normalized) {
         session.upstreamLocale = normalized;
+      } else if (typeof raw === 'string' && raw.trim() === '') {
+        session.upstreamLocale = null;
       }
     } catch {}
+  }
+
+  private async ensureContextAndProbeUpstreamLocale(session: PageSession, frameId: string): Promise<string | null> {
+    if (!isValidExecutionContextId(session.contextId)) {
+      const created = await this.sessions.ensureIsolatedContext(session, frameId);
+      if (!created) return session.upstreamLocale ?? null;
+    }
+    await this.probeSessionUpstreamLocale(session);
+    return session.upstreamLocale ?? null;
   }
 
   /** @internal 四态页面引导入口（兼容测试直接调用） */
@@ -502,16 +521,62 @@ export class Controller {
           }
           await this.sessions.installObserveFocusListener(session);
           await this.probeSessionUpstreamLocale(session);
+          session.upstreamNativeLocalized = false;
           session.languageMode = 'en';
           return;
         }
         if (this.hudOnly) {
           await this.hud.bootstrapHudOnlySession(session, frame);
           await this.probeSessionUpstreamLocale(session);
+          session.upstreamNativeLocalized = false;
           return;
         }
+        // D10-2: 当宿主 Antigravity 已启用官方原生中文（<html lang="zh-*">）且本应用处于中文汉化态时，
+        // 自动退让为纯 HUD 零词典通道（跳过 /main.js 提取与 DOM 翻译），切回英文后自动恢复汉化。
+        if (!this.paused && this.locale === 'zh-Hans') {
+          const detectedUpstream = await this.ensureContextAndProbeUpstreamLocale(session, frame.id);
+          if (isUpstreamNativeChinese(detectedUpstream)) {
+            session.upstreamNativeLocalized = true;
+            session.languageMode = 'en';
+            if (isValidExecutionContextId(session.contextId)) {
+              await this.sessions.evaluateInIsolatedWorld(
+                session,
+                session.contextId,
+                session.navigationGeneration ?? 0,
+                '(() => { try { globalThis.__GRAVITYBOX_ENGINE_V1__?.stop?.(); delete globalThis.__GRAVITYBOX_ENGINE_V1__; } catch {} })()'
+              ).catch(() => {});
+            }
+            if (this.hudEnabled) {
+              await this.hud.bootstrapHudOnlySession(session, frame);
+            } else {
+              await this.sessions.installObserveFocusListener(session);
+            }
+            return;
+          }
+          session.upstreamNativeLocalized = false;
+        }
         try {
-          const ready = await this.localization.bootstrapSession(session, frame);
+          let ready: { contextId: number; navGeneration: number } | undefined;
+          let localizationError: unknown = null;
+          try {
+            ready = await this.localization.bootstrapSession(session, frame);
+          } catch (locErr) {
+            if (locErr instanceof StaleExecutionContextError) {
+              throw locErr;
+            }
+            localizationError = locErr;
+          }
+          // D10-1: 汉化引擎引导失败（例如上游改版致 /main.js 404 或 DOM 契约失效）时硬隔离故障边界，
+          // 确保独立 HUD 仍可零中断挂载运行。
+          if (localizationError !== null) {
+            if (this.hudEnabled) {
+              try {
+                await this.hud.bootstrapHudOnlySession(session, frame);
+                await this.probeSessionUpstreamLocale(session);
+              } catch {}
+            }
+            throw localizationError;
+          }
           if (!ready) {
             if (!session.detaching && !this.sessions.stopped && !this.dormant) this.sessions.scheduleSync(300);
             return;

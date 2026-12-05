@@ -287,7 +287,7 @@ export async function hasActiveAntigravitySshTunnel(
       timeout: 2500,
       maxBuffer: 16 * 1024 * 1024,
     });
-    const tunnels = parseSshTunnelProcesses(stdout, antigravityPid);
+    const tunnels = parseSshTunnelProcesses(stdout, antigravityPid, { includeDescendants: true });
     return { found: tunnels.length > 0, tunnels };
   } catch {
     return { found: false, tunnels: [] };

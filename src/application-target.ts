@@ -139,11 +139,24 @@ function assertStablePaths(appPath: string, profile?: string): void {
   }
 }
 
+const INSTALLED_CHANNELS_CACHE_TTL_MS = 30_000;
+let defaultInstalledChannelsCache: { checkedAtMs: number; value: InstalledChannelsInfo } | null = null;
+
 export function detectInstalledChannels(
   preferredChannel: ApplicationChannel = 'stable',
   applicationsDir?: string,
 ): InstalledChannelsInfo {
   applicationChannel(preferredChannel);
+  if (applicationsDir === undefined) {
+    const nowMs = Date.now();
+    if (defaultInstalledChannelsCache && nowMs - defaultInstalledChannelsCache.checkedAtMs < INSTALLED_CHANNELS_CACHE_TTL_MS) {
+      return {
+        channels: [...defaultInstalledChannelsCache.value.channels],
+        bothInstalled: defaultInstalledChannelsCache.value.bothInstalled,
+        effectiveChannel: defaultInstalledChannelsCache.value.effectiveChannel,
+      };
+    }
+  }
   let hasStable = false;
   if (applicationsDir !== undefined) {
     if (isWindows()) {
@@ -159,11 +172,18 @@ export function detectInstalledChannels(
   } else {
     hasStable = existsSync(join('/Applications', 'Antigravity.app'));
   }
-  return {
+  const result: InstalledChannelsInfo = {
     channels: hasStable ? ['stable'] : [],
     bothInstalled: false,
     effectiveChannel: 'stable',
   };
+  if (applicationsDir === undefined) {
+    defaultInstalledChannelsCache = {
+      checkedAtMs: Date.now(),
+      value: { channels: [...result.channels], bothInstalled: false, effectiveChannel: 'stable' },
+    };
+  }
+  return result;
 }
 
 /** Keep identity, executable, profile, and conversation storage bound to the target while unifying user-facing label and full feature support. */
