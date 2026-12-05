@@ -2191,7 +2191,7 @@ ${engine}`,auth.executionContextId);assert.equal(await cdp.evaluate('!!globalThi
 
     // P1-32: 重复注入引擎脚本不重复注册 focus 监听器
     await main.send('Page.bringToFront');
-    const engineCode = await readFile(join(root, 'runtime/engine.js'), 'utf8');
+    const engineCode = await readFile(join(root, 'dist/engine.js'), 'utf8');
     await main.evaluate(`(() => {
       globalThis.__p1FocusOrig = globalThis.__gravityboxWindowFocus;
       globalThis.__p1FocusCalls = 0;

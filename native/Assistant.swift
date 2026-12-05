@@ -77,15 +77,15 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     var privacyMaskAccounts: Bool { configuration?.value.privacyMaskAccounts ?? false }
     var item: NSStatusItem!
     var menuPanel: MenuFloatingPanel?
-    private var isClosingMenuPanel = false
-    private var menuPanelVisibilityGeneration = 0
-    private var menuPanelAnchorMaxY: CGFloat?
-    private(set) var menuPanelTargetSize: NSSize?
-    private var menuPanelResizeMotion: DesignMotion?
-    private var menuPanelFadeMotion: DesignMotion?
+    var isClosingMenuPanel = false
+    var menuPanelVisibilityGeneration = 0
+    var menuPanelAnchorMaxY: CGFloat?
+    var menuPanelTargetSize: NSSize?
+    var menuPanelResizeMotion: DesignMotion?
+    var menuPanelFadeMotion: DesignMotion?
     var isMenuPanelShown: Bool { menuPanel?.isVisible == true && !isClosingMenuPanel }
     var menuPanelController: MenuPanelController?
-    private var activeSheetControllers: [ObjectIdentifier: AnyObject] = [:]
+    var activeSheetControllers: [ObjectIdentifier: AnyObject] = [:]
     var window: NSWindow?
     var sidebar = NSTableView()
     let pillSelectionView = PillSelectionView()
@@ -139,11 +139,11 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     var usageAutoHealPendingPeriods = Set<String>()
     var singleAccountRefreshErrors: [String: String] = [:]
     var singleAccountRefreshNotices: [String: String] = [:]
-    private var popoverGlobalClickMonitor: Any?
-    private var popoverLocalClickMonitor: Any?
-    private var popoverLocalKeyMonitor: Any?
-    private var popoverWorkspaceObservers: [NSObjectProtocol] = []
-    private var popoverAppObservers: [NSObjectProtocol] = []
+    var popoverGlobalClickMonitor: Any?
+    var popoverLocalClickMonitor: Any?
+    var popoverLocalKeyMonitor: Any?
+    var popoverWorkspaceObservers: [NSObjectProtocol] = []
+    var popoverAppObservers: [NSObjectProtocol] = []
     var quotaRefreshStartedAt: Date?
     var recoveryAttempts = 0
     var autoRestartAttempts = 0
@@ -169,20 +169,20 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     var overviewEnvironmentKey: String = "all"
     var remoteSessions: [[String: Any]] = []
     var remoteQuotaRefreshing = false
-    private(set) var environmentsRevision: Int = 0
-    private(set) var lastEnvironmentsPayloadRevision: Int = -1
-    private var statusEnvironmentInstanceId: String?
-    private var statusEnvironmentRevision = -1
-    private(set) var focusedEnvironmentId: String = "local"
-    private(set) var backendEnvironmentNodes: [CanonicalHostEnvironment] = []
-    private(set) var hasAuthoritativeEnvironmentsPayload: Bool = false
-    private(set) var activeNodeScope: EnvironmentScope = .local
+    var environmentsRevision: Int = 0
+    var lastEnvironmentsPayloadRevision: Int = -1
+    var statusEnvironmentInstanceId: String?
+    var statusEnvironmentRevision = -1
+    var focusedEnvironmentId: String = "local"
+    var backendEnvironmentNodes: [CanonicalHostEnvironment] = []
+    var hasAuthoritativeEnvironmentsPayload: Bool = false
+    var activeNodeScope: EnvironmentScope = .local
     var activeNodeFollowFocus: Bool { !userPinnedContext }
-    private(set) var usageFilterScope: EnvironmentScope = .all
-    private(set) var usageAvailableEnvironments: [[String: Any]] = []
-    private(set) var usageEnvironmentShareById: [String: Double] = [:]
-    private(set) var isBreathing = false
-    private var breathingMotion: DesignMotion?
+    var usageFilterScope: EnvironmentScope = .all
+    var usageAvailableEnvironments: [[String: Any]] = []
+    var usageEnvironmentShareById: [String: Double] = [:]
+    var isBreathing = false
+    var breathingMotion: DesignMotion?
     var lastTaskRevision = -1
     var statusValue = LiveStatus()
     var taskRows: [[String: Any]] = []
@@ -193,8 +193,8 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     var pendingAutoQuotaRefresh = false
     var workspaceWakeObserver: NSObjectProtocol?
     var appBecomeActiveObserver: NSObjectProtocol?
-    private var pendingViewUpdateAfterPopUpMenu = false
-    private var popUpMenuCloseObserver: NSObjectProtocol?
+    var pendingViewUpdateAfterPopUpMenu = false
+    var popUpMenuCloseObserver: NSObjectProtocol?
     var lastResetOverdueRefreshByAccount: [String: (signature: String, at: Date)] = [:]
     var quotaStaleThresholdSeconds: TimeInterval {
         let minutes = configuration?.value.quotaRefreshMinutes ?? 0
@@ -212,9 +212,9 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     var backendStopCompleted = false
     let serviceFootnoteLabel = text("", size: 10.5, color: Design.secondary)
     var configSaveWorkItem: DispatchWorkItem?
-    private var rawLastOperationError: String?
-    private(set) var lastOperationError: String?
-    private var presentedError: String?
+    var rawLastOperationError: String?
+    var lastOperationError: String?
+    var presentedError: String?
     var lastAccountListFetchAt: Date = .distantPast
     var lastFetchedAccountsRevision = ""
     var lastObservedPricingRevision = ""
@@ -228,10 +228,10 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     var accountListInFlightLiveEmail = ""
     var accountListActiveWaiters: [(Result<[String: Any], Error>) -> Void] = []
     var accountListPendingWaiters: [(Result<[String: Any], Error>) -> Void] = []
-    private let stateWatchQueue = DispatchQueue(label: "local.gravitybox.state-watch", qos: .utility)
+    let stateWatchQueue = DispatchQueue(label: "local.gravitybox.state-watch", qos: .utility)
     var stateWatchWorkItem: DispatchWorkItem?
-    private let suppressLifecycleAutoQuitLock = NSLock()
-    private var _suppressLifecycleAutoQuitUntil: Date = .distantPast
+    let suppressLifecycleAutoQuitLock = NSLock()
+    var _suppressLifecycleAutoQuitUntil: Date = .distantPast
     var suppressLifecycleAutoQuitUntil: Date {
         get {
             suppressLifecycleAutoQuitLock.lock()
@@ -496,7 +496,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         return cachedAccounts.first.map { fusedAccount($0) }
     }
 
-    private var cachedBaseMenuIcon: NSImage?
+    var cachedBaseMenuIcon: NSImage?
     private weak var statusItemAttentionBadgeView: StatusItemAttentionDotView?
 
     private final class StatusItemAttentionDotView: NSView {
@@ -551,9 +551,9 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         return dotView
     }
 
-    private static let breathingOpacityAnimKey = "gb.statusItem.breatheOpacity"
+    static let breathingOpacityAnimKey = "gb.statusItem.breatheOpacity"
 
-    private func stopBreathingPulseAnimation(on button: NSButton, targetAlpha: CGFloat) {
+    func stopBreathingPulseAnimation(on button: NSButton, targetAlpha: CGFloat) {
         breathingMotion?.cancel()
         breathingMotion = nil
         button.layer?.removeAnimation(forKey: Self.breathingOpacityAnimKey)
@@ -651,7 +651,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         return controller
     }
 
-    private func attachMenuPanelContent(_ controller: MenuPanelController, to panel: MenuFloatingPanel) {
+    func attachMenuPanelContent(_ controller: MenuPanelController, to panel: MenuFloatingPanel) {
         let view = controller.view
         if controller.preferredContentSize != .zero {
             controller.preferredContentSize = .zero
@@ -931,7 +931,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         isTrackingPopUpMenu
     }
 
-    private func installPopoverMonitors() {
+    func installPopoverMonitors() {
         removePopoverMonitors()
         popoverGlobalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
             guard let self, self.isMenuPanelShown else { return }
@@ -1040,7 +1040,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         ]
     }
 
-    private func removePopoverMonitors() {
+    func removePopoverMonitors() {
         if let monitor = popoverGlobalClickMonitor {
             NSEvent.removeMonitor(monitor)
             popoverGlobalClickMonitor = nil
@@ -1408,7 +1408,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         view.navigationSelected = sidebar.selectedRow == row
         return view
     }
-    private func navTextColor(selected: Bool) -> NSColor {
+    func navTextColor(selected: Bool) -> NSColor {
         guard selected else { return Design.dynamicAlpha(Design.primary, 0.84) }
         return NSColor(name: nil) { app in
             app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -1416,11 +1416,11 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
                 : Design.blue
         }
     }
-    private func navIconColor(selected: Bool) -> NSColor {
+    func navIconColor(selected: Bool) -> NSColor {
         guard selected else { return Design.secondary }
         return Design.activeBlue
     }
-    private func navSymbolName(row: Int, selected: Bool) -> String {
+    func navSymbolName(row: Int, selected: Bool) -> String {
         let outline = ["square.grid.2x2", "person.2", "chart.bar", "gearshape", "info.circle"][row]
         let filled = ["square.grid.2x2.fill", "person.2.fill", "chart.bar.fill", "gearshape.fill", "info.circle.fill"][row]
         return selected ? filled : outline
@@ -1669,1191 +1669,6 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         } else {
             content.alphaValue = 1.0
             content.layer?.transform = CATransform3DIdentity
-        }
-    }
-    func standbyRefreshMode(_ acc: [String: Any]) -> String? {
-        if let activeRemoteIds = acc["activeRemoteEnvIds"] as? [String], !activeRemoteIds.isEmpty {
-            return nil
-        }
-        if quotaSourceEnvironment(forAccount: acc) != nil {
-            return nil
-        }
-        let remoteHosts = canonicalRemoteHosts()
-        if !remoteHosts.isEmpty && SshEnvironmentResolver.matchingHosts(forAccount: acc, hosts: remoteHosts).contains(where: { $0.state == .online }) {
-            return nil
-        }
-        guard let status = acc["standbyRefreshStatus"] as? [String: Any],
-              let mode = status["mode"] as? String else { return nil }
-        let trimmed = mode.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    func isStandbySnapshotOnly(_ acc: [String: Any]) -> Bool {
-        let mode = standbyRefreshMode(acc)
-        return mode == "snapshot_cooling" || mode == "snapshot_cooldown_elapsed"
-    }
-
-    func isEligibleForAutoQuotaRefresh(_ acc: [String: Any]) -> Bool {
-        if acc["disabled"] as? Bool == true { return false }
-        if acc["validation_blocked"] as? Bool == true { return false }
-        if let readiness = acc["credentialReadiness"] as? [String: Any],
-           readiness["state"] as? String == "needs_authorization" { return false }
-        if isStandbySnapshotOnly(acc) { return false }
-        return true
-    }
-
-    func installQuotaScheduleObservers() {
-        #if !NATIVE_UI_TEST
-        if workspaceWakeObserver == nil {
-            workspaceWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
-                forName: NSWorkspace.didWakeNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                self?.configureQuotaRefreshTimer(preserveSchedule: true)
-                self?.refresh()
-            }
-        }
-        if appBecomeActiveObserver == nil {
-            appBecomeActiveObserver = NotificationCenter.default.addObserver(
-                forName: NSApplication.didBecomeActiveNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                self?.checkAndTriggerOverdueQuotaRefreshIfNeeded()
-            }
-        }
-        #endif
-    }
-
-    func removeQuotaScheduleObservers() {
-        if let observer = workspaceWakeObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(observer)
-            workspaceWakeObserver = nil
-        }
-        if let observer = appBecomeActiveObserver {
-            NotificationCenter.default.removeObserver(observer)
-            appBecomeActiveObserver = nil
-        }
-        if let observer = popUpMenuCloseObserver {
-            NotificationCenter.default.removeObserver(observer)
-            popUpMenuCloseObserver = nil
-        }
-    }
-
-    func oldestEnabledAccountQuotaTimestamp() -> TimeInterval? {
-        var oldest: TimeInterval? = nil
-        var hasEligible = false
-        for acc in cachedAccounts {
-            guard isEligibleForAutoQuotaRefresh(acc) else { continue }
-            hasEligible = true
-            let quota = acc["quota"] as? [String: Any]
-            let rawStamp = QuotaPresentation.number(acc["persisted_quota_last_updated"])
-                ?? QuotaPresentation.number(quota?["last_updated"])
-                ?? QuotaPresentation.number(acc["quota_last_updated"])
-                ?? 0
-            let stamp = rawStamp > 10_000_000_000 ? rawStamp / 1000.0 : rawStamp
-            if stamp <= 0 {
-                return 0
-            }
-            if let currentOldest = oldest {
-                if stamp < currentOldest { oldest = stamp }
-            } else {
-                oldest = stamp
-            }
-        }
-        return hasEligible ? oldest : nil
-    }
-
-    @discardableResult
-    func triggerResetOverdueRefreshIfNeeded(for account: [String: Any], now: Date = Date()) -> Bool {
-        guard !quitting, reachable, !quotaRefreshing, pendingAccountTaskId == nil else { return false }
-        let minutes = configuration?.value.quotaRefreshMinutes ?? 0
-        guard [5, 10, 15, 30, 60].contains(minutes) else { return false }
-        guard isEligibleForAutoQuotaRefresh(account) else { return false }
-        guard let id = account["id"] as? String, !id.isEmpty, !refreshingAccountIds.contains(id) else { return false }
-        let signature = QuotaPresentation.contract(account).overdueResetSignature(at: now)
-        guard !signature.isEmpty else { return false }
-        if let prev = lastResetOverdueRefreshByAccount[id] {
-            let elapsed = now.timeIntervalSince(prev.at)
-            if prev.signature == signature && elapsed < 90.0 { return false }
-            if elapsed < 20.0 { return false }
-        }
-        lastResetOverdueRefreshByAccount[id] = (signature: signature, at: now)
-        refreshSingleAccountQuota(id: id)
-        return true
-    }
-
-    func checkAndTriggerOverdueQuotaRefreshIfNeeded() {
-        guard !quitting, reachable else { return }
-        let now = Date()
-        let minutes = configuration?.value.quotaRefreshMinutes ?? 0
-        let autoEnabled = [5, 10, 15, 30, 60].contains(minutes)
-
-        if quotaRefreshing || pendingAccountTaskId != nil {
-            if autoEnabled, let scheduledAt = nextScheduledQuotaRefreshAt, now >= scheduledAt {
-                pendingAutoQuotaRefresh = true
-            }
-            return
-        }
-
-        if autoEnabled {
-            let interval = TimeInterval(minutes * 60)
-            if cachedAccounts.isEmpty {
-                // 区分“尚未完成首次加载”与“后端已确认 0 账号”，0 账号场景不再每 15s 循环拉取 account_list
-                if !hasLoadedAccountsOnce && !accountListInFlight && now.timeIntervalSince(lastAccountListFetchAt) >= 15.0 {
-                    fetchAccountList(notifyPage: false)
-                }
-                if pendingAutoQuotaRefresh || (nextScheduledQuotaRefreshAt.map { now >= $0 } ?? false) {
-                    if now.timeIntervalSince(lastAutoQuotaRefreshTriggerAt) >= 60.0 {
-                        pendingAutoQuotaRefresh = false
-                        lastAutoQuotaRefreshTriggerAt = now
-                        nextScheduledQuotaRefreshAt = now.addingTimeInterval(interval)
-                        refreshAccountQuotas()
-                    }
-                }
-                return
-            }
-
-            let oldest = oldestEnabledAccountQuotaTimestamp()
-            let age = oldest.map { $0 > 0 ? now.timeIntervalSince1970 - $0 : .infinity } ?? 0
-            let ageDue = oldest != nil && age >= interval
-            let wallDue = nextScheduledQuotaRefreshAt.map { now >= $0 } ?? false
-
-            if pendingAutoQuotaRefresh || ageDue || wallDue {
-                if now.timeIntervalSince(lastAutoQuotaRefreshTriggerAt) >= 60.0 {
-                    pendingAutoQuotaRefresh = false
-                    lastAutoQuotaRefreshTriggerAt = now
-                    nextScheduledQuotaRefreshAt = now.addingTimeInterval(interval)
-                    refreshAccountQuotas()
-                    return
-                }
-            }
-        } else {
-            pendingAutoQuotaRefresh = false
-        }
-
-        // 当任意启用账号出现“重置时间已过”窗口（刚重新进入 5h / 7d 计时周期）且开启了自动刷新时，主动纠偏单账号配额
-        let shouldAutoCorrectOverdueReset = autoEnabled
-        if shouldAutoCorrectOverdueReset && !cachedAccounts.isEmpty {
-            for acc in cachedAccounts {
-                if triggerResetOverdueRefreshIfNeeded(for: acc, now: now) {
-                    break
-                }
-            }
-        }
-    }
-
-    func configureQuotaRefreshTimer(preserveSchedule: Bool = false) {
-        quotaRefreshTimer?.invalidate(); quotaRefreshTimer = nil
-        guard let configuration, !quitting else { return }
-        let minutes = configuration.value.quotaRefreshMinutes
-        guard [5, 10, 15, 30, 60].contains(minutes) else {
-            nextScheduledQuotaRefreshAt = nil
-            pendingAutoQuotaRefresh = false
-            return
-        }
-        let interval = TimeInterval(minutes * 60)
-        let now = Date()
-        let targetFireDate: Date
-        if preserveSchedule, let existing = nextScheduledQuotaRefreshAt, existing > now.addingTimeInterval(1.0) {
-            targetFireDate = existing
-        } else if let oldest = oldestEnabledAccountQuotaTimestamp(), oldest > 0 {
-            let aligned = Date(timeIntervalSince1970: oldest).addingTimeInterval(interval)
-            targetFireDate = aligned > now.addingTimeInterval(1.0) ? aligned : now.addingTimeInterval(interval)
-        } else {
-            targetFireDate = now.addingTimeInterval(interval)
-        }
-        nextScheduledQuotaRefreshAt = targetFireDate
-
-        let timer = Timer(fire: targetFireDate, interval: interval, repeats: true) { [weak self] _ in
-            guard let self, !self.quitting else { return }
-            let fireNow = Date()
-            self.nextScheduledQuotaRefreshAt = fireNow.addingTimeInterval(interval)
-            guard self.reachable else { return }
-            guard !self.quotaRefreshing, self.pendingAccountTaskId == nil else {
-                self.pendingAutoQuotaRefresh = true
-                return
-            }
-            self.pendingAutoQuotaRefresh = false
-            self.lastAutoQuotaRefreshTriggerAt = fireNow
-            self.refreshAccountQuotas()
-        }
-        timer.tolerance = min(5.0, interval * 0.02)
-        RunLoop.main.add(timer, forMode: .common)
-        quotaRefreshTimer = timer
-        checkAndTriggerOverdueQuotaRefreshIfNeeded()
-    }
-    func configureRefreshTimer(){
-        guard !quitting else { return }
-        timer?.invalidate()
-        // 前台可见/菜单展开采用 3s；全隐藏驻留健康态靠 status.json 文件事件实时推送，轮询兜底放宽至 60s（不健康/任务中保持 12s）。
-        let visible = menuTracking || contentVisible
-        let hiddenHealthy = !visible && reachable && !quotaRefreshing && pendingAccountTaskId == nil
-        let interval: TimeInterval = visible ? 3 : (hiddenHealthy ? 60 : 12)
-        let tolerance: TimeInterval = visible ? 0.5 : (hiddenHealthy ? 15 : 3)
-        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in self?.refresh() }
-        timer?.tolerance = tolerance
-        if let timer { RunLoop.main.add(timer, forMode: .common) }
-    }
-    static func desiredActivationPolicy(isWindowVisible: Bool, isWindowMiniaturized: Bool, isQuitting: Bool) -> NSApplication.ActivationPolicy {
-        guard !isQuitting else { return .accessory }
-        return (isWindowVisible || isWindowMiniaturized) ? .regular : .accessory
-    }
-
-    private func syncActivationPolicy() {
-        #if !NATIVE_UI_TEST
-        let desired = Self.desiredActivationPolicy(
-            isWindowVisible: window?.isVisible == true,
-            isWindowMiniaturized: window?.isMiniaturized == true,
-            isQuitting: quitting
-        )
-        if NSApp.activationPolicy() != desired {
-            NSApp.setActivationPolicy(desired)
-        }
-        #endif
-    }
-
-    func windowWillClose(_ notification:Notification){DispatchQueue.main.async{[weak self]in guard let self else{return};self.configureRefreshTimer();self.syncActivationPolicy()}}
-    func windowDidMiniaturize(_ notification:Notification){configureRefreshTimer();syncActivationPolicy()}
-    func windowDidDeminiaturize(_ notification:Notification){configureRefreshTimer();syncActivationPolicy();refresh()}
-    func windowDidChangeOcclusionState(_ notification:Notification){configureRefreshTimer()}
-
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { handleAppIconReopen(); return true }
-    @objc func showAccounts() { selectPage(1) }
-    @objc func showUsage() { selectPage(2) }
-    @objc func showSettings() { selectPage(3) }
-    @objc func showAbout() { selectPage(4) }
-    @objc func about() {
-        showAbout()
-    }
-    func perform(_ payload: [String: Any], completion: (([String: Any]) -> Void)? = nil) {
-        bridge.send(payload) { [weak self] result in switch result { case .success(let value): completion?(value); case .failure(let error): self?.showMessage(error.localizedDescription, error: true) } }
-    }
-    func refresh(taskPollOnly: Bool = false) {
-        guard !quitting else { return }
-        if refreshInFlight {
-            if taskPollOnly {
-                pendingTaskPollRequested = true
-            } else {
-                pendingRefreshRequested = true
-            }
-            return
-        }
-        refreshInFlight = true
-        if let started = quotaRefreshStartedAt, Date().timeIntervalSince(started) > 45 { failPendingQuotaRefresh(L10n.t("assistant.quota_refresh_timeout", fallback: "刷新超时，请重试；保留上次配额"), cancelBackendTask: true) }
-        let needTasks = taskPollOnly || pendingAccountTaskId != nil || quotaRefreshing
-        let includeAccounts = !taskPollOnly && (menuTracking || (contentVisible && currentPage <= 1))
-        let previousTaskRev = lastTaskRevision
-        var request: [String: Any] = [
-            "command": "status", "includeTasks": needTasks, "includeAccounts": includeAccounts,
-            "tasksSince": reachable ? lastTaskRevision : -1,
-            "environmentsSince": reachable && statusEnvironmentInstanceId != nil ? statusEnvironmentRevision : -1,
-            "skipLiveQuotaProbe": (configuration?.value.quotaRefreshMinutes ?? 0) == 0
-        ]
-        if reachable, let instance = statusEnvironmentInstanceId {
-            request["environmentsInstanceIdSince"] = instance
-        }
-        bridge.send(request) { [weak self] result in guard let self else { return }; self.refreshInFlight = false
-            switch result {
-            case .success(let value):
-                self.updateManager.cleanupAfterSuccessfulLaunch()
-                let prevRemoteSyncRevision = self.statusValue.remoteSyncRevision
-                let prevEnvironmentsRevision = self.environmentsRevision
-                let prevEnvironmentInstanceId = self.statusEnvironmentInstanceId
-                let prevFocusedContextKey = self.statusValue.focusedContextKey
-                self.reachable = true; self.recoveryAttempts = 0; self.autoRestartAttempts = 0
-                var raw=value["status"] as? [String:Any] ?? [:]
-                raw["taskRevision"]=value["taskRevision"];raw["runningTasks"]=value["runningTasks"]
-                if raw["environments"] == nil, let topEnvs = value["environments"] { raw["environments"] = topEnvs }
-                if raw["environmentsRevision"] == nil, let topEnvRev = value["environmentsRevision"] { raw["environmentsRevision"] = topEnvRev }
-                if raw["focusedEnvironmentId"] == nil, let topFocused = value["focusedEnvironmentId"] { raw["focusedEnvironmentId"] = topFocused }
-                self.statusValue=self.mergeStatusSnapshot(raw, previous:self.statusValue)
-                let incomingEnvRev = (raw["environmentsRevision"] as? NSNumber)?.intValue ?? (raw["environmentsRevision"] as? Int)
-                if raw["environments"] != nil {
-                    self.statusEnvironmentInstanceId = raw["environmentsInstanceId"] as? String
-                    self.statusEnvironmentRevision = incomingEnvRev ?? -1
-                }
-                let incomingFocusedEnv = (raw["focusedEnvironmentId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let incomingFocusedKey = (raw["focusedContextKey"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let shouldSyncEnvironments = raw["environments"] != nil
-                    || raw["remoteSessions"] != nil
-                    || (incomingEnvRev != nil && incomingEnvRev != prevEnvironmentsRevision)
-                    || (incomingFocusedEnv != nil && !incomingFocusedEnv!.isEmpty && incomingFocusedEnv != self.focusedEnvironmentId)
-                    || (incomingFocusedKey != nil && incomingFocusedKey != prevFocusedContextKey)
-                if shouldSyncEnvironments {
-                    self.syncEnvironmentsFromPayload(raw, notifyUI: true, notifyMenuPanel: false)
-                }
-                if self.statusValue.remoteSyncRevision != prevRemoteSyncRevision
-                    || self.environmentsRevision != prevEnvironmentsRevision
-                    || self.statusEnvironmentInstanceId != prevEnvironmentInstanceId {
-                    self.usageLastFetchTimeByPeriod.removeAll()
-                }
-                var taskRevAdvanced = false
-                if let rows=value["tasks"] as? [[String:Any]] {
-                    self.taskRows=rows
-                    let incomingRev = value["taskRevision"] as? Int ?? 0
-                    taskRevAdvanced = previousTaskRev >= 0 && incomingRev != previousTaskRev
-                    self.lastTaskRevision = incomingRev
-                }
-                if includeAccounts {
-                    let revisionDiff = !self.statusValue.accountsRevision.isEmpty
-                        && self.statusValue.accountsRevision != self.lastFetchedAccountsRevision
-                        && (!self.accountListInFlight || self.statusValue.accountsRevision != self.accountListInFlightRevision)
-                    let emailDiff = self.statusValue.liveAccountEmail != self.lastFetchedLiveEmail
-                        && (!self.accountListInFlight || self.statusValue.liveAccountEmail != self.accountListInFlightLiveEmail)
-                    let accountsChanged = self.bootstrappedAccounts || revisionDiff || emailDiff
-                    let periodicAccountRefreshDue = !self.accountListInFlight
-                        && (self.menuTracking || (self.contentVisible && self.currentPage == 1))
-                        && Date().timeIntervalSince(self.lastAccountListFetchAt) >= 15.0
-                    if (!self.hasLoadedAccountsOnce && !self.accountListInFlight) || accountsChanged || periodicAccountRefreshDue {
-                        self.fetchAccountList(notifyPage: true)
-                    }
-                }
-                if let pending = self.pendingAccountTaskId {
-                    if let task = self.taskRows.first(where: { $0["id"] as? String == pending && $0["state"] as? String != "running" }) {
-                        self.pendingAccountTaskId = nil
-                        if self.quotaRefreshing { self.finishQuotaRefresh(error: task["state"] as? String == "succeeded" ? nil : (task["message"] as? String ?? L10n.t("assistant.quota_refresh_incomplete", fallback: "配额刷新未完成"))) }
-                        else { self.showMessage(task["message"] as? String ?? L10n.t("assistant.account_op_finished", fallback: "账号操作已结束"), error: task["state"] as? String != "succeeded"); self.fetchAccountList(notifyPage: true); self.overview?.update(force: true) }
-                    } else if self.quotaRefreshing && taskRevAdvanced {
-                        self.fetchAccountList(notifyPage: true)
-                        self.overview?.update(force: true)
-                    }
-                }
-                self.checkAndTriggerOverdueQuotaRefreshIfNeeded()
-                self.handlePricingRevisionIfChanged()
-            case .failure:
-                self.reachable = false
-                self.statusEnvironmentInstanceId = nil
-                self.statusEnvironmentRevision = -1
-                self.failPendingQuotaRefresh(L10n.t("assistant.service_disconnected_keep_quota", fallback: "本机服务连接中断，保留上次配额"))
-                if !self.bridge.isOwnedProcessRunning && !self.bridge.isRestarting && !self.selfHealingPending && self.recoveryAttempts < 3 && Date() >= self.nextRecoveryAt {
-                    self.recoveryAttempts += 1; self.nextRecoveryAt = Date().addingTimeInterval(Double(self.recoveryAttempts * 10))
-                    self.bridge.launch { [weak self] launchResult in
-                        if case .success = launchResult {
-                            self?.syncBackendProxyConfiguration()
-                            self?.refresh()
-                        }
-                    }
-                }
-            }
-            self.updateViews()
-            if !self.quitting && (self.pendingRefreshRequested || self.pendingTaskPollRequested) {
-                let needsFull = self.pendingRefreshRequested
-                self.pendingRefreshRequested = false
-                self.pendingTaskPollRequested = false
-                self.refresh(taskPollOnly: !needsFull)
-            }
-        }
-    }
-
-    func handlePricingRevisionIfChanged() {
-        let incoming = statusValue.pricingRevision
-        guard !incoming.isEmpty else { return }
-        if lastObservedPricingRevision.isEmpty {
-            lastObservedPricingRevision = incoming
-            return
-        }
-        guard incoming != lastObservedPricingRevision else { return }
-        lastObservedPricingRevision = incoming
-        invalidateUsageReportCache()
-        overview?.fetch()
-        if let sheet = preferencesController?.pricingSheet, sheet.sheet.isVisible {
-            sheet.reloadFromBackend()
-        }
-    }
-
-    func updateServiceFootnote() {
-        let isConnected = reachable
-        serviceFootnoteLabel.superview?.isHidden = isConnected
-        if isConnected {
-            serviceFootnoteLabel.stringValue = ""
-            return
-        }
-        let dotColor = accessibleWarningColor()
-        let dotFont = NSFont.systemFont(ofSize: 8, weight: .bold)
-        let textFont = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        let attr = NSMutableAttributedString(
-            string: "○ ",
-            attributes: [.foregroundColor: dotColor, .font: dotFont]
-        )
-        attr.append(NSAttributedString(
-            string: L10n.t("sidebar.waiting_service", fallback: "等待本机服务…"),
-            attributes: [.foregroundColor: Design.dynamicAlpha(Design.secondary, 0.90), .font: textFont]
-        ))
-        serviceFootnoteLabel.attributedStringValue = attr
-    }
-    private func ensurePopUpMenuCloseObserver() {
-        guard popUpMenuCloseObserver == nil else { return }
-        popUpMenuCloseObserver = NotificationCenter.default.addObserver(
-            forName: Design.popUpMenuDidCloseNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            guard let self, self.pendingViewUpdateAfterPopUpMenu else { return }
-            self.pendingViewUpdateAfterPopUpMenu = false
-            DispatchQueue.main.async { [weak self] in
-                guard let self, !self.quitting, !Design.isTrackingPopUpMenu else { return }
-                self.updateViews()
-            }
-        }
-    }
-
-    func updateViews() {
-        if Design.isTrackingPopUpMenu {
-            pendingViewUpdateAfterPopUpMenu = true
-            ensurePopUpMenuCloseObserver()
-            return
-        }
-        item?.button?.toolTip = nil
-        item?.button?.setAccessibilityLabel("GravityBox · " + (reachable ? statusValue.title : L10n.t("status.disconnected", fallback: "连接已断开")))
-        updateStatusItemState()
-        updateServiceFootnote()
-        if contentVisible {
-            switch currentPage {
-            case 0: overview?.update()
-            case 2: usagePage?.update()
-            case 3:
-                preferencesController?.update()
-                if preferencesController?.maintenanceSheet?.sheet.isVisible == true {
-                    cachePage?.update()
-                }
-            case 4:
-                aboutPage?.update()
-            default: break
-            }
-        }
-        updateQuotaRefreshControls()
-        if menuPanelController?.isViewLoaded == true {
-            menuPanelController?.syncDebugPortBanner()
-        }
-    }
-    func maskSensitiveText(_ raw: String, masked: Bool? = nil) -> String {
-        let shouldMask = masked ?? privacyMaskAccounts
-        guard shouldMask, !raw.isEmpty else { return raw }
-        var known = cachedAccounts.compactMap { $0["email"] as? String }
-        if !statusValue.liveAccountEmail.isEmpty { known.append(statusValue.liveAccountEmail) }
-        if !statusValue.activeAccountEmail.isEmpty { known.append(statusValue.activeAccountEmail) }
-        known.append(contentsOf: remoteSessions.compactMap { ($0["email"] as? String) ?? ($0["accountEmail"] as? String) })
-        known.append(contentsOf: backendEnvironmentNodes.map(\.email))
-        return AccountIdentity.maskEmailsInText(raw, knownEmails: known, masked: true)
-    }
-
-    func showMessage(_ message: String, error: Bool = false) {
-        guard error, !message.isEmpty else {
-            rawLastOperationError = nil
-            lastOperationError = nil
-            pageHost.setAccessibilityHelp(nil)
-            return
-        }
-        rawLastOperationError = message
-        let safeMessage = maskSensitiveText(message, masked: privacyMaskAccounts)
-        lastOperationError = safeMessage
-        pageHost.setAccessibilityHelp(safeMessage)
-        #if !NATIVE_UI_TEST
-        guard presentedError == nil else { return }
-        presentedError = safeMessage
-        let alert = NSAlert(); alert.alertStyle = .warning
-        alert.messageText = L10n.t("assistant.action_incomplete", fallback: "操作未完成"); alert.informativeText = safeMessage
-        alert.addButton(withTitle: L10n.t("common.ok", fallback: "好"))
-        presentSheetAlert(alert) { [weak self] _ in self?.presentedError = nil }
-        #endif
-    }
-    func watchState() {
-        let fd = open(state.path, O_EVTONLY); guard fd >= 0 else { return }
-        let statusURL = state.appendingPathComponent("status.json")
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write], queue: stateWatchQueue)
-        var lastStatusMtime: TimeInterval = -1
-        var lastStatusSize: UInt64 = 0
-        source.setEventHandler { [weak self] in
-            guard let self else { return }
-            self.stateWatchWorkItem?.cancel()
-            let work = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                // 过滤状态目录内其他文件写入（如 ui-bootstrap-cache / SQLite WAL / config.json）导致的自激唤醒
-                if let attrs = try? FileManager.default.attributesOfItem(atPath: statusURL.path) {
-                    let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-                    let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
-                    if mtime == lastStatusMtime && size == lastStatusSize { return }
-                    lastStatusMtime = mtime
-                    lastStatusSize = size
-                }
-                guard let data = try? Data(contentsOf: statusURL),
-                      let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.bridge.ownedPID == nil || (raw["pid"] as? NSNumber)?.int32Value == self.bridge.ownedPID else { return }
-                    let rawTaskRev = raw["taskRevision"] as? Int ?? 0
-                    if self.reachable && rawTaskRev < self.statusValue.taskRevision { return }
-                    let wasReachable = self.reachable
-                    let taskChanged = self.statusValue.taskRevision != rawTaskRev
-                    let prevRemoteSyncRevision = self.statusValue.remoteSyncRevision
-                    let prevEnvironmentsRevision = self.environmentsRevision
-                    let prevEnvironmentInstanceId = self.statusEnvironmentInstanceId
-                    self.reachable = true
-                    self.recoveryAttempts = 0
-                    self.statusValue = self.mergeStatusSnapshot(raw, previous: self.statusValue)
-                    let incomingEnvInstanceId = (raw["environmentsInstanceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if let incomingEnvInstanceId, !incomingEnvInstanceId.isEmpty {
-                        self.statusEnvironmentInstanceId = incomingEnvInstanceId
-                    }
-                    if raw["environments"] != nil
-                        || raw["environmentsRevision"] != nil
-                        || raw["focusedEnvironmentId"] != nil
-                        || raw["remoteSessions"] != nil
-                        || raw["focusedContextKey"] != nil {
-                        self.syncEnvironmentsFromPayload(raw, notifyUI: true, notifyMenuPanel: false)
-                    }
-                    if self.statusValue.remoteSyncRevision != prevRemoteSyncRevision
-                        || self.environmentsRevision != prevEnvironmentsRevision
-                        || self.statusEnvironmentInstanceId != prevEnvironmentInstanceId {
-                        self.usageLastFetchTimeByPeriod.removeAll()
-                    }
-                    self.handlePricingRevisionIfChanged()
-                    self.updateViews()
-                    if !wasReachable || (taskChanged && (self.pendingAccountTaskId != nil || self.quotaRefreshing)) {
-                        self.refresh()
-                    }
-                }
-            }
-            self.stateWatchWorkItem = work
-            self.stateWatchQueue.asyncAfter(deadline: .now() + 0.04, execute: work)
-        }
-        source.setCancelHandler { close(fd) }; source.resume(); directorySource = source
-    }
-    /// 合并 status.json 快照：其中缺失的账号字段沿用上一次 socket status 的值，避免账号/费用 UI 瞬时清空。
-    func mergeStatusSnapshot(_ raw: [String: Any], previous: LiveStatus) -> LiveStatus {
-        var merged = LiveStatus(raw)
-        if raw["translationEnabled"] == nil { merged.translationEnabled = previous.translationEnabled }
-        if raw["hudEnabled"] == nil { merged.hudEnabled = previous.hudEnabled }
-        if raw["activeAccountEmail"] == nil { merged.activeAccountEmail = previous.activeAccountEmail }
-        if raw["activeFiveHourQuota"] == nil { merged.activeFiveHourQuota = previous.activeFiveHourQuota }
-        if raw["activeSubscriptionTier"] == nil { merged.activeSubscriptionTier = previous.activeSubscriptionTier }
-        if raw["accountsRevision"] == nil { merged.accountsRevision = previous.accountsRevision }
-        if raw["pricingRevision"] == nil { merged.pricingRevision = previous.pricingRevision }
-        if raw["liveAccountEmail"] == nil { merged.liveAccountEmail = previous.liveAccountEmail }
-        if raw["oauthClientConfigured"] == nil { merged.oauthClientConfigured = previous.oauthClientConfigured }
-        if raw["sshWindowsCount"] == nil && raw["sshWindows"] == nil {
-            merged.sshWindowsCount = previous.sshWindowsCount
-            merged.activeSshHosts = previous.activeSshHosts
-        }
-        if raw["focusedContextKey"] == nil { merged.focusedContextKey = previous.focusedContextKey }
-        if raw["remoteObservedVersion"] == nil { merged.remoteObservedVersion = previous.remoteObservedVersion }
-        if raw["remoteSyncRevision"] == nil { merged.remoteSyncRevision = previous.remoteSyncRevision }
-        if raw["remoteSessions"] == nil { merged.remoteSessions = previous.remoteSessions }
-        if let langTarget = pendingLanguageTarget {
-            let resolvedLang = L10n.shared.resolveLocale(langTarget)
-            merged.configuredLanguage = langTarget
-            merged.locale = resolvedLang
-            let explicitDisabled = configuration?.value.translationEnabled == false
-            merged.translationEnabled = resolvedLang != "en" && !explicitDisabled
-        }
-        if let transTarget = pendingTranslationTarget {
-            merged.translationEnabled = transTarget
-        }
-        if let hudTarget = pendingHudTarget {
-            merged.hudEnabled = hudTarget
-        }
-        if pendingHudTarget == nil, let authoritative = raw["hudEnabled"] as? Bool,
-           let configuration, configuration.value.hudEnabled != authoritative {
-            configuration.value.hudEnabled = authoritative
-            scheduleConfigurationSave()
-        }
-        return merged
-    }
-
-    static let remoteSessionsDidChangeNotification = Notification.Name("local.gravitybox.remoteSessionsDidChange")
-
-    func syncUsageFilterScopeFromConfiguration() {
-        let raw = configuration?.value.menuUsageEnvironmentId ?? "all"
-        let scope = EnvironmentScope(rawEnvironmentId: raw)
-        usageFilterScope = scope
-        usageSelectedEnvironment = scope.rawEnvironmentId
-    }
-
-    var isMenuQuotaFollowingFocus: Bool {
-        guard !userPinnedContext, case .remote(let activeEnvId) = activeNodeScope else { return false }
-        if focusedEnvironmentId != "local" && focusedEnvironmentId == activeEnvId {
-            return true
-        }
-        let focusedKey = statusValue.focusedContextKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard focusedKey.hasPrefix("remote:") else { return false }
-        let focusedRemoteKey = String(focusedKey.dropFirst("remote:".count))
-        if let matchedSession = remoteSessions.first(where: { ($0["remoteKey"] as? String) == focusedRemoteKey }) {
-            return remoteEnvironmentId(for: matchedSession) == activeEnvId
-        }
-        return false
-    }
-
-    func remoteEnvironmentId(for session: [String: Any]) -> String {
-        if let envId = ((session["environmentId"] as? String) ?? (session["id"] as? String))?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           !envId.isEmpty {
-            return envId
-        }
-        let rawHost = (session["hostLabel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let cleaned = SshEnvironmentResolver.cleanHostLabel(rawHost)
-        return cleaned.isEmpty ? "ssh:remote" : "ssh:\(cleaned.lowercased())"
-    }
-
-    func canonicalAllEnvironments(includeLocal: Bool = false, includeHistorical: Bool = true) -> [CanonicalHostEnvironment] {
-        let merged = SshEnvironmentResolver.mergeEnvironments(
-            primaryNodes: hasAuthoritativeEnvironmentsPayload ? backendEnvironmentNodes : [],
-            legacyRemoteSessions: remoteSessions,
-            availableEnvironments: usageAvailableEnvironments,
-            usageShareByEnvId: usageEnvironmentShareById
-        )
-        return merged.filter { node in
-            if !includeLocal && node.isLocal { return false }
-            if !includeHistorical && !node.isLocal && node.state == .historicalOnly { return false }
-            return true
-        }
-    }
-
-    func canonicalRemoteHosts() -> [CanonicalHostEnvironment] {
-        canonicalAllEnvironments(includeLocal: false, includeHistorical: false)
-    }
-
-    func usageRemoteEnvironments() -> [CanonicalHostEnvironment] {
-        canonicalAllEnvironments(includeLocal: false, includeHistorical: true)
-    }
-
-    func environmentNode(for environmentId: String) -> CanonicalHostEnvironment? {
-        let normalized = EnvironmentScope(rawEnvironmentId: environmentId).rawEnvironmentId
-        if normalized == "all" { return nil }
-        return canonicalAllEnvironments(includeLocal: true, includeHistorical: true)
-            .first { $0.environmentId == normalized }
-    }
-
-    func selectedActiveNodeHost() -> CanonicalHostEnvironment? {
-        guard case .remote(let envId) = activeNodeScope else { return nil }
-        return canonicalRemoteHosts().first { $0.environmentId == envId }
-    }
-
-    func quotaFreshness(forHost host: CanonicalHostEnvironment, now: Date = Date()) -> QuotaFreshness {
-        SshEnvironmentResolver.resolveQuotaFreshness(
-            forHost: host,
-            staleThresholdSeconds: quotaStaleThresholdSeconds,
-            now: now
-        )
-    }
-
-    func quotaFreshness(forAccount account: [String: Any], now: Date = Date()) -> QuotaFreshness {
-        SshEnvironmentResolver.resolveQuotaFreshness(
-            forAccount: account,
-            staleThresholdSeconds: quotaStaleThresholdSeconds,
-            now: now
-        )
-    }
-
-    func fusedAccount(_ account: [String: Any]) -> [String: Any] {
-        SshEnvironmentResolver.fuseAccountQuota(account: account, hosts: canonicalRemoteHosts())
-    }
-
-    func fusedAccountsForDisplay() -> [[String: Any]] {
-        SshEnvironmentResolver.fuseAccountsQuota(accounts: cachedAccounts, hosts: canonicalRemoteHosts())
-    }
-
-    func quotaSourceEnvironment(forAccount account: [String: Any]) -> CanonicalHostEnvironment? {
-        guard let sourceId = (account["quotaSourceEnvironmentId"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-              !sourceId.isEmpty,
-              sourceId != "local" else { return nil }
-        return environmentNode(for: sourceId)
-    }
-
-    func overviewRemoteEnvironments() -> [(environmentId: String, hostLabel: String, session: [String: Any])] {
-        canonicalRemoteHosts().map {
-            (environmentId: $0.environmentId, hostLabel: $0.hostLabel, session: $0.rawSession)
-        }
-    }
-
-    func selectedOverviewRemoteSession() -> [String: Any]? {
-        guard overviewEnvironmentKey.hasPrefix("env:") else { return nil }
-        let targetEnvId = String(overviewEnvironmentKey.dropFirst("env:".count))
-        return overviewRemoteEnvironments().first { $0.environmentId == targetEnvId }?.session
-    }
-
-    func selectOverviewEnvironment(_ environmentKey: String) {
-        let nextScope = EnvironmentScope(rawEnvironmentId: environmentKey)
-        let liveOrHistHosts = canonicalAllEnvironments(includeLocal: false, includeHistorical: true)
-        let hasAnySsh = !liveOrHistHosts.isEmpty
-        let resolvedScope: EnvironmentScope
-        switch nextScope {
-        case .all:
-            resolvedScope = .all
-        case .local:
-            resolvedScope = hasAnySsh ? .local : .all
-        case .remote(let envId):
-            resolvedScope = liveOrHistHosts.contains(where: { $0.environmentId == envId }) ? .remote(environmentId: envId) : .all
-        }
-        overviewEnvironmentKey = resolvedScope.overviewKey
-        usageFilterScope = resolvedScope
-        usageSelectedEnvironment = resolvedScope.rawEnvironmentId
-        overview?.handleOverviewEnvironmentChanged()
-        updateQuotaRefreshControls()
-    }
-
-    func syncEnvironmentsFromPayload(_ payload: [String: Any], notifyUI: Bool = true, notifyMenuPanel: Bool = true) {
-        let parsedRev = (payload["environmentsRevision"] as? NSNumber)?.intValue ?? (payload["environmentsRevision"] as? Int)
-        if let rev = parsedRev {
-            environmentsRevision = rev
-        }
-        if let rawNodes = payload["environments"] as? [[String: Any]] {
-            hasAuthoritativeEnvironmentsPayload = true
-            backendEnvironmentNodes = SshEnvironmentResolver.parseEnvironments(from: rawNodes)
-            if let rev = parsedRev {
-                lastEnvironmentsPayloadRevision = rev
-            }
-        }
-        if let sessions = payload["remoteSessions"] as? [[String: Any]] {
-            remoteSessions = sessions
-        }
-        if let focusedKey = payload["focusedContextKey"] as? String {
-            statusValue.focusedContextKey = focusedKey
-        }
-
-        if let explicitFocusedEnv = (payload["focusedEnvironmentId"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           !explicitFocusedEnv.isEmpty {
-            focusedEnvironmentId = explicitFocusedEnv
-        } else if let focusedNode = backendEnvironmentNodes.first(where: { $0.focused }) {
-            focusedEnvironmentId = focusedNode.environmentId
-        } else {
-            let focusedKey = statusValue.focusedContextKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            if focusedKey.hasPrefix("remote:") {
-                let rk = String(focusedKey.dropFirst("remote:".count))
-                if let matched = remoteSessions.first(where: { ($0["remoteKey"] as? String) == rk }) {
-                    focusedEnvironmentId = remoteEnvironmentId(for: matched)
-                } else if let matchedNode = backendEnvironmentNodes.first(where: { $0.primaryRemoteKey == rk }) {
-                    focusedEnvironmentId = matchedNode.environmentId
-                } else {
-                    focusedEnvironmentId = "local"
-                }
-            } else {
-                focusedEnvironmentId = "local"
-            }
-        }
-
-        reconcileActiveNodeAndOverviewScopes()
-
-        if notifyUI {
-            overview?.syncRemoteSessionsUI()
-            if notifyMenuPanel {
-                menuPanelController?.syncFromAssistant()
-            }
-            NotificationCenter.default.post(name: Self.remoteSessionsDidChangeNotification, object: self)
-        }
-    }
-
-    func syncRemoteSessionsFromPayload(_ sessions: [[String: Any]]?, focusedKey: String?, notifyUI: Bool = true) {
-        if let sessions {
-            // Explicit legacy/test session injection supersedes prior authoritative environments list
-            // unless the caller invokes `syncEnvironmentsFromPayload`.
-            hasAuthoritativeEnvironmentsPayload = false
-            backendEnvironmentNodes = []
-            remoteSessions = sessions
-        }
-        if let focusedKey {
-            statusValue.focusedContextKey = focusedKey
-        }
-        var payload: [String: Any] = [:]
-        if let sessions {
-            payload["remoteSessions"] = sessions
-        }
-        if let focusedKey {
-            payload["focusedContextKey"] = focusedKey
-        }
-        syncEnvironmentsFromPayload(payload, notifyUI: notifyUI)
-    }
-
-    func syncUsageEnvironmentsFromReport(_ report: [String: Any]) {
-        let summary = report["summary"] as? [String: Any]
-        let incomingInstanceId = ((report["environmentsInstanceId"] as? String) ?? (summary?["environmentsInstanceId"] as? String))?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let instanceChanged = incomingInstanceId.map { !$0.isEmpty && $0 != statusEnvironmentInstanceId } ?? false
-        let incomingRev = (report["environmentsRevision"] as? NSNumber)?.intValue ?? (report["environmentsRevision"] as? Int)
-        let shouldApplyNodes = instanceChanged
-            || (incomingRev.map { $0 >= environmentsRevision } ?? !hasAuthoritativeEnvironmentsPayload)
-        if shouldApplyNodes,
-           let envNodes = (report["environments"] as? [[String: Any]]) ?? (summary?["environments"] as? [[String: Any]]),
-           !envNodes.isEmpty {
-            hasAuthoritativeEnvironmentsPayload = true
-            backendEnvironmentNodes = SshEnvironmentResolver.parseEnvironments(from: envNodes)
-            if instanceChanged, let incomingInstanceId {
-                statusEnvironmentInstanceId = incomingInstanceId
-            }
-            if let rev = incomingRev {
-                lastEnvironmentsPayloadRevision = instanceChanged ? rev : max(lastEnvironmentsPayloadRevision, rev)
-            }
-        }
-        if let rev = incomingRev {
-            environmentsRevision = instanceChanged ? rev : max(environmentsRevision, rev)
-        }
-        let avail = (report["availableEnvironments"] as? [[String: Any]])
-            ?? (report["available_environments"] as? [[String: Any]])
-            ?? (summary?["availableEnvironments"] as? [[String: Any]])
-            ?? (summary?["available_environments"] as? [[String: Any]])
-        if let avail {
-            usageAvailableEnvironments = avail
-            for item in avail {
-                let id = ((item["environmentId"] as? String) ?? (item["id"] as? String) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !id.isEmpty, let pct = QuotaPresentation.number(item["sharePct"] ?? item["usageSharePct"]) {
-                    usageEnvironmentShareById[id] = pct
-                }
-            }
-        }
-        if let breakdown = (report["environmentBreakdown"] as? [String: Any])
-            ?? (report["environment_breakdown"] as? [String: Any])
-            ?? (summary?["environmentBreakdown"] as? [String: Any])
-            ?? (summary?["environment_breakdown"] as? [String: Any]) {
-            if let localPct = QuotaPresentation.number(breakdown["localSharePct"] ?? breakdown["local_share_pct"]) {
-                usageEnvironmentShareById["local"] = localPct
-            }
-            if let byEnv = (breakdown["byEnvironment"] as? [[String: Any]]) ?? (breakdown["by_environment"] as? [[String: Any]]) {
-                for entry in byEnv {
-                    let id = ((entry["environmentId"] as? String) ?? (entry["id"] as? String) ?? "")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !id.isEmpty, let pct = QuotaPresentation.number(entry["sharePct"] ?? entry["share_pct"]) {
-                        usageEnvironmentShareById[id] = pct
-                    }
-                }
-            }
-        }
-    }
-
-    private func reconcileActiveNodeAndOverviewScopes() {
-        let liveHosts = canonicalRemoteHosts()
-        let liveById = Dictionary(uniqueKeysWithValues: liveHosts.map { ($0.environmentId, $0) })
-
-        // Reconnect port changes preserve the lock because matching is strictly by stable `environmentId`.
-        if case .remote(let envId) = activeNodeScope, liveById[envId] == nil {
-            activeNodeScope = .local
-            userPinnedContext = false
-        }
-
-        if !userPinnedContext {
-            if focusedEnvironmentId != "local", liveById[focusedEnvironmentId] != nil {
-                activeNodeScope = .remote(environmentId: focusedEnvironmentId)
-            } else {
-                activeNodeScope = .local
-            }
-        }
-
-        syncLegacySelectedContextKey(using: liveById)
-
-        let allHosts = canonicalAllEnvironments(includeLocal: false, includeHistorical: true)
-        if allHosts.isEmpty {
-            overviewEnvironmentKey = "all"
-        } else if overviewEnvironmentKey.hasPrefix("env:") {
-            let envId = String(overviewEnvironmentKey.dropFirst("env:".count))
-            if !allHosts.contains(where: { $0.environmentId == envId }) {
-                overviewEnvironmentKey = "all"
-            }
-        }
-    }
-
-    private func syncLegacySelectedContextKey(using liveById: [String: CanonicalHostEnvironment]? = nil) {
-        switch activeNodeScope {
-        case .all, .local:
-            selectedContextKey = "local"
-        case .remote(let envId):
-            let host = liveById?[envId] ?? canonicalRemoteHosts().first(where: { $0.environmentId == envId })
-            if let rk = host?.primaryRemoteKey, !rk.isEmpty {
-                selectedContextKey = "remote:\(rk)"
-            } else {
-                selectedContextKey = "remote:\(envId)"
-            }
-        }
-    }
-
-    func setActiveNodeScope(_ scope: EnvironmentScope, userInitiated: Bool = true, notifyUI: Bool = true) {
-        let normalizedScope: EnvironmentScope
-        let liveHosts = canonicalRemoteHosts()
-        let liveById = Dictionary(uniqueKeysWithValues: liveHosts.map { ($0.environmentId, $0) })
-
-        switch scope {
-        case .all, .local:
-            normalizedScope = .local
-        case .remote(let envId):
-            normalizedScope = liveById[envId] != nil ? .remote(environmentId: envId) : .local
-        }
-
-        activeNodeScope = normalizedScope
-        if normalizedScope == .local && !userInitiated {
-            userPinnedContext = false
-        } else if userInitiated {
-            userPinnedContext = true
-        }
-        syncLegacySelectedContextKey(using: liveById)
-
-        if notifyUI {
-            overview?.syncRemoteSessionsUI()
-            menuPanelController?.syncFromAssistant()
-            updateQuotaRefreshControls()
-        }
-    }
-
-    func setUsageFilterScope(
-        _ scope: EnvironmentScope,
-        persist: Bool = true,
-        syncOverview: Bool = true,
-        syncUsagePage: Bool = true,
-        syncMenuPanel: Bool = true
-    ) {
-        usageFilterScope = scope
-        let envId = scope.rawEnvironmentId
-        usageSelectedEnvironment = envId
-        if persist, configuration?.value.menuUsageEnvironmentId != envId {
-            configuration?.value.menuUsageEnvironmentId = envId
-            scheduleConfigurationSave()
-        }
-        if syncOverview {
-            overviewEnvironmentKey = scope.overviewKey
-            overview?.handleOverviewEnvironmentChanged()
-        }
-        if syncUsagePage, let usagePage, usagePage.selectedEnvironmentId != envId {
-            usagePage.applyExternalFilter(period: usageSelectedPeriod, environmentId: envId)
-        }
-        if syncMenuPanel {
-            menuPanelController?.syncFromAssistant()
-        }
-        updateQuotaRefreshControls()
-    }
-
-    /// Projects MenuPanel Tab 0 (`usageFilterScope`) to Tab 1 (`activeNodeScope`):
-    /// - `.local` -> `.local`
-    /// - `.remote(X)` -> `.remote(X)` if live/recent; if `historical_only` or missing -> safe fallback to `.local`
-    /// - `.all` -> keeps current `activeNodeScope`
-    func projectUsageFilterScopeToActiveNode(from usageScope: EnvironmentScope) -> (scope: EnvironmentScope, fellBackFromHistorical: Bool) {
-        let liveHosts = canonicalRemoteHosts()
-        switch usageScope {
-        case .all:
-            return (activeNodeScope, false)
-        case .local:
-            return (.local, false)
-        case .remote(let envId):
-            if liveHosts.contains(where: { $0.environmentId == envId }) {
-                return (.remote(environmentId: envId), false)
-            }
-            return (.local, true)
-        }
-    }
-
-    /// Projects MenuPanel Tab 1 (`activeNodeScope`) back to Tab 0 (`usageFilterScope`).
-    func projectActiveNodeScopeToUsageFilter(from nodeScope: EnvironmentScope, wasUserPinned: Bool) -> EnvironmentScope? {
-        switch nodeScope {
-        case .remote(let envId):
-            return wasUserPinned ? .remote(environmentId: envId) : nil
-        case .local:
-            // Symmetrical fix: if user pinned back to `.local` in Tab 1 while Tab 0 was viewing a remote host, reflect `.local` in Tab 0.
-            if wasUserPinned && usageFilterScope.isRemote {
-                return .local
-            }
-            return nil
-        case .all:
-            return nil
-        }
-    }
-
-    /// Performs symmetrical environment synchronization between MenuPanel Tab 0 (Usage) and Tab 1 (Quota).
-    /// Returns `true` if a `historical_only` selection safely fell back to `.local`.
-    @discardableResult
-    func syncMenuTabEnvironmentTransition(from prevTab: Int, to nextTab: Int) -> Bool {
-        switch (prevTab, nextTab) {
-        case (0, 1):
-            let projection = projectUsageFilterScopeToActiveNode(from: usageFilterScope)
-            if projection.fellBackFromHistorical {
-                setActiveNodeScope(.local, userInitiated: true, notifyUI: false)
-                return true
-            }
-            if usageFilterScope != .all {
-                setActiveNodeScope(projection.scope, userInitiated: true, notifyUI: false)
-            }
-            return false
-        case (1, 0):
-            if let nextUsage = projectActiveNodeScopeToUsageFilter(from: activeNodeScope, wasUserPinned: userPinnedContext) {
-                setUsageFilterScope(nextUsage, persist: true, syncOverview: false, syncUsagePage: false, syncMenuPanel: false)
-            }
-            return false
-        default:
-            return false
-        }
-    }
-
-    /// Builds unified `EnvironmentContextPill` items for any UI touchpoint.
-    func buildContextPillItems(
-        includeAll: Bool,
-        includeHistorical: Bool,
-        includeSharePct: Bool = false
-    ) -> [EnvironmentContextPill.Item] {
-        var result: [EnvironmentContextPill.Item] = []
-        let allTitle = L10n.t("ssh.scope.all", fallback: "全部")
-        let localTitle = L10n.t("ssh.scope.local", fallback: "本机")
-
-        func formatShare(_ pct: Double?) -> String? {
-            guard includeSharePct, let pct, pct.isFinite else { return nil }
-            if pct > 0 && pct < 1 { return "<1%" }
-            return "\(Int(pct.rounded()))%"
-        }
-
-        if includeAll {
-            let totalSec: String? = includeSharePct && !usageEnvironmentShareById.isEmpty ? "100%" : nil
-            result.append(EnvironmentContextPill.Item(
-                scope: .all,
-                hostLabel: allTitle,
-                secondaryText: totalSec
-            ))
-        }
-        result.append(EnvironmentContextPill.Item(
-            scope: .local,
-            hostLabel: localTitle,
-            secondaryText: formatShare(usageEnvironmentShareById["local"])
-        ))
-
-        let hosts = canonicalAllEnvironments(includeLocal: false, includeHistorical: includeHistorical)
-        for host in hosts {
-            let secondary: String?
-            if includeSharePct {
-                secondary = formatShare(host.usageSharePct ?? usageEnvironmentShareById[host.environmentId])
-            } else if host.windowCount > 1 {
-                secondary = L10n.t("accounts.ssh.remote_window_count", ["count": host.windowCount], fallback: "\(host.windowCount) 个窗口")
-            } else {
-                secondary = nil
-            }
-            result.append(EnvironmentContextPill.Item(
-                scope: .remote(environmentId: host.environmentId),
-                hostLabel: host.cleanHostLabel,
-                state: host.state,
-                windowCount: host.windowCount,
-                email: host.email.isEmpty ? nil : host.email,
-                secondaryText: secondary
-            ))
-        }
-        return result
-    }
-
-    func selectedMenuQuotaHost() -> CanonicalHostEnvironment? {
-        if let direct = selectedActiveNodeHost() {
-            return direct
-        }
-        guard selectedContextKey.hasPrefix("remote:") else { return nil }
-        let targetKey = String(selectedContextKey.dropFirst("remote:".count))
-        let hosts = canonicalRemoteHosts()
-        if let direct = hosts.first(where: { $0.primaryRemoteKey == targetKey }) {
-            return direct
-        }
-        guard let matchedSession = remoteSessions.first(where: { ($0["remoteKey"] as? String) == targetKey }) else {
-            return nil
-        }
-        let envId = remoteEnvironmentId(for: matchedSession)
-        return hosts.first { $0.environmentId == envId }
-    }
-
-    func selectMenuQuotaHost(_ environmentId: String, userInitiated: Bool = true) {
-        let scope = EnvironmentScope(rawEnvironmentId: environmentId)
-        setActiveNodeScope(scope == .all ? .local : scope, userInitiated: userInitiated, notifyUI: true)
-    }
-
-    func selectQuotaContext(_ contextKey: String, userInitiated: Bool = true) {
-        if contextKey.hasPrefix("remote:") {
-            let rk = String(contextKey.dropFirst("remote:".count))
-            if let host = canonicalRemoteHosts().first(where: { $0.primaryRemoteKey == rk || $0.environmentId == rk }) {
-                setActiveNodeScope(.remote(environmentId: host.environmentId), userInitiated: userInitiated, notifyUI: true)
-                return
-            }
-            if let matched = remoteSessions.first(where: { ($0["remoteKey"] as? String) == rk }) {
-                let envId = remoteEnvironmentId(for: matched)
-                setActiveNodeScope(.remote(environmentId: envId), userInitiated: userInitiated, notifyUI: true)
-                return
-            }
-        }
-        setActiveNodeScope(.local, userInitiated: userInitiated, notifyUI: true)
-    }
-
-    @objc func refreshAllQuotasIncludingRemotes() {
-        refreshAccountQuotas()
-        guard reachable else { return }
-        let onlineHosts = canonicalRemoteHosts().filter { $0.state.isOnlineOrAuthExpired }
-        guard !onlineHosts.isEmpty else { return }
-        refreshRemoteQuota(remoteKey: nil, environmentId: nil)
-    }
-
-    func refreshRemoteQuota(remoteKey: String? = nil, environmentId: String? = nil, completion: (() -> Void)? = nil, onError: ((String?) -> Void)? = nil) {
-        guard !remoteQuotaRefreshing, reachable else {
-            let errMsg = reachable ? L10n.t("assistant_account.refresh_in_progress") : L10n.t("assistant_account.service_not_ready")
-            onError?(errMsg)
-            completion?()
-            return
-        }
-        remoteQuotaRefreshing = true
-        updateQuotaRefreshControls()
-        menuPanelController?.syncHeaderRefreshState()
-        var payload: [String: Any] = ["command": "remote_quota_refresh"]
-        if let remoteKey, !remoteKey.isEmpty {
-            payload["remoteKey"] = remoteKey
-        }
-        if let environmentId, !environmentId.isEmpty {
-            payload["environmentId"] = environmentId
-            if payload["remoteKey"] == nil,
-               let matchedKey = environmentNode(for: environmentId)?.primaryRemoteKey,
-               !matchedKey.isEmpty {
-                payload["remoteKey"] = matchedKey
-            }
-        }
-        bridge.send(payload) { [weak self] response in
-            guard let self else { return }
-            self.remoteQuotaRefreshing = false
-            var errMsg: String?
-            switch response {
-            case .failure(let error):
-                errMsg = error.localizedDescription
-            case .success(let value):
-                if let rev = value["remoteObservedVersion"] as? Int {
-                    self.statusValue.remoteObservedVersion = rev
-                }
-                if let focused = value["focusedContextKey"] as? String {
-                    self.statusValue.focusedContextKey = focused
-                }
-                self.syncEnvironmentsFromPayload(value, notifyUI: true)
-                if value["ok"] as? Bool == false {
-                    let rawErr = (value["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    errMsg = rawErr.isEmpty ? L10n.t("accounts.err.refresh_failed_retry") : rawErr
-                }
-            }
-            self.updateQuotaRefreshControls()
-            self.menuPanelController?.syncFromAssistant()
-            onError?(errMsg)
-            completion?()
-        }
-    }
-    func presentSheetAlert(_ alert: NSAlert, completion: @escaping (NSApplication.ModalResponse) -> Void) {
-        if isMenuPanelShown {
-            closeMenuPopover(animated: false)
-        }
-        if window == nil || window?.isVisible != true {
-            showPanel()
-        }
-        guard let rootWindow = self.window else {
-            #if !NATIVE_UI_TEST
-            Design.activateApplicationForcingFront()
-            #endif
-            completion(alert.runModal())
-            return
-        }
-        var parent = rootWindow
-        while let sheet = parent.activeSheetWindow { parent = sheet }
-        #if NATIVE_UI_TEST
-        Assistant.configureHeadlessWindowIfNeeded(parent)
-        Assistant.configureHeadlessWindowIfNeeded(alert.window)
-        #else
-        Design.activateApplicationForcingFront()
-        #endif
-        alert.beginSheetModal(for: parent) { [weak self] response in
-            completion(response)
-            DispatchQueue.main.async { [weak self] in
-                self?.flushPendingLocalizedRebuildIfReady()
-            }
         }
     }
 }

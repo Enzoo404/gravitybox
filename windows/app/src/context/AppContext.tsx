@@ -1,5 +1,4 @@
 import {
-  createContext,
   useCallback,
   useContext,
   useEffect,
@@ -60,32 +59,54 @@ import type {
 } from '../lib/types';
 import type { ToastMessage } from '../components/Toast';
 import { readStarPromptDismissed, writeStarPromptDismissed } from '../lib/starPrompt';
+import type {
+  AccountsContextValue,
+  AppActionsContextValue,
+  AppContextValue,
+  AppShellContextValue,
+  ConfirmDialogState,
+  LiveStatusContextValue,
+  UpdateCheckState,
+  UsageContextValue,
+} from './app-context-types';
+import {
+  AccountsContext,
+  AppActionsContext,
+  AppContext,
+  AppShellContext,
+  LiveStatusContext,
+  UsageContext,
+  useAccountsState,
+  useAppActions,
+  useAppShell,
+  useLiveStatus,
+  useUsageState,
+} from './domain-contexts';
 
-export interface UpdateCheckState {
-  status: 'idle' | 'checking' | 'upToDate' | 'available' | 'failed';
-  currentVersion?: string;
-  latestVersion?: string | null;
-  releaseUrl?: string | null;
-  publishedAt?: string | null;
-  changelog?: string | null;
-  error?: string;
-  checkedAt?: number;
-}
-
-export interface ConfirmDialogState {
-  title: string;
-  body: string;
-  confirmLabel: string;
-  cancelLabel?: string;
-  danger?: boolean;
-  resolve: (confirmed: boolean) => void;
-}
+export type {
+  AccountsContextValue,
+  AppActionsContextValue,
+  AppContextValue,
+  AppShellContextValue,
+  ConfirmDialogState,
+  LiveStatusContextValue,
+  UpdateCheckState,
+  UsageContextValue,
+};
+export {
+  useAccountsState,
+  useAppActions,
+  useAppShell,
+  useLiveStatus,
+  useUsageState,
+};
 
 const DEFAULT_CONFIG: UiConfig = {
   schema: 2,
   lastPage: 0,
   quotaRefreshMinutes: 0,
   hudEnabled: true,
+  translationEnabled: true,
   autoPricingSyncEnabled: false,
   autoDictionarySyncEnabled: false,
   launchAntigravityOnStart: false,
@@ -105,101 +126,6 @@ const DEFAULT_CONFIG: UiConfig = {
 };
 
 const PAGE_INDEX_MAP: PageKey[] = ['overview', 'accounts', 'usage', 'settings', 'about'];
-
-interface AppContextValue {
-  windowRole: 'main' | 'tray';
-  config: UiConfig;
-  updateConfig: (patch: Partial<UiConfig>) => Promise<void>;
-  locale: ResolvedLocale;
-  languageSetting: LanguageSetting;
-  setLanguage: (lang: LanguageSetting) => Promise<void>;
-  themeMode: ThemeMode;
-  isDark: boolean;
-  setThemeMode: (mode: ThemeMode) => Promise<void>;
-  t: (key: string, params?: Record<string, string | number>, fallback?: string) => string;
-
-  activePage: PageKey;
-  setActivePage: (page: PageKey) => void;
-
-  appInfo: AppInfo | null;
-  reachable: boolean;
-  status: LiveStatus;
-  dashboard: DashboardSummaryReply | null;
-  accountsPayload: AccountsListReply | null;
-  accounts: AccountRecord[];
-  activeAccountId: string;
-  hasPendingSwitch: boolean;
-  autoSwitchConfig: AutoSwitchConfig;
-  autoSwitchPreview: AutoSwitchPreview | null;
-  usageByPeriod: Partial<Record<FixedUsagePeriodKey, UsageSummaryReply>>;
-  usageLoading: Partial<Record<UsagePeriodKey, boolean>>;
-  usageErrors: Partial<Record<UsagePeriodKey, string>>;
-  maintenanceScan: MaintenanceScanReply | null;
-  proxyInfo: ProxyInfo | null;
-  environments: EnvironmentNode[];
-  sshEnvironments: EnvironmentNode[];
-  sshWindowsCount: number;
-  activeSshHosts: string[];
-  remoteSyncing: boolean;
-  updateCheck: UpdateCheckState;
-  updateModalOpen: boolean;
-  openUpdateModal: () => void;
-  closeUpdateModal: () => void;
-  starPromptDismissed: boolean;
-  markStarClicked: () => void;
-
-  quotaRefreshing: boolean;
-  refreshingAccountIds: Set<string>;
-  relaunching: boolean;
-  switchingAccount: boolean;
-
-  maskText: (raw: string | undefined | null) => string;
-  checkForUpdates: (opts?: { silent?: boolean }) => Promise<ReleaseUpdateCheckReply | null>;
-  refreshAll: (force?: boolean) => Promise<void>;
-  fetchDashboard: (force?: boolean, environmentId?: string) => Promise<DashboardSummaryReply | null>;
-  fetchAccounts: () => Promise<void>;
-  fetchAutoSwitch: () => Promise<void>;
-  fetchUsage: (
-    period: UsagePeriodKey,
-    force?: boolean,
-    environmentId?: string,
-    accountId?: string,
-    startDate?: string,
-    endDate?: string,
-    exactRange?: {
-      startSec: number;
-      endExclusiveSec: number;
-      cycleWindow?: '5h' | 'weekly';
-      cycleFamily?: string;
-      cycleResetTime?: string;
-    },
-  ) => Promise<UsageSummaryReply | null>;
-  fetchMaintenanceScan: (retentionDays?: number, force?: boolean) => Promise<MaintenanceScanReply | null>;
-  fetchProxy: (force?: boolean) => Promise<ProxyInfo | null>;
-  applyProxy: (mode: ProxyMode, manualUrl?: string) => Promise<ProxyInfo>;
-  refreshRemoteEnvironments: (environmentId?: string, opts?: { rethrow?: boolean }) => Promise<void>;
-  refreshAllQuotas: (opts?: { silent?: boolean; rethrow?: boolean }) => Promise<void>;
-  refreshSingleAccountQuota: (id: string, opts?: { rethrow?: boolean }) => Promise<void>;
-  toggleLocalization: (enable: boolean) => Promise<void>;
-  toggleHud: (enable: boolean) => Promise<void>;
-  openAntigravity: () => Promise<void>;
-  triggerSafeRelaunch: () => Promise<void>;
-  closeAntigravitySafely: (
-    timeoutMs?: number,
-    purpose?: 'switch' | 'maintenance',
-    preConfirmedBackgroundExit?: boolean,
-  ) => Promise<{ closed: boolean; reason?: string }>;
-  interactiveSwitchAccount: (acc: { id: string; email: string; name?: string }) => Promise<void>;
-  reconnectBackend: () => Promise<void>;
-
-  toast: ToastMessage | null;
-  showToast: (message: string, error?: boolean) => void;
-  clearToast: () => void;
-  confirmDialog: ConfirmDialogState | null;
-  askConfirm: (opts: Omit<ConfirmDialogState, 'resolve'>) => Promise<boolean>;
-}
-
-const AppContext = createContext<AppContextValue | null>(null);
 
 function readInitialThemeMode(): ThemeMode {
   try {
@@ -1671,102 +1597,48 @@ export function AppProvider({
     return Boolean(p?.isPending);
   }, [accountsPayload]);
 
-  const value = useMemo<AppContextValue>(
+  const shellValue = useMemo<AppShellContextValue>(
     () => ({
       windowRole,
       config,
-      updateConfig,
       locale,
       languageSetting,
-      setLanguage,
       themeMode,
       isDark,
-      setThemeMode,
       t,
+      maskText,
       activePage,
-      setActivePage,
       appInfo,
-      reachable,
-      status,
-      dashboard,
-      accountsPayload,
-      accounts,
-      activeAccountId,
-      hasPendingSwitch,
-      autoSwitchConfig,
-      autoSwitchPreview,
-      usageByPeriod,
-      usageLoading,
-      usageErrors,
-      maintenanceScan,
-      proxyInfo,
-      environments,
-      sshEnvironments,
-      sshWindowsCount,
-      activeSshHosts,
-      remoteSyncing,
       updateCheck,
       updateModalOpen,
-      openUpdateModal,
-      closeUpdateModal,
       starPromptDismissed,
-      markStarClicked,
-      quotaRefreshing,
-      refreshingAccountIds,
-      relaunching,
-      switchingAccount,
-      maskText,
-      checkForUpdates,
-      refreshAll,
-      fetchDashboard,
-      fetchAccounts,
-      fetchAutoSwitch,
-      fetchUsage,
-      fetchMaintenanceScan,
-      fetchProxy,
-      applyProxy,
-      refreshRemoteEnvironments,
-      refreshAllQuotas,
-      refreshSingleAccountQuota,
-      toggleLocalization,
-      toggleHud,
-      openAntigravity,
-      triggerSafeRelaunch,
-      closeAntigravitySafely,
-      interactiveSwitchAccount,
-      reconnectBackend,
       toast,
-      showToast,
-      clearToast,
       confirmDialog,
-      askConfirm,
     }),
     [
       windowRole,
       config,
-      updateConfig,
       locale,
       languageSetting,
-      setLanguage,
       themeMode,
       isDark,
-      setThemeMode,
       t,
+      maskText,
       activePage,
-      setActivePage,
       appInfo,
+      updateCheck,
+      updateModalOpen,
+      starPromptDismissed,
+      toast,
+      confirmDialog,
+    ],
+  );
+
+  const liveStatusValue = useMemo<LiveStatusContextValue>(
+    () => ({
       reachable,
       status,
       dashboard,
-      accountsPayload,
-      accounts,
-      activeAccountId,
-      hasPendingSwitch,
-      autoSwitchConfig,
-      autoSwitchPreview,
-      usageByPeriod,
-      usageLoading,
-      usageErrors,
       maintenanceScan,
       proxyInfo,
       environments,
@@ -1774,17 +1646,66 @@ export function AppProvider({
       sshWindowsCount,
       activeSshHosts,
       remoteSyncing,
-      updateCheck,
-      updateModalOpen,
-      openUpdateModal,
-      closeUpdateModal,
-      starPromptDismissed,
-      markStarClicked,
+      relaunching,
+    }),
+    [
+      reachable,
+      status,
+      dashboard,
+      maintenanceScan,
+      proxyInfo,
+      environments,
+      sshEnvironments,
+      sshWindowsCount,
+      activeSshHosts,
+      remoteSyncing,
+      relaunching,
+    ],
+  );
+
+  const accountsValue = useMemo<AccountsContextValue>(
+    () => ({
+      accountsPayload,
+      accounts,
+      activeAccountId,
+      hasPendingSwitch,
+      autoSwitchConfig,
+      autoSwitchPreview,
       quotaRefreshing,
       refreshingAccountIds,
-      relaunching,
       switchingAccount,
-      maskText,
+    }),
+    [
+      accountsPayload,
+      accounts,
+      activeAccountId,
+      hasPendingSwitch,
+      autoSwitchConfig,
+      autoSwitchPreview,
+      quotaRefreshing,
+      refreshingAccountIds,
+      switchingAccount,
+    ],
+  );
+
+  const usageValue = useMemo<UsageContextValue>(
+    () => ({
+      usageByPeriod,
+      usageLoading,
+      usageErrors,
+    }),
+    [usageByPeriod, usageLoading, usageErrors],
+  );
+
+  const actionsValue = useMemo<AppActionsContextValue>(
+    () => ({
+      updateConfig,
+      setLanguage,
+      setThemeMode,
+      setActivePage,
+      openUpdateModal,
+      closeUpdateModal,
+      markStarClicked,
       checkForUpdates,
       refreshAll,
       fetchDashboard,
@@ -1804,15 +1725,67 @@ export function AppProvider({
       closeAntigravitySafely,
       interactiveSwitchAccount,
       reconnectBackend,
-      toast,
       showToast,
       clearToast,
-      confirmDialog,
+      askConfirm,
+    }),
+    [
+      updateConfig,
+      setLanguage,
+      setThemeMode,
+      setActivePage,
+      openUpdateModal,
+      closeUpdateModal,
+      markStarClicked,
+      checkForUpdates,
+      refreshAll,
+      fetchDashboard,
+      fetchAccounts,
+      fetchAutoSwitch,
+      fetchUsage,
+      fetchMaintenanceScan,
+      fetchProxy,
+      applyProxy,
+      refreshRemoteEnvironments,
+      refreshAllQuotas,
+      refreshSingleAccountQuota,
+      toggleLocalization,
+      toggleHud,
+      openAntigravity,
+      triggerSafeRelaunch,
+      closeAntigravitySafely,
+      interactiveSwitchAccount,
+      reconnectBackend,
+      showToast,
+      clearToast,
       askConfirm,
     ],
   );
 
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  const value = useMemo<AppContextValue>(
+    () => ({
+      ...shellValue,
+      ...liveStatusValue,
+      ...accountsValue,
+      ...usageValue,
+      ...actionsValue,
+    }),
+    [shellValue, liveStatusValue, accountsValue, usageValue, actionsValue],
+  );
+
+  return (
+    <AppActionsContext.Provider value={actionsValue}>
+      <AppShellContext.Provider value={shellValue}>
+        <LiveStatusContext.Provider value={liveStatusValue}>
+          <AccountsContext.Provider value={accountsValue}>
+            <UsageContext.Provider value={usageValue}>
+              <AppContext.Provider value={value}>{children}</AppContext.Provider>
+            </UsageContext.Provider>
+          </AccountsContext.Provider>
+        </LiveStatusContext.Provider>
+      </AppShellContext.Provider>
+    </AppActionsContext.Provider>
+  );
 }
 
 export function useApp(): AppContextValue {

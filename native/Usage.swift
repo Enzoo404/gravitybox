@@ -1,725 +1,5 @@
 import Cocoa
 
-struct UsageQueryIdentity: Equatable {
-    let period: String
-    let environmentId: String
-    let accountId: String
-    let customStartDate: String
-    let customEndDate: String
-    let customStartSec: Int?
-    let customEndExclusiveSec: Int?
-
-    init(
-        period: String,
-        environmentId: String = "all",
-        accountId: String = "all",
-        customStartDate: String = "",
-        customEndDate: String = "",
-        customStartSec: Int? = nil,
-        customEndExclusiveSec: Int? = nil
-    ) {
-        self.period = period
-        let trimmedEnv = environmentId.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.environmentId = trimmedEnv.isEmpty ? "all" : trimmedEnv
-        let trimmedAcc = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.accountId = trimmedAcc.isEmpty ? "all" : trimmedAcc
-        self.customStartDate = period == "custom" ? customStartDate.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        self.customEndDate = period == "custom" ? customEndDate.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        if period == "custom", let s = customStartSec, let e = customEndExclusiveSec, e > s {
-            self.customStartSec = s
-            self.customEndExclusiveSec = e
-        } else {
-            self.customStartSec = nil
-            self.customEndExclusiveSec = nil
-        }
-    }
-
-    func matches(_ report: [String: Any]) -> Bool {
-        guard report["period"] as? String == period else { return false }
-        if period == "custom",
-           let range = (report["customRange"] as? [String: Any]) ?? (report["custom_range"] as? [String: Any]) {
-            if let expectedS = customStartSec, let expectedE = customEndExclusiveSec {
-                let rStartSec = (range["startSec"] as? NSNumber)?.intValue ?? (range["start_sec"] as? NSNumber)?.intValue
-                let rEndSec = (range["endExclusiveSec"] as? NSNumber)?.intValue ?? (range["end_exclusive_sec"] as? NSNumber)?.intValue
-                if let rStartSec, rStartSec != expectedS { return false }
-                if let rEndSec, rEndSec != expectedE { return false }
-            } else {
-                let rStart = ((range["startDate"] as? String) ?? (range["start_date"] as? String) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let rEnd = ((range["endDate"] as? String) ?? (range["end_date"] as? String) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !rStart.isEmpty && rStart != customStartDate { return false }
-                if !rEnd.isEmpty && rEnd != customEndDate { return false }
-            }
-        }
-        let summary = report["summary"] as? [String: Any]
-        let rawEnv = (report["selectedEnvironmentId"] as? String)
-            ?? (report["selected_environment_id"] as? String)
-            ?? (summary?["selectedEnvironmentId"] as? String)
-            ?? (summary?["selected_environment_id"] as? String)
-            ?? "all"
-        let trimmedEnv = rawEnv.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedEnv = trimmedEnv.isEmpty ? "all" : trimmedEnv
-        let rawAcc = (report["selectedAccountId"] as? String)
-            ?? (report["selected_account_id"] as? String)
-            ?? (summary?["selectedAccountId"] as? String)
-            ?? (summary?["selected_account_id"] as? String)
-            ?? "all"
-        let trimmedAcc = rawAcc.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedAcc = trimmedAcc.isEmpty ? "all" : trimmedAcc
-        return normalizedEnv == environmentId && normalizedAcc == accountId
-    }
-}
-
-enum UsageFilterSupport {
-    static func extractAvailableEnvironments(from report: [String: Any]) -> [[String: Any]] {
-        let summary = report["summary"] as? [String: Any]
-        return (report["availableEnvironments"] as? [[String: Any]])
-            ?? (report["available_environments"] as? [[String: Any]])
-            ?? (summary?["availableEnvironments"] as? [[String: Any]])
-            ?? (summary?["available_environments"] as? [[String: Any]])
-            ?? []
-    }
-
-    static func extractAvailableAccounts(from report: [String: Any]) -> [[String: Any]] {
-        let summary = report["summary"] as? [String: Any]
-        return (report["availableAccounts"] as? [[String: Any]])
-            ?? (report["available_accounts"] as? [[String: Any]])
-            ?? (summary?["availableAccounts"] as? [[String: Any]])
-            ?? (summary?["available_accounts"] as? [[String: Any]])
-            ?? []
-    }
-
-    static func extractEnvironmentBreakdown(from report: [String: Any]) -> [String: Any]? {
-        let summary = report["summary"] as? [String: Any]
-        return (report["environmentBreakdown"] as? [String: Any])
-            ?? (report["environment_breakdown"] as? [String: Any])
-            ?? (summary?["environmentBreakdown"] as? [String: Any])
-            ?? (summary?["environment_breakdown"] as? [String: Any])
-    }
-
-    static func hasSshEnvironment(environments: [[String: Any]], breakdown: [String: Any]?, rows: [[String: Any]] = []) -> Bool {
-        if environments.contains(where: { item in
-            let kind = (item["kind"] as? String) ?? ""
-            let id = (item["id"] as? String) ?? ""
-            return kind == "ssh" || id.hasPrefix("ssh:")
-        }) {
-            return true
-        }
-        if let breakdown {
-            if (breakdown["has_ssh_data"] as? Bool == true) || (breakdown["hasSshData"] as? Bool == true) {
-                return true
-            }
-            if intVal(breakdown, "ssh_tokens", fallback: intVal(breakdown, "sshTokens")) > 0 {
-                return true
-            }
-        }
-        return rows.contains { row in
-            let kind = (row["environment_kind"] as? String) ?? (row["environmentKind"] as? String) ?? ""
-            let id = (row["environment_id"] as? String) ?? (row["environmentId"] as? String) ?? ""
-            return kind == "ssh" || id.hasPrefix("ssh:")
-        }
-    }
-
-    static func offlineSshHosts(environments: [[String: Any]], breakdown: [String: Any]?, report: [String: Any] = [:]) -> [String] {
-        let summary = report["summary"] as? [String: Any]
-        if let explicit = (breakdown?["offline_ssh_hosts"] as? [String])
-            ?? (breakdown?["offlineSshHosts"] as? [String])
-            ?? (report["offlineSshHosts"] as? [String])
-            ?? (report["offline_ssh_hosts"] as? [String])
-            ?? (summary?["offlineSshHosts"] as? [String])
-            ?? (summary?["offline_ssh_hosts"] as? [String]) {
-            return explicit.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        }
-        var hosts: [String] = []
-        for item in environments {
-            let kind = (item["kind"] as? String) ?? ""
-            let id = (item["id"] as? String) ?? ""
-            guard kind == "ssh" || id.hasPrefix("ssh:") else { continue }
-            guard (item["online"] as? Bool) == false else { continue }
-            let rawHost = ((item["host_label"] as? String)
-                ?? (item["hostLabel"] as? String)
-                ?? (item["label"] as? String)
-                ?? id).trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleaned = strippedSshPrefix(rawHost)
-            if !cleaned.isEmpty && !hosts.contains(cleaned) {
-                hosts.append(cleaned)
-            }
-        }
-        return hosts
-    }
-
-    static func strippedOfflineSuffix(_ raw: String) -> String {
-        var result = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for suffix in ["（离线）", " (Offline)", "(Offline)"] {
-            if result.hasSuffix(suffix) {
-                result = String(result.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
-        return result
-    }
-
-    static func strippedSshPrefix(_ raw: String) -> String {
-        var trimmed = strippedOfflineSuffix(raw)
-        for prefix in ["SSH: ", "SSH · ", "ssh: ", "ssh · ", "ssh:", "host:"] {
-            if trimmed.hasPrefix(prefix) {
-                trimmed = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                break
-            }
-        }
-        return trimmed
-    }
-
-    static func cleanedHostLabel(
-        from row: [String: Any],
-        environments: [[String: Any]] = [],
-        canonicalHosts: [CanonicalHostEnvironment] = []
-    ) -> String {
-        let envId = ((row["environment_id"] as? String) ?? (row["environmentId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawLabel = ((row["environment_label"] as? String) ?? (row["environmentLabel"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !rawLabel.isEmpty {
-            let cleaned = strippedSshPrefix(rawLabel)
-            if !cleaned.isEmpty { return cleaned }
-        }
-        if !envId.isEmpty {
-            if let live = canonicalHosts.first(where: { $0.environmentId == envId }) {
-                return live.hostLabel
-            }
-            if let envItem = environments.first(where: { ($0["id"] as? String) == envId }) {
-                let candidate = ((envItem["host_label"] as? String)
-                    ?? (envItem["hostLabel"] as? String)
-                    ?? (envItem["label"] as? String)
-                    ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let cleaned = strippedSshPrefix(candidate)
-                if !cleaned.isEmpty { return cleaned }
-            }
-            let cleanedId = strippedSshPrefix(envId)
-            if !cleanedId.isEmpty { return cleanedId }
-        }
-        return "SSH"
-    }
-
-    static func localSharePercent(environments: [[String: Any]], breakdown: [String: Any]?) -> Int? {
-        if let breakdown {
-            if breakdown["local_share_pct"] != nil || breakdown["localSharePct"] != nil {
-                let rawLocal = doubleVal(breakdown, "local_share_pct", fallback: doubleVal(breakdown, "localSharePct"))
-                return max(0, min(100, Int(round(rawLocal))))
-            }
-            let localTokens = intVal(breakdown, "local_tokens", fallback: intVal(breakdown, "localTokens"))
-            let sshTokens = intVal(breakdown, "ssh_tokens", fallback: intVal(breakdown, "sshTokens"))
-            let total = localTokens + sshTokens
-            if total > 0 {
-                return max(0, min(100, Int(round((Double(localTokens) / Double(total)) * 100.0))))
-            }
-        }
-        var localTokens = 0
-        var totalEnvTokens = 0
-        for env in environments {
-            let id = (env["id"] as? String) ?? ""
-            let kind = (env["kind"] as? String) ?? ""
-            if id == "all" || kind == "all" { continue }
-            let tokens = max(0, intVal(env, "total_tokens", fallback: intVal(env, "totalTokens")))
-            if id == "local" || kind == "local" {
-                localTokens += tokens
-            }
-            totalEnvTokens += tokens
-        }
-        guard totalEnvTokens > 0 else { return nil }
-        return max(0, min(100, Int(round((Double(localTokens) / Double(totalEnvTokens)) * 100.0))))
-    }
-
-    static func sshSharePercentText(
-        for environmentId: String,
-        environments: [[String: Any]],
-        breakdown: [String: Any]?,
-        sshCount: Int
-    ) -> String? {
-        var totalEnvTokens = 0
-        var hostTokens: Int?
-        for env in environments {
-            let id = (env["id"] as? String) ?? ""
-            let kind = (env["kind"] as? String) ?? ""
-            if id == "all" || kind == "all" { continue }
-            let tokens = max(0, intVal(env, "total_tokens", fallback: intVal(env, "totalTokens")))
-            totalEnvTokens += tokens
-            if id == environmentId {
-                hostTokens = tokens
-            }
-        }
-        if totalEnvTokens <= 0, let breakdown {
-            let localT = max(0, intVal(breakdown, "local_tokens", fallback: intVal(breakdown, "localTokens")))
-            let sshT = max(0, intVal(breakdown, "ssh_tokens", fallback: intVal(breakdown, "sshTokens")))
-            totalEnvTokens = localT + sshT
-        }
-        if let hostTokens, hostTokens > 0, totalEnvTokens > 0 {
-            let pct = max(0, min(100, Int(round((Double(hostTokens) / Double(totalEnvTokens)) * 100.0))))
-            return pct == 0 ? "<1%" : "\(pct)%"
-        }
-        if sshCount == 1, let breakdown {
-            if breakdown["ssh_share_pct"] != nil || breakdown["sshSharePct"] != nil {
-                let rawSsh = doubleVal(breakdown, "ssh_share_pct", fallback: doubleVal(breakdown, "sshSharePct"))
-                let pct = max(0, min(100, Int(round(rawSsh))))
-                return pct > 0 ? "\(pct)%" : nil
-            }
-            if let localPct = localSharePercent(environments: environments, breakdown: breakdown) {
-                let sshPct = max(0, 100 - localPct)
-                return sshPct > 0 ? "\(sshPct)%" : nil
-            }
-        }
-        return nil
-    }
-
-    static func environmentShareNote(breakdown: [String: Any]?, selectedEnvironmentId: String) -> String? {
-        guard selectedEnvironmentId == "all", let breakdown else { return nil }
-        let localTokens = intVal(breakdown, "local_tokens", fallback: intVal(breakdown, "localTokens"))
-        let sshTokens = intVal(breakdown, "ssh_tokens", fallback: intVal(breakdown, "sshTokens"))
-        let hasSsh = (breakdown["has_ssh_data"] as? Bool) ?? (breakdown["hasSshData"] as? Bool) ?? (sshTokens > 0)
-        guard hasSsh else { return nil }
-        let hasExplicitPct = breakdown["local_share_pct"] != nil || breakdown["localSharePct"] != nil
-        let localPct: Int
-        let sshPct: Int
-        if hasExplicitPct {
-            let rawLocal = doubleVal(breakdown, "local_share_pct", fallback: doubleVal(breakdown, "localSharePct"))
-            let clampedLocal = max(0, min(100, Int(round(rawLocal))))
-            localPct = clampedLocal
-            if breakdown["ssh_share_pct"] != nil || breakdown["sshSharePct"] != nil {
-                let rawSsh = doubleVal(breakdown, "ssh_share_pct", fallback: doubleVal(breakdown, "sshSharePct"))
-                sshPct = max(0, min(100, Int(round(rawSsh))))
-            } else {
-                sshPct = 100 - clampedLocal
-            }
-        } else {
-            let total = localTokens + sshTokens
-            guard total > 0 else { return nil }
-            localPct = max(0, min(100, Int(round((Double(localTokens) / Double(total)) * 100.0))))
-            sshPct = 100 - localPct
-        }
-        guard localTokens + sshTokens > 0 || (localPct + sshPct > 0) else { return nil }
-        return L10n.t("usage.env.share_note", ["localPct": localPct, "sshPct": sshPct])
-    }
-
-    @discardableResult
-    static func syncAccountPopup(
-        _ popup: NSPopUpButton,
-        accounts: [[String: Any]],
-        cachedAccounts: [[String: Any]] = [],
-        selectedId: String,
-        allTitle: String,
-        maxWidth: CGFloat = 220,
-        fitsSelectedTitleOnly: Bool = true,
-        masked: Bool = AccountIdentity.isPrivacyMaskEnabled
-    ) -> String {
-        if (popup.cell as? DesignPopUpCell)?.isTrackingMenu == true {
-            let trimmed = selectedId.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "all" : trimmed
-        }
-        if !(popup.cell is DesignPopUpCell) {
-            Design.applyControls(popup)
-        }
-        if let cell = popup.cell as? DesignPopUpCell {
-            cell.leadingImage = nil
-            cell.leadingSymbolName = "person.crop.circle"
-            cell.visualStyle = .headerPill
-            cell.customHeight = 26
-        }
-        if let existingH = popup.constraints.first(where: { $0.identifier == "design-control-height" }) {
-            existingH.constant = 26
-        } else {
-            let h = popup.heightAnchor.constraint(equalToConstant: 26)
-            h.identifier = "design-control-height"
-            h.isActive = true
-        }
-        var items: [(id: String, title: String)] = [("all", allTitle)]
-        var seen = Set<String>(["all", "unattributed"])
-        let source = accounts.isEmpty ? cachedAccounts : accounts
-        for acc in source {
-            guard let rawId = (acc["id"] as? String) ?? (acc["email"] as? String) else { continue }
-            let id = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !id.isEmpty, !seen.contains(id) else { continue }
-            seen.insert(id)
-            let email = (acc["email"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let label = (acc["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let name = (acc["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let title: String
-            if masked {
-                let shownEmail = AccountIdentity.displayEmail(email, masked: true)
-                let shownName = AccountIdentity.maskDisplayName(name)
-                if !shownName.isEmpty && name.caseInsensitiveCompare(email) != .orderedSame && !shownEmail.isEmpty {
-                    title = "\(shownName) (\(shownEmail))"
-                } else if !shownEmail.isEmpty {
-                    title = shownEmail
-                } else if !label.isEmpty {
-                    title = AccountIdentity.maskDisplayName(label)
-                } else if id.contains("@") {
-                    title = AccountIdentity.displayEmail(id, masked: true)
-                } else {
-                    title = AccountIdentity.maskDisplayName(id)
-                }
-            } else {
-                title = !email.isEmpty ? email : (!label.isEmpty ? label : (!name.isEmpty ? name : id))
-            }
-            items.append((id, title))
-        }
-        let trimmedSelected = selectedId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedSelected: String
-        if trimmedSelected.isEmpty
-            || trimmedSelected == "unattributed"
-            || !items.contains(where: { $0.id == trimmedSelected }) {
-            normalizedSelected = "all"
-        } else {
-            normalizedSelected = trimmedSelected
-        }
-        applyPopupItems(
-            popup,
-            items: items,
-            selectedId: normalizedSelected,
-            maxWidth: maxWidth,
-            fitsSelectedTitleOnly: fitsSelectedTitleOnly,
-            isActiveState: normalizedSelected != "all"
-        )
-        return normalizedSelected
-    }
-
-    private static func applyPopupItems(
-        _ popup: NSPopUpButton,
-        items: [(id: String, title: String)],
-        selectedId: String,
-        maxWidth: CGFloat,
-        fitsSelectedTitleOnly: Bool = true,
-        isActiveState: Bool = false
-    ) {
-        let existingCell = popup.cell as? DesignPopUpCell
-        let oldFits = existingCell?.fitsSelectedTitleOnly ?? false
-        let oldStyle = existingCell?.visualStyle ?? .form
-        let oldCustomHeight = existingCell?.customHeight
-        let oldActive = existingCell?.isActiveState ?? false
-        let currentItems: [(id: String, title: String)] = (popup.menu?.items ?? []).map {
-            (id: ($0.representedObject as? String) ?? "", title: $0.title)
-        }
-        var itemsMatch = currentItems.count == items.count
-        if itemsMatch {
-            for idx in 0..<items.count {
-                if currentItems[idx].id != items[idx].id || currentItems[idx].title != items[idx].title {
-                    itemsMatch = false
-                    break
-                }
-            }
-        }
-        let targetIdx = items.firstIndex(where: { $0.id == selectedId }) ?? 0
-        let targetId = items.indices.contains(targetIdx) ? items[targetIdx].id : ""
-        let currentSelectedId = popup.selectedItem?.representedObject as? String
-        let currentMaxWidth = popup.constraints.first(where: { $0.identifier == "usage-popup-max-width" })?.constant
-        let currentDesignMax = popup.constraints.first(where: { $0.identifier == "design-control-max-width" })?.constant
-        let currentHeightConstraint = popup.constraints.first(where: { $0.identifier == "design-control-height" })?.constant
-        let effectiveFits = true
-        let designMaxMatches = currentDesignMax == maxWidth
-
-        if itemsMatch
-            && currentSelectedId == targetId
-            && oldFits == effectiveFits
-            && oldStyle == .headerPill
-            && oldCustomHeight == 26
-            && oldActive == isActiveState
-            && currentHeightConstraint == 26
-            && currentMaxWidth == maxWidth
-            && designMaxMatches {
-            return
-        }
-
-        if let cell = popup.cell as? DesignPopUpCell {
-            cell.visualStyle = .headerPill
-            cell.customHeight = 26
-            cell.fitsSelectedTitleOnly = true
-            cell.isActiveState = isActiveState
-        }
-        if let existingH = popup.constraints.first(where: { $0.identifier == "design-control-height" }) {
-            existingH.constant = 26
-        } else {
-            let hConstraint = popup.heightAnchor.constraint(equalToConstant: 26)
-            hConstraint.identifier = "design-control-height"
-            hConstraint.isActive = true
-        }
-        if !itemsMatch {
-            popup.removeAllItems()
-            for entry in items {
-                let item = NSMenuItem(title: entry.title, action: nil, keyEquivalent: "")
-                item.representedObject = entry.id
-                popup.menu?.addItem(item)
-            }
-        }
-        if popup.numberOfItems > targetIdx {
-            popup.selectItem(at: targetIdx)
-        }
-        let fitted = Design.syncPopUpWidth(popup, maxWidth: maxWidth)
-        if let widthConstraint = popup.constraints.first(where: { $0.identifier == "design-control-width" }) {
-            widthConstraint.constant = min(maxWidth, fitted)
-        }
-        if let existingMax = popup.constraints.first(where: { $0.identifier == "usage-popup-max-width" }) {
-            existingMax.constant = maxWidth
-        } else {
-            let maxConstraint = popup.widthAnchor.constraint(lessThanOrEqualToConstant: maxWidth)
-            maxConstraint.identifier = "usage-popup-max-width"
-            maxConstraint.priority = NSLayoutConstraint.Priority(999)
-            maxConstraint.isActive = true
-        }
-        popup.invalidateIntrinsicContentSize()
-        popup.needsDisplay = true
-    }
-
-    static func breakdownFingerprint(_ breakdown: [String: Any]?, environments: [[String: Any]]) -> String {
-        let envSig = environments.map { env in
-            let id = env["id"] as? String ?? ""
-            let online = (env["online"] as? Bool).map { $0 ? "1" : "0" } ?? "?"
-            return "\(id):\(online)"
-        }.joined(separator: ",")
-        let localT = breakdown.map { intVal($0, "local_tokens", fallback: intVal($0, "localTokens")) } ?? 0
-        let sshT = breakdown.map { intVal($0, "ssh_tokens", fallback: intVal($0, "sshTokens")) } ?? 0
-        let hasSsh = breakdown.map { (($0["has_ssh_data"] as? Bool) ?? ($0["hasSshData"] as? Bool) ?? (sshT > 0)) ? "1" : "0" } ?? "0"
-        let offline = offlineSshHosts(environments: environments, breakdown: breakdown).joined(separator: ",")
-        return "\(L10n.shared.currentLocale)|\(envSig)|\(hasSsh):\(localT):\(sshT):\(offline)"
-    }
-}
-
-typealias UsageQuotaEstimatePillButton = UsageCardActionPillButton
-
-/// 与卡片副标题栏协调的实体微胶囊入口（20pt 高度、6pt 圆角、强调图标 + 标签 + 右箭头，含完整禁用态与零 Hover 位移）。
-final class UsageCardActionPillButton: NSButton {
-    override var allowsVibrancy: Bool { false }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    private let symbolName: String
-    private let fallbackSymbolName: String
-    private let labelFont = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-    private let leadingIconSize: CGFloat = 10.5
-    private let chevronWidth: CGFloat = 6
-    private let horizontalInset: CGFloat = 7
-    private let innerSpacing: CGFloat = 4
-    private var hovered = false {
-        didSet {
-            if oldValue != hovered { needsDisplay = true }
-        }
-    }
-    private var trackingArea: NSTrackingArea?
-
-    init(
-        title: String,
-        symbolName: String,
-        fallbackSymbolName: String,
-        accessibilityHelp: String? = nil,
-        target: AnyObject? = nil,
-        action: Selector? = nil
-    ) {
-        self.symbolName = symbolName
-        self.fallbackSymbolName = fallbackSymbolName
-        super.init(frame: .zero)
-        self.title = title
-        self.target = target
-        self.action = action
-        commonInit(accessibilityHelp: accessibilityHelp)
-    }
-
-    required init?(coder: NSCoder) {
-        self.symbolName = "gauge.with.dots.needle.67percent"
-        self.fallbackSymbolName = "gauge.medium"
-        super.init(coder: coder)
-        commonInit(accessibilityHelp: nil)
-    }
-
-    private func commonInit(accessibilityHelp: String?) {
-        bezelStyle = .rounded
-        isBordered = false
-        focusRingType = .none
-        setButtonType(.momentaryChange)
-        translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: 20).isActive = true
-        setContentHuggingPriority(.required, for: .horizontal)
-        setContentCompressionResistancePriority(.required, for: .horizontal)
-        setContentHuggingPriority(.required, for: .vertical)
-        setContentCompressionResistancePriority(.required, for: .vertical)
-        toolTip = nil
-        setAccessibilityElement(true)
-        setAccessibilityRole(.button)
-        setAccessibilityLabel(title)
-        if let accessibilityHelp, !accessibilityHelp.isEmpty {
-            setAccessibilityHelp(accessibilityHelp)
-        }
-    }
-
-    override var isEnabled: Bool {
-        didSet {
-            if !isEnabled {
-                hovered = false
-            }
-            if oldValue != isEnabled {
-                window?.invalidateCursorRects(for: self)
-                needsDisplay = true
-            }
-        }
-    }
-
-    override var title: String {
-        didSet {
-            setAccessibilityLabel(title)
-            invalidateIntrinsicContentSize()
-            needsDisplay = true
-        }
-    }
-
-    override var intrinsicContentSize: NSSize {
-        let textW = ceil((title as NSString).size(withAttributes: [.font: labelFont]).width)
-        let totalW = horizontalInset + leadingIconSize + innerSpacing + textW + innerSpacing + chevronWidth + horizontalInset
-        return NSSize(width: ceil(totalW), height: 20)
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window == nil {
-            hovered = false
-        }
-    }
-
-    override func resetCursorRects() {
-        super.resetCursorRects()
-        if isEnabled {
-            addCursorRect(bounds, cursor: .pointingHand)
-        }
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
-        trackingArea = area
-        addTrackingArea(area)
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        guard isEnabled else { return }
-        hovered = true
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        hovered = false
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let enabled = isEnabled
-        let pressed = enabled && (cell?.isHighlighted == true)
-        let activeHover = enabled && hovered
-        let enableScale: CGFloat = enabled ? 1.0 : 0.42
-        let rect = NSRect(
-            x: 0.5,
-            y: 1.0,
-            width: max(0, bounds.width - 1.0),
-            height: max(0, bounds.height - 1.5)
-        )
-        let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
-
-        // Subtle tactile button elevation shadow in light mode
-        if enabled && !isDark && !pressed {
-            NSGraphicsContext.saveGraphicsState()
-            let shadow = NSShadow()
-            shadow.shadowOffset = NSSize(width: 0, height: -0.6)
-            shadow.shadowBlurRadius = 1.6
-            shadow.shadowColor = NSColor.black.withAlphaComponent(0.08)
-            shadow.set()
-            NSColor.white.setFill()
-            path.fill()
-            NSGraphicsContext.restoreGraphicsState()
-        }
-
-        let fillColor: NSColor
-        let borderColor: NSColor
-        if isDark {
-            fillColor = pressed
-                ? NSColor.white.withAlphaComponent(0.16)
-                : (activeHover ? Design.blue.withAlphaComponent(0.18) : NSColor.white.withAlphaComponent(0.075 * enableScale))
-            borderColor = (activeHover || pressed)
-                ? Design.activeBlue.withAlphaComponent(0.48)
-                : NSColor.white.withAlphaComponent(0.16 * enableScale)
-        } else {
-            fillColor = pressed
-                ? Design.blue.withAlphaComponent(0.11)
-                : (activeHover ? Design.blue.withAlphaComponent(0.055) : NSColor.white.withAlphaComponent(enabled ? 1.0 : 0.65))
-            borderColor = (activeHover || pressed)
-                ? Design.blue.withAlphaComponent(0.36)
-                : NSColor.black.withAlphaComponent(0.14 * enableScale)
-        }
-
-        fillColor.setFill()
-        path.fill()
-        borderColor.setStroke()
-        path.lineWidth = 0.7
-        path.stroke()
-
-        let textColor: NSColor = ((activeHover || pressed) ? Design.activeBlue : Design.primary).withAlphaComponent(enableScale)
-        let chevronColor: NSColor = ((activeHover || pressed) ? Design.activeBlue : Design.secondary).withAlphaComponent(enableScale)
-        let iconColor: NSColor = Design.activeBlue.withAlphaComponent(enableScale)
-
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: labelFont,
-            .foregroundColor: textColor
-        ]
-        let textSize = (title as NSString).size(withAttributes: attrs)
-        let contentW = leadingIconSize + innerSpacing + textSize.width + innerSpacing + chevronWidth
-        var cursorX = floor((bounds.width - contentW) / 2)
-        let midY = rect.midY
-
-        // Leading icon in accent blue
-        let iconCfg = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .medium)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [iconColor]))
-        let leadingImg = (NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
-            ?? NSImage(systemSymbolName: fallbackSymbolName, accessibilityDescription: nil))?
-            .withSymbolConfiguration(iconCfg)
-        if let leadingImg {
-            let iconSz = leadingImg.size
-            let scale = (iconSz.width > 0 && iconSz.height > 0)
-                ? min(1.0, min(leadingIconSize / iconSz.width, leadingIconSize / iconSz.height))
-                : 1.0
-            let drawW = (iconSz.width > 0 && iconSz.height > 0) ? iconSz.width * scale : leadingIconSize
-            let drawH = (iconSz.width > 0 && iconSz.height > 0) ? iconSz.height * scale : leadingIconSize
-            let iconRect = NSRect(
-                x: cursorX + (leadingIconSize - drawW) / 2,
-                y: round(midY - drawH / 2),
-                width: drawW,
-                height: drawH
-            )
-            leadingImg.draw(in: iconRect)
-        }
-        cursorX += leadingIconSize + innerSpacing
-
-        // Label
-        let textRect = NSRect(
-            x: cursorX,
-            y: round(midY - textSize.height / 2),
-            width: ceil(textSize.width),
-            height: ceil(textSize.height)
-        )
-        (title as NSString).draw(in: textRect, withAttributes: attrs)
-        cursorX += textSize.width + innerSpacing
-
-        // Trailing chevron affordance indicating secondary sheet
-        let chevCfg = NSImage.SymbolConfiguration(pointSize: 8, weight: .semibold)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [chevronColor]))
-        if let chevImg = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?.withSymbolConfiguration(chevCfg) {
-            let cSz = chevImg.size
-            let cRect = NSRect(
-                x: cursorX + max(0, (chevronWidth - cSz.width) / 2),
-                y: round(midY - cSz.height / 2),
-                width: cSz.width,
-                height: cSz.height
-            )
-            chevImg.draw(in: cRect)
-        }
-    }
-}
-
 final class UsagePage: NSObject, NSPopoverDelegate {
     unowned let app: Assistant
     let view: NSView
@@ -743,14 +23,14 @@ final class UsagePage: NSObject, NSPopoverDelegate {
     /// 「环境 · 账号」合并作用域胶囊：单行顶栏中唯一的范围筛选入口，点开为分组原生菜单。
     let scopeButton = UsageCustomTriggerButton()
     /// 单行顶栏放不下时，4 段常用周期折叠进「更多」胶囊（类似 NSToolbar 溢出）。
-    private(set) var isPeriodSegmentFolded = false
-    private var isEvaluatingHeaderFold = false
+    var isPeriodSegmentFolded = false
+    var isEvaluatingHeaderFold = false
     private weak var headerRowRef: NSStackView?
     private weak var headerTitleRef: NSView?
-    private var headerFrameObserver: NSObjectProtocol?
-    private(set) var customRangePopover: NSPopover?
-    private(set) var customRangePopoverController: UsageCustomRangePopoverController?
-    private var remoteSessionsObserver: NSObjectProtocol?
+    var headerFrameObserver: NSObjectProtocol?
+    var customRangePopover: NSPopover?
+    var customRangePopoverController: UsageCustomRangePopoverController?
+    var remoteSessionsObserver: NSObjectProtocol?
     let environmentPill = EnvironmentContextPill(style: .headerPill, compact: false, minWidth: 68, maxWidth: 180, height: 26)
     let shareNoteLabel = text("", size: 11.5, color: .secondaryLabelColor)
     let accountPopup = DesignPopUpButton(frame: .zero, pullsDown: false)
@@ -790,8 +70,8 @@ final class UsagePage: NSObject, NSPopoverDelegate {
     let requestsDetail = text("", size: 10.5, color: Design.secondary, wrap: false)
     let speedMetric = metricValue()
     let speedDetail = text(L10n.t("usage.speed.no_samples"), size: 10.5, color: Design.secondary, wrap: false)
-    private var requestsSubcardBox: DesignCardBox?
-    private var speedSubcardBox: DesignCardBox?
+    var requestsSubcardBox: DesignCardBox?
+    var speedSubcardBox: DesignCardBox?
 
     // 中部可视化图表
     let trendTitleLabel = text(L10n.t("usage.trend_title.today"), size: 13.5, weight: .semibold)
@@ -822,12 +102,12 @@ final class UsagePage: NSObject, NSPopoverDelegate {
     var latestReportIdentity: UsageQueryIdentity?
     var logController: UsageLogController?
     var quotaEquivalenceSheet: QuotaEquivalenceSheetController?
-    private var quotaRefreshSheetPollTimer: Timer?
-    private var quotaRefreshSheetPollStartedAt: Date?
+    var quotaRefreshSheetPollTimer: Timer?
+    var quotaRefreshSheetPollStartedAt: Date?
     var loading = false
-    private var requestGeneration: Int = 0
-    private var pendingFilterFetchGeneration: Int = 0
-    private var pendingFilterFetchWorkItem: DispatchWorkItem?
+    var requestGeneration: Int = 0
+    var pendingFilterFetchGeneration: Int = 0
+    var pendingFilterFetchWorkItem: DispatchWorkItem?
     var selectedEnvironmentId: String = "all"
     var selectedAccountId: String = "all"
     var selectedPeriodIndex: Int {
@@ -840,30 +120,30 @@ final class UsagePage: NSObject, NSPopoverDelegate {
             periodSegment.selectedSegment = clamped < 4 ? clamped : -1
         }
     }
-    private(set) var customStartDate: String
-    private(set) var customEndDate: String
-    private(set) var activeQuotaCycle: UsageQuotaCycleOption?
-    private var selectedCalendarPreset: CustomDatePreset?
+    var customStartDate: String
+    var customEndDate: String
+    var activeQuotaCycle: UsageQuotaCycleOption?
+    var selectedCalendarPreset: CustomDatePreset?
     /// 当从「全部账号」下钻官方配额周期时临时记录原账号范围，切回常用周期时自动恢复。
-    private(set) var accountIdBeforeQuotaCycle: String?
+    var accountIdBeforeQuotaCycle: String?
     /// 当从特定环境范围下钻官方配额周期时临时记录原环境范围，切回常用周期时自动恢复。
-    private(set) var environmentIdBeforeQuotaCycle: String?
-    private var rawReadErrorMessage: String?
-    private var rawReadErrorFallbackPeriod: String?
-    private var rawReadErrorLastOk: Date?
+    var environmentIdBeforeQuotaCycle: String?
+    var rawReadErrorMessage: String?
+    var rawReadErrorFallbackPeriod: String?
+    var rawReadErrorLastOk: Date?
     var customStartSec: Int? { activeQuotaCycle?.startSec }
     var customEndExclusiveSec: Int? { activeQuotaCycle?.endExclusiveSec }
     var currentPeriod: String { periods[max(0, min(periods.count - 1, selectedPeriodIndex))] }
-    private var availableEnvironments: [[String: Any]] = []
-    private var availableAccounts: [[String: Any]] = []
+    var availableEnvironments: [[String: Any]] = []
+    var availableAccounts: [[String: Any]] = []
     // E02: 与总览页一致的 15s 节流指纹，避免每次 3s tick 都重拉 usage_summary 并重建图表。
     var metricsKey = ""
-    private var renderedSnapshotKey = ""
-    private var lastFallbackRefetchKey = ""
-    private var restoreScroll = true
+    var renderedSnapshotKey = ""
+    var lastFallbackRefetchKey = ""
+    var restoreScroll = true
     var lastFetchTime: Date = .distantPast
     var lastSuccessfulFetchAt: Date?
-    private static let snapshotTimeFormatter: DateFormatter = {
+    static let snapshotTimeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = .current
@@ -884,7 +164,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         Design.color(0xDB2777, 0xF472B6)
     ]
 
-    private static let isoDayFormatter: DateFormatter = {
+    static let isoDayFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.calendar = Calendar(identifier: .gregorian)
@@ -1440,7 +720,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         }
     }
 
-    private func scheduleFilterFetch(debounceMs: Int = 0) {
+    func scheduleFilterFetch(debounceMs: Int = 0) {
         pendingFilterFetchWorkItem?.cancel()
         pendingFilterFetchWorkItem = nil
         pendingFilterFetchGeneration &+= 1
@@ -1468,7 +748,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         #endif
     }
 
-    private func applyEnvironmentSelection(_ raw: String) {
+    func applyEnvironmentSelection(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized = trimmed.isEmpty ? "all" : trimmed
         guard normalized != selectedEnvironmentId else { return }
@@ -1492,7 +772,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         scheduleFilterFetch()
     }
 
-    private func resolvedEnvironmentPillItems(
+    func resolvedEnvironmentPillItems(
         environments: [[String: Any]],
         breakdown: [String: Any]?
     ) -> [EnvironmentContextPill.Item] {
@@ -1585,7 +865,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
     }
 
     @discardableResult
-    private func refreshEnvironmentContextBarFromCurrentState() -> [EnvironmentContextPill.Item] {
+    func refreshEnvironmentContextBarFromCurrentState() -> [EnvironmentContextPill.Item] {
         let breakdown = UsageFilterSupport.extractEnvironmentBreakdown(from: latestReport)
         let items = resolvedEnvironmentPillItems(environments: availableEnvironments, breakdown: breakdown)
         let selectedScope = EnvironmentScope(rawEnvironmentId: selectedEnvironmentId)
@@ -1607,7 +887,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         return items
     }
 
-    private func syncContextBarVisibility() {
+    func syncContextBarVisibility() {
         let realAccountIds = Set(
             (accountPopup.menu?.items ?? [])
                 .compactMap { $0.representedObject as? String }
@@ -1657,7 +937,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         return trimmed.count <= 12 ? trimmed : String(trimmed.prefix(11)) + "…"
     }
 
-    private func scopeAccountTitles() -> (selected: String?, others: [String]) {
+    func scopeAccountTitles() -> (selected: String?, others: [String]) {
         let items = (accountPopup.menu?.items ?? []).filter { item in
             guard let id = item.representedObject as? String else { return false }
             return !id.isEmpty && id != "all" && id != "unattributed"
@@ -1752,7 +1032,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
     // MARK: - v1.3.1 单行顶栏自适应折叠
 
     /// 「更多」胶囊在未折叠状态下应显示的标题与激活态。
-    private func unfoldedTimeTriggerState() -> (title: String, active: Bool) {
+    func unfoldedTimeTriggerState() -> (title: String, active: Bool) {
         if currentPeriod == "custom" { return (customRangeButton.title, true) }
         return (L10n.t("usage.period.more"), false)
     }
@@ -1776,7 +1056,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         syncCustomDateControls()
     }
 
-    private static func trendTitleForPeriod(_ period: String) -> String {
+    static func trendTitleForPeriod(_ period: String) -> String {
         switch period {
         case "today": return L10n.t("usage.trend_title.today")
         case "7d": return L10n.t("usage.trend_title.7d")
@@ -1787,7 +1067,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         }
     }
 
-    private static func optionalPositiveDoubleVal(_ dict: [String: Any], keys: [String]) -> Double? {
+    static func optionalPositiveDoubleVal(_ dict: [String: Any], keys: [String]) -> Double? {
         for key in keys {
             if let num = dict[key] as? NSNumber {
                 let d = num.doubleValue
@@ -1799,7 +1079,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         return nil
     }
 
-    private static func applyRequestsMetricValue(_ label: NSTextField, requests: Int?) {
+    static func applyRequestsMetricValue(_ label: NSTextField, requests: Int?) {
         let mainFont = NSFont.monospacedDigitSystemFont(ofSize: 18, weight: .semibold)
         let unitFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         guard let requests else {
@@ -1828,7 +1108,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         label.attributedStringValue = attr
     }
 
-    private static func applySpeedMetricValue(_ label: NSTextField, tps: Double?) {
+    static func applySpeedMetricValue(_ label: NSTextField, tps: Double?) {
         let mainFont = NSFont.monospacedDigitSystemFont(ofSize: 18, weight: .semibold)
         let unitFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
         guard let tps, tps.isFinite, tps > 0 else {
@@ -1851,13 +1131,13 @@ final class UsagePage: NSObject, NSPopoverDelegate {
 
     static let maxCustomDateRangeDays = 3660
 
-    private enum CustomDateRangeValidation {
+    enum CustomDateRangeValidation {
         case valid(days: Int)
         case reversed
         case tooLarge(days: Int)
     }
 
-    private func customDateRangeValidation() -> CustomDateRangeValidation {
+    func customDateRangeValidation() -> CustomDateRangeValidation {
         guard !customStartDate.isEmpty,
               !customEndDate.isEmpty,
               customStartDate <= customEndDate,
@@ -1876,7 +1156,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         return .valid(days: days)
     }
 
-    private func isCustomDateRangeValid() -> Bool {
+    func isCustomDateRangeValid() -> Bool {
         if activeQuotaCycle != nil, let s = customStartSec, let e = customEndExclusiveSec, e > s {
             return true
         }
@@ -1884,7 +1164,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         return false
     }
 
-    private func customRangeDayCount() -> Int? {
+    func customRangeDayCount() -> Int? {
         if case .valid(let days) = customDateRangeValidation() { return days }
         return nil
     }
@@ -1935,7 +1215,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         }
     }
 
-    private func matchedCalendarPreset() -> CustomDatePreset? {
+    func matchedCalendarPreset() -> CustomDatePreset? {
         guard activeQuotaCycle == nil else { return nil }
         if let preferred = selectedCalendarPreset {
             let range = Self.presetDateRange(preferred)
@@ -1952,7 +1232,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         return nil
     }
 
-    private func presetShortTitle(_ preset: CustomDatePreset) -> String {
+    func presetShortTitle(_ preset: CustomDatePreset) -> String {
         switch preset {
         case .thisWeek: return L10n.t("usage.custom.preset.this_week")
         case .lastWeek: return L10n.t("usage.custom.preset.last_week")
@@ -1962,7 +1242,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         }
     }
 
-    private struct QuotaCycleContext {
+    struct QuotaCycleContext {
         let options: [UsageQuotaCycleOption]
         let poolEstimateOptions: [UsageQuotaCycleOption]
         let targetAccountId: String?
@@ -1972,7 +1252,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         let subscriptionTier: String?
     }
 
-    private func liveDashboardQuotaSource(matchingEmailLower targetLower: String) -> [String: Any]? {
+    func liveDashboardQuotaSource(matchingEmailLower targetLower: String) -> [String: Any]? {
         let candidates = [
             app.overview?.lastSuccessfulSummary?["accounts"] as? [String: Any],
             app.cachedDashboardBootstrapSummary?["accounts"] as? [String: Any]
@@ -2010,7 +1290,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         return nil
     }
 
-    private func resolveQuotaCycleContext(now: Date = Date()) -> QuotaCycleContext {
+    func resolveQuotaCycleContext(now: Date = Date()) -> QuotaCycleContext {
         let explicitAccountFilter: String? = selectedAccountId != "all" ? selectedAccountId : nil
         var targetAccId: String? = explicitAccountFilter
         var sourceEnvId: String? = nil
@@ -2221,7 +1501,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         )
     }
 
-    private func reconcileActiveQuotaCycleForCurrentScope() {
+    func reconcileActiveQuotaCycleForCurrentScope() {
         guard let current = activeQuotaCycle else { return }
         let ctx = resolveQuotaCycleContext()
         if selectedAccountId == "all" && ctx.sourceEnvironmentId == nil {
@@ -2282,7 +1562,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         }
     }
 
-    private func requestQuotaRefreshFromEstimateSheet() {
+    func requestQuotaRefreshFromEstimateSheet() {
         guard let sheetCtrl = quotaEquivalenceSheet, app.reachable else { return }
         sheetCtrl.setQuotaRefreshing(true)
         let currentCtx = resolveQuotaCycleContext()
@@ -2463,7 +1743,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         popover.show(relativeTo: customRangeButton.bounds, of: customRangeButton, preferredEdge: .maxY)
     }
 
-    private func restoreScopeBeforeQuotaCycleIfNeeded() {
+    func restoreScopeBeforeQuotaCycleIfNeeded() {
         var didChangeScope = false
         if let previousAcc = accountIdBeforeQuotaCycle {
             accountIdBeforeQuotaCycle = nil
@@ -2590,7 +1870,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         scheduleFilterFetch()
     }
 
-    private func syncCustomDateControls() {
+    func syncCustomDateControls() {
         let isCustom = (currentPeriod == "custom")
         customRangeButton.isActiveState = isCustom
         customRangeButton.iconName = (isCustom && activeQuotaCycle != nil) ? "timer" : "calendar"
@@ -2637,7 +1917,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         updateHeaderFold()
     }
 
-    private func syncTrendHoverDetail(_ point: UsageTrendChartView.Point?) {
+    func syncTrendHoverDetail(_ point: UsageTrendChartView.Point?) {
         guard let point else {
             trendHoverDetailLabel.stringValue = ""
             trendHoverDetailLabel.isHidden = true
@@ -2782,7 +2062,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         fetch(force: false)
     }
 
-    private func metricsKeyForCurrentPeriod() -> String {
+    func metricsKeyForCurrentPeriod() -> String {
         let period = currentPeriod
         let dateSuffix: String
         if period == "custom" {
@@ -2797,16 +2077,16 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         return "\(period)\(dateSuffix)_\(selectedEnvironmentId)_\(selectedAccountId)_\(app.activeAccountId)_\(app.statusValue.activeAccountEmail)_\(app.statusValue.remoteSyncRevision)_\(app.reachable)"
     }
 
-    private func formatCompactTokens(_ count: Int) -> String {
+    func formatCompactTokens(_ count: Int) -> String {
         InterfaceText.formatCompactTokens(count, formatSmallWithLocale: true)
     }
 
     /// F14: one currency format everywhere on the usage surfaces.
-    private func formatUsd(_ value: Double) -> String {
+    func formatUsd(_ value: Double) -> String {
         InterfaceText.formatUsd(value)
     }
 
-    private func syncExportButtonState(for period: String, environmentId: String? = nil, accountId: String? = nil) {
+    func syncExportButtonState(for period: String, environmentId: String? = nil, accountId: String? = nil) {
         let envId = environmentId ?? selectedEnvironmentId
         let accId = accountId ?? selectedAccountId
         let summary = latestReport["summary"] as? [String: Any] ?? [:]
@@ -2825,930 +2105,4 @@ final class UsagePage: NSObject, NSPopoverDelegate {
             && latestReport["snapshotId"] != nil
             && (summary["availability"] as? String) != "unavailable"
     }
-
-    func fetch(force: Bool = false, interruptInFlight: Bool = false) {
-        if loading && !interruptInFlight { return }
-        pendingFilterFetchWorkItem?.cancel()
-        pendingFilterFetchWorkItem = nil
-        pendingFilterFetchGeneration &+= 1
-        let requestKey = metricsKeyForCurrentPeriod()
-        let segIdx = selectedPeriodIndex
-        let period = currentPeriod
-        let requestedEnv = selectedEnvironmentId
-        let requestedAcc = selectedAccountId
-        let reqStart = period == "custom" ? customStartDate : ""
-        let reqEnd = period == "custom" ? customEndDate : ""
-        let reqStartSec = period == "custom" ? customStartSec : nil
-        let reqEndSec = period == "custom" ? customEndExclusiveSec : nil
-        let reqCycle = period == "custom" ? activeQuotaCycle : nil
-        syncCustomDateControls()
-        if period == "custom" && !isCustomDateRangeValid() {
-            loading = false
-            refreshButton.setBusy(false, available: app.reachable)
-            syncExportButtonState(for: period, environmentId: requestedEnv, accountId: requestedAcc)
-            return
-        }
-        let periodToken: String
-        if period == "custom" {
-            if let sSec = reqStartSec, let eSec = reqEndSec {
-                periodToken = "\(period):ts:\(sSec)..\(eSec)"
-            } else {
-                periodToken = "\(period):\(reqStart)..\(reqEnd)"
-            }
-        } else {
-            periodToken = period
-        }
-        let cacheKey = (requestedEnv == "all" && requestedAcc == "all") ? periodToken : "\(periodToken)|env=\(requestedEnv)|acc=\(requestedAcc)"
-        let identity = UsageQueryIdentity(
-            period: period,
-            environmentId: requestedEnv,
-            accountId: requestedAcc,
-            customStartDate: reqStart,
-            customEndDate: reqEnd,
-            customStartSec: reqStartSec,
-            customEndExclusiveSec: reqEndSec
-        )
-        if !force, let preloaded = app.cachedUsageReportsByPeriod[cacheKey], !identity.matches(latestReport), identity.matches(preloaded) {
-            applyUsagePayload(preloaded, period: period, segIdx: segIdx, requestKey: requestKey, environmentId: requestedEnv, accountId: requestedAcc)
-            if selectedEnvironmentId != requestedEnv || selectedAccountId != requestedAcc {
-                return
-            }
-        }
-        requestGeneration += 1
-        let gen = requestGeneration
-        loading = true
-        refreshButton.setBusy(true, available: app.reachable)
-        exportButton.isEnabled = false
-
-        app.fetchUsageSummary(
-            period: period,
-            environmentId: requestedEnv,
-            accountId: requestedAcc,
-            startDate: period == "custom" ? reqStart : nil,
-            endDate: period == "custom" ? reqEnd : nil,
-            startSec: reqStartSec,
-            endExclusiveSec: reqEndSec,
-            cycleWindow: reqCycle?.window,
-            cycleFamily: reqCycle?.familyKey,
-            cycleResetTime: reqCycle?.resetTimeIso,
-            force: force,
-            allowCached: !force
-        ) { [weak self, weak app = self.app] response in
-            guard let self, let _ = app else { return }
-            guard gen == self.requestGeneration else { return }
-            self.loading = false
-            self.refreshButton.setBusy(false, available: self.app.reachable)
-            self.lastFetchTime = Date()
-            let activePeriod = self.currentPeriod
-            let sameCustom = (period != "custom")
-                || (reqStartSec != nil
-                    ? (reqStartSec == self.customStartSec && reqEndSec == self.customEndExclusiveSec)
-                    : (self.customStartSec == nil && reqStart == self.customStartDate && reqEnd == self.customEndDate))
-            if activePeriod != period
-                || !sameCustom
-                || self.selectedEnvironmentId != requestedEnv
-                || self.selectedAccountId != requestedAcc {
-                self.fetch(force: force, interruptInFlight: true)
-                return
-            }
-            switch response {
-            case .failure(let error):
-                // 失败同样进入 15s 退避，避免每个 3s tick 反复请求。
-                self.metricsKey = requestKey
-                let sameScope = self.latestReportIdentity?.environmentId == requestedEnv
-                    && self.latestReportIdentity?.accountId == requestedAcc
-                let rawOldPeriod = (self.latestReport["period"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                self.rawReadErrorMessage = error.localizedDescription
-                if sameScope, !self.latestReport.isEmpty, !rawOldPeriod.isEmpty {
-                    self.rawReadErrorFallbackPeriod = rawOldPeriod
-                    self.rawReadErrorLastOk = self.lastSuccessfulFetchAt
-                } else {
-                    self.rawReadErrorFallbackPeriod = nil
-                    self.rawReadErrorLastOk = nil
-                    self.clearDisplayedUsageState(resetIdentity: true)
-                }
-                self.applyReadErrorBannerText()
-                self.syncExportButtonState(for: period, environmentId: requestedEnv, accountId: requestedAcc)
-                self.readErrorBannerLabel.textColor = accessibleWarningColor()
-                self.readErrorRetryButton.title = L10n.t("usage.error.retry")
-                self.readErrorRetryButton.isEnabled = self.app.reachable
-                self.readErrorBannerBox.isHidden = false
-            case .success(let value):
-                self.applyUsagePayload(value, period: period, segIdx: segIdx, requestKey: requestKey, environmentId: requestedEnv, accountId: requestedAcc)
-            }
-        }
-    }
-
-    @discardableResult
-    private func updateFilterBar(from value: [String: Any]) -> Bool {
-        let prevEnv = selectedEnvironmentId
-        let prevAcc = selectedAccountId
-        app.syncUsageEnvironmentsFromReport(value)
-        let envs = UsageFilterSupport.extractAvailableEnvironments(from: value)
-        let accounts = UsageFilterSupport.extractAvailableAccounts(from: value)
-        let breakdown = UsageFilterSupport.extractEnvironmentBreakdown(from: value)
-        self.availableEnvironments = envs
-        self.availableAccounts = accounts
-        let hasSsh = UsageFilterSupport.hasSshEnvironment(environments: envs, breakdown: breakdown)
-            || !app.canonicalAllEnvironments(includeLocal: false, includeHistorical: true).isEmpty
-        if !hasSsh && selectedEnvironmentId != "all" {
-            let stillExists = envs.contains { ($0["id"] as? String) == selectedEnvironmentId }
-            if (!stillExists || selectedEnvironmentId == "local") && !envs.isEmpty {
-                selectedEnvironmentId = "all"
-                app.setUsageFilterScope(
-                    .all,
-                    persist: true,
-                    syncOverview: true,
-                    syncUsagePage: false,
-                    syncMenuPanel: true
-                )
-            }
-        }
-        let pillItems = refreshEnvironmentContextBarFromCurrentState()
-        let normalizedAcc = UsageFilterSupport.syncAccountPopup(
-            accountPopup,
-            accounts: accounts,
-            cachedAccounts: app.cachedAccounts,
-            selectedId: selectedAccountId,
-            allTitle: L10n.t("usage.account.all"),
-            maxWidth: 210,
-            fitsSelectedTitleOnly: true
-        )
-        let keepQuotaCycleTargetAccount = activeQuotaCycle != nil
-            && selectedAccountId == activeQuotaCycle?.targetAccountId
-            && !selectedAccountId.isEmpty
-        if !keepQuotaCycleTargetAccount
-            && (selectedAccountId == "unattributed"
-                || (!(accounts.isEmpty && app.cachedAccounts.isEmpty) && normalizedAcc != selectedAccountId)) {
-            selectedAccountId = normalizedAcc
-            app.usageSelectedAccount = normalizedAcc
-        }
-        accountPopup.toolTip = nil
-        syncContextBarVisibility()
-        let summaryDict = value["summary"] as? [String: Any] ?? [:]
-        let isAvailable = (summaryDict["availability"] as? String) != "unavailable"
-        syncHistoricalEnvNotice(items: pillItems, available: isAvailable)
-
-        let didFallback = (selectedEnvironmentId != prevEnv) || (selectedAccountId != prevAcc)
-        guard didFallback else { return false }
-        let reportPeriod = (value["period"] as? String) ?? currentPeriod
-        return !UsageQueryIdentity(
-            period: reportPeriod,
-            environmentId: selectedEnvironmentId,
-            accountId: selectedAccountId,
-            customStartDate: customStartDate,
-            customEndDate: customEndDate,
-            customStartSec: customStartSec,
-            customEndExclusiveSec: customEndExclusiveSec
-        ).matches(value)
-    }
-
-    private func syncHistoricalEnvNotice(items: [EnvironmentContextPill.Item], available: Bool) {
-        guard available,
-              selectedEnvironmentId != "all",
-              selectedEnvironmentId != "local",
-              let selectedItem = items.first(where: { $0.id == selectedEnvironmentId }) else {
-            historicalEnvNoticeBox.isHidden = true
-            return
-        }
-        switch selectedItem.state {
-        case .historicalOnly:
-            historicalEnvNoticeLabel.stringValue = L10n.t(
-                "usage.env.historical_notice",
-                ["host": selectedItem.hostLabel],
-                fallback: "\(selectedItem.hostLabel) 当前未连接，以下为已同步的历史用量记录。"
-            )
-            historicalEnvBadge.title = L10n.t("usage.env.historical_badge", fallback: "历史已归档")
-            historicalEnvBadge.isHidden = false
-            historicalEnvNoticeBox.isHidden = false
-        case .offlineRecent:
-            historicalEnvNoticeLabel.stringValue = L10n.t(
-                "usage.env.offline_recent_notice",
-                ["host": selectedItem.hostLabel],
-                fallback: "\(selectedItem.hostLabel) 刚刚断开连接，以下为已同步的近期与历史用量。"
-            )
-            historicalEnvBadge.isHidden = true
-            historicalEnvNoticeBox.isHidden = false
-        case .online, .authExpired:
-            historicalEnvNoticeBox.isHidden = true
-        }
-    }
-
-    func clearDisplayedUsageState(resetIdentity: Bool) {
-        if resetIdentity {
-            latestReport = [:]
-            latestReportIdentity = nil
-            renderedSnapshotKey = ""
-            historicalEnvNoticeBox.isHidden = true
-        }
-        for label in [totalTokensMetric, usdMetric, cacheRateMetric] { label.stringValue = "—" }
-        Self.applyRequestsMetricValue(requestsMetric, requests: nil)
-        Self.applySpeedMetricValue(speedMetric, tps: nil)
-        requestsSubcardBox?.setAccessibilityHelp(nil)
-        speedSubcardBox?.setAccessibilityHelp(nil)
-        speedDetail.stringValue = L10n.t("usage.speed.no_samples")
-        costStatusBadge.isHidden = true
-        costEffortBadge.isHidden = true
-        tokensDetail.stringValue = L10n.t("usage.unavailable.tokens")
-        usdDetail.stringValue = L10n.t("usage.unavailable.cost")
-        usdDetail.textColor = .secondaryLabelColor
-        usdDetail.isHidden = false
-        requestsDetail.stringValue = L10n.t("usage.unavailable.requests")
-        cacheRateDetail.stringValue = L10n.t("usage.unavailable.cache")
-        cacheTrack.update(percent: .nan)
-        modelRows = []; effortModelRows = []; hasThinkingEffortVariants = false
-        syncContextBarVisibility()
-        trendChart.points = []; syncTrendHoverDetail(nil); donutChart.slices = []
-        donutChart.isHidden = true
-        donutLegendStack.arrangedSubviews.forEach { donutLegendStack.removeArrangedSubview($0); $0.removeFromSuperview() }
-        modelsCountLabel.stringValue = ""
-        modelsBreakdownStack.arrangedSubviews.forEach { modelsBreakdownStack.removeArrangedSubview($0); $0.removeFromSuperview() }
-    }
-
-    func applyUsagePayload(_ value: [String: Any], period: String, segIdx: Int, requestKey: String, environmentId: String? = nil, accountId: String? = nil) {
-        let expectedEnv = environmentId ?? selectedEnvironmentId
-        let expectedAcc = accountId ?? selectedAccountId
-        let identity = UsageQueryIdentity(
-            period: period,
-            environmentId: expectedEnv,
-            accountId: expectedAcc,
-            customStartDate: customStartDate,
-            customEndDate: customEndDate,
-            customStartSec: customStartSec,
-            customEndExclusiveSec: customEndExclusiveSec
-        )
-        guard identity.matches(value) else {
-            self.rawReadErrorMessage = nil
-            self.rawReadErrorFallbackPeriod = nil
-            self.rawReadErrorLastOk = nil
-            self.readErrorBannerLabel.stringValue = L10n.t("usage.error.period_mismatch")
-            self.readErrorBannerLabel.textColor = accessibleWarningColor()
-            self.readErrorRetryButton.title = L10n.t("usage.error.retry")
-            self.readErrorRetryButton.isEnabled = self.app.reachable
-            self.readErrorBannerBox.isHidden = false
-            self.exportButton.isEnabled = false
-            self.historicalEnvNoticeBox.isHidden = true
-            return
-        }
-        self.rawReadErrorMessage = nil
-        self.rawReadErrorFallbackPeriod = nil
-        self.rawReadErrorLastOk = nil
-        self.readErrorBannerBox.isHidden = true
-        self.readErrorBannerLabel.stringValue = ""
-        self.lastSuccessfulFetchAt = Date()
-        self.metricsKey = requestKey
-        self.latestReport = value
-        self.latestReportIdentity = identity
-        let summary = value["summary"] as? [String: Any] ?? [:]
-        // Request state is independent of chart identity: a successful retry must
-        // clear the old error even when the data snapshot itself did not change.
-        self.updateReadStatus(summary)
-        let didFallbackFilter = self.updateFilterBar(from: value)
-        if didFallbackFilter {
-            let fallbackKey = "\(period)|\(expectedEnv)|\(expectedAcc)->\(self.selectedEnvironmentId)|\(self.selectedAccountId)"
-            if self.lastFallbackRefetchKey != fallbackKey {
-                self.lastFallbackRefetchKey = fallbackKey
-                self.renderedSnapshotKey = ""
-                self.metricsKey = ""
-                self.fetch(force: false, interruptInFlight: true)
-                return
-            }
-        } else {
-            self.lastFallbackRefetchKey = ""
-        }
-        let envs = UsageFilterSupport.extractAvailableEnvironments(from: value)
-        let breakdown = UsageFilterSupport.extractEnvironmentBreakdown(from: value)
-        let total = intVal(summary, "totalTokens")
-        let isUnavailable = (summary["availability"] as? String) == "unavailable"
-        let envFingerprint = UsageFilterSupport.breakdownFingerprint(breakdown, environments: envs)
-        let rawTpsKey = (Self.optionalPositiveDoubleVal(summary, keys: ["avgOutputTps", "avg_output_tps", "medianOutputTps", "median_output_tps"])
-            ?? Self.optionalPositiveDoubleVal(value, keys: ["avgOutputTps", "avg_output_tps", "medianOutputTps", "median_output_tps"])).map { String(format: "%.1f", $0) } ?? "nil"
-        let speedCountKey = intVal(summary, "speedSampleCount", fallback: intVal(summary, "speed_sample_count", fallback: intVal(value, "speedSampleCount", fallback: intVal(value, "speed_sample_count"))))
-        let speedOutKey = intVal(summary, "speedOutputTokens", fallback: intVal(summary, "speed_output_tokens", fallback: intVal(value, "speedOutputTokens", fallback: intVal(value, "speed_output_tokens"))))
-        let customRangeKey: String
-        if period == "custom" {
-            if let sSec = customStartSec, let eSec = customEndExclusiveSec {
-                customRangeKey = ":ts:\(sSec)..\(eSec)"
-            } else {
-                customRangeKey = ":\(customStartDate)..\(customEndDate)"
-            }
-        } else {
-            customRangeKey = ""
-        }
-        let rawHasEffortFlag = (value["hasThinkingEffortVariants"] as? Bool) ?? (value["has_thinking_effort_variants"] as? Bool)
-        let snapshotKey = "\(value["snapshotId"] ?? ""):\(period)\(customRangeKey):\(expectedEnv):\(expectedAcc):\(summary["availability"] ?? ""):\(summary["failedDatabasesCount"] ?? 0):\(summary["skippedLargeRecords"] ?? 0):\(summary["unknownTimeRecords"] ?? 0):\(total):\(rawTpsKey):\(speedCountKey):\(speedOutKey):\(rawHasEffortFlag ?? false):\(envFingerprint)"
-        if !snapshotKey.hasPrefix(":") && snapshotKey == self.renderedSnapshotKey {
-            self.syncExportButtonState(for: period, environmentId: expectedEnv, accountId: expectedAcc)
-            return
-        }
-        self.renderedSnapshotKey = snapshotKey
-        self.syncExportButtonState(for: period, environmentId: expectedEnv, accountId: expectedAcc)
-        if isUnavailable {
-            self.clearDisplayedUsageState(resetIdentity: false)
-            self.statusSummary.stringValue = L10n.t("usage.unavailable.banner"); self.statusSummary.textColor = accessibleWarningColor(); self.footerBox.isHidden = false
-            return
-        }
-        let prompt = intVal(summary, "promptTokens")
-        let output = intVal(summary, "candidatesTokens")
-        let cached = intVal(summary, "cachedTokens")
-        let cacheWrite = intVal(summary, "cacheWriteTokens", fallback: intVal(summary, "cache_write_tokens"))
-        let requests = intVal(summary, "requestCount")
-        let usd = doubleVal(summary, "estimatedUsd")
-        let cacheDenom = prompt + cached + cacheWrite
-        let cacheHit = doubleVal(summary, "cacheHitRate", fallback: cacheDenom > 0 ? (Double(cached) / Double(cacheDenom)) * 100.0 : 0.0)
-
-        self.totalTokensMetric.stringValue = self.formatCompactTokens(total)
-        let cacheWritePart = cacheWrite > 0 ? L10n.t("usage.tokens.cache_write_part", ["count": self.formatCompactTokens(cacheWrite)]) : ""
-        let baseTokensSummary = L10n.t("usage.tokens.summary", [
-            "input": self.formatCompactTokens(prompt),
-            "cached": self.formatCompactTokens(cached),
-            "cacheWrite": cacheWritePart,
-            "output": self.formatCompactTokens(output)
-        ])
-        self.tokensDetail.stringValue = baseTokensSummary
-        let rawRows = (value["byModel"] as? [[String: Any]]) ?? (value["models"] as? [[String: Any]]) ?? []
-        let rows = ModelUsageFold.sortByUsage(ModelUsageFold.foldThinkingVariants(rawRows))
-        let rawEffortRows = (value["byModelEffort"] as? [[String: Any]]) ?? (value["by_model_effort"] as? [[String: Any]]) ?? []
-        let detectedVariants = rawEffortRows.contains {
-            UsageMetricsPresentation.thinkingEffortDisplayLabel(($0["thinkingEffort"] as? String) ?? ($0["thinking_effort"] as? String)) != nil
-        }
-        self.hasThinkingEffortVariants = rawHasEffortFlag ?? detectedVariants
-        self.effortModelRows = rawEffortRows.isEmpty ? rows : ModelUsageFold.sortByUsage(rawEffortRows)
-        self.effortModeSegment.selectedSegment = self.isEffortSplitMode ? 1 : 0
-        self.syncContextBarVisibility()
-        let pricedCount = (summary["pricedModels"] as? Int) ?? (summary["priced_models"] as? Int) ?? (value["pricedModels"] as? Int) ?? 0
-        let unpricedCount = (summary["unpricedModels"] as? Int) ?? (summary["unpriced_models"] as? Int) ?? (value["unpricedModels"] as? Int) ?? 0
-        let costSummary = UsageMetricsPresentation.evaluateCost(
-            foldedModels: rows,
-            pricedCount: pricedCount,
-            unpricedCount: unpricedCount,
-            usd: usd
-        )
-        let effectiveUnpricedCount = costSummary.effectiveUnpricedCount
-        self.costTitle.stringValue = L10n.t("usage.section.cost")
-        let isAllUnpriced = costSummary.isAllUnpriced
-        let isPartialCost = costSummary.isPartialCost
-        self.usdMetric.stringValue = isAllUnpriced ? L10n.t("menu_panel.usage.unpriced") : self.formatUsd(usd)
-        self.costStatusBadge.isHidden = !isPartialCost
-        if isPartialCost {
-            self.costStatusBadge.title = L10n.t("usage.cost.partial_badge")
-            self.costStatusBadge.tint = accessibleWarningColor()
-        }
-        self.usdDetail.stringValue = ""
-        self.usdDetail.isHidden = true
-
-        self.cacheRateMetric.stringValue = UsageMetricsPresentation.formatCacheHitRate(denom: cacheDenom, cacheHitRate: cacheHit)
-        self.cacheTrack.update(percent: cacheDenom > 0 ? cacheHit : 0)
-        self.cacheRateDetail.stringValue = L10n.t("usage.cache.read_detail", ["count": self.formatCompactTokens(cached)])
-
-        Self.applyRequestsMetricValue(self.requestsMetric, requests: requests)
-        let avgIn = requests > 0 ? total / requests : 0
-        self.requestsDetail.stringValue = requests > 0 ? L10n.t("usage.requests.avg_per_call", ["count": self.formatCompactTokens(avgIn)]) : L10n.t("usage.requests.none")
-        let reqHelp: String? = requests > 0
-            ? L10n.t("usage.requests.subcard_tooltip", [
-                "count": InterfaceText.formatInteger(requests),
-                "avg": self.formatCompactTokens(avgIn)
-            ])
-            : nil
-        self.requestsSubcardBox?.setAccessibilityHelp(reqHelp)
-        self.requestsMetric.setAccessibilityHelp(reqHelp)
-        self.requestsDetail.setAccessibilityHelp(reqHelp)
-
-        let avgTps = Self.optionalPositiveDoubleVal(summary, keys: ["avgOutputTps", "avg_output_tps", "medianOutputTps", "median_output_tps"])
-            ?? Self.optionalPositiveDoubleVal(value, keys: ["avgOutputTps", "avg_output_tps", "medianOutputTps", "median_output_tps"])
-        let speedSamples = intVal(
-            summary,
-            "speedSampleCount",
-            fallback: intVal(summary, "speed_sample_count", fallback: intVal(value, "speedSampleCount", fallback: intVal(value, "speed_sample_count")))
-        )
-        let speedOutputTokens = intVal(
-            summary,
-            "speedOutputTokens",
-            fallback: intVal(summary, "speed_output_tokens", fallback: intVal(value, "speedOutputTokens", fallback: intVal(value, "speed_output_tokens")))
-        )
-        Self.applySpeedMetricValue(self.speedMetric, tps: avgTps)
-        if UsageMetricsPresentation.formatOutputTps(avgTps) != nil {
-            self.speedDetail.stringValue = speedSamples > 0
-                ? L10n.t("usage.speed.weighted_desc", ["count": InterfaceText.formatCompactCount(speedSamples, compactThreshold: 10_000)])
-                : ""
-            let speedHelp: String? = speedSamples > 0
-                ? (speedOutputTokens > 0
-                    ? L10n.t("usage.speed.subcard_tooltip_tokens", [
-                        "count": InterfaceText.formatInteger(speedSamples),
-                        "tokens": self.formatCompactTokens(speedOutputTokens)
-                    ])
-                    : L10n.t("usage.speed.subcard_tooltip", ["count": InterfaceText.formatInteger(speedSamples)]))
-                : nil
-            self.speedSubcardBox?.setAccessibilityHelp(speedHelp)
-            self.speedMetric.setAccessibilityHelp(speedHelp)
-            self.speedDetail.setAccessibilityHelp(speedHelp)
-        } else {
-            self.speedDetail.stringValue = L10n.t("usage.speed.no_samples")
-            self.speedSubcardBox?.setAccessibilityHelp(nil)
-            self.speedMetric.setAccessibilityHelp(nil)
-            self.speedDetail.setAccessibilityHelp(nil)
-        }
-
-        self.updateReadStatus(summary, foldedUnpricedCount: effectiveUnpricedCount)
-
-        let outdated = rows.filter { ($0["pricingStatus"] as? String ?? "") == "expired" }.count
-        var costNotes: [String] = []
-        if effectiveUnpricedCount > 0 {
-            costNotes.append(L10n.t("usage.cost.unpriced_models_note", ["count": effectiveUnpricedCount]))
-        }
-        if outdated > 0 {
-            costNotes.append(L10n.t("usage.cost.outdated_models", ["count": outdated]))
-        }
-        if !costNotes.isEmpty {
-            self.usdDetail.stringValue = costNotes.joined(separator: " · ")
-            self.usdDetail.textColor = accessibleWarningColor()
-            self.usdDetail.isHidden = false
-        } else {
-            self.usdDetail.textColor = .secondaryLabelColor
-            self.usdDetail.isHidden = true
-        }
-        self.modelRows = rows
-        let scroll = self.view as? NSScrollView
-        let preservedOrigin = self.restoreScroll ? self.app.usageScrollOrigin : (scroll?.contentView.bounds.origin ?? .zero)
-        self.restoreScroll = false
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0
-            ctx.allowsImplicitAnimation = false
-            self.updateChartsAndBreakdown(summary: summary, value: value, segIdx: segIdx, totalTokens: total, totalUsd: usd)
-            scroll?.layoutSubtreeIfNeeded()
-            if let scroll {
-                let maxY = max(0, (scroll.documentView?.bounds.height ?? 0) - scroll.contentView.bounds.height)
-                let clampedY = max(0, min(preservedOrigin.y, maxY))
-                scroll.contentView.scroll(to: NSPoint(x: 0, y: clampedY))
-                scroll.reflectScrolledClipView(scroll.contentView)
-            }
-        }
-    }
-
-    func updateReadStatus(_ summary: [String: Any], foldedUnpricedCount: Int? = nil) {
-        let failed = intVal(summary, "failedDatabasesCount", fallback: intVal(summary, "failed_databases_count"))
-        let skipped = intVal(summary, "skippedLargeRecords", fallback: intVal(summary, "skipped_large_records"))
-        let unknown = intVal(summary, "unknownTimeRecords")
-        let scanned = intVal(summary, "databasesScanned")
-        let discovered = intVal(summary, "databasesDiscovered", fallback: scanned)
-        let unpriced = foldedUnpricedCount ?? intVal(summary, "unpricedModels", fallback: intVal(summary, "unpriced_models"))
-        let scope = InterfaceText.usageScope(scanned: scanned, discovered: discovered, failed: failed, skipped: skipped, unknown: unknown)
-        let cached = summary["availability"] as? String == "cached"
-        let rawWarnings = summary["pricing_warnings"] as? [String] ?? []
-        let warningCodes = summary["pricing_warning_codes"] as? [String]
-        let suppressedCodes: Set<String> = ["legacy_json_migrated", "legacy_ledger_migrated", "historical_receipts_locked"]
-        let isLegacyWarningText: (String) -> Bool = { text in
-            text.hasPrefix("旧JSON")
-                || text.hasPrefix("旧账本")
-                || text.hasPrefix("历史金额凭据")
-                || text.hasPrefix("Legacy JSON")
-                || text.hasPrefix("Legacy ledger")
-                || text.hasPrefix("Historical cost")
-        }
-        let warnings: [String]
-        if let warningCodes, warningCodes.count == rawWarnings.count {
-            warnings = zip(warningCodes, rawWarnings).compactMap { code, text in
-                guard !suppressedCodes.contains(code), !isLegacyWarningText(text) else { return nil }
-                return text
-            }
-        } else {
-            warnings = rawWarnings.filter { !isLegacyWarningText($0) }
-        }
-        var parts: [String] = []
-        if cached { parts.append(L10n.t("usage.status.cached_record")) }
-        let hasScopeIssue = failed > 0 || skipped > 0 || unknown > 0 || (discovered > 0 && scanned < discovered)
-        if hasScopeIssue || cached {
-            parts.append(scope)
-        }
-        if unpriced > 0 {
-            parts.append(L10n.t("usage.status.unpriced_models", ["count": unpriced]))
-        }
-        if !warnings.isEmpty {
-            parts.append(warnings.joined(separator: L10n.shared.isEnglish ? "; " : "；"))
-        }
-        statusSummary.stringValue = parts.joined(separator: " · ")
-        let hasWarning = hasScopeIssue || cached || unpriced > 0 || !warnings.isEmpty
-        statusSummary.textColor = hasWarning ? accessibleWarningColor() : .secondaryLabelColor
-        footerBox.isHidden = !hasWarning
-    }
-
-    private func applyReadErrorBannerText() {
-        guard !readErrorBannerBox.isHidden || rawReadErrorMessage != nil else { return }
-        guard let rawErr = rawReadErrorMessage else { return }
-        let safeError = app.maskSensitiveText(rawErr)
-        if let rawOldPeriod = rawReadErrorFallbackPeriod {
-            let localizedOldPeriod: String
-            switch rawOldPeriod {
-            case "today": localizedOldPeriod = L10n.t("usage.period.today")
-            case "7d": localizedOldPeriod = L10n.t("usage.period.7d")
-            case "30d": localizedOldPeriod = L10n.t("usage.period.30d")
-            case "all": localizedOldPeriod = L10n.t("usage.period.all")
-            case "custom": localizedOldPeriod = L10n.t("usage.period.custom")
-            default: localizedOldPeriod = rawOldPeriod
-            }
-            if let lastOk = rawReadErrorLastOk {
-                let timeStr = Self.snapshotTimeFormatter.string(from: lastOk)
-                readErrorBannerLabel.stringValue = L10n.t(
-                    "usage.error.read_keep_cached_time",
-                    ["period": localizedOldPeriod, "time": timeStr, "error": safeError]
-                )
-            } else {
-                readErrorBannerLabel.stringValue = L10n.t(
-                    "usage.error.read_keep_cached",
-                    ["period": localizedOldPeriod, "error": safeError]
-                )
-            }
-        } else {
-            readErrorBannerLabel.stringValue = L10n.t(
-                "menu_panel.usage.read_failed",
-                ["error": safeError],
-                fallback: "读取失败：\(safeError)"
-            )
-        }
-    }
-
-    func updateChartsAndBreakdown(summary: [String: Any], value: [String: Any], segIdx: Int, totalTokens: Int, totalUsd: Double) {
-        let signpost = PerformanceSignpost.begin("UsageChartsAndBreakdown")
-        defer { PerformanceSignpost.end("UsageChartsAndBreakdown", signpost) }
-        if let rows = (value["byModel"] as? [[String: Any]]) ?? (value["models"] as? [[String: Any]]) {
-            self.modelRows = ModelUsageFold.sortByUsage(ModelUsageFold.foldThinkingVariants(rows))
-        }
-        if let rawEffort = (value["byModelEffort"] as? [[String: Any]]) ?? (value["by_model_effort"] as? [[String: Any]]) {
-            let detected = rawEffort.contains {
-                UsageMetricsPresentation.thinkingEffortDisplayLabel(($0["thinkingEffort"] as? String) ?? ($0["thinking_effort"] as? String)) != nil
-            }
-            let backendFlag = (value["hasThinkingEffortVariants"] as? Bool) ?? (value["has_thinking_effort_variants"] as? Bool)
-            self.hasThinkingEffortVariants = backendFlag ?? detected
-            self.effortModelRows = rawEffort.isEmpty ? self.modelRows : ModelUsageFold.sortByUsage(rawEffort)
-            self.syncContextBarVisibility()
-        }
-        let showEffortSplit = hasThinkingEffortVariants && isEffortSplitMode
-        let activeRows = showEffortSplit ? effortModelRows : modelRows
-        costEffortBadge.title = L10n.t(showEffortSplit ? "usage.cost.by_effort_badge" : "usage.model_view.folded")
-        costEffortBadge.isHidden = !hasThinkingEffortVariants
-
-        // 1. 更新趋势柱状图
-        let resolvedPeriod = periods[max(0, min(periods.count - 1, segIdx))]
-        if resolvedPeriod == "today" {
-            let hourly = (value["todayHourly"] as? [[String: Any]]) ?? (summary["today_hourly"] as? [[String: Any]]) ?? []
-            let pts = UsageTrendChartView.todayPoints(hourly)
-            trendChart.points = pts
-        } else if resolvedPeriod == "custom" {
-            let customRange = (value["customRange"] as? [String: Any]) ?? (value["custom_range"] as? [String: Any])
-            let resolvedStart = ((customRange?["startDate"] as? String) ?? (customRange?["start_date"] as? String) ?? customStartDate)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let isExactTimestamp = (customRange?["isExactTimestamp"] as? Bool)
-                ?? (customRange?["is_exact_timestamp"] as? Bool)
-                ?? (customStartSec != nil)
-            let useHourly = (customRange?["useHourly"] as? Bool)
-                ?? (customRange?["use_hourly"] as? Bool)
-                ?? false
-            let isSingleDay = (customRange?["isSingleDay"] as? Bool)
-                ?? (customRange?["is_single_day"] as? Bool)
-                ?? (!customStartDate.isEmpty && customStartDate == customEndDate)
-            if isExactTimestamp && useHourly {
-                let hourly = (value["todayHourly"] as? [[String: Any]]) ?? (summary["today_hourly"] as? [[String: Any]]) ?? []
-                trendChart.points = UsageTrendChartView.exactHourlyPoints(hourly)
-            } else if isSingleDay && !isExactTimestamp {
-                let hourly = (value["todayHourly"] as? [[String: Any]]) ?? (summary["today_hourly"] as? [[String: Any]]) ?? []
-                let isToday = resolvedStart == Self.isoDayString(from: Date())
-                trendChart.points = UsageTrendChartView.hourlyPoints(hourly, isToday: isToday, datePrefix: resolvedStart.isEmpty ? nil : resolvedStart)
-            } else {
-                let daily = (value["dailyTrends"] as? [[String: Any]]) ?? (summary["daily_trends"] as? [[String: Any]]) ?? []
-                let todayIso = isExactTimestamp ? Self.isoDayString(from: Date()) : nil
-                trendChart.points = UsageTrendChartView.dailyPoints(daily, markFutureAfter: todayIso)
-            }
-        } else {
-            let daily = (value["dailyTrends"] as? [[String: Any]]) ?? (summary["daily_trends"] as? [[String: Any]]) ?? []
-            // segIdx == 1: 7天; segIdx == 2: 30天; segIdx == 3: 全部 (展示完整 30 天或更长历史，长跨度由 dailyPoints 自动周/月聚合)
-            let count = segIdx == 1 ? 7 : (segIdx == 2 ? 30 : max(30, daily.count))
-            let slice = Array(daily.suffix(count))
-            trendChart.points = UsageTrendChartView.dailyPoints(slice)
-        }
-        let maxPoint = trendChart.points.max(by: { $0.tokens < $1.tokens })
-        syncTrendHoverDetail(nil)
-        let peakText = (maxPoint != nil && maxPoint!.tokens > 0) ? L10n.t("usage.chart.peak_suffix", ["label": maxPoint!.label, "tokens": formatCompactTokens(maxPoint!.tokens)]) : ""
-        trendChart.setAccessibilityElement(true)
-        trendChart.setAccessibilityLabel("\(trendTitleLabel.stringValue)\(peakText)")
-
-        // 2. 更新环图与图例 (N09: 按费用降序排列，超出项合并为「其他」，保证图例百分比与环图 360° 完全对齐)
-        donutLegendStack.arrangedSubviews.forEach {
-            donutLegendStack.removeArrangedSubview($0)
-            $0.removeFromSuperview()
-        }
-        var slices: [ModelDonutChartView.Slice] = []
-
-        // 先筛选已计价且有费用的模型，按费用降序排序
-        let pricedModels = activeRows.filter {
-            let mUsd = doubleVal($0, "estimatedUsd", fallback: doubleVal($0, "estimated_usd"))
-            let isPriced = (($0["priced"] as? Bool) ?? (mUsd > 0)) || ($0["partiallyPriced"] as? Bool == true)
-            return isPriced && mUsd > 0
-        }.sorted {
-            let u1 = doubleVal($0, "estimatedUsd", fallback: doubleVal($0, "estimated_usd"))
-            let u2 = doubleVal($1, "estimatedUsd", fallback: doubleVal($1, "estimated_usd"))
-            return u1 > u2
-        }
-
-        let totalPricedUsd = pricedModels.reduce(0.0) { $0 + doubleVal($1, "estimatedUsd", fallback: doubleVal($1, "estimated_usd")) }
-        let effectiveTotalUsd = max(totalUsd, totalPricedUsd)
-
-        let topCount = 4
-        var topSlices: [(name: String, usd: Double, tokens: Int, color: NSColor, accessibilityDetail: String?)] = []
-        var otherUsd = 0.0
-        var otherTokens = 0
-        var otherCount = 0
-        var otherItems: [(name: String, usd: Double)] = []
-
-        for (idx, item) in pricedModels.enumerated() {
-            let baseName = InterfaceText.localizedModelLabel(item["model"] as? String)
-            let effortRaw = showEffortSplit ? ((item["thinkingEffort"] as? String) ?? (item["thinking_effort"] as? String)) : nil
-            let effortLabel = UsageMetricsPresentation.thinkingEffortDisplayLabel(effortRaw)
-            let name = effortLabel.map { "\(baseName) (\($0))" } ?? baseName
-            let mUsd = doubleVal(item, "estimatedUsd", fallback: doubleVal(item, "estimated_usd"))
-            let mTokens = intVal(item, "totalTokens", fallback: intVal(item, "total_tokens"))
-            if idx < topCount || pricedModels.count <= 5 {
-                let color = palette[idx % palette.count]
-                topSlices.append((name: name, usd: mUsd, tokens: mTokens, color: color, accessibilityDetail: nil))
-            } else {
-                otherUsd += mUsd
-                otherTokens += mTokens
-                otherCount += 1
-                otherItems.append((name: name, usd: mUsd))
-            }
-        }
-
-        if otherCount > 0 && otherUsd > 0 {
-            let sep = L10n.shared.isEnglish ? ", " : "、"
-            let preview = otherItems.prefix(6).map { "\($0.name) (\(self.formatUsd($0.usd)))" }.joined(separator: sep)
-            let tip = otherItems.count > 6 ? "\(preview)…" : preview
-            let otherKey = showEffortSplit ? "usage.donut.other_efforts" : "usage.donut.other_models"
-            topSlices.append((
-                name: L10n.t(otherKey, ["count": otherCount]),
-                usd: otherUsd,
-                tokens: otherTokens,
-                color: Design.color(0x94A3B8, 0x64748B),
-                accessibilityDetail: tip
-            ))
-        }
-
-        let allocatedPcts = ModelDonutChartView.allocateRoundedPercentages(
-            values: topSlices.map(\.usd),
-            total: effectiveTotalUsd
-        )
-
-        for (idx, slice) in topSlices.enumerated() {
-            slices.append(.init(model: slice.name, usd: slice.usd, tokens: slice.tokens, color: slice.color))
-
-            let dot = NSBox()
-            dot.boxType = .custom; dot.borderWidth = 0; dot.cornerRadius = 4; dot.fillColor = slice.color
-            dot.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([dot.widthAnchor.constraint(equalToConstant: 8), dot.heightAnchor.constraint(equalToConstant: 8)])
-
-            let pct = allocatedPcts.indices.contains(idx) ? allocatedPcts[idx] : 0
-            let pctText = (slice.usd > 0 && pct == 0) ? "<1%" : "\(pct)%"
-            let nameLbl = text(slice.name, size: 12, weight: .medium, wrap: false)
-            nameLbl.maximumNumberOfLines = 1
-            nameLbl.lineBreakMode = .byTruncatingTail
-            nameLbl.cell?.wraps = false
-            nameLbl.cell?.truncatesLastVisibleLine = true
-            nameLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-            let usdDisplay = self.formatUsd(slice.usd)
-            let valLbl = text(L10n.t("usage.donut.value_share", ["usd": usdDisplay, "pct": pctText]), size: 10.5, weight: .regular, color: .secondaryLabelColor)
-            valLbl.lineBreakMode = .byTruncatingTail
-            valLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            valLbl.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
-            let details = vertical([nameLbl, valLbl], spacing: 1.5)
-            fillWidth(nameLbl, in: details); fillWidth(valLbl, in: details)
-            let dotWrap = NSView()
-            dotWrap.translatesAutoresizingMaskIntoConstraints = false
-            dotWrap.addSubview(dot)
-            NSLayoutConstraint.activate([
-                dotWrap.widthAnchor.constraint(equalToConstant: 8),
-                dotWrap.heightAnchor.constraint(equalToConstant: 14),
-                dot.centerXAnchor.constraint(equalTo: dotWrap.centerXAnchor),
-                dot.centerYAnchor.constraint(equalTo: dotWrap.centerYAnchor)
-            ])
-            let row = horizontal([dotWrap, details], spacing: 7)
-            row.alignment = .top
-            row.setAccessibilityHelp(slice.accessibilityDetail)
-            nameLbl.setAccessibilityHelp(slice.accessibilityDetail)
-            valLbl.setAccessibilityHelp(slice.accessibilityDetail)
-            details.translatesAutoresizingMaskIntoConstraints = false
-            details.widthAnchor.constraint(equalTo: row.widthAnchor, constant: -15).isActive = true
-            donutLegendStack.addArrangedSubview(row)
-            fillWidth(row, in: donutLegendStack)
-        }
-
-        if slices.isEmpty {
-            let zeroHint = activeRows.isEmpty ? L10n.t("usage.donut.empty_calls") : activeRows.contains(where: { $0["priced"] as? Bool == true }) ? L10n.t("usage.donut.zero_cost") : L10n.t("usage.donut.no_pricing")
-            let hintLbl = text(zeroHint, size: 12, color: .secondaryLabelColor, wrap: true)
-            donutLegendStack.addArrangedSubview(hintLbl)
-            fillWidth(hintLbl, in: donutLegendStack)
-        }
-        donutChart.isHidden = slices.isEmpty
-        donutChart.slices = slices
-        donutChart.totalUsd = effectiveTotalUsd
-        let topModelName = topSlices.first?.name ?? L10n.t("usage.donut.none_model")
-        let topPct = topSlices.first.map { slice in effectiveTotalUsd > 0 ? Int(round((slice.usd / effectiveTotalUsd) * 100)) : 0 } ?? 0
-        donutChart.setAccessibilityElement(true)
-        donutChart.setAccessibilityLabel(pricedModels.isEmpty && !activeRows.isEmpty ? L10n.t("usage.donut.a11y_unpriced") : L10n.t("usage.donut.a11y_summary", ["total": self.formatUsd(effectiveTotalUsd), "model": topModelName, "pct": topPct]))
-
-        // Visible summaries use real model metrics.
-        modelsBreakdownStack.arrangedSubviews.forEach {
-            modelsBreakdownStack.removeArrangedSubview($0)
-            $0.removeFromSuperview()
-        }
-        if activeRows.isEmpty {
-            modelsCountLabel.stringValue = ""
-        } else if showEffortSplit {
-            modelsCountLabel.stringValue = activeRows.count == 1
-                ? L10n.t("usage.models.entry_single")
-                : L10n.t("usage.models.entries_count", ["count": activeRows.count])
-        } else {
-            modelsCountLabel.stringValue = L10n.t("usage.models.count", ["count": activeRows.count])
-        }
-
-        guard !activeRows.isEmpty else {
-            let empty = vertical([symbol("chart.bar.doc.horizontal", size: 22, color: Design.secondary), text(L10n.t("usage.models.empty"), size: 13, color: Design.secondary)], spacing: 10)
-            empty.alignment = .centerX; empty.heightAnchor.constraint(greaterThanOrEqualToConstant: 90).isActive = true
-            modelsBreakdownStack.addArrangedSubview(empty); fillWidth(empty, in: modelsBreakdownStack)
-            return
-        }
-
-        for item in activeRows {
-            let name = InterfaceText.localizedModelLabel(item["model"] as? String)
-            let rawModelId = (item["modelId"] as? String) ?? (item["model_id"] as? String)
-            let effortRaw = showEffortSplit ? ((item["thinkingEffort"] as? String) ?? (item["thinking_effort"] as? String)) : nil
-            let itemTps = Self.optionalPositiveDoubleVal(item, keys: ["avgOutputTps", "avg_output_tps", "medianOutputTps", "median_output_tps", "outputTps", "output_tps"])
-            let mTokens = intVal(item, "totalTokens", fallback: intVal(item, "total_tokens"))
-            let mIn = intVal(item, "promptTokens", fallback: intVal(item, "input_tokens"))
-            let mOut = intVal(item, "candidatesTokens", fallback: intVal(item, "output_tokens"))
-            let mReq = intVal(item, "requestCount", fallback: intVal(item, "request_count"))
-            let mUsd = doubleVal(item, "estimatedUsd", fallback: doubleVal(item, "estimated_usd"))
-            let rawRatio = totalTokens > 0 ? (Double(mTokens) / Double(totalTokens)) * 100.0 : 0.0
-            let sharePct = totalTokens > 0 ? max(0, min(100, Int(round(rawRatio)))) : 0
-            let shareText = (mTokens > 0 && sharePct == 0) ? "<1%" : "\(sharePct)%"
-            let isItemPriced = UsageMetricsPresentation.isModelRowPriced(item)
-            var usdStr: String
-            let isItemUnpriced = !(isItemPriced || (item["partiallyPriced"] as? Bool == true)) && mTokens > 0
-            if isItemPriced || (item["partiallyPriced"] as? Bool == true) {
-                usdStr = self.formatUsd(mUsd)
-            } else {
-                usdStr = mTokens > 0 ? L10n.t("menu_panel.usage.unpriced") : "$0.00"
-            }
-            if item["partiallyPriced"] as? Bool == true { usdStr = L10n.t("usage.models.partial_prefix") + usdStr }
-            let row = ModelUsageRow(
-                name: name,
-                rawModelId: rawModelId,
-                tokens: formatCompactTokens(mTokens),
-                input: formatCompactTokens(mIn),
-                output: formatCompactTokens(mOut),
-                requests: mReq,
-                cost: usdStr,
-                share: sharePct,
-                shareText: shareText,
-                isUnpriced: isItemUnpriced,
-                thinkingEffort: effortRaw,
-                medianOutputTps: itemTps
-            )
-            if !modelsBreakdownStack.arrangedSubviews.isEmpty {
-                let line = divider(); modelsBreakdownStack.addArrangedSubview(line); fillWidth(line, in: modelsBreakdownStack)
-            }
-            modelsBreakdownStack.addArrangedSubview(row); fillWidth(row, in: modelsBreakdownStack)
-        }
-    }
-
-    @objc func showLog() {
-        guard let window = app.window, window.activeSheetWindow == nil else { return }
-        let selectedPeriod = currentPeriod
-        if selectedPeriod == "custom" && !isCustomDateRangeValid() {
-            syncCustomDateControls()
-            return
-        }
-        let selectedCycle = (selectedPeriod == "custom") ? activeQuotaCycle : nil
-        let customLabel: String? = selectedCycle.map { "\($0.buttonShortTitle) · \($0.rangeSummaryText)" }
-        let localizedLabelProvider: (() -> String?)? = selectedCycle.map { cyc in
-            { [weak self] in
-                guard let self else { return nil }
-                let resolved = self.resolveQuotaCycleCatalog().first(where: { $0.id == cyc.id && $0.isAvailable })
-                if let resolved {
-                    return "\(resolved.buttonShortTitle) · \(resolved.rangeSummaryText)"
-                }
-                let is5h = cyc.window == "5h"
-                let shortTitle: String
-                if cyc.familyKey == "all" {
-                    shortTitle = L10n.t(is5h ? "usage.custom.cycle.5h" : "usage.custom.cycle.weekly")
-                } else {
-                    let fShort = cyc.familyTitle == "Claude/GPT"
-                        ? "Claude"
-                        : (cyc.familyTitle.count > 10
-                            ? String(cyc.familyTitle.prefix(10))
-                            : (cyc.familyTitle.isEmpty ? cyc.familyKey : cyc.familyTitle))
-                    shortTitle = L10n.t(
-                        is5h ? "usage.custom.cycle.family_5h_short" : "usage.custom.cycle.family_weekly_short",
-                        ["family": fShort]
-                    )
-                }
-                return "\(shortTitle) · \(cyc.rangeSummaryText)"
-            }
-        }
-        let controller = UsageLogController(
-            app: app,
-            period: selectedPeriod,
-            environmentId: selectedEnvironmentId,
-            accountId: selectedAccountId,
-            customStartDate: selectedPeriod == "custom" ? customStartDate : nil,
-            customEndDate: selectedPeriod == "custom" ? customEndDate : nil,
-            customStartSec: selectedPeriod == "custom" ? customStartSec : nil,
-            customEndExclusiveSec: selectedPeriod == "custom" ? customEndExclusiveSec : nil,
-            customRangeLabel: customLabel,
-            localizedCustomRangeLabelProvider: localizedLabelProvider
-        )
-        logController = controller; controller.show(in: window) { [weak self] in self?.logController = nil }
-    }
-    @objc func showExportMenu() {
-        guard !loading, exportButton.isEnabled else { return }
-        let menu = NSMenu()
-        let jsonItem = NSMenuItem(title: L10n.t("usage.export.json"), action: #selector(exportUsageAsJSON), keyEquivalent: "")
-        jsonItem.target = self
-        menu.addItem(jsonItem)
-        let csvItem = NSMenuItem(title: L10n.t("usage.export.csv"), action: #selector(exportUsageAsCSV), keyEquivalent: "")
-        csvItem.target = self
-        menu.addItem(csvItem)
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: exportButton.bounds.height + 4), in: exportButton)
-    }
-
-    @objc func exportUsage() {
-        performExportUsage(format: .json)
-    }
-
-    @objc func exportUsageAsJSON() {
-        performExportUsage(format: .json)
-    }
-
-    @objc func exportUsageAsCSV() {
-        performExportUsage(format: .csv)
-    }
-
-    func performExportUsage(format: UsageExportFormat) {
-        let selected = currentPeriod
-        let identity = UsageQueryIdentity(
-            period: selected,
-            environmentId: selectedEnvironmentId,
-            accountId: selectedAccountId,
-            customStartDate: customStartDate,
-            customEndDate: customEndDate,
-            customStartSec: customStartSec,
-            customEndExclusiveSec: customEndExclusiveSec
-        )
-        guard !loading, exportButton.isEnabled, identity.matches(latestReport), latestReport["snapshotId"] != nil, let window = app.window else { return }
-        var snapshot = latestReport
-        if snapshot["environmentId"] == nil { snapshot["environmentId"] = selectedEnvironmentId }
-        if snapshot["accountId"] == nil { snapshot["accountId"] = selectedAccountId }
-        if snapshot["selectedEnvironmentId"] == nil && snapshot["selected_environment_id"] == nil {
-            snapshot["selectedEnvironmentId"] = selectedEnvironmentId
-        }
-        if snapshot["selectedAccountId"] == nil && snapshot["selected_account_id"] == nil {
-            snapshot["selectedAccountId"] = selectedAccountId
-        }
-        if selected == "custom", snapshot["customRange"] == nil && snapshot["custom_range"] == nil {
-            var rangeDict: [String: Any] = ["startDate": customStartDate, "endDate": customEndDate]
-            if let s = customStartSec, let e = customEndExclusiveSec {
-                rangeDict["startSec"] = s
-                rangeDict["endExclusiveSec"] = e
-                rangeDict["isExactTimestamp"] = true
-            }
-            snapshot["customRange"] = rangeDict
-        }
-        let exportPeriodSlug: String
-        if selected == "custom", let cyc = activeQuotaCycle {
-            exportPeriodSlug = cyc.familyKey == "all" ? "cycle-\(cyc.window)" : "cycle-\(cyc.familyKey)-\(cyc.window)"
-        } else if selected == "custom", !customStartDate.isEmpty, !customEndDate.isEmpty {
-            exportPeriodSlug = "custom-\(customStartDate)-to-\(customEndDate)"
-        } else {
-            exportPeriodSlug = selected
-        }
-        let privacy = AccountIdentity.isPrivacyMaskEnabled
-            ? UsageExportPrivacy(accounts: UsageFilterSupport.extractAvailableAccounts(from: snapshot) + app.cachedAccounts + app.remoteSessions, accountId: selectedAccountId)
-            : nil
-        switch format {
-        case .json:
-            saveUsageJSON(privacy?.record(snapshot) ?? snapshot, name: L10n.t("usage.models.export_filename", ["period": exportPeriodSlug]), window: window, app: app)
-        case .csv:
-            let csv = UsageCsvExporter.buildUsageSummaryCsv(
-                report: snapshot,
-                period: selected,
-                startDate: selected == "custom" ? customStartDate : "",
-                endDate: selected == "custom" ? customEndDate : "",
-                environmentId: selectedEnvironmentId,
-                accountId: selectedAccountId,
-                effortSplit: hasThinkingEffortVariants && isEffortSplitMode,
-                maskPrivacy: privacy != nil,
-                privacy: privacy
-            )
-            saveUsageCSV(csv, name: L10n.t("usage.models.export_csv_filename", ["period": exportPeriodSlug]), window: window, app: app)
-        }
-    }
-
 }

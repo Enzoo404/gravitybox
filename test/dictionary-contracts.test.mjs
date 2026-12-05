@@ -341,7 +341,7 @@ test('P1-37/P1-39：dict/base.json 无首尾空格，HUD 与 engine.js 术语和
   const [baseRaw, zhPackRaw, engineSrc, hudMod] = await Promise.all([
     readFile(join(rootDir, 'dict', 'base.json'), 'utf8'),
     readFile(join(rootDir, 'assets', 'i18n', 'zh-Hans.json'), 'utf8'),
-    readFile(join(rootDir, 'runtime', 'engine.js'), 'utf8'),
+    readFile(join(rootDir, 'dist', 'engine.js'), 'utf8'),
     import('../runtime/hud-i18n.js'),
   ]);
   const baseDict = JSON.parse(baseRaw);
@@ -510,15 +510,9 @@ test('P0-3: looksLikeNoise 拦截带斜杠/数字 Tailwind 变体串，且不误
   }
 });
 
-test('P2-3: runtime/engine.js 与 dist/dictionary.js 的 hasNestedQuantifiedGroup 跨端行为 100% 一致', async () => {
-  const { runInNewContext } = await import('node:vm');
+test('P2-3: runtime/engine-template-rules.js 与 dist/dictionary.js 的 hasNestedQuantifiedGroup 跨端行为 100% 一致', async () => {
   const { hasNestedQuantifiedGroup: distHasNested } = await import('../dist/dictionary.js');
-  const engineSrc = await readFile(fileURLToPath(new URL('../runtime/engine.js', import.meta.url)), 'utf8');
-  const match = engineSrc.match(
-    /function isRepeatableBraceQuantifier\([\s\S]*?\n  function hasNestedQuantifiedGroup\([\s\S]*?\n  \}\r?\n(?=\s*function compileDeclarativeTemplateRules)/
-  );
-  assert.ok(match, 'runtime/engine.js 中应存在 isRepeatableBraceQuantifier 与 hasNestedQuantifiedGroup');
-  const { hasNestedQuantifiedGroup: runtimeHasNested } = runInNewContext(`${match[0]}; ({ hasNestedQuantifiedGroup })`);
+  const { hasNestedQuantifiedGroup: runtimeHasNested } = await import('../runtime/engine-template-rules.js');
   assert.equal(typeof runtimeHasNested, 'function');
 
   const cases = [
@@ -571,7 +565,7 @@ test('P1-34 & P1-36: 2.34.0 新增词条与模板规则有效，且 proxy.err.* 
     assert.match(dict[key], /[\u4e00-\u9fff]/, `2.34.0 词条译文应含中文：${key}`);
   }
 
-  const engineSrc = await readFile(fileURLToPath(new URL('../runtime/engine.js', import.meta.url)), 'utf8');
+  const engineSrc = await readFile(fileURLToPath(new URL('../dist/engine.js', import.meta.url)), 'utf8');
   for (const ruleKey of [
     'Relaunch {app} to finish Screen Recording.',
     'Show {count} more subagents',
@@ -615,7 +609,7 @@ test('P2-17 ~ P2-22: 语言包补齐、HUD 三方同步、template 上下文、s
   const [zhRaw, enRaw, engineSrc, hudMod] = await Promise.all([
     readFile(fileURLToPath(new URL('../assets/i18n/zh-Hans.json', import.meta.url)), 'utf8'),
     readFile(fileURLToPath(new URL('../assets/i18n/en.json', import.meta.url)), 'utf8'),
-    readFile(fileURLToPath(new URL('../runtime/engine.js', import.meta.url)), 'utf8'),
+    readFile(fileURLToPath(new URL('../dist/engine.js', import.meta.url)), 'utf8'),
     import('../runtime/hud-i18n.js'),
   ]);
   const zh = JSON.parse(zhRaw);
@@ -682,7 +676,7 @@ test('P2-17 ~ P2-22: 语言包补齐、HUD 三方同步、template 上下文、s
 
 test('模板规则双向隔离、实体槽位收紧、全量语料碰撞门禁与 JSX 内联组提取校验', async () => {
   const [engineSrc, ui234Raw, ui235Raw, ui236Raw, ui238Raw, dictRaw] = await Promise.all([
-    readFile(fileURLToPath(new URL('../runtime/engine.js', import.meta.url)), 'utf8'),
+    readFile(fileURLToPath(new URL('../dist/engine.js', import.meta.url)), 'utf8'),
     readFile(fileURLToPath(new URL('../ui-strings/2.34.0.json', import.meta.url)), 'utf8'),
     readFile(fileURLToPath(new URL('../ui-strings/2.35.2.json', import.meta.url)), 'utf8'),
     readFile(fileURLToPath(new URL('../ui-strings/2.36.0.json', import.meta.url)), 'utf8'),
@@ -703,15 +697,14 @@ test('模板规则双向隔离、实体槽位收紧、全量语料碰撞门禁�
   assert.equal(filteredRules.length, 1);
   assert.equal(filteredRules[0].key, 'Safe {0} rule');
 
-  // 2. 直接执行 runtime/engine.js 中的 TEMPLATE_RULES + isEntityNameSlot 校验全量语料防碰撞
-  const startIdx = engineSrc.indexOf('const ENTITY_PROSE_STOP_WORDS =');
-  const endIdx = engineSrc.indexOf('function translateKeybindingExamples');
-  assert.ok(startIdx > 0 && endIdx > startIdx, 'runtime/engine.js 应包含 ENTITY_PROSE_STOP_WORDS 与 TEMPLATE_RULES');
-  const snippet = engineSrc.slice(startIdx, endIdx);
-  const rules = new Function(
-    'MODEL_GROUP_LABEL', 'formatDuration', 'nestedLabel', 'entryFor', 'isRelativeTimeBadge', 'isElapsedDurationNode', 'translateKeybindingExamples',
-    `${snippet}\nfor (const r of TEMPLATE_RULES) r.inlineOnly = /\\{\\d+\\}/.test(r.key);\nreturn TEMPLATE_RULES;`
-  )(/^Models within this group:\s*(.*)$/i, d => d, s => s, () => undefined, () => false, () => false, s => s);
+  // 2. 直接导入 runtime/engine-template-rules.js 中的 createEngineTemplateRules 校验全量语料防碰撞
+  const { createEngineTemplateRules } = await import('../runtime/engine-template-rules.js');
+  const rules = createEngineTemplateRules({
+    MODEL_GROUP_LABEL: /^Models within this group:\s*(.*)$/i,
+    nestedLabel: s => s,
+    entryFor: () => undefined,
+    normalize: s => String(s || '').replace(/\s+/g, ' ').trim(),
+  });
 
   const matchWithRules = (text) => {
     const hasInlineSlot = /\{\d+\}/.test(text);
@@ -830,7 +823,7 @@ test('模板规则双向隔离、实体槽位收紧、全量语料碰撞门禁�
 test('Antigravity 2.38.0 新增词条、专名保留与动态模板规则完整登记', async () => {
   const [dictRaw, engineSrc, bundleSrc] = await Promise.all([
     readFile(fileURLToPath(new URL('../dict/base.json', import.meta.url)), 'utf8'),
-    readFile(fileURLToPath(new URL('../runtime/engine.js', import.meta.url)), 'utf8'),
+    readFile(fileURLToPath(new URL('../dist/engine.js', import.meta.url)), 'utf8'),
     readFile(fileURLToPath(new URL('../src/bundle.ts', import.meta.url)), 'utf8'),
   ]);
   const dict = JSON.parse(dictRaw);
@@ -893,12 +886,13 @@ test('Antigravity 2.38.0 新增词条、专名保留与动态模板规则完整�
   assert.equal(dict['Electron (Gemini App, Browser Enabled)'].includes('Electron') && dict['Electron (Gemini App, Browser Enabled)'].includes('Gemini'), true, 'Electron/Gemini 专名必须原样保留');
   assert.equal(dict['Copy OAuth redirect URI'].includes('OAuth'), true, 'OAuth 专名必须原样保留');
 
-  const startIdx = engineSrc.indexOf('const ENTITY_PROSE_STOP_WORDS =');
-  const endIdx = engineSrc.indexOf('function translateKeybindingExamples');
-  const rules = new Function(
-    'MODEL_GROUP_LABEL', 'formatDuration', 'nestedLabel', 'entryFor', 'isRelativeTimeBadge', 'isElapsedDurationNode', 'translateKeybindingExamples',
-    `${engineSrc.slice(startIdx, endIdx)}\nfor (const r of TEMPLATE_RULES) r.inlineOnly = /\\{\\d+\\}/.test(r.key);\nreturn TEMPLATE_RULES;`
-  )(/^Models within this group:\s*(.*)$/i, d => d, s => s, () => undefined, () => false, () => false, s => s);
+  const { createEngineTemplateRules } = await import('../runtime/engine-template-rules.js');
+  const rules = createEngineTemplateRules({
+    MODEL_GROUP_LABEL: /^Models within this group:\s*(.*)$/i,
+    nestedLabel: s => s,
+    entryFor: () => undefined,
+    normalize: s => String(s || '').replace(/\s+/g, ' ').trim(),
+  });
   const matchRule = (text) => {
     for (const r of rules) {
       if (r.inlineOnly) continue;
@@ -995,7 +989,7 @@ test('Antigravity 2.38.0 新增词条、专名保留与动态模板规则完整�
 test('Antigravity 2.36.0 新增词条、专名保留与动态模板规则完整登记', async () => {
   const [dictRaw, engineSrc, bundleSrc] = await Promise.all([
     readFile(fileURLToPath(new URL('../dict/base.json', import.meta.url)), 'utf8'),
-    readFile(fileURLToPath(new URL('../runtime/engine.js', import.meta.url)), 'utf8'),
+    readFile(fileURLToPath(new URL('../dist/engine.js', import.meta.url)), 'utf8'),
     readFile(fileURLToPath(new URL('../src/bundle.ts', import.meta.url)), 'utf8'),
   ]);
   const dict = JSON.parse(dictRaw);
@@ -1035,12 +1029,13 @@ test('Antigravity 2.36.0 新增词条、专名保留与动态模板规则完整�
   assert.equal(dict['Dynatrace API token'].includes('Token'), true, 'token 术语须遵循 glossary 规则保留 Token');
   assert.equal(dict['Open linked conversation'].includes('对话'), true, 'conversation 术语须译为对话');
 
-  const startIdx = engineSrc.indexOf('const ENTITY_PROSE_STOP_WORDS =');
-  const endIdx = engineSrc.indexOf('function translateKeybindingExamples');
-  const rules = new Function(
-    'MODEL_GROUP_LABEL', 'formatDuration', 'nestedLabel', 'entryFor', 'isRelativeTimeBadge', 'isElapsedDurationNode', 'translateKeybindingExamples',
-    `${engineSrc.slice(startIdx, endIdx)}\nfor (const r of TEMPLATE_RULES) r.inlineOnly = /\\{\\d+\\}/.test(r.key);\nreturn TEMPLATE_RULES;`
-  )(/^Models within this group:\s*(.*)$/i, d => d, s => s, () => undefined, () => false, () => false, s => s);
+  const { createEngineTemplateRules } = await import('../runtime/engine-template-rules.js');
+  const rules = createEngineTemplateRules({
+    MODEL_GROUP_LABEL: /^Models within this group:\s*(.*)$/i,
+    nestedLabel: s => s,
+    entryFor: () => undefined,
+    normalize: s => String(s || '').replace(/\s+/g, ' ').trim(),
+  });
   const matchRule = (text) => {
     for (const r of rules) {
       if (r.inlineOnly) continue;
@@ -1082,7 +1077,7 @@ test('Antigravity 2.36.0 新增词条、专名保留与动态模板规则完整�
 test('Antigravity 2.35.2 新增词条、专名保留与动态模板规则完整登记', async () => {
   const [dictRaw, engineSrc, bundleSrc] = await Promise.all([
     readFile(fileURLToPath(new URL('../dict/base.json', import.meta.url)), 'utf8'),
-    readFile(fileURLToPath(new URL('../runtime/engine.js', import.meta.url)), 'utf8'),
+    readFile(fileURLToPath(new URL('../dist/engine.js', import.meta.url)), 'utf8'),
     readFile(fileURLToPath(new URL('../src/bundle.ts', import.meta.url)), 'utf8'),
   ]);
   const dict = JSON.parse(dictRaw);
