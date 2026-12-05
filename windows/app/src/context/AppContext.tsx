@@ -490,21 +490,60 @@ export function AppProvider({
   useEffect(() => {
     quotaRefreshMinutesRef.current = config.quotaRefreshMinutes;
   }, [config.quotaRefreshMinutes]);
+  const lastStatusEnvRef = useRef<{
+    revision?: string | number;
+    instanceId?: string;
+    environments?: LiveStatus['environments'];
+    remoteSessions?: LiveStatus['remoteSessions'];
+  }>({});
+  const hiddenDirtyRef = useRef<{
+    needsRefreshAll: boolean;
+    needsUsageToday: boolean;
+    needsMaintenance: boolean;
+  }>({ needsRefreshAll: false, needsUsageToday: false, needsMaintenance: false });
 
-  const fetchStatus = useCallback(async (): Promise<boolean> => {
+  const fetchStatus = useCallback(async (opts?: { includeAccounts?: boolean }): Promise<boolean> => {
     try {
+      const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
+      const includeAccounts = opts?.includeAccounts ?? visible;
+      const envMeta = lastStatusEnvRef.current;
       const res = await backendRequest<{ ok?: boolean; status?: LiveStatus }>({
         command: 'status',
         includeTasks: false,
+        includeAccounts,
         skipLiveQuotaProbe: quotaRefreshMinutesRef.current === 0,
+        ...(envMeta.revision !== undefined && envMeta.instanceId
+          ? {
+              environmentsSince: envMeta.revision,
+              environmentsInstanceIdSince: envMeta.instanceId,
+            }
+          : {}),
       });
       if (!mountedRef.current) return true;
       setReachable(true);
       if (res?.status) {
-        const fp = JSON.stringify(res.status);
+        const incoming = res.status;
+        const nextEnvs = incoming.environments ?? envMeta.environments;
+        const nextRemotes = incoming.remoteSessions ?? envMeta.remoteSessions;
+        if (incoming.environmentsRevision !== undefined && incoming.environmentsInstanceId) {
+          lastStatusEnvRef.current = {
+            revision: incoming.environmentsRevision,
+            instanceId: incoming.environmentsInstanceId,
+            environments: nextEnvs,
+            remoteSessions: nextRemotes,
+          };
+        }
+        const mergedStatus: LiveStatus = {
+          ...incoming,
+          ...(nextEnvs !== undefined ? { environments: nextEnvs } : {}),
+          ...(nextRemotes !== undefined ? { remoteSessions: nextRemotes } : {}),
+        };
+        // 与后端 status.json 一致，指纹比对前剔除每次必变的 updatedAt / rssMB，避免每 4s 全树重渲染
+        const { updatedAt: _u, rssMB: _r, ...stableFields } = mergedStatus;
+        const fp = JSON.stringify(stableFields);
         if (fp !== statusFingerprintRef.current) {
           statusFingerprintRef.current = fp;
-          setStatus(res.status);
+          setStatus(mergedStatus);
         }
       }
       return true;
@@ -796,18 +835,24 @@ export function AppProvider({
   );
 
   const refreshAll = useCallback(
-    async (force = false) => {
-      const ok = await fetchStatus();
+    async (force = false, opts?: { includeProxy?: boolean; includeAppInfo?: boolean }) => {
+      const ok = await fetchStatus({ includeAccounts: true });
       if (!ok) return;
-      await Promise.all([
+      const includeProxy = opts?.includeProxy ?? (windowRole === 'main' && force);
+      const tasks: Array<Promise<unknown>> = [
         fetchDashboard(force),
         fetchAccounts(),
         fetchAutoSwitch(),
-        fetchProxy(force),
-      ]);
-      void getAppInfo().then(setAppInfo).catch(() => {});
+      ];
+      if (includeProxy) {
+        tasks.push(fetchProxy(force));
+      }
+      await Promise.all(tasks);
+      if (opts?.includeAppInfo) {
+        void getAppInfo().then(setAppInfo).catch(() => {});
+      }
     },
-    [fetchAccounts, fetchAutoSwitch, fetchDashboard, fetchProxy, fetchStatus],
+    [fetchAccounts, fetchAutoSwitch, fetchDashboard, fetchProxy, fetchStatus, windowRole],
   );
 
   const refreshRemoteEnvironments = useCallback(
@@ -1333,9 +1378,10 @@ export function AppProvider({
       if (windowRole === 'main' && effectiveCfg.lastPage >= 0 && effectiveCfg.lastPage < PAGE_INDEX_MAP.length) {
         setActivePageState(PAGE_INDEX_MAP[effectiveCfg.lastPage]);
       }
-      await refreshAllRef.current(false);
-      if (mounted) {
-        void fetchUsageRef.current('today', false);
+      await refreshAllRef.current(false, { includeProxy: windowRole === 'main', includeAppInfo: false });
+      // dashboard_summary.usage.periods 已回填今日用量，避免冷启动冗余二次拉取；
+      // 维护磁盘扫描仅在主窗口按需执行（总览/设置页需要展示可清理容量），托盘窗口跳过以防双窗并发扫盘。
+      if (windowRole === 'main') {
         void fetchMaintenanceScanRef.current(7, false);
       }
     })();
@@ -1356,16 +1402,25 @@ export function AppProvider({
       }),
       listenEvent<{ command?: string } | string | null>('backend-data-changed', (payload) => {
         const cmd = typeof payload === 'string' ? payload : payload?.command ?? '';
-        void refreshAllRef.current(false);
-        if (
+        const invalidateUsage =
           !cmd ||
           cmd.startsWith('pricing_sync') ||
           cmd.startsWith('usage_revalue') ||
           cmd.startsWith('maintenance_') ||
           cmd === 'remote_quota_refresh' ||
-          cmd.startsWith('account_')
-        ) {
+          cmd.startsWith('account_');
+        if (invalidateUsage) {
           usageCacheCoordinatorRef.current.invalidate();
+        }
+        // 隐藏窗口仅记录脏位，待恢复可见或展开托盘时统一增量刷新，避免隐藏双窗并发 IPC 风暴
+        if (document.visibilityState !== 'visible') {
+          hiddenDirtyRef.current.needsRefreshAll = true;
+          if (invalidateUsage) hiddenDirtyRef.current.needsUsageToday = true;
+          if (cmd.startsWith('maintenance_')) hiddenDirtyRef.current.needsMaintenance = true;
+          return;
+        }
+        void refreshAllRef.current(false, { includeProxy: cmd.startsWith('proxy_') });
+        if (invalidateUsage) {
           void fetchUsageRef.current('today', false);
         }
         if (cmd.startsWith('maintenance_')) {
@@ -1399,8 +1454,9 @@ export function AppProvider({
       }),
       listenEvent<void>('tray-opened', () => {
         if (windowRole === 'tray') {
-          void refreshAllRef.current(false);
-          void fetchUsageRef.current('today', false);
+          hiddenDirtyRef.current.needsRefreshAll = false;
+          hiddenDirtyRef.current.needsUsageToday = false;
+          void refreshAllRef.current(false, { includeProxy: false, includeAppInfo: false });
         }
       }),
     ];
@@ -1416,7 +1472,30 @@ export function AppProvider({
   // VC-P1-31: Visibility-aware status & data polling (visible 4s, hidden main 15s, hidden tray paused)
   useEffect(() => {
     let statusTimer = 0;
+    let dataTimer = 0;
     let active = true;
+
+    const clearDataTimer = () => {
+      if (dataTimer) {
+        window.clearInterval(dataTimer);
+        dataTimer = 0;
+      }
+    };
+
+    const startDataTimerIfVisible = () => {
+      clearDataTimer();
+      if (!active || document.visibilityState !== 'visible') return;
+      // 定期数据刷新不再每 20s 轮询 proxy_get（避免每 20s 派生 win-helper.exe），代理状态改为设置页/启动前按需探测
+      dataTimer = window.setInterval(() => {
+        if (!active || document.visibilityState !== 'visible') {
+          clearDataTimer();
+          return;
+        }
+        void fetchDashboard(false);
+        void fetchAccounts();
+        void fetchAutoSwitch();
+      }, 20_000);
+    };
 
     const scheduleNextStatus = () => {
       if (!active) return;
@@ -1429,7 +1508,7 @@ export function AppProvider({
         if (!active) return;
         const stillVisible = document.visibilityState === 'visible';
         if (stillVisible || windowRole === 'main') {
-          void fetchStatus().finally(() => scheduleNextStatus());
+          void fetchStatus({ includeAccounts: stillVisible }).finally(() => scheduleNextStatus());
         } else {
           scheduleNextStatus();
         }
@@ -1440,31 +1519,37 @@ export function AppProvider({
       window.clearTimeout(statusTimer);
       statusTimer = 0;
       if (document.visibilityState === 'visible') {
-        void fetchStatus().finally(() => scheduleNextStatus());
+        startDataTimerIfVisible();
+        const dirty = hiddenDirtyRef.current;
+        if (dirty.needsRefreshAll || dirty.needsUsageToday || dirty.needsMaintenance) {
+          const runUsage = dirty.needsUsageToday;
+          const runMaint = dirty.needsMaintenance;
+          dirty.needsRefreshAll = false;
+          dirty.needsUsageToday = false;
+          dirty.needsMaintenance = false;
+          void refreshAllRef.current(false, { includeProxy: false, includeAppInfo: false }).finally(() => scheduleNextStatus());
+          if (runUsage) void fetchUsageRef.current('today', false);
+          if (runMaint) void fetchMaintenanceScanRef.current(7, false);
+        } else {
+          void fetchStatus({ includeAccounts: true }).finally(() => scheduleNextStatus());
+        }
       } else {
+        clearDataTimer();
         scheduleNextStatus();
       }
     };
 
     scheduleNextStatus();
+    startDataTimerIfVisible();
     document.addEventListener('visibilitychange', onVisibilityChange);
-
-    const dataInterval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void fetchDashboard(false);
-        void fetchAccounts();
-        void fetchAutoSwitch();
-        void fetchProxy(false);
-      }
-    }, 20_000);
 
     return () => {
       active = false;
       window.clearTimeout(statusTimer);
+      clearDataTimer();
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.clearInterval(dataInterval);
     };
-  }, [fetchAccounts, fetchAutoSwitch, fetchDashboard, fetchProxy, fetchStatus, windowRole]);
+  }, [fetchAccounts, fetchAutoSwitch, fetchDashboard, fetchStatus, windowRole]);
 
   // Global keyboard shortcut: Ctrl+Shift+M (or Cmd+Shift+M) toggles privacy masking
   useEffect(() => {

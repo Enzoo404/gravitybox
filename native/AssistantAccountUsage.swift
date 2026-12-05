@@ -651,8 +651,12 @@ extension Assistant {
             }
             for child in view.subviews { apply(child) }
         }
-        apply(pageHost)
-        overview?.syncLiveQuotaRefreshStatus()
+        if contentVisible {
+            apply(pageHost)
+            if currentPage == 0 {
+                overview?.syncLiveQuotaRefreshStatus()
+            }
+        }
         updateStatusItemState()
         if menuTracking || isMenuPanelShown {
             menuPanelController?.syncFromAssistant()
@@ -730,6 +734,7 @@ extension Assistant {
                         self.quotaRefreshError = nil
                     }
                 }
+                self.hasLoadedAccountsOnce = true
                 self.scheduleUIBootstrapSave()
                 self.updateQuotaRefreshControls()
                 self.menuPanelController?.syncFromAssistant()

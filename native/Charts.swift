@@ -108,6 +108,7 @@ final class QuotaBarView: NSView {
     private(set) var percentageKnown: Bool = true
     private(set) var staleData: Bool = false
     private var rawResetText: String = ""
+    private var currentIconName: String = "hexagon"
     var resetUrgency: ResetUrgency = .auto {
         didSet {
             if oldValue != resetUrgency { applyColor() }
@@ -178,6 +179,7 @@ final class QuotaBarView: NSView {
         self.percentage = max(0, min(100, percentage ?? 0))
         self.percentageKnown = percentage != nil
         self.staleData = stale
+        self.currentIconName = icon
         if let unknownPlaceholder = unknownPlaceholder {
             self.unknownPlaceholder = unknownPlaceholder
         } else {
@@ -330,15 +332,16 @@ final class QuotaBarView: NSView {
         let nextReset = Self.displayResetText(from: normalizedReset)
         let nextUrgency = resetUrgency ?? self.resetUrgency
         let titleChanged = titleLabel.stringValue != nextTitle
+        let iconChanged = icon != nil && icon != self.currentIconName
         if !titleChanged
+            && !iconChanged
             && self.unknownPlaceholder == nextPlaceholder
             && self.percentage == nextPct
             && self.percentageKnown == nextKnown
             && self.staleData == stale
             && self.resetUrgency == nextUrgency
             && self.rawResetText == normalizedReset
-            && resetLabel.stringValue == nextReset
-            && icon == nil {
+            && resetLabel.stringValue == nextReset {
             return
         }
         if self.resetUrgency != nextUrgency {
@@ -350,12 +353,13 @@ final class QuotaBarView: NSView {
         if self.unknownPlaceholder != nextPlaceholder {
             self.unknownPlaceholder = nextPlaceholder
         }
-        if titleChanged || icon != nil {
+        if titleChanged || iconChanged {
             if let icon {
+                self.currentIconName = icon
                 iconView.image = icon.isEmpty ? nil : NSImage(systemSymbolName: icon, accessibilityDescription: nil)
                 iconView.isHidden = icon.isEmpty
             }
-            applyModelIcon(fallback: icon ?? "hexagon")
+            applyModelIcon(fallback: icon ?? self.currentIconName)
         }
         self.percentage = nextPct
         self.percentageKnown = nextKnown
@@ -569,6 +573,7 @@ final class UsageTrendChartView: NSView {
     var onHoverPoint: ((Point?) -> Void)?
     var points: [Point] = [] {
         didSet {
+            guard oldValue != points else { return }
             hoveredIndex = nil
             animatedHoverX = nil
             hoverMotion.cancel()
@@ -576,10 +581,6 @@ final class UsageTrendChartView: NSView {
             let peak = points.map(\.tokens).max() ?? 0
             let peakText = peak > 0 ? L10n.t("component.chart.peak_tokens", ["tokens": compactTokens(peak)], fallback: "峰值 \(compactTokens(peak)) Token") : L10n.t("component.chart.no_usage", fallback: "当前时段无消耗")
             setAccessibilityHelp(activeSummary.isEmpty ? peakText : L10n.t("component.chart.detail_a11y", ["peak": peakText, "summary": activeSummary], fallback: "\(peakText)；时段明细：\(activeSummary)"))
-            guard oldValue != points else {
-                needsDisplay = true
-                return
-            }
             startRevealAnimation()
         }
     }
@@ -980,17 +981,17 @@ final class ModelDonutChartView: NSView {
     private var hoverEmphasis: CGFloat = 0.0
     var slices: [Slice] = [] {
         didSet {
+            guard oldValue != slices else { return }
             hoveredSliceIndex = nil
             hoverEmphasis = 0.0
-            guard oldValue != slices else {
-                needsDisplay = true
-                return
-            }
             startRevealAnimation()
         }
     }
     var totalUsd: Double = 0 {
-        didSet { needsDisplay = true }
+        didSet {
+            guard abs(oldValue - totalUsd) > 1e-9 else { return }
+            needsDisplay = true
+        }
     }
 
     override init(frame frameRect: NSRect = .zero) {

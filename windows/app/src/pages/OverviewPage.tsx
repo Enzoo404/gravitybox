@@ -115,7 +115,17 @@ export function OverviewPage() {
     }
   }, [normalizedSshHosts, selectedEnvId]);
 
-  // Keep scoped dashboard isolated from global 'all' dashboard and refresh smoothly when global dashboard updates
+  // Keep scoped dashboard isolated from global 'all' dashboard; trigger on env/reachability/data revision changes
+  // rather than raw `dashboard` object identity to avoid doubling dashboard_summary traffic on every 20s poll.
+  const dashboardRefreshMarker = [
+    dashboard?.revision ?? '',
+    dashboard?.remoteSyncRevision ?? dashboard?.usage?.remoteSyncRevision ?? '',
+    dashboard?.environmentsRevision ?? dashboard?.usage?.environmentsRevision ?? '',
+    dashboard?.remoteObservedVersion ?? '',
+    dashboard?.usage?.todayTokens ?? 0,
+    dashboard?.usage?.totalTokens ?? 0,
+    dashboard?.usage?.requestCount ?? 0,
+  ].join('|');
   useEffect(() => {
     if (selectedEnvId === 'all') {
       prevScopedEnvRef.current = 'all';
@@ -141,7 +151,7 @@ export function OverviewPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedEnvId, reachable, dashboard, fetchDashboard]);
+  }, [selectedEnvId, reachable, dashboardRefreshMarker, fetchDashboard]);
 
   const handleSelectEnv = (nextEnv: string) => {
     setSelectedEnvId(nextEnv);

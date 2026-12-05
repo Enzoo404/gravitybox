@@ -1064,11 +1064,19 @@ final class DashboardPage: NSObject {
         EnvironmentScope(rawEnvironmentId: app.overviewEnvironmentKey)
     }
 
+    private var lastLiveQuotaRefreshBannerKey: String = ""
+
     /// 当用户点击总览「刷新配额」遇到失败或恢复时，立即将前端刷新错误状态同步到总览状态行（零额外 RPC）。
     func syncLiveQuotaRefreshStatus() {
         guard app.selectedOverviewRemoteSession() == nil else { return }
         let envId = currentOverviewEnvironmentId()
         guard let summary = cachedSummariesByEnv[envId] ?? lastSuccessfulSummary ?? lastRenderedSummary else { return }
+        let activeId = ((summary["accounts"] as? [String: Any])?["currentAccountId"] as? String) ?? app.activeAccountId
+        let activeErr = (!activeId.isEmpty ? app.singleAccountRefreshErrors[activeId] : nil) ?? ""
+        let globalErr = app.quotaRefreshError ?? ""
+        let nextKey = "\(envId)|\(activeId)|\(app.quotaRefreshing ? 1 : 0)|\(app.reachable ? 1 : 0)|\(activeErr)|\(globalErr)"
+        guard nextKey != lastLiveQuotaRefreshBannerKey else { return }
+        lastLiveQuotaRefreshBannerKey = nextKey
         renderSummary(summary, isStaleFallback: false)
     }
 
@@ -1562,7 +1570,9 @@ final class DashboardPage: NSObject {
                         self.app.ingestUsagePeriods(from: periodsMap, fetchedAt: fetchedAt)
                     }
                     self.app.scheduleUIBootstrapSave()
-                    self.app.menuPanelController?.syncFromAssistant()
+                    if self.app.isMenuPanelShown || self.app.menuTracking {
+                        self.app.menuPanelController?.syncFromAssistant()
+                    }
                 }
                 guard isCurrentReq else { return }
                 self.lastMetricsFetchTime = fetchedAt

@@ -436,10 +436,11 @@ final class BackendBridge {
             if ready < 0 { if errno == EINTR { continue }; throw BackendFailure(message: L10n.t("backend.error.reply_invalid", fallback: "后台响应无效或连接已中断")) }
             let count = Darwin.recv(fd, &buffer, buffer.count, 0)
             if count > 0 {
+                let prevLen = reply.count
                 reply.append(buffer, count: count)
                 if reply.count > Self.maxReplyBytes { throw BackendFailure(message: L10n.t("backend.error.reply_too_large", fallback: "后台响应超出大小限制")) }
-                if let newlineIdx = reply.firstIndex(of: 0x0A) {
-                    reply = Data(reply[..<newlineIdx])
+                if let localNewlineIdx = buffer[0..<count].firstIndex(of: 0x0A) {
+                    reply = Data(reply[..<(prevLen + localNewlineIdx)])
                     break
                 }
                 continue

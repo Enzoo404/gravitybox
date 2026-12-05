@@ -116,6 +116,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     let uiBootstrapQueue = DispatchQueue(label: "local.gravitybox.ui-bootstrap", qos: .utility)
     var uiBootstrapSaveWorkItem: DispatchWorkItem?
     var cachedAccounts: [[String: Any]] = []
+    var hasLoadedAccountsOnce = false
     var activeAccountId: String = ""
     var cachedRecommendedAccountId: String? = nil
     var recommendationPreviewInFlight = false
@@ -221,7 +222,6 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     var accountListActiveNotifyPage = false
     var accountListPendingNotifyPage = false
     var accountListGeneration = 0
-    var hasLoadedAccountsOnce = false
     var accountListInFlightRevision = ""
     var accountListInFlightLiveEmail = ""
     var accountListActiveWaiters: [(Result<[String: Any], Error>) -> Void] = []
@@ -549,6 +549,15 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         return dotView
     }
 
+    private static let breathingOpacityAnimKey = "gb.statusItem.breatheOpacity"
+
+    private func stopBreathingPulseAnimation(on button: NSButton, targetAlpha: CGFloat) {
+        breathingMotion?.cancel()
+        breathingMotion = nil
+        button.layer?.removeAnimation(forKey: Self.breathingOpacityAnimKey)
+        button.alphaValue = targetAlpha
+    }
+
     func updateStatusItemState(buttonOverride: NSButton? = nil) {
         guard let button = buttonOverride ?? item?.button else { return }
         let baseIcon = baseMenuConnectedIcon()
@@ -575,9 +584,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         } else {
             if isBreathing {
                 isBreathing = false
-                breathingMotion?.cancel()
-                breathingMotion = nil
-                button.alphaValue = targetAlpha
+                stopBreathingPulseAnimation(on: button, targetAlpha: targetAlpha)
             } else if abs(button.alphaValue - targetAlpha) > 0.02 {
                 button.alphaValue = targetAlpha
             }
@@ -589,35 +596,25 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         guard isBreathing, let button = buttonOverride ?? item?.button else { return }
         guard Design.shouldAnimate(in: button) else {
             isBreathing = false
-            breathingMotion?.cancel()
-            breathingMotion = nil
-            button.alphaValue = baseAlpha
+            stopBreathingPulseAnimation(on: button, targetAlpha: baseAlpha)
             return
         }
         breathingMotion?.cancel()
-        let motion = DesignMotion()
-        breathingMotion = motion
-        let lowAlpha = max(0.35, baseAlpha * 0.55)
-        motion.animate(in: button, from: baseAlpha, to: lowAlpha, curve: .breathe, threshold: 0.01) { [weak button] p in
-            button?.alphaValue = p
-        } completion: { [weak self, weak button] in
-            guard let self, self.isBreathing, let button else { return }
-            guard Design.shouldAnimate(in: button) else {
-                self.isBreathing = false
-                self.breathingMotion?.cancel()
-                self.breathingMotion = nil
-                button.alphaValue = baseAlpha
-                return
-            }
-            self.breathingMotion?.animate(in: button, from: lowAlpha, to: baseAlpha, curve: .breathe, threshold: 0.01) { [weak button] p in
-                button?.alphaValue = p
-            } completion: { [weak self, weak button] in
-                guard let self, self.isBreathing else { return }
-                DispatchQueue.main.async { [weak self, weak button] in
-                    guard let self, self.isBreathing else { return }
-                    self.startBreathingPulse(baseAlpha: baseAlpha, buttonOverride: button)
-                }
-            }
+        breathingMotion = nil
+        // 使用 GPU 合成层 CABasicAnimation 替代 120Hz 主线程 CADisplayLink 回调，零主线程唤醒开销。
+        button.wantsLayer = true
+        button.alphaValue = baseAlpha
+        if let layer = button.layer {
+            layer.removeAnimation(forKey: Self.breathingOpacityAnimKey)
+            let anim = CABasicAnimation(keyPath: "opacity")
+            anim.fromValue = Float(baseAlpha)
+            anim.toValue = Float(max(0.35, baseAlpha * 0.55))
+            anim.duration = 0.9
+            anim.autoreverses = true
+            anim.repeatCount = .infinity
+            anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            anim.isRemovedOnCompletion = false
+            layer.add(anim, forKey: Self.breathingOpacityAnimKey)
         }
     }
     #if NATIVE_UI_TEST
@@ -1801,7 +1798,8 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         if autoEnabled {
             let interval = TimeInterval(minutes * 60)
             if cachedAccounts.isEmpty {
-                if !accountListInFlight && now.timeIntervalSince(lastAccountListFetchAt) >= 15.0 {
+                // 区分“尚未完成首次加载”与“后端已确认 0 账号”，0 账号场景不再每 15s 循环拉取 account_list
+                if !hasLoadedAccountsOnce && !accountListInFlight && now.timeIntervalSince(lastAccountListFetchAt) >= 15.0 {
                     fetchAccountList(notifyPage: false)
                 }
                 if pendingAutoQuotaRefresh || (nextScheduledQuotaRefreshAt.map { now >= $0 } ?? false) {
@@ -1887,9 +1885,13 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     func configureRefreshTimer(){
         guard !quitting else { return }
         timer?.invalidate()
-        // 仅在窗口可见或状态栏菜单展开时采用 3s 前台节奏；无窗口/隐藏/遮挡驻留时统一降频至 12s。
+        // 前台可见/菜单展开采用 3s；全隐藏驻留健康态靠 status.json 文件事件实时推送，轮询兜底放宽至 60s（不健康/任务中保持 12s）。
         let visible = menuTracking || contentVisible
-        timer=Timer.scheduledTimer(withTimeInterval:visible ? 3:12,repeats:true){[weak self]_ in self?.refresh()};timer?.tolerance=visible ? 0.5:3
+        let hiddenHealthy = !visible && reachable && !quotaRefreshing && pendingAccountTaskId == nil
+        let interval: TimeInterval = visible ? 3 : (hiddenHealthy ? 60 : 12)
+        let tolerance: TimeInterval = visible ? 0.5 : (hiddenHealthy ? 15 : 3)
+        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in self?.refresh() }
+        timer?.tolerance = tolerance
         if let timer { RunLoop.main.add(timer, forMode: .common) }
     }
     static func desiredActivationPolicy(isWindowVisible: Bool, isWindowMiniaturized: Bool, isQuitting: Bool) -> NSApplication.ActivationPolicy {
@@ -2159,12 +2161,22 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         let fd = open(state.path, O_EVTONLY); guard fd >= 0 else { return }
         let statusURL = state.appendingPathComponent("status.json")
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write], queue: stateWatchQueue)
+        var lastStatusMtime: TimeInterval = -1
+        var lastStatusSize: UInt64 = 0
         source.setEventHandler { [weak self] in
             guard let self else { return }
             self.stateWatchWorkItem?.cancel()
             let work = DispatchWorkItem { [weak self] in
-                guard let self,
-                      let data = try? Data(contentsOf: statusURL),
+                guard let self else { return }
+                // 过滤状态目录内其他文件写入（如 ui-bootstrap-cache / SQLite WAL / config.json）导致的自激唤醒
+                if let attrs = try? FileManager.default.attributesOfItem(atPath: statusURL.path) {
+                    let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                    let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+                    if mtime == lastStatusMtime && size == lastStatusSize { return }
+                    lastStatusMtime = mtime
+                    lastStatusSize = size
+                }
+                guard let data = try? Data(contentsOf: statusURL),
                       let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.bridge.ownedPID == nil || (raw["pid"] as? NSNumber)?.int32Value == self.bridge.ownedPID else { return }

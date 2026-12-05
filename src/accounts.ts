@@ -199,8 +199,8 @@ export class AccountsManager {
   private dirReadyPromise: Promise<void> | null = null;
   private inFlightRefreshes = new Map<string, { promise: Promise<Account>; hasExternalCancellation: boolean; signal?: AbortSignal; shouldContinue?: () => boolean }>();
   private mutex = new ReentrantMutex();
-  private liveProbeCache: { status: LiveLanguageServerStatus | null; expiresAt: number } | null = null;
-  private identityProbeCache: { status: LiveLanguageServerStatus | null; expiresAt: number } | null = null;
+  private liveProbeCache: { status: LiveLanguageServerStatus; expiresAt: number } | null = null;
+  private identityProbeCache: { status: LiveLanguageServerStatus; expiresAt: number } | null = null;
   private runtimeCacheEpoch = 0;
   private liveProbeGeneration = 0;
   private inFlightProbe: Promise<LiveLanguageServerStatus | null> | null = null;
@@ -1414,10 +1414,7 @@ export class AccountsManager {
     try {
       const res = await probePromise;
       if (this.runtimeCacheEpoch === startEpoch && (forceRefresh || startGen === this.liveProbeGeneration)) {
-        // 正常结果缓存 30s；未启动/未登录返回 null 时缓存 3s 短暂负缓存，避免频繁 IPC 轮询反复 fork ps/lsof
-        const entry = res !== null
-          ? { status: res, expiresAt: Date.now() + 30_000 }
-          : { status: null, expiresAt: Date.now() + 3_000 };
+        const entry = res !== null ? { status: res, expiresAt: Date.now() + 30_000 } : null;
         if (identityOnly) {
           this.identityProbeCache = entry;
         } else {

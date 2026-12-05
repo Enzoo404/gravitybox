@@ -192,6 +192,8 @@ export interface LiveStatus {
   sshWindowsCount?: number;
   activeSshHosts?: string[];
   remoteObservedVersion?: number;
+  updatedAt?: string;
+  rssMB?: number;
 }
 
 export interface TaskRow {
