@@ -1282,6 +1282,67 @@ function resolveStandaloneBrands(key: string, displayName: string, description?:
   return brands.length > 0 ? brands : [key];
 }
 
+const CLAUDE_BRAND_RE = /\bclaude\b|\banthropic\b|\bopus\b|\bsonnet\b|\bhaiku\b/i;
+const OPENAI_BRAND_RE = /\bgpt\b|\bopenai\b|\bchatgpt\b|(?:^|[^a-z0-9])o[1-9]\d*(?:$|[-_\s])/i;
+
+function extractGroupMemberList(description?: string): string[] {
+  const trimmed = (description ?? '').trim();
+  if (!trimmed) return [];
+  const match = trimmed.match(/models?\s+within\s+this\s+group\s*[:：]\s*(.+)/i);
+  if (!match?.[1]) return [];
+  const raw = match[1].replace(/\.\s+.*$/, '').replace(/\.+$/, '').trim();
+  if (!raw) return [];
+  return raw
+    .replace(/[，、;]/g, ',')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+}
+
+export function resolveThirdPartyCoreIdentity(
+  famModels: NormalizedModel[],
+  famGroups: NormalizedGroup[],
+): { displayName: string; summaryLabel: string; brands: string[] } {
+  const freshModels = famModels.filter(m => !m.stale);
+  const poolModels = freshModels.length > 0 ? freshModels : famModels;
+  const activeModels = poolModels.filter(m => m.disabled !== true);
+  const candidateModels = activeModels.length > 0 ? activeModels : poolModels;
+  const descMembers = famGroups.flatMap(g => extractGroupMemberList(g.description));
+
+  let hasClaude = false;
+  let hasOpenAI = false;
+
+  const inspectText = (text: string) => {
+    if (!text) return;
+    if (CLAUDE_BRAND_RE.test(text)) hasClaude = true;
+    if (OPENAI_BRAND_RE.test(text)) hasOpenAI = true;
+  };
+
+  if (candidateModels.length > 0 || descMembers.length > 0) {
+    for (const m of candidateModels) {
+      inspectText(`${m.model_id ?? ''} ${m.name ?? ''} ${m.display_name ?? ''} ${m.model_provider ?? ''}`);
+    }
+    for (const member of descMembers) {
+      inspectText(member);
+    }
+  } else {
+    for (const g of famGroups) {
+      inspectText(`${g.display_name ?? ''} ${g.description ?? ''}`);
+    }
+  }
+
+  if (hasClaude && hasOpenAI) {
+    return { displayName: 'Claude/GPT', summaryLabel: 'Claude/GPT', brands: ['claude', 'gpt'] };
+  }
+  if (hasClaude) {
+    return { displayName: 'Claude', summaryLabel: 'Claude', brands: ['claude'] };
+  }
+  if (hasOpenAI) {
+    return { displayName: 'GPT', summaryLabel: 'GPT', brands: ['gpt'] };
+  }
+  return { displayName: 'Claude', summaryLabel: 'Claude', brands: ['claude'] };
+}
+
 function buildProjectedQuotaGroups(
   applied: NormalizedModel[],
   groups: NormalizedGroup[],
@@ -1292,9 +1353,12 @@ function buildProjectedQuotaGroups(
   staleAfterSeconds: number = 900,
 ): ProjectedQuotaGroup[] {
   const out: ProjectedQuotaGroup[] = [];
+  const claudeAllModels = applied.filter(m => m.family === 'claude' && !isExcludedFromStandaloneModelPool(m));
+  const claudeGroups = groups.filter(g => g.family === 'claude');
+  const thirdPartyIdentity = resolveThirdPartyCoreIdentity(claudeAllModels, claudeGroups);
   const coreSpecs: Array<{ family: 'gemini' | 'claude'; displayName: string; summaryLabel: string; brands: string[] }> = [
     { family: 'gemini', displayName: 'Gemini', summaryLabel: 'Gemini', brands: ['gemini'] },
-    { family: 'claude', displayName: 'Claude/GPT', summaryLabel: 'Claude/GPT', brands: ['claude', 'gpt'] },
+    { family: 'claude', ...thirdPartyIdentity },
   ];
 
   for (const spec of coreSpecs) {

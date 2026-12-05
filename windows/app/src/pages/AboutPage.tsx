@@ -180,10 +180,7 @@ export const AboutPage = memo(function AboutPage() {
         <div className="gb-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
-              <div
-                className="gb-icon-badge"
-                style={{ background: 'rgba(99, 102, 241, 0.13)', border: '0.5px solid rgba(99, 102, 241, 0.28)', color: '#6366f1' }}
-              >
+              <div className="gb-icon-badge gb-icon-well gb-icon-well--indigo">
                 <Cpu size={14} />
               </div>
               <span style={{ fontSize: 13, fontWeight: 600 }}>{t('about.target_app')}</span>
@@ -212,10 +209,7 @@ export const AboutPage = memo(function AboutPage() {
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 11, flexShrink: 0 }}>
-              <div
-                className="gb-icon-badge"
-                style={{ background: 'rgba(13, 148, 136, 0.12)', border: '0.5px solid rgba(13, 148, 136, 0.25)', color: '#0d9488' }}
-              >
+              <div className="gb-icon-badge gb-icon-well gb-icon-well--teal">
                 <Folder size={14} />
               </div>
               <span style={{ fontSize: 13, fontWeight: 600 }}>{t('about.data_dir')}</span>
@@ -255,10 +249,7 @@ export const AboutPage = memo(function AboutPage() {
         <div className="gb-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0, flex: '1 1 240px' }}>
-              <div
-                className="gb-icon-badge"
-                style={{ background: 'var(--warning-soft)', border: '0.5px solid var(--warning-border)', color: 'var(--warning)' }}
-              >
+              <div className="gb-icon-badge gb-icon-well gb-icon-well--amber">
                 <Star size={14} />
               </div>
               <div style={{ minWidth: 0 }}>
@@ -280,18 +271,8 @@ export const AboutPage = memo(function AboutPage() {
                 type="button"
                 className="gb-btn gb-btn-sm"
                 onClick={handleOpenStarRepo}
-                style={
-                  starPromptDismissed
-                    ? undefined
-                    : {
-                        background: 'var(--warning-soft)',
-                        borderColor: 'var(--warning-border)',
-                        color: 'var(--warning)',
-                        fontWeight: 600,
-                      }
-                }
               >
-                {!starPromptDismissed && <Star size={11.5} fill="currentColor" />}
+                {!starPromptDismissed && <Star size={11.5} fill="currentColor" style={{ color: 'var(--warning)' }} />}
                 <span>Star</span>
               </button>
             </div>
@@ -300,10 +281,7 @@ export const AboutPage = memo(function AboutPage() {
           <div className="gb-divider" />
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
-            <div
-              className="gb-icon-badge"
-              style={{ background: 'var(--success-soft)', border: '0.5px solid var(--success-border)', color: 'var(--success)' }}
-            >
+            <div className="gb-icon-badge gb-icon-well gb-icon-well--emerald">
               <ShieldCheck size={14} />
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>

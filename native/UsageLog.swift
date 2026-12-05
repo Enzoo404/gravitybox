@@ -915,8 +915,8 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         search.translatesAutoresizingMaskIntoConstraints = false
         let searchBox = DesignCardBox()
         searchBox.boxType = .custom
-        searchBox.cornerRadius = 8
-        searchBox.borderWidth = 0.75
+        searchBox.cornerRadius = Design.Radius.control
+        searchBox.borderWidth = 0.5
         searchBox.borderColor = Design.border
         searchBox.fillColor = Design.subcard
         searchBox.enablesHoverHighlight = false

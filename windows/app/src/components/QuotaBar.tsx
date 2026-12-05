@@ -13,10 +13,13 @@ function barTone(pct: number | null, stale: boolean): { fill: string; textColor:
   if (pct <= 10) {
     return { fill: 'var(--quota-low)', textColor: 'var(--danger)' };
   }
-  if (pct <= 20) {
+  if (pct <= 30) {
     return { fill: 'var(--quota-warn)', textColor: 'var(--warning)' };
   }
-  return { fill: 'var(--blue-bright)', textColor: 'var(--text)' };
+  return {
+    fill: 'linear-gradient(90deg, var(--bar-grad-top) 0%, var(--bar-grad-bottom) 100%)',
+    textColor: 'var(--text)',
+  };
 }
 
 export function QuotaMeterRow({
@@ -147,7 +150,8 @@ export function QuotaMeterRow({
               height: '100%',
               borderRadius: 999,
               background: fill,
-              transition: 'width 260ms cubic-bezier(0.22, 1, 0.36, 1)',
+              boxShadow: win.stale ? undefined : 'inset 0 1px 0 rgba(255, 255, 255, 0.24)',
+              transition: 'width 260ms var(--ease-hover)',
             }}
           />
         )}

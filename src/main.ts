@@ -542,6 +542,20 @@ async function run() {
     fixture = { port, origin };
   }
   const shortcutEnabled = !!fixture;
+  accountsManager.setOnLiveQuotaObserved(event => {
+    if (stopping || fixture) return;
+    const matchedId = event.accountId || (event.accountEmail ? matchCachedAccountId(event.accountEmail) : null);
+    void usageManager.recordQuotaCycleObservation({
+      accountId: matchedId,
+      accountEmail: event.accountEmail ?? null,
+      subscriptionTier: event.subscriptionTier ?? null,
+      environmentKind: event.environmentKind,
+      environmentId: event.environmentId ?? (event.environmentKind === 'ssh' ? 'ssh' : 'local'),
+      quota: event.quota,
+      nowMs: event.nowMs,
+      staleAfterSeconds: accountsManager.getConfiguredQuotaStaleSeconds(),
+    }).catch(() => {});
+  });
   let hudEnabled = typeof configuredHudEnabled === 'boolean' ? configuredHudEnabled : true;
   if (runtimePrefs && typeof configuredHudEnabled !== 'boolean' && typeof runtimePrefs.hudEnabled === 'boolean') {
     hudEnabled = runtimePrefs.hudEnabled;
@@ -618,6 +632,19 @@ async function run() {
     onIdentityObserved: info => {
       if (info.quotaIncluded !== false && info.live.quota?.models?.length) {
         registerObservedModelsFromSource(info.live.quota.models);
+        if (!stopping && !fixture) {
+          const matchedId = info.live.email ? matchCachedAccountId(info.live.email) : null;
+          void usageManager.recordQuotaCycleObservation({
+            accountId: matchedId,
+            accountEmail: info.live.email ?? null,
+            subscriptionTier: info.live.quota.subscription_tier ?? null,
+            environmentKind: 'ssh',
+            environmentId: info.environmentId,
+            quota: info.live.quota,
+            nowMs: info.observedAtMs,
+            staleAfterSeconds: accountsManager.getConfiguredQuotaStaleSeconds(),
+          }).catch(() => {});
+        }
       }
       controller.applyObservedRemoteIdentity({
         environmentId: info.environmentId,

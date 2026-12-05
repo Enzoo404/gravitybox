@@ -68,6 +68,7 @@ export function QuotaEquivalenceModal({
   const [refreshTick, setRefreshTick] = useState(0);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [rulesHighlight, setRulesHighlight] = useState<RulesSection>(null);
+  const [rulesTriggerKey, setRulesTriggerKey] = useState<string | null>(null);
   const reqSeqRef = useRef(0);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -80,6 +81,7 @@ export function QuotaEquivalenceModal({
     if (!open) {
       setRulesOpen(false);
       setRulesHighlight(null);
+      setRulesTriggerKey(null);
       return;
     }
     const dialogPanel = rootRef.current?.closest<HTMLElement>('[role="dialog"]');
@@ -95,6 +97,7 @@ export function QuotaEquivalenceModal({
       if (popoverRef.current?.contains(target)) return;
       if (target.closest('[data-rules-trigger="true"]')) return;
       setRulesOpen(false);
+      setRulesTriggerKey(null);
     };
     document.addEventListener('mousedown', onPointerDown);
     return () => {
@@ -105,14 +108,22 @@ export function QuotaEquivalenceModal({
   const handleModalClose = () => {
     if (rulesOpen) {
       setRulesOpen(false);
+      setRulesTriggerKey(null);
       infoBtnRef.current?.focus();
       return;
     }
     onClose();
   };
 
-  const openRules = (section: RulesSection) => {
+  const toggleRules = (section: RulesSection, triggerKey: string) => {
+    if (rulesOpen && rulesTriggerKey === triggerKey) {
+      setRulesOpen(false);
+      setRulesHighlight(null);
+      setRulesTriggerKey(null);
+      return;
+    }
     setRulesHighlight(section);
+    setRulesTriggerKey(triggerKey);
     setRulesOpen(true);
   };
 
@@ -273,13 +284,14 @@ export function QuotaEquivalenceModal({
   };
 
   const renderBadge = (est: QuotaPoolEstimate) => {
+    const triggerKey = `badge:${est.option.id}`;
     const makeBadge = (pillClass: string, label: string, section: RulesSection) => (
       <button
         type="button"
         data-rules-trigger="true"
         className={`gb-pill ${pillClass} gb-quota-est-badge gb-quota-est-badge-btn gb-focusable`}
-        title={t('usage.quota_est.info_a11y')}
-        onClick={() => openRules(section)}
+        aria-label={t('usage.quota_est.info_a11y')}
+        onClick={() => toggleRules(section, triggerKey)}
       >
         {label}
       </button>
@@ -288,7 +300,6 @@ export function QuotaEquivalenceModal({
     if (est.status === 'ready') {
       if (est.isUnpriced) return makeBadge('gb-pill-warning', t('usage.quota_est.badge.unpriced'), 'formula');
       if (est.isPartialPricing) return makeBadge('gb-pill-warning', t('usage.quota_est.badge.partial'), 'formula');
-      if (est.isRough) return makeBadge('gb-pill-warning', t('usage.quota_est.badge.rough'), 'tiers');
       return null;
     }
     if (est.status === 'stale') return makeBadge('gb-pill-warning', t('usage.quota_est.badge.stale'), 'tiers');
@@ -305,7 +316,7 @@ export function QuotaEquivalenceModal({
       !cardLoading &&
       (est.status === 'stale' ||
         est.status === 'ledger_error' ||
-        (est.status === 'ready' && (est.isRough || est.isPartialPricing || est.isUnpriced)));
+        (est.status === 'ready' && (est.isPartialPricing || est.isUnpriced)));
     const isReadySurface = !cardLoading && est.status === 'ready';
     const isNeutralTrack =
       !cardLoading &&
@@ -314,47 +325,11 @@ export function QuotaEquivalenceModal({
 
     const canInspect =
       !cardLoading &&
+      est.status !== 'ledger_error' &&
       option.isAvailable &&
       option.startSec !== null &&
       option.endExclusiveSec !== null &&
-      option.endExclusiveSec > optEndSafe(option);
-
-    function optEndSafe(o: UsageQuotaCycleOption): number {
-      return o.startSec ?? 0;
-    }
-
-    const formulaText = (() => {
-      if (cardLoading) {
-        return option.metaText || '—';
-      }
-      if (est.status === 'ready' && est.usedPct !== null) {
-        const base = est.isUnpriced
-          ? `${formatCompactTokens(est.poolTokens, locale, true)} ÷ ${est.usedPct}%`
-          : `${est.isPartialPricing ? '≥ ' : ''}${formatUsd(est.poolUsd)} ÷ ${est.usedPct}%`;
-        return est.isRough ? `${base} · ${t('usage.quota_est.rough_cue')}` : base;
-      }
-      if (est.status === 'low_sample') {
-        return option.countdownText || (est.usedPct !== null ? t('usage.quota_est.used_only', { used: est.usedPct }) : '—');
-      }
-      if (est.status === 'idle') return t('usage.quota_est.idle_footer');
-      if (est.status === 'stale') return t('usage.quota_est.stale_footer');
-      if (est.status === 'no_ledger') return t('usage.quota_est.no_ledger_footer');
-      if (est.status === 'ledger_error') return t('usage.quota_est.ledger_error_footer');
-      return option.metaText || t('usage.quota_est.badge.unavailable');
-    })();
-
-    const guardTitleKey =
-      est.status === 'low_sample'
-        ? 'usage.quota_est.hint_title.low'
-        : est.status === 'idle'
-        ? 'usage.quota_est.hint_title.idle'
-        : est.status === 'stale'
-        ? 'usage.quota_est.hint_title.stale'
-        : est.status === 'ledger_error'
-        ? 'usage.quota_est.hint_title.ledger_error'
-        : est.status === 'no_ledger'
-        ? 'usage.quota_est.hint_title.no_ledger'
-        : 'usage.quota_est.hint_title.unavailable';
+      option.endExclusiveSec > (option.startSec ?? 0);
 
     const guardDescKey =
       est.status === 'low_sample'
@@ -364,17 +339,56 @@ export function QuotaEquivalenceModal({
         : est.status === 'stale'
         ? 'usage.quota_est.hint.stale'
         : est.status === 'ledger_error'
-        ? 'usage.quota_est.hint.ledger_error'
+        ? 'usage.quota_est.hint_title.ledger_error'
         : est.status === 'no_ledger'
         ? 'usage.quota_est.hint.no_ledger'
         : 'usage.quota_est.hint.unavailable';
 
     const badge = cardLoading ? null : renderBadge(est);
     const showHeaderWindow = !badge && Boolean(option.metaText) && est.status !== 'idle';
-    const titleTip = option.metaText ? `${option.menuTitle} · ${option.metaText}` : option.menuTitle;
-    const inspectTip = option.metaText
-      ? `${t('usage.quota_est.view_cycle_tooltip')} · ${option.metaText}`
-      : t('usage.quota_est.view_cycle_tooltip');
+    const familyLabel =
+      option.familyTitle?.trim() ||
+      (option.familyKey && option.familyKey !== 'all' ? option.familyKey : '');
+    const displayTitle = familyLabel
+      ? t(option.window === '5h' ? 'usage.quota_est.card_title_5h' : 'usage.quota_est.card_title_weekly', {
+          family: familyLabel,
+        })
+      : option.menuTitle;
+
+    const showUsedSummary =
+      cardLoading ||
+      est.status === 'ready' ||
+      est.status === 'low_sample' ||
+      est.status === 'no_ledger' ||
+      est.status === 'ledger_error' ||
+      est.status === 'idle' ||
+      (est.status === 'stale' && est.usedPct !== null && est.remainingPct !== null);
+
+    const leftMeta = (() => {
+      if (cardLoading && est.usedPct !== null) {
+        return t('usage.quota_est.used_only', { used: est.usedPct });
+      }
+      if (est.status === 'ready' && est.usedPct !== null) {
+        const usedPart = t('usage.quota_est.used_only', { used: est.usedPct });
+        const spendPart = est.isUnpriced
+          ? formatCompactTokens(est.poolTokens, locale, true)
+          : `${est.isPartialPricing ? '≥ ' : ''}${formatUsd(est.poolUsd)}`;
+        return `${usedPart} · ${spendPart}`;
+      }
+      if (showUsedSummary && est.usedPct !== null) {
+        return t('usage.quota_est.used_only', { used: est.usedPct });
+      }
+      return option.metaText || t('usage.quota_est.badge.unavailable');
+    })();
+
+    const rightMeta =
+      showUsedSummary && est.remainingPct !== null
+        ? t('usage.quota_est.remaining_only', { rem: est.remainingPct })
+        : '';
+
+    const fullTokStr = formatCompactTokens(est.impliedFullTokens ?? 0, locale, true);
+    const cacheText =
+      est.cacheRatePct !== null ? t('usage.quota_est.cache_rate', { pct: est.cacheRatePct }) : '';
 
     return (
       <div
@@ -382,42 +396,70 @@ export function QuotaEquivalenceModal({
         data-testid={`win-quota-est-card-${option.id}`}
         className={`gb-quota-est-card ${isReadySurface ? 'is-ready' : 'is-muted'}`}
       >
-        {/* Layer 1: Single-line Balanced Header (at most 1 item on right: badge ?? windowMeta) */}
+        {/* Layer 1: Single-line Header (Clean pool title + status badge or clickable window+chevron button) */}
         <div className="gb-quota-est-card-head">
-          <span className="gb-quota-est-card-title" title={titleTip}>
-            {option.menuTitle}
-          </span>
+          <span className="gb-quota-est-card-title">{displayTitle}</span>
           <div className="gb-quota-est-card-head-right">
-            {badge ?? (showHeaderWindow ? <span className="gb-quota-est-card-meta tabular">{option.metaText}</span> : null)}
+            {badge ? (
+              <>
+                {badge}
+                {canInspect && (
+                  <button
+                    type="button"
+                    className="gb-quota-est-window-btn gb-focusable"
+                    data-testid={`win-quota-est-inspect-${option.id}`}
+                    aria-label={t('usage.quota_est.view_cycle')}
+                    onClick={() => {
+                      onClose();
+                      onInspectCycle(option);
+                    }}
+                  >
+                    <ChevronRight size={12} strokeWidth={2.2} className="gb-quota-est-window-chevron" aria-hidden="true" />
+                  </button>
+                )}
+              </>
+            ) : canInspect ? (
+              <button
+                type="button"
+                className="gb-quota-est-window-btn gb-focusable"
+                data-testid={`win-quota-est-inspect-${option.id}`}
+                aria-label={t('usage.quota_est.view_cycle')}
+                onClick={() => {
+                  onClose();
+                  onInspectCycle(option);
+                }}
+              >
+                {showHeaderWindow && <span className="gb-quota-est-window-label tabular">{option.metaText}</span>}
+                <ChevronRight size={12} strokeWidth={2.2} className="gb-quota-est-window-chevron" aria-hidden="true" />
+              </button>
+            ) : showHeaderWindow ? (
+              <span className="gb-quota-est-card-meta tabular">{option.metaText}</span>
+            ) : null}
           </div>
         </div>
 
-        {/* Layer 2: Dual-track KPI Grid or Symmetrical Guardrail */}
+        {/* Layer 2: Single Hero Metric + Compact Subline */}
         <div className="gb-quota-est-card-body">
           {cardLoading ? (
-            <div className="gb-quota-est-guard">
-              <div className="gb-quota-est-hero is-placeholder tabular">—</div>
-              <div className="gb-quota-est-hint">{t('usage.quota_est.loading')}</div>
+            <div className="gb-quota-est-hero-stack">
+              <div className="gb-quota-est-hero is-dash">—</div>
+              <div className="gb-quota-est-subline">{t('usage.quota_est.loading')}</div>
             </div>
           ) : est.status === 'ready' ? (
             est.isUnpriced ? (
-              <div className="gb-quota-est-kpi-grid">
-                <div className="gb-quota-est-metric-label">{t('usage.quota_est.full_tokens_label')}</div>
-                <div className="gb-quota-est-metric-label-right">{t('usage.quota_est.api_value_short')}</div>
-                <div className="gb-quota-est-hero is-placeholder is-unpriced-tokens tabular">
+              <div className="gb-quota-est-hero-stack">
+                <div className="gb-quota-est-hero tabular">
                   <span className="gb-quota-est-prefix">≈ </span>
-                  <span>{formatCompactTokens(est.impliedFullTokens ?? 0, locale, true)}</span>
+                  <span>{fullTokStr}</span>
+                  <span className="gb-quota-est-hero-unit"> tokens</span>
                 </div>
-                <div className="gb-quota-est-unpriced-note">{t('usage.quota_est.unpriced_value')}</div>
+                <div className="gb-quota-est-subline tabular">
+                  {cacheText ? `${t('usage.quota_est.unpriced_value')} · ${cacheText}` : t('usage.quota_est.unpriced_value')}
+                </div>
               </div>
             ) : (
-              <div className="gb-quota-est-kpi-grid">
-                <div className="gb-quota-est-metric-label">{t('usage.quota_est.full_api_label')}</div>
-                <div className="gb-quota-est-metric-label-right">{t('usage.quota_est.full_tokens_label')}</div>
-                <div
-                  className="gb-quota-est-hero tabular"
-                  title={`${est.isPartialPricing ? '≥ ' : '≈ '}${formatUsd(est.impliedFullUsd ?? 0)}`}
-                >
+              <div className="gb-quota-est-hero-stack">
+                <div className="gb-quota-est-hero tabular">
                   <span className="gb-quota-est-prefix">{est.isPartialPricing ? '≥ ' : '≈ '}</span>
                   <span>
                     {(est.impliedFullUsd ?? 0) >= 1_000
@@ -425,92 +467,46 @@ export function QuotaEquivalenceModal({
                       : formatUsd(est.impliedFullUsd ?? 0)}
                   </span>
                 </div>
-                <div className="gb-quota-est-submetric tabular">
-                  <strong>
-                    <span className="gb-quota-est-subprefix">≈ </span>
-                    {formatCompactTokens(est.impliedFullTokens ?? 0, locale, true)}
-                  </strong>
+                <div className="gb-quota-est-subline tabular">
+                  {cacheText ? `≈ ${fullTokStr} tokens · ${cacheText}` : `≈ ${fullTokStr} tokens`}
                 </div>
               </div>
             )
           ) : (
-            <div className="gb-quota-est-guard">
-              <div className="gb-quota-est-hero is-placeholder is-guard-title">{t(guardTitleKey)}</div>
-              <div className="gb-quota-est-hint">{t(guardDescKey)}</div>
+            <div className="gb-quota-est-hero-stack">
+              <div className="gb-quota-est-hero is-dash">—</div>
+              <div className="gb-quota-est-subline is-guard">{t(guardDescKey)}</div>
             </div>
           )}
 
-          {/* Layer 3: Measured Section */}
-          {est.status !== 'unavailable' && est.usedPct !== null && est.remainingPct !== null && (
-            <div className="gb-quota-est-progress-wrap">
-              <div className="gb-quota-est-progress-track">
-                <div
-                  className={`gb-quota-est-progress-fill${isCaution ? ' is-warn' : isNeutralTrack ? ' is-neutral' : ''}`}
-                  style={{ width: `${Math.max(0, Math.min(100, est.usedPct))}%` }}
-                />
-              </div>
-              <div className="gb-quota-est-measured-row tabular">
-                <span className="gb-quota-est-used-summary">
-                  {t('usage.quota_est.used_summary', {
-                    used: est.usedPct,
-                    rem: est.remainingPct,
-                  })}
-                </span>
-                {!cardLoading && est.status === 'ready' && est.cacheRatePct !== null ? (
-                  <button
-                    type="button"
-                    data-rules-trigger="true"
-                    className="gb-quota-est-cache-btn gb-focusable tabular"
-                    title={t('usage.quota_est.info_a11y')}
-                    onClick={() => openRules('cache')}
-                  >
-                    {t('usage.quota_est.cache_rate', { pct: est.cacheRatePct })}
-                  </button>
-                ) : !cardLoading && est.status === 'idle' ? (
-                  <span className="gb-quota-est-measured-meta">{t('usage.quota_est.idle_awaiting')}</span>
-                ) : !cardLoading && est.status !== 'ready' && option.metaText ? (
-                  <span className="gb-quota-est-measured-meta tabular">{option.metaText}</span>
-                ) : null}
-              </div>
+          {/* Layer 3: Progress track + Unified Measured Footer */}
+          <div className="gb-quota-est-progress-wrap">
+            <div className="gb-quota-est-progress-track">
+              <div
+                className={`gb-quota-est-progress-fill${isCaution ? ' is-warn' : isNeutralTrack ? ' is-neutral' : ''}`}
+                style={{ width: `${showUsedSummary ? Math.max(0, Math.min(100, est.usedPct ?? 0)) : 0}%` }}
+              />
             </div>
-          )}
-        </div>
-
-        {/* Layer 4: Card Footer */}
-        <div className="gb-quota-est-card-foot">
-          <span className="gb-quota-est-formula tabular" title={formulaText}>
-            {formulaText}
-          </span>
-          {!cardLoading && est.status === 'ledger_error' ? (
-            <button
-              type="button"
-              className="gb-quota-est-inspect-btn gb-focusable"
-              data-testid={`win-quota-est-retry-${option.id}`}
-              onClick={() => {
-                setRulesOpen(false);
-                setRefreshTick((v) => v + 1);
-              }}
-            >
-              <span>{t('usage.quota_est.retry_ledger')}</span>
-              <ChevronRight size={11} strokeWidth={2.2} aria-hidden="true" />
-            </button>
-          ) : (
-            canInspect && (
-              <button
-                type="button"
-                className="gb-quota-est-inspect-btn gb-focusable"
-                data-testid={`win-quota-est-inspect-${option.id}`}
-                title={inspectTip}
-                onClick={() => {
-                  onClose();
-                  onInspectCycle(option);
-                }}
-              >
-                <span>{t('usage.quota_est.view_cycle')}</span>
-                <ChevronRight size={11} strokeWidth={2.2} aria-hidden="true" />
-              </button>
-            )
-          )}
+            <div className="gb-quota-est-measured-row tabular">
+              <span className="gb-quota-est-used-summary">{leftMeta}</span>
+              {!cardLoading && est.status === 'ledger_error' ? (
+                <button
+                  type="button"
+                  className="gb-quota-est-inspect-btn gb-focusable"
+                  data-testid={`win-quota-est-retry-${option.id}`}
+                  onClick={() => {
+                    setRulesOpen(false);
+                    setRefreshTick((v) => v + 1);
+                  }}
+                >
+                  <span>{t('usage.quota_est.retry_ledger')}</span>
+                  <ChevronRight size={11} strokeWidth={2.2} aria-hidden="true" />
+                </button>
+              ) : rightMeta ? (
+                <span className="gb-quota-est-measured-meta tabular">{rightMeta}</span>
+              ) : null}
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -543,13 +539,8 @@ export function QuotaEquivalenceModal({
             className={`gb-quota-est-info-btn gb-focusable${rulesOpen ? ' is-open' : ''}`}
             aria-label={t('usage.quota_est.info_a11y')}
             aria-expanded={rulesOpen}
-            title={t('usage.quota_est.info_a11y')}
             onClick={() => {
-              if (rulesOpen && rulesHighlight === null) {
-                setRulesOpen(false);
-              } else {
-                openRules(null);
-              }
+              toggleRules(null, 'info');
             }}
           >
             <Info size={15} strokeWidth={1.85} aria-hidden="true" />
@@ -583,7 +574,7 @@ export function QuotaEquivalenceModal({
           {options.length === 0 ? (
             <div className="gb-quota-est-empty">{t('usage.quota_est.empty')}</div>
           ) : (
-            <div className="gb-quota-est-grid">
+            <div className={`gb-quota-est-grid${estimates.length === 1 ? ' is-single' : ''}`}>
               {estimates.map(renderCard)}
             </div>
           )}
@@ -618,19 +609,16 @@ export function QuotaEquivalenceModal({
 
         {/* Rules Explanation Popover */}
         {rulesOpen && (() => {
-          const renderTierDesc = (raw: string) => {
+          const splitTierDesc = (raw: string): [string, string] => {
             const idx = raw.indexOf(' — ');
-            if (idx === -1) return <span>{raw}</span>;
-            const state = raw.slice(0, idx);
-            const rest = raw.slice(idx + 3);
-            return (
-              <span>
-                <span className="gb-quota-est-popover-tier-state">{state}</span>
-                <span className="gb-quota-est-popover-tier-dot"> · </span>
-                <span>{rest}</span>
-              </span>
-            );
+            if (idx === -1) return ['', raw];
+            return [raw.slice(0, idx), raw.slice(idx + 3)];
           };
+          const tierRows: Array<{ pct: string; state: string; detail: string }> = [
+            { pct: '0%', ...(() => { const [state, detail] = splitTierDesc(t('usage.quota_est.rules.tier_idle')); return { state, detail }; })() },
+            { pct: '1%–4%', ...(() => { const [state, detail] = splitTierDesc(t('usage.quota_est.rules.tier_low')); return { state, detail }; })() },
+            { pct: '≥ 5%', ...(() => { const [state, detail] = splitTierDesc(t('usage.quota_est.rules.tier_standard')); return { state, detail }; })() },
+          ];
 
           return (
             <div
@@ -651,6 +639,7 @@ export function QuotaEquivalenceModal({
                   aria-label={t('usage_log.done')}
                   onClick={() => {
                     setRulesOpen(false);
+                    setRulesTriggerKey(null);
                     infoBtnRef.current?.focus();
                   }}
                 >
@@ -669,15 +658,14 @@ export function QuotaEquivalenceModal({
 
               <div className={`gb-quota-est-popover-sec${rulesHighlight === 'tiers' ? ' is-highlighted' : ''}`}>
                 <div className="gb-quota-est-popover-sec-title">{t('usage.quota_est.rules.tiers_title')}</div>
-                <div className="gb-quota-est-popover-tiers">
-                  <span className="gb-quota-est-popover-pct tabular">0%</span>
-                  {renderTierDesc(t('usage.quota_est.rules.tier_idle'))}
-                  <span className="gb-quota-est-popover-pct tabular">1%–4%</span>
-                  {renderTierDesc(t('usage.quota_est.rules.tier_low'))}
-                  <span className="gb-quota-est-popover-pct tabular">5%–14%</span>
-                  {renderTierDesc(t('usage.quota_est.rules.tier_rough'))}
-                  <span className="gb-quota-est-popover-pct tabular">≥ 15%</span>
-                  {renderTierDesc(t('usage.quota_est.rules.tier_standard'))}
+                <div className={`gb-quota-est-popover-tiers${locale === 'en' ? ' is-en' : ''}`}>
+                  {tierRows.map((row) => (
+                    <div key={row.pct} className="gb-quota-est-popover-tier-row">
+                      <span className="gb-quota-est-popover-pct tabular">{row.pct}</span>
+                      <span className="gb-quota-est-popover-tier-state">{row.state}</span>
+                      <span className="gb-quota-est-popover-tier-detail">{row.detail}</span>
+                    </div>
+                  ))}
                 </div>
               </div>
 

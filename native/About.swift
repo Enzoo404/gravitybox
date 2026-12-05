@@ -167,9 +167,9 @@ final class AboutPage: NSObject {
         dataRight.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let specsInner = vertical([
-            specRow(icon: "macwindow", tint: .systemIndigo, key: L10n.t("about.target_app", fallback: "目标应用"), right: versionSpecLabel),
+            specRow(icon: "macwindow", tint: Design.GlassIconTone.indigo.color, key: L10n.t("about.target_app", fallback: "目标应用"), right: versionSpecLabel),
             divider(),
-            specRow(icon: "folder", tint: .systemTeal, key: L10n.t("about.data_dir", fallback: "GravityBox 数据目录"), right: dataRight)
+            specRow(icon: "folder", tint: Design.GlassIconTone.teal.color, key: L10n.t("about.data_dir", fallback: "GravityBox 数据目录"), right: dataRight)
         ], spacing: 11)
         for child in specsInner.arrangedSubviews { fillWidth(child, in: specsInner) }
         let specsCard = group([specsInner], inset: 14)
@@ -183,7 +183,7 @@ final class AboutPage: NSObject {
 
         let projectRow = settingRow(
             icon: "star.fill",
-            tint: .systemOrange,
+            tint: Design.GlassIconTone.amber.color,
             title: L10n.t("about.project.title", fallback: "GitHub 开源项目"),
             subtitle: L10n.t("about.project.subtitle", fallback: "MIT 开源免费 · 若对你有帮助，欢迎点亮 Star 或提交反馈"),
             control: projectButtons
@@ -424,17 +424,16 @@ final class AboutPage: NSObject {
 
     func refreshStarButtonAppearance() {
         let dismissed = app.configuration.value.starPromptDismissed
+        githubStarBtn.softAccentTint = nil
+        githubStarBtn.softAccentForeground = nil
         if dismissed {
             githubStarBtn.image = nil
-            githubStarBtn.softAccentTint = nil
-            githubStarBtn.softAccentForeground = nil
         } else {
+            let starConfig = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [UpdateSheetController.starWarmForeground]))
             let starImg = NSImage(systemSymbolName: "star.fill", accessibilityDescription: nil)?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold))
-            starImg?.isTemplate = true
+                .withSymbolConfiguration(starConfig)
             githubStarBtn.image = starImg
-            githubStarBtn.softAccentTint = UpdateSheetController.starWarmTint
-            githubStarBtn.softAccentForeground = UpdateSheetController.starWarmForeground
         }
         githubStarBtn.setAccessibilityLabel(L10n.t("about.project.star_a11y"))
         githubStarBtn.invalidateIntrinsicContentSize()

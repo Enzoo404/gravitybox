@@ -65,7 +65,9 @@ export interface RemoteEnvCoordinatorDeps {
     | 'getConfiguredQuotaStaleSeconds'
     | 'syncRemoteObservedQuota'
   >;
-  usageManager: Pick<UsageStatsManager, 'getRemoteSyncRevision' | 'setOnlineRemoteEnvironments'>;
+  usageManager: Pick<UsageStatsManager, 'getRemoteSyncRevision' | 'setOnlineRemoteEnvironments'> & {
+    recordQuotaCycleObservation?: UsageStatsManager['recordQuotaCycleObservation'];
+  };
   environmentRegistry: EnvironmentRegistry;
   remoteSyncCoordinator: RemoteUsageSyncCoordinator;
   isStopping: () => boolean;
@@ -359,8 +361,22 @@ export class RemoteEnvCoordinator {
         }).then(probed => {
           if (!autoRefreshEnabled || (quotaGuard && !quotaGuard())) return;
           for (const s of probed) {
-            if (s.state === 'connected' && s.quota?.models?.length && s.matchedLocalAccountId) {
-              void this.deps.accountsManager.syncRemoteObservedQuota(s.matchedLocalAccountId, s.quota, s.tier).catch(() => null);
+            if (s.state === 'connected' && s.quota?.models?.length) {
+              const remoteEnvId = s.environmentId || buildRemoteEnvironmentId(cleanHostLabel(s.hostLabel) || s.hostLabel);
+              if (s.matchedLocalAccountId) {
+                void this.deps.accountsManager.syncRemoteObservedQuota(s.matchedLocalAccountId, s.quota, s.tier, { environmentId: remoteEnvId }).catch(() => null);
+              }
+              if (!this.deps.isFixture()) {
+                void this.deps.usageManager.recordQuotaCycleObservation?.({
+                  accountId: s.matchedLocalAccountId ?? null,
+                  accountEmail: s.email || null,
+                  subscriptionTier: s.tier || s.quota.subscription_tier || null,
+                  environmentKind: 'ssh',
+                  environmentId: remoteEnvId,
+                  quota: s.quota,
+                  staleAfterSeconds: this.deps.accountsManager.getConfiguredQuotaStaleSeconds(),
+                }).catch(() => {});
+              }
             }
           }
         }).catch(() => {});
@@ -382,8 +398,22 @@ export class RemoteEnvCoordinator {
       });
       if (includeQuota && (!quotaGuard || quotaGuard())) {
         for (const s of sessions) {
-          if (s.state === 'connected' && s.quota?.models?.length && s.matchedLocalAccountId) {
-            await this.deps.accountsManager.syncRemoteObservedQuota(s.matchedLocalAccountId, s.quota, s.tier).catch(() => null);
+          if (s.state === 'connected' && s.quota?.models?.length) {
+            const remoteEnvId = s.environmentId || buildRemoteEnvironmentId(cleanHostLabel(s.hostLabel) || s.hostLabel);
+            if (s.matchedLocalAccountId) {
+              await this.deps.accountsManager.syncRemoteObservedQuota(s.matchedLocalAccountId, s.quota, s.tier, { environmentId: remoteEnvId }).catch(() => null);
+            }
+            if (!this.deps.isFixture()) {
+              void this.deps.usageManager.recordQuotaCycleObservation?.({
+                accountId: s.matchedLocalAccountId ?? null,
+                accountEmail: s.email || null,
+                subscriptionTier: s.tier || s.quota.subscription_tier || null,
+                environmentKind: 'ssh',
+                environmentId: remoteEnvId,
+                quota: s.quota,
+                staleAfterSeconds: this.deps.accountsManager.getConfiguredQuotaStaleSeconds(),
+              }).catch(() => {});
+            }
           }
         }
       }
@@ -437,7 +467,20 @@ export class RemoteEnvCoordinator {
     if (this.deps.isStopping() || (shouldContinue && !shouldContinue())) return;
     for (const list of refreshed) {
       for (const s of list) {
-        if (s.quota?.models?.length) registerObservedModelsFromSource(s.quota.models);
+        if (s.quota?.models?.length) {
+          registerObservedModelsFromSource(s.quota.models);
+          if (s.state === 'connected' && !this.deps.isFixture()) {
+            void this.deps.usageManager.recordQuotaCycleObservation?.({
+              accountId: s.matchedLocalAccountId ?? null,
+              accountEmail: s.email || null,
+              subscriptionTier: s.tier || s.quota.subscription_tier || null,
+              environmentKind: 'ssh',
+              environmentId: s.environmentId || buildRemoteEnvironmentId(cleanHostLabel(s.hostLabel) || s.hostLabel),
+              quota: s.quota,
+              staleAfterSeconds: this.deps.accountsManager.getConfiguredQuotaStaleSeconds(),
+            }).catch(() => {});
+          }
+        }
       }
     }
     this.syncRemoteTargetStateAndMaybeTriggerSync();

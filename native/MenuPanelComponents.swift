@@ -37,11 +37,14 @@ final class MenuMeterBar: NSView {
         NSGraphicsContext.current?.saveGraphicsState(); track.addClip()
         let fillRect = NSRect(x: 0, y: 0, width: width, height: bounds.height)
         let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: radius, yRadius: radius)
-        if let grad = NSGradient(starting: tint.withAlphaComponent(0.75), ending: tint) {
+        if let grad = NSGradient(starting: tint.withAlphaComponent(0.78), ending: tint) {
             grad.draw(in: fillPath, angle: 0)
         } else {
             tint.setFill(); fillPath.fill()
         }
+        let highlightRect = NSRect(x: 0, y: bounds.height * 0.52, width: width, height: bounds.height * 0.42)
+        NSColor.white.withAlphaComponent(isDark ? 0.14 : 0.22).setFill()
+        NSBezierPath(roundedRect: highlightRect, xRadius: radius, yRadius: radius).fill()
         NSGraphicsContext.current?.restoreGraphicsState()
     }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
@@ -151,14 +154,14 @@ final class MenuMeterRow: NSView {
             let baseTint: NSColor
             if value <= 10 {
                 baseTint = accessibleDangerColor()
-            } else if value <= 20 {
+            } else if value <= 30 {
                 baseTint = accessibleWarningColor()
             } else {
                 baseTint = healthyTint
             }
             bar.tint = stale ? Design.dynamicAlpha(baseTint, 0.45) : baseTint
             bar.fraction = CGFloat(value) / 100
-            valueLabel.textColor = value <= 10 ? accessibleDangerColor() : value <= 20 ? accessibleWarningColor() : .labelColor
+            valueLabel.textColor = value <= 10 ? accessibleDangerColor() : value <= 30 ? accessibleWarningColor() : .labelColor
             resetLabel.textColor = stale ? accessibleWarningColor() : .secondaryLabelColor
             setAccessibilityValue(NSNumber(value: value))
         } else {
@@ -248,12 +251,12 @@ final class MenuSegmentedTabsView: NSView {
 
         override func draw(_ dirtyRect: NSRect) {
             let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let radius: CGFloat = barStyle == .primaryTabs ? 7 : 6
+            let radius: CGFloat = barStyle == .primaryTabs ? 8 : (barStyle == .secondaryRange ? 7.5 : 6)
             let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
             let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
 
             if !isSelectedSegment && hovered {
-                (isDark ? NSColor.white.withAlphaComponent(0.06) : NSColor.black.withAlphaComponent(0.04)).setFill()
+                (isDark ? NSColor.white.withAlphaComponent(0.065) : NSColor.black.withAlphaComponent(0.042)).setFill()
                 path.fill()
             }
 
@@ -404,64 +407,60 @@ final class MenuSegmentedTabsView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        if style != .compactToggle {
-            let radius: CGFloat = style == .primaryTabs ? 9 : 8
-            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
-            let bg: NSColor
-            if style == .primaryTabs {
-                bg = isDark ? NSColor.white.withAlphaComponent(0.05) : NSColor.black.withAlphaComponent(0.04)
-            } else {
-                bg = isDark ? NSColor.white.withAlphaComponent(0.035) : NSColor.black.withAlphaComponent(0.026)
-            }
+        // Only primaryTabs uses a recessed glass track; secondaryRange & compactToggle float cleanly as frameless filter chips.
+        if style == .primaryTabs {
+            let radius: CGFloat = 10
+            let trackRect = bounds.insetBy(dx: 0.5, dy: 0.5)
+            let path = NSBezierPath(roundedRect: trackRect, xRadius: radius, yRadius: radius)
+            let bg = isDark ? NSColor.white.withAlphaComponent(0.06) : NSColor.black.withAlphaComponent(0.048)
             bg.setFill()
             path.fill()
+            (isDark ? NSColor.white.withAlphaComponent(0.06) : NSColor.black.withAlphaComponent(0.04)).setStroke()
+            path.lineWidth = 0.65
+            path.stroke()
         }
 
         let thumbRect = interpolatedThumbRect().insetBy(dx: 0.5, dy: 0.5)
         guard thumbRect.width > 1 && thumbRect.height > 1 else { return }
-        let thumbRadius: CGFloat = style == .primaryTabs ? 7 : 6
+        let thumbRadius: CGFloat = style == .primaryTabs ? 8 : (style == .secondaryRange ? 7.5 : 6)
         let thumbPath = NSBezierPath(roundedRect: thumbRect, xRadius: thumbRadius, yRadius: thumbRadius)
 
         switch style {
         case .primaryTabs:
             NSGraphicsContext.saveGraphicsState()
-            // 浮雕微立体阴影
             let thumbShadow = NSShadow()
             thumbShadow.shadowColor = isDark
-                ? NSColor.black.withAlphaComponent(0.40)
-                : NSColor.black.withAlphaComponent(0.12)
+                ? NSColor.black.withAlphaComponent(0.36)
+                : NSColor(srgbRed: 0.05, green: 0.08, blue: 0.18, alpha: 0.11)
             thumbShadow.shadowOffset = NSSize(width: 0, height: -1.0)
-            thumbShadow.shadowBlurRadius = 3.0
+            thumbShadow.shadowBlurRadius = 3.5
             thumbShadow.set()
 
-            let fill = isDark ? NSColor.white.withAlphaComponent(0.12) : NSColor.white.withAlphaComponent(0.88)
+            let fill = isDark ? NSColor.white.withAlphaComponent(0.14) : NSColor.white.withAlphaComponent(0.94)
             fill.setFill()
             thumbPath.fill()
             NSGraphicsContext.restoreGraphicsState()
 
-            (isDark ? NSColor.white.withAlphaComponent(0.13) : NSColor.black.withAlphaComponent(0.06)).setStroke()
-            thumbPath.lineWidth = 0.8
+            (isDark ? NSColor.white.withAlphaComponent(0.14) : NSColor.black.withAlphaComponent(0.055)).setStroke()
+            thumbPath.lineWidth = 0.75
             thumbPath.stroke()
 
-            // 0.5pt 顶部镜面高光斜角
-            let topHighlight = NSBezierPath(roundedRect: thumbRect.insetBy(dx: 0.5, dy: 0.5), xRadius: thumbRadius - 0.5, yRadius: thumbRadius - 0.5)
-            NSColor.white.withAlphaComponent(isDark ? 0.16 : 0.45).setStroke()
-            topHighlight.lineWidth = 0.5
-            topHighlight.stroke()
+            Design.drawSpecularBevel(in: thumbRect, cornerRadius: thumbRadius, isDark: isDark)
         case .secondaryRange:
             let fill = isDark
-                ? Design.blue.withAlphaComponent(0.24)
-                : NSColor.white.withAlphaComponent(0.92)
+                ? Design.blue.withAlphaComponent(0.22)
+                : Design.blue.withAlphaComponent(0.105)
             fill.setFill()
             thumbPath.fill()
             let stroke = isDark
-                ? Design.activeBlue.withAlphaComponent(0.42)
-                : Design.blue.withAlphaComponent(0.26)
+                ? Design.activeBlue.withAlphaComponent(0.36)
+                : Design.blue.withAlphaComponent(0.22)
             stroke.setStroke()
-            thumbPath.lineWidth = 0.8
+            thumbPath.lineWidth = 0.75
             thumbPath.stroke()
+            Design.drawSpecularBevel(in: thumbRect, cornerRadius: thumbRadius, isDark: isDark)
         case .compactToggle:
-            Design.blue.withAlphaComponent(isDark ? 0.24 : 0.12).setFill()
+            Design.blue.withAlphaComponent(isDark ? 0.22 : 0.11).setFill()
             thumbPath.fill()
         }
     }
@@ -496,8 +495,8 @@ final class MenuMetricTileView: NSView {
         }
         let iconTint = NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.white.withAlphaComponent(0.72)
-                : NSColor.labelColor.withAlphaComponent(0.60)
+                ? NSColor.white.withAlphaComponent(0.58)
+                : NSColor.labelColor.withAlphaComponent(0.50)
         }
         let iv = NSImageView()
         iv.image = NSImage(systemSymbolName: iconName, accessibilityDescription: nil)
@@ -527,7 +526,7 @@ final class MenuMetricTileView: NSView {
         statusBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
         statusBadge.setAccessibilityElement(false)
 
-        let topRow = horizontal([iv, titleLabel, flexibleSpace(), statusBadge], spacing: 4.5)
+        let topRow = horizontal([titleLabel, flexibleSpace(), statusBadge], spacing: 4.5)
         topRow.alignment = .centerY
         topRow.detachesHiddenViews = true
 
@@ -585,13 +584,13 @@ final class MenuMetricTileView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 11, yRadius: 11)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 11.5, yRadius: 11.5)
         Design.popoverCardBackground.setFill()
         path.fill()
         Design.popoverCardBorder.setStroke()
-        path.lineWidth = 1.0
+        path.lineWidth = 0.75
         path.stroke()
-        Design.drawSpecularBevel(in: bounds, cornerRadius: 11, isDark: isDark)
+        Design.drawSpecularBevel(in: bounds, cornerRadius: 11.5, isDark: isDark)
     }
 }
 
@@ -936,22 +935,64 @@ final class MenuCircularFocusButton: NSButton {
     }
 }
 
-/// 采用原生 .overlay 悬浮半透明滚动条且绝不挤占内容区宽度的滚动容器。
+/// 采用原生 .overlay 悬浮半透明滚动条、绝不挤占内容区宽度，并自带顶部/底部 Soft Scroll Edge 柔和渐隐的滚动容器。
 final class MenuSilentScrollView: NSScrollView {
+    private let scrollEdgeFeather = ScrollEdgeFeatherMask(
+        topFadeHeight: 18.0,
+        bottomFadeHeight: 16.0,
+        rampDistance: 14.0,
+        attachTarget: .scrollView
+    )
+    private var boundsObserver: NSObjectProtocol?
+
+    var currentTopFeatherStrength: CGFloat { scrollEdgeFeather.lastTopStrength }
+    var currentBottomFeatherStrength: CGFloat { scrollEdgeFeather.lastBottomStrength }
+
+    func refreshScrollEdgeFeather() {
+        scrollEdgeFeather.update(for: self)
+    }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        wantsLayer = true
         hasVerticalScroller = true
         hasHorizontalScroller = false
         autohidesScrollers = true
         scrollerStyle = .overlay
         drawsBackground = false
         automaticallyAdjustsContentInsets = false
+        contentView.wantsLayer = true
+        contentView.postsBoundsChangedNotifications = true
+        boundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: contentView,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.scrollEdgeFeather.update(for: self)
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        if let boundsObserver {
+            NotificationCenter.default.removeObserver(boundsObserver)
+        }
+    }
 
     override var scrollerStyle: NSScroller.Style {
         get { .overlay }
         set { super.scrollerStyle = .overlay }
+    }
+
+    override func reflectScrolledClipView(_ cView: NSClipView) {
+        super.reflectScrolledClipView(cView)
+        scrollEdgeFeather.update(for: self)
+    }
+
+    override func layout() {
+        super.layout()
+        scrollEdgeFeather.update(for: self)
     }
 
     override func tile() {
@@ -961,6 +1002,7 @@ final class MenuSilentScrollView: NSScrollView {
         verticalScroller?.frame = .zero
         horizontalScroller?.frame = .zero
         #endif
+        scrollEdgeFeather.update(for: self)
     }
 }
 
@@ -1355,8 +1397,8 @@ final class MenuExpandableAccountCardView: NSBox {
             sshPresenceBadge.isHidden = true
         }
 
-        borderColor = isCurrent ? Design.dynamicAlpha(Design.blue, 0.42) : Design.popoverCardBorder
-        borderWidth = isCurrent ? 1.25 : 1.0
+        borderColor = isCurrent ? Design.dynamicAlpha(Design.blue, 0.38, 0.44) : Design.popoverCardBorder
+        borderWidth = isCurrent ? 1.0 : 0.75
         fillColor = Design.popoverCardBackground
         chevronIcon.image = NSImage(systemSymbolName: isExpanded ? "chevron.up" : "chevron.down", accessibilityDescription: nil)
         let animatedToggle = (wasExpanded != nil && wasExpanded != isExpanded && Design.shouldAnimate(in: self))
@@ -1946,6 +1988,31 @@ final class MenuPanelRimOverlayView: NSView {
     }
 }
 
+private final class MenuPanelGlassUnderlayView: NSView {
+    let cornerRadius: CGFloat
+    init(cornerRadius: CGFloat) {
+        self.cornerRadius = cornerRadius
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var isOpaque: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let path = NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius)
+        // Lift Light Mode .popover behind-window vibrancy into a bright, airy cool-pearl glass canvas
+        // so white module cards sit with gentle Apple optical contrast instead of stark contrast against gray.
+        (isDark
+            ? NSColor(srgbRed: 0.11, green: 0.11, blue: 0.135, alpha: 0.28)
+            : NSColor(srgbRed: 0.958, green: 0.964, blue: 0.980, alpha: 0.74)).setFill()
+        path.fill()
+    }
+}
+
 final class MenuPanelRootView: NSVisualEffectView {
     static let cornerRadius: CGFloat = Design.Radius.card
 
@@ -1963,6 +2030,7 @@ final class MenuPanelRootView: NSVisualEffectView {
         return img
     }()
 
+    private let glassUnderlay = MenuPanelGlassUnderlayView(cornerRadius: MenuPanelRootView.cornerRadius)
     let rimOverlay = MenuPanelRimOverlayView(cornerRadius: MenuPanelRootView.cornerRadius)
 
     override var allowsVibrancy: Bool { false }
@@ -1973,6 +2041,14 @@ final class MenuPanelRootView: NSVisualEffectView {
         state = .active
         wantsLayer = true
         maskImage = Self.cachedCornerMaskImage
+        glassUnderlay.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(glassUnderlay)
+        NSLayoutConstraint.activate([
+            glassUnderlay.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glassUnderlay.trailingAnchor.constraint(equalTo: trailingAnchor),
+            glassUnderlay.topAnchor.constraint(equalTo: topAnchor),
+            glassUnderlay.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
     }
     required init?(coder: NSCoder) { fatalError() }
     override var isOpaque: Bool { false }
@@ -1997,6 +2073,7 @@ final class MenuPanelRootView: NSVisualEffectView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        glassUnderlay.needsDisplay = true
         rimOverlay.needsDisplay = true
     }
 }

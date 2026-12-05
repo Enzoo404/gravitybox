@@ -39,6 +39,12 @@ import {
 } from './pricing.js';
 import { normalizeThinkingEffort } from './model-identity.js';
 import { resolveDatabaseModelFullName, type LocalSourceReceipt, type SyncReceipt } from './usage-types.js';
+import {
+    validQuotaCycleSnapshotInput,
+    type QuotaCycleSnapshotInput,
+    type QuotaCycleSnapshotQueryOptions,
+    type QuotaCycleSnapshotRow,
+} from './quota-cycle-snapshots.js';
 import { compareFeedFreshness } from './usage-pricing.js';
 import { bt, setActiveLocale } from './i18n.js';
 function isValidOptionalDuration(value: unknown): boolean {
@@ -761,6 +767,8 @@ function runRequest(payload: {
         return {};
     if (!existsSync(path) && operation === 'local-source-receipts')
         return {};
+    if (!existsSync(path) && operation === 'load-quota-snapshots')
+        return [];
     if (!existsSync(path) && operation === 'ledger-state')
         return { exists: false, instanceId: null, maxSeq: 0, rateRevision: 0, eventsCount: 0, localSourceReceipts: {} };
     if (!existsSync(path) && operation === 'version')
@@ -774,7 +782,7 @@ function runRequest(payload: {
     const backfillOnly = operation === 'backfill-index-step';
     const noBackfill = { done: true, processed: 0, ready: false };
     if (backfillOnly && !existsSync(path)) return noBackfill;
-    const isReadOnlyOp = ['load', 'locks', 'receipts', 'local-source-receipts', 'ledger-state', 'version'].includes(operation);
+    const isReadOnlyOp = ['load', 'locks', 'receipts', 'local-source-receipts', 'load-quota-snapshots', 'ledger-state', 'version'].includes(operation);
     let db: DatabaseSync;
     try {
         if (existsSync(path)) regular(path);
@@ -863,6 +871,82 @@ function runRequest(payload: {
                     } satisfies LocalSourceReceipt,
                 ])
             );
+        }
+        if (operation === 'load-quota-snapshots') {
+            if (isEmptyUninitializedDb(db, version)) {
+                return [];
+            }
+            if (version !== 2)
+                throw Error(bt('ledger.err.unsupported_version'));
+            const hasSnapshots = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='quota_cycle_snapshots'").get()?.ok);
+            if (!hasSnapshots) return [];
+            const query = (options ?? {}) as QuotaCycleSnapshotQueryOptions;
+            const clauses: string[] = [];
+            const params: Array<string | number> = [];
+            if (typeof query.accountId === 'string' && query.accountId.trim()) {
+                clauses.push('account_id = ?');
+                params.push(query.accountId.trim());
+            }
+            if (typeof query.accountEmail === 'string' && query.accountEmail.trim()) {
+                clauses.push('account_email_lower = ?');
+                params.push(query.accountEmail.trim().toLowerCase());
+            }
+            if (typeof query.poolKey === 'string' && query.poolKey.trim()) {
+                clauses.push('pool_key = ?');
+                params.push(query.poolKey.trim().toLowerCase());
+            }
+            if (query.windowKind === '5h' || query.windowKind === 'weekly' || query.windowKind === 'daily') {
+                clauses.push('window_kind = ?');
+                params.push(query.windowKind);
+            }
+            if (typeof query.sinceResetSec === 'number' && Number.isFinite(query.sinceResetSec)) {
+                clauses.push('cycle_reset_sec >= ?');
+                params.push(Math.floor(query.sinceResetSec));
+            }
+            if (typeof query.untilResetSec === 'number' && Number.isFinite(query.untilResetSec)) {
+                clauses.push('cycle_reset_sec <= ?');
+                params.push(Math.floor(query.untilResetSec));
+            }
+            const limit = typeof query.limit === 'number' && Number.isFinite(query.limit) && query.limit > 0
+                ? Math.min(5000, Math.floor(query.limit))
+                : 1000;
+            const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+            const sql = `SELECT snapshot_key,account_id,account_email,account_email_lower,subscription_tier,environment_kind,environment_id,pool_key,pool_display_name,is_standalone,included_subfamilies,excluded_subfamilies,window_kind,cycle_start_sec,cycle_reset_sec,cycle_bucket_sec,min_remaining_pct,latest_remaining_pct,max_used_pct,first_observed_at,last_observed_at,peak_observed_at,observation_count,source FROM quota_cycle_snapshots ${whereSql} ORDER BY cycle_reset_sec ASC, pool_key ASC, snapshot_key ASC LIMIT ?`;
+            const parseStringArray = (raw: unknown): string[] => {
+                if (typeof raw !== 'string' || !raw) return [];
+                try {
+                    const parsed = JSON.parse(raw);
+                    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+                } catch {
+                    return [];
+                }
+            };
+            return db.prepare(sql).all(...params, limit).map(row => ({
+                snapshot_key: String(row.snapshot_key),
+                account_id: String(row.account_id ?? ''),
+                account_email: String(row.account_email ?? ''),
+                account_email_lower: String(row.account_email_lower ?? ''),
+                subscription_tier: String(row.subscription_tier ?? ''),
+                environment_kind: String(row.environment_kind) === 'ssh' ? 'ssh' : 'local',
+                environment_id: String(row.environment_id ?? 'local'),
+                pool_key: String(row.pool_key),
+                pool_display_name: String(row.pool_display_name ?? ''),
+                is_standalone: Number(row.is_standalone ?? 0) === 1,
+                included_subfamilies: parseStringArray(row.included_subfamilies),
+                excluded_subfamilies: parseStringArray(row.excluded_subfamilies),
+                window_kind: (row.window_kind === 'weekly' || row.window_kind === 'daily' ? row.window_kind : '5h'),
+                cycle_start_sec: Number(row.cycle_start_sec ?? 0),
+                cycle_reset_sec: Number(row.cycle_reset_sec ?? 0),
+                cycle_bucket_sec: Number(row.cycle_bucket_sec ?? 0),
+                min_remaining_pct: Number(row.min_remaining_pct ?? 100),
+                latest_remaining_pct: Number(row.latest_remaining_pct ?? 100),
+                max_used_pct: Number(row.max_used_pct ?? 0),
+                first_observed_at: Number(row.first_observed_at ?? 0),
+                last_observed_at: Number(row.last_observed_at ?? 0),
+                peak_observed_at: Number(row.peak_observed_at ?? 0),
+                observation_count: Number(row.observation_count ?? 1),
+                source: String(row.source ?? 'live'),
+            } satisfies QuotaCycleSnapshotRow));
         }
         if (operation === 'ledger-state') {
             if (isEmptyUninitializedDb(db, version)) {
@@ -957,6 +1041,10 @@ function runRequest(payload: {
                 "CREATE TABLE IF NOT EXISTS ledger_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);",
                 "CREATE TABLE IF NOT EXISTS sync_receipts(source_id TEXT PRIMARY KEY, environment_id TEXT NOT NULL DEFAULT 'local', cursor_offset INTEGER NOT NULL DEFAULT 0, step_offset INTEGER NOT NULL DEFAULT 0, last_modified_sec REAL NOT NULL DEFAULT 0, step_count INTEGER NOT NULL DEFAULT 0, committed_at INTEGER NOT NULL DEFAULT 0, incomplete INTEGER NOT NULL DEFAULT 0);",
                 "CREATE TABLE IF NOT EXISTS local_source_receipts(source_id TEXT PRIMARY KEY, mtime_ms REAL NOT NULL DEFAULT 0, size INTEGER NOT NULL DEFAULT 0, wal_mtime_ms REAL NOT NULL DEFAULT 0, wal_size INTEGER NOT NULL DEFAULT 0, projection_version INTEGER NOT NULL DEFAULT 0, committed_at INTEGER NOT NULL DEFAULT 0);",
+                "CREATE TABLE IF NOT EXISTS quota_cycle_snapshots(snapshot_key TEXT PRIMARY KEY, account_id TEXT NOT NULL DEFAULT '', account_email TEXT NOT NULL DEFAULT '', account_email_lower TEXT NOT NULL DEFAULT '', subscription_tier TEXT NOT NULL DEFAULT '', environment_kind TEXT NOT NULL DEFAULT 'local', environment_id TEXT NOT NULL DEFAULT 'local', pool_key TEXT NOT NULL, pool_display_name TEXT NOT NULL DEFAULT '', is_standalone INTEGER NOT NULL DEFAULT 0, included_subfamilies TEXT NOT NULL DEFAULT '[]', excluded_subfamilies TEXT NOT NULL DEFAULT '[]', window_kind TEXT NOT NULL, cycle_start_sec INTEGER NOT NULL, cycle_reset_sec INTEGER NOT NULL, cycle_bucket_sec INTEGER NOT NULL, min_remaining_pct REAL NOT NULL, latest_remaining_pct REAL NOT NULL, max_used_pct REAL NOT NULL, first_observed_at INTEGER NOT NULL, last_observed_at INTEGER NOT NULL, peak_observed_at INTEGER NOT NULL, observation_count INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT 'live');",
+                "CREATE INDEX IF NOT EXISTS quota_cycle_snapshots_reset ON quota_cycle_snapshots(cycle_reset_sec, pool_key, window_kind);",
+                "CREATE INDEX IF NOT EXISTS quota_cycle_snapshots_acc_reset ON quota_cycle_snapshots(account_id, cycle_reset_sec);",
+                "CREATE INDEX IF NOT EXISTS quota_cycle_snapshots_email_reset ON quota_cycle_snapshots(account_email_lower, cycle_reset_sec);",
             ].join('\n'));
             ensureAliasSequenceSchema(db);
             if (!(db.prepare('PRAGMA table_info(sync_receipts)').all() as Array<{ name: string }>).some(column => column.name === 'incomplete')) db.exec('ALTER TABLE sync_receipts ADD COLUMN incomplete INTEGER NOT NULL DEFAULT 0');
@@ -973,6 +1061,88 @@ function runRequest(payload: {
         }
         if (operation === 'events')
             return ledgerEventPage(db, options);
+        if (operation === 'record-quota-snapshots') {
+            const rawList = Array.isArray(options?.snapshots) ? options.snapshots : [];
+            const snapshots: QuotaCycleSnapshotInput[] = [];
+            for (const item of rawList) {
+                if (!validQuotaCycleSnapshotInput(item)) {
+                    throw Error('INVALID_QUOTA_CYCLE_SNAPSHOT');
+                }
+                snapshots.push(item);
+            }
+            if (snapshots.length === 0) return { recorded: 0 };
+            const upsertSnapshot = db.prepare(`
+                INSERT INTO quota_cycle_snapshots(
+                    snapshot_key, account_id, account_email, account_email_lower, subscription_tier,
+                    environment_kind, environment_id, pool_key, pool_display_name, is_standalone,
+                    included_subfamilies, excluded_subfamilies, window_kind,
+                    cycle_start_sec, cycle_reset_sec, cycle_bucket_sec,
+                    min_remaining_pct, latest_remaining_pct, max_used_pct,
+                    first_observed_at, last_observed_at, peak_observed_at,
+                    observation_count, source
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)
+                ON CONFLICT(snapshot_key) DO UPDATE SET
+                    account_id = CASE WHEN excluded.account_id <> '' THEN excluded.account_id ELSE quota_cycle_snapshots.account_id END,
+                    account_email = CASE WHEN excluded.account_email <> '' THEN excluded.account_email ELSE quota_cycle_snapshots.account_email END,
+                    account_email_lower = CASE WHEN excluded.account_email_lower <> '' THEN excluded.account_email_lower ELSE quota_cycle_snapshots.account_email_lower END,
+                    subscription_tier = CASE WHEN excluded.subscription_tier <> '' THEN excluded.subscription_tier ELSE quota_cycle_snapshots.subscription_tier END,
+                    environment_kind = CASE WHEN excluded.last_observed_at >= quota_cycle_snapshots.last_observed_at THEN excluded.environment_kind ELSE quota_cycle_snapshots.environment_kind END,
+                    environment_id = CASE WHEN excluded.last_observed_at >= quota_cycle_snapshots.last_observed_at THEN excluded.environment_id ELSE quota_cycle_snapshots.environment_id END,
+                    pool_display_name = CASE WHEN excluded.last_observed_at >= quota_cycle_snapshots.last_observed_at AND excluded.pool_display_name <> '' THEN excluded.pool_display_name ELSE quota_cycle_snapshots.pool_display_name END,
+                    is_standalone = CASE WHEN excluded.last_observed_at >= quota_cycle_snapshots.last_observed_at THEN excluded.is_standalone ELSE quota_cycle_snapshots.is_standalone END,
+                    included_subfamilies = CASE WHEN excluded.last_observed_at >= quota_cycle_snapshots.last_observed_at THEN excluded.included_subfamilies ELSE quota_cycle_snapshots.included_subfamilies END,
+                    excluded_subfamilies = CASE WHEN excluded.last_observed_at >= quota_cycle_snapshots.last_observed_at THEN excluded.excluded_subfamilies ELSE quota_cycle_snapshots.excluded_subfamilies END,
+                    cycle_start_sec = CASE WHEN excluded.last_observed_at >= quota_cycle_snapshots.last_observed_at THEN excluded.cycle_start_sec ELSE quota_cycle_snapshots.cycle_start_sec END,
+                    cycle_reset_sec = CASE WHEN excluded.last_observed_at >= quota_cycle_snapshots.last_observed_at THEN excluded.cycle_reset_sec ELSE quota_cycle_snapshots.cycle_reset_sec END,
+                    min_remaining_pct = MIN(quota_cycle_snapshots.min_remaining_pct, excluded.min_remaining_pct),
+                    latest_remaining_pct = CASE WHEN excluded.last_observed_at >= quota_cycle_snapshots.last_observed_at THEN excluded.latest_remaining_pct ELSE quota_cycle_snapshots.latest_remaining_pct END,
+                    max_used_pct = MAX(quota_cycle_snapshots.max_used_pct, excluded.max_used_pct),
+                    first_observed_at = MIN(quota_cycle_snapshots.first_observed_at, excluded.first_observed_at),
+                    last_observed_at = MAX(quota_cycle_snapshots.last_observed_at, excluded.last_observed_at),
+                    peak_observed_at = CASE
+                        WHEN excluded.min_remaining_pct < quota_cycle_snapshots.min_remaining_pct - 0.000001
+                        THEN excluded.peak_observed_at
+                        ELSE quota_cycle_snapshots.peak_observed_at
+                    END,
+                    observation_count = quota_cycle_snapshots.observation_count + 1
+            `);
+            db.exec('BEGIN IMMEDIATE');
+            try {
+                for (const item of snapshots) {
+                    upsertSnapshot.run(
+                        item.snapshot_key,
+                        item.account_id,
+                        item.account_email,
+                        item.account_email.trim().toLowerCase(),
+                        item.subscription_tier,
+                        item.environment_kind,
+                        item.environment_id,
+                        item.pool_key,
+                        item.pool_display_name,
+                        item.is_standalone ? 1 : 0,
+                        JSON.stringify(item.included_subfamilies),
+                        JSON.stringify(item.excluded_subfamilies),
+                        item.window_kind,
+                        item.cycle_start_sec,
+                        item.cycle_reset_sec,
+                        item.cycle_bucket_sec,
+                        item.remaining_pct,
+                        item.remaining_pct,
+                        item.used_pct,
+                        item.observed_at,
+                        item.observed_at,
+                        item.observed_at,
+                        item.source,
+                    );
+                }
+                db.exec('COMMIT');
+            } catch (error) {
+                safeRollback(db);
+                throw error;
+            }
+            if (process.platform !== 'win32') chmodSync(path, 0o600);
+            return { recorded: snapshots.length };
+        }
         if (operation === 'backfill-index-step') {
             const currentRev = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
             return stepEventIndexBackfill(db, currentRev, {

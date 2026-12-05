@@ -2,20 +2,91 @@ import Cocoa
 import ServiceManagement
 import Carbon
 
-/// G03: 侧栏与内容区之间的 1px 分隔线。NSSplitViewController 系统分隔线在深色下仅约 1.1:1，
-/// 这里在侧栏 trailing 叠一条随外观更新的语义色线（深色白 8%、浅色黑 9%），不改变侧栏宽度/布局。
-private final class SidebarSeparatorView: NSView {
-    override var isOpaque: Bool { false }
-    override func draw(_ dirtyRect: NSRect) {
-        let color: NSColor = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(0.13)
-            : NSColor.black.withAlphaComponent(0.09)
-        color.setFill()
-        bounds.fill()
+/// Single continuous window-wide frosted glass canvas with a subtle 28–30% stabilizing veil
+/// and automatic solid fallback when Reduce Transparency is enabled.
+private final class WindowGlassCanvasView: NSVisualEffectView {
+    private let tintVeil = WindowGlassTintVeil()
+    private var displayOptionsObserver: NSObjectProtocol?
+
+    override init(frame frameRect: NSRect = .zero) {
+        super.init(frame: frameRect)
+        material = .sidebar
+        blendingMode = .behindWindow
+        state = .active
+        wantsLayer = true
+        tintVeil.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(tintVeil)
+        NSLayoutConstraint.activate([
+            tintVeil.leadingAnchor.constraint(equalTo: leadingAnchor),
+            tintVeil.trailingAnchor.constraint(equalTo: trailingAnchor),
+            tintVeil.topAnchor.constraint(equalTo: topAnchor),
+            tintVeil.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+        displayOptionsObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshGlassSurface()
+        }
     }
+    required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        if let displayOptionsObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(displayOptionsObserver)
+        }
+    }
+
+    private func refreshGlassSurface() {
+        tintVeil.needsDisplay = true
+        needsDisplay = true
+        subviews.forEach { $0.needsDisplay = true }
+    }
+}
+
+private final class WindowGlassTintVeil: NSView {
+    override var isOpaque: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if Design.shouldReduceTransparency {
+            Design.background.setFill()
+            dirtyRect.fill()
+            return
+        }
+        (isDark
+            ? NSColor(srgbRed: 0.085, green: 0.095, blue: 0.120, alpha: 0.28)
+            : NSColor(srgbRed: 0.965, green: 0.975, blue: 0.990, alpha: 0.30)).setFill()
+        dirtyRect.fill()
+    }
+}
+
+/// Whisper-subtle feathered depth tint on the content side (zero vertical hairline or hard seam).
+private final class ContentDepthBackdropView: NSView {
+    override var isOpaque: Bool { false }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        guard !Design.shouldReduceTransparency else { return }
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let targetColor = isDark
+            ? NSColor.black.withAlphaComponent(0.055)
+            : NSColor.white.withAlphaComponent(0.055)
+        let featherWidth: CGFloat = min(24, bounds.width)
+        if featherWidth > 0, let grad = NSGradient(starting: targetColor.withAlphaComponent(0), ending: targetColor) {
+            grad.draw(in: NSRect(x: 0, y: 0, width: featherWidth, height: bounds.height), angle: 0)
+        }
+        if bounds.width > featherWidth {
+            targetColor.setFill()
+            NSRect(x: featherWidth, y: 0, width: bounds.width - featherWidth, height: bounds.height).fill()
+        }
     }
 }
 
@@ -151,6 +222,8 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     var selfHealingPending = false
     var pendingLanguageTarget: String?
     var languageCommandGeneration = 0
+    var pendingLocalizationTarget: Bool?
+    var localizationCommandGeneration = 0
     var pendingHudTarget: Bool?
     var hudCommandGeneration = 0
     var pendingTranslationTarget: Bool?
@@ -1204,15 +1277,13 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
             window.titlebarSeparatorStyle = .none
             window.isMovableByWindowBackground = true
 
-            let split = NSSplitViewController()
-            split.view.wantsLayer = true
-            let sideController = NSViewController()
-            let side = NSVisualEffectView()
-            side.material = .sidebar
-            side.blendingMode = .behindWindow
-            side.state = .active
-            side.wantsLayer = true
-            sideController.view = side
+            let rootController = NSViewController()
+            let canvas = WindowGlassCanvasView()
+            rootController.view = canvas
+
+            let sidebarContainer = NSView()
+            sidebarContainer.translatesAutoresizingMaskIntoConstraints = false
+            canvas.addSubview(sidebarContainer)
 
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("navigation"))
             column.resizingMask = .autoresizingMask
@@ -1293,20 +1364,13 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
             bottomStack.detachesHiddenViews = true
             footnoteBox.isHidden = reachable
             let sideStack = vertical([brandHeader, scroll, bottomStack], spacing: 10)
-            side.addSubview(sideStack)
+            sidebarContainer.addSubview(sideStack)
             sideStack.translatesAutoresizingMaskIntoConstraints = false
-            let sideSeparator = SidebarSeparatorView()
-            sideSeparator.translatesAutoresizingMaskIntoConstraints = false
-            side.addSubview(sideSeparator)
             NSLayoutConstraint.activate([
-                sideSeparator.trailingAnchor.constraint(equalTo: side.trailingAnchor),
-                sideSeparator.topAnchor.constraint(equalTo: side.topAnchor),
-                sideSeparator.bottomAnchor.constraint(equalTo: side.bottomAnchor),
-                sideSeparator.widthAnchor.constraint(equalToConstant: 1),
-                sideStack.leadingAnchor.constraint(equalTo: side.leadingAnchor, constant: 12),
-                sideStack.trailingAnchor.constraint(equalTo: side.trailingAnchor, constant: -12),
-                sideStack.topAnchor.constraint(equalTo: side.safeAreaLayoutGuide.topAnchor, constant: 16),
-                sideStack.bottomAnchor.constraint(equalTo: side.bottomAnchor, constant: -14)
+                sideStack.leadingAnchor.constraint(equalTo: sidebarContainer.leadingAnchor, constant: 12),
+                sideStack.trailingAnchor.constraint(equalTo: sidebarContainer.trailingAnchor, constant: -10),
+                sideStack.topAnchor.constraint(equalTo: canvas.safeAreaLayoutGuide.topAnchor, constant: 14),
+                sideStack.bottomAnchor.constraint(equalTo: sidebarContainer.bottomAnchor, constant: -14)
             ])
             fillWidth(brandHeader, in: sideStack)
             fillWidth(scroll, in: sideStack)
@@ -1317,30 +1381,31 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
             syncUpdatePromptControls()
             scroll.setContentHuggingPriority(.defaultLow, for: .vertical)
 
-            let left = NSSplitViewItem(sidebarWithViewController: sideController)
-            left.minimumThickness = 190
-            left.maximumThickness = 210
-            left.canCollapse = false
-            split.addSplitViewItem(left)
-
-            let content = NSViewController()
-            let root = SurfaceView()
-            content.view = root
+            let contentRoot = ContentDepthBackdropView()
+            contentRoot.translatesAutoresizingMaskIntoConstraints = false
+            canvas.addSubview(contentRoot)
             let rootStack = vertical([pageHost], spacing: 0)
-            root.addSubview(rootStack)
+            contentRoot.addSubview(rootStack)
             rootStack.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
-                rootStack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-                rootStack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-                rootStack.topAnchor.constraint(equalTo: root.topAnchor),
-                rootStack.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+                sidebarContainer.leadingAnchor.constraint(equalTo: canvas.leadingAnchor),
+                sidebarContainer.topAnchor.constraint(equalTo: canvas.topAnchor),
+                sidebarContainer.bottomAnchor.constraint(equalTo: canvas.bottomAnchor),
+                sidebarContainer.widthAnchor.constraint(equalToConstant: 204),
+                contentRoot.leadingAnchor.constraint(equalTo: sidebarContainer.trailingAnchor),
+                contentRoot.trailingAnchor.constraint(equalTo: canvas.trailingAnchor),
+                contentRoot.topAnchor.constraint(equalTo: canvas.topAnchor),
+                contentRoot.bottomAnchor.constraint(equalTo: canvas.bottomAnchor),
+                rootStack.leadingAnchor.constraint(equalTo: contentRoot.leadingAnchor),
+                rootStack.trailingAnchor.constraint(equalTo: contentRoot.trailingAnchor),
+                rootStack.topAnchor.constraint(equalTo: contentRoot.topAnchor),
+                rootStack.bottomAnchor.constraint(equalTo: contentRoot.bottomAnchor)
             ])
             fillWidth(pageHost, in: rootStack)
             pageHost.setContentHuggingPriority(.defaultLow, for: .vertical)
-            split.addSplitViewItem(NSSplitViewItem(viewController: content))
-            window.contentViewController = split
+            window.contentViewController = rootController
             self.window = window
-            Design.applyControls(split.view)
+            Design.applyControls(canvas)
             currentPage = min(names.count - 1, max(0, configuration.value.lastPage))
             sidebar.selectRowIndexes(IndexSet(integer: currentPage), byExtendingSelection: false)
             navigate(currentPage)

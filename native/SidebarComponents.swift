@@ -48,11 +48,11 @@ final class SidebarRowView: NSTableRowView {
     override func drawBackground(in dirtyRect: NSRect) {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let rect = bounds.insetBy(dx: 0.5, dy: 1.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9)
+        let path = NSBezierPath(roundedRect: rect, xRadius: Design.Radius.navItem, yRadius: Design.Radius.navItem)
         if hoverProgress > 0.02 && !navigationSelected {
             let hoverFill = isDark
-                ? NSColor.white.withAlphaComponent(0.065 * hoverProgress)
-                : NSColor.black.withAlphaComponent(0.048 * hoverProgress)
+                ? NSColor.white.withAlphaComponent(0.08 * hoverProgress)
+                : NSColor.white.withAlphaComponent(0.36 * hoverProgress)
             hoverFill.setFill()
             path.fill()
         }
@@ -275,7 +275,8 @@ final class SidebarLaunchButton: NSButton {
     override func draw(_ dirtyRect: NSRect) {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let rect = bounds.insetBy(dx: 0.5, dy: 1.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9)
+        let r = Design.Radius.navItem
+        let path = NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r)
 
         if isUpdatePrompt {
             if isHighlighted {
@@ -290,12 +291,15 @@ final class SidebarLaunchButton: NSButton {
             Design.inactivePillBorder.setStroke()
             path.lineWidth = 0.75
             path.stroke()
+            Design.drawSpecularBevel(in: rect, cornerRadius: r, isDark: isDark)
         } else {
             if isHighlighted {
                 Design.blue.withAlphaComponent(isDark ? 0.20 : 0.12).setFill()
                 path.fill()
             } else if hoverProgress > 0.02 {
-                let hoverFill = isDark ? NSColor.white.withAlphaComponent(0.08 * hoverProgress) : NSColor.black.withAlphaComponent(0.048 * hoverProgress)
+                let hoverFill = isDark
+                    ? NSColor.white.withAlphaComponent(0.08 * hoverProgress)
+                    : NSColor.white.withAlphaComponent(0.36 * hoverProgress)
                 hoverFill.setFill()
                 path.fill()
             }

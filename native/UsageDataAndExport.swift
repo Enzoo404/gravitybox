@@ -223,7 +223,6 @@ extension UsagePage {
         speedSubcardBox?.setAccessibilityHelp(nil)
         speedDetail.stringValue = L10n.t("usage.speed.no_samples")
         costStatusBadge.isHidden = true
-        costEffortBadge.isHidden = true
         tokensDetail.stringValue = L10n.t("usage.unavailable.tokens")
         usdDetail.stringValue = L10n.t("usage.unavailable.cost")
         usdDetail.textColor = .secondaryLabelColor
@@ -559,8 +558,6 @@ extension UsagePage {
         }
         let showEffortSplit = hasThinkingEffortVariants && isEffortSplitMode
         let activeRows = showEffortSplit ? effortModelRows : modelRows
-        costEffortBadge.title = L10n.t(showEffortSplit ? "usage.cost.by_effort_badge" : "usage.model_view.folded")
-        costEffortBadge.isHidden = !hasThinkingEffortVariants
 
         // 1. 更新趋势柱状图
         let resolvedPeriod = periods[max(0, min(periods.count - 1, segIdx))]

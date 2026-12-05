@@ -45,6 +45,29 @@ export function TrendChart({
   }
 
   const barGap = count > 40 ? 1 : count > 20 ? 2 : 5;
+  const hoveredPt = hoveredIdx !== null && hoveredIdx >= 0 && hoveredIdx < points.length ? points[hoveredIdx] : null;
+  const hoveredCapsuleText = (() => {
+    if (!hoveredPt) return '';
+    const prefix = (hoveredPt.tooltipLabel || hoveredPt.label || '').trim();
+    if (hoveredPt.isFuture) {
+      const futureWord = locale === 'en' ? 'Not yet reached' : '尚未到达';
+      return prefix ? `${prefix} · ${futureWord}` : futureWord;
+    }
+    const valStr =
+      metric === 'cost'
+        ? formatUsd(hoveredPt.value)
+        : metric === 'requests'
+        ? `${formatInteger(hoveredPt.value, locale)} ${locale === 'en' ? 'req' : '次'}`
+        : `${formatCompactTokens(hoveredPt.value, locale, true)} Token`;
+    return prefix ? `${prefix} · ${valStr}` : valStr;
+  })();
+  const hoveredPctX = hoveredIdx !== null && count > 0 ? ((hoveredIdx + 0.5) / count) * 100 : 50;
+  const capsuleAlignStyle =
+    hoveredPctX < 24
+      ? { left: 4, transform: 'none' }
+      : hoveredPctX > 76
+      ? { right: 4, transform: 'none' }
+      : { left: `${hoveredPctX}%`, transform: 'translateX(-50%)' };
 
   return (
     <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 4, overflow: 'hidden' }}>
@@ -105,6 +128,7 @@ export function TrendChart({
               left: 0,
               right: 0,
               borderTop: '1px dashed var(--divider)',
+              opacity: 0.72,
               pointerEvents: 'none',
             }}
           />
@@ -116,10 +140,35 @@ export function TrendChart({
                 left: 0,
                 right: 0,
                 borderTop: '1px dashed var(--divider)',
-                opacity: 0.65,
+                opacity: 0.45,
                 pointerEvents: 'none',
               }}
             />
+          )}
+
+          {hoveredPt && hoveredCapsuleText && (
+            <div
+              className="tabular"
+              style={{
+                position: 'absolute',
+                top: 4,
+                ...capsuleAlignStyle,
+                padding: '2px 8px',
+                borderRadius: 999,
+                fontSize: 10.5,
+                fontWeight: 600,
+                lineHeight: '15px',
+                whiteSpace: 'nowrap',
+                color: '#ffffff',
+                background: 'rgba(28, 30, 36, 0.92)',
+                border: '0.5px solid rgba(255, 255, 255, 0.16)',
+                boxShadow: '0 2px 8px rgba(0, 0, 0, 0.2)',
+                pointerEvents: 'none',
+                zIndex: 4,
+              }}
+            >
+              {hoveredCapsuleText}
+            </div>
           )}
 
           {points.map((pt, idx) => {

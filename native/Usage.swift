@@ -45,7 +45,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
     let exportButton = DesignButton(title: L10n.t("usage.export_btn"), target: nil, action: #selector(showExportMenu))
 
     // 顶部 4 张 KPI 指标卡
-    let quotaEstimateButton = UsageCardActionPillButton(
+    let quotaEstimateButton = DesignDisclosureButton(
         title: L10n.t("usage.quota_est.entry_btn"),
         symbolName: "gauge.with.dots.needle.67percent",
         fallbackSymbolName: "gauge.medium",
@@ -55,12 +55,11 @@ final class UsagePage: NSObject, NSPopoverDelegate {
     let tokensDetail = text(L10n.t("usage.tokens.placeholder"), size: 11, color: .secondaryLabelColor, wrap: true)
     let costTitle = text(L10n.t("usage.section.cost"), size: 12, weight: .semibold)
     let costStatusBadge = pillBadge("", color: accessibleWarningColor())
-    let costEffortBadge = pillBadge(L10n.t("usage.cost.by_effort_badge"), color: Design.inactivePill)
     let usdMetric = metricValue()
     let usdDetail = text("", size: 11, color: .secondaryLabelColor, wrap: true)
     let cacheRateMetric = metricValue()
     let cacheTrack = UsageCacheTrack()
-    let requestDetailsButton = UsageCardActionPillButton(
+    let requestDetailsButton = DesignDisclosureButton(
         title: L10n.t("usage.request_details_btn"),
         symbolName: "list.bullet.rectangle.portrait",
         fallbackSymbolName: "doc.text"
@@ -70,11 +69,11 @@ final class UsagePage: NSObject, NSPopoverDelegate {
     let requestsDetail = text("", size: 10.5, color: Design.secondary, wrap: false)
     let speedMetric = metricValue()
     let speedDetail = text(L10n.t("usage.speed.no_samples"), size: 10.5, color: Design.secondary, wrap: false)
-    var requestsSubcardBox: DesignCardBox?
-    var speedSubcardBox: DesignCardBox?
+    var requestsSubcardBox: NSView?
+    var speedSubcardBox: NSView?
 
     // 中部可视化图表
-    let trendTitleLabel = text(L10n.t("usage.trend_title.today"), size: 13.5, weight: .semibold)
+    let trendTitleLabel = text(L10n.t("usage.trend_title.today"), size: 11.5, weight: .medium, color: Design.secondary)
     let trendRangeSubtitleLabel = text("", size: 11, color: Design.secondary)
     let trendHoverDetailLabel = text("", size: 11, color: Design.secondary)
     let trendChart = UsageTrendChartView()
@@ -373,7 +372,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         ])
         readErrorBannerBox.isHidden = true
 
-        let titleLabel = text(L10n.t("usage.title"), size: 24, weight: .semibold)
+        let titleLabel = text(L10n.t("usage.title"), size: 22, weight: .bold)
         titleLabel.identifier = NSUserInterfaceItemIdentifier("page-title")
         titleLabel.setContentHuggingPriority(.required, for: .horizontal)
         titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -415,6 +414,8 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         root.addArrangedSubview(historicalEnvNoticeBox)
         root.addArrangedSubview(readErrorBannerBox)
         totalTokensMetric.font = .monospacedDigitSystemFont(ofSize: 30, weight: .semibold)
+        trendTitleLabel.alignment = .right
+        trendTitleLabel.isHidden = true
         trendRangeSubtitleLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         trendRangeSubtitleLabel.alignment = .right
         trendRangeSubtitleLabel.maximumNumberOfLines = 1
@@ -425,7 +426,8 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         trendHoverDetailLabel.maximumNumberOfLines = 1
         trendHoverDetailLabel.lineBreakMode = .byTruncatingTail
         trendHoverDetailLabel.isHidden = true
-        let trendTitleStack = vertical([trendTitleLabel, trendRangeSubtitleLabel, trendHoverDetailLabel], spacing: 2.5)
+        quotaEstimateButton.identifier = NSUserInterfaceItemIdentifier("usage-quota-estimate-btn")
+        let trendTitleStack = vertical([quotaEstimateButton, trendTitleLabel, trendRangeSubtitleLabel, trendHoverDetailLabel], spacing: 4)
         trendTitleStack.alignment = .trailing
         trendTitleStack.detachesHiddenViews = true
         trendTitleStack.identifier = NSUserInterfaceItemIdentifier("usage-trend-title-stack")
@@ -434,11 +436,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         let tokenTitle = text(L10n.t("usage.section.token_usage"), size: 11, color: Design.secondary)
         tokenTitle.setContentHuggingPriority(.required, for: .horizontal)
         tokenTitle.setContentCompressionResistancePriority(.required, for: .horizontal)
-        quotaEstimateButton.identifier = NSUserInterfaceItemIdentifier("usage-quota-estimate-btn")
-        let tokenHeadingRow = horizontal([tokenTitle, quotaEstimateButton], spacing: 7)
-        tokenHeadingRow.alignment = .centerY
-        tokenHeadingRow.setContentHuggingPriority(.required, for: .horizontal)
-        let trendLeftStack = vertical([tokenHeadingRow, totalTokensMetric, tokensDetail], spacing: 4)
+        let trendLeftStack = vertical([tokenTitle, totalTokensMetric, tokensDetail], spacing: 4)
         trendLeftStack.setContentHuggingPriority(.required, for: .vertical)
         let trendHeader = horizontal([trendLeftStack, flexibleSpace(), trendTitleStack])
         trendHeader.alignment = .top
@@ -454,16 +452,11 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         costStatusBadge.isHidden = true
         costStatusBadge.setContentHuggingPriority(.required, for: .horizontal)
         costStatusBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
-        costEffortBadge.label.font = .systemFont(ofSize: 10, weight: .semibold)
-        costEffortBadge.isHidden = true
-        costEffortBadge.identifier = NSUserInterfaceItemIdentifier("usage-cost-effort-badge")
-        costEffortBadge.setContentHuggingPriority(.required, for: .horizontal)
-        costEffortBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
         usdMetric.font = .monospacedDigitSystemFont(ofSize: 24, weight: .semibold)
         usdMetric.setContentCompressionResistancePriority(.required, for: .horizontal)
         donutLegendStack.orientation = .vertical; donutLegendStack.alignment = .leading; donutLegendStack.spacing = 5
         donutLegendStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let costHeading = horizontal([costTitle, costStatusBadge, costEffortBadge, flexibleSpace(), usdMetric], spacing: 6)
+        let costHeading = horizontal([costTitle, costStatusBadge, flexibleSpace(), usdMetric], spacing: 6)
         costHeading.alignment = .centerY
         costHeading.detachesHiddenViews = true
         costHeading.heightAnchor.constraint(equalToConstant: 28).isActive = true
@@ -499,7 +492,14 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         Self.applyRequestsMetricValue(requestsMetric, requests: nil)
         Self.applySpeedMetricValue(speedMetric, tps: nil)
         requestDetailsButton.identifier = NSUserInterfaceItemIdentifier("usage-request-details-btn")
-        let requestHeading = horizontal([text(L10n.t("usage.section.requests_cache"), size: 13, weight: .semibold), flexibleSpace(), requestDetailsButton], spacing: 8)
+        let requestTitle = text(L10n.t("usage.section.requests_cache"), size: 13, weight: .semibold)
+        requestTitle.lineBreakMode = .byTruncatingTail
+        requestTitle.allowsDefaultTighteningForTruncation = true
+        requestTitle.maximumNumberOfLines = 1
+        requestTitle.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        let requestSpacer = flexibleSpace()
+        let requestHeading = horizontal([requestTitle, requestSpacer, requestDetailsButton], spacing: 6)
+        requestHeading.setCustomSpacing(0, after: requestSpacer)
         requestHeading.alignment = .centerY
         requestHeading.heightAnchor.constraint(equalToConstant: 28).isActive = true
 
@@ -520,7 +520,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         collapseFlexGap.priority = NSLayoutConstraint.Priority(210)
         collapseFlexGap.isActive = true
 
-        func makeEfficiencySubcard(id: String, title: String, metric: NSTextField, detail: NSTextField) -> DesignCardBox {
+        func makeEfficiencySubcard(id: String, title: String, metric: NSTextField, detail: NSTextField, leadingInset: CGFloat) -> NSView {
             let titleLabel = text(title, size: 11, weight: .medium, color: Design.secondary)
             titleLabel.cell?.wraps = false
             titleLabel.maximumNumberOfLines = 1
@@ -545,24 +545,17 @@ final class UsagePage: NSObject, NSPopoverDelegate {
             fillWidth(metric, in: stack)
             fillWidth(detail, in: stack)
 
-            let box = DesignCardBox()
+            let box = NSView()
             box.identifier = NSUserInterfaceItemIdentifier(id)
-            box.boxType = .custom
-            box.cornerRadius = 10
-            box.borderWidth = 0.5
-            box.borderColor = Design.border
-            box.fillColor = Design.dynamicAlpha(Design.color(0x000000, 0xFFFFFF), 0.025, 0.035)
-            box.enablesHoverHighlight = false
-            box.contentViewMargins = .zero
             box.translatesAutoresizingMaskIntoConstraints = false
             box.setContentHuggingPriority(.required, for: .vertical)
             box.addSubview(stack)
             stack.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
-                stack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 11),
-                stack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -11),
-                stack.topAnchor.constraint(equalTo: box.topAnchor, constant: 10),
-                stack.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -10)
+                stack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: leadingInset),
+                stack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -4),
+                stack.topAnchor.constraint(equalTo: box.topAnchor, constant: 6),
+                stack.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -4)
             ])
             return box
         }
@@ -571,21 +564,32 @@ final class UsagePage: NSObject, NSPopoverDelegate {
             id: "requests-subcard",
             title: L10n.t("usage.section.total_requests"),
             metric: requestsMetric,
-            detail: requestsDetail
+            detail: requestsDetail,
+            leadingInset: 0
         )
         let speedSubcard = makeEfficiencySubcard(
             id: "speed-subcard",
             title: L10n.t("usage.section.output_speed"),
             metric: speedMetric,
-            detail: speedDetail
+            detail: speedDetail,
+            leadingInset: 10
         )
-        let subcardsRow = horizontal([requestsSubcard, speedSubcard], spacing: 10)
-        subcardsRow.distribution = .fillEqually
-        subcardsRow.alignment = .top
-        subcardsRow.setContentHuggingPriority(.required, for: .vertical)
-        requestsSubcard.heightAnchor.constraint(equalTo: speedSubcard.heightAnchor).isActive = true
+        let subcardSeparator = NSBox()
+        subcardSeparator.boxType = .custom
+        subcardSeparator.borderWidth = 0
+        subcardSeparator.fillColor = Design.border
+        subcardSeparator.translatesAutoresizingMaskIntoConstraints = false
+        subcardSeparator.widthAnchor.constraint(equalToConstant: 0.75).isActive = true
 
-        let requestContent = vertical([requestHeading, divider(), cacheStats, cacheFlexGap, subcardsRow], spacing: 12)
+        let subcardsRow = horizontal([requestsSubcard, subcardSeparator, speedSubcard], spacing: 6)
+        subcardsRow.distribution = .fill
+        subcardsRow.alignment = .centerY
+        subcardsRow.setContentHuggingPriority(.required, for: .vertical)
+        requestsSubcard.widthAnchor.constraint(equalTo: speedSubcard.widthAnchor).isActive = true
+        requestsSubcard.heightAnchor.constraint(equalTo: speedSubcard.heightAnchor).isActive = true
+        subcardSeparator.heightAnchor.constraint(equalTo: requestsSubcard.heightAnchor, constant: -10).isActive = true
+
+        let requestContent = vertical([requestHeading, divider(), cacheStats, cacheFlexGap, divider(), subcardsRow], spacing: 11)
         requestContent.setCustomSpacing(0, after: cacheStats)
         requestContent.detachesHiddenViews = true
         for row in requestContent.arrangedSubviews { fillWidth(row, in: requestContent) }
@@ -594,13 +598,13 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         costCard.heightAnchor.constraint(equalTo: requestCard.heightAnchor).isActive = true
         costCard.widthAnchor.constraint(equalTo: requestCard.widthAnchor, multiplier: 1.12).isActive = true
         root.addArrangedSubview(middle)
-        modelsBreakdownStack.orientation = .vertical; modelsBreakdownStack.alignment = .leading; modelsBreakdownStack.spacing = 14
+        modelsBreakdownStack.orientation = .vertical; modelsBreakdownStack.alignment = .leading; modelsBreakdownStack.spacing = 10
         modelsBreakdownStack.identifier = NSUserInterfaceItemIdentifier("model-usage-list")
         let breakdownHeader = horizontal([text(L10n.t("usage.section.model_breakdown"), size: 13, weight: .semibold), flexibleSpace(), modelsCountLabel, effortModeSegment], spacing: 10)
         breakdownHeader.identifier = NSUserInterfaceItemIdentifier("usage-breakdown-header")
         breakdownHeader.alignment = .centerY
         breakdownHeader.detachesHiddenViews = true
-        let breakdown = vertical([breakdownHeader, modelsBreakdownStack], spacing: 16)
+        let breakdown = vertical([breakdownHeader, modelsBreakdownStack], spacing: 12)
         for row in breakdown.arrangedSubviews { fillWidth(row, in: breakdown) }
         let footerRow = horizontal([statusSummary], spacing: 8)
         footerRow.alignment = .centerY
@@ -645,9 +649,6 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         trendTitleLabel.stringValue = Self.trendTitleForPeriod(periods[initialPeriodSeg])
         let titleClick = NSClickGestureRecognizer(target: self, action: #selector(trendTitleClicked))
         trendTitleLabel.addGestureRecognizer(titleClick)
-        trendChart.onHoverPoint = { [weak self] point in
-            self?.syncTrendHoverDetail(point)
-        }
         syncCustomDateControls()
         exportButton.target = self
         readErrorRetryButton.target = self
@@ -1875,6 +1876,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         customRangeButton.isActiveState = isCustom
         customRangeButton.iconName = (isCustom && activeQuotaCycle != nil) ? "timer" : "calendar"
         if isCustom {
+            trendTitleLabel.isHidden = false
             if let cyc = activeQuotaCycle {
                 customRangeButton.title = cyc.buttonShortTitle
                 trendTitleLabel.stringValue = cyc.trendTitle
@@ -1910,6 +1912,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
                 ? L10n.t("usage.period.\(currentPeriod)")
                 : L10n.t("usage.period.more")
             trendTitleLabel.stringValue = Self.trendTitleForPeriod(currentPeriod)
+            trendTitleLabel.isHidden = true
             trendRangeSubtitleLabel.stringValue = ""
             trendRangeSubtitleLabel.isHidden = true
             requestDetailsButton.isEnabled = true
@@ -1939,7 +1942,6 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         }
         trendHoverDetailLabel.isHidden = false
     }
-
     func applyExternalFilter(period: Int? = nil, environmentId: String? = nil) {
         if let period {
             let clamped = max(0, min(periods.count - 1, period))

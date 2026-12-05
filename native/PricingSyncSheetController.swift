@@ -158,15 +158,16 @@ private final class RetiredToggleButton: NSButton {
 final class PricingSyncSheetController: NSObject, NSWindowDelegate {
     private weak var app: Assistant?
     let sheet = SheetWindow(contentRect: NSRect(x: 0, y: 0, width: 648, height: 512), styleMask: [.titled], backing: .buffered, defer: false)
-    private let statusIconBox = NSBox()
+    private let statusIconBox = GlassTintedIconBox()
     private let statusIconView = NSImageView()
     private let titleLabel = text(L10n.t("pricing_sheet.title"), size: 16, weight: .semibold, color: .labelColor)
     let subtitleLabel = text("", size: 11, color: Design.secondary, wrap: true)
     let summaryPill = pillBadge("", color: Design.blue)
     let historicalNoteLabel = text(L10n.t("pricing_sheet.note"), size: 11, color: Design.secondary, wrap: true)
     let listStack = NSStackView()
-    let listScroll = NSScrollView()
+    let listScroll = SheetFeatheredScrollView(topFadeHeight: 14.0, bottomFadeHeight: 16.0, rampDistance: 12.0)
     let listCard = DesignCardBox()
+    private var scrollHeightConstraint: NSLayoutConstraint?
     let recheckBtn = InlineRefreshButton(L10n.t("pricing_sheet.recheck"), width: 96, target: nil, action: #selector(recheck))
     let closeBtn = button(L10n.t("pricing_sheet.done"), target: nil, action: #selector(closeSheet))
     private var checking = false
@@ -267,14 +268,16 @@ final class PricingSyncSheetController: NSObject, NSWindowDelegate {
         listScroll.borderType = .noBorder
         listScroll.documentView = docWrapper
         listScroll.translatesAutoresizingMaskIntoConstraints = false
-        let minScrollHeight = listScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 300)
-        minScrollHeight.isActive = true
+        let heightConstraint = listScroll.heightAnchor.constraint(equalToConstant: 240)
+        heightConstraint.priority = NSLayoutConstraint.Priority(750)
+        heightConstraint.isActive = true
+        scrollHeightConstraint = heightConstraint
         listScroll.setContentHuggingPriority(.defaultLow, for: .vertical)
         listScroll.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         docWrapper.widthAnchor.constraint(equalTo: listScroll.contentView.widthAnchor).isActive = true
 
         listCard.boxType = .custom
-        listCard.cornerRadius = Design.Radius.medium
+        listCard.cornerRadius = Design.Radius.card
         listCard.borderWidth = 0.5
         listCard.borderColor = Design.border
         listCard.fillColor = Design.card
@@ -500,27 +503,20 @@ final class PricingSyncSheetController: NSObject, NSWindowDelegate {
         return [modelTitle]
     }
 
-    private static let cardBoxFillColor = Design.dynamicAlpha(Design.color(0x000000, 0xFFFFFF), 0.022, 0.035)
-
-    private func makeCardBox(body: NSView, alpha: CGFloat = 1.0) -> DesignCardBox {
-        let card = DesignCardBox()
-        card.boxType = .custom
-        card.cornerRadius = 9
-        card.borderWidth = 0.5
-        card.borderColor = Design.border
-        card.enablesHoverHighlight = false
-        card.fillColor = Self.cardBoxFillColor
-        card.contentViewMargins = .zero
-        card.alphaValue = alpha
-        card.addSubview(body)
+    private func makeCardBox(body: NSView, alpha: CGFloat = 1.0) -> NSView {
+        let row = NSView()
+        row.identifier = NSUserInterfaceItemIdentifier("pricing-model-row")
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.alphaValue = alpha
+        row.addSubview(body)
         body.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            body.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-            body.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
-            body.topAnchor.constraint(equalTo: card.topAnchor, constant: 9),
-            body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -9)
+            body.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 6),
+            body.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -6),
+            body.topAnchor.constraint(equalTo: row.topAnchor, constant: 4),
+            body.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -4)
         ])
-        return card
+        return row
     }
 
     private func buildPriceCard(
@@ -531,7 +527,7 @@ final class PricingSyncSheetController: NSObject, NSWindowDelegate {
         availabilityBadge: (title: String, color: NSColor)?,
         isRetiredSection: Bool = false,
         alpha: CGFloat = 1.0
-    ) -> (card: DesignCardBox, summaryLine: String) {
+    ) -> (card: NSView, summaryLine: String) {
         let inputRate = doubleVal(entry, "input")
         let outputRate = doubleVal(entry, "output")
         let cachedRate = doubleVal(entry, "cached")
@@ -713,11 +709,26 @@ final class PricingSyncSheetController: NSObject, NSWindowDelegate {
         toggleBtn.title = retiredToggleTitle(count: retiredModelsCount)
     }
 
+    private func syncAdaptiveScrollHeight() {
+        listScroll.documentView?.layoutSubtreeIfNeeded()
+        let docHeight = listScroll.documentView?.fittingSize.height ?? listScroll.documentView?.bounds.height ?? 0
+        let targetScrollH = min(360.0, max(88.0, ceil(docHeight)))
+        scrollHeightConstraint?.constant = targetScrollH
+        if let contentView = sheet.contentView {
+            contentView.layoutSubtreeIfNeeded()
+            let targetSheetH = min(560.0, max(280.0, ceil(contentView.fittingSize.height)))
+            if abs(sheet.contentLayoutRect.height - targetSheetH) > 1.0 {
+                sheet.setContentSize(NSSize(width: 648, height: targetSheetH))
+            }
+        }
+    }
+
     @objc func toggleRetiredSection() {
         guard retiredListStack != nil, retiredToggleBtn != nil else { return }
         let savedOrigin = listScroll.contentView.bounds.origin
         retiredExpanded.toggle()
         syncRetiredSectionVisibility()
+        syncAdaptiveScrollHeight()
         listScroll.layoutSubtreeIfNeeded()
         let docHeight = listScroll.documentView?.bounds.height ?? 0
         let clipHeight = listScroll.contentView.bounds.height
@@ -1024,12 +1035,12 @@ final class PricingSyncSheetController: NSObject, NSWindowDelegate {
             ?? (status["lastSyncAt"] as? NSNumber)?.doubleValue
             ?? 0
 
-        let badgeTint: NSColor = synced ? .systemGreen : accessibleWarningColor()
+        let badgeTint: NSColor = synced ? Design.GlassIconTone.emerald.color : Design.GlassIconTone.amber.color
         statusIconBox.fillColor = NSColor(name: nil) { app in
             let isDark = app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             var resolved = badgeTint
             app.performAsCurrentDrawingAppearance {
-                resolved = badgeTint.withAlphaComponent(isDark ? 0.18 : 0.11)
+                resolved = badgeTint.withAlphaComponent(isDark ? 0.16 : 0.10)
             }
             return resolved
         }
@@ -1037,13 +1048,13 @@ final class PricingSyncSheetController: NSObject, NSWindowDelegate {
             let isDark = app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             var resolved = badgeTint
             app.performAsCurrentDrawingAppearance {
-                resolved = badgeTint.withAlphaComponent(isDark ? 0.34 : 0.20)
+                resolved = badgeTint.withAlphaComponent(isDark ? 0.28 : 0.18)
             }
             return resolved
         }
         if synced {
             statusIconView.image = NSImage(systemSymbolName: "dollarsign.arrow.circlepath", accessibilityDescription: nil)
-            statusIconView.contentTintColor = .systemGreen
+            statusIconView.contentTintColor = Design.GlassIconTone.emerald.color
             titleLabel.stringValue = healedCount > 0 ? L10n.t("pricing_sheet.synced_healed") : L10n.t("pricing_sheet.synced")
             if healedCount > 0 {
                 subtitleLabel.stringValue = L10n.t("pricing_sheet.healed_sub", ["count": healedCount])
@@ -1122,7 +1133,12 @@ final class PricingSyncSheetController: NSObject, NSWindowDelegate {
             fillWidth(bannerBox, in: listStack)
         }
 
-        for group in groupedUnpriced {
+        for (groupIdx, group) in groupedUnpriced.enumerated() {
+            if groupIdx > 0 {
+                let sep = divider()
+                listStack.addArrangedSubview(sep)
+                fillWidth(sep, in: listStack)
+            }
             let unpricedBadgeTitle = group.disabled
                 ? L10n.t("pricing_sheet.availability.unpriced_locked")
                 : L10n.t("pricing_sheet.availability.unpriced_live")
@@ -1167,8 +1183,13 @@ final class PricingSyncSheetController: NSObject, NSWindowDelegate {
                 self.listStack.addArrangedSubview(header)
                 fillWidth(header, in: self.listStack)
             }
-            for key in keys {
+            for (idx, key) in keys.enumerated() {
                 guard let entry = prices[key] else { continue }
+                if idx > 0 {
+                    let sep = divider()
+                    self.listStack.addArrangedSubview(sep)
+                    fillWidth(sep, in: self.listStack)
+                }
                 let meta = modelCatalogState[key]
                 let availability = meta?["availability"] as? String ?? "available"
                 let displayName = meta?["displayName"] as? String
@@ -1232,8 +1253,13 @@ final class PricingSyncSheetController: NSObject, NSWindowDelegate {
             retiredListStack = retiredStack
 
             let retiredBadgeTitle = L10n.t("pricing_sheet.availability.retired")
-            for key in retiredPrices.keys.sorted(by: { Self.compareFamilyAndVersion($0, $1) }) {
+            for (rIdx, key) in retiredPrices.keys.sorted(by: { Self.compareFamilyAndVersion($0, $1) }).enumerated() {
                 guard let entry = retiredPrices[key] else { continue }
+                if rIdx > 0 {
+                    let sep = divider()
+                    retiredStack.addArrangedSubview(sep)
+                    fillWidth(sep, in: retiredStack)
+                }
                 let displayName = modelCatalogState[key]?["displayName"] as? String
                 let built = buildPriceCard(
                     key: key,
@@ -1258,7 +1284,7 @@ final class PricingSyncSheetController: NSObject, NSWindowDelegate {
             listStack.addArrangedSubview(emptyLabel)
         }
         renderedSummaryLines = summaryLines
-        listScroll.documentView?.layoutSubtreeIfNeeded()
+        syncAdaptiveScrollHeight()
         if resetScroll {
             listScroll.contentView.scroll(to: .zero)
             listScroll.reflectScrolledClipView(listScroll.contentView)

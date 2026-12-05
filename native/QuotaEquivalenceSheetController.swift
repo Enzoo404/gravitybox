@@ -442,7 +442,7 @@ private final class QuotaEstProgressTrack: NSView {
     override init(frame frameRect: NSRect = .zero) {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: 3.5).isActive = true
+        heightAnchor.constraint(equalToConstant: 4).isActive = true
         setContentHuggingPriority(.defaultLow, for: .horizontal)
     }
 
@@ -469,6 +469,126 @@ private final class QuotaEstProgressTrack: NSView {
         fillTint.setFill()
         fillPath.fill()
     }
+}
+
+private final class QuotaEstWindowLinkButton: NSButton {
+    override var allowsVibrancy: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    let cycleOption: UsageQuotaCycleOption
+    private let labelFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+    private let padH: CGFloat = 5
+    private let padV: CGFloat = 2
+    private let chevronGap: CGFloat = 4
+    private let chevronBoxWidth: CGFloat = 8
+    private var trackingArea: NSTrackingArea?
+    private var hovered = false {
+        didSet {
+            if oldValue != hovered { needsDisplay = true }
+        }
+    }
+
+    init(title: String, option: UsageQuotaCycleOption, target: AnyObject?, action: Selector) {
+        self.cycleOption = option
+        super.init(frame: .zero)
+        self.target = target
+        self.action = action
+        self.title = title
+        isBordered = false
+        bezelStyle = .inline
+        focusRingType = .default
+        setButtonType(.momentaryChange)
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(L10n.t("usage.quota_est.view_cycle"))
+        identifier = NSUserInterfaceItemIdentifier("quota-est-inspect-\(option.id)")
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize {
+        if title.isEmpty {
+            return NSSize(width: padH * 2 + chevronBoxWidth, height: 20)
+        }
+        let sz = (title as NSString).size(withAttributes: [.font: labelFont])
+        return NSSize(
+            width: ceil(sz.width) + chevronGap + chevronBoxWidth + padH * 2,
+            height: max(20, ceil(sz.height) + padV * 2)
+        )
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if hovered {
+            let bgPath = NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6)
+            (isDark ? NSColor.white.withAlphaComponent(0.08) : NSColor.black.withAlphaComponent(0.055)).setFill()
+            bgPath.fill()
+        }
+
+        let midY = bounds.height / 2
+        let textColor = hovered ? Design.activeBlue : Design.secondary
+        let chevColor = hovered ? Design.activeBlue : NSColor.tertiaryLabelColor
+
+        var cursorX = padH
+        if !title.isEmpty {
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: labelFont,
+                .foregroundColor: textColor
+            ]
+            let sz = (title as NSString).size(withAttributes: attrs)
+            let textRect = NSRect(
+                x: cursorX,
+                y: round(midY - sz.height / 2),
+                width: ceil(sz.width),
+                height: ceil(sz.height)
+            )
+            (title as NSString).draw(in: textRect, withAttributes: attrs)
+            cursorX = textRect.maxX + chevronGap
+        }
+
+        let chevCfg = NSImage.SymbolConfiguration(pointSize: 9.0, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [chevColor]))
+        if let chevImg = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(chevCfg) {
+            let cSz = chevImg.size
+            let shiftX: CGFloat = hovered ? 1.5 : 0
+            let cRect = NSRect(
+                x: cursorX + max(0, (chevronBoxWidth - cSz.width) / 2) + shiftX,
+                y: round(midY - cSz.height / 2),
+                width: cSz.width,
+                height: cSz.height
+            )
+            chevImg.draw(in: cRect)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { hovered = false }
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        trackingArea = area
+        addTrackingArea(area)
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
 }
 
 private final class QuotaEstInspectLinkButton: NSButton {
@@ -609,7 +729,6 @@ private final class QuotaEstBadgeButton: NSButton {
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(title)
-        toolTip = L10n.t("usage.quota_est.info_a11y")
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -665,79 +784,6 @@ private final class QuotaEstBadgeButton: NSButton {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window == nil { hovered = false }
-    }
-
-    override func resetCursorRects() {
-        super.resetCursorRects()
-        addCursorRect(bounds, cursor: .pointingHand)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
-        trackingArea = area
-        addTrackingArea(area)
-    }
-
-    override func mouseEntered(with event: NSEvent) { hovered = true }
-    override func mouseExited(with event: NSEvent) { hovered = false }
-}
-
-private final class QuotaEstCacheRateButton: NSButton {
-    override var allowsVibrancy: Bool { false }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    private let labelFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-    private var trackingArea: NSTrackingArea?
-    private var hovered = false {
-        didSet {
-            if oldValue != hovered { updateAppearance() }
-        }
-    }
-
-    init(title: String, target: AnyObject?, action: Selector) {
-        super.init(frame: .zero)
-        self.target = target
-        self.action = action
-        self.title = title
-        isBordered = false
-        bezelStyle = .inline
-        focusRingType = .none
-        setButtonType(.momentaryChange)
-        translatesAutoresizingMaskIntoConstraints = false
-        setContentHuggingPriority(.required, for: .horizontal)
-        setContentCompressionResistancePriority(.required, for: .horizontal)
-        setAccessibilityElement(true)
-        setAccessibilityRole(.button)
-        setAccessibilityLabel(title)
-        toolTip = L10n.t("usage.quota_est.info_a11y")
-        updateAppearance()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    private func updateAppearance() {
-        let color = hovered ? Design.primary : Design.secondary
-        var attrs: [NSAttributedString.Key: Any] = [
-            .font: labelFont,
-            .foregroundColor: color
-        ]
-        if hovered {
-            attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
-        }
-        attributedTitle = NSAttributedString(string: title, attributes: attrs)
-        invalidateIntrinsicContentSize()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateAppearance()
         needsDisplay = true
     }
 
@@ -820,6 +866,8 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
     private(set) var rulesPopover: NSPopover?
     private(set) var activeRulesSection: RulesSection?
     private weak var lastPopoverAnchor: NSView?
+    private weak var lastClosedAnchor: NSView?
+    private var lastClosedAt: TimeInterval = 0
 
     var onInspectCycle: ((UsageQuotaCycleOption) -> Void)?
     var onRequestRefreshQuota: (() -> Void)?
@@ -832,7 +880,7 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
     let infoButton = DesignButton(title: "", target: nil, action: #selector(infoButtonClicked(_:)))
     let errorBannerBox = DesignCardBox()
     let errorBannerLabel = text("", size: 11, weight: .medium, color: accessibleWarningColor(), wrap: true)
-    let gridScroll = NSScrollView()
+    let gridScroll = SheetFeatheredScrollView(topFadeHeight: 12.0, bottomFadeHeight: 16.0, rampDistance: 12.0)
     private let gridDoc = TopAlignedDocument()
     let gridStack = NSStackView()
     let footnoteLabel = text(L10n.t("usage.quota_est.footnote"), size: 11, weight: .regular, color: Design.secondary, wrap: true)
@@ -850,7 +898,7 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
 
     private static let amberAccent = Design.color(0xD97706, 0xF59E0B)
     private static let neutralTrackTint = Design.dynamicAlpha(Design.secondary, 0.44, 0.40)
-    private static let mutedCardSurface = Design.color(0xEEF0F5, 0x1E1E22)
+    private static let mutedCardSurface = Design.subcard
     private static let mutedCardBorder = Design.dynamicAlpha(Design.primary, 0.068, 0.065)
 
     init(
@@ -929,7 +977,6 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
         infoButton.image = infoImg
         infoButton.identifier = NSUserInterfaceItemIdentifier("quota-est-info-btn")
         infoButton.setAccessibilityLabel(L10n.t("usage.quota_est.info_a11y"))
-        infoButton.toolTip = L10n.t("usage.quota_est.info_a11y")
         infoButton.setContentHuggingPriority(.required, for: .horizontal)
         infoButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -1357,13 +1404,13 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
         let is5h = (option.window == "5h")
         if !option.familyTitle.isEmpty {
             return L10n.t(
-                is5h ? "usage.custom.cycle.family_5h" : "usage.custom.cycle.family_weekly",
+                is5h ? "usage.quota_est.card_title_5h" : "usage.quota_est.card_title_weekly",
                 ["family": option.familyTitle]
             )
         }
         if !option.familyKey.isEmpty && option.familyKey != "all" {
             return L10n.t(
-                is5h ? "usage.custom.cycle.family_5h" : "usage.custom.cycle.family_weekly",
+                is5h ? "usage.quota_est.card_title_5h" : "usage.quota_est.card_title_weekly",
                 ["family": option.familyKey]
             )
         }
@@ -1390,7 +1437,6 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
         sheet.title = localizedTitle
         titleLabel.stringValue = localizedTitle
         infoButton.setAccessibilityLabel(L10n.t("usage.quota_est.info_a11y"))
-        infoButton.toolTip = L10n.t("usage.quota_est.info_a11y")
         footnoteLabel.stringValue = L10n.t("usage.quota_est.footnote")
         refreshQuotaBtn.title = L10n.t("usage.quota_est.refresh_quota")
         refreshQuotaBtn.setAccessibilityLabel(refreshQuotaBtn.title)
@@ -1474,6 +1520,8 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
         rulesPopover = nil
         activeRulesSection = nil
         lastPopoverAnchor = nil
+        lastClosedAnchor = nil
+        lastClosedAt = 0
         infoButton.contentTintColor = nil
         if let existing, existing.isShown {
             existing.performClose(nil)
@@ -1485,6 +1533,8 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
 
     func popoverDidClose(_ notification: Notification) {
         guard let closed = notification.object as? NSPopover, closed === rulesPopover else { return }
+        lastClosedAnchor = lastPopoverAnchor
+        lastClosedAt = CACurrentMediaTime()
         rulesPopover = nil
         activeRulesSection = nil
         lastPopoverAnchor = nil
@@ -1508,6 +1558,9 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
 
         func makeRulesParagraphLabel(_ value: String) -> NSTextField {
             let lbl = NSTextField(wrappingLabelWithString: value)
+            lbl.isSelectable = false
+            lbl.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+            lbl.textColor = Design.secondary
             lbl.maximumNumberOfLines = 0
             lbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             let style = NSMutableParagraphStyle()
@@ -1527,6 +1580,7 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
         headerIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         let headerLbl = text(L10n.t("usage.quota_est.rules.title"), size: 13, weight: .semibold, color: Design.primary, wrap: false)
+        headerLbl.isSelectable = false
         headerLbl.setContentHuggingPriority(.defaultLow, for: .horizontal)
         headerLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let headerRow = horizontal([headerIcon, headerLbl], spacing: 6)
@@ -1535,6 +1589,7 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
 
         func makeSectionView(section: RulesSection, title: String, contentViews: [NSView]) -> NSView {
             let titleLbl = text(title, size: 12, weight: .semibold, color: Design.primary, wrap: true)
+            titleLbl.isSelectable = false
             let stack = vertical([titleLbl] + contentViews, spacing: 5)
             stack.alignment = .leading
             for v in stack.arrangedSubviews { fillWidth(v, in: stack) }
@@ -1561,54 +1616,55 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
         let tierSpecs: [(String, String)] = [
             ("0%", L10n.t("usage.quota_est.rules.tier_idle")),
             ("1%–4%", L10n.t("usage.quota_est.rules.tier_low")),
-            ("5%–14%", L10n.t("usage.quota_est.rules.tier_rough")),
-            ("≥ 15%", L10n.t("usage.quota_est.rules.tier_standard"))
+            ("≥ 5%", L10n.t("usage.quota_est.rules.tier_standard"))
         ]
+        let stateColWidth: CGFloat = L10n.shared.isEnglish ? 72 : 54
         var tierRows: [NSView] = []
         for (idx, (pct, desc)) in tierSpecs.enumerated() {
             let pctLbl = text(pct, size: 11.5, weight: .semibold, color: Design.primary, wrap: false)
+            pctLbl.isSelectable = false
             pctLbl.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
             pctLbl.identifier = NSUserInterfaceItemIdentifier("quota-est-rules-pct-\(idx)")
             pctLbl.setContentHuggingPriority(.required, for: .horizontal)
             pctLbl.setContentCompressionResistancePriority(.required, for: .horizontal)
             pctLbl.translatesAutoresizingMaskIntoConstraints = false
-            pctLbl.widthAnchor.constraint(equalToConstant: 62).isActive = true
+            pctLbl.widthAnchor.constraint(equalToConstant: 52).isActive = true
+
+            let stateName: String
+            let detailText: String
+            if let sepRange = desc.range(of: " — ") {
+                stateName = String(desc[..<sepRange.lowerBound])
+                detailText = String(desc[sepRange.upperBound...])
+            } else {
+                stateName = ""
+                detailText = desc
+            }
+
+            let stateLbl = text(stateName, size: 11.5, weight: .medium, color: Design.primary, wrap: false)
+            stateLbl.isSelectable = false
+            stateLbl.identifier = NSUserInterfaceItemIdentifier("quota-est-rules-state-\(idx)")
+            stateLbl.setContentHuggingPriority(.required, for: .horizontal)
+            stateLbl.setContentCompressionResistancePriority(.required, for: .horizontal)
+            stateLbl.translatesAutoresizingMaskIntoConstraints = false
+            stateLbl.widthAnchor.constraint(equalToConstant: stateColWidth).isActive = true
 
             let descLbl = NSTextField(wrappingLabelWithString: "")
+            descLbl.isSelectable = false
+            descLbl.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+            descLbl.textColor = Design.secondary
             descLbl.maximumNumberOfLines = 0
+            descLbl.identifier = NSUserInterfaceItemIdentifier("quota-est-rules-detail-\(idx)")
             descLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             let tierStyle = NSMutableParagraphStyle()
             tierStyle.lineSpacing = 2.0
             tierStyle.lineBreakMode = .byWordWrapping
-            let attr = NSMutableAttributedString()
-            if let sepRange = desc.range(of: " — ") {
-                let stateName = String(desc[..<sepRange.lowerBound])
-                let detailText = String(desc[sepRange.upperBound...])
-                attr.append(NSAttributedString(string: stateName, attributes: [
-                    .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
-                    .foregroundColor: Design.primary,
-                    .paragraphStyle: tierStyle
-                ]))
-                attr.append(NSAttributedString(string: " · ", attributes: [
-                    .font: NSFont.systemFont(ofSize: 11.5, weight: .regular),
-                    .foregroundColor: NSColor.tertiaryLabelColor,
-                    .paragraphStyle: tierStyle
-                ]))
-                attr.append(NSAttributedString(string: detailText, attributes: [
-                    .font: NSFont.systemFont(ofSize: 11.5, weight: .regular),
-                    .foregroundColor: Design.secondary,
-                    .paragraphStyle: tierStyle
-                ]))
-            } else {
-                attr.append(NSAttributedString(string: desc, attributes: [
-                    .font: NSFont.systemFont(ofSize: 11.5, weight: .regular),
-                    .foregroundColor: Design.secondary,
-                    .paragraphStyle: tierStyle
-                ]))
-            }
-            descLbl.attributedStringValue = attr
+            descLbl.attributedStringValue = NSAttributedString(string: detailText, attributes: [
+                .font: NSFont.systemFont(ofSize: 11.5, weight: .regular),
+                .foregroundColor: Design.secondary,
+                .paragraphStyle: tierStyle
+            ])
 
-            let row = horizontal([pctLbl, descLbl], spacing: 8)
+            let row = horizontal([pctLbl, stateLbl, descLbl], spacing: 8)
             row.alignment = .firstBaseline
             tierRows.append(row)
         }
@@ -1696,8 +1752,8 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
     private func makeEmptyStateCard() -> DesignCardBox {
         let box = DesignCardBox()
         box.boxType = .custom
-        box.cornerRadius = 11
-        box.borderWidth = 0.75
+        box.cornerRadius = Design.Radius.card
+        box.borderWidth = 0.5
         box.borderColor = Design.border
         box.fillColor = Self.mutedCardSurface
         box.enablesHoverHighlight = false
@@ -1746,8 +1802,8 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
 
         let card = DesignCardBox()
         card.boxType = .custom
-        card.cornerRadius = 11
-        card.borderWidth = 0.75
+        card.cornerRadius = Design.Radius.card
+        card.borderWidth = 0.5
         card.enablesHoverHighlight = false
         card.contentViewMargins = .zero
         card.translatesAutoresizingMaskIntoConstraints = false
@@ -1756,10 +1812,11 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
         let isLedgerError: Bool
         if case .ledgerError = estimate.status { isLedgerError = true } else { isLedgerError = false }
         let isCautionStatus = !isLoading
-            && ((estimate.status == .ready && (estimate.isRough || estimate.isPartialPricing || estimate.isUnpriced))
+            && ((estimate.status == .ready && (estimate.isPartialPricing || estimate.isUnpriced))
                 || isLedgerError
                 || estimate.status == .stale)
         let isReadySurface = !isLoading && estimate.status == .ready
+        let canInspect = !isLoading && !isLedgerError && option.isAvailable
 
         if isReadySurface {
             card.fillColor = Design.card
@@ -1771,14 +1828,14 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
             card.shadow = nil
         }
 
-        // Layer 1: Single-line Header (Pool title + at most 1 trailing item: badge ?? windowMeta)
-        let titleString = localizedPoolTitle(for: option)
-        let poolTitle = text(titleString, size: 13, weight: .semibold, color: Design.primary, wrap: false)
+        let cardTitleString = localizedPoolTitle(for: option)
+
+        // Layer 1: Single-line Header (Clean pool title + status badge or clickable window+chevron button)
+        let poolTitle = text(cardTitleString, size: 13.5, weight: .semibold, color: Design.primary, wrap: false)
         poolTitle.lineBreakMode = .byTruncatingTail
         poolTitle.maximumNumberOfLines = 1
         poolTitle.setContentHuggingPriority(.defaultLow, for: .horizontal)
         poolTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        poolTitle.toolTip = option.metaText.isEmpty ? titleString : "\(titleString) · \(option.metaText)"
 
         let headerSpacer = NSView()
         headerSpacer.translatesAutoresizingMaskIntoConstraints = false
@@ -1786,7 +1843,8 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
         headerSpacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
 
         var headerItems: [NSView] = [poolTitle, headerSpacer]
-        if let badgeSpec = statusBadge(for: estimate, isLoading: isLoading) {
+        let badgeSpec = statusBadge(for: estimate, isLoading: isLoading)
+        if let badgeSpec {
             let badgeBtn = QuotaEstBadgeButton(
                 title: badgeSpec.title,
                 color: badgeSpec.color,
@@ -1795,6 +1853,24 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
                 action: #selector(badgeButtonClicked(_:))
             )
             headerItems.append(badgeBtn)
+            if canInspect {
+                let chevBtn = QuotaEstWindowLinkButton(
+                    title: "",
+                    option: option,
+                    target: self,
+                    action: #selector(inspectCycleWindowClicked(_:))
+                )
+                headerItems.append(chevBtn)
+            }
+        } else if canInspect {
+            let windowLabel = (!option.metaText.isEmpty && estimate.status != .idle) ? option.metaText : ""
+            let windowBtn = QuotaEstWindowLinkButton(
+                title: windowLabel,
+                option: option,
+                target: self,
+                action: #selector(inspectCycleWindowClicked(_:))
+            )
+            headerItems.append(windowBtn)
         } else if !option.metaText.isEmpty && estimate.status != .idle {
             let winLbl = text(option.metaText, size: 11, weight: .regular, color: Design.secondary, wrap: false)
             winLbl.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
@@ -1802,11 +1878,12 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
             winLbl.setContentCompressionResistancePriority(.required, for: .horizontal)
             headerItems.append(winLbl)
         }
+
         let headerTopRow = horizontal(headerItems, spacing: 6)
         headerTopRow.alignment = .centerY
         headerTopRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 19).isActive = true
 
-        // Layer 2: Dual-track KPI Grid (ready) or Symmetrical Centered Guard (non-ready)
+        // Layer 2: Single Hero Metric + Compact Subline (aligned left across ready & quiet states)
         let middleHost = NSView()
         middleHost.translatesAutoresizingMaskIntoConstraints = false
         middleHost.setContentHuggingPriority(NSLayoutConstraint.Priority(200), for: .vertical)
@@ -1816,33 +1893,28 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
         middlePrefH.priority = NSLayoutConstraint.Priority(240)
         middlePrefH.isActive = true
 
+        let heroField = NSTextField(labelWithString: "")
+        heroField.lineBreakMode = .byTruncatingTail
+        heroField.maximumNumberOfLines = 1
+        heroField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        heroField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let sublineField = text("", size: 11.5, weight: .regular, color: Design.secondary, wrap: false)
+        sublineField.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+        sublineField.lineBreakMode = .byTruncatingTail
+        sublineField.maximumNumberOfLines = 1
+        sublineField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        sublineField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
         if isLoading {
-            let loadingLbl = text(L10n.t("usage.quota_est.loading"), size: 11.5, weight: .regular, color: Design.secondary, wrap: true)
-            loadingLbl.alignment = .center
-            middleHost.addSubview(loadingLbl)
-            loadingLbl.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                loadingLbl.leadingAnchor.constraint(equalTo: middleHost.leadingAnchor, constant: 4),
-                loadingLbl.trailingAnchor.constraint(equalTo: middleHost.trailingAnchor, constant: -4),
-                loadingLbl.centerYAnchor.constraint(equalTo: middleHost.centerYAnchor)
+            heroField.attributedStringValue = NSAttributedString(string: "—", attributes: [
+                .font: NSFont.systemFont(ofSize: 24, weight: .light),
+                .foregroundColor: NSColor.tertiaryLabelColor
             ])
+            sublineField.stringValue = L10n.t("usage.quota_est.loading")
         } else if estimate.status == .ready {
-            let kpiGrid = NSView()
-            kpiGrid.translatesAutoresizingMaskIntoConstraints = false
-
-            let leftCaption: NSTextField
-            let rightCaption: NSTextField
-            let heroField = NSTextField(labelWithString: "")
-            heroField.lineBreakMode = .byTruncatingTail
-            heroField.maximumNumberOfLines = 1
-            heroField.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            heroField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-            let subField: NSTextField
+            let tokStr = InterfaceText.formatCompactTokens(estimate.impliedFullTokens, formatSmallWithLocale: false)
             if let fullUsd = estimate.impliedFullUsd {
-                leftCaption = text(L10n.t("usage.quota_est.full_api_label"), size: 11, weight: .medium, color: Design.secondary, wrap: false)
-                rightCaption = text(L10n.t("usage.quota_est.full_tokens_label"), size: 11, weight: .regular, color: Design.secondary, wrap: false)
-
                 let prefix = estimate.isPartialPricing ? "≥" : "≈"
                 let fullFormatted = "\(prefix) \(InterfaceText.formatUsd(fullUsd))"
                 let displayUsd = fullUsd >= 1_000
@@ -1853,110 +1925,66 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
                     symbolSize: 15,
                     symbolGapKern: 2.5,
                     number: displayUsd,
-                    numberSize: 22,
+                    numberSize: 24,
                     numberWeight: .semibold,
-                    numberKern: -0.35
+                    numberKern: -0.4
                 )
-                heroField.toolTip = fullFormatted
                 heroField.setAccessibilityValue(fullFormatted)
 
-                let tokField = NSTextField(labelWithString: "")
-                tokField.attributedStringValue = makeSymbolPrefixedNumber(
-                    symbol: "≈",
-                    symbolSize: 12,
-                    symbolGapKern: 2.0,
-                    number: InterfaceText.formatCompactTokens(estimate.impliedFullTokens, formatSmallWithLocale: false),
-                    numberSize: 17,
-                    numberWeight: .medium,
-                    numberKern: -0.15
-                )
-                subField = tokField
+                if let cachePct = estimate.cacheRatePct {
+                    sublineField.stringValue = "≈ \(tokStr) tokens · \(L10n.t("usage.quota_est.cache_rate", ["pct": cachePct]))"
+                } else {
+                    sublineField.stringValue = "≈ \(tokStr) tokens"
+                }
             } else {
-                leftCaption = text(L10n.t("usage.quota_est.full_tokens_label"), size: 11, weight: .medium, color: Design.secondary, wrap: false)
-                rightCaption = text(L10n.t("usage.quota_est.api_value_short"), size: 11, weight: .regular, color: Design.secondary, wrap: false)
-
-                let tokStr = InterfaceText.formatCompactTokens(estimate.impliedFullTokens, formatSmallWithLocale: false)
-                heroField.attributedStringValue = makeSymbolPrefixedNumber(
+                let tokHero = NSMutableAttributedString(attributedString: makeSymbolPrefixedNumber(
                     symbol: "≈",
                     symbolSize: 15,
                     symbolGapKern: 2.5,
                     number: tokStr,
-                    numberSize: 22,
+                    numberSize: 24,
                     numberWeight: .semibold,
-                    numberKern: -0.35
-                )
-                heroField.setAccessibilityValue("≈ \(tokStr)")
+                    numberKern: -0.4
+                ))
+                tokHero.append(NSAttributedString(string: " tokens", attributes: [
+                    .font: NSFont.systemFont(ofSize: 13, weight: .regular),
+                    .foregroundColor: Design.secondary
+                ]))
+                heroField.attributedStringValue = tokHero
+                heroField.setAccessibilityValue("≈ \(tokStr) tokens")
 
-                subField = text(L10n.t("usage.quota_est.unpriced_value"), size: 12, weight: .medium, color: Design.secondary, wrap: false)
+                if let cachePct = estimate.cacheRatePct {
+                    sublineField.stringValue = "\(L10n.t("usage.quota_est.unpriced_value")) · \(L10n.t("usage.quota_est.cache_rate", ["pct": cachePct]))"
+                } else {
+                    sublineField.stringValue = L10n.t("usage.quota_est.unpriced_value")
+                }
             }
-
-            leftCaption.lineBreakMode = .byTruncatingTail
-            leftCaption.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            leftCaption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-            rightCaption.alignment = .right
-            rightCaption.setContentHuggingPriority(.required, for: .horizontal)
-            rightCaption.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-            subField.alignment = .right
-            subField.setContentHuggingPriority(.required, for: .horizontal)
-            subField.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-            for child in [leftCaption, rightCaption, heroField, subField] {
-                child.translatesAutoresizingMaskIntoConstraints = false
-                kpiGrid.addSubview(child)
-            }
-
-            NSLayoutConstraint.activate([
-                leftCaption.leadingAnchor.constraint(equalTo: kpiGrid.leadingAnchor),
-                leftCaption.topAnchor.constraint(equalTo: kpiGrid.topAnchor),
-
-                rightCaption.trailingAnchor.constraint(equalTo: kpiGrid.trailingAnchor),
-                rightCaption.firstBaselineAnchor.constraint(equalTo: leftCaption.firstBaselineAnchor),
-                rightCaption.leadingAnchor.constraint(greaterThanOrEqualTo: leftCaption.trailingAnchor, constant: 8),
-
-                heroField.leadingAnchor.constraint(equalTo: kpiGrid.leadingAnchor),
-                heroField.topAnchor.constraint(equalTo: leftCaption.bottomAnchor, constant: 2.5),
-                heroField.bottomAnchor.constraint(equalTo: kpiGrid.bottomAnchor),
-
-                subField.trailingAnchor.constraint(equalTo: kpiGrid.trailingAnchor),
-                subField.firstBaselineAnchor.constraint(equalTo: heroField.firstBaselineAnchor),
-                subField.leadingAnchor.constraint(greaterThanOrEqualTo: heroField.trailingAnchor, constant: 8)
-            ])
-
-            middleHost.addSubview(kpiGrid)
-            NSLayoutConstraint.activate([
-                kpiGrid.leadingAnchor.constraint(equalTo: middleHost.leadingAnchor),
-                kpiGrid.trailingAnchor.constraint(equalTo: middleHost.trailingAnchor),
-                kpiGrid.centerYAnchor.constraint(equalTo: middleHost.centerYAnchor),
-                kpiGrid.topAnchor.constraint(greaterThanOrEqualTo: middleHost.topAnchor),
-                kpiGrid.bottomAnchor.constraint(lessThanOrEqualTo: middleHost.bottomAnchor)
-            ])
         } else {
-            let (guardTitle, guardDesc) = guardHints(for: estimate.status)
-            let guardTitleLbl = text(guardTitle, size: 12, weight: .medium, color: Design.primary, wrap: true)
-            guardTitleLbl.alignment = .center
-            guardTitleLbl.maximumNumberOfLines = 2
-            let guardDescLbl = text(guardDesc, size: 11, weight: .regular, color: Design.secondary, wrap: true)
-            guardDescLbl.alignment = .center
-            guardDescLbl.maximumNumberOfLines = 2
-
-            let guardStack = vertical([guardTitleLbl, guardDescLbl], spacing: 3)
-            guardStack.alignment = .centerX
-            fillWidth(guardTitleLbl, in: guardStack)
-            fillWidth(guardDescLbl, in: guardStack)
-            middleHost.addSubview(guardStack)
-            guardStack.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                guardStack.leadingAnchor.constraint(equalTo: middleHost.leadingAnchor, constant: 2),
-                guardStack.trailingAnchor.constraint(equalTo: middleHost.trailingAnchor, constant: -2),
-                guardStack.centerYAnchor.constraint(equalTo: middleHost.centerYAnchor),
-                guardStack.topAnchor.constraint(greaterThanOrEqualTo: middleHost.topAnchor, constant: 2),
-                guardStack.bottomAnchor.constraint(lessThanOrEqualTo: middleHost.bottomAnchor, constant: -2)
+            let (_, guardDesc) = guardHints(for: estimate.status)
+            heroField.attributedStringValue = NSAttributedString(string: "—", attributes: [
+                .font: NSFont.systemFont(ofSize: 24, weight: .light),
+                .foregroundColor: NSColor.tertiaryLabelColor
             ])
+            sublineField.stringValue = guardDesc
+            sublineField.lineBreakMode = .byWordWrapping
+            sublineField.maximumNumberOfLines = 2
         }
 
-        // Layer 3: Measured section (Progress track + Used summary left + Cache hit / Window right)
+        let heroStack = vertical([heroField, sublineField], spacing: 3)
+        heroStack.alignment = .leading
+        fillWidth(heroField, in: heroStack)
+        fillWidth(sublineField, in: heroStack)
+        middleHost.addSubview(heroStack)
+        heroStack.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            heroStack.leadingAnchor.constraint(equalTo: middleHost.leadingAnchor),
+            heroStack.trailingAnchor.constraint(equalTo: middleHost.trailingAnchor),
+            heroStack.centerYAnchor.constraint(equalTo: middleHost.centerYAnchor),
+            heroStack.topAnchor.constraint(greaterThanOrEqualTo: middleHost.topAnchor),
+            heroStack.bottomAnchor.constraint(lessThanOrEqualTo: middleHost.bottomAnchor)
+        ])
+
+        // Layer 3: Progress track + Unified Measured Footer (no inner card divider)
         let track = QuotaEstProgressTrack()
         let showUsedSummary: Bool
         switch estimate.status {
@@ -1987,141 +2015,81 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
             track.fillTint = Self.neutralTrackTint
         }
 
-        let summaryText: String
+        let leftMetaText: String
+        let rightMetaText: String?
         if isLoading {
             let rem = max(0, min(100, option.remainingPct ?? 100))
             let used = max(0, min(100, 100 - rem))
-            summaryText = L10n.t("usage.quota_est.used_summary", ["used": used, "rem": rem])
+            leftMetaText = L10n.t("usage.quota_est.used_only", ["used": used])
+            rightMetaText = L10n.t("usage.quota_est.remaining_only", ["rem": rem])
+        } else if estimate.status == .ready {
+            let usedPart = L10n.t("usage.quota_est.used_only", ["used": estimate.usedPct])
+            let spendPart: String
+            if estimate.impliedFullUsd != nil {
+                let prefix = estimate.isPartialPricing ? "≥ " : ""
+                spendPart = "\(prefix)\(InterfaceText.formatUsd(estimate.poolUsd))"
+            } else {
+                spendPart = InterfaceText.formatCompactTokens(estimate.poolTokens, formatSmallWithLocale: false)
+            }
+            leftMetaText = "\(usedPart) · \(spendPart)"
+            rightMetaText = L10n.t("usage.quota_est.remaining_only", ["rem": estimate.remainingPct])
         } else if showUsedSummary {
-            summaryText = L10n.t("usage.quota_est.used_summary", ["used": estimate.usedPct, "rem": estimate.remainingPct])
+            leftMetaText = L10n.t("usage.quota_est.used_only", ["used": estimate.usedPct])
+            rightMetaText = L10n.t("usage.quota_est.remaining_only", ["rem": estimate.remainingPct])
         } else {
-            summaryText = localizedInactiveMetaText(for: option, status: estimate.status)
+            leftMetaText = localizedInactiveMetaText(for: option, status: estimate.status)
+            rightMetaText = nil
         }
-        let summaryLabel = text(summaryText, size: 11, weight: .regular, color: Design.secondary, wrap: false)
-        summaryLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        summaryLabel.lineBreakMode = .byTruncatingTail
-        summaryLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let leftMetaLabel = text(leftMetaText, size: 11, weight: .regular, color: Design.secondary, wrap: false)
+        leftMetaLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        leftMetaLabel.lineBreakMode = .byTruncatingTail
+        leftMetaLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        leftMetaLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let measuredSpacer = NSView()
         measuredSpacer.translatesAutoresizingMaskIntoConstraints = false
         measuredSpacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         measuredSpacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
 
-        var measuredItems: [NSView] = [summaryLabel, measuredSpacer]
-        if !isLoading {
-            if estimate.status == .ready, let cachePct = estimate.cacheRatePct {
-                let cacheBtn = QuotaEstCacheRateButton(
-                    title: L10n.t("usage.quota_est.cache_rate", ["pct": cachePct]),
-                    target: self,
-                    action: #selector(cacheRateClicked(_:))
-                )
-                measuredItems.append(cacheBtn)
-            } else if estimate.status == .idle {
-                let awaitLbl = text(L10n.t("usage.quota_est.idle_awaiting"), size: 11, weight: .regular, color: Design.secondary, wrap: false)
-                awaitLbl.setContentHuggingPriority(.required, for: .horizontal)
-                awaitLbl.setContentCompressionResistancePriority(.required, for: .horizontal)
-                measuredItems.append(awaitLbl)
-            } else if estimate.status != .ready && estimate.status != .unavailable && !option.metaText.isEmpty {
-                let winRightLbl = text(option.metaText, size: 11, weight: .regular, color: Design.secondary, wrap: false)
-                winRightLbl.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-                winRightLbl.setContentHuggingPriority(.required, for: .horizontal)
-                winRightLbl.setContentCompressionResistancePriority(.required, for: .horizontal)
-                measuredItems.append(winRightLbl)
-            }
-        }
-        let measuredRow = horizontal(measuredItems, spacing: 6)
-        measuredRow.alignment = .centerY
-        let measuredSection = vertical([track, measuredRow], spacing: 5)
-        measuredSection.setContentHuggingPriority(.required, for: .vertical)
-        measuredSection.setContentCompressionResistancePriority(.required, for: .vertical)
-        fillWidth(track, in: measuredSection)
-        fillWidth(measuredRow, in: measuredSection)
-
-        // Layer 4: Footer (Divider + formula/countdown + View Window chevron button)
-        let cardSep = divider()
-        let formulaText: String
-        if isLoading {
-            formulaText = option.metaText.isEmpty ? "—" : option.metaText
-        } else {
-            switch estimate.status {
-            case .ready:
-                let baseFormula: String
-                if estimate.impliedFullUsd != nil {
-                    let prefix = estimate.isPartialPricing ? "≥ " : ""
-                    baseFormula = "\(prefix)\(InterfaceText.formatUsd(estimate.poolUsd)) ÷ \(estimate.usedPct)%"
-                } else {
-                    baseFormula = "\(InterfaceText.formatCompactTokens(estimate.poolTokens, formatSmallWithLocale: false)) ÷ \(estimate.usedPct)%"
-                }
-                formulaText = estimate.isRough
-                    ? "\(baseFormula) · \(L10n.t("usage.quota_est.rough_cue"))"
-                    : baseFormula
-            case .lowSample(let used):
-                formulaText = !option.countdownText.isEmpty
-                    ? option.countdownText
-                    : L10n.t("usage.quota_est.used_only", ["used": used])
-            case .idle:
-                formulaText = L10n.t("usage.quota_est.idle_footer")
-            case .stale:
-                formulaText = L10n.t("usage.quota_est.stale_footer")
-            case .noLedger:
-                formulaText = L10n.t("usage.quota_est.no_ledger_footer")
-            case .ledgerError:
-                formulaText = L10n.t("usage.quota_est.ledger_error_footer")
-            case .unavailable:
-                formulaText = localizedInactiveMetaText(for: option, status: estimate.status)
-            }
-        }
-        let formulaLbl = text(formulaText, size: 11, weight: .regular, color: Design.secondary, wrap: false)
-        formulaLbl.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        formulaLbl.lineBreakMode = .byTruncatingTail
-        formulaLbl.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        formulaLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let bottomSpacer = NSView()
-        bottomSpacer.translatesAutoresizingMaskIntoConstraints = false
-        bottomSpacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        bottomSpacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-
-        var bottomItems: [NSView] = [formulaLbl, bottomSpacer]
-        if isLedgerError {
+        var measuredItems: [NSView] = [leftMetaLabel, measuredSpacer]
+        if !isLoading && isLedgerError {
             let retryBtn = QuotaEstInspectLinkButton(
                 title: L10n.t("usage.quota_est.retry_ledger"),
                 option: option,
                 target: self,
                 action: #selector(retryLedgerClicked(_:))
             )
-            bottomItems.append(retryBtn)
-        } else if option.isAvailable {
-            let inspectBtn = QuotaEstInspectLinkButton(
-                title: L10n.t("usage.quota_est.view_cycle"),
-                option: option,
-                target: self,
-                action: #selector(inspectCycleClicked(_:))
-            )
-            let baseTip = L10n.t("usage.quota_est.view_cycle_tooltip")
-            inspectBtn.toolTip = option.metaText.isEmpty ? baseTip : "\(baseTip) · \(option.metaText)"
-            bottomItems.append(inspectBtn)
+            measuredItems.append(retryBtn)
+        } else if let rightMetaText, !rightMetaText.isEmpty {
+            let rightMetaLabel = text(rightMetaText, size: 11, weight: .regular, color: Design.secondary, wrap: false)
+            rightMetaLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+            rightMetaLabel.setContentHuggingPriority(.required, for: .horizontal)
+            rightMetaLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+            measuredItems.append(rightMetaLabel)
         }
-        let bottomRow = horizontal(bottomItems, spacing: 6)
-        bottomRow.alignment = .centerY
-        bottomRow.setContentHuggingPriority(.required, for: .vertical)
-        bottomRow.setContentCompressionResistancePriority(.required, for: .vertical)
-        bottomRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 15).isActive = true
 
-        let body = vertical([headerTopRow, middleHost, measuredSection, cardSep, bottomRow], spacing: 10)
-        body.setCustomSpacing(10, after: middleHost)
-        body.setCustomSpacing(8, after: measuredSection)
-        body.setCustomSpacing(7, after: cardSep)
+        let measuredRow = horizontal(measuredItems, spacing: 6)
+        measuredRow.alignment = .centerY
+        measuredRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 15).isActive = true
+
+        let measuredSection = vertical([track, measuredRow], spacing: 6)
+        measuredSection.setContentHuggingPriority(.required, for: .vertical)
+        measuredSection.setContentCompressionResistancePriority(.required, for: .vertical)
+        fillWidth(track, in: measuredSection)
+        fillWidth(measuredRow, in: measuredSection)
+
+        let body = vertical([headerTopRow, middleHost, measuredSection], spacing: 10)
+        body.setCustomSpacing(12, after: middleHost)
         for v in body.arrangedSubviews { fillWidth(v, in: body) }
 
         card.addSubview(body)
         body.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            body.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 13),
-            body.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -13),
-            body.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
-            body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10)
+            body.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 15),
+            body.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -15),
+            body.topAnchor.constraint(equalTo: card.topAnchor, constant: 13),
+            body.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -13)
         ])
         return card
     }
@@ -2138,9 +2106,6 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
             }
             if estimate.isPartialPricing {
                 return (L10n.t("usage.quota_est.badge.partial"), accessibleWarningColor(), .formula)
-            }
-            if estimate.isRough {
-                return (L10n.t("usage.quota_est.badge.rough"), accessibleWarningColor(), .tiers)
             }
             return nil
         case .lowSample:
@@ -2177,20 +2142,27 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
         }
     }
 
-    @objc private func infoButtonClicked(_ sender: NSView) {
-        if rulesPopover != nil && activeRulesSection == nil {
+    func toggleRulesPopover(highlight: RulesSection?, relativeTo sender: NSView) {
+        if rulesPopover != nil && lastPopoverAnchor === sender {
             dismissRulesPopover()
             return
         }
-        openRulesPopover(highlight: nil, relativeTo: sender)
+        // AppKit `.transient` popovers close on mouseDown before the anchor button's mouseUp action fires;
+        // suppress immediate reopen when the user clicked the same trigger button to collapse it.
+        if lastClosedAnchor === sender && (CACurrentMediaTime() - lastClosedAt) < 0.25 {
+            lastClosedAnchor = nil
+            lastClosedAt = 0
+            return
+        }
+        openRulesPopover(highlight: highlight, relativeTo: sender)
+    }
+
+    @objc private func infoButtonClicked(_ sender: NSView) {
+        toggleRulesPopover(highlight: nil, relativeTo: sender)
     }
 
     @objc private func badgeButtonClicked(_ sender: QuotaEstBadgeButton) {
-        openRulesPopover(highlight: sender.section, relativeTo: sender)
-    }
-
-    @objc private func cacheRateClicked(_ sender: QuotaEstCacheRateButton) {
-        openRulesPopover(highlight: .cache, relativeTo: sender)
+        toggleRulesPopover(highlight: sender.section, relativeTo: sender)
     }
 
     @objc private func retryLedgerClicked(_ sender: QuotaEstInspectLinkButton) {
@@ -2198,7 +2170,7 @@ final class QuotaEquivalenceSheetController: NSObject, NSWindowDelegate, NSPopov
         beginLoading()
     }
 
-    @objc private func inspectCycleClicked(_ sender: QuotaEstInspectLinkButton) {
+    @objc private func inspectCycleWindowClicked(_ sender: QuotaEstWindowLinkButton) {
         let opt = sender.cycleOption
         closeSheet()
         onInspectCycle?(opt)

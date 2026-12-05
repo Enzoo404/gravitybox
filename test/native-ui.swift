@@ -720,6 +720,7 @@ import Cocoa
             check(maintSheet.cachePage.clearButton.isEnabled && maintSheet.cachePage.clearButton.title == "一键清理", "Maintenance primary CTA must display 一键清理")
             check(!maintSheet.cachePage.restoreLatestButton.isHidden && maintSheet.cachePage.restoreLatestButton.title == "撤回上次清理", "Maintenance footer card must expose single-click 撤回上次清理 when restorable snapshot exists")
             check(!maintSheet.cachePage.sheetDoneButton.isHidden && maintSheet.cachePage.sheetDoneButton.title == "完成", "Maintenance sheet must display 完成 button")
+            check(maintSheet.cachePage.clearButton.bezelColor == Design.blue && maintSheet.cachePage.restoreLatestButton.bezelColor == nil && maintSheet.cachePage.sheetDoneButton.bezelColor == nil, "Maintenance modal must keep only 立即清理 as solid primary blue CTA")
             check(maintSheet.cachePage.sheetDoneButton.frame.minY < maintSheet.cachePage.view.frame.minY, "Maintenance 完成 button must sit in pinned bottom footer below card area")
             check(maintSheet.cachePage.sheetDoneButton.frame.maxX >= maintSheet.cachePage.clearButton.frame.minX, "Maintenance 完成 button must align at bottom-right")
             for maintLbl in [maintSheet.cachePage.reclaimableTitleLabel, maintSheet.cachePage.reclaimableValueLabel, maintSheet.cachePage.heroSubtitleLabel, maintSheet.cachePage.safeLegendLabel, maintSheet.cachePage.statefulLegendLabel, maintSheet.cachePage.protectedLegendLabel, maintSheet.cachePage.runtimeTitleLabel, maintSheet.cachePage.runtimeSubtitleLabel, maintSheet.cachePage.historyTitleLabel, maintSheet.cachePage.historySubtitleLabel, maintSheet.cachePage.recoveryTitleLabel, maintSheet.cachePage.recoverySubtitleLabel] where !maintLbl.isHidden && !maintLbl.stringValue.isEmpty {
@@ -853,7 +854,7 @@ import Cocoa
         check(menuPanel.tokensTile.toolTip == nil, "Tokens tile must not have tooltip per requirement")
         let metricTiles = [menuPanel.tokensTile, menuPanel.requestsTile, menuPanel.costTile, menuPanel.cacheTile]
         for tile in metricTiles {
-            check(tile.iconView.image != nil, "\(tile.metricKey) tile must contain micro colored SF Symbol")
+            check(tile.iconView.superview == nil, "\(tile.metricKey) tile must omit decorative icon to match clean Apple KPI typography")
             check(tile.frame.height >= 54 && tile.frame.height <= 56, "\(tile.metricKey) tile must maintain 54~56pt compact height")
             check(tile.accessibilityRole() == .group, "\(tile.metricKey) tile must be a read-only group, not interactive button")
             check(!((tile as AnyObject) is NSControl), "\(tile.metricKey) tile must not inherit from NSControl")
@@ -861,7 +862,7 @@ import Cocoa
             check(tile.valueLabel.font?.pointSize == 20, "\(tile.metricKey) tile value font must be 20pt")
             func subviewsRecursive(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap { subviewsRecursive($0) } }
             let allSubviews = subviewsRecursive(tile)
-            check(allSubviews.filter { $0 is NSImageView }.count == 1, "\(tile.metricKey) tile must contain only 1 micro icon and no chevron arrow")
+            check(allSubviews.filter { $0 is NSImageView }.isEmpty, "\(tile.metricKey) tile must contain no decorative icon or chevron arrow")
             let visibleTextFields = allSubviews.compactMap { $0 as? NSTextField }.filter { !$0.isHidden && !($0.superview?.isHidden ?? false) }
             check(visibleTextFields.count == 2 && tile.statusBadge.isHidden, "\(tile.metricKey) tile must contain only title and value visible labels when status badge is hidden")
         }
@@ -962,7 +963,7 @@ import Cocoa
                 && menuPanel.moreButton.alphaValue == 1.0,
             "Accounts tab must keep 78x28 text headerRefreshButton with embedded spinner, accessibilityLabel, zero hover tooltip, and active moreButton (tab=\(menuPanel.selectedTab) iconOnly=\(menuPanel.headerRefreshButton.iconOnly) title='\(menuPanel.headerRefreshButton.title)' img=\(menuPanel.headerRefreshButton.image != nil) tip=\(String(describing: menuPanel.headerRefreshButton.toolTip)) size=\(menuPanel.headerRefreshButton.frame.size) a11y=\(String(describing: menuPanel.headerRefreshButton.accessibilityLabel())))"
         )
-        check(menuPanel.accountsCountLabel.stringValue == "3 个账号" && menuPanel.expandedAccountIds.contains("a"), "Accounts tab must list all accounts with active account expanded")
+        check(menuPanel.accountsCountLabel.stringValue == "3 个账号" && menuPanel.expandedAccountIds.isEmpty, "Accounts tab must list all accounts collapsed by default")
         menuPanel.toggleAccountExpanded("b")
         check(menuPanel.expandedAccountIds.contains("b"), "Clicking backup account row must expand its 5-window quota details without switching")
         for sub in menuPanel.accountsCardsStack.arrangedSubviews {
@@ -1247,11 +1248,11 @@ import Cocoa
         check(ov.trendDetailLabel.stringValue == "今日 03:00 · 0 Token" || ov.trendDetailLabel.stringValue == "今日 03:00 · 尚未到达", "Overview trend detail helper must format 03:00 accurately (got \(ov.trendDetailLabel.stringValue))")
         ov.syncTrendDetailLabel()
         check(ov.rightBentoTitleLabel.stringValue == "今日活跃模型", "Overview right Bento card title must be 今日活跃模型")
-        check(ov.rightBentoCountBadge.title == "Top 2 / 共 4 个", "Overview right Bento count badge must show Top 2 / 共 4 个")
-        check(ov.bentoRightStack.arrangedSubviews.count == 2, "Overview Bento right stack must display 2 subrows")
+        check(ov.rightBentoCountBadge.stringValue == "Top 2 / 共 4 个", "Overview right Bento count label must show Top 2 / 共 4 个")
+        check(ov.bentoRightStack.arrangedSubviews.filter { $0.accessibilityRole() == .group }.count == 2, "Overview Bento right stack must display 2 subrows")
         func findButtons(_ v: NSView) -> [NSButton] { (v as? NSButton).map { [$0] } ?? v.subviews.flatMap { findButtons($0) } }
         check(!findButtons(ov.view).contains { $0.title == "管理账号" }, "Overview hero card must not display 管理账号 button")
-        if let firstBox = ov.bentoRightStack.arrangedSubviews.first as? NSBox {
+        if let firstBox = ov.bentoRightStack.arrangedSubviews.first {
             func findBadges(_ v: NSView) -> [PillBadge] { (v as? PillBadge).map { [$0] } ?? v.subviews.flatMap { findBadges($0) } }
             func findShareBars(_ v: NSView) -> [BentoShareBarView] { (v as? BentoShareBarView).map { [$0] } ?? v.subviews.flatMap { findShareBars($0) } }
             check(findBadges(firstBox).allSatisfy { $0.isHidden }, "Active model row must move USD into subtitle without showing a pill badge")
@@ -1268,8 +1269,8 @@ import Cocoa
         ]
         ov.update(force: true)
         check(ov.rightBentoTitleLabel.stringValue == "今日活跃模型", "Single model Bento title must remain 今日活跃模型")
-        check(ov.rightBentoCountBadge.title == "1 个模型", "Single model Bento badge must show 1 个模型")
-        check(ov.bentoRightStack.arrangedSubviews.count == 2, "Single model Bento must maintain exactly 2 subrows for layout symmetry")
+        check(ov.rightBentoCountBadge.stringValue == "1 个模型", "Single model Bento label must show 1 个模型")
+        check(ov.bentoRightStack.arrangedSubviews.filter { $0.accessibilityRole() == .group }.count == 2, "Single model Bento must maintain exactly 2 subrows for layout symmetry")
         func allLabels(_ view: NSView) -> [NSTextField] { (view as? NSTextField).map{[$0]} ?? view.subviews.flatMap{allLabels($0)} }
         let singleLabels = allLabels(ov.bentoRightStack).map { $0.stringValue }
         check(singleLabels.contains(where: { $0.contains("占今日全部调用") }), "Single model Bento must state 占今日全部调用")
@@ -1282,12 +1283,12 @@ import Cocoa
         ]
         ov.update(force: true)
         check(ov.rightBentoTitleLabel.stringValue == "今日活跃模型", "Zero model Bento title must remain 今日活跃模型")
-        check(ov.rightBentoCountBadge.title == "暂无调用", "Zero/inactive model Bento badge must show 暂无调用")
-        check(ov.bentoRightStack.arrangedSubviews.count == 2, "Empty state Bento must display exactly 2 symmetrical subrows")
+        check(ov.rightBentoCountBadge.stringValue == "暂无调用", "Zero/inactive model Bento label must show 暂无调用")
+        check(ov.bentoRightStack.arrangedSubviews.filter { $0.accessibilityRole() == .group }.count == 2, "Empty state Bento must display exactly 2 symmetrical subrows")
         let emptyLabels = allLabels(ov.bentoRightStack).map { $0.stringValue }
         check(emptyLabels.contains("今日暂无模型调用"), "Empty state Bento row 1 must show 今日暂无模型调用")
         check(emptyLabels.contains("模型用量明细"), "Empty state Bento row 2 must show 模型用量明细")
-        for box in ov.bentoRightStack.arrangedSubviews.compactMap({ $0 as? NSBox }) {
+        for box in ov.bentoRightStack.arrangedSubviews.filter({ $0.accessibilityRole() == .group }) {
             check(box.toolTip == nil || box.toolTip?.isEmpty == true, "Both empty state rows must be read-only without deep-link tooltip")
             check(box.accessibilityRole() == .group, "Both empty state rows must be accessible display groups, not buttons")
         }
@@ -1368,7 +1369,12 @@ import Cocoa
         let stableSettings = PreferencesController(app: assistant)
         let stableSettingsTexts = allTextValues(stableSettings.view)
         check(!stableSettingsTexts.contains { $0.localizedCaseInsensitiveContains("Insiders") || $0.contains("目标应用") }, "Settings UI must not display target application switcher or Insiders text")
+        check(stableSettingsTexts.contains("通用") && !stableSettingsTexts.contains("系统与存储"), "Settings UI must rename 系统与存储 to 通用")
         check(stableSettingsTexts.contains("刷新与同步") && !stableSettingsTexts.contains("配额与计价"), "Settings UI must rename 配额与计价 section to 刷新与同步")
+        check(findEnclosingBox(stableSettings.languagePopup) === findEnclosingBox(stableSettings.login), "Display language must live in the 通用 card")
+        check(findEnclosingBox(stableSettings.languagePopup) === findEnclosingBox(stableSettings.manageCacheBtn), "Storage & maintenance must live in the 通用 card alongside display language")
+        check(findEnclosingBox(stableSettings.languagePopup) !== findEnclosingBox(stableSettings.hudSwitch), "Display language must be moved out of the Antigravity 增强 card")
+        check(findEnclosingBox(stableSettings.translationSwitch) === findEnclosingBox(stableSettings.hudSwitch), "Interface localization switch must live in the Antigravity 增强 card alongside HUD")
         check(findEnclosingBox(stableSettings.dictionarySyncCheckBtn) === findEnclosingBox(stableSettings.pricingSyncCheckBtn), "Dictionary sync row must live in the 刷新与同步 card alongside pricing sync")
         check(findEnclosingBox(stableSettings.dictionarySyncCheckBtn) !== findEnclosingBox(stableSettings.hudSwitch), "Dictionary sync row must be moved out of the Antigravity 增强 card")
         check(stableSettings.manageCacheBtn.title == "管理存储…", "Storage settings row button must display 管理存储…")
@@ -1690,7 +1696,7 @@ import Cocoa
             assistant.configuration.value.starPromptDismissed = false
             assistant.configuration.value.starPromptShownVersions = []
             aboutPage.refreshStarButtonAppearance()
-            check(aboutPage.githubStarBtn.softAccentTint != nil, "About Star button must use warm accent before clicked")
+            check(aboutPage.githubStarBtn.softAccentTint == nil && aboutPage.githubStarBtn.image != nil, "About Star button must keep neutral chrome with warm gold star icon before clicked")
 
             // State 1: Available (not downloaded) -> pure release notes, no Star button
             assistant.updateManager.simulateRelease(sampleRelease)
@@ -1720,7 +1726,7 @@ import Cocoa
 
             // Clicking Star permanently hides CTA in sheet and softens About Star button
             assistant.recordStarPromptClicked(); pump()
-            check(assistant.configuration.value.starPromptDismissed == true && updateSheet.notesStarBtn.isHidden && aboutPage.githubStarBtn.softAccentTint == nil, "Clicking Star must permanently hide sheet CTA and soften About Star button")
+            check(assistant.configuration.value.starPromptDismissed == true && updateSheet.notesStarBtn.isHidden && aboutPage.githubStarBtn.softAccentTint == nil && aboutPage.githubStarBtn.image == nil, "Clicking Star must permanently hide sheet CTA and remove About Star glyph")
             updateSheet.closeSheet(); waitForSheetDetach(on: window, description: "UpdateSheetController close after pre-downloaded verification")
         }
 
@@ -1776,7 +1782,7 @@ import Cocoa
             "todayHourly": []
         ]
         assistant.overview!.updateReadinessMatrix()
-        check(assistant.overview!.todayPeakBadge.title == "24 小时分布" && assistant.overview!.rightBentoCountBadge.title == "暂无调用", "Overview idle badges must show 24 小时分布 and 暂无调用")
+        check(assistant.overview!.todayPeakBadge.stringValue == "24 小时分布" && assistant.overview!.rightBentoCountBadge.stringValue == "暂无调用", "Overview idle labels must show 24 小时分布 and 暂无调用")
         for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
             window.appearance = NSAppearance(named: appearance)
             window.contentView?.layoutSubtreeIfNeeded()
@@ -1809,11 +1815,11 @@ import Cocoa
         check((accPage.toggleCollapseAllButton as? DesignButton)?.isQuietAccessory == false, "AccountsPage 收起配额/展开配额 button must match global capsule button style")
         check(accPage.autoSwitchStatusBadge.title == "已停用", "Smart switch disabled state must retain 已停用 pill badge")
         let offSubtitle = accPage.policySubtitleLabel.stringValue
-        check(offSubtitle.contains("需手动确认切换"), "Standby advisor subtitle must clarify manual confirmation before switching: \(offSubtitle)")
+        check(!offSubtitle.contains("需手动确认切换") && offSubtitle == L10n.t("accounts.smart_switch.subtitle_inactive"), "Standby advisor disabled state must show short progressive-disclosure summary: \(offSubtitle)")
         accPage.autoSwitchToggle.state = .on
         accPage.updateAutoSwitchState()
         check(accPage.autoSwitchStatusBadge.title.hasPrefix("已启用"), "Smart switch enabled state must display 已启用 pill badge")
-        check(accPage.policySubtitleLabel.stringValue == offSubtitle, "Smart switch subtitle must stay consistent between ON and OFF states")
+        check(accPage.policySubtitleLabel.stringValue != offSubtitle && accPage.policySubtitleLabel.stringValue.contains("需手动确认切换"), "Smart switch enabled subtitle must expand full threshold & manual confirmation summary")
         accPage.autoSwitchToggle.state = .off
         accPage.updateAutoSwitchState()
         check(!accPage.toggleCollapseAllButton.isHidden && accPage.toggleCollapseAllButton.title == "收起配额", "AccountsPage header must show 收起配额 button when cards are expanded")
@@ -1927,7 +1933,11 @@ import Cocoa
         // Verify live global hot-switch to English across main window, more menu, and menu panel
         var enCaptures: [String] = []
         let enFontWindowSize = NSSize(width: 880, height: 580)
-        assistant.setGlobalLanguage("en"); pump()
+        assistant.setGlobalLanguage("en")
+        waitUntil(description: "setGlobalLanguage(en) callback") {
+            lastLanguageCommand == "en" && assistant.statusValue.translationEnabled == false
+        }
+        pump()
         check(lastLanguageCommand == "en", "setGlobalLanguage(en) must send language_set(en)")
         check(L10n.shared.currentLocale == "en" && assistant.configuration.value.appLanguage == "en", "setGlobalLanguage(en) must update L10n locale and configuration")
         check(assistant.statusValue.translationEnabled == false, "English mode must disable Antigravity translation injection")
@@ -2837,7 +2847,11 @@ import Cocoa
             }
             pump()
             check(window.activeSheetWindow === sheetObj.sheet, "P0-06: PricingSyncSheetController must attach before language switch")
-            assistant.setGlobalLanguage("en"); pump()
+            assistant.setGlobalLanguage("en")
+        waitUntil(description: "setGlobalLanguage(en) callback") {
+            lastLanguageCommand == "en" && assistant.statusValue.translationEnabled == false
+        }
+        pump()
             check(window.activeSheetWindow === sheetObj.sheet && sheetObj.closeBtn.target != nil, "P0-06: PricingSyncSheetController must stay retained and responsive across live language change")
             check(assistant.names == ["Overview", "Accounts", "Usage", "Settings", "About"], "P0-06: Background main window must re-localize while modal sheet stays open")
             sheetObj.closeBtn.performClick(nil); waitForSheetDetach(on: window, description: "P0-06 PricingSyncSheetController to detach")
@@ -2857,7 +2871,11 @@ import Cocoa
             check(window.activeSheetWindow == nil, "P0-06: AccountPolicySheet cancel must work after language switch")
 
             // P1-01, P1-21, P1-25, P1-27, P1-29 English assertions
-            assistant.setGlobalLanguage("en"); pump()
+            assistant.setGlobalLanguage("en")
+        waitUntil(description: "setGlobalLanguage(en) callback") {
+            lastLanguageCommand == "en" && assistant.statusValue.translationEnabled == false
+        }
+        pump()
             let updateBuild = assistant.updateManager.currentBuildDisplay
             check((Int(updateBuild) ?? 0) >= 10101, "P1-01: UpdateManager currentBuildDisplay fallback/build must be >= 10101 (got \(updateBuild))")
             let updaterScript = AppUpdateManager.buildDetachedUpdaterScript(myPid: 99999, workDirPath: "/tmp/gb-upd", i18nDirPath: "/tmp/gb-upd/i18n", appLanguage: "en")
@@ -2954,7 +2972,11 @@ import Cocoa
             enPricingSheet.show(in: window, payload: enPricingPayload)
             pump()
             check(enPricingSheet.retiredToggleBtn?.title == "▸ 已下架模型（2 款 · 仅用于历史账单核算）", "Live switch test starts in zh-Hans before switching to en")
-            assistant.setGlobalLanguage("en"); pump()
+            assistant.setGlobalLanguage("en")
+        waitUntil(description: "setGlobalLanguage(en) callback") {
+            lastLanguageCommand == "en" && assistant.statusValue.translationEnabled == false
+        }
+        pump()
             check(enPricingSheet.retiredToggleBtn?.title == "▸ Deprecated Models (2 · Historical Ledger Only)", "Live setGlobalLanguage(\"en\") must localize collapsed toggle title: \(enPricingSheet.retiredToggleBtn?.title ?? "nil")")
             enPricingSheet.retiredToggleBtn?.performClick(nil); pump()
             check(enPricingSheet.retiredToggleBtn?.title == "▾ Deprecated Models (2 · Historical Ledger Only)", "Expanded English toggle title must match spec: \(enPricingSheet.retiredToggleBtn?.title ?? "nil")")
@@ -3026,7 +3048,7 @@ import Cocoa
             func collectTextFields(_ v: NSView) -> [NSTextField] {
                 ((v as? NSTextField).map { [$0] } ?? []) + v.subviews.flatMap { collectTextFields($0) }
             }
-            let cards = orderedHostSheet.listStack.arrangedSubviews.compactMap { $0 as? DesignCardBox }
+            let cards = orderedHostSheet.listStack.arrangedSubviews.filter { $0.identifier?.rawValue == "pricing-model-row" }
             check(cards.count == 11, "Expected 11 model cards (got \(cards.count))")
             check(cards.allSatisfy { countPills(in: $0) <= 1 }, "Every pricing card must show at most 1 pill badge")
             check(countPills(in: cards[0]) == 0, "Confirmed available model card (gemini-4-neon) must show 0 pills for visual clarity")
@@ -3150,7 +3172,7 @@ import Cocoa
             check(!ultraDashTexts.contains(where: { $0.contains("Argon") || $0.contains("Carbon") || $0.contains("周期未知") }), "Ultra overview must not show Argon, Carbon, or 周期未知")
             check(ultraDash.trendTitleLabel.stringValue == "今日时段消耗" && ultraDash.trendTitleLabel.bounds.width >= 60, "Overview trend title must remain visible without collapsing to 0pt")
             check(ultraDash.trendDetailLabel.stringValue.hasPrefix("今日 ") && ultraDash.trendDetailLabel.bounds.width >= 110, "Overview trend detail subtitle must have enough horizontal room without truncating at 920px (got width=\(ultraDash.trendDetailLabel.bounds.width))")
-            check(ultraDash.todayPeakBadge.frame.minX > ultraDash.trendTitleLabel.frame.maxX + 8, "Overview peak pill badge must align to trailing edge after trend title")
+            check(ultraDash.todayPeakBadge.frame.minX > ultraDash.trendTitleLabel.frame.maxX + 8, "Overview peak caption must align to trailing edge after trend title")
             check(ultraDash.todayTrendChart.bounds.height > 100 && ultraDash.todayTrendChart.bounds.height <= 114.5, "Overview trend chart must cap vertical bar height at <= 114pt while keeping compact clarity (got \(ultraDash.todayTrendChart.bounds.height))")
 
             let proDash = DashboardPage(app: dashHost)
@@ -3297,8 +3319,8 @@ import Cocoa
                 window.contentView?.layoutSubtreeIfNeeded()
                 verifyOverviewHeaderGeometry(assistant.overview!, context: "1024x710-\(slug)")
                 tierMetricHeights[slug] = assistant.overview!.tokenMetricCard?.bounds.height ?? 0
-                tierModelCounts[slug] = assistant.overview!.bentoRightStack.arrangedSubviews.count
-                tierBadges[slug] = assistant.overview!.rightBentoCountBadge.title
+                tierModelCounts[slug] = assistant.overview!.bentoRightStack.arrangedSubviews.filter { $0.accessibilityRole() == .group }.count
+                tierBadges[slug] = assistant.overview!.rightBentoCountBadge.stringValue
                 try capture(window.contentView!, output.appendingPathComponent("verify-dark-overview-\(slug).png"))
             }
             let proMetricH = tierMetricHeights["pro"] ?? 0
@@ -3627,26 +3649,32 @@ import Cocoa
             assistant.showMessage("", error: false)
             assistant.setSafeRelaunchTestingHooks(nil)
 
-            // P2-03: Switching global language while in debug-port-missing keeps debug-port-missing synchronously when HUD is enabled (no banner flash), and transitions to paused only when both translation and HUD are disabled
+            // P2-03: Switching global language while in debug-port-missing never alters localization/debug-port-missing, while disabling localization transitions to paused only when HUD is disabled
             let dbgLangHost = Assistant(state: state.appendingPathComponent("dbg-lang-host"))
             dbgLangHost.configuration = try ConfigurationStore(state: dbgLangHost.state)
             dbgLangHost.bridge = BackendBridge(resources: state, state: dbgLangHost.state)
             dbgLangHost.reachable = true
             var dbgHudOn = true
+            var dbgLocOn = true
             var dbgCurrentLang = "zh-Hans"
             dbgLangHost.bridge.fixtureReply = { payload in
                 let cmd = payload["command"] as? String ?? ""
                 if cmd == "language_set" {
                     dbgCurrentLang = payload["language"] as? String ?? "zh-Hans"
+                } else if cmd == "pause" {
+                    dbgLocOn = false
+                } else if cmd == "resume" {
+                    dbgLocOn = true
                 }
-                if cmd == "language_set" || cmd == "status" {
+                if cmd == "language_set" || cmd == "pause" || cmd == "resume" || cmd == "status" {
                     let resolved = dbgCurrentLang == "en" ? "en" : "zh-Hans"
-                    let nextMode = (resolved == "en" && !dbgHudOn) ? "paused" : "debug-port-missing"
-                    return ["ok": true, "status": ["mode": nextMode, "running": true, "hudEnabled": dbgHudOn, "configuredLanguage": dbgCurrentLang, "locale": resolved, "translationEnabled": resolved != "en"], "tasks": [], "taskRevision": 0]
+                    let nextMode = (!dbgLocOn && !dbgHudOn) ? "paused" : "debug-port-missing"
+                    return ["ok": true, "status": ["mode": nextMode, "running": true, "hudEnabled": dbgHudOn, "configuredLanguage": dbgCurrentLang, "locale": resolved, "translationEnabled": dbgLocOn], "tasks": [], "taskRevision": 0]
                 }
                 return ["ok": true]
             }
             dbgLangHost.configuration.value.hudEnabled = true
+            dbgLangHost.configuration.value.translationEnabled = true
             dbgLangHost.statusValue = LiveStatus(["mode": "debug-port-missing", "running": true, "hudEnabled": true, "configuredLanguage": "zh-Hans", "locale": "zh-Hans", "translationEnabled": true])
             dbgLangHost.setGlobalLanguage("en")
             check(dbgLangHost.statusValue.mode == "debug-port-missing", "P2-03: setGlobalLanguage(en) with HUD enabled must preserve debug-port-missing synchronously without flashing paused")
@@ -5016,20 +5044,25 @@ import Cocoa
             check(UsagePage.scopeAccountShortLabel("verylongaccountname@example.invalid", others: []).count == 10 && UsagePage.scopeAccountShortLabel("verylongaccountname@example.invalid", others: []).hasSuffix("…"), "M2: scopeAccountShortLabel must cap at 10 chars with ellipsis")
             check(UsagePage.scopeEnvironmentShortLabel("demo-ssh-host") == "demo-ssh-ho…", "M2: scopeEnvironmentShortLabel must cap at 12 chars with ellipsis")
 
-            // 悬停柱状图回归断言：展示悬停详情行时，右侧「今日用量」标题顶边位置必须保持 0px 位移，不得被挤下一行
+            // 悬停柱状图回归断言：悬停仅更新柱顶胶囊（含完整日期与单位），不得新增外部行导致卡片高度或下方图表发生位移
             m2Window.contentView?.layoutSubtreeIfNeeded()
-            let titleBeforeHover = m2Usage.trendTitleLabel.convert(m2Usage.trendTitleLabel.bounds, to: m2Usage.view)
-            m2Usage.trendChart.onHoverPoint?(UsageTrendChartView.Point(label: "20时", tokens: 0, tooltipLabel: "今日 20:00", isFuture: true))
+            let chartBeforeHover = m2Usage.trendChart.convert(m2Usage.trendChart.bounds, to: m2Usage.view)
+            let donutBeforeHover = m2Usage.donutChart.convert(m2Usage.donutChart.bounds, to: m2Usage.view)
+            let hoverFuturePt = UsageTrendChartView.Point(label: "20时", tokens: 0, tooltipLabel: "今日 20:00", isFuture: true)
+            let hoverValuePt = UsageTrendChartView.Point(label: "12-04", tokens: 597_000_000, tooltipLabel: "2026-12-04", isFuture: false)
+            check(UsageTrendChartView.capsuleText(for: hoverFuturePt).contains("今日 20:00"), "Chart hover capsule must include full tooltipLabel for future point")
+            check(UsageTrendChartView.capsuleText(for: hoverValuePt).contains("2026-12-04") && UsageTrendChartView.capsuleText(for: hoverValuePt).contains("597M"), "Chart hover capsule must include full date and compact tokens")
+            m2Usage.trendChart.onHoverPoint?(hoverFuturePt)
             pump()
             m2Window.contentView?.layoutSubtreeIfNeeded()
-            let titleDuringHover = m2Usage.trendTitleLabel.convert(m2Usage.trendTitleLabel.bounds, to: m2Usage.view)
-            check(!m2Usage.trendHoverDetailLabel.isHidden, "Hovering trend chart point must show trendHoverDetailLabel")
-            check(abs(titleDuringHover.minY - titleBeforeHover.minY) <= 0.5, "Hovering trend bar must not shift trendTitleLabel vertically (before=\(titleBeforeHover.minY), during=\(titleDuringHover.minY))")
+            let chartDuringHover = m2Usage.trendChart.convert(m2Usage.trendChart.bounds, to: m2Usage.view)
+            let donutDuringHover = m2Usage.donutChart.convert(m2Usage.donutChart.bounds, to: m2Usage.view)
+            check(abs(chartDuringHover.minY - chartBeforeHover.minY) <= 0.5 && abs(donutDuringHover.minY - donutBeforeHover.minY) <= 0.5, "Hovering trend bar must cause 0px vertical shift for chart and lower cards")
             m2Usage.trendChart.onHoverPoint?(nil)
             pump()
             m2Window.contentView?.layoutSubtreeIfNeeded()
-            let titleAfterHover = m2Usage.trendTitleLabel.convert(m2Usage.trendTitleLabel.bounds, to: m2Usage.view)
-            check(abs(titleAfterHover.minY - titleBeforeHover.minY) <= 0.5, "Leaving trend bar must keep trendTitleLabel vertically anchored (before=\(titleBeforeHover.minY), after=\(titleAfterHover.minY))")
+            let donutAfterHover = m2Usage.donutChart.convert(m2Usage.donutChart.bounds, to: m2Usage.view)
+            check(abs(donutAfterHover.minY - donutBeforeHover.minY) <= 0.5, "Leaving trend bar must keep lower cards vertically anchored")
 
             let findViewById: (NSView, String) -> NSView? = { root, id in
                 var queue: [NSView] = [root]
@@ -6686,6 +6719,8 @@ import Cocoa
             w3Menu.selectTab(2, persist: false); pump()
             check(w3Menu.contextPill.isHidden && w3Menu.headerContextDivider.isHidden, "Wave3: MenuPanel Tab 2 must hide top bar contextPill and headerContextDivider")
             check(!w3Menu.accountsLocalOnlyNoteLabel.isHidden && w3Menu.accountsLocalOnlyNoteLabel.stringValue == "· 切换仅作用于本机", "Wave3: MenuPanel Tab 2 must show compact single-line local-only note")
+            check(w3Menu.expandedAccountIds.isEmpty, "Wave3: MenuPanel Tab 2 must start with all accounts collapsed")
+            w3Menu.toggleAccountExpanded("acc-a"); pump()
             let menuCards = w3Menu.accountsCardsStack.arrangedSubviews.compactMap { $0 as? MenuExpandableAccountCardView }
             let menuAlice = menuCards.first { $0.accountId == "acc-a" }
             let menuBob = menuCards.first { $0.accountId == "acc-b" }
@@ -8188,7 +8223,8 @@ import Cocoa
             pump()
             check(v130SummaryReqs.count == summaryCountBeforeSplit, "v1.3.0 D3: Effort toggle must redraw synchronously without extra usage_summary IPC")
             check(v130Usage.modelsCountLabel.stringValue == "2 项", "v1.3.0 D3: Split mode must show entry count '2 项' (got '\(v130Usage.modelsCountLabel.stringValue)')")
-            check(v130Usage.donutChart.slices.count == 2 && v130Usage.donutChart.slices.contains { $0.model.contains("(High)") } && v130Usage.donutChart.slices.contains { $0.model.contains("(XHigh)") }, "v1.3.0 D3: Effort split must expand donut slices with untranslated effort names")
+            check(findViewById(v130Usage.view, "usage-cost-effort-badge") == nil, "v1.3.1: API Cost Estimation header must not render redundant read-only effort badge")
+            check(v130Usage.donutChart.slices.count == 1, "v1.3.1: Effort toggle inside Model Usage must stay local and keep API Cost Estimation donut folded by base model")
             let splitModelRows = v130Usage.modelsBreakdownStack.arrangedSubviews.compactMap { $0 as? ModelUsageRow }
             check(splitModelRows.count == 2 && splitModelRows.allSatisfy { !$0.effortBadge.isHidden && !$0.speedLabel.isHidden }, "v1.3.0 D3/D4: Effort split rows must render untranslated effort badge and speed")
             if let v130Sticky {
@@ -8201,8 +8237,18 @@ import Cocoa
                 pump()
                 let yAfterScroll = v130Usage.scopeButton.convert(v130Usage.scopeButton.bounds, to: v130Win.contentView).origin.y
                 check(v130Sticky.contentView.bounds.origin.y > 10 && abs(yAfterScroll - yBeforeScroll) <= 0.5 && !v130Sticky.headerDivider.isHidden, "v1.3.1 D3: Sticky single-row header scopeButton Y must stay pinned on scroll and reveal headerDivider (scrollY=\(v130Sticky.contentView.bounds.origin.y), before=\(yBeforeScroll), after=\(yAfterScroll))")
+                check(v130Sticky.currentTopFeatherStrength >= 0.99, "ScrollEdge: Scrolled StickyHeaderScrollView must activate top feather (topFeather=\(v130Sticky.currentTopFeatherStrength))")
+                let maxScrollY = max(0, (v130Sticky.documentView?.frame.height ?? 0) - v130Sticky.contentView.bounds.height)
+                if maxScrollY > 40 {
+                    v130Sticky.contentView.scroll(to: NSPoint(x: 0, y: maxScrollY))
+                    v130Sticky.reflectScrolledClipView(v130Sticky.contentView)
+                    pump()
+                    check(v130Sticky.currentTopFeatherStrength >= 0.99 && v130Sticky.currentBottomFeatherStrength <= 0.01, "ScrollEdge: Bottom-scrolled StickyHeaderScrollView must keep top feather active and clear bottom feather (top=\(v130Sticky.currentTopFeatherStrength), bot=\(v130Sticky.currentBottomFeatherStrength))")
+                }
                 v130Sticky.contentView.scroll(to: .zero)
                 v130Sticky.reflectScrolledClipView(v130Sticky.contentView)
+                pump()
+                check(v130Sticky.currentTopFeatherStrength <= 0.01, "ScrollEdge: Top-rest StickyHeaderScrollView must keep top feather cleared")
                 v130Win.setContentSize(NSSize(width: 960, height: 680))
                 v130Sticky.layoutSubtreeIfNeeded()
             }
@@ -9225,9 +9271,11 @@ import Cocoa
             if let trendTitleStack = findViewById(qeUsage.view, "usage-trend-title-stack") {
                 let pillRect = qeUsage.quotaEstimateButton.convert(qeUsage.quotaEstimateButton.bounds, to: qeUsage.view)
                 let titleRect = trendTitleStack.convert(trendTitleStack.bounds, to: qeUsage.view)
-                let gap = titleRect.minX - pillRect.maxX
-                check(abs(pillRect.height - 20.0) <= 0.5, "QE: quotaEstimateButton height must be 20pt (got \(pillRect.height))")
-                check(gap >= 80.0, "QE: 880x580 EN UsagePage quotaEstimateButton must keep >=80pt gap from trendTitleStack (got \(gap)pt)")
+                let metricRect = qeUsage.totalTokensMetric.convert(qeUsage.totalTokensMetric.bounds, to: qeUsage.view)
+                let gap = pillRect.minX - metricRect.maxX
+                check(abs(pillRect.height - DesignDisclosureButton.pillHeight) <= 0.5, "QE: quotaEstimateButton height must be \(DesignDisclosureButton.pillHeight)pt (got \(pillRect.height))")
+                check(qeUsage.quotaEstimateButton.isDescendant(of: trendTitleStack) && titleRect.minX <= pillRect.minX + 0.5 && pillRect.maxX <= titleRect.maxX + 0.5, "QE: quotaEstimateButton must live inside top-right usage-trend-title-stack")
+                check(gap >= 80.0, "QE: 880x580 EN UsagePage quotaEstimateButton must keep >=80pt gap from totalTokensMetric (got \(gap)pt)")
             } else {
                 check(false, "QE: missing usage-trend-title-stack")
             }
@@ -9257,10 +9305,23 @@ import Cocoa
                     "QE: English sheet footnote must not clip (neededH=\(footNeededH) > boundsH=\(sheetCtrl.footnoteLabel.bounds.height))"
                 )
 
-                // 全局隐私遮挡同步（弹窗内不放置冗余独立遮挡开关，自动跟随全局隐私遮挡状态）
+                // 全局隐私遮挡同步（弹窗内不放置冗余独立遮挡开关，自动跟随全局隐私遮挡状态）；周期回归卡片标题、底部保留公式注脚
                 check(findViewById(sheetRoot, "quota-est-privacy-toggle") == nil, "QE: sheet must not render redundant standalone privacy toggle button")
                 check(findViewById(sheetRoot, "quota-est-info-btn") === sheetCtrl.infoButton, "QE: sheet must mount infoButton quota-est-info-btn")
+                check(findViewById(sheetRoot, "quota-est-section-5h") == nil && findViewById(sheetRoot, "quota-est-section-weekly") == nil, "QE: sheet must not render external cycle section headers")
+                check(findViewById(sheetRoot, "quota-est-inspect-claude:weekly") != nil, "QE: inspectable card must expose top-right window+chevron button")
+                var qeTooltipHits: [String] = []
+                func walkQETooltips(_ v: NSView) {
+                    if let tip = v.toolTip, !tip.isEmpty { qeTooltipHits.append(tip) }
+                    for child in v.subviews { walkQETooltips(child) }
+                }
+                walkQETooltips(sheetRoot)
+                check(qeTooltipHits.isEmpty, "QE: sheet must not attach hover tooltips (got \(qeTooltipHits))")
+                if let weeklyCard = findViewById(sheetRoot, "quota-est-card-claude:weekly") as? DesignCardBox {
+                    check(!weeklyCard.enablesHoverHighlight, "QE: card surface must remain calm without whole-card hover highlight")
+                }
                 check(sheetCtrl.footnoteLabel.stringValue.contains("“spend ÷ used %”"), "QE: EN sheet footnote must render quoted “spend ÷ used %” formula phrase (got '\(sheetCtrl.footnoteLabel.stringValue)')")
+                check(!sheetCtrl.subtitleLabel.stringValue.contains("100%"), "QE: EN sheet subtitle must stay concise without 100% projection tail (got '\(sheetCtrl.subtitleLabel.stringValue)')")
                 func verifyRulesPopoverLayout(_ controller: QuotaEquivalenceSheetController, label: String) {
                     guard let popView = controller.rulesPopover?.contentViewController?.view else {
                         check(false, "QE (\(label)): missing rulesPopover content view")
@@ -9271,15 +9332,24 @@ import Cocoa
                     popView.layoutSubtreeIfNeeded()
                     var cardBoxHits: [String] = []
                     var popAmbiguous: [String] = []
+                    var selectableFields: [String] = []
                     func walkPop(_ v: NSView) {
                         if v is DesignCardBox { cardBoxHits.append(String(describing: type(of: v))) }
                         if !v.isHidden && v.hasAmbiguousLayout { popAmbiguous.append(String(describing: type(of: v))) }
+                        if let tf = v as? NSTextField, tf.isSelectable {
+                            selectableFields.append(tf.stringValue)
+                        }
                         for child in v.subviews { walkPop(child) }
                     }
                     walkPop(popView)
                     check(cardBoxHits.isEmpty, "QE (\(label)): rulesPopover must not contain nested DesignCardBox glass frames (got \(cardBoxHits))")
                     check(popAmbiguous.isEmpty, "QE (\(label)): rulesPopover must have zero hasAmbiguousLayout (got \(popAmbiguous))")
-                    for idx in 0..<4 {
+                    check(selectableFields.isEmpty, "QE (\(label)): rulesPopover labels must disable isSelectable to prevent click font-size jump (got \(selectableFields))")
+                    let popTexts = allTextValues(popView)
+                    check(popTexts.contains(where: { $0.contains("$20") && $0.contains("10%") && $0.contains("$200") }), "QE (\(label)): rulesPopover formula example must use $20 / 10% / $200 (got \(popTexts))")
+                    check(!popTexts.contains(where: { $0.contains("5%–14%") || $0.contains("粗略估算") }), "QE (\(label)): rulesPopover must omit removed rough-estimate tier (got \(popTexts))")
+                    var detailMinXs: [CGFloat] = []
+                    for idx in 0..<3 {
                         if let pctField = findViewById(popView, "quota-est-rules-pct-\(idx)") as? NSTextField {
                             let neededW = ceil(pctField.intrinsicContentSize.width)
                             check(
@@ -9289,11 +9359,29 @@ import Cocoa
                         } else {
                             check(false, "QE (\(label)): missing quota-est-rules-pct-\(idx)")
                         }
+                        if let detailField = findViewById(popView, "quota-est-rules-detail-\(idx)") as? NSTextField {
+                            detailMinXs.append(detailField.convert(detailField.bounds, to: popView).minX)
+                        } else {
+                            check(false, "QE (\(label)): missing quota-est-rules-detail-\(idx)")
+                        }
+                    }
+                    if detailMinXs.count == 3 {
+                        check(abs(detailMinXs[0] - detailMinXs[1]) <= 0.5 && abs(detailMinXs[1] - detailMinXs[2]) <= 0.5, "QE (\(label)): all 3 tier description columns must left-align identically (minXs=\(detailMinXs))")
                     }
                 }
                 sheetCtrl.openRulesPopover(highlight: .tiers)
                 check(sheetCtrl.rulesPopover != nil && sheetCtrl.activeRulesSection == .tiers, "QE: openRulesPopover(highlight: .tiers) must activate rulesPopover with .tiers highlight")
                 verifyRulesPopoverLayout(sheetCtrl, label: "EN")
+                // 同一锚点再点一次必须收起（含模拟 .transient 先关闭后的防反弹）
+                sheetCtrl.toggleRulesPopover(highlight: .tiers, relativeTo: sheetCtrl.infoButton)
+                check(sheetCtrl.rulesPopover == nil, "QE: second toggleRulesPopover on same anchor must dismiss popover")
+                sheetCtrl.openRulesPopover(highlight: .tiers, relativeTo: sheetCtrl.infoButton)
+                if let activePop = sheetCtrl.rulesPopover {
+                    sheetCtrl.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: activePop))
+                }
+                sheetCtrl.toggleRulesPopover(highlight: .tiers, relativeTo: sheetCtrl.infoButton)
+                check(sheetCtrl.rulesPopover == nil, "QE: transient mouseDown close followed by mouseUp toggle on same anchor must stay collapsed")
+                sheetCtrl.openRulesPopover(highlight: .tiers)
                 sheetCtrl.sheet.onCancelOperation?()
                 pump(0.02)
                 check(sheetCtrl.rulesPopover == nil && sheetCtrl.sheet.sheetParent === qeWin, "QE: first Escape must dismiss rulesPopover while keeping sheet open")
@@ -9338,7 +9426,8 @@ import Cocoa
                 ])
                 if let cardView = findViewById(roughPartialSheet.sheet.contentView!, "quota-est-card-claude:5h") {
                     let cardTexts = allTextValues(cardView)
-                    check(cardTexts.contains(where: { $0.contains("≥ $4.50 ÷ 9%") && $0.contains(L10n.t("usage.quota_est.rough_cue")) }), "QE: partial+rough card footer must include both ≥ prefix and rough_cue (got \(cardTexts))")
+                    check(cardTexts.contains(where: { $0.contains("已用 9%") && $0.contains("≥ $4.50") }), "QE: partial-pricing card measured row must include used % and ≥ spend (got \(cardTexts))")
+                    check(!cardTexts.contains(where: { $0.contains(L10n.t("usage.quota_est.badge.rough")) || $0.contains(L10n.t("usage.quota_est.rough_cue")) }), "QE: card must not display redundant rough badge or rough_cue (got \(cardTexts))")
                     check(cardTexts.contains(where: { $0.contains("缓存命中") }), "QE: zh ready card must render 缓存命中 copy (got \(cardTexts))")
                 } else {
                     check(false, "QE: missing quota-est-card-claude:5h for partial+rough assertion")
@@ -9364,13 +9453,22 @@ import Cocoa
                     }
                     walkZhPop(zhPopView)
                     check(zhCardHits == 0 && zhPopAmbiguous == 0, "QE (ZH): rulesPopover must avoid nested DesignCardBox (\(zhCardHits)) and ambiguous layout (\(zhPopAmbiguous))")
-                    for idx in 0..<4 {
+                    var zhDetailMinXs: [CGFloat] = []
+                    for idx in 0..<3 {
                         if let pctField = findViewById(zhPopView, "quota-est-rules-pct-\(idx)") as? NSTextField {
                             let neededW = ceil(pctField.intrinsicContentSize.width)
                             check(pctField.bounds.width >= neededW - 0.5, "QE (ZH): tier pct '\(pctField.stringValue)' must not clip (boundsW=\(pctField.bounds.width) < neededW=\(neededW))")
                         } else {
                             check(false, "QE (ZH): missing quota-est-rules-pct-\(idx)")
                         }
+                        if let detailField = findViewById(zhPopView, "quota-est-rules-detail-\(idx)") as? NSTextField {
+                            zhDetailMinXs.append(detailField.convert(detailField.bounds, to: zhPopView).minX)
+                        } else {
+                            check(false, "QE (ZH): missing quota-est-rules-detail-\(idx)")
+                        }
+                    }
+                    if zhDetailMinXs.count == 3 {
+                        check(abs(zhDetailMinXs[0] - zhDetailMinXs[1]) <= 0.5 && abs(zhDetailMinXs[1] - zhDetailMinXs[2]) <= 0.5, "QE (ZH): all 3 tier description columns must left-align identically (minXs=\(zhDetailMinXs))")
                     }
                 } else {
                     check(false, "QE (ZH): missing rulesPopover content view")
@@ -9857,8 +9955,8 @@ import Cocoa
                 uiWin.contentView = uiUsage.view
                 uiWin.contentView?.layoutSubtreeIfNeeded()
 
-                check(uiUsage.requestDetailsButton is UsageCardActionPillButton && uiUsage.quotaEstimateButton is UsageCardActionPillButton, "UI-Polish#1 (\(locale)): requestDetailsButton and quotaEstimateButton must share UsageCardActionPillButton")
-                check(abs(uiUsage.requestDetailsButton.bounds.height - 20.0) <= 0.5 && abs(uiUsage.quotaEstimateButton.bounds.height - 20.0) <= 0.5, "UI-Polish#1 (\(locale)): both action pills must keep 20pt height (req=\(uiUsage.requestDetailsButton.bounds.height), est=\(uiUsage.quotaEstimateButton.bounds.height))")
+                check(uiUsage.requestDetailsButton is DesignDisclosureButton && uiUsage.quotaEstimateButton is DesignDisclosureButton, "UI-Polish#1 (\(locale)): requestDetailsButton and quotaEstimateButton must share DesignDisclosureButton")
+                check(abs(uiUsage.requestDetailsButton.bounds.height - DesignDisclosureButton.pillHeight) <= 0.5 && abs(uiUsage.quotaEstimateButton.bounds.height - DesignDisclosureButton.pillHeight) <= 0.5, "UI-Polish#1 (\(locale)): both disclosure pills must keep \(DesignDisclosureButton.pillHeight)pt height (req=\(uiUsage.requestDetailsButton.bounds.height), est=\(uiUsage.quotaEstimateButton.bounds.height))")
                 let expectedReqTitle = locale == "en" ? "Request Log" : "请求明细"
                 check(uiUsage.requestDetailsButton.title == expectedReqTitle && !uiUsage.requestDetailsButton.title.contains("…"), "UI-Polish#1 (\(locale)): requestDetailsButton title must match '\(expectedReqTitle)' without ellipsis (got '\(uiUsage.requestDetailsButton.title)')")
 
@@ -10494,6 +10592,42 @@ import Cocoa
             assistant.statusValue = prevStatusForS1
             assistant.reachable = prevReachableForS1
             s1Prefs.update()
+        }
+
+        // D10: 第三方配额池自适应（仅 Claude 账号隐藏 GPT 文案与 OpenAI 图标，含 GPT 账号自动恢复 Claude/GPT 与双图标）
+        do {
+            _ = L10n.shared.setLanguage("zh-Hans", notify: false)
+            let claudeOnlyAcc: [String: Any] = [
+                "id": "d10-claude-only",
+                "email": "d10-claude@example.invalid",
+                "subscription_tier": "ULTRA",
+                "quotaGroups": [
+                    ["key": "gemini", "displayName": "Gemini", "summaryLabel": "Gemini", "brands": ["gemini"], "isStandalone": false, "availability": "available", "quotaState": "known", "windows": [["id": "5h", "period": "5h", "label": "5 小时", "known": true, "remaining": 0.90, "stale": false]]],
+                    ["key": "claude", "displayName": "Claude", "summaryLabel": "Claude", "brands": ["claude"], "isStandalone": false, "availability": "available", "quotaState": "known", "windows": [["id": "5h", "period": "5h", "label": "5 小时", "known": true, "remaining": 0.82, "stale": false], ["id": "weekly", "period": "weekly", "label": "每周", "known": true, "remaining": 0.70, "stale": false]]]
+                ]
+            ]
+            let claudeOnlyContract = QuotaPresentation.contract(claudeOnlyAcc)
+            let claudeGroup = claudeOnlyContract.displayGroups.first { $0.key == "claude" }
+            check(claudeGroup?.displayName == "Claude" && claudeGroup?.brands == ["claude"], "D10: Claude-only account must keep single Claude title and icon brand")
+            let claudeOnlySummary = QuotaPresentation.menuAccountSummary(claudeOnlyAcc)
+            check(claudeOnlySummary.contains("Claude") && !claudeOnlySummary.contains("GPT"), "D10: Claude-only summary must omit GPT")
+            let claudeOnlyChoices = QuotaPresentation.monitoredScopeChoices(for: claudeOnlyAcc).filter { !$0.isSeparator }.map(\.title)
+            check(claudeOnlyChoices.contains("Claude") && !claudeOnlyChoices.contains("Claude/GPT"), "D10: Policy scope popup must adapt to Claude when GPT is absent")
+            let claudeOnlySub = QuotaPresentation.monitoredScopeSubtitle(for: "claude", activeAccount: claudeOnlyAcc)
+            check(claudeOnlySub.contains("Claude") && !claudeOnlySub.contains("GPT"), "D10: Claude policy subtitle must omit GPT when GPT is absent")
+
+            let dualAcc: [String: Any] = [
+                "id": "d10-dual",
+                "email": "d10-dual@example.invalid",
+                "subscription_tier": "PRO",
+                "quotaGroups": [
+                    ["key": "claude", "displayName": "Claude/GPT", "summaryLabel": "Claude/GPT", "brands": ["claude", "gpt"], "isStandalone": false, "availability": "available", "quotaState": "known", "windows": [["id": "5h", "period": "5h", "label": "5 小时", "known": true, "remaining": 0.80, "stale": false]]]
+                ]
+            ]
+            let dualGroup = QuotaPresentation.contract(dualAcc).displayGroups.first { $0.key == "claude" }
+            check(dualGroup?.displayName == "Claude/GPT" && dualGroup?.brands == ["claude", "openai"], "D10: Account with both Claude and GPT must preserve Claude/GPT and dual brands")
+            let dualChoices = QuotaPresentation.monitoredScopeChoices(for: dualAcc).filter { !$0.isSeparator }.map(\.title)
+            check(dualChoices.contains("Claude/GPT"), "D10: Policy scope popup must show Claude/GPT when both brands exist")
         }
 
         let result:[String:Any] = ["stableOnlySelectionPassed":true,"nativeLayouts":captures.count,"captures":captures,"enCaptures":enCaptures,"enExtraCaptures":enExtraCaptures,"menuCaptures":6,"safeSwitchSharedFlowPassed":true,"emailWidthPassed":true,"partialPricingPassed":true,"headlessNoVisibleWindowLeaksPassed":true,"nativeAssertions":assertionCount,"scope":"isolated synthetic AppKit fixture; not installed-app acceptance"]

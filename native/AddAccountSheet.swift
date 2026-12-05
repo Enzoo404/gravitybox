@@ -123,9 +123,10 @@ final class AddAccountSheet: NSObject {
                 v.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
                 fillWidth(v, in: textCol)
             }
-            let row = horizontal([iconBadge(icon, tint: Design.blue, size: 30), textCol, actionButton], spacing: 12)
+            let row = horizontal([iconBadge(icon, tint: Design.GlassIconTone.blue.color, size: 30), textCol, actionButton], spacing: 12)
             row.alignment = .centerY
             let card = group([row], inset: 12)
+            card.cornerRadius = Design.Radius.card
             card.setContentHuggingPriority(.required, for: .vertical)
             card.setContentCompressionResistancePriority(.required, for: .vertical)
             return (card, titleLbl, subLbl)
@@ -185,7 +186,7 @@ final class AddAccountSheet: NSObject {
         status.setContentCompressionResistancePriority(.required, for: .vertical)
         feedback = horizontal([spinner, status], spacing: 8)
         feedback.isHidden = true
-        let headerBadge = iconBadge("person.badge.plus", tint: Design.blue, size: 32)
+        let headerBadge = iconBadge("person.badge.plus", tint: Design.GlassIconTone.blue.color, size: 32)
         let headerTitle = text(L10n.t("add_account.title", fallback: "管理账号"), size: 16, weight: .semibold, color: .labelColor)
         headerTitleLabel = headerTitle
         let headerRow = horizontal([headerBadge, headerTitle, flexibleSpace()], spacing: 10)

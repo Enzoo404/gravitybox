@@ -448,16 +448,8 @@ export function AccountsPage() {
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
           <div
-            className="gb-icon-badge"
-            style={
-              autoSwitchConfig.enabled
-                ? { background: 'var(--blue-soft)', border: '0.5px solid var(--blue-border)', color: 'var(--blue)' }
-                : {
-                    background: 'var(--pill-neutral-bg)',
-                    border: '0.5px solid var(--pill-neutral-border)',
-                    color: 'var(--pill-neutral-text)',
-                  }
-            }
+            className={`gb-icon-well ${autoSwitchConfig.enabled ? 'gb-icon-well--blue' : 'gb-icon-well--slate'}`}
+            style={{ width: 28, height: 28, borderRadius: 7.5 }}
           >
             <RefreshCw size={14} />
           </div>
@@ -471,11 +463,13 @@ export function AccountsPage() {
               </span>
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
-              {t('accounts.smart_switch.subtitle', {
-                monitored: monitoredLabel,
-                threshold: autoSwitchConfig.reserve_percentage,
-                min: autoSwitchConfig.candidate_min_percentage,
-              })}
+              {autoSwitchConfig.enabled
+                ? t('accounts.smart_switch.subtitle', {
+                    monitored: monitoredLabel,
+                    threshold: autoSwitchConfig.reserve_percentage,
+                    min: autoSwitchConfig.candidate_min_percentage,
+                  })
+                : t('accounts.smart_switch.subtitle_inactive')}
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>

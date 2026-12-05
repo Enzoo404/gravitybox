@@ -70,6 +70,13 @@ import {
 } from './usage-scanner.js';
 import { buildPricingWarningCodes, buildUsageSummaryReport } from './usage-report.js';
 import { computeUsageEventsDigest, queryInMemoryUsageEventsPage } from './usage-events-query.js';
+import {
+  extractQuotaCycleSnapshots,
+  type QuotaCycleObservationInput,
+  type QuotaCycleSnapshotInput,
+  type QuotaCycleSnapshotQueryOptions,
+  type QuotaCycleSnapshotRow,
+} from './quota-cycle-snapshots.js';
 
 export {
   normalizeEventEnvironment,
@@ -113,6 +120,13 @@ export class UsageStatsManager {
   private pricingMutation?: Promise<unknown>;
   private pricingRevalueApplying?: Promise<void>;
   private ledgerSaveQueue: Promise<unknown> = Promise.resolve();
+  private quotaSnapshotDedupCache = new Map<string, {
+    minRemainingPct: number;
+    latestRemainingPct: number;
+    subscriptionTier: string;
+    accountId: string;
+    lastPersistedAtMs: number;
+  }>();
   private discoveryErrors: NonNullable<TokenUsageSummary['database_diagnostics']> = [];
   private periodKey = '';
   private pricingWarnings:string[]=[];
@@ -3290,5 +3304,92 @@ export class UsageStatsManager {
     }
     this.pruneSnapshots();
     return summary;
+  }
+
+  /**
+   * 静默记录单次实时配额周期快照至本地 SQLite (`quota_cycle_snapshots`)。
+   * 仅被动消费已有新鲜 live 配额观测，带内存去重节流且异常静默隔离，绝不影响主流程。
+   */
+  async recordQuotaCycleObservation(
+    input: QuotaCycleObservationInput,
+  ): Promise<{ recorded: number; skipped: number }> {
+    if (this.ledgerCorrupt) return { recorded: 0, skipped: 0 };
+    let candidates: QuotaCycleSnapshotInput[];
+    try {
+      candidates = extractQuotaCycleSnapshots(input);
+    } catch {
+      return { recorded: 0, skipped: 0 };
+    }
+    if (candidates.length === 0) return { recorded: 0, skipped: 0 };
+
+    const nowMs = typeof input.nowMs === 'number' && Number.isFinite(input.nowMs) && input.nowMs > 0
+      ? input.nowMs
+      : Date.now();
+    const HEARTBEAT_MS = 10 * 60_000;
+    const toPersist: QuotaCycleSnapshotInput[] = [];
+    const rollbackEntries: Array<[string, {
+      minRemainingPct: number;
+      latestRemainingPct: number;
+      subscriptionTier: string;
+      accountId: string;
+      lastPersistedAtMs: number;
+    } | undefined]> = [];
+
+    for (const item of candidates) {
+      const prev = this.quotaSnapshotDedupCache.get(item.snapshot_key);
+      const shouldPersist = !prev
+        || item.remaining_pct < prev.minRemainingPct - 0.005
+        || Math.abs(item.remaining_pct - prev.latestRemainingPct) >= 0.01
+        || (item.subscription_tier !== '' && item.subscription_tier !== prev.subscriptionTier)
+        || (item.account_id !== '' && item.account_id !== prev.accountId)
+        || (nowMs - prev.lastPersistedAtMs >= HEARTBEAT_MS);
+      if (!shouldPersist) continue;
+
+      rollbackEntries.push([item.snapshot_key, prev]);
+      this.quotaSnapshotDedupCache.set(item.snapshot_key, {
+        minRemainingPct: prev ? Math.min(prev.minRemainingPct, item.remaining_pct) : item.remaining_pct,
+        latestRemainingPct: item.remaining_pct,
+        subscriptionTier: item.subscription_tier || prev?.subscriptionTier || '',
+        accountId: item.account_id || prev?.accountId || '',
+        lastPersistedAtMs: nowMs,
+      });
+      toPersist.push(item);
+    }
+
+    if (this.quotaSnapshotDedupCache.size > 2000) {
+      let toDelete = this.quotaSnapshotDedupCache.size - 1000;
+      for (const key of this.quotaSnapshotDedupCache.keys()) {
+        this.quotaSnapshotDedupCache.delete(key);
+        if (--toDelete <= 0) break;
+      }
+    }
+
+    const skipped = candidates.length - toPersist.length;
+    if (toPersist.length === 0) return { recorded: 0, skipped };
+
+    const runWrite = async () => {
+      const res = await this.ledger.recordQuotaCycleSnapshots(toPersist);
+      return res.recorded;
+    };
+    const queued = this.ledgerSaveQueue.catch(() => {}).then(runWrite);
+    this.ledgerSaveQueue = queued.catch(() => {});
+    try {
+      const recorded = await queued;
+      return { recorded, skipped };
+    } catch {
+      for (const [key, prev] of rollbackEntries) {
+        if (prev) this.quotaSnapshotDedupCache.set(key, prev);
+        else this.quotaSnapshotDedupCache.delete(key);
+      }
+      return { recorded: 0, skipped };
+    }
+  }
+
+  async getQuotaCycleSnapshots(options?: QuotaCycleSnapshotQueryOptions): Promise<QuotaCycleSnapshotRow[]> {
+    try {
+      return await this.ledger.loadQuotaCycleSnapshots(options);
+    } catch {
+      return [];
+    }
   }
 }

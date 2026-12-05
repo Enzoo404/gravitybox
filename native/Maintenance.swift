@@ -208,7 +208,6 @@ final class CachePage: NSObject, NSPopoverDelegate {
 
         restoreLatestButton = button(L10n.t("maintenance.simple.btn_undo"), target: nil, action: #selector(restoreLatestSnapshot))
         restoreLatestButton.controlSize = .small
-        restoreLatestButton.bezelColor = Design.blue
         restoreLatestButton.isHidden = true
 
         openTrashButton = button(L10n.t("maintenance.simple.btn_show_finder"), target: nil, action: #selector(openTrashFolder))
@@ -216,7 +215,6 @@ final class CachePage: NSObject, NSPopoverDelegate {
 
         sheetDoneButton = button(L10n.t("maintenance.btn.done"), target: nil, action: #selector(MaintenanceSheetController.closeSheet))
         sheetDoneButton.controlSize = .regular
-        sheetDoneButton.bezelColor = Design.blue
         sheetDoneButton.keyEquivalent = "\r"
         sheetDoneButton.isHidden = true
 

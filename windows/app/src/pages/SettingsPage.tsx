@@ -523,18 +523,15 @@ export function SettingsPage() {
         <h1 className="gb-page-title">{t('settings.title')}</h1>
       </div>
 
-      {/* Section 1: Antigravity Enhancements */}
+      {/* Section 1: General */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', paddingLeft: 2 }}>
-          {t('settings.section.enhance')}
+          {t('settings.section.general')}
         </div>
         <div className="gb-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 13 }}>
           {/* Display Language */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div
-              className="gb-icon-badge"
-              style={{ background: 'var(--success-soft)', border: '0.5px solid var(--success-border)', color: 'var(--success)' }}
-            >
+            <div className="gb-icon-badge gb-icon-well gb-icon-well--emerald">
               <Globe size={14} />
             </div>
             <div style={{ flex: 1, minWidth: 0 }}>
@@ -558,18 +555,116 @@ export function SettingsPage() {
 
           <div className="gb-divider" />
 
-          {/* Interface Bilingual Hot Localization Toggle */}
+          {/* Appearance Theme */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div
-              className="gb-icon-badge"
-              style={{ background: 'var(--blue-soft)', border: '0.5px solid var(--blue-border)', color: 'var(--blue)' }}
-            >
-              <Languages size={14} />
+            <div className="gb-icon-badge gb-icon-well gb-icon-well--indigo">
+              <SunMoon size={14} />
             </div>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 13, fontWeight: 600 }}>
-                {t('settings.translation.title')}
+                {locale === 'en' ? 'Appearance Theme' : '外观主题'}
               </div>
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
+                {locale === 'en'
+                  ? 'Follow Windows 11 system appearance or switch manually'
+                  : '跟随 Windows 11 系统深浅色模式或手动切换'}
+              </div>
+            </div>
+            <select
+              className="gb-select"
+              style={{ minWidth: 128 }}
+              aria-label={locale === 'en' ? 'Appearance Theme' : '外观主题'}
+              value={themeMode}
+              onChange={(e) => void setThemeMode(e.target.value as ThemeMode)}
+            >
+              <option value="system">{t('language.system')}</option>
+              <option value="light">{locale === 'en' ? 'Light' : '浅色'}</option>
+              <option value="dark">{locale === 'en' ? 'Dark' : '深色'}</option>
+            </select>
+          </div>
+
+          <div className="gb-divider" />
+
+          {/* Launch at Windows Login */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div className="gb-icon-badge gb-icon-well gb-icon-well--slate">
+              <Power size={14} />
+            </div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.login.title')}</div>
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
+                {t('settings.login.subtitle')}
+              </div>
+            </div>
+            <ToggleSwitch
+              checked={autostartOn}
+              disabled={autostartBusy}
+              onChange={(next) => void handleToggleAutostart(next)}
+              ariaLabel={t('settings.login.title')}
+            />
+          </div>
+
+          <div className="gb-divider" />
+
+          {/* Auto-Open Antigravity on Launch - v1.2.0 */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div className="gb-icon-badge gb-icon-well gb-icon-well--teal">
+              <Rocket size={14} />
+            </div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.launch_antigravity.title')}</div>
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
+                {t('settings.launch_antigravity.subtitle')}
+              </div>
+            </div>
+            <ToggleSwitch
+              checked={config.launchAntigravityOnStart}
+              onChange={(next) => void updateConfig({ launchAntigravityOnStart: next })}
+              ariaLabel={t('settings.launch_antigravity.title')}
+            />
+          </div>
+
+          <div className="gb-divider" />
+
+          {/* Storage & Maintenance */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div className="gb-icon-badge gb-icon-well gb-icon-well--amber">
+              <HardDrive size={14} />
+            </div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                <span style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.storage.title')}</span>
+                {storageBadge && <span className={`gb-pill ${storageBadge.cls}`}>{storageBadge.label}</span>}
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
+                {storageSubtitle}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="gb-btn gb-btn-sm"
+              disabled={!reachable}
+              onClick={() => setMaintenanceOpen(true)}
+            >
+              {t('settings.storage.manage_btn')}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Section 2: Antigravity Enhancements */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', paddingLeft: 2 }}>
+          {t('settings.section.enhance')}
+        </div>
+        <div className="gb-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 13 }}>
+          {/* Interface Localization Toggle */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div className="gb-icon-badge gb-icon-well gb-icon-well--blue">
+              <Languages size={14} />
+            </div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.translation.title')}</div>
               <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
                 {isNativeUpstream
                   ? t('settings.translation.native_upstream', { locale: status.upstreamLocale || 'zh' })
@@ -590,10 +685,7 @@ export function SettingsPage() {
 
           {/* Session HUD */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div
-              className="gb-icon-badge"
-              style={{ background: 'rgba(99, 102, 241, 0.13)', border: '0.5px solid rgba(99, 102, 241, 0.28)', color: '#6366f1' }}
-            >
+            <div className="gb-icon-badge gb-icon-well gb-icon-well--indigo">
               <BarChart3 size={14} />
             </div>
             <div style={{ flex: 1, minWidth: 0 }}>
@@ -615,10 +707,7 @@ export function SettingsPage() {
           {/* Proxy Forwarding (No TUN) - v1.2.0 */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-              <div
-                className="gb-icon-badge"
-                style={{ background: 'var(--blue-soft)', border: '0.5px solid var(--blue-border)', color: 'var(--blue)' }}
-              >
+              <div className="gb-icon-badge gb-icon-well gb-icon-well--blue">
                 <Network size={14} />
               </div>
               <div style={{ flex: 1, minWidth: 0 }}>
@@ -698,43 +787,10 @@ export function SettingsPage() {
               </div>
             )}
           </div>
-
-          <div className="gb-divider" />
-
-          {/* Appearance Theme */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div
-              className="gb-icon-badge"
-              style={{ background: 'rgba(139, 92, 246, 0.13)', border: '0.5px solid rgba(139, 92, 246, 0.28)', color: '#8b5cf6' }}
-            >
-              <SunMoon size={14} />
-            </div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>
-                {locale === 'en' ? 'Appearance Theme' : '外观主题'}
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                {locale === 'en'
-                  ? 'Follow Windows 11 system appearance or switch manually'
-                  : '跟随 Windows 11 系统深浅色模式或手动切换'}
-              </div>
-            </div>
-            <select
-              className="gb-select"
-              style={{ minWidth: 128 }}
-              aria-label={locale === 'en' ? 'Appearance Theme' : '外观主题'}
-              value={themeMode}
-              onChange={(e) => void setThemeMode(e.target.value as ThemeMode)}
-            >
-              <option value="system">{t('language.system')}</option>
-              <option value="light">{locale === 'en' ? 'Light' : '浅色'}</option>
-              <option value="dark">{locale === 'en' ? 'Dark' : '深色'}</option>
-            </select>
-          </div>
         </div>
       </div>
 
-      {/* Section 2: Refresh & Sync */}
+      {/* Section 3: Refresh & Sync */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', paddingLeft: 2 }}>
           {t('settings.section.refresh_sync')}
@@ -742,10 +798,7 @@ export function SettingsPage() {
         <div className="gb-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 13 }}>
           {/* Quota Refresh Interval */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div
-              className="gb-icon-badge"
-              style={{ background: 'var(--blue-soft)', border: '0.5px solid var(--blue-border)', color: 'var(--blue)' }}
-            >
+            <div className="gb-icon-badge gb-icon-well gb-icon-well--blue">
               <RotateCw size={14} />
             </div>
             <div style={{ flex: 1, minWidth: 0 }}>
@@ -779,10 +832,7 @@ export function SettingsPage() {
 
           {/* Auto-Sync Pricing Feed */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div
-              className="gb-icon-badge"
-              style={{ background: 'var(--blue-soft)', border: '0.5px solid var(--blue-border)', color: 'var(--blue)' }}
-            >
+            <div className="gb-icon-badge gb-icon-well gb-icon-well--teal">
               <DollarSign size={14} />
             </div>
             <div style={{ flex: 1, minWidth: 0 }}>
@@ -816,14 +866,7 @@ export function SettingsPage() {
 
               {/* Auto-Sync Localization Dictionary */}
               <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <div
-                  className="gb-icon-badge"
-                  style={{
-                    background: 'var(--blue-soft)',
-                    border: '0.5px solid var(--blue-border)',
-                    color: 'var(--blue)',
-                  }}
-                >
+                <div className="gb-icon-badge gb-icon-well gb-icon-well--emerald">
                   <BookOpen size={14} />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
@@ -884,12 +927,7 @@ export function SettingsPage() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
               <div
-                className="gb-icon-badge"
-                style={{
-                  background: onlineSshCount > 0 ? 'var(--success-soft)' : 'var(--subcard)',
-                  border: `0.5px solid ${onlineSshCount > 0 ? 'var(--success-border)' : 'var(--border-strong)'}`,
-                  color: onlineSshCount > 0 ? 'var(--success)' : 'var(--text-secondary)',
-                }}
+                className={`gb-icon-badge gb-icon-well ${onlineSshCount > 0 ? 'gb-icon-well--emerald' : 'gb-icon-well--slate'}`}
               >
                 <Server size={14} />
               </div>
@@ -993,88 +1031,6 @@ export function SettingsPage() {
                 ))}
               </div>
             )}
-          </div>
-        </div>
-      </div>
-
-      {/* Section 3: System & Storage */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', paddingLeft: 2 }}>
-          {t('settings.section.system_storage')}
-        </div>
-        <div className="gb-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 13 }}>
-          {/* Launch at Windows Login */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div
-              className="gb-icon-badge"
-              style={{ background: 'var(--subcard)', border: '0.5px solid var(--border-strong)', color: 'var(--text-secondary)' }}
-            >
-              <Power size={14} />
-            </div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.login.title')}</div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                {t('settings.login.subtitle')}
-              </div>
-            </div>
-            <ToggleSwitch
-              checked={autostartOn}
-              disabled={autostartBusy}
-              onChange={(next) => void handleToggleAutostart(next)}
-              ariaLabel={t('settings.login.title')}
-            />
-          </div>
-
-          <div className="gb-divider" />
-
-          {/* Auto-Open Antigravity on Launch - v1.2.0 */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div
-              className="gb-icon-badge"
-              style={{ background: 'rgba(13, 148, 136, 0.12)', border: '0.5px solid rgba(13, 148, 136, 0.25)', color: '#0d9488' }}
-            >
-              <Rocket size={14} />
-            </div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.launch_antigravity.title')}</div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                {t('settings.launch_antigravity.subtitle')}
-              </div>
-            </div>
-            <ToggleSwitch
-              checked={config.launchAntigravityOnStart}
-              onChange={(next) => void updateConfig({ launchAntigravityOnStart: next })}
-              ariaLabel={t('settings.launch_antigravity.title')}
-            />
-          </div>
-
-          <div className="gb-divider" />
-
-          {/* Storage & Maintenance */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div
-              className="gb-icon-badge"
-              style={{ background: 'var(--warning-soft)', border: '0.5px solid var(--warning-border)', color: 'var(--warning)' }}
-            >
-              <HardDrive size={14} />
-            </div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-                <span style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.storage.title')}</span>
-                {storageBadge && <span className={`gb-pill ${storageBadge.cls}`}>{storageBadge.label}</span>}
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                {storageSubtitle}
-              </div>
-            </div>
-            <button
-              type="button"
-              className="gb-btn gb-btn-sm"
-              disabled={!reachable}
-              onClick={() => setMaintenanceOpen(true)}
-            >
-              {t('settings.storage.manage_btn')}
-            </button>
           </div>
         </div>
       </div>

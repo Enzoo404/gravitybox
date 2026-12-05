@@ -58,17 +58,21 @@ final class UsageCacheTrack: NSView {
         path.fill()
 
         if percent != nil && displayedPercent > 0 {
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             NSGraphicsContext.saveGraphicsState()
             path.addClip()
             let fillW = bounds.width * CGFloat(displayedPercent) / 100
             let fillRect = NSRect(x: 0, y: trackRect.minY, width: fillW, height: trackHeight)
             let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: radius, yRadius: radius)
-            if let grad = NSGradient(starting: Design.blue.withAlphaComponent(0.75), ending: Design.blue) {
+            if let grad = NSGradient(starting: Design.blue.withAlphaComponent(0.78), ending: Design.blue) {
                 grad.draw(in: fillPath, angle: 0)
             } else {
                 Design.blue.setFill()
                 fillPath.fill()
             }
+            let highlightRect = NSRect(x: 0, y: trackRect.minY + trackHeight * 0.52, width: fillW, height: trackHeight * 0.42)
+            NSColor.white.withAlphaComponent(isDark ? 0.14 : 0.22).setFill()
+            NSBezierPath(roundedRect: highlightRect, xRadius: radius, yRadius: radius).fill()
             NSGraphicsContext.restoreGraphicsState()
         }
     }

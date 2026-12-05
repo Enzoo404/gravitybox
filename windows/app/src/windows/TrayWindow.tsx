@@ -1,11 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Circle,
-  DollarSign,
   ExternalLink,
   Eye,
   EyeOff,
@@ -15,12 +14,9 @@ import {
   MoreHorizontal,
   Power,
   RotateCw,
-  Send,
   Server,
   Settings,
-  Sparkles,
   Sun,
-  Zap,
 } from 'lucide-react';
 import { BrandMark } from '../components/BrandMark';
 import { DebugPortBanner } from '../components/DebugPortBanner';
@@ -478,6 +474,36 @@ export function TrayWindow() {
     void setLanguage(next);
   };
 
+  const trayScrollRef = useRef<HTMLDivElement>(null);
+  const syncTrayScrollEdge = useCallback(() => {
+    const el = trayScrollRef.current;
+    if (!el) return;
+    if (el.scrollTop > 2) {
+      el.dataset.fadeTop = '1';
+    } else {
+      delete el.dataset.fadeTop;
+    }
+    if (el.scrollTop + el.clientHeight < el.scrollHeight - 2) {
+      el.dataset.fadeBottom = '1';
+    } else {
+      delete el.dataset.fadeBottom;
+    }
+  }, []);
+
+  useEffect(() => {
+    const el = trayScrollRef.current;
+    if (!el) return;
+    syncTrayScrollEdge();
+    const ro = new ResizeObserver(syncTrayScrollEdge);
+    ro.observe(el);
+    const mo = new MutationObserver(syncTrayScrollEdge);
+    mo.observe(el, { childList: true, subtree: true });
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+    };
+  }, [tab, syncTrayScrollEdge]);
+
   return (
     <div className="gb-tray-shell">
       {/* Top Chrome */}
@@ -620,7 +646,7 @@ export function TrayWindow() {
         </div>
 
         {/* 3 Primary Tabs */}
-        <div className="gb-segmented gb-segmented-full">
+        <div className="gb-tray-primary-tabs">
           {[
             t('menu_panel.tab.usage'),
             t('menu_panel.tab.quota'),
@@ -639,7 +665,7 @@ export function TrayWindow() {
       </header>
 
       {/* Scrollable Tab Body */}
-      <div className="gb-tray-content">
+      <div ref={trayScrollRef} className="gb-tray-content" onScroll={syncTrayScrollEdge}>
         {status.mode === 'debug-port-missing' && (
           <DebugPortBanner
             title={t('status.debug_port_missing')}
@@ -654,18 +680,13 @@ export function TrayWindow() {
         {/* TAB 0: USAGE */}
         {tab === 0 && (
           <div className="gb-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-            {/* Period Selector */}
-            <div className="gb-segmented gb-segmented-full">
+            {/* Period Selector — Frameless Liquid Glass Filter Chips */}
+            <div className="gb-tray-period-chips">
               {PERIODS.map((p, idx) => (
                 <button
                   key={p}
                   type="button"
-                  className={`gb-segmented-btn ${periodIdx === idx ? 'active' : ''}`}
-                  style={
-                    periodIdx === idx
-                      ? { background: 'var(--blue-soft)', color: 'var(--blue-text)', boxShadow: 'none' }
-                      : undefined
-                  }
+                  className={`gb-tray-period-chip gb-focusable ${periodIdx === idx ? 'active' : ''}`}
                   onClick={() => selectPeriod(idx)}
                 >
                   {t(`menu_panel.period.${p}`)}
@@ -734,44 +755,40 @@ export function TrayWindow() {
               </div>
             )}
 
-            {/* 4 Metric Tiles (2x2) */}
+            {/* 4 Metric Tiles (2x2) — Text-first Apple Widget typography matching Overview KPIs */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 7 }}>
               <div className="gb-tray-card" style={{ padding: '9px 11px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--text-secondary)', fontWeight: 500 }}>
-                  <Sparkles size={11.5} />
-                  <span>{t('menu_panel.tile.tokens')}</span>
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)', fontWeight: 500 }} className="gb-ellipsis-text">
+                  {t('menu_panel.tile.tokens')}
                 </div>
-                <div className="tabular" style={{ fontSize: 22, fontWeight: 700, lineHeight: 1.2, marginTop: 4 }}>
+                <div className="gb-display-num" style={{ fontSize: 21, fontWeight: 700, lineHeight: 1.2, marginTop: 4 }}>
                   {usageUnavailable ? '—' : formatCompactTokens(totalTokens, locale, true)}
                 </div>
               </div>
 
               <div className="gb-tray-card" style={{ padding: '9px 11px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--text-secondary)', fontWeight: 500 }}>
-                  <Send size={11} />
-                  <span>{t('menu_panel.tile.requests')}</span>
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)', fontWeight: 500 }} className="gb-ellipsis-text">
+                  {t('menu_panel.tile.requests')}
                 </div>
-                <div className="tabular" style={{ fontSize: 22, fontWeight: 700, lineHeight: 1.2, marginTop: 4 }}>
+                <div className="gb-display-num" style={{ fontSize: 21, fontWeight: 700, lineHeight: 1.2, marginTop: 4 }}>
                   {usageUnavailable ? '—' : formatInteger(reqCount, locale)}
                 </div>
               </div>
 
               <div className="gb-tray-card" style={{ padding: '9px 11px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--text-secondary)', fontWeight: 500 }}>
-                  <DollarSign size={11.5} />
-                  <span>{t('menu_panel.tile.cost')}</span>
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)', fontWeight: 500 }} className="gb-ellipsis-text">
+                  {t('menu_panel.tile.cost')}
                 </div>
-                <div className="tabular" style={{ fontSize: 22, fontWeight: 700, lineHeight: 1.2, marginTop: 4 }}>
+                <div className="gb-display-num" style={{ fontSize: 21, fontWeight: 700, lineHeight: 1.2, marginTop: 4 }}>
                   {usageUnavailable ? '—' : isAllUnpriced ? t('menu_panel.usage.unpriced') : formatUsd(estUsd)}
                 </div>
               </div>
 
               <div className="gb-tray-card" style={{ padding: '9px 11px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--text-secondary)', fontWeight: 500 }}>
-                  <Zap size={11.5} />
-                  <span>{t('menu_panel.tile.cache')}</span>
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)', fontWeight: 500 }} className="gb-ellipsis-text">
+                  {t('menu_panel.tile.cache')}
                 </div>
-                <div className="tabular" style={{ fontSize: 22, fontWeight: 700, lineHeight: 1.2, marginTop: 4 }}>
+                <div className="gb-display-num" style={{ fontSize: 21, fontWeight: 700, lineHeight: 1.2, marginTop: 4 }}>
                   {usageUnavailable ? '—' : `${cacheHit.toFixed(1)}%`}
                 </div>
               </div>

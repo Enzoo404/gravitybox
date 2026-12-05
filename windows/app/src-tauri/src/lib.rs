@@ -16,6 +16,23 @@ use tray::{
 };
 
 #[cfg(windows)]
+pub(crate) fn apply_windows_backdrop(win: &tauri::WebviewWindow, is_tray: bool) -> &'static str {
+    use tauri::window::{Color, Effect, EffectsBuilder};
+    let (effect, label) = if is_tray {
+        (Effect::Acrylic, "acrylic")
+    } else {
+        (Effect::Mica, "mica")
+    };
+    let effects = EffectsBuilder::new().effect(effect).build();
+    if win.set_effects(Some(effects)).is_ok() {
+        let _ = win.set_background_color(Some(Color(0, 0, 0, 0)));
+        label
+    } else {
+        "none"
+    }
+}
+
+#[cfg(windows)]
 fn apply_windows_rounded_corners(win: &tauri::WebviewWindow) {
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
@@ -220,6 +237,10 @@ pub fn run() {
             app.manage(Arc::clone(&backend));
 
             if let Some(main_win) = app.get_webview_window("main") {
+                #[cfg(windows)]
+                {
+                    let _ = apply_windows_backdrop(&main_win, false);
+                }
                 let quiet_launch = !is_isolated && initial_cfg.launch_antigravity_on_start;
                 if !start_minimized && !start_tray && !quiet_launch {
                     let _ = main_win.show();
@@ -253,7 +274,10 @@ pub fn run() {
 
             if let Some(tray_win) = app.get_webview_window("tray") {
                 #[cfg(windows)]
-                apply_windows_rounded_corners(&tray_win);
+                {
+                    apply_windows_rounded_corners(&tray_win);
+                    let _ = apply_windows_backdrop(&tray_win, true);
+                }
 
                 let handle = app.handle().clone();
                 tray_win.on_window_event(move |event| {

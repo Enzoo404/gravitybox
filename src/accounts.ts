@@ -189,6 +189,16 @@ class AutoRefreshCancelledError extends Error {
   }
 }
 
+export interface LiveQuotaObservedEvent {
+  accountId?: string | null;
+  accountEmail?: string | null;
+  subscriptionTier?: string | null;
+  environmentKind: 'local' | 'ssh';
+  environmentId?: string | null;
+  quota: QuotaData;
+  nowMs?: number;
+}
+
 export class AccountsManager {
   private target: ApplicationTarget;
   private accountsDir: string;
@@ -212,6 +222,20 @@ export class AccountsManager {
   private accountCache = new Map<string, { mtimeMs: number; size: number; account: Account; digest: string; revision: string }>();
   private accountFileDigests = new WeakMap<Account, string>();
   private refreshSaveMeta = new WeakMap<Account, { expectedRefreshToken: string; isRefreshUpdate: boolean }>();
+  private onLiveQuotaObserved?: (event: LiveQuotaObservedEvent) => void;
+
+  public setOnLiveQuotaObserved(listener?: (event: LiveQuotaObservedEvent) => void): void {
+    this.onLiveQuotaObserved = listener;
+  }
+
+  private emitLiveQuotaObserved(event: LiveQuotaObservedEvent): void {
+    if (!this.onLiveQuotaObserved) return;
+    try {
+      this.onLiveQuotaObserved(event);
+    } catch {
+      // 观测钩子异常绝不干扰配额刷新与账号管理主流程
+    }
+  }
 
   private async withWriteLock<T>(action: () => Promise<T>): Promise<T> {
     return this.mutex.run(() => withProcessLease(join(this.stateDir, 'accounts-write.lock'), action), { label: 'AccountsManager.writeLock' });
@@ -649,7 +673,8 @@ export class AccountsManager {
   async syncRemoteObservedQuota(
     accountId: string,
     remoteQuota: QuotaData | null | undefined,
-    tier?: string | null
+    tier?: string | null,
+    options?: { environmentId?: string | null },
   ): Promise<Account | null> {
     const id = String(accountId || '').trim();
     if (!id || !/^[a-zA-Z0-9_-]+$/.test(id) || !remoteQuota || !Array.isArray(remoteQuota.models) || remoteQuota.models.length === 0) {
@@ -764,6 +789,15 @@ export class AccountsManager {
       this.accountCache.delete(id);
       const nextDigest = createHash('sha256').update(await readFile(accountPath)).digest('hex');
       this.accountFileDigests.set(toSave, nextDigest);
+      this.emitLiveQuotaObserved({
+        accountId: toSave.id,
+        accountEmail: toSave.email,
+        subscriptionTier: toSave.quota?.subscription_tier ?? nextTier ?? null,
+        environmentKind: 'ssh',
+        environmentId: options?.environmentId ?? 'ssh',
+        quota: mergedQuota,
+        nowMs,
+      });
       return toSave;
     });
   }
@@ -1420,6 +1454,15 @@ export class AccountsManager {
         } else {
           this.liveProbeCache = entry;
           this.identityProbeCache = entry;
+          if (res?.quota && (res.quota.models?.length || res.quota.quota_groups?.length)) {
+            this.emitLiveQuotaObserved({
+              accountEmail: res.email ?? null,
+              subscriptionTier: res.quota.subscription_tier ?? null,
+              environmentKind: 'local',
+              environmentId: 'local',
+              quota: res.quota,
+            });
+          }
         }
       }
       return res;
@@ -1630,6 +1673,16 @@ export class AccountsManager {
       account.quota_refresh_error = null;
       account.quota_refresh_error_code = null;
       await this.saveAccount(account);
+      if (account.quota) {
+        this.emitLiveQuotaObserved({
+          accountId: account.id,
+          accountEmail: account.email,
+          subscriptionTier: account.quota.subscription_tier ?? null,
+          environmentKind: 'local',
+          environmentId: 'local',
+          quota: account.quota,
+        });
+      }
     }
 
     await this.setCurrentAccount(account.id);
@@ -1957,6 +2010,16 @@ export class AccountsManager {
       checkContinue();
       await this.saveRefreshedAccount(account, expectedRefresh, signal);
       if (refreshTracker) refreshTracker.expectedRefresh = account.token.refresh_token;
+      if (account.quota) {
+        this.emitLiveQuotaObserved({
+          accountId: account.id,
+          accountEmail: account.email,
+          subscriptionTier: account.quota.subscription_tier ?? resolvedTier ?? null,
+          environmentKind: 'local',
+          environmentId: 'local',
+          quota: account.quota,
+        });
+      }
       return account;
     }
 

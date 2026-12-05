@@ -175,7 +175,7 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
     let notesTitleLabel = text("", size: 16, weight: .bold, color: .labelColor)
     let notesVersionPill = pillBadge("", color: Design.blue)
     let fullNotesLinkBtn = UpdateLinkButton(title: L10n.t("update.sheet.full_notes", fallback: "完整日志 ↗"), target: nil, action: #selector(openFullReleaseNotes))
-    private let notesScrollView = NSScrollView()
+    private let notesScrollView = SheetFeatheredScrollView(topFadeHeight: 12.0, bottomFadeHeight: 14.0, rampDistance: 12.0)
     private let notesBulletsStack = NSStackView()
     let notesErrorLabel = text("", size: 11.5, weight: .medium, color: accessibleWarningColor(), wrap: true)
     let notesStarBtn = DesignButton(title: L10n.t("update.sheet.star_cta", fallback: "点亮 Star 支持开源"), target: nil, action: #selector(openStarFromSheet))
@@ -237,18 +237,15 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
     }
 
     private func makeAppIconBox() -> NSView {
-        let iconBox = NSBox()
-        iconBox.boxType = .custom
-        iconBox.cornerRadius = 9.5
-        iconBox.fillColor = Design.inactivePillFill
-        iconBox.borderWidth = 0.75
-        iconBox.borderColor = Design.inactivePillBorder
-        iconBox.contentViewMargins = .zero
-        iconBox.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            iconBox.widthAnchor.constraint(equalToConstant: 36),
-            iconBox.heightAnchor.constraint(equalToConstant: 36),
-        ])
+        let iconBox = tintedIconBox(
+            size: 36,
+            cornerRadius: 9.5,
+            tint: Design.GlassIconTone.blue.color,
+            darkFillAlpha: 0.16,
+            lightFillAlpha: 0.10,
+            darkBorderAlpha: 0.28,
+            lightBorderAlpha: 0.18
+        )
         iconBox.setAccessibilityElement(false)
         if let mark = Design.brandMarkImage() ?? Design.appIconImage() {
             let imgView = NSImageView(image: mark)
@@ -318,12 +315,14 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
         notesScrollView.translatesAutoresizingMaskIntoConstraints = false
         docView.widthAnchor.constraint(equalTo: notesScrollView.contentView.widthAnchor).isActive = true
 
-        let notesCard = NSBox()
+        let notesCard = DesignCardBox()
         notesCard.boxType = .custom
-        notesCard.cornerRadius = 11
-        notesCard.fillColor = Design.color(0xF8F9FB, 0x202125)
-        notesCard.borderWidth = 0.75
+        notesCard.cornerRadius = Design.Radius.card
+        notesCard.fillColor = Design.card
+        notesCard.borderWidth = 0.5
         notesCard.borderColor = Design.border
+        notesCard.shadow = Design.cardShadow()
+        notesCard.enablesHoverHighlight = false
         notesCard.contentViewMargins = .zero
         notesCard.translatesAutoresizingMaskIntoConstraints = false
         notesCard.addSubview(notesScrollView)
