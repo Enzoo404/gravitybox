@@ -10422,6 +10422,42 @@ import Cocoa
             lifeWin.orderOut(nil)
         }
 
+        // D9: 正交状态字段（connectionState / localizationState / hudState / upstreamLocale）与「已连接 · 仅 HUD」双语契约
+        do {
+            _ = L10n.shared.setLanguage("zh-Hans", notify: false)
+            let hudOnlyLive = LiveStatus([
+                "mode": "paused",
+                "connectionState": "connected",
+                "localizationState": "paused",
+                "hudState": "active",
+                "upstreamLocale": "zh-CN",
+                "hudEnabled": true,
+                "translationEnabled": false,
+                "locale": "zh-Hans",
+                "windows": 1,
+            ])
+            check(hudOnlyLive.isConnected == true, "D9: hudOnlyLive.isConnected must be true")
+            check(hudOnlyLive.isConnectedHudOnly == true, "D9: hudOnlyLive.isConnectedHudOnly must be true")
+            check(hudOnlyLive.enabled == false, "D9: hudOnlyLive.enabled must remain false when localization is paused")
+            check(hudOnlyLive.upstreamLocale == "zh-CN", "D9: upstreamLocale must parse")
+            check(hudOnlyLive.title == L10n.t("status.connected_hud_only", fallback: "已连接 · 仅 HUD"), "D9: Chinese HUD-only connected status must show 已连接 · 仅 HUD instead of 汉化已暂停")
+            check(hudOnlyLive.color == .systemBlue, "D9: Chinese HUD-only connected status color must be systemBlue")
+
+            let observeOnlyLive = LiveStatus([
+                "mode": "paused",
+                "connectionState": "connected",
+                "localizationState": "paused",
+                "hudState": "disabled",
+                "hudEnabled": false,
+                "translationEnabled": false,
+                "locale": "zh-Hans",
+                "windows": 1,
+            ])
+            check(observeOnlyLive.isConnectedHudOnly == false, "D9: HUD disabled must not be treated as connectedHudOnly")
+            check(observeOnlyLive.title == L10n.t("status.paused", fallback: "汉化已暂停"), "D9: paused without HUD must remain 汉化已暂停")
+            check(observeOnlyLive.color == .secondaryLabelColor, "D9: paused without HUD color must remain secondaryLabelColor")
+        }
+
         let result:[String:Any] = ["stableOnlySelectionPassed":true,"nativeLayouts":captures.count,"captures":captures,"enCaptures":enCaptures,"enExtraCaptures":enExtraCaptures,"menuCaptures":6,"safeSwitchSharedFlowPassed":true,"emailWidthPassed":true,"partialPricingPassed":true,"headlessNoVisibleWindowLeaksPassed":true,"nativeAssertions":assertionCount,"scope":"isolated synthetic AppKit fixture; not installed-app acceptance"]
         window.orderOut(nil)
         assertNoVisibleWindowsOnScreen("after-main-window-orderOut")

@@ -50,9 +50,32 @@ export interface ConnectedRemoteRpcTarget {
   reconnected: boolean;
 }
 
+export type ConnectionState =
+  | 'starting'
+  | 'waiting_app'
+  | 'debug_port_missing'
+  | 'waiting_window'
+  | 'connected'
+  | 'error'
+  | 'stopped';
+
+export type LocalizationState =
+  | 'active'
+  | 'adaptive'
+  | 'paused'
+  | 'disabled_by_locale'
+  | 'unsupported'
+  | 'legacy_blocked';
+
+export type HudState = 'active' | 'idle' | 'disabled';
+
 export type AssistantStatus = {
   schema: 1;
   mode: string;
+  connectionState?: ConnectionState;
+  localizationState?: LocalizationState;
+  hudState?: HudState;
+  upstreamLocale?: string | null;
   message: string;
   appVersion?: string;
   windows: number;
@@ -94,6 +117,7 @@ export type PageSession = {
   updateChain: Promise<void>;
   url: string;
   languageMode?: string;
+  upstreamLocale?: string | null;
   detaching?: boolean;
   sourceKind?: WindowSourceKind;
   remoteKey?: string;

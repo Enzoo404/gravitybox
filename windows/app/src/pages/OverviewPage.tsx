@@ -277,6 +277,20 @@ export function OverviewPage() {
   const reclaimableBytes =
     (maintenanceScan?.buckets?.runtimeCache?.clearableBytes ?? maintenanceScan?.safeBytes ?? 0);
 
+  const isConnectedByState =
+    status.connectionState === 'connected' ||
+    (!status.connectionState && (status.windows ?? 0) > 0);
+  const isConnectedHudOnly =
+    status.mode === 'paused' &&
+    isConnectedByState &&
+    (status.hudState === 'active' || (!status.hudState && hudOn)) &&
+    locale !== 'en' &&
+    status.locale !== 'en';
+  const isConnectedEnglish =
+    status.mode === 'paused' &&
+    isConnectedByState &&
+    (locale === 'en' || status.locale === 'en');
+
   const statusPill = (() => {
     if (!reachable) return { label: t('status.disconnected'), cls: 'gb-pill-danger' };
     switch (status.mode) {
@@ -293,6 +307,12 @@ export function OverviewPage() {
       case 'legacy-blocked':
         return { label: t('status.legacy_blocked'), cls: 'gb-pill-danger' };
       case 'paused':
+        if (isConnectedEnglish) {
+          return { label: t('status.connected_english'), cls: 'gb-pill-blue' };
+        }
+        if (isConnectedHudOnly) {
+          return { label: t('status.connected_hud_only'), cls: 'gb-pill-blue' };
+        }
         return { label: t('status.paused'), cls: 'gb-pill-neutral' };
       case 'waiting':
       case 'waiting-window':

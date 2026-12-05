@@ -155,6 +155,10 @@ export interface AppInfo {
 
 export interface LiveStatus {
   mode: string;
+  connectionState?: 'starting' | 'waiting_app' | 'debug_port_missing' | 'waiting_window' | 'connected' | 'error' | 'stopped' | string;
+  localizationState?: 'active' | 'adaptive' | 'paused' | 'disabled_by_locale' | 'unsupported' | 'legacy_blocked' | string;
+  hudState?: 'active' | 'idle' | 'disabled' | string;
+  upstreamLocale?: string | null;
   message?: string;
   detail?: string;
   appVersion?: string;

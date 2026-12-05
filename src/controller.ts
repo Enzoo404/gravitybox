@@ -15,6 +15,9 @@ import {
   type RemoteSessionState,
   type ConnectedRemoteRpcTarget,
   type AssistantStatus,
+  type ConnectionState,
+  type HudState,
+  type LocalizationState,
   type PageSession,
 } from './controller/types.js';
 import { PreflightProbe } from './controller/preflight-probe.js';
@@ -27,8 +30,60 @@ export type {
   RemoteSessionState,
   ConnectedRemoteRpcTarget,
   AssistantStatus,
+  ConnectionState,
+  HudState,
+  LocalizationState,
   PageSession,
 };
+
+const UPSTREAM_LOCALE_TAG_RE = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/;
+
+export function normalizeUpstreamLocaleTag(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replaceAll('_', '-');
+  if (!trimmed || trimmed.length > 32) return null;
+  return UPSTREAM_LOCALE_TAG_RE.test(trimmed) ? trimmed : null;
+}
+
+export function deriveOrthogonalStatusStates(input: {
+  mode: string;
+  windows: number;
+  paused: boolean;
+  hudEnabled: boolean;
+  locale: string;
+  hasTargetDictionary: boolean;
+  isVerified: boolean;
+}): {
+  connectionState: ConnectionState;
+  localizationState: LocalizationState;
+  hudState: HudState;
+} {
+  const { mode, windows, paused, hudEnabled, locale, hasTargetDictionary, isVerified } = input;
+  let connectionState: ConnectionState;
+  if (mode === 'stopped') connectionState = 'stopped';
+  else if (mode === 'error') connectionState = 'error';
+  else if (mode === 'debug-port-missing') connectionState = 'debug_port_missing';
+  else if (windows > 0) connectionState = 'connected';
+  else if (mode === 'waiting-window') connectionState = 'waiting_window';
+  else if (mode === 'starting') connectionState = 'starting';
+  else connectionState = 'waiting_app';
+
+  let localizationState: LocalizationState;
+  if (mode === 'unsupported') localizationState = 'unsupported';
+  else if (mode === 'legacy-blocked') localizationState = 'legacy_blocked';
+  else if (locale === 'en' || !hasTargetDictionary) localizationState = 'disabled_by_locale';
+  else if (paused) localizationState = 'paused';
+  else if (mode === 'adaptive' || !isVerified) localizationState = 'adaptive';
+  else localizationState = 'active';
+
+  const hudState: HudState = !hudEnabled
+    ? 'disabled'
+    : connectionState === 'connected'
+      ? 'active'
+      : 'idle';
+
+  return { connectionState, localizationState, hudState };
+}
 
 export class Controller {
   private paused = false;
@@ -131,9 +186,22 @@ export class Controller {
     this.hudEnabled = options.hudEnabled !== false;
 
     const effectiveLocale = this.effectiveStatusLocale();
+    const initialOrthogonal = deriveOrthogonalStatusStates({
+      mode: 'starting',
+      windows: 0,
+      paused: this.paused,
+      hudEnabled: this.hudEnabled,
+      locale: this.locale,
+      hasTargetDictionary: this.hasTargetDictionary,
+      isVerified: true,
+    });
     this.status = {
       schema: 1,
       mode: 'starting',
+      connectionState: initialOrthogonal.connectionState,
+      localizationState: initialOrthogonal.localizationState,
+      hudState: initialOrthogonal.hudState,
+      upstreamLocale: null,
       message: this.t('status.starting'),
       windows: 0,
       sshWindows: 0,
@@ -280,18 +348,36 @@ export class Controller {
     if (mode) this.status.mode = mode;
     if (message) this.status.message = message;
     const effectiveLocale = this.effectiveStatusLocale();
+    const isVerified = this.localization.effectiveVerifiedStatus();
+    const windowCount = this.sessions.pages.size;
+    const orthogonal = deriveOrthogonalStatusStates({
+      mode: this.status.mode,
+      windows: windowCount,
+      paused: this.paused,
+      hudEnabled: this.hudEnabled,
+      locale: this.locale,
+      hasTargetDictionary: this.hasTargetDictionary,
+      isVerified,
+    });
+    this.status.connectionState = orthogonal.connectionState;
+    this.status.localizationState = orthogonal.localizationState;
+    this.status.hudState = orthogonal.hudState;
+    const pages = [...this.sessions.pages.values()];
+    const localUpstreamLocale = pages.find(p => p.sourceKind !== 'remote' && p.upstreamLocale)?.upstreamLocale;
+    const anyUpstreamLocale = pages.find(p => p.upstreamLocale)?.upstreamLocale;
+    this.status.upstreamLocale = localUpstreamLocale ?? anyUpstreamLocale ?? null;
     this.status.translationEnabled = !this.paused;
     this.status.hudEnabled = this.hudEnabled;
     this.status.locale = effectiveLocale;
     this.status.configuredLanguage = this.configuredLanguage;
-    this.status.windows = this.sessions.pages.size;
+    this.status.windows = windowCount;
     const sshSummary = this.getActiveSshWindowsSummary();
     this.status.sshWindows = sshSummary.count;
     this.status.sshWindowsCount = sshSummary.count;
     this.status.activeSshHosts = sshSummary.hosts;
     this.status.focusedContextKey = this.getFocusedContextKey();
     this.status.remoteObservedVersion = this.getRemoteObservedVersion();
-    this.status.unverifiedVersion = !this.localization.effectiveVerifiedStatus();
+    this.status.unverifiedVersion = !isVerified;
     const bundleStats = this.localization.getBundleStats();
     this.status.bundleReads = bundleStats.reads;
     this.status.bundleBytes = bundleStats.bytes;
@@ -370,6 +456,24 @@ export class Controller {
     return this.localization.inspectBundleInBackground(origin, appVersion, initialSource);
   }
 
+  private async probeSessionUpstreamLocale(session: PageSession): Promise<void> {
+    if (session.detaching || this.sessions.stopped) return;
+    const ctxId = session.contextId;
+    if (!isValidExecutionContextId(ctxId)) return;
+    try {
+      const raw = await this.sessions.evaluateInIsolatedWorld(
+        session,
+        ctxId,
+        session.navigationGeneration ?? 0,
+        "(() => { try { const l = document.documentElement?.getAttribute?.('lang'); return typeof l === 'string' ? l.trim() : ''; } catch { return ''; } })()"
+      );
+      const normalized = normalizeUpstreamLocaleTag(raw);
+      if (normalized) {
+        session.upstreamLocale = normalized;
+      }
+    } catch {}
+  }
+
   /** @internal 四态页面引导入口（兼容测试直接调用） */
   public queueBootstrap(session: PageSession, reportUnhandledError = true): Promise<void> {
     if (session.detaching) return Promise.resolve();
@@ -397,11 +501,13 @@ export class Controller {
             }
           }
           await this.sessions.installObserveFocusListener(session);
+          await this.probeSessionUpstreamLocale(session);
           session.languageMode = 'en';
           return;
         }
         if (this.hudOnly) {
           await this.hud.bootstrapHudOnlySession(session, frame);
+          await this.probeSessionUpstreamLocale(session);
           return;
         }
         try {
@@ -410,6 +516,7 @@ export class Controller {
             if (!session.detaching && !this.sessions.stopped && !this.dormant) this.sessions.scheduleSync(300);
             return;
           }
+          await this.probeSessionUpstreamLocale(session);
           const effectiveHudLocale = !this.paused && session.languageMode === 'en' ? 'en' : this.effectiveHudLocale();
           if (this.hudEnabled) {
             await this.hud.attachBridge(session);

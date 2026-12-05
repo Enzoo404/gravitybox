@@ -9,6 +9,10 @@ struct LiveStatus {
     var locale = "zh-Hans"
     var configuredLanguage = "zh-Hans"
     var mode = "starting"
+    var connectionState = ""
+    var localizationState = ""
+    var hudState = ""
+    var upstreamLocale: String? = nil
     var translationEnabled: Bool? = nil
     var hudEnabled: Bool? = nil
     var appVersion = ""
@@ -43,6 +47,14 @@ struct LiveStatus {
         locale = raw["locale"] as? String ?? (languageMode == "en" ? "en" : "zh-Hans")
         configuredLanguage = raw["configuredLanguage"] as? String ?? locale
         mode = raw["mode"] as? String ?? "starting"
+        connectionState = raw["connectionState"] as? String ?? ""
+        localizationState = raw["localizationState"] as? String ?? ""
+        hudState = raw["hudState"] as? String ?? ""
+        if let rawUpstream = raw["upstreamLocale"] as? String, !rawUpstream.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            upstreamLocale = rawUpstream.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            upstreamLocale = nil
+        }
         translationEnabled = raw["translationEnabled"] as? Bool
         hudEnabled = raw["hudEnabled"] as? Bool
         appVersion = raw["appVersion"] as? String ?? ""
@@ -84,6 +96,19 @@ struct LiveStatus {
         return mode == "connected" || mode == "adaptive" || mode == "waiting" || mode == "waiting-window" || mode == "starting"
     }
 
+    var isConnected: Bool {
+        if !connectionState.isEmpty {
+            return connectionState == "connected"
+        }
+        return mode == "connected" || mode == "adaptive" || (mode == "paused" && windows > 0)
+    }
+
+    var isConnectedHudOnly: Bool {
+        let pausedLike = localizationState == "paused" || (localizationState.isEmpty && mode == "paused")
+        let hudActive = hudState == "active" || (hudState.isEmpty && hudEnabled == true)
+        return pausedLike && isConnected && hudActive && L10n.shared.currentLocale != "en" && locale != "en"
+    }
+
     var title: String {
         if !dictionaryError.isEmpty { return L10n.t("status.check_dictionary", fallback: "需要检查词典") }
         if !connectionError.isEmpty { return L10n.t("status.check_partial", fallback: "部分界面需要检查") }
@@ -92,7 +117,10 @@ struct LiveStatus {
         case "connected", "adaptive": return L10n.t("status.connected", fallback: "已连接")
         case "paused":
             if L10n.shared.currentLocale == "en" || locale == "en" {
-                return windows > 0 ? L10n.t("status.connected_english", fallback: "已连接 · 英文") : L10n.t("status.english_mode", fallback: "英文模式")
+                return isConnected ? L10n.t("status.connected_english", fallback: "已连接 · 英文") : L10n.t("status.english_mode", fallback: "英文模式")
+            }
+            if isConnectedHudOnly {
+                return L10n.t("status.connected_hud_only", fallback: "已连接 · 仅 HUD")
             }
             return L10n.t("status.paused", fallback: "汉化已暂停")
         case "unsupported": return L10n.t("status.unsupported", fallback: "等待版本适配")
@@ -113,7 +141,7 @@ struct LiveStatus {
         switch mode {
         case "connected": return languageMode == "zh" ? .systemGreen : .systemBlue
         case "paused":
-            if (L10n.shared.currentLocale == "en" || locale == "en") && windows > 0 {
+            if ((L10n.shared.currentLocale == "en" || locale == "en") && isConnected) || isConnectedHudOnly {
                 return .systemBlue
             }
             return .secondaryLabelColor

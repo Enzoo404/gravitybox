@@ -43,6 +43,7 @@
     "status.running_tasks": "正在处理任务",
     "status.connected": "已连接",
     "status.connected_english": "已连接 · 英文",
+    "status.connected_hud_only": "已连接 · 仅 HUD",
     "status.english_mode": "英文模式",
     "status.paused": "汉化已暂停",
     "status.unsupported": "等待版本适配",

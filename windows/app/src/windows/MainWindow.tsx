@@ -90,10 +90,26 @@ export function MainWindow() {
     void openExternalUrl(REPO_URL).catch((e) => showToast(String(e), true));
   };
 
+  const isConnectedByState =
+    status.connectionState === 'connected' ||
+    (!status.connectionState && (status.windows ?? 0) > 0);
+  const isConnectedHudOnly =
+    status.mode === 'paused' &&
+    isConnectedByState &&
+    (status.hudState === 'active' || (!status.hudState && status.hudEnabled === true)) &&
+    locale !== 'en' &&
+    status.locale !== 'en';
+  const isConnectedEnglish =
+    status.mode === 'paused' &&
+    isConnectedByState &&
+    (locale === 'en' || status.locale === 'en');
+
   const statusDotColor = !reachable
     ? 'var(--danger)'
     : status.mode === 'connected' || status.mode === 'adaptive'
     ? 'var(--success)'
+    : isConnectedHudOnly || isConnectedEnglish
+    ? 'var(--blue-fill)'
     : status.mode === 'debug-port-missing' || status.mode === 'unsupported'
     ? 'var(--warning)'
     : 'var(--text-tertiary)';
@@ -161,7 +177,11 @@ export function MainWindow() {
                   : status.mode === 'unsupported'
                   ? t('status.unsupported')
                   : status.mode === 'paused'
-                  ? t('status.paused')
+                  ? isConnectedEnglish
+                    ? t('status.connected_english')
+                    : isConnectedHudOnly
+                    ? t('status.connected_hud_only')
+                    : t('status.paused')
                   : t('status.waiting_app')}
               </span>
             </div>

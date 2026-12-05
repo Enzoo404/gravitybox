@@ -22,6 +22,7 @@
 - **账号与用量核心业务文件定向瘦身**：将 `src/accounts.ts`（2,887 → 2,191 行）中的本机多源会话凭据采集与择优合并拆分为 `src/account-session-reader.ts`，将批量 JSON 导入与 `0600` 安全备份导出事务拆分为 `src/account-backup.ts`；将 `src/usage.ts`（3,307 → 3,214 行）中的内存明细过滤、HMAC-SHA256 游标签名校验、内部字段脱敏投影及事件摘要独立为 `src/usage-events-query.ts`，保持严格单向依赖与全部外部接口兼容。
 - **官方 `state.vscdb` 存储防腐层与预检 DOM 选择器清单对齐**：新增 `src/upstream/state-vscdb-schema.ts` 集中收口 Antigravity `state.vscdb` 的 `ItemTable` 键名、Topic Sentinel 与 Protobuf 编解码逻辑（`src/account-state.ts` 保留兼容转发），消除 `src/account-switch.ts`、`src/account-session-reader.ts` 与 `src/accounts.ts` 中的键名与字段编号散落硬编码；同时将 `src/controller/preflight-probe.ts` 中的官方运行态与输入框选择器收口为 `PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS`，并建立与 `runtime/hud-dom-selectors.js` 的双向防漂移契约测试。
 - **后端守护调度器与 SSH 远端环境协调器解耦**：从 `src/main.ts`（1,559 → 1,015 行）的巨型 `run()` 闭包中拆出独立的 `src/background-schedulers.ts`（含 `QuotaRefreshScheduler`、`PricingSyncScheduler` 与可独立卸载的 `DictionarySyncScheduler`，集中收口 `0` 仅手动零定时器守卫、`config.json` 监听与 `autoQuotaRefreshEpoch` 即时取消机制）及 `src/remote-env-coordinator.ts`（收口统一环境快照、按需远端用量同步与过期 SSH 配额巡检），原样保留全部外部导出并补齐独立行为单测。
+- **跨端状态模型正交解耦与官方语言探测位预留**：在保持 `status.mode` 100% 向后兼容的基础上，`AssistantStatus` 新增正交的 `connectionState`、`localizationState`、`hudState` 与只读 `upstreamLocale`（轻量采集宿主 `<html lang>` 并经白名单校验，为未来官方中文自动避让预留信号槽位）；macOS（`native/LiveStatus.swift`）与 Windows（`windows/app/src/windows/MainWindow.tsx`、`OverviewPage.tsx`）同步支持「已连接 · 仅 HUD」（`status.connected_hud_only`）正向蓝态展示，不再将关闭汉化仅开 HUD 误呈为灰色「汉化已暂停」。
 
 ### Fixed
 - **上下文窗口浮层词条误译**：`dict/base.json` 将 `Free`（未占用的上下文空间）误译为「免费」，现改为「空闲」；该词条属于纯数据词典，经热同步即可生效，无需升级应用。

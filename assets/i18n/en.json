@@ -43,6 +43,7 @@
     "status.running_tasks": "Running Tasks",
     "status.connected": "Connected",
     "status.connected_english": "Connected · English",
+    "status.connected_hud_only": "Connected · HUD Only",
     "status.english_mode": "English Mode",
     "status.paused": "Translation Paused",
     "status.unsupported": "Pending Version Support",

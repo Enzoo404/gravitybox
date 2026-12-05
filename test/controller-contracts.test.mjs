@@ -899,5 +899,129 @@ describeContractGroup("连接与控制 · debug-port-missing", { concurrency: fa
     assert.ok(ANTIGRAVITY_DOM_SELECTORS.composer.attachmentChipBoundary.includes('[data-testid*="attachment"]'));
     assert.ok(PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS.attachmentChipBoundary.includes('[data-testid*="attachment"]'));
   });
+
+  test('D6-9: 连通态/汉化态/HUD态正交状态派生与 upstreamLocale 只读探测契约', async () => {
+    const { deriveOrthogonalStatusStates, normalizeUpstreamLocaleTag } = await import('../dist/controller.js');
+
+    // 1. 纯 HUD 模式（中文关闭汉化 + 开启 HUD + 存在窗口）：保持 mode=paused 兼容，但正交状态明确为 connected + paused + active
+    const hudOnly = deriveOrthogonalStatusStates({
+      mode: 'paused',
+      windows: 1,
+      paused: true,
+      hudEnabled: true,
+      locale: 'zh-Hans',
+      hasTargetDictionary: true,
+      isVerified: true,
+    });
+    assert.deepEqual(hudOnly, {
+      connectionState: 'connected',
+      localizationState: 'paused',
+      hudState: 'active',
+    });
+
+    // 2. 英文模式 + 关闭 HUD + 0 窗口
+    const enIdle = deriveOrthogonalStatusStates({
+      mode: 'paused',
+      windows: 0,
+      paused: true,
+      hudEnabled: false,
+      locale: 'en',
+      hasTargetDictionary: false,
+      isVerified: false,
+    });
+    assert.deepEqual(enIdle, {
+      connectionState: 'waiting_app',
+      localizationState: 'disabled_by_locale',
+      hudState: 'disabled',
+    });
+
+    // 3. debug-port-missing 优先级高于窗口计数
+    const debugMissing = deriveOrthogonalStatusStates({
+      mode: 'debug-port-missing',
+      windows: 0,
+      paused: false,
+      hudEnabled: true,
+      locale: 'zh-Hans',
+      hasTargetDictionary: true,
+      isVerified: true,
+    });
+    assert.deepEqual(debugMissing, {
+      connectionState: 'debug_port_missing',
+      localizationState: 'active',
+      hudState: 'idle',
+    });
+
+    // 4. upstreamLocale 标签白名单归一化与注入防护
+    assert.equal(normalizeUpstreamLocaleTag('zh_CN'), 'zh-CN');
+    assert.equal(normalizeUpstreamLocaleTag('  zh-Hans '), 'zh-Hans');
+    assert.equal(normalizeUpstreamLocaleTag('en-US'), 'en-US');
+    assert.equal(normalizeUpstreamLocaleTag(''), null);
+    assert.equal(normalizeUpstreamLocaleTag('zh;drop table'), null);
+    assert.equal(normalizeUpstreamLocaleTag('<script>'), null);
+
+    // 5. Controller 实测 probeSessionUpstreamLocale 与 snapshot() 正交字段（优先本地窗口）
+    const ctrl = new Controller({
+      appPath: '/tmp/gb-d6-9-nonexistent.app',
+      profile: '/tmp/gb-d6-9-profile',
+      dictionary: dictionaryFromEntries({ Settings: '设置' }),
+      locale: 'zh-Hans',
+      hasTargetDictionary: true,
+      initiallyPaused: true,
+      hudEnabled: true,
+      fixture: { port: 19999, origin: 'http://127.0.0.1:19999' },
+      discoverEndpoint: async () => undefined,
+      isAppRunning: async () => false,
+      onStatus: () => {},
+    });
+    ctrl.hudRuntime = '/*__HUD_RUNTIME_MARKER__*/';
+    ctrl.hudRuntimeId = 'hud-v1';
+    const makeMockCdp = (url, langValue) => ({
+      send: async (method) => {
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main', url } } };
+        if (method === 'Page.createIsolatedWorld') return { executionContextId: 42 };
+        return {};
+      },
+      evaluate: async (expr) => {
+        if (expr.includes("getAttribute?.('lang')")) return langValue;
+        return undefined;
+      },
+      on: () => {},
+      close: () => {},
+    });
+    try {
+      const remoteSession = {
+        targetId: 'remote-1',
+        url: 'http://127.0.0.1:19999/fixture',
+        contextId: 42,
+        navigationGeneration: 0,
+        sourceKind: 'remote',
+        updateChain: Promise.resolve(),
+        cdp: makeMockCdp('http://127.0.0.1:19999/fixture', 'en-US'),
+      };
+      const localSession = {
+        targetId: 'local-1',
+        url: 'http://127.0.0.1:19999/fixture',
+        contextId: 42,
+        navigationGeneration: 0,
+        sourceKind: 'local',
+        updateChain: Promise.resolve(),
+        cdp: makeMockCdp('http://127.0.0.1:19999/fixture', 'zh_CN'),
+      };
+      ctrl.pages.set('remote-1', remoteSession);
+      ctrl.pages.set('local-1', localSession);
+      await ctrl.queueBootstrap(remoteSession, false);
+      await ctrl.queueBootstrap(localSession, false);
+      ctrl.publish('paused', 'paused');
+      const snap = ctrl.snapshot();
+      assert.equal(snap.mode, 'paused', 'mode 字段必须保持向后兼容');
+      assert.equal(snap.connectionState, 'connected');
+      assert.equal(snap.localizationState, 'paused');
+      assert.equal(snap.hudState, 'active');
+      assert.equal(snap.upstreamLocale, 'zh-CN', '存在本地窗口时 upstreamLocale 必须归一化并优先本地窗口');
+    } finally {
+      ctrl.pages.clear();
+      await ctrl.stop();
+    }
+  });
 });
 
