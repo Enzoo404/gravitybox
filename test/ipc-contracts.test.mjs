@@ -859,4 +859,121 @@ test('D6-3: IPC 读写并发路由、未知命令兜底及子模块零反向依�
     );
   }
 });
+
+test('D6-8: 后台调度器与远端环境协调器单向隔离及 0 仅手动零定时器 / epoch 取消行为契约', async () => {
+  const {
+    DictionarySyncScheduler,
+    PricingSyncScheduler,
+    QuotaRefreshScheduler,
+  } = await import(new URL('../dist/background-schedulers.js', import.meta.url).href);
+  const { toRemoteQuotaCandidates } = await import(new URL('../dist/remote-env-coordinator.js', import.meta.url).href);
+
+  // 1. 单向依赖与领域隔离：零反向依赖 main.ts；remote-env-coordinator 零依赖汉化模块
+  const schedulersSrc = await readFile(fileURLToPath(new URL('../src/background-schedulers.ts', import.meta.url)), 'utf8');
+  const remoteEnvSrc = await readFile(fileURLToPath(new URL('../src/remote-env-coordinator.ts', import.meta.url)), 'utf8');
+  assert.equal(/from\s+['"][^'"]*\/main\.(?:js|ts)['"]/.test(schedulersSrc), false, 'background-schedulers 不得反向导入 main.ts');
+  assert.equal(/from\s+['"][^'"]*\/main\.(?:js|ts)['"]/.test(remoteEnvSrc), false, 'remote-env-coordinator 不得反向导入 main.ts');
+  assert.equal(
+    /from\s+['"][^'"]*(?:dictionary|dictionary-feed|localization-coordinator)\.(?:js|ts)['"]/.test(remoteEnvSrc),
+    false,
+    'remote-env-coordinator 必须与汉化/词典模块零耦合'
+  );
+
+  // 2. QuotaRefreshScheduler：0（仅手动）绝不建立定时器；5 -> 0 立即清理定时器并递增 epoch 使在途守卫失效
+  let configuredMinutes = 0;
+  let capturedShouldContinue = null;
+  const scheduler = new QuotaRefreshScheduler({
+    stateDir: tmpdir(),
+    accountsManager: {
+      getConfiguredQuotaRefreshMinutes: () => configuredMinutes,
+      getConfiguredQuotaStaleSeconds: () => 300,
+      loadIndex: async () => ({ schema: 1, current_account_id: 'acc-1', accounts: [{ id: 'acc-1', email: 'a@example.invalid', disabled: false }] }),
+      getAccount: async () => null,
+      refreshQuota: async (_id, _fetch, opts) => { capturedShouldContinue = opts?.shouldContinue ?? null; return null; },
+      probeLiveLanguageServer: async () => null,
+    },
+    getRemoteSessionsSnapshot: () => [],
+    hasRunningTask: () => false,
+    hasLocalOAuthClientConfigured: () => false,
+    resolveActiveIdentityForIpc: async () => ({ activeId: 'acc-1', activeEmailLower: 'a@example.invalid' }),
+    probeOverdueRemoteSessions: async () => {},
+    startQuotaRefreshTask: () => {},
+    persistLiveIdeModelsIfPresent: async () => {},
+    isStopping: () => false,
+    isFixture: () => false,
+    isAutoQuotaRefreshDisabled: () => false,
+    startupDelayMs: 60_000,
+    pollTickMs: 60_000,
+  });
+  try {
+    scheduler.syncTimers({ initialStartup: true });
+    assert.equal(scheduler.hasActiveTimers(), false, '刷新间隔为 0（仅手动）时严禁创建任何后台定时器');
+
+    configuredMinutes = 5;
+    scheduler.syncTimers({ initialStartup: true });
+    assert.equal(scheduler.hasActiveTimers(), true, '切换至 5 分钟自动刷新后应建立定时器');
+    const epochAt5 = scheduler.getEpoch();
+
+    // 过期窗口修正刷新生成的 shouldContinue 在切回 0 后必须立刻返回 false
+    scheduler.scheduleExpiredQuotaCorrection('acc-1', {
+      models: [{ name: 'gemini-3-pro', percentage: 10, reset_time: new Date(Date.now() - 60_000).toISOString() }],
+      quota_groups: [{
+        display_name: 'Gemini Models',
+        buckets: [{ bucket_id: 'gemini-5h', remaining_fraction: 0.1, window: '5h', reset_time: new Date(Date.now() - 60_000).toISOString() }],
+      }],
+      last_updated: Math.floor(Date.now() / 1000) - 120,
+      is_forbidden: false,
+      model_forwarding_rules: {},
+    });
+    assert.equal(typeof capturedShouldContinue, 'function');
+    assert.equal(capturedShouldContinue(), true);
+
+    configuredMinutes = 0;
+    scheduler.syncTimers();
+    assert.equal(scheduler.hasActiveTimers(), false, '切回 0（仅手动）后必须立刻销毁定时器');
+    assert.ok(scheduler.getEpoch() > epochAt5, '间隔变更必须递增 epoch');
+    assert.equal(capturedShouldContinue(), false, '在途刷新守卫在切回仅手动后必须立即失效');
+  } finally {
+    scheduler.dispose();
+  }
+
+  // 3. DictionarySyncScheduler 与 PricingSyncScheduler 独立防重与禁用守卫
+  let dictCalls = 0;
+  const dictScheduler = new DictionarySyncScheduler({
+    dictionaryFeed: {
+      isAutoSyncEnabled: () => false,
+      isAutoSyncDue: () => true,
+      syncNow: async () => { dictCalls += 1; return {}; },
+    },
+    isStopping: () => false,
+    isFixture: () => false,
+    isNetworkDisabled: () => false,
+  });
+  dictScheduler.schedule('startup');
+  assert.equal(dictCalls, 0, '关闭词典自动同步时不得触发外联');
+  dictScheduler.dispose();
+
+  let pricingCalls = 0;
+  const pricingScheduler = new PricingSyncScheduler({
+    usageManager: {
+      isAutoRemotePricingSyncEnabled: () => false,
+      getLastPricingCheckAt: () => 0,
+      isAutoPricingSyncDue: async () => true,
+      syncRemotePricing: async () => { pricingCalls += 1; return {}; },
+    },
+    isStopping: () => false,
+    isNetworkDisabled: () => false,
+  });
+  pricingScheduler.schedule('startup');
+  assert.equal(pricingCalls, 0, '关闭定价自动同步时不得触发外联');
+  pricingScheduler.dispose();
+
+  // 4. toRemoteQuotaCandidates 状态映射
+  const candidates = toRemoteQuotaCandidates([
+    { remoteKey: 'r1', environmentId: 'ssh:dev', hostLabel: 'dev', state: 'connected', email: 'u@example.invalid', quota: null, observedAt: 100 },
+    { remoteKey: 'r2', environmentId: 'ssh:old', hostLabel: 'old', state: 'disconnected', email: 'u@example.invalid', quota: null, observedAt: 50 },
+  ]);
+  assert.equal(candidates[0].lifecycleState, 'online');
+  assert.equal(candidates[1].lifecycleState, 'offline_recent');
+});
 });

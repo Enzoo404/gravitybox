@@ -2936,10 +2936,12 @@ test('v1.3.1 final audit regressions: cursor fallback trim, revalue journal prot
   assert.match(rustProcSrc, /if has_ambiguous_suffix && idx \+ 1 < total_segments \{\s*return None;\s*\}/);
   assert.doesNotMatch(rustProcSrc, /if trimmed\.contains\('='\)/);
 
-  // P1-7: main.ts background refresh & auto quota task must propagate shouldContinue guard into local refreshAllQuotas too
+  // P1-7: background refresh & auto quota task must propagate shouldContinue guard into local refreshAllQuotas too
   const mainSrc = await readFile(join(process.cwd(), 'src/main.ts'), 'utf8');
-  assert.match(mainSrc, /const isAllowedToProbeQuota = \(\) =>/);
-  assert.match(mainSrc, /startQuotaRefreshTask\(\{ shouldContinue: isAutoRefreshStillValid \}\)/);
+  const remoteEnvSrc = await readFile(join(process.cwd(), 'src/remote-env-coordinator.ts'), 'utf8');
+  const schedulersSrc = await readFile(join(process.cwd(), 'src/background-schedulers.ts'), 'utf8');
+  assert.match(remoteEnvSrc, /const isAllowedToProbeQuota = \(\) =>/);
+  assert.match(schedulersSrc, /startQuotaRefreshTask\(\{ shouldContinue: isAutoRefreshStillValid \}\)/);
   assert.match(mainSrc, /refreshAllQuotas\(globalThis\.fetch,\s*\{\s*signal,\s*\.\.\.\(guard \? \{ shouldContinue: guard \} : \{\}\),/s);
 
   // P1-7 behavioral test: switching to manual-only during outer loadIndex OR nested refreshQuota loadIndex must trigger 0 probes
@@ -3073,10 +3075,11 @@ test('v1.3.1 全量审计收口回归：并发刷新取消隔离、Controller �
   assert.equal(probeCalls.length, 1);
   assert.equal(probeCalls[0].identityOnly, true, 'detectCurrentAntigravityEmail must invoke probeLiveLanguageServer with identityOnly: true');
 
-  const mainTsSrc = await readFile(join(process.cwd(), 'src/main.ts'), 'utf8');
-  assert.match(mainTsSrc, /const scheduledEpoch = autoQuotaRefreshEpoch;\s*const shouldContinue = \(\) => !stopping && isAutoQuotaRefreshEnabled\(\) && autoQuotaRefreshEpoch === scheduledEpoch;/);
-  assert.match(mainTsSrc, /const sshAutoRefreshIntervalMs = autoRefreshEnabled \? resolveSshAutoRefreshIntervalMs\(\) : 0/);
-  assert.match(mainTsSrc, /configFileWatcher\.on\('error'/);
+  const schedulersAuditSrc = await readFile(join(process.cwd(), 'src/background-schedulers.ts'), 'utf8');
+  const remoteEnvAuditSrc = await readFile(join(process.cwd(), 'src/remote-env-coordinator.ts'), 'utf8');
+  assert.match(schedulersAuditSrc, /const scheduledEpoch = this\.autoQuotaRefreshEpoch;\s*const shouldContinue = \(\) =>\s*!this\.deps\.isStopping\(\) && this\.isAutoQuotaRefreshEnabled\(\) && this\.autoQuotaRefreshEpoch === scheduledEpoch;/);
+  assert.match(remoteEnvAuditSrc, /const sshAutoRefreshIntervalMs = autoRefreshEnabled \? resolveSshAutoRefreshIntervalMs\(\) : 0/);
+  assert.match(schedulersAuditSrc, /watcher\.on\('error'/);
 
   // 2) Controller.probeRemoteSessions: custom cacheTtlMs + incomplete remoteProbeInFlight must not swallow concurrent force=true
   const ctrlDir = await createSandbox(t, 'gb-v131-ctrl-probe-');
