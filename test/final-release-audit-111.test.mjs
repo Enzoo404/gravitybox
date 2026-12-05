@@ -553,8 +553,8 @@ test('OPT-07 & OPT-09 & OPT-10 & OPT-12: Pro Trial/Ultra Trial 不误判为 FREE
   const aggAfterApply = await ledger.aggregate({ prices, accountId: 'all', accounts: [], liveFiles: ['live.db'], now });
   assert.equal(aggAfterApply.all_time.estimated_usd, 2.5);
 
-  // 4) OPT-12: runtime/engine.js 静态模板规则覆盖 daily / five hour quota limit 句式
-  const engineSrc = fs.readFileSync(new URL('../runtime/engine.js', import.meta.url), 'utf8');
+  // 4) OPT-12: runtime/engine-template-rules.js 静态模板规则覆盖 daily / five hour quota limit 句式
+  const engineSrc = fs.readFileSync(new URL('../runtime/engine-template-rules.js', import.meta.url), 'utf8');
   assert.equal(engineSrc.includes("You have (used some of|hit) your (weekly|daily|5-hour|five[- ]hour|"), true);
   assert.equal(engineSrc.includes("'five hour': '5小时'"), true);
 });

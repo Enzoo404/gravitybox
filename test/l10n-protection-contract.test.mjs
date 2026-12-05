@@ -22,7 +22,7 @@ function latestAvailableVendorBundle() {
 
 test('Issue #38 DOM 保护契约：核心数据域锚点在最新官方 bundle 全部有效，且指纹与保护属性完全对齐', async () => {
   const [engineSrc, deepScanSrc] = await Promise.all([
-    readFile(join(root, 'runtime', 'engine.js'), 'utf8'),
+    readFile(join(root, 'dist', 'engine.js'), 'utf8'),
     readFile(join(root, 'runtime', 'deep-scan.js'), 'utf8'),
   ]);
 
@@ -163,7 +163,7 @@ test('Issue #38 标识符大小写防线：纯小写单英文标识符禁止折�
   assert.ok(uiFiles.length > 0);
 
   // 验证 Issue #38 外层 <button> 包裹实体标题时不被绕过，以及 /feeds 路由与后端候选契约对齐
-  const engineSrc = await readFile(join(root, 'runtime', 'engine.js'), 'utf8');
+  const engineSrc = await readFile(join(root, 'dist', 'engine.js'), 'utf8');
   assert.match(
     engineSrc,
     /if\s*\(!nearestBtn\s*\|\|\s*nearestBtn\s*===\s*nameHeading\s*\|\|\s*!nameHeading\.contains\(nearestBtn\)\)/,
