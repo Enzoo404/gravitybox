@@ -403,11 +403,15 @@ struct NativeCoreFixesDriver {
             check(assistant.lastOperationError == "Error for alice@example.invalid and remote@example.invalid", "PE-11: toggling mask OFF must restore original unmasked error text")
             check(assistant.pageHost.accessibilityHelp() == "Error for alice@example.invalid and remote@example.invalid", "PE-11: pageHost accessibilityHelp must restore on mask OFF")
 
-            // VC-P1-08 (2): mergeStatusSnapshot protects pendingLanguageTarget
+            // VC-P1-08 (2): mergeStatusSnapshot protects pendingLanguageTarget without clobbering translationEnabled, and protects pendingLocalizationTarget
             assistant.pendingLanguageTarget = "en"
             let mergedStatus = assistant.mergeStatusSnapshot(["locale": "zh-Hans", "configuredLanguage": "zh-Hans", "translationEnabled": true], previous: assistant.statusValue)
-            check(mergedStatus.configuredLanguage == "en" && mergedStatus.locale == "en" && mergedStatus.translationEnabled == false, "VC-P1-08: mergeStatusSnapshot must protect pendingLanguageTarget")
+            check(mergedStatus.configuredLanguage == "en" && mergedStatus.locale == "en" && mergedStatus.translationEnabled == true, "VC-P1-08: mergeStatusSnapshot must protect pendingLanguageTarget while keeping decoupled translationEnabled")
             assistant.pendingLanguageTarget = nil
+            assistant.pendingLocalizationTarget = false
+            let mergedLocStatus = assistant.mergeStatusSnapshot(["locale": "zh-Hans", "configuredLanguage": "zh-Hans", "translationEnabled": true], previous: assistant.statusValue)
+            check(mergedLocStatus.translationEnabled == false, "mergeStatusSnapshot must protect pendingLocalizationTarget")
+            assistant.pendingLocalizationTarget = nil
 
             // VC-P1-08 (3): syncUsageEnvironmentsFromReport ignores stale environmentsRevision
             assistant.syncEnvironmentsFromPayload([

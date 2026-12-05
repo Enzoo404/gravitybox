@@ -5,6 +5,11 @@ import { join } from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { withProcessLease } from './process-lock.js';
 import type { CustomDateRange, GenerationEvent, LocalSourceReceipt, SyncReceipt, TokenUsageSummary } from './usage-types.js';
+import type {
+    QuotaCycleSnapshotInput,
+    QuotaCycleSnapshotQueryOptions,
+    QuotaCycleSnapshotRow,
+} from './quota-cycle-snapshots.js';
 import type { ApiPricingEntry } from './pricing.js';
 import type { AggregateOptions, LedgerSnapshot } from './usage-aggregate.js';
 import { bt, getActiveLocale } from './i18n.js';
@@ -388,6 +393,18 @@ export class UsageLedger {
             return { saved: 0, locksWritten: 0, receiptsWritten: 0, localSourceReceiptsWritten: 0 };
         }
         return this.request('save', eventList, options);
+    }
+    async recordQuotaCycleSnapshots(
+        snapshots: QuotaCycleSnapshotInput[]
+    ): Promise<{ recorded: number }> {
+        const list = Array.isArray(snapshots) ? snapshots : [];
+        if (list.length === 0) return { recorded: 0 };
+        return this.request('record-quota-snapshots', undefined, { snapshots: list });
+    }
+    loadQuotaCycleSnapshots(
+        options?: QuotaCycleSnapshotQueryOptions
+    ): Promise<QuotaCycleSnapshotRow[]> {
+        return this.request('load-quota-snapshots', undefined, options);
     }
 
     private async drainAndTerminateWorker(timeoutMs: number, markClosed: boolean): Promise<void> {

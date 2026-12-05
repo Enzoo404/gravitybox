@@ -1024,21 +1024,8 @@ extension Assistant {
         bridge?.preferredLocale = targetLanguage
 
         let resolved = L10n.shared.setLanguage(targetLanguage, notify: true)
-        let wantsTranslation = resolved != "en"
         statusValue.configuredLanguage = targetLanguage
         statusValue.locale = resolved
-        statusValue.translationEnabled = wantsTranslation
-        if statusValue.mode == "debug-port-missing" {
-            if !wantsTranslation && !effectiveHudEnabled() {
-                statusValue.mode = "paused"
-            }
-        } else if wantsTranslation {
-            if statusValue.mode == "paused" || statusValue.mode == "error" || statusValue.mode == "starting" {
-                statusValue.mode = "waiting"
-            }
-        } else {
-            statusValue.mode = "paused"
-        }
         applyLocalizedChrome()
 
         let sendCommand = { [weak self] in
@@ -1067,8 +1054,6 @@ extension Assistant {
                         _ = L10n.shared.setLanguage(previousConfigured, notify: true)
                         self.statusValue.configuredLanguage = previousStatus.configuredLanguage
                         self.statusValue.locale = previousStatus.locale
-                        self.statusValue.translationEnabled = previousStatus.translationEnabled
-                        self.statusValue.mode = previousStatus.mode
                         self.applyLocalizedChrome()
                         self.showMessage(error.localizedDescription, error: true)
                         self.refresh()
@@ -1088,6 +1073,57 @@ extension Assistant {
     @objc func selectGlobalLanguageFromMenu(_ sender: NSMenuItem) {
         guard let code = sender.representedObject as? String else { return }
         setGlobalLanguage(code)
+    }
+
+    func effectiveLocalizationEnabled() -> Bool {
+        if let pending = pendingLocalizationTarget { return pending }
+        if let live = statusValue.translationEnabled { return live }
+        if let configured = configuration?.value.translationEnabled { return configured }
+        return L10n.shared.currentLocale != "en"
+    }
+    func setLocalizationEnabled(_ enable: Bool) {
+        let previousStatus = statusValue
+        let previousConfig = configuration.value.translationEnabled
+        localizationCommandGeneration += 1
+        let commandGen = localizationCommandGeneration
+        pendingLocalizationTarget = enable
+        statusValue.translationEnabled = enable
+        if statusValue.mode == "debug-port-missing" {
+            if !enable && !effectiveHudEnabled() {
+                statusValue.mode = "paused"
+            }
+        } else if enable {
+            if statusValue.mode == "paused" || statusValue.mode == "error" || statusValue.mode == "starting" {
+                statusValue.mode = "waiting"
+            }
+        } else {
+            statusValue.mode = "paused"
+        }
+        configuration.value.translationEnabled = enable
+        try? configuration.save()
+        updateViews()
+        bridge.send(["command": enable ? "resume" : "pause"]) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self, commandGen == self.localizationCommandGeneration else { return }
+                self.pendingLocalizationTarget = nil
+                switch result {
+                case .success(let value):
+                    if let raw = value["status"] as? [String: Any] {
+                        self.reachable = true
+                        self.recoveryAttempts = 0
+                        self.statusValue = self.mergeStatusSnapshot(raw, previous: self.statusValue)
+                    }
+                    self.updateViews()
+                case .failure(let error):
+                    self.statusValue.translationEnabled = previousStatus.translationEnabled
+                    self.statusValue.mode = previousStatus.mode
+                    self.configuration.value.translationEnabled = previousConfig
+                    try? self.configuration.save()
+                    self.updateViews()
+                    self.showMessage(error.localizedDescription, error: true)
+                }
+            }
+        }
     }
 
     func effectiveHudEnabled() -> Bool {
@@ -1183,7 +1219,7 @@ extension Assistant {
         let key = ObjectIdentifier(self)
         guard !openAntigravityProbeInFlightIds.contains(key) else { return }
         openAntigravityProbeInFlightIds.insert(key)
-        let wantsTranslation = statusValue.translationEnabled ?? (effectiveConfiguredLanguage() != "en")
+        let wantsTranslation = effectiveLocalizationEnabled()
         let wantsConnection = effectiveHudEnabled() || wantsTranslation
         let isDebugPortMissingMode = statusValue.mode == "debug-port-missing"
         let appPath = targetApplication.path

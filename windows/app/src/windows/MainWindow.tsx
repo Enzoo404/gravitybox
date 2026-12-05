@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDownCircle,
   BarChart2,
@@ -96,13 +96,11 @@ export function MainWindow() {
   const isConnectedHudOnly =
     status.mode === 'paused' &&
     isConnectedByState &&
-    (status.hudState === 'active' || (!status.hudState && status.hudEnabled === true)) &&
-    locale !== 'en' &&
-    status.locale !== 'en';
+    (status.hudState === 'active' || (!status.hudState && status.hudEnabled === true));
   const isConnectedEnglish =
     status.mode === 'paused' &&
     isConnectedByState &&
-    (locale === 'en' || status.locale === 'en');
+    status.localizationState === 'disabled_by_locale';
 
   const statusDotColor = !reachable
     ? 'var(--danger)'
@@ -113,6 +111,26 @@ export function MainWindow() {
     : status.mode === 'debug-port-missing' || status.mode === 'unsupported'
     ? 'var(--warning)'
     : 'var(--text-tertiary)';
+
+  const pageScrollRef = useRef<HTMLDivElement>(null);
+  const syncPageScrollEdge = useCallback(() => {
+    const el = pageScrollRef.current;
+    if (!el) return;
+    if (activePage !== 'usage' && el.scrollTop > 2) {
+      el.dataset.fadeTop = '1';
+    } else {
+      delete el.dataset.fadeTop;
+    }
+    if (el.scrollTop + el.clientHeight < el.scrollHeight - 2) {
+      el.dataset.fadeBottom = '1';
+    } else {
+      delete el.dataset.fadeBottom;
+    }
+  }, [activePage]);
+
+  useEffect(() => {
+    syncPageScrollEdge();
+  }, [activePage, syncPageScrollEdge]);
 
   return (
     <div className="gb-shell">
@@ -229,7 +247,7 @@ export function MainWindow() {
 
       {/* Main Scrollable Content Pane */}
       <main className="gb-main-area">
-        <div className="gb-page-scroll">
+        <div ref={pageScrollRef} className="gb-page-scroll" onScroll={syncPageScrollEdge}>
           {activePage === 'overview' && <OverviewPage />}
           {activePage === 'accounts' && <AccountsPage />}
           {activePage === 'usage' && <UsagePage />}

@@ -165,6 +165,7 @@ async function run() {
   let socketPath = resolveIpcEndpoint(stateDir);
   let configuredChannel: unknown;
   let configuredHudEnabled: unknown;
+  let configuredTranslationEnabled: unknown;
   let configuredAppLanguage: unknown;
   let configuredAutoPricingSync: unknown;
   let configuredAutoDictionarySync: unknown;
@@ -172,6 +173,7 @@ async function run() {
     const parsedCfg = JSON.parse(readFileSync(join(stateDir, 'config.json'), 'utf8'));
     configuredChannel = parsedCfg.applicationChannel;
     configuredHudEnabled = parsedCfg.hudEnabled;
+    configuredTranslationEnabled = parsedCfg.translationEnabled;
     configuredAppLanguage = parsedCfg.appLanguage;
     configuredAutoPricingSync = parsedCfg.autoPricingSyncEnabled;
     configuredAutoDictionarySync = parsedCfg.autoDictionarySyncEnabled;
@@ -432,20 +434,19 @@ async function run() {
         })
       : { configuredLanguage: 'zh-Hans', resolvedLocale: 'zh-Hans' };
   setActiveLocale(initialLang.resolvedLocale);
-  const initialDictInfo = await resolveDictionaryForLocale(baseDir, initialLang.resolvedLocale);
+  // Antigravity 界面汉化目标词典始终固定指向中文词典，与 GravityBox 自身显示语言解耦。
+  const initialDictInfo = await resolveDictionaryForLocale(baseDir, 'zh-Hans');
   const store = new DictionaryStore(initialDictInfo.baseDir, userDir);
   storeHandle = store;
   let applyChain = Promise.resolve();
   let writeChain = Promise.resolve();
   let cacheChain = Promise.resolve();
-  let latestRemoteDictEntries: Record<string, string> | null = null;
   const dictionaryFeed = new DictionaryFeedManager({
     stateDir,
     baseDir,
     testBaseUrl: process.env.GRAVITYBOX_DICTIONARY_FEED_TEST_BASE_URL,
     onApplied: async (entries) => {
       await store.setRemoteLayer(store.baseDir === baseDir ? entries : null);
-      latestRemoteDictEntries = entries;
       await applyChain;
       await controllerHandle?.refreshBundleVerification();
       await writeChain.catch(() => {});
@@ -454,7 +455,6 @@ async function run() {
   const hydratedRemoteDict = await dictionaryFeed.hydrateOnStartup(
     typeof configuredAutoDictionarySync === 'boolean' ? configuredAutoDictionarySync : false
   );
-  latestRemoteDictEntries = hydratedRemoteDict.entries;
   if (hydratedRemoteDict.entries && initialDictInfo.baseDir === baseDir) {
     store.setInitialRemoteLayer(hydratedRemoteDict.entries);
   }
@@ -513,15 +513,41 @@ async function run() {
     fixture = { port, origin };
   }
   const shortcutEnabled = !!fixture;
-  let initiallyPaused = initialLang.resolvedLocale === 'en' || !initialDictInfo.hasTargetDictionary;
+  accountsManager.setOnLiveQuotaObserved(event => {
+    if (stopping || fixture) return;
+    const matchedId = event.accountId || (event.accountEmail ? matchCachedAccountId(event.accountEmail) : null);
+    void usageManager.recordQuotaCycleObservation({
+      accountId: matchedId,
+      accountEmail: event.accountEmail ?? null,
+      subscriptionTier: event.subscriptionTier ?? null,
+      environmentKind: event.environmentKind,
+      environmentId: event.environmentId ?? (event.environmentKind === 'ssh' ? 'ssh' : 'local'),
+      quota: event.quota,
+      nowMs: event.nowMs,
+      staleAfterSeconds: accountsManager.getConfiguredQuotaStaleSeconds(),
+    }).catch(() => {});
+  });
+  const initialTranslationEnabled =
+    typeof configuredTranslationEnabled === 'boolean'
+      ? configuredTranslationEnabled
+      : typeof runtimePrefs?.translationEnabled === 'boolean'
+      ? runtimePrefs.translationEnabled
+      : initialLang.resolvedLocale !== 'en';
+  let initiallyPaused = !initialTranslationEnabled || !initialDictInfo.hasTargetDictionary;
   let hudEnabled = typeof configuredHudEnabled === 'boolean' ? configuredHudEnabled : true;
   if (runtimePrefs && typeof configuredHudEnabled !== 'boolean' && typeof runtimePrefs.hudEnabled === 'boolean') {
     hudEnabled = runtimePrefs.hudEnabled;
   }
   const saveRuntimePreferences = async (patch: { language?: string; translationEnabled?: boolean; hudEnabled?: boolean }) => {
     const currentPrefs = (await readOptionalJson<Record<string, unknown>>(join(stateDir, 'runtime-preferences.json'), 'runtime-preferences.json')) ?? {};
-    const nextPrefs = { ...currentPrefs, translationEnabled: controller.snapshot().translationEnabled !== false, hudEnabled, ...patch };
-    if (typeof patch.hudEnabled === 'boolean' || typeof patch.language === 'string') {
+    const nextPrefs = {
+      ...currentPrefs,
+      language: typeof currentPrefs.language === 'string' ? currentPrefs.language : (controller.snapshot().configuredLanguage ?? initialLang.configuredLanguage),
+      translationEnabled: controller.snapshot().translationEnabled !== false,
+      hudEnabled,
+      ...patch,
+    };
+    if (typeof patch.hudEnabled === 'boolean' || typeof patch.language === 'string' || typeof patch.translationEnabled === 'boolean') {
       if (typeof patch.hudEnabled === 'boolean') hudEnabled = patch.hudEnabled;
       const configPath = join(stateDir, 'config.json');
       try {
@@ -531,6 +557,7 @@ async function run() {
             ...cfg,
             ...(typeof patch.hudEnabled === 'boolean' ? { hudEnabled } : {}),
             ...(typeof patch.language === 'string' ? { appLanguage: patch.language } : {}),
+            ...(typeof patch.translationEnabled === 'boolean' ? { translationEnabled: patch.translationEnabled } : {}),
           });
         }
       } catch {}
@@ -581,6 +608,19 @@ async function run() {
     onIdentityObserved: info => {
       if (info.quotaIncluded !== false && info.live.quota?.models?.length) {
         registerObservedModelsFromSource(info.live.quota.models);
+        if (!stopping && !fixture) {
+          const matchedId = info.live.email ? matchCachedAccountId(info.live.email) : null;
+          void usageManager.recordQuotaCycleObservation({
+            accountId: matchedId,
+            accountEmail: info.live.email ?? null,
+            subscriptionTier: info.live.quota.subscription_tier ?? null,
+            environmentKind: 'ssh',
+            environmentId: info.environmentId,
+            quota: info.live.quota,
+            nowMs: info.observedAtMs,
+            staleAfterSeconds: accountsManager.getConfiguredQuotaStaleSeconds(),
+          }).catch(() => {});
+        }
       }
       controller.applyObservedRemoteIdentity({
         environmentId: info.environmentId,
@@ -629,19 +669,9 @@ async function run() {
   const applyLocalePreference = async (requested: string, resolved: ReturnType<typeof resolveLocale>) => {
     setActiveLocale(resolved);
     usageManager.invalidateCache();
-    const nextDictInfo = await resolveDictionaryForLocale(baseDir, resolved);
-    await store.setBaseDir(
-      nextDictInfo.baseDir,
-      nextDictInfo.baseDir === baseDir ? latestRemoteDictEntries : null
-    );
-    const shouldTranslate = resolved !== 'en' && nextDictInfo.hasTargetDictionary;
-    await saveRuntimePreferences({ language: requested, translationEnabled: shouldTranslate });
-    if (!shouldTranslate) cancelRunningDeepScan();
-    await controller.setLocale(resolved, requested, {
-      dictionary: store.current,
-      hasTargetDictionary: nextDictInfo.hasTargetDictionary,
-    });
-    return shouldTranslate;
+    await saveRuntimePreferences({ language: requested });
+    await controller.setLocale(resolved, requested);
+    return controller.snapshot().translationEnabled !== false;
   };
   const cache = () => { const value = store.current; cacheChain = cacheChain.catch(() => {}).then(() => atomicJson(join(channelStateDir, 'last-valid-dictionary.json'), value)); cacheChain.catch(() => {}); };
   cache();

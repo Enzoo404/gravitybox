@@ -8,6 +8,7 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
     var view: NSView!
     let languagePopup = DesignPopUpButton(frame: .zero, pullsDown: false)
     private weak var languageSubtitleField: NSTextField?
+    let localizationSwitch = DesignSwitch()
     let hudSwitch = DesignSwitch()
     let proxyModePopup = DesignPopUpButton(frame: .zero, pullsDown: false)
     let proxySubtitleLabel = text("", size: 11, color: Design.secondary, wrap: true)
@@ -67,6 +68,12 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
         languagePopup.setAccessibilityLabel(L10n.t("settings.language.title", fallback: "显示语言"))
         languagePopup.translatesAutoresizingMaskIntoConstraints = false
 
+        localizationSwitch.controlSize = .small
+        localizationSwitch.state = app.effectiveLocalizationEnabled() ? .on : .off
+        localizationSwitch.isEnabled = app.reachable && app.statusValue.mode != "unsupported"
+        localizationSwitch.target = self; localizationSwitch.action = #selector(toggleLocalization)
+        localizationSwitch.setAccessibilityLabel(L10n.t("settings.localization.title", fallback: "界面汉化"))
+
         hudSwitch.controlSize = .small
         hudSwitch.state = app.effectiveHudEnabled() ? .on : .off
         hudSwitch.isEnabled = app.reachable && app.statusValue.mode != "unsupported"
@@ -102,7 +109,7 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
         let pricingControlGroup = horizontal([pricingSyncCheckBtn, pricingSyncSwitch], spacing: 8)
         pricingControlGroup.alignment = .centerY
 
-        let languageRow = settingRow(icon: "globe", tint: .systemGreen, title: L10n.t("settings.language.title", fallback: "显示语言"), subtitle: languageSubtitleText(), control: languagePopup)
+        let languageRow = settingRow(icon: "globe", tint: Design.GlassIconTone.emerald.color, title: L10n.t("settings.language.title", fallback: "显示语言"), subtitle: languageSubtitleText(), control: languagePopup)
         if let rowStack = languageRow as? NSStackView,
            let captionsStack = rowStack.arrangedSubviews.dropFirst().first as? NSStackView,
            let subField = captionsStack.arrangedSubviews.dropFirst().first as? NSTextField {
@@ -137,7 +144,7 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
 
         let dictionarySyncRow = settingRow(
             icon: "character.book.closed",
-            tint: .systemGreen,
+            tint: Design.GlassIconTone.emerald.color,
             title: L10n.t("settings.dictionary_sync.title", fallback: "自动同步汉化词典"),
             subtitle: "",
             control: dictionaryControlGroup
@@ -167,7 +174,7 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
 
         let proxyRow = settingRow(
             icon: "network",
-            tint: Design.blue,
+            tint: Design.GlassIconTone.blue.color,
             title: L10n.t("settings.proxy.title", fallback: "代理转发（免 TUN）"),
             subtitle: "",
             control: proxyControlGroup
@@ -214,18 +221,24 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
         fillWidth(proxyManualContainer, in: proxySection)
 
         let enhanceGroup = vertical([
-            languageRow,
+            settingRow(
+                icon: "character.bubble",
+                tint: Design.GlassIconTone.blue.color,
+                title: L10n.t("settings.localization.title", fallback: "界面汉化"),
+                subtitle: L10n.t("settings.localization.subtitle", fallback: "通过 CDP 隔离世界实时汉化 Antigravity 界面，不改动官方应用，随时可撤销"),
+                control: localizationSwitch
+            ),
             divider(),
-            settingRow(icon: "dock.rectangle", tint: .systemIndigo, title: L10n.t("settings.hud.title", fallback: "对话状态栏"), subtitle: L10n.t("settings.hud.subtitle", fallback: "在 Antigravity 输入框下方显示轮次、Token 与上下文"), control: hudSwitch),
+            settingRow(icon: "dock.rectangle", tint: Design.GlassIconTone.indigo.color, title: L10n.t("settings.hud.title", fallback: "对话状态栏"), subtitle: L10n.t("settings.hud.subtitle", fallback: "在 Antigravity 输入框下方显示轮次、Token 与上下文"), control: hudSwitch),
             divider(),
             proxySection
         ], spacing: 12)
         for child in enhanceGroup.arrangedSubviews { fillWidth(child, in: enhanceGroup) }
 
         let dataSyncGroup = vertical([
-            settingRow(icon: "timer", tint: Design.blue, title: L10n.t("settings.refresh.title", fallback: "配额刷新间隔"), subtitle: L10n.t("settings.refresh.subtitle", fallback: "本地读取在线账号，备用账号切换后更新；仅手动时零后台刷新"), control: refresh),
+            settingRow(icon: "timer", tint: Design.GlassIconTone.blue.color, title: L10n.t("settings.refresh.title", fallback: "配额刷新间隔"), subtitle: L10n.t("settings.refresh.subtitle", fallback: "本地读取在线账号，备用账号切换后更新；仅手动时零后台刷新"), control: refresh),
             divider(),
-            settingRow(icon: "tag", tint: Design.blue, title: L10n.t("settings.pricing_sync.title", fallback: "自动更新价格基准"), subtitle: L10n.t("settings.pricing_sync.subtitle", fallback: "自动同步公开模型费率，每 24 小时检查一次"), control: pricingControlGroup),
+            settingRow(icon: "tag", tint: Design.GlassIconTone.teal.color, title: L10n.t("settings.pricing_sync.title", fallback: "自动更新价格基准"), subtitle: L10n.t("settings.pricing_sync.subtitle", fallback: "自动同步公开模型费率，每 24 小时检查一次"), control: pricingControlGroup),
             divider(),
             dictionarySyncRow
         ], spacing: 12)
@@ -236,7 +249,7 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
         manageCacheBtn = button(L10n.t("settings.storage.manage_btn", fallback: "管理存储…"), target: self, action: #selector(showMaintenanceSheet))
         let storageRow = settingRow(
             icon: "internaldrive",
-            tint: .systemOrange,
+            tint: Design.GlassIconTone.amber.color,
             title: L10n.t("settings.storage.title", fallback: "存储与维护"),
             badge: storageBadge,
             subtitle: "",
@@ -249,21 +262,23 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
            let captionsStack = rowStack.arrangedSubviews.dropFirst().first as? NSStackView {
             captionsStack.addArrangedSubview(storageSubtitleLabel)
         }
-        let systemAndStorageGroup = vertical([
-            settingRow(icon: "power", tint: .systemGray, title: L10n.t("settings.login.title", fallback: "登录时启动"), subtitle: L10n.t("settings.login.subtitle", fallback: "登录 macOS 时自动在菜单栏驻留"), control: login),
+        let generalGroup = vertical([
+            languageRow,
             divider(),
-            settingRow(icon: "macwindow.badge.plus", tint: .systemTeal, title: L10n.t("settings.launch_antigravity.title", fallback: "启动时自动打开 Antigravity"), subtitle: L10n.t("settings.launch_antigravity.subtitle", fallback: "打开 GravityBox 时静默驻留菜单栏，并自动拉起带调试端口的 Antigravity"), control: launchAntigravityOnStartSwitch),
+            settingRow(icon: "power", tint: Design.GlassIconTone.slate.color, title: L10n.t("settings.login.title", fallback: "登录时启动"), subtitle: L10n.t("settings.login.subtitle", fallback: "登录 macOS 时自动在菜单栏驻留"), control: login),
+            divider(),
+            settingRow(icon: "macwindow.badge.plus", tint: Design.GlassIconTone.teal.color, title: L10n.t("settings.launch_antigravity.title", fallback: "启动时自动打开 Antigravity"), subtitle: L10n.t("settings.launch_antigravity.subtitle", fallback: "打开 GravityBox 时静默驻留菜单栏，并自动拉起带调试端口的 Antigravity"), control: launchAntigravityOnStartSwitch),
             divider(),
             storageRow
         ], spacing: 12)
-        for child in systemAndStorageGroup.arrangedSubviews { fillWidth(child, in: systemAndStorageGroup) }
+        for child in generalGroup.arrangedSubviews { fillWidth(child, in: generalGroup) }
 
+        let generalCard = group([generalGroup], inset: 16)
+        generalCard.cornerRadius = Design.Radius.card
         let enhanceCard = group([enhanceGroup], inset: 16)
         enhanceCard.cornerRadius = Design.Radius.card
         let dataSyncCard = group([dataSyncGroup], inset: 16)
         dataSyncCard.cornerRadius = Design.Radius.card
-        let systemAndStorageCard = group([systemAndStorageGroup], inset: 16)
-        systemAndStorageCard.cornerRadius = Design.Radius.card
 
         func sectionGroup(_ title: String, card: NSView) -> (stack: NSStackView, header: NSTextField) {
             let hdr = text(title, size: 11.5, weight: .semibold, color: Design.secondary)
@@ -275,11 +290,11 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
 
         let root = pageStack(title: L10n.t("settings.title", fallback: "设置"))
         root.spacing = 14
+        root.addArrangedSubview(sectionGroup(L10n.t("settings.section.general", fallback: "通用"), card: generalCard).stack)
         root.addArrangedSubview(sectionGroup(L10n.t("settings.section.enhance", fallback: "Antigravity 增强"), card: enhanceCard).stack)
         let dataSyncSection = sectionGroup(L10n.t("settings.section.refresh_sync", fallback: "刷新与同步"), card: dataSyncCard)
         dataSyncSectionHeader = dataSyncSection.header
         root.addArrangedSubview(dataSyncSection.stack)
-        root.addArrangedSubview(sectionGroup(L10n.t("settings.section.system_storage", fallback: "系统与存储"), card: systemAndStorageCard).stack)
         view = scrollPage(root); Design.applyControls(view)
         for popup in [languagePopup, proxyModePopup, refresh] {
             (popup.cell as? DesignPopUpCell)?.fitsSelectedTitleOnly = true
@@ -367,7 +382,7 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
     }
 
     private func languageSubtitleText() -> String {
-        L10n.t("settings.language.subtitle", fallback: "同时决定 GravityBox 与 Antigravity 的界面语言，不改动官方应用")
+        L10n.t("settings.language.subtitle", fallback: "设置 GravityBox 界面的显示语言，不影响 Antigravity")
     }
 
     private var renderedLanguagePopupKey = ""
@@ -707,6 +722,9 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
         languageSubtitleField?.stringValue = languageSubtitleText()
         languagePopup.setAccessibilityLabel(L10n.t("settings.language.title", fallback: "显示语言"))
         languagePopup.isEnabled = app.statusValue.mode != "unsupported"
+        localizationSwitch.state = app.effectiveLocalizationEnabled() ? .on : .off
+        localizationSwitch.isEnabled = app.reachable && app.statusValue.mode != "unsupported"
+        localizationSwitch.setAccessibilityLabel(L10n.t("settings.localization.title", fallback: "界面汉化"))
         hudSwitch.state = app.effectiveHudEnabled() ? .on : .off
         hudSwitch.isEnabled = app.reachable && app.statusValue.mode != "unsupported"
         refreshProxyRowState(force: false)
@@ -1054,6 +1072,11 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
                 )
             }
         }
+    }
+
+    @objc func toggleLocalization() {
+        let target = localizationSwitch.state == .on
+        app.setLocalizationEnabled(target)
     }
 
     @objc func toggleHud() {

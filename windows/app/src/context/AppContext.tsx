@@ -431,9 +431,13 @@ export function AppProvider({
       } catch {
         // Ignore storage unavailable
       }
-      if (windowRole === 'main') {
-        void setWindowDarkMode(isDark);
-      }
+      void setWindowDarkMode(isDark)
+        .then((backdrop) => {
+          document.documentElement.dataset.backdrop = backdrop || 'none';
+        })
+        .catch(() => {
+          document.documentElement.dataset.backdrop = 'none';
+        });
     }
   }, [isDark, configLoaded, config.themeMode, windowRole]);
 

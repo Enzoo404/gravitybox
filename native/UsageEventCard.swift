@@ -217,7 +217,7 @@ final class UsageEventCard: NSView {
         fillWidth(heading, in: body)
         fillWidth(tokens, in: body)
         card.boxType = .custom
-        card.cornerRadius = 10
+        card.cornerRadius = Design.Radius.medium
         card.borderWidth = 0.5
         card.borderColor = Design.border
         card.fillColor = Design.card

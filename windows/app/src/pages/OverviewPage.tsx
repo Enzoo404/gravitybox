@@ -1,17 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BarChart3,
-  DollarSign,
+  ChevronRight,
   Eye,
   EyeOff,
   HardDrive,
   Languages,
-  Layers,
   LayoutDashboard,
   RotateCw,
-  Send,
   Server,
-  Sparkles,
   WifiOff,
 } from 'lucide-react';
 import { DebugPortBanner } from '../components/DebugPortBanner';
@@ -283,13 +279,11 @@ export function OverviewPage() {
   const isConnectedHudOnly =
     status.mode === 'paused' &&
     isConnectedByState &&
-    (status.hudState === 'active' || (!status.hudState && hudOn)) &&
-    locale !== 'en' &&
-    status.locale !== 'en';
+    (status.hudState === 'active' || (!status.hudState && hudOn));
   const isConnectedEnglish =
     status.mode === 'paused' &&
     isConnectedByState &&
-    (locale === 'en' || status.locale === 'en');
+    status.localizationState === 'disabled_by_locale';
 
   const statusPill = (() => {
     if (!reachable) return { label: t('status.disconnected'), cls: 'gb-pill-danger' };
@@ -297,7 +291,7 @@ export function OverviewPage() {
       case 'connected':
       case 'adaptive':
         return {
-          label: translationOn ? t('status.connected') : t('status.connected_english'),
+          label: t('status.connected'),
           cls: 'gb-pill-success',
         };
       case 'debug-port-missing':
@@ -350,7 +344,7 @@ export function OverviewPage() {
                 : undefined
             }
             onClick={() => void toggleLocalization(!translationOn)}
-            title={t('settings.language.subtitle')}
+            title={t('settings.localization.subtitle')}
           >
             <Languages size={12} />
             <span>{locale === 'en' ? (translationOn ? 'CN On' : 'CN Off') : translationOn ? '汉化已开' : '汉化已关'}</span>
@@ -663,18 +657,13 @@ export function OverviewPage() {
           style={{ padding: '14px 16px', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6 }}
           onClick={() => setActivePage('usage')}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-            <div
-              className="gb-icon-badge gb-icon-badge-sm"
-              style={{ background: 'var(--blue-soft)', border: '0.5px solid var(--blue-border)', color: 'var(--blue)' }}
-            >
-              <Sparkles size={11.5} />
-            </div>
-            <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-secondary)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-secondary)', flex: 1, minWidth: 0 }} className="gb-ellipsis-text">
               {t('overview.metric.today_tokens')}
             </span>
+            <ChevronRight size={13} style={{ color: 'var(--text-tertiary)', opacity: 0.65, flexShrink: 0 }} />
           </div>
-          <div className="tabular" style={{ fontSize: 27, fontWeight: 700, lineHeight: 1.15 }}>
+          <div className="gb-display-num" style={{ fontSize: 26, fontWeight: 700, lineHeight: 1.15 }}>
             {formatCompactTokens(todayTokens, locale, true)}
           </div>
           <div className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
@@ -689,18 +678,13 @@ export function OverviewPage() {
           style={{ padding: '14px 16px', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6 }}
           onClick={() => setActivePage('usage')}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-            <div
-              className="gb-icon-badge gb-icon-badge-sm"
-              style={{ background: 'rgba(13, 148, 136, 0.12)', border: '0.5px solid rgba(13, 148, 136, 0.25)', color: '#0d9488' }}
-            >
-              <DollarSign size={11.5} />
-            </div>
-            <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-secondary)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-secondary)', flex: 1, minWidth: 0 }} className="gb-ellipsis-text">
               {t('overview.metric.today_cost')}
             </span>
+            <ChevronRight size={13} style={{ color: 'var(--text-tertiary)', opacity: 0.65, flexShrink: 0 }} />
           </div>
-          <div className="tabular" style={{ fontSize: 27, fontWeight: 700, lineHeight: 1.15 }}>
+          <div className="gb-display-num" style={{ fontSize: 26, fontWeight: 700, lineHeight: 1.15 }}>
             {formatUsd(todayCost)}
           </div>
           <div className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
@@ -715,18 +699,13 @@ export function OverviewPage() {
           style={{ padding: '14px 16px', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6 }}
           onClick={() => setActivePage('usage')}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-            <div
-              className="gb-icon-badge gb-icon-badge-sm"
-              style={{ background: 'rgba(99, 102, 241, 0.13)', border: '0.5px solid rgba(99, 102, 241, 0.26)', color: '#6366f1' }}
-            >
-              <Send size={11} />
-            </div>
-            <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-secondary)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-secondary)', flex: 1, minWidth: 0 }} className="gb-ellipsis-text">
               {t('overview.metric.today_requests')}
             </span>
+            <ChevronRight size={13} style={{ color: 'var(--text-tertiary)', opacity: 0.65, flexShrink: 0 }} />
           </div>
-          <div className="tabular" style={{ fontSize: 27, fontWeight: 700, lineHeight: 1.15 }}>
+          <div className="gb-display-num" style={{ fontSize: 26, fontWeight: 700, lineHeight: 1.15 }}>
             {formatInteger(todayReqs, locale)}
           </div>
           <div className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
@@ -742,16 +721,8 @@ export function OverviewPage() {
         {/* Left: Today's Hourly Usage */}
         <div className="gb-card" style={{ padding: 15, display: 'flex', flexDirection: 'column', gap: 9 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-              <div
-                className="gb-icon-badge gb-icon-badge-sm"
-                style={{ background: 'var(--blue-soft)', border: '0.5px solid var(--blue-border)', color: 'var(--blue)' }}
-              >
-                <BarChart3 size={12} />
-              </div>
-              <span style={{ fontSize: 13, fontWeight: 600 }}>{t('overview.trend.title')}</span>
-            </div>
-            <span className={`gb-pill ${peakPoint ? 'gb-pill-blue' : 'gb-pill-neutral'}`}>
+            <span style={{ fontSize: 13.5, fontWeight: 600 }}>{t('overview.trend.title')}</span>
+            <span className="tabular" style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--text-secondary)' }}>
               {peakPoint
                 ? t('overview.trend.peak_badge', {
                     label: peakPoint.label,
@@ -786,16 +757,8 @@ export function OverviewPage() {
         {/* Right: Today's Active Models */}
         <div className="gb-card" style={{ padding: 15, display: 'flex', flexDirection: 'column', gap: 9 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-              <div
-                className="gb-icon-badge gb-icon-badge-sm"
-                style={{ background: 'var(--blue-soft)', border: '0.5px solid var(--blue-border)', color: 'var(--blue)' }}
-              >
-                <Layers size={12} />
-              </div>
-              <span style={{ fontSize: 13, fontWeight: 600 }}>{t('overview.bento.active_models')}</span>
-            </div>
-            <span className={`gb-pill ${activeModels.length > 0 ? 'gb-pill-blue' : 'gb-pill-neutral'}`}>
+            <span style={{ fontSize: 13.5, fontWeight: 600 }}>{t('overview.bento.active_models')}</span>
+            <span className="tabular" style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--text-secondary)' }}>
               {activeModels.length === 0
                 ? t('overview.bento.no_calls_badge')
                 : activeModels.length > 2
@@ -806,10 +769,10 @@ export function OverviewPage() {
 
           <div className="gb-divider" />
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flex: 1, justifyContent: 'center' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', flex: 1, justifyContent: 'center' }}>
             {activeModels.length === 0 ? (
               <>
-                <div className="gb-subcard" style={{ padding: '11px 12px' }}>
+                <div style={{ padding: '10px 2px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span style={{ fontSize: 12.5, fontWeight: 600 }}>{t('overview.bento.empty_title')}</span>
                     <span className="gb-pill gb-pill-neutral">{t('overview.bento.empty_badge')}</span>
@@ -818,9 +781,10 @@ export function OverviewPage() {
                     {t('overview.bento.empty_sub')}
                   </div>
                 </div>
+                <div className="gb-divider" />
                 <div
-                  className="gb-subcard"
-                  style={{ padding: '11px 12px', cursor: 'pointer' }}
+                  className="gb-bento-row-hover"
+                  style={{ cursor: 'pointer' }}
                   onClick={() => setActivePage('usage')}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -833,65 +797,66 @@ export function OverviewPage() {
                 </div>
               </>
             ) : (
-              activeModels.slice(0, 2).map((item) => {
+              activeModels.slice(0, 2).map((item, idx) => {
                 const share = totalModelTokens > 0 ? item.totalTokens / totalModelTokens : 1;
                 const sharePct = Math.round(share * 100);
                 const costStr = item.estimatedUsd > 0 ? ` · ${formatUsd(item.estimatedUsd)}` : '';
                 return (
-                  <div
-                    key={item.model}
-                    className="gb-subcard"
-                    style={{
-                      padding: '10px 12px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 5,
-                      cursor: 'pointer',
-                    }}
-                    onClick={() => setActivePage('usage')}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                        <BrandIcons modelId={item.modelId} fallbackName={localizedModelLabel(item.model, locale)} size={14} isDark={isDark} />
-                        <span
-                          style={{
-                            fontSize: 12.5,
-                            fontWeight: 600,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {localizedModelLabel(item.model, locale)}
+                  <div key={item.model}>
+                    {idx > 0 && <div className="gb-divider" />}
+                    <div
+                      className="gb-bento-row-hover"
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 5,
+                        cursor: 'pointer',
+                      }}
+                      onClick={() => setActivePage('usage')}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                          <BrandIcons modelId={item.modelId} fallbackName={localizedModelLabel(item.model, locale)} size={14} isDark={isDark} />
+                          <span
+                            style={{
+                              fontSize: 12.5,
+                              fontWeight: 600,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {localizedModelLabel(item.model, locale)}
+                          </span>
+                        </div>
+                        <span className="tabular" style={{ fontSize: 11.5, fontWeight: 600, flexShrink: 0 }}>
+                          {t('overview.bento.tokens_trailing', {
+                            tokens: formatCompactTokens(item.totalTokens, locale),
+                          })}
                         </span>
                       </div>
-                      <span className="tabular" style={{ fontSize: 11.5, fontWeight: 600, flexShrink: 0 }}>
-                        {t('overview.bento.tokens_trailing', {
-                          tokens: formatCompactTokens(item.totalTokens, locale),
-                        })}
-                      </span>
-                    </div>
-                    <div style={{ height: 4.5, borderRadius: 999, background: 'var(--track)', overflow: 'hidden' }}>
-                      <div
-                        style={{
-                          width: `${Math.max(4, Math.min(100, share * 100))}%`,
-                          height: '100%',
-                          borderRadius: 999,
-                          background: 'var(--blue-bright)',
-                        }}
-                      />
-                    </div>
-                    <div className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                      {activeModels.length === 1
-                        ? t('overview.bento.model_sub_single', {
-                            reqs: formatInteger(item.requestCount, locale),
-                            cost: costStr,
-                          })
-                        : t('overview.bento.model_sub_multi', {
-                            reqs: formatInteger(item.requestCount, locale),
-                            share: sharePct > 0 ? t('overview.bento.share_pct', { pct: sharePct }) : '',
-                            cost: costStr,
-                          })}
+                      <div style={{ height: 4.5, borderRadius: 999, background: 'var(--track)', overflow: 'hidden' }}>
+                        <div
+                          style={{
+                            width: `${Math.max(4, Math.min(100, share * 100))}%`,
+                            height: '100%',
+                            borderRadius: 999,
+                            background: 'linear-gradient(90deg, var(--bar-grad-top) 0%, var(--bar-grad-bottom) 100%)',
+                          }}
+                        />
+                      </div>
+                      <div className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                        {activeModels.length === 1
+                          ? t('overview.bento.model_sub_single', {
+                              reqs: formatInteger(item.requestCount, locale),
+                              cost: costStr,
+                            })
+                          : t('overview.bento.model_sub_multi', {
+                              reqs: formatInteger(item.requestCount, locale),
+                              share: sharePct > 0 ? t('overview.bento.share_pct', { pct: sharePct }) : '',
+                              cost: costStr,
+                            })}
+                      </div>
                     </div>
                   </div>
                 );

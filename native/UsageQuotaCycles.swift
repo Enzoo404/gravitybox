@@ -148,7 +148,20 @@ enum UsageQuotaCycleCatalog {
                 return ("gemini", "Gemini", "Gemini")
             }
             if lowKey == "claude" || lowKey == "claude_gpt" || lowTitle.contains("claude") || lowTitle.contains("gpt") {
-                return ("claude", "Claude/GPT", "Claude")
+                let cleaned = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                let display: String
+                if cleaned.isEmpty {
+                    display = "Claude/GPT"
+                } else if lowTitle.contains("claude") && (lowTitle.contains("gpt") || lowTitle.contains("openai")) {
+                    display = "Claude/GPT"
+                } else if lowTitle.contains("claude") {
+                    display = "Claude"
+                } else if lowTitle.contains("gpt") || lowTitle.contains("openai") {
+                    display = "GPT"
+                } else {
+                    display = cleaned
+                }
+                return ("claude", display, display == "GPT" ? "GPT" : "Claude")
             }
         } else {
             let cleaned = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)

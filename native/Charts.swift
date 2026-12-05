@@ -70,12 +70,12 @@ final class QuotaBarView: NSView {
                     let baseColor: NSColor
                     if percentage <= 10 {
                         baseColor = accessibleDangerColor()
-                    } else if percentage <= 20 {
+                    } else if percentage <= 30 {
                         baseColor = accessibleWarningColor()
                     } else {
                         baseColor = healthyTint
                     }
-                    let startTint = staleData ? baseColor.withAlphaComponent(0.35) : baseColor.withAlphaComponent(0.75)
+                    let startTint = staleData ? baseColor.withAlphaComponent(0.35) : baseColor.withAlphaComponent(0.78)
                     let endTint = staleData ? baseColor.withAlphaComponent(0.45) : baseColor
                     let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: radius, yRadius: radius)
                     if let grad = NSGradient(starting: startTint, ending: endTint) {
@@ -83,6 +83,11 @@ final class QuotaBarView: NSView {
                     } else {
                         endTint.setFill()
                         fillPath.fill()
+                    }
+                    if !staleData {
+                        let highlightRect = NSRect(x: 0, y: bounds.height * 0.52, width: fillW, height: bounds.height * 0.42)
+                        NSColor.white.withAlphaComponent(isDark ? 0.14 : 0.22).setFill()
+                        NSBezierPath(roundedRect: highlightRect, xRadius: radius, yRadius: radius).fill()
                     }
                     NSGraphicsContext.current?.restoreGraphicsState()
                 }
@@ -144,7 +149,7 @@ final class QuotaBarView: NSView {
         guard percentageKnown else { return Design.secondary }
         if percentage <= 10 {
             return accessibleDangerColor()
-        } else if percentage <= 20 {
+        } else if percentage <= 30 {
             return accessibleWarningColor()
         } else {
             return .labelColor
@@ -546,6 +551,31 @@ final class UsageTrendChartView: NSView {
         }
     }
 
+    static func capsuleText(for point: Point) -> String {
+        let fullLabel = point.tooltipLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackLabel = point.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = fullLabel.isEmpty ? fallbackLabel : fullLabel
+        if point.isFuture {
+            if prefix.isEmpty {
+                return L10n.t("menu_panel.chart.future", fallback: "未到达")
+            }
+            return L10n.t(
+                "menu_panel.hover.future",
+                ["label": prefix],
+                fallback: "\(prefix) · 尚未到达"
+            )
+        }
+        let tokens = InterfaceText.formatCompactTokens(point.tokens, formatSmallWithLocale: true)
+        if prefix.isEmpty {
+            return "\(tokens) Token"
+        }
+        return L10n.t(
+            "menu_panel.hover.tokens",
+            ["label": prefix, "tokens": tokens],
+            fallback: "\(prefix) · \(tokens) Token"
+        )
+    }
+
     struct Point: Equatable {
         let label: String
         let tooltipLabel: String
@@ -735,12 +765,12 @@ final class UsageTrendChartView: NSView {
             .foregroundColor: Design.secondary
         ]
 
-        // Baseline（保留一条实线基线；无标签虚线已删除）
+        // Baseline（克制轻量化基线，呼应 Apple Health 图表节奏）
         let baseLine = NSBezierPath()
         baseLine.move(to: NSPoint(x: leftPad, y: chartBottom))
         baseLine.line(to: NSPoint(x: bounds.width - rightPad, y: chartBottom))
-        designHairline(lightAlpha: 0.22, darkAlpha: 0.22).setStroke()
-        baseLine.lineWidth = 1
+        designHairline(lightAlpha: 0.14, darkAlpha: 0.15).setStroke()
+        baseLine.lineWidth = 0.85
         baseLine.stroke()
 
         guard !points.isEmpty else {
@@ -922,21 +952,13 @@ final class UsageTrendChartView: NSView {
             }
         }
 
-        // 柱体即时跟随数据胶囊
+        // 柱体即时跟随数据胶囊（含完整日期与单位，无需外部额外增行导致卡片高度跳动）
         if let hIdx = hoveredIndex, points.indices.contains(hIdx) {
             let pt = points[hIdx]
             let cx = animatedHoverX ?? (leftPad + (CGFloat(hIdx) + 0.5) * slotWidth)
             let ratio = maxVal > 0 ? max(0.035, min(1, CGFloat(pt.tokens) / CGFloat(maxVal))) : 0
             let barH = (!pt.isFuture && pt.tokens > 0) ? chartHeight * ratio : 0
-            let labelPrefix = pt.label.trimmingCharacters(in: .whitespacesAndNewlines)
-            let capsulePrefix = pt.tooltipLabel.contains("~") ? pt.tooltipLabel.trimmingCharacters(in: .whitespacesAndNewlines) : labelPrefix
-            let capStr: NSString = pt.isFuture
-                ? (labelPrefix.isEmpty
-                    ? (L10n.t("menu_panel.chart.future", fallback: "未到达") as NSString)
-                    : ("\(labelPrefix) · \(L10n.t("menu_panel.chart.future", fallback: "未到达"))" as NSString))
-                : (capsulePrefix.isEmpty
-                    ? ("\(compactTokens(pt.tokens))" as NSString)
-                    : ("\(capsulePrefix) · \(compactTokens(pt.tokens))" as NSString))
+            let capStr = Self.capsuleText(for: pt) as NSString
             let capAttrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold),
                 .foregroundColor: NSColor.white

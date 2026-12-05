@@ -153,7 +153,6 @@ export function UsagePage() {
   const [scopedReport, setScopedReport] = useState<UsageSummaryReply | null>(null);
   const [scopedQueryKey, setScopedQueryKey] = useState<string>('');
   const [chartMetric, setChartMetric] = useState<'tokens' | 'requests'>('tokens');
-  const [hoveredPt, setHoveredPt] = useState<TrendBarPoint | null>(null);
   const [logOpen, setLogOpen] = useState(false);
   const [pricingOpen, setPricingOpen] = useState(false);
   const [quotaEstOpen, setQuotaEstOpen] = useState(false);
@@ -868,11 +867,11 @@ export function UsagePage() {
     return bucketDailyTrends(sliced, chartMetric);
   }, [period, report, chartMetric, customStartDate, customEndDate, hasExactCycle, locale, t]);
 
-  // Donut slices (top 4 + Other) with theme-aware palette (VC-P2-38)
+  // Donut slices (top 4 + Other) always stay grouped by base model so the Model Usage toggle stays strictly local.
   const { donutSlices, donutPercentages, effectiveTotalUsd } = useMemo(() => {
     if (isUnavailable) return { donutSlices: [] as DonutSlice[], donutPercentages: [] as number[], effectiveTotalUsd: 0 };
     const palette = getDonutPalette(isDark);
-    const priced = modelRows
+    const priced = foldedModelRows
       .filter((m) => (m.priced || m.partiallyPriced) && m.estimatedUsd > 0)
       .sort((a, b) => b.estimatedUsd - a.estimatedUsd);
     const totalPriced = priced.reduce((s, m) => s + m.estimatedUsd, 0);
@@ -881,9 +880,7 @@ export function UsagePage() {
     let otherUsd = 0;
     let otherCount = 0;
     priced.forEach((m, idx) => {
-      const baseLabel = localizedModelLabel(m.model, locale);
-      const effortLabel = showEffortSplit ? thinkingEffortDisplayLabel(m.thinkingEffort) : null;
-      const sliceLabel = effortLabel ? `${baseLabel} (${effortLabel})` : baseLabel;
+      const sliceLabel = localizedModelLabel(m.model, locale);
       if (idx < 4 || priced.length <= 5) {
         slices.push({
           label: sliceLabel,
@@ -897,7 +894,7 @@ export function UsagePage() {
     });
     if (otherCount > 0 && otherUsd > 0) {
       slices.push({
-        label: t(showEffortSplit ? 'usage.donut.other_efforts' : 'usage.donut.other_models', { count: otherCount }),
+        label: t('usage.donut.other_models', { count: otherCount }),
         usd: otherUsd,
         color: isDark ? '#98989f' : '#8e8e93',
       });
@@ -907,7 +904,7 @@ export function UsagePage() {
       effTotal,
     );
     return { donutSlices: slices, donutPercentages: percentages, effectiveTotalUsd: effTotal };
-  }, [isUnavailable, isDark, modelRows, estimatedUsd, showEffortSplit, locale, t]);
+  }, [isUnavailable, isDark, foldedModelRows, estimatedUsd, locale, t]);
 
   // VC-P1-23: Cost completeness & pricing warnings parity with macOS evaluateCost / updateReadStatus
   const summaryPricedCount = summary.pricedModels ?? summary.priced_models;
@@ -1720,19 +1717,8 @@ export function UsagePage() {
               <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', lineHeight: 1.2 }}>
                 {t('usage.section.token_usage')}
               </span>
-              <button
-                type="button"
-                data-testid="win-usage-quota-est-btn"
-                className="gb-usage-inline-pill gb-focusable"
-                title={t('usage.quota_est.entry_tooltip')}
-                onClick={() => setQuotaEstOpen(true)}
-              >
-                <Gauge size={11} className="gb-usage-inline-pill-icon" aria-hidden="true" />
-                <span>{t('usage.quota_est.entry_btn')}</span>
-                <ChevronRight size={11} className="gb-usage-inline-pill-chevron" aria-hidden="true" />
-              </button>
             </div>
-            <div className="tabular" style={{ fontSize: 30, fontWeight: 700, lineHeight: 1.15, marginTop: 3 }}>
+            <div className="gb-display-num" style={{ fontSize: 30, fontWeight: 700, lineHeight: 1.15, marginTop: 3 }}>
               {isUnavailable ? '—' : formatCompactTokens(totalTokens, locale, true)}
             </div>
             <div className="tabular" style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 4 }}>
@@ -1749,69 +1735,72 @@ export function UsagePage() {
             </div>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4, flexShrink: 0, maxWidth: '58%' }}>
-            <button
-              type="button"
-              data-testid="win-usage-trend-heading"
-              className="gb-focusable"
-              onClick={() => {
-                if (period === 'custom') setCustomPopoverOpen(true);
-              }}
-              style={{
-                border: 'none',
-                borderRadius: 4,
-                background: 'transparent',
-                padding: 0,
-                color: 'var(--text)',
-                fontSize: 13.5,
-                fontWeight: 600,
-                cursor: period === 'custom' ? 'pointer' : 'default',
-                textAlign: 'right',
-              }}
-            >
-              {trendHeadingText}
-            </button>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 5, flexShrink: 0, maxWidth: '58%' }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <button
+                type="button"
+                data-testid="win-usage-quota-est-btn"
+                className="gb-disclosure-pill gb-usage-inline-pill gb-focusable"
+                title={t('usage.quota_est.entry_tooltip')}
+                onClick={() => setQuotaEstOpen(true)}
+              >
+                <Gauge size={11.5} className="gb-disclosure-pill-icon gb-usage-inline-pill-icon" aria-hidden="true" />
+                <span>{t('usage.quota_est.entry_btn')}</span>
+                <ChevronRight size={11} className="gb-disclosure-pill-chevron gb-usage-inline-pill-chevron" aria-hidden="true" />
+              </button>
+              <div className="gb-segmented">
+                <button
+                  type="button"
+                  className={`gb-segmented-btn ${chartMetric === 'tokens' ? 'active' : ''}`}
+                  style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+                  onClick={() => setChartMetric('tokens')}
+                >
+                  {t('menu_panel.dim.tokens')}
+                </button>
+                <button
+                  type="button"
+                  className={`gb-segmented-btn ${chartMetric === 'requests' ? 'active' : ''}`}
+                  style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+                  onClick={() => setChartMetric('requests')}
+                >
+                  {t('menu_panel.dim.requests')}
+                </button>
+              </div>
+            </div>
+            {period === 'custom' && (
+              <button
+                type="button"
+                data-testid="win-usage-trend-heading"
+                className="gb-focusable"
+                onClick={() => setCustomPopoverOpen(true)}
+                style={{
+                  border: 'none',
+                  borderRadius: 4,
+                  background: 'transparent',
+                  padding: 0,
+                  color: 'var(--text-secondary)',
+                  fontSize: 11.5,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                  textAlign: 'right',
+                }}
+              >
+                {trendHeadingText}
+              </button>
+            )}
             {trendRangeSubtext && (
               <div className="tabular" style={{ fontSize: 11, color: 'var(--text-secondary)', textAlign: 'right' }}>
                 {trendRangeSubtext}
               </div>
             )}
-            <div className="gb-segmented">
-              <button
-                type="button"
-                className={`gb-segmented-btn ${chartMetric === 'tokens' ? 'active' : ''}`}
-                style={{ height: 22, padding: '0 8px', fontSize: 11 }}
-                onClick={() => setChartMetric('tokens')}
-              >
-                {t('menu_panel.dim.tokens')}
-              </button>
-              <button
-                type="button"
-                className={`gb-segmented-btn ${chartMetric === 'requests' ? 'active' : ''}`}
-                style={{ height: 22, padding: '0 8px', fontSize: 11 }}
-                onClick={() => setChartMetric('requests')}
-              >
-                {t('menu_panel.dim.requests')}
-              </button>
-            </div>
           </div>
         </div>
-
-        {hoveredPt && (
-          <div className="tabular" style={{ fontSize: 11.5, color: 'var(--blue-text)', fontWeight: 500 }}>
-            {hoveredPt.tooltipLabel} ·{' '}
-            {chartMetric === 'requests'
-              ? `${formatInteger(hoveredPt.value, locale)} ${t('menu_panel.dim.requests')}`
-              : `${formatCompactTokens(hoveredPt.value, locale, true)} Token`}
-          </div>
-        )}
 
         <TrendChart
           points={trendPoints}
           metric={chartMetric}
           locale={locale}
           height={138}
-          onHover={setHoveredPt}
         />
       </div>
 
@@ -1827,26 +1816,18 @@ export function UsagePage() {
                   {t('usage.cost.partial_badge')}
                 </span>
               )}
-              {!isUnavailable && hasThinkingEffortVariants && (
-                <span
-                  data-testid="win-usage-cost-effort-badge"
-                  className="gb-pill gb-pill-neutral"
-                  style={{ height: 18, fontSize: 10 }}
-                >
-                  {t(showEffortSplit ? 'usage.cost.by_effort_badge' : 'usage.model_view.folded')}
-                </span>
-              )}
               <button
                 type="button"
-                className="gb-btn gb-btn-ghost gb-btn-sm"
-                style={{ height: 22, padding: '0 7px', fontSize: 11 }}
+                data-testid="win-usage-pricing-btn"
+                className="gb-disclosure-pill gb-usage-inline-pill gb-focusable"
                 onClick={() => setPricingOpen(true)}
               >
-                <Tag size={11} />
+                <Tag size={11.5} className="gb-disclosure-pill-icon gb-usage-inline-pill-icon" aria-hidden="true" />
                 <span>{t('pricing_sheet.title')}</span>
+                <ChevronRight size={11} className="gb-disclosure-pill-chevron gb-usage-inline-pill-chevron" aria-hidden="true" />
               </button>
             </div>
-            <span className="tabular" style={{ fontSize: 23, fontWeight: 700 }}>
+            <span className="gb-display-num" style={{ fontSize: 23, fontWeight: 700 }}>
               {isUnavailable
                 ? '—'
                 : isAllUnpriced
@@ -1937,16 +1918,16 @@ export function UsagePage() {
             <button
               type="button"
               data-testid="win-usage-request-details-btn"
-              className="gb-usage-inline-pill gb-focusable"
+              className="gb-disclosure-pill gb-usage-inline-pill gb-focusable"
               disabled={isCustomInvalid || !reachable}
               onClick={() => {
                 if (isCustomInvalid) return;
                 setLogOpen(true);
               }}
             >
-              <FileText size={11} className="gb-usage-inline-pill-icon" aria-hidden="true" />
+              <FileText size={11.5} className="gb-disclosure-pill-icon gb-usage-inline-pill-icon" aria-hidden="true" />
               <span>{t('usage.request_details_btn')}</span>
-              <ChevronRight size={11} className="gb-usage-inline-pill-chevron" aria-hidden="true" />
+              <ChevronRight size={11} className="gb-disclosure-pill-chevron gb-usage-inline-pill-chevron" aria-hidden="true" />
             </button>
           </div>
 
@@ -1965,7 +1946,7 @@ export function UsagePage() {
                         })}
                   </div>
                 </div>
-                <div className="tabular" style={{ fontSize: 22, fontWeight: 700 }}>
+                <div className="gb-display-num" style={{ fontSize: 22, fontWeight: 700 }}>
                   {isUnavailable ? '—' : `${cacheHitRate.toFixed(1)}%`}
                 </div>
               </div>
@@ -1978,19 +1959,26 @@ export function UsagePage() {
                       width: `${Math.max(0, Math.min(100, cacheHitRate))}%`,
                       height: '100%',
                       borderRadius: 999,
-                      background: 'var(--blue-bright)',
-                      transition: 'width 260ms ease',
+                      background: 'linear-gradient(90deg, var(--bar-grad-top) 0%, var(--bar-grad-bottom) 100%)',
+                      boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.24)',
+                      transition: 'width 260ms var(--ease-hover)',
                     }}
                   />
                 )}
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                borderTop: '1px solid var(--divider)',
+                paddingTop: 11,
+              }}
+            >
               <div
-                className="gb-subcard"
                 title={requestsSubcardTooltip}
-                style={{ padding: '10px 11px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}
+                style={{ padding: '4px 12px 2px 0', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}
               >
                 <div style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                   {t('usage.section.total_requests')}
@@ -2021,9 +2009,15 @@ export function UsagePage() {
               </div>
 
               <div
-                className="gb-subcard"
                 title={speedSubcardTooltip}
-                style={{ padding: '10px 11px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}
+                style={{
+                  borderLeft: '1px solid var(--divider)',
+                  padding: '4px 0 2px 14px',
+                  minWidth: 0,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                }}
               >
                 <div style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                   {t('usage.section.output_speed')}
@@ -2078,7 +2072,6 @@ export function UsagePage() {
                 data-testid="win-usage-effort-segment"
                 role="tablist"
                 aria-label={t('usage.model_view.a11y')}
-                title={t('usage.model_view.tooltip')}
               >
                 <button
                   type="button"
@@ -2116,7 +2109,7 @@ export function UsagePage() {
             <span style={{ fontSize: 13 }}>{t('usage.models.empty')}</span>
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
             {modelRows.map((item, idx) => {
               const name = localizedModelLabel(item.model, locale);
               const effortLabel = showEffortSplit ? thinkingEffortDisplayLabel(item.thinkingEffort) : null;
@@ -2133,22 +2126,20 @@ export function UsagePage() {
 
               return (
                 <div key={`${item.model}::${item.thinkingEffort ?? ''}::${idx}`}>
-                  {idx > 0 && <div className="gb-divider" style={{ marginBottom: 12 }} />}
+                  {idx > 0 && <div className="gb-divider" style={{ marginBottom: 9 }} />}
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
                       <div
-                        className="gb-subcard"
                         style={{
-                          width: 30,
-                          height: 30,
-                          borderRadius: 8,
+                          width: 22,
+                          height: 22,
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
                           flexShrink: 0,
                         }}
                       >
-                        <BrandIcons modelId={item.modelId} fallbackName={name} size={16} isDark={isDark} />
+                        <BrandIcons modelId={item.modelId} fallbackName={name} size={14} isDark={isDark} />
                       </div>
                       <div style={{ minWidth: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
@@ -2174,17 +2165,30 @@ export function UsagePage() {
                         </div>
                         <div
                           className="tabular"
-                          style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2, display: 'flex', gap: 10 }}
+                          style={{
+                            fontSize: 11.5,
+                            color: 'var(--text-secondary)',
+                            marginTop: 2,
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                          }}
                         >
                           <span style={{ color: 'var(--text)', fontWeight: 600 }}>
                             {t('usage.model_row.tokens', {
                               tokens: formatCompactTokens(item.totalTokens, locale, true),
                             })}
                           </span>
+                          <span style={{ color: 'var(--text-tertiary)' }}>·</span>
                           <span>
                             {t('usage.model_row.requests', { count: formatInteger(item.requestCount, locale) })}
                           </span>
-                          {speedLabel && <span>{speedLabel}</span>}
+                          {speedLabel && (
+                            <>
+                              <span style={{ color: 'var(--text-tertiary)' }}>·</span>
+                              <span>{speedLabel}</span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>

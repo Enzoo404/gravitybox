@@ -935,7 +935,7 @@ export function MaintenanceModal({
             {latestRestorable && (
               <button
                 type="button"
-                className="gb-btn gb-btn-primary gb-btn-sm"
+                className="gb-btn gb-btn-sm"
                 disabled={busy}
                 onClick={handleRestoreLatest}
               >
@@ -963,7 +963,7 @@ export function MaintenanceModal({
         <div className="gb-divider" />
 
         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <button type="button" className="gb-btn gb-btn-primary" disabled={busy} onClick={onClose}>
+          <button type="button" className="gb-btn" disabled={busy} onClick={onClose}>
             {t('maintenance.btn.done')}
           </button>
         </div>

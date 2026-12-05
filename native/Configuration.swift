@@ -42,6 +42,7 @@ struct AppConfiguration: Codable {
     var navigationVersion: Int?
     var quotaRefreshMinutes = 0
     var hudEnabled = true
+    var translationEnabled: Bool? = nil
     var autoPricingSyncEnabled = false
     var autoDictionarySyncEnabled = false
     var launchAntigravityOnStart = false
@@ -65,7 +66,7 @@ struct AppConfiguration: Codable {
     static let maxStarPromptVersions = 3
 
     enum CodingKeys: String, CodingKey {
-        case autoPricingSyncEnabled, autoDictionarySyncEnabled, hudEnabled, quotaRefreshMinutes, schema, lastPage, navigationVersion, launchAntigravityOnStart, autoUpdateEnabled, lastCleanedVersion, accountsCollapsed, menuSelectedTab, menuUsagePeriod, menuUsageEnvironmentId, menuTrendMetric, applicationChannel, appLanguage, antigravityProxyMode, antigravityProxyManualUrl, privacyMaskAccounts, starPromptDismissed, starPromptShownVersions
+        case autoPricingSyncEnabled, autoDictionarySyncEnabled, hudEnabled, translationEnabled, quotaRefreshMinutes, schema, lastPage, navigationVersion, launchAntigravityOnStart, autoUpdateEnabled, lastCleanedVersion, accountsCollapsed, menuSelectedTab, menuUsagePeriod, menuUsageEnvironmentId, menuTrendMetric, applicationChannel, appLanguage, antigravityProxyMode, antigravityProxyManualUrl, privacyMaskAccounts, starPromptDismissed, starPromptShownVersions
     }
 
     init() {}
@@ -75,6 +76,7 @@ struct AppConfiguration: Codable {
         autoPricingSyncEnabled = (try? container.decode(Bool.self, forKey: .autoPricingSyncEnabled)) ?? false
         autoDictionarySyncEnabled = (try? container.decode(Bool.self, forKey: .autoDictionarySyncEnabled)) ?? false
         hudEnabled = (try? container.decode(Bool.self, forKey: .hudEnabled)) ?? true
+        translationEnabled = try? container.decodeIfPresent(Bool.self, forKey: .translationEnabled)
         quotaRefreshMinutes = (try? container.decode(Int.self, forKey: .quotaRefreshMinutes)) ?? 0
         schema = (try? container.decode(Int.self, forKey: .schema)) ?? 2
         lastPage = (try? container.decode(Int.self, forKey: .lastPage)) ?? 0

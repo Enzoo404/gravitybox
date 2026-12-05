@@ -50,7 +50,7 @@ export function deriveOrthogonalStatusStates(input: {
   windows: number;
   paused: boolean;
   hudEnabled: boolean;
-  locale: string;
+  locale?: string;
   hasTargetDictionary: boolean;
   isVerified: boolean;
 }): {
@@ -58,7 +58,7 @@ export function deriveOrthogonalStatusStates(input: {
   localizationState: LocalizationState;
   hudState: HudState;
 } {
-  const { mode, windows, paused, hudEnabled, locale, hasTargetDictionary, isVerified } = input;
+  const { mode, windows, paused, hudEnabled, hasTargetDictionary, isVerified } = input;
   let connectionState: ConnectionState;
   if (mode === 'stopped') connectionState = 'stopped';
   else if (mode === 'error') connectionState = 'error';
@@ -71,7 +71,7 @@ export function deriveOrthogonalStatusStates(input: {
   let localizationState: LocalizationState;
   if (mode === 'unsupported') localizationState = 'unsupported';
   else if (mode === 'legacy-blocked') localizationState = 'legacy_blocked';
-  else if (locale === 'en' || !hasTargetDictionary) localizationState = 'disabled_by_locale';
+  else if (!hasTargetDictionary) localizationState = 'disabled_by_locale';
   else if (paused) localizationState = 'paused';
   else if (mode === 'adaptive' || !isVerified) localizationState = 'adaptive';
   else localizationState = 'active';
@@ -181,8 +181,8 @@ export class Controller {
     const initialLocale = normalizeLocale(options.locale ?? '') ?? (options.initiallyPaused ? 'en' : 'zh-Hans');
     this.locale = initialLocale;
     this.configuredLanguage = options.configuredLanguage ?? initialLocale;
-    this.hasTargetDictionary = options.hasTargetDictionary ?? (initialLocale !== 'en');
-    this.paused = options.initiallyPaused === true || initialLocale === 'en' || !this.hasTargetDictionary;
+    this.hasTargetDictionary = options.hasTargetDictionary ?? true;
+    this.paused = options.initiallyPaused === true || !this.hasTargetDictionary;
     this.hudEnabled = options.hudEnabled !== false;
 
     const effectiveLocale = this.effectiveStatusLocale();
@@ -691,11 +691,6 @@ export class Controller {
 
   private async resumeInternal(): Promise<void> {
     const prevHudLocale = this.effectiveHudLocale();
-    if (this.locale === 'en') {
-      this.locale = 'zh-Hans';
-      this.configuredLanguage = 'zh-Hans';
-      this.hasTargetDictionary = true;
-    }
     const wasPaused = this.paused;
     this.paused = false;
     this.sessions.resetRetryState();
@@ -771,7 +766,9 @@ export class Controller {
       const previousPaused = this.paused;
       this.locale = resolved;
       this.configuredLanguage = configuredLanguage ?? resolved;
-      this.hasTargetDictionary = options?.hasTargetDictionary ?? resolved !== 'en';
+      if (options?.hasTargetDictionary !== undefined) {
+        this.hasTargetDictionary = options.hasTargetDictionary;
+      }
       this.status.errors = [];
       if (options?.dictionary) {
         this.options.dictionary = options.dictionary;
@@ -782,8 +779,7 @@ export class Controller {
         for (const s of this.sessions.pages.values()) s.languageMode = undefined;
       }
       this.clearBootCaches();
-      const shouldTranslateDom = resolved !== 'en' && this.hasTargetDictionary;
-      if (!shouldTranslateDom) {
+      if (!this.hasTargetDictionary) {
         this.paused = true;
         if (!previousPaused || previousLocale !== resolved) {
           await this.transitionActiveSessionsToHudOnly();
@@ -801,10 +797,15 @@ export class Controller {
         return;
       }
       if (previousPaused) {
-        await this.resumeInternal();
         if (this.hudEnabled) {
           await this.hud.refreshAllForLocaleChange();
         }
+        if (!this.sessions.browser && this.status.mode === 'debug-port-missing') {
+          this.publish('debug-port-missing', this.t('status.debug_port_missing'));
+          return;
+        }
+        const message = this.status.errors.length ? this.t('status.pausedWithErrors') : this.t('status.paused');
+        this.publish('paused', message);
         return;
       }
       if (options?.dictionary) {

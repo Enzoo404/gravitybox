@@ -653,7 +653,13 @@ pub fn sync_tray_language(app: AppHandle, is_english: bool) {
 }
 
 #[tauri::command]
-pub fn set_window_dark_mode(window: WebviewWindow, is_dark: bool) {
+pub fn set_window_dark_mode(window: WebviewWindow, is_dark: bool) -> String {
+    let target_theme = if is_dark {
+        tauri::Theme::Dark
+    } else {
+        tauri::Theme::Light
+    };
+    let _ = window.set_theme(Some(target_theme));
     #[cfg(windows)]
     {
         use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -669,10 +675,12 @@ pub fn set_window_dark_mode(window: WebviewWindow, is_dark: bool) {
                 );
             }
         }
+        let is_tray = window.label() == "tray";
+        crate::apply_windows_backdrop(&window, is_tray).to_string()
     }
     #[cfg(not(windows))]
     {
-        let _ = (window, is_dark);
+        "none".to_string()
     }
 }
 

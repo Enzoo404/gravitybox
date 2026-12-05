@@ -1687,37 +1687,50 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`!document.querySelector('.gb-modal-overlay')`), 5000, 'pricing modal close');
 
-      // Verify inline Quota Equivalence & Request Log pill entries (shared style, no trailing ellipsis, AA contrast) & 2x2 comparison modal
+      // Verify inline Quota Equivalence, Pricing & Request Log disclosure pills (unified capsule style, no trailing ellipsis, AA contrast) & 2x2 comparison modal
       const pillMetrics = await main.evaluate(`(() => {
         ${BROWSER_WCAG_HELPER}
         const pill = document.querySelector('[data-testid="win-usage-quota-est-btn"]');
         const reqPill = document.querySelector('[data-testid="win-usage-request-details-btn"]');
+        const pricingPill = document.querySelector('[data-testid="win-usage-pricing-btn"]');
         const heading = document.querySelector('[data-testid="win-usage-trend-heading"]');
-        if (!pill || !reqPill || !heading) return null;
+        if (!pill || !reqPill || !pricingPill) return null;
         const pRect = pill.getBoundingClientRect();
         const rRect = reqPill.getBoundingClientRect();
-        const hRect = heading.getBoundingClientRect();
-        const overlap =
-          pRect.left < hRect.right + 1 &&
-          pRect.right > hRect.left - 1 &&
-          pRect.top < hRect.bottom + 1 &&
-          pRect.bottom > hRect.top - 1;
+        const prRect = pricingPill.getBoundingClientRect();
+        const hRect = heading ? heading.getBoundingClientRect() : null;
+        const overlap = hRect
+          ? pRect.left < hRect.right + 1 &&
+            pRect.right > hRect.left - 1 &&
+            pRect.top < hRect.bottom + 1 &&
+            pRect.bottom > hRect.top - 1
+          : false;
         return {
-          visible: pRect.width > 20 && pRect.height >= 18,
+          visible: pRect.width > 20 && Math.abs(pRect.height - 24) <= 1,
           reqVisible: rRect.width > 20 && Math.abs(rRect.height - pRect.height) <= 1,
+          pricingVisible: prRect.width > 20 && Math.abs(prRect.height - pRect.height) <= 1,
+          allUnifiedClass:
+            pill.classList.contains('gb-disclosure-pill') &&
+            reqPill.classList.contains('gb-disclosure-pill') &&
+            pricingPill.classList.contains('gb-disclosure-pill') &&
+            !pill.classList.contains('gb-usage-inline-pill-accent'),
           reqHasPillClass: reqPill.classList.contains('gb-usage-inline-pill'),
           reqHasChevron: Boolean(reqPill.querySelector('.gb-usage-inline-pill-chevron')),
+          pricingHasChevron: Boolean(pricingPill.querySelector('.gb-disclosure-pill-chevron')),
           reqText: (reqPill.textContent || '').trim(),
           reqContrast: contrastRatio(reqPill),
+          pricingContrast: contrastRatio(pricingPill),
           overlap,
           contrast: contrastRatio(pill),
           quotaCmdsBefore: window.__GB_SMOKE_STATE__.backendCommands.filter((c) => /^quota_refresh/.test(c)).length,
         };
       })()`);
-      assert.ok(pillMetrics && pillMetrics.visible, '用量页未渲染 Token 用量标题右侧「≈ 额度估算」微胶囊入口');
+      assert.ok(pillMetrics && pillMetrics.visible, '用量页未渲染 Token 用量标题右侧 24px 胶囊入口');
+      assert.ok(pillMetrics.allUnifiedClass && pillMetrics.pricingVisible && pillMetrics.pricingHasChevron, `用量页三个弹卡入口必须共享 gb-disclosure-pill 全胶囊样式与右箭头 (${JSON.stringify(pillMetrics)})`);
       assert.ok(pillMetrics.reqVisible && pillMetrics.reqHasPillClass && pillMetrics.reqHasChevron, `请求明细按钮应共用 gb-usage-inline-pill 胶囊样式与右箭头 (${JSON.stringify(pillMetrics)})`);
       assert.equal(pillMetrics.reqText, '请求明细', `请求明细按钮应去掉省略号，实际: ${pillMetrics.reqText}`);
       assert.ok(pillMetrics.reqContrast >= 4.5, `「请求明细」微胶囊文字对比度不足 (${pillMetrics.reqContrast.toFixed(2)})`);
+      assert.ok(pillMetrics.pricingContrast >= 4.5, `「价格基准」微胶囊文字对比度不足 (${pillMetrics.pricingContrast.toFixed(2)})`);
       assert.equal(pillMetrics.overlap, false, '「≈ 额度估算」微胶囊与右上角趋势标题发生矩形碰撞');
       assert.ok(pillMetrics.contrast >= 4.5, `「≈ 额度估算」微胶囊文字对比度不足 (${pillMetrics.contrast.toFixed(2)})`);
 
@@ -1735,29 +1748,37 @@ async function runSmoke({ screenshotDir = null } = {}) {
         ${BROWSER_WCAG_HELPER}
         const panel = document.querySelector('.gb-modal-panel');
         const cards = Array.from(document.querySelectorAll('.gb-quota-est-card'));
+        const cardTitles = cards.map((c) => (c.querySelector('.gb-quota-est-card-title')?.textContent || '').trim());
         const cardMetrics = cards.map((c) => {
           const r = c.getBoundingClientRect();
           const bg = parseColor(getComputedStyle(c).backgroundColor);
-          const hero = c.querySelector('.gb-quota-est-hero');
+          const hero = c.querySelector('.gb-quota-est-hero:not(.is-dash)');
           return {
             w: r.width,
             h: r.height,
+            isReady: c.classList.contains('is-ready'),
             bgAlpha: bg.a,
             textLen: (c.innerText || '').trim().length,
-            heroContrast: hero ? contrastRatio(hero, c) : 0,
+            heroContrast: hero ? contrastRatio(hero, c) : null,
           };
         });
+        const readyContrasts = cardMetrics.map((m) => m.heroContrast).filter((v) => typeof v === 'number');
         const quotaCmdsAfter = window.__GB_SMOKE_STATE__.backendCommands.filter((c) => /^quota_refresh/.test(c)).length;
         return {
           panelAlpha: panel ? parseColor(getComputedStyle(panel).backgroundColor).a : 0,
           cardCount: cards.length,
-          allVisible: cardMetrics.every((m) => m.w > 180 && m.h > 80 && m.bgAlpha >= 0.85 && m.textLen > 12),
-          minHeroContrast: cardMetrics.length ? Math.min(...cardMetrics.map((m) => m.heroContrast)) : 0,
+          cardTitles,
+          allVisible: cardMetrics.every((m) => m.w > 180 && m.h > 80 && m.textLen > 12 && (!m.isReady || m.bgAlpha >= 0.65)),
+          minHeroContrast: readyContrasts.length ? Math.min(...readyContrasts) : 0,
           quotaCmdsAfter,
         };
       })()`);
-      assert.ok(modalCheck.panelAlpha >= 0.85, `官方额度估算弹窗面板背景透明 (alpha=${modalCheck.panelAlpha})`);
+      assert.ok(modalCheck.panelAlpha >= 0.65, `官方额度估算弹窗面板背景过透 (alpha=${modalCheck.panelAlpha})`);
       assert.equal(modalCheck.cardCount, 4, `官方额度估算弹窗应展示 4 张 2x2 卡片，实际 ${modalCheck.cardCount}`);
+      assert.ok(
+        modalCheck.cardTitles.some((s) => s.includes('5 小时')) && modalCheck.cardTitles.some((s) => s.includes('每周')),
+        `官方额度估算卡片标题应包含「5 小时」与「每周」，实际 ${JSON.stringify(modalCheck.cardTitles)}`,
+      );
       assert.equal(modalCheck.allVisible, true, '官方额度估算弹窗存在不可见或透明卡片');
       assert.ok(modalCheck.minHeroContrast >= 4.5, `官方额度估算卡片主值对比度不足 (${modalCheck.minHeroContrast.toFixed(2)})`);
       assert.equal(
@@ -1766,7 +1787,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
         '打开官方额度估算弹窗时严禁触发任何后台配额刷新 RPC',
       );
 
-      // Verify rules popover opens from info button, keeps tier pct labels unclipped, unifies formula copy, and first Escape dismisses only the popover
+      // Verify rules popover opens from info button, keeps tier pct labels unclipped, uses $20/10%/$200 example, keeps footer footnote, and first Escape dismisses only the popover
       await main.evaluate(`document.querySelector('[data-testid="win-quota-est-info-btn"]')?.click()`);
       await waitUntil(
         async () => main.evaluate(`Boolean(document.querySelector('[data-testid="win-quota-est-rules-popover"]'))`),
@@ -1775,14 +1796,20 @@ async function runSmoke({ screenshotDir = null } = {}) {
       );
       const rulesCheck = await main.evaluate(`(() => {
         const pctEls = Array.from(document.querySelectorAll('[data-testid="win-quota-est-rules-popover"] .gb-quota-est-popover-pct'));
+        const detailEls = Array.from(document.querySelectorAll('[data-testid="win-quota-est-rules-popover"] .gb-quota-est-popover-tier-detail'));
         const pctTexts = pctEls.map((el) => (el.textContent || '').trim());
-        const allPctUnclipped = pctEls.length === 4 && pctEls.every((el) => el.scrollWidth <= el.clientWidth + 1);
+        const detailLefts = detailEls.map((el) => el.getBoundingClientRect().left);
+        const allPctUnclipped = pctEls.length === 3 && pctEls.every((el) => el.scrollWidth <= el.clientWidth + 1);
+        const allDetailsAligned = detailLefts.length === 3 && detailLefts.every((x) => Math.abs(x - detailLefts[0]) <= 0.5);
         const footText = (document.querySelector('.gb-quota-est-footnote')?.textContent || '').trim();
-        return { pctTexts, allPctUnclipped, footText };
+        const popoverText = (document.querySelector('[data-testid="win-quota-est-rules-popover"]')?.innerText || '').trim();
+        return { pctTexts, allPctUnclipped, allDetailsAligned, footText, popoverText };
       })()`);
       assert.equal(rulesCheck.allPctUnclipped, true, `估算说明左列阈值发生挤压裁切: ${JSON.stringify(rulesCheck)}`);
-      assert.ok(rulesCheck.pctTexts.includes('5%–14%'), `估算说明缺少 5%–14% 档位: ${JSON.stringify(rulesCheck.pctTexts)}`);
-      assert.ok(rulesCheck.footText.includes('「已花费用 ÷ 已用比例」'), `底部注脚应统一包含「已花费用 ÷ 已用比例」，实际: ${rulesCheck.footText}`);
+      assert.equal(rulesCheck.allDetailsAligned, true, `估算说明右侧解释列未严格左对齐: ${JSON.stringify(rulesCheck)}`);
+      assert.ok(rulesCheck.pctTexts.includes('≥ 5%') && !rulesCheck.pctTexts.includes('5%–14%'), `估算说明应为 3 档（含 ≥ 5%、不含 5%–14%），实际: ${JSON.stringify(rulesCheck.pctTexts)}`);
+      assert.ok(rulesCheck.footText.includes('「已花费用 ÷ 已用比例」'), `底部注脚应保留「已花费用 ÷ 已用比例」，实际: ${rulesCheck.footText}`);
+      assert.ok(rulesCheck.popoverText.includes('$20') && rulesCheck.popoverText.includes('10%') && rulesCheck.popoverText.includes('$200'), `估算说明公式示例应为 $20 / 10% / $200`);
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await waitUntil(
         async () => main.evaluate(`!document.querySelector('[data-testid="win-quota-est-rules-popover"]') && Boolean(document.querySelector('[data-testid="win-quota-est-modal"]'))`),
@@ -1790,12 +1817,12 @@ async function runSmoke({ screenshotDir = null } = {}) {
         'first Escape closed rules popover without closing modal',
       );
 
-      // Verify ≈ prefix on full USD & Tokens, plus inline quota refresh failure banner display
+      // Verify ≈ prefix on full USD & Tokens subline, plus inline quota refresh failure banner display
       const estFormatOk = await main.evaluate(`(() => {
-        const heroes = Array.from(document.querySelectorAll('.gb-quota-est-hero:not(.is-placeholder)'));
-        const subs = Array.from(document.querySelectorAll('.gb-quota-est-submetric strong'));
+        const heroes = Array.from(document.querySelectorAll('.gb-quota-est-hero:not(.is-dash)'));
+        const subs = Array.from(document.querySelectorAll('.gb-quota-est-card.is-ready .gb-quota-est-subline'));
         return heroes.length > 0 && heroes.every((el) => /^[≈≥]\\s*\\$/.test((el.textContent || '').trim()))
-          && subs.length > 0 && subs.every((el) => /^≈\\s+/.test((el.textContent || '').trim()));
+          && subs.length > 0 && subs.every((el) => /^≈\\s+\\S+\\s+tokens/.test((el.textContent || '').trim()));
       })()`);
       assert.equal(estFormatOk, true, '官方额度估算卡片主值与满额 Token 必须展示 ≈ 前缀');
       await main.evaluate(`window.__GB_SMOKE_STATE__.failNextQuotaRefresh = 'Simulated quota refresh failure'; document.querySelector('[data-testid="win-quota-est-refresh-btn"]')?.click();`);

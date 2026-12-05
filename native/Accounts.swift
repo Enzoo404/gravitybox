@@ -87,7 +87,7 @@ final class AccountsPage: NSObject {
     let view: NSView
 
     let autoSwitchToggle = DesignSwitch()
-    let autoSwitchBadgeBox = NSBox()
+    let autoSwitchBadgeBox = GlassTintedIconBox()
     let autoSwitchBadgeIcon = symbol("arrow.left.arrow.right", size: 13.5, color: Design.blue)
     let autoSwitchStatusBadge = pillBadge(L10n.t("accounts.smart_switch.disabled"), color: Design.inactivePill)
     let policySubtitleLabel = text("", size: 11, color: Design.secondary, wrap: true)
@@ -365,7 +365,7 @@ final class AccountsPage: NSObject {
 
         // 1. 紧凑备用推荐设置卡片
         autoSwitchBadgeBox.boxType = .custom
-        autoSwitchBadgeBox.cornerRadius = 7
+        autoSwitchBadgeBox.cornerRadius = 7.5
         autoSwitchBadgeBox.borderWidth = 0.5
         autoSwitchBadgeBox.contentViewMargins = .zero
         autoSwitchBadgeBox.translatesAutoresizingMaskIntoConstraints = false
@@ -1113,8 +1113,8 @@ final class AccountsPage: NSObject {
         let role = isActive ? L10n.t("accounts.role.current") : L10n.t("accounts.role.backup")
         card.cardBox.setAccessibilityLabel(L10n.t("accounts.a11y.card", ["account": accountTitle, "tier": tierSegment, "role": role]))
         if isActive {
-            card.cardBox.borderWidth = 1.25
-            card.cardBox.borderColor = Design.dynamicAlpha(Design.blue, 0.40)
+            card.cardBox.borderWidth = 1.0
+            card.cardBox.borderColor = Design.dynamicAlpha(Design.blue, 0.34, 0.42)
         } else {
             card.cardBox.borderWidth = 0.5
             card.cardBox.borderColor = Design.border
@@ -1856,16 +1856,27 @@ final class AccountsPage: NSObject {
         let monitored = monitoredModelSummaryLabel()
 
         policyBox.fillColor = Design.card
-        let baseSubtitle = L10n.t("accounts.smart_switch.subtitle", ["monitored": monitored, "threshold": threshold, "min": candidateMin])
-        let hasRemoteHosts = !app.canonicalRemoteHosts().isEmpty
-        policySubtitleLabel.stringValue = hasRemoteHosts
-            ? "\(baseSubtitle) · \(L10n.t("accounts.ssh.policy_local_suffix", fallback: "仅作用于本机"))"
-            : baseSubtitle
-        let rawDisplay = QuotaPresentation.monitoredModelDisplayName(rawModel, accounts: accounts)
-        if !rawModel.isEmpty, rawModel.lowercased() != "all", effectiveKey.lowercased() != rawModel.lowercased(), rawDisplay != monitored {
-            policySubtitleLabel.toolTip = nil
-            policySubtitleLabel.setAccessibilityHelp(L10n.t("accounts.smart_switch.adapted_tooltip", ["raw": rawDisplay, "effective": monitored], fallback: "原配置监测 \(rawDisplay)，当前账号已自适应为 \(monitored)"))
+        if isEnabled {
+            let baseSubtitle = L10n.t("accounts.smart_switch.subtitle", ["monitored": monitored, "threshold": threshold, "min": candidateMin])
+            let hasRemoteHosts = !app.canonicalRemoteHosts().isEmpty
+            policySubtitleLabel.stringValue = hasRemoteHosts
+                ? "\(baseSubtitle) · \(L10n.t("accounts.ssh.policy_local_suffix", fallback: "仅作用于本机"))"
+                : baseSubtitle
+            let rawDisplay = QuotaPresentation.monitoredModelDisplayName(rawModel, accounts: accounts)
+            if !rawModel.isEmpty, rawModel.lowercased() != "all", effectiveKey.lowercased() != rawModel.lowercased(), rawDisplay != monitored {
+                policySubtitleLabel.toolTip = nil
+                policySubtitleLabel.setAccessibilityHelp(L10n.t("accounts.smart_switch.adapted_tooltip", ["raw": rawDisplay, "effective": monitored], fallback: "原配置监测 \(rawDisplay)，当前账号已自适应为 \(monitored)"))
+            } else {
+                policySubtitleLabel.toolTip = nil
+                policySubtitleLabel.setAccessibilityHelp(nil)
+            }
         } else {
+            policySubtitleLabel.stringValue = L10n.t(
+                "accounts.smart_switch.subtitle_inactive",
+                fallback: L10n.shared.isEnglish
+                    ? "Suggests a higher-quota backup account when primary quota runs low"
+                    : "当主力模型剩余配额过低时，提醒切换高配额备用账号"
+            )
             policySubtitleLabel.toolTip = nil
             policySubtitleLabel.setAccessibilityHelp(nil)
         }

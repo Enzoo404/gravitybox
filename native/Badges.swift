@@ -429,19 +429,32 @@ final class TierBadge: NSView {
 }
 func tierBadge(_ title: String, scale: TierBadge.Scale = .regular) -> TierBadge { TierBadge(title, scale: scale) }
 
-// MARK: - Apple HIG Modern Avatar View & Shared Tinted Icon Container
+// MARK: - Apple HIG Modern Avatar View & Shared Glass-Tinted Icon Container
+final class GlassTintedIconBox: NSBox {
+    override var allowsVibrancy: Bool { false }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        Design.drawSpecularBevel(in: bounds, cornerRadius: cornerRadius, isDark: isDark)
+    }
+}
+
 func tintedIconBox(
     size: CGFloat,
     cornerRadius: CGFloat,
     tint: NSColor,
     neutral: Bool = false,
     lightNeutralAlpha: CGFloat = 0.045,
-    darkFillAlpha: CGFloat = 0.18,
-    lightFillAlpha: CGFloat = 0.10,
-    darkBorderAlpha: CGFloat = 0.32,
-    lightBorderAlpha: CGFloat = 0.18
+    darkFillAlpha: CGFloat = 0.15,
+    lightFillAlpha: CGFloat = 0.09,
+    darkBorderAlpha: CGFloat = 0.25,
+    lightBorderAlpha: CGFloat = 0.15
 ) -> NSBox {
-    let box = NSBox()
+    let box = GlassTintedIconBox()
     box.boxType = .custom
     box.cornerRadius = cornerRadius
     box.fillColor = NSColor(name: nil) { app in
@@ -473,6 +486,30 @@ func tintedIconBox(
         box.heightAnchor.constraint(equalToConstant: size)
     ])
     box.setAccessibilityElement(false)
+    return box
+}
+
+/// Unified low-saturation glass icon container for KPI cards, bento headers, and grouped rows.
+func glassIconBadge(_ symbolName: String, tone: Design.GlassIconTone, size: CGFloat = 24, symbolSize: CGFloat? = nil) -> NSView {
+    let tint = tone.color
+    let radius = max(6.0, round(size * 0.28 * 2.0) / 2.0)
+    let box = tintedIconBox(
+        size: size,
+        cornerRadius: radius,
+        tint: tint,
+        darkFillAlpha: 0.15,
+        lightFillAlpha: 0.095,
+        darkBorderAlpha: 0.24,
+        lightBorderAlpha: 0.15
+    )
+    let ptSize = symbolSize ?? (size <= 22 ? 11.5 : (size <= 24 ? 12.5 : (size >= 36 ? 17.5 : 14.0)))
+    let image = symbol(symbolName, size: ptSize, color: tint)
+    image.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: ptSize, weight: .semibold)
+    box.addSubview(image)
+    NSLayoutConstraint.activate([
+        image.centerXAnchor.constraint(equalTo: box.centerXAnchor),
+        image.centerYAnchor.constraint(equalTo: box.centerYAnchor)
+    ])
     return box
 }
 

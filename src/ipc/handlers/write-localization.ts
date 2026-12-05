@@ -1,4 +1,4 @@
-import { bt, getActiveLocale, resolveLocale } from '../../i18n.js';
+import { bt, resolveLocale } from '../../i18n.js';
 import type { IpcHandlerContext, IpcReplyFn } from '../context.js';
 import type { WriteCommandOutcome } from './write-accounts.js';
 
@@ -63,12 +63,8 @@ export async function handleLocalizationWriteCommand(
   }
 
   if (command === 'resume' || command === 'reapply') {
-    if (getActiveLocale() === 'en') {
-      await ctx.applyLocalePreference('zh-Hans', 'zh-Hans');
-    } else {
-      await ctx.saveRuntimePreferences({ translationEnabled: true });
-      await ctx.controller.resume();
-    }
+    await ctx.saveRuntimePreferences({ translationEnabled: true });
+    await ctx.controller.resume();
     return 'status';
   }
 

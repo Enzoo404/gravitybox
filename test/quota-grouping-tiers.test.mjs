@@ -150,8 +150,8 @@ test('Ultra 账号：Argon/Carbon 与 Orchestrator 归并入 Gemini 共享池，
   assert.equal(ipcAccount.quotaGroups[0].quotaState, 'known');
   assert.deepEqual(ipcAccount.quotaGroups[0].windows.map(w => w.period), ['5h', 'weekly']);
   assert.equal(ipcAccount.quotaGroups[1].key, 'claude');
-  assert.equal(ipcAccount.quotaGroups[1].displayName, 'Claude/GPT');
-  assert.deepEqual(ipcAccount.quotaGroups[1].brands, ['claude', 'gpt']);
+  assert.equal(ipcAccount.quotaGroups[1].displayName, 'Claude');
+  assert.deepEqual(ipcAccount.quotaGroups[1].brands, ['claude']);
   // 原始 stored quota.quota_groups 保持完整兼容
   assert.equal(Array.isArray(ipcAccount.quota.quota_groups), true);
   assert.equal(ipcAccount.quota.quota_groups.length, 2);
@@ -1832,6 +1832,109 @@ test('Ultra 防误降级与防闪降：mergeSubscriptionTier 原始免费串拦�
     getPricingTable: async () => ({}),
   });
   assert.equal(emptyAgg.accounts?.activeTier, normalizeSubscriptionTier(''), '无账号/无概览时应返回待确认而非硬编码 FREE');
+});
+
+test('第三方核心配额池自适应：按实际活跃模型与组描述成员动态输出 Claude / Claude/GPT / GPT 名称与品牌图标', async t => {
+  const { manager, acc } = await createTempManager(t);
+  const nowMs = Date.now();
+  const reset5h = new Date(nowMs + 3 * 3600 * 1000).toISOString();
+  const resetWeekly = new Date(nowMs + 5 * 86400 * 1000).toISOString();
+
+  // 1) Antigravity 2.38.0 真实场景：组标题仍为旧名 "Claude and GPT models"，但成员与模型列表中仅有 Claude
+  manager.probeLiveLanguageServer = async () => buildLiveProbeResultFromRpc(
+    {
+      email: acc.email,
+      userTier: { id: 'g1-ultra-tier', name: 'Google AI Ultra' },
+      cascadeModelConfigData: {
+        clientModelConfigs: [
+          { modelId: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', quotaBucketName: 'Gemini Models', quotaInfo: { remainingFraction: 0.9, resetTime: reset5h } },
+          { modelId: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', quotaBucketName: 'Claude and GPT models', quotaInfo: { remainingFraction: 0.85, resetTime: reset5h } },
+          { modelId: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)', quotaBucketName: 'Claude and GPT models', quotaInfo: { remainingFraction: 0.85, resetTime: reset5h } },
+        ],
+      },
+    },
+    {
+      groups: [
+        {
+          displayName: 'Gemini Models',
+          description: 'Models within this group: Gemini 4 Neon',
+          buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.9, resetTime: reset5h }],
+        },
+        {
+          displayName: 'Claude and GPT models',
+          description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+          buckets: [
+            { bucketId: 'claude-5h', window: '5h', remainingFraction: 0.85, resetTime: reset5h },
+            { bucketId: 'claude-weekly', window: 'weekly', remainingFraction: 0.72, resetTime: resetWeekly },
+          ],
+        },
+      ],
+    },
+  );
+  const refreshedClaudeOnly = await manager.refreshQuota(acc.id, async () => { throw new Error('unexpected cloud call'); });
+  const ipcClaudeOnly = projectAccountForIpcNormalized(refreshedClaudeOnly, manager, { includeOverviewFields: true });
+  const claudeOnlyGroup = ipcClaudeOnly.quotaGroups.find(g => g.key === 'claude');
+  assert.equal(claudeOnlyGroup?.displayName, 'Claude');
+  assert.equal(claudeOnlyGroup?.summaryLabel, 'Claude');
+  assert.deepEqual(claudeOnlyGroup?.brands, ['claude']);
+
+  // 2) 同时包含 Claude 与 GPT-OSS 模型：自动展示 Claude/GPT 与双品牌图标
+  manager.probeLiveLanguageServer = async () => buildLiveProbeResultFromRpc(
+    {
+      email: acc.email,
+      userTier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+      cascadeModelConfigData: {
+        clientModelConfigs: [
+          { modelId: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)', quotaBucketName: 'Gemini Models', quotaInfo: { remainingFraction: 0.9, resetTime: reset5h } },
+          { modelId: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 (Thinking)', quotaBucketName: 'Claude and GPT models', quotaInfo: { remainingFraction: 0.8, resetTime: reset5h } },
+          { modelId: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)', quotaBucketName: 'Claude and GPT models', quotaInfo: { remainingFraction: 0.8, resetTime: reset5h } },
+        ],
+      },
+    },
+    {
+      groups: [
+        {
+          displayName: 'Claude and GPT models',
+          description: 'Models within this group: Claude Sonnet 4.6, GPT-OSS 120B',
+          buckets: [{ bucketId: 'claude-5h', window: '5h', remainingFraction: 0.8, resetTime: reset5h }],
+        },
+      ],
+    },
+  );
+  const refreshedDual = await manager.refreshQuota(acc.id, async () => { throw new Error('unexpected cloud call'); });
+  const ipcDual = projectAccountForIpcNormalized(refreshedDual, manager, { includeOverviewFields: true });
+  const dualGroup = ipcDual.quotaGroups.find(g => g.key === 'claude');
+  assert.equal(dualGroup?.displayName, 'Claude/GPT');
+  assert.equal(dualGroup?.summaryLabel, 'Claude/GPT');
+  assert.deepEqual(dualGroup?.brands, ['claude', 'gpt']);
+
+  // 3) 仅含 GPT 模型：自动展示 GPT 与单 OpenAI 品牌
+  manager.probeLiveLanguageServer = async () => buildLiveProbeResultFromRpc(
+    {
+      email: acc.email,
+      userTier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+      cascadeModelConfigData: {
+        clientModelConfigs: [
+          { modelId: 'gpt-5-high', label: 'GPT-5 (High)', quotaBucketName: 'Third-party Models', quotaInfo: { remainingFraction: 0.75, resetTime: reset5h } },
+        ],
+      },
+    },
+    {
+      groups: [
+        {
+          displayName: 'Third-party Models',
+          description: 'Models within this group: GPT-5',
+          buckets: [{ bucketId: 'claude-5h', window: '5h', remainingFraction: 0.75, resetTime: reset5h }],
+        },
+      ],
+    },
+  );
+  const refreshedGptOnly = await manager.refreshQuota(acc.id, async () => { throw new Error('unexpected cloud call'); });
+  const ipcGptOnly = projectAccountForIpcNormalized(refreshedGptOnly, manager, { includeOverviewFields: true });
+  const gptOnlyGroup = ipcGptOnly.quotaGroups.find(g => g.key === 'claude');
+  assert.equal(gptOnlyGroup?.displayName, 'GPT');
+  assert.equal(gptOnlyGroup?.summaryLabel, 'GPT');
+  assert.deepEqual(gptOnlyGroup?.brands, ['gpt']);
 });
 
 

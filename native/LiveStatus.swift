@@ -106,7 +106,7 @@ struct LiveStatus {
     var isConnectedHudOnly: Bool {
         let pausedLike = localizationState == "paused" || (localizationState.isEmpty && mode == "paused")
         let hudActive = hudState == "active" || (hudState.isEmpty && hudEnabled == true)
-        return pausedLike && isConnected && hudActive && L10n.shared.currentLocale != "en" && locale != "en"
+        return pausedLike && isConnected && hudActive
     }
 
     var title: String {
@@ -116,11 +116,11 @@ struct LiveStatus {
         switch mode {
         case "connected", "adaptive": return L10n.t("status.connected", fallback: "已连接")
         case "paused":
-            if L10n.shared.currentLocale == "en" || locale == "en" {
-                return isConnected ? L10n.t("status.connected_english", fallback: "已连接 · 英文") : L10n.t("status.english_mode", fallback: "英文模式")
-            }
             if isConnectedHudOnly {
                 return L10n.t("status.connected_hud_only", fallback: "已连接 · 仅 HUD")
+            }
+            if localizationState == "disabled_by_locale" {
+                return isConnected ? L10n.t("status.connected_english", fallback: "已连接 · 英文") : L10n.t("status.english_mode", fallback: "英文模式")
             }
             return L10n.t("status.paused", fallback: "汉化已暂停")
         case "unsupported": return L10n.t("status.unsupported", fallback: "等待版本适配")
@@ -141,7 +141,7 @@ struct LiveStatus {
         switch mode {
         case "connected": return languageMode == "zh" ? .systemGreen : .systemBlue
         case "paused":
-            if ((L10n.shared.currentLocale == "en" || locale == "en") && isConnected) || isConnectedHudOnly {
+            if (localizationState == "disabled_by_locale" && isConnected) || isConnectedHudOnly {
                 return .systemBlue
             }
             return .secondaryLabelColor

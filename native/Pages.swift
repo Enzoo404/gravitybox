@@ -235,11 +235,19 @@ final class DashboardPage: NSObject {
     let todayTrendChart = UsageTrendChartView()
     let trendTitleLabel = text(L10n.t("overview.trend.title"), size: 13, weight: .semibold, color: .labelColor)
     let trendDetailLabel = text("", size: 11, color: Design.secondary)
-    let todayPeakBadge = pillBadge(L10n.t("overview.trend.24h_badge"), color: Design.inactivePill)
+    let todayPeakBadge: NSTextField = {
+        let lbl = text(L10n.t("overview.trend.24h_badge"), size: 11.5, weight: .medium, color: Design.secondary)
+        lbl.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        return lbl
+    }()
     private(set) var currentTrendPoints: [UsageTrendChartView.Point] = []
     private var hoveredTrendPoint: UsageTrendChartView.Point? = nil
     let rightBentoTitleLabel = text(L10n.t("overview.bento.active_models"), size: 13, weight: .semibold, color: .labelColor)
-    let rightBentoCountBadge = pillBadge(L10n.t("overview.bento.no_calls_badge"), color: Design.inactivePill)
+    let rightBentoCountBadge: NSTextField = {
+        let lbl = text(L10n.t("overview.bento.no_calls_badge"), size: 11.5, weight: .medium, color: Design.secondary)
+        lbl.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        return lbl
+    }()
     let bentoRightStack = NSStackView()
     let bentoRow: NSStackView
     private(set) var activeModelDisplayLimit: Int = 2
@@ -319,7 +327,7 @@ final class DashboardPage: NSObject {
         debugBanner.isHidden = true
         debugPortBannerBox = debugBanner
 
-        let titleLabel = text(L10n.t("overview.title"), size: 24, weight: .semibold)
+        let titleLabel = text(L10n.t("overview.title"), size: 22, weight: .bold)
         titleLabel.identifier = NSUserInterfaceItemIdentifier("page-title")
         titleLabel.setContentHuggingPriority(.required, for: .horizontal)
         titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -455,12 +463,11 @@ final class DashboardPage: NSObject {
         stack.addArrangedSubview(metrics)
 
         // 方案 A：Bento 双栏数据看板
-        let trendIconBox = Self.makeHeaderIconBadge(symbolName: "chart.bar.xaxis", tint: Design.blue)
         Self.configureBentoHeaderTitle(trendTitleLabel)
         todayPeakBadge.setContentHuggingPriority(.required, for: .horizontal)
         todayPeakBadge.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let trendSpacer = Self.makeBentoHeaderSpacer()
-        let trendHeader = horizontal([trendIconBox, trendTitleLabel, trendSpacer, todayPeakBadge], spacing: 6)
+        let trendHeader = horizontal([trendTitleLabel, trendSpacer, todayPeakBadge], spacing: 6)
         trendHeader.setCustomSpacing(0, after: trendSpacer)
         trendHeader.alignment = .centerY
         trendHeader.heightAnchor.constraint(equalToConstant: 22).isActive = true
@@ -501,19 +508,18 @@ final class DashboardPage: NSObject {
         trendCard.borderWidth = 0.5
         trendCard.borderColor = Design.border
 
-        let rightIconBox = Self.makeHeaderIconBadge(symbolName: "square.stack.3d.up.fill", tint: Design.blue)
         Self.configureBentoHeaderTitle(rightBentoTitleLabel)
         rightBentoCountBadge.setContentHuggingPriority(.required, for: .horizontal)
         rightBentoCountBadge.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let rightSpacer = Self.makeBentoHeaderSpacer()
-        let rightHeader = horizontal([rightIconBox, rightBentoTitleLabel, rightSpacer, rightBentoCountBadge], spacing: 6)
+        let rightHeader = horizontal([rightBentoTitleLabel, rightSpacer, rightBentoCountBadge], spacing: 6)
         rightHeader.setCustomSpacing(0, after: rightSpacer)
         rightHeader.alignment = .centerY
         rightHeader.heightAnchor.constraint(equalToConstant: 22).isActive = true
         bentoRightStack.orientation = .vertical
         bentoRightStack.alignment = .leading
-        bentoRightStack.distribution = .fillEqually
-        bentoRightStack.spacing = 8
+        bentoRightStack.distribution = .fill
+        bentoRightStack.spacing = 6
         bentoRightStack.setContentHuggingPriority(NSLayoutConstraint.Priority(200), for: .vertical)
         let rightCard = group([rightHeader, divider(), bentoRightStack], inset: 14, spacing: 8)
         groupStack(rightCard)?.distribution = .fill
@@ -604,26 +610,6 @@ final class DashboardPage: NSObject {
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         spacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         return spacer
-    }
-
-    private static func makeHeaderIconBadge(symbolName: String, tint: NSColor) -> NSView {
-        let iconView = symbol(symbolName, size: 12, color: tint)
-        iconView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold)
-        let iconBox = tintedIconBox(
-            size: 22,
-            cornerRadius: 6,
-            tint: tint,
-            darkFillAlpha: 0.18,
-            lightFillAlpha: 0.10,
-            darkBorderAlpha: 0.30,
-            lightBorderAlpha: 0.16
-        )
-        iconBox.addSubview(iconView)
-        NSLayoutConstraint.activate([
-            iconView.centerXAnchor.constraint(equalTo: iconBox.centerXAnchor),
-            iconView.centerYAnchor.constraint(equalTo: iconBox.centerYAnchor)
-        ])
-        return iconBox
     }
 
     private func estimatedBentoHeight(forViewportHeight viewportH: CGFloat) -> CGFloat {
@@ -726,13 +712,7 @@ final class DashboardPage: NSObject {
             comfortSpread.isActive = true
         }
 
-        let box = DesignCardBox()
-        box.boxType = .custom
-        box.cornerRadius = 9
-        box.borderWidth = 0.5
-        box.borderColor = Design.border
-        box.enablesHoverHighlight = false
-        box.fillColor = Self.metricRowFillColor
+        let box = NSView()
         let a11ySummary = [title, badgeText, subtitle, trailingText].filter { !$0.isEmpty }.joined(separator: L10n.shared.isEnglish ? ", " : "，")
         box.setAccessibilityElement(true)
         box.setAccessibilityRole(.group)
@@ -742,17 +722,17 @@ final class DashboardPage: NSObject {
         box.setContentHuggingPriority(NSLayoutConstraint.Priority(200), for: .vertical)
         box.addSubview(rowStack)
         rowStack.translatesAutoresizingMaskIntoConstraints = false
-        let comfortTop = rowStack.topAnchor.constraint(greaterThanOrEqualTo: box.topAnchor, constant: 6)
+        let comfortTop = rowStack.topAnchor.constraint(greaterThanOrEqualTo: box.topAnchor, constant: 4)
         comfortTop.priority = NSLayoutConstraint.Priority(460)
-        let comfortBottom = rowStack.bottomAnchor.constraint(lessThanOrEqualTo: box.bottomAnchor, constant: -6)
+        let comfortBottom = rowStack.bottomAnchor.constraint(lessThanOrEqualTo: box.bottomAnchor, constant: -4)
         comfortBottom.priority = NSLayoutConstraint.Priority(460)
         NSLayoutConstraint.activate([
             box.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-            rowStack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 12),
-            rowStack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -12),
+            rowStack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 2),
+            rowStack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -2),
             rowStack.centerYAnchor.constraint(equalTo: box.centerYAnchor),
-            rowStack.topAnchor.constraint(greaterThanOrEqualTo: box.topAnchor, constant: 3),
-            rowStack.bottomAnchor.constraint(lessThanOrEqualTo: box.bottomAnchor, constant: -3),
+            rowStack.topAnchor.constraint(greaterThanOrEqualTo: box.topAnchor, constant: 2),
+            rowStack.bottomAnchor.constraint(lessThanOrEqualTo: box.bottomAnchor, constant: -2),
             comfortTop,
             comfortBottom
         ])
@@ -809,8 +789,8 @@ final class DashboardPage: NSObject {
             currentTrendPoints = []
             todayTrendChart.points = []
             syncTrendDetailLabel()
-            todayPeakBadge.title = L10n.t("overview.trend.24h_badge")
-            todayPeakBadge.tint = Design.inactivePill
+            todayPeakBadge.stringValue = L10n.t("overview.trend.24h_badge")
+            todayPeakBadge.textColor = Design.secondary
             let unavailableFp = "\(envId)||unavailable"
             if bentoFingerprint != unavailableFp {
                 bentoFingerprint = unavailableFp
@@ -835,11 +815,11 @@ final class DashboardPage: NSObject {
         syncTrendDetailLabel()
         if let maxPt = pts.max(by: { $0.tokens < $1.tokens }), maxPt.tokens > 0 {
             let peakStr = InterfaceText.formatCompactTokens(maxPt.tokens)
-            todayPeakBadge.title = L10n.t("overview.trend.peak_badge", ["label": maxPt.label, "peak": peakStr])
-            todayPeakBadge.tint = Design.blue
+            todayPeakBadge.stringValue = L10n.t("overview.trend.peak_badge", ["label": maxPt.label, "peak": peakStr])
+            todayPeakBadge.textColor = Design.secondary
         } else {
-            todayPeakBadge.title = L10n.t("overview.trend.24h_badge")
-            todayPeakBadge.tint = Design.inactivePill
+            todayPeakBadge.stringValue = L10n.t("overview.trend.24h_badge")
+            todayPeakBadge.textColor = Design.secondary
         }
 
         let rawModels = (dashUsage["todayByModel"] as? [[String: Any]])
@@ -884,15 +864,20 @@ final class DashboardPage: NSObject {
             let shown = min(models.count, displayLimit)
             if models.count > shown {
                 if shown == 2 {
-                    rightBentoCountBadge.title = L10n.t("overview.bento.top2_of_n", ["count": models.count], fallback: L10n.shared.isEnglish ? "Top 2 / \(models.count) total" : "Top 2 / 共 \(models.count) 个")
+                    rightBentoCountBadge.stringValue = L10n.t("overview.bento.top2_of_n", ["count": models.count], fallback: L10n.shared.isEnglish ? "Top 2 / \(models.count) total" : "Top 2 / 共 \(models.count) 个")
                 } else {
-                    rightBentoCountBadge.title = L10n.t("overview.bento.topn_of_m", ["shown": shown, "count": models.count], fallback: L10n.shared.isEnglish ? "Top \(shown) / \(models.count) total" : "Top \(shown) / 共 \(models.count) 个")
+                    rightBentoCountBadge.stringValue = L10n.t("overview.bento.topn_of_m", ["shown": shown, "count": models.count], fallback: L10n.shared.isEnglish ? "Top \(shown) / \(models.count) total" : "Top \(shown) / 共 \(models.count) 个")
                 }
             } else {
-                rightBentoCountBadge.title = L10n.t("overview.bento.n_models", ["count": models.count])
+                rightBentoCountBadge.stringValue = L10n.t("overview.bento.n_models", ["count": models.count])
             }
-            rightBentoCountBadge.tint = Design.blue
-            for item in models.prefix(shown) {
+            rightBentoCountBadge.textColor = Design.secondary
+            for (idx, item) in models.prefix(shown).enumerated() {
+                if idx > 0 {
+                    let sep = divider()
+                    bentoRightStack.addArrangedSubview(sep)
+                    fillWidth(sep, in: bentoRightStack)
+                }
                 let displayModel = InterfaceText.localizedModelLabel(item["model"] as? String)
                 let rawModelId = (item["modelId"] as? String) ?? (item["model_id"] as? String) ?? displayModel
                 let mTokens = intVal(item, "totalTokens", fallback: intVal(item, "total_tokens"))
@@ -945,8 +930,8 @@ final class DashboardPage: NSObject {
                 fillWidth(row, in: bentoRightStack)
             }
         } else if models.count == 1 {
-            rightBentoCountBadge.title = L10n.t("overview.bento.n_models", ["count": 1])
-            rightBentoCountBadge.tint = Design.blue
+            rightBentoCountBadge.stringValue = L10n.t("overview.bento.n_models", ["count": 1])
+            rightBentoCountBadge.textColor = Design.secondary
             let topModel = models[0]
             let displayModel = InterfaceText.localizedModelLabel(topModel["model"] as? String)
             let rawModelId = (topModel["modelId"] as? String) ?? (topModel["model_id"] as? String) ?? displayModel
@@ -989,6 +974,10 @@ final class DashboardPage: NSObject {
             bentoRightStack.addArrangedSubview(row1)
             fillWidth(row1, in: bentoRightStack)
 
+            let sep = divider()
+            bentoRightStack.addArrangedSubview(sep)
+            fillWidth(sep, in: bentoRightStack)
+
             let hintRow = Self.makeBentoSubRow(
                 title: L10n.t("overview.bento.more_title"),
                 badgeText: L10n.t("overview.bento.single_model_badge"),
@@ -1010,8 +999,8 @@ final class DashboardPage: NSObject {
             $0.removeFromSuperview()
         }
         rightBentoTitleLabel.stringValue = L10n.t("overview.bento.active_models")
-        rightBentoCountBadge.title = L10n.t("overview.bento.no_calls_badge")
-        rightBentoCountBadge.tint = Design.inactivePill
+        rightBentoCountBadge.stringValue = L10n.t("overview.bento.no_calls_badge")
+        rightBentoCountBadge.textColor = Design.secondary
 
         let emptyRow1 = Self.makeBentoSubRow(
             title: L10n.t("overview.bento.empty_title"),
@@ -1023,6 +1012,10 @@ final class DashboardPage: NSObject {
         )
         bentoRightStack.addArrangedSubview(emptyRow1)
         fillWidth(emptyRow1, in: bentoRightStack)
+
+        let sep = divider()
+        bentoRightStack.addArrangedSubview(sep)
+        fillWidth(sep, in: bentoRightStack)
 
         let emptyRow2 = Self.makeBentoSubRow(
             title: L10n.t("overview.bento.detail_title"),
@@ -2227,8 +2220,8 @@ final class DashboardPage: NSObject {
                 self.currentTrendPoints = []
                 self.todayTrendChart.points = []
                 self.syncTrendDetailLabel()
-                self.todayPeakBadge.title = L10n.t("overview.trend.24h_badge")
-                self.todayPeakBadge.tint = Design.inactivePill
+                self.todayPeakBadge.stringValue = L10n.t("overview.trend.24h_badge")
+                self.todayPeakBadge.textColor = Design.secondary
                 self.bentoFingerprint = ""
                 self.renderEmptyActiveModelsBento()
                 return

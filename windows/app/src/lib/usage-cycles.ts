@@ -114,7 +114,17 @@ function normalizeFamilyNames(
       return { key: 'gemini', display: 'Gemini', short: 'Gemini' };
     }
     if (lowKey === 'claude' || lowKey === 'claude_gpt' || lowTitle.includes('claude') || lowTitle.includes('gpt')) {
-      return { key: 'claude', display: 'Claude/GPT', short: 'Claude' };
+      const cleaned = rawTitle.trim();
+      const display = !cleaned
+        ? 'Claude/GPT'
+        : lowTitle.includes('claude') && (lowTitle.includes('gpt') || lowTitle.includes('openai'))
+        ? 'Claude/GPT'
+        : lowTitle.includes('claude')
+        ? 'Claude'
+        : lowTitle.includes('gpt') || lowTitle.includes('openai')
+        ? 'GPT'
+        : cleaned;
+      return { key: 'claude', display, short: display === 'GPT' ? 'GPT' : 'Claude' };
     }
   } else {
     if (lowKey === 'gemini') {

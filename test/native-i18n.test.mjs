@@ -39,7 +39,7 @@ struct L10nDriver {
         let resolvedEn = l10n.setLanguage("en", systemLanguages: ["zh-Hans-CN"])
         precondition(resolvedEn == "en")
         precondition(L10n.t("settings.title") == "Settings")
-        precondition(L10n.t("settings.language.subtitle") == "Sets UI language for GravityBox and Antigravity, non-invasively")
+        precondition(L10n.t("settings.language.subtitle") == "Sets the UI language for GravityBox without affecting Antigravity")
         precondition(L10n.t("settings.storage.reclaimable", ["size": "52.1 MB"]) == "Reclaim 52.1 MB")
 
         let resolvedZh = l10n.setLanguage("system", systemLanguages: ["zh-CN"])

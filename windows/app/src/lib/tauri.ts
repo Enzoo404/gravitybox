@@ -194,9 +194,10 @@ export async function syncTrayLanguage(isEnglish: boolean): Promise<void> {
   await invoke('sync_tray_language', { isEnglish });
 }
 
-export async function setWindowDarkMode(isDark: boolean): Promise<void> {
-  if (!isTauriRuntime()) return;
-  await invoke('set_window_dark_mode', { isDark });
+export async function setWindowDarkMode(isDark: boolean): Promise<string> {
+  if (!isTauriRuntime()) return 'none';
+  const res = await invoke<string | undefined>('set_window_dark_mode', { isDark });
+  return typeof res === 'string' && res ? res : 'none';
 }
 
 export async function saveJsonFile(path: string, content: unknown): Promise<void> {

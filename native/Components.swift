@@ -184,7 +184,7 @@ class DesignCardBox: NSBox {
             hoverPath.lineWidth = 0.75
             hoverPath.stroke()
         }
-        Design.drawSpecularBevel(in: bounds, cornerRadius: cornerRadius, isDark: isDark)
+        Design.drawCardTopSheen(in: bounds, cornerRadius: cornerRadius, isDark: isDark)
     }
 }
 
@@ -200,16 +200,31 @@ final class SheetWindow: NSWindow {
 }
 
 final class SheetVisualEffectView: NSVisualEffectView {
+    private var displayOptionsObserver: NSObjectProtocol?
+
     override init(frame frameRect: NSRect = .zero) {
         super.init(frame: frameRect)
-        material = .sheet
+        // Match WindowGlassCanvasView's translucent sidebar material so sheets inherit the same wallpaper-reactive Liquid Glass tone.
+        material = .sidebar
         blendingMode = .behindWindow
         state = .active
         wantsLayer = true
-        layer?.cornerRadius = Design.Radius.medium
+        layer?.cornerRadius = Design.Radius.shell
         layer?.masksToBounds = true
+        displayOptionsObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.needsDisplay = true
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
+    deinit {
+        if let displayOptionsObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(displayOptionsObserver)
+        }
+    }
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
@@ -217,10 +232,82 @@ final class SheetVisualEffectView: NSVisualEffectView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let path = NSBezierPath(roundedRect: bounds, xRadius: Design.Radius.medium, yRadius: Design.Radius.medium)
-        (isDark ? NSColor(white: 0.14, alpha: 0.88) : NSColor(white: 0.98, alpha: 0.88)).setFill()
+        let r = Design.Radius.shell
+        let path = NSBezierPath(roundedRect: bounds, xRadius: r, yRadius: r)
+        if Design.shouldReduceTransparency {
+            Design.background.withAlphaComponent(0.97).setFill()
+        } else {
+            (isDark
+                ? NSColor(srgbRed: 0.085, green: 0.095, blue: 0.120, alpha: 0.44)
+                : NSColor(srgbRed: 0.965, green: 0.975, blue: 0.992, alpha: 0.56)).setFill()
+        }
         path.fill()
-        Design.drawSpecularBevel(in: bounds, cornerRadius: Design.Radius.medium, isDark: isDark)
+        let borderRect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let borderPath = NSBezierPath(roundedRect: borderRect, xRadius: max(1, r - 0.5), yRadius: max(1, r - 0.5))
+        (isDark ? NSColor.white.withAlphaComponent(0.14) : NSColor.black.withAlphaComponent(0.085)).setStroke()
+        borderPath.lineWidth = 0.75
+        borderPath.stroke()
+        Design.drawSpecularBevel(in: bounds, cornerRadius: r, isDark: isDark)
+    }
+}
+
+/// 弹窗内部通用柔和羽化滚动容器（基于固定坐标系 `scrollView.layer`，杜绝硬裁切与滚动漂移）。
+final class SheetFeatheredScrollView: NSScrollView {
+    private let scrollEdgeFeather: ScrollEdgeFeatherMask
+    private var boundsObserver: NSObjectProtocol?
+
+    init(topFadeHeight: CGFloat = 14.0, bottomFadeHeight: CGFloat = 16.0, rampDistance: CGFloat = 12.0) {
+        self.scrollEdgeFeather = ScrollEdgeFeatherMask(
+            topFadeHeight: topFadeHeight,
+            bottomFadeHeight: bottomFadeHeight,
+            rampDistance: rampDistance,
+            attachTarget: .scrollView
+        )
+        super.init(frame: .zero)
+        wantsLayer = true
+        drawsBackground = false
+        hasVerticalScroller = true
+        hasHorizontalScroller = false
+        autohidesScrollers = true
+        borderType = .noBorder
+        automaticallyAdjustsContentInsets = false
+        contentView.wantsLayer = true
+        contentView.postsBoundsChangedNotifications = true
+        boundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: contentView,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.scrollEdgeFeather.update(for: self)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        if let boundsObserver {
+            NotificationCenter.default.removeObserver(boundsObserver)
+        }
+    }
+
+    func refreshScrollEdgeFeather() {
+        scrollEdgeFeather.update(for: self)
+    }
+
+    override func reflectScrolledClipView(_ cView: NSClipView) {
+        super.reflectScrolledClipView(cView)
+        scrollEdgeFeather.update(for: self)
+    }
+
+    override func layout() {
+        super.layout()
+        scrollEdgeFeather.update(for: self)
+    }
+
+    override func tile() {
+        super.tile()
+        scrollEdgeFeather.update(for: self)
     }
 }
 
@@ -232,7 +319,7 @@ final class PillSelectionView: NSView {
     override init(frame frameRect: NSRect = .zero) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.cornerRadius = 9
+        layer?.cornerRadius = Design.Radius.navItem
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -279,9 +366,14 @@ final class PillSelectionView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let rect = bounds.insetBy(dx: 0.5, dy: 1.0)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9)
-        Design.blue.withAlphaComponent(isDark ? 0.22 : 0.12).setFill()
+        let r = Design.Radius.navItem
+        let path = NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r)
+        Design.blue.withAlphaComponent(isDark ? 0.24 : 0.16).setFill()
         path.fill()
+        Design.blue.withAlphaComponent(isDark ? 0.28 : 0.22).setStroke()
+        path.lineWidth = 0.5
+        path.stroke()
+        Design.drawCardTopSheen(in: rect, cornerRadius: r, isDark: isDark)
     }
 }
 
@@ -323,7 +415,7 @@ func divider() -> NSView {
     DesignDividerView()
 }
 func pageHeader(title: String, titleAccessory: NSView? = nil, actions: NSView? = nil) -> NSView {
-    let titleLabel = text(title, size: 24, weight: .semibold)
+    let titleLabel = text(title, size: 22, weight: .bold)
     titleLabel.identifier = NSUserInterfaceItemIdentifier("page-title")
     titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
     titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -363,14 +455,177 @@ func fixedPage(_ stack: NSStackView) -> NSView {
 }
 final class TopAlignedDocument: NSView { override var isFlipped: Bool { true } }
 
+/// Apple-style Soft Scroll Edge feather mask for NSScrollView.
+/// Uses view geometry (`hostView.isFlipped`) rather than `CALayer.isGeometryFlipped` (which AppKit leaves `false` on flipped NSClipView backing layers),
+/// and applies smooth cubic ease-out stops so top/bottom edges fade organically across the entire scroll range.
+final class ScrollEdgeFeatherMask {
+    enum AttachTarget {
+        /// Attach to the scroll view's own non-scrolling bounds (`origin == .zero`). Ideal when the scroll view has no internal sticky header (e.g. menu panel).
+        case scrollView
+        /// Attach to `scrollView.contentView` so sibling overlays such as `StickyHeaderScrollView.headerHost` stay 100% crisp.
+        case clipView
+    }
+
+    private let maskLayer = CAGradientLayer()
+    private let topFadeHeight: CGFloat
+    private let bottomFadeHeight: CGFloat
+    private let rampDistance: CGFloat
+    private let attachTarget: AttachTarget
+    private(set) var lastTopStrength: CGFloat = 0
+    private(set) var lastBottomStrength: CGFloat = 0
+
+    init(
+        topFadeHeight: CGFloat = 22.0,
+        bottomFadeHeight: CGFloat = 16.0,
+        rampDistance: CGFloat = 16.0,
+        attachTarget: AttachTarget = .clipView
+    ) {
+        self.topFadeHeight = topFadeHeight
+        self.bottomFadeHeight = bottomFadeHeight
+        self.rampDistance = max(1.0, rampDistance)
+        self.attachTarget = attachTarget
+        maskLayer.actions = [
+            "bounds": NSNull(),
+            "position": NSNull(),
+            "frame": NSNull(),
+            "colors": NSNull(),
+            "locations": NSNull(),
+            "startPoint": NSNull(),
+            "endPoint": NSNull(),
+            "contentsScale": NSNull()
+        ]
+    }
+
+    private static func smoothstep(_ t: CGFloat) -> CGFloat {
+        let x = max(0, min(1, t))
+        return x * x * (3.0 - 2.0 * x)
+    }
+
+    func update(for scrollView: NSScrollView) {
+        let clipView = scrollView.contentView
+        let clipBounds = clipView.bounds
+        let hostView: NSView = (attachTarget == .scrollView) ? scrollView : clipView
+        let hostBounds = hostView.bounds
+
+        guard clipBounds.width > 2, clipBounds.height > 4, hostBounds.width > 2, hostBounds.height > 4,
+              let docView = scrollView.documentView else {
+            lastTopStrength = 0
+            lastBottomStrength = 0
+            if hostView.layer?.mask === maskLayer {
+                hostView.layer?.mask = nil
+            }
+            return
+        }
+
+        let docHeight = docView.frame.height
+        let isDocFlipped = docView.isFlipped
+        let topDistance: CGFloat
+        let bottomDistance: CGFloat
+        if isDocFlipped {
+            topDistance = max(0, clipBounds.origin.y + scrollView.contentInsets.top)
+            bottomDistance = max(0, docHeight - (clipBounds.origin.y + clipBounds.height - scrollView.contentInsets.bottom))
+        } else {
+            topDistance = max(0, docHeight - (clipBounds.origin.y + clipBounds.height - scrollView.contentInsets.top))
+            bottomDistance = max(0, clipBounds.origin.y + scrollView.contentInsets.bottom)
+        }
+
+        let topStrength: CGFloat = (topFadeHeight > 0 && topDistance > 0.5)
+            ? Self.smoothstep(topDistance / rampDistance)
+            : 0.0
+        let bottomStrength: CGFloat = (bottomFadeHeight > 0 && bottomDistance > 0.5)
+            ? Self.smoothstep(bottomDistance / rampDistance)
+            : 0.0
+        lastTopStrength = topStrength
+        lastBottomStrength = bottomStrength
+
+        if topStrength <= 0.005 && bottomStrength <= 0.005 {
+            if hostView.layer?.mask === maskLayer {
+                hostView.layer?.mask = nil
+            }
+            return
+        }
+
+        if !hostView.wantsLayer {
+            hostView.wantsLayer = true
+        }
+        guard let hostLayer = hostView.layer else { return }
+
+        let h = hostBounds.height
+        let topFrac = topStrength > 0.005 ? min(0.28, topFadeHeight / h) : 0.0
+        let bottomFrac = bottomStrength > 0.005 ? min(0.20, bottomFadeHeight / h) : 0.0
+        // Critical: AppKit NSClipView is flipped in view space while its NSViewBackingLayer reports isGeometryFlipped == false.
+        // Empirically verified on Retina macOS: `hostView.isFlipped` governs the visual top->bottom direction of `layer.mask`.
+        let visualFlipped = hostView.isFlipped
+        let scale = hostView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+
+        func topAlpha(_ ease: CGFloat) -> CGColor {
+            NSColor.black.withAlphaComponent(1.0 - topStrength * (1.0 - ease)).cgColor
+        }
+        func botAlpha(_ ease: CGFloat) -> CGColor {
+            NSColor.black.withAlphaComponent(1.0 - bottomStrength * (1.0 - ease)).cgColor
+        }
+
+        let tStop1 = topFrac * 0.22
+        let tStop2 = topFrac * 0.48
+        let tStop3 = topFrac * 0.76
+        let bStart = max(topFrac, 1.0 - bottomFrac)
+        let bSpan = 1.0 - bStart
+        let bStop1 = bStart + bSpan * 0.24
+        let bStop2 = bStart + bSpan * 0.52
+        let bStop3 = bStart + bSpan * 0.78
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        maskLayer.contentsScale = scale
+        maskLayer.frame = (attachTarget == .scrollView) ? CGRect(origin: .zero, size: hostBounds.size) : hostBounds
+        maskLayer.startPoint = CGPoint(x: 0.5, y: visualFlipped ? 0.0 : 1.0)
+        maskLayer.endPoint = CGPoint(x: 0.5, y: visualFlipped ? 1.0 : 0.0)
+        maskLayer.colors = [
+            topAlpha(0.0),
+            topAlpha(0.14),
+            topAlpha(0.46),
+            topAlpha(0.80),
+            NSColor.black.cgColor,
+            NSColor.black.cgColor,
+            botAlpha(0.80),
+            botAlpha(0.46),
+            botAlpha(0.14),
+            botAlpha(0.0)
+        ]
+        maskLayer.locations = [
+            NSNumber(value: 0.0),
+            NSNumber(value: Double(tStop1)),
+            NSNumber(value: Double(tStop2)),
+            NSNumber(value: Double(tStop3)),
+            NSNumber(value: Double(topFrac)),
+            NSNumber(value: Double(bStart)),
+            NSNumber(value: Double(bStop1)),
+            NSNumber(value: Double(bStop2)),
+            NSNumber(value: Double(bStop3)),
+            NSNumber(value: 1.0)
+        ]
+        if hostLayer.mask !== maskLayer {
+            hostLayer.mask = maskLayer
+        }
+        CATransaction.commit()
+    }
+}
+
 final class StickyHeaderScrollView: NSScrollView {
-    let headerHost = NSVisualEffectView()
+    let headerHost = NSView()
     let headerDivider = DesignDividerView()
     let subHeaderView: NSView?
     var onViewportHeightChanged: ((CGFloat) -> Void)?
     var onDidLayout: (() -> Void)?
     private var lastReportedViewportHeight: CGFloat = -1
     private var boundsObserver: NSObjectProtocol?
+    private var isHeaderElevated = false
+    private let scrollEdgeFeather = ScrollEdgeFeatherMask(
+        topFadeHeight: 28.0,
+        bottomFadeHeight: 18.0,
+        rampDistance: 20.0,
+        attachTarget: .clipView
+    )
 
     var resolvedHeaderHeight: CGFloat {
         if let subHeaderView, !subHeaderView.isHidden {
@@ -378,6 +633,9 @@ final class StickyHeaderScrollView: NSScrollView {
         }
         return 52
     }
+
+    var currentTopFeatherStrength: CGFloat { scrollEdgeFeather.lastTopStrength }
+    var currentBottomFeatherStrength: CGFloat { scrollEdgeFeather.lastBottomStrength }
 
     init(headerView: NSView, subHeaderView: NSView? = nil) {
         self.subHeaderView = subHeaderView
@@ -387,14 +645,15 @@ final class StickyHeaderScrollView: NSScrollView {
         autohidesScrollers = true
         automaticallyAdjustsContentInsets = false
         contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
+        wantsLayer = true
+        contentView.wantsLayer = true
 
-        headerHost.material = .headerView
-        headerHost.blendingMode = .withinWindow
-        headerHost.state = .active
         headerHost.wantsLayer = true
         headerHost.layer?.masksToBounds = true
         headerView.translatesAutoresizingMaskIntoConstraints = false
         headerDivider.translatesAutoresizingMaskIntoConstraints = false
+        headerDivider.wantsLayer = true
+        headerDivider.alphaValue = 0
         headerDivider.isHidden = true
         headerHost.addSubview(headerView)
         if let subHeaderView {
@@ -430,11 +689,7 @@ final class StickyHeaderScrollView: NSScrollView {
             object: contentView,
             queue: .main
         ) { [weak self] _ in
-            guard let self else { return }
-            let scrolled = self.contentView.bounds.origin.y > 2.0
-            if self.headerDivider.isHidden == scrolled {
-                self.headerDivider.isHidden = !scrolled
-            }
+            self?.syncScrollEdgeState()
         }
     }
 
@@ -444,6 +699,23 @@ final class StickyHeaderScrollView: NSScrollView {
         if let boundsObserver {
             NotificationCenter.default.removeObserver(boundsObserver)
         }
+    }
+
+    private func syncScrollEdgeState() {
+        let scrolled = contentView.bounds.origin.y > 2.0
+        if isHeaderElevated != scrolled {
+            isHeaderElevated = scrolled
+            // Keep divider invisible visually (pure Soft Scroll Edge replaces hard guillotine line without introducing tinted bands),
+            // while preserving isHidden state for scroll-elevation contracts.
+            headerDivider.alphaValue = 0
+            headerDivider.isHidden = !scrolled
+        }
+        scrollEdgeFeather.update(for: self)
+    }
+
+    override func reflectScrolledClipView(_ cView: NSClipView) {
+        super.reflectScrolledClipView(cView)
+        syncScrollEdgeState()
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -461,6 +733,7 @@ final class StickyHeaderScrollView: NSScrollView {
             tile()
         }
         super.layout()
+        syncScrollEdgeState()
         onDidLayout?()
     }
 
@@ -484,6 +757,7 @@ final class StickyHeaderScrollView: NSScrollView {
             sFrame.size.height = max(0, bounds.height - headerH)
             vScroller.frame = sFrame
         }
+        syncScrollEdgeState()
         if abs(clipFrame.size.height - lastReportedViewportHeight) > 0.5 {
             lastReportedViewportHeight = clipFrame.size.height
             onViewportHeightChanged?(clipFrame.size.height)
@@ -648,6 +922,13 @@ final class EmptyStateView: NSView {
 final class TableScrollView: NSScrollView {
     var tableStyle: NSTableView.Style = .fullWidth
     private var fittedWidth: CGFloat = -1
+    private let scrollEdgeFeather = ScrollEdgeFeatherMask(
+        topFadeHeight: 14.0,
+        bottomFadeHeight: 18.0,
+        rampDistance: 12.0,
+        attachTarget: .scrollView
+    )
+    private var featherBoundsObserver: NSObjectProtocol?
     // G02/F16: 深浅色下统一表格网格线为低对比语义色；表格高度贴合真实行数，避免把空白区域
     // 画成一条条“空记录”分隔线（深色下的可见度远高于浅色，形成深浅不一致）。
     private static let gridLineColor = NSColor(name: nil) { appearance in
@@ -656,8 +937,37 @@ final class TableScrollView: NSScrollView {
             : NSColor.black.withAlphaComponent(0.10)
     }
     private var originalGridMasks: [ObjectIdentifier: NSTableView.GridLineStyle] = [:]
-    override func tile() { super.tile(); fitColumns(); updateEmptyRowGrid() }
-    override func layout() { super.layout(); fitColumns(); updateEmptyRowGrid() }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        contentView.wantsLayer = true
+        contentView.postsBoundsChangedNotifications = true
+        featherBoundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: contentView,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.scrollEdgeFeather.update(for: self)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        if let featherBoundsObserver {
+            NotificationCenter.default.removeObserver(featherBoundsObserver)
+        }
+    }
+
+    override func reflectScrolledClipView(_ cView: NSClipView) {
+        super.reflectScrolledClipView(cView)
+        scrollEdgeFeather.update(for: self)
+    }
+
+    override func tile() { super.tile(); fitColumns(); updateEmptyRowGrid(); scrollEdgeFeather.update(for: self) }
+    override func layout() { super.layout(); fitColumns(); updateEmptyRowGrid(); scrollEdgeFeather.update(for: self) }
     // G02/F16: NSTableView 在 scroll view 内会把自己的 frame 拉伸到视口高度，并在空白行也画网格线；
     // 数据不足以填满视口时隐藏网格线（与浅色“无行分隔线”一致），填满视口时恢复，
     // 并用自适应低对比色统一深浅色的可见度。

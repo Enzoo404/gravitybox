@@ -303,9 +303,8 @@ export function PricingSyncModal({
     return (
       <div
         key={key}
-        className="gb-subcard"
         style={{
-          padding: '9px 12px',
+          padding: '6px 4px',
           display: 'flex',
           flexDirection: 'column',
           gap: 5,
@@ -417,13 +416,13 @@ export function PricingSyncModal({
         <div
           className="gb-card"
           style={{
-            flex: 1,
-            minHeight: 280,
+            flex: '0 1 auto',
+            maxHeight: '56vh',
             overflowY: 'auto',
             padding: 12,
             display: 'flex',
             flexDirection: 'column',
-            gap: 8,
+            gap: 6,
           }}
         >
           {unpricedLive.length > 0 && (
@@ -441,12 +440,10 @@ export function PricingSyncModal({
             </div>
           )}
 
-          {unpricedLive.map((m) => (
-            <div
-              key={m.key}
-              className="gb-subcard"
-              style={{ padding: '9px 12px', display: 'flex', flexDirection: 'column', gap: 4 }}
-            >
+          {unpricedLive.map((m, idx) => (
+            <div key={m.key}>
+              {idx > 0 && <div className="gb-divider" style={{ marginBottom: 6 }} />}
+              <div style={{ padding: '6px 4px', display: 'flex', flexDirection: 'column', gap: 4 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                 <div style={{ display: 'flex', alignItems: 'baseline', gap: 7, minWidth: 0 }}>
                   <span style={{ fontSize: 13, fontWeight: 600 }}>{m.displayName || m.key}</span>
@@ -465,6 +462,7 @@ export function PricingSyncModal({
                   ? t('pricing_sheet.unpriced_variants', { variants: m.variants.join(' · ') })
                   : t('pricing_sheet.unpriced_live_desc')}
               </div>
+              </div>
             </div>
           ))}
 
@@ -475,7 +473,12 @@ export function PricingSyncModal({
                   {currentSectionTitle}
                 </div>
               )}
-              {sortedCurrent.map((k) => renderRateCard(k))}
+              {sortedCurrent.map((k, idx) => (
+                <div key={k}>
+                  {idx > 0 && <div className="gb-divider" style={{ marginBottom: 6 }} />}
+                  {renderRateCard(k)}
+                </div>
+              ))}
             </>
           )}
 
@@ -484,7 +487,12 @@ export function PricingSyncModal({
               <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)', paddingTop: 6 }}>
                 {t('pricing_sheet.section.other_tier')}
               </div>
-              {sortedOther.map((k) => renderRateCard(k))}
+              {sortedOther.map((k, idx) => (
+                <div key={k}>
+                  {idx > 0 && <div className="gb-divider" style={{ marginBottom: 6 }} />}
+                  {renderRateCard(k)}
+                </div>
+              ))}
             </>
           )}
 
@@ -503,8 +511,13 @@ export function PricingSyncModal({
                 </span>
               </button>
               {retiredExpanded && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 7, marginTop: 6 }}>
-                  {sortedRetired.map((k) => renderRateCard(k, true))}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                  {sortedRetired.map((k, idx) => (
+                    <div key={k}>
+                      {idx > 0 && <div className="gb-divider" style={{ marginBottom: 6 }} />}
+                      {renderRateCard(k, true)}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>

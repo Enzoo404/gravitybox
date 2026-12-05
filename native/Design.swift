@@ -21,12 +21,35 @@ enum Design {
         static let page: CGFloat = 10
     }
     enum Radius {
+        static let shell: CGFloat = 15
         static let card: CGFloat = 14
         static let medium: CGFloat = 12
         static let popover: CGFloat = 11
+        static let navItem: CGFloat = 10
         static let control: CGFloat = 8.0
         static let controlCompact: CGFloat = 7.5
+        static let controlInner: CGFloat = 6.0
         static let badge: CGFloat = 5.5
+    }
+    /// Low-saturation glass-tinted category icon palette (Apple HIG calm restraint).
+    enum GlassIconTone {
+        case blue
+        case teal
+        case indigo
+        case emerald
+        case amber
+        case slate
+
+        var color: NSColor {
+            switch self {
+            case .blue: return Design.color(0x256FE0, 0x5AA9FF)
+            case .teal: return Design.color(0x16888A, 0x4CC9C8)
+            case .indigo: return Design.color(0x525EE0, 0x8A94FF)
+            case .emerald: return Design.color(0x218C5B, 0x4CD495)
+            case .amber: return Design.color(0xC07318, 0xF0A94B)
+            case .slate: return Design.color(0x636B78, 0x9CA3AF)
+            }
+        }
     }
     static func shouldAnimate(in view: NSView?) -> Bool {
         DesignMotion.defaultShouldAnimate(in: view)
@@ -59,27 +82,84 @@ enum Design {
             return resolved
         }
     }
-    static let background = color(0xF5F6F9, 0x1C1C1E)
-    static let card = color(0xFFFFFF, 0x242428)
-    static let subcard = color(0xEBEDF3, 0x2C2C31)
-    static let track = color(0xE2E4EC, 0x38383E)
+    static var shouldReduceTransparency: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    }
+    static let background = color(0xF3F5F9, 0x1D1E22)
+    static let card = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if Design.shouldReduceTransparency {
+            return isDark
+                ? NSColor(srgbRed: 37.0/255.0, green: 38.0/255.0, blue: 44.0/255.0, alpha: 0.96)
+                : NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.96)
+        }
+        return isDark
+            ? NSColor(srgbRed: 14.0/255.0, green: 17.0/255.0, blue: 24.0/255.0, alpha: 0.34)
+            : NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.66)
+    }
+    static let subcard = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor.white.withAlphaComponent(0.045)
+            : NSColor(srgbRed: 0.06, green: 0.09, blue: 0.16, alpha: 0.042)
+    }
+    static let track = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor.white.withAlphaComponent(0.115)
+            : NSColor(srgbRed: 0.08, green: 0.12, blue: 0.22, alpha: 0.10)
+    }
     static let primary = color(0x1D1D1F, 0xF2F2F7)
     static let text = primary
-    static let secondary = color(0x6E6E73, 0x8E8E93)
+    static let secondary = color(0x525763, 0xA2A7B5)
     static let border = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor.white.withAlphaComponent(0.085)
-            : NSColor.black.withAlphaComponent(0.068)
+            : NSColor(srgbRed: 0.08, green: 0.12, blue: 0.22, alpha: 0.075)
     }
     static func cardShadow() -> NSShadow {
         let shadow = NSShadow()
         shadow.shadowColor = NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.black.withAlphaComponent(0.32)
-                : NSColor(srgbRed: 0.05, green: 0.07, blue: 0.14, alpha: 0.055)
+                ? NSColor.clear
+                : NSColor(srgbRed: 0.04, green: 0.08, blue: 0.16, alpha: 0.042)
         }
-        shadow.shadowOffset = NSSize(width: 0, height: -2.0)
-        shadow.shadowBlurRadius = 6.5
+        shadow.shadowOffset = NSSize(width: 0, height: -1.5)
+        shadow.shadowBlurRadius = 6.0
+        return shadow
+    }
+    static func drawCardTopSheen(in rect: NSRect, cornerRadius: CGFloat, isDark: Bool) {
+        let innerRect = rect.insetBy(dx: 0.5, dy: 0.5)
+        guard innerRect.width > 2 && innerRect.height > 2 else { return }
+        let r = max(1, cornerRadius - 0.5)
+        guard let gctx = NSGraphicsContext.current else { return }
+        let ctx = gctx.cgContext
+        ctx.saveGState()
+        let cgPath = CGPath(roundedRect: innerRect, cornerWidth: r, cornerHeight: r, transform: nil)
+        ctx.addPath(cgPath)
+        ctx.setLineWidth(isDark ? 0.5 : 0.75)
+        ctx.replacePathWithStrokedPath()
+        ctx.clip()
+
+        let topColor = isDark
+            ? NSColor.white.withAlphaComponent(0.075)
+            : NSColor.white.withAlphaComponent(0.62)
+        let fadeColor = NSColor.white.withAlphaComponent(0.0)
+        if let grad = NSGradient(colors: [topColor, fadeColor], atLocations: [0.0, 0.28], colorSpace: .sRGB) {
+            let isFlipped = gctx.isFlipped
+            let startPt = NSPoint(x: innerRect.midX, y: isFlipped ? innerRect.minY : innerRect.maxY)
+            let endPt = NSPoint(x: innerRect.midX, y: isFlipped ? innerRect.maxY : innerRect.minY)
+            grad.draw(from: startPt, to: endPt, options: [])
+        }
+        ctx.restoreGState()
+    }
+    static func floatingShellShadow() -> NSShadow {
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor.black.withAlphaComponent(0.42)
+                : NSColor(srgbRed: 0.05, green: 0.08, blue: 0.18, alpha: 0.085)
+        }
+        shadow.shadowOffset = NSSize(width: 0, height: -2.5)
+        shadow.shadowBlurRadius = 12.0
         return shadow
     }
     static func drawSpecularBevel(in rect: NSRect, cornerRadius: CGFloat, isDark: Bool) {
@@ -91,21 +171,21 @@ enum Design {
         ctx.saveGState()
         let cgPath = CGPath(roundedRect: innerRect, cornerWidth: r, cornerHeight: r, transform: nil)
         ctx.addPath(cgPath)
-        ctx.setLineWidth(isDark ? 0.65 : 0.75)
+        ctx.setLineWidth(isDark ? 0.75 : 0.85)
         ctx.replacePathWithStrokedPath()
         ctx.clip()
 
         let topColor = isDark
-            ? NSColor.white.withAlphaComponent(0.145)
-            : NSColor.white.withAlphaComponent(0.82)
+            ? NSColor.white.withAlphaComponent(0.185)
+            : NSColor.white.withAlphaComponent(0.92)
         let midColor = isDark
-            ? NSColor.white.withAlphaComponent(0.045)
-            : NSColor.white.withAlphaComponent(0.35)
+            ? NSColor.white.withAlphaComponent(0.055)
+            : NSColor.white.withAlphaComponent(0.40)
         let bottomColor = isDark
-            ? NSColor.white.withAlphaComponent(0.015)
-            : NSColor.white.withAlphaComponent(0.10)
+            ? NSColor.white.withAlphaComponent(0.02)
+            : NSColor.white.withAlphaComponent(0.12)
 
-        if let grad = NSGradient(colors: [topColor, midColor, bottomColor], atLocations: [0.0, 0.45, 1.0], colorSpace: .sRGB) {
+        if let grad = NSGradient(colors: [topColor, midColor, bottomColor], atLocations: [0.0, 0.42, 1.0], colorSpace: .sRGB) {
             let isFlipped = gctx.isFlipped
             let startPt = NSPoint(x: innerRect.midX, y: isFlipped ? innerRect.minY : innerRect.maxY)
             let endPt = NSPoint(x: innerRect.midX, y: isFlipped ? innerRect.maxY : innerRect.minY)
@@ -130,9 +210,9 @@ enum Design {
             ? NSColor(srgbRed: 0.46, green: 0.66, blue: 0.96, alpha: 0.22)
             : NSColor(srgbRed: 0.24, green: 0.45, blue: 0.78, alpha: 0.18)
     }
-    static let popoverCardBackground = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor.white.withAlphaComponent(0.07) : NSColor.white.withAlphaComponent(0.76) }
-    static let popoverCardBorder = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor.white.withAlphaComponent(0.095) : NSColor.black.withAlphaComponent(0.07) }
-    static let popoverFooterBackground = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor.white.withAlphaComponent(0.04) : NSColor.black.withAlphaComponent(0.025) }
+    static let popoverCardBackground = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor.white.withAlphaComponent(0.082) : NSColor.white.withAlphaComponent(0.88) }
+    static let popoverCardBorder = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor.white.withAlphaComponent(0.09) : NSColor.black.withAlphaComponent(0.062) }
+    static let popoverFooterBackground = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor.white.withAlphaComponent(0.025) : NSColor.white.withAlphaComponent(0.38) }
     static let menuSegmentAccent = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(srgbRed: 0.44, green: 0.72, blue: 1.0, alpha: 1.0) : Design.blue }
     static let chartTooltipFill = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.18, alpha: 0.94) : NSColor(white: 0.15, alpha: 0.88) }
     static let chartTooltipBorder = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor.white.withAlphaComponent(0.18) : NSColor.black.withAlphaComponent(0.12) }
@@ -684,7 +764,15 @@ final class MetricCardBox: NSBox {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        Design.drawSpecularBevel(in: bounds, cornerRadius: cornerRadius, isDark: isDark)
+        if hoverProgress > 0.005 {
+            let hoverRect = bounds.insetBy(dx: 0.5, dy: 0.5)
+            let hoverPath = NSBezierPath(roundedRect: hoverRect, xRadius: cornerRadius, yRadius: cornerRadius)
+            (isDark
+                ? NSColor.white.withAlphaComponent(0.03 * hoverProgress)
+                : Design.blue.withAlphaComponent(0.022 * hoverProgress)).setFill()
+            hoverPath.fill()
+        }
+        Design.drawCardTopSheen(in: bounds, cornerRadius: cornerRadius, isDark: isDark)
     }
 
     override func drawFocusRingMask() {
@@ -743,6 +831,7 @@ enum MetricKind {
 }
 
 func compactMetric(_ title: String, value: NSTextField, detail: NSTextField, action: NSButton? = nil, target: AnyObject? = nil, onClick: Selector? = nil, kind: MetricKind? = nil) -> NSBox {
+    _ = kind
     value.font = .monospacedDigitSystemFont(ofSize: 26, weight: .bold)
     detail.font = .systemFont(ofSize: 11)
     detail.textColor = Design.secondary
@@ -754,64 +843,9 @@ func compactMetric(_ title: String, value: NSTextField, detail: NSTextField, act
     detail.setContentHuggingPriority(.defaultLow, for: .horizontal)
     detail.toolTip = nil
 
-    let resolvedKind: MetricKind = kind ?? {
-        if title.contains("Token") {
-            return .tokens
-        } else if title.contains("费用") || title.localizedCaseInsensitiveContains("cost") {
-            return .cost
-        } else if title.contains("请求") || title.localizedCaseInsensitiveContains("request") {
-            return .requests
-        } else {
-            return .general
-        }
-    }()
-    let (symbolName, badgeTint): (String, NSColor) = {
-        switch resolvedKind {
-        case .tokens: return ("sparkles", Design.blue)
-        case .cost: return ("dollarsign.circle.fill", .systemTeal)
-        case .requests: return ("paperplane.fill", .systemIndigo)
-        case .general: return ("chart.xyaxis.line", Design.blue)
-        }
-    }()
-    let badgeBox = NSBox()
-    badgeBox.boxType = .custom
-    badgeBox.cornerRadius = 6
-    badgeBox.fillColor = NSColor(name: nil) { app in
-        let isDark = app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        var resolved = badgeTint
-        app.performAsCurrentDrawingAppearance {
-            resolved = badgeTint.withAlphaComponent(isDark ? 0.18 : 0.10)
-        }
-        return resolved
-    }
-    badgeBox.borderWidth = 0.5
-    badgeBox.borderColor = NSColor(name: nil) { app in
-        let isDark = app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        var resolved = badgeTint
-        app.performAsCurrentDrawingAppearance {
-            resolved = badgeTint.withAlphaComponent(isDark ? 0.30 : 0.16)
-        }
-        return resolved
-    }
-    badgeBox.translatesAutoresizingMaskIntoConstraints = false
-    NSLayoutConstraint.activate([
-        badgeBox.widthAnchor.constraint(equalToConstant: 22),
-        badgeBox.heightAnchor.constraint(equalToConstant: 22)
-    ])
-    let badgeIcon = symbol(symbolName, size: 11.5, color: badgeTint)
-    badgeIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
-    badgeBox.addSubview(badgeIcon)
-    NSLayoutConstraint.activate([
-        badgeIcon.centerXAnchor.constraint(equalTo: badgeBox.centerXAnchor),
-        badgeIcon.centerYAnchor.constraint(equalTo: badgeBox.centerYAnchor)
-    ])
-    badgeBox.setAccessibilityElement(false)
-
     let heading = text(title, size: 12, weight: .medium, color: Design.secondary)
     heading.lineBreakMode = .byTruncatingTail
     heading.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    let headingGroup = horizontal([badgeBox, heading], spacing: 6)
-    headingGroup.alignment = .centerY
     let statusBadge = pillBadge("", color: accessibleWarningColor())
     statusBadge.label.font = .systemFont(ofSize: 9.5, weight: .semibold)
     statusBadge.isHidden = true
@@ -819,7 +853,7 @@ func compactMetric(_ title: String, value: NSTextField, detail: NSTextField, act
     statusBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
 
     var chevron: NSImageView?
-    var headerItems: [NSView] = [headingGroup, flexibleSpace(), statusBadge]
+    var headerItems: [NSView] = [heading, flexibleSpace(), statusBadge]
     if target != nil && onClick != nil {
         let icon = symbol("chevron.right", size: 10, color: Design.dynamicAlpha(Design.secondary, 0.55))
         icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)

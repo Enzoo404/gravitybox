@@ -647,15 +647,16 @@ test('P0-02/P1-15/P1-17/P1-19/P1-20: 维护目录动态双语、resume切回中�
 
     const resumed = await rpc(dir, { command: 'resume' });
     assert.equal(resumed.ok, true);
-    assert.equal(resumed.status.locale, 'zh-Hans');
-    assert.equal(resumed.status.configuredLanguage, 'zh-Hans');
+    assert.equal(resumed.status.locale, 'en');
+    assert.equal(resumed.status.configuredLanguage, 'en');
     assert.equal(resumed.status.translationEnabled, true);
-    assert.ok(resumed.status.entries > 0, '从 en 恢复必须加载中文词典词条');
+    assert.ok(resumed.status.entries > 0, '恢复汉化必须加载中文词典词条且不影响显示语言');
 
     const persistedConfig = JSON.parse(await readFile(join(dir, 'config.json'), 'utf8'));
-    assert.equal(persistedConfig.appLanguage, 'zh-Hans');
+    assert.equal(persistedConfig.appLanguage, 'en');
+    assert.equal(persistedConfig.translationEnabled, true);
     const persistedPrefs = JSON.parse(await readFile(join(dir, 'runtime-preferences.json'), 'utf8'));
-    assert.equal(persistedPrefs.language, 'zh-Hans');
+    assert.equal(persistedPrefs.language, 'en');
     assert.equal(persistedPrefs.translationEnabled, true);
 
     const reorderRes = await rpc(dir, { command: 'account_reorder', ids: [acc2.id, acc1.id] });

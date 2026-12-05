@@ -233,6 +233,64 @@ function parseGroupWindow(
   };
 }
 
+function inferThirdPartyIdentity(
+  raw: Record<string, unknown> | null | undefined,
+): { displayName: string; brands: Array<'gemini' | 'claude' | 'openai'> } | null {
+  if (!raw) return null;
+  const nested = asObj(raw.quota);
+  const rawModels = (Array.isArray(raw.models) ? raw.models : null) ??
+    (Array.isArray(nested?.models) ? nested.models : null) ??
+    [];
+  const candidates: Array<Record<string, unknown>> = [];
+  for (const item of rawModels) {
+    const obj = asObj(item);
+    if (!obj) continue;
+    const rawId = String(obj.model_id ?? obj.id ?? obj.name ?? '').trim();
+    const displayName = String(obj.display_name ?? obj.displayName ?? '').trim();
+    if (isOrchestratorMetaModel(rawId, displayName)) continue;
+    const family = String(obj.family ?? '').trim().toLowerCase();
+    const hay = `${rawId} ${displayName}`.toLowerCase();
+    const isThirdParty =
+      family === 'claude' ||
+      family === 'openai' ||
+      family === '3p' ||
+      (!family && /\bclaude\b|\banthropic\b|\bgpt\b|\bopenai\b/.test(hay));
+    if (isThirdParty) candidates.push(obj);
+  }
+  if (candidates.length === 0) return null;
+  const active = candidates.filter((m) => {
+    const rawId = String(m.model_id ?? m.id ?? m.name ?? '').toLowerCase();
+    return m.disabled !== true && !rawId.includes('disabled');
+  });
+  const effective = active.length > 0 ? active : candidates;
+  let hasClaude = false;
+  let hasOpenAI = false;
+  for (const m of effective) {
+    const hay = `${String(m.model_id ?? m.id ?? m.name ?? '')} ${String(m.display_name ?? m.displayName ?? '')}`.toLowerCase();
+    if (/\bclaude\b|\banthropic\b|\bopus\b|\bsonnet\b|\bhaiku\b/.test(hay)) hasClaude = true;
+    if (/\bgpt\b|\bopenai\b|\bchatgpt\b|(?:^|[^a-z0-9])o[1-9]\d*(?:$|[-_\s])/.test(hay)) hasOpenAI = true;
+  }
+  if (hasClaude && hasOpenAI) return { displayName: 'Claude/GPT', brands: ['claude', 'openai'] };
+  if (hasClaude) return { displayName: 'Claude', brands: ['claude'] };
+  if (hasOpenAI) return { displayName: 'GPT', brands: ['openai'] };
+  return null;
+}
+
+export function thirdPartyPoolTitle(
+  activeAccount: Record<string, unknown> | null | undefined,
+  locale: ResolvedLocale,
+): string {
+  if (!activeAccount) return 'Claude/GPT';
+  const contract = parseQuotaContract(activeAccount, locale);
+  const grp = contract.displayGroups.find((g) => {
+    const k = g.key.toLowerCase();
+    return k === 'claude' || k === 'claude_gpt';
+  });
+  if (grp?.displayName) return grp.displayName;
+  const inferred = inferThirdPartyIdentity(activeAccount);
+  return inferred?.displayName ?? 'Claude/GPT';
+}
+
 function parseQuotaGroup(
   raw: Record<string, unknown>,
   standbyMode: string | null,
@@ -282,8 +340,8 @@ function parseQuotaGroup(
     String(raw.summaryLabel ?? '').trim() ||
     (resolvedKey === 'gemini'
       ? 'Gemini'
-      : resolvedKey === 'claude'
-      ? 'Claude/GPT'
+      : resolvedKey === 'claude' || resolvedKey === 'claude_gpt'
+      ? displayName || 'Claude/GPT'
       : resolvedKey === 'argon'
       ? 'Argon'
       : resolvedKey === 'carbon'
@@ -389,13 +447,14 @@ export function parseQuotaContract(
       });
     }
     if (cla) {
+      const thirdParty = inferThirdPartyIdentity(raw) ?? { displayName: 'Claude/GPT', brands: ['claude', 'openai'] as Array<'gemini' | 'claude' | 'openai'> };
       const w5 = synthCoreWindow(asObj(cla.fiveHour), '5h', '5h', translate(locale, 'common.period.5h'), standbyMode, nowMs, locale, compact);
       const ww = synthCoreWindow(asObj(cla.weekly), 'weekly', 'weekly', translate(locale, 'common.period.weekly'), standbyMode, nowMs, locale, compact);
       displayGroups.push({
         key: 'claude',
-        displayName: 'Claude/GPT',
-        summaryLabel: 'Claude/GPT',
-        brands: ['claude', 'openai'],
+        displayName: thirdParty.displayName,
+        summaryLabel: thirdParty.displayName,
+        brands: thirdParty.brands,
         isStandalone: false,
         availability: w5.known || ww.known ? 'available' : 'unknown',
         quotaState: w5.known || ww.known ? 'known' : 'not_reported',
@@ -616,7 +675,7 @@ export function monitoredScopeChoices(
       ? translate(locale, 'accounts.smart_switch.monitored.gemini_base')
       : 'Gemini',
   });
-  choices.push({ key: 'claude', title: 'Claude/GPT' });
+  choices.push({ key: 'claude', title: thirdPartyPoolTitle(activeAccount, locale) });
 
   const seenKeys = new Set(choices.map((c) => c.key.toLowerCase()));
   const seenTitles = new Set(choices.map((c) => c.title.toLowerCase()));
@@ -650,7 +709,13 @@ export function monitoredModelDisplayName(
   if (key === 'all' || !key) return translate(locale, 'accounts.smart_switch.monitored.all_core');
   if (key === 'gemini_all') return translate(locale, 'accounts.smart_switch.monitored.gemini_all');
   if (key === 'gemini') return translate(locale, 'accounts.smart_switch.monitored.gemini_base');
-  if (key === 'claude') return 'Claude/GPT';
+  if (key === 'claude') {
+    for (const acc of accounts) {
+      const resolved = thirdPartyPoolTitle(acc, locale);
+      if (resolved) return resolved;
+    }
+    return 'Claude/GPT';
+  }
   if (key === 'argon') return 'Gemini 4 Argon';
   if (key === 'carbon') return 'Gemini 4 Carbon';
   for (const acc of accounts) {
@@ -671,7 +736,7 @@ export function monitoredScopeSubtitle(
   if (k === 'all' || !k) return translate(locale, 'policy.row.monitored.sub.dyn_all');
   if (k === 'gemini_all') return translate(locale, 'policy.row.monitored.sub.dyn_gemini_all');
   if (k === 'gemini') return translate(locale, 'policy.row.monitored.sub.dyn_gemini_base');
-  if (k === 'claude') return translate(locale, 'policy.row.monitored.sub.claude');
+  if (k === 'claude') return translate(locale, 'policy.row.monitored.sub.claude', { pool: thirdPartyPoolTitle(activeAccount, locale) });
   if (k === 'argon') return translate(locale, 'policy.row.monitored.sub.pro_argon');
   if (k === 'carbon') {
     return translate(locale, 'policy.row.monitored.sub.standalone', { model: 'Gemini 4 Carbon' });

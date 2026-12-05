@@ -1726,12 +1726,24 @@ test('windows/app smoke-ui: i18n 漏译检出、跨平台浏览器解析、Mock 
   assert.equal(pricingModalSrc.includes("toFixed(4).replace(/\\.?0+$/, '')"), true, 'fmtRate 必须去除小数点与尾零，避免整数费率渲染成 $10.');
 
   const settingsPageSrc = await readFile(new URL('../windows/app/src/pages/SettingsPage.tsx', import.meta.url), 'utf8');
-  assert.equal(settingsPageSrc.includes("t('settings.section.refresh_sync')"), true, 'Windows 设置页第二分组标题必须与 macOS 同步为 settings.section.refresh_sync');
+  assert.equal(settingsPageSrc.includes("t('settings.section.general')"), true, 'Windows 设置页第一分组标题必须与 macOS 同步为 settings.section.general');
+  assert.equal(settingsPageSrc.includes("t('settings.section.system_storage')"), false, 'Windows 设置页不应再使用旧的 settings.section.system_storage 标题');
+  assert.equal(settingsPageSrc.includes("t('settings.section.refresh_sync')"), true, 'Windows 设置页第三分组标题必须与 macOS 同步为 settings.section.refresh_sync');
   assert.equal(settingsPageSrc.includes("t('settings.section.quota_pricing')"), false, 'Windows 设置页不应再使用旧的 settings.section.quota_pricing 标题');
+  const generalSecIdx = settingsPageSrc.indexOf("t('settings.section.general')");
+  const enhanceSecIdx = settingsPageSrc.indexOf("t('settings.section.enhance')");
+  const refreshSecIdx = settingsPageSrc.indexOf("t('settings.section.refresh_sync')");
+  const langIdx = settingsPageSrc.indexOf("t('settings.language.title')");
+  const storageIdx = settingsPageSrc.indexOf("t('settings.storage.title')");
+  const locIdx = settingsPageSrc.indexOf("t('settings.localization.title')");
+  const hudIdx = settingsPageSrc.indexOf("t('settings.hud.title')");
+  assert.ok(generalSecIdx > 0 && enhanceSecIdx > generalSecIdx && refreshSecIdx > enhanceSecIdx, 'Windows 设置页必须按 通用 -> Antigravity 增强 -> 刷新与同步 排序');
+  assert.ok(langIdx > generalSecIdx && storageIdx > langIdx && storageIdx < enhanceSecIdx, '显示语言与存储与维护必须位于「通用」分组内且存储与维护在末尾');
+  assert.ok(locIdx > enhanceSecIdx && hudIdx > locIdx && hudIdx < refreshSecIdx, '界面汉化必须位于「Antigravity 增强」分组首位且在对话状态栏之前');
   const pricingSyncIdx = settingsPageSrc.indexOf("t('settings.pricing_sync.title')");
   const dictSyncIdx = settingsPageSrc.indexOf("t('settings.dictionary_sync.title')");
   const sshIdx = settingsPageSrc.indexOf('SSH Remote Environments & Sync');
-  assert.ok(pricingSyncIdx > 0 && dictSyncIdx > pricingSyncIdx && sshIdx > dictSyncIdx, '自动同步汉化词典必须位于「刷新与同步」分组内、自动更新价格基准之后且 SSH 同步之前');
+  assert.ok(pricingSyncIdx > refreshSecIdx && dictSyncIdx > pricingSyncIdx && sshIdx > dictSyncIdx, '自动同步汉化词典必须位于「刷新与同步」分组内、自动更新价格基准之后且 SSH 同步之前');
 
   const smokeUiSrc = await readFile(new URL('../windows/app/scripts/smoke-ui.mjs', import.meta.url), 'utf8');
   assert.equal(smokeUiSrc.includes("browserCdp.send('Browser.close')"), true, 'smoke-ui 清理阶段必须先发 CDP Browser.close');

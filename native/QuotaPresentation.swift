@@ -576,13 +576,72 @@ enum QuotaPresentation {
     private static func shortSummaryLabel(key: String, displayName: String) -> String {
         switch key.lowercased() {
         case "gemini": return "Gemini"
-        case "claude": return "Claude/GPT"
+        case "claude", "claude_gpt":
+            let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "Claude/GPT" : trimmed
         case "argon": return "Argon"
         case "carbon": return "Carbon"
         default:
             let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? key : trimmed
         }
+    }
+
+    static func inferredThirdPartyIdentity(from rawModels: [[String: Any]]) -> (displayName: String, brands: [String])? {
+        var candidates: [[String: Any]] = []
+        for m in rawModels {
+            let rawId = (m["model_id"] as? String ?? (m["id"] as? String ?? (m["name"] as? String ?? ""))).trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayName = (m["display_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if isOrchestratorMetaModel(id: rawId, displayName: displayName) { continue }
+            let family = ((m["family"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let hay = "\(rawId) \(displayName)".lowercased()
+            let isThirdParty = family == "claude" || family == "openai" || family == "3p"
+                || (family.isEmpty && (hay.contains("claude") || hay.contains("anthropic") || hay.contains("gpt") || hay.contains("openai")))
+            if isThirdParty {
+                candidates.append(m)
+            }
+        }
+        guard !candidates.isEmpty else { return nil }
+        let active = candidates.filter {
+            let rawId = ($0["model_id"] as? String ?? ($0["id"] as? String ?? ($0["name"] as? String ?? ""))).lowercased()
+            return ($0["disabled"] as? Bool) != true && !rawId.contains("disabled")
+        }
+        let effective = active.isEmpty ? candidates : active
+        var hasClaude = false
+        var hasOpenAI = false
+        for m in effective {
+            let rawId = (m["model_id"] as? String ?? (m["id"] as? String ?? (m["name"] as? String ?? "")))
+            let displayName = (m["display_name"] as? String ?? "")
+            let hay = "\(rawId) \(displayName)".lowercased()
+            if hay.contains("claude") || hay.contains("anthropic") || hay.contains("opus") || hay.contains("sonnet") || hay.contains("haiku") {
+                hasClaude = true
+            }
+            if hay.contains("gpt") || hay.contains("openai") || hay.contains("chatgpt")
+                || hay.range(of: "(?:^|[^a-z0-9])o[1-9]\\d*(?:$|[-_\\s])", options: .regularExpression) != nil {
+                hasOpenAI = true
+            }
+        }
+        if hasClaude && hasOpenAI { return ("Claude/GPT", ["claude", "openai"]) }
+        if hasClaude { return ("Claude", ["claude"]) }
+        if hasOpenAI { return ("GPT", ["openai"]) }
+        return nil
+    }
+
+    static func thirdPartyPoolTitle(for activeAccount: [String: Any]?) -> String {
+        guard let activeAccount else { return "Claude/GPT" }
+        let parsed = contract(activeAccount)
+        if let grp = parsed.displayGroups.first(where: {
+            let k = $0.key.lowercased()
+            return k == "claude" || k == "claude_gpt"
+        }), !grp.displayName.isEmpty {
+            return grp.displayName
+        }
+        let nested = dict(activeAccount["quota"])
+        let rawModels = (activeAccount["models"] as? [[String: Any]]) ?? (nested?["models"] as? [[String: Any]]) ?? []
+        if let inferred = inferredThirdPartyIdentity(from: rawModels) {
+            return inferred.displayName
+        }
+        return "Claude/GPT"
     }
 
     private static func window(_ raw: Any?, unknownReason: String) -> Window? {
@@ -1004,9 +1063,10 @@ enum QuotaPresentation {
                 if result.carbon == nil { result.carbon = standalone.first(where: { $0.key == "carbon" }) }
             }
         } else {
+            let inferredThirdParty = inferredThirdPartyIdentity(from: rawModels) ?? ("Claude/GPT", ["claude", "openai"])
             var groups: [QuotaGroup] = [
                 makeCoreGroup(key: "gemini", displayName: "Gemini", brands: ["gemini"], primary: result.geminiPrimary, weekly: result.geminiWeekly),
-                makeCoreGroup(key: "claude", displayName: "Claude/GPT", brands: ["claude", "openai"], primary: result.claudePrimary, weekly: result.claudeWeekly)
+                makeCoreGroup(key: "claude", displayName: inferredThirdParty.displayName, brands: inferredThirdParty.brands, primary: result.claudePrimary, weekly: result.claudeWeekly)
             ]
             var seenStandaloneKeys = Set<String>()
             var candidates = result.standaloneModels
@@ -1229,7 +1289,7 @@ enum QuotaPresentation {
             choices.append(MonitoredScopeChoice(title: geminiTitle, key: "gemini"))
         }
         if profile.claudeAvailable {
-            choices.append(MonitoredScopeChoice(title: "Claude/GPT", key: "claude"))
+            choices.append(MonitoredScopeChoice(title: thirdPartyPoolTitle(for: activeAccount), key: "claude"))
         }
 
         var seenKeys = Set(choices.filter { !$0.isSeparator }.map { $0.key.lowercased() })
@@ -1409,29 +1469,30 @@ enum QuotaPresentation {
     static func monitoredScopeSubtitle(for selectedKey: String, activeAccount: [String: Any]?) -> String {
         let profile = activeScopeProfile(activeAccount)
         let effective = effectiveMonitoredModelKey(selectedKey, activeAccount: activeAccount)
+        let thirdParty = thirdPartyPoolTitle(for: activeAccount)
         switch effective.lowercased() {
         case "all":
             if profile.hasStandalonePool {
                 if profile.hasOnlyArgonStandalone || profile.isPro {
-                    return L10n.t("policy.row.monitored.sub.pro_all", fallback: "监测 Gemini 与 Claude/GPT 主力池，不受 Argon 独立周限额影响")
+                    return L10n.t("policy.row.monitored.sub.pro_all", ["pool": thirdParty], fallback: "监测 Gemini 与 \(thirdParty) 主力池，不受 Argon 独立周限额影响")
                 }
                 return L10n.t("policy.row.monitored.sub.dyn_all", fallback: "监测核心主力配额池，不受独立子模型单项限额影响")
             }
             if profile.isUltra {
                 let pooledNames = pooledUltraGeminiModelNames(activeAccount)
                 if pooledNames.isEmpty {
-                    return L10n.t("policy.row.monitored.sub.ultra_all_generic", fallback: "同时监测当前 Ultra 账号的 Gemini 与 Claude/GPT 配额池")
+                    return L10n.t("policy.row.monitored.sub.ultra_all_generic", ["pool": thirdParty], fallback: "同时监测当前 Ultra 账号的 Gemini 与 \(thirdParty) 配额池")
                 }
                 if pooledNames == ["Argon", "Carbon"] {
-                    return L10n.t("policy.row.monitored.sub.ultra_all", fallback: "同时监测 Gemini（已含 Argon / Carbon）与 Claude/GPT 配额池")
+                    return L10n.t("policy.row.monitored.sub.ultra_all", ["pool": thirdParty], fallback: "同时监测 Gemini（已含 Argon / Carbon）与 \(thirdParty) 配额池")
                 }
                 let joined = pooledNames.joined(separator: " / ")
-                return L10n.t("policy.row.monitored.sub.ultra_all_models", ["models": joined], fallback: "同时监测 Gemini（已含 \(joined)）与 Claude/GPT 配额池")
+                return L10n.t("policy.row.monitored.sub.ultra_all_models", ["models": joined, "pool": thirdParty], fallback: "同时监测 Gemini（已含 \(joined)）与 \(thirdParty) 配额池")
             }
             if profile.isFree {
-                return L10n.t("policy.row.monitored.sub.free_all", fallback: "同时监测当前免费账号可用的基础 Gemini 与 Claude/GPT 配额池")
+                return L10n.t("policy.row.monitored.sub.free_all", ["pool": thirdParty], fallback: "同时监测当前免费账号可用的基础 Gemini 与 \(thirdParty) 配额池")
             }
-            return L10n.t("policy.row.monitored.sub.generic_all", fallback: "同时监测当前账号可用的 Gemini 与 Claude/GPT 配额池")
+            return L10n.t("policy.row.monitored.sub.generic_all", ["pool": thirdParty], fallback: "同时监测当前账号可用的 Gemini 与 \(thirdParty) 配额池")
         case "gemini_all":
             if profile.hasOnlyArgonStandalone || (profile.isPro && profile.geminiStandalones.contains(where: { $0.key.lowercased() == "argon" })) {
                 return L10n.t("policy.row.monitored.sub.pro_gemini_all", fallback: "同时盯住基础 Gemini 与独立 Argon 周配额，任一偏低即提示切换")
@@ -1460,7 +1521,7 @@ enum QuotaPresentation {
             }
             return L10n.t("policy.row.monitored.sub.generic_gemini", fallback: "仅监测当前账号的 Gemini 共享配额池")
         case "claude":
-            return L10n.t("policy.row.monitored.sub.claude", fallback: "仅监测 Claude 与 GPT 模型共享配额池")
+            return L10n.t("policy.row.monitored.sub.claude", ["pool": thirdParty], fallback: "仅监测 \(thirdParty) 模型共享配额池")
         case "argon":
             if profile.isPro {
                 return L10n.t("policy.row.monitored.sub.pro_argon", fallback: "仅监测 Pro 套餐独立的 Gemini 4 Argon 每周配额")
@@ -1493,7 +1554,11 @@ enum QuotaPresentation {
             return L10n.t("accounts.smart_switch.monitored.gemini_all", fallback: "Gemini 全系模型")
         case "gemini":
             return "Gemini"
-        case "claude", "3p", "claude/gpt":
+        case "claude", "3p", "claude/gpt", "gpt":
+            for acc in accounts {
+                let resolved = thirdPartyPoolTitle(for: acc)
+                if !resolved.isEmpty { return resolved }
+            }
             return "Claude/GPT"
         case "argon", "gemini 4 argon":
             return "Gemini 4 Argon"

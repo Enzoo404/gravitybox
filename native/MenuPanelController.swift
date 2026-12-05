@@ -108,7 +108,6 @@ final class MenuPanelController: NSViewController {
     private(set) var selectedChartDimension: MenuTrendChartView.Dimension = .tokens
     private(set) var showAllModels: Bool = false
     private(set) var expandedAccountIds: Set<String> = []
-    private var hasInitializedExpandedAccount = false
     private var renderedUsageSnapshotKey = ""
     private var renderedUsageModelKey = ""
     private var renderedQuotaTabKey = ""
@@ -363,28 +362,21 @@ final class MenuPanelController: NSViewController {
             headerRefreshButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor)
         ])
 
-        let headerStack = vertical([topBar, tabSelector], spacing: 8)
+        let headerStack = vertical([topBar, tabSelector], spacing: 9)
         fillWidth(topBar, in: headerStack)
         fillWidth(tabSelector, in: headerStack)
         let headerHost = NSView()
-        let headerBottomLine = DesignDividerView()
         headerHost.translatesAutoresizingMaskIntoConstraints = false
         headerHost.setContentCompressionResistancePriority(.required, for: .vertical)
         headerHost.setContentHuggingPriority(.required, for: .vertical)
         headerHost.addSubview(headerStack)
-        headerHost.addSubview(headerBottomLine)
         headerStack.translatesAutoresizingMaskIntoConstraints = false
-        headerBottomLine.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            headerHost.heightAnchor.constraint(equalToConstant: 86),
+            headerHost.heightAnchor.constraint(equalToConstant: 84),
             headerStack.leadingAnchor.constraint(equalTo: headerHost.leadingAnchor, constant: 14),
             headerStack.trailingAnchor.constraint(equalTo: headerHost.trailingAnchor, constant: -14),
             headerStack.topAnchor.constraint(equalTo: headerHost.topAnchor, constant: 10),
-            headerStack.bottomAnchor.constraint(equalTo: headerHost.bottomAnchor, constant: -8),
-            headerBottomLine.leadingAnchor.constraint(equalTo: headerHost.leadingAnchor, constant: 14),
-            headerBottomLine.trailingAnchor.constraint(equalTo: headerHost.trailingAnchor, constant: -14),
-            headerBottomLine.bottomAnchor.constraint(equalTo: headerHost.bottomAnchor),
-            headerBottomLine.heightAnchor.constraint(equalToConstant: 1)
+            headerStack.bottomAnchor.constraint(equalTo: headerHost.bottomAnchor, constant: -5)
         ])
 
         // 2. Build Tab 0 (Usage)
@@ -668,6 +660,7 @@ final class MenuPanelController: NSViewController {
             contentScroll.contentView.scroll(to: NSPoint(x: 0, y: clampedY))
             contentScroll.reflectScrolledClipView(contentScroll.contentView)
         }
+        contentScroll.refreshScrollEdgeFeather()
         NSAnimationContext.endGrouping()
     }
 
@@ -2069,10 +2062,6 @@ final class MenuPanelController: NSViewController {
 
         let resolvedActive = app.resolvedMenuAccount()
         let activeId = (resolvedActive?["id"] as? String) ?? app.activeAccountId
-        if !hasInitializedExpandedAccount, !activeId.isEmpty {
-            expandedAccountIds.insert(activeId)
-            hasInitializedExpandedAccount = true
-        }
 
         let ordered = accounts.enumerated().sorted { lhs, rhs in
             let l = (lhs.element["id"] as? String) == activeId

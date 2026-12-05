@@ -255,7 +255,17 @@ test('macOS 无 LANG 环境或遵循 AppleLanguages 时 system 语言解析与�
     const switchEn = await rpc(directory, { command: 'language_set', language: 'en' });
     assert.equal(switchEn.ok, true);
     assert.equal(switchEn.status.locale, 'en');
-    assert.equal(switchEn.status.translationEnabled, false);
+    assert.equal(switchEn.status.translationEnabled, true);
+
+    const pausedInEn = await rpc(directory, { command: 'pause' });
+    assert.equal(pausedInEn.ok, true);
+    assert.equal(pausedInEn.status.locale, 'en');
+    assert.equal(pausedInEn.status.translationEnabled, false);
+
+    const resumedInEn = await rpc(directory, { command: 'resume' });
+    assert.equal(resumedInEn.ok, true);
+    assert.equal(resumedInEn.status.locale, 'en');
+    assert.equal(resumedInEn.status.translationEnabled, true);
 
     const switchSys = await rpc(directory, {
       command: 'language_set',
