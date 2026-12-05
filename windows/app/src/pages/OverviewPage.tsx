@@ -281,8 +281,10 @@ export function OverviewPage() {
   const todayReqs = dashUsage?.requestCount ?? todayReport?.summary?.requestCount ?? 0;
   const totalReqs = dashUsage?.totalRequestCount ?? 0;
 
-  const translationOn = status.translationEnabled !== false && status.mode !== 'paused';
+  const isNativeUpstream = status.localizationState === 'native_upstream';
+  const translationOn = !isNativeUpstream && status.translationEnabled !== false && status.mode !== 'paused';
   const hudOn = status.hudEnabled !== false;
+  const showQuickLocalizationToggle = !isNativeUpstream && locale !== 'en' && status.locale !== 'en' && (translationOn || config.translationEnabled !== false);
 
   const reclaimableBytes =
     (maintenanceScan?.buckets?.runtimeCache?.clearableBytes ?? maintenanceScan?.safeBytes ?? 0);
@@ -290,6 +292,7 @@ export function OverviewPage() {
   const isConnectedByState =
     status.connectionState === 'connected' ||
     (!status.connectionState && (status.windows ?? 0) > 0);
+  const isConnectedNativeZh = isNativeUpstream && isConnectedByState;
   const isConnectedHudOnly =
     status.mode === 'paused' &&
     isConnectedByState &&
@@ -303,6 +306,9 @@ export function OverviewPage() {
 
   const statusPill = (() => {
     if (!reachable) return { label: t('status.disconnected'), cls: 'gb-pill-danger' };
+    if (isConnectedNativeZh) {
+      return { label: t('status.connected_native_zh'), cls: 'gb-pill-success' };
+    }
     switch (status.mode) {
       case 'connected':
       case 'adaptive':
@@ -350,21 +356,23 @@ export function OverviewPage() {
 
         {/* Compact Quick Toggles: Bilingual Hot-Injection / HUD / Quick Cache Maintenance */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="gb-btn gb-btn-sm"
-            disabled={!reachable}
-            style={
-              translationOn
-                ? { background: 'var(--blue-soft)', color: 'var(--blue-text)', borderColor: 'var(--blue-border)' }
-                : undefined
-            }
-            onClick={() => void toggleLocalization(!translationOn)}
-            title={t('settings.language.subtitle')}
-          >
-            <Languages size={12} />
-            <span>{locale === 'en' ? (translationOn ? 'CN On' : 'CN Off') : translationOn ? '汉化已开' : '汉化已关'}</span>
-          </button>
+          {showQuickLocalizationToggle && (
+            <button
+              type="button"
+              className="gb-btn gb-btn-sm"
+              disabled={!reachable}
+              style={
+                translationOn
+                  ? { background: 'var(--blue-soft)', color: 'var(--blue-text)', borderColor: 'var(--blue-border)' }
+                  : undefined
+              }
+              onClick={() => void toggleLocalization(!translationOn)}
+              title={t('settings.translation.subtitle')}
+            >
+              <Languages size={12} />
+              <span>{translationOn ? '汉化已开' : '汉化已关'}</span>
+            </button>
+          )}
 
           <button
             type="button"

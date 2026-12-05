@@ -507,7 +507,10 @@ export function SettingsPage() {
 
   const dictAutoSyncOn = dictSyncStatus?.autoSyncEnabled ?? config.autoDictionarySyncEnabled;
 
-  const translationOn = status.translationEnabled !== false && status.mode !== 'paused';
+  const isNativeUpstream = status.localizationState === 'native_upstream';
+  const isEnglishUI = locale === 'en' || status.locale === 'en';
+  const translationOn = !isNativeUpstream && !isEnglishUI && status.translationEnabled !== false && status.mode !== 'paused';
+  const hideDictionarySyncRow = !translationOn && !isNativeUpstream && !isEnglishUI;
   const hudOn = status.hudEnabled ?? config.hudEnabled;
 
   return (
@@ -561,19 +564,21 @@ export function SettingsPage() {
             </div>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 13, fontWeight: 600 }}>
-                {locale === 'en' ? 'Interface Hot-Localization' : '界面热汉化'}
+                {t('settings.translation.title')}
               </div>
               <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                {locale === 'en'
-                  ? 'Non-invasively translate Antigravity UI via isolated CDP world'
-                  : '通过 CDP 隔离世界实时汉化 Antigravity 界面，随时可一键撤销'}
+                {isNativeUpstream
+                  ? t('settings.translation.native_upstream', { locale: status.upstreamLocale || 'zh' })
+                  : isEnglishUI
+                  ? t('settings.translation.english_locale')
+                  : t('settings.translation.subtitle')}
               </div>
             </div>
             <ToggleSwitch
               checked={translationOn}
-              disabled={!reachable || status.mode === 'unsupported'}
+              disabled={!reachable || isNativeUpstream || isEnglishUI || status.mode === 'unsupported'}
               onChange={(next) => void toggleLocalization(next)}
-              ariaLabel={locale === 'en' ? 'Interface Hot-Localization' : '界面热汉化'}
+              ariaLabel={t('settings.translation.title')}
             />
           </div>
 
@@ -595,7 +600,7 @@ export function SettingsPage() {
             </div>
             <ToggleSwitch
               checked={hudOn}
-              disabled={!reachable || status.mode === 'unsupported'}
+              disabled={!reachable}
               onChange={(next) => void toggleHud(next)}
               ariaLabel={t('settings.hud.title')}
             />
@@ -801,68 +806,73 @@ export function SettingsPage() {
             </div>
           </div>
 
-          <div className="gb-divider" />
+          {!hideDictionarySyncRow && (
+            <>
+              <div className="gb-divider" />
 
-          {/* Auto-Sync Localization Dictionary */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div
-              className="gb-icon-badge"
-              style={{
-                background: 'var(--blue-soft)',
-                border: '0.5px solid var(--blue-border)',
-                color: 'var(--blue)',
-              }}
-            >
-              <BookOpen size={14} />
-            </div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.dictionary_sync.title')}</div>
-              <div
-                style={{
-                  fontSize: 11,
-                  color:
-                    dictSyncStatusSummary.tone === 'warning'
-                      ? 'var(--warning)'
-                      : dictSyncStatusSummary.tone === 'active'
-                      ? 'var(--blue)'
-                      : 'var(--text-secondary)',
-                  marginTop: 2,
-                  lineHeight: 1.45,
-                }}
-              >
-                {dictSyncStatusSummary.text}
-              </div>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-              {dictSyncStatus?.active && (
-                <button
-                  type="button"
-                  className="gb-btn gb-btn-sm"
-                  aria-label={t('settings.dictionary_sync.restore_a11y')}
-                  disabled={!reachable || dictRestoring || dictChecking}
-                  onClick={() => void handleRestoreBuiltinDictionary()}
+              {/* Auto-Sync Localization Dictionary */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <div
+                  className="gb-icon-badge"
+                  style={{
+                    background: 'var(--blue-soft)',
+                    border: '0.5px solid var(--blue-border)',
+                    color: 'var(--blue)',
+                  }}
                 >
-                  <span>{t('settings.dictionary_sync.restore_builtin')}</span>
-                </button>
-              )}
-              <button
-                type="button"
-                className="gb-btn gb-btn-sm"
-                aria-label={t('settings.dictionary_sync.check_a11y')}
-                disabled={!reachable || dictChecking || dictRestoring}
-                onClick={() => void handleCheckDictionaryNow()}
-              >
-                <RotateCw size={12} className={dictChecking ? 'gb-spin' : undefined} />
-                <span>{t('settings.dictionary_sync.check_now')}</span>
-              </button>
-              <ToggleSwitch
-                checked={dictAutoSyncOn}
-                disabled={!reachable || dictSyncBusy}
-                onChange={(next) => void handleToggleDictionarySync(next)}
-                ariaLabel={t('settings.dictionary_sync.title')}
-              />
-            </div>
-          </div>
+                  <BookOpen size={14} />
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.dictionary_sync.title')}</div>
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: isNativeUpstream
+                        ? 'var(--text-secondary)'
+                        : dictSyncStatusSummary.tone === 'warning'
+                        ? 'var(--warning)'
+                        : dictSyncStatusSummary.tone === 'active'
+                        ? 'var(--blue)'
+                        : 'var(--text-secondary)',
+                      marginTop: 2,
+                      lineHeight: 1.45,
+                    }}
+                  >
+                    {isNativeUpstream ? t('settings.dictionary_sync.paused_native') : dictSyncStatusSummary.text}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                  {dictSyncStatus?.active && (
+                    <button
+                      type="button"
+                      className="gb-btn gb-btn-sm"
+                      aria-label={t('settings.dictionary_sync.restore_a11y')}
+                      disabled={!reachable || isNativeUpstream || dictRestoring || dictChecking}
+                      onClick={() => void handleRestoreBuiltinDictionary()}
+                    >
+                      <span>{t('settings.dictionary_sync.restore_builtin')}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="gb-btn gb-btn-sm"
+                    aria-label={t('settings.dictionary_sync.check_a11y')}
+                    disabled={!reachable || isNativeUpstream || dictChecking || dictRestoring}
+                    onClick={() => void handleCheckDictionaryNow()}
+                  >
+                    <RotateCw size={12} className={dictChecking ? 'gb-spin' : undefined} />
+                    <span>{t('settings.dictionary_sync.check_now')}</span>
+                  </button>
+                  <ToggleSwitch
+                    checked={dictAutoSyncOn}
+                    disabled={!reachable || isNativeUpstream || dictSyncBusy}
+                    onChange={(next) => void handleToggleDictionarySync(next)}
+                    ariaLabel={t('settings.dictionary_sync.title')}
+                  />
+                </div>
+              </div>
+            </>
+          )}
 
           <div className="gb-divider" />
 

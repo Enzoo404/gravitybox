@@ -165,6 +165,7 @@ async function run() {
   let socketPath = resolveIpcEndpoint(stateDir);
   let configuredChannel: unknown;
   let configuredHudEnabled: unknown;
+  let configuredTranslationEnabled: unknown;
   let configuredAppLanguage: unknown;
   let configuredAutoPricingSync: unknown;
   let configuredAutoDictionarySync: unknown;
@@ -172,6 +173,7 @@ async function run() {
     const parsedCfg = JSON.parse(readFileSync(join(stateDir, 'config.json'), 'utf8'));
     configuredChannel = parsedCfg.applicationChannel;
     configuredHudEnabled = parsedCfg.hudEnabled;
+    configuredTranslationEnabled = parsedCfg.translationEnabled;
     configuredAppLanguage = parsedCfg.appLanguage;
     configuredAutoPricingSync = parsedCfg.autoPricingSyncEnabled;
     configuredAutoDictionarySync = parsedCfg.autoDictionarySyncEnabled;
@@ -433,6 +435,13 @@ async function run() {
       : { configuredLanguage: 'zh-Hans', resolvedLocale: 'zh-Hans' };
   setActiveLocale(initialLang.resolvedLocale);
   const initialDictInfo = await resolveDictionaryForLocale(baseDir, initialLang.resolvedLocale);
+  let explicitTranslationDisabled =
+    configuredTranslationEnabled === false
+    || (configuredTranslationEnabled === undefined && runtimePrefs?.translationEnabled === false && initialLang.resolvedLocale !== 'en');
+  let initiallyPaused =
+    explicitTranslationDisabled
+    || initialLang.resolvedLocale === 'en'
+    || !initialDictInfo.hasTargetDictionary;
   const store = new DictionaryStore(initialDictInfo.baseDir, userDir);
   storeHandle = store;
   let applyChain = Promise.resolve();
@@ -451,23 +460,43 @@ async function run() {
       await writeChain.catch(() => {});
     },
   });
-  const hydratedRemoteDict = await dictionaryFeed.hydrateOnStartup(
-    typeof configuredAutoDictionarySync === 'boolean' ? configuredAutoDictionarySync : false
-  );
-  latestRemoteDictEntries = hydratedRemoteDict.entries;
-  if (hydratedRemoteDict.entries && initialDictInfo.baseDir === baseDir) {
-    store.setInitialRemoteLayer(hydratedRemoteDict.entries);
+  let dictionaryFeedHydratePromise: Promise<void> | null = null;
+  const ensureDictionaryFeedHydrated = async (): Promise<void> => {
+    if (!dictionaryFeedHydratePromise) {
+      dictionaryFeedHydratePromise = (async () => {
+        const hydratedRemoteDict = await dictionaryFeed.hydrateOnStartup(
+          typeof configuredAutoDictionarySync === 'boolean' ? configuredAutoDictionarySync : false
+        );
+        latestRemoteDictEntries = hydratedRemoteDict.entries;
+        if (hydratedRemoteDict.entries && store.baseDir === baseDir) {
+          store.setInitialRemoteLayer(hydratedRemoteDict.entries);
+        }
+      })().catch((err) => {
+        dictionaryFeedHydratePromise = null;
+        throw err;
+      });
+    }
+    await dictionaryFeedHydratePromise;
+  };
+  const loadFallbackDictionary = async () => {
+    try {
+      const cachedRaw = JSON.parse(await readFile(join(channelStateDir, 'last-valid-dictionary.json'), 'utf8'));
+      return dictionaryFromEntries(
+        validateEntries(cachedRaw.entries),
+        cachedRaw.templateRules ? validateTemplateRules(cachedRaw.templateRules) : undefined
+      );
+    } catch {
+      return await loadDictionary(store.baseDir);
+    }
+  };
+  if (initiallyPaused) {
+    // 零词典冷启动：关汉化或英文模式启动不解析 dict/base.json、不建目录 fs.watch、不水合远端词典缓存
+    store.startDeferred(loadFallbackDictionary);
+  } else {
+    await ensureDictionaryFeedHydrated();
+    const fallback = await loadFallbackDictionary();
+    await store.start(fallback);
   }
-  let fallback;
-  try {
-    const cachedRaw = JSON.parse(await readFile(join(channelStateDir, 'last-valid-dictionary.json'), 'utf8'));
-    fallback = dictionaryFromEntries(
-      validateEntries(cachedRaw.entries),
-      cachedRaw.templateRules ? validateTemplateRules(cachedRaw.templateRules) : undefined
-    );
-  }
-  catch { fallback = await loadDictionary(initialDictInfo.baseDir); }
-  await store.start(fallback);
   let statusTasks: Tasks | undefined;
   const environmentRegistry = new EnvironmentRegistry();
   const buildUnifiedEnvironmentSnapshot = (options?: Parameters<RemoteEnvCoordinator['buildUnifiedEnvironmentSnapshot']>[0]) =>
@@ -513,15 +542,20 @@ async function run() {
     fixture = { port, origin };
   }
   const shortcutEnabled = !!fixture;
-  let initiallyPaused = initialLang.resolvedLocale === 'en' || !initialDictInfo.hasTargetDictionary;
   let hudEnabled = typeof configuredHudEnabled === 'boolean' ? configuredHudEnabled : true;
   if (runtimePrefs && typeof configuredHudEnabled !== 'boolean' && typeof runtimePrefs.hudEnabled === 'boolean') {
     hudEnabled = runtimePrefs.hudEnabled;
   }
-  const saveRuntimePreferences = async (patch: { language?: string; translationEnabled?: boolean; hudEnabled?: boolean }) => {
+  const saveRuntimePreferences = async (patch: {
+    language?: string;
+    translationEnabled?: boolean;
+    hudEnabled?: boolean;
+    persistTranslationPreference?: boolean;
+  }) => {
     const currentPrefs = (await readOptionalJson<Record<string, unknown>>(join(stateDir, 'runtime-preferences.json'), 'runtime-preferences.json')) ?? {};
-    const nextPrefs = { ...currentPrefs, translationEnabled: controller.snapshot().translationEnabled !== false, hudEnabled, ...patch };
-    if (typeof patch.hudEnabled === 'boolean' || typeof patch.language === 'string') {
+    const { persistTranslationPreference, ...persistedPatch } = patch;
+    const nextPrefs = { ...currentPrefs, translationEnabled: controller.snapshot().translationEnabled !== false, hudEnabled, ...persistedPatch };
+    if (typeof patch.hudEnabled === 'boolean' || typeof patch.language === 'string' || (persistTranslationPreference && typeof patch.translationEnabled === 'boolean')) {
       if (typeof patch.hudEnabled === 'boolean') hudEnabled = patch.hudEnabled;
       const configPath = join(stateDir, 'config.json');
       try {
@@ -531,6 +565,9 @@ async function run() {
             ...cfg,
             ...(typeof patch.hudEnabled === 'boolean' ? { hudEnabled } : {}),
             ...(typeof patch.language === 'string' ? { appLanguage: patch.language } : {}),
+            ...(persistTranslationPreference && typeof patch.translationEnabled === 'boolean'
+              ? { translationEnabled: patch.translationEnabled }
+              : {}),
           });
         }
       } catch {}
@@ -626,24 +663,53 @@ async function run() {
     const deepScan = tasks.list().find(t => t.kind === 'deep-scan' && t.state === 'running');
     if (deepScan) tasks.cancel(deepScan.id);
   };
+  const cache = () => {
+    if (!store.isLoaded) return;
+    const value = store.current;
+    cacheChain = cacheChain.catch(() => {}).then(() => atomicJson(join(channelStateDir, 'last-valid-dictionary.json'), value));
+    cacheChain.catch(() => {});
+  };
+  const ensureDictionaryReady = async (): Promise<void> => {
+    await ensureDictionaryFeedHydrated();
+    const wasLoaded = store.isLoaded;
+    const dictionary = await store.ensureLoaded();
+    if (!wasLoaded) {
+      cache();
+      if (store.lastError) controller.dictionaryError(store.lastError);
+      else controller.dictionaryError();
+      await controller.update(dictionary);
+    }
+  };
   const applyLocalePreference = async (requested: string, resolved: ReturnType<typeof resolveLocale>) => {
     setActiveLocale(resolved);
     usageManager.invalidateCache();
     const nextDictInfo = await resolveDictionaryForLocale(baseDir, resolved);
-    await store.setBaseDir(
-      nextDictInfo.baseDir,
-      nextDictInfo.baseDir === baseDir ? latestRemoteDictEntries : null
-    );
-    const shouldTranslate = resolved !== 'en' && nextDictInfo.hasTargetDictionary;
+    const shouldTranslate = !explicitTranslationDisabled && resolved !== 'en' && nextDictInfo.hasTargetDictionary;
+    if (shouldTranslate) {
+      await ensureDictionaryFeedHydrated();
+      await store.setBaseDir(
+        nextDictInfo.baseDir,
+        nextDictInfo.baseDir === baseDir ? latestRemoteDictEntries : null
+      );
+      if (!store.isLoaded) {
+        await store.ensureLoaded();
+        cache();
+      }
+    } else if (store.isLoaded) {
+      await store.setBaseDir(
+        nextDictInfo.baseDir,
+        nextDictInfo.baseDir === baseDir ? latestRemoteDictEntries : null
+      );
+    }
     await saveRuntimePreferences({ language: requested, translationEnabled: shouldTranslate });
     if (!shouldTranslate) cancelRunningDeepScan();
     await controller.setLocale(resolved, requested, {
-      dictionary: store.current,
+      ...(store.isLoaded && store.current ? { dictionary: store.current } : {}),
       hasTargetDictionary: nextDictInfo.hasTargetDictionary,
+      translationEnabled: shouldTranslate,
     });
     return shouldTranslate;
   };
-  const cache = () => { const value = store.current; cacheChain = cacheChain.catch(() => {}).then(() => atomicJson(join(channelStateDir, 'last-valid-dictionary.json'), value)); cacheChain.catch(() => {}); };
   cache();
   if (store.lastError) controller.dictionaryError(store.lastError);
   store.on('updated', dictionary => { cache(); applyChain = controller.update(dictionary); applyChain.catch(() => controller.dictionaryError(bt('main.dict_partial_update'))); });
@@ -795,6 +861,9 @@ async function run() {
     recommendationPreview: (cfg, cached) => recommendationPreview(cfg, cached),
     saveRuntimePreferences: patch => saveRuntimePreferences(patch),
     applyLocalePreference: (requested, resolved) => applyLocalePreference(requested, resolved),
+    ensureDictionaryReady: () => ensureDictionaryReady(),
+    ensureDictionaryFeedHydrated: () => ensureDictionaryFeedHydrated(),
+    setExplicitTranslationPreference: enabled => { explicitTranslationDisabled = !enabled; },
     cancelRunningDeepScan: () => cancelRunningDeepScan(),
     maybeScheduleAutoPricingSync: (reason, unpricedKeys) => maybeScheduleAutoPricingSync(reason, unpricedKeys),
     maybeScheduleAutoDictionarySync: reason => maybeScheduleAutoDictionarySync(reason),
@@ -891,6 +960,14 @@ async function run() {
     dictionaryFeed,
     isStopping: () => stopping,
     isFixture: () => Boolean(fixture),
+    isLocalizationActive: () => {
+      const snap = controller.snapshot();
+      if (snap.translationEnabled === false) return false;
+      if (snap.localizationState === 'native_upstream' || snap.localizationState === 'disabled_by_locale' || snap.localizationState === 'paused') {
+        return false;
+      }
+      return true;
+    },
   });
   dictionarySyncScheduler.start();
   quotaRefreshScheduler = new QuotaRefreshScheduler({

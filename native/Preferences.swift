@@ -8,6 +8,9 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
     var view: NSView!
     let languagePopup = DesignPopUpButton(frame: .zero, pullsDown: false)
     private weak var languageSubtitleField: NSTextField?
+    let translationSwitch = DesignSwitch()
+    private weak var translationTitleField: NSTextField?
+    private weak var translationSubtitleField: NSTextField?
     let hudSwitch = DesignSwitch()
     let proxyModePopup = DesignPopUpButton(frame: .zero, pullsDown: false)
     let proxySubtitleLabel = text("", size: 11, color: Design.secondary, wrap: true)
@@ -39,6 +42,8 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
     var dictionarySyncClearBtn: NSButton!
     let dictionarySyncSubtitleLabel = text("", size: 11, color: Design.secondary, wrap: true)
     private weak var dictionarySyncTitleField: NSTextField?
+    private weak var dictionarySyncRowView: NSView?
+    private weak var dictionarySyncDividerView: NSView?
     private weak var dataSyncSectionHeader: NSTextField?
     private var dictionarySyncFeedback: DictionarySyncFeedback?
     private var lastDictionarySyncStatusPayload: [String: Any]?
@@ -61,15 +66,22 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
         self.app = app
         super.init()
         rebuildLanguagePopup()
-        languagePopup.isEnabled = app.statusValue.mode != "unsupported"
+        languagePopup.isEnabled = true
         languagePopup.target = self
         languagePopup.action = #selector(languageChanged)
         languagePopup.setAccessibilityLabel(L10n.t("settings.language.title", fallback: "显示语言"))
         languagePopup.translatesAutoresizingMaskIntoConstraints = false
 
+        translationSwitch.controlSize = .small
+        translationSwitch.state = app.effectiveTranslationEnabled() ? .on : .off
+        translationSwitch.isEnabled = app.reachable && !app.statusValue.isNativeUpstreamLocalized && app.statusValue.mode != "unsupported" && L10n.shared.currentLocale != "en"
+        translationSwitch.target = self
+        translationSwitch.action = #selector(toggleTranslation)
+        translationSwitch.setAccessibilityLabel(L10n.t("settings.translation.title", fallback: "Antigravity 界面汉化"))
+
         hudSwitch.controlSize = .small
         hudSwitch.state = app.effectiveHudEnabled() ? .on : .off
-        hudSwitch.isEnabled = app.reachable && app.statusValue.mode != "unsupported"
+        hudSwitch.isEnabled = app.reachable
         hudSwitch.target = self; hudSwitch.action = #selector(toggleHud); hudSwitch.setAccessibilityLabel(L10n.t("settings.hud.title", fallback: "对话状态栏"))
 
         login.controlSize = .small
@@ -107,6 +119,19 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
            let captionsStack = rowStack.arrangedSubviews.dropFirst().first as? NSStackView,
            let subField = captionsStack.arrangedSubviews.dropFirst().first as? NSTextField {
             languageSubtitleField = subField
+        }
+
+        let translationRow = settingRow(
+            icon: "character.bubble",
+            tint: Design.blue,
+            title: L10n.t("settings.translation.title", fallback: "Antigravity 界面汉化"),
+            subtitle: translationSubtitleText(),
+            control: translationSwitch
+        )
+        if let rowStack = translationRow as? NSStackView,
+           let captionsStack = rowStack.arrangedSubviews.dropFirst().first as? NSStackView {
+            translationTitleField = captionsStack.arrangedSubviews.first as? NSTextField
+            translationSubtitleField = captionsStack.arrangedSubviews.dropFirst().first as? NSTextField
         }
 
         dictionarySyncSwitch.controlSize = .small
@@ -216,19 +241,25 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
         let enhanceGroup = vertical([
             languageRow,
             divider(),
+            translationRow,
+            divider(),
             settingRow(icon: "dock.rectangle", tint: .systemIndigo, title: L10n.t("settings.hud.title", fallback: "对话状态栏"), subtitle: L10n.t("settings.hud.subtitle", fallback: "在 Antigravity 输入框下方显示轮次、Token 与上下文"), control: hudSwitch),
             divider(),
             proxySection
         ], spacing: 12)
         for child in enhanceGroup.arrangedSubviews { fillWidth(child, in: enhanceGroup) }
 
+        let dictDivider = divider()
+        dictionarySyncDividerView = dictDivider
+        dictionarySyncRowView = dictionarySyncRow
         let dataSyncGroup = vertical([
             settingRow(icon: "timer", tint: Design.blue, title: L10n.t("settings.refresh.title", fallback: "配额刷新间隔"), subtitle: L10n.t("settings.refresh.subtitle", fallback: "本地读取在线账号，备用账号切换后更新；仅手动时零后台刷新"), control: refresh),
             divider(),
             settingRow(icon: "tag", tint: Design.blue, title: L10n.t("settings.pricing_sync.title", fallback: "自动更新价格基准"), subtitle: L10n.t("settings.pricing_sync.subtitle", fallback: "自动同步公开模型费率，每 24 小时检查一次"), control: pricingControlGroup),
-            divider(),
+            dictDivider,
             dictionarySyncRow
         ], spacing: 12)
+        dataSyncGroup.detachesHiddenViews = true
         for child in dataSyncGroup.arrangedSubviews { fillWidth(child, in: dataSyncGroup) }
 
         storageBadge.isHidden = true
@@ -706,9 +737,17 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
         rebuildLanguagePopup()
         languageSubtitleField?.stringValue = languageSubtitleText()
         languagePopup.setAccessibilityLabel(L10n.t("settings.language.title", fallback: "显示语言"))
-        languagePopup.isEnabled = app.statusValue.mode != "unsupported"
+        languagePopup.isEnabled = true
+        let isNativeUpstream = app.statusValue.isNativeUpstreamLocalized
+        let isEnglishUI = L10n.shared.currentLocale == "en" || app.statusValue.locale == "en"
+        let translationEffective = app.effectiveTranslationEnabled()
+        translationTitleField?.stringValue = L10n.t("settings.translation.title", fallback: "Antigravity 界面汉化")
+        translationSubtitleField?.stringValue = translationSubtitleText()
+        translationSwitch.state = (!isNativeUpstream && translationEffective) ? .on : .off
+        translationSwitch.isEnabled = app.reachable && !isNativeUpstream && !isEnglishUI && app.statusValue.mode != "unsupported"
+        translationSwitch.setAccessibilityLabel(L10n.t("settings.translation.title", fallback: "Antigravity 界面汉化"))
         hudSwitch.state = app.effectiveHudEnabled() ? .on : .off
-        hudSwitch.isEnabled = app.reachable && app.statusValue.mode != "unsupported"
+        hudSwitch.isEnabled = app.reachable
         refreshProxyRowState(force: false)
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         launchAntigravityOnStartSwitch.state = app.configuration.value.launchAntigravityOnStart ? .on : .off
@@ -739,29 +778,36 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
             storageSubtitleLabel.stringValue = Self.defaultStorageSubtitle
         }
         refreshStorageRowState()
+        let hideDictionarySyncRow = !translationEffective && !isNativeUpstream && !isEnglishUI
+        dictionarySyncDividerView?.isHidden = hideDictionarySyncRow
+        dictionarySyncRowView?.isHidden = hideDictionarySyncRow
         dictionarySyncTitleField?.stringValue = L10n.t("settings.dictionary_sync.title", fallback: "自动同步汉化词典")
         dataSyncSectionHeader?.stringValue = L10n.t("settings.section.refresh_sync", fallback: "刷新与同步")
         dictionarySyncSwitch.state = app.configuration.value.autoDictionarySyncEnabled ? .on : .off
-        dictionarySyncSwitch.isEnabled = app.reachable
+        dictionarySyncSwitch.isEnabled = app.reachable && !isNativeUpstream
         dictionarySyncSwitch.setAccessibilityLabel(L10n.t("settings.dictionary_sync.title", fallback: "自动同步汉化词典"))
         if let dictBtn = dictionarySyncCheckBtn {
             dictBtn.title = L10n.t("settings.dictionary_sync.check_now", fallback: "立即检查")
             dictBtn.invalidateIntrinsicContentSize()
             dictBtn.setAccessibilityLabel(L10n.t("settings.dictionary_sync.check_a11y", fallback: "检查词典更新"))
-            dictBtn.setBusy(dictBtn.isBusy, available: app.reachable)
+            dictBtn.setBusy(dictBtn.isBusy, available: app.reachable && !isNativeUpstream)
         }
         if let clearBtn = dictionarySyncClearBtn {
             clearBtn.title = L10n.t("settings.dictionary_sync.restore_builtin", fallback: "恢复内置")
             clearBtn.invalidateIntrinsicContentSize()
             clearBtn.setAccessibilityLabel(L10n.t("settings.dictionary_sync.restore_a11y", fallback: "恢复使用内置词典"))
-            clearBtn.isEnabled = app.reachable
+            clearBtn.isEnabled = app.reachable && !isNativeUpstream
         }
-        if let cachedDictStatus = lastDictionarySyncStatusPayload {
+        if isNativeUpstream {
+            dictionarySyncSubtitleLabel.stringValue = L10n.t("settings.dictionary_sync.paused_native", fallback: "官方已原生支持中文，自动同步已静默休眠")
+        } else if let cachedDictStatus = lastDictionarySyncStatusPayload {
             applyDictionarySyncStatus(cachedDictStatus)
         } else {
             dictionarySyncSubtitleLabel.stringValue = defaultDictionarySyncSubtitle()
         }
-        refreshDictionarySyncStatus()
+        if !hideDictionarySyncRow && !isNativeUpstream {
+            refreshDictionarySyncStatus()
+        }
         pricingSyncSwitch.state = app.configuration.value.autoPricingSyncEnabled ? .on : .off
         pricingSyncSwitch.isEnabled = app.reachable
         if let checkBtn = pricingSyncCheckBtn {
@@ -770,6 +816,21 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
             checkBtn.setAccessibilityLabel(L10n.t("settings.pricing_sync.check_a11y", fallback: "检查价格更新"))
             checkBtn.setBusy(checkBtn.isBusy, available: app.reachable)
         }
+    }
+
+    private func translationSubtitleText() -> String {
+        if app.statusValue.isNativeUpstreamLocalized {
+            let loc = app.statusValue.upstreamLocale ?? "zh"
+            return L10n.t("settings.translation.native_upstream", ["locale": loc], fallback: "检测到 Antigravity 原生中文（\(loc)），已自动避让且词典同步已休眠")
+        }
+        if L10n.shared.currentLocale == "en" || app.statusValue.locale == "en" {
+            return L10n.t("settings.translation.english_locale", fallback: "当前显示语言为英文，界面汉化未启用")
+        }
+        return L10n.t("settings.translation.subtitle", fallback: "通过 CDP 隔离世界实时汉化界面；关闭后仅保留配额、账本、切号与状态栏")
+    }
+
+    @objc func toggleTranslation() {
+        app.setTranslationEnabled(translationSwitch.state == .on)
     }
 
     @objc func languageChanged() {

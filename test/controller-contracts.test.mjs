@@ -1100,7 +1100,7 @@ describeContractGroup("连接与控制 · debug-port-missing", { concurrency: fa
       assert.equal(locBootCount, 0, '官中宿主必须跳过汉化引擎引导');
       assert.equal(hudOnlyBootCount, 1, '官中宿主必须自动退让至纯 HUD 独立通道');
       ctrl.publish('connected', 'ok');
-      assert.equal(ctrl.snapshot().localizationState, 'disabled_by_locale');
+      assert.equal(ctrl.snapshot().localizationState, 'native_upstream');
       assert.equal(ctrl.snapshot().hudState, 'active');
 
       // 宿主切回英文 -> 自动恢复汉化引导
@@ -1117,6 +1117,87 @@ describeContractGroup("连接与控制 · debug-port-missing", { concurrency: fa
     } finally {
       ctrl.pages.clear();
       await ctrl.stop();
+    }
+  });
+
+  test('v1.3.2-S1: DictionaryStore 惰性零词典启动与 DictionarySyncScheduler 官中/无汉化休眠守卫', async () => {
+    const { DictionaryStore } = await import('../dist/dictionary.js');
+    const { DictionarySyncScheduler } = await import('../dist/background-schedulers.js');
+    const dir = await mkdtemp(join(tmpdir(), 'gb-s1-deferred-'));
+    try {
+      const store = new DictionaryStore(join(process.cwd(), 'dict'), dir);
+      const placeholder = store.startDeferred();
+      assert.equal(store.isLoaded, false, 'startDeferred 后应保持未加载态');
+      assert.equal(Object.keys(placeholder.entries).length, 0, '惰性占位词典必须为 0 条目');
+
+      const loaded = await store.ensureLoaded();
+      assert.equal(store.isLoaded, true, 'ensureLoaded 后应完成真实词典加载');
+      assert.ok(Object.keys(loaded.entries).length > 1000, '真实词典加载后应包含全部词条');
+      store.close();
+
+      let syncCalls = 0;
+      let localizationActive = false;
+      const scheduler = new DictionarySyncScheduler({
+        dictionaryFeed: {
+          isAutoSyncEnabled: () => true,
+          isAutoSyncDue: () => true,
+          syncNow: async () => { syncCalls += 1; return { updated: false }; },
+        },
+        isStopping: () => false,
+        isFixture: () => false,
+        isLocalizationActive: () => localizationActive,
+        isNetworkDisabled: () => false,
+      });
+      scheduler.schedule('startup');
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(syncCalls, 0, '官中避让或无汉化态下词典自动同步必须静默休眠');
+
+      localizationActive = true;
+      scheduler.schedule('enabled');
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(syncCalls, 1, '恢复汉化后词典自动同步应正常触发');
+      scheduler.dispose();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('v1.3.2-S1: 真实后端关闭汉化持久化跨重启零词典冷启动，resume 后按需热加载词典', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gb-s1-backend-'));
+    await writeFile(
+      join(dir, 'config.json'),
+      JSON.stringify({ schema: 2, appLanguage: 'zh-Hans', translationEnabled: false, hudEnabled: true })
+    );
+    const child = spawn(
+      process.execPath,
+      [join(process.cwd(), 'dist/main.js'), '--state-dir', dir, '--app', join(dir, 'Missing.app'), '--profile', join(dir, 'profile')],
+      { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GRAVITYBOX_SYSTEM_LOCALES: 'zh-Hans-CN' } }
+    );
+    try {
+      await waitForBackendReady(dir);
+      let st1;
+      for (let i = 0; i < 100; i++) {
+        st1 = await sendBackendRpc(dir, { command: 'status', includeTasks: false });
+        if (st1.status.mode !== 'starting') break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal(st1.status.localizationState, 'paused', 'config.json translationEnabled=false 重启后必须保持 localizationState=paused');
+      assert.equal(st1.status.translationEnabled, false);
+      assert.equal(st1.status.entries, 0, '关闭汉化冷启动必须零词典加载 (entries === 0)');
+
+      const resumed = await sendBackendRpc(dir, { command: 'resume' });
+      assert.equal(resumed.status.translationEnabled, true);
+      assert.ok(resumed.status.entries > 1000, 'resume 后必须按需热加载完整词典');
+      const savedCfg = JSON.parse(await readFile(join(dir, 'config.json'), 'utf8'));
+      assert.equal(savedCfg.translationEnabled, true, 'resume 后必须同步持久化 translationEnabled=true 到 config.json');
+
+      const paused = await sendBackendRpc(dir, { command: 'pause' });
+      assert.equal(paused.status.translationEnabled, false);
+      const savedCfg2 = JSON.parse(await readFile(join(dir, 'config.json'), 'utf8'));
+      assert.equal(savedCfg2.translationEnabled, false, 'pause 后必须持久化 translationEnabled=false 到 config.json');
+    } finally {
+      await stopBackendChild(child);
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

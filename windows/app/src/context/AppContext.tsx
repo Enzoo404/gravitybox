@@ -911,7 +911,12 @@ export function AppProvider({
 
   const toggleLocalization = useCallback(
     async (enable: boolean) => {
-      setStatus((prev) => ({ ...prev, translationEnabled: enable }));
+      setStatus((prev) => ({
+        ...prev,
+        translationEnabled: enable,
+        ...(enable ? {} : prev.localizationState !== 'native_upstream' ? { localizationState: 'paused' } : {}),
+      }));
+      void updateConfig({ translationEnabled: enable });
       try {
         const res = await backendRequest<{ status?: LiveStatus }>({
           command: enable ? 'resume' : 'pause',
@@ -923,7 +928,7 @@ export function AppProvider({
         void fetchStatus();
       }
     },
-    [fetchStatus, showToast],
+    [fetchStatus, showToast, updateConfig],
   );
 
   const toggleHud = useCallback(

@@ -153,6 +153,8 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     var languageCommandGeneration = 0
     var pendingHudTarget: Bool?
     var hudCommandGeneration = 0
+    var pendingTranslationTarget: Bool?
+    var translationCommandGeneration = 0
     var pendingLocalizedRebuildAfterMaintenance = false
     var nextRecoveryAt = Date.distantPast
     #if NATIVE_UI_TEST
@@ -2242,7 +2244,11 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
             let resolvedLang = L10n.shared.resolveLocale(langTarget)
             merged.configuredLanguage = langTarget
             merged.locale = resolvedLang
-            merged.translationEnabled = resolvedLang != "en"
+            let explicitDisabled = configuration?.value.translationEnabled == false
+            merged.translationEnabled = resolvedLang != "en" && !explicitDisabled
+        }
+        if let transTarget = pendingTranslationTarget {
+            merged.translationEnabled = transTarget
         }
         if let hudTarget = pendingHudTarget {
             merged.hudEnabled = hudTarget

@@ -64,6 +64,7 @@ export type LocalizationState =
   | 'adaptive'
   | 'paused'
   | 'disabled_by_locale'
+  | 'native_upstream'
   | 'unsupported'
   | 'legacy_blocked';
 

@@ -456,7 +456,9 @@ export function TrayWindow() {
       ? (autoSwitchPreview.account?.id ?? autoSwitchPreview.bestCandidate?.id ?? null)
       : null;
 
-  const translationOn = status.translationEnabled !== false && status.mode !== 'paused';
+  const isNativeUpstream = status.localizationState === 'native_upstream';
+  const translationOn = !isNativeUpstream && status.translationEnabled !== false && status.mode !== 'paused';
+  const showTrayLocalizationAction = !isNativeUpstream && locale !== 'en' && status.locale !== 'en' && (translationOn || config.translationEnabled !== false);
   const masked = Boolean(config.privacyMaskAccounts);
   const privacyActionTitle = masked
     ? t('accounts.privacy.show', undefined, locale === 'en' ? 'Show Account Info' : '显示账号信息')
@@ -537,26 +539,20 @@ export function TrayWindow() {
 
             {moreOpen && (
               <div className="gb-dropdown" style={{ minWidth: 186 }}>
-                <button
-                  type="button"
-                  className="gb-dropdown-item"
-                  disabled={!reachable}
-                  onClick={() => {
-                    setMoreOpen(false);
-                    void toggleLocalization(!translationOn);
-                  }}
-                >
-                  <Languages size={13} />
-                  <span>
-                    {locale === 'en'
-                      ? translationOn
-                        ? 'Pause Localization'
-                        : 'Resume Localization'
-                      : translationOn
-                      ? '暂停界面汉化'
-                      : '恢复界面汉化'}
-                  </span>
-                </button>
+                {showTrayLocalizationAction && (
+                  <button
+                    type="button"
+                    className="gb-dropdown-item"
+                    disabled={!reachable}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      void toggleLocalization(!translationOn);
+                    }}
+                  >
+                    <Languages size={13} />
+                    <span>{translationOn ? '暂停界面汉化' : '恢复界面汉化'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="gb-dropdown-item"

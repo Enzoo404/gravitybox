@@ -15,6 +15,7 @@ export async function handleUsageReadCommand(
   }
 
   if (command === 'dictionary_sync_status') {
+    await ctx.ensureDictionaryFeedHydrated();
     reply({ ok: true, status: ctx.dictionaryFeed.getStatus() });
     return true;
   }

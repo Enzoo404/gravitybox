@@ -1024,7 +1024,8 @@ extension Assistant {
         bridge?.preferredLocale = targetLanguage
 
         let resolved = L10n.shared.setLanguage(targetLanguage, notify: true)
-        let wantsTranslation = resolved != "en"
+        let explicitDisabled = configuration.value.translationEnabled == false
+        let wantsTranslation = resolved != "en" && !explicitDisabled
         statusValue.configuredLanguage = targetLanguage
         statusValue.locale = resolved
         statusValue.translationEnabled = wantsTranslation
@@ -1088,6 +1089,60 @@ extension Assistant {
     @objc func selectGlobalLanguageFromMenu(_ sender: NSMenuItem) {
         guard let code = sender.representedObject as? String else { return }
         setGlobalLanguage(code)
+    }
+
+    func effectiveTranslationEnabled() -> Bool {
+        if let pending = pendingTranslationTarget { return pending }
+        if L10n.shared.currentLocale == "en" || statusValue.locale == "en" { return false }
+        if let live = statusValue.translationEnabled { return live }
+        if let configured = configuration?.value.translationEnabled { return configured }
+        return true
+    }
+
+    func setTranslationEnabled(_ enable: Bool) {
+        let previousStatus = statusValue
+        let previousConfig = configuration.value.translationEnabled
+        translationCommandGeneration += 1
+        let commandGen = translationCommandGeneration
+        pendingTranslationTarget = enable
+        statusValue.translationEnabled = enable
+        configuration.value.translationEnabled = enable
+        try? configuration.save()
+        if !enable {
+            if statusValue.mode != "debug-port-missing" {
+                statusValue.mode = "paused"
+            }
+            if statusValue.localizationState != "native_upstream" {
+                statusValue.localizationState = "paused"
+            }
+        } else if statusValue.mode == "paused" {
+            statusValue.mode = "waiting"
+        }
+        updateViews()
+        let cmd = enable ? "resume" : "pause"
+        bridge.send(["command": cmd]) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self, commandGen == self.translationCommandGeneration else { return }
+                self.pendingTranslationTarget = nil
+                switch result {
+                case .success(let value):
+                    if let raw = value["status"] as? [String: Any] {
+                        self.reachable = true
+                        self.recoveryAttempts = 0
+                        self.statusValue = self.mergeStatusSnapshot(raw, previous: self.statusValue)
+                    }
+                    self.updateViews()
+                case .failure(let error):
+                    self.statusValue.translationEnabled = previousStatus.translationEnabled
+                    self.statusValue.mode = previousStatus.mode
+                    self.statusValue.localizationState = previousStatus.localizationState
+                    self.configuration.value.translationEnabled = previousConfig
+                    try? self.configuration.save()
+                    self.updateViews()
+                    self.showMessage(error.localizedDescription, error: true)
+                }
+            }
+        }
     }
 
     func effectiveHudEnabled() -> Bool {

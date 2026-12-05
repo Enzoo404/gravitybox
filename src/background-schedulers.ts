@@ -95,6 +95,7 @@ export interface DictionarySyncSchedulerDeps {
   dictionaryFeed: Pick<DictionaryFeedManager, 'isAutoSyncEnabled' | 'isAutoSyncDue' | 'syncNow'>;
   isStopping: () => boolean;
   isFixture: () => boolean;
+  isLocalizationActive?: () => boolean;
   isNetworkDisabled?: () => boolean;
   startupDelayMs?: number;
   periodicIntervalMs?: number;
@@ -112,6 +113,7 @@ export class DictionarySyncScheduler {
 
   schedule(_reason: DictionarySyncTriggerReason): void {
     if (this.deps.isStopping() || this.deps.isFixture() || !this.deps.dictionaryFeed.isAutoSyncEnabled()) return;
+    if (this.deps.isLocalizationActive && !this.deps.isLocalizationActive()) return;
     if (this.deps.isNetworkDisabled?.() ?? process.env.GRAVITYBOX_DISABLE_AUTO_DICTIONARY_NETWORK === '1') return;
     if (!this.deps.dictionaryFeed.isAutoSyncDue()) return;
     if (this.inFlight) return;

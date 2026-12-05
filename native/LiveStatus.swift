@@ -103,6 +103,10 @@ struct LiveStatus {
         return mode == "connected" || mode == "adaptive" || (mode == "paused" && windows > 0)
     }
 
+    var isNativeUpstreamLocalized: Bool {
+        localizationState == "native_upstream"
+    }
+
     var isConnectedHudOnly: Bool {
         let pausedLike = localizationState == "paused" || (localizationState.isEmpty && mode == "paused")
         let hudActive = hudState == "active" || (hudState.isEmpty && hudEnabled == true)
@@ -113,6 +117,9 @@ struct LiveStatus {
         if !dictionaryError.isEmpty { return L10n.t("status.check_dictionary", fallback: "需要检查词典") }
         if !connectionError.isEmpty { return L10n.t("status.check_partial", fallback: "部分界面需要检查") }
         if working && enabled { return L10n.t("status.running_tasks", fallback: "正在处理任务") }
+        if isNativeUpstreamLocalized && isConnected {
+            return L10n.t("status.connected_native_zh", fallback: "已连接 · 官方中文")
+        }
         switch mode {
         case "connected", "adaptive": return L10n.t("status.connected", fallback: "已连接")
         case "paused":
@@ -138,6 +145,7 @@ struct LiveStatus {
         if !connectionError.isEmpty { return .systemOrange }
         if working && enabled { return .systemBlue }
         if !dictionaryError.isEmpty { return .systemOrange }
+        if isNativeUpstreamLocalized && isConnected { return .systemGreen }
         switch mode {
         case "connected": return languageMode == "zh" ? .systemGreen : .systemBlue
         case "paused":

@@ -74,9 +74,10 @@ export function deriveOrthogonalStatusStates(input: {
   else connectionState = 'waiting_app';
 
   let localizationState: LocalizationState;
-  if (mode === 'unsupported') localizationState = 'unsupported';
-  else if (mode === 'legacy-blocked') localizationState = 'legacy_blocked';
-  else if (upstreamNativeLocalized || locale === 'en' || !hasTargetDictionary) localizationState = 'disabled_by_locale';
+  if (mode === 'legacy-blocked') localizationState = 'legacy_blocked';
+  else if (upstreamNativeLocalized) localizationState = 'native_upstream';
+  else if (mode === 'unsupported') localizationState = 'unsupported';
+  else if (locale === 'en' || !hasTargetDictionary) localizationState = 'disabled_by_locale';
   else if (paused) localizationState = 'paused';
   else if (mode === 'adaptive' || !isVerified) localizationState = 'adaptive';
   else localizationState = 'active';
@@ -828,7 +829,7 @@ export class Controller {
   public setLocale(
     nextLocale: string,
     configuredLanguage?: string,
-    options?: { dictionary?: Dictionary; hasTargetDictionary?: boolean }
+    options?: { dictionary?: Dictionary; hasTargetDictionary?: boolean; translationEnabled?: boolean }
   ): Promise<void> {
     return this.enqueueControl(async () => {
       const resolved = normalizeLocale(nextLocale) ?? 'en';
@@ -847,7 +848,7 @@ export class Controller {
         for (const s of this.sessions.pages.values()) s.languageMode = undefined;
       }
       this.clearBootCaches();
-      const shouldTranslateDom = resolved !== 'en' && this.hasTargetDictionary;
+      const shouldTranslateDom = (options?.translationEnabled ?? true) && resolved !== 'en' && this.hasTargetDictionary;
       if (!shouldTranslateDom) {
         this.paused = true;
         if (!previousPaused || previousLocale !== resolved) {

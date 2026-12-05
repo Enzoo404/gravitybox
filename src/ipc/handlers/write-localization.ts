@@ -16,6 +16,7 @@ export async function handleLocalizationWriteCommand(
   }
 
   if (command === 'dictionary_sync_set') {
+    await ctx.ensureDictionaryFeedHydrated();
     const enabled = parsed.enabled === true;
     await ctx.dictionaryFeed.setAutoSyncEnabled(enabled);
     if (enabled) ctx.maybeScheduleAutoDictionarySync('enabled');
@@ -24,6 +25,7 @@ export async function handleLocalizationWriteCommand(
   }
 
   if (command === 'dictionary_sync_check') {
+    await ctx.ensureDictionaryFeedHydrated();
     const res = await ctx.dictionaryFeed.syncNow({ force: true });
     await ctx.awaitWriteAndCacheChains();
     reply({ ok: true, ...res, status: ctx.dictionaryFeed.getStatus() });
@@ -31,6 +33,7 @@ export async function handleLocalizationWriteCommand(
   }
 
   if (command === 'dictionary_sync_clear') {
+    await ctx.ensureDictionaryFeedHydrated();
     const syncStatus = await ctx.dictionaryFeed.clearRemoteCache();
     await ctx.awaitWriteAndCacheChains();
     reply({ ok: true, status: syncStatus });
@@ -38,6 +41,7 @@ export async function handleLocalizationWriteCommand(
   }
 
   if (command === 'metadata_scan_start') {
+    await ctx.ensureDictionaryReady();
     const taskId = ctx.tasks.begin('deep-scan', bt('main.task.deep_scan_title'), async (signal, _progress, commit) =>
       ctx.controller.metadataScan(signal, parsed.nativeMenus, commit)
     );
@@ -55,18 +59,40 @@ export async function handleLocalizationWriteCommand(
     return 'status';
   }
 
+  if (command === 'translation_set') {
+    const enable = parsed.enabled !== false;
+    ctx.setExplicitTranslationPreference(enable);
+    if (!enable) {
+      await ctx.saveRuntimePreferences({ translationEnabled: false, persistTranslationPreference: true });
+      ctx.cancelRunningDeepScan();
+      await ctx.controller.pause();
+      return 'status';
+    }
+    await ctx.ensureDictionaryReady();
+    if (getActiveLocale() === 'en') {
+      await ctx.applyLocalePreference('zh-Hans', 'zh-Hans');
+    } else {
+      await ctx.saveRuntimePreferences({ translationEnabled: true, persistTranslationPreference: true });
+      await ctx.controller.resume();
+    }
+    return 'status';
+  }
+
   if (command === 'pause' || command === 'restore') {
-    await ctx.saveRuntimePreferences({ translationEnabled: false });
+    ctx.setExplicitTranslationPreference(false);
+    await ctx.saveRuntimePreferences({ translationEnabled: false, persistTranslationPreference: true });
     ctx.cancelRunningDeepScan();
     await ctx.controller.pause();
     return 'status';
   }
 
   if (command === 'resume' || command === 'reapply') {
+    ctx.setExplicitTranslationPreference(true);
+    await ctx.ensureDictionaryReady();
     if (getActiveLocale() === 'en') {
       await ctx.applyLocalePreference('zh-Hans', 'zh-Hans');
     } else {
-      await ctx.saveRuntimePreferences({ translationEnabled: true });
+      await ctx.saveRuntimePreferences({ translationEnabled: true, persistTranslationPreference: true });
       await ctx.controller.resume();
     }
     return 'status';
@@ -74,11 +100,13 @@ export async function handleLocalizationWriteCommand(
 
   if (command === 'toggle') {
     if (!ctx.fixture) throw new Error(bt('main.shortcut_removed'));
+    await ctx.ensureDictionaryReady();
     await ctx.controller.toggleLanguage();
     return 'status';
   }
 
   if (command === 'reload') {
+    await ctx.ensureDictionaryReady();
     await ctx.store.reload();
     return 'status';
   }

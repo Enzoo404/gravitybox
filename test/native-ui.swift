@@ -10456,6 +10456,43 @@ import Cocoa
             check(observeOnlyLive.isConnectedHudOnly == false, "D9: HUD disabled must not be treated as connectedHudOnly")
             check(observeOnlyLive.title == L10n.t("status.paused", fallback: "汉化已暂停"), "D9: paused without HUD must remain 汉化已暂停")
             check(observeOnlyLive.color == .secondaryLabelColor, "D9: paused without HUD color must remain secondaryLabelColor")
+
+            // v1.3.2-S1: 官方原生中文自动避让态（native_upstream）正向绿态与 HUD/语言解耦契约
+            let nativeZhLive = LiveStatus([
+                "mode": "connected",
+                "connectionState": "connected",
+                "localizationState": "native_upstream",
+                "hudState": "active",
+                "upstreamLocale": "zh-CN",
+                "hudEnabled": true,
+                "translationEnabled": true,
+                "locale": "zh-Hans",
+                "windows": 1,
+            ])
+            check(nativeZhLive.isNativeUpstreamLocalized == true, "S1: native_upstream must set isNativeUpstreamLocalized")
+            check(nativeZhLive.title == L10n.t("status.connected_native_zh", fallback: "已连接 · 官方中文"), "S1: native_upstream connected title must be 已连接 · 官方中文")
+            check(nativeZhLive.color == .systemGreen, "S1: native_upstream connected color must be systemGreen")
+
+            let prevStatusForS1 = assistant.statusValue
+            let prevReachableForS1 = assistant.reachable
+            assistant.reachable = true
+            assistant.statusValue = LiveStatus([
+                "mode": "unsupported",
+                "connectionState": "connected",
+                "localizationState": "unsupported",
+                "hudState": "active",
+                "hudEnabled": true,
+                "translationEnabled": true,
+                "locale": "zh-Hans",
+                "windows": 1,
+            ])
+            prefs.update()
+            check(prefs.hudSwitch.isEnabled == true, "S1: HUD switch must stay enabled even when localization is unsupported")
+            check(prefs.languagePopup.isEnabled == true, "S1: language popup must stay enabled even when localization is unsupported")
+            check(prefs.translationSwitch.isEnabled == false, "S1: translation switch should disable when localization is unsupported")
+            assistant.statusValue = prevStatusForS1
+            assistant.reachable = prevReachableForS1
+            prefs.update()
         }
 
         let result:[String:Any] = ["stableOnlySelectionPassed":true,"nativeLayouts":captures.count,"captures":captures,"enCaptures":enCaptures,"enExtraCaptures":enExtraCaptures,"menuCaptures":6,"safeSwitchSharedFlowPassed":true,"emailWidthPassed":true,"partialPricingPassed":true,"headlessNoVisibleWindowLeaksPassed":true,"nativeAssertions":assertionCount,"scope":"isolated synthetic AppKit fixture; not installed-app acceptance"]

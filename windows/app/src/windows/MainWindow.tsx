@@ -93,6 +93,8 @@ export function MainWindow() {
   const isConnectedByState =
     status.connectionState === 'connected' ||
     (!status.connectionState && (status.windows ?? 0) > 0);
+  const isConnectedNativeZh =
+    status.localizationState === 'native_upstream' && isConnectedByState;
   const isConnectedHudOnly =
     status.mode === 'paused' &&
     isConnectedByState &&
@@ -106,7 +108,7 @@ export function MainWindow() {
 
   const statusDotColor = !reachable
     ? 'var(--danger)'
-    : status.mode === 'connected' || status.mode === 'adaptive'
+    : isConnectedNativeZh || status.mode === 'connected' || status.mode === 'adaptive'
     ? 'var(--success)'
     : isConnectedHudOnly || isConnectedEnglish
     ? 'var(--blue-fill)'
@@ -170,6 +172,8 @@ export function MainWindow() {
               >
                 {!reachable
                   ? t('sidebar.waiting_service')
+                  : isConnectedNativeZh
+                  ? t('status.connected_native_zh')
                   : status.mode === 'connected' || status.mode === 'adaptive'
                   ? t('status.connected')
                   : status.mode === 'debug-port-missing'

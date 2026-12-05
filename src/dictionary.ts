@@ -695,8 +695,11 @@ export class DictionaryStore extends EventEmitter {
   private chain: Promise<void> = Promise.resolve();
   private sourceLocale = getActiveLocale();
   private started = false;
+  private deferred = false;
+  private deferredFallbackLoader?: () => Promise<Dictionary | undefined>;
   private remoteLayer?: Record<string, string>;
   constructor(baseDir: string, readonly userDir?: string) { super(); this.baseDir = baseDir; }
+  get isLoaded(): boolean { return this.started && !this.deferred; }
   setInitialRemoteLayer(entries: Record<string, string> | null | undefined): void {
     this.remoteLayer = entries && Object.keys(entries).length > 0 ? { ...entries } : undefined;
   }
@@ -704,6 +707,7 @@ export class DictionaryStore extends EventEmitter {
     const run = this.chain.then(async (): Promise<void> => {
       const prevRemoteLayer = this.remoteLayer;
       this.remoteLayer = entries && Object.keys(entries).length > 0 ? { ...entries } : undefined;
+      if (this.deferred) return;
       await this.reloadInternal();
       if (this.lastError) {
         const errorMessage = this.lastError;
@@ -741,15 +745,47 @@ export class DictionaryStore extends EventEmitter {
       if (remoteLayer !== undefined) {
         this.remoteLayer = remoteLayer && Object.keys(remoteLayer).length > 0 ? { ...remoteLayer } : undefined;
       }
-      if (dirChanged && this.started && !this.closed) {
+      if (dirChanged && this.started && !this.deferred && !this.closed) {
         this.setupWatchers();
       }
+      if (this.deferred) return;
       await this.reloadInternal();
     });
     this.chain = run.then(() => undefined, () => undefined);
     return run;
   }
+  /**
+   * 惰性空占位启动（用于关闭汉化 / 英文模式冷启动）：
+   * 零磁盘词典解析、零用户目录迁移、零 fs.watch 句柄与二次重载，直到首次真正需要词典时再调用 ensureLoaded()。
+   */
+  startDeferred(fallbackLoader?: () => Promise<Dictionary | undefined>): Dictionary {
+    const empty = dictionaryFromEntries({});
+    this.current = empty;
+    this.deferred = true;
+    this.started = true;
+    this.deferredFallbackLoader = fallbackLoader;
+    this.lastError = undefined;
+    this.acceptLayers({ dictionary: empty, overrode: [], files: [], sources: Object.create(null) });
+    return empty;
+  }
+  async ensureLoaded(fallback?: Dictionary): Promise<Dictionary> {
+    const run = this.chain.then(async (): Promise<Dictionary> => {
+      if (!this.deferred && this.current) return this.current;
+      const resolvedFallback = fallback ?? (await this.deferredFallbackLoader?.().catch(() => undefined));
+      this.deferred = false;
+      this.deferredFallbackLoader = undefined;
+      await this.startInternal(resolvedFallback);
+      return this.current!;
+    });
+    this.chain = run.then(() => undefined, () => undefined);
+    return run;
+  }
   async start(fallback?: Dictionary) {
+    this.deferred = false;
+    this.deferredFallbackLoader = undefined;
+    await this.startInternal(fallback);
+  }
+  private async startInternal(fallback?: Dictionary) {
     if (this.userDir) await migrateLegacyIncrementalDictionaries(this.userDir);
     try { const layered=await loadDictionaryLayers(this.baseDir,this.userDir,this.targetVersion,this.remoteLayer); this.current=layered.dictionary; this.acceptLayers(layered); }
     catch (error) {
@@ -772,6 +808,14 @@ export class DictionaryStore extends EventEmitter {
   }
   private async reloadInternal(): Promise<void> {
     if (this.closed) return;
+    if (this.deferred) {
+      const resolvedFallback = await this.deferredFallbackLoader?.().catch(() => undefined);
+      this.deferred = false;
+      this.deferredFallbackLoader = undefined;
+      await this.startInternal(resolvedFallback);
+      if (!this.closed && this.current) this.emit('updated', this.current);
+      return;
+    }
     try {
       const layered = await loadDictionaryLayers(this.baseDir, this.userDir, this.targetVersion, this.remoteLayer);
       const next = layered.dictionary;
