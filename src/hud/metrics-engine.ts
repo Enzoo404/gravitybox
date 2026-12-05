@@ -427,38 +427,51 @@ export class ConversationMetricsEngine {
       existing &&
       nowBeforeCheck - existing.lastScannedAtMs >= ACTIVE_WAL_FORCE_RECHECK_MS
     );
-    let probedShmHeaderHex: string | null | undefined;
-    if (shouldRecheckActiveWal && shmStat && shmStat.size >= 48 && existing?.shmHeaderHex) {
-      // 直接校验 SQLite 48 字节 WalIndexHdr（含 iChange/mxFrame/aSalt/aCksum）：
-      // 若校验头与上次扫描字节一致，证明上游自上次扫描起零 WAL 帧提交，可 0.03ms 安全跳过 Worker 全前缀重扫。
-      probedShmHeaderHex = await readSqliteWalIndexHeaderHex(`${dbPath}-shm`);
-      if (probedShmHeaderHex && probedShmHeaderHex === existing.shmHeaderHex) {
-        shouldRecheckActiveWal = false;
-        existing.lastScannedAtMs = nowBeforeCheck;
-      }
-    }
-
-    if (
+    const dbAndWalUnchanged = Boolean(
       existing &&
       !existing.fromErrorFallback &&
-      !shouldRecheckActiveWal &&
       existing.fileId === dbStat.fileId &&
       existing.mtimeMs === dbStat.mtimeMs &&
       existing.size === dbStat.size &&
       existing.walMtimeMs === walMtimeMs &&
-      existing.walSize === walSize &&
-      existing.shmMtimeMs === shmMtimeMs &&
-      existing.shmCtimeMs === shmCtimeMs
+      existing.walSize === walSize
+    );
+    // walSize === 0 时 WAL 无任何未提交帧，-shm 时间戳变动仅来自只读打开/锁管理，不应触发重扫；
+    // walSize > 0 且 -shm 时间戳变化或进入活跃强制复查时，先校验 48 字节 WalIndexHdr：
+    // 若校验头与上次扫描字节一致，证明上游零 WAL 帧提交，可 0.03ms 安全跳过 Worker 扫描并同步最新 -shm 时间戳。
+    let shmStatChanged = Boolean(
+      walSize > 0 &&
+      existing &&
+      (existing.shmMtimeMs !== shmMtimeMs || existing.shmCtimeMs !== shmCtimeMs)
+    );
+    let probedShmHeaderHex: string | null | undefined;
+    if (
+      dbAndWalUnchanged &&
+      (shouldRecheckActiveWal || shmStatChanged) &&
+      shmStat &&
+      shmStat.size >= 48 &&
+      existing?.shmHeaderHex
     ) {
+      probedShmHeaderHex = await readSqliteWalIndexHeaderHex(`${dbPath}-shm`);
+      if (probedShmHeaderHex && probedShmHeaderHex === existing.shmHeaderHex) {
+        shouldRecheckActiveWal = false;
+        shmStatChanged = false;
+        existing.shmMtimeMs = shmMtimeMs;
+        existing.shmCtimeMs = shmCtimeMs;
+        existing.lastScannedAtMs = nowBeforeCheck;
+      }
+    }
+
+    if (dbAndWalUnchanged && !shouldRecheckActiveWal && !shmStatChanged) {
       if (this.cacheGeneration === cacheGen) {
-        if (existing.isCompactTerminalChild) {
-          existing.lastTerminalStatCheckMs = nowBeforeCheck;
-          this.setTerminalChildCache(dbPath, existing);
+        if (existing!.isCompactTerminalChild) {
+          existing!.lastTerminalStatCheckMs = nowBeforeCheck;
+          this.setTerminalChildCache(dbPath, existing!);
         } else {
-          this.setCachedState(dbPath, existing);
+          this.setCachedState(dbPath, existing!);
         }
       }
-      return existing;
+      return existing!;
     }
 
     if (probedShmHeaderHex === undefined && walSize > 0 && shmStat && shmStat.size >= 48) {
@@ -964,6 +977,21 @@ export class ConversationMetricsEngine {
         }
       }
 
+      // SQLite WAL 模式下只读打开并关闭库本身可能刷新 -shm 的 mtime/ctime；
+      // 扫描完成后重新采集一次 -shm 元数据与 WalIndexHdr，避免下次命中判定因自身打开而误判变更。
+      let finalShmMtimeMs = shmMtimeMs;
+      let finalShmCtimeMs = shmCtimeMs;
+      let finalShmHeaderHex = probedShmHeaderHex ?? null;
+      const postShmStat = await lstat(`${dbPath}-shm`).catch(() => null);
+      if (postShmStat && postShmStat.isFile() && !postShmStat.isSymbolicLink()) {
+        finalShmMtimeMs = postShmStat.mtimeMs;
+        finalShmCtimeMs = postShmStat.ctimeMs;
+        if (walSize > 0 && postShmStat.size >= 48) {
+          const postHeader = await readSqliteWalIndexHeaderHex(`${dbPath}-shm`);
+          if (postHeader) finalShmHeaderHex = postHeader;
+        }
+      }
+
       const nowMs = Date.now();
       const observedAt = Math.max(Math.round(dbStat.mtimeMs), Math.round(walMtimeMs)) || nowMs;
       const nextState: CachedConversationState = {
@@ -972,9 +1000,9 @@ export class ConversationMetricsEngine {
         size: dbStat.size,
         walMtimeMs,
         walSize,
-        shmMtimeMs,
-        shmCtimeMs,
-        shmHeaderHex: probedShmHeaderHex ?? null,
+        shmMtimeMs: finalShmMtimeMs,
+        shmCtimeMs: finalShmCtimeMs,
+        shmHeaderHex: finalShmHeaderHex,
         lastScannedAtMs: nowMs,
         lastStepIdx: lastIdx,
         lastGenIdx,
@@ -1761,15 +1789,14 @@ export class ConversationMetricsEngine {
           })())
     );
     const allowActiveInference = mainIsRecent || isStreaming || effectiveSubagentRunning || selfSummaryRunning;
-    const canUseIdleMetricsCache =
+    const canLookupBuiltMetricsCache =
       !resolvedStreaming &&
       !effectiveSubagentRunning &&
       !selfSummaryRunning &&
-      !allowActiveInference &&
       !mainState.fromErrorFallback &&
       this.cacheGeneration === callCacheGen;
     let idleMetricsSig = '';
-    if (canUseIdleMetricsCache) {
+    if (canLookupBuiltMetricsCache) {
       const pricingKey = this.cachedPricingTable?.key ?? 'default';
       const childPart = verifiedChildIds.size > 0
         ? [...verifiedChildIds].sort().map((cid) => {
@@ -1778,7 +1805,7 @@ export class ConversationMetricsEngine {
             return st ? `${cid}:${st.fileId}:${st.mtimeMs}:${st.walMtimeMs}:${st.lastStepIdx}:${st.observedAt}` : cid;
           }).join(',')
         : '';
-      idleMetricsSig = `${callCacheGen}|${this.pricingGeneration}|${pricingKey}|${mainState.fileId}:${mainState.mtimeMs}:${mainState.size}:${mainState.walMtimeMs}:${mainState.walSize}:${mainState.lastStepIdx}:${mainState.lastGenIdx}:${mainState.observedAt}|${failedChildCount}|${totalSubagentSteps}|${modelId ?? ''}|${modelCapacity ?? ''}|${activityPhase ?? ''}|${dbPathOverride ?? ''}|${childPart}`;
+      idleMetricsSig = `${callCacheGen}|${this.pricingGeneration}|${pricingKey}|${allowActiveInference ? 1 : 0}|${mainState.fileId}:${mainState.mtimeMs}:${mainState.size}:${mainState.walMtimeMs}:${mainState.walSize}:${mainState.lastStepIdx}:${mainState.lastGenIdx}:${mainState.observedAt}|${failedChildCount}|${totalSubagentSteps}|${modelId ?? ''}|${modelCapacity ?? ''}|${activityPhase ?? ''}|${dbPathOverride ?? ''}|${childPart}`;
       const hit = this.builtMetricsCache.get(conversationId);
       if (hit && hit.sig === idleMetricsSig) {
         return {
@@ -1829,7 +1856,15 @@ export class ConversationMetricsEngine {
       steps: combinedSteps,
     });
 
-    if (canUseIdleMetricsCache && idleMetricsSig) {
+    // 仅当计算结果已完全终结（无进行中的流式/子代理/在途耗时，不依赖 Date.now() 走表）时写入构建缓存
+    const canStoreBuiltMetricsCache =
+      canLookupBuiltMetricsCache &&
+      Boolean(idleMetricsSig) &&
+      !metrics.isStreaming &&
+      !metrics.isSubagentRunning &&
+      !(Number(metrics.session.inFlightModelDurationSeconds) > 0) &&
+      !(Number(metrics.session.inFlightToolDurationSeconds) > 0);
+    if (canStoreBuiltMetricsCache) {
       if (this.builtMetricsCache.has(conversationId)) {
         this.builtMetricsCache.delete(conversationId);
       } else if (this.builtMetricsCache.size >= MAX_BUILT_METRICS_CACHE_ENTRIES) {

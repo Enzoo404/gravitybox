@@ -282,6 +282,11 @@ export class CdpHudBridge implements ICdpHudBridge {
       try {
         const watcher = watch(dir, (eventType, filename) => {
           if (this.disposed) return;
+          // 忽略纯 -shm 目录事件：SQLite 只读打开 WAL 库本身会刷新 -shm mtime，
+          // 否则会与 sqlite-worker 形成自触发死循环；真实数据写入总会触发 .db 或 .db-wal 事件。
+          if (typeof filename === 'string' && filename.trim().toLowerCase().endsWith('.db-shm')) {
+            return;
+          }
           const convId = extractConversationIdFromDbFilename(filename);
           if (!convId) return;
           this.pendingFsWatchConvIds.add(convId);

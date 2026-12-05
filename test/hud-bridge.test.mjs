@@ -781,3 +781,67 @@ test('Phase 1 HUD 降耗契约：softWake 保持指纹去重、真实 SQLite Wal
     bridgeRemote.dispose();
   }
 });
+
+test('SQLite WAL -shm 自刷新防死循环：零字节 WAL 或 WalIndexHdr 未变时 -shm mtime 变化不触发重扫', async (t) => {
+  const { mkdtemp, writeFile, utimes, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { DatabaseSync } = await import('node:sqlite');
+  const { ConversationMetricsEngine } = await import('../dist/hud/metrics-engine.js');
+  const { closeSqliteReadPool } = await import('../dist/sqlite-read.js');
+
+  const dir = await mkdtemp(join(tmpdir(), 'gb-hud-shm-loop-'));
+  t.after(async () => {
+    await closeSqliteReadPool().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  // 场景 A：已完成 WAL 库（-wal 为 0 字节、-shm 存在），多次读取与 -shm mtime 变更均不应触发重复 Worker 扫描
+  const convIdZeroWal = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const dbZeroWal = join(dir, `${convIdZeroWal}.db`);
+  const dbA = new DatabaseSync(dbZeroWal);
+  dbA.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL, metadata BLOB, data BLOB);
+    CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+    INSERT INTO steps (idx, step_type, status, metadata, data) VALUES (0, 2, 3, X'', X'');
+  `);
+  dbA.close();
+  await writeFile(`${dbZeroWal}-wal`, Buffer.alloc(0));
+  await writeFile(`${dbZeroWal}-shm`, Buffer.alloc(32768, 0));
+
+  const engine = new ConversationMetricsEngine({ conversationsDir: dir });
+  await engine.getConversationMetrics({ conversationId: convIdZeroWal, isStreaming: false });
+  const entryA1 = engine.cache.get(dbZeroWal);
+  assert.ok(entryA1, '首次读取应缓存零 WAL 库');
+  const scannedAtA1 = entryA1.lastScannedAtMs;
+
+  const futureSec = (Date.now() + 20_000) / 1000;
+  await utimes(`${dbZeroWal}-shm`, futureSec, futureSec);
+  await new Promise(r => setTimeout(r, 15));
+  await engine.getConversationMetrics({ conversationId: convIdZeroWal, isStreaming: false });
+  const entryA2 = engine.cache.get(dbZeroWal);
+  assert.equal(entryA2?.lastScannedAtMs, scannedAtA1, 'walSize === 0 时仅 -shm mtime 变化不得触发重复扫描');
+
+  // 场景 B：活跃 WAL 库（walSize > 0 且存在合法 48B WalIndexHdr），读者仅触碰 -shm mtime 但 WalIndexHdr 未变时跳过 Worker 扫描
+  const convIdActiveWal = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+  const dbActiveWal = join(dir, `${convIdActiveWal}.db`);
+  const dbB = new DatabaseSync(dbActiveWal);
+  t.after(() => { try { dbB.close(); } catch {} });
+  dbB.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL, metadata BLOB, data BLOB);
+    CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+    INSERT INTO steps (idx, step_type, status, metadata, data) VALUES (0, 2, 3, X'', X'');
+  `);
+  await engine.getConversationMetrics({ conversationId: convIdActiveWal, isStreaming: false });
+  const entryB1 = engine.cache.get(dbActiveWal);
+  assert.ok(entryB1?.shmHeaderHex && entryB1.shmHeaderHex.length === 96, '真实 WAL 库应记录 48 字节 WalIndexHdr');
+  const origStepsRef = entryB1.steps;
+
+  await utimes(`${dbActiveWal}-shm`, futureSec + 5, futureSec + 5);
+  await new Promise(r => setTimeout(r, 15));
+  await engine.getConversationMetrics({ conversationId: convIdActiveWal, isStreaming: false });
+  const entryB2 = engine.cache.get(dbActiveWal);
+  assert.equal(entryB2?.steps, origStepsRef, 'WalIndexHdr 未变化时仅 -shm mtime 变动必须直接命中缓存、不触发 Worker 重扫');
+});
