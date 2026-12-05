@@ -785,8 +785,29 @@ export class DictionaryStore extends EventEmitter {
     this.deferredFallbackLoader = undefined;
     await this.startInternal(fallback);
   }
+  private async computeWatchedDirsSignature(): Promise<string> {
+    const dirs = this.userDir ? [this.baseDir, this.userDir] : [this.baseDir];
+    const parts: string[] = [];
+    for (const dir of dirs) {
+      try {
+        const names = (await readdir(dir)).filter((n) => n.endsWith('.json')).sort();
+        for (const name of names) {
+          try {
+            const st = await lstat(join(dir, name));
+            parts.push(`${dir}/${name}:${st.size}:${Math.trunc(st.mtimeMs)}`);
+          } catch {
+            parts.push(`${dir}/${name}:err`);
+          }
+        }
+      } catch {
+        parts.push(`${dir}:missing`);
+      }
+    }
+    return parts.join('|');
+  }
   private async startInternal(fallback?: Dictionary) {
     if (this.userDir) await migrateLegacyIncrementalDictionaries(this.userDir);
+    const startupSigBefore = await this.computeWatchedDirsSignature();
     try { const layered=await loadDictionaryLayers(this.baseDir,this.userDir,this.targetVersion,this.remoteLayer); this.current=layered.dictionary; this.acceptLayers(layered); }
     catch (error) {
       if (!fallback) throw error;
@@ -802,9 +823,16 @@ export class DictionaryStore extends EventEmitter {
     }
     this.started = true;
     this.setupWatchers();
-    // Reconcile once after registering native watchers. macOS can coalesce the first rename
-    // into directory-creation events before a fresh FSEvents watch is fully active.
-    this.timer = setTimeout(() => void this.reload(), 150);
+    // Reconcile once after registering native watchers, but skip full JSON re-parse when
+    // watched .json files have identical (size, mtimeMs) fingerprints (avoids +20–28 MB V8 heap churn).
+    this.timer = setTimeout(() => {
+      void (async () => {
+        if (this.closed) return;
+        const sigAfter = await this.computeWatchedDirsSignature();
+        if (sigAfter === startupSigBefore && !this.lastError) return;
+        await this.reload();
+      })();
+    }, 150);
   }
   private async reloadInternal(): Promise<void> {
     if (this.closed) return;

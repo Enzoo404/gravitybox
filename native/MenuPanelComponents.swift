@@ -627,10 +627,10 @@ final class MenuTrendChartView: NSView {
     }
     var buckets: [Bucket] = [] {
         didSet {
+            guard oldValue != buckets else { return }
             hoveredIndex = nil
             animatedHoverX = nil
             hoverMotion.cancel()
-            guard oldValue != buckets else { return }
             startRevealAnimation()
         }
     }

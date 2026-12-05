@@ -20,7 +20,7 @@ import {
 import { QuotaGroupsGrid } from '../components/QuotaBar';
 import { TierBadge } from '../components/TierBadge';
 import { ToggleSwitch } from '../components/ToggleSwitch';
-import { useApp } from '../context/AppContext';
+import { useAccountsState, useAppActions, useAppShell, useLiveStatus } from '../context/AppContext';
 import {
   displayAccountIdentity,
   formatDetachedDaemonKinds,
@@ -47,13 +47,9 @@ import { AddAccountModal } from '../sheets/AddAccountModal';
 import { RenameAccountModal } from '../sheets/RenameAccountModal';
 
 export function AccountsPage() {
+  const { t, locale, isDark, config, maskText } = useAppShell();
+  const { reachable, sshEnvironments, remoteSyncing } = useLiveStatus();
   const {
-    t,
-    locale,
-    isDark,
-    config,
-    updateConfig,
-    reachable,
     accounts,
     activeAccountId,
     hasPendingSwitch,
@@ -62,9 +58,9 @@ export function AccountsPage() {
     quotaRefreshing,
     refreshingAccountIds,
     switchingAccount,
-    sshEnvironments,
-    remoteSyncing,
-    maskText,
+  } = useAccountsState();
+  const {
+    updateConfig,
     fetchAccounts,
     fetchAutoSwitch,
     refreshAllQuotas,
@@ -74,7 +70,7 @@ export function AccountsPage() {
     interactiveSwitchAccount,
     showToast,
     askConfirm,
-  } = useApp();
+  } = useAppActions();
 
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);

@@ -14,7 +14,7 @@ import {
   SunMoon,
 } from 'lucide-react';
 import { ToggleSwitch } from '../components/ToggleSwitch';
-import { useApp } from '../context/AppContext';
+import { useAppActions, useAppShell, useLiveStatus } from '../context/AppContext';
 import { displayAccountIdentity, formatBytes, formatShortDateTime } from '../lib/format';
 import {
   normalizeSshEnvironment,
@@ -66,12 +66,12 @@ export function SettingsPage() {
     t,
     locale,
     config,
-    updateConfig,
     languageSetting,
-    setLanguage,
     themeMode,
-    setThemeMode,
     appInfo,
+    maskText,
+  } = useAppShell();
+  const {
     reachable,
     status,
     maintenanceScan,
@@ -79,7 +79,11 @@ export function SettingsPage() {
     sshEnvironments,
     remoteSyncing,
     relaunching,
-    maskText,
+  } = useLiveStatus();
+  const {
+    updateConfig,
+    setLanguage,
+    setThemeMode,
     toggleLocalization,
     toggleHud,
     fetchMaintenanceScan,
@@ -89,7 +93,7 @@ export function SettingsPage() {
     refreshAll,
     triggerSafeRelaunch,
     showToast,
-  } = useApp();
+  } = useAppActions();
 
   const [autostartOn, setAutostartOn] = useState(false);
   const [autostartBusy, setAutostartBusy] = useState(false);

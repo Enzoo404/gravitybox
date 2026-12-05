@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import {
   ArrowDownCircle,
   BarChart2,
@@ -14,15 +14,16 @@ import {
 import { BrandMark } from '../components/BrandMark';
 import { Modal } from '../components/Modal';
 import { ToastBanner } from '../components/Toast';
-import { useApp } from '../context/AppContext';
+import { useAppActions, useAppShell, useLiveStatus } from '../context/AppContext';
 import { formatReleaseNoteLines, recordUpdateModalStarShown, shouldShowUpdateModalStar } from '../lib/starPrompt';
 import { openExternalUrl } from '../lib/tauri';
 import type { PageKey } from '../lib/types';
-import { AboutPage } from '../pages/AboutPage';
-import { AccountsPage } from '../pages/AccountsPage';
 import { OverviewPage } from '../pages/OverviewPage';
-import { SettingsPage } from '../pages/SettingsPage';
-import { UsagePage } from '../pages/UsagePage';
+
+const AccountsPage = lazy(() => import('../pages/AccountsPage').then((m) => ({ default: m.AccountsPage })));
+const UsagePage = lazy(() => import('../pages/UsagePage').then((m) => ({ default: m.UsagePage })));
+const SettingsPage = lazy(() => import('../pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const AboutPage = lazy(() => import('../pages/AboutPage').then((m) => ({ default: m.AboutPage })));
 
 const NAV_ITEMS: Array<{ key: PageKey; labelKey: string; Icon: typeof LayoutGrid }> = [
   { key: 'overview', labelKey: 'nav.overview', Icon: LayoutGrid },
@@ -40,24 +41,25 @@ export function MainWindow() {
     t,
     locale,
     isDark,
-    setThemeMode,
     activePage,
-    setActivePage,
-    reachable,
-    status,
     updateCheck,
     updateModalOpen,
-    openUpdateModal,
-    closeUpdateModal,
     starPromptDismissed,
-    markStarClicked,
-    openAntigravity,
     maskText,
     toast,
+    confirmDialog,
+  } = useAppShell();
+  const { reachable, status } = useLiveStatus();
+  const {
+    setThemeMode,
+    setActivePage,
+    openUpdateModal,
+    closeUpdateModal,
+    markStarClicked,
+    openAntigravity,
     showToast,
     clearToast,
-    confirmDialog,
-  } = useApp();
+  } = useAppActions();
 
   const [starWriteFailed, setStarWriteFailed] = useState(false);
   const hasAvailableUpdate = updateCheck.status === 'available' && Boolean(updateCheck.latestVersion);
@@ -234,11 +236,13 @@ export function MainWindow() {
       {/* Main Scrollable Content Pane */}
       <main className="gb-main-area">
         <div className="gb-page-scroll">
-          {activePage === 'overview' && <OverviewPage />}
-          {activePage === 'accounts' && <AccountsPage />}
-          {activePage === 'usage' && <UsagePage />}
-          {activePage === 'settings' && <SettingsPage />}
-          {activePage === 'about' && <AboutPage />}
+          <Suspense fallback={<div className="gb-page-inner" aria-busy="true" />}>
+            {activePage === 'overview' && <OverviewPage />}
+            {activePage === 'accounts' && <AccountsPage />}
+            {activePage === 'usage' && <UsagePage />}
+            {activePage === 'settings' && <SettingsPage />}
+            {activePage === 'about' && <AboutPage />}
+          </Suspense>
         </div>
       </main>
 

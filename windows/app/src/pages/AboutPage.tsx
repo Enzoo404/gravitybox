@@ -1,29 +1,31 @@
+import { memo } from 'react';
 import { CheckCircle2, Copy, Cpu, Folder, RotateCw, ShieldCheck, Star } from 'lucide-react';
 import { BrandMark } from '../components/BrandMark';
 import { ToggleSwitch } from '../components/ToggleSwitch';
-import { useApp } from '../context/AppContext';
+import { useAppActions, useAppShell, useLiveStatus } from '../context/AppContext';
 import { openExternalUrl, openFolder } from '../lib/tauri';
 
 const REPO_URL = 'https://github.com/Enzoo404/gravitybox';
 const ISSUES_URL = 'https://github.com/Enzoo404/gravitybox/issues';
 
-export function AboutPage() {
+export const AboutPage = memo(function AboutPage() {
   const {
     t,
     locale,
     config,
-    updateConfig,
     appInfo,
-    reachable,
-    status,
     updateCheck,
+    starPromptDismissed,
+    maskText,
+  } = useAppShell();
+  const { reachable, status } = useLiveStatus();
+  const {
+    updateConfig,
     checkForUpdates,
     openUpdateModal,
-    starPromptDismissed,
     markStarClicked,
-    maskText,
     showToast,
-  } = useApp();
+  } = useAppActions();
 
   const version = appInfo?.version ?? (typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.3.1');
   const agVersion = appInfo?.antigravity?.version || (status.appVersion && status.appVersion !== 'fixture' ? status.appVersion : '');
@@ -314,4 +316,4 @@ export function AboutPage() {
       </div>
     </div>
   );
-}
+});

@@ -1,10 +1,11 @@
-import { StrictMode } from 'react';
+import { StrictMode, Suspense, lazy } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles/tokens.css';
 import './styles/global.css';
 import { AppProvider } from './context/AppContext';
-import { MainWindow } from './windows/MainWindow';
-import { TrayWindow } from './windows/TrayWindow';
+
+const MainWindow = lazy(() => import('./windows/MainWindow').then((m) => ({ default: m.MainWindow })));
+const TrayWindow = lazy(() => import('./windows/TrayWindow').then((m) => ({ default: m.TrayWindow })));
 
 // VC-P3-13 / PE-04: Pre-initialize theme attribute before first React paint (keeps strict CSP without unsafe-inline)
 (() => {
@@ -31,7 +32,9 @@ const role = resolveWindowRole();
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <AppProvider windowRole={role}>
-      {role === 'tray' ? <TrayWindow /> : <MainWindow />}
+      <Suspense fallback={<div style={{ width: '100%', height: '100%', background: 'var(--bg)' }} />}>
+        {role === 'tray' ? <TrayWindow /> : <MainWindow />}
+      </Suspense>
     </AppProvider>
   </StrictMode>,
 );
