@@ -53,7 +53,7 @@
 | :--- | :--- | :--- |
 | **Official Bundle** | Unpack or patch `app.asar` (breaks on every Antigravity update) | **Loopback CDP isolated world** — official bundle untouched |
 | **Quota &amp; Risk** | Cloud API polling or reverse proxies carry account risk | **Reads local/SSH `language_server` only** + Manual-Only zero-polling mode |
-| **Footprint** | Juggling separate tools for HUD telemetry, quota tracking, account switching, proxy forwarding &amp; optional UI localization | **One native app** (macOS Swift 6 / Windows Tauri 2) covering all five |
+| **Footprint** | Juggling separate tools for HUD telemetry, quota tracking, account switching &amp; proxy forwarding | **One native app** (macOS Swift 6 / Windows Tauri 2) covering all four |
 
 | Feature | What It Gives You |
 | :--- | :--- |
@@ -63,7 +63,6 @@
 | **Safe Account Switching &amp; Masking** | Capture live sessions, batch-import/export JSON, sync `agy` CLI tokens, redact names and emails with one hotkey (`⇧⌘M` / `Ctrl+Shift+M`), and switch cleanly via 4-phase atomic rollback and graceful relaunch. |
 | **Proxy Forwarding (No TUN) &amp; Storage Trim** | Inject system or manual `http(s)://` proxies into Antigravity without TUN mode (plus shell-override alerts), and move allowlisted runtime caches safely to Trash or Recycle Bin with one-click undo. |
 | **SSH Remote &amp; Unified Ledger** | Extends the live HUD, read-only per-host quotas, and incremental usage sync to Antigravity `2.33.0+` SSH remote windows over local CDP—without spawning external `ssh` processes. |
-| **Optional Bilingual UI (English / 简体中文)** | Decoupled **Antigravity UI Localization** toggle (`2.23.0`–`2.38.0` verified dictionaries + opt-in pure-data hot-sync) with zero binary changes—automatically yields to native upstream Chinese and switches to a zero-dictionary HUD-only runtime when turned off, leaving prompts, code, diffs, and terminals untouched. |
 
 ---
 
@@ -219,7 +218,7 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
 
 ## Install & Platforms
 
-Requires the official stable **Antigravity** app (see [`CHANGELOG.md`](./CHANGELOG.md) for per-release Windows verification status).
+Requires the official stable **Antigravity** app (verified on `2.23.0`–`2.38.0`, with automatic compatibility fallback for newer builds; see [`CHANGELOG.md`](./CHANGELOG.md) for per-release Windows verification status).
 
 **macOS 14+ (Apple Silicon)** — Homebrew Cask (or `arm64.dmg` on [Releases](https://github.com/Enzoo404/gravitybox/releases/latest); run `xattr -cr` once to clear Gatekeeper):
 ```bash
@@ -253,9 +252,9 @@ Open-source Windows builds are unsigned—if Windows Defender SmartScreen shows 
 
 | Guarantee | Mechanism |
 | :--- | :--- |
-| **Zero Telemetry & Opt-In Outbound** | No analytics SDKs, cloud quota polling, or protocol bridges. Update checks, pricing sync, and pure-data dictionary hot-sync all default to **Off** and never fetch executable code; **Manual Only** quota mode performs zero background polling. |
+| **Zero Telemetry & Opt-In Outbound** | No analytics SDKs, cloud quota polling, or protocol bridges. Update checks and pricing sync both default to **Off** and never fetch executable code; **Manual Only** quota mode performs zero background polling. |
 | **Untouched Official Bundle** | Operates strictly via loopback (`127.0.0.1`) CDP isolated worlds and read-only SQLite; never unpacks, patches, or re-signs Antigravity. |
-| **Content & Storage Isolation** | Prompts, chats, code, diffs, CSVs, LSP refs, notebooks, and terminals are guarded from modification. Credentials stay local (`0600` & Keychain on macOS; Credential Manager with 2560-byte guard/zeroization, 256-bit token/SID-verified Named Pipe, and strict Tauri CSP on Windows). |
+| **Read-Only Data & Credential Isolation** | Conversations and workspaces are never modified. Credentials stay local (`0600` & Keychain on macOS; Credential Manager with 2560-byte guard/zeroization, 256-bit token/SID-verified Named Pipe, and strict Tauri CSP on Windows). |
 | **Privacy Masking & Safe Cleanup** | One-click masking (`⇧⌘M` / `Ctrl+Shift+M`) redacts UI, alerts, and request-log exports; deleting an account purges matching recovery snapshots; cleanup moves only allowlisted caches to Trash / Recycle Bin (`IFileOperation`) with undo. See [`SECURITY.md`](./SECURITY.md). |
 
 ---
@@ -268,7 +267,7 @@ Open-source Windows builds are unsigned—if Windows Defender SmartScreen shows 
 ```mermaid
 flowchart LR
   UI["Desktop UI<br/>macOS: Swift 6 / AppKit · Win: Tauri 2 / React"] <-->|"macOS: UDS · Win: SID-Verified Named Pipe"| Core["Core Engine (Node 22 / TypeScript)<br/>4-Phase Switch · SQLite Ledger · Quota Fusion"]
-  Core -->|"Loopback CDP (Zero Binary Mod)"| IDE["Official Antigravity Stable<br/>Telemetry HUD · Runtime i18n"]
+  Core -->|"Loopback CDP (Zero Binary Mod)"| IDE["Official Antigravity Stable<br/>In-IDE Telemetry HUD"]
   Core -->|"Read-Only SQLite + Trash / Recycle Bin"| Local["Local App Data & Credentials<br/>macOS App Support / Keychain · Win %APPDATA% / CredMan"]
 ```
 
@@ -287,7 +286,7 @@ Requires **Node.js `>=22.15.0 <23`**, **Xcode Command Line Tools** on macOS (plu
 ```bash
 git clone https://github.com/Enzoo404/gravitybox.git && cd gravitybox && npm ci
 npm test                # Build TS, verify pricing parity, and run unit/integration suites
-npm run verify          # Full gate: TS, tests, headless Chromium E2E, Swift -O (macOS), dict gates
+npm run verify          # Full gate: TS, tests, headless Chromium E2E, Swift -O (macOS)
 npm run package:mac     # Build .app and .dmg for local macOS architecture (arm64 / x86_64)
 npm run test:win        # Backend fast tests + Win32 helper & Tauri Rust tests (Windows)
 npm run package:win     # Self-contained Windows .zip (pass --installer for NSIS .exe)
@@ -295,13 +294,11 @@ npm run package:win     # Self-contained Windows .zip (pass --installer for NSIS
 
 ```text
 gravitybox/
-├── native/       # Swift 6 / AppKit console, MenuFloatingPanel, L10n runtime, updater (macOS)
-├── src/          # Node 22 / TypeScript core (IPC, i18n, 4-phase switch, quota, SQLite ledger, HUD, platform/)
+├── native/       # Swift 6 / AppKit console, MenuFloatingPanel, updater (macOS)
+├── src/          # Node 22 / TypeScript core (IPC, 4-phase switch, quota, SQLite ledger, HUD, platform/)
 ├── windows/      # Co-located Windows x64 client (win-helper Rust Win32 helper + Tauri 2 / React app)
-├── runtime/      # CDP isolated-world scripts (Telemetry HUD, DOM localization, content guards)
-├── dict/         # Layered bilingual dictionaries and custom overrides
-├── ui-strings/   # Official bundle extraction snapshots (2.23.0 – 2.38.0)
-├── assets/       # Icons, i18n JSON packs, model catalog, pricing feed, Retina screenshots
+├── runtime/      # CDP isolated-world scripts (In-IDE Telemetry HUD & theme sync)
+├── assets/       # Icons, model catalog, pricing feed, Retina screenshots
 ├── test/         # Unit, integration, headless Chromium E2E, cross-platform & Swift UI tests
 └── tools/        # Integrity, privacy/docs checks, packaging, smoke tests, installer scripts
 ```
@@ -320,16 +317,9 @@ Antigravity holds live `state.vscdb` SQLite and credential locks while running. 
 </details>
 
 <details>
-<summary><b>Does GravityBox alter Antigravity or change my IDE language?</b></summary>
-
-No. Official binaries are never modified. GravityBox's own **Settings → Display Language** is decoupled from the **Settings → Antigravity Enhancement → Antigravity UI Localization** toggle—turning localization off runs a lightweight, zero-dictionary HUD-only runtime, and if Antigravity itself is already using native Chinese, GravityBox automatically yields to HUD-only mode.
-
-</details>
-
-<details>
 <summary><b>How does GravityBox survive Antigravity 2.0 updates without patching <code>app.asar</code>?</b></summary>
 
-GravityBox attaches at runtime via a loopback (`127.0.0.1`) CDP isolated world and read-only SQLite, leaving official binaries and `app.asar` completely untouched—so Antigravity updates never require re-patching or re-signing. The Telemetry HUD and optional bilingual UI (`2.23.0`–`2.38.0` verified) automatically fall back to adaptive compatibility mode on newer builds, with opt-in pure-data dictionary hot-sync under **Settings → Refresh &amp; Sync**.
+GravityBox attaches at runtime via a loopback (`127.0.0.1`) CDP isolated world and read-only SQLite, leaving official binaries and `app.asar` completely untouched—so Antigravity updates never require re-patching or re-signing.
 
 </details>
 
