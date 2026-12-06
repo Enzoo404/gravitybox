@@ -59,11 +59,11 @@
 | :--- | :--- |
 | **In-IDE Telemetry HUD** | Embeds a native-themed 3-capsule toolbar below every chat composer (including BTW side panes) displaying turn duration, `tok/s`, total tokens, KV cache hit rate, compactions, and live context fill—with upward breakdown popovers. |
 | **5h &amp; Weekly Quota Clarity** | Reads real-time **5-Hour**, **Weekly**, and standalone high-tier pools directly from local or SSH `language_server` processes (zero cloud API polling), with **Manual Only** zero-background mode and **Standby Advisor**. |
-| **API Cost, Speed &amp; Effort Analytics** | Read-only SQLite ledger tracks **Est. API Cost** (plus optional live pricing sync), weighted **Output Speed** (`tok/s`), **By Model \| By Effort** breakdowns synced with the cost chart, official **5h / Weekly Quota Cycle** filters, **100% Quota Value** estimates, natural calendar presets, and JSON/CSV exportable **Request Logs** (#35). |
+| **API Cost, Speed &amp; Effort Analytics** | Read-only SQLite ledger tracks **Est. API Cost** (plus optional live pricing sync), weighted **Output Speed** (`tok/s`), **By Model \| By Effort** breakdowns, official **5h / Weekly Quota Cycle** filters, **100% Quota Value** estimates, natural calendar presets, and JSON/CSV exportable **Request Logs** (#35). |
 | **Safe Account Switching &amp; Masking** | Capture live sessions, batch-import/export JSON, sync `agy` CLI tokens, redact names and emails with one hotkey (`⇧⌘M` / `Ctrl+Shift+M`), and switch cleanly via 4-phase atomic rollback and graceful relaunch. |
 | **Proxy Forwarding (No TUN) &amp; Storage Trim** | Inject system or manual `http(s)://` proxies into Antigravity without TUN mode (plus shell-override alerts), and move allowlisted runtime caches safely to Trash or Recycle Bin with one-click undo. |
 | **SSH Remote &amp; Unified Ledger** | Extends the live HUD, read-only per-host quotas, and incremental usage sync to Antigravity `2.33.0+` SSH remote windows over local CDP—without spawning external `ssh` processes. |
-| **Optional Bilingual UI (English / 简体中文)** | Optional runtime switching between English and Simplified Chinese (`2.23.0`–`2.38.0` verified dictionaries + opt-in pure-data hot-sync) with zero binary changes—leaving prompts, code, diffs, and terminals untouched. |
+| **Optional Bilingual UI (English / 简体中文)** | Decoupled **Antigravity UI Localization** toggle (`2.23.0`–`2.38.0` verified dictionaries + opt-in pure-data hot-sync) with zero binary changes—automatically yields to native upstream Chinese and switches to a zero-dictionary HUD-only runtime when turned off, leaving prompts, code, diffs, and terminals untouched. |
 
 ---
 
@@ -322,7 +322,7 @@ Antigravity holds live `state.vscdb` SQLite and credential locks while running. 
 <details>
 <summary><b>Does GravityBox alter Antigravity or change my IDE language?</b></summary>
 
-No. Official binaries are never modified, and GravityBox defaults to your system language—so English systems stay completely in English with the English Telemetry HUD. Opt-in Simplified Chinese switching is available anytime under **Settings → Display Language**.
+No. Official binaries are never modified. GravityBox's own **Settings → Display Language** is decoupled from the **Settings → Antigravity Enhancement → Antigravity UI Localization** toggle—turning localization off runs a lightweight, zero-dictionary HUD-only runtime, and if Antigravity itself is already using native Chinese, GravityBox automatically yields to HUD-only mode.
 
 </details>
 
@@ -343,7 +343,7 @@ Newer Antigravity releases no longer enable the local debug port when launched e
 <details>
 <summary><b>How do I configure an HTTP/HTTPS proxy for Antigravity without TUN mode?</b></summary>
 
-Under **Settings → Network Proxy**, choose **Follow System Proxy** or **Manual** (`http(s)://host:port`). GravityBox passes proxy environment variables directly to Antigravity and detects conflicting shell overrides—no system-wide TUN mode required.
+Under **Settings → Proxy Forwarding (No TUN)**, choose **Follow System Proxy** or **Manual** (`http(s)://host:port`). GravityBox passes proxy environment variables directly to Antigravity and detects conflicting shell overrides—no system-wide TUN mode required.
 
 </details>
 

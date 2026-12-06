@@ -90,7 +90,7 @@
     </tr>
     <tr>
       <td><b>零改包汉化</b></td>
-      <td>运行时零重启切换简体中文与英文界面（内置 <code>2.23.0</code>–<code>2.38.0</code> 已验证词典，可选纯数据词典热同步），不改写 <code>app.asar</code>；对话正文、提示词、代码块、Diff 与终端均受保护，也可保持英文界面仅开启英文 HUD。</td>
+      <td>独立 <b>「Antigravity 界面汉化」</b> 开关与显示语言解耦，运行时零重启切换（内置 <code>2.23.0</code>–<code>2.38.0</code> 已验证词典，可选纯数据词典热同步），不改写 <code>app.asar</code>；关闭后自动进入零词典纯 HUD 轻量模式，检测到官方原生中文时亦自动避让，对话正文、提示词、代码块、Diff 与终端全程受保护。</td>
     </tr>
     <tr>
       <td><b>双周期配额</b></td>
@@ -102,7 +102,7 @@
     </tr>
     <tr>
       <td><b>费用与速率</b></td>
-      <td>只读 SQLite 账本核算等效 API 费用（可选同步公开定价表），支持区间加权输出速率（<code>tok/s</code>）、<b>「按模型｜按思考档」</b> 切换联动环图、官方 <b>5h / 本周配额周期</b> 筛选与 <b>100% 满额等效估算</b>、自然日历预设及 JSON/CSV 请求明细导出（<code>#35</code>）。</td>
+      <td>只读 SQLite 账本核算等效 API 费用（可选同步公开定价表），支持区间加权输出速率（<code>tok/s</code>）、<b>「按模型｜按思考档」</b> 模型明细切换、官方 <b>5h / 本周配额周期</b> 筛选与 <b>100% 满额等效估算</b>、自然日历预设及 JSON/CSV 请求明细导出（<code>#35</code>）。</td>
     </tr>
     <tr>
       <td><b>免 TUN 代理</b></td>
@@ -392,7 +392,7 @@ Antigravity 运行时会持续持有 `state.vscdb` 与认证文件锁。GravityB
 <details>
 <summary><b>只想开启输入框 HUD，不汉化 Antigravity 可以吗？</b></summary>
 
-可以。在 **设置 → 显示语言** 中选择 **English** 并保持 **对话状态栏** 开启，Antigravity 将保留原生英文界面并在输入框下方展示英文 HUD。
+可以。**显示语言**与**界面汉化**已独立解耦：前往 **设置 → Antigravity 增强** 直接关闭 **Antigravity 界面汉化** 即可，无需把 GravityBox 切成英文；关闭后进入零词典冷启动的纯 HUD 轻量模式，且当 Antigravity 自身已启用官方原生中文时也会自动避让为纯 HUD 模式。
 
 </details>
 
@@ -413,7 +413,7 @@ GravityBox 仅通过本机回环（`127.0.0.1`）CDP 隔离世界在运行期完
 <details>
 <summary><b>如何不开 TUN 模式，单独给 Antigravity 配置 HTTP/HTTPS 代理？</b></summary>
 
-前往 **设置 → 网络代理**，选择 **跟随系统代理** 或 **手动配置**（`http(s)://主机:端口`）。GravityBox 会直接为 Antigravity 注入代理环境变量并检测 Shell 覆盖冲突，无需开启全局 TUN 模式。
+前往 **设置 → 代理转发（免 TUN）**，选择 **跟随系统代理** 或 **手动配置**（`http(s)://主机:端口`）。GravityBox 会直接为 Antigravity 注入代理环境变量并检测 Shell 覆盖冲突，无需开启全局 TUN 模式。
 
 </details>
 
