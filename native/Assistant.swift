@@ -222,8 +222,6 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     var selfHealingPending = false
     var pendingLanguageTarget: String?
     var languageCommandGeneration = 0
-    var pendingLocalizationTarget: Bool?
-    var localizationCommandGeneration = 0
     var pendingHudTarget: Bool?
     var hudCommandGeneration = 0
     var pendingTranslationTarget: Bool?

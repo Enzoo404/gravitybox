@@ -232,7 +232,7 @@ extension UsagePage {
         cacheTrack.update(percent: .nan)
         modelRows = []; effortModelRows = []; hasThinkingEffortVariants = false
         syncContextBarVisibility()
-        trendChart.points = []; syncTrendHoverDetail(nil); donutChart.slices = []
+        trendChart.points = []; donutChart.slices = []
         donutChart.isHidden = true
         donutLegendStack.arrangedSubviews.forEach { donutLegendStack.removeArrangedSubview($0); $0.removeFromSuperview() }
         modelsCountLabel.stringValue = ""
@@ -598,12 +598,11 @@ extension UsagePage {
             trendChart.points = UsageTrendChartView.dailyPoints(slice)
         }
         let maxPoint = trendChart.points.max(by: { $0.tokens < $1.tokens })
-        syncTrendHoverDetail(nil)
         let peakText = (maxPoint != nil && maxPoint!.tokens > 0) ? L10n.t("usage.chart.peak_suffix", ["label": maxPoint!.label, "tokens": formatCompactTokens(maxPoint!.tokens)]) : ""
         trendChart.setAccessibilityElement(true)
         trendChart.setAccessibilityLabel("\(trendTitleLabel.stringValue)\(peakText)")
 
-        // 2. 更新环图与图例 (N09: 按费用降序排列，超出项合并为「其他」，保证图例百分比与环图 360° 完全对齐)
+        // 2. 更新环图与图例（始终按模型基座汇总，避免底部思考档切换反向联动上方费用卡；超出项合并为「其他」）
         donutLegendStack.arrangedSubviews.forEach {
             donutLegendStack.removeArrangedSubview($0)
             $0.removeFromSuperview()
@@ -611,7 +610,7 @@ extension UsagePage {
         var slices: [ModelDonutChartView.Slice] = []
 
         // 先筛选已计价且有费用的模型，按费用降序排序
-        let pricedModels = activeRows.filter {
+        let pricedModels = modelRows.filter {
             let mUsd = doubleVal($0, "estimatedUsd", fallback: doubleVal($0, "estimated_usd"))
             let isPriced = (($0["priced"] as? Bool) ?? (mUsd > 0)) || ($0["partiallyPriced"] as? Bool == true)
             return isPriced && mUsd > 0
@@ -632,10 +631,7 @@ extension UsagePage {
         var otherItems: [(name: String, usd: Double)] = []
 
         for (idx, item) in pricedModels.enumerated() {
-            let baseName = InterfaceText.localizedModelLabel(item["model"] as? String)
-            let effortRaw = showEffortSplit ? ((item["thinkingEffort"] as? String) ?? (item["thinking_effort"] as? String)) : nil
-            let effortLabel = UsageMetricsPresentation.thinkingEffortDisplayLabel(effortRaw)
-            let name = effortLabel.map { "\(baseName) (\($0))" } ?? baseName
+            let name = InterfaceText.localizedModelLabel(item["model"] as? String)
             let mUsd = doubleVal(item, "estimatedUsd", fallback: doubleVal(item, "estimated_usd"))
             let mTokens = intVal(item, "totalTokens", fallback: intVal(item, "total_tokens"))
             if idx < topCount || pricedModels.count <= 5 {
@@ -653,9 +649,8 @@ extension UsagePage {
             let sep = L10n.shared.isEnglish ? ", " : "、"
             let preview = otherItems.prefix(6).map { "\($0.name) (\(self.formatUsd($0.usd)))" }.joined(separator: sep)
             let tip = otherItems.count > 6 ? "\(preview)…" : preview
-            let otherKey = showEffortSplit ? "usage.donut.other_efforts" : "usage.donut.other_models"
             topSlices.append((
-                name: L10n.t(otherKey, ["count": otherCount]),
+                name: L10n.t("usage.donut.other_models", ["count": otherCount]),
                 usd: otherUsd,
                 tokens: otherTokens,
                 color: Design.color(0x94A3B8, 0x64748B),

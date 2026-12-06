@@ -2150,7 +2150,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await assertViewHealthy(tray, '托盘窗口-用量', trayErrors);
       const trayLightWcag = await tray.evaluate(`(() => {
         ${BROWSER_WCAG_HELPER}
-        const activePeriod = document.querySelector('.gb-segmented-full .gb-segmented-btn.active');
+        const activePeriod = document.querySelector('.gb-tray-period-chips .gb-tray-period-chip.active, .gb-segmented-full .gb-segmented-btn.active');
         const activeMetric = Array.from(document.querySelectorAll('.gb-tray-card .gb-segmented-btn')).find((b) => parseColor(getComputedStyle(b).backgroundColor).a > 0.01);
         return {
           periodContrast: activePeriod ? contrastRatio(activePeriod) : 0,
@@ -2199,7 +2199,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await assertViewHealthy(trayDark, '托盘窗口-深色', trayDarkErrors);
       const trayDarkWcag = await trayDark.evaluate(`(() => {
         ${BROWSER_WCAG_HELPER}
-        const activePeriod = document.querySelector('.gb-segmented-full .gb-segmented-btn.active');
+        const activePeriod = document.querySelector('.gb-tray-period-chips .gb-tray-period-chip.active, .gb-segmented-full .gb-segmented-btn.active');
         const activeMetric = Array.from(document.querySelectorAll('.gb-tray-card .gb-segmented-btn')).find((b) => parseColor(getComputedStyle(b).backgroundColor).a > 0.01);
         return {
           periodContrast: activePeriod ? contrastRatio(activePeriod) : 0,

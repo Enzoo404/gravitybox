@@ -4,14 +4,14 @@
 
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本 (Semantic Versioning)](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [1.3.2] - 2026-12-06
 
-<!--
-发版前待办（处理完成后删除本注释；不属于发布说明）：
-1. 刷新验收摘要与 .cache/verified-release.json，`npm run verify` 严格复核；本地旧 DMG 与暂存包已清理，正式发版前需重新打包。
--->
+### Added
+- **静默周期配额快照账本（`quota_cycle_snapshots`）**：新增 `src/quota-cycle-snapshots.ts` 及 SQLite 兼容账本表与增量观测钩子（`onLiveQuotaObserved`），在本机与 SSH 实时配额刷新时静默按账号、环境、配额池与周期窗口（`5h` / `weekly` / `daily`）记录周期消耗快照，零额外网络请求且不阻塞主路径（`src/quota-cycle-snapshots.ts`、`src/accounts.ts`、`src/remote-env-coordinator.ts`、`src/usage-ledger-worker.ts`、`src/usage-ledger.ts`、`src/usage.ts`、`test/quota-cycle-snapshots.test.mjs`）。
+- **第三方主力配额池动态品牌识别**：`src/account-quota.ts` 新增 `resolveThirdPartyCoreIdentity`，按当前账号活跃模型与分组描述自动识别并展示 `Claude`、`GPT` 或 `Claude/GPT`，同步联动双端配额条、等效估算弹窗与智能切号监测策略文案（`src/account-quota.ts`、`native/QuotaPresentation.swift`、`windows/app/src/lib/quota.ts`、`assets/i18n/`）。
 
 ### Changed
+- **双端视觉体系、设置分组与配额估算弹窗精修（macOS / Windows）**：重组设置页为「通用 / Antigravity 增强 / 刷新与同步」三段结构并完善「显示语言」与独立「界面汉化」开关及副标题语义；提取 macOS 原生基础控件层（`native/DesignControls.swift`）并升级 Windows `tokens.css` / `global.css` 语义令牌与交互层次；重构双端「官方额度估算」弹窗布局与交互体验，对齐总览、账号、用量、设置、关于页及菜单栏/托盘浮窗的排版节奏（`native/`、`windows/app/`、`assets/i18n/`）。
 - **长期共存闭环、零词典冷启动与双端五维 UI/UX 精修（macOS / Windows）**：
   - **独立「Antigravity 界面汉化」开关与官中避让 UI 闭环**：`LocalizationState` 独立拆出 `native_upstream` 态，双端总览/侧边栏在检测到官方原生中文时展示正向绿态「已连接 · 官方中文」，设置页自动提示避让并静默休眠 `DictionarySyncScheduler`；macOS 与 Windows 统一提供与显示语言解耦的独立「Antigravity 界面汉化」开关并持久化至 `config.json`，关闭后自动折叠词典同步行与快捷入口进入极简无汉化模式，同时解除双端 HUD 与语言控件对 `unsupported` 汉化版本状态的连带禁用（`src/controller.ts`、`src/main.ts`、`src/dictionary.ts`、`src/background-schedulers.ts`、`native/Preferences.swift`、`native/LiveStatus.swift`、`windows/app/`）。
   - **冷启动零词典惰性加载与启动内存减负**：无汉化/英文模式冷启动改走 `DictionaryStore.startDeferred()`（零词典读盘与 `fs.watch`，按需热加载），默认汉化模式为 150 ms 首次补检增加目录 `.json` 指纹守卫避免无变更二次全量解析；Windows 前端落地窗口/页面级 `React.lazy` 代码分片与 5 个正交领域 React Context 消费隔离，消除大体积单体 JS 包并降低跨领域重渲染。
@@ -35,6 +35,7 @@
   - **后台探测与调度止转**：`debug-port-missing` 改指数退避（`observeOnly` 退避 60 s）、`inspectBundle` 4 项 stat 未变缓存延至 30 分钟、`detectInstalledChannels` 补 30 s 缓存、`QuotaRefreshScheduler` 无到期账号按最早到期/60 s 节流、`RemoteSessionRegistry` 仅在身份或配额实质变化时递增 `remoteObservedVersion`、`dashboard_summary` 移除冗余 `buildRemoteSessionsPayload` 调用并提升 `refreshResetDescription` 正则至模块常量。
 - **用量统计、账本与计费全链路降耗提速**：修复 `loadRawPricingTable()` 每次查价先清空再重注册远端模型元数据导致 `modelMappingEpoch += 2` 进而击穿 30 s 汇总与扫盘缓存的问题，并为其补齐基于 `lstat` 指纹的内存缓存与预计算 `pricingDigest`（消除重复读盘及多次 `JSON.stringify`）；收窄 `usage-aggregate.ts` 的 `cache_write_tokens > 0` 守卫条件，恢复 Claude 等带 prompt cache write 场景的 SQL 下推聚合，并将 15 分钟日期桶缓存升级为滑动淘汰与模型查询缓存；`pricing.ts` 增加时序区间 `WeakMap` 解析缓存与零数组分配估算；`usage-report.ts` 与 `usage.ts` 改为已锁事件惰性查价、作用域模型名/日期桶缓存、ASCII 比较排序、增量 `dirtyRateLockKeys` 点查落锁、`save` 直返增量 `writtenLocks` 与水位、以及 `getSyncReceipts()` 内存缓存命中；同步优化 `usage-events-query.ts` 单遍过滤反向切片、`sqlite-worker.ts` `!mayNeedSteps` 短路与零拷贝传递，以及 `remote-observation-store.ts` 纯心跳 60 s 写盘节流。
 - **HUD 实时数据刷新提速与全链路降耗（双层事件驱动 + WalIndexHdr 短路 + `-shm` 自触发止环 + 前端/远端减负）**：在不改动任何统计公式与权威 SQLite 口径的前提下，`CdpHudBridge` 针对活跃本机会话启用双层按需 `fs.watch`（目录监听过滤 `.db-shm` 防只读打开自唤醒 + macOS/Linux 单文件 `.db`/`.db-wal` 监听，配合 60 ms 合并防抖、`inFlight` 补刷与空闲兜底放宽至 4 s）；`ConversationMetricsEngine` 扫描后重采 `-shm` 元数据并在 `walSize === 0` 或 48 字节 `WalIndexHdr` 未变时直接命中缓存（根治 WAL 只读打开触发 `-shm` 自失效死循环），同步补齐 3 s 定价 stat TTL、终结会话指标快照缓存与历史终态子库 `lstat` 节流，`metrics-builder.ts` 补齐循环定价记忆化与空活跃区间短路；前端将 `stroke-dashoffset` 唤醒收敛至单栏局部 composer 监听并走非强推去重（`softWake`），`URGENT_CHILD_MUTATION_SELECTOR` 剔除裸 `button` 防流式退化 20 ms，`routeTimer` 降频至 2 s 断链守卫、主题探测合并为 3 次 `getComputedStyle`、多栏时钟收口至共享单定时器、Popover 滚动改为 `rAF` 合帧并跳过无变更阶段列表重建；远端 SSH 空闲轮询放宽至 8 s、同窗口多分栏共享单次 `GetAllCascadeTrajectories` 且摘要未变时跳过全量步骤 RPC。
+- **双端验证范围**：macOS 端已完成全量 Node 自动化与回归测试、Swift `-O` 编译与原生 UI 离屏布局/截图重生、无头浏览器回归、隐私与文档一致性门禁；Windows x64 端已完成前端构建、模拟 IPC 冒烟与跨平台契约测试，Rust/Tauri 编译测试与安装器冒烟交由云端 Windows CI 验收，成品安装升级待草稿发版后实机核验。
 
 ### Fixed
 - **上下文窗口浮层词条误译**：`dict/base.json` 将 `Free`（未占用的上下文空间）误译为「免费」，现改为「空闲」；该词条属于纯数据词典，经热同步即可生效，无需升级应用。
@@ -339,7 +340,8 @@
 ### Fixed
 - **Native UI**：保持菜单栏状态图标在不同翻译开关状态下的不透明度一致（`b9921e8`，已包含于 1.0.0）。
 
-[Unreleased]: https://github.com/Enzoo404/gravitybox/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/Enzoo404/gravitybox/compare/v1.3.2...HEAD
+[1.3.2]: https://github.com/Enzoo404/gravitybox/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/Enzoo404/gravitybox/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/Enzoo404/gravitybox/compare/v1.2.2...v1.3.0
 [1.2.2]: https://github.com/Enzoo404/gravitybox/compare/v1.2.1...v1.2.2

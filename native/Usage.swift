@@ -75,7 +75,6 @@ final class UsagePage: NSObject, NSPopoverDelegate {
     // 中部可视化图表
     let trendTitleLabel = text(L10n.t("usage.trend_title.today"), size: 11.5, weight: .medium, color: Design.secondary)
     let trendRangeSubtitleLabel = text("", size: 11, color: Design.secondary)
-    let trendHoverDetailLabel = text("", size: 11, color: Design.secondary)
     let trendChart = UsageTrendChartView()
     let donutChart = ModelDonutChartView()
     let donutLegendStack = NSStackView()
@@ -421,13 +420,8 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         trendRangeSubtitleLabel.maximumNumberOfLines = 1
         trendRangeSubtitleLabel.lineBreakMode = .byTruncatingTail
         trendRangeSubtitleLabel.isHidden = true
-        trendHoverDetailLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        trendHoverDetailLabel.alignment = .right
-        trendHoverDetailLabel.maximumNumberOfLines = 1
-        trendHoverDetailLabel.lineBreakMode = .byTruncatingTail
-        trendHoverDetailLabel.isHidden = true
         quotaEstimateButton.identifier = NSUserInterfaceItemIdentifier("usage-quota-estimate-btn")
-        let trendTitleStack = vertical([quotaEstimateButton, trendTitleLabel, trendRangeSubtitleLabel, trendHoverDetailLabel], spacing: 4)
+        let trendTitleStack = vertical([quotaEstimateButton, trendTitleLabel, trendRangeSubtitleLabel], spacing: 4)
         trendTitleStack.alignment = .trailing
         trendTitleStack.detachesHiddenViews = true
         trendTitleStack.identifier = NSUserInterfaceItemIdentifier("usage-trend-title-stack")
@@ -1920,28 +1914,6 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         updateHeaderFold()
     }
 
-    func syncTrendHoverDetail(_ point: UsageTrendChartView.Point?) {
-        guard let point else {
-            trendHoverDetailLabel.stringValue = ""
-            trendHoverDetailLabel.isHidden = true
-            return
-        }
-        if point.isFuture {
-            trendHoverDetailLabel.stringValue = L10n.t(
-                "menu_panel.hover.future",
-                ["label": point.tooltipLabel],
-                fallback: "\(point.tooltipLabel) · 尚未到达"
-            )
-        } else {
-            let tokens = InterfaceText.formatCompactTokens(point.tokens, formatSmallWithLocale: true)
-            trendHoverDetailLabel.stringValue = L10n.t(
-                "menu_panel.hover.tokens",
-                ["label": point.tooltipLabel, "tokens": tokens],
-                fallback: "\(point.tooltipLabel) · \(tokens) Token"
-            )
-        }
-        trendHoverDetailLabel.isHidden = false
-    }
     func applyExternalFilter(period: Int? = nil, environmentId: String? = nil) {
         if let period {
             let clamped = max(0, min(periods.count - 1, period))

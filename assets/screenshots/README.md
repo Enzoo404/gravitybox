@@ -27,8 +27,8 @@ All accounts, emails, quotas, and token metrics are generated from isolated synt
 | **Main · Accounts** | `en-accounts.png` / `en-dark-accounts.png` | `accounts.png` / `dark-accounts.png` | `2200×1520` |
 | **Main · Usage** | `en-usage.png` / `en-dark-usage.png` | `usage.png` / `dark-usage.png` | `2200×1520` |
 | **Main · Settings** | `en-settings.png` / `en-dark-settings.png` | `settings.png` / `dark-settings.png` | `2200×1520` |
-| **Main · About** (`about.png`, `v1.3.1`) | `en-about.png` / `en-dark-about.png` | `about.png` / `dark-about.png` | `2200×1520` |
+| **Main · About** (`about.png`, `v1.3.2`) | `en-about.png` / `en-dark-about.png` | `about.png` / `dark-about.png` | `2200×1520` |
 | **Menu Bar · Usage** | `en-menubar.png` / `en-dark-menubar.png` | `menubar.png` / `dark-menubar.png` | `848×1284` |
 | **Menu Bar · Quota** | `en-menubar-quota.png` / `en-dark-menubar-quota.png` | `menubar-quota.png` / `dark-menubar-quota.png` | `848×1000` |
-| **Menu Bar · Accounts** | `en-menubar-accounts.png` / `en-dark-menubar-accounts.png` | `menubar-accounts.png` / `dark-menubar-accounts.png` | `848×1088` |
-| **Storage & Maintenance** | `en-maintenance.png` / `en-dark-maintenance.png` | `maintenance.png` / `dark-maintenance.png` | `1284×928` / `1240×928` |
+| **Menu Bar · Accounts** | `en-menubar-accounts.png` / `en-dark-menubar-accounts.png` | `menubar-accounts.png` / `dark-menubar-accounts.png` | `848×700` |
+| **Storage & Maintenance** | `en-maintenance.png` / `en-dark-maintenance.png` | `maintenance.png` / `dark-maintenance.png` | `1240×928` |

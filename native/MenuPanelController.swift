@@ -108,7 +108,6 @@ final class MenuPanelController: NSViewController {
     var selectedChartDimension: MenuTrendChartView.Dimension = .tokens
     var showAllModels: Bool = false
     var expandedAccountIds: Set<String> = []
-    var hasInitializedExpandedAccount = false
     var renderedUsageSnapshotKey = ""
     var renderedUsageModelKey = ""
     var renderedQuotaTabKey = ""
