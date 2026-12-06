@@ -1005,7 +1005,6 @@ export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 
                   cards: [
                     { id: 'compute_value', weight: 'standard' },
                     { id: 'cache_hit', weight: 'standard' },
-                    { id: 'quota_value', weight: 'standard' },
                   ],
                 },
                 {
@@ -1015,6 +1014,7 @@ export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 
                     { id: 'coding_rhythm', weight: 'standard' },
                     { id: 'session_depth', weight: 'standard' },
                     { id: 'token_velocity', weight: 'standard' },
+                    { id: 'quota_value', weight: 'standard' },
                   ],
                 },
               ],
@@ -2348,15 +2348,20 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await main.evaluate(`document.querySelectorAll('.gb-nav-item')[3]?.click()`);
       await waitUntil(async () => main.evaluate(`document.body.innerText.includes('额度价值') && document.body.innerText.includes('开发画像')`), 8000, 'insights loaded');
       await assertViewHealthy(main, '洞察页-中文', mainErrors);
-      const bentoCheck = await main.evaluate(`({
-        spotlight: Boolean(document.querySelector('[data-testid="insights-group-spotlight"]')),
-        efficiency: Boolean(document.querySelector('[data-testid="insights-group-efficiency_value"]')),
-        rhythm: Boolean(document.querySelector('[data-testid="insights-group-rhythm_experience"]')),
-        interactiveCount: document.querySelectorAll('button.gb-card.gb-card-interactive').length,
-      })`);
-      assert.equal(bentoCheck.spotlight, true, '洞察页缺少 Spotlight 首屏焦点分组');
-      assert.equal(bentoCheck.efficiency, true, '洞察页缺少效率与价值分组');
-      assert.equal(bentoCheck.rhythm, true, '洞察页缺少节律与体感分组');
+      const bentoCheck = await main.evaluate(`(() => {
+        const spotlight = Boolean(document.querySelector('[data-testid="insights-group-spotlight"]'));
+        const pairedGrid = Boolean(document.querySelector('[data-testid="insights-bento-paired-grid"]'));
+        const interactiveCount = document.querySelectorAll('button.gb-card.gb-card-interactive').length;
+        const hasGroupHeadings = document.body.innerText.includes('效率、价值与配额') || document.body.innerText.includes('节律、深潜与体感');
+        const scopeBtn = document.querySelector('[data-testid="insights-scope-trigger"]');
+        const periodSeg = document.querySelector('.gb-usage-period-seg');
+        const scopeBeforePeriod = Boolean(scopeBtn && periodSeg && (scopeBtn.compareDocumentPosition(periodSeg) & Node.DOCUMENT_POSITION_FOLLOWING));
+        return { spotlight, pairedGrid, interactiveCount, hasGroupHeadings, scopeBeforePeriod };
+      })()`);
+      assert.equal(bentoCheck.spotlight, true, '洞察页缺少 Spotlight 首屏焦点行');
+      assert.equal(bentoCheck.pairedGrid, true, '洞察页缺少 2 列配对网格');
+      assert.equal(bentoCheck.hasGroupHeadings, false, '洞察页不应渲染分组标题');
+      assert.equal(bentoCheck.scopeBeforePeriod, true, '洞察页合并作用域胶囊应位于时间分段左侧（与用量页一致）');
       assert.equal(bentoCheck.interactiveCount, 8, `洞察页 8 张卡片应全部具备 .gb-card-interactive（实际 ${bentoCheck.interactiveCount}）`);
       await captureShot(main, screenshotDir, '06b-insights-zh.png');
 

@@ -1511,8 +1511,8 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         return Design.activeBlue
     }
     func navSymbolName(row: Int, selected: Bool) -> String {
-        let outline = ["square.grid.2x2", "person.2", "chart.bar", "sparkles", "gearshape", "info.circle"][row]
-        let filled = ["square.grid.2x2.fill", "person.2.fill", "chart.bar.fill", "sparkles", "gearshape.fill", "info.circle.fill"][row]
+        let outline = ["square.grid.2x2", "person.2", "chart.bar", "lightbulb", "gearshape", "info.circle"][row]
+        let filled = ["square.grid.2x2.fill", "person.2.fill", "chart.bar.fill", "lightbulb.fill", "gearshape.fill", "info.circle.fill"][row]
         return selected ? filled : outline
     }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

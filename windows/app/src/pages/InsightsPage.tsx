@@ -129,7 +129,6 @@ const FALLBACK_CARD_GROUPS: InsightCardGroup[] = [
     cards: [
       { id: 'compute_value', weight: 'standard' },
       { id: 'cache_hit', weight: 'standard' },
-      { id: 'quota_value', weight: 'standard' },
     ],
   },
   {
@@ -139,6 +138,7 @@ const FALLBACK_CARD_GROUPS: InsightCardGroup[] = [
       { id: 'coding_rhythm', weight: 'standard' },
       { id: 'session_depth', weight: 'standard' },
       { id: 'token_velocity', weight: 'standard' },
+      { id: 'quota_value', weight: 'standard' },
     ],
   },
 ];
@@ -934,7 +934,7 @@ export function InsightsPage({
       return { label: accLabel, active: true };
     }
     return {
-      label: hasSsh ? t('usage.env.all') : t('usage.account.all'),
+      label: hasSsh ? t('ssh.scope.all') : t('usage.scope.all_accounts_short'),
       active: false,
     };
   }, [accountId, environmentId, mergedAccountOptions, mergedSshHosts, hasSsh, t]);
@@ -1265,7 +1265,16 @@ export function InsightsPage({
               whiteSpace: 'nowrap',
             }}
           >
-            {card.headline_value || '—'}
+            {(() => {
+              if (card.id === 'model_mix') {
+                const topModels = Array.isArray(card.data?.top_models)
+                  ? (card.data?.top_models as Array<Record<string, unknown>>)
+                  : [];
+                const firstShort = String(topModels[0]?.short_name ?? '').trim();
+                if (firstShort) return firstShort;
+              }
+              return card.headline_value || '—';
+            })()}
           </span>
           {card.headline_unit && (
             <span
@@ -1318,28 +1327,6 @@ export function InsightsPage({
           </h1>
 
           <div className="gb-usage-header-filters">
-            <div
-              className="gb-segmented gb-usage-period-seg"
-              role="tablist"
-              aria-label={t('insights.ui.range_a11y')}
-            >
-              {RANGE_OPTIONS.map((opt) => {
-                const active = range === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    className={`gb-segmented-btn${active ? ' active' : ''}`}
-                    onClick={() => setRange(opt.id)}
-                  >
-                    {t(opt.labelKey)}
-                  </button>
-                );
-              })}
-            </div>
-
             {showScopePill && (
               <div ref={scopeMenuRef} style={{ position: 'relative' }}>
                 <button
@@ -1366,7 +1353,7 @@ export function InsightsPage({
                   <div role="menu" className="gb-dropdown gb-usage-scope-menu" data-testid="insights-scope-menu">
                     {hasSsh && (
                       <>
-                        <div className="gb-usage-scope-section">{t('usage.env.a11y')}</div>
+                        <div className="gb-usage-scope-section">{t('usage.scope.section.environment')}</div>
                         {[
                           { id: 'all', label: t('ssh.scope.all') },
                           { id: 'local', label: t('ssh.scope.local') },
@@ -1401,7 +1388,7 @@ export function InsightsPage({
 
                     {mergedAccountOptions.length > 0 && (
                       <>
-                        <div className="gb-usage-scope-section">{t('usage.account.a11y')}</div>
+                        <div className="gb-usage-scope-section">{t('usage.scope.section.account')}</div>
                         <button
                           type="button"
                           role="menuitemradio"
@@ -1445,6 +1432,28 @@ export function InsightsPage({
                 )}
               </div>
             )}
+
+            <div
+              className="gb-segmented gb-usage-period-seg"
+              role="tablist"
+              aria-label={t('insights.ui.range_a11y')}
+            >
+              {RANGE_OPTIONS.map((opt) => {
+                const active = range === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`gb-segmented-btn${active ? ' active' : ''}`}
+                    onClick={() => setRange(opt.id)}
+                  >
+                    {t(opt.labelKey)}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="gb-usage-header-actions">
@@ -1594,52 +1603,55 @@ export function InsightsPage({
           style={{
             display: 'flex',
             flexDirection: 'column',
-            gap: 14,
+            gap: 12,
             opacity: loading ? 0.68 : 1,
             transition: 'opacity 140ms ease',
           }}
         >
-          {cardGroups.map((group) => {
+          {(() => {
             const dict = report?.cards ?? {};
-            const resolved = group.cards
-              .map((entry) => ({ card: dict[entry.id], weight: entry.weight }))
-              .filter((x): x is { card: InsightCardPayload; weight: 'hero' | 'wide' | 'standard' } => Boolean(x.card));
-            if (resolved.length === 0) return null;
-
-            const isSpotlightGroup = group.id === 'spotlight';
+            const spotlightEntries: Array<{ card: InsightCardPayload; weight: 'hero' | 'wide' | 'standard' }> = [];
+            const pairedEntries: Array<{ card: InsightCardPayload; weight: 'hero' | 'wide' | 'standard' }> = [];
+            for (const group of cardGroups) {
+              for (const entry of group.cards) {
+                const c = dict[entry.id];
+                if (!c) continue;
+                if (group.id === 'spotlight' && spotlightEntries.length < 2) {
+                  spotlightEntries.push({ card: c, weight: entry.weight });
+                } else {
+                  pairedEntries.push({ card: c, weight: 'standard' });
+                }
+              }
+            }
             return (
-              <section
-                key={group.id}
-                data-testid={`insights-group-${group.id}`}
-                style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
-              >
-                {!isSpotlightGroup && group.title && (
-                  <div
+              <>
+                {spotlightEntries.length > 0 && (
+                  <section
+                    data-testid="insights-group-spotlight"
                     style={{
-                      fontSize: 11.5,
-                      fontWeight: 600,
-                      color: 'var(--text-secondary)',
-                      paddingLeft: 2,
-                      letterSpacing: '0.01em',
+                      display: 'grid',
+                      gridTemplateColumns: 'minmax(0, 1.22fr) minmax(0, 1fr)',
+                      gap: 12,
                     }}
                   >
-                    {group.title}
-                  </div>
+                    {spotlightEntries.map(({ card, weight }) => renderCard(card, weight))}
+                  </section>
                 )}
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: isSpotlightGroup
-                      ? 'minmax(0, 1.22fr) minmax(0, 1fr)'
-                      : 'repeat(2, minmax(0, 1fr))',
-                    gap: 12,
-                  }}
-                >
-                  {resolved.map(({ card, weight }) => renderCard(card, weight))}
-                </div>
-              </section>
+                {pairedEntries.length > 0 && (
+                  <section
+                    data-testid="insights-bento-paired-grid"
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                      gap: 12,
+                    }}
+                  >
+                    {pairedEntries.map(({ card }) => renderCard(card, 'standard'))}
+                  </section>
+                )}
+              </>
             );
-          })}
+          })()}
         </div>
       )}
 

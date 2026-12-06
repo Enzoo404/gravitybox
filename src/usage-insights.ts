@@ -1175,8 +1175,19 @@ export function buildShortModelName(displayName: string): string {
   // Explicit collision-free rules for popular model families
   const claudeMatch = clean.match(/^Claude\s+((?:Sonnet|Opus|Haiku)\s+[0-9]+(?:\.[0-9]+)?(?:\s+[A-Za-z0-9-]+)?)/i);
   if (claudeMatch?.[1]) return claudeMatch[1].trim();
-  const geminiMatch = clean.match(/^Gemini\s+([0-9]+(?:\.[0-9]+)?\s+[A-Za-z][A-Za-z0-9-]*)/i);
-  if (geminiMatch?.[1]) return geminiMatch[1].trim();
+  const claudeVerFirst = clean.match(/^Claude\s+([0-9]+(?:\.[0-9]+)?\s+(?:Sonnet|Opus|Haiku))/i);
+  if (claudeVerFirst?.[1]) return claudeVerFirst[1].trim();
+  const geminiMatch = clean.match(/^Gemini[\s-]+([0-9]+(?:\.[0-9]+)?)[\s-]+([A-Za-z][A-Za-z0-9-]*)/i);
+  if (geminiMatch?.[1] && geminiMatch?.[2]) {
+    const version = geminiMatch[1];
+    const variant = geminiMatch[2];
+    const variantTokens = variant.toLowerCase().split(/[-_\s]+/).filter(Boolean);
+    const isGenericTier = variantTokens.length > 0 && variantTokens.every(tok => GENERIC_GEMINI_TIER_TOKENS.has(tok));
+    if (!isGenericTier) {
+      return variant.charAt(0).toUpperCase() + variant.slice(1);
+    }
+    return `${version} ${variant}`;
+  }
   const gptMatch = clean.match(/^(GPT-[0-9A-Za-z.]+)(?:\s+(Mini|Nano|Turbo|Pro|Codex))?/i);
   if (gptMatch?.[1]) {
     if (gptMatch[2] && gptMatch[2].toLowerCase() !== 'codex') {
@@ -2388,7 +2399,6 @@ export class InsightsAccumulator {
         cards: [
           { id: 'compute_value', weight: 'standard' },
           { id: 'cache_hit', weight: 'standard' },
-          { id: 'quota_value', weight: 'standard' },
         ],
       },
       {
@@ -2398,6 +2408,7 @@ export class InsightsAccumulator {
           { id: 'coding_rhythm', weight: 'standard' },
           { id: 'session_depth', weight: 'standard' },
           { id: 'token_velocity', weight: 'standard' },
+          { id: 'quota_value', weight: 'standard' },
         ],
       },
     ];

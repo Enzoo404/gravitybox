@@ -11003,7 +11003,8 @@ import Cocoa
         // InsightsPage + DetailSheet + AnnualReportSheet Stage 2 regression checks
         do {
             _ = L10n.shared.setLanguage("zh-Hans", notify: true); pump()
-            check(assistant.navSymbolName(row: 3, selected: false) == "sparkles", "Sidebar insights icon must use sparkles")
+            check(assistant.navSymbolName(row: 3, selected: false) == "lightbulb", "Sidebar insights outline icon must use lightbulb")
+            check(assistant.navSymbolName(row: 3, selected: true) == "lightbulb.fill", "Sidebar insights selected icon must use lightbulb.fill")
             assistant.selectPage(3); pump()
             waitUntil(step: 0.01, description: "InsightsPage fixture load") {
                 assistant.insightsPage?.loading == false
@@ -11013,11 +11014,12 @@ import Cocoa
             let insPage = assistant.insightsPage!
             let texts = allTextValues(insPage.view)
             check(texts.contains("额度价值") && texts.contains("算力账单") && texts.contains("开发画像"), "InsightsPage must render 8 localized bento card titles")
-            check(texts.contains("效率、价值与配额") && texts.contains("节律、深潜与体感"), "InsightsPage must render 3-tier Apple Bento group headings")
+            check(!texts.contains("效率、价值与配额") && !texts.contains("节律、深潜与体感"), "InsightsPage must omit section group headings for clean 2-column Bento pairing")
             check(texts.contains("$42.6") && texts.contains("82.4%"), "InsightsPage must populate fixture KPI values")
             check(texts.contains("查看用量明细 →"), "InsightsPage footer must expose lightweight link to Usage page")
+            check(!insPage.scopeButton.isHidden, "InsightsPage must render merged scope trigger pill aligned with UsagePage")
 
-            // Verify 3-tier Apple Bento geometry: Spotlight 1.22:1 asymmetric row + paired equal-width rows + keyboard accessibility
+            // Verify 2-column paired Bento geometry: Spotlight 1.22:1 asymmetric row + 3 paired equal-width rows + keyboard accessibility
             func collectTileCards(_ v: NSView) -> [InsightTileCardView] {
                 var out: [InsightTileCardView] = []
                 if let card = v as? InsightTileCardView { out.append(card) }
@@ -11035,10 +11037,13 @@ import Cocoa
                 check(abs(devTile.frame.height - mixTile.frame.height) <= 1.5, "Spotlight row cards must share equal height")
             }
             if let compTile = tileById["compute_value"], let cacheTile = tileById["cache_hit"] {
-                check(abs(compTile.frame.width - cacheTile.frame.width) <= 1.5, "Paired Bento cards in Group 1 must share equal width")
+                check(abs(compTile.frame.width - cacheTile.frame.width) <= 1.5, "Paired Bento cards (Row 2) must share equal width")
             }
             if let rhythmTile = tileById["coding_rhythm"], let depthTile = tileById["session_depth"] {
-                check(abs(rhythmTile.frame.width - depthTile.frame.width) <= 1.5, "Paired Bento cards in Group 2 must share equal width")
+                check(abs(rhythmTile.frame.width - depthTile.frame.width) <= 1.5, "Paired Bento cards (Row 3) must share equal width")
+            }
+            if let velTile = tileById["token_velocity"], let quotaTile = tileById["quota_value"] {
+                check(abs(velTile.frame.width - quotaTile.frame.width) <= 1.5, "Paired Bento cards (Row 4) must share equal width with zero full-width orphan")
             }
 
             // Verify language switch preserves Insights filter state

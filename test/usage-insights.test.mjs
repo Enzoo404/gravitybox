@@ -236,8 +236,8 @@ test('computeInsightsReport builds all 8 upgraded cards, card_groups, bilingual 
   assert.equal(zhReport.card_groups.length, 3);
   assert.deepEqual(zhReport.card_groups.map(g => g.id), ['spotlight', 'efficiency_value', 'rhythm_experience']);
   assert.deepEqual(zhReport.card_groups[0].cards.map(c => c.id), ['dev_profile', 'model_mix']);
-  assert.deepEqual(zhReport.card_groups[1].cards.map(c => c.id), ['compute_value', 'cache_hit', 'quota_value']);
-  assert.deepEqual(zhReport.card_groups[2].cards.map(c => c.id), ['coding_rhythm', 'session_depth', 'token_velocity']);
+  assert.deepEqual(zhReport.card_groups[1].cards.map(c => c.id), ['compute_value', 'cache_hit']);
+  assert.deepEqual(zhReport.card_groups[2].cards.map(c => c.id), ['coding_rhythm', 'session_depth', 'token_velocity', 'quota_value']);
 
   assert.equal(zhReport.cards.quota_value.title, '额度价值');
   assert.equal(zhReport.cards.compute_value.title, '算力账单');
@@ -348,6 +348,12 @@ test('model_mix: max effort, untagged honesty, session handoffs, primary_shift, 
   assert.notEqual(buildShortModelName('Gemini 3 Pro'), buildShortModelName('Gemini 3 Flash'));
   assert.equal(buildShortModelName('Gemini 3 Pro (High)'), '3 Pro');
   assert.equal(buildShortModelName('Gemini 3 Flash'), '3 Flash');
+  assert.equal(buildShortModelName('Gemini 4 Hydrogen'), 'Hydrogen');
+  assert.equal(buildShortModelName('Gemini 4 Hydrogen (XHigh)'), 'Hydrogen');
+  assert.equal(buildShortModelName('Gemini 4 Neon'), 'Neon');
+  assert.equal(buildShortModelName('gemini-4-argon'), 'Argon');
+  assert.equal(buildShortModelName('Claude Opus 4.6'), 'Opus 4.6');
+  assert.equal(buildShortModelName('Claude 3.7 Sonnet'), '3.7 Sonnet');
 
   // Untagged thinking effort -> deep_thinking_share_pct MUST be null (never fake 100% standard!)
   const untagged = [

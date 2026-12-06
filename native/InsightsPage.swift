@@ -734,7 +734,14 @@ final class InsightTileCardView: DesignCardBox {
     func apply(card: [String: Any]) {
         let title = card["title"] as? String ?? cardId
         titleLabel.stringValue = title
-        let headline = card["headline_value"] as? String ?? "—"
+        let data = card["data"] as? [String: Any] ?? [:]
+        var headline = card["headline_value"] as? String ?? "—"
+        if cardId == "model_mix",
+           let topModels = data["top_models"] as? [[String: Any]],
+           let firstShort = (topModels.first?["short_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !firstShort.isEmpty {
+            headline = firstShort
+        }
         headlineLabel.stringValue = headline
         let unit = (card["headline_unit"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         unitLabel.stringValue = unit
@@ -742,7 +749,6 @@ final class InsightTileCardView: DesignCardBox {
         let summary = card["summary_line"] as? String ?? ""
         summaryLabel.stringValue = summary
 
-        let data = card["data"] as? [String: Any] ?? [:]
         var badgeText = (card["badge"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var badgeTone = tint
 
@@ -966,11 +972,14 @@ final class InsightsPage: NSObject {
     ]
 
     private let rangeSegment: DesignSegmentedControl
+    /// 复用「用量」页同款「环境 · 账号」合并作用域胶囊：位于标题与时间分段之间。
+    let scopeButton = UsageCustomTriggerButton()
     private let accountPopup = DesignPopUpButton(frame: .zero, pullsDown: false)
     private let envPopup = DesignPopUpButton(frame: .zero, pullsDown: false)
     private var annualButton: DesignButton!
     private var refreshButton: InlineRefreshButton!
     private let seasonalReportYear: Int
+    private var hasRemoteEnvironment = false
 
     private let yearEndCardBox = DesignCardBox()
     private var yearEndDismissed = false
@@ -979,7 +988,7 @@ final class InsightsPage: NSObject {
     private let errorBannerLabel = text("", size: 11.5, color: .labelColor)
     private var errorRetryButton: DesignButton!
 
-    private let bentoContainer = vertical([], spacing: 14)
+    private let bentoContainer = vertical([], spacing: 12)
     private let statusLabel = text("", size: 11.5, color: Design.secondary)
     private var viewUsageButton: DesignButton!
     private var tileCards: [String: InsightTileCardView] = [:]
@@ -1035,17 +1044,28 @@ final class InsightsPage: NSObject {
         rangeSegment.setContentHuggingPriority(.required, for: .horizontal)
         rangeSegment.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        configureHeaderPopup(accountPopup, maxWidth: 126)
+        scopeButton.identifier = NSUserInterfaceItemIdentifier("insights-scope-trigger")
+        scopeButton.iconName = "person.crop.circle"
+        scopeButton.title = L10n.t("usage.scope.all_accounts_short", fallback: "全部账号")
+        scopeButton.toolTip = nil
+        scopeButton.setAccessibilityLabel(L10n.t("insights.ui.filter_scope_a11y", fallback: "按环境与账号筛选洞察"))
+        scopeButton.maxDisplayWidth = 152
+        scopeButton.target = self
+        scopeButton.action = #selector(showScopeMenu)
+        scopeButton.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        scopeButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        scopeButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 72).isActive = true
+        scopeButton.widthAnchor.constraint(lessThanOrEqualToConstant: 152).isActive = true
+        scopeButton.isHidden = true
+
         accountPopup.target = self
         accountPopup.action = #selector(accountChanged)
-        accountPopup.setAccessibilityLabel(L10n.t("usage.account.a11y", fallback: "按账号筛选用量"))
         rebuildAccountPopup()
 
-        configureHeaderPopup(envPopup, maxWidth: 98)
         envPopup.target = self
         envPopup.action = #selector(environmentChanged)
-        envPopup.setAccessibilityLabel(L10n.t("usage.env.a11y", fallback: "按环境筛选用量"))
         envPopup.isHidden = true
+        syncScopeButton()
 
         let annualTitle = isSeasonalWindow(now: now)
             ? L10n.t("insights.ui.annual_entry_year", ["year": "\(seasonalReportYear)"], fallback: "\(seasonalReportYear) 年度回顾")
@@ -1074,17 +1094,18 @@ final class InsightsPage: NSObject {
         )
         refreshButton.setAccessibilityLabel(L10n.t("insights.ui.refresh_a11y", fallback: "刷新洞察数据"))
 
-        // Compact single-line sticky header (880×580 safe in ZH & EN)
+        // Compact single-line sticky header unified with UsagePage: Title -> [Scope Pill] -> [Range Segment] -> Actions
         let titleLabel = text(L10n.t("nav.insights", fallback: "洞察"), size: 22, weight: .bold)
         titleLabel.identifier = NSUserInterfaceItemIdentifier("page-title")
         titleLabel.setContentHuggingPriority(.required, for: .horizontal)
         titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
 
-        let filterCluster = horizontal([rangeSegment, accountPopup, envPopup], spacing: 6)
+        let filterCluster = horizontal([scopeButton, rangeSegment], spacing: 8)
         filterCluster.alignment = .centerY
         filterCluster.detachesHiddenViews = true
-        filterCluster.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        filterCluster.identifier = NSUserInterfaceItemIdentifier("insights-filter-cluster")
+        filterCluster.setContentHuggingPriority(.required, for: .horizontal)
         filterCluster.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
 
         let actionsCluster = horizontal([annualBtn, refreshButton], spacing: 6)
@@ -1156,19 +1177,6 @@ final class InsightsPage: NSObject {
         if let privacyObserver {
             NotificationCenter.default.removeObserver(privacyObserver)
         }
-    }
-
-    private func configureHeaderPopup(_ popup: DesignPopUpButton, maxWidth: CGFloat) {
-        popup.translatesAutoresizingMaskIntoConstraints = false
-        popup.controlSize = .regular
-        if let cell = popup.cell as? DesignPopUpCell {
-            cell.visualStyle = .headerPill
-            cell.customHeight = 26
-            cell.fitsSelectedTitleOnly = true
-        }
-        popup.widthAnchor.constraint(lessThanOrEqualToConstant: maxWidth).isActive = true
-        popup.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        popup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     }
 
     private func buildYearEndInvitationCard() {
@@ -1343,18 +1351,18 @@ final class InsightsPage: NSObject {
         [
             CardGroupSpec(
                 id: "spotlight",
-                title: L10n.t("insights.group.spotlight", fallback: "首屏聚焦"),
+                title: "",
                 cardIds: ["dev_profile", "model_mix"]
             ),
             CardGroupSpec(
                 id: "efficiency_value",
-                title: L10n.t("insights.group.efficiency_value", fallback: "效率、价值与配额"),
-                cardIds: ["compute_value", "cache_hit", "quota_value"]
+                title: "",
+                cardIds: ["compute_value", "cache_hit"]
             ),
             CardGroupSpec(
                 id: "rhythm_experience",
-                title: L10n.t("insights.group.rhythm_experience", fallback: "节律、深潜与体感"),
-                cardIds: ["coding_rhythm", "session_depth", "token_velocity"]
+                title: "",
+                cardIds: ["coding_rhythm", "session_depth", "token_velocity", "quota_value"]
             )
         ]
     }
@@ -1404,6 +1412,8 @@ final class InsightsPage: NSObject {
             v.removeFromSuperview()
         }
 
+        // Row 1: Asymmetric 1.22:1 Spotlight row (dev_profile + model_mix); remaining 6 cards strictly paired in 2-column rows without section headings.
+        var standardCardIds: [String] = []
         for group in groups {
             if group.id == "spotlight" && group.cardIds.count >= 2 {
                 let leftId = group.cardIds[0]
@@ -1423,59 +1433,39 @@ final class InsightsPage: NSObject {
                 ])
                 bentoContainer.addArrangedSubview(row)
                 fillWidth(row, in: bentoContainer)
-                continue
-            }
-
-            var sectionViews: [NSView] = []
-            if !group.title.isEmpty {
-                let heading = text(group.title, size: 11.5, weight: .semibold, color: Design.secondary)
-                heading.identifier = NSUserInterfaceItemIdentifier("insights-group-heading-\(group.id)")
-                let headingWrap = NSView()
-                headingWrap.translatesAutoresizingMaskIntoConstraints = false
-                headingWrap.addSubview(heading)
-                heading.translatesAutoresizingMaskIntoConstraints = false
-                NSLayoutConstraint.activate([
-                    heading.leadingAnchor.constraint(equalTo: headingWrap.leadingAnchor, constant: 2),
-                    heading.trailingAnchor.constraint(lessThanOrEqualTo: headingWrap.trailingAnchor),
-                    heading.topAnchor.constraint(equalTo: headingWrap.topAnchor, constant: 2),
-                    heading.bottomAnchor.constraint(equalTo: headingWrap.bottomAnchor)
-                ])
-                sectionViews.append(headingWrap)
-            }
-
-            var idx = 0
-            while idx < group.cardIds.count {
-                let leftId = group.cardIds[idx]
-                let leftCard = makeOrReuseCard(id: leftId, style: .standard)
-                if idx + 1 < group.cardIds.count {
-                    let rightId = group.cardIds[idx + 1]
-                    let rightCard = makeOrReuseCard(id: rightId, style: .standard)
-                    let row = NSStackView(views: [leftCard, rightCard])
-                    row.orientation = .horizontal
-                    row.distribution = .fillEqually
-                    row.alignment = .top
-                    row.spacing = 12
-                    row.translatesAutoresizingMaskIntoConstraints = false
-                    NSLayoutConstraint.activate([
-                        leftCard.widthAnchor.constraint(equalTo: rightCard.widthAnchor),
-                        leftCard.heightAnchor.constraint(equalTo: rightCard.heightAnchor)
-                    ])
-                    sectionViews.append(row)
-                    idx += 2
-                } else {
-                    // Single trailing card cleanly spans full width (Apple Bento wide tile, zero orphan void)
-                    sectionViews.append(leftCard)
-                    idx += 1
+                if group.cardIds.count > 2 {
+                    standardCardIds.append(contentsOf: group.cardIds.dropFirst(2))
                 }
+            } else {
+                standardCardIds.append(contentsOf: group.cardIds)
             }
+        }
 
-            let groupStack = vertical(sectionViews, spacing: 10)
-            if let firstHeading = sectionViews.first, !group.title.isEmpty {
-                groupStack.setCustomSpacing(7, after: firstHeading)
+        var idx = 0
+        while idx < standardCardIds.count {
+            let leftId = standardCardIds[idx]
+            let leftCard = makeOrReuseCard(id: leftId, style: .standard)
+            if idx + 1 < standardCardIds.count {
+                let rightId = standardCardIds[idx + 1]
+                let rightCard = makeOrReuseCard(id: rightId, style: .standard)
+                let row = NSStackView(views: [leftCard, rightCard])
+                row.orientation = .horizontal
+                row.distribution = .fillEqually
+                row.alignment = .top
+                row.spacing = 12
+                row.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([
+                    leftCard.widthAnchor.constraint(equalTo: rightCard.widthAnchor),
+                    leftCard.heightAnchor.constraint(equalTo: rightCard.heightAnchor)
+                ])
+                bentoContainer.addArrangedSubview(row)
+                fillWidth(row, in: bentoContainer)
+                idx += 2
+            } else {
+                bentoContainer.addArrangedSubview(leftCard)
+                fillWidth(leftCard, in: bentoContainer)
+                idx += 1
             }
-            for child in sectionViews { fillWidth(child, in: groupStack) }
-            bentoContainer.addArrangedSubview(groupStack)
-            fillWidth(groupStack, in: bentoContainer)
         }
     }
 
@@ -1570,14 +1560,14 @@ final class InsightsPage: NSObject {
     @objc private func accountChanged() {
         selectedAccountId = (accountPopup.selectedItem?.representedObject as? String) ?? "all"
         app.insightsSelectedAccount = selectedAccountId
-        syncPopupActiveState(accountPopup, active: selectedAccountId != "all", maxWidth: 126)
+        syncScopeButton()
         fetch(force: false)
     }
 
     @objc private func environmentChanged() {
         selectedEnvironmentId = (envPopup.selectedItem?.representedObject as? String) ?? "all"
         app.insightsSelectedEnvironment = selectedEnvironmentId
-        syncPopupActiveState(envPopup, active: selectedEnvironmentId != "all", maxWidth: 98)
+        syncScopeButton()
         fetch(force: false)
     }
 
@@ -1767,15 +1757,128 @@ final class InsightsPage: NSObject {
         rebuildAccountPopup()
     }
 
-    private func syncPopupActiveState(_ popup: DesignPopUpButton, active: Bool, maxWidth: CGFloat) {
-        if let cell = popup.cell as? DesignPopUpCell {
-            cell.visualStyle = .headerPill
-            cell.customHeight = 26
-            cell.fitsSelectedTitleOnly = true
-            cell.isActiveState = active
+    private func scopeAccountTitles() -> (selected: String?, others: [String]) {
+        let items = (accountPopup.menu?.items ?? []).filter { item in
+            guard let id = item.representedObject as? String else { return false }
+            return !id.isEmpty && id != "all" && id != "unattributed"
         }
-        _ = Design.syncPopUpWidth(popup, maxWidth: maxWidth)
-        popup.needsDisplay = true
+        let selected = items.first { ($0.representedObject as? String) == selectedAccountId }?.title
+        let others = items.filter { ($0.representedObject as? String) != selectedAccountId }.map(\.title)
+        return (selected, others)
+    }
+
+    private func currentEnvironmentShortLabel() -> String {
+        if selectedEnvironmentId == "all" {
+            return L10n.t("ssh.scope.all", fallback: "全部")
+        }
+        if selectedEnvironmentId == "local" {
+            return L10n.t("ssh.scope.local", fallback: "本机")
+        }
+        if selectedEnvironmentId == "ssh" {
+            return L10n.t("insights.ui.env.ssh_only", fallback: "仅 SSH 远端")
+        }
+        if let item = envPopup.itemArray.first(where: { ($0.representedObject as? String) == selectedEnvironmentId }) {
+            return UsagePage.scopeEnvironmentShortLabel(item.title)
+        }
+        return UsagePage.scopeEnvironmentShortLabel(selectedEnvironmentId)
+    }
+
+    private func syncScopeButton() {
+        let envVisible = hasRemoteEnvironment
+        let realAccountCount = (accountPopup.menu?.items ?? []).filter { item in
+            guard let id = item.representedObject as? String else { return false }
+            return !id.isEmpty && id != "all"
+        }.count
+        let accountVisible = realAccountCount > 1 || selectedAccountId != "all"
+        scopeButton.isHidden = !(envVisible || accountVisible)
+
+        let titles = scopeAccountTitles()
+        let accountShort: String? = (selectedAccountId == "all") ? nil
+            : titles.selected.map { UsagePage.scopeAccountShortLabel($0, others: titles.others) }
+        let envActive = envVisible && selectedEnvironmentId != "all"
+        let nextTitle: String
+        if envVisible {
+            scopeButton.iconName = "square.3.layers.3d"
+            let envTitle = currentEnvironmentShortLabel()
+            nextTitle = accountShort.map { "\(envTitle) · \($0)" } ?? envTitle
+        } else {
+            scopeButton.iconName = "person.crop.circle"
+            nextTitle = accountShort ?? L10n.t("usage.scope.all_accounts_short", fallback: "全部账号")
+        }
+        if scopeButton.title != nextTitle { scopeButton.title = nextTitle }
+        scopeButton.isActiveState = envActive || selectedAccountId != "all"
+        scopeButton.setAccessibilityLabel(L10n.t("insights.ui.filter_scope_a11y", fallback: "按环境与账号筛选洞察"))
+        scopeButton.setAccessibilityValue(nextTitle)
+    }
+
+    func buildScopeMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let envVisible = hasRemoteEnvironment
+        let realAccountCount = (accountPopup.menu?.items ?? []).filter { item in
+            guard let id = item.representedObject as? String else { return false }
+            return !id.isEmpty && id != "all"
+        }.count
+        let accountVisible = realAccountCount > 1 || selectedAccountId != "all"
+
+        if envVisible {
+            if accountVisible {
+                menu.addItem(NSMenuItem.sectionHeader(title: L10n.t("usage.scope.section.environment", fallback: "环境")))
+            }
+            for (idx, source) in (envPopup.menu?.items ?? []).enumerated() where !source.isSeparatorItem {
+                let item = NSMenuItem(title: source.title, action: #selector(scopeEnvironmentItemSelected(_:)), keyEquivalent: "")
+                item.target = self
+                item.tag = idx
+                item.representedObject = source.representedObject
+                item.isEnabled = true
+                item.state = ((source.representedObject as? String) == selectedEnvironmentId) ? .on : .off
+                menu.addItem(item)
+            }
+        }
+        if accountVisible {
+            if envVisible {
+                menu.addItem(.separator())
+                menu.addItem(NSMenuItem.sectionHeader(title: L10n.t("usage.scope.section.account", fallback: "账号")))
+            }
+            for (idx, source) in (accountPopup.menu?.items ?? []).enumerated() where !source.isSeparatorItem {
+                let item = NSMenuItem(title: source.title, action: #selector(scopeAccountItemSelected(_:)), keyEquivalent: "")
+                item.target = self
+                item.tag = idx
+                item.representedObject = source.representedObject
+                item.isEnabled = true
+                item.state = ((source.representedObject as? String) == selectedAccountId) ? .on : .off
+                menu.addItem(item)
+            }
+        }
+        return menu
+    }
+
+    @objc private func showScopeMenu() {
+        let menu = buildScopeMenu()
+        guard !menu.items.isEmpty else { return }
+        Design.popUpMenu(menu, below: scopeButton)
+    }
+
+    @objc private func scopeEnvironmentItemSelected(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        selectedEnvironmentId = id
+        app.insightsSelectedEnvironment = id
+        if let idx = envPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == id }) {
+            envPopup.selectItem(at: idx)
+        }
+        syncScopeButton()
+        fetch(force: false)
+    }
+
+    @objc private func scopeAccountItemSelected(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        selectedAccountId = id
+        app.insightsSelectedAccount = id
+        if let idx = accountPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == id }) {
+            accountPopup.selectItem(at: idx)
+        }
+        syncScopeButton()
+        fetch(force: false)
     }
 
     private func rebuildAccountPopup() {
@@ -1800,19 +1903,21 @@ final class InsightsPage: NSObject {
             selectedAccountId = "all"
             app.insightsSelectedAccount = "all"
         }
-        syncPopupActiveState(accountPopup, active: selectedAccountId != "all", maxWidth: 126)
+        syncScopeButton()
     }
 
     private func rebuildEnvironmentPopup(hasSsh: Bool) {
+        hasRemoteEnvironment = hasSsh
         envPopup.isHidden = !hasSsh
         guard hasSsh else {
             selectedEnvironmentId = "all"
             app.insightsSelectedEnvironment = "all"
+            syncScopeButton()
             return
         }
         envPopup.removeAllItems()
         let opts: [(String, String)] = [
-            ("all", L10n.t("usage.env.all", fallback: "全部环境")),
+            ("all", L10n.t("ssh.scope.all", fallback: "全部")),
             ("local", L10n.t("ssh.scope.local", fallback: "本机")),
             ("ssh", L10n.t("insights.ui.env.ssh_only", fallback: "仅 SSH 远端"))
         ]
@@ -1837,6 +1942,6 @@ final class InsightsPage: NSObject {
             selectedEnvironmentId = "all"
             app.insightsSelectedEnvironment = "all"
         }
-        syncPopupActiveState(envPopup, active: selectedEnvironmentId != "all", maxWidth: 98)
+        syncScopeButton()
     }
 }
