@@ -1,8 +1,17 @@
+import { createHash } from 'node:crypto';
 import { getActiveLocale, translate } from './i18n.js';
 import { getEffectiveModelDisplayName } from './model-catalog.js';
-import { normalizeThinkingEffort, THINKING_EFFORT_SUFFIX_RE } from './model-identity.js';
+import {
+  extractThinkingEffort,
+  normalizeThinkingEffort,
+  THINKING_EFFORT_SUFFIX_RE,
+  type ThinkingEffortLevel,
+} from './model-identity.js';
+import { resolveContextTierPricing, type ApiPricing } from './pricing.js';
 import type { QuotaCycleSnapshotRow, QuotaCycleWindowKind } from './quota-cycle-snapshots.js';
 import { formatLocalDate } from './usage-aggregate.js';
+import { computeEventOutputTps, WeightedSpeedTracker } from './usage-speed.js';
+import { CANONICAL_UNKNOWN_MODEL, resolveDatabaseModelFullName } from './usage-types.js';
 
 export type InsightsLocale = 'zh-Hans' | 'en' | string;
 
@@ -18,6 +27,17 @@ export type InsightCardId =
   | 'session_depth'
   | 'dev_profile';
 
+export type InsightCardGroupId = 'spotlight' | 'efficiency_value' | 'rhythm_experience';
+
+export interface InsightCardGroup {
+  id: InsightCardGroupId;
+  title: string;
+  cards: Array<{
+    id: InsightCardId;
+    weight: 'hero' | 'wide' | 'standard';
+  }>;
+}
+
 export interface InsightsQueryOptions {
   range?: InsightsRangePreset;
   accountId?: string;
@@ -25,6 +45,12 @@ export interface InsightsQueryOptions {
   environmentId?: string;
   nowMs?: number;
   locale?: InsightsLocale;
+}
+
+export interface InsightsPreloadedMeta {
+  availableYears?: Iterable<number>;
+  hasAnySshData?: boolean;
+  priorActiveDates?: Iterable<string>;
 }
 
 export interface InsightEventSample {
@@ -47,10 +73,22 @@ export interface InsightEventSample {
   usd: number;
   priced: boolean;
   cache_saved_usd: number;
+  // v2 optional enriched fields (populated by usage-ledger-worker & scanner)
+  trajectory_id?: string;
+  generation_index?: number | null;
+  execution?: string;
+  account_type?: 'consumer' | 'enterprise_vertex' | 'unknown';
+  cache_read_saved_usd?: number;
+  cache_write_premium_usd?: number;
+  input_usd?: number;
+  output_usd?: number;
+  cache_read_usd?: number;
+  cache_write_usd?: number;
 }
 
 export interface QuotaValuePoint {
-  snapshot_key: string;
+  snapshot_key: string; // Zero-PII anonymized 16-hex digest (never contains email)
+  cycle_id: string;     // Alias of anonymized snapshot_key
   pool_key: string;
   pool_display_name: string;
   window_kind: QuotaCycleWindowKind;
@@ -61,33 +99,66 @@ export interface QuotaValuePoint {
   max_used_pct: number;
   min_remaining_pct: number;
   pool_usd: number;
+  pool_cache_saved_usd: number;
   pool_tokens: number;
+  priced_token_pct: number;
   cache_rate_pct: number | null;
   implied_full_usd: number | null;
+  implied_full_gross_usd: number | null;
   implied_full_tokens: number;
+  est_error_pct: number;
   is_rough: boolean;
   is_partial_pricing: boolean;
+  excluded_from_avg: boolean;
+  is_ongoing: boolean;
+  time_to_peak_minutes: number | null;
+  hit_limit: boolean;
   date_label: string;
 }
 
-export interface QuotaValueSeries {
+export interface QuotaValueSeriesSummary {
+  series_id: string;
   pool_key: string;
   pool_display_name: string;
   window_kind: QuotaCycleWindowKind;
   subscription_tier: string;
-  points: QuotaValuePoint[];
+  headline_value: string;
+  headline_unit: string;
+  badge: string;
+  summary_line: string;
   avg_implied_full_usd: number | null;
+  weighted_avg_implied_full_usd: number | null;
+  avg_implied_full_gross_usd: number | null;
   latest_implied_full_usd: number | null;
   delta_pct: number | null;
+  delta_reliable: boolean;
+  avg_cache_rate_pct: number | null;
+  avg_used_pct: number;
+  priced_complete_count: number;
+  has_partial_pricing: boolean;
+  high_cache_dip_note?: string;
+  metrics: InsightMetricPill[];
+}
+
+export interface QuotaValueSeries extends QuotaValueSeriesSummary {
+  points: QuotaValuePoint[];
 }
 
 export interface QuotaValueCardData {
   status: 'ready' | 'collecting' | 'empty';
   valid_cycle_count: number;
+  primary_valid_cycle_count: number;
+  total_valid_cycle_count: number;
   total_snapshot_count: number;
   filtered_low_sample_count: number;
   min_used_pct_threshold: number;
+  scope_mode: 'account_global';
+  scope_ignores_env_filter: boolean;
+  multi_account_isolated: boolean;
+  observed_account_count: number;
+  preview_point: QuotaValuePoint | null;
   series: QuotaValueSeries[];
+  series_summaries: QuotaValueSeriesSummary[];
 }
 
 export interface ComputeValueBucket {
@@ -96,8 +167,34 @@ export interface ComputeValueBucket {
   usd: number;
   cache_saved_usd: number;
   gross_usd: number;
+  save_pct: number;
   tokens: number;
   requests: number;
+  priced_tokens?: number;
+  cache_read_saved_usd?: number;
+  cache_write_premium_usd?: number;
+}
+
+export interface ComputeCostBreakdown {
+  output_usd: number;
+  input_usd: number;
+  cache_write_usd: number;
+  cache_read_usd: number;
+  cache_read_gross_saved_usd: number;
+  cache_write_premium_usd: number;
+  net_cache_saved_usd: number;
+  has_breakdown: boolean;
+}
+
+export interface ComputeModelCostEntry {
+  model: string;
+  display_name: string;
+  short_name: string;
+  usd: number;
+  usd_share_pct: number;
+  token_share_pct: number;
+  effective_usd_per_1m: number | null;
+  cache_hit_pct: number;
 }
 
 export interface ComputeValueCardData {
@@ -106,23 +203,71 @@ export interface ComputeValueCardData {
   total_cache_saved_usd: number;
   total_gross_usd: number;
   cache_save_pct: number;
+  compression_ratio: number | null;
+  effective_usd_per_1m: number | null;
+  priced_token_pct: number;
+  unpriced_tokens: number;
+  priced_requests: number;
+  unpriced_requests: number;
+  unpriced_model_count: number;
+  pricing_coverage: 'full' | 'partial' | 'unpriced' | 'empty';
+  cost_breakdown: ComputeCostBreakdown;
+  account_type_share?: {
+    consumer_tokens: number;
+    enterprise_vertex_tokens: number;
+    consumer_usd: number;
+    enterprise_vertex_usd: number;
+  };
+  by_model_cost: ComputeModelCostEntry[];
   peak_bucket: ComputeValueBucket | null;
   buckets: ComputeValueBucket[];
+}
+
+export type ModelRoleId =
+  | 'primary_workhorse'
+  | 'deep_reasoner'
+  | 'long_thread_partner'
+  | 'quick_responder'
+  | 'remote_specialist'
+  | 'balanced';
+
+export type ModelAffinityArchetype =
+  | 'single_focus'
+  | 'dual_core'
+  | 'multi_router'
+  | 'transitioning'
+  | 'primary_plus';
+
+export interface ModelEffortProfile {
+  deep_pct: number;
+  medium_pct: number;
+  light_pct: number;
+  untagged_pct: number;
 }
 
 export interface ModelMixEntry {
   model: string;
   display_name: string;
+  short_name: string;
   tokens: number;
   requests: number;
   usd: number;
   share_pct: number;
+  role_id: ModelRoleId;
+  role_label: string;
+  avg_tokens_per_call: number;
+  avg_output_tokens: number;
+  avg_session_turns: number;
+  deep_thinking_share_pct: number | null;
+  effort_profile: ModelEffortProfile;
 }
 
 export interface ModelMixTrendBucket {
   key: string;
   label: string;
   total_tokens: number;
+  requests: number;
+  is_empty?: boolean;
   shares: Record<string, number>;
 }
 
@@ -133,12 +278,60 @@ export interface EffortShareEntry {
   share_pct: number;
 }
 
+export interface ModelHandoffPair {
+  from_model: string;
+  from_display_name: string;
+  to_model: string;
+  to_display_name: string;
+  count: number;
+  share_pct: number;
+}
+
+export interface ModelPrimaryShift {
+  from_model: string;
+  from_display_name: string;
+  to_model: string;
+  to_display_name: string;
+  pivot_bucket_key: string;
+  pivot_bucket_label: string;
+  delta_pp: number;
+}
+
+export interface ModelEffortShareRow {
+  model: string;
+  display_name: string;
+  short_name: string;
+  requests: number;
+  deep_pct: number;
+  medium_pct: number;
+  light_pct: number;
+  untagged_pct: number;
+  deep_thinking_share_pct: number | null;
+}
+
 export interface ModelMixCardData {
   top_models: ModelMixEntry[];
   trend_granularity: 'week' | 'month';
   trend_models: string[];
+  trend_model_labels: Record<string, string>;
+  trend_model_short_labels: Record<string, string>;
+  has_other_trend_series: boolean;
   trend_buckets: ModelMixTrendBucket[];
   effort_breakdown: EffortShareEntry[];
+  effort_summary: ModelEffortProfile;
+  deep_thinking_share_pct: number | null;
+  tagged_effort_request_pct: number;
+  affinity_archetype: ModelAffinityArchetype;
+  affinity_label: string;
+  effective_model_count: number;
+  tracked_sessions: number;
+  multi_model_sessions: number;
+  multi_model_session_pct: number;
+  effort_escalation_count: number;
+  handoff_pairs: ModelHandoffPair[];
+  primary_shift: ModelPrimaryShift | null;
+  model_effort_shares: ModelEffortShareRow[];
+  default_sub_mode: 0 | 1;
 }
 
 export interface CacheHitBucket {
@@ -146,25 +339,57 @@ export interface CacheHitBucket {
   label: string;
   hit_rate_pct: number;
   cached_tokens: number;
+  cache_write_tokens: number;
+  uncached_input_tokens: number;
   prompt_tokens: number;
   requests: number;
+  low_sample: boolean;
 }
 
 export interface CacheHitModelEntry {
   model: string;
   display_name: string;
+  short_name: string;
   hit_rate_pct: number;
+  write_share_pct: number;
+  uncached_share_pct: number;
   cached_tokens: number;
+  cache_write_tokens: number;
+  uncached_input_tokens: number;
   prompt_tokens: number;
   requests: number;
+  read_to_write_ratio: number | null;
+  low_sample: boolean;
+}
+
+export interface PromptSizeBucket {
+  id: 'le_32k' | '32k_100k' | '100k_200k' | 'gt_200k';
+  requests: number;
+  share_pct: number;
+  tokens: number;
 }
 
 export interface CacheHitCardData {
   overall_hit_rate_pct: number;
+  target_hit_rate_pct: number;
   high_hit_request_pct: number;
+  warm_hit_rate_pct: number | null;
+  cold_start_request_pct: number;
+  ttl_expiry_events: number;
   total_cached_tokens: number;
   total_prompt_tokens: number;
   total_cache_write_tokens: number;
+  total_uncached_input_tokens: number;
+  cached_share_pct: number;
+  write_share_pct: number;
+  uncached_share_pct: number;
+  cache_write_reuse_ratio: number | null;
+  context_leverage: number | null;
+  cache_write_premium_usd: number;
+  prompt_to_output_ratio: number | null;
+  avg_prompt_tokens: number;
+  gt_200k_request_pct: number;
+  prompt_size_buckets: PromptSizeBucket[];
   buckets: CacheHitBucket[];
   by_model: CacheHitModelEntry[];
 }
@@ -175,18 +400,88 @@ export interface CodingRhythmDayBucket {
   tokens: number;
 }
 
+export type CodingChronotypeId =
+  | 'early_riser'
+  | 'daylight_cadence'
+  | 'evening_flow'
+  | 'midnight_owl'
+  | 'split_shift';
+
+export interface CodingMomentRecord {
+  date: string;
+  time: string;
+  model: string;
+}
+
+export interface StreakDateRange {
+  start: string;
+  end: string;
+  days: number;
+}
+
+export interface RhythmSplitSummary {
+  active_days: number;
+  requests: number;
+  avg_daily_requests: number;
+  top_model: string | null;
+  top_model_display_name: string | null;
+  deep_effort_pct: number;
+  avg_turns_per_session: number;
+}
+
 export interface CodingRhythmCardData {
   total_requests: number;
   active_days: number;
   longest_streak_days: number;
   current_streak_days: number;
+  longest_streak_range: StreakDateRange | null;
+  weekday_share_pct: number;
+  weekend_share_pct: number;
+  weekday_vs_weekend: {
+    weekday: RhythmSplitSummary;
+    weekend: RhythmSplitSummary;
+    weekend_intensity_ratio: number | null;
+    weekday_peak_hour: number | null;
+    weekend_peak_hour: number | null;
+  };
   peak_day: { date: string; requests: number; tokens: number } | null;
+  peak_day_top_model: string | null;
+  peak_day_top_model_display_name: string | null;
   peak_hour: number | null;
   peak_hour_window: string;
+  peak_flow_window: string;
+  peak_flow_share_pct: number;
+  peak_token_hour: number | null;
+  chronotype_id: CodingChronotypeId;
   latest_night_time: string | null;
-  hourly_requests: number[]; // length 24
-  hourly_tokens: number[]; // length 24
+  latest_night_date: string | null;
+  latest_night_moment: CodingMomentRecord | null;
+  earliest_morning_time: string | null;
+  earliest_morning_date: string | null;
+  early_bird_moment: CodingMomentRecord | null;
+  late_night_share_pct: number;
+  late_night_days: number;
+  period_shares: {
+    morning_pct: number;
+    daytime_pct: number;
+    evening_pct: number;
+    late_night_pct: number;
+  };
+  hourly_requests: number[];   // length 24
+  hourly_tokens: number[];     // length 24
+  weekday_hourly_requests: number[];
+  weekend_hourly_requests: number[];
   heatmap_requests: number[][]; // 7 (Sun=0..Sat=6) x 24
+  heatmap_tokens: number[][];   // 7 (Sun=0..Sat=6) x 24
+  monthly_evolution: Array<{
+    month: string;
+    tokens: number;
+    requests: number;
+    cache_hit_pct: number;
+    deep_effort_pct: number;
+    top_model: string;
+    top_model_display_name: string;
+  }>;
   daily: CodingRhythmDayBucket[];
 }
 
@@ -195,48 +490,113 @@ export interface VelocityBucket {
   label: string;
   avg_tps: number | null;
   median_ttft_sec: number | null;
+  p90_ttft_sec: number | null;
   sample_count: number;
+  ttft_sample_count: number;
 }
 
 export interface VelocityModelEntry {
   model: string;
   display_name: string;
+  short_name: string;
   avg_tps: number | null;
   median_ttft_sec: number | null;
+  p90_ttft_sec: number | null;
   sample_count: number;
+  ttft_sample_count: number;
   output_tokens: number;
+  streaming_seconds: number;
+  ttft_seconds_sum: number;
+  is_reliable: boolean;
+}
+
+export interface VelocityEffortEntry {
+  group: 'standard' | 'deep';
+  requests: number;
+  avg_tps: number | null;
+  median_ttft_sec: number | null;
+  p90_ttft_sec: number | null;
+  speed_sample_count: number;
+  ttft_sample_count: number;
+  avg_output_tokens: number;
+}
+
+export interface VelocityTimeSlotEntry {
+  slot_index: number;
+  label: string;
+  avg_tps: number | null;
+  median_ttft_sec: number | null;
+  p90_ttft_sec: number | null;
+  speed_sample_count: number;
+  ttft_sample_count: number;
+  dominant_model: string | null;
 }
 
 export interface TokenVelocityCardData {
   avg_tps: number | null;
   median_ttft_sec: number | null;
+  p90_ttft_sec: number | null;
   sample_count: number;
+  ttft_sample_count: number;
   total_streaming_seconds: number;
+  total_ttft_seconds: number;
+  total_wait_seconds: number;
+  high_effort_ttft_delta_sec: number | null;
+  slowest_slot_label: string | null;
   buckets: VelocityBucket[];
   by_model: VelocityModelEntry[];
+  by_effort: VelocityEffortEntry[];
+  by_time_slot: VelocityTimeSlotEntry[];
 }
 
 export interface SessionDepthBucket {
   id: 'short' | 'medium' | 'long' | 'deep';
   min_turns: number;
   max_turns: number | null;
+  label: string;
+  range_label: string;
   sessions: number;
   share_pct: number;
+  tokens: number;
+  token_share_pct: number;
+  cache_hit_rate_pct: number;
+}
+
+export interface SessionDepthModelEntry {
+  model: string;
+  display_name: string;
+  short_name: string;
+  sessions: number;
+  avg_turns: number;
+  median_turns: number;
+  p90_turns: number;
+  deep_share_pct: number;
+  avg_tokens_per_session: number;
+}
+
+export interface SessionDepthTopSession {
+  turns: number;
+  tokens: number;
+  usd: number;
+  date: string;
+  duration_sec: number;
+  cache_hit_rate_pct: number;
+  top_model: string;
+  env_kind: 'local' | 'ssh';
 }
 
 export interface SessionDepthCardData {
   total_sessions: number;
   avg_turns_per_session: number;
+  median_turns: number;
+  p90_turns: number;
   avg_tokens_per_session: number;
-  longest_session: {
-    turns: number;
-    tokens: number;
-    usd: number;
-    date: string;
-    top_model: string;
-    env_kind: 'local' | 'ssh';
-  } | null;
+  untracked_requests: number;
+  session_id_coverage_pct: number;
+  longest_session: SessionDepthTopSession | null;
+  top_sessions: SessionDepthTopSession[];
   distribution: SessionDepthBucket[];
+  by_model: SessionDepthModelEntry[];
   environment_share: {
     has_ssh: boolean;
     local_tokens: number;
@@ -246,11 +606,23 @@ export interface SessionDepthCardData {
     local_share_pct: number;
     ssh_share_pct: number;
     ssh_host_count: number;
+    local_sessions: number;
+    ssh_sessions: number;
+    local_avg_turns: number;
+    ssh_avg_turns: number;
+    local_median_turns: number;
+    ssh_median_turns: number;
+    ssh_top_model: string | null;
   };
 }
 
+export type DevProfileStatus = 'ready' | 'calibrating' | 'empty';
+
 export type DevProfileArchetypeId =
+  | 'uncalibrated'
+  | 'calibrating'
   | 'night_builder'
+  | 'loyal_craftsman'
   | 'cache_architect'
   | 'deep_reasoner'
   | 'marathon_debugger'
@@ -259,6 +631,12 @@ export type DevProfileArchetypeId =
   | 'polyglot_orchestrator'
   | 'steady_craftsman';
 
+export interface DevProfileModifier {
+  id: 'night_owl' | 'ssh_remote' | 'high_cache' | 'long_streak' | 'deep_focus';
+  label: string;
+  detail: string;
+}
+
 export interface DevProfileHighlight {
   id: string;
   label: string;
@@ -266,14 +644,53 @@ export interface DevProfileHighlight {
   detail: string;
 }
 
+export interface DevProfileDimension {
+  id: string;
+  label: string;
+  axis_short_label: string;
+  score_pct: number;
+  value_label: string;
+  detail: string;
+  is_archetype_driver?: boolean;
+  has_signal?: boolean;
+}
+
 export interface DevProfileCardData {
+  status: DevProfileStatus;
+  sample_progress: {
+    requests: number;
+    min_requests: number;
+    active_days: number;
+    min_active_days: number;
+  };
   archetype_id: DevProfileArchetypeId;
   archetype_title: string;
   archetype_tagline: string;
+  archetype_score: number;
+  secondary_archetype_id: DevProfileArchetypeId | null;
+  match_reasons: string[];
+  modifiers: DevProfileModifier[];
   traits: string[];
   estimated_code_lines: number;
   estimated_doc_words: number;
   highlights: DevProfileHighlight[];
+  dimensions: DevProfileDimension[];
+}
+
+export interface InsightMetricPill {
+  id?: string;
+  label: string;
+  value: string;
+  detail: string;
+}
+
+export type InsightTakeawayKind = 'highlight' | 'benchmark' | 'tip';
+
+export interface InsightTakeaway {
+  id?: string;
+  kind: InsightTakeawayKind;
+  title: string;
+  detail: string;
 }
 
 export interface InsightCard<TData = unknown> {
@@ -283,6 +700,9 @@ export interface InsightCard<TData = unknown> {
   headline_value: string;
   headline_unit: string;
   summary_line: string;
+  badge?: string;
+  metrics?: InsightMetricPill[];
+  insights?: InsightTakeaway[];
   sparkline: number[];
   narrative: string[];
   has_data: boolean;
@@ -302,12 +722,18 @@ export interface InsightsReportMeta {
   total_output_tokens: number;
   total_usd: number;
   total_cache_saved_usd: number;
+  priced_token_pct: number;
+  unpriced_tokens: number;
+  has_enterprise_vertex: boolean;
+  has_consumer_account: boolean;
+  timezone_offset_min: number;
   available_years: number[];
   generated_at: number;
   locale: InsightsLocale;
 }
 
 export interface InsightsReport {
+  schema_version: 2;
   meta: InsightsReportMeta;
   filters: {
     selected_account_id: string;
@@ -325,6 +751,7 @@ export interface InsightsReport {
     dev_profile: InsightCard<DevProfileCardData>;
   };
   card_order: InsightCardId[];
+  card_groups: InsightCardGroup[];
 }
 
 export const INSIGHT_CARD_ORDER: InsightCardId[] = [
@@ -340,6 +767,21 @@ export const INSIGHT_CARD_ORDER: InsightCardId[] = [
 
 export const QUOTA_VALUE_MIN_USED_PCT = 10;
 export const QUOTA_VALUE_ROUGH_MAX_USED_PCT = 20;
+export const CACHE_HIT_TARGET_PCT = 75;
+export const CACHE_MODEL_MIN_REQUESTS = 5;
+export const CACHE_BUCKET_MIN_REQUESTS = 3;
+export const CACHE_TTL_GAP_SECONDS = 300;
+export const MIN_VELOCITY_MODEL_SAMPLES = 3;
+export const MAX_VALID_TTFT_SECONDS = 600;
+export const DEV_PROFILE_MIN_REQUESTS = 15;
+export const DEV_PROFILE_MIN_ACTIVE_DAYS = 3;
+export const MODEL_MIX_TREND_SERIES_LIMIT = 4;
+
+export const DEEP_THINKING_EFFORTS = new Set<ThinkingEffortLevel>(['high', 'xhigh', 'max']);
+export const MEDIUM_THINKING_EFFORTS = new Set<ThinkingEffortLevel>(['medium', 'thinking']);
+export const LIGHT_THINKING_EFFORTS = new Set<ThinkingEffortLevel>(['minimal', 'extra_low', 'low']);
+export const LATE_NIGHT_HOURS = new Set<number>([23, 0, 1, 2, 3, 4]);
+export const EARLY_BIRD_HOURS = new Set<number>([5, 6, 7]);
 
 const CLAUDE_POOL_OPENAI_O_SERIES_RE = /(?:^|[^a-z0-9])o[134](?:$|[^a-z0-9])/;
 const ORCHESTRATOR_META_RE = /(?:^|[^a-z0-9])(orchestrator|coordinator)(?:$|[^a-z0-9])/;
@@ -348,10 +790,22 @@ const GENERIC_GEMINI_TIER_TOKENS = new Set([
   'pro', 'flash', 'ultra', 'nano', 'lite', 'default', 'exp', 'preview', 'trial',
   'high', 'low', 'medium', 'minimal', 'max', 'thinking',
 ]);
+const UUID_DB_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(?:db|pb)$/i;
+
+const wordTokenRegexCache = new Map<string, RegExp>();
+const poolMatchMemoCache = new Map<string, boolean>();
 
 function matchesWordBoundedToken(token: string, haystack: string): boolean {
-  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`).test(haystack);
+  let re = wordTokenRegexCache.get(token);
+  if (!re) {
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    re = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`);
+    if (wordTokenRegexCache.size >= 1024) {
+      wordTokenRegexCache.clear();
+    }
+    wordTokenRegexCache.set(token, re);
+  }
+  return re.test(haystack);
 }
 
 function matchesStandalonePoolToken(poolKey: string, haystack: string, compactHaystack: string): boolean {
@@ -380,7 +834,7 @@ function matchesStandalonePoolToken(poolKey: string, haystack: string, compactHa
 }
 
 /**
- * 与前端 QuotaEquivalenceCalculator / usage-cycles.ts 1:1 对齐的模型-配额池匹配器。
+ * 与前端 QuotaEquivalenceCalculator / usage-cycles.ts 1:1 对齐的模型-配额池匹配器（带正则与结果缓存）。
  */
 export function modelMatchesInsightQuotaPool(
   poolKey: string,
@@ -389,62 +843,253 @@ export function modelMatchesInsightQuotaPool(
 ): boolean {
   const haystack = (modelName ?? '').toLowerCase();
   if (!haystack.trim()) return false;
-  if (ORCHESTRATOR_META_RE.test(haystack)) return false;
-
   const fk = poolKey.trim().toLowerCase();
-  if (!fk || fk === 'all') return true;
+  const incKey = hints?.includedSubfamilies?.length ? hints.includedSubfamilies.join(',') : '';
+  const excKey = hints?.excludedSubfamilies?.length ? hints.excludedSubfamilies.join(',') : '';
+  const memoKey = `${fk}|${incKey}|${excKey}|${haystack}`;
+  const cached = poolMatchMemoCache.get(memoKey);
+  if (cached !== undefined) return cached;
 
-  const compactHaystack = haystack.replace(/[^a-z0-9]+/g, '');
-  for (const sub of hints?.excludedSubfamilies ?? []) {
-    if (matchesStandalonePoolToken(sub, haystack, compactHaystack)) return false;
-  }
-  for (const sub of hints?.includedSubfamilies ?? []) {
-    if (matchesStandalonePoolToken(sub, haystack, compactHaystack)) return true;
+  let matched: boolean;
+  if (ORCHESTRATOR_META_RE.test(haystack)) {
+    matched = false;
+  } else if (!fk || fk === 'all') {
+    matched = true;
+  } else {
+    const compactHaystack = haystack.replace(/[^a-z0-9]+/g, '');
+    let decided: boolean | undefined;
+    for (const sub of hints?.excludedSubfamilies ?? []) {
+      if (matchesStandalonePoolToken(sub, haystack, compactHaystack)) {
+        decided = false;
+        break;
+      }
+    }
+    if (decided === undefined) {
+      for (const sub of hints?.includedSubfamilies ?? []) {
+        if (matchesStandalonePoolToken(sub, haystack, compactHaystack)) {
+          decided = true;
+          break;
+        }
+      }
+    }
+    if (decided !== undefined) {
+      matched = decided;
+    } else if (fk === 'gemini') {
+      matched =
+        haystack.includes('gemini') &&
+        !haystack.includes('argon') &&
+        !haystack.includes('carbon') &&
+        !haystack.includes('claude') &&
+        !haystack.includes('gpt') &&
+        !haystack.includes('openai');
+    } else if (fk === 'claude') {
+      matched =
+        haystack.includes('claude') ||
+        haystack.includes('sonnet') ||
+        haystack.includes('opus') ||
+        haystack.includes('haiku') ||
+        haystack.includes('gpt') ||
+        haystack.includes('openai') ||
+        CLAUDE_POOL_OPENAI_O_SERIES_RE.test(haystack);
+    } else {
+      matched = matchesStandalonePoolToken(fk, haystack, compactHaystack);
+    }
   }
 
-  if (fk === 'gemini') {
-    return (
-      haystack.includes('gemini') &&
-      !haystack.includes('argon') &&
-      !haystack.includes('carbon') &&
-      !haystack.includes('claude') &&
-      !haystack.includes('gpt') &&
-      !haystack.includes('openai')
-    );
+  if (poolMatchMemoCache.size >= 4096) {
+    poolMatchMemoCache.clear();
   }
-  if (fk === 'claude') {
-    return (
-      haystack.includes('claude') ||
-      haystack.includes('sonnet') ||
-      haystack.includes('opus') ||
-      haystack.includes('haiku') ||
-      haystack.includes('gpt') ||
-      haystack.includes('openai') ||
-      CLAUDE_POOL_OPENAI_O_SERIES_RE.test(haystack)
-    );
+  poolMatchMemoCache.set(memoKey, matched);
+  return matched;
+}
+
+export interface EventCacheAndCostMetrics {
+  cache_read_saved_usd: number;
+  cache_write_premium_usd: number;
+  cache_saved_usd: number;
+  input_usd: number;
+  output_usd: number;
+  cache_read_usd: number;
+  cache_write_usd: number;
+}
+
+function resolveEffectivePriceForEvent(
+  unitPrice: { input?: unknown; output?: unknown; cached?: unknown; cacheWrite?: unknown; contextTiers?: unknown } | null | undefined,
+  promptTokens?: number,
+): { inputRate: number; outputRate: number; cachedRate: number; writeRate: number } | null {
+  if (!unitPrice || typeof unitPrice !== 'object') return null;
+  let effective: any = unitPrice;
+  if (Array.isArray(unitPrice.contextTiers) && unitPrice.contextTiers.length > 0 && typeof promptTokens === 'number' && promptTokens > 0) {
+    effective = resolveContextTierPricing(unitPrice as ApiPricing, promptTokens);
   }
-  return matchesStandalonePoolToken(fk, haystack, compactHaystack);
+  const inputRate = typeof effective.input === 'number' && Number.isFinite(effective.input) ? effective.input : NaN;
+  const outputRate = typeof effective.output === 'number' && Number.isFinite(effective.output) ? effective.output : 0;
+  const cachedRate = typeof effective.cached === 'number' && Number.isFinite(effective.cached) ? effective.cached : NaN;
+  const writeRate = typeof effective.cacheWrite === 'number' && Number.isFinite(effective.cacheWrite) ? effective.cacheWrite : inputRate;
+  return { inputRate, outputRate, cachedRate, writeRate };
 }
 
 /**
- * 从锁定单价计算单条事件的保守缓存节省美元金额（扣除缓存写入溢价，下限为 0）。
+ * 计算单条事件的四项美元成本解剖与缓存读取毛省/写入溢价（自动适配 >200K 长上下文阶梯价）。
+ */
+export function computeEventCacheMetrics(
+  inputTokens: number,
+  outputTokens: number,
+  cachedTokens: number,
+  cacheWriteTokens: number,
+  unitPrice: { input?: unknown; output?: unknown; cached?: unknown; cacheWrite?: unknown; contextTiers?: unknown } | null | undefined,
+  lockedUsd?: number | null,
+): EventCacheAndCostMetrics {
+  const promptTokens = Math.max(0, inputTokens) + Math.max(0, cachedTokens) + Math.max(0, cacheWriteTokens);
+  const rates = resolveEffectivePriceForEvent(unitPrice, promptTokens);
+  if (!rates || !Number.isFinite(rates.inputRate)) {
+    return {
+      cache_read_saved_usd: 0,
+      cache_write_premium_usd: 0,
+      cache_saved_usd: 0,
+      input_usd: 0,
+      output_usd: 0,
+      cache_read_usd: 0,
+      cache_write_usd: 0,
+    };
+  }
+  const { inputRate, outputRate, cachedRate, writeRate } = rates;
+  const readSaved =
+    Number.isFinite(cachedRate) && cachedTokens > 0 && inputRate > cachedRate
+      ? (cachedTokens * (inputRate - cachedRate)) / 1_000_000
+      : 0;
+  const writePremium =
+    cacheWriteTokens > 0 && Number.isFinite(writeRate) && writeRate > inputRate
+      ? (cacheWriteTokens * (writeRate - inputRate)) / 1_000_000
+      : 0;
+  const rawInputUsd = Math.max(0, inputTokens) * Math.max(0, inputRate) / 1_000_000;
+  const rawOutputUsd = Math.max(0, outputTokens) * Math.max(0, outputRate) / 1_000_000;
+  const rawCacheReadUsd = Number.isFinite(cachedRate) ? Math.max(0, cachedTokens) * Math.max(0, cachedRate) / 1_000_000 : 0;
+  const rawCacheWriteUsd = Number.isFinite(writeRate) ? Math.max(0, cacheWriteTokens) * Math.max(0, writeRate) / 1_000_000 : 0;
+  const rawSum = rawInputUsd + rawOutputUsd + rawCacheReadUsd + rawCacheWriteUsd;
+  const scale = typeof lockedUsd === 'number' && Number.isFinite(lockedUsd) && lockedUsd >= 0 && rawSum > 1e-12
+    ? lockedUsd / rawSum
+    : 1;
+  return {
+    cache_read_saved_usd: readSaved,
+    cache_write_premium_usd: writePremium,
+    cache_saved_usd: Math.max(0, readSaved - writePremium),
+    input_usd: rawInputUsd * scale,
+    output_usd: rawOutputUsd * scale,
+    cache_read_usd: rawCacheReadUsd * scale,
+    cache_write_usd: rawCacheWriteUsd * scale,
+  };
+}
+
+/**
+ * 从锁定单价计算单条事件的保守缓存节省美元金额（扣除缓存写入溢价，下限为 0；支持长上下文阶梯价）。
  */
 export function computeEventCacheSavedUsd(
   cachedTokens: number,
   cacheWriteTokens: number,
-  unitPrice: { input?: unknown; cached?: unknown; cacheWrite?: unknown } | null | undefined,
+  unitPrice: { input?: unknown; cached?: unknown; cacheWrite?: unknown; contextTiers?: unknown } | null | undefined,
+  promptTokens?: number,
 ): number {
-  if (!unitPrice || typeof unitPrice !== 'object') return 0;
-  const inputRate = typeof unitPrice.input === 'number' && Number.isFinite(unitPrice.input) ? unitPrice.input : NaN;
-  const cachedRate = typeof unitPrice.cached === 'number' && Number.isFinite(unitPrice.cached) ? unitPrice.cached : NaN;
-  if (!Number.isFinite(inputRate) || !Number.isFinite(cachedRate) || cachedTokens <= 0) return 0;
-  if (inputRate <= cachedRate) return 0;
-  const grossSaved = (cachedTokens * (inputRate - cachedRate)) / 1_000_000;
-  const writeRate = typeof unitPrice.cacheWrite === 'number' && Number.isFinite(unitPrice.cacheWrite) ? unitPrice.cacheWrite : inputRate;
-  const writePremium = cacheWriteTokens > 0 && writeRate > inputRate
-    ? (cacheWriteTokens * (writeRate - inputRate)) / 1_000_000
-    : 0;
+  const effPrompt = promptTokens ?? Math.max(0, cachedTokens) + Math.max(0, cacheWriteTokens);
+  const rates = resolveEffectivePriceForEvent(unitPrice, effPrompt);
+  if (!rates || !Number.isFinite(rates.inputRate) || !Number.isFinite(rates.cachedRate) || cachedTokens <= 0) return 0;
+  if (rates.inputRate <= rates.cachedRate) return 0;
+  const grossSaved = (cachedTokens * (rates.inputRate - rates.cachedRate)) / 1_000_000;
+  const writePremium =
+    cacheWriteTokens > 0 && Number.isFinite(rates.writeRate) && rates.writeRate > rates.inputRate
+      ? (cacheWriteTokens * (rates.writeRate - rates.inputRate)) / 1_000_000
+      : 0;
   return Math.max(0, grossSaved - writePremium);
+}
+
+/**
+ * 固定内存对数分段 TTFT 直方图：小样本 (<512) 保持精确数组，大样本自动无缝转入 238 桶 Uint32Array，零时间截断偏差。
+ */
+export class LogTtftHistogram {
+  private static readonly EXACT_THRESHOLD = 512;
+  // Segments: [0..2s @ 0.05s = 40], [2..10s @ 0.2s = 40], [10..60s @ 1s = 50], [60..600s @ 5s = 108] -> 238 buckets
+  private static readonly BUCKET_COUNT = 238;
+
+  private exact: number[] | null = [];
+  private buckets: Uint32Array | null = null;
+  private _count = 0;
+  private _sum = 0;
+
+  private static bucketIndexFor(sec: number): number {
+    const clamped = Math.max(0, Math.min(MAX_VALID_TTFT_SECONDS, sec));
+    if (clamped < 2) return Math.min(39, Math.floor(clamped / 0.05));
+    if (clamped < 10) return 40 + Math.min(39, Math.floor((clamped - 2) / 0.2));
+    if (clamped < 60) return 80 + Math.min(49, Math.floor((clamped - 10) / 1));
+    return 130 + Math.min(107, Math.floor((clamped - 60) / 5));
+  }
+
+  private static bucketBounds(idx: number): [number, number] {
+    if (idx < 40) return [idx * 0.05, (idx + 1) * 0.05];
+    if (idx < 80) {
+      const k = idx - 40;
+      return [2 + k * 0.2, 2 + (k + 1) * 0.2];
+    }
+    if (idx < 130) {
+      const k = idx - 80;
+      return [10 + k, 10 + k + 1];
+    }
+    const k = idx - 130;
+    return [60 + k * 5, Math.min(MAX_VALID_TTFT_SECONDS, 60 + (k + 1) * 5)];
+  }
+
+  public get count(): number {
+    return this._count;
+  }
+
+  public get sum(): number {
+    return this._sum;
+  }
+
+  public add(sec: number): void {
+    if (!Number.isFinite(sec) || sec <= 0 || sec > MAX_VALID_TTFT_SECONDS) return;
+    this._count += 1;
+    this._sum += sec;
+    if (this.exact !== null) {
+      if (this.exact.length < LogTtftHistogram.EXACT_THRESHOLD) {
+        this.exact.push(sec);
+        return;
+      }
+      const arr = new Uint32Array(LogTtftHistogram.BUCKET_COUNT);
+      for (const v of this.exact) {
+        arr[LogTtftHistogram.bucketIndexFor(v)]! += 1;
+      }
+      this.exact = null;
+      this.buckets = arr;
+    }
+    this.buckets![LogTtftHistogram.bucketIndexFor(sec)]! += 1;
+  }
+
+  public quantile(q: number): number | null {
+    if (this._count === 0) return null;
+    const clampedQ = Math.max(0, Math.min(1, q));
+    if (this.exact !== null) {
+      const sorted = [...this.exact].sort((a, b) => a - b);
+      if (sorted.length === 1) return sorted[0]!;
+      const pos = clampedQ * (sorted.length - 1);
+      const lo = Math.floor(pos);
+      const hi = Math.ceil(pos);
+      if (lo === hi) return sorted[lo]!;
+      return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (pos - lo);
+    }
+    const targetRank = clampedQ * this._count;
+    let cum = 0;
+    for (let i = 0; i < LogTtftHistogram.BUCKET_COUNT; i++) {
+      const c = this.buckets![i]!;
+      if (c === 0) continue;
+      if (cum + c >= targetRank) {
+        const [lo, hi] = LogTtftHistogram.bucketBounds(i);
+        const frac = Math.max(0, Math.min(1, (targetRank - cum) / c));
+        return lo + (hi - lo) * frac;
+      }
+      cum += c;
+    }
+    return MAX_VALID_TTFT_SECONDS;
+  }
 }
 
 export function resolveInsightsWindowBounds(
@@ -464,23 +1109,148 @@ export function resolveInsightsWindowBounds(
   return { startSec, endExclusiveSec, startDate: formatLocalDate(startDay), endDate };
 }
 
+export function matchesInsightAccountFilter(
+  accountId: string,
+  accountEmailLower: string,
+  filterAccountId: string,
+  filterAccountEmailLower: string,
+): boolean {
+  if (filterAccountId === 'all' && !filterAccountEmailLower) return true;
+  if (filterAccountId === 'unattributed') {
+    return !accountId && !accountEmailLower;
+  }
+  if (filterAccountId && filterAccountId !== 'all' && accountId && accountId === filterAccountId) {
+    return true;
+  }
+  const targetEmail = filterAccountEmailLower || (filterAccountId.includes('@') ? filterAccountId.toLowerCase() : '');
+  if (targetEmail && accountEmailLower && accountEmailLower === targetEmail) {
+    return true;
+  }
+  return false;
+}
+
+export function matchesInsightEnvironmentFilter(
+  envKind: 'local' | 'ssh',
+  envId: string,
+  filterEnvId: string,
+): boolean {
+  if (filterEnvId === 'all') return true;
+  if (filterEnvId === 'local') return envKind === 'local';
+  if (filterEnvId === 'ssh') return envKind === 'ssh';
+  return envId === filterEnvId;
+}
+
+export function normalizeInsightBaseModel(rawModel: string): string {
+  const raw = String(rawModel ?? '').trim();
+  if (!raw) return CANONICAL_UNKNOWN_MODEL;
+  const hydrated = resolveDatabaseModelFullName(raw, null);
+  const stripped = hydrated.replace(THINKING_EFFORT_SUFFIX_RE, '').trim();
+  return stripped || hydrated || raw;
+}
+
+export function resolveInsightThinkingEffort(
+  rawEffort: string | undefined,
+  rawModel: string,
+): ThinkingEffortLevel | null {
+  return normalizeThinkingEffort(rawEffort) ?? (rawModel ? extractThinkingEffort(rawModel) ?? null : null);
+}
+
+export function resolveSessionKey(
+  ev: Pick<InsightEventSample, 'trajectory_id' | 'db_file' | 'source_id'>,
+): string | null {
+  const tid = typeof ev.trajectory_id === 'string' ? ev.trajectory_id.trim().toLowerCase() : '';
+  if (tid) return `traj:${tid}`;
+  const dbLower = typeof ev.db_file === 'string' ? ev.db_file.trim().toLowerCase() : '';
+  if (dbLower === 'token_usage_archive.db') return null;
+  const uuidMatch = dbLower.match(UUID_DB_RE);
+  if (uuidMatch?.[1]) return `local:${uuidMatch[1]}`;
+  const src = typeof ev.source_id === 'string' ? ev.source_id.trim() : '';
+  if (src) return `src:${src}`;
+  return null;
+}
+
+export function buildShortModelName(displayName: string): string {
+  const clean = (displayName || '').trim();
+  if (!clean) return '—';
+  // Explicit collision-free rules for popular model families
+  const claudeMatch = clean.match(/^Claude\s+((?:Sonnet|Opus|Haiku)\s+[0-9]+(?:\.[0-9]+)?(?:\s+[A-Za-z0-9-]+)?)/i);
+  if (claudeMatch?.[1]) return claudeMatch[1].trim();
+  const geminiMatch = clean.match(/^Gemini\s+([0-9]+(?:\.[0-9]+)?\s+[A-Za-z][A-Za-z0-9-]*)/i);
+  if (geminiMatch?.[1]) return geminiMatch[1].trim();
+  const gptMatch = clean.match(/^(GPT-[0-9A-Za-z.]+)(?:\s+(Mini|Nano|Turbo|Pro|Codex))?/i);
+  if (gptMatch?.[1]) {
+    if (gptMatch[2] && gptMatch[2].toLowerCase() !== 'codex') {
+      return `${gptMatch[1]} ${gptMatch[2]}`;
+    }
+    return gptMatch[1];
+  }
+  if (clean.length <= 14) return clean;
+  const withoutVendor = clean.replace(/^(?:Claude|Gemini|Google|OpenAI|Anthropic)\s+/i, '').trim();
+  if (withoutVendor && withoutVendor.length <= 14) return withoutVendor;
+  const base = withoutVendor || clean;
+  return base.length <= 14 ? base : `${base.slice(0, 13)}…`;
+}
+
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-function weekKeyFromSec(sec: number): { key: string; label: string } {
-  const d = new Date(sec * 1000);
-  const day = d.getDay(); // 0=Sun..6=Sat
-  const diffToMon = (day + 6) % 7;
-  const monday = new Date(d.getFullYear(), d.getMonth(), d.getDate() - diffToMon);
-  const key = `${monday.getFullYear()}-${pad2(monday.getMonth() + 1)}-${pad2(monday.getDate())}`;
-  return { key, label: `${pad2(monday.getMonth() + 1)}-${pad2(monday.getDate())}` };
+interface LocalDateTimeParts {
+  year: number;
+  month: number;
+  day: number;
+  dow: number; // 0=Sun..6=Sat
+  hour: number;
+  dayKey: string;
+  dayLabel: string;
+  weekKey: string;
+  weekLabel: string;
+  monthKey: string;
+  bucketStartMinute: number;
 }
 
-function monthKeyFromSec(sec: number): { key: string; label: string } {
-  const d = new Date(sec * 1000);
-  const key = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
-  return { key, label: key };
+function createQuarterDateTimeResolver() {
+  const cache = new Map<number, LocalDateTimeParts>();
+  return (sec: number): LocalDateTimeParts & { minute: number } => {
+    const q = Math.floor(sec / 900);
+    let base = cache.get(q);
+    if (!base) {
+      const qSec = q * 900;
+      const d = new Date(qSec * 1000);
+      const year = d.getFullYear();
+      const month = d.getMonth() + 1;
+      const day = d.getDate();
+      const dow = d.getDay();
+      const hour = d.getHours();
+      const dayKey = `${year}-${pad2(month)}-${pad2(day)}`;
+      const dayLabel = `${pad2(month)}-${pad2(day)}`;
+      const diffToMon = (dow + 6) % 7;
+      const monday = new Date(year, month - 1, day - diffToMon);
+      const weekKey = `${monday.getFullYear()}-${pad2(monday.getMonth() + 1)}-${pad2(monday.getDate())}`;
+      const weekLabel = `${pad2(monday.getMonth() + 1)}-${pad2(monday.getDate())}`;
+      const monthKey = `${year}-${pad2(month)}`;
+      base = {
+        year,
+        month,
+        day,
+        dow,
+        hour,
+        dayKey,
+        dayLabel,
+        weekKey,
+        weekLabel,
+        monthKey,
+        bucketStartMinute: d.getMinutes(),
+      };
+      if (cache.size >= 32_768) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
+      cache.set(q, base);
+    }
+    const offsetMin = Math.max(0, Math.min(14, Math.floor((sec - q * 900) / 60)));
+    return { ...base, minute: (base.bucketStartMinute + offsetMin) % 60 };
+  };
 }
 
 function dayKeyFromSec(sec: number): { key: string; label: string } {
@@ -490,18 +1260,24 @@ function dayKeyFromSec(sec: number): { key: string; label: string } {
 }
 
 function round2(n: number): number {
-  return Math.round(n * 100) / 100;
+  const r = Math.round(n * 100) / 100;
+  return Object.is(r, -0) ? 0 : r;
 }
 
 function round1(n: number): number {
-  return Math.round(n * 10) / 10;
+  const r = Math.round(n * 10) / 10;
+  return Object.is(r, -0) ? 0 : r;
 }
 
-function median(values: number[]): number | null {
+function quantileFromNumbers(values: number[], q: number): number | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+  if (sorted.length === 1) return sorted[0]!;
+  const pos = Math.max(0, Math.min(1, q)) * (sorted.length - 1);
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  if (lo === hi) return sorted[lo]!;
+  return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (pos - lo);
 }
 
 function formatCompactTokens(tokens: number): string {
@@ -517,43 +1293,83 @@ function formatUsd(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
-function normalizeModelBase(rawModel: string): string {
-  const stripped = (rawModel || '').replace(THINKING_EFFORT_SUFFIX_RE, '').trim();
-  return stripped || rawModel || 'unknown';
-}
-
 function resolveDisplayModelName(baseModel: string): string {
   return getEffectiveModelDisplayName(baseModel) || baseModel;
 }
 
-function computeStreaks(sortedDates: string[], todayDate: string): { longest: number; current: number } {
-  if (sortedDates.length === 0) return { longest: 0, current: 0 };
-  const toDayNum = (iso: string): number => {
-    const parts = iso.split('-').map(Number);
-    return Math.floor(Date.UTC(parts[0]!, (parts[1]! - 1), parts[2]!) / 86_400_000);
+function isoDateToDayNum(iso: string): number {
+  const parts = iso.split('-').map(Number);
+  if (parts.length !== 3 || !parts.every(Number.isFinite)) return Number.NaN;
+  return Math.floor(Date.UTC(parts[0]!, parts[1]! - 1, parts[2]!) / 86_400_000);
+}
+
+function prevIsoDate(iso: string): string {
+  const parts = iso.split('-').map(Number);
+  if (parts.length !== 3 || !parts.every(Number.isFinite)) return '';
+  const d = new Date(Date.UTC(parts[0]!, parts[1]! - 1, parts[2]! - 1));
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+}
+
+function computeStreaks(
+  dates: readonly string[],
+  todayDate: string,
+  allDatesForCurrent?: readonly string[],
+): { longest: number; current: number; longestRange: StreakDateRange | null } {
+  const normalizeSorted = (raw: readonly string[]): Array<{ date: string; num: number }> => {
+    const seen = new Map<number, string>();
+    for (const d of raw) {
+      const n = isoDateToDayNum(d);
+      if (Number.isFinite(n) && !seen.has(n)) seen.set(n, d);
+    }
+    return [...seen.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([num, date]) => ({ date, num }));
   };
-  const nums = sortedDates.map(toDayNum);
-  let longest = 1;
-  let run = 1;
-  for (let i = 1; i < nums.length; i++) {
-    if (nums[i]! === nums[i - 1]! + 1) {
-      run += 1;
-      if (run > longest) longest = run;
-    } else if (nums[i]! > nums[i - 1]! + 1) {
-      run = 1;
+
+  const inRange = normalizeSorted(dates);
+  let longest = 0;
+  let longestRange: StreakDateRange | null = null;
+  if (inRange.length > 0) {
+    longest = 1;
+    let run = 1;
+    let runStartIdx = 0;
+    longestRange = { start: inRange[0]!.date, end: inRange[0]!.date, days: 1 };
+    for (let i = 1; i < inRange.length; i++) {
+      if (inRange[i]!.num === inRange[i - 1]!.num + 1) {
+        run += 1;
+        if (run >= longest) {
+          longest = run;
+          longestRange = { start: inRange[runStartIdx]!.date, end: inRange[i]!.date, days: run };
+        }
+      } else {
+        run = 1;
+        runStartIdx = i;
+      }
     }
   }
-  const todayNum = toDayNum(todayDate);
-  const lastNum = nums[nums.length - 1]!;
+
+  const todayNum = isoDateToDayNum(todayDate);
+  const currentSource = allDatesForCurrent && allDatesForCurrent.length > 0
+    ? normalizeSorted(allDatesForCurrent)
+    : inRange;
+  // Exclude future dates > todayNum to prevent clock-skew pollution
+  const eligible = Number.isFinite(todayNum)
+    ? currentSource.filter(item => item.num <= todayNum)
+    : currentSource;
+
   let current = 0;
-  if (todayNum - lastNum <= 1) {
-    current = 1;
-    for (let i = nums.length - 2; i >= 0; i--) {
-      if (nums[i]! === nums[i + 1]! - 1) current += 1;
-      else break;
+  if (eligible.length > 0 && Number.isFinite(todayNum)) {
+    const lastNum = eligible[eligible.length - 1]!.num;
+    const gap = todayNum - lastNum;
+    if (gap >= 0 && gap <= 1) {
+      current = 1;
+      for (let i = eligible.length - 2; i >= 0; i--) {
+        if (eligible[i]!.num === eligible[i + 1]!.num - 1) current += 1;
+        else break;
+      }
     }
   }
-  return { longest, current };
+  return { longest, current, longestRange };
 }
 
 function downsampleSparkline(values: number[], maxPoints = 20): number[] {
@@ -575,9 +1391,15 @@ function formatHourWindow(hour: number): string {
   return `${pad2(hour)}:00–${pad2(next)}:00`;
 }
 
+function formatFlowWindow(startHour: number): string {
+  const endHour = (startHour + 3) % 24;
+  const endStr = endHour === 0 ? '24:00' : `${pad2(endHour)}:00`;
+  return `${pad2(startHour)}:00–${endStr}`;
+}
+
 function normalizeSubscriptionTierLabel(raw: string): string {
   const clean = (raw || '').trim();
-  if (!clean) return 'STANDARD';
+  if (!clean) return 'UNKNOWN';
   const upper = clean.toUpperCase();
   if (upper.includes('ULTRA')) return 'ULTRA';
   if (upper.includes('ENTERPRISE')) return 'ENTERPRISE';
@@ -586,18 +1408,134 @@ function normalizeSubscriptionTierLabel(raw: string): string {
   return upper;
 }
 
+function anonymizeSnapshotKey(rawKey: string): string {
+  return createHash('sha256').update(rawKey).digest('hex').slice(0, 16);
+}
+
+function windowPriority(w: QuotaCycleWindowKind): number {
+  if (w === '5h') return 0;
+  if (w === 'daily') return 1;
+  return 2;
+}
+
+/** Largest Remainder Method closure so shares of a non-empty bucket sum to exactly 100.0% at 0.1% precision. */
+function allocateClosedSharesTenths(entries: Array<{ key: string; value: number }>): Record<string, number> {
+  const total = entries.reduce((acc, e) => acc + Math.max(0, e.value), 0);
+  if (total <= 0) return {};
+  const scaled = entries
+    .filter(e => e.value > 0)
+    .map(e => {
+      const exact = (e.value / total) * 1000;
+      const floor = Math.floor(exact);
+      return { key: e.key, floor, rem: exact - floor };
+    });
+  let remainder = 1000 - scaled.reduce((acc, item) => acc + item.floor, 0);
+  const byRem = [...scaled].sort((a, b) => b.rem - a.rem || a.key.localeCompare(b.key));
+  for (let i = 0; i < byRem.length && remainder > 0; i++) {
+    byRem[i]!.floor += 1;
+    remainder -= 1;
+  }
+  const out: Record<string, number> = {};
+  for (const item of scaled) {
+    out[item.key] = item.floor / 10;
+  }
+  return out;
+}
+
+function ramp(val: number, low: number, high: number): number {
+  return Math.max(0, Math.min(100, ((val - low) / Math.max(1e-6, high - low)) * 100));
+}
+
 interface ActiveCycleMatcher {
   snapshot: QuotaCycleSnapshotRow;
   accountId: string;
   accountEmailLower: string;
+  accountScopeKey: string;
   poolUsd: number;
+  poolCacheReadSavedUsd: number;
+  poolCacheWritePremiumUsd: number;
   poolTokens: number;
+  poolPricedTokens: number;
   poolInputTokens: number;
   poolCacheReadTokens: number;
   poolCacheWriteTokens: number;
   hasUnpriced: boolean;
   hasPriced: boolean;
 }
+
+interface InternalComputeBucket {
+  key: string;
+  label: string;
+  usd: number;
+  cacheReadSavedUsd: number;
+  cacheWritePremiumUsd: number;
+  tokens: number;
+  pricedTokens: number;
+  requests: number;
+}
+
+interface InternalModelTotals {
+  tokens: number;
+  pricedTokens: number;
+  outputTokens: number;
+  requests: number;
+  usd: number;
+  cached: number;
+  cacheWrite: number;
+  uncachedInput: number;
+  prompt: number;
+  sshTokens: number;
+  nightRequests: number;
+  effortDeep: number;
+  effortMedium: number;
+  effortLight: number;
+  effortUntagged: number;
+  speedTracker: WeightedSpeedTracker;
+  ttftHist: LogTtftHistogram;
+}
+
+interface InternalSessionEvent {
+  ts: number;
+  gen: number;
+  model: string;
+  effort: ThinkingEffortLevel | null;
+  promptTokens: number;
+  cachedTokens: number;
+  cacheWriteTokens: number;
+}
+
+interface InternalSession {
+  turns: number;
+  tokens: number;
+  usd: number;
+  promptTokens: number;
+  cachedTokens: number;
+  firstTs: number;
+  lastTs: number;
+  envKind: 'local' | 'ssh';
+  isWeekend: boolean;
+  modelTokens: Map<string, number>;
+  events: InternalSessionEvent[];
+}
+
+interface InternalDailyRow {
+  date: string;
+  requests: number;
+  tokens: number;
+  modelTokens: Map<string, number>;
+}
+
+interface InternalMonthlyEvo {
+  month: string;
+  tokens: number;
+  requests: number;
+  cached: number;
+  prompt: number;
+  deepEffortRequests: number;
+  modelTokens: Map<string, number>;
+}
+
+const MAX_STORED_EVENTS_PER_SESSION = 512;
 
 /**
  * 单趟流式洞察聚合器：可在 Worker 线程内以 O(buckets + sessions) 低内存完成超大账本聚合。
@@ -616,53 +1554,125 @@ export class InsightsAccumulator {
   private readonly filterEnvId: string;
   private readonly granularity: 'day' | 'week' | 'month';
   private readonly trendGranularity: 'week' | 'month';
+  private readonly resolveDateTime = createQuarterDateTimeResolver();
 
   private readonly availableYears = new Set<number>();
   private hasAnySshData = false;
+  private readonly allFilteredDates = new Set<string>();
 
   private totalRequests = 0;
+  private promptRequests = 0;
   private totalTokens = 0;
   private totalInputTokens = 0;
   private totalOutputTokens = 0;
   private totalCachedTokens = 0;
   private totalCacheWriteTokens = 0;
   private totalUsd = 0;
-  private totalCacheSavedUsd = 0;
+  private totalCacheReadSavedUsd = 0;
+  private totalCacheWritePremiumUsd = 0;
+  private totalInputUsd = 0;
+  private totalOutputUsd = 0;
+  private totalCacheReadUsd = 0;
+  private totalCacheWriteUsd = 0;
+  private hasAnyCostBreakdown = false;
+
+  private pricedRequests = 0;
+  private unpricedRequests = 0;
+  private pricedTokens = 0;
+  private unpricedTokens = 0;
+  private readonly unpricedModels = new Set<string>();
+
+  private consumerTokens = 0;
+  private enterpriseVertexTokens = 0;
+  private consumerUsd = 0;
+  private enterpriseVertexUsd = 0;
+
   private highCacheHitRequests = 0;
   private minTs = Infinity;
   private maxTs = 0;
 
-  private readonly computeBuckets = new Map<string, ComputeValueBucket>();
-  private readonly dailyMap = new Map<string, CodingRhythmDayBucket>();
-  private readonly modelTotals = new Map<string, { tokens: number; requests: number; usd: number; cached: number; prompt: number; speedOutput: number; speedDur: number; speedSamples: number; ttfts: number[] }>();
-  private readonly modelTrendBuckets = new Map<string, { label: string; total: number; byModel: Map<string, number> }>();
+  private readonly promptSizeCounts: Record<PromptSizeBucket['id'], { requests: number; tokens: number }> = {
+    le_32k: { requests: 0, tokens: 0 },
+    '32k_100k': { requests: 0, tokens: 0 },
+    '100k_200k': { requests: 0, tokens: 0 },
+    gt_200k: { requests: 0, tokens: 0 },
+  };
+
+  private readonly computeBuckets = new Map<string, InternalComputeBucket>();
+  private readonly dailyMap = new Map<string, InternalDailyRow>();
+  private readonly monthlyEvolutionMap = new Map<string, InternalMonthlyEvo>();
+  private readonly modelTotals = new Map<string, InternalModelTotals>();
+  private readonly modelTrendBuckets = new Map<string, { label: string; total: number; requests: number; byModel: Map<string, number> }>();
   private readonly effortMap = new Map<string, { requests: number; tokens: number }>();
-  private readonly cacheBuckets = new Map<string, { label: string; cached: number; prompt: number; requests: number }>();
-  private readonly velocityBuckets = new Map<string, { label: string; speedOutput: number; speedDur: number; sampleCount: number; ttfts: number[] }>();
+  private taggedEffortRequests = 0;
+  private deepEffortRequests = 0;
+  private mediumEffortRequests = 0;
+  private lightEffortRequests = 0;
+  private readonly cacheBuckets = new Map<string, { label: string; cached: number; cacheWrite: number; uncachedInput: number; prompt: number; requests: number }>();
+  private readonly velocityBuckets = new Map<string, { label: string; speedTracker: WeightedSpeedTracker; ttftHist: LogTtftHistogram }>();
 
   private readonly hourlyRequests = new Array<number>(24).fill(0);
   private readonly hourlyTokens = new Array<number>(24).fill(0);
+  private readonly weekdayHourlyRequests = new Array<number>(24).fill(0);
+  private readonly weekendHourlyRequests = new Array<number>(24).fill(0);
   private readonly heatmapRequests: number[][] = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
-  private latestNightMinutes = -1; // 0..359 (00:00..05:59)
-  private latestNightTime: string | null = null;
+  private readonly heatmapTokens: number[][] = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
 
-  private totalSpeedOutput = 0;
-  private totalSpeedDuration = 0;
-  private totalSpeedSamples = 0;
-  private readonly allTtfts: number[] = [];
+  // Weekday vs weekend rich stats
+  private readonly weekdayDates = new Set<string>();
+  private readonly weekendDates = new Set<string>();
+  private weekdayRequests = 0;
+  private weekendRequests = 0;
+  private weekdayDeepEffortRequests = 0;
+  private weekendDeepEffortRequests = 0;
+  private readonly weekdayModelTokens = new Map<string, number>();
+  private readonly weekendModelTokens = new Map<string, number>();
 
-  private readonly sessions = new Map<string, { turns: number; tokens: number; usd: number; lastTs: number; envKind: 'local' | 'ssh'; modelTokens: Map<string, number> }>();
+  // Order-independent late-night (23:00-04:59) & early-bird (05:00-07:59) tracking
+  private readonly dayHourMask = new Map<string, number>();
+  private readonly dayLateDirectCandidates = new Map<string, { offsetMin: number; time: string; date: string; model: string }>();
+  private readonly dayHour4Candidates = new Map<string, { offsetMin: number; minOfDay: number; time: string; date: string; model: string }>();
+  private readonly dayEarlyMorningCandidates = new Map<string, { minOfDay: number; time: string; date: string; model: string }>();
+
+  // Global velocity & TTFT
+  private readonly globalSpeedTracker = new WeightedSpeedTracker();
+  private readonly globalTtftHist = new LogTtftHistogram();
+  private readonly effortSpeed = {
+    standard: { requests: 0, outputTokens: 0, speedTracker: new WeightedSpeedTracker(), ttftHist: new LogTtftHistogram() },
+    deep: { requests: 0, outputTokens: 0, speedTracker: new WeightedSpeedTracker(), ttftHist: new LogTtftHistogram() },
+  };
+  private readonly timeSlots = Array.from({ length: 8 }, (_, idx) => ({
+    slotIndex: idx,
+    label: `${pad2(idx * 3)}–${pad2((idx + 1) * 3)}`,
+    speedTracker: new WeightedSpeedTracker(),
+    ttftHist: new LogTtftHistogram(),
+    modelCounts: new Map<string, number>(),
+  }));
+
+  // Sessions & multi-host footprint
+  private readonly sessions = new Map<string, InternalSession>();
+  private untrackedSessionRequests = 0;
   private localTokens = 0;
   private sshTokens = 0;
   private localRequests = 0;
   private sshRequests = 0;
   private readonly sshHostIds = new Set<string>();
+  private readonly sshModelTokens = new Map<string, number>();
 
+  // Quota cycle matchers (bucketed by account + time bounding box for O(E log S))
   private readonly cycleMatchers: ActiveCycleMatcher[] = [];
+  private readonly matchersByEmail = new Map<string, ActiveCycleMatcher[]>();
+  private readonly matchersByAccountId = new Map<string, ActiveCycleMatcher[]>();
+  private minCycleStartSec = Infinity;
+  private maxCyclePeakSec = 0;
   private totalSnapshotCount = 0;
   private filteredLowSampleCount = 0;
 
-  constructor(options: InsightsQueryOptions = {}, snapshots: readonly QuotaCycleSnapshotRow[] = []) {
+  constructor(
+    options: InsightsQueryOptions = {},
+    snapshots: readonly QuotaCycleSnapshotRow[] = [],
+    preloadedMeta?: InsightsPreloadedMeta,
+  ) {
     this.range = options.range ?? '90d';
     this.nowMs = typeof options.nowMs === 'number' && Number.isFinite(options.nowMs) && options.nowMs > 0
       ? options.nowMs
@@ -680,100 +1690,193 @@ export class InsightsAccumulator {
     this.granularity = this.range === '30d' ? 'day' : this.range === '90d' ? 'week' : 'month';
     this.trendGranularity = this.range === '30d' || this.range === '90d' ? 'week' : 'month';
 
-    for (const snap of snapshots) {
-      if (!this.matchesAccountFilter(snap.account_id, snap.account_email_lower)) continue;
-      if (this.filterEnvId !== 'all') {
-        if (this.filterEnvId === 'local' && snap.environment_kind !== 'local') continue;
-        if (this.filterEnvId === 'ssh' && snap.environment_kind !== 'ssh') continue;
-        if (this.filterEnvId !== 'local' && this.filterEnvId !== 'ssh' && snap.environment_id !== this.filterEnvId) continue;
+    if (preloadedMeta?.availableYears) {
+      for (const y of preloadedMeta.availableYears) {
+        if (Number.isInteger(y) && y >= 2020 && y <= 2100) this.availableYears.add(y);
       }
+    }
+    if (preloadedMeta?.hasAnySshData) {
+      this.hasAnySshData = true;
+    }
+    if (preloadedMeta?.priorActiveDates) {
+      for (const d of preloadedMeta.priorActiveDates) {
+        if (d) this.allFilteredDates.add(d);
+      }
+    }
+
+    // Deduplicate adjacent bucket-boundary fragment snapshots (same account + pool + window within 600s/1800s)
+    const filteredSnaps: QuotaCycleSnapshotRow[] = [];
+    for (const snap of snapshots) {
+      if (!matchesInsightAccountFilter(snap.account_id, snap.account_email_lower, this.filterAccountId, this.filterAccountEmailLower)) {
+        continue;
+      }
+      // Note: official quota pools are account-global across local + SSH; never drop snapshots by env filter
       if (this.startSec !== null && snap.cycle_reset_sec < this.startSec) continue;
       if (snap.cycle_start_sec >= this.endExclusiveSec) continue;
+      filteredSnaps.push(snap);
+    }
+
+    const dedupedSnaps = this.mergeAdjacentFragmentSnapshots(filteredSnaps);
+    for (const snap of dedupedSnaps) {
       this.totalSnapshotCount += 1;
       if (snap.max_used_pct < QUOTA_VALUE_MIN_USED_PCT) {
         this.filteredLowSampleCount += 1;
         continue;
       }
-      this.cycleMatchers.push({
+      const accId = snap.account_id.trim();
+      const accEmail = snap.account_email_lower.trim().toLowerCase();
+      const scopeKey = accEmail ? `e:${accEmail}` : accId ? `i:${accId}` : 'anon';
+      const matcher: ActiveCycleMatcher = {
         snapshot: snap,
-        accountId: snap.account_id.trim(),
-        accountEmailLower: snap.account_email_lower.trim().toLowerCase(),
+        accountId: accId,
+        accountEmailLower: accEmail,
+        accountScopeKey: scopeKey,
         poolUsd: 0,
+        poolCacheReadSavedUsd: 0,
+        poolCacheWritePremiumUsd: 0,
         poolTokens: 0,
+        poolPricedTokens: 0,
         poolInputTokens: 0,
         poolCacheReadTokens: 0,
         poolCacheWriteTokens: 0,
         hasUnpriced: false,
         hasPriced: false,
-      });
+      };
+      this.cycleMatchers.push(matcher);
+      if (snap.cycle_start_sec < this.minCycleStartSec) this.minCycleStartSec = snap.cycle_start_sec;
+      if (snap.peak_observed_at > this.maxCyclePeakSec) this.maxCyclePeakSec = snap.peak_observed_at;
+      if (accEmail) {
+        const list = this.matchersByEmail.get(accEmail) ?? [];
+        list.push(matcher);
+        this.matchersByEmail.set(accEmail, list);
+      }
+      if (accId) {
+        const list = this.matchersByAccountId.get(accId) ?? [];
+        list.push(matcher);
+        this.matchersByAccountId.set(accId, list);
+      }
     }
   }
 
-  private matchesAccountFilter(accountId: string, accountEmailLower: string): boolean {
-    if (this.filterAccountId === 'all' && !this.filterAccountEmailLower) return true;
-    if (this.filterAccountId === 'unattributed') {
-      return !accountId && !accountEmailLower;
+  private mergeAdjacentFragmentSnapshots(snaps: QuotaCycleSnapshotRow[]): QuotaCycleSnapshotRow[] {
+    if (snaps.length <= 1) return snaps;
+    const sorted = [...snaps].sort((a, b) => a.cycle_reset_sec - b.cycle_reset_sec);
+    const out: QuotaCycleSnapshotRow[] = [];
+    for (const snap of sorted) {
+      const gapThreshold = snap.window_kind === '5h' ? 600 : 1800;
+      const scopeA = snap.account_email_lower.trim().toLowerCase() || snap.account_id.trim();
+      let merged = false;
+      for (let i = out.length - 1; i >= 0; i--) {
+        const prev = out[i]!;
+        if (snap.cycle_reset_sec - prev.cycle_reset_sec > gapThreshold) break;
+        const scopeB = prev.account_email_lower.trim().toLowerCase() || prev.account_id.trim();
+        if (
+          scopeA === scopeB &&
+          prev.pool_key === snap.pool_key &&
+          prev.window_kind === snap.window_kind
+        ) {
+          const preferNew = snap.max_used_pct > prev.max_used_pct ||
+            (snap.max_used_pct === prev.max_used_pct && snap.last_observed_at >= prev.last_observed_at);
+          out[i] = {
+            ...(preferNew ? snap : prev),
+            cycle_start_sec: Math.min(prev.cycle_start_sec, snap.cycle_start_sec),
+            first_observed_at: Math.min(prev.first_observed_at, snap.first_observed_at),
+            last_observed_at: Math.max(prev.last_observed_at, snap.last_observed_at),
+            peak_observed_at: snap.min_remaining_pct < prev.min_remaining_pct
+              ? snap.peak_observed_at
+              : prev.min_remaining_pct < snap.min_remaining_pct
+                ? prev.peak_observed_at
+                : Math.max(prev.peak_observed_at, snap.peak_observed_at),
+            min_remaining_pct: Math.min(prev.min_remaining_pct, snap.min_remaining_pct),
+            max_used_pct: Math.max(prev.max_used_pct, snap.max_used_pct),
+            observation_count: prev.observation_count + snap.observation_count,
+          };
+          merged = true;
+          break;
+        }
+      }
+      if (!merged) out.push(snap);
     }
-    if (this.filterAccountId && this.filterAccountId !== 'all' && accountId && accountId === this.filterAccountId) {
-      return true;
-    }
-    const targetEmail = this.filterAccountEmailLower || (this.filterAccountId.includes('@') ? this.filterAccountId.toLowerCase() : '');
-    if (targetEmail && accountEmailLower && accountEmailLower === targetEmail) {
-      return true;
-    }
-    return false;
+    return out;
   }
 
-  private matchesEnvironmentFilter(envKind: 'local' | 'ssh', envId: string): boolean {
-    if (this.filterEnvId === 'all') return true;
-    if (this.filterEnvId === 'local') return envKind === 'local';
-    if (this.filterEnvId === 'ssh') return envKind === 'ssh';
-    return envId === this.filterEnvId;
+  public getMinCycleStartSec(): number | null {
+    return Number.isFinite(this.minCycleStartSec) ? this.minCycleStartSec : null;
   }
 
   public addEvent(ev: InsightEventSample): void {
     if (!Number.isFinite(ev.timestamp) || ev.timestamp <= 0) return;
-    const d = new Date(ev.timestamp * 1000);
-    const year = d.getFullYear();
-    if (year >= 2020 && year <= 2100) {
-      this.availableYears.add(year);
+    const dt = this.resolveDateTime(ev.timestamp);
+    if (dt.year >= 2020 && dt.year <= 2100) {
+      this.availableYears.add(dt.year);
     }
     if (ev.env_kind === 'ssh') {
       this.hasAnySshData = true;
     }
 
-    // First feed quota cycle matchers (cycle_start_sec may precede range start by up to 7d)
-    for (const matcher of this.cycleMatchers) {
-      const snap = matcher.snapshot;
-      if (ev.timestamp < snap.cycle_start_sec || ev.timestamp > snap.peak_observed_at) continue;
-      const sameAccount =
-        (matcher.accountEmailLower && ev.account_email_lower && matcher.accountEmailLower === ev.account_email_lower)
-        || (matcher.accountId && ev.account_id && matcher.accountId === ev.account_id);
-      if (!sameAccount) continue;
-      if (
-        !modelMatchesInsightQuotaPool(snap.pool_key, ev.model, {
-          includedSubfamilies: snap.included_subfamilies,
-          excludedSubfamilies: snap.excluded_subfamilies,
-        })
-      ) {
-        continue;
-      }
-      matcher.poolTokens += ev.total_tokens;
-      matcher.poolInputTokens += ev.input_tokens;
-      matcher.poolCacheReadTokens += ev.cached_tokens;
-      matcher.poolCacheWriteTokens += ev.cache_write_tokens;
-      if (ev.priced) {
-        matcher.poolUsd += ev.usd;
-        matcher.hasPriced = true;
-      } else {
-        matcher.hasUnpriced = true;
-      }
+    const evReadSaved = ev.cache_read_saved_usd !== undefined ? ev.cache_read_saved_usd : ev.cache_saved_usd;
+    const evWritePremium = ev.cache_write_premium_usd !== undefined ? ev.cache_write_premium_usd : 0;
+
+    // 1. Feed bucketed quota cycle matchers (cycle_start_sec may precede range start by up to 7d)
+    if (
+      this.cycleMatchers.length > 0 &&
+      ev.timestamp >= this.minCycleStartSec - 60 &&
+      ev.timestamp <= this.maxCyclePeakSec + 120
+    ) {
+      const emailCandidates = ev.account_email_lower ? this.matchersByEmail.get(ev.account_email_lower) : undefined;
+      const idCandidates = ev.account_id ? this.matchersByAccountId.get(ev.account_id) : undefined;
+      const seenMatchers = emailCandidates && idCandidates ? new Set<ActiveCycleMatcher>() : null;
+      const checkList = (list: ActiveCycleMatcher[] | undefined) => {
+        if (!list) return;
+        for (const matcher of list) {
+          if (seenMatchers) {
+            if (seenMatchers.has(matcher)) continue;
+            seenMatchers.add(matcher);
+          }
+          const snap = matcher.snapshot;
+          const reqStartSec = typeof ev.streaming_duration_seconds === 'number' && Number.isFinite(ev.streaming_duration_seconds) && ev.streaming_duration_seconds > 0
+            ? ev.timestamp - Math.min(ev.streaming_duration_seconds, 120)
+            : ev.timestamp;
+          if (ev.timestamp < snap.cycle_start_sec - 60 || reqStartSec > snap.peak_observed_at) continue;
+          if (
+            !modelMatchesInsightQuotaPool(snap.pool_key, ev.model, {
+              includedSubfamilies: snap.included_subfamilies,
+              excludedSubfamilies: snap.excluded_subfamilies,
+            })
+          ) {
+            continue;
+          }
+          matcher.poolTokens += ev.total_tokens;
+          matcher.poolInputTokens += ev.input_tokens;
+          matcher.poolCacheReadTokens += ev.cached_tokens;
+          matcher.poolCacheWriteTokens += ev.cache_write_tokens;
+          if (ev.priced) {
+            matcher.poolUsd += ev.usd;
+            matcher.poolPricedTokens += ev.total_tokens;
+            matcher.poolCacheReadSavedUsd += evReadSaved;
+            matcher.poolCacheWritePremiumUsd += evWritePremium;
+            matcher.hasPriced = true;
+          } else {
+            matcher.hasUnpriced = true;
+          }
+        }
+      };
+      checkList(emailCandidates);
+      checkList(idCandidates);
     }
 
-    if (!this.matchesAccountFilter(ev.account_id, ev.account_email_lower)) return;
-    if (!this.matchesEnvironmentFilter(ev.env_kind, ev.env_id)) return;
+    if (!matchesInsightAccountFilter(ev.account_id, ev.account_email_lower, this.filterAccountId, this.filterAccountEmailLower)) return;
+    if (!matchesInsightEnvironmentFilter(ev.env_kind, ev.env_id, this.filterEnvId)) return;
+
+    // Record all active dates for this account/env before window cutoff so current_streak is never truncated by 30d/90d
+    this.allFilteredDates.add(dt.dayKey);
+
     if (this.startSec !== null && ev.timestamp < this.startSec) return;
     if (ev.timestamp >= this.endExclusiveSec) return;
+
+    const baseModel = normalizeInsightBaseModel(ev.model);
+    const effort = resolveInsightThinkingEffort(ev.thinking_effort, ev.model);
+    const isDeepEffort = effort !== null && DEEP_THINKING_EFFORTS.has(effort);
 
     this.totalRequests += 1;
     this.totalTokens += ev.total_tokens;
@@ -781,149 +1884,333 @@ export class InsightsAccumulator {
     this.totalOutputTokens += ev.output_tokens;
     this.totalCachedTokens += ev.cached_tokens;
     this.totalCacheWriteTokens += ev.cache_write_tokens;
-    this.totalUsd += ev.usd;
-    this.totalCacheSavedUsd += ev.cache_saved_usd;
+    if (ev.priced) {
+      this.pricedRequests += 1;
+      this.pricedTokens += ev.total_tokens;
+      this.totalUsd += ev.usd;
+      this.totalCacheReadSavedUsd += evReadSaved;
+      this.totalCacheWritePremiumUsd += evWritePremium;
+      if (
+        ev.input_usd !== undefined ||
+        ev.output_usd !== undefined ||
+        ev.cache_read_usd !== undefined ||
+        ev.cache_write_usd !== undefined
+      ) {
+        this.hasAnyCostBreakdown = true;
+        this.totalInputUsd += ev.input_usd ?? 0;
+        this.totalOutputUsd += ev.output_usd ?? 0;
+        this.totalCacheReadUsd += ev.cache_read_usd ?? 0;
+        this.totalCacheWriteUsd += ev.cache_write_usd ?? 0;
+      }
+    } else {
+      this.unpricedRequests += 1;
+      this.unpricedTokens += ev.total_tokens;
+      this.unpricedModels.add(baseModel);
+    }
+
+    if (ev.account_type === 'consumer') {
+      this.consumerTokens += ev.total_tokens;
+      if (ev.priced) this.consumerUsd += ev.usd;
+    } else if (ev.account_type === 'enterprise_vertex') {
+      this.enterpriseVertexTokens += ev.total_tokens;
+      if (ev.priced) this.enterpriseVertexUsd += ev.usd;
+    }
+
     if (ev.timestamp < this.minTs) this.minTs = ev.timestamp;
     if (ev.timestamp > this.maxTs) this.maxTs = ev.timestamp;
 
     const promptTokens = ev.input_tokens + ev.cached_tokens + ev.cache_write_tokens;
-    if (promptTokens > 0 && (ev.cached_tokens / promptTokens) >= 0.75) {
-      this.highCacheHitRequests += 1;
+    if (promptTokens > 0) {
+      this.promptRequests += 1;
+      if ((ev.cached_tokens / promptTokens) * 100 >= CACHE_HIT_TARGET_PCT) {
+        this.highCacheHitRequests += 1;
+      }
+      const pBucketKey: PromptSizeBucket['id'] =
+        promptTokens <= 32_000
+          ? 'le_32k'
+          : promptTokens <= 100_000
+            ? '32k_100k'
+            : promptTokens <= 200_000
+              ? '100k_200k'
+              : 'gt_200k';
+      this.promptSizeCounts[pBucketKey].requests += 1;
+      this.promptSizeCounts[pBucketKey].tokens += promptTokens;
     }
 
-    const bucketInfo = this.granularity === 'day'
-      ? dayKeyFromSec(ev.timestamp)
+    const bucketKey = this.granularity === 'day'
+      ? dt.dayKey
       : this.granularity === 'week'
-        ? weekKeyFromSec(ev.timestamp)
-        : monthKeyFromSec(ev.timestamp);
-    let cb = this.computeBuckets.get(bucketInfo.key);
+        ? dt.weekKey
+        : dt.monthKey;
+    const bucketLabel = this.granularity === 'day'
+      ? dt.dayLabel
+      : this.granularity === 'week'
+        ? dt.weekLabel
+        : dt.monthKey;
+
+    let cb = this.computeBuckets.get(bucketKey);
     if (!cb) {
-      cb = { key: bucketInfo.key, label: bucketInfo.label, usd: 0, cache_saved_usd: 0, gross_usd: 0, tokens: 0, requests: 0 };
-      this.computeBuckets.set(bucketInfo.key, cb);
+      cb = {
+        key: bucketKey,
+        label: bucketLabel,
+        usd: 0,
+        cacheReadSavedUsd: 0,
+        cacheWritePremiumUsd: 0,
+        tokens: 0,
+        pricedTokens: 0,
+        requests: 0,
+      };
+      this.computeBuckets.set(bucketKey, cb);
     }
-    cb.usd += ev.usd;
-    cb.cache_saved_usd += ev.cache_saved_usd;
-    cb.gross_usd += ev.usd + ev.cache_saved_usd;
+    if (ev.priced) {
+      cb.usd += ev.usd;
+      cb.cacheReadSavedUsd += evReadSaved;
+      cb.cacheWritePremiumUsd += evWritePremium;
+      cb.pricedTokens += ev.total_tokens;
+    }
     cb.tokens += ev.total_tokens;
     cb.requests += 1;
 
-    let cacheB = this.cacheBuckets.get(bucketInfo.key);
+    let cacheB = this.cacheBuckets.get(bucketKey);
     if (!cacheB) {
-      cacheB = { label: bucketInfo.label, cached: 0, prompt: 0, requests: 0 };
-      this.cacheBuckets.set(bucketInfo.key, cacheB);
+      cacheB = { label: bucketLabel, cached: 0, cacheWrite: 0, uncachedInput: 0, prompt: 0, requests: 0 };
+      this.cacheBuckets.set(bucketKey, cacheB);
     }
     cacheB.cached += ev.cached_tokens;
+    cacheB.cacheWrite += ev.cache_write_tokens;
+    cacheB.uncachedInput += ev.input_tokens;
     cacheB.prompt += promptTokens;
     cacheB.requests += 1;
 
     // Daily rhythm & 7x24 heatmap
-    const dayKey = dayKeyFromSec(ev.timestamp).key;
-    let dayRow = this.dailyMap.get(dayKey);
+    let dayRow = this.dailyMap.get(dt.dayKey);
     if (!dayRow) {
-      dayRow = { date: dayKey, requests: 0, tokens: 0 };
-      this.dailyMap.set(dayKey, dayRow);
+      dayRow = { date: dt.dayKey, requests: 0, tokens: 0, modelTokens: new Map() };
+      this.dailyMap.set(dt.dayKey, dayRow);
     }
     dayRow.requests += 1;
     dayRow.tokens += ev.total_tokens;
+    dayRow.modelTokens.set(baseModel, (dayRow.modelTokens.get(baseModel) ?? 0) + ev.total_tokens);
 
-    const hour = d.getHours();
-    const dow = d.getDay();
+    // Monthly evolution
+    let moEvo = this.monthlyEvolutionMap.get(dt.monthKey);
+    if (!moEvo) {
+      moEvo = { month: dt.monthKey, tokens: 0, requests: 0, cached: 0, prompt: 0, deepEffortRequests: 0, modelTokens: new Map() };
+      this.monthlyEvolutionMap.set(dt.monthKey, moEvo);
+    }
+    moEvo.tokens += ev.total_tokens;
+    moEvo.requests += 1;
+    moEvo.cached += ev.cached_tokens;
+    moEvo.prompt += promptTokens;
+    if (isDeepEffort) moEvo.deepEffortRequests += 1;
+    moEvo.modelTokens.set(baseModel, (moEvo.modelTokens.get(baseModel) ?? 0) + ev.total_tokens);
+
+    const hour = dt.hour;
+    const dow = dt.dow;
+    const isWeekend = dow === 0 || dow === 6;
     this.hourlyRequests[hour]! += 1;
     this.hourlyTokens[hour]! += ev.total_tokens;
     this.heatmapRequests[dow]![hour]! += 1;
-    if (hour >= 0 && hour < 6) {
-      const mins = hour * 60 + d.getMinutes();
-      if (mins > this.latestNightMinutes) {
-        this.latestNightMinutes = mins;
-        this.latestNightTime = `${pad2(hour)}:${pad2(d.getMinutes())}`;
+    this.heatmapTokens[dow]![hour]! += ev.total_tokens;
+
+    if (isWeekend) {
+      this.weekendDates.add(dt.dayKey);
+      this.weekendRequests += 1;
+      this.weekendHourlyRequests[hour]! += 1;
+      if (isDeepEffort) this.weekendDeepEffortRequests += 1;
+      this.weekendModelTokens.set(baseModel, (this.weekendModelTokens.get(baseModel) ?? 0) + ev.total_tokens);
+    } else {
+      this.weekdayDates.add(dt.dayKey);
+      this.weekdayRequests += 1;
+      this.weekdayHourlyRequests[hour]! += 1;
+      if (isDeepEffort) this.weekdayDeepEffortRequests += 1;
+      this.weekdayModelTokens.set(baseModel, (this.weekdayModelTokens.get(baseModel) ?? 0) + ev.total_tokens);
+    }
+
+    // Order-independent bitmask for late-night (23:00-04:59) & early-bird (05:00-07:59)
+    this.dayHourMask.set(dt.dayKey, (this.dayHourMask.get(dt.dayKey) ?? 0) | (1 << hour));
+    const hhmm = `${pad2(hour)}:${pad2(dt.minute)}`;
+    const minOfDay = hour * 60 + dt.minute;
+    if (hour === 23 || (hour >= 0 && hour <= 3)) {
+      const offsetMin = ((hour - 5 + 24) % 24) * 60 + dt.minute;
+      const prev = this.dayLateDirectCandidates.get(dt.dayKey);
+      if (!prev || offsetMin > prev.offsetMin) {
+        this.dayLateDirectCandidates.set(dt.dayKey, { offsetMin, time: hhmm, date: dt.dayKey, model: baseModel });
+      }
+    } else if (hour === 4) {
+      const offsetMin = ((hour - 5 + 24) % 24) * 60 + dt.minute;
+      const prev = this.dayHour4Candidates.get(dt.dayKey);
+      if (!prev || offsetMin > prev.offsetMin) {
+        this.dayHour4Candidates.set(dt.dayKey, { offsetMin, minOfDay, time: hhmm, date: dt.dayKey, model: baseModel });
+      }
+    } else if (EARLY_BIRD_HOURS.has(hour)) {
+      const prev = this.dayEarlyMorningCandidates.get(dt.dayKey);
+      if (!prev || minOfDay < prev.minOfDay) {
+        this.dayEarlyMorningCandidates.set(dt.dayKey, { minOfDay, time: hhmm, date: dt.dayKey, model: baseModel });
       }
     }
 
-    // Model mix & effort
-    const baseModel = normalizeModelBase(ev.model);
+    // Model totals & effort
     let mRow = this.modelTotals.get(baseModel);
     if (!mRow) {
-      mRow = { tokens: 0, requests: 0, usd: 0, cached: 0, prompt: 0, speedOutput: 0, speedDur: 0, speedSamples: 0, ttfts: [] };
+      mRow = {
+        tokens: 0,
+        pricedTokens: 0,
+        outputTokens: 0,
+        requests: 0,
+        usd: 0,
+        cached: 0,
+        cacheWrite: 0,
+        uncachedInput: 0,
+        prompt: 0,
+        sshTokens: 0,
+        nightRequests: 0,
+        effortDeep: 0,
+        effortMedium: 0,
+        effortLight: 0,
+        effortUntagged: 0,
+        speedTracker: new WeightedSpeedTracker(),
+        ttftHist: new LogTtftHistogram(),
+      };
       this.modelTotals.set(baseModel, mRow);
     }
     mRow.tokens += ev.total_tokens;
+    if (ev.priced) mRow.pricedTokens += ev.total_tokens;
+    mRow.outputTokens += ev.output_tokens;
     mRow.requests += 1;
-    mRow.usd += ev.usd;
+    if (ev.priced) mRow.usd += ev.usd;
     mRow.cached += ev.cached_tokens;
+    mRow.cacheWrite += ev.cache_write_tokens;
+    mRow.uncachedInput += ev.input_tokens;
     mRow.prompt += promptTokens;
+    if (ev.env_kind === 'ssh') mRow.sshTokens += ev.total_tokens;
+    if (LATE_NIGHT_HOURS.has(hour)) mRow.nightRequests += 1;
 
-    const trendInfo = this.trendGranularity === 'week' ? weekKeyFromSec(ev.timestamp) : monthKeyFromSec(ev.timestamp);
-    let tBucket = this.modelTrendBuckets.get(trendInfo.key);
+    const trendKey = this.trendGranularity === 'week' ? dt.weekKey : dt.monthKey;
+    const trendLabel = this.trendGranularity === 'week' ? dt.weekLabel : dt.monthKey;
+    let tBucket = this.modelTrendBuckets.get(trendKey);
     if (!tBucket) {
-      tBucket = { label: trendInfo.label, total: 0, byModel: new Map() };
-      this.modelTrendBuckets.set(trendInfo.key, tBucket);
+      tBucket = { label: trendLabel, total: 0, requests: 0, byModel: new Map() };
+      this.modelTrendBuckets.set(trendKey, tBucket);
     }
     tBucket.total += ev.total_tokens;
+    tBucket.requests += 1;
     tBucket.byModel.set(baseModel, (tBucket.byModel.get(baseModel) ?? 0) + ev.total_tokens);
 
-    const effort = normalizeThinkingEffort(ev.thinking_effort) ?? 'default';
-    let eRow = this.effortMap.get(effort);
+    const effortKey = effort ?? 'default';
+    let eRow = this.effortMap.get(effortKey);
     if (!eRow) {
       eRow = { requests: 0, tokens: 0 };
-      this.effortMap.set(effort, eRow);
+      this.effortMap.set(effortKey, eRow);
     }
     eRow.requests += 1;
     eRow.tokens += ev.total_tokens;
 
-    // Velocity & TTFT
-    const validSpeed =
-      typeof ev.streaming_duration_seconds === 'number'
-      && Number.isFinite(ev.streaming_duration_seconds)
-      && ev.streaming_duration_seconds > 0.05
-      && ev.output_tokens > 0;
-    const validTtft =
-      typeof ev.ttft_seconds === 'number'
-      && Number.isFinite(ev.ttft_seconds)
-      && ev.ttft_seconds >= 0
-      && ev.ttft_seconds <= 600;
-    if (validSpeed || validTtft) {
-      let vBucket = this.velocityBuckets.get(bucketInfo.key);
-      if (!vBucket) {
-        vBucket = { label: bucketInfo.label, speedOutput: 0, speedDur: 0, sampleCount: 0, ttfts: [] };
-        this.velocityBuckets.set(bucketInfo.key, vBucket);
+    if (effort !== null) {
+      this.taggedEffortRequests += 1;
+      if (DEEP_THINKING_EFFORTS.has(effort)) {
+        this.deepEffortRequests += 1;
+        mRow.effortDeep += 1;
+      } else if (MEDIUM_THINKING_EFFORTS.has(effort)) {
+        this.mediumEffortRequests += 1;
+        mRow.effortMedium += 1;
+      } else {
+        this.lightEffortRequests += 1;
+        mRow.effortLight += 1;
       }
+    } else {
+      mRow.effortUntagged += 1;
+    }
+
+    // Velocity & TTFT aligned 100% to src/usage-speed.ts
+    const speedInput = {
+      output_tokens: ev.output_tokens,
+      streaming_duration_seconds: ev.streaming_duration_seconds ?? undefined,
+    };
+    const validSpeed = computeEventOutputTps(speedInput) !== null;
+    const validTtft =
+      typeof ev.ttft_seconds === 'number' &&
+      Number.isFinite(ev.ttft_seconds) &&
+      ev.ttft_seconds > 0 &&
+      ev.ttft_seconds <= MAX_VALID_TTFT_SECONDS;
+
+    const effortGroup = isDeepEffort ? this.effortSpeed.deep : this.effortSpeed.standard;
+    effortGroup.requests += 1;
+    effortGroup.outputTokens += ev.output_tokens;
+
+    if (validSpeed || validTtft) {
+      let vBucket = this.velocityBuckets.get(bucketKey);
+      if (!vBucket) {
+        vBucket = { label: bucketLabel, speedTracker: new WeightedSpeedTracker(), ttftHist: new LogTtftHistogram() };
+        this.velocityBuckets.set(bucketKey, vBucket);
+      }
+      const slot = this.timeSlots[Math.floor(hour / 3)]!;
+      slot.modelCounts.set(baseModel, (slot.modelCounts.get(baseModel) ?? 0) + 1);
       if (validSpeed) {
-        const dur = ev.streaming_duration_seconds!;
-        this.totalSpeedOutput += ev.output_tokens;
-        this.totalSpeedDuration += dur;
-        this.totalSpeedSamples += 1;
-        mRow.speedOutput += ev.output_tokens;
-        mRow.speedDur += dur;
-        mRow.speedSamples += 1;
-        vBucket.speedOutput += ev.output_tokens;
-        vBucket.speedDur += dur;
-        vBucket.sampleCount += 1;
+        this.globalSpeedTracker.add(speedInput);
+        mRow.speedTracker.add(speedInput);
+        vBucket.speedTracker.add(speedInput);
+        effortGroup.speedTracker.add(speedInput);
+        slot.speedTracker.add(speedInput);
       }
       if (validTtft) {
         const ttft = ev.ttft_seconds!;
-        if (this.allTtfts.length < 50_000) this.allTtfts.push(ttft);
-        if (mRow.ttfts.length < 10_000) mRow.ttfts.push(ttft);
-        if (vBucket.ttfts.length < 5_000) vBucket.ttfts.push(ttft);
+        this.globalTtftHist.add(ttft);
+        mRow.ttftHist.add(ttft);
+        vBucket.ttftHist.add(ttft);
+        effortGroup.ttftHist.add(ttft);
+        slot.ttftHist.add(ttft);
       }
     }
 
-    // Session depth & multi-host footprint
-    const sessionKey = (ev.source_id || ev.db_file || `day:${dayKey}`).trim();
-    let sess = this.sessions.get(sessionKey);
-    if (!sess) {
-      sess = { turns: 0, tokens: 0, usd: 0, lastTs: ev.timestamp, envKind: ev.env_kind, modelTokens: new Map() };
-      this.sessions.set(sessionKey, sess);
+    // Session depth & multi-host footprint (strict resolveSessionKey, zero day: stitching)
+    const sessionKey = resolveSessionKey(ev);
+    if (sessionKey) {
+      let sess = this.sessions.get(sessionKey);
+      if (!sess) {
+        sess = {
+          turns: 0,
+          tokens: 0,
+          usd: 0,
+          promptTokens: 0,
+          cachedTokens: 0,
+          firstTs: ev.timestamp,
+          lastTs: ev.timestamp,
+          envKind: ev.env_kind,
+          isWeekend,
+          modelTokens: new Map(),
+          events: [],
+        };
+        this.sessions.set(sessionKey, sess);
+      }
+      sess.turns += 1;
+      sess.tokens += ev.total_tokens;
+      if (ev.priced) sess.usd += ev.usd;
+      sess.promptTokens += promptTokens;
+      sess.cachedTokens += ev.cached_tokens;
+      if (ev.timestamp < sess.firstTs) sess.firstTs = ev.timestamp;
+      if (ev.timestamp > sess.lastTs) sess.lastTs = ev.timestamp;
+      sess.modelTokens.set(baseModel, (sess.modelTokens.get(baseModel) ?? 0) + ev.total_tokens);
+      if (sess.events.length < MAX_STORED_EVENTS_PER_SESSION) {
+        sess.events.push({
+          ts: ev.timestamp,
+          gen: typeof ev.generation_index === 'number' && Number.isFinite(ev.generation_index) ? ev.generation_index : sess.turns,
+          model: baseModel,
+          effort,
+          promptTokens,
+          cachedTokens: ev.cached_tokens,
+          cacheWriteTokens: ev.cache_write_tokens,
+        });
+      }
+    } else {
+      this.untrackedSessionRequests += 1;
     }
-    sess.turns += 1;
-    sess.tokens += ev.total_tokens;
-    sess.usd += ev.usd;
-    if (ev.timestamp > sess.lastTs) sess.lastTs = ev.timestamp;
-    sess.modelTokens.set(baseModel, (sess.modelTokens.get(baseModel) ?? 0) + ev.total_tokens);
 
     if (ev.env_kind === 'ssh') {
       this.sshTokens += ev.total_tokens;
       this.sshRequests += 1;
       if (ev.env_id) this.sshHostIds.add(ev.env_id);
+      this.sshModelTokens.set(baseModel, (this.sshModelTokens.get(baseModel) ?? 0) + ev.total_tokens);
     } else {
       this.localTokens += ev.total_tokens;
       this.localRequests += 1;
@@ -934,6 +2221,128 @@ export class InsightsAccumulator {
     return translate(this.locale, key, params, { namespace: 'backend', fallback: fallback || key });
   }
 
+  private formatWindowKind(windowKind: QuotaCycleWindowKind): string {
+    return this.t(`insights.quota_value.window.${windowKind}`, undefined, windowKind);
+  }
+
+  private formatWaitDuration(seconds: number): string {
+    const sec = Math.max(0, Math.round(seconds));
+    if (sec >= 3600) {
+      const hrs = round1(sec / 3600);
+      return this.t('insights.common.duration_h', { value: hrs }, `${hrs}h`);
+    }
+    if (sec >= 60) {
+      const mins = Math.max(1, Math.round(sec / 60));
+      return this.t('insights.common.duration_m', { value: mins }, `${mins}m`);
+    }
+    return this.t('insights.common.duration_s', { value: sec }, `${sec}s`);
+  }
+
+  /** Analyze ordered per-session events once for model handoffs, effort escalations, and warm/cold cache metrics. */
+  private analyzeOrderedSessions() {
+    let multiModelSessions = 0;
+    let effortEscalations = 0;
+    let totalHandoffs = 0;
+    const handoffCounts = new Map<string, { from: string; to: string; count: number }>();
+
+    let warmPrompt = 0;
+    let warmCached = 0;
+    let coldStartRequests = 0;
+    let orderedPromptRequests = 0;
+    let ttlExpiryEvents = 0;
+
+    const modelSessionTurns = new Map<string, number[]>();
+    const modelSessionTokens = new Map<string, number[]>();
+
+    for (const sess of this.sessions.values()) {
+      const ordered = sess.events.length > 1
+        ? [...sess.events].sort((a, b) => a.ts - b.ts || a.gen - b.gen)
+        : sess.events;
+
+      // Primary model of session
+      let primaryModel = '';
+      let primaryTok = -1;
+      for (const [m, tok] of sess.modelTokens.entries()) {
+        if (tok > primaryTok) {
+          primaryTok = tok;
+          primaryModel = m;
+        }
+      }
+      if (primaryModel) {
+        const turnsArr = modelSessionTurns.get(primaryModel) ?? [];
+        turnsArr.push(sess.turns);
+        modelSessionTurns.set(primaryModel, turnsArr);
+        const tokArr = modelSessionTokens.get(primaryModel) ?? [];
+        tokArr.push(sess.tokens);
+        modelSessionTokens.set(primaryModel, tokArr);
+      }
+
+      if (sess.modelTokens.size >= 2) {
+        multiModelSessions += 1;
+      }
+
+      for (let i = 0; i < ordered.length; i++) {
+        const cur = ordered[i]!;
+        if (cur.promptTokens > 0) {
+          orderedPromptRequests += 1;
+          if (i === 0) {
+            coldStartRequests += 1;
+          } else {
+            warmPrompt += cur.promptTokens;
+            warmCached += cur.cachedTokens;
+          }
+        }
+        if (i > 0) {
+          const prev = ordered[i - 1]!;
+          if (cur.model !== prev.model) {
+            totalHandoffs += 1;
+            const pairKey = `${prev.model}=>${cur.model}`;
+            const existing = handoffCounts.get(pairKey);
+            if (existing) existing.count += 1;
+            else handoffCounts.set(pairKey, { from: prev.model, to: cur.model, count: 1 });
+          }
+          const prevDeep = prev.effort !== null && DEEP_THINKING_EFFORTS.has(prev.effort);
+          const curDeep = cur.effort !== null && DEEP_THINKING_EFFORTS.has(cur.effort);
+          if (!prevDeep && curDeep) {
+            effortEscalations += 1;
+          }
+          const gapSec = cur.ts - prev.ts;
+          if (gapSec > CACHE_TTL_GAP_SECONDS && cur.promptTokens > 0) {
+            const hitRatio = cur.cachedTokens / cur.promptTokens;
+            if (hitRatio < 0.25 || cur.cacheWriteTokens > cur.cachedTokens) {
+              ttlExpiryEvents += 1;
+            }
+          }
+        }
+      }
+    }
+
+    const handoffPairs: ModelHandoffPair[] = [...handoffCounts.values()]
+      .sort((a, b) => b.count - a.count || a.from.localeCompare(b.from))
+      .slice(0, 5)
+      .map(p => ({
+        from_model: p.from,
+        from_display_name: resolveDisplayModelName(p.from),
+        to_model: p.to,
+        to_display_name: resolveDisplayModelName(p.to),
+        count: p.count,
+        share_pct: totalHandoffs > 0 ? round1((p.count / totalHandoffs) * 100) : 0,
+      }));
+
+    return {
+      trackedSessions: this.sessions.size,
+      multiModelSessions,
+      multiModelSessionPct: this.sessions.size > 0 ? round1((multiModelSessions / this.sessions.size) * 100) : 0,
+      effortEscalations,
+      handoffPairs,
+      warmHitRatePct: warmPrompt > 0 ? round1((warmCached / warmPrompt) * 100) : null,
+      coldStartRequestPct: orderedPromptRequests > 0 ? round1((coldStartRequests / orderedPromptRequests) * 100) : 0,
+      ttlExpiryEvents,
+      modelSessionTurns,
+      modelSessionTokens,
+    };
+  }
+
   public finalize(): InsightsReport {
     const sortedDays = [...this.dailyMap.keys()].sort();
     const actualStartDate = Number.isFinite(this.minTs) ? formatLocalDate(new Date(this.minTs * 1000)) : null;
@@ -942,23 +2351,59 @@ export class InsightsAccumulator {
       ? Math.max(1, Math.floor((Date.parse(actualEndDate) - Date.parse(actualStartDate)) / 86_400_000) + 1)
       : 0;
 
+    const sessionAnalytics = this.analyzeOrderedSessions();
+
     const quotaCard = this.buildQuotaValueCard();
     const computeCard = this.buildComputeValueCard();
-    const modelCard = this.buildModelMixCard();
-    const cacheCard = this.buildCacheHitCard();
+    const modelCard = this.buildModelMixCard(sessionAnalytics);
+    const cacheCard = this.buildCacheHitCard(sessionAnalytics);
     const rhythmCard = this.buildCodingRhythmCard(sortedDays);
     const velocityCard = this.buildTokenVelocityCard();
-    const sessionCard = this.buildSessionDepthCard();
+    const sessionCard = this.buildSessionDepthCard(sessionAnalytics);
     const profileCard = this.buildDevProfileCard({
       compute: computeCard.data,
       models: modelCard.data,
       cache: cacheCard.data,
       rhythm: rhythmCard.data,
+      velocity: velocityCard.data,
       sessions: sessionCard.data,
+      coveredDays,
     });
 
+    const totalNetCacheSavedRaw = Math.max(0, this.totalCacheReadSavedUsd - this.totalCacheWritePremiumUsd);
+    const pricedTokenPct = this.totalTokens > 0 ? round1((this.pricedTokens / this.totalTokens) * 100) : 0;
     const availableYears = [...this.availableYears].sort((a, b) => b - a);
+    const cardGroups: InsightCardGroup[] = [
+      {
+        id: 'spotlight',
+        title: this.t('insights.group.spotlight'),
+        cards: [
+          { id: 'dev_profile', weight: 'hero' },
+          { id: 'model_mix', weight: 'wide' },
+        ],
+      },
+      {
+        id: 'efficiency_value',
+        title: this.t('insights.group.efficiency_value'),
+        cards: [
+          { id: 'compute_value', weight: 'standard' },
+          { id: 'cache_hit', weight: 'standard' },
+          { id: 'quota_value', weight: 'standard' },
+        ],
+      },
+      {
+        id: 'rhythm_experience',
+        title: this.t('insights.group.rhythm_experience'),
+        cards: [
+          { id: 'coding_rhythm', weight: 'standard' },
+          { id: 'session_depth', weight: 'standard' },
+          { id: 'token_velocity', weight: 'standard' },
+        ],
+      },
+    ];
+
     return {
+      schema_version: 2,
       meta: {
         range: this.range,
         start_date: this.startDate,
@@ -971,7 +2416,12 @@ export class InsightsAccumulator {
         total_tokens: this.totalTokens,
         total_output_tokens: this.totalOutputTokens,
         total_usd: round2(this.totalUsd),
-        total_cache_saved_usd: round2(this.totalCacheSavedUsd),
+        total_cache_saved_usd: round2(totalNetCacheSavedRaw),
+        priced_token_pct: pricedTokenPct,
+        unpriced_tokens: this.unpricedTokens,
+        has_enterprise_vertex: this.enterpriseVertexTokens > 0,
+        has_consumer_account: this.consumerTokens > 0,
+        timezone_offset_min: new Date(this.nowMs).getTimezoneOffset(),
         available_years: availableYears,
         generated_at: this.nowSec,
         locale: this.locale,
@@ -992,22 +2442,47 @@ export class InsightsAccumulator {
         dev_profile: profileCard,
       },
       card_order: [...INSIGHT_CARD_ORDER],
+      card_groups: cardGroups,
     };
   }
 
   private buildQuotaValueCard(): InsightCard<QuotaValueCardData> {
-    const validPoints: QuotaValuePoint[] = [];
+    interface ScopedPoint {
+      accountScopeKey: string;
+      point: QuotaValuePoint;
+    }
+
+    const allScopedPoints: ScopedPoint[] = [];
+    const observedAccounts = new Set<string>();
+    const accountActivity = new Map<string, { count: number; latestPeak: number }>();
+
     for (const m of this.cycleMatchers) {
       if (m.poolTokens <= 0) continue;
       const usedFrac = m.snapshot.max_used_pct / 100;
       if (!Number.isFinite(usedFrac) || usedFrac <= 0) continue;
       const prompt = m.poolInputTokens + m.poolCacheReadTokens + m.poolCacheWriteTokens;
       const cacheRatePct = prompt > 0 ? round1((m.poolCacheReadTokens / prompt) * 100) : null;
+      const pricedTokenPct = m.poolTokens > 0 ? round1((m.poolPricedTokens / m.poolTokens) * 100) : 0;
+      const isPartialPricing = m.hasPriced && (m.hasUnpriced || pricedTokenPct < 90);
       const impliedFullTokens = Math.round(m.poolTokens / usedFrac);
       const impliedFullUsd = m.hasPriced ? round2(m.poolUsd / usedFrac) : null;
+      const poolNetSaved = Math.max(0, m.poolCacheReadSavedUsd - m.poolCacheWritePremiumUsd);
+      const impliedFullGrossUsd = m.hasPriced ? round2((m.poolUsd + poolNetSaved) / usedFrac) : null;
       const tier = normalizeSubscriptionTierLabel(m.snapshot.subscription_tier);
-      validPoints.push({
-        snapshot_key: m.snapshot.snapshot_key,
+      const anonKey = anonymizeSnapshotKey(m.snapshot.snapshot_key);
+      const isOngoing = m.snapshot.cycle_reset_sec > this.nowSec;
+      const displayDateSec = m.snapshot.peak_observed_at > 0
+        ? Math.min(m.snapshot.peak_observed_at, m.snapshot.cycle_reset_sec, this.nowSec)
+        : Math.min(m.snapshot.cycle_reset_sec, this.nowSec);
+      const estErrorPct = Math.max(2, Math.min(45, Math.round(1.5 / usedFrac)));
+      const timeToPeakMin =
+        m.snapshot.peak_observed_at > m.snapshot.cycle_start_sec
+          ? Math.round((m.snapshot.peak_observed_at - m.snapshot.cycle_start_sec) / 60)
+          : null;
+
+      const pt: QuotaValuePoint = {
+        snapshot_key: anonKey,
+        cycle_id: anonKey,
         pool_key: m.snapshot.pool_key,
         pool_display_name: m.snapshot.pool_display_name || m.snapshot.pool_key,
         window_kind: m.snapshot.window_kind,
@@ -1018,111 +2493,375 @@ export class InsightsAccumulator {
         max_used_pct: round1(m.snapshot.max_used_pct),
         min_remaining_pct: round1(m.snapshot.min_remaining_pct),
         pool_usd: round2(m.poolUsd),
+        pool_cache_saved_usd: round2(poolNetSaved),
         pool_tokens: m.poolTokens,
+        priced_token_pct: pricedTokenPct,
         cache_rate_pct: cacheRatePct,
         implied_full_usd: impliedFullUsd,
+        implied_full_gross_usd: impliedFullGrossUsd,
         implied_full_tokens: impliedFullTokens,
+        est_error_pct: estErrorPct,
         is_rough: m.snapshot.max_used_pct < QUOTA_VALUE_ROUGH_MAX_USED_PCT,
-        is_partial_pricing: m.hasUnpriced && m.hasPriced,
-        date_label: dayKeyFromSec(m.snapshot.cycle_reset_sec).label,
-      });
+        is_partial_pricing: isPartialPricing,
+        excluded_from_avg: isPartialPricing || impliedFullUsd === null,
+        is_ongoing: isOngoing,
+        time_to_peak_minutes: timeToPeakMin,
+        hit_limit: m.snapshot.min_remaining_pct <= 1,
+        date_label: dayKeyFromSec(displayDateSec).label,
+      };
+      allScopedPoints.push({ accountScopeKey: m.accountScopeKey, point: pt });
+      observedAccounts.add(m.accountScopeKey);
+      const stat = accountActivity.get(m.accountScopeKey) ?? { count: 0, latestPeak: 0 };
+      stat.count += 1;
+      if (pt.peak_observed_at > stat.latestPeak) stat.latestPeak = pt.peak_observed_at;
+      accountActivity.set(m.accountScopeKey, stat);
+    }
+
+    // Isolate to primary account under 'all' when multiple accounts have snapshots to prevent cross-account trend contamination
+    let multiAccountIsolated = false;
+    let activeScopedPoints = allScopedPoints;
+    if (this.filterAccountId === 'all' && !this.filterAccountEmailLower && observedAccounts.size > 1) {
+      let bestScope = '';
+      let bestCount = -1;
+      let bestPeak = -1;
+      for (const [scope, st] of accountActivity.entries()) {
+        if (st.count > bestCount || (st.count === bestCount && st.latestPeak > bestPeak)) {
+          bestScope = scope;
+          bestCount = st.count;
+          bestPeak = st.latestPeak;
+        }
+      }
+      activeScopedPoints = allScopedPoints.filter(sp => sp.accountScopeKey === bestScope);
+      multiAccountIsolated = true;
     }
 
     const grouped = new Map<string, QuotaValuePoint[]>();
-    for (const pt of validPoints) {
+    for (const sp of activeScopedPoints) {
+      const pt = sp.point;
       const key = `${pt.pool_key}|${pt.window_kind}|${pt.subscription_tier}`;
       const arr = grouped.get(key) ?? [];
       arr.push(pt);
       grouped.set(key, arr);
     }
 
-    const series: QuotaValueSeries[] = [];
-    for (const [, pts] of grouped.entries()) {
-      pts.sort((a, b) => a.cycle_reset_sec - b.cycle_reset_sec);
-      const pricedPts = pts.filter(p => typeof p.implied_full_usd === 'number' && p.implied_full_usd > 0);
-      const avgUsd = pricedPts.length > 0
-        ? round2(pricedPts.reduce((s, p) => s + p.implied_full_usd!, 0) / pricedPts.length)
-        : null;
-      const latestUsd = pricedPts.length > 0 ? pricedPts[pricedPts.length - 1]!.implied_full_usd! : null;
-      let deltaPct: number | null = null;
-      if (pricedPts.length >= 2) {
-        const half = Math.max(1, Math.floor(pricedPts.length / 2));
-        const earlyAvg = pricedPts.slice(0, half).reduce((s, p) => s + p.implied_full_usd!, 0) / half;
-        const recentSlice = pricedPts.slice(-half);
-        const recentAvg = recentSlice.reduce((s, p) => s + p.implied_full_usd!, 0) / recentSlice.length;
-        if (earlyAvg > 0.01) {
-          deltaPct = round1(((recentAvg - earlyAvg) / earlyAvg) * 100);
+    const rawSeriesList: Array<{
+      seriesId: string;
+      first: QuotaValuePoint;
+      pts: QuotaValuePoint[];
+      weightedAvgUsd: number | null;
+      avgGrossUsd: number | null;
+      latestUsd: number | null;
+      deltaPct: number | null;
+      deltaReliable: boolean;
+      avgCacheRatePct: number | null;
+      avgUsedPct: number;
+      pricedCompleteCount: number;
+      hasPartialPricing: boolean;
+      highCacheDipNote?: string;
+    }> = [];
+
+    for (const [seriesId, pts] of grouped.entries()) {
+      pts.sort((a, b) => a.cycle_reset_sec - b.cycle_reset_sec || a.cycle_id.localeCompare(b.cycle_id));
+      const completePriced = pts.filter(p => !p.excluded_from_avg && typeof p.implied_full_usd === 'number' && p.implied_full_usd > 0);
+      const hasPartialPricing = pts.some(p => p.is_partial_pricing);
+
+      let weightedAvgUsd: number | null = null;
+      let avgGrossUsd: number | null = null;
+      if (completePriced.length > 0) {
+        const sumPoolUsd = completePriced.reduce((s, p) => s + p.pool_usd, 0);
+        const sumUsedFrac = completePriced.reduce((s, p) => s + p.max_used_pct / 100, 0);
+        if (sumUsedFrac > 0) {
+          weightedAvgUsd = round2(sumPoolUsd / sumUsedFrac);
+          const sumGrossPoolUsd = completePriced.reduce((s, p) => s + p.pool_usd + p.pool_cache_saved_usd, 0);
+          avgGrossUsd = round2(sumGrossPoolUsd / sumUsedFrac);
         }
       }
-      const first = pts[0]!;
-      series.push({
-        pool_key: first.pool_key,
-        pool_display_name: first.pool_display_name,
-        window_kind: first.window_kind,
-        subscription_tier: first.subscription_tier,
-        points: pts,
-        avg_implied_full_usd: avgUsd,
-        latest_implied_full_usd: latestUsd,
-        delta_pct: deltaPct,
+      const latestUsd = completePriced.length > 0 ? completePriced[completePriced.length - 1]!.implied_full_usd! : null;
+
+      let deltaPct: number | null = null;
+      let deltaReliable = false;
+      if (completePriced.length >= 2) {
+        const half = Math.max(1, Math.floor(completePriced.length / 2));
+        const earlySlice = completePriced.slice(0, half);
+        const recentSlice = completePriced.slice(-half);
+        const earlyUsedSum = earlySlice.reduce((s, p) => s + p.max_used_pct, 0);
+        const recentUsedSum = recentSlice.reduce((s, p) => s + p.max_used_pct, 0);
+        const earlyRatio = earlyUsedSum > 0
+          ? earlySlice.reduce((s, p) => s + p.pool_usd, 0) / (earlyUsedSum / 100)
+          : 0;
+        const recentRatio = recentUsedSum > 0
+          ? recentSlice.reduce((s, p) => s + p.pool_usd, 0) / (recentUsedSum / 100)
+          : 0;
+        if (earlyRatio > 0.01) {
+          deltaPct = round1(((recentRatio - earlyRatio) / earlyRatio) * 100);
+        }
+        deltaReliable = completePriced.length >= 4 && earlyUsedSum >= 40 && recentUsedSum >= 40;
+      }
+
+      const cachePts = pts.filter(p => p.cache_rate_pct !== null);
+      const avgCacheRatePct = cachePts.length > 0
+        ? round1(cachePts.reduce((s, p) => s + p.cache_rate_pct!, 0) / cachePts.length)
+        : null;
+      const avgUsedPct = round1(pts.reduce((s, p) => s + p.max_used_pct, 0) / pts.length);
+
+      let highCacheDipNote: string | undefined;
+      const highCacheLowUsd = pts.find(
+        p => !p.excluded_from_avg &&
+          (p.cache_rate_pct ?? 0) >= 80 &&
+          weightedAvgUsd !== null &&
+          (p.implied_full_usd ?? Infinity) < weightedAvgUsd * 0.85,
+      );
+      if (highCacheLowUsd) {
+        highCacheDipNote = this.t('insights.quota_value.narrative_high_cache_note', {
+          date: highCacheLowUsd.date_label,
+          rate: highCacheLowUsd.cache_rate_pct ?? 80,
+        });
+      }
+
+      rawSeriesList.push({
+        seriesId,
+        first: pts[0]!,
+        pts,
+        weightedAvgUsd,
+        avgGrossUsd,
+        latestUsd,
+        deltaPct,
+        deltaReliable,
+        avgCacheRatePct,
+        avgUsedPct,
+        pricedCompleteCount: completePriced.length,
+        hasPartialPricing,
+        highCacheDipNote,
       });
     }
-    series.sort((a, b) => b.points.length - a.points.length || (a.window_kind === '5h' ? -1 : 1));
 
+    // Strict weak ordering comparator
+    rawSeriesList.sort((a, b) =>
+      b.pts.length - a.pts.length ||
+      windowPriority(a.first.window_kind) - windowPriority(b.first.window_kind) ||
+      a.first.pool_key.localeCompare(b.first.pool_key) ||
+      a.first.subscription_tier.localeCompare(b.first.subscription_tier),
+    );
+
+    const seriesCount = rawSeriesList.length;
+    const series: QuotaValueSeries[] = rawSeriesList.map(item => {
+      const winLabel = this.formatWindowKind(item.first.window_kind);
+      const hv = item.weightedAvgUsd !== null
+        ? formatUsd(item.weightedAvgUsd)
+        : formatCompactTokens(item.pts[item.pts.length - 1]!.implied_full_tokens);
+      const hu = `${item.first.pool_display_name} · ${winLabel}`;
+      let sSummary: string;
+      if (item.pts.length < 2) {
+        sSummary = this.t('insights.quota_value.preview_summary', {
+          pool: item.first.pool_display_name,
+          usedPct: item.pts[0]!.max_used_pct,
+        });
+      } else if (item.deltaPct !== null && ((item.deltaReliable && Math.abs(item.deltaPct) >= 10) || (!item.deltaReliable && Math.abs(item.deltaPct) >= 15))) {
+        sSummary = item.deltaPct > 0
+          ? this.t('insights.quota_value.summary_up', { delta: Math.abs(item.deltaPct) })
+          : this.t('insights.quota_value.summary_down', { delta: Math.abs(item.deltaPct) });
+      } else {
+        sSummary = this.t('insights.quota_value.summary_stable', { count: item.pts.length });
+      }
+      const sBadge = item.pts.length >= 2
+        ? (item.deltaPct !== null && Math.abs(item.deltaPct) >= 3
+            ? `${item.deltaPct > 0 ? '+' : ''}${item.deltaPct}%`
+            : this.t('insights.quota_value.badge_cycles', { count: item.pts.length }))
+        : this.t('insights.quota_value.badge_calibrating', { count: item.pts.length });
+
+      const roughCount = item.pts.filter(p => p.is_rough).length;
+      const sMetrics: InsightMetricPill[] = [
+        {
+          id: 'valid_cycles',
+          label: this.t('insights.quota_value.metric.cycles.label'),
+          value: `${item.pts.length}`,
+          detail: roughCount > 0
+            ? this.t('insights.quota_value.metric.cycles.detail_rough', { rough: roughCount })
+            : this.t('insights.quota_value.metric.cycles.detail', { minPct: QUOTA_VALUE_MIN_USED_PCT }),
+        },
+        {
+          id: 'recent_delta',
+          label: this.t('insights.quota_value.metric.delta.label'),
+          value: item.deltaPct !== null ? `${item.deltaPct > 0 ? '+' : ''}${item.deltaPct}%` : '—',
+          detail: item.deltaReliable
+            ? this.t('insights.quota_value.metric.delta.detail')
+            : this.t('insights.quota_value.metric.delta.detail_collecting'),
+        },
+        {
+          id: 'observed_pool',
+          label: this.t('insights.quota_value.metric.pool.label'),
+          value: item.first.pool_display_name,
+          detail: this.t('insights.quota_value.metric.pool.detail', {
+            window: winLabel,
+            pools: seriesCount,
+          }),
+        },
+      ];
+
+      return {
+        series_id: item.seriesId,
+        pool_key: item.first.pool_key,
+        pool_display_name: item.first.pool_display_name,
+        window_kind: item.first.window_kind,
+        subscription_tier: item.first.subscription_tier,
+        points: item.pts,
+        headline_value: hv,
+        headline_unit: hu,
+        badge: sBadge,
+        summary_line: sSummary,
+        avg_implied_full_usd: item.weightedAvgUsd,
+        weighted_avg_implied_full_usd: item.weightedAvgUsd,
+        avg_implied_full_gross_usd: item.avgGrossUsd,
+        latest_implied_full_usd: item.latestUsd,
+        delta_pct: item.deltaPct,
+        delta_reliable: item.deltaReliable,
+        avg_cache_rate_pct: item.avgCacheRatePct,
+        avg_used_pct: item.avgUsedPct,
+        priced_complete_count: item.pricedCompleteCount,
+        has_partial_pricing: item.hasPartialPricing,
+        ...(item.highCacheDipNote ? { high_cache_dip_note: item.highCacheDipNote } : {}),
+        metrics: sMetrics,
+      };
+    });
+
+    const seriesSummaries: QuotaValueSeriesSummary[] = series.map(({ points: _pts, ...rest }) => rest);
     const primary = series[0] ?? null;
+    const primaryValidCycleCount = primary?.points.length ?? 0;
+    const totalValidCycleCount = activeScopedPoints.length;
+
     const status: QuotaValueCardData['status'] =
-      primary && primary.points.length >= 2
+      primaryValidCycleCount >= 2
         ? 'ready'
-        : validPoints.length > 0 || this.totalSnapshotCount > 0
+        : primaryValidCycleCount > 0 || this.totalSnapshotCount > 0
           ? 'collecting'
           : 'empty';
+
+    const previewPoint = status === 'collecting' && primary && primary.points.length === 1 ? primary.points[0]! : null;
 
     const narrative: string[] = [];
     let headlineValue = '—';
     let headlineUnit = '';
     let summaryLine = this.t('insights.quota_value.empty_summary');
+    let badge = '';
+    let metrics: InsightMetricPill[];
 
     if (status === 'ready' && primary) {
-      headlineValue = primary.avg_implied_full_usd !== null ? formatUsd(primary.avg_implied_full_usd) : formatCompactTokens(primary.points[primary.points.length - 1]!.implied_full_tokens);
-      headlineUnit = `${primary.pool_display_name} · ${primary.window_kind}`;
-      if (primary.delta_pct !== null && Math.abs(primary.delta_pct) >= 5) {
-        summaryLine = primary.delta_pct > 0
-          ? this.t('insights.quota_value.summary_up', { delta: Math.abs(primary.delta_pct) })
-          : this.t('insights.quota_value.summary_down', { delta: Math.abs(primary.delta_pct) });
-      } else {
-        summaryLine = this.t('insights.quota_value.summary_stable', { count: primary.points.length });
-      }
+      headlineValue = primary.headline_value;
+      headlineUnit = primary.headline_unit;
+      summaryLine = primary.summary_line;
+      badge = primary.badge;
+      metrics = primary.metrics;
       narrative.push(
         this.t('insights.quota_value.narrative_avg', {
           pool: primary.pool_display_name,
-          window: primary.window_kind,
+          window: this.formatWindowKind(primary.window_kind),
           tier: primary.subscription_tier,
           count: primary.points.length,
           avg: headlineValue,
         }),
       );
-      const highCacheLowUsd = primary.points.find(
-        p => (p.cache_rate_pct ?? 0) >= 80 && primary.avg_implied_full_usd !== null && (p.implied_full_usd ?? Infinity) < primary.avg_implied_full_usd * 0.85,
-      );
-      if (highCacheLowUsd) {
-        narrative.push(
-          this.t('insights.quota_value.narrative_high_cache_note', {
-            date: highCacheLowUsd.date_label,
-            rate: highCacheLowUsd.cache_rate_pct ?? 80,
-          }),
-        );
+      if (primary.high_cache_dip_note) {
+        narrative.push(primary.high_cache_dip_note);
+      } else if (multiAccountIsolated) {
+        narrative.push(this.t('insights.quota_value.narrative_multi_account', { accounts: observedAccounts.size }));
       }
     } else if (status === 'collecting') {
-      headlineValue = `${validPoints.length}/2`;
-      headlineUnit = this.t('insights.quota_value.cycles_unit');
-      summaryLine = this.t('insights.quota_value.collecting_summary', { count: validPoints.length });
+      if (previewPoint) {
+        headlineValue = previewPoint.implied_full_usd !== null
+          ? `~${formatUsd(previewPoint.implied_full_usd)}`
+          : formatCompactTokens(previewPoint.implied_full_tokens);
+        headlineUnit = `${previewPoint.pool_display_name} · ${this.formatWindowKind(previewPoint.window_kind)}`;
+        summaryLine = this.t('insights.quota_value.preview_summary', {
+          pool: previewPoint.pool_display_name,
+          usedPct: previewPoint.max_used_pct,
+        });
+      } else {
+        headlineValue = `${primaryValidCycleCount} / 2`;
+        headlineUnit = this.t('insights.quota_value.cycles_unit');
+        summaryLine = this.filteredLowSampleCount > 0
+          ? this.t('insights.quota_value.collecting_filtered_summary', {
+              filtered: this.filteredLowSampleCount,
+              minPct: QUOTA_VALUE_MIN_USED_PCT,
+            })
+          : this.t('insights.quota_value.collecting_summary', { count: primaryValidCycleCount });
+      }
+      badge = this.t('insights.quota_value.badge_calibrating', { count: primaryValidCycleCount });
       narrative.push(this.t('insights.quota_value.collecting_detail', { minPct: QUOTA_VALUE_MIN_USED_PCT }));
+      metrics = [
+        {
+          id: 'sampling_progress',
+          label: this.t('insights.quota_value.metric.progress.label'),
+          value: `${primaryValidCycleCount} / 2`,
+          detail: this.t('insights.quota_value.metric.progress.detail'),
+        },
+        {
+          id: 'threshold',
+          label: this.t('insights.quota_value.metric.threshold.label'),
+          value: `≥${QUOTA_VALUE_MIN_USED_PCT}%`,
+          detail: this.filteredLowSampleCount > 0
+            ? this.t('insights.quota_value.metric.threshold.detail_filtered', { filtered: this.filteredLowSampleCount })
+            : this.t('insights.quota_value.metric.threshold.detail'),
+        },
+        {
+          id: 'observed_pools',
+          label: this.t('insights.quota_value.metric.observed_pools.label'),
+          value: `${series.length}`,
+          detail: this.t('insights.quota_value.metric.observed_pools.detail'),
+        },
+      ];
     } else {
+      headlineValue = '0 / 2';
+      headlineUnit = this.t('insights.quota_value.cycles_unit');
       narrative.push(this.t('insights.quota_value.empty_detail', { minPct: QUOTA_VALUE_MIN_USED_PCT }));
+      metrics = [
+        {
+          id: 'sampling_progress',
+          label: this.t('insights.quota_value.metric.progress.label'),
+          value: '0 / 2',
+          detail: this.t('insights.quota_value.metric.progress.detail'),
+        },
+        {
+          id: 'threshold',
+          label: this.t('insights.quota_value.metric.threshold.label'),
+          value: `≥${QUOTA_VALUE_MIN_USED_PCT}%`,
+          detail: this.t('insights.quota_value.metric.threshold.detail'),
+        },
+        {
+          id: 'observed_pools',
+          label: this.t('insights.quota_value.metric.observed_pools.label'),
+          value: '0',
+          detail: this.t('insights.quota_value.metric.observed_pools.detail'),
+        },
+      ];
     }
 
     const sparkline = primary
-      ? downsampleSparkline(primary.points.map(p => p.implied_full_usd ?? 0))
+      ? (primary.avg_implied_full_usd !== null
+          ? downsampleSparkline(primary.points.filter(p => p.implied_full_usd !== null).map(p => p.implied_full_usd!))
+          : downsampleSparkline(primary.points.map(p => p.implied_full_tokens)))
       : [];
+
+    const insights: InsightTakeaway[] = [];
+    if (narrative[0]) {
+      insights.push({
+        id: 'key_takeaway',
+        kind: 'highlight',
+        title: status === 'ready'
+          ? this.t('insights.quota_value.takeaway.avg.title')
+          : this.t('insights.quota_value.takeaway.collecting.title'),
+        detail: narrative[0],
+      });
+    }
+    if (narrative[1]) {
+      insights.push({
+        id: 'secondary_note',
+        kind: 'benchmark',
+        title: primary?.high_cache_dip_note
+          ? this.t('insights.quota_value.takeaway.high_cache.title')
+          : this.t('insights.quota_value.takeaway.multi_account.title'),
+        detail: narrative[1],
+      });
+    }
 
     return {
       id: 'quota_value',
@@ -1131,40 +2870,136 @@ export class InsightsAccumulator {
       headline_value: headlineValue,
       headline_unit: headlineUnit,
       summary_line: summaryLine,
+      badge,
+      metrics,
+      insights,
       sparkline,
       narrative,
       has_data: status === 'ready',
       data: {
         status,
-        valid_cycle_count: validPoints.length,
+        valid_cycle_count: primaryValidCycleCount,
+        primary_valid_cycle_count: primaryValidCycleCount,
+        total_valid_cycle_count: totalValidCycleCount,
         total_snapshot_count: this.totalSnapshotCount,
         filtered_low_sample_count: this.filteredLowSampleCount,
         min_used_pct_threshold: QUOTA_VALUE_MIN_USED_PCT,
+        scope_mode: 'account_global',
+        scope_ignores_env_filter: this.filterEnvId !== 'all',
+        multi_account_isolated: multiAccountIsolated,
+        observed_account_count: observedAccounts.size,
+        preview_point: previewPoint,
         series,
+        series_summaries: seriesSummaries,
       },
     };
   }
 
   private buildComputeValueCard(): InsightCard<ComputeValueCardData> {
-    const buckets = [...this.computeBuckets.values()]
+    const pricingCoverage: ComputeValueCardData['pricing_coverage'] =
+      this.totalRequests === 0
+        ? 'empty'
+        : this.pricedRequests === 0
+          ? 'unpriced'
+          : this.unpricedRequests > 0
+            ? 'partial'
+            : 'full';
+
+    const buckets: ComputeValueBucket[] = [...this.computeBuckets.values()]
       .sort((a, b) => a.key.localeCompare(b.key))
-      .map(b => ({
-        ...b,
-        usd: round2(b.usd),
-        cache_saved_usd: round2(b.cache_saved_usd),
-        gross_usd: round2(b.gross_usd),
-      }));
+      .map(b => {
+        const netSavedRaw = Math.max(0, b.cacheReadSavedUsd - b.cacheWritePremiumUsd);
+        const grossRaw = b.usd + netSavedRaw;
+        const savePct = grossRaw > 0 ? round1((netSavedRaw / grossRaw) * 100) : 0;
+        const usd = round2(b.usd);
+        const saved = round2(netSavedRaw);
+        const gross = round2(usd + saved);
+        return {
+          key: b.key,
+          label: b.label,
+          usd,
+          cache_saved_usd: saved,
+          gross_usd: gross,
+          save_pct: savePct,
+          tokens: b.tokens,
+          requests: b.requests,
+          priced_tokens: b.pricedTokens,
+          cache_read_saved_usd: round2(b.cacheReadSavedUsd),
+          cache_write_premium_usd: round2(b.cacheWritePremiumUsd),
+        };
+      });
+
+    const totalNetSavedRaw = Math.max(0, this.totalCacheReadSavedUsd - this.totalCacheWritePremiumUsd);
+    const totalGrossRaw = this.totalUsd + totalNetSavedRaw;
+    const cacheSavePct = totalGrossRaw > 0 ? round1((totalNetSavedRaw / totalGrossRaw) * 100) : 0;
+    const compressionRatio =
+      this.totalUsd > 0 && totalNetSavedRaw > 0
+        ? Math.min(99, round1(totalGrossRaw / this.totalUsd))
+        : null;
+
     const totalUsd = round2(this.totalUsd);
-    const totalSaved = round2(this.totalCacheSavedUsd);
+    const totalSaved = round2(totalNetSavedRaw);
     const totalGross = round2(totalUsd + totalSaved);
-    const cacheSavePct = totalGross > 0 ? round1((totalSaved / totalGross) * 100) : 0;
+    const pricedTokenPct = this.totalTokens > 0 ? round1((this.pricedTokens / this.totalTokens) * 100) : 0;
+    const effectiveUsdPer1M = this.pricedTokens > 0 && this.pricedRequests > 0
+      ? round2(this.totalUsd / (this.pricedTokens / 1_000_000))
+      : null;
+
     let peak: ComputeValueBucket | null = null;
-    for (const b of buckets) {
-      if (!peak || b.usd > peak.usd) peak = b;
+    if (pricingCoverage !== 'unpriced') {
+      for (const b of buckets) {
+        if (b.usd > 0 && (!peak || b.usd > peak.usd)) peak = b;
+      }
     }
 
+    const costBreakdown: ComputeCostBreakdown = {
+      output_usd: round2(this.totalOutputUsd),
+      input_usd: round2(this.totalInputUsd),
+      cache_write_usd: round2(this.totalCacheWriteUsd),
+      cache_read_usd: round2(this.totalCacheReadUsd),
+      cache_read_gross_saved_usd: round2(this.totalCacheReadSavedUsd),
+      cache_write_premium_usd: round2(this.totalCacheWritePremiumUsd),
+      net_cache_saved_usd: totalSaved,
+      has_breakdown: this.hasAnyCostBreakdown,
+    };
+
+    const byModelCost: ComputeModelCostEntry[] = [...this.modelTotals.entries()]
+      .filter(([, s]) => s.usd > 0 || s.pricedTokens > 0)
+      .map(([model, s]) => {
+        const displayName = resolveDisplayModelName(model);
+        return {
+          model,
+          display_name: displayName,
+          short_name: buildShortModelName(displayName),
+          usd: round2(s.usd),
+          usd_share_pct: this.totalUsd > 0 ? round1((s.usd / this.totalUsd) * 100) : 0,
+          token_share_pct: this.totalTokens > 0 ? round1((s.tokens / this.totalTokens) * 100) : 0,
+          effective_usd_per_1m: s.pricedTokens > 0 ? round2(s.usd / (s.pricedTokens / 1_000_000)) : null,
+          cache_hit_pct: s.prompt > 0 ? round1((s.cached / s.prompt) * 100) : 0,
+        };
+      })
+      .sort((a, b) => b.usd - a.usd || b.token_share_pct - a.token_share_pct)
+      .slice(0, 5);
+
+    const accountTypeShare =
+      this.consumerTokens > 0 && this.enterpriseVertexTokens > 0
+        ? {
+            consumer_tokens: this.consumerTokens,
+            enterprise_vertex_tokens: this.enterpriseVertexTokens,
+            consumer_usd: round2(this.consumerUsd),
+            enterprise_vertex_usd: round2(this.enterpriseVertexUsd),
+          }
+        : undefined;
+
     const narrative: string[] = [];
-    if (this.totalRequests > 0) {
+    if (pricingCoverage === 'unpriced') {
+      narrative.push(
+        this.t('insights.compute_value.narrative_unpriced', {
+          requests: this.totalRequests,
+          tokens: formatCompactTokens(this.totalTokens),
+        }),
+      );
+    } else if (this.totalRequests > 0) {
       narrative.push(
         this.t('insights.compute_value.narrative_total', {
           usd: formatUsd(totalUsd),
@@ -1185,16 +3020,113 @@ export class InsightsAccumulator {
       narrative.push(this.t('insights.common.no_data'));
     }
 
+    const badge = pricingCoverage === 'unpriced'
+      ? this.t('insights.compute_value.unpriced')
+      : totalSaved > 0
+        ? this.t('insights.compute_value.badge_saved', { pct: cacheSavePct })
+        : this.totalRequests > 0
+          ? formatCompactTokens(this.totalTokens)
+          : this.t('insights.common.no_data_short');
+
+    const metrics: InsightMetricPill[] = pricingCoverage === 'unpriced'
+      ? [
+          {
+            id: 'unpriced_tokens',
+            label: this.t('insights.compute_value.metric.unpriced_tokens.label'),
+            value: formatCompactTokens(this.unpricedTokens),
+            detail: this.t('insights.compute_value.metric.unpriced_tokens.detail', { count: this.unpricedModels.size }),
+          },
+          {
+            id: 'effective_rate',
+            label: this.t('insights.compute_value.metric.effective_rate.label'),
+            value: '—',
+            detail: this.t('insights.compute_value.unpriced'),
+          },
+          {
+            id: 'total_calls',
+            label: this.t('insights.compute_value.metric.calls.label'),
+            value: this.totalRequests.toLocaleString('en-US'),
+            detail: this.t('insights.compute_value.metric.calls.detail'),
+          },
+        ]
+      : [
+          {
+            id: 'pre_cache_cost',
+            label: this.t('insights.compute_value.metric.pre_cache.label'),
+            value: totalGross > 0 ? formatUsd(totalGross) : '—',
+            detail: this.totalRequests > 0
+              ? (pricingCoverage === 'partial'
+                  ? this.t('insights.compute_value.metric.pre_cache.detail_partial', { pct: pricedTokenPct })
+                  : this.t('insights.compute_value.metric.pre_cache.detail', { tokens: formatCompactTokens(this.totalTokens) }))
+              : '—',
+          },
+          {
+            id: 'cache_cut',
+            label: this.t('insights.compute_value.metric.cache_cut.label'),
+            value: totalSaved > 0 ? `${cacheSavePct}%` : '—',
+            detail: compressionRatio && compressionRatio >= 1.2
+              ? this.t('insights.compute_value.metric.cache_cut.detail_ratio', { ratio: compressionRatio })
+              : this.t('insights.compute_value.metric.cache_cut.detail'),
+          },
+          {
+            id: 'peak_period',
+            label: this.t('insights.compute_value.metric.peak.label'),
+            value: peak ? formatUsd(peak.usd) : '—',
+            detail: peak ? `${peak.label} · ${formatCompactTokens(peak.tokens)}` : '—',
+          },
+        ];
+
+    const insights: InsightTakeaway[] = [];
+    if (narrative[0]) {
+      insights.push({
+        id: 'key_takeaway',
+        kind: 'highlight',
+        title: pricingCoverage === 'unpriced'
+          ? this.t('insights.compute_value.takeaway.unpriced.title')
+          : totalSaved > 0
+            ? this.t('insights.compute_value.takeaway.saved.title', { pct: cacheSavePct })
+            : this.t('insights.compute_value.takeaway.spend.title'),
+        detail: narrative[0],
+      });
+    }
+    if (narrative[1]) {
+      insights.push({
+        id: 'peak_window',
+        kind: 'benchmark',
+        title: this.t('insights.compute_value.takeaway.peak.title'),
+        detail: narrative[1],
+      });
+    }
+
+    const headlineValue = pricingCoverage === 'empty'
+      ? '—'
+      : pricingCoverage === 'unpriced'
+        ? this.t('insights.compute_value.unpriced')
+        : formatUsd(totalUsd);
+    const headlineUnit = pricingCoverage !== 'unpriced' && totalSaved > 0
+      ? this.t('insights.compute_value.saved_unit', { saved: formatUsd(totalSaved) })
+      : '';
+    const summaryLine = pricingCoverage === 'empty'
+      ? this.t('insights.common.no_data')
+      : pricingCoverage === 'unpriced'
+        ? this.t('insights.compute_value.summary_unpriced', { count: this.unpricedModels.size })
+        : totalSaved > 0
+          ? (compressionRatio && compressionRatio >= 1.2
+              ? this.t('insights.compute_value.summary_ratio', { gross: formatUsd(totalGross), ratio: compressionRatio })
+              : this.t('insights.compute_value.summary_saved', { saved: formatUsd(totalSaved), pct: cacheSavePct }))
+          : this.t('insights.compute_value.summary_plain', { tokens: formatCompactTokens(this.totalTokens) });
+
     return {
       id: 'compute_value',
       title: this.t('insights.card.compute_value.title'),
       subtitle: this.t('insights.card.compute_value.subtitle'),
-      headline_value: this.totalRequests > 0 ? formatUsd(totalUsd) : '—',
-      headline_unit: totalSaved > 0 ? this.t('insights.compute_value.saved_unit', { saved: formatUsd(totalSaved) }) : '',
-      summary_line: totalSaved > 0
-        ? this.t('insights.compute_value.summary_saved', { saved: formatUsd(totalSaved), pct: cacheSavePct })
-        : this.t('insights.compute_value.summary_plain', { tokens: formatCompactTokens(this.totalTokens) }),
-      sparkline: downsampleSparkline(buckets.map(b => b.usd)),
+      headline_value: headlineValue,
+      headline_unit: headlineUnit,
+      summary_line: summaryLine,
+      badge,
+      metrics,
+      insights,
+      sparkline: pricingCoverage === 'unpriced' ? [] : downsampleSparkline(buckets.map(b => b.usd)),
       narrative,
       has_data: this.totalRequests > 0,
       data: {
@@ -1203,44 +3135,166 @@ export class InsightsAccumulator {
         total_cache_saved_usd: totalSaved,
         total_gross_usd: totalGross,
         cache_save_pct: cacheSavePct,
+        compression_ratio: compressionRatio,
+        effective_usd_per_1m: effectiveUsdPer1M,
+        priced_token_pct: pricedTokenPct,
+        unpriced_tokens: this.unpricedTokens,
+        priced_requests: this.pricedRequests,
+        unpriced_requests: this.unpricedRequests,
+        unpriced_model_count: this.unpricedModels.size,
+        pricing_coverage: pricingCoverage,
+        cost_breakdown: costBreakdown,
+        ...(accountTypeShare ? { account_type_share: accountTypeShare } : {}),
+        by_model_cost: byModelCost,
         peak_bucket: peak,
         buckets,
       },
     };
   }
 
-  private buildModelMixCard(): InsightCard<ModelMixCardData> {
-    const entries: ModelMixEntry[] = [...this.modelTotals.entries()]
-      .map(([model, stats]) => ({
+  private buildModelMixCard(sessionAnalytics: ReturnType<InsightsAccumulator['analyzeOrderedSessions']>): InsightCard<ModelMixCardData> {
+    const rawEntries = [...this.modelTotals.entries()]
+      .sort((a, b) => b[1].tokens - a[1].tokens || b[1].requests - a[1].requests);
+
+    const avgGlobalTurns = sessionAnalytics.trackedSessions > 0
+      ? [...this.sessions.values()].reduce((s, x) => s + x.turns, 0) / sessionAnalytics.trackedSessions
+      : 0;
+
+    const entries: ModelMixEntry[] = rawEntries.map(([model, stats], idx) => {
+      const displayName = resolveDisplayModelName(model);
+      const shortName = buildShortModelName(displayName);
+      const sharePct = this.totalTokens > 0 ? round1((stats.tokens / this.totalTokens) * 100) : 0;
+      const reqSharePct = this.totalRequests > 0 ? (stats.requests / this.totalRequests) * 100 : 0;
+      const tagged = stats.effortDeep + stats.effortMedium + stats.effortLight;
+      const deepThinkingSharePct = tagged > 0 && stats.requests > 0
+        ? round1((stats.effortDeep / stats.requests) * 100)
+        : null;
+      const effortProfile: ModelEffortProfile = stats.requests > 0
+        ? {
+            deep_pct: round1((stats.effortDeep / stats.requests) * 100),
+            medium_pct: round1((stats.effortMedium / stats.requests) * 100),
+            light_pct: round1((stats.effortLight / stats.requests) * 100),
+            untagged_pct: round1((stats.effortUntagged / stats.requests) * 100),
+          }
+        : { deep_pct: 0, medium_pct: 0, light_pct: 0, untagged_pct: 0 };
+
+      const turnsList = sessionAnalytics.modelSessionTurns.get(model) ?? [];
+      const avgSessionTurns = turnsList.length > 0
+        ? round1(turnsList.reduce((a, b) => a + b, 0) / turnsList.length)
+        : 0;
+
+      let roleId: ModelRoleId = 'balanced';
+      if (this.sshTokens > 0 && stats.tokens > 0 && stats.sshTokens / stats.tokens >= 0.5) {
+        roleId = 'remote_specialist';
+      } else if (deepThinkingSharePct !== null && tagged / Math.max(1, stats.requests) >= 0.3 && deepThinkingSharePct >= 50) {
+        roleId = 'deep_reasoner';
+      } else if (avgSessionTurns >= 12 || (avgGlobalTurns > 0 && avgSessionTurns >= avgGlobalTurns * 1.35 && avgSessionTurns >= 8)) {
+        roleId = 'long_thread_partner';
+      } else if (reqSharePct - sharePct >= 10 || (turnsList.length >= 3 && avgSessionTurns <= 4)) {
+        roleId = 'quick_responder';
+      } else if (idx === 0) {
+        roleId = 'primary_workhorse';
+      }
+
+      return {
         model,
-        display_name: resolveDisplayModelName(model),
+        display_name: displayName,
+        short_name: shortName,
         tokens: stats.tokens,
         requests: stats.requests,
         usd: round2(stats.usd),
-        share_pct: this.totalTokens > 0 ? round1((stats.tokens / this.totalTokens) * 100) : 0,
-      }))
-      .sort((a, b) => b.tokens - a.tokens || b.requests - a.requests);
+        share_pct: sharePct,
+        role_id: roleId,
+        role_label: this.t(`insights.model_mix.role.${roleId}`),
+        avg_tokens_per_call: stats.requests > 0 ? Math.round(stats.tokens / stats.requests) : 0,
+        avg_output_tokens: stats.requests > 0 ? Math.round(stats.outputTokens / stats.requests) : 0,
+        avg_session_turns: avgSessionTurns,
+        deep_thinking_share_pct: deepThinkingSharePct,
+        effort_profile: effortProfile,
+      };
+    });
 
     const topModels = entries.slice(0, 8);
-    const trendModels = entries.slice(0, 4).map(e => e.model);
+    const trendModels = entries.slice(0, MODEL_MIX_TREND_SERIES_LIMIT).map(e => e.model);
     const trendSet = new Set(trendModels);
+    let hasOtherTrendSeries = false;
+
     const trendBuckets: ModelMixTrendBucket[] = [...this.modelTrendBuckets.entries()]
       .sort((a, b) => a[0].localeCompare(b[0]))
       .map(([key, bucket]) => {
-        const shares: Record<string, number> = {};
+        if (bucket.total <= 0) {
+          return { key, label: bucket.label, total_tokens: 0, requests: bucket.requests, is_empty: true, shares: {} };
+        }
+        const items: Array<{ key: string; value: number }> = [];
         let otherTokens = 0;
         for (const [m, tok] of bucket.byModel.entries()) {
           if (trendSet.has(m)) {
-            shares[m] = bucket.total > 0 ? round1((tok / bucket.total) * 100) : 0;
+            items.push({ key: m, value: tok });
           } else {
             otherTokens += tok;
           }
         }
-        if (otherTokens > 0 && bucket.total > 0) {
-          shares.__other__ = round1((otherTokens / bucket.total) * 100);
+        if (otherTokens > 0) {
+          items.push({ key: '__other__', value: otherTokens });
         }
-        return { key, label: bucket.label, total_tokens: bucket.total, shares };
+        const shares = allocateClosedSharesTenths(items);
+        if ((shares.__other__ ?? 0) > 0) {
+          hasOtherTrendSeries = true;
+        }
+        return { key, label: bucket.label, total_tokens: bucket.total, requests: bucket.requests, shares };
       });
+
+    // Primary model migration pivot detection (early third vs late third)
+    let primaryShift: ModelPrimaryShift | null = null;
+    const nonEmptyTrend = trendBuckets.filter(b => b.total_tokens > 0);
+    if (nonEmptyTrend.length >= 3 && entries.length >= 2) {
+      const segLen = Math.max(1, Math.floor(nonEmptyTrend.length / 3));
+      const sumWindow = (slice: ModelMixTrendBucket[]) => {
+        const totals = new Map<string, number>();
+        let sumTok = 0;
+        for (const b of slice) {
+          sumTok += b.total_tokens;
+          const rawB = this.modelTrendBuckets.get(b.key);
+          if (!rawB) continue;
+          for (const [m, tok] of rawB.byModel.entries()) {
+            totals.set(m, (totals.get(m) ?? 0) + tok);
+          }
+        }
+        let topM = '';
+        let topT = -1;
+        for (const [m, tok] of totals.entries()) {
+          if (tok > topT) { topT = tok; topM = m; }
+        }
+        return { topModel: topM, totals, sumTok };
+      };
+      const early = sumWindow(nonEmptyTrend.slice(0, segLen));
+      const late = sumWindow(nonEmptyTrend.slice(-segLen));
+      if (early.topModel && late.topModel && early.topModel !== late.topModel && early.sumTok > 0 && late.sumTok > 0) {
+        const earlyNewShare = ((early.totals.get(late.topModel) ?? 0) / early.sumTok) * 100;
+        const lateNewShare = ((late.totals.get(late.topModel) ?? 0) / late.sumTok) * 100;
+        const deltaPp = round1(lateNewShare - earlyNewShare);
+        if (deltaPp >= 10) {
+          let pivot = nonEmptyTrend[nonEmptyTrend.length - 1]!;
+          for (const b of nonEmptyTrend) {
+            const rawB = this.modelTrendBuckets.get(b.key);
+            if (!rawB) continue;
+            if ((rawB.byModel.get(late.topModel) ?? 0) >= (rawB.byModel.get(early.topModel) ?? 0)) {
+              pivot = b;
+              break;
+            }
+          }
+          primaryShift = {
+            from_model: early.topModel,
+            from_display_name: resolveDisplayModelName(early.topModel),
+            to_model: late.topModel,
+            to_display_name: resolveDisplayModelName(late.topModel),
+            pivot_bucket_key: pivot.key,
+            pivot_bucket_label: pivot.label,
+            delta_pp: deltaPp,
+          };
+        }
+      }
+    }
 
     const effortBreakdown: EffortShareEntry[] = [...this.effortMap.entries()]
       .map(([effort, stats]) => ({
@@ -1251,8 +3305,58 @@ export class InsightsAccumulator {
       }))
       .sort((a, b) => b.requests - a.requests);
 
+    const taggedEffortRequestPct = this.totalRequests > 0
+      ? round1((this.taggedEffortRequests / this.totalRequests) * 100)
+      : 0;
+    const deepThinkingSharePct = this.taggedEffortRequests > 0 && this.totalRequests > 0
+      ? round1((this.deepEffortRequests / this.totalRequests) * 100)
+      : null;
+    const effortSummary: ModelEffortProfile = this.totalRequests > 0
+      ? {
+          deep_pct: round1((this.deepEffortRequests / this.totalRequests) * 100),
+          medium_pct: round1((this.mediumEffortRequests / this.totalRequests) * 100),
+          light_pct: round1((this.lightEffortRequests / this.totalRequests) * 100),
+          untagged_pct: round1(((this.totalRequests - this.taggedEffortRequests) / this.totalRequests) * 100),
+        }
+      : { deep_pct: 0, medium_pct: 0, light_pct: 0, untagged_pct: 0 };
+
+    const modelEffortShares: ModelEffortShareRow[] = topModels.slice(0, 6).map(m => ({
+      model: m.model,
+      display_name: m.display_name,
+      short_name: m.short_name,
+      requests: m.requests,
+      deep_pct: m.effort_profile.deep_pct,
+      medium_pct: m.effort_profile.medium_pct,
+      light_pct: m.effort_profile.light_pct,
+      untagged_pct: m.effort_profile.untagged_pct,
+      deep_thinking_share_pct: m.deep_thinking_share_pct,
+    }));
+
+    // Effective model count N_eff = 1 / sum(p_i^2)
+    let hhi = 0;
+    for (const e of entries) {
+      if (this.totalTokens > 0) {
+        const p = e.tokens / this.totalTokens;
+        hhi += p * p;
+      }
+    }
+    const effectiveModelCount = hhi > 0 ? round1(1 / hhi) : 0;
+    const top1Share = topModels[0]?.share_pct ?? 0;
+    const top2Share = round1(top1Share + (topModels[1]?.share_pct ?? 0));
+
+    let affinityArchetype: ModelAffinityArchetype = 'primary_plus';
+    if (entries.length <= 1 || top1Share >= 75) {
+      affinityArchetype = primaryShift ? 'transitioning' : 'single_focus';
+    } else if (primaryShift) {
+      affinityArchetype = 'transitioning';
+    } else if (top2Share >= 80 && (topModels[1]?.share_pct ?? 0) >= 15) {
+      affinityArchetype = 'dual_core';
+    } else if (effectiveModelCount >= 2.6 && top1Share < 55) {
+      affinityArchetype = 'multi_router';
+    }
+    const affinityLabel = this.t(`insights.model_mix.affinity.${affinityArchetype}`);
+
     const primary = topModels[0] ?? null;
-    const highEffort = effortBreakdown.find(e => e.effort === 'high' || e.effort === 'xhigh');
     const narrative: string[] = [];
     if (primary) {
       narrative.push(
@@ -1262,10 +3366,29 @@ export class InsightsAccumulator {
           requests: primary.requests,
         }),
       );
-      if (highEffort && highEffort.share_pct >= 15) {
+      if (primaryShift) {
+        narrative.push(
+          this.t('insights.model_mix.narrative_shift', {
+            bucket: primaryShift.pivot_bucket_label,
+            from: primaryShift.from_display_name,
+            to: primaryShift.to_display_name,
+            delta: primaryShift.delta_pp,
+          }),
+        );
+      } else if (deepThinkingSharePct !== null && deepThinkingSharePct >= 15) {
         narrative.push(
           this.t('insights.model_mix.narrative_thinking', {
-            share: highEffort.share_pct,
+            share: deepThinkingSharePct,
+          }),
+        );
+      } else if (sessionAnalytics.handoffPairs.length > 0 && sessionAnalytics.multiModelSessionPct >= 10) {
+        const topPair = sessionAnalytics.handoffPairs[0]!;
+        narrative.push(
+          this.t('insights.model_mix.narrative_handoff', {
+            pct: sessionAnalytics.multiModelSessionPct,
+            from: topPair.from_display_name,
+            to: topPair.to_display_name,
+            count: topPair.count,
           }),
         );
       } else if (topModels.length >= 2) {
@@ -1282,8 +3405,76 @@ export class InsightsAccumulator {
     }
 
     const sparkline = primary
-      ? downsampleSparkline(trendBuckets.map(b => b.shares[primary.model] ?? 0))
+      ? downsampleSparkline(nonEmptyTrend.map(b => b.shares[primary.model] ?? 0))
       : [];
+
+    const badge = entries.length > 0
+      ? affinityLabel
+      : this.t('insights.common.no_data_short');
+
+    const topHandoff = sessionAnalytics.handoffPairs[0] ?? null;
+    const metrics: InsightMetricPill[] = [
+      {
+        id: 'active_models',
+        label: this.t('insights.model_mix.metric.models.label'),
+        value: entries.length > 0 ? `${entries.length}` : '—',
+        detail: this.totalRequests > 0
+          ? this.t('insights.model_mix.metric.models.detail', {
+              calls: this.totalRequests.toLocaleString('en-US'),
+              eff: effectiveModelCount,
+            })
+          : '—',
+      },
+      {
+        id: 'deep_thinking',
+        label: this.t('insights.model_mix.metric.thinking.label'),
+        value: deepThinkingSharePct !== null ? `${deepThinkingSharePct}%` : '—',
+        detail: deepThinkingSharePct !== null
+          ? this.t('insights.model_mix.metric.thinking.detail')
+          : this.t('insights.model_mix.metric.thinking.detail_untagged'),
+      },
+      topHandoff && sessionAnalytics.multiModelSessionPct >= 10
+        ? {
+            id: 'handoff',
+            label: this.t('insights.model_mix.metric.handoff.label'),
+            value: `${sessionAnalytics.multiModelSessionPct}%`,
+            detail: `${buildShortModelName(topHandoff.from_display_name)} → ${buildShortModelName(topHandoff.to_display_name)}`,
+          }
+        : {
+            id: 'runner_up',
+            label: this.t('insights.model_mix.metric.runner_up.label'),
+            value: topModels[1] ? topModels[1].display_name : '—',
+            detail: topModels[1]
+              ? `${topModels[1].share_pct}% · ${formatUsd(topModels[1].usd)}`
+              : this.t('insights.model_mix.metric.runner_up.single'),
+          },
+    ];
+
+    const insights: InsightTakeaway[] = [];
+    if (narrative[0]) {
+      insights.push({
+        id: 'key_takeaway',
+        kind: 'highlight',
+        title: primary
+          ? this.t('insights.model_mix.takeaway.primary.title', { model: primary.display_name })
+          : this.t('insights.card.model_mix.title'),
+        detail: narrative[0],
+      });
+    }
+    if (narrative[1]) {
+      insights.push({
+        id: 'secondary_finding',
+        kind: 'benchmark',
+        title: primaryShift
+          ? this.t('insights.model_mix.takeaway.shift.title')
+          : deepThinkingSharePct !== null && deepThinkingSharePct >= 15
+            ? this.t('insights.model_mix.takeaway.thinking.title')
+            : this.t('insights.model_mix.takeaway.collab.title'),
+        detail: narrative[1],
+      });
+    }
+
+    const defaultSubMode: 0 | 1 = topModels.length <= 1 || nonEmptyTrend.length < 2 ? 1 : 0;
 
     return {
       id: 'model_mix',
@@ -1292,8 +3483,16 @@ export class InsightsAccumulator {
       headline_value: primary ? primary.display_name : '—',
       headline_unit: primary ? `${primary.share_pct}%` : '',
       summary_line: primary
-        ? this.t('insights.model_mix.summary', { count: entries.length, share: primary.share_pct })
+        ? (primaryShift
+            ? this.t('insights.model_mix.summary_shift', {
+                to: buildShortModelName(primaryShift.to_display_name),
+                delta: primaryShift.delta_pp,
+              })
+            : this.t('insights.model_mix.summary', { count: entries.length, share: primary.share_pct }))
         : this.t('insights.common.no_data'),
+      badge,
+      metrics,
+      insights,
       sparkline,
       narrative,
       has_data: topModels.length > 0,
@@ -1301,38 +3500,113 @@ export class InsightsAccumulator {
         top_models: topModels,
         trend_granularity: this.trendGranularity,
         trend_models: trendModels,
+        trend_model_labels: Object.fromEntries(trendModels.map(m => [m, resolveDisplayModelName(m)])),
+        trend_model_short_labels: Object.fromEntries(trendModels.map(m => [m, buildShortModelName(resolveDisplayModelName(m))])),
+        has_other_trend_series: hasOtherTrendSeries,
         trend_buckets: trendBuckets,
         effort_breakdown: effortBreakdown,
+        effort_summary: effortSummary,
+        deep_thinking_share_pct: deepThinkingSharePct,
+        tagged_effort_request_pct: taggedEffortRequestPct,
+        affinity_archetype: affinityArchetype,
+        affinity_label: affinityLabel,
+        effective_model_count: effectiveModelCount,
+        tracked_sessions: sessionAnalytics.trackedSessions,
+        multi_model_sessions: sessionAnalytics.multiModelSessions,
+        multi_model_session_pct: sessionAnalytics.multiModelSessionPct,
+        effort_escalation_count: sessionAnalytics.effortEscalations,
+        handoff_pairs: sessionAnalytics.handoffPairs,
+        primary_shift: primaryShift,
+        model_effort_shares: modelEffortShares,
+        default_sub_mode: defaultSubMode,
       },
     };
   }
 
-  private buildCacheHitCard(): InsightCard<CacheHitCardData> {
+  private buildCacheHitCard(sessionAnalytics: ReturnType<InsightsAccumulator['analyzeOrderedSessions']>): InsightCard<CacheHitCardData> {
     const totalPrompt = this.totalInputTokens + this.totalCachedTokens + this.totalCacheWriteTokens;
     const overallHit = totalPrompt > 0 ? round1((this.totalCachedTokens / totalPrompt) * 100) : 0;
-    const highHitPct = this.totalRequests > 0 ? round1((this.highCacheHitRequests / this.totalRequests) * 100) : 0;
+    const highHitPct = this.promptRequests > 0 ? round1((this.highCacheHitRequests / this.promptRequests) * 100) : 0;
+
+    const cachedSharePct = totalPrompt > 0 ? round1((this.totalCachedTokens / totalPrompt) * 100) : 0;
+    const writeSharePct = totalPrompt > 0 ? round1((this.totalCacheWriteTokens / totalPrompt) * 100) : 0;
+    const uncachedSharePct = totalPrompt > 0 ? round1(Math.max(0, 100 - cachedSharePct - writeSharePct)) : 0;
+
     const buckets: CacheHitBucket[] = [...this.cacheBuckets.entries()]
+      .filter(([, b]) => b.prompt > 0)
       .sort((a, b) => a[0].localeCompare(b[0]))
       .map(([key, b]) => ({
         key,
         label: b.label,
-        hit_rate_pct: b.prompt > 0 ? round1((b.cached / b.prompt) * 100) : 0,
+        hit_rate_pct: round1((b.cached / b.prompt) * 100),
         cached_tokens: b.cached,
+        cache_write_tokens: b.cacheWrite,
+        uncached_input_tokens: b.uncachedInput,
         prompt_tokens: b.prompt,
         requests: b.requests,
+        low_sample: b.requests < CACHE_BUCKET_MIN_REQUESTS,
       }));
+
     const byModel: CacheHitModelEntry[] = [...this.modelTotals.entries()]
       .filter(([, s]) => s.prompt > 0)
-      .map(([model, s]) => ({
-        model,
-        display_name: resolveDisplayModelName(model),
-        hit_rate_pct: round1((s.cached / s.prompt) * 100),
-        cached_tokens: s.cached,
-        prompt_tokens: s.prompt,
-        requests: s.requests,
-      }))
+      .map(([model, s]) => {
+        const displayName = resolveDisplayModelName(model);
+        const hitPct = round1((s.cached / s.prompt) * 100);
+        const wPct = round1((s.cacheWrite / s.prompt) * 100);
+        const uPct = round1(Math.max(0, 100 - hitPct - wPct));
+        return {
+          model,
+          display_name: displayName,
+          short_name: buildShortModelName(displayName),
+          hit_rate_pct: hitPct,
+          write_share_pct: wPct,
+          uncached_share_pct: uPct,
+          cached_tokens: s.cached,
+          cache_write_tokens: s.cacheWrite,
+          uncached_input_tokens: s.uncachedInput,
+          prompt_tokens: s.prompt,
+          requests: s.requests,
+          read_to_write_ratio: s.cacheWrite > 0 ? round1(s.cached / s.cacheWrite) : null,
+          low_sample: s.requests < CACHE_MODEL_MIN_REQUESTS,
+        };
+      })
       .sort((a, b) => b.prompt_tokens - a.prompt_tokens)
       .slice(0, 6);
+
+    const eligibleModels = byModel.filter(m => !m.low_sample);
+    const bestCacheModel = eligibleModels.length > 0
+      ? [...eligibleModels].sort((a, b) => b.hit_rate_pct - a.hit_rate_pct || b.prompt_tokens - a.prompt_tokens)[0]!
+      : byModel[0] ?? null;
+
+    // Monotonic context leverage (no 100% -> 99x cliff, no 0% -> 1x lie)
+    const uncachedPrompt = Math.max(0, totalPrompt - this.totalCachedTokens);
+    let contextLeverage: number | null = null;
+    if (totalPrompt > 0 && this.totalCachedTokens > 0) {
+      contextLeverage = uncachedPrompt <= 0
+        ? 50
+        : Math.min(50, round1(totalPrompt / uncachedPrompt));
+    }
+    const cacheWriteReuseRatio = this.totalCacheWriteTokens > 0
+      ? round1(this.totalCachedTokens / this.totalCacheWriteTokens)
+      : null;
+
+    const promptSizeOrder: PromptSizeBucket['id'][] = ['le_32k', '32k_100k', '100k_200k', 'gt_200k'];
+    const promptSizeBuckets: PromptSizeBucket[] = promptSizeOrder.map(id => {
+      const row = this.promptSizeCounts[id];
+      return {
+        id,
+        requests: row.requests,
+        share_pct: this.promptRequests > 0 ? round1((row.requests / this.promptRequests) * 100) : 0,
+        tokens: row.tokens,
+      };
+    });
+    const gt200kRequestPct = this.promptRequests > 0
+      ? round1((this.promptSizeCounts.gt_200k.requests / this.promptRequests) * 100)
+      : 0;
+    const promptToOutputRatio = this.totalOutputTokens > 0 && totalPrompt > 0
+      ? round1(totalPrompt / this.totalOutputTokens)
+      : null;
+    const avgPromptTokens = this.promptRequests > 0 ? Math.round(totalPrompt / this.promptRequests) : 0;
 
     const narrative: string[] = [];
     if (totalPrompt > 0) {
@@ -1343,12 +3617,18 @@ export class InsightsAccumulator {
           cached: formatCompactTokens(this.totalCachedTokens),
         }),
       );
-      if (byModel.length >= 2) {
-        const best = [...byModel].sort((a, b) => b.hit_rate_pct - a.hit_rate_pct)[0]!;
+      if (cacheWriteReuseRatio !== null) {
+        narrative.push(
+          this.t('insights.cache_hit.narrative_write_roi', {
+            ratio: cacheWriteReuseRatio >= 99 ? '99+' : String(cacheWriteReuseRatio),
+            written: formatCompactTokens(this.totalCacheWriteTokens),
+          }),
+        );
+      } else if (bestCacheModel && !bestCacheModel.low_sample && byModel.length >= 2) {
         narrative.push(
           this.t('insights.cache_hit.narrative_best_model', {
-            model: best.display_name,
-            rate: best.hit_rate_pct,
+            model: bestCacheModel.display_name,
+            rate: bestCacheModel.hit_rate_pct,
           }),
         );
       }
@@ -1356,24 +3636,132 @@ export class InsightsAccumulator {
       narrative.push(this.t('insights.common.no_data'));
     }
 
+    const badge = totalPrompt > 0
+      ? (overallHit >= CACHE_HIT_TARGET_PCT
+          ? this.t('insights.cache_hit.badge_high')
+          : overallHit >= 50
+            ? this.t('insights.cache_hit.badge_moderate')
+            : this.t('insights.cache_hit.badge_cold'))
+      : this.t('insights.common.no_data_short');
+
+    const leverageDisplay = contextLeverage === null
+      ? '—'
+      : contextLeverage >= 50
+        ? '50×+'
+        : `${contextLeverage}×`;
+    const writeRoiDisplay = cacheWriteReuseRatio === null
+      ? '—'
+      : cacheWriteReuseRatio >= 99
+        ? '99×+'
+        : `${cacheWriteReuseRatio}×`;
+
+    const metrics: InsightMetricPill[] = [
+      {
+        id: 'high_reuse_share',
+        label: sessionAnalytics.warmHitRatePct !== null
+          ? this.t('insights.cache_hit.metric.warm_hit.label')
+          : this.t('insights.cache_hit.metric.high_hit.label'),
+        value: sessionAnalytics.warmHitRatePct !== null
+          ? `${sessionAnalytics.warmHitRatePct}%`
+          : (totalPrompt > 0 ? `${highHitPct}%` : '—'),
+        detail: sessionAnalytics.warmHitRatePct !== null
+          ? this.t('insights.cache_hit.metric.warm_hit.detail', { highPct: highHitPct, coldPct: sessionAnalytics.coldStartRequestPct })
+          : this.t('insights.cache_hit.metric.high_hit.detail', { target: CACHE_HIT_TARGET_PCT }),
+      },
+      cacheWriteReuseRatio !== null
+        ? {
+            id: 'write_roi',
+            label: this.t('insights.cache_hit.metric.write_roi.label'),
+            value: writeRoiDisplay,
+            detail: this.totalCacheWritePremiumUsd > 0.01
+              ? this.t('insights.cache_hit.metric.write_roi.detail_premium', {
+                  written: formatCompactTokens(this.totalCacheWriteTokens),
+                  premium: formatUsd(this.totalCacheWritePremiumUsd),
+                })
+              : this.t('insights.cache_hit.metric.write_roi.detail', {
+                  written: formatCompactTokens(this.totalCacheWriteTokens),
+                }),
+          }
+        : {
+            id: 'context_leverage',
+            label: this.t('insights.cache_hit.metric.leverage.label'),
+            value: leverageDisplay,
+            detail: contextLeverage !== null
+              ? this.t('insights.cache_hit.metric.leverage.detail', { leverage: leverageDisplay })
+              : this.t('insights.cache_hit.metric.leverage.detail_none'),
+          },
+      {
+        id: 'top_cache_model',
+        label: this.t('insights.cache_hit.metric.best_model.label'),
+        value: bestCacheModel ? `${bestCacheModel.hit_rate_pct}%` : '—',
+        detail: bestCacheModel
+          ? (bestCacheModel.low_sample
+              ? this.t('insights.cache_hit.metric.best_model.low_sample', { model: bestCacheModel.short_name, count: bestCacheModel.requests })
+              : `${bestCacheModel.display_name} · ${bestCacheModel.requests}`)
+          : '—',
+      },
+    ];
+
+    const insights: InsightTakeaway[] = [];
+    if (narrative[0]) {
+      insights.push({
+        id: 'key_takeaway',
+        kind: 'highlight',
+        title: overallHit >= CACHE_HIT_TARGET_PCT
+          ? this.t('insights.cache_hit.takeaway.healthy.title')
+          : this.t('insights.cache_hit.takeaway.overview.title'),
+        detail: narrative[0],
+      });
+    }
+    if (narrative[1]) {
+      insights.push({
+        id: 'secondary_finding',
+        kind: 'benchmark',
+        title: cacheWriteReuseRatio !== null
+          ? this.t('insights.cache_hit.takeaway.write_roi.title')
+          : this.t('insights.cache_hit.takeaway.best_model.title'),
+        detail: narrative[1],
+      });
+    }
+
     return {
       id: 'cache_hit',
       title: this.t('insights.card.cache_hit.title'),
       subtitle: this.t('insights.card.cache_hit.subtitle'),
       headline_value: totalPrompt > 0 ? `${overallHit}%` : '—',
-      headline_unit: totalPrompt > 0 ? formatCompactTokens(this.totalCachedTokens) : '',
+      headline_unit: totalPrompt > 0
+        ? this.t('insights.cache_hit.cached_unit', { cached: formatCompactTokens(this.totalCachedTokens) })
+        : '',
       summary_line: totalPrompt > 0
         ? this.t('insights.cache_hit.summary', { highPct: highHitPct })
         : this.t('insights.common.no_data'),
+      badge,
+      metrics,
+      insights,
       sparkline: downsampleSparkline(buckets.map(b => b.hit_rate_pct)),
       narrative,
       has_data: totalPrompt > 0,
       data: {
         overall_hit_rate_pct: overallHit,
+        target_hit_rate_pct: CACHE_HIT_TARGET_PCT,
         high_hit_request_pct: highHitPct,
+        warm_hit_rate_pct: sessionAnalytics.warmHitRatePct,
+        cold_start_request_pct: sessionAnalytics.coldStartRequestPct,
+        ttl_expiry_events: sessionAnalytics.ttlExpiryEvents,
         total_cached_tokens: this.totalCachedTokens,
         total_prompt_tokens: totalPrompt,
         total_cache_write_tokens: this.totalCacheWriteTokens,
+        total_uncached_input_tokens: this.totalInputTokens,
+        cached_share_pct: cachedSharePct,
+        write_share_pct: writeSharePct,
+        uncached_share_pct: uncachedSharePct,
+        cache_write_reuse_ratio: cacheWriteReuseRatio,
+        context_leverage: contextLeverage,
+        cache_write_premium_usd: round2(this.totalCacheWritePremiumUsd),
+        prompt_to_output_ratio: promptToOutputRatio,
+        avg_prompt_tokens: avgPromptTokens,
+        gt_200k_request_pct: gt200kRequestPct,
+        prompt_size_buckets: promptSizeBuckets,
         buckets,
         by_model: byModel,
       },
@@ -1381,23 +3769,187 @@ export class InsightsAccumulator {
   }
 
   private buildCodingRhythmCard(sortedDays: string[]): InsightCard<CodingRhythmCardData> {
-    const daily = sortedDays.map(d => this.dailyMap.get(d)!);
-    const streaks = computeStreaks(sortedDays, this.endDate);
-    let peakDay: { date: string; requests: number; tokens: number } | null = null;
-    for (const row of daily) {
-      if (!peakDay || row.tokens > peakDay.tokens) {
-        peakDay = { date: row.date, requests: row.requests, tokens: row.tokens };
+    const daily: CodingRhythmDayBucket[] = sortedDays.map(d => {
+      const row = this.dailyMap.get(d)!;
+      return { date: row.date, requests: row.requests, tokens: row.tokens };
+    });
+    const streaks = computeStreaks(sortedDays, this.endDate, [...this.allFilteredDates]);
+
+    let peakDayRow: InternalDailyRow | null = null;
+    for (const d of sortedDays) {
+      const row = this.dailyMap.get(d)!;
+      if (!peakDayRow || row.tokens > peakDayRow.tokens) peakDayRow = row;
+    }
+    const peakDay = peakDayRow
+      ? { date: peakDayRow.date, requests: peakDayRow.requests, tokens: peakDayRow.tokens }
+      : null;
+    let peakDayTopModel: string | null = null;
+    if (peakDayRow) {
+      let topT = -1;
+      for (const [m, tok] of peakDayRow.modelTokens.entries()) {
+        if (tok > topT) { topT = tok; peakDayTopModel = m; }
       }
     }
+    const peakDayTopModelDisplay = peakDayTopModel ? resolveDisplayModelName(peakDayTopModel) : null;
+
     let peakHour: number | null = null;
     let peakHourReq = 0;
+    let peakTokenHour: number | null = null;
+    let peakHourTok = 0;
     for (let h = 0; h < 24; h++) {
       if (this.hourlyRequests[h]! > peakHourReq) {
         peakHourReq = this.hourlyRequests[h]!;
         peakHour = h;
       }
+      if (this.hourlyTokens[h]! > peakHourTok) {
+        peakHourTok = this.hourlyTokens[h]!;
+        peakTokenHour = h;
+      }
     }
     const peakHourWindow = peakHour !== null ? formatHourWindow(peakHour) : '—';
+
+    // 3-hour circular golden flow window
+    let bestFlowStart = 0;
+    let bestFlowReq = 0;
+    for (let h = 0; h < 24; h++) {
+      const sum3 = this.hourlyRequests[h]! + this.hourlyRequests[(h + 1) % 24]! + this.hourlyRequests[(h + 2) % 24]!;
+      if (sum3 > bestFlowReq) {
+        bestFlowReq = sum3;
+        bestFlowStart = h;
+      }
+    }
+    const peakFlowWindow = bestFlowReq > 0 ? formatFlowWindow(bestFlowStart) : '—';
+    const peakFlowSharePct = this.totalRequests > 0 ? round1((bestFlowReq / this.totalRequests) * 100) : 0;
+
+    // Resolve order-independent late-night (23:00-04:59) & early-bird (05:00-07:59) moments
+    let bestLate: { offsetMin: number; time: string; date: string; model: string } | null = null;
+    let bestEarly: { minOfDay: number; time: string; date: string; model: string } | null = null;
+    const lateNightDates = new Set<string>();
+
+    for (const [dayKey, cand] of this.dayLateDirectCandidates.entries()) {
+      lateNightDates.add(dayKey);
+      if (!bestLate || cand.offsetMin > bestLate.offsetMin || (cand.offsetMin === bestLate.offsetMin && cand.date > bestLate.date)) {
+        bestLate = cand;
+      }
+    }
+    for (const [dayKey, cand] of this.dayHour4Candidates.entries()) {
+      const sameDayMask = this.dayHourMask.get(dayKey) ?? 0;
+      const prevDayMask = this.dayHourMask.get(prevIsoDate(dayKey)) ?? 0;
+      const hasLateContinuity = (sameDayMask & 0b00001111) !== 0 || (prevDayMask & ((1 << 22) | (1 << 23))) !== 0;
+      if (hasLateContinuity) {
+        lateNightDates.add(dayKey);
+        if (!bestLate || cand.offsetMin > bestLate.offsetMin || (cand.offsetMin === bestLate.offsetMin && cand.date > bestLate.date)) {
+          bestLate = cand;
+        }
+      } else {
+        if (!bestEarly || cand.minOfDay < bestEarly.minOfDay || (cand.minOfDay === bestEarly.minOfDay && cand.date > bestEarly.date)) {
+          bestEarly = cand;
+        }
+      }
+    }
+    for (const [, cand] of this.dayEarlyMorningCandidates.entries()) {
+      if (!bestEarly || cand.minOfDay < bestEarly.minOfDay || (cand.minOfDay === bestEarly.minOfDay && cand.date > bestEarly.date)) {
+        bestEarly = cand;
+      }
+    }
+
+    const latestNightMoment: CodingMomentRecord | null = bestLate
+      ? { date: bestLate.date, time: bestLate.time, model: resolveDisplayModelName(bestLate.model) }
+      : null;
+    const earlyBirdMoment: CodingMomentRecord | null = bestEarly
+      ? { date: bestEarly.date, time: bestEarly.time, model: resolveDisplayModelName(bestEarly.model) }
+      : null;
+
+    // 4 physiological period shares
+    let morningReq = 0;   // 05-08
+    let daytimeReq = 0;   // 09-17
+    let eveningReq = 0;   // 18-22
+    let lateNightReq = 0; // 23-04
+    for (let h = 0; h < 24; h++) {
+      const c = this.hourlyRequests[h]!;
+      if (h >= 5 && h <= 8) morningReq += c;
+      else if (h >= 9 && h <= 17) daytimeReq += c;
+      else if (h >= 18 && h <= 22) eveningReq += c;
+      else lateNightReq += c;
+    }
+    const periodShares = this.totalRequests > 0
+      ? {
+          morning_pct: round1((morningReq / this.totalRequests) * 100),
+          daytime_pct: round1((daytimeReq / this.totalRequests) * 100),
+          evening_pct: round1((eveningReq / this.totalRequests) * 100),
+          late_night_pct: round1((lateNightReq / this.totalRequests) * 100),
+        }
+      : { morning_pct: 0, daytime_pct: 0, evening_pct: 0, late_night_pct: 0 };
+
+    // Chronotype classification
+    let dayPeakH = -1, dayPeakV = 0, nightPeakH = -1, nightPeakV = 0;
+    for (let h = 9; h <= 17; h++) {
+      if (this.hourlyRequests[h]! > dayPeakV) { dayPeakV = this.hourlyRequests[h]!; dayPeakH = h; }
+    }
+    for (const h of [18, 19, 20, 21, 22, 23, 0, 1, 2, 3, 4]) {
+      if (this.hourlyRequests[h]! > nightPeakV) { nightPeakV = this.hourlyRequests[h]!; nightPeakH = h; }
+    }
+    let chronotypeId: CodingChronotypeId = 'daylight_cadence';
+    if (periodShares.late_night_pct >= 20 || (peakHour !== null && LATE_NIGHT_HOURS.has(peakHour))) {
+      chronotypeId = 'midnight_owl';
+    } else if (periodShares.morning_pct >= 18 || (peakHour !== null && peakHour >= 5 && peakHour <= 8)) {
+      chronotypeId = 'early_riser';
+    } else if (
+      dayPeakH >= 0 && nightPeakH >= 0 &&
+      Math.min(Math.abs(nightPeakH - dayPeakH), 24 - Math.abs(nightPeakH - dayPeakH)) >= 5 &&
+      Math.min(dayPeakV, nightPeakV) >= Math.max(dayPeakV, nightPeakV) * 0.6
+    ) {
+      chronotypeId = 'split_shift';
+    } else if (periodShares.evening_pct >= 35 || (peakHour !== null && peakHour >= 18 && peakHour <= 22)) {
+      chronotypeId = 'evening_flow';
+    }
+
+    // Weekday vs weekend contrast
+    const totalHeatmapCalls = this.weekdayRequests + this.weekendRequests;
+    const weekdaySharePct = totalHeatmapCalls > 0 ? round1((this.weekdayRequests / totalHeatmapCalls) * 100) : 0;
+    const weekendSharePct = totalHeatmapCalls > 0 ? round1(100 - weekdaySharePct) : 0;
+    const topFromMap = (m: Map<string, number>): string | null => {
+      let best: string | null = null;
+      let bestV = -1;
+      for (const [k, v] of m.entries()) {
+        if (v > bestV) { bestV = v; best = k; }
+      }
+      return best;
+    };
+    const wdSessions = [...this.sessions.values()].filter(s => !s.isWeekend);
+    const weSessions = [...this.sessions.values()].filter(s => s.isWeekend);
+    const wdAvgTurns = wdSessions.length > 0 ? round1(wdSessions.reduce((a, s) => a + s.turns, 0) / wdSessions.length) : 0;
+    const weAvgTurns = weSessions.length > 0 ? round1(weSessions.reduce((a, s) => a + s.turns, 0) / weSessions.length) : 0;
+    const wdTopModel = topFromMap(this.weekdayModelTokens);
+    const weTopModel = topFromMap(this.weekendModelTokens);
+    const wdAvgDaily = this.weekdayDates.size > 0 ? round1(this.weekdayRequests / this.weekdayDates.size) : 0;
+    const weAvgDaily = this.weekendDates.size > 0 ? round1(this.weekendRequests / this.weekendDates.size) : 0;
+    const weekendIntensityRatio = wdAvgDaily > 0 && weAvgDaily > 0 ? round2(weAvgDaily / wdAvgDaily) : null;
+    const peakFromArr = (arr: number[]): number | null => {
+      let bestH: number | null = null;
+      let bestV = 0;
+      for (let h = 0; h < 24; h++) {
+        if (arr[h]! > bestV) { bestV = arr[h]!; bestH = h; }
+      }
+      return bestH;
+    };
+    const weekdayPeakHour = peakFromArr(this.weekdayHourlyRequests);
+    const weekendPeakHour = peakFromArr(this.weekendHourlyRequests);
+
+    const monthlyEvolution = [...this.monthlyEvolutionMap.values()]
+      .sort((a, b) => a.month.localeCompare(b.month))
+      .map(m => {
+        const topM = topFromMap(m.modelTokens) ?? CANONICAL_UNKNOWN_MODEL;
+        return {
+          month: m.month,
+          tokens: m.tokens,
+          requests: m.requests,
+          cache_hit_pct: m.prompt > 0 ? round1((m.cached / m.prompt) * 100) : 0,
+          deep_effort_pct: m.requests > 0 ? round1((m.deepEffortRequests / m.requests) * 100) : 0,
+          top_model: topM,
+          top_model_display_name: resolveDisplayModelName(topM),
+        };
+      });
 
     const narrative: string[] = [];
     if (this.totalRequests > 0) {
@@ -1417,10 +3969,17 @@ export class InsightsAccumulator {
           }),
         );
       }
-      if (this.latestNightTime) {
+      if (latestNightMoment) {
         narrative.push(
           this.t('insights.coding_rhythm.narrative_late_night', {
-            time: this.latestNightTime,
+            time: latestNightMoment.time,
+          }),
+        );
+      } else if (earlyBirdMoment) {
+        narrative.push(
+          this.t('insights.coding_rhythm.narrative_early_bird', {
+            time: earlyBirdMoment.time,
+            date: earlyBirdMoment.date.slice(5),
           }),
         );
       }
@@ -1428,15 +3987,79 @@ export class InsightsAccumulator {
       narrative.push(this.t('insights.common.no_data'));
     }
 
+    const avgDailyTok = sortedDays.length > 0 ? this.totalTokens / sortedDays.length : 0;
+    const peakMult = peakDay && avgDailyTok > 0 ? round1(peakDay.tokens / avgDailyTok) : null;
+    const badge = this.totalRequests > 0
+      ? this.t('insights.coding_rhythm.badge_longest_streak', { days: streaks.longest })
+      : this.t('insights.common.no_data_short');
+
+    const metrics: InsightMetricPill[] = [
+      {
+        id: 'active_days',
+        label: this.t('insights.coding_rhythm.metric.active_days.label'),
+        value: this.t('insights.common.days_count', { days: sortedDays.length }),
+        detail: streaks.current > 0
+          ? this.t('insights.coding_rhythm.metric.active_days.detail_current', { days: streaks.current })
+          : this.t('insights.coding_rhythm.metric.active_days.detail_longest', { days: streaks.longest }),
+      },
+      {
+        id: 'weekday_weekend',
+        label: this.t('insights.coding_rhythm.metric.split.label'),
+        value: totalHeatmapCalls > 0
+          ? (() => {
+              const wdPct = Math.round(weekdaySharePct);
+              return `${wdPct}% / ${Math.max(0, 100 - wdPct)}%`;
+            })()
+          : '—',
+        detail: latestNightMoment
+          ? this.t('insights.coding_rhythm.metric.split.detail_night', { time: latestNightMoment.time })
+          : earlyBirdMoment
+            ? this.t('insights.coding_rhythm.metric.split.detail_early', { time: earlyBirdMoment.time })
+            : this.t('insights.coding_rhythm.metric.split.detail_tz'),
+      },
+      {
+        id: 'peak_day',
+        label: this.t('insights.coding_rhythm.metric.peak_day.label'),
+        value: peakDay ? formatCompactTokens(peakDay.tokens) : '—',
+        detail: peakDay
+          ? `${peakDay.date.slice(5)}${peakMult && peakMult >= 1.4 ? ` · ${peakMult}×` : ''}`
+          : '—',
+      },
+    ];
+
+    const insights: InsightTakeaway[] = [];
+    if (narrative[0]) {
+      insights.push({
+        id: 'key_takeaway',
+        kind: 'highlight',
+        title: this.t('insights.coding_rhythm.takeaway.cadence.title'),
+        detail: narrative[0],
+      });
+    }
+    if (narrative[1]) {
+      insights.push({
+        id: 'peak_window',
+        kind: 'benchmark',
+        title: this.t('insights.coding_rhythm.takeaway.peak.title'),
+        detail: narrative[1],
+      });
+    }
+
     return {
       id: 'coding_rhythm',
       title: this.t('insights.card.coding_rhythm.title'),
       subtitle: this.t('insights.card.coding_rhythm.subtitle'),
-      headline_value: this.totalRequests > 0 ? this.totalRequests.toLocaleString('en-US') : '—',
-      headline_unit: this.totalRequests > 0 ? this.t('insights.coding_rhythm.streak_unit', { days: streaks.longest }) : '',
-      summary_line: peakHour !== null
-        ? this.t('insights.coding_rhythm.summary', { window: peakHourWindow, days: sortedDays.length })
+      headline_value: peakHour !== null ? peakHourWindow : '—',
+      headline_unit: '',
+      summary_line: this.totalRequests > 0
+        ? this.t('insights.coding_rhythm.summary_weekday', {
+            days: sortedDays.length,
+            weekdayPct: Math.round(weekdaySharePct),
+          })
         : this.t('insights.common.no_data'),
+      badge,
+      metrics,
+      insights,
       sparkline: downsampleSparkline(daily.map(d => d.requests)),
       narrative,
       has_data: this.totalRequests > 0,
@@ -1445,150 +4068,491 @@ export class InsightsAccumulator {
         active_days: sortedDays.length,
         longest_streak_days: streaks.longest,
         current_streak_days: streaks.current,
+        longest_streak_range: streaks.longestRange,
+        weekday_share_pct: weekdaySharePct,
+        weekend_share_pct: weekendSharePct,
+        weekday_vs_weekend: {
+          weekday: {
+            active_days: this.weekdayDates.size,
+            requests: this.weekdayRequests,
+            avg_daily_requests: wdAvgDaily,
+            top_model: wdTopModel,
+            top_model_display_name: wdTopModel ? resolveDisplayModelName(wdTopModel) : null,
+            deep_effort_pct: this.weekdayRequests > 0 ? round1((this.weekdayDeepEffortRequests / this.weekdayRequests) * 100) : 0,
+            avg_turns_per_session: wdAvgTurns,
+          },
+          weekend: {
+            active_days: this.weekendDates.size,
+            requests: this.weekendRequests,
+            avg_daily_requests: weAvgDaily,
+            top_model: weTopModel,
+            top_model_display_name: weTopModel ? resolveDisplayModelName(weTopModel) : null,
+            deep_effort_pct: this.weekendRequests > 0 ? round1((this.weekendDeepEffortRequests / this.weekendRequests) * 100) : 0,
+            avg_turns_per_session: weAvgTurns,
+          },
+          weekend_intensity_ratio: weekendIntensityRatio,
+          weekday_peak_hour: weekdayPeakHour,
+          weekend_peak_hour: weekendPeakHour,
+        },
         peak_day: peakDay,
+        peak_day_top_model: peakDayTopModel,
+        peak_day_top_model_display_name: peakDayTopModelDisplay,
         peak_hour: peakHour,
         peak_hour_window: peakHourWindow,
-        latest_night_time: this.latestNightTime,
+        peak_flow_window: peakFlowWindow,
+        peak_flow_share_pct: peakFlowSharePct,
+        peak_token_hour: peakTokenHour,
+        chronotype_id: chronotypeId,
+        latest_night_time: latestNightMoment?.time ?? null,
+        latest_night_date: latestNightMoment?.date ?? null,
+        latest_night_moment: latestNightMoment,
+        earliest_morning_time: earlyBirdMoment?.time ?? null,
+        earliest_morning_date: earlyBirdMoment?.date ?? null,
+        early_bird_moment: earlyBirdMoment,
+        late_night_share_pct: periodShares.late_night_pct,
+        late_night_days: lateNightDates.size,
+        period_shares: periodShares,
         hourly_requests: [...this.hourlyRequests],
         hourly_tokens: [...this.hourlyTokens],
+        weekday_hourly_requests: [...this.weekdayHourlyRequests],
+        weekend_hourly_requests: [...this.weekendHourlyRequests],
         heatmap_requests: this.heatmapRequests.map(row => [...row]),
+        heatmap_tokens: this.heatmapTokens.map(row => [...row]),
+        monthly_evolution: monthlyEvolution,
         daily,
       },
     };
   }
 
   private buildTokenVelocityCard(): InsightCard<TokenVelocityCardData> {
-    const avgTps = this.totalSpeedDuration > 0
-      ? round1(this.totalSpeedOutput / this.totalSpeedDuration)
-      : null;
-    const medTtft = median(this.allTtfts);
-    const medianTtftSec = medTtft !== null ? round2(medTtft) : null;
+    const globalSpeed = this.globalSpeedTracker.summary();
+    const avgTps = globalSpeed.avg_output_tps;
+    const rawP50 = this.globalTtftHist.quantile(0.5);
+    const rawP90 = this.globalTtftHist.quantile(0.9);
+    const medianTtftSec = rawP50 !== null ? round2(rawP50) : null;
+    const p90TtftSec = rawP90 !== null ? round2(rawP90) : null;
+    const totalStreamingSeconds = round1(globalSpeed.speed_duration_seconds);
+    const totalTtftSeconds = round1(this.globalTtftHist.sum);
+    const totalWaitSeconds = round1(globalSpeed.speed_duration_seconds + this.globalTtftHist.sum);
 
     const buckets: VelocityBucket[] = [...this.velocityBuckets.entries()]
       .sort((a, b) => a[0].localeCompare(b[0]))
       .map(([key, b]) => {
-        const m = median(b.ttfts);
+        const sp = b.speedTracker.summary();
+        const m50 = b.ttftHist.quantile(0.5);
+        const m90 = b.ttftHist.quantile(0.9);
         return {
           key,
           label: b.label,
-          avg_tps: b.speedDur > 0 ? round1(b.speedOutput / b.speedDur) : null,
-          median_ttft_sec: m !== null ? round2(m) : null,
-          sample_count: b.sampleCount,
+          avg_tps: sp.avg_output_tps,
+          median_ttft_sec: m50 !== null ? round2(m50) : null,
+          p90_ttft_sec: m90 !== null ? round2(m90) : null,
+          sample_count: sp.speed_sample_count,
+          ttft_sample_count: b.ttftHist.count,
         };
       });
 
+    // Gate >= MIN_VELOCITY_MODEL_SAMPLES (3), sorted by reliable DESC then avg_tps DESC
     const byModel: VelocityModelEntry[] = [...this.modelTotals.entries()]
-      .filter(([, s]) => s.speedSamples > 0 || s.ttfts.length > 0)
       .map(([model, s]) => {
-        const m = median(s.ttfts);
+        const sp = s.speedTracker.summary();
+        const m50 = s.ttftHist.quantile(0.5);
+        const m90 = s.ttftHist.quantile(0.9);
+        const displayName = resolveDisplayModelName(model);
         return {
           model,
-          display_name: resolveDisplayModelName(model),
-          avg_tps: s.speedDur > 0 ? round1(s.speedOutput / s.speedDur) : null,
-          median_ttft_sec: m !== null ? round2(m) : null,
-          sample_count: s.speedSamples,
-          output_tokens: s.speedOutput,
+          display_name: displayName,
+          short_name: buildShortModelName(displayName),
+          avg_tps: sp.avg_output_tps,
+          median_ttft_sec: m50 !== null ? round2(m50) : null,
+          p90_ttft_sec: m90 !== null ? round2(m90) : null,
+          sample_count: sp.speed_sample_count,
+          ttft_sample_count: s.ttftHist.count,
+          output_tokens: sp.speed_output_tokens,
+          streaming_seconds: round1(sp.speed_duration_seconds),
+          ttft_seconds_sum: round1(s.ttftHist.sum),
+          is_reliable: sp.speed_sample_count >= MIN_VELOCITY_MODEL_SAMPLES,
         };
       })
-      .sort((a, b) => b.sample_count - a.sample_count)
-      .slice(0, 6);
+      .filter(m => m.sample_count > 0 || m.ttft_sample_count > 0)
+      .sort((a, b) => {
+        if (a.is_reliable !== b.is_reliable) return a.is_reliable ? -1 : 1;
+        const tpsA = a.avg_tps ?? -1;
+        const tpsB = b.avg_tps ?? -1;
+        if (tpsB !== tpsA) return tpsB - tpsA;
+        return b.sample_count - a.sample_count;
+      })
+      .slice(0, 8);
+
+    const byEffort: VelocityEffortEntry[] = (['standard', 'deep'] as const)
+      .map(group => {
+        const row = this.effortSpeed[group];
+        const sp = row.speedTracker.summary();
+        const m50 = row.ttftHist.quantile(0.5);
+        const m90 = row.ttftHist.quantile(0.9);
+        return {
+          group,
+          requests: row.requests,
+          avg_tps: sp.avg_output_tps,
+          median_ttft_sec: m50 !== null ? round2(m50) : null,
+          p90_ttft_sec: m90 !== null ? round2(m90) : null,
+          speed_sample_count: sp.speed_sample_count,
+          ttft_sample_count: row.ttftHist.count,
+          avg_output_tokens: row.requests > 0 ? Math.round(row.outputTokens / row.requests) : 0,
+        };
+      })
+      .filter(e => e.speed_sample_count > 0 || e.ttft_sample_count > 0);
+
+    const stdEntry = byEffort.find(e => e.group === 'standard');
+    const deepEntry = byEffort.find(e => e.group === 'deep');
+    const highEffortTtftDeltaSec =
+      stdEntry?.median_ttft_sec != null && deepEntry?.median_ttft_sec != null
+        ? round2(deepEntry.median_ttft_sec - stdEntry.median_ttft_sec)
+        : null;
+
+    const byTimeSlot: VelocityTimeSlotEntry[] = this.timeSlots.map(slot => {
+      const sp = slot.speedTracker.summary();
+      const m50 = slot.ttftHist.quantile(0.5);
+      const m90 = slot.ttftHist.quantile(0.9);
+      let domModel: string | null = null;
+      let domCount = 0;
+      for (const [m, c] of slot.modelCounts.entries()) {
+        if (c > domCount) { domCount = c; domModel = m; }
+      }
+      return {
+        slot_index: slot.slotIndex,
+        label: slot.label,
+        avg_tps: sp.avg_output_tps,
+        median_ttft_sec: m50 !== null ? round2(m50) : null,
+        p90_ttft_sec: m90 !== null ? round2(m90) : null,
+        speed_sample_count: sp.speed_sample_count,
+        ttft_sample_count: slot.ttftHist.count,
+        dominant_model: domModel ? resolveDisplayModelName(domModel) : null,
+      };
+    });
+
+    const reliableSlots = byTimeSlot.filter(s => s.speed_sample_count >= MIN_VELOCITY_MODEL_SAMPLES && s.avg_tps !== null);
+    const slowestSlotLabel = reliableSlots.length >= 2
+      ? [...reliableSlots].sort((a, b) => (a.avg_tps ?? Infinity) - (b.avg_tps ?? Infinity))[0]!.label
+      : null;
+
+    const reliableFastest = byModel.find(m => m.is_reliable && m.avg_tps !== null) ?? null;
+    const fastestModel = reliableFastest ?? byModel.find(m => m.avg_tps !== null) ?? null;
 
     const narrative: string[] = [];
     if (avgTps !== null) {
       narrative.push(
         this.t('insights.token_velocity.narrative_avg', {
           tps: avgTps,
-          samples: this.totalSpeedSamples,
+          samples: globalSpeed.speed_sample_count,
           ttft: medianTtftSec !== null ? `${medianTtftSec}s` : '—',
         }),
       );
-      const fastest = [...byModel].filter(m => m.avg_tps !== null).sort((a, b) => b.avg_tps! - a.avg_tps!)[0];
-      if (fastest && fastest.avg_tps !== null) {
+      if (fastestModel && fastestModel.avg_tps !== null) {
         narrative.push(
           this.t('insights.token_velocity.narrative_fastest', {
-            model: fastest.display_name,
-            tps: fastest.avg_tps,
+            model: fastestModel.display_name,
+            tps: fastestModel.avg_tps,
           }),
         );
       }
+    } else if (medianTtftSec !== null) {
+      narrative.push(
+        this.t('insights.token_velocity.narrative_ttft_only', {
+          ttft: `${medianTtftSec}s`,
+          p90: p90TtftSec !== null ? `${p90TtftSec}s` : '—',
+          samples: this.globalTtftHist.count,
+        }),
+      );
     } else {
       narrative.push(this.t('insights.token_velocity.no_samples'));
     }
+
+    const badge = medianTtftSec !== null
+      ? this.t('insights.token_velocity.badge_ttft', { ttft: medianTtftSec })
+      : avgTps !== null
+        ? this.t('insights.token_velocity.badge_samples', { count: globalSpeed.speed_sample_count })
+        : this.t('insights.token_velocity.badge_empty');
+
+    const metrics: InsightMetricPill[] = [
+      {
+        id: 'ttft_p50_p90',
+        label: this.t('insights.token_velocity.metric.ttft.label'),
+        value: medianTtftSec !== null
+          ? (p90TtftSec !== null ? `${medianTtftSec}s / ${p90TtftSec}s` : `${medianTtftSec}s`)
+          : '—',
+        detail: highEffortTtftDeltaSec !== null && highEffortTtftDeltaSec > 0.2
+          ? this.t('insights.token_velocity.metric.ttft.detail_effort_tax', { delta: highEffortTtftDeltaSec })
+          : this.t('insights.token_velocity.metric.ttft.detail'),
+      },
+      {
+        id: 'fastest_model',
+        label: this.t('insights.token_velocity.metric.fastest.label'),
+        value: fastestModel?.avg_tps != null ? `${fastestModel.avg_tps} tok/s` : '—',
+        detail: fastestModel
+          ? (fastestModel.is_reliable
+              ? `${fastestModel.display_name} · ${fastestModel.sample_count}`
+              : this.t('insights.token_velocity.metric.fastest.low_sample', { model: fastestModel.short_name, count: fastestModel.sample_count }))
+          : '—',
+      },
+      {
+        id: 'total_wait',
+        label: this.t('insights.token_velocity.metric.wait.label'),
+        value: totalWaitSeconds > 0 ? this.formatWaitDuration(totalWaitSeconds) : '—',
+        detail: totalWaitSeconds > 0
+          ? this.t('insights.token_velocity.metric.wait.detail', {
+              ttft: this.formatWaitDuration(totalTtftSeconds),
+              stream: this.formatWaitDuration(totalStreamingSeconds),
+            })
+          : this.t('insights.token_velocity.metric.wait.detail_empty'),
+      },
+    ];
+
+    const insights: InsightTakeaway[] = [];
+    if (narrative[0]) {
+      insights.push({
+        id: 'key_takeaway',
+        kind: 'highlight',
+        title: avgTps !== null
+          ? this.t('insights.token_velocity.takeaway.avg.title', { tps: avgTps })
+          : medianTtftSec !== null
+            ? this.t('insights.token_velocity.takeaway.ttft_only.title', { ttft: medianTtftSec })
+            : this.t('insights.token_velocity.takeaway.empty.title'),
+        detail: narrative[0],
+      });
+    }
+    if (narrative[1]) {
+      insights.push({
+        id: 'fastest_benchmark',
+        kind: 'benchmark',
+        title: this.t('insights.token_velocity.takeaway.fastest.title'),
+        detail: narrative[1],
+      });
+    }
+
+    const headlineValue = avgTps !== null
+      ? `${avgTps}`
+      : medianTtftSec !== null
+        ? `${medianTtftSec}s`
+        : '—';
+    const headlineUnit = avgTps !== null
+      ? 'tok/s'
+      : medianTtftSec !== null
+        ? this.t('insights.token_velocity.ttft_unit')
+        : '';
+    const summaryLine = avgTps !== null
+      ? (fastestModel?.avg_tps != null
+          ? this.t(
+              medianTtftSec !== null ? 'insights.token_velocity.summary_fastest_ttft' : 'insights.token_velocity.summary_fastest',
+              {
+                model: fastestModel.display_name,
+                tps: fastestModel.avg_tps,
+                ttft: medianTtftSec !== null ? `${medianTtftSec}s` : '—',
+              },
+            )
+          : this.t('insights.token_velocity.summary', {
+              ttft: medianTtftSec !== null ? `${medianTtftSec}s` : '—',
+              samples: globalSpeed.speed_sample_count,
+            }))
+      : medianTtftSec !== null
+        ? this.t('insights.token_velocity.summary_ttft_only', {
+            ttft: `${medianTtftSec}s`,
+            samples: this.globalTtftHist.count,
+          })
+        : this.t('insights.token_velocity.no_samples');
+
+    // Sparkline strictly drops null avg_tps buckets (no 0 cliff!)
+    const validTpsBuckets = buckets.filter(b => b.avg_tps !== null).map(b => b.avg_tps!);
 
     return {
       id: 'token_velocity',
       title: this.t('insights.card.token_velocity.title'),
       subtitle: this.t('insights.card.token_velocity.subtitle'),
-      headline_value: avgTps !== null ? `${avgTps}` : '—',
-      headline_unit: avgTps !== null ? 'tok/s' : '',
-      summary_line: avgTps !== null
-        ? this.t('insights.token_velocity.summary', {
-            ttft: medianTtftSec !== null ? `${medianTtftSec}s` : '—',
-            samples: this.totalSpeedSamples,
-          })
-        : this.t('insights.token_velocity.no_samples'),
-      sparkline: downsampleSparkline(buckets.map(b => b.avg_tps ?? 0)),
+      headline_value: headlineValue,
+      headline_unit: headlineUnit,
+      summary_line: summaryLine,
+      badge,
+      metrics,
+      insights,
+      sparkline: downsampleSparkline(validTpsBuckets),
       narrative,
       has_data: avgTps !== null || medianTtftSec !== null,
       data: {
         avg_tps: avgTps,
         median_ttft_sec: medianTtftSec,
-        sample_count: this.totalSpeedSamples,
-        total_streaming_seconds: round1(this.totalSpeedDuration),
+        p90_ttft_sec: p90TtftSec,
+        sample_count: globalSpeed.speed_sample_count,
+        ttft_sample_count: this.globalTtftHist.count,
+        total_streaming_seconds: totalStreamingSeconds,
+        total_ttft_seconds: totalTtftSeconds,
+        total_wait_seconds: totalWaitSeconds,
+        high_effort_ttft_delta_sec: highEffortTtftDeltaSec,
+        slowest_slot_label: slowestSlotLabel,
         buckets,
         by_model: byModel,
+        by_effort: byEffort,
+        by_time_slot: byTimeSlot,
       },
     };
   }
 
-  private buildSessionDepthCard(): InsightCard<SessionDepthCardData> {
+  private buildSessionDepthCard(sessionAnalytics: ReturnType<InsightsAccumulator['analyzeOrderedSessions']>): InsightCard<SessionDepthCardData> {
     const totalSessions = this.sessions.size;
-    let shortCount = 0;
-    let medCount = 0;
-    let longCount = 0;
-    let deepCount = 0;
-    let longest: SessionDepthCardData['longest_session'] = null;
+    const bucketAgg = {
+      short: { sessions: 0, tokens: 0, prompt: 0, cached: 0 },
+      medium: { sessions: 0, tokens: 0, prompt: 0, cached: 0 },
+      long: { sessions: 0, tokens: 0, prompt: 0, cached: 0 },
+      deep: { sessions: 0, tokens: 0, prompt: 0, cached: 0 },
+    };
+
+    const allTurns: number[] = [];
+    const localTurns: number[] = [];
+    const sshTurns: number[] = [];
+    let trackedRequests = 0;
+    let trackedTokens = 0;
+    const allTopCandidates: SessionDepthTopSession[] = [];
 
     for (const s of this.sessions.values()) {
-      if (s.turns <= 3) shortCount += 1;
-      else if (s.turns <= 12) medCount += 1;
-      else if (s.turns <= 30) longCount += 1;
-      else deepCount += 1;
+      trackedRequests += s.turns;
+      trackedTokens += s.tokens;
+      allTurns.push(s.turns);
+      if (s.envKind === 'ssh') sshTurns.push(s.turns);
+      else localTurns.push(s.turns);
 
-      if (!longest || s.turns > longest.turns || (s.turns === longest.turns && s.tokens > longest.tokens)) {
-        let topModel = '';
-        let topModelTok = -1;
-        for (const [m, tok] of s.modelTokens.entries()) {
-          if (tok > topModelTok) {
-            topModelTok = tok;
-            topModel = resolveDisplayModelName(m);
-          }
+      const bKey: SessionDepthBucket['id'] =
+        s.turns <= 5 ? 'short' : s.turns <= 20 ? 'medium' : s.turns <= 60 ? 'long' : 'deep';
+      bucketAgg[bKey].sessions += 1;
+      bucketAgg[bKey].tokens += s.tokens;
+      bucketAgg[bKey].prompt += s.promptTokens;
+      bucketAgg[bKey].cached += s.cachedTokens;
+
+      let topModel = '';
+      let topModelTok = -1;
+      for (const [m, tok] of s.modelTokens.entries()) {
+        if (tok > topModelTok) {
+          topModelTok = tok;
+          topModel = resolveDisplayModelName(m);
         }
-        longest = {
-          turns: s.turns,
-          tokens: s.tokens,
-          usd: round2(s.usd),
-          date: formatLocalDate(new Date(s.lastTs * 1000)),
-          top_model: topModel,
-          env_kind: s.envKind,
-        };
       }
+      allTopCandidates.push({
+        turns: s.turns,
+        tokens: s.tokens,
+        usd: round2(s.usd),
+        date: formatLocalDate(new Date(s.lastTs * 1000)),
+        duration_sec: Math.max(0, s.lastTs - s.firstTs),
+        cache_hit_rate_pct: s.promptTokens > 0 ? round1((s.cachedTokens / s.promptTokens) * 100) : 0,
+        top_model: topModel,
+        env_kind: s.envKind,
+      });
     }
 
-    const avgTurns = totalSessions > 0 ? round1(this.totalRequests / totalSessions) : 0;
-    const avgTokens = totalSessions > 0 ? Math.round(this.totalTokens / totalSessions) : 0;
+    allTopCandidates.sort((a, b) => b.turns - a.turns || b.tokens - a.tokens);
+    const topSessions = allTopCandidates.slice(0, 3);
+    const longest = topSessions[0] ?? null;
+
+    const avgTurns = totalSessions > 0 ? round1(trackedRequests / totalSessions) : 0;
+    const medianTurns = totalSessions > 0 ? round1(quantileFromNumbers(allTurns, 0.5) ?? 0) : 0;
+    const p90Turns = totalSessions > 0 ? round1(quantileFromNumbers(allTurns, 0.9) ?? 0) : 0;
+    const avgTokens = totalSessions > 0 ? Math.round(trackedTokens / totalSessions) : 0;
+    const sessionIdCoveragePct = this.totalRequests > 0 ? round1((trackedRequests / this.totalRequests) * 100) : 0;
+
     const pct = (n: number) => (totalSessions > 0 ? round1((n / totalSessions) * 100) : 0);
-    const distribution: SessionDepthBucket[] = [
-      { id: 'short', min_turns: 1, max_turns: 3, sessions: shortCount, share_pct: pct(shortCount) },
-      { id: 'medium', min_turns: 4, max_turns: 12, sessions: medCount, share_pct: pct(medCount) },
-      { id: 'long', min_turns: 13, max_turns: 30, sessions: longCount, share_pct: pct(longCount) },
-      { id: 'deep', min_turns: 31, max_turns: null, sessions: deepCount, share_pct: pct(deepCount) },
-    ];
+    const tokPct = (tok: number) => (trackedTokens > 0 ? round1((tok / trackedTokens) * 100) : 0);
+
+    // Empty state returns [] (NEVER 4 fake 0% bars!)
+    const distribution: SessionDepthBucket[] = totalSessions > 0
+      ? [
+          {
+            id: 'short',
+            min_turns: 1,
+            max_turns: 5,
+            label: this.t('insights.session_depth.bucket.short.label'),
+            range_label: this.t('insights.session_depth.bucket.short.range'),
+            sessions: bucketAgg.short.sessions,
+            share_pct: pct(bucketAgg.short.sessions),
+            tokens: bucketAgg.short.tokens,
+            token_share_pct: tokPct(bucketAgg.short.tokens),
+            cache_hit_rate_pct: bucketAgg.short.prompt > 0 ? round1((bucketAgg.short.cached / bucketAgg.short.prompt) * 100) : 0,
+          },
+          {
+            id: 'medium',
+            min_turns: 6,
+            max_turns: 20,
+            label: this.t('insights.session_depth.bucket.medium.label'),
+            range_label: this.t('insights.session_depth.bucket.medium.range'),
+            sessions: bucketAgg.medium.sessions,
+            share_pct: pct(bucketAgg.medium.sessions),
+            tokens: bucketAgg.medium.tokens,
+            token_share_pct: tokPct(bucketAgg.medium.tokens),
+            cache_hit_rate_pct: bucketAgg.medium.prompt > 0 ? round1((bucketAgg.medium.cached / bucketAgg.medium.prompt) * 100) : 0,
+          },
+          {
+            id: 'long',
+            min_turns: 21,
+            max_turns: 60,
+            label: this.t('insights.session_depth.bucket.long.label'),
+            range_label: this.t('insights.session_depth.bucket.long.range'),
+            sessions: bucketAgg.long.sessions,
+            share_pct: pct(bucketAgg.long.sessions),
+            tokens: bucketAgg.long.tokens,
+            token_share_pct: tokPct(bucketAgg.long.tokens),
+            cache_hit_rate_pct: bucketAgg.long.prompt > 0 ? round1((bucketAgg.long.cached / bucketAgg.long.prompt) * 100) : 0,
+          },
+          {
+            id: 'deep',
+            min_turns: 61,
+            max_turns: null,
+            label: this.t('insights.session_depth.bucket.deep.label'),
+            range_label: this.t('insights.session_depth.bucket.deep.range'),
+            sessions: bucketAgg.deep.sessions,
+            share_pct: pct(bucketAgg.deep.sessions),
+            tokens: bucketAgg.deep.tokens,
+            token_share_pct: tokPct(bucketAgg.deep.tokens),
+            cache_hit_rate_pct: bucketAgg.deep.prompt > 0 ? round1((bucketAgg.deep.cached / bucketAgg.deep.prompt) * 100) : 0,
+          },
+        ]
+      : [];
+
+    const byModel: SessionDepthModelEntry[] = [...sessionAnalytics.modelSessionTurns.entries()]
+      .map(([model, turnsArr]) => {
+        const tokArr = sessionAnalytics.modelSessionTokens.get(model) ?? [];
+        const displayName = resolveDisplayModelName(model);
+        const deepSessions = turnsArr.filter(t => t >= 21).length;
+        return {
+          model,
+          display_name: displayName,
+          short_name: buildShortModelName(displayName),
+          sessions: turnsArr.length,
+          avg_turns: round1(turnsArr.reduce((a, b) => a + b, 0) / turnsArr.length),
+          median_turns: round1(quantileFromNumbers(turnsArr, 0.5) ?? 0),
+          p90_turns: round1(quantileFromNumbers(turnsArr, 0.9) ?? 0),
+          deep_share_pct: round1((deepSessions / turnsArr.length) * 100),
+          avg_tokens_per_session: tokArr.length > 0 ? Math.round(tokArr.reduce((a, b) => a + b, 0) / tokArr.length) : 0,
+        };
+      })
+      .sort((a, b) => b.sessions - a.sessions || b.median_turns - a.median_turns)
+      .slice(0, 5);
 
     const envTotalTok = this.localTokens + this.sshTokens;
     const sshSharePct = envTotalTok > 0 ? round1((this.sshTokens / envTotalTok) * 100) : 0;
     const localSharePct = envTotalTok > 0 ? round1(100 - sshSharePct) : 0;
     const hasSsh = this.sshRequests > 0;
+    const showSsh = hasSsh && sshSharePct > 0.05;
+
+    const localAvgTurns = localTurns.length > 0 ? round1(localTurns.reduce((a, b) => a + b, 0) / localTurns.length) : 0;
+    const sshAvgTurns = sshTurns.length > 0 ? round1(sshTurns.reduce((a, b) => a + b, 0) / sshTurns.length) : 0;
+    const localMedianTurns = localTurns.length > 0 ? round1(quantileFromNumbers(localTurns, 0.5) ?? 0) : 0;
+    const sshMedianTurns = sshTurns.length > 0 ? round1(quantileFromNumbers(sshTurns, 0.5) ?? 0) : 0;
+    let sshTopModel: string | null = null;
+    if (showSsh) {
+      let bestT = -1;
+      for (const [m, tok] of this.sshModelTokens.entries()) {
+        if (tok > bestT) { bestT = tok; sshTopModel = resolveDisplayModelName(m); }
+      }
+    }
+
+    const deepPlusLongPct = round1(pct(bucketAgg.long.sessions) + pct(bucketAgg.deep.sessions));
+    const deepPlusLongTokPct = round1(tokPct(bucketAgg.long.tokens) + tokPct(bucketAgg.deep.tokens));
 
     const narrative: string[] = [];
     if (totalSessions > 0 && longest) {
@@ -1600,7 +4564,7 @@ export class InsightsAccumulator {
           maxTokens: formatCompactTokens(longest.tokens),
         }),
       );
-      if (hasSsh) {
+      if (showSsh) {
         narrative.push(
           this.t('insights.session_depth.narrative_ssh', {
             sshPct: sshSharePct,
@@ -1610,7 +4574,7 @@ export class InsightsAccumulator {
       } else {
         narrative.push(
           this.t('insights.session_depth.narrative_deep_ratio', {
-            deepPct: round1(pct(longCount) + pct(deepCount)),
+            deepPct: deepPlusLongPct,
           }),
         );
       }
@@ -1618,24 +4582,99 @@ export class InsightsAccumulator {
       narrative.push(this.t('insights.common.no_data'));
     }
 
+    const badge = showSsh
+      ? `SSH ${sshSharePct}%`
+      : totalSessions > 0
+        ? this.t('insights.session_depth.badge_median', { median: medianTurns })
+        : this.t('insights.common.no_data_short');
+
+    const metrics: InsightMetricPill[] = [
+      {
+        id: 'longest_session',
+        label: this.t('insights.session_depth.metric.longest.label'),
+        value: longest ? this.t('insights.session_depth.steps_short', { count: longest.turns }) : '—',
+        detail: longest
+          ? `${longest.date.slice(5)} · ${formatCompactTokens(longest.tokens)}${longest.top_model ? ` · ${buildShortModelName(longest.top_model)}` : ''}`
+          : '—',
+      },
+      {
+        id: 'deep_threads',
+        label: this.t('insights.session_depth.metric.deep.label'),
+        value: totalSessions > 0 ? `${deepPlusLongPct}%` : '—',
+        detail: totalSessions > 0
+          ? this.t('insights.session_depth.metric.deep.detail', { tokPct: deepPlusLongTokPct })
+          : '—',
+      },
+      showSsh
+        ? {
+            id: 'env_split',
+            label: this.t('insights.session_depth.metric.env.label'),
+            value: `${sshSharePct}%`,
+            detail: this.t('insights.session_depth.metric.env.detail', { hosts: Math.max(1, this.sshHostIds.size) }),
+          }
+        : {
+            id: 'total_sessions',
+            label: this.t('insights.session_depth.metric.total.label'),
+            value: totalSessions > 0 ? totalSessions.toLocaleString('en-US') : '—',
+            detail: totalSessions > 0
+              ? this.t('insights.session_depth.metric.total.detail', { tokens: formatCompactTokens(avgTokens) })
+              : '—',
+          },
+    ];
+
+    const insights: InsightTakeaway[] = [];
+    if (narrative[0]) {
+      insights.push({
+        id: 'key_takeaway',
+        kind: 'highlight',
+        title: this.t('insights.session_depth.takeaway.overview.title'),
+        detail: narrative[0],
+      });
+    }
+    if (narrative[1]) {
+      insights.push({
+        id: 'secondary_finding',
+        kind: 'benchmark',
+        title: showSsh
+          ? this.t('insights.session_depth.takeaway.ssh.title')
+          : this.t('insights.session_depth.takeaway.deep.title'),
+        detail: narrative[1],
+      });
+    }
+
     return {
       id: 'session_depth',
       title: this.t('insights.card.session_depth.title'),
-      subtitle: this.t('insights.card.session_depth.subtitle'),
-      headline_value: longest ? `${longest.turns}` : '—',
-      headline_unit: longest ? this.t('insights.session_depth.turns_unit') : '',
-      summary_line: totalSessions > 0
-        ? this.t('insights.session_depth.summary', { avgTurns, sessions: totalSessions })
+      subtitle: showSsh
+        ? this.t('insights.card.session_depth.subtitle')
+        : this.t('insights.card.session_depth.subtitle_local'),
+      headline_value: totalSessions > 0 ? `${avgTurns}` : '—',
+      headline_unit: totalSessions > 0 ? this.t('insights.session_depth.steps_per_session_unit') : '',
+      summary_line: totalSessions > 0 && longest
+        ? this.t('insights.session_depth.summary_peak', {
+            sessions: totalSessions,
+            median: medianTurns,
+            maxSteps: longest.turns,
+          })
         : this.t('insights.common.no_data'),
+      badge,
+      metrics,
+      insights,
       sparkline: distribution.map(b => b.share_pct),
       narrative,
       has_data: totalSessions > 0,
       data: {
         total_sessions: totalSessions,
         avg_turns_per_session: avgTurns,
+        median_turns: medianTurns,
+        p90_turns: p90Turns,
         avg_tokens_per_session: avgTokens,
+        untracked_requests: this.untrackedSessionRequests,
+        session_id_coverage_pct: sessionIdCoveragePct,
         longest_session: longest,
+        top_sessions: topSessions,
         distribution,
+        by_model: byModel,
         environment_share: {
           has_ssh: hasSsh,
           local_tokens: this.localTokens,
@@ -1645,6 +4684,13 @@ export class InsightsAccumulator {
           local_share_pct: localSharePct,
           ssh_share_pct: sshSharePct,
           ssh_host_count: this.sshHostIds.size,
+          local_sessions: localTurns.length,
+          ssh_sessions: sshTurns.length,
+          local_avg_turns: localAvgTurns,
+          ssh_avg_turns: sshAvgTurns,
+          local_median_turns: localMedianTurns,
+          ssh_median_turns: sshMedianTurns,
+          ssh_top_model: sshTopModel,
         },
       },
     };
@@ -1655,31 +4701,206 @@ export class InsightsAccumulator {
     models: ModelMixCardData;
     cache: CacheHitCardData;
     rhythm: CodingRhythmCardData;
+    velocity: TokenVelocityCardData;
     sessions: SessionDepthCardData;
+    coveredDays: number;
   }): InsightCard<DevProfileCardData> {
     const nightReq = this.hourlyRequests.slice(0, 5).reduce((a, b) => a + b, 0) + this.hourlyRequests[23]!;
-    const nightShare = this.totalRequests > 0 ? nightReq / this.totalRequests : 0;
-    const highEffortShare = (ctx.models.effort_breakdown.find(e => e.effort === 'high' || e.effort === 'xhigh')?.share_pct ?? 0) / 100;
-    const deepSessionShare =
-      ((ctx.sessions.distribution.find(d => d.id === 'deep')?.share_pct ?? 0)
-      + (ctx.sessions.distribution.find(d => d.id === 'long')?.share_pct ?? 0)) / 100;
+    const nightSharePct = this.totalRequests > 0 ? round1((nightReq / this.totalRequests) * 100) : 0;
+    const hasEffortSignal = ctx.models.tagged_effort_request_pct > 0;
+    const highThinkingPct = ctx.models.deep_thinking_share_pct ?? 0;
+
+    const longBucket = ctx.sessions.distribution.find(d => d.id === 'long');
+    const deepBucket = ctx.sessions.distribution.find(d => d.id === 'deep');
+    const shortBucket = ctx.sessions.distribution.find(d => d.id === 'short');
+    const medBucket = ctx.sessions.distribution.find(d => d.id === 'medium');
+    const deepThreadPct = round1((longBucket?.share_pct ?? 0) + (deepBucket?.share_pct ?? 0));
+    const quickMedSessionPct = round1((shortBucket?.share_pct ?? 0) + (medBucket?.share_pct ?? 0));
+
     const avgDailyReq = ctx.rhythm.active_days > 0 ? this.totalRequests / ctx.rhythm.active_days : 0;
+    const avgOutputPerReq = this.totalRequests > 0 ? this.totalOutputTokens / this.totalRequests : 0;
+
+    // Calendar-day coveredDays with >= 7 day floor so 1-day user doesn't score 100% stability
+    const calendarCovered = Math.max(ctx.coveredDays, ctx.rhythm.active_days);
+    const stabilityDenom = Math.max(7, calendarCovered);
+    const activeStabilityPct = this.totalRequests > 0
+      ? Math.min(100, round1((ctx.rhythm.active_days / stabilityDenom) * 100))
+      : 0;
+
+    // Model agility: normalized Shannon entropy (1 model = 0%, 2 balanced ≈ 63%, 4 balanced = 100%)
+    const activeModels = ctx.models.top_models.length;
+    let entropy = 0;
+    for (const m of ctx.models.top_models) {
+      const p = m.share_pct / 100;
+      if (p > 0) entropy -= p * Math.log(p);
+    }
+    const modelAgilityPct = activeModels <= 1
+      ? 0
+      : Math.min(100, round1((entropy / Math.log(Math.max(3, activeModels))) * 100));
+    const modelEntropyNorm = activeModels <= 1 ? 0 : Math.min(1, entropy / Math.log(activeModels));
+
+    const status: DevProfileStatus =
+      this.totalRequests === 0
+        ? 'empty'
+        : (this.totalRequests < DEV_PROFILE_MIN_REQUESTS || ctx.rhythm.active_days < DEV_PROFILE_MIN_ACTIVE_DAYS)
+          ? 'calibrating'
+          : 'ready';
+
+    const top1SharePct = ctx.models.top_models[0]?.share_pct ?? 0;
+    const sshSharePct = ctx.sessions.environment_share.ssh_share_pct;
+    const sshHostCount = ctx.sessions.environment_share.ssh_host_count;
 
     let archetypeId: DevProfileArchetypeId = 'steady_craftsman';
-    if (ctx.sessions.environment_share.has_ssh && ctx.sessions.environment_share.ssh_share_pct >= 30) {
-      archetypeId = 'multi_host_engineer';
-    } else if (nightShare >= 0.25) {
-      archetypeId = 'night_builder';
-    } else if (ctx.cache.overall_hit_rate_pct >= 78 && ctx.compute.total_cache_saved_usd >= 20) {
-      archetypeId = 'cache_architect';
-    } else if (highEffortShare >= 0.4) {
-      archetypeId = 'deep_reasoner';
-    } else if (deepSessionShare >= 0.35 || (ctx.sessions.longest_session?.turns ?? 0) >= 50) {
-      archetypeId = 'marathon_debugger';
-    } else if (avgDailyReq >= 45) {
-      archetypeId = 'high_velocity_shipper';
-    } else if (ctx.models.top_models.length >= 3 && (ctx.models.top_models[0]?.share_pct ?? 100) < 55) {
-      archetypeId = 'polyglot_orchestrator';
+    let archetypeScore = 0;
+    let secondaryArchetypeId: DevProfileArchetypeId | null = null;
+    let driverAxisId = '';
+    const matchReasons: string[] = [];
+
+    if (status === 'empty') {
+      archetypeId = 'uncalibrated';
+    } else if (status === 'calibrating') {
+      archetypeId = 'calibrating';
+      matchReasons.push(
+        this.t('insights.dev_profile.reason.calibrating', {
+          requests: this.totalRequests,
+          minRequests: DEV_PROFILE_MIN_REQUESTS,
+          days: ctx.rhythm.active_days,
+          minDays: DEV_PROFILE_MIN_ACTIVE_DAYS,
+        }),
+      );
+    } else {
+      // Normalized competitive scoring across 7 distinct archetypes (no cache_architect black hole!)
+      const candidates: Array<{ id: DevProfileArchetypeId; score: number; driver: string }> = [
+        {
+          id: 'deep_reasoner',
+          score: hasEffortSignal
+            ? 0.75 * ramp(highThinkingPct, 25, 70) + 0.25 * ramp(avgOutputPerReq, 1200, 4500)
+            : 0,
+          driver: 'deep_thinking',
+        },
+        {
+          id: 'marathon_debugger',
+          score:
+            0.55 * ramp(deepThreadPct, 20, 60) +
+            0.30 * ramp(ctx.sessions.avg_turns_per_session, 8, 28) +
+            0.15 * ramp(ctx.cache.overall_hit_rate_pct, 70, 92),
+          driver: 'session_depth',
+        },
+        {
+          id: 'polyglot_orchestrator',
+          score:
+            (activeModels >= 3 ? 1 : 0) *
+            (0.65 * ramp(modelEntropyNorm, 0.55, 0.90) + 0.35 * ramp(100 - top1SharePct, 40, 70)),
+          driver: 'model_agility',
+        },
+        {
+          id: 'loyal_craftsman',
+          score:
+            0.60 * ramp(top1SharePct, 75, 96) +
+            0.25 * ramp(ctx.cache.overall_hit_rate_pct, 75, 93) +
+            0.15 * ramp(activeStabilityPct, 35, 80),
+          driver: 'cache_reuse',
+        },
+        {
+          id: 'high_velocity_shipper',
+          score:
+            0.60 * ramp(avgDailyReq, 25, 90) +
+            0.25 * ramp(quickMedSessionPct, 55, 90) +
+            0.15 * ramp(ctx.velocity.avg_tps ?? 60, 50, 120),
+          driver: 'cadence_stability',
+        },
+        {
+          id: 'night_builder',
+          score: (nightReq >= 15 ? 1 : 0) * ramp(nightSharePct, 20, 55),
+          driver: 'cadence_stability',
+        },
+        {
+          id: 'multi_host_engineer',
+          score:
+            (this.sshRequests >= 5 && sshSharePct >= 20 ? 1 : 0) *
+            (0.70 * ramp(sshSharePct, 20, 65) + 0.30 * ramp(Math.max(1, sshHostCount), 1, 4)),
+          driver: 'session_depth',
+        },
+      ];
+
+      candidates.sort((a, b) => b.score - a.score);
+      const top = candidates[0]!;
+      const runnerUp = candidates[1]!;
+
+      if (top.score >= 55) {
+        archetypeId = top.id;
+        archetypeScore = Math.round(top.score);
+        driverAxisId = top.driver;
+        if (runnerUp.score >= 55 && top.score - runnerUp.score <= 18) {
+          secondaryArchetypeId = runnerUp.id;
+        }
+      } else {
+        archetypeId = 'steady_craftsman';
+        archetypeScore = Math.round(Math.max(50, activeStabilityPct));
+        driverAxisId = 'cadence_stability';
+      }
+
+      // Quantified match reasons explaining why this archetype won
+      if (archetypeId === 'deep_reasoner') {
+        matchReasons.push(this.t('insights.dev_profile.reason.deep_reasoner', { pct: highThinkingPct }));
+      } else if (archetypeId === 'marathon_debugger') {
+        matchReasons.push(this.t('insights.dev_profile.reason.marathon_debugger', { pct: deepThreadPct, avg: ctx.sessions.avg_turns_per_session }));
+      } else if (archetypeId === 'polyglot_orchestrator') {
+        matchReasons.push(this.t('insights.dev_profile.reason.polyglot', { count: activeModels, topShare: top1SharePct }));
+      } else if (archetypeId === 'loyal_craftsman') {
+        matchReasons.push(this.t('insights.dev_profile.reason.loyal', { model: ctx.models.top_models[0]?.display_name ?? '—', share: top1SharePct }));
+      } else if (archetypeId === 'high_velocity_shipper') {
+        matchReasons.push(this.t('insights.dev_profile.reason.velocity', { daily: Math.round(avgDailyReq) }));
+      } else if (archetypeId === 'night_builder') {
+        matchReasons.push(this.t('insights.dev_profile.reason.night', { pct: nightSharePct }));
+      } else if (archetypeId === 'multi_host_engineer') {
+        matchReasons.push(this.t('insights.dev_profile.reason.multi_host', { pct: sshSharePct, hosts: Math.max(1, sshHostCount) }));
+      } else {
+        matchReasons.push(this.t('insights.dev_profile.reason.steady', { days: ctx.rhythm.active_days, hit: ctx.cache.overall_hit_rate_pct }));
+      }
+      if (ctx.cache.overall_hit_rate_pct >= CACHE_HIT_TARGET_PCT && archetypeId !== 'steady_craftsman') {
+        matchReasons.push(this.t('insights.dev_profile.reason.cache_bonus', { rate: ctx.cache.overall_hit_rate_pct }));
+      }
+    }
+
+    // Composable contextual modifiers (max 2)
+    const modifiers: DevProfileModifier[] = [];
+    if (status === 'ready') {
+      if (nightSharePct >= 25 && nightReq >= 10 && archetypeId !== 'night_builder') {
+        modifiers.push({
+          id: 'night_owl',
+          label: this.t('insights.dev_profile.modifier.night_owl.label'),
+          detail: this.t('insights.dev_profile.modifier.night_owl.detail', { pct: Math.round(nightSharePct) }),
+        });
+      }
+      if (sshSharePct >= 15 && this.sshRequests >= 5 && archetypeId !== 'multi_host_engineer') {
+        modifiers.push({
+          id: 'ssh_remote',
+          label: this.t('insights.dev_profile.modifier.ssh_remote.label'),
+          detail: this.t('insights.dev_profile.modifier.ssh_remote.detail', { pct: Math.round(sshSharePct) }),
+        });
+      }
+      if (ctx.cache.overall_hit_rate_pct >= 85 && ctx.cache.total_prompt_tokens > 0 && modifiers.length < 2) {
+        modifiers.push({
+          id: 'high_cache',
+          label: this.t('insights.dev_profile.modifier.high_cache.label'),
+          detail: this.t('insights.dev_profile.modifier.high_cache.detail', { rate: ctx.cache.overall_hit_rate_pct }),
+        });
+      }
+      if (ctx.rhythm.longest_streak_days >= 14 && modifiers.length < 2) {
+        modifiers.push({
+          id: 'long_streak',
+          label: this.t('insights.dev_profile.modifier.long_streak.label'),
+          detail: this.t('insights.dev_profile.modifier.long_streak.detail', { days: ctx.rhythm.longest_streak_days }),
+        });
+      }
+      if (highThinkingPct >= 40 && archetypeId !== 'deep_reasoner' && modifiers.length < 2) {
+        modifiers.push({
+          id: 'deep_focus',
+          label: this.t('insights.dev_profile.modifier.deep_focus.label'),
+          detail: this.t('insights.dev_profile.modifier.deep_focus.detail', { pct: Math.round(highThinkingPct) }),
+        });
+      }
     }
 
     const title = this.t(`insights.archetype.${archetypeId}.title`);
@@ -1687,7 +4908,7 @@ export class InsightsAccumulator {
 
     const traits: string[] = [];
     if (ctx.models.top_models[0]) {
-      traits.push(this.t('insights.dev_profile.trait_model', { model: ctx.models.top_models[0].display_name }));
+      traits.push(this.t('insights.dev_profile.trait_model', { model: ctx.models.top_models[0].short_name }));
     }
     if (ctx.cache.overall_hit_rate_pct > 0) {
       traits.push(this.t('insights.dev_profile.trait_cache', { rate: ctx.cache.overall_hit_rate_pct }));
@@ -1695,13 +4916,13 @@ export class InsightsAccumulator {
     if (ctx.rhythm.peak_hour !== null) {
       traits.push(this.t('insights.dev_profile.trait_peak_hour', { window: ctx.rhythm.peak_hour_window }));
     }
-    if (ctx.sessions.environment_share.has_ssh) {
-      traits.push(this.t('insights.dev_profile.trait_ssh', { pct: ctx.sessions.environment_share.ssh_share_pct }));
+    if (ctx.sessions.environment_share.has_ssh && sshSharePct > 0.05) {
+      traits.push(this.t('insights.dev_profile.trait_ssh', { pct: sshSharePct }));
     }
 
-    // Engineering scale anchor: ~12 output tokens ≈ 1 line of code; ~1.5 output tokens ≈ 1 word/char equivalent
+    // Engineering scale anchor: ~12 output tokens ≈ 1 line of code; ~1.5 output tokens ≈ 1 word equivalent
     const estimatedCodeLines = Math.round(this.totalOutputTokens / 12);
-    const estimatedDocWords = Math.round(this.totalOutputTokens * 0.75);
+    const estimatedDocWords = Math.round(this.totalOutputTokens / 1.5);
 
     const highlights: DevProfileHighlight[] = [
       {
@@ -1713,7 +4934,7 @@ export class InsightsAccumulator {
       {
         id: 'compute_usd',
         label: this.t('insights.highlight.compute_usd'),
-        value: formatUsd(ctx.compute.total_usd),
+        value: ctx.compute.pricing_coverage === 'unpriced' ? this.t('insights.compute_value.unpriced') : formatUsd(ctx.compute.total_usd),
         detail: ctx.compute.total_cache_saved_usd > 0
           ? this.t('insights.highlight.saved_detail', { saved: formatUsd(ctx.compute.total_cache_saved_usd) })
           : this.t('insights.highlight.active_days_detail', { days: ctx.rhythm.active_days }),
@@ -1745,7 +4966,7 @@ export class InsightsAccumulator {
     ];
 
     const narrative: string[] = [];
-    if (this.totalRequests > 0) {
+    if (status === 'ready') {
       narrative.push(tagline);
       narrative.push(
         this.t('insights.dev_profile.narrative_scale', {
@@ -1753,28 +4974,168 @@ export class InsightsAccumulator {
           days: ctx.rhythm.active_days,
         }),
       );
+    } else if (status === 'calibrating') {
+      narrative.push(matchReasons[0] ?? tagline);
     } else {
       narrative.push(this.t('insights.common.no_data'));
     }
+
+    const badge = status === 'ready'
+      ? this.t('insights.dev_profile.badge_active', { days: ctx.rhythm.active_days })
+      : status === 'calibrating'
+        ? this.t('insights.dev_profile.badge_calibrating', { count: this.totalRequests, min: DEV_PROFILE_MIN_REQUESTS })
+        : this.t('insights.common.no_data_short');
+
+    const metrics: InsightMetricPill[] = [
+      {
+        id: 'code_scale',
+        label: this.t('insights.dev_profile.metric.code_scale.label'),
+        value: formatCompactTokens(estimatedCodeLines),
+        detail: this.t('insights.dev_profile.metric.code_scale.detail'),
+      },
+      {
+        id: 'active_days',
+        label: this.t('insights.dev_profile.metric.active_days.label'),
+        value: `${ctx.rhythm.active_days}`,
+        detail: this.t('insights.dev_profile.metric.active_days.detail', { streak: ctx.rhythm.longest_streak_days }),
+      },
+      {
+        id: 'cache_efficiency',
+        label: this.t('insights.dev_profile.metric.cache.label'),
+        value: `${ctx.cache.overall_hit_rate_pct}%`,
+        detail: ctx.compute.total_cache_saved_usd > 0
+          ? this.t('insights.dev_profile.metric.cache.detail_saved', { saved: formatUsd(ctx.compute.total_cache_saved_usd) })
+          : this.t('insights.dev_profile.metric.cache.detail'),
+      },
+    ];
+
+    const insights: InsightTakeaway[] = [];
+    if (status === 'ready') {
+      insights.push({
+        id: 'key_takeaway',
+        kind: 'highlight',
+        title: this.t('insights.dev_profile.takeaway.archetype.title', { title }),
+        detail: matchReasons[0] ?? tagline,
+      });
+      if (narrative[1]) {
+        insights.push({
+          id: 'output_scale',
+          kind: 'benchmark',
+          title: this.t('insights.dev_profile.takeaway.scale.title'),
+          detail: narrative[1],
+        });
+      }
+    } else if (status === 'calibrating') {
+      insights.push({
+        id: 'key_takeaway',
+        kind: 'highlight',
+        title,
+        detail: matchReasons[0] ?? tagline,
+      });
+    }
+
+    // All-ratio orthogonal 5-axis radar with short labels (<=5 CJK / <=11 EN chars)
+    const dimensions: DevProfileDimension[] = [
+      {
+        id: 'cache_reuse',
+        label: this.t('insights.dev_profile.dim.cache_reuse.label'),
+        axis_short_label: this.t('insights.dev_profile.dim.cache_reuse.label'),
+        score_pct: Math.min(100, Math.max(0, ctx.cache.overall_hit_rate_pct)),
+        value_label: `${ctx.cache.overall_hit_rate_pct}%`,
+        detail: ctx.cache.overall_hit_rate_pct >= CACHE_HIT_TARGET_PCT
+          ? this.t('insights.dev_profile.dim.cache_reuse.detail_high')
+          : this.t('insights.dev_profile.dim.cache_reuse.detail_mid'),
+        is_archetype_driver: driverAxisId === 'cache_reuse',
+        has_signal: ctx.cache.total_prompt_tokens > 0,
+      },
+      {
+        id: 'deep_thinking',
+        label: this.t('insights.dev_profile.dim.deep_thinking.label'),
+        axis_short_label: this.t('insights.dev_profile.dim.deep_thinking.label'),
+        score_pct: hasEffortSignal ? Math.min(100, Math.max(0, highThinkingPct)) : 0,
+        value_label: hasEffortSignal ? `${highThinkingPct}%` : '—',
+        detail: hasEffortSignal
+          ? this.t('insights.dev_profile.dim.deep_thinking.detail')
+          : this.t('insights.dev_profile.dim.deep_thinking.detail_none'),
+        is_archetype_driver: driverAxisId === 'deep_thinking',
+        has_signal: hasEffortSignal,
+      },
+      {
+        id: 'session_depth',
+        label: this.t('insights.dev_profile.dim.session_depth.label'),
+        axis_short_label: this.t('insights.dev_profile.dim.session_depth.label'),
+        score_pct: Math.min(100, Math.max(0, deepThreadPct)),
+        value_label: `${deepThreadPct}%`,
+        detail: this.t('insights.dev_profile.dim.session_depth.detail'),
+        is_archetype_driver: driverAxisId === 'session_depth',
+        has_signal: ctx.sessions.total_sessions > 0,
+      },
+      {
+        id: 'model_agility',
+        label: this.t('insights.dev_profile.dim.model_agility.label'),
+        axis_short_label: this.t('insights.dev_profile.dim.model_agility.label'),
+        score_pct: modelAgilityPct,
+        value_label: activeModels > 0
+          ? this.t('insights.dev_profile.dim.model_agility.value', { count: activeModels, pct: Math.round(modelAgilityPct) })
+          : '—',
+        detail: activeModels <= 1
+          ? this.t('insights.dev_profile.dim.model_agility.detail_single')
+          : this.t('insights.dev_profile.dim.model_agility.detail_multi', { count: activeModels }),
+        is_archetype_driver: driverAxisId === 'model_agility',
+        has_signal: activeModels > 0,
+      },
+      {
+        id: 'cadence_stability',
+        label: this.t('insights.dev_profile.dim.cadence_stability.label'),
+        axis_short_label: this.t('insights.dev_profile.dim.cadence_stability.label'),
+        score_pct: activeStabilityPct,
+        value_label: `${Math.round(activeStabilityPct)}%`,
+        detail: this.t('insights.dev_profile.dim.cadence_stability.detail', {
+          active: ctx.rhythm.active_days,
+          covered: calendarCovered,
+        }),
+        is_archetype_driver: driverAxisId === 'cadence_stability',
+        has_signal: this.totalRequests > 0,
+      },
+    ];
 
     return {
       id: 'dev_profile',
       title: this.t('insights.card.dev_profile.title'),
       subtitle: this.t('insights.card.dev_profile.subtitle'),
-      headline_value: this.totalRequests > 0 ? title : '—',
+      headline_value: status !== 'empty' ? title : '—',
       headline_unit: '',
-      summary_line: this.totalRequests > 0 ? tagline : this.t('insights.common.no_data'),
-      sparkline: downsampleSparkline(this.hourlyRequests),
+      summary_line: status === 'ready'
+        ? tagline
+        : status === 'calibrating'
+          ? (matchReasons[0] ?? tagline)
+          : this.t('insights.common.no_data'),
+      badge,
+      metrics,
+      insights,
+      sparkline: dimensions.map(d => d.score_pct),
       narrative,
       has_data: this.totalRequests > 0,
       data: {
+        status,
+        sample_progress: {
+          requests: this.totalRequests,
+          min_requests: DEV_PROFILE_MIN_REQUESTS,
+          active_days: ctx.rhythm.active_days,
+          min_active_days: DEV_PROFILE_MIN_ACTIVE_DAYS,
+        },
         archetype_id: archetypeId,
         archetype_title: title,
         archetype_tagline: tagline,
+        archetype_score: archetypeScore,
+        secondary_archetype_id: secondaryArchetypeId,
+        match_reasons: matchReasons,
+        modifiers,
         traits,
         estimated_code_lines: estimatedCodeLines,
         estimated_doc_words: estimatedDocWords,
         highlights,
+        dimensions,
       },
     };
   }

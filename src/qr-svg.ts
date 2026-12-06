@@ -72,7 +72,7 @@ function rsComputeRemainder(data: Uint8Array, ecCount: number): Uint8Array {
   return rem;
 }
 
-function computeFormatBits(maskPattern: number): number {
+export function computeFormatBits(maskPattern: number): number {
   // Level M = 00 (binary) -> 5-bit data = (0b00 << 3) | maskPattern
   const data = (0b00 << 3) | (maskPattern & 0x7);
   let rem = data << 10;
@@ -86,7 +86,20 @@ function computeFormatBits(maskPattern: number): number {
 export interface QrMatrix {
   version: number;
   size: number;
+  mask: number;
   modules: boolean[][];
+}
+
+export interface QrSvgRenderOptions {
+  x: number;
+  y: number;
+  boxSize: number;
+  fgColor?: string;
+  bgColor?: string;
+  radius?: number;
+  quiet?: number;
+  borderColor?: string;
+  borderWidth?: number;
 }
 
 export function encodeQrMatrix(text: string): QrMatrix {
@@ -245,17 +258,21 @@ export function encodeQrMatrix(text: string): QrMatrix {
     }
   };
 
+  // ISO/IEC 18004 §7.9 Figure 25: 15-bit format info (MSB = bit 14, LSB = bit 0)
   const applyFormat = (grid: boolean[][], mask: number) => {
     const bits15 = computeFormatBits(mask);
-    for (let i = 0; i <= 5; i++) grid[8]![i] = ((bits15 >> i) & 1) === 1;
-    grid[8]![7] = ((bits15 >> 6) & 1) === 1;
+    // Copy 1 (around top-left finder): (8,0..5) = bits 14..9, (8,7)=8, (8,8)=7, (7,8)=6, (5..0,8) = bits 5..0
+    for (let i = 0; i <= 5; i++) grid[8]![i] = ((bits15 >> (14 - i)) & 1) === 1;
+    grid[8]![7] = ((bits15 >> 8) & 1) === 1;
     grid[8]![8] = ((bits15 >> 7) & 1) === 1;
-    grid[7]![8] = ((bits15 >> 8) & 1) === 1;
-    for (let i = 9; i < 15; i++) grid[14 - i]![8] = ((bits15 >> i) & 1) === 1;
+    grid[7]![8] = ((bits15 >> 6) & 1) === 1;
+    for (let i = 0; i <= 5; i++) grid[5 - i]![8] = ((bits15 >> (5 - i)) & 1) === 1;
 
-    for (let i = 0; i < 8; i++) grid[size - 1 - i]![8] = ((bits15 >> i) & 1) === 1;
-    for (let i = 8; i < 15; i++) grid[8]![size - 15 + i] = ((bits15 >> i) & 1) === 1;
+    // Copy 2: bottom-left 7 vertical modules (size-1..size-7, 8) = bits 14..8, fixed dark module (size-8, 8),
+    // and top-right 8 horizontal modules (8, size-8..size-1) = bits 7..0
+    for (let i = 0; i < 7; i++) grid[size - 1 - i]![8] = ((bits15 >> (14 - i)) & 1) === 1;
     grid[size - 8]![8] = true;
+    for (let i = 0; i < 8; i++) grid[8]![size - 8 + i] = ((bits15 >> (7 - i)) & 1) === 1;
   };
 
   const penaltyScore = (grid: boolean[][]): number => {
@@ -307,6 +324,7 @@ export function encodeQrMatrix(text: string): QrMatrix {
   };
 
   let bestGrid = modules;
+  let bestMask = 0;
   let bestScore = Infinity;
   for (let mask = 0; mask < 8; mask++) {
     const candidate = modules.map((row, r) =>
@@ -316,27 +334,34 @@ export function encodeQrMatrix(text: string): QrMatrix {
     const sc = penaltyScore(candidate);
     if (sc < bestScore) {
       bestScore = sc;
+      bestMask = mask;
       bestGrid = candidate;
     }
   }
 
-  return { version: spec.version, size, modules: bestGrid };
+  return { version: spec.version, size, mask: bestMask, modules: bestGrid };
 }
 
 /**
- * 将 QR 矩阵渲染为紧凑的 SVG <g> 元素（带 2-module 静音区白底衬框，清晰可扫码）。
+ * 将 QR 矩阵渲染为紧凑的 SVG <g> 元素（默认 3-module 静音区白底衬框，支持传入 quiet: 4 与浅色描边）。
  */
 export function renderQrSvgGroup(
   text: string,
-  options: { x: number; y: number; boxSize: number; fgColor?: string; bgColor?: string; radius?: number },
+  options: QrSvgRenderOptions,
 ): string {
   const qr = encodeQrMatrix(text);
-  const quiet = 2;
+  const quiet = typeof options.quiet === 'number' && Number.isFinite(options.quiet)
+    ? Math.max(2, Math.min(8, Math.round(options.quiet)))
+    : 3;
   const totalCells = qr.size + quiet * 2;
   const cell = options.boxSize / totalCells;
   const fg = options.fgColor ?? '#0F172A';
   const bg = options.bgColor ?? '#FFFFFF';
   const radius = options.radius ?? 10;
+  const borderAttr = options.borderColor
+    ? ` stroke="${options.borderColor}" stroke-width="${options.borderWidth ?? 1}"`
+    : '';
+  const bleed = Math.min(0.06, cell * 0.03);
 
   const dParts: string[] = [];
   for (let r = 0; r < qr.size; r++) {
@@ -350,15 +375,15 @@ export function renderQrSvgGroup(
       while (c < qr.size && qr.modules[r]![c]) c++;
       const rx = (options.x + (startC + quiet) * cell).toFixed(2);
       const ry = (options.y + (r + quiet) * cell).toFixed(2);
-      const rw = ((c - startC) * cell + 0.08).toFixed(2);
-      const rh = (cell + 0.08).toFixed(2);
+      const rw = ((c - startC) * cell + bleed).toFixed(2);
+      const rh = (cell + bleed).toFixed(2);
       dParts.push(`M${rx} ${ry}h${rw}v${rh}h-${rw}z`);
     }
   }
 
   return [
     `<g aria-label="QR Code">`,
-    `<rect x="${options.x}" y="${options.y}" width="${options.boxSize}" height="${options.boxSize}" rx="${radius}" fill="${bg}" />`,
+    `<rect x="${options.x}" y="${options.y}" width="${options.boxSize}" height="${options.boxSize}" rx="${radius}" fill="${bg}"${borderAttr} />`,
     `<path d="${dParts.join('')}" fill="${fg}" />`,
     `</g>`,
   ].join('');

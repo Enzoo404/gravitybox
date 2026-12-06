@@ -1,34 +1,171 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { encodeQrMatrix, renderQrSvgGroup } from '../dist/qr-svg.js';
+import { computeFormatBits, encodeQrMatrix, renderQrSvgGroup } from '../dist/qr-svg.js';
 import {
   GRAVITYBOX_REPO_SHORT,
   GRAVITYBOX_REPO_URL,
   renderAnnualLongPosterSvg,
   renderAnnualPdfPageSvgs,
+  renderAnnualSlidePosterSvg,
   renderAnnualSummaryPosterSvg,
   renderInsightCardPosterSvg,
   sanitizePosterNickname,
 } from '../dist/insights-poster.js';
 import { INSIGHT_CARD_ORDER, computeInsightsReport } from '../dist/usage-insights.js';
-import { computeAnnualReport } from '../dist/annual-report.js';
+import { ANNUAL_SLIDE_ORDER, computeAnnualReport } from '../dist/annual-report.js';
 import { handleInsightsReadCommand } from '../dist/ipc/handlers/read-insights.js';
 
-function buildRichFixtures() {
+function decodeQrBytePayload(qr) {
+  const { size, mask, modules, version } = qr;
+  // Verify both ISO/IEC 18004 §7.9 format copies against expected 15-bit format word
+  const expected = computeFormatBits(mask);
+
+  // Copy 1: (8,0..5)=bits 14..9, (8,7)=8, (8,8)=7, (7,8)=6, (5..0,8)=bits 5..0
+  let copy1 = 0;
+  for (let i = 0; i <= 5; i++) copy1 = (copy1 << 1) | (modules[8][i] ? 1 : 0);
+  copy1 = (copy1 << 1) | (modules[8][7] ? 1 : 0);
+  copy1 = (copy1 << 1) | (modules[8][8] ? 1 : 0);
+  copy1 = (copy1 << 1) | (modules[7][8] ? 1 : 0);
+  for (let i = 5; i >= 0; i--) copy1 = (copy1 << 1) | (modules[i][8] ? 1 : 0);
+  assert.equal(copy1, expected, `QR format copy 1 mismatch: got 0x${copy1.toString(16)}, expected 0x${expected.toString(16)}`);
+
+  // Copy 2: bottom-left 7 vertical modules (size-1..size-7, 8) = bits 14..8, fixed dark (size-8, 8), top-right 8 horizontal (8, size-8..size-1) = bits 7..0
+  let copy2 = 0;
+  for (let i = 0; i < 7; i++) copy2 = (copy2 << 1) | (modules[size - 1 - i][8] ? 1 : 0);
+  assert.equal(modules[size - 8][8], true, 'QR fixed dark module (size-8, 8) must be true');
+  for (let i = 0; i < 8; i++) copy2 = (copy2 << 1) | (modules[8][size - 8 + i] ? 1 : 0);
+  assert.equal(copy2, expected, `QR format copy 2 mismatch: got 0x${copy2.toString(16)}, expected 0x${expected.toString(16)}`);
+
+  // Reconstruct function-module mask for Versions 2..6
+  const alignCentersMap = { 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34] };
+  const isFunc = Array.from({ length: size }, () => new Array(size).fill(false));
+  const markFinder = (tr, lc) => {
+    for (let dr = -1; dr <= 7; dr++) {
+      for (let dc = -1; dc <= 7; dc++) {
+        const r = tr + dr;
+        const c = lc + dc;
+        if (r >= 0 && r < size && c >= 0 && c < size) isFunc[r][c] = true;
+      }
+    }
+  };
+  markFinder(0, 0);
+  markFinder(0, size - 7);
+  markFinder(size - 7, 0);
+  for (let i = 8; i < size - 8; i++) {
+    isFunc[6][i] = true;
+    isFunc[i][6] = true;
+  }
+  const centers = alignCentersMap[version];
+  for (const cr of centers) {
+    for (const cc of centers) {
+      if ((cr === 6 && cc === 6) || (cr === 6 && cc === size - 7) || (cr === size - 7 && cc === 6)) continue;
+      for (let dr = -2; dr <= 2; dr++) {
+        for (let dc = -2; dc <= 2; dc++) isFunc[cr + dr][cc + dc] = true;
+      }
+    }
+  }
+  for (let i = 0; i <= 8; i++) {
+    if (i !== 6) {
+      isFunc[8][i] = true;
+      isFunc[i][8] = true;
+    }
+  }
+  for (let i = size - 8; i < size; i++) {
+    isFunc[8][i] = true;
+    isFunc[i][8] = true;
+  }
+  isFunc[size - 8][8] = true;
+
+  const maskFn = (m, r, c) => {
+    switch (m) {
+      case 0: return (r + c) % 2 === 0;
+      case 1: return r % 2 === 0;
+      case 2: return c % 3 === 0;
+      case 3: return (r + c) % 3 === 0;
+      case 4: return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
+      case 5: return ((r * c) % 2) + ((r * c) % 3) === 0;
+      case 6: return (((r * c) % 2) + ((r * c) % 3)) % 2 === 0;
+      default: return (((r + c) % 2) + ((r * c) % 3)) % 2 === 0;
+    }
+  };
+
+  // Unmask & read zigzag bits
+  const bits = [];
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let vert = 0; vert < size; vert++) {
+      const upward = ((right + 1) & 2) === 0;
+      const r = upward ? size - 1 - vert : vert;
+      for (let j = 0; j < 2; j++) {
+        const c = right - j;
+        if (isFunc[r][c]) continue;
+        const dark = modules[r][c] ^ (maskFn(mask, r, c) ? 1 : 0);
+        bits.push(dark ? 1 : 0);
+      }
+    }
+  }
+
+  // De-interleave data blocks for V2..V6 Level M
+  const specs = {
+    2: { dataCw: 28, blocks: 1 },
+    3: { dataCw: 44, blocks: 1 },
+    4: { dataCw: 64, blocks: 2 },
+    5: { dataCw: 86, blocks: 2 },
+    6: { dataCw: 108, blocks: 4 },
+  };
+  const sp = specs[version];
+  const rawCws = [];
+  for (let i = 0; i < sp.dataCw; i++) {
+    let b = 0;
+    for (let j = 0; j < 8; j++) b = (b << 1) | bits[i * 8 + j];
+    rawCws.push(b);
+  }
+  const blockLen = sp.dataCw / sp.blocks;
+  const dataCws = [];
+  for (let blk = 0; blk < sp.blocks; blk++) {
+    for (let i = 0; i < blockLen; i++) {
+      dataCws.push(rawCws[i * sp.blocks + blk]);
+    }
+  }
+
+  const dataBits = [];
+  for (const cw of dataCws) {
+    for (let b = 7; b >= 0; b--) dataBits.push((cw >> b) & 1);
+  }
+  const readBits = (offset, len) => {
+    let v = 0;
+    for (let i = 0; i < len; i++) v = (v << 1) | dataBits[offset + i];
+    return v;
+  };
+  const mode = readBits(0, 4);
+  assert.equal(mode, 0b0100, 'Expected Byte mode (0100)');
+  const byteLen = readBits(4, 8);
+  const out = new Uint8Array(byteLen);
+  for (let i = 0; i < byteLen; i++) {
+    out[i] = readBits(12 + i * 8, 8);
+  }
+  return new TextDecoder().decode(out);
+}
+
+function buildRichFixtures({ includeSsh = true, allTwelveMonths = false } = {}) {
   const nowMs = Date.UTC(2026, 11, 6, 12, 0, 0);
   const events = [];
-  for (let i = 0; i < 24; i++) {
+  const totalCount = allTwelveMonths ? 48 : 24;
+  const models = ['claude-opus-4-6', 'claude-sonnet-4-6', 'gemini-3-pro', 'gpt-5-codex'];
+  for (let i = 0; i < totalCount; i++) {
+    const month = allTwelveMonths ? (i % 12) : (9 + Math.floor(i / 8));
     const day = 1 + (i % 18);
     const hr = [1, 2, 10, 14, 21, 23][i % 6];
-    const ts = Math.floor(Date.UTC(2026, 10 + Math.floor(i / 18), day, hr, 15, 0) / 1000);
+    const ts = Math.floor(Date.UTC(2026, month, day, hr, 15, 0) / 1000);
+    const isSsh = includeSsh && i % 3 === 0;
     events.push({
       timestamp: ts,
       account_id: 'acc_1',
       account_email_lower: 'private-user@example.invalid',
-      env_kind: i % 3 === 0 ? 'ssh' : 'local',
-      env_id: i % 3 === 0 ? 'ssh:secret-prod-server' : 'local',
-      model: i % 2 === 0 ? 'claude-sonnet-4-6' : 'gemini-3-pro',
+      env_kind: isSsh ? 'ssh' : 'local',
+      env_id: isSsh ? 'ssh:secret-prod-server' : 'local',
+      model: models[allTwelveMonths ? Math.floor(month / 3) % models.length : (i % 2)],
       thinking_effort: i % 3 === 0 ? 'high' : 'medium',
       input_tokens: 18_000,
       output_tokens: 3_600,
@@ -41,7 +178,7 @@ function buildRichFixtures() {
       db_file: `sess_${i % 5}.pb`,
       usd: 0.42,
       priced: true,
-      cache_saved_usd: 0.36,
+      cache_saved_usd: 0.86,
     });
   }
   const c1Start = Math.floor(Date.UTC(2026, 10, 5, 8, 0, 0) / 1000);
@@ -103,31 +240,56 @@ function buildRichFixtures() {
   return { nowMs, events, snapshots };
 }
 
-test('encodeQrMatrix generates valid ISO QR finder patterns and compact SVG path', () => {
-  const qr = encodeQrMatrix(GRAVITYBOX_REPO_URL);
-  assert.ok(qr.version >= 3 && qr.version <= 5);
-  assert.equal(qr.size, 17 + qr.version * 4);
-  // Top-left 7x7 finder corners must be dark, inner ring light, center 3x3 dark
-  assert.equal(qr.modules[0][0], true);
-  assert.equal(qr.modules[0][6], true);
-  assert.equal(qr.modules[1][1], false);
-  assert.equal(qr.modules[3][3], true);
-  // Dark module at (size - 8, 8)
-  assert.equal(qr.modules[qr.size - 8][8], true);
+test('encodeQrMatrix passes ISO/IEC 18004 §7.9 format bit order and full bitstream round-trip decode', () => {
+  const payloads = [
+    'https://gb.dev', // V2
+    GRAVITYBOX_REPO_URL, // V3 (38 bytes)
+    'https://github.com/Enzoo404/gravitybox/releases/tag/v1.3.1', // V4
+  ];
+  for (const payload of payloads) {
+    const qr = encodeQrMatrix(payload);
+    assert.ok(qr.version >= 2 && qr.version <= 6);
+    assert.equal(qr.size, 17 + qr.version * 4);
+    assert.ok(qr.mask >= 0 && qr.mask <= 7);
+    assert.equal(qr.modules[0][0], true);
+    assert.equal(qr.modules[0][6], true);
+    assert.equal(qr.modules[1][1], false);
+    assert.equal(qr.modules[3][3], true);
+    assert.equal(qr.modules[qr.size - 8][8], true);
 
-  const svg = renderQrSvgGroup(GRAVITYBOX_REPO_URL, { x: 0, y: 0, boxSize: 80 });
-  assert.ok(svg.includes('<path d="M'));
-  assert.ok(svg.includes('aria-label="QR Code"'));
+    const decoded = decodeQrBytePayload(qr);
+    assert.equal(decoded, payload, `Decoded QR bitstream must exactly match "${payload}"`);
+  }
+
+  const svgDefault = renderQrSvgGroup(GRAVITYBOX_REPO_URL, { x: 0, y: 0, boxSize: 88 });
+  assert.ok(svgDefault.includes('<path d="M'));
+  assert.ok(svgDefault.includes('aria-label="QR Code"'));
+
+  const svgBordered = renderQrSvgGroup(GRAVITYBOX_REPO_URL, {
+    x: 10,
+    y: 10,
+    boxSize: 88,
+    quiet: 4,
+    borderColor: 'rgba(15,23,42,0.14)',
+  });
+  assert.ok(svgBordered.includes('stroke="rgba(15,23,42,0.14)"'));
 });
 
-test('sanitizePosterNickname blocks emails and escapes XML injection safely', () => {
+test('sanitizePosterNickname blocks embedded emails, filesystem paths, and enforces ≤ 20 visual units', () => {
   assert.equal(sanitizePosterNickname('user@example.invalid'), '');
+  assert.equal(sanitizePosterNickname('Enzoo (me@example.invalid)'), '');
+  assert.equal(sanitizePosterNickname('contact team@example.test now'), '');
+  assert.equal(sanitizePosterNickname('/Users/demo/work'), '');
+  assert.equal(sanitizePosterNickname('C:\\Users\\demo\\repo'), '');
+  assert.equal(sanitizePosterNickname('~/workspace'), '');
   assert.equal(sanitizePosterNickname('  Enzoo<script>  '), 'Enzoo<script>');
-  assert.equal(sanitizePosterNickname('a'.repeat(40)).length, 24);
+  assert.equal(sanitizePosterNickname('a'.repeat(40)).length, 20);
+  // 15 CJK chars (30 units) should be capped at 10 CJK chars (20 units)
+  assert.equal(sanitizePosterNickname('一二三四五六七八九十甲乙丙丁戊'), '一二三四五六七八九十');
 });
 
-test('all 8 card posters and 3 annual export formats render valid SVG with mandatory watermark and zero PII leakage', () => {
-  const { nowMs, events, snapshots } = buildRichFixtures();
+test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) render Gravity Replay 3.0 brand system with zero PII', () => {
+  const { nowMs, events, snapshots } = buildRichFixtures({ includeSsh: true, allTwelveMonths: true });
   const report = computeInsightsReport(events, snapshots, { range: '90d', nowMs, locale: 'zh-Hans' });
   const annual = computeAnnualReport(events, { year: 2026, nowMs, locale: 'zh-Hans' });
 
@@ -138,39 +300,209 @@ test('all 8 card posters and 3 annual export formats render valid SVG with manda
         showQrCode: true,
         nickname: 'Dev<Tag>&1',
       });
-      assert.equal(poster.width, 1080);
-      assert.equal(poster.height, 1350);
+      assert.equal(poster.width, 1200);
+      assert.equal(poster.height, 760);
       assert.ok(poster.svg.startsWith('<?xml version="1.0"'));
       assert.ok(poster.svg.includes('GravityBox'));
+      assert.ok(poster.svg.includes('aria-label="GravityBox Icon"'), 'card poster must use official Dual-Arch icon');
       assert.ok(poster.svg.includes(GRAVITYBOX_REPO_SHORT));
       assert.ok(poster.svg.includes('aria-label="QR Code"'));
+      assert.ok(poster.svg.includes('width="80" height="80"'), 'card QR size must be 80px to survive 0.72x social JPEG compression');
       assert.ok(poster.svg.includes('@Dev&lt;Tag&gt;&amp;1'), 'nickname must be XML-escaped');
+      assert.equal(poster.svg.includes('本地深度解读'), false, 'card export must omit legacy prose wall');
+      assert.ok(poster.svg.includes('由开源伴侣 GravityBox 纯本地核算 · 零上传'));
       assert.equal(poster.svg.includes('private-user@example.invalid'), false, 'email must never leak into poster');
       assert.equal(poster.svg.includes('secret-prod-server'), false, 'SSH hostname must never leak into poster');
     }
   }
 
-  // Watermark stays mandatory even when showQrCode=false
+  // Single card regression checks: TTFT amber gradient + dev_profile highlights strip + coding_rhythm Hero/Pill separation
+  const ttftCard = renderInsightCardPosterSvg(report, 'token_velocity', { theme: 'dark', subMode: 2 });
+  assert.ok(ttftCard.svg.includes('url(#gb-area-amber-card-token_velocity-d)'), 'TTFT orange curve must use amber area gradient');
+  const rhythmCard = renderInsightCardPosterSvg(report, 'coding_rhythm', { theme: 'dark' });
+  const pillMatch = rhythmCard.svg.match(/<rect x="([\d.]+)" y="142" width="[\d.]+" height="30" rx="15"/);
+  assert.ok(pillMatch && Number(pillMatch[1]) >= 360, `coding_rhythm heroPillX (${pillMatch?.[1]}) must leave clearance past 11-char window`);
+  const devCard = renderInsightCardPosterSvg(report, 'dev_profile', { theme: 'light' });
+  assert.ok(devCard.svg.includes('gb-card-shadow-card-dev_profile-l'), 'single card defs must carry unique uid');
+  const firstHl = report.cards.dev_profile.data.highlights[0];
+  if (firstHl) {
+    assert.ok(devCard.svg.includes(firstHl.label), 'dev_profile card export must restore 3-column highlights strip');
+  }
+
+  const computeCardLight = renderInsightCardPosterSvg(report, 'compute_value', { theme: 'light', showQrCode: false, subMode: 0 });
+  assert.ok(computeCardLight.svg.includes('实际花费') && computeCardLight.svg.includes('缓存节省'));
+  if (report.cards.compute_value.metrics?.[0]?.label) {
+    assert.ok(computeCardLight.svg.includes(report.cards.compute_value.metrics[0].label.slice(0, 12)));
+  }
+  assert.equal(computeCardLight.svg.includes('缓存前毛额'), false);
+  const computeCardRate = renderInsightCardPosterSvg(report, 'compute_value', { theme: 'light', showQrCode: false, subMode: 1 });
+  assert.ok(computeCardRate.svg.includes('降本率'));
+
+  // All 8 annual slides in both 3:4 card and 9:16 story aspects across Dark & Light
+  for (const slideId of ANNUAL_SLIDE_ORDER) {
+    for (const aspect of ['3:4', '9:16']) {
+      for (const theme of ['dark', 'light']) {
+        const poster = renderAnnualSlidePosterSvg(annual, slideId, {
+          theme,
+          aspect,
+          showQrCode: true,
+          nickname: 'Dev<Tag>&1',
+        });
+        assert.equal(poster.kind, 'annual_slide');
+        assert.equal(poster.width, 1080);
+        assert.equal(poster.height, aspect === '9:16' ? 1920 : 1440);
+        assert.ok(poster.svg.startsWith('<?xml version="1.0"'));
+        assert.ok(poster.svg.includes('GravityBox'));
+        assert.ok(poster.svg.includes('开源 Antigravity 伴侣'));
+        assert.ok(poster.svg.includes('100% 本地账本核算 · 零上传 · macOS &amp; Windows'));
+        assert.ok(poster.svg.includes('扫码生成同款'));
+        assert.ok(poster.svg.includes('width="88" height="88"'), 'annual QR must be 88x88px');
+        assert.ok(poster.svg.includes(GRAVITYBOX_REPO_SHORT));
+        assert.ok(poster.svg.includes('@Dev&lt;Tag&gt;&amp;1'));
+        assert.equal(poster.svg.includes('private-user@example.invalid'), false);
+        assert.equal(poster.svg.includes('secret-prod-server'), false);
+        // Porcelain light mode check across ALL 8 chapters (including milestones!)
+        if (theme === 'light') {
+          assert.ok(poster.svg.includes('#FAF9F6'), `${slideId} light theme must use porcelain background`);
+        }
+      }
+    }
+  }
+
+  // Chapter-specific Gravity Replay 3.0 structural checks
+  const monthly3x4 = renderAnnualSlidePosterSvg(annual, 'monthly_models', { theme: 'dark', aspect: '3:4' });
+  for (let m = 1; m <= 12; m++) {
+    assert.ok(monthly3x4.svg.includes(`${String(m).padStart(2, '0')}月`), `monthly_models 3:4 must render month ${m} with zero slicing`);
+  }
+  const monthly9x16 = renderAnnualSlidePosterSvg(annual, 'monthly_models', { theme: 'dark', aspect: '9:16' });
+  for (let m = 1; m <= 12; m++) {
+    assert.ok(monthly9x16.svg.includes(`${String(m).padStart(2, '0')}月`), `monthly_models 9:16 must render month ${m}`);
+  }
+
+  const rhythmSlide = renderAnnualSlidePosterSvg(annual, 'coding_rhythm', { theme: 'dark', aspect: '9:16' });
+  assert.ok(rhythmSlide.svg.includes('24H POLAR CODING DIAL'), 'coding_rhythm must render 24h polar clock');
+
+  const profile9x16 = renderAnnualSlidePosterSvg(annual, 'dev_profile', { theme: 'dark', aspect: '9:16' });
+  assert.ok(profile9x16.svg.includes('年度高光勋章'), '9:16 dev_profile must embed mini-medal showcase via i18n key');
+  assert.ok(profile9x16.svg.includes('GBX-26 //'), 'dev_profile must render zero-PII geek MRZ line');
+  assert.match(profile9x16.svg, /height="138(?:\.0)?"/, 'dev_profile 24h strip must strictly lock height to 138px');
+
+  // Verify Chinese two-char phrase glue (e.g. 复杂架构 must not split 复 / 杂 across lines)
+  const phraseAnnual = structuredClone(annual);
+  phraseAnnual.profile.archetype_tagline = '擅长以高命中上下文复用撬动 3.5× 算力杠杆，在深夜长会话中稳步攻克复杂架构。';
+  const phraseSlide = renderAnnualSlidePosterSvg(phraseAnnual, 'dev_profile', { theme: 'dark', aspect: '9:16' });
+  assert.ok(phraseSlide.svg.includes('复杂架构'), 'Chinese phrase 复杂架构 must stay glued on one line');
+
+  // Local-only session_depth must hide 0% SSH strip & use step buckets (1–5 / 6–20 / 21–60 / 61+)
+  const localOnly = buildRichFixtures({ includeSsh: false });
+  const localAnnual = computeAnnualReport(localOnly.events, { year: 2026, nowMs: localOnly.nowMs, locale: 'zh-Hans' });
+  const localSession3x4 = renderAnnualSlidePosterSvg(localAnnual, 'session_depth', { theme: 'dark', aspect: '3:4' });
+  assert.equal(localSession3x4.svg.includes('SSH 远端'), false, 'pure-local session_depth must hide 0% SSH bar');
+  assert.ok(localSession3x4.svg.includes('1–5 步') && localSession3x4.svg.includes('61+ 步'));
+
+  // Verify English host(s) never breaks into orphan "(s)" line & model_mix clips dark back-ledge
+  const enAnnual = computeAnnualReport(events, { year: 2026, nowMs, locale: 'en' });
+  const enSessSlide = enAnnual.slides.find(s => s.id === 'session_depth');
+  enSessSlide.caption = '396 sessions · SSH remote contributed 30.8% across 3 host(s)';
+  const enSessSvg = renderAnnualSlidePosterSvg(enAnnual, 'session_depth', { theme: 'dark', aspect: '3:4' });
+  assert.equal(enSessSvg.svg.includes('>(s)<'), false, 'host(s) must never split into orphan (s) line');
+  const modelDarkSvg = renderAnnualSlidePosterSvg(annual, 'model_mix', { theme: 'dark', aspect: '3:4' });
+  assert.ok(modelDarkSvg.svg.includes('clip-path="url(#hero-ledge-model_mix-c)"'), 'model_mix back ledge must be clipped to avoid dark bleed-through');
+
+  // Empty-data long scroll must not emit duplicate $0.01 Y-axis or false 100% local claim
+  const emptyAnnual = computeAnnualReport([], { year: 2026, nowMs, locale: 'zh-Hans' });
+  const emptyLong = renderAnnualLongPosterSvg(emptyAnnual, { theme: 'dark' });
+  assert.equal(emptyLong.svg.includes('$0.01'), false, 'empty long scroll must not show synthetic $0.01 axis');
+  assert.equal(emptyLong.svg.includes('100% 本机工作区独立完成'), false, 'empty long scroll must not claim 100% local on 0 sessions');
+
+  // Empty distribution[] guard in session_depth slide & annual_long
+  const emptyDistAnnual = structuredClone(localAnnual);
+  const emptyDistSlide = emptyDistAnnual.slides.find(s => s.id === 'session_depth');
+  emptyDistSlide.data.distribution = [];
+  const emptyDistSvg = renderAnnualSlidePosterSvg(emptyDistAnnual, 'session_depth', { theme: 'dark', aspect: '3:4' });
+  assert.ok(emptyDistSvg.svg.includes('暂无会话深度分布记录'));
+  const emptyDistLong = renderAnnualLongPosterSvg(emptyDistAnnual, { theme: 'dark' });
+  assert.ok(emptyDistLong.svg.includes('暂无会话深度分布记录'));
+
+  // Single-card quota_value subMode syncs series_summaries[subMode] hero & metrics
+  const multiPoolReport = structuredClone(report);
+  multiPoolReport.cards.quota_value.data.status = 'ready';
+  multiPoolReport.cards.quota_value.data.series = [
+    {
+      series_id: 's0', pool_key: 'claude', pool_display_name: 'Claude', window_kind: '5h', subscription_tier: 'PRO',
+      headline_value: '$12.50', headline_unit: '/ 5h', badge: 'PRO', summary_line: '',
+      avg_implied_full_usd: 12.5, weighted_avg_implied_full_usd: 12.5, avg_implied_full_gross_usd: 40,
+      latest_implied_full_usd: 12.5, delta_pct: null, delta_reliable: false, avg_cache_rate_pct: 80, avg_used_pct: 40,
+      priced_complete_count: 2, has_partial_pricing: false,
+      metrics: [{ label: 'Pool0Metric', value: '$12.50', detail: 'd0' }],
+      points: [{ date_label: '11-05', implied_full_usd: 12.5, is_rough: false }, { date_label: '11-10', implied_full_usd: 12.5, is_rough: false }],
+    },
+    {
+      series_id: 's1', pool_key: 'gemini', pool_display_name: 'Gemini', window_kind: 'weekly', subscription_tier: 'ULTRA',
+      headline_value: '$88.00', headline_unit: '/ week', badge: 'ULTRA-POOL', summary_line: '',
+      avg_implied_full_usd: 88, weighted_avg_implied_full_usd: 88, avg_implied_full_gross_usd: 200,
+      latest_implied_full_usd: 88, delta_pct: 5, delta_reliable: true, avg_cache_rate_pct: 85, avg_used_pct: 50,
+      priced_complete_count: 2, has_partial_pricing: false,
+      metrics: [{ label: 'Pool1Metric', value: '$88.00', detail: 'd1' }],
+      points: [{ date_label: '11-05', implied_full_usd: 84, is_rough: false }, { date_label: '11-10', implied_full_usd: 92, is_rough: false }],
+    },
+  ];
+  multiPoolReport.cards.quota_value.data.series_summaries = multiPoolReport.cards.quota_value.data.series;
+  const quotaSub1 = renderInsightCardPosterSvg(multiPoolReport, 'quota_value', { theme: 'dark', subMode: 1 });
+  assert.ok(quotaSub1.svg.includes('$88.00'), 'quota_value subMode=1 must sync hero from series_summaries[1]');
+  assert.ok(quotaSub1.svg.includes('Pool1Metric'), 'quota_value subMode=1 must sync metrics from series_summaries[1]');
+  assert.ok(quotaSub1.svg.includes('ULTRA'), 'quota_value modeTag must include tier');
+
+  // Single-card compute_value unpriced pricing_coverage guard (never fabricates $0.00 chart)
+  const unpricedReport = structuredClone(report);
+  unpricedReport.cards.compute_value.headline_value = '未计价';
+  unpricedReport.cards.compute_value.data.pricing_coverage = 'unpriced';
+  const unpricedCard = renderInsightCardPosterSvg(unpricedReport, 'compute_value', { theme: 'dark' });
+  assert.ok(unpricedCard.svg.includes('未计价'));
+  assert.ok(unpricedCard.svg.includes('当前模型未配置定价'));
+
+  // Watermark stays mandatory & renders LOCAL VERIFIED seal when showQrCode=false
   const noQr = renderAnnualSummaryPosterSvg(annual, { theme: 'dark', showQrCode: false });
   assert.equal(noQr.svg.includes('aria-label="QR Code"'), false);
+  assert.ok(noQr.svg.includes('LOCAL VERIFIED'), 'showQrCode=false must render LOCAL VERIFIED seal');
   assert.ok(noQr.svg.includes('GravityBox'));
   assert.ok(noQr.svg.includes(GRAVITYBOX_REPO_SHORT));
   assert.equal(noQr.svg.includes('private-user@example.invalid'), false);
 
+  // Four-Act Editorial Long Scroll checks (no duplicate archetype title, 12 months intact, compact height)
   const longPoster = renderAnnualLongPosterSvg(annual, { theme: 'light', showQrCode: true });
   assert.equal(longPoster.width, 1080);
-  assert.ok(longPoster.height > 2500);
+  assert.ok(longPoster.height > 2900 && longPoster.height <= 4200, `long scroll height ${longPoster.height} should be ~3000-4200px`);
   assert.ok(longPoster.svg.includes('GravityBox'));
+  assert.ok(longPoster.svg.includes('08  ·  2026 你的年度开发者人格'));
+  const archTitle = annual.profile.archetype_title;
+  const occurrences = longPoster.svg.split(`>${archTitle}<`).length - 1;
+  assert.equal(occurrences, 1, `annual_long must not duplicate archetype title "${archTitle}"`);
+  assert.ok(longPoster.svg.includes('完整展示 12 个活跃月'));
 
+  // 8-page PDF default (QR only on last page) vs preview mode (qrOnAllPages=true)
   const pdfPages = renderAnnualPdfPageSvgs(annual, { theme: 'dark', showQrCode: true });
-  assert.equal(pdfPages.pages.length, 7);
+  assert.equal(pdfPages.pages.length, 8);
+  assert.ok(pdfPages.pages[0].includes('TOTAL COMPUTE ODOMETER'));
+  assert.ok(pdfPages.pages[6].includes('rim-milestones-c-m0'));
+  assert.equal(pdfPages.pages[0].includes('aria-label="QR Code"'), false, 'default PDF export puts QR only on last page');
+  assert.ok(pdfPages.pages[7].includes('aria-label="QR Code"'));
   for (const pageSvg of pdfPages.pages) {
     assert.ok(pageSvg.includes('GravityBox'));
     assert.equal(pageSvg.includes('private-user@example.invalid'), false);
+    assert.equal(pageSvg.includes('secret-prod-server'), false);
+  }
+
+  const previewPages = renderAnnualPdfPageSvgs(annual, { theme: 'dark', showQrCode: true, qrOnAllPages: true, aspect: '9:16' });
+  assert.equal(previewPages.pages.length, 8);
+  assert.equal(previewPages.height, 1920, 'renderAnnualPdfPageSvgs must support aspect 9:16 preview');
+  for (let i = 0; i < 8; i++) {
+    assert.ok(previewPages.pages[i].includes('aria-label="QR Code"'), `qrOnAllPages=true must show QR on page ${i + 1}`);
+    assert.ok(previewPages.pages[i].includes('height="1920"'), `9:16 preview page ${i + 1} must render 1920 height`);
   }
 });
 
-test('IPC insights_poster_svg dispatches card and annual formats cleanly', async () => {
+test('IPC insights_poster_svg dispatches card, annual_slide (9:16), and 8-page annual_pdf_pages cleanly', async () => {
   const { nowMs, events, snapshots } = buildRichFixtures();
   const report = computeInsightsReport(events, snapshots, { range: '90d', nowMs, locale: 'en' });
   const annual = computeAnnualReport(events, { year: 2026, nowMs, locale: 'en' });
@@ -187,14 +519,24 @@ test('IPC insights_poster_svg dispatches card and annual formats cleanly', async
     true,
   );
   assert.equal(
-    await handleInsightsReadCommand('insights_poster_svg', { kind: 'annual_pdf_pages', year: 2026, theme: 'light' }, r => replies.push(r), fakeCtx),
+    await handleInsightsReadCommand('insights_poster_svg', { kind: 'annual_slide', slideId: 'milestones', aspect: '9:16', year: 'all_time', theme: 'dark' }, r => replies.push(r), fakeCtx),
     true,
   );
-  assert.equal(replies.length, 2);
+  assert.equal(
+    await handleInsightsReadCommand('insights_poster_svg', { kind: 'annual_pdf_pages', year: 'all_time', theme: 'light', aspect: '9:16', qrOnAllPages: true }, r => replies.push(r), fakeCtx),
+    true,
+  );
+  assert.equal(replies.length, 3);
   assert.equal(replies[0].ok, true);
   assert.equal(replies[0].kind, 'card');
   assert.ok(replies[0].svg.includes('Coding Rhythm'));
   assert.equal(replies[1].ok, true);
-  assert.equal(replies[1].kind, 'annual_pdf_pages');
-  assert.equal(replies[1].pages.length, 7);
+  assert.equal(replies[1].kind, 'annual_slide');
+  assert.equal(replies[1].height, 1920);
+  assert.ok(replies[1].suggestedFilename.includes('milestones-story.png'));
+  assert.equal(replies[2].ok, true);
+  assert.equal(replies[2].kind, 'annual_pdf_pages');
+  assert.equal(replies[2].height, 1920);
+  assert.equal(replies[2].pages.length, 8);
+  assert.ok(replies[2].pages[0].includes('aria-label="QR Code"'));
 });

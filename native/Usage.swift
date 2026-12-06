@@ -574,12 +574,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
             detail: speedDetail,
             leadingInset: 10
         )
-        let subcardSeparator = NSBox()
-        subcardSeparator.boxType = .custom
-        subcardSeparator.borderWidth = 0
-        subcardSeparator.fillColor = Design.border
-        subcardSeparator.translatesAutoresizingMaskIntoConstraints = false
-        subcardSeparator.widthAnchor.constraint(equalToConstant: 0.75).isActive = true
+        let subcardSeparator = verticalDivider()
 
         let subcardsRow = horizontal([requestsSubcard, subcardSeparator, speedSubcard], spacing: 6)
         subcardsRow.distribution = .fill

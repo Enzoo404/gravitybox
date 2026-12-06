@@ -1,40 +1,117 @@
+import { translate, type ResolvedLocale } from './i18n';
 import { isTauriRuntime, pickSavePdfPath, pickSavePngPath, saveBinaryFile } from './tauri';
 import type { PosterSvgPage } from './types';
 
-function loadSvgImage(svg: string): Promise<HTMLImageElement> {
+function errMsg(locale: ResolvedLocale, key: string): string {
+  return translate(locale, key);
+}
+
+function releaseCanvas(canvas: HTMLCanvasElement): void {
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
+/** Extract safe display basename so toasts never leak local user directories. */
+export function extractFileName(filePath: string | undefined | null, fallback = ''): string {
+  const raw = String(filePath ?? '').trim();
+  if (!raw) return fallback;
+  const parts = raw.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] || fallback;
+}
+
+function loadSvgImage(svg: string, locale: ResolvedLocale): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.decoding = 'async';
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('SVG 渲染失败'));
+    img.onerror = () => reject(new Error(errMsg(locale, 'insights.ui.export.err_render')));
     const encoded = encodeURIComponent(svg);
     img.src = `data:image/svg+xml;charset=utf-8,${encoded}`;
   });
 }
 
-async function renderSvgToCanvas(svg: string, width: number, height: number, scale = 2): Promise<HTMLCanvasElement> {
+async function renderSvgToCanvas(
+  svg: string,
+  width: number,
+  height: number,
+  scale = 2,
+  locale: ResolvedLocale = 'en',
+): Promise<HTMLCanvasElement> {
   const safeW = Math.max(100, Math.round(width));
   const safeH = Math.max(100, Math.round(height));
-  // Clamp mega-tall long posters so canvas memory stays well within WebView2 GPU limits.
-  const effectiveScale = safeH * scale > 12000 ? Math.max(1, 12000 / safeH) : scale;
+  // Clamp mega-tall long posters to <= 10000px to match macOS and stay within WebView2 GPU limits.
+  const effectiveScale = safeH * scale > 10000 ? Math.max(1, 10000 / safeH) : scale;
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(safeW * effectiveScale);
   canvas.height = Math.round(safeH * effectiveScale);
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Canvas 2D 上下文不可用');
-  ctx.scale(effectiveScale, effectiveScale);
-  const img = await loadSvgImage(svg);
-  ctx.drawImage(img, 0, 0, safeW, safeH);
-  return canvas;
+  if (!ctx) {
+    releaseCanvas(canvas);
+    throw new Error(errMsg(locale, 'insights.ui.export.err_canvas'));
+  }
+  try {
+    ctx.scale(effectiveScale, effectiveScale);
+    const img = await loadSvgImage(svg, locale);
+    ctx.drawImage(img, 0, 0, safeW, safeH);
+    return canvas;
+  } catch (err) {
+    releaseCanvas(canvas);
+    throw err;
+  }
 }
 
-export async function renderSvgToPngBytes(svg: string, width: number, height: number, scale = 2): Promise<Uint8Array> {
-  const canvas = await renderSvgToCanvas(svg, width, height, scale);
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG 编码失败'))), 'image/png');
-  });
+async function renderSvgToPngBlob(
+  svg: string,
+  width: number,
+  height: number,
+  scale = 2,
+  locale: ResolvedLocale = 'en',
+): Promise<Blob> {
+  const canvas = await renderSvgToCanvas(svg, width, height, scale, locale);
+  try {
+    return await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error(errMsg(locale, 'insights.ui.export.err_png')))),
+        'image/png',
+      );
+    });
+  } finally {
+    releaseCanvas(canvas);
+  }
+}
+
+export async function renderSvgToPngBytes(
+  svg: string,
+  width: number,
+  height: number,
+  scale = 2,
+  locale: ResolvedLocale = 'en',
+): Promise<Uint8Array> {
+  const blob = await renderSvgToPngBlob(svg, width, height, scale, locale);
   const buf = await blob.arrayBuffer();
   return new Uint8Array(buf);
+}
+
+export async function copyPosterPngToClipboard(
+  svg: string,
+  width: number,
+  height: number,
+  locale: ResolvedLocale = 'en',
+): Promise<void> {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.clipboard ||
+    typeof navigator.clipboard.write !== 'function' ||
+    typeof ClipboardItem === 'undefined'
+  ) {
+    throw new Error(errMsg(locale, 'insights.ui.export.copy_failed'));
+  }
+  const blob = await renderSvgToPngBlob(svg, width, height, 2, locale);
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+  } catch {
+    throw new Error(errMsg(locale, 'insights.ui.export.copy_failed'));
+  }
 }
 
 function dataUrlToBytes(dataUrl: string): Uint8Array {
@@ -60,30 +137,36 @@ function concatBytes(chunks: Uint8Array[]): Uint8Array {
 
 /**
  * Zero-dependency standard PDF 1.4 builder that embeds each high-DPI page image as a crisp
- * /DCTDecode stream matching exact point dimensions (widthPt x heightPt).
+ * /DCTDecode stream matching exact point dimensions (widthPt x heightPt, 540x720pt for 1080x1440).
  */
-export async function renderSvgPagesToPdfBytes(pages: PosterSvgPage[], scale = 2): Promise<Uint8Array> {
-  if (pages.length === 0) throw new Error('无可导出的 PDF 页面');
+export async function renderSvgPagesToPdfBytes(
+  pages: PosterSvgPage[],
+  scale = 2,
+  locale: ResolvedLocale = 'en',
+  onProgress?: (current: number, total: number) => void,
+): Promise<Uint8Array> {
+  if (pages.length === 0) throw new Error(errMsg(locale, 'insights.ui.export.err_pdf_empty'));
   const encoder = new TextEncoder();
   const rendered: Array<{ wPt: number; hPt: number; pxW: number; pxH: number; jpeg: Uint8Array }> = [];
 
-  for (const p of pages) {
-    const canvas = await renderSvgToCanvas(p.svg, p.width, p.height, scale);
-    const jpegUrl = canvas.toDataURL('image/jpeg', 0.94);
-    const jpeg = dataUrlToBytes(jpegUrl);
-    // Scale 1080px poster width to a crisp 540pt (7.5in) page width so PDFs view cleanly at 100% zoom.
-    const wPt = Math.round((p.width * 0.5) * 100) / 100;
-    const hPt = Math.round((p.height * 0.5) * 100) / 100;
-    rendered.push({ wPt, hPt, pxW: canvas.width, pxH: canvas.height, jpeg });
+  for (let idx = 0; idx < pages.length; idx++) {
+    const p = pages[idx];
+    onProgress?.(idx + 1, pages.length);
+    const canvas = await renderSvgToCanvas(p.svg, p.width, p.height, scale, locale);
+    try {
+      const pxW = canvas.width;
+      const pxH = canvas.height;
+      const jpegUrl = canvas.toDataURL('image/jpeg', 0.94);
+      const jpeg = dataUrlToBytes(jpegUrl);
+      // Scale 1080px poster width to a crisp 540pt (7.5in) page width so PDFs match macOS exactly.
+      const wPt = Math.round((p.width * 0.5) * 100) / 100;
+      const hPt = Math.round((p.height * 0.5) * 100) / 100;
+      rendered.push({ wPt, hPt, pxW, pxH, jpeg });
+    } finally {
+      releaseCanvas(canvas);
+    }
   }
 
-  // Object layout:
-  // 1: Catalog
-  // 2: Pages
-  // For each page i (0..n-1):
-  //   pageObj = 3 + i*3
-  //   contentObj = 4 + i*3
-  //   imgObj = 5 + i*3
   const objects: Uint8Array[] = [];
   const kidsRefs = rendered.map((_, i) => `${3 + i * 3} 0 R`).join(' ');
   objects.push(encoder.encode('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n'));
@@ -166,36 +249,57 @@ export async function exportPosterPng(options: {
   height: number;
   defaultFileName: string;
   dialogTitle: string;
-}): Promise<{ saved: boolean; canceled?: boolean; path?: string }> {
-  const bytes = await renderSvgToPngBytes(options.svg, options.width, options.height, 2);
+  locale?: ResolvedLocale;
+}): Promise<{ saved: boolean; canceled?: boolean; path?: string; fileName?: string }> {
+  const locale = options.locale ?? 'en';
+  const bytes = await renderSvgToPngBytes(options.svg, options.width, options.height, 2, locale);
   if (!isTauriRuntime()) {
     triggerBrowserDownload(bytes, options.defaultFileName, 'image/png');
-    return { saved: true, path: options.defaultFileName };
+    return {
+      saved: true,
+      path: options.defaultFileName,
+      fileName: extractFileName(options.defaultFileName, options.defaultFileName),
+    };
   }
   const chosen = await pickSavePngPath(options.dialogTitle, options.defaultFileName);
   if (!chosen) return { saved: false, canceled: true };
   await saveBinaryFile(chosen, bytes, 'png');
-  return { saved: true, path: chosen };
+  return {
+    saved: true,
+    path: chosen,
+    fileName: extractFileName(chosen, options.defaultFileName),
+  };
 }
 
 export async function exportPosterPdf(options: {
   pages: PosterSvgPage[];
   defaultFileName: string;
   dialogTitle: string;
-}): Promise<{ saved: boolean; canceled?: boolean; path?: string }> {
-  const bytes = await renderSvgPagesToPdfBytes(options.pages, 2);
+  locale?: ResolvedLocale;
+  onProgress?: (current: number, total: number) => void;
+}): Promise<{ saved: boolean; canceled?: boolean; path?: string; fileName?: string }> {
+  const locale = options.locale ?? 'en';
+  const bytes = await renderSvgPagesToPdfBytes(options.pages, 2, locale, options.onProgress);
   if (!isTauriRuntime()) {
     triggerBrowserDownload(bytes, options.defaultFileName, 'application/pdf');
-    return { saved: true, path: options.defaultFileName };
+    return {
+      saved: true,
+      path: options.defaultFileName,
+      fileName: extractFileName(options.defaultFileName, options.defaultFileName),
+    };
   }
   const chosen = await pickSavePdfPath(options.dialogTitle, options.defaultFileName);
   if (!chosen) return { saved: false, canceled: true };
   await saveBinaryFile(chosen, bytes, 'pdf');
-  return { saved: true, path: chosen };
+  return {
+    saved: true,
+    path: chosen,
+    fileName: extractFileName(chosen, options.defaultFileName),
+  };
 }
 
 export function looksLikeEmail(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed);
+  return /[^\s@]+@[^\s@]+\.[^\s@]+/.test(trimmed);
 }

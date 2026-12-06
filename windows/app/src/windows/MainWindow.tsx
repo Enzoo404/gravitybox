@@ -18,7 +18,7 @@ import { ToastBanner } from '../components/Toast';
 import { useAppActions, useAppShell, useLiveStatus } from '../context/AppContext';
 import { formatReleaseNoteLines, recordUpdateModalStarShown, shouldShowUpdateModalStar } from '../lib/starPrompt';
 import { openExternalUrl } from '../lib/tauri';
-import type { PageKey } from '../lib/types';
+import type { InsightsRangeId, InsightsReportPayload, PageKey } from '../lib/types';
 import { OverviewPage } from '../pages/OverviewPage';
 
 const AccountsPage = lazy(() => import('../pages/AccountsPage').then((m) => ({ default: m.AccountsPage })));
@@ -60,9 +60,43 @@ export function MainWindow() {
     closeUpdateModal,
     markStarClicked,
     openAntigravity,
+    fetchUsage,
     showToast,
     clearToast,
   } = useAppActions();
+
+  const [insightsFilter, setInsightsFilter] = useState<{
+    range: InsightsRangeId;
+    accountId: string;
+    environmentId: string;
+  }>({ range: '90d', accountId: 'all', environmentId: 'all' });
+  const [insightsSessionCache, setInsightsSessionCache] = useState<{
+    key: string;
+    report: InsightsReportPayload;
+    fetchedAt: number;
+  } | null>(null);
+
+  const handleViewUsageFromInsights = useCallback(
+    (scope: { range: InsightsRangeId; accountId: string; environmentId: string }) => {
+      const targetPeriod = scope.range === '30d' ? '30d' : 'all';
+      const targetEnv = scope.environmentId === 'ssh' ? 'all' : scope.environmentId;
+      try {
+        sessionStorage.setItem(
+          'gravitybox.pendingUsageScope',
+          JSON.stringify({
+            period: targetPeriod,
+            accountId: scope.accountId,
+            environmentId: targetEnv,
+          }),
+        );
+      } catch {
+        // Ignore storage errors
+      }
+      void fetchUsage(targetPeriod, false, targetEnv, scope.accountId);
+      setActivePage('usage');
+    },
+    [fetchUsage, setActivePage],
+  );
 
   const [starWriteFailed, setStarWriteFailed] = useState(false);
   const hasAvailableUpdate = updateCheck.status === 'available' && Boolean(updateCheck.latestVersion);
@@ -123,7 +157,7 @@ export function MainWindow() {
   const syncPageScrollEdge = useCallback(() => {
     const el = pageScrollRef.current;
     if (!el) return;
-    if (activePage !== 'usage' && el.scrollTop > 2) {
+    if (activePage !== 'usage' && activePage !== 'insights' && el.scrollTop > 2) {
       el.dataset.fadeTop = '1';
     } else {
       delete el.dataset.fadeTop;
@@ -138,6 +172,25 @@ export function MainWindow() {
   useEffect(() => {
     syncPageScrollEdge();
   }, [activePage, syncPageScrollEdge]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((!e.ctrlKey && !e.metaKey) || e.altKey || e.shiftKey) return;
+      if (document.querySelector('.gb-modal-overlay')) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const digit = Number(e.key);
+      if (digit >= 1 && digit <= NAV_ITEMS.length) {
+        const target = NAV_ITEMS[digit - 1];
+        if (target) {
+          e.preventDefault();
+          setActivePage(target.key);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [setActivePage]);
 
   return (
     <div className="gb-shell">
@@ -261,7 +314,19 @@ export function MainWindow() {
             {activePage === 'overview' && <OverviewPage />}
             {activePage === 'accounts' && <AccountsPage />}
             {activePage === 'usage' && <UsagePage />}
-            {activePage === 'insights' && <InsightsPage />}
+            {activePage === 'insights' && (
+              <InsightsPage
+                range={insightsFilter.range}
+                accountId={insightsFilter.accountId}
+                environmentId={insightsFilter.environmentId}
+                cachedSession={insightsSessionCache}
+                onRangeChange={(range) => setInsightsFilter((prev) => ({ ...prev, range }))}
+                onAccountChange={(accountId) => setInsightsFilter((prev) => ({ ...prev, accountId }))}
+                onEnvironmentChange={(environmentId) => setInsightsFilter((prev) => ({ ...prev, environmentId }))}
+                onCacheReport={setInsightsSessionCache}
+                onViewUsageDetails={handleViewUsageFromInsights}
+              />
+            )}
             {activePage === 'settings' && <SettingsPage />}
             {activePage === 'about' && <AboutPage />}
           </Suspense>

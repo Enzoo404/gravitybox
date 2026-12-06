@@ -103,6 +103,9 @@
   --icon-indigo: #525ee0;
   --icon-indigo-bg: rgba(82, 94, 224, 0.095);
   --icon-indigo-border: rgba(82, 94, 224, 0.16);
+  --icon-purple: #8445c8;
+  --icon-purple-bg: rgba(132, 69, 200, 0.095);
+  --icon-purple-border: rgba(132, 69, 200, 0.16);
   --icon-emerald: #218c5b;
   --icon-emerald-bg: rgba(33, 140, 91, 0.095);
   --icon-emerald-border: rgba(33, 140, 91, 0.16);
@@ -198,6 +201,9 @@
   --icon-indigo: #8a94ff;
   --icon-indigo-bg: rgba(138, 148, 255, 0.15);
   --icon-indigo-border: rgba(138, 148, 255, 0.25);
+  --icon-purple: #b987f5;
+  --icon-purple-bg: rgba(185, 135, 245, 0.15);
+  --icon-purple-border: rgba(185, 135, 245, 0.25);
   --icon-emerald: #4cd495;
   --icon-emerald-bg: rgba(76, 212, 149, 0.15);
   --icon-emerald-border: rgba(76, 212, 149, 0.25);

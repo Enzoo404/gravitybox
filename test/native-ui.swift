@@ -267,17 +267,79 @@ import Cocoa
                         "data": [
                             "status": "ready",
                             "valid_cycle_count": 4,
+                            "primary_valid_cycle_count": 4,
+                            "total_valid_cycle_count": 4,
                             "series": [[
+                                "series_id": "claude-5h-pro",
                                 "pool_key": "claude",
                                 "pool_display_name": "Claude",
                                 "window_kind": "5h",
                                 "subscription_tier": "PRO",
+                                "headline_value": "$42.6",
+                                "headline_unit": isEn ? "/ 5h cycle" : "/ 5h 周期",
+                                "badge": isEn ? "4 cycles" : "4 周期",
                                 "avg_implied_full_usd": 42.2,
+                                "metrics": [
+                                    ["label": isEn ? "Valid Cycles" : "有效周期", "value": "4", "detail": "≥10%"],
+                                    ["label": isEn ? "Avg Value" : "均值估算", "value": "$42.2", "detail": "PRO 5h"],
+                                    ["label": isEn ? "Avg Cache" : "均值缓存", "value": "82%", "detail": "Claude"]
+                                ],
                                 "points": [
-                                    ["date_label": "11-01", "implied_full_usd": 36.2, "max_used_pct": 80, "is_rough": false],
-                                    ["date_label": "11-12", "implied_full_usd": 41.8, "max_used_pct": 85, "is_rough": false],
-                                    ["date_label": "11-24", "implied_full_usd": 44.5, "max_used_pct": 90, "is_rough": false],
-                                    ["date_label": "12-03", "implied_full_usd": 42.6, "max_used_pct": 82, "is_rough": false]
+                                    ["date_label": "11-01", "implied_full_usd": 36.2, "max_used_pct": 80, "is_rough": false, "cache_rate_pct": 78],
+                                    ["date_label": "11-12", "implied_full_usd": 41.8, "max_used_pct": 85, "is_rough": false, "cache_rate_pct": 81],
+                                    ["date_label": "11-24", "implied_full_usd": 44.5, "max_used_pct": 90, "is_rough": false, "cache_rate_pct": 83],
+                                    ["date_label": "12-03", "implied_full_usd": 42.6, "max_used_pct": 82, "is_rough": true, "cache_rate_pct": 84]
+                                ]
+                            ], [
+                                "series_id": "gemini-weekly-pro",
+                                "pool_key": "gemini",
+                                "pool_display_name": "Gemini",
+                                "window_kind": "weekly",
+                                "subscription_tier": "PRO",
+                                "headline_value": "$88.4",
+                                "headline_unit": isEn ? "/ weekly" : "/ 每周",
+                                "badge": "+6%",
+                                "avg_implied_full_usd": 88.4,
+                                "metrics": [
+                                    ["label": isEn ? "Valid Cycles" : "有效周期", "value": "3", "detail": "≥10%"],
+                                    ["label": isEn ? "Avg Value" : "均值估算", "value": "$88.4", "detail": "PRO Weekly"],
+                                    ["label": isEn ? "Avg Cache" : "均值缓存", "value": "76%", "detail": "Gemini"]
+                                ],
+                                "points": [
+                                    ["date_label": "11-10", "implied_full_usd": 84.0, "max_used_pct": 70, "is_rough": false],
+                                    ["date_label": "11-17", "implied_full_usd": 89.2, "max_used_pct": 80, "is_rough": false],
+                                    ["date_label": "11-24", "implied_full_usd": 92.0, "max_used_pct": 88, "is_rough": false]
+                                ]
+                            ]],
+                            "series_summaries": [[
+                                "series_id": "claude-5h-pro",
+                                "pool_key": "claude",
+                                "pool_display_name": "Claude",
+                                "window_kind": "5h",
+                                "subscription_tier": "PRO",
+                                "headline_value": "$42.6",
+                                "headline_unit": isEn ? "/ 5h cycle" : "/ 5h 周期",
+                                "badge": isEn ? "4 cycles" : "4 周期",
+                                "avg_implied_full_usd": 42.2,
+                                "metrics": [
+                                    ["label": isEn ? "Valid Cycles" : "有效周期", "value": "4", "detail": "≥10%"],
+                                    ["label": isEn ? "Avg Value" : "均值估算", "value": "$42.2", "detail": "PRO 5h"],
+                                    ["label": isEn ? "Avg Cache" : "均值缓存", "value": "82%", "detail": "Claude"]
+                                ]
+                            ], [
+                                "series_id": "gemini-weekly-pro",
+                                "pool_key": "gemini",
+                                "pool_display_name": "Gemini",
+                                "window_kind": "weekly",
+                                "subscription_tier": "PRO",
+                                "headline_value": "$88.4",
+                                "headline_unit": isEn ? "/ weekly" : "/ 每周",
+                                "badge": "+6%",
+                                "avg_implied_full_usd": 88.4,
+                                "metrics": [
+                                    ["label": isEn ? "Valid Cycles" : "有效周期", "value": "3", "detail": "≥10%"],
+                                    ["label": isEn ? "Avg Value" : "均值估算", "value": "$88.4", "detail": "PRO Weekly"],
+                                    ["label": isEn ? "Avg Cache" : "均值缓存", "value": "76%", "detail": "Gemini"]
                                 ]
                             ]]
                         ]
@@ -285,19 +347,42 @@ import Cocoa
                     "compute_value": [
                         "id": "compute_value",
                         "title": isEn ? "Compute Value" : "算力账单",
-                        "subtitle": isEn ? "API equivalent" : "等效 API 价值",
+                        "subtitle": isEn ? "API equivalent spend & cache savings" : "等效 API 消费与上下文缓存节省",
                         "headline_value": "$410.25",
-                        "headline_unit": isEn ? "Total" : "累计",
+                        "headline_unit": isEn ? "Saved $184" : "已省 $184",
                         "summary_line": isEn ? "128M tokens · saved $184" : "1.28 亿 tokens · 缓存省 $184",
+                        "metrics": [
+                            ["label": isEn ? "Pre-Cache Cost" : "缓存前花费", "value": "$594.25", "detail": isEn ? "128M tokens" : "128M Token"],
+                            ["label": isEn ? "Cache Cost Cut" : "缓存降本幅度", "value": "31.0%", "detail": isEn ? "Bill cut to 1/1.4×" : "账单压缩至 1/1.4"],
+                            ["label": isEn ? "Peak Period" : "最重度周期", "value": "$61.00", "detail": "12-04 · 22.8M"]
+                        ],
+                        "insights": [
+                            ["kind": "highlight", "title": isEn ? "Context cache cut costs by 31.0%" : "上下文缓存已为你降本 31.0%", "detail": isEn ? "Equivalent API spend reached $410.25 across this window while prompt caching saved $184.00." : "区间等效 API 消费 $410.25，上下文缓存为你节省约 $184.00（降本 31.0%）。"],
+                            ["kind": "benchmark", "title": isEn ? "Peak compute period" : "算力消耗巅峰周期", "detail": isEn ? "Peak volume occurred on 12-04 at $61.00 (22.8M tokens)." : "算力消耗峰值出现在 12-04，达 $61.00（22.8M Token）。"],
+                            ["kind": "tip", "title": isEn ? "Locked historical rate ledger" : "历史锁定费率核算", "detail": isEn ? "Every request is billed using the public rate active at execution time without mutating past records." : "每笔消耗按发生时刻的公开费率锁定记账，后续价格调整不篡改历史账本。"]
+                        ],
                         "narrative": [isEn ? "Consistent daily usage across Claude and Gemini." : "日均算力消耗平稳，主要由 Claude 与 Gemini 贡献。"],
                         "sparkline": [24.0, 38.0, 52.0, 61.0, 49.0],
                         "has_data": true,
                         "data": [
+                            "total_usd": 410.25,
+                            "total_cache_saved_usd": 184.0,
+                            "total_gross_usd": 594.25,
+                            "cache_save_pct": 31.0,
+                            "pricing_coverage": "full",
+                            "priced_token_pct": 100,
+                            "cost_breakdown": [
+                                "output_usd": 168.0,
+                                "input_usd": 112.25,
+                                "cache_write_usd": 74.0,
+                                "cache_read_usd": 56.0,
+                                "has_breakdown": true
+                            ],
                             "buckets": [
-                                ["label": "11-28", "usd": 24.0, "cache_saved_usd": 12.0, "tokens": 9_000_000],
-                                ["label": "11-30", "usd": 38.0, "cache_saved_usd": 18.0, "tokens": 14_200_000],
-                                ["label": "12-02", "usd": 52.0, "cache_saved_usd": 24.0, "tokens": 19_500_000],
-                                ["label": "12-04", "usd": 61.0, "cache_saved_usd": 29.0, "tokens": 22_800_000]
+                                ["label": "11-28", "usd": 24.0, "cache_saved_usd": 12.0, "save_pct": 33.3, "tokens": 9_000_000],
+                                ["label": "11-30", "usd": 38.0, "cache_saved_usd": 18.0, "save_pct": 32.1, "tokens": 14_200_000],
+                                ["label": "12-02", "usd": 52.0, "cache_saved_usd": 24.0, "save_pct": 31.6, "tokens": 19_500_000],
+                                ["label": "12-04", "usd": 61.0, "cache_saved_usd": 29.0, "save_pct": 32.2, "tokens": 22_800_000]
                             ]
                         ]
                     ],
@@ -308,14 +393,37 @@ import Cocoa
                         "headline_value": "54%",
                         "headline_unit": "Claude Opus",
                         "summary_line": isEn ? "4 models used" : "使用 4 款模型",
+                        "metrics": [
+                            ["label": isEn ? "Active Models" : "活跃模型数", "value": "4", "detail": isEn ? "1,480 calls" : "1,480 次调用"],
+                            ["label": isEn ? "Deep Thinking" : "深度思考占比", "value": "42.0%", "detail": "HIGH / XHIGH"],
+                            ["label": isEn ? "Runner-Up" : "第二主力模型", "value": "Gemini Pro", "detail": "31.0% · $127.2"]
+                        ],
                         "narrative": [isEn ? "Claude Opus leads deep coding sessions." : "Claude Opus 承担了超过半数的核心编码任务。"],
                         "sparkline": [54, 31, 15],
                         "has_data": true,
                         "data": [
+                            "default_sub_mode": 0,
+                            "deep_thinking_share_pct": 42.0,
                             "top_models": [
-                                ["display_name": "Claude Opus", "share_pct": 54.0, "usd": 221.5],
-                                ["display_name": "Gemini Pro", "share_pct": 31.0, "usd": 127.2],
-                                ["display_name": "GPT Turbo", "share_pct": 15.0, "usd": 61.5]
+                                ["display_name": "Claude Opus 4.6", "short_name": "Opus 4.6", "share_pct": 54.0, "usd": 221.5, "requests": 790, "tokens": 69_000_000],
+                                ["display_name": "Gemini 3 Pro", "short_name": "3 Pro", "share_pct": 31.0, "usd": 127.2, "requests": 460, "tokens": 39_600_000],
+                                ["display_name": "Gemini 3 Flash", "short_name": "3 Flash", "share_pct": 15.0, "usd": 61.5, "requests": 230, "tokens": 19_400_000]
+                            ],
+                            "trend_models": ["claude-opus", "gemini-pro", "gemini-flash"],
+                            "trend_model_labels": ["claude-opus": "Claude Opus 4.6", "gemini-pro": "Gemini 3 Pro", "gemini-flash": "Gemini 3 Flash"],
+                            "trend_model_short_labels": ["claude-opus": "Opus 4.6", "gemini-pro": "3 Pro", "gemini-flash": "3 Flash"],
+                            "trend_buckets": [
+                                ["label": "2026-09", "is_empty": false, "shares": ["claude-opus": 42.0, "gemini-pro": 38.0, "gemini-flash": 20.0]],
+                                ["label": "2026-10", "is_empty": false, "shares": ["claude-opus": 48.0, "gemini-pro": 35.0, "gemini-flash": 17.0]],
+                                ["label": "2026-11", "is_empty": false, "shares": ["claude-opus": 56.0, "gemini-pro": 30.0, "gemini-flash": 14.0]],
+                                ["label": "2026-12", "is_empty": false, "shares": ["claude-opus": 61.0, "gemini-pro": 28.0, "gemini-flash": 11.0]]
+                            ],
+                            "handoff_pairs": [
+                                ["from_model": "gemini-flash", "from_display_name": "Gemini 3 Flash", "to_model": "claude-opus", "to_display_name": "Claude Opus 4.6", "count": 14]
+                            ],
+                            "effort_breakdown": [
+                                ["effort": "high", "share_pct": 42.0, "requests": 620],
+                                ["effort": "medium", "share_pct": 58.0, "requests": 860]
                             ]
                         ]
                     ],
@@ -329,15 +437,20 @@ import Cocoa
                         "narrative": [isEn ? "Long context reuse keeps cache efficiency above 80%." : "长上下文复用良好，缓存命中率稳定在 80% 以上。"],
                         "sparkline": [76.0, 80.5, 84.2, 82.4],
                         "has_data": true,
+                        "badge": isEn ? "High Reuse" : "高复用",
                         "data": [
+                            "overall_hit_rate_pct": 82.4,
+                            "cached_share_pct": 82.4,
+                            "write_share_pct": 10.2,
+                            "uncached_share_pct": 7.4,
                             "buckets": [
                                 ["label": "11-28", "hit_rate_pct": 76.0],
                                 ["label": "12-01", "hit_rate_pct": 80.5],
                                 ["label": "12-04", "hit_rate_pct": 82.4]
                             ],
                             "by_model": [
-                                ["display_name": "Claude Opus", "hit_rate_pct": 85.1],
-                                ["display_name": "Gemini Pro", "hit_rate_pct": 78.4]
+                                ["display_name": "Claude Opus 4.6", "hit_rate_pct": 85.1, "write_share_pct": 9.1, "uncached_share_pct": 5.8, "low_sample": false],
+                                ["display_name": "Gemini 3 Pro", "hit_rate_pct": 78.4, "write_share_pct": 11.8, "uncached_share_pct": 9.8, "low_sample": false]
                             ]
                         ]
                     ],
@@ -351,9 +464,22 @@ import Cocoa
                         "narrative": [isEn ? "Most intensive coding happens between 20:00 and 23:00." : "最集中的编码时段分布在 20:00 至 23:00。"],
                         "sparkline": [2, 5, 12, 24, 38, 18],
                         "has_data": true,
+                        "badge": isEn ? "Night Owl" : "深夜极客",
                         "data": [
+                            "peak_hour": 22,
+                            "weekday_share_pct": 74,
+                            "weekend_share_pct": 26,
                             "hourly_requests": [0, 0, 0, 0, 0, 0, 0, 2, 5, 12, 18, 16, 10, 14, 20, 22, 19, 15, 12, 18, 28, 34, 42, 21],
-                            "daily": [["date": "2026-12-02", "requests": 42], ["date": "2026-12-04", "requests": 58]]
+                            "heatmap_requests": [
+                                [0,0,0,0,0,0,0,1,2,3,4,4,2,3,4,5,4,3,2,4,6,8,10,5],
+                                [0,0,0,0,0,0,0,0,1,4,6,5,3,5,7,8,6,5,4,6,9,12,15,6],
+                                [0,0,0,0,0,0,0,0,2,5,7,6,4,5,8,9,7,6,5,7,10,13,16,7],
+                                [0,0,0,0,0,0,0,1,2,4,6,5,3,6,8,9,8,6,5,8,11,14,18,8],
+                                [0,0,0,0,0,0,0,0,1,4,5,5,4,5,7,7,6,5,4,7,10,12,14,6],
+                                [0,0,0,0,0,0,0,0,1,3,5,4,3,4,6,6,5,4,3,5,8,10,12,5],
+                                [0,0,0,0,0,0,0,0,0,2,3,3,2,3,4,4,4,3,2,4,6,8,9,4]
+                            ],
+                            "daily": [["date": "2026-12-02", "requests": 42, "tokens": 6_400_000], ["date": "2026-12-04", "requests": 58, "tokens": 9_100_000]]
                         ]
                     ],
                     "token_velocity": [
@@ -367,14 +493,21 @@ import Cocoa
                         "sparkline": [128.0, 142.0, 156.0, 148.6],
                         "has_data": true,
                         "data": [
+                            "avg_tps": 148.6,
+                            "median_ttft_sec": 1.24,
+                            "p90_ttft_sec": 3.40,
                             "buckets": [
-                                ["label": "11-28", "avg_tps": 128.0],
-                                ["label": "12-01", "avg_tps": 142.0],
-                                ["label": "12-04", "avg_tps": 148.6]
+                                ["label": "11-28", "avg_tps": 128.0, "median_ttft_sec": 1.35, "p90_ttft_sec": 3.60],
+                                ["label": "12-01", "avg_tps": 142.0, "median_ttft_sec": 1.22, "p90_ttft_sec": 3.30],
+                                ["label": "12-04", "avg_tps": 148.6, "median_ttft_sec": 1.18, "p90_ttft_sec": 3.10]
                             ],
                             "by_model": [
-                                ["display_name": "Gemini Flash", "avg_tps": 214.0],
-                                ["display_name": "Claude Opus", "avg_tps": 112.4]
+                                ["display_name": "Gemini 3 Flash", "avg_tps": 214.0, "median_ttft_sec": 0.68, "p90_ttft_sec": 1.45],
+                                ["display_name": "Claude Opus 4.6", "avg_tps": 112.4, "median_ttft_sec": 1.86, "p90_ttft_sec": 4.20]
+                            ],
+                            "by_effort": [
+                                ["group": "standard", "requests": 860, "avg_tps": 168.0, "median_ttft_sec": 0.92, "p90_ttft_sec": 2.10, "speed_sample_count": 720, "ttft_sample_count": 700],
+                                ["group": "deep", "requests": 620, "avg_tps": 118.4, "median_ttft_sec": 2.45, "p90_ttft_sec": 5.30, "speed_sample_count": 510, "ttft_sample_count": 490]
                             ]
                         ]
                     ],
@@ -390,11 +523,16 @@ import Cocoa
                         "has_data": true,
                         "data": [
                             "distribution": [
-                                ["id": "short", "sessions": 18, "share_pct": 18.0],
-                                ["id": "medium", "sessions": 46, "share_pct": 46.0],
-                                ["id": "long", "sessions": 28, "share_pct": 28.0],
-                                ["id": "deep", "sessions": 8, "share_pct": 8.0]
-                            ]
+                                ["id": "short", "label": isEn ? "Quick" : "快速问答", "range_label": isEn ? "1–5 steps" : "1–5 步", "sessions": 18, "share_pct": 18.0],
+                                ["id": "medium", "label": isEn ? "Standard" : "常规迭代", "range_label": isEn ? "6–20 steps" : "6–20 步", "sessions": 46, "share_pct": 46.0],
+                                ["id": "long", "label": isEn ? "Long" : "长程推进", "range_label": isEn ? "21–60 steps" : "21–60 步", "sessions": 28, "share_pct": 28.0],
+                                ["id": "deep", "label": isEn ? "Deep" : "超长深潜", "range_label": isEn ? "61+ steps" : "61+ 步", "sessions": 8, "share_pct": 8.0]
+                            ],
+                            "by_model": [
+                                ["display_name": "Claude Opus 4.6", "sessions": 58, "avg_turns": 22.4, "median_turns": 18.0, "p90_turns": 48.0],
+                                ["display_name": "Gemini 3 Pro", "sessions": 42, "avg_turns": 12.1, "median_turns": 10.0, "p90_turns": 28.0]
+                            ],
+                            "environment_share": ["has_ssh": false, "local_share_pct": 100.0, "ssh_share_pct": 0.0]
                         ]
                     ],
                     "dev_profile": [
@@ -408,9 +546,24 @@ import Cocoa
                         "sparkline": [82, 74, 91, 68],
                         "has_data": true,
                         "data": [
+                            "status": "ready",
                             "traits": isEn ? ["Night Owl", "Cache Master", "Deep Context"] : ["夜航选手", "缓存达人", "长上下文"],
+                            "modifiers": [
+                                ["id": "night_owl", "label": isEn ? "Night Owl" : "夜航选手", "detail": "22:00"],
+                                ["id": "high_cache", "label": isEn ? "Cache Master" : "缓存达人", "detail": "82.4%"]
+                            ],
+                            "archetype_tagline": isEn ? "Compact high-reuse context with steady engineering cadence." : "上下文结构紧凑稳定，缓存复用率长期维持高位。",
+                            "dimensions": [
+                                ["id": "cache_reuse", "label": isEn ? "Context Reuse" : "上下文复用力", "axis_short_label": isEn ? "Cache" : "复用", "score_pct": 92.8, "value_label": "92.8%", "detail": isEn ? "Compact high-reuse context" : "上下文紧凑稳定", "is_archetype_driver": true],
+                                ["id": "deep_thinking", "label": isEn ? "Deep Reasoning" : "深度思考倾向", "axis_short_label": isEn ? "Depth" : "思考", "score_pct": 42.0, "value_label": "42.0%", "detail": "HIGH / XHIGH"],
+                                ["id": "session_depth", "label": isEn ? "Thread Depth" : "长会话攻坚度", "axis_short_label": isEn ? "Threads" : "深潜", "score_pct": 64.0, "value_label": "64.0%", "detail": isEn ? "21+ step threads" : "21 步以上长程攻坚"],
+                                ["id": "model_agility", "label": isEn ? "Model Breadth" : "多模广度", "axis_short_label": isEn ? "Breadth" : "广度", "score_pct": 76.0, "value_label": "3", "detail": isEn ? "Multi-model synergy" : "多模型协同切换"],
+                                ["id": "cadence_stability", "label": isEn ? "Cadence Consistency" : "活跃稳定度", "axis_short_label": isEn ? "Cadence" : "节律", "score_pct": 82.0, "value_label": "82%", "detail": isEn ? "42 of 51 days active" : "51 天跨度内活跃 42 天"]
+                            ],
                             "highlights": [
-                                ["label": isEn ? "Longest Streak" : "最长连击", "value": isEn ? "14 days" : "14 天", "detail": "2026-11-18 ~ 12-01"]
+                                ["id": "streak", "label": isEn ? "Longest Streak" : "最长连击", "value": isEn ? "14 days" : "14 天", "detail": "2026-11-18 ~ 12-01"],
+                                ["id": "peak_day", "label": isEn ? "Peak Day" : "单日峰值", "value": "22.8M", "detail": "2026-12-04"],
+                                ["id": "marathon", "label": isEn ? "Deepest Thread" : "最长深潜", "value": isEn ? "96 steps" : "96 步", "detail": "Claude Opus 4.6"]
                             ]
                         ]
                     ]
@@ -418,6 +571,7 @@ import Cocoa
                 return [
                     "ok": true,
                     "report": [
+                        "schema_version": 2,
                         "meta": [
                             "range": rangeId,
                             "actual_start_date": "2026-09-10",
@@ -431,21 +585,30 @@ import Cocoa
                             "selected_environment_id": "all",
                             "has_ssh_data": false
                         ],
+                        "card_groups": [
+                            ["id": "spotlight", "title": isEn ? "Spotlight" : "首屏聚焦", "cards": [["id": "dev_profile", "weight": "hero"], ["id": "model_mix", "weight": "wide"]]],
+                            ["id": "efficiency_value", "title": isEn ? "Efficiency, Value & Quota" : "效率、价值与配额", "cards": [["id": "compute_value", "weight": "standard"], ["id": "cache_hit", "weight": "standard"], ["id": "quota_value", "weight": "standard"]]],
+                            ["id": "rhythm_experience", "title": isEn ? "Rhythm, Depth & Feel" : "节律、深潜与体感", "cards": [["id": "coding_rhythm", "weight": "standard"], ["id": "session_depth", "weight": "standard"], ["id": "token_velocity", "weight": "standard"]]]
+                        ],
                         "cards": cardsDict
                     ]
                 ]
             case "annual_report":
                 let isEn = L10n.shared.currentLocale == "en"
+                if let reqYear = payload["year"] as? Int, reqYear == 2024 {
+                    return ["ok": true, "report": ["has_data": false, "available_years": [2026], "slides": []]]
+                }
                 let slides: [[String: Any]] = [
-                    ["id": "cover", "eyebrow": "01 / 07", "title": isEn ? "Year in Code" : "年度启幕", "headline_value": "2026", "headline_unit": isEn ? "42 Active Days" : "活跃 42 天", "caption": isEn ? "Coverage: 2026-09-10 – 2026-12-06" : "数据覆盖：2026-09-10 – 2026-12-06", "bullets": [isEn ? "1,480 requests" : "1,480 次调用"], "data": [:]],
-                    ["id": "compute_value", "eyebrow": "02 / 07", "title": isEn ? "Compute Scale" : "算力规模", "headline_value": "$410.25", "headline_unit": "128M tok", "caption": isEn ? "Monthly equivalent spend" : "月度等效算力分布", "bullets": [], "data": ["buckets": [["label": "2026-10", "usd": 120.0], ["label": "2026-11", "usd": 180.0], ["label": "2026-12", "usd": 110.25]]]],
-                    ["id": "model_mix", "eyebrow": "03 / 07", "title": isEn ? "Model Mix" : "主力模型", "headline_value": "54%", "headline_unit": "Claude Opus", "caption": isEn ? "Top model breakdown" : "模型调用占比", "bullets": [], "data": ["top_models": [["display_name": "Claude Opus", "share_pct": 54.0], ["display_name": "Gemini Pro", "share_pct": 31.0]]]],
-                    ["id": "cache_and_speed", "eyebrow": "04 / 07", "title": isEn ? "Cache & Speed" : "缓存与速度", "headline_value": "82.4%", "headline_unit": "148.6 tok/s", "caption": isEn ? "Prompt cache & velocity" : "缓存命中与输出速率", "bullets": [], "data": [:]],
-                    ["id": "coding_rhythm", "eyebrow": "05 / 07", "title": isEn ? "Coding Rhythm" : "编码节律", "headline_value": "22:00", "headline_unit": isEn ? "Peak Hour" : "峰值时段", "caption": isEn ? "Hourly activity" : "24 小时活跃分布", "bullets": [], "data": ["hourly_requests": [0, 0, 0, 0, 0, 0, 0, 2, 5, 12, 18, 16, 10, 14, 20, 22, 19, 15, 12, 18, 28, 34, 42, 21]]],
-                    ["id": "session_depth", "eyebrow": "06 / 07", "title": isEn ? "Session Depth" : "会话深度", "headline_value": "18.4", "headline_unit": isEn ? "turns" : "轮/会话", "caption": isEn ? "Peak moments" : "年度峰值时刻", "bullets": [isEn ? "Longest session: 96 turns" : "最长会话：96 轮"], "data": [:]],
-                    ["id": "dev_profile", "eyebrow": "07 / 07", "title": isEn ? "Dev Persona" : "年度画像", "headline_value": isEn ? "Night Architect" : "深夜架构师", "headline_unit": "", "caption": isEn ? "Built locally with GravityBox" : "由 GravityBox 本地生成", "bullets": [], "data": ["traits": isEn ? ["Night Owl", "Cache Master"] : ["夜航选手", "缓存达人"]]]
+                    ["id": "cover", "eyebrow": "01 / 08", "title": isEn ? "Your 2026" : "你的 2026", "headline_value": "128.0M", "headline_unit": "Tokens", "caption": isEn ? "Coverage: 2026-09-10 – 2026-12-06" : "数据覆盖：2026-09-10 – 2026-12-06", "bullets": [isEn ? "1,480 requests" : "1,480 次调用"], "data": [:]],
+                    ["id": "model_mix", "eyebrow": "02 / 08", "title": isEn ? "Model Mix" : "主力模型", "headline_value": "Claude Opus", "headline_unit": "54%", "caption": isEn ? "Top model breakdown" : "模型调用占比", "bullets": [], "data": ["top_models": [["display_name": "Claude Opus", "share_pct": 54.0], ["display_name": "Gemini Pro", "share_pct": 31.0]]]],
+                    ["id": "monthly_models", "eyebrow": "03 / 08", "title": isEn ? "Monthly Top Models" : "每月主力演变", "headline_value": "Claude Opus", "headline_unit": "3M", "caption": isEn ? "Monthly primary engine evolution" : "月度主力模型演变", "bullets": [], "data": ["months": [["month": "2026-10", "display_name": "Gemini Pro", "share_pct": 52.0], ["month": "2026-11", "display_name": "Claude Opus", "share_pct": 60.0]]]],
+                    ["id": "compute_value", "eyebrow": "04 / 08", "title": isEn ? "Compute & Cache" : "算力与缓存", "headline_value": "$410.25", "headline_unit": "82.4%", "caption": isEn ? "Monthly equivalent spend & cache" : "月度等效算力与缓存节省", "bullets": [], "data": ["monthly": [["month": "2026-10", "usd": 120.0, "cache_saved_usd": 220.0], ["month": "2026-11", "usd": 180.0, "cache_saved_usd": 340.0]]]],
+                    ["id": "coding_rhythm", "eyebrow": "05 / 08", "title": isEn ? "Coding Rhythm" : "编码节律", "headline_value": "22:00", "headline_unit": isEn ? "14d max streak" : "最长连击 14 天", "caption": isEn ? "Hourly activity" : "24 小时活跃分布", "bullets": [], "data": ["hourly_requests": [0, 0, 0, 0, 0, 0, 0, 2, 5, 12, 18, 16, 10, 14, 20, 22, 19, 15, 12, 18, 28, 34, 42, 21]]],
+                    ["id": "session_depth", "eyebrow": "06 / 08", "title": isEn ? "Session Depth" : "深潜战役", "headline_value": "96", "headline_unit": isEn ? "steps" : "步", "caption": isEn ? "Deep threads" : "深潜长谈", "bullets": [isEn ? "Longest session: 96 steps" : "最长会话：96 步"], "data": [:]],
+                    ["id": "milestones", "eyebrow": "07 / 08", "title": isEn ? "Milestones" : "里程碑勋章", "headline_value": "4", "headline_unit": isEn ? "Unlocked" : "枚已解锁", "caption": isEn ? "Local milestones unlocked" : "本周期解锁 4 个本地里程碑", "bullets": [], "data": ["count": 4, "milestones": []]],
+                    ["id": "dev_profile", "eyebrow": "08 / 08", "title": isEn ? "Developer Passport" : "年度开发护照", "headline_value": isEn ? "Night Architect" : "深夜架构师", "headline_unit": "2026", "caption": isEn ? "Built locally with GravityBox" : "由 GravityBox 本地生成", "bullets": [], "data": ["traits": isEn ? ["Night Owl", "Cache Master"] : ["夜航选手", "缓存达人"]]]
                 ]
-                return ["ok": true, "report": ["available_years": [2026], "slides": slides]]
+                return ["ok": true, "report": ["has_data": true, "available_years": [2026], "slides": slides]]
             case "insights_poster_svg":
                 let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1080\" height=\"1440\" viewBox=\"0 0 1080 1440\"><rect width=\"1080\" height=\"1440\" fill=\"#0D1117\"/><text x=\"64\" y=\"120\" fill=\"#F0F6FC\" font-size=\"48\">GravityBox Insights</text></svg>"
                 return ["ok": true, "width": 1080, "height": 1440, "svg": svg, "pages": [["width": 1080, "height": 1440, "svg": svg]]]
@@ -10837,23 +11000,155 @@ import Cocoa
             check(dualChoices.contains("Claude/GPT"), "D10: Policy scope popup must show Claude/GPT when both brands exist")
         }
 
-        // InsightsPage + DetailSheet + AnnualReportSheet regression checks
+        // InsightsPage + DetailSheet + AnnualReportSheet Stage 2 regression checks
         do {
             _ = L10n.shared.setLanguage("zh-Hans", notify: true); pump()
+            check(assistant.navSymbolName(row: 3, selected: false) == "sparkles", "Sidebar insights icon must use sparkles")
             assistant.selectPage(3); pump()
             waitUntil(step: 0.01, description: "InsightsPage fixture load") {
                 assistant.insightsPage?.loading == false
             }
+            window.setContentSize(NSSize(width: 880, height: 580)); pump()
+            window.contentView?.layoutSubtreeIfNeeded()
             let insPage = assistant.insightsPage!
             let texts = allTextValues(insPage.view)
             check(texts.contains("额度价值") && texts.contains("算力账单") && texts.contains("开发画像"), "InsightsPage must render 8 localized bento card titles")
+            check(texts.contains("效率、价值与配额") && texts.contains("节律、深潜与体感"), "InsightsPage must render 3-tier Apple Bento group headings")
             check(texts.contains("$42.6") && texts.contains("82.4%"), "InsightsPage must populate fixture KPI values")
-            // Open AnnualReportSheet and verify 7-slide sheet attaches & detaches cleanly
-            let annualSheet = AnnualReportSheetController(app: assistant, availableYears: [2026], accountId: "all", environmentId: "all")
+            check(texts.contains("查看用量明细 →"), "InsightsPage footer must expose lightweight link to Usage page")
+
+            // Verify 3-tier Apple Bento geometry: Spotlight 1.22:1 asymmetric row + paired equal-width rows + keyboard accessibility
+            func collectTileCards(_ v: NSView) -> [InsightTileCardView] {
+                var out: [InsightTileCardView] = []
+                if let card = v as? InsightTileCardView { out.append(card) }
+                for sub in v.subviews { out.append(contentsOf: collectTileCards(sub)) }
+                return out
+            }
+            let tiles = collectTileCards(insPage.view)
+            let tileById = Dictionary(uniqueKeysWithValues: tiles.map { ($0.cardId, $0) })
+            check(tiles.count == 8, "InsightsPage must render all 8 Bento tile cards, got \(tiles.count)")
+            for tile in tiles {
+                check(tile.acceptsFirstResponder, "InsightTileCardView(\(tile.cardId)) must accept first responder for keyboard focus")
+            }
+            if let devTile = tileById["dev_profile"], let mixTile = tileById["model_mix"] {
+                check(devTile.frame.width > mixTile.frame.width * 1.12, "Spotlight dev_profile (\(devTile.frame.width)) must be wider than model_mix (\(mixTile.frame.width)) at ~1.22:1")
+                check(abs(devTile.frame.height - mixTile.frame.height) <= 1.5, "Spotlight row cards must share equal height")
+            }
+            if let compTile = tileById["compute_value"], let cacheTile = tileById["cache_hit"] {
+                check(abs(compTile.frame.width - cacheTile.frame.width) <= 1.5, "Paired Bento cards in Group 1 must share equal width")
+            }
+            if let rhythmTile = tileById["coding_rhythm"], let depthTile = tileById["session_depth"] {
+                check(abs(rhythmTile.frame.width - depthTile.frame.width) <= 1.5, "Paired Bento cards in Group 2 must share equal width")
+            }
+
+            // Verify language switch preserves Insights filter state
+            insPage.selectedRangeIndex = 2
+            assistant.applyLocalizedChrome(); pump()
+            waitUntil(step: 0.01, description: "InsightsPage reload after chrome rebuild") {
+                assistant.insightsPage?.loading == false
+            }
+            check(assistant.insightsPage?.selectedRangeIndex == 2, "Switching language/chrome must preserve Insights selectedRangeIndex")
+            assistant.insightsPage?.selectedRangeIndex = 1
+            assistant.insightsSelectedRangeIndex = 1
+            let activeInsPage = assistant.insightsPage!
+
+            // Capture InsightsPage screenshot in Light mode at 880x580 for visual audit
+            window.appearance = NSAppearance(named: .aqua)
+            window.contentView?.layoutSubtreeIfNeeded()
+            if let content = window.contentView {
+                try capture(content, output.appendingPathComponent("insights-page-light-zh.png"))
+            }
+
+            // Open compute_value InsightDetailSheet at 880x580 and verify scrollable zero-clip + single-line Key Takeaway Strip
+            activeInsPage.openCardDetail("compute_value"); pump()
+            if let detailWin = window.activeSheetWindow, let detailContent = detailWin.contentView {
+                detailWin.appearance = NSAppearance(named: .aqua)
+                detailContent.layoutSubtreeIfNeeded()
+                check(detailWin.frame.height <= 580 && detailWin.frame.width <= 880, "InsightDetailSheet (\(detailWin.frame.size)) must fit strictly within 880x580 minimum window")
+                let dTexts = allTextValues(detailContent)
+                check(!dTexts.contains("海报预览") && !dTexts.contains("交互分析"), "InsightDetailSheet must not expose analysis/poster mode toggle")
+                check(!dTexts.contains("附带二维码"), "InsightDetailSheet must not embed poster customization controls")
+                check(!dTexts.contains("本地解读") && !dTexts.contains("本地深度解读"), "InsightDetailSheet must not render legacy 3-box lower prose block")
+                check(dTexts.contains(where: { $0.contains("上下文缓存已为你降本") }), "InsightDetailSheet must render single-line Key Takeaway Strip from card.insights[0]")
+                check(dTexts.contains("复制卡片图片") && dTexts.contains("导出…") && dTexts.contains("完成"), "InsightDetailSheet must expose Copy Card Image, Export…, and Done")
+                check(dTexts.contains("缓存前花费") && dTexts.contains("缓存降本幅度") && dTexts.contains("最重度周期"), "InsightDetailSheet must show non-redundant orthogonal 3-col metrics")
+                check(dTexts.contains("净等效花费") && dTexts.contains("缓存省下"), "InsightDetailSheet must show localized compute legend")
+                check(dTexts.contains("基于本地数据核算，零云端上报"), "InsightDetailSheet footer must keep local data note")
+                try capture(detailContent, output.appendingPathComponent("insight-detail-compute-light.png"))
+                detailWin.appearance = NSAppearance(named: .darkAqua)
+                detailContent.layoutSubtreeIfNeeded()
+                try capture(detailContent, output.appendingPathComponent("insight-detail-compute-dark.png"))
+                detailWin.cancelOperation(nil)
+                waitForSheetDetach(on: window, description: "InsightDetailSheetController to detach")
+            } else {
+                check(false, "InsightsPage.openCardDetail(compute_value) must present sheet")
+            }
+
+            // Capture redesigned detail sheets across diverse chart grammars + verify dev_profile highlights
+            for (cid, shotName) in [
+                ("quota_value", "insight-detail-quota-light.png"),
+                ("model_mix", "insight-detail-model-mix-light.png"),
+                ("cache_hit", "insight-detail-cache-hit-light.png"),
+                ("token_velocity", "insight-detail-velocity-light.png"),
+                ("coding_rhythm", "insight-detail-rhythm-light.png"),
+                ("session_depth", "insight-detail-session-depth-light.png"),
+                ("dev_profile", "insight-detail-dev-profile-light.png")
+            ] {
+                activeInsPage.openCardDetail(cid); pump()
+                if let win = window.activeSheetWindow, let content = win.contentView {
+                    win.appearance = NSAppearance(named: .aqua)
+                    content.layoutSubtreeIfNeeded()
+                    check(win.frame.height <= 580 && win.frame.width <= 880, "InsightDetailSheet(\(cid)) must fit within 880x580")
+                    if cid == "dev_profile" {
+                        let pTexts = allTextValues(content)
+                        check(pTexts.contains("本地高光战绩") && pTexts.contains("最长连击"), "dev_profile detail must render 3-column highlights strip")
+                    }
+                    try capture(content, output.appendingPathComponent(shotName))
+                    win.cancelOperation(nil)
+                    waitForSheetDetach(on: window, description: "InsightDetailSheetController(\(cid)) to detach")
+                }
+            }
+
+            // Open AnnualReportSheet at 880x580 and verify spoiler-free Replay theater layout + zero overflow
+            let annualSheet = AnnualReportSheetController(app: assistant, availableYears: [2026], accountId: "all", environmentId: "all", initialYear: 2026)
             annualSheet.present(on: window); pump()
+            waitUntil(step: 0.01, description: "AnnualReportSheet preview SVGs to settle") {
+                !annualSheet.isLoadingPreview
+            }
+            pump()
             check(window.activeSheetWindow === annualSheet.sheet, "AnnualReportSheetController must attach cleanly to main window")
+            check(annualSheet.sheet.frame.height <= 580 && annualSheet.sheet.frame.width <= 880, "AnnualReportSheet (\(annualSheet.sheet.frame.size)) must fit strictly within 880x580 minimum window")
+            annualSheet.sheet.appearance = NSAppearance(named: .aqua)
+            if let content = annualSheet.sheet.contentView {
+                content.layoutSubtreeIfNeeded()
+                let aTexts = allTextValues(content)
+                check(aTexts.contains("Antigravity 年度回顾"), "AnnualReportSheet must display unified localized Replay title")
+                check(aTexts.contains("样式") && aTexts.contains("复制图片") && aTexts.contains("导出…") && aTexts.contains("完成"), "AnnualReportSheet must expose Style Popover, Copy Image, Export…, and Done")
+                check(aTexts.contains("上一页") && aTexts.contains("下一页"), "AnnualReportSheet nav buttons must use plain localized Prev/Next without arrow chars")
+                check(!aTexts.contains("章节目录") && !aTexts.contains("海报样式"), "AnnualReportSheet must remove right-side spoiler directory and permanent form")
+                try capture(content, output.appendingPathComponent("annual-report-light.png"))
+                annualSheet.sheet.appearance = NSAppearance(named: .darkAqua)
+                content.layoutSubtreeIfNeeded()
+                try capture(content, output.appendingPathComponent("annual-report-dark.png"))
+            }
             annualSheet.dismissSheet(); waitForSheetDetach(on: window, description: "AnnualReportSheetController to detach")
             check(window.activeSheetWindow == nil, "AnnualReportSheetController must detach cleanly")
+
+            // Verify AnnualReportSheet empty state (has_data == false) renders dedicated empty screen
+            let emptyAnnual = AnnualReportSheetController(app: assistant, availableYears: [2026], accountId: "all", environmentId: "all", initialYear: 2024)
+            emptyAnnual.present(on: window); pump()
+            if let content = emptyAnnual.sheet.contentView {
+                content.layoutSubtreeIfNeeded()
+                let eTexts = allTextValues(content)
+                check(eTexts.contains("所选周期暂无本地记录"), "AnnualReportSheet must render dedicated empty state when has_data is false")
+            }
+            emptyAnnual.dismissSheet(); waitForSheetDetach(on: window, description: "Empty AnnualReportSheetController to detach")
+
+            // Verify PosterExportRenderer scale clamp & forbidden stateDir guard
+            check(abs(PosterExportRenderer.effectivePngScale(height: 1440, requestedScale: 2.0) - 2.0) < 0.001, "Standard 3:4 PNG must keep 2.0x scale")
+            check(PosterExportRenderer.effectivePngScale(height: 6000, requestedScale: 2.0) * 6000 <= 10000.1, "Long PNG pixel height must clamp to <= 10000")
+            check(PosterExportRenderer.isForbiddenDestination(assistant.state.appendingPathComponent("poster.png"), stateDir: assistant.state), "PosterExportRenderer must forbid saving inside stateDir")
+            check(looksLikeEmailHandle("dev@example.com") && !looksLikeEmailHandle("night_coder"), "Email handle guard must reject email addresses and allow nicknames")
         }
 
         let result:[String:Any] = ["stableOnlySelectionPassed":true,"nativeLayouts":captures.count,"captures":captures,"enCaptures":enCaptures,"enExtraCaptures":enExtraCaptures,"menuCaptures":6,"safeSwitchSharedFlowPassed":true,"emailWidthPassed":true,"partialPricingPassed":true,"headlessNoVisibleWindowLeaksPassed":true,"nativeAssertions":assertionCount,"scope":"isolated synthetic AppKit fixture; not installed-app acceptance"]

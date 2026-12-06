@@ -175,6 +175,9 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     var usageSelectedAccount: String = "all"
     var usageScrollOrigin = NSPoint.zero
     var usagePage: UsagePage?
+    var insightsSelectedRangeIndex: Int = 1
+    var insightsSelectedAccount: String = "all"
+    var insightsSelectedEnvironment: String = "all"
     var insightsPage: InsightsPage?
     var cachePage: CachePage?
     var preferencesController: PreferencesController?
@@ -528,7 +531,6 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         overview?.refreshPrivacyMaskState()
         accountsPage?.refreshPrivacyMaskState()
         usagePage?.refreshPrivacyMaskState()
-        insightsPage?.refreshPrivacyMaskState()
         preferencesController?.update()
         aboutPage?.refreshUpdateState()
         menuPanelController?.refreshPrivacyMaskState()
@@ -1248,6 +1250,26 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         }
     }
 
+    /// Lightweight bridge from Insights footer to Usage page, preserving active account and environment scope.
+    func openUsageFromInsights(rangeKey: String, accountId: String, environmentId: String) {
+        let targetPeriod: Int = (rangeKey == "30d") ? 2 : 3
+        let trimmedAcc = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedAcc = trimmedAcc.isEmpty ? "all" : trimmedAcc
+        let trimmedEnv = environmentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedEnv = (trimmedEnv.isEmpty || trimmedEnv == "ssh") ? "all" : trimmedEnv
+        usageSelectedPeriod = targetPeriod
+        usageSelectedAccount = resolvedAcc
+        usageSelectedEnvironment = resolvedEnv
+        usageFilterScope = EnvironmentScope(rawEnvironmentId: resolvedEnv)
+        usageScrollOrigin = .zero
+        let hadUsagePage = (usagePage != nil)
+        selectPage(2)
+        if hadUsagePage, let usagePage {
+            usagePage.selectedAccountId = resolvedAcc
+            usagePage.applyExternalFilter(period: targetPeriod, environmentId: resolvedEnv)
+        }
+    }
+
     @objc func showPanel() {
         guard !quitting else { return }
         if isMenuPanelShown {
@@ -1489,8 +1511,8 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         return Design.activeBlue
     }
     func navSymbolName(row: Int, selected: Bool) -> String {
-        let outline = ["square.grid.2x2", "person.2", "chart.bar", "chart.xyaxis.line", "gearshape", "info.circle"][row]
-        let filled = ["square.grid.2x2.fill", "person.2.fill", "chart.bar.fill", "chart.xyaxis.line", "gearshape.fill", "info.circle.fill"][row]
+        let outline = ["square.grid.2x2", "person.2", "chart.bar", "sparkles", "gearshape", "info.circle"][row]
+        let filled = ["square.grid.2x2.fill", "person.2.fill", "chart.bar.fill", "sparkles", "gearshape.fill", "info.circle.fill"][row]
         return selected ? filled : outline
     }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -1593,6 +1615,11 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
                         usageScrollOrigin = scroll.contentView.bounds.origin
                     }
                 }
+                if let insightsPage {
+                    insightsSelectedRangeIndex = insightsPage.selectedRangeIndex
+                    insightsSelectedAccount = insightsPage.selectedAccountId
+                    insightsSelectedEnvironment = insightsPage.selectedEnvironmentId
+                }
                 overview = nil
                 accountsPage = nil
                 usagePage = nil
@@ -1648,6 +1675,11 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
             usageSelectedEnvironment = usagePage.environmentIdBeforeQuotaCycle ?? usagePage.selectedEnvironmentId
             usageSelectedAccount = usagePage.accountIdBeforeQuotaCycle ?? usagePage.selectedAccountId
             if let scroll = usagePage.view as? NSScrollView { usageScrollOrigin = scroll.contentView.bounds.origin }
+        }
+        if let insightsPage {
+            insightsSelectedRangeIndex = insightsPage.selectedRangeIndex
+            insightsSelectedAccount = insightsPage.selectedAccountId
+            insightsSelectedEnvironment = insightsPage.selectedEnvironmentId
         }
         currentPage = index
         if configuration.value.lastPage != index {

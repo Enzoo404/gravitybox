@@ -222,7 +222,7 @@ export class UsageLedger {
                     throw error;
                 }
             }
-            if (!['load', 'review', 'locks', 'receipts', 'local-source-receipts', 'ledger-state', 'version'].includes(operation)) {
+            if (!['load', 'review', 'locks', 'receipts', 'local-source-receipts', 'load-quota-snapshots', 'query-insights', 'query-annual-report', 'ledger-state', 'version'].includes(operation)) {
                 await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
                 return withProcessLease(this.path + '.lock', runWithTerminateBarrier);
             }
@@ -278,7 +278,7 @@ export class UsageLedger {
                 return;
             }
             const id = randomUUID();
-            const timeoutMs = ['save', 'aggregate', 'revalue', 'purge-forked-clones'].includes(operation) ? 90000 : 30000;
+            const timeoutMs = ['save', 'aggregate', 'revalue', 'purge-forked-clones', 'query-insights', 'query-annual-report'].includes(operation) ? 90000 : 30000;
             const timer = setTimeout(() => {
                 if (this.inflight?.id === id) {
                     this.destroyWorker(new Error(bt('ledger.err.timeout')));

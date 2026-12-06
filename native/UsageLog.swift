@@ -1544,7 +1544,7 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         let csvItem = NSMenuItem(title: L10n.t("usage.export.csv"), action: #selector(exportRowsAsCSV), keyEquivalent: "")
         csvItem.target = self
         menu.addItem(csvItem)
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: exportButton.bounds.height + 4), in: exportButton)
+        Design.popUpMenu(menu, below: exportButton, spacing: 4)
     }
 
     @objc func exportRows() {

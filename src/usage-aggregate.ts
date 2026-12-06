@@ -442,7 +442,7 @@ function resolveAggregateIndexCacheKey(db: DatabaseSync, explicitCacheKey?: stri
     return `memory:${memId}|ep=${aggregateModelCatalogEpoch}`;
 }
 
-const EVENT_INDEX_SCHEMA_VERSION = '1';
+const EVENT_INDEX_SCHEMA_VERSION = '2';
 
 export function ensureEventIndexSchema(db: DatabaseSync): void {
     db.exec([
@@ -470,12 +470,32 @@ export function ensureEventIndexSchema(db: DatabaseSync): void {
             source_id TEXT NOT NULL DEFAULT '',
             db_file TEXT NOT NULL DEFAULT '',
             legacy_event_key TEXT NOT NULL DEFAULT '',
-            is_synthetic INTEGER NOT NULL DEFAULT 0
+            is_synthetic INTEGER NOT NULL DEFAULT 0,
+            trajectory_id TEXT NOT NULL DEFAULT '',
+            generation_index INTEGER,
+            execution TEXT NOT NULL DEFAULT '',
+            account_type TEXT NOT NULL DEFAULT 'unknown'
         );`,
         "CREATE INDEX IF NOT EXISTS event_index_time ON event_index(timestamp, last_seq, event_key);",
         "CREATE INDEX IF NOT EXISTS event_index_env_time ON event_index(env_id, timestamp);",
         "CREATE INDEX IF NOT EXISTS event_index_acc_time ON event_index(account_id, timestamp);",
+        "CREATE INDEX IF NOT EXISTS event_index_synth_time ON event_index(is_synthetic, timestamp);",
     ].join('\n'));
+    const existingCols = new Set(
+        (db.prepare('PRAGMA table_info(event_index)').all() as Array<{ name?: unknown }>).map(c => String(c.name ?? ''))
+    );
+    if (!existingCols.has('trajectory_id')) {
+        db.exec("ALTER TABLE event_index ADD COLUMN trajectory_id TEXT NOT NULL DEFAULT '';");
+    }
+    if (!existingCols.has('generation_index')) {
+        db.exec('ALTER TABLE event_index ADD COLUMN generation_index INTEGER;');
+    }
+    if (!existingCols.has('execution')) {
+        db.exec("ALTER TABLE event_index ADD COLUMN execution TEXT NOT NULL DEFAULT '';");
+    }
+    if (!existingCols.has('account_type')) {
+        db.exec("ALTER TABLE event_index ADD COLUMN account_type TEXT NOT NULL DEFAULT 'unknown';");
+    }
 }
 
 export function extractEventIndexTuple(event: LedgerEvent, lastSeq = 0) {
@@ -484,6 +504,14 @@ export function extractEventIndexTuple(event: LedgerEvent, lastSeq = 0) {
         event.db_file === 'recovered_session.db' || event.db_file === 'recovered_enterprise_session.db' ? 1 : 0;
     const accId = typeof event.account_id === 'string' ? event.account_id.trim() : '';
     const accEmail = typeof event.account_email === 'string' ? event.account_email.trim() : '';
+    const genIndex =
+        typeof event.generation_index === 'number' && Number.isSafeInteger(event.generation_index) && event.generation_index >= 0
+            ? event.generation_index
+            : null;
+    const accType =
+        event.account_type === 'consumer' || event.account_type === 'enterprise_vertex'
+            ? event.account_type
+            : 'unknown';
     return {
         event_key: event.event_key!,
         timestamp: event.timestamp_seconds ?? 0,
@@ -514,6 +542,10 @@ export function extractEventIndexTuple(event: LedgerEvent, lastSeq = 0) {
         db_file: typeof event.db_file === 'string' ? event.db_file : '',
         legacy_event_key: typeof event.legacy_event_key === 'string' ? event.legacy_event_key : '',
         is_synthetic: isSynthetic,
+        trajectory_id: typeof event.trajectory_id === 'string' ? event.trajectory_id.trim() : '',
+        generation_index: genIndex,
+        execution: typeof event.execution === 'string' ? event.execution : '',
+        account_type: accType,
     };
 }
 
@@ -521,8 +553,9 @@ export const UPSERT_EVENT_INDEX_SQL = `INSERT OR REPLACE INTO event_index(
     event_key,timestamp,last_seq,account_id,account_email,account_email_lower,account_confidence,
     env_kind,env_id,env_label,model,thinking_effort,
     input_tokens,output_tokens,cached_tokens,cache_write_tokens,total_tokens,
-    streaming_duration_seconds,ttft_seconds,source_id,db_file,legacy_event_key,is_synthetic
-) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`;
+    streaming_duration_seconds,ttft_seconds,source_id,db_file,legacy_event_key,is_synthetic,
+    trajectory_id,generation_index,execution,account_type
+) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`;
 
 export function runUpsertEventIndex(
     stmt: ReturnType<DatabaseSync['prepare']>,
@@ -553,7 +586,11 @@ export function runUpsertEventIndex(
         t.source_id,
         t.db_file,
         t.legacy_event_key,
-        t.is_synthetic
+        t.is_synthetic,
+        t.trajectory_id,
+        t.generation_index,
+        t.execution,
+        t.account_type
     );
 }
 

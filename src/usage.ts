@@ -169,6 +169,29 @@ export class UsageStatsManager {
   private archivedUnavailable = false;
   private storageWarnings = new Set<string>();
   private cachedSummariesByAccount = new Map<string, { data: TokenUsageSummary; expiresAt: number }>();
+  private quotaSnapshotRevision = 0;
+  private insightsReportCache = new Map<string, {
+    data: InsightsReport & {
+      available_accounts?: AvailableAccountUsageOption[];
+      available_environments?: AvailableEnvironmentUsageOption[];
+    };
+    expiresAt: number;
+  }>();
+  private insightsInFlight = new Map<string, Promise<InsightsReport & {
+    available_accounts?: AvailableAccountUsageOption[];
+    available_environments?: AvailableEnvironmentUsageOption[];
+  }>>();
+  private annualReportCache = new Map<string, {
+    data: AnnualReport & {
+      available_accounts?: AvailableAccountUsageOption[];
+      available_environments?: AvailableEnvironmentUsageOption[];
+    };
+    expiresAt: number;
+  }>();
+  private annualReportInFlight = new Map<string, Promise<AnnualReport & {
+    available_accounts?: AvailableAccountUsageOption[];
+    available_environments?: AvailableEnvironmentUsageOption[];
+  }>>();
   private lastAggregationKeysByAccount = new Map<string, string>();
   private customSummaryKeysOrder: string[] = [];
   private lastLargeLedgerScanAtMs = 0;
@@ -362,6 +385,8 @@ export class UsageStatsManager {
 
   private clearSummaryCache(): void {
     this.cachedSummariesByAccount.clear();
+    this.insightsReportCache.clear();
+    this.annualReportCache.clear();
     this.lastAggregationKeysByAccount.clear();
     this.customSummaryKeysOrder = [];
   }
@@ -3377,6 +3402,10 @@ export class UsageStatsManager {
     this.ledgerSaveQueue = queued.catch(() => {});
     try {
       const recorded = await queued;
+      if (recorded > 0) {
+        this.quotaSnapshotRevision += 1;
+        this.insightsReportCache.clear();
+      }
       return { recorded, skipped };
     } catch {
       for (const [key, prev] of rollbackEntries) {
@@ -3405,36 +3434,92 @@ export class UsageStatsManager {
     return undefined;
   }
 
+  private buildInsightsCacheContextKey(): string {
+    const nowDate = new Date();
+    const todayDate = formatLocalDate(nowDate);
+    const tzOffset = nowDate.getTimezoneOffset();
+    const pricingRev = this.getPricingRevision(Math.floor(nowDate.getTime() / 1000));
+    const catalogEpoch = getModelMappingEpoch();
+    return `${todayDate}|tz:${tzOffset}|seq:${this.loadedLedgerMaxSeq}|rr:${this.loadedLedgerRateRevision}|qr:${this.quotaSnapshotRevision}|ep:${catalogEpoch}|pr:${pricingRev}`;
+  }
+
   async getInsightsSummary(
     options: InsightsQueryOptions & { force?: boolean } = {},
   ): Promise<InsightsReport & {
     available_accounts?: AvailableAccountUsageOption[];
     available_environments?: AvailableEnvironmentUsageOption[];
   }> {
-    let availableAccounts: AvailableAccountUsageOption[] | undefined;
-    let availableEnvironments: AvailableEnvironmentUsageOption[] | undefined;
-    try {
-      const summary = await this.getUsageSummary(options.force === true);
-      availableAccounts = summary.available_accounts;
-      availableEnvironments = summary.available_environments;
-    } catch {
-      // 即使本机实时扫描暂不可用，仍允许基于已持久化 SQLite 账本只读出洞察报告
+    const resolvedRange = options.range ?? '90d';
+    const resolvedAccountId = options.accountId ?? 'all';
+    const resolvedEnvId = options.environmentId ?? 'all';
+    const resolvedLocale = options.locale ?? getActiveLocale();
+    const resolvedEmail = options.accountEmail || this.resolveAccountEmailForFilter(resolvedAccountId);
+    const cacheable = options.force !== true && options.nowMs === undefined;
+    const contextKey = this.buildInsightsCacheContextKey();
+    const cacheKey = `${resolvedRange}|${resolvedAccountId}|${resolvedEmail ?? ''}|${resolvedEnvId}|${resolvedLocale}|${contextKey}`;
+    if (cacheable) {
+      const hit = this.insightsReportCache.get(cacheKey);
+      if (hit && hit.expiresAt > Date.now()) {
+        return hit.data;
+      }
+      const inFlight = this.insightsInFlight.get(cacheKey);
+      if (inFlight) {
+        return inFlight;
+      }
     }
-    await this.ledgerSaveQueue.catch(() => {});
-    const resolvedEmail = options.accountEmail || this.resolveAccountEmailForFilter(options.accountId);
-    const report = await this.ledger.queryInsights({
-      range: options.range ?? '90d',
-      accountId: options.accountId ?? 'all',
-      ...(resolvedEmail ? { accountEmail: resolvedEmail } : {}),
-      environmentId: options.environmentId ?? 'all',
-      nowMs: options.nowMs,
-      locale: options.locale ?? getActiveLocale(),
-    });
-    return {
-      ...report,
-      ...(availableAccounts ? { available_accounts: availableAccounts } : {}),
-      ...(availableEnvironments ? { available_environments: availableEnvironments } : {}),
+
+    const run = async () => {
+      let availableAccounts: AvailableAccountUsageOption[] | undefined;
+      let availableEnvironments: AvailableEnvironmentUsageOption[] | undefined;
+      const freshSummary = options.force !== true ? this.cachedSummariesByAccount.get('all|env:all') : undefined;
+      if (freshSummary && freshSummary.expiresAt > Date.now()) {
+        availableAccounts = freshSummary.data.available_accounts;
+        availableEnvironments = freshSummary.data.available_environments;
+      } else {
+        try {
+          const summary = await this.getUsageSummary(options.force === true);
+          availableAccounts = summary.available_accounts;
+          availableEnvironments = summary.available_environments;
+        } catch {
+          // 即使本机实时扫描暂不可用，仍允许基于已持久化 SQLite 账本只读出洞察报告
+        }
+      }
+      await this.ledgerSaveQueue.catch(() => {});
+      const postScanEmail = options.accountEmail || this.resolveAccountEmailForFilter(resolvedAccountId);
+      const report = await this.ledger.queryInsights({
+        range: resolvedRange,
+        accountId: resolvedAccountId,
+        ...(postScanEmail ? { accountEmail: postScanEmail } : {}),
+        environmentId: resolvedEnvId,
+        nowMs: options.nowMs,
+        locale: resolvedLocale,
+      });
+      const result = {
+        ...report,
+        ...(availableAccounts ? { available_accounts: availableAccounts } : {}),
+        ...(availableEnvironments ? { available_environments: availableEnvironments } : {}),
+      };
+      if (cacheable) {
+        const postKey = `${resolvedRange}|${resolvedAccountId}|${postScanEmail ?? ''}|${resolvedEnvId}|${resolvedLocale}|${this.buildInsightsCacheContextKey()}`;
+        if (this.insightsReportCache.size > 24) this.insightsReportCache.clear();
+        this.insightsReportCache.set(postKey, { data: result, expiresAt: Date.now() + 45_000 });
+        if (postKey !== cacheKey) {
+          this.insightsReportCache.set(cacheKey, { data: result, expiresAt: Date.now() + 45_000 });
+        }
+      }
+      return result;
     };
+
+    if (!cacheable) {
+      return run();
+    }
+    const promise = run().finally(() => {
+      if (this.insightsInFlight.get(cacheKey) === promise) {
+        this.insightsInFlight.delete(cacheKey);
+      }
+    });
+    this.insightsInFlight.set(cacheKey, promise);
+    return promise;
   }
 
   async getAnnualReport(
@@ -3443,29 +3528,75 @@ export class UsageStatsManager {
     available_accounts?: AvailableAccountUsageOption[];
     available_environments?: AvailableEnvironmentUsageOption[];
   }> {
-    let availableAccounts: AvailableAccountUsageOption[] | undefined;
-    let availableEnvironments: AvailableEnvironmentUsageOption[] | undefined;
-    try {
-      const summary = await this.getUsageSummary(options.force === true);
-      availableAccounts = summary.available_accounts;
-      availableEnvironments = summary.available_environments;
-    } catch {
-      // 降级只读历史 SQLite 账本
+    const resolvedAccountId = options.accountId ?? 'all';
+    const resolvedEnvId = options.environmentId ?? 'all';
+    const resolvedLocale = options.locale ?? getActiveLocale();
+    const resolvedEmail = options.accountEmail || this.resolveAccountEmailForFilter(resolvedAccountId);
+    const cacheable = options.force !== true && options.nowMs === undefined;
+    const contextKey = this.buildInsightsCacheContextKey();
+    const cacheKey = `${String(options.year ?? '')}|${resolvedAccountId}|${resolvedEmail ?? ''}|${resolvedEnvId}|${resolvedLocale}|${contextKey}`;
+    if (cacheable) {
+      const hit = this.annualReportCache.get(cacheKey);
+      if (hit && hit.expiresAt > Date.now()) {
+        return hit.data;
+      }
+      const inFlight = this.annualReportInFlight.get(cacheKey);
+      if (inFlight) {
+        return inFlight;
+      }
     }
-    await this.ledgerSaveQueue.catch(() => {});
-    const resolvedEmail = options.accountEmail || this.resolveAccountEmailForFilter(options.accountId);
-    const report = await this.ledger.queryAnnualReport({
-      year: options.year,
-      accountId: options.accountId ?? 'all',
-      ...(resolvedEmail ? { accountEmail: resolvedEmail } : {}),
-      environmentId: options.environmentId ?? 'all',
-      nowMs: options.nowMs,
-      locale: options.locale ?? getActiveLocale(),
-    });
-    return {
-      ...report,
-      ...(availableAccounts ? { available_accounts: availableAccounts } : {}),
-      ...(availableEnvironments ? { available_environments: availableEnvironments } : {}),
+
+    const run = async () => {
+      let availableAccounts: AvailableAccountUsageOption[] | undefined;
+      let availableEnvironments: AvailableEnvironmentUsageOption[] | undefined;
+      const freshSummary = options.force !== true ? this.cachedSummariesByAccount.get('all|env:all') : undefined;
+      if (freshSummary && freshSummary.expiresAt > Date.now()) {
+        availableAccounts = freshSummary.data.available_accounts;
+        availableEnvironments = freshSummary.data.available_environments;
+      } else {
+        try {
+          const summary = await this.getUsageSummary(options.force === true);
+          availableAccounts = summary.available_accounts;
+          availableEnvironments = summary.available_environments;
+        } catch {
+          // 降级只读历史 SQLite 账本
+        }
+      }
+      await this.ledgerSaveQueue.catch(() => {});
+      const postScanEmail = options.accountEmail || this.resolveAccountEmailForFilter(resolvedAccountId);
+      const report = await this.ledger.queryAnnualReport({
+        year: options.year,
+        accountId: resolvedAccountId,
+        ...(postScanEmail ? { accountEmail: postScanEmail } : {}),
+        environmentId: resolvedEnvId,
+        nowMs: options.nowMs,
+        locale: resolvedLocale,
+      });
+      const result = {
+        ...report,
+        ...(availableAccounts ? { available_accounts: availableAccounts } : {}),
+        ...(availableEnvironments ? { available_environments: availableEnvironments } : {}),
+      };
+      if (cacheable) {
+        const postKey = `${String(options.year ?? '')}|${resolvedAccountId}|${postScanEmail ?? ''}|${resolvedEnvId}|${resolvedLocale}|${this.buildInsightsCacheContextKey()}`;
+        if (this.annualReportCache.size > 16) this.annualReportCache.clear();
+        this.annualReportCache.set(postKey, { data: result, expiresAt: Date.now() + 45_000 });
+        if (postKey !== cacheKey) {
+          this.annualReportCache.set(cacheKey, { data: result, expiresAt: Date.now() + 45_000 });
+        }
+      }
+      return result;
     };
+
+    if (!cacheable) {
+      return run();
+    }
+    const promise = run().finally(() => {
+      if (this.annualReportInFlight.get(cacheKey) === promise) {
+        this.annualReportInFlight.delete(cacheKey);
+      }
+    });
+    this.annualReportInFlight.set(cacheKey, promise);
+    return promise;
   }
 }

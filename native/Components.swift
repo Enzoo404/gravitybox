@@ -389,15 +389,23 @@ func groupStack(_ box: NSBox) -> NSStackView? {
     (box.subviews.first as? NSStackView) ?? (box.contentView?.subviews.first as? NSStackView)
 }
 final class DesignDividerView: NSView {
+    let orientation: NSUserInterfaceLayoutOrientation
     override var isOpaque: Bool { false }
     override var allowsVibrancy: Bool { false }
     override var intrinsicContentSize: NSSize {
-        NSSize(width: NSView.noIntrinsicMetric, height: 1)
+        orientation == .vertical
+            ? NSSize(width: 1, height: NSView.noIntrinsicMetric)
+            : NSSize(width: NSView.noIntrinsicMetric, height: 1)
     }
-    init() {
+    init(orientation: NSUserInterfaceLayoutOrientation = .horizontal) {
+        self.orientation = orientation
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: 1).isActive = true
+        if orientation == .vertical {
+            widthAnchor.constraint(equalToConstant: 1).isActive = true
+        } else {
+            heightAnchor.constraint(equalToConstant: 1).isActive = true
+        }
         setAccessibilityElement(false)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -412,7 +420,10 @@ final class DesignDividerView: NSView {
 }
 
 func divider() -> NSView {
-    DesignDividerView()
+    DesignDividerView(orientation: .horizontal)
+}
+func verticalDivider() -> NSView {
+    DesignDividerView(orientation: .vertical)
 }
 func pageHeader(title: String, titleAccessory: NSView? = nil, actions: NSView? = nil) -> NSView {
     let titleLabel = text(title, size: 22, weight: .bold)
@@ -995,3 +1006,34 @@ final class TableScrollView: NSScrollView {
         table.setFrameSize(NSSize(width: width, height: table.frame.height))
     }
 }
+
+extension Design {
+    /// Calm low-saturation purple matching Windows `--icon-purple`, avoiding collision with indigo.
+    static let purple = Design.color(0x7B56D8, 0xA88BFF)
+}
+
+func insightsCardTone(for cardId: String) -> NSColor {
+    switch cardId {
+    case "compute_value", "dev_profile":
+        return Design.GlassIconTone.emerald.color
+    case "model_mix":
+        return Design.GlassIconTone.indigo.color
+    case "cache_hit":
+        return Design.GlassIconTone.teal.color
+    case "token_velocity":
+        return Design.GlassIconTone.amber.color
+    case "session_depth":
+        return Design.purple
+    case "coding_rhythm", "quota_value":
+        return Design.GlassIconTone.blue.color
+    default:
+        return Design.GlassIconTone.blue.color
+    }
+}
+
+func looksLikeEmailHandle(_ text: String) -> Bool {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed.contains("@") else { return false }
+    return trimmed.range(of: #"[^\s@]+@[^\s@]+\.[^\s@]+"#, options: .regularExpression) != nil
+}
+

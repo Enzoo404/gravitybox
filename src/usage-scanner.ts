@@ -510,10 +510,20 @@ async function scanDatabaseEventsOnce(ctx: UsageScanContext, dbPath: string, byp
   }
 
   const forkScan = workerScan as {
+    trajectoryId?: string;
+    cascadeId?: string;
     trajectoryType?: number;
     forkStepIndex?: number;
     forkParentCascadeId?: string;
   };
+  const dbFileBaseLower = basename(dbPath).toLowerCase();
+  const dbStemLower = basename(dbPath, '.db').toLowerCase();
+  const isArchiveMultiSessionDb = dbFileBaseLower === 'token_usage_archive.db';
+  const EXACT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const resolvedTrajectoryId =
+    (typeof forkScan.trajectoryId === 'string' && forkScan.trajectoryId.trim() ? forkScan.trajectoryId.trim().toLowerCase() : '') ||
+    (typeof forkScan.cascadeId === 'string' && forkScan.cascadeId.trim() ? forkScan.cascadeId.trim().toLowerCase() : '') ||
+    (!isArchiveMultiSessionDb && EXACT_UUID_RE.test(dbStemLower) ? dbStemLower : '');
   const hasForkCutoff =
     typeof forkScan.forkParentCascadeId === 'string' &&
     forkScan.forkParentCascadeId.trim().length > 0 &&
@@ -614,6 +624,8 @@ async function scanDatabaseEventsOnce(ctx: UsageScanContext, dbPath: string, byp
         sourceId, row.idx, execution,
       ])).digest('hex'),
       source_id: sourceId, generation_index: Number(row.idx), legacy_event_key: legacyKey,
+      ...(resolvedTrajectoryId ? { trajectory_id: resolvedTrajectoryId } : {}),
+      ...(execution ? { execution } : {}),
       account_confidence: canAttributeToCurrent ? 'observed' : 'unknown',
       model: assignedModel,
       ...(thinkingEffort ? { thinking_effort: thinkingEffort } : {}),

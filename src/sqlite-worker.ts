@@ -1035,6 +1035,8 @@ export interface UsageWorkerScanResult {
   error?: string;
   changedDuringRead?: boolean;
   countExceeded?: number;
+  trajectoryId?: string;
+  cascadeId?: string;
   trajectoryType?: number;
   forkStepIndex?: number;
   forkParentCascadeId?: string;
@@ -1303,6 +1305,8 @@ function executeUsageScan(req: UsageWorkerScanRequest): { result: UsageWorkerSca
       EXACT_UUID_RE.test(baseNameHint) ? baseNameHint : undefined
     );
     const forkMetaFields = {
+      ...(forkMeta.trajectoryId !== undefined ? { trajectoryId: forkMeta.trajectoryId } : {}),
+      ...(forkMeta.cascadeId !== undefined ? { cascadeId: forkMeta.cascadeId } : {}),
       ...(forkMeta.trajectoryType !== undefined ? { trajectoryType: forkMeta.trajectoryType } : {}),
       ...(forkMeta.forkStepIndex !== undefined ? { forkStepIndex: forkMeta.forkStepIndex } : {}),
       ...(forkMeta.forkParentCascadeId !== undefined ? { forkParentCascadeId: forkMeta.forkParentCascadeId } : {}),

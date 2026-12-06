@@ -37,7 +37,7 @@ import {
     type ApiPricing,
     type ApiPricingEntry,
 } from './pricing.js';
-import { normalizeThinkingEffort } from './model-identity.js';
+import { extractThinkingEffort, normalizeThinkingEffort } from './model-identity.js';
 import { resolveDatabaseModelFullName, type LocalSourceReceipt, type SyncReceipt } from './usage-types.js';
 import {
     validQuotaCycleSnapshotInput,
@@ -47,12 +47,16 @@ import {
 } from './quota-cycle-snapshots.js';
 import {
     InsightsAccumulator,
-    computeEventCacheSavedUsd,
+    computeEventCacheMetrics,
+    resolveInsightsWindowBounds,
     type InsightEventSample,
+    type InsightsPreloadedMeta,
     type InsightsQueryOptions,
 } from './usage-insights.js';
 import {
     AnnualReportAccumulator,
+    resolveAnnualReportBounds,
+    type AnnualReportPreloadedMeta,
     type AnnualReportQueryOptions,
 } from './annual-report.js';
 import { normalizeEventEnvironment } from './usage-types.js';
@@ -750,15 +754,32 @@ function runRequest(payload: {
     syncWorkerRemoteMetadata(path);
     syncWorkerObservedIdeModels(path);
     const result = new Map<string, LedgerEvent>();
-    // Validate before opening a writable database. Never overwrite or "repair" a damaged baseline.
-    const legacyEvents = readValidatedLegacyEvents(legacyPath);
+    // Lazy legacy baseline loader: read-only insights / annual-report / snapshot queries never touch legacyPath.
+    let cachedLegacyEvents: LedgerEvent[] | null = null;
+    const getLegacyEvents = (): LedgerEvent[] => {
+        if (cachedLegacyEvents === null) {
+            cachedLegacyEvents = readValidatedLegacyEvents(legacyPath);
+        }
+        return cachedLegacyEvents;
+    };
+    const isReadOnlyWithoutLegacy = [
+        'locks', 'receipts', 'local-source-receipts', 'load-quota-snapshots',
+        'query-insights', 'query-annual-report', 'ledger-state', 'version',
+        'backfill-index-step', 'record-quota-snapshots', 'renew', 'events',
+        'save-locks', 'purge-forked-clones', 'prune',
+    ].includes(operation);
+    // Validate before opening a writable database for baseline-aware operations. Never overwrite or "repair" a damaged baseline.
+    if (!isReadOnlyWithoutLegacy) {
+        getLegacyEvents();
+    }
     if (operation === 'load') {
-        for (const event of legacyEvents)
+        for (const event of getLegacyEvents())
             result.set(event.event_key!, {
                 ...event, account_id: undefined, account_email: undefined, account_confidence: 'legacy',
             });
     }
     if (operation === 'review') {
+        const legacyEvents = getLegacyEvents();
         const suspicious = legacyEvents.filter(event => isSyntheticRecoveredDb(event.db_file) || !event.source_id);
         const synthetic = suspicious.filter(event => isSyntheticRecoveredDb(event.db_file));
         return { readOnly: true, baselinePath: existsSync(legacyPath) ? legacyPath : null,
@@ -771,7 +792,7 @@ function runRequest(payload: {
             message: bt('ledger.review.message') };
     }
     if (!existsSync(path) && operation === 'count')
-        return legacyEvents.length;
+        return getLegacyEvents().length;
     if (!existsSync(path) && operation === 'locks')
         return {};
     if (!existsSync(path) && operation === 'receipts')
@@ -920,7 +941,8 @@ function runRequest(payload: {
                 ? Math.min(5000, Math.floor(query.limit))
                 : 1000;
             const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-            const sql = `SELECT snapshot_key,account_id,account_email,account_email_lower,subscription_tier,environment_kind,environment_id,pool_key,pool_display_name,is_standalone,included_subfamilies,excluded_subfamilies,window_kind,cycle_start_sec,cycle_reset_sec,cycle_bucket_sec,min_remaining_pct,latest_remaining_pct,max_used_pct,first_observed_at,last_observed_at,peak_observed_at,observation_count,source FROM quota_cycle_snapshots ${whereSql} ORDER BY cycle_reset_sec ASC, pool_key ASC, snapshot_key ASC LIMIT ?`;
+            // Query newest cycles first (DESC LIMIT) then re-sort ASC so long-running ledgers never truncate latest cycles
+            const sql = `SELECT snapshot_key,account_id,account_email,account_email_lower,subscription_tier,environment_kind,environment_id,pool_key,pool_display_name,is_standalone,included_subfamilies,excluded_subfamilies,window_kind,cycle_start_sec,cycle_reset_sec,cycle_bucket_sec,min_remaining_pct,latest_remaining_pct,max_used_pct,first_observed_at,last_observed_at,peak_observed_at,observation_count,source FROM quota_cycle_snapshots ${whereSql} ORDER BY cycle_reset_sec DESC, pool_key DESC, snapshot_key DESC LIMIT ?`;
             const parseStringArray = (raw: unknown): string[] => {
                 if (typeof raw !== 'string' || !raw) return [];
                 try {
@@ -930,7 +952,7 @@ function runRequest(payload: {
                     return [];
                 }
             };
-            return conn.prepare(sql).all(...params, limit).map(row => ({
+            const rows = conn.prepare(sql).all(...params, limit).map(row => ({
                 snapshot_key: String(row.snapshot_key),
                 account_id: String(row.account_id ?? ''),
                 account_email: String(row.account_email ?? ''),
@@ -956,66 +978,221 @@ function runRequest(payload: {
                 observation_count: Number(row.observation_count ?? 1),
                 source: String(row.source ?? 'live'),
             } satisfies QuotaCycleSnapshotRow));
+            rows.sort((a, b) => a.cycle_reset_sec - b.cycle_reset_sec || a.pool_key.localeCompare(b.pool_key) || a.snapshot_key.localeCompare(b.snapshot_key));
+            return rows;
         };
-        const streamInsightEventSamples = (conn: DatabaseSync, onSample: (sample: InsightEventSample) => void): void => {
-            const hasRateLocks = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='rate_locks'").get()?.ok);
+        const buildIndexFilterWhere = (
+            filter: { accountId?: string; accountEmail?: string; environmentId?: string },
+            aliasPrefix = '',
+        ): { clauses: string[]; params: Array<string | number> } => {
+            const p = aliasPrefix ? `${aliasPrefix}.` : '';
+            const clauses: string[] = [];
+            const params: Array<string | number> = [];
+            const accId = (filter.accountId ?? 'all').trim() || 'all';
+            const accEmail = (filter.accountEmail ?? '').trim().toLowerCase();
+            if (accId === 'unattributed') {
+                clauses.push(`${p}account_id = '' AND ${p}account_email_lower = ''`);
+            } else if (accId !== 'all' || accEmail) {
+                const targetEmail = accEmail || (accId.includes('@') ? accId.toLowerCase() : '');
+                if (accId !== 'all' && targetEmail) {
+                    clauses.push(`(${p}account_id = ? OR ${p}account_email_lower = ?)`);
+                    params.push(accId, targetEmail);
+                } else if (targetEmail) {
+                    clauses.push(`${p}account_email_lower = ?`);
+                    params.push(targetEmail);
+                } else if (accId !== 'all') {
+                    clauses.push(`${p}account_id = ?`);
+                    params.push(accId);
+                }
+            }
+            const envId = (filter.environmentId ?? 'all').trim() || 'all';
+            if (envId === 'local') {
+                clauses.push(`${p}env_kind = 'local'`);
+            } else if (envId === 'ssh') {
+                clauses.push(`${p}env_kind = 'ssh'`);
+            } else if (envId !== 'all') {
+                clauses.push(`${p}env_id = ?`);
+                params.push(envId);
+            }
+            return { clauses, params };
+        };
+        const isEventIndexReadyForInsights = (conn: DatabaseSync): boolean => {
             const hasRevisions = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_revisions'").get()?.ok);
             const currentRev = hasRevisions
                 ? Number(conn.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0)
                 : 0;
-            const useEventIndex = isEventIndexCurrent(conn, currentRev);
-            const priceParseCache = new Map<string, { input?: number; cached?: number; cacheWrite?: number } | null>();
-            const parseUnitPrice = (raw: unknown) => {
+            return isEventIndexCurrent(conn, currentRev);
+        };
+        const preloadInsightsMetaFromIndex = (
+            conn: DatabaseSync,
+            queryOpts: InsightsQueryOptions,
+            windowStartSec: number | null,
+        ): InsightsPreloadedMeta => {
+            const years = new Set<number>();
+            for (const row of conn.prepare(
+                "SELECT DISTINCT CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS y FROM event_index WHERE is_synthetic = 0 AND timestamp > 0"
+            ).all() as Array<{ y?: unknown }>) {
+                const y = Number(row.y);
+                if (Number.isInteger(y) && y >= 2020 && y <= 2100) years.add(y);
+            }
+            const hasSsh = Boolean(
+                conn.prepare("SELECT 1 AS ok FROM event_index WHERE is_synthetic = 0 AND env_kind = 'ssh' LIMIT 1").get()?.ok
+            );
+            const priorActiveDates = new Set<string>();
+            if (windowStartSec !== null) {
+                const filt = buildIndexFilterWhere(queryOpts);
+                const whereParts = ['is_synthetic = 0', 'timestamp > 0', 'timestamp < ?', ...filt.clauses];
+                const sql = `SELECT DISTINCT strftime('%Y-%m-%d', timestamp, 'unixepoch', 'localtime') AS d FROM event_index WHERE ${whereParts.join(' AND ')}`;
+                for (const row of conn.prepare(sql).all(windowStartSec, ...filt.params) as Array<{ d?: unknown }>) {
+                    if (typeof row.d === 'string' && row.d.length === 10) priorActiveDates.add(row.d);
+                }
+            }
+            return { availableYears: years, hasAnySshData: hasSsh, priorActiveDates };
+        };
+        const preloadAnnualMetaFromIndex = (
+            conn: DatabaseSync,
+            queryOpts: AnnualReportQueryOptions,
+        ): AnnualReportPreloadedMeta => {
+            const filt = buildIndexFilterWhere(queryOpts);
+            const whereParts = ['is_synthetic = 0', 'timestamp > 0', ...filt.clauses];
+            const whereSql = whereParts.join(' AND ');
+            const years = new Set<number>();
+            for (const row of conn.prepare(
+                `SELECT DISTINCT CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS y FROM event_index WHERE ${whereSql}`
+            ).all(...filt.params) as Array<{ y?: unknown }>) {
+                const y = Number(row.y);
+                if (Number.isInteger(y) && y >= 2020 && y <= 2100) years.add(y);
+            }
+            const minRow = conn.prepare(`SELECT MIN(timestamp) AS min_ts FROM event_index WHERE ${whereSql}`).get(...filt.params) as { min_ts?: unknown } | undefined;
+            const minTs = minRow?.min_ts !== null && minRow?.min_ts !== undefined ? Number(minRow.min_ts) : null;
+            return {
+                availableYears: years,
+                firstEverTimestampSec: minTs && Number.isFinite(minTs) && minTs > 0 ? minTs : null,
+            };
+        };
+        const streamInsightEventSamples = (
+            conn: DatabaseSync,
+            onSample: (sample: InsightEventSample) => void,
+            pushdown?: { startSec?: number | null; endExclusiveSec?: number | null; useIndex?: boolean },
+        ): void => {
+            const hasRateLocks = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='rate_locks'").get()?.ok);
+            const useEventIndex = pushdown?.useIndex !== undefined ? pushdown.useIndex : isEventIndexReadyForInsights(conn);
+            const selectLockByKey = hasRateLocks
+                ? conn.prepare('SELECT usd, unit_price FROM rate_locks WHERE event_key = ?')
+                : null;
+            const priceParseCache = new Map<string, ApiPricing | null>();
+            const parseUnitPrice = (raw: unknown): ApiPricing | null => {
                 if (typeof raw !== 'string' || !raw) return null;
                 if (priceParseCache.has(raw)) return priceParseCache.get(raw) ?? null;
-                let parsed: { input?: number; cached?: number; cacheWrite?: number } | null = null;
+                let parsed: ApiPricing | null = null;
                 try {
                     const obj = JSON.parse(raw);
-                    if (obj && typeof obj === 'object') parsed = obj;
+                    if (obj && typeof obj === 'object') parsed = obj as ApiPricing;
                 } catch {}
                 if (priceParseCache.size < 2048) priceParseCache.set(raw, parsed);
                 return parsed;
             };
-            const resolveLock = (rawUsd: unknown, rawPrice: unknown, cachedTokens: number, cacheWriteTokens: number) => {
-                const usdNum = typeof rawUsd === 'number' && Number.isFinite(rawUsd) && rawUsd >= 0 ? rawUsd : null;
-                const price = parseUnitPrice(rawPrice);
-                const priced = usdNum !== null && price !== null && !isUnpricedZeroSentinel(price as ApiPricing);
+            const resolveLock = (
+                rawUsd: unknown,
+                rawPrice: unknown,
+                legacyKey: string,
+                inputTokens: number,
+                outputTokens: number,
+                cachedTokens: number,
+                cacheWriteTokens: number,
+            ) => {
+                let effectiveRawUsd = rawUsd;
+                let effectiveRawPrice = rawPrice;
+                if ((effectiveRawPrice === null || effectiveRawPrice === undefined) && legacyKey && selectLockByKey) {
+                    const legacyRow = selectLockByKey.get(legacyKey) as { usd?: unknown; unit_price?: unknown } | undefined;
+                    if (legacyRow && legacyRow.unit_price !== null && legacyRow.unit_price !== undefined) {
+                        effectiveRawPrice = legacyRow.unit_price;
+                        if (effectiveRawUsd === null || effectiveRawUsd === undefined) {
+                            effectiveRawUsd = legacyRow.usd;
+                        }
+                    }
+                }
+                const usdNum = typeof effectiveRawUsd === 'number' && Number.isFinite(effectiveRawUsd) && effectiveRawUsd >= 0 ? effectiveRawUsd : null;
+                const price = parseUnitPrice(effectiveRawPrice);
+                const priced = usdNum !== null && price !== null && !isUnpricedZeroSentinel(price);
+                if (!priced) {
+                    return {
+                        usd: 0,
+                        priced: false,
+                        cache_saved_usd: 0,
+                        cache_read_saved_usd: 0,
+                        cache_write_premium_usd: 0,
+                        input_usd: 0,
+                        output_usd: 0,
+                        cache_read_usd: 0,
+                        cache_write_usd: 0,
+                    };
+                }
+                const metrics = computeEventCacheMetrics(
+                    inputTokens,
+                    outputTokens,
+                    cachedTokens,
+                    cacheWriteTokens,
+                    price,
+                    usdNum,
+                );
                 return {
-                    usd: priced ? usdNum : 0,
-                    priced,
-                    cache_saved_usd: priced ? computeEventCacheSavedUsd(cachedTokens, cacheWriteTokens, price) : 0,
+                    usd: usdNum,
+                    priced: true,
+                    ...metrics,
                 };
             };
 
             if (useEventIndex) {
+                const whereParts = ['ei.is_synthetic = 0'];
+                const params: Array<string | number> = [];
+                if (typeof pushdown?.startSec === 'number' && Number.isFinite(pushdown.startSec) && pushdown.startSec > 0) {
+                    whereParts.push('ei.timestamp >= ?');
+                    params.push(Math.floor(pushdown.startSec));
+                }
+                if (typeof pushdown?.endExclusiveSec === 'number' && Number.isFinite(pushdown.endExclusiveSec) && pushdown.endExclusiveSec > 0) {
+                    whereParts.push('ei.timestamp < ?');
+                    params.push(Math.floor(pushdown.endExclusiveSec));
+                }
+                const whereSql = `WHERE ${whereParts.join(' AND ')}`;
                 const sql = hasRateLocks
                     ? `SELECT ei.timestamp, ei.account_id, ei.account_email_lower, ei.env_kind, ei.env_id, ei.model, ei.thinking_effort,
                               ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
-                              ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file,
+                              ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
+                              ei.trajectory_id, ei.generation_index, ei.execution, ei.account_type,
                               rl.usd AS lock_usd, rl.unit_price AS lock_unit_price
                        FROM event_index ei
                        LEFT JOIN rate_locks rl ON rl.event_key = ei.event_key
-                       WHERE ei.is_synthetic = 0`
-                    : `SELECT timestamp, account_id, account_email_lower, env_kind, env_id, model, thinking_effort,
-                              input_tokens, output_tokens, cached_tokens, cache_write_tokens, total_tokens,
-                              streaming_duration_seconds, ttft_seconds, source_id, db_file,
+                       ${whereSql}`
+                    : `SELECT ei.timestamp, ei.account_id, ei.account_email_lower, ei.env_kind, ei.env_id, ei.model, ei.thinking_effort,
+                              ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
+                              ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
+                              ei.trajectory_id, ei.generation_index, ei.execution, ei.account_type,
                               NULL AS lock_usd, NULL AS lock_unit_price
-                       FROM event_index
-                       WHERE is_synthetic = 0`;
-                for (const row of conn.prepare(sql).iterate()) {
+                       FROM event_index ei
+                       ${whereSql}`;
+                for (const row of conn.prepare(sql).iterate(...params)) {
+                    const rawModel = String(row.model ?? '');
+                    const rawEffort = typeof row.thinking_effort === 'string' ? row.thinking_effort : '';
+                    const hydratedModel = resolveDatabaseModelFullName(rawModel, null);
+                    const effort = normalizeThinkingEffort(rawEffort) ?? (rawModel ? extractThinkingEffort(rawModel) : undefined) ?? '';
+                    const inputTokens = Number(row.input_tokens ?? 0);
+                    const outputTokens = Number(row.output_tokens ?? 0);
                     const cachedTokens = Number(row.cached_tokens ?? 0);
                     const cacheWriteTokens = Number(row.cache_write_tokens ?? 0);
-                    const lock = resolveLock(row.lock_usd, row.lock_unit_price, cachedTokens, cacheWriteTokens);
+                    const legacyKey = typeof row.legacy_event_key === 'string' ? row.legacy_event_key : '';
+                    const lock = resolveLock(row.lock_usd, row.lock_unit_price, legacyKey, inputTokens, outputTokens, cachedTokens, cacheWriteTokens);
+                    const accType = row.account_type === 'consumer' || row.account_type === 'enterprise_vertex' ? row.account_type : 'unknown';
                     onSample({
                         timestamp: Number(row.timestamp ?? 0),
                         account_id: String(row.account_id ?? ''),
                         account_email_lower: String(row.account_email_lower ?? ''),
                         env_kind: String(row.env_kind) === 'ssh' ? 'ssh' : 'local',
                         env_id: String(row.env_id ?? 'local'),
-                        model: String(row.model ?? ''),
-                        thinking_effort: String(row.thinking_effort ?? ''),
-                        input_tokens: Number(row.input_tokens ?? 0),
-                        output_tokens: Number(row.output_tokens ?? 0),
+                        model: hydratedModel,
+                        thinking_effort: effort,
+                        input_tokens: inputTokens,
+                        output_tokens: outputTokens,
                         cached_tokens: cachedTokens,
                         cache_write_tokens: cacheWriteTokens,
                         total_tokens: Number(row.total_tokens ?? 0),
@@ -1023,9 +1200,19 @@ function runRequest(payload: {
                         ttft_seconds: typeof row.ttft_seconds === 'number' ? row.ttft_seconds : null,
                         source_id: String(row.source_id ?? ''),
                         db_file: String(row.db_file ?? ''),
+                        trajectory_id: typeof row.trajectory_id === 'string' ? row.trajectory_id : '',
+                        generation_index: typeof row.generation_index === 'number' ? row.generation_index : null,
+                        execution: typeof row.execution === 'string' ? row.execution : '',
+                        account_type: accType,
                         usd: lock.usd,
                         priced: lock.priced,
                         cache_saved_usd: lock.cache_saved_usd,
+                        cache_read_saved_usd: lock.cache_read_saved_usd,
+                        cache_write_premium_usd: lock.cache_write_premium_usd,
+                        input_usd: lock.input_usd,
+                        output_usd: lock.output_usd,
+                        cache_read_usd: lock.cache_read_usd,
+                        cache_write_usd: lock.cache_write_usd,
                     });
                 }
                 return;
@@ -1050,19 +1237,27 @@ function runRequest(payload: {
                 }
                 if (!ev || isSyntheticRecoveredDb(ev.db_file)) continue;
                 const env = normalizeEventEnvironment(ev);
+                const rawModel = String(ev.model ?? '');
+                const rawEffort = typeof ev.thinking_effort === 'string' ? ev.thinking_effort : '';
+                const hydratedModel = resolveDatabaseModelFullName(rawModel, null);
+                const effort = normalizeThinkingEffort(rawEffort) ?? (rawModel ? extractThinkingEffort(rawModel) : undefined) ?? '';
+                const inputTokens = Number(ev.input_tokens ?? 0);
+                const outputTokens = Number(ev.output_tokens ?? 0);
                 const cachedTokens = Number(ev.cached_tokens ?? 0);
                 const cacheWriteTokens = Number(ev.cache_write_tokens ?? 0);
-                const lock = resolveLock(row.lock_usd, row.lock_unit_price, cachedTokens, cacheWriteTokens);
+                const legacyKey = typeof ev.legacy_event_key === 'string' ? ev.legacy_event_key : '';
+                const lock = resolveLock(row.lock_usd, row.lock_unit_price, legacyKey, inputTokens, outputTokens, cachedTokens, cacheWriteTokens);
+                const accType = ev.account_type === 'consumer' || ev.account_type === 'enterprise_vertex' ? ev.account_type : 'unknown';
                 onSample({
                     timestamp: Number(ev.timestamp_seconds ?? 0),
                     account_id: typeof ev.account_id === 'string' ? ev.account_id.trim() : '',
                     account_email_lower: typeof ev.account_email === 'string' ? ev.account_email.trim().toLowerCase() : '',
                     env_kind: env.kind,
                     env_id: env.id,
-                    model: String(ev.model ?? ''),
-                    thinking_effort: typeof ev.thinking_effort === 'string' ? ev.thinking_effort : '',
-                    input_tokens: Number(ev.input_tokens ?? 0),
-                    output_tokens: Number(ev.output_tokens ?? 0),
+                    model: hydratedModel,
+                    thinking_effort: effort,
+                    input_tokens: inputTokens,
+                    output_tokens: outputTokens,
                     cached_tokens: cachedTokens,
                     cache_write_tokens: cacheWriteTokens,
                     total_tokens: Number(ev.total_tokens ?? 0),
@@ -1070,9 +1265,19 @@ function runRequest(payload: {
                     ttft_seconds: typeof ev.ttft_seconds === 'number' ? ev.ttft_seconds : null,
                     source_id: typeof ev.source_id === 'string' ? ev.source_id : '',
                     db_file: typeof ev.db_file === 'string' ? ev.db_file : '',
+                    trajectory_id: typeof ev.trajectory_id === 'string' ? ev.trajectory_id : '',
+                    generation_index: typeof ev.generation_index === 'number' ? ev.generation_index : null,
+                    execution: typeof ev.execution === 'string' ? ev.execution : '',
+                    account_type: accType,
                     usd: lock.usd,
                     priced: lock.priced,
                     cache_saved_usd: lock.cache_saved_usd,
+                    cache_read_saved_usd: lock.cache_read_saved_usd,
+                    cache_write_premium_usd: lock.cache_write_premium_usd,
+                    input_usd: lock.input_usd,
+                    output_usd: lock.output_usd,
+                    cache_read_usd: lock.cache_read_usd,
+                    cache_write_usd: lock.cache_write_usd,
                 });
             }
         };
@@ -1091,9 +1296,26 @@ function runRequest(payload: {
             }
             if (version !== 2)
                 throw Error(bt('ledger.err.unsupported_version'));
-            const snapshots = readQuotaCycleSnapshotRows(db, { limit: 5000 });
-            const acc = new InsightsAccumulator(queryOpts, snapshots);
-            streamInsightEventSamples(db, sample => acc.addEvent(sample));
+            const nowMs = typeof queryOpts.nowMs === 'number' && Number.isFinite(queryOpts.nowMs) && queryOpts.nowMs > 0
+                ? queryOpts.nowMs
+                : Date.now();
+            const bounds = resolveInsightsWindowBounds(queryOpts.range ?? '90d', nowMs);
+            const snapshots = readQuotaCycleSnapshotRows(db, {
+                limit: 5000,
+                ...(bounds.startSec !== null ? { sinceResetSec: bounds.startSec } : {}),
+            });
+            const useIndex = isEventIndexReadyForInsights(db);
+            const preloadedMeta = useIndex ? preloadInsightsMetaFromIndex(db, queryOpts, bounds.startSec) : undefined;
+            const acc = new InsightsAccumulator(queryOpts, snapshots, preloadedMeta);
+            const minCycleStart = acc.getMinCycleStartSec();
+            const pushStart = useIndex && bounds.startSec !== null
+                ? (minCycleStart !== null ? Math.min(bounds.startSec, minCycleStart - 120) : bounds.startSec)
+                : null;
+            streamInsightEventSamples(
+                db,
+                sample => acc.addEvent(sample),
+                useIndex ? { startSec: pushStart, endExclusiveSec: bounds.endExclusiveSec, useIndex: true } : { useIndex: false },
+            );
             return acc.finalize();
         }
         if (operation === 'query-annual-report') {
@@ -1103,8 +1325,24 @@ function runRequest(payload: {
             }
             if (version !== 2)
                 throw Error(bt('ledger.err.unsupported_version'));
-            const acc = new AnnualReportAccumulator(queryOpts);
-            streamInsightEventSamples(db, sample => acc.addEvent(sample));
+            const nowMs = typeof queryOpts.nowMs === 'number' && Number.isFinite(queryOpts.nowMs) && queryOpts.nowMs > 0
+                ? queryOpts.nowMs
+                : Date.now();
+            const bounds = resolveAnnualReportBounds(queryOpts.year, nowMs);
+            const useIndex = isEventIndexReadyForInsights(db);
+            const preloadedMeta = useIndex ? preloadAnnualMetaFromIndex(db, queryOpts) : undefined;
+            const acc = new AnnualReportAccumulator(queryOpts, preloadedMeta);
+            streamInsightEventSamples(
+                db,
+                sample => acc.addEvent(sample),
+                useIndex
+                    ? {
+                        startSec: bounds.startSec > 0 ? bounds.startSec : null,
+                        endExclusiveSec: bounds.endExclusiveSec,
+                        useIndex: true,
+                    }
+                    : { useIndex: false },
+            );
             return acc.finalize();
         }
         if (operation === 'ledger-state') {
@@ -1398,6 +1636,7 @@ function runRequest(payload: {
                 return { pruned: true };
         }
         if (operation === 'count') {
+            const legacyEvents = getLegacyEvents();
             const dbCount = Number(
                 db.prepare('SELECT COUNT(*) AS count FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL').get()?.count ?? 0
             );
@@ -1513,7 +1752,7 @@ function runRequest(payload: {
             return { deleted };
         }
         if (operation === 'revalue') {
-            ensureImportedLegacyBaseline(db, path, legacyPath, legacyEvents, options?.action === 'preview');
+            ensureImportedLegacyBaseline(db, path, legacyPath, getLegacyEvents(), options?.action === 'preview');
             reconcileDuplicateLegacyAliases(db);
             const revResult = revalueLedger(db, path, options);
             if (options?.action === 'apply' || options?.action === 'restore') {
@@ -1585,6 +1824,7 @@ function runRequest(payload: {
             return { saved: Object.keys(options.entries).length };
         }
         if (operation === 'aggregate') {
+            const legacyEvents = getLegacyEvents();
             ensureImportedLegacyBaseline(db, path, legacyPath, legacyEvents);
             reconcileDuplicateLegacyAliases(db);
             return {
