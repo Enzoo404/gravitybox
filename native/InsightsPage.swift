@@ -953,6 +953,7 @@ final class InsightsPage: NSObject {
 
     private static let ranges = ["30d", "90d", "365d", "all"]
     private static let annualSeenDefaultsKey = "gravitybox.annualReportSeenYear"
+    private static let annualDismissedDefaultsKey = "gravitybox.annualReportDismissedYear"
 
     private struct CardGroupSpec: Equatable {
         let id: String
@@ -989,8 +990,6 @@ final class InsightsPage: NSObject {
     private var errorRetryButton: DesignButton!
 
     private let bentoContainer = vertical([], spacing: 12)
-    private let statusLabel = text("", size: 11.5, color: Design.secondary)
-    private var viewUsageButton: DesignButton!
     private var tileCards: [String: InsightTileCardView] = [:]
     private var currentGroups: [CardGroupSpec] = []
 
@@ -1130,33 +1129,11 @@ final class InsightsPage: NSObject {
         // Inline Error Banner with Retry
         buildErrorBanner()
 
-        // 3-Tier Apple Bento Grid
+        // 2-Column Paired Apple Bento Grid
         bentoContainer.detachesHiddenViews = true
         rebuildBentoLayout(groups: defaultCardGroups())
 
-        // Footer Row: local coverage left + lightweight Usage details link right
-        statusLabel.lineBreakMode = .byTruncatingTail
-        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let usageBtn = DesignButton(
-            title: L10n.t("insights.ui.view_usage_details", fallback: "查看用量明细 →"),
-            target: self,
-            action: #selector(openUsageDetails)
-        )
-        usageBtn.isQuietAccessory = true
-        usageBtn.font = .systemFont(ofSize: 11.5, weight: .medium)
-        usageBtn.contentTintColor = Design.blue
-        usageBtn.setContentHuggingPriority(.required, for: .horizontal)
-        usageBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
-        usageBtn.identifier = NSUserInterfaceItemIdentifier("insights-view-usage-btn")
-        usageBtn.isHidden = true
-        self.viewUsageButton = usageBtn
-
-        let footerRow = horizontal([statusLabel, flexibleSpace(), usageBtn], spacing: 10)
-        footerRow.alignment = .centerY
-        footerRow.detachesHiddenViews = true
-
-        let root = vertical([headerRow, yearEndCardBox, errorBannerBox, bentoContainer, footerRow], spacing: 12)
+        let root = vertical([headerRow, yearEndCardBox, errorBannerBox, bentoContainer], spacing: 12)
         root.detachesHiddenViews = true
         for child in root.arrangedSubviews { fillWidth(child, in: root) }
 
@@ -1486,8 +1463,8 @@ final class InsightsPage: NSObject {
     }
 
     private func updateYearEndCardVisibility() {
-        let seenYear = UserDefaults.standard.integer(forKey: Self.annualSeenDefaultsKey)
-        let shouldShow = isSeasonalWindow() && seenYear != seasonalReportYear && !yearEndDismissed
+        let dismissedYear = UserDefaults.standard.integer(forKey: Self.annualDismissedDefaultsKey)
+        let shouldShow = isSeasonalWindow() && dismissedYear != seasonalReportYear && !yearEndDismissed
         yearEndCardBox.isHidden = !shouldShow
     }
 
@@ -1495,9 +1472,15 @@ final class InsightsPage: NSObject {
         if isSeasonalWindow() {
             UserDefaults.standard.set(seasonalReportYear, forKey: Self.annualSeenDefaultsKey)
         }
+        updateAnnualButtonAccent()
+    }
+
+    private func markSeasonalCardDismissed() {
+        if isSeasonalWindow() {
+            UserDefaults.standard.set(seasonalReportYear, forKey: Self.annualDismissedDefaultsKey)
+        }
         yearEndDismissed = true
         updateYearEndCardVisibility()
-        updateAnnualButtonAccent()
     }
 
     func update() {
@@ -1575,16 +1558,8 @@ final class InsightsPage: NSObject {
         fetch(force: true)
     }
 
-    @objc private func openUsageDetails() {
-        app.openUsageFromInsights(
-            rangeKey: currentRangeKey,
-            accountId: selectedAccountId,
-            environmentId: selectedEnvironmentId
-        )
-    }
-
-    @objc private func dismissYearEndCard() {
-        markSeasonalReportSeen()
+    @objc func dismissYearEndCard() {
+        markSeasonalCardDismissed()
     }
 
     @objc private func openAnnualReportFromBanner() {
@@ -1632,7 +1607,6 @@ final class InsightsPage: NSObject {
     func fetch(force: Bool) {
         guard app.reachable else {
             errorBannerBox.isHidden = true
-            statusLabel.stringValue = L10n.t("insights.ui.waiting_service", fallback: "正在等待本机服务…")
             return
         }
         loading = true
@@ -1640,9 +1614,6 @@ final class InsightsPage: NSObject {
         let gen = fetchGeneration
         refreshButton.setBusy(true, available: true)
         errorBannerBox.isHidden = true
-        if latestReport == nil {
-            statusLabel.stringValue = L10n.t("insights.ui.loading", fallback: "正在基于本地账本核算洞察…")
-        }
 
         let payload: [String: Any] = [
             "command": "insights_summary",
@@ -1671,9 +1642,6 @@ final class InsightsPage: NSObject {
                         fallback: "读取本地洞察失败：\(errMsg)"
                     )
                     self.errorBannerBox.isHidden = false
-                    if self.latestReport == nil {
-                        self.statusLabel.stringValue = errMsg
-                    }
                 }
             }
         }
@@ -1733,24 +1701,6 @@ final class InsightsPage: NSObject {
         availableEnvironments = mergedEnvs
         let hasRemoteEnv = hasSshFlag || mergedEnvs.contains { ($0["kind"] as? String) == "ssh" }
         rebuildEnvironmentPopup(hasSsh: hasRemoteEnv)
-
-        if let meta = report["meta"] as? [String: Any] {
-            let reqs = intVal(meta, "total_requests")
-            let days = intVal(meta, "active_days")
-            let start = meta["actual_start_date"] as? String ?? ""
-            let end = meta["actual_end_date"] as? String ?? ""
-            if reqs > 0 && !start.isEmpty && !end.isEmpty {
-                statusLabel.stringValue = L10n.t(
-                    "insights.ui.footer_coverage",
-                    ["start": start, "end": end, "days": "\(days)", "requests": "\(reqs)"],
-                    fallback: "本地账本覆盖 \(start) – \(end) · 活跃 \(days) 天 · \(reqs) 次调用"
-                )
-                viewUsageButton.isHidden = false
-            } else {
-                statusLabel.stringValue = L10n.t("insights.ui.empty_footer", fallback: "当前筛选条件下暂无本地用量记录")
-                viewUsageButton.isHidden = true
-            }
-        }
     }
 
     func refreshPrivacyMaskState() {

@@ -1250,26 +1250,6 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         }
     }
 
-    /// Lightweight bridge from Insights footer to Usage page, preserving active account and environment scope.
-    func openUsageFromInsights(rangeKey: String, accountId: String, environmentId: String) {
-        let targetPeriod: Int = (rangeKey == "30d") ? 2 : 3
-        let trimmedAcc = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedAcc = trimmedAcc.isEmpty ? "all" : trimmedAcc
-        let trimmedEnv = environmentId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedEnv = (trimmedEnv.isEmpty || trimmedEnv == "ssh") ? "all" : trimmedEnv
-        usageSelectedPeriod = targetPeriod
-        usageSelectedAccount = resolvedAcc
-        usageSelectedEnvironment = resolvedEnv
-        usageFilterScope = EnvironmentScope(rawEnvironmentId: resolvedEnv)
-        usageScrollOrigin = .zero
-        let hadUsagePage = (usagePage != nil)
-        selectPage(2)
-        if hadUsagePage, let usagePage {
-            usagePage.selectedAccountId = resolvedAcc
-            usagePage.applyExternalFilter(period: targetPeriod, environmentId: resolvedEnv)
-        }
-    }
-
     @objc func showPanel() {
         guard !quitting else { return }
         if isMenuPanelShown {

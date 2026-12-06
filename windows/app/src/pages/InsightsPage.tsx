@@ -18,7 +18,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { useAccountsState, useAppActions, useAppShell, useLiveStatus } from '../context/AppContext';
+import { useAccountsState, useAppShell, useLiveStatus } from '../context/AppContext';
 import { formatAccountOptionLabel } from '../lib/format';
 import { backendRequest } from '../lib/tauri';
 import type {
@@ -35,6 +35,7 @@ import { AnnualReportModal } from '../sheets/AnnualReportModal';
 import { InsightDetailModal } from '../sheets/InsightDetailModal';
 
 const SEASONAL_SEEN_KEY = 'gravitybox.annualReportSeenYear';
+const SEASONAL_DISMISSED_KEY = 'gravitybox.annualReportDismissedYear';
 const SESSION_FRESH_TTL_MS = 30_000;
 
 export interface InsightsPageProps {
@@ -50,7 +51,6 @@ export interface InsightsPageProps {
   onAccountChange?: (accountId: string) => void;
   onEnvironmentChange?: (environmentId: string) => void;
   onCacheReport?: (entry: { key: string; report: InsightsReportPayload; fetchedAt: number }) => void;
-  onViewUsageDetails?: (scope: { range: InsightsRangeId; accountId: string; environmentId: string }) => void;
 }
 
 const RANGE_OPTIONS: Array<{ id: InsightsRangeId; labelKey: string }> = [
@@ -205,17 +205,17 @@ function smoothSvgPath(pts: Array<{ x: number; y: number }>, minY: number, maxY:
   return d;
 }
 
-function readSeenSeasonalYear(): string {
+function readSeasonalYearKey(key: string): string {
   try {
-    return localStorage.getItem(SEASONAL_SEEN_KEY) || '';
+    return localStorage.getItem(key) || '';
   } catch {
     return '';
   }
 }
 
-function writeSeenSeasonalYear(year: number): void {
+function writeSeasonalYearKey(key: string, year: number): void {
   try {
-    localStorage.setItem(SEASONAL_SEEN_KEY, String(year));
+    localStorage.setItem(key, String(year));
   } catch {
     // Ignore storage errors
   }
@@ -699,12 +699,10 @@ export function InsightsPage({
   onAccountChange,
   onEnvironmentChange,
   onCacheReport,
-  onViewUsageDetails,
 }: InsightsPageProps = {}) {
   const { t, locale, config } = useAppShell();
   const { accountsPayload } = useAccountsState();
   const { reachable, sshEnvironments } = useLiveStatus();
-  const { setActivePage } = useAppActions();
   const privacyMaskAccounts = Boolean(config.privacyMaskAccounts);
 
   const [localRange, setLocalRange] = useState<InsightsRangeId>(controlledRange ?? '90d');
@@ -749,7 +747,8 @@ export function InsightsPage({
   const [annualInitialYear, setAnnualInitialYear] = useState<number | undefined>(undefined);
   const [scopeMenuOpen, setScopeMenuOpen] = useState<boolean>(false);
   const [isHeaderScrolled, setIsHeaderScrolled] = useState<boolean>(false);
-  const [seenSeasonalYear, setSeenSeasonalYear] = useState<string>(() => readSeenSeasonalYear());
+  const [seenSeasonalYear, setSeenSeasonalYear] = useState<string>(() => readSeasonalYearKey(SEASONAL_SEEN_KEY));
+  const [dismissedSeasonalYear, setDismissedSeasonalYear] = useState<string>(() => readSeasonalYearKey(SEASONAL_DISMISSED_KEY));
 
   const fetchSeqRef = useRef(0);
   const stickyHeaderRef = useRef<HTMLDivElement | null>(null);
@@ -984,8 +983,9 @@ export function InsightsPage({
   const isSeasonal = curMonth === 12 || (curMonth === 1 && curDay <= 20);
   const seasonalYear = curMonth === 1 && curDay <= 20 ? nowDate.getFullYear() - 1 : nowDate.getFullYear();
   const seasonalUnseen = isSeasonal && seenSeasonalYear !== String(seasonalYear);
+  const seasonalCardVisible = isSeasonal && dismissedSeasonalYear !== String(seasonalYear);
   const hasLedgerData = (report?.meta?.total_requests ?? 0) > 0;
-  const showYearEndCard = seasonalUnseen && (hasLedgerData || availableYears.includes(seasonalYear));
+  const showYearEndCard = seasonalCardVisible && (hasLedgerData || availableYears.includes(seasonalYear));
 
   const annualBtnLabel = isSeasonal
     ? t('insights.ui.annual_entry_year', { year: String(seasonalYear) })
@@ -993,8 +993,15 @@ export function InsightsPage({
 
   const markSeasonalSeen = useCallback(() => {
     if (isSeasonal) {
-      writeSeenSeasonalYear(seasonalYear);
+      writeSeasonalYearKey(SEASONAL_SEEN_KEY, seasonalYear);
       setSeenSeasonalYear(String(seasonalYear));
+    }
+  }, [isSeasonal, seasonalYear]);
+
+  const dismissYearEndCard = useCallback(() => {
+    if (isSeasonal) {
+      writeSeasonalYearKey(SEASONAL_DISMISSED_KEY, seasonalYear);
+      setDismissedSeasonalYear(String(seasonalYear));
     }
   }, [isSeasonal, seasonalYear]);
 
@@ -1008,29 +1015,6 @@ export function InsightsPage({
     },
     [markSeasonalSeen, isSeasonal, seasonalYear, availableYears],
   );
-
-  const footerText = useMemo(() => {
-    if (!reachable) return t('insights.ui.waiting_service');
-    if (report === null && loading) return t('insights.ui.loading');
-    const meta = report?.meta;
-    if (meta && (meta.total_requests ?? 0) > 0 && meta.actual_start_date && meta.actual_end_date) {
-      return t('insights.ui.footer_coverage', {
-        start: meta.actual_start_date,
-        end: meta.actual_end_date,
-        days: String(meta.active_days ?? 0),
-        requests: String(meta.total_requests ?? 0),
-      });
-    }
-    return t('insights.ui.empty_footer');
-  }, [reachable, report, loading, t]);
-
-  const handleOpenUsageDetails = () => {
-    if (onViewUsageDetails) {
-      onViewUsageDetails({ range, accountId, environmentId });
-    } else {
-      setActivePage('usage');
-    }
-  };
 
   const renderCard = (card: InsightCardPayload, weight: 'hero' | 'wide' | 'standard') => {
     const meta = CARD_META[card.id] ?? {
@@ -1576,7 +1560,7 @@ export function InsightsPage({
               className="gb-btn gb-btn-sm gb-btn-ghost gb-icon-btn"
               title={t('insights.ui.year_end_card.dismiss')}
               aria-label={t('insights.ui.year_end_card.dismiss')}
-              onClick={markSeasonalSeen}
+              onClick={dismissYearEndCard}
             >
               <X size={13} />
             </button>
@@ -1654,41 +1638,6 @@ export function InsightsPage({
           })()}
         </div>
       )}
-
-      {/* Footer Coverage + View Usage Details Link */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-          paddingTop: 2,
-          flexWrap: 'wrap',
-        }}
-      >
-        <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>{footerText}</span>
-        {hasLedgerData && (
-          <button
-            type="button"
-            data-testid="insights-view-usage-link"
-            className="gb-focusable"
-            onClick={handleOpenUsageDetails}
-            style={{
-              border: 'none',
-              background: 'transparent',
-              padding: '2px 4px',
-              borderRadius: 5,
-              color: 'var(--blue-text)',
-              fontSize: 11.5,
-              fontWeight: 500,
-              cursor: 'pointer',
-              fontFamily: 'inherit',
-            }}
-          >
-            {t('insights.ui.view_usage_details')}
-          </button>
-        )}
-      </div>
 
       {/* Modals */}
       <InsightDetailModal

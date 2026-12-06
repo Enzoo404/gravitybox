@@ -2353,14 +2353,16 @@ async function runSmoke({ screenshotDir = null } = {}) {
         const pairedGrid = Boolean(document.querySelector('[data-testid="insights-bento-paired-grid"]'));
         const interactiveCount = document.querySelectorAll('button.gb-card.gb-card-interactive').length;
         const hasGroupHeadings = document.body.innerText.includes('效率、价值与配额') || document.body.innerText.includes('节律、深潜与体感');
+        const hasFooterInfo = Boolean(document.querySelector('[data-testid="insights-view-usage-link"]')) || document.body.innerText.includes('本地账本覆盖') || document.body.innerText.includes('查看用量明细');
         const scopeBtn = document.querySelector('[data-testid="insights-scope-trigger"]');
         const periodSeg = document.querySelector('.gb-usage-period-seg');
         const scopeBeforePeriod = Boolean(scopeBtn && periodSeg && (scopeBtn.compareDocumentPosition(periodSeg) & Node.DOCUMENT_POSITION_FOLLOWING));
-        return { spotlight, pairedGrid, interactiveCount, hasGroupHeadings, scopeBeforePeriod };
+        return { spotlight, pairedGrid, interactiveCount, hasGroupHeadings, hasFooterInfo, scopeBeforePeriod };
       })()`);
       assert.equal(bentoCheck.spotlight, true, '洞察页缺少 Spotlight 首屏焦点行');
       assert.equal(bentoCheck.pairedGrid, true, '洞察页缺少 2 列配对网格');
       assert.equal(bentoCheck.hasGroupHeadings, false, '洞察页不应渲染分组标题');
+      assert.equal(bentoCheck.hasFooterInfo, false, '洞察页底部不应保留账本覆盖信息或用量明细链接');
       assert.equal(bentoCheck.scopeBeforePeriod, true, '洞察页合并作用域胶囊应位于时间分段左侧（与用量页一致）');
       assert.equal(bentoCheck.interactiveCount, 8, `洞察页 8 张卡片应全部具备 .gb-card-interactive（实际 ${bentoCheck.interactiveCount}）`);
       await captureShot(main, screenshotDir, '06b-insights-zh.png');
@@ -2392,6 +2394,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await waitUntil(async () => main.evaluate(`!document.getElementById('gb-insight-detail-title')`), 5000, 'session_depth detail closed');
 
       // Open annual report theater modal, check 01 / 08 -> 02 / 08, style popover + layered Esc
+      const hadYearEndBannerBefore = await main.evaluate(`Boolean(document.querySelector('[data-testid="insights-year-end-card"]'))`);
       const openedAnnual = await main.evaluate(`(() => {
         const btn = document.querySelector('[data-testid="insights-annual-report-btn"]');
         if (!btn) return false;
@@ -2413,6 +2416,10 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await assertViewHealthy(main, '年度回顾剧场弹窗', mainErrors);
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`!document.getElementById('gb-annual-report-title')`), 5000, 'annual report modal closed');
+      if (hadYearEndBannerBefore) {
+        const stillVisibleAfterOpen = await main.evaluate(`Boolean(document.querySelector('[data-testid="insights-year-end-card"]'))`);
+        assert.equal(stillVisibleAfterOpen, true, '打开年度回顾不应静默隐藏顶部年度回顾横幅卡片（仅显式关闭按钮才隐藏）');
+      }
     });
 
     await runCheck('主窗口-设置页、词典热同步交互与中英实时切换', async () => {

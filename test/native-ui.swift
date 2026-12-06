@@ -11016,7 +11016,7 @@ import Cocoa
             check(texts.contains("额度价值") && texts.contains("算力账单") && texts.contains("开发画像"), "InsightsPage must render 8 localized bento card titles")
             check(!texts.contains("效率、价值与配额") && !texts.contains("节律、深潜与体感"), "InsightsPage must omit section group headings for clean 2-column Bento pairing")
             check(texts.contains("$42.6") && texts.contains("82.4%"), "InsightsPage must populate fixture KPI values")
-            check(texts.contains("查看用量明细 →"), "InsightsPage footer must expose lightweight link to Usage page")
+            check(!texts.contains("查看用量明细 →") && !texts.contains(where: { $0.contains("本地账本覆盖") }), "InsightsPage must omit bottom footer info and usage link")
             check(!insPage.scopeButton.isHidden, "InsightsPage must render merged scope trigger pill aligned with UsagePage")
 
             // Verify 2-column paired Bento geometry: Spotlight 1.22:1 asymmetric row + 3 paired equal-width rows + keyboard accessibility

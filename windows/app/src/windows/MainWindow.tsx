@@ -60,7 +60,6 @@ export function MainWindow() {
     closeUpdateModal,
     markStarClicked,
     openAntigravity,
-    fetchUsage,
     showToast,
     clearToast,
   } = useAppActions();
@@ -75,28 +74,6 @@ export function MainWindow() {
     report: InsightsReportPayload;
     fetchedAt: number;
   } | null>(null);
-
-  const handleViewUsageFromInsights = useCallback(
-    (scope: { range: InsightsRangeId; accountId: string; environmentId: string }) => {
-      const targetPeriod = scope.range === '30d' ? '30d' : 'all';
-      const targetEnv = scope.environmentId === 'ssh' ? 'all' : scope.environmentId;
-      try {
-        sessionStorage.setItem(
-          'gravitybox.pendingUsageScope',
-          JSON.stringify({
-            period: targetPeriod,
-            accountId: scope.accountId,
-            environmentId: targetEnv,
-          }),
-        );
-      } catch {
-        // Ignore storage errors
-      }
-      void fetchUsage(targetPeriod, false, targetEnv, scope.accountId);
-      setActivePage('usage');
-    },
-    [fetchUsage, setActivePage],
-  );
 
   const [starWriteFailed, setStarWriteFailed] = useState(false);
   const hasAvailableUpdate = updateCheck.status === 'available' && Boolean(updateCheck.latestVersion);
@@ -324,7 +301,6 @@ export function MainWindow() {
                 onAccountChange={(accountId) => setInsightsFilter((prev) => ({ ...prev, accountId }))}
                 onEnvironmentChange={(environmentId) => setInsightsFilter((prev) => ({ ...prev, environmentId }))}
                 onCacheReport={setInsightsSessionCache}
-                onViewUsageDetails={handleViewUsageFromInsights}
               />
             )}
             {activePage === 'settings' && <SettingsPage />}
