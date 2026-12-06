@@ -23,7 +23,7 @@ export async function nativeBuildArgs(root, output, { uiTest = false, typecheck 
     ...modeFlags,
     ...(uiTest ? ['-D', 'NATIVE_UI_TEST'] : []),
     '-parse-as-library', '-target', nativeTargetTriple(),
-    ...['Cocoa', 'ServiceManagement', 'Security', 'ApplicationServices', 'CFNetwork'].flatMap(name => ['-framework', name]),
+    ...['Cocoa', 'ServiceManagement', 'Security', 'ApplicationServices', 'CFNetwork', 'WebKit', 'PDFKit'].flatMap(name => ['-framework', name]),
     ...sources,
     ...(uiTest ? [join(root, 'test/native-ui.swift')] : []),
     ...(typecheck || !output ? [] : ['-o', output]),

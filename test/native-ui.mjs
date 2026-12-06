@@ -49,15 +49,15 @@ test('当前五页原生布局、菜单完整身份、部分计价与真实切�
   t.diagnostic(`Swift compile ${(timings.compileMs/1000).toFixed(2)}s (${compileCacheHit ? 'cache hit' : 'compiled -Onone'}); AppKit checks and captures ${(timings.renderMs/1000).toFixed(2)}s`);
   await writeFile(join(output,'render.log'),result.stdout+result.stderr);
   const report=JSON.parse(await readFile(join(output,'native-ui-results.json')));
-  assert.equal(report.stableOnlySelectionPassed,true);assert.equal(report.nativeLayouts,30);assert.equal(report.menuCaptures,6);assert.equal(report.safeSwitchSharedFlowPassed,true);assert.equal(report.emailWidthPassed,true);assert.equal(report.headlessNoVisibleWindowLeaksPassed,true);
+  assert.equal(report.stableOnlySelectionPassed,true);assert.equal(report.nativeLayouts,36);assert.equal(report.menuCaptures,6);assert.equal(report.safeSwitchSharedFlowPassed,true);assert.equal(report.emailWidthPassed,true);assert.equal(report.headlessNoVisibleWindowLeaksPassed,true);
   for(const name of report.captures){const data=await readFile(join(output,name));assert.equal(data.subarray(1,4).toString(),'PNG');assert.ok(data.length>10000);}
   for(const panel of ['light-menu-panel-usage.png','light-menu-panel-quota.png','light-menu-panel-accounts.png','dark-menu-panel-usage.png','dark-menu-panel-quota.png','dark-menu-panel-accounts.png']){const data=await readFile(join(output,panel));assert.equal(data.subarray(1,4).toString(),'PNG');assert.ok(data.length>10000);}
   for(const sheet of ['light-maintenance-sheet.png','dark-maintenance-sheet.png']){const data=await readFile(join(output,sheet));assert.equal(data.subarray(1,4).toString(),'PNG');assert.ok(data.length>10000);}
-  assert.ok(Array.isArray(report.enCaptures) && report.enCaptures.length === 12);
+  assert.ok(Array.isArray(report.enCaptures) && report.enCaptures.length === 14);
   for(const name of report.enCaptures){const data=await readFile(join(output,name));assert.equal(data.subarray(1,4).toString(),'PNG');assert.ok(data.length>10000);}
   if(process.env.GRAVITYBOX_COPY_SCREENSHOTS_TO){
     await mkdir(process.env.GRAVITYBOX_COPY_SCREENSHOTS_TO,{recursive:true});
-    for(const file of ['en-light-880x580-3.png','en-dark-880x580-3.png','en-light-880x580-0.png','en-dark-880x580-0.png','en-light-menu-panel-usage.png','en-dark-menu-panel-usage.png','light-880x580-3.png','dark-880x580-3.png']){
+    for(const file of ['en-light-880x580-4.png','en-dark-880x580-4.png','en-light-880x580-3.png','en-dark-880x580-3.png','en-light-880x580-0.png','en-dark-880x580-0.png','en-light-menu-panel-usage.png','en-dark-menu-panel-usage.png','light-880x580-4.png','dark-880x580-4.png','light-880x580-3.png','dark-880x580-3.png']){
       await copyFile(join(output,file),join(process.env.GRAVITYBOX_COPY_SCREENSHOTS_TO,file));
     }
   }

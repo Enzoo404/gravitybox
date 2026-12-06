@@ -137,6 +137,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
             L10n.t("nav.overview"),
             L10n.t("nav.accounts"),
             L10n.t("nav.usage"),
+            L10n.t("nav.insights"),
             L10n.t("nav.settings"),
             L10n.t("nav.about")
         ]
@@ -174,6 +175,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     var usageSelectedAccount: String = "all"
     var usageScrollOrigin = NSPoint.zero
     var usagePage: UsagePage?
+    var insightsPage: InsightsPage?
     var cachePage: CachePage?
     var preferencesController: PreferencesController?
     var aboutPage: AboutPage?
@@ -526,6 +528,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         overview?.refreshPrivacyMaskState()
         accountsPage?.refreshPrivacyMaskState()
         usagePage?.refreshPrivacyMaskState()
+        insightsPage?.refreshPrivacyMaskState()
         preferencesController?.update()
         aboutPage?.refreshUpdateState()
         menuPanelController?.refreshPrivacyMaskState()
@@ -1486,8 +1489,8 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         return Design.activeBlue
     }
     func navSymbolName(row: Int, selected: Bool) -> String {
-        let outline = ["square.grid.2x2", "person.2", "chart.bar", "gearshape", "info.circle"][row]
-        let filled = ["square.grid.2x2.fill", "person.2.fill", "chart.bar.fill", "gearshape.fill", "info.circle.fill"][row]
+        let outline = ["square.grid.2x2", "person.2", "chart.bar", "chart.xyaxis.line", "gearshape", "info.circle"][row]
+        let filled = ["square.grid.2x2.fill", "person.2.fill", "chart.bar.fill", "chart.xyaxis.line", "gearshape.fill", "info.circle.fill"][row]
         return selected ? filled : outline
     }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -1545,8 +1548,9 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         switch currentPage {
         case 1: return accountsPage?.view
         case 2: return usagePage?.view
-        case 3: return preferencesController?.view
-        case 4: return aboutPage?.view
+        case 3: return insightsPage?.view
+        case 4: return preferencesController?.view
+        case 5: return aboutPage?.view
         default: return overview?.view
         }
     }
@@ -1592,6 +1596,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
                 overview = nil
                 accountsPage = nil
                 usagePage = nil
+                insightsPage = nil
                 if !deferStorageCacheRebuild {
                     cachePage = nil
                 }
@@ -1665,12 +1670,18 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
             if !isNewPage { page.update() }
             content = page.view
         case 3:
+            isNewPage = insightsPage == nil
+            let page = insightsPage ?? InsightsPage(app: self)
+            insightsPage = page
+            if !isNewPage { page.update() }
+            content = page.view
+        case 4:
             isNewPage = preferencesController == nil
             let page = preferencesController ?? PreferencesController(app: self)
             preferencesController = page
             page.update()
             content = page.view
-        case 4:
+        case 5:
             isNewPage = aboutPage == nil
             let page = aboutPage ?? AboutPage(app: self)
             aboutPage = page
@@ -1753,7 +1764,11 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
             AntigravityLifecycleAgent.run()
         }
         let app = NSApplication.shared
-        let delegate = Assistant()
+        let customState = ProcessInfo.processInfo.environment["GRAVITYBOX_STATE_DIR"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let delegate = (customState != nil && !customState!.isEmpty)
+            ? Assistant(state: URL(fileURLWithPath: customState!, isDirectory: true))
+            : Assistant()
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
     }

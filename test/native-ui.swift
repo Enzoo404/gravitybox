@@ -250,6 +250,205 @@ import Cocoa
                     ["model": "gpt-5-turbo", "timestamp_seconds": 1761544255, "input_tokens": 5180, "output_tokens": 306, "cached_tokens": 240500, "cache_write_tokens": 0]
                 ]
                 return ["ok":true,"snapshot_id":"fixture-snapshot","rows":eventRows,"total":129,"scope":"全部 344 个会话数据库"]
+            case "insights_summary":
+                let isEn = L10n.shared.currentLocale == "en"
+                let rangeId = payload["range"] as? String ?? "90d"
+                let cardsDict: [String: Any] = [
+                    "quota_value": [
+                        "id": "quota_value",
+                        "title": isEn ? "Quota Value" : "额度价值",
+                        "subtitle": isEn ? "PRO 5h pool estimate" : "PRO 5h 池估算",
+                        "headline_value": "$42.6",
+                        "headline_unit": isEn ? "/ 5h cycle" : "/ 5h 周期",
+                        "summary_line": isEn ? "4 valid cycles · median $42.2" : "4 个有效周期 · 中位 $42.2",
+                        "narrative": [isEn ? "Estimated full-cycle compute value averages $42.6." : "近 4 个有效周期平均等效满额价值约 $42.6。"],
+                        "sparkline": [36.2, 41.8, 44.5, 42.6],
+                        "has_data": true,
+                        "data": [
+                            "status": "ready",
+                            "valid_cycle_count": 4,
+                            "series": [[
+                                "pool_key": "claude",
+                                "pool_display_name": "Claude",
+                                "window_kind": "5h",
+                                "subscription_tier": "PRO",
+                                "avg_implied_full_usd": 42.2,
+                                "points": [
+                                    ["date_label": "11-01", "implied_full_usd": 36.2, "max_used_pct": 80, "is_rough": false],
+                                    ["date_label": "11-12", "implied_full_usd": 41.8, "max_used_pct": 85, "is_rough": false],
+                                    ["date_label": "11-24", "implied_full_usd": 44.5, "max_used_pct": 90, "is_rough": false],
+                                    ["date_label": "12-03", "implied_full_usd": 42.6, "max_used_pct": 82, "is_rough": false]
+                                ]
+                            ]]
+                        ]
+                    ],
+                    "compute_value": [
+                        "id": "compute_value",
+                        "title": isEn ? "Compute Value" : "算力账单",
+                        "subtitle": isEn ? "API equivalent" : "等效 API 价值",
+                        "headline_value": "$410.25",
+                        "headline_unit": isEn ? "Total" : "累计",
+                        "summary_line": isEn ? "128M tokens · saved $184" : "1.28 亿 tokens · 缓存省 $184",
+                        "narrative": [isEn ? "Consistent daily usage across Claude and Gemini." : "日均算力消耗平稳，主要由 Claude 与 Gemini 贡献。"],
+                        "sparkline": [24.0, 38.0, 52.0, 61.0, 49.0],
+                        "has_data": true,
+                        "data": [
+                            "buckets": [
+                                ["label": "11-28", "usd": 24.0, "cache_saved_usd": 12.0, "tokens": 9_000_000],
+                                ["label": "11-30", "usd": 38.0, "cache_saved_usd": 18.0, "tokens": 14_200_000],
+                                ["label": "12-02", "usd": 52.0, "cache_saved_usd": 24.0, "tokens": 19_500_000],
+                                ["label": "12-04", "usd": 61.0, "cache_saved_usd": 29.0, "tokens": 22_800_000]
+                            ]
+                        ]
+                    ],
+                    "model_mix": [
+                        "id": "model_mix",
+                        "title": isEn ? "Model Mix" : "模型偏好",
+                        "subtitle": isEn ? "Top model share" : "主力模型占比",
+                        "headline_value": "54%",
+                        "headline_unit": "Claude Opus",
+                        "summary_line": isEn ? "4 models used" : "使用 4 款模型",
+                        "narrative": [isEn ? "Claude Opus leads deep coding sessions." : "Claude Opus 承担了超过半数的核心编码任务。"],
+                        "sparkline": [54, 31, 15],
+                        "has_data": true,
+                        "data": [
+                            "top_models": [
+                                ["display_name": "Claude Opus", "share_pct": 54.0, "usd": 221.5],
+                                ["display_name": "Gemini Pro", "share_pct": 31.0, "usd": 127.2],
+                                ["display_name": "GPT Turbo", "share_pct": 15.0, "usd": 61.5]
+                            ]
+                        ]
+                    ],
+                    "cache_hit": [
+                        "id": "cache_hit",
+                        "title": isEn ? "Cache Hit" : "缓存效率",
+                        "subtitle": isEn ? "Prompt cache ratio" : "提示缓存命中率",
+                        "headline_value": "82.4%",
+                        "headline_unit": isEn ? "Hit Rate" : "命中率",
+                        "summary_line": isEn ? "Saved ~$184" : "约省 $184",
+                        "narrative": [isEn ? "Long context reuse keeps cache efficiency above 80%." : "长上下文复用良好，缓存命中率稳定在 80% 以上。"],
+                        "sparkline": [76.0, 80.5, 84.2, 82.4],
+                        "has_data": true,
+                        "data": [
+                            "buckets": [
+                                ["label": "11-28", "hit_rate_pct": 76.0],
+                                ["label": "12-01", "hit_rate_pct": 80.5],
+                                ["label": "12-04", "hit_rate_pct": 82.4]
+                            ],
+                            "by_model": [
+                                ["display_name": "Claude Opus", "hit_rate_pct": 85.1],
+                                ["display_name": "Gemini Pro", "hit_rate_pct": 78.4]
+                            ]
+                        ]
+                    ],
+                    "coding_rhythm": [
+                        "id": "coding_rhythm",
+                        "title": isEn ? "Coding Rhythm" : "编码节律",
+                        "subtitle": isEn ? "Peak hour" : "高频时段",
+                        "headline_value": "22:00",
+                        "headline_unit": isEn ? "Peak" : "峰值",
+                        "summary_line": isEn ? "42 active days" : "活跃 42 天",
+                        "narrative": [isEn ? "Most intensive coding happens between 20:00 and 23:00." : "最集中的编码时段分布在 20:00 至 23:00。"],
+                        "sparkline": [2, 5, 12, 24, 38, 18],
+                        "has_data": true,
+                        "data": [
+                            "hourly_requests": [0, 0, 0, 0, 0, 0, 0, 2, 5, 12, 18, 16, 10, 14, 20, 22, 19, 15, 12, 18, 28, 34, 42, 21],
+                            "daily": [["date": "2026-12-02", "requests": 42], ["date": "2026-12-04", "requests": 58]]
+                        ]
+                    ],
+                    "token_velocity": [
+                        "id": "token_velocity",
+                        "title": isEn ? "Token Velocity" : "生成速度",
+                        "subtitle": isEn ? "Weighted output speed" : "加权输出速率",
+                        "headline_value": "148.6",
+                        "headline_unit": "tok/s",
+                        "summary_line": isEn ? "Peak 214 tok/s" : "峰值 214 tok/s",
+                        "narrative": [isEn ? "Fast token streaming across recent sessions." : "近期会话输出流畅，峰值速率达 214 tok/s。"],
+                        "sparkline": [128.0, 142.0, 156.0, 148.6],
+                        "has_data": true,
+                        "data": [
+                            "buckets": [
+                                ["label": "11-28", "avg_tps": 128.0],
+                                ["label": "12-01", "avg_tps": 142.0],
+                                ["label": "12-04", "avg_tps": 148.6]
+                            ],
+                            "by_model": [
+                                ["display_name": "Gemini Flash", "avg_tps": 214.0],
+                                ["display_name": "Claude Opus", "avg_tps": 112.4]
+                            ]
+                        ]
+                    ],
+                    "session_depth": [
+                        "id": "session_depth",
+                        "title": isEn ? "Session Depth" : "会话深度",
+                        "subtitle": isEn ? "Turns per session" : "单会话轮次",
+                        "headline_value": "18.4",
+                        "headline_unit": isEn ? "turns" : "轮/会话",
+                        "summary_line": isEn ? "Max 96 turns" : "最长 96 轮",
+                        "narrative": [isEn ? "Balanced multi-turn engineering conversations." : "偏向多轮深度协作开发，最长单会话 96 轮。"],
+                        "sparkline": [18, 46, 28, 8],
+                        "has_data": true,
+                        "data": [
+                            "distribution": [
+                                ["id": "short", "sessions": 18, "share_pct": 18.0],
+                                ["id": "medium", "sessions": 46, "share_pct": 46.0],
+                                ["id": "long", "sessions": 28, "share_pct": 28.0],
+                                ["id": "deep", "sessions": 8, "share_pct": 8.0]
+                            ]
+                        ]
+                    ],
+                    "dev_profile": [
+                        "id": "dev_profile",
+                        "title": isEn ? "Dev Profile" : "开发画像",
+                        "subtitle": isEn ? "Local signature" : "本机特征画像",
+                        "headline_value": isEn ? "Night Architect" : "深夜架构师",
+                        "headline_unit": "",
+                        "summary_line": isEn ? "Deep focus · High cache" : "深度长会话 · 高缓存",
+                        "narrative": [isEn ? "Late-evening deep dives with strong context reuse." : "擅长晚间深度攻坚并充分利用长上下文缓存。"],
+                        "sparkline": [82, 74, 91, 68],
+                        "has_data": true,
+                        "data": [
+                            "traits": isEn ? ["Night Owl", "Cache Master", "Deep Context"] : ["夜航选手", "缓存达人", "长上下文"],
+                            "highlights": [
+                                ["label": isEn ? "Longest Streak" : "最长连击", "value": isEn ? "14 days" : "14 天", "detail": "2026-11-18 ~ 12-01"]
+                            ]
+                        ]
+                    ]
+                ]
+                return [
+                    "ok": true,
+                    "report": [
+                        "meta": [
+                            "range": rangeId,
+                            "actual_start_date": "2026-09-10",
+                            "actual_end_date": "2026-12-06",
+                            "active_days": 42,
+                            "total_requests": 1480,
+                            "available_years": [2026]
+                        ],
+                        "filters": [
+                            "selected_account_id": "all",
+                            "selected_environment_id": "all",
+                            "has_ssh_data": false
+                        ],
+                        "cards": cardsDict
+                    ]
+                ]
+            case "annual_report":
+                let isEn = L10n.shared.currentLocale == "en"
+                let slides: [[String: Any]] = [
+                    ["id": "cover", "eyebrow": "01 / 07", "title": isEn ? "Year in Code" : "年度启幕", "headline_value": "2026", "headline_unit": isEn ? "42 Active Days" : "活跃 42 天", "caption": isEn ? "Coverage: 2026-09-10 – 2026-12-06" : "数据覆盖：2026-09-10 – 2026-12-06", "bullets": [isEn ? "1,480 requests" : "1,480 次调用"], "data": [:]],
+                    ["id": "compute_value", "eyebrow": "02 / 07", "title": isEn ? "Compute Scale" : "算力规模", "headline_value": "$410.25", "headline_unit": "128M tok", "caption": isEn ? "Monthly equivalent spend" : "月度等效算力分布", "bullets": [], "data": ["buckets": [["label": "2026-10", "usd": 120.0], ["label": "2026-11", "usd": 180.0], ["label": "2026-12", "usd": 110.25]]]],
+                    ["id": "model_mix", "eyebrow": "03 / 07", "title": isEn ? "Model Mix" : "主力模型", "headline_value": "54%", "headline_unit": "Claude Opus", "caption": isEn ? "Top model breakdown" : "模型调用占比", "bullets": [], "data": ["top_models": [["display_name": "Claude Opus", "share_pct": 54.0], ["display_name": "Gemini Pro", "share_pct": 31.0]]]],
+                    ["id": "cache_and_speed", "eyebrow": "04 / 07", "title": isEn ? "Cache & Speed" : "缓存与速度", "headline_value": "82.4%", "headline_unit": "148.6 tok/s", "caption": isEn ? "Prompt cache & velocity" : "缓存命中与输出速率", "bullets": [], "data": [:]],
+                    ["id": "coding_rhythm", "eyebrow": "05 / 07", "title": isEn ? "Coding Rhythm" : "编码节律", "headline_value": "22:00", "headline_unit": isEn ? "Peak Hour" : "峰值时段", "caption": isEn ? "Hourly activity" : "24 小时活跃分布", "bullets": [], "data": ["hourly_requests": [0, 0, 0, 0, 0, 0, 0, 2, 5, 12, 18, 16, 10, 14, 20, 22, 19, 15, 12, 18, 28, 34, 42, 21]]],
+                    ["id": "session_depth", "eyebrow": "06 / 07", "title": isEn ? "Session Depth" : "会话深度", "headline_value": "18.4", "headline_unit": isEn ? "turns" : "轮/会话", "caption": isEn ? "Peak moments" : "年度峰值时刻", "bullets": [isEn ? "Longest session: 96 turns" : "最长会话：96 轮"], "data": [:]],
+                    ["id": "dev_profile", "eyebrow": "07 / 07", "title": isEn ? "Dev Persona" : "年度画像", "headline_value": isEn ? "Night Architect" : "深夜架构师", "headline_unit": "", "caption": isEn ? "Built locally with GravityBox" : "由 GravityBox 本地生成", "bullets": [], "data": ["traits": isEn ? ["Night Owl", "Cache Master"] : ["夜航选手", "缓存达人"]]]
+                ]
+                return ["ok": true, "report": ["available_years": [2026], "slides": slides]]
+            case "insights_poster_svg":
+                let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1080\" height=\"1440\" viewBox=\"0 0 1080 1440\"><rect width=\"1080\" height=\"1440\" fill=\"#0D1117\"/><text x=\"64\" y=\"120\" fill=\"#F0F6FC\" font-size=\"48\">GravityBox Insights</text></svg>"
+                return ["ok": true, "width": 1080, "height": 1440, "svg": svg, "pages": [["width": 1080, "height": 1440, "svg": svg]]]
             case "maintenance_scan":
                 let reqRetention = intVal(payload, "retentionDays", fallback: 7)
                 var scanEntries: [[String: Any]] = [
@@ -438,7 +637,7 @@ import Cocoa
             window.appearance = NSAppearance(named:appearance)
             for size in [NSSize(width:880,height:580),NSSize(width:960,height:640),NSSize(width:1100,height:760)] {
                 window.setFrame(NSRect(origin:window.frame.origin,size:size),display:true)
-                for page in 0..<5 {
+                for page in 0..<6 {
                     assistant.selectPage(page); pump()
                     if page == 1 {
                         waitUntil(step: 0.01, description: "\(theme)-\(Int(size.width))x\(Int(size.height)) AccountsPage to settle \(accounts.count) cards") {
@@ -450,6 +649,10 @@ import Cocoa
                     } else if page == 2 {
                         waitUntil(step: 0.01, description: "\(theme)-\(Int(size.width))x\(Int(size.height)) UsagePage to finish loading") {
                             assistant.usagePage?.loading == false
+                        }
+                    } else if page == 3 {
+                        waitUntil(step: 0.01, description: "\(theme)-\(Int(size.width))x\(Int(size.height)) InsightsPage to finish loading") {
+                            assistant.insightsPage?.loading == false
                         }
                     }
                     window.contentView?.layoutSubtreeIfNeeded()
@@ -689,7 +892,7 @@ import Cocoa
             logSheet.sheet.makeFirstResponder(nil); pump()
             try capture(logSheet.sheet.contentView!,output.appendingPathComponent("\(theme)-usage-log.png"))
             logSheet.closeSheet(); waitForSheetDetach(on: window, description: "UsageLogController to detach")
-            assistant.selectPage(3); pump()
+            assistant.selectPage(4); pump()
             let maintSheet = assistant.preferencesController?.maintenanceSheet ?? MaintenanceSheetController(app: assistant)
             maintSheet.sheet.appearance = NSAppearance(named: appearance)
             maintSheet.cachePage.fetch(force: true); pump()
@@ -1521,9 +1724,9 @@ import Cocoa
         check(allTextValues(stableSettings.view).contains("刷新与同步"), "Simplified Chinese switch must restore 刷新与同步 section title")
         check(stableSettings.dictionarySyncCheckBtn.title == "立即检查" && stableSettings.dictionarySyncClearBtn.title == "恢复内置", "Dictionary sync action buttons must restore Simplified Chinese localization")
         check(!allTextValues(stableSettings.view).contains("检查更新") && !allTextValues(stableSettings.view).contains("关于"), "Settings UI must extract 关于 section out into its own top-level sidebar tab")
-        assistant.selectPage(4); pump()
+        assistant.selectPage(5); pump()
         let aboutPage = assistant.aboutPage!
-        check(assistant.names == ["总览", "账号", "用量", "设置", "关于"], "Sidebar must contain 5 top-level tabs ending with 关于")
+        check(assistant.names == ["总览", "账号", "用量", "洞察", "设置", "关于"], "Sidebar must contain 6 top-level tabs ending with 关于")
         check(aboutPage.checkUpdateBtn.title == "检查更新", "About page must display 检查更新 button")
         check(aboutPage.statusLine.isHidden && aboutPage.updateStatusLabel.stringValue.isEmpty, "About page must hide idle status subtitle line")
         check(assistant.installUpdateButton?.isHidden == true, "Sidebar installUpdateButton must stay hidden when no update is available")
@@ -1553,7 +1756,7 @@ import Cocoa
             window.contentView?.layoutSubtreeIfNeeded(); pump()
             try capture(window.contentView!, output.appendingPathComponent("\(theme)-hero-install-update-capsule.png"))
         }
-        assistant.selectPage(4); pump()
+        assistant.selectPage(5); pump()
         check(aboutPage.releaseNotesBtn.isHidden, "About page must hide standalone releaseNotesBtn since release notes live inside UpdateSheetController")
         if let rel = assistant.updateManager.availableRelease {
             let formattedNotes = AppUpdateManager.formatReleaseNotes(rel.changelog)
@@ -1648,7 +1851,7 @@ import Cocoa
 
             assistant.selectPage(0); pump()
             assistant.checkForUpdatesFromMenu(); pump()
-            check(assistant.currentPage == 4 && window.activeSheetWindow == nil, "checkForUpdatesFromMenu must navigate inline to About page without opening legacy update sheet")
+            check(assistant.currentPage == 5 && window.activeSheetWindow == nil, "checkForUpdatesFromMenu must navigate inline to About page without opening legacy update sheet")
 
             if let maintSheet = assistant.preferencesController?.maintenanceSheet {
                 maintSheet.show(in: window); pump()
@@ -1874,7 +2077,7 @@ import Cocoa
         assistant.pageHost.subviews.forEach { $0.removeFromSuperview() }
         assistant.preferencesController = stableSettings
         assistant.currentPage = -1
-        assistant.selectPage(3); window.setContentSize(NSSize(width: 1060, height: 760)); pump()
+        assistant.selectPage(4); window.setContentSize(NSSize(width: 1060, height: 760)); pump()
         try capture(window.contentView!, output.appendingPathComponent("stable-settings.png"))
 
         // Verify languagePopup, More menu language submenu, reachability, and live zh-Hans <-> en hot-switching
@@ -1915,7 +2118,7 @@ import Cocoa
             }
             return nil
         }
-        for pageView: NSView in [assistant.overview!.view, assistant.accountsPage!.view, assistant.usagePage!.view, stableSettings.view!, aboutPage.view, menuPanel.view] {
+        for pageView: NSView in [assistant.overview!.view, assistant.accountsPage!.view, assistant.usagePage!.view, assistant.insightsPage!.view, stableSettings.view!, aboutPage.view, menuPanel.view] {
             let found = hasNonEmptyTooltip(pageView)
             check(found == nil, "Global tooltip cleanup violated on view: \(found ?? "")")
         }
@@ -1941,7 +2144,7 @@ import Cocoa
         check(lastLanguageCommand == "en", "setGlobalLanguage(en) must send language_set(en)")
         check(L10n.shared.currentLocale == "en" && assistant.configuration.value.appLanguage == "en", "setGlobalLanguage(en) must update L10n locale and configuration")
         check(assistant.statusValue.translationEnabled == false, "English mode must disable Antigravity translation injection")
-        check(assistant.names == ["Overview", "Accounts", "Usage", "Settings", "About"], "Sidebar tabs must hot-switch to English: \(assistant.names)")
+        check(assistant.names == ["Overview", "Accounts", "Usage", "Insights", "Settings", "About"], "Sidebar tabs must hot-switch to English: \(assistant.names)")
         check(assistant.launchApplicationButton?.title == "Open Antigravity", "Sidebar primary CTA must hot-switch to English")
         if let enWinItems = NSApp.windowsMenu?.items {
             let enWinTitles = enWinItems.map(\.title)
@@ -1958,7 +2161,7 @@ import Cocoa
         window.setContentSize(enFontWindowSize)
         for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
             window.appearance = NSAppearance(named: appearance)
-            for page in 0..<5 {
+            for page in 0..<6 {
                 assistant.selectPage(page); pump(); window.contentView?.layoutSubtreeIfNeeded()
                 let capName = "en-\(theme)-880x580-\(page).png"
                 try capture(window.contentView!, output.appendingPathComponent(capName))
@@ -1967,14 +2170,14 @@ import Cocoa
             }
         }
         // Assert no CJK Han leakage on static Settings & About UI views when active locale is English
-        assistant.selectPage(3); pump()
+        assistant.selectPage(4); pump()
         let enSettings = assistant.preferencesController!
         check((enSettings.languagePopup.selectedItem?.representedObject as? String) == "en", "English Settings languagePopup must select en")
         check(enSettings.languagePopup.fittingSize.width <= 136 && enSettings.languagePopup.fittingSize.width >= Design.fittedPopUpWidth(enSettings.languagePopup) - 0.5, "English languagePopup must tightly fit longest option (got \(enSettings.languagePopup.fittingSize.width))")
         check(enSettings.refresh.fittingSize.width <= 128 && enSettings.refresh.fittingSize.width >= Design.fittedPopUpWidth(enSettings.refresh) - 0.5, "English refresh popup must tightly fit longest option (got \(enSettings.refresh.fittingSize.width))")
         let hanPattern = "[\\u4E00-\\u9FFF]"
         let allowedNativeNames = Set(L10n.shared.supportedLocales.map(\.nativeName))
-        let localizedViews: [(String, NSView)] = [("Settings", enSettings.view!), ("About", assistant.aboutPage!.view)]
+        let localizedViews: [(String, NSView)] = [("Insights", assistant.insightsPage!.view), ("Settings", enSettings.view!), ("About", assistant.aboutPage!.view)]
         for (label, view) in localizedViews {
             let leaks = allTextValues(view).filter { !allowedNativeNames.contains($0) && $0.range(of: hanPattern, options: .regularExpression) != nil }
             check(leaks.isEmpty, "English \(label) page must not contain untranslated Chinese labels: \(leaks)")
@@ -2021,7 +2224,7 @@ import Cocoa
         window.setFrame(NSRect(origin: window.frame.origin, size: enFullWindowSize), display: true)
         for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
             window.appearance = NSAppearance(named: appearance)
-            for page in 0..<5 {
+            for page in 0..<6 {
                 assistant.selectPage(page); pump()
                 if page == 1 {
                     waitUntil(step: 0.01, description: "en-\(theme)-1100x760 AccountsPage to settle") {
@@ -2033,13 +2236,17 @@ import Cocoa
                     waitUntil(step: 0.01, description: "en-\(theme)-1100x760 UsagePage to settle") {
                         assistant.usagePage?.loading == false
                     }
+                } else if page == 3 {
+                    waitUntil(step: 0.01, description: "en-\(theme)-1100x760 InsightsPage to settle") {
+                        assistant.insightsPage?.loading == false
+                    }
                 }
                 window.contentView?.layoutSubtreeIfNeeded()
                 let capName = "en-\(theme)-1100x760-\(page).png"
                 try capture(window.contentView!, output.appendingPathComponent(capName))
                 enExtraCaptures.append(capName)
             }
-            assistant.selectPage(3); pump()
+            assistant.selectPage(4); pump()
             let enMaintSheet = MaintenanceSheetController(app: assistant)
             enMaintSheet.sheet.appearance = NSAppearance(named: appearance)
             enMaintSheet.cachePage.fetch(force: true); pump()
@@ -2056,7 +2263,7 @@ import Cocoa
         // Hot-switch back to Simplified Chinese and verify restoration
         assistant.setGlobalLanguage("zh-Hans"); pump()
         check(lastLanguageCommand == "zh-Hans" && L10n.shared.currentLocale == "zh-Hans", "setGlobalLanguage(zh-Hans) must restore Simplified Chinese locale")
-        check(assistant.names == ["总览", "账号", "用量", "设置", "关于"], "Sidebar tabs must restore to Chinese")
+        check(assistant.names == ["总览", "账号", "用量", "洞察", "设置", "关于"], "Sidebar tabs must restore to Chinese")
         if let zhWinItems = NSApp.windowsMenu?.items {
             let zhWinTitles = zhWinItems.map(\.title)
             check(["关闭窗口", "最小化", "缩放"].allSatisfy { zhWinTitles.contains($0) }, "Chinese Window menu must expose 关闭窗口, 最小化, and 缩放: \(zhWinTitles)")
@@ -2068,7 +2275,7 @@ import Cocoa
         }
         window.appearance = nil
         window.setContentSize(NSSize(width: 1060, height: 760))
-        assistant.selectPage(3); pump()
+        assistant.selectPage(4); pump()
         fixtureStatus["translationEnabled"] = true
         fixtureStatus["mode"] = "adaptive"
         assistant.statusValue = LiveStatus(fixtureStatus)
@@ -2839,7 +3046,7 @@ import Cocoa
 
             // P0-06: Open modal sheets remain alive & interactive while background window re-localizes on language change
             assistant.setGlobalLanguage("zh-Hans"); pump()
-            assistant.selectPage(3); pump()
+            assistant.selectPage(4); pump()
             let sheetObj = PricingSyncSheetController(app: assistant)
             assistant.preferencesController?.pricingSheet = sheetObj
             sheetObj.show(in: window, payload: ["synced": true, "prices": [:], "status": ["modelCount": 0]]) { [weak prefs = assistant.preferencesController] in
@@ -2853,7 +3060,7 @@ import Cocoa
         }
         pump()
             check(window.activeSheetWindow === sheetObj.sheet && sheetObj.closeBtn.target != nil, "P0-06: PricingSyncSheetController must stay retained and responsive across live language change")
-            check(assistant.names == ["Overview", "Accounts", "Usage", "Settings", "About"], "P0-06: Background main window must re-localize while modal sheet stays open")
+            check(assistant.names == ["Overview", "Accounts", "Usage", "Insights", "Settings", "About"], "P0-06: Background main window must re-localize while modal sheet stays open")
             sheetObj.closeBtn.performClick(nil); waitForSheetDetach(on: window, description: "P0-06 PricingSyncSheetController to detach")
             check(window.activeSheetWindow == nil, "P0-06: PricingSyncSheetController close button must dismiss cleanly after language switch")
 
@@ -2866,7 +3073,7 @@ import Cocoa
             pump()
             check(window.activeSheetWindow === policySheet.window, "P0-06: AccountPolicySheet must attach before language switch")
             assistant.setGlobalLanguage("zh-Hans"); pump()
-            check(window.activeSheetWindow === policySheet.window && assistant.names == ["总览", "账号", "用量", "设置", "关于"], "P0-06: AccountPolicySheet must stay open while background window switches back to Chinese")
+            check(window.activeSheetWindow === policySheet.window && assistant.names == ["总览", "账号", "用量", "洞察", "设置", "关于"], "P0-06: AccountPolicySheet must stay open while background window switches back to Chinese")
             policySheet.cancel(); waitForSheetDetach(on: window, description: "P0-06 AccountPolicySheet to detach")
             check(window.activeSheetWindow == nil, "P0-06: AccountPolicySheet cancel must work after language switch")
 
@@ -10628,6 +10835,25 @@ import Cocoa
             check(dualGroup?.displayName == "Claude/GPT" && dualGroup?.brands == ["claude", "openai"], "D10: Account with both Claude and GPT must preserve Claude/GPT and dual brands")
             let dualChoices = QuotaPresentation.monitoredScopeChoices(for: dualAcc).filter { !$0.isSeparator }.map(\.title)
             check(dualChoices.contains("Claude/GPT"), "D10: Policy scope popup must show Claude/GPT when both brands exist")
+        }
+
+        // InsightsPage + DetailSheet + AnnualReportSheet regression checks
+        do {
+            _ = L10n.shared.setLanguage("zh-Hans", notify: true); pump()
+            assistant.selectPage(3); pump()
+            waitUntil(step: 0.01, description: "InsightsPage fixture load") {
+                assistant.insightsPage?.loading == false
+            }
+            let insPage = assistant.insightsPage!
+            let texts = allTextValues(insPage.view)
+            check(texts.contains("额度价值") && texts.contains("算力账单") && texts.contains("开发画像"), "InsightsPage must render 8 localized bento card titles")
+            check(texts.contains("$42.6") && texts.contains("82.4%"), "InsightsPage must populate fixture KPI values")
+            // Open AnnualReportSheet and verify 7-slide sheet attaches & detaches cleanly
+            let annualSheet = AnnualReportSheetController(app: assistant, availableYears: [2026], accountId: "all", environmentId: "all")
+            annualSheet.present(on: window); pump()
+            check(window.activeSheetWindow === annualSheet.sheet, "AnnualReportSheetController must attach cleanly to main window")
+            annualSheet.dismissSheet(); waitForSheetDetach(on: window, description: "AnnualReportSheetController to detach")
+            check(window.activeSheetWindow == nil, "AnnualReportSheetController must detach cleanly")
         }
 
         let result:[String:Any] = ["stableOnlySelectionPassed":true,"nativeLayouts":captures.count,"captures":captures,"enCaptures":enCaptures,"enExtraCaptures":enExtraCaptures,"menuCaptures":6,"safeSwitchSharedFlowPassed":true,"emailWidthPassed":true,"partialPricingPassed":true,"headlessNoVisibleWindowLeaksPassed":true,"nativeAssertions":assertionCount,"scope":"isolated synthetic AppKit fixture; not installed-app acceptance"]

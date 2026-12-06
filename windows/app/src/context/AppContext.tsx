@@ -125,7 +125,7 @@ const DEFAULT_CONFIG: UiConfig = {
   privacyMaskAccounts: false,
 };
 
-const PAGE_INDEX_MAP: PageKey[] = ['overview', 'accounts', 'usage', 'settings', 'about'];
+const PAGE_INDEX_MAP: PageKey[] = ['overview', 'accounts', 'usage', 'insights', 'settings', 'about'];
 
 function readInitialThemeMode(): ThemeMode {
   try {

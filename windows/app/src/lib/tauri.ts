@@ -210,6 +210,11 @@ export async function saveCsvFile(path: string, content: string): Promise<void> 
   await invoke('save_csv_file', { path, content });
 }
 
+export async function saveBinaryFile(path: string, bytes: Uint8Array, format: 'png' | 'pdf'): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke('save_binary_file', { path, bytes: Array.from(bytes), format });
+}
+
 export async function openExportStream(path: string, format: 'json' | 'csv'): Promise<string> {
   if (!isTauriRuntime()) {
     throw new Error('Not running inside GravityBox desktop runtime');
@@ -265,6 +270,26 @@ export async function pickSaveCsvPath(title: string, defaultPath: string): Promi
     title,
     defaultPath,
     filters: [{ name: 'CSV', extensions: ['csv'] }],
+  });
+  return result ?? null;
+}
+
+export async function pickSavePngPath(title: string, defaultPath: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const result = await dialogSave({
+    title,
+    defaultPath,
+    filters: [{ name: 'PNG', extensions: ['png'] }],
+  });
+  return result ?? null;
+}
+
+export async function pickSavePdfPath(title: string, defaultPath: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const result = await dialogSave({
+    title,
+    defaultPath,
+    filters: [{ name: 'PDF', extensions: ['pdf'] }],
   });
   return result ?? null;
 }

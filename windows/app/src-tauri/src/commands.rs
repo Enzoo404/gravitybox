@@ -814,6 +814,77 @@ pub async fn save_csv_file(
         .map_err(|e| format!("保存 CSV 文件任务失败: {}", e))?
 }
 
+fn save_binary_file_checked(path: &str, bytes: &[u8], format: &str, state_dir: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let normalized_ext = format.trim().to_ascii_lowercase();
+    if normalized_ext != "png" && normalized_ext != "pdf" {
+        return Err("仅允许导出 PNG 或 PDF 文件".to_string());
+    }
+    if bytes.is_empty() {
+        return Err("导出内容为空".to_string());
+    }
+    if bytes.len() > MAX_SINGLE_SAVE_BYTES {
+        return Err(format!("导出内容超出单次保存上限（{} MiB）", MAX_SINGLE_SAVE_BYTES / (1024 * 1024)));
+    }
+    let target = validate_export_save_path(path, state_dir, &normalized_ext)?;
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| "保存路径缺少有效父目录".to_string())?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("无法创建目标目录: {}", e))?;
+
+    let seq = EXPORT_STREAM_SEQ.fetch_add(1, Ordering::Relaxed);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("export.bin");
+    let tmp = parent.join(format!(".{}.tmp.{}.{}.{}", file_name, std::process::id(), stamp, seq));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("文件写入失败: {}", err));
+    }
+
+    let verified_target = match validate_export_save_path(path, state_dir, &normalized_ext) {
+        Ok(v) => v,
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
+    };
+    if let Err(err) = atomic_replace_file(&tmp, &verified_target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("文件保存失败: {}", err));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn save_binary_file(
+    backend: State<'_, Arc<BackendManager>>,
+    path: String,
+    bytes: Vec<u8>,
+    format: String,
+) -> Result<(), String> {
+    let state_dir = backend.state_dir.clone();
+    tokio::task::spawn_blocking(move || save_binary_file_checked(&path, &bytes, &format, &state_dir))
+        .await
+        .map_err(|e| format!("保存导出文件任务失败: {}", e))?
+}
+
 struct ExportStreamSession {
     io: Arc<Mutex<Option<std::fs::File>>>,
     temp_path: PathBuf,
@@ -1673,6 +1744,31 @@ mod tests {
             panic!("off mode must not invoke proxy inspector");
         });
         assert!(off_reply["proxy"].get("runningState").is_none());
+    }
+
+    #[test]
+    fn save_binary_file_allows_png_and_pdf_and_blocks_state_dir_and_bad_ext() {
+        let base = strip_verbatim_prefix(&std::env::temp_dir())
+            .join(format!("gb-bin-save-test-{}", std::process::id()));
+        let state_dir = base.join("state");
+        let export_dir = base.join("exports");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::create_dir_all(&export_dir).unwrap();
+
+        let png_path = export_dir.join("poster.png");
+        let pdf_path = export_dir.join("report.pdf");
+        let bad_state_path = state_dir.join("poster.png");
+        let bad_ext_path = export_dir.join("payload.exe");
+
+        assert!(save_binary_file_checked(&png_path.to_string_lossy(), &[137, 80, 78, 71], "png", &state_dir).is_ok());
+        assert_eq!(std::fs::read(&png_path).unwrap(), vec![137, 80, 78, 71]);
+        assert!(save_binary_file_checked(&pdf_path.to_string_lossy(), b"%PDF-1.4\n", "pdf", &state_dir).is_ok());
+        assert!(save_binary_file_checked(&bad_state_path.to_string_lossy(), &[1, 2], "png", &state_dir).is_err());
+        assert!(save_binary_file_checked(&bad_ext_path.to_string_lossy(), &[1, 2], "exe", &state_dir).is_err());
+        assert!(save_binary_file_checked(&png_path.to_string_lossy(), &[], "png", &state_dir).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
 }

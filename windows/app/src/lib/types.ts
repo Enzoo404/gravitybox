@@ -1,4 +1,4 @@
-export type PageKey = 'overview' | 'accounts' | 'usage' | 'settings' | 'about';
+export type PageKey = 'overview' | 'accounts' | 'usage' | 'insights' | 'settings' | 'about';
 export type FixedUsagePeriodKey = 'today' | '7d' | '30d' | 'all';
 export type UsagePeriodKey = FixedUsagePeriodKey | 'custom';
 export type ThemeMode = 'system' | 'light' | 'dark';
@@ -785,4 +785,98 @@ export interface DictionarySyncReply {
   sourceUrl?: string;
   error?: string;
   status?: DictionarySyncStatus;
+}
+
+export type InsightsRangeId = '30d' | '90d' | '365d' | 'all';
+
+export type InsightCardId =
+  | 'quota_value'
+  | 'compute_value'
+  | 'model_mix'
+  | 'cache_hit'
+  | 'coding_rhythm'
+  | 'token_velocity'
+  | 'session_depth'
+  | 'dev_profile';
+
+export interface InsightCardPayload {
+  id: InsightCardId | string;
+  title: string;
+  subtitle?: string;
+  headline_value: string;
+  headline_unit?: string;
+  summary_line?: string;
+  narrative?: string[];
+  sparkline?: number[];
+  has_data?: boolean;
+  data?: Record<string, unknown>;
+}
+
+export interface InsightsMetaPayload {
+  range?: string;
+  actual_start_date?: string | null;
+  actual_end_date?: string | null;
+  covered_days?: number;
+  active_days?: number;
+  total_requests?: number;
+  available_years?: number[];
+}
+
+export interface InsightsReportPayload {
+  meta?: InsightsMetaPayload;
+  filters?: {
+    selected_account_id?: string;
+    selected_environment_id?: string;
+    has_ssh_data?: boolean;
+  };
+  cards?: Record<string, InsightCardPayload>;
+  card_order?: string[];
+}
+
+export interface InsightsSummaryReply {
+  ok: boolean;
+  report?: InsightsReportPayload;
+  error?: string;
+}
+
+export interface AnnualReportSlide {
+  id: string;
+  index?: number;
+  eyebrow: string;
+  title: string;
+  headline_value: string;
+  headline_unit?: string;
+  caption?: string;
+  bullets?: string[];
+  data?: Record<string, unknown>;
+}
+
+export interface AnnualReportPayload {
+  period_label?: string;
+  year?: number | null;
+  is_rolling_365?: boolean;
+  has_data?: boolean;
+  available_years?: number[];
+  slides?: AnnualReportSlide[];
+}
+
+export interface AnnualReportReply {
+  ok: boolean;
+  report?: AnnualReportPayload;
+  error?: string;
+}
+
+export interface PosterSvgPage {
+  width: number;
+  height: number;
+  svg: string;
+}
+
+export interface PosterSvgReply {
+  ok: boolean;
+  width?: number;
+  height?: number;
+  svg?: string;
+  pages?: PosterSvgPage[];
+  error?: string;
 }

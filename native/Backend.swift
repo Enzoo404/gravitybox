@@ -291,6 +291,7 @@ final class BackendBridge {
         "maintenance_preflight",
         "maintenance_scan", "maintenance_history", "usage_summary", "usage_events",
         "usage_snapshot_release", "usage_ledger_review",
+        "insights_summary", "annual_report", "insights_poster_svg",
         "auto_switch_get",
         "account_recovery_info", "api_pricing_get", "pricing_sync_status", "dictionary_sync_status",
         "quota_refresh", "quota_refresh_start", "remote_quota_refresh",

@@ -7,6 +7,7 @@ import {
   LayoutGrid,
   Moon,
   Settings,
+  Sparkles,
   Star,
   Sun,
   Users,
@@ -22,6 +23,7 @@ import { OverviewPage } from '../pages/OverviewPage';
 
 const AccountsPage = lazy(() => import('../pages/AccountsPage').then((m) => ({ default: m.AccountsPage })));
 const UsagePage = lazy(() => import('../pages/UsagePage').then((m) => ({ default: m.UsagePage })));
+const InsightsPage = lazy(() => import('../pages/InsightsPage').then((m) => ({ default: m.InsightsPage })));
 const SettingsPage = lazy(() => import('../pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const AboutPage = lazy(() => import('../pages/AboutPage').then((m) => ({ default: m.AboutPage })));
 
@@ -29,6 +31,7 @@ const NAV_ITEMS: Array<{ key: PageKey; labelKey: string; Icon: typeof LayoutGrid
   { key: 'overview', labelKey: 'nav.overview', Icon: LayoutGrid },
   { key: 'accounts', labelKey: 'nav.accounts', Icon: Users },
   { key: 'usage', labelKey: 'nav.usage', Icon: BarChart2 },
+  { key: 'insights', labelKey: 'nav.insights', Icon: Sparkles },
   { key: 'settings', labelKey: 'nav.settings', Icon: Settings },
   { key: 'about', labelKey: 'nav.about', Icon: Info },
 ];
@@ -258,6 +261,7 @@ export function MainWindow() {
             {activePage === 'overview' && <OverviewPage />}
             {activePage === 'accounts' && <AccountsPage />}
             {activePage === 'usage' && <UsagePage />}
+            {activePage === 'insights' && <InsightsPage />}
             {activePage === 'settings' && <SettingsPage />}
             {activePage === 'about' && <AboutPage />}
           </Suspense>

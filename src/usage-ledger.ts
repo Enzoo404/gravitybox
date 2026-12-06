@@ -11,6 +11,8 @@ import type {
     QuotaCycleSnapshotQueryOptions,
     QuotaCycleSnapshotRow,
 } from './quota-cycle-snapshots.js';
+import type { InsightsQueryOptions, InsightsReport } from './usage-insights.js';
+import type { AnnualReport, AnnualReportQueryOptions } from './annual-report.js';
 import type { AggregateOptions, LedgerSnapshot } from './usage-aggregate.js';
 import { bt, getActiveLocale } from './i18n.js';
 export type LedgerEvent = GenerationEvent & {
@@ -417,6 +419,12 @@ export class UsageLedger {
         options?: QuotaCycleSnapshotQueryOptions
     ): Promise<QuotaCycleSnapshotRow[]> {
         return this.request('load-quota-snapshots', undefined, options);
+    }
+    queryInsights(options?: InsightsQueryOptions): Promise<InsightsReport> {
+        return this.request('query-insights', undefined, options);
+    }
+    queryAnnualReport(options?: AnnualReportQueryOptions): Promise<AnnualReport> {
+        return this.request('query-annual-report', undefined, options);
     }
 
     private async drainAndTerminateWorker(timeoutMs: number, markClosed: boolean): Promise<void> {

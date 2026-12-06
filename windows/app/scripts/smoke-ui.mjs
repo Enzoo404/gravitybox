@@ -29,7 +29,7 @@ const MIME_TYPES = {
 };
 
 export const UNRESOLVED_I18N_KEY_RE =
-  /\b(?:nav|overview|accounts|usage|usage_log|settings|about|menu_panel|quota|ssh|common|status|sidebar|maintenance|pricing_sheet|assistant_account|oauth)\.[a-z][a-z0-9_.-]+\b/g;
+  /\b(?:nav|overview|accounts|usage|usage_log|insights|annual_report|settings|about|menu_panel|quota|ssh|common|status|sidebar|maintenance|pricing_sheet|assistant_account|oauth)\.[a-z][a-z0-9_.-]+\b/g;
 
 /** Scan windows/app/src for any var(--*) CSS custom property not declared in styles/tokens.css. */
 export async function findUndefinedCssVariables(srcRoot = join(appRoot, 'src')) {
@@ -959,6 +959,60 @@ export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 
           };
         case 'usage_snapshot_release':
           return { ok: true };
+        case 'insights_summary': {
+          const isEn = state.uiConfig?.appLanguage === 'en';
+          return {
+            ok: true,
+            report: {
+              meta: {
+                range: payload.range || '90d',
+                actual_start_date: '2026-09-10',
+                actual_end_date: todayIso,
+                active_days: 42,
+                total_requests: 1480,
+                available_years: [2026],
+              },
+              filters: {
+                selected_account_id: payload.accountId || 'all',
+                selected_environment_id: payload.environmentId || 'all',
+                has_ssh_data: true,
+              },
+              card_order: ['quota_value', 'compute_value', 'model_mix', 'cache_hit', 'coding_rhythm', 'token_velocity', 'session_depth', 'dev_profile'],
+              cards: {
+                quota_value: { id: 'quota_value', title: isEn ? 'Quota Value' : '额度价值', subtitle: isEn ? 'PRO 5h pool estimate' : 'PRO 5h 池估算', headline_value: '$42.6', headline_unit: '/ 5h', summary_line: isEn ? '4 valid cycles' : '4 个有效周期', narrative: [isEn ? 'Steady full-cycle equivalent value.' : '近 4 个有效周期平均等效价值约 $42.6。'], sparkline: [36.2, 41.8, 44.5, 42.6], has_data: true, data: { status: 'ready', series: [{ avg_implied_full_usd: 42.2, points: [{ date_label: '11-01', implied_full_usd: 36.2 }, { date_label: '12-03', implied_full_usd: 42.6 }] }] } },
+                compute_value: { id: 'compute_value', title: isEn ? 'Compute Value' : '算力账单', subtitle: isEn ? 'API equivalent' : '等效 API 价值', headline_value: '$410.25', headline_unit: isEn ? 'Total' : '累计', summary_line: isEn ? '128M tokens' : '1.28 亿 tokens', narrative: [isEn ? 'Balanced daily compute usage.' : '日均算力消耗平稳。'], sparkline: [24, 38, 52, 61], has_data: true, data: { buckets: [{ label: '11-28', usd: 24, tokens: 9000000 }, { label: '12-04', usd: 61, tokens: 22800000 }] } },
+                model_mix: { id: 'model_mix', title: isEn ? 'Model Mix' : '模型偏好', subtitle: isEn ? 'Top model share' : '主力模型占比', headline_value: '54%', headline_unit: 'Claude Opus', summary_line: isEn ? '4 models' : '4 款模型', narrative: [isEn ? 'Claude Opus leads deep coding.' : 'Claude Opus 为主力编码模型。'], sparkline: [54, 31, 15], has_data: true, data: { top_models: [{ display_name: 'Claude Opus', share_pct: 54, usd: 221.5 }, { display_name: 'Gemini Pro', share_pct: 31, usd: 127.2 }] } },
+                cache_hit: { id: 'cache_hit', title: isEn ? 'Cache Hit' : '缓存效率', subtitle: isEn ? 'Prompt cache ratio' : '提示缓存命中率', headline_value: '82.4%', headline_unit: isEn ? 'Hit Rate' : '命中率', summary_line: isEn ? 'Saved ~$184' : '约省 $184', narrative: [isEn ? 'Strong context reuse.' : '长上下文复用良好。'], sparkline: [76, 80.5, 84.2, 82.4], has_data: true, data: { buckets: [{ label: '11-28', hit_rate_pct: 76 }, { label: '12-04', hit_rate_pct: 82.4 }], by_model: [{ display_name: 'Claude Opus', hit_rate_pct: 85.1 }] } },
+                coding_rhythm: { id: 'coding_rhythm', title: isEn ? 'Coding Rhythm' : '编码节律', subtitle: isEn ? 'Peak hour' : '高频时段', headline_value: '22:00', headline_unit: isEn ? 'Peak' : '峰值', summary_line: isEn ? '42 active days' : '活跃 42 天', narrative: [isEn ? 'Evening focus window.' : '晚间集中编码。'], sparkline: [2, 8, 16, 38, 20], has_data: true, data: { hourly_requests: [0,0,0,0,0,0,0,2,5,12,18,16,10,14,20,22,19,15,12,18,28,34,42,21] } },
+                token_velocity: { id: 'token_velocity', title: isEn ? 'Token Velocity' : '生成速度', subtitle: isEn ? 'Weighted output speed' : '加权输出速率', headline_value: '148.6', headline_unit: 'tok/s', summary_line: isEn ? 'Peak 214 tok/s' : '峰值 214 tok/s', narrative: [isEn ? 'Smooth token streaming.' : '近期输出流畅。'], sparkline: [128, 142, 156, 148.6], has_data: true, data: { buckets: [{ label: '11-28', avg_tps: 128 }, { label: '12-04', avg_tps: 148.6 }] } },
+                session_depth: { id: 'session_depth', title: isEn ? 'Session Depth' : '会话深度', subtitle: isEn ? 'Turns per session' : '单会话轮次', headline_value: '18.4', headline_unit: isEn ? 'turns' : '轮/会话', summary_line: isEn ? 'Max 96 turns' : '最长 96 轮', narrative: [isEn ? 'Deep engineering sessions.' : '偏向多轮深度开发。'], sparkline: [18, 46, 28, 8], has_data: true, data: { distribution: [{ id: 'short', sessions: 18, share_pct: 18 }, { id: 'medium', sessions: 46, share_pct: 46 }] } },
+                dev_profile: { id: 'dev_profile', title: isEn ? 'Dev Profile' : '开发画像', subtitle: isEn ? 'Local signature' : '本机特征画像', headline_value: isEn ? 'Night Architect' : '深夜架构师', headline_unit: '', summary_line: isEn ? 'Deep focus · High cache' : '深度长会话 · 高缓存', narrative: [isEn ? 'Late-evening deep dives.' : '晚间攻坚并善用缓存。'], sparkline: [82, 74, 91, 68], has_data: true, data: { traits: isEn ? ['Night Owl', 'Cache Master'] : ['夜航选手', '缓存达人'], highlights: [{ label: isEn ? 'Longest Streak' : '最长连击', value: isEn ? '14 days' : '14 天', detail: '2026-11-18 ~ 12-01' }] } },
+              },
+            },
+          };
+        }
+        case 'annual_report': {
+          const isEn = state.uiConfig?.appLanguage === 'en';
+          return {
+            ok: true,
+            report: {
+              available_years: [2026],
+              slides: [
+                { id: 'cover', eyebrow: '01 / 07', title: isEn ? 'Year in Code' : '年度启幕', headline_value: '2026', headline_unit: isEn ? '42 Active Days' : '活跃 42 天', caption: '2026-09-10 – ' + todayIso, bullets: [isEn ? '1,480 calls' : '1,480 次调用'], data: {} },
+                { id: 'compute_value', eyebrow: '02 / 07', title: isEn ? 'Compute Scale' : '算力规模', headline_value: '$410.25', headline_unit: '128M tok', caption: isEn ? 'Monthly spend' : '月度算力分布', bullets: [], data: { buckets: [{ label: '2026-10', usd: 120 }, { label: '2026-11', usd: 180 }, { label: '2026-12', usd: 110.25 }] } },
+                { id: 'model_mix', eyebrow: '03 / 07', title: isEn ? 'Model Mix' : '主力模型', headline_value: '54%', headline_unit: 'Claude Opus', caption: isEn ? 'Model share' : '模型占比', bullets: [], data: { top_models: [{ display_name: 'Claude Opus', share_pct: 54 }, { display_name: 'Gemini Pro', share_pct: 31 }] } },
+                { id: 'cache_and_speed', eyebrow: '04 / 07', title: isEn ? 'Cache & Speed' : '缓存与速度', headline_value: '82.4%', headline_unit: '148.6 tok/s', caption: isEn ? 'Prompt cache & speed' : '缓存命中与速率', bullets: [], data: {} },
+                { id: 'coding_rhythm', eyebrow: '05 / 07', title: isEn ? 'Coding Rhythm' : '编码节律', headline_value: '22:00', headline_unit: isEn ? 'Peak Hour' : '峰值时段', caption: isEn ? 'Hourly activity' : '24 小时分布', bullets: [], data: { hourly_requests: [0,0,0,0,0,0,0,2,5,12,18,16,10,14,20,22,19,15,12,18,28,34,42,21] } },
+                { id: 'session_depth', eyebrow: '06 / 07', title: isEn ? 'Session Depth' : '会话深度', headline_value: '18.4', headline_unit: isEn ? 'turns' : '轮/会话', caption: isEn ? 'Peak moments' : '年度峰值', bullets: [], data: {} },
+                { id: 'dev_profile', eyebrow: '07 / 07', title: isEn ? 'Dev Persona' : '年度画像', headline_value: isEn ? 'Night Architect' : '深夜架构师', headline_unit: '', caption: 'GravityBox', bullets: [], data: { traits: isEn ? ['Night Owl', 'Cache Master'] : ['夜航选手', '缓存达人'] } },
+              ],
+            },
+          };
+        }
+        case 'insights_poster_svg': {
+          const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1440" viewBox="0 0 1080 1440"><rect width="1080" height="1440" fill="#0D1117"/><text x="64" y="120" fill="#F0F6FC" font-size="48">GravityBox</text></svg>';
+          return { ok: true, width: 1080, height: 1440, svg, pages: [{ width: 1080, height: 1440, svg }] };
+        }
         case 'maintenance_scan':
           return buildMaintenanceScan();
         case 'maintenance_preflight':
@@ -1126,6 +1180,8 @@ export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 
           case 'restart_backend':
           case 'launch_antigravity_cmd':
           case 'save_json_file':
+          case 'save_csv_file':
+          case 'save_binary_file':
           case 'quit_app':
             return null;
           case 'safe_relaunch_antigravity_cmd':
@@ -1947,8 +2003,43 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await waitUntil(async () => main.evaluate(`!document.querySelector('[data-testid="win-usage-scope-menu"]')`), 5000, 'scope restored to all');
     });
 
-    await runCheck('主窗口-设置页、词典热同步交互与中英实时切换', async () => {
+    await runCheck('主窗口-洞察页、详情弹窗与年度报告 7 屏翻页', async () => {
       await main.evaluate(`document.querySelectorAll('.gb-nav-item')[3]?.click()`);
+      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('额度价值') && document.body.innerText.includes('开发画像')`), 8000, 'insights loaded');
+      await assertViewHealthy(main, '洞察页-中文', mainErrors);
+      await captureShot(main, screenshotDir, '06b-insights-zh.png');
+
+      // Open detail modal on first insight card
+      const openedCard = await main.evaluate(`(() => {
+        const btn = Array.from(document.querySelectorAll('button.gb-card')).find(b => (b.textContent || '').includes('额度价值'));
+        if (!btn) return false;
+        btn.click();
+        return true;
+      })()`);
+      assert.equal(openedCard, true, '洞察页未找到「额度价值」卡片');
+      await waitUntil(async () => main.evaluate(`Boolean(document.getElementById('gb-insight-detail-title'))`), 5000, 'insight detail modal opened');
+      await assertViewHealthy(main, '洞察详情弹窗', mainErrors);
+      await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+      await waitUntil(async () => main.evaluate(`!document.getElementById('gb-insight-detail-title')`), 5000, 'insight detail modal closed');
+
+      // Open 7-slide annual report modal & step to slide 2
+      const openedAnnual = await main.evaluate(`(() => {
+        const btn = Array.from(document.querySelectorAll('button')).find(b => /查看年度报告|查看报告|View Report/i.test(b.textContent || ''));
+        if (!btn) return false;
+        btn.click();
+        return true;
+      })()`);
+      assert.equal(openedAnnual, true, '洞察页未找到年度报告 Hero 入口按钮');
+      await waitUntil(async () => main.evaluate(`Boolean(document.getElementById('gb-annual-report-title')) && document.body.innerText.includes('01 / 07')`), 5000, 'annual report modal opened');
+      await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
+      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('02 / 07')`), 5000, 'annual report stepped to slide 2');
+      await assertViewHealthy(main, '年度报告弹窗', mainErrors);
+      await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+      await waitUntil(async () => main.evaluate(`!document.getElementById('gb-annual-report-title')`), 5000, 'annual report modal closed');
+    });
+
+    await runCheck('主窗口-设置页、词典热同步交互与中英实时切换', async () => {
+      await main.evaluate(`document.querySelectorAll('.gb-nav-item')[4]?.click()`);
       await waitUntil(async () => main.evaluate(`document.body.innerText.includes('刷新与同步') && document.body.innerText.includes('2.38.0')`), 8000, 'settings loaded');
       await assertViewHealthy(main, '设置页-中文', mainErrors);
       await captureShot(main, screenshotDir, '07-settings-zh.png');
@@ -2050,7 +2141,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
     });
 
     await runCheck('主窗口-关于页与受控更新检查', async () => {
-      await main.evaluate(`document.querySelectorAll('.gb-nav-item')[4]?.click()`);
+      await main.evaluate(`document.querySelectorAll('.gb-nav-item')[5]?.click()`);
       await waitUntil(async () => main.evaluate(`document.body.innerText.includes('v${version}') && document.body.innerText.includes('Antigravity 2.38.0')`), 8000, 'about loaded');
       await main.evaluate(`(() => {
         const btn = Array.from(document.querySelectorAll('button')).find(b => /检查更新|Check for Updates/i.test(b.textContent || ''));
@@ -2150,7 +2241,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await assertViewHealthy(tray, '托盘窗口-用量', trayErrors);
       const trayLightWcag = await tray.evaluate(`(() => {
         ${BROWSER_WCAG_HELPER}
-        const activePeriod = document.querySelector('.gb-segmented-full .gb-segmented-btn.active');
+        const activePeriod = document.querySelector('.gb-tray-period-chip.active, .gb-segmented-full .gb-segmented-btn.active');
         const activeMetric = Array.from(document.querySelectorAll('.gb-tray-card .gb-segmented-btn')).find((b) => parseColor(getComputedStyle(b).backgroundColor).a > 0.01);
         return {
           periodContrast: activePeriod ? contrastRatio(activePeriod) : 0,
@@ -2199,7 +2290,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await assertViewHealthy(trayDark, '托盘窗口-深色', trayDarkErrors);
       const trayDarkWcag = await trayDark.evaluate(`(() => {
         ${BROWSER_WCAG_HELPER}
-        const activePeriod = document.querySelector('.gb-segmented-full .gb-segmented-btn.active');
+        const activePeriod = document.querySelector('.gb-tray-period-chip.active, .gb-segmented-full .gb-segmented-btn.active');
         const activeMetric = Array.from(document.querySelectorAll('.gb-tray-card .gb-segmented-btn')).find((b) => parseColor(getComputedStyle(b).backgroundColor).a > 0.01);
         return {
           periodContrast: activePeriod ? contrastRatio(activePeriod) : 0,

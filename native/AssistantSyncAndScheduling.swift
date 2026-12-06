@@ -252,8 +252,9 @@ extension Assistant {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { handleAppIconReopen(); return true }
     @objc func showAccounts() { selectPage(1) }
     @objc func showUsage() { selectPage(2) }
-    @objc func showSettings() { selectPage(3) }
-    @objc func showAbout() { selectPage(4) }
+    @objc func showInsights() { selectPage(3) }
+    @objc func showSettings() { selectPage(4) }
+    @objc func showAbout() { selectPage(5) }
     @objc func about() {
         showAbout()
     }
@@ -443,12 +444,13 @@ extension Assistant {
             switch currentPage {
             case 0: overview?.update()
             case 2: usagePage?.update()
-            case 3:
+            case 3: insightsPage?.update()
+            case 4:
                 preferencesController?.update()
                 if preferencesController?.maintenanceSheet?.sheet.isVisible == true {
                     cachePage?.update()
                 }
-            case 4:
+            case 5:
                 aboutPage?.update()
             default: break
             }

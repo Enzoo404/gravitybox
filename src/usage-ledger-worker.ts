@@ -45,6 +45,17 @@ import {
     type QuotaCycleSnapshotQueryOptions,
     type QuotaCycleSnapshotRow,
 } from './quota-cycle-snapshots.js';
+import {
+    InsightsAccumulator,
+    computeEventCacheSavedUsd,
+    type InsightEventSample,
+    type InsightsQueryOptions,
+} from './usage-insights.js';
+import {
+    AnnualReportAccumulator,
+    type AnnualReportQueryOptions,
+} from './annual-report.js';
+import { normalizeEventEnvironment } from './usage-types.js';
 import { compareFeedFreshness } from './usage-pricing.js';
 import { bt, setActiveLocale } from './i18n.js';
 function isValidOptionalDuration(value: unknown): boolean {
@@ -769,6 +780,10 @@ function runRequest(payload: {
         return {};
     if (!existsSync(path) && operation === 'load-quota-snapshots')
         return [];
+    if (!existsSync(path) && operation === 'query-insights')
+        return new InsightsAccumulator((options ?? {}) as InsightsQueryOptions, []).finalize();
+    if (!existsSync(path) && operation === 'query-annual-report')
+        return new AnnualReportAccumulator((options ?? {}) as AnnualReportQueryOptions).finalize();
     if (!existsSync(path) && operation === 'ledger-state')
         return { exists: false, instanceId: null, maxSeq: 0, rateRevision: 0, eventsCount: 0, localSourceReceipts: {} };
     if (!existsSync(path) && operation === 'version')
@@ -782,7 +797,7 @@ function runRequest(payload: {
     const backfillOnly = operation === 'backfill-index-step';
     const noBackfill = { done: true, processed: 0, ready: false };
     if (backfillOnly && !existsSync(path)) return noBackfill;
-    const isReadOnlyOp = ['load', 'locks', 'receipts', 'local-source-receipts', 'load-quota-snapshots', 'ledger-state', 'version'].includes(operation);
+    const isReadOnlyOp = ['load', 'locks', 'receipts', 'local-source-receipts', 'load-quota-snapshots', 'query-insights', 'query-annual-report', 'ledger-state', 'version'].includes(operation);
     let db: DatabaseSync;
     try {
         if (existsSync(path)) regular(path);
@@ -872,15 +887,9 @@ function runRequest(payload: {
                 ])
             );
         }
-        if (operation === 'load-quota-snapshots') {
-            if (isEmptyUninitializedDb(db, version)) {
-                return [];
-            }
-            if (version !== 2)
-                throw Error(bt('ledger.err.unsupported_version'));
-            const hasSnapshots = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='quota_cycle_snapshots'").get()?.ok);
+        const readQuotaCycleSnapshotRows = (conn: DatabaseSync, query: QuotaCycleSnapshotQueryOptions = {}): QuotaCycleSnapshotRow[] => {
+            const hasSnapshots = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='quota_cycle_snapshots'").get()?.ok);
             if (!hasSnapshots) return [];
-            const query = (options ?? {}) as QuotaCycleSnapshotQueryOptions;
             const clauses: string[] = [];
             const params: Array<string | number> = [];
             if (typeof query.accountId === 'string' && query.accountId.trim()) {
@@ -921,7 +930,7 @@ function runRequest(payload: {
                     return [];
                 }
             };
-            return db.prepare(sql).all(...params, limit).map(row => ({
+            return conn.prepare(sql).all(...params, limit).map(row => ({
                 snapshot_key: String(row.snapshot_key),
                 account_id: String(row.account_id ?? ''),
                 account_email: String(row.account_email ?? ''),
@@ -947,6 +956,156 @@ function runRequest(payload: {
                 observation_count: Number(row.observation_count ?? 1),
                 source: String(row.source ?? 'live'),
             } satisfies QuotaCycleSnapshotRow));
+        };
+        const streamInsightEventSamples = (conn: DatabaseSync, onSample: (sample: InsightEventSample) => void): void => {
+            const hasRateLocks = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='rate_locks'").get()?.ok);
+            const hasRevisions = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_revisions'").get()?.ok);
+            const currentRev = hasRevisions
+                ? Number(conn.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0)
+                : 0;
+            const useEventIndex = isEventIndexCurrent(conn, currentRev);
+            const priceParseCache = new Map<string, { input?: number; cached?: number; cacheWrite?: number } | null>();
+            const parseUnitPrice = (raw: unknown) => {
+                if (typeof raw !== 'string' || !raw) return null;
+                if (priceParseCache.has(raw)) return priceParseCache.get(raw) ?? null;
+                let parsed: { input?: number; cached?: number; cacheWrite?: number } | null = null;
+                try {
+                    const obj = JSON.parse(raw);
+                    if (obj && typeof obj === 'object') parsed = obj;
+                } catch {}
+                if (priceParseCache.size < 2048) priceParseCache.set(raw, parsed);
+                return parsed;
+            };
+            const resolveLock = (rawUsd: unknown, rawPrice: unknown, cachedTokens: number, cacheWriteTokens: number) => {
+                const usdNum = typeof rawUsd === 'number' && Number.isFinite(rawUsd) && rawUsd >= 0 ? rawUsd : null;
+                const price = parseUnitPrice(rawPrice);
+                const priced = usdNum !== null && price !== null && !isUnpricedZeroSentinel(price as ApiPricing);
+                return {
+                    usd: priced ? usdNum : 0,
+                    priced,
+                    cache_saved_usd: priced ? computeEventCacheSavedUsd(cachedTokens, cacheWriteTokens, price) : 0,
+                };
+            };
+
+            if (useEventIndex) {
+                const sql = hasRateLocks
+                    ? `SELECT ei.timestamp, ei.account_id, ei.account_email_lower, ei.env_kind, ei.env_id, ei.model, ei.thinking_effort,
+                              ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
+                              ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file,
+                              rl.usd AS lock_usd, rl.unit_price AS lock_unit_price
+                       FROM event_index ei
+                       LEFT JOIN rate_locks rl ON rl.event_key = ei.event_key
+                       WHERE ei.is_synthetic = 0`
+                    : `SELECT timestamp, account_id, account_email_lower, env_kind, env_id, model, thinking_effort,
+                              input_tokens, output_tokens, cached_tokens, cache_write_tokens, total_tokens,
+                              streaming_duration_seconds, ttft_seconds, source_id, db_file,
+                              NULL AS lock_usd, NULL AS lock_unit_price
+                       FROM event_index
+                       WHERE is_synthetic = 0`;
+                for (const row of conn.prepare(sql).iterate()) {
+                    const cachedTokens = Number(row.cached_tokens ?? 0);
+                    const cacheWriteTokens = Number(row.cache_write_tokens ?? 0);
+                    const lock = resolveLock(row.lock_usd, row.lock_unit_price, cachedTokens, cacheWriteTokens);
+                    onSample({
+                        timestamp: Number(row.timestamp ?? 0),
+                        account_id: String(row.account_id ?? ''),
+                        account_email_lower: String(row.account_email_lower ?? ''),
+                        env_kind: String(row.env_kind) === 'ssh' ? 'ssh' : 'local',
+                        env_id: String(row.env_id ?? 'local'),
+                        model: String(row.model ?? ''),
+                        thinking_effort: String(row.thinking_effort ?? ''),
+                        input_tokens: Number(row.input_tokens ?? 0),
+                        output_tokens: Number(row.output_tokens ?? 0),
+                        cached_tokens: cachedTokens,
+                        cache_write_tokens: cacheWriteTokens,
+                        total_tokens: Number(row.total_tokens ?? 0),
+                        streaming_duration_seconds: typeof row.streaming_duration_seconds === 'number' ? row.streaming_duration_seconds : null,
+                        ttft_seconds: typeof row.ttft_seconds === 'number' ? row.ttft_seconds : null,
+                        source_id: String(row.source_id ?? ''),
+                        db_file: String(row.db_file ?? ''),
+                        usd: lock.usd,
+                        priced: lock.priced,
+                        cache_saved_usd: lock.cache_saved_usd,
+                    });
+                }
+                return;
+            }
+
+            const hasEvents = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='events'").get()?.ok);
+            if (!hasEvents) return;
+            const hasAliases = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_aliases'").get()?.ok);
+            const fallbackSql = hasAliases
+                ? (hasRateLocks
+                    ? 'SELECT e.payload, rl.usd AS lock_usd, rl.unit_price AS lock_unit_price FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key LEFT JOIN rate_locks rl ON rl.event_key=e.event_key WHERE a.legacy_key IS NULL'
+                    : 'SELECT e.payload, NULL AS lock_usd, NULL AS lock_unit_price FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL')
+                : (hasRateLocks
+                    ? 'SELECT e.payload, rl.usd AS lock_usd, rl.unit_price AS lock_unit_price FROM events e LEFT JOIN rate_locks rl ON rl.event_key=e.event_key'
+                    : 'SELECT payload, NULL AS lock_usd, NULL AS lock_unit_price FROM events');
+            for (const row of conn.prepare(fallbackSql).iterate()) {
+                let ev: LedgerEvent;
+                try {
+                    ev = JSON.parse(String(row.payload));
+                } catch {
+                    continue;
+                }
+                if (!ev || isSyntheticRecoveredDb(ev.db_file)) continue;
+                const env = normalizeEventEnvironment(ev);
+                const cachedTokens = Number(ev.cached_tokens ?? 0);
+                const cacheWriteTokens = Number(ev.cache_write_tokens ?? 0);
+                const lock = resolveLock(row.lock_usd, row.lock_unit_price, cachedTokens, cacheWriteTokens);
+                onSample({
+                    timestamp: Number(ev.timestamp_seconds ?? 0),
+                    account_id: typeof ev.account_id === 'string' ? ev.account_id.trim() : '',
+                    account_email_lower: typeof ev.account_email === 'string' ? ev.account_email.trim().toLowerCase() : '',
+                    env_kind: env.kind,
+                    env_id: env.id,
+                    model: String(ev.model ?? ''),
+                    thinking_effort: typeof ev.thinking_effort === 'string' ? ev.thinking_effort : '',
+                    input_tokens: Number(ev.input_tokens ?? 0),
+                    output_tokens: Number(ev.output_tokens ?? 0),
+                    cached_tokens: cachedTokens,
+                    cache_write_tokens: cacheWriteTokens,
+                    total_tokens: Number(ev.total_tokens ?? 0),
+                    streaming_duration_seconds: typeof ev.streaming_duration_seconds === 'number' ? ev.streaming_duration_seconds : null,
+                    ttft_seconds: typeof ev.ttft_seconds === 'number' ? ev.ttft_seconds : null,
+                    source_id: typeof ev.source_id === 'string' ? ev.source_id : '',
+                    db_file: typeof ev.db_file === 'string' ? ev.db_file : '',
+                    usd: lock.usd,
+                    priced: lock.priced,
+                    cache_saved_usd: lock.cache_saved_usd,
+                });
+            }
+        };
+        if (operation === 'load-quota-snapshots') {
+            if (isEmptyUninitializedDb(db, version)) {
+                return [];
+            }
+            if (version !== 2)
+                throw Error(bt('ledger.err.unsupported_version'));
+            return readQuotaCycleSnapshotRows(db, (options ?? {}) as QuotaCycleSnapshotQueryOptions);
+        }
+        if (operation === 'query-insights') {
+            const queryOpts = (options ?? {}) as InsightsQueryOptions;
+            if (isEmptyUninitializedDb(db, version)) {
+                return new InsightsAccumulator(queryOpts, []).finalize();
+            }
+            if (version !== 2)
+                throw Error(bt('ledger.err.unsupported_version'));
+            const snapshots = readQuotaCycleSnapshotRows(db, { limit: 5000 });
+            const acc = new InsightsAccumulator(queryOpts, snapshots);
+            streamInsightEventSamples(db, sample => acc.addEvent(sample));
+            return acc.finalize();
+        }
+        if (operation === 'query-annual-report') {
+            const queryOpts = (options ?? {}) as AnnualReportQueryOptions;
+            if (isEmptyUninitializedDb(db, version)) {
+                return new AnnualReportAccumulator(queryOpts).finalize();
+            }
+            if (version !== 2)
+                throw Error(bt('ledger.err.unsupported_version'));
+            const acc = new AnnualReportAccumulator(queryOpts);
+            streamInsightEventSamples(db, sample => acc.addEvent(sample));
+            return acc.finalize();
         }
         if (operation === 'ledger-state') {
             if (isEmptyUninitializedDb(db, version)) {

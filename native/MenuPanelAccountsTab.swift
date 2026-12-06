@@ -74,10 +74,6 @@ extension MenuPanelController {
 
         let resolvedActive = app.resolvedMenuAccount()
         let activeId = (resolvedActive?["id"] as? String) ?? app.activeAccountId
-        if !hasInitializedExpandedAccount, !activeId.isEmpty {
-            expandedAccountIds.insert(activeId)
-            hasInitializedExpandedAccount = true
-        }
 
         let ordered = accounts.enumerated().sorted { lhs, rhs in
             let l = (lhs.element["id"] as? String) == activeId

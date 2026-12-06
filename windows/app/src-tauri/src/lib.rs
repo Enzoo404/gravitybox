@@ -332,6 +332,7 @@ pub fn run() {
             commands::set_window_dark_mode,
             commands::save_json_file,
             commands::save_csv_file,
+            commands::save_binary_file,
             commands::export_stream_open,
             commands::export_stream_write,
             commands::export_stream_commit,

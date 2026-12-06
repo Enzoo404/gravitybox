@@ -610,8 +610,8 @@ extension UsagePage {
         }
         var slices: [ModelDonutChartView.Slice] = []
 
-        // 先筛选已计价且有费用的模型，按费用降序排序
-        let pricedModels = activeRows.filter {
+        // 先筛选已计价且有费用的模型（甜甜圈始终按基座模型折叠），按费用降序排序
+        let pricedModels = modelRows.filter {
             let mUsd = doubleVal($0, "estimatedUsd", fallback: doubleVal($0, "estimated_usd"))
             let isPriced = (($0["priced"] as? Bool) ?? (mUsd > 0)) || ($0["partiallyPriced"] as? Bool == true)
             return isPriced && mUsd > 0
@@ -632,10 +632,7 @@ extension UsagePage {
         var otherItems: [(name: String, usd: Double)] = []
 
         for (idx, item) in pricedModels.enumerated() {
-            let baseName = InterfaceText.localizedModelLabel(item["model"] as? String)
-            let effortRaw = showEffortSplit ? ((item["thinkingEffort"] as? String) ?? (item["thinking_effort"] as? String)) : nil
-            let effortLabel = UsageMetricsPresentation.thinkingEffortDisplayLabel(effortRaw)
-            let name = effortLabel.map { "\(baseName) (\($0))" } ?? baseName
+            let name = InterfaceText.localizedModelLabel(item["model"] as? String)
             let mUsd = doubleVal(item, "estimatedUsd", fallback: doubleVal(item, "estimated_usd"))
             let mTokens = intVal(item, "totalTokens", fallback: intVal(item, "total_tokens"))
             if idx < topCount || pricedModels.count <= 5 {
@@ -653,7 +650,7 @@ extension UsagePage {
             let sep = L10n.shared.isEnglish ? ", " : "、"
             let preview = otherItems.prefix(6).map { "\($0.name) (\(self.formatUsd($0.usd)))" }.joined(separator: sep)
             let tip = otherItems.count > 6 ? "\(preview)…" : preview
-            let otherKey = showEffortSplit ? "usage.donut.other_efforts" : "usage.donut.other_models"
+            let otherKey = "usage.donut.other_models"
             topSlices.append((
                 name: L10n.t(otherKey, ["count": otherCount]),
                 usd: otherUsd,
@@ -713,7 +710,7 @@ extension UsagePage {
         }
 
         if slices.isEmpty {
-            let zeroHint = activeRows.isEmpty ? L10n.t("usage.donut.empty_calls") : activeRows.contains(where: { $0["priced"] as? Bool == true }) ? L10n.t("usage.donut.zero_cost") : L10n.t("usage.donut.no_pricing")
+            let zeroHint = modelRows.isEmpty ? L10n.t("usage.donut.empty_calls") : modelRows.contains(where: { $0["priced"] as? Bool == true }) ? L10n.t("usage.donut.zero_cost") : L10n.t("usage.donut.no_pricing")
             let hintLbl = text(zeroHint, size: 12, color: .secondaryLabelColor, wrap: true)
             donutLegendStack.addArrangedSubview(hintLbl)
             fillWidth(hintLbl, in: donutLegendStack)

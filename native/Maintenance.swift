@@ -666,8 +666,8 @@ final class CachePage: NSObject, NSPopoverDelegate {
                     app.pendingLocalizedRebuildAfterMaintenance = false
                     app.cachePage = nil
                     app.preferencesController = nil
-                    if app.currentPage == 3 {
-                        app.navigate(3, force: true)
+                    if app.currentPage == 4 {
+                        app.navigate(4, force: true)
                     }
                 }
             }

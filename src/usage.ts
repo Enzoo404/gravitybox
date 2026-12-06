@@ -77,6 +77,8 @@ import {
   type QuotaCycleSnapshotQueryOptions,
   type QuotaCycleSnapshotRow,
 } from './quota-cycle-snapshots.js';
+import type { InsightsQueryOptions, InsightsReport } from './usage-insights.js';
+import type { AnnualReport, AnnualReportQueryOptions } from './annual-report.js';
 
 export {
   normalizeEventEnvironment,
@@ -3391,5 +3393,79 @@ export class UsageStatsManager {
     } catch {
       return [];
     }
+  }
+
+  private resolveAccountEmailForFilter(accountId?: string): string | undefined {
+    const raw = typeof accountId === 'string' ? accountId.trim() : '';
+    if (!raw || raw === 'all' || raw === 'unattributed') return undefined;
+    if (raw.includes('@')) return raw.toLowerCase();
+    for (const acc of this.knownAccounts) {
+      if (acc.id === raw && acc.email) return acc.email.trim().toLowerCase();
+    }
+    return undefined;
+  }
+
+  async getInsightsSummary(
+    options: InsightsQueryOptions & { force?: boolean } = {},
+  ): Promise<InsightsReport & {
+    available_accounts?: AvailableAccountUsageOption[];
+    available_environments?: AvailableEnvironmentUsageOption[];
+  }> {
+    let availableAccounts: AvailableAccountUsageOption[] | undefined;
+    let availableEnvironments: AvailableEnvironmentUsageOption[] | undefined;
+    try {
+      const summary = await this.getUsageSummary(options.force === true);
+      availableAccounts = summary.available_accounts;
+      availableEnvironments = summary.available_environments;
+    } catch {
+      // 即使本机实时扫描暂不可用，仍允许基于已持久化 SQLite 账本只读出洞察报告
+    }
+    await this.ledgerSaveQueue.catch(() => {});
+    const resolvedEmail = options.accountEmail || this.resolveAccountEmailForFilter(options.accountId);
+    const report = await this.ledger.queryInsights({
+      range: options.range ?? '90d',
+      accountId: options.accountId ?? 'all',
+      ...(resolvedEmail ? { accountEmail: resolvedEmail } : {}),
+      environmentId: options.environmentId ?? 'all',
+      nowMs: options.nowMs,
+      locale: options.locale ?? getActiveLocale(),
+    });
+    return {
+      ...report,
+      ...(availableAccounts ? { available_accounts: availableAccounts } : {}),
+      ...(availableEnvironments ? { available_environments: availableEnvironments } : {}),
+    };
+  }
+
+  async getAnnualReport(
+    options: AnnualReportQueryOptions & { force?: boolean } = {},
+  ): Promise<AnnualReport & {
+    available_accounts?: AvailableAccountUsageOption[];
+    available_environments?: AvailableEnvironmentUsageOption[];
+  }> {
+    let availableAccounts: AvailableAccountUsageOption[] | undefined;
+    let availableEnvironments: AvailableEnvironmentUsageOption[] | undefined;
+    try {
+      const summary = await this.getUsageSummary(options.force === true);
+      availableAccounts = summary.available_accounts;
+      availableEnvironments = summary.available_environments;
+    } catch {
+      // 降级只读历史 SQLite 账本
+    }
+    await this.ledgerSaveQueue.catch(() => {});
+    const resolvedEmail = options.accountEmail || this.resolveAccountEmailForFilter(options.accountId);
+    const report = await this.ledger.queryAnnualReport({
+      year: options.year,
+      accountId: options.accountId ?? 'all',
+      ...(resolvedEmail ? { accountEmail: resolvedEmail } : {}),
+      environmentId: options.environmentId ?? 'all',
+      nowMs: options.nowMs,
+      locale: options.locale ?? getActiveLocale(),
+    });
+    return {
+      ...report,
+      ...(availableAccounts ? { available_accounts: availableAccounts } : {}),
+      ...(availableEnvironments ? { available_environments: availableEnvironments } : {}),
+    };
   }
 }

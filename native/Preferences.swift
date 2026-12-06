@@ -334,8 +334,8 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
                 app.pendingLocalizedRebuildAfterMaintenance = false
                 app.cachePage = nil
                 app.preferencesController = nil
-                if app.currentPage == 3 {
-                    app.navigate(3, force: true)
+                if app.currentPage == 4 {
+                    app.navigate(4, force: true)
                 }
                 return
             }
@@ -731,7 +731,7 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
     }
 
     func update() {
-        if view?.superview == nil || app.currentPage != 3 {
+        if view?.superview == nil || app.currentPage != 4 {
             resetAbandonedManualProxyDraft()
         }
         rebuildLanguagePopup()
@@ -883,8 +883,8 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
                             app.pendingLocalizedRebuildAfterMaintenance = false
                             app.cachePage = nil
                             app.preferencesController = nil
-                            if app.currentPage == 3 {
-                                app.navigate(3, force: true)
+                            if app.currentPage == 4 {
+                                app.navigate(4, force: true)
                             }
                         }
                     }
