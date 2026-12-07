@@ -588,7 +588,7 @@
     "add_account.import_json_sub": "支持导入 GravityBox 备份文件、单账号 JSON 或账号文件夹",
     "add_account.import_json_btn": "选择文件…",
     "add_account.import_folder_btn": "选择文件夹",
-    "add_account.auto_scan_btn": "自动扫描本机目录…",
+    "add_account.auto_scan_btn": "自动扫描",
     "add_account.auto_scan_a11y": "自动扫描本机常见工具账号目录",
     "add_account.import_panel_title": "选择账号 JSON 文件或文件夹",
     "add_account.export_title": "导出账号",

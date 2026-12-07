@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  ChevronRight,
   Copy,
   Download,
   ExternalLink,
@@ -9,7 +10,6 @@ import {
   Globe,
   KeyRound,
   Loader2,
-  Search,
   UserCheck,
   UserPlus,
 } from 'lucide-react';
@@ -608,38 +608,50 @@ export function AddAccountModal({
             <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
               {t('add_account.import_json_sub')}
             </div>
-            <div style={{ marginTop: 6 }}>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+            <div style={{ display: 'flex', gap: 6 }}>
               <button
                 type="button"
                 className="gb-btn gb-btn-sm"
-                style={{ fontSize: 11, padding: '2px 8px', height: 24, gap: 5 }}
-                aria-label={t('add_account.auto_scan_a11y')}
                 disabled={busy}
-                onClick={() => void handleAutoScanLocal()}
+                onClick={() => handleImport(false)}
               >
-                <Search size={11} />
-                {t('add_account.auto_scan_btn')}
+                {t('add_account.import_json_btn')}
+              </button>
+              <button
+                type="button"
+                className="gb-btn gb-btn-sm gb-icon-btn"
+                title={t('add_account.import_folder_btn')}
+                aria-label={t('add_account.import_folder_btn')}
+                disabled={busy}
+                onClick={() => handleImport(true)}
+              >
+                <FolderOpen size={13} />
               </button>
             </div>
-          </div>
-          <div style={{ display: 'flex', gap: 6 }}>
             <button
               type="button"
-              className="gb-btn gb-btn-sm"
+              aria-label={t('add_account.auto_scan_a11y')}
               disabled={busy}
-              onClick={() => handleImport(false)}
+              onClick={() => void handleAutoScanLocal()}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 2,
+                padding: '1px 4px',
+                border: 'none',
+                background: 'transparent',
+                color: 'var(--blue-text)',
+                fontSize: 11.5,
+                fontWeight: 500,
+                cursor: busy ? 'default' : 'pointer',
+                opacity: busy ? 0.45 : 1,
+                borderRadius: 5,
+              }}
             >
-              {t('add_account.import_json_btn')}
-            </button>
-            <button
-              type="button"
-              className="gb-btn gb-btn-sm gb-icon-btn"
-              title={t('add_account.import_folder_btn')}
-              aria-label={t('add_account.import_folder_btn')}
-              disabled={busy}
-              onClick={() => handleImport(true)}
-            >
-              <FolderOpen size={13} />
+              <span>{t('add_account.auto_scan_btn')}</span>
+              <ChevronRight size={12} />
             </button>
           </div>
         </div>

@@ -588,7 +588,7 @@
     "add_account.import_json_sub": "Import GravityBox backup files, single-account JSON files, or a folder",
     "add_account.import_json_btn": "Choose Files…",
     "add_account.import_folder_btn": "Import Folder",
-    "add_account.auto_scan_btn": "Auto-Scan Local Paths…",
+    "add_account.auto_scan_btn": "Auto-Scan",
     "add_account.auto_scan_a11y": "Auto-scan common local account directories",
     "add_account.import_panel_title": "Choose Account JSON Files or Folder",
     "add_account.export_title": "Export Accounts",
