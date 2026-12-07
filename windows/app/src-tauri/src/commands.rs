@@ -48,6 +48,7 @@ fn is_backend_mutating_command(payload: &Value) -> Option<&str> {
         cmd,
         "account_save_current"
             | "account_import_json"
+            | "account_import_cockpit"
             | "account_upsert"
             | "account_rename"
             | "account_delete"
