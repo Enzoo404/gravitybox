@@ -20,6 +20,14 @@ export type ApplicationArchitecture = 'legacy-hub' | 'wcv-hub';
 export const ALLOWED_DATA_DIRECTORY_NAMES = ['antigravity'] as const;
 export type DataDirectoryName = (typeof ALLOWED_DATA_DIRECTORY_NAMES)[number];
 
+/**
+ * 同源 Antigravity 用量数据目录白名单（桌面端主目录 + 官方同源 `agy` CLI）。
+ * 与 `ALLOWED_DATA_DIRECTORY_NAMES` 显式分离：后者用于桌面端目标与 language_server 归属校验，
+ * 前者仅用于本地会话用量库发现与归档键归一化，严格排除 Insiders、备份目录、旧版 IDE 与非同源目录。
+ */
+export const USAGE_DATA_DIRECTORY_NAMES = ['antigravity', 'antigravity-cli'] as const;
+export type UsageDataDirectoryName = (typeof USAGE_DATA_DIRECTORY_NAMES)[number];
+
 export interface InstalledChannelsInfo {
   channels: ApplicationChannel[];
   bothInstalled: boolean;

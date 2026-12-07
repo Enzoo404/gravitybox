@@ -1,4 +1,4 @@
-import { ALLOWED_DATA_DIRECTORY_NAMES, type DataDirectoryName } from './application-target.js';
+import { USAGE_DATA_DIRECTORY_NAMES, type UsageDataDirectoryName } from './application-target.js';
 import { lstat, readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
@@ -111,7 +111,7 @@ export class UsageStatsManager {
   private rateLocksFileFatal = false;
   private priceRefMap = new Map<string, ApiPricing>();
   private geminiDir: string;
-  private dataDirectoryNames: readonly DataDirectoryName[];
+  private dataDirectoryNames: readonly UsageDataDirectoryName[];
   private pricingCachePath: string;
   public lastDiscoveredDatabaseCount = 0;
   private inFlightByKey = new Map<string, { promise: Promise<TokenUsageSummary>; forced: boolean }>();
@@ -246,12 +246,12 @@ export class UsageStatsManager {
   private activeOfficialModels: string[] | null = null;
   private activeUnpricedOfficialModels: string[] | null = null;
 
-  constructor(options?: { geminiDir?: string; stateDir?: string; remotePricingUrl?: string; fallbackPricingUrls?: string[]; dataDirectoryName?: DataDirectoryName }) {
+  constructor(options?: { geminiDir?: string; stateDir?: string; remotePricingUrl?: string; fallbackPricingUrls?: string[]; dataDirectoryName?: UsageDataDirectoryName }) {
     const defaultGeminiDir = join(homedir(), '.gemini');
     const defaultStateDir = defaultGravityBoxStateDir();
     this.geminiDir = options?.geminiDir ?? defaultGeminiDir;
-    if (options?.dataDirectoryName && !ALLOWED_DATA_DIRECTORY_NAMES.includes(options.dataDirectoryName)) throw new Error(bt('usage.err.official_only'));
-    this.dataDirectoryNames = options?.dataDirectoryName ? [options.dataDirectoryName] : ALLOWED_DATA_DIRECTORY_NAMES;
+    if (options?.dataDirectoryName && !USAGE_DATA_DIRECTORY_NAMES.includes(options.dataDirectoryName)) throw new Error(bt('usage.err.official_only'));
+    this.dataDirectoryNames = options?.dataDirectoryName ? [options.dataDirectoryName] : USAGE_DATA_DIRECTORY_NAMES;
     const stateDir = options?.stateDir ?? (options?.geminiDir && !pathsEqual(options.geminiDir, defaultGeminiDir) ? join(options.geminiDir, '.gravitybox_state') : defaultStateDir);
     this.observationsPath = join(stateDir, 'usage-account-observations.json');
     this.ledger = new UsageLedger(stateDir);
@@ -684,9 +684,9 @@ export class UsageStatsManager {
     return usd;
   }
 
-  setDataDirectoryName(name?: DataDirectoryName): void {
-    if (name && !ALLOWED_DATA_DIRECTORY_NAMES.includes(name)) throw new Error(bt('usage.err.official_only'));
-    const nextNames = name ? [name] : ALLOWED_DATA_DIRECTORY_NAMES;
+  setDataDirectoryName(name?: UsageDataDirectoryName): void {
+    if (name && !USAGE_DATA_DIRECTORY_NAMES.includes(name)) throw new Error(bt('usage.err.official_only'));
+    const nextNames = name ? [name] : USAGE_DATA_DIRECTORY_NAMES;
     if (this.dataDirectoryNames.join(',') === nextNames.join(',')) return;
     this.cancelRead();
     this.dataDirectoryNames = nextNames;
@@ -924,11 +924,18 @@ export class UsageStatsManager {
     const normalized = dbPath.replace(/\\/g, '/');
     const parts = normalized.split('/').filter(Boolean);
     const base = basename(normalized);
-    for (const allowed of ALLOWED_DATA_DIRECTORY_NAMES) {
+    // 选取路径中最靠近文件名的合法目录段，避免外层目录偶然同名导致误归类
+    let matchedDir: UsageDataDirectoryName | null = null;
+    let matchedIdx = -1;
+    for (const allowed of USAGE_DATA_DIRECTORY_NAMES) {
       const idx = parts.lastIndexOf(allowed);
-      if (idx >= 0) {
-        return { key: `${allowed}/${base}`, dirName: allowed };
+      if (idx > matchedIdx) {
+        matchedIdx = idx;
+        matchedDir = allowed;
       }
+    }
+    if (matchedDir) {
+      return { key: `${matchedDir}/${base}`, dirName: matchedDir };
     }
     return { key: `antigravity/${base}`, dirName: 'antigravity' };
   }
