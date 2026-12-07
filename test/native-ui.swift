@@ -577,8 +577,9 @@ import Cocoa
             } else {
                 check(false, "AddAccountSheet missing zh save subtitle")
             }
-            if let importSubLbl = singleLabels.first(where: { $0.stringValue == "支持导入 GravityBox 备份文件、单账号 JSON 或账号文件夹" }) {
+            if let importSubLbl = singleLabels.first(where: { $0.stringValue == "导入 JSON 备份与文件夹，或自动扫描其他工具的本机账号" }) {
                 verifyLabelNotTruncated(importSubLbl, context: "Three-card zh import subtitle")
+                check(importSubLbl.bounds.height <= 34, "Zh import subtitle must stay within 2 lines (got \(importSubLbl.bounds.height))")
             } else {
                 check(false, "AddAccountSheet missing zh import subtitle")
             }
@@ -609,14 +610,17 @@ import Cocoa
             check(singleEnLabels.contains { $0.stringValue == "Current Antigravity Account" }, "English hot-switch must update card 1 title")
             check(singleEnLabels.contains { $0.stringValue == "Import Accounts" }, "English hot-switch must update card 2 title")
             check(singleEnLabels.contains { $0.stringValue == "Export Accounts" }, "English hot-switch must update card 3 title")
-            check(addSheet.currentButton.title == "Save Current Account" && addSheet.importJsonButton.title == "Choose Files…" && addSheet.exportButton.title == "Export File…" && addSheet.cancelButton.title == "Cancel", "English hot-switch must update card and footer buttons")
+            check(addSheet.currentButton.title == "Save Current Account" && addSheet.importJsonButton.title == "Import" && addSheet.exportButton.title == "Export File…" && addSheet.cancelButton.title == "Cancel", "English hot-switch must update card and footer buttons")
+            let enImportMenuTitles = addSheet.buildImportMenu().items.filter { !$0.isSeparatorItem }.map(\.title)
+            check(enImportMenuTitles == ["Choose Files or Folder…", "Auto-Scan Local Paths…"], "Import pull-down menu must expose English file/folder and auto-scan items (got \(enImportMenuTitles))")
             if let enSub = singleEnLabels.first(where: { $0.stringValue == "Import active Antigravity sign-in session" }) {
                 verifyLabelNotTruncated(enSub, context: "Three-card en save subtitle")
             } else {
                 check(false, "English hot-switch missing card 1 subtitle")
             }
-            if let enImportSub = singleEnLabels.first(where: { $0.stringValue == "Import GravityBox backup files, single-account JSON files, or a folder" }) {
+            if let enImportSub = singleEnLabels.first(where: { $0.stringValue == "Import JSON backups or folders, or auto-scan other local tools" }) {
                 verifyLabelNotTruncated(enImportSub, context: "Three-card en import subtitle")
+                check(enImportSub.bounds.height <= 34, "En import subtitle must stay within 2 lines (got \(enImportSub.bounds.height))")
             } else {
                 check(false, "English hot-switch missing card 2 subtitle")
             }

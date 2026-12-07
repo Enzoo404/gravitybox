@@ -16,8 +16,7 @@ final class AddAccountSheet: NSObject {
     let status = text("", size: 12, color: Design.secondary, wrap: true)
     let spinner = NSProgressIndicator()
     let currentButton = button(L10n.t("add_account.save_current", fallback: "保存当前账号"), target: nil, action: #selector(saveCurrent))
-    let importJsonButton = button(L10n.t("add_account.import_json_btn", fallback: "选择文件…"), target: nil, action: #selector(importFromJson))
-    let autoScanButton = DesignInlineButton(title: L10n.t("add_account.auto_scan_btn", fallback: "自动扫描"), target: nil, action: #selector(autoScanLocalAccounts))
+    let importJsonButton = button(L10n.t("add_account.import_menu_btn", fallback: "导入"), target: nil, action: #selector(showImportMenu(_:)))
     let exportButton = button(L10n.t("add_account.export_btn", fallback: "导出文件…"), target: nil, action: #selector(exportAccounts))
     let cancelButton = button(L10n.t("common.cancel", fallback: "取消"), target: nil, action: #selector(cancel))
     private var feedback: NSStackView!
@@ -28,6 +27,7 @@ final class AddAccountSheet: NSObject {
     private var headerTitleLabel: NSTextField!
     private var saveCurrentTitleLabel: NSTextField!
     private var saveCurrentSubLabel: NSTextField!
+    private var transferSectionLabel: NSTextField!
     private var importJsonTitleLabel: NSTextField!
     private var importJsonSubLabel: NSTextField!
     private var exportTitleLabel: NSTextField!
@@ -61,7 +61,7 @@ final class AddAccountSheet: NSObject {
 
         let currentEmail = app.statusValue.liveAccountEmail.isEmpty ? app.statusValue.activeAccountEmail : app.statusValue.liveAccountEmail
         self.rawCurrentEmail = currentEmail
-        let minPrimaryActionWidth: CGFloat = 104
+        let minPrimaryActionWidth: CGFloat = 108
         currentButton.target = self
         currentButton.title = L10n.t("add_account.save_current", fallback: "保存当前账号")
         currentButton.isEnabled = true
@@ -74,29 +74,17 @@ final class AddAccountSheet: NSObject {
         currentButton.widthAnchor.constraint(greaterThanOrEqualToConstant: minPrimaryActionWidth).isActive = true
 
         importJsonButton.target = self
-        importJsonButton.title = L10n.t("add_account.import_json_btn", fallback: "选择文件…")
+        importJsonButton.title = L10n.t("add_account.import_menu_btn", fallback: "导入")
+        importJsonButton.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold))
+        importJsonButton.image?.isTemplate = true
+        importJsonButton.imagePosition = .imageTrailing
         importJsonButton.isEnabled = true
         importJsonButton.toolTip = nil
         importJsonButton.setAccessibilityLabel(L10n.t("add_account.import_json_title", fallback: "导入账号"))
         importJsonButton.setContentHuggingPriority(.required, for: .horizontal)
         importJsonButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         importJsonButton.widthAnchor.constraint(greaterThanOrEqualToConstant: minPrimaryActionWidth).isActive = true
-
-        autoScanButton.target = self
-        autoScanButton.isBordered = false
-        autoScanButton.bezelStyle = .inline
-        autoScanButton.controlSize = .small
-        autoScanButton.focusRingType = .none
-        autoScanButton.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold))
-        autoScanButton.image?.isTemplate = true
-        autoScanButton.imagePosition = .imageTrailing
-        autoScanButton.contentTintColor = Design.blue
-        autoScanButton.isEnabled = true
-        autoScanButton.toolTip = nil
-        autoScanButton.setContentHuggingPriority(.required, for: .horizontal)
-        autoScanButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        applyAutoScanLinkStyle()
 
         exportButton.target = self
         exportButton.title = L10n.t("add_account.export_btn", fallback: "导出文件…")
@@ -124,13 +112,13 @@ final class AddAccountSheet: NSObject {
             spinner.heightAnchor.constraint(equalToConstant: 16)
         ])
 
-        func makeActionCard(
+        func makeActionRow(
             icon: String,
             title: String,
             subtitle: String,
             extraViews: [NSView] = [],
             actionView: NSView
-        ) -> (card: NSBox, titleLbl: NSTextField, subLbl: NSTextField) {
+        ) -> (row: NSStackView, titleLbl: NSTextField, subLbl: NSTextField) {
             let titleLbl = text(title, size: 13, weight: .semibold, color: .labelColor)
             let subLbl = text(subtitle, size: 11, color: Design.secondary, wrap: true)
             subLbl.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -147,14 +135,10 @@ final class AddAccountSheet: NSObject {
             }
             let row = horizontal([iconBadge(icon, tint: Design.GlassIconTone.blue.color, size: 30), textCol, actionView], spacing: 12)
             row.alignment = .centerY
-            let card = group([row], inset: 12)
-            card.cornerRadius = Design.Radius.card
-            card.setContentHuggingPriority(.required, for: .vertical)
-            card.setContentCompressionResistancePriority(.required, for: .vertical)
-            return (card, titleLbl, subLbl)
+            return (row, titleLbl, subLbl)
         }
 
-        // 第一卡：保存当前 Antigravity 登录账号（主操作）
+        // 分组一（独立主卡）：保存当前 Antigravity 登录账号
         var saveExtras: [NSView] = []
         if !currentEmail.isEmpty {
             let shownEmail = AccountIdentity.displayEmail(currentEmail, masked: app.privacyMaskAccounts)
@@ -167,52 +151,74 @@ final class AddAccountSheet: NSObject {
             saveEmailCopyTitle = emailLbl
             saveExtras.append(emailLbl)
         }
-        let saveCardBuilt = makeActionCard(
+        let saveRowBuilt = makeActionRow(
             icon: "person.crop.rectangle",
             title: L10n.t("add_account.current_card_title", fallback: "当前 Antigravity 账号"),
             subtitle: L10n.t("add_account.save_current_sub", fallback: "导入当前 Antigravity 登录账号"),
             extraViews: saveExtras,
             actionView: currentButton
         )
-        let saveCard = saveCardBuilt.card
-        saveCurrentTitleLabel = saveCardBuilt.titleLbl
-        saveCurrentSubLabel = saveCardBuilt.subLbl
+        let saveCard = group([saveRowBuilt.row], inset: 13)
+        saveCard.cornerRadius = Design.Radius.card
+        saveCard.setContentHuggingPriority(.required, for: .vertical)
+        saveCard.setContentCompressionResistancePriority(.required, for: .vertical)
+        saveCurrentTitleLabel = saveRowBuilt.titleLbl
+        saveCurrentSubLabel = saveRowBuilt.subLbl
 
-        // 第二卡：从 JSON 批量导入账号（迁移/恢复）+ 右侧紧凑次级「自动扫描 ›」链接
-        let importActionCol = vertical([importJsonButton, autoScanButton], spacing: 5)
-        importActionCol.alignment = .centerX
-        importActionCol.setContentHuggingPriority(.required, for: .horizontal)
-        importActionCol.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let importCardBuilt = makeActionCard(
+        // 分组二（Apple 原生 Inset Grouped 双行合并卡）：备份与迁移（导入 + 发丝线 + 导出）
+        let sectionLbl = text(L10n.t("add_account.transfer_section", fallback: "备份与迁移"), size: 11.5, weight: .semibold, color: Design.secondary)
+        transferSectionLabel = sectionLbl
+        let sectionHeader = horizontal([sectionLbl, flexibleSpace()], spacing: 0)
+        sectionHeader.edgeInsets = NSEdgeInsets(top: 4, left: 4, bottom: 0, right: 0)
+
+        let importRowBuilt = makeActionRow(
             icon: "doc.badge.plus",
             title: L10n.t("add_account.import_json_title", fallback: "导入账号"),
-            subtitle: L10n.t("add_account.import_json_sub", fallback: "支持导入 GravityBox 备份文件、单账号 JSON 或账号文件夹"),
-            actionView: importActionCol
+            subtitle: L10n.t("add_account.import_json_sub", fallback: "导入 JSON 备份与文件夹，或自动扫描其他工具的本机账号"),
+            actionView: importJsonButton
         )
-        let importCard = importCardBuilt.card
-        importJsonTitleLabel = importCardBuilt.titleLbl
-        importJsonSubLabel = importCardBuilt.subLbl
+        importJsonTitleLabel = importRowBuilt.titleLbl
+        importJsonSubLabel = importRowBuilt.subLbl
 
-        // 第三卡：导出已保存账号为 JSON 备份
+        let insetDividerWrap = NSView()
+        insetDividerWrap.translatesAutoresizingMaskIntoConstraints = false
+        let insetDivider = divider()
+        insetDivider.translatesAutoresizingMaskIntoConstraints = false
+        insetDividerWrap.addSubview(insetDivider)
+        NSLayoutConstraint.activate([
+            insetDivider.leadingAnchor.constraint(equalTo: insetDividerWrap.leadingAnchor, constant: 42),
+            insetDivider.trailingAnchor.constraint(equalTo: insetDividerWrap.trailingAnchor),
+            insetDivider.topAnchor.constraint(equalTo: insetDividerWrap.topAnchor, constant: 11),
+            insetDivider.bottomAnchor.constraint(equalTo: insetDividerWrap.bottomAnchor, constant: -11),
+        ])
+
         let exportSubtitle = self.accountCount > 0
             ? L10n.t("add_account.export_sub", ["count": self.accountCount], fallback: "将已保存的 \(self.accountCount) 个账号导出为 JSON 文件（含登录凭据，请妥善保管）")
             : L10n.t("add_account.export_sub_empty", fallback: "暂无已保存账号，添加账号后可导出为 JSON 备份")
-        let exportCardBuilt = makeActionCard(
+        let exportRowBuilt = makeActionRow(
             icon: "square.and.arrow.up",
             title: L10n.t("add_account.export_title", fallback: "导出账号"),
             subtitle: exportSubtitle,
             actionView: exportButton
         )
-        let exportCard = exportCardBuilt.card
-        exportTitleLabel = exportCardBuilt.titleLbl
-        exportSubLabel = exportCardBuilt.subLbl
+        exportTitleLabel = exportRowBuilt.titleLbl
+        exportSubLabel = exportRowBuilt.subLbl
+
+        let transferCard = group([importRowBuilt.row, insetDividerWrap, exportRowBuilt.row], inset: 13, spacing: 0)
+        transferCard.cornerRadius = Design.Radius.card
+        transferCard.setContentHuggingPriority(.required, for: .vertical)
+        transferCard.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        let transferSection = vertical([sectionHeader, transferCard], spacing: 6)
+        fillWidth(sectionHeader, in: transferSection)
+        fillWidth(transferCard, in: transferSection)
 
         status.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         status.setContentHuggingPriority(.required, for: .vertical)
         status.setContentCompressionResistancePriority(.required, for: .vertical)
         feedback = horizontal([spinner, status], spacing: 8)
         feedback.isHidden = true
-        let headerBadge = iconBadge("person.badge.plus", tint: Design.GlassIconTone.blue.color, size: 32)
+        let headerBadge = iconBadge("person.badge.plus", tint: Design.GlassIconTone.blue.color, size: 30)
         let headerTitle = text(L10n.t("add_account.title", fallback: "管理账号"), size: 16, weight: .semibold, color: .labelColor)
         headerTitleLabel = headerTitle
         let headerRow = horizontal([headerBadge, headerTitle, flexibleSpace()], spacing: 10)
@@ -221,7 +227,7 @@ final class AddAccountSheet: NSObject {
         let footer = horizontal([flexibleSpace(), cancelButton], spacing: 8)
         footer.alignment = .centerY
 
-        let root = vertical([headerRow, saveCard, importCard, exportCard, feedback, footer], spacing: 10)
+        let root = vertical([headerRow, saveCard, transferSection, feedback, footer], spacing: 10)
         root.detachesHiddenViews = true
         let surface = SheetVisualEffectView()
         let content = fixedPage(root)
@@ -323,18 +329,34 @@ final class AddAccountSheet: NSObject {
         surface.layoutSubtreeIfNeeded()
     }
 
-    private func applyAutoScanLinkStyle() {
-        let label = L10n.t("add_account.auto_scan_btn", fallback: "自动扫描")
-        autoScanButton.title = label
-        autoScanButton.attributedTitle = NSAttributedString(
-            string: label,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
-                .foregroundColor: Design.blue
-            ]
+    func buildImportMenu() -> NSMenu {
+        let menu = NSMenu()
+        let fileItem = NSMenuItem(
+            title: L10n.t("add_account.import_choose_any", fallback: "选择文件或文件夹…"),
+            action: #selector(importFromJson),
+            keyEquivalent: ""
         )
-        autoScanButton.contentTintColor = Design.blue
-        autoScanButton.setAccessibilityLabel(L10n.t("add_account.auto_scan_a11y", fallback: "自动扫描本机常见工具账号目录"))
+        fileItem.target = self
+        fileItem.image = NSImage(systemSymbolName: "doc.badge.plus", accessibilityDescription: nil)
+        menu.addItem(fileItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let scanItem = NSMenuItem(
+            title: L10n.t("add_account.auto_scan_btn", fallback: "自动扫描本机目录…"),
+            action: #selector(autoScanLocalAccounts),
+            keyEquivalent: ""
+        )
+        scanItem.target = self
+        scanItem.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+        menu.addItem(scanItem)
+        return menu
+    }
+
+    @objc func showImportMenu(_ sender: NSButton) {
+        guard !isClosed, sender.isEnabled else { return }
+        let menu = buildImportMenu()
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
     }
 
     private func syncLocalizedChrome() {
@@ -344,17 +366,17 @@ final class AddAccountSheet: NSObject {
         headerTitleLabel.stringValue = title
         saveCurrentTitleLabel.stringValue = L10n.t("add_account.current_card_title", fallback: "当前 Antigravity 账号")
         saveCurrentSubLabel.stringValue = L10n.t("add_account.save_current_sub", fallback: "导入当前 Antigravity 登录账号")
+        transferSectionLabel.stringValue = L10n.t("add_account.transfer_section", fallback: "备份与迁移")
         importJsonTitleLabel.stringValue = L10n.t("add_account.import_json_title", fallback: "导入账号")
-        importJsonSubLabel.stringValue = L10n.t("add_account.import_json_sub", fallback: "支持导入 GravityBox 备份文件、单账号 JSON 或账号文件夹")
+        importJsonSubLabel.stringValue = L10n.t("add_account.import_json_sub", fallback: "导入 JSON 备份与文件夹，或自动扫描其他工具的本机账号")
         exportTitleLabel.stringValue = L10n.t("add_account.export_title", fallback: "导出账号")
         exportSubLabel.stringValue = accountCount > 0
             ? L10n.t("add_account.export_sub", ["count": accountCount], fallback: "将已保存的 \(accountCount) 个账号导出为 JSON 文件（含登录凭据，请妥善保管）")
             : L10n.t("add_account.export_sub_empty", fallback: "暂无已保存账号，添加账号后可导出为 JSON 备份")
         currentButton.title = L10n.t("add_account.save_current", fallback: "保存当前账号")
         currentButton.setAccessibilityLabel(currentButton.title)
-        importJsonButton.title = L10n.t("add_account.import_json_btn", fallback: "选择文件…")
+        importJsonButton.title = L10n.t("add_account.import_menu_btn", fallback: "导入")
         importJsonButton.setAccessibilityLabel(L10n.t("add_account.import_json_title", fallback: "导入账号"))
-        applyAutoScanLinkStyle()
         exportButton.title = L10n.t("add_account.export_btn", fallback: "导出文件…")
         exportButton.setAccessibilityLabel(L10n.t("accounts.a11y.export_backup", fallback: "导出全部已保存账号为 JSON 文件"))
         cancelButton.title = L10n.t("common.cancel", fallback: "取消")
@@ -394,8 +416,6 @@ final class AddAccountSheet: NSObject {
         resizeSheetToFit()
         currentButton.isEnabled = !value
         importJsonButton.isEnabled = !value
-        autoScanButton.isEnabled = !value
-        autoScanButton.alphaValue = value ? 0.45 : 1.0
         exportButton.isEnabled = !value && accountCount > 0
         spinner.isHidden = !value
         if value {
