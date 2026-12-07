@@ -84,7 +84,8 @@ test('I06: 真实仓库 dry-run 只把无对应文件的 js 当孤儿（engine.j
   assert.ok(plan.expected.includes('ipc-idempotency.js'));
   assert.ok(!plan.orphans.includes('engine.js'), 'engine.js 是 copy-runtime 产物，不能当孤儿');
   assert.ok(!plan.orphans.includes('hud-runtime.js'), 'hud-runtime.js 是 copy-runtime 产物，不能当孤儿');
-  assert.deepEqual(GENERATED_DIST_FILES, ['engine.js', 'hud-runtime.js']);
+  assert.ok(!plan.orphans.includes('workspace-runtime.js'), 'workspace-runtime.js 是 copy-runtime 产物，不能当孤儿');
+  assert.deepEqual(GENERATED_DIST_FILES, ['engine.js', 'hud-runtime.js', 'workspace-runtime.js']);
   // 历史孤儿 client-sync.js：clean 之后应不再出现；仍存在时必须被识别。
   if (existsSync(join(repo, 'dist', 'client-sync.js'))) assert.deepEqual(plan.orphans, ['client-sync.js']);
   else assert.deepEqual(plan.orphans, []);
