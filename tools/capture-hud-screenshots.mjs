@@ -11,7 +11,7 @@ import { TEST_CHROME_PATH } from './setup-test-browser.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, '..');
-const defaultOutDir = join(root, 'assets', 'screenshots');
+const defaultOutDir = join(root, 'assets', 'screenshots', 'hud');
 
 function resolveChromeBinary() {
   const candidates = [

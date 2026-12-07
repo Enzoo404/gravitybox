@@ -33,8 +33,8 @@
 
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en-hero-dark.png" />
-    <img src="assets/screenshots/en-hero.png" alt="GravityBox Native Console and Menu Bar Floating Panel" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
+    <img src="assets/screenshots/macos/" alt="GravityBox Native Console and Menu Bar Floating Panel" width="100%" />
   </picture>
   <sub><em>macOS native console &amp; menu bar panel (Swift 6 / AppKit, Light &amp; Dark) — Windows x64 ships a feature-parity Tauri 2 / React console &amp; tray panel</em><br /><a href="#install--platforms">Install: Homebrew · Scoop · Releases ↓</a></sub>
 </div>
@@ -70,8 +70,8 @@
 
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en-hud-dark.png" />
-    <img src="assets/screenshots/en-hud.png" alt="In-IDE Telemetry HUD and Token Usage Popover" width="94%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/" />
+    <img src="assets/screenshots/hud/" alt="In-IDE Telemetry HUD and Token Usage Popover" width="94%" />
   </picture>
 </div>
 
@@ -79,8 +79,8 @@
 
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en-hud-capsules-dark.png" />
-    <img src="assets/screenshots/en-hud-capsules.png" alt="Close-up of the three always-on HUD capsules" width="82%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/" />
+    <img src="assets/screenshots/hud/" alt="Close-up of the three always-on HUD capsules" width="82%" />
   </picture>
 </div>
 
@@ -97,22 +97,22 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
     <td width="33.3%" align="center">
       <b>Session Stats</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en-hud-card-session-dark.png" />
-        <img src="assets/screenshots/en-hud-card-session.png" alt="Session Stats Popover" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/" />
+        <img src="assets/screenshots/hud/" alt="Session Stats Popover" width="100%" />
       </picture>
     </td>
     <td width="33.3%" align="center">
       <b>Token Usage</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en-hud-card-tokens-dark.png" />
-        <img src="assets/screenshots/en-hud-card-tokens.png" alt="Token Usage Popover" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/" />
+        <img src="assets/screenshots/hud/" alt="Token Usage Popover" width="100%" />
       </picture>
     </td>
     <td width="33.3%" align="center">
       <b>Current Context</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en-hud-card-context-dark.png" />
-        <img src="assets/screenshots/en-hud-card-context.png" alt="Current Context Popover with Prior Model Context" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/" />
+        <img src="assets/screenshots/hud/" alt="Current Context Popover with Prior Model Context" width="100%" />
       </picture>
     </td>
   </tr>
@@ -138,15 +138,15 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
     <td width="50%" align="center">
       <b>Overview</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en-dark-overview.png" />
-        <img src="assets/screenshots/en-overview.png" alt="GravityBox Overview" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
+        <img src="assets/screenshots/macos/" alt="GravityBox Overview" width="100%" />
       </picture>
     </td>
     <td width="50%" align="center">
       <b>Accounts</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en-dark-accounts.png" />
-        <img src="assets/screenshots/en-accounts.png" alt="GravityBox Accounts" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
+        <img src="assets/screenshots/macos/" alt="GravityBox Accounts" width="100%" />
       </picture>
     </td>
   </tr>
@@ -154,15 +154,15 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
     <td width="50%" align="center">
       <b>Usage &amp; API Cost</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en-dark-usage.png" />
-        <img src="assets/screenshots/en-usage.png" alt="GravityBox Usage" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
+        <img src="assets/screenshots/macos/" alt="GravityBox Usage" width="100%" />
       </picture>
     </td>
     <td width="50%" align="center">
       <b>Settings</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en-dark-settings.png" />
-        <img src="assets/screenshots/en-settings.png" alt="GravityBox Settings" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
+        <img src="assets/screenshots/macos/" alt="GravityBox Settings" width="100%" />
       </picture>
     </td>
   </tr>
@@ -176,22 +176,22 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
     <td width="33.3%" align="center">
       <b>Menu Bar · Usage</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en-dark-menubar.png" />
-        <img src="assets/screenshots/en-menubar.png" alt="Menu Bar Usage" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
+        <img src="assets/screenshots/macos/" alt="Menu Bar Usage" width="100%" />
       </picture>
     </td>
     <td width="33.3%" align="center">
       <b>Menu Bar · Quota</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en-dark-menubar-quota.png" />
-        <img src="assets/screenshots/en-menubar-quota.png" alt="Menu Bar Quota" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
+        <img src="assets/screenshots/macos/" alt="Menu Bar Quota" width="100%" />
       </picture>
     </td>
     <td width="33.3%" align="center">
       <b>Menu Bar · Accounts</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en-dark-menubar-accounts.png" />
-        <img src="assets/screenshots/en-menubar-accounts.png" alt="Menu Bar Accounts" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
+        <img src="assets/screenshots/macos/" alt="Menu Bar Accounts" width="100%" />
       </picture>
     </td>
   </tr>
@@ -199,15 +199,15 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
     <td colspan="2" align="center">
       <b>Storage &amp; Maintenance (Trash + Undo)</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en-dark-maintenance.png" />
-        <img src="assets/screenshots/en-maintenance.png" alt="Storage Maintenance" width="90%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
+        <img src="assets/screenshots/macos/" alt="Storage Maintenance" width="90%" />
       </picture>
     </td>
     <td align="center">
       <b>About &amp; Updates</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en-dark-about.png" />
-        <img src="assets/screenshots/en-about.png" alt="About GravityBox" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
+        <img src="assets/screenshots/macos/" alt="About GravityBox" width="100%" />
       </picture>
     </td>
   </tr>
