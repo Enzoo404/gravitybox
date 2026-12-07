@@ -37,6 +37,7 @@ import {
 } from './account-session-reader.js';
 import {
   importAccountsFromJsonWithHost,
+  importAccountsFromCockpitWithHost,
   exportAccountsBackupWithHost,
   type AccountBackupHost,
 } from './account-backup.js';
@@ -991,6 +992,21 @@ export class AccountsManager {
     expiredWithoutRefreshConfig: number;
   }> {
     return importAccountsFromJsonWithHost(this.createBackupHost(), rawPaths);
+  }
+
+  /**
+   * 自动探测或从指定路径批量导入 antigravity-cockpit 账号凭据
+   */
+  async importAccountsFromCockpit(homeDir: string, customPaths?: unknown): Promise<{
+    found: boolean;
+    searchedPaths: string[];
+    resolvedPaths: string[];
+    imported: number;
+    updated: number;
+    skipped: Array<{ source: string; reason: string }>;
+    expiredWithoutRefreshConfig: number;
+  }> {
+    return importAccountsFromCockpitWithHost(this.createBackupHost(), homeDir, customPaths);
   }
 
   /**

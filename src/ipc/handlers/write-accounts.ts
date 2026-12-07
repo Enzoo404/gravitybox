@@ -40,6 +40,26 @@ export async function handleAccountsWriteCommand(
     return 'replied';
   }
 
+  if (command === 'account_import_cockpit') {
+    const res = await ctx.accountsManager.importAccountsFromCockpit(
+      ctx.homeDir,
+      parsed.paths ?? parsed.files
+    );
+    if (res.imported + res.updated > 0) {
+      await ctx.syncActiveAccountToUsageManager(true).catch(() => {});
+    }
+    reply({
+      ok: true,
+      found: res.found,
+      searchedPaths: res.searchedPaths,
+      imported: res.imported,
+      updated: res.updated,
+      skipped: res.skipped,
+      expiredWithoutRefreshConfig: res.expiredWithoutRefreshConfig,
+    });
+    return 'replied';
+  }
+
   if (command === 'account_export_backup') {
     const res = await ctx.accountsManager.exportAccountsBackup(String(parsed.path ?? ''), parsed.confirmed === true);
     reply({ ok: true, path: res.path, count: res.count });

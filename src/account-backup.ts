@@ -510,3 +510,98 @@ export async function exportAccountsBackupWithHost(
     return { path: resolvedPath, count: exportedAccounts.length };
   });
 }
+
+/**
+ * 解析 antigravity-cockpit 的本地账号凭据路径：
+ * - 若传入自定义路径：支持直接传入 `.antigravity_cockpit` 根目录、`.antigravity_cockpit/accounts` 目录、
+ *   索引文件 `accounts.json`（自动转为同级 `accounts/` 目录）或单个账号/OpenCode JSON 文件；
+ * - 若未传入自定义路径：自动探测 `$HOME/.antigravity_cockpit/accounts`、`$APPDATA/opencode/antigravity-accounts.json`
+ *   以及 `$HOME/.config/opencode/antigravity-accounts.json`。
+ */
+export async function resolveCockpitAccountsPaths(
+  homeDir: string,
+  customPaths?: unknown,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<{ resolvedPaths: string[]; searchedPaths: string[] }> {
+  const candidates: string[] = [];
+  if (Array.isArray(customPaths) && customPaths.length > 0) {
+    for (const raw of customPaths) {
+      if (typeof raw !== 'string' || !raw.trim()) continue;
+      candidates.push(resolve(raw.trim()));
+    }
+  } else {
+    candidates.push(join(homeDir, '.antigravity_cockpit', 'accounts'));
+    const appData = env.APPDATA?.trim();
+    if (appData) {
+      candidates.push(join(appData, 'opencode', 'antigravity-accounts.json'));
+    }
+    candidates.push(join(homeDir, '.config', 'opencode', 'antigravity-accounts.json'));
+  }
+
+  const searchedPaths = Array.from(new Set(candidates));
+  const resolvedSet = new Set<string>();
+
+  for (const candidate of searchedPaths) {
+    const st = await lstat(candidate).catch(() => null);
+    if (!st || st.isSymbolicLink() || !isOwnedByCurrentUser(st)) continue;
+
+    if (st.isDirectory()) {
+      const nestedAccounts = join(candidate, 'accounts');
+      const nestedSt = await lstat(nestedAccounts).catch(() => null);
+      if (nestedSt && nestedSt.isDirectory() && !nestedSt.isSymbolicLink() && isOwnedByCurrentUser(nestedSt)) {
+        resolvedSet.add(nestedAccounts);
+      } else {
+        resolvedSet.add(candidate);
+      }
+      continue;
+    }
+
+    if (st.isFile()) {
+      if (basename(candidate).toLowerCase() === 'accounts.json') {
+        const siblingAccounts = join(dirname(candidate), 'accounts');
+        const siblingSt = await lstat(siblingAccounts).catch(() => null);
+        if (siblingSt && siblingSt.isDirectory() && !siblingSt.isSymbolicLink() && isOwnedByCurrentUser(siblingSt)) {
+          resolvedSet.add(siblingAccounts);
+          continue;
+        }
+      }
+      resolvedSet.add(candidate);
+    }
+  }
+
+  return { resolvedPaths: [...resolvedSet], searchedPaths };
+}
+
+export async function importAccountsFromCockpitWithHost(
+  host: AccountBackupHost,
+  homeDir: string,
+  customPaths?: unknown
+): Promise<{
+  found: boolean;
+  searchedPaths: string[];
+  resolvedPaths: string[];
+  imported: number;
+  updated: number;
+  skipped: Array<{ source: string; reason: string }>;
+  expiredWithoutRefreshConfig: number;
+}> {
+  const { resolvedPaths, searchedPaths } = await resolveCockpitAccountsPaths(homeDir, customPaths);
+  if (resolvedPaths.length === 0) {
+    return {
+      found: false,
+      searchedPaths,
+      resolvedPaths: [],
+      imported: 0,
+      updated: 0,
+      skipped: [],
+      expiredWithoutRefreshConfig: 0,
+    };
+  }
+  const result = await importAccountsFromJsonWithHost(host, resolvedPaths);
+  return {
+    found: true,
+    searchedPaths,
+    resolvedPaths,
+    ...result,
+  };
+}
