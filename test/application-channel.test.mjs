@@ -29,7 +29,11 @@ import { AccountsManager, MockKeychainAdapter, cloudProviderContextFromCommand, 
 import { AccountSwitchService } from '../dist/account-switch.js';
 import { sendBackendRpc, stopBackendChild, waitForBackendReady } from './test-ipc.mjs';
 
-const temporary = async t => { const dir = await mkdtemp(join(tmpdir(), 'gb-channel-')); t.after(() => rm(dir, { recursive: true, force: true })); return dir; };
+const temporary = async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-channel-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  return dir;
+};
 const quota = fraction => ({ models: [], last_updated: 1700000000, is_forbidden: false, model_forwarding_rules: {}, subscription_tier: fraction });
 const account = {
   id: 'fixture',
@@ -146,7 +150,13 @@ test('仅统计正式版与同源 agy CLI 会话库，排除 Insiders、备份�
 });
 
 test('默认汇总桌面端与同源 agy CLI SQLite 用量（含 step 时间戳反查与归档键隔离）', async t => {
-  const outerRoot = await temporary(t);
+  const outerRoot = await mkdtemp(join(tmpdir(), 'gb-channel-'));
+  const managers = [];
+  // node:test 的 t.after 为 FIFO 顺序，必须先关闭全部 UsageStatsManager SQLite Worker 句柄，再清理临时目录（防止 Windows EBUSY）
+  t.after(async () => {
+    await Promise.allSettled(managers.map(m => m.shutdown(2000)));
+    await rm(outerRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
   // 故意把测试目录嵌套在名为 antigravity 的父目录下，验证归档键匹配最深目录段而非外层同名目录
   const geminiDir = join(outerRoot, 'antigravity', 'gemini');
   const stateDir = join(outerRoot, 'state');
@@ -207,7 +217,7 @@ test('默认汇总桌面端与同源 agy CLI SQLite 用量（含 step 时间戳�
   }
 
   const manager = new UsageStatsManager({ geminiDir, stateDir });
-  t.after(() => manager.shutdown(2000));
+  managers.push(manager);
 
   const combined = await manager.getUsageSummary(true);
   assert.equal(combined.databases_scanned, 2);
@@ -221,13 +231,13 @@ test('默认汇总桌面端与同源 agy CLI SQLite 用量（含 step 时间戳�
 
   // 显式过滤单目录可分别隔离桌面端与 CLI
   const desktopOnly = new UsageStatsManager({ geminiDir, stateDir: join(outerRoot, 'state-desktop'), dataDirectoryName: 'antigravity' });
-  t.after(() => desktopOnly.shutdown(2000));
+  managers.push(desktopOnly);
   const desktopSummary = await desktopOnly.getUsageSummary(true);
   assert.equal(desktopSummary.all_time.totals.request_count, 1);
   assert.equal(desktopSummary.all_time.totals.total_tokens, 1500);
 
   const cliOnly = new UsageStatsManager({ geminiDir, stateDir: join(outerRoot, 'state-cli'), dataDirectoryName: 'antigravity-cli' });
-  t.after(() => cliOnly.shutdown(2000));
+  managers.push(cliOnly);
   const cliSummary = await cliOnly.getUsageSummary(true);
   assert.equal(cliSummary.all_time.totals.request_count, 1);
   assert.equal(cliSummary.all_time.totals.total_tokens, 3500);

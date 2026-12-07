@@ -4,9 +4,10 @@
 
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本 (Semantic Versioning)](https://semver.org/lang/zh-CN/)。
 
-## [1.3.2] - 2026-12-06
+## [1.3.2] - 2026-12-07
 
 ### Added
+- **同源 `agy` CLI 本地用量统计接入（PR `#49`，致谢 `@CodingOX` 贡献实现）**：拆分桌面端目标白名单（`ALLOWED_DATA_DIRECTORY_NAMES`）与本地用量目录白名单（`USAGE_DATA_DIRECTORY_NAMES = ['antigravity', 'antigravity-cli']`），默认将 `~/.gemini/antigravity-cli/conversations/*.db` 中的同源 `agy` CLI 用量纳入本地统计并保留单目录隔离过滤；优化 `normalizeArchivedDbKey` 选取最靠近文件名的合法目录段以确保归档键准确落至 `antigravity-cli/<file>`，同时保持桌面端 `language_server` 进程校验、切号前 `.pb` 探针以及 Insiders / 备份 / 旧 IDE / 符号链接排除边界不变（`src/application-target.ts`、`src/usage-scanner.ts`、`src/usage.ts`、`test/application-channel.test.mjs`）。
 - **静默周期配额快照账本（`quota_cycle_snapshots`）**：新增 `src/quota-cycle-snapshots.ts` 及 SQLite 兼容账本表与增量观测钩子（`onLiveQuotaObserved`），在本机与 SSH 实时配额刷新时静默按账号、环境、配额池与周期窗口（`5h` / `weekly` / `daily`）记录周期消耗快照，零额外网络请求且不阻塞主路径（`src/quota-cycle-snapshots.ts`、`src/accounts.ts`、`src/remote-env-coordinator.ts`、`src/usage-ledger-worker.ts`、`src/usage-ledger.ts`、`src/usage.ts`、`test/quota-cycle-snapshots.test.mjs`）。
 - **第三方主力配额池动态品牌识别**：`src/account-quota.ts` 新增 `resolveThirdPartyCoreIdentity`，按当前账号活跃模型与分组描述自动识别并展示 `Claude`、`GPT` 或 `Claude/GPT`，同步联动双端配额条、等效估算弹窗与智能切号监测策略文案（`src/account-quota.ts`、`native/QuotaPresentation.swift`、`windows/app/src/lib/quota.ts`、`assets/i18n/`）。
 
