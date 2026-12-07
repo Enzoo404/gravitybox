@@ -676,7 +676,7 @@ pub fn set_window_dark_mode(window: WebviewWindow, is_dark: bool) -> String {
             }
         }
         let is_tray = window.label() == "tray";
-        crate::apply_windows_backdrop(&window, is_tray).to_string()
+        crate::apply_windows_backdrop_for_theme(&window, is_tray, is_dark).to_string()
     }
     #[cfg(not(windows))]
     {

@@ -212,33 +212,33 @@
 
 /* Native Win11 Mica / Acrylic unified frosted canvas overrides (only active when DWM backdrop succeeds) */
 [data-backdrop="mica"][data-theme="light"] {
-  --shell-bg: rgba(246, 248, 252, 0.30);
-  --sidebar-bg: transparent;
-  --content-depth-tint: rgba(255, 255, 255, 0.055);
-  --card: rgba(255, 255, 255, 0.68);
-  --card-hover: rgba(255, 255, 255, 0.78);
-  --surface: rgba(255, 255, 255, 0.68);
-  --sticky-header-bg: rgba(244, 248, 253, 0.56);
+  --shell-bg: rgba(242, 246, 252, 0.88);
+  --sidebar-bg: rgba(235, 240, 249, 0.84);
+  --content-depth-tint: rgba(255, 255, 255, 0.08);
+  --card: rgba(255, 255, 255, 0.92);
+  --card-hover: rgba(255, 255, 255, 0.97);
+  --surface: rgba(255, 255, 255, 0.92);
+  --sticky-header-bg: rgba(242, 246, 252, 0.88);
 }
 
 [data-backdrop="mica"][data-theme="dark"] {
-  --shell-bg: rgba(20, 23, 30, 0.28);
-  --sidebar-bg: transparent;
-  --content-depth-tint: rgba(0, 0, 0, 0.055);
-  --card: rgba(14, 17, 24, 0.34);
-  --card-hover: rgba(18, 22, 31, 0.44);
-  --surface: rgba(14, 17, 24, 0.34);
-  --sticky-header-bg: rgba(18, 22, 30, 0.46);
+  --shell-bg: rgba(24, 27, 34, 0.88);
+  --sidebar-bg: rgba(18, 21, 28, 0.84);
+  --content-depth-tint: rgba(0, 0, 0, 0.08);
+  --card: rgba(34, 38, 48, 0.82);
+  --card-hover: rgba(42, 47, 59, 0.88);
+  --surface: rgba(34, 38, 48, 0.82);
+  --sticky-header-bg: rgba(24, 27, 34, 0.88);
 }
 
 [data-backdrop="acrylic"][data-theme="light"] {
-  --tray-bg: rgba(242, 244, 248, 0.62);
-  --tray-card: rgba(255, 255, 255, 0.76);
+  --tray-bg: rgba(242, 244, 248, 0.90);
+  --tray-card: rgba(255, 255, 255, 0.92);
 }
 
 [data-backdrop="acrylic"][data-theme="dark"] {
-  --tray-bg: rgba(30, 30, 36, 0.62);
-  --tray-card: rgba(255, 255, 255, 0.085);
+  --tray-bg: rgba(28, 30, 36, 0.90);
+  --tray-card: rgba(255, 255, 255, 0.12);
 }
 
 @media (prefers-reduced-transparency: reduce) {
