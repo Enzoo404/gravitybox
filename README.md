@@ -33,8 +33,8 @@
 
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-    <img src="assets/screenshots/macos/" alt="GravityBox Native Console and Menu Bar Floating Panel" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/en-hero-dark.png" />
+    <img src="assets/screenshots/macos/en-hero.png" alt="GravityBox Native Console and Menu Bar Floating Panel" width="100%" />
   </picture>
   <sub><em>macOS native console &amp; menu bar panel (Swift 6 / AppKit, Light &amp; Dark) — Windows x64 ships a feature-parity Tauri 2 / React console &amp; tray panel</em><br /><a href="#install--platforms">Install: Homebrew · Scoop · Releases ↓</a></sub>
 </div>
@@ -59,8 +59,8 @@
 | :--- | :--- |
 | **In-IDE Telemetry HUD** | Embeds a native-themed 3-capsule toolbar below every chat composer (including BTW side panes) displaying turn duration, `tok/s`, total tokens, KV cache hit rate, compactions, and live context fill—with upward breakdown popovers. |
 | **5h &amp; Weekly Quota Clarity** | Reads real-time **5-Hour**, **Weekly**, and standalone high-tier pools directly from local or SSH `language_server` processes (zero cloud API polling), with **Manual Only** zero-background mode and **Standby Advisor**. |
-| **API Cost, Speed &amp; Effort Analytics** | Read-only SQLite ledger tracks **Est. API Cost** (plus optional live pricing sync), weighted **Output Speed** (`tok/s`), **By Model \| By Effort** breakdowns, official **5h / Weekly Quota Cycle** filters, **100% Quota Value** estimates, natural calendar presets, and JSON/CSV exportable **Request Logs** (#35). |
-| **Safe Account Switching &amp; Masking** | Capture live sessions, batch-import/export JSON, sync `agy` CLI tokens, redact names and emails with one hotkey (`⇧⌘M` / `Ctrl+Shift+M`), and switch cleanly via 4-phase atomic rollback and graceful relaunch. |
+| **API Cost, Speed &amp; Effort Analytics** | Read-only SQLite ledger (covering both Antigravity desktop &amp; same-origin `agy` CLI sessions, `#49`) tracks **Est. API Cost** (plus optional live pricing sync), weighted **Output Speed** (`tok/s`), **By Model \| By Effort** breakdowns, official **5h / Weekly Quota Cycle** filters, **100% Quota Value** estimates, natural calendar presets, and JSON/CSV exportable **Request Logs** (`#35`). |
+| **Safe Account Switching &amp; Masking** | Capture live sessions, batch-import/export JSON or auto-scan local third-party Antigravity tool credentials (`#51`), sync `agy` CLI tokens, redact names and emails with one hotkey (`⇧⌘M` / `Ctrl+Shift+M`), and switch cleanly via 4-phase atomic rollback and graceful relaunch. |
 | **Proxy Forwarding (No TUN) &amp; Storage Trim** | Inject system or manual `http(s)://` proxies into Antigravity without TUN mode (plus shell-override alerts), and move allowlisted runtime caches safely to Trash or Recycle Bin with one-click undo. |
 | **SSH Remote &amp; Unified Ledger** | Extends the live HUD, read-only per-host quotas, and incremental usage sync to Antigravity `2.33.0+` SSH remote windows over local CDP—without spawning external `ssh` processes. |
 
@@ -70,8 +70,8 @@
 
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/" />
-    <img src="assets/screenshots/hud/" alt="In-IDE Telemetry HUD and Token Usage Popover" width="94%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/en-hud-dark.png" />
+    <img src="assets/screenshots/hud/en-hud.png" alt="In-IDE Telemetry HUD and Token Usage Popover" width="94%" />
   </picture>
 </div>
 
@@ -79,8 +79,8 @@
 
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/" />
-    <img src="assets/screenshots/hud/" alt="Close-up of the three always-on HUD capsules" width="82%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/en-hud-capsules-dark.png" />
+    <img src="assets/screenshots/hud/en-hud-capsules.png" alt="Close-up of the three always-on HUD capsules" width="82%" />
   </picture>
 </div>
 
@@ -97,22 +97,22 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
     <td width="33.3%" align="center">
       <b>Session Stats</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/" />
-        <img src="assets/screenshots/hud/" alt="Session Stats Popover" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/en-hud-card-session-dark.png" />
+        <img src="assets/screenshots/hud/en-hud-card-session.png" alt="Session Stats Popover" width="100%" />
       </picture>
     </td>
     <td width="33.3%" align="center">
       <b>Token Usage</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/" />
-        <img src="assets/screenshots/hud/" alt="Token Usage Popover" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/en-hud-card-tokens-dark.png" />
+        <img src="assets/screenshots/hud/en-hud-card-tokens.png" alt="Token Usage Popover" width="100%" />
       </picture>
     </td>
     <td width="33.3%" align="center">
       <b>Current Context</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/" />
-        <img src="assets/screenshots/hud/" alt="Current Context Popover with Prior Model Context" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/en-hud-card-context-dark.png" />
+        <img src="assets/screenshots/hud/en-hud-card-context.png" alt="Current Context Popover with Prior Model Context" width="100%" />
       </picture>
     </td>
   </tr>
@@ -138,15 +138,15 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
     <td width="50%" align="center">
       <b>Overview</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-        <img src="assets/screenshots/macos/" alt="GravityBox Overview" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/en-dark-overview.png" />
+        <img src="assets/screenshots/macos/en-overview.png" alt="GravityBox Overview" width="100%" />
       </picture>
     </td>
     <td width="50%" align="center">
       <b>Accounts</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-        <img src="assets/screenshots/macos/" alt="GravityBox Accounts" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/en-dark-accounts.png" />
+        <img src="assets/screenshots/macos/en-accounts.png" alt="GravityBox Accounts" width="100%" />
       </picture>
     </td>
   </tr>
@@ -154,15 +154,15 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
     <td width="50%" align="center">
       <b>Usage &amp; API Cost</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-        <img src="assets/screenshots/macos/" alt="GravityBox Usage" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/en-dark-usage.png" />
+        <img src="assets/screenshots/macos/en-usage.png" alt="GravityBox Usage" width="100%" />
       </picture>
     </td>
     <td width="50%" align="center">
       <b>Settings</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-        <img src="assets/screenshots/macos/" alt="GravityBox Settings" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/en-dark-settings.png" />
+        <img src="assets/screenshots/macos/en-settings.png" alt="GravityBox Settings" width="100%" />
       </picture>
     </td>
   </tr>
@@ -176,22 +176,22 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
     <td width="33.3%" align="center">
       <b>Menu Bar · Usage</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-        <img src="assets/screenshots/macos/" alt="Menu Bar Usage" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/en-dark-menubar.png" />
+        <img src="assets/screenshots/macos/en-menubar.png" alt="Menu Bar Usage" width="100%" />
       </picture>
     </td>
     <td width="33.3%" align="center">
       <b>Menu Bar · Quota</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-        <img src="assets/screenshots/macos/" alt="Menu Bar Quota" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/en-dark-menubar-quota.png" />
+        <img src="assets/screenshots/macos/en-menubar-quota.png" alt="Menu Bar Quota" width="100%" />
       </picture>
     </td>
     <td width="33.3%" align="center">
       <b>Menu Bar · Accounts</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-        <img src="assets/screenshots/macos/" alt="Menu Bar Accounts" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/en-dark-menubar-accounts.png" />
+        <img src="assets/screenshots/macos/en-menubar-accounts.png" alt="Menu Bar Accounts" width="100%" />
       </picture>
     </td>
   </tr>
@@ -199,15 +199,15 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
     <td colspan="2" align="center">
       <b>Storage &amp; Maintenance (Trash + Undo)</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-        <img src="assets/screenshots/macos/" alt="Storage Maintenance" width="90%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/en-dark-maintenance.png" />
+        <img src="assets/screenshots/macos/en-maintenance.png" alt="Storage Maintenance" width="90%" />
       </picture>
     </td>
     <td align="center">
       <b>About &amp; Updates</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-        <img src="assets/screenshots/macos/" alt="About GravityBox" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/en-dark-about.png" />
+        <img src="assets/screenshots/macos/en-about.png" alt="About GravityBox" width="100%" />
       </picture>
     </td>
   </tr>
@@ -357,7 +357,7 @@ Open-source builds are ad-hoc signed / unsigned rather than commercially notariz
 
 See [`CONTRIBUTING.md`](./CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md), [`SECURITY.md`](./SECURITY.md), and [`CHANGELOG.md`](./CHANGELOG.md). Feedback is welcome via [GitHub Issues](https://github.com/Enzoo404/gravitybox/issues).
 
-**Acknowledgements**: Contributors `@Agonie0v0`, `@lvyandev`, `@dysonkai`, `@Allenbayern`, `@willingning-coder`, `@YangFuting`, `@MongoRolls`, `@CodingOX`, and everyone in [`CHANGELOG.md`](./CHANGELOG.md) · Community support from [LINUX DO](https://linux.do/).
+**Acknowledgements**: Contributors `@Agonie0v0`, `@lvyandev`, `@dysonkai`, `@Allenbayern`, `@willingning-coder`, `@YangFuting`, `@MongoRolls`, `@CodingOX`, `@wjf2016`, and everyone in [`CHANGELOG.md`](./CHANGELOG.md) · Community support from [LINUX DO](https://linux.do/).
 
 <p align="center">
   <sub>Released under the <a href="./LICENSE">MIT License</a> · Third-party notices in <a href="./THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a> · Not affiliated with or endorsed by Google, Apple, or Microsoft.</sub>

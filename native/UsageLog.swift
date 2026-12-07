@@ -716,15 +716,17 @@ private final class BorderlessSearchFieldCell: NSSearchFieldCell {
         return NSRect(x: textMinX, y: textY, width: textMaxX - textMinX, height: textHeight)
     }
 
-    override func drawingRect(forBounds rect: NSRect) -> NSRect {
-        searchTextRect(forBounds: rect)
-    }
-
     override func edit(withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?, event: NSEvent?) {
+        if let tv = textObj as? NSTextView {
+            tv.drawsBackground = false
+        }
         super.edit(withFrame: searchTextRect(forBounds: rect), in: controlView, editor: textObj, delegate: delegate, event: event)
     }
 
     override func select(withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?, start selStart: Int, length selLength: Int) {
+        if let tv = textObj as? NSTextView {
+            tv.drawsBackground = false
+        }
         super.select(withFrame: searchTextRect(forBounds: rect), in: controlView, editor: textObj, delegate: delegate, start: selStart, length: selLength)
     }
 }

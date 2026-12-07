@@ -33,8 +33,8 @@
 
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-    <img src="assets/screenshots/macos/" alt="GravityBox 主控制台与常驻菜单栏浮窗" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/hero-dark.png" />
+    <img src="assets/screenshots/macos/hero.png" alt="GravityBox 主控制台与常驻菜单栏浮窗" width="100%" />
   </picture>
   <sub><em>macOS 原生主控制台与菜单栏浮窗（Swift 6 / AppKit，跟随深浅色模式）— Windows x64 端提供功能对等的 Tauri 2 / React 控制台与系统托盘浮窗</em><br /><a href="#安装与平台">安装方式：Homebrew · Scoop · Releases ↓</a></sub>
 </div>
@@ -98,11 +98,11 @@
     </tr>
     <tr>
       <td><b>切号与脱敏</b></td>
-      <td>支持一键保存当前会话、JSON 批量导入导出、同源 <code>agy</code> CLI 凭据同步、<code>⇧⌘M</code> / <code>Ctrl+Shift+M</code> 一键界面脱敏（覆盖卡片/弹窗/报错/Toast），以及四阶段原子切号、删号快照清理与无强杀安全重启。</td>
+      <td>支持一键保存当前会话、JSON 批量导入导出、自动扫描导入本机第三方工具账号凭据（<code>#51</code>）、同源 <code>agy</code> CLI 凭据同步、<code>⇧⌘M</code> / <code>Ctrl+Shift+M</code> 一键界面脱敏（覆盖卡片/弹窗/报错/Toast），以及四阶段原子切号、删号快照清理与无强杀安全重启。</td>
     </tr>
     <tr>
       <td><b>费用与速率</b></td>
-      <td>只读 SQLite 账本核算等效 API 费用（可选同步公开定价表），支持区间加权输出速率（<code>tok/s</code>）、<b>「按模型｜按思考档」</b> 模型明细切换、官方 <b>5h / 本周配额周期</b> 筛选与 <b>100% 满额等效估算</b>、自然日历预设及 JSON/CSV 请求明细导出（<code>#35</code>）。</td>
+      <td>只读 SQLite 账本（覆盖桌面端与同源 <code>agy</code> CLI 会话，<code>#49</code>）核算等效 API 费用（可选同步公开定价表），支持区间加权输出速率（<code>tok/s</code>）、<b>「按模型｜按思考档」</b> 模型明细切换、官方 <b>5h / 本周配额周期</b> 筛选与 <b>100% 满额等效估算</b>、自然日历预设及 JSON/CSV 请求明细导出（<code>#35</code>）。</td>
     </tr>
     <tr>
       <td><b>免 TUN 代理</b></td>
@@ -121,8 +121,8 @@
 
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/" />
-    <img src="assets/screenshots/hud/" alt="IDE 对话状态栏与向上展开卡片" width="94%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/hud-dark.png" />
+    <img src="assets/screenshots/hud/hud.png" alt="IDE 对话状态栏与向上展开卡片" width="94%" />
   </picture>
 </div>
 
@@ -130,8 +130,8 @@
 
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/" />
-    <img src="assets/screenshots/hud/" alt="IDE 输入框下方三枚常驻 HUD 胶囊特写" width="82%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/hud-capsules-dark.png" />
+    <img src="assets/screenshots/hud/hud-capsules.png" alt="IDE 输入框下方三枚常驻 HUD 胶囊特写" width="82%" />
   </picture>
 </div>
 
@@ -148,22 +148,22 @@
     <td width="33.3%" align="center">
       <b>对话统计</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/" />
-        <img src="assets/screenshots/hud/" alt="对话统计明细卡片" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/hud-card-session-dark.png" />
+        <img src="assets/screenshots/hud/hud-card-session.png" alt="对话统计明细卡片" width="100%" />
       </picture>
     </td>
     <td width="33.3%" align="center">
       <b>Token 用量</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/" />
-        <img src="assets/screenshots/hud/" alt="Token 用量明细卡片" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/hud-card-tokens-dark.png" />
+        <img src="assets/screenshots/hud/hud-card-tokens.png" alt="Token 用量明细卡片" width="100%" />
       </picture>
     </td>
     <td width="33.3%" align="center">
       <b>当前上下文</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/" />
-        <img src="assets/screenshots/hud/" alt="当前上下文与曾用模型上下文卡片" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hud/hud-card-context-dark.png" />
+        <img src="assets/screenshots/hud/hud-card-context.png" alt="当前上下文与曾用模型上下文卡片" width="100%" />
       </picture>
     </td>
   </tr>
@@ -189,15 +189,15 @@
     <td width="50%" align="center">
       <b>总览</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-        <img src="assets/screenshots/macos/" alt="GravityBox 总览看板" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/dark-overview.png" />
+        <img src="assets/screenshots/macos/overview.png" alt="GravityBox 总览看板" width="100%" />
       </picture>
     </td>
     <td width="50%" align="center">
       <b>账号</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-        <img src="assets/screenshots/macos/" alt="GravityBox 账号管理" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/dark-accounts.png" />
+        <img src="assets/screenshots/macos/accounts.png" alt="GravityBox 账号管理" width="100%" />
       </picture>
     </td>
   </tr>
@@ -205,15 +205,15 @@
     <td width="50%" align="center">
       <b>用量与费用</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-        <img src="assets/screenshots/macos/" alt="GravityBox 用量明细" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/dark-usage.png" />
+        <img src="assets/screenshots/macos/usage.png" alt="GravityBox 用量明细" width="100%" />
       </picture>
     </td>
     <td width="50%" align="center">
       <b>设置</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-        <img src="assets/screenshots/macos/" alt="GravityBox 偏好设置" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/dark-settings.png" />
+        <img src="assets/screenshots/macos/settings.png" alt="GravityBox 偏好设置" width="100%" />
       </picture>
     </td>
   </tr>
@@ -227,22 +227,22 @@
     <td width="33.3%" align="center">
       <b>菜单栏 · 用量</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-        <img src="assets/screenshots/macos/" alt="菜单栏用量浮窗" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/dark-menubar.png" />
+        <img src="assets/screenshots/macos/menubar.png" alt="菜单栏用量浮窗" width="100%" />
       </picture>
     </td>
     <td width="33.3%" align="center">
       <b>菜单栏 · 配额</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-        <img src="assets/screenshots/macos/" alt="菜单栏配额浮窗" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/dark-menubar-quota.png" />
+        <img src="assets/screenshots/macos/menubar-quota.png" alt="菜单栏配额浮窗" width="100%" />
       </picture>
     </td>
     <td width="33.3%" align="center">
       <b>菜单栏 · 账号</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-        <img src="assets/screenshots/macos/" alt="菜单栏账号浮窗" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/dark-menubar-accounts.png" />
+        <img src="assets/screenshots/macos/menubar-accounts.png" alt="菜单栏账号浮窗" width="100%" />
       </picture>
     </td>
   </tr>
@@ -250,15 +250,15 @@
     <td colspan="2" align="center">
       <b>存储与维护（废纸篓清理与原位还原）</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-        <img src="assets/screenshots/macos/" alt="存储与维护弹窗" width="90%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/dark-maintenance.png" />
+        <img src="assets/screenshots/macos/maintenance.png" alt="存储与维护弹窗" width="90%" />
       </picture>
     </td>
     <td align="center">
       <b>关于与更新</b><br /><br />
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/" />
-        <img src="assets/screenshots/macos/" alt="关于与更新" width="100%" />
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/dark-about.png" />
+        <img src="assets/screenshots/macos/about.png" alt="关于与更新" width="100%" />
       </picture>
     </td>
   </tr>
@@ -437,7 +437,7 @@ GravityBox 仅通过本机回环（`127.0.0.1`）CDP 隔离世界在运行期完
 
 请阅读 [`CONTRIBUTING.md`](./CONTRIBUTING.md)、[`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md)、[`SECURITY.md`](./SECURITY.md) 与 [`CHANGELOG.md`](./CHANGELOG.md)，欢迎在 [GitHub Issues](https://github.com/Enzoo404/gravitybox/issues) 提交讨论。
 
-**致谢**：贡献者 `@Agonie0v0`、`@lvyandev`、`@dysonkai`、`@Allenbayern`、`@willingning-coder`、`@YangFuting`、`@MongoRolls`、`@CodingOX` 及 [`CHANGELOG.md`](./CHANGELOG.md) 中所有参与共建的开发者 · 感谢 [LINUX DO](https://linux.do/) 社区提供技术交流与开源分享平台。
+**致谢**：贡献者 `@Agonie0v0`、`@lvyandev`、`@dysonkai`、`@Allenbayern`、`@willingning-coder`、`@YangFuting`、`@MongoRolls`、`@CodingOX`、`@wjf2016` 及 [`CHANGELOG.md`](./CHANGELOG.md) 中所有参与共建的开发者 · 感谢 [LINUX DO](https://linux.do/) 社区提供技术交流与开源分享平台。
 
 <p align="center">
   <sub>基于 <a href="./LICENSE">MIT License</a> 开源 · 第三方许可见 <a href="./THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a> · 与 Google、Apple 或 Microsoft 官方无从属或背书关系。</sub>

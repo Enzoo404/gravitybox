@@ -863,37 +863,29 @@ final class DesignTextCell: NSTextFieldCell {
     override func draw(withFrame rect: NSRect, in view: NSView) {
         let focused = (view as? NSTextField)?.currentEditor() != nil
         drawInput(rect, focused: focused)
-        let currentText = ((view as? NSTextField)?.currentEditor()?.string) ?? stringValue
-        if focused && !currentText.isEmpty { return }
-        let style = NSMutableParagraphStyle()
-        style.alignment = alignment
-        style.lineBreakMode = .byTruncatingTail
-        let display = currentText.isEmpty ? (placeholderString ?? "") : currentText
-        guard !display.isEmpty else { return }
-        let color: NSColor = currentText.isEmpty ? Design.secondary : (isEnabled ? NSColor.labelColor : Design.secondary)
-        (display as NSString).draw(in: drawingRect(forBounds: rect), withAttributes: [
-            .font: font ?? .systemFont(ofSize: 12),
-            .foregroundColor: color,
-            .paragraphStyle: style
-        ])
+        // Focused state is rendered exclusively by the AppKit field editor (including empty placeholder
+        // on macOS 14+); never draw a second text/placeholder layer underneath.
+        guard !focused else { return }
+        textColor = isEnabled ? NSColor.labelColor : Design.secondary
+        super.drawInterior(withFrame: rect, in: view)
     }
     override func edit(withFrame rect: NSRect, in view: NSView, editor: NSText, delegate: Any?, event: NSEvent?) {
-        let textRect = drawingRect(forBounds: rect)
+        let textRect = inputTextRect(rect, font: font)
         editor.alignment = alignment
         if let tv = editor as? NSTextView {
             tv.drawsBackground = false
             tv.textContainerInset = .zero
-            tv.textContainer?.lineFragmentPadding = 0
+            tv.textContainer?.lineFragmentPadding = 2
         }
         super.edit(withFrame: textRect, in: view, editor: editor, delegate: delegate, event: event)
     }
     override func select(withFrame rect: NSRect, in view: NSView, editor: NSText, delegate: Any?, start: Int, length: Int) {
-        let textRect = drawingRect(forBounds: rect)
+        let textRect = inputTextRect(rect, font: font)
         editor.alignment = alignment
         if let tv = editor as? NSTextView {
             tv.drawsBackground = false
             tv.textContainerInset = .zero
-            tv.textContainer?.lineFragmentPadding = 0
+            tv.textContainer?.lineFragmentPadding = 2
         }
         super.select(withFrame: textRect, in: view, editor: editor, delegate: delegate, start: start, length: length)
     }

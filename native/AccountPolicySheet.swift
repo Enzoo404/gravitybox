@@ -5,35 +5,40 @@ private final class PolicyNumberCell: NSTextFieldCell {
     private func textRect(_ rect: NSRect) -> NSRect {
         let font = font ?? .systemFont(ofSize: 12)
         let height = ceil(font.ascender - font.descender + font.leading)
-        return NSRect(x: rect.minX+8, y: rect.midY-height/2, width: max(0, rect.width-16), height: height)
+        return NSRect(x: rect.minX + 8, y: rect.midY - height / 2, width: max(0, rect.width - 16), height: height)
+    }
+    override func drawingRect(forBounds theRect: NSRect) -> NSRect {
+        textRect(theRect)
+    }
+    override func titleRect(forBounds theRect: NSRect) -> NSRect {
+        textRect(theRect)
     }
     override func draw(withFrame rect: NSRect, in view: NSView) {
         let focused = (view as? NSTextField)?.currentEditor() != nil
         drawInput(rect, focused: focused)
         guard !focused else { return }
-        let style = NSMutableParagraphStyle(); style.alignment = alignment
-        (stringValue as NSString).draw(in: textRect(rect), withAttributes: [
-            .font: font ?? NSFont.systemFont(ofSize: 12),
-            .foregroundColor: isEnabled ? NSColor.labelColor : Design.secondary, .paragraphStyle: style
-        ])
+        textColor = isEnabled ? NSColor.labelColor : Design.secondary
+        super.drawInterior(withFrame: rect, in: view)
     }
     override func edit(withFrame rect: NSRect, in view: NSView, editor: NSText, delegate: Any?, event: NSEvent?) {
+        let tr = textRect(rect)
         editor.alignment = alignment
         if let tv = editor as? NSTextView {
             tv.drawsBackground = false
             tv.textContainerInset = .zero
-            tv.textContainer?.lineFragmentPadding = 0
+            tv.textContainer?.lineFragmentPadding = 2
         }
-        super.edit(withFrame: textRect(rect), in: view, editor: editor, delegate: delegate, event: event)
+        super.edit(withFrame: tr, in: view, editor: editor, delegate: delegate, event: event)
     }
     override func select(withFrame rect: NSRect, in view: NSView, editor: NSText, delegate: Any?, start: Int, length: Int) {
+        let tr = textRect(rect)
         editor.alignment = alignment
         if let tv = editor as? NSTextView {
             tv.drawsBackground = false
             tv.textContainerInset = .zero
-            tv.textContainer?.lineFragmentPadding = 0
+            tv.textContainer?.lineFragmentPadding = 2
         }
-        super.select(withFrame: textRect(rect), in: view, editor: editor, delegate: delegate, start: start, length: length)
+        super.select(withFrame: tr, in: view, editor: editor, delegate: delegate, start: start, length: length)
     }
 }
 
