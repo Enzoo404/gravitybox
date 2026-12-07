@@ -778,7 +778,7 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
             storageSubtitleLabel.stringValue = Self.defaultStorageSubtitle
         }
         refreshStorageRowState()
-        let hideDictionarySyncRow = !translationEffective && !isNativeUpstream && !isEnglishUI
+        let hideDictionarySyncRow = (!translationEffective && !isNativeUpstream) || isEnglishUI
         dictionarySyncDividerView?.isHidden = hideDictionarySyncRow
         dictionarySyncRowView?.isHidden = hideDictionarySyncRow
         dictionarySyncTitleField?.stringValue = L10n.t("settings.dictionary_sync.title", fallback: "自动同步汉化词典")
@@ -1015,7 +1015,7 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
         dictionarySyncSwitch.isEnabled = false
         app.bridge.send(["command": "dictionary_sync_set", "enabled": enabled]) { [weak self] result in
             guard let self else { return }
-            self.dictionarySyncSwitch.isEnabled = self.app.reachable
+            self.dictionarySyncSwitch.isEnabled = self.app.reachable && !self.app.statusValue.isNativeUpstreamLocalized
             if case .success(let payload) = result {
                 self.app.configuration.value.autoDictionarySyncEnabled = enabled
                 try? self.app.configuration.save()
@@ -1037,7 +1037,7 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
                 appRef?.overview?.fetch()
             }
             guard let self else { return }
-            self.dictionarySyncCheckBtn?.setBusy(false, available: self.app.reachable)
+            self.dictionarySyncCheckBtn?.setBusy(false, available: self.app.reachable && !self.app.statusValue.isNativeUpstreamLocalized)
             switch result {
             case .success(let payload):
                 let ok = payload["synced"] as? Bool == true
@@ -1092,7 +1092,7 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
                 appRef?.overview?.fetch()
             }
             guard let self else { return }
-            self.dictionarySyncClearBtn?.isEnabled = self.app.reachable
+            self.dictionarySyncClearBtn?.isEnabled = self.app.reachable && !self.app.statusValue.isNativeUpstreamLocalized
             switch result {
             case .success(let payload):
                 let statusDict = payload["status"] as? [String: Any] ?? payload

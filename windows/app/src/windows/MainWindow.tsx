@@ -201,8 +201,10 @@ export function MainWindow() {
                   : status.mode === 'unsupported'
                   ? t('status.unsupported')
                   : status.mode === 'paused'
-                  ? isConnectedEnglish
-                    ? t('status.connected_english')
+                  ? status.localizationState === 'disabled_by_locale'
+                    ? isConnectedByState
+                      ? t('status.connected_english')
+                      : t('status.english_mode')
                     : isConnectedHudOnly
                     ? t('status.connected_hud_only')
                     : t('status.paused')

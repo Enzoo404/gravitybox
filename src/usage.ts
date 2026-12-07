@@ -206,6 +206,7 @@ export class UsageStatsManager {
   private onlineRemoteEnvironments: KnownEnvironmentContext[] = [];
   private onlineRemoteEnvSig = '[]';
   private syncReceiptsCache?: Record<string, SyncReceipt>;
+  private syncReceiptsEpoch = 0;
   private currentAccountContext?: { id?: string; email?: string; account_type?: 'consumer' | 'enterprise_vertex' | 'unknown' };
   private accountContextObservedAtSec = Math.floor(Date.now() / 1000);
   private archivedEventsPath: string;
@@ -794,6 +795,7 @@ export class UsageStatsManager {
     this.rateLocksFullSyncNeeded = false;
     this.rateLocksDirty = false;
     this.syncReceiptsCache = undefined;
+    this.syncReceiptsEpoch++;
     this.snapshots.clear();
     this.clearSummaryCache();
     this.invalidateScanBaselines({ resetArchivedFlush: true });
@@ -1289,13 +1291,20 @@ export class UsageStatsManager {
     if (!this.rateLocksLoaded || this.rateLocksUnavailable || this.largeLedger) return;
     try {
       const indexed = await this.ledger.locks();
+      let changed = false;
       for (const [key, value] of Object.entries(indexed)) {
         if (this.pendingRemovedLockKeys.has(key)) continue;
-        if (!this.rateLocksDirty || !this.rateLocks[key]) {
-          this.rateLocks[key] = { usd: value.usd, price: this.cachedPriceRef(value.price) };
-          this.pendingRemovedLockKeys.delete(key);
+        if (this.dirtyRateLockKeys.has(key)) continue;
+        if (this.rateLocksFullSyncNeeded && this.rateLocks[key]) continue;
+        const nextPrice = this.cachedPriceRef(value.price);
+        const prev = this.rateLocks[key];
+        if (!prev || prev.usd !== value.usd || prev.price !== nextPrice) {
+          this.rateLocks[key] = { usd: value.usd, price: nextPrice };
+          changed = true;
         }
+        this.pendingRemovedLockKeys.delete(key);
       }
+      if (changed) this.rateLocksRevision++;
     } catch (error) {
       const msg = (error as Error)?.message ?? String(error);
       if (msg.includes('RATE_LOCKS_EXCEED_MEMORY_LIMIT')) {
@@ -1365,22 +1374,32 @@ export class UsageStatsManager {
   }
 
   private applyIncrementalWrittenLocks(writtenLocks: Record<string, { usd: number; price: ApiPricing }>): void {
+    let changed = false;
     for (const [key, value] of Object.entries(writtenLocks)) {
       if (this.pendingRemovedLockKeys.has(key)) continue;
-      if (!this.rateLocksDirty || !this.rateLocks[key]) {
-        this.rateLocks[key] = { usd: value.usd, price: this.cachedPriceRef(value.price) };
-        this.pendingRemovedLockKeys.delete(key);
+      if (this.dirtyRateLockKeys.has(key)) continue;
+      if (this.rateLocksFullSyncNeeded && this.rateLocks[key]) continue;
+      const nextPrice = this.cachedPriceRef(value.price);
+      const prev = this.rateLocks[key];
+      if (!prev || prev.usd !== value.usd || prev.price !== nextPrice) {
+        this.rateLocks[key] = { usd: value.usd, price: nextPrice };
+        changed = true;
       }
+      this.pendingRemovedLockKeys.delete(key);
     }
+    if (changed) this.rateLocksRevision++;
   }
 
   async getSyncReceipts(options?: { force?: boolean }): Promise<Record<string, SyncReceipt>> {
     if (!options?.force && this.syncReceiptsCache) {
       return { ...this.syncReceiptsCache };
     }
+    const startEpoch = this.syncReceiptsEpoch;
     try {
       const receipts = await this.ledger.receipts();
-      this.syncReceiptsCache = receipts;
+      if (this.syncReceiptsEpoch === startEpoch) {
+        this.syncReceiptsCache = receipts;
+      }
       return { ...receipts };
     } catch {
       return this.syncReceiptsCache ? { ...this.syncReceiptsCache } : {};
@@ -1480,14 +1499,17 @@ export class UsageStatsManager {
         }
       }
 
-      if (incomingReceipts.length > 0 && this.syncReceiptsCache) {
-        const nextReceipts = { ...this.syncReceiptsCache };
-        for (const rec of incomingReceipts) {
-          if (rec?.source_id) {
-            nextReceipts[rec.source_id] = rec;
+      if (incomingReceipts.length > 0) {
+        this.syncReceiptsEpoch++;
+        if (this.syncReceiptsCache) {
+          const nextReceipts = { ...this.syncReceiptsCache };
+          for (const rec of incomingReceipts) {
+            if (rec?.source_id) {
+              nextReceipts[rec.source_id] = rec;
+            }
           }
+          this.syncReceiptsCache = nextReceipts;
         }
-        this.syncReceiptsCache = nextReceipts;
       }
 
       if ((res.locksWritten ?? 0) > 0 && this.rateLocksLoaded && !this.rateLocksUnavailable && !this.largeLedger) {
@@ -2676,7 +2698,12 @@ export class UsageStatsManager {
         // forceRefresh 绕过内存摘要 TTL 并重新读取目录与全部 .db/.db-wal 物理 stat；
         // 对物理指纹完全一致且无错误的历史静态库直接命中 fileCache，消除全盘冷重扫引发的 30s 超时。
         const cachedEntry = this.fileCache.get(p);
-        const bypassFileCache = Boolean(cachedEntry && !isFileCacheEntryReusable(cachedEntry));
+        const bypassFileCache = Boolean(
+          cachedEntry && (
+            !isFileCacheEntryReusable(cachedEntry) ||
+            (forceRefresh && (cachedEntry.skippedLargeRecords ?? 0) > 0)
+          )
+        );
         const res = await this.scanDatabaseEvents(p, bypassFileCache, signal);
         this.recordExcludedForkedClones(p, res.excludedForkedGenIndices);
         if (!res.cacheHit) allCacheHits = false;

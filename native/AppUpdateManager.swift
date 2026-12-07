@@ -108,7 +108,7 @@ final class AppUpdateManager {
                 break
             }
         }
-        return buildStr.isEmpty ? "10301" : buildStr
+        return buildStr.isEmpty ? "10302" : buildStr
     }
 
     static func normalizeVersion(_ raw: String) -> String {
@@ -316,7 +316,7 @@ final class AppUpdateManager {
                 version: remoteVersion,
                 tagName: tagName.isEmpty ? "v\(remoteVersion)" : tagName,
                 title: name,
-                changelog: body.isEmpty ? L10n.t("update.default_changelog", fallback: "• 包含稳定性提升与细节体验优化。") : body,
+                changelog: body,
                 publishedDate: publishedDate,
                 htmlURL: htmlURL,
                 dmgURL: dmgURL,
@@ -394,14 +394,52 @@ final class AppUpdateManager {
             return items.isEmpty ? nil : items
         }
 
+        func findMatchingCloseTagEnd(_ source: String, tag: String, from searchStart: String.Index) -> (contentEnd: String.Index, closeEnd: String.Index)? {
+            let tokenPattern = "</?\(tag)\\b[^>]*>"
+            guard let tokenRe = try? NSRegularExpression(pattern: tokenPattern, options: [.caseInsensitive]) else { return nil }
+            let ns = source as NSString
+            let startLoc = NSRange(searchStart..<source.endIndex, in: source).location
+            let matches = tokenRe.matches(in: source, range: NSRange(location: startLoc, length: ns.length - startLoc))
+            var depth = 1
+            for m in matches {
+                guard let r = Range(m.range, in: source) else { continue }
+                let token = source[r]
+                if token.hasPrefix("</") {
+                    depth -= 1
+                    if depth == 0 {
+                        return (r.lowerBound, r.upperBound)
+                    }
+                } else if !token.hasSuffix("/>") {
+                    depth += 1
+                }
+            }
+            return nil
+        }
+
+        func stripBalancedHtmlBlocks(_ source: String, tag: String) -> String {
+            let openPattern = "<\(tag)\\b[^>]*>"
+            guard let openRe = try? NSRegularExpression(pattern: openPattern, options: [.caseInsensitive]) else { return source }
+            var s = source
+            while let openMatch = openRe.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
+                  let openRange = Range(openMatch.range, in: s) {
+                if let (_, closeEnd) = findMatchingCloseTagEnd(s, tag: tag, from: openRange.upperBound) {
+                    s.replaceSubrange(openRange.lowerBound..<closeEnd, with: "\n")
+                } else {
+                    break
+                }
+            }
+            return s
+        }
+
         func extractChineseDetailsBody(_ source: String) -> String? {
-            let pattern = #"<details[^>]*>\s*<summary[^>]*>[^<]*(?:简体中文|中文)[^<]*</summary>([\s\S]*?)</details>"#
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+            let openPattern = #"<details[^>]*>\s*<summary[^>]*>[^<]*(?:简体中文|中文)[^<]*</summary>"#
+            guard let regex = try? NSRegularExpression(pattern: openPattern, options: [.caseInsensitive]),
                   let match = regex.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)),
-                  let contentRange = Range(match.range(at: 1), in: source) else {
+                  let openRange = Range(match.range, in: source),
+                  let (contentEnd, _) = findMatchingCloseTagEnd(source, tag: "details", from: openRange.upperBound) else {
                 return nil
             }
-            return String(source[contentRange])
+            return String(source[openRange.upperBound..<contentEnd])
         }
 
         func stripHtmlBlocks(_ source: String, stripDetails: Bool) -> String {
@@ -409,10 +447,7 @@ final class AppUpdateManager {
             var tags = ["table", "picture", "div"]
             if stripDetails { tags.append("details") }
             for tag in tags {
-                let pattern = "<\(tag)\\b[^>]*>[\\s\\S]*?</\(tag)>"
-                if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
-                    s = regex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "\n")
-                }
+                s = stripBalancedHtmlBlocks(s, tag: tag)
             }
             if let commentRe = try? NSRegularExpression(pattern: #"<!--[\s\S]*?-->"#) {
                 s = commentRe.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "\n")
@@ -547,7 +582,9 @@ final class AppUpdateManager {
             }
         }
 
-        return L10n.t("update.default_changelog", fallback: "• 包含稳定性提升与细节体验优化。")
+        return isEnglish
+            ? "• Includes stability improvements and refinements."
+            : L10n.t("update.default_changelog", fallback: "• 包含稳定性提升与细节体验优化。")
     }
 
     private func cachedDMGPath(for version: String) -> URL {

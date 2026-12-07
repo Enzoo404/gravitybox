@@ -1068,6 +1068,8 @@ extension Assistant {
                         _ = L10n.shared.setLanguage(previousConfigured, notify: true)
                         self.statusValue.configuredLanguage = previousStatus.configuredLanguage
                         self.statusValue.locale = previousStatus.locale
+                        self.statusValue.translationEnabled = previousStatus.translationEnabled
+                        self.statusValue.mode = previousStatus.mode
                         self.applyLocalizedChrome()
                         self.showMessage(error.localizedDescription, error: true)
                         self.refresh()

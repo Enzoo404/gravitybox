@@ -365,14 +365,34 @@ pub fn setup_tray(app: &AppHandle, backend: Arc<BackendManager>, is_english: boo
                 let mgr = Arc::clone(&backend_for_menu);
                 let handle = app.clone();
                 std::thread::spawn(move || {
-                    let status = mgr.request(json!({ "command": "status", "includeAccounts": false, "includeTasks": false }));
-                    let currently_enabled = status
-                        .ok()
-                        .and_then(|v| v.get("status").and_then(|s| s.get("translationEnabled")).and_then(|b| b.as_bool()))
+                    let status_val = mgr
+                        .request(json!({ "command": "status", "includeAccounts": false, "includeTasks": false }))
+                        .ok();
+                    let status_obj = status_val.as_ref().and_then(|v| v.get("status"));
+                    let loc_state = status_obj
+                        .and_then(|s| s.get("localizationState"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let active_locale = status_obj
+                        .and_then(|s| s.get("locale"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    // 英文界面或官方原生中文避让态下忽略托盘右键切换汉化，防止破坏语言解耦与原生中文避让
+                    if loc_state == "native_upstream" || loc_state == "disabled_by_locale" || active_locale == "en" {
+                        return;
+                    }
+                    let currently_enabled = status_obj
+                        .and_then(|s| s.get("translationEnabled"))
+                        .and_then(|b| b.as_bool())
                         .unwrap_or(true);
+                    let next_enabled = !currently_enabled;
                     let cmd = if currently_enabled { "pause" } else { "resume" };
                     match mgr.request(json!({ "command": cmd })) {
                         Ok(val) if val.get("ok").and_then(|v| v.as_bool()) != Some(false) => {
+                            let _ = crate::config::save_config_patch(
+                                mgr.state_dir.as_path(),
+                                json!({ "translationEnabled": next_enabled }),
+                            );
                             let _ = handle.emit("backend-data-changed", json!({ "command": cmd }));
                         }
                         Ok(val) => {

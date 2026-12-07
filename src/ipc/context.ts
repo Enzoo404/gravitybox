@@ -102,7 +102,7 @@ export interface IpcHandlerContext {
   startQuotaRefreshTask: (taskOptions?: { shouldContinue?: () => boolean }) => string;
   recommendationPreview: (config: any, cached: boolean) => Promise<any>;
   saveRuntimePreferences: (patch: { language?: string; translationEnabled?: boolean; hudEnabled?: boolean; persistTranslationPreference?: boolean }) => Promise<void>;
-  applyLocalePreference: (requested: string, resolved: ReturnType<typeof resolveLocale>) => Promise<unknown>;
+  applyLocalePreference: (requested: string, resolved: ReturnType<typeof resolveLocale>, options?: { persistTranslationPreference?: boolean }) => Promise<unknown>;
   ensureDictionaryReady: () => Promise<void>;
   ensureDictionaryFeedHydrated: () => Promise<void>;
   setExplicitTranslationPreference: (enabled: boolean) => void;

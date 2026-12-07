@@ -266,7 +266,7 @@ export function extractQuotaCycleSnapshots(input: QuotaCycleObservationInput): Q
       !group.isStandalone
         ? standaloneKeys.filter(sk => !includedSubfamilies.includes(sk))
         : standaloneKeys.filter(
-            sk => sk !== identity.key && (sk.length > identity.key.length || sk.includes(identity.key)),
+            sk => sk !== identity.key && sk.startsWith(`${identity.key}-`),
           ),
     );
 

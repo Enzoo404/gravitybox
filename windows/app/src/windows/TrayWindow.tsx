@@ -454,7 +454,7 @@ export function TrayWindow() {
 
   const isNativeUpstream = status.localizationState === 'native_upstream';
   const translationOn = !isNativeUpstream && status.translationEnabled !== false && status.mode !== 'paused';
-  const showTrayLocalizationAction = !isNativeUpstream && locale !== 'en' && status.locale !== 'en' && (translationOn || config.translationEnabled !== false);
+  const showTrayLocalizationAction = !isNativeUpstream && locale !== 'en' && status.locale !== 'en';
   const masked = Boolean(config.privacyMaskAccounts);
   const privacyActionTitle = masked
     ? t('accounts.privacy.show', undefined, locale === 'en' ? 'Show Account Info' : '显示账号信息')

@@ -358,15 +358,16 @@ export class RemoteEnvCoordinator {
           matchAccountId,
           getQuotaOverview,
           ...(quotaGuard ? { shouldContinue: quotaGuard } : {}),
-        }).then(probed => {
+        }).then(async probed => {
           if (!autoRefreshEnabled || (quotaGuard && !quotaGuard())) return;
           for (const s of probed) {
             if (s.state === 'connected' && s.quota?.models?.length) {
               const remoteEnvId = s.environmentId || buildRemoteEnvironmentId(cleanHostLabel(s.hostLabel) || s.hostLabel);
+              let syncedAccount = null;
               if (s.matchedLocalAccountId) {
-                void this.deps.accountsManager.syncRemoteObservedQuota(s.matchedLocalAccountId, s.quota, s.tier, { environmentId: remoteEnvId }).catch(() => null);
+                syncedAccount = await this.deps.accountsManager.syncRemoteObservedQuota(s.matchedLocalAccountId, s.quota, s.tier, { environmentId: remoteEnvId }).catch(() => null);
               }
-              if (!this.deps.isFixture()) {
+              if (!this.deps.isFixture() && !syncedAccount) {
                 void this.deps.usageManager.recordQuotaCycleObservation?.({
                   accountId: s.matchedLocalAccountId ?? null,
                   accountEmail: s.email || null,
@@ -400,10 +401,11 @@ export class RemoteEnvCoordinator {
         for (const s of sessions) {
           if (s.state === 'connected' && s.quota?.models?.length) {
             const remoteEnvId = s.environmentId || buildRemoteEnvironmentId(cleanHostLabel(s.hostLabel) || s.hostLabel);
+            let syncedAccount = null;
             if (s.matchedLocalAccountId) {
-              await this.deps.accountsManager.syncRemoteObservedQuota(s.matchedLocalAccountId, s.quota, s.tier, { environmentId: remoteEnvId }).catch(() => null);
+              syncedAccount = await this.deps.accountsManager.syncRemoteObservedQuota(s.matchedLocalAccountId, s.quota, s.tier, { environmentId: remoteEnvId }).catch(() => null);
             }
-            if (!this.deps.isFixture()) {
+            if (!this.deps.isFixture() && !syncedAccount) {
               void this.deps.usageManager.recordQuotaCycleObservation?.({
                 accountId: s.matchedLocalAccountId ?? null,
                 accountEmail: s.email || null,

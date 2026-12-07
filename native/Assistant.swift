@@ -41,7 +41,13 @@ private final class WindowGlassCanvasView: NSVisualEffectView {
     private func refreshGlassSurface() {
         tintVeil.needsDisplay = true
         needsDisplay = true
-        subviews.forEach { $0.needsDisplay = true }
+        func markSubtreeNeedsDisplay(_ view: NSView) {
+            view.needsDisplay = true
+            for sub in view.subviews {
+                markSubtreeNeedsDisplay(sub)
+            }
+        }
+        subviews.forEach(markSubtreeNeedsDisplay)
     }
 }
 
@@ -1167,7 +1173,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         hudToggle.onStateImage = checkmark
         hudToggle.offStateImage = emptyCheck
         hudToggle.state = effectiveHudEnabled() ? NSControl.StateValue.on : NSControl.StateValue.off
-        hudToggle.isEnabled = reachable && statusValue.mode != "unsupported"
+        hudToggle.isEnabled = reachable
 
         menu.addItem(.separator())
         add(menu, L10n.t("menu.settings"), #selector(showSettingsFromMenuPanel), ",")
@@ -1578,6 +1584,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
             if hasActiveSheet {
                 pendingLocalizedRebuildAfterMaintenance = true
                 preferencesController?.update()
+                updateSheetController?.refreshState(animatedResize: false)
             } else {
                 if let usagePage {
                     usageSelectedPeriod = usagePage.selectedPeriodIndex

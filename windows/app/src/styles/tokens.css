@@ -242,17 +242,27 @@
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  [data-theme="light"] {
+  [data-theme="light"],
+  [data-backdrop][data-theme="light"] {
     --shell-bg: #f3f5f9;
+    --sidebar-bg: #eef1f7;
     --card: #ffffff;
+    --card-hover: #ffffff;
     --surface: #ffffff;
     --sticky-header-bg: #f3f5f9;
+    --tray-bg: #f3f5f9;
+    --tray-card: #ffffff;
   }
 
-  [data-theme="dark"] {
+  [data-theme="dark"],
+  [data-backdrop][data-theme="dark"] {
     --shell-bg: #1d1e22;
+    --sidebar-bg: #18191d;
     --card: #25262c;
+    --card-hover: #2c2d35;
     --surface: #25262c;
     --sticky-header-bg: #1d1e22;
+    --tray-bg: #1e1f24;
+    --tray-card: #26272e;
   }
 }

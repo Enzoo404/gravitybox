@@ -657,6 +657,11 @@ export class DictionaryStore extends EventEmitter {
         if(!this.current)throw new Error(bt('dictionary.err.not_ready'));
         return this.current;
       }
+      if(this.deferred){
+        this.targetVersion=next;
+        if(!this.current)throw new Error(bt('dictionary.err.not_ready'));
+        return this.current;
+      }
       const previous=this.targetVersion;
       this.targetVersion=next;
       await this.reloadInternal();

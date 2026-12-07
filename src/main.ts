@@ -469,7 +469,11 @@ async function run() {
         );
         latestRemoteDictEntries = hydratedRemoteDict.entries;
         if (hydratedRemoteDict.entries && store.baseDir === baseDir) {
-          store.setInitialRemoteLayer(hydratedRemoteDict.entries);
+          if (store.isLoaded) {
+            await store.setRemoteLayer(hydratedRemoteDict.entries);
+          } else {
+            store.setInitialRemoteLayer(hydratedRemoteDict.entries);
+          }
         }
       })().catch((err) => {
         dictionaryFeedHydratePromise = null;
@@ -707,7 +711,11 @@ async function run() {
       await controller.update(dictionary);
     }
   };
-  const applyLocalePreference = async (requested: string, resolved: ReturnType<typeof resolveLocale>) => {
+  const applyLocalePreference = async (
+    requested: string,
+    resolved: ReturnType<typeof resolveLocale>,
+    options?: { persistTranslationPreference?: boolean }
+  ) => {
     setActiveLocale(resolved);
     usageManager.invalidateCache();
     const nextDictInfo = await resolveDictionaryForLocale(baseDir, resolved);
@@ -728,7 +736,11 @@ async function run() {
         nextDictInfo.baseDir === baseDir ? latestRemoteDictEntries : null
       );
     }
-    await saveRuntimePreferences({ language: requested, translationEnabled: shouldTranslate });
+    await saveRuntimePreferences({
+      language: requested,
+      translationEnabled: shouldTranslate,
+      ...(options?.persistTranslationPreference ? { persistTranslationPreference: true } : {}),
+    });
     if (!shouldTranslate) cancelRunningDeepScan();
     await controller.setLocale(resolved, requested, {
       ...(store.isLoaded && store.current ? { dictionary: store.current } : {}),

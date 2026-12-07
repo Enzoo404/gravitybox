@@ -276,11 +276,11 @@ function inferThirdPartyIdentity(
   return null;
 }
 
-export function thirdPartyPoolTitle(
+function resolveThirdPartyPoolTitleOrNull(
   activeAccount: Record<string, unknown> | null | undefined,
   locale: ResolvedLocale,
-): string {
-  if (!activeAccount) return 'Claude/GPT';
+): string | null {
+  if (!activeAccount) return null;
   const contract = parseQuotaContract(activeAccount, locale);
   const grp = contract.displayGroups.find((g) => {
     const k = g.key.toLowerCase();
@@ -288,7 +288,14 @@ export function thirdPartyPoolTitle(
   });
   if (grp?.displayName) return grp.displayName;
   const inferred = inferThirdPartyIdentity(activeAccount);
-  return inferred?.displayName ?? 'Claude/GPT';
+  return inferred?.displayName ?? null;
+}
+
+export function thirdPartyPoolTitle(
+  activeAccount: Record<string, unknown> | null | undefined,
+  locale: ResolvedLocale,
+): string {
+  return resolveThirdPartyPoolTitleOrNull(activeAccount, locale) ?? 'Claude/GPT';
 }
 
 function parseQuotaGroup(
@@ -711,7 +718,7 @@ export function monitoredModelDisplayName(
   if (key === 'gemini') return translate(locale, 'accounts.smart_switch.monitored.gemini_base');
   if (key === 'claude') {
     for (const acc of accounts) {
-      const resolved = thirdPartyPoolTitle(acc, locale);
+      const resolved = resolveThirdPartyPoolTitleOrNull(acc, locale);
       if (resolved) return resolved;
     }
     return 'Claude/GPT';

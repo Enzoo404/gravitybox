@@ -18,8 +18,8 @@ pub struct UiConfig {
     pub quota_refresh_minutes: u32,
     #[serde(default = "default_true")]
     pub hud_enabled: bool,
-    #[serde(default = "default_true")]
-    pub translation_enabled: bool,
+    #[serde(default)]
+    pub translation_enabled: Option<bool>,
     #[serde(default)]
     pub auto_pricing_sync_enabled: bool,
     #[serde(default)]
@@ -83,7 +83,7 @@ impl Default for UiConfig {
             last_page: 0,
             quota_refresh_minutes: 0,
             hud_enabled: true,
-            translation_enabled: true,
+            translation_enabled: None,
             auto_pricing_sync_enabled: false,
             auto_dictionary_sync_enabled: false,
             launch_antigravity_on_start: false,

@@ -426,11 +426,24 @@ export function AppProvider({
     environments?: LiveStatus['environments'];
     remoteSessions?: LiveStatus['remoteSessions'];
   }>({});
+  const lastStatusAccountRef = useRef<{
+    activeAccountEmail?: LiveStatus['activeAccountEmail'];
+    activeFiveHourQuota?: LiveStatus['activeFiveHourQuota'];
+    activeSubscriptionTier?: LiveStatus['activeSubscriptionTier'];
+    liveAccountEmail?: LiveStatus['liveAccountEmail'];
+    accountsRevision?: LiveStatus['accountsRevision'];
+  }>({});
+  const wakeTrayPollingRef = useRef<(() => void) | null>(null);
   const hiddenDirtyRef = useRef<{
     needsRefreshAll: boolean;
     needsUsageToday: boolean;
     needsMaintenance: boolean;
   }>({ needsRefreshAll: false, needsUsageToday: false, needsMaintenance: false });
+
+  const mergePartialStatus = useCallback((patch: Partial<LiveStatus>) => {
+    statusFingerprintRef.current = '';
+    setStatus((prev) => ({ ...prev, ...patch }));
+  }, []);
 
   const fetchStatus = useCallback(async (opts?: { includeAccounts?: boolean }): Promise<boolean> => {
     try {
@@ -463,8 +476,27 @@ export function AppProvider({
             remoteSessions: nextRemotes,
           };
         }
+        const prevAcc = lastStatusAccountRef.current;
+        if (includeAccounts) {
+          lastStatusAccountRef.current = {
+            activeAccountEmail: incoming.activeAccountEmail,
+            activeFiveHourQuota: incoming.activeFiveHourQuota,
+            activeSubscriptionTier: incoming.activeSubscriptionTier,
+            liveAccountEmail: incoming.liveAccountEmail,
+            accountsRevision: incoming.accountsRevision,
+          };
+        }
         const mergedStatus: LiveStatus = {
           ...incoming,
+          ...(!includeAccounts
+            ? {
+                ...(incoming.activeAccountEmail === undefined && prevAcc.activeAccountEmail !== undefined ? { activeAccountEmail: prevAcc.activeAccountEmail } : {}),
+                ...(incoming.activeFiveHourQuota === undefined && prevAcc.activeFiveHourQuota !== undefined ? { activeFiveHourQuota: prevAcc.activeFiveHourQuota } : {}),
+                ...(incoming.activeSubscriptionTier === undefined && prevAcc.activeSubscriptionTier !== undefined ? { activeSubscriptionTier: prevAcc.activeSubscriptionTier } : {}),
+                ...(incoming.liveAccountEmail === undefined && prevAcc.liveAccountEmail !== undefined ? { liveAccountEmail: prevAcc.liveAccountEmail } : {}),
+                ...(incoming.accountsRevision === undefined && prevAcc.accountsRevision !== undefined ? { accountsRevision: prevAcc.accountsRevision } : {}),
+              }
+            : {}),
           ...(nextEnvs !== undefined ? { environments: nextEnvs } : {}),
           ...(nextRemotes !== undefined ? { remoteSessions: nextRemotes } : {}),
         };
@@ -822,14 +854,16 @@ export function AppProvider({
           language: lang,
           systemLocales: getSystemLocales(),
         });
-        if (res?.status) setStatus(res.status);
+        if (res?.status) mergePartialStatus(res.status);
         void fetchDashboard(true);
         void fetchAccounts();
       } catch (err) {
+        statusFingerprintRef.current = '';
         showToast(err instanceof Error ? err.message : String(err), true);
+        void fetchStatus({ includeAccounts: true });
       }
     },
-    [fetchAccounts, fetchDashboard, showToast, updateConfig],
+    [fetchAccounts, fetchDashboard, fetchStatus, mergePartialStatus, showToast, updateConfig],
   );
 
   const setThemeMode = useCallback(
@@ -841,28 +875,40 @@ export function AppProvider({
 
   const toggleLocalization = useCallback(
     async (enable: boolean) => {
+      const prevConfigTranslation = config.translationEnabled;
+      statusFingerprintRef.current = '';
       setStatus((prev) => ({
         ...prev,
         translationEnabled: enable,
-        ...(enable ? {} : prev.localizationState !== 'native_upstream' ? { localizationState: 'paused' } : {}),
+        ...(enable
+          ? prev.mode === 'paused'
+            ? { mode: 'waiting' }
+            : {}
+          : prev.localizationState !== 'native_upstream'
+          ? { localizationState: 'paused', mode: 'paused' }
+          : {}),
       }));
       void updateConfig({ translationEnabled: enable });
       try {
         const res = await backendRequest<{ status?: LiveStatus }>({
           command: enable ? 'resume' : 'pause',
         });
-        if (res?.status) setStatus(res.status);
-        void fetchStatus();
+        if (res?.status) mergePartialStatus(res.status);
+        void fetchStatus({ includeAccounts: true });
       } catch (err) {
+        statusFingerprintRef.current = '';
+        void updateConfig({ translationEnabled: prevConfigTranslation ?? !enable });
         showToast(err instanceof Error ? err.message : String(err), true);
-        void fetchStatus();
+        void fetchStatus({ includeAccounts: true });
       }
     },
-    [fetchStatus, showToast, updateConfig],
+    [config.translationEnabled, fetchStatus, mergePartialStatus, showToast, updateConfig],
   );
 
   const toggleHud = useCallback(
     async (enable: boolean) => {
+      const prevHudEnabled = config.hudEnabled;
+      statusFingerprintRef.current = '';
       setStatus((prev) => ({ ...prev, hudEnabled: enable }));
       await updateConfig({ hudEnabled: enable });
       try {
@@ -870,13 +916,15 @@ export function AppProvider({
           command: 'hud_set',
           enabled: enable,
         });
-        if (res?.status) setStatus(res.status);
+        if (res?.status) mergePartialStatus(res.status);
       } catch (err) {
+        statusFingerprintRef.current = '';
+        void updateConfig({ hudEnabled: prevHudEnabled });
         showToast(err instanceof Error ? err.message : String(err), true);
-        void fetchStatus();
+        void fetchStatus({ includeAccounts: true });
       }
     },
-    [fetchStatus, showToast, updateConfig],
+    [config.hudEnabled, fetchStatus, mergePartialStatus, showToast, updateConfig],
   );
 
   const sshWindowsCount = dashboard?.sshWindowsCount ?? status.sshWindowsCount ?? 0;
@@ -1337,6 +1385,15 @@ export function AppProvider({
       }),
       listenEvent<{ command?: string } | string | null>('backend-data-changed', (payload) => {
         const cmd = typeof payload === 'string' ? payload : payload?.command ?? '';
+        if (cmd === 'pause' || cmd === 'resume') {
+          void loadUiConfig()
+            .then((nextCfg) => {
+              if (!mounted) return;
+              configRef.current = nextCfg;
+              setConfig(nextCfg);
+            })
+            .catch(() => {});
+        }
         const invalidateUsage =
           !cmd ||
           cmd.startsWith('pricing_sync') ||
@@ -1389,9 +1446,15 @@ export function AppProvider({
       }),
       listenEvent<void>('tray-opened', () => {
         if (windowRole === 'tray') {
-          hiddenDirtyRef.current.needsRefreshAll = false;
-          hiddenDirtyRef.current.needsUsageToday = false;
-          void refreshAllRef.current(false, { includeProxy: false, includeAppInfo: false });
+          if (wakeTrayPollingRef.current) {
+            wakeTrayPollingRef.current();
+          } else {
+            const runUsage = hiddenDirtyRef.current.needsUsageToday;
+            hiddenDirtyRef.current.needsRefreshAll = false;
+            hiddenDirtyRef.current.needsUsageToday = false;
+            void refreshAllRef.current(false, { includeProxy: false, includeAppInfo: false });
+            if (runUsage) void fetchUsageRef.current('today', false);
+          }
         }
       }),
     ];
@@ -1474,12 +1537,29 @@ export function AppProvider({
       }
     };
 
+    wakeTrayPollingRef.current = () => {
+      if (!active) return;
+      window.clearTimeout(statusTimer);
+      statusTimer = 0;
+      startDataTimerIfVisible();
+      const dirty = hiddenDirtyRef.current;
+      const runUsage = dirty.needsUsageToday;
+      const runMaint = dirty.needsMaintenance;
+      dirty.needsRefreshAll = false;
+      dirty.needsUsageToday = false;
+      dirty.needsMaintenance = false;
+      void refreshAllRef.current(false, { includeProxy: false, includeAppInfo: false }).finally(() => scheduleNextStatus());
+      if (runUsage) void fetchUsageRef.current('today', false);
+      if (runMaint) void fetchMaintenanceScanRef.current(7, false);
+    };
+
     scheduleNextStatus();
     startDataTimerIfVisible();
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       active = false;
+      wakeTrayPollingRef.current = null;
       window.clearTimeout(statusTimer);
       clearDataTimer();
       document.removeEventListener('visibilitychange', onVisibilityChange);

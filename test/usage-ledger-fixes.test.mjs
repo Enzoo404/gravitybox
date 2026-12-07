@@ -1403,6 +1403,27 @@ test('v1.1.1 超大重复分块与大1.9/废弃字段3投影修复及策略A缓�
     const v2Saved = JSON.parse(await readFile(v2CachePath, 'utf8'));
     assert.equal(v2Saved.entries[unprojectableDbPath]?.skippedLargeRecords, 1, 'v2 已探测大记录条目应持久化落盘避免重启后重复冷扫');
     assert.equal(v2Saved.entries[unprojectableDbPath]?.projectionVersion, USAGE_PROJECTION_VERSION);
+
+    // 5. 强刷（forceRefresh=true）必须对缓存中存在 skippedLargeRecords > 0 的库定向绕过 fileCache 重扫自愈，避免偶发超时被永久钉死
+    const prevLargeSt = await lstat(largeDbPath);
+    v2Mgr.fileCache.set(largeDbPath, {
+      mtimeMs: prevLargeSt.mtimeMs,
+      size: prevLargeSt.size,
+      walMtimeMs: 0,
+      walSize: 0,
+      events: [],
+      generationsScanned: 1,
+      skippedLargeRecords: 1,
+      projectionVersion: USAGE_PROJECTION_VERSION,
+      hasError: false,
+      lastSuccessAt: now - 5,
+    });
+    v2Mgr.invalidateCache();
+    const nonForcedWithStaleSkip = await v2Mgr.getUsageSummary(false);
+    assert.equal(nonForcedWithStaleSkip.skipped_large_records, 2, '非强刷保持命中同版本静态缓存');
+    const forcedHealed = await v2Mgr.getUsageSummary(true);
+    assert.equal(forcedHealed.skipped_large_records, 1, '强刷应绕过 skippedLargeRecords > 0 缓存并恢复可投影大库（仅余真正不可投影的 unprojectableDbPath）');
+    assert.equal(v2Mgr.fileCache.get(largeDbPath)?.skippedLargeRecords, 0);
   });
 });
 
@@ -1659,6 +1680,32 @@ test('sqlite-worker 修复: closeSqliteDatabase 抗 ROLLBACK 异常防句柄泄�
   }
   assert.equal(hugeSubstrCalls, 5);
   assert.equal(hugeFullCalls, 0);
+
+  // 4. 显式传入更大 maxMaterializedBytes（用量离线扫描路径 256MB）允许 65MB 行第 4 次起单次物化，消除重复 substr 拷贝超时
+  let usageLargeSubstrCalls = 0;
+  let usageLargeFullCalls = 0;
+  const usageLargeReader = createSqlBlobChunkReader(
+    65 * 1024 * 1024,
+    100,
+    () => ({
+      get(start1Based, length) {
+        usageLargeSubstrCalls += 1;
+        return { chunk: payload.slice(start1Based - 1, start1Based - 1 + length) };
+      },
+    }),
+    () => ({
+      get() {
+        usageLargeFullCalls += 1;
+        return { data: payload };
+      },
+    }),
+    256 * 1024 * 1024
+  );
+  for (let i = 0; i < 5; i += 1) {
+    assert.deepEqual([...usageLargeReader(i, 2)], [i, i + 1]);
+  }
+  assert.equal(usageLargeSubstrCalls, 3);
+  assert.equal(usageLargeFullCalls, 1);
 });
 
 

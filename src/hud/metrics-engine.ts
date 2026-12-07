@@ -1,7 +1,7 @@
 import { lstat, open, readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
-import { bt } from '../i18n.js';
+import { bt, getActiveLocale } from '../i18n.js';
 import type {
   ConversationHudMetrics,
   HudActivityPhase,
@@ -68,15 +68,19 @@ async function readSqliteWalIndexHeaderHex(shmPath: string): Promise<string | nu
   let fh: Awaited<ReturnType<typeof open>> | null = null;
   try {
     fh = await open(shmPath, 'r');
-    const buf = Buffer.allocUnsafe(48);
-    const { bytesRead } = await fh.read(buf, 0, 48, 0);
-    if (bytesRead < 48) return null;
-    const vLe = buf.readUInt32LE(0);
-    const vBe = buf.readUInt32BE(0);
+    const buf = Buffer.allocUnsafe(96);
+    const { bytesRead } = await fh.read(buf, 0, 96, 0);
+    if (bytesRead < 96) return null;
+    const hdr1 = buf.subarray(0, 48);
+    const hdr2 = buf.subarray(48, 96);
+    // SQLite WAL 索引文件头部保存双份 48 字节 WalIndexHdr，两者一致才代表非撕裂的完整已提交头
+    if (!hdr1.equals(hdr2)) return null;
+    const vLe = hdr1.readUInt32LE(0);
+    const vBe = hdr1.readUInt32BE(0);
     if (vLe !== SQLITE_WAL_INDEX_VERSION && vBe !== SQLITE_WAL_INDEX_VERSION) {
       return null;
     }
-    return buf.toString('hex');
+    return hdr1.toString('hex');
   } catch {
     return null;
   } finally {
@@ -178,6 +182,10 @@ export class ConversationMetricsEngine {
     this.pricingGeneration++;
     this.cachedPricingTable = null;
     this.pricingResolveInFlight = null;
+    this.builtMetricsCache.clear();
+  }
+
+  public invalidateBuiltMetricsCache(): void {
     this.builtMetricsCache.clear();
   }
 
@@ -449,7 +457,7 @@ export class ConversationMetricsEngine {
       dbAndWalUnchanged &&
       (shouldRecheckActiveWal || shmStatChanged) &&
       shmStat &&
-      shmStat.size >= 48 &&
+      shmStat.size >= 96 &&
       existing?.shmHeaderHex
     ) {
       probedShmHeaderHex = await readSqliteWalIndexHeaderHex(`${dbPath}-shm`);
@@ -474,7 +482,7 @@ export class ConversationMetricsEngine {
       return existing!;
     }
 
-    if (probedShmHeaderHex === undefined && walSize > 0 && shmStat && shmStat.size >= 48) {
+    if (probedShmHeaderHex === undefined && walSize > 0 && shmStat && shmStat.size >= 96) {
       probedShmHeaderHex = await readSqliteWalIndexHeaderHex(`${dbPath}-shm`);
     }
 
@@ -978,17 +986,22 @@ export class ConversationMetricsEngine {
       }
 
       // SQLite WAL 模式下只读打开并关闭库本身可能刷新 -shm 的 mtime/ctime；
-      // 扫描完成后重新采集一次 -shm 元数据与 WalIndexHdr，避免下次命中判定因自身打开而误判变更。
+      // 仅当扫描前后双份 WalIndexHdr 完全一致（证明无并发 WAL 新提交）时才同步 postShmStat，
+      // 绝不用新头覆盖扫描前快照头，避免 TOCTOU 竞态吞掉并发提交。
       let finalShmMtimeMs = shmMtimeMs;
       let finalShmCtimeMs = shmCtimeMs;
-      let finalShmHeaderHex = probedShmHeaderHex ?? null;
+      const finalShmHeaderHex = probedShmHeaderHex ?? null;
       const postShmStat = await lstat(`${dbPath}-shm`).catch(() => null);
       if (postShmStat && postShmStat.isFile() && !postShmStat.isSymbolicLink()) {
-        finalShmMtimeMs = postShmStat.mtimeMs;
-        finalShmCtimeMs = postShmStat.ctimeMs;
-        if (walSize > 0 && postShmStat.size >= 48) {
+        if (walSize === 0) {
+          finalShmMtimeMs = postShmStat.mtimeMs;
+          finalShmCtimeMs = postShmStat.ctimeMs;
+        } else if (probedShmHeaderHex && postShmStat.size >= 96) {
           const postHeader = await readSqliteWalIndexHeaderHex(`${dbPath}-shm`);
-          if (postHeader) finalShmHeaderHex = postHeader;
+          if (postHeader && postHeader === probedShmHeaderHex) {
+            finalShmMtimeMs = postShmStat.mtimeMs;
+            finalShmCtimeMs = postShmStat.ctimeMs;
+          }
         }
       }
 
@@ -1798,14 +1811,17 @@ export class ConversationMetricsEngine {
     let idleMetricsSig = '';
     if (canLookupBuiltMetricsCache) {
       const pricingKey = this.cachedPricingTable?.key ?? 'default';
+      const activeLocale = getActiveLocale();
       const childPart = verifiedChildIds.size > 0
         ? [...verifiedChildIds].sort().map((cid) => {
             const cPath = this.resolveDbPath(cid);
             const st = this.cache.get(cPath) ?? this.terminalChildCache.get(cPath);
-            return st ? `${cid}:${st.fileId}:${st.mtimeMs}:${st.walMtimeMs}:${st.lastStepIdx}:${st.observedAt}` : cid;
+            return st
+              ? `${cid}:${st.fileId}:${st.mtimeMs}:${st.walMtimeMs}:${st.walSize}:${st.lastStepIdx}:${st.lastGenIdx}:${st.lastScannedAtMs}:${st.shmHeaderHex ?? ''}:${st.observedAt}`
+              : cid;
           }).join(',')
         : '';
-      idleMetricsSig = `${callCacheGen}|${this.pricingGeneration}|${pricingKey}|${allowActiveInference ? 1 : 0}|${mainState.fileId}:${mainState.mtimeMs}:${mainState.size}:${mainState.walMtimeMs}:${mainState.walSize}:${mainState.lastStepIdx}:${mainState.lastGenIdx}:${mainState.observedAt}|${failedChildCount}|${totalSubagentSteps}|${modelId ?? ''}|${modelCapacity ?? ''}|${activityPhase ?? ''}|${dbPathOverride ?? ''}|${childPart}`;
+      idleMetricsSig = `${callCacheGen}|${this.pricingGeneration}|${pricingKey}|${activeLocale}|${allowActiveInference ? 1 : 0}|${mainState.fileId}:${mainState.mtimeMs}:${mainState.size}:${mainState.walMtimeMs}:${mainState.walSize}:${mainState.lastStepIdx}:${mainState.lastGenIdx}:${mainState.lastScannedAtMs}:${mainState.shmHeaderHex ?? ''}:${mainState.observedAt}|${failedChildCount}|${totalSubagentSteps}|${modelId ?? ''}|${modelCapacity ?? ''}|${activityPhase ?? ''}|${dbPathOverride ?? ''}|${childPart}`;
       const hit = this.builtMetricsCache.get(conversationId);
       if (hit && hit.sig === idleMetricsSig) {
         return {

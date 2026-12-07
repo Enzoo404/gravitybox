@@ -247,7 +247,13 @@ extension Assistant {
     func windowWillClose(_ notification:Notification){DispatchQueue.main.async{[weak self]in guard let self else{return};self.configureRefreshTimer();self.syncActivationPolicy()}}
     func windowDidMiniaturize(_ notification:Notification){configureRefreshTimer();syncActivationPolicy()}
     func windowDidDeminiaturize(_ notification:Notification){configureRefreshTimer();syncActivationPolicy();refresh()}
-    func windowDidChangeOcclusionState(_ notification:Notification){configureRefreshTimer()}
+    func windowDidChangeOcclusionState(_ notification:Notification){
+        configureRefreshTimer()
+        if contentVisible {
+            updateViews()
+            refresh()
+        }
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { handleAppIconReopen(); return true }
     @objc func showAccounts() { selectPage(1) }

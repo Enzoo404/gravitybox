@@ -70,7 +70,7 @@ export async function handleLocalizationWriteCommand(
     }
     await ctx.ensureDictionaryReady();
     if (getActiveLocale() === 'en') {
-      await ctx.applyLocalePreference('zh-Hans', 'zh-Hans');
+      await ctx.applyLocalePreference('zh-Hans', 'zh-Hans', { persistTranslationPreference: true });
     } else {
       await ctx.saveRuntimePreferences({ translationEnabled: true, persistTranslationPreference: true });
       await ctx.controller.resume();
@@ -90,7 +90,7 @@ export async function handleLocalizationWriteCommand(
     ctx.setExplicitTranslationPreference(true);
     await ctx.ensureDictionaryReady();
     if (getActiveLocale() === 'en') {
-      await ctx.applyLocalePreference('zh-Hans', 'zh-Hans');
+      await ctx.applyLocalePreference('zh-Hans', 'zh-Hans', { persistTranslationPreference: true });
     } else {
       await ctx.saveRuntimePreferences({ translationEnabled: true, persistTranslationPreference: true });
       await ctx.controller.resume();

@@ -216,7 +216,14 @@ final class SheetVisualEffectView: NSVisualEffectView {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.needsDisplay = true
+            guard let self else { return }
+            func markSubtreeNeedsDisplay(_ view: NSView) {
+                view.needsDisplay = true
+                for sub in view.subviews {
+                    markSubtreeNeedsDisplay(sub)
+                }
+            }
+            markSubtreeNeedsDisplay(self)
         }
     }
     required init?(coder: NSCoder) { fatalError() }
