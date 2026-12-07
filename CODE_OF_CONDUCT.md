@@ -1,47 +1,47 @@
-# 贡献者行为准则 (Contributor Covenant Code of Conduct)
+# Contributor Covenant Code of Conduct
 
-## 我们的承诺 (Our Pledge)
+## Our Pledge
 
-作为项目的成员、贡献者和维护者，我们承诺致力于让参与本社区成为一种免受骚扰的体验，无论年龄、体型、可见或不可见的残障、民族、性征、性别认同和表达、经验水平、教育程度、社会经济地位、国籍、个人外貌、种族、种姓、肤色、宗教，或是性倾向和取向。
+We as members, contributors, and leaders pledge to make participation in our community a harassment-free experience for everyone, regardless of age, body size, visible or invisible disability, ethnicity, sex characteristics, gender identity and expression, level of experience, education, socio-economic status, nationality, personal appearance, race, caste, color, religion, or sexual identity and orientation.
 
-我们承诺以有助于建设一个开放、欢迎、多元、包容和健康的社区的方式行事与互动。
+We pledge to act and interact in ways that contribute to an open, welcoming, diverse, inclusive, and healthy community.
 
-## 我们的标准 (Our Standards)
+## Our Standards
 
-有助于创造积极环境的正面行为包括：
+Examples of behavior that contributes to a positive environment for our community include:
 
-* 对他人表现出同理心和善意
-* 尊重不同的观点、视点和经历
-* 给予并优雅地接受建设性的反馈
-* 承担责任并向受我们错误影响的人道歉，同时从经历中吸取教训
-* 专注于不仅对我们个人最有利，而且对整个社区最有利的事情
+* Demonstrating empathy and kindness toward other people
+* Being respectful of differing opinions, viewpoints, and experiences
+* Giving and gracefully accepting constructive feedback
+* Accepting responsibility and apologizing to those affected by our mistakes, and learning from the experience
+* Focusing on what is best not just for us as individuals, but for the overall community
 
-不可接受的行为包括：
+Examples of unacceptable behavior include:
 
-* 使用性暗示的语言或图像，以及任何形式的性关注或挑逗
-* 恶意挑衅（Trolling）、侮辱或贬损性评论，以及人身或政治攻击
-* 公开或私下的骚扰
-* 未经明确许可，发布他人的私人信息，例如实际地址或电子邮箱地址（项目开发和测试中严禁提交真实用户凭据、Token 或未脱敏隐私数据）
-* 在专业场合中可被合理认定为不当的其他行为
+* The use of sexualized language or imagery, and sexual attention or advances of any kind
+* Trolling, insulting or derogatory comments, and personal or political attacks
+* Public or private harassment
+* Publishing others' private information, such as a physical or email address, without their explicit permission (in development and testing, submitting real user credentials, OAuth tokens, or unredacted personal data is strictly prohibited)
+* Other conduct which could reasonably be considered inappropriate in a professional setting
 
-## 执行责任 (Enforcement Responsibilities)
+## Enforcement Responsibilities
 
-社区维护者负责阐明和执行我们的可接受行为标准，并将对他们认为不当、威胁、冒犯或有害的任何行为采取适当和公平的纠正措施。
+Community leaders are responsible for clarifying and enforcing our standards of acceptable behavior and will take appropriate and fair corrective action in response to any behavior that they deem inappropriate, threatening, offensive, or harmful.
 
-社区维护者有权力和责任删除、编辑或拒绝与本行为准则不一致的评论、提交（Commits）、代码、Wiki 编辑、问题（Issues）和其他贡献，并将在适当时机通报审核决定的理由。
+Community leaders have the right and responsibility to remove, edit, or reject comments, commits, code, wiki edits, issues, and other contributions that are not aligned to this Code of Conduct, and will communicate reasons for moderation decisions when appropriate.
 
-## 适用范围 (Scope)
+## Scope
 
-本行为准则适用于所有社区空间，并且当个人在公共场所正式代表本社区时也同样适用。代表我们社区的示例包括使用官方电子邮件地址、通过官方社交媒体账号发帖，或在线上、线下活动中担任指定代表。
+This Code of Conduct applies within all community spaces, and also applies when an individual is officially representing the community in public spaces. Examples of representing our community include using an official email address, posting via an official social media account, or acting as an appointed representative at an online or offline event.
 
-## 执行与举报 (Enforcement)
+## Enforcement
 
-滥用、骚扰或其他不可接受的行为可通过联系项目维护者进行举报：
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the project maintainers responsible for enforcement at:
 
-* **联系邮箱**：[enzoo404@users.noreply.github.com](mailto:enzoo404@users.noreply.github.com)
+* **Email**: [enzoo404@users.noreply.github.com](mailto:enzoo404@users.noreply.github.com)
 
-所有投诉都将得到及时和公平的审查与调查。所有社区维护者都有义务尊重任何事件举报者的隐私和安全。
+All complaints will be reviewed and investigated promptly and fairly. All community leaders are obligated to respect the privacy and security of the reporter of any incident.
 
-## 归属说明 (Attribution)
+## Attribution
 
-本行为准则改编自 [Contributor Covenant](https://www.contributor-covenant.org/) 2.1 版本，原文参见 [https://www.contributor-covenant.org/zh-cn/version/2/1/code_of_conduct.html](https://www.contributor-covenant.org/zh-cn/version/2/1/code_of_conduct.html)。
+This Code of Conduct is adapted from the [Contributor Covenant](https://www.contributor-covenant.org/), version 2.1, available at [https://www.contributor-covenant.org/version/2/1/code_of_conduct.html](https://www.contributor-covenant.org/version/2/1/code_of_conduct.html).

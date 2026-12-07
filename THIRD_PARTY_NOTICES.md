@@ -1,28 +1,24 @@
-# 第三方材料与开源声明 (Third-Party Notices)
+# Third-Party Notices & Open-Source Attributions
 
-GravityBox 的应用逻辑、原生 macOS AppKit 界面、Win32 原生助手及扩展引擎均为本项目的独立实现。为了确保开源合规与清晰的版权隔离，特对项目中涉及的第三方材料、致谢与商标作如下声明：
+GravityBox's core application logic, native macOS AppKit interface, Windows Win32 helper, and runtime instrumentation are independently developed as part of this project. For open-source compliance and clear intellectual-property boundaries, this document outlines third-party components, upstream isolation measures, and trademark notices.
 
-## 1. 词典架构与独立实现 (Dictionary Architecture)
+## 1. Upstream Asset & Copyright Isolation
 
-GravityBox 的基础词典与版本分层词典结构（`dict/`，按功能与版本分层）、文案提取与动态插值模板引擎，以及基于官方发布包 SHA256 指纹的覆盖率校验均为 GravityBox 项目独立设计与维护实现。
+- Official Google Antigravity application bundles (JavaScript bundles / `app.asar`) remain the property of their respective copyright holders.
+- **No Upstream Binaries Distributed**: The `vendor/` directory is excluded from Git version control and listed in `.gitignore`. Neither this repository nor any GravityBox release package contains or redistributes official Antigravity binaries or copied application code.
+- Verification metadata under `ui-strings/` stores only extracted key structures and official release SHA-256 fingerprints so contributors can run vendor-free verification via `tools/verify.mjs` and `tools/coverage-report.mjs`.
 
-## 2. 官方界面包与版权隔离 (Vendor Isolation)
+## 2. Bundled Runtime & Open-Source Dependencies
 
-- Antigravity 官方应用的界面包（JavaScript bundle / ASAR）版权归原权利人所有。
-- **版权隔离措施**：本项目严格遵循版权隔离原则，`vendor/` 目录已被彻底移出 Git 版本控制并加入 `.gitignore`。开源仓库中不包含、亦不分发任何官方二进制与未经授权的代码副本。
-- 本项目仅在 `ui-strings/` 目录下分发经公开合法接口提取的文案键值结构与官方指纹元数据，并在 `tools/verify.mjs` 和 `tools/coverage-report.mjs` 中提供免 vendor 校验模式，供开源社区参与词典维护与对账。
+- **macOS Builds**: Bundle a Node.js 22 runtime matching the host architecture (official prebuilt releases ship `arm64`; local Intel builds ship `x86_64`), distributed with its official license covering Node.js, V8, libuv, and bundled components (`licenses/NODE-LICENSE` in this repository and `Contents/Resources/runtime/LICENSE` inside the app bundle). Source: [Node.js](https://nodejs.org/).
+- **Windows x64 Builds**: Self-contained packages bundle the `win-x64` Node.js 22 runtime and its license. The Windows desktop client is built on open-source components including Tauri 2, React 19, Lucide Icons, and Rust crates (`windows-sys`, `tokio`, `serde`, etc.), rendered via the system WebView2 runtime.
 
-## 3. 运行环境与跨平台依赖许可 (Runtime & Dependencies)
+## 3. Trademark Disclaimer
 
-- **macOS 安装包**：内置与主程序架构相同的 Node 22 运行环境（官方预构建为 `arm64`，Intel 本地构建为 `x86_64`），随包分发其官方 LICENSE（包含 Node.js、V8、libuv 等第三方组件许可，位于安装包内 `Contents/Resources/runtime/LICENSE` 与本仓库 `licenses/NODE-LICENSE`）。Node 来源：[Node.js 官方网站](https://nodejs.org/)。
-- **Windows x64 社区构建**：自包含产物随包分发 `win-x64` Node 22 运行环境及对应许可；桌面端基于 Tauri 2、React 19、Lucide Icons 与 Rust 生态（`windows-sys`、`tokio`、`serde` 等开源许可组件）构建，Windows 客户端交互由 WebView2 运行时承载。
+- **Google**, **Antigravity**, **Gemini**, and **Google Cloud Platform** are trademarks or registered trademarks of Google LLC.
+- **Claude** is a trademark or registered trademark of Anthropic PBC.
+- **OpenAI** and **ChatGPT** are trademarks or registered trademarks of OpenAI Inc.
+- **Apple**, **macOS**, **AppKit**, and **SF Symbols** are trademarks or registered trademarks of Apple Inc.
+- **Microsoft**, **Windows**, and **WebView2** are trademarks or registered trademarks of Microsoft Corporation.
 
-## 4. 商标与品牌免责声明 (Trademark Disclaimer)
-
-- **Google**、**Antigravity**、**Gemini**、**Google Cloud Platform** 均为 Google LLC 的商标或注册商标。
-- **Claude** 为 Anthropic PBC 的商标或注册商标。
-- **OpenAI**、**ChatGPT** 为 OpenAI Inc. 的商标或注册商标。
-- **Apple**、**macOS**、**AppKit**、**SF Symbols** 均为 Apple Inc. 的商标或注册商标。
-- **Microsoft**、**Windows**、**WebView2** 均为 Microsoft Corporation 的商标或注册商标。
-
-**免责声明**：GravityBox 是一个独立的第三方开源工具箱，与 Google LLC、Anthropic PBC、OpenAI Inc.、Apple Inc. 或 Microsoft Corporation 无任何形式的官方隶属、合作、关联、赞助或背书关系。项目中出现的商标名称、品牌标识与模型识别图标仅用于技术事实性描述、功能兼容指引及模型供应商识别（Nominative Fair Use），其合法权利归各自权利人所有。
+**Disclaimer**: GravityBox is an independent third-party open-source project and is not affiliated with, endorsed by, sponsored by, or officially connected to Google LLC, Anthropic PBC, OpenAI Inc., Apple Inc., or Microsoft Corporation. All trademarks, brand names, and model identifiers appear strictly for nominative technical reference and compatibility identification, and remain the property of their respective owners.

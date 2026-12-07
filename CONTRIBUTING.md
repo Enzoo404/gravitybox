@@ -1,162 +1,171 @@
-# 贡献指南 (Contributing Guide)
+# Contributing Guide
 
-感谢你关注并参与 GravityBox 的开源建设！
+Thank you for your interest in contributing to **GravityBox**!
 
-GravityBox 以 macOS 原生体验（`native/`）为核心主线，同时通过 `src/platform/` 与 `windows/` 同仓隔离支持社区共建的 Windows x64 端。无论你是提交 Bug 报告、提出功能建议、改进词典质量，还是参与 macOS 或 Windows 端代码建设，我们都非常欢迎你的贡献，并会在对应版本说明中致谢外部贡献者。
+GravityBox is centered on a native macOS experience (`native/`), with a co-located, community-supported Windows x64 client isolated under `src/platform/` and `windows/`. Whether you are reporting bugs, suggesting improvements, refining localization assets, or contributing macOS or Windows code, we welcome your participation and acknowledge external contributors in `CHANGELOG.md` and release notes.
 
-参与本项目即表示你同意遵守我们的 [贡献者行为准则 (CODE_OF_CONDUCT.md)](./CODE_OF_CONDUCT.md)。如发现安全或隐私漏洞，请勿公开提交 Issue，请按 [安全策略 (SECURITY.md)](./SECURITY.md) 私下提报。
-
----
-
-## 目录
-
-1. [开发环境要求](#1-开发环境要求)
-2. [本地快速开始](#2-本地快速开始)
-3. [核心开发原则](#3-核心开发原则)
-4. [测试与门禁验证](#4-测试与门禁验证)
-5. [分支与提交规范](#5-分支与提交规范)
-6. [Pull Request 流程](#6-pull-request-流程)
-7. [维护与版本发布](#7-维护与版本发布)
+By participating in this project, you agree to abide by our [Code of Conduct](./CODE_OF_CONDUCT.md). If you discover a security or privacy vulnerability, **do not** open a public issue—please report it privately following our [Security Policy](./SECURITY.md).
 
 ---
 
-## 1. 开发环境要求
+## Table of Contents
 
-- **操作系统**：macOS 14 (Sonoma) 或更高版本；Apple Silicon（`arm64`）与 Intel（`x86_64`）均可在本机从源码构建，目前官方预构建 macOS 包仅面向 Apple Silicon。参与 Windows 端开发需 Windows 10/11 x64
-- **Node.js**：`>=22.15.0 <23`（推荐使用 nvm 或 fnm 管理）；macOS 请使用与构建架构匹配的 Node.js
-- **Swift / Xcode CLI Tools**（macOS）：系统自带 `swiftc`（Xcode Command Line Tools）
-- **Rust / Tauri 2 / NSIS**（Windows 可选）：`cargo` / `rustc`、WebView2 与 MSVC 构建工具（仅打安装程序时需 NSIS）
-- **测试浏览器（macOS 完整门禁 / `package:mac` 必需）**：已安装 **Google Chrome**（`/Applications/Google Chrome.app`），或在干净环境下先执行 `node tools/setup-test-browser.mjs` 下载固定版本 Chrome Headless Shell（也可通过 `CHROME_BIN` 显式指定）
+1. [Development Requirements](#1-development-requirements)
+2. [Quick Start](#2-quick-start)
+3. [Core Engineering Principles](#3-core-engineering-principles)
+4. [Testing & Verification Gates](#4-testing--verification-gates)
+5. [Branching & Commit Conventions](#5-branching--commit-conventions)
+6. [Pull Request Workflow](#6-pull-request-workflow)
+7. [Maintenance & Release Process](#7-maintenance--release-process)
 
-运行以下命令可自动诊断本地环境是否满足要求：
+---
+
+## 1. Development Requirements
+
+- **OS**: macOS 14 (Sonoma) or later. Both Apple Silicon (`arm64`) and Intel (`x86_64`) can build from source locally (official prebuilt macOS releases target Apple Silicon). Windows client development requires Windows 10/11 x64.
+- **Node.js**: `>=22.15.0 <23` (managed via `nvm` or `fnm` recommended). On macOS, use a Node.js binary matching your build architecture.
+- **Swift / Xcode CLI Tools** (macOS): System `swiftc` via Xcode Command Line Tools.
+- **Rust / Tauri 2 / NSIS** (Windows, optional): `cargo`/`rustc`, WebView2, and MSVC Build Tools (NSIS is required only for building `-setup.exe`).
+- **Test Browser** (required for full macOS `verify` / `package:mac`): Installed **Google Chrome** (`/Applications/Google Chrome.app`), or run `node tools/setup-test-browser.mjs` to download the pinned Chrome Headless Shell (can also be overridden via `CHROME_BIN`).
+
+Run the built-in environment check to verify your setup:
+
 ```bash
 npm run doctor
 ```
 
 ---
 
-## 2. 本地快速开始
+## 2. Quick Start
 
 ```bash
-# 1. 克隆代码仓库
+# 1. Clone the repository
 git clone https://github.com/Enzoo404/gravitybox.git
 cd gravitybox
 
-# 2. 安装开发依赖并初始化环境
+# 2. Install dependencies and initialize local dev environment
 npm ci
 npm run setup:dev
 
-# 3. 运行常规编译与单元/集成测试
+# 3. Build TypeScript and run unit/integration tests
 npm test
 
-# 4. 运行完整发布门禁（含浏览器回归、Swift -O 检查与全版本词典门禁）
+# 4. Run the full release gate (browser regression, Swift -O check, and coverage gates)
 npm run verify
 ```
 
 ---
 
-## 3. 核心开发原则
+## 3. Core Engineering Principles
 
-参与 GravityBox 开发时，请恪守以下核心安全与工程红线：
+Please uphold these security and architectural boundaries in all contributions:
 
-1. **隐私安全与反风控底线**：
-   - 严禁加入任何未经用户明确授权的外部遥测、埋点或数据回传代码；仅允许三类默认关闭的受控只读外联（GitHub Release 更新检查、远端定价表热同步、纯数据词典与指纹热同步，严禁下发可执行代码）。
-   - 已彻底退役云端直连配额接口（`src/account-cloud.ts`），严禁直连云端配额接口、ACP 外部协议桥接或 CLI `-p` 自动化保活；选择「仅手动」配额刷新时必须做到零后台定时刷新。
-   - 本机账号库凭据与原子写入临时文件必须严格锁定当前用户私有权限（macOS `0600`），macOS Keychain 与 Windows Credential Manager 读写严格限定于官方登录态同步，切号历史归档必须对敏感 Token 作不可逆脱敏，删号时不再写入 `accounts-removed/` 留档并须同步清理关联切号恢复快照。
-2. **数据零硬删除（Non-destructive Safety）**：
-   - 缓存维护与账号切号事务严禁执行物理硬删除操作，必须走四阶段原子恢复引擎与隔离废纸篓 / 回收站快照（macOS 废纸篓 / Windows COM `IFileOperation` 回收站迁移，禁止直接物理删档）。
-3. **版权与上游隔离**：
-   - 严禁将任何官方或第三方的二进制文件（如 `vendor/` 下的原始界面包或 ASAR 文件）提交至 Git 仓库。
-   - 提取文案统一沉淀在 `ui-strings/` 下，由官方发布指纹（SHA256）与分层词典（`dict/`）驱动门禁校验。
-4. **非侵入式热注入**：
-   - 汉化与界面增强基于 CDP 页面调试接口与 DOM 观察器运行，不得修改或重签名官方应用。
-5. **进程安全与零外部 `ssh` 约束**：
-   - 严禁在后台强杀官方 Antigravity 进程（需通过安全重启引导并等待优雅退出）；维护清理在进程状态探测为 `unknown` 时必须拒绝执行。
-   - SSH 远程窗口适配全程走本机 CDP 与同源 RPC，禁止拉起外部 `ssh` 进程。
-6. **跨平台与同仓隔离原则**：
-   - 当前主线以 macOS 原生体验（`native/`）为核心；跨平台后端抽象统一收口于 `src/platform/`，不侵入 `native/`、`runtime/`、`dict/`、`ui-strings/` 与 `assets/`。
-   - 非 macOS 端发布指纹与 CI/打包流水线须与 macOS `sourceDigest` 及发版门禁解耦；大型跨平台改动请按「后端抽象 → 系统 Helper 安全边界 → 桌面端与独立 CI」拆分为可独立审查的小 PR，避免引入多套割裂桌面栈。
+1. **Privacy & Low-Risk Safeguards**:
+   - Never add telemetry, analytics, or unsolicited outbound requests. Only opt-in, default-off read-only outbound syncs are permitted (GitHub Releases update checks, remote model pricing sync, and pure-data dictionary/fingerprint sync; never download or execute remote code).
+   - Direct cloud quota polling (`src/account-cloud.ts`) is permanently retired. Do not add cloud quota API polling, external ACP bridges, or CLI `-p` keep-alive scripts. **Manual Only** quota mode must perform zero background polling.
+   - Local account credentials and atomic temporary files must remain restricted to the current user (`0600` on macOS). Keychain and Windows Credential Manager access is scoped strictly to official login-state synchronization. Archived switch histories must redact sensitive tokens, and account deletion must scrub matching recovery snapshots and legacy `accounts-removed/` records.
+2. **Non-Destructive Cleanup & Atomic Transactions**:
+   - Cache maintenance and account switching must never permanently hard-delete user files. Use the 4-phase atomic rollback engine and OS Trash / Recycle Bin (`IFileOperation` on Windows) with undo snapshots.
+3. **Upstream Copyright Isolation**:
+   - Never commit official or third-party binaries (such as upstream `vendor/` bundles or `app.asar` files) to Git.
+   - Extracted UI string metadata lives in `ui-strings/`, verified against official release SHA-256 fingerprints and layered localization dictionaries in `dict/`.
+4. **Zero-Patch Runtime Attachment**:
+   - Runtime HUD and UI enhancements operate strictly via loopback (`127.0.0.1`) CDP isolated worlds and DOM observers. Never modify, unpack, or re-sign the official Antigravity application bundle.
+5. **Process Safety & Zero External `ssh`**:
+   - Never force-kill Antigravity in the background; guide the user through graceful relaunch instead. Refuse cache cleanup when process state is `unknown`.
+   - SSH remote window support operates exclusively through loopback CDP and same-origin RPC—never spawn external `ssh` processes.
+6. **Cross-Platform Co-Location Boundaries**:
+   - macOS native (`native/`) remains the primary line. Platform abstractions belong in `src/platform/`, and Windows-specific code stays strictly inside `windows/`, with zero intrusion into `native/`, `runtime/`, `dict/`, `ui-strings/`, or `assets/`.
+   - Windows release manifests and CI pipelines must stay decoupled from macOS `sourceDigest` and macOS release gates. Break large cross-platform changes into focused, reviewable PRs (backend abstraction → helper security boundary → desktop client & CI) without introducing a third desktop stack.
 
 ---
 
-## 4. 测试与门禁验证
+## 4. Testing & Verification Gates
 
-提交代码前，请务必在本地运行并通过所有测试套件：
+Run the relevant test suites locally before opening a pull request:
 
-### 单元与集成测试 (Unit & Integration Tests)
+### Unit & Integration Tests
+
 ```bash
 npm run test:unit
 ```
-覆盖账号并发事务、双周期额度熔合、Protobuf/SQLite 解码、用量计费算法与小型原生行为测试。仅检查非原生测试可用 `npm run test:fast`，仅检查小型原生行为测试可用 `npm run test:native`；这些局部检查不生成发布通过记录。
 
-历史审计和按日期分散的混合用例按生产领域归并在 `*-contracts.test.mjs`。必要的失败路径和数据保全断言继续执行；各夹具组保持独立作用域并串行运行子用例，隔离时钟与文件系统替换。固定外观、源码实现拼写和手写算法副本已裁剪，随机几何压力测试改为确定性边界。原生快照合并及总览时效中尚无独立轻量夹具的两项守卫继续保留在状态契约测试中。
+Covers concurrent account transactions, 5-hour/weekly quota fusion, Protobuf/SQLite decoding, usage & cost calculations, and lightweight native behavior checks. Use `npm run test:fast` to run non-native tests only, or `npm run test:native` for lightweight native tests only (partial runs do not emit a release verification stamp).
 
-完整原生 UI 夹具不纳入默认测试枚举、CI 或打包前门禁。修改原生界面需要合成夹具辅助检查时，可按需运行 `npm run test:native-ui`，该命令不生成发布通过记录；安装后的实际界面及操作仍由人工验收。
+Contract tests are consolidated by domain under `*-contracts.test.mjs` with isolated scopes, clocks, and filesystem fixtures. Full synthetic native UI fixtures (`npm run test:native-ui`) are excluded from default CI and release gates; run them on demand when changing native UI, and always validate real appearance and interaction manually on an installed build.
 
-### 浏览器端回归测试 (Browser Regression)
+### Headless Browser Regression
+
 ```bash
 node tools/setup-test-browser.mjs
 npm run test:browser
 ```
-启动无头 Chromium 实例，通过 CDP 验证界面汉化、微补丁、Shadow DOM 穿透、双语热切换及受保护元素隔离。
 
-macOS 开发环境与 CI 按构建架构使用固定版本的 Chrome Headless Shell（`mac-arm64` 或 `mac-x64`），下载至 `.cache/` 并核对压缩包及二进制 SHA-256。版本与哈希在 `tools/setup-test-browser.mjs` 中一起维护。可用 `CHROME_BIN` 显式指定其他测试浏览器；未准备固定浏览器时，本地仍可使用已安装的 Chrome。测试浏览器不随应用打包。
+Launches headless Chromium via CDP to verify runtime injection, Shadow DOM traversal, live toggling, HUD rendering, and protected-element guards.
 
-### 自动化发布门禁 (Release Gate)
+macOS dev and CI environments use an architecture-matched pinned Chrome Headless Shell (`mac-arm64` or `mac-x64`) cached under `.cache/` with archive and binary SHA-256 verification (maintained in `tools/setup-test-browser.mjs`). You may override the binary with `CHROME_BIN`; test browsers are never bundled into the application.
+
+### Full Release Gate
+
 ```bash
 npm run verify
 ```
-完整发布门禁流水线包含：隐私门禁检查（`npm run check:privacy`，也可单独运行）、清理孤儿构建产物、编译 TypeScript、合并运行时、核对价格资产、单元/集成及小型原生行为测试（`npm test` 聚焦这部分日常开发验证）、无头浏览器测试（`npm run test:browser`）、发行版 Swift 原生编译（`-O`）以及全部受支持版本的词典覆盖率门禁；可使用 `npm run verify:strict` 执行严格门禁，并可运行 `node tools/check-docs.mjs --source-only` 校验文档与双端版本清单一致性。可通过 `node tools/verify.mjs --target-app-version <x.y.z>` 做单版本定向验证，或默认自动对历史冻结版本启用免 vendor 校验。通过后可直接运行 `node tools/package-mac.mjs`（或 `npm run package:mac`），打包后可运行 `npm run smoke:mac` 验证 DMG 哈希、App 布局/签名、内置 Node 22 与 UDS IPC 闭环（`npm run package:mac:full` 已自动串联该冒烟步骤）。
 
-### Windows 端独立测试与构建 (Windows x64)
+Runs privacy checks (`npm run check:privacy`), orphan build cleanup, TypeScript compilation, runtime bundling, pricing-asset validation, unit/integration & native tests, headless browser regression (`npm run test:browser`), optimized Swift compilation (`-O`), and dictionary coverage gates across all supported Antigravity versions.
+
+Additional commands:
+
+- `npm run verify:strict` — strict release gate
+- `node tools/check-docs.mjs --source-only` — verify documentation and cross-platform manifest version consistency
+- `node tools/verify.mjs --target-app-version <x.y.z>` — targeted verification for a single Antigravity version
+- `npm run package:mac` / `npm run smoke:mac` / `npm run package:mac:full` — build `.app`/`.dmg` and verify DMG hash, bundle layout/signature, bundled Node 22, and UDS IPC loop
+
+### Windows x64 Testing & Packaging
+
 ```bash
-npm run test:win        # 编译后端并运行快速测试、Win32 Helper 与 Tauri Rust 测试
-npm run package:win     # 构建 Windows 自包含 .zip（附加 --installer 生成用户级 NSIS .exe）
-npm run smoke:win       # 校验已打包 Windows 便携包/安装器与 Named Pipe IPC 闭环
+npm run test:win        # Build backend and run fast tests + Win32 helper & Tauri Rust tests
+npm run package:win     # Build self-contained Windows .zip (pass --installer for user-level NSIS .exe)
+npm run smoke:win       # Smoke-test packaged Windows bundle/installer and Named Pipe IPC loop
 ```
-Windows 端由 `.github/workflows/ci-windows.yml` 与 `.github/workflows/package-windows.yml`（`windows-latest`）独立承载，不阻塞日常 macOS PR/CI 与草稿 DMG 构建；正式公开双端 Release 前须通过同提交双端 CI（`ci.yml` + `ci-windows.yml`）与 Windows 安装器冒烟（详见第 7 节）。
+
+Windows CI and packaging run independently in `.github/workflows/ci-windows.yml` and `.github/workflows/package-windows.yml` (`windows-latest`), without blocking day-to-day macOS PRs or draft DMG builds. Public dual-platform releases require green CI on both platforms for the same commit plus Windows installer smoke tests (see Section 7).
 
 ---
 
-## 5. 分支与提交规范
+## 5. Branching & Commit Conventions
 
-日常采用 `main` + 短期任务分支。本机修改和测试后推送分支，创建 PR，检查通过后合并；保存代码与发布安装包分别进行。维护者可直接使用仓库内任务分支，无需 Fork。
+Development uses `main` with short-lived topic branches. Push changes after local verification, open a PR, and merge once checks pass.
 
-我们推荐遵循 [Conventional Commits](https://www.conventionalcommits.org/) 规范，保持提交历史整洁易读：
+We follow [Conventional Commits](https://www.conventionalcommits.org/):
 
-- `feat(scope): 描述新特性`
-- `fix(scope): 修复缺陷`
-- `style(native-ui): 界面样式与审美优化`
-- `refactor(scope): 代码重构与架构调整`
-- `test(scope): 增加或修复测试用例`
-- `docs(scope): 文档补充与更新`
+- `feat(scope): describe new feature`
+- `fix(scope): describe bug fix`
+- `style(native-ui): UI layout or visual polish`
+- `refactor(scope): code refactoring or architecture adjustment`
+- `test(scope): add or update tests`
+- `docs(scope): documentation updates`
 
 ---
 
-## 6. Pull Request 流程
+## 6. Pull Request Workflow
 
-1. Fork 官方仓库至个人账号。
-2. 基于 `main` 分支拉取开发分支（例如 `feat/your-feature-name`）。
-3. 编写代码并增加对应的单元测试或浏览器测试。
-4. 运行 `npm test`（日常单测）与 `npm run verify`（提交发布相关改动时），确保完整门禁通过。
-5. 推送至个人分支并向 `Enzoo404/gravitybox:main` 发起 Pull Request。
-6. CI 自动化检查通过后，核心维护者将对 PR 进行 Review 并合并。
+1. Fork the repository to your GitHub account (maintainers may use topic branches directly).
+2. Create a branch from `main` (e.g., `feat/your-feature-name`).
+3. Implement your changes with matching unit, integration, or browser tests.
+4. Run `npm test` (and `npm run verify` for runtime, dictionary, native, or release-impacting changes; `npm run test:win` on Windows for `src/platform/` or `windows/` changes).
+5. Push your branch and open a Pull Request against `Enzoo404/gravitybox:main`.
+6. Maintainers will review and merge once CI passes.
 
-## 7. 维护与版本发布
+---
 
-开发包先使用单独的 macOS 测试用户验证。仅改 App 名称不能隔离正式账号、钥匙串和数据；不要直接覆盖日常使用的正式版。
+## 7. Maintenance & Release Process
 
-1. 版本 PR 统一更新 `package.json`、`package-lock.json`、Windows 清单（`windows/app/package.json`、`windows/app/package-lock.json`、`windows/app/src-tauri/tauri.conf.json`、`windows/app/src-tauri/Cargo.toml`、`windows/win-helper/Cargo.toml` 及对应 `Cargo.lock`）的项目版本以及 `CHANGELOG.md`、`README.md`、`README_ZH.md`、`PROJECT.md`、`SECURITY.md` 等相关说明文档（可用 `node tools/check-docs.mjs --source-only` 一次性校验）。凡由外部贡献者提交 PR 或提报 Issue 推动的变更与修复（即使最终代码由维护者编写修复），均须在 `CHANGELOG.md` 与 `README` 中标明编号并致谢对应贡献者。完整门禁及合并后 main CI 均通过后，再确定发布提交。
-2. 推送指向该提交的 `vX.Y.Z` 标签，触发 **Release** 工作流（自动完成校验、macOS DMG 打包与 `smoke-test-mac-package.mjs` 实运行冒烟测试）；也可手动输入已存在的标签。当前仅支持数字正式版本，次版本与修订号各不超过 99。Windows 预构建产物（`.zip` 与用户级 NSIS `-setup.exe`）由维护者通过 `Package Windows (Artifact Only)` 工作流产出（`ref` 填写同一个发布标签或已验收提交 SHA，并核对构建日志中的实际提交。默认自动执行 `smoke-test-win-package.mjs` 冒烟测试），并在社区真机验收后随 Release 附挂发布，终端用户无需本地编译。
-3. 工作流验证标签、提交、项目版本、包内版本、源码摘要和 DMG 校验文件，然后创建**草稿 Release**，不会自动公开。已有 Release（含草稿）会被拒绝，不覆盖任何附件。
-4. 从草稿下载 DMG、`.dmg.sha256` 和 `release-manifest.json`，校验 DMG，并实际验证全新安装、从上一正式版升级及账号/设置保留；按变更范围补充实际功能验收。记录实际验收文件的完整 SHA-256。
-5. 将 Windows ZIP、安装器、各自的 SHA-256 文件和 `release-manifest-win.json`（含安装器冒烟通过记录 `installerSmokePassed: true`）上传到同一草稿，合计八件。在 Actions 中从 `main` 运行 **Publish Accepted Release**，填写标签和上述 DMG SHA-256（可选填写实机验收的 Windows 安装器 SHA-256），并勾选验收确认。流程核验同提交双端 CI（`ci.yml` + `ci-windows.yml`）成功结论、从标签干净源码树重算双端源码摘要、核对全部八件附件与清单及 Windows 安装器冒烟记录后，仅把原草稿转为公开版本，**不重新构建**。
-6. 你日常使用的正式版也从该 Release 安装；已发布版本不移动标签、不替换包，修正使用新版本号。
+Test development builds under a separate macOS user account. Renaming the `.app` bundle alone does not isolate production accounts, Keychain entries, or app data—never overwrite your daily production installation with an unverified build.
 
-CI 与构建草稿的验证日志保留为 Actions artifacts（7 天）。如草稿上传中断，先检查已存在的草稿和附件；重跑不会自动删除草稿或覆盖文件，也不能将不完整草稿直接发布。需要重建时由维护者确认如何处理该未公开草稿，或改用新版本号。
+1. **Version Bump & Pre-Release Checks**: Update all versioned manifests in sync (`package.json`, `package-lock.json`, `windows/app/package.json`, `windows/app/package-lock.json`, `windows/app/src-tauri/tauri.conf.json`, `windows/app/src-tauri/Cargo.toml`, `windows/win-helper/Cargo.toml`, matching `Cargo.lock`, `CHANGELOG.md`, `PROJECT.md`, `SECURITY.md`, `AGENTS.md`, and `.github/ISSUE_TEMPLATE/bug_report.yml`), and verify with `node tools/check-docs.mjs --source-only` and `npm run check:privacy`. (`README.md` and `README_ZH.md` are intentionally decoupled from GravityBox version numbers via `releases/latest` links.) Credit all external contributors whose PRs or issue reports drove changes in `CHANGELOG.md` and release notes. Confirm both `ci.yml` and `ci-windows.yml` pass on `main` before tagging.
+2. **Tag & Dual-Platform Draft Packaging**: Push an annotated tag `vX.Y.Z` to trigger **Release** (`release.yml`), which validates the commit, builds the macOS DMG, runs `smoke-test-mac-package.mjs`, and creates a **draft Release** (never auto-published; existing releases/drafts are never overwritten). In parallel, dispatch **Package Windows (Artifact Only)** (`package-windows.yml`) against the same `vX.Y.Z` tag (`include_installer=true`, `run_smoke_test=true`). Numeric stable versions only (`minor` and `patch` ≤ 99).
+3. **Attach Windows Artifacts & Verify Draft**: Download the `gravitybox-windows-x64` artifact, verify checksums locally, and upload the 5 Windows files (`.zip`, `.zip.sha256`, `-setup.exe`, `-setup.exe.sha256`, and `release-manifest-win.json` with `installerSmokePassed: true`) to the draft Release without `--clobber` (8 total attachments). Validate the complete draft via `tools/release-control.mjs` and write the bilingual draft Release Notes.
+4. **Manual Acceptance & Publish**: Download the draft artifacts, verify SHA-256 digests, and test fresh installation, upgrade from the prior stable release, and account/settings retention. Run **Publish Accepted Release** (`publish-release.yml`) from `main` with the verified SHA-256 digest(s) and acceptance confirmation. The workflow re-verifies dual-platform CI, clean-tree source digests, all 8 attachments, and installer smoke records, then publishes the exact accepted draft **without rebuilding**.
+5. **Post-Publish Policy**: Never move published tags or replace published assets—ship fixes under a new version number. Sync Homebrew Tap and Scoop Bucket after publication.
 
-要只读检查双端草稿，可从 `main` 手动运行 **Release**，填写标签并勾选 `inspect_only`。该流程检查八件附件并下载校验。草稿通过带权限的 Release 分页列表查找。
-
-GitHub 只向具备仓库推送权限的身份列出草稿，因此该检查 job 的临时令牌需要 `contents: write`；“只读”指检查脚本实际只执行 GET 查询，不代表令牌本身只有读取权限。权限仅限该 job，不调整全局工作流权限或用户凭据。
-
-应用内更新只面向公开正式 Release；草稿验收由维护者手动下载进行。实际安装、升级和数据保留仍需人工验证，Actions 中的确认框只是记录维护者的确认。
+CI and draft verification logs are retained as Actions artifacts for 7 days. To inspect a dual-platform draft without publishing, dispatch **Release** from `main` with `inspect_only` enabled (GitHub requires `contents: write` scoped to that job solely to list drafts via API; the inspection script performs GET requests only). In-app updates target published stable releases only.

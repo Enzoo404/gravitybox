@@ -1,32 +1,32 @@
-name: 💡 功能建议 (Feature Request)
-description: 为 GravityBox 提出新的功能构想、汉化词条补充或交互体验改进建议
+name: "💡 Feature Request / 功能建议"
+description: "Suggest a new feature or UX improvement for GravityBox / 提出新功能构想或体验改进建议"
 title: "[FEAT] "
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        欢迎为 GravityBox 提出想法或改进建议！
+        Thanks for sharing your ideas to make GravityBox better! You may write in **English or Chinese**（支持使用英文或中文填写）.
 
   - type: textarea
     id: problem
     attributes:
-      label: 需求背景与痛点 (Problem / Context)
-      description: 描述你在日常使用 Antigravity 或 GravityBox 时遇到的不便或缺失场景。
-      placeholder: 例如：希望在菜单栏 / 托盘面板中直接看到...
+      label: "Problem & Context / 需求背景与痛点"
+      description: "Describe the workflow gap or pain point you encountered. / 描述日常使用中遇到的不便或缺失场景。"
+      placeholder: "e.g. I would like to see ... directly in the menu bar / system tray panel."
     validations:
       required: true
 
   - type: textarea
     id: solution
     attributes:
-      label: 建议方案 (Proposed Solution)
-      description: 清晰描述你期望新增的功能、交互方式或词条译文建议。
+      label: "Proposed Solution / 建议方案"
+      description: "Describe the feature, interaction, or behavior you envision. / 清晰描述期望新增的功能或交互方式。"
     validations:
       required: true
 
   - type: textarea
     id: alternatives
     attributes:
-      label: 备选方案或补充参考 (Alternatives / Additional Context)
-      description: 如有相关的草图、参考界面或其他技术思路，可在此补充。
+      label: "Alternatives & Additional Context / 备选方案或补充参考"
+      description: "Share any mockups, references, or technical ideas here. / 如有草图、参考界面或技术思路，可在此补充。"
