@@ -655,34 +655,8 @@ pub fn sync_tray_language(app: AppHandle, is_english: bool) {
 
 #[tauri::command]
 pub fn set_window_dark_mode(window: WebviewWindow, is_dark: bool) -> String {
-    let target_theme = if is_dark {
-        tauri::Theme::Dark
-    } else {
-        tauri::Theme::Light
-    };
-    let _ = window.set_theme(Some(target_theme));
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-        const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
-        let value: i32 = if is_dark { 1 } else { 0 };
-        if let Ok(hwnd) = window.hwnd() {
-            unsafe {
-                DwmSetWindowAttribute(
-                    hwnd.0 as _,
-                    DWMWA_USE_IMMERSIVE_DARK_MODE,
-                    &value as *const i32 as *const _,
-                    std::mem::size_of::<i32>() as u32,
-                );
-            }
-        }
-        let is_tray = window.label() == "tray";
-        crate::apply_windows_backdrop_for_theme(&window, is_tray, is_dark).to_string()
-    }
-    #[cfg(not(windows))]
-    {
-        "none".to_string()
-    }
+    let is_tray = window.label() == "tray";
+    crate::apply_window_theme_and_backdrop(&window, is_tray, is_dark).to_string()
 }
 
 fn save_json_file_checked(path: &str, content: Value, state_dir: &Path) -> Result<(), String> {
