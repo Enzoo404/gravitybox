@@ -58,6 +58,7 @@ BrandingText "${APP_NAME} ${APP_VERSION} (${APP_ARCH})"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "${LICENSE_FILE}"
 !insertmacro MUI_PAGE_COMPONENTS
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE VerifyInstallDirOnLeave
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -90,6 +91,133 @@ LangString ERR_UpgradeRolledBack ${LANG_ENGLISH} "Upgrade failed while replacing
 LangString ERR_UpgradeRolledBack ${LANG_SIMPCHINESE} "替换安装文件失败，已自动回滚并恢复旧版本。请关闭 GravityBox 或安全软件占用后重试。"
 LangString ERR_UpgradeRollbackFailed ${LANG_ENGLISH} "Upgrade failed and automatic rollback could not complete. Your previous version has been preserved in .gb-upgrade-backup (see recovery-required.txt). Please close any file locks and re-run the installer."
 LangString ERR_UpgradeRollbackFailed ${LANG_SIMPCHINESE} "升级失败且自动回滚未完全完成。旧版本副本已保留在 .gb-upgrade-backup 目录（详见 recovery-required.txt），请解除文件占用后重新运行安装程序。"
+LangString ERR_InvalidInstallDir ${LANG_ENGLISH} "The selected folder already contains non-GravityBox files. To protect your existing data, please choose an empty dedicated folder (such as ...\GravityBox) or an existing GravityBox installation directory."
+LangString ERR_InvalidInstallDir ${LANG_SIMPCHINESE} "所选目录已包含非 GravityBox 文件。为避免误删原有数据，请选择一个空的专用目录（例如 ...\GravityBox）或已有的 GravityBox 安装目录。"
+
+; P0-01: Verify that $INSTDIR is either absent/empty (fresh install) or an authentic
+; GravityBox installation / interrupted-upgrade recovery directory before allowing install.
+; Rejects drive roots, reparse points (symlinks/junctions), non-directories, unreadable dirs,
+; and non-empty directories lacking authentic GravityBox binary/core sentinels.
+; Returns "1" on stack if safe, "0" otherwise.
+Function IsSafeGravityBoxInstallDir
+  Push $0
+  Push $1
+  Push $2
+  StrCpy $2 "0"
+
+  ; 0) Reject empty path, drive root (e.g. "C:\", "C:"), UNC/device paths ("\\..."), and relative paths.
+  ; Require an absolute local drive path like "X:\..." with length > 3.
+  StrLen $0 "$INSTDIR"
+  ${If} $0 <= 3
+    Goto done_check
+  ${EndIf}
+  StrCpy $0 "$INSTDIR" 1 0
+  ${If} $0 == "\"
+  ${OrIf} $0 == "/"
+  ${OrIf} $0 == ":"
+    Goto done_check
+  ${EndIf}
+  StrCpy $0 "$INSTDIR" 2 1
+  ${If} $0 != ":\"
+    Goto done_check
+  ${EndIf}
+
+  ; 1) Inspect target attributes via Win32 GetFileAttributesW and atomically capture GetLastError (?e)
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i .r0 ?e'
+  Pop $1
+  ${If} $0 == -1
+    ; Only ERROR_FILE_NOT_FOUND (2) or ERROR_PATH_NOT_FOUND (3) proves directory does not exist
+    ${If} $1 == 2
+    ${OrIf} $1 == 3
+      StrCpy $2 "1"
+    ${EndIf}
+    Goto done_check
+  ${EndIf}
+
+  ; Reject reparse points (FILE_ATTRIBUTE_REPARSE_POINT = 0x400) and non-directories (0x10)
+  IntOp $1 $0 & 0x400
+  ${If} $1 != 0
+    Goto done_check
+  ${EndIf}
+  IntOp $1 $0 & 0x10
+  ${If} $1 == 0
+    Goto done_check
+  ${EndIf}
+
+  ; 2) Existing authentic GravityBox install or interrupted-upgrade payload backup -> safe
+  ; Never trust a lone text marker (.gb-install-manifest.txt or recovery-required.txt) alone.
+  ${If} ${FileExists} "$INSTDIR\${APP_EXE}"
+  ${AndIf} ${FileExists} "$INSTDIR\resources\core\dist\main.js"
+    StrCpy $2 "1"
+    Goto done_check
+  ${EndIf}
+  ${If} ${FileExists} "$INSTDIR\.gb-upgrade-backup\${APP_EXE}"
+  ${OrIf} ${FileExists} "$INSTDIR\.gb-upgrade-backup\resources\core\dist\main.js"
+    StrCpy $2 "1"
+    Goto done_check
+  ${EndIf}
+
+  ; 3) Existing directory with no GravityBox payload sentinel -> allow ONLY if enumeration succeeds AND empty
+  ClearErrors
+  FindFirst $0 $1 "$INSTDIR\*.*"
+  ${If} ${Errors}
+    ; Fail-closed if directory cannot be enumerated (e.g. access denied)
+    StrCpy $2 "0"
+    Goto done_check
+  ${EndIf}
+  StrCpy $2 "1"
+  loop_entries:
+    ${If} $1 != ""
+    ${AndIf} $1 != "."
+    ${AndIf} $1 != ".."
+      StrCpy $2 "0"
+      Goto close_find
+    ${EndIf}
+    ClearErrors
+    FindNext $0 $1
+    ${IfNot} ${Errors}
+      Goto loop_entries
+    ${EndIf}
+  close_find:
+  FindClose $0
+
+  done_check:
+  ; Stack top-to-bottom: [saved $2, saved $1, saved $0]
+  Exch $2
+  Exch
+  Pop $1
+  Exch
+  Pop $0
+FunctionEnd
+
+Function VerifyInstallDirOnLeave
+  Call IsSafeGravityBoxInstallDir
+  Pop $0
+  ${If} $0 != "1"
+    MessageBox MB_OK|MB_ICONSTOP "$(ERR_InvalidInstallDir)" /SD IDOK
+    Abort
+  ${EndIf}
+FunctionEnd
+
+!macro EnsureSafeInstallDir
+  Call IsSafeGravityBoxInstallDir
+  Pop $0
+  ${If} $0 != "1"
+    MessageBox MB_OK|MB_ICONSTOP "$(ERR_InvalidInstallDir)" /SD IDOK
+    Abort
+  ${EndIf}
+!macroend
+
+!macro WriteInstallManifest
+  ClearErrors
+  FileOpen $0 "$INSTDIR\.gb-install-manifest.txt" w
+  ${IfNot} ${Errors}
+    FileWrite $0 "product=GravityBox$\r$\n"
+    FileWrite $0 "version=${APP_VERSION}$\r$\n"
+    FileWrite $0 "arch=${APP_ARCH}$\r$\n"
+    FileClose $0
+  ${EndIf}
+!macroend
 
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -159,6 +287,9 @@ VIAddVersionKey /LANG=${LANG_ENGLISH} "LegalCopyright" "MIT License"
 Section "$(SEC_CoreTitle)" SecCore
   SectionIn RO
 
+  ; P0-01: Refuse non-empty non-GravityBox target directories (also guards silent /S /D=... installs)
+  !insertmacro EnsureSafeInstallDir
+
   ; Block overwrite while GravityBox or its bundled Node backend is still running
   !insertmacro EnsureAppNotLocked
 
@@ -221,7 +352,12 @@ Section "$(SEC_CoreTitle)" SecCore
       ; Rollback branch 1: restore resources and verify zero errors before removing backup.
       StrCpy $R4 "0"
       ${If} ${FileExists} "$INSTDIR\resources\*.*"
-        RMDir /r "$INSTDIR\resources"
+        ${If} ${FileExists} "$INSTDIR\resources\core\dist\main.js"
+        ${OrIf} ${FileExists} "$INSTDIR\resources\gravitybox-win-helper.exe"
+          RMDir /r "$INSTDIR\resources"
+        ${Else}
+          StrCpy $R4 "1"
+        ${EndIf}
       ${EndIf}
       ${If} ${FileExists} "$INSTDIR\resources\*.*"
         StrCpy $R4 "1"
@@ -274,8 +410,19 @@ Section "$(SEC_CoreTitle)" SecCore
             Abort
           ${EndIf}
           StrCpy $R1 "1"
-        ${Else}
+        ${ElseIf} ${FileExists} "$INSTDIR\resources\core\dist\main.js"
+        ${OrIf} ${FileExists} "$INSTDIR\resources\gravitybox-win-helper.exe"
+          ; P0-01: Only remove leftover $INSTDIR\resources when verified as a GravityBox subtree itself.
           RMDir /r "$INSTDIR\resources"
+          ${If} ${FileExists} "$INSTDIR\resources\*.*"
+            RMDir /r "$INSTDIR\.gb-upgrade-stage"
+            MessageBox MB_OK|MB_ICONSTOP "$(ERR_AppRunning)" /SD IDOK
+            Abort
+          ${EndIf}
+        ${Else}
+          RMDir /r "$INSTDIR\.gb-upgrade-stage"
+          MessageBox MB_OK|MB_ICONSTOP "$(ERR_InvalidInstallDir)" /SD IDOK
+          Abort
         ${EndIf}
       ${EndIf}
       ${If} ${FileExists} "$INSTDIR\${APP_EXE}"
@@ -294,12 +441,20 @@ Section "$(SEC_CoreTitle)" SecCore
       ${EndIf}
     ${Else}
       ; Current directory is incomplete (or has recovery-required.txt) with no usable old backup payload:
-      ; safely remove leftover partial files so the staged upgrade can rename cleanly into place.
+      ; P0-01 defense-in-depth: require GravityBox payload sentinels directly inside $INSTDIR\resources
+      ; before ever removing it (never authorize deletion solely from a top-level manifest/marker file).
       ${If} ${FileExists} "$INSTDIR\resources\*.*"
-        RMDir /r "$INSTDIR\resources"
-        ${If} ${FileExists} "$INSTDIR\resources\*.*"
+        ${If} ${FileExists} "$INSTDIR\resources\core\dist\main.js"
+        ${OrIf} ${FileExists} "$INSTDIR\resources\gravitybox-win-helper.exe"
+          RMDir /r "$INSTDIR\resources"
+          ${If} ${FileExists} "$INSTDIR\resources\*.*"
+            RMDir /r "$INSTDIR\.gb-upgrade-stage"
+            MessageBox MB_OK|MB_ICONSTOP "$(ERR_AppRunning)" /SD IDOK
+            Abort
+          ${EndIf}
+        ${Else}
           RMDir /r "$INSTDIR\.gb-upgrade-stage"
-          MessageBox MB_OK|MB_ICONSTOP "$(ERR_AppRunning)" /SD IDOK
+          MessageBox MB_OK|MB_ICONSTOP "$(ERR_InvalidInstallDir)" /SD IDOK
           Abort
         ${EndIf}
       ${EndIf}
@@ -325,7 +480,12 @@ Section "$(SEC_CoreTitle)" SecCore
       StrCpy $R4 "0"
       ${If} $R1 == "1"
         ${If} ${FileExists} "$INSTDIR\resources\*.*"
-          RMDir /r "$INSTDIR\resources"
+          ${If} ${FileExists} "$INSTDIR\resources\core\dist\main.js"
+          ${OrIf} ${FileExists} "$INSTDIR\resources\gravitybox-win-helper.exe"
+            RMDir /r "$INSTDIR\resources"
+          ${Else}
+            StrCpy $R4 "1"
+          ${EndIf}
         ${EndIf}
         ${If} ${FileExists} "$INSTDIR\resources\*.*"
           StrCpy $R4 "1"
@@ -438,6 +598,7 @@ Section "$(SEC_CoreTitle)" SecCore
   RMDir /r "$INSTDIR\.gb-upgrade-stage"
   RMDir /r "$INSTDIR\.gb-upgrade-backup"
 
+  !insertmacro WriteInstallManifest
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   WriteRegStr HKCU "${REG_APP_KEY}" "InstallDir" "$INSTDIR"
@@ -498,6 +659,7 @@ Section "Uninstall"
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\THIRD_PARTY_NOTICES.md"
+  Delete "$INSTDIR\.gb-install-manifest.txt"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
 SectionEnd

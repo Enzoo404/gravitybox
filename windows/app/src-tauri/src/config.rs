@@ -1,11 +1,168 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
+const CONFIG_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+const CONFIG_LOCK_DEAD_GRACE: Duration = Duration::from_millis(500);
+const CONFIG_LOCK_CORRUPT_STALE_AGE: Duration = Duration::from_secs(15);
+
+/// Check whether `pid` is still alive; fails closed (`true`) when access is denied so a live
+/// lock held by another process is never reclaimed.
+fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, INVALID_HANDLE_VALUE,
+        };
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        const STILL_ACTIVE_CODE: u32 = 259;
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_INVALID_PARAMETER {
+                return false;
+            }
+            // Conservatively treat ERROR_ACCESS_DENIED and any unknown OpenProcess error as alive
+            // so we never reclaim a live process lock on transient permission/OS errors.
+            return true;
+        }
+        let mut exit_code: u32 = 0;
+        let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
+        unsafe {
+            CloseHandle(handle);
+        }
+        if ok == 0 {
+            return true;
+        }
+        exit_code == STILL_ACTIVE_CODE
+    }
+    #[cfg(not(windows))]
+    {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let rc = unsafe { kill(pid as i32, 0) };
+        if rc == 0 {
+            return true;
+        }
+        let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        // ESRCH (3 on macOS/Linux) means no such process; EPERM means alive.
+        errno != 3
+    }
+}
+
+/// Cross-process lock guard using `<stateDir>/config.json.lock` with `{ pid, nonce }` JSON
+/// matching `src/process-lock.ts` (`withProcessLease`).
+struct ConfigFileLockGuard {
+    lock_path: PathBuf,
+    nonce: String,
+}
+
+impl ConfigFileLockGuard {
+    fn acquire(state_dir: &Path) -> Result<Self, String> {
+        use std::io::Write;
+
+        let lock_path = state_dir.join("config.json.lock");
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let nonce = format!("{}-{}", std::process::id(), stamp);
+        let payload = format!(r#"{{"pid":{},"nonce":"{}"}}"#, std::process::id(), nonce);
+        let deadline = Instant::now() + CONFIG_LOCK_TIMEOUT;
+
+        loop {
+            match fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&lock_path)
+            {
+                Ok(mut f) => {
+                    if let Err(err) = f.write_all(payload.as_bytes()).and_then(|_| f.sync_all()) {
+                        drop(f);
+                        let _ = fs::remove_file(&lock_path);
+                        return Err(format!("无法写入配置锁文件: {}", err));
+                    }
+                    return Ok(Self { lock_path, nonce });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if let Ok(meta) = fs::symlink_metadata(&lock_path) {
+                        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                            return Err("配置锁文件路径异常，已拒绝写入".to_string());
+                        }
+                        let age = meta
+                            .modified()
+                            .ok()
+                            .and_then(|m| SystemTime::now().duration_since(m).ok())
+                            .unwrap_or_default();
+                        let raw_lock = fs::read_to_string(&lock_path).unwrap_or_default();
+                        let owner_pid = serde_json::from_str::<Value>(&raw_lock)
+                            .ok()
+                            .and_then(|v| v.get("pid").and_then(|p| p.as_u64()))
+                            .and_then(|p| u32::try_from(p).ok())
+                            .filter(|&p| p > 0);
+                        let owner_nonce = serde_json::from_str::<Value>(&raw_lock)
+                            .ok()
+                            .and_then(|v| v.get("nonce").and_then(|n| n.as_str()).map(|s| s.to_string()));
+                        // R2-P1-03: Never reclaim a lock whose PID is still alive.
+                        // Reclaim only provably dead owners (after grace) or corrupt/empty locks (>15s).
+                        let can_reclaim = match owner_pid {
+                            Some(pid) => !is_process_alive(pid) && age >= CONFIG_LOCK_DEAD_GRACE,
+                            None => age >= CONFIG_LOCK_CORRUPT_STALE_AGE,
+                        };
+                        if can_reclaim {
+                            // Re-verify lock content unchanged right before removing to reduce race with a new owner.
+                            let latest_raw = fs::read_to_string(&lock_path).unwrap_or_default();
+                            let same_content = match &owner_nonce {
+                                Some(n) => serde_json::from_str::<Value>(&latest_raw)
+                                    .ok()
+                                    .and_then(|v| v.get("nonce").and_then(|x| x.as_str()).map(|s| s == n))
+                                    .unwrap_or(false),
+                                None => latest_raw == raw_lock,
+                            };
+                            if same_content && fs::remove_file(&lock_path).is_ok() {
+                                if Instant::now() < deadline {
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    if Instant::now() >= deadline {
+                        return Err("等待配置文件锁超时，请稍后重试".to_string());
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(err) => {
+                    return Err(format!("无法获取配置文件锁: {}", err));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for ConfigFileLockGuard {
+    fn drop(&mut self) {
+        if let Ok(raw) = fs::read_to_string(&self.lock_path) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                if v.get("nonce").and_then(|n| n.as_str()) == Some(self.nonce.as_str()) {
+                    let _ = fs::remove_file(&self.lock_path);
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -261,6 +418,7 @@ pub fn save_config_patch(state_dir: &Path, patch: Value) -> Result<UiConfig, Str
 
     let _guard = CONFIG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     fs::create_dir_all(state_dir).map_err(|e| format!("无法创建数据目录: {}", e))?;
+    let _file_lock = ConfigFileLockGuard::acquire(state_dir)?;
     let config_path = state_dir.join("config.json");
     let disk_map = read_disk_config_map(&config_path)?;
 
@@ -291,6 +449,7 @@ pub fn save_config_patch(state_dir: &Path, patch: Value) -> Result<UiConfig, Str
 pub fn save_config(state_dir: &Path, cfg: &UiConfig) -> Result<(), String> {
     let _guard = CONFIG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     fs::create_dir_all(state_dir).map_err(|e| format!("无法创建数据目录: {}", e))?;
+    let _file_lock = ConfigFileLockGuard::acquire(state_dir)?;
     let config_path = state_dir.join("config.json");
     let disk_map = read_disk_config_map(&config_path)?;
     let clean = normalize_ui_config(cfg.clone());

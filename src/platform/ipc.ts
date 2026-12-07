@@ -340,6 +340,8 @@ export async function resolveClientIpcTarget(
     helperPath?: string;
     resolveHelperPathImpl?: (overridePath?: string) => string | null;
     verifyPipeServerImpl?: typeof verifyPipeServer;
+    /** Skip the pre-connect probe when the caller verifies peer identity on the same duplex pipe handle. */
+    deferPipeVerification?: boolean;
   } = {},
 ): Promise<ClientIpcTarget | null> {
   const platform = options.platform ?? process.platform;
@@ -357,7 +359,10 @@ export async function resolveClientIpcTarget(
     if (!identity || !identity.sameUserSid || identity.serverPid !== session.pid) {
       throw new Error(bt('main.socket_mismatch'));
     }
-  } else if (process.platform === 'win32' || options.resolveHelperPathImpl || options.verifyPipeServerImpl) {
+  } else if (
+    !options.deferPipeVerification &&
+    (process.platform === 'win32' || options.resolveHelperPathImpl || options.verifyPipeServerImpl)
+  ) {
     const resolveHelper = options.resolveHelperPathImpl ?? resolveWin32HelperPath;
     const verifyPipe = options.verifyPipeServerImpl ?? verifyPipeServer;
     const helperPath = resolveHelper(options.helperPath);

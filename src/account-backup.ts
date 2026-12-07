@@ -1,9 +1,9 @@
-import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
+import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { bt } from './i18n.js';
-import { atomicJson } from './files.js';
-import { isOwnedByCurrentUser } from './platform/index.js';
+import { atomicJson, commitFileSet } from './files.js';
+import { isOwnedByCurrentUser, isWindows, safeOpenFlagsNoFollow } from './platform/index.js';
 import { getGoogleClientId, getGoogleClientSecret } from './account-cloud.js';
 import {
   computeAccountRevision,
@@ -54,6 +54,130 @@ export function extractCandidatesFromParsedJson(parsed: unknown): { items: any[]
   return { items: [], isIndexOnly: false };
 }
 
+type SafeReadErrorCode = 'unsafe_file' | 'file_too_large' | 'unreadable';
+
+class SafeLocalFileReadError extends Error {
+  constructor(public readonly reasonCode: SafeReadErrorCode) {
+    super(reasonCode);
+  }
+}
+
+export type WindowsFileOwnerChecker = (filePath: string) => Promise<boolean>;
+let windowsFileOwnerCheckerHook: WindowsFileOwnerChecker | null = null;
+
+/** 仅用于测试或平台注入覆盖 Windows 文件属主校验器。 */
+export function setWindowsFileOwnerCheckerForTest(checker: WindowsFileOwnerChecker | null): void {
+  windowsFileOwnerCheckerHook = checker;
+}
+
+async function verifyWindowsEntryOwned(entryPath: string): Promise<boolean> {
+  if (!isWindows() && !windowsFileOwnerCheckerHook) return true;
+  if (windowsFileOwnerCheckerHook) {
+    return windowsFileOwnerCheckerHook(entryPath).catch(() => false);
+  }
+  try {
+    const { checkFileOwner } = await import('./platform/win32-helper.js');
+    const res = await checkFileOwner(entryPath);
+    return res.ownedByCurrentUser && !res.isReparsePoint;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 统一的无跟随单句柄安全读取入口（消除 lstat -> readFile TOCTOU 与超限读取）：
+ * 1. 先检查父目录及目标自身非符号链接且归属当前用户；
+ * 2. POSIX 使用 O_RDONLY | O_NOFOLLOW 打开句柄，并在同一句柄上 fstat 校验类型、属主、inode 与大小；
+ * 3. 从同一句柄按字节上限增量读取（最多 maxBytes + 1 字节），超限立即拒绝。
+ */
+export async function readSafeLocalFile(
+  filePath: string,
+  maxBytes: number,
+  expectedIdentity?: { dev: number; ino: number }
+): Promise<Buffer> {
+  // P1-02: Windows production path reads on a single Win32 handle inside win-helper
+  // (verifies ancestor reparse points, leaf non-reparse/regular file, Owner SID, and bounded bytes atomically).
+  if (isWindows() && !windowsFileOwnerCheckerHook) {
+    try {
+      const { readSafeFile, Win32HelperError } = await import('./platform/win32-helper.js');
+      try {
+        return await readSafeFile(filePath, maxBytes);
+      } catch (err) {
+        if (err instanceof Win32HelperError) {
+          if (err.code === 'FILE_TOO_LARGE') throw new SafeLocalFileReadError('file_too_large');
+          if (err.code === 'UNSAFE_FILE') throw new SafeLocalFileReadError('unsafe_file');
+        }
+        throw new SafeLocalFileReadError('unreadable');
+      }
+    } catch (err) {
+      if (err instanceof SafeLocalFileReadError) throw err;
+      throw new SafeLocalFileReadError('unsafe_file');
+    }
+  }
+  const parentDir = dirname(filePath);
+  const parentSt = await lstat(parentDir).catch(() => null);
+  if (!parentSt || parentSt.isSymbolicLink() || !parentSt.isDirectory()) {
+    throw new SafeLocalFileReadError('unsafe_file');
+  }
+  const entrySt = await lstat(filePath).catch(() => null);
+  if (!entrySt) {
+    throw new SafeLocalFileReadError('unreadable');
+  }
+  if (entrySt.isSymbolicLink() || !entrySt.isFile() || !isOwnedByCurrentUser(entrySt)) {
+    throw new SafeLocalFileReadError('unsafe_file');
+  }
+  if (!(await verifyWindowsEntryOwned(filePath))) {
+    throw new SafeLocalFileReadError('unsafe_file');
+  }
+
+  let fh: Awaited<ReturnType<typeof open>>;
+  try {
+    fh = await open(filePath, safeOpenFlagsNoFollow());
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'ELOOP' || code === 'EPERM' || code === 'EACCES') {
+      throw new SafeLocalFileReadError('unsafe_file');
+    }
+    throw new SafeLocalFileReadError('unreadable');
+  }
+
+  try {
+    const fdStat = await fh.stat();
+    if (!fdStat.isFile() || !isOwnedByCurrentUser(fdStat)) {
+      throw new SafeLocalFileReadError('unsafe_file');
+    }
+    if (
+      !isWindows() &&
+      expectedIdentity &&
+      expectedIdentity.ino > 0 &&
+      (fdStat.dev !== expectedIdentity.dev || fdStat.ino !== expectedIdentity.ino)
+    ) {
+      throw new SafeLocalFileReadError('unsafe_file');
+    }
+    if (fdStat.size > maxBytes) {
+      throw new SafeLocalFileReadError('file_too_large');
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunkSize = Math.min(65536, maxBytes + 1);
+    const scratch = Buffer.allocUnsafe(chunkSize);
+    while (true) {
+      const remainingAllowance = maxBytes + 1 - total;
+      const toRead = Math.min(chunkSize, remainingAllowance);
+      const { bytesRead } = await fh.read(scratch, 0, toRead, null);
+      if (bytesRead <= 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new SafeLocalFileReadError('file_too_large');
+      }
+      chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+
 /**
  * 批量从 JSON 文件或目录导入账号（单锁批量事务，仅按标准化 email 去重，隔离外部 id 碰撞）
  */
@@ -79,7 +203,7 @@ export async function importAccountsFromJsonWithHost(
   const MAX_FILE_BYTES = 2 * 1024 * 1024;
   const MAX_ACCOUNTS_PER_IMPORT = 200;
   const skipped: Array<{ source: string; reason: string }> = [];
-  const candidateFiles: string[] = [];
+  const candidateFiles: Array<{ path: string; dev: number; ino: number }> = [];
   const seenFiles = new Set<string>();
 
   for (const inputPath of inputPaths) {
@@ -88,7 +212,7 @@ export async function importAccountsFromJsonWithHost(
       skipped.push({ source: inputPath, reason: bt('accounts.import.err.not_found') });
       continue;
     }
-    if (st.isSymbolicLink() || !isOwnedByCurrentUser(st)) {
+    if (st.isSymbolicLink() || !isOwnedByCurrentUser(st) || !(await verifyWindowsEntryOwned(inputPath))) {
       skipped.push({ source: inputPath, reason: bt('accounts.import.err.unsafe_file') });
       continue;
     }
@@ -105,7 +229,7 @@ export async function importAccountsFromJsonWithHost(
         const childPath = join(inputPath, entry.name);
         if (seenFiles.has(childPath)) continue;
         const childSt = await lstat(childPath).catch(() => null);
-        if (!childSt || !childSt.isFile() || childSt.isSymbolicLink() || !isOwnedByCurrentUser(childSt)) {
+        if (!childSt || !childSt.isFile() || childSt.isSymbolicLink() || !isOwnedByCurrentUser(childSt) || !(await verifyWindowsEntryOwned(childPath))) {
           skipped.push({ source: childPath, reason: bt('accounts.import.err.unsafe_file') });
           continue;
         }
@@ -114,7 +238,7 @@ export async function importAccountsFromJsonWithHost(
           continue;
         }
         seenFiles.add(childPath);
-        candidateFiles.push(childPath);
+        candidateFiles.push({ path: childPath, dev: childSt.dev, ino: childSt.ino });
       }
     } else if (st.isFile()) {
       if (st.size > MAX_FILE_BYTES) {
@@ -123,7 +247,7 @@ export async function importAccountsFromJsonWithHost(
       }
       if (!seenFiles.has(inputPath)) {
         seenFiles.add(inputPath);
-        candidateFiles.push(inputPath);
+        candidateFiles.push({ path: inputPath, dev: st.dev, ino: st.ino });
       }
     } else {
       skipped.push({ source: inputPath, reason: bt('accounts.import.err.unsafe_file') });
@@ -131,12 +255,23 @@ export async function importAccountsFromJsonWithHost(
   }
 
   const rawRecords: Array<{ source: string; data: any }> = [];
-  for (const filePath of candidateFiles) {
+  for (const candidate of candidateFiles) {
+    const filePath = candidate.path;
     let rawBuf: Buffer;
     try {
-      rawBuf = await readFile(filePath);
-    } catch {
-      skipped.push({ source: filePath, reason: bt('accounts.import.err.unreadable') });
+      rawBuf = await readSafeLocalFile(filePath, MAX_FILE_BYTES, { dev: candidate.dev, ino: candidate.ino });
+    } catch (err) {
+      if (err instanceof SafeLocalFileReadError) {
+        const reasonKey =
+          err.reasonCode === 'file_too_large'
+            ? 'accounts.import.err.file_too_large'
+            : err.reasonCode === 'unsafe_file'
+              ? 'accounts.import.err.unsafe_file'
+              : 'accounts.import.err.unreadable';
+        skipped.push({ source: filePath, reason: bt(reasonKey) });
+      } else {
+        skipped.push({ source: filePath, reason: bt('accounts.import.err.unreadable') });
+      }
       continue;
     }
     let parsed: unknown;
@@ -178,7 +313,9 @@ export async function importAccountsFromJsonWithHost(
     const clearedEmails = new Set<string>();
     const clearedIds = new Set<string>();
     const touchedEmailStatus = new Map<string, boolean>();
+    const pendingAccountsById = new Map<string, Account>();
     let tombstones = await host.loadTombstones();
+    let tombstonesChanged = false;
 
     for (const { source, data } of rawRecords) {
       if (!data || typeof data !== 'object') {
@@ -237,7 +374,9 @@ export async function importAccountsFromJsonWithHost(
       // 严格仅按标准化小写 email 匹配现有账号，绝不按外部 JSON 里的 id 匹配覆盖其他邮箱
       const existingIdx = index.accounts.findIndex(a => a.email.toLowerCase() === emailKey);
       const existingSummary = existingIdx >= 0 ? index.accounts[existingIdx] : undefined;
-      const existing = existingSummary ? await host.getAccount(existingSummary.id).catch(() => null) : null;
+      const existing = existingSummary
+        ? (pendingAccountsById.get(existingSummary.id) ?? await host.getAccount(existingSummary.id).catch(() => null))
+        : null;
 
       let toSave: Account;
       if (existing && existingSummary) {
@@ -344,13 +483,11 @@ export async function importAccountsFromJsonWithHost(
       if (tombstones.length > 0) {
         const nextTombstones = tombstones.filter(item => item.id !== toSave.id && item.email.toLowerCase() !== emailKey);
         if (nextTombstones.length !== tombstones.length) {
-          await atomicJson(host.tombstonesPath, nextTombstones);
           tombstones = nextTombstones;
+          tombstonesChanged = true;
         }
       }
-      const accountPath = join(host.accountsDir, `${toSave.id}.json`);
-      await atomicJson(accountPath, toSave);
-      host.deleteAccountCacheEntry(toSave.id);
+      pendingAccountsById.set(toSave.id, toSave);
       clearedEmails.add(emailKey);
       clearedIds.add(toSave.id);
 
@@ -389,16 +526,35 @@ export async function importAccountsFromJsonWithHost(
     }
 
     if (imported + updated > 0) {
-      if (clearedEmails.size > 0 || clearedIds.size > 0) {
+      const fileValues: Array<{ path: string; after: string | null }> = [];
+      for (const [accId, accPayload] of pendingAccountsById) {
+        fileValues.push({
+          path: join(host.accountsDir, `${accId}.json`),
+          after: JSON.stringify(accPayload, null, 2) + '\n',
+        });
+      }
+      if (tombstonesChanged || clearedEmails.size > 0 || clearedIds.size > 0) {
         const latestTombstones = await host.loadTombstones();
-        if (latestTombstones.length > 0) {
-          const nextTombstones = latestTombstones.filter(item => !clearedIds.has(item.id) && !clearedEmails.has(item.email.toLowerCase()));
-          if (nextTombstones.length !== latestTombstones.length) {
-            await atomicJson(host.tombstonesPath, nextTombstones);
-          }
+        const nextTombstones = latestTombstones.filter(
+          item => !clearedIds.has(item.id) && !clearedEmails.has(item.email.toLowerCase())
+        );
+        if (nextTombstones.length !== latestTombstones.length) {
+          fileValues.push({
+            path: host.tombstonesPath,
+            after: JSON.stringify(nextTombstones, null, 2) + '\n',
+          });
         }
       }
-      await atomicJson(host.indexPath, index);
+      fileValues.push({
+        path: host.indexPath,
+        after: JSON.stringify(index, null, 2) + '\n',
+      });
+
+      const importJournalPath = join(host.stateDir, 'account-import-commit.json');
+      await commitFileSet(importJournalPath, fileValues, { rollbackOnFailure: true });
+      for (const accId of pendingAccountsById.keys()) {
+        host.deleteAccountCacheEntry(accId);
+      }
       host.clearIndexCache();
     }
 
@@ -527,12 +683,11 @@ function formatDisplayLocalPath(fullPath: string, homeDir: string, env: NodeJS.P
   return normalizedFull;
 }
 
-async function isIndexOnlyAccountsJson(filePath: string, fileSize: number): Promise<boolean> {
+async function isIndexOnlyAccountsJson(filePath: string, expectedIdentity?: { dev: number; ino: number }): Promise<boolean> {
   const MAX_INDEX_PROBE_BYTES = 2 * 1024 * 1024;
-  if (fileSize > MAX_INDEX_PROBE_BYTES) return false;
   try {
-    const raw = await readFile(filePath, 'utf8');
-    const parsed = JSON.parse(raw);
+    const rawBuf = await readSafeLocalFile(filePath, MAX_INDEX_PROBE_BYTES, expectedIdentity);
+    const parsed = JSON.parse(sanitizeJsonString(rawBuf));
     return extractCandidatesFromParsedJson(parsed).isIndexOnly;
   } catch {
     return false;
@@ -572,12 +727,12 @@ export async function resolveKnownLocalAccountPaths(
 
   for (const candidate of searchedPaths) {
     const st = await lstat(candidate).catch(() => null);
-    if (!st || st.isSymbolicLink() || !isOwnedByCurrentUser(st)) continue;
+    if (!st || st.isSymbolicLink() || !isOwnedByCurrentUser(st) || !(await verifyWindowsEntryOwned(candidate))) continue;
 
     if (st.isDirectory()) {
       const nestedAccounts = join(candidate, 'accounts');
       const nestedSt = await lstat(nestedAccounts).catch(() => null);
-      if (nestedSt && nestedSt.isDirectory() && !nestedSt.isSymbolicLink() && isOwnedByCurrentUser(nestedSt)) {
+      if (nestedSt && nestedSt.isDirectory() && !nestedSt.isSymbolicLink() && isOwnedByCurrentUser(nestedSt) && (await verifyWindowsEntryOwned(nestedAccounts))) {
         resolvedSet.add(nestedAccounts);
       } else {
         resolvedSet.add(candidate);
@@ -594,7 +749,8 @@ export async function resolveKnownLocalAccountPaths(
           siblingSt.isDirectory() &&
           !siblingSt.isSymbolicLink() &&
           isOwnedByCurrentUser(siblingSt) &&
-          (await isIndexOnlyAccountsJson(candidate, st.size))
+          (await verifyWindowsEntryOwned(siblingAccounts)) &&
+          (await isIndexOnlyAccountsJson(candidate, { dev: st.dev, ino: st.ino }))
         ) {
           resolvedSet.add(siblingAccounts);
           continue;

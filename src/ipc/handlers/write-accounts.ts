@@ -188,9 +188,12 @@ export async function handleAccountsWriteCommand(
 
   if (command === 'account_add_token_start') {
     const refreshToken = String(parsed.refreshToken || '');
-    const taskId = ctx.tasks.begin('account-add', bt('main.task.account_add_title'), async (signal, _progress, _commit) => {
+    const taskId = ctx.tasks.begin('account-add', bt('main.task.account_add_title'), async (signal, _progress, commit) => {
       signal.throwIfAborted();
-      const acc = await ctx.accountsManager.addAccountWithRefreshToken(refreshToken);
+      const acc = await ctx.accountsManager.addAccountWithRefreshToken(refreshToken, undefined, {
+        signal,
+        beforeCommit: commit,
+      });
       return { ok: true, message: bt('main.task.account_add_done', { email: acc.email }) };
     });
     reply({ ok: true, taskId });

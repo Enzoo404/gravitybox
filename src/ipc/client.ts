@@ -3,11 +3,22 @@ import { StringDecoder } from 'node:string_decoder';
 import { resolve } from 'node:path';
 import { bt } from '../i18n.js';
 import {
+  Win32HelperError,
   defaultGravityBoxStateDir,
+  isNamedPipe,
   resolveClientIpcTarget,
+  sendAuthenticatedPipeRequest,
   validateIpcEndpointForClient,
 } from '../platform/index.js';
 import { cliOption } from './utils.js';
+
+export interface IpcClientRequestDeps {
+  platform?: NodeJS.Platform;
+  stateDir?: string;
+  resolveClientIpcTargetImpl?: typeof resolveClientIpcTarget;
+  sendAuthenticatedPipeRequestImpl?: typeof sendAuthenticatedPipeRequest;
+  sendIpcRequestToEndpointImpl?: typeof sendIpcRequestToEndpoint;
+}
 
 export function sendIpcRequestToEndpoint(
   endpoint: string,
@@ -78,15 +89,59 @@ export function sendIpcRequestToEndpoint(
   });
 }
 
-export async function request(command: string): Promise<any> {
+export async function request(command: string, deps: IpcClientRequestDeps = {}): Promise<any> {
   const argv = process.argv.slice(2);
-  const targetStateDir = resolve(cliOption(argv, '--state-dir', defaultGravityBoxStateDir())!);
-  const target = await resolveClientIpcTarget(targetStateDir);
+  const targetStateDir = resolve(deps.stateDir ?? cliOption(argv, '--state-dir', defaultGravityBoxStateDir())!);
+  const platform = deps.platform ?? process.platform;
+  const resolveTarget = deps.resolveClientIpcTargetImpl ?? resolveClientIpcTarget;
+  const isWin = platform === 'win32';
+  const target = await resolveTarget(targetStateDir, {
+    platform,
+    deferPipeVerification: isWin,
+  });
   if (!target) {
     throw new Error(bt('main.assistant_not_running'));
   }
   await validateIpcEndpointForClient(target.endpoint);
   const requestPayload = target.authToken ? { command, authToken: target.authToken } : { command };
   const timeoutMs = ['status', 'ping', 'task_list', 'proxy_get', 'release_update_check'].includes(command) ? 8000 : 120000;
-  return sendIpcRequestToEndpoint(target.endpoint, requestPayload, timeoutMs);
+  if (isNamedPipe(target.endpoint)) {
+    if (!target.session) {
+      throw new Error(bt('main.socket_mismatch'));
+    }
+    const sendPipe = deps.sendAuthenticatedPipeRequestImpl ?? sendAuthenticatedPipeRequest;
+    let responseLine: string;
+    try {
+      responseLine = await sendPipe({
+        pipeName: target.endpoint,
+        expectedPid: target.session.pid,
+        expectedExe: 'node.exe',
+        requestPayload,
+        timeoutMs,
+      });
+    } catch (error) {
+      if (error instanceof Win32HelperError) {
+        if (error.code === 'PIPE_NOT_FOUND') {
+          throw new Error(bt('main.assistant_not_running'));
+        }
+        if (error.code === 'PIPE_IDENTITY_MISMATCH' || error.code === 'HELPER_NOT_FOUND') {
+          throw new Error(bt('main.socket_mismatch'));
+        }
+        if (error.code === 'PIPE_TIMEOUT' || error.code === 'HELPER_TIMEOUT') {
+          throw new Error(bt('main.request_timeout'));
+        }
+        if (error.code === 'RESPONSE_TOO_LARGE' || error.code === 'HELPER_OUTPUT_TOO_LARGE') {
+          throw new Error(bt('main.response_too_large'));
+        }
+      }
+      throw error;
+    }
+    try {
+      return JSON.parse(responseLine);
+    } catch {
+      throw new Error(bt('main.response_invalid_format'));
+    }
+  }
+  const sendEndpoint = deps.sendIpcRequestToEndpointImpl ?? sendIpcRequestToEndpoint;
+  return sendEndpoint(target.endpoint, requestPayload, timeoutMs);
 }

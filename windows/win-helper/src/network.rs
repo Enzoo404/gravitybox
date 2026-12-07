@@ -14,8 +14,9 @@ use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 
 use crate::error::HelperError;
 use crate::process::{
-    open_process_for_inspect, query_pid_exe_path, query_process_exe_path,
-    read_peb_cmdline_and_csrf, resolve_descendant_csrf_token, snapshot_processes,
+    ZeroizingString, open_process_for_inspect, query_pid_exe_path, query_process_exe_path,
+    read_peb_cmdline_and_csrf, redact_sensitive_cmd_line, resolve_descendant_csrf_token,
+    snapshot_processes,
 };
 use crate::util::{
     TokenUserBuffer, exe_matches_filter, path_file_name_lower, process_has_same_user_sid,
@@ -296,11 +297,14 @@ pub fn ls_inspect(exe_filter: Option<&str>) -> Result<LsInspectResponse, HelperE
         }
 
         let ports = loopback_ports_by_pid.remove(&pid).unwrap_or_default();
-        let (cmd_line, mut csrf_token) = if has_vm_read {
+        let (raw_cmd_owned, mut csrf_token) = if has_vm_read {
             read_peb_cmdline_and_csrf(handle.as_raw(), true)
         } else {
             (String::new(), None)
         };
+        let raw_cmd_line = ZeroizingString::new(raw_cmd_owned);
+        let cmd_line = redact_sensitive_cmd_line(raw_cmd_line.as_str());
+        drop(raw_cmd_line);
         if csrf_token.is_none() {
             let ls_creation_time = query_process_creation_time(handle.as_raw());
             csrf_token = resolve_descendant_csrf_token(

@@ -51,6 +51,16 @@ final class AppUpdateManager {
     #if NATIVE_UI_TEST
     var checkTransport: ((URLRequest, @escaping (Data?, URLResponse?, Error?) -> Void) -> Void)?
     #endif
+    private struct VerifiedCacheRecord {
+        let version: String
+        let tagName: String
+        let dmgURL: String
+        let sha256URL: String
+        let expectedHash: String
+        let filePath: String
+    }
+
+    private var verifiedCacheRecord: VerifiedCacheRecord?
     private var checkGeneration = 0
     private var checkInFlight = false
     private var downloadInFlight = false
@@ -229,7 +239,12 @@ final class AppUpdateManager {
 
         let proxyResolution = app.currentProxyResolution()
         let defaultTransport: (URLRequest, @escaping (Data?, URLResponse?, Error?) -> Void) -> Void = { request, completion in
-            let session = Self.makeUpdateSession(resolution: proxyResolution, requestTimeout: 10, resourceTimeout: 20)
+            let session = Self.makeUpdateSession(
+                resolution: proxyResolution,
+                requestTimeout: 10,
+                resourceTimeout: 20,
+                allowedHosts: Self.allowedApiHosts
+            )
             session.dataTask(with: request) { data, response, error in
                 defer { session.finishTasksAndInvalidate() }
                 completion(data, response, error)
@@ -256,7 +271,19 @@ final class AppUpdateManager {
                 }
                 return
             }
-            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let httpResp = response as? HTTPURLResponse
+            let statusCode = httpResp?.statusCode ?? 0
+            if let finalRespURL = httpResp?.url, !Self.isAllowedApiURL(finalRespURL) {
+                if !silent {
+                    self.transition(.failed(L10n.t("update.error.github_http", ["status": statusCode], fallback: "获取 GitHub 版本信息失败（来源不受信任）")))
+                } else if let (rel, dmg) = preservedReady, FileManager.default.fileExists(atPath: dmg.path) {
+                    self.downloadedDMGURL = dmg
+                    self.transition(.readyToInstall(rel, dmg))
+                } else {
+                    self.transition(self.availableRelease.map { .updateAvailable($0) } ?? .idle)
+                }
+                return
+            }
             if statusCode == 404 {
                 self.availableRelease = nil
                 self.downloadedDMGURL = nil
@@ -297,11 +324,16 @@ final class AppUpdateManager {
             let parsedHtmlURL = Self.httpsURL(from: json["html_url"] as? String)
             let htmlURL = parsedHtmlURL?.host?.lowercased() == "github.com" ? parsedHtmlURL! : Self.releasesPageURL
 
+            let effectiveTag = tagName.isEmpty ? "v\(remoteVersion)" : tagName
             let assetList = (json["assets"] as? [[String: Any]]) ?? []
             let assetNames = assetList.compactMap { $0["name"] as? String }
             func assetURL(named name: String) -> URL? {
                 let asset = assetList.first { $0["name"] as? String == name }
-                return Self.httpsURL(from: asset?["browser_download_url"] as? String)
+                guard let url = Self.httpsURL(from: asset?["browser_download_url"] as? String),
+                      Self.isAllowedInitialReleaseAssetURL(url, expectedTag: effectiveTag, expectedAssetName: name) else {
+                    return nil
+                }
+                return url
             }
             guard let assetChoice = Self.selectReleaseAssetNames(version: remoteVersion, assetNames: assetNames),
                   let dmgURL = assetURL(named: assetChoice.dmg),
@@ -326,7 +358,11 @@ final class AppUpdateManager {
             self.availableRelease = info
             if let (prevRel, dmg) = preservedReady,
                info.version == prevRel.version,
-               FileManager.default.fileExists(atPath: dmg.path) {
+               info.tagName == prevRel.tagName,
+               info.dmgURL == prevRel.dmgURL,
+               info.sha256URL == prevRel.sha256URL,
+               FileManager.default.fileExists(atPath: dmg.path),
+               self.matchesVerifiedCacheRecord(for: info, file: dmg) {
                 self.downloadedDMGURL = dmg
                 self.transition(.readyToInstall(info, dmg))
                 return
@@ -603,6 +639,71 @@ final class AppUpdateManager {
         try UpdatePackageIntegrity.verify(file, expected: expected)
     }
 
+    static let allowedApiHosts: Set<String> = [
+        "api.github.com",
+    ]
+
+    static let allowedReleaseDownloadHosts: Set<String> = [
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com",
+        "codeload.github.com",
+    ]
+
+    private static func hasAllowedHttpsOrigin(_ url: URL, allowedHosts: Set<String>) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              url.user == nil,
+              url.password == nil,
+              url.port == nil || url.port == 443,
+              let host = url.host?.lowercased(),
+              allowedHosts.contains(host) else {
+            return false
+        }
+        return true
+    }
+
+    static func isAllowedApiURL(_ url: URL) -> Bool {
+        guard hasAllowedHttpsOrigin(url, allowedHosts: allowedApiHosts) else { return false }
+        let lowerPath = url.path.lowercased()
+        return lowerPath == "/repos/enzoo404/gravitybox/releases/latest" && !url.pathComponents.contains("..")
+    }
+
+    static func isAllowedInitialReleaseAssetURL(
+        _ url: URL,
+        expectedTag: String? = nil,
+        expectedAssetName: String? = nil
+    ) -> Bool {
+        guard hasAllowedHttpsOrigin(url, allowedHosts: ["github.com"]) else {
+            return false
+        }
+        let comps = url.pathComponents
+        // Expected exact structure: ["/", "Enzoo404", "gravitybox", "releases", "download", <tag>, <assetName>]
+        guard comps.count == 7,
+              comps[0] == "/",
+              comps[1].lowercased() == "enzoo404",
+              comps[2].lowercased() == "gravitybox",
+              comps[3].lowercased() == "releases",
+              comps[4].lowercased() == "download",
+              !comps.contains(".."),
+              !comps.contains("."),
+              !comps[5].isEmpty,
+              !comps[6].isEmpty else {
+            return false
+        }
+        if let expectedTag, !expectedTag.isEmpty, comps[5] != expectedTag {
+            return false
+        }
+        if let expectedAssetName, !expectedAssetName.isEmpty, comps[6] != expectedAssetName {
+            return false
+        }
+        return true
+    }
+
+    static func isAllowedUpdateDownloadURL(_ url: URL) -> Bool {
+        hasAllowedHttpsOrigin(url, allowedHosts: allowedReleaseDownloadHosts)
+    }
+
     final class HttpsOnlyRedirectDelegate: NSObject, URLSessionTaskDelegate {
         private struct ProxyCredentialEntry {
             let host: String
@@ -612,8 +713,10 @@ final class AppUpdateManager {
         }
 
         private let proxyCredentials: [ProxyCredentialEntry]
+        private let allowedHosts: Set<String>
 
-        init(proxyResolution: ProxyResolution? = nil) {
+        init(proxyResolution: ProxyResolution? = nil, allowedHosts: Set<String> = AppUpdateManager.allowedReleaseDownloadHosts) {
+            self.allowedHosts = allowedHosts
             var entries: [ProxyCredentialEntry] = []
             if case let .active(httpUrl, httpsUrl, _, _) = proxyResolution {
                 for raw in [httpUrl, httpsUrl] {
@@ -643,7 +746,8 @@ final class AppUpdateManager {
             newRequest request: URLRequest,
             completionHandler: @escaping (URLRequest?) -> Void
         ) {
-            guard request.url?.scheme?.lowercased() == "https" else {
+            guard let targetURL = request.url,
+                  AppUpdateManager.hasAllowedHttpsOrigin(targetURL, allowedHosts: allowedHosts) else {
                 completionHandler(nil)
                 return
             }
@@ -706,14 +810,19 @@ final class AppUpdateManager {
     static func makeUpdateSession(
         resolution: ProxyResolution,
         requestTimeout: TimeInterval,
-        resourceTimeout: TimeInterval
+        resourceTimeout: TimeInterval,
+        allowedHosts: Set<String> = AppUpdateManager.allowedReleaseDownloadHosts
     ) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = requestTimeout
         config.timeoutIntervalForResource = resourceTimeout
         config.waitsForConnectivity = false
         applyProxy(resolution, to: config)
-        return URLSession(configuration: config, delegate: HttpsOnlyRedirectDelegate(proxyResolution: resolution), delegateQueue: nil)
+        return URLSession(
+            configuration: config,
+            delegate: HttpsOnlyRedirectDelegate(proxyResolution: resolution, allowedHosts: allowedHosts),
+            delegateQueue: nil
+        )
     }
 
     private final class LockedDownloadHandle: @unchecked Sendable {
@@ -784,7 +893,11 @@ final class AppUpdateManager {
                         continuation.resume(throwing: error)
                         return
                     }
-                    guard (response as? HTTPURLResponse)?.statusCode == 200, let tempURL else {
+                    guard let httpResp = response as? HTTPURLResponse,
+                          httpResp.statusCode == 200,
+                          let finalURL = httpResp.url,
+                          Self.isAllowedUpdateDownloadURL(finalURL),
+                          let tempURL else {
                         continuation.resume(throwing: URLError(.badServerResponse))
                         return
                     }
@@ -838,48 +951,79 @@ final class AppUpdateManager {
                     }
                 }
             }
-            let preparation = Task.detached(priority: .utility) { () -> Result<URL, Error> in
-            let result: Result<URL, Error>
+            let preparation = Task.detached(priority: .utility) { () -> Result<(URL, String?), Error> in
+            let result: Result<(URL, String?), Error>
             do {
-            let file = try await { () async throws -> URL in
+            let outcome = try await { () async throws -> (URL, String?) in
                 guard release.version.range(of: #"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"#, options: .regularExpression) != nil else {
                     throw UpdatePackageIntegrity.failure(L10n.t("update.error.invalid_version", fallback: "更新版本号无效，已停止更新。"))
                 }
                 let fm = FileManager.default
-                // Rehash on every reuse, including installation. Old unverified caches never qualify.
+                let expectedDMGName = targetFile.lastPathComponent
+                let expectedSHAName = expectedDMGName + ".sha256"
+                // P1-12: If remote asset URLs are attached, validate their provenance before ever reusing cache.
+                if release.dmgURL != nil || release.sha256URL != nil {
+                    guard let dmgURL = release.dmgURL,
+                          let shaURL = release.sha256URL,
+                          Self.isAllowedInitialReleaseAssetURL(dmgURL, expectedTag: release.tagName, expectedAssetName: expectedDMGName),
+                          Self.isAllowedInitialReleaseAssetURL(shaURL, expectedTag: release.tagName, expectedAssetName: expectedSHAName) else {
+                        throw UpdatePackageIntegrity.failure(L10n.t("update.error.missing_assets", fallback: "该版本缺少安装包或 SHA-256 校验文件，已停止更新；当前版本仍可继续使用。"))
+                    }
+                    let session = Self.makeUpdateSession(
+                        resolution: proxyResolution,
+                        requestTimeout: 30,
+                        resourceTimeout: 300,
+                        allowedHosts: Self.allowedReleaseDownloadHosts
+                    )
+                    defer { session.invalidateAndCancel() }
+                    let shaText: String
+                    do {
+                        let (data, response) = try await session.data(from: shaURL)
+                        guard let httpResp = response as? HTTPURLResponse,
+                              httpResp.statusCode == 200,
+                              let finalURL = httpResp.url,
+                              Self.isAllowedUpdateDownloadURL(finalURL),
+                              data.count < 65536,
+                              let decoded = String(data: data, encoding: .utf8) else {
+                            throw URLError(.badServerResponse)
+                        }
+                        shaText = decoded
+                    } catch {
+                        throw UpdatePackageIntegrity.failure(L10n.t("update.error.sha_read_failed", fallback: "无法读取 SHA-256 校验文件，已停止更新，请稍后重试。"))
+                    }
+                    let expected = try UpdatePackageIntegrity.expectedHash(shaText, fileName: expectedDMGName)
+                    if fm.fileExists(atPath: targetFile.path),
+                       (try? Self.verifyCachedDownload(targetFile)) != nil,
+                       (try? UpdatePackageIntegrity.fileHash(targetFile)) == expected {
+                        return (targetFile, expected)
+                    }
+                    let dir = targetFile.deletingLastPathComponent()
+                    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                    let tempDMG = dir.appendingPathComponent("download-\(UUID().uuidString).dmg.part")
+                    defer { try? fm.removeItem(at: tempDMG) }
+                    try await Self.downloadFileWithProgress(session: session, url: dmgURL, destination: tempDMG, onProgress: reportProgress)
+                    try Task.checkCancellation()
+                    try UpdatePackageIntegrity.verify(tempDMG, expected: expected)
+                    let verify = Process()
+                    verify.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+                    verify.arguments = ["verify", "-quiet", tempDMG.path]
+                    Self.configureSilentProcess(verify)
+                    try verify.run(); verify.waitUntilExit()
+                    guard verify.terminationStatus == 0 else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.dmg_verify_failed", fallback: "DMG 磁盘映像完整性校验未通过。")) }
+                    try Task.checkCancellation()
+                    guard rename(tempDMG.path, targetFile.path) == 0 else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.save_failed", fallback: "无法保存已校验安装包，请稍后重试。")) }
+                    // A crash between these writes leaves an unusable cache, never an unchecked ready state.
+                    try Data("\(expected)  \(expectedDMGName)\n".utf8).write(to: targetFile.appendingPathExtension("sha256"), options: .atomic)
+                    try Self.verifyCachedDownload(targetFile)
+                    return (targetFile, expected)
+                }
+                // Offline/local cached release without remote URLs: still requires valid local sha256 self-verification.
                 if fm.fileExists(atPath: targetFile.path), (try? Self.verifyCachedDownload(targetFile)) != nil {
-                    return targetFile
+                    return (targetFile, nil)
                 }
-                guard let dmgURL = release.dmgURL, let shaURL = release.sha256URL else {
-                    throw UpdatePackageIntegrity.failure(L10n.t("update.error.missing_assets", fallback: "该版本缺少安装包或 SHA-256 校验文件，已停止更新；当前版本仍可继续使用。"))
-                }
-                let session = Self.makeUpdateSession(resolution: proxyResolution, requestTimeout: 30, resourceTimeout: 300)
-                defer { session.invalidateAndCancel() }
-                let shaText: String
-                do { let (data, response) = try await session.data(from: shaURL); guard (response as? HTTPURLResponse)?.statusCode == 200, data.count < 65536, let decoded = String(data: data, encoding: .utf8) else { throw URLError(.badServerResponse) }; shaText = decoded }
-                catch { throw UpdatePackageIntegrity.failure(L10n.t("update.error.sha_read_failed", fallback: "无法读取 SHA-256 校验文件，已停止更新，请稍后重试。")) }
-                let expected = try UpdatePackageIntegrity.expectedHash(shaText, fileName: targetFile.lastPathComponent)
-                let dir = targetFile.deletingLastPathComponent()
-                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                let tempDMG = dir.appendingPathComponent("download-\(UUID().uuidString).dmg.part")
-                defer { try? fm.removeItem(at: tempDMG) }
-                try await Self.downloadFileWithProgress(session: session, url: dmgURL, destination: tempDMG, onProgress: reportProgress)
-                try Task.checkCancellation()
-                try UpdatePackageIntegrity.verify(tempDMG, expected: expected)
-                let verify = Process()
-                verify.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-                verify.arguments = ["verify", "-quiet", tempDMG.path]
-                Self.configureSilentProcess(verify)
-                try verify.run(); verify.waitUntilExit()
-                guard verify.terminationStatus == 0 else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.dmg_verify_failed", fallback: "DMG 磁盘映像完整性校验未通过。")) }
-                try Task.checkCancellation()
-                guard rename(tempDMG.path, targetFile.path) == 0 else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.save_failed", fallback: "无法保存已校验安装包，请稍后重试。")) }
-                // A crash between these writes leaves an unusable cache, never an unchecked ready state.
-                try Data("\(expected)  \(targetFile.lastPathComponent)\n".utf8).write(to: targetFile.appendingPathExtension("sha256"), options: .atomic)
-                try Self.verifyCachedDownload(targetFile)
-                return targetFile
+                throw UpdatePackageIntegrity.failure(L10n.t("update.error.missing_assets", fallback: "该版本缺少安装包或 SHA-256 校验文件，已停止更新；当前版本仍可继续使用。"))
             }()
-            result = .success(file)
+            result = .success(outcome)
             } catch { result = .failure(error) }
             return result
             }
@@ -891,19 +1035,47 @@ final class AppUpdateManager {
                 let shouldAutoInstall = self.pendingInstallAfterDownload
                 self.pendingInstallAfterDownload = false
                 switch result {
-                case .success(let file):
+                case .success(let (file, expectedHash)):
+                    if let expectedHash, let dmgURL = release.dmgURL, let shaURL = release.sha256URL {
+                        self.verifiedCacheRecord = VerifiedCacheRecord(
+                            version: release.version,
+                            tagName: release.tagName,
+                            dmgURL: dmgURL.absoluteString,
+                            sha256URL: shaURL.absoluteString,
+                            expectedHash: expectedHash,
+                            filePath: file.path
+                        )
+                    } else {
+                        self.verifiedCacheRecord = nil
+                    }
                     self.downloadedDMGURL = file
                     self.transition(.readyToInstall(release, file))
                     if shouldAutoInstall && !self.installationInFlight {
                         self.installationInFlight = true
                         self.executeInstall(release: release, dmgFile: file)
                     }
+                    completion?(.success(file))
                 case .failure(let error):
                     if error is CancellationError || (error as? URLError)?.code == .cancelled { self.transition(.updateAvailable(release)) }
                     else { self.transition((silent && !shouldAutoInstall) ? .updateAvailable(release) : .failed(error.localizedDescription)) }
+                    completion?(.failure(error))
                 }
-                completion?(result)
         }
+    }
+
+    private func matchesVerifiedCacheRecord(for release: AppReleaseInfo, file: URL) -> Bool {
+        guard let dmgURL = release.dmgURL, let shaURL = release.sha256URL else {
+            return release.dmgURL == nil && release.sha256URL == nil
+        }
+        guard let record = verifiedCacheRecord,
+              record.version == release.version,
+              record.tagName == release.tagName,
+              record.dmgURL == dmgURL.absoluteString,
+              record.sha256URL == shaURL.absoluteString,
+              record.filePath == file.path else {
+            return false
+        }
+        return (try? UpdatePackageIntegrity.fileHash(file)) == record.expectedHash
     }
 
     func cancelDownload() {
@@ -936,7 +1108,8 @@ final class AppUpdateManager {
         installationInFlight = true
         let cached = cachedDMGPath(for: release.version)
         if FileManager.default.fileExists(atPath: cached.path),
-           FileManager.default.fileExists(atPath: cached.appendingPathExtension("sha256").path) {
+           FileManager.default.fileExists(atPath: cached.appendingPathExtension("sha256").path),
+           matchesVerifiedCacheRecord(for: release, file: cached) {
             executeInstall(release: release, dmgFile: cached)
             return
         }

@@ -66,6 +66,11 @@ export interface IpcHandlerContext {
   getBackendLease: () => ProcessLease | undefined;
 
   // Shared helper operations
+  resolveInstalledChannels?: () => {
+    channels: ApplicationChannel[];
+    bothInstalled: boolean;
+    effectiveChannel: ApplicationChannel;
+  };
   probeLiveCached: (options?: { identityOnly?: boolean }) => Promise<any>;
   hasLocalOAuthClientConfigured: () => boolean;
   resolveActiveIdentityForIpc: () => Promise<ActiveIpcIdentity>;

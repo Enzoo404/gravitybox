@@ -919,11 +919,27 @@ export class CacheMaintenance {
           : join(target, 'items', row.name, `${++sequence}-${basename(sub.path)}`);
         moved.push({ entryName: row.name, from: sub.path, to });
         operations.push({ from: sub.path, to });
-        for (const suffix of ['-journal', '-wal', '-shm']) {
-          const stat = await lstat(sub.path + suffix).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
-          if (stat) {
-            if (stat.isSymbolicLink() || !stat.isFile()) throw Error(bt('maintenance.err.wal_identity'));
-            operations.push({ from: sub.path + suffix, to: to + suffix });
+        const subStat = await lstat(sub.path).catch(() => null);
+        const isSqliteSidecarCandidate = Boolean(
+          subStat?.isFile() &&
+          (sub.isUsageDb || row.isSingleLegacyRoot)
+        );
+        if (isSqliteSidecarCandidate) {
+          const subDir = dirname(sub.path);
+          for (const suffix of ['-journal', '-wal', '-shm']) {
+            const sidecarPath = sub.path + suffix;
+            const sidecarRoot = this.resolveAllowedOwnerRoot(sidecarPath);
+            if (!sidecarRoot || !pathsEqual(sidecarRoot, ownerRoot) || !pathsEqual(dirname(sidecarPath), subDir)) {
+              throw Error(bt('maintenance.err.clear_out_of_bounds'));
+            }
+            if (hasForbiddenRelativeSegment(sidecarRoot, sidecarPath)) {
+              throw Error(bt('maintenance.err.protected_path_hit'));
+            }
+            const stat = await lstat(sidecarPath).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+            if (stat) {
+              if (stat.isSymbolicLink() || !stat.isFile()) throw Error(bt('maintenance.err.wal_identity'));
+              operations.push({ from: sidecarPath, to: to + suffix });
+            }
           }
         }
       }

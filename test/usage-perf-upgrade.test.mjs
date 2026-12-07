@@ -26,16 +26,26 @@ function fmtLocalDay(sec) {
 
 async function createSandbox(t, prefix = 'gb-usage-perf-') {
   const dir = await mkdtemp(join(tmpdir(), prefix));
+  const cleanups = [];
   t.after(async () => {
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+      await cleanups[i]();
+    }
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
-  return dir;
+  return {
+    dir,
+    defer(fn) {
+      cleanups.push(fn);
+    },
+  };
 }
 
 test('Stage1B+2A: customRange 二分切片快路径与全量聚合 100% 数值对账，且 event_index 原生列化与明细分页精确一致', async t => {
-  const dir = await createSandbox(t, 'gb-perf-bsearch-');
+  const sandbox = await createSandbox(t, 'gb-perf-bsearch-');
+  const dir = sandbox.dir;
   const ledger = new UsageLedger(dir);
-  t.after(() => ledger.close());
+  sandbox.defer(() => ledger.close());
 
   const now = Math.floor(Date.now() / 1000);
   const todayMidnight = (() => {
@@ -85,7 +95,7 @@ test('Stage1B+2A: customRange 二分切片快路径与全量聚合 100% 数值�
   await ledger.save(events, { billingPrices: prices });
 
   const db = new DatabaseSync(ledger.path);
-  t.after(() => db.close());
+  sandbox.defer(() => db.close());
 
   const rev = Number(db.prepare('SELECT MAX(seq) AS n FROM event_revisions').get().n);
   assert.equal(ensureEventIndexSynced(db, rev), true, 'event_index 应成功构建并同步');
@@ -154,9 +164,10 @@ test('Stage1B+2A: customRange 二分切片快路径与全量聚合 100% 数值�
 });
 
 test('Stage2C: prune 安全清理已被 alias 取代的冗余死行后，费率锁、别名映射与全周期聚合 100% 无损一致', async t => {
-  const dir = await createSandbox(t, 'gb-perf-prune-');
+  const sandbox = await createSandbox(t, 'gb-perf-prune-');
+  const dir = sandbox.dir;
   const ledger = new UsageLedger(dir);
-  t.after(() => ledger.close());
+  sandbox.defer(() => ledger.close());
 
   const now = Math.floor(Date.now() / 1000) - 60;
   const legacyKey = shaKey('legacy-dead-row');
@@ -236,7 +247,8 @@ test('Stage2C: prune 安全清理已被 alias 取代的冗余死行后，费率�
 });
 
 test('Stage1A+1B+2B: largeLedger 归档不重复写库、Worker 重启免重导 rate-locks、fileCache 瘦身为轻量指纹且多区间并发零串行阻塞', async t => {
-  const dir = await createSandbox(t, 'gb-perf-mgr-');
+  const sandbox = await createSandbox(t, 'gb-perf-mgr-');
+  const dir = sandbox.dir;
   const stateDir = join(dir, 'state');
   const geminiDir = join(dir, 'gemini');
   await mkdir(stateDir, { recursive: true });
@@ -283,7 +295,7 @@ test('Stage1A+1B+2B: largeLedger 归档不重复写库、Worker 重启免重导 
   const mgr = new UsageStatsManager({ stateDir, geminiDir });
   const persistCachePath = join(dir, 'persist-file-cache.json');
   mgr.persistCachePath = persistCachePath;
-  t.after(() => mgr.shutdown());
+  sandbox.defer(() => mgr.shutdown());
 
   // 切入 largeLedger 模式并记录 ledger.save 调用次数
   mgr.largeLedger = true;
@@ -334,7 +346,8 @@ test('Stage1A+1B+2B: largeLedger 归档不重复写库、Worker 重启免重导 
 });
 
 test('Stage2B: largeLedger 下 fileCache 瘦身为轻量指纹壳且重启后仍 100% 命中 cacheHit', async t => {
-  const dir = await createSandbox(t, 'gb-perf-fc-');
+  const sandbox = await createSandbox(t, 'gb-perf-fc-');
+  const dir = sandbox.dir;
   const stateDir = join(dir, 'state');
   const geminiDir = join(dir, 'gemini');
   const convDir = join(geminiDir, 'antigravity', 'conversations');
@@ -374,7 +387,7 @@ test('Stage2B: largeLedger 下 fileCache 瘦身为轻量指纹壳且重启后仍
   const mgr1 = new UsageStatsManager({ stateDir, geminiDir });
   mgr1.persistCachePath = persistCachePath;
   mgr1.largeLedger = true;
-  t.after(() => mgr1.shutdown());
+  sandbox.defer(() => mgr1.shutdown());
 
   const s1 = await mgr1.getUsageSummary(true);
   assert.equal(s1.all_time.totals.total_tokens, 2000);
@@ -392,7 +405,7 @@ test('Stage2B: largeLedger 下 fileCache 瘦身为轻量指纹壳且重启后仍
   mgr2.persistCachePath = persistCachePath;
   mgr2.largeLedger = true;
   mgr2.largeLedgerBaselinePresent = true;
-  t.after(() => mgr2.shutdown());
+  sandbox.defer(() => mgr2.shutdown());
 
   let hitCount = 0;
   const origScan = mgr2.scanDatabaseEvents.bind(mgr2);
@@ -542,10 +555,11 @@ test('Phase 2 用量与计费降耗契约：loadRawPricingTable 零缓存雪崩�
   const { UsageLedger } = await import('../dist/usage-ledger.js');
   const { DEFAULT_API_PRICES } = await import('../dist/pricing.js');
 
-  const dir = await createSandbox(t, 'gb-perf-p2-');
+  const sandbox = await createSandbox(t, 'gb-perf-p2-');
+  const dir = sandbox.dir;
   const stateDir = join(dir, 'state');
   await mkdir(stateDir, { recursive: true });
-  t.after(() => {
+  sandbox.defer(() => {
     invalidateRawPricingTableCache();
     resetAndRegisterRemoteModelMetadata({});
   });
@@ -575,7 +589,7 @@ test('Phase 2 用量与计费降耗契约：loadRawPricingTable 零缓存雪崩�
 
   // 2. ledger.save() 直接返回增量 writtenLocks 与 ledgerState；ledgerState({ includeReceipts: false }) 跳过 receipts 序列化
   const ledger = new UsageLedger(stateDir);
-  t.after(() => ledger.close());
+  sandbox.defer(() => ledger.close());
   const nowSec = Math.floor(Date.now() / 1000) - 600;
   const cwEvent = {
     event_key: shaKey('claude-cw-pushdown-1'),

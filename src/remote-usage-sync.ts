@@ -52,6 +52,8 @@ export interface RemoteUsageSyncReceipt {
   step_count: number;
   committed_at: number;
   incomplete?: boolean;
+  /** P1-08: 记录最早一个待回补时间戳（timestamp_seconds <= 0）的 generation_index，供强刷或冷却后回补。 */
+  unresolved_ts_offset?: number;
 }
 
 export interface RemoteGenerationEvent {
@@ -432,16 +434,58 @@ function isPermanentParentNotFoundResult(res: {
   return /\bnot[_\s-]?found\b|\b404\b|does not exist|no such (?:cascade|trajectory)/i.test(text);
 }
 
+const UNRESOLVED_TS_BACKFILL_COOLDOWN_SEC = 300;
+const MAX_BACKFILL_CLOCK_ENTRIES = 4000;
+// R3-P1-06: Track per-trajectory last backfill attempt independently from `receipt.committed_at`
+// so continuously active trajectories do not reset the 300s backfill cooldown on every incremental sync.
+const lastUnresolvedBackfillAttemptSecBySource = new Map<string, number>();
+
+function resolveUnresolvedBackfillAnchorSec(
+  clockKey: string,
+  prevReceipt: RemoteUsageSyncReceipt | undefined,
+  nowSec: number
+): number {
+  const recorded = lastUnresolvedBackfillAttemptSecBySource.get(clockKey);
+  if (recorded !== undefined && recorded <= nowSec) {
+    return recorded;
+  }
+  return prevReceipt?.committed_at ?? 0;
+}
+
+function recordUnresolvedBackfillAttempt(clockKey: string, nowSec: number): void {
+  if (lastUnresolvedBackfillAttemptSecBySource.has(clockKey)) {
+    lastUnresolvedBackfillAttemptSecBySource.delete(clockKey);
+  }
+  lastUnresolvedBackfillAttemptSecBySource.set(clockKey, nowSec);
+  if (lastUnresolvedBackfillAttemptSecBySource.size > MAX_BACKFILL_CLOCK_ENTRIES) {
+    const oldest = lastUnresolvedBackfillAttemptSecBySource.keys().next().value;
+    if (oldest !== undefined) lastUnresolvedBackfillAttemptSecBySource.delete(oldest);
+  }
+}
+
 function shouldSyncTrajectory(
   prevReceipt: RemoteUsageSyncReceipt | undefined,
   lastModifiedSec: number,
   stepCount: number,
-  force: boolean
+  force: boolean,
+  nowSec = Math.floor(Date.now() / 1000),
+  backfillClockKey?: string
 ): boolean {
   if (force || !prevReceipt || prevReceipt.incomplete === true) return true;
   if (lastModifiedSec > 0 && lastModifiedSec > prevReceipt.last_modified_sec) return true;
   if (lastModifiedSec > 0 && prevReceipt.last_modified_sec === 0) return true;
   if (stepCount !== prevReceipt.step_count) return true;
+  if (
+    typeof prevReceipt.unresolved_ts_offset === 'number' &&
+    prevReceipt.unresolved_ts_offset >= 0
+  ) {
+    const anchorSec = backfillClockKey
+      ? resolveUnresolvedBackfillAnchorSec(backfillClockKey, prevReceipt, nowSec)
+      : (prevReceipt.committed_at ?? 0);
+    if (nowSec - anchorSec >= UNRESOLVED_TS_BACKFILL_COOLDOWN_SEC) {
+      return true;
+    }
+  }
   return false;
 }
 
@@ -610,7 +654,16 @@ export async function syncRemoteSessionUsage(
       const stepCount = normalizeNonNegativeInt(summary.stepCount);
       return { summary, trajectoryId, remoteSourceId, prevReceipt, lastModifiedSec, stepCount };
     })
-    .filter(item => shouldSyncTrajectory(item.prevReceipt, item.lastModifiedSec, item.stepCount, force));
+    .filter(item =>
+      shouldSyncTrajectory(
+        item.prevReceipt,
+        item.lastModifiedSec,
+        item.stepCount,
+        force,
+        nowSec,
+        `${environmentId}::${item.remoteSourceId}`
+      )
+    );
 
   changed.sort(
     (a, b) =>
@@ -687,9 +740,43 @@ export async function syncRemoteSessionUsage(
     const { summary, trajectoryId, remoteSourceId, prevReceipt, lastModifiedSec, stepCount } = item;
     const prevCursor = prevReceipt?.cursor_offset ?? 0;
     const prevStepOffset = prevReceipt?.step_offset ?? 0;
+    const prevUnresolvedTsOffset =
+      typeof prevReceipt?.unresolved_ts_offset === 'number' &&
+      Number.isSafeInteger(prevReceipt.unresolved_ts_offset) &&
+      prevReceipt.unresolved_ts_offset >= 0
+        ? prevReceipt.unresolved_ts_offset
+        : undefined;
+    const backfillClockKey = `${environmentId}::${remoteSourceId}`;
+    if (prevUnresolvedTsOffset !== undefined && !lastUnresolvedBackfillAttemptSecBySource.has(backfillClockKey)) {
+      recordUnresolvedBackfillAttempt(backfillClockKey, prevReceipt?.committed_at ?? nowSec);
+    }
+    const lastBackfillAnchorSec = resolveUnresolvedBackfillAnchorSec(backfillClockKey, prevReceipt, nowSec);
     const trajectoryShortened = Boolean(prevReceipt && stepCount < prevReceipt.step_count);
-    let genFetchOffset = trajectoryShortened ? 0 : Math.max(0, prevCursor - 1);
-    let rescannedFromZero = trajectoryShortened;
+    const hasPendingTailPagination = Boolean(prevReceipt?.incomplete === true && prevCursor > 0);
+    const shouldBackfillUnresolved =
+      !hasPendingTailPagination &&
+      prevUnresolvedTsOffset !== undefined &&
+      (force || nowSec - lastBackfillAnchorSec >= UNRESOLVED_TS_BACKFILL_COOLDOWN_SEC);
+    // R2-P1-04: Prioritize advancing main cursor_offset while tail pagination is incomplete so a
+    // permanently timestamp-less older record can never starve subsequent pages. Once caught up,
+    // perform bounded backfill from prevUnresolvedTsOffset (or 0 on force).
+    let genFetchOffset = trajectoryShortened
+      ? 0
+      : hasPendingTailPagination
+        ? prevCursor
+        : shouldBackfillUnresolved
+          ? Math.min(prevUnresolvedTsOffset!, Math.max(0, prevCursor - 1))
+          : force
+            ? 0
+            : Math.max(0, prevCursor - 1);
+    const isBoundedHistoricalBackfill = Boolean(
+      !trajectoryShortened &&
+      !hasPendingTailPagination &&
+      prevCursor > 0 &&
+      genFetchOffset < prevCursor - 1 &&
+      (shouldBackfillUnresolved || force)
+    );
+    let rescannedFromZero = trajectoryShortened || genFetchOffset === 0;
     const sideQuestion = isSideQuestionTrajectory(summary);
     const forkCutoff = resolveRemoteForkCutoff(summary);
     const parentCascadeIds = sideQuestion
@@ -921,14 +1008,12 @@ export async function syncRemoteSessionUsage(
 
     const isComplete = genComplete && stepsComplete && !genRes.authExpired;
     let firstUnresolvedTsGenIdx: number | undefined;
-    if (!stepsComplete) {
-      for (const ev of localEvents) {
-        if (ev.timestamp_seconds <= 0) {
-          firstUnresolvedTsGenIdx =
-            firstUnresolvedTsGenIdx === undefined
-              ? ev.generation_index
-              : Math.min(firstUnresolvedTsGenIdx, ev.generation_index);
-        }
+    for (const ev of localEvents) {
+      if (ev.timestamp_seconds <= 0) {
+        firstUnresolvedTsGenIdx =
+          firstUnresolvedTsGenIdx === undefined
+            ? ev.generation_index
+            : Math.min(firstUnresolvedTsGenIdx, ev.generation_index);
       }
     }
     const confirmedGenEnd =
@@ -936,9 +1021,35 @@ export async function syncRemoteSessionUsage(
         ? genRes.nextOffset
         : genFetchOffset + genRecords.length;
     const boundedGenEnd =
-      firstUnresolvedTsGenIdx !== undefined
+      !stepsComplete && firstUnresolvedTsGenIdx !== undefined
         ? Math.min(confirmedGenEnd, firstUnresolvedTsGenIdx)
         : confirmedGenEnd;
+    // R2-P1-04: When running a bounded backfill pass over older history on an already-caught-up
+    // trajectory, hitting the page limit before reaching prevCursor must not regress the trajectory
+    // back into an endless `incomplete` loop.
+    const backfillStoppedBeforeHead = isBoundedHistoricalBackfill && !genComplete && confirmedGenEnd < prevCursor;
+    const effectiveIncomplete = !isComplete && !backfillStoppedBeforeHead;
+    const nextUnresolvedTsOffset = (() => {
+      if (firstUnresolvedTsGenIdx !== undefined) {
+        return prevUnresolvedTsOffset !== undefined && genFetchOffset > prevUnresolvedTsOffset
+          ? Math.min(prevUnresolvedTsOffset, firstUnresolvedTsGenIdx)
+          : firstUnresolvedTsGenIdx;
+      }
+      if (prevUnresolvedTsOffset !== undefined && genFetchOffset > prevUnresolvedTsOffset) {
+        return prevUnresolvedTsOffset;
+      }
+      // If a bounded backfill resolved every record in [genFetchOffset, confirmedGenEnd) but stopped
+      // before prevCursor due to page limit, advance the backfill bookmark to confirmedGenEnd.
+      if (backfillStoppedBeforeHead && prevUnresolvedTsOffset !== undefined) {
+        return confirmedGenEnd;
+      }
+      return undefined;
+    })();
+    if (nextUnresolvedTsOffset === undefined) {
+      lastUnresolvedBackfillAttemptSecBySource.delete(backfillClockKey);
+    } else if (shouldBackfillUnresolved || prevUnresolvedTsOffset === undefined) {
+      recordUnresolvedBackfillAttempt(backfillClockKey, nowSec);
+    }
     const resetWatermarkOnShortened = rescannedFromZero && isComplete;
     const nextCursorOffset = resetWatermarkOnShortened
       ? boundedGenEnd
@@ -955,19 +1066,20 @@ export async function syncRemoteSessionUsage(
       step_offset: nextStepOffset,
       last_modified_sec: resetWatermarkOnShortened
         ? (lastModifiedSec > 0 ? lastModifiedSec : (prevReceipt?.last_modified_sec ?? 0))
-        : isComplete
+        : (!effectiveIncomplete)
           ? Math.max(prevReceipt?.last_modified_sec ?? 0, lastModifiedSec)
           : (prevReceipt?.last_modified_sec ?? 0),
       step_count: resetWatermarkOnShortened
         ? stepCount
-        : isComplete
+        : (!effectiveIncomplete)
           ? Math.max(prevReceipt?.step_count ?? 0, stepCount)
           : (prevReceipt?.step_count ?? 0),
       committed_at: nowSec,
-      ...(isComplete ? {} : { incomplete: true }),
+      ...(effectiveIncomplete ? { incomplete: true } : {}),
+      ...(nextUnresolvedTsOffset !== undefined ? { unresolved_ts_offset: nextUnresolvedTsOffset } : {}),
     };
 
-    if (!isComplete) {
+    if (effectiveIncomplete) {
       trajectoriesFailed++;
       firstError = firstError ?? genRes.partialReason ?? 'incomplete_pagination';
     } else {

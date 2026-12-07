@@ -343,32 +343,34 @@ export class AccountsManager {
       });
     }
     await this.dirReadyPromise;
-    const journal = join(this.stateDir, 'account-delete-commit.json');
-    let hasJournal = false;
-    try {
-      await lstat(journal);
-      hasJournal = true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
-    if (hasJournal) {
-      await this.withWriteLock(async () => {
-        let changes: { path: string }[];
-        try { changes = JSON.parse(await readFile(journal, 'utf8')).changes; }
-        catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
-        const accountPaths = (await readdir(this.accountsDir)).filter(name => /^[a-zA-Z0-9_-]+\.json$/.test(name)).map(name => join(this.accountsDir, name));
-        for (const change of changes ?? []) {
-          if (typeof change.path !== 'string') continue;
-          const base = basename(change.path.replaceAll('\\', '/'));
-          if (/^[a-zA-Z0-9_-]+\.json$/.test(base) && pathsEqual(change.path, join(this.accountsDir, base))) {
-            accountPaths.push(change.path);
+    for (const journalName of ['account-delete-commit.json', 'account-import-commit.json']) {
+      const journal = join(this.stateDir, journalName);
+      let hasJournal = false;
+      try {
+        await lstat(journal);
+        hasJournal = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      if (hasJournal) {
+        await this.withWriteLock(async () => {
+          let changes: { path: string }[];
+          try { changes = JSON.parse(await readFile(journal, 'utf8')).changes; }
+          catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+          const accountPaths = (await readdir(this.accountsDir)).filter(name => /^[a-zA-Z0-9_-]+\.json$/.test(name)).map(name => join(this.accountsDir, name));
+          for (const change of changes ?? []) {
+            if (typeof change.path !== 'string') continue;
+            const base = basename(change.path.replaceAll('\\', '/'));
+            if (/^[a-zA-Z0-9_-]+\.json$/.test(base) && pathsEqual(change.path, join(this.accountsDir, base))) {
+              accountPaths.push(change.path);
+            }
           }
-        }
-        await recoverFileSet(journal, [this.indexPath, this.tombstonesPath, ...accountPaths]);
-        this.indexCache = null;
-        this.accountCache.clear();
-        this.reconciled = false;
-      });
+          await recoverFileSet(journal, [this.indexPath, this.tombstonesPath, ...accountPaths]);
+          this.indexCache = null;
+          this.accountCache.clear();
+          this.reconciled = false;
+        });
+      }
     }
     if (!this.reconciled) {
       this.reconciled = true;
@@ -1021,7 +1023,13 @@ export class AccountsManager {
     return exportAccountsBackupWithHost(this.createBackupHost(), targetPath, confirmed);
   }
 
-  async addAccountWithRefreshToken(raw: string, fetchImpl: typeof fetch = globalThis.fetch): Promise<Account> {
+  async addAccountWithRefreshToken(
+    raw: string,
+    fetchImpl: typeof fetch = globalThis.fetch,
+    options?: { signal?: AbortSignal; beforeCommit?: () => void }
+  ): Promise<Account> {
+    const signal = options?.signal;
+    signal?.throwIfAborted();
     const refreshToken = String(raw).trim();
     if (!refreshToken || refreshToken.length > 8192 || /[\r\n\x00]/.test(refreshToken)) throw new CodedAccountError('invalid_refresh_token', bt('accounts.err.invalid_refresh_token'));
     const clientId = getGoogleClientId(), clientSecret = getGoogleClientSecret();
@@ -1029,21 +1037,43 @@ export class AccountsManager {
       throw new CodedAccountError('missing_oauth_client', bt('oauth.err.missing_client'));
     }
     const outboundFetch = resolveOutboundFetch(fetchImpl);
+    const makeTimeoutSignal = () => (signal ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000));
     const tokenReply = await outboundFetch('https://oauth2.googleapis.com/token', {
-      method: 'POST', signal: AbortSignal.timeout(6000), headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      method: 'POST', signal: makeTimeoutSignal(), headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: 'refresh_token' }).toString(),
-    }).catch(() => { throw new CodedAccountError('token_network', bt('accounts.err.token_network')); });
+    }).catch((err) => {
+      if (signal?.aborted) throw err;
+      throw new CodedAccountError('token_network', bt('accounts.err.token_network'));
+    });
+    signal?.throwIfAborted();
     if (!tokenReply.ok) throw new CodedAccountError('token_invalid', bt('accounts.err.token_invalid'));
     const token: any = await tokenReply.json();
+    signal?.throwIfAborted();
     if (typeof token.access_token !== 'string' || !token.access_token) throw new CodedAccountError('token_no_access', bt('accounts.err.token_no_access'));
     const identityReply = await outboundFetch('https://www.googleapis.com/oauth2/v2/userinfo', {
-      headers: { Authorization: `Bearer ${token.access_token}` }, signal: AbortSignal.timeout(6000),
-    }).catch(() => { throw new CodedAccountError('identity_verify_failed', bt('accounts.err.identity_verify_failed')); });
+      headers: { Authorization: `Bearer ${token.access_token}` }, signal: makeTimeoutSignal(),
+    }).catch((err) => {
+      if (signal?.aborted) throw err;
+      throw new CodedAccountError('identity_verify_failed', bt('accounts.err.identity_verify_failed'));
+    });
+    signal?.throwIfAborted();
     if (!identityReply.ok) throw new CodedAccountError('identity_verify_failed', bt('accounts.err.identity_verify_failed'));
     const identity: any = await identityReply.json();
+    signal?.throwIfAborted();
     if (typeof identity.email !== 'string' || !/^[^\s@]+@[^\s@]+$/.test(identity.email) || identity.verified_email === false) throw new CodedAccountError('email_unverified', bt('accounts.err.email_unverified'));
-    return this.upsertAccount({ email: identity.email, name: identity.name, accessToken: token.access_token,
-      refreshToken: token.refresh_token || refreshToken, expiresIn: Number(token.expires_in) || 3600, idToken: token.id_token });
+    // P1-07: 在账号写锁内先校验取消并进入不可取消 commit 阶段，防止取消后仍落盘账号。
+    return this.withWriteLock(async () => {
+      signal?.throwIfAborted();
+      options?.beforeCommit?.();
+      return this.upsertAccount({
+        email: identity.email,
+        name: identity.name,
+        accessToken: token.access_token,
+        refreshToken: token.refresh_token || refreshToken,
+        expiresIn: Number(token.expires_in) || 3600,
+        idToken: token.id_token,
+      });
+    });
   }
 
   async addAccountFromOAuth(token: { access_token: string; refresh_token: string; expires_in?: number; id_token?: string }, signal: AbortSignal, fetchImpl: typeof fetch = globalThis.fetch): Promise<void> {

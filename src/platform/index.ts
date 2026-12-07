@@ -64,6 +64,9 @@ export {
   classifyWindowsProcesses,
   appGracefulClose,
   verifyPipeServer,
+  checkFileOwner,
+  readSafeFile,
+  sendAuthenticatedPipeRequest,
   trashMove,
   peVersion,
   type Win32HelperOptions,
@@ -80,5 +83,7 @@ export {
   type Win32PipeVerifyReason,
   type Win32VerifyPipeServerOptions,
   type Win32VerifyPipeServerResult,
+  type Win32FileOwnerResult,
+  type Win32PipeRequestOptions,
   type Win32PeVersion,
 } from './win32-helper.js';

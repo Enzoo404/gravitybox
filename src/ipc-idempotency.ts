@@ -1,6 +1,7 @@
 export interface IdempotencyStoreOptions {
   resultTtlMs?: number;
   inFlightTimeoutMs?: number;
+  maxInFlightHoldMs?: number;
   maxEntries?: number;
 }
 
@@ -23,11 +24,16 @@ export class IdempotencyStore {
   private map = new Map<string, IdempotencyEntry>();
   private readonly resultTtlMs: number;
   private readonly inFlightTimeoutMs: number;
+  private readonly maxInFlightHoldMs: number;
   private readonly maxEntries: number;
 
   constructor(options: IdempotencyStoreOptions = {}) {
     this.resultTtlMs = Math.max(1, options.resultTtlMs ?? 60_000);
     this.inFlightTimeoutMs = Math.max(1, options.inFlightTimeoutMs ?? 125_000);
+    // P1-06: 分离「客户端等待超时」与「服务端执行所有权」，原操作仍在途时保留所有权防止同键并发重入
+    this.maxInFlightHoldMs = options.maxInFlightHoldMs !== undefined
+      ? Math.max(this.inFlightTimeoutMs, options.maxInFlightHoldMs)
+      : Math.max(this.inFlightTimeoutMs * 6, 15 * 60_000);
     this.maxEntries = Math.max(1, options.maxEntries ?? 200);
   }
 
@@ -48,22 +54,39 @@ export class IdempotencyStore {
   ): IdempotencyReservation {
     const now = Date.now();
     for (const [k, v] of this.map) {
-      if ((v.result !== undefined && now - v.at > this.resultTtlMs) || (v.result === undefined && now - v.at > this.inFlightTimeoutMs)) {
+      if (v.result !== undefined && now - v.at > this.resultTtlMs) {
         if (v.timer) {
           clearTimeout(v.timer);
           v.timer = undefined;
         }
         this.map.delete(k);
-        if (v.result === undefined && v.waiters.length) {
+        continue;
+      }
+      if (v.result === undefined && now - v.at > this.inFlightTimeoutMs) {
+        // 先唤醒已挂起的等待者返回超时（P1-45），但保留正在执行的 entry 直到 complete/fail 或硬上限（P1-06）
+        if (v.waiters.length) {
           for (const waiter of v.waiters.splice(0)) waiter(timeoutResult);
+        }
+        if (now - v.at > this.maxInFlightHoldMs) {
+          if (v.timer) {
+            clearTimeout(v.timer);
+            v.timer = undefined;
+          }
+          this.map.delete(k);
         }
       }
     }
     const hit = this.map.get(key);
     if (hit) {
       if (hit.fingerprint !== fingerprint) return { state: 'conflict' };
-      if (hit.result !== undefined) reply(hit.result);
-      else hit.waiters.push(reply);
+      if (hit.result !== undefined) {
+        reply(hit.result);
+      } else if (now - hit.at > this.inFlightTimeoutMs) {
+        // 原操作已超时但仍在后台执行：直接向新重试者返回超时/等待，绝不再授予第二个 owner
+        reply(timeoutResult);
+      } else {
+        hit.waiters.push(reply);
+      }
       return { state: 'waiting' };
     }
     if (this.map.size >= this.maxEntries) {
@@ -85,7 +108,6 @@ export class IdempotencyStore {
       const current = this.map.get(key);
       if (current !== entry || current.result !== undefined) return;
       current.timer = undefined;
-      this.map.delete(key);
       for (const waiter of current.waiters.splice(0)) waiter(timeoutResult);
     }, this.inFlightTimeoutMs);
     entry.timer.unref?.();

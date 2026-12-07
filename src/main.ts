@@ -67,7 +67,7 @@ import type { SyncReceipt } from './usage-types.js';
 import { atomicJson, readOptionalJson, sanitizeError } from './files.js';
 import { discover } from './discovery.js';
 import { Tasks } from './tasks.js';
-import { acquireProcessLease, type ProcessLease } from './process-lock.js';
+import { acquireProcessLease, withProcessLease, type ProcessLease } from './process-lock.js';
 import { createHash } from 'node:crypto';
 import { IdempotencyStore, canonicalPayload } from './ipc-idempotency.js';
 export { canonicalPayload } from './ipc-idempotency.js';
@@ -190,13 +190,23 @@ async function run() {
   const explicitAppArg = option('--app');
   const explicitProfileArg = option('--profile');
   const requestedChannel = explicitChannelArg !== undefined ? applicationChannel(explicitChannelArg) : savedApplicationChannel(configuredChannel);
-  const initialInstallInfo = detectInstalledChannels(requestedChannel);
+  const hasExplicitAppAndProfile = Boolean(explicitAppArg && explicitProfileArg);
+  const explicitInstallState = hasExplicitAppAndProfile
+    ? { channels: [requestedChannel] as ApplicationChannel[], bothInstalled: false, effectiveChannel: requestedChannel }
+    : null;
   let channel: ApplicationChannel = (explicitChannelArg || explicitAppArg || explicitProfileArg)
     ? requestedChannel
-    : initialInstallInfo.effectiveChannel;
-  let selectedTarget = applicationTarget(channel);
-  let appPath = explicitAppArg ?? selectedTarget.appPath;
-  let profile = explicitProfileArg ?? selectedTarget.profile;
+    : detectInstalledChannels(requestedChannel).effectiveChannel;
+  let appPath: string;
+  let profile: string;
+  if (hasExplicitAppAndProfile) {
+    appPath = explicitAppArg!;
+    profile = explicitProfileArg!;
+  } else {
+    const selectedTarget = applicationTarget(channel);
+    appPath = explicitAppArg ?? selectedTarget.appPath;
+    profile = explicitProfileArg ?? selectedTarget.profile;
+  }
   let target: ApplicationTarget = applicationTarget(channel, undefined, { appPath, profile });
   let channelStateDir = stateDir;
   if (args.includes('--diagnose')) {
@@ -387,13 +397,15 @@ async function run() {
   // Preserve the original config once before migrating the retired channel.
   if (configuredChannel === 'insiders') {
     const configPath = join(stateDir, 'config.json');
-    const original = await readFile(configPath, 'utf8');
-    const document = JSON.parse(original);
-    if (document.applicationChannel === 'insiders') {
-      await writeFile(join(stateDir, 'config-before-stable-only.json'), original, { mode: 0o600, flag: 'wx' })
-        .catch(error => { if (error.code !== 'EEXIST') throw error; });
-      await atomicJson(configPath, { ...document, applicationChannel: 'stable' });
-    }
+    await withProcessLease(join(stateDir, 'config.json.lock'), async () => {
+      const original = await readFile(configPath, 'utf8');
+      const document = JSON.parse(original);
+      if (document.applicationChannel === 'insiders') {
+        await writeFile(join(stateDir, 'config-before-stable-only.json'), original, { mode: 0o600, flag: 'wx' })
+          .catch(error => { if (error.code !== 'EEXIST') throw error; });
+        await atomicJson(configPath, { ...document, applicationChannel: 'stable' });
+      }
+    }, { timeoutMs: 5000 });
   }
   if (isWindows()) {
     windowsIpcSession = await prepareWindowsIpcForListen(stateDir);
@@ -515,7 +527,7 @@ async function run() {
   const onStatus = (status: AssistantStatus) => {
     remoteEnvCoordinator?.syncRemoteTargetStateAndMaybeTriggerSync();
     const envSnapshot = buildUnifiedEnvironmentSnapshot();
-    const installState = detectInstalledChannels(channel);
+    const installState = explicitInstallState ?? detectInstalledChannels(channel);
     const oauthClientConfigured = Boolean(getGoogleClientId() && getGoogleClientSecret());
     const snapshot = {
       ...status,
@@ -577,17 +589,19 @@ async function run() {
       if (typeof patch.hudEnabled === 'boolean') hudEnabled = patch.hudEnabled;
       const configPath = join(stateDir, 'config.json');
       try {
-        const cfg = JSON.parse(await readFile(configPath, 'utf8'));
-        if (cfg && typeof cfg === 'object' && !Array.isArray(cfg) && (cfg.schema === undefined || cfg.schema === 2)) {
-          await atomicJson(configPath, {
-            ...cfg,
-            ...(typeof patch.hudEnabled === 'boolean' ? { hudEnabled } : {}),
-            ...(typeof patch.language === 'string' ? { appLanguage: patch.language } : {}),
-            ...(persistTranslationPreference && typeof patch.translationEnabled === 'boolean'
-              ? { translationEnabled: patch.translationEnabled }
-              : {}),
-          });
-        }
+        await withProcessLease(join(stateDir, 'config.json.lock'), async () => {
+          const cfg = JSON.parse(await readFile(configPath, 'utf8'));
+          if (cfg && typeof cfg === 'object' && !Array.isArray(cfg) && (cfg.schema === undefined || cfg.schema === 2)) {
+            await atomicJson(configPath, {
+              ...cfg,
+              ...(typeof patch.hudEnabled === 'boolean' ? { hudEnabled } : {}),
+              ...(typeof patch.language === 'string' ? { appLanguage: patch.language } : {}),
+              ...(persistTranslationPreference && typeof patch.translationEnabled === 'boolean'
+                ? { translationEnabled: patch.translationEnabled }
+                : {}),
+            });
+          }
+        }, { timeoutMs: 5000 });
       } catch {}
     }
     await atomicJson(join(stateDir, 'runtime-preferences.json'), nextPrefs);
@@ -879,6 +893,7 @@ async function run() {
     setCachedLocalAccountSnapshot: snapshot => { remoteEnv.setCachedLocalAccountSnapshot(snapshot); },
     setCachedLocalUsageSyncedAtSec: sec => { remoteEnv.setCachedLocalUsageSyncedAtSec(sec); },
     getBackendLease: () => backendLease,
+    resolveInstalledChannels: () => explicitInstallState ?? detectInstalledChannels(channel),
     probeLiveCached: opts => probeLiveCached(opts),
     hasLocalOAuthClientConfigured: () => hasLocalOAuthClientConfigured(),
     resolveActiveIdentityForIpc: () => resolveActiveIdentityForIpc(),
@@ -970,7 +985,10 @@ async function run() {
       // 只读及自管理锁的配额刷新命令直接并发响应，不阻塞在全局写锁 commandChain 队列后
       if (isConcurrentReadCommand(command, parsed)) {
         (async () => {
-          await dispatchConcurrentReadCommand(command, parsed, reply, ipcCtx);
+          const handledRead = await dispatchConcurrentReadCommand(command, parsed, reply, ipcCtx);
+          if (!handledRead) {
+            reply({ ok: false, error: bt('main.unknown_command') });
+          }
         })().catch(error => reply({ ok: false, error: sanitizeErrorMessage(error) }));
         return;
       }

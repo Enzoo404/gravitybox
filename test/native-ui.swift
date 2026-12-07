@@ -118,7 +118,7 @@ import Cocoa
         #endif
         let matchingName = "GravityBox-\(version)-\(matchingArch).dmg"
         func assets(for name: String) -> [[String: String]] {
-            [name, name + ".sha256"].map { ["name": $0, "browser_download_url": "https://example.invalid/\($0)"] }
+            [name, name + ".sha256"].map { ["name": $0, "browser_download_url": "https://github.com/Enzoo404/gravitybox/releases/download/v\(version)/\($0)"] }
         }
         let matching = assets(for: matchingName)
         let foreign = assets(for: "GravityBox-\(version)-\(foreignArch).dmg")
@@ -148,14 +148,16 @@ import Cocoa
             check(false, "A matching pair with HTTPS URLs must be offered")
         }
 
-        var invalidDMG = matching, invalidChecksum = matching
+        var invalidDMG = matching, invalidChecksum = matching, untrustedHost = matching
         invalidDMG[0]["browser_download_url"] = "https:///missing-host"
-        invalidChecksum[1]["browser_download_url"] = "http://example.invalid/checksum"
+        invalidChecksum[1]["browser_download_url"] = "http://github.com/Enzoo404/gravitybox/releases/download/v\(version)/checksum"
+        untrustedHost[0]["browser_download_url"] = "https://example.invalid/\(matchingName)"
         let unavailable = [
             ("missing checksum", [matching[0]] + foreign),
             ("missing DMG", [matching[1]]),
             ("invalid DMG URL", invalidDMG),
             ("non-HTTPS checksum URL", invalidChecksum),
+            ("untrusted third-party HTTPS host", untrustedHost),
             ("foreign architecture", foreign),
             ("universal package", universal),
         ]

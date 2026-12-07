@@ -356,6 +356,236 @@ unsafe fn read_remote_struct<T: Copy>(handle: HANDLE, addr: u64) -> Option<T> {
     }
 }
 
+/// RAII container that zeroizes sensitive string bytes on drop (including early returns/panics).
+pub struct ZeroizingString(String);
+
+impl ZeroizingString {
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl Drop for ZeroizingString {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            let mut bytes = std::mem::take(&mut self.0).into_bytes();
+            zeroize_bytes(&mut bytes);
+        }
+    }
+}
+
+/// Redact sensitive secrets (`--csrf_token`, `--csrf-token`, `--proxy-server` credentials,
+/// embedded URL `user:pass@` authorities, and common token/secret flags) from a process command
+/// line before returning it in JSON responses.
+/// Uses byte-level ASCII prefix matching so arbitrary UTF-8 / non-ASCII paths can never panic.
+pub fn redact_sensitive_cmd_line(cmd: &str) -> String {
+    if cmd.is_empty() {
+        return String::new();
+    }
+    const SECRET_FLAGS: &[&str] = &[
+        "--csrf_token",
+        "--csrf-token",
+        "--auth-token",
+        "--auth_token",
+        "--access-token",
+        "--access_token",
+        "--refresh-token",
+        "--refresh_token",
+        "--api-key",
+        "--api_key",
+        "--token",
+        "--password",
+        "--secret",
+        "--bearer",
+    ];
+    let mut out = String::with_capacity(cmd.len());
+    let bytes = cmd.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let at_boundary = i == 0
+            || bytes[i - 1].is_ascii_whitespace()
+            || bytes[i - 1] == b'"'
+            || bytes[i - 1] == b'\'';
+
+        if at_boundary && bytes[i] == b'-' {
+            let rest_bytes = &bytes[i..];
+
+            // 1. `--proxy-server` -> preserve redacted endpoint, redact credentials or unsafe values
+            let proxy_flag = b"--proxy-server";
+            if rest_bytes
+                .get(..proxy_flag.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(proxy_flag))
+            {
+                let rest = &cmd[i..];
+                let after = &rest[proxy_flag.len()..];
+                let is_equals = after.starts_with('=');
+                if let Some((sep_len, val_slice, raw_val, consumed_val_len)) =
+                    parse_flag_value_span(after)
+                {
+                    let is_quoted = val_slice.starts_with('"') || val_slice.starts_with('\'');
+                    // Do not swallow a subsequent `--flag` when `--proxy-server` was passed without a value.
+                    if is_equals || is_quoted || !raw_val.starts_with("--") {
+                        out.push_str(&rest[..proxy_flag.len() + sep_len]);
+                        let clean = redact_proxy_entry_or_rules(raw_val)
+                            .unwrap_or_else(|| "[REDACTED]".to_string());
+                        if val_slice.starts_with('"') {
+                            out.push('"');
+                            out.push_str(&clean);
+                            out.push('"');
+                        } else if val_slice.starts_with('\'') {
+                            out.push('\'');
+                            out.push_str(&clean);
+                            out.push('\'');
+                        } else {
+                            out.push_str(&clean);
+                        }
+                        i += proxy_flag.len() + sep_len + consumed_val_len;
+                        continue;
+                    }
+                }
+            }
+
+            // 2. Secret flags (`--csrf_token`, `--token`, etc.) -> replace value with `[REDACTED]`
+            let mut matched_secret: Option<&str> = None;
+            for &flag in SECRET_FLAGS {
+                let flag_bytes = flag.as_bytes();
+                if rest_bytes
+                    .get(..flag_bytes.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(flag_bytes))
+                {
+                    matched_secret = Some(flag);
+                    break;
+                }
+            }
+            if let Some(flag) = matched_secret {
+                let rest = &cmd[i..];
+                let after = &rest[flag.len()..];
+                let is_equals = after.starts_with('=');
+                if let Some((sep_len, val_slice, raw_val, consumed_val_len)) =
+                    parse_flag_value_span(after)
+                {
+                    let is_quoted = val_slice.starts_with('"') || val_slice.starts_with('\'');
+                    if !raw_val.is_empty() && (is_equals || is_quoted || !raw_val.starts_with("--"))
+                    {
+                        out.push_str(&rest[..flag.len() + sep_len]);
+                        if val_slice.starts_with('"') {
+                            out.push_str("\"[REDACTED]\"");
+                        } else if val_slice.starts_with('\'') {
+                            out.push_str("'[REDACTED]'");
+                        } else {
+                            out.push_str("[REDACTED]");
+                        }
+                        i += flag.len() + sep_len + consumed_val_len;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // 3. Inline URL credentials (`scheme://user:pass@host`) anywhere in command line
+        if let Some((prefix_len, skip_len)) = match_inline_url_credentials(&cmd[i..]) {
+            out.push_str(&cmd[i..i + prefix_len]);
+            out.push_str("[REDACTED]@");
+            i += prefix_len + skip_len;
+            continue;
+        }
+
+        let ch = cmd[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+/// Find the byte offset of the closing unescaped quote inside `after_q` (Windows `\"` rule:
+/// a quote preceded by an odd number of backslashes is escaped).
+fn find_closing_quote(after_q: &str, quote_byte: u8) -> Option<usize> {
+    let bytes = after_q.as_bytes();
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        if bytes[idx] == quote_byte {
+            let mut backslashes = 0usize;
+            let mut back = idx;
+            while back > 0 && bytes[back - 1] == b'\\' {
+                backslashes += 1;
+                back -= 1;
+            }
+            if backslashes % 2 == 0 {
+                return Some(idx);
+            }
+        }
+        idx += 1;
+    }
+    None
+}
+
+/// Given the slice immediately after a `--flag` name, return `(sep_len, val_slice, raw_val, consumed_val_len)`
+/// if the flag is followed by `=` or ASCII whitespace and a value token.
+fn parse_flag_value_span(after: &str) -> Option<(usize, &str, &str, usize)> {
+    let sep_len = if after.starts_with('=') {
+        1
+    } else if after.starts_with(char::is_whitespace) {
+        after.len() - after.trim_start().len()
+    } else {
+        return None;
+    };
+    let val_slice = &after[sep_len..];
+    if val_slice.is_empty() {
+        return None;
+    }
+    if let Some(after_q) = val_slice.strip_prefix('"') {
+        if let Some(end) = find_closing_quote(after_q, b'"') {
+            Some((sep_len, val_slice, &after_q[..end], end + 2))
+        } else {
+            Some((sep_len, val_slice, after_q, val_slice.len()))
+        }
+    } else if let Some(after_q) = val_slice.strip_prefix('\'') {
+        if let Some(end) = find_closing_quote(after_q, b'\'') {
+            Some((sep_len, val_slice, &after_q[..end], end + 2))
+        } else {
+            Some((sep_len, val_slice, after_q, val_slice.len()))
+        }
+    } else {
+        let end = val_slice
+            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+            .unwrap_or(val_slice.len());
+        Some((sep_len, val_slice, &val_slice[..end], end))
+    }
+}
+
+/// Match `scheme://userinfo@` at the start of `s`, returning `(len("scheme://"), len("userinfo@"))`.
+fn match_inline_url_credentials(s: &str) -> Option<(usize, usize)> {
+    const SCHEMES: &[&[u8]] = &[
+        b"https://",
+        b"http://",
+        b"socks5h://",
+        b"socks5://",
+        b"socks4a://",
+        b"socks4://",
+        b"socks://",
+        b"wss://",
+        b"ws://",
+    ];
+    let sb = s.as_bytes();
+    let prefix_len = SCHEMES
+        .iter()
+        .find(|&&p| sb.len() > p.len() && sb[..p.len()].eq_ignore_ascii_case(p))?
+        .len();
+    let rest = &s[prefix_len..];
+    let authority_end = rest
+        .find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\''))
+        .unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let at_pos = authority.rfind('@')?;
+    Some((prefix_len, at_pos + 1))
+}
+
 /// Extract `--csrf_token` from a command line string (`--csrf_token=VAL`, `--csrf_token VAL`, quoted or unquoted).
 pub fn extract_csrf_token_from_cmdline(cmd: &str) -> Option<String> {
     let bytes = cmd.as_bytes();
@@ -1205,12 +1435,22 @@ pub fn app_processes(prefixes: &[String]) -> Result<AppProcessesResponse, Helper
         if !prefixes.is_empty() && !prefixes.iter().any(|p| path_matches_prefix(&exe_path, p)) {
             continue;
         }
-        let cmd_line = if has_vm_read {
-            read_peb_cmdline_and_csrf(handle.as_raw(), false).0
+        let raw_cmd_line = ZeroizingString::new(if has_vm_read {
+            read_peb_process_params(handle.as_raw())
+                .map(|(_, head)| read_peb_command_line(handle.as_raw(), &head))
+                .unwrap_or_default()
         } else {
             String::new()
-        };
-        let role = classify_app_process_role(pid, &exe_path, &cmd_line, &parent_map, &exe_name_map);
+        });
+        let role = classify_app_process_role(
+            pid,
+            &exe_path,
+            raw_cmd_line.as_str(),
+            &parent_map,
+            &exe_name_map,
+        );
+        let cmd_line = redact_sensitive_cmd_line(raw_cmd_line.as_str());
+        drop(raw_cmd_line);
         processes.push(AppProcessInfo {
             pid,
             ppid: entry.parent_pid,
@@ -1422,11 +1662,15 @@ pub fn process_tree() -> Result<ProcessTreeResponse, HelperError> {
             continue;
         }
         let exe_path = query_process_exe_path(handle.as_raw()).unwrap_or_default();
-        let cmd_line = if has_vm_read {
-            read_peb_cmdline_and_csrf(handle.as_raw(), false).0
+        let raw_cmd_line = ZeroizingString::new(if has_vm_read {
+            read_peb_process_params(handle.as_raw())
+                .map(|(_, head)| read_peb_command_line(handle.as_raw(), &head))
+                .unwrap_or_default()
         } else {
             String::new()
-        };
+        });
+        let cmd_line = redact_sensitive_cmd_line(raw_cmd_line.as_str());
+        drop(raw_cmd_line);
         processes.push(ProcessTreeEntry {
             pid: entry.pid,
             ppid: entry.parent_pid,
@@ -3143,5 +3387,29 @@ mod tests {
         assert_eq!(scan.csrf_token.take().as_deref(), Some("tok_drop_check"));
         assert!(scan.csrf_token.is_none());
         drop(scan);
+    }
+
+    #[test]
+    fn redact_sensitive_cmd_line_strips_tokens_and_proxy_credentials() {
+        let raw = r#"language_server.exe --app_data_dir antigravity --csrf_token=tok_secret_123 --csrf-token "tok_quoted_456" --proxy-server="http://alice:hunter2@127.0.0.1:7890" --token tok_plain_789 https://bob:pw99@example.invalid:8443/path"#;
+        let clean = redact_sensitive_cmd_line(raw);
+        assert!(clean.contains("--app_data_dir antigravity"));
+        assert!(!clean.contains("tok_secret_123"));
+        assert!(!clean.contains("tok_quoted_456"));
+        assert!(!clean.contains("tok_plain_789"));
+        assert!(!clean.contains("hunter2"));
+        assert!(!clean.contains("pw99"));
+        assert!(clean.contains("--csrf_token=[REDACTED]"));
+        assert!(clean.contains("--csrf-token \"[REDACTED]\""));
+        assert!(clean.contains("127.0.0.1:7890"));
+        assert!(clean.contains("https://[REDACTED]@example.invalid:8443/path"));
+
+        // R2-P1-02: Non-ASCII / Chinese path and escaped quotes must never panic and must still redact
+        let unicode_cmd = r#""C:\Users\中文用户\桌面\Antigravity.exe" --flag-中文值 --csrf_token="ab\"cd_secret" --token --next-flag"#;
+        let unicode_clean = redact_sensitive_cmd_line(unicode_cmd);
+        assert!(unicode_clean.contains("中文用户"));
+        assert!(!unicode_clean.contains("cd_secret"));
+        assert!(unicode_clean.contains("--csrf_token=\"[REDACTED]\""));
+        assert!(unicode_clean.contains("--next-flag"));
     }
 }

@@ -127,6 +127,14 @@ export class UsageStatsManager {
     accountId: string;
     lastPersistedAtMs: number;
   }>();
+  /** R2-P2-01: Committed-only baseline for quota snapshot dedup; failure rollback restores from here, never from an uncommitted in-flight entry. */
+  private committedQuotaSnapshotCache = new Map<string, {
+    minRemainingPct: number;
+    latestRemainingPct: number;
+    subscriptionTier: string;
+    accountId: string;
+    lastPersistedAtMs: number;
+  }>();
   private discoveryErrors: NonNullable<TokenUsageSummary['database_diagnostics']> = [];
   private periodKey = '';
   private pricingWarnings:string[]=[];
@@ -3361,13 +3369,14 @@ export class UsageStatsManager {
       : Date.now();
     const HEARTBEAT_MS = 10 * 60_000;
     const toPersist: QuotaCycleSnapshotInput[] = [];
-    const rollbackEntries: Array<[string, {
+    type DedupEntry = {
       minRemainingPct: number;
       latestRemainingPct: number;
       subscriptionTier: string;
       accountId: string;
       lastPersistedAtMs: number;
-    } | undefined]> = [];
+    };
+    const appliedEntries: Array<[string, DedupEntry, number]> = [];
 
     for (const item of candidates) {
       const prev = this.quotaSnapshotDedupCache.get(item.snapshot_key);
@@ -3379,14 +3388,15 @@ export class UsageStatsManager {
         || (nowMs - prev.lastPersistedAtMs >= HEARTBEAT_MS);
       if (!shouldPersist) continue;
 
-      rollbackEntries.push([item.snapshot_key, prev]);
-      this.quotaSnapshotDedupCache.set(item.snapshot_key, {
+      const nextEntry: DedupEntry = {
         minRemainingPct: prev ? Math.min(prev.minRemainingPct, item.remaining_pct) : item.remaining_pct,
         latestRemainingPct: item.remaining_pct,
         subscriptionTier: item.subscription_tier || prev?.subscriptionTier || '',
         accountId: item.account_id || prev?.accountId || '',
         lastPersistedAtMs: nowMs,
-      });
+      };
+      appliedEntries.push([item.snapshot_key, nextEntry, item.remaining_pct]);
+      this.quotaSnapshotDedupCache.set(item.snapshot_key, nextEntry);
       toPersist.push(item);
     }
 
@@ -3409,10 +3419,35 @@ export class UsageStatsManager {
     this.ledgerSaveQueue = queued.catch(() => {});
     try {
       const recorded = await queued;
+      for (const [key, entry, rawRemainingPct] of appliedEntries) {
+        const committedPrev = this.committedQuotaSnapshotCache.get(key);
+        // R3-P2-01: Derive committed minRemainingPct strictly from committedPrev and this batch's
+        // raw observation so an earlier failed optimistic write can never pollute the committed cache.
+        const committedNext: DedupEntry = {
+          minRemainingPct: committedPrev ? Math.min(committedPrev.minRemainingPct, rawRemainingPct) : rawRemainingPct,
+          latestRemainingPct: rawRemainingPct,
+          subscriptionTier: entry.subscriptionTier || committedPrev?.subscriptionTier || '',
+          accountId: entry.accountId || committedPrev?.accountId || '',
+          lastPersistedAtMs: entry.lastPersistedAtMs,
+        };
+        this.committedQuotaSnapshotCache.set(key, committedNext);
+        if (this.quotaSnapshotDedupCache.get(key) === entry) {
+          this.quotaSnapshotDedupCache.set(key, committedNext);
+        }
+      }
+      if (this.committedQuotaSnapshotCache.size > 2000) {
+        let toDelete = this.committedQuotaSnapshotCache.size - 1000;
+        for (const key of this.committedQuotaSnapshotCache.keys()) {
+          this.committedQuotaSnapshotCache.delete(key);
+          if (--toDelete <= 0) break;
+        }
+      }
       return { recorded, skipped };
     } catch {
-      for (const [key, prev] of rollbackEntries) {
-        if (prev) this.quotaSnapshotDedupCache.set(key, prev);
+      for (const [key, nextEntry] of appliedEntries) {
+        if (this.quotaSnapshotDedupCache.get(key) !== nextEntry) continue;
+        const committed = this.committedQuotaSnapshotCache.get(key);
+        if (committed) this.quotaSnapshotDedupCache.set(key, committed);
         else this.quotaSnapshotDedupCache.delete(key);
       }
       return { recorded: 0, skipped };
