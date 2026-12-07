@@ -16,8 +16,90 @@ use tray::{
 };
 
 #[cfg(windows)]
-pub(crate) fn apply_windows_backdrop(win: &tauri::WebviewWindow, is_tray: bool) -> &'static str {
+fn read_personalize_dword(value_name: &str) -> Option<u32> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
+        REG_DWORD,
+    };
+
+    let subkey: Vec<u16> = OsStr::new(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let mut hkey: HKEY = null_mut();
+    let open_res = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        )
+    };
+    if open_res != ERROR_SUCCESS || hkey.is_null() {
+        return None;
+    }
+    let wname: Vec<u16> = OsStr::new(value_name).encode_wide().chain(Some(0)).collect();
+    let mut reg_type: u32 = 0;
+    let mut data: u32 = 0;
+    let mut len: u32 = std::mem::size_of::<u32>() as u32;
+    let res = unsafe {
+        RegQueryValueExW(
+            hkey,
+            wname.as_ptr(),
+            null_mut(),
+            &mut reg_type,
+            &mut data as *mut u32 as *mut u8,
+            &mut len,
+        )
+    };
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    if res == ERROR_SUCCESS && reg_type == REG_DWORD && len == std::mem::size_of::<u32>() as u32 {
+        Some(data)
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn is_windows_transparency_enabled() -> bool {
+    !matches!(read_personalize_dword("EnableTransparency"), Some(0))
+}
+
+#[cfg(windows)]
+fn resolve_initial_is_dark(theme_mode: &str) -> bool {
+    match theme_mode.trim().to_ascii_lowercase().as_str() {
+        "dark" => true,
+        "light" => false,
+        _ => matches!(read_personalize_dword("AppsUseLightTheme"), Some(0)),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn apply_windows_backdrop_for_theme(
+    win: &tauri::WebviewWindow,
+    is_tray: bool,
+    is_dark: bool,
+) -> &'static str {
     use tauri::window::{Color, Effect, EffectsBuilder};
+    let solid_bg = if is_dark {
+        Color(28, 31, 38, 255)
+    } else {
+        Color(238, 242, 247, 255)
+    };
+
+    if !is_windows_transparency_enabled() {
+        let _ = win.set_effects(None);
+        let _ = win.set_background_color(Some(solid_bg));
+        return "none";
+    }
+
     let (effect, label) = if is_tray {
         (Effect::Acrylic, "acrylic")
     } else {
@@ -28,6 +110,8 @@ pub(crate) fn apply_windows_backdrop(win: &tauri::WebviewWindow, is_tray: bool) 
         let _ = win.set_background_color(Some(Color(0, 0, 0, 0)));
         label
     } else {
+        let _ = win.set_effects(None);
+        let _ = win.set_background_color(Some(solid_bg));
         "none"
     }
 }
@@ -239,7 +323,8 @@ pub fn run() {
             if let Some(main_win) = app.get_webview_window("main") {
                 #[cfg(windows)]
                 {
-                    let _ = apply_windows_backdrop(&main_win, false);
+                    let initial_dark = resolve_initial_is_dark(&initial_cfg.theme_mode);
+                    let _ = apply_windows_backdrop_for_theme(&main_win, false, initial_dark);
                 }
                 let quiet_launch = !is_isolated && initial_cfg.launch_antigravity_on_start;
                 if !start_minimized && !start_tray && !quiet_launch {
@@ -275,8 +360,9 @@ pub fn run() {
             if let Some(tray_win) = app.get_webview_window("tray") {
                 #[cfg(windows)]
                 {
+                    let initial_dark = resolve_initial_is_dark(&initial_cfg.theme_mode);
                     apply_windows_rounded_corners(&tray_win);
-                    let _ = apply_windows_backdrop(&tray_win, true);
+                    let _ = apply_windows_backdrop_for_theme(&tray_win, true, initial_dark);
                 }
 
                 let handle = app.handle().clone();
@@ -369,5 +455,12 @@ mod tests {
         assert!(!resolve_initial_tray_is_english_with_locale(Some("system"), Some("zh-CN")));
         assert!(!resolve_initial_tray_is_english_with_locale(Some("system"), Some("zh-TW")));
         assert!(!resolve_initial_tray_is_english_with_locale(None, None));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn explicit_theme_mode_overrides_system_apps_theme() {
+        assert!(super::resolve_initial_is_dark("dark"));
+        assert!(!super::resolve_initial_is_dark("light"));
     }
 }
