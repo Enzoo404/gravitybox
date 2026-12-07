@@ -200,6 +200,12 @@ export async function setWindowDarkMode(isDark: boolean): Promise<string> {
   return typeof res === 'string' && res ? res : 'none';
 }
 
+export async function listSystemFonts(): Promise<string[]> {
+  if (!isTauriRuntime()) return [];
+  const res = await invoke<string[]>('list_system_fonts');
+  return Array.isArray(res) ? res.filter((x): x is string => typeof x === 'string' && x.trim().length > 0) : [];
+}
+
 export async function saveJsonFile(path: string, content: unknown): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke('save_json_file', { path, content });

@@ -200,6 +200,7 @@ export async function handleSystemReadCommand(
         bothApplicationsInstalled: installState.bothInstalled,
         availableChannels: installState.channels,
         pricingRevision: ctx.usageManager.getPricingRevision(),
+        workspacePrefs: ctx.controller.getWorkspacePrefs(),
         ...(parsed.includeAccounts === false
           ? {}
           : { activeAccountEmail, activeFiveHourQuota, activeSubscriptionTier, liveAccountEmail, accountsRevision }),
@@ -319,6 +320,34 @@ export async function handleSystemReadCommand(
 
   if (command === 'maintenance_history') {
     reply({ ok: true, snapshots: await ctx.cacheMaintenance.history() });
+    return true;
+  }
+
+  if (command === 'workspace_prefs_get') {
+    reply({ ok: true, prefs: ctx.controller.getWorkspacePrefs() });
+    return true;
+  }
+
+  if (command === 'workspace_projects_list') {
+    const prefs = ctx.controller.getWorkspacePrefs();
+    const projects = await ctx.controller.getWorkspaceService().listProjects(prefs.projectSortOrder);
+    reply({ ok: true, projects });
+    return true;
+  }
+
+  if (command === 'workspace_conversations_page') {
+    const projectIds = Array.isArray(parsed.projectIds)
+      ? parsed.projectIds.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+      : undefined;
+    const page = await ctx.controller.getWorkspaceService().listConversationsPage({
+      projectId: typeof parsed.projectId === 'string' ? parsed.projectId : '',
+      projectIds,
+      pageSize: typeof parsed.pageSize === 'number' ? parsed.pageSize : undefined,
+      pageToken: typeof parsed.pageToken === 'string' ? parsed.pageToken : undefined,
+      includeArchived: parsed.includeArchived === true,
+      onlyArchived: parsed.onlyArchived === true,
+    });
+    reply({ ok: true, ...page });
     return true;
   }
 

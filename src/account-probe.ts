@@ -220,7 +220,8 @@ export async function localRpcFetch(
   path: string,
   csrfToken: string,
   body = '{}',
-  timeoutMs = 2500
+  timeoutMs = 2500,
+  extraHeaders?: Record<string, string>
 ): Promise<any> {
   return new Promise((resolveReply, rejectReply) => {
     let settled = false;
@@ -245,6 +246,7 @@ export async function localRpcFetch(
         headers: {
           'Content-Type': 'application/json',
           'x-codeium-csrf-token': csrfToken,
+          ...(extraHeaders ?? {}),
           'Content-Length': Buffer.byteLength(body),
         },
         rejectUnauthorized: false,

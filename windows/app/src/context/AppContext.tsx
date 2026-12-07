@@ -56,6 +56,7 @@ import type {
   UiConfig,
   UsagePeriodKey,
   UsageSummaryReply,
+  WorkspaceLayoutPreferences,
 } from '../lib/types';
 import type { ToastMessage } from '../components/Toast';
 import { readStarPromptDismissed, writeStarPromptDismissed } from '../lib/starPrompt';
@@ -123,6 +124,12 @@ const DEFAULT_CONFIG: UiConfig = {
   antigravityProxyMode: 'off',
   antigravityProxyManualUrl: '',
   privacyMaskAccounts: false,
+  workspaceThreeColumnEnabled: true,
+  workspaceShowArchived: false,
+  workspaceProjectSortOrder: 'recent_desc',
+  workspaceProseFontFamily: '',
+  workspaceCodeFontFamily: '',
+  workspaceFontSizePx: 14,
 };
 
 const PAGE_INDEX_MAP: PageKey[] = ['overview', 'accounts', 'usage', 'settings', 'about'];
@@ -474,6 +481,28 @@ export function AppProvider({
         if (fp !== statusFingerprintRef.current) {
           statusFingerprintRef.current = fp;
           setStatus(mergedStatus);
+        }
+        if (incoming.workspacePrefs) {
+          const wp = incoming.workspacePrefs;
+          const cur = configRef.current;
+          if (
+            cur.workspaceThreeColumnEnabled !== wp.threeColumnEnabled ||
+            cur.workspaceShowArchived !== wp.showArchivedConversations ||
+            (cur.workspaceProjectSortOrder ?? 'recent_desc') !== (wp.projectSortOrder ?? 'recent_desc') ||
+            (cur.workspaceProseFontFamily ?? '') !== wp.proseFontFamily ||
+            (cur.workspaceCodeFontFamily ?? '') !== wp.codeFontFamily ||
+            (cur.workspaceFontSizePx ?? 14) !== wp.fontSizePx
+          ) {
+            setConfig((prev) => ({
+              ...prev,
+              workspaceThreeColumnEnabled: wp.threeColumnEnabled,
+              workspaceShowArchived: wp.showArchivedConversations,
+              workspaceProjectSortOrder: wp.projectSortOrder ?? 'recent_desc',
+              workspaceProseFontFamily: wp.proseFontFamily,
+              workspaceCodeFontFamily: wp.codeFontFamily,
+              workspaceFontSizePx: wp.fontSizePx,
+            }));
+          }
         }
       }
       return true;
@@ -871,6 +900,42 @@ export function AppProvider({
           enabled: enable,
         });
         if (res?.status) setStatus(res.status);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+        void fetchStatus();
+      }
+    },
+    [fetchStatus, showToast, updateConfig],
+  );
+
+  const updateWorkspacePrefs = useCallback(
+    async (patch: Partial<WorkspaceLayoutPreferences>) => {
+      const cur = configRef.current;
+      const merged: WorkspaceLayoutPreferences = {
+        threeColumnEnabled: patch.threeColumnEnabled ?? cur.workspaceThreeColumnEnabled ?? true,
+        showArchivedConversations: patch.showArchivedConversations ?? cur.workspaceShowArchived ?? false,
+        projectSortOrder: patch.projectSortOrder ?? cur.workspaceProjectSortOrder ?? 'recent_desc',
+        proseFontFamily: patch.proseFontFamily ?? cur.workspaceProseFontFamily ?? '',
+        codeFontFamily: patch.codeFontFamily ?? cur.workspaceCodeFontFamily ?? '',
+        fontSizePx: patch.fontSizePx ?? cur.workspaceFontSizePx ?? 14,
+      };
+      setStatus((prev) => ({ ...prev, workspacePrefs: merged }));
+      await updateConfig({
+        workspaceThreeColumnEnabled: merged.threeColumnEnabled,
+        workspaceShowArchived: merged.showArchivedConversations,
+        workspaceProjectSortOrder: merged.projectSortOrder,
+        workspaceProseFontFamily: merged.proseFontFamily,
+        workspaceCodeFontFamily: merged.codeFontFamily,
+        workspaceFontSizePx: merged.fontSizePx,
+      });
+      try {
+        const res = await backendRequest<{ prefs?: WorkspaceLayoutPreferences }>({
+          command: 'workspace_prefs_set',
+          prefs: merged,
+        });
+        if (res?.prefs) {
+          setStatus((prev) => ({ ...prev, workspacePrefs: res.prefs }));
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
         void fetchStatus();
@@ -1724,6 +1789,7 @@ export function AppProvider({
       refreshSingleAccountQuota,
       toggleLocalization,
       toggleHud,
+      updateWorkspacePrefs,
       openAntigravity,
       triggerSafeRelaunch,
       closeAntigravitySafely,
@@ -1755,6 +1821,7 @@ export function AppProvider({
       refreshSingleAccountQuota,
       toggleLocalization,
       toggleHud,
+      updateWorkspacePrefs,
       openAntigravity,
       triggerSafeRelaunch,
       closeAntigravitySafely,

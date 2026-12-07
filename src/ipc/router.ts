@@ -29,6 +29,9 @@ export const CONCURRENT_ASYNC_READ_COMMANDS = new Set<string>([
   'quota_refresh_start',
   'remote_quota_refresh',
   'release_update_check',
+  'workspace_prefs_get',
+  'workspace_projects_list',
+  'workspace_conversations_page',
 ]);
 
 export function isConcurrentReadCommand(command: string, parsed: any): boolean {

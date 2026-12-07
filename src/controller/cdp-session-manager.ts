@@ -1,5 +1,6 @@
 import { watch, type FSWatcher } from 'node:fs';
 import { HUD_BRIDGE_BINDING_NAME } from '../hud.js';
+import { WORKSPACE_BRIDGE_BINDING_NAME } from '../workspace-bridge.js';
 import { CDP, assertLoopback, isValidExecutionContextId } from '../cdp.js';
 import {
   allowedTarget,
@@ -59,6 +60,7 @@ export interface CdpSessionManagerDeps {
   onTargetOriginChanged: (targetId: string, origin: string) => void;
   onLanguageChanged: (session: PageSession, mode: string) => void;
   onHudBridgeBinding: (targetId: string, payload: string) => void;
+  onWorkspaceBridgeBinding?: (targetId: string, payload: string) => void;
   onQueueBootstrap: (session: PageSession, reportUnhandledError?: boolean) => Promise<void>;
   onSyncCompleted: () => void;
   publish: (mode?: string, message?: string) => void;
@@ -607,6 +609,8 @@ export class CdpSessionManager {
               this.scheduleFocusPublish(focusChanged);
             } else if (event.name === HUD_BRIDGE_BINDING_NAME && this.deps.isHudEnabled() && event.executionContextId === session.contextId) {
               this.deps.onHudBridgeBinding(target.id, event.payload);
+            } else if (event.name === WORKSPACE_BRIDGE_BINDING_NAME && event.executionContextId === session.contextId) {
+              this.deps.onWorkspaceBridgeBinding?.(target.id, event.payload);
             }
           });
           if (!this.deps.isObserveOnly()) await this.refreshRegistration(session);

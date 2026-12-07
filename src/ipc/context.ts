@@ -18,6 +18,7 @@ import type {
 import type { buildPricingCatalogPayloadSnapshot } from '../pricing-catalog-runtime.js';
 import type { AvailableEnvironmentUsageOption, EnvironmentNode } from '../usage-types.js';
 import type { resolveLocale } from '../i18n.js';
+import type { WorkspaceLayoutPreferences } from '../workspace-prefs.js';
 
 export type IpcReplyFn = (value: unknown, onFlushed?: () => void) => void;
 
@@ -101,7 +102,7 @@ export interface IpcHandlerContext {
   buildPricingCatalogPayload: () => ReturnType<typeof buildPricingCatalogPayloadSnapshot>;
   startQuotaRefreshTask: (taskOptions?: { shouldContinue?: () => boolean }) => string;
   recommendationPreview: (config: any, cached: boolean) => Promise<any>;
-  saveRuntimePreferences: (patch: { language?: string; translationEnabled?: boolean; hudEnabled?: boolean; persistTranslationPreference?: boolean }) => Promise<void>;
+  saveRuntimePreferences: (patch: { language?: string; translationEnabled?: boolean; hudEnabled?: boolean; persistTranslationPreference?: boolean; workspacePrefs?: WorkspaceLayoutPreferences }) => Promise<void>;
   applyLocalePreference: (requested: string, resolved: ReturnType<typeof resolveLocale>) => Promise<unknown>;
   ensureDictionaryReady: () => Promise<void>;
   ensureDictionaryFeedHydrated: () => Promise<void>;

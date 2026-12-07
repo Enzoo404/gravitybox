@@ -52,6 +52,18 @@ pub struct UiConfig {
     pub antigravity_proxy_manual_url: String,
     #[serde(default)]
     pub privacy_mask_accounts: bool,
+    #[serde(default = "default_true")]
+    pub workspace_three_column_enabled: bool,
+    #[serde(default)]
+    pub workspace_show_archived: bool,
+    #[serde(default = "default_workspace_project_sort_order")]
+    pub workspace_project_sort_order: String,
+    #[serde(default)]
+    pub workspace_prose_font_family: String,
+    #[serde(default)]
+    pub workspace_code_font_family: String,
+    #[serde(default = "default_workspace_font_size")]
+    pub workspace_font_size_px: u32,
 }
 
 fn default_schema() -> u32 {
@@ -59,6 +71,12 @@ fn default_schema() -> u32 {
 }
 fn default_true() -> bool {
     true
+}
+fn default_workspace_font_size() -> u32 {
+    14
+}
+fn default_workspace_project_sort_order() -> String {
+    "recent_desc".to_string()
 }
 fn default_env_all() -> String {
     "all".to_string()
@@ -100,6 +118,12 @@ impl Default for UiConfig {
             antigravity_proxy_mode: "off".to_string(),
             antigravity_proxy_manual_url: String::new(),
             privacy_mask_accounts: false,
+            workspace_three_column_enabled: true,
+            workspace_show_archived: false,
+            workspace_project_sort_order: "recent_desc".to_string(),
+            workspace_prose_font_family: String::new(),
+            workspace_code_font_family: String::new(),
+            workspace_font_size_px: 14,
         }
     }
 }
@@ -127,6 +151,19 @@ fn normalize_ui_config(mut cfg: UiConfig) -> UiConfig {
         cfg.antigravity_proxy_mode = "off".to_string();
     }
     cfg.antigravity_proxy_manual_url = cfg.antigravity_proxy_manual_url.trim().to_string();
+    if !matches!(
+        cfg.workspace_project_sort_order.as_str(),
+        "recent_desc" | "recent_asc" | "name_asc" | "name_desc"
+    ) {
+        cfg.workspace_project_sort_order = "recent_desc".to_string();
+    }
+    cfg.workspace_prose_font_family = cfg.workspace_prose_font_family.trim().chars().take(160).collect();
+    cfg.workspace_code_font_family = cfg.workspace_code_font_family.trim().chars().take(160).collect();
+    if cfg.workspace_font_size_px == 0 {
+        cfg.workspace_font_size_px = 14;
+    } else {
+        cfg.workspace_font_size_px = cfg.workspace_font_size_px.clamp(12, 24);
+    }
     cfg
 }
 
@@ -437,6 +474,17 @@ mod tests {
         );
         assert!(raw.get("appLanguage").is_none());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workspace_project_sort_order_normalizes_valid_and_invalid_values() {
+        let dir = temp_state_dir("ws-sort-order");
+        let saved = save_config_patch(&dir, serde_json::json!({ "workspaceProjectSortOrder": "name_desc" })).unwrap();
+        assert_eq!(saved.workspace_project_sort_order, "name_desc");
+
+        let invalid = save_config_patch(&dir, serde_json::json!({ "workspaceProjectSortOrder": "bogus" })).unwrap();
+        assert_eq!(invalid.workspace_project_sort_order, "recent_desc");
         let _ = fs::remove_dir_all(&dir);
     }
 }

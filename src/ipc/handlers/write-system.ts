@@ -1,5 +1,6 @@
 import { bt } from '../../i18n.js';
 import { redactProxyUrl, resolveEffectiveProxy, setRuntimeProxyConfig } from '../../proxy.js';
+import { extractWorkspacePrefsPatch } from '../../workspace-prefs.js';
 import type { IpcHandlerContext, IpcReplyFn } from '../context.js';
 import type { WriteCommandOutcome } from './write-accounts.js';
 
@@ -39,6 +40,39 @@ export async function handleSystemWriteCommand(
     await ctx.controller.configureHud(nextHud);
     await ctx.awaitWriteChain();
     reply({ ok: true, status: ctx.controller.snapshot() });
+    return 'replied';
+  }
+
+  if (command === 'workspace_prefs_set') {
+    const patch = extractWorkspacePrefsPatch(parsed?.prefs ?? parsed);
+    const prefs = await ctx.controller.setWorkspacePrefs(patch);
+    await ctx.awaitWriteChain();
+    reply({ ok: true, prefs });
+    return 'replied';
+  }
+
+  if (command === 'workspace_conversation_create') {
+    const conversation = await ctx.controller.getWorkspaceService().createConversation({
+      projectId: typeof parsed.projectId === 'string' ? parsed.projectId : '',
+      title: typeof parsed.title === 'string' ? parsed.title : undefined,
+      model: typeof parsed.model === 'string' ? parsed.model : undefined,
+    });
+    reply({ ok: true, conversation });
+    return 'replied';
+  }
+
+  if (command === 'workspace_conversation_update') {
+    const annotationsRaw = parsed?.annotations && typeof parsed.annotations === 'object' ? parsed.annotations : {};
+    const conversation = await ctx.controller.getWorkspaceService().updateConversation({
+      conversationId: typeof parsed.conversationId === 'string' ? parsed.conversationId : '',
+      annotations: {
+        ...(typeof annotationsRaw.title === 'string' ? { title: annotationsRaw.title } : {}),
+        ...(typeof annotationsRaw.pinned === 'boolean' ? { pinned: annotationsRaw.pinned } : {}),
+        ...(typeof annotationsRaw.archived === 'boolean' ? { archived: annotationsRaw.archived } : {}),
+        ...(typeof annotationsRaw.starred === 'boolean' ? { starred: annotationsRaw.starred } : {}),
+      },
+    });
+    reply({ ok: true, conversation });
     return 'replied';
   }
 

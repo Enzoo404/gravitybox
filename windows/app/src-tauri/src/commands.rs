@@ -684,6 +684,62 @@ pub fn set_window_dark_mode(window: WebviewWindow, is_dark: bool) -> String {
     }
 }
 
+#[tauri::command]
+pub fn list_system_fonts() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        use std::collections::BTreeSet;
+        use std::ptr::null_mut;
+        use windows_sys::Win32::Foundation::LPARAM;
+        use windows_sys::Win32::Graphics::Gdi::{
+            EnumFontFamiliesExW, GetDC, ReleaseDC, DEFAULT_CHARSET, LOGFONTW, TEXTMETRICW,
+        };
+
+        unsafe extern "system" fn enum_font_proc(
+            lpelfe: *const LOGFONTW,
+            _lpntme: *const TEXTMETRICW,
+            _font_type: u32,
+            lparam: LPARAM,
+        ) -> i32 {
+            if lpelfe.is_null() || lparam == 0 {
+                return 1;
+            }
+            let set = &mut *(lparam as *mut BTreeSet<String>);
+            let raw = &(*lpelfe).lfFaceName;
+            let len = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
+            if len > 0 {
+                let name = String::from_utf16_lossy(&raw[..len]).trim().to_string();
+                if !name.is_empty() && !name.starts_with('@') {
+                    set.insert(name);
+                }
+            }
+            1
+        }
+
+        let mut fonts = BTreeSet::<String>::new();
+        unsafe {
+            let hdc = GetDC(null_mut());
+            if !hdc.is_null() {
+                let mut lf: LOGFONTW = std::mem::zeroed();
+                lf.lfCharSet = DEFAULT_CHARSET;
+                EnumFontFamiliesExW(
+                    hdc,
+                    &lf,
+                    Some(enum_font_proc),
+                    &mut fonts as *mut BTreeSet<String> as LPARAM,
+                    0,
+                );
+                ReleaseDC(null_mut(), hdc);
+            }
+        }
+        return fonts.into_iter().collect();
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 fn save_json_file_checked(path: &str, content: Value, state_dir: &Path) -> Result<(), String> {
     use std::io::Write;
     let target = validate_json_save_path(path, state_dir)?;
@@ -1673,6 +1729,13 @@ mod tests {
             panic!("off mode must not invoke proxy inspector");
         });
         assert!(off_reply["proxy"].get("runningState").is_none());
+    }
+
+    #[test]
+    fn list_system_fonts_returns_sorted_non_empty_list() {
+        let fonts = super::list_system_fonts();
+        assert!(!fonts.is_empty());
+        assert!(fonts.iter().all(|f| !f.trim().is_empty() && !f.starts_with('@')));
     }
 
 }

@@ -330,6 +330,7 @@ pub fn run() {
             commands::hide_tray_window_cmd,
             commands::sync_tray_language,
             commands::set_window_dark_mode,
+            commands::list_system_fonts,
             commands::save_json_file,
             commands::save_csv_file,
             commands::export_stream_open,

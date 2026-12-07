@@ -7,7 +7,7 @@ import { Script, runInNewContext } from 'node:vm';
  * 由 runtime/ 合并生成到 dist/ 的产物（无 src/*.ts 对应）。
  * tools/clean-dist.mjs 必须保留这些文件，不能当作孤儿删除。
  */
-export const GENERATED_DIST_FILES = ['engine.js', 'hud-runtime.js'];
+export const GENERATED_DIST_FILES = ['engine.js', 'hud-runtime.js', 'workspace-runtime.js'];
 
 const ENGINE_MODULE_FILES = [
   'engine-protection-rules.js',
@@ -27,6 +27,11 @@ const HUD_RUNTIME_FILES = [
   'hud-instance.js',
   'hud-dom-probe.js',
   'hud-manager.js',
+];
+
+const WORKSPACE_RUNTIME_FILES = [
+  'workspace-styles.js',
+  'workspace-manager.js',
 ];
 
 /**
@@ -100,13 +105,21 @@ export async function copyRuntime(distUrl = new URL('../dist/', import.meta.url)
     })
   );
   const formatSource = stripEsmForClassicRuntime(await readFile(new URL('metric-format.js', distUrl), 'utf8'));
+  const workspaceSources = await Promise.all(
+    WORKSPACE_RUNTIME_FILES.map(async (name) =>
+      stripEsmForClassicRuntime(await readFile(new URL('../runtime/' + name, import.meta.url), 'utf8'))
+    )
+  );
   const engineBundle = `(function bootstrapGravityBoxEngineBundle() {\n'use strict';\n${engineModuleSources.join('\n')}\n${engineMainSource}\n})();\n${deepScanSource}`;
   const hudBundle = `(function bootstrapGravityBoxHud() {\n'use strict';\n${formatSource}\n${hudSources.join('\n')}\n})();`;
+  const workspaceBundle = `(function bootstrapGravityBoxWorkspace() {\n'use strict';\n${workspaceSources.join('\n')}\n})();`;
   new Script(engineBundle, { filename: 'GravityBox-engine.js' });
   new Script(hudBundle, { filename: 'GravityBox-hud-runtime.js' });
+  new Script(workspaceBundle, { filename: 'GravityBox-workspace-runtime.js' });
   await Promise.all([
     writeFile(new URL('engine.js', distUrl), engineBundle),
     writeFile(new URL('hud-runtime.js', distUrl), hudBundle),
+    writeFile(new URL('workspace-runtime.js', distUrl), workspaceBundle),
   ]);
 }
 

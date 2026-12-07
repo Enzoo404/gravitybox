@@ -18,6 +18,7 @@ import type {
   UiConfig,
   UsagePeriodKey,
   UsageSummaryReply,
+  WorkspaceLayoutPreferences,
 } from '../lib/types';
 import type { ResolvedLocale } from '../lib/i18n';
 import type { ToastMessage } from '../components/Toast';
@@ -132,6 +133,7 @@ export interface AppActionsContextValue {
   refreshSingleAccountQuota: (id: string, opts?: { rethrow?: boolean }) => Promise<void>;
   toggleLocalization: (enable: boolean) => Promise<void>;
   toggleHud: (enable: boolean) => Promise<void>;
+  updateWorkspacePrefs: (patch: Partial<WorkspaceLayoutPreferences>) => Promise<void>;
   openAntigravity: () => Promise<void>;
   triggerSafeRelaunch: () => Promise<void>;
   closeAntigravitySafely: (

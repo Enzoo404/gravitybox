@@ -58,6 +58,11 @@ import { DictionaryFeedManager } from './dictionary-feed.js';
 import { bt, setActiveLocale, resolveInitialRuntimeLanguage, resolveLocale } from './i18n.js';
 import { Controller, type AssistantStatus } from './controller.js';
 import {
+  DEFAULT_WORKSPACE_PREFS,
+  normalizeWorkspacePrefs,
+  type WorkspaceLayoutPreferences,
+} from './workspace-prefs.js';
+import {
   RemoteUsageSyncCoordinator,
   type RemoteGenerationEvent,
   type RemoteUsageSyncReceipt,
@@ -169,6 +174,7 @@ async function run() {
   let configuredAppLanguage: unknown;
   let configuredAutoPricingSync: unknown;
   let configuredAutoDictionarySync: unknown;
+  let configuredWorkspaceRaw: Record<string, unknown> = {};
   try {
     const parsedCfg = JSON.parse(readFileSync(join(stateDir, 'config.json'), 'utf8'));
     configuredChannel = parsedCfg.applicationChannel;
@@ -177,6 +183,26 @@ async function run() {
     configuredAppLanguage = parsedCfg.appLanguage;
     configuredAutoPricingSync = parsedCfg.autoPricingSyncEnabled;
     configuredAutoDictionarySync = parsedCfg.autoDictionarySyncEnabled;
+    configuredWorkspaceRaw = {
+      ...(typeof parsedCfg.workspaceThreeColumnEnabled === 'boolean'
+        ? { threeColumnEnabled: parsedCfg.workspaceThreeColumnEnabled }
+        : {}),
+      ...(typeof parsedCfg.workspaceShowArchived === 'boolean'
+        ? { showArchivedConversations: parsedCfg.workspaceShowArchived }
+        : {}),
+      ...(typeof parsedCfg.workspaceProjectSortOrder === 'string'
+        ? { projectSortOrder: parsedCfg.workspaceProjectSortOrder }
+        : {}),
+      ...(typeof parsedCfg.workspaceProseFontFamily === 'string'
+        ? { proseFontFamily: parsedCfg.workspaceProseFontFamily }
+        : {}),
+      ...(typeof parsedCfg.workspaceCodeFontFamily === 'string'
+        ? { codeFontFamily: parsedCfg.workspaceCodeFontFamily }
+        : {}),
+      ...(typeof parsedCfg.workspaceFontSizePx === 'number'
+        ? { fontSizePx: parsedCfg.workspaceFontSizePx }
+        : {}),
+    };
   }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(bt('main.channel_config_unreadable')); }
   loadProxyConfigFromStateDir(stateDir);
@@ -415,7 +441,17 @@ async function run() {
   const personalPath = join(userDir, '个人覆盖.json');
   try { await lstat(personalPath); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') await atomicJson(personalPath, {}); else throw error; }
   const baseDir = fileURLToPath(new URL('../dict/', import.meta.url));
-  const runtimePrefs = await readOptionalJson<{ language?: string; translationEnabled?: boolean; hudEnabled?: boolean }>(join(stateDir, 'runtime-preferences.json'), 'runtime-preferences.json');
+  const runtimePrefs = await readOptionalJson<{
+    language?: string;
+    translationEnabled?: boolean;
+    hudEnabled?: boolean;
+    workspacePrefs?: Partial<WorkspaceLayoutPreferences>;
+  }>(join(stateDir, 'runtime-preferences.json'), 'runtime-preferences.json');
+  let workspacePrefs: WorkspaceLayoutPreferences = normalizeWorkspacePrefs({
+    ...DEFAULT_WORKSPACE_PREFS,
+    ...(runtimePrefs?.workspacePrefs ?? {}),
+    ...configuredWorkspaceRaw,
+  });
   const preferredConfiguredLanguage =
     explicitLocaleArg ??
     (typeof configuredAppLanguage === 'string' && configuredAppLanguage.trim()
@@ -565,11 +601,17 @@ async function run() {
     translationEnabled?: boolean;
     hudEnabled?: boolean;
     persistTranslationPreference?: boolean;
+    workspacePrefs?: WorkspaceLayoutPreferences;
   }) => {
     const currentPrefs = (await readOptionalJson<Record<string, unknown>>(join(stateDir, 'runtime-preferences.json'), 'runtime-preferences.json')) ?? {};
     const { persistTranslationPreference, ...persistedPatch } = patch;
     const nextPrefs = { ...currentPrefs, translationEnabled: controller.snapshot().translationEnabled !== false, hudEnabled, ...persistedPatch };
-    if (typeof patch.hudEnabled === 'boolean' || typeof patch.language === 'string' || (persistTranslationPreference && typeof patch.translationEnabled === 'boolean')) {
+    if (
+      typeof patch.hudEnabled === 'boolean' ||
+      typeof patch.language === 'string' ||
+      patch.workspacePrefs !== undefined ||
+      (persistTranslationPreference && typeof patch.translationEnabled === 'boolean')
+    ) {
       if (typeof patch.hudEnabled === 'boolean') hudEnabled = patch.hudEnabled;
       const configPath = join(stateDir, 'config.json');
       try {
@@ -579,6 +621,16 @@ async function run() {
             ...cfg,
             ...(typeof patch.hudEnabled === 'boolean' ? { hudEnabled } : {}),
             ...(typeof patch.language === 'string' ? { appLanguage: patch.language } : {}),
+            ...(patch.workspacePrefs
+              ? {
+                  workspaceThreeColumnEnabled: patch.workspacePrefs.threeColumnEnabled,
+                  workspaceShowArchived: patch.workspacePrefs.showArchivedConversations,
+                  workspaceProjectSortOrder: patch.workspacePrefs.projectSortOrder,
+                  workspaceProseFontFamily: patch.workspacePrefs.proseFontFamily,
+                  workspaceCodeFontFamily: patch.workspacePrefs.codeFontFamily,
+                  workspaceFontSizePx: patch.workspacePrefs.fontSizePx,
+                }
+              : {}),
             ...(persistTranslationPreference && typeof patch.translationEnabled === 'boolean'
               ? { translationEnabled: patch.translationEnabled }
               : {}),
@@ -595,6 +647,12 @@ async function run() {
     hasTargetDictionary: initialDictInfo.hasTargetDictionary,
     shortcutEnabled,
     hudEnabled,
+    workspacePrefs,
+    onSaveWorkspacePrefs: async patch => {
+      workspacePrefs = normalizeWorkspacePrefs(patch, workspacePrefs);
+      await saveRuntimePreferences({ workspacePrefs });
+      return { ...workspacePrefs };
+    },
     appPath,
     profile,
     fixture,

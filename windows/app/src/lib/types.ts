@@ -113,6 +113,17 @@ export interface EnvironmentNode {
   [key: string]: unknown;
 }
 
+export type WorkspaceProjectSortOrder = 'recent_desc' | 'recent_asc' | 'name_asc' | 'name_desc';
+
+export interface WorkspaceLayoutPreferences {
+  threeColumnEnabled: boolean;
+  showArchivedConversations: boolean;
+  projectSortOrder?: WorkspaceProjectSortOrder;
+  proseFontFamily: string;
+  codeFontFamily: string;
+  fontSizePx: number;
+}
+
 export interface UiConfig {
   schema: number;
   lastPage: number;
@@ -135,6 +146,12 @@ export interface UiConfig {
   antigravityProxyMode: ProxyMode;
   antigravityProxyManualUrl: string;
   privacyMaskAccounts: boolean;
+  workspaceThreeColumnEnabled?: boolean;
+  workspaceShowArchived?: boolean;
+  workspaceProjectSortOrder?: WorkspaceProjectSortOrder;
+  workspaceProseFontFamily?: string;
+  workspaceCodeFontFamily?: string;
+  workspaceFontSizePx?: number;
 }
 
 export interface AntigravityInfo {
@@ -167,6 +184,7 @@ export interface LiveStatus {
   configuredLanguage?: string;
   translationEnabled?: boolean;
   hudEnabled?: boolean;
+  workspacePrefs?: WorkspaceLayoutPreferences;
   oauthClientConfigured?: boolean;
   applicationChannel?: string;
   applicationLabel?: string;

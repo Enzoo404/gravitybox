@@ -23,7 +23,14 @@ import {
 import { PreflightProbe } from './controller/preflight-probe.js';
 import { LocalizationCoordinator } from './controller/localization-coordinator.js';
 import { HudCoordinator } from './controller/hud-coordinator.js';
+import { WorkspaceCoordinator } from './controller/workspace-coordinator.js';
 import { CdpSessionManager } from './controller/cdp-session-manager.js';
+import {
+  DEFAULT_WORKSPACE_PREFS,
+  normalizeWorkspacePrefs,
+  type WorkspaceLayoutPreferences,
+} from './workspace-prefs.js';
+import { WorkspaceService } from './workspace-service.js';
 
 export type {
   RemoteSessionConnectionState,
@@ -97,11 +104,14 @@ export class Controller {
   private configuredLanguage = 'zh-Hans';
   private hasTargetDictionary = true;
   private hudEnabled = true;
+  private workspacePrefs: WorkspaceLayoutPreferences = { ...DEFAULT_WORKSPACE_PREFS };
   private controlChain: Promise<void> = Promise.resolve();
 
   private readonly sessions: CdpSessionManager;
   private readonly localization: LocalizationCoordinator;
   private readonly hud: HudCoordinator;
+  private readonly workspaceService: WorkspaceService;
+  private readonly workspace: WorkspaceCoordinator;
   private readonly preflightProbe: PreflightProbe;
 
   status: AssistantStatus;
@@ -163,6 +173,9 @@ export class Controller {
     inspectPort?: number; // Deprecated: never opens a main-process inspector.
     shortcutEnabled?: boolean;
     hudEnabled?: boolean;
+    workspacePrefs?: Partial<WorkspaceLayoutPreferences>;
+    onSaveWorkspacePrefs?: (patch: Partial<WorkspaceLayoutPreferences>) => Promise<WorkspaceLayoutPreferences>;
+    workspaceService?: WorkspaceService;
     initiallyPaused?: boolean;
     locale?: string;
     configuredLanguage?: string;
@@ -190,6 +203,8 @@ export class Controller {
     this.hasTargetDictionary = options.hasTargetDictionary ?? (initialLocale !== 'en');
     this.paused = options.initiallyPaused === true || initialLocale === 'en' || !this.hasTargetDictionary;
     this.hudEnabled = options.hudEnabled !== false;
+    this.workspacePrefs = normalizeWorkspacePrefs(options.workspacePrefs);
+    this.workspaceService = options.workspaceService ?? new WorkspaceService({ geminiDir: options.geminiDir });
 
     const effectiveLocale = this.effectiveStatusLocale();
     const initialOrthogonal = deriveOrthogonalStatusStates({
@@ -262,8 +277,12 @@ export class Controller {
         if (this.hudEnabled) {
           await this.hud.attachBridge(session);
         }
+        await this.workspace.attachBridge(session);
       },
-      onTargetDetached: targetId => this.hud.detachTarget(targetId),
+      onTargetDetached: targetId => {
+        this.hud.detachTarget(targetId);
+        this.workspace.detachTarget(targetId);
+      },
       onTargetContextCleared: targetId => this.hud.detachTargetPanes(targetId),
       onTargetOriginChanged: (targetId, origin) => this.hud.updateTargetOrigin(targetId, origin),
       onLanguageChanged: (session, mode) => {
@@ -274,6 +293,7 @@ export class Controller {
         }
       },
       onHudBridgeBinding: (targetId, payload) => this.hud.handleRawBindingPayload(targetId, payload),
+      onWorkspaceBridgeBinding: (targetId, payload) => this.workspace.handleRawBindingPayload(targetId, payload),
       onQueueBootstrap: (session, reportUnhandledError) => this.queueBootstrap(session, reportUnhandledError),
       onSyncCompleted: () => this.handleSyncCompleted(),
       publish: (mode, message) => this.publish(mode, message),
@@ -295,6 +315,16 @@ export class Controller {
         this.sessions.evaluateInIsolatedWorld(session, contextId, navGeneration, expression),
       scheduleSync: delayMs => this.sessions.scheduleSync(delayMs),
       t: (key, params) => this.t(key, params),
+    });
+
+    this.workspace = new WorkspaceCoordinator({
+      workspaceService: this.workspaceService,
+      getPrefs: () => ({ ...this.workspacePrefs }),
+      savePrefs: async patch => this.setWorkspacePrefs(patch),
+      getEffectiveLocale: () => this.effectiveHudLocale(),
+      isStopped: () => this.sessions.stopped,
+      evaluateInIsolatedWorld: (session, contextId, navGeneration, expression) =>
+        this.sessions.evaluateInIsolatedWorld(session, contextId, navGeneration, expression),
     });
 
     this.localization = new LocalizationCoordinator({
@@ -341,6 +371,31 @@ export class Controller {
   private clearBootCaches(): void {
     this.hud.clearBootCache();
     this.localization.clearBootCache();
+    this.workspace.clearBootCache();
+  }
+
+  public getWorkspacePrefs(): WorkspaceLayoutPreferences {
+    return { ...this.workspacePrefs };
+  }
+
+  public getWorkspaceService(): WorkspaceService {
+    return this.workspaceService;
+  }
+
+  public async setWorkspacePrefs(patch: Partial<WorkspaceLayoutPreferences>): Promise<WorkspaceLayoutPreferences> {
+    const next = this.options.onSaveWorkspacePrefs
+      ? await this.options.onSaveWorkspacePrefs(patch)
+      : normalizeWorkspacePrefs(patch, this.workspacePrefs);
+    this.workspacePrefs = normalizeWorkspacePrefs(next, this.workspacePrefs);
+    await this.workspace.broadcastPrefs(this.workspacePrefs);
+    this.publish();
+    return { ...this.workspacePrefs };
+  }
+
+  private async mountWorkspaceIfReady(session: PageSession, contextId?: number, navGeneration = 0): Promise<void> {
+    if (session.sourceKind === 'remote') return;
+    if (!isValidExecutionContextId(contextId)) return;
+    await this.workspace.ensureMounted(session, contextId, navGeneration, { swallowNonStaleError: true });
   }
 
   private boot(url: string, session?: PageSession): string {
@@ -436,7 +491,11 @@ export class Controller {
   }
 
   public async start(): Promise<void> {
-    await Promise.all([this.localization.loadRuntime(), this.hud.loadRuntime()]);
+    await Promise.all([
+      this.localization.loadRuntime(),
+      this.hud.loadRuntime(),
+      this.workspace.loadRuntime().catch(() => {}),
+    ]);
     this.sessions.watchProfiles();
     await this.sessions.tryConnect();
   }
@@ -524,12 +583,14 @@ export class Controller {
           await this.probeSessionUpstreamLocale(session);
           session.upstreamNativeLocalized = false;
           session.languageMode = 'en';
+          await this.mountWorkspaceIfReady(session, session.contextId, session.navigationGeneration ?? 0);
           return;
         }
         if (this.hudOnly) {
           await this.hud.bootstrapHudOnlySession(session, frame);
           await this.probeSessionUpstreamLocale(session);
           session.upstreamNativeLocalized = false;
+          await this.mountWorkspaceIfReady(session, session.contextId, session.navigationGeneration ?? 0);
           return;
         }
         // D10-2: 当宿主 Antigravity 已启用官方原生中文（<html lang="zh-*">）且本应用处于中文汉化态时，
@@ -552,6 +613,7 @@ export class Controller {
             } else {
               await this.sessions.installObserveFocusListener(session);
             }
+            await this.mountWorkspaceIfReady(session, session.contextId, session.navigationGeneration ?? 0);
             return;
           }
           session.upstreamNativeLocalized = false;
@@ -576,6 +638,7 @@ export class Controller {
                 await this.probeSessionUpstreamLocale(session);
               } catch {}
             }
+            await this.mountWorkspaceIfReady(session, session.contextId, session.navigationGeneration ?? 0);
             throw localizationError;
           }
           if (!ready) {
@@ -594,6 +657,7 @@ export class Controller {
           } else {
             await this.hud.disableSessionHud(session, ready.contextId, ready.navGeneration);
           }
+          await this.mountWorkspaceIfReady(session, ready.contextId, ready.navGeneration);
         } catch (err) {
           if (err instanceof StaleExecutionContextError) {
             if (!session.detaching && !this.sessions.stopped) this.sessions.scheduleSync(300);
@@ -857,6 +921,7 @@ export class Controller {
           if (this.hudEnabled) {
             await this.hud.refreshAllForLocaleChange();
           }
+          await this.workspace.broadcastLocale(this.effectiveHudLocale());
         }
         if (this.hudEnabled && !this.sessions.browser && this.status.mode === 'debug-port-missing') {
           this.publish('debug-port-missing', this.t('status.debug_port_missing'));
@@ -871,6 +936,7 @@ export class Controller {
         if (this.hudEnabled) {
           await this.hud.refreshAllForLocaleChange();
         }
+        await this.workspace.broadcastLocale(this.effectiveHudLocale());
         return;
       }
       if (options?.dictionary) {
@@ -895,6 +961,7 @@ export class Controller {
       if (this.hudEnabled) {
         await this.hud.refreshAllForLocaleChange();
       }
+      await this.workspace.broadcastLocale(this.effectiveHudLocale());
       if (!this.sessions.browser && this.status.mode === 'debug-port-missing') {
         this.publish('debug-port-missing', this.t('status.debug_port_missing'));
         return;
@@ -1066,6 +1133,7 @@ export class Controller {
     this.sessions.stopped = true;
     this.sessions.disposeTimers();
     this.hud.dispose();
+    this.workspace.dispose();
     await this.controlChain.catch(() => {});
     await this.sessions.quiescePages();
     this.sessions.closeBrowser();

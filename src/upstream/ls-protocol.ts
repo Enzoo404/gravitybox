@@ -8,7 +8,10 @@ import type { ParsedExecutorMetadata } from '../hud/types.js';
  */
 
 export const LANGUAGE_SERVER_SERVICE_PREFIX = '/exa.language_server_pb.LanguageServerService';
+export const CONVERSATION_SERVICE_PREFIX = '/product.v1.ConversationService';
 export const LS_CSRF_HEADER = 'x-codeium-csrf-token';
+export const ANTIGRAVITY_CSRF_HEADER = 'x-antigravity-csrf-token';
+export const CONNECT_PROTOCOL_HEADER = 'Connect-Protocol-Version';
 export const LS_SESSION_CSRF_STORAGE_KEY = 'agy_session_csrf_token';
 
 export const LS_RPC_METHODS = {
@@ -20,10 +23,22 @@ export const LS_RPC_METHODS = {
   GET_TRAJECTORY_STEPS: 'GetCascadeTrajectorySteps',
 } as const;
 
+export const CONVERSATION_RPC_METHODS = {
+  LIST_CONVERSATIONS: 'ListConversations',
+  GET_CONVERSATION: 'GetConversation',
+  CREATE_CONVERSATION: 'CreateConversation',
+  UPDATE_CONVERSATION: 'UpdateConversation',
+} as const;
+
 export type LsRpcMethod = (typeof LS_RPC_METHODS)[keyof typeof LS_RPC_METHODS];
+export type ConversationRpcMethod = (typeof CONVERSATION_RPC_METHODS)[keyof typeof CONVERSATION_RPC_METHODS];
 
 export function lsRpcPath(method: LsRpcMethod): string {
   return `${LANGUAGE_SERVER_SERVICE_PREFIX}/${method}`;
+}
+
+export function conversationRpcPath(method: ConversationRpcMethod): string {
+  return `${CONVERSATION_SERVICE_PREFIX}/${method}`;
 }
 
 export type RemoteRpcFailureReason =

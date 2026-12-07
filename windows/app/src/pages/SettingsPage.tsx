@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Check, ChevronDown, Search } from 'lucide-react';
 import {
   BarChart3,
   BookOpen,
@@ -7,11 +9,13 @@ import {
   HardDrive,
   Languages,
   Network,
+  PanelLeft,
   Power,
   Rocket,
   RotateCw,
   Server,
   SunMoon,
+  Type,
 } from 'lucide-react';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import { useAppActions, useAppShell, useLiveStatus } from '../context/AppContext';
@@ -23,7 +27,7 @@ import {
   sshStatePillClass,
   sshStateSortOrder,
 } from '../lib/ssh';
-import { backendRequest, getAutostart, setAutostart } from '../lib/tauri';
+import { backendRequest, getAutostart, listSystemFonts, setAutostart } from '../lib/tauri';
 import type {
   DictionarySyncReply,
   DictionarySyncStatus,
@@ -34,6 +38,303 @@ import type {
 } from '../lib/types';
 import { MaintenanceModal } from '../sheets/MaintenanceModal';
 import { PricingSyncModal } from '../sheets/PricingSyncModal';
+
+const PROSE_FONT_PRESETS = [
+  { value: '', labelZh: '跟随系统默认', labelEn: 'System Default' },
+  { value: '"Microsoft YaHei", "PingFang SC", system-ui, sans-serif', labelZh: '微软雅黑 / 苹方', labelEn: 'Microsoft YaHei / PingFang SC' },
+  { value: '"PingFang SC", "Hiragino Sans GB", system-ui, sans-serif', labelZh: 'PingFang SC (苹方)', labelEn: 'PingFang SC' },
+  { value: '"Noto Sans SC", "Source Han Sans SC", system-ui, sans-serif', labelZh: '思源黑体 (Noto Sans SC)', labelEn: 'Noto Sans SC' },
+  { value: '"HarmonyOS Sans SC", "Microsoft YaHei", sans-serif', labelZh: 'HarmonyOS Sans', labelEn: 'HarmonyOS Sans' },
+  { value: 'Inter, system-ui, -apple-system, sans-serif', labelZh: 'Inter', labelEn: 'Inter' },
+  { value: '"LXGW WenKai", "KaiTi", "STKaiti", serif', labelZh: '霞鹜文楷 / 楷体', labelEn: 'LXGW WenKai / KaiTi' },
+  { value: 'Georgia, "Noto Serif SC", "Songti SC", serif', labelZh: 'Serif (衬线阅读)', labelEn: 'Serif Reading' },
+];
+
+const CODE_FONT_PRESETS = [
+  { value: '', labelZh: '原生等宽 (Google Sans Code)', labelEn: 'Native Monospace (Google Sans Code)' },
+  { value: '"JetBrains Mono", Consolas, monospace', labelZh: 'JetBrains Mono', labelEn: 'JetBrains Mono' },
+  { value: '"Cascadia Code", Consolas, monospace', labelZh: 'Cascadia Code', labelEn: 'Cascadia Code' },
+  { value: '"Fira Code", Consolas, monospace', labelZh: 'Fira Code', labelEn: 'Fira Code' },
+  { value: 'Consolas, "Courier New", monospace', labelZh: 'Consolas', labelEn: 'Consolas' },
+  { value: '"SF Mono", Menlo, Monaco, monospace', labelZh: 'SF Mono / Menlo', labelEn: 'SF Mono / Menlo' },
+];
+
+interface FontOptionItem {
+  value: string;
+  label: string;
+  previewFamily?: string;
+}
+
+interface SearchableFontPickerProps {
+  label: string;
+  locale: string;
+  value: string;
+  presets: Array<{ value: string; labelZh: string; labelEn: string }>;
+  systemFonts: string[];
+  onChange: (nextVal: string) => void;
+}
+
+function SearchableFontPicker({
+  label,
+  locale,
+  value,
+  presets,
+  systemFonts,
+  onChange,
+}: SearchableFontPickerProps) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [menuPos, setMenuPos] = useState<{
+    top?: number;
+    bottom?: number;
+    left: number;
+    width: number;
+    listMaxHeight: number;
+  }>({ top: 0, left: 0, width: 240, listMaxHeight: 240 });
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+
+  const updateMenuPosition = () => {
+    const btn = buttonRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const openUpward = spaceBelow < 220 && spaceAbove > spaceBelow;
+    const avail = Math.max(140, openUpward ? spaceAbove : spaceBelow);
+    const listMaxHeight = Math.min(260, Math.max(100, avail - 62));
+    setMenuPos({
+      ...(openUpward ? { bottom: Math.max(8, window.innerHeight - rect.top + 4) } : { top: rect.bottom + 4 }),
+      left: Math.max(8, Math.min(rect.left, window.innerWidth - Math.max(rect.width, 240) - 8)),
+      width: Math.max(rect.width, 240),
+      listMaxHeight,
+    });
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    updateMenuPosition();
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (wrapRef.current?.contains(target) || menuRef.current?.contains(target)) {
+        return;
+      }
+      setOpen(false);
+    };
+    const onResizeOrScroll = (e: Event) => {
+      if (e.type === 'scroll' && menuRef.current?.contains(e.target as Node)) {
+        return;
+      }
+      updateMenuPosition();
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('resize', onResizeOrScroll);
+    window.addEventListener('scroll', onResizeOrScroll, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('resize', onResizeOrScroll);
+      window.removeEventListener('scroll', onResizeOrScroll, true);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (open) {
+      setTimeout(() => searchRef.current?.focus(), 0);
+    } else {
+      setQuery('');
+    }
+  }, [open]);
+
+  const allOptions = useMemo<FontOptionItem[]>(() => {
+    const list: FontOptionItem[] = [];
+    const seenValues = new Set<string>();
+    const seenNamesLower = new Set<string>();
+    for (const p of presets) {
+      list.push({
+        value: p.value,
+        label: locale === 'en' ? p.labelEn : p.labelZh,
+        previewFamily: p.value || undefined,
+      });
+      seenValues.add(p.value);
+      seenNamesLower.add((locale === 'en' ? p.labelEn : p.labelZh).toLowerCase());
+    }
+    for (const fontName of systemFonts) {
+      const cssVal = /[\s,]/.test(fontName) && !fontName.startsWith('"') ? `"${fontName}"` : fontName;
+      if (seenValues.has(cssVal) || seenValues.has(fontName) || seenNamesLower.has(fontName.toLowerCase())) {
+        continue;
+      }
+      seenValues.add(cssVal);
+      seenNamesLower.add(fontName.toLowerCase());
+      list.push({
+        value: cssVal,
+        label: fontName,
+        previewFamily: cssVal,
+      });
+    }
+    return list;
+  }, [locale, presets, systemFonts]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return allOptions;
+    return allOptions.filter(
+      (item) => item.label.toLowerCase().includes(q) || item.value.toLowerCase().includes(q),
+    );
+  }, [allOptions, query]);
+
+  const activeLabel = useMemo(() => {
+    const matched = allOptions.find((opt) => opt.value === value);
+    if (matched) return matched.label;
+    return value || (locale === 'en' ? 'System Default' : '跟随系统默认');
+  }, [allOptions, locale, value]);
+
+  const trimmedQuery = query.trim();
+  const canApplyCustomQuery =
+    Boolean(trimmedQuery) &&
+    !allOptions.some(
+      (opt) => opt.value.toLowerCase() === trimmedQuery.toLowerCase() || opt.label.toLowerCase() === trimmedQuery.toLowerCase(),
+    );
+
+  return (
+    <div ref={wrapRef} style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: 5 }}>
+      <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)' }}>{label}</span>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="gb-select"
+        aria-label={label}
+        aria-expanded={open}
+        onClick={() => {
+          if (!open) updateMenuPosition();
+          setOpen((v) => !v);
+        }}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          width: '100%',
+          textAlign: 'left',
+          fontFamily: value || undefined,
+        }}
+      >
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+          {activeLabel}
+        </span>
+        <ChevronDown size={13} style={{ flexShrink: 0, opacity: 0.7 }} />
+      </button>
+
+      {open &&
+        createPortal(
+          <div
+            ref={menuRef}
+            style={{
+              position: 'fixed',
+              ...(menuPos.top !== undefined ? { top: menuPos.top } : {}),
+              ...(menuPos.bottom !== undefined ? { bottom: menuPos.bottom } : {}),
+              left: menuPos.left,
+              width: menuPos.width,
+              zIndex: 2000,
+              background: 'var(--card-elevated)',
+              border: '1px solid var(--border-strong)',
+              borderRadius: 10,
+              boxShadow: '0 12px 32px rgba(0, 0, 0, 0.24)',
+              padding: 8,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, position: 'relative' }}>
+              <Search size={13} style={{ position: 'absolute', left: 9, color: 'var(--text-tertiary)', pointerEvents: 'none' }} />
+              <input
+                ref={searchRef}
+                type="text"
+                className="gb-input"
+                style={{ width: '100%', paddingLeft: 28, fontSize: 12 }}
+                placeholder={locale === 'en' ? `Search ${allOptions.length} fonts...` : `搜索全部字体（共 ${allOptions.length} 个）...`}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+
+            <div
+              role="listbox"
+              aria-label={label}
+              style={{
+                maxHeight: menuPos.listMaxHeight,
+                overflowY: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 2,
+                paddingRight: 2,
+              }}
+            >
+              {filtered.map((item) => {
+                const selected = item.value === value;
+                return (
+                  <button
+                    key={item.value || '__default__'}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    onClick={() => {
+                      onChange(item.value);
+                      setOpen(false);
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      width: '100%',
+                      padding: '6px 8px',
+                      borderRadius: 7,
+                      border: 'none',
+                      background: selected ? 'var(--blue-soft)' : 'transparent',
+                      color: selected ? 'var(--blue-text)' : 'var(--text)',
+                      fontFamily: item.previewFamily,
+                      fontSize: 12.5,
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+                      {item.label}
+                    </span>
+                    {selected && <Check size={13} style={{ flexShrink: 0 }} />}
+                  </button>
+                );
+              })}
+
+              {filtered.length === 0 && (
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', padding: '8px 6px', textAlign: 'center' }}>
+                  {locale === 'en' ? 'No matching fonts' : '未找到匹配字体'}
+                </div>
+              )}
+            </div>
+
+            {canApplyCustomQuery && (
+              <button
+                type="button"
+                className="gb-btn gb-btn-sm"
+                style={{ width: '100%', justifyContent: 'center' }}
+                onClick={() => {
+                  onChange(trimmedQuery);
+                  setOpen(false);
+                }}
+              >
+                {locale === 'en' ? `Use custom: "${trimmedQuery}"` : `使用自定义字体：${trimmedQuery}`}
+              </button>
+            )}
+          </div>,
+          document.body,
+        )}
+    </div>
+  );
+}
 
 const REFRESH_OPTIONS = [
   { value: 0, key: 'settings.refresh.manual' },
@@ -86,6 +387,7 @@ export function SettingsPage() {
     setThemeMode,
     toggleLocalization,
     toggleHud,
+    updateWorkspacePrefs,
     fetchMaintenanceScan,
     fetchProxy,
     applyProxy,
@@ -119,6 +421,24 @@ export function SettingsPage() {
   const [proxyBusy, setProxyBusy] = useState(false);
   const [proxyError, setProxyError] = useState('');
   const [proxyDirtyRelaunch, setProxyDirtyRelaunch] = useState(false);
+
+  const threeColumnOn = config.workspaceThreeColumnEnabled ?? status.workspacePrefs?.threeColumnEnabled ?? true;
+  const proseFontVal = config.workspaceProseFontFamily ?? status.workspacePrefs?.proseFontFamily ?? '';
+  const codeFontVal = config.workspaceCodeFontFamily ?? status.workspacePrefs?.codeFontFamily ?? '';
+  const fontSizeVal = config.workspaceFontSizePx ?? status.workspacePrefs?.fontSizePx ?? 14;
+  const [systemFonts, setSystemFonts] = useState<string[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void listSystemFonts()
+      .then((fonts) => {
+        if (!cancelled && fonts.length > 0) setSystemFonts(fonts);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     void getAutostart().then(setAutostartOn).catch(() => {});
@@ -700,6 +1020,103 @@ export function SettingsPage() {
               onChange={(next) => void toggleHud(next)}
               ariaLabel={t('settings.hud.title')}
             />
+          </div>
+
+          <div className="gb-divider" />
+
+          {/* Three-Column Workspace Layout */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div className="gb-icon-badge gb-icon-well gb-icon-well--teal">
+              <PanelLeft size={14} />
+            </div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>
+                {locale === 'en' ? 'Pure Three-Column Workspace Layout' : '纯三栏工作台布局'}
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
+                {locale === 'en'
+                  ? 'Show Projects, paginated Conversations, and active Canvas side by side in Antigravity'
+                  : '在客户端内展开「项目栏 + 分页会话栏 + 主对话画布」纯三栏布局，切项目自动选中进行中会话'}
+              </div>
+            </div>
+            <ToggleSwitch
+              checked={threeColumnOn}
+              onChange={(next) => void updateWorkspacePrefs({ threeColumnEnabled: next })}
+              ariaLabel={locale === 'en' ? 'Pure Three-Column Workspace Layout' : '纯三栏工作台布局'}
+            />
+          </div>
+
+          <div className="gb-divider" />
+
+          {/* Conversation Typography Settings */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <div className="gb-icon-badge gb-icon-well gb-icon-well--slate">
+                <Type size={14} />
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>
+                  {locale === 'en' ? 'Conversation Typography' : '会话内容字体与字号'}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
+                  {locale === 'en'
+                    ? 'Customize prose and code font families plus font size (12px–24px) in real time'
+                    : '分别调整对话正文与代码块字体及字号（12px–24px），修改后实时作用于对话画布'}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="gb-btn gb-btn-sm"
+                onClick={() => {
+                  void updateWorkspacePrefs({
+                    proseFontFamily: '',
+                    codeFontFamily: '',
+                    fontSizePx: 14,
+                  });
+                }}
+              >
+                {locale === 'en' ? 'Reset' : '恢复默认'}
+              </button>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, paddingLeft: 40 }}>
+              <SearchableFontPicker
+                label={locale === 'en' ? 'Prose Font' : '正文字体'}
+                locale={locale}
+                value={proseFontVal}
+                presets={PROSE_FONT_PRESETS}
+                systemFonts={systemFonts}
+                onChange={(nextVal) => void updateWorkspacePrefs({ proseFontFamily: nextVal })}
+              />
+
+              <SearchableFontPicker
+                label={locale === 'en' ? 'Code Font' : '代码块字体'}
+                locale={locale}
+                value={codeFontVal}
+                presets={CODE_FONT_PRESETS}
+                systemFonts={systemFonts}
+                onChange={(nextVal) => void updateWorkspacePrefs({ codeFontFamily: nextVal })}
+              />
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 40 }}>
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', minWidth: 68 }}>
+                {locale === 'en' ? 'Font Size' : '会话字号'}
+              </span>
+              <input
+                type="range"
+                min={12}
+                max={24}
+                step={1}
+                style={{ flex: 1, accentColor: 'var(--blue)', cursor: 'pointer' }}
+                aria-label={locale === 'en' ? 'Font Size' : '会话字号'}
+                value={fontSizeVal}
+                onChange={(e) => void updateWorkspacePrefs({ fontSizePx: Number(e.target.value) })}
+              />
+              <span className="gb-pill" style={{ minWidth: 46, textAlign: 'center' }}>
+                {fontSizeVal}px
+              </span>
+            </div>
           </div>
 
           <div className="gb-divider" />
