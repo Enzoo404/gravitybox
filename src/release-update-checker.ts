@@ -166,7 +166,7 @@ export async function checkLatestGitHubRelease(options?: {
     const publishedAt =
       typeof body.published_at === 'string' && body.published_at.trim() ? body.published_at.trim() : null;
     const rawChangelog = typeof body.body === 'string' ? body.body.trim() : '';
-    const changelog = rawChangelog ? rawChangelog.slice(0, 16_384) : undefined;
+    const changelog = rawChangelog ? rawChangelog.slice(0, 32_768) : undefined;
     let windowsAssetAvailable: boolean | undefined;
     if (Array.isArray(body.assets)) {
       const assetNames = new Set(

@@ -2883,6 +2883,46 @@ import Cocoa
             check(updaterScript.contains(expectedUpdaterExport), "P1-21: Updater script must propagate GRAVITYBOX_I18N_DIR and GRAVITYBOX_LANGUAGE")
             let cleanedNotes = AppUpdateManager.formatReleaseNotes("## Checksum\nsha256: abc\n## Release Notes\n- English layout polish\n")
             check(!cleanedNotes.contains("Checksum") && cleanedNotes.contains("English layout polish"), "P1-25: Boilerplate heading filter must drop English Checksum sections")
+            let bilingualRaw = """
+            > **100% local** · [Homepage](https://example.invalid)
+
+            <table><tr><td><img src="https://example.invalid/a.png" /></td></tr></table>
+
+            ## Highlights
+            - Generic English fallback bullet
+
+            ## Installation & Checksums
+            ### macOS (Primary)
+            - Should never leak into popup
+
+            <details>
+            <summary>简体中文版本说明</summary>
+
+            ### 核心新特性
+            - 折叠区中文回退要点
+
+            ### 安装与校验
+            - 不应出现在弹窗的安装项
+            </details>
+
+            <!-- app-update-en
+            - Refined frosted glass UI
+            - Event-driven millisecond HUD updates
+            -->
+            <!-- app-update-zh
+            - 优化双端磨砂玻璃界面
+            - 升级 HUD 为事件驱动毫秒级刷新
+            -->
+            """
+            let enFromComment = AppUpdateManager.formatReleaseNotes(bilingualRaw, isEnglish: true)
+            check(enFromComment == "• Refined frosted glass UI\n• Event-driven millisecond HUD updates", "v1.3.2: English update sheet must read app-update-en comment block cleanly (got: \(enFromComment))")
+            let zhFromComment = AppUpdateManager.formatReleaseNotes(bilingualRaw, isEnglish: false)
+            check(zhFromComment == "• 优化双端磨砂玻璃界面\n• 升级 HUD 为事件驱动毫秒级刷新", "v1.3.2: Chinese update sheet must read app-update-zh comment block cleanly (got: \(zhFromComment))")
+            let rawNoComment = bilingualRaw.components(separatedBy: "<!-- app-update-en").first ?? bilingualRaw
+            let enGeneric = AppUpdateManager.formatReleaseNotes(rawNoComment, isEnglish: true)
+            check(enGeneric == "• Generic English fallback bullet" && !enGeneric.contains("<table") && !enGeneric.contains("Should never leak") && !enGeneric.contains("折叠区中文"), "v1.3.2: Generic English fallback must strip HTML/install sub-headings and Chinese details (got: \(enGeneric))")
+            let zhGeneric = AppUpdateManager.formatReleaseNotes(rawNoComment, isEnglish: false)
+            check(zhGeneric == "• 折叠区中文回退要点" && !zhGeneric.contains("不应出现在弹窗"), "v1.3.2: Generic Chinese fallback must read Chinese details and strip install boilerplate (got: \(zhGeneric))")
             let wideRefreshBtn = InlineRefreshButton("Check for Updates", width: 124, target: nil, action: #selector(PricingSyncSheetController.closeSheet))
             check(wideRefreshBtn.intrinsicContentSize.width > 124, "P1-27: InlineRefreshButton must expand beyond 124pt for longer English label (got \(wideRefreshBtn.intrinsicContentSize.width))")
 

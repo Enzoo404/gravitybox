@@ -132,7 +132,7 @@ private final class UpdateBulletDotView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        Design.blue.setFill()
+        NSColor.tertiaryLabelColor.setFill()
         NSBezierPath(ovalIn: bounds).fill()
     }
 }
@@ -164,6 +164,7 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
     private(set) var displayMode: DisplayMode = .notesAvailable
     private var enteredProgressFlow = false
     private var currentRelease: AppReleaseInfo?
+    private var lastRenderedLocale: String = ""
     private var starRecordedForCurrentPresentation = false
     private var isClosed = false
 
@@ -294,7 +295,7 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
 
         notesBulletsStack.orientation = .vertical
         notesBulletsStack.alignment = .leading
-        notesBulletsStack.spacing = 7
+        notesBulletsStack.spacing = 8
         notesBulletsStack.translatesAutoresizingMaskIntoConstraints = false
 
         let docView = UpdateNotesDocumentView()
@@ -454,7 +455,8 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
             notesBulletsStack.removeArrangedSubview(sub)
             sub.removeFromSuperview()
         }
-        let cleaned = AppUpdateManager.formatReleaseNotes(release.changelog)
+        lastRenderedLocale = L10n.shared.currentLocale
+        let cleaned = AppUpdateManager.formatReleaseNotes(release.changelog, isEnglish: L10n.shared.isEnglish)
         let lines = cleaned
             .components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -464,34 +466,27 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
             : Array(lines.prefix(12))
 
         for rawLine in displayLines {
-            let isBullet = rawLine.hasPrefix("• ")
-            let bodyText = isBullet ? String(rawLine.dropFirst(2)) : rawLine
-            if isBullet {
-                let dot = UpdateBulletDotView()
-                dot.translatesAutoresizingMaskIntoConstraints = false
-                NSLayoutConstraint.activate([
-                    dot.widthAnchor.constraint(equalToConstant: 5.5),
-                    dot.heightAnchor.constraint(equalToConstant: 5.5),
-                ])
-                let dotWrap = NSView()
-                dotWrap.translatesAutoresizingMaskIntoConstraints = false
-                dotWrap.addSubview(dot)
-                NSLayoutConstraint.activate([
-                    dotWrap.widthAnchor.constraint(equalToConstant: 8),
-                    dotWrap.heightAnchor.constraint(equalToConstant: 16),
-                    dot.centerXAnchor.constraint(equalTo: dotWrap.centerXAnchor),
-                    dot.topAnchor.constraint(equalTo: dotWrap.topAnchor, constant: 6),
-                ])
-                let lbl = text(bodyText, size: 12.5, weight: .regular, color: .labelColor, wrap: true)
-                let row = horizontal([dotWrap, lbl], spacing: 6)
-                row.alignment = .top
-                notesBulletsStack.addArrangedSubview(row)
-                fillWidth(row, in: notesBulletsStack)
-            } else {
-                let heading = text(bodyText, size: 12, weight: .semibold, color: Design.secondary, wrap: true)
-                notesBulletsStack.addArrangedSubview(heading)
-                fillWidth(heading, in: notesBulletsStack)
-            }
+            let bodyText = rawLine.hasPrefix("• ") ? String(rawLine.dropFirst(2)) : rawLine
+            let dot = UpdateBulletDotView()
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                dot.widthAnchor.constraint(equalToConstant: 5.5),
+                dot.heightAnchor.constraint(equalToConstant: 5.5),
+            ])
+            let dotWrap = NSView()
+            dotWrap.translatesAutoresizingMaskIntoConstraints = false
+            dotWrap.addSubview(dot)
+            NSLayoutConstraint.activate([
+                dotWrap.widthAnchor.constraint(equalToConstant: 8),
+                dotWrap.heightAnchor.constraint(equalToConstant: 16),
+                dot.centerXAnchor.constraint(equalTo: dotWrap.centerXAnchor),
+                dot.topAnchor.constraint(equalTo: dotWrap.topAnchor, constant: 6),
+            ])
+            let lbl = text(bodyText, size: 12.5, weight: .regular, color: .labelColor, wrap: true)
+            let row = horizontal([dotWrap, lbl], spacing: 6)
+            row.alignment = .top
+            notesBulletsStack.addArrangedSubview(row)
+            fillWidth(row, in: notesBulletsStack)
         }
     }
 
@@ -555,7 +550,7 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
             if isShown { closeSheet() }
             return
         }
-        if currentRelease?.version != release.version {
+        if currentRelease?.version != release.version || lastRenderedLocale != L10n.shared.currentLocale {
             currentRelease = release
             populateBullets(for: release)
         }

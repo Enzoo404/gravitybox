@@ -341,14 +341,84 @@ final class AppUpdateManager {
         }
     }
 
-    /// @testonly 供 native-ui 单测验证更新日志清洗规则（生产关于页直接打开 GitHub Release 页面）。
-    static func formatReleaseNotes(_ raw: String) -> String {
+    /// 清洗并按当前应用语言提取适合应用内更新弹窗展示的极简小圆点短句列表（最多 12 条）。
+    /// 优先级：
+    /// 1) 不可见 HTML 注释块 `<!-- app-update-en -->` / `<!-- app-update-zh -->`（英文绝不回退读中文）；
+    /// 2) 无注释块时，中文优先抽取 `<details>` 内的简体中文折叠区，再统一剥离 HTML/代码块/引用/安装校验章节与分组小标题，仅保留纯短句要点。
+    static func formatReleaseNotes(_ raw: String, isEnglish: Bool = L10n.shared.isEnglish) -> String {
         let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
-        var outputLines: [String] = []
-        var inCodeBlock = false
-        var codeBlockLines: [String] = []
-        var skipSection = false
+
+        func cleanInlineMarkdown(_ text: String) -> String {
+            var s = text
+            // 将 [label](url) 转为纯 label
+            if let linkRe = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\((?:https?://|mailto:)[^)\s]+\)"#) {
+                s = linkRe.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "$1")
+            }
+            // 移除残留内联 HTML 标签
+            if let tagRe = try? NSRegularExpression(pattern: #"</?[A-Za-z][^>]*>"#) {
+                s = tagRe.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
+            }
+            s = s.replacingOccurrences(of: "**", with: "")
+                .replacingOccurrences(of: "__", with: "")
+                .replacingOccurrences(of: "`", with: "")
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .replacingOccurrences(of: "&nbsp;", with: " ")
+                .replacingOccurrences(of: "&lt;", with: "<")
+                .replacingOccurrences(of: "&gt;", with: ">")
+            return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        func extractCommentBlock(_ source: String, tag: String) -> [String]? {
+            let escaped = NSRegularExpression.escapedPattern(for: tag)
+            let pattern = #"<!--\s*"# + escaped + #"[ \t]*\n([\s\S]*?)-->"#
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+                  let match = regex.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)),
+                  let contentRange = Range(match.range(at: 1), in: source) else {
+                return nil
+            }
+            var items: [String] = []
+            for rawLine in source[contentRange].components(separatedBy: "\n") {
+                let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty { continue }
+                var body = trimmed
+                if body.hasPrefix("- ") || body.hasPrefix("* ") || body.hasPrefix("• ") {
+                    body = String(body.dropFirst(2))
+                }
+                let cleaned = cleanInlineMarkdown(body)
+                if !cleaned.isEmpty {
+                    items.append("• " + cleaned)
+                    if items.count >= 12 { break }
+                }
+            }
+            return items.isEmpty ? nil : items
+        }
+
+        func extractChineseDetailsBody(_ source: String) -> String? {
+            let pattern = #"<details[^>]*>\s*<summary[^>]*>[^<]*(?:简体中文|中文)[^<]*</summary>([\s\S]*?)</details>"#
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+                  let match = regex.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)),
+                  let contentRange = Range(match.range(at: 1), in: source) else {
+                return nil
+            }
+            return String(source[contentRange])
+        }
+
+        func stripHtmlBlocks(_ source: String, stripDetails: Bool) -> String {
+            var s = source
+            var tags = ["table", "picture", "div"]
+            if stripDetails { tags.append("details") }
+            for tag in tags {
+                let pattern = "<\(tag)\\b[^>]*>[\\s\\S]*?</\(tag)>"
+                if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                    s = regex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "\n")
+                }
+            }
+            if let commentRe = try? NSRegularExpression(pattern: #"<!--[\s\S]*?-->"#) {
+                s = commentRe.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "\n")
+            }
+            return s
+        }
 
         func isBoilerplateHeading(_ heading: String) -> Bool {
             let lower = heading.lowercased()
@@ -359,86 +429,125 @@ final class AppUpdateManager {
                 lower == "installation" ||
                 lower == "install" ||
                 lower.hasPrefix("installation ") ||
-                lower.contains("installation & first launch") ||
-                lower.contains("installation and first launch") ||
+                lower.hasPrefix("install ") ||
+                lower.contains("installation &") ||
+                lower.contains("installation and") ||
                 lower.contains("manual installation") ||
                 lower.contains("manual install") ||
                 lower.contains("first launch") ||
                 heading.contains("附件校验") ||
+                heading.contains("安装与校验") ||
                 heading.contains("安装与首次打开") ||
                 heading.contains("安装说明") ||
                 heading.contains("手动安装") ||
                 heading == "安装"
         }
 
-        func isBoilerplateCodeLine(_ line: String) -> Bool {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if t.isEmpty { return true }
-            if t.contains("com.apple.quarantine") || t.hasPrefix("sudo xattr") || t.hasPrefix("xattr ") {
+        func isBoilerplateLine(_ line: String) -> Bool {
+            let lower = line.lowercased()
+            if lower.hasPrefix("full changelog") || lower.contains("com.apple.quarantine") || lower.hasPrefix("sudo xattr") || lower.hasPrefix("xattr ") {
                 return true
             }
-            let parts = t.split(whereSeparator: { $0.isWhitespace })
-            if let first = parts.first, first.count == 64,
-               first.allSatisfy({ $0.isHexDigit }) {
+            let parts = line.split(whereSeparator: { $0.isWhitespace })
+            if let first = parts.first, first.count == 64, first.allSatisfy({ $0.isHexDigit }) {
                 return true
             }
             return false
         }
 
-        for rawLine in normalized.components(separatedBy: "\n") {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") {
-                if inCodeBlock {
-                    inCodeBlock = false
-                    if !skipSection && !codeBlockLines.allSatisfy(isBoilerplateCodeLine) {
-                        for cLine in codeBlockLines {
-                            outputLines.append("  " + cLine)
-                        }
-                    }
-                    codeBlockLines.removeAll()
-                } else {
-                    inCodeBlock = true
-                    codeBlockLines.removeAll()
-                }
-                continue
-            }
-            if inCodeBlock {
-                codeBlockLines.append(rawLine)
-                continue
-            }
-            var headingTitle: String?
-            if trimmed.hasPrefix("### ") {
-                headingTitle = String(trimmed.dropFirst(4)).trimmingCharacters(in: .whitespaces)
-            } else if trimmed.hasPrefix("## ") {
-                headingTitle = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-            } else if trimmed.hasPrefix("# ") {
-                headingTitle = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-            }
-            if let headingTitle {
-                skipSection = isBoilerplateHeading(headingTitle)
-                if !skipSection {
-                    let cleanHeading = headingTitle.replacingOccurrences(of: "**", with: "")
-                        .replacingOccurrences(of: "`", with: "")
-                    outputLines.append(cleanHeading)
-                }
-                continue
-            }
-            if skipSection { continue }
+        func extractGenericBullets(_ source: String, stripDetails: Bool) -> [String] {
+            let stripped = stripHtmlBlocks(source, stripDetails: stripDetails)
+            var bullets: [String] = []
+            var fallbackParagraphs: [String] = []
+            var inCodeBlock = false
+            var skipSectionLevel: Int? = nil
 
-            var line = rawLine
-            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-                line = "• " + String(trimmed.dropFirst(2))
+            for rawLine in stripped.components(separatedBy: "\n") {
+                let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.hasPrefix("```") {
+                    inCodeBlock.toggle()
+                    continue
+                }
+                if inCodeBlock || trimmed.isEmpty { continue }
+
+                var headingLevel: Int?
+                var headingTitle: String?
+                if trimmed.hasPrefix("### ") {
+                    headingLevel = 3
+                    headingTitle = String(trimmed.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+                } else if trimmed.hasPrefix("## ") {
+                    headingLevel = 2
+                    headingTitle = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                } else if trimmed.hasPrefix("# ") {
+                    headingLevel = 1
+                    headingTitle = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                }
+                if let level = headingLevel, let title = headingTitle {
+                    if let activeSkipLevel = skipSectionLevel {
+                        if level > activeSkipLevel {
+                            continue
+                        }
+                        skipSectionLevel = nil
+                    }
+                    if isBoilerplateHeading(title) {
+                        skipSectionLevel = level
+                    }
+                    continue
+                }
+                if skipSectionLevel != nil { continue }
+
+                // 跳过引用行、分隔线与纯 HTML 标签行
+                if trimmed.hasPrefix(">") || trimmed == "---" || trimmed == "***" || trimmed == "___" {
+                    continue
+                }
+                if trimmed.hasPrefix("<") && trimmed.hasSuffix(">") {
+                    continue
+                }
+
+                let isListItem = trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ")
+                let bodyRaw = isListItem ? String(trimmed.dropFirst(2)) : trimmed
+                let cleaned = cleanInlineMarkdown(bodyRaw)
+                if cleaned.isEmpty || isBoilerplateLine(cleaned) { continue }
+
+                if isListItem {
+                    bullets.append("• " + cleaned)
+                    if bullets.count >= 12 { break }
+                } else if fallbackParagraphs.count < 12 {
+                    fallbackParagraphs.append("• " + cleaned)
+                }
             }
-            line = line.replacingOccurrences(of: "**", with: "")
-                .replacingOccurrences(of: "`", with: "")
-            outputLines.append(line)
+            return bullets.isEmpty ? fallbackParagraphs : bullets
         }
-        var result = outputLines.joined(separator: "\n")
-        while result.contains("\n\n\n") {
-            result = result.replacingOccurrences(of: "\n\n\n", with: "\n\n")
+
+        // 1) 优先按当前语言提取不可见 HTML 注释协议块
+        if isEnglish {
+            if let enItems = extractCommentBlock(normalized, tag: "app-update-en") {
+                return enItems.joined(separator: "\n")
+            }
+            let genericEn = extractGenericBullets(normalized, stripDetails: true)
+            if !genericEn.isEmpty {
+                return genericEn.joined(separator: "\n")
+            }
+        } else {
+            if let zhItems = extractCommentBlock(normalized, tag: "app-update-zh") {
+                return zhItems.joined(separator: "\n")
+            }
+            if let zhDetails = extractChineseDetailsBody(normalized) {
+                let zhBullets = extractGenericBullets(zhDetails, stripDetails: false)
+                if !zhBullets.isEmpty {
+                    return zhBullets.joined(separator: "\n")
+                }
+            }
+            if let enFallback = extractCommentBlock(normalized, tag: "app-update-en") {
+                return enFallback.joined(separator: "\n")
+            }
+            let generic = extractGenericBullets(normalized, stripDetails: true)
+            if !generic.isEmpty {
+                return generic.joined(separator: "\n")
+            }
         }
-        result = result.trimmingCharacters(in: .whitespacesAndNewlines)
-        return result.isEmpty ? L10n.t("update.default_changelog", fallback: "• 包含稳定性提升与细节体验优化。") : result
+
+        return L10n.t("update.default_changelog", fallback: "• 包含稳定性提升与细节体验优化。")
     }
 
     private func cachedDMGPath(for version: String) -> URL {
