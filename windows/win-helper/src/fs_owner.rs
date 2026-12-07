@@ -20,7 +20,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 use crate::error::HelperError;
-use crate::util::{OwnedHandle, TokenUserBuffer, to_wide_null, zeroize_bytes};
+use crate::util::{OwnedHandle, TokenOwnerBuffer, TokenUserBuffer, to_wide_null, zeroize_bytes};
 
 const MAX_SECURITY_DESCRIPTOR_BYTES: usize = 64 * 1024;
 const MAX_SAFE_READ_BYTES: usize = 4 * 1024 * 1024;
@@ -181,7 +181,22 @@ fn verify_handle_owned_by_current_user(handle: &OwnedHandle) -> Result<bool, Hel
         .sid_ptr()
         .ok_or_else(|| HelperError::new("WIN32_ERROR", "failed to resolve current user SID"))?;
 
-    Ok(unsafe { EqualSid(self_sid, owner_sid) != 0 })
+    if unsafe { EqualSid(self_sid, owner_sid) != 0 } {
+        return Ok(true);
+    }
+
+    // In elevated Windows sessions (e.g. UAC admin), files created by the current process are
+    // stamped with the process token's default `TokenOwner` SID (commonly BUILTIN\Administrators)
+    // instead of `TokenUser`. For standard non-elevated users, `TokenOwner == TokenUser`.
+    if let Ok(self_owner) = TokenOwnerBuffer::from_current_process() {
+        if let Some(token_owner_sid) = self_owner.sid_ptr() {
+            if unsafe { EqualSid(token_owner_sid, owner_sid) != 0 } {
+                return Ok(true);
+            }
+        }
+    }
+
+    Ok(false)
 }
 
 /// Validate that `target` is a canonical-form local drive absolute path (e.g. `C:\dir\file.json`),
@@ -445,5 +460,24 @@ mod tests {
         assert!(res.owned_by_current_user);
         assert!(!res.is_reparse_point);
         assert!(res.reason.is_none());
+    }
+
+    #[test]
+    fn read_safe_file_reads_newly_created_temp_file() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "gb-safe-read-test-{}-{nanos}.json",
+            std::process::id()
+        ));
+        let payload = br#"{"hello":"world"}"#;
+        std::fs::write(&path, payload).expect("write temp file");
+        let res = read_safe_file(&path.to_string_lossy(), 1024).expect("read_safe_file");
+        let _ = std::fs::remove_file(&path);
+        assert!(res.ok);
+        assert_eq!(res.byte_length, payload.len());
+        assert_eq!(res.content_base64, base64_encode(payload));
     }
 }
