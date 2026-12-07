@@ -40,18 +40,20 @@ export async function handleAccountsWriteCommand(
     return 'replied';
   }
 
-  if (command === 'account_import_cockpit') {
-    const res = await ctx.accountsManager.importAccountsFromCockpit(
-      ctx.homeDir,
-      parsed.paths ?? parsed.files
-    );
-    if (res.imported + res.updated > 0) {
+  if (command === 'account_import_local_scan' || command === 'account_import_cockpit') {
+    const dryRun = parsed.dryRun === true;
+    const customPaths = parsed.paths !== undefined ? parsed.paths : parsed.files;
+    const res = await ctx.accountsManager.importAccountsFromLocalScan(ctx.homeDir, {
+      customPaths,
+      dryRun,
+    });
+    if (!dryRun && res.imported + res.updated > 0) {
       await ctx.syncActiveAccountToUsageManager(true).catch(() => {});
     }
     reply({
       ok: true,
       found: res.found,
-      searchedPaths: res.searchedPaths,
+      displayPaths: res.displayPaths,
       imported: res.imported,
       updated: res.updated,
       skipped: res.skipped,

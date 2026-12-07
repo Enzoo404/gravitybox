@@ -4,11 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { resolveCockpitAccountsPaths } from '../dist/account-backup.js';
+import { resolveKnownLocalAccountPaths } from '../dist/account-backup.js';
 import { AccountsManager } from '../dist/accounts.js';
 
-test('account-backup: 从 antigravity-cockpit 目录/索引自动探测并批量导入账号且零凭据泄露', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'gb-cockpit-import-'));
+test('account-backup: 自动探测本机常见账号目录、dryRun 预览、边界隔离且零凭据泄露', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'gb-local-scan-import-'));
   try {
     const fakeHome = join(root, 'home');
     const stateDir = join(root, 'state');
@@ -43,15 +43,48 @@ test('account-backup: 从 antigravity-cockpit 目录/索引自动探测并批量
     mkdirSync(emptyHome, { recursive: true });
     const manager = new AccountsManager(stateDir);
 
-    const notFound = await manager.importAccountsFromCockpit(emptyHome);
+    // 1. 隔离 env={} 确保不受宿主 APPDATA 污染
+    const notFound = await manager.importAccountsFromLocalScan(emptyHome, { env: {} });
     assert.equal(notFound.found, false);
     assert.equal(notFound.imported, 0);
+    assert.deepEqual(notFound.displayPaths, []);
 
-    // 传入根目录或 accounts.json 也能智能展开到 accounts/ 子目录
-    const viaIndexFile = await resolveCockpitAccountsPaths(fakeHome, [join(cockpitRoot, 'accounts.json')], {});
+    // 2. 显式传入空数组 customPaths=[] 不得静默回退到全局自动探测
+    const explicitEmpty = await resolveKnownLocalAccountPaths(fakeHome, [], {});
+    assert.deepEqual(explicitEmpty.resolvedPaths, []);
+
+    // 3. 传入仅索引 accounts.json 时自动展开同级 accounts/ 子目录
+    const viaIndexFile = await resolveKnownLocalAccountPaths(fakeHome, [join(cockpitRoot, 'accounts.json')], {});
     assert.deepEqual(viaIndexFile.resolvedPaths, [cockpitAccountsDir]);
+    assert.deepEqual(viaIndexFile.displayPaths, ['~/.antigravity_cockpit/accounts']);
 
-    const importedRes = await manager.importAccountsFromCockpit(fakeHome);
+    // 4. 若 accounts.json 本身含真实凭据（非 index-only），即使同级存在 accounts/ 目录也直接导入该文件本身
+    const directBackupDir = join(root, 'direct-backup');
+    mkdirSync(join(directBackupDir, 'accounts'), { recursive: true });
+    const directAccountsJson = join(directBackupDir, 'accounts.json');
+    writeFileSync(
+      directAccountsJson,
+      JSON.stringify({
+        accounts: [
+          {
+            email: 'direct-backup@example.test',
+            refresh_token: 'TEST_DIRECT_REFRESH_PLACEHOLDER',
+          },
+        ],
+      })
+    );
+    const viaDirectFile = await resolveKnownLocalAccountPaths(fakeHome, [directAccountsJson], {});
+    assert.deepEqual(viaDirectFile.resolvedPaths, [directAccountsJson]);
+
+    // 5. dryRun=true 只探测不写入账号库
+    const dryRes = await manager.importAccountsFromLocalScan(fakeHome, { env: {}, dryRun: true });
+    assert.equal(dryRes.found, true);
+    assert.deepEqual(dryRes.displayPaths, ['~/.antigravity_cockpit/accounts']);
+    assert.equal(dryRes.imported, 0);
+    assert.equal((await manager.loadIndex()).accounts.length, 0);
+
+    // 6. 正式导入并校验零凭据泄露
+    const importedRes = await manager.importAccountsFromLocalScan(fakeHome, { env: {} });
     assert.equal(importedRes.found, true);
     assert.equal(importedRes.imported, 1);
     assert.equal(importedRes.updated, 0);

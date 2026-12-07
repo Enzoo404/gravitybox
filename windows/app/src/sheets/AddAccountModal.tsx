@@ -9,6 +9,7 @@ import {
   Globe,
   KeyRound,
   Loader2,
+  Search,
   UserCheck,
   UserPlus,
 } from 'lucide-react';
@@ -201,24 +202,33 @@ export function AddAccountModal({
     }
   };
 
-  const handleImportCockpit = async (pickFolder = false) => {
+  const handleAutoScanLocal = async () => {
     setErrorMsg('');
-    let customPaths: string[] | undefined;
-    if (pickFolder) {
-      const picked = await pickImportJsonFiles(
-        locale === 'en' ? 'Select Antigravity Cockpit folder' : '选择 antigravity-cockpit 数据目录',
-        true,
-      );
-      if (picked.length === 0) return;
-      customPaths = picked;
-    }
-    setStatusMsg(
-      locale === 'en'
-        ? 'Scanning Antigravity Cockpit accounts…'
-        : '正在读取 antigravity-cockpit 账号…',
-    );
+    setStatusMsg(t('add_account.status.scanning_local'));
     setBusy(true);
     try {
+      const probe = await backendRequest<{
+        found?: boolean;
+        displayPaths?: string[];
+      }>({
+        command: 'account_import_local_scan',
+        dryRun: true,
+      });
+      if (!probe.found || !Array.isArray(probe.displayPaths) || probe.displayPaths.length === 0) {
+        setErrorMsg(t('add_account.scan.not_found'));
+        setStatusMsg('');
+        return;
+      }
+      setStatusMsg('');
+      const pathLines = probe.displayPaths.map((p) => `• ${p}`).join('\n');
+      const confirmed = await askConfirm({
+        title: t('add_account.scan.confirm_title'),
+        body: t('add_account.scan.confirm_body', { paths: pathLines }),
+        confirmLabel: t('add_account.scan.confirm_action'),
+      });
+      if (!confirmed) return;
+
+      setStatusMsg(t('add_account.status.importing_json'));
       const res = await backendRequest<{
         found?: boolean;
         imported?: number;
@@ -226,15 +236,10 @@ export function AddAccountModal({
         skipped?: Array<{ reason?: string }>;
         expiredWithoutRefreshConfig?: number;
       }>({
-        command: 'account_import_cockpit',
-        ...(customPaths ? { paths: customPaths } : {}),
+        command: 'account_import_local_scan',
       });
       if (res.found === false) {
-        setErrorMsg(
-          locale === 'en'
-            ? 'No Antigravity Cockpit data found in ~/.antigravity_cockpit/accounts. Click the folder icon on the right to choose manually.'
-            : '未在默认目录 ~/.antigravity_cockpit/accounts 找到账号数据，可点击右侧文件夹图标手动选择目录。',
-        );
+        setErrorMsg(t('add_account.scan.not_found'));
         setStatusMsg('');
         return;
       }
@@ -242,7 +247,7 @@ export function AddAccountModal({
       const updated = res.updated ?? 0;
       const skipped = res.skipped ?? [];
       if (imported + updated === 0) {
-        const reason = skipped[0]?.reason ?? (locale === 'en' ? 'No account records found' : '未找到可用账号凭据');
+        const reason = skipped[0]?.reason ?? (locale === 'en' ? 'No account records found' : '未找到任何账号记录');
         setErrorMsg(t('add_account.import.none_imported', { skipped: Math.max(1, skipped.length), reason }));
         setStatusMsg('');
         return;
@@ -590,7 +595,7 @@ export function AddAccountModal({
           </button>
         </div>
 
-        {/* Card 2: Import JSON files or folder */}
+        {/* Card 2: Import JSON files, folder, or auto-scan common local paths */}
         <div className="gb-card" style={{ padding: 13, display: 'flex', alignItems: 'center', gap: 12 }}>
           <div
             className="gb-icon-badge"
@@ -602,6 +607,19 @@ export function AddAccountModal({
             <div style={{ fontSize: 13, fontWeight: 600 }}>{t('add_account.import_json_title')}</div>
             <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
               {t('add_account.import_json_sub')}
+            </div>
+            <div style={{ marginTop: 6 }}>
+              <button
+                type="button"
+                className="gb-btn gb-btn-sm"
+                style={{ fontSize: 11, padding: '2px 8px', height: 24, gap: 5 }}
+                aria-label={t('add_account.auto_scan_a11y')}
+                disabled={busy}
+                onClick={() => void handleAutoScanLocal()}
+              >
+                <Search size={11} />
+                {t('add_account.auto_scan_btn')}
+              </button>
             </div>
           </div>
           <div style={{ display: 'flex', gap: 6 }}>
@@ -616,50 +634,10 @@ export function AddAccountModal({
             <button
               type="button"
               className="gb-btn gb-btn-sm gb-icon-btn"
-              title={locale === 'en' ? 'Import folder' : '选择文件夹'}
-              aria-label={locale === 'en' ? 'Import folder' : '选择文件夹'}
+              title={t('add_account.import_folder_btn')}
+              aria-label={t('add_account.import_folder_btn')}
               disabled={busy}
               onClick={() => handleImport(true)}
-            >
-              <FolderOpen size={13} />
-            </button>
-          </div>
-        </div>
-
-        {/* Card 2b: Import from antigravity-cockpit */}
-        <div className="gb-card" style={{ padding: 13, display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div
-            className="gb-icon-badge"
-            style={{ background: 'var(--blue-soft)', border: '0.5px solid var(--blue-border)', color: 'var(--blue)' }}
-          >
-            <Download size={15} />
-          </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 13, fontWeight: 600 }}>
-              {locale === 'en' ? 'Import from Antigravity Cockpit' : '从 antigravity-cockpit 导入账号'}
-            </div>
-            <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-              {locale === 'en'
-                ? 'Auto-reads ~/.antigravity_cockpit/accounts credentials and refreshes safely'
-                : '自动扫描 ~/.antigravity_cockpit/accounts 凭据并安全合并（按邮箱去重）'}
-            </div>
-          </div>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <button
-              type="button"
-              className="gb-btn gb-btn-sm"
-              disabled={busy}
-              onClick={() => void handleImportCockpit(false)}
-            >
-              {locale === 'en' ? 'One-Click Import' : '一键导入'}
-            </button>
-            <button
-              type="button"
-              className="gb-btn gb-btn-sm gb-icon-btn"
-              title={locale === 'en' ? 'Select Cockpit folder' : '选择 Cockpit 目录'}
-              aria-label={locale === 'en' ? 'Select Cockpit folder' : '选择 Cockpit 目录'}
-              disabled={busy}
-              onClick={() => void handleImportCockpit(true)}
             >
               <FolderOpen size={13} />
             </button>

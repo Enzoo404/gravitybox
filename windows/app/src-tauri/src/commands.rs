@@ -44,6 +44,13 @@ fn is_backend_mutating_command(payload: &Value) -> Option<&str> {
             None
         };
     }
+    if cmd == "account_import_local_scan" {
+        return if payload.get("dryRun").and_then(|v| v.as_bool()) == Some(true) {
+            None
+        } else {
+            Some(cmd)
+        };
+    }
     let is_mutating = matches!(
         cmd,
         "account_save_current"

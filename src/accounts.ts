@@ -37,9 +37,10 @@ import {
 } from './account-session-reader.js';
 import {
   importAccountsFromJsonWithHost,
-  importAccountsFromCockpitWithHost,
+  importAccountsFromLocalScanWithHost,
   exportAccountsBackupWithHost,
   type AccountBackupHost,
+  type LocalAccountScanImportResult,
 } from './account-backup.js';
 import {
   CloudQuotaAuthorityError,
@@ -995,18 +996,22 @@ export class AccountsManager {
   }
 
   /**
-   * 自动探测或从指定路径批量导入 antigravity-cockpit 账号凭据
+   * 自动探测或从指定路径批量导入本机常见兼容工具的账号 JSON 凭据（支持 dryRun 仅探测不写入）
    */
-  async importAccountsFromCockpit(homeDir: string, customPaths?: unknown): Promise<{
-    found: boolean;
-    searchedPaths: string[];
-    resolvedPaths: string[];
-    imported: number;
-    updated: number;
-    skipped: Array<{ source: string; reason: string }>;
-    expiredWithoutRefreshConfig: number;
-  }> {
-    return importAccountsFromCockpitWithHost(this.createBackupHost(), homeDir, customPaths);
+  async importAccountsFromLocalScan(
+    homeDir: string,
+    options: { customPaths?: unknown; env?: NodeJS.ProcessEnv; dryRun?: boolean } = {}
+  ): Promise<LocalAccountScanImportResult> {
+    return importAccountsFromLocalScanWithHost(this.createBackupHost(), homeDir, options);
+  }
+
+  /** @deprecated 请优先使用 importAccountsFromLocalScan */
+  async importAccountsFromCockpit(
+    homeDir: string,
+    customPaths?: unknown,
+    env?: NodeJS.ProcessEnv
+  ): Promise<LocalAccountScanImportResult> {
+    return this.importAccountsFromLocalScan(homeDir, { customPaths, env });
   }
 
   /**

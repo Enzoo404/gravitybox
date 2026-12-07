@@ -511,23 +511,52 @@ export async function exportAccountsBackupWithHost(
   });
 }
 
+function formatDisplayLocalPath(fullPath: string, homeDir: string, env: NodeJS.ProcessEnv = process.env): string {
+  const normalizedFull = fullPath.replaceAll('\\', '/');
+  const appData = env.APPDATA?.trim();
+  if (appData) {
+    const normalizedAppData = resolve(appData).replaceAll('\\', '/').replace(/\/+$/, '');
+    if (normalizedFull.toLowerCase().startsWith(`${normalizedAppData.toLowerCase()}/`)) {
+      return `%APPDATA%${normalizedFull.slice(normalizedAppData.length)}`;
+    }
+  }
+  const normalizedHome = resolve(homeDir).replaceAll('\\', '/').replace(/\/+$/, '');
+  if (normalizedHome && normalizedFull.toLowerCase().startsWith(`${normalizedHome.toLowerCase()}/`)) {
+    return `~${normalizedFull.slice(normalizedHome.length)}`;
+  }
+  return normalizedFull;
+}
+
+async function isIndexOnlyAccountsJson(filePath: string, fileSize: number): Promise<boolean> {
+  const MAX_INDEX_PROBE_BYTES = 2 * 1024 * 1024;
+  if (fileSize > MAX_INDEX_PROBE_BYTES) return false;
+  try {
+    const raw = await readFile(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return extractCandidatesFromParsedJson(parsed).isIndexOnly;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * 解析 antigravity-cockpit 的本地账号凭据路径：
- * - 若传入自定义路径：支持直接传入 `.antigravity_cockpit` 根目录、`.antigravity_cockpit/accounts` 目录、
- *   索引文件 `accounts.json`（自动转为同级 `accounts/` 目录）或单个账号/OpenCode JSON 文件；
- * - 若未传入自定义路径：自动探测 `$HOME/.antigravity_cockpit/accounts`、`$APPDATA/opencode/antigravity-accounts.json`
- *   以及 `$HOME/.config/opencode/antigravity-accounts.json`。
+ * 解析本机常见兼容工具的账号 JSON 路径：
+ * - 若传入 customPaths（含空数组）：仅解析显式路径，不静默回退到全局自动探测；
+ *   支持目录（自动识别下级 `accounts/` 子目录）、仅索引 `accounts.json`（自动展开同级 `accounts/`）或单个账号 JSON 文件；
+ * - 若未传入 customPaths：自动探测本机常见生态账号目录/文件（拒绝符号链接与非当前用户属主文件）。
  */
-export async function resolveCockpitAccountsPaths(
+export async function resolveKnownLocalAccountPaths(
   homeDir: string,
   customPaths?: unknown,
   env: NodeJS.ProcessEnv = process.env
-): Promise<{ resolvedPaths: string[]; searchedPaths: string[] }> {
+): Promise<{ resolvedPaths: string[]; displayPaths: string[]; searchedPaths: string[] }> {
   const candidates: string[] = [];
-  if (Array.isArray(customPaths) && customPaths.length > 0) {
-    for (const raw of customPaths) {
-      if (typeof raw !== 'string' || !raw.trim()) continue;
-      candidates.push(resolve(raw.trim()));
+  if (customPaths !== undefined) {
+    if (Array.isArray(customPaths)) {
+      for (const raw of customPaths) {
+        if (typeof raw !== 'string' || !raw.trim()) continue;
+        candidates.push(resolve(raw.trim()));
+      }
     }
   } else {
     candidates.push(join(homeDir, '.antigravity_cockpit', 'accounts'));
@@ -560,7 +589,13 @@ export async function resolveCockpitAccountsPaths(
       if (basename(candidate).toLowerCase() === 'accounts.json') {
         const siblingAccounts = join(dirname(candidate), 'accounts');
         const siblingSt = await lstat(siblingAccounts).catch(() => null);
-        if (siblingSt && siblingSt.isDirectory() && !siblingSt.isSymbolicLink() && isOwnedByCurrentUser(siblingSt)) {
+        if (
+          siblingSt &&
+          siblingSt.isDirectory() &&
+          !siblingSt.isSymbolicLink() &&
+          isOwnedByCurrentUser(siblingSt) &&
+          (await isIndexOnlyAccountsJson(candidate, st.size))
+        ) {
           resolvedSet.add(siblingAccounts);
           continue;
         }
@@ -569,28 +604,42 @@ export async function resolveCockpitAccountsPaths(
     }
   }
 
-  return { resolvedPaths: [...resolvedSet], searchedPaths };
+  const resolvedPaths = [...resolvedSet];
+  const displayPaths = resolvedPaths.map((p) => formatDisplayLocalPath(p, homeDir, env));
+  return { resolvedPaths, displayPaths, searchedPaths };
 }
 
-export async function importAccountsFromCockpitWithHost(
-  host: AccountBackupHost,
-  homeDir: string,
-  customPaths?: unknown
-): Promise<{
+export interface LocalAccountScanImportResult {
   found: boolean;
   searchedPaths: string[];
   resolvedPaths: string[];
+  displayPaths: string[];
   imported: number;
   updated: number;
   skipped: Array<{ source: string; reason: string }>;
   expiredWithoutRefreshConfig: number;
-}> {
-  const { resolvedPaths, searchedPaths } = await resolveCockpitAccountsPaths(homeDir, customPaths);
-  if (resolvedPaths.length === 0) {
+}
+
+export async function importAccountsFromLocalScanWithHost(
+  host: AccountBackupHost,
+  homeDir: string,
+  options: {
+    customPaths?: unknown;
+    env?: NodeJS.ProcessEnv;
+    dryRun?: boolean;
+  } = {}
+): Promise<LocalAccountScanImportResult> {
+  const { resolvedPaths, displayPaths, searchedPaths } = await resolveKnownLocalAccountPaths(
+    homeDir,
+    options.customPaths,
+    options.env
+  );
+  if (resolvedPaths.length === 0 || options.dryRun === true) {
     return {
-      found: false,
+      found: resolvedPaths.length > 0,
       searchedPaths,
-      resolvedPaths: [],
+      resolvedPaths,
+      displayPaths,
       imported: 0,
       updated: 0,
       skipped: [],
@@ -602,6 +651,20 @@ export async function importAccountsFromCockpitWithHost(
     found: true,
     searchedPaths,
     resolvedPaths,
+    displayPaths,
     ...result,
   };
+}
+
+/** @deprecated 请优先使用 resolveKnownLocalAccountPaths */
+export const resolveCockpitAccountsPaths = resolveKnownLocalAccountPaths;
+
+/** @deprecated 请优先使用 importAccountsFromLocalScanWithHost */
+export async function importAccountsFromCockpitWithHost(
+  host: AccountBackupHost,
+  homeDir: string,
+  customPaths?: unknown,
+  env?: NodeJS.ProcessEnv
+): Promise<LocalAccountScanImportResult> {
+  return importAccountsFromLocalScanWithHost(host, homeDir, { customPaths, env });
 }

@@ -17,6 +17,7 @@ final class AddAccountSheet: NSObject {
     let spinner = NSProgressIndicator()
     let currentButton = button(L10n.t("add_account.save_current", fallback: "保存当前账号"), target: nil, action: #selector(saveCurrent))
     let importJsonButton = button(L10n.t("add_account.import_json_btn", fallback: "选择文件…"), target: nil, action: #selector(importFromJson))
+    let autoScanButton = button(L10n.t("add_account.auto_scan_btn", fallback: "自动扫描本机目录…"), target: nil, action: #selector(autoScanLocalAccounts))
     let exportButton = button(L10n.t("add_account.export_btn", fallback: "导出文件…"), target: nil, action: #selector(exportAccounts))
     let cancelButton = button(L10n.t("common.cancel", fallback: "取消"), target: nil, action: #selector(cancel))
     private var feedback: NSStackView!
@@ -38,6 +39,7 @@ final class AddAccountSheet: NSObject {
     var saved: () -> Void
     var onDismiss: (() -> Void)?
     var filePickerHook: (() -> [URL]?)?
+    var localScanConfirmHook: (([String]) -> Bool)?
     var expiredNoticeHook: ((String, String) -> Void)?
     var exportConfirmHook: (() -> Bool)?
     var exportSavePanelHook: ((String) -> URL?)?
@@ -76,6 +78,16 @@ final class AddAccountSheet: NSObject {
         importJsonButton.setAccessibilityLabel(L10n.t("add_account.import_json_title", fallback: "导入账号"))
         importJsonButton.setContentHuggingPriority(.required, for: .horizontal)
         importJsonButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        autoScanButton.target = self
+        autoScanButton.title = L10n.t("add_account.auto_scan_btn", fallback: "自动扫描本机目录…")
+        autoScanButton.controlSize = .small
+        autoScanButton.font = .systemFont(ofSize: 11, weight: .medium)
+        autoScanButton.isEnabled = true
+        autoScanButton.toolTip = nil
+        autoScanButton.setAccessibilityLabel(L10n.t("add_account.auto_scan_a11y", fallback: "自动扫描本机常见工具账号目录"))
+        autoScanButton.setContentHuggingPriority(.required, for: .horizontal)
+        autoScanButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         exportButton.target = self
         exportButton.title = L10n.t("add_account.export_btn", fallback: "导出文件…")
@@ -156,11 +168,15 @@ final class AddAccountSheet: NSObject {
         saveCurrentTitleLabel = saveCardBuilt.titleLbl
         saveCurrentSubLabel = saveCardBuilt.subLbl
 
-        // 第二卡：从 JSON 批量导入账号（迁移/恢复）
+        // 第二卡：从 JSON 批量导入账号（迁移/恢复）+ 克制的本机常见目录自动扫描入口
+        let autoScanRow = horizontal([autoScanButton, flexibleSpace()], spacing: 0)
+        autoScanRow.alignment = .centerY
+        autoScanRow.edgeInsets = NSEdgeInsets(top: 3, left: 0, bottom: 0, right: 0)
         let importCardBuilt = makeActionCard(
             icon: "doc.badge.plus",
             title: L10n.t("add_account.import_json_title", fallback: "导入账号"),
             subtitle: L10n.t("add_account.import_json_sub", fallback: "支持导入 GravityBox 备份文件、单账号 JSON 或账号文件夹"),
+            extraViews: [autoScanRow],
             actionButton: importJsonButton
         )
         let importCard = importCardBuilt.card
@@ -314,6 +330,8 @@ final class AddAccountSheet: NSObject {
         currentButton.setAccessibilityLabel(currentButton.title)
         importJsonButton.title = L10n.t("add_account.import_json_btn", fallback: "选择文件…")
         importJsonButton.setAccessibilityLabel(L10n.t("add_account.import_json_title", fallback: "导入账号"))
+        autoScanButton.title = L10n.t("add_account.auto_scan_btn", fallback: "自动扫描本机目录…")
+        autoScanButton.setAccessibilityLabel(L10n.t("add_account.auto_scan_a11y", fallback: "自动扫描本机常见工具账号目录"))
         exportButton.title = L10n.t("add_account.export_btn", fallback: "导出文件…")
         exportButton.setAccessibilityLabel(L10n.t("accounts.a11y.export_backup", fallback: "导出全部已保存账号为 JSON 文件"))
         cancelButton.title = L10n.t("common.cancel", fallback: "取消")
@@ -353,6 +371,7 @@ final class AddAccountSheet: NSObject {
         resizeSheetToFit()
         currentButton.isEnabled = !value
         importJsonButton.isEnabled = !value
+        autoScanButton.isEnabled = !value
         exportButton.isEnabled = !value && accountCount > 0
         spinner.isHidden = !value
         if value {
@@ -421,6 +440,67 @@ final class AddAccountSheet: NSObject {
         }
     }
 
+    private func handleImportReply(_ value: [String: Any]) {
+        let imported = intVal(value, "imported", fallback: 0)
+        let updated = intVal(value, "updated", fallback: 0)
+        let expiredCount = intVal(value, "expiredWithoutRefreshConfig", fallback: 0)
+        let skipped = value["skipped"] as? [[String: Any]] ?? []
+        let totalProcessed = imported + updated
+        if totalProcessed == 0 {
+            let firstReason = (skipped.first?["reason"] as? String)
+                ?? L10n.t("accounts.import.err.empty_records", fallback: "未找到任何账号记录")
+            let msg = L10n.t(
+                "add_account.import.none_imported",
+                ["skipped": max(1, skipped.count), "reason": firstReason],
+                fallback: "未能导入有效账号（跳过 \(max(1, skipped.count)) 项：\(firstReason)）"
+            )
+            self.fail(msg)
+            return
+        }
+        var summary = L10n.t(
+            "add_account.import.success_summary",
+            ["imported": imported, "updated": updated],
+            fallback: "已成功导入 \(imported) 个新账号，更新 \(updated) 个已有账号"
+        )
+        if !skipped.isEmpty {
+            summary += L10n.t(
+                "add_account.import.skipped_suffix",
+                ["skipped": skipped.count],
+                fallback: "（已跳过 \(skipped.count) 项无效记录）"
+            )
+        }
+        self.app?.showMessage(summary)
+        self.saved()
+        if expiredCount > 0 {
+            let noticeTitle = L10n.t("add_account.import.expired_notice_title", fallback: "部分导入账号的短期凭据已过期")
+            let noticeBody = L10n.t(
+                "add_account.import.expired_notice_body",
+                ["total": totalProcessed, "expired": expiredCount],
+                fallback: "共处理 \(totalProcessed) 个账号，其中 \(expiredCount) 个账号的短期访问令牌（access_token）已过期且本机未配置后台刷新凭据。您仍可随时切换至这些账号，启动 Antigravity 后将自动续期并更新配额。"
+            )
+            if let hook = self.expiredNoticeHook {
+                self.dismiss()
+                hook(noticeTitle, noticeBody)
+                return
+            } else if let hostWindow = self.app?.window {
+                let presentNotice = {
+                    let alert = NSAlert()
+                    alert.alertStyle = .informational
+                    alert.messageText = noticeTitle
+                    alert.informativeText = noticeBody
+                    alert.addButton(withTitle: L10n.t("common.ok", fallback: "好"))
+                    alert.beginSheetModal(for: hostWindow, completionHandler: nil)
+                }
+                if self.window.sheetParent != nil {
+                    self.postDismissAction = presentNotice
+                } else {
+                    DispatchQueue.main.async(execute: presentNotice)
+                }
+            }
+        }
+        self.dismiss()
+    }
+
     func performJsonImport(urls: [URL]) {
         guard !isClosed, let app else { return }
         let paths = urls.map(\.path).filter { !$0.isEmpty }
@@ -434,64 +514,81 @@ final class AddAccountSheet: NSObject {
             guard let self, !self.isClosed else { return }
             switch response {
             case .success(let value):
-                let imported = intVal(value, "imported", fallback: 0)
-                let updated = intVal(value, "updated", fallback: 0)
-                let expiredCount = intVal(value, "expiredWithoutRefreshConfig", fallback: 0)
-                let skipped = value["skipped"] as? [[String: Any]] ?? []
-                let totalProcessed = imported + updated
-                if totalProcessed == 0 {
-                    let firstReason = (skipped.first?["reason"] as? String)
-                        ?? L10n.t("accounts.import.err.empty_records", fallback: "未找到任何账号记录")
-                    let msg = L10n.t(
-                        "add_account.import.none_imported",
-                        ["skipped": max(1, skipped.count), "reason": firstReason],
-                        fallback: "未能导入有效账号（跳过 \(max(1, skipped.count)) 项：\(firstReason)）"
-                    )
-                    self.fail(msg)
+                self.handleImportReply(value)
+            case .failure(let error):
+                self.fail(error.localizedDescription)
+            }
+        }
+    }
+
+    @objc func autoScanLocalAccounts() {
+        guard !isClosed, let app else { return }
+        rawFailureMessage = nil
+        status.stringValue = L10n.t("add_account.status.scanning_local", fallback: "正在扫描本机常见账号目录…")
+        status.textColor = Design.secondary
+        busy(true)
+        cancelButton.isEnabled = false
+        app.bridge.send(["command": "account_import_local_scan", "dryRun": true]) { [weak self] response in
+            guard let self, !self.isClosed else { return }
+            switch response {
+            case .success(let value):
+                let found = (value["found"] as? Bool) ?? false
+                let displayPaths = (value["displayPaths"] as? [String] ?? []).filter { !$0.isEmpty }
+                guard found, !displayPaths.isEmpty else {
+                    self.fail(L10n.t("add_account.scan.not_found", fallback: "未在本机常见目录中检测到可导入的账号文件，请手动选择文件或文件夹。"))
                     return
                 }
-                var summary = L10n.t(
-                    "add_account.import.success_summary",
-                    ["imported": imported, "updated": updated],
-                    fallback: "已成功导入 \(imported) 个新账号，更新 \(updated) 个已有账号"
-                )
-                if !skipped.isEmpty {
-                    summary += L10n.t(
-                        "add_account.import.skipped_suffix",
-                        ["skipped": skipped.count],
-                        fallback: "（已跳过 \(skipped.count) 项无效记录）"
-                    )
+                self.status.stringValue = ""
+                self.busy(false)
+                self.cancelButton.isEnabled = true
+                if let confirmHook = self.localScanConfirmHook {
+                    guard confirmHook(displayPaths) else { return }
+                    self.performLocalScanImport()
+                    return
                 }
-                self.app?.showMessage(summary)
-                self.saved()
-                if expiredCount > 0 {
-                    let noticeTitle = L10n.t("add_account.import.expired_notice_title", fallback: "部分导入账号的短期凭据已过期")
-                    let noticeBody = L10n.t(
-                        "add_account.import.expired_notice_body",
-                        ["total": totalProcessed, "expired": expiredCount],
-                        fallback: "共处理 \(totalProcessed) 个账号，其中 \(expiredCount) 个账号的短期访问令牌（access_token）已过期且本机未配置后台刷新凭据。您仍可随时切换至这些账号，启动 Antigravity 后将自动续期并更新配额。"
-                    )
-                    if let hook = self.expiredNoticeHook {
-                        self.dismiss()
-                        hook(noticeTitle, noticeBody)
-                        return
-                    } else if let hostWindow = self.app?.window {
-                        let presentNotice = {
-                            let alert = NSAlert()
-                            alert.alertStyle = .informational
-                            alert.messageText = noticeTitle
-                            alert.informativeText = noticeBody
-                            alert.addButton(withTitle: L10n.t("common.ok", fallback: "好"))
-                            alert.beginSheetModal(for: hostWindow, completionHandler: nil)
-                        }
-                        if self.window.sheetParent != nil {
-                            self.postDismissAction = presentNotice
-                        } else {
-                            DispatchQueue.main.async(execute: presentNotice)
+                let pathLines = displayPaths.map { "• \($0)" }.joined(separator: "\n")
+                let alert = NSAlert()
+                alert.alertStyle = .informational
+                alert.messageText = L10n.t("add_account.scan.confirm_title", fallback: "检测到本机可导入的账号文件")
+                alert.informativeText = L10n.t(
+                    "add_account.scan.confirm_body",
+                    ["paths": pathLines],
+                    fallback: "在以下本机目录中检测到可导入的账号数据：\n\(pathLines)\n\n是否按邮箱去重并安全合并到 GravityBox？"
+                )
+                alert.addButton(withTitle: L10n.t("add_account.scan.confirm_action", fallback: "导入账号"))
+                alert.addButton(withTitle: L10n.t("common.cancel", fallback: "取消"))
+                if self.window.sheetParent != nil {
+                    alert.beginSheetModal(for: self.window) { [weak self] resp in
+                        guard let self, resp == .alertFirstButtonReturn else { return }
+                        DispatchQueue.main.async {
+                            self.performLocalScanImport()
                         }
                     }
+                } else if alert.runModal() == .alertFirstButtonReturn {
+                    self.performLocalScanImport()
                 }
-                self.dismiss()
+            case .failure(let error):
+                self.fail(error.localizedDescription)
+            }
+        }
+    }
+
+    private func performLocalScanImport() {
+        guard !isClosed, let app else { return }
+        rawFailureMessage = nil
+        status.stringValue = L10n.t("add_account.status.importing_json", fallback: "正在从 JSON 导入账号…")
+        status.textColor = Design.secondary
+        busy(true)
+        cancelButton.isEnabled = false
+        app.bridge.send(["command": "account_import_local_scan"]) { [weak self] response in
+            guard let self, !self.isClosed else { return }
+            switch response {
+            case .success(let value):
+                if (value["found"] as? Bool) == false {
+                    self.fail(L10n.t("add_account.scan.not_found", fallback: "未在本机常见目录中检测到可导入的账号文件，请手动选择文件或文件夹。"))
+                    return
+                }
+                self.handleImportReply(value)
             case .failure(let error):
                 self.fail(error.localizedDescription)
             }
