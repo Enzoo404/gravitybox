@@ -976,7 +976,7 @@ function buildGeminiGenerationConfig(model) {
   return generationConfig;
 }
 
-export async function extractPricesWithGemini({ url, vendor, cleanText, targetModels, apiKey, model = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL, fetchImpl = fetch, nowMs = Date.now() }) {
+export async function extractPricesWithGemini({ url, vendor, cleanText, targetModels, apiKey, model = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL, fetchImpl = fetch, nowMs = Date.now(), retryBaseDelayMs = 2000 }) {
   const modelListText = targetModels
     .map((m) => `- catalogKey: "${m.key}", displayName: "${m.displayName}"`)
     .join('\n');
@@ -1015,11 +1015,13 @@ export async function extractPricesWithGemini({ url, vendor, cleanText, targetMo
         signal: AbortSignal.timeout(60_000),
       });
       if (!res.ok) {
-        const text = await res.text().catch(() => '');
+        const text = (await res.text().catch(() => '')).replace(/\s+/g, ' ').trim();
         const err = new Error(`Gemini API HTTP ${res.status}: ${text.slice(0, 200)}`);
         if (res.status === 408 || res.status === 429 || res.status >= 500) {
           lastError = err;
-          await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+          if (retryBaseDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, retryBaseDelayMs * (attempt + 1)));
+          }
           continue;
         }
         err.nonRetryable = true;
@@ -1050,7 +1052,9 @@ export async function extractPricesWithGemini({ url, vendor, cleanText, targetMo
     } catch (err) {
       lastError = err;
       if (err?.nonRetryable) throw err;
-      if (attempt < 2) await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+      if (attempt < 2 && retryBaseDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, Math.max(800, Math.floor(retryBaseDelayMs / 2)) * (attempt + 1)));
+      }
     }
   }
   throw lastError ?? new Error('Gemini API extraction failed');
@@ -2270,7 +2274,10 @@ export async function runAutoUpdatePricing(options = {}) {
     trackedOwnerUrlByKey.set(key, url);
   }
 
-  // 2. 并行拉取 Antigravity 宿主目录、官网定价页（含缓存/Gemini 提取）、LiteLLM 与 OpenRouter
+  const sanitizeSingleLine = (raw, maxLen = 64) =>
+    String(raw ?? '').replace(/\s+/g, ' ').replace(/\|/g, '/').trim().slice(0, maxLen);
+
+  // 2. 并行拉取 Antigravity 宿主目录、官网定价页、LiteLLM 与 OpenRouter（Gemini 推理后续串行，避免并发大输入触发 503 限流）
   const hostTask = (async () => {
     const hostProbeRows = [];
     const hostPageAlerts = [];
@@ -2456,59 +2463,24 @@ export async function runAutoUpdatePricing(options = {}) {
           };
         }
 
-        const extracted = await extractPricesWithGemini({
-          url: fetchUrl,
-          vendor,
-          cleanText,
-          targetModels,
-          apiKey: geminiApiKey,
-          model: geminiModel,
-          fetchImpl,
-          nowMs,
-        });
-
-        if (!extracted.pageParsedOk) {
-          return {
-            url,
-            fetchUrl,
-            vendor,
-            targetModels,
-            usageMetadata: extracted.__usageMetadata ?? null,
-            calledGemini: true,
-            alert: `[${vendor}] gemini_parse_unconfirmed: ${fetchUrl}`,
-            probeRow: `| ${vendor} | \`${res.status}\` | Parse Low Confidence | ${fetchUrl} |`,
-          };
-        }
-
-        if (extractionCache && cacheKey) {
-          extractionCache.entries[cacheKey] = {
-            url: fetchUrl,
-            model: geminiModel,
-            cachedAtMs: nowMs,
-            extracted: { pageParsedOk: true, notes: extracted.notes ?? '', models: extracted.models },
-          };
-          extractionCacheDirty = true;
-        }
-
         return {
           url,
           fetchUrl,
+          status: res.status,
           vendor,
           targetModels,
           cleanText,
-          extracted,
-          usageMetadata: extracted.__usageMetadata ?? null,
-          calledGemini: true,
-          probeRow: `| ${vendor} | \`${res.status}\` | Parsed (${extracted.models.length} models) | ${fetchUrl} |`,
+          cacheKey,
+          needsGemini: true,
         };
       } catch (err) {
-        const reason = err?.message ?? String(err);
+        const reason = sanitizeSingleLine(err?.message ?? String(err), 160);
         return {
           url,
           vendor,
           targetModels,
           alert: `[${vendor}] ${reason}: ${url}`,
-          probeRow: `| ${vendor} | \`ERR\` | ${reason.slice(0, 48)} | ${url} |`,
+          probeRow: `| ${vendor} | \`ERR\` | ${sanitizeSingleLine(reason, 64)} | ${url} |`,
         };
       }
     })
@@ -2544,12 +2516,70 @@ export async function runAutoUpdatePricing(options = {}) {
     }
   })();
 
-  const [hostOut, vendorResults, litellmOut, openrouterOut] = await Promise.all([
+  const [hostOut, fetchedVendorResults, litellmOut, openrouterOut] = await Promise.all([
     hostTask,
     vendorTasks,
     litellmTask,
     openrouterTask,
   ]);
+
+  // 仅对未命中缓存的官网页串行调用 Gemini 提取，避开突发并发大输入触发 503 限流
+  const vendorResults = [];
+  for (const item of fetchedVendorResults) {
+    if (!item.needsGemini) {
+      vendorResults.push(item);
+      continue;
+    }
+    try {
+      const extracted = await extractPricesWithGemini({
+        url: item.fetchUrl,
+        vendor: item.vendor,
+        cleanText: item.cleanText,
+        targetModels: item.targetModels,
+        apiKey: geminiApiKey,
+        model: geminiModel,
+        fetchImpl,
+        nowMs,
+        retryBaseDelayMs: fetchRetryDelayMs === 0 ? 0 : 2000,
+      });
+
+      if (!extracted.pageParsedOk) {
+        vendorResults.push({
+          ...item,
+          usageMetadata: extracted.__usageMetadata ?? null,
+          calledGemini: true,
+          alert: `[${item.vendor}] gemini_parse_unconfirmed: ${item.fetchUrl}`,
+          probeRow: `| ${item.vendor} | \`${item.status}\` | Parse Low Confidence | ${item.fetchUrl} |`,
+        });
+        continue;
+      }
+
+      if (extractionCache && item.cacheKey) {
+        extractionCache.entries[item.cacheKey] = {
+          url: item.fetchUrl,
+          model: geminiModel,
+          cachedAtMs: nowMs,
+          extracted: { pageParsedOk: true, notes: extracted.notes ?? '', models: extracted.models },
+        };
+        extractionCacheDirty = true;
+      }
+
+      vendorResults.push({
+        ...item,
+        extracted,
+        usageMetadata: extracted.__usageMetadata ?? null,
+        calledGemini: true,
+        probeRow: `| ${item.vendor} | \`${item.status}\` | Parsed (${extracted.models.length} models) | ${item.fetchUrl} |`,
+      });
+    } catch (err) {
+      const reason = sanitizeSingleLine(err?.message ?? String(err), 160);
+      vendorResults.push({
+        ...item,
+        alert: `[${item.vendor}] ${reason}: ${item.fetchUrl}`,
+        probeRow: `| ${item.vendor} | \`ERR\` | ${sanitizeSingleLine(reason, 64)} | ${item.fetchUrl} |`,
+      });
+    }
+  }
 
   const antigravityHost = hostOut.antigravityHost;
   probeRows.push(...hostOut.probeRows);
