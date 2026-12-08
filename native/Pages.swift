@@ -1484,7 +1484,7 @@ final class DashboardPage: NSObject {
         updateReadinessMatrix()
         let status = app.statusValue
         guard app.reachable else {
-            if !app.bridge.isOwnedProcessRunning {
+            if app.bridge?.isOwnedProcessRunning != true {
                 accountStatusLabel.stringValue = L10n.t("overview.status.offline")
                 accountStatusLabel.isHidden = false; accountStatusLabel.textColor = accessibleWarningColor()
             }

@@ -183,7 +183,7 @@ import Cocoa
         try checkUpdateAssetDiscovery(in: state.appendingPathComponent("update-asset-discovery"))
         let assistant = Assistant(state:state)
         assistant.configuration = try ConfigurationStore(state:state)
-        assistant.configuration.value.navigationVersion = 5
+        assistant.configuration.value.navigationVersion = 6
         assistant.configuration.value.appLanguage = "zh-Hans"
         assistant.bridge = BackendBridge(resources:state,state:state)
         assistant.reachable = true
@@ -2020,7 +2020,14 @@ import Cocoa
 
             assistant.selectPage(0); pump()
             assistant.checkForUpdatesFromMenu(); pump()
-            check(assistant.currentPage == 5 && window.activeSheetWindow == nil, "checkForUpdatesFromMenu must navigate inline to About page without opening legacy update sheet")
+            check(assistant.currentPage == 5 && window.activeSheetWindow === assistant.updateSheetController?.sheet, "checkForUpdatesFromMenu with available release must navigate to About page and directly present UpdateSheetController")
+            assistant.updateSheetController?.closeSheet(); waitForSheetDetach(on: window, description: "UpdateSheetController close after menu check")
+            let savedAvailRel = assistant.updateManager.availableRelease
+            assistant.updateManager.simulateRelease(nil)
+            assistant.selectPage(0); pump()
+            assistant.checkForUpdatesFromMenu(); pump()
+            check(assistant.currentPage == 5 && window.activeSheetWindow == nil, "checkForUpdatesFromMenu when up to date must navigate inline to About page without opening update sheet")
+            if let savedAvailRel { assistant.updateManager.simulateRelease(savedAvailRel) }
 
             if let maintSheet = assistant.preferencesController?.maintenanceSheet {
                 maintSheet.show(in: window); pump()
@@ -2029,6 +2036,27 @@ import Cocoa
                 assistant.dismissAllSheetsAndPopovers(); waitForSheetDetach(on: window, description: "dismissAllSheetsAndPopovers to detach")
                 check(window.activeSheetWindow == nil && maintSheet.cachePage.detailPopover == nil && maintSheet.cachePage.activePopoverKind == nil, "dismissAllSheetsAndPopovers must cleanly end attached modal sheets and detail popovers")
             }
+        }
+
+        // Verify navigationVersion 5 -> 6 migration (v1.3.2 5-page -> 6-page with Insights inserted at index 3)
+        do {
+            var navSettings = AppConfiguration()
+            navSettings.navigationVersion = 5
+            navSettings.lastPage = 3 // v1.3.2 Settings
+            navSettings.migrateNavigation()
+            check(navSettings.navigationVersion == 6 && navSettings.lastPage == 4, "navigationVersion 5->6 must migrate Settings lastPage 3->4")
+
+            var navAbout = AppConfiguration()
+            navAbout.navigationVersion = 5
+            navAbout.lastPage = 4 // v1.3.2 About
+            navAbout.migrateNavigation()
+            check(navAbout.navigationVersion == 6 && navAbout.lastPage == 5, "navigationVersion 5->6 must migrate About lastPage 4->5")
+
+            var navUsage = AppConfiguration()
+            navUsage.navigationVersion = 5
+            navUsage.lastPage = 2 // Usage stays 2
+            navUsage.migrateNavigation()
+            check(navUsage.navigationVersion == 6 && navUsage.lastPage == 2, "navigationVersion 5->6 must keep Usage lastPage at 2")
         }
 
         // Package D: AboutPage states and system specs
@@ -2042,64 +2070,82 @@ import Cocoa
             dmgURL: nil,
             sha256URL: nil
         )
-        assistant.updateManager.simulateDownloading(sampleRelease, progressPercent: 45, completedBytes: 18_874_368, totalBytes: 41_943_040)
+        assistant.updateManager.simulateDownloading(sampleRelease, progressPercent: 45, completedBytes: 18_874_368, totalBytes: 41_943_040, silent: false)
         aboutPage.refreshUpdateState()
-        check(aboutPage.cancelDownloadBtn.isHidden == false && aboutPage.installNowBtn.isHidden == false && aboutPage.installNowBtn.title == "查看进度" && aboutPage.updateMetaLabel.stringValue == "下载中 45%", "About page downloading state must show 查看进度, cancel button and 下载中 45%")
+        check(aboutPage.cancelDownloadBtn.isHidden && aboutPage.releaseNotesBtn.isHidden && !aboutPage.installNowBtn.isHidden && aboutPage.installNowBtn.title == "查看进度" && aboutPage.updateMetaLabel.stringValue == "下载中 45%", "About page explicit downloading state must keep single action button (查看进度), hide standalone cancelDownloadBtn, and show 下载中 45%")
+
+        assistant.updateManager.simulateDownloading(sampleRelease, progressPercent: 52, completedBytes: 21_810_380, totalBytes: 41_943_040, silent: true)
+        aboutPage.refreshUpdateState()
+        check(aboutPage.cancelDownloadBtn.isHidden && !aboutPage.installNowBtn.isHidden && aboutPage.installNowBtn.title == "查看更新", "About page silent pre-downloading state must keep single 查看更新 button")
+
+        assistant.updateManager.simulateDownloading(sampleRelease, progressPercent: 100, completedBytes: 41_943_040, totalBytes: 41_943_040, silent: false, verifying: true)
+        aboutPage.refreshUpdateState()
+        check(aboutPage.updateStatusLabel.stringValue == "正在校验 v1.1.0 安装包完整性…" && aboutPage.updateMetaLabel.isHidden, "About page verifying state must display verification status without stale percent")
 
         let fakeReadyDMG = state.appendingPathComponent("fake-ready.dmg")
         assistant.updateManager.simulateReadyToInstall(sampleRelease, dmgURL: fakeReadyDMG)
         aboutPage.refreshUpdateState()
         check(aboutPage.installNowBtn.isHidden == false && aboutPage.installNowBtn.title == "查看更新" && aboutPage.updateMetaLabel.isHidden, "About page readyToInstall state must show 查看更新 and omit redundant verified badge")
 
-        // Verify UpdateSheetController 4 states & non-intrusive Star policy (3-version cap + click-to-dismiss)
+        // Verify Apple HIG UpdateSheetController states, keyboard equivalents, focus rings & About Star persistence
         do {
             var starCfg = AppConfiguration()
-            check(starCfg.shouldShowUpdateSheetStar(forVersion: "1.3.2"), "Fresh config must allow Star CTA for v1.3.2")
+            check(starCfg.shouldShowUpdateSheetStar(forVersion: "1.3.2"), "Fresh config must retain backward-compatible star config tracking")
             check(starCfg.recordUpdateSheetStarShown(forVersion: "v1.3.2") == true, "Recording v1.3.2 exposure must return true")
             check(starCfg.recordUpdateSheetStarShown(forVersion: "1.3.2") == false, "Duplicate v1.3.2 exposure must not consume another slot")
             check(starCfg.recordUpdateSheetStarShown(forVersion: "1.3.3") == true, "Recording v1.3.3 exposure must succeed")
             check(starCfg.recordUpdateSheetStarShown(forVersion: "1.3.4") == true, "Recording v1.3.4 exposure must succeed")
             check(starCfg.shouldShowUpdateSheetStar(forVersion: "1.3.4"), "Already-shown version must stay eligible within same release")
-            check(!starCfg.shouldShowUpdateSheetStar(forVersion: "1.3.5"), "4th distinct version must auto-hide Star CTA")
+            check(!starCfg.shouldShowUpdateSheetStar(forVersion: "1.3.5"), "4th distinct version must cap stored versions")
             starCfg = AppConfiguration()
             check(starCfg.markStarPromptDismissed() == true, "Clicking Star must mark starPromptDismissed")
-            check(!starCfg.shouldShowUpdateSheetStar(forVersion: "1.3.2"), "Clicked Star must immediately hide Star CTA for all versions")
+            check(!starCfg.shouldShowUpdateSheetStar(forVersion: "1.3.2"), "Clicked Star must mark dismissed across versions")
 
             assistant.configuration.value.starPromptDismissed = false
             assistant.configuration.value.starPromptShownVersions = []
             aboutPage.refreshStarButtonAppearance()
             check(aboutPage.githubStarBtn.softAccentTint == nil && aboutPage.githubStarBtn.image != nil, "About Star button must keep neutral chrome with warm gold star icon before clicked")
 
-            // State 1: Available (not downloaded) -> pure release notes, no Star button
+            // State 1: Manual checkForUpdates(silent: false) with available release opens UpdateSheetController directly in notesAvailable
             assistant.updateManager.simulateRelease(sampleRelease)
-            assistant.presentUpdateSheet(); pump()
+            assistant.updateManager.checkForUpdates(silent: false); pump()
             let updateSheet = assistant.updateSheetController!
-            check(window.activeSheetWindow === updateSheet.sheet && updateSheet.displayMode == .notesAvailable, "Clicking sidebar/about update must open UpdateSheetController in notesAvailable mode")
+            check(window.activeSheetWindow === updateSheet.sheet && updateSheet.displayMode == .notesAvailable, "Manual checkForUpdates(silent: false) with available release must directly open UpdateSheetController in notesAvailable mode")
             check(updateSheet.notesTitleLabel.stringValue == "发现新版本" && updateSheet.notesVersionPill.title == "v1.1.0" && updateSheet.fullNotesLinkBtn.title == "完整日志 ↗", "UpdateSheet notesAvailable header must show title, version badge, and top-right 完整日志 ↗")
-            check(updateSheet.notesStarBtn.isHidden && updateSheet.notesPrimaryBtn.title == "立即更新", "Un-downloaded update notes sheet must hide Star button and show 立即更新")
+            check(updateSheet.fullNotesLinkBtn.focusRingType == .default && updateSheet.progressBackToNotesBtn.focusRingType == .default, "UpdateLinkButton must preserve system focus ring for Full Keyboard Access")
+            check(updateSheet.notesPrimaryBtn.title == "立即更新" && updateSheet.notesPrimaryBtn.keyEquivalent == "\r" && updateSheet.notesLaterBtn.keyEquivalent == "\u{1b}", "UpdateSheet notesAvailable must bind Return to primary CTA and Esc to Later")
 
-            // State 2: Downloading -> blue progress + Star button
-            assistant.updateManager.simulateDownloading(sampleRelease, progressPercent: 60, completedBytes: 25_165_824, totalBytes: 41_943_040)
+            // State 2: Silent background pre-download stays inside Notes view with inline progress strip
+            assistant.updateManager.simulateDownloading(sampleRelease, progressPercent: 48, completedBytes: 20_132_659, totalBytes: 41_943_040, silent: true)
             pump()
-            check(updateSheet.displayMode == .progressDownloading && !updateSheet.progressStarBtn.isHidden && updateSheet.progressActionBtn.title == "取消下载", "Downloading state in sheet must show progress, Star CTA and 取消下载")
-            check(assistant.configuration.value.starPromptShownVersions == ["1.1.0"], "Showing Star CTA in update sheet must record version exposure")
+            check(updateSheet.displayMode == .notesBackgroundDownloading && updateSheet.notesBgProgressPercentLabel.stringValue == "48%" && updateSheet.notesPrimaryBtn.title == "立即更新", "Silent background pre-download must keep release notes visible with inline progress strip")
 
-            // State 3: Download completed while sheet open -> progressReady with blue 已就绪 pill & 重启并安装
+            // State 3: Explicit downloading (and verifying phase) -> progress view with View Notes + Continue in Background + Cancel
+            assistant.updateManager.simulateDownloading(sampleRelease, progressPercent: 60, completedBytes: 25_165_824, totalBytes: 41_943_040, silent: false)
+            pump()
+            check(updateSheet.displayMode == .progressDownloading && !updateSheet.progressBackToNotesBtn.isHidden && !updateSheet.progressSecondaryBtn.isHidden && updateSheet.progressSecondaryBtn.title == "后台继续" && updateSheet.progressActionBtn.title == "取消下载" && updateSheet.progressActionBtn.keyEquivalent == "", "Explicit downloading state in sheet must show 查看更新内容, 后台继续, and 取消下载 without Return binding")
+
+            assistant.updateManager.simulateDownloading(sampleRelease, progressPercent: 100, completedBytes: 41_943_040, totalBytes: 41_943_040, silent: false, verifying: true)
+            pump()
+            check(updateSheet.displayMode == .progressDownloading && updateSheet.progressTitleLabel.stringValue == "正在校验 v1.1.0…" && updateSheet.progressSubtitleLabel.stringValue == "正在校验 SHA-256 与 DMG 映像完整性…", "Verifying phase in progress sheet must display verifying title and SHA-256/DMG subtitle")
+
+            // State 4: Download completed while sheet in progress flow -> progressReady with View Notes + Later (Esc) + Restart & Install (Return)
             assistant.updateManager.simulateReadyToInstall(sampleRelease, dmgURL: fakeReadyDMG)
             pump()
-            check(updateSheet.displayMode == .progressReady && !updateSheet.progressReadyPill.isHidden && updateSheet.progressActionBtn.title == "重启并安装", "Completed download in sheet must show 已就绪 pill and 重启并安装")
+            check(updateSheet.displayMode == .progressReady && !updateSheet.progressReadyPill.isHidden && !updateSheet.progressBackToNotesBtn.isHidden && !updateSheet.progressSecondaryBtn.isHidden && updateSheet.progressSecondaryBtn.title == "稍后再说" && updateSheet.progressSecondaryBtn.keyEquivalent == "\u{1b}" && updateSheet.progressActionBtn.title == "重启并安装" && updateSheet.progressActionBtn.keyEquivalent == "\r", "Completed download in progress sheet must show 已就绪 pill, 查看更新内容, 稍后再说 (Esc), and 重启并安装 (Return)")
 
-            updateSheet.closeSheet(); waitForSheetDetach(on: window, description: "UpdateSheetController close after download flow")
+            // Switching back to notes from progressReady enters notesPreDownloadedReady cleanly
+            updateSheet.switchBackToNotes(); pump()
+            check(updateSheet.displayMode == .notesPreDownloadedReady && updateSheet.notesTitleLabel.stringValue == "更新已就绪" && updateSheet.notesPrimaryBtn.title == "重启并安装" && updateSheet.notesPrimaryBtn.keyEquivalent == "\r", "Switching back to notes from progressReady must render notesPreDownloadedReady")
 
-            // State 4: Pre-downloaded silent ready -> opens directly in notesPreDownloadedReady with Star CTA + 重启并安装
-            assistant.presentUpdateSheet(); pump()
-            check(window.activeSheetWindow === updateSheet.sheet && updateSheet.displayMode == .notesPreDownloadedReady, "Opening sheet for pre-downloaded release must enter notesPreDownloadedReady")
-            check(updateSheet.notesTitleLabel.stringValue == "更新已就绪" && !updateSheet.notesStarBtn.isHidden && updateSheet.notesPrimaryBtn.title == "重启并安装", "Pre-downloaded sheet must show 更新已就绪, Star CTA, and 重启并安装")
+            // Failed state in sheet shows 重试更新 primary CTA
+            assistant.updateManager.simulateFailed("本地校验异常"); pump()
+            check(updateSheet.displayMode == .notesAvailable && updateSheet.notesPrimaryBtn.title == "重试更新" && !updateSheet.notesErrorLabel.isHidden, "Failed update state in sheet must display 重试更新 CTA and error label")
 
-            // Clicking Star permanently hides CTA in sheet and softens About Star button
+            // Clicking Star on About page softens About Star glyph
             assistant.recordStarPromptClicked(); pump()
-            check(assistant.configuration.value.starPromptDismissed == true && updateSheet.notesStarBtn.isHidden && aboutPage.githubStarBtn.softAccentTint == nil && aboutPage.githubStarBtn.image == nil, "Clicking Star must permanently hide sheet CTA and remove About Star glyph")
-            updateSheet.closeSheet(); waitForSheetDetach(on: window, description: "UpdateSheetController close after pre-downloaded verification")
+            check(assistant.configuration.value.starPromptDismissed == true && aboutPage.githubStarBtn.softAccentTint == nil && aboutPage.githubStarBtn.image == nil, "Clicking Star on About page must persist starPromptDismissed and remove About Star glyph")
+            updateSheet.closeSheet(); waitForSheetDetach(on: window, description: "UpdateSheetController close after HIG verification")
         }
 
         assistant.updateManager.simulateFailed("本地校验异常")
@@ -6366,7 +6412,7 @@ import Cocoa
             try? FileManager.default.removeItem(at: proxyUiStateDir)
             let proxyHost = Assistant(state: proxyUiStateDir)
             proxyHost.configuration = try ConfigurationStore(state: proxyUiStateDir)
-            proxyHost.configuration.value.navigationVersion = 5
+            proxyHost.configuration.value.navigationVersion = 6
             proxyHost.configuration.value.appLanguage = "zh-Hans"
             proxyHost.bridge = BackendBridge(resources: state, state: proxyUiStateDir)
             proxyHost.reachable = true

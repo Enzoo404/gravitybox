@@ -365,21 +365,31 @@ final class AboutPage: NSObject {
             releaseNotesBtn.isHidden = true
         case .downloading(let release):
             statusLine.isHidden = false
-            updateStatusIcon.image = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: nil)
-            updateStatusIcon.contentTintColor = Design.blue
-            setUpdateStatus(L10n.t("about.status.downloading", ["tag": release.tagName], fallback: "正在下载 \(release.tagName) 更新包…"), color: .labelColor)
-            if let pct = app.updateManager.downloadProgressPercent, pct > 0 {
-                updateMetaLabel.stringValue = L10n.t("about.status.downloading_progress", ["pct": pct], fallback: "下载中 \(pct)%")
+            if app.updateManager.downloadVerifying {
+                updateStatusIcon.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
+                updateStatusIcon.contentTintColor = Design.blue
+                setUpdateStatus(L10n.t("about.status.verifying", ["tag": release.tagName], fallback: "正在校验 \(release.tagName) 安装包完整性…"), color: .labelColor)
+                updateMetaLabel.stringValue = ""
+                updateMetaLabel.isHidden = true
             } else {
-                updateMetaLabel.stringValue = L10n.t("about.status.downloading_meta", fallback: "下载中")
+                updateStatusIcon.image = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: nil)
+                updateStatusIcon.contentTintColor = Design.blue
+                setUpdateStatus(L10n.t("about.status.downloading", ["tag": release.tagName], fallback: "正在下载 \(release.tagName) 更新包…"), color: .labelColor)
+                if let pct = app.updateManager.downloadProgressPercent, pct > 0 {
+                    updateMetaLabel.stringValue = L10n.t("about.status.downloading_progress", ["pct": pct], fallback: "下载中 \(pct)%")
+                } else {
+                    updateMetaLabel.stringValue = L10n.t("about.status.downloading_meta", fallback: "下载中")
+                }
+                updateMetaLabel.isHidden = false
             }
-            updateMetaLabel.isHidden = false
             checkUpdateBtn.isHidden = true
-            installNowBtn.title = L10n.t("about.view_progress", fallback: "查看进度")
+            installNowBtn.title = app.updateManager.downloadIsSilent
+                ? L10n.t("about.view_update", fallback: "查看更新")
+                : L10n.t("about.view_progress", fallback: "查看进度")
             installNowBtn.isEnabled = true
             installNowBtn.isHidden = false
-            cancelDownloadBtn.isEnabled = true
-            cancelDownloadBtn.isHidden = false
+            cancelDownloadBtn.isEnabled = false
+            cancelDownloadBtn.isHidden = true
             releaseNotesBtn.isHidden = true
         case .readyToInstall(let release, _):
             statusLine.isHidden = false

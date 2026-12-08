@@ -3002,10 +3002,10 @@ test('v1.3.1 final audit regressions: cursor fallback trim, revalue journal prot
   assert.equal(nestedRes.accounts.length, 0);
   assert.equal(nestedRes.failures.length, 0, 'auto_refresh_cancelled must not be recorded as a refresh failure');
 
-  // P2-3: MainWindow must reactively hide Star CTA in mounted modal when recordUpdateModalStarShown returns false
+  // P2-3 (updated): Star CTA has been completely removed from MainWindow update modal (kept only in About page)
   const mainWinSrc = await readFile(join(process.cwd(), 'windows/app/src/windows/MainWindow.tsx'), 'utf8');
-  assert.match(mainWinSrc, /const persisted = recordUpdateModalStarShown\(/);
-  assert.match(mainWinSrc, /if \(!persisted\) \{\s*setStarWriteFailed\(true\);\s*\}/);
+  assert.equal(mainWinSrc.includes('recordUpdateModalStarShown'), false);
+  assert.equal(mainWinSrc.includes('update.sheet.star_cta'), false);
 });
 
 test('v1.3.1 全量审计收口回归：并发刷新取消隔离、Controller 去重与模式切换、半小时时区精确补桶、Ledger 终态与 HUD/NSIS 契约', async t => {

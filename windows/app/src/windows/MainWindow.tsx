@@ -8,7 +8,6 @@ import {
   Lightbulb,
   Moon,
   Settings,
-  Star,
   Sun,
   Users,
 } from 'lucide-react';
@@ -16,7 +15,7 @@ import { BrandMark } from '../components/BrandMark';
 import { Modal } from '../components/Modal';
 import { ToastBanner } from '../components/Toast';
 import { useAppActions, useAppShell, useLiveStatus } from '../context/AppContext';
-import { formatReleaseNoteLines, recordUpdateModalStarShown, shouldShowUpdateModalStar } from '../lib/starPrompt';
+import { formatReleaseNoteLines } from '../lib/starPrompt';
 import { openExternalUrl } from '../lib/tauri';
 import type { InsightsRangeId, InsightsReportPayload, PageKey } from '../lib/types';
 import { OverviewPage } from '../pages/OverviewPage';
@@ -36,7 +35,6 @@ const NAV_ITEMS: Array<{ key: PageKey; labelKey: string; Icon: typeof LayoutGrid
   { key: 'about', labelKey: 'nav.about', Icon: Info },
 ];
 
-const REPO_URL = 'https://github.com/Enzoo404/gravitybox';
 const RELEASES_URL = 'https://github.com/Enzoo404/gravitybox/releases';
 
 export function MainWindow() {
@@ -47,7 +45,6 @@ export function MainWindow() {
     activePage,
     updateCheck,
     updateModalOpen,
-    starPromptDismissed,
     maskText,
     toast,
     confirmDialog,
@@ -58,7 +55,6 @@ export function MainWindow() {
     setActivePage,
     openUpdateModal,
     closeUpdateModal,
-    markStarClicked,
     openAntigravity,
     showToast,
     clearToast,
@@ -75,35 +71,16 @@ export function MainWindow() {
     fetchedAt: number;
   } | null>(null);
 
-  const [starWriteFailed, setStarWriteFailed] = useState(false);
   const hasAvailableUpdate = updateCheck.status === 'available' && Boolean(updateCheck.latestVersion);
   const latestTag = updateCheck.latestVersion
     ? (updateCheck.latestVersion.startsWith('v') ? updateCheck.latestVersion : `v${updateCheck.latestVersion}`)
     : '';
-  const showModalStar =
-    hasAvailableUpdate &&
-    !starWriteFailed &&
-    shouldShowUpdateModalStar(updateCheck.latestVersion, starPromptDismissed);
-
-  useEffect(() => {
-    if (updateModalOpen && showModalStar && updateCheck.latestVersion) {
-      const persisted = recordUpdateModalStarShown(updateCheck.latestVersion);
-      if (!persisted) {
-        setStarWriteFailed(true);
-      }
-    }
-  }, [updateModalOpen, showModalStar, updateCheck.latestVersion]);
 
   const openReleasePage = () => {
     const target = updateCheck.releaseUrl && updateCheck.releaseUrl.startsWith('https://github.com/')
       ? updateCheck.releaseUrl
       : RELEASES_URL;
     void openExternalUrl(target).catch((e) => showToast(String(e), true));
-  };
-
-  const openStarRepo = () => {
-    markStarClicked();
-    void openExternalUrl(REPO_URL).catch((e) => showToast(String(e), true));
   };
 
   const isConnectedByState =
@@ -397,40 +374,20 @@ export function MainWindow() {
               ))}
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-              <div>
-                {showModalStar && (
-                  <button
-                    type="button"
-                    className="gb-btn gb-btn-sm"
-                    onClick={openStarRepo}
-                    style={{
-                      background: 'var(--warning-soft)',
-                      borderColor: 'var(--warning-border)',
-                      color: 'var(--warning)',
-                      fontWeight: 500,
-                    }}
-                  >
-                    <Star size={12} fill="currentColor" />
-                    <span>{t('update.sheet.star_cta')}</span>
-                  </button>
-                )}
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                <button type="button" className="gb-btn" onClick={closeUpdateModal}>
-                  {t('update.sheet.later')}
-                </button>
-                <button
-                  type="button"
-                  className="gb-btn gb-btn-primary"
-                  onClick={() => {
-                    openReleasePage();
-                    closeUpdateModal();
-                  }}
-                >
-                  {t('update.sheet.download_on_github')}
-                </button>
-              </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="gb-btn" onClick={closeUpdateModal}>
+                {t('update.sheet.later')}
+              </button>
+              <button
+                type="button"
+                className="gb-btn gb-btn-primary"
+                onClick={() => {
+                  openReleasePage();
+                  closeUpdateModal();
+                }}
+              >
+                {t('update.sheet.download_on_github')}
+              </button>
             </div>
           </div>
         )}

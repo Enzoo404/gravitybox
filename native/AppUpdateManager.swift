@@ -47,6 +47,8 @@ final class AppUpdateManager {
     private(set) var downloadProgressPercent: Int? = nil
     private(set) var downloadCompletedBytes: Int64 = 0
     private(set) var downloadTotalBytes: Int64 = 0
+    private(set) var downloadIsSilent: Bool = false
+    private(set) var downloadVerifying: Bool = false
     var onStateChanged: (() -> Void)?
     #if NATIVE_UI_TEST
     var checkTransport: ((URLRequest, @escaping (Data?, URLResponse?, Error?) -> Void) -> Void)?
@@ -163,6 +165,8 @@ final class AppUpdateManager {
         availableRelease = release
         downloadedDMGURL = nil
         downloadProgressPercent = nil
+        downloadIsSilent = false
+        downloadVerifying = false
         if let release {
             state = .updateAvailable(release)
         } else {
@@ -172,12 +176,14 @@ final class AppUpdateManager {
         onStateChanged?()
     }
 
-    func simulateDownloading(_ release: AppReleaseInfo, progressPercent: Int? = nil, completedBytes: Int64 = 0, totalBytes: Int64 = 0) {
+    func simulateDownloading(_ release: AppReleaseInfo, progressPercent: Int? = nil, completedBytes: Int64 = 0, totalBytes: Int64 = 0, silent: Bool = false, verifying: Bool = false) {
         availableRelease = release
         downloadedDMGURL = nil
         downloadProgressPercent = progressPercent
         downloadCompletedBytes = completedBytes
         downloadTotalBytes = totalBytes
+        downloadIsSilent = silent
+        downloadVerifying = verifying
         state = .downloading(release)
         app.syncUpdatePromptControls()
         onStateChanged?()
@@ -189,6 +195,8 @@ final class AppUpdateManager {
         downloadProgressPercent = nil
         downloadCompletedBytes = 0
         downloadTotalBytes = 0
+        downloadIsSilent = false
+        downloadVerifying = false
         state = .readyToInstall(release, dmgURL)
         app.syncUpdatePromptControls()
         onStateChanged?()
@@ -196,6 +204,8 @@ final class AppUpdateManager {
 
     func simulateFailed(_ message: String) {
         downloadProgressPercent = nil
+        downloadIsSilent = false
+        downloadVerifying = false
         state = .failed(message)
         app.syncUpdatePromptControls()
         onStateChanged?()
@@ -205,6 +215,8 @@ final class AppUpdateManager {
         availableRelease = release
         downloadedDMGURL = nil
         downloadProgressPercent = nil
+        downloadIsSilent = false
+        downloadVerifying = false
         state = .installing(release)
         app.syncUpdatePromptControls()
         onStateChanged?()
@@ -213,10 +225,19 @@ final class AppUpdateManager {
 
     func checkForUpdates(silent: Bool = false) {
         guard Thread.isMainThread else { DispatchQueue.main.async { [weak self] in self?.checkForUpdates(silent: silent) }; return }
-        guard !checkInFlight, !downloadInFlight, !installationInFlight else { return }
+        if downloadInFlight {
+            if !silent && availableRelease != nil {
+                app.presentUpdateSheet()
+            }
+            return
+        }
+        guard !checkInFlight, !installationInFlight else { return }
         #if NATIVE_UI_TEST
         if checkTransport == nil {
             transition(availableRelease.map { .updateAvailable($0) } ?? .upToDate)
+            if !silent && availableRelease != nil {
+                app.presentUpdateSheet()
+            }
             return
         }
         #endif
@@ -365,6 +386,9 @@ final class AppUpdateManager {
                self.matchesVerifiedCacheRecord(for: info, file: dmg) {
                 self.downloadedDMGURL = dmg
                 self.transition(.readyToInstall(info, dmg))
+                if !silent {
+                    self.app.presentUpdateSheet()
+                }
                 return
             }
             let cached = self.cachedDMGPath(for: info.version)
@@ -372,6 +396,9 @@ final class AppUpdateManager {
             self.transition(.updateAvailable(info))
             if FileManager.default.fileExists(atPath: cached.path) || self.app.configuration.value.autoUpdateEnabled {
                 self.preDownloadRelease(info, silent: true)
+            }
+            if !silent {
+                self.app.presentUpdateSheet()
             }
           }
         }
@@ -930,6 +957,8 @@ final class AppUpdateManager {
     func preDownloadRelease(_ release: AppReleaseInfo, silent: Bool, completion: ((Result<URL, Error>) -> Void)? = nil) {
         guard !downloadInFlight else { return }
         downloadInFlight = true
+        downloadIsSilent = silent
+        downloadVerifying = false
         downloadedDMGURL = nil
         downloadProgressPercent = nil
         downloadCompletedBytes = 0
@@ -943,9 +972,20 @@ final class AppUpdateManager {
                 Task { @MainActor [weak self] in
                     guard let self, self.downloadInFlight else { return }
                     if case .downloading = self.state {
+                        self.downloadVerifying = false
                         self.downloadProgressPercent = pct
                         self.downloadCompletedBytes = max(0, completed)
                         self.downloadTotalBytes = max(0, total)
+                        self.app.syncUpdatePromptControls()
+                        self.onStateChanged?()
+                    }
+                }
+            }
+            let reportVerifying: @Sendable () -> Void = { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.downloadInFlight else { return }
+                    if case .downloading = self.state {
+                        self.downloadVerifying = true
                         self.app.syncUpdatePromptControls()
                         self.onStateChanged?()
                     }
@@ -1003,6 +1043,7 @@ final class AppUpdateManager {
                     defer { try? fm.removeItem(at: tempDMG) }
                     try await Self.downloadFileWithProgress(session: session, url: dmgURL, destination: tempDMG, onProgress: reportProgress)
                     try Task.checkCancellation()
+                    reportVerifying()
                     try UpdatePackageIntegrity.verify(tempDMG, expected: expected)
                     let verify = Process()
                     verify.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
@@ -1028,7 +1069,10 @@ final class AppUpdateManager {
             return result
             }
             let result = await withTaskCancellationHandler { await preparation.value } onCancel: { preparation.cancel() }
+                let wasSilent = self.downloadIsSilent
                 self.downloadInFlight = false
+                self.downloadIsSilent = false
+                self.downloadVerifying = false
                 self.downloadProgressPercent = nil
                 self.downloadCompletedBytes = 0
                 self.downloadTotalBytes = 0
@@ -1057,7 +1101,7 @@ final class AppUpdateManager {
                     completion?(.success(file))
                 case .failure(let error):
                     if error is CancellationError || (error as? URLError)?.code == .cancelled { self.transition(.updateAvailable(release)) }
-                    else { self.transition((silent && !shouldAutoInstall) ? .updateAvailable(release) : .failed(error.localizedDescription)) }
+                    else { self.transition((wasSilent && !shouldAutoInstall) ? .updateAvailable(release) : .failed(error.localizedDescription)) }
                     completion?(.failure(error))
                 }
         }
@@ -1080,10 +1124,19 @@ final class AppUpdateManager {
 
     func cancelDownload() {
         pendingInstallAfterDownload = false
+        downloadIsSilent = false
+        downloadVerifying = false
         downloadProgressPercent = nil
         downloadCompletedBytes = 0
         downloadTotalBytes = 0
         downloadTask?.cancel()
+    }
+
+    func demoteDownloadToBackground() {
+        guard downloadInFlight else { return }
+        downloadIsSilent = true
+        app.syncUpdatePromptControls()
+        onStateChanged?()
     }
 
     /// 显式下载并校验更新包，完成后停留在 .readyToInstall 由用户确认「重启并安装」。
@@ -1091,6 +1144,7 @@ final class AppUpdateManager {
     func downloadRelease(_ release: AppReleaseInfo) {
         guard !installationInFlight else { return }
         if downloadInFlight {
+            downloadIsSilent = false
             transition(.downloading(release))
             return
         }
@@ -1101,6 +1155,7 @@ final class AppUpdateManager {
     func installRelease(_ release: AppReleaseInfo) {
         guard !installationInFlight else { return }
         if downloadInFlight {
+            downloadIsSilent = false
             pendingInstallAfterDownload = true
             transition(.downloading(release))
             return

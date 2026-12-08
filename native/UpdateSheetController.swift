@@ -16,7 +16,7 @@ final class UpdateLinkButton: NSButton {
         self.action = action
         isBordered = false
         bezelStyle = .inline
-        focusRingType = .none
+        focusRingType = .default
         setButtonType(.momentaryChange)
         translatesAutoresizingMaskIntoConstraints = false
         setAccessibilityElement(true)
@@ -84,11 +84,51 @@ private final class UpdateProgressBar: NSView {
     }
     var indeterminate: Bool = false {
         didSet {
-            if oldValue != indeterminate { needsDisplay = true }
+            if oldValue != indeterminate {
+                syncIndeterminateAnimation()
+                needsDisplay = true
+            }
         }
+    }
+    private var indeterminatePhase: CGFloat = 0
+    private var animationTimer: Timer?
+
+    deinit {
+        animationTimer?.invalidate()
+        animationTimer = nil
     }
 
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 7) }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncIndeterminateAnimation()
+    }
+
+    private func syncIndeterminateAnimation() {
+        #if NATIVE_UI_TEST
+        animationTimer?.invalidate()
+        animationTimer = nil
+        return
+        #else
+        if indeterminate && window != nil && Design.shouldAnimate(in: self) {
+            guard animationTimer == nil else { return }
+            let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                self.indeterminatePhase += 0.028
+                if self.indeterminatePhase > 1.0 {
+                    self.indeterminatePhase -= 1.0
+                }
+                self.needsDisplay = true
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            animationTimer = timer
+        } else {
+            animationTimer?.invalidate()
+            animationTimer = nil
+        }
+        #endif
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
@@ -103,14 +143,28 @@ private final class UpdateProgressBar: NSView {
         trackColor.setFill()
         trackPath.fill()
 
-        let ratio: CGFloat = indeterminate ? 0.24 : progress
-        let fillW = ratio > 0 ? max(rect.height, rect.width * ratio) : 0
-        if fillW > 0 {
-            let fillRect = NSRect(x: rect.minX, y: rect.minY, width: min(rect.width, fillW), height: rect.height)
+        NSGraphicsContext.saveGraphicsState()
+        trackPath.addClip()
+        if indeterminate {
+            let segmentWidth = max(rect.height * 2, rect.width * 0.34)
+            let travel = rect.width + segmentWidth
+            let offsetX = Design.shouldAnimate(in: self)
+                ? (rect.minX - segmentWidth + travel * indeterminatePhase)
+                : (rect.minX + (rect.width - segmentWidth) * 0.5)
+            let fillRect = NSRect(x: offsetX, y: rect.minY, width: segmentWidth, height: rect.height)
             let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: radius, yRadius: radius)
             Design.blue.setFill()
             fillPath.fill()
+        } else {
+            let fillW = progress > 0 ? max(rect.height, rect.width * progress) : 0
+            if fillW > 0 {
+                let fillRect = NSRect(x: rect.minX, y: rect.minY, width: min(rect.width, fillW), height: rect.height)
+                let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: radius, yRadius: radius)
+                Design.blue.setFill()
+                fillPath.fill()
+            }
         }
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -140,6 +194,7 @@ private final class UpdateBulletDotView: NSView {
 final class UpdateSheetController: NSObject, NSWindowDelegate {
     static let sheetWidth: CGFloat = 452
     static let notesSheetHeight: CGFloat = 312
+    static let notesBgProgressExtraHeight: CGFloat = 34
     static let progressSheetHeight: CGFloat = 178
 
     static let starWarmTint = NSColor.systemOrange
@@ -147,6 +202,7 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
 
     enum DisplayMode: Equatable {
         case notesAvailable
+        case notesBackgroundDownloading
         case notesPreDownloadedReady
         case progressDownloading
         case progressReady
@@ -165,7 +221,6 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
     private var enteredProgressFlow = false
     private var currentRelease: AppReleaseInfo?
     private var lastRenderedLocale: String = ""
-    private var starRecordedForCurrentPresentation = false
     private var isClosed = false
 
     // Containers
@@ -178,8 +233,11 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
     let fullNotesLinkBtn = UpdateLinkButton(title: L10n.t("update.sheet.full_notes", fallback: "完整日志 ↗"), target: nil, action: #selector(openFullReleaseNotes))
     private let notesScrollView = SheetFeatheredScrollView(topFadeHeight: 12.0, bottomFadeHeight: 14.0, rampDistance: 12.0)
     private let notesBulletsStack = NSStackView()
+    private let notesBgProgressContainer = NSView()
+    let notesBgProgressLabel = text("", size: 11.5, weight: .regular, color: Design.secondary)
+    let notesBgProgressPercentLabel = text("", size: 11.5, weight: .medium, color: Design.blue)
+    private let notesBgProgressBar = UpdateProgressBar()
     let notesErrorLabel = text("", size: 11.5, weight: .medium, color: accessibleWarningColor(), wrap: true)
-    let notesStarBtn = DesignButton(title: L10n.t("update.sheet.star_cta", fallback: "点亮 Star 支持开源"), target: nil, action: #selector(openStarFromSheet))
     let notesLaterBtn = button(L10n.t("update.sheet.later", fallback: "稍后再说"), target: nil, action: #selector(closeSheet))
     let notesPrimaryBtn = button(L10n.t("about.install_now", fallback: "立即更新"), target: nil, action: #selector(handleNotesPrimaryAction))
 
@@ -190,7 +248,8 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
     let progressSubtitleLabel = text("", size: 11.5, weight: .regular, color: Design.secondary)
     private let progressBar = UpdateProgressBar()
     var progressBarView: NSView { progressBar }
-    let progressStarBtn = DesignButton(title: L10n.t("update.sheet.star_cta", fallback: "点亮 Star 支持开源"), target: nil, action: #selector(openStarFromSheet))
+    let progressBackToNotesBtn = UpdateLinkButton(title: L10n.t("update.sheet.view_notes", fallback: "查看更新内容"), target: nil, action: #selector(switchBackToNotes))
+    let progressSecondaryBtn = button(L10n.t("update.sheet.continue_background", fallback: "后台继续"), target: nil, action: #selector(handleProgressSecondaryAction))
     let progressActionBtn = button(L10n.t("about.cancel_download", fallback: "取消下载"), target: nil, action: #selector(handleProgressAction))
 
     var isShown: Bool { sheet.sheetParent != nil }
@@ -209,10 +268,9 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
         notesLaterBtn.target = self
         notesPrimaryBtn.target = self
         notesPrimaryBtn.bezelColor = Design.blue
+        progressBackToNotesBtn.target = self
+        progressSecondaryBtn.target = self
         progressActionBtn.target = self
-
-        configureStarButton(notesStarBtn)
-        configureStarButton(progressStarBtn)
 
         let surface = SheetVisualEffectView()
         buildNotesContainer()
@@ -261,23 +319,6 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
             ])
         }
         return iconBox
-    }
-
-    private func configureStarButton(_ btn: DesignButton) {
-        btn.target = self
-        btn.action = #selector(openStarFromSheet)
-        btn.bezelStyle = .rounded
-        btn.isBordered = false
-        btn.font = .systemFont(ofSize: 12, weight: .medium)
-        btn.imagePosition = .imageLeading
-        let starImg = NSImage(systemSymbolName: "star.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
-        starImg?.isTemplate = true
-        btn.image = starImg
-        btn.softAccentTint = Self.starWarmTint
-        btn.softAccentForeground = Self.starWarmForeground
-        btn.setContentHuggingPriority(.required, for: .horizontal)
-        btn.setContentCompressionResistancePriority(.required, for: .horizontal)
     }
 
     private func buildNotesContainer() {
@@ -329,11 +370,36 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
         notesCard.addSubview(notesScrollView)
         pin(notesScrollView, to: notesCard)
 
+        notesBgProgressLabel.lineBreakMode = .byTruncatingTail
+        notesBgProgressLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        notesBgProgressPercentLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        notesBgProgressPercentLabel.setContentHuggingPriority(.required, for: .horizontal)
+        notesBgProgressPercentLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let bgProgHeader = horizontal([notesBgProgressLabel, flexibleSpace(), notesBgProgressPercentLabel], spacing: 8)
+        bgProgHeader.alignment = .centerY
+        bgProgHeader.translatesAutoresizingMaskIntoConstraints = false
+        notesBgProgressBar.translatesAutoresizingMaskIntoConstraints = false
+        notesBgProgressContainer.translatesAutoresizingMaskIntoConstraints = false
+        notesBgProgressContainer.addSubview(bgProgHeader)
+        notesBgProgressContainer.addSubview(notesBgProgressBar)
+        NSLayoutConstraint.activate([
+            bgProgHeader.leadingAnchor.constraint(equalTo: notesBgProgressContainer.leadingAnchor, constant: 2),
+            bgProgHeader.trailingAnchor.constraint(equalTo: notesBgProgressContainer.trailingAnchor, constant: -2),
+            bgProgHeader.topAnchor.constraint(equalTo: notesBgProgressContainer.topAnchor),
+            notesBgProgressBar.leadingAnchor.constraint(equalTo: notesBgProgressContainer.leadingAnchor, constant: 2),
+            notesBgProgressBar.trailingAnchor.constraint(equalTo: notesBgProgressContainer.trailingAnchor, constant: -2),
+            notesBgProgressBar.topAnchor.constraint(equalTo: bgProgHeader.bottomAnchor, constant: 5),
+            notesBgProgressBar.heightAnchor.constraint(equalToConstant: 5),
+            notesBgProgressBar.bottomAnchor.constraint(equalTo: notesBgProgressContainer.bottomAnchor),
+        ])
+        notesBgProgressContainer.isHidden = true
+
         notesErrorLabel.isHidden = true
 
-        let notesBodyStack = vertical([notesCard, notesErrorLabel], spacing: 8)
+        let notesBodyStack = vertical([notesCard, notesBgProgressContainer, notesErrorLabel], spacing: 8)
         notesBodyStack.detachesHiddenViews = true
         fillWidth(notesCard, in: notesBodyStack)
+        fillWidth(notesBgProgressContainer, in: notesBodyStack)
         fillWidth(notesErrorLabel, in: notesBodyStack)
 
         notesLaterBtn.setContentHuggingPriority(.required, for: .horizontal)
@@ -341,9 +407,8 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
         let rightActions = horizontal([notesLaterBtn, notesPrimaryBtn], spacing: 8)
         rightActions.alignment = .centerY
 
-        let footerRow = horizontal([notesStarBtn, flexibleSpace(), rightActions], spacing: 10)
+        let footerRow = horizontal([flexibleSpace(), rightActions], spacing: 10)
         footerRow.alignment = .centerY
-        footerRow.detachesHiddenViews = false
 
         headerRow.translatesAutoresizingMaskIntoConstraints = false
         notesBodyStack.translatesAutoresizingMaskIntoConstraints = false
@@ -411,12 +476,19 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
         let sep = divider()
         sep.translatesAutoresizingMaskIntoConstraints = false
 
+        progressBackToNotesBtn.setContentHuggingPriority(.required, for: .horizontal)
+        progressBackToNotesBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        progressSecondaryBtn.setContentHuggingPriority(.required, for: .horizontal)
+        progressSecondaryBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         progressActionBtn.setContentHuggingPriority(.required, for: .horizontal)
         progressActionBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let progressRightActions = horizontal([progressSecondaryBtn, progressActionBtn], spacing: 8)
+        progressRightActions.alignment = .centerY
+        progressRightActions.detachesHiddenViews = true
         let footerSpacer = flexibleSpace()
         footerSpacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         footerSpacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        let footerRow = horizontal([progressStarBtn, footerSpacer, progressActionBtn], spacing: 10)
+        let footerRow = horizontal([progressBackToNotesBtn, footerSpacer, progressRightActions], spacing: 10)
         footerRow.alignment = .centerY
         footerRow.distribution = .fill
         footerRow.detachesHiddenViews = false
@@ -490,21 +562,6 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func recordStarShownIfNeeded(for version: String) {
-        guard !isClosed, !starRecordedForCurrentPresentation, let app else { return }
-        if app.configuration.value.recordUpdateSheetStarShown(forVersion: version) {
-            do {
-                try app.configuration.save()
-            } catch {
-                // Storage cannot be persisted: hide the star CTA conservatively to avoid repeating across restarts.
-                app.configuration.value.starPromptStateUnavailable = true
-                notesStarBtn.isHidden = true
-                progressStarBtn.isHidden = true
-            }
-        }
-        starRecordedForCurrentPresentation = true
-    }
-
     private static func formatByteProgress(completed: Int64, total: Int64) -> String {
         guard total > 0 else {
             return L10n.t("update.sheet.subtitle_downloading", fallback: "正在获取安装包…")
@@ -524,10 +581,11 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
             return
         }
         currentRelease = release
-        starRecordedForCurrentPresentation = false
         switch app.updateManager.state {
-        case .downloading, .installing:
+        case .installing:
             enteredProgressFlow = true
+        case .downloading:
+            enteredProgressFlow = !app.updateManager.downloadIsSilent
         default:
             enteredProgressFlow = false
         }
@@ -537,7 +595,23 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
             guard let self else { return }
             self.isClosed = true
             self.enteredProgressFlow = false
-            self.starRecordedForCurrentPresentation = false
+        }
+        syncKeyEquivalents()
+    }
+
+    private func syncKeyEquivalents() {
+        // AppKit's beginSheet resets "\r" on borderless NSButtons if set prior to sheet attachment;
+        // re-apply key equivalents both after attachment and on every state transition.
+        if !notesContainer.isHidden {
+            progressActionBtn.keyEquivalent = ""
+            progressSecondaryBtn.keyEquivalent = ""
+            notesPrimaryBtn.keyEquivalent = notesPrimaryBtn.isEnabled ? "\r" : ""
+            notesLaterBtn.keyEquivalent = "\u{1b}"
+        } else {
+            notesPrimaryBtn.keyEquivalent = ""
+            notesLaterBtn.keyEquivalent = ""
+            progressActionBtn.keyEquivalent = (displayMode == .progressReady && progressActionBtn.isEnabled) ? "\r" : ""
+            progressSecondaryBtn.keyEquivalent = progressSecondaryBtn.isHidden ? "" : "\u{1b}"
         }
     }
 
@@ -555,10 +629,10 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
             populateBullets(for: release)
         }
 
-        let visible = isShown || willBeVisible
-        let allowStar = app.configuration.value.shouldShowUpdateSheetStar(forVersion: release.version)
         notesErrorLabel.isHidden = true
         notesErrorLabel.stringValue = ""
+        notesBgProgressContainer.isHidden = true
+        notesBgProgressBar.indeterminate = false
 
         let targetHeight: CGFloat
         switch app.updateManager.state {
@@ -570,7 +644,6 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
             notesTitleLabel.stringValue = L10n.t("update.sheet.title_available", fallback: "发现新版本")
             notesVersionPill.title = rel.tagName
             fullNotesLinkBtn.title = L10n.t("update.sheet.full_notes", fallback: "完整日志 ↗")
-            notesStarBtn.isHidden = true
             notesLaterBtn.title = L10n.t("update.sheet.later", fallback: "稍后再说")
             notesPrimaryBtn.title = L10n.t("about.install_now", fallback: "立即更新")
             notesPrimaryBtn.isEnabled = true
@@ -588,9 +661,11 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
                 progressSubtitleLabel.stringValue = L10n.t("update.sheet.subtitle_ready", fallback: "点击重启后将自动完成安装")
                 progressBar.indeterminate = false
                 progressBar.progress = 1.0
-                progressStarBtn.title = L10n.t("update.sheet.star_cta", fallback: "点亮 Star 支持开源")
-                progressStarBtn.isHidden = !allowStar
-                if allowStar && visible { recordStarShownIfNeeded(for: rel.version) }
+                progressBackToNotesBtn.title = L10n.t("update.sheet.view_notes", fallback: "查看更新内容")
+                progressBackToNotesBtn.isHidden = false
+                progressSecondaryBtn.title = L10n.t("update.sheet.later", fallback: "稍后再说")
+                progressSecondaryBtn.isEnabled = true
+                progressSecondaryBtn.isHidden = false
                 progressActionBtn.title = L10n.t("update.sheet.restart_install", fallback: "重启并安装")
                 progressActionBtn.bezelColor = Design.blue
                 progressActionBtn.isEnabled = true
@@ -602,9 +677,6 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
                 notesTitleLabel.stringValue = L10n.t("update.sheet.title_ready", fallback: "更新已就绪")
                 notesVersionPill.title = rel.tagName
                 fullNotesLinkBtn.title = L10n.t("update.sheet.full_notes", fallback: "完整日志 ↗")
-                notesStarBtn.title = L10n.t("update.sheet.star_cta", fallback: "点亮 Star 支持开源")
-                notesStarBtn.isHidden = !allowStar
-                if allowStar && visible { recordStarShownIfNeeded(for: rel.version) }
                 notesLaterBtn.title = L10n.t("update.sheet.later", fallback: "稍后再说")
                 notesPrimaryBtn.title = L10n.t("update.sheet.restart_install", fallback: "重启并安装")
                 notesPrimaryBtn.isEnabled = true
@@ -612,34 +684,74 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
             }
 
         case .downloading(let rel):
-            enteredProgressFlow = true
-            displayMode = .progressDownloading
-            notesContainer.isHidden = true
-            progressContainer.isHidden = false
-            progressTitleLabel.stringValue = L10n.t("update.sheet.title_downloading", ["tag": rel.tagName], fallback: "正在下载 \(rel.tagName)…")
-            progressReadyPill.isHidden = true
-            if let pct = app.updateManager.downloadProgressPercent, pct > 0 {
-                progressPercentLabel.stringValue = "\(pct)%"
-                progressPercentLabel.isHidden = false
-                progressBar.indeterminate = false
-                progressBar.progress = CGFloat(pct) / 100.0
+            if !enteredProgressFlow && app.updateManager.downloadIsSilent {
+                displayMode = .notesBackgroundDownloading
+                notesContainer.isHidden = false
+                progressContainer.isHidden = true
+                notesTitleLabel.stringValue = L10n.t("update.sheet.title_available", fallback: "发现新版本")
+                notesVersionPill.title = rel.tagName
+                fullNotesLinkBtn.title = L10n.t("update.sheet.full_notes", fallback: "完整日志 ↗")
+                notesBgProgressContainer.isHidden = false
+                if app.updateManager.downloadVerifying {
+                    notesBgProgressLabel.stringValue = L10n.t("update.sheet.bg_verifying", fallback: "正在校验安装包完整性…")
+                    notesBgProgressPercentLabel.stringValue = ""
+                    notesBgProgressPercentLabel.isHidden = true
+                    notesBgProgressBar.indeterminate = true
+                } else if let pct = app.updateManager.downloadProgressPercent, pct > 0 {
+                    notesBgProgressLabel.stringValue = L10n.t("update.sheet.bg_downloading", fallback: "后台正在预下载安装包…")
+                    notesBgProgressPercentLabel.stringValue = "\(pct)%"
+                    notesBgProgressPercentLabel.isHidden = false
+                    notesBgProgressBar.indeterminate = false
+                    notesBgProgressBar.progress = CGFloat(pct) / 100.0
+                } else {
+                    notesBgProgressLabel.stringValue = L10n.t("update.sheet.bg_fetching", fallback: "后台正在准备安装包…")
+                    notesBgProgressPercentLabel.stringValue = ""
+                    notesBgProgressPercentLabel.isHidden = true
+                    notesBgProgressBar.indeterminate = true
+                }
+                notesLaterBtn.title = L10n.t("update.sheet.later", fallback: "稍后再说")
+                notesPrimaryBtn.title = L10n.t("about.install_now", fallback: "立即更新")
+                notesPrimaryBtn.isEnabled = true
+                targetHeight = Self.notesSheetHeight + Self.notesBgProgressExtraHeight
             } else {
-                progressPercentLabel.stringValue = ""
-                progressPercentLabel.isHidden = true
-                progressBar.indeterminate = true
-                progressBar.progress = 0.2
+                enteredProgressFlow = true
+                displayMode = .progressDownloading
+                notesContainer.isHidden = true
+                progressContainer.isHidden = false
+                progressReadyPill.isHidden = true
+                if app.updateManager.downloadVerifying {
+                    progressTitleLabel.stringValue = L10n.t("update.sheet.title_verifying", ["tag": rel.tagName], fallback: "正在校验 \(rel.tagName)…")
+                    progressPercentLabel.stringValue = ""
+                    progressPercentLabel.isHidden = true
+                    progressBar.indeterminate = true
+                    progressSubtitleLabel.stringValue = L10n.t("update.sheet.subtitle_verifying", fallback: "正在校验 SHA-256 与 DMG 映像完整性…")
+                } else {
+                    progressTitleLabel.stringValue = L10n.t("update.sheet.title_downloading", ["tag": rel.tagName], fallback: "正在下载 \(rel.tagName)…")
+                    if let pct = app.updateManager.downloadProgressPercent, pct > 0 {
+                        progressPercentLabel.stringValue = "\(pct)%"
+                        progressPercentLabel.isHidden = false
+                        progressBar.indeterminate = false
+                        progressBar.progress = CGFloat(pct) / 100.0
+                    } else {
+                        progressPercentLabel.stringValue = ""
+                        progressPercentLabel.isHidden = true
+                        progressBar.indeterminate = true
+                    }
+                    progressSubtitleLabel.stringValue = Self.formatByteProgress(
+                        completed: app.updateManager.downloadCompletedBytes,
+                        total: app.updateManager.downloadTotalBytes
+                    )
+                }
+                progressBackToNotesBtn.title = L10n.t("update.sheet.view_notes", fallback: "查看更新内容")
+                progressBackToNotesBtn.isHidden = false
+                progressSecondaryBtn.title = L10n.t("update.sheet.continue_background", fallback: "后台继续")
+                progressSecondaryBtn.isEnabled = true
+                progressSecondaryBtn.isHidden = false
+                progressActionBtn.title = L10n.t("about.cancel_download", fallback: "取消下载")
+                progressActionBtn.bezelColor = nil
+                progressActionBtn.isEnabled = true
+                targetHeight = Self.progressSheetHeight
             }
-            progressSubtitleLabel.stringValue = Self.formatByteProgress(
-                completed: app.updateManager.downloadCompletedBytes,
-                total: app.updateManager.downloadTotalBytes
-            )
-            progressStarBtn.title = L10n.t("update.sheet.star_cta", fallback: "点亮 Star 支持开源")
-            progressStarBtn.isHidden = !allowStar
-            if allowStar && visible { recordStarShownIfNeeded(for: rel.version) }
-            progressActionBtn.title = L10n.t("about.cancel_download", fallback: "取消下载")
-            progressActionBtn.bezelColor = nil
-            progressActionBtn.isEnabled = true
-            targetHeight = Self.progressSheetHeight
 
         case .installing(let rel):
             enteredProgressFlow = true
@@ -652,7 +764,8 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
             progressSubtitleLabel.stringValue = L10n.t("update.sheet.subtitle_installing", fallback: "正在替换应用并准备重启…")
             progressBar.indeterminate = false
             progressBar.progress = 1.0
-            progressStarBtn.isHidden = true
+            progressBackToNotesBtn.isHidden = true
+            progressSecondaryBtn.isHidden = true
             progressActionBtn.title = L10n.t("about.installing_btn", fallback: "正在安装…")
             progressActionBtn.bezelColor = Design.blue
             progressActionBtn.isEnabled = false
@@ -666,11 +779,10 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
             notesTitleLabel.stringValue = L10n.t("update.sheet.title_available", fallback: "发现新版本")
             notesVersionPill.title = release.tagName
             fullNotesLinkBtn.title = L10n.t("update.sheet.full_notes", fallback: "完整日志 ↗")
-            notesStarBtn.isHidden = true
             notesErrorLabel.stringValue = message
             notesErrorLabel.isHidden = message.isEmpty
             notesLaterBtn.title = L10n.t("update.sheet.later", fallback: "稍后再说")
-            notesPrimaryBtn.title = L10n.t("about.install_now", fallback: "立即更新")
+            notesPrimaryBtn.title = L10n.t("update.sheet.retry", fallback: "重试更新")
             notesPrimaryBtn.isEnabled = true
             let errorExtraHeight: CGFloat
             if message.isEmpty {
@@ -688,6 +800,8 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
             if isShown { closeSheet() }
             return
         }
+
+        syncKeyEquivalents()
 
         let desiredSize = NSSize(width: Self.sheetWidth, height: targetHeight)
         if abs(sheet.contentRect(forFrameRect: sheet.frame).height - targetHeight) > 1 {
@@ -716,6 +830,30 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
             app.updateManager.downloadRelease(release)
             refreshState()
         }
+    }
+
+    @objc func handleProgressSecondaryAction() {
+        guard !isClosed, let app else {
+            closeSheet()
+            return
+        }
+        switch app.updateManager.state {
+        case .downloading:
+            app.updateManager.demoteDownloadToBackground()
+            closeSheet()
+        default:
+            closeSheet()
+        }
+    }
+
+    @objc func switchBackToNotes() {
+        guard !isClosed else { return }
+        if let app, case .installing = app.updateManager.state { return }
+        if let app, case .downloading = app.updateManager.state {
+            app.updateManager.demoteDownloadToBackground()
+        }
+        enteredProgressFlow = false
+        refreshState()
     }
 
     @objc func handleProgressAction() {
@@ -748,13 +886,6 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
         }
     }
 
-    @objc func openStarFromSheet() {
-        guard !isClosed else { return }
-        app?.recordStarPromptClicked()
-        NSWorkspace.shared.open(AboutPage.repositoryPageURL)
-        refreshState(animatedResize: false)
-    }
-
     @objc func closeSheet() {
         if let app, case .installing = app.updateManager.state {
             #if !NATIVE_UI_TEST
@@ -763,6 +894,8 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
             return
         }
         isClosed = true
+        notesBgProgressBar.indeterminate = false
+        progressBar.indeterminate = false
         sheet.sheetParent?.endSheet(sheet)
     }
 

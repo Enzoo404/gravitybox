@@ -402,7 +402,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
             self.reachable = false; self.failPendingQuotaRefresh(message); self.updateViews()
             self.scheduleSelfHealingRestart(reason: message)
         }
-        if configuration.value.navigationVersion != 5 {
+        if configuration.value.navigationVersion != 6 {
             configuration.value.migrateNavigation(); try? configuration.save()
         }
         syncUsageFilterScopeFromConfiguration()

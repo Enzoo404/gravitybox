@@ -740,6 +740,9 @@ export function AppProvider({
             changelog: res.changelog ?? null,
             checkedAt,
           });
+          if (!opts?.silent && hasApplicableWindowsUpdate) {
+            setUpdateModalOpen(true);
+          }
         } else {
           const errMsg = res?.error || t('about.status.failed', { message: t('common.unknown') });
           if (!opts?.silent) {

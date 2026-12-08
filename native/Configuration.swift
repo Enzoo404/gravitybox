@@ -176,20 +176,23 @@ struct AppConfiguration: Codable {
     }
 
     mutating func migrateNavigation() {
-        guard navigationVersion != 5 else { return }
-        if navigationVersion == 4 {
-            // 5-page (0:总览,1:账号,2:用量,3:缓存,4:设置) -> 4-page (0:总览,1:账号,2:用量,3:设置)
-            lastPage = [0: 0, 1: 1, 2: 2, 3: 3, 4: 3][lastPage] ?? 0
+        guard navigationVersion != 6 else { return }
+        if navigationVersion == 5 {
+            // 5-page (0:总览,1:账号,2:用量,3:设置,4:关于) -> 6-page (0:总览,1:账号,2:用量,3:洞察,4:设置,5:关于)
+            lastPage = [0: 0, 1: 1, 2: 2, 3: 4, 4: 5][lastPage] ?? 0
+        } else if navigationVersion == 4 {
+            // 5-page (0:总览,1:账号,2:用量,3:缓存,4:设置) -> 6-page (0:总览,1:账号,2:用量,3:洞察,4:设置,5:关于)
+            lastPage = [0: 0, 1: 1, 2: 2, 3: 4, 4: 4][lastPage] ?? 0
         } else if navigationVersion == 3 {
-            // 4-page (0:总览,1:账号,2:用量,3:设置) -> 4-page (0:总览,1:账号,2:用量,3:设置)
-            lastPage = min(3, max(0, lastPage))
+            // 4-page (0:总览,1:账号,2:用量,3:设置) -> 6-page (0:总览,1:账号,2:用量,3:洞察,4:设置,5:关于)
+            lastPage = [0: 0, 1: 1, 2: 2, 3: 4][lastPage] ?? 0
         } else if navigationVersion == 2 {
-            // 5-page (0:总览,1:账号,2:用量,3:汉化,4:设置) -> 4-page (0:总览,1:账号,2:用量,3:设置)
-            lastPage = [0: 0, 1: 1, 2: 2, 3: 3, 4: 3][lastPage] ?? 0
+            // 5-page (0:总览,1:账号,2:用量,3:汉化,4:设置) -> 6-page (0:总览,1:账号,2:用量,3:洞察,4:设置,5:关于)
+            lastPage = [0: 0, 1: 1, 2: 2, 3: 4, 4: 4][lastPage] ?? 0
         } else {
-            lastPage = [0: 0, 1: 1, 2: 3, 3: 3, 4: 3][lastPage] ?? 0
+            lastPage = [0: 0, 1: 1, 2: 4, 3: 4, 4: 4][lastPage] ?? 0
         }
-        navigationVersion = 5
+        navigationVersion = 6
     }
 }
 

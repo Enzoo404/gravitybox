@@ -1770,6 +1770,7 @@ extension Assistant {
     }
 
     func presentUpdateSheet() {
+        guard configuration != nil, bridge != nil else { return }
         guard updateManager.availableRelease != nil else {
             checkForUpdatesFromMenu()
             return
