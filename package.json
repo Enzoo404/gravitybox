@@ -1,6 +1,6 @@
 {
   "name": "gravitybox",
-  "version": "1.3.2",
+  "version": "1.4.0",
   "private": true,
   "type": "module",
   "description": "GravityBox: Cross-platform companion for Google Antigravity — In-IDE Telemetry HUD, dual-window quotas, safe local account switching, and zero-patch bilingual UI",

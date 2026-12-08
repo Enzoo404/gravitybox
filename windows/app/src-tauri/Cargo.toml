@@ -1,6 +1,6 @@
 [package]
 name = "gravitybox-desktop"
-version = "1.3.2"
+version = "1.4.0"
 description = "GravityBox for Windows — Antigravity Companion"
 authors = ["Enzoo404"]
 license = "MIT"

@@ -43,7 +43,7 @@ body:
     attributes:
       label: "GravityBox Version / GravityBox 版本"
       description: "Check Settings → About in GravityBox. / 可在主控制台左侧栏「关于」中查看。"
-      placeholder: "e.g. 1.3.2"
+      placeholder: "e.g. 1.4.0"
     validations:
       required: true
 

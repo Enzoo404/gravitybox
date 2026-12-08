@@ -30,7 +30,7 @@ All accounts, emails, paths, quotas, and token metrics are generated from isolat
 | **Main · Accounts** | `macos/en-accounts.png` / `macos/en-dark-accounts.png` | `macos/accounts.png` / `macos/dark-accounts.png` | `2200×1520` |
 | **Main · Usage** | `macos/en-usage.png` / `macos/en-dark-usage.png` | `macos/usage.png` / `macos/dark-usage.png` | `2200×1520` |
 | **Main · Settings** | `macos/en-settings.png` / `macos/en-dark-settings.png` | `macos/settings.png` / `macos/dark-settings.png` | `2200×1520` |
-| **Main · About** (`about.png`, `v1.3.2`) | `macos/en-about.png` / `macos/en-dark-about.png` | `macos/about.png` / `macos/dark-about.png` | `2200×1520` |
+| **Main · About** (`about.png`, `v1.4.0`) | `macos/en-about.png` / `macos/en-dark-about.png` | `macos/about.png` / `macos/dark-about.png` | `2200×1520` |
 | **Menu Bar · Usage** | `macos/en-menubar.png` / `macos/en-dark-menubar.png` | `macos/menubar.png` / `macos/dark-menubar.png` | `848×1284` |
 | **Menu Bar · Quota** | `macos/en-menubar-quota.png` / `macos/en-dark-menubar-quota.png` | `macos/menubar-quota.png` / `macos/dark-menubar-quota.png` | `848×1000` |
 | **Menu Bar · Accounts** | `macos/en-menubar-accounts.png` / `macos/en-dark-menubar-accounts.png` | `macos/menubar-accounts.png` / `macos/dark-menubar-accounts.png` | `848×700` |
@@ -45,7 +45,7 @@ All accounts, emails, paths, quotas, and token metrics are generated from isolat
 | **Main · Accounts** | `windows/en-accounts.png` / `windows/en-dark-accounts.png` | `windows/accounts.png` / `windows/dark-accounts.png` | `2200×1520` |
 | **Main · Usage** | `windows/en-usage.png` / `windows/en-dark-usage.png` | `windows/usage.png` / `windows/dark-usage.png` | `2200×1520` |
 | **Main · Settings** | `windows/en-settings.png` / `windows/en-dark-settings.png` | `windows/settings.png` / `windows/dark-settings.png` | `2200×1520` |
-| **Main · About** (`v1.3.2`) | `windows/en-about.png` / `windows/en-dark-about.png` | `windows/about.png` / `windows/dark-about.png` | `2200×1520` |
+| **Main · About** (`v1.4.0`) | `windows/en-about.png` / `windows/en-dark-about.png` | `windows/about.png` / `windows/dark-about.png` | `2200×1520` |
 | **System Tray · Usage** | `windows/en-tray.png` / `windows/en-dark-tray.png` | `windows/tray.png` / `windows/dark-tray.png` | `848×1080` |
 | **System Tray · Quota** | `windows/en-tray-quota.png` / `windows/en-dark-tray-quota.png` | `windows/tray-quota.png` / `windows/dark-tray-quota.png` | `848×1080` |
 | **System Tray · Accounts** | `windows/en-tray-accounts.png` / `windows/en-dark-tray-accounts.png` | `windows/tray-accounts.png` / `windows/dark-tray-accounts.png` | `848×1080` |

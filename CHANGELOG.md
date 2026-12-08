@@ -4,6 +4,14 @@
 
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本 (Semantic Versioning)](https://semver.org/lang/zh-CN/)。
 
+## [1.4.0] - Unreleased
+
+### Added
+- **双端「洞察（Insights）」与年度回顾剧场（Year in Review / Replay 3.0）**：在主控制台新增第 6 导航页「洞察」（`navigationVersion` 5→6 平滑迁移既有 `lastPage`），提供三层 Bento 洞察卡片、深度详情弹窗、8 屏年度回顾剧场翻页及 3:4 / 9:16 / 长图 / PDF 品牌海报离线渲染导出（macOS AppKit 与 Windows Tauri/React 双端同步）。
+
+### Changed
+- **双端 Apple HIG 更新弹窗与关于页交互重构（macOS / Windows）**：主动点击「检查更新」查到新版时直接弹出更新内容卡片，后台静默检查保持零打扰；macOS 后台自动预下载期间保留更新要点视图并内嵌轻量进度条，彻底移除双端更新弹窗内的 Star 引导；补齐流动不确定进度条、SHA-256/DMG 校验阶段提示、进度态显式「查看更新内容 / 后台继续 / 稍后再说」按钮、失败态「重试更新」文案、标准 `Return` / `Esc` 快捷键与全键盘焦点环；macOS「关于」页右侧全状态收敛为单一操作按钮。
+
 ## [1.3.2] - 2026-12-07
 
 ### Added
@@ -353,7 +361,8 @@
 ### Fixed
 - **Native UI**：保持菜单栏状态图标在不同翻译开关状态下的不透明度一致（`b9921e8`，已包含于 1.0.0）。
 
-[Unreleased]: https://github.com/Enzoo404/gravitybox/compare/v1.3.2...HEAD
+[Unreleased]: https://github.com/Enzoo404/gravitybox/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Enzoo404/gravitybox/compare/v1.3.2...v1.4.0
 [1.3.2]: https://github.com/Enzoo404/gravitybox/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/Enzoo404/gravitybox/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/Enzoo404/gravitybox/compare/v1.2.2...v1.3.0

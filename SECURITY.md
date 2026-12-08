@@ -10,10 +10,11 @@ Security updates and patches are provided for the latest stable minor release se
 
 | Version | Supported |
 | :--- | :--- |
-| `1.3.x` | :white_check_mark: Supported (current release series) |
-| `1.2.x` | :warning: Upgrade to `1.3.x` recommended |
-| `1.1.x` | :warning: Upgrade to `1.3.x` recommended |
-| `1.0.x` | :warning: Upgrade to `1.3.x` recommended |
+| `1.4.x` | :white_check_mark: Supported (current release series) |
+| `1.3.x` | :warning: Upgrade to `1.4.x` recommended |
+| `1.2.x` | :warning: Upgrade to `1.4.x` recommended |
+| `1.1.x` | :warning: Upgrade to `1.4.x` recommended |
+| `1.0.x` | :warning: Upgrade to `1.4.x` recommended |
 | `< 1.0.0` | :x: Unsupported (please upgrade to the latest release) |
 
 ---
