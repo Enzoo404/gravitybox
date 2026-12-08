@@ -3499,7 +3499,13 @@ export class InsightsAccumulator {
                 to: buildShortModelName(primaryShift.to_display_name),
                 delta: primaryShift.delta_pp,
               })
-            : this.t('insights.model_mix.summary', { count: entries.length, share: primary.share_pct }))
+            : topModels[1]
+              ? this.t('insights.model_mix.summary_runner_up', {
+                  count: entries.length,
+                  second: topModels[1].short_name || topModels[1].display_name,
+                  share: Math.round(topModels[1].share_pct),
+                })
+              : this.t('insights.model_mix.summary', { count: entries.length, share: primary.share_pct }))
         : this.t('insights.common.no_data'),
       badge,
       metrics,
@@ -4289,7 +4295,7 @@ export class InsightsAccumulator {
     }
 
     const badge = medianTtftSec !== null
-      ? this.t('insights.token_velocity.badge_ttft', { ttft: medianTtftSec })
+      ? this.t('insights.token_velocity.badge_ttft', { ttft: `${round1(medianTtftSec)}s` })
       : avgTps !== null
         ? this.t('insights.token_velocity.badge_samples', { count: globalSpeed.speed_sample_count })
         : this.t('insights.token_velocity.badge_empty');
@@ -4362,21 +4368,17 @@ export class InsightsAccumulator {
         : '';
     const summaryLine = avgTps !== null
       ? (fastestModel?.avg_tps != null
-          ? this.t(
-              medianTtftSec !== null ? 'insights.token_velocity.summary_fastest_ttft' : 'insights.token_velocity.summary_fastest',
-              {
-                model: fastestModel.display_name,
-                tps: fastestModel.avg_tps,
-                ttft: medianTtftSec !== null ? `${medianTtftSec}s` : '—',
-              },
-            )
+          ? this.t('insights.token_velocity.summary_fastest', {
+              model: fastestModel.display_name,
+              tps: fastestModel.avg_tps,
+            })
           : this.t('insights.token_velocity.summary', {
-              ttft: medianTtftSec !== null ? `${medianTtftSec}s` : '—',
+              ttft: medianTtftSec !== null ? `${round1(medianTtftSec)}s` : '—',
               samples: globalSpeed.speed_sample_count,
             }))
       : medianTtftSec !== null
         ? this.t('insights.token_velocity.summary_ttft_only', {
-            ttft: `${medianTtftSec}s`,
+            ttft: `${round1(medianTtftSec)}s`,
             samples: this.globalTtftHist.count,
           })
         : this.t('insights.token_velocity.no_samples');
@@ -4671,11 +4673,17 @@ export class InsightsAccumulator {
       headline_value: totalSessions > 0 ? `${avgTurns}` : '—',
       headline_unit: totalSessions > 0 ? this.t('insights.session_depth.steps_per_session_unit') : '',
       summary_line: totalSessions > 0 && longest
-        ? this.t('insights.session_depth.summary_peak', {
-            sessions: totalSessions,
-            median: medianTurns,
-            maxSteps: longest.turns,
-          })
+        ? (showSsh
+            ? this.t('insights.session_depth.summary_peak', {
+                sessions: totalSessions,
+                median: medianTurns,
+                maxSteps: longest.turns,
+              })
+            : this.t('insights.session_depth.summary_deep_peak', {
+                sessions: totalSessions,
+                deepPct: Math.round(deepPlusLongPct),
+                maxSteps: longest.turns,
+              }))
         : this.t('insights.common.no_data'),
       badge,
       metrics,

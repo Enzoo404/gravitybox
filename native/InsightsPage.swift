@@ -1,16 +1,16 @@
 import Cocoa
 import QuartzCore
 
-// MARK: - Bespoke Apple-Grade Micro-Visual Canvas for 8 Insight Bento Cards
+// MARK: - Bespoke Apple-Grade Micro-Visual Canvas for 8 Insight Bento Cards (Pure Graphics, Single-Line Footer Rhythm)
 final class InsightCardVisualView: NSView {
     enum Mode {
         case empty
         case smoothCurve(values: [Double], tint: NSColor, roughIndices: Set<Int>)
-        case compressionBar(grossUsd: Double, netUsd: Double, savedUsd: Double, savePct: Double, unpriced: Bool)
-        case segmentedMix(segments: [(label: String, share: Double, color: NSColor)])
-        case promptBulletBar(cachedPct: Double, writePct: Double, uncachedPct: Double, hitRatePct: Double, baselinePct: Double)
+        case compressionBar(grossUsd: Double, netUsd: Double, savedUsd: Double, unpriced: Bool)
+        case segmentedMix(segments: [(share: Double, color: NSColor)])
+        case promptBulletBar(cachedPct: Double, writePct: Double, uncachedPct: Double, hitRatePct: Double)
         case hourlyPulse(values: [Double], peakHour: Int?, tint: NSColor)
-        case depthAndEnv(segments: [(Double, NSColor)], localPct: Double, sshPct: Double, hasSsh: Bool)
+        case depthAndEnv(segments: [(Double, NSColor)])
         case samplingProgress(current: Int, target: Int, tint: NSColor)
         case traitPills(traits: [String], tint: NSColor)
         case miniRadar(scores: [Double], tint: NSColor, calibrating: Bool)
@@ -46,16 +46,6 @@ final class InsightCardVisualView: NSView {
             )
             path.curve(to: p2, controlPoint1: cp1, controlPoint2: cp2)
         }
-    }
-
-    private static func formatMicroUsd(_ val: Double) -> String {
-        if val >= 1000 {
-            let fmt = NumberFormatter()
-            fmt.numberStyle = .decimal
-            fmt.maximumFractionDigits = 0
-            return "$\(fmt.string(from: NSNumber(value: round(val))) ?? String(format: "%.0f", val))"
-        }
-        return val >= 10 ? String(format: "$%.1f", val) : String(format: "$%.2f", val)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -113,13 +103,13 @@ final class InsightCardVisualView: NSView {
                 }
             }
 
-        case .compressionBar(let grossUsd, let netUsd, let savedUsd, let savePct, let unpriced):
+        case .compressionBar(let grossUsd, let netUsd, let savedUsd, let unpriced):
             if unpriced || grossUsd <= 0.0001 {
                 drawEmptyLine()
                 return
             }
             let barH: CGFloat = 10
-            let barY = bounds.height - barH - 4
+            let barY = round((bounds.height - barH) / 2.0)
             let trackRect = NSRect(x: 0, y: barY, width: bounds.width, height: barH)
             let trackPath = NSBezierPath(roundedRect: trackRect, xRadius: 5, yRadius: 5)
             Design.track.setFill()
@@ -138,41 +128,16 @@ final class InsightCardVisualView: NSView {
             let gap: CGFloat = (netW > 0 && savedFrac > 0.005) ? 1.5 : 0
             let savedW = max(0, bounds.width * savedFrac - gap)
             if savedW > 0.5 {
-                Design.GlassIconTone.emerald.color.withAlphaComponent(0.76).setFill()
+                Design.GlassIconTone.emerald.color.withAlphaComponent(0.78).setFill()
                 NSRect(x: netW + gap, y: barY, width: savedW, height: barH).fill()
             }
             NSGraphicsContext.restoreGraphicsState()
 
-            let leftAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium),
-                .foregroundColor: Design.secondary
-            ]
-            let rightAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold),
-                .foregroundColor: Design.GlassIconTone.emerald.color
-            ]
-            let leftText = L10n.t(
-                "insights.ui.micro.gross_to_net",
-                ["gross": Self.formatMicroUsd(grossUsd), "net": Self.formatMicroUsd(netUsd)],
-                fallback: "\(Self.formatMicroUsd(grossUsd)) → \(Self.formatMicroUsd(netUsd))"
-            ) as NSString
-            let rightText = (savePct > 0.05 ? String(format: "-%.1f%%", savePct) : "") as NSString
-            let rightW = rightText.length > 0 ? rightText.size(withAttributes: rightAttrs).width : 0
-            let maxLeftW = max(40, bounds.width - (rightW > 0 ? rightW + 8 : 0))
-            let leftPara = NSMutableParagraphStyle()
-            leftPara.lineBreakMode = .byTruncatingTail
-            var clippedLeftAttrs = leftAttrs
-            clippedLeftAttrs[.paragraphStyle] = leftPara
-            leftText.draw(in: NSRect(x: 0, y: 2, width: maxLeftW, height: 15), withAttributes: clippedLeftAttrs)
-            if rightW > 0 {
-                rightText.draw(at: NSPoint(x: bounds.width - rightW, y: 2.5), withAttributes: rightAttrs)
-            }
-
         case .segmentedMix(let segments):
             guard !segments.isEmpty else { drawEmptyLine(); return }
-            let barH: CGFloat = 9
-            let barY = bounds.height - barH - 5
-            let trackPath = NSBezierPath(roundedRect: NSRect(x: 0, y: barY, width: bounds.width, height: barH), xRadius: 4.5, yRadius: 4.5)
+            let barH: CGFloat = 10
+            let barY = round((bounds.height - barH) / 2.0)
+            let trackPath = NSBezierPath(roundedRect: NSRect(x: 0, y: barY, width: bounds.width, height: barH), xRadius: 5, yRadius: 5)
             Design.track.setFill()
             trackPath.fill()
 
@@ -188,41 +153,9 @@ final class InsightCardVisualView: NSView {
             }
             NSGraphicsContext.restoreGraphicsState()
 
-            var lx: CGFloat = 0
-            let ly: CGFloat = 3
-            let nameAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 10.5, weight: .medium),
-                .foregroundColor: Design.secondary
-            ]
-            let pctAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold),
-                .foregroundColor: NSColor.labelColor
-            ]
-            for seg in segments.prefix(3) {
-                let nameStr = seg.label as NSString
-                let pctStr = String(format: "%.0f%%", seg.share) as NSString
-                let nw = nameStr.size(withAttributes: nameAttrs).width
-                let pw = pctStr.size(withAttributes: pctAttrs).width
-                let itemW = 9 + nw + 4 + pw + 10
-                if lx + itemW > bounds.width + 4 && lx > 0 { break }
-                seg.color.setFill()
-                NSBezierPath(ovalIn: NSRect(x: lx, y: ly + 3.5, width: 6, height: 6)).fill()
-                let availNameW = max(24, bounds.width - lx - 9 - pw - 6)
-                if nw <= availNameW {
-                    nameStr.draw(at: NSPoint(x: lx + 9, y: ly), withAttributes: nameAttrs)
-                    pctStr.draw(at: NSPoint(x: lx + 9 + nw + 4, y: ly), withAttributes: pctAttrs)
-                } else {
-                    let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail
-                    var clipped = nameAttrs; clipped[.paragraphStyle] = p
-                    nameStr.draw(in: NSRect(x: lx + 9, y: ly, width: availNameW, height: 14), withAttributes: clipped)
-                    pctStr.draw(at: NSPoint(x: lx + 9 + availNameW + 4, y: ly), withAttributes: pctAttrs)
-                }
-                lx += itemW
-            }
-
-        case .promptBulletBar(let cachedPct, let writePct, let uncachedPct, let hitRatePct, let baselinePct):
+        case .promptBulletBar(let cachedPct, let writePct, let uncachedPct, let hitRatePct):
             let barH: CGFloat = 10
-            let barY = bounds.height - barH - 4
+            let barY = round((bounds.height - barH) / 2.0)
             let trackPath = NSBezierPath(roundedRect: NSRect(x: 0, y: barY, width: bounds.width, height: barH), xRadius: 5, yRadius: 5)
             Design.track.setFill()
             trackPath.fill()
@@ -238,7 +171,7 @@ final class InsightCardVisualView: NSView {
             let segs: [(Double, NSColor)] = [
                 (cShare, Design.GlassIconTone.teal.color),
                 (wShare, Design.GlassIconTone.amber.color.withAlphaComponent(0.85)),
-                (uShare, Design.GlassIconTone.slate.color.withAlphaComponent(0.38))
+                (uShare, Design.GlassIconTone.slate.color.withAlphaComponent(0.36))
             ]
             for (idx, seg) in segs.enumerated() where seg.0 > 0.1 {
                 let sw = bounds.width * CGFloat(seg.0 / 100.0)
@@ -248,33 +181,6 @@ final class InsightCardVisualView: NSView {
                 cx += sw
             }
             NSGraphicsContext.restoreGraphicsState()
-
-            let baseFrac = CGFloat(max(0, min(100, baselinePct))) / 100.0
-            let tickX = bounds.width * baseFrac
-            NSColor.labelColor.withAlphaComponent(0.68).setFill()
-            NSRect(x: tickX - 0.75, y: barY - 2, width: 1.5, height: barH + 4).fill()
-
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium),
-                .foregroundColor: Design.secondary
-            ]
-            let baseAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold),
-                .foregroundColor: Design.GlassIconTone.teal.color
-            ]
-            ("0%" as NSString).draw(at: NSPoint(x: 0, y: 3), withAttributes: attrs)
-            let endText = "100%" as NSString
-            let endW = endText.size(withAttributes: attrs).width
-            endText.draw(at: NSPoint(x: bounds.width - endW, y: 3), withAttributes: attrs)
-
-            let fullTarget = L10n.t("insights.ui.micro.cache_target_full", fallback: "75% 高复用基线 ▲")
-            let shortTarget = L10n.t("insights.ui.micro.cache_target_short", fallback: "75% 基线 ▲")
-            let fullW = (fullTarget as NSString).size(withAttributes: baseAttrs).width
-            let chosenStr = (bounds.width >= 290 && fullW + endW + 46 < bounds.width) ? fullTarget : shortTarget
-            let bText = chosenStr as NSString
-            let bW = bText.size(withAttributes: baseAttrs).width
-            let maxLabelX = max(24, bounds.width - endW - bW - 8)
-            bText.draw(at: NSPoint(x: max(24, min(maxLabelX, tickX - bW / 2)), y: 3), withAttributes: baseAttrs)
 
         case .hourlyPulse(let values, let peakHour, let tint):
             guard !values.isEmpty else { drawEmptyLine(); return }
@@ -296,10 +202,10 @@ final class InsightCardVisualView: NSView {
                 NSBezierPath(roundedRect: NSRect(x: x, y: 1, width: bw, height: bh), xRadius: bw / 2, yRadius: bw / 2).fill()
             }
 
-        case .depthAndEnv(let segments, let localPct, let sshPct, let hasSsh):
-            let barH: CGFloat = 9
-            let barY = bounds.height - barH - 4
-            let trackPath = NSBezierPath(roundedRect: NSRect(x: 0, y: barY, width: bounds.width, height: barH), xRadius: 4.5, yRadius: 4.5)
+        case .depthAndEnv(let segments):
+            let barH: CGFloat = 10
+            let barY = round((bounds.height - barH) / 2.0)
+            let trackPath = NSBezierPath(roundedRect: NSRect(x: 0, y: barY, width: bounds.width, height: barH), xRadius: 5, yRadius: 5)
             Design.track.setFill()
             trackPath.fill()
             if !segments.isEmpty {
@@ -315,62 +221,10 @@ final class InsightCardVisualView: NSView {
                 }
                 NSGraphicsContext.restoreGraphicsState()
             }
-            let activeSsh = hasSsh && sshPct > 0.05
-            if activeSsh {
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium),
-                    .foregroundColor: Design.secondary
-                ]
-                let localLabel = L10n.t("insights.ui.micro.local", fallback: "本机")
-                let sshLabel = L10n.t("insights.ui.micro.ssh_remote", fallback: "SSH 远端")
-                let leftTxt = "\(localLabel) \(Int(round(localPct)))%" as NSString
-                leftTxt.draw(at: NSPoint(x: 0, y: 3), withAttributes: attrs)
-                let rightTxt = "\(sshLabel) \(Int(round(sshPct)))%" as NSString
-                let rAttrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold),
-                    .foregroundColor: Design.purple
-                ]
-                rightTxt.draw(at: NSPoint(x: bounds.width - rightTxt.size(withAttributes: rAttrs).width, y: 3), withAttributes: rAttrs)
-            } else if !segments.isEmpty {
-                let shortPct = segments.indices.contains(0) ? segments[0].0 : 0
-                let medPct = segments.indices.contains(1) ? segments[1].0 : 0
-                let deepPct = (segments.indices.contains(2) ? segments[2].0 : 0) + (segments.indices.contains(3) ? segments[3].0 : 0)
-                let c0 = segments.indices.contains(0) ? segments[0].1 : Design.purple.withAlphaComponent(0.28)
-                let c1 = segments.indices.contains(1) ? segments[1].1 : Design.purple.withAlphaComponent(0.54)
-                let c2 = segments.indices.contains(3) ? segments[3].1 : Design.purple
-                let legendItems: [(String, Double, NSColor)] = [
-                    (L10n.t("insights.ui.micro.short_turns", fallback: "短问"), shortPct, c0),
-                    (L10n.t("insights.ui.micro.medium_turns", fallback: "常规"), medPct, c1),
-                    (L10n.t("insights.ui.micro.deep_turns", fallback: "深潜"), deepPct, c2)
-                ]
-                let nameAttrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: 10.5, weight: .medium),
-                    .foregroundColor: Design.secondary
-                ]
-                let pctAttrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold),
-                    .foregroundColor: NSColor.labelColor
-                ]
-                var lx: CGFloat = 0
-                let ly: CGFloat = 3
-                for item in legendItems {
-                    let nStr = item.0 as NSString
-                    let pStr = String(format: "%.0f%%", item.1) as NSString
-                    let nw = nStr.size(withAttributes: nameAttrs).width
-                    let pw = pStr.size(withAttributes: pctAttrs).width
-                    let itemW = 9 + nw + 4 + pw + 10
-                    if lx + itemW > bounds.width + 4 && lx > 0 { break }
-                    item.2.setFill()
-                    NSBezierPath(ovalIn: NSRect(x: lx, y: ly + 3.5, width: 6, height: 6)).fill()
-                    nStr.draw(at: NSPoint(x: lx + 9, y: ly), withAttributes: nameAttrs)
-                    pStr.draw(at: NSPoint(x: lx + 9 + nw + 4, y: ly), withAttributes: pctAttrs)
-                    lx += itemW
-                }
-            }
 
         case .samplingProgress(let current, let target, let tint):
             let barH: CGFloat = 8
-            let barY = bounds.height - barH - 6
+            let barY = round((bounds.height - barH) / 2.0)
             let segCount = max(2, target)
             let segGap: CGFloat = 6
             let segW = (bounds.width - segGap * CGFloat(segCount - 1)) / CGFloat(segCount)
@@ -380,26 +234,6 @@ final class InsightCardVisualView: NSView {
                 (filled ? tint.withAlphaComponent(0.88) : Design.track).setFill()
                 NSBezierPath(roundedRect: NSRect(x: x, y: barY, width: segW, height: barH), xRadius: 4, yRadius: 4).fill()
             }
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium),
-                .foregroundColor: Design.secondary
-            ]
-            let leftFull = L10n.t("insights.ui.micro.quota_auto_sample", fallback: "单周期消耗 ≥10% 自动采样") as NSString
-            let rightFull = L10n.t("insights.ui.micro.quota_unlock_at", ["count": "\(target)"], fallback: "满 \(target) 周期解锁曲线") as NSString
-            let lfW = leftFull.size(withAttributes: attrs).width
-            let rfW = rightFull.size(withAttributes: attrs).width
-            let leftStr: NSString
-            let rightStr: NSString
-            if lfW + rfW + 10 <= bounds.width {
-                leftStr = leftFull
-                rightStr = rightFull
-            } else {
-                leftStr = L10n.t("insights.ui.micro.quota_auto_sample_short", fallback: "≥10% 自动采样") as NSString
-                rightStr = L10n.t("insights.ui.micro.quota_unlock_short", ["count": "\(target)"], fallback: "满 \(target) 解锁") as NSString
-            }
-            leftStr.draw(at: NSPoint(x: 0, y: 3), withAttributes: attrs)
-            let rw = rightStr.size(withAttributes: attrs).width
-            rightStr.draw(at: NSPoint(x: max(0, bounds.width - rw), y: 3), withAttributes: attrs)
 
         case .traitPills(let traits, _):
             guard !traits.isEmpty else { drawEmptyLine(); return }
@@ -499,48 +333,94 @@ final class InsightCardVisualView: NSView {
     }
 }
 
-// MARK: - Clickable Apple-Minimalist Insight Bento Tile Card (Appearance-Aware + Accessible + Spotlight)
+// MARK: - Clickable Apple-Minimalist Insight Bento Tile Card (Appearance-Aware + Accessible + 120Hz Micro-Elevation + Skeleton)
 final class InsightTileCardView: DesignCardBox {
     enum LayoutStyle {
         case spotlightProfile
-        case spotlightWide
         case standard
+    }
+
+    private enum BadgeAppearance {
+        case neutral
+        case subtleTint
+        case warning
     }
 
     let cardId: String
     let layoutStyle: LayoutStyle
     private let tint: NSColor
     private var activeBadgeTint: NSColor
+    private var badgeAppearance: BadgeAppearance = .neutral
     var onSelect: ((String) -> Void)?
 
-    private let iconBadge = NSView()
-    private let iconImageView = NSImageView()
     private let titleLabel = text("", size: 13.5, weight: .semibold)
     private let badgePill = NSView()
-    private let badgeLabel = text("", size: 10.5, weight: .semibold)
+    private let badgeLabel = text("", size: 10.5, weight: .medium)
     private let chevronView = NSImageView()
-    private let headlineLabel = text("—", size: 23, weight: .bold)
-    private let unitLabel = text("", size: 11.5, weight: .semibold)
+    private let headlineLabel = text("—", size: 22.5, weight: .bold)
+    private let unitLabel = text("", size: 11.5, weight: .medium)
     private let visualView = InsightCardVisualView()
     private let miniRadarView = InsightCardVisualView()
     private let summaryLabel = text("", size: 11.5, color: Design.secondary, wrap: false)
-    private var trackingArea: NSTrackingArea?
-    private var hovered = false {
-        didSet {
-            guard oldValue != hovered else { return }
-            refreshDynamicAppearanceColors()
-            needsDisplay = true
-        }
-    }
+    private let contentStack: NSStackView
 
-    override var acceptsFirstResponder: Bool { true }
+    private var trackingArea: NSTrackingArea?
+    private let hoverMotion = DesignMotion()
+    private let pressMotion = DesignMotion()
+    private var hoverProgress: CGFloat = 0
+    private var pressProgress: CGFloat = 0
+    private var hovered = false
+    private var pressed = false
+    private(set) var isSkeleton = false
+
+    override var acceptsFirstResponder: Bool { !isSkeleton }
     override var focusRingMaskBounds: NSRect { bounds }
 
-    init(cardId: String, symbolName: String, tint: NSColor, layoutStyle: LayoutStyle = .standard) {
+    private static let semanticUnitCardIds: Set<String> = ["compute_value", "cache_hit"]
+    private static let subtleTintBadgeCardIds: Set<String> = ["compute_value", "cache_hit"]
+
+    init(cardId: String, tint: NSColor, layoutStyle: LayoutStyle = .standard) {
         self.cardId = cardId
         self.layoutStyle = layoutStyle
         self.tint = tint
         self.activeBadgeTint = tint
+
+        let topRow = horizontal([titleLabel, flexibleSpace(), badgePill, chevronView], spacing: 6)
+        topRow.alignment = .centerY
+        topRow.detachesHiddenViews = true
+
+        let kpiRow = horizontal([headlineLabel, unitLabel, flexibleSpace()], spacing: 6)
+        kpiRow.alignment = .lastBaseline
+        kpiRow.detachesHiddenViews = true
+
+        if layoutStyle == .spotlightProfile {
+            miniRadarView.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                miniRadarView.widthAnchor.constraint(equalToConstant: 54),
+                miniRadarView.heightAnchor.constraint(equalToConstant: 54)
+            ])
+            visualView.translatesAutoresizingMaskIntoConstraints = false
+            visualView.heightAnchor.constraint(equalToConstant: 22).isActive = true
+
+            let rightDetail = vertical([kpiRow, visualView], spacing: 7)
+            for child in rightDetail.arrangedSubviews { fillWidth(child, in: rightDetail) }
+            let heroBody = horizontal([miniRadarView, rightDetail], spacing: 12)
+            heroBody.alignment = .centerY
+            rightDetail.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+            self.contentStack = vertical([topRow, heroBody, summaryLabel], spacing: 10)
+            self.contentStack.setCustomSpacing(10, after: topRow)
+            self.contentStack.setCustomSpacing(10, after: heroBody)
+        } else {
+            visualView.translatesAutoresizingMaskIntoConstraints = false
+            visualView.heightAnchor.constraint(equalToConstant: 32).isActive = true
+
+            self.contentStack = vertical([topRow, kpiRow, visualView, summaryLabel], spacing: 10)
+            self.contentStack.setCustomSpacing(10, after: topRow)
+            self.contentStack.setCustomSpacing(10, after: kpiRow)
+            self.contentStack.setCustomSpacing(10, after: visualView)
+        }
+
         super.init(frame: .zero)
         boxType = .custom
         titlePosition = .noTitle
@@ -555,36 +435,16 @@ final class InsightTileCardView: DesignCardBox {
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
 
-        iconBadge.wantsLayer = true
-        iconBadge.layer?.cornerRadius = 7.5
-        iconBadge.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            iconBadge.widthAnchor.constraint(equalToConstant: 25),
-            iconBadge.heightAnchor.constraint(equalToConstant: 25)
-        ])
-
-        if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)) {
-            img.isTemplate = true
-            iconImageView.image = img
-        }
-        iconImageView.contentTintColor = tint
-        iconImageView.translatesAutoresizingMaskIntoConstraints = false
-        iconBadge.addSubview(iconImageView)
-        NSLayoutConstraint.activate([
-            iconImageView.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
-            iconImageView.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor)
-        ])
-
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.maximumNumberOfLines = 1
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         badgePill.wantsLayer = true
         badgePill.layer?.cornerRadius = 9.5
+        badgePill.layer?.borderWidth = 0.5
         badgePill.translatesAutoresizingMaskIntoConstraints = false
-        badgePill.widthAnchor.constraint(lessThanOrEqualToConstant: 108).isActive = true
-        badgeLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        badgePill.widthAnchor.constraint(lessThanOrEqualToConstant: 136).isActive = true
+        badgeLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
         badgeLabel.lineBreakMode = .byTruncatingTail
         badgeLabel.maximumNumberOfLines = 1
         badgeLabel.setContentHuggingPriority(.required, for: .horizontal)
@@ -604,19 +464,22 @@ final class InsightTileCardView: DesignCardBox {
             chev.isTemplate = true
             chevronView.image = chev
         }
-        chevronView.contentTintColor = Design.secondary.withAlphaComponent(0.75)
+        chevronView.wantsLayer = true
+        chevronView.contentTintColor = Design.secondary.withAlphaComponent(0.55)
         chevronView.translatesAutoresizingMaskIntoConstraints = false
         chevronView.setContentHuggingPriority(.required, for: .horizontal)
         chevronView.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         headlineLabel.font = cardId == "dev_profile"
-            ? .systemFont(ofSize: 20, weight: .bold)
-            : .monospacedDigitSystemFont(ofSize: layoutStyle == .spotlightWide ? 24 : 22.5, weight: .bold)
+            ? .systemFont(ofSize: 19.5, weight: .bold)
+            : .monospacedDigitSystemFont(ofSize: 22.5, weight: .bold)
         headlineLabel.lineBreakMode = .byTruncatingTail
         headlineLabel.maximumNumberOfLines = 1
         headlineLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        unitLabel.textColor = tint
+        unitLabel.font = Self.semanticUnitCardIds.contains(cardId)
+            ? .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+            : .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
         unitLabel.lineBreakMode = .byTruncatingTail
         unitLabel.maximumNumberOfLines = 1
         unitLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -626,44 +489,9 @@ final class InsightTileCardView: DesignCardBox {
         summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         summaryLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let topRow = horizontal([iconBadge, titleLabel, flexibleSpace(), badgePill, chevronView], spacing: 7)
-        topRow.alignment = .centerY
-        topRow.detachesHiddenViews = true
+        heightAnchor.constraint(greaterThanOrEqualToConstant: 148).isActive = true
 
-        let kpiRow = horizontal([headlineLabel, unitLabel, flexibleSpace()], spacing: 6)
-        kpiRow.alignment = .lastBaseline
-        kpiRow.detachesHiddenViews = true
-
-        let contentStack: NSStackView
-        if layoutStyle == .spotlightProfile {
-            miniRadarView.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                miniRadarView.widthAnchor.constraint(equalToConstant: 60),
-                miniRadarView.heightAnchor.constraint(equalToConstant: 60)
-            ])
-            visualView.translatesAutoresizingMaskIntoConstraints = false
-            visualView.heightAnchor.constraint(equalToConstant: 24).isActive = true
-
-            let rightDetail = vertical([kpiRow, visualView], spacing: 7)
-            for child in rightDetail.arrangedSubviews { fillWidth(child, in: rightDetail) }
-            let heroBody = horizontal([miniRadarView, rightDetail], spacing: 12)
-            heroBody.alignment = .centerY
-            rightDetail.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-            contentStack = vertical([topRow, heroBody, summaryLabel], spacing: 10)
-            contentStack.setCustomSpacing(10, after: topRow)
-            contentStack.setCustomSpacing(10, after: heroBody)
-            heightAnchor.constraint(greaterThanOrEqualToConstant: 164).isActive = true
-        } else {
-            visualView.translatesAutoresizingMaskIntoConstraints = false
-            visualView.heightAnchor.constraint(equalToConstant: layoutStyle == .spotlightWide ? 44 : 40).isActive = true
-
-            contentStack = vertical([topRow, kpiRow, visualView, summaryLabel], spacing: 9)
-            contentStack.setCustomSpacing(layoutStyle == .spotlightWide ? 12 : 9, after: kpiRow)
-            contentStack.setCustomSpacing(layoutStyle == .spotlightWide ? 10 : 8, after: visualView)
-            heightAnchor.constraint(greaterThanOrEqualToConstant: layoutStyle == .spotlightWide ? 164 : 150).isActive = true
-        }
-
+        contentStack.wantsLayer = true
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         for child in contentStack.arrangedSubviews { fillWidth(child, in: contentStack) }
 
@@ -681,14 +509,131 @@ final class InsightTileCardView: DesignCardBox {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        hoverMotion.cancel()
+        pressMotion.cancel()
+    }
+
+    func setSkeleton(_ skeleton: Bool, animated: Bool = true) {
+        guard isSkeleton != skeleton else { return }
+        isSkeleton = skeleton
+        contentStack.isHidden = skeleton
+        if skeleton {
+            hovered = false
+            pressed = false
+            hoverMotion.cancel()
+            pressMotion.cancel()
+            hoverProgress = 0
+            pressProgress = 0
+            applyInteractiveVisualState()
+        } else if animated && DesignMotion.defaultShouldAnimate(in: self) {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.16
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            contentStack.layer?.add(fade, forKey: "gb-insight-reveal")
+        }
+        window?.invalidateCursorRects(for: self)
+        needsDisplay = true
+    }
+
+    private func centerTransform(scale: CGFloat, translateY: CGFloat) -> CATransform3D {
+        guard bounds.width > 1, bounds.height > 1 else { return CATransform3DIdentity }
+        let cx = bounds.midX
+        let cy = bounds.midY
+        var t = CATransform3DIdentity
+        t = CATransform3DTranslate(t, cx, cy + translateY, 0)
+        t = CATransform3DScale(t, scale, scale, 1.0)
+        t = CATransform3DTranslate(t, -cx, -cy, 0)
+        return t
+    }
+
+    private func applyInteractiveVisualState() {
+        let hp = max(0, min(1, hoverProgress))
+        let pp = max(0, min(1, pressProgress))
+        let shouldScale = DesignMotion.defaultShouldAnimate(in: self) && !isSkeleton
+        let scale: CGFloat = shouldScale ? (1.0 + 0.006 * hp - 0.014 * pp) : 1.0
+        let liftY: CGFloat = shouldScale ? (0.75 * hp - 0.5 * pp) : 0.0
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if abs(scale - 1.0) < 0.0001 && abs(liftY) < 0.01 {
+            layer?.transform = CATransform3DIdentity
+        } else {
+            layer?.transform = centerTransform(scale: scale, translateY: liftY)
+        }
+        if let layer {
+            let baseOpacity: Float = isDark ? 0.24 : 0.075
+            let hoverOpacityBoost: Float = isDark ? 0.14 : 0.065
+            layer.shadowOpacity = baseOpacity + hoverOpacityBoost * Float(hp * (1.0 - 0.45 * pp))
+            layer.shadowRadius = 7.0 + 5.0 * hp * (1.0 - 0.4 * pp)
+            layer.shadowOffset = CGSize(width: 0, height: -(2.0 + 1.5 * hp * (1.0 - 0.4 * pp)))
+        }
+        let chevShift: CGFloat = shouldScale ? (2.0 * hp) : 0.0
+        chevronView.layer?.transform = chevShift > 0.01
+            ? CATransform3DMakeTranslation(chevShift, 0, 0)
+            : CATransform3DIdentity
+        CATransaction.commit()
+
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            borderWidth = 0.5
+            if hp > 0.02 && !isSkeleton {
+                let borderAlpha: CGFloat = (isDark ? 0.34 : 0.26) * hp
+                borderColor = tint.withAlphaComponent(borderAlpha)
+            } else {
+                borderColor = Design.border
+            }
+            chevronView.contentTintColor = Design.secondary.withAlphaComponent(0.52 + 0.38 * hp)
+        }
+        needsDisplay = true
+    }
+
     private func refreshDynamicAppearanceColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            iconBadge.layer?.backgroundColor = tint.withAlphaComponent(0.13).cgColor
-            badgePill.layer?.backgroundColor = activeBadgeTint.withAlphaComponent(0.13).cgColor
-            badgeLabel.textColor = activeBadgeTint
-            borderWidth = hovered ? 1.0 : 0.5
-            borderColor = hovered ? tint.withAlphaComponent(0.45) : Design.border
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            switch badgeAppearance {
+            case .warning:
+                badgePill.layer?.backgroundColor = activeBadgeTint.withAlphaComponent(isDark ? 0.16 : 0.11).cgColor
+                badgePill.layer?.borderColor = activeBadgeTint.withAlphaComponent(isDark ? 0.32 : 0.24).cgColor
+                badgeLabel.textColor = activeBadgeTint
+            case .subtleTint:
+                badgePill.layer?.backgroundColor = activeBadgeTint.withAlphaComponent(isDark ? 0.13 : 0.09).cgColor
+                badgePill.layer?.borderColor = activeBadgeTint.withAlphaComponent(isDark ? 0.24 : 0.18).cgColor
+                badgeLabel.textColor = activeBadgeTint.withAlphaComponent(isDark ? 0.95 : 0.88)
+            case .neutral:
+                badgePill.layer?.backgroundColor = Design.subcard.cgColor
+                badgePill.layer?.borderColor = Design.border.cgColor
+                badgeLabel.textColor = Design.secondary
+            }
+
+            if Self.semanticUnitCardIds.contains(cardId) {
+                unitLabel.textColor = tint.withAlphaComponent(isDark ? 0.92 : 0.86)
+            } else {
+                unitLabel.textColor = Design.secondary
+            }
             fillColor = Design.card
+        }
+        applyInteractiveVisualState()
+    }
+
+    override func layout() {
+        super.layout()
+        if hoverProgress > 0.001 || pressProgress > 0.001 {
+            applyInteractiveVisualState()
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            hoverMotion.cancel()
+            pressMotion.cancel()
+            hovered = false
+            pressed = false
+            hoverProgress = 0
+            pressProgress = 0
+            applyInteractiveVisualState()
         }
     }
 
@@ -700,17 +645,39 @@ final class InsightTileCardView: DesignCardBox {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        if layoutStyle == .spotlightProfile {
-            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let washRect = NSRect(x: 0, y: bounds.height * 0.52, width: bounds.width, height: bounds.height * 0.48)
-            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: cornerRadius, yRadius: cornerRadius)
-            NSGraphicsContext.saveGraphicsState()
-            path.addClip()
-            NSGradient(
-                starting: tint.withAlphaComponent(isDark ? 0.085 : 0.045),
-                ending: tint.withAlphaComponent(0.0)
-            )?.draw(in: washRect, angle: 270)
-            NSGraphicsContext.restoreGraphicsState()
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+
+        if isSkeleton {
+            let skelColor = isDark
+                ? NSColor.white.withAlphaComponent(0.07)
+                : NSColor.black.withAlphaComponent(0.055)
+            skelColor.setFill()
+            let insetX: CGFloat = 16
+            let contentW = max(60, bounds.width - insetX * 2)
+            // Top title + pill
+            NSBezierPath(roundedRect: NSRect(x: insetX, y: bounds.height - 28, width: min(76, contentW * 0.34), height: 12), xRadius: 6, yRadius: 6).fill()
+            NSBezierPath(roundedRect: NSRect(x: bounds.width - insetX - 50, y: bounds.height - 29, width: 42, height: 14), xRadius: 7, yRadius: 7).fill()
+            // KPI / radar body
+            if layoutStyle == .spotlightProfile {
+                NSBezierPath(ovalIn: NSRect(x: insetX, y: bounds.height - 96, width: 52, height: 52)).fill()
+                NSBezierPath(roundedRect: NSRect(x: insetX + 64, y: bounds.height - 64, width: min(124, contentW - 70), height: 18), xRadius: 6, yRadius: 6).fill()
+                NSBezierPath(roundedRect: NSRect(x: insetX + 64, y: bounds.height - 90, width: min(96, contentW - 70), height: 16), xRadius: 8, yRadius: 8).fill()
+            } else {
+                NSBezierPath(roundedRect: NSRect(x: insetX, y: bounds.height - 64, width: min(108, contentW * 0.45), height: 20), xRadius: 6, yRadius: 6).fill()
+                NSBezierPath(roundedRect: NSRect(x: insetX, y: 44, width: contentW, height: 10), xRadius: 5, yRadius: 5).fill()
+            }
+            // Single-line summary
+            NSBezierPath(roundedRect: NSRect(x: insetX, y: 16, width: contentW * 0.68, height: 10), xRadius: 5, yRadius: 5).fill()
+            return
+        }
+
+        if hoverProgress > 0.005 {
+            let hoverRect = bounds.insetBy(dx: 0.5, dy: 0.5)
+            let hoverPath = NSBezierPath(roundedRect: hoverRect, xRadius: cornerRadius, yRadius: cornerRadius)
+            (isDark
+                ? NSColor.white.withAlphaComponent(0.026 * hoverProgress)
+                : NSColor.white.withAlphaComponent(0.22 * hoverProgress)).setFill()
+            hoverPath.fill()
         }
     }
 
@@ -719,12 +686,13 @@ final class InsightTileCardView: DesignCardBox {
     }
 
     override func accessibilityPerformPress() -> Bool {
+        guard !isSkeleton else { return false }
         onSelect?(cardId)
         return true
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 36 || event.keyCode == 49 { // Return or Space
+        if !isSkeleton && (event.keyCode == 36 || event.keyCode == 49) { // Return or Space
             onSelect?(cardId)
             return
         }
@@ -751,6 +719,7 @@ final class InsightTileCardView: DesignCardBox {
 
         var badgeText = (card["badge"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var badgeTone = tint
+        var appearance: BadgeAppearance = Self.subtleTintBadgeCardIds.contains(cardId) ? .subtleTint : .neutral
 
         if cardId == "session_depth" {
             let env = data["environment_share"] as? [String: Any] ?? [:]
@@ -764,16 +733,19 @@ final class InsightTileCardView: DesignCardBox {
             if status != "ready" {
                 badgeText = L10n.t("insights.ui.status.collecting", fallback: "积攒样本中")
                 badgeTone = Design.GlassIconTone.amber.color
+                appearance = .warning
             }
         } else if cardId == "dev_profile" {
             let status = data["status"] as? String ?? "ready"
             if status == "calibrating" {
                 badgeText = L10n.t("insights.ui.status.calibrating", fallback: "校准中")
                 badgeTone = Design.GlassIconTone.amber.color
+                appearance = .warning
             }
         }
 
         activeBadgeTint = badgeTone
+        badgeAppearance = appearance
         badgeLabel.stringValue = badgeText
         badgePill.isHidden = badgeText.isEmpty
         refreshDynamicAppearanceColors()
@@ -785,7 +757,6 @@ final class InsightTileCardView: DesignCardBox {
             var grossUsd = doubleVal(data, "total_gross_usd")
             var netUsd = doubleVal(data, "total_usd")
             var savedUsd = doubleVal(data, "total_cache_saved_usd")
-            let savePct = doubleVal(data, "cache_save_pct")
             if grossUsd <= 0 && (netUsd > 0 || savedUsd > 0) {
                 grossUsd = netUsd + max(0, savedUsd)
             }
@@ -794,25 +765,22 @@ final class InsightTileCardView: DesignCardBox {
                 savedUsd = buckets.reduce(0.0) { $0 + doubleVal($1, "cache_saved_usd") }
                 grossUsd = netUsd + max(0, savedUsd)
             }
-            let effectiveSavePct = savePct > 0 ? savePct : (grossUsd > 0 ? (savedUsd / grossUsd) * 100.0 : 0)
             visualView.mode = (isUnpriced || grossUsd <= 0)
                 ? .empty
-                : .compressionBar(grossUsd: grossUsd, netUsd: netUsd, savedUsd: savedUsd, savePct: effectiveSavePct, unpriced: isUnpriced)
+                : .compressionBar(grossUsd: grossUsd, netUsd: netUsd, savedUsd: savedUsd, unpriced: isUnpriced)
 
         case "model_mix":
             let models = data["top_models"] as? [[String: Any]] ?? []
+            // Unified 5-color sequence synced with Windows (indigo, emerald, purple, blue, teal)
             let palette: [NSColor] = [
                 Design.GlassIconTone.indigo.color,
                 Design.GlassIconTone.emerald.color,
+                Design.purple,
                 Design.GlassIconTone.blue.color,
-                Design.GlassIconTone.amber.color,
                 Design.GlassIconTone.teal.color
             ]
-            let segs = models.prefix(5).enumerated().map { idx, m -> (String, Double, NSColor) in
-                let shortName = (m["short_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let fallbackName = m["display_name"] as? String ?? (m["model"] as? String ?? "")
-                let label = shortName.isEmpty ? fallbackName : shortName
-                return (label, doubleVal(m, "share_pct"), palette[idx % palette.count])
+            let segs = models.prefix(5).enumerated().map { idx, m -> (Double, NSColor) in
+                return (doubleVal(m, "share_pct"), palette[idx % palette.count])
             }
             visualView.mode = segs.isEmpty ? .empty : .segmentedMix(segments: segs)
 
@@ -836,8 +804,7 @@ final class InsightTileCardView: DesignCardBox {
                     cachedPct: cachedShare > 0 ? cachedShare : hitRate,
                     writePct: writeShare,
                     uncachedPct: uncachedShare,
-                    hitRatePct: hitRate,
-                    baselinePct: 75
+                    hitRatePct: hitRate
                 )
                 : .empty
 
@@ -859,22 +826,11 @@ final class InsightTileCardView: DesignCardBox {
             let colors: [NSColor] = [
                 Design.purple.withAlphaComponent(0.28),
                 Design.purple.withAlphaComponent(0.52),
-                Design.purple.withAlphaComponent(0.75),
+                Design.purple.withAlphaComponent(0.76),
                 Design.purple
             ]
             let segs = dist.enumerated().map { idx, d in (doubleVal(d, "share_pct"), colors[idx % colors.count]) }
-            let env = data["environment_share"] as? [String: Any] ?? [:]
-            let localPct = doubleVal(env, "local_share_pct")
-            let sshPct = doubleVal(env, "ssh_share_pct")
-            let hasSsh = (env["has_ssh"] as? Bool) == true && sshPct > 0.05
-            visualView.mode = segs.isEmpty
-                ? .empty
-                : .depthAndEnv(
-                    segments: segs,
-                    localPct: (localPct == 0 && sshPct == 0) ? 100 : localPct,
-                    sshPct: sshPct,
-                    hasSsh: hasSsh
-                )
+            visualView.mode = segs.isEmpty ? .empty : .depthAndEnv(segments: segs)
 
         case "quota_value":
             let status = data["status"] as? String ?? "empty"
@@ -910,10 +866,21 @@ final class InsightTileCardView: DesignCardBox {
             visualView.mode = pts.count >= 2 ? .smoothCurve(values: pts, tint: tint, roughIndices: []) : .empty
         }
 
+        if isSkeleton {
+            setSkeleton(false, animated: true)
+        }
+
         var a11yParts = ["\(title): \(headline)"]
         if !unit.isEmpty { a11yParts[0] += " \(unit)" }
         if !summary.isEmpty { a11yParts.append(summary) }
         setAccessibilityLabel(a11yParts.joined(separator: " · "))
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if !isSkeleton {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
     }
 
     override func updateTrackingAreas() {
@@ -921,7 +888,7 @@ final class InsightTileCardView: DesignCardBox {
         if let trackingArea { removeTrackingArea(trackingArea) }
         let area = NSTrackingArea(
             rect: .zero,
-            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
             owner: self
         )
         trackingArea = area
@@ -929,24 +896,490 @@ final class InsightTileCardView: DesignCardBox {
     }
 
     override func mouseEntered(with event: NSEvent) {
+        guard !isSkeleton else { return }
         hovered = true
-        NSCursor.pointingHand.push()
+        hoverMotion.animate(in: self, from: hoverProgress, to: 1.0, curve: .hover) { [weak self] val in
+            guard let self else { return }
+            self.hoverProgress = val
+            self.applyInteractiveVisualState()
+        }
     }
 
     override func mouseExited(with event: NSEvent) {
         hovered = false
-        NSCursor.pop()
+        if pressed {
+            pressed = false
+            pressMotion.animate(in: self, from: pressProgress, to: 0.0, curve: .press) { [weak self] val in
+                guard let self else { return }
+                self.pressProgress = val
+                self.applyInteractiveVisualState()
+            }
+        }
+        hoverMotion.animate(in: self, from: hoverProgress, to: 0.0, curve: .hover) { [weak self] val in
+            guard let self else { return }
+            self.hoverProgress = val
+            self.applyInteractiveVisualState()
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard !isSkeleton else { return }
+        pressed = true
+        pressMotion.animate(in: self, from: pressProgress, to: 1.0, curve: .press) { [weak self] val in
+            guard let self else { return }
+            self.pressProgress = val
+            self.applyInteractiveVisualState()
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
+        guard !isSkeleton else { return }
+        let wasPressed = pressed
+        pressed = false
+        pressMotion.animate(in: self, from: pressProgress, to: 0.0, curve: .press) { [weak self] val in
+            guard let self else { return }
+            self.pressProgress = val
+            self.applyInteractiveVisualState()
+        }
         let pt = convert(event.locationInWindow, from: nil)
-        if bounds.contains(pt) {
+        if wasPressed && bounds.contains(pt) {
             onSelect?(cardId)
         }
     }
 }
 
-// MARK: - Insights Main Page (3-Tier Apple Bento + Year-End Invitation Card + Single-Line Sticky Header)
+// MARK: - Apple-Minimalist Year-End Replay Invitation Card (Pure Card Material + Subtle Right-Edge Ambient Glow + 120Hz Elevation)
+final class InsightYearEndCardView: DesignCardBox {
+    var onOpen: (() -> Void)?
+    var onDismiss: (() -> Void)?
+
+    private let titleLabel = text("", size: 14, weight: .semibold)
+    private let readyPill = NSView()
+    private let readyLabel = text("", size: 10, weight: .medium)
+    private let subtitleLabel = text("", size: 11.5, color: Design.secondary, wrap: false)
+    private let ctaLabel = text("", size: 12, weight: .medium, color: Design.blue)
+    private let ctaChevron = NSImageView()
+    private let dismissButton = YearEndDismissButton()
+
+    private var trackingArea: NSTrackingArea?
+    private let hoverMotion = DesignMotion()
+    private let pressMotion = DesignMotion()
+    private var hoverProgress: CGFloat = 0
+    private var pressProgress: CGFloat = 0
+    private var hovered = false
+    private var pressed = false
+
+    override var acceptsFirstResponder: Bool { true }
+    override var focusRingMaskBounds: NSRect { bounds }
+
+    private final class YearEndDismissButton: NSButton {
+        private var btnTrackingArea: NSTrackingArea?
+        private var btnHovered = false {
+            didSet {
+                guard oldValue != btnHovered else { return }
+                updateVisuals()
+            }
+        }
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            isBordered = false
+            title = ""
+            imagePosition = .imageOnly
+            wantsLayer = true
+            layer?.cornerRadius = 11
+            if let sym = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)) {
+                sym.isTemplate = true
+                image = sym
+            }
+            translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                widthAnchor.constraint(equalToConstant: 22),
+                heightAnchor.constraint(equalToConstant: 22)
+            ])
+            updateVisuals()
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        func updateVisuals() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                layer?.backgroundColor = btnHovered
+                    ? (isDark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.06)).cgColor
+                    : NSColor.clear.cgColor
+                contentTintColor = btnHovered
+                    ? NSColor.labelColor.withAlphaComponent(0.78)
+                    : Design.secondary.withAlphaComponent(0.55)
+            }
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            updateVisuals()
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let btnTrackingArea { removeTrackingArea(btnTrackingArea) }
+            let area = NSTrackingArea(
+                rect: .zero,
+                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self
+            )
+            btnTrackingArea = area
+            addTrackingArea(area)
+        }
+
+        override func mouseEntered(with event: NSEvent) { btnHovered = true }
+        override func mouseExited(with event: NSEvent) { btnHovered = false }
+    }
+
+    init(year: Int) {
+        super.init(frame: .zero)
+        boxType = .custom
+        titlePosition = .noTitle
+        cornerRadius = Design.Radius.card
+        borderWidth = 0.5
+        borderColor = Design.border
+        fillColor = Design.card
+        contentViewMargins = .zero
+        shadow = Design.cardShadow()
+        enablesHoverHighlight = false
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        identifier = NSUserInterfaceItemIdentifier("insights-year-end-card")
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+
+        let titleStr = L10n.t("insights.ui.year_end_card.title", ["year": "\(year)"], fallback: "\(year) 年度回顾")
+        let badgeStr = L10n.t("insights.ui.year_end_card.badge", fallback: "已就绪")
+        let subStr = L10n.t(
+            "insights.ui.year_end_card.subtitle",
+            fallback: "8 章本地编码记忆：年度算力、模型演进、编码节律与开发护照"
+        )
+        let ctaStr = L10n.t("insights.ui.year_end_card.cta", fallback: "开启回顾")
+        let dismissStr = L10n.t("insights.ui.year_end_card.dismiss", fallback: "暂不提示")
+
+        titleLabel.stringValue = titleStr
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.maximumNumberOfLines = 1
+        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+
+        readyPill.wantsLayer = true
+        readyPill.layer?.cornerRadius = 8.5
+        readyPill.layer?.borderWidth = 0.5
+        readyPill.translatesAutoresizingMaskIntoConstraints = false
+        readyLabel.stringValue = badgeStr
+        readyLabel.maximumNumberOfLines = 1
+        readyLabel.setContentHuggingPriority(.required, for: .horizontal)
+        readyLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        readyLabel.translatesAutoresizingMaskIntoConstraints = false
+        readyPill.addSubview(readyLabel)
+        NSLayoutConstraint.activate([
+            readyLabel.leadingAnchor.constraint(equalTo: readyPill.leadingAnchor, constant: 7),
+            readyLabel.trailingAnchor.constraint(equalTo: readyPill.trailingAnchor, constant: -7),
+            readyLabel.topAnchor.constraint(equalTo: readyPill.topAnchor, constant: 2),
+            readyLabel.bottomAnchor.constraint(equalTo: readyPill.bottomAnchor, constant: -2)
+        ])
+
+        let titleRow = horizontal([titleLabel, readyPill, flexibleSpace()], spacing: 7)
+        titleRow.alignment = .centerY
+
+        subtitleLabel.stringValue = subStr
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.maximumNumberOfLines = 1
+        subtitleLabel.setContentHuggingPriority(.init(1), for: .horizontal)
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let textCol = vertical([titleRow, subtitleLabel], spacing: 4)
+        textCol.setContentHuggingPriority(.init(1), for: .horizontal)
+        textCol.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        for child in textCol.arrangedSubviews { fillWidth(child, in: textCol) }
+
+        ctaLabel.stringValue = ctaStr
+        ctaLabel.setContentHuggingPriority(.required, for: .horizontal)
+        ctaLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        if let chev = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)) {
+            chev.isTemplate = true
+            ctaChevron.image = chev
+        }
+        ctaChevron.wantsLayer = true
+        ctaChevron.translatesAutoresizingMaskIntoConstraints = false
+        ctaChevron.setContentHuggingPriority(.required, for: .horizontal)
+        ctaChevron.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let ctaGroup = horizontal([ctaLabel, ctaChevron], spacing: 4)
+        ctaGroup.alignment = .centerY
+        ctaGroup.setContentHuggingPriority(.required, for: .horizontal)
+        ctaGroup.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        dismissButton.target = self
+        dismissButton.action = #selector(handleDismissClick)
+        dismissButton.setAccessibilityLabel(dismissStr)
+
+        let rightActions = horizontal([ctaGroup, dismissButton], spacing: 8)
+        rightActions.alignment = .centerY
+        rightActions.translatesAutoresizingMaskIntoConstraints = false
+        rightActions.setContentHuggingPriority(.required, for: .horizontal)
+        rightActions.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        textCol.translatesAutoresizingMaskIntoConstraints = false
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(textCol)
+        container.addSubview(rightActions)
+        contentView?.addSubview(container)
+        if let cv = contentView {
+            NSLayoutConstraint.activate([
+                container.leadingAnchor.constraint(equalTo: cv.leadingAnchor, constant: 16),
+                container.trailingAnchor.constraint(equalTo: cv.trailingAnchor, constant: -14),
+                container.topAnchor.constraint(equalTo: cv.topAnchor, constant: 12),
+                container.bottomAnchor.constraint(equalTo: cv.bottomAnchor, constant: -12),
+
+                rightActions.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                rightActions.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+
+                textCol.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                textCol.trailingAnchor.constraint(equalTo: rightActions.leadingAnchor, constant: -14),
+                textCol.topAnchor.constraint(equalTo: container.topAnchor),
+                textCol.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+            ])
+        }
+
+        setAccessibilityLabel("\(titleStr) · \(subStr)")
+        refreshDynamicAppearanceColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        hoverMotion.cancel()
+        pressMotion.cancel()
+    }
+
+    @objc private func handleDismissClick() {
+        onDismiss?()
+    }
+
+    private func centerTransform(scale: CGFloat, translateY: CGFloat) -> CATransform3D {
+        guard bounds.width > 1, bounds.height > 1 else { return CATransform3DIdentity }
+        let cx = bounds.midX
+        let cy = bounds.midY
+        var t = CATransform3DIdentity
+        t = CATransform3DTranslate(t, cx, cy + translateY, 0)
+        t = CATransform3DScale(t, scale, scale, 1.0)
+        t = CATransform3DTranslate(t, -cx, -cy, 0)
+        return t
+    }
+
+    private func applyInteractiveVisualState() {
+        let hp = max(0, min(1, hoverProgress))
+        let pp = max(0, min(1, pressProgress))
+        let shouldScale = DesignMotion.defaultShouldAnimate(in: self)
+        let scale: CGFloat = shouldScale ? (1.0 + 0.005 * hp - 0.012 * pp) : 1.0
+        let liftY: CGFloat = shouldScale ? (0.75 * hp - 0.5 * pp) : 0.0
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if abs(scale - 1.0) < 0.0001 && abs(liftY) < 0.01 {
+            layer?.transform = CATransform3DIdentity
+        } else {
+            layer?.transform = centerTransform(scale: scale, translateY: liftY)
+        }
+        if let layer {
+            let baseOpacity: Float = isDark ? 0.24 : 0.075
+            let hoverOpacityBoost: Float = isDark ? 0.14 : 0.065
+            layer.shadowOpacity = baseOpacity + hoverOpacityBoost * Float(hp * (1.0 - 0.45 * pp))
+            layer.shadowRadius = 7.0 + 5.0 * hp * (1.0 - 0.4 * pp)
+            layer.shadowOffset = CGSize(width: 0, height: -(2.0 + 1.5 * hp * (1.0 - 0.4 * pp)))
+        }
+        let chevShift: CGFloat = shouldScale ? (2.0 * hp) : 0.0
+        ctaChevron.layer?.transform = chevShift > 0.01
+            ? CATransform3DMakeTranslation(chevShift, 0, 0)
+            : CATransform3DIdentity
+        CATransaction.commit()
+
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            borderWidth = 0.5
+            if hp > 0.02 {
+                borderColor = Design.blue.withAlphaComponent((isDark ? 0.34 : 0.26) * hp)
+            } else {
+                borderColor = Design.border
+            }
+            ctaLabel.textColor = Design.blue.withAlphaComponent(0.84 + 0.16 * hp)
+            ctaChevron.contentTintColor = Design.blue.withAlphaComponent(0.72 + 0.28 * hp)
+        }
+        needsDisplay = true
+    }
+
+    private func refreshDynamicAppearanceColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            readyPill.layer?.backgroundColor = Design.blue.withAlphaComponent(isDark ? 0.15 : 0.09).cgColor
+            readyPill.layer?.borderColor = Design.blue.withAlphaComponent(isDark ? 0.28 : 0.18).cgColor
+            readyLabel.textColor = Design.blue.withAlphaComponent(isDark ? 0.96 : 0.88)
+            fillColor = Design.card
+        }
+        dismissButton.updateVisuals()
+        applyInteractiveVisualState()
+    }
+
+    override func layout() {
+        super.layout()
+        if hoverProgress > 0.001 || pressProgress > 0.001 {
+            applyInteractiveVisualState()
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            hoverMotion.cancel()
+            pressMotion.cancel()
+            hovered = false
+            pressed = false
+            hoverProgress = 0
+            pressProgress = 0
+            applyInteractiveVisualState()
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshDynamicAppearanceColors()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let clipPath = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: cornerRadius, yRadius: cornerRadius)
+
+        NSGraphicsContext.saveGraphicsState()
+        clipPath.addClip()
+
+        // Subtle Apple Replay style ambient glow anchored strictly to the right edge (~4% light / ~8% dark), keeping card body pure white/card surface
+        let glowRect = NSRect(x: bounds.width * 0.42, y: 0, width: bounds.width * 0.58, height: bounds.height)
+        if let rightGlow = NSGradient(colorsAndLocations:
+            (Design.blue.withAlphaComponent(0.0), 0.0),
+            (Design.GlassIconTone.indigo.color.withAlphaComponent(isDark ? 0.045 : 0.022), 0.58),
+            (Design.blue.withAlphaComponent(isDark ? 0.095 : 0.048), 1.0)
+        ) {
+            rightGlow.draw(in: glowRect, angle: 0)
+        }
+
+        if hoverProgress > 0.005 {
+            (isDark
+                ? NSColor.white.withAlphaComponent(0.024 * hoverProgress)
+                : NSColor.white.withAlphaComponent(0.18 * hoverProgress)).setFill()
+            clipPath.fill()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius).fill()
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self
+        )
+        trackingArea = area
+        addTrackingArea(area)
+    }
+
+    private func isPointInDismissButton(_ windowPoint: NSPoint) -> Bool {
+        let localPt = dismissButton.convert(windowPoint, from: nil)
+        return dismissButton.bounds.insetBy(dx: -3, dy: -3).contains(localPt)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        hoverMotion.animate(in: self, from: hoverProgress, to: 1.0, curve: .hover) { [weak self] val in
+            guard let self else { return }
+            self.hoverProgress = val
+            self.applyInteractiveVisualState()
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        if pressed {
+            pressed = false
+            pressMotion.animate(in: self, from: pressProgress, to: 0.0, curve: .press) { [weak self] val in
+                guard let self else { return }
+                self.pressProgress = val
+                self.applyInteractiveVisualState()
+            }
+        }
+        hoverMotion.animate(in: self, from: hoverProgress, to: 0.0, curve: .hover) { [weak self] val in
+            guard let self else { return }
+            self.hoverProgress = val
+            self.applyInteractiveVisualState()
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if isPointInDismissButton(event.locationInWindow) {
+            super.mouseDown(with: event)
+            return
+        }
+        pressed = true
+        pressMotion.animate(in: self, from: pressProgress, to: 1.0, curve: .press) { [weak self] val in
+            guard let self else { return }
+            self.pressProgress = val
+            self.applyInteractiveVisualState()
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let wasPressed = pressed
+        if pressed {
+            pressed = false
+            pressMotion.animate(in: self, from: pressProgress, to: 0.0, curve: .press) { [weak self] val in
+                guard let self else { return }
+                self.pressProgress = val
+                self.applyInteractiveVisualState()
+            }
+        }
+        if isPointInDismissButton(event.locationInWindow) { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        if wasPressed && bounds.contains(pt) {
+            onOpen?()
+        }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onOpen?()
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 36 || event.keyCode == 49 {
+            onOpen?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
+// MARK: - Insights Main Page (2x4 Apple Bento + Year-End Invitation Card + Single-Line Sticky Header)
 final class InsightsPage: NSObject {
     unowned let app: Assistant
     var view: NSView!
@@ -961,17 +1394,6 @@ final class InsightsPage: NSObject {
         let cardIds: [String]
     }
 
-    private static let cardSymbols: [String: String] = [
-        "dev_profile": "person.text.rectangle",
-        "model_mix": "cpu",
-        "compute_value": "dollarsign.circle",
-        "cache_hit": "bolt.circle",
-        "quota_value": "gauge.with.dots.needle.67percent",
-        "coding_rhythm": "calendar.badge.clock",
-        "session_depth": "bubble.left.and.text.bubble.right",
-        "token_velocity": "speedometer"
-    ]
-
     private let rangeSegment: DesignSegmentedControl
     /// 复用「用量」页同款「环境 · 账号」合并作用域胶囊：位于标题与时间分段之间。
     let scopeButton = UsageCustomTriggerButton()
@@ -982,7 +1404,7 @@ final class InsightsPage: NSObject {
     private let seasonalReportYear: Int
     private var hasRemoteEnvironment = false
 
-    private let yearEndCardBox = DesignCardBox()
+    private var yearEndCardView: InsightYearEndCardView!
     private var yearEndDismissed = false
 
     private let errorBannerBox = DesignCardBox()
@@ -1133,7 +1555,7 @@ final class InsightsPage: NSObject {
         bentoContainer.detachesHiddenViews = true
         rebuildBentoLayout(groups: defaultCardGroups())
 
-        let root = vertical([headerRow, yearEndCardBox, errorBannerBox, bentoContainer], spacing: 12)
+        let root = vertical([headerRow, yearEndCardView, errorBannerBox, bentoContainer], spacing: 12)
         root.detachesHiddenViews = true
         for child in root.arrangedSubviews { fillWidth(child, in: root) }
 
@@ -1157,127 +1579,10 @@ final class InsightsPage: NSObject {
     }
 
     private func buildYearEndInvitationCard() {
-        final class DynamicRoundedTintView: NSView {
-            override var isOpaque: Bool { false }
-            override func draw(_ dirtyRect: NSRect) {
-                Design.dynamicAlpha(Design.blue, 0.14, 0.22).setFill()
-                NSBezierPath(roundedRect: bounds, xRadius: 9, yRadius: 9).fill()
-            }
-            override func viewDidChangeEffectiveAppearance() {
-                super.viewDidChangeEffectiveAppearance()
-                needsDisplay = true
-            }
-        }
-
-        yearEndCardBox.boxType = .custom
-        yearEndCardBox.titlePosition = .noTitle
-        yearEndCardBox.cornerRadius = Design.Radius.card
-        yearEndCardBox.borderWidth = 0.75
-        yearEndCardBox.borderColor = Design.dynamicAlpha(Design.blue, 0.24, 0.34)
-        yearEndCardBox.fillColor = Design.dynamicAlpha(Design.blue, 0.055, 0.11)
-        yearEndCardBox.contentViewMargins = .zero
-        yearEndCardBox.enablesHoverHighlight = false
-        yearEndCardBox.identifier = NSUserInterfaceItemIdentifier("insights-year-end-card")
-
-        let emblem = DynamicRoundedTintView()
-        emblem.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            emblem.widthAnchor.constraint(equalToConstant: 32),
-            emblem.heightAnchor.constraint(equalToConstant: 32)
-        ])
-        let spark = symbol("sparkles", size: 15, color: Design.blue)
-        emblem.addSubview(spark)
-        NSLayoutConstraint.activate([
-            spark.centerXAnchor.constraint(equalTo: emblem.centerXAnchor),
-            spark.centerYAnchor.constraint(equalTo: emblem.centerYAnchor)
-        ])
-
-        let eyebrow = text(
-            L10n.t("insights.ui.year_end_card.eyebrow", ["year": "\(seasonalReportYear)"], fallback: "\(seasonalReportYear) · 年度回顾已就绪"),
-            size: 10.5,
-            weight: .semibold,
-            color: Design.blue
-        )
-        eyebrow.lineBreakMode = .byTruncatingTail
-        eyebrow.maximumNumberOfLines = 1
-        eyebrow.setContentHuggingPriority(.init(1), for: .horizontal)
-        eyebrow.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let title = text(
-            L10n.t("insights.ui.year_end_card.title", ["year": "\(seasonalReportYear)"], fallback: "启封你的 \(seasonalReportYear) Antigravity 年度回顾"),
-            size: 13.5,
-            weight: .bold
-        )
-        title.lineBreakMode = .byTruncatingTail
-        title.maximumNumberOfLines = 1
-        title.setContentHuggingPriority(.init(1), for: .horizontal)
-        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let subtitle = text(
-            L10n.t("insights.ui.year_end_card.subtitle", fallback: "8 章纯本地工程记忆：年度算力与缓存炼金、12 月模型编年史、24h 编码星盘与极客开发护照。"),
-            size: 11.5,
-            color: Design.secondary
-        )
-        subtitle.lineBreakMode = .byTruncatingTail
-        subtitle.maximumNumberOfLines = 1
-        subtitle.setContentHuggingPriority(.init(1), for: .horizontal)
-        subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let textCol = vertical([eyebrow, title, subtitle], spacing: 2)
-        textCol.setContentHuggingPriority(.init(1), for: .horizontal)
-        textCol.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for child in textCol.arrangedSubviews { fillWidth(child, in: textCol) }
-
-        let ctaBtn = button(
-            L10n.t("insights.ui.year_end_card.cta", fallback: "开启年度回顾"),
-            target: self,
-            action: #selector(openAnnualReportFromBanner)
-        )
-        ctaBtn.bezelColor = Design.blue
-        ctaBtn.setContentHuggingPriority(.required, for: .horizontal)
-        ctaBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let dismissBtn = DesignButton(
-            title: L10n.t("insights.ui.year_end_card.dismiss", fallback: "暂不提示"),
-            target: self,
-            action: #selector(dismissYearEndCard)
-        )
-        dismissBtn.isQuietAccessory = true
-        dismissBtn.font = .systemFont(ofSize: 11.5, weight: .medium)
-        dismissBtn.contentTintColor = Design.secondary
-        dismissBtn.setContentHuggingPriority(.required, for: .horizontal)
-        dismissBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let actions = horizontal([ctaBtn, dismissBtn], spacing: 6)
-        actions.alignment = .centerY
-        actions.translatesAutoresizingMaskIntoConstraints = false
-        actions.setContentHuggingPriority(.required, for: .horizontal)
-        actions.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        textCol.translatesAutoresizingMaskIntoConstraints = false
-        let container = NSView()
-        container.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(emblem)
-        container.addSubview(textCol)
-        container.addSubview(actions)
-        yearEndCardBox.addSubview(container)
-        NSLayoutConstraint.activate([
-            container.leadingAnchor.constraint(equalTo: yearEndCardBox.leadingAnchor, constant: 14),
-            container.trailingAnchor.constraint(equalTo: yearEndCardBox.trailingAnchor, constant: -14),
-            container.topAnchor.constraint(equalTo: yearEndCardBox.topAnchor, constant: 10),
-            container.bottomAnchor.constraint(equalTo: yearEndCardBox.bottomAnchor, constant: -10),
-
-            emblem.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            emblem.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-
-            actions.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            actions.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-
-            textCol.leadingAnchor.constraint(equalTo: emblem.trailingAnchor, constant: 11),
-            textCol.trailingAnchor.constraint(equalTo: actions.leadingAnchor, constant: -12),
-            textCol.topAnchor.constraint(equalTo: container.topAnchor),
-            textCol.bottomAnchor.constraint(equalTo: container.bottomAnchor)
-        ])
+        let card = InsightYearEndCardView(year: seasonalReportYear)
+        card.onOpen = { [weak self] in self?.openAnnualReportFromBanner() }
+        card.onDismiss = { [weak self] in self?.dismissYearEndCard() }
+        self.yearEndCardView = card
     }
 
     private func buildErrorBanner() {
@@ -1371,10 +1676,10 @@ final class InsightsPage: NSObject {
         }
         let card = InsightTileCardView(
             cardId: id,
-            symbolName: Self.cardSymbols[id] ?? "sparkles",
             tint: insightsCardTone(for: id),
             layoutStyle: style
         )
+        card.setSkeleton(latestReport == nil, animated: false)
         card.onSelect = { [weak self] cid in self?.openCardDetail(cid) }
         tileCards[id] = card
         return card
@@ -1389,42 +1694,17 @@ final class InsightsPage: NSObject {
             v.removeFromSuperview()
         }
 
-        // Row 1: Asymmetric 1.22:1 Spotlight row (dev_profile + model_mix); remaining 6 cards strictly paired in 2-column rows without section headings.
-        var standardCardIds: [String] = []
-        for group in groups {
-            if group.id == "spotlight" && group.cardIds.count >= 2 {
-                let leftId = group.cardIds[0]
-                let rightId = group.cardIds[1]
-                let leftCard = makeOrReuseCard(id: leftId, style: leftId == "dev_profile" ? .spotlightProfile : .spotlightWide)
-                let rightCard = makeOrReuseCard(id: rightId, style: .spotlightWide)
-
-                let row = NSStackView(views: [leftCard, rightCard])
-                row.orientation = .horizontal
-                row.alignment = .top
-                row.distribution = .fill
-                row.spacing = 12
-                row.translatesAutoresizingMaskIntoConstraints = false
-                NSLayoutConstraint.activate([
-                    leftCard.widthAnchor.constraint(equalTo: rightCard.widthAnchor, multiplier: 1.22),
-                    leftCard.heightAnchor.constraint(equalTo: rightCard.heightAnchor)
-                ])
-                bentoContainer.addArrangedSubview(row)
-                fillWidth(row, in: bentoContainer)
-                if group.cardIds.count > 2 {
-                    standardCardIds.append(contentsOf: group.cardIds.dropFirst(2))
-                }
-            } else {
-                standardCardIds.append(contentsOf: group.cardIds)
-            }
-        }
-
+        // Uniform 2x4 equal-width, equal-height Apple Bento grid with aligned center gutter.
+        let orderedCardIds = groups.flatMap(\.cardIds)
         var idx = 0
-        while idx < standardCardIds.count {
-            let leftId = standardCardIds[idx]
-            let leftCard = makeOrReuseCard(id: leftId, style: .standard)
-            if idx + 1 < standardCardIds.count {
-                let rightId = standardCardIds[idx + 1]
-                let rightCard = makeOrReuseCard(id: rightId, style: .standard)
+        while idx < orderedCardIds.count {
+            let leftId = orderedCardIds[idx]
+            let leftStyle: InsightTileCardView.LayoutStyle = leftId == "dev_profile" ? .spotlightProfile : .standard
+            let leftCard = makeOrReuseCard(id: leftId, style: leftStyle)
+            if idx + 1 < orderedCardIds.count {
+                let rightId = orderedCardIds[idx + 1]
+                let rightStyle: InsightTileCardView.LayoutStyle = rightId == "dev_profile" ? .spotlightProfile : .standard
+                let rightCard = makeOrReuseCard(id: rightId, style: rightStyle)
                 let row = NSStackView(views: [leftCard, rightCard])
                 row.orientation = .horizontal
                 row.distribution = .fillEqually
@@ -1453,9 +1733,15 @@ final class InsightsPage: NSObject {
         return month == 12 || (month == 1 && day <= 20)
     }
 
+    private var isYearEndCardVisible: Bool {
+        let dismissedYear = UserDefaults.standard.integer(forKey: Self.annualDismissedDefaultsKey)
+        return isSeasonalWindow() && dismissedYear != seasonalReportYear && !yearEndDismissed
+    }
+
     private func updateAnnualButtonAccent() {
         let seenYear = UserDefaults.standard.integer(forKey: Self.annualSeenDefaultsKey)
-        let highlight = isSeasonalWindow() && seenYear != seasonalReportYear
+        // Avoid double-blue visual competition while the pure-white invitation card is visible
+        let highlight = isSeasonalWindow() && seenYear != seasonalReportYear && !isYearEndCardVisible
         annualButton.softAccentTint = highlight ? Design.blue : nil
         annualButton.softAccentForeground = highlight ? Design.blue : nil
         annualButton.contentTintColor = highlight ? Design.blue : nil
@@ -1463,9 +1749,8 @@ final class InsightsPage: NSObject {
     }
 
     private func updateYearEndCardVisibility() {
-        let dismissedYear = UserDefaults.standard.integer(forKey: Self.annualDismissedDefaultsKey)
-        let shouldShow = isSeasonalWindow() && dismissedYear != seasonalReportYear && !yearEndDismissed
-        yearEndCardBox.isHidden = !shouldShow
+        yearEndCardView.isHidden = !isYearEndCardVisible
+        updateAnnualButtonAccent()
     }
 
     private func markSeasonalReportSeen() {
@@ -1614,9 +1899,17 @@ final class InsightsPage: NSObject {
     func fetch(force: Bool) {
         guard app.reachable else {
             errorBannerBox.isHidden = true
+            for tile in tileCards.values where tile.isSkeleton {
+                tile.setSkeleton(false, animated: false)
+            }
             return
         }
         loading = true
+        if latestReport == nil {
+            for tile in tileCards.values {
+                tile.setSkeleton(true, animated: false)
+            }
+        }
         fetchGeneration += 1
         let gen = fetchGeneration
         refreshButton.setBusy(true, available: true)
@@ -1636,12 +1929,20 @@ final class InsightsPage: NSObject {
                 self.refreshButton.setBusy(false, available: self.app.reachable)
                 switch result {
                 case .success(let value):
-                    guard let report = value["report"] as? [String: Any] else { return }
+                    guard let report = value["report"] as? [String: Any] else {
+                        for tile in self.tileCards.values where tile.isSkeleton {
+                            tile.setSkeleton(false, animated: false)
+                        }
+                        return
+                    }
                     self.lastFetchedAt = Date()
                     self.latestReport = report
                     self.errorBannerBox.isHidden = true
                     self.applyReport(report)
                 case .failure(let error):
+                    for tile in self.tileCards.values where tile.isSkeleton {
+                        tile.setSkeleton(false, animated: false)
+                    }
                     let errMsg = error.localizedDescription
                     self.errorBannerLabel.stringValue = L10n.t(
                         "insights.ui.error_banner",

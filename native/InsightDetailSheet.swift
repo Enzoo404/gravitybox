@@ -2358,8 +2358,6 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         case "cache_hit":
             restingHero = (basePrimary, basePill, accent)
             applyHeroDisplay(primary: restingHero.primary, pill: restingHero.pill, tint: restingHero.tint)
-            let baselineText = L10n.t("insights.ui.chart.baseline_75", fallback: "75% 健康线")
-            let healthyText = L10n.t("insights.ui.chart.healthy_zone", fallback: "高复用区间 (≥75%)")
             if subModeIndex == 1 {
                 let byModel = data["by_model"] as? [[String: Any]] ?? []
                 let cLbl = L10n.t("insights.ui.micro.cached_read", fallback: "缓存命中")
@@ -2378,7 +2376,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                             (writePct, Design.GlassIconTone.amber.color.withAlphaComponent(0.85)),
                             (uncachedPct, Design.GlassIconTone.slate.color.withAlphaComponent(0.42))
                         ]
-                        : [(rate, rate >= 75 ? Design.GlassIconTone.teal.color : Design.GlassIconTone.amber.color)]
+                        : [(rate, Design.GlassIconTone.teal.color)]
                     let ctx = hasThree
                         ? "\(cLbl) \(String(format: "%.0f%%", rate)) · \(wLbl) \(String(format: "%.0f%%", writePct)) · \(uLbl) \(String(format: "%.0f%%", uncachedPct))"
                         : name
@@ -2402,7 +2400,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                 ])
                 chartView.mode = items.isEmpty
                     ? .empty(message: L10n.t("insights.ui.empty_chart", fallback: "当前范围暂无图表数据"))
-                    : .stackedHorizontalBars(items: items, verticalRefPct: (75, baselineText))
+                    : .stackedHorizontalBars(items: items, verticalRefPct: nil)
             } else {
                 let buckets = data["buckets"] as? [[String: Any]] ?? []
                 let hitLbl = L10n.t("insights.ui.chart.hit_rate", fallback: "命中率")
@@ -2410,27 +2408,29 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                     let lbl = b["label"] as? String ?? ""
                     let rate = doubleVal(b, "hit_rate_pct")
                     let cached = doubleVal(b, "cached_tokens")
+                    let reqs = intVal(b, "requests")
                     let lowSample = (b["low_sample"] as? Bool) == true
+                    let reqText = reqs > 0 ? L10n.t("insights.ui.chart.calls_unit", ["count": "\(reqs)"], fallback: "\(reqs) 次调用") : ""
+                    let ctx = reqText.isEmpty ? lbl : "\(lbl) · \(reqText)"
                     let hover = InsightChartHoverPayload(
                         primaryValue: String(format: "%.1f%%", rate),
                         secondaryPill: cached > 0 ? "\(Self.formatCompactTokens(cached)) Tokens" : nil,
-                        contextLine: "\(lbl) · \(rate >= 75 ? healthyText : baselineText)"
+                        contextLine: ctx
                     )
                     return (lbl, rate, lowSample, hover)
                 }
                 let minRate = pts.map(\.1).min() ?? 0
                 let adaptiveMin: Double = minRate >= 50.0 ? 50.0 : 0.0
                 setChartLegend([
-                    (hitLbl, accent),
-                    (healthyText, Design.dynamicAlpha(Design.GlassIconTone.emerald.color, 0.72, 0.72))
+                    (hitLbl, accent)
                 ])
                 chartView.mode = pts.isEmpty
                     ? .empty(message: L10n.t("insights.ui.empty_chart", fallback: "当前范围暂无图表数据"))
                     : .line(
                         points: pts,
                         tint: accent,
-                        refLine: (75, baselineText),
-                        targetZoneMin: 75,
+                        refLine: nil,
+                        targetZoneMin: nil,
                         axisFormat: .percent,
                         minValue: adaptiveMin
                     )

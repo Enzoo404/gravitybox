@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -166,14 +166,6 @@ function num(v: unknown, fallback = 0): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
-function fmtCompactUsd(v: number): string {
-  if (!Number.isFinite(v) || v <= 0) return '$0';
-  if (v >= 1000) return `$${Math.round(v).toLocaleString('en-US')}`;
-  if (v >= 100) return `$${v.toFixed(0)}`;
-  if (v >= 10) return `$${v.toFixed(1)}`;
-  return `$${v.toFixed(2)}`;
-}
-
 function clipText(text: string, maxChars: number): string {
   const chars = Array.from(text.trim());
   if (chars.length <= maxChars) return chars.join('');
@@ -231,10 +223,10 @@ function EmptyRule({ height = 40 }: { height?: number }) {
 
 function MiniRadarSvg({ dims }: { dims: DevProfileDimension[] }) {
   const n = Math.min(5, dims.length);
-  const size = 68;
+  const size = 56;
   const cx = size / 2;
   const cy = size / 2;
-  const r = 27;
+  const r = 22;
   const angle = (i: number) => -Math.PI / 2 + (i * 2 * Math.PI) / Math.max(3, n);
 
   if (n < 3) {
@@ -304,16 +296,12 @@ function MiniRadarSvg({ dims }: { dims: DevProfileDimension[] }) {
 function BentoMicroVisual({
   card,
   color,
-  isSpotlight,
-  t,
 }: {
   card: InsightCardPayload;
   color: string;
-  isSpotlight: boolean;
-  t: (key: string, params?: Record<string, string | number>) => string;
 }) {
   const data = card.data ?? {};
-  const microH = isSpotlight ? 46 : 40;
+  const microH = 32;
 
   if (card.id === 'compute_value') {
     const pricingCoverage = String(data.pricing_coverage ?? '');
@@ -323,89 +311,30 @@ function BentoMicroVisual({
     const totalUsd = num(data.total_usd);
     const totalSaved = num(data.total_cache_saved_usd);
     const totalGross = Math.max(num(data.total_gross_usd), totalUsd + totalSaved);
-    if (totalGross > 0 && totalSaved > 0) {
-      const netPct = Math.max(4, Math.min(96, (totalUsd / totalGross) * 100));
-      const savedPct = Math.max(4, 100 - netPct);
+    if (totalGross > 0) {
+      const netPct = totalSaved > 0 ? Math.max(4, Math.min(96, (totalUsd / totalGross) * 100)) : 100;
+      const savedPct = Math.max(0, 100 - netPct);
       return (
-        <div style={{ height: microH, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', paddingTop: 2 }}>
-          <div style={{ height: 10, borderRadius: 999, overflow: 'hidden', display: 'flex', gap: 2, background: 'var(--track)' }}>
+        <div style={{ height: microH, display: 'flex', alignItems: 'center' }}>
+          <div style={{ width: '100%', height: 10, borderRadius: 999, overflow: 'hidden', display: 'flex', gap: savedPct > 0.5 ? 2 : 0, background: 'var(--track)' }}>
             <div style={{ width: `${netPct}%`, background: 'var(--icon-blue)', borderRadius: 999 }} />
-            <div style={{ width: `${savedPct}%`, background: 'var(--icon-emerald)', opacity: 0.85, borderRadius: 999 }} />
-          </div>
-          <div
-            className="tabular"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8,
-              fontSize: 10.5,
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {t('insights.ui.micro.gross_to_net', {
-                gross: fmtCompactUsd(totalGross),
-                net: fmtCompactUsd(totalUsd),
-              })}
-            </span>
-            <span style={{ color: 'var(--icon-emerald)', fontWeight: 600, flexShrink: 0 }}>
-              -{Math.round(savedPct)}%
-            </span>
+            {savedPct > 0.5 && <div style={{ width: `${savedPct}%`, background: 'var(--icon-emerald)', opacity: 0.82, borderRadius: 999 }} />}
           </div>
         </div>
       );
     }
-    const buckets = Array.isArray(data.buckets) ? (data.buckets as Array<Record<string, unknown>>).slice(-12) : [];
-    if (buckets.length === 0) return <EmptyRule height={microH} />;
-    const maxV = Math.max(1e-6, ...buckets.map((b) => num(b.usd) + num(b.cache_saved_usd)));
-    return (
-      <div style={{ height: microH, display: 'flex', alignItems: 'flex-end', gap: 4 }}>
-        {buckets.map((b, i) => {
-          const nh = num(b.usd) > 0 ? Math.max(10, (num(b.usd) / maxV) * 100) : 0;
-          const sh = num(b.cache_saved_usd) > 0 ? Math.max(10, (num(b.cache_saved_usd) / maxV) * 100) : 0;
-          return (
-            <div key={i} style={{ flex: 1, height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', gap: 1.5 }}>
-              {sh > 0 && <div style={{ height: `${sh}%`, borderRadius: 2.5, background: 'var(--icon-emerald)', opacity: 0.85 }} />}
-              {nh > 0 && <div style={{ height: `${nh}%`, borderRadius: 2.5, background: 'var(--icon-blue)', opacity: 0.9 }} />}
-            </div>
-          );
-        })}
-      </div>
-    );
+    return <EmptyRule height={microH} />;
   }
 
   if (card.id === 'model_mix') {
     const models = Array.isArray(data.top_models) ? (data.top_models as Array<Record<string, unknown>>).slice(0, 5) : [];
     if (models.length === 0) return <EmptyRule height={microH} />;
-    const visibleLegend = models.slice(0, isSpotlight ? 3 : 2);
     return (
-      <div style={{ height: microH, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', paddingTop: 2 }}>
-        <div style={{ height: 10, borderRadius: 999, overflow: 'hidden', display: 'flex', gap: 2, background: 'var(--track)' }}>
+      <div style={{ height: microH, display: 'flex', alignItems: 'center' }}>
+        <div style={{ width: '100%', height: 10, borderRadius: 999, overflow: 'hidden', display: 'flex', gap: 2, background: 'var(--track)' }}>
           {models.map((m, i) => (
             <div key={i} style={{ width: `${Math.max(2, num(m.share_pct))}%`, background: MIX_PALETTE[i % MIX_PALETTE.length] }} />
           ))}
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, overflow: 'hidden', fontSize: 10.5, color: 'var(--text-secondary)' }}>
-          {visibleLegend.map((m, i) => {
-            const label = String(m.short_name || m.display_name || m.model || '');
-            return (
-              <span
-                key={i}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  minWidth: 0,
-                  maxWidth: visibleLegend.length >= 3 ? '36%' : '52%',
-                }}
-              >
-                <span style={{ width: 6, height: 6, borderRadius: 99, background: MIX_PALETTE[i % MIX_PALETTE.length], flexShrink: 0 }} />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
-                <strong className="tabular" style={{ color: 'var(--text)', flexShrink: 0 }}>{Math.round(num(m.share_pct))}%</strong>
-              </span>
-            );
-          })}
         </div>
       </div>
     );
@@ -415,6 +344,7 @@ function BentoMicroVisual({
     if (!card.has_data) return <EmptyRule height={microH} />;
     let cachedPct = num(data.cached_share_pct, -1);
     const writePct = Math.max(0, num(data.write_share_pct, 0));
+    const uncachedPct = Math.max(0, num(data.uncached_share_pct, 0));
     if (cachedPct < 0) {
       cachedPct = num(data.overall_hit_rate_pct);
       if (cachedPct <= 0 && typeof card.headline_value === 'string') {
@@ -424,32 +354,13 @@ function BentoMicroVisual({
     }
     cachedPct = Math.max(0, Math.min(100, cachedPct));
     const clampedWrite = Math.max(0, Math.min(100 - cachedPct, writePct));
+    const clampedUncached = Math.max(0, Math.min(100 - cachedPct - clampedWrite, uncachedPct));
     return (
-      <div style={{ height: microH, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', paddingTop: 2 }}>
-        <div style={{ position: 'relative', height: 10, borderRadius: 999, background: 'var(--track)', overflow: 'hidden', display: 'flex' }}>
-          {cachedPct > 0 && <div style={{ width: `${cachedPct}%`, height: '100%', background: 'var(--icon-teal)' }} />}
-          {clampedWrite > 0 && <div style={{ width: `${clampedWrite}%`, height: '100%', background: 'var(--icon-amber)', opacity: 0.85 }} />}
-          <div
-            aria-hidden="true"
-            style={{ position: 'absolute', left: '75%', top: 0, bottom: 0, width: 1.5, background: 'var(--text)', opacity: 0.72 }}
-          />
-        </div>
-        <div className="tabular" style={{ position: 'relative', height: 14, fontSize: 10, color: 'var(--text-tertiary)' }}>
-          <span style={{ position: 'absolute', left: 0, top: 0 }}>0%</span>
-          <span
-            style={{
-              position: 'absolute',
-              left: '75%',
-              top: 0,
-              transform: 'translateX(-50%)',
-              color: 'var(--icon-teal)',
-              fontWeight: 600,
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {t('insights.ui.micro.cache_target_short')}
-          </span>
-          <span style={{ position: 'absolute', right: 0, top: 0 }}>100%</span>
+      <div style={{ height: microH, display: 'flex', alignItems: 'center' }}>
+        <div style={{ width: '100%', height: 10, borderRadius: 999, background: 'var(--track)', overflow: 'hidden', display: 'flex', gap: 1.5 }}>
+          {cachedPct > 0.1 && <div style={{ width: `${cachedPct}%`, height: '100%', background: 'var(--icon-teal)' }} />}
+          {clampedWrite > 0.1 && <div style={{ width: `${clampedWrite}%`, height: '100%', background: 'var(--icon-amber)', opacity: 0.85 }} />}
+          {clampedUncached > 0.1 && <div style={{ width: `${clampedUncached}%`, height: '100%', background: 'var(--icon-slate)', opacity: 0.36 }} />}
         </div>
       </div>
     );
@@ -474,7 +385,7 @@ function BentoMicroVisual({
     return (
       <div style={{ height: microH, display: 'flex', alignItems: 'flex-end', gap: 2 }}>
         {hourly.map((val, hr) => {
-          const pct = Math.max(10, (num(val) / maxH) * 100);
+          const pct = Math.max(12, (num(val) / maxH) * 100);
           const dist = peakHr !== null ? Math.min(Math.abs(hr - peakHr), 24 - Math.abs(hr - peakHr)) : 99;
           const isPeak = num(val) > 0 && dist <= 1;
           return (
@@ -496,52 +407,23 @@ function BentoMicroVisual({
 
   if (card.id === 'session_depth') {
     const dist = Array.isArray(data.distribution) ? (data.distribution as Array<Record<string, unknown>>) : [];
-    const env = (data.environment_share as Record<string, unknown> | undefined) ?? {};
-    const localPct = num(env.local_share_pct, 100);
-    const sshPct = num(env.ssh_share_pct, 0);
-    const hasSsh = Boolean(env.has_ssh) && sshPct > 0.05;
     if (dist.length === 0) return <EmptyRule height={microH} />;
-    // Strict color alignment between segments and legend
-    const cols = ['var(--icon-slate)', 'var(--icon-blue)', 'var(--icon-purple)', 'var(--icon-purple)'];
-    const shortPct = num(dist[0]?.share_pct, 0);
-    const medPct = num(dist[1]?.share_pct, 0);
-    const deepPct = num(dist[2]?.share_pct, 0) + num(dist[3]?.share_pct, 0);
+    // Unified 4-step purple gradient synced with macOS
+    const opacities = [0.28, 0.52, 0.76, 1.0];
     return (
-      <div style={{ height: microH, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', paddingTop: 2 }}>
-        <div style={{ height: 9, borderRadius: 999, overflow: 'hidden', display: 'flex', gap: 1.5, background: 'var(--track)' }}>
+      <div style={{ height: microH, display: 'flex', alignItems: 'center' }}>
+        <div style={{ width: '100%', height: 10, borderRadius: 999, overflow: 'hidden', display: 'flex', gap: 1.5, background: 'var(--track)' }}>
           {dist.map((d, i) => (
             <div
               key={i}
               style={{
                 width: `${Math.max(0, num(d.share_pct))}%`,
-                background: cols[i % cols.length],
-                opacity: i === 2 ? 0.72 : 1,
+                background: 'var(--icon-purple)',
+                opacity: opacities[i % opacities.length],
               }}
             />
           ))}
         </div>
-        {hasSsh ? (
-          <div className="tabular" style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: 'var(--text-secondary)' }}>
-            <span>{t('insights.ui.micro.local')} {Math.round(localPct)}%</span>
-            <span style={{ color: 'var(--icon-purple)', fontWeight: 600 }}>
-              {t('insights.ui.micro.ssh_remote')} {Math.round(sshPct)}%
-            </span>
-          </div>
-        ) : (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, overflow: 'hidden', fontSize: 10.5, color: 'var(--text-secondary)' }}>
-            {[
-              { label: t('insights.ui.micro.short_turns'), pct: shortPct, color: 'var(--icon-slate)' },
-              { label: t('insights.ui.micro.medium_turns'), pct: medPct, color: 'var(--icon-blue)' },
-              { label: t('insights.ui.micro.deep_turns'), pct: deepPct, color: 'var(--icon-purple)' },
-            ].map((it) => (
-              <span key={it.label} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>
-                <span style={{ width: 6, height: 6, borderRadius: 99, background: it.color }} />
-                <span>{it.label}</span>
-                <strong className="tabular" style={{ color: 'var(--text)' }}>{Math.round(it.pct)}%</strong>
-              </span>
-            ))}
-          </div>
-        )}
       </div>
     );
   }
@@ -550,24 +432,18 @@ function BentoMicroVisual({
     if (data.status !== 'ready') {
       const valid = num(data.valid_cycle_count, 0);
       return (
-        <div style={{ height: microH, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', paddingTop: 2 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+        <div style={{ height: microH, display: 'flex', alignItems: 'center' }}>
+          <div style={{ width: '100%', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
             {[0, 1].map((idx) => (
               <div
                 key={idx}
                 style={{
                   height: 8,
                   borderRadius: 999,
-                  background: idx < valid ? 'var(--icon-blue)' : 'var(--track)',
+                  background: idx < valid ? 'var(--icon-amber)' : 'var(--track)',
                 }}
               />
             ))}
-          </div>
-          <div className="tabular" style={{ display: 'flex', justifyContent: 'space-between', gap: 6, fontSize: 10, color: 'var(--text-secondary)' }}>
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {t('insights.ui.micro.quota_auto_sample_short')}
-            </span>
-            <span style={{ flexShrink: 0 }}>{t('insights.ui.micro.quota_unlock_short', { count: '2' })}</span>
           </div>
         </div>
       );
@@ -662,14 +538,14 @@ function BentoMicroVisual({
   );
 }
 
-function SkeletonCard({ isSpotlight }: { isSpotlight?: boolean }) {
+function SkeletonCard() {
   return (
     <div
       className="gb-card"
       aria-hidden="true"
       style={{
-        padding: isSpotlight ? '16px 18px' : '14px 16px',
-        minHeight: isSpotlight ? 164 : 148,
+        padding: '14px 16px',
+        minHeight: 148,
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
@@ -677,14 +553,11 @@ function SkeletonCard({ isSpotlight }: { isSpotlight?: boolean }) {
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <div style={{ width: 24, height: 24, borderRadius: 7, background: 'var(--subcard)' }} />
-          <div style={{ width: 76, height: 12, borderRadius: 6, background: 'var(--subcard)' }} />
-        </div>
+        <div style={{ width: 76, height: 12, borderRadius: 6, background: 'var(--subcard)' }} />
         <div style={{ width: 42, height: 16, borderRadius: 99, background: 'var(--subcard)' }} />
       </div>
-      <div style={{ width: isSpotlight ? 140 : 104, height: 22, borderRadius: 6, background: 'var(--subcard)' }} />
-      <div style={{ width: '100%', height: isSpotlight ? 44 : 36, borderRadius: 8, background: 'var(--subcard)', opacity: 0.7 }} />
+      <div style={{ width: 104, height: 22, borderRadius: 6, background: 'var(--subcard)' }} />
+      <div style={{ width: '100%', height: 10, borderRadius: 999, background: 'var(--subcard)', opacity: 0.75 }} />
       <div style={{ width: '72%', height: 10, borderRadius: 5, background: 'var(--subcard)', opacity: 0.8 }} />
     </div>
   );
@@ -1045,11 +918,11 @@ export function InsightsPage({
       bg: 'var(--icon-blue-bg)',
       border: 'var(--icon-blue-border)',
     };
-    const IconComp = meta.Icon;
-    const isSpotlight = weight === 'hero' || weight === 'wide';
     const isQuotaCollecting = card.id === 'quota_value' && card.data?.status === 'collecting';
     const isProfileCalibrating = card.id === 'dev_profile' && card.data?.status === 'calibrating';
     const useWarningBadge = isQuotaCollecting || isProfileCalibrating;
+    const useSubtleTintBadge = card.id === 'compute_value' || card.id === 'cache_hit';
+    const useSemanticUnitColor = card.id === 'compute_value' || card.id === 'cache_hit';
     const rawBadge = isQuotaCollecting
       ? t('insights.ui.status.collecting')
       : isProfileCalibrating
@@ -1061,6 +934,24 @@ export function InsightsPage({
       (!Boolean(envShare.has_ssh) || num(envShare.ssh_share_pct, 0) <= 0.05) &&
       rawBadge.toUpperCase().includes('SSH');
     const badgeText = hideZeroSshBadge ? '' : rawBadge;
+    const badgeStyle = useWarningBadge
+      ? {
+          background: 'var(--warning-soft)',
+          color: 'var(--warning)',
+          border: '0.5px solid var(--warning-border)',
+        }
+      : useSubtleTintBadge
+      ? {
+          background: meta.bg,
+          color: meta.color,
+          border: `0.5px solid ${meta.border}`,
+        }
+      : {
+          background: 'var(--subcard)',
+          color: 'var(--text-secondary)',
+          border: '0.5px solid var(--border)',
+        };
+    const tileStyle = { '--insight-accent-border': meta.border } as CSSProperties;
 
     if (card.id === 'dev_profile' && weight === 'hero') {
       const dims = Array.isArray(card.data?.dimensions) ? (card.data.dimensions as DevProfileDimension[]) : [];
@@ -1073,10 +964,11 @@ export function InsightsPage({
           key={card.id}
           type="button"
           data-testid={`insight-card-${card.id}`}
-          className="gb-card gb-card-interactive gb-focusable"
+          className="gb-card gb-insight-tile gb-focusable"
           onClick={() => setSelectedCardId(card.id)}
           style={{
-            padding: '15px 16px',
+            ...tileStyle,
+            padding: '14px 16px',
             textAlign: 'left',
             cursor: 'pointer',
             display: 'flex',
@@ -1084,41 +976,21 @@ export function InsightsPage({
             justifyContent: 'space-between',
             gap: 10,
             minWidth: 0,
-            minHeight: 164,
-            backgroundImage: 'linear-gradient(180deg, var(--icon-emerald-bg) 0%, transparent 56%)',
+            minHeight: 148,
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-              <span
-                style={{
-                  width: 25,
-                  height: 25,
-                  borderRadius: 7.5,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  background: meta.bg,
-                  border: `1px solid ${meta.border}`,
-                  color: meta.color,
-                  flexShrink: 0,
-                }}
-              >
-                <IconComp size={14} />
-              </span>
-              <span style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {card.title}
-              </span>
-            </div>
+            <span style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {card.title}
+            </span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
               {badgeText && (
                 <span
                   className="gb-pill tabular"
                   style={{
-                    background: useWarningBadge ? 'var(--warning-soft)' : meta.bg,
-                    color: useWarningBadge ? 'var(--warning)' : meta.color,
-                    border: `0.5px solid ${useWarningBadge ? 'var(--warning-border)' : meta.border}`,
-                    maxWidth: 108,
+                    ...badgeStyle,
+                    fontWeight: 500,
+                    maxWidth: 136,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                   }}
@@ -1126,17 +998,17 @@ export function InsightsPage({
                   {badgeText}
                 </span>
               )}
-              <ChevronRight size={14} style={{ color: 'var(--text-tertiary)' }} />
+              <ChevronRight size={14} className="gb-insight-chevron" />
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
             <MiniRadarSvg dims={dims} />
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0, flex: 1 }}>
               <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, minWidth: 0 }}>
                 <span
                   style={{
-                    fontSize: 21,
+                    fontSize: 19.5,
                     fontWeight: 800,
                     color: 'var(--text)',
                     lineHeight: 1.15,
@@ -1149,7 +1021,7 @@ export function InsightsPage({
                   {card.headline_value || '—'}
                 </span>
                 {card.headline_unit && (
-                  <span style={{ fontSize: 11, fontWeight: 600, color: meta.color, whiteSpace: 'nowrap' }}>
+                  <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
                     {card.headline_unit}
                   </span>
                 )}
@@ -1201,51 +1073,33 @@ export function InsightsPage({
         key={card.id}
         type="button"
         data-testid={`insight-card-${card.id}`}
-        className="gb-card gb-card-interactive gb-focusable"
+        className="gb-card gb-insight-tile gb-focusable"
         onClick={() => setSelectedCardId(card.id)}
         style={{
-          padding: isSpotlight ? '15px 16px' : '14px 16px',
+          ...tileStyle,
+          padding: '14px 16px',
           textAlign: 'left',
           cursor: 'pointer',
           display: 'flex',
           flexDirection: 'column',
           justifyContent: 'space-between',
-          gap: 9,
+          gap: 10,
           minWidth: 0,
-          minHeight: isSpotlight ? 164 : 148,
+          minHeight: 148,
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-            <span
-              style={{
-                width: 25,
-                height: 25,
-                borderRadius: 7.5,
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                background: meta.bg,
-                border: `1px solid ${meta.border}`,
-                color: meta.color,
-                flexShrink: 0,
-              }}
-            >
-              <IconComp size={14} />
-            </span>
-            <span style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {card.title}
-            </span>
-          </div>
+          <span style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {card.title}
+          </span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
             {badgeText && (
               <span
                 className="gb-pill tabular"
                 style={{
-                  background: useWarningBadge ? 'var(--warning-soft)' : meta.bg,
-                  color: useWarningBadge ? 'var(--warning)' : meta.color,
-                  border: `0.5px solid ${useWarningBadge ? 'var(--warning-border)' : meta.border}`,
-                  maxWidth: 108,
+                  ...badgeStyle,
+                  fontWeight: 500,
+                  maxWidth: 136,
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                 }}
@@ -1253,7 +1107,7 @@ export function InsightsPage({
                 {badgeText}
               </span>
             )}
-            <ChevronRight size={14} style={{ color: 'var(--text-tertiary)' }} />
+            <ChevronRight size={14} className="gb-insight-chevron" />
           </div>
         </div>
 
@@ -1261,7 +1115,7 @@ export function InsightsPage({
           <span
             className="tabular"
             style={{
-              fontSize: isSpotlight ? 24 : 23,
+              fontSize: 22.5,
               fontWeight: 800,
               color: 'var(--text)',
               lineHeight: 1.15,
@@ -1284,10 +1138,11 @@ export function InsightsPage({
           </span>
           {card.headline_unit && (
             <span
+              className="tabular"
               style={{
                 fontSize: 11.5,
-                fontWeight: 600,
-                color: meta.color,
+                fontWeight: useSemanticUnitColor ? 600 : 500,
+                color: useSemanticUnitColor ? meta.color : 'var(--text-secondary)',
                 whiteSpace: 'nowrap',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -1298,7 +1153,7 @@ export function InsightsPage({
           )}
         </div>
 
-        <BentoMicroVisual card={card} color={meta.color} isSpotlight={isSpotlight} t={t} />
+        <BentoMicroVisual card={card} color={meta.color} />
 
         <div
           style={{
@@ -1307,7 +1162,6 @@ export function InsightsPage({
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
-            paddingTop: 1,
           }}
         >
           {card.summary_line || card.narrative?.[0] || card.subtitle || ''}
@@ -1468,10 +1322,10 @@ export function InsightsPage({
               data-testid="insights-annual-report-btn"
               className="gb-btn gb-btn-sm"
               style={
-                isSeasonal
+                isSeasonal && !showYearEndCard && seasonalUnseen
                   ? {
                       borderColor: 'var(--blue-border)',
-                      background: seasonalUnseen ? 'var(--blue-soft)' : undefined,
+                      background: 'var(--blue-soft)',
                       color: 'var(--blue-text)',
                       fontWeight: 600,
                     }
@@ -1481,7 +1335,7 @@ export function InsightsPage({
             >
               <Sparkles size={13} />
               <span>{annualBtnLabel}</span>
-              {seasonalUnseen && (
+              {seasonalUnseen && !showYearEndCard && (
                 <span
                   aria-hidden="true"
                   style={{
@@ -1541,67 +1395,92 @@ export function InsightsPage({
         </div>
       )}
 
-      {/* Year-End Unwrap Card (Dec 1 – Jan 20, unseen only) */}
+      {/* Apple-Minimalist Year-End Invitation Card (Dec 1 – Jan 20, pure card material + subtle right-edge ambient glow) */}
       {showYearEndCard && (
         <div
+          role="button"
+          tabIndex={0}
           data-testid="insights-year-end-card"
-          className="gb-card"
+          className="gb-card gb-insight-tile gb-year-end-tile gb-focusable"
+          onClick={() => openAnnualReport(seasonalYear)}
+          onKeyDown={(ev) => {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              openAnnualReport(seasonalYear);
+            }
+          }}
           style={{
-            padding: '12px 16px',
+            padding: '12px 14px 12px 16px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 14,
-            borderColor: 'var(--blue-border)',
-            background: 'linear-gradient(135deg, var(--blue-soft) 0%, var(--card) 68%)',
+            cursor: 'pointer',
+            ['--insight-accent-border' as string]: 'var(--blue-border)',
           }}
         >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 10.5, fontWeight: 700, color: 'var(--blue-text)', letterSpacing: '0.02em' }}>
-              <Sparkles size={12} />
-              <span>{t('insights.ui.year_end_card.eyebrow', { year: String(seasonalYear) })}</span>
-            </div>
-            <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text)' }}>
-              {t('insights.ui.year_end_card.title', { year: String(seasonalYear) })}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: 1 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+              <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {t('insights.ui.year_end_card.title', { year: String(seasonalYear) })}
+              </span>
+              <span
+                className="gb-pill"
+                style={{
+                  background: 'var(--blue-soft)',
+                  color: 'var(--blue-text)',
+                  border: '0.5px solid var(--blue-border)',
+                  fontSize: 10,
+                  fontWeight: 500,
+                  padding: '1.5px 7px',
+                  flexShrink: 0,
+                }}
+              >
+                {t('insights.ui.year_end_card.badge')}
+              </span>
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {t('insights.ui.year_end_card.subtitle')}
             </div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-            <button
-              type="button"
-              className="gb-btn gb-btn-sm gb-btn-primary"
-              onClick={() => openAnnualReport(seasonalYear)}
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 3,
+                fontSize: 12,
+                fontWeight: 500,
+                color: 'var(--blue-text)',
+                whiteSpace: 'nowrap',
+              }}
             >
-              <Sparkles size={12} />
               <span>{t('insights.ui.year_end_card.cta')}</span>
-            </button>
+              <ChevronRight size={13} className="gb-insight-chevron" style={{ color: 'var(--blue-text)' }} />
+            </span>
             <button
               type="button"
-              className="gb-btn gb-btn-sm gb-btn-ghost gb-icon-btn"
+              className="gb-year-end-dismiss gb-focusable"
               title={t('insights.ui.year_end_card.dismiss')}
               aria-label={t('insights.ui.year_end_card.dismiss')}
-              onClick={dismissYearEndCard}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                dismissYearEndCard();
+              }}
             >
-              <X size={13} />
+              <X size={12} />
             </button>
           </div>
         </div>
       )}
 
-      {/* 3-Layer Apple Bento Gallery */}
+      {/* Uniform 2x4 Apple Bento Gallery */}
       {report === null && loading ? (
-        <div data-testid="insights-loading-skeleton" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.22fr) minmax(0, 1fr)', gap: 12 }}>
-            <SkeletonCard isSpotlight />
-            <SkeletonCard isSpotlight />
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
-            {Array.from({ length: 6 }, (_, i) => (
-              <SkeletonCard key={i} />
-            ))}
-          </div>
+        <div data-testid="insights-loading-skeleton" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>
+          {Array.from({ length: 8 }, (_, i) => (
+            <SkeletonCard key={i} />
+          ))}
         </div>
       ) : (
         <div
@@ -1636,7 +1515,7 @@ export function InsightsPage({
                     data-testid="insights-group-spotlight"
                     style={{
                       display: 'grid',
-                      gridTemplateColumns: 'minmax(0, 1.22fr) minmax(0, 1fr)',
+                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
                       gap: 12,
                     }}
                   >

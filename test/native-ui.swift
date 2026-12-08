@@ -8835,10 +8835,12 @@ import Cocoa
             check(v130Usage.modelsCountLabel.stringValue == "1 个模型", "v1.3.0 D3: Folded mode must show model count '1 个模型' (got '\(v130Usage.modelsCountLabel.stringValue)')")
             check(v130Usage.donutChart.slices.count == 1, "v1.3.0 D3: Folded rich mode shows 1 donut slice")
             let summaryCountBeforeSplit = v130SummaryReqs.count
+            let donutLegendBeforeSplit = v130Usage.donutLegendStack.arrangedSubviews.first
             v130Usage.effortModeSegment.selectedSegment = 1
             v130Usage.effortModeChanged(v130Usage.effortModeSegment)
             pump()
             check(v130SummaryReqs.count == summaryCountBeforeSplit, "v1.3.0 D3: Effort toggle must redraw synchronously without extra usage_summary IPC")
+            check(v130Usage.donutLegendStack.arrangedSubviews.first === donutLegendBeforeSplit, "Effort toggle must only refresh modelsBreakdownStack without tearing down donutLegendStack")
             check(v130Usage.modelsCountLabel.stringValue == "2 项", "v1.3.0 D3: Split mode must show entry count '2 项' (got '\(v130Usage.modelsCountLabel.stringValue)')")
             check(findViewById(v130Usage.view, "usage-cost-effort-badge") == nil, "v1.3.1: API Cost Estimation header must not render redundant read-only effort badge")
             check(v130Usage.donutChart.slices.count == 1, "v1.3.1: Effort toggle inside Model Usage must stay local and keep API Cost Estimation donut folded by base model")
@@ -11267,7 +11269,7 @@ import Cocoa
             check(!texts.contains("查看用量明细 →") && !texts.contains(where: { $0.contains("本地账本覆盖") }), "InsightsPage must omit bottom footer info and usage link")
             check(!insPage.scopeButton.isHidden, "InsightsPage must render merged scope trigger pill aligned with UsagePage")
 
-            // Verify 2-column paired Bento geometry: Spotlight 1.22:1 asymmetric row + 3 paired equal-width rows + keyboard accessibility
+            // Verify uniform 2x4 equal-width equal-height Bento geometry + keyboard accessibility
             func collectTileCards(_ v: NSView) -> [InsightTileCardView] {
                 var out: [InsightTileCardView] = []
                 if let card = v as? InsightTileCardView { out.append(card) }
@@ -11281,11 +11283,15 @@ import Cocoa
                 check(tile.acceptsFirstResponder, "InsightTileCardView(\(tile.cardId)) must accept first responder for keyboard focus")
             }
             if let devTile = tileById["dev_profile"], let mixTile = tileById["model_mix"] {
-                check(devTile.frame.width > mixTile.frame.width * 1.12, "Spotlight dev_profile (\(devTile.frame.width)) must be wider than model_mix (\(mixTile.frame.width)) at ~1.22:1")
-                check(abs(devTile.frame.height - mixTile.frame.height) <= 1.5, "Spotlight row cards must share equal height")
+                check(abs(devTile.frame.width - mixTile.frame.width) <= 1.5, "Row 1 dev_profile (\(devTile.frame.width)) and model_mix (\(mixTile.frame.width)) must share equal 1:1 width")
+                check(abs(devTile.frame.height - mixTile.frame.height) <= 1.5, "Row 1 cards must share equal height")
             }
             if let compTile = tileById["compute_value"], let cacheTile = tileById["cache_hit"] {
                 check(abs(compTile.frame.width - cacheTile.frame.width) <= 1.5, "Paired Bento cards (Row 2) must share equal width")
+                if let devTile = tileById["dev_profile"] {
+                    check(abs(devTile.frame.width - compTile.frame.width) <= 1.5, "Row 1 and Row 2 cards must share identical column width for an aligned center gutter")
+                    check(abs(devTile.frame.height - compTile.frame.height) <= 2.0, "Row 1 and Row 2 cards must share uniform height")
+                }
             }
             if let rhythmTile = tileById["coding_rhythm"], let depthTile = tileById["session_depth"] {
                 check(abs(rhythmTile.frame.width - depthTile.frame.width) <= 1.5, "Paired Bento cards (Row 3) must share equal width")

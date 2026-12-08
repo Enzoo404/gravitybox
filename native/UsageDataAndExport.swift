@@ -721,6 +721,24 @@ extension UsagePage {
         donutChart.setAccessibilityElement(true)
         donutChart.setAccessibilityLabel(pricedModels.isEmpty && !activeRows.isEmpty ? L10n.t("usage.donut.a11y_unpriced") : L10n.t("usage.donut.a11y_summary", ["total": self.formatUsd(effectiveTotalUsd), "model": topModelName, "pct": topPct]))
 
+        updateModelsBreakdownList(totalTokens: totalTokens, animateTransition: false)
+    }
+
+    func updateModelsBreakdownList(totalTokens: Int, animateTransition: Bool = false) {
+        let showEffortSplit = hasThinkingEffortVariants && isEffortSplitMode
+        let activeRows = showEffortSplit ? effortModelRows : modelRows
+        let scroll = animateTransition ? (self.view as? NSScrollView) : nil
+        let preservedOrigin = scroll?.contentView.bounds.origin ?? .zero
+
+        if animateTransition && Design.shouldAnimate(in: modelsBreakdownStack) {
+            modelsBreakdownStack.wantsLayer = true
+            let transition = CATransition()
+            transition.type = .fade
+            transition.duration = 0.18
+            transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            modelsBreakdownStack.layer?.add(transition, forKey: "gbEffortBreakdownFade")
+        }
+
         // Visible summaries use real model metrics.
         modelsBreakdownStack.arrangedSubviews.forEach {
             modelsBreakdownStack.removeArrangedSubview($0)
@@ -783,6 +801,20 @@ extension UsagePage {
                 let line = divider(); modelsBreakdownStack.addArrangedSubview(line); fillWidth(line, in: modelsBreakdownStack)
             }
             modelsBreakdownStack.addArrangedSubview(row); fillWidth(row, in: modelsBreakdownStack)
+        }
+
+        if let scroll {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0
+                ctx.allowsImplicitAnimation = false
+                scroll.layoutSubtreeIfNeeded()
+                let maxY = max(0, (scroll.documentView?.bounds.height ?? 0) - scroll.contentView.bounds.height)
+                let clampedY = max(0, min(preservedOrigin.y, maxY))
+                if abs(scroll.contentView.bounds.origin.y - clampedY) > 0.5 {
+                    scroll.contentView.scroll(to: NSPoint(x: 0, y: clampedY))
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                }
+            }
         }
     }
 

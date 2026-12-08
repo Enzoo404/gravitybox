@@ -1968,8 +1968,7 @@ final class UsagePage: NSObject, NSPopoverDelegate {
         guard !latestReport.isEmpty else { return }
         let summary = latestReport["summary"] as? [String: Any] ?? [:]
         let total = intVal(summary, "totalTokens")
-        let usd = doubleVal(summary, "estimatedUsd")
-        updateChartsAndBreakdown(summary: summary, value: latestReport, segIdx: selectedPeriodIndex, totalTokens: total, totalUsd: usd)
+        updateModelsBreakdownList(totalTokens: total, animateTransition: true)
     }
 
     @objc func accountChanged(_ sender: NSPopUpButton) {

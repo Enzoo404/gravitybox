@@ -1230,11 +1230,11 @@ function DetailSvgChart({
               label: name,
               sharePct: rate,
               rightText: `${rate.toFixed(1)}%`,
-              tint: rate >= 75 ? 'var(--icon-teal)' : 'var(--icon-amber)',
+              tint: 'var(--icon-teal)',
               segments:
                 writePct > 0
                   ? [
-                      { pct: rate, color: rate >= 75 ? 'var(--icon-teal)' : 'var(--icon-amber)' },
+                      { pct: rate, color: 'var(--icon-teal)' },
                       { pct: writePct, color: 'var(--icon-amber)', opacity: 0.55 },
                     ]
                   : undefined,
@@ -1244,14 +1244,12 @@ function DetailSvgChart({
                 contextLine: [
                   cached > 0 ? fmtTokens(cached) : '',
                   reqs > 0 ? t('insights.ui.chart.calls_unit', { count: reqs }) : '',
-                  rate >= 75 ? t('insights.ui.chart.healthy_zone') : t('insights.ui.chart.baseline_75'),
                 ]
                   .filter(Boolean)
                   .join(' · '),
               },
             };
           }),
-          { pct: 75, label: t('insights.ui.chart.baseline_75') },
         );
       }
 
@@ -1283,13 +1281,19 @@ function DetailSvgChart({
       const pts = buckets.map((s) => {
         const rate = num(s.hit_rate_pct);
         const cached = num(s.cached_tokens);
+        const reqs = num(s.requests);
         return {
           label: formatBucketLabel(str(s.label)),
           value: rate,
           hover: {
             primaryValue: `${rate.toFixed(1)}%`,
             secondaryPill: cached > 0 ? `${t('insights.ui.micro.cached_read')} ${fmtTokens(cached)}` : undefined,
-            contextLine: `${str(s.label)} · ${rate >= 75 ? t('insights.ui.chart.healthy_zone') : t('insights.ui.chart.baseline_75')}`,
+            contextLine: [
+              str(s.label),
+              reqs > 0 ? t('insights.ui.chart.calls_unit', { count: reqs }) : '',
+            ]
+              .filter(Boolean)
+              .join(' · '),
           },
         };
       });
@@ -1299,8 +1303,8 @@ function DetailSvgChart({
         pts,
         'var(--icon-teal)',
         (v) => `${Math.round(v)}%`,
-        { value: 75, label: t('insights.ui.chart.baseline_75') },
-        75,
+        undefined,
+        undefined,
         true,
         adaptiveMin,
       );
@@ -2020,7 +2024,6 @@ export function InsightDetailModal({
           legendItems: [
             { label: t('insights.ui.micro.cached_read'), color: 'var(--icon-teal)' },
             { label: t('insights.ui.micro.cache_write'), color: 'var(--icon-amber)' },
-            { label: t('insights.ui.chart.baseline_75'), color: 'var(--icon-emerald)' },
           ],
         };
       }
@@ -2037,7 +2040,6 @@ export function InsightDetailModal({
         legend: '',
         legendItems: [
           { label: t('insights.ui.chart.hit_rate'), color: 'var(--icon-teal)' },
-          { label: t('insights.ui.chart.healthy_zone'), color: 'var(--icon-emerald)' },
         ],
       };
     }
