@@ -217,11 +217,15 @@ export function buildMarkdownFallbackUrl(rawUrl) {
 
 function stripMarkdownTableCell(rawCell) {
   return String(rawCell ?? '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/!\[[^\]]*\]\[[^\]]*\]/g, '')
+    .replace(/<img\b[^>]*>/gi, '')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/\\([*_`~])/g, '$1')
     .replace(/[*†‡]+/g, '')
     .replace(/\([^)]*\)/g, '')
     .replace(/`/g, '')
+    .replace(/\s+/g, ' ')
     .trim();
 }
 

@@ -2887,3 +2887,50 @@ test('2026-12-01 审计回归：过渡宽限期防自动回滚、cacheWrite=0 �
   assert.match(boundedCatalog.prices['gemini-test'].provenance.conditions, /缓存写入 \$3\.75/);
 });
 
+test('parseAntigravityHostModels 剥离 models.md 与 enterprise.md 首列图标语法（空/非空 alt 图片与 <img>），不残留 ![] 前缀', () => {
+  const modelsMd = `
+## Reasoning model
+
+| Model | Free & Google AI Plus | Google AI Pro | Google AI Ultra | Enterprise |
+| --- | --- | --- | --- | --- |
+| ![](/assets/image/icons/models/gemini.png)[Gemini 4 Neon](/blog/gemini-4-neon-in-google-antigravity) | ❌ | ✅† | ✅ | ✅ |
+| ![Gemini icon](/assets/image/icons/models/gemini.png)[Gemini 4 Carbon](/blog/gemini-4-carbon-in-google-antigravity) | ❌ | ✅† | ✅ | ✅ |
+| <img src="/assets/image/icons/models/gemini.png" alt="Gemini" /> [Gemini 4 Hydrogen](/blog/gemini-4-hydrogen-in-google-antigravity) | ✅ | ✅ | ✅ | ✅ |
+| [Orchestrator](/docs/models#orchestrator) | ❌ | ✅† | ✅ | ✅‡ |
+| ![](/assets/image/icons/models/gemini.png)[Gemini 4 Argon](/blog/gemini-4-argon-in-google-antigravity) | ❌ | ❌ | ❌ | ✅ |
+| ![](/assets/image/icons/models/claude.svg)Claude Sonnet 5.5 (thinking)\\*\\* | ❌ | ✅\\*\\* | ✅ | ✅ |
+| ![Claude](/assets/image/icons/models/claude.svg)Claude Opus 5.5 (thinking)\\*\\* | ❌ | ✅\\*\\* | ✅ | ✅ |
+`;
+  const enterpriseMd = `
+## Supported models in Gemini Enterprise
+
+| Model | CLI / API Identifier | Enterprise |
+| --- | --- | --- |
+| ![](/assets/image/icons/models/gemini.png)[Gemini 4 Neon](/blog/gemini-4-neon-in-google-antigravity) | \`gemini-4-neon\` | ✅ |
+| ![](/assets/image/icons/models/claude.svg)[Claude Sonnet 5.5 (thinking)](https://docs.cloud.google.com/claude/sonnet-5-5) | \`claude-sonnet-5-5-<level>\`\\* | ✅\\*\\* |
+| ![](/assets/image/icons/models/claude.svg)[Claude Opus 5.5 (thinking)](https://docs.cloud.google.com/claude/opus-5-5) | \`claude-opus-5-5-<level>\`\\* | ✅\\*\\* |
+`;
+
+  const parsed = parseAntigravityHostModels(modelsMd, enterpriseMd);
+  assert.deepEqual([...parsed.models.keys()].sort(), [
+    'claude-opus-5-5',
+    'claude-sonnet-5-5',
+    'gemini-4-argon',
+    'gemini-4-carbon',
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
+  ]);
+  assert.deepEqual([...parsed.consumerKeys].sort(), [
+    'claude-opus-5-5',
+    'claude-sonnet-5-5',
+    'gemini-4-carbon',
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
+  ]);
+  assert.equal(parsed.models.get('gemini-4-neon')?.displayName, 'Gemini 4 Neon');
+  assert.equal(parsed.models.get('claude-sonnet-5-5')?.displayName, 'Claude Sonnet 5.5');
+  for (const key of parsed.models.keys()) {
+    assert.equal(key.includes('!'), false, `模型键不应残留图标语法: ${key}`);
+  }
+});
+
