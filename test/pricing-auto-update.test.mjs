@@ -3199,5 +3199,35 @@ test('2026-12-08 深度体检加固：动态表头与畸形 Key 熔断、通道�
   const k1 = buildExtractionCacheKey({ url: 'https://a', model: 'm', targetModels: [{ key: 'b', displayName: 'B' }, { key: 'a', displayName: 'A' }], cleanText: 'x' });
   const k2 = buildExtractionCacheKey({ url: 'https://a', model: 'm', targetModels: [{ key: 'a', displayName: 'A' }, { key: 'b', displayName: 'B' }], cleanText: 'x' });
   assert.equal(k1, k2);
+
+  // 5) Gemini 主模型 503 过载时自动降级到 fallbackModel
+  const seenModels = [];
+  const fallbackRes = await extractPricesWithGemini({
+    url: 'https://cloud.google.com/model-garden/pricing?hl=en',
+    vendor: 'Google',
+    cleanText: 'Gemini 4 Carbon $4.00 / $20.00',
+    targetModels: [{ key: 'gemini-4-carbon', displayName: 'Gemini 4 Carbon' }],
+    apiKey: 'fake',
+    model: 'gemini-4-hydrogen',
+    fallbackModel: 'gemini-3.8-flash',
+    retryBaseDelayMs: 0,
+    fetchImpl: async (endpoint) => {
+      const m = String(endpoint).match(/\/models\/([^:]+):generateContent/)?.[1] ?? '';
+      seenModels.push(m);
+      if (m === 'gemini-4-hydrogen') {
+        return new Response('{\n  "error": { "code": 503, "message": "high demand" }\n}', { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify({ pageParsedOk: true, models: [] }) }] } }],
+          usageMetadata: { promptTokenCount: 100, thoughtsTokenCount: 10, candidatesTokenCount: 20, totalTokenCount: 130 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+  assert.equal(fallbackRes.pageParsedOk, true);
+  assert.equal(fallbackRes.__usageMetadata?.model, 'gemini-3.8-flash');
+  assert.deepEqual(seenModels, ['gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-3.8-flash']);
 });
 

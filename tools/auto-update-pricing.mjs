@@ -8,6 +8,7 @@ const DEFAULT_CATALOG_PATH = new URL('../assets/model-catalog.json', import.meta
 const DEFAULT_FEED_PATH = new URL('../assets/pricing-feed.json', import.meta.url);
 const DEFAULT_REPORT_PATH = new URL('../pricing-watch-alert.json', import.meta.url);
 const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_GEMINI_FALLBACK_MODEL = 'gemini-3.8-flash';
 
 const LITELLM_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/models';
@@ -239,11 +240,15 @@ function stripMarkdownTableCell(rawCell) {
     .trim();
 }
 
-async function fetchWithRetry(fetchImpl, url, init = {}, { retries = 2, baseDelayMs = 250 } = {}) {
+async function fetchWithRetry(fetchImpl, url, init = {}, { retries = 2, baseDelayMs = 250, timeoutMs = 20_000 } = {}) {
   let lastError = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const res = await fetchImpl(url, init);
+      const attemptInit =
+        timeoutMs > 0 && !init?.signal
+          ? { ...init, signal: AbortSignal.timeout(timeoutMs) }
+          : init;
+      const res = await fetchImpl(url, attemptInit);
       const retryableStatus = res.status === 408 || res.status === 429 || res.status >= 500;
       if (!retryableStatus || attempt === retries) {
         return res;
@@ -976,7 +981,18 @@ function buildGeminiGenerationConfig(model) {
   return generationConfig;
 }
 
-export async function extractPricesWithGemini({ url, vendor, cleanText, targetModels, apiKey, model = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL, fetchImpl = fetch, nowMs = Date.now(), retryBaseDelayMs = 2000 }) {
+export async function extractPricesWithGemini({
+  url,
+  vendor,
+  cleanText,
+  targetModels,
+  apiKey,
+  model = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL,
+  fallbackModel = process.env.GEMINI_FALLBACK_MODEL ?? DEFAULT_GEMINI_FALLBACK_MODEL,
+  fetchImpl = fetch,
+  nowMs = Date.now(),
+  retryBaseDelayMs = 2000,
+}) {
   const modelListText = targetModels
     .map((m) => `- catalogKey: "${m.key}", displayName: "${m.displayName}"`)
     .join('\n');
@@ -998,62 +1014,70 @@ export async function extractPricesWithGemini({ url, vendor, cleanText, targetMo
     cleanText,
   ].join('\n');
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const candidateModels = [model];
+  if (fallbackModel && fallbackModel !== model) {
+    candidateModels.push(fallbackModel);
+  }
+
   let lastError = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const res = await fetchImpl(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: buildGeminiGenerationConfig(model),
-        }),
-        signal: AbortSignal.timeout(60_000),
-      });
-      if (!res.ok) {
-        const text = (await res.text().catch(() => '')).replace(/\s+/g, ' ').trim();
-        const err = new Error(`Gemini API HTTP ${res.status}: ${text.slice(0, 200)}`);
-        if (res.status === 408 || res.status === 429 || res.status >= 500) {
-          lastError = err;
-          if (retryBaseDelayMs > 0) {
-            await new Promise((r) => setTimeout(r, retryBaseDelayMs * (attempt + 1)));
+  for (let mIdx = 0; mIdx < candidateModels.length; mIdx++) {
+    const activeModel = candidateModels[mIdx];
+    const maxAttempts = mIdx === 0 ? 2 : 2;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(activeModel)}:generateContent`;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const res = await fetchImpl(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: buildGeminiGenerationConfig(activeModel),
+          }),
+          signal: AbortSignal.timeout(45_000),
+        });
+        if (!res.ok) {
+          const text = (await res.text().catch(() => '')).replace(/\s+/g, ' ').trim();
+          const err = new Error(`Gemini API HTTP ${res.status} (${activeModel}): ${text.slice(0, 200)}`);
+          if (res.status === 408 || res.status === 429 || res.status >= 500) {
+            lastError = err;
+            if (attempt + 1 < maxAttempts && retryBaseDelayMs > 0) {
+              await new Promise((r) => setTimeout(r, retryBaseDelayMs * (attempt + 1)));
+            }
+            continue;
           }
-          continue;
+          err.nonRetryable = true;
+          throw err;
         }
-        err.nonRetryable = true;
-        throw err;
-      }
-      const payload = await res.json();
-      const rawJsonText = payload?.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
-      if (!rawJsonText) throw new Error('Gemini API returned empty content');
-      const parsed = JSON.parse(rawJsonText);
-      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.models)) {
-        throw new Error('Gemini API JSON missing models array');
-      }
-      const um = payload?.usageMetadata;
-      if (um && typeof um === 'object') {
+        const payload = await res.json();
+        const rawJsonText = payload?.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+        if (!rawJsonText) throw new Error('Gemini API returned empty content');
+        const parsed = JSON.parse(rawJsonText);
+        if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.models)) {
+          throw new Error('Gemini API JSON missing models array');
+        }
+        const um = payload?.usageMetadata;
         Object.defineProperty(parsed, '__usageMetadata', {
           value: {
-            model,
-            promptTokenCount: Number(um.promptTokenCount) || 0,
-            thoughtsTokenCount: Number(um.thoughtsTokenCount) || 0,
-            candidatesTokenCount: Number(um.candidatesTokenCount) || 0,
-            totalTokenCount: Number(um.totalTokenCount) || 0,
+            model: activeModel,
+            promptTokenCount: Number(um?.promptTokenCount) || 0,
+            thoughtsTokenCount: Number(um?.thoughtsTokenCount) || 0,
+            candidatesTokenCount: Number(um?.candidatesTokenCount) || 0,
+            totalTokenCount: Number(um?.totalTokenCount) || 0,
+            hasTokens: Boolean(um && typeof um === 'object'),
           },
           enumerable: false,
           configurable: true,
         });
-      }
-      return parsed;
-    } catch (err) {
-      lastError = err;
-      if (err?.nonRetryable) throw err;
-      if (attempt < 2 && retryBaseDelayMs > 0) {
-        await new Promise((r) => setTimeout(r, Math.max(800, Math.floor(retryBaseDelayMs / 2)) * (attempt + 1)));
+        return parsed;
+      } catch (err) {
+        lastError = err;
+        if (err?.nonRetryable) throw err;
+        if (attempt + 1 < maxAttempts && retryBaseDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, Math.max(800, Math.floor(retryBaseDelayMs / 2)) * (attempt + 1)));
+        }
       }
     }
   }
@@ -2292,18 +2316,16 @@ export async function runAutoUpdatePricing(options = {}) {
           antigravityModelsUrl,
           {
             headers: { 'User-Agent': 'GravityBox-PricingWatch/1.4 (+https://github.com/Enzoo404/gravitybox)' },
-            signal: AbortSignal.timeout(15_000),
           },
-          { retries: fetchRetries, baseDelayMs: fetchRetryDelayMs }
+          { retries: fetchRetries, baseDelayMs: fetchRetryDelayMs, timeoutMs: 15_000 }
         ),
         fetchWithRetry(
           fetchImpl,
           antigravityEnterpriseUrl,
           {
             headers: { 'User-Agent': 'GravityBox-PricingWatch/1.4 (+https://github.com/Enzoo404/gravitybox)' },
-            signal: AbortSignal.timeout(15_000),
           },
-          { retries: fetchRetries, baseDelayMs: fetchRetryDelayMs }
+          { retries: fetchRetries, baseDelayMs: fetchRetryDelayMs, timeoutMs: 15_000 }
         ),
       ]);
 
@@ -2383,9 +2405,8 @@ export async function runAutoUpdatePricing(options = {}) {
               'User-Agent': 'GravityBox-PricingWatch/1.4 (+https://github.com/Enzoo404/gravitybox)',
               Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
             },
-            signal: AbortSignal.timeout(20_000),
           },
-          { retries: fetchRetries, baseDelayMs: fetchRetryDelayMs }
+          { retries: fetchRetries, baseDelayMs: fetchRetryDelayMs, timeoutMs: 20_000 }
         );
         let html = res.ok ? await res.text() : '';
         let cleanText = res.ok ? extractCleanPricingText(html) : '';
@@ -2405,9 +2426,8 @@ export async function runAutoUpdatePricing(options = {}) {
                     'User-Agent': 'GravityBox-PricingWatch/1.4 (+https://github.com/Enzoo404/gravitybox)',
                     Accept: 'text/markdown,text/plain;q=0.9,*/*;q=0.8',
                   },
-                  signal: AbortSignal.timeout(20_000),
                 },
-                { retries: Math.min(1, fetchRetries), baseDelayMs: fetchRetryDelayMs }
+                { retries: Math.min(1, fetchRetries), baseDelayMs: fetchRetryDelayMs, timeoutMs: 20_000 }
               );
               if (mdRes.ok) {
                 const mdText = await mdRes.text();
@@ -2491,8 +2511,8 @@ export async function runAutoUpdatePricing(options = {}) {
       const res = await fetchWithRetry(
         fetchImpl,
         LITELLM_URL,
-        { signal: AbortSignal.timeout(12_000) },
-        { retries: fetchRetries, baseDelayMs: fetchRetryDelayMs }
+        {},
+        { retries: fetchRetries, baseDelayMs: fetchRetryDelayMs, timeoutMs: 12_000 }
       );
       if (res.ok) return { map: parseLiteLlmRates(await res.json()), alert: null };
       return { map: new Map(), alert: `[LiteLLM] http_${res.status}: ${LITELLM_URL}` };
@@ -2506,8 +2526,8 @@ export async function runAutoUpdatePricing(options = {}) {
       const res = await fetchWithRetry(
         fetchImpl,
         OPENROUTER_URL,
-        { signal: AbortSignal.timeout(12_000) },
-        { retries: Math.min(1, fetchRetries), baseDelayMs: fetchRetryDelayMs }
+        {},
+        { retries: Math.min(1, fetchRetries), baseDelayMs: fetchRetryDelayMs, timeoutMs: 12_000 }
       );
       if (res.ok) return { map: parseOpenRouterRates(await res.json()), alert: null };
       return { map: new Map(), alert: `[OpenRouter] http_${res.status}: ${OPENROUTER_URL}` };
@@ -2623,11 +2643,14 @@ export async function runAutoUpdatePricing(options = {}) {
     if (vr.calledGemini) {
       geminiUsage.calls++;
       if (vr.usageMetadata) {
-        geminiUsage.hasUsage = true;
-        geminiUsage.promptTokens += vr.usageMetadata.promptTokenCount;
-        geminiUsage.thoughtsTokens += vr.usageMetadata.thoughtsTokenCount;
-        geminiUsage.outputTokens += vr.usageMetadata.candidatesTokenCount;
-        geminiUsage.totalTokens += vr.usageMetadata.totalTokenCount;
+        if (vr.usageMetadata.model) geminiUsage.model = vr.usageMetadata.model;
+        if (vr.usageMetadata.hasTokens !== false) {
+          geminiUsage.hasUsage = true;
+          geminiUsage.promptTokens += vr.usageMetadata.promptTokenCount;
+          geminiUsage.thoughtsTokens += vr.usageMetadata.thoughtsTokenCount;
+          geminiUsage.outputTokens += vr.usageMetadata.candidatesTokenCount;
+          geminiUsage.totalTokens += vr.usageMetadata.totalTokenCount;
+        }
       }
     }
     if (!vr.extracted || !Array.isArray(vr.extracted.models)) continue;
