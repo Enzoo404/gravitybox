@@ -12,6 +12,12 @@ fi
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$REPO_ROOT" || exit 1
 
+# 清理 Git 钩子注入的仓库级环境变量，避免 worktree 推送时 GIT_DIR 等透传进临时仓库单测并误改主仓库 .git/config
+local_git_vars="$(git rev-parse --local-env-vars 2>/dev/null || printf 'GIT_DIR\nGIT_WORK_TREE\nGIT_IMPLICIT_WORK_TREE\nGIT_INDEX_FILE\nGIT_COMMON_DIR\nGIT_OBJECT_DIRECTORY\nGIT_ALTERNATE_OBJECT_DIRECTORIES\nGIT_PREFIX\nGIT_CONFIG\nGIT_CONFIG_PARAMETERS\nGIT_CONFIG_COUNT\n')"
+for git_var in $local_git_vars; do
+  unset "$git_var"
+done
+
 is_main_or_release=0
 has_real_push=0
 

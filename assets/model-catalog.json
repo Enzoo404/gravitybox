@@ -581,14 +581,14 @@
       "output": 3.75,
       "cached": 0.075,
       "provenance": {
-        "sourceUrl": "https://aistudio.google.com/docs/pricing",
-        "platform": "Google Gemini Developer API",
+        "sourceUrl": "https://cloud.google.com/model-garden/pricing?hl=en",
+        "platform": "Google Cloud 标准 Global API",
         "conditions": "Gemini 3.6 Flash 标准文本定价；优惠期截至2026-12-31（2027-01-01起调整为 $1.50/$7.50/$0.15）",
-        "checkedAt": "2026-11-19",
+        "checkedAt": "2026-12-08",
         "validFrom": null,
         "validUntil": "2026-12-31T23:59:59Z",
         "verification": "confirmed",
-        "platformEn": "Google Gemini Developer API",
+        "platformEn": "Google Cloud Standard Global API",
         "conditionsEn": "Gemini 3.6 Flash standard text pricing; promotional through 2026-12-31 ($1.50/$7.50/$0.15 effective 2027-01-01)"
       },
       "intervals": [
@@ -600,13 +600,13 @@
           "output": 3.75,
           "cached": 0.075,
           "provenance": {
-            "sourceUrl": "https://aistudio.google.com/docs/pricing",
-            "platform": "Google Gemini Developer API",
+            "sourceUrl": "https://cloud.google.com/model-garden/pricing?hl=en",
+            "platform": "Google Cloud 标准 Global API",
             "conditions": "Gemini 3.6 Flash 标准文本定价；优惠期截至2026-12-31",
-            "checkedAt": "2026-11-19",
+            "checkedAt": "2026-12-08",
             "validUntil": "2026-12-31T23:59:59Z",
             "verification": "confirmed",
-            "platformEn": "Google Gemini Developer API",
+            "platformEn": "Google Cloud Standard Global API",
             "conditionsEn": "Gemini 3.6 Flash standard text pricing; promotional through 2026-12-31"
           }
         },

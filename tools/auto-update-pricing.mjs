@@ -1,10 +1,13 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { buildPricingFeed } from './sync-pricing-feed.mjs';
 
 const DEFAULT_CATALOG_PATH = new URL('../assets/model-catalog.json', import.meta.url);
 const DEFAULT_FEED_PATH = new URL('../assets/pricing-feed.json', import.meta.url);
 const DEFAULT_REPORT_PATH = new URL('../pricing-watch-alert.json', import.meta.url);
+const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 
 const LITELLM_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/models';
@@ -13,6 +16,13 @@ const ANTIGRAVITY_ENTERPRISE_MD_URL = 'https://antigravity.google/docs/enterpris
 
 const MAX_PAGE_CHARS = 160_000;
 const WARN_HORIZON_MS = 14 * 24 * 60 * 60 * 1000;
+const RETIRED_EXPIRY_CUTOFF_MS = 30 * 24 * 60 * 60 * 1000;
+const EXTRACTION_CACHE_VERSION = 1;
+const EXTRACTION_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const EXTRACTION_CACHE_PROMO_MARGIN_MS = 3 * 24 * 60 * 60 * 1000;
+const VALID_HOST_MODEL_KEY_RE = /^[a-z0-9][a-z0-9._-]{1,80}$/;
+const NON_STANDARD_QUOTE_CHANNEL_RE =
+  /\b(?:batch\s+(?:api|mode|pricing|tier)|flex\s+(?:api|tier|pricing)|priority\s+(?:api|tier|pricing)|provisioned\s+throughput|audio\s+(?:input|output|tokens)|video\s+(?:input|output|tokens)|image\s+(?:output|generation)|tts|stt|realtime\s+api)\b/i;
 const CONSENSUS_TOLERANCE = 0.01;
 const CONSENSUS_ABS_EPSILON = 0.0005;
 const MIN_PRICE_RATIO = 0.2;
@@ -229,15 +239,43 @@ function stripMarkdownTableCell(rawCell) {
     .trim();
 }
 
+async function fetchWithRetry(fetchImpl, url, init = {}, { retries = 2, baseDelayMs = 250 } = {}) {
+  let lastError = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetchImpl(url, init);
+      const retryableStatus = res.status === 408 || res.status === 429 || res.status >= 500;
+      if (!retryableStatus || attempt === retries) {
+        return res;
+      }
+      if (baseDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, baseDelayMs * (attempt + 1)));
+      }
+    } catch (err) {
+      lastError = err;
+      if (attempt === retries) throw err;
+      if (baseDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, baseDelayMs * (attempt + 1)));
+      }
+    }
+  }
+  throw lastError ?? new Error(`Fetch failed for ${url}`);
+}
+
 export function parseAntigravityHostModels(modelsMd, enterpriseMd = '') {
   const hostModels = new Map();
   const keys = new Set();
   const consumerKeys = new Set();
+  const malformedKeys = [];
 
   const registerKeyVariants = (rawId, isConsumer) => {
     const norm = normalizeUpstreamModelKey(rawId);
     if (!norm || /^orchestrator\b/i.test(norm)) return null;
     const canonical = canonicalCatalogKeyForNewModel(norm);
+    if (!VALID_HOST_MODEL_KEY_RE.test(canonical)) {
+      if (!malformedKeys.includes(canonical)) malformedKeys.push(canonical);
+      return null;
+    }
     for (const variant of [norm, canonical, ...expandCanonicalVariants(norm), ...expandCanonicalVariants(canonical)]) {
       if (variant) keys.add(variant);
     }
@@ -247,11 +285,12 @@ export function parseAntigravityHostModels(modelsMd, enterpriseMd = '') {
     return canonical;
   };
 
-  const parseMarkdownSectionRows = (mdText, sectionHeaderRe) => {
+  const parseMarkdownSectionTable = (mdText, sectionHeaderRe) => {
     const text = String(mdText ?? '');
-    if (!text) return [];
+    if (!text) return { headers: [], rows: [] };
     const lines = text.split(/\r?\n/);
     let inSection = false;
+    let headers = [];
     const rows = [];
     for (const line of lines) {
       const trimmed = line.trim();
@@ -265,17 +304,39 @@ export function parseAntigravityHostModels(modelsMd, enterpriseMd = '') {
       if (!inSection || !trimmed.startsWith('|')) continue;
       const cells = trimmed.replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
       if (cells.length < 2) continue;
-      if (cells.every((c) => /^:?-+:?$/.test(c)) || /^model$/i.test(cells[0])) continue;
+      if (cells.every((c) => /^:?-+:?$/.test(c))) continue;
+      if (headers.length === 0 && /^model$/i.test(stripMarkdownTableCell(cells[0]))) {
+        headers = cells.map((c) => stripMarkdownTableCell(c));
+        continue;
+      }
       rows.push(cells);
     }
-    return rows;
+    return { headers, rows };
   };
 
-  for (const cells of parseMarkdownSectionRows(modelsMd, /^##\s+Reasoning\s+model\b/i)) {
+  const modelsTable = parseMarkdownSectionTable(modelsMd, /^##\s+Reasoning\s+model\b/i);
+  const modelsEnterpriseIdx =
+    modelsTable.headers.length >= 2
+      ? modelsTable.headers.findIndex((h) => /\benterprise\b/i.test(h))
+      : 4;
+  const modelsConsumerIndices =
+    modelsTable.headers.length >= 2
+      ? modelsTable.headers
+          .map((h, idx) => ({ h, idx }))
+          .filter(
+            ({ h, idx }) =>
+              idx >= 1 &&
+              idx !== modelsEnterpriseIdx &&
+              !/\b(?:note|notes|context|window|identifier|cli|api)\b/i.test(h)
+          )
+          .map(({ idx }) => idx)
+      : [1, 2, 3];
+
+  for (const cells of modelsTable.rows) {
     const label = stripMarkdownTableCell(cells[0]);
     if (!label || /^orchestrator\b/i.test(label)) continue;
-    const tierCols = cells.slice(1, 4);
-    const enterpriseCol = cells[4] ?? '';
+    const tierCols = modelsConsumerIndices.map((idx) => cells[idx] ?? '');
+    const enterpriseCol = modelsEnterpriseIdx >= 0 ? (cells[modelsEnterpriseIdx] ?? '') : '';
     const consumerActive = tierCols.some((c) => c.includes('✅'));
     const enterpriseActive = enterpriseCol.includes('✅');
     if (!consumerActive && !enterpriseActive) continue;
@@ -289,22 +350,42 @@ export function parseAntigravityHostModels(modelsMd, enterpriseMd = '') {
     });
   }
 
-  for (const cells of parseMarkdownSectionRows(enterpriseMd, /^##\s+Supported\s+models\b/i)) {
+  const enterpriseTable = parseMarkdownSectionTable(enterpriseMd, /^##\s+Supported\s+models\b/i);
+  const entIdIdx =
+    enterpriseTable.headers.length >= 2
+      ? (() => {
+          const hit = enterpriseTable.headers.findIndex((h) => /\b(?:identifier|cli|api)\b/i.test(h));
+          return hit >= 1 ? hit : 1;
+        })()
+      : 1;
+  const entFlagIdx =
+    enterpriseTable.headers.length >= 2
+      ? (() => {
+          const hit = enterpriseTable.headers.findIndex((h) => /\benterprise\b/i.test(h));
+          return hit >= 1 ? hit : enterpriseTable.headers.length - 1;
+        })()
+      : 2;
+
+  for (const cells of enterpriseTable.rows) {
     const label = stripMarkdownTableCell(cells[0]);
     if (!label || /^orchestrator\b/i.test(label)) continue;
-    const enterpriseCol = cells[2] ?? '';
+    const enterpriseCol = cells[entFlagIdx] ?? '';
     const enterpriseActive = enterpriseCol.includes('✅');
-    const existing = hostModels.get(canonicalCatalogKeyForNewModel(normalizeUpstreamModelKey(label)));
+    const idRaw = String(cells[entIdIdx] ?? '').replace(/\\([*_`])/g, '$1');
+    const idMatch = idRaw.match(/`([^`]+)`/);
+    const cleanedId = idMatch?.[1]
+      ? idMatch[1]
+          .replace(/(?:-(?:<level>|tiered|extra-high|extra-low|extrahigh|extralow|x-high|x-low|xhigh|xlow|extra|high|medium|low|minimal|max|thinking))+$/i, '')
+          .replace(/-preview$/i, '')
+          .trim()
+      : '';
+    const existing =
+      hostModels.get(canonicalCatalogKeyForNewModel(normalizeUpstreamModelKey(label))) ??
+      (cleanedId ? hostModels.get(canonicalCatalogKeyForNewModel(normalizeUpstreamModelKey(cleanedId))) : undefined);
     const isConsumer = Boolean(existing?.consumerActive);
     if (!enterpriseActive && !isConsumer) continue;
     const canonical = registerKeyVariants(label, isConsumer);
-    const idRaw = String(cells[1] ?? '').replace(/\\([*_`])/g, '$1');
-    const idMatch = idRaw.match(/`([^`]+)`/);
-    if (idMatch?.[1]) {
-      const cleanedId = idMatch[1]
-        .replace(/(?:-(?:<level>|tiered|extra-high|extra-low|extrahigh|extralow|x-high|x-low|xhigh|xlow|extra|high|medium|low|minimal|max|thinking))+$/i, '')
-        .replace(/-preview$/i, '')
-        .trim();
+    if (cleanedId) {
       registerKeyVariants(cleanedId, isConsumer);
       if (idMatch[1].trim() !== cleanedId) {
         registerKeyVariants(idMatch[1].replace(/-(?:<level>)$/i, '').trim(), isConsumer);
@@ -320,7 +401,7 @@ export function parseAntigravityHostModels(modelsMd, enterpriseMd = '') {
     }
   }
 
-  return { models: hostModels, keys, consumerKeys };
+  return { models: hostModels, keys, consumerKeys, malformedKeys };
 }
 
 const MONTH_PATTERNS = [
@@ -434,12 +515,19 @@ function quoteContainsDate(normQuote, isoDate) {
   return patterns.some((re) => re.test(normQuote));
 }
 
+function quoteHasNonStandardChannel(normQuote, modelNorm = '') {
+  if (!NON_STANDARD_QUOTE_CHANNEL_RE.test(normQuote)) return false;
+  if (modelNorm && NON_STANDARD_QUOTE_CHANNEL_RE.test(modelNorm)) return false;
+  return true;
+}
+
 export function verifyOfficialEvidence(cleanText, item) {
   if (!item || typeof item !== 'object') return false;
   const normQuote = extractMatchedNormalizedQuote(cleanText, item.evidenceQuote);
   if (!normQuote) return false;
 
   const modelNorm = normalizeUpstreamModelKey(item.officialModelName || item.catalogKey || '');
+  if (quoteHasNonStandardChannel(normQuote, modelNorm)) return false;
   const modelTokens = modelNorm.split(/[^a-z0-9]+/).filter(Boolean);
   if (modelTokens.length === 0) return false;
   const normQuoteTokens = normQuote.replace(/[^a-z0-9]+/g, ' ');
@@ -468,6 +556,8 @@ export function verifyOfficialTierEvidence(cleanText, item) {
     : item.evidenceQuote;
   const normQuote = extractMatchedNormalizedQuote(cleanText, rawQuote);
   if (!normQuote) return false;
+  const modelNorm = normalizeUpstreamModelKey(item.officialModelName || item.catalogKey || '');
+  if (quoteHasNonStandardChannel(normQuote, modelNorm)) return false;
   if (!quoteContainsThreshold(normQuote, item.contextThresholdTokens)) return false;
 
   const priceNums = extractUsdPricesFromQuote(normQuote);
@@ -886,7 +976,7 @@ function buildGeminiGenerationConfig(model) {
   return generationConfig;
 }
 
-export async function extractPricesWithGemini({ url, vendor, cleanText, targetModels, apiKey, model = process.env.GEMINI_MODEL || 'gemini-3.8-flash', fetchImpl = fetch, nowMs = Date.now() }) {
+export async function extractPricesWithGemini({ url, vendor, cleanText, targetModels, apiKey, model = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL, fetchImpl = fetch, nowMs = Date.now() }) {
   const modelListText = targetModels
     .map((m) => `- catalogKey: "${m.key}", displayName: "${m.displayName}"`)
     .join('\n');
@@ -1354,6 +1444,7 @@ export function buildAutoStagedAliases(modelId) {
     [`${clean}-tiered-medium`]: clean,
     [`${clean}-tiered-high`]: clean,
     [`${clean}-tiered-xhigh`]: clean,
+    [`${clean}-tiered-extra`]: clean,
     [`${clean}-tiered-extra-high`]: clean,
   };
 }
@@ -2017,10 +2108,92 @@ export function applyVerifiedPriceUpdate(catalog, key, proposed, nowMs = Date.no
   }
 }
 
+export function stripVolatileSummaryLines(markdown) {
+  return String(markdown ?? '')
+    .replace(/^(- \*\*Gemini Flash Extraction\*\*: enabled \(`[^`]+`).*\)$/gm, '$1)')
+    .replace(/(\|\s*Parsed \(\d+ models), cached(\)\s*\|)/g, '$1$2')
+    .trimEnd();
+}
+
+export function buildExtractionCacheKey({ url, model, targetModels, cleanText }) {
+  const payload = JSON.stringify({
+    v: EXTRACTION_CACHE_VERSION,
+    url: String(url ?? ''),
+    model: String(model ?? ''),
+    targets: (targetModels ?? []).map((m) => `${m.key}:${m.displayName}`).sort(),
+    cleanText: String(cleanText ?? ''),
+  });
+  return createHash('sha256').update(payload).digest('hex');
+}
+
+function isExtractionCacheEntryReusable(entry, { catalog, targetModels, nowMs }) {
+  if (!entry || typeof entry !== 'object') return false;
+  if (!entry.extracted || entry.extracted.pageParsedOk !== true || !Array.isArray(entry.extracted.models)) {
+    return false;
+  }
+  const cachedAtMs = Number(entry.cachedAtMs);
+  if (!Number.isFinite(cachedAtMs) || nowMs < cachedAtMs || nowMs - cachedAtMs >= EXTRACTION_CACHE_TTL_MS) {
+    return false;
+  }
+  for (const m of entry.extracted.models) {
+    const promoDate = normalizeIsoDateOnly(m?.promoValidUntil);
+    if (!promoDate) continue;
+    const promoEndMs = Date.parse(`${promoDate}T23:59:59Z`);
+    if (Number.isFinite(promoEndMs) && promoEndMs <= nowMs + EXTRACTION_CACHE_PROMO_MARGIN_MS) {
+      return false;
+    }
+  }
+  for (const target of targetModels ?? []) {
+    const priceEntry = catalog?.prices?.[target.key];
+    const intervals = Array.isArray(priceEntry) ? priceEntry : (Array.isArray(priceEntry?.intervals) ? priceEntry.intervals : []);
+    for (const iv of intervals) {
+      const fromMs = iv?.validFrom ? Date.parse(iv.validFrom) : NaN;
+      if (Number.isFinite(fromMs) && fromMs > cachedAtMs && fromMs <= nowMs + EXTRACTION_CACHE_PROMO_MARGIN_MS) {
+        return false;
+      }
+      const untilMs = iv?.validUntil ? Date.parse(iv.validUntil) : NaN;
+      if (Number.isFinite(untilMs) && untilMs >= cachedAtMs - 86_400_000 && untilMs <= nowMs + EXTRACTION_CACHE_PROMO_MARGIN_MS) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+async function loadExtractionCache(cachePath) {
+  if (!cachePath) return { schema: EXTRACTION_CACHE_VERSION, entries: {} };
+  try {
+    const parsed = JSON.parse(await readFile(cachePath, 'utf8'));
+    if (parsed && parsed.schema === EXTRACTION_CACHE_VERSION && parsed.entries && typeof parsed.entries === 'object') {
+      return parsed;
+    }
+  } catch {
+    // 缓存缺失或损坏时安全回退为空缓存
+  }
+  return { schema: EXTRACTION_CACHE_VERSION, entries: {} };
+}
+
+async function saveExtractionCache(cachePath, cache, nowMs) {
+  if (!cachePath || !cache?.entries) return;
+  const pruned = {};
+  const maxAgeMs = EXTRACTION_CACHE_TTL_MS * 2;
+  for (const [k, v] of Object.entries(cache.entries)) {
+    const ts = Number(v?.cachedAtMs);
+    if (Number.isFinite(ts) && nowMs - ts <= maxAgeMs) {
+      pruned[k] = v;
+    }
+  }
+  await mkdir(dirname(String(cachePath)), { recursive: true });
+  await writeFile(cachePath, JSON.stringify({ schema: EXTRACTION_CACHE_VERSION, entries: pruned }, null, 2) + '\n', 'utf8');
+}
+
 function collectExpiringIntervals(catalog, nowMs = Date.now()) {
   const expiring = [];
   const seen = new Set();
+  const activeSet = new Set(catalog.activeModels ?? []);
   for (const [key, entry] of Object.entries(catalog.prices ?? {})) {
+    const isActive = activeSet.has(key);
+    if (!isActive && !isTrackedCanonicalModel(key, catalog)) continue;
     const intervals = Array.isArray(entry) ? entry : (Array.isArray(entry?.intervals) ? entry.intervals : null);
     const items = Array.isArray(entry) ? entry : [entry, ...(entry.intervals ?? [])];
     for (const item of items) {
@@ -2028,6 +2201,7 @@ function collectExpiringIntervals(catalog, nowMs = Date.now()) {
       if (!validUntil) continue;
       const untilMs = Date.parse(validUntil);
       if (!Number.isFinite(untilMs)) continue;
+      if (!isActive && nowMs - untilMs > RETIRED_EXPIRY_CUTOFF_MS) continue;
       const hasSuccessor =
         Array.isArray(intervals) &&
         intervals.some((iv) => {
@@ -2066,28 +2240,64 @@ export async function runAutoUpdatePricing(options = {}) {
   const reportPath = options.reportPath ?? DEFAULT_REPORT_PATH;
   const fetchImpl = options.fetchImpl ?? fetch;
   const geminiApiKey = options.geminiApiKey ?? process.env.GEMINI_API_KEY ?? '';
-  const geminiModel = options.geminiModel ?? process.env.GEMINI_MODEL ?? 'gemini-3.8-flash';
+  const geminiModel = options.geminiModel ?? process.env.GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL;
   const filterByAntigravityHost = Boolean(options.filterByAntigravityHost);
   const antigravityModelsUrl = options.antigravityModelsUrl ?? ANTIGRAVITY_MODELS_MD_URL;
   const antigravityEnterpriseUrl = options.antigravityEnterpriseUrl ?? ANTIGRAVITY_ENTERPRISE_MD_URL;
+  const cachePath = options.cachePath ?? process.env.PRICING_EXTRACT_CACHE_PATH ?? '';
+  const bypassCache = Boolean(options.bypassCache);
+  const fetchRetries = Number.isInteger(options.fetchRetries) ? options.fetchRetries : 1;
+  const fetchRetryDelayMs = Number.isFinite(options.fetchRetryDelayMs) ? options.fetchRetryDelayMs : 250;
 
   const catalog = JSON.parse(await readFile(catalogPath, 'utf8'));
   const trackedKeys = Object.keys(catalog.prices ?? {}).filter((k) => isTrackedCanonicalModel(k, catalog));
+  const extractionCache = cachePath ? await loadExtractionCache(cachePath) : null;
+  let extractionCacheDirty = false;
 
   const probeRows = [];
   const pageAlerts = [];
-  let antigravityHost = null;
-  if (filterByAntigravityHost) {
+  const advisoryAlerts = [];
+
+  // 1. 收集去重官方 sourceUrl 及对应需要追踪的模型
+  const sourceTargets = new Map();
+  const trackedOwnerUrlByKey = new Map();
+  for (const key of trackedKeys) {
+    const current = resolveCurrentRate(catalog.prices[key], nowMs);
+    const url = current?.provenance?.sourceUrl ?? catalog.prices[key]?.provenance?.sourceUrl;
+    if (typeof url !== 'string' || !url.startsWith('https://')) continue;
+    if (!sourceTargets.has(url)) sourceTargets.set(url, []);
+    sourceTargets.get(url).push({ key, displayName: catalog.names?.[key] ?? key });
+    trackedOwnerUrlByKey.set(key, url);
+  }
+
+  // 2. 并行拉取 Antigravity 宿主目录、官网定价页（含缓存/Gemini 提取）、LiteLLM 与 OpenRouter
+  const hostTask = (async () => {
+    const hostProbeRows = [];
+    const hostPageAlerts = [];
+    let parsedHostOut = null;
+    if (!filterByAntigravityHost) {
+      return { antigravityHost: null, probeRows: hostProbeRows, pageAlerts: hostPageAlerts };
+    }
     try {
       const [modelsResult, enterpriseResult] = await Promise.allSettled([
-        fetchImpl(antigravityModelsUrl, {
-          headers: { 'User-Agent': 'GravityBox-PricingWatch/1.2 (+https://github.com/Enzoo404/gravitybox)' },
-          signal: AbortSignal.timeout(15_000),
-        }),
-        fetchImpl(antigravityEnterpriseUrl, {
-          headers: { 'User-Agent': 'GravityBox-PricingWatch/1.2 (+https://github.com/Enzoo404/gravitybox)' },
-          signal: AbortSignal.timeout(15_000),
-        }),
+        fetchWithRetry(
+          fetchImpl,
+          antigravityModelsUrl,
+          {
+            headers: { 'User-Agent': 'GravityBox-PricingWatch/1.4 (+https://github.com/Enzoo404/gravitybox)' },
+            signal: AbortSignal.timeout(15_000),
+          },
+          { retries: fetchRetries, baseDelayMs: fetchRetryDelayMs }
+        ),
+        fetchWithRetry(
+          fetchImpl,
+          antigravityEnterpriseUrl,
+          {
+            headers: { 'User-Agent': 'GravityBox-PricingWatch/1.4 (+https://github.com/Enzoo404/gravitybox)' },
+            signal: AbortSignal.timeout(15_000),
+          },
+          { retries: fetchRetries, baseDelayMs: fetchRetryDelayMs }
+        ),
       ]);
 
       let modelsMd = '';
@@ -2095,14 +2305,14 @@ export async function runAutoUpdatePricing(options = {}) {
       let modelsStatus = 200;
       if (modelsResult.status === 'rejected') {
         const reason = modelsResult.reason?.message ?? String(modelsResult.reason);
-        pageAlerts.push(`[Antigravity Docs] ${reason}: ${antigravityModelsUrl}`);
-        probeRows.push(`| Antigravity | \`ERR\` | ${reason.slice(0, 48)} | ${antigravityModelsUrl} |`);
+        hostPageAlerts.push(`[Antigravity Docs] ${reason}: ${antigravityModelsUrl}`);
+        hostProbeRows.push(`| Antigravity | \`ERR\` | ${reason.slice(0, 48)} | ${antigravityModelsUrl} |`);
       } else {
         const modelsRes = modelsResult.value;
         modelsStatus = modelsRes.status;
         if (!modelsRes.ok) {
-          pageAlerts.push(`[Antigravity Docs] http_${modelsRes.status}: ${antigravityModelsUrl}`);
-          probeRows.push(`| Antigravity | \`${modelsRes.status}\` | http_${modelsRes.status} | ${antigravityModelsUrl} |`);
+          hostPageAlerts.push(`[Antigravity Docs] http_${modelsRes.status}: ${antigravityModelsUrl}`);
+          hostProbeRows.push(`| Antigravity | \`${modelsRes.status}\` | http_${modelsRes.status} | ${antigravityModelsUrl} |`);
         } else {
           modelsMd = await modelsRes.text();
           modelsOk = true;
@@ -2112,54 +2322,248 @@ export async function runAutoUpdatePricing(options = {}) {
       let enterpriseMd = '';
       if (enterpriseResult.status === 'rejected') {
         const reason = enterpriseResult.reason?.message ?? String(enterpriseResult.reason);
-        pageAlerts.push(`[Antigravity Enterprise Docs] ${reason}: ${antigravityEnterpriseUrl}`);
-        probeRows.push(`| Antigravity Enterprise | \`ERR\` | ${reason.slice(0, 48)} | ${antigravityEnterpriseUrl} |`);
+        hostPageAlerts.push(`[Antigravity Enterprise Docs] ${reason}: ${antigravityEnterpriseUrl}`);
+        hostProbeRows.push(`| Antigravity Enterprise | \`ERR\` | ${reason.slice(0, 48)} | ${antigravityEnterpriseUrl} |`);
       } else {
         const enterpriseRes = enterpriseResult.value;
         if (!enterpriseRes.ok) {
-          pageAlerts.push(`[Antigravity Enterprise Docs] http_${enterpriseRes.status}: ${antigravityEnterpriseUrl}`);
-          probeRows.push(`| Antigravity Enterprise | \`${enterpriseRes.status}\` | http_${enterpriseRes.status} | ${antigravityEnterpriseUrl} |`);
+          hostPageAlerts.push(`[Antigravity Enterprise Docs] http_${enterpriseRes.status}: ${antigravityEnterpriseUrl}`);
+          hostProbeRows.push(`| Antigravity Enterprise | \`${enterpriseRes.status}\` | http_${enterpriseRes.status} | ${antigravityEnterpriseUrl} |`);
         } else {
           enterpriseMd = await enterpriseRes.text();
-          probeRows.push(`| Antigravity Enterprise | \`${enterpriseRes.status}\` | Loaded | ${antigravityEnterpriseUrl} |`);
+          hostProbeRows.push(`| Antigravity Enterprise | \`${enterpriseRes.status}\` | Loaded | ${antigravityEnterpriseUrl} |`);
         }
       }
 
       if (modelsOk) {
         const parsedHost = parseAntigravityHostModels(modelsMd, enterpriseMd);
         if (!parsedHost || parsedHost.models.size === 0) {
-          pageAlerts.push(`[Antigravity Docs] host_table_empty: ${antigravityModelsUrl}`);
-          probeRows.push(`| Antigravity | \`${modelsStatus}\` | host_table_empty | ${antigravityModelsUrl} |`);
+          hostPageAlerts.push(`[Antigravity Docs] host_table_empty: ${antigravityModelsUrl}`);
+          hostProbeRows.push(`| Antigravity | \`${modelsStatus}\` | host_table_empty | ${antigravityModelsUrl} |`);
+        } else if (parsedHost.malformedKeys.length > 0) {
+          hostPageAlerts.push(
+            `[Antigravity Docs] host_table_malformed_keys (${parsedHost.malformedKeys.slice(0, 3).join(', ')}): ${antigravityModelsUrl}`
+          );
+          hostProbeRows.push(
+            `| Antigravity | \`${modelsStatus}\` | host_table_malformed (${parsedHost.malformedKeys.length}) | ${antigravityModelsUrl} |`
+          );
         } else {
-          antigravityHost = parsedHost;
-          probeRows.push(`| Antigravity | \`${modelsStatus}\` | Host Catalog (${parsedHost.models.size} models) | ${antigravityModelsUrl} |`);
+          parsedHostOut = parsedHost;
+          hostProbeRows.push(`| Antigravity | \`${modelsStatus}\` | Host Catalog (${parsedHost.models.size} models) | ${antigravityModelsUrl} |`);
         }
       }
     } catch (err) {
       const reason = err?.message ?? String(err);
-      pageAlerts.push(`[Antigravity Docs] ${reason}: ${antigravityModelsUrl}`);
-      probeRows.push(`| Antigravity | \`ERR\` | ${reason.slice(0, 48)} | ${antigravityModelsUrl} |`);
+      hostPageAlerts.push(`[Antigravity Docs] ${reason}: ${antigravityModelsUrl}`);
+      hostProbeRows.push(`| Antigravity | \`ERR\` | ${reason.slice(0, 48)} | ${antigravityModelsUrl} |`);
     }
-  }
+    return { antigravityHost: parsedHostOut, probeRows: hostProbeRows, pageAlerts: hostPageAlerts };
+  })();
 
-  // 1. 收集去重官方 sourceUrl 及对应需要追踪的模型
-  const sourceTargets = new Map();
-  for (const key of trackedKeys) {
-    const current = resolveCurrentRate(catalog.prices[key], nowMs);
-    const url = current?.provenance?.sourceUrl ?? catalog.prices[key]?.provenance?.sourceUrl;
-    if (typeof url !== 'string' || !url.startsWith('https://')) continue;
-    if (!sourceTargets.has(url)) sourceTargets.set(url, []);
-    sourceTargets.get(url).push({ key, displayName: catalog.names?.[key] ?? key });
-  }
+  const vendorTasks = Promise.all(
+    [...sourceTargets.entries()].map(async ([url, targetModels]) => {
+      const rule = VENDOR_CONTENT_ANCHORS.find((r) => r.match.test(url));
+      const vendor = rule?.vendor ?? 'Upstream';
+      try {
+        let fetchUrl = url;
+        let res = await fetchWithRetry(
+          fetchImpl,
+          fetchUrl,
+          {
+            method: 'GET',
+            redirect: 'follow',
+            headers: {
+              'User-Agent': 'GravityBox-PricingWatch/1.4 (+https://github.com/Enzoo404/gravitybox)',
+              Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+            },
+            signal: AbortSignal.timeout(20_000),
+          },
+          { retries: fetchRetries, baseDelayMs: fetchRetryDelayMs }
+        );
+        let html = res.ok ? await res.text() : '';
+        let cleanText = res.ok ? extractCleanPricingText(html) : '';
+        let blockReason = res.ok ? detectBlockedOrEmptyPage(html, cleanText, rule) : `http_${res.status}`;
 
-  // 2. 抓取官网定价页 + 调用 Gemini Flash 结构化提取
+        if (blockReason === 'empty_or_csr_shell' || blockReason === 'anchor_missing') {
+          const mdUrl = buildMarkdownFallbackUrl(res.url || url);
+          if (mdUrl) {
+            try {
+              const mdRes = await fetchWithRetry(
+                fetchImpl,
+                mdUrl,
+                {
+                  method: 'GET',
+                  redirect: 'follow',
+                  headers: {
+                    'User-Agent': 'GravityBox-PricingWatch/1.4 (+https://github.com/Enzoo404/gravitybox)',
+                    Accept: 'text/markdown,text/plain;q=0.9,*/*;q=0.8',
+                  },
+                  signal: AbortSignal.timeout(20_000),
+                },
+                { retries: Math.min(1, fetchRetries), baseDelayMs: fetchRetryDelayMs }
+              );
+              if (mdRes.ok) {
+                const mdText = await mdRes.text();
+                const mdCleanText = extractCleanPricingText(mdText);
+                const mdBlockReason = detectBlockedOrEmptyPage(mdText, mdCleanText, rule);
+                if (!mdBlockReason) {
+                  fetchUrl = mdUrl;
+                  res = mdRes;
+                  html = mdText;
+                  cleanText = mdCleanText;
+                  blockReason = null;
+                }
+              }
+            } catch {
+              // Markdown 回退失败时保留原始 blockReason 告警，不掩盖上游页面状态
+            }
+          }
+        }
+
+        if (blockReason) {
+          return {
+            url,
+            vendor,
+            targetModels,
+            alert: `[${vendor}] ${blockReason}: ${fetchUrl}`,
+            probeRow: `| ${vendor} | \`${res.status}\` | ${blockReason} | ${fetchUrl} |`,
+          };
+        }
+
+        if (!geminiApiKey) {
+          return {
+            url,
+            vendor,
+            targetModels,
+            probeRow: `| ${vendor} | \`${res.status}\` | Anchored (No Gemini Key) | ${fetchUrl} |`,
+          };
+        }
+
+        const cacheKey = extractionCache
+          ? buildExtractionCacheKey({ url: fetchUrl, model: geminiModel, targetModels, cleanText })
+          : '';
+        const cachedEntry = cacheKey && !bypassCache ? extractionCache.entries[cacheKey] : null;
+        if (cachedEntry && isExtractionCacheEntryReusable(cachedEntry, { catalog, targetModels, nowMs })) {
+          return {
+            url,
+            fetchUrl,
+            vendor,
+            targetModels,
+            cleanText,
+            extracted: cachedEntry.extracted,
+            cacheHit: true,
+            probeRow: `| ${vendor} | \`${res.status}\` | Parsed (${cachedEntry.extracted.models.length} models, cached) | ${fetchUrl} |`,
+          };
+        }
+
+        const extracted = await extractPricesWithGemini({
+          url: fetchUrl,
+          vendor,
+          cleanText,
+          targetModels,
+          apiKey: geminiApiKey,
+          model: geminiModel,
+          fetchImpl,
+          nowMs,
+        });
+
+        if (!extracted.pageParsedOk) {
+          return {
+            url,
+            fetchUrl,
+            vendor,
+            targetModels,
+            usageMetadata: extracted.__usageMetadata ?? null,
+            calledGemini: true,
+            alert: `[${vendor}] gemini_parse_unconfirmed: ${fetchUrl}`,
+            probeRow: `| ${vendor} | \`${res.status}\` | Parse Low Confidence | ${fetchUrl} |`,
+          };
+        }
+
+        if (extractionCache && cacheKey) {
+          extractionCache.entries[cacheKey] = {
+            url: fetchUrl,
+            model: geminiModel,
+            cachedAtMs: nowMs,
+            extracted: { pageParsedOk: true, notes: extracted.notes ?? '', models: extracted.models },
+          };
+          extractionCacheDirty = true;
+        }
+
+        return {
+          url,
+          fetchUrl,
+          vendor,
+          targetModels,
+          cleanText,
+          extracted,
+          usageMetadata: extracted.__usageMetadata ?? null,
+          calledGemini: true,
+          probeRow: `| ${vendor} | \`${res.status}\` | Parsed (${extracted.models.length} models) | ${fetchUrl} |`,
+        };
+      } catch (err) {
+        const reason = err?.message ?? String(err);
+        return {
+          url,
+          vendor,
+          targetModels,
+          alert: `[${vendor}] ${reason}: ${url}`,
+          probeRow: `| ${vendor} | \`ERR\` | ${reason.slice(0, 48)} | ${url} |`,
+        };
+      }
+    })
+  );
+
+  const litellmTask = (async () => {
+    try {
+      const res = await fetchWithRetry(
+        fetchImpl,
+        LITELLM_URL,
+        { signal: AbortSignal.timeout(12_000) },
+        { retries: fetchRetries, baseDelayMs: fetchRetryDelayMs }
+      );
+      if (res.ok) return { map: parseLiteLlmRates(await res.json()), alert: null };
+      return { map: new Map(), alert: `[LiteLLM] http_${res.status}: ${LITELLM_URL}` };
+    } catch (err) {
+      return { map: new Map(), alert: `[LiteLLM] unreachable: ${err?.message ?? err}` };
+    }
+  })();
+
+  const openrouterTask = (async () => {
+    try {
+      const res = await fetchWithRetry(
+        fetchImpl,
+        OPENROUTER_URL,
+        { signal: AbortSignal.timeout(12_000) },
+        { retries: Math.min(1, fetchRetries), baseDelayMs: fetchRetryDelayMs }
+      );
+      if (res.ok) return { map: parseOpenRouterRates(await res.json()), alert: null };
+      return { map: new Map(), alert: `[OpenRouter] http_${res.status}: ${OPENROUTER_URL}` };
+    } catch (err) {
+      return { map: new Map(), alert: `[OpenRouter] unreachable: ${err?.message ?? err}` };
+    }
+  })();
+
+  const [hostOut, vendorResults, litellmOut, openrouterOut] = await Promise.all([
+    hostTask,
+    vendorTasks,
+    litellmTask,
+    openrouterTask,
+  ]);
+
+  const antigravityHost = hostOut.antigravityHost;
+  probeRows.push(...hostOut.probeRows);
+  pageAlerts.push(...hostOut.pageAlerts);
+
   const officialByKey = new Map();
+  const officialOwnedKeys = new Set();
   const discoveredOfficialNewModels = [];
   const filteredNonHostModels = [];
   const seenNewModels = new Set();
   const geminiUsage = {
     model: geminiModel,
     calls: 0,
+    cacheHits: 0,
     hasUsage: false,
     promptTokens: 0,
     thoughtsTokens: 0,
@@ -2182,163 +2586,92 @@ export async function runAutoUpdatePricing(options = {}) {
     }
   }
 
-  for (const [url, targetModels] of sourceTargets.entries()) {
-    const rule = VENDOR_CONTENT_ANCHORS.find((r) => r.match.test(url));
-    const vendor = rule?.vendor ?? 'Upstream';
-    try {
-      let fetchUrl = url;
-      let res = await fetchImpl(fetchUrl, {
-        method: 'GET',
-        redirect: 'follow',
-        headers: {
-          'User-Agent': 'GravityBox-PricingWatch/1.2 (+https://github.com/Enzoo404/gravitybox)',
-          Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
-        },
-        signal: AbortSignal.timeout(20_000),
-      });
-      let html = res.ok ? await res.text() : '';
-      let cleanText = res.ok ? extractCleanPricingText(html) : '';
-      let blockReason = res.ok ? detectBlockedOrEmptyPage(html, cleanText, rule) : `http_${res.status}`;
-
-      if (blockReason === 'empty_or_csr_shell' || blockReason === 'anchor_missing') {
-        const mdUrl = buildMarkdownFallbackUrl(res.url || url);
-        if (mdUrl) {
-          try {
-            const mdRes = await fetchImpl(mdUrl, {
-              method: 'GET',
-              redirect: 'follow',
-              headers: {
-                'User-Agent': 'GravityBox-PricingWatch/1.2 (+https://github.com/Enzoo404/gravitybox)',
-                Accept: 'text/markdown,text/plain;q=0.9,*/*;q=0.8',
-              },
-              signal: AbortSignal.timeout(20_000),
-            });
-            if (mdRes.ok) {
-              const mdText = await mdRes.text();
-              const mdCleanText = extractCleanPricingText(mdText);
-              const mdBlockReason = detectBlockedOrEmptyPage(mdText, mdCleanText, rule);
-              if (!mdBlockReason) {
-                fetchUrl = mdUrl;
-                res = mdRes;
-                html = mdText;
-                cleanText = mdCleanText;
-                blockReason = null;
-              }
-            }
-          } catch {
-            // Markdown 回退失败时保留原始 blockReason 告警，不掩盖上游页面状态
-          }
-        }
-      }
-
-      if (blockReason) {
-        pageAlerts.push(`[${vendor}] ${blockReason}: ${fetchUrl}`);
-        probeRows.push(`| ${vendor} | \`${res.status}\` | ${blockReason} | ${fetchUrl} |`);
-        continue;
-      }
-
-      if (!geminiApiKey) {
-        probeRows.push(`| ${vendor} | \`${res.status}\` | Anchored (No Gemini Key) | ${fetchUrl} |`);
-        continue;
-      }
-
-      const extracted = await extractPricesWithGemini({
-        url: fetchUrl,
-        vendor,
-        cleanText,
-        targetModels,
-        apiKey: geminiApiKey,
-        model: geminiModel,
-        fetchImpl,
-      });
+  for (const vr of vendorResults) {
+    if (vr.probeRow) probeRows.push(vr.probeRow);
+    if (vr.alert) pageAlerts.push(vr.alert);
+    if (vr.cacheHit) geminiUsage.cacheHits++;
+    if (vr.calledGemini) {
       geminiUsage.calls++;
-      if (extracted.__usageMetadata) {
+      if (vr.usageMetadata) {
         geminiUsage.hasUsage = true;
-        geminiUsage.promptTokens += extracted.__usageMetadata.promptTokenCount;
-        geminiUsage.thoughtsTokens += extracted.__usageMetadata.thoughtsTokenCount;
-        geminiUsage.outputTokens += extracted.__usageMetadata.candidatesTokenCount;
-        geminiUsage.totalTokens += extracted.__usageMetadata.totalTokenCount;
+        geminiUsage.promptTokens += vr.usageMetadata.promptTokenCount;
+        geminiUsage.thoughtsTokens += vr.usageMetadata.thoughtsTokenCount;
+        geminiUsage.outputTokens += vr.usageMetadata.candidatesTokenCount;
+        geminiUsage.totalTokens += vr.usageMetadata.totalTokenCount;
       }
+    }
+    if (!vr.extracted || !Array.isArray(vr.extracted.models)) continue;
 
-      if (!extracted.pageParsedOk) {
-        pageAlerts.push(`[${vendor}] gemini_parse_unconfirmed: ${fetchUrl}`);
-        probeRows.push(`| ${vendor} | \`${res.status}\` | Parse Low Confidence | ${fetchUrl} |`);
-        continue;
-      }
+    const targetKeySet = new Set(vr.targetModels.map((m) => m.key));
+    for (const item of vr.extracted.models) {
+      const enrichedItem = {
+        ...item,
+        evidenceVerified: verifyOfficialEvidence(vr.cleanText, item),
+        ...(item.hasContextTiers ? { tierEvidenceVerified: verifyOfficialTierEvidence(vr.cleanText, item) } : {}),
+        ...(item.promoValidUntil ? { promoEvidenceVerified: verifyOfficialPromoEvidence(vr.cleanText, item) } : {}),
+      };
+      const normName = normalizeUpstreamModelKey(enrichedItem.officialModelName);
+      const normVariants = new Set(expandCanonicalVariants(normName));
+      const ownedKey =
+        (enrichedItem.catalogKey && targetKeySet.has(enrichedItem.catalogKey) ? enrichedItem.catalogKey : null) ??
+        vr.targetModels.find((m) => {
+          const candidateKeys = [m.key, m.displayName, ...(CATALOG_TO_UPSTREAM_ALIASES[m.key] ?? [])];
+          return candidateKeys.some((cand) => {
+            const candNorm = normalizeUpstreamModelKey(cand);
+            return Boolean(candNorm) && normVariants.has(candNorm);
+          });
+        })?.key ??
+        null;
+      const fallbackCatalogKey =
+        !ownedKey && enrichedItem.catalogKey && catalog.prices?.[enrichedItem.catalogKey]
+          ? enrichedItem.catalogKey
+          : null;
+      const matchedKey = ownedKey ?? fallbackCatalogKey;
 
-      probeRows.push(`| ${vendor} | \`${res.status}\` | Parsed (${extracted.models.length} models) | ${fetchUrl} |`);
-
-      for (const item of extracted.models) {
-        const enrichedItem = {
-          ...item,
-          evidenceVerified: verifyOfficialEvidence(cleanText, item),
-          ...(item.hasContextTiers ? { tierEvidenceVerified: verifyOfficialTierEvidence(cleanText, item) } : {}),
-          ...(item.promoValidUntil ? { promoEvidenceVerified: verifyOfficialPromoEvidence(cleanText, item) } : {}),
-        };
-        const normName = normalizeUpstreamModelKey(enrichedItem.officialModelName);
-        const normVariants = new Set(expandCanonicalVariants(normName));
-        const matchedKey =
-          (enrichedItem.catalogKey && catalog.prices?.[enrichedItem.catalogKey] ? enrichedItem.catalogKey : null) ??
-          targetModels.find((m) => {
-            const candidateKeys = [m.key, m.displayName, ...(CATALOG_TO_UPSTREAM_ALIASES[m.key] ?? [])];
-            return candidateKeys.some((cand) => {
-              const candNorm = normalizeUpstreamModelKey(cand);
-              return Boolean(candNorm) && normVariants.has(candNorm);
-            });
-          })?.key ??
-          null;
-
-        const canonicalNewKey = canonicalCatalogKeyForNewModel(normName) || normName;
-        if (matchedKey) {
-          if (!officialByKey.has(matchedKey) || enrichedItem.catalogKey === matchedKey) {
-            officialByKey.set(matchedKey, enrichedItem);
-          }
-        } else if (
-          normName &&
-          MODERN_RADAR_MODEL_RE.test(normName) &&
-          !IGNORED_RADAR_SUFFIX_RE.test(normName) &&
-          ![...normVariants].some((v) => knownAliasSet.has(v)) &&
-          !seenNewModels.has(canonicalNewKey)
-        ) {
-          seenNewModels.add(canonicalNewKey);
-          if (filterByAntigravityHost) {
-            if (!antigravityHost) {
-              continue;
-            }
-            const inHost = [...normVariants].some((v) => antigravityHost.keys.has(v));
-            if (!inHost) {
-              filteredNonHostModels.push(normName);
-              continue;
-            }
-          }
-          discoveredOfficialNewModels.push({ vendor, url, item: enrichedItem });
+      const canonicalNewKey = canonicalCatalogKeyForNewModel(normName) || normName;
+      if (ownedKey) {
+        if (!officialByKey.has(ownedKey) || !officialOwnedKeys.has(ownedKey) || enrichedItem.catalogKey === ownedKey) {
+          officialByKey.set(ownedKey, enrichedItem);
+          officialOwnedKeys.add(ownedKey);
         }
+      } else if (fallbackCatalogKey) {
+        // 严禁非归属页覆盖已有归属页提取的报价，仅当目标模型无明确归属页且尚未命中时兜底
+        if (!officialByKey.has(fallbackCatalogKey) && !trackedOwnerUrlByKey.has(fallbackCatalogKey)) {
+          officialByKey.set(fallbackCatalogKey, enrichedItem);
+        }
+      } else if (
+        normName &&
+        MODERN_RADAR_MODEL_RE.test(normName) &&
+        !IGNORED_RADAR_SUFFIX_RE.test(normName) &&
+        ![...normVariants].some((v) => knownAliasSet.has(v)) &&
+        !seenNewModels.has(canonicalNewKey)
+      ) {
+        seenNewModels.add(canonicalNewKey);
+        if (filterByAntigravityHost) {
+          if (!antigravityHost) {
+            continue;
+          }
+          const inHost = [...normVariants].some((v) => antigravityHost.keys.has(v));
+          if (!inHost) {
+            filteredNonHostModels.push(normName);
+            continue;
+          }
+        }
+        discoveredOfficialNewModels.push({ vendor: vr.vendor, url: vr.url, item: enrichedItem });
       }
-    } catch (err) {
-      const reason = err?.message ?? String(err);
-      pageAlerts.push(`[${vendor}] ${reason}: ${url}`);
-      probeRows.push(`| ${vendor} | \`ERR\` | ${reason.slice(0, 48)} | ${url} |`);
     }
   }
 
-  // 3. 拉取 LiteLLM 与 OpenRouter 结构化价格表
-  let litellmMap = new Map();
-  try {
-    const res = await fetchImpl(LITELLM_URL, { signal: AbortSignal.timeout(12_000) });
-    if (res.ok) litellmMap = parseLiteLlmRates(await res.json());
-    else pageAlerts.push(`[LiteLLM] http_${res.status}: ${LITELLM_URL}`);
-  } catch (err) {
-    pageAlerts.push(`[LiteLLM] unreachable: ${err?.message ?? err}`);
+  if (extractionCache && extractionCacheDirty) {
+    await saveExtractionCache(cachePath, extractionCache, nowMs).catch(() => {});
   }
 
-  let openrouterMap = new Map();
-  try {
-    const res = await fetchImpl(OPENROUTER_URL, { signal: AbortSignal.timeout(12_000) });
-    if (res.ok) openrouterMap = parseOpenRouterRates(await res.json());
-    else pageAlerts.push(`[OpenRouter] http_${res.status}: ${OPENROUTER_URL}`);
-  } catch (err) {
-    pageAlerts.push(`[OpenRouter] unreachable: ${err?.message ?? err}`);
-  }
+  const litellmMap = litellmOut.map;
+  if (litellmOut.alert) pageAlerts.push(litellmOut.alert);
+
+  // OpenRouter 仅作四源对比矩阵展示参考，不参与共识门禁；不可达时降级为非阻塞提示
+  const openrouterMap = openrouterOut.map;
+  if (openrouterOut.alert) advisoryAlerts.push(openrouterOut.alert);
 
   // 4. 共识门禁逐一评估
   const greenUpdates = [];
@@ -2488,9 +2821,10 @@ export async function runAutoUpdatePricing(options = {}) {
     }
   );
 
+  const geminiCacheSuffix = geminiUsage.cacheHits > 0 ? `, cacheHits: ${geminiUsage.cacheHits}` : '';
   const geminiTokenSummary = geminiUsage.hasUsage
-    ? `, calls: ${geminiUsage.calls}, tokens: in=${geminiUsage.promptTokens.toLocaleString('en-US')} thoughts=${geminiUsage.thoughtsTokens.toLocaleString('en-US')} out=${geminiUsage.outputTokens.toLocaleString('en-US')} total=${geminiUsage.totalTokens.toLocaleString('en-US')}`
-    : `, calls: ${geminiUsage.calls}`;
+    ? `, calls: ${geminiUsage.calls}${geminiCacheSuffix}, tokens: in=${geminiUsage.promptTokens.toLocaleString('en-US')} thoughts=${geminiUsage.thoughtsTokens.toLocaleString('en-US')} out=${geminiUsage.outputTokens.toLocaleString('en-US')} total=${geminiUsage.totalTokens.toLocaleString('en-US')}`
+    : `, calls: ${geminiUsage.calls}${geminiCacheSuffix}`;
 
   const summaryLines = [
     '### Pricing Watch Auto-Audit Summary',
@@ -2575,12 +2909,21 @@ export async function runAutoUpdatePricing(options = {}) {
           '',
         ]
       : []),
+    ...(advisoryAlerts.length > 0
+      ? [
+          '#### Advisory Fetch Notices (Non-Blocking)',
+          '',
+          ...advisoryAlerts.map((a) => `- ${a}`),
+          '',
+        ]
+      : []),
   ];
 
   const report = {
     decision,
     filesModified,
     geminiEnabled: Boolean(geminiApiKey),
+    geminiUsage,
     filterByAntigravityHost,
     filteredNonHostModels,
     greenUpdates,
@@ -2590,6 +2933,7 @@ export async function runAutoUpdatePricing(options = {}) {
     newModelsRadar,
     expiring,
     pageAlerts,
+    advisoryAlerts,
     summaryMarkdown: summaryLines.join('\n'),
   };
 
@@ -2603,7 +2947,15 @@ async function main() {
   const args = process.argv.slice(2);
   const write = args.includes('--write');
   const filterByAntigravityHost = !args.includes('--no-host-filter');
-  const report = await runAutoUpdatePricing({ write, filterByAntigravityHost });
+  const bypassCache = args.includes('--bypass-cache');
+  const cachePathIdx = args.indexOf('--cache-path');
+  const cachePath = cachePathIdx >= 0 ? (args[cachePathIdx + 1] ?? '') : undefined;
+  const report = await runAutoUpdatePricing({
+    write,
+    filterByAntigravityHost,
+    ...(cachePath ? { cachePath } : {}),
+    bypassCache,
+  });
   console.log(report.summaryMarkdown);
   if (process.env.GITHUB_OUTPUT) {
     const { appendFile } = await import('node:fs/promises');
