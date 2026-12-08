@@ -5,6 +5,7 @@ mod commands;
 mod config;
 mod ipc_pipe;
 mod tray;
+mod updater;
 
 use backend::BackendManager;
 use config::load_config;
@@ -190,7 +191,7 @@ pub(crate) fn apply_window_theme_and_backdrop(
 }
 
 #[cfg(windows)]
-fn apply_windows_rounded_corners(win: &tauri::WebviewWindow) {
+pub(crate) fn apply_windows_rounded_corners(win: &tauri::WebviewWindow) {
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_ROUND: i32 = 2;
@@ -323,6 +324,7 @@ pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     let start_minimized = args.iter().any(|a| a == "--minimized");
     let start_tray = args.iter().any(|a| a == "--tray");
+    let is_post_update = args.iter().any(|a| a == "--post-update");
     let start_page: Option<String> = args
         .iter()
         .find_map(|a| a.strip_prefix("--page=").map(|s| s.to_string()));
@@ -366,6 +368,16 @@ pub fn run() {
 
             // Determine initial tray menu locale from persisted config or Windows UI language
             let initial_cfg = load_config(&backend.state_dir);
+            let post_update_notice = if !is_isolated {
+                updater::reconcile_post_update(
+                    &backend.state_dir,
+                    &updater::resolve_update_cache_dir(),
+                    env!("CARGO_PKG_VERSION"),
+                )
+            } else {
+                None
+            };
+            updater::store_post_update_notice(post_update_notice);
             let is_english = resolve_initial_tray_is_english_with_locale(
                 initial_cfg.app_language.as_deref(),
                 detect_windows_ui_locale().as_deref(),
@@ -390,8 +402,8 @@ pub fn run() {
                 {
                     let _ = apply_window_theme_and_backdrop(&main_win, false, initial_dark);
                 }
-                let quiet_launch = !is_isolated && initial_cfg.launch_antigravity_on_start;
-                if !start_minimized && !start_tray && !quiet_launch {
+                let quiet_launch = !is_isolated && !is_post_update && initial_cfg.launch_antigravity_on_start;
+                if is_post_update || (!start_minimized && !start_tray && !quiet_launch) {
                     let _ = main_win.show();
                     let _ = main_win.set_focus();
                     if let Some(ref page) = start_page {
@@ -477,6 +489,8 @@ pub fn run() {
             commands::save_ui_config,
             commands::show_main_window,
             commands::hide_tray_window_cmd,
+            commands::open_annual_report_window,
+            commands::close_annual_report_window,
             commands::sync_tray_language,
             commands::set_window_dark_mode,
             commands::save_json_file,
@@ -486,6 +500,8 @@ pub fn run() {
             commands::export_stream_write,
             commands::export_stream_commit,
             commands::export_stream_abort,
+            commands::consume_post_update_notice,
+            commands::install_windows_update,
             commands::quit_app,
         ])
         .build(tauri::generate_context!())

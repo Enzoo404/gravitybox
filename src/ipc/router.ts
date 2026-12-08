@@ -33,6 +33,9 @@ export const CONCURRENT_ASYNC_READ_COMMANDS = new Set<string>([
   'quota_refresh_start',
   'remote_quota_refresh',
   'release_update_check',
+  'release_update_download_start',
+  'release_update_download_status',
+  'release_update_download_cancel',
 ]);
 
 export function isConcurrentReadCommand(command: string, parsed: any): boolean {

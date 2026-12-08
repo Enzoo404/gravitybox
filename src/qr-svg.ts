@@ -96,10 +96,15 @@ export interface QrSvgRenderOptions {
   boxSize: number;
   fgColor?: string;
   bgColor?: string;
+  accentColor?: string;
   radius?: number;
   quiet?: number;
   borderColor?: string;
   borderWidth?: number;
+  isDarkSurface?: boolean;
+  uid?: string;
+  /** 'rounded' (default): refined rounded-dot card badge; 'square': legacy raw square matrix */
+  style?: 'rounded' | 'square';
 }
 
 export function encodeQrMatrix(text: string): QrMatrix {
@@ -343,7 +348,8 @@ export function encodeQrMatrix(text: string): QrMatrix {
 }
 
 /**
- * 将 QR 矩阵渲染为紧凑的 SVG <g> 元素（默认 3-module 静音区白底衬框，支持传入 quiet: 4 与浅色描边）。
+ * 将 QR 矩阵渲染为紧凑的 SVG <g> 元素。
+ * 默认采用「精致圆点卡片风」纯方柔边徽章（圆润点阵 + 品牌双色圆角定位眼 + 柔边白底托盘，严格符合 ISO/IEC 18004 可扫性）。
  */
 export function renderQrSvgGroup(
   text: string,
@@ -355,36 +361,97 @@ export function renderQrSvgGroup(
     : 3;
   const totalCells = qr.size + quiet * 2;
   const cell = options.boxSize / totalCells;
-  const fg = options.fgColor ?? '#0F172A';
+  const fg = options.fgColor ?? '#141923';
   const bg = options.bgColor ?? '#FFFFFF';
-  const radius = options.radius ?? 10;
+  const radius = options.radius ?? 14;
   const borderAttr = options.borderColor
     ? ` stroke="${options.borderColor}" stroke-width="${options.borderWidth ?? 1}"`
     : '';
-  const bleed = Math.min(0.06, cell * 0.03);
 
-  const dParts: string[] = [];
-  for (let r = 0; r < qr.size; r++) {
-    let c = 0;
-    while (c < qr.size) {
-      if (!qr.modules[r]![c]) {
-        c++;
-        continue;
+  if (options.style === 'square') {
+    const bleed = Math.min(0.06, cell * 0.03);
+    const dParts: string[] = [];
+    for (let r = 0; r < qr.size; r++) {
+      let c = 0;
+      while (c < qr.size) {
+        if (!qr.modules[r]![c]) {
+          c++;
+          continue;
+        }
+        const startC = c;
+        while (c < qr.size && qr.modules[r]![c]) c++;
+        const rx = (options.x + (startC + quiet) * cell).toFixed(2);
+        const ry = (options.y + (r + quiet) * cell).toFixed(2);
+        const rw = ((c - startC) * cell + bleed).toFixed(2);
+        const rh = (cell + bleed).toFixed(2);
+        dParts.push(`M${rx} ${ry}h${rw}v${rh}h-${rw}z`);
       }
-      const startC = c;
-      while (c < qr.size && qr.modules[r]![c]) c++;
-      const rx = (options.x + (startC + quiet) * cell).toFixed(2);
-      const ry = (options.y + (r + quiet) * cell).toFixed(2);
-      const rw = ((c - startC) * cell + bleed).toFixed(2);
-      const rh = (cell + bleed).toFixed(2);
-      dParts.push(`M${rx} ${ry}h${rw}v${rh}h-${rw}z`);
+    }
+    return [
+      `<g aria-label="QR Code">`,
+      `<rect x="${options.x}" y="${options.y}" width="${options.boxSize}" height="${options.boxSize}" rx="${radius}" fill="${bg}"${borderAttr} />`,
+      `<path d="${dParts.join('')}" fill="${fg}" />`,
+      `</g>`,
+    ].join('');
+  }
+
+  // Refined Rounded-Dot Card Tray style (high-contrast ink + dual-tone rounded finder eyes)
+  const isFinderZone = (r: number, c: number): boolean =>
+    (r < 7 && c < 7) ||
+    (r < 7 && c >= qr.size - 7) ||
+    (r >= qr.size - 7 && c < 7);
+
+  const eyeCoreColor = options.accentColor ?? '#2563EB';
+  const finderOrigins: Array<[number, number]> = [
+    [0, 0],
+    [0, qr.size - 7],
+    [qr.size - 7, 0],
+  ];
+  const finderParts = finderOrigins.map(([fr, fc]) => {
+    const fx = options.x + (fc + quiet) * cell;
+    const fy = options.y + (fr + quiet) * cell;
+    const outerS = 7 * cell;
+    const midS = 5 * cell;
+    const innerS = 3 * cell;
+    return [
+      `<rect x="${fx.toFixed(2)}" y="${fy.toFixed(2)}" width="${outerS.toFixed(2)}" height="${outerS.toFixed(2)}" rx="${(cell * 1.85).toFixed(2)}" fill="${fg}" />`,
+      `<rect x="${(fx + cell).toFixed(2)}" y="${(fy + cell).toFixed(2)}" width="${midS.toFixed(2)}" height="${midS.toFixed(2)}" rx="${(cell * 1.15).toFixed(2)}" fill="${bg}" />`,
+      `<rect x="${(fx + 2 * cell).toFixed(2)}" y="${(fy + 2 * cell).toFixed(2)}" width="${innerS.toFixed(2)}" height="${innerS.toFixed(2)}" rx="${(cell * 0.85).toFixed(2)}" fill="${eyeCoreColor}" />`,
+    ].join('');
+  });
+
+  // Render non-finder dark modules via compact rounded-rect SVG path (single <path> keeps SVG lightweight & crisp)
+  const inset = cell * 0.08;
+  const dotS = Math.max(0.4, cell - inset * 2);
+  const dotR = Math.min(dotS / 2, cell * 0.36);
+  const dotPathParts: string[] = [];
+  for (let r = 0; r < qr.size; r++) {
+    for (let c = 0; c < qr.size; c++) {
+      if (!qr.modules[r]![c] || isFinderZone(r, c)) continue;
+      const dx = options.x + (c + quiet) * cell + inset;
+      const dy = options.y + (r + quiet) * cell + inset;
+      const x1 = (dx + dotR).toFixed(2);
+      const y0 = dy.toFixed(2);
+      const hSeg = (dotS - 2 * dotR).toFixed(2);
+      const rStr = dotR.toFixed(2);
+      dotPathParts.push(
+        `M${x1} ${y0}h${hSeg}a${rStr} ${rStr} 0 0 1 ${rStr} ${rStr}v${hSeg}a${rStr} ${rStr} 0 0 1 -${rStr} ${rStr}h-${hSeg}a${rStr} ${rStr} 0 0 1 -${rStr} -${rStr}v-${hSeg}a${rStr} ${rStr} 0 0 1 ${rStr} -${rStr}z`
+      );
     }
   }
 
+  const filterUid = options.uid ? `qr-tray-${options.uid}` : '';
+  const filterDef = filterUid
+    ? `<defs><filter id="${filterUid}" x="-18%" y="-18%" width="136%" height="136%"><feDropShadow dx="0" dy="5" stdDeviation="7" flood-color="${options.isDarkSurface ? '#000000' : '#0F172A'}" flood-opacity="${options.isDarkSurface ? '0.32' : '0.09'}" /></filter></defs>`
+    : '';
+  const filterAttr = filterUid ? ` filter="url(#${filterUid})"` : '';
+
   return [
-    `<g aria-label="QR Code">`,
+    filterDef,
+    `<g aria-label="QR Code"${filterAttr}>`,
     `<rect x="${options.x}" y="${options.y}" width="${options.boxSize}" height="${options.boxSize}" rx="${radius}" fill="${bg}"${borderAttr} />`,
-    `<path d="${dParts.join('')}" fill="${fg}" />`,
+    `<path d="${dotPathParts.join('')}" fill="${fg}" />`,
+    finderParts.join(''),
     `</g>`,
   ].join('');
 }

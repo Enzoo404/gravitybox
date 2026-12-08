@@ -67,10 +67,12 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
   constructor(options: { cdp: Pick<CDP, 'evaluate'>; getContextId: () => number | undefined; timeoutMs?: number; evalBudgetMs?: number }) {
     this.cdp = options.cdp;
     this.getContextId = options.getContextId;
-    this.timeoutMs = options.timeoutMs ?? 2500;
+    this.timeoutMs = typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)
+      ? Math.max(200, Math.floor(options.timeoutMs))
+      : 8000;
     this.evalBudgetMs = typeof options.evalBudgetMs === 'number' && Number.isFinite(options.evalBudgetMs)
-      ? Math.max(300, Math.min(4500, Math.floor(options.evalBudgetMs)))
-      : 4500;
+      ? Math.max(300, Math.min(12000, Math.floor(options.evalBudgetMs)))
+      : 9000;
   }
 
   private buildInPageFetchExpression(callsSpecJs: string): string {
@@ -125,8 +127,9 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
     if (contextId === undefined) {
       return { ok: false, reason: 'context_unavailable', authExpired: false };
     }
+    const cdpTimeoutMs = Math.max(6000, Math.max(this.timeoutMs, this.evalBudgetMs) + 2500);
     try {
-      const result = await this.cdp.evaluate(expression, contextId) as RemoteRpcCallResult<T> | null | undefined;
+      const result = await this.cdp.evaluate(expression, contextId, { timeoutMs: cdpTimeoutMs }) as RemoteRpcCallResult<T> | null | undefined;
       if (!result || typeof result !== 'object') {
         return { ok: false, reason: 'rpc_error', authExpired: false };
       }

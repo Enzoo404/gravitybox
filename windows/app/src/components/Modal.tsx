@@ -7,6 +7,7 @@ const FOCUSABLE =
 export function Modal({
   open,
   onClose,
+  dismissible = true,
   maxWidth = 540,
   ariaLabelledBy,
   ariaLabel,
@@ -14,6 +15,7 @@ export function Modal({
 }: {
   open: boolean;
   onClose: () => void;
+  dismissible?: boolean;
   maxWidth?: number;
   ariaLabelledBy?: string;
   ariaLabel?: string;
@@ -25,6 +27,8 @@ export function Modal({
   // PE-02: Store onClose in a ref so inline arrow callbacks never re-trigger the focus effect
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const dismissibleRef = useRef(dismissible);
+  dismissibleRef.current = dismissible;
 
   useEffect(() => {
     if (!open) return;
@@ -35,7 +39,8 @@ export function Modal({
       const panel = panelRef.current;
       if (!panel) return;
       if (!panel.contains(document.activeElement)) {
-        const first = panel.querySelector<HTMLElement>(FOCUSABLE);
+        const preferred = panel.querySelector<HTMLElement>('[data-autofocus]:not([disabled]), [data-update-primary]:not([disabled])');
+        const first = preferred ?? panel.querySelector<HTMLElement>(FOCUSABLE);
         (first ?? panel).focus();
       }
     });
@@ -45,7 +50,9 @@ export function Modal({
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        onCloseRef.current();
+        if (dismissibleRef.current) {
+          onCloseRef.current();
+        }
         return;
       }
       if (e.key === 'Tab' && panelRef.current) {
@@ -92,7 +99,11 @@ export function Modal({
     <div
       className="gb-modal-overlay"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget && openModalStack[openModalStack.length - 1] === modalId) {
+        if (
+          dismissibleRef.current &&
+          e.target === e.currentTarget &&
+          openModalStack[openModalStack.length - 1] === modalId
+        ) {
           onCloseRef.current();
         }
       }}

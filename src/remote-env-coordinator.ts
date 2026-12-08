@@ -274,7 +274,7 @@ export class RemoteEnvCoordinator {
     }
   }
 
-  async runBoundedRemoteSyncForDemand(maxWaitMs = 6_000): Promise<void> {
+  async runBoundedRemoteSyncForDemand(maxWaitMs = 12_000): Promise<void> {
     this.syncRemoteTargetStateAndMaybeTriggerSync();
     if (this.deps.isStopping() || this.deps.isFixture()) return;
     if (this.deps.controller.getConnectedRemoteRpcTargets().length === 0) return;

@@ -1495,9 +1495,13 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         return Design.activeBlue
     }
     func navSymbolName(row: Int, selected: Bool) -> String {
-        let outline = ["square.grid.2x2", "person.2", "chart.bar", "lightbulb", "gearshape", "info.circle"][row]
-        let filled = ["square.grid.2x2.fill", "person.2.fill", "chart.bar.fill", "lightbulb.fill", "gearshape.fill", "info.circle.fill"][row]
+        let outline = ["square.grid.2x2", "person.2", "chart.bar", "chart.xyaxis.line", "gearshape", "info.circle"][row]
+        let filled = ["square.grid.2x2.fill", "person.2.fill", "chart.bar.fill", "chart.xyaxis.line", "gearshape.fill", "info.circle.fill"][row]
         return selected ? filled : outline
+    }
+    func navSymbolWeight(row: Int, selected: Bool) -> NSFont.Weight {
+        guard selected else { return .medium }
+        return row == 3 ? .bold : .semibold
     }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let cell = NSTableCellView()
@@ -1505,7 +1509,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         let label = text(names[row], size: 13, weight: selected ? .semibold : .medium, color: navTextColor(selected: selected))
         cell.textField = label
         let icon = symbol(navSymbolName(row: row, selected: selected), size: 14.5, color: navIconColor(selected: selected))
-        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 14.5, weight: selected ? .semibold : .medium)
+        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 14.5, weight: navSymbolWeight(row: row, selected: selected))
         cell.imageView = icon
         let content = horizontal([icon, label], spacing: 10)
         content.alignment = .centerY
@@ -1543,7 +1547,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
                 cell.textField?.textColor = navTextColor(selected: isCurrent)
                 if let image = cell.imageView {
                     image.image = NSImage(systemSymbolName: navSymbolName(row: row, selected: isCurrent), accessibilityDescription: nil)
-                    image.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 14.5, weight: isCurrent ? .semibold : .medium)
+                    image.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 14.5, weight: navSymbolWeight(row: row, selected: isCurrent))
                     image.contentTintColor = navIconColor(selected: isCurrent)
                 }
             }

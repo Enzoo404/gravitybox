@@ -2,10 +2,10 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import {
   ArrowDownCircle,
   BarChart2,
+  ChartLine,
   ExternalLink,
   Info,
   LayoutGrid,
-  Lightbulb,
   Moon,
   Settings,
   Sun,
@@ -15,10 +15,9 @@ import { BrandMark } from '../components/BrandMark';
 import { Modal } from '../components/Modal';
 import { ToastBanner } from '../components/Toast';
 import { useAppActions, useAppShell, useLiveStatus } from '../context/AppContext';
-import { formatReleaseNoteLines } from '../lib/starPrompt';
-import { openExternalUrl } from '../lib/tauri';
 import type { InsightsRangeId, InsightsReportPayload, PageKey } from '../lib/types';
 import { OverviewPage } from '../pages/OverviewPage';
+import { UpdateSheetModal } from '../sheets/UpdateSheetModal';
 
 const AccountsPage = lazy(() => import('../pages/AccountsPage').then((m) => ({ default: m.AccountsPage })));
 const UsagePage = lazy(() => import('../pages/UsagePage').then((m) => ({ default: m.UsagePage })));
@@ -30,12 +29,10 @@ const NAV_ITEMS: Array<{ key: PageKey; labelKey: string; Icon: typeof LayoutGrid
   { key: 'overview', labelKey: 'nav.overview', Icon: LayoutGrid },
   { key: 'accounts', labelKey: 'nav.accounts', Icon: Users },
   { key: 'usage', labelKey: 'nav.usage', Icon: BarChart2 },
-  { key: 'insights', labelKey: 'nav.insights', Icon: Lightbulb },
+  { key: 'insights', labelKey: 'nav.insights', Icon: ChartLine },
   { key: 'settings', labelKey: 'nav.settings', Icon: Settings },
   { key: 'about', labelKey: 'nav.about', Icon: Info },
 ];
-
-const RELEASES_URL = 'https://github.com/Enzoo404/gravitybox/releases';
 
 export function MainWindow() {
   const {
@@ -44,7 +41,6 @@ export function MainWindow() {
     isDark,
     activePage,
     updateCheck,
-    updateModalOpen,
     maskText,
     toast,
     confirmDialog,
@@ -54,9 +50,7 @@ export function MainWindow() {
     setThemeMode,
     setActivePage,
     openUpdateModal,
-    closeUpdateModal,
     openAntigravity,
-    showToast,
     clearToast,
   } = useAppActions();
 
@@ -71,17 +65,15 @@ export function MainWindow() {
     fetchedAt: number;
   } | null>(null);
 
-  const hasAvailableUpdate = updateCheck.status === 'available' && Boolean(updateCheck.latestVersion);
+  const hasAvailableUpdate = Boolean(
+    updateCheck.latestVersion &&
+      ['available', 'downloading', 'verifying', 'readyToInstall', 'installing'].includes(
+        updateCheck.status,
+      ),
+  );
   const latestTag = updateCheck.latestVersion
     ? (updateCheck.latestVersion.startsWith('v') ? updateCheck.latestVersion : `v${updateCheck.latestVersion}`)
     : '';
-
-  const openReleasePage = () => {
-    const target = updateCheck.releaseUrl && updateCheck.releaseUrl.startsWith('https://github.com/')
-      ? updateCheck.releaseUrl
-      : RELEASES_URL;
-    void openExternalUrl(target).catch((e) => showToast(String(e), true));
-  };
 
   const isConnectedByState =
     status.connectionState === 'connected' ||
@@ -291,107 +283,8 @@ export function MainWindow() {
       <ToastBanner toast={toast} onClose={clearToast} maskText={maskText} />
 
       {/* Unified Release Update Sheet */}
-      <Modal
-        open={updateModalOpen && hasAvailableUpdate}
-        onClose={closeUpdateModal}
-        maxWidth={452}
-        ariaLabelledBy="gb-update-sheet-title"
-      >
-        {hasAvailableUpdate && (
-          <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                <div
-                  style={{
-                    width: 36,
-                    height: 36,
-                    borderRadius: 9.5,
-                    background: 'var(--pill-neutral-bg)',
-                    border: '0.75px solid var(--pill-neutral-border)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    flexShrink: 0,
-                  }}
-                >
-                  <BrandMark size={21} />
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                  <h3 id="gb-update-sheet-title" style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
-                    {t('update.sheet.title_available')}
-                  </h3>
-                  <span className="gb-pill gb-pill-blue tabular">{latestTag}</span>
-                </div>
-              </div>
-              <button
-                type="button"
-                className="gb-focusable"
-                onClick={openReleasePage}
-                style={{
-                  border: 'none',
-                  borderRadius: 4,
-                  background: 'transparent',
-                  color: 'var(--blue-text)',
-                  fontSize: 12,
-                  fontWeight: 500,
-                  cursor: 'pointer',
-                  padding: '2px 4px',
-                  flexShrink: 0,
-                }}
-              >
-                {t('update.sheet.full_notes')}
-              </button>
-            </div>
-
-            <div
-              className="gb-subcard"
-              style={{
-                padding: '12px 14px',
-                maxHeight: 224,
-                overflowY: 'auto',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8,
-              }}
-            >
-              {formatReleaseNoteLines(updateCheck.changelog, t('update.default_changelog'), locale).map((item, idx) => (
-                <div
-                  key={idx}
-                  style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12.5, lineHeight: 1.5 }}
-                >
-                  <span
-                    style={{
-                      width: 5.5,
-                      height: 5.5,
-                      borderRadius: '50%',
-                      background: 'var(--text-tertiary)',
-                      marginTop: 7,
-                      flexShrink: 0,
-                    }}
-                  />
-                  <span>{item.text}</span>
-                </div>
-              ))}
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
-              <button type="button" className="gb-btn" onClick={closeUpdateModal}>
-                {t('update.sheet.later')}
-              </button>
-              <button
-                type="button"
-                className="gb-btn gb-btn-primary"
-                onClick={() => {
-                  openReleasePage();
-                  closeUpdateModal();
-                }}
-              >
-                {t('update.sheet.download_on_github')}
-              </button>
-            </div>
-          </div>
-        )}
-      </Modal>
+      {/* Update Sheet Modal (Apple HIG Two-Phase In-App Updater) */}
+      <UpdateSheetModal />
 
       {/* Global Confirmation Dialog */}
       <Modal

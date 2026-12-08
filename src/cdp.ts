@@ -58,17 +58,20 @@ export class CDP extends EventEmitter {
     });
     socket.addEventListener('error', () => this.emit('transportWarning'));
   }
-  send(method: string, params: object = {}): Promise<any> {
+  send(method: string, params: object = {}, timeoutMs = 6000): Promise<any> {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error(bt('cdp.connection_closed')));
+    const effectiveTimeoutMs = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.floor(timeoutMs)
+      : 6000;
     const id = ++this.sequence;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(bt('cdp.request_timeout'))); }, 6000);
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(bt('cdp.request_timeout'))); }, effectiveTimeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       try { this.socket!.send(JSON.stringify({ id, method, params })); }
       catch { this.pending.delete(id); clearTimeout(timer); reject(new Error(bt('cdp.send_failed'))); }
     });
   }
-  async evaluate(expression: string, contextId?: number): Promise<any> {
+  async evaluate(expression: string, contextId?: number, options?: { timeoutMs?: number }): Promise<any> {
     const params: Record<string, unknown> = { expression, returnByValue: true, awaitPromise: true };
     if (arguments.length >= 2) {
       if (!isValidExecutionContextId(contextId)) {
@@ -76,15 +79,15 @@ export class CDP extends EventEmitter {
       }
       params.contextId = contextId;
     }
-    const result = await this.send('Runtime.evaluate', params);
+    const result = await this.send('Runtime.evaluate', params, options?.timeoutMs);
     if (result.exceptionDetails) throw new Error(bt('cdp.eval_failed'));
     return result.result?.value;
   }
-  async evaluateIsolated(expression: string, contextId: number): Promise<any> {
+  async evaluateIsolated(expression: string, contextId: number, options?: { timeoutMs?: number }): Promise<any> {
     if (!isValidExecutionContextId(contextId)) {
       throw new Error(bt('cdp.connection_closed'));
     }
-    return this.evaluate(expression, contextId);
+    return this.evaluate(expression, contextId, options);
   }
   private rejectAll() {
     for (const waiter of this.pending.values()) { clearTimeout(waiter.timer); waiter.reject(new Error(bt('cdp.connection_closed'))); }

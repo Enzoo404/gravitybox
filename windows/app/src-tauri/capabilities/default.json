@@ -1,11 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Least-privilege capabilities for GravityBox Windows main window",
-  "windows": ["main"],
+  "description": "Least-privilege capabilities for GravityBox Windows main and annual gallery windows",
+  "windows": ["main", "annual"],
   "permissions": [
     "core:default",
     "core:event:default",
+    "core:window:allow-start-dragging",
     "dialog:allow-open",
     "dialog:allow-save"
   ]

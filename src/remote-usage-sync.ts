@@ -182,8 +182,8 @@ export interface RemoteSyncRoundResult {
 
 const DEFAULT_MAX_TRAJECTORIES = 20;
 const DEFAULT_CONCURRENCY = 3;
-const DEFAULT_BUDGET_MS = 12_000;
-const DEFAULT_PER_TARGET_BUDGET_MS = 4_000;
+const DEFAULT_BUDGET_MS = 15_000;
+const DEFAULT_PER_TARGET_BUDGET_MS = 15_000;
 const DEFAULT_TARGET_CONCURRENCY = 2;
 const DEFAULT_IDENTITY_VERIFY_COOLDOWN_MS = 15_000;
 const MIN_VALID_UNIX_SECONDS = 946684800; // 2000-01-01T00:00:00Z
@@ -404,6 +404,36 @@ function extractGenRecordTimestampSeconds(rec: RemoteGenMetadataRecord): number 
     parseConnectTimestampSeconds(rec.chatStartMetadata?.timestamp) ??
     null
   );
+}
+
+function hasInlineGenModelInfo(rec: RemoteGenMetadataRecord): boolean {
+  if (
+    pickNonEmptyString(
+      rec.responseModel,
+      typeof rec.model === 'string' ? rec.model : undefined,
+      typeof rec.usage?.model === 'string' ? rec.usage.model : undefined,
+      rec.plannerModel?.modelName,
+      rec.modelDisplayName
+    )
+  ) {
+    return true;
+  }
+  return (
+    (typeof rec.model === 'number' && rec.model > 0) ||
+    (typeof rec.usage?.model === 'number' && rec.usage.model > 0)
+  );
+}
+
+function hasPositiveUsageTokens(rec: RemoteGenMetadataRecord): boolean {
+  if (!rec.usage) return false;
+  const inputTokens = normalizeTokenInt(rec.usage.inputTokens ?? rec.usage.rawInputTokens);
+  const outputTokens = normalizeTokenInt(rec.usage.outputTokens);
+  const cachedTokens = normalizeTokenInt(rec.usage.cacheReadTokens ?? rec.usage.cachedReadTokens);
+  const cacheWriteTokens = normalizeTokenInt(
+    rec.usage.cacheCreationInputTokens ?? rec.usage.cacheWriteTokens
+  );
+  const totalTokens = inputTokens + cachedTokens + cacheWriteTokens + outputTokens;
+  return Number.isSafeInteger(totalTokens) && totalTokens > 0;
 }
 
 function isGenerationBeforeOrAtForkCutoff(
@@ -849,11 +879,21 @@ export async function syncRemoteSessionUsage(
 
     let steps: RemoteStepRecord[] = [];
     let minReferencedStepIdx: number | undefined;
-    let hasIncludedGenRecords = false;
+    let needsStepsForMetadata = false;
     for (let i = 0; i < genRecords.length; i++) {
       if (excludedByForkCutoff.has(i)) continue;
-      hasIncludedGenRecords = true;
       const rec = genRecords[i]!;
+      if (!hasPositiveUsageTokens(rec)) continue;
+      const inlineTs = extractGenRecordTimestampSeconds(rec);
+      const hasValidInlineTs =
+        inlineTs !== null &&
+        Number.isFinite(inlineTs) &&
+        Math.floor(inlineTs) >= MIN_VALID_UNIX_SECONDS &&
+        Math.floor(inlineTs) <= maxValidTs;
+      const hasInlineModel = hasInlineGenModelInfo(rec);
+      if (!hasValidInlineTs || !hasInlineModel) {
+        needsStepsForMetadata = true;
+      }
       if (!Array.isArray(rec.stepIndices)) continue;
       for (const sIdx of rec.stepIndices) {
         if (Number.isSafeInteger(sIdx) && sIdx >= 0) {
@@ -869,31 +909,40 @@ export async function syncRemoteSessionUsage(
         : Math.max(0, prevStepOffset - 1);
 
     let stepsComplete = true;
-    if (hasIncludedGenRecords) {
-      if (authExpired || abortedByBudget || options.signal?.aborted || Date.now() >= deadlineAt) {
-        if (Date.now() >= deadlineAt) abortedByBudget = true;
+    let stepsDegradedByBudget = false;
+    if (needsStepsForMetadata) {
+      if (authExpired || finalized || options.signal?.aborted) {
         return;
       }
-      const stepsRes = await target.rpcClient.getTrajectorySteps(summary.cascadeId, stepFetchOffset);
-      if (finalized || abortedByBudget || options.signal?.aborted) return;
-      if (!stepsRes.ok) {
-        if (isAuthExpiredResult(stepsRes)) {
-          authExpired = true;
-          firstError = firstError ?? 'auth_expired';
-        } else {
-          trajectoriesFailed++;
-          firstError = firstError ?? stepsRes.reason;
-        }
-        return;
-      }
-      if (stepsRes.authExpired) {
-        authExpired = true;
-        firstError = firstError ?? 'auth_expired';
-      }
-      if (stepsRes.complete === false) {
+      if (abortedByBudget || Date.now() >= deadlineAt) {
+        abortedByBudget = true;
         stepsComplete = false;
+        stepsDegradedByBudget = true;
+        firstError = firstError ?? 'aborted_by_budget';
+      } else {
+        const stepsRes = await target.rpcClient.getTrajectorySteps(summary.cascadeId, stepFetchOffset);
+        if (finalized || options.signal?.aborted) return;
+        if (!stepsRes.ok) {
+          if (isAuthExpiredResult(stepsRes)) {
+            authExpired = true;
+            firstError = firstError ?? 'auth_expired';
+            return;
+          }
+          // 步骤拉取超时或瞬时失败时降级保留已拉回的 genRecords，
+          // 交由下方 unresolved_ts_offset + incomplete 机制在后续轮次自动回补精确时间戳。
+          stepsComplete = false;
+          firstError = firstError ?? stepsRes.reason ?? 'rpc_error';
+        } else {
+          if (stepsRes.authExpired) {
+            authExpired = true;
+            firstError = firstError ?? 'auth_expired';
+          }
+          if (stepsRes.complete === false) {
+            stepsComplete = false;
+          }
+          steps = Array.isArray(stepsRes.data) ? stepsRes.data : [];
+        }
       }
-      steps = Array.isArray(stepsRes.data) ? stepsRes.data : [];
     }
 
     const stepsByIdx = new Map<number, RemoteStepRecord>();
@@ -1004,7 +1053,7 @@ export async function syncRemoteSessionUsage(
       });
     }
 
-    if (finalized || abortedByBudget || options.signal?.aborted) return;
+    if (finalized || (abortedByBudget && !stepsDegradedByBudget) || options.signal?.aborted) return;
 
     const isComplete = genComplete && stepsComplete && !genRes.authExpired;
     let firstUnresolvedTsGenIdx: number | undefined;

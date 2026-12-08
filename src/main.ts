@@ -79,6 +79,12 @@ import {
   checkLatestGitHubRelease,
   type ReleaseUpdateCheckResult,
 } from './release-update-checker.js';
+import {
+  ReleaseUpdateDownloader,
+  parseSha256SidecarText,
+  resolveWindowsUpdateCacheDir,
+  type ReleaseUpdateDownloadStatus,
+} from './release-update-downloader.js';
 import { sendIpcRequestToEndpoint, request } from './ipc/client.js';
 import {
   resolveUnsavedLiveSubscriptionTier,
@@ -100,6 +106,9 @@ export {
   GITHUB_LATEST_RELEASE_URL,
   GITHUB_RELEASES_PAGE_URL,
   checkLatestGitHubRelease,
+  ReleaseUpdateDownloader,
+  parseSha256SidecarText,
+  resolveWindowsUpdateCacheDir,
   sendIpcRequestToEndpoint,
   request,
   resolveUnsavedLiveSubscriptionTier,
@@ -107,7 +116,12 @@ export {
   buildDashboardAggregate,
   detectActivePbConversationWrite,
 };
-export type { ReleaseUpdateCheckResult, DashboardAggregateDeps, DashboardAggregate };
+export type {
+  ReleaseUpdateCheckResult,
+  ReleaseUpdateDownloadStatus,
+  DashboardAggregateDeps,
+  DashboardAggregate,
+};
 import {
   cleanupIpcEndpoint,
   cleanupIpcSession,
@@ -644,6 +658,8 @@ async function run() {
     },
     resolveMatchedLocalAccountId: matchCachedAccountId,
     getBillingPrices: () => usageManager.getBillingPricingTable(),
+    perTargetBudgetMs: 15_000,
+    identityVerifyCooldownMs: 180_000,
     // 远端配额刷新统一交由首次探测、按配置周期的 maybeScheduleAutoQuotaRefresh 及手动刷新负责，
     // 避免每 45 秒一次的用量同步身份复核绕过刷新周期或在「仅手动」模式下后台拉取配额。
     includeQuotaInIdentityProbe: false,

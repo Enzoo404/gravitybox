@@ -317,7 +317,7 @@ test('UsageLedger.queryAnnualReport and IPC router handle insights_summary, annu
     assert.equal(replies[1].report.is_all_time, true);
     assert.equal(replies[2].ok, true);
     assert.equal(replies[2].width, 1080);
-    assert.equal(replies[2].height, 1920, 'aspect 9:16 must pass through to poster renderer');
+    assert.equal(replies[2].height, 1440, 'annual poster renderer locks to canonical 3:4 (1440px height)');
     assert.equal(replies[2].pages.length, 8);
   } finally {
     await ledger.close(1000);

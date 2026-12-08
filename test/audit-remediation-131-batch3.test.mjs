@@ -21,7 +21,7 @@ test('9-04: checkLatestGitHubRelease 区分仅含 macOS 资产与含完整 Windo
       { status: 200, headers: { 'content-type': 'application/json' } },
     );
 
-  const macOnlyRes = await checkLatestGitHubRelease({ fetchImpl: macOnlyFetch, currentVersion: '1.3.1' });
+  const macOnlyRes = await checkLatestGitHubRelease({ fetchImpl: macOnlyFetch, currentVersion: '1.3.1', webProbe: false });
   assert.equal(macOnlyRes.ok, true);
   assert.equal(macOnlyRes.hasUpdate, true);
   assert.equal(macOnlyRes.windowsAssetAvailable, false, '仅有 macOS 资产时必须标记 windowsAssetAvailable=false');
@@ -44,7 +44,7 @@ test('9-04: checkLatestGitHubRelease 区分仅含 macOS 资产与含完整 Windo
       { status: 200, headers: { 'content-type': 'application/json' } },
     );
 
-  const dualRes = await checkLatestGitHubRelease({ fetchImpl: dualPlatformFetch, currentVersion: '1.3.1' });
+  const dualRes = await checkLatestGitHubRelease({ fetchImpl: dualPlatformFetch, currentVersion: '1.3.1', webProbe: false });
   assert.equal(dualRes.ok, true);
   assert.equal(dualRes.windowsAssetAvailable, true, '含配对 Windows ZIP 与 .sha256 时必须标记 windowsAssetAvailable=true');
 });

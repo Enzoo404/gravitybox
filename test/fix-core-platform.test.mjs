@@ -373,6 +373,7 @@ test('VC-P1-29: checkLatestGitHubRelease 严格 HTTPS-only、零遥测、校验 
   const seenCalls = [];
   const res = await checkLatestGitHubRelease({
     currentVersion: '1.3.0',
+    webProbe: false,
     fetchImpl: async (url, init) => {
       seenCalls.push({ url: String(url), init });
       return new Response(
@@ -406,6 +407,7 @@ test('VC-P1-29: checkLatestGitHubRelease 严格 HTTPS-only、零遥测、校验 
   // 携带 release body 时应透出 trimmed changelog 供更新说明弹窗使用
   const withNotes = await checkLatestGitHubRelease({
     currentVersion: '1.3.0',
+    webProbe: false,
     fetchImpl: async () => new Response(
       JSON.stringify({
         tag_name: 'v1.4.0',
@@ -423,6 +425,7 @@ test('VC-P1-29: checkLatestGitHubRelease 严格 HTTPS-only、零遥测、校验 
   const downgradeUrls = [];
   const downgradeRes = await checkLatestGitHubRelease({
     currentVersion: '1.3.0',
+    webProbe: false,
     fetchImpl: async url => {
       downgradeUrls.push(String(url));
       return new Response(null, {
@@ -439,6 +442,7 @@ test('VC-P1-29: checkLatestGitHubRelease 严格 HTTPS-only、零遥测、校验 
   const offHostUrls = [];
   const offHostRes = await checkLatestGitHubRelease({
     currentVersion: '1.3.0',
+    webProbe: false,
     fetchImpl: async url => {
       offHostUrls.push(String(url));
       return new Response(null, {
@@ -454,6 +458,7 @@ test('VC-P1-29: checkLatestGitHubRelease 严格 HTTPS-only、零遥测、校验 
   const hoppedUrls = [];
   const hoppedRes = await checkLatestGitHubRelease({
     currentVersion: '1.3.0',
+    webProbe: false,
     fetchImpl: async url => {
       hoppedUrls.push(String(url));
       if (hoppedUrls.length === 1) {
@@ -484,6 +489,7 @@ test('VC-P1-29: checkLatestGitHubRelease 严格 HTTPS-only、零遥测、校验 
   let loopCount = 0;
   const tooManyRes = await checkLatestGitHubRelease({
     currentVersion: '1.3.0',
+    webProbe: false,
     fetchImpl: async () => {
       loopCount += 1;
       return new Response(null, {
@@ -498,6 +504,7 @@ test('VC-P1-29: checkLatestGitHubRelease 严格 HTTPS-only、零遥测、校验 
   // 若注入的 fetchImpl 自行跟随了降级重定向导致 response.url 为 http://，必须拒收
   const autoFollowDowngradeRes = await checkLatestGitHubRelease({
     currentVersion: '1.3.0',
+    webProbe: false,
     fetchImpl: async () => {
       const resp = new Response(
         JSON.stringify({
@@ -516,6 +523,7 @@ test('VC-P1-29: checkLatestGitHubRelease 严格 HTTPS-only、零遥测、校验 
   // 同版本无更新 & 恶意非 HTTPS html_url 被安全回退
   const sameRes = await checkLatestGitHubRelease({
     currentVersion: '1.3.0',
+    webProbe: false,
     fetchImpl: async () =>
       new Response(
         JSON.stringify({
@@ -533,6 +541,7 @@ test('VC-P1-29: checkLatestGitHubRelease 严格 HTTPS-only、零遥测、校验 
   // HTTP 异常返回结构化失败
   const failRes = await checkLatestGitHubRelease({
     currentVersion: '1.3.0',
+    webProbe: false,
     fetchImpl: async () => new Response('boom', { status: 503 }),
   });
   assert.equal(failRes.ok, false);

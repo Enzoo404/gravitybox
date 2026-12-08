@@ -3006,7 +3006,7 @@ export class InsightsAccumulator {
     if (pricingCoverage === 'unpriced') {
       narrative.push(
         this.t('insights.compute_value.narrative_unpriced', {
-          requests: this.totalRequests,
+          requests: this.totalRequests.toLocaleString('en-US'),
           tokens: formatCompactTokens(this.totalTokens),
         }),
       );
@@ -3374,7 +3374,7 @@ export class InsightsAccumulator {
         this.t('insights.model_mix.narrative_primary', {
           model: primary.display_name,
           share: primary.share_pct,
-          requests: primary.requests,
+          requests: primary.requests.toLocaleString('en-US'),
         }),
       );
       if (primaryShift) {
@@ -3399,7 +3399,7 @@ export class InsightsAccumulator {
             pct: sessionAnalytics.multiModelSessionPct,
             from: topPair.from_display_name,
             to: topPair.to_display_name,
-            count: topPair.count,
+            count: topPair.count.toLocaleString('en-US'),
           }),
         );
       } else if (topModels.length >= 2) {
@@ -3964,19 +3964,28 @@ export class InsightsAccumulator {
 
     const narrative: string[] = [];
     if (this.totalRequests > 0) {
-      narrative.push(
-        this.t('insights.coding_rhythm.narrative_activity', {
-          requests: this.totalRequests,
-          days: sortedDays.length,
-          streak: streaks.longest,
-        }),
-      );
+      const avgDailyCalls = sortedDays.length > 0 ? Math.round(this.totalRequests / sortedDays.length) : this.totalRequests;
       if (peakHour !== null) {
+        narrative.push(
+          this.t('insights.coding_rhythm.narrative_storyline', {
+            requests: this.totalRequests.toLocaleString('en-US'),
+            avgDaily: avgDailyCalls.toLocaleString('en-US'),
+            window: peakHourWindow,
+          }),
+        );
         narrative.push(
           this.t('insights.coding_rhythm.narrative_peak_hour', {
             window: peakHourWindow,
             peakDate: peakDay?.date ?? '—',
             peakTokens: formatCompactTokens(peakDay?.tokens ?? 0),
+          }),
+        );
+      } else {
+        narrative.push(
+          this.t('insights.coding_rhythm.narrative_activity', {
+            requests: this.totalRequests.toLocaleString('en-US'),
+            days: sortedDays.length,
+            streak: streaks.longest,
           }),
         );
       }
@@ -4255,7 +4264,7 @@ export class InsightsAccumulator {
       narrative.push(
         this.t('insights.token_velocity.narrative_avg', {
           tps: avgTps,
-          samples: globalSpeed.speed_sample_count,
+          samples: globalSpeed.speed_sample_count.toLocaleString('en-US'),
           ttft: medianTtftSec !== null ? `${medianTtftSec}s` : '—',
         }),
       );
@@ -4272,7 +4281,7 @@ export class InsightsAccumulator {
         this.t('insights.token_velocity.narrative_ttft_only', {
           ttft: `${medianTtftSec}s`,
           p90: p90TtftSec !== null ? `${p90TtftSec}s` : '—',
-          samples: this.globalTtftHist.count,
+          samples: this.globalTtftHist.count.toLocaleString('en-US'),
         }),
       );
     } else {
@@ -4569,7 +4578,7 @@ export class InsightsAccumulator {
     if (totalSessions > 0 && longest) {
       narrative.push(
         this.t('insights.session_depth.narrative_overview', {
-          sessions: totalSessions,
+          sessions: totalSessions.toLocaleString('en-US'),
           avgTurns,
           maxTurns: longest.turns,
           maxTokens: formatCompactTokens(longest.tokens),

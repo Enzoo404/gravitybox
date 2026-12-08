@@ -1329,7 +1329,7 @@ final class AccountsPage: NSObject {
         )
 
         let quotaContract = QuotaPresentation.contract(host.rawSession)
-        let hasQuotaGroups = !(quotaContract.coreGroups.isEmpty && quotaContract.standaloneGroups.isEmpty)
+        let hasQuotaGroups = quotaContract.hasReportedQuota
         let summaryText = Self.formatCollapsedQuotaSummary(quotaContract)
         if card.collapsedSummaryLabel.stringValue != summaryText {
             card.collapsedSummaryLabel.stringValue = summaryText

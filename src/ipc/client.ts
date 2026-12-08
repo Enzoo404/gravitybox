@@ -104,7 +104,16 @@ export async function request(command: string, deps: IpcClientRequestDeps = {}):
   }
   await validateIpcEndpointForClient(target.endpoint);
   const requestPayload = target.authToken ? { command, authToken: target.authToken } : { command };
-  const timeoutMs = ['status', 'ping', 'task_list', 'proxy_get', 'release_update_check'].includes(command) ? 8000 : 120000;
+  const timeoutMs = [
+    'status',
+    'ping',
+    'task_list',
+    'proxy_get',
+    'release_update_check',
+    'release_update_download_start',
+    'release_update_download_status',
+    'release_update_download_cancel',
+  ].includes(command) ? 8000 : 120000;
   if (isNamedPipe(target.endpoint)) {
     if (!target.session) {
       throw new Error(bt('main.socket_mismatch'));

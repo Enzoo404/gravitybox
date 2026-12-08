@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { appendFile, copyFile, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, lstat, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -124,6 +124,21 @@ export function buildNsisSilentInstallArgs(installDir) {
     throw new Error(`NSIS 静默安装目录必须为不含空白字符的 Windows 绝对路径：${value}`);
   }
   return ['/S', `/D=${value}`];
+}
+
+/** Build `/S /WAITPID=<pid> /D=<dir>` raw args for NSIS silent in-app upgrade (supports spaces in path). */
+export function buildNsisSilentUpgradeArgs(waitPid, installDir, { autoLaunch = false } = {}) {
+  const pid = Number(waitPid);
+  if (!Number.isInteger(pid) || pid <= 0) {
+    throw new Error(`NSIS 静默升级 waitPid 必须为正整数：${waitPid}`);
+  }
+  const value = String(installDir ?? '').replace(/[\\/]+$/, '');
+  if (!/^[A-Za-z]:\\/.test(value) || value.length <= 3 || /["%&|<>^\r\n\0]/.test(value)) {
+    throw new Error(`NSIS 静默升级安装目录不合法：${value}`);
+  }
+  return autoLaunch
+    ? ['/S', `/WAITPID=${pid}`, '/LAUNCH', `/D=${value}`]
+    : ['/S', `/WAITPID=${pid}`, `/D=${value}`];
 }
 
 /** Build `/S _?=<dir>` args for synchronous NSIS silent uninstall without self-copy race. */
@@ -810,6 +825,49 @@ async function main() {
           throw new Error('NSIS 静默卸载未能清除 GravityBox.exe 或 resources 目录');
         }
         return `setupSha=${setupSidecar.hash.slice(0, 12)}…, install+uninstall clean`;
+      });
+
+      await runStage('NSIS 含空格目录 + 持锁 1.5s 静默覆盖升级冒烟', async () => {
+        const spacedDir = join(workRoot, 'GravityBox Smoke Dir');
+        await mkdir(spacedDir, { recursive: true });
+        await run(installerPath, ['/S', `/D=${spacedDir}`], {
+          windowsHide: true,
+          windowsVerbatimArguments: true,
+          timeout: 120_000,
+          maxBuffer: 8e6,
+        });
+        const targetExe = join(spacedDir, 'GravityBox.exe');
+        if (!existsSync(targetExe)) {
+          throw new Error(`含空格目录首次静默安装失败：缺少 ${targetExe}`);
+        }
+        const lockHandle = await open(targetExe, 'r+');
+        const releaseTimer = setTimeout(() => {
+          void lockHandle.close().catch(() => {});
+        }, 1500);
+        try {
+          await run(installerPath, buildNsisSilentUpgradeArgs(process.pid, spacedDir, { autoLaunch: false }), {
+            windowsHide: true,
+            windowsVerbatimArguments: true,
+            timeout: 120_000,
+            maxBuffer: 8e6,
+          });
+        } finally {
+          clearTimeout(releaseTimer);
+          await lockHandle.close().catch(() => {});
+        }
+        if (existsSync(join(spacedDir, '.gb-upgrade-stage')) || existsSync(join(spacedDir, '.gb-upgrade-backup'))) {
+          throw new Error('NSIS 静默覆盖升级完成后存在残留临时/备份目录');
+        }
+        if (!existsSync(targetExe) || !existsSync(join(spacedDir, 'resources', 'core', 'dist', 'main.js'))) {
+          throw new Error('NSIS 静默覆盖升级完成后核心文件缺失');
+        }
+        await run(join(spacedDir, 'Uninstall.exe'), ['/S', `_?=${spacedDir}`], {
+          windowsHide: true,
+          windowsVerbatimArguments: true,
+          timeout: 120_000,
+          maxBuffer: 8e6,
+        });
+        return 'spacedDir=ok, lockWait1.5s=ok, atomicUpgrade=ok';
       });
     }
 

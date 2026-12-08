@@ -153,6 +153,10 @@ impl BackendManager {
         self.resource_dir.as_deref()
     }
 
+    pub fn is_isolated(&self) -> bool {
+        self.isolated_logs
+    }
+
     /// Return the active randomized pipe name from `ipc-session.json` (never exposes `authToken`).
     pub fn current_pipe_name(&self) -> String {
         read_ipc_session(&self.state_dir)
@@ -601,6 +605,12 @@ impl BackendManager {
         self.shutting_down.store(true, Ordering::SeqCst);
         let guard = self.start_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.stop_owned_child_locked(&guard);
+    }
+
+    /// 仅当静默安装器启动失败、应用需取消退出继续运行时恢复后端进程。
+    pub fn resume_after_aborted_shutdown(&self) {
+        self.shutting_down.store(false, Ordering::SeqCst);
+        let _ = self.ensure_started();
     }
 }
 

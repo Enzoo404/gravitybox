@@ -6,6 +6,9 @@ import { AppProvider } from './context/AppContext';
 
 const MainWindow = lazy(() => import('./windows/MainWindow').then((m) => ({ default: m.MainWindow })));
 const TrayWindow = lazy(() => import('./windows/TrayWindow').then((m) => ({ default: m.TrayWindow })));
+const AnnualReportWindow = lazy(() =>
+  import('./windows/AnnualReportWindow').then((m) => ({ default: m.AnnualReportWindow })),
+);
 
 // VC-P3-13 / PE-04: Pre-initialize theme attribute before first React paint (keeps strict CSP without unsafe-inline)
 (() => {
@@ -19,11 +22,13 @@ const TrayWindow = lazy(() => import('./windows/TrayWindow').then((m) => ({ defa
   }
 })();
 
-function resolveWindowRole(): 'main' | 'tray' {
+function resolveWindowRole(): 'main' | 'tray' | 'annual' {
   const hash = (window.location.hash || '').toLowerCase();
   if (hash.startsWith('#tray')) return 'tray';
+  if (hash.startsWith('#annual')) return 'annual';
   const params = new URLSearchParams(window.location.search);
   if (params.get('window') === 'tray') return 'tray';
+  if (params.get('window') === 'annual') return 'annual';
   return 'main';
 }
 
@@ -31,10 +36,16 @@ const role = resolveWindowRole();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <AppProvider windowRole={role}>
+    {role === 'annual' ? (
       <Suspense fallback={<div style={{ width: '100%', height: '100%', background: 'var(--bg)' }} />}>
-        {role === 'tray' ? <TrayWindow /> : <MainWindow />}
+        <AnnualReportWindow />
       </Suspense>
-    </AppProvider>
+    ) : (
+      <AppProvider windowRole={role}>
+        <Suspense fallback={<div style={{ width: '100%', height: '100%', background: 'var(--bg)' }} />}>
+          {role === 'tray' ? <TrayWindow /> : <MainWindow />}
+        </Suspense>
+      </AppProvider>
+    )}
   </StrictMode>,
 );

@@ -28,12 +28,55 @@ export interface ReleaseUpdateCheckReply {
   ok: boolean;
   currentVersion?: string;
   latestVersion?: string | null;
+  tagName?: string | null;
   hasUpdate?: boolean;
   windowsAssetAvailable?: boolean;
+  windowsInstallerAvailable?: boolean;
+  windowsInstallerUrl?: string | null;
+  windowsInstallerSha256Url?: string | null;
   releaseUrl?: string | null;
   publishedAt?: string | null;
   changelog?: string | null;
+  /** 'web' = REST API 受限时由网页跳转得到的版本号（无更新说明与资产清单）；缺省 = REST API 全量结果。 */
+  source?: 'web';
+  errorCode?: 'rate_limited' | 'access_denied' | 'http' | 'network' | 'invalid' | string;
+  /** GitHub 限流解除时间（Unix 毫秒），未知为 null。 */
+  retryAt?: number | null;
+  error?: string | null;
+}
+
+export type ReleaseUpdateDownloadPhase =
+  | 'idle'
+  | 'downloading'
+  | 'verifying'
+  | 'ready'
+  | 'failed'
+  | 'cancelled';
+
+export interface ReleaseUpdateDownloadStatus {
+  phase: ReleaseUpdateDownloadPhase;
+  version: string | null;
+  tagName: string | null;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+  silent: boolean;
+  cached: boolean;
+  error: string | null;
+  errorCode: string | null;
+}
+
+export interface ReleaseUpdateDownloadReply {
+  ok: boolean;
+  state?: ReleaseUpdateDownloadStatus;
   error?: string;
+}
+
+export type WindowsInstallMode = 'nsis' | 'scoop' | 'portable';
+
+export interface PostUpdateNotice {
+  status: 'succeeded' | 'rolled_back' | 'locked' | 'rollback_failed' | string;
+  version: string;
 }
 
 export interface SafeRelaunchResult {
@@ -151,6 +194,8 @@ export interface AppInfo {
   stateDir: string;
   pipeName: string;
   osLabel: string;
+  installMode?: WindowsInstallMode;
+  installDir?: string | null;
   antigravity: AntigravityInfo;
 }
 

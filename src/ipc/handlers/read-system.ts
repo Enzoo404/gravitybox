@@ -9,6 +9,7 @@ import {
 } from '../../ipc-projections.js';
 import { redactProxyUrl, resolveEffectiveProxy } from '../../proxy.js';
 import { checkLatestGitHubRelease } from '../../release-update-checker.js';
+import { defaultReleaseUpdateDownloader } from '../../release-update-downloader.js';
 import type { AvailableEnvironmentUsageOption } from '../../usage-types.js';
 import { buildDashboardAggregate, resolveUnsavedLiveSubscriptionTier } from '../dashboard-aggregate.js';
 import { sanitizeErrorMessage } from '../utils.js';
@@ -299,6 +300,28 @@ export async function handleSystemReadCommand(
   if (command === 'release_update_check') {
     const result = await checkLatestGitHubRelease();
     reply(result);
+    return true;
+  }
+
+  if (command === 'release_update_download_start') {
+    const result = defaultReleaseUpdateDownloader.startDownload({
+      version: typeof parsed.version === 'string' ? parsed.version : '',
+      tagName: typeof parsed.tagName === 'string' ? parsed.tagName : null,
+      installerUrl: typeof parsed.installerUrl === 'string' ? parsed.installerUrl : null,
+      sha256Url: typeof parsed.sha256Url === 'string' ? parsed.sha256Url : null,
+      silent: parsed.silent === true,
+    });
+    reply(result);
+    return true;
+  }
+
+  if (command === 'release_update_download_status') {
+    reply({ ok: true, state: defaultReleaseUpdateDownloader.getStatus() });
+    return true;
+  }
+
+  if (command === 'release_update_download_cancel') {
+    reply(defaultReleaseUpdateDownloader.cancelDownload());
     return true;
   }
 

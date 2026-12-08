@@ -2027,12 +2027,27 @@ test('[7-01] SSH 轨迹缩短后自动从 0 重扫并更新水位（防永久漏
   });
   assert.equal(round1.ok, true);
   assert.deepEqual(genCalls, [0], '缩短轨迹必须从 offset=0 重扫');
-  assert.deepEqual(stepCalls, [0], '从 0 重扫时 steps 也应从 0 拉取');
+  assert.deepEqual(stepCalls, [], '内联时间戳与模型名完备时应跳过无谓的 getTrajectorySteps 调用');
   assert.deepEqual(round1.events.map(e => e.execution), ['exec-short-0', 'exec-short-1', 'exec-short-2']);
   assert.equal(round1.receipts[0].step_count, 20, '完整重扫后 step_count 必须降为新水位 20');
   assert.equal(round1.receipts[0].cursor_offset, 3, '完整重扫后 cursor_offset 必须降为新水位 3');
   assert.equal(round1.receipts[0].step_offset, 20);
   assert.equal(round1.receipts[0].incomplete, undefined);
+
+  // 1b) 若缩短轨迹的生成记录缺失内联时间戳，从 0 重扫时 steps 也必须从 0 拉取
+  const tsMissingGens = shortenedGens.map(({ createdAt: _omit, ...rest }) => rest);
+  currentGens = tsMissingGens;
+  genCalls.length = 0;
+  stepCalls.length = 0;
+  const round1NeedSteps = await syncRemoteSessionUsage({
+    target,
+    receipts: { [sourceId]: initialReceipt },
+    nowMs: (baseSec + 35) * 1000,
+  });
+  assert.equal(round1NeedSteps.ok, true);
+  assert.deepEqual(genCalls, [0], '缺时间戳缩短轨迹必须从 offset=0 重扫');
+  assert.deepEqual(stepCalls, [0], '缺时间戳且从 0 重扫时 steps 也应从 0 拉取');
+  currentGens = shortenedGens;
 
   // 2) 下一轮无新变更：不再触发无效 RPC（打破每轮死循环）
   genCalls.length = 0;
@@ -2082,4 +2097,133 @@ test('[7-01] SSH 轨迹缩短后自动从 0 重扫并更新水位（防永久漏
   assert.deepEqual(genCalls, [49, 0], '高水位 offset=49 返回空数组且 lastModifiedSec 增大时应自动降级从 0 重扫');
   assert.equal(round4.events.length, 5);
   assert.equal(round4.receipts[0].cursor_offset, 5);
+});
+
+test('高延迟 SSH 容错：steps 拉取超时降级保留已拉用量与未解析时间戳回补，且 SshRemoteRpcClient 放宽默认超时并透传给 CDP', async () => {
+  const { SshRemoteRpcClient } = await import('../dist/ssh-remote-rpc.js');
+  const seenCdpOpts = [];
+  let seenScript = '';
+  const mockCdp = {
+    async evaluate(expr, _ctxId, opts) {
+      seenScript = expr;
+      seenCdpOpts.push(opts);
+      return { ok: true, latencyMs: 12, data: [] };
+    },
+  };
+  const rpc = new SshRemoteRpcClient({ cdp: mockCdp, getContextId: () => 9 });
+  const rpcRes = await rpc.getAllCascadeTrajectories();
+  assert.equal(rpcRes.ok, true);
+  assert.match(seenScript, /const perReqTimeoutMs = 8000;/, 'SshRemoteRpcClient 默认单次 RPC 超时应放宽至 8000ms');
+  assert.ok(
+    seenCdpOpts[0]?.timeoutMs >= 11500,
+    `应向 CDP.evaluate 透传大于单请求与分页预算的超时，实得 ${JSON.stringify(seenCdpOpts[0])}`
+  );
+
+  // 2) 当 genRecords 中部分记录缺失内联时间戳且 getTrajectorySteps 超时失败时，
+  //    不得丢弃已拉回的 Token 用量；应入账已拉事件、夹紧 cursor_offset、标记 incomplete + unresolved_ts_offset，
+  //    并在后续 steps 恢复后补齐精确时间戳。
+  const baseSec = Math.floor(Date.UTC(2026, 11, 8, 8, 0, 0) / 1000);
+  const cid = 'conv-slow-ssh-steps';
+  const tid = 'traj-slow-ssh-steps';
+  let stepsShouldTimeout = true;
+  let stepFetchCalls = 0;
+
+  const target = {
+    remoteKey: 'rk-slow-ssh',
+    hostLabel: 'slow-ssh-host',
+    email: 'slow@example.invalid',
+    accountType: 'consumer',
+    lastIdentityVerifiedAt: (baseSec + 60) * 1000,
+    rpcClient: {
+      async getAllCascadeTrajectories() {
+        return {
+          ok: true,
+          latencyMs: 10,
+          data: [
+            {
+              cascadeId: cid,
+              trajectoryId: tid,
+              trajectoryType: 2,
+              stepCount: 4,
+              lastModifiedTime: new Date((baseSec + 50) * 1000).toISOString(),
+            },
+          ],
+        };
+      },
+      async getGeneratorMetadata(_cid, offset = 0) {
+        const all = [
+          {
+            stepIndices: [1],
+            executionId: 'exec-inline-ok',
+            responseModel: 'gemini-3.8-pro',
+            createdAt: new Date((baseSec + 10) * 1000).toISOString(),
+            usage: { inputTokens: '1000', outputTokens: '250' },
+          },
+          {
+            stepIndices: [2],
+            executionId: 'exec-missing-ts',
+            responseModel: 'gemini-3.8-pro',
+            usage: { inputTokens: '2000', outputTokens: '500' },
+          },
+          {
+            stepIndices: [3],
+            executionId: 'exec-tail-inline',
+            responseModel: 'gemini-3.8-pro',
+            createdAt: new Date((baseSec + 45) * 1000).toISOString(),
+            usage: { inputTokens: '1500', outputTokens: '300' },
+          },
+        ];
+        return { ok: true, complete: true, nextOffset: all.length, latencyMs: 10, data: all.slice(offset) };
+      },
+      async getTrajectorySteps() {
+        stepFetchCalls += 1;
+        if (stepsShouldTimeout) {
+          return { ok: false, reason: 'timeout', authExpired: false, latencyMs: 8000 };
+        }
+        return {
+          ok: true,
+          complete: true,
+          latencyMs: 15,
+          data: [
+            {
+              idx: 2,
+              type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+              metadata: { executionId: 'exec-missing-ts', createdAt: new Date((baseSec + 25) * 1000).toISOString() },
+            },
+          ],
+        };
+      },
+    },
+  };
+
+  const degraded = await syncRemoteSessionUsage({
+    target,
+    receipts: {},
+    nowMs: (baseSec + 60) * 1000,
+  });
+  assert.equal(stepFetchCalls, 1);
+  assert.equal(degraded.ok, false, 'steps 超时降级时整体应反映存在未完成轨迹');
+  assert.equal(degraded.events.length, 3, 'steps 超时绝不得丢弃已拉回的 3 条 Token 用量记录');
+  assert.equal(degraded.events[0].timestamp_seconds, baseSec + 10);
+  assert.equal(degraded.events[1].timestamp_seconds, 0);
+  assert.equal(degraded.events[2].timestamp_seconds, baseSec + 45);
+  assert.equal(degraded.receipts.length, 1);
+  assert.equal(degraded.receipts[0].incomplete, true);
+  assert.equal(degraded.receipts[0].cursor_offset, 1, 'cursor_offset 应夹紧在首个 ts=0 索引 1，便于下轮回补');
+  assert.equal(degraded.receipts[0].unresolved_ts_offset, 1);
+
+  // 恢复后自动从 offset=1 续扫并回补精确时间戳
+  stepsShouldTimeout = false;
+  const recovered = await syncRemoteSessionUsage({
+    target,
+    receipts: { [degraded.receipts[0].source_id]: degraded.receipts[0] },
+    nowMs: (baseSec + 70) * 1000,
+  });
+  assert.equal(recovered.ok, true);
+  const backfilled = recovered.events.find(e => e.execution === 'exec-missing-ts');
+  assert.ok(backfilled, '恢复后应回补 exec-missing-ts 事件');
+  assert.equal(backfilled.timestamp_seconds, baseSec + 25, '恢复后应补齐精确步骤时间戳');
+  assert.equal(recovered.receipts[0].incomplete, undefined);
+  assert.equal(recovered.receipts[0].cursor_offset, 3);
+  assert.equal(recovered.receipts[0].unresolved_ts_offset, undefined);
 });

@@ -2078,27 +2078,18 @@ export function InsightDetailModal({
     }
 
     if (card.id === 'coding_rhythm') {
-      const wdPct = optNum(d.weekday_share_pct);
-      const wePct = optNum(d.weekend_share_pct);
-      const splitText =
-        wdPct !== null && wePct !== null && wdPct + wePct > 0
-          ? t('insights.ui.chart.weekday_vs_weekend', {
-              weekday: Math.round(wdPct),
-              weekend: Math.round(wePct),
-            })
-          : '';
       if (activeSubTabId === 'heatmap' || activeSubTabId === 'activity_calendar') {
         return {
           primary: card.headline_value || '—',
           pill: card.badge || '',
-          legend: splitText,
+          legend: '',
           isHeatmapScale: true,
         };
       }
       return {
         primary: card.headline_value || '—',
         pill: card.badge || '',
-        legend: splitText || t('insights.ui.sub.hourly'),
+        legend: t('insights.ui.sub.hourly'),
       };
     }
 
@@ -2253,7 +2244,7 @@ export function InsightDetailModal({
           {/* Fixed Header */}
           <div
             style={{
-              padding: '16px 20px 12px',
+              padding: '13px 20px 11px',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
@@ -2262,78 +2253,72 @@ export function InsightDetailModal({
               borderBottom: '0.5px solid var(--divider)',
             }}
           >
-            <div style={{ minWidth: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <h3
-                  id="gb-insight-detail-title"
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+              <h3
+                id="gb-insight-detail-title"
+                style={{
+                  margin: 0,
+                  fontSize: 17.5,
+                  fontWeight: 700,
+                  letterSpacing: '-0.015em',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {card.title}
+              </h3>
+              <div ref={infoRef} style={{ position: 'relative', flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="gb-btn gb-btn-sm gb-btn-ghost"
+                  aria-label={t('insights.ui.info.a11y')}
+                  aria-expanded={infoOpen}
+                  onClick={() => setInfoOpen((prev) => !prev)}
+                  style={{ width: 22, height: 22, padding: 0, borderRadius: 99, color: 'var(--text-secondary)' }}
+                >
+                  <Info size={13.5} />
+                </button>
+                {infoOpen && (
+                  <div
+                    role="dialog"
+                    aria-label={t('insights.ui.info.a11y')}
+                    className="gb-card"
+                    style={{
+                      position: 'absolute',
+                      left: 0,
+                      top: 'calc(100% + 6px)',
+                      width: 288,
+                      maxWidth: 'calc(100vw - 90px)',
+                      padding: '11px 13px',
+                      zIndex: 55,
+                      background: 'var(--card-elevated)',
+                      boxShadow: '0 10px 28px rgba(0, 0, 0, 0.20)',
+                    }}
+                  >
+                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text)', marginBottom: 4 }}>
+                      {t('insights.ui.info.a11y')}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                      {resolveCardInfoText(card, t)}
+                    </div>
+                  </div>
+                )}
+              </div>
+              {scopeLabel && (
+                <span
+                  className="gb-pill gb-pill-neutral"
                   style={{
-                    margin: 0,
-                    fontSize: 17.5,
-                    fontWeight: 700,
-                    letterSpacing: '-0.015em',
+                    fontSize: 10.5,
+                    maxWidth: 190,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {card.title}
-                </h3>
-                <div ref={infoRef} style={{ position: 'relative', flexShrink: 0 }}>
-                  <button
-                    type="button"
-                    className="gb-btn gb-btn-sm gb-btn-ghost"
-                    aria-label={t('insights.ui.info.a11y')}
-                    aria-expanded={infoOpen}
-                    onClick={() => setInfoOpen((prev) => !prev)}
-                    style={{ width: 22, height: 22, padding: 0, borderRadius: 99, color: 'var(--text-secondary)' }}
-                  >
-                    <Info size={13.5} />
-                  </button>
-                  {infoOpen && (
-                    <div
-                      role="dialog"
-                      aria-label={t('insights.ui.info.a11y')}
-                      className="gb-card"
-                      style={{
-                        position: 'absolute',
-                        left: 0,
-                        top: 'calc(100% + 6px)',
-                        width: 288,
-                        maxWidth: 'calc(100vw - 90px)',
-                        padding: '11px 13px',
-                        zIndex: 55,
-                        background: 'var(--card-elevated)',
-                        boxShadow: '0 10px 28px rgba(0, 0, 0, 0.20)',
-                      }}
-                    >
-                      <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text)', marginBottom: 4 }}>
-                        {t('insights.ui.info.a11y')}
-                      </div>
-                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-                        {resolveCardInfoText(card, t)}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  fontSize: 11.5,
-                  color: 'var(--text-secondary)',
-                  marginTop: 2,
-                  flexWrap: 'wrap',
-                }}
-              >
-                {card.subtitle && <span>{card.subtitle}</span>}
-                {scopeLabel && (
-                  <span style={{ color: 'var(--text-tertiary)' }}>
-                    {card.subtitle ? `· ${scopeLabel}` : scopeLabel}
-                  </span>
-                )}
-              </div>
+                  {scopeLabel}
+                </span>
+              )}
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
@@ -2526,26 +2511,30 @@ export function InsightDetailModal({
                 onHoverChange={setHoverPayload}
               />
 
-              {/* Single-Line Key Takeaway Strip (card.insights[0]) */}
-              {primaryTakeaway && (primaryTakeaway.title || primaryTakeaway.detail) && (
+              {/* Frameless Inline Storyline (card.insights[0]) */}
+              {primaryTakeaway && (primaryTakeaway.detail || primaryTakeaway.title) && (
                 <div
                   data-testid="insight-detail-takeaway"
-                  className="gb-subcard"
                   style={{
-                    padding: '8px 11px',
+                    padding: '2px 2px',
                     display: 'flex',
-                    alignItems: 'flex-start',
-                    gap: 8,
+                    alignItems: 'center',
+                    gap: 6,
                     fontSize: 12,
-                    lineHeight: 1.45,
+                    lineHeight: 1.4,
+                    color: 'var(--text-secondary)',
                   }}
                 >
-                  <Sparkles size={13.5} style={{ color: cardTone.color, marginTop: 2, flexShrink: 0 }} />
-                  <div style={{ minWidth: 0, color: 'var(--text-secondary)' }}>
-                    <strong style={{ color: 'var(--text)', fontWeight: 600 }}>
-                      {primaryTakeaway.title || t('insights.ui.takeaway.highlight')}
-                    </strong>
-                    {primaryTakeaway.detail ? ` — ${primaryTakeaway.detail}` : ''}
+                  <Sparkles size={13} style={{ color: cardTone.color, flexShrink: 0 }} />
+                  <div
+                    style={{
+                      minWidth: 0,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {primaryTakeaway.detail || primaryTakeaway.title}
                   </div>
                 </div>
               )}

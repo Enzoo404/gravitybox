@@ -70,7 +70,7 @@ export async function handleInsightsReadCommand(
       void ctx.syncActiveAccountToUsageManager().catch(() => {});
     }
     if (force) {
-      await ctx.runBoundedRemoteSyncForDemand(6_000);
+      await ctx.runBoundedRemoteSyncForDemand(12_000);
     } else {
       ctx.syncRemoteTargetStateAndMaybeTriggerSync();
     }
@@ -99,7 +99,7 @@ export async function handleInsightsReadCommand(
       void ctx.syncActiveAccountToUsageManager().catch(() => {});
     }
     if (force) {
-      await ctx.runBoundedRemoteSyncForDemand(6_000);
+      await ctx.runBoundedRemoteSyncForDemand(12_000);
     } else {
       ctx.syncRemoteTargetStateAndMaybeTriggerSync();
     }
@@ -125,7 +125,8 @@ export async function handleInsightsReadCommand(
     const targetAccountId = sanitizeFilterId(parsed?.accountId);
     const targetEnvironmentId = sanitizeFilterId(parsed?.environmentId);
     const locale = parseOptionalLocale(parsed?.locale);
-    const parsedAspect = parsePosterAspect(parsed?.aspect);
+    // Annual report posters now lock to canonical 3:4 aspect; still validate optional aspect input gracefully.
+    void parsePosterAspect(parsed?.aspect);
 
     if (kind === 'card') {
       const rawCardId = String(parsed?.cardId ?? '').trim() as InsightCardId;
@@ -157,16 +158,15 @@ export async function handleInsightsReadCommand(
     if (kind === 'annual_slide') {
       const rawSlideId = String(parsed?.slideId ?? '').trim() as AnnualSlideId;
       const slideId: AnnualSlideId = VALID_ANNUAL_SLIDE_IDS.has(rawSlideId) ? rawSlideId : 'cover';
-      const aspect: PosterAspect = parsedAspect ?? '3:4';
-      const poster = renderAnnualSlidePosterSvg(annual, slideId, { theme, showQrCode, nickname, aspect });
+      const poster = renderAnnualSlidePosterSvg(annual, slideId, { theme, showQrCode: true, nickname, aspect: '3:4' });
       reply({ ok: true, ...poster });
       return true;
     }
     const baseAnnualOptions = {
       theme,
-      showQrCode,
+      showQrCode: true,
       nickname,
-      ...(parsedAspect ? { aspect: parsedAspect } : {}),
+      aspect: '3:4' as PosterAspect,
       ...(qrOnAllPages !== undefined ? { qrOnAllPages } : {}),
     } as PosterRenderOptions;
     const poster = kind === 'annual_long'

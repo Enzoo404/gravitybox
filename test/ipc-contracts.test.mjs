@@ -801,8 +801,21 @@ test('D6-3: IPC 读写并发路由、未知命令兜底及子模块零反向依�
     dispatchSerializedWriteCommand,
   } = await import(new URL('../dist/ipc/router.js', import.meta.url).href);
 
-  assert.equal(CONCURRENT_ASYNC_READ_COMMANDS.size, 24, '并发只读命令集合大小须与协议一致');
-  for (const cmd of ['status', 'dashboard_summary', 'account_list', 'usage_summary', 'insights_summary', 'annual_report', 'insights_poster_svg', 'quota_refresh', 'release_update_check']) {
+  assert.equal(CONCURRENT_ASYNC_READ_COMMANDS.size, 27, '并发只读命令集合大小须与协议一致');
+  for (const cmd of [
+    'status',
+    'dashboard_summary',
+    'account_list',
+    'usage_summary',
+    'insights_summary',
+    'annual_report',
+    'insights_poster_svg',
+    'quota_refresh',
+    'release_update_check',
+    'release_update_download_start',
+    'release_update_download_status',
+    'release_update_download_cancel',
+  ]) {
     assert.equal(isConcurrentReadCommand(cmd, { command: cmd }), true, `${cmd} 必须命中并发只读通道`);
   }
   assert.equal(isConcurrentReadCommand('auto_switch_best', { command: 'auto_switch_best' }), true, 'auto_switch_best 预估模式须走并发读');
@@ -822,6 +835,7 @@ test('D6-3: IPC 读写并发路由、未知命令兜底及子模块零反向依�
 
   const extractedFiles = [
     '../src/release-update-checker.ts',
+    '../src/release-update-downloader.ts',
     '../src/ipc/utils.ts',
     '../src/ipc/client.ts',
     '../src/ipc/dashboard-aggregate.ts',

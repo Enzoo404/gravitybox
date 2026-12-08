@@ -13,6 +13,11 @@ use crate::tray::{
     set_tray_autohide_suppressed as set_tray_autohide_flag, show_main_window_and_focus,
     update_tray_menu_language,
 };
+use crate::updater::{
+    clear_pending_receipt, detect_current_install_environment, launch_detached_nsis_upgrade,
+    resolve_update_cache_dir, take_post_update_notice, verify_cached_installer_production,
+    write_pending_receipt, PostUpdateNotice,
+};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -20,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +34,8 @@ pub struct AppInfo {
     pub state_dir: String,
     pub pipe_name: String,
     pub os_label: String,
+    pub install_mode: String,
+    pub install_dir: Option<String>,
     pub antigravity: AntigravityInfo,
 }
 
@@ -224,16 +231,67 @@ pub async fn get_app_info(backend: State<'_, Arc<BackendManager>>) -> Result<App
     tokio::task::spawn_blocking(move || {
         let ag = get_antigravity_info(mgr.resource_dir());
         let os_label = format!("Windows {}", std::env::consts::ARCH);
+        let install_env = detect_current_install_environment(mgr.is_isolated());
         AppInfo {
             version: env!("CARGO_PKG_VERSION").to_string(),
             state_dir: mgr.state_dir.to_string_lossy().to_string(),
             pipe_name: mgr.current_pipe_name(),
             os_label,
+            install_mode: install_env.install_mode,
+            install_dir: install_env.install_dir,
             antigravity: ag,
         }
     })
     .await
     .map_err(|e| format!("读取环境信息失败: {}", e))
+}
+
+#[tauri::command]
+pub fn consume_post_update_notice() -> Option<PostUpdateNotice> {
+    take_post_update_notice()
+}
+
+/// Windows 全自动静默应用内更新交接：
+/// 仅接受严格 semver 版本号；由 Rust 在固定缓存目录二次全量校验 SHA-256 + PE 版本，
+/// 落盘待确认事务、优雅停止 Node 后端，再用 `raw_arg` 脱离托管拉起静默 NSIS 并退出自身。
+#[tauri::command]
+pub async fn install_windows_update(
+    app: AppHandle,
+    backend: State<'_, Arc<BackendManager>>,
+    version: String,
+) -> Result<(), String> {
+    let mgr = Arc::clone(backend.inner());
+    let state_dir = mgr.state_dir.clone();
+    let is_isolated = mgr.is_isolated();
+    let clean_version = version.trim().trim_start_matches(['v', 'V']).to_string();
+
+    let (installer_path, install_dir) = tokio::task::spawn_blocking(move || {
+        let env = detect_current_install_environment(is_isolated);
+        if env.install_mode != "nsis" {
+            return Err("当前安装方式不支持应用内静默覆盖，请通过 Scoop 或 GitHub 下载页更新。".to_string());
+        }
+        let Some(install_dir) = env.install_dir else {
+            return Err("未能定位 GravityBox 安装目录。".to_string());
+        };
+        let cache_dir = resolve_update_cache_dir();
+        let installer_path = verify_cached_installer_production(&cache_dir, &clean_version)?;
+        write_pending_receipt(&state_dir, env!("CARGO_PKG_VERSION"), &clean_version, &install_dir)?;
+        // 先优雅停止随附 Node 后端，避免 NSIS 遇到 resources\runtime\node.exe 文件锁。
+        mgr.graceful_stop();
+        if let Err(err) = launch_detached_nsis_upgrade(&installer_path, std::process::id(), &install_dir) {
+            clear_pending_receipt(&state_dir);
+            mgr.resume_after_aborted_shutdown();
+            return Err(err);
+        }
+        Ok((installer_path, install_dir))
+    })
+    .await
+    .map_err(|e| format!("安装任务执行异常：{}", e))??;
+
+    let _ = (installer_path, install_dir);
+    cleanup_all_export_streams();
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
@@ -655,15 +713,168 @@ pub fn hide_tray_window_cmd(app: AppHandle) {
     hide_tray_window(&app);
 }
 
+fn sanitize_query_token(raw: &str, max_len: usize) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(max_len)
+        .collect()
+}
+
+fn percent_encode_query_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            _ => {
+                out.push_str(&format!("%{:02X}", b));
+            }
+        }
+    }
+    out
+}
+
+fn compute_annual_window_logical_size(screen_logical_h: f64) -> (f64, f64) {
+    let target_h = (screen_logical_h * 0.80).clamp(620.0, 780.0).floor();
+    // Top bar (42) + progress bar (14) + bottom inset (14) = 70px chrome overhead
+    let poster_h = (target_h - 70.0).max(520.0);
+    let poster_w = (poster_h * 0.75).floor();
+    let target_w = poster_w + 28.0;
+    (target_w, target_h)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AnnualWindowParamsEvent {
+    year: Option<i32>,
+    available_years: Vec<i32>,
+    account_id: String,
+    environment_id: String,
+    scope_label: Option<String>,
+}
+
+#[tauri::command]
+pub fn open_annual_report_window(
+    app: AppHandle,
+    year: Option<i32>,
+    available_years: Option<Vec<i32>>,
+    account_id: Option<String>,
+    environment_id: Option<String>,
+    scope_label: Option<String>,
+    is_dark: Option<bool>,
+) -> Result<bool, String> {
+    let safe_account = {
+        let v = sanitize_query_token(account_id.as_deref().unwrap_or("all"), 96);
+        if v.is_empty() { "all".to_string() } else { v }
+    };
+    let safe_env = {
+        let v = sanitize_query_token(environment_id.as_deref().unwrap_or("all"), 96);
+        if v.is_empty() { "all".to_string() } else { v }
+    };
+    let safe_scope = scope_label
+        .as_deref()
+        .map(|s| sanitize_query_token(s, 48))
+        .filter(|s| !s.is_empty());
+    let years: Vec<i32> = available_years
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|y| *y >= 2020 && *y <= 2100)
+        .take(12)
+        .collect();
+    let safe_year = year.filter(|y| *y >= 2020 && *y <= 2100);
+    let dark = is_dark.unwrap_or(false);
+
+    if let Some(existing) = app.get_webview_window("annual") {
+        let payload = AnnualWindowParamsEvent {
+            year: safe_year,
+            available_years: years,
+            account_id: safe_account,
+            environment_id: safe_env,
+            scope_label: safe_scope,
+        };
+        let _ = app.emit_to("annual", "gb:annual-report-params", payload);
+        let _ = crate::apply_window_theme_and_backdrop(&existing, false, dark);
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(true);
+    }
+
+    let screen_logical_h = app
+        .get_webview_window("main")
+        .and_then(|w| w.current_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .map(|m| {
+            let scale = m.scale_factor().max(1.0);
+            (m.size().height as f64) / scale
+        })
+        .unwrap_or(900.0);
+    let (target_w, target_h) = compute_annual_window_logical_size(screen_logical_h);
+
+    let mut qs_parts: Vec<String> = Vec::new();
+    if let Some(y) = safe_year {
+        qs_parts.push(format!("year={}", y));
+    }
+    if !years.is_empty() {
+        let joined = years
+            .iter()
+            .map(|y| y.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        qs_parts.push(format!("years={}", joined));
+    }
+    qs_parts.push(format!("accountId={}", percent_encode_query_component(&safe_account)));
+    qs_parts.push(format!("environmentId={}", percent_encode_query_component(&safe_env)));
+    if let Some(scope) = safe_scope {
+        qs_parts.push(format!("scope={}", percent_encode_query_component(&scope)));
+    }
+    let url = format!("index.html?{}#annual", qs_parts.join("&"));
+
+    let win = WebviewWindowBuilder::new(&app, "annual", WebviewUrl::App(url.into()))
+        .title("Antigravity Replay")
+        .inner_size(target_w, target_h)
+        .resizable(false)
+        .decorations(false)
+        .shadow(true)
+        .center()
+        .visible(false)
+        .build()
+        .map_err(|e| format!("无法创建年度回顾窗口: {}", e))?;
+
+    #[cfg(windows)]
+    {
+        crate::apply_windows_rounded_corners(&win);
+    }
+    let _ = crate::apply_window_theme_and_backdrop(&win, false, dark);
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn close_annual_report_window(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("annual") {
+        let _ = win.close();
+    }
+}
+
 #[tauri::command]
 pub fn sync_tray_language(app: AppHandle, is_english: bool) {
     update_tray_menu_language(&app, is_english);
 }
 
 #[tauri::command]
-pub fn set_window_dark_mode(window: WebviewWindow, is_dark: bool) -> String {
+pub fn set_window_dark_mode(app: AppHandle, window: WebviewWindow, is_dark: bool) -> String {
     let is_tray = window.label() == "tray";
-    crate::apply_window_theme_and_backdrop(&window, is_tray, is_dark).to_string()
+    let res = crate::apply_window_theme_and_backdrop(&window, is_tray, is_dark).to_string();
+    if window.label() == "main" {
+        if let Some(annual_win) = app.get_webview_window("annual") {
+            let _ = crate::apply_window_theme_and_backdrop(&annual_win, false, is_dark);
+        }
+    }
+    res
 }
 
 fn save_json_file_checked(path: &str, content: Value, state_dir: &Path) -> Result<(), String> {
@@ -1443,6 +1654,9 @@ mod tests {
             "dictionary_sync_status",
             "api_pricing_revalue_preview",
             "release_update_check",
+            "release_update_download_start",
+            "release_update_download_status",
+            "release_update_download_cancel",
         ] {
             assert_eq!(
                 is_backend_mutating_command(&serde_json::json!({ "command": read_cmd })),

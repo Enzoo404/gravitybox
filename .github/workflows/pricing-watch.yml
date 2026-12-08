@@ -2,7 +2,7 @@ name: Pricing Watch
 
 on:
   schedule:
-    - cron: '6 22 * * *' # 北京时间 06:06 (UTC+8)
+    - cron: '37 18 * * *' # 北京时间 02:37 (UTC+8)，避开 GitHub Actions 整点高峰排队
   push:
     branches: [main]
     paths:
@@ -11,6 +11,11 @@ on:
     inputs:
       dry_run:
         description: 'Dry run only (audit without modifying files or opening PRs)'
+        required: false
+        type: boolean
+        default: false
+      bypass_cache:
+        description: 'Bypass SHA-256 clean-text extraction cache and force fresh Gemini extraction'
         required: false
         type: boolean
         default: false
@@ -73,16 +78,29 @@ jobs:
       - name: Install Dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
 
+      - name: Restore Pricing Extraction Cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .cache/pricing-extract-cache.json
+          key: pricing-extract-v1-${{ github.run_id }}
+          restore-keys: |
+            pricing-extract-v1-
+
       - name: Run Official Scrape, Gemini Extraction & Consensus Check
         id: audit
+        shell: bash
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-4-hydrogen' }}
         run: |
+          EXTRA_ARGS=(--cache-path .cache/pricing-extract-cache.json)
+          if [ "${{ inputs.bypass_cache }}" = "true" ]; then
+            EXTRA_ARGS+=(--bypass-cache)
+          fi
           if [ "${{ inputs.dry_run }}" = "true" ]; then
-            node tools/auto-update-pricing.mjs --dry-run
+            node tools/auto-update-pricing.mjs --dry-run "${EXTRA_ARGS[@]}"
           else
-            node tools/auto-update-pricing.mjs --write
+            node tools/auto-update-pricing.mjs --write "${EXTRA_ARGS[@]}"
           fi
 
       - name: Verify Build, Feed Parity & Pricing Regression Tests
@@ -202,10 +220,11 @@ jobs:
             PR_URL="$EXISTING_PR"
             PR_METADATA_CHANGED=$(node --input-type=module -e '
               import { readFileSync } from "node:fs";
+              import { stripVolatileSummaryLines } from "./tools/auto-update-pricing.mjs";
               const existing = process.argv[1] ? JSON.parse(process.argv[1]) : {};
               const nextTitle = process.argv[2];
-              const nextBody = readFileSync(process.argv[3], "utf8").trimEnd();
-              const prevBody = String(existing.body ?? "").trimEnd();
+              const nextBody = stripVolatileSummaryLines(readFileSync(process.argv[3], "utf8"));
+              const prevBody = stripVolatileSummaryLines(existing.body ?? "");
               console.log(existing.title !== nextTitle || prevBody !== nextBody ? "true" : "false");
             ' "$EXISTING_PR_JSON" "$PR_TITLE" "$BODY_FILE")
             if [ "$PR_METADATA_CHANGED" = "true" ]; then
@@ -327,8 +346,14 @@ jobs:
               );
               const body = bodyParts.join('\n');
 
+              const normalizeBody = (s) =>
+                String(s ?? '')
+                  .replace(/^(- \*\*Gemini Flash Extraction\*\*: enabled \(`[^`]+`).*\)$/gm, '$1)')
+                  .replace(/(\|\s*Parsed \(\d+ models), cached(\)\s*\|)/g, '$1$2')
+                  .trimEnd();
+
               if (match) {
-                if (match.body !== body) {
+                if (normalizeBody(match.body) !== normalizeBody(body)) {
                   await github.rest.issues.update({
                     owner: context.repo.owner,
                     repo: context.repo.repo,

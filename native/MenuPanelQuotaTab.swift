@@ -115,7 +115,8 @@ extension MenuPanelController {
             quotaEmptyButton.isHidden = true
 
             let contract = QuotaPresentation.contract(remote)
-            if contract.displayGroups.isEmpty {
+            let hasReportedQuota = contract.hasReportedQuota
+            if !hasReportedQuota {
                 quotaGroupsContainer.isHidden = true
                 renderedQuotaTabKey = "remote_empty:\(host.environmentId):\(remoteKey):\(app.statusValue.remoteObservedVersion):\(freshness.rawValue):\(L10n.shared.currentLocale)"
             } else {
@@ -138,7 +139,7 @@ extension MenuPanelController {
                     warnings.append(L10n.t("ssh.context.remote_probe_error", fallback: "远端配额刷新失败，暂示上次快照"))
                 }
             }
-            if contract.displayGroups.isEmpty {
+            if !hasReportedQuota {
                 warnings.append(L10n.t("ssh.context.remote_no_quota", fallback: "暂未获取到远端配额"))
             }
             let contractWarn = QuotaPresentation.warningSummary(contract, excluding: warnings)

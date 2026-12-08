@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdir, mkdtemp, mkdir, copyFile, writeFile, rm } from 'node:fs/promises';
+import { readdir, readFile, mkdtemp, mkdir, copyFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { selectTestFiles } from '../tools/run-tests.mjs';
+import { buildSanitizedTestEnv, selectTestFiles } from '../tools/run-tests.mjs';
 
 const run = promisify(execFile);
 
@@ -50,4 +50,43 @@ test('测试执行器失败关闭：空范围、参数冲突与子测试失败�
   await assert.rejects(cli(['--test', ui]), error => error.code === 1 && error.stdout.includes('UI selected explicitly'));
   const isolated = await cli(['--input-type=module', '-e', `await import(${JSON.stringify(new URL('../tools/run-tests.mjs', import.meta.url).href)})`]);
   assert.equal(isolated.stdout, '');
+});
+
+test('测试执行器与 pre-push 钩子隔离仓库级 Git 环境变量，防止 worktree 推送污染主仓库 .git/config', async t => {
+  const sanitized = buildSanitizedTestEnv({
+    PATH: '/usr/bin',
+    GIT_DIR: '/tmp/fake-repo/.git/worktrees/wt',
+    GIT_WORK_TREE: '/tmp/fake-wt',
+    GIT_INDEX_FILE: '/tmp/fake-repo/.git/index',
+    GIT_COMMON_DIR: '/tmp/fake-repo/.git',
+    CUSTOM_KEEP: 'ok',
+  });
+  assert.equal(sanitized.GIT_DIR, undefined);
+  assert.equal(sanitized.GIT_WORK_TREE, undefined);
+  assert.equal(sanitized.GIT_INDEX_FILE, undefined);
+  assert.equal(sanitized.GIT_COMMON_DIR, undefined);
+  assert.equal(sanitized.CUSTOM_KEEP, 'ok');
+
+  const prePush = await readFile(new URL('../.githooks/pre-push', import.meta.url), 'utf8');
+  assert.match(prePush, /--local-env-vars/);
+  assert.match(prePush, /unset\s+"\$git_var"/);
+
+  const root = await mkdtemp(join(tmpdir(), 'gb-gate-git-env-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'tools'));
+  await mkdir(join(root, 'test'));
+  const runner = join(root, 'tools/run-tests.mjs');
+  await copyFile(new URL('../tools/run-tests.mjs', import.meta.url), runner);
+  await writeFile(
+    join(root, 'test/check-env.test.mjs'),
+    "import test from 'node:test'; import assert from 'node:assert/strict'; test('no leaked GIT_DIR', () => { assert.equal(process.env.GIT_DIR, undefined); assert.equal(process.env.GIT_COMMON_DIR, undefined); });\n",
+  );
+  const env = {
+    ...process.env,
+    GIT_DIR: '/tmp/must-not-leak/.git',
+    GIT_COMMON_DIR: '/tmp/must-not-leak/.git',
+  };
+  delete env.NODE_TEST_CONTEXT;
+  const res = await run(process.execPath, [runner], { env });
+  assert.match(res.stdout, /no leaked GIT_DIR/);
 });

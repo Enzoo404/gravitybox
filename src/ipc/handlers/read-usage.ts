@@ -61,7 +61,7 @@ export async function handleUsageReadCommand(
       void ctx.syncActiveAccountToUsageManager().catch(() => {});
     }
     if (force) {
-      await ctx.runBoundedRemoteSyncForDemand(6_000);
+      await ctx.runBoundedRemoteSyncForDemand(12_000);
     } else {
       ctx.syncRemoteTargetStateAndMaybeTriggerSync();
     }
@@ -108,7 +108,7 @@ export async function handleUsageReadCommand(
       void ctx.syncActiveAccountToUsageManager().catch(() => {});
     }
     if (force) {
-      await ctx.runBoundedRemoteSyncForDemand(6_000);
+      await ctx.runBoundedRemoteSyncForDemand(12_000);
     } else {
       ctx.syncRemoteTargetStateAndMaybeTriggerSync();
     }

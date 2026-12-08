@@ -172,6 +172,136 @@ import Cocoa
         print("Update asset discovery passed (\(matchingArch), \(1 + unavailable.count) cases)")
     }
 
+    static func checkUpdateWebFirstPipeline(in state: URL) throws {
+        let host = Assistant(state: state)
+        host.configuration = try ConfigurationStore(state: state)
+        let manager = host.updateManager
+        let current = manager.currentVersion
+        let webURL = AppUpdateManager.latestReleaseWebURL.absoluteString
+        let apiURL = AppUpdateManager.latestReleaseEndpoint.absoluteString
+        let newer = "9.9.9"
+        let dmgName = "GravityBox-\(newer)-\(AppUpdateManager.releaseArchSuffix).dmg"
+        let shaURL = "https://github.com/Enzoo404/gravitybox/releases/download/v\(newer)/\(dmgName).sha256"
+        let tagBase = "https://github.com/Enzoo404/gravitybox/releases/tag/"
+        let futureReset = Int(Date().timeIntervalSince1970) + 1800
+
+        typealias Reply = (Data?, Int, [String: String]?, Error?)
+        var calls: [String] = []
+        func run(_ routes: [String: Reply], silent: Bool = false, description: String) {
+            calls = []
+            var finished = false
+            manager.onStateChanged = { [weak manager] in
+                if let manager, case .checking = manager.state { return }
+                finished = true
+            }
+            manager.checkTransport = { request, completion in
+                let url = request.url!.absoluteString
+                calls.append("\(request.httpMethod ?? "GET") \(url)")
+                guard let reply = routes[url] else {
+                    completion(nil, nil, URLError(.cannotFindHost))
+                    return
+                }
+                if let error = reply.3 {
+                    completion(nil, nil, error)
+                    return
+                }
+                let response = HTTPURLResponse(url: request.url!, statusCode: reply.1, httpVersion: nil, headerFields: reply.2)
+                completion(reply.0, response, nil)
+            }
+            defer { manager.onStateChanged = nil; manager.checkTransport = nil }
+            manager.checkForUpdates(silent: silent)
+            waitUntil(step: 0.01, description: description) { finished }
+        }
+        let rateLimited403: Reply = (Data("{\"message\":\"API rate limit exceeded\"}".utf8), 403, ["x-ratelimit-remaining": "0", "x-ratelimit-reset": String(futureReset)], nil)
+
+        // 1. 已是最新：仅 1 次 HEAD 网页请求，零 REST API 调用
+        run([webURL: (nil, 302, ["Location": "\(tagBase)v\(current)"], nil)], description: "web-first up to date")
+        check(calls == ["HEAD \(webURL)"], "Up-to-date check must issue only one HEAD web request (got \(calls))")
+        if case .upToDate = manager.state {} else { check(false, "Web latest == current must be up to date (got \(manager.state))") }
+
+        // 2. 网页发现新版但 API 限流：按命名拼装资产并探测 .sha256，仍提示应用内更新
+        run([
+            webURL: (nil, 302, ["Location": "/Enzoo404/gravitybox/releases/tag/v\(newer)"], nil),
+            apiURL: rateLimited403,
+            shaURL: (Data("\(String(repeating: "a", count: 64))  \(dmgName)\n".utf8), 200, nil, nil),
+        ], description: "web fallback with assets")
+        check(calls == ["HEAD \(webURL)", "GET \(apiURL)", "GET \(shaURL)"], "Fallback must probe API then the constructed checksum (got \(calls))")
+        if case .updateAvailable(let release) = manager.state {
+            check(release.version == newer && release.tagName == "v\(newer)", "Fallback release must carry web version/tag")
+            check(release.dmgURL?.absoluteString == "https://github.com/Enzoo404/gravitybox/releases/download/v\(newer)/\(dmgName)", "Fallback must construct this build's DMG URL (got \(String(describing: release.dmgURL)))")
+            check(release.sha256URL?.absoluteString == shaURL, "Fallback must pair DMG with its own checksum URL")
+            check(release.changelog.isEmpty && release.publishedDate == "最新构建", "Fallback release must use default notes and 最新构建")
+            check(release.htmlURL.absoluteString == "\(tagBase)v\(newer)", "Fallback release page must be the tag page")
+        } else {
+            check(false, "API rate limit with a newer web tag must still offer the in-app update (got \(manager.state))")
+        }
+
+        // 3. 同上但校验文件 404（该版本无本架构 macOS 包）：视为无更新
+        run([
+            webURL: (nil, 302, ["Location": "\(tagBase)v\(newer)"], nil),
+            apiURL: rateLimited403,
+            shaURL: (nil, 404, nil, nil),
+        ], description: "web fallback missing mac asset")
+        if case .upToDate = manager.state {
+            check(manager.availableRelease == nil, "Missing macOS checksum must clear the update prompt")
+        } else {
+            check(false, "Missing macOS checksum must be treated as no update (got \(manager.state))")
+        }
+
+        // 4. 网页跳转不可信：回退 REST API，结果以 API 为准
+        for location in [
+            "https://evil.invalid/Enzoo404/gravitybox/releases/tag/v\(newer)",
+            "http://github.com/Enzoo404/gravitybox/releases/tag/v\(newer)",
+            "https://github.com/someone/else/releases/tag/v\(newer)",
+            "https://github.com/Enzoo404/gravitybox/releases",
+            "https://github.com/Enzoo404/gravitybox/releases/tag/nightly",
+        ] {
+            run([
+                webURL: (nil, 302, ["Location": location], nil),
+                apiURL: (try JSONSerialization.data(withJSONObject: ["tag_name": "v\(current)"]), 200, nil, nil),
+            ], description: "untrusted web redirect \(location)")
+            check(calls.count == 2 && calls.last == "GET \(apiURL)", "\(location) must fall back to REST API (got \(calls))")
+            if case .upToDate = manager.state {} else { check(false, "\(location) fallback must follow API result") }
+        }
+
+        // 5. 网页与 API 均失败且普通 403：拒绝访问短文案，不进入限流退避
+        run([webURL: (nil, 403, nil, nil), apiURL: (Data("<html>Forbidden</html>".utf8), 403, nil, nil)], description: "access denied")
+        if case .failed(let message) = manager.state {
+            check(message == "GitHub 拒绝访问，请检查网络或代理", "Plain 403 must show access denied copy (got \(message))")
+            check(manager.checkFailureKind == .accessDenied && manager.rateLimitedUntil == nil, "Plain 403 must not arm rate-limit backoff")
+        } else {
+            check(false, "Plain 403 must fail (got \(manager.state))")
+        }
+
+        // 6. 网页与 API 均失败且 API 限流：短文案 + reset 时间 + 后台静默检查退避
+        run([apiURL: rateLimited403], description: "rate limited")
+        let expectedTime = AppUpdateManager.formatRetryTime(Date(timeIntervalSince1970: TimeInterval(futureReset)))
+        if case .failed(let message) = manager.state {
+            check(message == "GitHub 访问受限，\(expectedTime) 后可重试", "Rate limit must show short copy with reset time (got \(message))")
+            check(!message.contains("HTTP 403"), "Rate limit copy must not leak HTTP 403")
+            check(manager.checkFailureKind == .rateLimited && manager.isCheckRateLimitActive, "Rate limit must arm backoff")
+            check(manager.rateLimitedUntil.map { abs($0.timeIntervalSince1970 - TimeInterval(futureReset)) < 1 } == true, "Backoff must end at x-ratelimit-reset")
+        } else {
+            check(false, "Rate limited API must fail (got \(manager.state))")
+        }
+        var silentCalls = 0
+        manager.checkTransport = { _, completion in silentCalls += 1; completion(nil, nil, URLError(.timedOut)) }
+        manager.checkForUpdates(silent: true)
+        pump(0.05)
+        manager.checkTransport = nil
+        check(silentCalls == 0, "Silent background check must be skipped while rate limited")
+
+        // 7. 限流分类单元：429 + retry-after、正文 rate limit、超 24h reset 忽略
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let r429 = AppUpdateManager.classifyCheckHTTPFailure(statusCode: 429, response: HTTPURLResponse(url: URL(string: apiURL)!, statusCode: 429, httpVersion: nil, headerFields: ["Retry-After": "120"]), body: nil, now: now)
+        check(r429.kind == .rateLimited && r429.rateLimitedUntil == now.addingTimeInterval(120), "429 + Retry-After must be rate limited for 120s")
+        let rBody = AppUpdateManager.classifyCheckHTTPFailure(statusCode: 403, response: HTTPURLResponse(url: URL(string: apiURL)!, statusCode: 403, httpVersion: nil, headerFields: ["x-ratelimit-reset": String(1_700_000_000 + 3 * 86_400)]), body: Data("secondary rate limit".utf8), now: now)
+        check(rBody.kind == .rateLimited && rBody.message == "GitHub 访问受限，请稍后重试" && rBody.rateLimitedUntil == now.addingTimeInterval(900), "Body-only rate limit with far reset must use later copy and 15-min backoff")
+        let r502 = AppUpdateManager.classifyCheckHTTPFailure(statusCode: 502, response: nil, body: nil, now: now)
+        check(r502.kind == nil && r502.message.contains("502"), "Other HTTP errors keep the generic message")
+        print("Update web-first pipeline passed (\(AppUpdateManager.releaseArchSuffix))")
+    }
+
     static func main() throws {
         let application = NSApplication.shared
         let interactive = CommandLine.arguments.contains("--interactive")
@@ -181,6 +311,7 @@ import Cocoa
         try FileManager.default.createDirectory(at:output,withIntermediateDirectories:true)
         L10n.shared.setLanguage("zh-Hans", notify: false)
         try checkUpdateAssetDiscovery(in: state.appendingPathComponent("update-asset-discovery"))
+        try checkUpdateWebFirstPipeline(in: state.appendingPathComponent("update-web-first"))
         let assistant = Assistant(state:state)
         assistant.configuration = try ConfigurationStore(state:state)
         assistant.configuration.value.navigationVersion = 6
@@ -2152,6 +2283,22 @@ import Cocoa
         aboutPage.refreshUpdateState()
         check(aboutPage.checkUpdateBtn.isHidden == false && aboutPage.updateMetaLabel.stringValue == "可重试" && aboutPage.releaseNotesBtn.isHidden, "About page failed state must show checkUpdateBtn, 可重试 and hide releaseNotesBtn")
 
+        // GitHub 限流：Hero 右侧仅「前往下载页」一个按钮，短文案不套前缀、不裸露 HTTP 403
+        assistant.updateManager.simulateCheckFailure("GitHub 访问受限，15:53 后可重试", kind: .rateLimited, rateLimitedUntil: Date().addingTimeInterval(1500))
+        aboutPage.refreshUpdateState(); pump()
+        check(aboutPage.checkUpdateBtn.isHidden && !aboutPage.releaseNotesBtn.isHidden && aboutPage.releaseNotesBtn.title == "前往下载页" && aboutPage.installNowBtn.isHidden && aboutPage.cancelDownloadBtn.isHidden, "Rate-limited About hero must show exactly one 前往下载页 button")
+        check(aboutPage.updateStatusLabel.stringValue == "GitHub 访问受限，15:53 后可重试" && aboutPage.updateMetaLabel.isHidden, "Rate-limited status must be a single short sentence without 可重试 meta")
+        try capture(window.contentView!, output.appendingPathComponent("about-rate-limited.png"))
+        assistant.updateManager.simulateCheckFailure("GitHub 访问受限，15:53 后可重试", kind: .rateLimited, rateLimitedUntil: Date().addingTimeInterval(-1))
+        aboutPage.refreshUpdateState()
+        check(!aboutPage.checkUpdateBtn.isHidden && aboutPage.releaseNotesBtn.isHidden, "Expired rate limit must restore 检查更新 as the only hero button")
+        assistant.updateManager.simulateCheckFailure("GitHub 拒绝访问，请检查网络或代理", kind: .accessDenied, rateLimitedUntil: nil)
+        aboutPage.refreshUpdateState(); pump()
+        check(!aboutPage.checkUpdateBtn.isHidden && aboutPage.releaseNotesBtn.isHidden && aboutPage.updateMetaLabel.stringValue == "可重试" && !aboutPage.updateMetaLabel.isHidden && aboutPage.updateStatusLabel.stringValue == "GitHub 拒绝访问，请检查网络或代理", "Access denied must keep 检查更新 + 可重试 with short copy")
+        try capture(window.contentView!, output.appendingPathComponent("about-access-denied.png"))
+        assistant.updateManager.simulateFailed("本地校验异常")
+        aboutPage.refreshUpdateState()
+
         check(!aboutPage.versionSpecLabel.stringValue.isEmpty, "About page versionSpecLabel must not be empty")
         check(aboutPage.versionSpecLabel.stringValue.contains("Antigravity") && !aboutPage.versionSpecLabel.stringValue.contains("Build "), "About page versionSpecLabel must display Antigravity version without Build number")
         let aboutTexts = allTextValues(aboutPage.view)
@@ -2783,7 +2930,8 @@ import Cocoa
             var checks = 0
             let manager = isolated.updateManager
             manager.checkTransport = { request, completion in
-                checks += 1
+                // 仅统计 REST API 请求：网页优先通道会先发一次 HEAD。
+                if request.url == AppUpdateManager.latestReleaseEndpoint { checks += 1 }
                 DispatchQueue.global().async {
                     let response = HTTPURLResponse(url: request.url!, statusCode: 403, httpVersion: nil, headerFields: nil)
                     completion(nil, response, nil)
@@ -5174,6 +5322,13 @@ import Cocoa
             check(!sshMenu.quotaWarningLabel.isHidden && sshMenu.quotaWarningLabel.stringValue.contains("远端登录态已过期"), "SSH: auth_expired remote must show 远端登录态已过期 in Menu (got \(sshMenu.quotaWarningLabel.stringValue))")
             check(sshMenu.quotaEmptyButton.isHidden, "SSH: auth_expired remote must not fall back to 尚未保存账号 empty CTA")
             check(sshMenu.quotaAccountNameLabel.stringValue != L10n.t("menu_panel.quota.no_saved", fallback: "尚未保存账号"), "SSH: auth_expired remote must keep remote identity title")
+
+            // 2b. 在线但尚未拉取配额（如默认「仅手动」模式首探只拿到邮箱）：总览与菜单栏必须显式提示「暂未获取到远端配额」
+            sshHost.syncRemoteSessionsFromPayload([makeRemoteSession(state: "connected", includeQuota: false)], focusedKey: nil)
+            pump()
+            check(!sshOverview.accountStatusLabel.isHidden && sshOverview.accountStatusLabel.stringValue.contains("暂未获取到远端配额"), "SSH: Online remote without quota must show 暂未获取到远端配额 in Overview drilldown (got \(sshOverview.accountStatusLabel.stringValue))")
+            check(!sshMenu.quotaWarningLabel.isHidden && sshMenu.quotaWarningLabel.stringValue.contains("暂未获取到远端配额"), "SSH: Online remote without quota must show 暂未获取到远端配额 in Menu (got \(sshMenu.quotaWarningLabel.stringValue))")
+            check(sshMenu.quotaGroupsContainer.isHidden, "SSH: Online remote without quota must hide placeholder quotaGroupsContainer in Menu")
 
             // 3. 清空 remoteSessions：自动回退至 all / local 并隐藏切换器与提示
             sshHost.syncRemoteSessionsFromPayload([], focusedKey: "local")
@@ -11095,8 +11250,9 @@ import Cocoa
         // InsightsPage + DetailSheet + AnnualReportSheet Stage 2 regression checks
         do {
             _ = L10n.shared.setLanguage("zh-Hans", notify: true); pump()
-            check(assistant.navSymbolName(row: 3, selected: false) == "lightbulb", "Sidebar insights outline icon must use lightbulb")
-            check(assistant.navSymbolName(row: 3, selected: true) == "lightbulb.fill", "Sidebar insights selected icon must use lightbulb.fill")
+            check(assistant.navSymbolName(row: 3, selected: false) == "chart.xyaxis.line", "Sidebar insights outline icon must use chart.xyaxis.line")
+            check(assistant.navSymbolName(row: 3, selected: true) == "chart.xyaxis.line", "Sidebar insights selected icon must use chart.xyaxis.line")
+            check(assistant.navSymbolWeight(row: 3, selected: true) == .bold, "Sidebar insights selected icon must use bold weight to balance no-fill symbol")
             assistant.selectPage(3); pump()
             waitUntil(step: 0.01, description: "InsightsPage fixture load") {
                 assistant.insightsPage?.loading == false
@@ -11166,11 +11322,12 @@ import Cocoa
                 check(!dTexts.contains("海报预览") && !dTexts.contains("交互分析"), "InsightDetailSheet must not expose analysis/poster mode toggle")
                 check(!dTexts.contains("附带二维码"), "InsightDetailSheet must not embed poster customization controls")
                 check(!dTexts.contains("本地解读") && !dTexts.contains("本地深度解读"), "InsightDetailSheet must not render legacy 3-box lower prose block")
-                check(dTexts.contains(where: { $0.contains("上下文缓存已为你降本") }), "InsightDetailSheet must render single-line Key Takeaway Strip from card.insights[0]")
+                check(dTexts.contains(where: { $0.contains("区间等效 API 消费") }), "InsightDetailSheet must render concise storyline from card.insights[0].detail")
                 check(dTexts.contains("复制卡片图片") && dTexts.contains("导出…") && dTexts.contains("完成"), "InsightDetailSheet must expose Copy Card Image, Export…, and Done")
                 check(dTexts.contains("缓存前花费") && dTexts.contains("缓存降本幅度") && dTexts.contains("最重度周期"), "InsightDetailSheet must show non-redundant orthogonal 3-col metrics")
                 check(dTexts.contains("净等效花费") && dTexts.contains("缓存省下"), "InsightDetailSheet must show localized compute legend")
-                check(dTexts.contains("基于本地数据核算，零云端上报"), "InsightDetailSheet footer must keep local data note")
+                check(dTexts.contains("基于本地账本核算"), "InsightDetailSheet footer must keep concise local ledger note")
+                check(!dTexts.contains(where: { $0.contains("零云端上报") }), "InsightDetailSheet footer must omit redundant zero-cloud-upload phrase")
                 try capture(detailContent, output.appendingPathComponent("insight-detail-compute-light.png"))
                 detailWin.appearance = NSAppearance(named: .darkAqua)
                 detailContent.layoutSubtreeIfNeeded()
@@ -11206,30 +11363,29 @@ import Cocoa
                 }
             }
 
-            // Open AnnualReportSheet at 880x580 and verify spoiler-free Replay theater layout + zero overflow
+            // Open AnnualReportSheet as a standalone vertical 3:4 gallery window (detached from 880x580 main sheet bounds)
             let annualSheet = AnnualReportSheetController(app: assistant, availableYears: [2026], accountId: "all", environmentId: "all", initialYear: 2026)
             annualSheet.present(on: window); pump()
             waitUntil(step: 0.01, description: "AnnualReportSheet preview SVGs to settle") {
                 !annualSheet.isLoadingPreview
             }
             pump()
-            check(window.activeSheetWindow === annualSheet.sheet, "AnnualReportSheetController must attach cleanly to main window")
-            check(annualSheet.sheet.frame.height <= 580 && annualSheet.sheet.frame.width <= 880, "AnnualReportSheet (\(annualSheet.sheet.frame.size)) must fit strictly within 880x580 minimum window")
+            check(window.activeSheetWindow == nil, "AnnualReportSheetController must open as standalone vertical window rather than host sheet")
+            check(annualSheet.sheet.frame.height >= 620 && annualSheet.sheet.frame.height > annualSheet.sheet.frame.width, "Standalone vertical annual window (\(annualSheet.sheet.frame.size)) must expand vertically beyond 580pt host ceiling")
             annualSheet.sheet.appearance = NSAppearance(named: .aqua)
             if let content = annualSheet.sheet.contentView {
                 content.layoutSubtreeIfNeeded()
                 let aTexts = allTextValues(content)
-                check(aTexts.contains("Antigravity 年度回顾"), "AnnualReportSheet must display unified localized Replay title")
-                check(aTexts.contains("样式") && aTexts.contains("复制图片") && aTexts.contains("导出…") && aTexts.contains("完成"), "AnnualReportSheet must expose Style Popover, Copy Image, Export…, and Done")
-                check(aTexts.contains("上一页") && aTexts.contains("下一页"), "AnnualReportSheet nav buttons must use plain localized Prev/Next without arrow chars")
-                check(!aTexts.contains("章节目录") && !aTexts.contains("海报样式"), "AnnualReportSheet must remove right-side spoiler directory and permanent form")
+                check(aTexts.contains("01 / 08") && aTexts.contains("导出…"), "Standalone vertical annual gallery must expose slide counter and Export…")
+                check(!aTexts.contains("完成") && !aTexts.contains("上一页") && !aTexts.contains("下一页"), "Minimal vertical gallery must omit permanent footer Done button and bulky text Prev/Next buttons")
+                check(!aTexts.contains("章节目录") && !aTexts.contains("海报样式"), "Standalone annual gallery must omit spoiler directory and permanent form")
                 try capture(content, output.appendingPathComponent("annual-report-light.png"))
                 annualSheet.sheet.appearance = NSAppearance(named: .darkAqua)
                 content.layoutSubtreeIfNeeded()
                 try capture(content, output.appendingPathComponent("annual-report-dark.png"))
             }
-            annualSheet.dismissSheet(); waitForSheetDetach(on: window, description: "AnnualReportSheetController to detach")
-            check(window.activeSheetWindow == nil, "AnnualReportSheetController must detach cleanly")
+            annualSheet.dismissSheet(); pump()
+            check(!annualSheet.sheet.isVisible, "AnnualReportSheetController standalone window must close cleanly")
 
             // Verify AnnualReportSheet empty state (has_data == false) renders dedicated empty screen
             let emptyAnnual = AnnualReportSheetController(app: assistant, availableYears: [2026], accountId: "all", environmentId: "all", initialYear: 2024)
@@ -11239,7 +11395,7 @@ import Cocoa
                 let eTexts = allTextValues(content)
                 check(eTexts.contains("所选周期暂无本地记录"), "AnnualReportSheet must render dedicated empty state when has_data is false")
             }
-            emptyAnnual.dismissSheet(); waitForSheetDetach(on: window, description: "Empty AnnualReportSheetController to detach")
+            emptyAnnual.dismissSheet(); pump()
 
             // Verify PosterExportRenderer scale clamp & forbidden stateDir guard
             check(abs(PosterExportRenderer.effectivePngScale(height: 1440, requestedScale: 2.0) - 2.0) < 0.001, "Standard 3:4 PNG must keep 2.0x scale")

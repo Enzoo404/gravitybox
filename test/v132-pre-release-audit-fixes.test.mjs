@@ -600,6 +600,7 @@ test('P2-04: checkLatestGitHubRelease 对超 512 KiB 的响应体在读取阶段
   });
   const res = await checkLatestGitHubRelease({
     currentVersion: '1.3.2',
+    webProbe: false,
     fetchImpl: async () =>
       new Response(stream, {
         status: 200,

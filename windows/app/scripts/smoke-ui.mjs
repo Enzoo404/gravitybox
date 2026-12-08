@@ -1411,6 +1411,7 @@ export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 
           state.pricingAutoSync = Boolean(payload.enabled);
           return { ok: true };
         case 'release_update_check':
+          if (state.releaseUpdateReply) return state.releaseUpdateReply;
           return {
             ok: true,
             currentVersion: SEED.version,
@@ -1419,6 +1420,43 @@ export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 
             releaseUrl: 'https://github.com/Enzoo404/gravitybox/releases/tag/v' + SEED.version,
             publishedAt: '2026-11-28T00:00:00Z',
           };
+        case 'release_update_download_start':
+          state.updateDownloadState = state.nextUpdateDownloadState || {
+            phase: 'downloading',
+            version: payload.version || '9.9.9',
+            tagName: payload.tagName || 'v9.9.9',
+            downloadedBytes: 12 * 1024 * 1024,
+            totalBytes: 25 * 1024 * 1024,
+            percent: 48,
+            silent: Boolean(payload.silent),
+            cached: false,
+            error: null,
+            errorCode: null,
+          };
+          return { ok: true, state: state.updateDownloadState };
+        case 'release_update_download_status':
+          return {
+            ok: true,
+            state: state.updateDownloadState || {
+              phase: 'idle',
+              version: null,
+              tagName: null,
+              downloadedBytes: 0,
+              totalBytes: null,
+              percent: null,
+              silent: false,
+              cached: false,
+              error: null,
+              errorCode: null,
+            },
+          };
+        case 'release_update_download_cancel':
+          state.updateDownloadState = {
+            ...(state.updateDownloadState || {}),
+            phase: 'cancelled',
+            silent: false,
+          };
+          return { ok: true, state: state.updateDownloadState };
         case 'language_set':
           state.uiConfig.appLanguage = payload.language || 'system';
           return { ok: true };
@@ -1489,6 +1527,10 @@ export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 
               stateDir: 'C:\\\\Users\\\\demo\\\\AppData\\\\Roaming\\\\GravityBox',
               pipeName: '\\\\\\\\.\\\\pipe\\\\gravitybox-0123456789abcdef-fedcba9876543210',
               osLabel: 'Windows 11 x86_64 (Smoke Mock)',
+              installMode: state.installMode || 'nsis',
+              installDir: (state.installMode || 'nsis') === 'nsis'
+                ? 'C:\\\\Users\\\\demo\\\\AppData\\\\Local\\\\Programs\\\\GravityBox'
+                : null,
               antigravity: {
                 installDir: 'C:\\\\Users\\\\demo\\\\AppData\\\\Local\\\\Programs\\\\Antigravity',
                 exePath: 'C:\\\\Users\\\\demo\\\\AppData\\\\Local\\\\Programs\\\\Antigravity\\\\Antigravity.exe',
@@ -1498,6 +1540,18 @@ export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 
                 debugPortReady: true,
               },
             };
+          case 'consume_post_update_notice':
+            return state.postUpdateNotice || null;
+          case 'install_windows_update':
+            state.installedUpdateVersions = state.installedUpdateVersions || [];
+            state.installedUpdateVersions.push(args?.version || '');
+            if (state.holdInstallPending) {
+              return await new Promise((resolve, reject) => {
+                state.releasePendingInstall = resolve;
+                state.rejectPendingInstall = reject;
+              });
+            }
+            return null;
           case 'get_autostart':
             return state.autostart;
           case 'set_autostart':
@@ -2407,13 +2461,18 @@ async function runSmoke({ screenshotDir = null } = {}) {
       assert.equal(noDoubleArrows, true, '年度回顾翻页按钮仍存在冗余文字箭头');
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`(document.querySelector('[data-testid="annual-slide-counter"]')?.textContent || '').includes('02 / 08')`), 5000, 'annual report stepped to 02 / 08');
-      // Open Style popover, switch to 9:16, verify layered Esc closes popover without closing modal
+      // Open simplified Style popover (theme + explicit-apply nickname ONLY; no aspect/QR toggles), verify Apply button & layered Esc
       await main.evaluate(`document.querySelector('[data-testid="annual-style-btn"]')?.click()`);
       await waitUntil(async () => main.evaluate(`Boolean(document.querySelector('[data-testid="annual-style-popover"]'))`), 5000, 'annual style popover opened');
-      await main.evaluate(`document.querySelector('[data-testid="annual-aspect-9-16"]')?.click()`);
+      const noLegacyToggles = await main.evaluate(`!document.querySelector('[data-testid="annual-aspect-9-16"]') && !document.querySelector('[data-testid="annual-style-popover"] input[type="checkbox"]') && Boolean(document.querySelector('[data-testid="annual-nickname-apply"]'))`);
+      assert.equal(noLegacyToggles, true, '精简样式弹窗不应包含比例选择或二维码开关，且需包含署名应用按钮');
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`!document.querySelector('[data-testid="annual-style-popover"]') && Boolean(document.getElementById('gb-annual-report-title'))`), 5000, 'layered Escape closed popover only');
-      await assertViewHealthy(main, '年度回顾剧场弹窗', mainErrors);
+      // Verify 4-item plain-language Export menu (Current PNG / Annual Summary PNG / Full Scroll PNG / Full Report PDF)
+      await main.evaluate(`document.querySelector('[data-testid="annual-export-btn"]')?.click()`);
+      await waitUntil(async () => main.evaluate(`document.querySelectorAll('[role="menuitem"]').length === 4 && Boolean(document.querySelector('[data-testid="annual-export-summary-png"]'))`), 5000, 'annual export menu has exactly 4 items including summary PNG');
+      await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+      await assertViewHealthy(main, '年度回顾纵向画廊', mainErrors);
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`!document.getElementById('gb-annual-report-title')`), 5000, 'annual report modal closed');
       if (hadYearEndBannerBefore) {
@@ -2534,6 +2593,141 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await waitUntil(async () => main.evaluate(`window.__GB_SMOKE_STATE__.backendCommands.includes('release_update_check')`), 5000, 'update check invoked');
       await assertViewHealthy(main, '关于页', mainErrors);
       await captureShot(main, screenshotDir, '08-about-light.png');
+
+      // GitHub 限流：短文案 + 「前往下载页」替代「可重试」，不再裸露 HTTP 403
+      await main.evaluate(`(() => {
+        window.__GB_SMOKE_STATE__.releaseUpdateReply = {
+          ok: false, currentVersion: '${version}', latestVersion: null, hasUpdate: false,
+          releaseUrl: 'https://github.com/Enzoo404/gravitybox/releases', publishedAt: null,
+          errorCode: 'rate_limited', retryAt: Date.now() + 25 * 60 * 1000, error: 'HTTP 403',
+        };
+        const btn = Array.from(document.querySelectorAll('button')).find(b => /检查更新|Check Updates/i.test(b.textContent || ''));
+        btn?.click();
+      })()`);
+      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('GitHub 访问受限') && document.body.innerText.includes('前往下载页')`), 5000, 'rate limited copy');
+      const rateLimitedRow = await main.evaluate(`(() => {
+        const text = document.body.innerText;
+        return { hasRaw403: text.includes('HTTP 403'), hasRetry: Array.from(document.querySelectorAll('button')).some(b => (b.textContent || '').trim() === '可重试') };
+      })()`);
+      assert.equal(rateLimitedRow.hasRaw403, false, '限流时不得裸露 HTTP 403');
+      assert.equal(rateLimitedRow.hasRetry, false, '限流解除前不显示「可重试」');
+      await assertViewHealthy(main, '关于页-GitHub限流', mainErrors);
+      await captureShot(main, screenshotDir, '08b-about-rate-limited-light.png');
+
+      // 普通 403：提示检查网络或代理，保留「可重试」
+      await main.evaluate(`(() => {
+        window.__GB_SMOKE_STATE__.releaseUpdateReply = {
+          ok: false, currentVersion: '${version}', latestVersion: null, hasUpdate: false,
+          releaseUrl: 'https://github.com/Enzoo404/gravitybox/releases', publishedAt: null,
+          errorCode: 'access_denied', retryAt: null, error: 'HTTP 403',
+        };
+        const btn = Array.from(document.querySelectorAll('button')).find(b => /检查更新|Check Updates/i.test(b.textContent || ''));
+        btn?.click();
+      })()`);
+      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('GitHub 拒绝访问') && Array.from(document.querySelectorAll('button')).some(b => (b.textContent || '').trim() === '可重试')`), 5000, 'access denied copy');
+      await captureShot(main, screenshotDir, '08c-about-access-denied-light.png');
+
+      // 恢复默认「已是最新」，避免影响后续用例
+      await main.evaluate(`(() => {
+        window.__GB_SMOKE_STATE__.releaseUpdateReply = null;
+        localStorage.removeItem('gb.updateCheckRetryAt');
+        const btn = Array.from(document.querySelectorAll('button')).find(b => /检查更新|Check Updates/i.test(b.textContent || ''));
+        btn?.click();
+      })()`);
+      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('已是最新版本')`), 5000, 'up to date restored');
+
+      // 1.4.0 Windows NSIS 全自动应用内更新：静默预下载不顶走要点 -> 就绪 -> 重启并安装锁定关闭
+      await main.evaluate(`(() => {
+        window.__GB_SMOKE_STATE__.installMode = 'nsis';
+        window.__GB_SMOKE_STATE__.releaseUpdateReply = {
+          ok: true,
+          currentVersion: '${version}',
+          latestVersion: '9.9.9',
+          tagName: 'v9.9.9',
+          hasUpdate: true,
+          windowsAssetAvailable: true,
+          windowsInstallerAvailable: true,
+          windowsInstallerUrl: 'https://github.com/Enzoo404/gravitybox/releases/download/v9.9.9/GravityBox-9.9.9-win-x64-setup.exe',
+          windowsInstallerSha256Url: 'https://github.com/Enzoo404/gravitybox/releases/download/v9.9.9/GravityBox-9.9.9-win-x64-setup.exe.sha256',
+          releaseUrl: 'https://github.com/Enzoo404/gravitybox/releases/tag/v9.9.9',
+          publishedAt: '2026-12-08T00:00:00Z',
+          changelog: '<!-- app-update-zh -->\\n- Windows 新增应用内全自动静默升级与 SHA-256 校验\\n- 优化 GitHub 限流时的网页优先更新检查\\n<!-- /app-update-zh -->',
+        };
+        const btn = Array.from(document.querySelectorAll('button')).find(b => /检查更新|Check Updates/i.test(b.textContent || ''));
+        btn?.click();
+      })()`);
+      await waitUntil(
+        async () => main.evaluate(`Boolean(document.querySelector('[data-testid="win-update-sheet"][data-view-mode="notes"]'))`),
+        5000,
+        'update sheet opens in notes view during silent pre-download',
+      );
+      await waitUntil(
+        async () => main.evaluate(`document.body.innerText.includes('后台正在预下载安装包') && document.body.innerText.includes('Windows 新增应用内全自动静默升级')`),
+        5000,
+        'silent pre-download does not displace release notes',
+      );
+      await captureShot(main, screenshotDir, '08d-update-sheet-preloading-light.png');
+
+      // 推进后台下载完成进入 readyToInstall：标题变为「更新已就绪」，主按钮变为「重启并安装」
+      await main.evaluate(`(() => {
+        window.__GB_SMOKE_STATE__.updateDownloadState = {
+          phase: 'ready',
+          version: '9.9.9',
+          tagName: 'v9.9.9',
+          downloadedBytes: 25 * 1024 * 1024,
+          totalBytes: 25 * 1024 * 1024,
+          percent: 100,
+          silent: false,
+          cached: false,
+          error: null,
+          errorCode: null,
+        };
+      })()`);
+      await waitUntil(
+        async () => main.evaluate(`document.body.innerText.includes('更新已就绪') && document.body.innerText.includes('重启并安装')`),
+        5000,
+        'update sheet transitions to readyToInstall',
+      );
+      await captureShot(main, screenshotDir, '08e-update-sheet-ready-light.png');
+
+      // 点击「重启并安装」进入 installing 锁定关闭态（Escape 不可关闭）
+      await main.evaluate(`(() => {
+        window.__GB_SMOKE_STATE__.holdInstallPending = true;
+        const btn = document.querySelector('[data-update-primary="true"]');
+        btn?.click();
+      })()`);
+      await waitUntil(
+        async () => main.evaluate(`Boolean(document.querySelector('[data-testid="win-update-sheet"][data-update-status="installing"]'))`),
+        5000,
+        'update sheet enters installing lock state',
+      );
+      await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+      const stillOpen = await main.evaluate(`Boolean(document.querySelector('[data-testid="win-update-sheet"][data-update-status="installing"]'))`);
+      assert.equal(stillOpen, true, 'installing 期间必须锁定 Escape 关闭');
+      await captureShot(main, screenshotDir, '08f-update-sheet-installing-light.png');
+
+      // 模拟安装失败退出锁定态（验证回退要点视图与「重试更新」主按钮），再关闭并恢复干净态
+      await main.evaluate(`(() => {
+        window.__GB_SMOKE_STATE__.holdInstallPending = false;
+        window.__GB_SMOKE_STATE__.rejectPendingInstall?.(new Error('模拟文件占用导致安装中止'));
+      })()`);
+      await waitUntil(
+        async () => main.evaluate(`document.body.innerText.includes('重试更新') && document.body.innerText.includes('模拟文件占用')`),
+        5000,
+        'failed install unlocks sheet with retry button',
+      );
+      await main.evaluate(`(() => {
+        const later = Array.from(document.querySelectorAll('button')).find(b => /稍后再说|Later/i.test(b.textContent || ''));
+        later?.click();
+      })()`);
+      await waitUntil(async () => main.evaluate(`!document.querySelector('[data-testid="win-update-sheet"]')`), 5000, 'update sheet closed');
+      await main.evaluate(`(() => {
+        window.__GB_SMOKE_STATE__.releaseUpdateReply = null;
+        window.__GB_SMOKE_STATE__.updateDownloadState = { phase: 'idle', version: null, tagName: null, downloadedBytes: 0, totalBytes: null, percent: null, silent: false, cached: false, error: null, errorCode: null };
+        const btn = Array.from(document.querySelectorAll('button')).find(b => /检查更新|Check Updates/i.test(b.textContent || ''));
+        btn?.click();
+      })()`);
+      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('已是最新版本')`), 5000, 'up to date restored after auto-update smoke');
     });
 
     await runCheck('主窗口-深色主题与最小窗口尺寸 (880x580) 防碰撞/吸顶/英文浮层边界/对比度门禁', async () => {
@@ -2612,33 +2806,31 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await waitUntil(async () => main.evaluate(`!document.getElementById('gb-insight-detail-title')`), 5000, 'detail modal closed 880x580');
 
       await main.evaluate(`document.querySelector('[data-testid="insights-annual-report-btn"]')?.click()`);
-      await waitUntil(async () => main.evaluate(`Boolean(document.querySelector('[data-testid="annual-done-btn"]'))`), 5000, 'annual theater 880x580');
+      await waitUntil(async () => main.evaluate(`Boolean(document.querySelector('[data-testid="annual-poster-stage"]')) && Boolean(document.querySelector('[data-testid="annual-close-btn"]'))`), 5000, 'annual vertical gallery 880x580');
       await new Promise((r) => setTimeout(r, 260));
       const annualFit = await main.evaluate(`(() => {
         const panel = document.querySelector('.gb-modal-panel');
-        const doneBtn = document.querySelector('[data-testid="annual-done-btn"]');
+        const closeBtn = document.querySelector('[data-testid="annual-close-btn"]');
         const stage = document.querySelector('[data-testid="annual-poster-stage"]');
-        if (!panel || !doneBtn || !stage) return { ok: false, reason: 'missing' };
+        if (!panel || !closeBtn || !stage) return { ok: false, reason: 'missing' };
         const pr = panel.getBoundingClientRect();
-        const dr = doneBtn.getBoundingClientRect();
         const sr = stage.getBoundingClientRect();
         return {
           ok:
             pr.left >= -0.5 &&
             pr.right <= window.innerWidth + 0.5 &&
-            dr.bottom <= window.innerHeight + 0.5 &&
-            dr.bottom <= pr.bottom + 0.5 &&
-            sr.height >= 240,
-          panelLeft: Math.round(pr.left),
-          panelRight: Math.round(pr.right),
+            pr.bottom <= window.innerHeight + 0.5 &&
+            pr.height > pr.width &&
+            sr.height >= 400,
+          panelW: Math.round(pr.width),
           panelH: Math.round(pr.height),
-          doneBottom: Math.round(dr.bottom),
+          stageW: Math.round(sr.width),
           stageH: Math.round(sr.height),
           winW: window.innerWidth,
           winH: window.innerHeight,
         };
       })()`);
-      assert.equal(annualFit.ok, true, `880x580 下年度回顾剧场弹窗被裁切或舞台异常: ${JSON.stringify(annualFit)}`);
+      assert.equal(annualFit.ok, true, `880x580 下年度回顾纵向画廊被裁切或未呈纵向展开: ${JSON.stringify(annualFit)}`);
       await captureShot(main, screenshotDir, '10b-annual-dark-880x580.png');
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`!document.getElementById('gb-annual-report-title')`), 5000, 'annual theater closed 880x580');

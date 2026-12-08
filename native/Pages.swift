@@ -1418,7 +1418,7 @@ final class DashboardPage: NSObject {
         heroRemoteHostBadge.isHidden = false
 
         let quotaContract = QuotaPresentation.contract(remote)
-        let hasQuotaGroups = !(quotaContract.coreGroups.isEmpty && quotaContract.standaloneGroups.isEmpty)
+        let hasQuotaGroups = quotaContract.hasReportedQuota
         if hasQuotaGroups {
             Self.syncCoreGroupBars(quotaContract.coreGroups, into: coreQuotaStack, compact: true)
             let standaloneGroups = quotaContract.standaloneGroups

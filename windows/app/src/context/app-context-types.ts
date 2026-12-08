@@ -34,13 +34,32 @@ export interface ConfirmDialogState {
 }
 
 export interface UpdateCheckState {
-  status: 'idle' | 'checking' | 'upToDate' | 'available' | 'failed';
+  status:
+    | 'idle'
+    | 'checking'
+    | 'upToDate'
+    | 'available'
+    | 'downloading'
+    | 'verifying'
+    | 'readyToInstall'
+    | 'installing'
+    | 'failed';
   currentVersion?: string;
   latestVersion?: string | null;
+  tagName?: string | null;
   releaseUrl?: string | null;
   publishedAt?: string | null;
   changelog?: string | null;
+  windowsInstallerAvailable?: boolean;
+  installerUrl?: string | null;
+  sha256Url?: string | null;
+  downloadProgressPercent?: number | null;
+  downloadedBytes?: number;
+  totalBytes?: number | null;
+  downloadSilent?: boolean;
   error?: string;
+  errorCode?: string;
+  retryAt?: number | null;
   checkedAt?: number;
 }
 
@@ -111,6 +130,10 @@ export interface AppActionsContextValue {
   closeUpdateModal: () => void;
   markStarClicked: () => void;
   checkForUpdates: (opts?: { silent?: boolean }) => Promise<ReleaseUpdateCheckReply | null>;
+  startUpdateDownload: (opts?: { silent?: boolean }) => Promise<void>;
+  cancelUpdateDownload: () => Promise<void>;
+  demoteUpdateDownloadToBackground: () => void;
+  installDownloadedUpdate: () => Promise<void>;
   refreshAll: (force?: boolean) => Promise<void>;
   fetchDashboard: (force?: boolean, environmentId?: string) => Promise<DashboardSummaryReply | null>;
   fetchAccounts: () => Promise<void>;

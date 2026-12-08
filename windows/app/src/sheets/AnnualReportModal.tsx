@@ -2,21 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Check,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
   Download,
   FileText,
   Image as ImageIcon,
-  Palette,
   RotateCw,
-  Smartphone,
+  SlidersHorizontal,
   Sparkles,
-  Square,
+  X,
 } from 'lucide-react';
 import { Modal } from '../components/Modal';
-import { useAppActions, useAppShell } from '../context/AppContext';
+import { useAppShell } from '../context/AppContext';
 import {
   copyPosterPngToClipboard,
   exportPosterPdf,
@@ -33,7 +31,22 @@ import type {
   PosterSvgReply,
 } from '../lib/types';
 
-interface Props {
+export interface AnnualReportGalleryProps {
+  active: boolean;
+  initialYear?: number;
+  availableYears: number[];
+  accountId: string;
+  environmentId: string;
+  scopeLabel?: string;
+  locale: 'zh-Hans' | 'en';
+  isDark: boolean;
+  t: (key: string, params?: Record<string, string | number>) => string;
+  standalone?: boolean;
+  dismissSubmenuRef?: { current: (() => boolean) | null };
+  onClose: () => void;
+}
+
+interface ModalProps {
   open: boolean;
   initialYear?: number;
   availableYears: number[];
@@ -43,20 +56,7 @@ interface Props {
   onClose: () => void;
 }
 
-type PosterAspect = '3:4' | '9:16';
-type ExportKind = 'story_9_16' | 'card_3_4' | 'summary' | 'long' | 'pdf' | 'copy';
-
-// Subtle chapter-keyed ambient accents (strictly low-saturation tokens)
-const SLIDE_AMBIENT_TONES: Record<string, string> = {
-  cover: 'var(--icon-blue-bg)',
-  model_mix: 'var(--icon-indigo-bg)',
-  monthly_models: 'var(--icon-purple-bg)',
-  compute_value: 'var(--icon-emerald-bg)',
-  coding_rhythm: 'var(--icon-blue-bg)',
-  session_depth: 'var(--icon-teal-bg)',
-  milestones: 'var(--icon-amber-bg)',
-  dev_profile: 'var(--icon-emerald-bg)',
-};
+type ExportKind = 'slide' | 'summary' | 'long' | 'pdf' | 'copy';
 
 function normalizePosterPages(
   rawPages: Array<string | PosterSvgPage> | undefined,
@@ -85,18 +85,20 @@ function normalizePosterPages(
   return [];
 }
 
-export function AnnualReportModal({
-  open,
+export function AnnualReportGallery({
+  active,
   initialYear,
   availableYears,
   accountId,
   environmentId,
   scopeLabel,
+  locale,
+  isDark,
+  t,
+  standalone = false,
+  dismissSubmenuRef,
   onClose,
-}: Props) {
-  const { t, locale, isDark } = useAppShell();
-  const { showToast } = useAppActions();
-
+}: AnnualReportGalleryProps) {
   const [discoveredYears, setDiscoveredYears] = useState<number[]>(availableYears);
   useEffect(() => {
     setDiscoveredYears(availableYears);
@@ -125,27 +127,59 @@ export function AnnualReportModal({
   const [loadingPreview, setLoadingPreview] = useState(false);
 
   const [posterTheme, setPosterTheme] = useState<'dark' | 'light'>(isDark ? 'dark' : 'light');
-  const [aspect, setAspect] = useState<PosterAspect>('3:4');
-  const [showQrCode, setShowQrCode] = useState(true);
-  const [nickname, setNickname] = useState('');
+  const [appliedNickname, setAppliedNickname] = useState('');
+  const [nicknameDraft, setNicknameDraft] = useState('');
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exporting, setExporting] = useState<ExportKind | null>(null);
   const [exportProgress, setExportProgress] = useState<string>('');
   const [justCopied, setJustCopied] = useState(false);
+  const [stageHovered, setStageHovered] = useState(false);
+  const [toastState, setToastState] = useState<{ text: string; isError: boolean } | null>(null);
 
   const reportSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
-  const wasOpenRef = useRef(false);
+  const wasActiveRef = useRef(false);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const styleMenuRef = useRef<HTMLDivElement | null>(null);
   const nicknameInputRef = useRef<HTMLInputElement | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
-  const nicknameInvalidEmail = looksLikeEmail(nickname);
+  const nicknameInvalidEmail = looksLikeEmail(nicknameDraft);
 
-  // Sync initialYear, current app theme, and cleanly reset session state each time modal opens
+  const handleApplyNickname = useCallback(() => {
+    const trimmed = nicknameDraft.trim().slice(0, 24);
+    if (looksLikeEmail(trimmed)) {
+      return;
+    }
+    setNicknameDraft(trimmed);
+    setAppliedNickname(trimmed);
+    setStyleMenuOpen(false);
+  }, [nicknameDraft]);
+
+  const showFloatingToast = useCallback((text: string, isError = false, durationMs = 2200) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToastState({ text, isError });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastState(null);
+      toastTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
   useEffect(() => {
-    if (open && !wasOpenRef.current) {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Sync initialYear / app theme when opened or standalone params update
+  useEffect(() => {
+    if (active && (!wasActiveRef.current || standalone)) {
       const target = String(initialYear ?? availableYears[0] ?? new Date().getFullYear());
       setSelectedYear(target);
       setPosterTheme(isDark ? 'dark' : 'light');
@@ -158,8 +192,23 @@ export function AnnualReportModal({
       setExportProgress('');
       setJustCopied(false);
     }
-    wasOpenRef.current = open;
-  }, [open, initialYear, availableYears, isDark]);
+    wasActiveRef.current = active;
+  }, [active, standalone, initialYear, availableYears, isDark]);
+
+  useEffect(() => {
+    if (!dismissSubmenuRef) return;
+    dismissSubmenuRef.current = () => {
+      if (styleMenuOpen || exportMenuOpen) {
+        setStyleMenuOpen(false);
+        setExportMenuOpen(false);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      dismissSubmenuRef.current = null;
+    };
+  }, [dismissSubmenuRef, styleMenuOpen, exportMenuOpen]);
 
   // Outside click closes popovers
   useEffect(() => {
@@ -184,11 +233,10 @@ export function AnnualReportModal({
 
   const scopeSignature = `${selectedYear}|${accountId}|${environmentId}|${locale}`;
 
-  // Step 1: Fetch annual report first (serialized with preview to eliminate concurrent double scans)
+  // Step 1: Fetch annual report metadata & slides
   useEffect(() => {
-    if (!open) return;
+    if (!active) return;
     const seq = ++reportSeqRef.current;
-    // Cancel any stale preview inflight & clear old year poster immediately
     previewSeqRef.current += 1;
     setLoadingReport(true);
     setLoadingPreview(false);
@@ -212,18 +260,18 @@ export function AnnualReportModal({
           }
           setReportReadyKey(scopeSignature);
         } else if (reply?.error) {
-          showToast(reply.error, true);
+          showFloatingToast(reply.error, true, 3200);
         }
       } catch (err) {
         if (seq !== reportSeqRef.current) return;
-        showToast(err instanceof Error ? err.message : String(err), true);
+        showFloatingToast(err instanceof Error ? err.message : String(err), true, 3200);
       } finally {
         if (seq === reportSeqRef.current) {
           setLoadingReport(false);
         }
       }
     })();
-  }, [open, yearPayload, accountId, environmentId, locale, scopeSignature, showToast]);
+  }, [active, yearPayload, accountId, environmentId, locale, scopeSignature, showFloatingToast]);
 
   const slides: AnnualReportSlide[] = useMemo(
     () => (Array.isArray(report?.slides) ? report.slides : []),
@@ -231,17 +279,16 @@ export function AnnualReportModal({
   );
   const hasData = report === null ? true : report.has_data !== false && slides.length > 0;
 
-  // Step 2: Fetch WYSIWYG poster preview pages only AFTER annual_report has settled and has data
+  // Step 2: Fetch canonical 3:4 WYSIWYG poster preview pages (forced QR)
   useEffect(() => {
-    if (!open || !reportReadyKey || reportReadyKey !== scopeSignature || !hasData || slides.length === 0) {
+    if (!active || !reportReadyKey || reportReadyKey !== scopeSignature || !hasData || slides.length === 0) {
       return;
     }
     const seq = ++previewSeqRef.current;
     setLoadingPreview(true);
-    const defaultH = aspect === '9:16' ? 1920 : 1440;
-    const safeNickname = nickname.trim() && !looksLikeEmail(nickname) ? nickname.trim() : undefined;
+    const safeNickname = appliedNickname.trim() && !looksLikeEmail(appliedNickname) ? appliedNickname.trim() : undefined;
 
-    const timer = window.setTimeout(async () => {
+    void (async () => {
       try {
         const reply = await backendRequest<PosterSvgReply>({
           command: 'insights_poster_svg',
@@ -250,9 +297,9 @@ export function AnnualReportModal({
           accountId,
           environmentId,
           theme: posterTheme,
-          showQrCode,
+          showQrCode: true,
           qrOnAllPages: true,
-          aspect,
+          aspect: '3:4',
           nickname: safeNickname,
         });
         if (seq !== previewSeqRef.current) return;
@@ -261,22 +308,20 @@ export function AnnualReportModal({
             reply.pages,
             reply.svg,
             reply.width ?? 1080,
-            reply.height ?? defaultH,
+            reply.height ?? 1440,
           );
           setPreviewPages(normalized);
         }
       } catch {
-        // Non-fatal: stage shows clean title fallback
+        // Non-fatal fallback
       } finally {
         if (seq === previewSeqRef.current) {
           setLoadingPreview(false);
         }
       }
-    }, nickname ? 240 : 0);
-
-    return () => window.clearTimeout(timer);
+    })();
   }, [
-    open,
+    active,
     reportReadyKey,
     scopeSignature,
     hasData,
@@ -285,9 +330,7 @@ export function AnnualReportModal({
     accountId,
     environmentId,
     posterTheme,
-    aspect,
-    showQrCode,
-    nickname,
+    appliedNickname,
   ]);
 
   const currentSlide = slides[slideIdx] ?? null;
@@ -302,15 +345,14 @@ export function AnnualReportModal({
 
   const handleCopyCurrentPoster = useCallback(async () => {
     if (exporting || !hasData || slides.length === 0) return;
-    if (looksLikeEmail(nickname)) {
-      showToast(t('insights.ui.export.nickname_email_rejected'), true);
+    if (looksLikeEmail(appliedNickname)) {
+      showFloatingToast(t('insights.ui.export.nickname_email_rejected'), true, 3200);
       return;
     }
     setExporting('copy');
     try {
       let page = activePreviewPage;
       if (!page) {
-        const defaultH = aspect === '9:16' ? 1920 : 1440;
         const reply = await backendRequest<PosterSvgReply>({
           command: 'insights_poster_svg',
           kind: 'annual_slide',
@@ -318,26 +360,27 @@ export function AnnualReportModal({
           accountId,
           environmentId,
           theme: posterTheme,
-          showQrCode,
-          aspect,
+          showQrCode: true,
+          aspect: '3:4',
           slideId: currentSlide?.id ?? 'cover',
-          nickname: nickname.trim() || undefined,
+          nickname: appliedNickname.trim() || undefined,
         });
         if (!reply?.ok || !reply.svg) {
-          throw new Error(reply?.error || t('insights.ui.export.err_invalid'));
+          showFloatingToast(reply?.error || t('annual_report.ui.copy_failed'), true, 3200);
+          return;
         }
         page = {
           svg: reply.svg,
           width: reply.width ?? 1080,
-          height: reply.height ?? defaultH,
+          height: reply.height ?? 1440,
         };
       }
       await copyPosterPngToClipboard(page.svg, page.width, page.height, locale);
       setJustCopied(true);
-      showToast(t('annual_report.ui.copied_image'));
-      window.setTimeout(() => setJustCopied(false), 1800);
-    } catch {
-      showToast(t('annual_report.ui.copy_failed'), true);
+      window.setTimeout(() => setJustCopied(false), 1600);
+      showFloatingToast(t('annual_report.ui.copied_image'));
+    } catch (err) {
+      showFloatingToast(err instanceof Error ? err.message : String(err), true, 3200);
     } finally {
       setExporting(null);
     }
@@ -345,171 +388,173 @@ export function AnnualReportModal({
     exporting,
     hasData,
     slides.length,
-    nickname,
+    appliedNickname,
     activePreviewPage,
-    aspect,
     yearPayload,
     accountId,
     environmentId,
     posterTheme,
-    showQrCode,
-    currentSlide?.id,
+    currentSlide,
     locale,
-    showToast,
+    showFloatingToast,
     t,
   ]);
 
-  const escapeStateRef = useRef({ open, exportMenuOpen, styleMenuOpen });
-  escapeStateRef.current = { open, exportMenuOpen, styleMenuOpen };
-
-  // Layered Escape handling registered once at mount so it always precedes Modal's window listener
+  // Keyboard shortcuts: Left / Right / Space to navigate, Ctrl/Cmd+C to copy, Esc closes popovers or window
   useEffect(() => {
-    const onKeyCapture = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      const st = escapeStateRef.current;
-      if (!st.open) return;
-      if (st.exportMenuOpen) {
+    if (!active) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTextInput =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT' ||
+        Boolean(target?.isContentEditable);
+
+      if (e.key === 'Escape') {
+        if (styleMenuOpen || exportMenuOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          setStyleMenuOpen(false);
+          setExportMenuOpen(false);
+          return;
+        }
+        if (isTextInput) {
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          (target as HTMLElement).blur();
+          return;
+        }
         e.preventDefault();
+        e.stopPropagation();
         e.stopImmediatePropagation();
-        setExportMenuOpen(false);
+        onClose();
         return;
       }
-      if (st.styleMenuOpen) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        if (document.activeElement === nicknameInputRef.current) {
-          nicknameInputRef.current?.blur();
-        } else {
-          setStyleMenuOpen(false);
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyCapture, true);
-    return () => window.removeEventListener('keydown', onKeyCapture, true);
-  }, []);
 
-  // Keyboard navigation (ArrowLeft / ArrowRight / Space / Ctrl+C)
-  useEffect(() => {
-    if (!open) return;
-    const onKeyBubble = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      if (isTextInput) return;
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !e.shiftKey && !e.altKey) {
-        const selection = window.getSelection?.()?.toString() ?? '';
-        if (!selection && hasData && slides.length > 0) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        const sel = window.getSelection?.()?.toString();
+        if (!sel) {
           e.preventDefault();
           void handleCopyCurrentPoster();
         }
         return;
       }
-
       if (!hasData || slides.length === 0) return;
+
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         setSlideIdx((prev) => Math.max(0, prev - 1));
-      } else if (e.key === 'ArrowRight') {
+      } else if (e.key === 'ArrowRight' || e.key === ' ') {
         e.preventDefault();
-        setSlideIdx((prev) => Math.min(Math.max(0, slides.length - 1), prev + 1));
-      } else if (e.key === ' ' || e.code === 'Space') {
-        if (tag === 'BUTTON') return;
-        e.preventDefault();
-        setSlideIdx((prev) => Math.min(Math.max(0, slides.length - 1), prev + 1));
+        setSlideIdx((prev) => Math.min(slides.length - 1, prev + 1));
       }
     };
-
-    window.addEventListener('keydown', onKeyBubble);
-    return () => window.removeEventListener('keydown', onKeyBubble);
-  }, [open, hasData, slides.length, handleCopyCurrentPoster]);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [active, hasData, slides.length, styleMenuOpen, exportMenuOpen, handleCopyCurrentPoster, onClose]);
 
   const handleExport = async (kind: Exclude<ExportKind, 'copy'>) => {
     if (exporting || !hasData || slides.length === 0) return;
-    setExportMenuOpen(false);
-    if (looksLikeEmail(nickname)) {
-      showToast(t('insights.ui.export.nickname_email_rejected'), true);
+    if (looksLikeEmail(appliedNickname)) {
+      showFloatingToast(t('insights.ui.export.nickname_email_rejected'), true, 3200);
       return;
     }
+    setExportMenuOpen(false);
     setExporting(kind);
     setExportProgress('');
+    showFloatingToast(t('insights.ui.export.generating'), false, 10_000);
     try {
-      const mode =
-        kind === 'story_9_16' || kind === 'card_3_4'
-          ? 'annual_slide'
-          : kind === 'summary'
-          ? 'annual_summary'
-          : kind === 'long'
-          ? 'annual_long'
-          : 'annual_pdf_pages';
+      const safeNickname = appliedNickname.trim() || undefined;
+      if (kind === 'pdf') {
+        const reply = await backendRequest<PosterSvgReply>({
+          command: 'insights_poster_svg',
+          kind: 'annual_pdf_pages',
+          year: yearPayload,
+          accountId,
+          environmentId,
+          theme: posterTheme,
+          showQrCode: true,
+          aspect: '3:4',
+          nickname: safeNickname,
+        });
+        if (!reply?.ok) {
+          showFloatingToast(reply?.error || t('usage_log.export.failed', { error: 'SVG failed' }), true, 3200);
+          return;
+        }
+        const pages = normalizePosterPages(reply.pages, reply.svg, reply.width ?? 1080, reply.height ?? 1440);
+        if (pages.length === 0) {
+          showFloatingToast(t('usage_log.export.failed', { error: 'Empty PDF pages' }), true, 3200);
+          return;
+        }
+        const res = await exportPosterPdf({
+          pages,
+          defaultFileName: reply.suggestedFilename || `gravitybox-annual-${selectedYear}.pdf`,
+          dialogTitle: t('annual_report.ui.export_pdf'),
+          locale,
+          onProgress: (completed, total) => setExportProgress(`${completed}/${total}`),
+        });
+        if (res.canceled) {
+          setToastState(null);
+          return;
+        }
+        if (res.saved && res.path) {
+          showFloatingToast(t('insights.ui.export.saved', { file: res.fileName || extractFileName(res.path, 'annual.pdf') }));
+        }
+        return;
+      }
 
-      const exportAspect: PosterAspect | undefined =
-        kind === 'story_9_16' ? '9:16' : kind === 'card_3_4' ? '3:4' : undefined;
-
-      const reply = await backendRequest<PosterSvgReply>({
+      const backendKind =
+        kind === 'slide' ? 'annual_slide' : kind === 'summary' ? 'annual_summary' : 'annual_long';
+      const payload: Record<string, unknown> = {
         command: 'insights_poster_svg',
-        kind: mode,
+        kind: backendKind,
         year: yearPayload,
         accountId,
         environmentId,
         theme: posterTheme,
-        showQrCode,
-        nickname: nickname.trim() || undefined,
-        ...(kind === 'story_9_16' || kind === 'card_3_4'
-          ? { slideId: currentSlide?.id ?? 'cover', aspect: exportAspect }
-          : {}),
-        ...(kind === 'pdf' ? { aspect: '3:4', qrOnAllPages: false } : {}),
+        showQrCode: true,
+        aspect: '3:4',
+        nickname: safeNickname,
+      };
+      if (kind === 'slide') {
+        payload.slideId = currentSlide?.id ?? 'cover';
+      }
+      const reply = await backendRequest<PosterSvgReply>(payload);
+      if (!reply?.ok || !reply.svg) {
+        showFloatingToast(reply?.error || t('usage_log.export.failed', { error: 'SVG failed' }), true, 3200);
+        return;
+      }
+      const dialogTitle =
+        kind === 'slide'
+          ? t('annual_report.ui.export_current_png')
+          : kind === 'summary'
+            ? t('annual_report.ui.export_summary')
+            : t('annual_report.ui.export_long');
+      const res = await exportPosterPng({
+        svg: reply.svg,
+        width: reply.width || 1080,
+        height: reply.height || 1440,
+        defaultFileName: reply.suggestedFilename || `gravitybox-annual-${selectedYear}-${kind}.png`,
+        dialogTitle,
+        locale,
       });
-
-      if (!reply?.ok) {
-        throw new Error(reply?.error || t('insights.ui.export.err_invalid'));
+      if (res.canceled) {
+        setToastState(null);
+        return;
       }
-
-      const suffix = selectedYear === 'rolling_365' ? '365d' : selectedYear === 'all_time' ? 'all-time' : selectedYear;
-      let outcome: { saved: boolean; path?: string; fileName?: string };
-      let fallbackFile: string;
-
-      if (kind === 'pdf') {
-        const pages = normalizePosterPages(reply.pages, reply.svg, reply.width ?? 1080, reply.height ?? 1440);
-        fallbackFile = reply.suggestedFilename || `GravityBox-Replay-${suffix}.pdf`;
-        outcome = await exportPosterPdf({
-          pages,
-          defaultFileName: fallbackFile,
-          dialogTitle: t('annual_report.ui.export_pdf'),
-          locale,
-          onProgress: (cur, tot) => setExportProgress(`${cur}/${tot}`),
-        });
-      } else {
-        if (!reply.svg) throw new Error(t('insights.ui.export.err_invalid'));
-        fallbackFile =
-          reply.suggestedFilename ||
-          (kind === 'story_9_16'
-            ? `GravityBox-Replay-${suffix}-${currentSlide?.id ?? 'slide'}-9x16.png`
-            : kind === 'card_3_4'
-            ? `GravityBox-Replay-${suffix}-${currentSlide?.id ?? 'slide'}-3x4.png`
-            : `GravityBox-Replay-${suffix}-${kind}.png`);
-        const dialogTitle =
-          kind === 'story_9_16'
-            ? t('annual_report.ui.export_story_9_16')
-            : kind === 'card_3_4'
-            ? t('annual_report.ui.export_card_3_4')
-            : kind === 'long'
-            ? t('annual_report.ui.export_long')
-            : t('annual_report.ui.export_summary');
-        outcome = await exportPosterPng({
-          svg: reply.svg,
-          width: reply.width ?? 1080,
-          height: reply.height ?? (kind === 'story_9_16' ? 1920 : kind === 'long' ? 3400 : 1440),
-          defaultFileName: fallbackFile,
-          dialogTitle,
-          locale,
-        });
-      }
-
-      if (outcome.saved) {
-        const safeName = extractFileName(outcome.fileName || outcome.path, fallbackFile);
-        showToast(t('insights.ui.export.saved', { file: safeName }));
+      if (res.saved && res.path) {
+        showFloatingToast(t('insights.ui.export.saved', { file: res.fileName || extractFileName(res.path, 'annual.png') }));
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
+      showFloatingToast(
+        t('usage_log.export.failed', { error: err instanceof Error ? err.message : String(err) }),
+        true,
+        3200,
+      );
     } finally {
       setExporting(null);
       setExportProgress('');
@@ -517,309 +562,338 @@ export function AnnualReportModal({
   };
 
   const totalSlides = Math.max(1, slides.length || 8);
-  const ambientTint = currentSlide?.id ? (SLIDE_AMBIENT_TONES[currentSlide.id] ?? 'var(--icon-blue-bg)') : 'var(--icon-blue-bg)';
-  const alternativeYears = useMemo(
-    () => discoveredYears.filter((y) => String(y) !== selectedYear),
-    [discoveredYears, selectedYear],
-  );
-  const actionsDisabled = exporting !== null || !hasData || slides.length === 0;
+  const actionsDisabled = !hasData || loadingReport || slides.length === 0 || Boolean(exporting);
+  const alternativeYears = useMemo(() => {
+    const selectedNum = Number(selectedYear);
+    return discoveredYears.filter((y) => y !== selectedNum);
+  }, [discoveredYears, selectedYear]);
 
-  const modalNode = (
-    <Modal open={open} onClose={onClose} maxWidth={820} ariaLabelledBy="gb-annual-report-title">
+  const showPrevArrow = hasData && !loadingReport && slideIdx > 0;
+  const showNextArrow = hasData && !loadingReport && slideIdx < slides.length - 1;
+
+  return (
+    <div
+      data-testid="annual-report-modal"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        width: '100%',
+        height: '100%',
+        background: 'var(--bg)',
+        color: 'var(--text)',
+        position: 'relative',
+        overflow: 'hidden',
+        userSelect: 'none',
+      }}
+    >
+      {/* Minimal Gallery Top Bar (draggable on standalone window) */}
       <div
-        data-testid="annual-report-theater"
+        data-tauri-drag-region={standalone ? '' : undefined}
         style={{
+          height: 42,
+          padding: '0 14px',
           display: 'flex',
-          flexDirection: 'column',
-          height: 'min(640px, calc(100vh - 36px))',
-          maxHeight: 'calc(100vh - 36px)',
-          minHeight: 0,
-          overflow: 'hidden',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          flexShrink: 0,
         }}
       >
-        {/* Fixed Theater Header */}
-        <div
-          style={{
-            padding: '11px 16px 9px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
-            flexShrink: 0,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-            <Sparkles size={15} style={{ color: 'var(--blue-text)', flexShrink: 0 }} />
-            <h3
-              id="gb-annual-report-title"
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <select
+            className="gb-select"
+            aria-label={t('annual_report.ui.window_title')}
+            value={selectedYear}
+            onChange={(e) => setSelectedYear(e.target.value)}
+            style={{
+              height: 25,
+              fontSize: 12,
+              fontWeight: 600,
+              padding: '0 22px 0 8px',
+              width: 'auto',
+              minWidth: 74,
+              flexShrink: 0,
+            }}
+          >
+            {yearOptions.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          {scopeLabel && (accountId !== 'all' || environmentId !== 'all') && (
+            <span
+              className="gb-pill gb-pill-neutral"
+              title={scopeLabel}
               style={{
-                margin: 0,
-                fontSize: 15.5,
-                fontWeight: 700,
-                letterSpacing: '-0.015em',
+                fontSize: 10.5,
+                maxWidth: 108,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
               }}
             >
-              {t('annual_report.ui.window_title')}
-            </h3>
-            <select
-              className="gb-select"
-              data-testid="annual-year-select"
-              value={selectedYear}
-              onChange={(e) => setSelectedYear(e.target.value)}
-              aria-label={t('annual_report.ui.window_title')}
-              style={{ height: 26, fontSize: 12, padding: '0 8px' }}
+              {scopeLabel}
+            </span>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          {hasData && (
+            <span
+              data-testid="annual-slide-counter"
+              className="gb-tabular"
+              style={{
+                fontSize: 11.5,
+                fontWeight: 600,
+                color: 'var(--text-secondary)',
+                marginRight: 2,
+              }}
             >
-              {yearOptions.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-            {scopeLabel && (
-              <span
-                className="gb-pill gb-pill-neutral"
-                style={{ maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis' }}
-                title={scopeLabel}
-              >
-                {scopeLabel}
-              </span>
-            )}
-          </div>
+              {String(slideIdx + 1).padStart(2, '0')} / {String(totalSlides).padStart(2, '0')}
+            </span>
+          )}
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexShrink: 0 }}>
-            {hasData && slides.length > 0 && (
-              <span
-                data-testid="annual-slide-counter"
-                className="tabular"
-                style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', marginRight: 2 }}
-              >
-                {String(slideIdx + 1).padStart(2, '0')} / {String(slides.length).padStart(2, '0')}
-              </span>
-            )}
+          {/* Simplified Style Popover Trigger (Icon-Only) */}
+          <div ref={styleMenuRef} style={{ position: 'relative' }}>
+            <button
+              type="button"
+              data-testid="annual-style-btn"
+              className={`gb-btn gb-icon-btn${styleMenuOpen ? ' active' : ''}`}
+              title={t('annual_report.ui.style_popover')}
+              aria-label={t('annual_report.ui.style_popover')}
+              aria-expanded={styleMenuOpen}
+              aria-haspopup="dialog"
+              style={{ width: 28, height: 26 }}
+              onClick={() => {
+                setExportMenuOpen(false);
+                setStyleMenuOpen((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setNicknameDraft(appliedNickname);
+                  }
+                  return next;
+                });
+              }}
+            >
+              <SlidersHorizontal size={13.5} />
+            </button>
 
-            {/* Style Popover Trigger */}
-            <div ref={styleMenuRef} style={{ position: 'relative' }}>
-              <button
-                type="button"
-                data-testid="annual-style-btn"
-                className="gb-btn gb-btn-sm"
-                aria-expanded={styleMenuOpen}
-                aria-haspopup="dialog"
-                onClick={() => {
-                  setExportMenuOpen(false);
-                  setStyleMenuOpen((prev) => !prev);
+            {styleMenuOpen && (
+              <div
+                role="dialog"
+                data-testid="annual-style-popover"
+                aria-label={t('annual_report.ui.customize_heading')}
+                className="gb-dropdown"
+                style={{
+                  width: 264,
+                  padding: 12,
+                  right: 0,
+                  left: 'auto',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                  zIndex: 60,
                 }}
               >
-                <Palette size={13} />
-                <span>{t('annual_report.ui.style_popover')}</span>
-              </button>
-
-              {styleMenuOpen && (
-                <div
-                  role="dialog"
-                  data-testid="annual-style-popover"
-                  aria-label={t('annual_report.ui.customize_heading')}
-                  className="gb-dropdown"
-                  style={{
-                    width: 268,
-                    padding: 12,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 10,
-                    zIndex: 60,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                      {t('annual_report.ui.customize_heading')}
-                    </span>
-                    <div className="gb-segmented" role="group">
-                      <button
-                        type="button"
-                        className={`gb-segmented-btn${posterTheme === 'dark' ? ' active' : ''}`}
-                        style={{ height: 22, padding: '0 9px', fontSize: 11.5 }}
-                        onClick={() => setPosterTheme('dark')}
-                      >
-                        {t('insights.ui.export.theme_dark')}
-                      </button>
-                      <button
-                        type="button"
-                        className={`gb-segmented-btn${posterTheme === 'light' ? ' active' : ''}`}
-                        style={{ height: 22, padding: '0 9px', fontSize: 11.5 }}
-                        onClick={() => setPosterTheme('light')}
-                      >
-                        {t('insights.ui.export.theme_light')}
-                      </button>
-                    </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                    {t('annual_report.ui.poster_theme_label')}
+                  </span>
+                  <div className="gb-segmented" role="group">
+                    <button
+                      type="button"
+                      className={`gb-segmented-btn${posterTheme === 'dark' ? ' active' : ''}`}
+                      style={{ height: 22, padding: '0 10px', fontSize: 11.5 }}
+                      onClick={() => setPosterTheme('dark')}
+                    >
+                      {t('insights.ui.export.theme_dark')}
+                    </button>
+                    <button
+                      type="button"
+                      className={`gb-segmented-btn${posterTheme === 'light' ? ' active' : ''}`}
+                      style={{ height: 22, padding: '0 10px', fontSize: 11.5 }}
+                      onClick={() => setPosterTheme('light')}
+                    >
+                      {t('insights.ui.export.theme_light')}
+                    </button>
                   </div>
+                </div>
 
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                      {t('annual_report.ui.aspect_label')}
-                    </span>
-                    <div className="gb-segmented" role="group">
-                      <button
-                        type="button"
-                        data-testid="annual-aspect-3-4"
-                        className={`gb-segmented-btn${aspect === '3:4' ? ' active' : ''}`}
-                        style={{ height: 22, padding: '0 8px', fontSize: 11.5 }}
-                        onClick={() => setAspect('3:4')}
-                      >
-                        {t('annual_report.ui.aspect_3_4')}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="annual-aspect-9-16"
-                        className={`gb-segmented-btn${aspect === '9:16' ? ' active' : ''}`}
-                        style={{ height: 22, padding: '0 8px', fontSize: 11.5 }}
-                        onClick={() => setAspect('9:16')}
-                      >
-                        {t('annual_report.ui.aspect_9_16')}
-                      </button>
-                    </div>
-                  </div>
-
-                  <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12, color: 'var(--text)', cursor: 'pointer' }}>
-                    <span>{t('insights.ui.export.qr_toggle')}</span>
-                    <input
-                      type="checkbox"
-                      checked={showQrCode}
-                      onChange={(e) => setShowQrCode(e.target.checked)}
-                    />
-                  </label>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                    {t('annual_report.ui.nickname_label')}
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <input
                       ref={nicknameInputRef}
                       type="text"
                       className="gb-input"
-                      value={nickname}
-                      onChange={(e) => setNickname(e.target.value)}
+                      data-testid="annual-nickname-input"
+                      value={nicknameDraft}
+                      onChange={(e) => setNicknameDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          handleApplyNickname();
+                        }
+                      }}
                       placeholder={t('insights.ui.export.nickname_placeholder')}
                       maxLength={24}
                       style={{
-                        width: '100%',
+                        flex: 1,
+                        minWidth: 0,
                         height: 28,
                         fontSize: 12,
                         borderColor: nicknameInvalidEmail ? 'var(--danger-border)' : undefined,
                       }}
                     />
-                    {nicknameInvalidEmail && (
-                      <span style={{ fontSize: 11, color: 'var(--danger)', lineHeight: 1.35 }}>
-                        {t('insights.ui.export.nickname_email_rejected')}
-                      </span>
-                    )}
+                    <button
+                      type="button"
+                      data-testid="annual-nickname-apply"
+                      className="gb-btn gb-btn-sm gb-btn-primary"
+                      disabled={nicknameInvalidEmail}
+                      style={{ height: 28, padding: '0 10px', fontSize: 11.5, flexShrink: 0 }}
+                      onClick={handleApplyNickname}
+                    >
+                      {t('annual_report.ui.nickname_apply')}
+                    </button>
                   </div>
-
-                  <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', lineHeight: 1.4 }}>
-                    {t('annual_report.ui.privacy_hint')}
-                  </div>
+                  {nicknameInvalidEmail && (
+                    <span style={{ fontSize: 11, color: 'var(--danger)', lineHeight: 1.35 }}>
+                      {t('insights.ui.export.nickname_email_rejected')}
+                    </span>
+                  )}
                 </div>
-              )}
-            </div>
 
-            {/* One-Click Copy Image (Ctrl+C) */}
+                <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', lineHeight: 1.4 }}>
+                  {t('annual_report.ui.privacy_hint')}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* One-Click Copy Image Icon (Ctrl+C) */}
+          <button
+            type="button"
+            data-testid="annual-copy-btn"
+            className="gb-btn gb-icon-btn"
+            title={t('annual_report.ui.copy_image')}
+            aria-label={t('annual_report.ui.copy_image')}
+            disabled={actionsDisabled}
+            style={{ width: 28, height: 26 }}
+            onClick={() => void handleCopyCurrentPoster()}
+          >
+            {justCopied ? <Check size={13.5} style={{ color: 'var(--success)' }} /> : <Copy size={13.5} />}
+          </button>
+
+          {/* Simplified 3-Item Export Menu */}
+          <div ref={exportMenuRef} style={{ position: 'relative' }}>
             <button
               type="button"
-              data-testid="annual-copy-btn"
-              className="gb-btn gb-btn-sm"
+              data-testid="annual-export-btn"
+              className="gb-btn gb-btn-sm gb-btn-primary"
               disabled={actionsDisabled}
-              onClick={() => void handleCopyCurrentPoster()}
+              style={{ height: 26, padding: '0 10px', fontSize: 11.5 }}
+              onClick={() => {
+                setStyleMenuOpen(false);
+                setExportMenuOpen((prev) => !prev);
+              }}
+              aria-expanded={exportMenuOpen}
+              aria-haspopup="menu"
             >
-              {justCopied ? <Check size={13} style={{ color: 'var(--success)' }} /> : <Copy size={13} />}
-              <span>{t('annual_report.ui.copy_image')}</span>
+              {exporting && exporting !== 'copy' ? <RotateCw size={12.5} className="gb-spin" /> : null}
+              <span>
+                {exportProgress
+                  ? `${t('annual_report.ui.export_menu')} ${exportProgress}`
+                  : t('annual_report.ui.export_menu')}
+              </span>
             </button>
 
-            {/* Scenario-Based Export Menu */}
-            <div ref={exportMenuRef} style={{ position: 'relative' }}>
-              <button
-                type="button"
-                data-testid="annual-export-btn"
-                className="gb-btn gb-btn-sm"
-                disabled={actionsDisabled}
-                onClick={() => {
-                  setStyleMenuOpen(false);
-                  setExportMenuOpen((prev) => !prev);
-                }}
-                aria-expanded={exportMenuOpen}
-                aria-haspopup="menu"
+            {exportMenuOpen && (
+              <div
+                role="menu"
+                className="gb-dropdown"
+                style={{ minWidth: 184, right: 0, left: 'auto', zIndex: 60 }}
               >
-                {exporting && exporting !== 'copy' ? <RotateCw size={13} className="gb-spin" /> : <Download size={13} />}
-                <span>
-                  {exportProgress ? `${t('annual_report.ui.export_menu')} ${exportProgress}` : t('annual_report.ui.export_menu')}
-                </span>
-                <ChevronDown size={12} style={{ opacity: 0.7 }} />
-              </button>
-              {exportMenuOpen && (
-                <div role="menu" className="gb-dropdown" style={{ minWidth: 212, zIndex: 60 }}>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="gb-dropdown-item"
-                    onClick={() => void handleExport('story_9_16')}
-                  >
-                    <Smartphone size={13} />
-                    <span>{t('annual_report.ui.export_story_9_16')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="gb-dropdown-item"
-                    onClick={() => void handleExport('card_3_4')}
-                  >
-                    <Square size={13} />
-                    <span>{t('annual_report.ui.export_card_3_4')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="gb-dropdown-item"
-                    onClick={() => void handleExport('summary')}
-                  >
-                    <Download size={13} />
-                    <span>{t('annual_report.ui.export_summary')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="gb-dropdown-item"
-                    onClick={() => void handleExport('long')}
-                  >
-                    <ImageIcon size={13} />
-                    <span>{t('annual_report.ui.export_long')}</span>
-                  </button>
-                  <div className="gb-dropdown-sep" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="gb-dropdown-item"
-                    onClick={() => void handleExport('pdf')}
-                  >
-                    <FileText size={13} />
-                    <span>{t('annual_report.ui.export_pdf')}</span>
-                  </button>
-                </div>
-              )}
-            </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="annual-export-current-png"
+                  className="gb-dropdown-item"
+                  onClick={() => void handleExport('slide')}
+                >
+                  <Download size={13} />
+                  <span>{t('annual_report.ui.export_current_png')}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="annual-export-summary-png"
+                  className="gb-dropdown-item"
+                  onClick={() => void handleExport('summary')}
+                >
+                  <Sparkles size={13} />
+                  <span>{t('annual_report.ui.export_summary')}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="annual-export-long-png"
+                  className="gb-dropdown-item"
+                  onClick={() => void handleExport('long')}
+                >
+                  <ImageIcon size={13} />
+                  <span>{t('annual_report.ui.export_long')}</span>
+                </button>
+                <div className="gb-dropdown-sep" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="annual-export-pdf"
+                  className="gb-dropdown-item"
+                  onClick={() => void handleExport('pdf')}
+                >
+                  <FileText size={13} />
+                  <span>{t('annual_report.ui.export_pdf')}</span>
+                </button>
+              </div>
+            )}
           </div>
-        </div>
 
-        {/* 8-Segment Spoiler-Free Story Progress Bar */}
+          {/* Close Button (Esc / X) */}
+          <button
+            type="button"
+            data-testid="annual-close-btn"
+            className="gb-btn gb-btn-ghost gb-icon-btn"
+            title={locale === 'en' ? 'Close (Esc)' : '关闭 (Esc)'}
+            aria-label={locale === 'en' ? 'Close' : '关闭'}
+            style={{ width: 26, height: 26 }}
+            onClick={onClose}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      </div>
+
+      {/* 8-Segment Spoiler-Free Story Progress Bar */}
+      {hasData && (
         <div
           style={{
-            padding: '0 16px 8px',
+            padding: '0 14px 10px',
             display: 'grid',
             gridTemplateColumns: `repeat(${totalSlides}, 1fr)`,
-            gap: 6,
+            gap: 5,
             flexShrink: 0,
           }}
         >
           {Array.from({ length: totalSlides }, (_, idx) => {
             const slide = slides[idx];
             const slideTitle = slide?.title || '';
-            const active = hasData && idx === slideIdx;
-            const visited = hasData && idx < slideIdx;
+            const activeSeg = hasData && idx === slideIdx;
+            const visitedSeg = hasData && idx < slideIdx;
             return (
               <button
                 key={idx}
@@ -833,229 +907,302 @@ export function AnnualReportModal({
                   title: slideTitle,
                 })}
                 style={{
-                  height: 4.5,
+                  height: 4,
                   border: 'none',
                   borderRadius: 999,
                   padding: 0,
                   cursor: hasData && idx < slides.length ? 'pointer' : 'default',
-                  background: active || visited ? 'var(--blue)' : 'var(--track)',
-                  opacity: active ? 1 : visited ? 0.55 : 0.72,
+                  background: activeSeg || visitedSeg ? 'var(--blue)' : 'var(--track)',
+                  opacity: activeSeg ? 1 : visitedSeg ? 0.5 : 0.72,
                   transition: 'opacity 140ms ease, background-color 140ms ease',
                 }}
               />
             );
           })}
         </div>
+      )}
 
-        {/* Responsive Centered Poster Theater Stage (fits cleanly in 880x580 without clipping) */}
-        <div
-          style={{
-            flex: 1,
-            minHeight: 0,
-            position: 'relative',
-            padding: '8px 16px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 14,
-            overflow: 'hidden',
-            background: `radial-gradient(ellipse 68% 72% at 50% 50%, ${ambientTint} 0%, transparent 72%)`,
-          }}
-        >
-          {!loadingReport && !hasData ? (
-            <div
-              data-testid="annual-empty-state"
-              className="gb-card"
-              style={{
-                maxWidth: 420,
-                padding: '24px 24px',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: 12,
-                textAlign: 'center',
-              }}
-            >
-              <span
-                className="gb-icon-well gb-icon-well--blue"
-                style={{ width: 38, height: 38, borderRadius: 11 }}
-              >
-                <Sparkles size={18} />
-              </span>
-              <div style={{ fontSize: 15.5, fontWeight: 700, color: 'var(--text)' }}>
-                {t('annual_report.ui.empty_title')}
-              </div>
-              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-                {t('annual_report.ui.empty_body')}
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 4 }}>
-                {alternativeYears.slice(0, 2).map((yr) => (
-                  <button
-                    key={yr}
-                    type="button"
-                    className="gb-btn gb-btn-sm gb-btn-primary"
-                    onClick={() => setSelectedYear(String(yr))}
-                  >
-                    {t('annual_report.ui.switch_year', { year: String(yr) })}
-                  </button>
-                ))}
-                {selectedYear !== 'all_time' && (
-                  <button
-                    type="button"
-                    className="gb-btn gb-btn-sm"
-                    onClick={() => setSelectedYear('all_time')}
-                  >
-                    {t('annual_report.ui.switch_all_time')}
-                  </button>
-                )}
-              </div>
+      {/* Full-Height Poster Gallery Stage (Zero Footer!) */}
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          padding: '0 14px 14px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          position: 'relative',
+          overflow: 'hidden',
+        }}
+      >
+        {!loadingReport && !hasData ? (
+          <div
+            data-testid="annual-empty-state"
+            className="gb-card"
+            style={{
+              maxWidth: 360,
+              padding: '24px 22px',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 12,
+              textAlign: 'center',
+            }}
+          >
+            <span className="gb-icon-well gb-icon-well--blue" style={{ width: 38, height: 38, borderRadius: 11 }}>
+              <Sparkles size={18} />
+            </span>
+            <div style={{ fontSize: 15.5, fontWeight: 700, color: 'var(--text)' }}>
+              {t('annual_report.ui.empty_title')}
             </div>
-          ) : (
-            <>
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+              {t('annual_report.ui.empty_body')}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 4 }}>
+              {alternativeYears.slice(0, 2).map((yr) => (
+                <button
+                  key={yr}
+                  type="button"
+                  className="gb-btn gb-btn-sm gb-btn-primary"
+                  onClick={() => setSelectedYear(String(yr))}
+                >
+                  {t('annual_report.ui.switch_year', { year: String(yr) })}
+                </button>
+              ))}
+              {selectedYear !== 'all_time' && (
+                <button
+                  type="button"
+                  className="gb-btn gb-btn-sm"
+                  onClick={() => setSelectedYear('all_time')}
+                >
+                  {t('annual_report.ui.switch_all_time')}
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div
+            data-testid="annual-poster-stage"
+            onMouseEnter={() => setStageHovered(true)}
+            onMouseLeave={() => setStageHovered(false)}
+            style={{
+              height: '100%',
+              maxHeight: '100%',
+              maxWidth: '100%',
+              aspectRatio: '3 / 4',
+              borderRadius: 14,
+              overflow: 'hidden',
+              border: '0.75px solid var(--border-strong)',
+              background: 'var(--subcard)',
+              boxShadow: '0 12px 32px rgba(0, 0, 0, 0.20)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              position: 'relative',
+            }}
+          >
+            {loadingReport || (loadingPreview && !activePreviewDataUrl) ? (
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: 16, textAlign: 'center' }}>
+                <RotateCw size={18} className="gb-spin" style={{ color: 'var(--blue-text)' }} />
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                  {loadingReport ? t('insights.ui.loading') : t('annual_report.ui.rendering_preview')}
+                </span>
+              </div>
+            ) : activePreviewDataUrl ? (
+              <img
+                src={activePreviewDataUrl}
+                alt={t('annual_report.ui.slide_alt', {
+                  index: String(slideIdx + 1),
+                  title: currentSlide?.title || '',
+                })}
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  display: 'block',
+                  objectFit: 'contain',
+                  opacity: loadingPreview ? 0.6 : 1,
+                  transition: 'opacity 140ms ease',
+                  pointerEvents: 'none',
+                }}
+              />
+            ) : (
+              <span style={{ fontSize: 12.5, color: 'var(--text-secondary)', padding: 16, textAlign: 'center' }}>
+                {currentSlide?.title || '—'}
+              </span>
+            )}
+
+            {/* Left / Right Invisible Click Zones */}
+            {showPrevArrow && (
+              <div
+                onClick={() => setSlideIdx((p) => Math.max(0, p - 1))}
+                style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: '22%', cursor: 'pointer', zIndex: 4 }}
+              />
+            )}
+            {showNextArrow && (
+              <div
+                onClick={() => setSlideIdx((p) => Math.min(Math.max(0, slides.length - 1), p + 1))}
+                style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: '22%', cursor: 'pointer', zIndex: 4 }}
+              />
+            )}
+
+            {/* Floating Translucent Circular Edge Navigation Arrows */}
+            {showPrevArrow && (
               <button
                 type="button"
-                className="gb-btn gb-icon-btn"
+                data-testid="annual-prev-btn"
                 aria-label={t('annual_report.ui.prev')}
-                disabled={slideIdx <= 0 || loadingReport}
-                onClick={() => setSlideIdx((p) => Math.max(0, p - 1))}
-                style={{ width: 34, height: 34, borderRadius: 999, flexShrink: 0 }}
-              >
-                <ChevronLeft size={16} />
-              </button>
-
-              <div
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSlideIdx((p) => Math.max(0, p - 1));
+                }}
                 style={{
-                  flex: 1,
-                  minWidth: 0,
-                  height: '100%',
+                  position: 'absolute',
+                  left: 10,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  width: 34,
+                  height: 34,
+                  borderRadius: '50%',
+                  border: '0.75px solid rgba(255,255,255,0.28)',
+                  background: isDark ? 'rgba(20, 23, 30, 0.72)' : 'rgba(255, 255, 255, 0.84)',
+                  color: isDark ? '#f8fafc' : '#0f172a',
+                  backdropFilter: 'blur(12px)',
+                  boxShadow: '0 4px 14px rgba(0, 0, 0, 0.16)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  overflow: 'hidden',
+                  cursor: 'pointer',
+                  opacity: stageHovered ? 0.94 : 0.30,
+                  transition: 'opacity 150ms ease',
+                  zIndex: 6,
                 }}
               >
-                <div
-                  data-testid="annual-poster-stage"
-                  style={{
-                    height: '100%',
-                    maxHeight: '100%',
-                    maxWidth: '100%',
-                    aspectRatio: aspect === '9:16' ? '9 / 16' : '3 / 4',
-                    borderRadius: 16,
-                    overflow: 'hidden',
-                    border: '1px solid var(--border-strong)',
-                    background: 'var(--subcard)',
-                    boxShadow: '0 14px 36px rgba(0, 0, 0, 0.22)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    position: 'relative',
-                  }}
-                >
-                  {loadingReport || (loadingPreview && !activePreviewDataUrl) ? (
-                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: 16, textAlign: 'center' }}>
-                      <RotateCw size={18} className="gb-spin" style={{ color: 'var(--blue-text)' }} />
-                      <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                        {loadingReport ? t('insights.ui.loading') : t('annual_report.ui.rendering_preview')}
-                      </span>
-                    </div>
-                  ) : activePreviewDataUrl ? (
-                    <img
-                      src={activePreviewDataUrl}
-                      alt={t('annual_report.ui.slide_alt', {
-                        index: String(slideIdx + 1),
-                        title: currentSlide?.title || '',
-                      })}
-                      style={{
-                        width: '100%',
-                        height: '100%',
-                        display: 'block',
-                        objectFit: 'contain',
-                        opacity: loadingPreview ? 0.6 : 1,
-                        transition: 'opacity 140ms ease',
-                      }}
-                    />
-                  ) : (
-                    <span style={{ fontSize: 12.5, color: 'var(--text-secondary)', padding: 16, textAlign: 'center' }}>
-                      {currentSlide?.title || '—'}
-                    </span>
-                  )}
-                </div>
-              </div>
+                <ChevronLeft size={16} />
+              </button>
+            )}
 
+            {showNextArrow && (
               <button
                 type="button"
-                className="gb-btn gb-icon-btn"
+                data-testid="annual-next-btn"
                 aria-label={t('annual_report.ui.next')}
-                disabled={slideIdx >= slides.length - 1 || loadingReport}
-                onClick={() => setSlideIdx((p) => Math.min(Math.max(0, slides.length - 1), p + 1))}
-                style={{ width: 34, height: 34, borderRadius: 999, flexShrink: 0 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSlideIdx((p) => Math.min(Math.max(0, slides.length - 1), p + 1));
+                }}
+                style={{
+                  position: 'absolute',
+                  right: 10,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  width: 34,
+                  height: 34,
+                  borderRadius: '50%',
+                  border: '0.75px solid rgba(255,255,255,0.28)',
+                  background: isDark ? 'rgba(20, 23, 30, 0.72)' : 'rgba(255, 255, 255, 0.84)',
+                  color: isDark ? '#f8fafc' : '#0f172a',
+                  backdropFilter: 'blur(12px)',
+                  boxShadow: '0 4px 14px rgba(0, 0, 0, 0.16)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  opacity: stageHovered ? 0.94 : 0.30,
+                  transition: 'opacity 150ms ease',
+                  zIndex: 6,
+                }}
               >
                 <ChevronRight size={16} />
               </button>
-            </>
-          )}
-        </div>
-
-        {/* Fixed Global Footer */}
-        <div
-          data-testid="annual-modal-footer"
-          style={{
-            padding: '10px 16px',
-            borderTop: '0.5px solid var(--divider)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 10,
-            flexShrink: 0,
-          }}
-        >
-          <span
-            style={{
-              fontSize: 11.5,
-              color: 'var(--text-tertiary)',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-              minWidth: 0,
-            }}
-          >
-            {loadingPreview ? t('annual_report.ui.rendering_preview') : t('annual_report.ui.privacy_hint')}
-          </span>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-            {hasData && slides.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  className="gb-btn gb-btn-sm"
-                  disabled={slideIdx <= 0}
-                  onClick={() => setSlideIdx((p) => Math.max(0, p - 1))}
-                >
-                  <ChevronLeft size={13.5} />
-                  <span>{t('annual_report.ui.prev')}</span>
-                </button>
-                <button
-                  type="button"
-                  className="gb-btn gb-btn-sm"
-                  disabled={slideIdx >= slides.length - 1}
-                  onClick={() => setSlideIdx((p) => Math.min(Math.max(0, slides.length - 1), p + 1))}
-                >
-                  <span>{t('annual_report.ui.next')}</span>
-                  <ChevronRight size={13.5} />
-                </button>
-              </>
             )}
-            <button
-              type="button"
-              data-testid="annual-done-btn"
-              className="gb-btn gb-btn-sm gb-btn-primary"
-              onClick={onClose}
-            >
-              <span>{t('pricing_sheet.done')}</span>
-            </button>
+
+            {/* Floating Bottom Toast (Zero Permanent Footer) */}
+            {toastState && (
+              <div
+                role="status"
+                data-testid="annual-floating-toast"
+                style={{
+                  position: 'absolute',
+                  bottom: 16,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  background: toastState.isError
+                    ? 'rgba(220, 38, 38, 0.94)'
+                    : isDark
+                    ? 'rgba(248, 250, 252, 0.94)'
+                    : 'rgba(15, 23, 42, 0.90)',
+                  color: toastState.isError ? '#ffffff' : isDark ? '#0f172a' : '#ffffff',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  padding: '7px 14px',
+                  borderRadius: 999,
+                  boxShadow: '0 8px 24px rgba(0, 0, 0, 0.24)',
+                  whiteSpace: 'nowrap',
+                  maxWidth: '90%',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  pointerEvents: 'none',
+                  zIndex: 20,
+                }}
+              >
+                {toastState.text}
+              </div>
+            )}
           </div>
-        </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Fallback narrow 3:4 vertical gallery modal used when running outside the Tauri multi-window desktop runtime
+ * (e.g. browser preview / Playwright UI smoke checks). Desktop runtime opens the standalone `annual` window.
+ */
+export function AnnualReportModal({
+  open,
+  initialYear,
+  availableYears,
+  accountId,
+  environmentId,
+  scopeLabel,
+  onClose,
+}: ModalProps) {
+  const { t, locale, isDark } = useAppShell();
+  const dismissSubmenuRef = useRef<(() => boolean) | null>(null);
+  const handleModalClose = useCallback(() => {
+    if (dismissSubmenuRef.current?.()) {
+      return;
+    }
+    onClose();
+  }, [onClose]);
+  if (!open) return null;
+
+  const modalNode = (
+    <Modal
+      open={open}
+      onClose={handleModalClose}
+      maxWidth={418}
+      ariaLabelledBy="gb-annual-report-title"
+    >
+      <span id="gb-annual-report-title" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
+        {t('annual_report.ui.window_title')}
+      </span>
+      <div style={{ width: '100%', height: 'min(590px, calc(100vh - 28px))', overflow: 'hidden' }}>
+        <AnnualReportGallery
+          active={open}
+          initialYear={initialYear}
+          availableYears={availableYears}
+          accountId={accountId}
+          environmentId={environmentId}
+          scopeLabel={scopeLabel}
+          locale={locale}
+          isDark={isDark}
+          t={t}
+          standalone={false}
+          dismissSubmenuRef={dismissSubmenuRef}
+          onClose={onClose}
+        />
       </div>
     </Modal>
   );

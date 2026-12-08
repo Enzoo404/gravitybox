@@ -1270,15 +1270,15 @@ private final class InsightKeyTakeawayStripView: NSView {
         textLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         textLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let row = horizontal([iconView, textLabel], spacing: 7)
-        row.alignment = .top
+        let row = horizontal([iconView, textLabel], spacing: 6)
+        row.alignment = .centerY
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            row.topAnchor.constraint(equalTo: topAnchor, constant: 7),
-            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7)
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2)
         ])
     }
 
@@ -1287,40 +1287,20 @@ private final class InsightKeyTakeawayStripView: NSView {
     func configure(title: String, detail: String) {
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let d = detail.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty || !d.isEmpty else {
+        let line = !d.isEmpty ? d : t
+        guard !line.isEmpty else {
             isHidden = true
             return
         }
-        let attr = NSMutableAttributedString()
-        if !t.isEmpty {
-            attr.append(NSAttributedString(string: t, attributes: [
-                .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
-                .foregroundColor: NSColor.labelColor
-            ]))
-        }
-        if !t.isEmpty && !d.isEmpty {
-            attr.append(NSAttributedString(string: " · ", attributes: [
-                .font: NSFont.systemFont(ofSize: 11.5, weight: .regular),
-                .foregroundColor: Design.secondary
-            ]))
-        }
-        if !d.isEmpty {
-            attr.append(NSAttributedString(string: d, attributes: [
-                .font: NSFont.systemFont(ofSize: 11.5, weight: .regular),
-                .foregroundColor: Design.secondary
-            ]))
-        }
-        textLabel.attributedStringValue = attr
+        textLabel.attributedStringValue = NSAttributedString(string: line, attributes: [
+            .font: NSFont.systemFont(ofSize: 12, weight: .regular),
+            .foregroundColor: Design.secondary
+        ])
         isHidden = false
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 9, yRadius: 9)
-        Design.subcard.setFill()
-        path.fill()
-        accent.withAlphaComponent(0.18).setStroke()
-        path.lineWidth = 0.75
-        path.stroke()
+        // Frameless Apple Health/Stocks inline storyline: no inner capsule border or fill inside card
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -1565,11 +1545,6 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         let titleRow = horizontal(titleItems, spacing: 6)
         titleRow.alignment = .centerY
 
-        let subtitleLbl = text(card["subtitle"] as? String ?? "", size: 11.5, color: Design.secondary)
-        subtitleLbl.lineBreakMode = .byTruncatingTail
-        subtitleLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let titleCol = vertical([titleRow, subtitleLbl], spacing: 2)
-
         let cpBtn = DesignButton(
             title: L10n.t("insights.ui.export.copy_card", fallback: "复制卡片图片"),
             target: self,
@@ -1596,11 +1571,11 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
 
         let headerActions = horizontal([cpBtn, exportButton], spacing: 8)
         headerActions.alignment = .centerY
-        let headerRow = horizontal([titleCol, flexibleSpace(), headerActions], spacing: 12)
+        let headerRow = horizontal([titleRow, flexibleSpace(), headerActions], spacing: 12)
         headerRow.alignment = .centerY
 
-        // 2. Scrollable Body: Single Unified Focal Hero Canvas inside SheetFeatheredScrollView
-        let heroContent = vertical([], spacing: 9)
+        // 2. Body: Single Unified Focal Hero Canvas (fits 880x580 cleanly without scrolling)
+        let heroContent = vertical([], spacing: 8)
         heroContent.detachesHiddenViews = true
 
         kpiValueLabel.font = cardId == "dev_profile"
@@ -1647,15 +1622,15 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         heroContent.setCustomSpacing(6, after: chartLegendRow)
 
         chartView.translatesAutoresizingMaskIntoConstraints = false
-        chartView.heightAnchor.constraint(equalToConstant: cardId == "dev_profile" ? 192 : 190).isActive = true
+        chartView.heightAnchor.constraint(equalToConstant: cardId == "dev_profile" ? 186 : 184).isActive = true
         chartView.onHoverChanged = { [weak self] payload in
             self?.handleHover(payload)
         }
         heroContent.addArrangedSubview(chartView)
         fillWidth(chartView, in: heroContent)
 
-        // Optional compact contextual note (handoffs / partial pricing / multi-account / modifiers)
-        contextNoteLabel.maximumNumberOfLines = 2
+        // Optional compact single-line contextual note (anomaly / handoffs / modifiers)
+        contextNoteLabel.maximumNumberOfLines = 1
         contextNoteLabel.lineBreakMode = .byTruncatingTail
         contextNoteLabel.isHidden = true
         heroContent.addArrangedSubview(contextNoteLabel)
@@ -1691,7 +1666,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         heroBox.shadow = Design.cardShadow()
         heroBox.translatesAutoresizingMaskIntoConstraints = false
         heroBox.addSubview(heroContent)
-        pin(heroContent, to: heroBox, inset: 15)
+        pin(heroContent, to: heroBox, inset: 14)
 
         let scrollBody = SheetFeatheredScrollView(topFadeHeight: 8, bottomFadeHeight: 12, rampDistance: 10)
         scrollBody.translatesAutoresizingMaskIntoConstraints = false
@@ -1730,12 +1705,12 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         NSLayoutConstraint.activate([
             headerRow.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 20),
             headerRow.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -20),
-            headerRow.topAnchor.constraint(equalTo: surface.topAnchor, constant: 16),
+            headerRow.topAnchor.constraint(equalTo: surface.topAnchor, constant: 14),
 
             scrollBody.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 20),
             scrollBody.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -20),
-            scrollBody.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 12),
-            scrollBody.bottomAnchor.constraint(equalTo: footerSep.topAnchor, constant: -10),
+            scrollBody.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 10),
+            scrollBody.bottomAnchor.constraint(equalTo: footerSep.topAnchor, constant: -9),
 
             footerSep.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 20),
             footerSep.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -20),
@@ -1766,7 +1741,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
     }
 
     private func defaultFooterNote() -> String {
-        L10n.t("insights.ui.detail.footer_note", fallback: "基于本地数据核算，零云端上报")
+        L10n.t("insights.ui.detail.footer_note", fallback: "基于本地账本核算")
     }
 
     private func applyHeroDisplay(primary: String, pill: String?, tint: NSColor) {
@@ -1811,7 +1786,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         }
         let bodyText = L10n.t(
             infoKey,
-            fallback: L10n.t("insights.ui.detail.footer_note", fallback: "基于本地数据核算，零云端上报")
+            fallback: L10n.t("insights.ui.detail.footer_note", fallback: "基于本地账本核算")
         )
         let titleLbl = text(L10n.t("insights.ui.info.a11y", fallback: "核算口径说明"), size: 12, weight: .semibold)
         let bodyLbl = text(bodyText, size: 11.5, color: Design.secondary, wrap: true)
@@ -2128,7 +2103,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                 let valid = intVal(data, "valid_cycle_count")
                 restingHero = ("\(valid) / 2", L10n.t("insights.quota_value.cycles_unit", fallback: "个周期"), Design.GlassIconTone.amber.color)
                 applyHeroDisplay(primary: restingHero.primary, pill: restingHero.pill, tint: restingHero.tint)
-                setChartLegend(nil, fallbackText: L10n.t("insights.ui.detail.footer_note", fallback: "基于本地数据核算，零云端上报"))
+                setChartLegend(nil, fallbackText: L10n.t("insights.ui.detail.footer_note", fallback: "基于本地账本核算"))
 
                 var previewLine: String? = nil
                 if let preview = data["preview_point"] as? [String: Any] {
@@ -2464,15 +2439,6 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         case "coding_rhythm":
             restingHero = (basePrimary, baseBadge.isEmpty ? basePill : baseBadge, accent)
             applyHeroDisplay(primary: restingHero.primary, pill: restingHero.pill, tint: restingHero.tint)
-            let wdPct = intVal(data, "weekday_share_pct")
-            let wePct = intVal(data, "weekend_share_pct")
-            if wdPct + wePct > 0 {
-                setContextNote(L10n.t(
-                    "insights.ui.chart.weekday_vs_weekend",
-                    ["weekday": "\(wdPct)", "weekend": "\(wePct)"],
-                    fallback: "工作日 \(wdPct)% · 周末 \(wePct)%"
-                ))
-            }
 
             if subModeIndex == 2 {
                 let rawDaily = data["daily"] as? [[String: Any]] ?? []

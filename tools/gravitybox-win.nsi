@@ -49,6 +49,9 @@ BrandingText "${APP_NAME} ${APP_VERSION} (${APP_ARCH})"
 !include "LogicLib.nsh"
 !include "x64.nsh"
 
+Var GB_AUTO_LAUNCH
+Var GB_WAIT_UNLOCK
+
 !define MUI_ABORTWARNING
 !define MUI_ICON "${APP_ICON}"
 !define MUI_UNICON "${APP_ICON}"
@@ -220,6 +223,8 @@ FunctionEnd
 !macroend
 
 Function .onInit
+  StrCpy $GB_AUTO_LAUNCH "0"
+  StrCpy $GB_WAIT_UNLOCK "0"
   ${IfNot} ${RunningX64}
 !ifdef IsNativeARM64
     ${IfNot} ${IsNativeARM64}
@@ -231,6 +236,23 @@ Function .onInit
     Abort
 !endif
   ${EndIf}
+
+  ; 静默应用内升级参数：仅在 /S 静默模式下生效；/LAUNCH 仅允许执行固定字面量 "$INSTDIR\${APP_EXE}" --post-update。
+  ${If} ${Silent}
+    ${GetParameters} $R0
+    ClearErrors
+    ${GetOptions} $R0 "/LAUNCH" $R1
+    ${IfNot} ${Errors}
+      StrCpy $GB_AUTO_LAUNCH "1"
+    ${EndIf}
+    ClearErrors
+    ${GetOptions} $R0 "/WAITPID=" $R1
+    ${IfNot} ${Errors}
+      ${If} $R1 != ""
+        StrCpy $GB_WAIT_UNLOCK "1"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 VIProductVersion "${APP_VI_VERSION}"
@@ -241,11 +263,76 @@ VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=${LANG_ENGLISH} "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey /LANG=${LANG_ENGLISH} "LegalCopyright" "MIT License"
 
+!macro WriteSilentUpdateResult STATUS
+  ${If} $GB_AUTO_LAUNCH == "1"
+    CreateDirectory "$APPDATA\${APP_NAME}"
+    ClearErrors
+    FileOpen $0 "$APPDATA\${APP_NAME}\update-last-result.json" w
+    ${IfNot} ${Errors}
+      FileWrite $0 '{"status":"${STATUS}","targetVersion":"${APP_VERSION}"}$\r$\n'
+      FileClose $0
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro RelaunchAppIfAutoLaunch
+  ${If} $GB_AUTO_LAUNCH == "1"
+  ${AndIf} ${FileExists} "$INSTDIR\${APP_EXE}"
+  ${AndIf} ${FileExists} "$INSTDIR\resources\core\dist\main.js"
+    Exec '"$INSTDIR\${APP_EXE}" --post-update'
+  ${EndIf}
+!macroend
+
+!macro WaitForAppUnlockIfSilent
+  ${If} $GB_WAIT_UNLOCK == "1"
+    StrCpy $R5 "0"
+    ${DoWhile} $R5 < 60
+      StrCpy $R6 "0"
+      ${If} ${FileExists} "$INSTDIR\${APP_EXE}"
+        ClearErrors
+        FileOpen $0 "$INSTDIR\${APP_EXE}" a
+        ${If} ${Errors}
+          StrCpy $R6 "1"
+        ${Else}
+          FileClose $0
+        ${EndIf}
+      ${EndIf}
+      ${If} $R6 == "0"
+      ${AndIf} ${FileExists} "$INSTDIR\resources\runtime\node.exe"
+        ClearErrors
+        FileOpen $0 "$INSTDIR\resources\runtime\node.exe" a
+        ${If} ${Errors}
+          StrCpy $R6 "1"
+        ${Else}
+          FileClose $0
+        ${EndIf}
+      ${EndIf}
+      ${If} $R6 == "0"
+      ${AndIf} ${FileExists} "$INSTDIR\resources\gravitybox-win-helper.exe"
+        ClearErrors
+        FileOpen $0 "$INSTDIR\resources\gravitybox-win-helper.exe" a
+        ${If} ${Errors}
+          StrCpy $R6 "1"
+        ${Else}
+          FileClose $0
+        ${EndIf}
+      ${EndIf}
+      ${If} $R6 == "0"
+        ${ExitDo}
+      ${EndIf}
+      Sleep 250
+      IntOp $R5 $R5 + 1
+    ${Loop}
+  ${EndIf}
+!macroend
+
 !macro EnsureAppNotLocked
   ${If} ${FileExists} "$INSTDIR\${APP_EXE}"
     ClearErrors
     FileOpen $0 "$INSTDIR\${APP_EXE}" a
     ${If} ${Errors}
+      !insertmacro WriteSilentUpdateResult "locked"
+      !insertmacro RelaunchAppIfAutoLaunch
       MessageBox MB_OK|MB_ICONSTOP "$(ERR_AppRunning)" /SD IDOK
       Abort
     ${EndIf}
@@ -255,6 +342,8 @@ VIAddVersionKey /LANG=${LANG_ENGLISH} "LegalCopyright" "MIT License"
     ClearErrors
     FileOpen $0 "$INSTDIR\resources\runtime\node.exe" a
     ${If} ${Errors}
+      !insertmacro WriteSilentUpdateResult "locked"
+      !insertmacro RelaunchAppIfAutoLaunch
       MessageBox MB_OK|MB_ICONSTOP "$(ERR_AppRunning)" /SD IDOK
       Abort
     ${EndIf}
@@ -264,6 +353,8 @@ VIAddVersionKey /LANG=${LANG_ENGLISH} "LegalCopyright" "MIT License"
     ClearErrors
     FileOpen $0 "$INSTDIR\resources\gravitybox-win-helper.exe" a
     ${If} ${Errors}
+      !insertmacro WriteSilentUpdateResult "locked"
+      !insertmacro RelaunchAppIfAutoLaunch
       MessageBox MB_OK|MB_ICONSTOP "$(ERR_AppRunning)" /SD IDOK
       Abort
     ${EndIf}
@@ -289,6 +380,9 @@ Section "$(SEC_CoreTitle)" SecCore
 
   ; P0-01: Refuse non-empty non-GravityBox target directories (also guards silent /S /D=... installs)
   !insertmacro EnsureSafeInstallDir
+
+  ; Silent in-app upgrade: wait up to 15s for the exiting GravityBox/Node processes to release file locks
+  !insertmacro WaitForAppUnlockIfSilent
 
   ; Block overwrite while GravityBox or its bundled Node backend is still running
   !insertmacro EnsureAppNotLocked
@@ -373,10 +467,13 @@ Section "$(SEC_CoreTitle)" SecCore
       ${AndIf} ${FileExists} "$INSTDIR\${APP_EXE}"
       ${AndIf} ${FileExists} "$INSTDIR\resources\core\dist\main.js"
         RMDir /r "$INSTDIR\.gb-upgrade-backup"
+        !insertmacro WriteSilentUpdateResult "rolled_back"
+        !insertmacro RelaunchAppIfAutoLaunch
         MessageBox MB_OK|MB_ICONSTOP "$(ERR_UpgradeRolledBack)" /SD IDOK
         Abort "$(ERR_UpgradeRolledBack)"
       ${Else}
         !insertmacro WriteBackupRecoveryMarker
+        !insertmacro WriteSilentUpdateResult "rollback_failed"
         MessageBox MB_OK|MB_ICONSTOP "$(ERR_UpgradeRollbackFailed)" /SD IDOK
         Abort "$(ERR_UpgradeRollbackFailed)"
       ${EndIf}
@@ -517,10 +614,13 @@ Section "$(SEC_CoreTitle)" SecCore
       ${AndIf} ${FileExists} "$INSTDIR\${APP_EXE}"
       ${AndIf} ${FileExists} "$INSTDIR\resources\core\dist\main.js"
         RMDir /r "$INSTDIR\.gb-upgrade-backup"
+        !insertmacro WriteSilentUpdateResult "rolled_back"
+        !insertmacro RelaunchAppIfAutoLaunch
         MessageBox MB_OK|MB_ICONSTOP "$(ERR_UpgradeRolledBack)" /SD IDOK
         Abort "$(ERR_UpgradeRolledBack)"
       ${Else}
         !insertmacro WriteBackupRecoveryMarker
+        !insertmacro WriteSilentUpdateResult "rollback_failed"
         MessageBox MB_OK|MB_ICONSTOP "$(ERR_UpgradeRollbackFailed)" /SD IDOK
         Abort "$(ERR_UpgradeRollbackFailed)"
       ${EndIf}
@@ -572,10 +672,13 @@ Section "$(SEC_CoreTitle)" SecCore
       ${AndIf} ${FileExists} "$INSTDIR\${APP_EXE}"
       ${AndIf} ${FileExists} "$INSTDIR\resources\core\dist\main.js"
         RMDir /r "$INSTDIR\.gb-upgrade-backup"
+        !insertmacro WriteSilentUpdateResult "rolled_back"
+        !insertmacro RelaunchAppIfAutoLaunch
         MessageBox MB_OK|MB_ICONSTOP "$(ERR_UpgradeRolledBack)" /SD IDOK
         Abort "$(ERR_UpgradeRolledBack)"
       ${Else}
         !insertmacro WriteBackupRecoveryMarker
+        !insertmacro WriteSilentUpdateResult "rollback_failed"
         MessageBox MB_OK|MB_ICONSTOP "$(ERR_UpgradeRollbackFailed)" /SD IDOK
         Abort "$(ERR_UpgradeRollbackFailed)"
       ${EndIf}
@@ -618,6 +721,9 @@ Section "$(SEC_CoreTitle)" SecCore
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKCU "${REG_UNINSTALL_KEY}" "EstimatedSize" "$0"
+
+  !insertmacro WriteSilentUpdateResult "ok"
+  !insertmacro RelaunchAppIfAutoLaunch
 SectionEnd
 
 Section "$(SEC_StartMenuTitle)" SecStartMenu

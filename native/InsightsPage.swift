@@ -1569,6 +1569,13 @@ final class InsightsPage: NSObject {
     @objc func openAnnualReport() {
         guard let parentWindow = app.window, parentWindow.activeSheetWindow == nil else { return }
         markSeasonalReportSeen()
+        if let existing = annualSheet {
+            if existing.accountId == selectedAccountId && existing.environmentId == selectedEnvironmentId {
+                existing.focusExistingWindow()
+                return
+            }
+            existing.dismissSheet()
+        }
         let meta = latestReport?["meta"] as? [String: Any]
         let availableYears = (meta?["available_years"] as? [NSNumber])?.map(\.intValue) ?? []
         let initialYear: Int? = isSeasonalWindow() ? seasonalReportYear : availableYears.first

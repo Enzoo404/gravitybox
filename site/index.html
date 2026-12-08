@@ -1,0 +1,538 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="referrer" content="no-referrer" />
+  <title>支持 GravityBox · Support GravityBox</title>
+  <meta name="description" content="GravityBox is a free, local-first, MIT open-source companion for Google Antigravity." />
+  <link rel="icon" type="image/png" href="/icon.png" />
+  <style>
+    :root {
+      --bg: #f5f5f7;
+      --surface: #ffffff;
+      --surface-subtle: #f5f5f7;
+      --border: rgba(0, 0, 0, 0.08);
+      --border-strong: rgba(0, 0, 0, 0.14);
+      --text: #1d1d1f;
+      --text-secondary: #6e6e73;
+      --text-tertiary: #86868b;
+      --accent: #0071e3;
+      --accent-hover: #0077ed;
+      --accent-fg: #ffffff;
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 12px 32px rgba(0, 0, 0, 0.06);
+      --radius-card: 20px;
+      --radius-inner: 14px;
+      --radius-btn: 980px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b0c0e;
+        --surface: #16181d;
+        --surface-subtle: #1e2128;
+        --border: rgba(255, 255, 255, 0.09);
+        --border-strong: rgba(255, 255, 255, 0.16);
+        --text: #f5f5f7;
+        --text-secondary: #a1a1a6;
+        --text-tertiary: #787880;
+        --accent: #0a84ff;
+        --accent-hover: #2492ff;
+        --accent-fg: #ffffff;
+        --shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 16px 40px rgba(0, 0, 0, 0.42);
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
+        "PingFang SC", "Hiragino Sans GB", "Segoe UI", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      line-height: 1.6;
+    }
+
+    body {
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 18px 36px;
+    }
+
+    .shell {
+      width: 100%;
+      max-width: 540px;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+      padding: 0 4px;
+    }
+
+    .back-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--text-secondary);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 500;
+      transition: color 0.15s ease;
+    }
+
+    .back-link:hover {
+      color: var(--text);
+    }
+
+    .lang-switch {
+      display: inline-flex;
+      padding: 3px;
+      border-radius: 980px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    .lang-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--text-secondary);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 4px 11px;
+      border-radius: 980px;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .lang-btn[aria-pressed="true"] {
+      background: var(--surface-subtle);
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-card);
+      box-shadow: var(--shadow);
+      padding: 32px 28px 28px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 22px;
+    }
+
+    .brand-icon {
+      width: 52px;
+      height: 52px;
+      border-radius: 13px;
+      display: block;
+      flex-shrink: 0;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+    }
+
+    .brand-text h1 {
+      margin: 0;
+      font-size: 21px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+    }
+
+    .brand-text p {
+      margin: 3px 0 0;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+    }
+
+    .section {
+      padding: 18px;
+      border-radius: var(--radius-inner);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+    }
+
+    .section + .section {
+      margin-top: 14px;
+    }
+
+    .section-title {
+      margin: 0 0 6px;
+      font-size: 14.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .section-desc {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+      line-height: 1.65;
+    }
+
+    .section-desc code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 8px 16px;
+      border-radius: var(--radius-btn);
+      font-size: 13.5px;
+      font-weight: 560;
+      text-decoration: none;
+      transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .btn:active {
+      transform: scale(0.98);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-fg);
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+    }
+
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+    }
+
+    .btn-secondary:hover {
+      border-color: var(--text-tertiary);
+    }
+
+    .qr-wrap {
+      margin-top: 20px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+    }
+
+    .qr-card {
+      width: 264px;
+      background: #ffffff;
+      border-radius: 22px;
+      border: 1px solid rgba(0, 0, 0, 0.08);
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04), 0 12px 28px rgba(0, 0, 0, 0.07);
+      overflow: hidden;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .qr-card {
+        border-color: rgba(255, 255, 255, 0.14);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06);
+      }
+    }
+
+    .qr-stage {
+      padding: 24px 24px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #ffffff;
+    }
+
+    .qr-img {
+      width: 212px;
+      height: 212px;
+      object-fit: contain;
+      display: block;
+    }
+
+    .qr-footer {
+      background: #fafafa;
+      border-top: 1px solid rgba(0, 0, 0, 0.06);
+      padding: 12px 16px 13px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+    }
+
+    .qr-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: #1d1d1f;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .qr-wechat-icon {
+      color: #07c160;
+      flex-shrink: 0;
+    }
+
+    .qr-hint {
+      margin: 0;
+      font-size: 11.5px;
+      color: #86868b;
+    }
+
+    .footnote {
+      margin-top: 18px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-tertiary);
+    }
+
+    .footnote a {
+      color: var(--text-secondary);
+      text-decoration: none;
+    }
+
+    .footnote a:hover {
+      color: var(--text);
+      text-decoration: underline;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    @media (max-width: 480px) {
+      body {
+        padding: 18px 14px 28px;
+        justify-content: flex-start;
+      }
+
+      .card {
+        padding: 24px 20px 22px;
+      }
+
+      .brand-text p {
+        font-size: 13px;
+      }
+
+      .qr-card {
+        width: 248px;
+      }
+
+      .qr-img {
+        width: 196px;
+        height: 196px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <nav class="topbar" aria-label="Navigation">
+      <a class="back-link" href="https://github.com/Enzoo404/gravitybox" target="_blank" rel="noopener noreferrer">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+          <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+        </svg>
+        <span>Enzoo404/gravitybox</span>
+      </a>
+      <div class="lang-switch" role="group" aria-label="Language">
+        <button type="button" class="lang-btn" data-lang-btn="zh" aria-pressed="true">中文</button>
+        <button type="button" class="lang-btn" data-lang-btn="en" aria-pressed="false">EN</button>
+      </div>
+    </nav>
+
+    <article class="card">
+      <header class="brand">
+        <img class="brand-icon" src="/icon.png" alt="GravityBox" width="52" height="52" />
+        <div class="brand-text">
+          <h1>GravityBox</h1>
+          <p data-view="zh">Google Antigravity 免费开源伴侣工具箱</p>
+          <p data-view="en" hidden>Free, open-source companion for Google Antigravity</p>
+        </div>
+      </header>
+
+      <!-- 中文视图 -->
+      <div data-view="zh">
+        <section class="section">
+          <h2 class="section-title">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.751.751 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z"/>
+            </svg>
+            <span>最好的支持，是点一颗 GitHub Star</span>
+          </h2>
+          <p class="section-desc">
+            GravityBox 基于 MIT 协议完全免费开源，无付费功能、无广告、无遥测。如果它对你有所帮助，欢迎点一颗 Star，或分享给同用 Antigravity 的朋友。
+          </p>
+          <div class="actions">
+            <a class="btn btn-primary" href="https://github.com/Enzoo404/gravitybox" target="_blank" rel="noopener noreferrer">
+              前往 GitHub 点 Star
+            </a>
+            <a class="btn btn-secondary" href="https://github.com/Enzoo404/gravitybox/issues" target="_blank" rel="noopener noreferrer">
+              提交建议与反馈
+            </a>
+          </div>
+        </section>
+
+        <section class="section">
+          <h2 class="section-title">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M7.655 14.916v-.001h-.002l-.006-.003-.018-.01a22.066 22.066 0 0 1-3.744-2.584C2.045 10.731 0 8.35 0 5.5 0 2.836 2.086 1 4.25 1 5.797 1 7.153 1.802 8 3.02 8.847 1.802 10.203 1 11.75 1 13.914 1 16 2.836 16 5.5c0 2.85-2.045 5.231-3.885 6.818a22.066 22.066 0 0 1-3.744 2.584l-.018.01-.006.003h-.002a.739.739 0 0 1-.69 0Z"/>
+            </svg>
+            <span>请作者喝杯咖啡（完全自愿）</span>
+          </h2>
+          <p class="section-desc">
+            赞赏纯属自愿，不与任何功能或售后绑定。赞赏将用于持续跟进上游版本适配所需的 Token 消耗与日常维护成本。
+          </p>
+          <div class="qr-wrap">
+            <div class="qr-card">
+              <div class="qr-stage">
+                <img class="qr-img" src="/wechat-reward.png" alt="微信赞赏码" width="212" height="212" />
+              </div>
+              <div class="qr-footer">
+                <span class="qr-label">
+                  <svg class="qr-wechat-icon" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M8.691 2.188C3.891 2.188 0 5.476 0 9.53c0 2.212 1.17 4.203 3.002 5.55a.59.59 0 0 1 .213.665l-.39 1.48c-.019.07-.048.141-.048.213 0 .163.13.295.29.295a.326.326 0 0 0 .167-.054l1.903-1.114a.864.864 0 0 1 .717-.098 10.16 10.16 0 0 0 2.837.403c.276 0 .543-.027.811-.05-.857-2.578.157-4.972 1.932-6.446 1.703-1.415 3.882-1.98 5.853-1.838-.576-3.583-4.196-6.348-8.596-6.348zM5.785 5.991c.642 0 1.162.529 1.162 1.18a1.17 1.17 0 0 1-1.162 1.178A1.17 1.17 0 0 1 4.623 7.17c0-.651.52-1.18 1.162-1.18zm5.813 0c.642 0 1.162.529 1.162 1.18a1.17 1.17 0 0 1-1.162 1.178 1.17 1.17 0 0 1-1.162-1.178c0-.651.52-1.18 1.162-1.18zm5.34 2.867c-1.797-.052-3.746.512-5.28 1.786-1.72 1.428-2.687 3.72-1.78 6.22.942 2.453 3.666 4.229 6.884 4.229.826 0 1.622-.12 2.361-.336a.722.722 0 0 1 .598.082l1.584.926a.272.272 0 0 0 .14.047c.134 0 .24-.111.24-.247 0-.06-.023-.12-.038-.177l-.327-1.233a.582.582 0 0 1-.023-.156.49.49 0 0 1 .201-.398C23.024 18.48 24 16.82 24 14.98c0-3.21-2.931-5.837-6.656-6.088V8.89c-.135-.01-.27-.027-.407-.03zm-2.53 3.274c.535 0 .969.44.969.982a.976.976 0 0 1-.969.983.976.976 0 0 1-.969-.983c0-.542.434-.982.97-.982zm4.844 0c.535 0 .969.44.969.982a.976.976 0 0 1-.969.983.976.976 0 0 1-.969-.983c0-.542.434-.982.969-.982z"/>
+                  </svg>
+                  <span>微信扫一扫赞赏</span>
+                </span>
+                <p class="qr-hint">感谢你的每一份支持与鼓励</p>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- English View -->
+      <div data-view="en" hidden>
+        <section class="section">
+          <h2 class="section-title">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.751.751 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z"/>
+            </svg>
+            <span>Support GravityBox</span>
+          </h2>
+          <p class="section-desc">
+            GravityBox is 100% free, local-first, and open source under the MIT License—with zero telemetry and no paywalled features. The best way to support ongoing maintenance is to star the repository or share it with fellow Antigravity users.
+          </p>
+          <div class="actions">
+            <a class="btn btn-primary" href="https://github.com/Enzoo404/gravitybox" target="_blank" rel="noopener noreferrer">
+              Star on GitHub
+            </a>
+            <a class="btn btn-secondary" href="https://github.com/Enzoo404/gravitybox/releases/latest" target="_blank" rel="noopener noreferrer">
+              Latest Release
+            </a>
+            <a class="btn btn-secondary" href="https://github.com/Enzoo404/gravitybox/issues" target="_blank" rel="noopener noreferrer">
+              Feedback &amp; Issues
+            </a>
+          </div>
+        </section>
+
+        <section class="section">
+          <h2 class="section-title">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M7.655 14.916v-.001h-.002l-.006-.003-.018-.01a22.066 22.066 0 0 1-3.744-2.584C2.045 10.731 0 8.35 0 5.5 0 2.836 2.086 1 4.25 1 5.797 1 7.153 1.802 8 3.02 8.847 1.802 10.203 1 11.75 1 13.914 1 16 2.836 16 5.5c0 2.85-2.045 5.231-3.885 6.818a22.066 22.066 0 0 1-3.744 2.584l-.018.01-.006.003h-.002a.739.739 0 0 1-.69 0Z"/>
+            </svg>
+            <span>International Sponsorship</span>
+          </h2>
+          <p class="section-desc">
+            Direct international sponsorship channels (such as GitHub Sponsors or Ko-fi) are not enabled yet. Starring the repo, reporting bugs, or contributing PRs helps the project just as much—thank you!
+          </p>
+        </section>
+      </div>
+
+      <footer class="footnote">
+        <span data-view="zh">100% 本地 · 完全免费开源 · 零遥测零追踪</span>
+        <span data-view="en" hidden>Open Source · 100% Local · Zero Telemetry</span>
+        <a href="https://github.com/Enzoo404/gravitybox/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
+      </footer>
+    </article>
+  </main>
+
+  <script>
+    (function () {
+      function resolveLang(raw) {
+        if (!raw) return null;
+        var lower = String(raw).toLowerCase();
+        if (lower.indexOf('zh') === 0) return 'zh';
+        if (lower.indexOf('en') === 0) return 'en';
+        return null;
+      }
+
+      var params = new URLSearchParams(window.location.search);
+      var initial = resolveLang(params.get('lang'))
+        || resolveLang(navigator.language)
+        || 'zh';
+
+      function applyLang(lang, syncUrl) {
+        document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+        document.title = lang === 'en' ? 'Support GravityBox' : '支持 GravityBox';
+
+        var views = document.querySelectorAll('[data-view]');
+        for (var i = 0; i < views.length; i++) {
+          views[i].hidden = views[i].getAttribute('data-view') !== lang;
+        }
+
+        var buttons = document.querySelectorAll('[data-lang-btn]');
+        for (var j = 0; j < buttons.length; j++) {
+          var active = buttons[j].getAttribute('data-lang-btn') === lang;
+          buttons[j].setAttribute('aria-pressed', active ? 'true' : 'false');
+        }
+
+        if (syncUrl && window.history && window.history.replaceState) {
+          var next = new URL(window.location.href);
+          next.searchParams.set('lang', lang === 'en' ? 'en' : 'zh-CN');
+          window.history.replaceState(null, '', next.toString());
+        }
+      }
+
+      var buttons = document.querySelectorAll('[data-lang-btn]');
+      for (var k = 0; k < buttons.length; k++) {
+        buttons[k].addEventListener('click', function () {
+          applyLang(this.getAttribute('data-lang-btn'), true);
+        });
+      }
+
+      applyLang(initial, false);
+    })();
+  </script>
+</body>
+</html>

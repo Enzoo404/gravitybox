@@ -1,7 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open as dialogOpen, save as dialogSave } from '@tauri-apps/plugin-dialog';
-import type { AppInfo, GracefulCloseOutcome, SafeRelaunchResult, UiConfig } from './types';
+import type {
+  AppInfo,
+  GracefulCloseOutcome,
+  PostUpdateNotice,
+  SafeRelaunchResult,
+  UiConfig,
+} from './types';
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -21,6 +27,18 @@ export async function restartBackend(): Promise<void> {
   await invoke('restart_backend');
 }
 
+export async function consumePostUpdateNotice(): Promise<PostUpdateNotice | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<PostUpdateNotice | null>('consume_post_update_notice');
+}
+
+export async function installWindowsUpdate(version: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error('Not running inside GravityBox desktop runtime');
+  }
+  await invoke('install_windows_update', { version });
+}
+
 export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauriRuntime()) {
     return {
@@ -28,6 +46,8 @@ export async function getAppInfo(): Promise<AppInfo> {
       stateDir: 'C:\\Users\\demo\\AppData\\Roaming\\GravityBox',
       pipeName: '\\\\.\\pipe\\gravitybox-dev',
       osLabel: 'Windows x86_64',
+      installMode: 'portable',
+      installDir: null,
       antigravity: {
         installDir: 'C:\\Users\\demo\\AppData\\Local\\Programs\\Antigravity',
         exePath: 'C:\\Users\\demo\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe',
@@ -187,6 +207,31 @@ export async function showMainWindow(page?: string): Promise<void> {
 export async function hideTrayWindow(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke('hide_tray_window_cmd');
+}
+
+export async function openAnnualReportWindow(options: {
+  year?: number;
+  availableYears?: number[];
+  accountId: string;
+  environmentId: string;
+  scopeLabel?: string;
+  isDark: boolean;
+}): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  const res = await invoke<boolean | undefined>('open_annual_report_window', {
+    year: options.year ?? null,
+    availableYears: options.availableYears ?? [],
+    accountId: options.accountId,
+    environmentId: options.environmentId,
+    scopeLabel: options.scopeLabel ?? null,
+    isDark: options.isDark,
+  });
+  return res === true;
+}
+
+export async function closeAnnualReportWindow(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke('close_annual_report_window');
 }
 
 export async function syncTrayLanguage(isEnglish: boolean): Promise<void> {

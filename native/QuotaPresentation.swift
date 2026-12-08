@@ -431,6 +431,12 @@ enum QuotaPresentation {
         var standaloneGroups: [QuotaGroup] {
             displayGroups.filter { $0.isStandalone }
         }
+        /// 是否实际获取到后端上报的配额（区别于空载荷时由 synthesizedGroups 生成的全「未知」占位分组）
+        var hasReportedQuota: Bool {
+            !quotaGroups.isEmpty || displayGroups.contains { group in
+                group.windows.contains { $0.known }
+            }
+        }
         /// Extra standalone models beyond Argon and Carbon (automatically detected new models/groups)
         var extraStandaloneModels: [Argon] {
             standaloneModels.filter { $0.key != "argon" && $0.key != "carbon" }

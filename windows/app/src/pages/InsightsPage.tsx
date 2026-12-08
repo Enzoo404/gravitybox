@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { useAccountsState, useAppShell, useLiveStatus } from '../context/AppContext';
 import { formatAccountOptionLabel } from '../lib/format';
-import { backendRequest } from '../lib/tauri';
+import { backendRequest, isTauriRuntime, openAnnualReportWindow } from '../lib/tauri';
 import type {
   AvailableAccountUsageOption,
   DevProfileDimension,
@@ -700,7 +700,7 @@ export function InsightsPage({
   onEnvironmentChange,
   onCacheReport,
 }: InsightsPageProps = {}) {
-  const { t, locale, config } = useAppShell();
+  const { t, locale, config, isDark } = useAppShell();
   const { accountsPayload } = useAccountsState();
   const { reachable, sshEnvironments } = useLiveStatus();
   const privacyMaskAccounts = Boolean(config.privacyMaskAccounts);
@@ -1010,10 +1010,32 @@ export function InsightsPage({
       markSeasonalSeen();
       const targetYear =
         explicitYear ?? (isSeasonal ? seasonalYear : (availableYears[0] ?? new Date().getFullYear()));
+      if (isTauriRuntime()) {
+        const scopeLabel = accountId !== 'all' || environmentId !== 'all' ? detailScopeLabel : undefined;
+        void openAnnualReportWindow({
+          year: targetYear,
+          availableYears,
+          accountId,
+          environmentId,
+          scopeLabel,
+          isDark,
+        })
+          .then((opened) => {
+            if (!opened) {
+              setAnnualInitialYear(targetYear);
+              setAnnualOpen(true);
+            }
+          })
+          .catch(() => {
+            setAnnualInitialYear(targetYear);
+            setAnnualOpen(true);
+          });
+        return;
+      }
       setAnnualInitialYear(targetYear);
       setAnnualOpen(true);
     },
-    [markSeasonalSeen, isSeasonal, seasonalYear, availableYears],
+    [markSeasonalSeen, isSeasonal, seasonalYear, availableYears, accountId, environmentId, detailScopeLabel, isDark],
   );
 
   const renderCard = (card: InsightCardPayload, weight: 'hero' | 'wide' | 'standard') => {
