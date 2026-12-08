@@ -29,7 +29,9 @@ export function tryHandleSyncSystemCommand(
         applicationLabel: ctx.target.label,
         accountSwitchSupported: ctx.target.supportsAccountSwitch,
         bothApplicationsInstalled: false,
-        availableChannels: detectInstalledChannels().channels,
+        availableChannels: (ctx.resolveInstalledChannels
+          ? ctx.resolveInstalledChannels()
+          : detectInstalledChannels(ctx.channel)).channels,
       });
     } catch (error) {
       reply({ ok: false, error: sanitizeErrorMessage(error) });
@@ -167,7 +169,9 @@ export async function handleSystemReadCommand(
     }
     const all = ctx.tasks.list();
     const revision = ctx.tasks.revision;
-    const installState = detectInstalledChannels(ctx.channel);
+    const installState = ctx.resolveInstalledChannels
+      ? ctx.resolveInstalledChannels()
+      : detectInstalledChannels(ctx.channel);
     const remoteSessions = await ctx.refreshRemoteSessionsSnapshot({ nonBlocking: true, nowMs: statusNowMs }).catch(() => undefined);
     const envSnapshot = ctx.buildUnifiedEnvironmentSnapshot({
       nowMs: statusNowMs,

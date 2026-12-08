@@ -1,82 +1,82 @@
-name: 🐛 Bug 报告 (Bug Report)
-description: 报告 GravityBox 运行中的错误、异常行为或界面汉化遗漏
+name: "🐛 Bug Report / 问题反馈"
+description: "Report a bug, unexpected behavior, or crash in GravityBox / 报告运行错误或异常行为"
 title: "[BUG] "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        感谢你反馈问题！请尽量完整填写以下信息，帮助我们快速定位与复现。
-        > 🔒 **安全提醒**：请切勿在 Issue 中粘贴任何真实的 Google OAuth Token、Refresh Token、钥匙串导出内容或未脱敏的私人邮箱。
+        Thanks for reporting an issue! Please fill in the details below so we can reproduce and diagnose it quickly. You may write in **English or Chinese**（支持使用英文或中文填写）.
+        > 🔒 **Security Reminder**: Never paste real Google OAuth tokens, refresh tokens, Keychain exports, or unredacted personal emails in public issues.
 
   - type: textarea
     id: description
     attributes:
-      label: 问题描述 (Bug Description)
-      description: 清晰且简要地描述你遇到的问题或异常现象。
-      placeholder: 例如：在开启界面汉化后，某个特定弹窗的按钮未翻译 / 切换账号时提示...
+      label: "Bug Description / 问题描述"
+      description: "Describe the unexpected behavior clearly and concisely. / 清晰简要地描述你遇到的问题或异常现象。"
+      placeholder: "e.g. The In-IDE HUD does not attach after reopening Antigravity, or account switching reports..."
     validations:
       required: true
 
   - type: textarea
     id: steps
     attributes:
-      label: 复现步骤 (Steps to Reproduce)
-      description: 请列出触发该问题的具体操作步骤。
+      label: "Steps to Reproduce / 复现步骤"
+      description: "List the exact steps to trigger the issue. / 列出触发该问题的具体操作步骤。"
       value: |
-        1. 打开 GravityBox 并进入 '...'
-        2. 点击或执行 '...'
-        3. 观察到异常现象 '...'
+        1. Open GravityBox and go to '...'
+        2. Click or run '...'
+        3. Observe '...'
     validations:
       required: true
 
   - type: textarea
     id: expected
     attributes:
-      label: 预期行为 (Expected Behavior)
-      description: 描述你期望出现的正常行为。
+      label: "Expected Behavior / 预期行为"
+      description: "Describe what you expected to happen. / 描述你期望出现的正常行为。"
     validations:
       required: true
 
   - type: input
     id: gravitybox-version
     attributes:
-      label: GravityBox 版本
-      description: 你当前使用的 GravityBox 版本号（可在主界面左侧栏「关于」中查看）。
-      placeholder: "例如：1.3.1"
+      label: "GravityBox Version / GravityBox 版本"
+      description: "Check Settings → About in GravityBox. / 可在主控制台左侧栏「关于」中查看。"
+      placeholder: "e.g. 1.3.2"
     validations:
       required: true
 
   - type: dropdown
     id: antigravity-channel
     attributes:
-      label: Google Antigravity 版本通道
-      description: 你正在使用的目标应用通道及版本。
+      label: "Google Antigravity Version / Antigravity 版本"
+      description: "Select the Antigravity Stable version you are using. / 选择当前使用的官方正式版范围。"
       options:
-        - 正式版 (Stable - 2.31.0 ~ 2.38.0)
-        - 正式版 (Stable - 2.23.0 ~ 2.30.0)
-        - 正式版 (Stable - 其他版本)
+        - "Stable (2.31.0 – 2.38.0)"
+        - "Stable (2.23.0 – 2.30.0)"
+        - "Stable (Other version)"
     validations:
       required: true
 
   - type: input
     id: macos-version
     attributes:
-      label: 操作系统与硬件环境 (macOS / Windows x64)
-      placeholder: "例如：macOS 15.1 Sequoia (Apple M3 Pro) 或 Windows 11 24H2 x64"
+      label: "OS & Hardware / 操作系统与硬件环境"
+      placeholder: "e.g. macOS 15.1 Sequoia (Apple M3 Pro) or Windows 11 24H2 x64"
     validations:
       required: true
 
   - type: textarea
     id: logs
     attributes:
-      label: 截图或脱敏日志 (Screenshots / Logs)
-      description: 如有相关界面截图或错误日志，请粘贴或拖拽上传至此。
+      label: "Screenshots or Redacted Logs / 截图或脱敏日志"
+      description: "Attach screenshots or redacted error logs if available. / 如有相关界面截图或脱敏日志，请粘贴或拖拽上传。"
 
   - type: checkboxes
     id: terms
     attributes:
-      label: 提交前确认
+      label: "Pre-Submission Check / 提交前确认"
       options:
-        - label: 我已确认上述内容与截图中不包含任何敏感凭据、密钥或个人隐私信息
+        - label: "I confirm that the report and screenshots contain no credentials, OAuth tokens, or private personal data. / 我已确认上述内容与截图中不包含任何敏感凭据、密钥或个人隐私信息。"
           required: true

@@ -731,8 +731,8 @@ export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 
         historyLogs: { clearableBytes: 42800000, count: 1 },
       },
       entries: [
-        { id: 'gpu-cache', name: 'GPUPersistentCache', label: 'GPU Cache', category: 'safe', clearable: true, bytes: 124000000, path: 'C:\\Users\\demo\\AppData\\Roaming\\Antigravity\\GPUCache' },
-        { id: 'code-cache', name: 'CodeCache', label: 'Code Cache', category: 'safe', clearable: true, bytes: 62400000, path: 'C:\\Users\\demo\\AppData\\Roaming\\Antigravity\\Code Cache' },
+        { id: 'gpu-cache', name: 'GPUPersistentCache', label: 'GPU Cache', category: 'safe', clearable: true, bytes: 124000000, path: 'C:\\\\Users\\\\demo\\\\AppData\\\\Roaming\\\\Antigravity\\\\GPUCache' },
+        { id: 'code-cache', name: 'CodeCache', label: 'Code Cache', category: 'safe', clearable: true, bytes: 62400000, path: 'C:\\\\Users\\\\demo\\\\AppData\\\\Roaming\\\\Antigravity\\\\Code Cache' },
         { id: 'step-logs', name: 'AgentTaskStepLogs', label: 'Expired Task Logs', category: 'stateful', clearable: true, bytes: 42800000, path: 'C:\\Users\\demo\\.gemini\\antigravity\\logs' },
       ],
       protectedEntries: [
@@ -1486,12 +1486,12 @@ export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 
           case 'get_app_info':
             return {
               version: SEED.version,
-              stateDir: 'C:\\Users\\demo\\AppData\\Roaming\\GravityBox',
-              pipeName: '\\\\.\\pipe\\gravitybox-0123456789abcdef-fedcba9876543210',
+              stateDir: 'C:\\\\Users\\\\demo\\\\AppData\\\\Roaming\\\\GravityBox',
+              pipeName: '\\\\\\\\.\\\\pipe\\\\gravitybox-0123456789abcdef-fedcba9876543210',
               osLabel: 'Windows 11 x86_64 (Smoke Mock)',
               antigravity: {
-                installDir: 'C:\\Users\\demo\\AppData\\Local\\Programs\\Antigravity',
-                exePath: 'C:\\Users\\demo\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe',
+                installDir: 'C:\\\\Users\\\\demo\\\\AppData\\\\Local\\\\Programs\\\\Antigravity',
+                exePath: 'C:\\\\Users\\\\demo\\\\AppData\\\\Local\\\\Programs\\\\Antigravity\\\\Antigravity.exe',
                 installed: true,
                 version: '2.38.0',
                 running: true,
@@ -1537,7 +1537,7 @@ export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 
   })();`;
 }
 
-class MinimalCDP {
+export class MinimalCDP {
   constructor(wsUrl) {
     this.wsUrl = wsUrl;
     this.seq = 0;
@@ -1616,7 +1616,7 @@ async function waitUntil(fn, timeoutMs = 10000, label = 'condition') {
   throw new Error(`等待超时 [${label}]${lastErr ? ': ' + lastErr.message : ''}`);
 }
 
-function startDistServer({ preview = false, version = '1.3.0' } = {}) {
+export function startDistServer({ preview = false, version = '1.3.0' } = {}) {
   const mockScript = preview ? buildTauriMockInitScript({ version }) : null;
   return new Promise((resolveSrv, rejectSrv) => {
     const server = createServer(async (req, res) => {
@@ -2698,7 +2698,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await assertViewHealthy(tray, '托盘窗口-用量', trayErrors);
       const trayLightWcag = await tray.evaluate(`(() => {
         ${BROWSER_WCAG_HELPER}
-        const activePeriod = document.querySelector('.gb-tray-period-chip.active, .gb-segmented-full .gb-segmented-btn.active');
+        const activePeriod = document.querySelector('.gb-tray-period-chips .gb-tray-period-chip.active, .gb-segmented-full .gb-segmented-btn.active');
         const activeMetric = Array.from(document.querySelectorAll('.gb-tray-card .gb-segmented-btn')).find((b) => parseColor(getComputedStyle(b).backgroundColor).a > 0.01);
         return {
           periodContrast: activePeriod ? contrastRatio(activePeriod) : 0,
@@ -2747,7 +2747,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await assertViewHealthy(trayDark, '托盘窗口-深色', trayDarkErrors);
       const trayDarkWcag = await trayDark.evaluate(`(() => {
         ${BROWSER_WCAG_HELPER}
-        const activePeriod = document.querySelector('.gb-tray-period-chip.active, .gb-segmented-full .gb-segmented-btn.active');
+        const activePeriod = document.querySelector('.gb-tray-period-chips .gb-tray-period-chip.active, .gb-segmented-full .gb-segmented-btn.active');
         const activeMetric = Array.from(document.querySelectorAll('.gb-tray-card .gb-segmented-btn')).find((b) => parseColor(getComputedStyle(b).backgroundColor).a > 0.01);
         return {
           periodContrast: activePeriod ? contrastRatio(activePeriod) : 0,

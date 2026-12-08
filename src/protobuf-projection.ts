@@ -90,7 +90,7 @@ export interface ProtoProjectionLimits {
   skipOversizedLeafFields?: boolean;
 }
 
-export const USAGE_PROJECTION_VERSION = 4;
+export const USAGE_PROJECTION_VERSION = 5;
 
 export const DEFAULT_PROTO_LIMITS: ProtoProjectionLimits = {
   maxReadBytes: 4 * 1024 * 1024,
@@ -101,11 +101,11 @@ export const DEFAULT_PROTO_LIMITS: ProtoProjectionLimits = {
 };
 
 export const USAGE_PROTO_LIMITS: ProtoProjectionLimits = {
-  maxReadBytes: 16 * 1024 * 1024,
+  maxReadBytes: 24 * 1024 * 1024,
   maxOutputBytes: 256 * 1024,
   maxFieldBytes: 64 * 1024,
-  maxFields: 100_000,
-  maxMs: 4000,
+  maxFields: 200_000,
+  maxMs: 12_000,
   chunkBytes: 16 * 1024,
 };
 

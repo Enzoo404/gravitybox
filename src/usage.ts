@@ -1,4 +1,4 @@
-import { ALLOWED_DATA_DIRECTORY_NAMES, type DataDirectoryName } from './application-target.js';
+import { USAGE_DATA_DIRECTORY_NAMES, type UsageDataDirectoryName } from './application-target.js';
 import { lstat, readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
@@ -113,7 +113,7 @@ export class UsageStatsManager {
   private rateLocksFileFatal = false;
   private priceRefMap = new Map<string, ApiPricing>();
   private geminiDir: string;
-  private dataDirectoryNames: readonly DataDirectoryName[];
+  private dataDirectoryNames: readonly UsageDataDirectoryName[];
   private pricingCachePath: string;
   public lastDiscoveredDatabaseCount = 0;
   private inFlightByKey = new Map<string, { promise: Promise<TokenUsageSummary>; forced: boolean }>();
@@ -123,6 +123,14 @@ export class UsageStatsManager {
   private pricingRevalueApplying?: Promise<void>;
   private ledgerSaveQueue: Promise<unknown> = Promise.resolve();
   private quotaSnapshotDedupCache = new Map<string, {
+    minRemainingPct: number;
+    latestRemainingPct: number;
+    subscriptionTier: string;
+    accountId: string;
+    lastPersistedAtMs: number;
+  }>();
+  /** R2-P2-01: Committed-only baseline for quota snapshot dedup; failure rollback restores from here, never from an uncommitted in-flight entry. */
+  private committedQuotaSnapshotCache = new Map<string, {
     minRemainingPct: number;
     latestRemainingPct: number;
     subscriptionTier: string;
@@ -231,6 +239,7 @@ export class UsageStatsManager {
   private onlineRemoteEnvironments: KnownEnvironmentContext[] = [];
   private onlineRemoteEnvSig = '[]';
   private syncReceiptsCache?: Record<string, SyncReceipt>;
+  private syncReceiptsEpoch = 0;
   private currentAccountContext?: { id?: string; email?: string; account_type?: 'consumer' | 'enterprise_vertex' | 'unknown' };
   private accountContextObservedAtSec = Math.floor(Date.now() / 1000);
   private archivedEventsPath: string;
@@ -271,12 +280,12 @@ export class UsageStatsManager {
   private activeOfficialModels: string[] | null = null;
   private activeUnpricedOfficialModels: string[] | null = null;
 
-  constructor(options?: { geminiDir?: string; stateDir?: string; remotePricingUrl?: string; fallbackPricingUrls?: string[]; dataDirectoryName?: DataDirectoryName }) {
+  constructor(options?: { geminiDir?: string; stateDir?: string; remotePricingUrl?: string; fallbackPricingUrls?: string[]; dataDirectoryName?: UsageDataDirectoryName }) {
     const defaultGeminiDir = join(homedir(), '.gemini');
     const defaultStateDir = defaultGravityBoxStateDir();
     this.geminiDir = options?.geminiDir ?? defaultGeminiDir;
-    if (options?.dataDirectoryName && !ALLOWED_DATA_DIRECTORY_NAMES.includes(options.dataDirectoryName)) throw new Error(bt('usage.err.official_only'));
-    this.dataDirectoryNames = options?.dataDirectoryName ? [options.dataDirectoryName] : ALLOWED_DATA_DIRECTORY_NAMES;
+    if (options?.dataDirectoryName && !USAGE_DATA_DIRECTORY_NAMES.includes(options.dataDirectoryName)) throw new Error(bt('usage.err.official_only'));
+    this.dataDirectoryNames = options?.dataDirectoryName ? [options.dataDirectoryName] : USAGE_DATA_DIRECTORY_NAMES;
     const stateDir = options?.stateDir ?? (options?.geminiDir && !pathsEqual(options.geminiDir, defaultGeminiDir) ? join(options.geminiDir, '.gravitybox_state') : defaultStateDir);
     this.observationsPath = join(stateDir, 'usage-account-observations.json');
     this.ledger = new UsageLedger(stateDir);
@@ -711,9 +720,9 @@ export class UsageStatsManager {
     return usd;
   }
 
-  setDataDirectoryName(name?: DataDirectoryName): void {
-    if (name && !ALLOWED_DATA_DIRECTORY_NAMES.includes(name)) throw new Error(bt('usage.err.official_only'));
-    const nextNames = name ? [name] : ALLOWED_DATA_DIRECTORY_NAMES;
+  setDataDirectoryName(name?: UsageDataDirectoryName): void {
+    if (name && !USAGE_DATA_DIRECTORY_NAMES.includes(name)) throw new Error(bt('usage.err.official_only'));
+    const nextNames = name ? [name] : USAGE_DATA_DIRECTORY_NAMES;
     if (this.dataDirectoryNames.join(',') === nextNames.join(',')) return;
     this.cancelRead();
     this.dataDirectoryNames = nextNames;
@@ -821,6 +830,7 @@ export class UsageStatsManager {
     this.rateLocksFullSyncNeeded = false;
     this.rateLocksDirty = false;
     this.syncReceiptsCache = undefined;
+    this.syncReceiptsEpoch++;
     this.snapshots.clear();
     this.clearSummaryCache();
     this.invalidateScanBaselines({ resetArchivedFlush: true });
@@ -951,11 +961,18 @@ export class UsageStatsManager {
     const normalized = dbPath.replace(/\\/g, '/');
     const parts = normalized.split('/').filter(Boolean);
     const base = basename(normalized);
-    for (const allowed of ALLOWED_DATA_DIRECTORY_NAMES) {
+    // 选取路径中最靠近文件名的合法目录段，避免外层目录偶然同名导致误归类
+    let matchedDir: UsageDataDirectoryName | null = null;
+    let matchedIdx = -1;
+    for (const allowed of USAGE_DATA_DIRECTORY_NAMES) {
       const idx = parts.lastIndexOf(allowed);
-      if (idx >= 0) {
-        return { key: `${allowed}/${base}`, dirName: allowed };
+      if (idx > matchedIdx) {
+        matchedIdx = idx;
+        matchedDir = allowed;
       }
+    }
+    if (matchedDir) {
+      return { key: `${matchedDir}/${base}`, dirName: matchedDir };
     }
     return { key: `antigravity/${base}`, dirName: 'antigravity' };
   }
@@ -1309,13 +1326,20 @@ export class UsageStatsManager {
     if (!this.rateLocksLoaded || this.rateLocksUnavailable || this.largeLedger) return;
     try {
       const indexed = await this.ledger.locks();
+      let changed = false;
       for (const [key, value] of Object.entries(indexed)) {
         if (this.pendingRemovedLockKeys.has(key)) continue;
-        if (!this.rateLocksDirty || !this.rateLocks[key]) {
-          this.rateLocks[key] = { usd: value.usd, price: this.cachedPriceRef(value.price) };
-          this.pendingRemovedLockKeys.delete(key);
+        if (this.dirtyRateLockKeys.has(key)) continue;
+        if (this.rateLocksFullSyncNeeded && this.rateLocks[key]) continue;
+        const nextPrice = this.cachedPriceRef(value.price);
+        const prev = this.rateLocks[key];
+        if (!prev || prev.usd !== value.usd || prev.price !== nextPrice) {
+          this.rateLocks[key] = { usd: value.usd, price: nextPrice };
+          changed = true;
         }
+        this.pendingRemovedLockKeys.delete(key);
       }
+      if (changed) this.rateLocksRevision++;
     } catch (error) {
       const msg = (error as Error)?.message ?? String(error);
       if (msg.includes('RATE_LOCKS_EXCEED_MEMORY_LIMIT')) {
@@ -1385,22 +1409,32 @@ export class UsageStatsManager {
   }
 
   private applyIncrementalWrittenLocks(writtenLocks: Record<string, { usd: number; price: ApiPricing }>): void {
+    let changed = false;
     for (const [key, value] of Object.entries(writtenLocks)) {
       if (this.pendingRemovedLockKeys.has(key)) continue;
-      if (!this.rateLocksDirty || !this.rateLocks[key]) {
-        this.rateLocks[key] = { usd: value.usd, price: this.cachedPriceRef(value.price) };
-        this.pendingRemovedLockKeys.delete(key);
+      if (this.dirtyRateLockKeys.has(key)) continue;
+      if (this.rateLocksFullSyncNeeded && this.rateLocks[key]) continue;
+      const nextPrice = this.cachedPriceRef(value.price);
+      const prev = this.rateLocks[key];
+      if (!prev || prev.usd !== value.usd || prev.price !== nextPrice) {
+        this.rateLocks[key] = { usd: value.usd, price: nextPrice };
+        changed = true;
       }
+      this.pendingRemovedLockKeys.delete(key);
     }
+    if (changed) this.rateLocksRevision++;
   }
 
   async getSyncReceipts(options?: { force?: boolean }): Promise<Record<string, SyncReceipt>> {
     if (!options?.force && this.syncReceiptsCache) {
       return { ...this.syncReceiptsCache };
     }
+    const startEpoch = this.syncReceiptsEpoch;
     try {
       const receipts = await this.ledger.receipts();
-      this.syncReceiptsCache = receipts;
+      if (this.syncReceiptsEpoch === startEpoch) {
+        this.syncReceiptsCache = receipts;
+      }
       return { ...receipts };
     } catch {
       return this.syncReceiptsCache ? { ...this.syncReceiptsCache } : {};
@@ -1500,14 +1534,17 @@ export class UsageStatsManager {
         }
       }
 
-      if (incomingReceipts.length > 0 && this.syncReceiptsCache) {
-        const nextReceipts = { ...this.syncReceiptsCache };
-        for (const rec of incomingReceipts) {
-          if (rec?.source_id) {
-            nextReceipts[rec.source_id] = rec;
+      if (incomingReceipts.length > 0) {
+        this.syncReceiptsEpoch++;
+        if (this.syncReceiptsCache) {
+          const nextReceipts = { ...this.syncReceiptsCache };
+          for (const rec of incomingReceipts) {
+            if (rec?.source_id) {
+              nextReceipts[rec.source_id] = rec;
+            }
           }
+          this.syncReceiptsCache = nextReceipts;
         }
-        this.syncReceiptsCache = nextReceipts;
       }
 
       if ((res.locksWritten ?? 0) > 0 && this.rateLocksLoaded && !this.rateLocksUnavailable && !this.largeLedger) {
@@ -2696,7 +2733,12 @@ export class UsageStatsManager {
         // forceRefresh 绕过内存摘要 TTL 并重新读取目录与全部 .db/.db-wal 物理 stat；
         // 对物理指纹完全一致且无错误的历史静态库直接命中 fileCache，消除全盘冷重扫引发的 30s 超时。
         const cachedEntry = this.fileCache.get(p);
-        const bypassFileCache = Boolean(cachedEntry && !isFileCacheEntryReusable(cachedEntry));
+        const bypassFileCache = Boolean(
+          cachedEntry && (
+            !isFileCacheEntryReusable(cachedEntry) ||
+            (forceRefresh && (cachedEntry.skippedLargeRecords ?? 0) > 0)
+          )
+        );
         const res = await this.scanDatabaseEvents(p, bypassFileCache, signal);
         this.recordExcludedForkedClones(p, res.excludedForkedGenIndices);
         if (!res.cacheHit) allCacheHits = false;
@@ -3354,13 +3396,14 @@ export class UsageStatsManager {
       : Date.now();
     const HEARTBEAT_MS = 10 * 60_000;
     const toPersist: QuotaCycleSnapshotInput[] = [];
-    const rollbackEntries: Array<[string, {
+    type DedupEntry = {
       minRemainingPct: number;
       latestRemainingPct: number;
       subscriptionTier: string;
       accountId: string;
       lastPersistedAtMs: number;
-    } | undefined]> = [];
+    };
+    const appliedEntries: Array<[string, DedupEntry, number]> = [];
 
     for (const item of candidates) {
       const prev = this.quotaSnapshotDedupCache.get(item.snapshot_key);
@@ -3372,14 +3415,15 @@ export class UsageStatsManager {
         || (nowMs - prev.lastPersistedAtMs >= HEARTBEAT_MS);
       if (!shouldPersist) continue;
 
-      rollbackEntries.push([item.snapshot_key, prev]);
-      this.quotaSnapshotDedupCache.set(item.snapshot_key, {
+      const nextEntry: DedupEntry = {
         minRemainingPct: prev ? Math.min(prev.minRemainingPct, item.remaining_pct) : item.remaining_pct,
         latestRemainingPct: item.remaining_pct,
         subscriptionTier: item.subscription_tier || prev?.subscriptionTier || '',
         accountId: item.account_id || prev?.accountId || '',
         lastPersistedAtMs: nowMs,
-      });
+      };
+      appliedEntries.push([item.snapshot_key, nextEntry, item.remaining_pct]);
+      this.quotaSnapshotDedupCache.set(item.snapshot_key, nextEntry);
       toPersist.push(item);
     }
 
@@ -3406,10 +3450,35 @@ export class UsageStatsManager {
         this.quotaSnapshotRevision += 1;
         this.insightsReportCache.clear();
       }
+      for (const [key, entry, rawRemainingPct] of appliedEntries) {
+        const committedPrev = this.committedQuotaSnapshotCache.get(key);
+        // R3-P2-01: Derive committed minRemainingPct strictly from committedPrev and this batch's
+        // raw observation so an earlier failed optimistic write can never pollute the committed cache.
+        const committedNext: DedupEntry = {
+          minRemainingPct: committedPrev ? Math.min(committedPrev.minRemainingPct, rawRemainingPct) : rawRemainingPct,
+          latestRemainingPct: rawRemainingPct,
+          subscriptionTier: entry.subscriptionTier || committedPrev?.subscriptionTier || '',
+          accountId: entry.accountId || committedPrev?.accountId || '',
+          lastPersistedAtMs: entry.lastPersistedAtMs,
+        };
+        this.committedQuotaSnapshotCache.set(key, committedNext);
+        if (this.quotaSnapshotDedupCache.get(key) === entry) {
+          this.quotaSnapshotDedupCache.set(key, committedNext);
+        }
+      }
+      if (this.committedQuotaSnapshotCache.size > 2000) {
+        let toDelete = this.committedQuotaSnapshotCache.size - 1000;
+        for (const key of this.committedQuotaSnapshotCache.keys()) {
+          this.committedQuotaSnapshotCache.delete(key);
+          if (--toDelete <= 0) break;
+        }
+      }
       return { recorded, skipped };
     } catch {
-      for (const [key, prev] of rollbackEntries) {
-        if (prev) this.quotaSnapshotDedupCache.set(key, prev);
+      for (const [key, nextEntry] of appliedEntries) {
+        if (this.quotaSnapshotDedupCache.get(key) !== nextEntry) continue;
+        const committed = this.committedQuotaSnapshotCache.get(key);
+        if (committed) this.quotaSnapshotDedupCache.set(key, committed);
         else this.quotaSnapshotDedupCache.delete(key);
       }
       return { recorded: 0, skipped };

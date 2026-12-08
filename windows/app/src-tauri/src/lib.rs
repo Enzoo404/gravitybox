@@ -16,8 +16,128 @@ use tray::{
 };
 
 #[cfg(windows)]
-pub(crate) fn apply_windows_backdrop(win: &tauri::WebviewWindow, is_tray: bool) -> &'static str {
+struct RegGuard(windows_sys::Win32::System::Registry::HKEY);
+
+#[cfg(windows)]
+impl Drop for RegGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                windows_sys::Win32::System::Registry::RegCloseKey(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn read_personalize_dword(value_name: &str) -> Option<u32> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, REG_DWORD,
+    };
+
+    let subkey: Vec<u16> = OsStr::new(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let mut hkey: HKEY = null_mut();
+    let open_res = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        )
+    };
+    if open_res != ERROR_SUCCESS || hkey.is_null() {
+        return None;
+    }
+    let guard = RegGuard(hkey);
+    let wname: Vec<u16> = OsStr::new(value_name).encode_wide().chain(Some(0)).collect();
+    let mut reg_type: u32 = 0;
+    let mut data: u32 = 0;
+    let mut len: u32 = std::mem::size_of::<u32>() as u32;
+    let res = unsafe {
+        RegQueryValueExW(
+            guard.0,
+            wname.as_ptr(),
+            null_mut(),
+            &mut reg_type,
+            &mut data as *mut u32 as *mut u8,
+            &mut len,
+        )
+    };
+    if res == ERROR_SUCCESS && reg_type == REG_DWORD && len == std::mem::size_of::<u32>() as u32 {
+        Some(data)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_transparency_enabled_from_reg(enable_transparency: Option<u32>) -> bool {
+    !matches!(enable_transparency, Some(0))
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn resolve_initial_is_dark_with_system(
+    theme_mode: &str,
+    system_apps_use_light_theme: Option<u32>,
+) -> bool {
+    match theme_mode.trim().to_ascii_lowercase().as_str() {
+        "dark" => true,
+        "light" => false,
+        _ => matches!(system_apps_use_light_theme, Some(0)),
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn solid_backdrop_rgba(is_tray: bool, is_dark: bool) -> (u8, u8, u8, u8) {
+    match (is_tray, is_dark) {
+        (false, true) => (28, 31, 38, 255),    // #1c1f26 (--shell-bg dark)
+        (false, false) => (238, 242, 247, 255), // #eef2f7 (--shell-bg light)
+        (true, true) => (32, 32, 38, 255),     // #202026 (--tray-bg dark)
+        (true, false) => (238, 240, 245, 255), // #eef0f5 (--tray-bg light)
+    }
+}
+
+#[cfg(windows)]
+fn is_windows_transparency_enabled() -> bool {
+    is_transparency_enabled_from_reg(read_personalize_dword("EnableTransparency"))
+}
+
+#[cfg(windows)]
+fn resolve_initial_is_dark(theme_mode: &str) -> bool {
+    match theme_mode.trim().to_ascii_lowercase().as_str() {
+        "dark" => true,
+        "light" => false,
+        _ => resolve_initial_is_dark_with_system(
+            theme_mode,
+            read_personalize_dword("AppsUseLightTheme"),
+        ),
+    }
+}
+
+#[cfg(windows)]
+fn apply_windows_backdrop_for_theme(
+    win: &tauri::WebviewWindow,
+    is_tray: bool,
+    is_dark: bool,
+) -> &'static str {
     use tauri::window::{Color, Effect, EffectsBuilder};
+    let (r, g, b, a) = solid_backdrop_rgba(is_tray, is_dark);
+    let solid_bg = Color(r, g, b, a);
+
+    if !is_windows_transparency_enabled() {
+        let _ = win.set_effects(None);
+        let _ = win.set_background_color(Some(solid_bg));
+        return "none";
+    }
+
     let (effect, label) = if is_tray {
         (Effect::Acrylic, "acrylic")
     } else {
@@ -28,6 +148,43 @@ pub(crate) fn apply_windows_backdrop(win: &tauri::WebviewWindow, is_tray: bool) 
         let _ = win.set_background_color(Some(Color(0, 0, 0, 0)));
         label
     } else {
+        let _ = win.set_effects(None);
+        let _ = win.set_background_color(Some(solid_bg));
+        "none"
+    }
+}
+
+pub(crate) fn apply_window_theme_and_backdrop(
+    win: &tauri::WebviewWindow,
+    is_tray: bool,
+    is_dark: bool,
+) -> &'static str {
+    let target_theme = if is_dark {
+        tauri::Theme::Dark
+    } else {
+        tauri::Theme::Light
+    };
+    let _ = win.set_theme(Some(target_theme));
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+        const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+        let value: i32 = if is_dark { 1 } else { 0 };
+        if let Ok(hwnd) = win.hwnd() {
+            unsafe {
+                DwmSetWindowAttribute(
+                    hwnd.0 as _,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    &value as *const i32 as *const _,
+                    std::mem::size_of::<i32>() as u32,
+                );
+            }
+        }
+        apply_windows_backdrop_for_theme(win, is_tray, is_dark)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = is_tray;
         "none"
     }
 }
@@ -56,20 +213,9 @@ fn detect_windows_ui_locale() -> Option<String> {
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
-        REG_MULTI_SZ, REG_SZ,
+        RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, REG_MULTI_SZ,
+        REG_SZ,
     };
-
-    struct RegGuard(HKEY);
-    impl Drop for RegGuard {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe {
-                    RegCloseKey(self.0);
-                }
-            }
-        }
-    }
 
     fn read_first_wide_reg_string(
         subkey_path: &str,
@@ -236,10 +382,13 @@ pub fn run() {
 
             app.manage(Arc::clone(&backend));
 
+            #[cfg(windows)]
+            let initial_dark = resolve_initial_is_dark(&initial_cfg.theme_mode);
+
             if let Some(main_win) = app.get_webview_window("main") {
                 #[cfg(windows)]
                 {
-                    let _ = apply_windows_backdrop(&main_win, false);
+                    let _ = apply_window_theme_and_backdrop(&main_win, false, initial_dark);
                 }
                 let quiet_launch = !is_isolated && initial_cfg.launch_antigravity_on_start;
                 if !start_minimized && !start_tray && !quiet_launch {
@@ -276,7 +425,7 @@ pub fn run() {
                 #[cfg(windows)]
                 {
                     apply_windows_rounded_corners(&tray_win);
-                    let _ = apply_windows_backdrop(&tray_win, true);
+                    let _ = apply_window_theme_and_backdrop(&tray_win, true, initial_dark);
                 }
 
                 let handle = app.handle().clone();
@@ -354,7 +503,10 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_initial_tray_is_english_with_locale;
+    use super::{
+        is_transparency_enabled_from_reg, resolve_initial_is_dark_with_system,
+        resolve_initial_tray_is_english_with_locale, solid_backdrop_rgba,
+    };
 
     #[test]
     fn explicit_language_overrides_system_locale() {
@@ -370,5 +522,37 @@ mod tests {
         assert!(!resolve_initial_tray_is_english_with_locale(Some("system"), Some("zh-CN")));
         assert!(!resolve_initial_tray_is_english_with_locale(Some("system"), Some("zh-TW")));
         assert!(!resolve_initial_tray_is_english_with_locale(None, None));
+    }
+
+    #[test]
+    fn theme_mode_resolution_respects_explicit_and_system_values() {
+        assert!(resolve_initial_is_dark_with_system("dark", Some(1)));
+        assert!(resolve_initial_is_dark_with_system(" DARK ", Some(1)));
+        assert!(!resolve_initial_is_dark_with_system("light", Some(0)));
+        assert!(resolve_initial_is_dark_with_system("system", Some(0)));
+        assert!(!resolve_initial_is_dark_with_system("system", Some(1)));
+        assert!(!resolve_initial_is_dark_with_system("system", None));
+    }
+
+    #[test]
+    fn transparency_reg_value_only_disables_on_explicit_zero() {
+        assert!(!is_transparency_enabled_from_reg(Some(0)));
+        assert!(is_transparency_enabled_from_reg(Some(1)));
+        assert!(is_transparency_enabled_from_reg(None));
+    }
+
+    #[test]
+    fn solid_backdrop_matches_shell_and_tray_theme_tokens() {
+        assert_eq!(solid_backdrop_rgba(false, false), (238, 242, 247, 255));
+        assert_eq!(solid_backdrop_rgba(false, true), (28, 31, 38, 255));
+        assert_eq!(solid_backdrop_rgba(true, false), (238, 240, 245, 255));
+        assert_eq!(solid_backdrop_rgba(true, true), (32, 32, 38, 255));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn explicit_theme_mode_overrides_system_apps_theme() {
+        assert!(super::resolve_initial_is_dark("dark"));
+        assert!(!super::resolve_initial_is_dark("light"));
     }
 }

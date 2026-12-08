@@ -345,6 +345,9 @@ export class Controller {
 
   private boot(url: string, session?: PageSession): string {
     if (this.hudOnly) return this.hud.bootHud(url, true);
+    if (session?.upstreamNativeLocalized) {
+      return this.hudEnabled ? this.hud.bootHud(url, true) : '';
+    }
     const engineSource = this.localization.bootEngine(url, session);
     if (!this.hudEnabled) return engineSource;
     return `${engineSource}\n${this.hud.bootHud(url, false)}`;
@@ -536,17 +539,22 @@ export class Controller {
         // 自动退让为纯 HUD 零词典通道（跳过 /main.js 提取与 DOM 翻译），切回英文后自动恢复汉化。
         if (!this.paused && this.locale === 'zh-Hans') {
           const detectedUpstream = await this.ensureContextAndProbeUpstreamLocale(session, frame.id);
+          const wasUpstreamNativeLocalized = session.upstreamNativeLocalized === true;
           if (isUpstreamNativeChinese(detectedUpstream)) {
             session.upstreamNativeLocalized = true;
             session.languageMode = 'en';
             if (isValidExecutionContextId(session.contextId)) {
+              const cleanupExpr = this.hudEnabled
+                ? '(globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel?.(),globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.({keepHud:true}))'
+                : '(globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel?.(),globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.(),globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.())';
               await this.sessions.evaluateInIsolatedWorld(
                 session,
                 session.contextId,
                 session.navigationGeneration ?? 0,
-                '(() => { try { globalThis.__GRAVITYBOX_ENGINE_V1__?.stop?.(); delete globalThis.__GRAVITYBOX_ENGINE_V1__; } catch {} })()'
+                cleanupExpr
               ).catch(() => {});
             }
+            await this.sessions.applyDocumentRegistration(session).catch(() => {});
             if (this.hudEnabled) {
               await this.hud.bootstrapHudOnlySession(session, frame);
             } else {
@@ -555,6 +563,9 @@ export class Controller {
             return;
           }
           session.upstreamNativeLocalized = false;
+          if (wasUpstreamNativeLocalized) {
+            await this.sessions.applyDocumentRegistration(session).catch(() => {});
+          }
         }
         try {
           let ready: { contextId: number; navGeneration: number } | undefined;

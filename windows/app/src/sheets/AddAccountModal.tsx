@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  ChevronDown,
   Copy,
   Download,
   ExternalLink,
@@ -9,6 +10,7 @@ import {
   Globe,
   KeyRound,
   Loader2,
+  Search,
   UserCheck,
   UserPlus,
 } from 'lucide-react';
@@ -77,6 +79,7 @@ export function AddAccountModal({
 }) {
   const { t, locale, config, appInfo, status, accounts, refreshAll, showToast, askConfirm, maskText } = useApp();
   const [busy, setBusy] = useState(false);
+  const [importMenuOpen, setImportMenuOpen] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [showManualToken, setShowManualToken] = useState(false);
@@ -84,6 +87,7 @@ export function AddAccountModal({
   const [oauthSessionId, setOauthSessionId] = useState<string | null>(null);
   const [oauthAuthUrl, setOauthAuthUrl] = useState('');
   const [copiedAuthUrl, setCopiedAuthUrl] = useState(false);
+  const importMenuRef = useRef<HTMLDivElement | null>(null);
   const pollRef = useRef<number | null>(null);
   const pollInFlightRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
@@ -154,6 +158,30 @@ export function AddAccountModal({
     }
   };
 
+  useEffect(() => {
+    if (!importMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (importMenuRef.current && !importMenuRef.current.contains(e.target as Node)) {
+        setImportMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setImportMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [importMenuOpen]);
+
+  useEffect(() => {
+    if (!open) setImportMenuOpen(false);
+  }, [open]);
+
   const handleImport = async (directory: boolean) => {
     setErrorMsg('');
     const paths = await pickImportJsonFiles(t('add_account.import_panel_title'), directory);
@@ -167,6 +195,81 @@ export function AddAccountModal({
         skipped?: Array<{ reason?: string }>;
         expiredWithoutRefreshConfig?: number;
       }>({ command: 'account_import_json', paths });
+      const imported = res.imported ?? 0;
+      const updated = res.updated ?? 0;
+      const skipped = res.skipped ?? [];
+      if (imported + updated === 0) {
+        const reason = skipped[0]?.reason ?? (locale === 'en' ? 'No account records found' : '未找到任何账号记录');
+        setErrorMsg(t('add_account.import.none_imported', { skipped: Math.max(1, skipped.length), reason }));
+        setStatusMsg('');
+        return;
+      }
+      let msg = t('add_account.import.success_summary', { imported, updated });
+      if (skipped.length > 0) {
+        msg += t('add_account.import.skipped_suffix', { skipped: skipped.length });
+      }
+      showToast(msg);
+      await refreshAll(true);
+      onClose();
+      if ((res.expiredWithoutRefreshConfig ?? 0) > 0) {
+        await askConfirm({
+          title: t('add_account.import.expired_notice_title'),
+          body: t('add_account.import.expired_notice_body', {
+            total: imported + updated,
+            expired: res.expiredWithoutRefreshConfig ?? 0,
+          }),
+          confirmLabel: t('common.ok'),
+        });
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setStatusMsg('');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAutoScanLocal = async () => {
+    setErrorMsg('');
+    setStatusMsg(t('add_account.status.scanning_local'));
+    setBusy(true);
+    try {
+      const probe = await backendRequest<{
+        found?: boolean;
+        displayPaths?: string[];
+      }>({
+        command: 'account_import_local_scan',
+        dryRun: true,
+      });
+      if (!probe.found || !Array.isArray(probe.displayPaths) || probe.displayPaths.length === 0) {
+        setErrorMsg(t('add_account.scan.not_found'));
+        setStatusMsg('');
+        return;
+      }
+      setStatusMsg('');
+      const pathLines = probe.displayPaths.map((p) => `• ${p}`).join('\n');
+      const confirmed = await askConfirm({
+        title: t('add_account.scan.confirm_title'),
+        body: t('add_account.scan.confirm_body', { paths: pathLines }),
+        confirmLabel: t('add_account.scan.confirm_action'),
+      });
+      if (!confirmed) return;
+
+      setStatusMsg(t('add_account.status.importing_json'));
+      const res = await backendRequest<{
+        found?: boolean;
+        imported?: number;
+        updated?: number;
+        skipped?: Array<{ reason?: string }>;
+        expiredWithoutRefreshConfig?: number;
+      }>({
+        command: 'account_import_local_scan',
+      });
+      if (res.found === false) {
+        setErrorMsg(t('add_account.scan.not_found'));
+        setStatusMsg('');
+        return;
+      }
       const imported = res.imported ?? 0;
       const updated = res.updated ?? 0;
       const skipped = res.skipped ?? [];
@@ -512,6 +615,7 @@ export function AddAccountModal({
           <button
             type="button"
             className="gb-btn gb-btn-primary"
+            style={{ minWidth: 108, justifyContent: 'center' }}
             disabled={busy}
             onClick={handleSaveCurrent}
           >
@@ -519,66 +623,158 @@ export function AddAccountModal({
           </button>
         </div>
 
-        {/* Card 2: Import JSON files or folder */}
-        <div className="gb-card" style={{ padding: 13, display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div
-            className="gb-icon-badge"
-            style={{ background: 'var(--blue-soft)', border: '0.5px solid var(--blue-border)', color: 'var(--blue)' }}
-          >
-            <FilePlus2 size={15} />
+        {/* Backup & Transfer (Apple Inset Grouped Card: Import pull-down + inset divider + Export) */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', paddingLeft: 4 }}>
+            {t('add_account.transfer_section')}
           </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 13, fontWeight: 600 }}>{t('add_account.import_json_title')}</div>
-            <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-              {t('add_account.import_json_sub')}
+          <div className="gb-card" style={{ padding: 13, display: 'flex', flexDirection: 'column', gap: 0 }}>
+            {/* Row 1: Import */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <div
+                className="gb-icon-badge"
+                style={{ background: 'var(--blue-soft)', border: '0.5px solid var(--blue-border)', color: 'var(--blue)' }}
+              >
+                <FilePlus2 size={15} />
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>{t('add_account.import_json_title')}</div>
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
+                  {t('add_account.import_json_sub')}
+                </div>
+              </div>
+              <div ref={importMenuRef} style={{ position: 'relative', flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="gb-btn gb-btn-sm"
+                  style={{ minWidth: 108, justifyContent: 'center', gap: 5 }}
+                  aria-haspopup="menu"
+                  aria-expanded={importMenuOpen}
+                  aria-label={t('add_account.import_json_title')}
+                  disabled={busy}
+                  onClick={() => setImportMenuOpen((v) => !v)}
+                >
+                  <span>{t('add_account.import_menu_btn')}</span>
+                  <ChevronDown size={12} style={{ opacity: 0.75 }} />
+                </button>
+                {importMenuOpen && (
+                  <div
+                    role="menu"
+                    style={{
+                      position: 'absolute',
+                      top: 'calc(100% + 5px)',
+                      right: 0,
+                      minWidth: 196,
+                      padding: 4,
+                      borderRadius: 10,
+                      background: 'var(--card-elevated)',
+                      border: '1px solid var(--border-strong)',
+                      boxShadow: '0 10px 28px rgba(0, 0, 0, 0.22)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 2,
+                      zIndex: 60,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="gb-btn gb-btn-sm"
+                      style={{
+                        width: '100%',
+                        justifyContent: 'flex-start',
+                        gap: 8,
+                        border: 'none',
+                        background: 'transparent',
+                        boxShadow: 'none',
+                        padding: '6px 9px',
+                      }}
+                      onClick={() => {
+                        setImportMenuOpen(false);
+                        void handleImport(false);
+                      }}
+                    >
+                      <FilePlus2 size={13} style={{ opacity: 0.78 }} />
+                      <span>{t('add_account.import_json_btn')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="gb-btn gb-btn-sm"
+                      style={{
+                        width: '100%',
+                        justifyContent: 'flex-start',
+                        gap: 8,
+                        border: 'none',
+                        background: 'transparent',
+                        boxShadow: 'none',
+                        padding: '6px 9px',
+                      }}
+                      onClick={() => {
+                        setImportMenuOpen(false);
+                        void handleImport(true);
+                      }}
+                    >
+                      <FolderOpen size={13} style={{ opacity: 0.78 }} />
+                      <span>{t('add_account.import_folder_btn')}</span>
+                    </button>
+                    <div className="gb-divider" style={{ margin: '3px 6px' }} />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-label={t('add_account.auto_scan_a11y')}
+                      className="gb-btn gb-btn-sm"
+                      style={{
+                        width: '100%',
+                        justifyContent: 'flex-start',
+                        gap: 8,
+                        border: 'none',
+                        background: 'transparent',
+                        boxShadow: 'none',
+                        padding: '6px 9px',
+                      }}
+                      onClick={() => {
+                        setImportMenuOpen(false);
+                        void handleAutoScanLocal();
+                      }}
+                    >
+                      <Search size={13} style={{ opacity: 0.78 }} />
+                      <span>{t('add_account.auto_scan_btn')}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <button
-              type="button"
-              className="gb-btn gb-btn-sm"
-              disabled={busy}
-              onClick={() => handleImport(false)}
-            >
-              {t('add_account.import_json_btn')}
-            </button>
-            <button
-              type="button"
-              className="gb-btn gb-btn-sm gb-icon-btn"
-              title={locale === 'en' ? 'Import folder' : '选择文件夹'}
-              aria-label={locale === 'en' ? 'Import folder' : '选择文件夹'}
-              disabled={busy}
-              onClick={() => handleImport(true)}
-            >
-              <FolderOpen size={13} />
-            </button>
-          </div>
-        </div>
 
-        {/* Card 3: Export backup JSON */}
-        <div className="gb-card" style={{ padding: 13, display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div
-            className="gb-icon-badge"
-            style={{ background: 'var(--blue-soft)', border: '0.5px solid var(--blue-border)', color: 'var(--blue)' }}
-          >
-            <Download size={15} />
-          </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 13, fontWeight: 600 }}>{t('add_account.export_title')}</div>
-            <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-              {accounts.length > 0
-                ? t('add_account.export_sub', { count: accounts.length })
-                : t('add_account.export_sub_empty')}
+            <div className="gb-divider" style={{ margin: '11px 0 11px 42px' }} />
+
+            {/* Row 2: Export backup JSON */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <div
+                className="gb-icon-badge"
+                style={{ background: 'var(--blue-soft)', border: '0.5px solid var(--blue-border)', color: 'var(--blue)' }}
+              >
+                <Download size={15} />
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>{t('add_account.export_title')}</div>
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
+                  {accounts.length > 0
+                    ? t('add_account.export_sub', { count: accounts.length })
+                    : t('add_account.export_sub_empty')}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="gb-btn gb-btn-sm"
+                style={{ minWidth: 108, justifyContent: 'center' }}
+                disabled={busy || accounts.length === 0}
+                onClick={handleExport}
+              >
+                {t('add_account.export_btn')}
+              </button>
             </div>
           </div>
-          <button
-            type="button"
-            className="gb-btn gb-btn-sm"
-            disabled={busy || accounts.length === 0}
-            onClick={handleExport}
-          >
-            {t('add_account.export_btn')}
-          </button>
         </div>
 
         {/* Card 4: Google OAuth & Manual Refresh Token */}

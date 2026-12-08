@@ -234,8 +234,10 @@ export function MainWindow() {
                   : status.mode === 'unsupported'
                   ? t('status.unsupported')
                   : status.mode === 'paused'
-                  ? isConnectedEnglish
-                    ? t('status.connected_english')
+                  ? status.localizationState === 'disabled_by_locale'
+                    ? isConnectedByState
+                      ? t('status.connected_english')
+                      : t('status.english_mode')
                     : isConnectedHudOnly
                     ? t('status.connected_hud_only')
                     : t('status.paused')
@@ -368,37 +370,31 @@ export function MainWindow() {
               className="gb-subcard"
               style={{
                 padding: '12px 14px',
-                maxHeight: 210,
+                maxHeight: 224,
                 overflowY: 'auto',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 7,
+                gap: 8,
               }}
             >
-              {formatReleaseNoteLines(updateCheck.changelog, t('update.default_changelog')).map((item, idx) =>
-                item.bullet ? (
-                  <div
-                    key={idx}
-                    style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12.5, lineHeight: 1.5 }}
-                  >
-                    <span
-                      style={{
-                        width: 5.5,
-                        height: 5.5,
-                        borderRadius: '50%',
-                        background: 'var(--blue)',
-                        marginTop: 7,
-                        flexShrink: 0,
-                      }}
-                    />
-                    <span>{item.text}</span>
-                  </div>
-                ) : (
-                  <div key={idx} style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginTop: idx === 0 ? 0 : 3 }}>
-                    {item.text}
-                  </div>
-                ),
-              )}
+              {formatReleaseNoteLines(updateCheck.changelog, t('update.default_changelog'), locale).map((item, idx) => (
+                <div
+                  key={idx}
+                  style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12.5, lineHeight: 1.5 }}
+                >
+                  <span
+                    style={{
+                      width: 5.5,
+                      height: 5.5,
+                      borderRadius: '50%',
+                      background: 'var(--text-tertiary)',
+                      marginTop: 7,
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span>{item.text}</span>
+                </div>
+              ))}
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>

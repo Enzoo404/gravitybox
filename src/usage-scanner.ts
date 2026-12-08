@@ -1,7 +1,7 @@
 import { readdir, lstat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { createHash } from 'node:crypto';
-import type { DataDirectoryName } from './application-target.js';
+import type { UsageDataDirectoryName } from './application-target.js';
 import { runUsageDbScanInWorker } from './sqlite-read.js';
 import { ProtobufReader, skipProtobufField } from './protobuf.js';
 import { USAGE_PROJECTION_VERSION } from './protobuf-projection.js';
@@ -189,7 +189,7 @@ export function resolveLinkedStepTimestamp(
 
 export async function discoverDatabaseFiles(
   geminiDir: string,
-  dataDirectoryNames: readonly DataDirectoryName[],
+  dataDirectoryNames: readonly UsageDataDirectoryName[],
   discoveredStats: Map<string, DiscoveredDbStat>,
   maxFiles = Number.POSITIVE_INFINITY
 ): Promise<{

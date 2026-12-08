@@ -155,23 +155,24 @@ test('[09] Windows 用量缓存剥离嵌套 periods 并支持失效，Scoop 清�
   const dir = await mkdtemp(join(tmpdir(), 'gb-scoop-manifest-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const { updateScoopManifest } = await import('../tools/update-scoop-manifest.mjs');
+  const pkgVersion = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version;
   const hash = 'a'.repeat(64);
   const manifestPath = join(dir, 'release-manifest-win.json');
-  const sidecarPath = join(dir, 'GravityBox-1.3.1-win-x64.zip.sha256');
+  const sidecarPath = join(dir, `GravityBox-${pkgVersion}-win-x64.zip.sha256`);
   const outPath = join(dir, 'gravitybox.json');
   await writeFile(manifestPath, JSON.stringify({
-    schema: 1, version: '1.3.1', commit: 'b'.repeat(40), windowsDigest: 'c'.repeat(64),
-    assets: { zip: { name: 'GravityBox-1.3.1-win-x64.zip', sha256: hash } },
+    schema: 1, version: pkgVersion, commit: 'b'.repeat(40), windowsDigest: 'c'.repeat(64),
+    assets: { zip: { name: `GravityBox-${pkgVersion}-win-x64.zip`, sha256: hash } },
   }));
-  await writeFile(sidecarPath, `${hash} *GravityBox-1.3.1-win-x64.zip\n`);
-  const res = await updateScoopManifest({ version: '1.3.1', manifestPath, sidecarPath, outPath });
+  await writeFile(sidecarPath, `${hash} *GravityBox-${pkgVersion}-win-x64.zip\n`);
+  const res = await updateScoopManifest({ version: pkgVersion, manifestPath, sidecarPath, outPath });
   assert.equal(res.sha256, hash);
   assert.ok(res.sources.includes('release-manifest-win.json'));
   await writeFile(manifestPath, JSON.stringify({
-    schema: 1, version: '1.3.1', commit: 'b'.repeat(40), windowsDigest: 'c'.repeat(64),
-    assets: { zip: { name: 'GravityBox-1.3.1-win-x64.zip', sha256: 'd'.repeat(64) } },
+    schema: 1, version: pkgVersion, commit: 'b'.repeat(40), windowsDigest: 'c'.repeat(64),
+    assets: { zip: { name: `GravityBox-${pkgVersion}-win-x64.zip`, sha256: 'd'.repeat(64) } },
   }));
-  await assert.rejects(updateScoopManifest({ version: '1.3.1', manifestPath, sidecarPath, outPath }), /交叉校验不一致/);
+  await assert.rejects(updateScoopManifest({ version: pkgVersion, manifestPath, sidecarPath, outPath }), /交叉校验不一致/);
 
   const ps1 = await readFile(new URL('../tools/install-win.ps1', import.meta.url), 'utf8');
   assert.match(ps1, /\$release\.draft\s*-or\s*\$release\.prerelease/);

@@ -434,7 +434,7 @@ export function SettingsPage() {
       };
     }
     return { text: t('settings.dictionary_sync.subtitle'), tone: 'muted' };
-  }, [dictFeedback, dictSyncStatus, t]);
+  }, [dictFeedback, dictSyncStatus, maskText, t]);
 
   const handleToggleDictionarySync = async (enabled: boolean) => {
     setDictSyncBusy(true);
@@ -514,7 +514,7 @@ export function SettingsPage() {
   const isNativeUpstream = status.localizationState === 'native_upstream';
   const isEnglishUI = locale === 'en' || status.locale === 'en';
   const translationOn = !isNativeUpstream && !isEnglishUI && status.translationEnabled !== false && status.mode !== 'paused';
-  const hideDictionarySyncRow = !translationOn && !isNativeUpstream && !isEnglishUI;
+  const hideDictionarySyncRow = (!translationOn && !isNativeUpstream) || isEnglishUI;
   const hudOn = status.hudEnabled ?? config.hudEnabled;
 
   return (

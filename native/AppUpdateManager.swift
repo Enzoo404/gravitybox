@@ -51,6 +51,16 @@ final class AppUpdateManager {
     #if NATIVE_UI_TEST
     var checkTransport: ((URLRequest, @escaping (Data?, URLResponse?, Error?) -> Void) -> Void)?
     #endif
+    private struct VerifiedCacheRecord {
+        let version: String
+        let tagName: String
+        let dmgURL: String
+        let sha256URL: String
+        let expectedHash: String
+        let filePath: String
+    }
+
+    private var verifiedCacheRecord: VerifiedCacheRecord?
     private var checkGeneration = 0
     private var checkInFlight = false
     private var downloadInFlight = false
@@ -83,7 +93,7 @@ final class AppUpdateManager {
                 return Self.normalizeVersion(ver)
             }
         }
-        return "1.3.1"
+        return "1.3.2"
     }
 
     var currentBuildDisplay: String {
@@ -108,7 +118,7 @@ final class AppUpdateManager {
                 break
             }
         }
-        return buildStr.isEmpty ? "10301" : buildStr
+        return buildStr.isEmpty ? "10302" : buildStr
     }
 
     static func normalizeVersion(_ raw: String) -> String {
@@ -229,7 +239,12 @@ final class AppUpdateManager {
 
         let proxyResolution = app.currentProxyResolution()
         let defaultTransport: (URLRequest, @escaping (Data?, URLResponse?, Error?) -> Void) -> Void = { request, completion in
-            let session = Self.makeUpdateSession(resolution: proxyResolution, requestTimeout: 10, resourceTimeout: 20)
+            let session = Self.makeUpdateSession(
+                resolution: proxyResolution,
+                requestTimeout: 10,
+                resourceTimeout: 20,
+                allowedHosts: Self.allowedApiHosts
+            )
             session.dataTask(with: request) { data, response, error in
                 defer { session.finishTasksAndInvalidate() }
                 completion(data, response, error)
@@ -256,7 +271,19 @@ final class AppUpdateManager {
                 }
                 return
             }
-            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let httpResp = response as? HTTPURLResponse
+            let statusCode = httpResp?.statusCode ?? 0
+            if let finalRespURL = httpResp?.url, !Self.isAllowedApiURL(finalRespURL) {
+                if !silent {
+                    self.transition(.failed(L10n.t("update.error.github_http", ["status": statusCode], fallback: "获取 GitHub 版本信息失败（来源不受信任）")))
+                } else if let (rel, dmg) = preservedReady, FileManager.default.fileExists(atPath: dmg.path) {
+                    self.downloadedDMGURL = dmg
+                    self.transition(.readyToInstall(rel, dmg))
+                } else {
+                    self.transition(self.availableRelease.map { .updateAvailable($0) } ?? .idle)
+                }
+                return
+            }
             if statusCode == 404 {
                 self.availableRelease = nil
                 self.downloadedDMGURL = nil
@@ -297,11 +324,16 @@ final class AppUpdateManager {
             let parsedHtmlURL = Self.httpsURL(from: json["html_url"] as? String)
             let htmlURL = parsedHtmlURL?.host?.lowercased() == "github.com" ? parsedHtmlURL! : Self.releasesPageURL
 
+            let effectiveTag = tagName.isEmpty ? "v\(remoteVersion)" : tagName
             let assetList = (json["assets"] as? [[String: Any]]) ?? []
             let assetNames = assetList.compactMap { $0["name"] as? String }
             func assetURL(named name: String) -> URL? {
                 let asset = assetList.first { $0["name"] as? String == name }
-                return Self.httpsURL(from: asset?["browser_download_url"] as? String)
+                guard let url = Self.httpsURL(from: asset?["browser_download_url"] as? String),
+                      Self.isAllowedInitialReleaseAssetURL(url, expectedTag: effectiveTag, expectedAssetName: name) else {
+                    return nil
+                }
+                return url
             }
             guard let assetChoice = Self.selectReleaseAssetNames(version: remoteVersion, assetNames: assetNames),
                   let dmgURL = assetURL(named: assetChoice.dmg),
@@ -316,7 +348,7 @@ final class AppUpdateManager {
                 version: remoteVersion,
                 tagName: tagName.isEmpty ? "v\(remoteVersion)" : tagName,
                 title: name,
-                changelog: body.isEmpty ? L10n.t("update.default_changelog", fallback: "• 包含稳定性提升与细节体验优化。") : body,
+                changelog: body,
                 publishedDate: publishedDate,
                 htmlURL: htmlURL,
                 dmgURL: dmgURL,
@@ -326,7 +358,11 @@ final class AppUpdateManager {
             self.availableRelease = info
             if let (prevRel, dmg) = preservedReady,
                info.version == prevRel.version,
-               FileManager.default.fileExists(atPath: dmg.path) {
+               info.tagName == prevRel.tagName,
+               info.dmgURL == prevRel.dmgURL,
+               info.sha256URL == prevRel.sha256URL,
+               FileManager.default.fileExists(atPath: dmg.path),
+               self.matchesVerifiedCacheRecord(for: info, file: dmg) {
                 self.downloadedDMGURL = dmg
                 self.transition(.readyToInstall(info, dmg))
                 return
@@ -341,14 +377,119 @@ final class AppUpdateManager {
         }
     }
 
-    /// @testonly 供 native-ui 单测验证更新日志清洗规则（生产关于页直接打开 GitHub Release 页面）。
-    static func formatReleaseNotes(_ raw: String) -> String {
+    /// 清洗并按当前应用语言提取适合应用内更新弹窗展示的极简小圆点短句列表（最多 12 条）。
+    /// 优先级：
+    /// 1) 不可见 HTML 注释块 `<!-- app-update-en -->` / `<!-- app-update-zh -->`（英文绝不回退读中文）；
+    /// 2) 无注释块时，中文优先抽取 `<details>` 内的简体中文折叠区，再统一剥离 HTML/代码块/引用/安装校验章节与分组小标题，仅保留纯短句要点。
+    static func formatReleaseNotes(_ raw: String, isEnglish: Bool = L10n.shared.isEnglish) -> String {
         let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
-        var outputLines: [String] = []
-        var inCodeBlock = false
-        var codeBlockLines: [String] = []
-        var skipSection = false
+
+        func cleanInlineMarkdown(_ text: String) -> String {
+            var s = text
+            // 将 [label](url) 转为纯 label
+            if let linkRe = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\((?:https?://|mailto:)[^)\s]+\)"#) {
+                s = linkRe.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "$1")
+            }
+            // 移除残留内联 HTML 标签
+            if let tagRe = try? NSRegularExpression(pattern: #"</?[A-Za-z][^>]*>"#) {
+                s = tagRe.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
+            }
+            s = s.replacingOccurrences(of: "**", with: "")
+                .replacingOccurrences(of: "__", with: "")
+                .replacingOccurrences(of: "`", with: "")
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .replacingOccurrences(of: "&nbsp;", with: " ")
+                .replacingOccurrences(of: "&lt;", with: "<")
+                .replacingOccurrences(of: "&gt;", with: ">")
+            return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        func extractCommentBlock(_ source: String, tag: String) -> [String]? {
+            let escaped = NSRegularExpression.escapedPattern(for: tag)
+            let pattern = #"<!--\s*"# + escaped + #"[ \t]*\n([\s\S]*?)-->"#
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+                  let match = regex.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)),
+                  let contentRange = Range(match.range(at: 1), in: source) else {
+                return nil
+            }
+            var items: [String] = []
+            for rawLine in source[contentRange].components(separatedBy: "\n") {
+                let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty { continue }
+                var body = trimmed
+                if body.hasPrefix("- ") || body.hasPrefix("* ") || body.hasPrefix("• ") {
+                    body = String(body.dropFirst(2))
+                }
+                let cleaned = cleanInlineMarkdown(body)
+                if !cleaned.isEmpty {
+                    items.append("• " + cleaned)
+                    if items.count >= 12 { break }
+                }
+            }
+            return items.isEmpty ? nil : items
+        }
+
+        func findMatchingCloseTagEnd(_ source: String, tag: String, from searchStart: String.Index) -> (contentEnd: String.Index, closeEnd: String.Index)? {
+            let tokenPattern = "</?\(tag)\\b[^>]*>"
+            guard let tokenRe = try? NSRegularExpression(pattern: tokenPattern, options: [.caseInsensitive]) else { return nil }
+            let ns = source as NSString
+            let startLoc = NSRange(searchStart..<source.endIndex, in: source).location
+            let matches = tokenRe.matches(in: source, range: NSRange(location: startLoc, length: ns.length - startLoc))
+            var depth = 1
+            for m in matches {
+                guard let r = Range(m.range, in: source) else { continue }
+                let token = source[r]
+                if token.hasPrefix("</") {
+                    depth -= 1
+                    if depth == 0 {
+                        return (r.lowerBound, r.upperBound)
+                    }
+                } else if !token.hasSuffix("/>") {
+                    depth += 1
+                }
+            }
+            return nil
+        }
+
+        func stripBalancedHtmlBlocks(_ source: String, tag: String) -> String {
+            let openPattern = "<\(tag)\\b[^>]*>"
+            guard let openRe = try? NSRegularExpression(pattern: openPattern, options: [.caseInsensitive]) else { return source }
+            var s = source
+            while let openMatch = openRe.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
+                  let openRange = Range(openMatch.range, in: s) {
+                if let (_, closeEnd) = findMatchingCloseTagEnd(s, tag: tag, from: openRange.upperBound) {
+                    s.replaceSubrange(openRange.lowerBound..<closeEnd, with: "\n")
+                } else {
+                    break
+                }
+            }
+            return s
+        }
+
+        func extractChineseDetailsBody(_ source: String) -> String? {
+            let openPattern = #"<details[^>]*>\s*<summary[^>]*>[^<]*(?:简体中文|中文)[^<]*</summary>"#
+            guard let regex = try? NSRegularExpression(pattern: openPattern, options: [.caseInsensitive]),
+                  let match = regex.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)),
+                  let openRange = Range(match.range, in: source),
+                  let (contentEnd, _) = findMatchingCloseTagEnd(source, tag: "details", from: openRange.upperBound) else {
+                return nil
+            }
+            return String(source[openRange.upperBound..<contentEnd])
+        }
+
+        func stripHtmlBlocks(_ source: String, stripDetails: Bool) -> String {
+            var s = source
+            var tags = ["table", "picture", "div"]
+            if stripDetails { tags.append("details") }
+            for tag in tags {
+                s = stripBalancedHtmlBlocks(s, tag: tag)
+            }
+            if let commentRe = try? NSRegularExpression(pattern: #"<!--[\s\S]*?-->"#) {
+                s = commentRe.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "\n")
+            }
+            return s
+        }
 
         func isBoilerplateHeading(_ heading: String) -> Bool {
             let lower = heading.lowercased()
@@ -359,86 +500,127 @@ final class AppUpdateManager {
                 lower == "installation" ||
                 lower == "install" ||
                 lower.hasPrefix("installation ") ||
-                lower.contains("installation & first launch") ||
-                lower.contains("installation and first launch") ||
+                lower.hasPrefix("install ") ||
+                lower.contains("installation &") ||
+                lower.contains("installation and") ||
                 lower.contains("manual installation") ||
                 lower.contains("manual install") ||
                 lower.contains("first launch") ||
                 heading.contains("附件校验") ||
+                heading.contains("安装与校验") ||
                 heading.contains("安装与首次打开") ||
                 heading.contains("安装说明") ||
                 heading.contains("手动安装") ||
                 heading == "安装"
         }
 
-        func isBoilerplateCodeLine(_ line: String) -> Bool {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if t.isEmpty { return true }
-            if t.contains("com.apple.quarantine") || t.hasPrefix("sudo xattr") || t.hasPrefix("xattr ") {
+        func isBoilerplateLine(_ line: String) -> Bool {
+            let lower = line.lowercased()
+            if lower.hasPrefix("full changelog") || lower.contains("com.apple.quarantine") || lower.hasPrefix("sudo xattr") || lower.hasPrefix("xattr ") {
                 return true
             }
-            let parts = t.split(whereSeparator: { $0.isWhitespace })
-            if let first = parts.first, first.count == 64,
-               first.allSatisfy({ $0.isHexDigit }) {
+            let parts = line.split(whereSeparator: { $0.isWhitespace })
+            if let first = parts.first, first.count == 64, first.allSatisfy({ $0.isHexDigit }) {
                 return true
             }
             return false
         }
 
-        for rawLine in normalized.components(separatedBy: "\n") {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") {
-                if inCodeBlock {
-                    inCodeBlock = false
-                    if !skipSection && !codeBlockLines.allSatisfy(isBoilerplateCodeLine) {
-                        for cLine in codeBlockLines {
-                            outputLines.append("  " + cLine)
-                        }
-                    }
-                    codeBlockLines.removeAll()
-                } else {
-                    inCodeBlock = true
-                    codeBlockLines.removeAll()
-                }
-                continue
-            }
-            if inCodeBlock {
-                codeBlockLines.append(rawLine)
-                continue
-            }
-            var headingTitle: String?
-            if trimmed.hasPrefix("### ") {
-                headingTitle = String(trimmed.dropFirst(4)).trimmingCharacters(in: .whitespaces)
-            } else if trimmed.hasPrefix("## ") {
-                headingTitle = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-            } else if trimmed.hasPrefix("# ") {
-                headingTitle = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-            }
-            if let headingTitle {
-                skipSection = isBoilerplateHeading(headingTitle)
-                if !skipSection {
-                    let cleanHeading = headingTitle.replacingOccurrences(of: "**", with: "")
-                        .replacingOccurrences(of: "`", with: "")
-                    outputLines.append(cleanHeading)
-                }
-                continue
-            }
-            if skipSection { continue }
+        func extractGenericBullets(_ source: String, stripDetails: Bool) -> [String] {
+            let stripped = stripHtmlBlocks(source, stripDetails: stripDetails)
+            var bullets: [String] = []
+            var fallbackParagraphs: [String] = []
+            var inCodeBlock = false
+            var skipSectionLevel: Int? = nil
 
-            var line = rawLine
-            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-                line = "• " + String(trimmed.dropFirst(2))
+            for rawLine in stripped.components(separatedBy: "\n") {
+                let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.hasPrefix("```") {
+                    inCodeBlock.toggle()
+                    continue
+                }
+                if inCodeBlock || trimmed.isEmpty { continue }
+
+                var headingLevel: Int?
+                var headingTitle: String?
+                if trimmed.hasPrefix("### ") {
+                    headingLevel = 3
+                    headingTitle = String(trimmed.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+                } else if trimmed.hasPrefix("## ") {
+                    headingLevel = 2
+                    headingTitle = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                } else if trimmed.hasPrefix("# ") {
+                    headingLevel = 1
+                    headingTitle = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                }
+                if let level = headingLevel, let title = headingTitle {
+                    if let activeSkipLevel = skipSectionLevel {
+                        if level > activeSkipLevel {
+                            continue
+                        }
+                        skipSectionLevel = nil
+                    }
+                    if isBoilerplateHeading(title) {
+                        skipSectionLevel = level
+                    }
+                    continue
+                }
+                if skipSectionLevel != nil { continue }
+
+                // 跳过引用行、分隔线与纯 HTML 标签行
+                if trimmed.hasPrefix(">") || trimmed == "---" || trimmed == "***" || trimmed == "___" {
+                    continue
+                }
+                if trimmed.hasPrefix("<") && trimmed.hasSuffix(">") {
+                    continue
+                }
+
+                let isListItem = trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ")
+                let bodyRaw = isListItem ? String(trimmed.dropFirst(2)) : trimmed
+                let cleaned = cleanInlineMarkdown(bodyRaw)
+                if cleaned.isEmpty || isBoilerplateLine(cleaned) { continue }
+
+                if isListItem {
+                    bullets.append("• " + cleaned)
+                    if bullets.count >= 12 { break }
+                } else if fallbackParagraphs.count < 12 {
+                    fallbackParagraphs.append("• " + cleaned)
+                }
             }
-            line = line.replacingOccurrences(of: "**", with: "")
-                .replacingOccurrences(of: "`", with: "")
-            outputLines.append(line)
+            return bullets.isEmpty ? fallbackParagraphs : bullets
         }
-        var result = outputLines.joined(separator: "\n")
-        while result.contains("\n\n\n") {
-            result = result.replacingOccurrences(of: "\n\n\n", with: "\n\n")
+
+        // 1) 优先按当前语言提取不可见 HTML 注释协议块
+        if isEnglish {
+            if let enItems = extractCommentBlock(normalized, tag: "app-update-en") {
+                return enItems.joined(separator: "\n")
+            }
+            let genericEn = extractGenericBullets(normalized, stripDetails: true)
+            if !genericEn.isEmpty {
+                return genericEn.joined(separator: "\n")
+            }
+        } else {
+            if let zhItems = extractCommentBlock(normalized, tag: "app-update-zh") {
+                return zhItems.joined(separator: "\n")
+            }
+            if let zhDetails = extractChineseDetailsBody(normalized) {
+                let zhBullets = extractGenericBullets(zhDetails, stripDetails: false)
+                if !zhBullets.isEmpty {
+                    return zhBullets.joined(separator: "\n")
+                }
+            }
+            if let enFallback = extractCommentBlock(normalized, tag: "app-update-en") {
+                return enFallback.joined(separator: "\n")
+            }
+            let generic = extractGenericBullets(normalized, stripDetails: true)
+            if !generic.isEmpty {
+                return generic.joined(separator: "\n")
+            }
         }
-        result = result.trimmingCharacters(in: .whitespacesAndNewlines)
-        return result.isEmpty ? L10n.t("update.default_changelog", fallback: "• 包含稳定性提升与细节体验优化。") : result
+
+        return isEnglish
+            ? "• Includes stability improvements and refinements."
+            : L10n.t("update.default_changelog", fallback: "• 包含稳定性提升与细节体验优化。")
     }
 
     private func cachedDMGPath(for version: String) -> URL {
@@ -457,6 +639,71 @@ final class AppUpdateManager {
         try UpdatePackageIntegrity.verify(file, expected: expected)
     }
 
+    static let allowedApiHosts: Set<String> = [
+        "api.github.com",
+    ]
+
+    static let allowedReleaseDownloadHosts: Set<String> = [
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com",
+        "codeload.github.com",
+    ]
+
+    private static func hasAllowedHttpsOrigin(_ url: URL, allowedHosts: Set<String>) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              url.user == nil,
+              url.password == nil,
+              url.port == nil || url.port == 443,
+              let host = url.host?.lowercased(),
+              allowedHosts.contains(host) else {
+            return false
+        }
+        return true
+    }
+
+    static func isAllowedApiURL(_ url: URL) -> Bool {
+        guard hasAllowedHttpsOrigin(url, allowedHosts: allowedApiHosts) else { return false }
+        let lowerPath = url.path.lowercased()
+        return lowerPath == "/repos/enzoo404/gravitybox/releases/latest" && !url.pathComponents.contains("..")
+    }
+
+    static func isAllowedInitialReleaseAssetURL(
+        _ url: URL,
+        expectedTag: String? = nil,
+        expectedAssetName: String? = nil
+    ) -> Bool {
+        guard hasAllowedHttpsOrigin(url, allowedHosts: ["github.com"]) else {
+            return false
+        }
+        let comps = url.pathComponents
+        // Expected exact structure: ["/", "Enzoo404", "gravitybox", "releases", "download", <tag>, <assetName>]
+        guard comps.count == 7,
+              comps[0] == "/",
+              comps[1].lowercased() == "enzoo404",
+              comps[2].lowercased() == "gravitybox",
+              comps[3].lowercased() == "releases",
+              comps[4].lowercased() == "download",
+              !comps.contains(".."),
+              !comps.contains("."),
+              !comps[5].isEmpty,
+              !comps[6].isEmpty else {
+            return false
+        }
+        if let expectedTag, !expectedTag.isEmpty, comps[5] != expectedTag {
+            return false
+        }
+        if let expectedAssetName, !expectedAssetName.isEmpty, comps[6] != expectedAssetName {
+            return false
+        }
+        return true
+    }
+
+    static func isAllowedUpdateDownloadURL(_ url: URL) -> Bool {
+        hasAllowedHttpsOrigin(url, allowedHosts: allowedReleaseDownloadHosts)
+    }
+
     final class HttpsOnlyRedirectDelegate: NSObject, URLSessionTaskDelegate {
         private struct ProxyCredentialEntry {
             let host: String
@@ -466,8 +713,10 @@ final class AppUpdateManager {
         }
 
         private let proxyCredentials: [ProxyCredentialEntry]
+        private let allowedHosts: Set<String>
 
-        init(proxyResolution: ProxyResolution? = nil) {
+        init(proxyResolution: ProxyResolution? = nil, allowedHosts: Set<String> = AppUpdateManager.allowedReleaseDownloadHosts) {
+            self.allowedHosts = allowedHosts
             var entries: [ProxyCredentialEntry] = []
             if case let .active(httpUrl, httpsUrl, _, _) = proxyResolution {
                 for raw in [httpUrl, httpsUrl] {
@@ -497,7 +746,8 @@ final class AppUpdateManager {
             newRequest request: URLRequest,
             completionHandler: @escaping (URLRequest?) -> Void
         ) {
-            guard request.url?.scheme?.lowercased() == "https" else {
+            guard let targetURL = request.url,
+                  AppUpdateManager.hasAllowedHttpsOrigin(targetURL, allowedHosts: allowedHosts) else {
                 completionHandler(nil)
                 return
             }
@@ -560,14 +810,19 @@ final class AppUpdateManager {
     static func makeUpdateSession(
         resolution: ProxyResolution,
         requestTimeout: TimeInterval,
-        resourceTimeout: TimeInterval
+        resourceTimeout: TimeInterval,
+        allowedHosts: Set<String> = AppUpdateManager.allowedReleaseDownloadHosts
     ) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = requestTimeout
         config.timeoutIntervalForResource = resourceTimeout
         config.waitsForConnectivity = false
         applyProxy(resolution, to: config)
-        return URLSession(configuration: config, delegate: HttpsOnlyRedirectDelegate(proxyResolution: resolution), delegateQueue: nil)
+        return URLSession(
+            configuration: config,
+            delegate: HttpsOnlyRedirectDelegate(proxyResolution: resolution, allowedHosts: allowedHosts),
+            delegateQueue: nil
+        )
     }
 
     private final class LockedDownloadHandle: @unchecked Sendable {
@@ -638,7 +893,11 @@ final class AppUpdateManager {
                         continuation.resume(throwing: error)
                         return
                     }
-                    guard (response as? HTTPURLResponse)?.statusCode == 200, let tempURL else {
+                    guard let httpResp = response as? HTTPURLResponse,
+                          httpResp.statusCode == 200,
+                          let finalURL = httpResp.url,
+                          Self.isAllowedUpdateDownloadURL(finalURL),
+                          let tempURL else {
                         continuation.resume(throwing: URLError(.badServerResponse))
                         return
                     }
@@ -692,48 +951,79 @@ final class AppUpdateManager {
                     }
                 }
             }
-            let preparation = Task.detached(priority: .utility) { () -> Result<URL, Error> in
-            let result: Result<URL, Error>
+            let preparation = Task.detached(priority: .utility) { () -> Result<(URL, String?), Error> in
+            let result: Result<(URL, String?), Error>
             do {
-            let file = try await { () async throws -> URL in
+            let outcome = try await { () async throws -> (URL, String?) in
                 guard release.version.range(of: #"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"#, options: .regularExpression) != nil else {
                     throw UpdatePackageIntegrity.failure(L10n.t("update.error.invalid_version", fallback: "更新版本号无效，已停止更新。"))
                 }
                 let fm = FileManager.default
-                // Rehash on every reuse, including installation. Old unverified caches never qualify.
+                let expectedDMGName = targetFile.lastPathComponent
+                let expectedSHAName = expectedDMGName + ".sha256"
+                // P1-12: If remote asset URLs are attached, validate their provenance before ever reusing cache.
+                if release.dmgURL != nil || release.sha256URL != nil {
+                    guard let dmgURL = release.dmgURL,
+                          let shaURL = release.sha256URL,
+                          Self.isAllowedInitialReleaseAssetURL(dmgURL, expectedTag: release.tagName, expectedAssetName: expectedDMGName),
+                          Self.isAllowedInitialReleaseAssetURL(shaURL, expectedTag: release.tagName, expectedAssetName: expectedSHAName) else {
+                        throw UpdatePackageIntegrity.failure(L10n.t("update.error.missing_assets", fallback: "该版本缺少安装包或 SHA-256 校验文件，已停止更新；当前版本仍可继续使用。"))
+                    }
+                    let session = Self.makeUpdateSession(
+                        resolution: proxyResolution,
+                        requestTimeout: 30,
+                        resourceTimeout: 300,
+                        allowedHosts: Self.allowedReleaseDownloadHosts
+                    )
+                    defer { session.invalidateAndCancel() }
+                    let shaText: String
+                    do {
+                        let (data, response) = try await session.data(from: shaURL)
+                        guard let httpResp = response as? HTTPURLResponse,
+                              httpResp.statusCode == 200,
+                              let finalURL = httpResp.url,
+                              Self.isAllowedUpdateDownloadURL(finalURL),
+                              data.count < 65536,
+                              let decoded = String(data: data, encoding: .utf8) else {
+                            throw URLError(.badServerResponse)
+                        }
+                        shaText = decoded
+                    } catch {
+                        throw UpdatePackageIntegrity.failure(L10n.t("update.error.sha_read_failed", fallback: "无法读取 SHA-256 校验文件，已停止更新，请稍后重试。"))
+                    }
+                    let expected = try UpdatePackageIntegrity.expectedHash(shaText, fileName: expectedDMGName)
+                    if fm.fileExists(atPath: targetFile.path),
+                       (try? Self.verifyCachedDownload(targetFile)) != nil,
+                       (try? UpdatePackageIntegrity.fileHash(targetFile)) == expected {
+                        return (targetFile, expected)
+                    }
+                    let dir = targetFile.deletingLastPathComponent()
+                    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                    let tempDMG = dir.appendingPathComponent("download-\(UUID().uuidString).dmg.part")
+                    defer { try? fm.removeItem(at: tempDMG) }
+                    try await Self.downloadFileWithProgress(session: session, url: dmgURL, destination: tempDMG, onProgress: reportProgress)
+                    try Task.checkCancellation()
+                    try UpdatePackageIntegrity.verify(tempDMG, expected: expected)
+                    let verify = Process()
+                    verify.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+                    verify.arguments = ["verify", "-quiet", tempDMG.path]
+                    Self.configureSilentProcess(verify)
+                    try verify.run(); verify.waitUntilExit()
+                    guard verify.terminationStatus == 0 else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.dmg_verify_failed", fallback: "DMG 磁盘映像完整性校验未通过。")) }
+                    try Task.checkCancellation()
+                    guard rename(tempDMG.path, targetFile.path) == 0 else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.save_failed", fallback: "无法保存已校验安装包，请稍后重试。")) }
+                    // A crash between these writes leaves an unusable cache, never an unchecked ready state.
+                    try Data("\(expected)  \(expectedDMGName)\n".utf8).write(to: targetFile.appendingPathExtension("sha256"), options: .atomic)
+                    try Self.verifyCachedDownload(targetFile)
+                    return (targetFile, expected)
+                }
+                // Offline/local cached release without remote URLs: still requires valid local sha256 self-verification.
                 if fm.fileExists(atPath: targetFile.path), (try? Self.verifyCachedDownload(targetFile)) != nil {
-                    return targetFile
+                    return (targetFile, nil)
                 }
-                guard let dmgURL = release.dmgURL, let shaURL = release.sha256URL else {
-                    throw UpdatePackageIntegrity.failure(L10n.t("update.error.missing_assets", fallback: "该版本缺少安装包或 SHA-256 校验文件，已停止更新；当前版本仍可继续使用。"))
-                }
-                let session = Self.makeUpdateSession(resolution: proxyResolution, requestTimeout: 30, resourceTimeout: 300)
-                defer { session.invalidateAndCancel() }
-                let shaText: String
-                do { let (data, response) = try await session.data(from: shaURL); guard (response as? HTTPURLResponse)?.statusCode == 200, data.count < 65536, let decoded = String(data: data, encoding: .utf8) else { throw URLError(.badServerResponse) }; shaText = decoded }
-                catch { throw UpdatePackageIntegrity.failure(L10n.t("update.error.sha_read_failed", fallback: "无法读取 SHA-256 校验文件，已停止更新，请稍后重试。")) }
-                let expected = try UpdatePackageIntegrity.expectedHash(shaText, fileName: targetFile.lastPathComponent)
-                let dir = targetFile.deletingLastPathComponent()
-                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                let tempDMG = dir.appendingPathComponent("download-\(UUID().uuidString).dmg.part")
-                defer { try? fm.removeItem(at: tempDMG) }
-                try await Self.downloadFileWithProgress(session: session, url: dmgURL, destination: tempDMG, onProgress: reportProgress)
-                try Task.checkCancellation()
-                try UpdatePackageIntegrity.verify(tempDMG, expected: expected)
-                let verify = Process()
-                verify.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-                verify.arguments = ["verify", "-quiet", tempDMG.path]
-                Self.configureSilentProcess(verify)
-                try verify.run(); verify.waitUntilExit()
-                guard verify.terminationStatus == 0 else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.dmg_verify_failed", fallback: "DMG 磁盘映像完整性校验未通过。")) }
-                try Task.checkCancellation()
-                guard rename(tempDMG.path, targetFile.path) == 0 else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.save_failed", fallback: "无法保存已校验安装包，请稍后重试。")) }
-                // A crash between these writes leaves an unusable cache, never an unchecked ready state.
-                try Data("\(expected)  \(targetFile.lastPathComponent)\n".utf8).write(to: targetFile.appendingPathExtension("sha256"), options: .atomic)
-                try Self.verifyCachedDownload(targetFile)
-                return targetFile
+                throw UpdatePackageIntegrity.failure(L10n.t("update.error.missing_assets", fallback: "该版本缺少安装包或 SHA-256 校验文件，已停止更新；当前版本仍可继续使用。"))
             }()
-            result = .success(file)
+            result = .success(outcome)
             } catch { result = .failure(error) }
             return result
             }
@@ -745,19 +1035,47 @@ final class AppUpdateManager {
                 let shouldAutoInstall = self.pendingInstallAfterDownload
                 self.pendingInstallAfterDownload = false
                 switch result {
-                case .success(let file):
+                case .success(let (file, expectedHash)):
+                    if let expectedHash, let dmgURL = release.dmgURL, let shaURL = release.sha256URL {
+                        self.verifiedCacheRecord = VerifiedCacheRecord(
+                            version: release.version,
+                            tagName: release.tagName,
+                            dmgURL: dmgURL.absoluteString,
+                            sha256URL: shaURL.absoluteString,
+                            expectedHash: expectedHash,
+                            filePath: file.path
+                        )
+                    } else {
+                        self.verifiedCacheRecord = nil
+                    }
                     self.downloadedDMGURL = file
                     self.transition(.readyToInstall(release, file))
                     if shouldAutoInstall && !self.installationInFlight {
                         self.installationInFlight = true
                         self.executeInstall(release: release, dmgFile: file)
                     }
+                    completion?(.success(file))
                 case .failure(let error):
                     if error is CancellationError || (error as? URLError)?.code == .cancelled { self.transition(.updateAvailable(release)) }
                     else { self.transition((silent && !shouldAutoInstall) ? .updateAvailable(release) : .failed(error.localizedDescription)) }
+                    completion?(.failure(error))
                 }
-                completion?(result)
         }
+    }
+
+    private func matchesVerifiedCacheRecord(for release: AppReleaseInfo, file: URL) -> Bool {
+        guard let dmgURL = release.dmgURL, let shaURL = release.sha256URL else {
+            return release.dmgURL == nil && release.sha256URL == nil
+        }
+        guard let record = verifiedCacheRecord,
+              record.version == release.version,
+              record.tagName == release.tagName,
+              record.dmgURL == dmgURL.absoluteString,
+              record.sha256URL == shaURL.absoluteString,
+              record.filePath == file.path else {
+            return false
+        }
+        return (try? UpdatePackageIntegrity.fileHash(file)) == record.expectedHash
     }
 
     func cancelDownload() {
@@ -790,7 +1108,8 @@ final class AppUpdateManager {
         installationInFlight = true
         let cached = cachedDMGPath(for: release.version)
         if FileManager.default.fileExists(atPath: cached.path),
-           FileManager.default.fileExists(atPath: cached.appendingPathExtension("sha256").path) {
+           FileManager.default.fileExists(atPath: cached.appendingPathExtension("sha256").path),
+           matchesVerifiedCacheRecord(for: release, file: cached) {
             executeInstall(release: release, dmgFile: cached)
             return
         }

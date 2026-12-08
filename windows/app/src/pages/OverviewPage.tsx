@@ -280,7 +280,7 @@ export function OverviewPage() {
   const isNativeUpstream = status.localizationState === 'native_upstream';
   const translationOn = !isNativeUpstream && status.translationEnabled !== false && status.mode !== 'paused';
   const hudOn = status.hudEnabled !== false;
-  const showQuickLocalizationToggle = !isNativeUpstream && locale !== 'en' && status.locale !== 'en' && (translationOn || config.translationEnabled !== false);
+  const showQuickLocalizationToggle = !isNativeUpstream && locale !== 'en' && status.locale !== 'en';
 
   const reclaimableBytes =
     (maintenanceScan?.buckets?.runtimeCache?.clearableBytes ?? maintenanceScan?.safeBytes ?? 0);
@@ -293,10 +293,6 @@ export function OverviewPage() {
     status.mode === 'paused' &&
     isConnectedByState &&
     (status.hudState === 'active' || (!status.hudState && hudOn));
-  const isConnectedEnglish =
-    status.mode === 'paused' &&
-    isConnectedByState &&
-    status.localizationState === 'disabled_by_locale';
 
   const statusPill = (() => {
     if (!reachable) return { label: t('status.disconnected'), cls: 'gb-pill-danger' };
@@ -317,8 +313,10 @@ export function OverviewPage() {
       case 'legacy-blocked':
         return { label: t('status.legacy_blocked'), cls: 'gb-pill-danger' };
       case 'paused':
-        if (isConnectedEnglish) {
-          return { label: t('status.connected_english'), cls: 'gb-pill-blue' };
+        if (status.localizationState === 'disabled_by_locale') {
+          return isConnectedByState
+            ? { label: t('status.connected_english'), cls: 'gb-pill-blue' }
+            : { label: t('status.english_mode'), cls: 'gb-pill-neutral' };
         }
         if (isConnectedHudOnly) {
           return { label: t('status.connected_hud_only'), cls: 'gb-pill-blue' };

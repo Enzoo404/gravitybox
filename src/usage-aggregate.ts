@@ -1567,14 +1567,19 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             }
             const whereSql = conds.join(' AND ');
             // Check whether every row in the target window already has a valid positive rate_lock.
-            // Claude 等含 cache_write_tokens > 0 的事件若已锁定含 cacheWrite 或 contextTiers 的单价，仍可安全走 SQL 下推。
+            // 仅对无 contextTiers 且顶层已锁定合法非负 cacheWrite 的 cache_write_tokens > 0 事件放行 SQL 下推；
+            // 含 contextTiers 且带 cache_write_tokens > 0 的事件统一回退逐行精算，避免分档缺 cacheWrite 被误放行。
             const needsPerRowPricing = db.prepare(
                 `SELECT 1 AS hit FROM event_index ei
                  LEFT JOIN rate_locks l ON l.event_key=ei.event_key
                  WHERE ${whereSql} AND (
                    l.event_key IS NULL OR
                    l.usd <= 0 OR
-                   (ei.cache_write_tokens > 0 AND json_extract(l.unit_price, '$.cacheWrite') IS NULL AND json_extract(l.unit_price, '$.contextTiers') IS NULL)
+                   (ei.cache_write_tokens > 0 AND (
+                     json_extract(l.unit_price, '$.cacheWrite') IS NULL OR
+                     json_extract(l.unit_price, '$.cacheWrite') < 0 OR
+                     json_extract(l.unit_price, '$.contextTiers') IS NOT NULL
+                   ))
                  )
                  LIMIT 1`
             ).get(...params);

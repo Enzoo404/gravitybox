@@ -118,12 +118,14 @@ function isBoilerplateHeading(heading: string): boolean {
     lower === 'installation' ||
     lower === 'install' ||
     lower.startsWith('installation ') ||
-    lower.includes('installation & first launch') ||
-    lower.includes('installation and first launch') ||
+    lower.startsWith('install ') ||
+    lower.includes('installation &') ||
+    lower.includes('installation and') ||
     lower.includes('manual installation') ||
     lower.includes('manual install') ||
     lower.includes('first launch') ||
     heading.includes('附件校验') ||
+    heading.includes('安装与校验') ||
     heading.includes('安装与首次打开') ||
     heading.includes('安装说明') ||
     heading.includes('手动安装') ||
@@ -131,16 +133,74 @@ function isBoilerplateHeading(heading: string): boolean {
   );
 }
 
-export function formatReleaseNoteLines(raw: string | null | undefined, fallbackBullet: string): Array<{ bullet: boolean; text: string }> {
-  if (!raw || !raw.trim()) {
-    return [{ bullet: true, text: fallbackBullet.replace(/^•\s*/, '') }];
-  }
-  const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const out: Array<{ bullet: boolean; text: string }> = [];
-  let inCodeBlock = false;
-  let skipSection = false;
+function cleanInlineMarkdown(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|mailto:)[^)\s]+\)/g, '$1')
+    .replace(/<\/?[A-Za-z][^>]*>/g, '')
+    .replace(/\*\*/g, '')
+    .replace(/__/g, '')
+    .replace(/`/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .trim();
+}
 
-  for (const rawLine of normalized.split('\n')) {
+function isBoilerplateLine(line: string): boolean {
+  const lower = line.toLowerCase();
+  if (
+    lower.startsWith('full changelog') ||
+    lower.includes('com.apple.quarantine') ||
+    lower.startsWith('sudo xattr') ||
+    lower.startsWith('xattr ')
+  ) {
+    return true;
+  }
+  const firstToken = line.split(/\s+/)[0] ?? '';
+  return /^[0-9a-f]{64}$/i.test(firstToken);
+}
+
+function extractCommentBlock(source: string, tag: string): Array<{ bullet: boolean; text: string }> | null {
+  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`<!--\\s*${escaped}[ \\t]*\\n([\\s\\S]*?)-->`, 'i');
+  const match = source.match(re);
+  if (!match?.[1]) return null;
+  const items: Array<{ bullet: boolean; text: string }> = [];
+  for (const rawLine of match[1].split('\n')) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const body = cleanInlineMarkdown(trimmed.replace(/^[-*•]\s+/, ''));
+    if (body) {
+      items.push({ bullet: true, text: body });
+      if (items.length >= 12) break;
+    }
+  }
+  return items.length > 0 ? items : null;
+}
+
+function extractChineseDetailsBody(source: string): string | null {
+  const match = source.match(/<details[^>]*>\s*<summary[^>]*>[^<]*(?:简体中文|中文)[^<]*<\/summary>([\s\S]*?)<\/details>/i);
+  return match?.[1] ?? null;
+}
+
+function stripHtmlBlocks(source: string, stripDetails: boolean): string {
+  let s = source;
+  const tags = stripDetails ? ['table', 'picture', 'div', 'details'] : ['table', 'picture', 'div'];
+  for (const tag of tags) {
+    s = s.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, 'gi'), '\n');
+  }
+  return s.replace(/<!--[\s\S]*?-->/g, '\n');
+}
+
+function extractGenericBullets(source: string, stripDetails: boolean): Array<{ bullet: boolean; text: string }> {
+  const stripped = stripHtmlBlocks(source, stripDetails);
+  const bullets: Array<{ bullet: boolean; text: string }> = [];
+  const fallbackParagraphs: Array<{ bullet: boolean; text: string }> = [];
+  let inCodeBlock = false;
+  let skipSectionLevel: number | null = null;
+
+  for (const rawLine of stripped.split('\n')) {
     const trimmed = rawLine.trim();
     if (trimmed.startsWith('```')) {
       inCodeBlock = !inCodeBlock;
@@ -148,26 +208,72 @@ export function formatReleaseNoteLines(raw: string | null | undefined, fallbackB
     }
     if (inCodeBlock || !trimmed) continue;
 
-    const headingMatch = trimmed.match(/^#{1,3}\s+(.+)$/);
+    const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
     if (headingMatch) {
-      const title = headingMatch[1].trim();
-      skipSection = isBoilerplateHeading(title);
-      if (!skipSection) {
-        out.push({ bullet: false, text: title.replace(/\*\*/g, '').replace(/`/g, '') });
+      const level = headingMatch[1].length;
+      const title = headingMatch[2].trim();
+      if (skipSectionLevel !== null) {
+        if (level > skipSectionLevel) continue;
+        skipSectionLevel = null;
+      }
+      if (isBoilerplateHeading(title)) {
+        skipSectionLevel = level;
       }
       continue;
     }
-    if (skipSection) continue;
+    if (skipSectionLevel !== null) continue;
 
-    if (trimmed.startsWith('- ') || trimmed.startsWith('* ') || trimmed.startsWith('• ')) {
-      const body = trimmed.replace(/^[-*•]\s+/, '').replace(/\*\*/g, '').replace(/`/g, '').trim();
-      if (body) out.push({ bullet: true, text: body });
-    } else {
-      const body = trimmed.replace(/\*\*/g, '').replace(/`/g, '').trim();
-      if (body) out.push({ bullet: true, text: body });
+    if (trimmed.startsWith('>') || trimmed === '---' || trimmed === '***' || trimmed === '___') {
+      continue;
     }
-    if (out.length >= 12) break;
+    if (trimmed.startsWith('<') && trimmed.endsWith('>')) {
+      continue;
+    }
+
+    const isListItem = trimmed.startsWith('- ') || trimmed.startsWith('* ') || trimmed.startsWith('• ');
+    const body = cleanInlineMarkdown(isListItem ? trimmed.replace(/^[-*•]\s+/, '') : trimmed);
+    if (!body || isBoilerplateLine(body)) continue;
+
+    if (isListItem) {
+      bullets.push({ bullet: true, text: body });
+      if (bullets.length >= 12) break;
+    } else if (fallbackParagraphs.length < 12) {
+      fallbackParagraphs.push({ bullet: true, text: body });
+    }
   }
 
-  return out.length > 0 ? out : [{ bullet: true, text: fallbackBullet.replace(/^•\s*/, '') }];
+  return bullets.length > 0 ? bullets : fallbackParagraphs;
+}
+
+export function formatReleaseNoteLines(
+  raw: string | null | undefined,
+  fallbackBullet: string,
+  locale?: 'en' | 'zh-Hans',
+): Array<{ bullet: boolean; text: string }> {
+  if (!raw || !raw.trim()) {
+    return [{ bullet: true, text: fallbackBullet.replace(/^•\s*/, '') }];
+  }
+  const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const isEnglish = locale === 'en';
+
+  if (isEnglish) {
+    const enItems = extractCommentBlock(normalized, 'app-update-en');
+    if (enItems) return enItems;
+    const genericEn = extractGenericBullets(normalized, true);
+    if (genericEn.length > 0) return genericEn;
+  } else {
+    const zhItems = extractCommentBlock(normalized, 'app-update-zh');
+    if (zhItems) return zhItems;
+    const zhDetails = extractChineseDetailsBody(normalized);
+    if (zhDetails) {
+      const zhBullets = extractGenericBullets(zhDetails, false);
+      if (zhBullets.length > 0) return zhBullets;
+    }
+    const enFallback = extractCommentBlock(normalized, 'app-update-en');
+    if (enFallback) return enFallback;
+    const generic = extractGenericBullets(normalized, true);
+    if (generic.length > 0) return generic;
+  }
+
+  return [{ bullet: true, text: fallbackBullet.replace(/^•\s*/, '') }];
 }

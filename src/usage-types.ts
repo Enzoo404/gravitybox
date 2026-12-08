@@ -96,6 +96,7 @@ export interface SyncReceipt {
   step_count: number;
   committed_at: number;
   incomplete?: boolean;
+  unresolved_ts_offset?: number;
 }
 
 export interface LocalSourceReceipt {

@@ -110,6 +110,19 @@ export interface Win32VerifyPipeServerResult {
   reason: Win32PipeVerifyReason | null;
 }
 
+export interface Win32FileOwnerResult {
+  ownedByCurrentUser: boolean;
+  isReparsePoint: boolean;
+  reason: string | null;
+}
+
+export interface Win32PipeRequestOptions extends Win32HelperOptions {
+  pipeName: string;
+  expectedPid: number;
+  expectedExe?: string;
+  requestPayload: Record<string, unknown>;
+}
+
 export interface Win32PeVersion {
   fileVersion: string;
   productVersion: string;
@@ -198,6 +211,8 @@ interface InvokeOptions extends Win32HelperOptions {
   stdinJson?: unknown;
   /** Suppress echoing stdout details in error messages for commands handling credentials/tokens. */
   sensitiveOutput?: boolean;
+  /** Override stdout buffer byte limit for framed base64 / JSON-escaped responses. */
+  maxOutputBytes?: number;
 }
 
 function sanitizeHelperMessage(text: unknown, fallback: string): string {
@@ -280,12 +295,13 @@ async function invokeWin32Helper<T extends Record<string, unknown>>(
       fail(new Win32HelperError('HELPER_TIMEOUT', `win32-helper timed out after ${timeoutMs}ms (${args[0] ?? 'unknown'})`));
     }, timeoutMs);
 
+    const maxOutputBytes = Math.max(MAX_HELPER_OUTPUT_BYTES, options.maxOutputBytes ?? MAX_HELPER_OUTPUT_BYTES);
     child.stdout?.on('data', (chunk: Buffer) => {
       if (settled) return;
       stdoutBytes += chunk.length;
-      if (stdoutBytes > MAX_HELPER_OUTPUT_BYTES) {
+      if (stdoutBytes > maxOutputBytes) {
         killChild();
-        fail(new Win32HelperError('HELPER_OUTPUT_TOO_LARGE', `win32-helper output exceeded ${MAX_HELPER_OUTPUT_BYTES} bytes`));
+        fail(new Win32HelperError('HELPER_OUTPUT_TOO_LARGE', `win32-helper output exceeded ${maxOutputBytes} bytes`));
         return;
       }
       stdoutChunks.push(chunk);
@@ -771,6 +787,114 @@ export async function verifyPipeServer(
     exePath: typeof res.exePath === 'string' ? res.exePath : '',
     reason,
   };
+}
+
+/**
+ * Verify a Windows file or directory's NTFS owner SID and reparse-point status on a single
+ * non-following Win32 handle (`FILE_FLAG_OPEN_REPARSE_POINT`).
+ */
+export async function checkFileOwner(
+  filePath: string,
+  options?: Win32HelperOptions,
+): Promise<Win32FileOwnerResult> {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    throw new Win32HelperError('INVALID_ARGS', 'filePath must be a non-empty string');
+  }
+  const res = await invokeWin32Helper<{
+    ok: true;
+    ownedByCurrentUser?: unknown;
+    isReparsePoint?: unknown;
+    reason?: unknown;
+  }>(['check-file-owner', '--path', filePath], options);
+  return {
+    ownedByCurrentUser: res.ownedByCurrentUser === true,
+    isReparsePoint: res.isReparsePoint === true,
+    reason: typeof res.reason === 'string' && res.reason.trim().length > 0 ? res.reason.trim() : null,
+  };
+}
+
+/**
+ * Verify ancestors have no reparse points, open a Windows file without following reparse points,
+ * verify regular file + current-user NTFS Owner SID + size limit on that exact handle, and read
+ * its bounded contents in one single-handle Win32 operation.
+ */
+export async function readSafeFile(
+  filePath: string,
+  maxBytes: number,
+  options?: Win32HelperOptions,
+): Promise<Buffer> {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    throw new Win32HelperError('INVALID_ARGS', 'filePath must be a non-empty string');
+  }
+  const safeMaxBytes = Math.max(1, Math.min(4 * 1024 * 1024, Math.floor(maxBytes)));
+  const res = await invokeWin32Helper<{
+    ok: true;
+    contentBase64?: unknown;
+    byteLength?: unknown;
+  }>(
+    ['read-safe-file', '--path', filePath, '--max-bytes', String(safeMaxBytes)],
+    {
+      ...options,
+      sensitiveOutput: true,
+      maxOutputBytes: Math.ceil((safeMaxBytes * 4) / 3) + 65_536,
+    },
+  );
+  if (typeof res.contentBase64 !== 'string') {
+    throw new Win32HelperError('HELPER_INVALID_RESPONSE', 'win32-helper read-safe-file missing contentBase64');
+  }
+  const decoded = Buffer.from(res.contentBase64, 'base64');
+  if (decoded.byteLength > safeMaxBytes) {
+    throw new Win32HelperError('FILE_TOO_LARGE', `file exceeded ${safeMaxBytes} bytes`);
+  }
+  return decoded;
+}
+
+/**
+ * Authenticate a GravityBox Named Pipe (PID + same user SID + integrity level + exe) and perform
+ * one NDJSON request/response exchange on that exact verified Win32 handle, preventing TOCTOU
+ * token leakage across separate connections.
+ */
+export async function sendAuthenticatedPipeRequest(
+  options: Win32PipeRequestOptions,
+): Promise<string> {
+  const { pipeName, expectedPid, expectedExe, requestPayload, timeoutMs, helperPath, signal } = options;
+  if (typeof pipeName !== 'string' || !pipeName.trim()) {
+    throw new Win32HelperError('INVALID_ARGS', 'pipeName must be a non-empty string');
+  }
+  if (!Number.isInteger(expectedPid) || expectedPid <= 0) {
+    throw new Win32HelperError('INVALID_ARGS', `Invalid expectedPid: ${String(expectedPid)}`);
+  }
+  const ioTimeoutMs = Math.max(500, Math.min(300_000, Math.floor(timeoutMs ?? DEFAULT_HELPER_TIMEOUT_MS)));
+  const requestLine = JSON.stringify(requestPayload);
+  // R2-P2-02: Outer JSON string escaping of a 4 MB responseLine can expand up to ~8 MiB on stdout;
+  // allow headroom on the outer bridge and enforce the exact 4,000,000-byte payload cap after decoding.
+  const res = await invokeWin32Helper<{
+    ok: true;
+    responseLine?: unknown;
+  }>(
+    ['pipe-request'],
+    {
+      helperPath,
+      signal,
+      timeoutMs: ioTimeoutMs + 3_000,
+      sensitiveOutput: true,
+      maxOutputBytes: 8 * 1024 * 1024 + 4_096,
+      stdinJson: {
+        pipeName,
+        expectedPid,
+        ...(expectedExe ? { expectedExe } : {}),
+        requestLine,
+        timeoutMs: ioTimeoutMs,
+      },
+    },
+  );
+  if (typeof res.responseLine !== 'string' || !res.responseLine.trim()) {
+    throw new Win32HelperError('PIPE_EMPTY_RESPONSE', 'win32-helper returned empty pipe response');
+  }
+  if (Buffer.byteLength(res.responseLine, 'utf8') > 4_000_000) {
+    throw new Win32HelperError('RESPONSE_TOO_LARGE', 'named pipe response exceeded 4 MB limit');
+  }
+  return res.responseLine;
 }
 
 /**

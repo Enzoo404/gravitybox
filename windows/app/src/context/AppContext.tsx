@@ -195,6 +195,10 @@ export function AppProvider({
   const configRef = useRef<UiConfig>(config);
   const configRevisionRef = useRef(0);
   const statusFingerprintRef = useRef('');
+  const statusReqSeqRef = useRef(0);
+  const dashboardReqSeqRef = useRef(0);
+  const accountsReqSeqRef = useRef(0);
+  const autoSwitchReqSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const updateCheckInFlightRef = useRef(false);
   const quotaRefreshLockRef = useRef(false);
@@ -426,13 +430,36 @@ export function AppProvider({
     environments?: LiveStatus['environments'];
     remoteSessions?: LiveStatus['remoteSessions'];
   }>({});
+  const lastStatusAccountRef = useRef<{
+    activeAccountEmail?: LiveStatus['activeAccountEmail'];
+    activeFiveHourQuota?: LiveStatus['activeFiveHourQuota'];
+    activeSubscriptionTier?: LiveStatus['activeSubscriptionTier'];
+    liveAccountEmail?: LiveStatus['liveAccountEmail'];
+    accountsRevision?: LiveStatus['accountsRevision'];
+  }>({});
+  const wakeTrayPollingRef = useRef<(() => void) | null>(null);
   const hiddenDirtyRef = useRef<{
     needsRefreshAll: boolean;
     needsUsageToday: boolean;
     needsMaintenance: boolean;
   }>({ needsRefreshAll: false, needsUsageToday: false, needsMaintenance: false });
 
+  const reachabilityEpochRef = useRef(0);
+  const lastReachabilityCommittedRef = useRef(0);
+  const commitReachability = useCallback((token: number, next: boolean) => {
+    if (!mountedRef.current || token < lastReachabilityCommittedRef.current) return;
+    lastReachabilityCommittedRef.current = token;
+    setReachable(next);
+  }, []);
+
+  const mergePartialStatus = useCallback((patch: Partial<LiveStatus>) => {
+    statusFingerprintRef.current = '';
+    setStatus((prev) => ({ ...prev, ...patch }));
+  }, []);
+
   const fetchStatus = useCallback(async (opts?: { includeAccounts?: boolean }): Promise<boolean> => {
+    const reqSeq = ++statusReqSeqRef.current;
+    const reachToken = ++reachabilityEpochRef.current;
     try {
       const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
       const includeAccounts = opts?.includeAccounts ?? visible;
@@ -449,12 +476,13 @@ export function AppProvider({
             }
           : {}),
       });
-      if (!mountedRef.current) return true;
-      setReachable(true);
+      if (!mountedRef.current || reqSeq !== statusReqSeqRef.current) return true;
+      commitReachability(reachToken, true);
       if (res?.status) {
         const incoming = res.status;
-        const nextEnvs = incoming.environments ?? envMeta.environments;
-        const nextRemotes = incoming.remoteSessions ?? envMeta.remoteSessions;
+        const latestEnvMeta = lastStatusEnvRef.current;
+        const nextEnvs = incoming.environments ?? latestEnvMeta.environments;
+        const nextRemotes = incoming.remoteSessions ?? latestEnvMeta.remoteSessions;
         if (incoming.environmentsRevision !== undefined && incoming.environmentsInstanceId) {
           lastStatusEnvRef.current = {
             revision: incoming.environmentsRevision,
@@ -463,8 +491,27 @@ export function AppProvider({
             remoteSessions: nextRemotes,
           };
         }
+        const prevAcc = lastStatusAccountRef.current;
+        if (includeAccounts) {
+          lastStatusAccountRef.current = {
+            activeAccountEmail: incoming.activeAccountEmail,
+            activeFiveHourQuota: incoming.activeFiveHourQuota,
+            activeSubscriptionTier: incoming.activeSubscriptionTier,
+            liveAccountEmail: incoming.liveAccountEmail,
+            accountsRevision: incoming.accountsRevision,
+          };
+        }
         const mergedStatus: LiveStatus = {
           ...incoming,
+          ...(!includeAccounts
+            ? {
+                ...(incoming.activeAccountEmail === undefined && prevAcc.activeAccountEmail !== undefined ? { activeAccountEmail: prevAcc.activeAccountEmail } : {}),
+                ...(incoming.activeFiveHourQuota === undefined && prevAcc.activeFiveHourQuota !== undefined ? { activeFiveHourQuota: prevAcc.activeFiveHourQuota } : {}),
+                ...(incoming.activeSubscriptionTier === undefined && prevAcc.activeSubscriptionTier !== undefined ? { activeSubscriptionTier: prevAcc.activeSubscriptionTier } : {}),
+                ...(incoming.liveAccountEmail === undefined && prevAcc.liveAccountEmail !== undefined ? { liveAccountEmail: prevAcc.liveAccountEmail } : {}),
+                ...(incoming.accountsRevision === undefined && prevAcc.accountsRevision !== undefined ? { accountsRevision: prevAcc.accountsRevision } : {}),
+              }
+            : {}),
           ...(nextEnvs !== undefined ? { environments: nextEnvs } : {}),
           ...(nextRemotes !== undefined ? { remoteSessions: nextRemotes } : {}),
         };
@@ -478,15 +525,17 @@ export function AppProvider({
       }
       return true;
     } catch {
-      if (mountedRef.current) setReachable(false);
+      if (mountedRef.current && reqSeq === statusReqSeqRef.current) commitReachability(reachToken, false);
       return false;
     }
-  }, []);
+  }, [commitReachability]);
 
   const fetchDashboard = useCallback(
     async (_force = false, environmentId?: string): Promise<DashboardSummaryReply | null> => {
+      const scoped = Boolean(environmentId && environmentId !== 'all');
+      const reqSeq = scoped ? 0 : ++dashboardReqSeqRef.current;
+      const reachToken = ++reachabilityEpochRef.current;
       try {
-        const scoped = Boolean(environmentId && environmentId !== 'all');
         const coordinator = usageCacheCoordinatorRef.current;
         const usageToken = scoped ? null : coordinator.beginDashboardRequest();
         const payload: Record<string, unknown> = {
@@ -498,14 +547,17 @@ export function AppProvider({
         }
         const res = await backendRequest<DashboardSummaryReply>(payload);
         if (!mountedRef.current) return res;
-        setReachable(true);
         if (!scoped) {
+          if (reqSeq !== dashboardReqSeqRef.current) return res;
+          commitReachability(reachToken, true);
           setDashboard(res);
           if (usageToken && res?.usage?.periods) {
             const revision = res.usage.remoteSyncRevision ?? res.remoteSyncRevision ?? remoteSyncRevisionRef.current;
             const acceptedPeriods = coordinator.commitDashboardPeriods(usageToken, res.usage.periods, revision);
             if (Object.keys(acceptedPeriods).length) setUsageByPeriod(prev => ({ ...prev, ...acceptedPeriods }));
           }
+        } else {
+          commitReachability(reachToken, true);
         }
         return res;
       } catch {
@@ -513,22 +565,27 @@ export function AppProvider({
         return null;
       }
     },
-    [],
+    [commitReachability],
   );
 
   const fetchAccounts = useCallback(async () => {
+    const reqSeq = ++accountsReqSeqRef.current;
+    const reachToken = ++reachabilityEpochRef.current;
     try {
       const res = await backendRequest<AccountsListReply>({ command: 'account_list' });
-      setReachable(true);
+      if (!mountedRef.current || reqSeq !== accountsReqSeqRef.current) return;
+      commitReachability(reachToken, true);
       setAccountsPayload(res);
     } catch {
       // Keep last known list
     }
-  }, []);
+  }, [commitReachability]);
 
   const fetchAutoSwitch = useCallback(async () => {
+    const reqSeq = ++autoSwitchReqSeqRef.current;
     try {
       const res = await backendRequest<{ config?: AutoSwitchConfig }>({ command: 'auto_switch_get' });
+      if (!mountedRef.current || reqSeq !== autoSwitchReqSeqRef.current) return;
       if (res?.config) {
         setAutoSwitchConfig(res.config);
         if (res.config.enabled) {
@@ -536,6 +593,7 @@ export function AppProvider({
             command: 'auto_switch_best',
             preview: true,
           }).catch(() => null);
+          if (!mountedRef.current || reqSeq !== autoSwitchReqSeqRef.current) return;
           setAutoSwitchPreview(preview);
         } else {
           setAutoSwitchPreview(null);
@@ -596,6 +654,7 @@ export function AppProvider({
       }
 
       const token = coord.beginRequest(cacheKey, period, force);
+      const reachToken = ++reachabilityEpochRef.current;
       setUsageLoading((prev) => ({ ...prev, [period]: true }));
       let run!: Promise<UsageSummaryReply | null>;
       run = (async (): Promise<UsageSummaryReply | null> => {
@@ -619,7 +678,7 @@ export function AppProvider({
             ...(!isAllEnv ? { environmentId } : {}),
             ...(!isAllAcc ? { accountId } : {}),
           });
-          setReachable(true);
+          commitReachability(reachToken, true);
           const revAfter = res?.remoteSyncRevision ?? res?.remote_sync_revision ?? remoteSyncRevisionRef.current;
           const commit = coord.commitSuccess(token, res, {
             isAllEnv,
@@ -648,7 +707,7 @@ export function AppProvider({
       coord.inFlight.set(cacheKey, run);
       return run;
     },
-    [],
+    [commitReachability],
   );
 
   // VC-P1-29: Controlled read-only release update check via backend proxy-aware IPC
@@ -822,14 +881,16 @@ export function AppProvider({
           language: lang,
           systemLocales: getSystemLocales(),
         });
-        if (res?.status) setStatus(res.status);
+        if (res?.status) mergePartialStatus(res.status);
         void fetchDashboard(true);
         void fetchAccounts();
       } catch (err) {
+        statusFingerprintRef.current = '';
         showToast(err instanceof Error ? err.message : String(err), true);
+        void fetchStatus({ includeAccounts: true });
       }
     },
-    [fetchAccounts, fetchDashboard, showToast, updateConfig],
+    [fetchAccounts, fetchDashboard, fetchStatus, mergePartialStatus, showToast, updateConfig],
   );
 
   const setThemeMode = useCallback(
@@ -841,28 +902,40 @@ export function AppProvider({
 
   const toggleLocalization = useCallback(
     async (enable: boolean) => {
+      const prevConfigTranslation = config.translationEnabled;
+      statusFingerprintRef.current = '';
       setStatus((prev) => ({
         ...prev,
         translationEnabled: enable,
-        ...(enable ? {} : prev.localizationState !== 'native_upstream' ? { localizationState: 'paused' } : {}),
+        ...(enable
+          ? prev.mode === 'paused'
+            ? { mode: 'waiting' }
+            : {}
+          : prev.localizationState !== 'native_upstream'
+          ? { localizationState: 'paused', mode: 'paused' }
+          : {}),
       }));
       void updateConfig({ translationEnabled: enable });
       try {
         const res = await backendRequest<{ status?: LiveStatus }>({
           command: enable ? 'resume' : 'pause',
         });
-        if (res?.status) setStatus(res.status);
-        void fetchStatus();
+        if (res?.status) mergePartialStatus(res.status);
+        void fetchStatus({ includeAccounts: true });
       } catch (err) {
+        statusFingerprintRef.current = '';
+        void updateConfig({ translationEnabled: prevConfigTranslation ?? !enable });
         showToast(err instanceof Error ? err.message : String(err), true);
-        void fetchStatus();
+        void fetchStatus({ includeAccounts: true });
       }
     },
-    [fetchStatus, showToast, updateConfig],
+    [config.translationEnabled, fetchStatus, mergePartialStatus, showToast, updateConfig],
   );
 
   const toggleHud = useCallback(
     async (enable: boolean) => {
+      const prevHudEnabled = config.hudEnabled;
+      statusFingerprintRef.current = '';
       setStatus((prev) => ({ ...prev, hudEnabled: enable }));
       await updateConfig({ hudEnabled: enable });
       try {
@@ -870,13 +943,15 @@ export function AppProvider({
           command: 'hud_set',
           enabled: enable,
         });
-        if (res?.status) setStatus(res.status);
+        if (res?.status) mergePartialStatus(res.status);
       } catch (err) {
+        statusFingerprintRef.current = '';
+        void updateConfig({ hudEnabled: prevHudEnabled });
         showToast(err instanceof Error ? err.message : String(err), true);
-        void fetchStatus();
+        void fetchStatus({ includeAccounts: true });
       }
     },
-    [fetchStatus, showToast, updateConfig],
+    [config.hudEnabled, fetchStatus, mergePartialStatus, showToast, updateConfig],
   );
 
   const sshWindowsCount = dashboard?.sshWindowsCount ?? status.sshWindowsCount ?? 0;
@@ -1337,6 +1412,15 @@ export function AppProvider({
       }),
       listenEvent<{ command?: string } | string | null>('backend-data-changed', (payload) => {
         const cmd = typeof payload === 'string' ? payload : payload?.command ?? '';
+        if (cmd === 'pause' || cmd === 'resume') {
+          void loadUiConfig()
+            .then((nextCfg) => {
+              if (!mounted) return;
+              configRef.current = nextCfg;
+              setConfig(nextCfg);
+            })
+            .catch(() => {});
+        }
         const invalidateUsage =
           !cmd ||
           cmd.startsWith('pricing_sync') ||
@@ -1389,9 +1473,15 @@ export function AppProvider({
       }),
       listenEvent<void>('tray-opened', () => {
         if (windowRole === 'tray') {
-          hiddenDirtyRef.current.needsRefreshAll = false;
-          hiddenDirtyRef.current.needsUsageToday = false;
-          void refreshAllRef.current(false, { includeProxy: false, includeAppInfo: false });
+          if (wakeTrayPollingRef.current) {
+            wakeTrayPollingRef.current();
+          } else {
+            const runUsage = hiddenDirtyRef.current.needsUsageToday;
+            hiddenDirtyRef.current.needsRefreshAll = false;
+            hiddenDirtyRef.current.needsUsageToday = false;
+            void refreshAllRef.current(false, { includeProxy: false, includeAppInfo: false });
+            if (runUsage) void fetchUsageRef.current('today', false);
+          }
         }
       }),
     ];
@@ -1404,11 +1494,21 @@ export function AppProvider({
     };
   }, [windowRole]);
 
-  // VC-P1-31: Visibility-aware status & data polling (visible 4s, hidden main 15s, hidden tray paused)
+  // VC-P1-31 & P1-10: Visibility-aware single-flight status & data polling (visible 4s, hidden main 15s, hidden tray paused)
   useEffect(() => {
     let statusTimer = 0;
     let dataTimer = 0;
     let active = true;
+    let pollGeneration = 0;
+    let pollInFlight = false;
+    let pendingTrailingWake: null | 'status' | 'refreshAll' = null;
+
+    const clearStatusTimer = () => {
+      if (statusTimer) {
+        window.clearTimeout(statusTimer);
+        statusTimer = 0;
+      }
+    };
 
     const clearDataTimer = () => {
       if (dataTimer) {
@@ -1432,27 +1532,62 @@ export function AppProvider({
       }, 20_000);
     };
 
-    const scheduleNextStatus = () => {
-      if (!active) return;
+    const runSingleFlightPoll = (gen: number, kind: 'status' | 'refreshAll', includeAccounts: boolean) => {
+      if (!active || gen !== pollGeneration) return;
+      if (pollInFlight) {
+        // Coalesce concurrent visibility / tray-open wakes into one trailing refresh.
+        if (pendingTrailingWake !== 'refreshAll') {
+          pendingTrailingWake = kind;
+        }
+        return;
+      }
+      pollInFlight = true;
+      const task =
+        kind === 'refreshAll'
+          ? refreshAllRef.current(false, { includeProxy: false, includeAppInfo: false })
+          : fetchStatus({ includeAccounts });
+      void task.finally(() => {
+        pollInFlight = false;
+        if (!active) return;
+        const trailing = pendingTrailingWake;
+        pendingTrailingWake = null;
+        if (trailing) {
+          const nextGen = pollGeneration;
+          const stillVisible = document.visibilityState === 'visible';
+          if (!stillVisible && trailing === 'refreshAll') {
+            scheduleNextStatus(nextGen);
+            return;
+          }
+          runSingleFlightPoll(nextGen, trailing, stillVisible);
+          return;
+        }
+        scheduleNextStatus(gen);
+      });
+    };
+
+    const scheduleNextStatus = (gen: number) => {
+      if (!active || gen !== pollGeneration) return;
+      clearStatusTimer();
       const visible = document.visibilityState === 'visible';
       if (!visible && windowRole === 'tray') {
         return; // Hidden tray pauses polling; wakes via visibilitychange / tray-opened
       }
       const delay = visible ? 4000 : 15_000;
       statusTimer = window.setTimeout(() => {
-        if (!active) return;
+        statusTimer = 0;
+        if (!active || gen !== pollGeneration) return;
         const stillVisible = document.visibilityState === 'visible';
         if (stillVisible || windowRole === 'main') {
-          void fetchStatus({ includeAccounts: stillVisible }).finally(() => scheduleNextStatus());
+          runSingleFlightPoll(gen, 'status', stillVisible);
         } else {
-          scheduleNextStatus();
+          scheduleNextStatus(gen);
         }
       }, delay);
     };
 
     const onVisibilityChange = () => {
-      window.clearTimeout(statusTimer);
-      statusTimer = 0;
+      const gen = ++pollGeneration;
+      clearStatusTimer();
       if (document.visibilityState === 'visible') {
         startDataTimerIfVisible();
         const dirty = hiddenDirtyRef.current;
@@ -1462,25 +1597,44 @@ export function AppProvider({
           dirty.needsRefreshAll = false;
           dirty.needsUsageToday = false;
           dirty.needsMaintenance = false;
-          void refreshAllRef.current(false, { includeProxy: false, includeAppInfo: false }).finally(() => scheduleNextStatus());
+          runSingleFlightPoll(gen, 'refreshAll', true);
           if (runUsage) void fetchUsageRef.current('today', false);
           if (runMaint) void fetchMaintenanceScanRef.current(7, false);
         } else {
-          void fetchStatus({ includeAccounts: true }).finally(() => scheduleNextStatus());
+          runSingleFlightPoll(gen, 'status', true);
         }
       } else {
         clearDataTimer();
-        scheduleNextStatus();
+        scheduleNextStatus(gen);
       }
     };
 
-    scheduleNextStatus();
+    wakeTrayPollingRef.current = () => {
+      if (!active) return;
+      const gen = ++pollGeneration;
+      clearStatusTimer();
+      startDataTimerIfVisible();
+      const dirty = hiddenDirtyRef.current;
+      const runUsage = dirty.needsUsageToday;
+      const runMaint = dirty.needsMaintenance;
+      dirty.needsRefreshAll = false;
+      dirty.needsUsageToday = false;
+      dirty.needsMaintenance = false;
+      runSingleFlightPoll(gen, 'refreshAll', true);
+      if (runUsage) void fetchUsageRef.current('today', false);
+      if (runMaint) void fetchMaintenanceScanRef.current(7, false);
+    };
+
+    const initialGen = ++pollGeneration;
+    scheduleNextStatus(initialGen);
     startDataTimerIfVisible();
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       active = false;
-      window.clearTimeout(statusTimer);
+      pollGeneration += 1;
+      wakeTrayPollingRef.current = null;
+      clearStatusTimer();
       clearDataTimer();
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };

@@ -276,9 +276,50 @@ struct NativeCoreFixesDriver {
             var downgradedReq: URLRequest? = URLRequest(url: URL(string: "https://sentinel.invalid")!)
             redirectDelegate.urlSession(dummySession, task: dummyTask, willPerformHTTPRedirection: dummyResp, newRequest: URLRequest(url: URL(string: "http://evil.invalid/a.dmg")!)) { downgradedReq = $0 }
             check(downgradedReq == nil, "VC-P1-04: HTTP downgrade redirect must be blocked")
+            var thirdPartyHttpsReq: URLRequest? = URLRequest(url: URL(string: "https://sentinel.invalid")!)
+            redirectDelegate.urlSession(dummySession, task: dummyTask, willPerformHTTPRedirection: dummyResp, newRequest: URLRequest(url: URL(string: "https://ok.invalid/a.dmg")!)) { thirdPartyHttpsReq = $0 }
+            check(thirdPartyHttpsReq == nil, "P1-12: non-allowlisted third-party HTTPS redirect must be blocked")
             var httpsReq: URLRequest? = nil
-            redirectDelegate.urlSession(dummySession, task: dummyTask, willPerformHTTPRedirection: dummyResp, newRequest: URLRequest(url: URL(string: "https://ok.invalid/a.dmg")!)) { httpsReq = $0 }
-            check(httpsReq?.url?.scheme == "https", "VC-P1-04: HTTPS redirect must be allowed")
+            redirectDelegate.urlSession(dummySession, task: dummyTask, willPerformHTTPRedirection: dummyResp, newRequest: URLRequest(url: URL(string: "https://objects.githubusercontent.com/github-production-release-asset/a.dmg")!)) { httpsReq = $0 }
+            check(httpsReq?.url?.scheme == "https", "VC-P1-04 & P1-12: allowlisted GitHub HTTPS redirect must be allowed")
+            var badPortReq: URLRequest? = URLRequest(url: URL(string: "https://sentinel.invalid")!)
+            redirectDelegate.urlSession(dummySession, task: dummyTask, willPerformHTTPRedirection: dummyResp, newRequest: URLRequest(url: URL(string: "https://objects.githubusercontent.com:8443/a.dmg")!)) { badPortReq = $0 }
+            check(badPortReq == nil, "P1-12: explicit non-443 port redirect must be blocked")
+            check(AppUpdateManager.isAllowedInitialReleaseAssetURL(URL(string: "https://github.com/Enzoo404/gravitybox/releases/download/v1.3.2/GravityBox-1.3.2-arm64.dmg")!, expectedTag: "v1.3.2", expectedAssetName: "GravityBox-1.3.2-arm64.dmg"), "P1-12: exact tag + asset URL must be accepted")
+            check(!AppUpdateManager.isAllowedInitialReleaseAssetURL(URL(string: "https://github.com/Enzoo404/gravitybox/releases/download/v1.3.1/GravityBox-1.3.2-arm64.dmg")!, expectedTag: "v1.3.2", expectedAssetName: "GravityBox-1.3.2-arm64.dmg"), "P1-12: mismatched tag must be rejected")
+            check(!AppUpdateManager.isAllowedInitialReleaseAssetURL(URL(string: "https://github.com:8443/Enzoo404/gravitybox/releases/download/v1.3.2/GravityBox-1.3.2-arm64.dmg")!, expectedTag: "v1.3.2", expectedAssetName: "GravityBox-1.3.2-arm64.dmg"), "P1-12: non-443 port initial asset URL must be rejected")
+
+            // R2-P1-03: ConfigurationStore live PID lock must NOT be reclaimed even when mtime > 15s, and field-level patch save must preserve concurrent backend edits
+            let cfgLockDir = workRoot.appendingPathComponent("cfg-lock-r2", isDirectory: true)
+            try fm.createDirectory(at: cfgLockDir, withIntermediateDirectories: true)
+            let cfgStore = try ConfigurationStore(state: cfgLockDir)
+            cfgStore.value.lastPage = 1
+            try cfgStore.save()
+            // Simulate concurrent backend write to independent key (hudEnabled: false)
+            let rawCfg = try Data(contentsOf: cfgStore.file)
+            var diskObj = try JSONSerialization.jsonObject(with: rawCfg) as! [String: Any]
+            diskObj["hudEnabled"] = false
+            let patchedDisk = try JSONSerialization.data(withJSONObject: diskObj, options: [.prettyPrinted, .sortedKeys])
+            try patchedDisk.write(to: cfgStore.file, options: .atomic)
+            // Now Swift modifies an unrelated key (lastPage = 2) and saves: hudEnabled=false must survive!
+            cfgStore.value.lastPage = 2
+            try cfgStore.save()
+            let afterMergeObj = try JSONSerialization.jsonObject(with: Data(contentsOf: cfgStore.file)) as! [String: Any]
+            check((afterMergeObj["lastPage"] as? Int) == 2 && (afterMergeObj["hudEnabled"] as? Bool) == false, "R2-P1-03: Swift field-level save must preserve concurrent external hudEnabled update")
+            // Live PID lock with old mtime (> 30s) must NEVER be stolen
+            let lockFile = cfgLockDir.appendingPathComponent("config.json.lock")
+            try Data("{\\"pid\\":\\(getpid()),\\"nonce\\":\\"live-owner-nonce\\"}".utf8).write(to: lockFile)
+            try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-60)], ofItemAtPath: lockFile.path)
+            var stoleLiveLock = false
+            do {
+                _ = try ConfigurationStore.withConfigFileLock(for: cfgStore.file, timeoutSeconds: 0.15) {
+                    stoleLiveLock = true
+                }
+            } catch {
+                // Expected timeout error
+            }
+            check(!stoleLiveLock && fm.fileExists(atPath: lockFile.path), "R2-P1-03: live PID lock must never be reclaimed on old mtime alone")
+            try? fm.removeItem(at: lockFile)
 
             // Team ID propagation in updater script (outer shellQuote escapes single quotes)
             let scriptWithTeam = AppUpdateManager.buildDetachedUpdaterScript(myPid: 1234, workDirPath: "/tmp/gb-work", i18nDirPath: "/tmp/gb-work/i18n", appLanguage: "en", expectedTeamID: "TEAM123456")

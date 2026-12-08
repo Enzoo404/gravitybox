@@ -197,6 +197,28 @@ final class ConfigurationStore {
     let file: URL
     var value: AppConfiguration
     private var retainedDocument: [String:Any] = [:]
+    private var lastSyncedFields: [String: Any] = [:]
+
+    private static func encodeKnownFields(_ config: AppConfiguration) throws -> [String: Any] {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let encoded = try encoder.encode(config)
+        return (try JSONSerialization.jsonObject(with: encoded) as? [String: Any]) ?? [:]
+    }
+
+    private static func jsonValuesEqual(_ lhs: Any?, _ rhs: Any?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil):
+            return true
+        case (nil, _), (_, nil):
+            return false
+        case let (l as NSObject, r as NSObject):
+            return l.isEqual(r)
+        default:
+            return false
+        }
+    }
+
     init(state: URL) throws {
         file = state.appendingPathComponent("config.json")
         let fm = FileManager.default
@@ -205,7 +227,9 @@ final class ConfigurationStore {
         do { data = try Data(contentsOf: file) }
         catch let error as NSError {
             guard error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError else { throw BackendFailure(message: L10n.t("config.error.unreadable")) }
-            value = AppConfiguration(); return
+            value = AppConfiguration()
+            lastSyncedFields = (try? Self.encodeKnownFields(value)) ?? [:]
+            return
         }
         if let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             if raw["schema"] != nil && (raw["schema"] as? Int) != 2 { throw BackendFailure(message: L10n.t("config.error.unsupported_version")) }
@@ -215,6 +239,7 @@ final class ConfigurationStore {
             retainedDocument = raw
             if let current = try? JSONDecoder().decode(AppConfiguration.self, from: data) {
                 value = current
+                lastSyncedFields = (try? Self.encodeKnownFields(value)) ?? [:]
                 if raw["applicationChannel"] as? String == "insiders" {
                     let backup = state.appendingPathComponent("config-before-stable-only.json")
                     if !fm.fileExists(atPath: backup.path) {
@@ -227,29 +252,150 @@ final class ConfigurationStore {
                 return
             }
             value = AppConfiguration()
+            lastSyncedFields = (try? Self.encodeKnownFields(value)) ?? [:]
             return
         } else { throw BackendFailure(message: L10n.t("config.error.corrupted")) }
     }
+    static func withConfigFileLock<T>(for configFile: URL, timeoutSeconds: TimeInterval = 5.0, body: () throws -> T) throws -> T {
+        let lockURL = configFile.deletingLastPathComponent().appendingPathComponent("config.json.lock")
+        let nonce = UUID().uuidString
+        let payload = "{\"pid\":\(getpid()),\"nonce\":\"\(nonce)\"}"
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        var acquired = false
+
+        while true {
+            let fd = open(lockURL.path, O_CREAT | O_EXCL | O_WRONLY, S_IRUSR | S_IWUSR)
+            if fd >= 0 {
+                let bytes = Array(payload.utf8)
+                var writtenTotal = 0
+                var writeFailed = false
+                bytes.withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else { writeFailed = true; return }
+                    while writtenTotal < raw.count {
+                        let n = Darwin.write(fd, base.advanced(by: writtenTotal), raw.count - writtenTotal)
+                        if n <= 0 {
+                            if n < 0 && errno == EINTR { continue }
+                            writeFailed = true
+                            break
+                        }
+                        writtenTotal += n
+                    }
+                }
+                let syncOk = !writeFailed && fsync(fd) == 0
+                close(fd)
+                if writeFailed || !syncOk {
+                    unlink(lockURL.path)
+                    throw BackendFailure(message: L10n.t("config.error.unwritable"))
+                }
+                acquired = true
+                break
+            }
+            if errno != EEXIST {
+                throw BackendFailure(message: L10n.t("config.error.unwritable"))
+            }
+            var st = stat()
+            if lstat(lockURL.path, &st) == 0 {
+                let isRegular = (st.st_mode & S_IFMT) == S_IFREG
+                if !isRegular {
+                    throw BackendFailure(message: L10n.t("config.error.unwritable"))
+                }
+                let mtime = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec) + TimeInterval(st.st_mtimespec.tv_nsec) / 1_000_000_000.0)
+                let age = Date().timeIntervalSince(mtime)
+                let lockData = try? Data(contentsOf: lockURL)
+                let obj = lockData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                let ownerPid = (obj?["pid"] as? NSNumber)?.int32Value ?? 0
+                let ownerNonce = obj?["nonce"] as? String
+                // R2-P1-03: Never reclaim a lock whose PID is still alive.
+                // Reclaim only provably dead owners (after 0.5s grace) or corrupt/unparseable locks (>15s).
+                let canReclaim: Bool
+                if ownerPid > 0 {
+                    let dead = (kill(ownerPid, 0) != 0 && errno == ESRCH)
+                    canReclaim = dead && age >= 0.5
+                } else {
+                    canReclaim = age >= 15.0
+                }
+                if canReclaim {
+                    let latestData = try? Data(contentsOf: lockURL)
+                    let latestNonce = latestData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["nonce"] as? String
+                    let unchanged = (ownerNonce != nil && latestNonce == ownerNonce) || (ownerNonce == nil && latestData == lockData)
+                    if unchanged && unlink(lockURL.path) == 0 && Date() < deadline {
+                        continue
+                    }
+                }
+            }
+            if Date() >= deadline {
+                throw BackendFailure(message: L10n.t("config.error.unwritable"))
+            }
+            usleep(15_000)
+        }
+
+        defer {
+            if acquired,
+               let lockData = try? Data(contentsOf: lockURL),
+               let obj = try? JSONSerialization.jsonObject(with: lockData) as? [String: Any],
+               (obj["nonce"] as? String) == nonce {
+                unlink(lockURL.path)
+            }
+        }
+        return try body()
+    }
+
     func save() throws {
         value.applicationChannel = "stable"
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let encoded = try encoder.encode(value)
-        // Merge with the latest disk document so navigation never removes retired or external fields.
-        var document = retainedDocument
-        if let data = try? Data(contentsOf: file) {
-            guard let latest = try JSONSerialization.jsonObject(with: data) as? [String:Any],
-                  latest["schema"] == nil || latest["schema"] as? Int == 2 else {
-                throw BackendFailure(message: L10n.t("config.error.changed_or_corrupted"))
+        let currentKnown = try Self.encodeKnownFields(value)
+        try Self.withConfigFileLock(for: file) {
+            // Merge only fields changed since lastSyncedFields into the latest disk document under lock,
+            // preserving concurrent updates written by the Node backend to independent keys (R2-P1-03).
+            var document = retainedDocument
+            var hasDiskFile = false
+            var diskData: Data?
+            do {
+                diskData = try Data(contentsOf: file)
+            } catch let err as NSError {
+                let isMissing = (err.domain == NSCocoaErrorDomain && err.code == NSFileReadNoSuchFileError)
+                    || (err.domain == NSPOSIXErrorDomain && err.code == Int(ENOENT))
+                if !isMissing {
+                    throw BackendFailure(message: L10n.t("config.error.changed_or_corrupted"))
+                }
             }
-            document = latest
+            if let data = diskData {
+                guard let latest = try JSONSerialization.jsonObject(with: data) as? [String:Any],
+                      latest["schema"] == nil || latest["schema"] as? Int == 2 else {
+                    throw BackendFailure(message: L10n.t("config.error.changed_or_corrupted"))
+                }
+                document = latest
+                hasDiskFile = true
+            }
+            if !hasDiskFile {
+                for (key, val) in currentKnown { document[key] = val }
+            } else {
+                let allKeys = Set(currentKnown.keys).union(lastSyncedFields.keys)
+                for key in allKeys {
+                    let curVal = currentKnown[key]
+                    let prevVal = lastSyncedFields[key]
+                    if !Self.jsonValuesEqual(curVal, prevVal) {
+                        if let curVal {
+                            document[key] = curVal
+                        } else {
+                            document.removeValue(forKey: key)
+                        }
+                    } else if document[key] == nil, let curVal {
+                        // Seed missing known default keys without overwriting keys updated externally.
+                        document[key] = curVal
+                    }
+                }
+                document["applicationChannel"] = "stable"
+            }
+            let data = try JSONSerialization.data(withJSONObject:document,options:[.prettyPrinted,.sortedKeys])
+            let temp = file.deletingLastPathComponent().appendingPathComponent("config-\(UUID().uuidString).tmp")
+            guard FileManager.default.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]) else { throw BackendFailure(message: L10n.t("config.error.unwritable")) }
+            defer { try? FileManager.default.removeItem(at: temp) }
+            if rename(temp.path, file.path) != 0 { throw BackendFailure(message: L10n.t("config.error.save_failed", ["errno": errno])) }
+            retainedDocument = document
+            if let merged = try? JSONDecoder().decode(AppConfiguration.self, from: data) {
+                value = merged
+            }
+            lastSyncedFields = (try? Self.encodeKnownFields(value)) ?? currentKnown
         }
-        let known = try JSONSerialization.jsonObject(with:encoded) as! [String:Any]
-        for (key, value) in known { document[key] = value }
-        let data = try JSONSerialization.data(withJSONObject:document,options:[.prettyPrinted,.sortedKeys])
-        let temp = file.deletingLastPathComponent().appendingPathComponent("config-\(UUID().uuidString).tmp")
-        guard FileManager.default.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]) else { throw BackendFailure(message: L10n.t("config.error.unwritable")) }
-        defer { try? FileManager.default.removeItem(at: temp) }
-        if rename(temp.path, file.path) != 0 { throw BackendFailure(message: L10n.t("config.error.save_failed", ["errno": errno])) }
-        retainedDocument = document
     }
 }

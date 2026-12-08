@@ -1,25 +1,25 @@
-## 变更概述 (Summary)
+## Summary / 变更概述
 
-<!-- 简要说明本次 Pull Request 解决的问题或引入的功能。如果关联已有 Issue，请注明如 Closes #123 -->
+<!-- Briefly describe the problem solved or feature introduced. Reference related issues, e.g. Closes #123 -->
 
-## 变更类型 (Type of Change)
+## Type of Change / 变更类型
 
-- [ ] 🐛 Bug 修复 (`fix`)
-- [ ] ✨ 新特性 (`feat`)
-- [ ] 🌐 词典补充与汉化修正 (`dict/` / `ui-strings/`)
-- [ ] 🎨 原生界面与交互优化 (`style` / `native/`)
-- [ ] ♻️ 代码重构 (`refactor`)
-- [ ] 🧪 测试用例补充或修复 (`test`)
-- [ ] 📝 文档与工程配置更新 (`docs` / `chore`)
+- [ ] 🐛 Bug fix (`fix`)
+- [ ] ✨ New feature (`feat`)
+- [ ] 🌐 Localization dictionary / string catalog update (`dict/` / `ui-strings/`)
+- [ ] 🎨 UI & UX polish (`style` / `native/` / `windows/`)
+- [ ] ♻️ Refactoring (`refactor`)
+- [ ] 🧪 Tests (`test`)
+- [ ] 📝 Documentation or chore (`docs` / `chore`)
 
-## 开发者自检清单 (Checklist)
+## Checklist / 开发者自检清单
 
-提交 PR 前请确认已完成以下检查：
+Before submitting, please confirm:
 
-- [ ] 本地运行 `npm test` 通过常规编译、价格一致性与单元/集成测试（发布或涉及运行时/词典/原生改动时已运行 `npm run verify` 全量门禁；完整原生 UI 夹具按需运行 `npm run test:native-ui`；涉及 `src/platform/` 或 `windows/` 改动时在 Windows 环境运行 `npm run test:win` 并确认未影响 macOS `sourceDigest`）
-- [ ] 严守隐私与版权底线：未提交任何官方 `vendor/` 二进制包、未包含真实邮箱/Token/本机物理路径等敏感信息
-- [ ] 提交信息遵循 [Conventional Commits](https://www.conventionalcommits.org/) 规范
+- [ ] Ran `npm test` locally (and `npm run verify` for runtime, dictionary, native, or release-impacting changes; `npm run test:native-ui` when updating native UI; `npm run test:win` on Windows when changing `src/platform/` or `windows/`, verifying macOS `sourceDigest` isolation)
+- [ ] Privacy & copyright guardrails upheld: no upstream `vendor/` binaries, real emails, OAuth tokens, or local user paths committed
+- [ ] Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/)
 
-## 测试与验证说明 (How Has This Been Tested?)
+## How Has This Been Tested? / 测试与验证说明
 
-<!-- 简要描述你在本地如何验证此次改动（例如测试输出摘要、涉及的 Antigravity 版本或界面截图） -->
+<!-- Summarize local test runs, affected Antigravity version(s), or attach screenshots -->

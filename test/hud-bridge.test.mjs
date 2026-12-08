@@ -791,9 +791,12 @@ test('SQLite WAL -shm 自刷新防死循环：零字节 WAL 或 WalIndexHdr 未�
   const { closeSqliteReadPool } = await import('../dist/sqlite-read.js');
 
   const dir = await mkdtemp(join(tmpdir(), 'gb-hud-shm-loop-'));
+  let dbB = null;
   t.after(async () => {
+    try { dbB?.close(); } catch {}
+    dbB = null;
     await closeSqliteReadPool().catch(() => {});
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   // 场景 A：已完成 WAL 库（-wal 为 0 字节、-shm 存在），多次读取与 -shm mtime 变更均不应触发重复 Worker 扫描
@@ -826,8 +829,7 @@ test('SQLite WAL -shm 自刷新防死循环：零字节 WAL 或 WalIndexHdr 未�
   // 场景 B：活跃 WAL 库（walSize > 0 且存在合法 48B WalIndexHdr），读者仅触碰 -shm mtime 但 WalIndexHdr 未变时跳过 Worker 扫描
   const convIdActiveWal = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
   const dbActiveWal = join(dir, `${convIdActiveWal}.db`);
-  const dbB = new DatabaseSync(dbActiveWal);
-  t.after(() => { try { dbB.close(); } catch {} });
+  dbB = new DatabaseSync(dbActiveWal);
   dbB.exec(`
     PRAGMA journal_mode = WAL;
     CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL, metadata BLOB, data BLOB);

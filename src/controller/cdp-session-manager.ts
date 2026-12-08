@@ -757,8 +757,14 @@ export class CdpSessionManager {
       session.registration = undefined;
     }
     if (session.detaching || this.deps.isDormant() || this.stopped) return;
+    const bootSource = this.deps.getBootScript(session.url, session);
+    if (!bootSource) {
+      session.registeredVerifiedBundle = undefined;
+      session.registeredFullTranslation = false;
+      return;
+    }
     const registered = await session.cdp.send('Page.addScriptToEvaluateOnNewDocument', {
-      source: this.deps.getBootScript(session.url, session),
+      source: bootSource,
       worldName: WORLD,
     });
     if (session.detaching || this.deps.isDormant() || this.stopped) {

@@ -1,5 +1,6 @@
 mod cred;
 mod error;
+mod fs_owner;
 mod network;
 mod pe;
 mod pipe;
@@ -71,7 +72,7 @@ fn parse_flag_value(
 fn dispatch(mut args: Vec<String>) -> Result<(), HelperError> {
     if args.len() < 2 {
         return Err(HelperError::invalid_args(
-            "missing subcommand (expected one of: cred-read, cred-write, cred-delete, ls-inspect, port-owner, app-processes, proxy-inspect, process-tree, app-graceful-close, trash-move, pe-version, verify-pipe-server)",
+            "missing subcommand (expected one of: cred-read, cred-write, cred-delete, ls-inspect, port-owner, app-processes, proxy-inspect, process-tree, app-graceful-close, trash-move, pe-version, verify-pipe-server, pipe-request, check-file-owner, read-safe-file)",
         ));
     }
 
@@ -287,6 +288,56 @@ fn dispatch(mut args: Vec<String>) -> Result<(), HelperError> {
                 expected_exe.as_deref(),
             )?;
             emit_json(&resp);
+            Ok(())
+        }
+
+        "pipe-request" => {
+            if iter.peek().is_some() {
+                return Err(HelperError::invalid_args(
+                    "pipe-request accepts no CLI arguments; pass JSON via stdin",
+                ));
+            }
+            let resp = pipe::pipe_request_from_stdin()?;
+            emit_json_sensitive(&resp);
+            Ok(())
+        }
+
+        "check-file-owner" => {
+            let mut path: Option<String> = None;
+            while let Some(arg) = iter.next() {
+                if let Some(v) = parse_flag_value("--path", &arg, &mut iter)? {
+                    path = Some(v);
+                } else {
+                    return Err(HelperError::invalid_args(
+                        "unknown argument for check-file-owner",
+                    ));
+                }
+            }
+            let path = path.ok_or_else(|| HelperError::invalid_args("missing --path"))?;
+            let resp = fs_owner::check_file_owner(&path)?;
+            emit_json(&resp);
+            Ok(())
+        }
+
+        "read-safe-file" => {
+            let mut path: Option<String> = None;
+            let mut max_bytes: usize = 2 * 1024 * 1024;
+            while let Some(arg) = iter.next() {
+                if let Some(v) = parse_flag_value("--path", &arg, &mut iter)? {
+                    path = Some(v);
+                } else if let Some(v) = parse_flag_value("--max-bytes", &arg, &mut iter)? {
+                    max_bytes = v.parse().map_err(|_| {
+                        HelperError::invalid_args("invalid --max-bytes (expected positive integer)")
+                    })?;
+                } else {
+                    return Err(HelperError::invalid_args(
+                        "unknown argument for read-safe-file",
+                    ));
+                }
+            }
+            let path = path.ok_or_else(|| HelperError::invalid_args("missing --path"))?;
+            let resp = fs_owner::read_safe_file(&path, max_bytes)?;
+            emit_json_sensitive(&resp);
             Ok(())
         }
 

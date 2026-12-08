@@ -40,6 +40,28 @@ export async function handleAccountsWriteCommand(
     return 'replied';
   }
 
+  if (command === 'account_import_local_scan' || command === 'account_import_cockpit') {
+    const dryRun = parsed.dryRun === true;
+    const customPaths = parsed.paths !== undefined ? parsed.paths : parsed.files;
+    const res = await ctx.accountsManager.importAccountsFromLocalScan(ctx.homeDir, {
+      customPaths,
+      dryRun,
+    });
+    if (!dryRun && res.imported + res.updated > 0) {
+      await ctx.syncActiveAccountToUsageManager(true).catch(() => {});
+    }
+    reply({
+      ok: true,
+      found: res.found,
+      displayPaths: res.displayPaths,
+      imported: res.imported,
+      updated: res.updated,
+      skipped: res.skipped,
+      expiredWithoutRefreshConfig: res.expiredWithoutRefreshConfig,
+    });
+    return 'replied';
+  }
+
   if (command === 'account_export_backup') {
     const res = await ctx.accountsManager.exportAccountsBackup(String(parsed.path ?? ''), parsed.confirmed === true);
     reply({ ok: true, path: res.path, count: res.count });
@@ -166,9 +188,12 @@ export async function handleAccountsWriteCommand(
 
   if (command === 'account_add_token_start') {
     const refreshToken = String(parsed.refreshToken || '');
-    const taskId = ctx.tasks.begin('account-add', bt('main.task.account_add_title'), async (signal, _progress, _commit) => {
+    const taskId = ctx.tasks.begin('account-add', bt('main.task.account_add_title'), async (signal, _progress, commit) => {
       signal.throwIfAborted();
-      const acc = await ctx.accountsManager.addAccountWithRefreshToken(refreshToken);
+      const acc = await ctx.accountsManager.addAccountWithRefreshToken(refreshToken, undefined, {
+        signal,
+        beforeCommit: commit,
+      });
       return { ok: true, message: bt('main.task.account_add_done', { email: acc.email }) };
     });
     reply({ ok: true, taskId });

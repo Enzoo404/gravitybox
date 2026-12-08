@@ -118,7 +118,7 @@ import Cocoa
         #endif
         let matchingName = "GravityBox-\(version)-\(matchingArch).dmg"
         func assets(for name: String) -> [[String: String]] {
-            [name, name + ".sha256"].map { ["name": $0, "browser_download_url": "https://example.invalid/\($0)"] }
+            [name, name + ".sha256"].map { ["name": $0, "browser_download_url": "https://github.com/Enzoo404/gravitybox/releases/download/v\(version)/\($0)"] }
         }
         let matching = assets(for: matchingName)
         let foreign = assets(for: "GravityBox-\(version)-\(foreignArch).dmg")
@@ -148,14 +148,16 @@ import Cocoa
             check(false, "A matching pair with HTTPS URLs must be offered")
         }
 
-        var invalidDMG = matching, invalidChecksum = matching
+        var invalidDMG = matching, invalidChecksum = matching, untrustedHost = matching
         invalidDMG[0]["browser_download_url"] = "https:///missing-host"
-        invalidChecksum[1]["browser_download_url"] = "http://example.invalid/checksum"
+        invalidChecksum[1]["browser_download_url"] = "http://github.com/Enzoo404/gravitybox/releases/download/v\(version)/checksum"
+        untrustedHost[0]["browser_download_url"] = "https://example.invalid/\(matchingName)"
         let unavailable = [
             ("missing checksum", [matching[0]] + foreign),
             ("missing DMG", [matching[1]]),
             ("invalid DMG URL", invalidDMG),
             ("non-HTTPS checksum URL", invalidChecksum),
+            ("untrusted third-party HTTPS host", untrustedHost),
             ("foreign architecture", foreign),
             ("universal package", universal),
         ]
@@ -943,8 +945,9 @@ import Cocoa
             } else {
                 check(false, "AddAccountSheet missing zh save subtitle")
             }
-            if let importSubLbl = singleLabels.first(where: { $0.stringValue == "支持导入 GravityBox 备份文件、单账号 JSON 或账号文件夹" }) {
+            if let importSubLbl = singleLabels.first(where: { $0.stringValue == "导入 JSON 备份与文件夹，或自动扫描其他工具的本机账号" }) {
                 verifyLabelNotTruncated(importSubLbl, context: "Three-card zh import subtitle")
+                check(importSubLbl.bounds.height <= 34, "Zh import subtitle must stay within 2 lines (got \(importSubLbl.bounds.height))")
             } else {
                 check(false, "AddAccountSheet missing zh import subtitle")
             }
@@ -975,14 +978,17 @@ import Cocoa
             check(singleEnLabels.contains { $0.stringValue == "Current Antigravity Account" }, "English hot-switch must update card 1 title")
             check(singleEnLabels.contains { $0.stringValue == "Import Accounts" }, "English hot-switch must update card 2 title")
             check(singleEnLabels.contains { $0.stringValue == "Export Accounts" }, "English hot-switch must update card 3 title")
-            check(addSheet.currentButton.title == "Save Current Account" && addSheet.importJsonButton.title == "Choose Files…" && addSheet.exportButton.title == "Export File…" && addSheet.cancelButton.title == "Cancel", "English hot-switch must update card and footer buttons")
+            check(addSheet.currentButton.title == "Save Current Account" && addSheet.importJsonButton.title == "Import" && addSheet.exportButton.title == "Export File…" && addSheet.cancelButton.title == "Cancel", "English hot-switch must update card and footer buttons")
+            let enImportMenuTitles = addSheet.buildImportMenu().items.filter { !$0.isSeparatorItem }.map(\.title)
+            check(enImportMenuTitles == ["Choose Files or Folder…", "Auto-Scan Local Paths…"], "Import pull-down menu must expose English file/folder and auto-scan items (got \(enImportMenuTitles))")
             if let enSub = singleEnLabels.first(where: { $0.stringValue == "Import active Antigravity sign-in session" }) {
                 verifyLabelNotTruncated(enSub, context: "Three-card en save subtitle")
             } else {
                 check(false, "English hot-switch missing card 1 subtitle")
             }
-            if let enImportSub = singleEnLabels.first(where: { $0.stringValue == "Import GravityBox backup files, single-account JSON files, or a folder" }) {
+            if let enImportSub = singleEnLabels.first(where: { $0.stringValue == "Import JSON backups or folders, or auto-scan other local tools" }) {
                 verifyLabelNotTruncated(enImportSub, context: "Three-card en import subtitle")
+                check(enImportSub.bounds.height <= 34, "En import subtitle must stay within 2 lines (got \(enImportSub.bounds.height))")
             } else {
                 check(false, "English hot-switch missing card 2 subtitle")
             }
@@ -3253,6 +3259,46 @@ import Cocoa
             check(updaterScript.contains(expectedUpdaterExport), "P1-21: Updater script must propagate GRAVITYBOX_I18N_DIR and GRAVITYBOX_LANGUAGE")
             let cleanedNotes = AppUpdateManager.formatReleaseNotes("## Checksum\nsha256: abc\n## Release Notes\n- English layout polish\n")
             check(!cleanedNotes.contains("Checksum") && cleanedNotes.contains("English layout polish"), "P1-25: Boilerplate heading filter must drop English Checksum sections")
+            let bilingualRaw = """
+            > **100% local** · [Homepage](https://example.invalid)
+
+            <table><tr><td><img src="https://example.invalid/a.png" /></td></tr></table>
+
+            ## Highlights
+            - Generic English fallback bullet
+
+            ## Installation & Checksums
+            ### macOS (Primary)
+            - Should never leak into popup
+
+            <details>
+            <summary>简体中文版本说明</summary>
+
+            ### 核心新特性
+            - 折叠区中文回退要点
+
+            ### 安装与校验
+            - 不应出现在弹窗的安装项
+            </details>
+
+            <!-- app-update-en
+            - Refined frosted glass UI
+            - Event-driven millisecond HUD updates
+            -->
+            <!-- app-update-zh
+            - 优化双端磨砂玻璃界面
+            - 升级 HUD 为事件驱动毫秒级刷新
+            -->
+            """
+            let enFromComment = AppUpdateManager.formatReleaseNotes(bilingualRaw, isEnglish: true)
+            check(enFromComment == "• Refined frosted glass UI\n• Event-driven millisecond HUD updates", "v1.3.2: English update sheet must read app-update-en comment block cleanly (got: \(enFromComment))")
+            let zhFromComment = AppUpdateManager.formatReleaseNotes(bilingualRaw, isEnglish: false)
+            check(zhFromComment == "• 优化双端磨砂玻璃界面\n• 升级 HUD 为事件驱动毫秒级刷新", "v1.3.2: Chinese update sheet must read app-update-zh comment block cleanly (got: \(zhFromComment))")
+            let rawNoComment = bilingualRaw.components(separatedBy: "<!-- app-update-en").first ?? bilingualRaw
+            let enGeneric = AppUpdateManager.formatReleaseNotes(rawNoComment, isEnglish: true)
+            check(enGeneric == "• Generic English fallback bullet" && !enGeneric.contains("<table") && !enGeneric.contains("Should never leak") && !enGeneric.contains("折叠区中文"), "v1.3.2: Generic English fallback must strip HTML/install sub-headings and Chinese details (got: \(enGeneric))")
+            let zhGeneric = AppUpdateManager.formatReleaseNotes(rawNoComment, isEnglish: false)
+            check(zhGeneric == "• 折叠区中文回退要点" && !zhGeneric.contains("不应出现在弹窗"), "v1.3.2: Generic Chinese fallback must read Chinese details and strip install boilerplate (got: \(zhGeneric))")
             let wideRefreshBtn = InlineRefreshButton("Check for Updates", width: 124, target: nil, action: #selector(PricingSyncSheetController.closeSheet))
             check(wideRefreshBtn.intrinsicContentSize.width > 124, "P1-27: InlineRefreshButton must expand beyond 124pt for longer English label (got \(wideRefreshBtn.intrinsicContentSize.width))")
 

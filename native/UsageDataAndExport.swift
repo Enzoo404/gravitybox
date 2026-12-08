@@ -232,7 +232,7 @@ extension UsagePage {
         cacheTrack.update(percent: .nan)
         modelRows = []; effortModelRows = []; hasThinkingEffortVariants = false
         syncContextBarVisibility()
-        trendChart.points = []; syncTrendHoverDetail(nil); donutChart.slices = []
+        trendChart.points = []; donutChart.slices = []
         donutChart.isHidden = true
         donutLegendStack.arrangedSubviews.forEach { donutLegendStack.removeArrangedSubview($0); $0.removeFromSuperview() }
         modelsCountLabel.stringValue = ""
@@ -598,12 +598,11 @@ extension UsagePage {
             trendChart.points = UsageTrendChartView.dailyPoints(slice)
         }
         let maxPoint = trendChart.points.max(by: { $0.tokens < $1.tokens })
-        syncTrendHoverDetail(nil)
         let peakText = (maxPoint != nil && maxPoint!.tokens > 0) ? L10n.t("usage.chart.peak_suffix", ["label": maxPoint!.label, "tokens": formatCompactTokens(maxPoint!.tokens)]) : ""
         trendChart.setAccessibilityElement(true)
         trendChart.setAccessibilityLabel("\(trendTitleLabel.stringValue)\(peakText)")
 
-        // 2. 更新环图与图例 (N09: 按费用降序排列，超出项合并为「其他」，保证图例百分比与环图 360° 完全对齐)
+        // 2. 更新环图与图例（始终按模型基座汇总，避免底部思考档切换反向联动上方费用卡；超出项合并为「其他」）
         donutLegendStack.arrangedSubviews.forEach {
             donutLegendStack.removeArrangedSubview($0)
             $0.removeFromSuperview()
@@ -650,9 +649,8 @@ extension UsagePage {
             let sep = L10n.shared.isEnglish ? ", " : "、"
             let preview = otherItems.prefix(6).map { "\($0.name) (\(self.formatUsd($0.usd)))" }.joined(separator: sep)
             let tip = otherItems.count > 6 ? "\(preview)…" : preview
-            let otherKey = "usage.donut.other_models"
             topSlices.append((
-                name: L10n.t(otherKey, ["count": otherCount]),
+                name: L10n.t("usage.donut.other_models", ["count": otherCount]),
                 usd: otherUsd,
                 tokens: otherTokens,
                 color: Design.color(0x94A3B8, 0x64748B),

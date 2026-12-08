@@ -90,19 +90,22 @@ const TERMINAL_STEP_STATUSES = new Set([3, 5]);
 // 对含大量重复分块的中等 BLOB（<=64MB），在连续 chunk 读取超过阈值后只物化一次并用 subarray 零拷贝切片，
 // 避免百次内存分配与页错误开销，同时保持超大 BLOB（>64MB）的内存有界性。
 const MAX_MATERIALIZED_BLOB_BYTES = 64 * 1024 * 1024;
+// 用量离线扫描单行只投影一次并随即释放，允许更高临时物化上限以消除 >64MB 行数百次 SQLite substr 整列拷贝导致的 4s+ 超时。
+const USAGE_MAX_MATERIALIZED_BLOB_BYTES = 256 * 1024 * 1024;
 const SUBSTR_FALLBACK_CALL_THRESHOLD = 3;
 
 export function createSqlBlobChunkReader(
   size: number,
   key: number | string,
   getSubstrStmt: () => { get(...args: any[]): unknown },
-  getFullStmt: () => { get(...args: any[]): unknown }
+  getFullStmt: () => { get(...args: any[]): unknown },
+  maxMaterializedBytes = MAX_MATERIALIZED_BLOB_BYTES
 ): (offset: number, length: number) => Uint8Array {
   let calls = 0;
   let fullBlob: Uint8Array | null | undefined;
   return (offset: number, length: number): Uint8Array => {
     calls += 1;
-    if (fullBlob === undefined && calls > SUBSTR_FALLBACK_CALL_THRESHOLD && size <= MAX_MATERIALIZED_BLOB_BYTES) {
+    if (fullBlob === undefined && calls > SUBSTR_FALLBACK_CALL_THRESHOLD && size <= maxMaterializedBytes) {
       const row = getFullStmt().get(key) as { data?: Uint8Array | null } | undefined;
       fullBlob = row?.data instanceof Uint8Array ? row.data : null;
     }
@@ -1296,9 +1299,18 @@ function executeUsageScan(req: UsageWorkerScanRequest): { result: UsageWorkerSca
     return copy;
   };
 
+  let inReadTx = false;
+  const endReadTx = () => {
+    if (!inReadTx) return;
+    inReadTx = false;
+    try { db.exec('ROLLBACK;'); } catch {}
+  };
+
   try {
     db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 250;');
     const dataVersionBefore = Number((db.prepare('PRAGMA data_version').get() as { data_version?: unknown } | undefined)?.data_version);
+    db.exec('BEGIN;');
+    inReadTx = true;
     const baseNameHint = basename(req.dbPath, '.db').toLowerCase();
     const forkMeta = readForkParentMetadata(
       db,
@@ -1331,6 +1343,7 @@ function executeUsageScan(req: UsageWorkerScanRequest): { result: UsageWorkerSca
     }
 
     if (rowCount === 0) {
+      endReadTx();
       const dataVersionAfterEmpty = Number((db.prepare('PRAGMA data_version').get() as { data_version?: unknown } | undefined)?.data_version);
       if (dataVersionBefore !== dataVersionAfterEmpty) {
         return {
@@ -1406,7 +1419,8 @@ function executeUsageScan(req: UsageWorkerScanRequest): { result: UsageWorkerSca
             size,
             idx,
             () => (chunkStmt ??= db.prepare('SELECT substr(data, ?, ?) AS chunk FROM gen_metadata WHERE idx = ?')),
-            () => (fullRowStmt ??= db.prepare('SELECT data AS data FROM gen_metadata WHERE idx = ?'))
+            () => (fullRowStmt ??= db.prepare('SELECT data AS data FROM gen_metadata WHERE idx = ?')),
+            USAGE_MAX_MATERIALIZED_BLOB_BYTES
           ),
           GENERATION_PROJECTION,
           USAGE_PROTO_LIMITS
@@ -1467,7 +1481,8 @@ function executeUsageScan(req: UsageWorkerScanRequest): { result: UsageWorkerSca
                   size,
                   idx,
                   () => (stepChunkStmt ??= db.prepare('SELECT substr(metadata, ?, ?) AS chunk FROM steps WHERE idx = ?')),
-                  () => (stepFullStmt ??= db.prepare('SELECT metadata AS data FROM steps WHERE idx = ?'))
+                  () => (stepFullStmt ??= db.prepare('SELECT metadata AS data FROM steps WHERE idx = ?')),
+                  USAGE_MAX_MATERIALIZED_BLOB_BYTES
                 ),
                 STEP_PROJECTION,
                 USAGE_PROTO_LIMITS
@@ -1490,6 +1505,7 @@ function executeUsageScan(req: UsageWorkerScanRequest): { result: UsageWorkerSca
       }
     }
 
+    endReadTx();
     const dataVersionAfter = Number((db.prepare('PRAGMA data_version').get() as { data_version?: unknown } | undefined)?.data_version);
     if (dataVersionBefore !== dataVersionAfter) {
       return {
@@ -1517,6 +1533,7 @@ function executeUsageScan(req: UsageWorkerScanRequest): { result: UsageWorkerSca
       transfers: [...transfers],
     };
   } finally {
+    endReadTx();
     try {
       db.close();
     } catch {}
@@ -1594,7 +1611,8 @@ parentPort?.on('message', (request: { id: string; locale?: string; open?: string
           blobSize,
           idx,
           () => statement,
-          () => (fullStatement ??= database!.prepare(`SELECT ${column} AS data FROM ${table} WHERE idx=?`))
+          () => (fullStatement ??= database!.prepare(`SELECT ${column} AS data FROM ${table} WHERE idx=?`)),
+          USAGE_MAX_MATERIALIZED_BLOB_BYTES
         ),
         table==='gen_metadata'?GENERATION_PROJECTION:STEP_PROJECTION,
         USAGE_PROTO_LIMITS

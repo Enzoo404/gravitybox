@@ -9,7 +9,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::{
     EqualSid, GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
-    IsValidSid, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel, TokenUser,
+    IsValidSid, TOKEN_MANDATORY_LABEL, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel,
+    TokenOwner, TokenUser,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, OpenProcessToken};
 
@@ -90,6 +91,96 @@ impl TokenUserBuffer {
         }
         let tu = unsafe { &*(self.buf.as_ptr() as *const TOKEN_USER) };
         let sid = tu.User.Sid;
+        if sid.is_null() {
+            return None;
+        }
+        let base = self.buf.as_ptr() as usize;
+        let end = base.checked_add(self.byte_len)?;
+        let p = sid as usize;
+        if p < base || p.checked_add(8)? > end {
+            return None;
+        }
+        if unsafe { IsValidSid(sid) } == 0 {
+            return None;
+        }
+        let sid_len = unsafe { GetLengthSid(sid) } as usize;
+        if sid_len < 8 || p.checked_add(sid_len)? > end {
+            return None;
+        }
+        Some(sid)
+    }
+}
+
+/// Pointer-aligned owned buffer holding a `TOKEN_OWNER` structure returned by `GetTokenInformation`.
+/// Under elevated Windows sessions (e.g. UAC admin / CI runner), newly created files receive the
+/// process token's `TokenOwner` (typically `BUILTIN\Administrators`) rather than `TokenUser`.
+pub struct TokenOwnerBuffer {
+    buf: Vec<usize>,
+    byte_len: usize,
+}
+
+impl TokenOwnerBuffer {
+    pub fn from_process(process_handle: HANDLE) -> Result<Self, u32> {
+        let mut token_raw: HANDLE = ptr::null_mut();
+        let ok = unsafe { OpenProcessToken(process_handle, TOKEN_QUERY, &mut token_raw) };
+        if ok == 0 {
+            return Err(unsafe { GetLastError() });
+        }
+        let token = OwnedHandle::new(token_raw).ok_or(0u32)?;
+
+        let mut needed: u32 = 0;
+        let probe_ok = unsafe {
+            GetTokenInformation(token.as_raw(), TokenOwner, ptr::null_mut(), 0, &mut needed)
+        };
+        if probe_ok != 0 {
+            return Err(0);
+        }
+        let err = unsafe { GetLastError() };
+        if err != ERROR_INSUFFICIENT_BUFFER {
+            return Err(err);
+        }
+        let needed_usize = needed as usize;
+        if needed_usize < size_of::<TOKEN_OWNER>() || needed_usize > MAX_TOKEN_USER_BYTES {
+            return Err(ERROR_INSUFFICIENT_BUFFER);
+        }
+
+        let words = needed_usize.div_ceil(size_of::<usize>());
+        let mut buf = vec![0usize; words];
+        let alloc_bytes = buf.len() * size_of::<usize>();
+        let mut actual: u32 = 0;
+        let read_ok = unsafe {
+            GetTokenInformation(
+                token.as_raw(),
+                TokenOwner,
+                buf.as_mut_ptr() as *mut c_void,
+                alloc_bytes as u32,
+                &mut actual,
+            )
+        };
+        if read_ok == 0 {
+            return Err(unsafe { GetLastError() });
+        }
+        let actual_usize = actual as usize;
+        if actual_usize < size_of::<TOKEN_OWNER>() || actual_usize > alloc_bytes {
+            return Err(ERROR_INSUFFICIENT_BUFFER);
+        }
+
+        Ok(Self {
+            buf,
+            byte_len: actual_usize,
+        })
+    }
+
+    pub fn from_current_process() -> Result<Self, u32> {
+        Self::from_process(unsafe { GetCurrentProcess() })
+    }
+
+    pub fn sid_ptr(&self) -> Option<*mut c_void> {
+        if self.byte_len < size_of::<TOKEN_OWNER>() {
+            return None;
+        }
+        let to = unsafe { &*(self.buf.as_ptr() as *const TOKEN_OWNER) };
+        let sid = to.Owner;
         if sid.is_null() {
             return None;
         }

@@ -62,6 +62,8 @@ type Journal = {
   afterDigest?: string;
   files: SavedFile[];
   cliSnapshots?: CliSnapshot[];
+  cliSyncedPaths?: string[];
+  cliWarnings?: string[];
   keychainBefore: string | null;
   keychainAfter: string;
   keychainAfterDigest?: string;
@@ -76,6 +78,8 @@ type RollbackRecord = {
   rowsAfter: Rows;
   files: SavedFile[];
   cliSnapshots?: CliSnapshot[];
+  cliSyncedPaths?: string[];
+  cliWarnings?: string[];
   keychainBefore: string | null;
   keychainAfter: string | null;
   originalJournal: Journal;
@@ -794,9 +798,29 @@ export class AccountSwitchService {
       throw new Error(bt('switch.err.rollback_identity'));
     }
     const currentJournal = JSON.parse(await readFile(this.journalPath, 'utf8')) as Journal;
+    const isOptionalStringArray = (value: unknown): boolean =>
+      value === undefined || (Array.isArray(value) && value.every(item => typeof item === 'string'));
+    if (!isOptionalStringArray(currentJournal.cliSyncedPaths) || !isOptionalStringArray(currentJournal.cliWarnings)) {
+      throw new Error(bt('switch.err.journal_modified'));
+    }
+    // R2-P1-01: Strip controlled CLI outcome metadata when comparing journal identity so rollback's
+    // own completed journal (with cliSyncedPaths/cliWarnings) is always accepted on retry/recovery.
+    const stripControlledCliMeta = (j: Journal): Journal => {
+      const copy: Journal = { ...j };
+      delete copy.cliSyncedPaths;
+      delete copy.cliWarnings;
+      return copy;
+    };
     const original = record.originalJournal;
-    const knownJournals = [original, { ...original, status: 'rolling-back' }, this.completedRollback(original)];
-    if (!knownJournals.some(value => JSON.stringify(value) === JSON.stringify(currentJournal))) throw new Error(bt('switch.err.journal_modified'));
+    const knownJournals = [
+      stripControlledCliMeta(original),
+      stripControlledCliMeta({ ...original, status: 'rolling-back' }),
+      stripControlledCliMeta(this.completedRollback(original)),
+    ];
+    const canonicalCurrent = JSON.stringify(stripControlledCliMeta(currentJournal));
+    if (!knownJournals.some(value => JSON.stringify(value) === canonicalCurrent)) {
+      throw new Error(bt('switch.err.journal_modified'));
+    }
     if (await this.optionalRegular(dbPath) !== record.hadDatabase) throw new Error(bt('switch.err.db_changed_rollback_kept'));
     const tx = record.hadDatabase ? this.database(dbPath) : undefined;
     try {
@@ -828,13 +852,20 @@ export class AccountSwitchService {
       }
       // No database rewrite: its observed committed state selected which file/keychain state to keep.
       await tx?.finish(false);
-      await atomicJson(this.journalPath, committed ? this.completedRollback(original) : original);
-      await unlinkWithRetry(this.rollbackPath);
-      this.manager.invalidateRuntimeCaches?.();
+      // R2-P1-01 & P1-03: Converge agy CLI snapshots BEFORE marking rolled-back and unlinking rollbackPath.
       if (committed) {
         const cliSnapshots = record.cliSnapshots ?? original.cliSnapshots;
-        await this.restoreCliSnapshots(cliSnapshots, original);
+        const cliSync = await this.restoreCliSnapshots(cliSnapshots, original);
+        await atomicJson(this.journalPath, {
+          ...this.completedRollback(original),
+          ...(cliSync.syncedPaths.length ? { cliSyncedPaths: cliSync.syncedPaths } : {}),
+          ...(cliSync.warnings.length ? { cliWarnings: cliSync.warnings } : {}),
+        });
+      } else {
+        await atomicJson(this.journalPath, original);
       }
+      await unlinkWithRetry(this.rollbackPath);
+      this.manager.invalidateRuntimeCaches?.();
       return committed ? 'rolled-back' : 'restored';
     } finally { await tx?.close(); }
   }
@@ -990,6 +1021,8 @@ export class AccountSwitchService {
       const finalizeCommittedSwitch = async (activeJournal: Journal, activeAfter: Rows, activeFilesWithDigest: SavedFile[], activeCliPayload: ReturnType<typeof buildGoOauthPayload>) => {
         this.manager.invalidateRuntimeCaches?.();
         await this.manager.recordAutoSwitchChoice(acc.id).catch(() => {});
+        // P1-03: 先执行同源 agy CLI 凭据同步，再将事务日志置为 complete，防止中途中断导致终态失真。
+        const cliSync = await this.syncExistingCliCredentials(activeCliPayload);
         await atomicJson(this.journalPath, {
           ...activeJournal,
           status: 'complete',
@@ -1001,8 +1034,9 @@ export class AccountSwitchService {
             after: !isNonSensitiveIndexFile(f.path) ? '[REDACTED_ACCOUNT]' : f.after,
             afterDigest: f.afterDigest,
           })),
+          ...(cliSync.syncedPaths.length ? { cliSyncedPaths: cliSync.syncedPaths } : {}),
+          ...(cliSync.warnings.length ? { cliWarnings: cliSync.warnings } : {}),
         });
-        const cliSync = await this.syncExistingCliCredentials(activeCliPayload);
         return {
           switchedTo: acc.email,
           message: bt('switch.msg.switched'),
@@ -1220,9 +1254,14 @@ export class AccountSwitchService {
         if (transaction) await transaction.finish(true);
         this.manager.invalidateRuntimeCaches?.();
         record.phase = 'committed'; await atomicJson(this.rollbackPath, record);
-        await atomicJson(this.journalPath, this.completedRollback(journal));
-        await unlinkWithRetry(this.rollbackPath);
+        // P1-03: 先恢复同源 agy CLI 凭据快照，再落盘 rolled-back 并清理回滚日志。
         const cliSync = await this.restoreCliSnapshots(journal.cliSnapshots, journal);
+        await atomicJson(this.journalPath, {
+          ...this.completedRollback(journal),
+          ...(cliSync.syncedPaths.length ? { cliSyncedPaths: cliSync.syncedPaths } : {}),
+          ...(cliSync.warnings.length ? { cliWarnings: cliSync.warnings } : {}),
+        });
+        await unlinkWithRetry(this.rollbackPath);
         return {
           message: bt('switch.msg.restored_previous'),
           ...(cliSync.syncedPaths.length ? { cliSynced: cliSync.syncedPaths.length } : {}),

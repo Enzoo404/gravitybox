@@ -73,6 +73,46 @@ function isRedirectStatusCode(status: number): boolean {
   return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
 }
 
+const MAX_RELEASE_RESPONSE_BYTES = 512 * 1024;
+
+async function readJsonResponseWithLimit(response: Response, maxBytes: number): Promise<unknown> {
+  const rawContentLength = response.headers?.get?.('content-length');
+  if (rawContentLength) {
+    const declared = Number(rawContentLength);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      void response.body?.cancel?.().catch(() => {});
+      throw new Error('RESPONSE_TOO_LARGE');
+    }
+  }
+  const reader = response.body?.getReader?.();
+  if (reader) {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          void reader.cancel().catch(() => {});
+          throw new Error('RESPONSE_TOO_LARGE');
+        }
+        chunks.push(value);
+      }
+    } finally {
+      try { reader.releaseLock(); } catch {}
+    }
+    const merged = Buffer.concat(chunks.map(c => Buffer.from(c.buffer, c.byteOffset, c.byteLength)), total);
+    return JSON.parse(merged.toString('utf8'));
+  }
+  const text = await response.text();
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    throw new Error('RESPONSE_TOO_LARGE');
+  }
+  return JSON.parse(text);
+}
+
 /** 受控只读 GitHub Release 更新检查：严格 HTTPS-only、禁止降级重定向、超时 8s、零遥测、自动遵循受控代理配置。 */
 export async function checkLatestGitHubRelease(options?: {
   currentVersion?: string;
@@ -95,7 +135,7 @@ export async function checkLatestGitHubRelease(options?: {
   if (!isAllowedHttpsGitHubReleaseEndpoint(currentUrl)) {
     return buildFailure('HTTPS GitHub endpoint required');
   }
-  const fetchFn = options?.fetchImpl ?? createProxyFetch({ timeoutMs, maxResponseBytes: 512 * 1024 });
+  const fetchFn = options?.fetchImpl ?? createProxyFetch({ timeoutMs, maxResponseBytes: MAX_RELEASE_RESPONSE_BYTES });
   const signal = AbortSignal.timeout(timeoutMs);
   try {
     let response: Response | undefined;
@@ -152,9 +192,10 @@ export async function checkLatestGitHubRelease(options?: {
       return buildFailure('Too many redirects');
     }
     if (!response.ok) {
+      void response.body?.cancel?.().catch(() => {});
       return buildFailure(`HTTP ${response.status}`);
     }
-    const body = (await response.json()) as Record<string, unknown> | null;
+    const body = (await readJsonResponseWithLimit(response, MAX_RELEASE_RESPONSE_BYTES)) as Record<string, unknown> | null;
     if (!body || typeof body !== 'object' || Array.isArray(body) || body.draft === true || body.prerelease === true) {
       return buildFailure(bt('main.response_invalid_format'));
     }
@@ -166,7 +207,7 @@ export async function checkLatestGitHubRelease(options?: {
     const publishedAt =
       typeof body.published_at === 'string' && body.published_at.trim() ? body.published_at.trim() : null;
     const rawChangelog = typeof body.body === 'string' ? body.body.trim() : '';
-    const changelog = rawChangelog ? rawChangelog.slice(0, 16_384) : undefined;
+    const changelog = rawChangelog ? rawChangelog.slice(0, 32_768) : undefined;
     let windowsAssetAvailable: boolean | undefined;
     if (Array.isArray(body.assets)) {
       const assetNames = new Set(

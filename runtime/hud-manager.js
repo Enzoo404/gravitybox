@@ -57,6 +57,8 @@ export class AntigravityHudManager {
     this.active = false;
     this.enabled = options.enabled !== false;
     this.routeExcluded = false;
+    this.externalRouteExcluded = false;
+    this.internalRouteExcluded = false;
     this.locale = normalizeHudLocale(options.locale || options.languageMode || 'zh-Hans');
     this.languageMode = this.locale === 'zh-Hans' ? 'zh' : this.locale;
     this.onBridgeEvent = typeof options.onBridgeEvent === 'function' ? options.onBridgeEvent : null;
@@ -152,6 +154,11 @@ export class AntigravityHudManager {
             const attr = m?.attributeName || '';
             // attributeFilter 仅监听 data-*、hidden 与 aria-label：非 aria-label 属性全部视为紧急状态变化
             if (attr !== 'aria-label') {
+              if (attr === 'data-theme') {
+                for (const inst of this.instances.values()) {
+                  inst.markThemeDirty?.();
+                }
+              }
               hasRelevant = true;
               hasUrgent = true;
               hasAttrMutation = true;
@@ -336,12 +343,17 @@ export class AntigravityHudManager {
 
   checkRoute() {
     if (typeof location === 'undefined') return;
-    const restricted = RESTRICTED_HUD_ROUTE.test(location.pathname || '');
-    this.setRouteExcluded(restricted);
+    this.internalRouteExcluded = RESTRICTED_HUD_ROUTE.test(location.pathname || '');
+    this.applyEffectiveRouteExclusion();
   }
 
   setRouteExcluded(excluded) {
-    const next = Boolean(excluded);
+    this.externalRouteExcluded = Boolean(excluded);
+    this.applyEffectiveRouteExclusion();
+  }
+
+  applyEffectiveRouteExclusion() {
+    const next = Boolean(this.externalRouteExcluded || this.internalRouteExcluded);
     if (this.routeExcluded === next) return;
     this.routeExcluded = next;
     if (this.routeExcluded) {
@@ -915,9 +927,13 @@ export class AntigravityHudManager {
     dispose: () => {
       guards.dispose();
       manager.dispose();
-      delete globalThis.__gravityboxUpdateHudMetrics;
-      delete globalThis.__GRAVITYBOX_HUD_V1__;
-      delete globalThis.__GRAVITYBOX_ATTACH_HUD__;
+      if (globalThis.__GRAVITYBOX_HUD_V1__ === hudApi) {
+        delete globalThis.__gravityboxUpdateHudMetrics;
+        delete globalThis.__GRAVITYBOX_HUD_V1__;
+      }
+      if (globalThis.__GRAVITYBOX_ATTACH_HUD__ === attachGlobalHudController) {
+        delete globalThis.__GRAVITYBOX_ATTACH_HUD__;
+      }
       if (bootKey === '__GRAVITYBOX_HUD_BOOT__' && globalThis.__GRAVITYBOX_HUD_BOOT__ === boot) {
         delete globalThis.__GRAVITYBOX_HUD_BOOT__;
       }
