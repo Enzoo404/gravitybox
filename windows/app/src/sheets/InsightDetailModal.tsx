@@ -1774,7 +1774,7 @@ function DetailSvgChart({
     // ─── Card 2: compute_value ───
     if (card.id === 'compute_value') {
       const pricingCoverage = str(detail.pricing_coverage);
-      if (pricingCoverage === 'unpriced') {
+      if (pricingCoverage === 'unpriced' || pricingCoverage === 'empty') {
         return renderEmpty(card.summary_line || emptyLabel);
       }
       const buckets = arr(detail.buckets);

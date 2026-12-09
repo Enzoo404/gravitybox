@@ -15,6 +15,7 @@ import {
     type EventIndexFilter,
     getActiveEventIndexBackfillCursor,
     invalidateAggregateIndexCache,
+    isCompatibleLegacyEventMatch,
     isEventIndexCurrent,
     isUnpricedZeroSentinel,
     isValidRateLockPrice,
@@ -54,6 +55,7 @@ import {
     computeEventCacheMetrics,
     normalizeInsightBaseModel,
     resolveInsightsWindowBounds,
+    resolveScopedSessionKey,
     sanitizePublicModelDisplayName,
     type InsightEventSample,
     type InsightsPreloadedMeta,
@@ -534,35 +536,119 @@ interface LegacyCandidateRow {
 
 function findMatchingLegacyRows(
     stmt: ReturnType<DatabaseSync['prepare']>,
-    legacyKey: string,
-    excludeKey: string,
-    dbFile?: string
-): LegacyCandidateRow[] {
+    incoming: LedgerEvent,
+): { matched: LegacyCandidateRow[]; hasConflict: boolean } {
+    const legacyKey = incoming.legacy_event_key;
+    const excludeKey = incoming.event_key!;
+    if (!legacyKey) return { matched: [], hasConflict: false };
     const rows = stmt.all(legacyKey, excludeKey) as Array<{ event_key: string; payload: string; observed_at: number }>;
     const matched: LegacyCandidateRow[] = [];
+    let hasConflict = false;
     for (const row of rows) {
         try {
             const parsed = JSON.parse(String(row.payload)) as LedgerEvent;
-            if (
-                parsed.legacy_event_key === legacyKey &&
-                (!dbFile || !parsed.db_file || parsed.db_file === dbFile)
-            ) {
+            if (parsed.legacy_event_key !== legacyKey) continue;
+            // D01: Require conservative equivalence (db_file, timestamp, account, env, trajectory, execution)
+            if (isCompatibleLegacyEventMatch(incoming, parsed)) {
                 matched.push({
                     event_key: String(row.event_key),
                     payload: String(row.payload),
                     observed_at: Number(row.observed_at ?? 0),
                     parsed,
                 });
+            } else {
+                hasConflict = true;
             }
         } catch {
             // ignore unparseable historical row
         }
     }
     matched.sort((a, b) => a.observed_at - b.observed_at);
-    return matched;
+    return { matched, hasConflict };
 }
 
 const DEDUP_MAINTENANCE_KEY = 'dedup_legacy_aliases_v1';
+const REPAIR_CONFLICTING_ALIASES_KEY = 'repair_conflicting_legacy_aliases_v1';
+
+function withReadTransaction<T>(conn: DatabaseSync, fn: () => T): T {
+    conn.exec('BEGIN DEFERRED');
+    try {
+        const out = fn();
+        safeRollback(conn);
+        return out;
+    } catch (error) {
+        safeRollback(conn);
+        throw error;
+    }
+}
+
+function repairConflictingLegacyAliases(db: DatabaseSync): void {
+    const done = db.prepare('SELECT last_run FROM ledger_maintenance WHERE key=?').get(REPAIR_CONFLICTING_ALIASES_KEY);
+    if (done) return;
+    const hasAliases = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_aliases'").get()?.ok);
+    if (!hasAliases) {
+        db.prepare('INSERT OR REPLACE INTO ledger_maintenance VALUES(?,?)').run(REPAIR_CONFLICTING_ALIASES_KEY, Date.now());
+        return;
+    }
+    const rows = db.prepare(`
+        SELECT a.legacy_key, a.event_key AS target_key,
+               e1.payload AS src_payload, e1.timestamp AS src_ts,
+               e2.payload AS dst_payload
+        FROM event_aliases a
+        JOIN events e1 ON e1.event_key = a.legacy_key
+        JOIN events e2 ON e2.event_key = a.event_key
+        WHERE a.legacy_key <> a.event_key
+    `).all() as Array<{
+        legacy_key: string;
+        target_key: string;
+        src_payload: string;
+        src_ts: number;
+        dst_payload: string;
+    }>;
+
+    const toUnbind: Array<{ legacy_key: string; src_ts: number; src_payload: string; ambiguous_legacy_key?: string }> = [];
+    for (const row of rows) {
+        try {
+            const srcParsed = JSON.parse(String(row.src_payload)) as LedgerEvent;
+            const dstParsed = JSON.parse(String(row.dst_payload)) as LedgerEvent;
+            // D01: Only unbind when both rows are distinct canonical events with explicit incompatible evidence
+            if (srcParsed.source_id && dstParsed.source_id && !isCompatibleLegacyEventMatch(srcParsed, dstParsed)) {
+                toUnbind.push({
+                    legacy_key: String(row.legacy_key),
+                    src_ts: Number(row.src_ts ?? srcParsed.timestamp_seconds ?? 0),
+                    src_payload: String(row.src_payload),
+                    ...(srcParsed.legacy_event_key && srcParsed.legacy_event_key === dstParsed.legacy_event_key
+                        ? { ambiguous_legacy_key: srcParsed.legacy_event_key }
+                        : {}),
+                });
+            }
+        } catch {
+            // ignore unparseable rows
+        }
+    }
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+        if (toUnbind.length > 0) {
+            const deleteAlias = db.prepare('DELETE FROM event_aliases WHERE legacy_key=?');
+            const insertRevision = db.prepare('INSERT INTO event_revisions(event_key,timestamp,payload) VALUES(?,?,?)');
+            const hasCanonicalEvent = db.prepare('SELECT 1 AS ok FROM events WHERE event_key=?');
+            for (const item of toUnbind) {
+                deleteAlias.run(item.legacy_key);
+                insertRevision.run(item.legacy_key, item.src_ts, item.src_payload);
+                if (item.ambiguous_legacy_key && !hasCanonicalEvent.get(item.ambiguous_legacy_key)) {
+                    deleteAlias.run(item.ambiguous_legacy_key);
+                }
+            }
+            resetEventIndexBackfillState(db);
+        }
+        db.prepare('INSERT OR REPLACE INTO ledger_maintenance VALUES(?,?)').run(REPAIR_CONFLICTING_ALIASES_KEY, Date.now());
+        db.exec('COMMIT');
+    } catch (error) {
+        safeRollback(db);
+        throw error;
+    }
+}
 
 function prepareAliasWrite(db: DatabaseSync) {
     const writeAlias = db.prepare('INSERT OR REPLACE INTO event_aliases VALUES(?,?)');
@@ -699,14 +785,32 @@ function reconcileDuplicateLegacyAliases(db: DatabaseSync): void {
                     }
                 }
             }
+            const allClusters: Array<typeof items> = [];
             for (const bucket of buckets.values()) {
-                if (bucket.length <= 1) continue;
-                bucket.sort(compareCandidate);
-                const winner = bucket[0]!;
+                // D01: Partition each db_file bucket into pairwise-compatible clusters so distinct events never merge
+                const clusters: Array<typeof items> = [];
+                for (const item of bucket) {
+                    let placed = false;
+                    for (const cluster of clusters) {
+                        if (cluster.every(existing => isCompatibleLegacyEventMatch(existing.parsed, item.parsed))) {
+                            cluster.push(item);
+                            placed = true;
+                            break;
+                        }
+                    }
+                    if (!placed) clusters.push([item]);
+                }
+                allClusters.push(...clusters);
+            }
+            const hasMultipleDistinctClusters = allClusters.length > 1;
+            for (const cluster of allClusters) {
+                if (cluster.length <= 1) continue;
+                cluster.sort(compareCandidate);
+                const winner = cluster[0]!;
                 const merged: LedgerEvent = { ...winner.parsed };
                 let maxObserved = winner.observed_at;
-                for (let i = bucket.length - 1; i >= 1; i--) {
-                    const loser = bucket[i]!;
+                for (let i = cluster.length - 1; i >= 1; i--) {
+                    const loser = cluster[i]!;
                     mergeLegacyMetadataIntoEvent(merged, loser.parsed, { preserveTargetEnvironment: true });
                     if (loser.observed_at > maxObserved) maxObserved = loser.observed_at;
                 }
@@ -722,13 +826,15 @@ function reconcileDuplicateLegacyAliases(db: DatabaseSync): void {
                 const aliasSeq = Number(revInfo.lastInsertRowid ?? 0);
                 revisionsInserted++;
                 lastWinner = { event_key: winner.event_key, timestamp: nextTs, payload: nextPayload };
-                for (let i = 1; i < bucket.length; i++) {
-                    const loser = bucket[i]!;
+                for (let i = 1; i < cluster.length; i++) {
+                    const loser = cluster[i]!;
                     copyLock.run(winner.event_key, loser.event_key);
                     alias(loser.event_key, winner.event_key, aliasSeq);
                     redirectAlias.run(winner.event_key, loser.event_key);
                 }
-                if (leg && leg !== winner.event_key) alias(leg, winner.event_key, aliasSeq);
+                if (!hasMultipleDistinctClusters && leg && leg !== winner.event_key) {
+                    alias(leg, winner.event_key, aliasSeq);
+                }
                 deleteSelfAlias.run(winner.event_key);
                 reconciledGroups++;
             }
@@ -854,22 +960,24 @@ function runRequest(payload: {
         const isEmptyUninitializedDb = (conn: DatabaseSync, uv: number) =>
             uv === 0 && Number(conn.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").get()?.n ?? 0) === 0;
         if (operation === 'load') {
-            const uv = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
-            if (isEmptyUninitializedDb(db, uv)) return [...result.values()];
-            if (uv !== 2)
-                throw Error(bt('ledger.err.unsupported_version'));
-            const hasAliases = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_aliases'").get()?.ok);
-            const loadSql = hasAliases
-                ? 'SELECT e.payload,e.observed_at FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL ORDER BY e.timestamp, e.event_key'
-                : 'SELECT payload,observed_at FROM events ORDER BY timestamp, event_key';
-            for (const row of db.prepare(loadSql).iterate()) {
-                const event = JSON.parse(String(row.payload));
-                if (!validLedgerEvent(event))
-                    throw Error(bt('ledger.err.corrupt_event_stop'));
-                if (Number(row.observed_at) > 0) event.source_observed_at = Number(row.observed_at);
-                result.set(event.event_key!, event);
-            }
-            return [...result.values()];
+            return withReadTransaction(db, () => {
+                const uv = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+                if (isEmptyUninitializedDb(db, uv)) return [...result.values()];
+                if (uv !== 2)
+                    throw Error(bt('ledger.err.unsupported_version'));
+                const hasAliases = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_aliases'").get()?.ok);
+                const loadSql = hasAliases
+                    ? 'SELECT e.payload,e.observed_at FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL ORDER BY e.timestamp, e.event_key'
+                    : 'SELECT payload,observed_at FROM events ORDER BY timestamp, event_key';
+                for (const row of db.prepare(loadSql).iterate()) {
+                    const event = JSON.parse(String(row.payload));
+                    if (!validLedgerEvent(event))
+                        throw Error(bt('ledger.err.corrupt_event_stop'));
+                    if (Number(row.observed_at) > 0) event.source_observed_at = Number(row.observed_at);
+                    result.set(event.event_key!, event);
+                }
+                return [...result.values()];
+            });
         }
         const version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
         if (operation === 'receipts') {
@@ -936,10 +1044,17 @@ function runRequest(payload: {
             if (rawAccId === 'unattributed') {
                 clauses.push("account_id = '' AND account_email_lower = ''");
             } else if ((rawAccId && rawAccId !== 'all') || rawAccEmail) {
-                const targetEmail = rawAccEmail || (rawAccId.includes('@') ? rawAccId.toLowerCase() : '');
+                const isEmailFormId = Boolean(rawAccId && rawAccId !== 'all' && rawAccId.includes('@'));
+                const targetEmail = rawAccEmail || (isEmailFormId ? rawAccId.toLowerCase() : '');
                 if (rawAccId && rawAccId !== 'all' && targetEmail) {
-                    clauses.push('(account_id = ? OR account_email_lower = ?)');
-                    params.push(rawAccId, targetEmail);
+                    if (isEmailFormId) {
+                        clauses.push('(account_id = ? OR account_email_lower = ?)');
+                        params.push(rawAccId, targetEmail);
+                    } else {
+                        // D02: Explicit non-empty account_id takes precedence over shared email
+                        clauses.push("(account_id = ? OR (account_id = '' AND account_email_lower = ?))");
+                        params.push(rawAccId, targetEmail);
+                    }
                 } else if (targetEmail) {
                     clauses.push('account_email_lower = ?');
                     params.push(targetEmail);
@@ -960,6 +1075,10 @@ function runRequest(payload: {
                 clauses.push('cycle_reset_sec >= ?');
                 params.push(Math.floor(query.sinceResetSec));
             }
+            if (typeof query.sinceResetExclusiveSec === 'number' && Number.isFinite(query.sinceResetExclusiveSec)) {
+                clauses.push('cycle_reset_sec > ?');
+                params.push(Math.floor(query.sinceResetExclusiveSec));
+            }
             if (typeof query.untilResetSec === 'number' && Number.isFinite(query.untilResetSec)) {
                 clauses.push('cycle_reset_sec <= ?');
                 params.push(Math.floor(query.untilResetSec));
@@ -971,6 +1090,11 @@ function runRequest(payload: {
             if (typeof query.maxObservedAtSec === 'number' && Number.isFinite(query.maxObservedAtSec)) {
                 clauses.push('first_observed_at < ?');
                 params.push(Math.floor(query.maxObservedAtSec));
+            }
+            if (typeof query.maxPeakObservedAtSec === 'number' && Number.isFinite(query.maxPeakObservedAtSec)) {
+                // D06: Exclude cycles whose observed peak occurred at or after the report as-of cutoff
+                clauses.push('peak_observed_at < ?');
+                params.push(Math.floor(query.maxPeakObservedAtSec));
             }
             if (typeof query.minUsedPct === 'number' && Number.isFinite(query.minUsedPct) && query.minUsedPct > 0) {
                 clauses.push('max_used_pct >= ?');
@@ -999,15 +1123,7 @@ function runRequest(payload: {
                 filteredLowSampleCount: Number(row?.low_cnt ?? 0),
             };
         };
-        const readQuotaCycleSnapshotRows = (conn: DatabaseSync, query: QuotaCycleSnapshotQueryOptions = {}): QuotaCycleSnapshotRow[] => {
-            const hasSnapshots = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='quota_cycle_snapshots'").get()?.ok);
-            if (!hasSnapshots) return [];
-            const { whereSql, params } = buildQuotaCycleSnapshotFilter(query);
-            const limit = typeof query.limit === 'number' && Number.isFinite(query.limit) && query.limit > 0
-                ? Math.min(5000, Math.floor(query.limit))
-                : 1000;
-            // Query newest cycles first (DESC LIMIT) then re-sort ASC so long-running ledgers never truncate latest cycles
-            const sql = `SELECT snapshot_key,account_id,account_email,account_email_lower,subscription_tier,environment_kind,environment_id,pool_key,pool_display_name,is_standalone,included_subfamilies,excluded_subfamilies,window_kind,cycle_start_sec,cycle_reset_sec,cycle_bucket_sec,min_remaining_pct,latest_remaining_pct,max_used_pct,first_observed_at,last_observed_at,peak_observed_at,observation_count,source FROM quota_cycle_snapshots ${whereSql} ORDER BY cycle_reset_sec DESC, pool_key DESC, snapshot_key DESC LIMIT ?`;
+        const mapQuotaCycleSnapshotRow = (row: Record<string, unknown>): QuotaCycleSnapshotRow => {
             const parseStringArray = (raw: unknown): string[] => {
                 if (typeof raw !== 'string' || !raw) return [];
                 try {
@@ -1017,7 +1133,7 @@ function runRequest(payload: {
                     return [];
                 }
             };
-            const rows = conn.prepare(sql).all(...params, limit).map(row => ({
+            return {
                 snapshot_key: String(row.snapshot_key),
                 account_id: String(row.account_id ?? ''),
                 account_email: String(row.account_email ?? ''),
@@ -1042,9 +1158,145 @@ function runRequest(payload: {
                 peak_observed_at: Number(row.peak_observed_at ?? 0),
                 observation_count: Number(row.observation_count ?? 1),
                 source: String(row.source ?? 'live'),
-            } satisfies QuotaCycleSnapshotRow));
+            };
+        };
+        const readQuotaCycleSnapshotRows = (conn: DatabaseSync, query: QuotaCycleSnapshotQueryOptions = {}): QuotaCycleSnapshotRow[] => {
+            const hasSnapshots = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='quota_cycle_snapshots'").get()?.ok);
+            if (!hasSnapshots) return [];
+            const { whereSql, params } = buildQuotaCycleSnapshotFilter(query);
+            const limit = typeof query.limit === 'number' && Number.isFinite(query.limit) && query.limit > 0
+                ? Math.min(5000, Math.floor(query.limit))
+                : 1000;
+            // Query newest cycles first (DESC LIMIT) then re-sort ASC so long-running ledgers never truncate latest cycles
+            const sql = `SELECT snapshot_key,account_id,account_email,account_email_lower,subscription_tier,environment_kind,environment_id,pool_key,pool_display_name,is_standalone,included_subfamilies,excluded_subfamilies,window_kind,cycle_start_sec,cycle_reset_sec,cycle_bucket_sec,min_remaining_pct,latest_remaining_pct,max_used_pct,first_observed_at,last_observed_at,peak_observed_at,observation_count,source FROM quota_cycle_snapshots ${whereSql} ORDER BY cycle_reset_sec DESC, pool_key DESC, snapshot_key DESC LIMIT ?`;
+            const rows = (conn.prepare(sql).all(...params, limit) as Array<Record<string, unknown>>).map(mapQuotaCycleSnapshotRow);
             rows.sort((a, b) => a.cycle_reset_sec - b.cycle_reset_sec || a.pool_key.localeCompare(b.pool_key) || a.snapshot_key.localeCompare(b.snapshot_key));
             return rows;
+        };
+        // D07: Cursor-paginated quota snapshot reader for Insights reports.
+        // Pre-screens snapshots for matching in-cutoff events before applying the 5,000-row result budget so thousands
+        // of eventless cycles from other accounts or web-only usage never evict earlier valid cycles.
+        const readQuotaCycleSnapshotsForInsights = (
+            conn: DatabaseSync,
+            query: QuotaCycleSnapshotQueryOptions,
+            asOfExclusiveSec: number,
+            useIndex: boolean,
+            identityPairs: Iterable<readonly [string, string]> | undefined,
+        ): QuotaCycleSnapshotRow[] => {
+            const hasSnapshots = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='quota_cycle_snapshots'").get()?.ok);
+            if (!hasSnapshots) return [];
+            const { whereSql, params } = buildQuotaCycleSnapshotFilter(query);
+            const maxMatchedRows = typeof query.limit === 'number' && Number.isFinite(query.limit) && query.limit > 0
+                ? Math.min(5000, Math.floor(query.limit))
+                : 5000;
+            const pageSize = 2000;
+            const cols = 'snapshot_key,account_id,account_email,account_email_lower,subscription_tier,environment_kind,environment_id,pool_key,pool_display_name,is_standalone,included_subfamilies,excluded_subfamilies,window_kind,cycle_start_sec,cycle_reset_sec,cycle_bucket_sec,min_remaining_pct,latest_remaining_pct,max_used_pct,first_observed_at,last_observed_at,peak_observed_at,observation_count,source';
+            const firstPageSql = `SELECT ${cols} FROM quota_cycle_snapshots ${whereSql} ORDER BY cycle_reset_sec DESC, pool_key DESC, snapshot_key DESC LIMIT ?`;
+            const nextPageWhere = whereSql
+                ? `${whereSql} AND (cycle_reset_sec < ? OR (cycle_reset_sec = ? AND (pool_key < ? OR (pool_key = ? AND snapshot_key < ?))))`
+                : 'WHERE (cycle_reset_sec < ? OR (cycle_reset_sec = ? AND (pool_key < ? OR (pool_key = ? AND snapshot_key < ?))))';
+            const nextPageSql = `SELECT ${cols} FROM quota_cycle_snapshots ${nextPageWhere} ORDER BY cycle_reset_sec DESC, pool_key DESC, snapshot_key DESC LIMIT ?`;
+            const firstStmt = conn.prepare(firstPageSql);
+            const nextStmt = conn.prepare(nextPageSql);
+
+            // Build unambiguous 1:1 identity lookup from preloaded event_index pairs so E03 ID-only/email-only rows match
+            const emailToIds = new Map<string, Set<string>>();
+            const idToEmails = new Map<string, Set<string>>();
+            if (identityPairs) {
+                for (const [aid, aem] of identityPairs) {
+                    const ids = emailToIds.get(aem) ?? new Set<string>();
+                    ids.add(aid);
+                    emailToIds.set(aem, ids);
+                    const ems = idToEmails.get(aid) ?? new Set<string>();
+                    ems.add(aem);
+                    idToEmails.set(aid, ems);
+                }
+            }
+
+            const probeIndexByIdAndEmail = useIndex
+                ? conn.prepare(
+                    "SELECT 1 AS ok FROM event_index WHERE is_synthetic = 0 AND timestamp >= ? AND timestamp <= ? AND timestamp < ? AND (account_id = ? OR (account_id = '' AND account_email_lower = ?)) LIMIT 1"
+                )
+                : null;
+            const probeIndexByIdOnly = useIndex
+                ? conn.prepare(
+                    'SELECT 1 AS ok FROM event_index WHERE is_synthetic = 0 AND timestamp >= ? AND timestamp <= ? AND timestamp < ? AND account_id = ? LIMIT 1'
+                )
+                : null;
+            const probeIndexByEmailOnly = useIndex
+                ? conn.prepare(
+                    'SELECT 1 AS ok FROM event_index WHERE is_synthetic = 0 AND timestamp >= ? AND timestamp <= ? AND timestamp < ? AND account_email_lower = ? LIMIT 1'
+                )
+                : null;
+            const probeIndexAnon = useIndex
+                ? conn.prepare(
+                    "SELECT 1 AS ok FROM event_index WHERE is_synthetic = 0 AND timestamp >= ? AND timestamp <= ? AND timestamp < ? AND account_id = '' AND account_email_lower = '' LIMIT 1"
+                )
+                : null;
+            const probeFallbackEventsTime = !useIndex
+                ? conn.prepare(
+                    'SELECT 1 AS ok FROM events WHERE timestamp >= ? AND timestamp <= ? AND timestamp < ? LIMIT 1'
+                )
+                : null;
+
+            const hasPotentialMatchingEvent = (snap: QuotaCycleSnapshotRow): boolean => {
+                const winStart = snap.cycle_start_sec - 60;
+                const winEnd = Math.min(snap.cycle_reset_sec, snap.peak_observed_at + 120);
+                if (winEnd < winStart) return false;
+                if (!useIndex) {
+                    return Boolean(probeFallbackEventsTime!.get(winStart, winEnd, asOfExclusiveSec)?.ok);
+                }
+                let aid = snap.account_id.trim();
+                let aem = snap.account_email_lower.trim().toLowerCase();
+                const emailConflict = Boolean(aem && (emailToIds.get(aem)?.size ?? 0) > 1);
+                if (!aid && aem && !emailConflict) {
+                    const ids = emailToIds.get(aem);
+                    if (ids && ids.size === 1) aid = [...ids][0]!;
+                }
+                if (aid && !aem) {
+                    const ems = idToEmails.get(aid);
+                    if (ems && ems.size === 1) {
+                        const onlyEm = [...ems][0]!;
+                        if ((emailToIds.get(onlyEm)?.size ?? 0) <= 1) aem = onlyEm;
+                    }
+                }
+                if (aid && aem && !emailConflict) {
+                    return Boolean(probeIndexByIdAndEmail!.get(winStart, winEnd, asOfExclusiveSec, aid, aem)?.ok);
+                }
+                if (aid) {
+                    return Boolean(probeIndexByIdOnly!.get(winStart, winEnd, asOfExclusiveSec, aid)?.ok);
+                }
+                if (aem) {
+                    return Boolean(probeIndexByEmailOnly!.get(winStart, winEnd, asOfExclusiveSec, aem)?.ok);
+                }
+                return Boolean(probeIndexAnon!.get(winStart, winEnd, asOfExclusiveSec)?.ok);
+            };
+
+            const matched: QuotaCycleSnapshotRow[] = [];
+            let cursor: { reset: number; pool: string; key: string } | null = null;
+            while (matched.length < maxMatchedRows) {
+                const rawPage = (cursor === null
+                    ? firstStmt.all(...params, pageSize)
+                    : nextStmt.all(...params, cursor.reset, cursor.reset, cursor.pool, cursor.pool, cursor.key, pageSize)
+                ) as Array<Record<string, unknown>>;
+                if (rawPage.length === 0) break;
+                for (const rawRow of rawPage) {
+                    const snap = mapQuotaCycleSnapshotRow(rawRow);
+                    if (hasPotentialMatchingEvent(snap)) {
+                        matched.push(snap);
+                        if (matched.length >= maxMatchedRows) break;
+                    }
+                }
+                if (rawPage.length < pageSize) break;
+                const last = rawPage[rawPage.length - 1]!;
+                cursor = {
+                    reset: Number(last.cycle_reset_sec ?? 0),
+                    pool: String(last.pool_key ?? ''),
+                    key: String(last.snapshot_key ?? ''),
+                };
+            }
+            matched.sort((a, b) => a.cycle_reset_sec - b.cycle_reset_sec || a.pool_key.localeCompare(b.pool_key) || a.snapshot_key.localeCompare(b.snapshot_key));
+            return matched;
         };
         const buildIndexFilterWhere = buildEventIndexFilterWhere;
         const isEventIndexReadyForInsights = (conn: DatabaseSync): boolean => {
@@ -1079,6 +1331,7 @@ function runRequest(payload: {
                 conn.prepare(`SELECT 1 AS ok FROM event_index WHERE ${sshWhere} LIMIT 1`).get(asOfExclusiveSec, ...accOnlyFilt.params)?.ok
             );
             const priorActiveDates = new Set<string>();
+            const preWindowPromptSessionKeys = new Set<string>();
             if (windowStartSec !== null) {
                 const cutoff = Math.min(windowStartSec, asOfExclusiveSec);
                 const whereParts = ['is_synthetic = 0', 'timestamp > 0', 'timestamp < ?', ...fullFilt.clauses];
@@ -1086,17 +1339,68 @@ function runRequest(payload: {
                 for (const row of conn.prepare(sql).all(cutoff, ...fullFilt.params) as Array<{ d?: unknown }>) {
                     if (typeof row.d === 'string' && row.d.length === 10) priorActiveDates.add(row.d);
                 }
+                // D14: Detect sessions that already had prompt-bearing requests before windowStartSec (same account+env scope)
+                // so continuation requests inside the window are not miscounted as cold starts.
+                const preSessWhere = [
+                    'is_synthetic = 0',
+                    'timestamp > 0',
+                    'timestamp < ?',
+                    '(input_tokens + cached_tokens + cache_write_tokens) > 0',
+                    ...fullFilt.clauses,
+                ].join(' AND ');
+                const inWinWhere = [
+                    'w.is_synthetic = 0',
+                    'w.timestamp >= ?',
+                    'w.timestamp < ?',
+                    ...buildIndexFilterWhere(queryOpts, 'w').clauses,
+                ].join(' AND ');
+                const inWinParams = [cutoff, asOfExclusiveSec, ...buildIndexFilterWhere(queryOpts, 'w').params];
+                const preSessSql = `
+                    SELECT DISTINCT p.account_id, p.account_email_lower, p.env_kind, p.env_id, p.trajectory_id, p.source_id, p.db_file
+                    FROM event_index p
+                    WHERE ${preSessWhere}
+                      AND EXISTS (
+                        SELECT 1 FROM event_index w
+                        WHERE ${inWinWhere}
+                          AND w.env_kind = p.env_kind
+                          AND w.env_id = p.env_id
+                          AND (
+                            (p.trajectory_id <> '' AND w.trajectory_id = p.trajectory_id)
+                            OR (p.trajectory_id = '' AND p.source_id <> '' AND w.source_id = p.source_id)
+                            OR (p.trajectory_id = '' AND p.source_id = '' AND p.db_file <> '' AND w.db_file = p.db_file)
+                          )
+                      )
+                `;
+                for (const row of conn.prepare(preSessSql).all(cutoff, ...fullFilt.params, ...inWinParams) as Array<Record<string, unknown>>) {
+                    const sk = resolveScopedSessionKey({
+                        account_id: typeof row.account_id === 'string' ? row.account_id : '',
+                        account_email_lower: typeof row.account_email_lower === 'string' ? row.account_email_lower : '',
+                        env_kind: String(row.env_kind) === 'ssh' ? 'ssh' : 'local',
+                        env_id: typeof row.env_id === 'string' ? row.env_id : 'local',
+                        trajectory_id: typeof row.trajectory_id === 'string' ? row.trajectory_id : '',
+                        source_id: typeof row.source_id === 'string' ? row.source_id : '',
+                        db_file: typeof row.db_file === 'string' ? row.db_file : '',
+                    });
+                    if (sk) preWindowPromptSessionKeys.add(sk);
+                }
             }
-            // E03: Preload observed (account_id, account_email_lower) identity pairs for unambiguous 1:1 quota account unification
+            // E03/D23: Preload observed (account_id, account_email_lower) identity pairs up to asOfExclusiveSec
             const accountIdentityPairs: Array<readonly [string, string]> = [];
             for (const row of conn.prepare(
-                "SELECT DISTINCT account_id, account_email_lower FROM event_index WHERE is_synthetic = 0 AND account_id <> '' AND account_email_lower <> ''"
-            ).all() as Array<{ account_id?: unknown; account_email_lower?: unknown }>) {
+                "SELECT DISTINCT account_id, account_email_lower FROM event_index WHERE is_synthetic = 0 AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower <> ''"
+            ).all(asOfExclusiveSec) as Array<{ account_id?: unknown; account_email_lower?: unknown }>) {
                 const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
                 const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
                 if (aid && aem) accountIdentityPairs.push([aid, aem]);
             }
-            return { availableYears: years, hasAnySshData: hasSsh, priorActiveDates, accountIdentityPairs };
+            return {
+                availableYears: years,
+                hasAnySshData: hasSsh,
+                priorActiveDates,
+                preWindowPromptSessionKeys,
+                accountIdentityPairs,
+                accountIdentityPairsComplete: true,
+            };
         };
         const preloadAnnualMetaFromIndex = (
             conn: DatabaseSync,
@@ -1277,7 +1581,7 @@ function runRequest(payload: {
                         source_id: String(row.source_id ?? ''),
                         db_file: String(row.db_file ?? ''),
                         trajectory_id: typeof row.trajectory_id === 'string' ? row.trajectory_id : '',
-                        generation_index: typeof row.generation_index === 'number' ? row.generation_index : null,
+                        generation_index: typeof row.generation_index === 'number' && Number.isSafeInteger(row.generation_index) && row.generation_index >= 0 ? row.generation_index : null,
                         execution: typeof row.execution === 'string' ? row.execution : '',
                         account_type: accType,
                         usd: lock.usd,
@@ -1297,14 +1601,24 @@ function runRequest(payload: {
             const hasEvents = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='events'").get()?.ok);
             if (!hasEvents) return;
             const hasAliases = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_aliases'").get()?.ok);
+            // D23: Push down upper as-of timestamp bound on fallback scans using events_time(timestamp) index,
+            // while intentionally keeping lower bound open so full-history metadata (years/streaks/first_seen/YoY) remains exact.
+            const fallbackWhereParts: string[] = [];
+            const fallbackParams: Array<string | number> = [];
+            if (hasAliases) fallbackWhereParts.push('a.legacy_key IS NULL');
+            if (typeof pushdown?.endExclusiveSec === 'number' && Number.isFinite(pushdown.endExclusiveSec) && pushdown.endExclusiveSec > 0) {
+                fallbackWhereParts.push(hasAliases ? 'e.timestamp > 0 AND e.timestamp < ?' : 'events.timestamp > 0 AND events.timestamp < ?');
+                fallbackParams.push(Math.floor(pushdown.endExclusiveSec));
+            }
+            const fallbackWhereSql = fallbackWhereParts.length > 0 ? ` WHERE ${fallbackWhereParts.join(' AND ')}` : '';
             const fallbackSql = hasAliases
                 ? (hasRateLocks
-                    ? 'SELECT e.payload, rl.usd AS lock_usd, rl.unit_price AS lock_unit_price FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key LEFT JOIN rate_locks rl ON rl.event_key=e.event_key WHERE a.legacy_key IS NULL'
-                    : 'SELECT e.payload, NULL AS lock_usd, NULL AS lock_unit_price FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL')
+                    ? `SELECT e.payload, rl.usd AS lock_usd, rl.unit_price AS lock_unit_price FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key LEFT JOIN rate_locks rl ON rl.event_key=e.event_key${fallbackWhereSql}`
+                    : `SELECT e.payload, NULL AS lock_usd, NULL AS lock_unit_price FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key${fallbackWhereSql}`)
                 : (hasRateLocks
-                    ? 'SELECT e.payload, rl.usd AS lock_usd, rl.unit_price AS lock_unit_price FROM events e LEFT JOIN rate_locks rl ON rl.event_key=e.event_key'
-                    : 'SELECT payload, NULL AS lock_usd, NULL AS lock_unit_price FROM events');
-            for (const row of conn.prepare(fallbackSql).iterate()) {
+                    ? `SELECT events.payload, rl.usd AS lock_usd, rl.unit_price AS lock_unit_price FROM events LEFT JOIN rate_locks rl ON rl.event_key=events.event_key${fallbackWhereSql}`
+                    : `SELECT events.payload, NULL AS lock_usd, NULL AS lock_unit_price FROM events${fallbackWhereSql}`);
+            for (const row of conn.prepare(fallbackSql).iterate(...fallbackParams)) {
                 let ev: LedgerEvent;
                 try {
                     ev = JSON.parse(String(row.payload));
@@ -1342,7 +1656,7 @@ function runRequest(payload: {
                     source_id: typeof ev.source_id === 'string' ? ev.source_id : '',
                     db_file: typeof ev.db_file === 'string' ? ev.db_file : '',
                     trajectory_id: typeof ev.trajectory_id === 'string' ? ev.trajectory_id : '',
-                    generation_index: typeof ev.generation_index === 'number' ? ev.generation_index : null,
+                    generation_index: typeof ev.generation_index === 'number' && Number.isSafeInteger(ev.generation_index) && ev.generation_index >= 0 ? ev.generation_index : null,
                     execution: typeof ev.execution === 'string' ? ev.execution : '',
                     account_type: accType,
                     usd: lock.usd,
@@ -1365,162 +1679,249 @@ function runRequest(payload: {
                 throw Error(bt('ledger.err.unsupported_version'));
             return readQuotaCycleSnapshotRows(db, (options ?? {}) as QuotaCycleSnapshotQueryOptions);
         }
+        const isEmailSharedAcrossMultipleIds = (
+            conn: DatabaseSync,
+            emailLower: string,
+            asOfExclusiveSec: number,
+            useIndex: boolean,
+        ): boolean => {
+            if (!emailLower) return false;
+            const distinctIds = new Set<string>();
+            if (useIndex) {
+                for (const row of conn.prepare(
+                    "SELECT DISTINCT account_id FROM event_index WHERE is_synthetic = 0 AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower = ? LIMIT 2"
+                ).all(asOfExclusiveSec, emailLower) as Array<{ account_id?: unknown }>) {
+                    const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
+                    if (aid) distinctIds.add(aid);
+                }
+            }
+            if (distinctIds.size < 2) {
+                const hasSnapshots = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='quota_cycle_snapshots'").get()?.ok);
+                if (hasSnapshots) {
+                    for (const row of conn.prepare(
+                        "SELECT DISTINCT account_id FROM quota_cycle_snapshots WHERE account_id <> '' AND account_email_lower = ? LIMIT 2"
+                    ).all(emailLower) as Array<{ account_id?: unknown }>) {
+                        const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
+                        if (aid) distinctIds.add(aid);
+                    }
+                }
+            }
+            return distinctIds.size > 1;
+        };
         if (operation === 'query-insights') {
             const queryOpts = (options ?? {}) as InsightsQueryOptions;
-            if (isEmptyUninitializedDb(db, version)) {
-                return new InsightsAccumulator(queryOpts, []).finalize();
-            }
-            if (version !== 2)
-                throw Error(bt('ledger.err.unsupported_version'));
             const nowMs = typeof queryOpts.nowMs === 'number' && Number.isFinite(queryOpts.nowMs) && queryOpts.nowMs > 0
                 ? queryOpts.nowMs
                 : Date.now();
-            const resolvedOpts: InsightsQueryOptions = { ...queryOpts, nowMs };
-            const asOfExclusiveSec = Math.floor(nowMs / 1000) + 1;
-            const bounds = resolveInsightsWindowBounds(resolvedOpts.range ?? '90d', nowMs);
-            const effectiveEndExclusiveSec = Math.min(bounds.endExclusiveSec, asOfExclusiveSec);
-            const filterAccId = typeof resolvedOpts.accountId === 'string' ? resolvedOpts.accountId.trim() : '';
-            const filterAccEmail = typeof resolvedOpts.accountEmail === 'string' ? resolvedOpts.accountEmail.trim().toLowerCase() : '';
-            const snapshotBaseQuery: QuotaCycleSnapshotQueryOptions = {
-                ...(bounds.startSec !== null ? { sinceResetSec: bounds.startSec } : {}),
-                maxCycleStartSec: effectiveEndExclusiveSec,
-                maxObservedAtSec: asOfExclusiveSec + 180,
-                ...(filterAccId && filterAccId !== 'all' ? { accountId: filterAccId } : {}),
-                ...(filterAccEmail && filterAccId !== 'unattributed' ? { accountEmail: filterAccEmail } : {}),
-            };
-            // E04: Count total & <10% idle snapshots in window before pushing down minUsedPct=10 + LIMIT 5000
-            const quotaSnapshotCounts = countQuotaCycleSnapshots(db, snapshotBaseQuery, 10);
-            const snapshots = readQuotaCycleSnapshotRows(db, {
-                ...snapshotBaseQuery,
-                minUsedPct: 10,
-                limit: 5000,
-            });
-            const useIndex = isEventIndexReadyForInsights(db);
-            const preloadedMeta: InsightsPreloadedMeta = {
-                ...(useIndex ? preloadInsightsMetaFromIndex(db, resolvedOpts, bounds.startSec, asOfExclusiveSec) : {}),
-                quotaSnapshotCounts,
-            };
-            const acc = new InsightsAccumulator(resolvedOpts, snapshots, preloadedMeta);
-            const minCycleStart = acc.getMinCycleStartSec();
-            // E09: Look back 2h (22:00-23:59) before window start so 04:00-04:59 on day 1 preserves late-night continuity
-            const rhythmLookbackStart = bounds.startSec !== null ? Math.max(0, bounds.startSec - 7200) : null;
-            const pushStart = useIndex && rhythmLookbackStart !== null
-                ? (minCycleStart !== null ? Math.min(rhythmLookbackStart, minCycleStart - 120) : rhythmLookbackStart)
-                : null;
-            // D26: Push down account & environment filters into event_index SQL while preserving
-            // account-global cross-environment (local + SSH) quota attribution when cycle matchers exist.
-            const hasQuotaMatchers = acc.hasActiveCycleMatchers();
-            const extraQuotaEmails = new Set<string>();
-            if (hasQuotaMatchers && filterAccId && filterAccId !== 'all' && filterAccId !== 'unattributed') {
-                for (const snap of snapshots) {
-                    const em = snap.account_email_lower.trim().toLowerCase();
-                    if (em && em !== filterAccEmail && em !== filterAccId.toLowerCase()) {
-                        extraQuotaEmails.add(em);
-                    }
+            // D05: Run all metadata, snapshot, and streaming reads inside a single read-only SQLite snapshot transaction
+            const acc = withReadTransaction(db, () => {
+                const txVersion = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+                if (isEmptyUninitializedDb(db, txVersion)) {
+                    return new InsightsAccumulator({ ...queryOpts, nowMs }, []);
                 }
-            }
-            const insightsPushFilter: EventIndexFilter | undefined = useIndex
-                ? {
-                    ...(extraQuotaEmails.size <= 1
-                        ? {
-                            accountId: resolvedOpts.accountId,
-                            accountEmail: filterAccEmail || (extraQuotaEmails.size === 1 ? [...extraQuotaEmails][0] : undefined),
+                if (txVersion !== 2)
+                    throw Error(bt('ledger.err.unsupported_version'));
+                const asOfExclusiveSec = Math.floor(nowMs / 1000) + 1;
+                const bounds = resolveInsightsWindowBounds(queryOpts.range ?? '90d', nowMs);
+                const effectiveEndExclusiveSec = Math.min(bounds.endExclusiveSec, asOfExclusiveSec);
+                const useIndex = isEventIndexReadyForInsights(db);
+                const filterAccId = typeof queryOpts.accountId === 'string' ? queryOpts.accountId.trim() : '';
+                const rawFilterAccEmail = typeof queryOpts.accountEmail === 'string' ? queryOpts.accountEmail.trim().toLowerCase() : '';
+                const emailIsConflicting = Boolean(
+                    filterAccId &&
+                    filterAccId !== 'all' &&
+                    filterAccId !== 'unattributed' &&
+                    !filterAccId.includes('@') &&
+                    rawFilterAccEmail &&
+                    isEmailSharedAcrossMultipleIds(db, rawFilterAccEmail, asOfExclusiveSec, useIndex)
+                );
+                const filterAccEmail = emailIsConflicting ? '' : rawFilterAccEmail;
+                const resolvedOpts: InsightsQueryOptions = {
+                    ...queryOpts,
+                    nowMs,
+                    accountEmail: filterAccEmail || undefined,
+                };
+                const snapshotBaseQuery: QuotaCycleSnapshotQueryOptions = {
+                    // D08: Half-open window intersection requires cycle_reset_sec > startSec (strict)
+                    ...(bounds.startSec !== null ? { sinceResetExclusiveSec: bounds.startSec } : {}),
+                    maxCycleStartSec: effectiveEndExclusiveSec,
+                    // D06: Enforce the exact report as-of cutoff on both first_observed_at and peak_observed_at
+                    maxObservedAtSec: asOfExclusiveSec,
+                    maxPeakObservedAtSec: asOfExclusiveSec,
+                    ...(filterAccId && filterAccId !== 'all' ? { accountId: filterAccId } : {}),
+                    ...(filterAccEmail && filterAccId !== 'unattributed' ? { accountEmail: filterAccEmail } : {}),
+                };
+                // E04: Count total & <10% idle snapshots in window before pushing down minUsedPct=10 + cursor scan
+                const quotaSnapshotCounts = countQuotaCycleSnapshots(db, snapshotBaseQuery, 10);
+                const indexMeta = useIndex ? preloadInsightsMetaFromIndex(db, resolvedOpts, bounds.startSec, asOfExclusiveSec) : undefined;
+                const snapshots = readQuotaCycleSnapshotsForInsights(
+                    db,
+                    {
+                        ...snapshotBaseQuery,
+                        minUsedPct: 10,
+                        limit: 5000,
+                    },
+                    asOfExclusiveSec,
+                    useIndex,
+                    indexMeta?.accountIdentityPairs,
+                );
+                const preloadedMeta: InsightsPreloadedMeta = {
+                    ...(indexMeta ?? {}),
+                    quotaSnapshotCounts,
+                };
+                const accumulator = new InsightsAccumulator(resolvedOpts, snapshots, preloadedMeta);
+                const minCycleStart = accumulator.getMinCycleStartSec();
+                // E09: Look back 2h (22:00-23:59) before window start so 04:00-04:59 on day 1 preserves late-night continuity
+                const rhythmLookbackStart = bounds.startSec !== null ? Math.max(0, bounds.startSec - 7200) : null;
+                const pushStart = useIndex && rhythmLookbackStart !== null
+                    ? (minCycleStart !== null ? Math.min(rhythmLookbackStart, minCycleStart - 120) : rhythmLookbackStart)
+                    : null;
+                // D26/D02: Push down account & environment filters while preserving account-global cross-environment
+                // quota attribution, without leaking conflicting emails across distinct account IDs.
+                const hasQuotaMatchers = accumulator.hasActiveCycleMatchers();
+                const extraQuotaEmails = new Set<string>();
+                if (hasQuotaMatchers && filterAccId && filterAccId !== 'all' && filterAccId !== 'unattributed') {
+                    for (const snap of snapshots) {
+                        const em = snap.account_email_lower.trim().toLowerCase();
+                        if (
+                            em &&
+                            em !== filterAccEmail &&
+                            em !== filterAccId.toLowerCase() &&
+                            !isEmailSharedAcrossMultipleIds(db, em, asOfExclusiveSec, useIndex)
+                        ) {
+                            extraQuotaEmails.add(em);
                         }
-                        : {}),
-                    ...(!hasQuotaMatchers ? { environmentId: resolvedOpts.environmentId } : {}),
-                }
-                : undefined;
-            streamInsightEventSamples(
-                db,
-                sample => acc.addEvent(sample),
-                useIndex
-                    ? {
-                        startSec: pushStart,
-                        endExclusiveSec: effectiveEndExclusiveSec,
-                        useIndex: true,
-                        filter: insightsPushFilter,
                     }
-                    : { useIndex: false },
-            );
+                }
+                const insightsPushFilter: EventIndexFilter | undefined = useIndex
+                    ? {
+                        ...(extraQuotaEmails.size <= 1
+                            ? {
+                                accountId: resolvedOpts.accountId,
+                                accountEmail: filterAccEmail || (extraQuotaEmails.size === 1 ? [...extraQuotaEmails][0] : undefined),
+                            }
+                            : {}),
+                        ...(!hasQuotaMatchers ? { environmentId: resolvedOpts.environmentId } : {}),
+                    }
+                    : undefined;
+                streamInsightEventSamples(
+                    db,
+                    sample => accumulator.addEvent(sample),
+                    useIndex
+                        ? {
+                            startSec: pushStart,
+                            endExclusiveSec: effectiveEndExclusiveSec,
+                            useIndex: true,
+                            filter: insightsPushFilter,
+                        }
+                        : { useIndex: false, endExclusiveSec: asOfExclusiveSec },
+                );
+                return accumulator;
+            });
             return acc.finalize();
         }
         if (operation === 'query-annual-report') {
             const queryOpts = (options ?? {}) as AnnualReportQueryOptions;
-            if (isEmptyUninitializedDb(db, version)) {
-                return new AnnualReportAccumulator(queryOpts).finalize();
-            }
-            if (version !== 2)
-                throw Error(bt('ledger.err.unsupported_version'));
             const nowMs = typeof queryOpts.nowMs === 'number' && Number.isFinite(queryOpts.nowMs) && queryOpts.nowMs > 0
                 ? queryOpts.nowMs
                 : Date.now();
-            const resolvedOpts: AnnualReportQueryOptions = { ...queryOpts, nowMs };
-            const asOfExclusiveSec = Math.floor(nowMs / 1000) + 1;
-            const bounds = resolveAnnualReportBounds(resolvedOpts.year, nowMs);
-            const effectiveEndExclusiveSec = Math.min(bounds.endExclusiveSec, asOfExclusiveSec);
-            const useIndex = isEventIndexReadyForInsights(db);
-            const preloadedMeta = useIndex ? preloadAnnualMetaFromIndex(db, resolvedOpts, bounds, nowMs) : undefined;
-            const acc = new AnnualReportAccumulator(resolvedOpts, preloadedMeta);
-            streamInsightEventSamples(
-                db,
-                sample => acc.addEvent(sample),
-                useIndex
-                    ? {
-                        // E09: Look back 2h before Jan 1 00:00 so Jan 1 04:00-04:59 preserves Dec 31 22:00-23:59 continuity
-                        startSec: bounds.startSec > 0 ? Math.max(0, bounds.startSec - 7200) : null,
-                        endExclusiveSec: effectiveEndExclusiveSec,
-                        useIndex: true,
-                        filter: {
-                            accountId: resolvedOpts.accountId,
-                            accountEmail: resolvedOpts.accountEmail,
-                            environmentId: resolvedOpts.environmentId,
-                        },
-                    }
-                    : { useIndex: false },
-            );
+            // D05: Run all metadata and streaming reads inside a single read-only SQLite snapshot transaction
+            const acc = withReadTransaction(db, () => {
+                const txVersion = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+                if (isEmptyUninitializedDb(db, txVersion)) {
+                    return new AnnualReportAccumulator({ ...queryOpts, nowMs });
+                }
+                if (txVersion !== 2)
+                    throw Error(bt('ledger.err.unsupported_version'));
+                const asOfExclusiveSec = Math.floor(nowMs / 1000) + 1;
+                const bounds = resolveAnnualReportBounds(queryOpts.year, nowMs);
+                const effectiveEndExclusiveSec = Math.min(bounds.endExclusiveSec, asOfExclusiveSec);
+                const useIndex = isEventIndexReadyForInsights(db);
+                const filterAccId = typeof queryOpts.accountId === 'string' ? queryOpts.accountId.trim() : '';
+                const rawFilterAccEmail = typeof queryOpts.accountEmail === 'string' ? queryOpts.accountEmail.trim().toLowerCase() : '';
+                const emailIsConflicting = Boolean(
+                    filterAccId &&
+                    filterAccId !== 'all' &&
+                    filterAccId !== 'unattributed' &&
+                    !filterAccId.includes('@') &&
+                    rawFilterAccEmail &&
+                    isEmailSharedAcrossMultipleIds(db, rawFilterAccEmail, asOfExclusiveSec, useIndex)
+                );
+                const resolvedOpts: AnnualReportQueryOptions = {
+                    ...queryOpts,
+                    nowMs,
+                    accountEmail: emailIsConflicting ? undefined : (rawFilterAccEmail || undefined),
+                };
+                const preloadedMeta = useIndex ? preloadAnnualMetaFromIndex(db, resolvedOpts, bounds, nowMs) : undefined;
+                const accumulator = new AnnualReportAccumulator(resolvedOpts, preloadedMeta);
+                streamInsightEventSamples(
+                    db,
+                    sample => accumulator.addEvent(sample),
+                    useIndex
+                        ? {
+                            // E09: Look back 2h before Jan 1 00:00 so Jan 1 04:00-04:59 preserves Dec 31 22:00-23:59 continuity
+                            startSec: bounds.startSec > 0 ? Math.max(0, bounds.startSec - 7200) : null,
+                            endExclusiveSec: effectiveEndExclusiveSec,
+                            useIndex: true,
+                            filter: {
+                                accountId: resolvedOpts.accountId,
+                                accountEmail: resolvedOpts.accountEmail,
+                                environmentId: resolvedOpts.environmentId,
+                            },
+                        }
+                        : { useIndex: false, endExclusiveSec: asOfExclusiveSec },
+                );
+                return accumulator;
+            });
             return acc.finalize();
         }
         if (operation === 'ledger-state') {
-            if (isEmptyUninitializedDb(db, version)) {
-                return { exists: false, instanceId: null, maxSeq: 0, rateRevision: 0, eventsCount: 0, localSourceReceipts: {} };
-            }
-            if (version !== 2)
-                throw Error(bt('ledger.err.unsupported_version'));
-            const hasMeta = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='ledger_meta'").get()?.ok);
-            const hasRevisions = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_revisions'").get()?.ok);
-            const hasRateChanges = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='rate_changes'").get()?.ok);
-            const hasEvents = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='events'").get()?.ok);
-            const includeReceipts = options?.includeReceipts !== false;
-            const hasLocalReceipts = includeReceipts && Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='local_source_receipts'").get()?.ok);
-            const instanceId = hasMeta
-                ? ((db.prepare("SELECT value FROM ledger_meta WHERE key='ledger_instance_id'").get() as { value?: unknown } | undefined)?.value as string | undefined) ?? null
-                : null;
-            const maxSeq = hasRevisions ? Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0) : 0;
-            const rateRevision = hasRateChanges ? Number(db.prepare('SELECT COALESCE(MAX(version),0) AS n FROM rate_changes').get()?.n ?? 0) : 0;
-            const eventsCount = hasEvents ? Number(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n ?? 0) : 0;
-            const localSourceReceipts = hasLocalReceipts
-                ? Object.fromEntries(
-                    db.prepare('SELECT source_id,mtime_ms,size,wal_mtime_ms,wal_size,projection_version,committed_at FROM local_source_receipts').all().map(row => [
-                        String(row.source_id),
-                        {
-                            source_id: String(row.source_id),
-                            mtime_ms: Number(row.mtime_ms ?? 0),
-                            size: Number(row.size ?? 0),
-                            wal_mtime_ms: Number(row.wal_mtime_ms ?? 0),
-                            wal_size: Number(row.wal_size ?? 0),
-                            projection_version: Number(row.projection_version ?? 0),
-                            committed_at: Number(row.committed_at ?? 0),
-                        } satisfies LocalSourceReceipt,
-                    ])
-                )
-                : {};
-            return { exists: true, instanceId, maxSeq, rateRevision, eventsCount, localSourceReceipts };
+            return withReadTransaction(db, () => {
+                const txVersion = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+                if (isEmptyUninitializedDb(db, txVersion)) {
+                    return { exists: false, instanceId: null, maxSeq: 0, rateRevision: 0, eventsCount: 0, localSourceReceipts: {} };
+                }
+                if (txVersion !== 2)
+                    throw Error(bt('ledger.err.unsupported_version'));
+                const hasMeta = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='ledger_meta'").get()?.ok);
+                const hasRevisions = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_revisions'").get()?.ok);
+                const hasRateChanges = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='rate_changes'").get()?.ok);
+                const hasEvents = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='events'").get()?.ok);
+                const includeReceipts = options?.includeReceipts !== false;
+                const hasLocalReceipts = includeReceipts && Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='local_source_receipts'").get()?.ok);
+                const instanceId = hasMeta
+                    ? ((db.prepare("SELECT value FROM ledger_meta WHERE key='ledger_instance_id'").get() as { value?: unknown } | undefined)?.value as string | undefined) ?? null
+                    : null;
+                const maxSeq = hasRevisions ? Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0) : 0;
+                const rateRevision = hasRateChanges ? Number(db.prepare('SELECT COALESCE(MAX(version),0) AS n FROM rate_changes').get()?.n ?? 0) : 0;
+                const eventsCount = hasEvents ? Number(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n ?? 0) : 0;
+                const localSourceReceipts = hasLocalReceipts
+                    ? Object.fromEntries(
+                        db.prepare('SELECT source_id,mtime_ms,size,wal_mtime_ms,wal_size,projection_version,committed_at FROM local_source_receipts').all().map(row => [
+                            String(row.source_id),
+                            {
+                                source_id: String(row.source_id),
+                                mtime_ms: Number(row.mtime_ms ?? 0),
+                                size: Number(row.size ?? 0),
+                                wal_mtime_ms: Number(row.wal_mtime_ms ?? 0),
+                                wal_size: Number(row.wal_size ?? 0),
+                                projection_version: Number(row.projection_version ?? 0),
+                                committed_at: Number(row.committed_at ?? 0),
+                            } satisfies LocalSourceReceipt,
+                        ])
+                    )
+                    : {};
+                return { exists: true, instanceId, maxSeq, rateRevision, eventsCount, localSourceReceipts };
+            });
         }
         if (version !== 0 && version !== 2 || version === 0 && !isEmptyUninitializedDb(db, version))
             throw Error(bt('ledger.err.unsupported_structure'));
         if (operation === 'version') {
-            if (isEmptyUninitializedDb(db, version)) return JSON.stringify([0, 0]);
-            return JSON.stringify([db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n, db.prepare('SELECT COALESCE(MAX(version),0) AS n FROM rate_changes').get()?.n]);
+            return withReadTransaction(db, () => {
+                const txVersion = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+                if (isEmptyUninitializedDb(db, txVersion)) return JSON.stringify([0, 0]);
+                return JSON.stringify([db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n, db.prepare('SELECT COALESCE(MAX(version),0) AS n FROM rate_changes').get()?.n]);
+            });
         }
         if (operation === 'locks') {
             if (isEmptyUninitializedDb(db, version)) return {};
@@ -1891,6 +2292,7 @@ function runRequest(payload: {
         if (operation === 'revalue') {
             ensureImportedLegacyBaseline(db, path, legacyPath, getLegacyEvents(), options?.action === 'preview');
             reconcileDuplicateLegacyAliases(db);
+        repairConflictingLegacyAliases(db);
             const revResult = revalueLedger(db, path, options);
             if (options?.action === 'apply' || options?.action === 'restore') {
                 invalidateAggregateIndexCache(getDbIdentity(path));
@@ -1972,6 +2374,7 @@ function runRequest(payload: {
             const legacyEvents = getLegacyEvents();
             ensureImportedLegacyBaseline(db, path, legacyPath, legacyEvents, true);
             reconcileDuplicateLegacyAliases(db);
+        repairConflictingLegacyAliases(db);
             if (process.platform !== 'win32') chmodSync(path, 0o600);
             const instanceId = ((db.prepare("SELECT value FROM ledger_meta WHERE key='ledger_instance_id'").get() as { value?: unknown } | undefined)?.value as string | undefined) ?? null;
             const maxSeq = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
@@ -1992,12 +2395,14 @@ function runRequest(payload: {
             const legacyEvents = getLegacyEvents();
             ensureImportedLegacyBaseline(db, path, legacyPath, legacyEvents);
             reconcileDuplicateLegacyAliases(db);
+        repairConflictingLegacyAliases(db);
             return {
                 ...aggregateLedger(db, { ...options, cacheKey: getDbRuntimeIdentity(db, path) }),
                 ledger_review_records: legacyEvents.filter(event => !event.source_id || isSyntheticRecoveredDb(event.db_file)).length,
             };
         }
         reconcileDuplicateLegacyAliases(db);
+        repairConflictingLegacyAliases(db);
         const eventList: LedgerEvent[] = Array.isArray(events) ? events : [];
         if (!eventList.every(validLedgerEvent))
             throw Error(bt('ledger.err.invalid_usage_event'));
@@ -2162,8 +2567,10 @@ function runRequest(payload: {
             targetEvent: LedgerEvent,
             legacyKey: string | undefined,
             matches: LegacyCandidateRow[],
-            existingRevisionSeq: number | null
+            existingRevisionSeq: number | null,
+            hasLegacyConflict: boolean
         ) => {
+            const matchedKeySet = new Set(matches.map(m => m.event_key));
             const newAliasKeys: string[] = [];
             for (let i = matches.length - 1; i >= 0; i--) {
                 const match = matches[i]!;
@@ -2174,6 +2581,7 @@ function runRequest(payload: {
                 }
             }
             const needsLegacyAlias = Boolean(
+                !hasLegacyConflict &&
                 legacyKey &&
                 legacyKey !== targetKey &&
                 !selectExistingAlias.get(legacyKey)
@@ -2202,13 +2610,21 @@ function runRequest(payload: {
                 deleteEventIndexIfNeeded(match.event_key);
             }
             if (legacyKey && legacyKey !== targetKey) {
-                const existing = selectExistingAlias.get(legacyKey) as { event_key?: unknown } | undefined;
-                if (!existing) {
-                    aliasesWritten += Number(alias(legacyKey, targetKey, effectiveSeq).changes ?? 0);
-                } else if (existing.event_key !== targetKey) {
-                    aliasesWritten += Number(redirectAlias.run(targetKey, String(existing.event_key)).changes ?? 0);
+                if (hasLegacyConflict) {
+                    // D01: Ambiguous legacy_event_key shared by incompatible canonical events must not redirect/claim alias
+                    if (!previous.get(legacyKey)) {
+                        deleteSelfAlias.run(legacyKey);
+                    }
+                } else {
+                    const existing = selectExistingAlias.get(legacyKey) as { event_key?: unknown } | undefined;
+                    if (!existing) {
+                        aliasesWritten += Number(alias(legacyKey, targetKey, effectiveSeq).changes ?? 0);
+                        deleteEventIndexIfNeeded(legacyKey);
+                    } else if (existing.event_key !== targetKey && matchedKeySet.has(String(existing.event_key))) {
+                        aliasesWritten += Number(redirectAlias.run(targetKey, String(existing.event_key)).changes ?? 0);
+                        deleteEventIndexIfNeeded(legacyKey);
+                    }
                 }
-                deleteEventIndexIfNeeded(legacyKey);
             }
             const removedSelfAlias = Number(deleteSelfAlias.run(targetKey).changes ?? 0) > 0;
             if (removedSelfAlias && !wroteTargetIndex) {
@@ -2224,7 +2640,10 @@ function runRequest(payload: {
                 if (existingCanonical) {
                     try {
                         const canonicalParsed = JSON.parse(String(existingCanonical.payload)) as LedgerEvent;
-                        if (canonicalParsed.source_id || !event.source_id) {
+                        if (!isCompatibleLegacyEventMatch(event, canonicalParsed)) {
+                            // D01: Existing alias points to an incompatible canonical event — unbind and keep incoming independent
+                            deleteSelfAlias.run(event.event_key!);
+                        } else if (canonicalParsed.source_id || !event.source_id) {
                             copiedLocks += Number(copyLock.run(existingCanonical.event_key, event.event_key!).changes ?? 0);
                             const mergedCanonical: LedgerEvent = { ...canonicalParsed };
                             mergeLegacyMetadataIntoEvent(mergedCanonical, event, { preserveTargetEnvironment: true });
@@ -2246,18 +2665,21 @@ function runRequest(payload: {
                                 }
                             }
                             if (event.legacy_event_key && event.legacy_event_key !== existingCanonical.event_key) {
-                                const existingLegacy = selectExistingAlias.get(event.legacy_event_key) as { event_key?: unknown } | undefined;
-                                if (!existingLegacy) {
-                                    if (canonicalRevSeq === null) {
-                                        const revInfo = revision.run(existingCanonical.event_key, nextTs, nextCanonicalPayload);
-                                        canonicalRevSeq = Number(revInfo.lastInsertRowid ?? 0);
-                                        upsertEventIndexIfNeeded({ ...mergedCanonical, event_key: existingCanonical.event_key }, canonicalRevSeq);
+                                const { hasConflict: legacyConflictOnCanonical } = findMatchingLegacyRows(byLegacyKey, mergedCanonical);
+                                if (!legacyConflictOnCanonical) {
+                                    const existingLegacy = selectExistingAlias.get(event.legacy_event_key) as { event_key?: unknown } | undefined;
+                                    if (!existingLegacy) {
+                                        if (canonicalRevSeq === null) {
+                                            const revInfo = revision.run(existingCanonical.event_key, nextTs, nextCanonicalPayload);
+                                            canonicalRevSeq = Number(revInfo.lastInsertRowid ?? 0);
+                                            upsertEventIndexIfNeeded({ ...mergedCanonical, event_key: existingCanonical.event_key }, canonicalRevSeq);
+                                        }
+                                        aliasesWritten += Number(alias(event.legacy_event_key, existingCanonical.event_key, canonicalRevSeq).changes ?? 0);
+                                    } else if (existingLegacy.event_key !== existingCanonical.event_key && String(existingLegacy.event_key) === event.event_key) {
+                                        aliasesWritten += Number(redirectAlias.run(existingCanonical.event_key, String(existingLegacy.event_key)).changes ?? 0);
                                     }
-                                    aliasesWritten += Number(alias(event.legacy_event_key, existingCanonical.event_key, canonicalRevSeq).changes ?? 0);
-                                } else if (existingLegacy.event_key !== existingCanonical.event_key) {
-                                    aliasesWritten += Number(redirectAlias.run(existingCanonical.event_key, String(existingLegacy.event_key)).changes ?? 0);
+                                    deleteEventIndexIfNeeded(event.legacy_event_key);
                                 }
-                                deleteEventIndexIfNeeded(event.legacy_event_key);
                             }
                             deleteEventIndexIfNeeded(event.event_key!);
                             deleteSelfAlias.run(existingCanonical.event_key);
@@ -2269,9 +2691,11 @@ function runRequest(payload: {
                     }
                 }
                 const sameKeyStored = previous.get(event.event_key!) as { payload: string; observed_at: number } | undefined;
-                const legacyMatches = event.legacy_event_key
-                    ? findMatchingLegacyRows(byLegacyKey, event.legacy_event_key, event.event_key!, event.db_file)
-                    : [];
+                const legacyLookup = event.legacy_event_key
+                    ? findMatchingLegacyRows(byLegacyKey, event)
+                    : { matched: [], hasConflict: false };
+                const legacyMatches = legacyLookup.matched;
+                const hasLegacyConflict = legacyLookup.hasConflict;
                 if (sameKeyStored) {
                     const old = JSON.parse(String(sameKeyStored.payload)) as LedgerEvent;
                     const storedObservedAt = Number(sameKeyStored.observed_at ?? 0);
@@ -2301,7 +2725,7 @@ function runRequest(payload: {
                     if (isOlderObservation) {
                         if (!enrichesOlderObservation) {
                             // 当前事件观测更旧且无补全增量时，不覆写新观测的 payload，仅完成孤立旧别名归并
-                            bindAliases(event.event_key!, old, event.legacy_event_key, legacyMatches, null);
+                            bindAliases(event.event_key!, old, event.legacy_event_key, legacyMatches, null, hasLegacyConflict);
                             applyRateLockForEvent(event.event_key!, old);
                             continue;
                         }
@@ -2322,7 +2746,7 @@ function runRequest(payload: {
                             if (maxObserved > storedObservedAt) {
                                 updateObserved.run(maxObserved, event.event_key!);
                             }
-                            bindAliases(event.event_key!, old, event.legacy_event_key, legacyMatches, null);
+                            bindAliases(event.event_key!, old, event.legacy_event_key, legacyMatches, null, hasLegacyConflict);
                             applyRateLockForEvent(event.event_key!, old);
                             continue;
                         }
@@ -2331,7 +2755,7 @@ function runRequest(payload: {
                         }
                     }
                 } else if (legacyMatches.length > 0) {
-                    // 换机、备份恢复或底层文件索引变更导致 source_id 变化时，归并全部同 legacy_event_key + db_file 旧版本
+                    // 换机、备份恢复或底层文件索引变更导致 source_id 变化时，归并全部兼容的同 legacy_event_key 旧版本
                     let maxObserved = event.source_observed_at ?? 0;
                     for (const legacyMatch of legacyMatches) {
                         mergeLegacyMetadataIntoEvent(event, legacyMatch.parsed);
@@ -2348,7 +2772,7 @@ function runRequest(payload: {
                     insertedSeq = Number(revInfo.lastInsertRowid ?? 0);
                     upsertEventIndexIfNeeded(event, insertedSeq);
                 }
-                bindAliases(event.event_key!, event, event.legacy_event_key, legacyMatches, insertedSeq);
+                bindAliases(event.event_key!, event, event.legacy_event_key, legacyMatches, insertedSeq, hasLegacyConflict);
                 applyRateLockForEvent(event.event_key!, event);
             }
             if (Number.isFinite(changedRateMinSeq)) {

@@ -565,7 +565,7 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
   assert.equal(pdfDefault.width, 1080);
   assert.equal(pdfDefault.height, 1440);
   assert.ok(pdfDefault.pages[0].includes('年度总算力里程表'));
-  assert.ok(pdfDefault.pages[6].includes('rim-milestones-c-m0'));
+  assert.ok(pdfDefault.pages[6].includes('rim-milestones-c-d-m0'));
   for (let i = 0; i < 8; i++) {
     const pageSvg = pdfDefault.pages[i];
     assert.equal(pageSvg.includes('aria-label="QR Code"'), i === 7, `default annual PDF page ${i + 1} QR should only appear on closing slide`);
@@ -955,10 +955,10 @@ test('Gravity Replay 4.0: 9 archetype totems, frosted hollow-eye QR, tail-only d
     cloned.profile.archetype_id = archId;
     const darkSlide = renderAnnualSlidePosterSvg(cloned, 'dev_profile', { theme: 'dark' });
     const lightSlide = renderAnnualSlidePosterSvg(cloned, 'dev_profile', { theme: 'light' });
-    assert.ok(darkSlide.svg.includes('totem-glow-dev_profile-c-totem'), `${archId} dark Slide 8 must include optical totem`);
-    assert.ok(lightSlide.svg.includes('totem-glow-dev_profile-c-totem'), `${archId} light Slide 8 must include optical totem`);
+    assert.ok(darkSlide.svg.includes('totem-glow-dev_profile-c-d-totem'), `${archId} dark Slide 8 must include optical totem`);
+    assert.ok(lightSlide.svg.includes('totem-glow-dev_profile-c-l-totem'), `${archId} light Slide 8 must include optical totem`);
     const totemChunk = darkSlide.svg.slice(
-      darkSlide.svg.indexOf('url(#totem-glow-dev_profile-c-totem)'),
+      darkSlide.svg.indexOf('url(#totem-glow-dev_profile-c-d-totem)'),
       darkSlide.svg.indexOf('08 · '),
     );
     assert.ok(totemChunk.length > 80, `${archId} must emit non-trivial totem geometry`);
@@ -1005,4 +1005,106 @@ test('Gravity Replay 4.0: 9 archetype totems, frosted hollow-eye QR, tail-only d
   assert.ok(partialCoverSvg.includes('>10月<'), 'partial-year adaptive heatmap must label starting month 10月');
   assert.ok(partialCoverSvg.includes('>12月<'), 'partial-year adaptive heatmap must label ending month 12月');
   assert.equal(partialCoverSvg.includes('>1月<'), false, 'partial-year adaptive heatmap must not waste width on empty 1月');
+
+  // 7) P0 Quality & Consistency guards: month unit, SSH/Local MRZ, SVG theme-isolated defs, rgba normalization,
+  //    singular English medals, consistent 2-decimal <$100 USD, CJK anti-widow wrap, and late-Dec review tone
+  const multiMonthZh = structuredClone(annualZh);
+  const mSlide = multiMonthZh.slides.find(s => s.id === 'monthly_models');
+  const sixMonths = ['2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12'].map((month, idx) => ({
+    month,
+    model_id: idx < 3 ? 'claude-sonnet-4-5' : 'claude-opus-4-6',
+    display_name: idx < 3 ? 'Claude Sonnet 4.5' : 'Claude Opus 4.6',
+    month_tokens: 1_500_000 + idx * 120_000,
+    top_model_tokens: 900_000 + idx * 60_000,
+    share_pct: 60,
+  }));
+  multiMonthZh.monthly_top_models = sixMonths;
+  if (mSlide?.data) mSlide.data.months = sixMonths;
+  const monthlyZh = renderAnnualSlidePosterSvg(multiMonthZh, 'monthly_models', { theme: 'dark' }).svg;
+  assert.match(monthlyZh, /\(\d+ 个月\)/, 'Chinese monthly era legend must use "(N 个月)" instead of "(N月)"');
+  assert.doesNotMatch(monthlyZh, /\(\d+月\)/, 'Chinese monthly era legend must never print ambiguous "(N月)"');
+
+  const longDark = renderAnnualLongPosterSvg(annualZh, { theme: 'dark' }).svg;
+  assert.match(longDark, /\(\d+ 个月\)/, 'Chinese long scroll monthly legend must use "(N 个月)"');
+  assert.ok(longDark.includes('HYBRID-SSH // ZERO-UPLOAD'), 'SSH-active annual report MRZ must state HYBRID-SSH // ZERO-UPLOAD');
+  assert.equal(longDark.includes('LOCAL-ONLY'), false, 'MRZ must never hardcode contradictory LOCAL-ONLY');
+
+  const localOnlyAnnual = structuredClone(annualZh);
+  const localSessSlide = localOnlyAnnual.slides.find(s => s.id === 'session_depth');
+  if (localSessSlide?.data?.environment_share) {
+    localSessSlide.data.environment_share.has_ssh = false;
+    localSessSlide.data.environment_share.ssh_share_pct = 0;
+  }
+  const localSummary = renderAnnualSummaryPosterSvg(localOnlyAnnual, { theme: 'dark' }).svg;
+  assert.ok(localSummary.includes('LOCAL-WS // ZERO-UPLOAD'), 'Local-only annual report MRZ must state LOCAL-WS // ZERO-UPLOAD');
+
+  const sumDark = renderAnnualSummaryPosterSvg(annualZh, { theme: 'dark' }).svg;
+  const sumLight = renderAnnualSummaryPosterSvg(annualZh, { theme: 'light' }).svg;
+  assert.ok(sumDark.includes('id="bg-summary-916-d"') && sumLight.includes('id="bg-summary-916-l"'), '9:16 summary defs must be theme-scoped');
+  assert.equal(sumDark.includes('rgba(') || sumLight.includes('rgba(') || slide8Dark.svg.includes('rgba('), false, 'annual poster SVG attributes must normalize rgba() for CoreSVG/QuickLook compatibility');
+
+  const singleMedalEn = structuredClone(annualEn);
+  singleMedalEn.milestones = singleMedalEn.milestones.slice(0, 1);
+  const singleMedalSlide8 = renderAnnualSlidePosterSvg(singleMedalEn, 'dev_profile', { theme: 'dark' }).svg;
+  assert.ok(singleMedalSlide8.includes('1 annual medal unlocked'), 'Slide 8 must use singular "1 annual medal unlocked"');
+  const singleMedalSummary = renderAnnualSummaryPosterSvg(singleMedalEn, { theme: 'dark' }).svg;
+  assert.ok(singleMedalSummary.includes('1 MEDAL'), '9:16 summary must use singular "1 MEDAL"');
+
+  const sub100Annual = structuredClone(annualZh);
+  sub100Annual.totals.total_cache_saved_usd = 18.9;
+  sub100Annual.totals.total_gross_usd = 27.45;
+  sub100Annual.totals.total_usd = 8.55;
+  const sub100Slide4 = renderAnnualSlidePosterSvg(sub100Annual, 'compute_value', { theme: 'dark' }).svg;
+  assert.ok(sub100Slide4.includes('$18.90'), 'USD values between $10 and $99.99 must preserve 2 decimals ($18.90)');
+  assert.ok(sub100Slide4.includes('$8.55'), 'USD values under $10 must preserve 2 decimals ($8.55)');
+
+  const deepReasonerAnnual = structuredClone(annualZh);
+  deepReasonerAnnual.profile.archetype_id = 'deep_reasoner';
+  deepReasonerAnnual.profile.archetype_tagline = '遇到硬骨头从不凑合，习惯把高思考档拉满再一锤定音。';
+  const deepReasonerSvg = renderAnnualSlidePosterSvg(deepReasonerAnnual, 'dev_profile', { theme: 'dark' }).svg;
+  assert.equal(deepReasonerSvg.includes('>定音。</text>'), false, 'anti-widow wrap must never split "一锤定音。" into an orphan line');
+
+  const dec31Annual = computeAnnualReport(events, { year: 2026, nowMs: new Date(2026, 11, 31, 23, 50, 0).getTime(), locale: 'zh-Hans' });
+  const dec31Cover = dec31Annual.slides.find(s => s.id === 'cover');
+  assert.equal(dec31Cover?.eyebrow.includes('进行中'), false, 'late December cover eyebrow must switch to year-end review tone');
+  assert.equal(dec31Annual.coverage.is_year_in_progress, true, 'statistical coverage.is_year_in_progress must remain true before Jan 1');
+
+  // 8) P1 Visual & Profile upgrades: composable modifiers + secondary archetype + 5D spectrum + brand/model hero
+  //    + streamlined 9:16 (no redundant 24h strip) + long scroll 4..6 extra medal pills + left-anchored @Nickname
+  const p1Annual = structuredClone(annualZh);
+  p1Annual.profile.status = 'ready';
+  p1Annual.profile.secondary_archetype_id = 'polyglot_orchestrator';
+  p1Annual.profile.modifiers = [
+    { id: 'ssh_remote', label: 'SSH 远端协同', detail: '22% 远端开发' },
+    { id: 'high_cache', label: '高缓存复用', detail: '88% 缓存命中' },
+  ];
+  const p1Slide8 = renderAnnualSlidePosterSvg(p1Annual, 'dev_profile', { theme: 'dark', nickname: 'Enzoo404' }).svg;
+  assert.ok(p1Slide8.includes('✦ SSH 远端协同'), 'Slide 8 must surface composable modifier pills');
+  assert.ok(p1Slide8.includes('兼修 ·'), 'Slide 8 must surface secondary archetype pill');
+  assert.ok(p1Slide8.includes('五维工程能力光谱'), 'Slide 8 must render 5-axis engineering spectrum when dimensions exist');
+  assert.ok(p1Slide8.includes('gb-totem-orbit'), 'Archetype totem must render 5D data-driven orbital constellation');
+  assert.ok(p1Slide8.includes('ANTHROPIC · CLAUDE'), 'Primary engine tile must render two-line brand + model hero');
+  assert.ok(p1Slide8.includes('@Enzoo404'), 'Masthead must render left-anchored @Nickname');
+
+  const p1Summary = renderAnnualSummaryPosterSvg(p1Annual, { theme: 'dark', nickname: 'Enzoo404' }).svg;
+  assert.ok(p1Summary.includes('✦ SSH 远端协同'), '9:16 share card must render composable modifier chips');
+  assert.equal(p1Summary.includes('24 小时编码节律'), false, '9:16 share card must omit redundant bottom 24h rhythm strip');
+  assert.ok(p1Summary.includes('ANTHROPIC · CLAUDE'), '9:16 share card must use two-line brand + model hero');
+
+  const p1LongSixMedals = structuredClone(p1Annual);
+  p1LongSixMedals.milestones = p1LongSixMedals.milestones.slice(0, 3);
+  for (let idx = 4; idx <= 6; idx++) {
+    p1LongSixMedals.milestones.push({
+      id: `extra_${idx}`,
+      category: 'ssh',
+      label: `多机 SSH 远征（${idx} 台）`,
+      badge_value: `${idx}台`,
+      badge_sub: '远端',
+      tier: 'silver',
+      unlocked: true,
+    });
+  }
+  const p1LongSvg = renderAnnualLongPosterSvg(p1LongSixMedals, { theme: 'dark' }).svg;
+  assert.ok(p1LongSvg.includes('多机 SSH 远征（4 台）'), 'Long scroll Act III must display extra medals 4..6 pill strip');
+  assert.ok(p1LongSvg.includes('多机 SSH 远征（6 台）'), 'Long scroll Act III must include 6th medal in pill strip');
 });

@@ -240,9 +240,14 @@ export async function handleInsightsReadCommand(
       if (!seriesRes.ok) { reply({ ok: false, error: seriesRes.error }); return true; }
 
       const range = rangeRes.value;
-      const subMode = typeof parsed?.subMode === 'number' && Number.isFinite(parsed.subMode)
-        ? Math.max(0, Math.min(64, Math.trunc(parsed.subMode)))
-        : 0;
+      const hasExplicitSubMode = parsed?.subMode !== undefined && parsed?.subMode !== null;
+      if (hasExplicitSubMode) {
+        if (typeof parsed.subMode !== 'number' || !Number.isSafeInteger(parsed.subMode) || parsed.subMode < 0) {
+          reply({ ok: false, error: 'INVALID_SUB_MODE: subMode must be a non-negative integer' });
+          return true;
+        }
+      }
+      const subMode = hasExplicitSubMode ? parsed.subMode : 0;
       const seriesId = seriesRes.value;
 
       let report;
@@ -271,11 +276,17 @@ export async function handleInsightsReadCommand(
         });
       }
 
-      if (cardId === 'quota_value' && seriesId !== undefined) {
+      if (cardId === 'quota_value') {
         const quotaSeries = report.cards.quota_value?.data?.series;
-        const matched = Array.isArray(quotaSeries) && quotaSeries.some((s: { series_id?: string }) => s.series_id === seriesId);
-        if (!matched) {
-          reply({ ok: false, error: 'INVALID_SERIES_ID: requested quota series no longer exists in report; please refresh' });
+        if (seriesId !== undefined) {
+          const matched = Array.isArray(quotaSeries) && quotaSeries.some((s: { series_id?: string }) => s.series_id === seriesId);
+          if (!matched) {
+            reply({ ok: false, error: 'INVALID_SERIES_ID: requested quota series no longer exists in report; please refresh' });
+            return true;
+          }
+        } else if (hasExplicitSubMode && Array.isArray(quotaSeries) && quotaSeries.length > 0 && subMode >= quotaSeries.length) {
+          // D24: Validate explicit quota_value subMode against actual series length instead of silently clamping at 64
+          reply({ ok: false, error: `INVALID_SUB_MODE: subMode ${subMode} exceeds available quota series count (${quotaSeries.length})` });
           return true;
         }
       }
@@ -330,11 +341,17 @@ export async function handleInsightsReadCommand(
         }
         slideId = parsed.slideId.trim() as AnnualSlideId;
       }
+      const slideIdx = annual.slides.findIndex((s: { id: string }) => s.id === slideId);
+      const pageBadge = slideIdx >= 0 && annual.slides.length > 0
+        ? `${String(slideIdx + 1).padStart(2, '0')} / ${String(annual.slides.length).padStart(2, '0')}`
+        : undefined;
       const poster = renderAnnualSlidePosterSvg(annual, slideId, {
         theme,
-        showQrCode: true,
+        showQrCode,
         nickname,
         aspect: requestedAspect ?? '3:4',
+        ...(qrOnAllPages !== undefined ? { qrOnAllPages } : {}),
+        ...(pageBadge ? { pageBadge } : {}),
       });
       reply({ ok: true, ...poster });
       return true;

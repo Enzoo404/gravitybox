@@ -429,19 +429,30 @@ export function resolveAnnualPrevYearBounds(
   const day = nowSecDate.getDate();
   const maxDayInPrevMonth = new Date(prevYear, month + 1, 0).getDate();
   const clampedDay = Math.min(day, maxDayInPrevMonth);
+  const targetHour = nowSecDate.getHours();
+  const targetMinute = nowSecDate.getMinutes();
+  const targetSecond = nowSecDate.getSeconds();
   const mappedDate = new Date(
     prevYear,
     month,
     clampedDay,
-    nowSecDate.getHours(),
-    nowSecDate.getMinutes(),
-    nowSecDate.getSeconds(),
+    targetHour,
+    targetMinute,
+    targetSecond,
     0,
   );
-  const prevEndExclusiveSec = Math.min(
-    bounds.startSec,
-    Math.floor(mappedDate.getTime() / 1000) + 1,
-  );
+  // D18: Detect spring-forward DST gap (e.g. 02:30 rolled forward to 03:30) and clamp exclusive cutoff to first valid
+  // local instant after the gap (e.g. 03:00:00) so events inside 03:00-03:29 are not over-counted in YoY baseline.
+  const hitSpringDstGap =
+    mappedDate.getFullYear() !== prevYear ||
+    mappedDate.getMonth() !== month ||
+    mappedDate.getDate() !== clampedDay ||
+    mappedDate.getHours() !== targetHour ||
+    mappedDate.getMinutes() !== targetMinute;
+  const rawPrevEndExclusiveSec = hitSpringDstGap
+    ? Math.floor(new Date(mappedDate.getFullYear(), mappedDate.getMonth(), mappedDate.getDate(), mappedDate.getHours(), 0, 0, 0).getTime() / 1000)
+    : Math.floor(mappedDate.getTime() / 1000) + 1;
+  const prevEndExclusiveSec = Math.min(bounds.startSec, rawPrevEndExclusiveSec);
   if (prevEndExclusiveSec <= prevStartSec) return null;
   return {
     year: prevYear,
@@ -457,6 +468,7 @@ interface MonthlyAccumulatorRow {
   cacheReadSavedUsd: number;
   cacheWritePremiumUsd: number;
   requests: number;
+  promptRequests: number;
   pricedRequests: number;
   cached: number;
   prompt: number;
@@ -630,7 +642,8 @@ export class AnnualReportAccumulator {
       sEntry.tokens += ev.total_tokens;
       const bKey = Math.floor(ev.timestamp / sEntry.bucketSec) * sEntry.bucketSec;
       sEntry.buckets.set(bKey, (sEntry.buckets.get(bKey) ?? 0) + Math.max(0, ev.total_tokens));
-      while (sEntry.buckets.size > 2048) {
+      // D23: Cap per-session curve buckets at 128 (down from 2048) since final curve resamples to 16 points
+      while (sEntry.buckets.size > 128) {
         sEntry.bucketSec *= 2;
         const nextBuckets = new Map<number, number>();
         for (const [k, v] of sEntry.buckets.entries()) {
@@ -651,6 +664,7 @@ export class AnnualReportAccumulator {
         cacheReadSavedUsd: 0,
         cacheWritePremiumUsd: 0,
         requests: 0,
+        promptRequests: 0,
         pricedRequests: 0,
         cached: 0,
         prompt: 0,
@@ -670,8 +684,10 @@ export class AnnualReportAccumulator {
       row.pricedRequests += 1;
     }
     row.requests += 1;
+    const evPromptTokens = ev.input_tokens + ev.cached_tokens + ev.cache_write_tokens;
+    if (evPromptTokens > 0) row.promptRequests += 1;
     row.cached += ev.cached_tokens;
-    row.prompt += ev.input_tokens + ev.cached_tokens + ev.cache_write_tokens;
+    row.prompt += evPromptTokens;
 
     const baseModel = normalizeInsightBaseModel(ev.model);
     row.modelTokens.set(baseModel, (row.modelTokens.get(baseModel) ?? 0) + ev.total_tokens);
@@ -706,6 +722,7 @@ export class AnnualReportAccumulator {
     totalTokens: number;
     activeDays: number;
     cacheSavedUsd: number;
+    rawCacheSavedUsd: number;
     longestStreak: number;
     longestSessionTurns: number;
     sshHostCount: number;
@@ -790,9 +807,10 @@ export class AnnualReportAccumulator {
     ];
     for (let i = 0; i < savedTiers.length; i++) {
       const [threshold] = savedTiers[i]!;
-      if (ctx.cacheSavedUsd >= threshold) {
+      // D11: Evaluate milestone unlocks against unrounded raw net savings so $9.996 never unlocks saved_10 early
+      if (ctx.rawCacheSavedUsd >= threshold) {
         const nextTier = i > 0 ? savedTiers[i - 1]! : null;
-        const gapUsd = nextTier ? Math.max(1, nextTier[0] - ctx.cacheSavedUsd) : 0;
+        const gapUsd = nextTier ? Math.max(0.01, nextTier[0] - ctx.rawCacheSavedUsd) : 0;
         out.push({
           id: `saved_${threshold}`,
           category: 'cache_saved',
@@ -925,8 +943,8 @@ export class AnnualReportAccumulator {
       };
     });
 
-    // 选取「最显著」的换挡：切换后新主力连续霸榜期间的累计主力 Token 最高者（同分取更晚的一次），
-    // 避免一年多次切换时标题落在一次短暂、无关紧要的切换上。
+    // D16: Require at least 3 active months and sustained new-leader volume (>=2 calls or >=2 consecutive months)
+    // before declaring an annual transition_moment so 2-month sparse samples (e.g. Jan 1 call A, Dec 1 call B) stay null.
     let modelSwitchCount = 0;
     let primaryTransition: AnnualModelTransitionMoment | null = null;
     let bestTransitionScore = -1;
@@ -935,10 +953,16 @@ export class AnnualReportAccumulator {
       const cur = monthlyTopModels[i]!;
       if (cur.model !== prev.model) {
         modelSwitchCount += 1;
+        if (monthlyTopModels.length < 3) continue;
         let score = 0;
+        let runMonths = 0;
+        let runRequests = 0;
         for (let j = i; j < monthlyTopModels.length && monthlyTopModels[j]!.model === cur.model; j++) {
           score += monthlyTopModels[j]!.tokens;
+          runMonths += 1;
+          runRequests += monthlyTopModels[j]!.requests;
         }
+        if (runRequests < 2 && runMonths < 2) continue;
         if (score < bestTransitionScore) continue;
         bestTransitionScore = score;
         primaryTransition = {
@@ -970,8 +994,9 @@ export class AnnualReportAccumulator {
       ? monthlyTopModels[monthlyTopModels.length - 1]!
       : null;
 
+    // D17: Gate bestCacheMonth on prompt-bearing requests (>=5), matching usage-insights CACHE_MODEL_MIN_REQUESTS
     const bestCacheMonth = [...monthsSorted]
-      .filter(m => m.prompt > 0 && m.requests >= 5)
+      .filter(m => m.prompt > 0 && m.promptRequests >= 5)
       .sort((a, b) => (b.cached / b.prompt) - (a.cached / a.prompt) || b.prompt - a.prompt || a.month.localeCompare(b.month))[0] ?? null;
 
     const nowDate = new Date(this.nowMs);
@@ -992,6 +1017,14 @@ export class AnnualReportAccumulator {
       this.bounds.year === currentCalendarYear &&
       this.nowMs < this.bounds.endExclusiveSec * 1000;
 
+    // Preserve statistical YTD semantics on isYearInProgress (for YoY), while treating late December
+    // (Dec 20+) as year-end review tone in cover presentation so Dec 31 doesn't feel stuck "in progress".
+    const isYearEndReviewSeason =
+      isYearInProgress &&
+      nowDate.getMonth() === 11 &&
+      nowDate.getDate() >= 20;
+    const showInProgressCoverTone = isYearInProgress && !isYearEndReviewSeason;
+
     const lateStartDays = actualStart && expectedStart ? calendarDayDiff(expectedStart, actualStart) : 0;
     const isPartialCoverage =
       !this.bounds.isAllTime &&
@@ -1007,14 +1040,16 @@ export class AnnualReportAccumulator {
         ? this.t('annual_report.period.rolling_365')
         : String(this.bounds.year);
 
-    const dailyAvgTokens = report.meta.active_days > 0
-      ? Math.round(report.meta.total_tokens / report.meta.active_days)
+    const rawDailyAvgTokens = report.meta.active_days > 0
+      ? report.meta.total_tokens / report.meta.active_days
       : 0;
+    const dailyAvgTokens = Math.round(rawDailyAvgTokens);
     const dailyAvgOutputTokens = report.meta.active_days > 0
       ? Math.round(report.meta.total_output_tokens / report.meta.active_days)
       : 0;
-    const peakDayMultiplier = rhythm.peak_day && dailyAvgTokens > 0
-      ? round1(rhythm.peak_day.tokens / dailyAvgTokens)
+    // D22: Compute peak_day_story.multiplier from unrounded daily average (matching usage-insights)
+    const peakDayMultiplier = rhythm.peak_day && rawDailyAvgTokens > 0
+      ? round1(rhythm.peak_day.tokens / rawDailyAvgTokens)
       : null;
     const cacheCompressionRatio = compute.compression_ratio;
 
@@ -1050,11 +1085,16 @@ export class AnnualReportAccumulator {
       transition_moment: primaryTransition,
     };
 
+    const rawTotalCacheSavedUsd = monthsSorted.reduce(
+      (sum, m) => sum + (m.pricedRequests > 0 ? (m.cacheReadSavedUsd - m.cacheWritePremiumUsd) : 0),
+      0,
+    );
     const milestones = hasData
       ? this.computeMilestones({
           totalTokens: report.meta.total_tokens,
           activeDays: report.meta.active_days,
           cacheSavedUsd: compute.total_cache_saved_usd,
+          rawCacheSavedUsd: rawTotalCacheSavedUsd,
           longestStreak: rhythm.longest_streak_days,
           longestSessionTurns: sessions.longest_session?.turns ?? 0,
           sshHostCount: sessions.environment_share.has_ssh && sessions.environment_share.ssh_share_pct > 0.05
@@ -1280,7 +1320,7 @@ export class AnnualReportAccumulator {
                 activeDays: report.meta.active_days,
                 requests: reqsFormatted,
               })
-            : isYearInProgress
+            : showInProgressCoverTone
               ? this.t('annual_report.slide.cover.narrative_in_progress', {
                   endMonth: endMonthFormatted,
                   activeDays: report.meta.active_days,
@@ -1293,7 +1333,7 @@ export class AnnualReportAccumulator {
                   daily: formatCompactTokens(dailyAvgTokens),
                 });
 
-    const coverEyebrow = isYearInProgress
+    const coverEyebrow = showInProgressCoverTone
       ? this.t('annual_report.slide.cover.eyebrow_in_progress', { period: periodTitle })
       : this.t('annual_report.slide.cover.eyebrow', { period: periodTitle });
 
@@ -1401,29 +1441,33 @@ export class AnnualReportAccumulator {
               hitRate: cache.overall_hit_rate_pct,
             });
 
-    // E06: Build closed monthly compute series upfront so Slide 4 bullet_peak_month & chart peak bubble use identical USD ranking
+    // E06/D11: Build closed monthly compute series from fundamental components (net, readSaved, writePremium)
     const computeMonthly = (() => {
       const slice = monthsSorted.slice(-12);
       const sliceMeta = slice.map(m => {
         const pricingStatus = m.requests === 0 ? 'empty' : m.pricedRequests === 0 ? 'unpriced' : m.pricedRequests < m.requests ? 'partial' : 'full';
-        const signedSaved = pricingStatus === 'unpriced' || pricingStatus === 'empty' ? 0 : (m.cacheReadSavedUsd - m.cacheWritePremiumUsd);
         const netRaw = pricingStatus === 'unpriced' || pricingStatus === 'empty' ? 0 : m.usd;
-        const grossRaw = pricingStatus === 'unpriced' || pricingStatus === 'empty' ? 0 : Math.max(0, netRaw + signedSaved);
-        return { m, pricingStatus, netRaw, grossRaw };
+        const readRaw = pricingStatus === 'unpriced' || pricingStatus === 'empty' ? 0 : m.cacheReadSavedUsd;
+        const writeRaw = pricingStatus === 'unpriced' || pricingStatus === 'empty' ? 0 : m.cacheWritePremiumUsd;
+        return { m, pricingStatus, netRaw, readRaw, writeRaw };
       });
       const isFullSpan = slice.length === monthsSorted.length;
       const targetNetCents = isFullSpan ? Math.round(compute.total_usd * 100) : undefined;
-      const targetGrossCents = isFullSpan ? Math.round(compute.total_gross_usd * 100) : undefined;
+      const targetReadCents = isFullSpan ? Math.round(compute.cost_breakdown.cache_read_gross_saved_usd * 100) : undefined;
+      const targetWriteCents = isFullSpan ? Math.round(compute.cost_breakdown.cache_write_premium_usd * 100) : undefined;
       const netCents = allocateClosedCents(sliceMeta.map(x => ({ key: x.m.month, rawUsd: x.netRaw })), targetNetCents);
-      const grossCents = allocateClosedCents(sliceMeta.map(x => ({ key: x.m.month, rawUsd: x.grossRaw })), targetGrossCents);
+      const readCents = allocateClosedCents(sliceMeta.map(x => ({ key: x.m.month, rawUsd: x.readRaw })), targetReadCents);
+      const writeCents = allocateClosedCents(sliceMeta.map(x => ({ key: x.m.month, rawUsd: x.writeRaw })), targetWriteCents);
       const fromCents = (c: number) => {
         const v = c / 100;
         return Object.is(v, -0) ? 0 : v;
       };
       return sliceMeta.map(({ m, pricingStatus }) => {
         const uC = netCents.get(m.month) ?? 0;
-        const gC = grossCents.get(m.month) ?? 0;
-        const sC = gC - uC;
+        const rC = readCents.get(m.month) ?? 0;
+        const wC = writeCents.get(m.month) ?? 0;
+        const sC = rC - wC;
+        const gC = Math.max(0, uC + sC);
         return {
           month: m.month,
           usd: fromCents(uC),
@@ -1435,12 +1479,29 @@ export class AnnualReportAccumulator {
       });
     })();
 
+    // D22 + E06: For <=12 active months, keep chart & bullet peak strictly synced on closed computeMonthly;
+    // for >12 active months (e.g. all_time), rank full-span months by raw USD so early peak months are never hidden.
     const pricedComputeMonths = computeMonthly.filter(
       m => m.pricing_status !== 'unpriced' && m.pricing_status !== 'empty' && (m.usd > 0 || m.gross_usd > 0),
     );
-    const peakComputeMonth = [...pricedComputeMonths].sort(
-      (a, b) => Math.max(b.usd, b.gross_usd) - Math.max(a.usd, a.gross_usd) || b.usd - a.usd || a.month.localeCompare(b.month),
-    )[0] ?? null;
+    const fullSpanPeakMonth = monthsSorted.length > 12
+      ? (() => {
+          const candidates = monthsSorted
+            .filter(m => m.pricedRequests > 0 && (m.usd > 0 || Math.max(0, m.usd + m.cacheReadSavedUsd - m.cacheWritePremiumUsd) > 0))
+            .map(m => {
+              const rawGross = Math.max(0, m.usd + m.cacheReadSavedUsd - m.cacheWritePremiumUsd);
+              return { month: m.month, rawUsd: m.usd, rawPeak: Math.max(m.usd, rawGross) };
+            })
+            .sort((a, b) => b.rawPeak - a.rawPeak || b.rawUsd - a.rawUsd || a.month.localeCompare(b.month));
+          const top = candidates[0];
+          return top ? { month: top.month, usd: Math.round(top.rawUsd * 100) / 100 } : null;
+        })()
+      : null;
+    const peakComputeMonth = fullSpanPeakMonth ?? (
+      [...pricedComputeMonths].sort(
+        (a, b) => Math.max(b.usd, b.gross_usd) - Math.max(a.usd, a.gross_usd) || b.usd - a.usd || a.month.localeCompare(b.month),
+      )[0] ?? null
+    );
 
     const computeBullets: string[] = [];
     if (hasData && peakComputeMonth && compute.pricing_coverage !== 'unpriced') {
@@ -1596,7 +1657,7 @@ export class AnnualReportAccumulator {
           period_start_date: expectedStart,
           since_label: sinceFormatted,
           is_all_time: this.bounds.isAllTime,
-          is_year_in_progress: isYearInProgress,
+          is_year_in_progress: showInProgressCoverTone,
           is_partial_coverage: isPartialCoverage,
           daily_activity: dailyActivity,
           yoy_comparison: yoyComparison,
@@ -1791,16 +1852,20 @@ export class AnnualReportAccumulator {
         id: 'milestones',
         index: 6,
         eyebrow: this.t('annual_report.slide.milestones.eyebrow'),
-        title: milestones.length > 0
-          ? this.t('annual_report.slide.milestones.title_unlocked', { count: milestones.length })
-          : this.t('annual_report.slide.milestones.title'),
+        title: milestones.length === 1
+          ? this.t('annual_report.slide.milestones.title_unlocked_one')
+          : milestones.length > 1
+            ? this.t('annual_report.slide.milestones.title_unlocked', { count: milestones.length })
+            : this.t('annual_report.slide.milestones.title'),
         headline_value: hasData ? String(milestones.length) : '0',
         headline_unit: hasData ? this.t('annual_report.slide.milestones.unit') : '',
-        caption: milestones.length > 0
-          ? this.t('annual_report.slide.milestones.caption', {
-              count: milestones.length,
-            })
-          : this.t('annual_report.slide.milestones.empty'),
+        caption: milestones.length === 1
+          ? this.t('annual_report.slide.milestones.caption_one')
+          : milestones.length > 1
+            ? this.t('annual_report.slide.milestones.caption', {
+                count: milestones.length,
+              })
+            : this.t('annual_report.slide.milestones.empty'),
         bullets: milestones.slice(0, 4).map(m => m.label),
         data: {
           count: milestones.length,

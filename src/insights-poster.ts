@@ -192,7 +192,7 @@ function truncateVisual(text: string, maxUnits: number): string {
 
 const NO_LINE_START_PUNCT_RE = /^[。，、；：！？）》】」』”’.,!?:;)\]}%]$/;
 const NO_LINE_END_PUNCT_RE = /^[（【《「『(“‘\[{]$/;
-const CJK_PHRASE_RE = /^(?:连击|缓存|算力|吞吐|模型|会话|深潜|马拉松|活跃日|开发者|里程碑|深度思考|标准思考|思考|延迟|速率|本地|远端|代码|省下|峰值|占比|主力|切换|记录|演进|年度|工作流|架构师|构建者|工程师|压缩|等效|习惯|窗口|黄金|深夜|晨光|多端|主机|勋章|解锁|护照|伴侣|账本|输出|调用|平均|累计|最高|最长|单日|巅峰|节律|协作|全量|免费|开源|复杂|架构|稳步|攻克|持续|稳定|推演|杠杆|复用|高命中|上下文|专注|长会话|凌晨|清晨|高阶|深度|高效|极致|完整|关键|换挡|核心|自主|精简|流式|书写|等待|响应|加速|减免|突破|点亮|专属|协同|独立|覆盖|陪伴|擅长|撬动|工程|问题|进行|实时|自动|生成|数据|未计价|推理步)/;
+const CJK_PHRASE_RE = /^(?:一锤定音|硬骨头|从不凑合|高思考档|零点后|零点|连击|缓存|算力|吞吐|模型|会话|深潜|马拉松|活跃日|开发者|里程碑|深度思考|标准思考|思考|延迟|速率|本地|远端|代码|省下|峰值|占比|主力|切换|记录|演进|年度|工作流|架构师|构建者|工程师|压缩|等效|习惯|窗口|黄金|深夜|晨光|多端|主机|勋章|解锁|护照|伴侣|账本|输出|调用|平均|累计|最高|最长|单日|巅峰|节律|协作|全量|免费|开源|复杂|架构|稳步|攻克|持续|稳定|推演|杠杆|复用|高命中|上下文|专注|长会话|凌晨|清晨|高阶|深度|高效|极致|完整|关键|换挡|核心|自主|精简|流式|书写|等待|响应|加速|减免|突破|点亮|专属|协同|独立|覆盖|陪伴|擅长|撬动|工程|问题|进行|实时|自动|生成|数据|未计价|推理步)/;
 const NUMBER_WITH_ZH_UNIT_RE = /^[\d,.]+(?:[KMBkmb%]|×|x)?\s*(?:天|轮|步|次|月起|月|年|小时|分钟|分|个|台|枚|行|倍|日|周)/;
 
 function pt(
@@ -326,7 +326,92 @@ function wrapVisualLines(text: string, maxUnitsPerLine: number, maxLines = 3): s
     }
   }
   if (cur.trim()) lines.push(cur.trim());
-  return lines.slice(0, maxLines);
+  const out = lines.slice(0, maxLines);
+  // Anti-widow balancing for CJK prose: if the final line is a tiny orphan (< 8 visual units, i.e. < 4 Han chars)
+  // and didn't truncate with ellipsis, pull 1-2 tokens from the previous line for balanced typography.
+  if (out.length >= 2) {
+    const lastIdx = out.length - 1;
+    const prev = out[lastIdx - 1]!;
+    const last = out[lastIdx]!;
+    const hasCjk = /[\u4e00-\u9fff]/.test(last) || /[\u4e00-\u9fff]/.test(prev);
+    if (hasCjk && !last.endsWith('…') && visualWidthOf(last) < 8) {
+      const prevToks = tokenizeForWrap(prev).filter(t => t !== ' ');
+      if (prevToks.length >= 3) {
+        let moved = '';
+        let movedToks = 0;
+        for (let k = prevToks.length - 1; k >= 2 && movedToks < 2; k--) {
+          const cand = prevToks[k]!;
+          if (NO_LINE_END_PUNCT_RE.test(cand)) break;
+          const nextLast = cand + moved + last;
+          const nextPrev = prevToks.slice(0, k).join('').trimEnd();
+          if (visualWidthOf(nextLast) > maxUnitsPerLine) break;
+          if (visualWidthOf(nextPrev) < 10) break;
+          moved = cand + moved;
+          movedToks++;
+          if (visualWidthOf(nextLast) >= 8) break;
+        }
+        if (movedToks > 0) {
+          out[lastIdx - 1] = prevToks.slice(0, prevToks.length - movedToks).join('').trimEnd();
+          out[lastIdx] = moved + last;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * 将 SVG 中的 rgba(r,g,b,a) 拆分为十六进制色值 + 标准 *-opacity 属性，
+ * 并与同元素上已存在的 *-opacity 相乘合并（杜绝非法重复 XML 属性），
+ * 确保除 Chromium/WebKit 外，macOS CoreSVG / QuickLook / Figma / Illustrator 也能 100% 保真渲染透明度。
+ */
+function normalizeSvgRgbaAttributes(svg: string): string {
+  const toHex2 = (v: number): string => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0').toUpperCase();
+  const fmtAlpha = (n: number): string => {
+    if (!Number.isFinite(n)) return '1';
+    return String(Number(Math.max(0, Math.min(1, n)).toFixed(3)));
+  };
+  return svg.replace(/<[^!?][^>]*>/g, tag => {
+    if (!tag.includes('rgba(')) return tag;
+    let out = tag;
+    const attrs: Array<[string, string]> = [
+      ['fill', 'fill-opacity'],
+      ['stroke', 'stroke-opacity'],
+      ['stop-color', 'stop-opacity'],
+    ];
+    for (const [colorAttr, opAttr] of attrs) {
+      const re = new RegExp(`\\b${colorAttr}="rgba\\(\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s*,\\s*([0-9]*\\.?[0-9]+)\\s*\\)"`, 'i');
+      const m = out.match(re);
+      if (!m) continue;
+      const hex = `#${toHex2(Number(m[1]))}${toHex2(Number(m[2]))}${toHex2(Number(m[3]))}`;
+      const alpha = Number(m[4]);
+      const opRe = new RegExp(`\\b${opAttr}="([0-9]*\\.?[0-9]+)"`, 'i');
+      const existingOp = out.match(opRe);
+      if (existingOp) {
+        const merged = fmtAlpha(alpha * Number(existingOp[1]));
+        out = out.replace(re, `${colorAttr}="${hex}"`).replace(opRe, `${opAttr}="${merged}"`);
+      } else {
+        out = out.replace(re, `${colorAttr}="${hex}" ${opAttr}="${fmtAlpha(alpha)}"`);
+      }
+    }
+    return out;
+  });
+}
+
+/**
+ * 构建零隐私开发者护照 MRZ 码，避免把“本地零上传核算”误写成与 SSH 远端足迹冲突的 LOCAL-ONLY。
+ */
+function buildPassportMrzCode(annual: AnnualReport, verbose = false): string {
+  const yrCode = annual.year ? String(annual.year).slice(-2) : (annual.is_rolling_365 ? '365D' : 'ALL');
+  const archetypeCode = String(annual.profile.archetype_id || 'BUILDER').toUpperCase().replace(/[^A-Z0-9]+/g, '-');
+  const sessSlide = annual.slides.find(s => s.id === 'session_depth');
+  const envData = (sessSlide?.data as Record<string, unknown> | undefined)?.environment_share as
+    | { has_ssh?: boolean; ssh_share_pct?: number }
+    | undefined;
+  const hasSsh = Boolean(envData?.has_ssh || (typeof envData?.ssh_share_pct === 'number' && envData.ssh_share_pct > 0));
+  const envTag = hasSsh ? 'HYBRID-SSH' : 'LOCAL-WS';
+  const daysTag = verbose ? `${annual.coverage.active_days}D ACTIVE` : `${annual.coverage.active_days}D`;
+  return `GBX-${yrCode} // ${archetypeCode} // ${daysTag} // ${annual.totals.overall_cache_hit_pct}% CACHE // ${envTag} // ZERO-UPLOAD`;
 }
 
 function formatCompactTokens(tokens: number): string {
@@ -354,7 +439,6 @@ function formatPosterUsd(usd: number, compact = false): string {
   if (abs >= 100) {
     return `${sign}$${Math.round(abs)}`;
   }
-  if (abs >= 10) return `${sign}$${abs.toFixed(1)}`;
   return `${sign}$${abs.toFixed(2)}`;
 }
 
@@ -923,6 +1007,13 @@ function buildMinimalistCardVisual(
 
     const buckets = data.buckets.slice(-18);
     const computeSlicedNote = data.buckets.length > 18 ? (isEn ? ' · Last 18' : ' · 近 18 期') : '';
+    const isPartialPricing = pricingCoverage === 'partial';
+    const pricedTokenPct = typeof data.priced_token_pct === 'number' && Number.isFinite(data.priced_token_pct)
+      ? Math.round(data.priced_token_pct)
+      : 0;
+    const partialTag = isPartialPricing
+      ? (isEn ? `${pricedTokenPct}% priced` : `已计价 ${pricedTokenPct}%`)
+      : '';
     const savePct = data.cache_save_pct;
     if (subMode === 2 && data.cost_breakdown?.has_breakdown) {
       const cb = data.cost_breakdown;
@@ -933,14 +1024,17 @@ function buildMinimalistCardVisual(
         { label: isEn ? 'Cached Read' : '缓存命中', usd: Math.max(0, cb.cache_read_usd), color: teal },
       ];
       const totalUsd = Math.max(0.0001, rows.reduce((acc, r) => acc + r.usd, 0));
+      const basePill = card.headline_unit || '';
       return {
         heroValue: card.headline_value || '—',
-        heroPill: card.headline_unit || '',
+        heroPill: partialTag ? (basePill ? `${basePill} · ${partialTag}` : partialTag) : basePill,
         heroTint: emerald,
         heroPillBg: pillBg(emerald),
         modeTag: isEn ? 'Cost Anatomy' : '成本解剖',
         legendItems: [],
-        fallbackLegendText: isEn ? 'Net spend composition across output, input & prompt cache' : '按净等效花费构成拆解 · 环形呈现四项占比',
+        fallbackLegendText: isPartialPricing
+          ? (isEn ? `Priced portion only (${pricedTokenPct}% token coverage)` : `仅统计已计价部分（覆盖 ${pricedTokenPct}% Token）`)
+          : (isEn ? 'Net spend composition across output, input & prompt cache' : '按净等效花费构成拆解 · 环形呈现四项占比'),
         chartSvg: renderDonutBreakdownSvg(
           formatPosterUsd(totalUsd),
           isEn ? 'Net Spend' : '净花费',
@@ -969,13 +1063,21 @@ function buildMinimalistCardVisual(
       const minPct = pts.length > 0 ? Math.min(0, ...pts.map(pt => pt.value)) : 0;
       const minValOverride = minPct < 0 ? Math.floor(minPct / 20) * 20 : 0;
       const hasSavePct = data.pricing_coverage !== 'unpriced' && data.pricing_coverage !== 'empty' && pts.length > 0;
+      const basePill = card.headline_unit || '';
       return {
         heroValue: hasSavePct ? `${savePct.toFixed(1)}%` : '—',
-        heroPill: card.headline_unit || '',
+        heroPill: partialTag ? (basePill ? `${basePill} · ${partialTag}` : partialTag) : basePill,
         heroTint: emerald,
         heroPillBg: pillBg(emerald),
         modeTag: `${isEn ? 'Cost-Cut Rate' : '降本率'}${computeSlicedNote}`,
-        legendItems: [{ label: isEn ? 'Cache Cost-Cut Rate (%)' : '每期缓存降本率（%）', color: emerald }],
+        legendItems: [
+          {
+            label: isPartialPricing
+              ? (isEn ? `Cache Cost-Cut Rate · ${pricedTokenPct}% priced` : `每期缓存降本率 · 已计价 ${pricedTokenPct}%`)
+              : (isEn ? 'Cache Cost-Cut Rate (%)' : '每期缓存降本率（%）'),
+            color: emerald,
+          },
+        ],
         chartSvg: renderLineChartSvg({
           x, y, w, h, p,
           points: pts,
@@ -989,9 +1091,12 @@ function buildMinimalistCardVisual(
       };
     }
 
-    const heroPill = savePct > 0 && card.headline_unit
+    const baseHeroPill = savePct > 0 && card.headline_unit
       ? `${card.headline_unit} · ${isEn ? `-${savePct.toFixed(1)}%` : `降本 ${savePct.toFixed(1)}%`}`
       : (card.headline_unit || '');
+    const heroPill = partialTag
+      ? (baseHeroPill ? `${baseHeroPill} · ${partialTag}` : partialTag)
+      : baseHeroPill;
     const padL = 68;
     const padR = 20;
     const padT = 16;
@@ -1048,10 +1153,15 @@ function buildMinimalistCardVisual(
     }
 
     const computeLegendItems: Array<{ label: string; color: string; hollow?: boolean }> = [
-      { label: isEn ? 'Actual Cost' : '实际花费', color: blue },
+      {
+        label: isPartialPricing
+          ? (isEn ? `Actual Cost (${pricedTokenPct}% priced)` : `已计价花费（${pricedTokenPct}%）`)
+          : (isEn ? 'Actual Cost' : '实际花费'),
+        color: blue,
+      },
       { label: isEn ? 'Cache Savings' : '缓存节省', color: emeraldBar },
     ];
-    if (hasUnpricedBucket) {
+    if (hasUnpricedBucket || isPartialPricing) {
       computeLegendItems.push({ label: isEn ? 'Unpriced Gap' : '未计价缺口', color: p.textMuted, hollow: true });
     }
 
@@ -2014,7 +2124,7 @@ export function renderInsightCardPosterSvg(
   const showQrCode = options.showQrCode === true;
   const nickname = sanitizePosterNickname(options.nickname);
   const subMode = typeof options.subMode === 'number' && Number.isFinite(options.subMode)
-    ? Math.max(0, Math.min(64, Math.trunc(options.subMode)))
+    ? Math.max(0, Math.trunc(options.subMode))
     : 0;
   const card = report.cards[cardId];
   const isEn = report.meta.locale === 'en';
@@ -2553,7 +2663,140 @@ function getArchetypeAtmosphere(archetypeId: string | null | undefined, theme: P
 }
 
 /**
- * Gravity Replay 4.0: 9 大开发者人格专属几何光学图腾（纯矢量 SVG，深浅色自适应）。
+ * 将主力模型全名拆分为「厂商小标 + 大字型号」以便在双行排版中保持高体量与零截断。
+ */
+function splitModelBrandAndName(displayName: string): { brand: string | null; model: string } {
+  const raw = String(displayName || '').trim();
+  if (!raw || raw === '—') return { brand: null, model: '—' };
+  const claudeMatch = raw.match(/^Claude\s+(.+)$/i);
+  if (claudeMatch && claudeMatch[1] && claudeMatch[1].trim().length >= 3) {
+    return { brand: 'Anthropic · Claude', model: claudeMatch[1].trim() };
+  }
+  if (/^Gemini\b/i.test(raw)) {
+    return { brand: 'Google', model: raw };
+  }
+  if (/^(?:GPT|o[134]\b|ChatGPT)/i.test(raw)) {
+    return { brand: 'OpenAI', model: raw };
+  }
+  const deepseekMatch = raw.match(/^DeepSeek[\s-]+(.+)$/i);
+  if (deepseekMatch && deepseekMatch[1]) {
+    return { brand: 'DeepSeek', model: deepseekMatch[1].trim() };
+  }
+  if (/^Qwen\b/i.test(raw)) {
+    return { brand: 'Alibaba', model: raw };
+  }
+  if (/^Llama\b/i.test(raw)) {
+    return { brand: 'Meta', model: raw };
+  }
+  return { brand: null, model: raw };
+}
+
+/**
+ * 在主模型卡片内渲染双行大字型号（厂商灰小字 + 醒目型号主字，超长型号自动两行换行不硬截断）。
+ */
+function renderPrimaryModelHeroText(options: {
+  displayName: string;
+  x: number;
+  centerY: number;
+  maxWidthUnits: number;
+  atm: SlideAtmosphere;
+  large?: boolean;
+}): string {
+  const { displayName, x, centerY, maxWidthUnits, atm, large = false } = options;
+  const { brand, model } = splitModelBrandAndName(displayName);
+  const wUnits = visualWidthOf(model);
+  if (brand) {
+    const baseSize = large ? 44 : 40;
+    if (wUnits <= maxWidthUnits) {
+      const fontSize = wUnits > maxWidthUnits - 4
+        ? Math.max(30, Math.round(baseSize * ((maxWidthUnits - 3) / Math.max(1, wUnits))))
+        : baseSize;
+      return [
+        `<text x="${x}" y="${centerY - 24}" font-family="${MONO_FONT}" font-size="14.5" font-weight="700" letter-spacing="0.8" fill="${atm.textMuted}">${escapeXml(brand.toUpperCase())}</text>`,
+        `<text x="${x}" y="${centerY + 11}" dominant-baseline="central" font-family="${SANS_FONT}" font-size="${fontSize}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(model)}</text>`,
+      ].join('');
+    }
+    const wrapped = wrapVisualLines(model, maxWidthUnits, 2);
+    const fontSize = large ? 32 : 29;
+    return [
+      `<text x="${x}" y="${centerY - 30}" font-family="${MONO_FONT}" font-size="13.5" font-weight="700" letter-spacing="0.8" fill="${atm.textMuted}">${escapeXml(brand.toUpperCase())}</text>`,
+      ...wrapped.map((ln, idx) =>
+        `<text x="${x}" y="${centerY - 2 + idx * (fontSize + 4)}" dominant-baseline="central" font-family="${SANS_FONT}" font-size="${fontSize}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(ln)}</text>`,
+      ),
+    ].join('');
+  }
+  if (wUnits <= maxWidthUnits) {
+    const fontSize = wUnits > maxWidthUnits - 3 ? 32 : (large ? 40 : 36);
+    return `<text x="${x}" y="${centerY}" dominant-baseline="central" font-family="${SANS_FONT}" font-size="${fontSize}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(model)}</text>`;
+  }
+  const wrapped = wrapVisualLines(model, maxWidthUnits, 2);
+  const fontSize = large ? 30 : 28;
+  return wrapped.map((ln, idx) =>
+    `<text x="${x}" y="${centerY - 14 + idx * (fontSize + 5)}" dominant-baseline="central" font-family="${SANS_FONT}" font-size="${fontSize}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(ln)}</text>`,
+  ).join('');
+}
+
+/**
+ * 解析副人格的本地化标题（若与主原型不同且已校准就绪）。
+ */
+function resolveSecondaryArchetypeTitle(annual: AnnualReport): string | null {
+  if (!annual.has_data || annual.profile.status !== 'ready') return null;
+  const secId = annual.profile.secondary_archetype_id;
+  if (!secId || secId === annual.profile.archetype_id || secId === 'calibrating') return null;
+  const isEn = annual.locale === 'en';
+  const fallbackMap: Record<string, [string, string]> = {
+    marathon_debugger: ['深度会话攻坚者', 'Marathon Debugger'],
+    night_builder: ['深夜构建者', 'Night Builder'],
+    cache_architect: ['缓存架构师', 'Cache Architect'],
+    deep_reasoner: ['深度推理派', 'Deep Reasoner'],
+    high_velocity_shipper: ['高频推进派', 'High-Velocity Shipper'],
+    polyglot_orchestrator: ['多模调度官', 'Polyglot Orchestrator'],
+    loyal_craftsman: ['专一精耕派', 'Loyal Craftsman'],
+    multi_host_engineer: ['多端协作架构师', 'Multi-Host Engineer'],
+    steady_craftsman: ['稳健工匠', 'Steady Craftsman'],
+  };
+  const fb = fallbackMap[secId];
+  if (!fb) return null;
+  return pt(annual.locale, `insights.archetype.${secId}.title`, isEn ? fb[1] : fb[0]);
+}
+
+/**
+ * 渲染微缩三色金属勋章叠放胶囊（Medal Stack Pill），用于 9:16 分享卡高光卡片右上角。
+ */
+function renderMedalStackPill(options: {
+  count: number;
+  rightX: number;
+  centerY: number;
+  atm: SlideAtmosphere;
+  isEn: boolean;
+}): string {
+  const { count, rightX, centerY, atm, isEn } = options;
+  const label = isEn ? `${count} ${count === 1 ? 'MEDAL' : 'MEDALS'}` : `${count} 枚勋章`;
+  const textW = estimateTextWidthPx(label, 15.5, 700, isEn);
+  const showIcons = count > 0;
+  const iconClusterW = showIcons ? (Math.min(3, count) * 11 + 14) : 0;
+  const pillW = Math.ceil(iconClusterW + textW + 26);
+  const pillX = rightX - pillW;
+  const pillH = 32;
+  const pillY = centerY - pillH / 2;
+  const palette = atm.isDarkSurface
+    ? ['#FBBF24', '#38BDF8', '#A78BFA']
+    : ['#D97706', '#0284C7', '#7C3AED'];
+  const discs = showIcons
+    ? Array.from({ length: Math.min(3, count) }, (_, idx) => {
+        const cx = pillX + 16 + idx * 10;
+        return `<circle cx="${cx}" cy="${centerY}" r="6.8" fill="${palette[idx]}" stroke="${atm.isDarkSurface ? '#0F172A' : '#FFFFFF'}" stroke-width="1.6" />`;
+      }).join('')
+    : '';
+  return [
+    `<rect x="${pillX}" y="${pillY}" width="${pillW}" height="${pillH}" rx="16" fill="${atm.accentSoft}" stroke="${atm.border}" stroke-width="1" />`,
+    discs,
+    `<text x="${rightX - 13}" y="${centerY}" text-anchor="end" dominant-baseline="central" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="15.5" font-weight="700" fill="${atm.accent}">${escapeXml(label)}</text>`,
+  ].join('');
+}
+
+/**
+ * Gravity Replay 4.0: 9 大开发者人格专属几何光学图腾（纯矢量 SVG，深浅色自适应 + 可选 5 维数据驱动星轨）。
  */
 function renderArchetypeTotemSvg(options: {
   archetypeId: string | null | undefined;
@@ -2562,13 +2805,16 @@ function renderArchetypeTotemSvg(options: {
   radius: number;
   atm: SlideAtmosphere;
   uid: string;
+  dimensions?: Array<{ score_pct: number }>;
+  withOrbitalBackdrop?: boolean;
 }): { defs: string; body: string } {
-  const { archetypeId, cx, cy, radius: r, atm, uid } = options;
+  const { archetypeId, cx, cy, radius: r, atm, uid, dimensions, withOrbitalBackdrop = false } = options;
   const id = String(archetypeId || 'steady_craftsman');
+  const isLight = !atm.isDarkSurface;
   const defs = [
     `<radialGradient id="totem-glow-${uid}" cx="50%" cy="50%" r="55%">`,
-    `<stop offset="0%" stop-color="${atm.accent}" stop-opacity="${atm.isDarkSurface ? '0.32' : '0.18'}" />`,
-    `<stop offset="65%" stop-color="${atm.accentAlt}" stop-opacity="${atm.isDarkSurface ? '0.10' : '0.06'}" />`,
+    `<stop offset="0%" stop-color="${atm.accent}" stop-opacity="${atm.isDarkSurface ? '0.34' : '0.20'}" />`,
+    `<stop offset="65%" stop-color="${atm.accentAlt}" stop-opacity="${atm.isDarkSurface ? '0.12' : '0.07'}" />`,
     `<stop offset="100%" stop-color="${atm.accent}" stop-opacity="0" />`,
     `</radialGradient>`,
     `<linearGradient id="totem-stroke-${uid}" x1="0" y1="0" x2="1" y2="1">`,
@@ -2577,13 +2823,47 @@ function renderArchetypeTotemSvg(options: {
     `</linearGradient>`,
   ].join('');
 
+  // Optional subtle concentric orbital rings radiating from the totem (replaces floating mid-poster arch watermark)
+  const backdropRings = withOrbitalBackdrop
+    ? [
+        [r * 3.4, 1.1, 'none', atm.isDarkSurface ? 0.065 : 0.06],
+        [r * 5.2, 1.0, '7 11', atm.isDarkSurface ? 0.05 : 0.048],
+        [r * 7.2, 0.9, 'none', atm.isDarkSurface ? 0.035 : 0.032],
+      ].map(([rad, w, dash, op]) =>
+        `<circle cx="${cx}" cy="${cy}" r="${Number(rad).toFixed(1)}" fill="none" stroke="${atm.accent}" stroke-width="${w}" stroke-dasharray="${dash}" opacity="${op}" />`,
+      ).join('')
+    : '';
+
+  // Data-driven 5-vertex outer constellation driven by real 5D profile scores
+  let dataOrbit = '';
+  if (Array.isArray(dimensions) && dimensions.length >= 3) {
+    const pts = dimensions.slice(0, 5).map((d, idx) => {
+      const angle = ((-90 + idx * (360 / Math.min(5, dimensions.length))) * Math.PI) / 180;
+      const norm = Math.max(0.25, Math.min(1, (d.score_pct || 0) / 100));
+      const rad = r * (0.94 + norm * 0.24);
+      return [cx + Math.cos(angle) * rad, cy + Math.sin(angle) * rad, norm] as const;
+    });
+    const polyPts = pts.map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`).join(' ');
+    const dots = pts.map(([px, py, norm]) =>
+      `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${(2.3 + norm * 1.8).toFixed(1)}" fill="${atm.accent}" opacity="${(isLight ? 0.88 : 0.82).toFixed(2)}" />`,
+    ).join('');
+    dataOrbit = [
+      `<g class="gb-totem-orbit" style="transform-origin:${cx}px ${cy}px">`,
+      `<polygon points="${polyPts}" fill="none" stroke="${atm.accent}" stroke-width="${isLight ? '1.3' : '1.1'}" stroke-dasharray="3 4" opacity="${isLight ? '0.42' : '0.36'}" />`,
+      dots,
+      `</g>`,
+    ].join('');
+  }
+
   const halo = [
+    backdropRings,
     `<circle cx="${cx}" cy="${cy}" r="${(r * 1.18).toFixed(1)}" fill="url(#totem-glow-${uid})" />`,
-    `<circle cx="${cx}" cy="${cy}" r="${(r * 0.96).toFixed(1)}" fill="${atm.isDarkSurface ? 'rgba(255,255,255,0.04)' : 'rgba(255,255,255,0.78)'}" stroke="url(#totem-stroke-${uid})" stroke-width="${Math.max(1.8, r * 0.032).toFixed(1)}" opacity="${atm.isDarkSurface ? '0.9' : '0.85'}" />`,
+    `<circle cx="${cx}" cy="${cy}" r="${(r * 0.96).toFixed(1)}" fill="${atm.isDarkSurface ? 'rgba(255,255,255,0.045)' : 'rgba(255,255,255,0.88)'}" stroke="url(#totem-stroke-${uid})" stroke-width="${Math.max(isLight ? 2.4 : 1.9, r * (isLight ? 0.04 : 0.032)).toFixed(1)}" opacity="${isLight ? '0.96' : '0.92'}" />`,
+    dataOrbit,
   ];
 
   let glyph = '';
-  const sw = Math.max(2.2, r * 0.045).toFixed(1);
+  const sw = Math.max(isLight ? 2.6 : 2.2, r * (isLight ? 0.052 : 0.045)).toFixed(1);
   if (id === 'marathon_debugger') {
     // 同心递归迷宫环（3 层断弧轨道 + 核心高亮焦点）
     const arc = (rad: number, deg0: number, deg1: number, col: string, w: number) => {
@@ -2604,11 +2884,14 @@ function renderArchetypeTotemSvg(options: {
       `<circle cx="${(cx + Math.cos(-65 * Math.PI / 180) * r * 0.72).toFixed(1)}" cy="${(cy + Math.sin(-65 * Math.PI / 180) * r * 0.72).toFixed(1)}" r="${(r * 0.06).toFixed(1)}" fill="${atm.accentAlt}" />`,
     ].join('');
   } else if (id === 'night_builder') {
-    // 弦月星轨罗盘
+    // 弦月星轨罗盘（几何合法的饱满月牙外大弧 + 内小弧，浅色模式加强琥珀与星轨对比度）
+    const mx = cx + r * 0.14;
+    const myTop = cy - r * 0.44;
+    const myBot = cy + r * 0.44;
     glyph = [
-      `<circle cx="${cx}" cy="${cy}" r="${(r * 0.72).toFixed(1)}" fill="none" stroke="${atm.accentAlt}" stroke-width="1.5" stroke-dasharray="5 6" opacity="0.65" />`,
-      `<path d="M${(cx + r * 0.18).toFixed(1)} ${(cy - r * 0.50).toFixed(1)} A${(r * 0.50).toFixed(1)} ${(r * 0.50).toFixed(1)} 0 1 0 ${(cx + r * 0.18).toFixed(1)} ${(cy + r * 0.50).toFixed(1)} A${(r * 0.36).toFixed(1)} ${(r * 0.36).toFixed(1)} 0 1 1 ${(cx + r * 0.18).toFixed(1)} ${(cy - r * 0.50).toFixed(1)} Z" fill="url(#totem-stroke-${uid})" />`,
-      `<path d="M${(cx + r * 0.34).toFixed(1)} ${(cy - r * 0.36).toFixed(1)} L${(cx + r * 0.40).toFixed(1)} ${(cy - r * 0.22).toFixed(1)} L${(cx + r * 0.54).toFixed(1)} ${(cy - r * 0.16).toFixed(1)} L${(cx + r * 0.40).toFixed(1)} ${(cy - r * 0.10).toFixed(1)} L${(cx + r * 0.34).toFixed(1)} ${(cy + r * 0.04).toFixed(1)} L${(cx + r * 0.28).toFixed(1)} ${(cy - r * 0.10).toFixed(1)} L${(cx + r * 0.14).toFixed(1)} ${(cy - r * 0.16).toFixed(1)} L${(cx + r * 0.28).toFixed(1)} ${(cy - r * 0.22).toFixed(1)} Z" fill="${atm.accent}" />`,
+      `<circle cx="${cx}" cy="${cy}" r="${(r * 0.72).toFixed(1)}" fill="none" stroke="${atm.accentAlt}" stroke-width="${isLight ? '2.1' : '1.6'}" stroke-dasharray="5 5" opacity="${isLight ? '0.86' : '0.70'}" />`,
+      `<path d="M${mx.toFixed(1)} ${myTop.toFixed(1)} A${(r * 0.48).toFixed(1)} ${(r * 0.48).toFixed(1)} 0 1 0 ${mx.toFixed(1)} ${myBot.toFixed(1)} A${(r * 0.56).toFixed(1)} ${(r * 0.56).toFixed(1)} 0 0 1 ${mx.toFixed(1)} ${myTop.toFixed(1)} Z" fill="url(#totem-stroke-${uid})" />`,
+      `<path d="M${(cx + r * 0.34).toFixed(1)} ${(cy - r * 0.34).toFixed(1)} L${(cx + r * 0.40).toFixed(1)} ${(cy - r * 0.20).toFixed(1)} L${(cx + r * 0.54).toFixed(1)} ${(cy - r * 0.14).toFixed(1)} L${(cx + r * 0.40).toFixed(1)} ${(cy - r * 0.08).toFixed(1)} L${(cx + r * 0.34).toFixed(1)} ${(cy + r * 0.06).toFixed(1)} L${(cx + r * 0.28).toFixed(1)} ${(cy - r * 0.08).toFixed(1)} L${(cx + r * 0.14).toFixed(1)} ${(cy - r * 0.14).toFixed(1)} L${(cx + r * 0.28).toFixed(1)} ${(cy - r * 0.20).toFixed(1)} Z" fill="${atm.accent}" />`,
     ].join('');
   } else if (id === 'cache_architect') {
     // 折射棱镜晶体（六边形切面 + 双折射内晶）
@@ -2743,7 +3026,7 @@ function renderAtmosphereShell(
       )
     : '';
 
-  return [
+  return normalizeSvgRgbaAttributes([
     `<?xml version="1.0" encoding="UTF-8"?>`,
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
     `<defs>`,
@@ -2777,7 +3060,7 @@ function renderAtmosphereShell(
     texture,
     body,
     `</svg>`,
-  ].join('');
+  ].join(''));
 }
 
 /**
@@ -2815,33 +3098,37 @@ function renderEditorialMasthead(options: {
   }
   const leftEnd = dx;
 
-  let rightEl = '';
+  // Place @Nickname beside the left masthead (safe from Xiaohongshu top-right 1/8 badge occlusion)
+  // while keeping the compact brand arch mark anchored cleanly at the top-right corner.
+  let nickPillEl = '';
   if (nickname) {
     const nickLabel = `@${nickname}`;
-    const maxPillW = Math.max(130, width - padX - leftEnd - 36);
-    const pillW = Math.min(maxPillW, Math.ceil(estimateTextWidthPx(nickLabel, 18, 600, true) + 34));
-    const pillX = width - padX - pillW;
-    const pillY = y - 24;
-    rightEl = [
-      `<rect x="${pillX.toFixed(1)}" y="${pillY}" width="${pillW.toFixed(1)}" height="38" rx="19" fill="${atm.surface}" stroke="${atm.borderStrong}" stroke-width="1.2" />`,
-      `<text x="${(pillX + pillW / 2).toFixed(1)}" y="${pillY + 19}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="18" font-weight="600" fill="${atm.textPrimary}">${escapeXml(nickLabel)}</text>`,
-    ].join('');
-  } else {
-    rightEl = renderGravityArchMark({
-      x: width - padX - 28,
-      y: y - 20,
-      size: 28,
-      variant: 'mono',
-      uid,
-      monoColor: atm.textPrimary,
-      monoOpacity: atm.isDarkSurface ? 0.68 : 0.56,
-    });
+    const pillX = leftEnd + 16;
+    const maxPillW = Math.max(120, width - padX - 44 - pillX);
+    if (maxPillW >= 110) {
+      const pillW = Math.min(maxPillW, Math.ceil(estimateTextWidthPx(nickLabel, 17.5, 600, true) + 30));
+      const pillY = y - 22;
+      nickPillEl = [
+        `<rect x="${pillX.toFixed(1)}" y="${pillY}" width="${pillW.toFixed(1)}" height="34" rx="17" fill="${atm.accentSoft}" stroke="${atm.borderStrong}" stroke-width="1.1" />`,
+        `<text x="${(pillX + pillW / 2).toFixed(1)}" y="${pillY + 17}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="17.5" font-weight="700" fill="${atm.accent}">${escapeXml(truncateVisual(nickLabel, Math.max(10, Math.floor((pillW - 24) / 10.5))))}</text>`,
+      ].join('');
+    }
   }
+  const rightEl = renderGravityArchMark({
+    x: width - padX - 28,
+    y: y - 20,
+    size: 28,
+    variant: 'mono',
+    uid,
+    monoColor: atm.textPrimary,
+    monoOpacity: atm.isDarkSurface ? 0.62 : 0.50,
+  });
 
   return [
     `<g aria-label="Replay Header">`,
     `<text x="${padX}" y="${y}" font-family="${MONO_FONT}" font-size="20" font-weight="700" letter-spacing="1.6" fill="${atm.textPrimary}" opacity="0.92">${escapeXml(tag)}</text>`,
     ...beads,
+    nickPillEl,
     rightEl,
     `</g>`,
   ].join('');
@@ -2887,7 +3174,7 @@ function renderColophonFooter(options: {
   const leftBlock = [
     renderGravityArchMark({ x: padX, y: Math.round(centerY - 21), size: 42, variant: 'color', uid, isDarkSurface: atm.isDarkSurface }),
     `<text x="${padX + 56}" y="${Math.round(centerY - 6)}" font-family="${SANS_FONT}" font-size="22" font-weight="700" fill="${atm.textPrimary}">GravityBox<tspan font-weight="500" font-size="17" fill="${atm.textMuted}">  ·  </tspan><tspan font-weight="600" font-size="17" fill="${atm.textSecondary}">${escapeXml(tagline)}</tspan></text>`,
-    `<text x="${padX + 56}" y="${Math.round(centerY + 20)}" font-family="${MONO_FONT}" font-size="16" font-weight="500" fill="${atm.textMuted}">${escapeXml(GRAVITYBOX_REPO_SHORT)}</text>`,
+    `<text x="${padX + 56}" y="${Math.round(centerY + 21)}" font-family="${MONO_FONT}" font-size="17" font-weight="600" fill="${atm.textSecondary}">${escapeXml(GRAVITYBOX_REPO_SHORT)}</text>`,
   ].join('');
 
   const rightBlock = showQr
@@ -2939,26 +3226,40 @@ function renderMechanicalOdometer(options: {
 }): { defs: string; body: string } {
   const { valStr, x, y, w, h, atm, uid } = options;
   const chars = [...truncateVisual(valStr || '0', 9)];
-  const tileGap = 12;
-  const dotW = 30;
+  const tileGap = 10;
+  const dotW = 18;
   const nonDotCount = chars.filter(c => c !== '.').length;
   const dotCount = chars.length - nonDotCount;
-  const maxTileW = Math.min(104, Math.floor((w - 56 - tileGap * Math.max(0, chars.length - 1) - dotCount * dotW) / Math.max(1, nonDotCount)));
-  const tileH = Math.min(160, h - 36);
+  const maxTileW = Math.min(106, Math.floor((w - 52 - tileGap * Math.max(0, chars.length - 1) - dotCount * dotW) / Math.max(1, nonDotCount)));
+  const tileH = Math.min(164, h - 32);
   const tileY = y + Math.round((h - tileH) / 2);
   const totalRowW = nonDotCount * maxTileW + dotCount * dotW + tileGap * Math.max(0, chars.length - 1);
   let curX = x + Math.round((w - totalRowW) / 2);
 
+  // Braun / Teenage Engineering inspired hardware precision:
+  // Porcelain Light uses a recessed cold-titanium tray holding crisp dark-graphite flip blades
+  // so digits pop with unmistakable tactile depth instead of white-on-white flat inputs.
+  const isDark = atm.isDarkSurface;
   const defs = [
     `<linearGradient id="odo-top-${uid}" x1="0" y1="0" x2="0" y2="1">`,
-    `<stop offset="0%" stop-color="${atm.isDarkSurface ? '#22324F' : '#FFFFFF'}" />`,
-    `<stop offset="100%" stop-color="${atm.isDarkSurface ? '#152036' : '#F3F6FB'}" />`,
+    `<stop offset="0%" stop-color="${isDark ? '#243554' : '#263449'}" />`,
+    `<stop offset="100%" stop-color="${isDark ? '#162238' : '#182436'}" />`,
     `</linearGradient>`,
     `<linearGradient id="odo-bot-${uid}" x1="0" y1="0" x2="0" y2="1">`,
-    `<stop offset="0%" stop-color="${atm.isDarkSurface ? '#0E1728' : '#EBF0F7'}" />`,
-    `<stop offset="100%" stop-color="${atm.isDarkSurface ? '#17253D' : '#F8FAFD'}" />`,
+    `<stop offset="0%" stop-color="${isDark ? '#0D1627' : '#111A2B'}" />`,
+    `<stop offset="100%" stop-color="${isDark ? '#182640' : '#1E2C42'}" />`,
+    `</linearGradient>`,
+    `<linearGradient id="odo-unit-top-${uid}" x1="0" y1="0" x2="0" y2="1">`,
+    `<stop offset="0%" stop-color="${atm.accent}" stop-opacity="${isDark ? '0.28' : '0.96'}" />`,
+    `<stop offset="100%" stop-color="${atm.accent}" stop-opacity="${isDark ? '0.16' : '0.84'}" />`,
     `</linearGradient>`,
   ].join('');
+
+  const trayFill = isDark ? atm.surfaceAlt : '#E6ECF4';
+  const trayStroke = isDark ? atm.border : 'rgba(15,23,42,0.14)';
+  const bladeStroke = isDark ? atm.borderStrong : 'rgba(15,23,42,0.45)';
+  const digitFill = '#F8FAFC';
+  const unitFill = isDark ? atm.accent : '#FFFFFF';
 
   const tiles = chars.map(ch => {
     const isDot = ch === '.';
@@ -2968,25 +3269,27 @@ function renderMechanicalOdometer(options: {
     const fontSize = cw >= 88 ? 78 : (cw >= 74 ? 66 : 56);
     const tile = isDot
       ? [
-          // Grounded decimal dot pedestal (no floating bare dot)
-          `<rect x="${curX + 3}" y="${tileY + tileH - 36}" width="${cw - 6}" height="32" rx="10" fill="${atm.isDarkSurface ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.06)'}" stroke="${atm.border}" stroke-width="1" />`,
-          `<circle cx="${curX + cw / 2}" cy="${tileY + tileH - 20}" r="6.5" fill="${atm.accent}" />`,
+          // Compact precision decimal slot (tight rhythm, zero gap-tooth break)
+          `<rect x="${curX + 2}" y="${tileY + tileH - 30}" width="${cw - 4}" height="26" rx="7" fill="${isDark ? 'rgba(255,255,255,0.08)' : '#CBD5E1'}" stroke="${isDark ? atm.border : 'rgba(15,23,42,0.16)'}" stroke-width="1" />`,
+          `<circle cx="${curX + cw / 2}" cy="${tileY + tileH - 17}" r="5.5" fill="${atm.accent}" />`,
         ].join('')
       : [
-          `<rect x="${curX}" y="${tileY}" width="${cw}" height="${tileH}" rx="18" fill="url(#odo-bot-${uid})" stroke="${atm.borderStrong}" stroke-width="1.4" />`,
-          `<path d="M${curX + 1} ${tileY + 18} Q${curX + 1} ${tileY + 1} ${curX + 18} ${tileY + 1} L${curX + cw - 18} ${tileY + 1} Q${curX + cw - 1} ${tileY + 1} ${curX + cw - 1} ${tileY + 18} L${curX + cw - 1} ${midY} L${curX + 1} ${midY} Z" fill="url(#odo-top-${uid})" />`,
-          `<line x1="${curX + 4}" y1="${midY}" x2="${curX + cw - 4}" y2="${midY}" stroke="${atm.isDarkSurface ? 'rgba(0,0,0,0.55)' : 'rgba(15,23,42,0.16)'}" stroke-width="2" />`,
-          `<line x1="${curX + 4}" y1="${midY + 1.5}" x2="${curX + cw - 4}" y2="${midY + 1.5}" stroke="${atm.isDarkSurface ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.85)'}" stroke-width="1" />`,
-          `<circle cx="${curX + 8}" cy="${midY}" r="2.2" fill="${atm.textMuted}" opacity="0.55" />`,
-          `<circle cx="${curX + cw - 8}" cy="${midY}" r="2.2" fill="${atm.textMuted}" opacity="0.55" />`,
-          `<text x="${curX + cw / 2}" y="${midY + 2}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="${fontSize}" font-weight="800" fill="${isUnit ? atm.accent : atm.textPrimary}">${escapeXml(ch)}</text>`,
+          `<rect x="${curX}" y="${tileY}" width="${cw}" height="${tileH}" rx="18" fill="${isUnit ? `url(#odo-unit-top-${uid})` : `url(#odo-bot-${uid})`}" stroke="${isUnit ? atm.accent : bladeStroke}" stroke-width="${isUnit ? '1.6' : '1.4'}" />`,
+          !isUnit
+            ? `<path d="M${curX + 1} ${tileY + 18} Q${curX + 1} ${tileY + 1} ${curX + 18} ${tileY + 1} L${curX + cw - 18} ${tileY + 1} Q${curX + cw - 1} ${tileY + 1} ${curX + cw - 1} ${tileY + 18} L${curX + cw - 1} ${midY} L${curX + 1} ${midY} Z" fill="url(#odo-top-${uid})" />`
+            : `<path d="M${curX + 1} ${tileY + 18} Q${curX + 1} ${tileY + 1} ${curX + 18} ${tileY + 1} L${curX + cw - 18} ${tileY + 1} Q${curX + cw - 1} ${tileY + 1} ${curX + cw - 1} ${tileY + 18} L${curX + cw - 1} ${midY} L${curX + 1} ${midY} Z" fill="#FFFFFF" fill-opacity="0.08" />`,
+          `<line x1="${curX + 4}" y1="${midY}" x2="${curX + cw - 4}" y2="${midY}" stroke="rgba(0,0,0,0.58)" stroke-width="2" />`,
+          `<line x1="${curX + 4}" y1="${midY + 1.5}" x2="${curX + cw - 4}" y2="${midY + 1.5}" stroke="rgba(255,255,255,0.14)" stroke-width="1" />`,
+          `<circle cx="${curX + 8}" cy="${midY}" r="2.2" fill="#94A3B8" opacity="0.55" />`,
+          `<circle cx="${curX + cw - 8}" cy="${midY}" r="2.2" fill="#94A3B8" opacity="0.55" />`,
+          `<text x="${curX + cw / 2}" y="${midY + 2}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="${fontSize}" font-weight="800" fill="${isUnit ? unitFill : digitFill}">${escapeXml(ch)}</text>`,
         ].join('');
     curX += cw + tileGap;
     return tile;
   }).join('');
 
   const body = [
-    `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="24" fill="${atm.surfaceAlt}" stroke="${atm.border}" stroke-width="1.2" />`,
+    `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="24" fill="${trayFill}" stroke="${trayStroke}" stroke-width="1.3" />`,
     tiles,
   ].join('');
   return { defs, body };
@@ -3004,11 +3307,16 @@ function formatYoYDeltaBadge(yoy: AnnualYoYComparison, isEn: boolean): string {
 }
 
 function classifyRhythmPersona(peakHour: number | null, isEn: boolean, chronotypeId?: string | null): string {
-  // E09: Honor backend chronotype_id (including split_shift) and align late-night threshold to 23:00-04:59 (LATE_NIGHT_HOURS)
+  // E09/D16: Honor backend chronotype_id (including suppressed daylight_cadence on sparse late/early samples)
   if (chronotypeId === 'split_shift') return isEn ? 'Dual-Peak Flow' : '双峰节奏';
   if (chronotypeId === 'midnight_owl') return isEn ? 'Night Architect' : '深夜建筑师';
   if (chronotypeId === 'early_riser') return isEn ? 'Early Bird Builder' : '晨光早鸟流';
   if (chronotypeId === 'evening_flow') return isEn ? 'Evening Sprinter' : '晚间黄金冲刺';
+  if (chronotypeId === 'daylight_cadence') {
+    if (peakHour === null || peakHour < 9 || peakHour > 17) {
+      return isEn ? 'Steady Flow' : '稳态编码流';
+    }
+  }
   if (peakHour === null) return isEn ? 'Steady Flow' : '稳态编码流';
   if (peakHour >= 23 || peakHour <= 4) return isEn ? 'Night Architect' : '深夜建筑师';
   if (peakHour >= 5 && peakHour <= 8) return isEn ? 'Early Bird Builder' : '晨光早鸟流';
@@ -3093,8 +3401,9 @@ function renderActivityHeatmapSvg(options: {
     if (annual.year && !annual.is_all_time && !annual.is_rolling_365) {
       return new Date(annual.year, 0, 1);
     }
+    // D22: Rolling 365-day window spans endDate - 364 through endDate inclusive (365 calendar days, matching backend)
     const d = new Date(endDate.getTime());
-    d.setDate(d.getDate() - 363);
+    d.setDate(d.getDate() - 364);
     return d;
   })();
 
@@ -3539,7 +3848,7 @@ function renderAnnualSlideVisual(
       }),
     ].join('');
 
-    const isInProgress = Boolean((annual.coverage as Record<string, unknown>).is_year_in_progress ?? data.is_year_in_progress);
+    const isInProgress = Boolean(data.is_year_in_progress ?? (annual.coverage as Record<string, unknown>).is_year_in_progress);
     const yoy = (data.yoy_comparison ?? annual.yoy_comparison) as AnnualYoYComparison | null | undefined;
     const odometerHeading = isEn ? 'TOTAL COMPUTE ODOMETER' : '年度总算力里程表';
     let topRightBadge = `<circle cx="${x + w - 42}" cy="${topY + 47}" r="7" fill="#34D399" />`;
@@ -3990,7 +4299,7 @@ function renderAnnualSlideVisual(
       const cx = ribbonX + col * legendCellW;
       const cy = legendStartY + row * legendRowH;
       const maxUnits = legendCols === 3 ? 28 : (legendCols === 2 ? 36 : 48);
-      const suffix = ` (${u.months}${isEn ? 'mo' : '月'})`;
+      const suffix = isEn ? ` (${u.months}mo)` : ` (${u.months} 个月)`;
       const nameStr = truncateVisual(u.name, Math.max(14, maxUnits - visualWidthOf(suffix)));
       return [
         `<circle cx="${cx + 7}" cy="${cy - 5}" r="6" fill="${u.color}" />`,
@@ -4101,6 +4410,8 @@ function renderAnnualSlideVisual(
       : [];
     const pricingCoverage = annual.totals.pricing_coverage;
     const isUnpriced = pricingCoverage === 'unpriced' || pricingCoverage === 'empty';
+    const isPartialPricing = pricingCoverage === 'partial';
+    const annualPricedPct = Math.round(annual.totals.priced_token_pct ?? 0);
     const unpricedLabel = pt(annual.locale, 'insights.compute_value.unpriced', isEn ? 'Unpriced' : '未计价');
     const totalNet = annual.totals.total_usd;
     const totalSaved = annual.totals.total_cache_saved_usd;
@@ -4151,10 +4462,14 @@ function renderAnnualSlideVisual(
 
     const grossLineText = isUnpriced
       ? (isEn ? 'Public API rates unavailable for active models' : '当前活跃模型暂缺公开 API 费率')
-      : `${grossLabel}：${formatPosterUsd(totalGross)}`.replace('：', isEn ? ': ' : '：');
+      : isPartialPricing
+        ? (isEn ? `${grossLabel}: ${formatPosterUsd(totalGross)} (${annualPricedPct}% priced)` : `${grossLabel}：${formatPosterUsd(totalGross)}（已计价 ${annualPricedPct}%）`)
+        : `${grossLabel}：${formatPosterUsd(totalGross)}`.replace('：', isEn ? ': ' : '：');
     const bottomLeftText = isUnpriced
       ? (isEn ? 'PRICING COVERAGE 0%' : '计价覆盖率 0%')
-      : (isEn ? `AFTER CACHE ${Math.round(netShare * 100)}%` : `缓存后占比 ${Math.round(netShare * 100)}%`);
+      : isPartialPricing
+        ? (isEn ? `PRICED COVERAGE ${annualPricedPct}%` : `计价覆盖率 ${annualPricedPct}%`)
+        : (isEn ? `AFTER CACHE ${Math.round(netShare * 100)}%` : `缓存后占比 ${Math.round(netShare * 100)}%`);
     const bottomRightText = isUnpriced
       ? unpricedLabel
       : savePct > 0
@@ -4268,7 +4583,11 @@ function renderAnnualSlideVisual(
 
     const apiFootnote = isUnpriced
       ? unpricedLabel
-      : pt(annual.locale, 'insights.poster.api_equiv_footnote', isEn ? 'Estimated at public API list rates · not an actual bill' : '按各模型 API 公开费率折算的等效价，仅供参考，并非实际账单');
+      : isPartialPricing
+        ? (isEn
+            ? `Priced portion only (${annualPricedPct}% token coverage) · Estimated at public API list rates`
+            : `仅计入已配置费率部分（覆盖 ${annualPricedPct}% Token）· 按 API 公开费率折算，非实际账单`)
+        : pt(annual.locale, 'insights.poster.api_equiv_footnote', isEn ? 'Estimated at public API list rates · not an actual bill' : '按各模型 API 公开费率折算的等效价，仅供参考，并非实际账单');
     const legendNetLabel = isEn ? 'After cache' : '缓存后';
     const legendSavedLabel = isEn ? 'Saved' : '省下';
     const legendSavedX = Math.round(x + w - 38 - estimateTextWidthPx(legendSavedLabel, 19, 600) - 22);
@@ -4733,7 +5052,7 @@ function renderAnnualSlideVisual(
         ...titleLines.map((ln, li) =>
           `<text x="${cx}" y="${textTopY + li * 36}" text-anchor="middle" font-family="${SANS_FONT}" font-size="${count === 3 ? 25 : 30}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(ln)}</text>`,
         ),
-        `<text x="${cx}" y="${ctxY}" text-anchor="middle" font-family="${SANS_FONT}" font-size="17" font-weight="500" fill="${atm.textMuted}">${escapeXml(truncateVisual(ctxNote, 24))}</text>`,
+        `<text x="${cx}" y="${ctxY}" text-anchor="middle" font-family="${SANS_FONT}" font-size="16" font-weight="500" fill="${atm.textMuted}">${escapeXml(truncateVisual(ctxNote, 28))}</text>`,
         `<rect x="${(cx - pillW / 2).toFixed(1)}" y="${pedestalY + pedestalH - 64}" width="${pillW}" height="38" rx="19" fill="${isMaxTier ? atm.accentSoft : atm.surfaceAlt}" stroke="${atm.border}" />`,
         `<text x="${cx}" y="${pedestalY + pedestalH - 45}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="16" font-weight="700" fill="${isMaxTier ? atm.accent : atm.textSecondary}">${escapeXml(truncateVisual(subFooter, 22))}</text>`,
       ].join('');
@@ -4748,11 +5067,14 @@ function renderAnnualSlideVisual(
         const exX = x + idx * (exW + exGap);
         const cleanEx = ex.label.replace(/（API 等效价）|\s*\(API-equiv\.\)/gi, '').trim();
         const exSub = ex.next_gap_label || (isEn ? 'Verified local milestone' : '本地账本真实点亮');
+        const exTitleMax = extras.length === 1 ? 36 : (extras.length === 2 ? 26 : 24);
+        const exTitleSize = extras.length >= 3 ? (visualWidthOf(cleanEx) > 20 ? 19.5 : 21) : 24;
+        const exSubMax = extras.length === 1 ? 42 : (extras.length === 2 ? 30 : 26);
         return [
           renderGlassCardRect(exX, exY, exW, extraBarH, 26, atm, uid, { alt: true, shadow: true }),
-          `<text x="${exX + 30}" y="${exY + 42}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="16.5" font-weight="700" letter-spacing="${isEn ? '1.2' : '0.6'}" fill="${atm.accent}">✦ 0${featured.length + idx + 1} · ${escapeXml(catMap[ex.category] ?? ex.category.toUpperCase())}</text>`,
-          `<text x="${exX + 30}" y="${exY + 90}" font-family="${SANS_FONT}" font-size="25" font-weight="800" fill="${atm.textPrimary}">${escapeXml(truncateVisual(cleanEx, extras.length === 2 ? 24 : 18))}</text>`,
-          `<text x="${exX + 30}" y="${exY + extraBarH - 24}" font-family="${SANS_FONT}" font-size="17" font-weight="600" fill="${atm.textSecondary}">${escapeXml(truncateVisual(exSub, extras.length === 2 ? 28 : 20))}</text>`,
+          `<text x="${exX + 26}" y="${exY + 42}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="16" font-weight="700" letter-spacing="${isEn ? '1.1' : '0.6'}" fill="${atm.accent}">✦ 0${featured.length + idx + 1} · ${escapeXml(catMap[ex.category] ?? ex.category.toUpperCase())}</text>`,
+          `<text x="${exX + 26}" y="${exY + 90}" font-family="${SANS_FONT}" font-size="${exTitleSize}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(truncateVisual(cleanEx, exTitleMax))}</text>`,
+          `<text x="${exX + 26}" y="${exY + extraBarH - 24}" font-family="${SANS_FONT}" font-size="16" font-weight="600" fill="${atm.textSecondary}">${escapeXml(truncateVisual(exSub, exSubMax))}</text>`,
         ].join('');
       }).join('');
     }
@@ -4771,19 +5093,34 @@ function renderAnnualSlideVisual(
   const maxHr = Math.max(1, ...hourly);
   const topModelColor = resolveModelFamilyColor(topModelName, 0, atm.isDarkSurface);
 
-  // Layer 1: Bold Trait Pills (up to 3, >= 20px)
-  const traits = annual.profile.traits.slice(0, 3);
+  // Layer 1: Composable Identity Pills — prioritize rare contextual modifiers & secondary archetype, then traits
+  const modifiers = Array.isArray(annual.profile.modifiers) ? annual.profile.modifiers : [];
+  const secondaryTitle = resolveSecondaryArchetypeTitle(annual);
+  const pillEntries: Array<{ text: string; highlight: boolean }> = [];
+  for (const mod of modifiers.slice(0, 2)) {
+    if (mod?.label) pillEntries.push({ text: `✦ ${mod.label}`, highlight: true });
+  }
+  if (secondaryTitle && pillEntries.length < 3) {
+    pillEntries.push({
+      text: isEn ? `Dual · ${secondaryTitle}` : `兼修 · ${secondaryTitle}`,
+      highlight: true,
+    });
+  }
+  for (const tr of annual.profile.traits) {
+    if (pillEntries.length >= 3) break;
+    pillEntries.push({ text: tr, highlight: false });
+  }
   let pillX = x;
   const pillY = y;
-  const traitPills = traits.map(tr => {
-    const label = truncateVisual(tr, 20);
-    const pw = Math.min(320, Math.ceil(estimateTextWidthPx(label, 20, 700) + 44));
+  const traitPills = pillEntries.map(entry => {
+    const label = truncateVisual(entry.text, 22);
+    const pw = Math.min(340, Math.ceil(estimateTextWidthPx(label, 19.5, 700) + 42));
     if (pillX + pw > x + w) return '';
     const s = [
-      `<rect x="${pillX}" y="${pillY}" width="${pw}" height="48" rx="24" fill="${atm.accentSoft}" stroke="${atm.border}" />`,
-      `<text x="${pillX + pw / 2}" y="${pillY + 24}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="20" font-weight="700" fill="${atm.accent}">${escapeXml(label)}</text>`,
+      `<rect x="${pillX}" y="${pillY}" width="${pw}" height="46" rx="23" fill="${entry.highlight ? atm.accentSoft : atm.surface}" stroke="${entry.highlight ? atm.accent : atm.border}" stroke-opacity="${entry.highlight ? '0.45' : '1'}" />`,
+      `<text x="${pillX + pw / 2}" y="${pillY + 23}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="19.5" font-weight="700" fill="${entry.highlight ? atm.accent : atm.textSecondary}">${escapeXml(label)}</text>`,
     ].join('');
-    pillX += pw + 14;
+    pillX += pw + 12;
     return s;
   }).join('');
 
@@ -4813,7 +5150,14 @@ function renderAnnualSlideVisual(
     renderGlassCardRect(rightHeroX, bentoTop, halfW, row1H, 28, atm, uid, { strong: true, shadow: true }),
     `<text x="${rightHeroX + 30}" y="${bentoTop + 44}" font-family="${SANS_FONT}" font-size="20" font-weight="700" fill="${atm.textSecondary}">${isEn ? 'Primary Engine' : '年度本命引擎'}</text>`,
     renderModelFamilyGlyph(topModelName, rightHeroX + halfW - 44, bentoTop + 44, 22, topModelColor, atm.isDarkSurface),
-    `<text x="${rightHeroX + 30}" y="${bentoTop + Math.round(row1H * 0.55)}" dominant-baseline="central" font-family="${SANS_FONT}" font-size="${topModelName.length > 15 ? 30 : 36}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(truncateVisual(topModelName, 17))}</text>`,
+    renderPrimaryModelHeroText({
+      displayName: topModelName,
+      x: rightHeroX + 30,
+      centerY: bentoTop + Math.round(row1H * 0.56),
+      maxWidthUnits: 16,
+      atm,
+      large: true,
+    }),
     `<text x="${rightHeroX + 30}" y="${bentoTop + row1H - 28}" font-family="${MONO_FONT}" font-size="21" font-weight="700" fill="${atm.accent}">${escapeXml(topModelShare ? (isEn ? `${topModelShare} Token Share` : `Token 份额 ${topModelShare}`) : '—')}</text>`,
   ].join('');
 
@@ -4822,6 +5166,8 @@ function renderAnnualSlideVisual(
   const streakDaysVal = streakHl ? `${streakHl}${isEn ? 'd' : ' 天'}` : '0';
   const row2Y = bentoTop + row1H + gap;
   const passportUnpriced = annual.totals.pricing_coverage === 'unpriced' || annual.totals.pricing_coverage === 'empty';
+  const passportPartial = annual.totals.pricing_coverage === 'partial';
+  const passportPricedPct = Math.round(annual.totals.priced_token_pct ?? 0);
   const passportUnpricedLabel = pt(annual.locale, 'insights.compute_value.unpriced', isEn ? 'Unpriced' : '未计价');
   const totalGrossUsd = annual.totals.total_gross_usd;
   const passportSavePct = annual.totals.cache_save_pct;
@@ -4843,9 +5189,13 @@ function renderAnnualSlideVisual(
           : formatPosterUsd(annual.totals.total_cache_saved_usd),
       passportUnpriced
         ? (isEn ? `${annual.totals.overall_cache_hit_pct}% cache hit` : `缓存命中 ${annual.totals.overall_cache_hit_pct}%`)
-        : (isEn
-            ? `API-equiv. · ${annual.totals.overall_cache_hit_pct}% hit · ${passportSaveTag}`
-            : `API 等效价 · 命中 ${annual.totals.overall_cache_hit_pct}%`),
+        : passportPartial
+          ? (isEn
+              ? `${passportPricedPct}% priced · ${annual.totals.overall_cache_hit_pct}% hit · ${passportSaveTag}`
+              : `已计价 ${passportPricedPct}% · 命中 ${annual.totals.overall_cache_hit_pct}%`)
+          : (isEn
+              ? `API-equiv. · ${annual.totals.overall_cache_hit_pct}% hit · ${passportSaveTag}`
+              : `API 等效价 · 命中 ${annual.totals.overall_cache_hit_pct}%`),
       !passportNetPremium,
     ],
     [
@@ -4853,15 +5203,19 @@ function renderAnnualSlideVisual(
       passportUnpriced ? passportUnpricedLabel : formatPosterUsd(annual.totals.total_usd),
       passportUnpriced
         ? (isEn ? 'Public rates unavailable' : '暂无公开费率')
-        : (totalGrossUsd > annual.totals.total_usd
-            ? (isEn ? `Before cache ${formatPosterUsd(totalGrossUsd)}` : `缓存前原价 ${formatPosterUsd(totalGrossUsd)}`)
-            : (isEn ? 'Public API list rates' : '按公开 API 费率估算')),
+        : passportPartial
+          ? (isEn ? `Priced coverage ${passportPricedPct}%` : `已计价覆盖 ${passportPricedPct}% Token`)
+          : (totalGrossUsd > annual.totals.total_usd
+              ? (isEn ? `Before cache ${formatPosterUsd(totalGrossUsd)}` : `缓存前原价 ${formatPosterUsd(totalGrossUsd)}`)
+              : (isEn ? 'Public API list rates' : '按公开 API 费率估算')),
       false,
     ],
     [
       isEn ? 'Longest Streak' : '最长连续编码',
       streakDaysVal,
-      isEn ? `${annual.milestones.length} annual medals unlocked` : `点亮 ${annual.milestones.length} 枚年度勋章`,
+      isEn
+        ? `${annual.milestones.length} annual ${annual.milestones.length === 1 ? 'medal' : 'medals'} unlocked`
+        : `点亮 ${annual.milestones.length} 枚年度勋章`,
       false,
     ],
     [
@@ -4891,41 +5245,67 @@ function renderAnnualSlideVisual(
     ].join('');
   }).join('');
 
-  // Layer 3: Crisp 152px 24h Rhythm Strip (>= 19px labels!)
-  const stripX = x + 34;
-  const stripW = w - 68;
-  const barAreaTop = stripBoxY + 54;
-  const barAreaH = 56;
-  const bGap = 8;
-  const bW = Math.floor((stripW - bGap * 23) / 24);
-  const peakHour = typeof data.peak_hour === 'number' ? data.peak_hour : null;
-  const hourBars = hourly.map((val, hr) => {
-    const bh = val > 0 ? Math.max(10, Math.round((val / maxHr) * barAreaH)) : 6;
-    const bx = stripX + hr * (bW + bGap);
-    const by = barAreaTop + barAreaH - bh;
-    const isPeak = peakHour !== null ? hr === peakHour && val > 0 : (val === maxHr && val > 0);
-    return `<rect x="${bx}" y="${by}" width="${bW}" height="${bh}" rx="5" fill="${isPeak ? atm.accent : atm.textSecondary}" opacity="${val > 0 ? (isPeak ? '1' : '0.46') : '0.16'}" />`;
-  }).join('');
-  const hourTicks = [0, 6, 12, 18, 23].map(hr => {
-    const tx = stripX + hr * (bW + bGap) + bW / 2;
-    return `<text x="${tx.toFixed(1)}" y="${stripBoxY + stripBoxH - 14}" text-anchor="middle" font-family="${MONO_FONT}" font-size="18" font-weight="600" fill="${atm.textMuted}">${String(hr).padStart(2, '0')}</text>`;
-  }).join('');
-
-  const rhythmBox = [
-    renderGlassCardRect(x, stripBoxY, w, stripBoxH, 26, atm, uid, { shadow: true }),
-    `<text x="${stripX}" y="${stripBoxY + 38}" font-family="${SANS_FONT}" font-size="20" font-weight="700" fill="${atm.textSecondary}">${isEn ? '24h Coding Rhythm' : '24 小时编码节律'}</text>`,
-    `<text x="${x + w - 34}" y="${stripBoxY + 38}" text-anchor="end" font-family="${MONO_FONT}" font-size="20" font-weight="800" fill="${atm.accent}">${escapeXml(String(data.peak_hour_window ?? '—'))}</text>`,
-    hourBars,
-    hourTicks,
-  ].join('');
+  // Layer 3: 5-Axis Engineering Spectrum (activates usage-insights 5D dimensions without repeating Slide 05 rhythm;
+  // gracefully falls back to 24h rhythm strip when dimensions are absent)
+  const dims = (Array.isArray(annual.profile.dimensions) ? annual.profile.dimensions : []).slice(0, 5);
+  let bottomBandBox = '';
+  if (dims.length >= 3) {
+    const dimPadX = 32;
+    const dimGap = 14;
+    const dimColW = Math.floor((w - dimPadX * 2 - dimGap * (dims.length - 1)) / dims.length);
+    const dimItems = dims.map((d, idx) => {
+      const dx = x + dimPadX + idx * (dimColW + dimGap);
+      const score = Math.max(0, Math.min(100, Math.round(d.score_pct || 0)));
+      const barY = stripBoxY + 96;
+      const fillW = score > 0 ? Math.max(10, Math.round((dimColW * score) / 100)) : 0;
+      const isTop = score === Math.max(...dims.map(it => Math.round(it.score_pct || 0))) && score > 0;
+      return [
+        `<text x="${dx}" y="${stripBoxY + 78}" font-family="${SANS_FONT}" font-size="16" font-weight="600" fill="${atm.textSecondary}">${escapeXml(truncateVisual(d.label, isEn ? 14 : 10))}</text>`,
+        `<text x="${dx + dimColW}" y="${stripBoxY + 78}" text-anchor="end" font-family="${MONO_FONT}" font-size="17" font-weight="800" fill="${isTop ? atm.accent : atm.textPrimary}">${score}</text>`,
+        `<rect x="${dx}" y="${barY}" width="${dimColW}" height="10" rx="5" fill="${atm.track}" />`,
+        fillW > 0 ? `<rect x="${dx}" y="${barY}" width="${fillW}" height="10" rx="5" fill="${isTop ? atm.accent : atm.accentAlt}" opacity="${isTop ? '1' : '0.72'}" />` : '',
+      ].join('');
+    }).join('');
+    bottomBandBox = [
+      renderGlassCardRect(x, stripBoxY, w, stripBoxH, 26, atm, uid, { shadow: true }),
+      `<text x="${x + dimPadX}" y="${stripBoxY + 38}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="18.5" font-weight="700" letter-spacing="${isEn ? '1.4' : '0.6'}" fill="${atm.accent}">${isEn ? '5-AXIS ENGINEERING SPECTRUM' : '五维工程能力光谱'}</text>`,
+      `<text x="${x + w - dimPadX}" y="${stripBoxY + 38}" text-anchor="end" font-family="${MONO_FONT}" font-size="18" font-weight="700" fill="${atm.textMuted}">${escapeXml(String(data.peak_hour_window ?? '—'))}</text>`,
+      dimItems,
+      `<text x="${x + dimPadX}" y="${stripBoxY + stripBoxH - 16}" font-family="${SANS_FONT}" font-size="14.5" font-weight="500" fill="${atm.textMuted}">${escapeXml(isEn ? 'Derived strictly from your local annual ledger · 0–100 normalized' : '完全由本地年度账本行为量化归一化 · 0–100 工程指数')}</text>`,
+    ].join('');
+  } else {
+    const stripX = x + 34;
+    const stripW = w - 68;
+    const barAreaTop = stripBoxY + 54;
+    const barAreaH = 56;
+    const bGap = 8;
+    const bW = Math.floor((stripW - bGap * 23) / 24);
+    const peakHour = typeof data.peak_hour === 'number' ? data.peak_hour : null;
+    const hourBars = hourly.map((val, hr) => {
+      const bh = val > 0 ? Math.max(10, Math.round((val / maxHr) * barAreaH)) : 6;
+      const bx = stripX + hr * (bW + bGap);
+      const by = barAreaTop + barAreaH - bh;
+      const isPeak = peakHour !== null ? hr === peakHour && val > 0 : (val === maxHr && val > 0);
+      return `<rect x="${bx}" y="${by}" width="${bW}" height="${bh}" rx="5" fill="${isPeak ? atm.accent : atm.textSecondary}" opacity="${val > 0 ? (isPeak ? '1' : '0.46') : '0.16'}" />`;
+    }).join('');
+    const hourTicks = [0, 6, 12, 18, 23].map(hr => {
+      const tx = stripX + hr * (bW + bGap) + bW / 2;
+      return `<text x="${tx.toFixed(1)}" y="${stripBoxY + stripBoxH - 14}" text-anchor="middle" font-family="${MONO_FONT}" font-size="18" font-weight="600" fill="${atm.textMuted}">${String(hr).padStart(2, '0')}</text>`;
+    }).join('');
+    bottomBandBox = [
+      renderGlassCardRect(x, stripBoxY, w, stripBoxH, 26, atm, uid, { shadow: true }),
+      `<text x="${stripX}" y="${stripBoxY + 38}" font-family="${SANS_FONT}" font-size="20" font-weight="700" fill="${atm.textSecondary}">${isEn ? '24h Coding Rhythm' : '24 小时编码节律'}</text>`,
+      `<text x="${x + w - 34}" y="${stripBoxY + 38}" text-anchor="end" font-family="${MONO_FONT}" font-size="20" font-weight="800" fill="${atm.accent}">${escapeXml(String(data.peak_hour_window ?? '—'))}</text>`,
+      hourBars,
+      hourTicks,
+    ].join('');
+  }
 
   // Layer 4: Enlarged Zero-PII Geek Passport MRZ Line
-  const yrCode = annual.year ? String(annual.year).slice(-2) : (annual.is_rolling_365 ? '365D' : 'ALL');
-  const archetypeCode = String(annual.profile.archetype_id || 'BUILDER').toUpperCase().replace(/[^A-Z0-9]+/g, '-');
-  const mrzCode = `GBX-${yrCode} // ${archetypeCode} // ${annual.coverage.active_days}D // ${annual.totals.overall_cache_hit_pct}% CACHE // LOCAL`;
-  const mrzSvg = `<text x="${x + w / 2}" y="${mrzY}" text-anchor="middle" font-family="${MONO_FONT}" font-size="17" font-weight="700" letter-spacing="1.6" fill="${atm.textMuted}" opacity="0.80">${escapeXml(mrzCode)}</text>`;
+  const mrzCode = buildPassportMrzCode(annual, false);
+  const mrzSvg = `<text x="${x + w / 2}" y="${mrzY}" text-anchor="middle" font-family="${MONO_FONT}" font-size="16" font-weight="700" letter-spacing="1.4" fill="${atm.textMuted}" opacity="0.80">${escapeXml(mrzCode)}</text>`;
 
-  return { defs: extraDefs.join(''), body: `${traitPills}${row1Svg}${row2Svg}${rhythmBox}${mrzSvg}` };
+  return { defs: extraDefs.join(''), body: `${traitPills}${row1Svg}${row2Svg}${bottomBandBox}${mrzSvg}` };
 }
 
 /**
@@ -4950,7 +5330,7 @@ export function renderAnnualSlidePosterSvg(
   const nickname = sanitizePosterNickname(options.nickname);
   const isEn = annual.locale === 'en';
 
-  const uid = `${slide.id}-c`;
+  const uid = `${slide.id}-c-${atm.isDarkSurface ? 'd' : 'l'}`;
 
   const mastheadY = aspect === '9:16' ? 92 : 64;
   const eyebrowY = aspect === '9:16' ? 164 : 128;
@@ -4985,9 +5365,11 @@ export function renderAnnualSlidePosterSvg(
         archetypeId: annual.profile.archetype_id,
         cx: width - padX - 66,
         cy: eyebrowY + 62,
-        radius: 58,
+        radius: 62,
         atm,
         uid: `${uid}-totem`,
+        dimensions: annual.profile.dimensions,
+        withOrbitalBackdrop: true,
       })
     : { defs: '', body: '' };
 
@@ -5048,7 +5430,7 @@ export function renderAnnualSlidePosterSvg(
   ].join('');
 
   const slug = resolveAnnualFilenameSlug(annual);
-  const withTexture = slide.id === 'cover' || slide.id === 'milestones' || slide.id === 'dev_profile';
+  const withTexture = slide.id === 'cover' || slide.id === 'milestones';
   const combinedDefs = `${totemRendered.defs}${visual.defs}`;
   return {
     kind: 'annual_slide',
@@ -5088,7 +5470,7 @@ export function renderAnnualSummaryPosterSvg(
     : getSlideAtmosphere('dev_profile', options.theme);
   const nickname = sanitizePosterNickname(options.nickname);
   const isEn = annual.locale === 'en';
-  const uid = 'summary-916';
+  const uid = `summary-916-${atm.isDarkSurface ? 'd' : 'l'}`;
   const slug = resolveAnnualFilenameSlug(annual);
   const extraDefs: string[] = [];
 
@@ -5115,54 +5497,82 @@ export function renderAnnualSummaryPosterSvg(
   const topModelShare = typeof pData.top_model_share_pct === 'number' ? `${pData.top_model_share_pct.toFixed(1)}%` : '';
   const peakWindow = typeof pData.peak_hour_window === 'string' ? pData.peak_hour_window : '—';
   const peakHour = typeof pData.peak_hour === 'number' ? pData.peak_hour : null;
-  const hourly = Array.isArray(pData.hourly_requests) ? (pData.hourly_requests as number[]) : new Array<number>(24).fill(0);
-  const maxHr = Math.max(1, ...hourly);
   const streakDays = annual.longest_streak_range?.days ?? Number(annual.profile.highlights.find(h => h.id === 'longest_streak')?.value ?? 0);
   const yoy = annual.yoy_comparison;
   const topModelColor = resolveModelFamilyColor(topModelName, 0, atm.isDarkSurface);
 
-  // Safe top masthead (9:16 Story safe margin) + Archetype Optical Totem Identity Hero
+  // Safe top masthead (9:16 Story safe margin) + Enlarged Archetype Hero & Composable Modifier Chips
   const mastheadY = 86;
-  const eyebrowY = 162;
+  const eyebrowY = 160;
   const eyebrowTxt = pt(
     annual.locale,
     'insights.poster.share_card_eyebrow',
     isEn ? `${annual.period_label} DEVELOPER PASSPORT` : `${annual.period_label} 开发者年度护照`,
     { period: annual.period_label },
   );
+  const shareModifiers = Array.isArray(annual.profile.modifiers) ? annual.profile.modifiers : [];
+  const shareSecondary = resolveSecondaryArchetypeTitle(annual);
+  const shareBadgeParts: string[] = [];
+  for (const mod of shareModifiers.slice(0, 2)) {
+    if (mod?.label) shareBadgeParts.push(mod.label);
+  }
+  if (shareSecondary && shareBadgeParts.length < 2) {
+    shareBadgeParts.push(isEn ? `Dual: ${shareSecondary}` : `兼修 · ${shareSecondary}`);
+  }
   const titleText = truncateVisual(annual.profile.archetype_title, 26);
   const titleUnits = visualWidthOf(titleText);
-  const titleFontSize = titleUnits > 19 ? Math.max(44, Math.round(64 * (19 / Math.min(32, titleUnits)))) : 64;
-  const taglineLines = wrapVisualLines(annual.profile.archetype_tagline, isEn ? 46 : 44, 2);
+  const titleFontSize = titleUnits > 17 ? Math.max(48, Math.round(76 * (17 / Math.min(30, titleUnits)))) : 76;
+  const taglineLines = wrapVisualLines(annual.profile.archetype_tagline, isEn ? 44 : 42, 2);
 
   const shareTotem = renderArchetypeTotemSvg({
     archetypeId: annual.profile.archetype_id,
-    cx: width - padX - 66,
-    cy: eyebrowY + 66,
-    radius: 60,
+    cx: width - padX - 72,
+    cy: eyebrowY + 74,
+    radius: 68,
     atm,
     uid: `${uid}-totem`,
+    dimensions: annual.profile.dimensions,
+    withOrbitalBackdrop: true,
   });
   extraDefs.push(shareTotem.defs);
+
+  const hasShareChips = shareBadgeParts.length > 0;
+  let shareChipX = padX;
+  const shareChipY = eyebrowY + 104;
+  const shareChipsSvg = hasShareChips
+    ? shareBadgeParts.map(lbl => {
+        const txt = `✦ ${truncateVisual(lbl, 20)}`;
+        const cw = Math.min(330, Math.ceil(estimateTextWidthPx(txt, 17.5, 700, isEn) + 34));
+        if (shareChipX + cw > width - padX - 156) return '';
+        const chip = [
+          `<rect x="${shareChipX}" y="${shareChipY}" width="${cw}" height="34" rx="17" fill="${atm.accentSoft}" stroke="${atm.accent}" stroke-opacity="0.40" stroke-width="1.1" />`,
+          `<text x="${shareChipX + cw / 2}" y="${shareChipY + 17}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="17.5" font-weight="700" fill="${atm.accent}">${escapeXml(txt)}</text>`,
+        ].join('');
+        shareChipX += cw + 10;
+        return chip;
+      }).join('')
+    : '';
+  const taglineStartY = hasShareChips ? shareChipY + 62 : eyebrowY + 126;
 
   const headerSvg = [
     shareTotem.body,
     `<text x="${padX}" y="${eyebrowY}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="21" font-weight="700" letter-spacing="${isEn ? '2' : '0.8'}" fill="${atm.accent}">${escapeXml(isEn ? eyebrowTxt.toUpperCase() : eyebrowTxt)}</text>`,
-    `<text x="${padX}" y="${eyebrowY + 72}" font-family="${SANS_FONT}" font-size="${titleFontSize}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(titleText)}</text>`,
+    `<text x="${padX}" y="${eyebrowY + 78}" font-family="${SANS_FONT}" font-size="${titleFontSize}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(titleText)}</text>`,
+    shareChipsSvg,
     ...taglineLines.map((ln, idx) =>
-      `<text x="${padX}" y="${eyebrowY + 120 + idx * 36}" font-family="${SANS_FONT}" font-size="25" font-weight="500" fill="${atm.textSecondary}">${escapeXml(ln)}</text>`,
+      `<text x="${padX}" y="${taglineStartY + idx * 36}" font-family="${SANS_FONT}" font-size="25" font-weight="500" fill="${atm.textSecondary}">${escapeXml(ln)}</text>`,
     ),
   ].join('');
 
-  // Hero Token Odometer Slab + Intuitive Output Scale
-  let curY = eyebrowY + 120 + (taglineLines.length - 1) * 36 + 34;
-  const heroH = 304;
+  // Hero Token Odometer Slab + Intuitive Output Scale (enlarged 3-second thumbnail anchor)
+  let curY = taglineStartY + (taglineLines.length - 1) * 36 + 34;
+  const heroH = 328;
   const odo = renderMechanicalOdometer({
     valStr: formatCompactTokens(annual.totals.total_tokens),
     x: padX + 34,
-    y: curY + 76,
+    y: curY + 78,
     w: innerW - 68,
-    h: 152,
+    h: 168,
     atm,
     uid: `${uid}-odo`,
   });
@@ -5184,29 +5594,32 @@ export function renderAnnualSummaryPosterSvg(
     : `${annual.coverage.active_days} 个活跃日  ·  ${annual.totals.total_requests.toLocaleString('en-US')} 次对话  ·  输出 ${formatCompactTokens(annual.totals.total_output_tokens)}${outScale ? `（${outScale.replace('约等于 ', '≈ ')}）` : ''}`;
   const heroSlab = [
     renderGlassCardRect(padX, curY, innerW, heroH, 30, atm, uid, { alt: atm.isDarkSurface, strong: true, shadow: true }),
-    `<text x="${padX + 36}" y="${curY + 46}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="19" font-weight="700" letter-spacing="${isEn ? '1.8' : '0.6'}" fill="${atm.accent}">${isEn ? 'TOTAL TOKENS PROCESSED' : '年度总算力吞吐'}</text>`,
+    `<text x="${padX + 36}" y="${curY + 46}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="19.5" font-weight="700" letter-spacing="${isEn ? '1.8' : '0.6'}" fill="${atm.accent}">${isEn ? 'TOTAL TOKENS PROCESSED' : '年度总算力吞吐'}</text>`,
     yoyPillSvg,
     odo.body,
-    `<text x="${padX + innerW / 2}" y="${curY + heroH - 28}" text-anchor="middle" font-family="${SANS_FONT}" font-size="18.5" font-weight="600" fill="${atm.textSecondary}">${escapeXml(truncateVisual(heroFooterLine, isEn ? 84 : 78))}</text>`,
+    `<text x="${padX + innerW / 2}" y="${curY + heroH - 28}" text-anchor="middle" font-family="${SANS_FONT}" font-size="19" font-weight="600" fill="${atm.textSecondary}">${escapeXml(truncateVisual(heroFooterLine, isEn ? 84 : 78))}</text>`,
   ].join('');
-  curY += heroH + 20;
+  curY += heroH + 22;
 
-  // 2x2 Curated Highlight Bento (strict equal columns + WCAG AA light contrast)
+  // 2x2 Curated Highlight Bento (enlarged typography + two-line brand/model hero tile)
   const gap = 18;
   const tileW = Math.floor((innerW - gap) / 2);
-  const tileH = 192;
+  const tileH = 216;
   const shareIsUnpriced = annual.totals.pricing_coverage === 'unpriced' || annual.totals.pricing_coverage === 'empty';
+  const shareIsPartial = annual.totals.pricing_coverage === 'partial';
+  const sharePricedPct = Math.round(annual.totals.priced_token_pct ?? 0);
   const shareNetPremium = !shareIsUnpriced && annual.totals.total_cache_saved_usd < 0;
   const savedColor = shareNetPremium
     ? atm.textPrimary
     : (atm.isDarkSurface ? atm.accentAlt : '#047857');
-  const tiles: Array<{ label: string; value: string; sub: string; accent?: string; glyph?: string }> = [
+  const tiles: Array<{ label: string; value: string; sub: string; accent?: string; glyph?: string; isModel?: boolean }> = [
     {
       label: isEn ? 'Primary Engine' : '年度本命引擎',
-      value: truncateVisual(topModelName, 18),
+      value: topModelName,
       sub: topModelShare ? (isEn ? `${topModelShare} Token Share` : `Token 份额 ${topModelShare}`) : '—',
       accent: atm.accent,
-      glyph: renderModelFamilyGlyph(topModelName, padX + tileW - 42, curY + 42, 20, topModelColor, atm.isDarkSurface),
+      glyph: renderModelFamilyGlyph(topModelName, padX + tileW - 42, curY + 44, 22, topModelColor, atm.isDarkSurface),
+      isModel: true,
     },
     {
       label: shareNetPremium
@@ -5219,7 +5632,9 @@ export function renderAnnualSummaryPosterSvg(
           : formatPosterUsd(annual.totals.total_cache_saved_usd),
       sub: shareIsUnpriced
         ? (isEn ? `${annual.totals.overall_cache_hit_pct}% cache hit` : `缓存命中 ${annual.totals.overall_cache_hit_pct}%`)
-        : (isEn ? `API-equiv. · ${annual.totals.overall_cache_hit_pct}% hit` : `API 等效价 · 命中 ${annual.totals.overall_cache_hit_pct}%`),
+        : shareIsPartial
+          ? (isEn ? `${sharePricedPct}% priced · ${annual.totals.overall_cache_hit_pct}% hit` : `已计价 ${sharePricedPct}% · 命中 ${annual.totals.overall_cache_hit_pct}%`)
+          : (isEn ? `API-equiv. · ${annual.totals.overall_cache_hit_pct}% hit` : `API 等效价 · 命中 ${annual.totals.overall_cache_hit_pct}%`),
       accent: savedColor,
     },
     {
@@ -5227,7 +5642,9 @@ export function renderAnnualSummaryPosterSvg(
       value: `${streakDays}${isEn ? 'd' : ' 天'}`,
       sub: annual.longest_streak_range
         ? formatHumanDateRange(annual.longest_streak_range.start, annual.longest_streak_range.end, annual.locale)
-        : (isEn ? `${annual.milestones.length} medals unlocked` : `点亮 ${annual.milestones.length} 枚年度勋章`),
+        : (isEn
+            ? `${annual.milestones.length} ${annual.milestones.length === 1 ? 'medal' : 'medals'} unlocked`
+            : `点亮 ${annual.milestones.length} 枚年度勋章`),
     },
     {
       label: isEn ? 'Peak Coding Hour' : '黄金编码时段',
@@ -5240,17 +5657,26 @@ export function renderAnnualSummaryPosterSvg(
     const row = Math.floor(i / 2);
     const tx = padX + col * (tileW + gap);
     const ty = curY + row * (tileH + gap);
-    const isModelTile = i === 0;
-    const vFont = isModelTile ? (item.value.length > 14 ? 28 : 34) : (item.value.length > 8 ? 38 : 50);
+    const vFont = item.value.length > 8 ? 42 : 56;
+    const valueSvg = item.isModel
+      ? renderPrimaryModelHeroText({
+          displayName: item.value,
+          x: tx + 30,
+          centerY: ty + Math.round(tileH * 0.55),
+          maxWidthUnits: 15,
+          atm,
+          large: true,
+        })
+      : `<text x="${tx + 30}" y="${ty + Math.round(tileH * 0.55)}" dominant-baseline="central" font-family="${MONO_FONT}" font-size="${vFont}" font-weight="800" fill="${item.accent ?? atm.textPrimary}">${escapeXml(item.value)}</text>`;
     return [
-      renderGlassCardRect(tx, ty, tileW, tileH, 26, atm, uid, { strong: i < 2, shadow: true }),
-      `<text x="${tx + 30}" y="${ty + 42}" font-family="${SANS_FONT}" font-size="19.5" font-weight="700" fill="${atm.textSecondary}">${escapeXml(item.label)}</text>`,
+      renderGlassCardRect(tx, ty, tileW, tileH, 28, atm, uid, { strong: i < 2, shadow: true }),
+      `<text x="${tx + 30}" y="${ty + 44}" font-family="${SANS_FONT}" font-size="20" font-weight="700" fill="${atm.textSecondary}">${escapeXml(item.label)}</text>`,
       item.glyph ?? '',
-      `<text x="${tx + 30}" y="${ty + Math.round(tileH * 0.54)}" dominant-baseline="central" font-family="${isModelTile ? SANS_FONT : MONO_FONT}" font-size="${vFont}" font-weight="800" fill="${item.accent ?? atm.textPrimary}">${escapeXml(item.value)}</text>`,
-      `<text x="${tx + 30}" y="${ty + tileH - 24}" font-family="${SANS_FONT}" font-size="18" font-weight="600" fill="${atm.textMuted}">${escapeXml(truncateVisual(item.sub, 28))}</text>`,
+      valueSvg,
+      `<text x="${tx + 30}" y="${ty + tileH - 26}" font-family="${SANS_FONT}" font-size="18.5" font-weight="600" fill="${atm.textMuted}">${escapeXml(truncateVisual(item.sub, 28))}</text>`,
     ].join('');
   }).join('');
-  curY += tileH * 2 + gap + 20;
+  curY += tileH * 2 + gap + 22;
 
   // Curated 3 Memorable Extreme Moments Card (Spotify-style real local story hooks, zero fabricated rankings!)
   const stories: Array<{ tag: string; text: string }> = [];
@@ -5325,69 +5751,43 @@ export function renderAnnualSummaryPosterSvg(
     shareStoriesCardSvg = [
       renderGlassCardRect(padX, curY, innerW, storyCardH, 26, atm, uid, { alt: true, shadow: true }),
       `<text x="${padX + 32}" y="${curY + 38}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="18" font-weight="700" letter-spacing="${isEn ? '1.6' : '0.8'}" fill="${atm.accent}">${isEn ? 'MEMORABLE MOMENTS' : '年度高光瞬间'}</text>`,
-      `<text x="${padX + innerW - 32}" y="${curY + 38}" text-anchor="end" font-family="${MONO_FONT}" font-size="16.5" font-weight="700" fill="${atm.textMuted}">${annual.milestones.length} ${isEn ? 'MEDALS' : '枚勋章'}</text>`,
+      renderMedalStackPill({
+        count: annual.milestones.length,
+        rightX: padX + innerW - 32,
+        centerY: curY + 33,
+        atm,
+        isEn,
+      }),
       storyRows,
     ].join('');
-    curY += storyCardH + 20;
+    curY += storyCardH + 22;
   }
 
-  // Adaptive Activity Heatmap Card (cropped to active span with crisp month ticks!)
+  // Enlarged Adaptive Activity Heatmap Card (replaces redundant bottom 24h bar strip so 9:16 thumbnails stay crisp!)
   const footerY = height - 122;
-  const remainingH = footerY - 44 - curY;
-  const stripH = 136;
-  const hmH = Math.max(216, Math.min(254, remainingH - stripH - 20));
+  const hmH = Math.max(248, Math.min(340, footerY - 50 - curY));
   const hmTitle = pt(annual.locale, 'insights.poster.annual_heatmap', isEn ? 'ANNUAL ACTIVITY HEATMAP' : '年度编码热力图');
   const covRatio = annual.coverage.covered_days > 0
     ? Math.min(100, Math.round((annual.coverage.active_days / Math.max(1, annual.coverage.covered_days)) * 100))
     : 100;
   const hmCard = [
-    renderGlassCardRect(padX, curY, innerW, hmH, 26, atm, uid, { strong: true, shadow: true }),
-    `<text x="${padX + 34}" y="${curY + 42}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="19" font-weight="700" letter-spacing="${isEn ? '1.6' : '0.6'}" fill="${atm.textMuted}">${escapeXml(hmTitle)}</text>`,
-    `<text x="${padX + innerW - 34}" y="${curY + 42}" text-anchor="end" font-family="${MONO_FONT}" font-size="19" font-weight="800" fill="${atm.accent}">${escapeXml(isEn ? `${annual.coverage.active_days} DAYS · ${covRatio}%` : `${annual.coverage.active_days} 天 · 出勤 ${covRatio}%`)}</text>`,
+    renderGlassCardRect(padX, curY, innerW, hmH, 28, atm, uid, { strong: true, shadow: true }),
+    `<text x="${padX + 34}" y="${curY + 44}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="19.5" font-weight="700" letter-spacing="${isEn ? '1.6' : '0.6'}" fill="${atm.textMuted}">${escapeXml(hmTitle)}</text>`,
+    `<text x="${padX + innerW - 34}" y="${curY + 44}" text-anchor="end" font-family="${MONO_FONT}" font-size="19.5" font-weight="800" fill="${atm.accent}">${escapeXml(isEn ? `${annual.coverage.active_days} DAYS · ${covRatio}%` : `${annual.coverage.active_days} 天 · 出勤 ${covRatio}%`)}</text>`,
     renderActivityHeatmapSvg({
       annual,
       cells: annual.daily_activity ?? [],
       x: padX + 34,
-      y: curY + 62,
+      y: curY + 66,
       w: innerW - 68,
-      h: hmH - 84,
+      h: hmH - 92,
       atm,
       showMonthTicks: true,
     }),
   ].join('');
-  curY += hmH + 20;
 
-  // Compact 24h Rhythm Strip + Zero-PII Passport Line
-  const actualStripH = Math.max(122, Math.min(148, footerY - curY - 44));
-  const stripX = padX + 34;
-  const stripW = innerW - 68;
-  const barTop = curY + 46;
-  const barH = Math.max(40, actualStripH - 82);
-  const bGap = 8;
-  const bW = Math.floor((stripW - bGap * 23) / 24);
-  const hourBars = hourly.map((val, hr) => {
-    const bh = val > 0 ? Math.max(9, Math.round((val / maxHr) * barH)) : 5;
-    const bx = stripX + hr * (bW + bGap);
-    const by = barTop + barH - bh;
-    const isPeak = peakHour !== null ? hr === peakHour && val > 0 : (val === maxHr && val > 0);
-    return `<rect x="${bx}" y="${by}" width="${bW}" height="${bh}" rx="4.5" fill="${isPeak ? atm.accent : atm.textSecondary}" opacity="${val > 0 ? (isPeak ? '1' : '0.46') : '0.16'}" />`;
-  }).join('');
-  const hourTicks = [0, 6, 12, 18, 23].map(hr => {
-    const tx = stripX + hr * (bW + bGap) + bW / 2;
-    return `<text x="${tx.toFixed(1)}" y="${curY + actualStripH - 12}" text-anchor="middle" font-family="${MONO_FONT}" font-size="16.5" font-weight="600" fill="${atm.textMuted}">${String(hr).padStart(2, '0')}</text>`;
-  }).join('');
-  const rhythmCard = [
-    renderGlassCardRect(padX, curY, innerW, actualStripH, 24, atm, uid, { shadow: true }),
-    `<text x="${stripX}" y="${curY + 34}" font-family="${SANS_FONT}" font-size="19" font-weight="700" fill="${atm.textSecondary}">${isEn ? '24h Coding Rhythm' : '24 小时编码节律'}</text>`,
-    `<text x="${padX + innerW - 34}" y="${curY + 34}" text-anchor="end" font-family="${MONO_FONT}" font-size="19" font-weight="800" fill="${atm.accent}">${escapeXml(peakWindow)}</text>`,
-    hourBars,
-    hourTicks,
-  ].join('');
-
-  const yrCode = annual.year ? String(annual.year).slice(-2) : (annual.is_rolling_365 ? '365D' : 'ALL');
-  const archetypeCode = String(annual.profile.archetype_id || 'BUILDER').toUpperCase().replace(/[^A-Z0-9]+/g, '-');
-  const mrzCode = `GBX-${yrCode} // ${archetypeCode} // ${annual.coverage.active_days}D // ${annual.totals.overall_cache_hit_pct}% CACHE // LOCAL`;
-  const mrzSvg = `<text x="${width / 2}" y="${footerY - 16}" text-anchor="middle" font-family="${MONO_FONT}" font-size="16.5" font-weight="700" letter-spacing="1.6" fill="${atm.textMuted}" opacity="0.80">${escapeXml(mrzCode)}</text>`;
+  const mrzCode = buildPassportMrzCode(annual, false);
+  const mrzSvg = `<text x="${width / 2}" y="${footerY - 18}" text-anchor="middle" font-family="${MONO_FONT}" font-size="15.5" font-weight="700" letter-spacing="1.3" fill="${atm.textMuted}" opacity="0.82">${escapeXml(mrzCode)}</text>`;
 
   const body = [
     renderEditorialMasthead({
@@ -5406,7 +5806,6 @@ export function renderAnnualSummaryPosterSvg(
     bentoSvg,
     shareStoriesCardSvg,
     hmCard,
-    rhythmCard,
     mrzSvg,
     renderColophonFooter({
       width,
@@ -5424,7 +5823,7 @@ export function renderAnnualSummaryPosterSvg(
     kind: 'annual_summary',
     width,
     height,
-    svg: renderAtmosphereShell(width, height, atm, uid, body, extraDefs.join(''), true),
+    svg: renderAtmosphereShell(width, height, atm, uid, body, extraDefs.join(''), false),
     suggestedFilename: `gravitybox-annual-${slug}-share-9x16.png`,
   };
 }
@@ -5508,13 +5907,20 @@ export function renderAnnualLongPosterSvg(
   const kpiGap = 16;
   const kpiW = Math.floor((innerW - kpiGap * 3) / 4);
   const longIsUnpriced = annual.totals.pricing_coverage === 'unpriced' || annual.totals.pricing_coverage === 'empty';
+  const longIsPartial = annual.totals.pricing_coverage === 'partial';
+  const longPricedPct = Math.round(annual.totals.priced_token_pct ?? 0);
   const longUnpricedLabel = pt(annual.locale, 'insights.compute_value.unpriced', isEn ? 'Unpriced' : '未计价');
   const longNetPremium = !longIsUnpriced && annual.totals.total_cache_saved_usd < 0;
   const kpiEmerald = atm.isDarkSurface ? '#34D399' : '#047857';
   const kpiRow: Array<[string, string]> = [
     [String(annual.coverage.active_days), isEn ? 'Active Days' : '活跃开发日'],
     [annual.totals.total_requests.toLocaleString('en-US'), isEn ? 'Total Calls' : '累计调用'],
-    [longIsUnpriced ? longUnpricedLabel : formatPosterUsd(annual.totals.total_usd), isEn ? 'After Cache' : '缓存后等效'],
+    [
+      longIsUnpriced ? longUnpricedLabel : formatPosterUsd(annual.totals.total_usd),
+      longIsPartial
+        ? (isEn ? `After Cache (${longPricedPct}% priced)` : `缓存后等效（${longPricedPct}% 已计价）`)
+        : (isEn ? 'After Cache' : '缓存后等效'),
+    ],
     [
       longIsUnpriced
         ? `${annual.totals.overall_cache_hit_pct}%`
@@ -5642,7 +6048,7 @@ export function renderAnnualLongPosterSvg(
       const row = Math.floor(idx / lgCols);
       const lx = plotX + col * lgCellW;
       const ly = lgStartY + row * 34;
-      const suffix = ` (${lg.months}${isEn ? 'mo' : '月'})`;
+      const suffix = isEn ? ` (${lg.months}mo)` : ` (${lg.months} 个月)`;
       const maxUnits = lgCols === 3 ? 28 : 38;
       const shortNm = truncateVisual(lg.name, Math.max(14, maxUnits - visualWidthOf(suffix)));
       act2Parts.push(
@@ -5727,7 +6133,11 @@ export function renderAnnualLongPosterSvg(
         : (isEn ? 'Estimated at public API rates' : '按公开费率折算');
   const compFooterText = longIsUnpriced
     ? (isEn ? 'PRICING COVERAGE 0% · UNPRICED' : '计价覆盖率 0% · 未计价')
-    : (isEn ? `Public API-rate equiv. (${formatPosterUsd(annual.totals.total_gross_usd)} → ${formatPosterUsd(annual.totals.total_usd)}), not actual billing` : `按 API 公开费率折算（${formatPosterUsd(annual.totals.total_gross_usd)} → ${formatPosterUsd(annual.totals.total_usd)}），非实际账单`);
+    : longIsPartial
+      ? (isEn
+          ? `Priced portion only (${longPricedPct}% coverage: ${formatPosterUsd(annual.totals.total_gross_usd)} → ${formatPosterUsd(annual.totals.total_usd)})`
+          : `仅含已计价部分（覆盖 ${longPricedPct}%：${formatPosterUsd(annual.totals.total_gross_usd)} → ${formatPosterUsd(annual.totals.total_usd)}）`)
+      : (isEn ? `Public API-rate equiv. (${formatPosterUsd(annual.totals.total_gross_usd)} → ${formatPosterUsd(annual.totals.total_usd)}), not actual billing` : `按 API 公开费率折算（${formatPosterUsd(annual.totals.total_gross_usd)} → ${formatPosterUsd(annual.totals.total_usd)}），非实际账单`);
   act2Parts.push(
     renderGlassCardRect(padX, curY, innerW, compCardH, 32, atm, uid, { strong: true }),
     `<text x="${padX + 34}" y="${curY + 46}" font-family="${MONO_FONT}" font-size="17" font-weight="700" letter-spacing="1.6" fill="${compAccent}">04  ·  ${isEn ? 'CACHE ALCHEMY &amp; COMPUTE' : '缓存炼金与算力账单'}</text>`,
@@ -5830,10 +6240,11 @@ export function renderAnnualLongPosterSvg(
   curY += splitH + 28;
 
   // --------------------------------------------------------------------------
-  // ACT III: Optical Medal Gallery (Porcelain Light Metallic + Non-Redundant Tier Sublabels!)
+  // ACT III: Optical Medal Gallery (Top 3 Optical Medals + Extras Pill Strip for 4–6!)
   // --------------------------------------------------------------------------
-  const act3H = 408;
   const featuredMedals = annual.milestones.slice(0, 3);
+  const extraMedals = annual.milestones.slice(3, 6);
+  const act3H = extraMedals.length > 0 ? 482 : 408;
   const medalColW = Math.floor((innerW - 64) / 3);
   const medalR = 84;
   const act3MedalsSvg = featuredMedals.length > 0
@@ -5852,16 +6263,38 @@ export function renderAnnualLongPosterSvg(
       }).join('')
     : `<text x="${padX + innerW / 2}" y="${curY + 216}" text-anchor="middle" font-family="${SANS_FONT}" font-size="22" fill="${atm.textMuted}">${escapeXml(isEn ? 'Unlock milestones as your local ledger grows' : '随着本地账本增长，将自动点亮光学玻璃里程碑')}</text>`;
 
+  const extraMedalsStripSvg = extraMedals.length > 0
+    ? (() => {
+        const stripY = curY + 392;
+        const gapEx = 14;
+        const colW = Math.floor((innerW - 68 - gapEx * (extraMedals.length - 1)) / extraMedals.length);
+        return [
+          `<line x1="${padX + 34}" y1="${stripY - 14}" x2="${padX + innerW - 34}" y2="${stripY - 14}" stroke="${atm.border}" stroke-width="1" />`,
+          ...extraMedals.map((em, idx) => {
+            const ex = padX + 34 + idx * (colW + gapEx);
+            const cleanEx = em.label.replace(/（API 等效价）|\s*\(API-equiv\.\)/gi, '').trim();
+            const maxU = extraMedals.length === 1 ? 40 : (extraMedals.length === 2 ? 28 : 22);
+            return [
+              `<rect x="${ex}" y="${stripY}" width="${colW}" height="56" rx="28" fill="${atm.surfaceAlt}" stroke="${atm.border}" stroke-width="1.1" />`,
+              `<text x="${ex + 22}" y="${stripY + 28}" dominant-baseline="central" font-family="${SANS_FONT}" font-size="${extraMedals.length >= 3 ? 16.5 : 18}" font-weight="700" fill="${atm.accent}">✦</text>`,
+              `<text x="${ex + 44}" y="${stripY + 28}" dominant-baseline="central" font-family="${SANS_FONT}" font-size="${extraMedals.length >= 3 ? 16.5 : 18}" font-weight="700" fill="${atm.textPrimary}">${escapeXml(truncateVisual(cleanEx, maxU))}</text>`,
+            ].join('');
+          }),
+        ].join('');
+      })()
+    : '';
+
   const act3Svg = [
     renderGlassCardRect(padX, curY, innerW, act3H, 32, atm, uid, { strong: true }),
     `<text x="${padX + 34}" y="${curY + 46}" font-family="${MONO_FONT}" font-size="17" font-weight="700" letter-spacing="1.6" fill="${atm.accent}">07  ·  ${isEn ? 'OPTICAL MILESTONE GALLERY' : '光学里程碑勋章展廊'}</text>`,
     `<text x="${padX + innerW - 34}" y="${curY + 46}" text-anchor="end" font-family="${MONO_FONT}" font-size="18" font-weight="700" fill="${atm.textSecondary}">${annual.milestones.length} ${isEn ? 'UNLOCKED' : '枚已解锁'}</text>`,
     act3MedalsSvg,
+    extraMedalsStripSvg,
   ].join('');
   curY += act3H + 28;
 
   // --------------------------------------------------------------------------
-  // ACT IV: Finale Developer Passport Seal Card (Archetype Optical Totem + Zero Duplicate Title!)
+  // ACT IV: Finale Developer Passport Seal Card (Archetype Optical Totem + Composable Modifiers!)
   // --------------------------------------------------------------------------
   const act4H = 408;
   const finaleTitle = annual.has_data
@@ -5877,30 +6310,45 @@ export function renderAnnualLongPosterSvg(
         archetypeId: annual.profile.archetype_id,
         cx: padX + innerW - 96,
         cy: curY + 132,
-        radius: 62,
+        radius: 64,
         atm,
         uid: `${uid}-totem`,
+        dimensions: annual.profile.dimensions,
       })
     : { defs: '', body: '' };
   extraDefs.push(longTotem.defs);
 
   let fpX = padX + 34;
   const fpY = curY + 250;
-  const finalePills = annual.profile.traits.slice(0, 4).map(tr => {
-    const lbl = truncateVisual(tr, 20);
-    const pw = Math.min(280, Math.ceil(estimateTextWidthPx(lbl, 18, 600) + 38));
+  const longModifiers = Array.isArray(annual.profile.modifiers) ? annual.profile.modifiers : [];
+  const longSecondary = resolveSecondaryArchetypeTitle(annual);
+  const finaleEntries: Array<{ text: string; highlight: boolean }> = [];
+  for (const mod of longModifiers.slice(0, 2)) {
+    if (mod?.label) finaleEntries.push({ text: `✦ ${mod.label}`, highlight: true });
+  }
+  if (longSecondary && finaleEntries.length < 3) {
+    finaleEntries.push({
+      text: isEn ? `Dual · ${longSecondary}` : `兼修 · ${longSecondary}`,
+      highlight: true,
+    });
+  }
+  for (const tr of annual.profile.traits) {
+    if (finaleEntries.length >= 4) break;
+    finaleEntries.push({ text: tr, highlight: false });
+  }
+  const finalePills = finaleEntries.map(entry => {
+    const lbl = truncateVisual(entry.text, 22);
+    const pw = Math.min(290, Math.ceil(estimateTextWidthPx(lbl, 18, 600) + 38));
     if (fpX + pw > padX + innerW - 34) return '';
     const el = [
-      `<rect x="${fpX}" y="${fpY}" width="${pw}" height="44" rx="22" fill="${atm.accentSoft}" stroke="${atm.border}" />`,
-      `<text x="${fpX + pw / 2}" y="${fpY + 22}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="18" font-weight="600" fill="${atm.accent}">${escapeXml(lbl)}</text>`,
+      `<rect x="${fpX}" y="${fpY}" width="${pw}" height="44" rx="22" fill="${entry.highlight ? atm.accentSoft : atm.surface}" stroke="${entry.highlight ? atm.accent : atm.border}" stroke-opacity="${entry.highlight ? '0.42' : '1'}" />`,
+      `<text x="${fpX + pw / 2}" y="${fpY + 22}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="18" font-weight="600" fill="${entry.highlight ? atm.accent : atm.textSecondary}">${escapeXml(lbl)}</text>`,
     ].join('');
     fpX += pw + 12;
     return el;
   }).join('');
 
-  const yrCode = annual.year ? String(annual.year).slice(-2) : (annual.is_rolling_365 ? '365D' : 'ALL');
-  const archetypeCode = String(annual.profile.archetype_id || 'BUILDER').toUpperCase().replace(/[^A-Z0-9]+/g, '-');
-  const mrzCode = `GBX-${yrCode} // ${archetypeCode} // ${annual.coverage.active_days}D ACTIVE // ${annual.totals.overall_cache_hit_pct}% CACHE // LOCAL-ONLY`;
+  const mrzCode = buildPassportMrzCode(annual, true);
 
   const act4Svg = [
     renderGlassCardRect(padX, curY, innerW, act4H, 32, atm, uid, { alt: atm.isDarkSurface, strong: true }),

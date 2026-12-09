@@ -61,9 +61,11 @@ export interface QuotaCycleSnapshotQueryOptions {
   poolKey?: string;
   windowKind?: QuotaCycleWindowKind;
   sinceResetSec?: number;
+  sinceResetExclusiveSec?: number;
   untilResetSec?: number;
   maxCycleStartSec?: number;
   maxObservedAtSec?: number;
+  maxPeakObservedAtSec?: number;
   minUsedPct?: number;
   limit?: number;
 }

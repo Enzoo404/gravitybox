@@ -752,7 +752,14 @@ import Cocoa
                 ]
                 return ["ok": true, "report": ["has_data": true, "available_years": [2026], "slides": slides]]
             case "insights_poster_svg":
-                let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1080\" height=\"1440\" viewBox=\"0 0 1080 1440\"><rect width=\"1080\" height=\"1440\" fill=\"#0D1117\"/><text x=\"64\" y=\"120\" fill=\"#F0F6FC\" font-size=\"48\">GravityBox Insights</text></svg>"
+                let isLightPoster = (payload["theme"] as? String) == "light"
+                let bg = isLightPoster ? "#FAF9F6" : "#0B1222"
+                let card = isLightPoster ? "#FFFFFF" : "#15223B"
+                let accent = isLightPoster ? "#1D4ED8" : "#60A5FA"
+                let accentAlt = isLightPoster ? "#047857" : "#34D399"
+                let fg = isLightPoster ? "#0F172A" : "#F8FAFC"
+                let muted = isLightPoster ? "#64748B" : "#94A3B8"
+                let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1080\" height=\"1440\" viewBox=\"0 0 1080 1440\"><rect width=\"1080\" height=\"1440\" fill=\"\(bg)\"/><text x=\"64\" y=\"110\" fill=\"\(accent)\" font-family=\"-apple-system,sans-serif\" font-size=\"24\" font-weight=\"700\">ANTIGRAVITY REPLAY '26</text><text x=\"64\" y=\"195\" fill=\"\(fg)\" font-family=\"-apple-system,sans-serif\" font-size=\"62\" font-weight=\"800\">675.47M Tokens</text><rect x=\"60\" y=\"250\" width=\"960\" height=\"360\" rx=\"28\" fill=\"\(card)\" stroke=\"\(accent)\" stroke-opacity=\"0.28\" stroke-width=\"2\"/><rect x=\"120\" y=\"330\" width=\"840\" height=\"160\" rx=\"20\" fill=\"#182436\"/><text x=\"540\" y=\"432\" text-anchor=\"middle\" fill=\"#F8FAFC\" font-family=\"ui-monospace,monospace\" font-size=\"76\" font-weight=\"800\">675.47M</text><rect x=\"60\" y=\"640\" width=\"470\" height=\"260\" rx=\"24\" fill=\"\(card)\"/><text x=\"96\" y=\"760\" fill=\"\(accent)\" font-family=\"-apple-system,sans-serif\" font-size=\"48\" font-weight=\"800\">Opus 4.6</text><rect x=\"550\" y=\"640\" width=\"470\" height=\"260\" rx=\"24\" fill=\"\(card)\"/><text x=\"586\" y=\"760\" fill=\"\(accentAlt)\" font-family=\"ui-monospace,monospace\" font-size=\"52\" font-weight=\"800\">$6,399</text><rect x=\"60\" y=\"930\" width=\"960\" height=\"320\" rx=\"24\" fill=\"\(card)\"/><rect x=\"96\" y=\"1010\" width=\"260\" height=\"180\" rx=\"14\" fill=\"\(accent)\" fill-opacity=\"0.82\"/><rect x=\"380\" y=\"1010\" width=\"280\" height=\"180\" rx=\"14\" fill=\"\(accentAlt)\" fill-opacity=\"0.78\"/><rect x=\"684\" y=\"1010\" width=\"296\" height=\"180\" rx=\"14\" fill=\"\(accent)\" fill-opacity=\"0.42\"/><text x=\"64\" y=\"1356\" fill=\"\(muted)\" font-family=\"ui-monospace,monospace\" font-size=\"20\">GravityBox · github.com/Enzoo404/gravitybox</text></svg>"
                 return ["ok": true, "width": 1080, "height": 1440, "svg": svg, "pages": [["width": 1080, "height": 1440, "svg": svg]]]
             case "maintenance_scan":
                 let reqRetention = intVal(payload, "retentionDays", fallback: 7)
@@ -11400,23 +11407,63 @@ import Cocoa
             // Open AnnualReportSheet as a standalone vertical 3:4 gallery window (detached from 880x580 main sheet bounds)
             let annualSheet = AnnualReportSheetController(app: assistant, availableYears: [2026], accountId: "all", environmentId: "all", initialYear: 2026)
             annualSheet.present(on: window); pump()
-            waitUntil(step: 0.01, description: "AnnualReportSheet preview SVGs to settle") {
-                !annualSheet.isLoadingPreview
+            waitUntil(step: 0.02, description: "AnnualReportSheet preview SVGs & WKWebView stage to settle") {
+                !annualSheet.isLoadingPreview && annualSheet.hasLoadedStageContent
             }
-            pump()
+            pump(0.12)
             check(window.activeSheetWindow == nil, "AnnualReportSheetController must open as standalone vertical window rather than host sheet")
             check(annualSheet.sheet.frame.height >= 620 && annualSheet.sheet.frame.height > annualSheet.sheet.frame.width, "Standalone vertical annual window (\(annualSheet.sheet.frame.size)) must expand vertically beyond 580pt host ceiling")
-            annualSheet.sheet.appearance = NSAppearance(named: .aqua)
+            func captureAnnualWithStageSnapshot(appearanceName: NSAppearance.Name, filename: String) throws {
+                annualSheet.sheet.appearance = NSAppearance(named: appearanceName)
+                guard let content = annualSheet.sheet.contentView else { return }
+                content.layoutSubtreeIfNeeded()
+                pump(0.08)
+                var stageImg: NSImage?
+                var done = false
+                annualSheet.captureStageSnapshot { img in
+                    stageImg = img
+                    done = true
+                }
+                let deadline = Date().addingTimeInterval(3.0)
+                while !done && Date() < deadline {
+                    RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+                }
+                check(done && stageImg != nil, "AnnualReportSheet WKWebView stage snapshot must complete non-nil for \(filename)")
+                var overlayView: NSImageView?
+                if let img = stageImg, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
+                    check(rep.pixelsWide >= 200 && rep.pixelsHigh >= 200, "Annual stage snapshot \(filename) must be >= 200x200 (got \(rep.pixelsWide)x\(rep.pixelsHigh))")
+                    var distinctColors = Set<UInt32>()
+                    for gy in 1...5 {
+                        for gx in 1...5 {
+                            let px = (rep.pixelsWide * gx) / 6
+                            let py = (rep.pixelsHigh * gy) / 6
+                            if let c = rep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB) {
+                                let key = (UInt32(c.redComponent * 31) << 10) | (UInt32(c.greenComponent * 31) << 5) | UInt32(c.blueComponent * 31)
+                                distinctColors.insert(key)
+                            }
+                        }
+                    }
+                    check(distinctColors.count >= 3, "Annual stage snapshot \(filename) must render non-blank poster pixels (distinct colors: \(distinctColors.count))")
+                    let stage = annualSheet.stageContainerForSnapshot
+                    let iv = NSImageView(frame: stage.bounds)
+                    iv.image = img
+                    iv.imageScaling = .scaleAxesIndependently
+                    iv.autoresizingMask = [.width, .height]
+                    stage.addSubview(iv)
+                    overlayView = iv
+                }
+                content.layoutSubtreeIfNeeded()
+                try capture(content, output.appendingPathComponent(filename))
+                overlayView?.removeFromSuperview()
+            }
             if let content = annualSheet.sheet.contentView {
                 content.layoutSubtreeIfNeeded()
                 let aTexts = allTextValues(content)
                 check(aTexts.contains("01 / 08") && aTexts.contains("导出…"), "Standalone vertical annual gallery must expose slide counter and Export…")
                 check(!aTexts.contains("完成") && !aTexts.contains("上一页") && !aTexts.contains("下一页"), "Minimal vertical gallery must omit permanent footer Done button and bulky text Prev/Next buttons")
                 check(!aTexts.contains("章节目录") && !aTexts.contains("海报样式"), "Standalone annual gallery must omit spoiler directory and permanent form")
-                try capture(content, output.appendingPathComponent("annual-report-light.png"))
-                annualSheet.sheet.appearance = NSAppearance(named: .darkAqua)
-                content.layoutSubtreeIfNeeded()
-                try capture(content, output.appendingPathComponent("annual-report-dark.png"))
+                try captureAnnualWithStageSnapshot(appearanceName: .aqua, filename: "annual-report-light.png")
+                try captureAnnualWithStageSnapshot(appearanceName: .darkAqua, filename: "annual-report-dark.png")
             }
             annualSheet.dismissSheet(); pump()
             check(!annualSheet.sheet.isVisible, "AnnualReportSheetController standalone window must close cleanly")

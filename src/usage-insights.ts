@@ -51,7 +51,9 @@ export interface InsightsPreloadedMeta {
   availableYears?: Iterable<number>;
   hasAnySshData?: boolean;
   priorActiveDates?: Iterable<string>;
+  preWindowPromptSessionKeys?: Iterable<string>;
   accountIdentityPairs?: Iterable<readonly [string, string]>;
+  accountIdentityPairsComplete?: boolean;
   quotaSnapshotCounts?: {
     totalSnapshotCount: number;
     filteredLowSampleCount: number;
@@ -266,6 +268,8 @@ export interface ModelMixEntry {
   tokens: number;
   requests: number;
   usd: number;
+  pricing_status?: 'full' | 'partial' | 'unpriced';
+  priced_token_pct?: number;
   share_pct: number;
   role_id: ModelRoleId;
   role_label: string;
@@ -929,6 +933,7 @@ export interface EventCacheAndCostMetrics {
   cache_read_saved_usd: number;
   cache_write_premium_usd: number;
   cache_saved_usd: number;
+  signed_cache_saved_usd?: number;
   input_usd: number;
   output_usd: number;
   cache_read_usd: number;
@@ -976,14 +981,17 @@ export function computeEventCacheMetrics(
     };
   }
   const { inputRate, outputRate, cachedRate, writeRate } = rates;
-  const readSaved =
-    Number.isFinite(cachedRate) && cachedTokens > 0 && inputRate > cachedRate
+  // D10: Preserve signed cache counterfactual differentials for both read premium (cached > input) and write discount (write < input)
+  const signedReadSaved =
+    Number.isFinite(cachedRate) && cachedTokens > 0
       ? (cachedTokens * (inputRate - cachedRate)) / 1_000_000
       : 0;
-  const writePremium =
-    cacheWriteTokens > 0 && Number.isFinite(writeRate) && writeRate > inputRate
-      ? (cacheWriteTokens * (writeRate - inputRate)) / 1_000_000
+  const signedWriteSaved =
+    cacheWriteTokens > 0 && Number.isFinite(writeRate)
+      ? (cacheWriteTokens * (inputRate - writeRate)) / 1_000_000
       : 0;
+  const grossPositiveSaved = Math.max(0, signedReadSaved) + Math.max(0, signedWriteSaved);
+  const grossNegativePremium = Math.max(0, -signedReadSaved) + Math.max(0, -signedWriteSaved);
   const rawInputUsd = Math.max(0, inputTokens) * Math.max(0, inputRate) / 1_000_000;
   const rawOutputUsd = Math.max(0, outputTokens) * Math.max(0, outputRate) / 1_000_000;
   const rawCacheReadUsd = Number.isFinite(cachedRate) ? Math.max(0, cachedTokens) * Math.max(0, cachedRate) / 1_000_000 : 0;
@@ -992,13 +1000,15 @@ export function computeEventCacheMetrics(
   const scale = typeof lockedUsd === 'number' && Number.isFinite(lockedUsd) && lockedUsd >= 0 && rawSum > 1e-12
     ? lockedUsd / rawSum
     : 1;
-  // E11: Keep cache read savings & write premium proportional to lockedUsd scaling so single-event net + saved === gross
-  const scaledReadSaved = readSaved * scale;
-  const scaledWritePremium = writePremium * scale;
+  // E11/D10: Keep savings & premium proportional to lockedUsd scaling so net + (readSaved - writePremium) === counterfactual gross
+  const scaledReadSaved = grossPositiveSaved * scale;
+  const scaledWritePremium = grossNegativePremium * scale;
+  const signedNetSaved = scaledReadSaved - scaledWritePremium;
   return {
     cache_read_saved_usd: scaledReadSaved,
     cache_write_premium_usd: scaledWritePremium,
-    cache_saved_usd: Math.max(0, scaledReadSaved - scaledWritePremium),
+    cache_saved_usd: Math.max(0, signedNetSaved),
+    signed_cache_saved_usd: signedNetSaved,
     input_usd: rawInputUsd * scale,
     output_usd: rawOutputUsd * scale,
     cache_read_usd: rawCacheReadUsd * scale,
@@ -1115,24 +1125,31 @@ export class LogTtftHistogram {
       if (lo === hi) return sorted[lo]!;
       return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (pos - lo);
     }
-    const targetRank = clampedQ * this._count;
+    // D15: Align histogram quantile rank definition with exact R-7 linear interpolation (pos = q * (N - 1))
+    // and interpolate across inter-bucket gaps using observed adjacent bucket endpoints.
+    const pos1 = 1 + clampedQ * (this._count - 1);
     let cum = 0;
+    let prevMax: number | null = null;
     for (let i = 0; i < LogTtftHistogram.BUCKET_COUNT; i++) {
       const c = this.buckets![i]!;
       if (c === 0) continue;
-      if (cum + c >= targetRank) {
-        const bMin = this.bucketMin![i]!;
-        const bMax = this.bucketMax![i]!;
-        const [fallbackLo, fallbackHi] = LogTtftHistogram.bucketBounds(i);
-        const lo = Number.isFinite(bMin) ? bMin : fallbackLo;
-        const hi = Number.isFinite(bMax) ? bMax : fallbackHi;
-        if (lo >= hi) return lo;
-        const frac = Math.max(0, Math.min(1, (targetRank - cum) / c));
+      const bMin = this.bucketMin![i]!;
+      const bMax = this.bucketMax![i]!;
+      const [fallbackLo, fallbackHi] = LogTtftHistogram.bucketBounds(i);
+      const lo = Number.isFinite(bMin) ? bMin : fallbackLo;
+      const hi = Number.isFinite(bMax) ? bMax : fallbackHi;
+      if (cum + c >= pos1) {
+        if (pos1 < cum + 1 && prevMax !== null) {
+          return prevMax + (lo - prevMax) * (pos1 - cum);
+        }
+        if (c <= 1 || lo >= hi) return lo;
+        const frac = Math.max(0, Math.min(1, (pos1 - (cum + 1)) / (c - 1)));
         return lo + (hi - lo) * frac;
       }
       cum += c;
+      prevMax = hi;
     }
-    return MAX_VALID_TTFT_SECONDS;
+    return prevMax ?? MAX_VALID_TTFT_SECONDS;
   }
 }
 
@@ -1163,10 +1180,17 @@ export function matchesInsightAccountFilter(
   if (filterAccountId === 'unattributed') {
     return !accountId && !accountEmailLower;
   }
-  if (filterAccountId && filterAccountId !== 'all' && accountId && accountId === filterAccountId) {
-    return true;
+  const isEmailFormFilter = Boolean(filterAccountId && filterAccountId !== 'all' && filterAccountId.includes('@'));
+  if (filterAccountId && filterAccountId !== 'all') {
+    if (accountId && accountId === filterAccountId) {
+      return true;
+    }
+    // D02: Explicit non-empty conflicting account_id must never be merged across accounts via shared email
+    if (accountId && !isEmailFormFilter) {
+      return false;
+    }
   }
-  const targetEmail = filterAccountEmailLower || (filterAccountId.includes('@') ? filterAccountId.toLowerCase() : '');
+  const targetEmail = filterAccountEmailLower || (isEmailFormFilter ? filterAccountId.toLowerCase() : '');
   if (targetEmail && accountEmailLower && accountEmailLower === targetEmail) {
     return true;
   }
@@ -1425,17 +1449,26 @@ export function allocateClosedCents(
 
 const PUBLIC_CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 const PUBLIC_EMAIL_LIKE_RE = /[^\s@]+@[^\s@]+/;
-const PUBLIC_PATH_LIKE_RE = /\\|^[/~]|(?:^|[\s:("'])(?:\/(?:Users|home|root|var|tmp|etc|opt|Volumes|private|Applications)\b|~\/|file:\/\/|[A-Za-z]:[\\/])|(?:^|[\s:(])\/[^\s/]+\/[^\s/]+/i;
+const PUBLIC_PATH_LIKE_RE = /\\|^[/~]|(?:^|[\s:("'])(?:\/(?:Users|home|root|var|tmp|etc|opt|Volumes|private|Applications)\b|~\/|file:\/\/|[A-Za-z]:[\\/])|(?:^|[\s:("'])[^\s/\\]+\/[^\s/\\]+/i;
+const PUBLIC_PRIVATE_HOST_RE = /\bssh:[^\s]+|\.(?:local|internal|corp|lan|home|test|invalid|localhost)\b/i;
 
 export function containsUnsafePublicPii(raw: string): boolean {
   if (!raw) return false;
-  return PUBLIC_CONTROL_CHAR_RE.test(raw) || PUBLIC_EMAIL_LIKE_RE.test(raw) || PUBLIC_PATH_LIKE_RE.test(raw);
+  return (
+    PUBLIC_CONTROL_CHAR_RE.test(raw) ||
+    PUBLIC_EMAIL_LIKE_RE.test(raw) ||
+    PUBLIC_PATH_LIKE_RE.test(raw) ||
+    PUBLIC_PRIVATE_HOST_RE.test(raw)
+  );
 }
+
+const RESERVED_MODEL_KEYS = new Set(['__other__', '__proto__', 'constructor', 'prototype']);
 
 export function sanitizePublicModelId(baseModel: string): string {
   const clean = String(baseModel ?? '').trim();
   if (!clean) return CANONICAL_UNKNOWN_MODEL;
-  if (!containsUnsafePublicPii(clean)) return clean;
+  // D21: Escape reserved prototype / summary bucket keys so real model IDs never collide with __other__ or Object.prototype
+  if (!containsUnsafePublicPii(clean) && !RESERVED_MODEL_KEYS.has(clean)) return clean;
   return `redacted:${createHash('sha256').update(clean).digest('hex').slice(0, 12)}`;
 }
 
@@ -1471,7 +1504,7 @@ export function sanitizePublicFilterAccountId(raw: string): string {
 export function sanitizePublicFilterEnvironmentId(raw: string): string {
   const clean = String(raw ?? '').trim();
   if (!clean || clean === 'all' || clean === 'local' || clean === 'ssh') return clean || 'all';
-  if (!containsUnsafePublicPii(clean)) return clean;
+  // D03: Always hash concrete environment identifiers (e.g. ssh:<host>) in public report payloads
   return `env:${createHash('sha256').update(clean.toLowerCase()).digest('hex').slice(0, 12)}`;
 }
 
@@ -1603,26 +1636,70 @@ function windowPriority(w: QuotaCycleWindowKind): number {
 
 /** Largest Remainder Method closure so shares of a non-empty bucket sum to exactly 100.0% at 0.1% precision. */
 function allocateClosedSharesTenths(entries: Array<{ key: string; value: number }>): Record<string, number> {
-  const total = entries.reduce((acc, e) => acc + Math.max(0, e.value), 0);
-  if (total <= 0) return {};
-  const scaled = entries
-    .filter(e => e.value > 0)
-    .map(e => {
-      const exact = (e.value / total) * 1000;
-      const floor = Math.floor(exact);
-      return { key: e.key, floor, rem: exact - floor };
-    });
+  // D21: Aggregate duplicate keys via Map and build null-prototype output so keys like __proto__ never drop or collide
+  const merged = new Map<string, number>();
+  let total = 0;
+  for (const e of entries) {
+    const v = Math.max(0, e.value);
+    if (v <= 0) continue;
+    merged.set(e.key, (merged.get(e.key) ?? 0) + v);
+    total += v;
+  }
+  if (total <= 0) return Object.create(null) as Record<string, number>;
+  const scaled = [...merged.entries()].map(([key, value]) => {
+    const exact = (value / total) * 1000;
+    const floor = Math.floor(exact);
+    return { key, floor, rem: exact - floor };
+  });
   let remainder = 1000 - scaled.reduce((acc, item) => acc + item.floor, 0);
   const byRem = [...scaled].sort((a, b) => b.rem - a.rem || a.key.localeCompare(b.key));
   for (let i = 0; i < byRem.length && remainder > 0; i++) {
     byRem[i]!.floor += 1;
     remainder -= 1;
   }
-  const out: Record<string, number> = {};
+  const out = Object.create(null) as Record<string, number>;
   for (const item of scaled) {
     out[item.key] = item.floor / 10;
   }
   return out;
+}
+
+/** D21: Lock cached_share_pct to exact rounded hit_rate_pct while closing write + uncached to exactly 100.0%. */
+function allocateClosedCacheBreakdownTenths(
+  cached: number,
+  cacheWrite: number,
+  uncachedInput: number,
+  prompt: number,
+): { cachedPct: number; writePct: number; uncachedPct: number } {
+  if (prompt <= 0) return { cachedPct: 0, writePct: 0, uncachedPct: 0 };
+  const hitTenths = Math.max(0, Math.min(1000, Math.round((cached / prompt) * 1000)));
+  const remTenths = Math.max(0, 1000 - hitTenths);
+  const wVal = Math.max(0, cacheWrite);
+  const uVal = Math.max(0, uncachedInput);
+  const remTotal = wVal + uVal;
+  if (remTenths === 0 || remTotal <= 0) {
+    return { cachedPct: hitTenths / 10, writePct: 0, uncachedPct: remTenths / 10 };
+  }
+  const exactW = (wVal / remTotal) * remTenths;
+  const exactU = (uVal / remTotal) * remTenths;
+  let floorW = Math.floor(exactW);
+  let floorU = Math.floor(exactU);
+  let left = remTenths - floorW - floorU;
+  const remW = exactW - floorW;
+  const remU = exactU - floorU;
+  while (left > 0) {
+    if (remW >= remU) {
+      floorW += 1;
+    } else {
+      floorU += 1;
+    }
+    left -= 1;
+  }
+  return {
+    cachedPct: hitTenths / 10,
+    writePct: floorW / 10,
+    uncachedPct: floorU / 10,
+  };
 }
 
 function ramp(val: number, low: number, high: number): number {
@@ -1661,6 +1738,7 @@ interface InternalComputeBucket {
 interface InternalModelTotals {
   tokens: number;
   pricedTokens: number;
+  pricedRequests: number;
   outputTokens: number;
   requests: number;
   promptRequests: number;
@@ -1729,6 +1807,12 @@ interface InternalMonthlyEvo {
 }
 
 const MAX_STORED_EVENTS_PER_SESSION = 8192;
+const MAX_TOTAL_STORED_SESSION_EVENTS = 100_000;
+
+interface IndexedMatcherBucket {
+  matchers: ActiveCycleMatcher[];
+  prefixMaxPeak: number[];
+}
 
 /**
  * 单趟流式洞察聚合器：可在 Worker 线程内以 O(buckets + sessions) 低内存完成超大账本聚合。
@@ -1826,7 +1910,11 @@ export class InsightsAccumulator {
   // Order-independent late-night (23:00-04:59) & early-bird (05:00-07:59) tracking
   private readonly dayHourMask = new Map<string, number>();
   private readonly dayLateDirectCandidates = new Map<string, { offsetMin: number; time: string; date: string; model: string }>();
-  private readonly dayHour4Candidates = new Map<string, { offsetMin: number; minOfDay: number; time: string; date: string; model: string }>();
+  // D18: Retain both earliest (for early-bird) and latest (for late-night continuity) candidates in the 04:00 hour
+  private readonly dayHour4Candidates = new Map<string, {
+    latest: { offsetMin: number; minOfDay: number; time: string; date: string; model: string };
+    earliest: { offsetMin: number; minOfDay: number; time: string; date: string; model: string };
+  }>();
   private readonly dayEarlyMorningCandidates = new Map<string, { minOfDay: number; time: string; date: string; model: string }>();
 
   // Global velocity & TTFT
@@ -1849,6 +1937,8 @@ export class InsightsAccumulator {
 
   // Sessions & multi-host footprint
   private readonly sessions = new Map<string, InternalSession>();
+  private readonly preWindowPromptSessionKeys = new Set<string>();
+  private totalStoredSessionEvents = 0;
   private readonly emailToAccountIds = new Map<string, Set<string>>();
   private untrackedSessionRequests = 0;
   private localTokens = 0;
@@ -1858,15 +1948,16 @@ export class InsightsAccumulator {
   private readonly sshHostIds = new Set<string>();
   private readonly sshModelTokens = new Map<string, number>();
 
-  // Quota cycle matchers (bucketed by account + time bounding box for O(E log S))
+  // Quota cycle matchers (bucketed by account + sorted by cycle_start_sec with prefix-max peak for O(E log S))
   private readonly quotaEmailToIds = new Map<string, Set<string>>();
   private readonly quotaIdToEmails = new Map<string, Set<string>>();
   private readonly quotaIdentityConflictEmails = new Set<string>();
   private readonly quotaIdentityConflictIds = new Set<string>();
   private cycleMatchers: ActiveCycleMatcher[] = [];
-  private readonly matchersByEmail = new Map<string, ActiveCycleMatcher[]>();
-  private readonly matchersByAccountId = new Map<string, ActiveCycleMatcher[]>();
+  private readonly matchersByEmail = new Map<string, IndexedMatcherBucket>();
+  private readonly matchersByAccountId = new Map<string, IndexedMatcherBucket>();
   private readonly hasIncompleteIdentitySnapshots: boolean = false;
+  private readonly incompleteMatchers: ActiveCycleMatcher[] = [];
   private readonly deferredQuotaEvents: Array<{
     timestamp: number;
     model: string;
@@ -1925,6 +2016,11 @@ export class InsightsAccumulator {
         if (d) this.allFilteredDates.add(d);
       }
     }
+    if (preloadedMeta?.preWindowPromptSessionKeys) {
+      for (const sk of preloadedMeta.preWindowPromptSessionKeys) {
+        if (sk) this.preWindowPromptSessionKeys.add(sk);
+      }
+    }
     if (preloadedMeta?.accountIdentityPairs) {
       for (const [aid, aem] of preloadedMeta.accountIdentityPairs) {
         this.observeQuotaIdentityPair(aid, aem);
@@ -1962,7 +2058,12 @@ export class InsightsAccumulator {
       if (snap.peak_observed_at > snap.cycle_reset_sec + 60 || snap.peak_observed_at < snap.cycle_start_sec - 180) {
         continue;
       }
-      if (this.startSec !== null && snap.cycle_reset_sec < this.startSec) continue;
+      // D06: Exclude snapshots whose observed peak or first observation occurred at or after the report as-of cutoff
+      if (snap.first_observed_at >= this.effectiveEndExclusiveSec || snap.peak_observed_at >= this.effectiveEndExclusiveSec) {
+        continue;
+      }
+      // D08: Half-open window [startSec, effectiveEndExclusiveSec) excludes cycles that already reset exactly at startSec
+      if (this.startSec !== null && snap.cycle_reset_sec <= this.startSec) continue;
       if (snap.cycle_start_sec >= this.effectiveEndExclusiveSec) continue;
       this.observeQuotaIdentityPair(snap.account_id, snap.account_email_lower);
       filteredSnaps.push(snap);
@@ -1981,9 +2082,6 @@ export class InsightsAccumulator {
         continue;
       }
       const resolved = this.resolveCanonicalQuotaAccount(snap.account_id, snap.account_email_lower);
-      if (!resolved.canonicalId || !resolved.canonicalEmail) {
-        incompleteIdentity = true;
-      }
       const matcher: ActiveCycleMatcher = {
         snapshot: snap,
         accountId: resolved.canonicalId,
@@ -2000,6 +2098,14 @@ export class InsightsAccumulator {
         hasUnpriced: false,
         hasPriced: false,
       };
+      if (!resolved.canonicalId || !resolved.canonicalEmail) {
+        // D23: When event_index already preloaded complete identity pairs up to asOfExclusiveSec,
+        // streaming events cannot uncover new 1:1 mappings, so avoid buffering into deferredQuotaEvents.
+        if (!preloadedMeta?.accountIdentityPairsComplete) {
+          incompleteIdentity = true;
+          this.incompleteMatchers.push(matcher);
+        }
+      }
       this.cycleMatchers.push(matcher);
       if (snap.cycle_start_sec < this.minCycleStartSec) this.minCycleStartSec = snap.cycle_start_sec;
       if (snap.peak_observed_at > this.maxCyclePeakSec) this.maxCyclePeakSec = snap.peak_observed_at;
@@ -2062,17 +2168,38 @@ export class InsightsAccumulator {
   private rebuildQuotaMatcherIndexes(): void {
     this.matchersByEmail.clear();
     this.matchersByAccountId.clear();
+    const rawByEmail = new Map<string, ActiveCycleMatcher[]>();
+    const rawById = new Map<string, ActiveCycleMatcher[]>();
     for (const matcher of this.cycleMatchers) {
-      if (matcher.accountEmailLower) {
-        const list = this.matchersByEmail.get(matcher.accountEmailLower) ?? [];
+      // D02: Do not index matchers by a conflicting email (shared across multiple distinct non-empty account IDs)
+      if (matcher.accountEmailLower && !this.quotaIdentityConflictEmails.has(matcher.accountEmailLower)) {
+        const list = rawByEmail.get(matcher.accountEmailLower) ?? [];
         list.push(matcher);
-        this.matchersByEmail.set(matcher.accountEmailLower, list);
+        rawByEmail.set(matcher.accountEmailLower, list);
       }
       if (matcher.accountId) {
-        const list = this.matchersByAccountId.get(matcher.accountId) ?? [];
+        const list = rawById.get(matcher.accountId) ?? [];
         list.push(matcher);
-        this.matchersByAccountId.set(matcher.accountId, list);
+        rawById.set(matcher.accountId, list);
       }
+    }
+    // D23: Sort per-account matchers by cycle_start_sec ASC and build prefixMaxPeak for O(log S) lookup + early break
+    const buildBucket = (list: ActiveCycleMatcher[]): IndexedMatcherBucket => {
+      list.sort((a, b) => a.snapshot.cycle_start_sec - b.snapshot.cycle_start_sec || a.snapshot.cycle_reset_sec - b.snapshot.cycle_reset_sec);
+      const prefixMaxPeak = new Array<number>(list.length);
+      let runningMax = Number.NEGATIVE_INFINITY;
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i]!.snapshot.peak_observed_at;
+        if (p > runningMax) runningMax = p;
+        prefixMaxPeak[i] = runningMax;
+      }
+      return { matchers: list, prefixMaxPeak };
+    };
+    for (const [k, list] of rawByEmail.entries()) {
+      this.matchersByEmail.set(k, buildBucket(list));
+    }
+    for (const [k, list] of rawById.entries()) {
+      this.matchersByAccountId.set(k, buildBucket(list));
     }
   }
 
@@ -2095,14 +2222,21 @@ export class InsightsAccumulator {
           snap.cycle_start_sec < prev.cycle_reset_sec &&
           Math.abs(snap.cycle_start_sec - prev.cycle_start_sec) <= gapThreshold * 2
         ) {
-          const preferNew = snap.max_used_pct > prev.max_used_pct ||
+          const preferNewPeak = snap.max_used_pct > prev.max_used_pct ||
             (snap.max_used_pct === prev.max_used_pct && snap.last_observed_at >= prev.last_observed_at);
+          // D08: Keep lifecycle window (cycle_reset_sec / latest_remaining_pct) from the latest credible observation,
+          // independent of which fragment recorded the peak consumption.
+          const useNewLifecycle = snap.last_observed_at > prev.last_observed_at ||
+            (snap.last_observed_at === prev.last_observed_at && snap.cycle_reset_sec >= prev.cycle_reset_sec);
+          const lifecycle = useNewLifecycle ? snap : prev;
           out[i] = {
-            ...(preferNew ? snap : prev),
-            account_id: (preferNew ? snap.account_id : prev.account_id) || prev.account_id || snap.account_id,
-            account_email: (preferNew ? snap.account_email : prev.account_email) || prev.account_email || snap.account_email,
-            account_email_lower: (preferNew ? snap.account_email_lower : prev.account_email_lower) || prev.account_email_lower || snap.account_email_lower,
+            ...(preferNewPeak ? snap : prev),
+            account_id: (preferNewPeak ? snap.account_id : prev.account_id) || prev.account_id || snap.account_id,
+            account_email: (preferNewPeak ? snap.account_email : prev.account_email) || prev.account_email || snap.account_email,
+            account_email_lower: (preferNewPeak ? snap.account_email_lower : prev.account_email_lower) || prev.account_email_lower || snap.account_email_lower,
             cycle_start_sec: Math.min(prev.cycle_start_sec, snap.cycle_start_sec),
+            cycle_reset_sec: Math.max(lifecycle.cycle_reset_sec, Math.min(prev.cycle_reset_sec, snap.cycle_reset_sec)),
+            latest_remaining_pct: lifecycle.latest_remaining_pct,
             first_observed_at: Math.min(prev.first_observed_at, snap.first_observed_at),
             last_observed_at: Math.max(prev.last_observed_at, snap.last_observed_at),
             peak_observed_at: snap.min_remaining_pct < prev.min_remaining_pct
@@ -2152,12 +2286,41 @@ export class InsightsAccumulator {
     };
     const bestByPoolWindow = new Map<string, CandidateChoice>();
 
-    const inspectList = (list: ActiveCycleMatcher[] | undefined) => {
-      if (!list) return;
-      for (const matcher of list) {
+    const inspectList = (bucket: IndexedMatcherBucket | undefined) => {
+      if (!bucket || bucket.matchers.length === 0) return;
+      const { matchers, prefixMaxPeak } = bucket;
+      // D23: Binary search rightmost matcher where cycle_start_sec - 60 <= ev.timestamp, then scan backward until prefixMaxPeak < reqStartSec
+      let lo = 0;
+      let hi = matchers.length - 1;
+      let right = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        if (matchers[mid]!.snapshot.cycle_start_sec - 60 <= ev.timestamp) {
+          right = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      for (let i = right; i >= 0; i--) {
+        if (prefixMaxPeak[i]! < reqStartSec) break;
+        const matcher = matchers[i]!;
         if (seenMatchers) {
           if (seenMatchers.has(matcher)) continue;
           seenMatchers.add(matcher);
+        }
+        // D02: Never cross-attribute events when explicit account IDs conflict or email identity is ambiguous
+        if (matcher.accountId && resolved.canonicalId) {
+          if (matcher.accountId !== resolved.canonicalId) continue;
+        } else if (matcher.accountScopeKey !== resolved.scopeKey) {
+          if (
+            !matcher.accountEmailLower ||
+            !resolved.canonicalEmail ||
+            matcher.accountEmailLower !== resolved.canonicalEmail ||
+            this.quotaIdentityConflictEmails.has(resolved.canonicalEmail)
+          ) {
+            continue;
+          }
         }
         const snap = matcher.snapshot;
         if (ev.timestamp < snap.cycle_start_sec - 60 || reqStartSec > snap.peak_observed_at) continue;
@@ -2308,7 +2471,21 @@ export class InsightsAccumulator {
         writePremium: evWritePremium,
       };
       if (this.hasIncompleteIdentitySnapshots) {
-        this.deferredQuotaEvents.push(quotaPayload);
+        // D23: Only buffer events that could plausibly match an incomplete-identity snapshot (avoid O(N) buffering of unrelated accounts)
+        const evId = ev.account_id.trim();
+        const evEm = ev.account_email_lower.trim().toLowerCase();
+        const mayMatchIncomplete = this.incompleteMatchers.some(m => {
+          const snap = m.snapshot;
+          if (ev.timestamp < snap.cycle_start_sec - 60 || ev.timestamp > snap.cycle_reset_sec) return false;
+          if (m.accountId && evId && m.accountId !== evId) return false;
+          if (m.accountEmailLower && evEm && m.accountEmailLower !== evEm) return false;
+          return true;
+        });
+        if (mayMatchIncomplete) {
+          this.deferredQuotaEvents.push(quotaPayload);
+        } else {
+          this.attributeEventToQuotaMatchers(quotaPayload);
+        }
       } else {
         this.attributeEventToQuotaMatchers(quotaPayload);
       }
@@ -2331,6 +2508,13 @@ export class InsightsAccumulator {
       // E09: Preserve previous-night 22:00-23:59 continuity bitmask for day-1 04:00-04:59 late-night detection
       if (ev.timestamp >= this.startSec - 7200) {
         this.dayHourMask.set(dt.dayKey, (this.dayHourMask.get(dt.dayKey) ?? 0) | (1 << dt.hour));
+      }
+      // D14: Record pre-window prompt-bearing sessions (within the same account+env filter) so continuation
+      // prompts inside the window are counted as warm rather than cold starts.
+      const prePromptTokens = ev.input_tokens + ev.cached_tokens + ev.cache_write_tokens;
+      if (prePromptTokens > 0) {
+        const preSk = resolveScopedSessionKey(ev);
+        if (preSk) this.preWindowPromptSessionKeys.add(preSk);
       }
       return;
     }
@@ -2505,9 +2689,17 @@ export class InsightsAccumulator {
       }
     } else if (hour === 4) {
       const offsetMin = ((hour - 5 + 24) % 24) * 60 + dt.minute;
+      const entry = { offsetMin, minOfDay, time: hhmm, date: dt.dayKey, model: baseModel };
       const prev = this.dayHour4Candidates.get(dt.dayKey);
-      if (!prev || offsetMin > prev.offsetMin || (offsetMin === prev.offsetMin && baseModel.localeCompare(prev.model) < 0)) {
-        this.dayHour4Candidates.set(dt.dayKey, { offsetMin, minOfDay, time: hhmm, date: dt.dayKey, model: baseModel });
+      if (!prev) {
+        this.dayHour4Candidates.set(dt.dayKey, { latest: entry, earliest: entry });
+      } else {
+        if (offsetMin > prev.latest.offsetMin || (offsetMin === prev.latest.offsetMin && baseModel.localeCompare(prev.latest.model) < 0)) {
+          prev.latest = entry;
+        }
+        if (minOfDay < prev.earliest.minOfDay || (minOfDay === prev.earliest.minOfDay && baseModel.localeCompare(prev.earliest.model) < 0)) {
+          prev.earliest = entry;
+        }
       }
     } else if (EARLY_BIRD_HOURS.has(hour)) {
       const prev = this.dayEarlyMorningCandidates.get(dt.dayKey);
@@ -2522,6 +2714,7 @@ export class InsightsAccumulator {
       mRow = {
         tokens: 0,
         pricedTokens: 0,
+        pricedRequests: 0,
         outputTokens: 0,
         requests: 0,
         promptRequests: 0,
@@ -2542,7 +2735,10 @@ export class InsightsAccumulator {
       this.modelTotals.set(baseModel, mRow);
     }
     mRow.tokens += ev.total_tokens;
-    if (ev.priced) mRow.pricedTokens += ev.total_tokens;
+    if (ev.priced) {
+      mRow.pricedTokens += ev.total_tokens;
+      mRow.pricedRequests += 1;
+    }
     mRow.outputTokens += ev.output_tokens;
     mRow.requests += 1;
     if (promptTokens > 0) mRow.promptRequests += 1;
@@ -2688,8 +2884,12 @@ export class InsightsAccumulator {
       if (ev.timestamp > sess.lastTs) sess.lastTs = ev.timestamp;
       sess.modelTokens.set(baseModel, (sess.modelTokens.get(baseModel) ?? 0) + ev.total_tokens);
       if (!sess.eventsTruncated) {
-        if (sess.events.length < MAX_STORED_EVENTS_PER_SESSION) {
-          const hasGen = typeof ev.generation_index === 'number' && Number.isFinite(ev.generation_index);
+        if (
+          sess.events.length < MAX_STORED_EVENTS_PER_SESSION &&
+          this.totalStoredSessionEvents < MAX_TOTAL_STORED_SESSION_EVENTS
+        ) {
+          // D13: Unify non-negative safe-integer generation_index check with event_index projection
+          const hasGen = typeof ev.generation_index === 'number' && Number.isSafeInteger(ev.generation_index) && ev.generation_index >= 0;
           sess.events.push({
             ts: ev.timestamp,
             gen: hasGen ? ev.generation_index! : 0,
@@ -2701,8 +2901,10 @@ export class InsightsAccumulator {
             cachedTokens: ev.cached_tokens,
             cacheWriteTokens: ev.cache_write_tokens,
           });
+          this.totalStoredSessionEvents += 1;
         } else {
-          // D17: Exceeded per-session retention limit; mark truncated and discard partial prefix so sequence stats remain order-independent
+          // D17/D23: Exceeded per-session or global retention budget; discard partial prefix so sequence stats remain order-independent
+          this.totalStoredSessionEvents = Math.max(0, this.totalStoredSessionEvents - sess.events.length);
           sess.eventsTruncated = true;
           sess.events.length = 0;
         }
@@ -2760,6 +2962,9 @@ export class InsightsAccumulator {
       }
     }
     for (const { fromKey, targetKey, soleId, fromSess } of toMerge) {
+      if (this.preWindowPromptSessionKeys.has(fromKey)) {
+        this.preWindowPromptSessionKeys.add(targetKey);
+      }
       this.sessions.delete(fromKey);
       const existing = this.sessions.get(targetKey);
       if (!existing) {
@@ -2840,28 +3045,55 @@ export class InsightsAccumulator {
         continue;
       }
 
+      // D13: Strict weak ordering comparator (transitive across same-second cross-source events)
       const ordered = sess.events.length > 1
         ? [...sess.events].sort((a, b) =>
             a.ts - b.ts ||
-            (a.hasGen && b.hasGen && a.sourceId === b.sourceId ? a.gen - b.gen : 0) ||
+            a.sourceId.localeCompare(b.sourceId) ||
+            (Number(a.hasGen) - Number(b.hasGen)) ||
+            (a.hasGen && b.hasGen ? a.gen - b.gen : 0) ||
             a.model.localeCompare(b.model) ||
             a.promptTokens - b.promptTokens ||
             a.cachedTokens - b.cachedTokens,
           )
         : sess.events;
 
-      let seenPromptRequest = false;
+      // D14: If this session already had a prompt-bearing request before the report window started,
+      // treat the first in-window prompt as a warm continuation rather than a cold start.
+      let seenPromptRequest = this.preWindowPromptSessionKeys.has(sess.key);
+      // D13: If earliest timestamp contains multiple prompt-bearing events whose relative order cannot be established
+      // (cross-source same-second or missing generation_index), exclude that ambiguous initial tie group from cold/warm tally.
+      let ambiguousInitialPromptTs: number | null = null;
+      if (!seenPromptRequest) {
+        const firstPromptEv = ordered.find(e => e.promptTokens > 0);
+        if (firstPromptEv) {
+          const sameTsPrompts = ordered.filter(e => e.ts === firstPromptEv.ts && e.promptTokens > 0);
+          if (sameTsPrompts.length > 1) {
+            const firstSrc = sameTsPrompts[0]!.sourceId;
+            const strictlySortable = sameTsPrompts.every((e, idx) =>
+              e.sourceId === firstSrc && e.hasGen && (idx === 0 || e.gen > sameTsPrompts[idx - 1]!.gen),
+            );
+            if (!strictlySortable) {
+              ambiguousInitialPromptTs = firstPromptEv.ts;
+            }
+          }
+        }
+      }
       for (let i = 0; i < ordered.length; i++) {
         const cur = ordered[i]!;
-        // D19: Cold start is the FIRST request in the session that actually has promptTokens > 0
+        // D19/D13/D14: Cold start is the FIRST strictly ordered request in the session that has promptTokens > 0
         if (cur.promptTokens > 0) {
-          orderedPromptRequests += 1;
-          if (!seenPromptRequest) {
+          if (ambiguousInitialPromptTs !== null && cur.ts === ambiguousInitialPromptTs) {
             seenPromptRequest = true;
-            coldStartRequests += 1;
           } else {
-            warmPrompt += cur.promptTokens;
-            warmCached += cur.cachedTokens;
+            orderedPromptRequests += 1;
+            if (!seenPromptRequest) {
+              seenPromptRequest = true;
+              coldStartRequests += 1;
+            } else {
+              warmPrompt += cur.promptTokens;
+              warmCached += cur.cachedTokens;
+            }
           }
         }
         if (i > 0) {
@@ -3427,15 +3659,20 @@ export class InsightsAccumulator {
       summaryLine = primary.summary_line;
       badge = primary.badge;
       metrics = primary.metrics;
-      narrative.push(
-        this.t('insights.quota_value.narrative_avg', {
-          pool: primary.pool_display_name,
-          window: this.formatWindowKind(primary.window_kind),
-          tier: primary.subscription_tier,
-          count: primary.priced_complete_count > 0 ? primary.priced_complete_count : primary.points.length,
-          avg: headlineValue,
-        }),
-      );
+      // D08: Only emit historical "averaged across N valid cycles" narrative when >=2 settled priced cycles exist
+      if (primary.priced_complete_count >= 2 && primary.weighted_avg_implied_full_usd !== null) {
+        narrative.push(
+          this.t('insights.quota_value.narrative_avg', {
+            pool: primary.pool_display_name,
+            window: this.formatWindowKind(primary.window_kind),
+            tier: primary.subscription_tier,
+            count: primary.priced_complete_count,
+            avg: headlineValue,
+          }),
+        );
+      } else {
+        narrative.push(primary.takeaway || primary.summary_line);
+      }
       if (primary.high_cache_dip_note) {
         narrative.push(primary.high_cache_dip_note);
       }
@@ -3612,18 +3849,57 @@ export class InsightsAccumulator {
 
     const totalNetSavedRaw = this.totalCacheReadSavedUsd - this.totalCacheWritePremiumUsd;
     const totalGrossRaw = Math.max(0, this.totalUsd + totalNetSavedRaw);
+    // D11: Allocate fundamental non-negative components (net, readSaved, writePremium) in integer cents first,
+    // then derive saved = readSaved - writePremium and gross = net + saved so every bucket and total strictly close
+    // both horizontally and vertically without cross-bucket sign inversion.
     const totalNetCents = Math.round(this.totalUsd * 100);
-    const totalGrossCents = Math.round(totalGrossRaw * 100);
-    const totalSavedCents = totalGrossCents - totalNetCents;
+    const totalReadSavedCents = Math.max(0, Math.round(this.totalCacheReadSavedUsd * 100));
+    let totalWritePremCents = Math.max(0, Math.round(this.totalCacheWritePremiumUsd * 100));
+    if (totalNetCents + totalReadSavedCents - totalWritePremCents < 0) {
+      totalWritePremCents = totalNetCents + totalReadSavedCents;
+    }
+    const totalSavedCents = totalReadSavedCents - totalWritePremCents;
+    const totalGrossCents = totalNetCents + totalSavedCents;
 
     const netCentsByBucket = allocateClosedCents(
       bucketComputedMeta.map(x => ({ key: x.b.key, rawUsd: x.netRaw })),
       totalNetCents,
     );
-    const grossCentsByBucket = allocateClosedCents(
-      bucketComputedMeta.map(x => ({ key: x.b.key, rawUsd: x.grossRaw })),
-      totalGrossCents,
+    const readSavedCentsByBucket = allocateClosedCents(
+      bucketComputedMeta.map(x => ({
+        key: x.b.key,
+        rawUsd: x.pricingStatus === 'unpriced' || x.pricingStatus === 'empty' ? 0 : x.b.cacheReadSavedUsd,
+      })),
+      totalReadSavedCents,
     );
+    const writePremCentsByBucket = allocateClosedCents(
+      bucketComputedMeta.map(x => ({
+        key: x.b.key,
+        rawUsd: x.pricingStatus === 'unpriced' || x.pricingStatus === 'empty' ? 0 : x.b.cacheWritePremiumUsd,
+      })),
+      totalWritePremCents,
+    );
+    // Guard against isolated -1¢ bucket gross under rounding edge cases by shifting writePrem cent to a surplus bucket
+    for (const x of bucketComputedMeta) {
+      const k = x.b.key;
+      const uC = netCentsByBucket.get(k) ?? 0;
+      const rC = readSavedCentsByBucket.get(k) ?? 0;
+      let wC = writePremCentsByBucket.get(k) ?? 0;
+      while (uC + rC - wC < 0 && wC > 0) {
+        const donor = bucketComputedMeta.find(other => {
+          if (other.b.key === k || other.pricingStatus === 'unpriced' || other.pricingStatus === 'empty') return false;
+          if (other.b.cacheWritePremiumUsd <= 0) return false;
+          const ou = netCentsByBucket.get(other.b.key) ?? 0;
+          const or = readSavedCentsByBucket.get(other.b.key) ?? 0;
+          const ow = writePremCentsByBucket.get(other.b.key) ?? 0;
+          return ou + or - (ow + 1) >= 0;
+        });
+        if (!donor) break;
+        wC -= 1;
+        writePremCentsByBucket.set(k, wC);
+        writePremCentsByBucket.set(donor.b.key, (writePremCentsByBucket.get(donor.b.key) ?? 0) + 1);
+      }
+    }
     const fromCents = (c: number) => {
       const v = c / 100;
       return Object.is(v, -0) ? 0 : v;
@@ -3631,8 +3907,10 @@ export class InsightsAccumulator {
 
     const buckets: ComputeValueBucket[] = bucketComputedMeta.map(({ b, pricingStatus, savePct }) => {
       const usdCents = netCentsByBucket.get(b.key) ?? 0;
-      const grossCents = grossCentsByBucket.get(b.key) ?? 0;
-      const savedCents = grossCents - usdCents;
+      const readCents = readSavedCentsByBucket.get(b.key) ?? 0;
+      const writeCents = writePremCentsByBucket.get(b.key) ?? 0;
+      const savedCents = readCents - writeCents;
+      const grossCents = usdCents + savedCents;
       return {
         key: b.key,
         label: b.label,
@@ -3645,8 +3923,8 @@ export class InsightsAccumulator {
         priced_requests: b.pricedRequests,
         priced_tokens: b.pricedTokens,
         pricing_status: pricingStatus,
-        cache_read_saved_usd: round2(b.cacheReadSavedUsd),
-        cache_write_premium_usd: round2(b.cacheWritePremiumUsd),
+        cache_read_saved_usd: fromCents(readCents),
+        cache_write_premium_usd: fromCents(writeCents),
       };
     });
 
@@ -3664,15 +3942,21 @@ export class InsightsAccumulator {
       ? round2(this.totalUsd / (this.pricedTokens / 1_000_000))
       : null;
 
+    // D11: Select peak bucket using unrounded raw USD so micro-amount ordering follows true spend
     let peak: ComputeValueBucket | null = null;
+    let peakRawUsd = 0;
     if (pricingCoverage !== 'unpriced') {
-      for (const b of buckets) {
-        if (b.usd > 0 && (!peak || b.usd > peak.usd)) peak = b;
+      for (let i = 0; i < buckets.length; i++) {
+        const b = buckets[i]!;
+        const rawUsd = bucketComputedMeta[i]!.netRaw;
+        if (rawUsd > 0 && (!peak || rawUsd > peakRawUsd)) {
+          peak = b;
+          peakRawUsd = rawUsd;
+        }
       }
     }
 
-    // E05: Close 4-part cost breakdown cents strictly to total_usd (when all events carry breakdown)
-    // and ensure read_saved - write_premium === net_cache_saved without negative clamping drift.
+    // E05/D11: Close 4-part cost breakdown cents strictly to total_usd and tie read/write cents to bucket totals
     const rawBreakdownSum = this.totalOutputUsd + this.totalInputUsd + this.totalCacheWriteUsd + this.totalCacheReadUsd;
     const targetPartCents = Math.abs(rawBreakdownSum - this.totalUsd) < 1e-6
       ? totalNetCents
@@ -3686,19 +3970,13 @@ export class InsightsAccumulator {
       ],
       targetPartCents,
     );
-    let writePremCents = Math.max(0, Math.round(this.totalCacheWritePremiumUsd * 100));
-    let readSavedCents = totalSavedCents + writePremCents;
-    if (readSavedCents < 0) {
-      readSavedCents = 0;
-      writePremCents = -totalSavedCents;
-    }
     const costBreakdown: ComputeCostBreakdown = {
       output_usd: fromCents(partCents.get('1_output') ?? 0),
       input_usd: fromCents(partCents.get('2_input') ?? 0),
       cache_write_usd: fromCents(partCents.get('3_cache_write') ?? 0),
       cache_read_usd: fromCents(partCents.get('4_cache_read') ?? 0),
-      cache_read_gross_saved_usd: fromCents(readSavedCents),
-      cache_write_premium_usd: fromCents(writePremCents),
+      cache_read_gross_saved_usd: fromCents(totalReadSavedCents),
+      cache_write_premium_usd: fromCents(totalWritePremCents),
       net_cache_saved_usd: totalSaved,
       has_breakdown: this.hasAnyCostBreakdown,
     };
@@ -3971,12 +4249,20 @@ export class InsightsAccumulator {
         ? round1((stats.effortDeep / stats.requests) * 100)
         : null;
       const effortProfile: ModelEffortProfile = stats.requests > 0
-        ? {
-            deep_pct: round1((stats.effortDeep / stats.requests) * 100),
-            medium_pct: round1((stats.effortMedium / stats.requests) * 100),
-            light_pct: round1((stats.effortLight / stats.requests) * 100),
-            untagged_pct: round1((stats.effortUntagged / stats.requests) * 100),
-          }
+        ? (() => {
+            const closed = allocateClosedSharesTenths([
+              { key: 'deep', value: stats.effortDeep },
+              { key: 'medium', value: stats.effortMedium },
+              { key: 'light', value: stats.effortLight },
+              { key: 'untagged', value: stats.effortUntagged },
+            ]);
+            return {
+              deep_pct: closed.deep ?? 0,
+              medium_pct: closed.medium ?? 0,
+              light_pct: closed.light ?? 0,
+              untagged_pct: closed.untagged ?? 0,
+            };
+          })()
         : { deep_pct: 0, medium_pct: 0, light_pct: 0, untagged_pct: 0 };
 
       const turnsList = sessionAnalytics.modelSessionTurns.get(model) ?? [];
@@ -3997,6 +4283,14 @@ export class InsightsAccumulator {
         roleId = 'primary_workhorse';
       }
 
+      const modelPricingStatus: 'full' | 'partial' | 'unpriced' =
+        stats.pricedRequests === 0
+          ? 'unpriced'
+          : stats.pricedRequests < stats.requests
+            ? 'partial'
+            : 'full';
+      const modelPricedTokenPct = stats.tokens > 0 ? round1((stats.pricedTokens / stats.tokens) * 100) : 0;
+
       return {
         model: sanitizePublicModelId(model),
         display_name: displayName,
@@ -4004,6 +4298,8 @@ export class InsightsAccumulator {
         tokens: stats.tokens,
         requests: stats.requests,
         usd: round2(stats.usd),
+        pricing_status: modelPricingStatus,
+        priced_token_pct: modelPricedTokenPct,
         share_pct: sharePct,
         role_id: roleId,
         role_label: this.t(`insights.model_mix.role.${roleId}`),
@@ -4099,9 +4395,16 @@ export class InsightsAccumulator {
         const earlyNewShare = ((early.totals.get(late.topModel) ?? 0) / early.sumTok) * 100;
         const lateNewShare = ((late.totals.get(late.topModel) ?? 0) / late.sumTok) * 100;
         const deltaPp = round1(lateNewShare - earlyNewShare);
+        const earlySliceReqs = earlySlice.reduce((s, b) => s + b.requests, 0);
+        const lateSliceReqs = lateSlice.reduce((s, b) => s + b.requests, 0);
         const earlyLeadCount = bucketLeaders.slice(0, segLen).filter(m => m === early.topModel).length;
         const lateLeadCount = bucketLeaders.slice(-segLen).filter(m => m === late.topModel).length;
-        const hasSustainedMajority = earlyLeadCount * 2 > earlySlice.length && lateLeadCount * 2 > lateSlice.length;
+        // D16: Require minimum call depth (>=2 calls in both early & late phases) so 1-call sparse weeks never trigger primary_shift
+        const hasSustainedMajority =
+          earlySliceReqs >= 2 &&
+          lateSliceReqs >= 2 &&
+          earlyLeadCount * 2 > earlySlice.length &&
+          lateLeadCount * 2 > lateSlice.length;
         if (deltaPp >= 10 && hasSustainedMajority) {
           // Find the start of the final contiguous run where late.topModel is the strict overall bucket leader
           let lastLeadIdx = -1;
@@ -4152,12 +4455,20 @@ export class InsightsAccumulator {
       ? round1((this.deepEffortRequests / this.totalRequests) * 100)
       : null;
     const effortSummary: ModelEffortProfile = this.totalRequests > 0
-      ? {
-          deep_pct: round1((this.deepEffortRequests / this.totalRequests) * 100),
-          medium_pct: round1((this.mediumEffortRequests / this.totalRequests) * 100),
-          light_pct: round1((this.lightEffortRequests / this.totalRequests) * 100),
-          untagged_pct: round1(((this.totalRequests - this.taggedEffortRequests) / this.totalRequests) * 100),
-        }
+      ? (() => {
+          const closed = allocateClosedSharesTenths([
+            { key: 'deep', value: this.deepEffortRequests },
+            { key: 'medium', value: this.mediumEffortRequests },
+            { key: 'light', value: this.lightEffortRequests },
+            { key: 'untagged', value: Math.max(0, this.totalRequests - this.taggedEffortRequests) },
+          ]);
+          return {
+            deep_pct: closed.deep ?? 0,
+            medium_pct: closed.medium ?? 0,
+            light_pct: closed.light ?? 0,
+            untagged_pct: closed.untagged ?? 0,
+          };
+        })()
       : { deep_pct: 0, medium_pct: 0, light_pct: 0, untagged_pct: 0 };
 
     const modelEffortShares: ModelEffortShareRow[] = topModels.slice(0, 6).map(m => ({
@@ -4285,7 +4596,11 @@ export class InsightsAccumulator {
             label: this.t('insights.model_mix.metric.runner_up.label'),
             value: topModels[1] ? topModels[1].display_name : '—',
             detail: topModels[1]
-              ? `${topModels[1].share_pct}% · ${formatUsd(topModels[1].usd)}`
+              ? (topModels[1].pricing_status === 'unpriced'
+                  ? `${topModels[1].share_pct}% · ${this.t('insights.compute_value.unpriced')}`
+                  : topModels[1].pricing_status === 'partial'
+                    ? `${topModels[1].share_pct}% · ~${formatUsd(topModels[1].usd)} (${topModels[1].priced_token_pct ?? 0}%)`
+                    : `${topModels[1].share_pct}% · ${formatUsd(topModels[1].usd)}`)
               : this.t('insights.model_mix.metric.runner_up.single'),
           },
     ];
@@ -4418,9 +4733,15 @@ export class InsightsAccumulator {
     const overallHit = totalPrompt > 0 ? round1((this.totalCachedTokens / totalPrompt) * 100) : 0;
     const highHitPct = this.promptRequests > 0 ? round1((this.highCacheHitRequests / this.promptRequests) * 100) : 0;
 
-    const cachedSharePct = totalPrompt > 0 ? round1((this.totalCachedTokens / totalPrompt) * 100) : 0;
-    const writeSharePct = totalPrompt > 0 ? round1((this.totalCacheWriteTokens / totalPrompt) * 100) : 0;
-    const uncachedSharePct = totalPrompt > 0 ? round1(Math.max(0, 100 - cachedSharePct - writeSharePct)) : 0;
+    const overallClosed = allocateClosedCacheBreakdownTenths(
+      this.totalCachedTokens,
+      this.totalCacheWriteTokens,
+      this.totalInputTokens,
+      totalPrompt,
+    );
+    const cachedSharePct = overallClosed.cachedPct;
+    const writeSharePct = overallClosed.writePct;
+    const uncachedSharePct = overallClosed.uncachedPct;
 
     const buckets: CacheHitBucket[] = [...this.cacheBuckets.entries()]
       .filter(([, b]) => b.prompt > 0)
@@ -4437,36 +4758,50 @@ export class InsightsAccumulator {
         low_sample: b.promptRequests < CACHE_BUCKET_MIN_REQUESTS,
       }));
 
-    const byModel: CacheHitModelEntry[] = [...this.modelTotals.entries()]
+    // D17 + D21: Select bestCacheModel across ALL eligible models BEFORE slicing to top 6, then ensure winner stays in list
+    const allCacheModels: Array<{ entry: CacheHitModelEntry; rawHitRate: number }> = [...this.modelTotals.entries()]
       .filter(([, s]) => s.prompt > 0)
       .map(([model, s]) => {
         const displayName = resolveDisplayModelName(model);
-        const hitPct = round1((s.cached / s.prompt) * 100);
-        const wPct = round1((s.cacheWrite / s.prompt) * 100);
-        const uPct = round1(Math.max(0, 100 - hitPct - wPct));
+        const closed = allocateClosedCacheBreakdownTenths(s.cached, s.cacheWrite, s.uncachedInput, s.prompt);
         return {
-          model: sanitizePublicModelId(model),
-          display_name: displayName,
-          short_name: buildShortModelName(displayName),
-          hit_rate_pct: hitPct,
-          write_share_pct: wPct,
-          uncached_share_pct: uPct,
-          cached_tokens: s.cached,
-          cache_write_tokens: s.cacheWrite,
-          uncached_input_tokens: s.uncachedInput,
-          prompt_tokens: s.prompt,
-          requests: s.requests,
-          read_to_write_ratio: s.cacheWrite > 0 ? round1(s.cached / s.cacheWrite) : null,
-          low_sample: s.promptRequests < CACHE_MODEL_MIN_REQUESTS,
+          rawHitRate: s.cached / s.prompt,
+          entry: {
+            model: sanitizePublicModelId(model),
+            display_name: displayName,
+            short_name: buildShortModelName(displayName),
+            hit_rate_pct: closed.cachedPct,
+            write_share_pct: closed.writePct,
+            uncached_share_pct: closed.uncachedPct,
+            cached_tokens: s.cached,
+            cache_write_tokens: s.cacheWrite,
+            uncached_input_tokens: s.uncachedInput,
+            prompt_tokens: s.prompt,
+            requests: s.requests,
+            read_to_write_ratio: s.cacheWrite > 0 ? round1(s.cached / s.cacheWrite) : null,
+            low_sample: s.promptRequests < CACHE_MODEL_MIN_REQUESTS,
+          },
         };
-      })
-      .sort((a, b) => b.prompt_tokens - a.prompt_tokens || b.requests - a.requests || a.model.localeCompare(b.model))
-      .slice(0, 6);
+      });
 
-    const eligibleModels = byModel.filter(m => !m.low_sample);
-    const bestCacheModel = eligibleModels.length > 0
-      ? [...eligibleModels].sort((a, b) => b.hit_rate_pct - a.hit_rate_pct || b.prompt_tokens - a.prompt_tokens || a.model.localeCompare(b.model))[0]!
+    const eligibleAll = allCacheModels.filter(m => !m.entry.low_sample);
+    const eligibleModels = eligibleAll;
+    const bestCacheModel = eligibleAll.length > 0
+      ? [...eligibleAll].sort((a, b) => b.rawHitRate - a.rawHitRate || b.entry.prompt_tokens - a.entry.prompt_tokens || a.entry.model.localeCompare(b.entry.model))[0]!.entry
       : null;
+
+    const topByPrompt = [...allCacheModels]
+      .sort((a, b) => b.entry.prompt_tokens - a.entry.prompt_tokens || b.entry.requests - a.entry.requests || a.entry.model.localeCompare(b.entry.model))
+      .slice(0, 6)
+      .map(x => x.entry);
+    if (bestCacheModel && !topByPrompt.some(m => m.model === bestCacheModel.model)) {
+      if (topByPrompt.length >= 6) {
+        topByPrompt[topByPrompt.length - 1] = bestCacheModel;
+      } else {
+        topByPrompt.push(bestCacheModel);
+      }
+    }
+    const byModel: CacheHitModelEntry[] = topByPrompt;
 
     // Monotonic context leverage (no 100% -> 99x cliff, no 0% -> 1x lie)
     const uncachedPrompt = Math.max(0, totalPrompt - this.totalCachedTokens);
@@ -4769,8 +5104,9 @@ export class InsightsAccumulator {
       }
     }
     const hasReliableFlowWindow = sortedDays.length >= 3 && this.totalRequests >= 10;
-    const peakFlowWindow = bestFlowReq > 0 ? formatFlowWindow(bestFlowStart) : '—';
-    const peakFlowSharePct = this.totalRequests > 0 ? round1((bestFlowReq / this.totalRequests) * 100) : 0;
+    // D16: Apply reliability threshold (>=3 active days & >=10 requests) to emitted golden flow window fields
+    const peakFlowWindow = hasReliableFlowWindow && bestFlowReq > 0 ? formatFlowWindow(bestFlowStart) : '—';
+    const peakFlowSharePct = hasReliableFlowWindow && this.totalRequests > 0 ? round1((bestFlowReq / this.totalRequests) * 100) : 0;
 
     // Resolve order-independent late-night (23:00-04:59) & early-bird (05:00-07:59) moments
     let bestLate: { offsetMin: number; time: string; date: string; model: string } | null = null;
@@ -4783,16 +5119,19 @@ export class InsightsAccumulator {
         bestLate = cand;
       }
     }
-    for (const [dayKey, cand] of this.dayHour4Candidates.entries()) {
+    for (const [dayKey, pair] of this.dayHour4Candidates.entries()) {
       const sameDayMask = this.dayHourMask.get(dayKey) ?? 0;
       const prevDayMask = this.dayHourMask.get(prevIsoDate(dayKey)) ?? 0;
       const hasLateContinuity = (sameDayMask & 0b00001111) !== 0 || (prevDayMask & ((1 << 22) | (1 << 23))) !== 0;
       if (hasLateContinuity) {
+        const cand = pair.latest;
         lateNightDates.add(dayKey);
         if (!bestLate || cand.offsetMin > bestLate.offsetMin || (cand.offsetMin === bestLate.offsetMin && cand.date > bestLate.date)) {
           bestLate = cand;
         }
       } else {
+        // D18: Without late-night continuity, select the earliest 04:xx call as the early-bird record
+        const cand = pair.earliest;
         if (!bestEarly || cand.minOfDay < bestEarly.minOfDay || (cand.minOfDay === bestEarly.minOfDay && cand.date > bestEarly.date)) {
           bestEarly = cand;
         }
@@ -4824,12 +5163,20 @@ export class InsightsAccumulator {
       else lateNightReq += c;
     }
     const periodShares = this.totalRequests > 0
-      ? {
-          morning_pct: round1((morningReq / this.totalRequests) * 100),
-          daytime_pct: round1((daytimeReq / this.totalRequests) * 100),
-          evening_pct: round1((eveningReq / this.totalRequests) * 100),
-          late_night_pct: round1((lateNightReq / this.totalRequests) * 100),
-        }
+      ? (() => {
+          const closed = allocateClosedSharesTenths([
+            { key: 'morning', value: morningReq },
+            { key: 'daytime', value: daytimeReq },
+            { key: 'evening', value: eveningReq },
+            { key: 'late_night', value: lateNightReq },
+          ]);
+          return {
+            morning_pct: closed.morning ?? 0,
+            daytime_pct: closed.daytime ?? 0,
+            evening_pct: closed.evening ?? 0,
+            late_night_pct: closed.late_night ?? 0,
+          };
+        })()
       : { morning_pct: 0, daytime_pct: 0, evening_pct: 0, late_night_pct: 0 };
 
     // Chronotype classification
@@ -5241,8 +5588,14 @@ export class InsightsAccumulator {
 
     const stdEntry = byEffort.find(e => e.group === 'standard');
     const deepEntry = byEffort.find(e => e.group === 'deep');
+    // D17: Require minimum TTFT sample depth (>= MIN_VELOCITY_MODEL_SAMPLES) in both effort groups before reporting delta
     const highEffortTtftDeltaSec =
-      stdEntry?.median_ttft_sec != null && deepEntry?.median_ttft_sec != null
+      stdEntry &&
+      deepEntry &&
+      stdEntry.ttft_sample_count >= MIN_VELOCITY_MODEL_SAMPLES &&
+      deepEntry.ttft_sample_count >= MIN_VELOCITY_MODEL_SAMPLES &&
+      stdEntry.median_ttft_sec != null &&
+      deepEntry.median_ttft_sec != null
         ? round2(deepEntry.median_ttft_sec - stdEntry.median_ttft_sec)
         : null;
 

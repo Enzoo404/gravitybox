@@ -761,20 +761,30 @@ final class InsightTileCardView: DesignCardBox {
         case "compute_value":
             let coverage = data["pricing_coverage"] as? String ?? ""
             let isUnpriced = (coverage == "unpriced" || coverage == "empty")
-            var grossUsd = doubleVal(data, "total_gross_usd")
-            var netUsd = doubleVal(data, "total_usd")
-            var savedUsd = doubleVal(data, "total_cache_saved_usd")
-            if grossUsd <= 0 && (netUsd > 0 || savedUsd > 0) {
-                grossUsd = netUsd + max(0, savedUsd)
+            if isUnpriced {
+                visualView.mode = .empty
+            } else {
+                let hasExplicitGross = data["total_gross_usd"] != nil
+                var grossUsd = doubleVal(data, "total_gross_usd")
+                var netUsd = doubleVal(data, "total_usd")
+                var savedUsd = doubleVal(data, "total_cache_saved_usd")
+                // D12: Only fall back when legacy snapshot omits total_gross_usd; preserve explicit 0 and signed net+saved
+                if !hasExplicitGross {
+                    grossUsd = max(0.0, netUsd + savedUsd)
+                    if grossUsd <= 0, let buckets = data["buckets"] as? [[String: Any]], !buckets.isEmpty {
+                        let pricedBuckets = buckets.filter {
+                            let status = $0["pricing_status"] as? String ?? ""
+                            return status != "unpriced" && status != "empty"
+                        }
+                        netUsd = pricedBuckets.reduce(0.0) { $0 + doubleVal($1, "usd") }
+                        savedUsd = pricedBuckets.reduce(0.0) { $0 + doubleVal($1, "cache_saved_usd") }
+                        grossUsd = max(0.0, netUsd + savedUsd)
+                    }
+                }
+                visualView.mode = grossUsd <= 0
+                    ? .empty
+                    : .compressionBar(grossUsd: grossUsd, netUsd: netUsd, savedUsd: savedUsd, unpriced: false)
             }
-            if grossUsd <= 0, let buckets = data["buckets"] as? [[String: Any]], !buckets.isEmpty {
-                netUsd = buckets.reduce(0.0) { $0 + doubleVal($1, "usd") }
-                savedUsd = buckets.reduce(0.0) { $0 + doubleVal($1, "cache_saved_usd") }
-                grossUsd = netUsd + max(0, savedUsd)
-            }
-            visualView.mode = (isUnpriced || grossUsd <= 0)
-                ? .empty
-                : .compressionBar(grossUsd: grossUsd, netUsd: netUsd, savedUsd: savedUsd, unpriced: isUnpriced)
 
         case "model_mix":
             let models = data["top_models"] as? [[String: Any]] ?? []

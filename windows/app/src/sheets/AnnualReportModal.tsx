@@ -87,6 +87,23 @@ function normalizePosterPages(
   return [];
 }
 
+export function canReuseAnnualPreviewPage(options: {
+  previewReadyKey: string;
+  expectedPreviewKey: string;
+  loadingReport: boolean;
+  loadingPreview: boolean;
+  page: PosterSvgPage | null;
+}): boolean {
+  return Boolean(
+    !options.loadingReport &&
+    !options.loadingPreview &&
+    options.previewReadyKey &&
+    options.previewReadyKey === options.expectedPreviewKey &&
+    options.page &&
+    options.page.svg,
+  );
+}
+
 export function AnnualReportGallery({
   active,
   initialYear,
@@ -129,12 +146,14 @@ export function AnnualReportGallery({
   const [report, setReport] = useState<AnnualReportPayload | null>(null);
   const [reportReadyKey, setReportReadyKey] = useState<string>('');
   const [previewPages, setPreviewPages] = useState<PosterSvgPage[]>([]);
+  const [previewReadyKey, setPreviewReadyKey] = useState<string>('');
   const [slideIdx, setSlideIdx] = useState(0);
   const [loadingReport, setLoadingReport] = useState(false);
   const [loadingPreview, setLoadingPreview] = useState(false);
 
   const [posterTheme, setPosterTheme] = useState<'dark' | 'light'>(isDark ? 'dark' : 'light');
   const [posterLocale, setPosterLocale] = useState<'zh-Hans' | 'en'>(locale);
+  const [previewMode, setPreviewMode] = useState<'chapters' | 'share'>('chapters');
   const [appliedNickname, setAppliedNickname] = useState('');
   const [nicknameDraft, setNicknameDraft] = useState('');
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
@@ -204,6 +223,7 @@ export function AnnualReportGallery({
       setSelectedYear(target);
       setPosterTheme(isDark ? 'dark' : 'light');
       setPosterLocale(locale);
+      setPreviewMode('chapters');
       setSlideIdx(0);
       setReport(null);
       setReportReadyKey('');
@@ -257,6 +277,8 @@ export function AnnualReportGallery({
 
   const scopeBaseSignature = `${selectedYear}|${accountId}|${environmentId}`;
   const scopeSignature = `${scopeBaseSignature}|${posterLocale}`;
+  const isSharePreview = previewMode === 'share';
+  const expectedPreviewKey = `${scopeSignature}|${previewMode}|${posterTheme}|${appliedNickname.trim()}|${report?.snapshot_id ?? ''}`;
 
   // Step 1: Fetch annual report metadata & slides (D7: re-fetch on posterLocale change while preserving slideIdx!)
   useEffect(() => {
@@ -267,6 +289,7 @@ export function AnnualReportGallery({
     prevScopeBaseRef.current = scopeBaseSignature;
     setLoadingReport(!sameScopeBase);
     setLoadingPreview(sameScopeBase);
+    setPreviewReadyKey('');
     if (!sameScopeBase) {
       setPreviewPages([]);
     }
@@ -288,7 +311,8 @@ export function AnnualReportGallery({
             setSlideIdx(0);
             setSlideDir(0);
           }
-          if (Array.isArray(reply.report.available_years) && reply.report.available_years.length > 0) {
+          // D19: Accept explicit empty available_years [] to clear stale years; only preserve when field is absent
+          if (Array.isArray(reply.report.available_years)) {
             setDiscoveredYears(reply.report.available_years);
           }
           setReportReadyKey(scopeSignature);
@@ -315,9 +339,12 @@ export function AnnualReportGallery({
   // Step 2: Fetch canonical 3:4 WYSIWYG poster preview pages (forced QR)
   useEffect(() => {
     if (!active || !reportReadyKey || reportReadyKey !== scopeSignature || !hasData || slides.length === 0) {
+      setPreviewReadyKey('');
       return;
     }
     const seq = ++previewSeqRef.current;
+    const reqPreviewKey = expectedPreviewKey;
+    setPreviewReadyKey('');
     setLoadingPreview(true);
     const safeNickname = appliedNickname.trim() && !looksLikeEmail(appliedNickname) ? appliedNickname.trim() : undefined;
 
@@ -325,7 +352,7 @@ export function AnnualReportGallery({
       try {
         const reply = await backendRequest<PosterSvgReply>({
           command: 'insights_poster_svg',
-          kind: 'annual_pdf_pages',
+          kind: isSharePreview ? 'annual_summary' : 'annual_pdf_pages',
           year: yearPayload,
           accountId,
           environmentId,
@@ -333,7 +360,7 @@ export function AnnualReportGallery({
           locale: posterLocale,
           showQrCode: true,
           qrOnAllPages: true,
-          aspect: '3:4',
+          aspect: isSharePreview ? '9:16' : '3:4',
           nickname: safeNickname,
           ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
         });
@@ -343,9 +370,10 @@ export function AnnualReportGallery({
             reply.pages,
             reply.svg,
             reply.width ?? 1080,
-            reply.height ?? 1440,
+            reply.height ?? (isSharePreview ? 1920 : 1440),
           );
           setPreviewPages(normalized);
+          setPreviewReadyKey(reqPreviewKey);
         }
       } catch {
         // Non-fatal fallback
@@ -359,6 +387,7 @@ export function AnnualReportGallery({
     active,
     reportReadyKey,
     scopeSignature,
+    expectedPreviewKey,
     hasData,
     slides.length,
     yearPayload,
@@ -366,12 +395,15 @@ export function AnnualReportGallery({
     environmentId,
     posterTheme,
     posterLocale,
+    isSharePreview,
     appliedNickname,
     report?.snapshot_id,
   ]);
 
   const currentSlide = slides[slideIdx] ?? null;
-  const activePreviewPage = previewPages[slideIdx] ?? previewPages[0] ?? null;
+  // D19: Never fall back to page 0 when slideIdx is missing from previewPages (in 9:16 share preview, index 0 is the single card)
+  const activePreviewIdx = isSharePreview ? 0 : slideIdx;
+  const activePreviewPage = previewPages[activePreviewIdx] ?? null;
   const previewDataUrls = useMemo(
     () =>
       previewPages.map((p) =>
@@ -379,7 +411,7 @@ export function AnnualReportGallery({
       ),
     [previewPages],
   );
-  const activePreviewDataUrl = previewDataUrls[slideIdx] ?? previewDataUrls[0] ?? null;
+  const activePreviewDataUrl = previewDataUrls[activePreviewIdx] ?? null;
 
   const navigateToSlide = useCallback(
     (nextIdx: number) => {
@@ -435,21 +467,30 @@ export function AnnualReportGallery({
     }
     setExporting('copy');
     try {
-      let page = activePreviewPage;
+      // D19: Reuse cached preview page ONLY when it strictly matches the committed report, locale, theme, nickname & slide
+      const canReuse = canReuseAnnualPreviewPage({
+        previewReadyKey,
+        expectedPreviewKey,
+        loadingReport,
+        loadingPreview,
+        page: activePreviewPage,
+      });
+      let page = canReuse ? activePreviewPage : null;
       if (!page) {
+        const committedSnapshotId = reportReadyKey === scopeSignature ? report?.snapshot_id : undefined;
         const reply = await backendRequest<PosterSvgReply>({
           command: 'insights_poster_svg',
-          kind: 'annual_slide',
+          kind: isSharePreview ? 'annual_summary' : 'annual_slide',
           year: yearPayload,
           accountId,
           environmentId,
           theme: posterTheme,
           locale: posterLocale,
           showQrCode: true,
-          aspect: '3:4',
-          slideId: currentSlide?.id ?? 'cover',
+          aspect: isSharePreview ? '9:16' : '3:4',
+          ...(isSharePreview ? {} : { slideId: currentSlide?.id ?? 'cover' }),
           nickname: appliedNickname.trim() || undefined,
-          ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
+          ...(committedSnapshotId ? { snapshotId: committedSnapshotId } : {}),
         });
         if (!reply?.ok || !reply.svg) {
           showFloatingToast(reply?.error || t('annual_report.ui.copy_failed'), true, 3200);
@@ -458,7 +499,7 @@ export function AnnualReportGallery({
         page = {
           svg: reply.svg,
           width: reply.width ?? 1080,
-          height: reply.height ?? 1440,
+          height: reply.height ?? (isSharePreview ? 1920 : 1440),
         };
       }
       await copyPosterPngToClipboard(page.svg, page.width, page.height, locale);
@@ -476,12 +517,113 @@ export function AnnualReportGallery({
     slides.length,
     appliedNickname,
     activePreviewPage,
+    previewReadyKey,
+    expectedPreviewKey,
+    loadingReport,
+    loadingPreview,
+    reportReadyKey,
+    scopeSignature,
+    report?.snapshot_id,
     yearPayload,
     accountId,
     environmentId,
     posterTheme,
     posterLocale,
+    isSharePreview,
     currentSlide,
+    locale,
+    showFloatingToast,
+    t,
+  ]);
+
+  const handleCopyShareCaption = useCallback(async () => {
+    if (!hasData || !report) return;
+    setExportMenuOpen(false);
+    const isEn = posterLocale === 'en';
+    const raw = report as unknown as Record<string, unknown>;
+    const period = typeof raw.period_label === 'string' ? raw.period_label : selectedYear;
+    const totals = (raw.totals ?? {}) as Record<string, unknown>;
+    const totalTokens = Number(totals.total_tokens ?? 0);
+    const hitPct = Math.round(Number(totals.overall_cache_hit_pct ?? 0));
+    const savedUsd = Number(totals.total_cache_saved_usd ?? 0);
+    const coverage = String(totals.pricing_coverage ?? '');
+    const profile = (raw.profile ?? {}) as Record<string, unknown>;
+    const archetype = typeof profile.archetype_title === 'string' ? profile.archetype_title : '';
+
+    const tokenStr =
+      totalTokens >= 1_000_000_000
+        ? `${(totalTokens / 1_000_000_000).toFixed(2)}B`
+        : totalTokens >= 1_000_000
+          ? `${(totalTokens / 1_000_000).toFixed(1)}M`
+          : totalTokens >= 1_000
+            ? `${(totalTokens / 1_000).toFixed(1)}K`
+            : String(Math.round(totalTokens));
+    const savedStr =
+      savedUsd >= 100
+        ? `$${Math.round(savedUsd).toLocaleString('en-US')}`
+        : `$${savedUsd.toFixed(2)}`;
+    const hasSaved = coverage !== 'unpriced' && coverage !== 'empty' && savedUsd > 0;
+    const repo = 'github.com/Enzoo404/gravitybox';
+    const caption = isEn
+      ? `My ${period} Antigravity Replay: ${tokenStr} tokens processed, ${hasSaved ? `${hitPct}% cache hit (API-equiv. ${savedStr} saved)` : `${hitPct}% prompt cache hit`}${archetype ? `, unlocked "${archetype}"` : ''}. Generated locally with zero upload by open-source GravityBox → ${repo}`
+      : `我的 ${period} Antigravity 年度编码报告：累计吞吐 ${tokenStr} Tokens，${hasSaved ? `${hitPct}% 缓存命中（API 等效省下 ${savedStr}）` : `${hitPct}% 缓存命中率`}${archetype ? `，解锁「${archetype}」画像` : ''}。由开源本地伴侣 GravityBox 零上传生成 → ${repo}`;
+
+    try {
+      await navigator.clipboard.writeText(caption);
+      showFloatingToast(t('annual_report.ui.copied_share_caption'));
+    } catch {
+      showFloatingToast(t('annual_report.ui.copy_failed'), true, 3200);
+    }
+  }, [hasData, report, posterLocale, selectedYear, showFloatingToast, t]);
+
+  const handleCopySummaryPoster = useCallback(async () => {
+    if (exporting || !hasData || slides.length === 0) return;
+    if (looksLikeEmail(appliedNickname)) {
+      showFloatingToast(t('insights.ui.export.nickname_email_rejected'), true, 3200);
+      return;
+    }
+    setExporting('copy');
+    try {
+      const committedSnapshotId = reportReadyKey === scopeSignature ? report?.snapshot_id : undefined;
+      const reply = await backendRequest<PosterSvgReply>({
+        command: 'insights_poster_svg',
+        kind: 'annual_summary',
+        year: yearPayload,
+        accountId,
+        environmentId,
+        theme: posterTheme,
+        locale: posterLocale,
+        showQrCode: true,
+        aspect: '9:16',
+        nickname: appliedNickname.trim() || undefined,
+        ...(committedSnapshotId ? { snapshotId: committedSnapshotId } : {}),
+      });
+      if (!reply?.ok || !reply.svg) {
+        showFloatingToast(reply?.error || t('annual_report.ui.copy_failed'), true, 3200);
+        return;
+      }
+      await copyPosterPngToClipboard(reply.svg, reply.width ?? 1080, reply.height ?? 1920, locale);
+      setJustCopied(true);
+      window.setTimeout(() => setJustCopied(false), 1600);
+      showFloatingToast(t('annual_report.ui.copied_image'));
+    } catch (err) {
+      showFloatingToast(err instanceof Error ? err.message : String(err), true, 3200);
+    } finally {
+      setExporting(null);
+    }
+  }, [
+    exporting,
+    hasData,
+    slides.length,
+    appliedNickname,
+    reportReadyKey,
+    scopeSignature,
+    report?.snapshot_id,
+    yearPayload,
+    accountId,
+    environmentId,
+    posterTheme,
+    posterLocale,
     locale,
     showFloatingToast,
     t,
@@ -661,8 +803,8 @@ export function AnnualReportGallery({
     return discoveredYears.filter((y) => y !== selectedNum);
   }, [discoveredYears, selectedYear]);
 
-  const showPrevArrow = hasData && !loadingReport && slideIdx > 0;
-  const showNextArrow = hasData && !loadingReport && slideIdx < slides.length - 1;
+  const showPrevArrow = hasData && !isSharePreview && !loadingReport && slideIdx > 0;
+  const showNextArrow = hasData && !isSharePreview && !loadingReport && slideIdx < slides.length - 1;
 
   return (
     <div
@@ -744,12 +886,14 @@ export function AnnualReportGallery({
                 marginRight: 2,
               }}
             >
-              {String(slideIdx + 1).padStart(2, '0')} / {String(totalSlides).padStart(2, '0')}
+              {isSharePreview
+                ? '9:16'
+                : `${String(slideIdx + 1).padStart(2, '0')} / ${String(totalSlides).padStart(2, '0')}`}
             </span>
           )}
 
           {/* Story Play / Pause Toggle */}
-          {hasData && slides.length > 1 && (
+          {hasData && !isSharePreview && slides.length > 1 && (
             <button
               type="button"
               data-testid="annual-play-btn"
@@ -811,6 +955,36 @@ export function AnnualReportGallery({
                   zIndex: 60,
                 }}
               >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                    {t('annual_report.ui.preview_mode_label')}
+                  </span>
+                  <div className="gb-segmented" role="group">
+                    <button
+                      type="button"
+                      data-testid="annual-preview-mode-chapters"
+                      className={`gb-seg-btn${!isSharePreview ? ' active' : ''}`}
+                      onClick={() => {
+                        setIsAutoPlaying(false);
+                        setPreviewMode('chapters');
+                      }}
+                    >
+                      {t('annual_report.ui.preview_mode_chapters')}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="annual-preview-mode-share"
+                      className={`gb-seg-btn${isSharePreview ? ' active' : ''}`}
+                      onClick={() => {
+                        setIsAutoPlaying(false);
+                        setPreviewMode('share');
+                      }}
+                    >
+                      {t('annual_report.ui.preview_mode_share')}
+                    </button>
+                  </div>
+                </div>
+
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
                     {t('annual_report.ui.poster_theme_label')}
@@ -1015,6 +1189,17 @@ export function AnnualReportGallery({
                   <FileText size={13} />
                   <span>{t('annual_report.ui.export_pdf')}</span>
                 </button>
+                <div className="gb-dropdown-sep" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="annual-copy-share-caption"
+                  className="gb-dropdown-item"
+                  onClick={() => void handleCopyShareCaption()}
+                >
+                  <Copy size={13} />
+                  <span>{t('annual_report.ui.copy_share_caption')}</span>
+                </button>
               </div>
             )}
           </div>
@@ -1035,7 +1220,7 @@ export function AnnualReportGallery({
       </div>
 
       {/* 8-Segment Spoiler-Free Story Progress Bar */}
-      {hasData && (
+      {hasData && !isSharePreview && (
         <div
           style={{
             padding: '0 14px 10px',
@@ -1199,7 +1384,7 @@ export function AnnualReportGallery({
               height: '100%',
               maxHeight: '100%',
               maxWidth: '100%',
-              aspectRatio: '3 / 4',
+              aspectRatio: isSharePreview ? '9 / 16' : '3 / 4',
               borderRadius: 14,
               overflow: 'hidden',
               border: '0.75px solid var(--border-strong)',
@@ -1355,7 +1540,7 @@ export function AnnualReportGallery({
             )}
 
             {/* Finale Floating Action Bar (Only on Last Slide when no toast is shown) */}
-            {hasData && !toastState && slides.length > 0 && slideIdx === slides.length - 1 && (
+            {hasData && !isSharePreview && !toastState && slides.length > 0 && slideIdx === slides.length - 1 && (
               <div
                 data-testid="annual-finale-bar"
                 style={{
@@ -1377,12 +1562,23 @@ export function AnnualReportGallery({
               >
                 <button
                   type="button"
+                  data-testid="annual-finale-copy-summary"
                   className="gb-btn gb-btn-sm gb-btn-primary"
                   style={{ borderRadius: 999, height: 26, padding: '0 12px', fontSize: 11.5 }}
                   disabled={actionsDisabled}
+                  onClick={() => void handleCopySummaryPoster()}
+                >
+                  {t('annual_report.ui.copy_share_card')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="annual-finale-save-summary"
+                  className="gb-btn gb-btn-sm gb-btn-ghost"
+                  style={{ borderRadius: 999, height: 26, padding: '0 10px', fontSize: 11.5 }}
+                  disabled={actionsDisabled}
                   onClick={() => void handleExport('summary')}
                 >
-                  {t('annual_report.ui.share_year')}
+                  {t('annual_report.ui.save_hd_png')}
                 </button>
                 <button
                   type="button"

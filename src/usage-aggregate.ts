@@ -256,11 +256,24 @@ export function isValidRateLockPrice(
 }
 
 export function isUnpricedZeroSentinel(price: ApiPricing | null | undefined): boolean {
-    return Boolean(
-        price &&
-        !['user', 'confirmed'].includes(price.provenance?.verification ?? '') &&
-        [price.input, price.output, price.cached, price.cacheWrite ?? 0].every(value => value === 0)
-    );
+    if (!price) return false;
+    if (['user', 'confirmed'].includes(price.provenance?.verification ?? '')) return false;
+    const baseAllZero = [price.input, price.output, price.cached, price.cacheWrite ?? 0].every(value => value === 0);
+    if (!baseAllZero) return false;
+    // D09: Free base tier + paid context overage tier is a valid priced schedule, never an unpriced sentinel
+    if (
+        Array.isArray(price.contextTiers) &&
+        price.contextTiers.some(
+            tier =>
+                (tier.input ?? 0) > 0 ||
+                (tier.output ?? 0) > 0 ||
+                (tier.cached ?? 0) > 0 ||
+                (tier.cacheWrite ?? 0) > 0,
+        )
+    ) {
+        return false;
+    }
+    return true;
 }
 
 export function calculateLockedEventUsd(
@@ -544,6 +557,48 @@ export function ensureEventIndexSchema(db: DatabaseSync): void {
     }
 }
 
+export function isCompatibleLegacyEventMatch(
+    a: Pick<LedgerEvent, 'db_file' | 'timestamp_seconds' | 'account_id' | 'account_email' | 'account_confidence' | 'environment_id' | 'trajectory_id' | 'execution'>,
+    b: Pick<LedgerEvent, 'db_file' | 'timestamp_seconds' | 'account_id' | 'account_email' | 'account_confidence' | 'environment_id' | 'trajectory_id' | 'execution'>,
+): boolean {
+    const dbA = typeof a.db_file === 'string' ? a.db_file.trim() : '';
+    const dbB = typeof b.db_file === 'string' ? b.db_file.trim() : '';
+    if (dbA && dbB && dbA !== dbB) return false;
+
+    const tsA = typeof a.timestamp_seconds === 'number' && Number.isFinite(a.timestamp_seconds) ? a.timestamp_seconds : 0;
+    const tsB = typeof b.timestamp_seconds === 'number' && Number.isFinite(b.timestamp_seconds) ? b.timestamp_seconds : 0;
+    if (tsA > 0 && tsB > 0 && tsA !== tsB) return false;
+
+    const confA = a.account_confidence;
+    const confB = b.account_confidence;
+    const isFirmAccount = (conf: LedgerEvent['account_confidence']) =>
+        conf !== 'inferred' && conf !== 'unknown' && conf !== 'legacy';
+    const firmA = isFirmAccount(confA);
+    const firmB = isFirmAccount(confB);
+
+    const accIdA = typeof a.account_id === 'string' ? a.account_id.trim() : '';
+    const accIdB = typeof b.account_id === 'string' ? b.account_id.trim() : '';
+    if (firmA && firmB && accIdA && accIdB && accIdA !== accIdB) return false;
+
+    const emailA = typeof a.account_email === 'string' ? a.account_email.trim().toLowerCase() : '';
+    const emailB = typeof b.account_email === 'string' ? b.account_email.trim().toLowerCase() : '';
+    if (firmA && firmB && emailA && emailB && emailA !== emailB) return false;
+
+    const envA = typeof a.environment_id === 'string' ? a.environment_id.trim() : '';
+    const envB = typeof b.environment_id === 'string' ? b.environment_id.trim() : '';
+    if (envA && envB && envA !== envB) return false;
+
+    const trajA = typeof a.trajectory_id === 'string' ? a.trajectory_id.trim() : '';
+    const trajB = typeof b.trajectory_id === 'string' ? b.trajectory_id.trim() : '';
+    if (trajA && trajB && trajA !== trajB) return false;
+
+    const execA = typeof a.execution === 'string' ? a.execution.trim() : '';
+    const execB = typeof b.execution === 'string' ? b.execution.trim() : '';
+    if (execA && execB && execA !== execB) return false;
+
+    return true;
+}
+
 export interface EventIndexFilter {
     accountId?: string;
     accountEmail?: string;
@@ -562,10 +617,17 @@ export function buildEventIndexFilterWhere(
     if (accId === 'unattributed') {
         clauses.push(`${p}account_id = '' AND ${p}account_email_lower = ''`);
     } else if (accId !== 'all' || accEmail) {
-        const targetEmail = accEmail || (accId.includes('@') ? accId.toLowerCase() : '');
+        const isEmailFormId = accId !== 'all' && accId.includes('@');
+        const targetEmail = accEmail || (isEmailFormId ? accId.toLowerCase() : '');
         if (accId !== 'all' && targetEmail) {
-            clauses.push(`(${p}account_id = ? OR ${p}account_email_lower = ?)`);
-            params.push(accId, targetEmail);
+            if (isEmailFormId) {
+                clauses.push(`(${p}account_id = ? OR ${p}account_email_lower = ?)`);
+                params.push(accId, targetEmail);
+            } else {
+                // D02: Explicit non-empty account_id takes precedence; email only backfills legacy rows with empty account_id
+                clauses.push(`(${p}account_id = ? OR (${p}account_id = '' AND ${p}account_email_lower = ?))`);
+                params.push(accId, targetEmail);
+            }
         } else if (targetEmail) {
             clauses.push(`${p}account_email_lower = ?`);
             params.push(targetEmail);
