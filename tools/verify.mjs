@@ -394,12 +394,13 @@ async function main() {
       runDictionaryGates(),
     ];
 
+    let runMacBrowserAfterParallel = false;
     if (isMac) {
       parallelChecks.push(
         swiftPromise,
         step('UI测试类型检查', process.execPath, [join(root, 'tools/native-build.mjs'), '--typecheck', '--ui-test']),
-        step('浏览器回归', process.execPath, [join(root, 'test/browser.mjs')]),
       );
+      runMacBrowserAfterParallel = true;
     } else if (isWin) {
       const winHelperManifest = join(root, 'windows', 'win-helper', 'Cargo.toml');
       const winAppDir = join(root, 'windows', 'app');
@@ -438,6 +439,9 @@ async function main() {
     const settled = await Promise.allSettled(parallelChecks);
     const failed = settled.find(item => item.status === 'rejected');
     if (failed) throw failed.reason;
+    if (runMacBrowserAfterParallel) {
+      await step('浏览器回归', process.execPath, [join(root, 'test/browser.mjs')]);
+    }
   }
 
   for (const historical of scope.historicalUnverified) {
