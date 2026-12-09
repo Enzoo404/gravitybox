@@ -394,12 +394,13 @@ test('Annual replay data accuracy: actual-value medals, salient model shift, una
     assert.equal(/^[a-z]+-/.test(m.display_name), false, `display name must not be a raw slug: ${m.display_name}`);
   }
 
-  // A6: 缓存账单统一使用「API 等效价」口径，不再出现「实付」
+  // A6: 缓存账单标题去噪（仅在图表脚注保留 1 处 API 等效价合规声明），不再出现「实付」
   const compute = report.slides.find(s => s.id === 'compute_value');
-  assert.match(compute.title, /API 等效价/);
+  assert.match(compute.title, /缓存为你省下/);
+  assert.equal(compute.title.includes('实付'), false);
   assert.equal(compute.caption.includes('实付'), false);
   const computeSvg = renderAnnualSlidePosterSvg(report, 'compute_value', { theme: 'dark', aspect: '3:4' }).svg;
-  assert.ok(computeSvg.includes('API 等效价'));
+  assert.ok(computeSvg.includes('API 公开费率折算的等效价'));
   assert.equal(computeSvg.includes('实付'), false);
   const enReport = computeAnnualReport(events, { year: 2026, nowMs, locale: 'en' });
   const enComputeSvg = renderAnnualSlidePosterSvg(enReport, 'compute_value', { theme: 'dark', aspect: '3:4' }).svg;

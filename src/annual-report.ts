@@ -255,12 +255,12 @@ function formatCompactTokens(tokens: number): string {
 
 /** 勋章徽面专用：最多 3 位有效数字，保证徽章内不溢出（594M / 1.2B / 834K）。 */
 function formatBadgeTokens(tokens: number): string {
-  const fmt = (v: number, unit: string): string => {
-    // 向下取整，徽面绝不高于封面真实总量（594.51M → 594M，1.25B → 1.2B）
-    const scale = v >= 10 ? 1 : 10;
+  const fmt = (v: number, unit: string, keepDecimalUnder100 = false): string => {
+    // 向下取整，徽面绝不高于封面真实总量（594.51M → 594M，11.55B → 11.5B）
+    const scale = v >= (keepDecimalUnder100 ? 100 : 10) ? 1 : 10;
     return `${Math.floor(v * scale) / scale}${unit}`;
   };
-  if (tokens >= 1_000_000_000) return fmt(tokens / 1_000_000_000, 'B');
+  if (tokens >= 1_000_000_000) return fmt(tokens / 1_000_000_000, 'B', true);
   if (tokens >= 1_000_000) return fmt(tokens / 1_000_000, 'M');
   if (tokens >= 1_000) return fmt(tokens / 1_000, 'K');
   return String(Math.round(tokens));
@@ -861,7 +861,7 @@ export class AnnualReportAccumulator {
           medal_style: 'dial',
           badge_value: String(ctx.longestSessionTurns),
           badge_sub: 'STEPS',
-          label: this.t('annual_report.milestone.session_depth', { value: String(ctx.longestSessionTurns) }),
+          label: this.t('annual_report.milestone.session_depth', { value: ctx.longestSessionTurns.toLocaleString('en-US') }),
           threshold,
           next_threshold: nextTier ? nextTier[0] : null,
           next_badge_value: nextTier ? nextTier[1] : null,
@@ -1754,7 +1754,7 @@ export class AnnualReportAccumulator {
         index: 5,
         eyebrow: this.t('annual_report.slide.session_depth.eyebrow'),
         title: hasData && sessions.longest_session && sessions.longest_session.turns > 0
-          ? this.t('annual_report.slide.session_depth.title_record', { turns: sessions.longest_session.turns })
+          ? this.t('annual_report.slide.session_depth.title_record', { turns: sessions.longest_session.turns.toLocaleString('en-US') })
           : (hasSsh
               ? this.t('annual_report.slide.session_depth.title')
               : this.t('annual_report.slide.session_depth.title_local')),

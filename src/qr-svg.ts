@@ -410,12 +410,10 @@ export function renderQrSvgGroup(
   const finderParts = finderOrigins.map(([fr, fc]) => {
     const fx = options.x + (fc + quiet) * cell;
     const fy = options.y + (fr + quiet) * cell;
-    const outerS = 7 * cell;
-    const midS = 5 * cell;
     const innerS = 3 * cell;
+    // Hollow 1-cell stroke ring matches ISO/IEC 18004 7x7 outer + 5x5 clear ring geometry while cleanly supporting translucent glass trays
     return [
-      `<rect x="${fx.toFixed(2)}" y="${fy.toFixed(2)}" width="${outerS.toFixed(2)}" height="${outerS.toFixed(2)}" rx="${(cell * 1.85).toFixed(2)}" fill="${fg}" />`,
-      `<rect x="${(fx + cell).toFixed(2)}" y="${(fy + cell).toFixed(2)}" width="${midS.toFixed(2)}" height="${midS.toFixed(2)}" rx="${(cell * 1.15).toFixed(2)}" fill="${bg}" />`,
+      `<rect x="${(fx + cell * 0.5).toFixed(2)}" y="${(fy + cell * 0.5).toFixed(2)}" width="${(6 * cell).toFixed(2)}" height="${(6 * cell).toFixed(2)}" rx="${(cell * 1.45).toFixed(2)}" fill="none" stroke="${fg}" stroke-width="${cell.toFixed(2)}" />`,
       `<rect x="${(fx + 2 * cell).toFixed(2)}" y="${(fy + 2 * cell).toFixed(2)}" width="${innerS.toFixed(2)}" height="${innerS.toFixed(2)}" rx="${(cell * 0.85).toFixed(2)}" fill="${eyeCoreColor}" />`,
     ].join('');
   });

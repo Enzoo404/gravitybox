@@ -519,23 +519,26 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
   assert.ok(unpricedCard.svg.includes('未计价'));
   assert.ok(unpricedCard.svg.includes('当前模型未配置定价'));
 
-  // Dedicated 9:16 Share Story Card (distinct from 3:4 Slide 8) & forced QR badge
-  const forcedQr = renderAnnualSummaryPosterSvg(annual, { theme: 'dark', showQrCode: false });
-  assert.equal(forcedQr.width, 1080);
-  assert.equal(forcedQr.height, 1920, 'annual_summary defaults to dedicated 9:16 vertical share card');
-  assert.notEqual(forcedQr.svg, profile3x4.svg, '9:16 share card must be distinct from Slide 8');
-  assert.ok(forcedQr.svg.includes('年度编码热力图'), '9:16 share card must include activity heatmap');
-  assert.ok(forcedQr.svg.includes('aria-label="QR Code"'), 'annual posters must enforce QR badge');
-  assert.ok(forcedQr.svg.includes('GravityBox'));
-  assert.ok(forcedQr.svg.includes(`>${GRAVITYBOX_REPO_SHORT}<`));
-  assert.equal(forcedQr.svg.includes('private-user@example.invalid'), false);
+  // Dedicated 9:16 Developer Passport (distinct from 3:4 Slide 8) with default frosted QR and opt-out support
+  const shareDefault = renderAnnualSummaryPosterSvg(annual, { theme: 'dark' });
+  assert.equal(shareDefault.width, 1080);
+  assert.equal(shareDefault.height, 1920, 'annual_summary defaults to dedicated 9:16 vertical passport');
+  assert.notEqual(shareDefault.svg, profile3x4.svg, '9:16 passport must be distinct from Slide 8');
+  assert.ok(shareDefault.svg.includes('年度编码热力图'), '9:16 passport must include activity heatmap');
+  assert.ok(shareDefault.svg.includes('aria-label="QR Code"'), '9:16 passport must render QR by default');
+  assert.ok(shareDefault.svg.includes('GravityBox'));
+  assert.ok(shareDefault.svg.includes(`>${GRAVITYBOX_REPO_SHORT}<`));
+  assert.equal(shareDefault.svg.includes('private-user@example.invalid'), false);
+  const shareNoQr = renderAnnualSummaryPosterSvg(annual, { theme: 'dark', showQrCode: false });
+  assert.equal(shareNoQr.svg.includes('aria-label="QR Code"'), false, 'explicit showQrCode: false disables QR');
 
-  // C1 Anti-collision: long English archetype title must NOT render 126px overlapping year watermark
+  // C1 Anti-collision: long English archetype title pairs with bespoke Archetype Optical Totem (no 126px colliding watermark)
   const enProfileLong = structuredClone(enAnnual);
   enProfileLong.profile.archetype_title = 'Multi-Model Orchestrator';
   const enProfileSvg = renderAnnualSlidePosterSvg(enProfileLong, 'dev_profile', { theme: 'dark', aspect: '3:4' }).svg;
   assert.equal(enProfileSvg.includes('font-size="126"'), false, 'long English title must avoid colliding 126px year watermark');
-  assert.ok(enProfileSvg.includes('>2026<'), 'year badge must still appear cleanly');
+  assert.ok(enProfileSvg.includes('2026'), 'year must still appear cleanly in eyebrow');
+  assert.ok(enProfileSvg.includes('totem-'), 'Slide 8 must render Archetype Optical Totem');
 
   // C2 Strict equal-width 2-col grid on Slide 8 (both top-row hero cards share identical width 471.0px)
   const topRects = [...profile3x4.svg.matchAll(/<rect x="([\d.]+)" y="[\d.]+" width="([\d.]+)" height="[\d.]+" rx="28"/g)];
@@ -556,20 +559,24 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
   assert.equal(occurrences, 1, `annual_long must not duplicate archetype title "${archTitle}"`);
   assert.ok(longPoster.svg.includes('完整展示 12 个活跃月'));
 
-  // 8-page PDF enforces canonical 3:4 (1080x1440) and forced QR on every page
-  const pdfPages = renderAnnualPdfPageSvgs(annual, { theme: 'dark', showQrCode: true });
-  assert.equal(pdfPages.pages.length, 8);
-  assert.equal(pdfPages.width, 1080);
-  assert.equal(pdfPages.height, 1440);
-  assert.ok(pdfPages.pages[0].includes('年度总算力里程表'));
-  assert.ok(pdfPages.pages[6].includes('rim-milestones-c-m0'));
+  // 8-page PDF enforces canonical 3:4 (1080x1440): default QR only on closing chapter (page 8), qrOnAllPages: true puts QR on all 8
+  const pdfDefault = renderAnnualPdfPageSvgs(annual, { theme: 'dark' });
+  assert.equal(pdfDefault.pages.length, 8);
+  assert.equal(pdfDefault.width, 1080);
+  assert.equal(pdfDefault.height, 1440);
+  assert.ok(pdfDefault.pages[0].includes('年度总算力里程表'));
+  assert.ok(pdfDefault.pages[6].includes('rim-milestones-c-m0'));
   for (let i = 0; i < 8; i++) {
-    const pageSvg = pdfPages.pages[i];
-    assert.ok(pageSvg.includes('aria-label="QR Code"'), `annual PDF page ${i + 1} must render forced QR badge`);
+    const pageSvg = pdfDefault.pages[i];
+    assert.equal(pageSvg.includes('aria-label="QR Code"'), i === 7, `default annual PDF page ${i + 1} QR should only appear on closing slide`);
     assert.ok(pageSvg.includes('GravityBox'));
     assert.ok(pageSvg.includes('height="1440"'), `annual PDF page ${i + 1} must lock height to 1440`);
     assert.equal(pageSvg.includes('private-user@example.invalid'), false);
     assert.equal(pageSvg.includes('secret-prod-server'), false);
+  }
+  const pdfAllQr = renderAnnualPdfPageSvgs(annual, { theme: 'dark', qrOnAllPages: true });
+  for (let i = 0; i < 8; i++) {
+    assert.ok(pdfAllQr.pages[i].includes('aria-label="QR Code"'), `qrOnAllPages: true must render QR on page ${i + 1}`);
   }
 });
 
@@ -923,4 +930,79 @@ test('D01/D05/D09/D12: poster Zero-PII probe, snapshot pinning & seriesId valida
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     rmSync(gemDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
+});
+
+test('Gravity Replay 4.0: 9 archetype totems, frosted hollow-eye QR, tail-only default QR, light WCAG contrast, adaptive heatmap & 9:16 moments', () => {
+  const { nowMs, events } = buildRichFixtures();
+  const annualZh = computeAnnualReport(events, { year: 2026, nowMs, locale: 'zh-Hans' });
+  const annualEn = computeAnnualReport(events, { year: 2026, nowMs, locale: 'en' });
+
+  // 1) All 9 mature archetype IDs render distinct vector totems & atmospheres in both dark and light themes
+  const archetypes = [
+    'marathon_debugger',
+    'night_builder',
+    'cache_architect',
+    'deep_reasoner',
+    'high_velocity_shipper',
+    'polyglot_orchestrator',
+    'loyal_craftsman',
+    'multi_host_engineer',
+    'steady_craftsman',
+  ];
+  const totemSignatures = new Set();
+  for (const archId of archetypes) {
+    const cloned = structuredClone(annualZh);
+    cloned.profile.archetype_id = archId;
+    const darkSlide = renderAnnualSlidePosterSvg(cloned, 'dev_profile', { theme: 'dark' });
+    const lightSlide = renderAnnualSlidePosterSvg(cloned, 'dev_profile', { theme: 'light' });
+    assert.ok(darkSlide.svg.includes('totem-glow-dev_profile-c-totem'), `${archId} dark Slide 8 must include optical totem`);
+    assert.ok(lightSlide.svg.includes('totem-glow-dev_profile-c-totem'), `${archId} light Slide 8 must include optical totem`);
+    const totemChunk = darkSlide.svg.slice(
+      darkSlide.svg.indexOf('url(#totem-glow-dev_profile-c-totem)'),
+      darkSlide.svg.indexOf('08 · '),
+    );
+    assert.ok(totemChunk.length > 80, `${archId} must emit non-trivial totem geometry`);
+    totemSignatures.add(totemChunk);
+  }
+  assert.equal(totemSignatures.size, archetypes.length, 'each of the 9 archetypes must have unique optical totem geometry');
+
+  // 2) Frosted fused QR uses hollow stroke finder eyes in dark mode (no jarring solid white sticker tray)
+  const slide8Dark = renderAnnualSlidePosterSvg(annualZh, 'dev_profile', { theme: 'dark' });
+  assert.ok(slide8Dark.svg.includes('aria-label="QR Code"'));
+  assert.ok(slide8Dark.svg.includes('stroke="#EEF4FF"'), 'dark frosted QR must render hollow finder-eye strokes in #EEF4FF');
+  assert.equal(slide8Dark.svg.includes('fill="#FFFFFF" stroke="#E2E8F0"'), false, 'dark frosted QR must not use white sticker tray');
+
+  // 3) Default 3:4 chapters 1..7 omit QR; chapter 8 renders QR; explicit qrOnAllPages restores all-page QR
+  const slide1Default = renderAnnualSlidePosterSvg(annualZh, 'cover', { theme: 'dark' });
+  assert.equal(slide1Default.svg.includes('aria-label="QR Code"'), false, 'Slide 1 defaults to clean colophon without QR');
+  const slide1WithQr = renderAnnualSlidePosterSvg(annualZh, 'cover', { theme: 'dark', qrOnAllPages: true });
+  assert.ok(slide1WithQr.svg.includes('aria-label="QR Code"'), 'qrOnAllPages: true restores QR on Slide 1');
+
+  // 4) Porcelain Gallery light mode contrast & localization guards on Long Scroll and 9:16 Passport
+  const longLightZh = renderAnnualLongPosterSvg(annualZh, { theme: 'light' });
+  assert.doesNotMatch(longLightZh.svg, /<text[^>]*fill="#34D399"/i, 'light long scroll text must not use low-contrast neon #34D399 on white');
+  assert.ok(longLightZh.svg.includes('fill="#047857"'), 'light long scroll must use WCAG AA deep emerald #047857 for savings text');
+  assert.ok(longLightZh.svg.includes('★ 巅峰'), 'Chinese long scroll must localize peak badge as ★ 巅峰');
+  assert.equal(longLightZh.svg.includes('>PEAK<'), false, 'Chinese long scroll must not leak English PEAK');
+  assert.equal(longLightZh.svg.includes('#090D16'), false, 'Porcelain light medals must not render jet-black discs');
+
+  // 5) 9:16 Social Passport includes Memorable Moments & intuitive scale without fabricated rankings
+  const richLarge = structuredClone(annualZh);
+  richLarge.totals.total_output_tokens = 15_000_000;
+  const passportZh = renderAnnualSummaryPosterSvg(richLarge, { theme: 'dark' });
+  assert.ok(passportZh.svg.includes('年度高光瞬间'), '9:16 passport must feature Memorable Moments card');
+  assert.ok(passportZh.svg.includes('本技术专著'), '9:16 passport must render intuitive book-scale analogy');
+  assert.doesNotMatch(passportZh.svg, /击败|超过\s*9\d%|Top\s*1%/i, 'must never fabricate global percentile rankings');
+
+  const richLargeEn = structuredClone(annualEn);
+  richLargeEn.totals.total_output_tokens = 15_000_000;
+  const passportEn = renderAnnualSummaryPosterSvg(richLargeEn, { theme: 'dark' });
+  assert.ok(passportEn.svg.includes('MEMORABLE MOMENTS'));
+  assert.ok(passportEn.svg.includes('books'));
+
+  // 6) Adaptive partial-year heatmap crops partial-year users (Oct–Dec) instead of rendering empty Jan–Sep gray void
+  const partialCoverSvg = renderAnnualSlidePosterSvg(annualZh, 'cover', { theme: 'dark' }).svg;
+  assert.ok(partialCoverSvg.includes('>10月<'), 'partial-year adaptive heatmap must label starting month 10月');
+  assert.ok(partialCoverSvg.includes('>12月<'), 'partial-year adaptive heatmap must label ending month 12月');
+  assert.equal(partialCoverSvg.includes('>1月<'), false, 'partial-year adaptive heatmap must not waste width on empty 1月');
 });
