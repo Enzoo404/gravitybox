@@ -915,6 +915,8 @@ export interface QuotaValueSeriesSummary {
   weighted_avg_implied_full_usd?: number | null;
   avg_implied_full_gross_usd?: number | null;
   latest_implied_full_usd?: number | null;
+  min_implied_full_usd?: number | null;
+  max_implied_full_usd?: number | null;
   delta_pct?: number | null;
   delta_reliable?: boolean;
   avg_cache_rate_pct?: number | null;
@@ -922,6 +924,7 @@ export interface QuotaValueSeriesSummary {
   priced_complete_count?: number;
   has_partial_pricing?: boolean;
   high_cache_dip_note?: string;
+  takeaway?: string;
   metrics?: InsightMetricPill[];
 }
 
@@ -1034,6 +1037,7 @@ export interface InsightCardPayload {
   badge?: string;
   metrics?: InsightMetricPill[];
   insights?: InsightTakeaway[];
+  sub_takeaways?: Record<string, string>;
   narrative?: string[];
   sparkline?: number[];
   has_data?: boolean;

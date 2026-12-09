@@ -242,7 +242,8 @@ function MiniRadarSvg({ dims }: { dims: DevProfileDimension[] }) {
 
   const pts = dims.slice(0, n).map((d, i) => {
     const a = angle(i);
-    const val = Math.max(12, Math.min(100, num(d.score_pct, 12)));
+    const raw = num(d.score_pct, 0);
+    const val = raw <= 0 ? 0 : Math.max(4, Math.min(100, raw));
     const dist = (val / 100) * r;
     return { x: cx + Math.cos(a) * dist, y: cy + Math.sin(a) * dist, color: RADAR_AXIS_COLORS[i % RADAR_AXIS_COLORS.length] };
   });

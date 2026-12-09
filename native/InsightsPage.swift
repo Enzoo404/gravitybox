@@ -296,8 +296,9 @@ final class InsightCardVisualView: NSView {
             var pts: [NSPoint] = []
             let dataPoly = NSBezierPath()
             for i in 0..<n {
-                let raw = effectiveScores.indices.contains(i) ? effectiveScores[i] : 20.0
-                let r = radius * CGFloat(max(12.0, min(100.0, raw)) / 100.0)
+                let raw = effectiveScores.indices.contains(i) ? effectiveScores[i] : 0.0
+                let clamped = raw <= 0.0 ? 0.0 : max(4.0, min(100.0, raw))
+                let r = radius * CGFloat(clamped / 100.0)
                 let a = angle(for: i)
                 let pt = NSPoint(x: cx + cos(a) * r, y: cy + sin(a) * r)
                 pts.append(pt)

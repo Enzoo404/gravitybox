@@ -8,6 +8,8 @@ import {
   Download,
   FileText,
   Image as ImageIcon,
+  Pause,
+  Play,
   RotateCw,
   SlidersHorizontal,
   Sparkles,
@@ -109,8 +111,13 @@ export function AnnualReportGallery({
     const list = Array.from(
       new Set([curYear, ...(initialYear ? [initialYear] : []), ...discoveredYears]),
     ).sort((a, b) => b - a);
+    const knownSet = new Set(discoveredYears);
+    const noDataSuffix = t('annual_report.ui.year_no_data_suffix');
     return [
-      ...list.map((y) => ({ id: String(y), label: String(y) })),
+      ...list.map((y) => ({
+        id: String(y),
+        label: knownSet.size > 0 && !knownSet.has(y) ? `${y}${noDataSuffix}` : String(y),
+      })),
       { id: 'rolling_365', label: t('annual_report.ui.rolling_365') },
       { id: 'all_time', label: t('annual_report.ui.all_time') },
     ];
@@ -127,6 +134,7 @@ export function AnnualReportGallery({
   const [loadingPreview, setLoadingPreview] = useState(false);
 
   const [posterTheme, setPosterTheme] = useState<'dark' | 'light'>(isDark ? 'dark' : 'light');
+  const [posterLocale, setPosterLocale] = useState<'zh-Hans' | 'en'>(locale);
   const [appliedNickname, setAppliedNickname] = useState('');
   const [nicknameDraft, setNicknameDraft] = useState('');
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
@@ -136,14 +144,26 @@ export function AnnualReportGallery({
   const [justCopied, setJustCopied] = useState(false);
   const [stageHovered, setStageHovered] = useState(false);
   const [toastState, setToastState] = useState<{ text: string; isError: boolean } | null>(null);
+  const [isAutoPlaying, setIsAutoPlaying] = useState(false);
+  const [autoplayProgress, setAutoplayProgress] = useState(0);
+  const [slideDir, setSlideDir] = useState<1 | -1 | 0>(0);
 
   const reportSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
   const wasActiveRef = useRef(false);
+  const prevScopeBaseRef = useRef<string>('');
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const styleMenuRef = useRef<HTMLDivElement | null>(null);
   const nicknameInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const wheelAccumRef = useRef(0);
+  const lastSwipeAtRef = useRef(0);
+  const touchStartXRef = useRef<number | null>(null);
+
+  const prefersReducedMotion =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   const nicknameInvalidEmail = looksLikeEmail(nicknameDraft);
 
@@ -177,12 +197,13 @@ export function AnnualReportGallery({
     };
   }, []);
 
-  // Sync initialYear / app theme when opened or standalone params update
+  // Sync initialYear / app theme / app locale when opened or standalone params update
   useEffect(() => {
     if (active && (!wasActiveRef.current || standalone)) {
       const target = String(initialYear ?? availableYears[0] ?? new Date().getFullYear());
       setSelectedYear(target);
       setPosterTheme(isDark ? 'dark' : 'light');
+      setPosterLocale(locale);
       setSlideIdx(0);
       setReport(null);
       setReportReadyKey('');
@@ -191,9 +212,12 @@ export function AnnualReportGallery({
       setExportMenuOpen(false);
       setExportProgress('');
       setJustCopied(false);
+      setIsAutoPlaying(false);
+      setAutoplayProgress(0);
+      setSlideDir(0);
     }
     wasActiveRef.current = active;
-  }, [active, standalone, initialYear, availableYears, isDark]);
+  }, [active, standalone, initialYear, availableYears, isDark, locale]);
 
   useEffect(() => {
     if (!dismissSubmenuRef) return;
@@ -231,16 +255,21 @@ export function AnnualReportGallery({
     return Number(selectedYear);
   }, [selectedYear]);
 
-  const scopeSignature = `${selectedYear}|${accountId}|${environmentId}|${locale}`;
+  const scopeBaseSignature = `${selectedYear}|${accountId}|${environmentId}`;
+  const scopeSignature = `${scopeBaseSignature}|${posterLocale}`;
 
-  // Step 1: Fetch annual report metadata & slides
+  // Step 1: Fetch annual report metadata & slides (D7: re-fetch on posterLocale change while preserving slideIdx!)
   useEffect(() => {
     if (!active) return;
     const seq = ++reportSeqRef.current;
     previewSeqRef.current += 1;
-    setLoadingReport(true);
-    setLoadingPreview(false);
-    setPreviewPages([]);
+    const sameScopeBase = prevScopeBaseRef.current === scopeBaseSignature;
+    prevScopeBaseRef.current = scopeBaseSignature;
+    setLoadingReport(!sameScopeBase);
+    setLoadingPreview(sameScopeBase);
+    if (!sameScopeBase) {
+      setPreviewPages([]);
+    }
     setReportReadyKey('');
 
     void (async () => {
@@ -250,11 +279,15 @@ export function AnnualReportGallery({
           year: yearPayload,
           accountId,
           environmentId,
+          locale: posterLocale,
         });
         if (seq !== reportSeqRef.current) return;
         if (reply?.ok && reply.report) {
           setReport(reply.report);
-          setSlideIdx(0);
+          if (!sameScopeBase) {
+            setSlideIdx(0);
+            setSlideDir(0);
+          }
           if (Array.isArray(reply.report.available_years) && reply.report.available_years.length > 0) {
             setDiscoveredYears(reply.report.available_years);
           }
@@ -271,7 +304,7 @@ export function AnnualReportGallery({
         }
       }
     })();
-  }, [active, yearPayload, accountId, environmentId, locale, scopeSignature, showFloatingToast]);
+  }, [active, yearPayload, accountId, environmentId, posterLocale, scopeBaseSignature, scopeSignature, showFloatingToast]);
 
   const slides: AnnualReportSlide[] = useMemo(
     () => (Array.isArray(report?.slides) ? report.slides : []),
@@ -297,6 +330,7 @@ export function AnnualReportGallery({
           accountId,
           environmentId,
           theme: posterTheme,
+          locale: posterLocale,
           showQrCode: true,
           qrOnAllPages: true,
           aspect: '3:4',
@@ -330,18 +364,66 @@ export function AnnualReportGallery({
     accountId,
     environmentId,
     posterTheme,
+    posterLocale,
     appliedNickname,
   ]);
 
   const currentSlide = slides[slideIdx] ?? null;
   const activePreviewPage = previewPages[slideIdx] ?? previewPages[0] ?? null;
-  const activePreviewDataUrl = useMemo(
+  const previewDataUrls = useMemo(
     () =>
-      activePreviewPage?.svg
-        ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(activePreviewPage.svg)}`
-        : null,
-    [activePreviewPage],
+      previewPages.map((p) =>
+        p?.svg ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(p.svg)}` : null,
+      ),
+    [previewPages],
   );
+  const activePreviewDataUrl = previewDataUrls[slideIdx] ?? previewDataUrls[0] ?? null;
+
+  const navigateToSlide = useCallback(
+    (nextIdx: number) => {
+      if (!hasData || slides.length === 0) return;
+      const clamped = Math.max(0, Math.min(slides.length - 1, nextIdx));
+      setSlideIdx((prev) => {
+        if (clamped === prev) return prev;
+        setSlideDir(clamped > prev ? 1 : -1);
+        return clamped;
+      });
+      setAutoplayProgress(0);
+    },
+    [hasData, slides.length],
+  );
+
+  // D2: Story Autoplay timer (6s per slide; pauses on hover, open popovers, export, or end)
+  useEffect(() => {
+    if (!active || !isAutoPlaying || !hasData || slides.length <= 1) {
+      setAutoplayProgress(0);
+      return;
+    }
+    const durationMs = 6000;
+    let lastTs = performance.now();
+    let elapsed = 0;
+    const id = window.setInterval(() => {
+      const now = performance.now();
+      const dt = Math.min(200, Math.max(0, now - lastTs));
+      lastTs = now;
+      if (stageHovered || styleMenuOpen || exportMenuOpen || exporting) return;
+      elapsed += dt;
+      setAutoplayProgress(prefersReducedMotion ? 1 : Math.min(1, elapsed / durationMs));
+      if (elapsed >= durationMs) {
+        elapsed = 0;
+        setAutoplayProgress(0);
+        setSlideIdx((prev) => {
+          if (prev + 1 < slides.length) {
+            setSlideDir(1);
+            return prev + 1;
+          }
+          setIsAutoPlaying(false);
+          return prev;
+        });
+      }
+    }, 50);
+    return () => window.clearInterval(id);
+  }, [active, isAutoPlaying, hasData, slides.length, stageHovered, styleMenuOpen, exportMenuOpen, exporting, prefersReducedMotion]);
 
   const handleCopyCurrentPoster = useCallback(async () => {
     if (exporting || !hasData || slides.length === 0) return;
@@ -360,6 +442,7 @@ export function AnnualReportGallery({
           accountId,
           environmentId,
           theme: posterTheme,
+          locale: posterLocale,
           showQrCode: true,
           aspect: '3:4',
           slideId: currentSlide?.id ?? 'cover',
@@ -394,6 +477,7 @@ export function AnnualReportGallery({
     accountId,
     environmentId,
     posterTheme,
+    posterLocale,
     currentSlide,
     locale,
     showFloatingToast,
@@ -447,15 +531,17 @@ export function AnnualReportGallery({
 
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        setSlideIdx((prev) => Math.max(0, prev - 1));
+        setIsAutoPlaying(false);
+        navigateToSlide(slideIdx - 1);
       } else if (e.key === 'ArrowRight' || e.key === ' ') {
         e.preventDefault();
-        setSlideIdx((prev) => Math.min(slides.length - 1, prev + 1));
+        setIsAutoPlaying(false);
+        navigateToSlide(slideIdx + 1);
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [active, hasData, slides.length, styleMenuOpen, exportMenuOpen, handleCopyCurrentPoster, onClose]);
+  }, [active, hasData, slides.length, slideIdx, styleMenuOpen, exportMenuOpen, handleCopyCurrentPoster, navigateToSlide, onClose]);
 
   const handleExport = async (kind: Exclude<ExportKind, 'copy'>) => {
     if (exporting || !hasData || slides.length === 0) return;
@@ -477,6 +563,7 @@ export function AnnualReportGallery({
           accountId,
           environmentId,
           theme: posterTheme,
+          locale: posterLocale,
           showQrCode: true,
           aspect: '3:4',
           nickname: safeNickname,
@@ -516,8 +603,9 @@ export function AnnualReportGallery({
         accountId,
         environmentId,
         theme: posterTheme,
+        locale: posterLocale,
         showQrCode: true,
-        aspect: '3:4',
+        aspect: kind === 'summary' ? '9:16' : '3:4',
         nickname: safeNickname,
       };
       if (kind === 'slide') {
@@ -655,6 +743,27 @@ export function AnnualReportGallery({
             </span>
           )}
 
+          {/* Story Play / Pause Toggle */}
+          {hasData && slides.length > 1 && (
+            <button
+              type="button"
+              data-testid="annual-play-btn"
+              className={`gb-btn gb-icon-btn${isAutoPlaying ? ' active' : ''}`}
+              title={isAutoPlaying ? t('annual_report.ui.pause') : t('annual_report.ui.play')}
+              aria-label={isAutoPlaying ? t('annual_report.ui.pause') : t('annual_report.ui.play')}
+              disabled={actionsDisabled}
+              style={{ width: 26, height: 26 }}
+              onClick={() => {
+                if (!isAutoPlaying && slideIdx >= slides.length - 1) {
+                  navigateToSlide(0);
+                }
+                setIsAutoPlaying((prev) => !prev);
+              }}
+            >
+              {isAutoPlaying ? <Pause size={12.5} /> : <Play size={12.5} />}
+            </button>
+          )}
+
           {/* Simplified Style Popover Trigger (Icon-Only) */}
           <div ref={styleMenuRef} style={{ position: 'relative' }}>
             <button
@@ -687,7 +796,7 @@ export function AnnualReportGallery({
                 aria-label={t('annual_report.ui.customize_heading')}
                 className="gb-dropdown"
                 style={{
-                  width: 264,
+                  width: 284,
                   padding: 12,
                   right: 0,
                   left: 'auto',
@@ -706,7 +815,11 @@ export function AnnualReportGallery({
                       type="button"
                       className={`gb-segmented-btn${posterTheme === 'dark' ? ' active' : ''}`}
                       style={{ height: 22, padding: '0 10px', fontSize: 11.5 }}
-                      onClick={() => setPosterTheme('dark')}
+                      onClick={() => {
+                        if (posterTheme !== 'dark') {
+                          setPosterTheme('dark');
+                        }
+                      }}
                     >
                       {t('insights.ui.export.theme_dark')}
                     </button>
@@ -714,9 +827,47 @@ export function AnnualReportGallery({
                       type="button"
                       className={`gb-segmented-btn${posterTheme === 'light' ? ' active' : ''}`}
                       style={{ height: 22, padding: '0 10px', fontSize: 11.5 }}
-                      onClick={() => setPosterTheme('light')}
+                      onClick={() => {
+                        if (posterTheme !== 'light') {
+                          setPosterTheme('light');
+                        }
+                      }}
                     >
                       {t('insights.ui.export.theme_light')}
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                    {t('annual_report.ui.poster_language_label')}
+                  </span>
+                  <div className="gb-segmented" role="group" data-testid="annual-poster-language-segment">
+                    <button
+                      type="button"
+                      data-testid="annual-lang-zh"
+                      className={`gb-segmented-btn${posterLocale === 'zh-Hans' ? ' active' : ''}`}
+                      style={{ height: 22, padding: '0 10px', fontSize: 11.5 }}
+                      onClick={() => {
+                        if (posterLocale !== 'zh-Hans') {
+                          setPosterLocale('zh-Hans');
+                        }
+                      }}
+                    >
+                      {t('annual_report.ui.poster_lang_zh')}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="annual-lang-en"
+                      className={`gb-segmented-btn${posterLocale === 'en' ? ' active' : ''}`}
+                      style={{ height: 22, padding: '0 10px', fontSize: 11.5 }}
+                      onClick={() => {
+                        if (posterLocale !== 'en') {
+                          setPosterLocale('en');
+                        }
+                      }}
+                    >
+                      {t('annual_report.ui.poster_lang_en')}
                     </button>
                   </div>
                 </div>
@@ -899,7 +1050,10 @@ export function AnnualReportGallery({
                 key={idx}
                 type="button"
                 disabled={!hasData || idx >= slides.length}
-                onClick={() => idx < slides.length && setSlideIdx(idx)}
+                onClick={() => {
+                  setIsAutoPlaying(false);
+                  if (idx < slides.length) navigateToSlide(idx);
+                }}
                 title={slideTitle ? `${String(idx + 1).padStart(2, '0')} · ${slideTitle}` : undefined}
                 aria-label={t('annual_report.ui.slide_a11y', {
                   index: String(idx + 1),
@@ -912,11 +1066,27 @@ export function AnnualReportGallery({
                   borderRadius: 999,
                   padding: 0,
                   cursor: hasData && idx < slides.length ? 'pointer' : 'default',
-                  background: activeSeg || visitedSeg ? 'var(--blue)' : 'var(--track)',
-                  opacity: activeSeg ? 1 : visitedSeg ? 0.5 : 0.72,
-                  transition: 'opacity 140ms ease, background-color 140ms ease',
+                  background: 'var(--track)',
+                  overflow: 'hidden',
+                  position: 'relative',
                 }}
-              />
+              >
+                <span
+                  style={{
+                    display: 'block',
+                    height: '100%',
+                    borderRadius: 999,
+                    background: 'var(--blue)',
+                    opacity: activeSeg ? 1 : visitedSeg ? 0.5 : 0,
+                    width: activeSeg
+                      ? `${Math.round((isAutoPlaying && !prefersReducedMotion ? autoplayProgress : 1) * 100)}%`
+                      : visitedSeg
+                        ? '100%'
+                        : '0%',
+                    transition: activeSeg && isAutoPlaying ? 'width 60ms linear' : 'width 140ms ease, opacity 140ms ease',
+                  }}
+                />
+              </button>
             );
           })}
         </div>
@@ -983,8 +1153,43 @@ export function AnnualReportGallery({
         ) : (
           <div
             data-testid="annual-poster-stage"
+            role="region"
+            aria-live="polite"
+            aria-label={
+              currentSlide
+                ? [currentSlide.title, currentSlide.caption, ...(currentSlide.bullets ?? [])]
+                    .filter(Boolean)
+                    .join(' — ')
+                : t('annual_report.ui.window_title')
+            }
             onMouseEnter={() => setStageHovered(true)}
             onMouseLeave={() => setStageHovered(false)}
+            onWheel={(e) => {
+              if (!hasData || slides.length <= 1) return;
+              if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 4) {
+                wheelAccumRef.current += e.deltaX;
+                const now = performance.now();
+                if (Math.abs(wheelAccumRef.current) >= 48 && now - lastSwipeAtRef.current >= 340) {
+                  const delta = wheelAccumRef.current > 0 ? 1 : -1;
+                  wheelAccumRef.current = 0;
+                  lastSwipeAtRef.current = now;
+                  setIsAutoPlaying(false);
+                  navigateToSlide(slideIdx + delta);
+                }
+              }
+            }}
+            onTouchStart={(e) => {
+              touchStartXRef.current = e.touches[0]?.clientX ?? null;
+            }}
+            onTouchEnd={(e) => {
+              if (touchStartXRef.current === null) return;
+              const dx = (e.changedTouches[0]?.clientX ?? touchStartXRef.current) - touchStartXRef.current;
+              touchStartXRef.current = null;
+              if (Math.abs(dx) >= 42) {
+                setIsAutoPlaying(false);
+                navigateToSlide(slideIdx + (dx < 0 ? 1 : -1));
+              }
+            }}
             style={{
               height: '100%',
               maxHeight: '100%',
@@ -1009,22 +1214,42 @@ export function AnnualReportGallery({
                 </span>
               </div>
             ) : activePreviewDataUrl ? (
-              <img
-                src={activePreviewDataUrl}
-                alt={t('annual_report.ui.slide_alt', {
-                  index: String(slideIdx + 1),
-                  title: currentSlide?.title || '',
-                })}
-                style={{
-                  width: '100%',
-                  height: '100%',
-                  display: 'block',
-                  objectFit: 'contain',
-                  opacity: loadingPreview ? 0.6 : 1,
-                  transition: 'opacity 140ms ease',
-                  pointerEvents: 'none',
-                }}
-              />
+              <>
+                <img
+                  key={`${slideIdx}-${posterTheme}-${posterLocale}`}
+                  src={activePreviewDataUrl}
+                  alt={t('annual_report.ui.slide_alt', {
+                    index: String(slideIdx + 1),
+                    title: currentSlide?.title || '',
+                  })}
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    display: 'block',
+                    objectFit: 'contain',
+                    opacity: loadingPreview ? 0.55 : 1,
+                    transform: prefersReducedMotion || slideDir === 0 ? 'none' : 'translate3d(0,0,0)',
+                    transition: prefersReducedMotion ? 'opacity 120ms ease' : 'opacity 220ms ease, transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    pointerEvents: 'none',
+                  }}
+                />
+                {loadingPreview && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      background: 'rgba(0,0,0,0.18)',
+                      pointerEvents: 'none',
+                      zIndex: 10,
+                    }}
+                  >
+                    <RotateCw size={18} className="gb-spin" style={{ color: '#ffffff' }} />
+                  </div>
+                )}
+              </>
             ) : (
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)', padding: 16, textAlign: 'center' }}>
                 {currentSlide?.title || '—'}
@@ -1034,13 +1259,19 @@ export function AnnualReportGallery({
             {/* Left / Right Invisible Click Zones */}
             {showPrevArrow && (
               <div
-                onClick={() => setSlideIdx((p) => Math.max(0, p - 1))}
+                onClick={() => {
+                  setIsAutoPlaying(false);
+                  navigateToSlide(slideIdx - 1);
+                }}
                 style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: '22%', cursor: 'pointer', zIndex: 4 }}
               />
             )}
             {showNextArrow && (
               <div
-                onClick={() => setSlideIdx((p) => Math.min(Math.max(0, slides.length - 1), p + 1))}
+                onClick={() => {
+                  setIsAutoPlaying(false);
+                  navigateToSlide(slideIdx + 1);
+                }}
                 style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: '22%', cursor: 'pointer', zIndex: 4 }}
               />
             )}
@@ -1053,7 +1284,8 @@ export function AnnualReportGallery({
                 aria-label={t('annual_report.ui.prev')}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setSlideIdx((p) => Math.max(0, p - 1));
+                  setIsAutoPlaying(false);
+                  navigateToSlide(slideIdx - 1);
                 }}
                 style={{
                   position: 'absolute',
@@ -1088,7 +1320,8 @@ export function AnnualReportGallery({
                 aria-label={t('annual_report.ui.next')}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setSlideIdx((p) => Math.min(Math.max(0, slides.length - 1), p + 1));
+                  setIsAutoPlaying(false);
+                  navigateToSlide(slideIdx + 1);
                 }}
                 style={{
                   position: 'absolute',
@@ -1114,6 +1347,50 @@ export function AnnualReportGallery({
               >
                 <ChevronRight size={16} />
               </button>
+            )}
+
+            {/* Finale Floating Action Bar (Only on Last Slide when no toast is shown) */}
+            {hasData && !toastState && slides.length > 0 && slideIdx === slides.length - 1 && (
+              <div
+                data-testid="annual-finale-bar"
+                style={{
+                  position: 'absolute',
+                  bottom: 18,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '5px 7px',
+                  borderRadius: 999,
+                  background: isDark ? 'rgba(15, 23, 42, 0.88)' : 'rgba(255, 255, 255, 0.94)',
+                  border: isDark ? '1px solid rgba(255,255,255,0.16)' : '1px solid rgba(15,23,42,0.12)',
+                  backdropFilter: 'blur(12px)',
+                  boxShadow: '0 8px 24px rgba(0, 0, 0, 0.22)',
+                  zIndex: 15,
+                }}
+              >
+                <button
+                  type="button"
+                  className="gb-btn gb-btn-sm gb-btn-primary"
+                  style={{ borderRadius: 999, height: 26, padding: '0 12px', fontSize: 11.5 }}
+                  disabled={actionsDisabled}
+                  onClick={() => void handleExport('summary')}
+                >
+                  {t('annual_report.ui.share_year')}
+                </button>
+                <button
+                  type="button"
+                  className="gb-btn gb-btn-sm gb-btn-ghost"
+                  style={{ borderRadius: 999, height: 26, padding: '0 10px', fontSize: 11.5 }}
+                  onClick={() => {
+                    setIsAutoPlaying(false);
+                    navigateToSlide(0);
+                  }}
+                >
+                  {t('annual_report.ui.replay_again')}
+                </button>
+              </div>
             )}
 
             {/* Floating Bottom Toast (Zero Permanent Footer) */}

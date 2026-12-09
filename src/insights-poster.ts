@@ -1,10 +1,16 @@
 import { translate } from './i18n.js';
-import type {
-  AnnualMilestone,
-  AnnualMonthlyTopModel,
-  AnnualReport,
-  AnnualReportSlide,
-  AnnualSlideId,
+import {
+  formatHumanDate,
+  formatHumanDateRange,
+  formatHumanMonth,
+  type AnnualDailyActivityCell,
+  type AnnualMilestone,
+  type AnnualMonthlyTopModel,
+  type AnnualReport,
+  type AnnualReportSlide,
+  type AnnualSlideId,
+  type AnnualWeeklyRhythm,
+  type AnnualYoYComparison,
 } from './annual-report.js';
 import { renderQrSvgGroup } from './qr-svg.js';
 import type {
@@ -21,7 +27,7 @@ import type {
 } from './usage-insights.js';
 
 export type PosterTheme = 'dark' | 'light';
-export type PosterAspect = '3:4' | '9:16';
+export type PosterAspect = '3:4' | '4:5' | '9:16';
 export type PosterKind = 'card' | 'annual_slide' | 'annual_summary' | 'annual_long' | 'annual_pdf_pages';
 
 export interface PosterRenderOptions {
@@ -30,6 +36,7 @@ export interface PosterRenderOptions {
   nickname?: string | null;
   aspect?: PosterAspect;
   subMode?: number;
+  seriesId?: string;
   /** Preview mode: when true, renderAnnualPdfPageSvgs shows QR code on all pages per showQrCode */
   qrOnAllPages?: boolean;
 }
@@ -336,7 +343,7 @@ function formatPosterUsd(usd: number, compact = false): string {
     return `$${Math.round(usd).toLocaleString('en-US')}`;
   }
   if (usd >= 100) {
-    return Math.abs(usd - Math.round(usd)) < 0.05 ? `$${Math.round(usd)}` : `$${usd.toFixed(1)}`;
+    return `$${Math.round(usd)}`;
   }
   if (usd >= 10) return `$${usd.toFixed(1)}`;
   return `$${usd.toFixed(2)}`;
@@ -642,7 +649,7 @@ function renderLineChartSvg(options: {
     return d;
   };
   const lineD = smoothCurvePath(coords);
-  const areaD = coords.length >= 2
+  const areaD = coords.length >= 2 && minVal <= 0
     ? `${lineD} L${coords[coords.length - 1]!.px.toFixed(1)} ${(y + padT + plotH).toFixed(1)} L${coords[0]!.px.toFixed(1)} ${(y + padT + plotH).toFixed(1)} Z`
     : '';
 
@@ -906,6 +913,7 @@ function buildMinimalistCardVisual(
     }
 
     const buckets = data.buckets.slice(-18);
+    const computeSlicedNote = data.buckets.length > 18 ? (isEn ? ' · Last 18' : ' · 近 18 期') : '';
     const savePct = data.cache_save_pct;
     if (subMode === 2 && data.cost_breakdown?.has_breakdown) {
       const cb = data.cost_breakdown;
@@ -942,17 +950,19 @@ function buildMinimalistCardVisual(
     }
 
     if (subMode === 1) {
-      const pts = buckets.map(b => {
-        const gross = b.usd + b.cache_saved_usd;
-        const pct = b.save_pct !== undefined ? b.save_pct : (gross > 0 ? (b.cache_saved_usd / gross) * 100 : 0);
-        return { label: b.label, value: pct };
-      });
+      const pts = buckets
+        .filter(b => b.pricing_status !== 'unpriced' && b.pricing_status !== 'empty' && b.save_pct !== null)
+        .map(b => {
+          const gross = b.gross_usd ?? Math.max(0, b.usd + b.cache_saved_usd);
+          const pct = typeof b.save_pct === 'number' ? b.save_pct : (gross > 0 ? (b.cache_saved_usd / gross) * 100 : 0);
+          return { label: b.label, value: Math.max(0, pct) };
+        });
       return {
         heroValue: savePct > 0 ? `${savePct.toFixed(1)}%` : '—',
         heroPill: card.headline_unit || '',
         heroTint: emerald,
         heroPillBg: pillBg(emerald),
-        modeTag: isEn ? 'Cost-Cut Rate' : '降本率',
+        modeTag: `${isEn ? 'Cost-Cut Rate' : '降本率'}${computeSlicedNote}`,
         legendItems: [{ label: isEn ? 'Cache Cost-Cut Rate (%)' : '每期缓存降本率（%）', color: emerald }],
         chartSvg: renderLineChartSvg({
           x, y, w, h, p,
@@ -975,7 +985,10 @@ function buildMinimalistCardVisual(
     const padB = 34;
     const plotW = w - padL - padR;
     const plotH = h - padT - padB;
-    const rawMax = Math.max(0.01, ...buckets.map(b => b.usd + b.cache_saved_usd));
+    const rawMax = Math.max(
+      0.01,
+      ...buckets.map(b => b.pricing_status === 'unpriced' ? 0 : Math.max(b.usd, b.gross_usd ?? (b.usd + Math.max(0, b.cache_saved_usd)))),
+    );
     const maxVal = computeNiceAxisMax(rawMax, 2);
     const parts: string[] = [];
 
@@ -987,6 +1000,7 @@ function buildMinimalistCardVisual(
       parts.push(`<text x="${x + padL - 12}" y="${(gy + 4.5).toFixed(1)}" text-anchor="end" font-family="${MONO_FONT}" font-size="12.5" fill="${p.textMuted}">${escapeXml(formatPosterUsd(gv, true))}</text>`);
     }
 
+    let hasUnpricedBucket = false;
     if (buckets.length > 0) {
       const slotW = plotW / buckets.length;
       const barW = Math.max(12, Math.min(64, slotW * 0.56));
@@ -995,17 +1009,23 @@ function buildMinimalistCardVisual(
       const baseBottom = y + padT + plotH;
       buckets.forEach((b, idx) => {
         const bx = x + padL + idx * slotW + (slotW - barW) / 2;
-        const spendH = b.usd > 0 ? Math.max(5, (b.usd / maxVal) * plotH) : 0;
-        const savedH = b.cache_saved_usd > 0 ? Math.max(5, (b.cache_saved_usd / maxVal) * plotH) : 0;
-        if (spendH > 0) {
-          parts.push(`<rect x="${bx.toFixed(1)}" y="${(baseBottom - spendH).toFixed(1)}" width="${barW.toFixed(1)}" height="${spendH.toFixed(1)}" rx="${cr.toFixed(1)}" fill="${blue}" />`);
-        }
-        if (savedH > 0) {
-          const gapY = spendH > 0 ? 3 : 0;
-          const topY = Math.max(y + padT, baseBottom - spendH - gapY - savedH);
-          const clampedH = Math.max(0, baseBottom - spendH - gapY - topY);
-          if (clampedH > 1) {
-            parts.push(`<rect x="${bx.toFixed(1)}" y="${topY.toFixed(1)}" width="${barW.toFixed(1)}" height="${clampedH.toFixed(1)}" rx="${cr.toFixed(1)}" fill="${emeraldBar}" />`);
+        if (b.pricing_status === 'unpriced') {
+          hasUnpricedBucket = true;
+          const gapH = Math.max(12, plotH * 0.16);
+          parts.push(`<rect x="${bx.toFixed(1)}" y="${(baseBottom - gapH).toFixed(1)}" width="${barW.toFixed(1)}" height="${gapH.toFixed(1)}" rx="${cr.toFixed(1)}" fill="${p.surfaceAlt}" stroke="${p.borderStrong}" stroke-width="1.2" stroke-dasharray="3 3" />`);
+        } else {
+          const spendH = b.usd > 0 ? Math.max(5, (b.usd / maxVal) * plotH) : 0;
+          const savedH = b.cache_saved_usd > 0 ? Math.max(5, (b.cache_saved_usd / maxVal) * plotH) : 0;
+          if (spendH > 0) {
+            parts.push(`<rect x="${bx.toFixed(1)}" y="${(baseBottom - spendH).toFixed(1)}" width="${barW.toFixed(1)}" height="${spendH.toFixed(1)}" rx="${cr.toFixed(1)}" fill="${blue}" />`);
+          }
+          if (savedH > 0) {
+            const gapY = spendH > 0 ? 3 : 0;
+            const topY = Math.max(y + padT, baseBottom - spendH - gapY - savedH);
+            const clampedH = Math.max(0, baseBottom - spendH - gapY - topY);
+            if (clampedH > 1) {
+              parts.push(`<rect x="${bx.toFixed(1)}" y="${topY.toFixed(1)}" width="${barW.toFixed(1)}" height="${clampedH.toFixed(1)}" rx="${cr.toFixed(1)}" fill="${emeraldBar}" />`);
+            }
           }
         }
         if (idx === 0 || idx === buckets.length - 1 || idx % step === 0) {
@@ -1014,16 +1034,21 @@ function buildMinimalistCardVisual(
       });
     }
 
+    const computeLegendItems: Array<{ label: string; color: string; hollow?: boolean }> = [
+      { label: isEn ? 'Actual Cost' : '实际花费', color: blue },
+      { label: isEn ? 'Cache Savings' : '缓存节省', color: emeraldBar },
+    ];
+    if (hasUnpricedBucket) {
+      computeLegendItems.push({ label: isEn ? 'Unpriced Gap' : '未计价缺口', color: p.textMuted, hollow: true });
+    }
+
     return {
       heroValue: card.headline_value || '—',
       heroPill,
       heroTint: emerald,
       heroPillBg: pillBg(emerald),
-      modeTag: isEn ? 'Bill Comparison' : '账单对比',
-      legendItems: [
-        { label: isEn ? 'Actual Cost' : '实际花费', color: blue },
-        { label: isEn ? 'Cache Savings' : '缓存节省', color: emeraldBar },
-      ],
+      modeTag: `${isEn ? 'Bill Comparison' : '账单对比'}${computeSlicedNote}`,
+      legendItems: computeLegendItems,
       chartSvg: parts.join(''),
     };
   }
@@ -1033,7 +1058,9 @@ function buildMinimalistCardVisual(
     const palette = [indigo, emerald, purple, orange, teal, mutedGray];
     if (subMode === 0 && Array.isArray(data.trend_buckets) && data.trend_buckets.length > 0 && Array.isArray(data.trend_models) && data.trend_models.length > 0) {
       const nonEmptyBuckets = data.trend_buckets.filter(b => !(b as { is_empty?: boolean }).is_empty && (b.total_tokens ?? 0) > 0);
-      const buckets = (nonEmptyBuckets.length > 0 ? nonEmptyBuckets : data.trend_buckets).slice(-14);
+      const sourceBuckets = nonEmptyBuckets.length > 0 ? nonEmptyBuckets : data.trend_buckets;
+      const buckets = sourceBuckets.slice(-14);
+      const modelMixSlicedNote = sourceBuckets.length > 14 ? (isEn ? ' · Last 14' : ' · 近 14 期') : '';
       const keys = data.trend_models.slice(0, 3);
       const labelMap = data.trend_model_labels ?? {};
       const seriesList: Array<{ name: string; color: string; dashed?: boolean; values: number[] }> = keys.map((k, idx) => ({
@@ -1118,7 +1145,7 @@ function buildMinimalistCardVisual(
         heroPill: card.headline_unit || '',
         heroTint: indigo,
         heroPillBg: pillBg(indigo),
-        modeTag: isEn ? 'Trend' : '趋势演变',
+        modeTag: `${isEn ? 'Trend' : '趋势演变'}${modelMixSlicedNote}`,
         legendItems,
         chartSvg: parts.join(''),
       };
@@ -1181,49 +1208,56 @@ function buildMinimalistCardVisual(
 
   if (cardId === 'cache_hit') {
     const data: CacheHitCardData = report.cards.cache_hit.data;
+    const freshMint = isDark ? '#36D3BA' : '#12A594';
+    const softAmber = isDark ? '#F5B95B' : '#E59A3B';
     if (subMode === 2 && Array.isArray(data.prompt_size_buckets) && data.prompt_size_buckets.length > 0) {
       const psLabels: Record<string, string> = { le_32k: '≤32K', '32k_100k': '32–100K', '100k_200k': '100–200K', gt_200k: '>200K' };
-      const psColors = [mutedGray, blue, teal, purple];
+      const psOpacities = [0.60, 0.74, 0.87, 0.98];
       const padL = 54;
       const padR = 20;
-      const padT = 24;
-      const padB = 34;
+      const padT = 26;
+      const padB = 46;
       const plotW = w - padL - padR;
       const plotH = h - padT - padB;
-      const maxPct = computeNiceAxisMax(Math.max(10, ...data.prompt_size_buckets.map(b => b.share_pct)), 2);
       const parts: string[] = [];
       for (let i = 0; i <= 2; i++) {
         const gy = y + padT + (plotH * i) / 2;
-        const gv = Math.round(maxPct * (1 - i / 2));
+        const gv = Math.round(100 * (1 - i / 2));
         const isBase = i === 2;
-        parts.push(`<line x1="${x + padL}" y1="${gy.toFixed(1)}" x2="${x + padL + plotW}" y2="${gy.toFixed(1)}" stroke="${isBase ? p.borderStrong : p.grid}" stroke-width="${isBase ? 1.2 : 1}"${isBase ? '' : ' stroke-dasharray="4 5"'} />`);
+        parts.push(`<line x1="${x + padL}" y1="${gy.toFixed(1)}" x2="${x + padL + plotW}" y2="${gy.toFixed(1)}" stroke="${isBase ? p.borderStrong : p.grid}" stroke-width="${isBase ? 1.1 : 1}"${isBase ? '' : ' stroke-dasharray="4 5"'} />`);
         parts.push(`<text x="${x + padL - 12}" y="${(gy + 4.5).toFixed(1)}" text-anchor="end" font-family="${MONO_FONT}" font-size="12.5" fill="${p.textMuted}">${gv}%</text>`);
       }
       const slotW = plotW / data.prompt_size_buckets.length;
-      const barW = Math.min(92, slotW * 0.48);
+      const barW = Math.min(82, slotW * 0.42);
       const baseBottom = y + padT + plotH;
       data.prompt_size_buckets.forEach((b, idx) => {
         const bx = x + padL + idx * slotW + (slotW - barW) / 2;
-        const bh = b.share_pct > 0 ? Math.max(6, (b.share_pct / maxPct) * plotH) : 0;
+        const hitVal = typeof b.hit_rate_pct === 'number' ? Math.max(0, Math.min(100, b.hit_rate_pct)) : 0;
+        const bh = b.requests > 0 && hitVal > 0 ? Math.max(6, (hitVal / 100) * plotH) : 0;
+        parts.push(`<rect x="${bx.toFixed(1)}" y="${(y + padT).toFixed(1)}" width="${barW.toFixed(1)}" height="${plotH.toFixed(1)}" rx="10" fill="${p.grid}" fill-opacity="0.55" />`);
         if (bh > 0) {
-          parts.push(`<rect x="${bx.toFixed(1)}" y="${(baseBottom - bh).toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="9" fill="${psColors[idx % psColors.length]}" />`);
+          parts.push(`<rect x="${bx.toFixed(1)}" y="${(baseBottom - bh).toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="10" fill="${freshMint}" fill-opacity="${psOpacities[idx % psOpacities.length]}" />`);
         }
-        parts.push(`<text x="${(bx + barW / 2).toFixed(1)}" y="${(baseBottom - bh - 9).toFixed(1)}" text-anchor="middle" font-family="${MONO_FONT}" font-size="13.5" font-weight="600" fill="${p.textPrimary}">${b.share_pct.toFixed(1)}%</text>`);
-        parts.push(`<text x="${(bx + barW / 2).toFixed(1)}" y="${(baseBottom + 22).toFixed(1)}" text-anchor="middle" font-family="${SANS_FONT}" font-size="13" font-weight="500" fill="${p.textSecondary}">${escapeXml(psLabels[b.id] ?? b.id)}</text>`);
+        const topText = typeof b.hit_rate_pct === 'number' ? `${hitVal.toFixed(1)}%` : '—';
+        const subText = b.requests > 0 ? (isEn ? `${Math.round(b.share_pct)}% calls` : `占 ${Math.round(b.share_pct)}%`) : '0%';
+        parts.push(`<text x="${(bx + barW / 2).toFixed(1)}" y="${(y + padT - 9).toFixed(1)}" text-anchor="middle" font-family="${MONO_FONT}" font-size="13.5" font-weight="600" fill="${p.textPrimary}">${topText}</text>`);
+        parts.push(`<text x="${(bx + barW / 2).toFixed(1)}" y="${(baseBottom + 19).toFixed(1)}" text-anchor="middle" font-family="${SANS_FONT}" font-size="13" font-weight="500" fill="${p.textSecondary}">${escapeXml(psLabels[b.id] ?? b.id)}</text>`);
+        parts.push(`<text x="${(bx + barW / 2).toFixed(1)}" y="${(baseBottom + 36).toFixed(1)}" text-anchor="middle" font-family="${MONO_FONT}" font-size="11.5" fill="${p.textMuted}">${escapeXml(subText)}</text>`);
       });
       return {
         heroValue: card.headline_value || '—',
         heroPill: card.headline_unit || '',
-        heroTint: teal,
-        heroPillBg: pillBg(teal),
-        modeTag: isEn ? 'Prompt Size' : '长度分档',
-        legendItems: [{ label: isEn ? 'Prompt Context Size Tiers' : '提示长度分档分布', color: teal }],
+        heroTint: freshMint,
+        heroPillBg: pillBg(freshMint),
+        modeTag: isEn ? 'Context Size' : '上下文长度',
+        legendItems: [{ label: isEn ? 'Cache hit rate by single-request context size' : '按单次上下文输入长度统计缓存命中率', color: freshMint }],
         chartSvg: parts.join(''),
       };
     }
 
     if (subMode === 1 && Array.isArray(data.by_model) && data.by_model.length > 0) {
       const models = data.by_model.slice(0, 5);
+      const hasAnyWrite = models.some(m => (m.write_share_pct ?? 0) >= 0.5);
       const padL = 54;
       const padR = 20;
       const padT = 26;
@@ -1231,15 +1265,18 @@ function buildMinimalistCardVisual(
       const plotW = w - padL - padR;
       const plotH = h - padT - padB;
       const slotW = plotW / models.length;
-      const barW = Math.min(82, Math.max(32, slotW * 0.44));
+      const barW = Math.min(68, Math.max(30, slotW * 0.38));
       const baseBottom = y + padT + plotH;
-      const parts: string[] = [];
+      const mintGradId = `gb-cache-mint-${uid}`;
+      const parts: string[] = [
+        `<defs><linearGradient id="${mintGradId}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${freshMint}" stop-opacity="0.90" /><stop offset="100%" stop-color="${freshMint}" stop-opacity="0.66" /></linearGradient></defs>`,
+      ];
 
       for (let i = 0; i <= 2; i++) {
         const gy = y + padT + (plotH * i) / 2;
         const gv = Math.round(100 * (1 - i / 2));
         const isBase = i === 2;
-        parts.push(`<line x1="${x + padL}" y1="${gy.toFixed(1)}" x2="${x + padL + plotW}" y2="${gy.toFixed(1)}" stroke="${isBase ? p.borderStrong : p.grid}" stroke-width="${isBase ? 1.2 : 1}"${isBase ? '' : ' stroke-dasharray="4 5"'} />`);
+        parts.push(`<line x1="${x + padL}" y1="${gy.toFixed(1)}" x2="${x + padL + plotW}" y2="${gy.toFixed(1)}" stroke="${isBase ? p.borderStrong : p.grid}" stroke-width="${isBase ? 1.1 : 1}"${isBase ? '' : ' stroke-dasharray="4 5"'} />`);
         parts.push(`<text x="${x + padL - 12}" y="${(gy + 4.5).toFixed(1)}" text-anchor="end" font-family="${MONO_FONT}" font-size="12.5" fill="${p.textMuted}">${gv}%</text>`);
       }
 
@@ -1248,44 +1285,42 @@ function buildMinimalistCardVisual(
         const clipId = `gb-cache-col-${uid}-${idx}`;
         const rate = Math.max(0, Math.min(100, m.hit_rate_pct));
         const writePct = Math.max(0, Math.min(100 - rate, m.write_share_pct ?? 0));
-        const uncachedPct = Math.max(0, Math.min(100 - rate - writePct, m.uncached_share_pct ?? 0));
-        const hasThree = writePct > 0.05 || uncachedPct > 0.05;
-        const segs = hasThree
-          ? [
-              { pct: rate, color: teal, op: 1 },
-              { pct: writePct, color: orange, op: 0.85 },
-              { pct: uncachedPct, color: mutedGray, op: 0.55 },
-            ]
-          : [{ pct: rate, color: teal, op: 1 }];
-        parts.push(`<defs><clipPath id="${clipId}"><rect x="${bx.toFixed(1)}" y="${(y + padT).toFixed(1)}" width="${barW.toFixed(1)}" height="${plotH.toFixed(1)}" rx="9" /></clipPath></defs>`);
-        parts.push(`<rect x="${bx.toFixed(1)}" y="${(y + padT).toFixed(1)}" width="${barW.toFixed(1)}" height="${plotH.toFixed(1)}" rx="9" fill="${p.grid}" />`);
+        parts.push(`<defs><clipPath id="${clipId}"><rect x="${bx.toFixed(1)}" y="${(y + padT).toFixed(1)}" width="${barW.toFixed(1)}" height="${plotH.toFixed(1)}" rx="10" /></clipPath></defs>`);
+        parts.push(`<rect x="${bx.toFixed(1)}" y="${(y + padT).toFixed(1)}" width="${barW.toFixed(1)}" height="${plotH.toFixed(1)}" rx="10" fill="${p.grid}" fill-opacity="0.62" stroke="${p.border}" stroke-width="0.8" />`);
         let curBottom = baseBottom;
         const segParts: string[] = [];
-        segs.forEach((s, sIdx) => {
-          if (s.pct <= 0.1) return;
-          const sh = (s.pct / 100) * plotH;
-          const gap = sIdx > 0 ? 2 : 0;
+        if (rate > 0.1) {
+          const sh = (rate / 100) * plotH;
           const sy = curBottom - sh;
-          segParts.push(`<rect x="${bx.toFixed(1)}" y="${sy.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, sh - gap).toFixed(1)}" fill="${s.color}" fill-opacity="${s.op}" />`);
+          segParts.push(`<rect x="${bx.toFixed(1)}" y="${sy.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, sh).toFixed(1)}" fill="url(#${mintGradId})" />`);
           curBottom = sy;
-        });
+        }
+        if (writePct >= 0.5) {
+          const sh = (writePct / 100) * plotH;
+          const sy = curBottom - sh;
+          segParts.push(`<rect x="${bx.toFixed(1)}" y="${sy.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, sh - 2).toFixed(1)}" fill="${softAmber}" fill-opacity="0.86" />`);
+        }
         parts.push(`<g clip-path="url(#${clipId})">${segParts.join('')}</g>`);
         parts.push(`<text x="${(bx + barW / 2).toFixed(1)}" y="${(y + padT - 9).toFixed(1)}" text-anchor="middle" font-family="${MONO_FONT}" font-size="13.5" font-weight="700" fill="${p.textPrimary}">${rate.toFixed(1)}%</text>`);
         const shortLbl = m.short_name || m.display_name;
         parts.push(`<text x="${(bx + barW / 2).toFixed(1)}" y="${(baseBottom + 22).toFixed(1)}" text-anchor="middle" font-family="${SANS_FONT}" font-size="12.5" font-weight="500" fill="${p.textSecondary}">${escapeXml(truncateVisual(shortLbl, 15))}</text>`);
       });
 
+      const legendItems: Array<{ label: string; color: string }> = [
+        { label: isEn ? 'Cached Read' : '缓存命中', color: freshMint },
+      ];
+      if (hasAnyWrite) {
+        legendItems.push({ label: isEn ? 'Cache Write' : '缓存写入', color: softAmber });
+      }
+      legendItems.push({ label: isEn ? 'Uncached Input' : '未命中输入', color: p.grid });
+
       return {
         heroValue: card.headline_value || '—',
         heroPill: card.headline_unit || '',
-        heroTint: teal,
-        heroPillBg: pillBg(teal),
+        heroTint: freshMint,
+        heroPillBg: pillBg(freshMint),
         modeTag: isEn ? 'By Model' : '模型对比',
-        legendItems: [
-          { label: isEn ? 'Cached Read' : '缓存命中', color: teal },
-          { label: isEn ? 'Cache Write' : '缓存写入', color: orange },
-          { label: isEn ? 'Uncached Input' : '新增输入', color: mutedGray },
-        ],
+        legendItems,
         chartSvg: parts.join(''),
       };
     }
@@ -1318,6 +1353,103 @@ function buildMinimalistCardVisual(
   if (cardId === 'coding_rhythm') {
     const data: CodingRhythmCardData = report.cards.coding_rhythm.data;
     const peakHour = data.peak_hour;
+    if (subMode === 2 && Array.isArray(data.daily) && data.daily.length > 0) {
+      const dayLabels = isEn ? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] : ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+      const byDate = new Map<string, { requests: number; tokens: number }>();
+      const positives: number[] = [];
+      const parsed: Date[] = [];
+      for (const d of data.daily) {
+        if (!d.date) continue;
+        byDate.set(d.date, { requests: d.requests, tokens: d.tokens });
+        if (d.requests > 0) positives.push(d.requests);
+        const dt = new Date(`${d.date}T00:00:00`);
+        if (!Number.isNaN(dt.getTime())) parsed.push(dt);
+      }
+      positives.sort((a, b) => a - b);
+      parsed.sort((a, b) => a.getTime() - b.getTime());
+      const q = (frac: number) => positives.length > 0 ? positives[Math.min(positives.length - 1, Math.floor((positives.length - 1) * frac))]! : 1;
+      const th = [q(0.25), q(0.5), q(0.75)];
+      const lvlOp = (v: number) => v <= 0 ? 0 : (v <= th[0]! ? 0.26 : v <= th[1]! ? 0.48 : v <= th[2]! ? 0.72 : 0.96);
+      const fmtIso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const parts: string[] = [];
+      if (parsed.length > 0) {
+        const minDate = parsed[0]!;
+        const maxDate = parsed[parsed.length - 1]!;
+        const spanDays = Math.max(1, Math.round((maxDate.getTime() - minDate.getTime()) / 86_400_000));
+        if (spanDays <= 35) {
+          const minDowMon = (minDate.getDay() + 6) % 7;
+          const maxDowMon = (maxDate.getDay() + 6) % 7;
+          const gStart = new Date(minDate);
+          gStart.setDate(minDate.getDate() - minDowMon);
+          const gEnd = new Date(maxDate);
+          gEnd.setDate(maxDate.getDate() + (6 - maxDowMon));
+          const rows = Math.max(1, Math.min(6, Math.ceil((Math.round((gEnd.getTime() - gStart.getTime()) / 86_400_000) + 1) / 7)));
+          const gap = 8;
+          const headerH = 26;
+          const cellW = (w - gap * 6) / 7;
+          const cellH = Math.min(44, (h - headerH - gap * (rows - 1)) / rows);
+          for (let c = 0; c < 7; c++) {
+            const cx = x + c * (cellW + gap) + cellW / 2;
+            parts.push(`<text x="${cx.toFixed(1)}" y="${(y + 16).toFixed(1)}" text-anchor="middle" font-family="${SANS_FONT}" font-size="13" font-weight="500" fill="${p.textMuted}">${dayLabels[c]}</text>`);
+          }
+          let seenFirst = false;
+          for (let r = 0; r < rows; r++) {
+            const cy = y + headerH + r * (cellH + gap);
+            for (let c = 0; c < 7; c++) {
+              const dt = new Date(gStart);
+              dt.setDate(gStart.getDate() + r * 7 + c);
+              if (dt.getTime() < minDate.getTime() || dt.getTime() > maxDate.getTime()) continue;
+              const iso = fmtIso(dt);
+              const reqs = byDate.get(iso)?.requests ?? 0;
+              const op = lvlOp(reqs);
+              const cx = x + c * (cellW + gap);
+              parts.push(`<rect x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" width="${cellW.toFixed(1)}" height="${cellH.toFixed(1)}" rx="8" fill="${op > 0 ? blue : p.grid}" fill-opacity="${op > 0 ? op.toFixed(2) : '1'}" />`);
+              const dn = dt.getDate();
+              const lbl = (!seenFirst || dn === 1) ? `${dt.getMonth() + 1}/${dn}` : String(dn);
+              seenFirst = true;
+              const textFill = op >= 0.7 ? '#FFFFFF' : (reqs > 0 ? p.textPrimary : p.textMuted);
+              parts.push(`<text x="${(cx + cellW / 2).toFixed(1)}" y="${(cy + cellH / 2).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="13.5" font-weight="${reqs > 0 ? '600' : '400'}" fill="${textFill}">${lbl}</text>`);
+            }
+          }
+        } else {
+          const minDowMon = (minDate.getDay() + 6) % 7;
+          const endDowMon = (maxDate.getDay() + 6) % 7;
+          const minMon = new Date(minDate); minMon.setDate(minDate.getDate() - minDowMon);
+          const endMon = new Date(maxDate); endMon.setDate(maxDate.getDate() - endDowMon);
+          const weeks = Math.max(6, Math.min(26, Math.round((endMon.getTime() - minMon.getTime()) / (7 * 86_400_000)) + 1));
+          const gStart = new Date(endMon); gStart.setDate(endMon.getDate() - (weeks - 1) * 7);
+          const padL = 50;
+          const gap = 5;
+          const cellW = (w - padL - gap * (weeks - 1)) / weeks;
+          const cellH = Math.min(28, (h - 24 - gap * 6) / 7);
+          for (const r of [0, 2, 4, 6]) {
+            const cy = y + 6 + r * (cellH + gap);
+            parts.push(`<text x="${x + 2}" y="${(cy + cellH * 0.68).toFixed(1)}" font-family="${SANS_FONT}" font-size="12.5" fill="${p.textMuted}">${dayLabels[r]}</text>`);
+          }
+          for (let wk = 0; wk < weeks; wk++) {
+            const cx = x + padL + wk * (cellW + gap);
+            for (let r = 0; r < 7; r++) {
+              const dt = new Date(gStart); dt.setDate(gStart.getDate() + wk * 7 + r);
+              if (dt.getTime() > maxDate.getTime()) continue;
+              const reqs = byDate.get(fmtIso(dt))?.requests ?? 0;
+              const op = lvlOp(reqs);
+              const cy = y + 6 + r * (cellH + gap);
+              parts.push(`<rect x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" width="${cellW.toFixed(1)}" height="${cellH.toFixed(1)}" rx="5" fill="${op > 0 ? blue : p.grid}" fill-opacity="${op > 0 ? op.toFixed(2) : '1'}" />`);
+            }
+          }
+        }
+      }
+      return {
+        heroValue: card.headline_value || '—',
+        heroPill: card.badge || card.headline_unit || '',
+        heroTint: blue,
+        heroPillBg: pillBg(blue),
+        modeTag: isEn ? 'Calendar' : '活跃日历',
+        legendItems: [],
+        heatmapScale: { tint: blue, lowLabel: isEn ? 'Less' : '低活跃', highLabel: isEn ? 'More' : '高活跃' },
+        chartSvg: parts.join(''),
+      };
+    }
     if (subMode === 1) {
       const hourly = data.hourly_requests ?? [];
       const padL = 56;
@@ -1413,84 +1545,12 @@ function buildMinimalistCardVisual(
   if (cardId === 'token_velocity') {
     const data: TokenVelocityCardData = report.cards.token_velocity.data;
     const isTtft = subMode === 2;
-    if (subMode === 3 && Array.isArray(data.by_effort) && data.by_effort.length > 0) {
-      const ordered = [...data.by_effort]
-        .filter(e => e.median_ttft_sec !== null || e.avg_tps !== null)
-        .sort((a, b) => (a.group === 'standard' ? 0 : 1) - (b.group === 'standard' ? 0 : 1))
-        .slice(0, 2);
-      const stdP50 = ordered.find(e => e.group === 'standard')?.median_ttft_sec ?? null;
-      const deepP50 = ordered.find(e => e.group === 'deep')?.median_ttft_sec ?? null;
-      const hasDelta = stdP50 !== null && deepP50 !== null && deepP50 > stdP50 && stdP50 > 0.01;
-      const deltaBadge = hasDelta
-        ? (isEn
-            ? `+${(deepP50! - stdP50!).toFixed(2)}s latency tax · ${(deepP50! / stdP50!).toFixed(1)}× TTFT`
-            : `+${(deepP50! - stdP50!).toFixed(2)}s 延迟税 · ${(deepP50! / stdP50!).toFixed(1)}× 首字耗时`)
-        : '';
-      const maxLat = Math.max(0.5, ...ordered.map(e => Math.max(e.median_ttft_sec ?? 0, e.p90_ttft_sec ?? 0)));
-      const parts: string[] = [];
-      const topReserve = deltaBadge ? 38 : 8;
-      if (deltaBadge) {
-        const bw = Math.min(w - 40, Math.ceil(estimateTextWidthPx(deltaBadge, 13.5, 600, true) + 32));
-        const bx = x + (w - bw) / 2;
-        parts.push(`<rect x="${bx.toFixed(1)}" y="${y + 2}" width="${bw}" height="26" rx="13" fill="${pillBg(indigo)}" />`);
-        parts.push(`<text x="${(x + w / 2).toFixed(1)}" y="${y + 15}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="13.5" font-weight="600" fill="${indigo}">${escapeXml(deltaBadge)}</text>`);
-      }
-      const gap = 18;
-      const cardW = (w - gap * Math.max(0, ordered.length - 1)) / Math.max(1, ordered.length);
-      const cardH = h - topReserve - 8;
-      const cy = y + topReserve;
-      ordered.forEach((e, idx) => {
-        const cx = x + idx * (cardW + gap);
-        const col = e.group === 'deep' ? indigo : blue;
-        const lbl = e.group === 'deep'
-          ? (isEn ? 'Deep Thinking (H/XH/MAX)' : '深度思考 (H/XH/MAX)')
-          : (isEn ? 'Standard Effort' : '常规思考');
-        const callsText = isEn ? `${e.requests} calls` : `${e.requests} 次调用`;
-        parts.push(`<rect x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" width="${cardW.toFixed(1)}" height="${cardH.toFixed(1)}" rx="14" fill="${p.surfaceAlt}" stroke="${p.border}" stroke-width="1" />`);
-        parts.push(`<circle cx="${(cx + 22).toFixed(1)}" cy="${(cy + 26).toFixed(1)}" r="5" fill="${col}" />`);
-        parts.push(`<text x="${(cx + 34).toFixed(1)}" y="${(cy + 31).toFixed(1)}" font-family="${SANS_FONT}" font-size="15" font-weight="600" fill="${p.textPrimary}">${escapeXml(lbl)}</text>`);
-        parts.push(`<text x="${(cx + cardW - 18).toFixed(1)}" y="${(cy + 31).toFixed(1)}" text-anchor="end" font-family="${MONO_FONT}" font-size="13" fill="${p.textMuted}">${escapeXml(callsText)}</text>`);
-        const heroVal = e.median_ttft_sec !== null ? `${e.median_ttft_sec.toFixed(2)}s` : (e.avg_tps !== null ? e.avg_tps.toFixed(1) : '—');
-        const heroUnit = e.median_ttft_sec !== null ? 'P50' : 'tok/s';
-        parts.push(`<text x="${(cx + 18).toFixed(1)}" y="${(cy + 88).toFixed(1)}" font-family="${MONO_FONT}" font-size="32" font-weight="700" fill="${p.textPrimary}">${escapeXml(heroVal)}</text>`);
-        parts.push(`<text x="${(cx + 26 + estimateTextWidthPx(heroVal, 32, 700, true)).toFixed(1)}" y="${(cy + 86).toFixed(1)}" font-family="${SANS_FONT}" font-size="13.5" font-weight="600" fill="${p.textSecondary}">${heroUnit}</text>`);
-        const trackX = cx + 18;
-        const trackW = cardW - 36;
-        const trackY = cy + cardH - 58;
-        parts.push(`<rect x="${trackX.toFixed(1)}" y="${trackY.toFixed(1)}" width="${trackW.toFixed(1)}" height="10" rx="5" fill="${p.grid}" />`);
-        if (e.median_ttft_sec !== null) {
-          const p50W = Math.max(8, trackW * Math.min(1, e.median_ttft_sec / maxLat));
-          const p90W = e.p90_ttft_sec !== null ? Math.max(p50W, trackW * Math.min(1, e.p90_ttft_sec / maxLat)) : p50W;
-          if (p90W > p50W) {
-            parts.push(`<rect x="${trackX.toFixed(1)}" y="${trackY.toFixed(1)}" width="${p90W.toFixed(1)}" height="10" rx="5" fill="${col}" fill-opacity="0.32" />`);
-          }
-          parts.push(`<rect x="${trackX.toFixed(1)}" y="${trackY.toFixed(1)}" width="${p50W.toFixed(1)}" height="10" rx="5" fill="${col}" />`);
-        }
-        if (e.p90_ttft_sec !== null) {
-          parts.push(`<text x="${trackX.toFixed(1)}" y="${(cy + cardH - 22).toFixed(1)}" font-family="${MONO_FONT}" font-size="13.5" fill="${p.textSecondary}">P90 ${e.p90_ttft_sec.toFixed(2)}s</text>`);
-        }
-        if (e.avg_tps !== null) {
-          parts.push(`<text x="${(trackX + trackW).toFixed(1)}" y="${(cy + cardH - 22).toFixed(1)}" text-anchor="end" font-family="${MONO_FONT}" font-size="13.5" fill="${p.textSecondary}">${e.avg_tps.toFixed(1)} tok/s</text>`);
-        }
-      });
-      return {
-        heroValue: data.median_ttft_sec !== null ? `${data.median_ttft_sec.toFixed(2)}s` : (card.headline_value || '—'),
-        heroPill: card.headline_unit || '',
-        heroTint: orange,
-        heroPillBg: pillBg(orange),
-        modeTag: isEn ? 'Effort Tax' : '思考延迟税',
-        legendItems: [
-          { label: isEn ? 'Standard Effort' : '常规思考', color: blue },
-          { label: isEn ? 'Deep Thinking (H/XH/MAX)' : '深度思考 (H/XH/MAX)', color: indigo },
-        ],
-        chartSvg: parts.join(''),
-      };
-    }
-
     if (subMode === 0 && Array.isArray(data.by_model) && data.by_model.length > 0) {
-      const scatterPalette = [orange, blue, emerald, indigo, purple, teal];
+      const freshMint = isDark ? '#36D3BA' : '#12A594';
+      const rose = isDark ? '#F47B97' : '#D95B7A';
+      const scatterPalette = [blue, indigo, emerald, freshMint, orange, purple, rose, mutedGray];
       const scatterPts = data.by_model
-        .slice(0, 6)
+        .slice(0, 8)
         .filter(m => m.avg_tps !== null && m.median_ttft_sec !== null && m.avg_tps > 0 && m.median_ttft_sec > 0)
         .map((m, idx) => ({
           label: m.short_name || m.display_name,
@@ -1509,15 +1569,16 @@ function buildMinimalistCardVisual(
         const maxTtft = computeNiceAxisMax(Math.max(0.6, Math.max(...scatterPts.map(pt => pt.ttft)) * 1.12), 2);
         const maxTps = computeNiceAxisMax(Math.max(10, Math.max(...scatterPts.map(pt => pt.tps)) * 1.10), 2);
         const maxSamples = Math.max(1, ...scatterPts.map(pt => pt.samples));
+        const logMax = Math.log10(maxSamples + 9);
         const parts: string[] = [
-          `<rect x="${x + padL}" y="${y + padT}" width="${(plotW / 2).toFixed(1)}" height="${(plotH / 2).toFixed(1)}" rx="8" fill="${emerald}" fill-opacity="0.06" />`,
+          `<rect x="${x + padL}" y="${y + padT}" width="${(plotW / 2).toFixed(1)}" height="${(plotH / 2).toFixed(1)}" rx="10" fill="${emerald}" fill-opacity="0.06" />`,
           `<text x="${x + padL + 10}" y="${y + padT + 18}" font-family="${SANS_FONT}" font-size="12" font-weight="600" fill="${emerald}" fill-opacity="0.82">${escapeXml(isEn ? 'Fast & Snappy' : '快响高速')}</text>`,
         ];
         for (let i = 0; i <= 2; i++) {
           const gy = y + padT + (plotH * i) / 2;
           const gv = Math.round(maxTps * (1 - i / 2));
           const isBase = i === 2;
-          parts.push(`<line x1="${x + padL}" y1="${gy.toFixed(1)}" x2="${x + padL + plotW}" y2="${gy.toFixed(1)}" stroke="${isBase ? p.borderStrong : p.grid}" stroke-width="${isBase ? 1.2 : 1}"${isBase ? '' : ' stroke-dasharray="4 5"'} />`);
+          parts.push(`<line x1="${x + padL}" y1="${gy.toFixed(1)}" x2="${x + padL + plotW}" y2="${gy.toFixed(1)}" stroke="${isBase ? p.borderStrong : p.grid}" stroke-width="${isBase ? 1.1 : 1}"${isBase ? '' : ' stroke-dasharray="4 5"'} />`);
           parts.push(`<text x="${x + padL - 12}" y="${(gy + 4.5).toFixed(1)}" text-anchor="end" font-family="${MONO_FONT}" font-size="12.5" fill="${p.textMuted}">${gv}</text>`);
           const gx = x + padL + (plotW * i) / 2;
           if (i > 0) {
@@ -1526,28 +1587,60 @@ function buildMinimalistCardVisual(
           const xLbl = i === 0 ? '0s' : `${(maxTtft * (i / 2)).toFixed(1)}s`;
           parts.push(`<text x="${gx.toFixed(1)}" y="${(y + h - 8).toFixed(1)}" text-anchor="${i === 0 ? 'start' : i === 2 ? 'end' : 'middle'}" font-family="${MONO_FONT}" font-size="12.5" fill="${p.textMuted}">${xLbl}</text>`);
         }
+        const bubbles = scatterPts.map((pt, idx) => {
+          const px = x + padL + Math.max(0.04, Math.min(0.96, pt.ttft / maxTtft)) * plotW;
+          const py = y + padT + plotH - Math.max(0.10, Math.min(0.91, pt.tps / maxTps)) * plotH;
+          const norm = logMax > 1 ? Math.max(0, Math.min(1, (Math.log10(pt.samples + 9) - 1) / (logMax - 1))) : 0.5;
+          const r = 10 + 13 * norm;
+          return { ...pt, idx, px, py, r };
+        });
+        [...bubbles].sort((a, b) => b.r - a.r).forEach(b => {
+          parts.push(`<circle cx="${b.px.toFixed(1)}" cy="${b.py.toFixed(1)}" r="${b.r.toFixed(1)}" fill="${b.color}" fill-opacity="0.20" stroke="${b.color}" stroke-opacity="0.85" stroke-width="1.8" />`);
+        });
         const placed: Array<{ x: number; y: number; w: number; h: number }> = [];
-        scatterPts.forEach(pt => {
-          const px = x + padL + Math.max(0.03, Math.min(0.97, pt.ttft / maxTtft)) * plotW;
-          const py = y + padT + plotH - Math.max(0.08, Math.min(0.93, pt.tps / maxTps)) * plotH;
-          const r = 9 + 10 * Math.sqrt(pt.samples / maxSamples);
-          parts.push(`<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${r.toFixed(1)}" fill="${pt.color}" fill-opacity="0.22" stroke="${pt.color}" stroke-width="2.2" />`);
-          parts.push(`<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="3.4" fill="${pt.color}" />`);
-          const lbl = truncateVisual(pt.label, 18);
-          const estW = estimateTextWidthPx(lbl, 13, 600);
-          const cands = [
-            { tx: px + r + 8, ty: py + 4, anchor: 'start', bx: px + r + 8, by: py - 8 },
-            { tx: px - r - 8, ty: py + 4, anchor: 'end', bx: px - r - 8 - estW, by: py - 8 },
-            { tx: px, ty: py - r - 7, anchor: 'middle', bx: px - estW / 2, by: py - r - 20 },
-          ];
-          let chosen = cands[0]!;
-          for (const c of cands) {
-            const inside = c.bx >= x + padL + 2 && c.bx + estW <= x + padL + plotW - 2 && c.by >= y + padT + 2 && c.by + 16 <= y + padT + plotH - 2;
-            const overlaps = placed.some(b => !(c.bx + estW < b.x - 2 || c.bx > b.x + b.w + 2 || c.by + 16 < b.y - 2 || c.by > b.y + b.h + 2));
-            if (inside && !overlaps) { chosen = c; break; }
+        const dirs: Array<[number, number]> = [[1, 0], [-1, 0], [0, -1], [0, 1], [0.85, -0.85], [-0.85, -0.85], [0.85, 0.85], [-0.85, 0.85]];
+        [...bubbles].sort((a, b) => b.samples - a.samples).forEach(b => {
+          const lbl = truncateVisual(b.label, 16);
+          const pillW = Math.ceil(estimateTextWidthPx(lbl, 12.5, 600) + 24);
+          const pillH = 22;
+          let best: { x: number; y: number; w: number; h: number } | null = null;
+          let bestPen = Infinity;
+          for (const [ri, dist] of [b.r + 7, b.r + 20, b.r + 34].entries()) {
+            for (const [dx, dy] of dirs) {
+              const ax = b.px + dx * dist;
+              const ay = b.py + dy * dist;
+              const rx = dx > 0.2 ? ax : dx < -0.2 ? ax - pillW : ax - pillW / 2;
+              const ry = dy > 0.2 ? ay : dy < -0.2 ? ay - pillH : ay - pillH / 2;
+              const cx = Math.max(x + padL + 2, Math.min(x + padL + plotW - pillW - 2, rx));
+              const cy = Math.max(y + padT + 2, Math.min(y + padT + plotH - pillH - 2, ry));
+              let pen = ri * 14;
+              for (const prev of placed) {
+                const ox = Math.min(cx + pillW, prev.x + prev.w + 3) - Math.max(cx, prev.x - 3);
+                const oy = Math.min(cy + pillH, prev.y + prev.h + 3) - Math.max(cy, prev.y - 3);
+                if (ox > 0 && oy > 0) pen += 2000 + ox * oy;
+              }
+              for (const ob of bubbles) {
+                const ox = Math.min(cx + pillW, ob.px + ob.r + 2) - Math.max(cx, ob.px - ob.r - 2);
+                const oy = Math.min(cy + pillH, ob.py + ob.r + 2) - Math.max(cy, ob.py - ob.r - 2);
+                if (ox > 0 && oy > 0) pen += (ob.idx === b.idx ? 900 : 480) + ox * oy;
+              }
+              if (pen < bestPen) { bestPen = pen; best = { x: cx, y: cy, w: pillW, h: pillH }; if (pen === 0) break; }
+            }
+            if (bestPen === 0) break;
           }
-          placed.push({ x: chosen.bx, y: chosen.by, w: estW, h: 16 });
-          parts.push(`<text x="${chosen.tx.toFixed(1)}" y="${chosen.ty.toFixed(1)}" text-anchor="${chosen.anchor}" font-family="${SANS_FONT}" font-size="13" font-weight="600" fill="${p.textPrimary}">${escapeXml(lbl)}</text>`);
+          if (!best) return;
+          placed.push(best);
+          const nx = Math.max(best.x, Math.min(best.x + best.w, b.px));
+          const ny = Math.max(best.y, Math.min(best.y + best.h, b.py));
+          const d = Math.hypot(nx - b.px, ny - b.py);
+          if (d - b.r > 5 && d > 0.01) {
+            const x1 = b.px + ((nx - b.px) / d) * (b.r + 2);
+            const y1 = b.py + ((ny - b.py) / d) * (b.r + 2);
+            parts.push(`<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${nx.toFixed(1)}" y2="${ny.toFixed(1)}" stroke="${b.color}" stroke-opacity="0.45" stroke-width="1.1" />`);
+          }
+          parts.push(`<rect x="${best.x.toFixed(1)}" y="${best.y.toFixed(1)}" width="${best.w}" height="${best.h}" rx="${best.h / 2}" fill="${p.surface}" fill-opacity="0.92" stroke="${p.border}" stroke-width="1" />`);
+          parts.push(`<circle cx="${(best.x + 10).toFixed(1)}" cy="${(best.y + best.h / 2).toFixed(1)}" r="3.2" fill="${b.color}" />`);
+          parts.push(`<text x="${(best.x + 18).toFixed(1)}" y="${(best.y + best.h / 2).toFixed(1)}" dominant-baseline="central" font-family="${SANS_FONT}" font-size="12.5" font-weight="600" fill="${p.textPrimary}">${escapeXml(lbl)}</text>`);
         });
         return {
           heroValue: card.headline_value || '—',
@@ -1832,7 +1925,8 @@ function buildMinimalistCardVisual(
     });
     const dataCoords = dims.map((d, i) => {
       const a = angleFor(i);
-      const r = radius * (Math.max(8, Math.min(100, d.score_pct)) / 100);
+      const clampedScore = d.score_pct <= 0 ? 0 : Math.max(4, Math.min(100, d.score_pct));
+      const r = radius * (clampedScore / 100);
       return { px: cx + Math.cos(a) * r, py: cy + Math.sin(a) * r, color: dimColors[i % dimColors.length]! };
     });
     const polyPts = dataCoords.map(c => `${c.px.toFixed(1)},${c.py.toFixed(1)}`).join(' ');
@@ -1883,7 +1977,7 @@ export function renderInsightCardPosterSvg(
   const showQrCode = options.showQrCode === true;
   const nickname = sanitizePosterNickname(options.nickname);
   const subMode = typeof options.subMode === 'number' && Number.isFinite(options.subMode)
-    ? Math.max(0, Math.min(4, Math.trunc(options.subMode)))
+    ? Math.max(0, Math.min(64, Math.trunc(options.subMode)))
     : 0;
   const card = report.cards[cardId];
   const isEn = report.meta.locale === 'en';
@@ -1931,10 +2025,19 @@ export function renderInsightCardPosterSvg(
   const innerX = cardX + innerPadX;
   const innerW = cardW - innerPadX * 2;
 
-  // Restore 3-column highlights strip for dev_profile & sync series_summaries[subMode].metrics for quota_value
+  // Restore 3-column highlights strip for dev_profile & resolve quota_value series by stable seriesId or subMode index
   const quotaData = report.cards.quota_value?.data;
+  const resolvedQuotaIdx = (() => {
+    if (cardId !== 'quota_value' || !Array.isArray(quotaData?.series) || quotaData.series.length === 0) return subMode;
+    if (typeof options.seriesId === 'string' && options.seriesId.trim().length > 0) {
+      const found = quotaData.series.findIndex(s => s.series_id === options.seriesId!.trim());
+      if (found >= 0) return found;
+    }
+    return Math.min(Math.max(0, subMode), quotaData.series.length - 1);
+  })();
+  const effectiveSubMode = cardId === 'quota_value' ? resolvedQuotaIdx : subMode;
   const quotaSummary = cardId === 'quota_value' && Array.isArray(quotaData?.series_summaries) && quotaData.series_summaries.length > 0
-    ? quotaData.series_summaries[Math.min(subMode, quotaData.series_summaries.length - 1)]
+    ? quotaData.series_summaries[Math.min(effectiveSubMode, quotaData.series_summaries.length - 1)]
     : undefined;
   const stripItems: Array<{ label: string; value: string; detail: string }> = cardId === 'dev_profile'
     ? (report.cards.dev_profile.data.highlights ?? []).slice(0, 3).map(hl => ({
@@ -1949,7 +2052,7 @@ export function renderInsightCardPosterSvg(
   const chartY = 228;
   const chartH = hasMetrics ? 260 : 366;
 
-  const visual = buildMinimalistCardVisual(cardId, report, subMode, innerX, chartY, innerW, chartH, p, isDark, uid);
+  const visual = buildMinimalistCardVisual(cardId, report, effectiveSubMode, innerX, chartY, innerW, chartH, p, isDark, uid);
 
   // Header right tags: optional @nickname + range pill (using precise cross-OS width estimate)
   const headerPills: string[] = [];
@@ -2405,17 +2508,18 @@ function renderEditorialMasthead(options: {
   const dotsStartX = padX + Math.round(tagWidth) + 24;
   const dotY = y - 6;
 
-  // 8-bead serialized story progress dots (active chapter elongated pill)
+  // 8-bead serialized story progress dots (omitted when totalSlides <= 1, e.g. standalone share card)
   let dx = dotsStartX;
   const beads: string[] = [];
-  const count = Math.max(1, totalSlides);
-  for (let i = 0; i < count; i++) {
-    const active = i === slideIndex;
-    const bw = active ? 24 : 7;
-    beads.push(
-      `<rect x="${dx}" y="${dotY - 3.5}" width="${bw}" height="7" rx="3.5" fill="${active ? atm.accent : atm.textPrimary}" opacity="${active ? '0.96' : '0.24'}" />`,
-    );
-    dx += bw + 7;
+  if (totalSlides > 1) {
+    for (let i = 0; i < totalSlides; i++) {
+      const active = i === slideIndex;
+      const bw = active ? 24 : 7;
+      beads.push(
+        `<rect x="${dx}" y="${dotY - 3.5}" width="${bw}" height="7" rx="3.5" fill="${active ? atm.accent : atm.textPrimary}" opacity="${active ? '0.96' : '0.24'}" />`,
+      );
+      dx += bw + 7;
+    }
   }
   const leftEnd = dx;
 
@@ -2587,13 +2691,111 @@ function renderMechanicalOdometer(options: {
   return { defs, body };
 }
 
+function formatYoYDeltaBadge(yoy: AnnualYoYComparison, isEn: boolean): string {
+  const pct = yoy.tokens_delta_pct ?? 0;
+  if (pct >= 200) {
+    const mult = (pct + 100) / 100;
+    const multStr = mult >= 10 ? String(Math.round(mult)) : mult.toFixed(1);
+    return isEn ? `${multStr}× vs ${yoy.prev_year}` : `较 ${yoy.prev_year} 达 ${multStr}×`;
+  }
+  const sign = pct > 0 ? '+' : '';
+  return isEn ? `${sign}${pct}% vs ${yoy.prev_year}` : `较 ${yoy.prev_year} ${sign}${pct}%`;
+}
+
 function classifyRhythmPersona(peakHour: number | null, isEn: boolean): string {
   if (peakHour === null) return isEn ? 'Steady Flow' : '稳态编码流';
   if (peakHour >= 22 || peakHour <= 4) return isEn ? 'Night Architect' : '深夜建筑师';
-  if (peakHour >= 5 && peakHour <= 9) return isEn ? 'Early Bird Builder' : '晨光早鸟流';
-  if (peakHour >= 10 && peakHour <= 13) return isEn ? 'Peak Morning Driver' : '午前高能推进';
+  if (peakHour >= 5 && peakHour <= 8) return isEn ? 'Early Bird Builder' : '晨光早鸟流';
+  if (peakHour >= 9 && peakHour <= 11) return isEn ? 'Morning Focus' : '上午专注型';
+  if (peakHour >= 12 && peakHour <= 13) return isEn ? 'Midday Driver' : '午间稳步流';
   if (peakHour >= 14 && peakHour <= 17) return isEn ? 'Afternoon Deep Dive' : '午后深潜工匠';
   return isEn ? 'Evening Sprinter' : '晚间黄金冲刺';
+}
+
+function localizedMedalSub(medal: AnnualMilestone, isEn: boolean): string {
+  if (isEn) return medal.badge_sub;
+  const zhMap: Record<AnnualMilestone['category'], string> = {
+    tokens: '吞吐',
+    streak: '连击',
+    cache_saved: '省下',
+    active_days: '活跃',
+    session_depth: '深潜',
+    ssh: '远端',
+  };
+  return zhMap[medal.category] ?? medal.badge_sub;
+}
+
+/**
+ * 365 天 / 周期真实编码热力图（GitHub 贡献图风格：52–53 列 × 7 行，零虚假插值）。
+ */
+function renderActivityHeatmapSvg(options: {
+  annual: AnnualReport;
+  cells: AnnualDailyActivityCell[];
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  atm: SlideAtmosphere;
+}): string {
+  const { annual, cells, x, y, w, h, atm } = options;
+  const map = new Map<string, 0 | 1 | 2 | 3 | 4>();
+  for (const c of cells) map.set(c.date, c.level);
+
+  // Determine calendar window: full target year (Jan 1 – Dec 31) or rolling 365d ending on actual end / today
+  const endDate = (() => {
+    if (annual.year && !annual.is_all_time && !annual.is_rolling_365) {
+      return new Date(annual.year, 11, 31);
+    }
+    if (annual.coverage.end_date) {
+      const m = annual.coverage.end_date.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    }
+    return new Date();
+  })();
+  const startDate = (() => {
+    if (annual.year && !annual.is_all_time && !annual.is_rolling_365) {
+      return new Date(annual.year, 0, 1);
+    }
+    const d = new Date(endDate.getTime());
+    d.setDate(d.getDate() - 363);
+    return d;
+  })();
+
+  // Align start to Monday (0 = Mon ... 6 = Sun)
+  const startMon = new Date(startDate.getTime());
+  const startDow = (startMon.getDay() + 6) % 7;
+  startMon.setDate(startMon.getDate() - startDow);
+
+  const totalDays = Math.max(7, Math.round((endDate.getTime() - startMon.getTime()) / 86_400_000) + 1);
+  const cols = Math.min(54, Math.max(12, Math.ceil(totalDays / 7)));
+  const rows = 7;
+  const gap = 4;
+  const cellSize = Math.max(8, Math.min(18, Math.floor((w - gap * (cols - 1)) / cols), Math.floor((h - gap * (rows - 1)) / rows)));
+  const gridW = cols * cellSize + (cols - 1) * gap;
+  const gridH = rows * cellSize + (rows - 1) * gap;
+  const gx = x + Math.round((w - gridW) / 2);
+  const gy = y + Math.round((h - gridH) / 2);
+  const rx = Math.max(2, Math.round(cellSize * 0.24));
+
+  const levelFills = atm.isDarkSurface
+    ? [atm.track, 'rgba(96,165,250,0.28)', 'rgba(96,165,250,0.52)', 'rgba(96,165,250,0.78)', atm.accent]
+    : [atm.track, 'rgba(37,99,235,0.20)', 'rgba(37,99,235,0.44)', 'rgba(37,99,235,0.72)', atm.accent];
+
+  const rects: string[] = [];
+  const cur = new Date(startMon.getTime());
+  for (let col = 0; col < cols; col++) {
+    for (let row = 0; row < rows; row++) {
+      if (cur >= startDate && cur <= endDate) {
+        const key = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`;
+        const lv = map.get(key) ?? 0;
+        const cx = gx + col * (cellSize + gap);
+        const cy = gy + row * (cellSize + gap);
+        rects.push(`<rect x="${cx}" y="${cy}" width="${cellSize}" height="${cellSize}" rx="${rx}" fill="${levelFills[lv]}" />`);
+      }
+      cur.setDate(cur.getDate() + 1);
+    }
+  }
+  return rects.join('');
 }
 
 /**
@@ -2716,6 +2918,7 @@ function renderOpticalMedalSvg(
   radius: number,
   uid: string,
   isDarkSurface = true,
+  isEn = true,
 ): { defs: string; body: string } {
   const style = medal.medal_style;
 
@@ -2810,7 +3013,7 @@ function renderOpticalMedalSvg(
     engraving,
     `<circle cx="${cx}" cy="${cy}" r="${(radius - rimThickness).toFixed(1)}" fill="url(#sheen-${uid})" />`,
     `<text x="${cx}" y="${(cy - radius * 0.06).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="${valFontSize}" font-weight="800" fill="${mat.valFill}">${escapeXml(valStr)}</text>`,
-    `<text x="${cx}" y="${(cy + radius * 0.30).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="${subFontSize}" font-weight="700" letter-spacing="1.6" fill="${mat.subFill}">${escapeXml(truncateVisual(medal.badge_sub, 10))}</text>`,
+    `<text x="${cx}" y="${(cy + radius * 0.30).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="${subFontSize}" font-weight="700" letter-spacing="${isEn ? '1.6' : '1.0'}" fill="${mat.subFill}">${escapeXml(truncateVisual(localizedMedalSub(medal, isEn), 10))}</text>`,
     `</g>`,
   ].join('');
   return { defs, body };
@@ -2893,16 +3096,15 @@ function renderAnnualSlideVisual(
   // Chapter 01: Opening Cover (Editorial Odometer + Frameless 3-Col KPI + Large Active Span)
   // --------------------------------------------------------------------------
   if (slide.id === 'cover') {
-    const gap = 26;
-    const orbitH = 290;
-    const odoCardH = Math.max(460, Math.min(586, h - orbitH - gap - 16));
-    const totalGroupH = odoCardH + gap + orbitH;
-    const topY = y + Math.max(0, Math.round((h - totalGroupH) / 2));
-    const odoH = Math.min(234, Math.max(192, Math.round(odoCardH * 0.44)));
+    const gap = 24;
+    const orbitH = 312;
+    const odoCardH = Math.max(500, h - orbitH - gap);
+    const topY = y;
+    const odoH = Math.min(256, Math.max(204, Math.round(odoCardH * 0.45)));
     const odo = renderMechanicalOdometer({
       valStr: slide.headline_value || '0',
       x: x + 36,
-      y: topY + 92,
+      y: topY + 94,
       w: w - 72,
       h: odoH,
       atm,
@@ -2911,8 +3113,8 @@ function renderAnnualSlideVisual(
     extraDefs.push(odo.defs);
 
     // Frameless 3-column big metrics strip (eliminates cramped nested white boxes)
-    const statsDivY = topY + 92 + odoH + 34;
-    const statsAvailH = Math.max(120, topY + odoCardH - statsDivY - 22);
+    const statsDivY = topY + 94 + odoH + 36;
+    const statsAvailH = Math.max(132, topY + odoCardH - statsDivY - 24);
     const colW = Math.floor((w - 72) / 3);
     const stats: Array<[string, string]> = [
       [String(annual.coverage.active_days), isEn ? 'Active Days' : '活跃开发日'],
@@ -2929,60 +3131,78 @@ function renderAnnualSlideVisual(
           : '';
         return [
           sep,
-          `<text x="${cx}" y="${statsDivY + Math.round(statsAvailH * 0.46)}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="${val.length > 7 ? 40 : 50}" font-weight="800" fill="${i === 2 ? atm.accent : atm.textPrimary}">${escapeXml(val)}</text>`,
-          `<text x="${cx}" y="${statsDivY + Math.round(statsAvailH * 0.84)}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="21" font-weight="600" fill="${atm.textSecondary}">${escapeXml(lbl)}</text>`,
+          `<text x="${cx}" y="${statsDivY + Math.round(statsAvailH * 0.44)}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="${val.length > 7 ? 42 : 52}" font-weight="800" fill="${i === 2 ? atm.accent : atm.textPrimary}">${escapeXml(val)}</text>`,
+          `<text x="${cx}" y="${statsDivY + Math.round(statsAvailH * 0.82)}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="22" font-weight="600" fill="${atm.textSecondary}">${escapeXml(lbl)}</text>`,
         ].join('');
       }),
     ].join('');
 
     const isInProgress = Boolean((annual.coverage as Record<string, unknown>).is_year_in_progress ?? data.is_year_in_progress);
-    const statusLabel = isInProgress
-      ? (isEn ? 'LIVE · IN PROGRESS' : '进行中 · 实时累计')
-      : 'TOTAL COMPUTE ODOMETER';
+    const yoy = (data.yoy_comparison ?? annual.yoy_comparison) as AnnualYoYComparison | null | undefined;
+    const odometerHeading = isEn ? 'TOTAL COMPUTE ODOMETER' : '年度总算力里程表';
+    let topRightBadge = `<circle cx="${x + w - 42}" cy="${topY + 47}" r="7" fill="#34D399" />`;
+    if (yoy && typeof yoy.tokens_delta_pct === 'number') {
+      const yoyTxt = formatYoYDeltaBadge(yoy, isEn);
+      const pillW = Math.max(150, Math.ceil(estimateTextWidthPx(yoyTxt, 18.5, 700, isEn) + 34));
+      const isUp = yoy.tokens_delta_pct >= 0;
+      const pillFill = isUp
+        ? (atm.isDarkSurface ? 'rgba(52,211,153,0.18)' : 'rgba(5,150,105,0.12)')
+        : atm.accentSoft;
+      const pillText = isUp ? (atm.isDarkSurface ? '#34D399' : '#047857') : atm.accent;
+      topRightBadge = [
+        `<rect x="${x + w - 40 - pillW}" y="${topY + 26}" width="${pillW}" height="38" rx="19" fill="${pillFill}" />`,
+        `<text x="${x + w - 40 - pillW / 2}" y="${topY + 45}" text-anchor="middle" dominant-baseline="central" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="18.5" font-weight="700" fill="${pillText}">${escapeXml(yoyTxt)}</text>`,
+      ].join('');
+    } else if (isInProgress) {
+      const statusLabel = isEn ? 'LIVE · IN PROGRESS' : '进行中 · 实时累计';
+      topRightBadge = [
+        `<text x="${x + w - 66}" y="${topY + 54}" text-anchor="end" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="18.5" font-weight="700" fill="${atm.accent}">${escapeXml(statusLabel)}</text>`,
+        `<circle cx="${x + w - 42}" cy="${topY + 47}" r="7" fill="#34D399" />`,
+      ].join('');
+    }
 
     const mainSlab = [
       renderGlassCardRect(x, topY, w, odoCardH, 32, atm, uid, { strong: true, shadow: true }),
-      `<text x="${x + 40}" y="${topY + 54}" font-family="${MONO_FONT}" font-size="19" font-weight="700" letter-spacing="2" fill="${atm.textMuted}">TOTAL COMPUTE ODOMETER</text>`,
-      isInProgress
-        ? `<text x="${x + w - 66}" y="${topY + 54}" text-anchor="end" font-family="${MONO_FONT}" font-size="18" font-weight="700" fill="${atm.accent}">${escapeXml(statusLabel)}</text>`
-        : '',
-      `<circle cx="${x + w - 42}" cy="${topY + 47}" r="7" fill="#34D399" />`,
+      `<text x="${x + 40}" y="${topY + 54}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="20" font-weight="700" letter-spacing="${isEn ? '2' : '0.8'}" fill="${atm.textMuted}">${escapeXml(odometerHeading)}</text>`,
+      topRightBadge,
       odo.body,
       statItems,
     ].join('');
 
-    // Temporal Active Span Orbit Rail (generous editorial typography >= 20px)
+    // Annual Activity Heatmap Card (replaces misleading 68% dot on a 01..12 timeline!)
     const railY = topY + odoCardH + gap;
-    const startLbl = annual.coverage.start_date ? annual.coverage.start_date.slice(0, 7).replace('-', '.') : (annual.year ? `${annual.year}.01` : 'START');
-    const endLbl = annual.coverage.end_date ? annual.coverage.end_date.slice(0, 7).replace('-', '.') : (annual.year ? `${annual.year}.12` : 'NOW');
+    const dailyCells = (Array.isArray(data.daily_activity)
+      ? data.daily_activity
+      : annual.daily_activity ?? []) as AnnualDailyActivityCell[];
     const covRatio = annual.coverage.covered_days > 0
       ? Math.min(100, Math.round((annual.coverage.active_days / Math.max(1, annual.coverage.covered_days)) * 100))
       : 100;
-    const railLineY = railY + Math.round(orbitH * 0.50);
-    const rx1 = x + 44;
-    const rx2 = x + w - 44;
-    const midDotX = rx1 + Math.round((rx2 - rx1) * Math.max(0.20, Math.min(0.84, covRatio / 100)));
     const dailyAvg = annual.totals.daily_avg_tokens;
-    const dateRangeNote = annual.coverage.start_date && annual.coverage.end_date
-      ? `${annual.coverage.start_date} — ${annual.coverage.end_date}`
-      : `${startLbl} — ${endLbl}`;
+    const startHuman = formatHumanDate(annual.coverage.start_date, annual.locale, annual.is_all_time);
+    const endHuman = formatHumanDate(annual.coverage.end_date, annual.locale, annual.is_all_time);
 
-    const orbitTitle = pt(annual.locale, 'insights.poster.active_span', isEn ? 'Active Span' : '活跃跨度');
+    const heatmapTitle = pt(annual.locale, 'insights.poster.annual_heatmap', isEn ? 'ANNUAL ACTIVITY HEATMAP' : '年度编码热力图');
+    const heatmapStat = isEn
+      ? `${annual.coverage.active_days} / ${Math.max(annual.coverage.active_days, annual.coverage.covered_days)} DAYS · ${covRatio}% ACTIVE`
+      : `${annual.coverage.active_days} / ${Math.max(annual.coverage.active_days, annual.coverage.covered_days)} 天 · 出勤 ${covRatio}%`;
+    const heatmapGridSvg = renderActivityHeatmapSvg({
+      annual,
+      cells: dailyCells,
+      x: x + 38,
+      y: railY + 74,
+      w: w - 76,
+      h: orbitH - 148,
+      atm,
+    });
     const orbitCard = [
       renderGlassCardRect(x, railY, w, orbitH, 30, atm, uid, { strong: true, shadow: true }),
-      `<text x="${x + 40}" y="${railY + 52}" font-family="${MONO_FONT}" font-size="20" font-weight="700" letter-spacing="1.8" fill="${atm.textMuted}">${escapeXml(orbitTitle.toUpperCase())}</text>`,
-      `<text x="${x + w - 40}" y="${railY + 52}" text-anchor="end" font-family="${MONO_FONT}" font-size="23" font-weight="800" fill="${atm.accent}">${annual.coverage.active_days} / ${Math.max(annual.coverage.active_days, annual.coverage.covered_days)} ${isEn ? 'DAYS' : '天'}</text>`,
-      `<line x1="${rx1}" y1="${railLineY}" x2="${rx2}" y2="${railLineY}" stroke="${atm.track}" stroke-width="9" stroke-linecap="round" />`,
-      `<line x1="${rx1}" y1="${railLineY}" x2="${midDotX}" y2="${railLineY}" stroke="${atm.accent}" stroke-width="9" stroke-linecap="round" />`,
-      `<circle cx="${rx1}" cy="${railLineY}" r="8.5" fill="${atm.accent}" />`,
-      `<circle cx="${midDotX}" cy="${railLineY}" r="12.5" fill="${atm.isDarkSurface ? '#0A1020' : '#FFFFFF'}" stroke="${atm.accent}" stroke-width="4.5" />`,
-      `<circle cx="${rx2}" cy="${railLineY}" r="7.5" fill="${atm.accentAlt}" />`,
-      `<text x="${rx1}" y="${railLineY + 42}" font-family="${MONO_FONT}" font-size="22" font-weight="700" fill="${atm.textPrimary}">${escapeXml(startLbl)}</text>`,
-      `<text x="${midDotX}" y="${railLineY - 26}" text-anchor="middle" font-family="${MONO_FONT}" font-size="20" font-weight="700" fill="${atm.accent}">${covRatio}% ${isEn ? 'ACTIVE' : '出勤率'}</text>`,
-      `<text x="${rx2}" y="${railLineY + 42}" text-anchor="end" font-family="${MONO_FONT}" font-size="22" font-weight="700" fill="${atm.textPrimary}">${escapeXml(endLbl)}</text>`,
-      `<line x1="${x + 40}" y1="${railY + orbitH - 66}" x2="${x + w - 40}" y2="${railY + orbitH - 66}" stroke="${atm.border}" stroke-width="1" />`,
-      `<text x="${x + 40}" y="${railY + orbitH - 28}" font-family="${MONO_FONT}" font-size="20" font-weight="600" fill="${atm.textSecondary}">${escapeXml(isEn ? `DAILY AVG ${formatCompactTokens(dailyAvg)}` : `日均吞吐 ${formatCompactTokens(dailyAvg)} Tokens`)}</text>`,
-      `<text x="${x + w - 40}" y="${railY + orbitH - 28}" text-anchor="end" font-family="${MONO_FONT}" font-size="19" fill="${atm.textMuted}">${escapeXml(dateRangeNote)}</text>`,
+      `<text x="${x + 40}" y="${railY + 50}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="20" font-weight="700" letter-spacing="${isEn ? '1.8' : '0.6'}" fill="${atm.textMuted}">${escapeXml(isEn ? heatmapTitle.toUpperCase() : heatmapTitle)}</text>`,
+      `<text x="${x + w - 40}" y="${railY + 50}" text-anchor="end" font-family="${MONO_FONT}" font-size="20" font-weight="800" fill="${atm.accent}">${escapeXml(heatmapStat)}</text>`,
+      heatmapGridSvg,
+      `<line x1="${x + 40}" y1="${railY + orbitH - 60}" x2="${x + w - 40}" y2="${railY + orbitH - 60}" stroke="${atm.border}" stroke-width="1" />`,
+      `<text x="${x + 40}" y="${railY + orbitH - 25}" font-family="${SANS_FONT}" font-size="19" font-weight="600" fill="${atm.textMuted}">${escapeXml(startHuman)}</text>`,
+      `<text x="${x + w / 2}" y="${railY + orbitH - 25}" text-anchor="middle" font-family="${MONO_FONT}" font-size="19" font-weight="600" fill="${atm.textSecondary}">${escapeXml(isEn ? `AVG ${formatCompactTokens(dailyAvg)} / ACTIVE DAY` : `活跃日均 ${formatCompactTokens(dailyAvg)} Tokens`)}</text>`,
+      `<text x="${x + w - 40}" y="${railY + orbitH - 25}" text-anchor="end" font-family="${SANS_FONT}" font-size="19" font-weight="600" fill="${atm.textMuted}">${escapeXml(endHuman)}</text>`,
     ].join('');
 
     return { defs: extraDefs.join(''), body: `${mainSlab}${orbitCard}` };
@@ -3087,10 +3307,15 @@ function renderAnnualSlideVisual(
     const heroY = y;
     const metricsDivY = heroY + 232;
     const colW = Math.floor((w - 80) / 3);
+    // 第三格只展示 Top1 模型自身的速率；无可靠速率样本时改为调用占比，绝不借用全局速率。
+    const top1Tps = typeof data.top_model_avg_tps === 'number' && data.top_model_avg_tps > 0 ? data.top_model_avg_tps : null;
+    const top1ReqShare = typeof data.top_model_request_share_pct === 'number' ? data.top_model_request_share_pct : null;
     const heroMetrics: Array<[string, string]> = [
-      [formatCompactTokens(top1.tokens), 'TOKENS'],
+      [formatCompactTokens(top1.tokens), isEn ? 'TOKENS' : '吞吐总量'],
       [top1.requests.toLocaleString('en-US'), isEn ? 'CALLS' : '调用次数'],
-      [annual.totals.avg_tps ? `${annual.totals.avg_tps} tok/s` : `${top1.share_pct}%`, isEn ? 'AVG SPEED' : '平均速率'],
+      top1Tps !== null
+        ? [`${top1Tps} tok/s`, isEn ? 'AVG SPEED' : '平均速率']
+        : [top1ReqShare !== null ? `${top1ReqShare}%` : '—', isEn ? 'CALL SHARE' : '调用占比'],
     ];
     const heroSubStrip = [
       `<line x1="${x + 40}" y1="${metricsDivY}" x2="${x + w - 40}" y2="${metricsDivY}" stroke="${atm.border}" stroke-width="1.2" />`,
@@ -3108,10 +3333,12 @@ function renderAnnualSlideVisual(
       }),
     ].join('');
 
+    const primaryPillLabel = isEn ? '#01 PRIMARY' : '#01 本命主力';
+    const primaryPillW = isEn ? 152 : 148;
     const heroCard = [
       renderGlassCardRect(x, heroY, w, heroH, 32, atm, uid, { alt: atm.isDarkSurface, strong: true, shadow: true }),
-      `<rect x="${x + 40}" y="${heroY + 28}" width="152" height="38" rx="19" fill="${atm.accentSoft}" />`,
-      `<text x="${x + 116}" y="${heroY + 47}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="17" font-weight="800" letter-spacing="1.2" fill="${atm.accent}">#01 PRIMARY</text>`,
+      `<rect x="${x + 40}" y="${heroY + 28}" width="${primaryPillW}" height="38" rx="19" fill="${atm.accentSoft}" />`,
+      `<text x="${x + 40 + primaryPillW / 2}" y="${heroY + 47}" text-anchor="middle" dominant-baseline="central" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="17.5" font-weight="800" letter-spacing="${isEn ? '1.2' : '0.4'}" fill="${atm.accent}">${escapeXml(primaryPillLabel)}</text>`,
       renderModelFamilyGlyph(top1.display_name, x + w - 66, heroY + 47, 28, top1Color, atm.isDarkSurface),
       `<text x="${x + 40}" y="${heroY + 138}" font-family="${SANS_FONT}" font-size="${top1.display_name.length > 18 ? 44 : 52}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(truncateVisual(top1.display_name, 20))}</text>`,
       `<text x="${x + w - 40}" y="${heroY + 142}" text-anchor="end" font-family="${MONO_FONT}" font-size="76" font-weight="800" fill="${atm.accent}">${top1.share_pct}%</text>`,
@@ -3148,7 +3375,7 @@ function renderAnnualSlideVisual(
         renderGlassCardRect(tx, ty, cw, tileH, 26, atm, uid, { shadow: true }),
         `<text x="${tx + 32}" y="${ty + 46}" dominant-baseline="central" font-family="${MONO_FONT}" font-size="21" font-weight="800" fill="${atm.textMuted}">0${idx + 2}</text>`,
         renderModelFamilyGlyph(m.display_name, tx + 86, ty + 46, 19, mCol, atm.isDarkSurface),
-        `<text x="${tx + cw - 32}" y="${ty + 48}" text-anchor="end" dominant-baseline="central" font-family="${MONO_FONT}" font-size="42" font-weight="800" fill="${atm.textPrimary}">${m.share_pct}%</text>`,
+        `<text x="${tx + cw - 32}" y="${ty + 48}" text-anchor="end" dominant-baseline="central" font-family="${MONO_FONT}" font-size="42" font-weight="800" fill="${atm.textPrimary}">${m.share_pct.toFixed(1)}%</text>`,
         `<text x="${tx + 32}" y="${ty + Math.round(tileH * 0.59)}" dominant-baseline="central" font-family="${SANS_FONT}" font-size="${m.display_name.length > 18 ? 24 : 27}" font-weight="700" fill="${atm.textPrimary}">${escapeXml(truncateVisual(m.display_name, isLastOdd ? 34 : 20))}</text>`,
         `<rect x="${tx + 32}" y="${ty + tileH - 36}" width="${barW}" height="9" rx="4.5" fill="${atm.track}" />`,
         `<rect x="${tx + 32}" y="${ty + tileH - 36}" width="${barFillW}" height="9" rx="4.5" fill="${mCol}" />`,
@@ -3160,7 +3387,7 @@ function renderAnnualSlideVisual(
   }
 
   // --------------------------------------------------------------------------
-  // Chapter 03: Monthly Models (2-Column Editorial Calendar Matrix — Big Crisp Typography!)
+  // Chapter 03: Monthly Models (Era Ribbon + Intensity Bars for >= 6 months; Centered Big-Type Cards for sparse <= 5 months)
   // --------------------------------------------------------------------------
   if (slide.id === 'monthly_models') {
     const rawMonths = Array.isArray(data.months)
@@ -3178,11 +3405,13 @@ function renderAnnualSlideVisual(
       ?? [...activeMonths].sort((a, b) => b.month_tokens - a.month_tokens)[0]
       ?? null;
     const peakMonthKey = peakObj?.month ?? '';
-
+    const transitionObj = (data.transition_moment ?? annual.model_bond.transition_moment) as
+      | { month: string; from_display_name?: string; to_display_name?: string; from_model: string; to_model: string }
+      | null
+      | undefined;
+    const switchCount = typeof data.switch_count === 'number' ? data.switch_count : 0;
     const monthShortEn = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-    const footerH = 84;
-    const footerY = y + h - footerH;
-    const gridAvailH = footerY - y - 22;
+    const goldBorder = atm.isDarkSurface ? '#FBBF24' : '#D97706';
 
     const formatMonthTag = (ym: string): string => {
       const mNum = Number(ym.slice(5, 7));
@@ -3191,92 +3420,253 @@ function renderAnnualSlideVisual(
       return ym;
     };
 
-    const slots: Array<{ key: string; label: string; row: AnnualMonthlyTopModel; switched: boolean }> = [];
-    let prevModel: string | null = null;
+    // Assign stable family color per unique leading model
+    const modelColorMap = new Map<string, string>();
+    let mColorIdx = 0;
     for (const row of activeMonths) {
-      const switched = Boolean(prevModel && row.model !== prevModel);
-      prevModel = row.model;
-      slots.push({ key: row.month, label: formatMonthTag(row.month), row, switched });
+      if (!modelColorMap.has(row.model)) {
+        modelColorMap.set(row.model, resolveModelFamilyColor(row.display_name, mColorIdx++, atm.isDarkSurface));
+      }
     }
 
-    const count = slots.length;
-    const cols = count <= 3 ? 1 : 2;
-    const rows = Math.ceil(count / cols);
-    const colGap = 16;
-    const rowGap = rows >= 6 ? 12 : 16;
-    const cardW = Math.floor((w - colGap * (cols - 1)) / cols);
-    const rowH = Math.min(204, Math.floor((gridAvailH - rowGap * (rows - 1)) / Math.max(1, rows)));
-    const totalH = rows * rowH + (rows - 1) * rowGap;
-    const startY = y + Math.max(0, Math.round((gridAvailH - totalH) / 2));
-    const dense = rows >= 5;
+    // Sparse (< 6 active months): vertically centered generous single-column editorial cards (zero bottom void!)
+    if (activeMonths.length < 6) {
+      const footerH = 88;
+      const footerY = y + h - footerH;
+      const availH = footerY - y - 22;
+      const count = activeMonths.length;
+      const rowGap = 20;
+      const rowH = Math.min(200, Math.floor((availH - rowGap * (count - 1)) / Math.max(1, count)));
+      const totalCardsH = count * rowH + (count - 1) * rowGap;
+      const startY = y + Math.max(0, Math.round((availH - totalCardsH) / 2));
 
-    const gridSvg = slots.map((slot, idx) => {
-      const colIdx = idx % cols;
-      const rowIdx = Math.floor(idx / cols);
-      const isLastOdd = cols === 2 && idx === count - 1 && count % 2 === 1;
-      const cw = isLastOdd ? w : cardW;
-      const cx = x + (isLastOdd ? 0 : colIdx * (cardW + colGap));
-      const ry = startY + rowIdx * (rowH + rowGap);
+      let prevMod: string | null = null;
+      const cardsSvg = activeMonths.map((r, idx) => {
+        const switched = Boolean(prevMod && r.model !== prevMod);
+        prevMod = r.model;
+        const ry = startY + idx * (rowH + rowGap);
+        const isPeak = r.month === peakMonthKey;
+        const mColor = modelColorMap.get(r.model) ?? atm.accent;
+        const padIn = 30;
+        const badgeH = 30;
+        const badgeY = ry + 22;
+        const peakBadgeLabel = isEn ? 'PEAK' : '巅峰';
+        let rightBadge = '';
+        if (isPeak) {
+          const bw = isEn ? 78 : 70;
+          rightBadge = `<rect x="${x + w - padIn - bw}" y="${badgeY}" width="${bw}" height="${badgeH}" rx="15" fill="${goldBorder}" /><text x="${x + w - padIn - bw / 2}" y="${badgeY + badgeH / 2}" text-anchor="middle" dominant-baseline="central" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="16" font-weight="800" fill="#0B0E14">${escapeXml(peakBadgeLabel)}</text>`;
+        } else if (switched) {
+          const bw = isEn ? 80 : 72;
+          rightBadge = `<rect x="${x + w - padIn - bw}" y="${badgeY}" width="${bw}" height="${badgeH}" rx="15" fill="${atm.accentSoft}" /><text x="${x + w - padIn - bw / 2}" y="${badgeY + badgeH / 2}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="16" font-weight="700" fill="${atm.accent}">${isEn ? 'SHIFT' : '换挡'}</text>`;
+        }
+        const barY = ry + rowH - 32;
+        const statStr = `${formatCompactTokens(r.month_tokens)} · ${r.share_pct.toFixed(1)}%`;
+        const statReserve = Math.max(190, Math.ceil(estimateTextWidthPx(statStr, 20, 700, true)) + 26);
+        const barTrackW = Math.max(120, w - padIn * 2 - statReserve);
+        const barFillW = Math.max(16, Math.round((barTrackW * Math.min(100, r.intensity_pct)) / 100));
+        const midY = ry + Math.round(rowH * 0.54);
+        return [
+          `<rect x="${x}" y="${ry}" width="${w}" height="${rowH}" rx="26" fill="${isPeak ? (atm.isDarkSurface ? 'rgba(251,191,36,0.12)' : '#FFFBEB') : atm.surface}" stroke="${isPeak ? goldBorder : atm.border}" stroke-width="${isPeak ? 2 : 1.1}"${!atm.isDarkSurface ? ` filter="url(#card-shadow-${uid})"` : ''} />`,
+          `<text x="${x + padIn}" y="${badgeY + badgeH / 2}" dominant-baseline="central" font-family="${MONO_FONT}" font-size="22" font-weight="800" fill="${isPeak ? goldBorder : atm.textSecondary}">${escapeXml(formatMonthTag(r.month))}</text>`,
+          rightBadge,
+          renderModelFamilyGlyph(r.display_name, x + padIn + 18, midY, 18, mColor, atm.isDarkSurface),
+          `<text x="${x + padIn + 46}" y="${midY}" dominant-baseline="central" font-family="${SANS_FONT}" font-size="28" font-weight="800" fill="${atm.textPrimary}">${escapeXml(truncateVisual(r.display_name, 30))}</text>`,
+          `<rect x="${x + padIn}" y="${barY}" width="${barTrackW}" height="10" rx="5" fill="${atm.track}" />`,
+          `<rect x="${x + padIn}" y="${barY}" width="${barFillW}" height="10" rx="5" fill="${isPeak ? goldBorder : mColor}" />`,
+          `<text x="${x + w - padIn}" y="${barY + 5}" text-anchor="end" dominant-baseline="central" font-family="${MONO_FONT}" font-size="20" font-weight="700" fill="${atm.textSecondary}">${escapeXml(statStr)}</text>`,
+        ].join('');
+      }).join('');
 
-      const r = slot.row;
-      const isPeak = r.month === peakMonthKey;
-      const mColor = resolveModelFamilyColor(r.display_name, idx, atm.isDarkSurface);
-      const goldBorder = atm.isDarkSurface ? '#FBBF24' : '#D97706';
-      const padIn = dense ? 22 : 28;
-      const badgeH = 28;
-      const badgeY = ry + (dense ? 16 : 20);
-      const peakBadgeLabel = pt(annual.locale, 'insights.poster.peak_badge', 'PEAK');
+      const switchPill = switchCount > 0
+        ? (isEn ? `${switchCount} shifts` : `${switchCount} 次换挡`)
+        : (isEn ? 'Steady' : '一以贯之');
+      const pillW = Math.max(120, Math.ceil(estimateTextWidthPx(switchPill, 18, 700) + 34));
+      const peakHuman = peakObj ? formatHumanMonth(peakObj.month, annual.locale, annual.is_all_time) : '—';
+      const footerText = peakObj
+        ? (isEn
+            ? `Peak ${peakHuman} · ${formatCompactTokens(peakObj.month_tokens)} · ${peakObj.display_name}`
+            : `巅峰 ${peakHuman} · ${formatCompactTokens(peakObj.month_tokens)} · ${peakObj.display_name}`)
+        : '';
+      const footerBar = footerText
+        ? [
+            renderGlassCardRect(x, footerY, w, footerH, 24, atm, uid, { alt: true, strong: true }),
+            `<text x="${x + 30}" y="${footerY + footerH / 2}" dominant-baseline="central" font-family="${SANS_FONT}" font-size="22" font-weight="700" fill="${atm.textPrimary}">${escapeXml(truncateVisual(footerText, 46))}</text>`,
+            `<rect x="${x + w - 26 - pillW}" y="${footerY + 23}" width="${pillW}" height="42" rx="21" fill="${atm.accentSoft}" />`,
+            `<text x="${x + w - 26 - pillW / 2}" y="${footerY + 44}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="18" font-weight="700" fill="${atm.accent}">${escapeXml(switchPill)}</text>`,
+          ].join('')
+        : '';
+      return { defs: extraDefs.join(''), body: `${cardsSvg}${footerBar}` };
+    }
 
-      let rightBadge = '';
-      if (isPeak) {
-        const bw = 74;
-        rightBadge = `<rect x="${cx + cw - padIn - bw}" y="${badgeY}" width="${bw}" height="${badgeH}" rx="14" fill="${goldBorder}" /><text x="${cx + cw - padIn - bw / 2}" y="${badgeY + badgeH / 2}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="15.5" font-weight="800" fill="#0B0E14">${escapeXml(peakBadgeLabel)}</text>`;
-      } else if (slot.switched) {
-        const bw = isEn ? 78 : 88;
-        rightBadge = `<rect x="${cx + cw - padIn - bw}" y="${badgeY}" width="${bw}" height="${badgeH}" rx="14" fill="${atm.accentSoft}" /><text x="${cx + cw - padIn - bw / 2}" y="${badgeY + badgeH / 2}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="15.5" font-weight="700" fill="${atm.accent}">${isEn ? 'SHIFT' : '换挡'}</text>`;
+    // >= 6 active months: Editorial Era Ribbon + 12-Month Intensity Chart + Twin Story Cards (zero repeated model grid!)
+    const eras: Array<{ model: string; displayName: string; startMonth: string; endMonth: string; count: number; color: string }> = [];
+    for (const row of activeMonths) {
+      const last = eras[eras.length - 1];
+      if (last && last.model === row.model) {
+        last.endMonth = row.month;
+        last.count += 1;
+      } else {
+        eras.push({
+          model: row.model,
+          displayName: row.display_name,
+          startMonth: row.month,
+          endMonth: row.month,
+          count: 1,
+          color: modelColorMap.get(row.model) ?? atm.accent,
+        });
       }
+    }
 
-      const barY = ry + rowH - (dense ? 24 : 30);
-      const barH = dense ? 8 : 9;
-      const statStr = `${formatCompactTokens(r.month_tokens)} · ${r.share_pct}%`;
-      const statFontSize = dense ? 18.5 : 20;
-      const statReserve = Math.max(176, Math.ceil(estimateTextWidthPx(statStr, statFontSize, 700, true)) + 24);
-      const barTrackW = Math.max(84, cw - padIn * 2 - statReserve);
-      const barFillW = Math.max(12, Math.round((barTrackW * Math.min(100, r.intensity_pct)) / 100));
-      const midY = ry + Math.round(rowH * (dense ? 0.54 : 0.52));
+    const eraH = 228;
+    const twinH = 186;
+    const gap = 22;
+    const chartY = y + eraH + gap;
+    const chartH = Math.max(300, h - eraH - twinH - gap * 2);
+    const twinY = chartY + chartH + gap;
 
+    // 1) Era Ribbon Card
+    const ribbonX = x + 38;
+    const ribbonW = w - 76;
+    const ribbonY = y + 80;
+    const ribbonH = 54;
+    const segGap = 6;
+    const availRibbonW = ribbonW - segGap * Math.max(0, eras.length - 1);
+    let rx = ribbonX;
+    const eraSegs = eras.map((era, idx) => {
+      const isLast = idx === eras.length - 1;
+      const segW = isLast
+        ? Math.max(20, ribbonX + ribbonW - rx)
+        : Math.max(24, Math.round((availRibbonW * era.count) / activeMonths.length));
+      const spanLbl = era.startMonth === era.endMonth
+        ? formatHumanMonth(era.startMonth, annual.locale)
+        : `${formatHumanMonth(era.startMonth, annual.locale)}–${formatHumanMonth(era.endMonth, annual.locale)}`;
+      const insideLbl = segW >= 240
+        ? `${truncateVisual(era.displayName, 18)} · ${spanLbl}`
+        : (segW >= 130 ? truncateVisual(era.displayName, 12) : '');
+      const segSvg = [
+        `<rect x="${rx}" y="${ribbonY}" width="${segW}" height="${ribbonH}" rx="14" fill="${era.color}" opacity="${atm.isDarkSurface ? '0.90' : '0.88'}" />`,
+        insideLbl
+          ? `<text x="${rx + segW / 2}" y="${ribbonY + ribbonH / 2}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="18.5" font-weight="800" fill="#FFFFFF">${escapeXml(insideLbl)}</text>`
+          : '',
+      ].join('');
+      rx += segW + segGap;
+      return segSvg;
+    }).join('');
+
+    // Unique model legend pills under Era Ribbon
+    const uniqueModels: Array<{ name: string; color: string; months: number }> = [];
+    for (const [mKey, color] of modelColorMap.entries()) {
+      const mRows = activeMonths.filter(r => r.model === mKey);
+      if (mRows.length > 0) {
+        uniqueModels.push({ name: mRows[0]!.display_name, color, months: mRows.length });
+      }
+    }
+    let lx = ribbonX;
+    const legendY = ribbonY + ribbonH + 46;
+    const legendItems = uniqueModels.slice(0, 4).map(u => {
+      const txt = `${truncateVisual(u.name, 18)} (${u.months}${isEn ? 'mo' : ' 个月'})`;
+      const itemW = Math.ceil(estimateTextWidthPx(txt, 18.5, 700) + 34);
+      if (lx + itemW > x + w - 30) return '';
+      const out = [
+        `<circle cx="${lx + 8}" cy="${legendY - 6}" r="6.5" fill="${u.color}" />`,
+        `<text x="${lx + 22}" y="${legendY}" font-family="${SANS_FONT}" font-size="18.5" font-weight="700" fill="${atm.textSecondary}">${escapeXml(txt)}</text>`,
+      ].join('');
+      lx += itemW + 18;
+      return out;
+    }).join('');
+
+    const eraTitle = pt(annual.locale, 'insights.poster.era_ribbon', isEn ? 'MODEL ERA RIBBON' : '主力模型时代色带');
+    const switchPill = switchCount > 0
+      ? (isEn ? `${switchCount} SHIFTS` : `${switchCount} 次换挡`)
+      : (isEn ? 'STEADY' : '一以贯之');
+    const switchPillW = Math.max(114, Math.ceil(estimateTextWidthPx(switchPill, 17.5, 700, isEn) + 30));
+    const eraCard = [
+      renderGlassCardRect(x, y, w, eraH, 30, atm, uid, { strong: true, shadow: true }),
+      `<text x="${ribbonX}" y="${y + 48}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="20" font-weight="700" letter-spacing="${isEn ? '1.8' : '0.6'}" fill="${atm.textMuted}">${escapeXml(eraTitle)}</text>`,
+      `<rect x="${x + w - 38 - switchPillW}" y="${y + 24}" width="${switchPillW}" height="36" rx="18" fill="${atm.accentSoft}" />`,
+      `<text x="${x + w - 38 - switchPillW / 2}" y="${y + 42}" text-anchor="middle" dominant-baseline="central" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="17.5" font-weight="700" fill="${atm.accent}">${escapeXml(switchPill)}</text>`,
+      eraSegs,
+      legendItems,
+    ].join('');
+
+    // 2) Monthly Intensity Bar Chart
+    const plotL = x + 42;
+    const plotR = x + w - 42;
+    const plotW = plotR - plotL;
+    const plotT = chartY + 108;
+    const plotB = chartY + chartH - 64;
+    const plotH = Math.max(140, plotB - plotT);
+    const barGap = Math.max(10, Math.floor((plotW / activeMonths.length) * 0.22));
+    const barW = Math.min(54, Math.max(20, Math.floor((plotW - barGap * (activeMonths.length - 1)) / activeMonths.length)));
+    const totalBarsW = activeMonths.length * barW + (activeMonths.length - 1) * barGap;
+    const startBarX = plotL + Math.round((plotW - totalBarsW) / 2);
+
+    const barsSvg = activeMonths.map((r, i) => {
+      const bx = startBarX + i * (barW + barGap);
+      const bh = Math.max(16, Math.round((Math.min(100, r.intensity_pct) / 100) * plotH));
+      const by = plotB - bh;
+      const isPeak = r.month === peakMonthKey;
+      const isShift = Boolean(transitionObj && r.month === transitionObj.month);
+      const col = isPeak ? goldBorder : (modelColorMap.get(r.model) ?? atm.accent);
+      const topTag = isPeak
+        ? (() => {
+            const lbl = isEn ? 'PEAK' : '巅峰';
+            const bw = isEn ? 68 : 62;
+            const bCx = Math.max(plotL + bw / 2, Math.min(plotR - bw / 2, bx + barW / 2));
+            const tagY = Math.max(chartY + 62, by - 40);
+            return `<rect x="${(bCx - bw / 2).toFixed(1)}" y="${tagY}" width="${bw}" height="30" rx="15" fill="${goldBorder}" /><text x="${bCx.toFixed(1)}" y="${tagY + 15}" text-anchor="middle" dominant-baseline="central" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="16" font-weight="800" fill="#0B0E14">${escapeXml(lbl)}</text>`;
+          })()
+        : (isShift
+            ? `<circle cx="${(bx + barW / 2).toFixed(1)}" cy="${Math.max(chartY + 74, by - 16)}" r="6" fill="${atm.accent}" />`
+            : '');
       return [
-        `<rect x="${cx}" y="${ry}" width="${cw}" height="${rowH}" rx="${dense ? 20 : 24}" fill="${isPeak ? (atm.isDarkSurface ? 'rgba(251,191,36,0.12)' : '#FFFBEB') : atm.surface}" stroke="${isPeak ? goldBorder : atm.border}" stroke-width="${isPeak ? 2 : 1.1}"${!atm.isDarkSurface ? ` filter="url(#card-shadow-${uid})"` : ''} />`,
-        `<text x="${cx + padIn}" y="${badgeY + badgeH / 2}" dominant-baseline="central" font-family="${MONO_FONT}" font-size="${dense ? 20 : 22}" font-weight="800" fill="${isPeak ? goldBorder : atm.textSecondary}">${escapeXml(slot.label)}</text>`,
-        rightBadge,
-        renderModelFamilyGlyph(r.display_name, cx + padIn + 15, midY, dense ? 14.5 : 17, mColor, atm.isDarkSurface),
-        `<text x="${cx + padIn + 40}" y="${midY}" dominant-baseline="central" font-family="${SANS_FONT}" font-size="${dense ? 23 : 26}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(truncateVisual(r.display_name, isLastOdd || cols === 1 ? 30 : 18))}</text>`,
-        `<rect x="${cx + padIn}" y="${barY}" width="${barTrackW}" height="${barH}" rx="${barH / 2}" fill="${atm.track}" />`,
-        `<rect x="${cx + padIn}" y="${barY}" width="${barFillW}" height="${barH}" rx="${barH / 2}" fill="${isPeak ? goldBorder : mColor}" />`,
-        `<text x="${cx + cw - padIn}" y="${barY + barH / 2}" text-anchor="end" dominant-baseline="central" font-family="${MONO_FONT}" font-size="${statFontSize}" font-weight="700" fill="${atm.textSecondary}">${escapeXml(statStr)}</text>`,
+        `<rect x="${bx}" y="${by}" width="${barW}" height="${bh}" rx="10" fill="${col}" opacity="${isPeak ? '1' : '0.86'}" />`,
+        topTag,
+        `<text x="${(bx + barW / 2).toFixed(1)}" y="${plotB + 32}" text-anchor="middle" font-family="${MONO_FONT}" font-size="17" font-weight="${isPeak ? 800 : 600}" fill="${isPeak ? goldBorder : atm.textMuted}">${escapeXml(formatMonthTag(r.month))}</text>`,
       ].join('');
     }).join('');
 
-    const switchCount = typeof data.switch_count === 'number' ? data.switch_count : 0;
-    const footerText = peakObj
-      ? (isEn
-          ? `Peak ${peakObj.month} · ${formatCompactTokens(peakObj.month_tokens)} · ${peakObj.display_name}`
-          : `年度巅峰 ${peakObj.month} · ${formatCompactTokens(peakObj.month_tokens)} · ${peakObj.display_name}`)
-      : '';
-    const switchPill = switchCount > 0
-      ? (isEn ? `${switchCount} shifts` : `${switchCount} 次换挡`)
-      : (isEn ? 'Steady' : '一以贯之');
-    const pillW = Math.max(120, Math.ceil(estimateTextWidthPx(switchPill, 18, 700) + 34));
-    const footerBar = footerText
-      ? [
-          renderGlassCardRect(x, footerY, w, footerH, 24, atm, uid, { alt: true, strong: true }),
-          `<text x="${x + 30}" y="${footerY + footerH / 2}" dominant-baseline="central" font-family="${SANS_FONT}" font-size="22" font-weight="700" fill="${atm.textPrimary}">${escapeXml(truncateVisual(footerText, 48))}</text>`,
-          `<rect x="${x + w - 26 - pillW}" y="${footerY + 21}" width="${pillW}" height="42" rx="21" fill="${atm.accentSoft}" />`,
-          `<text x="${x + w - 26 - pillW / 2}" y="${footerY + 42}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="18" font-weight="700" fill="${atm.accent}">${escapeXml(switchPill)}</text>`,
-        ].join('')
-      : '';
+    const chartCard = [
+      renderGlassCardRect(x, chartY, w, chartH, 30, atm, uid, { shadow: true }),
+      `<text x="${x + 38}" y="${chartY + 48}" font-family="${SANS_FONT}" font-size="21" font-weight="700" fill="${atm.textPrimary}">${isEn ? 'Monthly Volume by Leading Engine' : '逐月吞吐强度（按主力模型着色）'}</text>`,
+      `<line x1="${plotL}" y1="${plotB}" x2="${plotR}" y2="${plotB}" stroke="${atm.borderStrong}" stroke-width="1.2" />`,
+      barsSvg,
+    ].join('');
 
-    return { defs: extraDefs.join(''), body: `${gridSvg}${footerBar}` };
+    // 3) Bottom Equal-Width Twin Story Cards (Key Shift + Peak Month)
+    const halfW = Math.floor((w - gap) / 2);
+    const rightX = x + halfW + gap;
+    const shiftTitle = transitionObj
+      ? (isEn ? `KEY SHIFT · ${formatHumanMonth(transitionObj.month, 'en', annual.is_all_time).toUpperCase()}` : `关键换挡 · ${formatHumanMonth(transitionObj.month, 'zh-Hans', annual.is_all_time)}`)
+      : (isEn ? 'YEAR-LONG CONSISTENCY' : '全年稳态领跑');
+    const shiftMain = transitionObj
+      ? (transitionObj.to_display_name ?? transitionObj.to_model)
+      : (activeMonths[activeMonths.length - 1]?.display_name ?? '—');
+    const shiftSub = transitionObj
+      ? (isEn ? `From ${transitionObj.from_display_name ?? transitionObj.from_model}` : `自 ${transitionObj.from_display_name ?? transitionObj.from_model} 切换而来`)
+      : (isEn ? `#1 across all ${activeMonths.length} active months` : `连续领跑全部 ${activeMonths.length} 个活跃月`);
+
+    const peakTitle = peakObj
+      ? (isEn ? `PEAK MONTH · ${formatHumanMonth(peakObj.month, 'en', annual.is_all_time).toUpperCase()}` : `年度巅峰 · ${formatHumanMonth(peakObj.month, 'zh-Hans', annual.is_all_time)}`)
+      : (isEn ? 'PEAK MONTH' : '年度巅峰月');
+    const peakMain = peakObj ? formatCompactTokens(peakObj.month_tokens) : '—';
+    const peakSub = peakObj
+      ? `${peakObj.display_name} · ${peakObj.share_pct.toFixed(1)}%`
+      : '—';
+
+    const twinCards = [
+      renderGlassCardRect(x, twinY, halfW, twinH, 28, atm, uid, { strong: true, shadow: true }),
+      `<text x="${x + 32}" y="${twinY + 46}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="18.5" font-weight="700" letter-spacing="${isEn ? '1.2' : '0.4'}" fill="${atm.accent}">${escapeXml(shiftTitle)}</text>`,
+      `<text x="${x + 32}" y="${twinY + 106}" font-family="${SANS_FONT}" font-size="${shiftMain.length > 16 ? 30 : 34}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(truncateVisual(shiftMain, 19))}</text>`,
+      `<text x="${x + 32}" y="${twinY + twinH - 28}" font-family="${SANS_FONT}" font-size="19" font-weight="600" fill="${atm.textSecondary}">${escapeXml(truncateVisual(shiftSub, 26))}</text>`,
+
+      renderGlassCardRect(rightX, twinY, halfW, twinH, 28, atm, uid, { strong: true, shadow: true }),
+      `<text x="${rightX + 32}" y="${twinY + 46}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="18.5" font-weight="700" letter-spacing="${isEn ? '1.2' : '0.4'}" fill="${goldBorder}">${escapeXml(peakTitle)}</text>`,
+      `<text x="${rightX + 32}" y="${twinY + 110}" font-family="${MONO_FONT}" font-size="48" font-weight="800" fill="${goldBorder}">${escapeXml(peakMain)}</text>`,
+      `<text x="${rightX + 32}" y="${twinY + twinH - 28}" font-family="${SANS_FONT}" font-size="19" font-weight="600" fill="${atm.textSecondary}">${escapeXml(truncateVisual(peakSub, 26))}</text>`,
+    ].join('');
+
+    return { defs: extraDefs.join(''), body: `${eraCard}${chartCard}${twinCards}` };
   }
 
   // --------------------------------------------------------------------------
@@ -3306,13 +3696,13 @@ function renderAnnualSlideVisual(
     const netBarW = Math.round(barW * netShare);
 
     const heroLeftLabel = totalSaved > 0
-      ? pt(annual.locale, 'insights.poster.cache_saved_label', isEn ? 'SAVED BY PROMPT CACHE' : '上下文缓存累计省下')
-      : pt(annual.locale, 'insights.poster.net_api_spend', isEn ? 'Net API Value' : '净等效花费');
-    const netSpendLabel = pt(annual.locale, 'insights.poster.net_api_spend', isEn ? 'Net API Value' : '净等效花费');
-    const grossLabel = pt(annual.locale, 'insights.poster.pre_cache_gross', isEn ? 'Gross Pre-Cache' : '缓存前原价');
+      ? pt(annual.locale, 'insights.poster.cache_saved_label', isEn ? 'SAVED BY CACHE · API-EQUIV.' : '缓存累计省下 · API 等效价')
+      : pt(annual.locale, 'insights.poster.net_api_spend', isEn ? 'API-Equiv. After Cache' : '缓存后 API 等效价');
+    const netSpendLabel = pt(annual.locale, 'insights.poster.net_api_spend', isEn ? 'API-Equiv. After Cache' : '缓存后 API 等效价');
+    const grossLabel = pt(annual.locale, 'insights.poster.pre_cache_gross', isEn ? 'API-Equiv. Before Cache' : '缓存前 API 等效价');
     const heroMainUsd = totalSaved > 0 ? formatPosterUsd(totalSaved) : formatPosterUsd(totalNet);
     const ratioPill = ratio && ratio >= 1.15
-      ? pt(annual.locale, 'insights.poster.compression_ratio', isEn ? `Compressed to 1/${ratio}` : `缓存压缩至 1/${ratio}`, { ratio: String(ratio) })
+      ? pt(annual.locale, 'insights.poster.compression_ratio', isEn ? `≈ 1/${ratio} of list price` : `约为原价 1/${ratio}`, { ratio: String(ratio) })
       : `${annual.totals.overall_cache_hit_pct}% ${isEn ? 'Cache Hit' : '缓存命中'}`;
     const ratioPillW = Math.max(180, Math.ceil(estimateTextWidthPx(ratioPill, 19, 700) + 40));
 
@@ -3333,7 +3723,7 @@ function renderAnnualSlideVisual(
       `<rect x="${x + 38}" y="${y + heroH - 72}" width="${barW}" height="18" rx="9" fill="${savedAccent}" fill-opacity="0.34" />`,
       `<rect x="${x + 38}" y="${y + heroH - 72}" width="${netBarW}" height="18" rx="9" fill="${netColor}" />`,
 
-      `<text x="${x + 38}" y="${y + heroH - 26}" font-family="${MONO_FONT}" font-size="19" font-weight="600" fill="${atm.textMuted}">${escapeXml(isEn ? `NET ${Math.round(netShare * 100)}%` : `实付占比 ${Math.round(netShare * 100)}%`)}</text>`,
+      `<text x="${x + 38}" y="${y + heroH - 26}" font-family="${MONO_FONT}" font-size="19" font-weight="600" fill="${atm.textMuted}">${escapeXml(isEn ? `AFTER CACHE ${Math.round(netShare * 100)}%` : `缓存后占比 ${Math.round(netShare * 100)}%`)}</text>`,
       `<text x="${x + w - 38}" y="${y + heroH - 26}" text-anchor="end" font-family="${MONO_FONT}" font-size="19.5" font-weight="700" fill="${savedAccent}">${escapeXml(isEn ? `SAVED -${Math.round(annual.totals.cache_save_pct)}%` : `缓存降本 ${Math.round(annual.totals.cache_save_pct)}%`)}</text>`,
     ].join('');
 
@@ -3404,13 +3794,19 @@ function renderAnnualSlideVisual(
       ].join('');
     }).join('');
 
+    const apiFootnote = pt(annual.locale, 'insights.poster.api_equiv_footnote', isEn ? 'Estimated at public API list rates · not an actual bill' : '按各模型 API 公开费率折算的等效价，仅供参考，并非实际账单');
+    const legendNetLabel = isEn ? 'After cache' : '缓存后';
+    const legendSavedLabel = isEn ? 'Saved' : '省下';
+    const legendSavedX = Math.round(x + w - 38 - estimateTextWidthPx(legendSavedLabel, 19, 600) - 22);
+    const legendNetX = Math.round(legendSavedX - 30 - estimateTextWidthPx(legendNetLabel, 19, 600) - 22);
     const chartBox = [
       renderGlassCardRect(x, chartY, w, chartH, 30, atm, uid, { shadow: true }),
-      `<text x="${x + 38}" y="${chartY + 48}" font-family="${SANS_FONT}" font-size="21" font-weight="700" fill="${atm.textPrimary}">${isEn ? 'Monthly Compute &amp; Savings' : '月度算力消费与缓存省下'}</text>`,
-      `<rect x="${x + w - 260}" y="${chartY + 34}" width="14" height="14" rx="4" fill="${netColor}" />`,
-      `<text x="${x + w - 238}" y="${chartY + 47}" font-family="${SANS_FONT}" font-size="19" font-weight="600" fill="${atm.textSecondary}">${isEn ? 'Net' : '实付'}</text>`,
-      `<rect x="${x + w - 154}" y="${chartY + 34}" width="14" height="14" rx="4" fill="${savedAccent}" />`,
-      `<text x="${x + w - 132}" y="${chartY + 47}" font-family="${SANS_FONT}" font-size="19" font-weight="600" fill="${atm.textSecondary}">${isEn ? 'Saved' : '省下'}</text>`,
+      `<text x="${x + 38}" y="${chartY + 48}" font-family="${SANS_FONT}" font-size="21" font-weight="700" fill="${atm.textPrimary}">${isEn ? 'Monthly API-Equiv. Value' : '月度 API 等效价'}</text>`,
+      `<text x="${x + 38}" y="${chartY + 80}" font-family="${SANS_FONT}" font-size="16" font-weight="500" fill="${atm.textMuted}">${escapeXml(apiFootnote)}</text>`,
+      `<rect x="${legendNetX}" y="${chartY + 34}" width="14" height="14" rx="4" fill="${netColor}" />`,
+      `<text x="${legendNetX + 22}" y="${chartY + 47}" font-family="${SANS_FONT}" font-size="19" font-weight="600" fill="${atm.textSecondary}">${escapeXml(legendNetLabel)}</text>`,
+      `<rect x="${legendSavedX}" y="${chartY + 34}" width="14" height="14" rx="4" fill="${savedAccent}" />`,
+      `<text x="${legendSavedX + 22}" y="${chartY + 47}" font-family="${SANS_FONT}" font-size="19" font-weight="600" fill="${atm.textSecondary}">${escapeXml(legendSavedLabel)}</text>`,
       ...gridSvg,
       monthly.length > 0
         ? bars
@@ -3453,7 +3849,7 @@ function renderAnnualSlideVisual(
 
     const velCard = [
       renderGlassCardRect(x, velY, w, actualVelH, 28, atm, uid, { strong: true, shadow: true }),
-      `<text x="${x + 38}" y="${velY + 42}" font-family="${MONO_FONT}" font-size="19" font-weight="700" letter-spacing="1.4" fill="${atm.accent}">${isEn ? 'VELOCITY ENGINE TELEMETRY' : '极速引擎响应体检'}</text>`,
+      `<text x="${x + 38}" y="${velY + 42}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="20" font-weight="700" letter-spacing="${isEn ? '1.4' : '0.6'}" fill="${atm.accent}">${isEn ? 'RESPONSE VELOCITY' : '响应速度表现'}</text>`,
       `<line x1="${x + 38}" y1="${velY + 56}" x2="${x + w - 38}" y2="${velY + 56}" stroke="${atm.border}" stroke-width="1" />`,
       velCols,
     ].join('');
@@ -3503,10 +3899,24 @@ function renderAnnualSlideVisual(
     });
     extraDefs.push(dial.defs);
 
+    const weeklyRhythm = (data.weekly_rhythm ?? annual.weekly_rhythm) as AnnualWeeklyRhythm | undefined;
+    const weekdayNames = isEn
+      ? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+      : ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+    const hasWeeklySplit = Boolean(weeklyRhythm && (weeklyRhythm.weekday_requests + weeklyRhythm.weekend_requests) > 0);
+    const busiestLabel = hasWeeklySplit && weeklyRhythm?.busiest_weekday !== null && weeklyRhythm?.busiest_weekday !== undefined
+      ? (isEn ? `Busiest: ${weekdayNames[weeklyRhythm.busiest_weekday]!}` : `最忙：${weekdayNames[weeklyRhythm.busiest_weekday]!}`)
+      : '';
+    const dialRightText = hasWeeklySplit && weeklyRhythm
+      ? (isEn
+          ? `WEEKDAYS ${Math.round(weeklyRhythm.weekday_share_pct)}% · WEEKENDS ${Math.round(weeklyRhythm.weekend_share_pct)}%`
+          : `工作日 ${Math.round(weeklyRhythm.weekday_share_pct)}% · 周末 ${Math.round(weeklyRhythm.weekend_share_pct)}%${busiestLabel ? ` · ${busiestLabel}` : ''}`)
+      : `${isEn ? 'GOLDEN WINDOW' : '黄金窗口'} · ${slide.headline_value}`;
+
     const dialCard = [
       renderGlassCardRect(x, y, w, dialBoxH, 34, atm, uid, { strong: true, shadow: true }),
-      `<text x="${x + 38}" y="${y + 48}" font-family="${MONO_FONT}" font-size="19" font-weight="700" letter-spacing="1.8" fill="${atm.textMuted}">24H POLAR CODING DIAL</text>`,
-      `<text x="${x + w - 38}" y="${y + 48}" text-anchor="end" font-family="${MONO_FONT}" font-size="20" font-weight="700" fill="${atm.accent}">${escapeXml(isEn ? 'GOLDEN WINDOW' : '黄金窗口')} · ${escapeXml(slide.headline_value)}</text>`,
+      `<text x="${x + 38}" y="${y + 48}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="20" font-weight="700" letter-spacing="${isEn ? '1.8' : '0.6'}" fill="${atm.textMuted}">${isEn ? '24H CODING CLOCK' : '24 小时编码生物钟'}</text>`,
+      `<text x="${x + w - 38}" y="${y + 48}" text-anchor="end" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="19" font-weight="700" fill="${atm.accent}">${escapeXml(dialRightText)}</text>`,
       dial.body,
     ].join('');
 
@@ -3523,7 +3933,7 @@ function renderAnnualSlideVisual(
     }).join('');
 
     const streakSub = streakRange?.start && streakRange?.end
-      ? `${streakRange.start} → ${streakRange.end}`
+      ? formatHumanDateRange(streakRange.start, streakRange.end, annual.locale)
       : (latestNight
           ? (isEn ? `Late-night: ${latestNight}` : `深夜守夜：${latestNight}`)
           : (earlyBird?.time
@@ -3538,16 +3948,17 @@ function renderAnnualSlideVisual(
 
     const streakTitle = pt(annual.locale, 'insights.poster.longest_streak_label', isEn ? 'Longest Streak' : '最长连续活跃');
     const peakDayTitle = pt(annual.locale, 'insights.poster.peak_day_label', isEn ? 'Peak Single Day' : '单日吞吐巅峰');
+    const peakDateHuman = peakDay ? formatHumanDate(peakDay.date, annual.locale, annual.is_all_time) : '';
 
     const plaques = [
       renderGlassCardRect(x, plaqueY, halfW, plaqueH, 28, atm, uid, { shadow: true }),
       `<text x="${x + 36}" y="${plaqueY + 50}" font-family="${SANS_FONT}" font-size="22" font-weight="700" fill="${atm.textSecondary}">${escapeXml(streakTitle)}</text>`,
       `<text x="${x + 36}" y="${plaqueY + 130}" font-family="${MONO_FONT}" font-size="72" font-weight="800" fill="${atm.textPrimary}">${streak}<tspan dx="10" font-family="${SANS_FONT}" font-size="28" font-weight="700" fill="${atm.textSecondary}">${isEn ? 'days' : '天'}</tspan></text>`,
       streakPips,
-      `<text x="${x + 36}" y="${plaqueY + plaqueH - 28}" font-family="${MONO_FONT}" font-size="20" font-weight="600" fill="${atm.textSecondary}">${escapeXml(truncateVisual(streakSub, 24))}</text>`,
+      `<text x="${x + 36}" y="${plaqueY + plaqueH - 28}" font-family="${SANS_FONT}" font-size="20" font-weight="600" fill="${atm.textSecondary}">${escapeXml(truncateVisual(streakSub, 26))}</text>`,
 
       renderGlassCardRect(peakRightX, plaqueY, halfW, plaqueH, 28, atm, uid, { shadow: true }),
-      `<text x="${peakRightX + 36}" y="${plaqueY + 50}" font-family="${SANS_FONT}" font-size="21" font-weight="700" fill="${atm.textSecondary}">${escapeXml(peakDay ? `${peakDayTitle} · ${peakDay.date.slice(5)}` : peakDayTitle)}</text>`,
+      `<text x="${peakRightX + 36}" y="${plaqueY + 50}" font-family="${SANS_FONT}" font-size="21" font-weight="700" fill="${atm.textSecondary}">${escapeXml(peakDateHuman ? `${peakDayTitle} · ${peakDateHuman}` : peakDayTitle)}</text>`,
       `<text x="${peakRightX + 36}" y="${plaqueY + 130}" font-family="${MONO_FONT}" font-size="68" font-weight="800" fill="${atm.accent}">${escapeXml(peakDay ? formatCompactTokens(peakDay.tokens) : '—')}</text>`,
       `<rect x="${peakRightX + 36}" y="${plaqueY + 168}" width="${halfW - 72}" height="12" rx="6" fill="${atm.track}" />`,
       `<rect x="${peakRightX + 36}" y="${plaqueY + 168}" width="${Math.max(20, Math.round(((halfW - 72) * multFillPct) / 100))}" height="12" rx="6" fill="${atm.accent}" />`,
@@ -3555,20 +3966,22 @@ function renderAnnualSlideVisual(
     ].join('');
 
     const sy = plaqueY + plaqueH + 20;
+    const nightDateHuman = nightMoment?.date ? formatHumanDate(nightMoment.date, annual.locale, annual.is_all_time) : '';
+    const earlyDateHuman = earlyBird?.date ? formatHumanDate(earlyBird.date, annual.locale, annual.is_all_time) : '';
     const momentText = nightMoment?.time
       ? (isEn
-          ? `Late-night flow ${nightMoment.time}${nightMoment.date ? ` (${nightMoment.date})` : ''}${nightMoment.model ? ` · ${nightMoment.model}` : ''}`
-          : `深夜守夜瞬间：${nightMoment.date ? `${nightMoment.date} ` : ''}${nightMoment.time}${nightMoment.model ? ` · ${nightMoment.model}` : ''}`)
+          ? `Late-night flow ${nightMoment.time}${nightDateHuman ? ` (${nightDateHuman})` : ''}${nightMoment.model ? ` · ${nightMoment.model}` : ''}`
+          : `深夜守夜瞬间：${nightDateHuman ? `${nightDateHuman} ` : ''}${nightMoment.time}${nightMoment.model ? ` · ${nightMoment.model}` : ''}`)
       : (earlyBird?.time
           ? (isEn
-              ? `Earliest dawn session: ${earlyBird.time}${earlyBird.date ? ` (${earlyBird.date})` : ''}`
-              : `最早晨光开篇：${earlyBird.date ? `${earlyBird.date} ` : ''}${earlyBird.time}`)
+              ? `Earliest dawn session: ${earlyBird.time}${earlyDateHuman ? ` (${earlyDateHuman})` : ''}`
+              : `最早晨光开篇：${earlyDateHuman ? `${earlyDateHuman} ` : ''}${earlyBird.time}`)
           : (isEn
               ? `${annual.coverage.active_days} active days · ${annual.totals.total_requests.toLocaleString('en-US')} AI exchanges`
               : `全年 ${annual.coverage.active_days} 个活跃日，累计 ${annual.totals.total_requests.toLocaleString('en-US')} 次深度对话`));
     const storyStrip = [
       renderGlassCardRect(x, sy, w, bottomStripH, 24, atm, uid, { alt: true }),
-      `<text x="${x + 36}" y="${sy + 42}" font-family="${MONO_FONT}" font-size="19" font-weight="700" letter-spacing="1.4" fill="${atm.accent}">${isEn ? 'MEMORY ANCHOR' : '年度生物钟记忆锚点'}</text>`,
+      `<text x="${x + 36}" y="${sy + 42}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="20" font-weight="700" letter-spacing="${isEn ? '1.4' : '0.6'}" fill="${atm.accent}">${isEn ? 'MEMORABLE MOMENT' : '年度高光记忆'}</text>`,
       `<text x="${x + 36}" y="${sy + 88}" font-family="${SANS_FONT}" font-size="24" font-weight="700" fill="${atm.textPrimary}">${escapeXml(truncateVisual(momentText, isEn ? 68 : 62))}</text>`,
     ].join('');
 
@@ -3591,31 +4004,52 @@ function renderAnnualSlideVisual(
     const avgTurns = typeof data.avg_turns_per_session === 'number' ? data.avg_turns_per_session : 0;
 
     const cardH = 276;
-    const pulseX = x + Math.round(w * 0.58);
-    const pulseW = Math.round(w * 0.37);
-    const pulseBaseY = y + cardH - 88;
-    const pulsePath = `M${pulseX} ${pulseBaseY} C${pulseX + pulseW * 0.20} ${pulseBaseY - 6} ${pulseX + pulseW * 0.35} ${pulseBaseY - 26} ${pulseX + pulseW * 0.52} ${pulseBaseY - 42} C${pulseX + pulseW * 0.72} ${pulseBaseY - 60} ${pulseX + pulseW * 0.85} ${pulseBaseY - 74} ${pulseX + pulseW} ${pulseBaseY - 94}`;
+    // 真实步级 Token 累积曲线（替代写死的装饰伪曲线；少于 2 步时不画假趋势线）
+    const rawCurve = (Array.isArray(data.longest_session_curve)
+      ? data.longest_session_curve
+      : annual.longest_session_curve ?? []) as number[];
+    let curveSvg = '';
+    if (rawCurve.length >= 2) {
+      const pulseX = x + Math.round(w * 0.58);
+      const pulseW = Math.round(w * 0.37);
+      const pulseBaseY = y + cardH - 86;
+      const pulseH = 96;
+      const maxVal = Math.max(1, rawCurve[rawCurve.length - 1] ?? 1);
+      const pts = rawCurve.map((val, idx) => {
+        const px = pulseX + (pulseW * idx) / (rawCurve.length - 1);
+        const py = pulseBaseY - (Math.max(0, val) / maxVal) * pulseH;
+        return [px, py] as const;
+      });
+      const lineD = pts.map(([px, py], i) => `${i === 0 ? 'M' : 'L'}${px.toFixed(1)} ${py.toFixed(1)}`).join(' ');
+      const areaD = `${lineD} L${pts[pts.length - 1]![0].toFixed(1)} ${pulseBaseY} L${pts[0]![0].toFixed(1)} ${pulseBaseY} Z`;
+      const endPt = pts[pts.length - 1]!;
+      curveSvg = [
+        `<path d="${areaD}" fill="${atm.accent}" opacity="${atm.isDarkSurface ? '0.10' : '0.08'}" />`,
+        `<path d="${lineD}" fill="none" stroke="${atm.accent}" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" opacity="${atm.isDarkSurface ? '0.62' : '0.52'}" />`,
+        `<circle cx="${endPt[0].toFixed(1)}" cy="${endPt[1].toFixed(1)}" r="6.5" fill="${atm.accent}" opacity="0.88" />`,
+      ].join('');
+    }
 
     const modelText = longest?.top_model ? truncateVisual(longest.top_model, 24) : '';
     const modelPillW = modelText ? Math.min(480, Math.ceil(estimateTextWidthPx(modelText, 20, 600, true) + 46)) : 0;
     const envPillText = longest
-      ? (longest.env_kind === 'ssh' ? 'SSH REMOTE' : 'LOCAL WORKSPACE')
+      ? (longest.env_kind === 'ssh' ? (isEn ? 'SSH REMOTE' : 'SSH 远端') : (isEn ? 'LOCAL WORKSPACE' : '本机工作区'))
       : '';
-    const envPillW = envPillText ? Math.max(180, Math.ceil(estimateTextWidthPx(envPillText, 18.5, 700, true) + 40)) : 0;
+    const envPillW = envPillText ? Math.max(isEn ? 180 : 146, Math.ceil(estimateTextWidthPx(envPillText, 18.5, 700, isEn) + 40)) : 0;
 
-    const marathonTitle = pt(annual.locale, 'insights.poster.marathon_session_label', isEn ? 'Deepest Session' : '最长深潜战役');
+    const marathonTitle = isEn ? 'DEEPEST SESSION' : '最长深潜纪录';
+    const longestDateHuman = longest?.date ? formatHumanDate(longest.date, annual.locale, annual.is_all_time) : '—';
     const marathonCard = [
       renderGlassCardRect(x, y, w, cardH, 32, atm, uid, { alt: atm.isDarkSurface, strong: true, shadow: true }),
-      `<path d="${pulsePath}" fill="none" stroke="${atm.accent}" stroke-width="3.5" stroke-linecap="round" opacity="${atm.isDarkSurface ? '0.28' : '0.22'}" />`,
-      `<circle cx="${pulseX + pulseW}" cy="${pulseBaseY - 94}" r="7" fill="${atm.accent}" opacity="0.65" />`,
-      `<text x="${x + 38}" y="${y + 50}" font-family="${MONO_FONT}" font-size="20" font-weight="700" letter-spacing="1.8" fill="${atm.accent}">${escapeXml(marathonTitle.toUpperCase())}</text>`,
-      `<text x="${x + w - 38}" y="${y + 50}" text-anchor="end" font-family="${MONO_FONT}" font-size="20" font-weight="600" fill="${atm.textMuted}">${escapeXml(longest?.date ?? '—')}</text>`,
-      `<text x="${x + 38}" y="${y + 162}" font-family="${MONO_FONT}" font-size="96" font-weight="800" fill="${atm.textPrimary}">${escapeXml(longest ? String(longest.turns) : '—')}<tspan dx="12" font-family="${SANS_FONT}" font-size="28" font-weight="700" fill="${atm.textSecondary}">${escapeXml(longest ? `${isEn ? 'steps' : '步深潜'} · ${formatCompactTokens(longest.tokens)}` : (isEn ? 'No threads yet' : '暂无会话记录'))}</tspan></text>`,
+      curveSvg,
+      `<text x="${x + 38}" y="${y + 50}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="20" font-weight="700" letter-spacing="${isEn ? '1.8' : '0.6'}" fill="${atm.accent}">${escapeXml(marathonTitle)}</text>`,
+      `<text x="${x + w - 38}" y="${y + 50}" text-anchor="end" font-family="${SANS_FONT}" font-size="20" font-weight="600" fill="${atm.textMuted}">${escapeXml(longestDateHuman)}</text>`,
+      `<text x="${x + 38}" y="${y + 162}" font-family="${MONO_FONT}" font-size="96" font-weight="800" fill="${atm.textPrimary}">${escapeXml(longest ? String(longest.turns) : '—')}<tspan dx="12" font-family="${SANS_FONT}" font-size="28" font-weight="700" fill="${atm.textSecondary}">${escapeXml(longest ? `${isEn ? 'steps' : '步连续对话'} · ${formatCompactTokens(longest.tokens)}` : (isEn ? 'No threads yet' : '暂无会话记录'))}</tspan></text>`,
       modelText
         ? `<rect x="${x + 38}" y="${y + cardH - 72}" width="${modelPillW}" height="46" rx="23" fill="${atm.surface}" stroke="${atm.borderStrong}" /><text x="${x + 38 + modelPillW / 2}" y="${y + cardH - 49}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="19.5" font-weight="600" fill="${atm.textPrimary}">${escapeXml(modelText)}</text>`
         : '',
       envPillText
-        ? `<rect x="${x + w - 38 - envPillW}" y="${y + cardH - 72}" width="${envPillW}" height="46" rx="23" fill="${atm.accentSoft}" /><text x="${x + w - 38 - envPillW / 2}" y="${y + cardH - 49}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="18" font-weight="700" fill="${atm.accent}">${escapeXml(envPillText)}</text>`
+        ? `<rect x="${x + w - 38 - envPillW}" y="${y + cardH - 72}" width="${envPillW}" height="46" rx="23" fill="${atm.accentSoft}" /><text x="${x + w - 38 - envPillW / 2}" y="${y + cardH - 49}" text-anchor="middle" dominant-baseline="central" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="18.5" font-weight="700" fill="${atm.accent}">${escapeXml(envPillText)}</text>`
         : '',
     ].join('');
 
@@ -3690,7 +4124,7 @@ function renderAnnualSlideVisual(
         `<text x="${x + 38}" y="${ey + 48}" font-family="${MONO_FONT}" font-size="19" font-weight="700" letter-spacing="1.4" fill="${atm.textMuted}">${escapeXml(multiHostTitle.toUpperCase())}</text>`,
         hostNodes,
         `<circle cx="${x + 45}" cy="${ey + 92}" r="6" fill="${localColor}" />`,
-        `<text x="${x + 60}" y="${ey + 99}" font-family="${MONO_FONT}" font-size="22" font-weight="700" fill="${atm.textPrimary}">${escapeXml(isEn ? `LOCAL ${env.local_share_pct}%` : `本机 Local ${env.local_share_pct}%`)}</text>`,
+        `<text x="${x + 60}" y="${ey + 99}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="22" font-weight="700" fill="${atm.textPrimary}">${escapeXml(isEn ? `LOCAL ${env.local_share_pct}%` : `本机 ${env.local_share_pct}%`)}</text>`,
         `<text x="${x + w - 38}" y="${ey + 99}" text-anchor="end" font-family="${MONO_FONT}" font-size="22" font-weight="700" fill="${sshColor}">${escapeXml(isEn ? `SSH ${env.ssh_share_pct}% (${hostCount} hosts)` : `SSH 远端 ${env.ssh_share_pct}%（${hostCount} 台）`)}</text>`,
         `<rect x="${x + 38}" y="${ey + 122}" width="${barW}" height="20" rx="10" fill="${sshColor}" fill-opacity="0.82" />`,
         localW > 0 ? `<rect x="${x + 38}" y="${ey + 122}" width="${localW}" height="20" rx="10" fill="${localColor}" />` : '',
@@ -3739,8 +4173,8 @@ function renderAnnualSlideVisual(
     const count = featured.length;
     const rowGap = 20;
     const rowH = Math.min(286, Math.floor((stageH - rowGap * (count - 1)) / Math.max(1, count)));
-    const totalH = count * rowH + (count - 1) * rowGap;
-    const startY = y + Math.max(0, Math.round((stageH - totalH) / 2));
+    const totalGalleryH = count * rowH + Math.max(0, count - 1) * rowGap;
+    const startY = y + Math.max(0, Math.round((stageH - totalGalleryH) / 2));
     const r = Math.min(114, Math.floor(rowH * 0.41));
     const cardH = Math.min(204, rowH - 16);
 
@@ -3749,7 +4183,7 @@ function renderAnnualSlideVisual(
       const cy = ry + Math.round(rowH / 2);
       const medalOnLeft = i % 2 === 0;
       const cx = medalOnLeft ? x + r + 20 : x + w - r - 20;
-      const rendered = renderOpticalMedalSvg(m, cx, cy, r, `${uid}-m${i}`, atm.isDarkSurface);
+      const rendered = renderOpticalMedalSvg(m, cx, cy, r, `${uid}-m${i}`, atm.isDarkSurface, isEn);
       extraDefs.push(rendered.defs);
 
       const cardX = medalOnLeft ? x + r * 2 + 46 : x;
@@ -3759,14 +4193,15 @@ function renderAnnualSlideVisual(
         ? { tokens: 'COMPUTE SCALE', active_days: 'CONSISTENCY', cache_saved: 'CACHE ALCHEMY', streak: 'STREAK RECORD', session_depth: 'MARATHON DEPTH', ssh: 'MULTI-HOST' }
         : { tokens: '算力吞吐里程碑', active_days: '持续出勤勋章', cache_saved: '缓存炼金成就', streak: '连击耐力勋章', session_depth: '深潜攻坚成就', ssh: '多端协同勋章' };
       const titleLines = wrapVisualLines(m.label, isEn ? 32 : 28, 2);
+      const subFooter = m.next_gap_label || (isEn ? 'Verified local ledger record' : '本地账本真实记录点亮');
 
       return [
         renderGlassCardRect(cardX, cardY, cardW, cardH, 28, atm, uid, { strong: true, shadow: true }),
-        `<text x="${cardX + 32}" y="${cardY + 44}" font-family="${MONO_FONT}" font-size="19" font-weight="700" letter-spacing="1.4" fill="${atm.accent}">0${i + 1} · ${escapeXml(catMap[m.category] ?? m.category.toUpperCase())}</text>`,
+        `<text x="${cardX + 32}" y="${cardY + 44}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="19" font-weight="700" letter-spacing="${isEn ? '1.4' : '0.6'}" fill="${atm.accent}">0${i + 1} · ${escapeXml(catMap[m.category] ?? m.category.toUpperCase())}</text>`,
         ...titleLines.map((ln, li) =>
           `<text x="${cardX + 32}" y="${cardY + 96 + li * 40}" font-family="${SANS_FONT}" font-size="32" font-weight="800" fill="${atm.textPrimary}">${escapeXml(ln)}</text>`,
         ),
-        `<text x="${cardX + 32}" y="${cardY + cardH - 26}" font-family="${MONO_FONT}" font-size="21" font-weight="700" fill="${atm.textSecondary}">${escapeXml(`${m.badge_value} ${m.badge_sub}`)}</text>`,
+        `<text x="${cardX + 32}" y="${cardY + cardH - 26}" font-family="${SANS_FONT}" font-size="20" font-weight="600" fill="${atm.textSecondary}">${escapeXml(truncateVisual(subFooter, 34))}</text>`,
         rendered.body,
       ].join('');
     }).join('');
@@ -3839,7 +4274,7 @@ function renderAnnualSlideVisual(
   const mrzY = y + h - 8;
   const stripBoxY = mrzY - mrzH - stripBoxH;
 
-  // Layer 2: Breathable 2+4 Big-Type Passport Bento Grid
+  // Layer 2: Strict Equal-Width 2-Column Editorial Bento Grid (aligned vertical center gutter across all 3 rows!)
   const bentoTop = y + 66;
   const bentoAvailH = stripBoxY - bentoTop - 20;
   const gap = 18;
@@ -3847,60 +4282,73 @@ function renderAnnualSlideVisual(
   const row2TotalH = Math.max(240, bentoAvailH - row1H - gap);
   const subRowH = Math.floor((row2TotalH - gap) / 2);
 
-  const leftHeroW = Math.round((w - gap) * 0.54);
-  const rightHeroW = w - gap - leftHeroW;
-  const rightHeroX = x + leftHeroW + gap;
+  const halfW = Math.floor((w - gap) / 2);
+  const rightHeroX = x + halfW + gap;
 
   const row1Svg = [
-    renderGlassCardRect(x, bentoTop, leftHeroW, row1H, 28, atm, uid, { alt: atm.isDarkSurface, strong: true, shadow: true }),
-    `<text x="${x + 32}" y="${bentoTop + 46}" font-family="${SANS_FONT}" font-size="20" font-weight="700" fill="${atm.accent}">${isEn ? 'TOTAL TOKENS' : '年度总算力吞吐'}</text>`,
-    `<text x="${x + 32}" y="${bentoTop + Math.round(row1H * 0.56)}" dominant-baseline="central" font-family="${MONO_FONT}" font-size="72" font-weight="800" fill="${atm.textPrimary}">${escapeXml(formatCompactTokens(annual.totals.total_tokens))}</text>`,
-    `<text x="${x + 32}" y="${bentoTop + row1H - 30}" font-family="${SANS_FONT}" font-size="21" font-weight="600" fill="${atm.textSecondary}">${escapeXml(isEn ? `${annual.coverage.active_days} days · ${annual.totals.total_requests.toLocaleString('en-US')} calls` : `${annual.coverage.active_days} 活跃日 · ${annual.totals.total_requests.toLocaleString('en-US')} 次调用`)}</text>`,
+    renderGlassCardRect(x, bentoTop, halfW, row1H, 28, atm, uid, { alt: atm.isDarkSurface, strong: true, shadow: true }),
+    `<text x="${x + 30}" y="${bentoTop + 44}" font-family="${SANS_FONT}" font-size="20" font-weight="700" fill="${atm.accent}">${isEn ? 'Total Tokens' : '年度总算力吞吐'}</text>`,
+    `<text x="${x + 30}" y="${bentoTop + Math.round(row1H * 0.56)}" dominant-baseline="central" font-family="${MONO_FONT}" font-size="${formatCompactTokens(annual.totals.total_tokens).length > 6 ? 62 : 70}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(formatCompactTokens(annual.totals.total_tokens))}</text>`,
+    `<text x="${x + 30}" y="${bentoTop + row1H - 28}" font-family="${SANS_FONT}" font-size="20" font-weight="600" fill="${atm.textSecondary}">${escapeXml(isEn ? `${annual.coverage.active_days} days · ${annual.totals.total_requests.toLocaleString('en-US')} calls` : `${annual.coverage.active_days} 活跃日 · ${annual.totals.total_requests.toLocaleString('en-US')} 次调用`)}</text>`,
 
-    renderGlassCardRect(rightHeroX, bentoTop, rightHeroW, row1H, 28, atm, uid, { strong: true, shadow: true }),
-    `<text x="${rightHeroX + 30}" y="${bentoTop + 46}" font-family="${SANS_FONT}" font-size="20" font-weight="700" fill="${atm.textMuted}">${isEn ? 'PRIMARY ENGINE' : '年度本命引擎'}</text>`,
-    renderModelFamilyGlyph(topModelName, rightHeroX + rightHeroW - 44, bentoTop + 44, 22, topModelColor, atm.isDarkSurface),
+    renderGlassCardRect(rightHeroX, bentoTop, halfW, row1H, 28, atm, uid, { strong: true, shadow: true }),
+    `<text x="${rightHeroX + 30}" y="${bentoTop + 44}" font-family="${SANS_FONT}" font-size="20" font-weight="700" fill="${atm.textSecondary}">${isEn ? 'Primary Engine' : '年度本命引擎'}</text>`,
+    renderModelFamilyGlyph(topModelName, rightHeroX + halfW - 44, bentoTop + 44, 22, topModelColor, atm.isDarkSurface),
     `<text x="${rightHeroX + 30}" y="${bentoTop + Math.round(row1H * 0.55)}" dominant-baseline="central" font-family="${SANS_FONT}" font-size="${topModelName.length > 15 ? 30 : 36}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(truncateVisual(topModelName, 17))}</text>`,
-    `<text x="${rightHeroX + 30}" y="${bentoTop + row1H - 30}" font-family="${MONO_FONT}" font-size="22" font-weight="700" fill="${atm.accent}">${escapeXml(topModelShare ? (isEn ? `${topModelShare} SHARE` : `占总算力 ${topModelShare}`) : '—')}</text>`,
+    `<text x="${rightHeroX + 30}" y="${bentoTop + row1H - 28}" font-family="${MONO_FONT}" font-size="21" font-weight="700" fill="${atm.accent}">${escapeXml(topModelShare ? (isEn ? `${topModelShare} Token Share` : `Token 份额 ${topModelShare}`) : '—')}</text>`,
   ].join('');
 
-  // Row 2: 2x2 Clean High-Contrast Passport Tiles (Value + Primary Label, zero cluttered 3rd micro-line)
+  // Row 2: 2x2 Balanced High-Contrast Passport Tiles (strictly shares halfW + rightHeroX!)
   const streakHl = annual.profile.highlights.find(hl => hl.id === 'longest_streak')?.value;
   const streakDaysVal = streakHl ? `${streakHl}${isEn ? 'd' : ' 天'}` : '0';
   const row2Y = bentoTop + row1H + gap;
-  const halfW = Math.floor((w - gap) / 2);
-  const quadTiles: Array<[string, string, boolean]> = [
+  const totalGrossUsd = Math.max(annual.totals.total_usd + annual.totals.total_cache_saved_usd, annual.totals.total_gross_usd);
+  const quadTiles: Array<[string, string, string, boolean]> = [
     [
-      isEn ? `Cache Saved · ${annual.totals.overall_cache_hit_pct}% Hit` : `缓存省下 · 命中 ${annual.totals.overall_cache_hit_pct}%`,
+      isEn ? 'Cache Saved' : '缓存省下',
       formatPosterUsd(annual.totals.total_cache_saved_usd),
+      isEn
+        ? `API-equiv. · ${annual.totals.overall_cache_hit_pct}% hit · -${Math.round(annual.totals.cache_save_pct)}%`
+        : `API 等效价 · 命中 ${annual.totals.overall_cache_hit_pct}%`,
       true,
     ],
     [
-      isEn ? 'Net Compute Value' : '净等效算力消费',
+      isEn ? 'API-Equiv. After Cache' : '缓存后 API 等效价',
       formatPosterUsd(annual.totals.total_usd),
+      totalGrossUsd > annual.totals.total_usd
+        ? (isEn ? `Before cache ${formatPosterUsd(totalGrossUsd)}` : `缓存前 ${formatPosterUsd(totalGrossUsd)}`)
+        : (isEn ? 'Locked public API rates' : '按公开 API 费率估算'),
       false,
     ],
     [
-      isEn ? `Longest Streak · ${annual.milestones.length} Medals` : `最长连续编码 · ${annual.milestones.length} 勋章`,
+      isEn ? 'Longest Streak' : '最长连续编码',
       streakDaysVal,
+      isEn ? `${annual.milestones.length} annual medals unlocked` : `点亮 ${annual.milestones.length} 枚年度勋章`,
       false,
     ],
     [
-      isEn ? 'Est. Lines of Code' : '估算等效代码行',
-      formatCompactTokens(annual.profile.estimated_code_lines),
+      // 以真实输出 Token 替代「等效代码行数」估算（输出含思考链与解释文字，按行折算会系统性高估）
+      isEn ? 'Output Tokens' : '输出生成',
+      formatCompactTokens(annual.totals.total_output_tokens),
+      annual.totals.total_requests > 0
+        ? (isEn
+            ? `${Math.round(annual.totals.total_output_tokens / annual.totals.total_requests).toLocaleString('en-US')} per call on average`
+            : `平均每次 ${Math.round(annual.totals.total_output_tokens / annual.totals.total_requests).toLocaleString('en-US')} Token`)
+        : '—',
       false,
     ],
   ];
 
-  const row2Svg = quadTiles.map(([k, v, highlight], i) => {
+  const row2Svg = quadTiles.map(([k, v, sub, highlight], i) => {
     const col = i % 2;
     const row = Math.floor(i / 2);
     const tx = x + col * (halfW + gap);
     const ty = row2Y + row * (subRowH + gap);
     return [
       renderGlassCardRect(tx, ty, halfW, subRowH, 26, atm, uid, { shadow: true }),
-      `<text x="${tx + 30}" y="${ty + 46}" font-family="${SANS_FONT}" font-size="20" font-weight="700" fill="${atm.textSecondary}">${escapeXml(truncateVisual(k, isEn ? 32 : 24))}</text>`,
-      `<text x="${tx + 30}" y="${ty + Math.round(subRowH * 0.66)}" dominant-baseline="central" font-family="${MONO_FONT}" font-size="${v.length > 9 ? 42 : 52}" font-weight="800" fill="${highlight ? atm.accentAlt : atm.textPrimary}">${escapeXml(v)}</text>`,
+      `<text x="${tx + 30}" y="${ty + 42}" font-family="${SANS_FONT}" font-size="20" font-weight="700" fill="${atm.textSecondary}">${escapeXml(truncateVisual(k, isEn ? 28 : 20))}</text>`,
+      `<text x="${tx + 30}" y="${ty + Math.round(subRowH * 0.56)}" dominant-baseline="central" font-family="${MONO_FONT}" font-size="${v.length > 9 ? 44 : 54}" font-weight="800" fill="${highlight ? atm.accentAlt : atm.textPrimary}">${escapeXml(v)}</text>`,
+      `<text x="${tx + 30}" y="${ty + subRowH - 24}" font-family="${SANS_FONT}" font-size="18.5" font-weight="500" fill="${atm.textMuted}">${escapeXml(truncateVisual(sub, isEn ? 34 : 26))}</text>`,
     ].join('');
   }).join('');
 
@@ -3911,11 +4359,12 @@ function renderAnnualSlideVisual(
   const barAreaH = 56;
   const bGap = 8;
   const bW = Math.floor((stripW - bGap * 23) / 24);
+  const peakHour = typeof data.peak_hour === 'number' ? data.peak_hour : null;
   const hourBars = hourly.map((val, hr) => {
     const bh = val > 0 ? Math.max(10, Math.round((val / maxHr) * barAreaH)) : 6;
     const bx = stripX + hr * (bW + bGap);
     const by = barAreaTop + barAreaH - bh;
-    const isPeak = val === maxHr && val > 0;
+    const isPeak = peakHour !== null ? hr === peakHour && val > 0 : (val === maxHr && val > 0);
     return `<rect x="${bx}" y="${by}" width="${bW}" height="${bh}" rx="5" fill="${isPeak ? atm.accent : atm.textSecondary}" opacity="${val > 0 ? (isPeak ? '1' : '0.46') : '0.16'}" />`;
   }).join('');
   const hourTicks = [0, 6, 12, 18, 23].map(hr => {
@@ -3941,16 +4390,16 @@ function renderAnnualSlideVisual(
 }
 
 /**
- * 渲染任意单章高定年度海报（统一 3:4 1080×1440 杂志级字阶画册）。
+ * 渲染任意单章高定年度海报（支持 3:4 1080×1440、4:5 1080×1350、9:16 1080×1920 杂志级字阶画册）。
  */
 export function renderAnnualSlidePosterSvg(
   annual: AnnualReport,
   slideId: AnnualSlideId,
   options: PosterRenderOptions & { pageBadge?: string } = {},
 ): PosterRenderResult {
-  const aspect: PosterAspect = '3:4';
+  const aspect: PosterAspect = options.aspect === '9:16' ? '9:16' : (options.aspect === '4:5' ? '4:5' : '3:4');
   const width = 1080;
-  const height = 1440;
+  const height = aspect === '9:16' ? 1920 : (aspect === '4:5' ? 1350 : 1440);
   const padX = 60;
   const innerW = width - padX * 2;
   const slide = annual.slides.find(s => s.id === slideId) ?? annual.slides[0]!;
@@ -3961,8 +4410,8 @@ export function renderAnnualSlidePosterSvg(
   const uid = `${slide.id}-c`;
   const isProfile = slide.id === 'dev_profile';
 
-  const mastheadY = 66;
-  const eyebrowY = 132;
+  const mastheadY = aspect === '9:16' ? 92 : 64;
+  const eyebrowY = aspect === '9:16' ? 164 : 128;
   const titleText = isProfile
     ? (annual.has_data ? annual.profile.archetype_title : (isEn ? 'Annual Summary' : '年度总览卡'))
     : slide.title;
@@ -3972,35 +4421,43 @@ export function renderAnnualSlidePosterSvg(
 
   const proseUnits = visualWidthOf(proseText);
   const proseMaxUnits = isProfile
-    ? (isEn ? 50 : 48)
-    : (isEn ? 74 : 76);
+    ? (isEn ? 58 : 56)
+    : (isEn ? 76 : 76);
   const proseLines = wrapVisualLines(proseText, proseMaxUnits, 2);
-  const proseFontSize = isProfile
-    ? 25
-    : (proseUnits > 64 && proseUnits <= 76 ? 24 : 26);
-  const proseLineH = isProfile ? 37 : 39;
+  const proseFontSize = proseLines.length === 1
+    ? (proseUnits > 64 ? 25 : (proseUnits > 52 ? 27 : 29))
+    : (proseUnits > 68 ? 25 : 27);
+  const proseLineH = proseLines.length === 1 ? 36 : 38;
 
-  const baseTitleFontSize = isProfile ? 66 : 60;
+  const baseTitleFontSize = isProfile ? 66 : 62;
   const titleUnits = visualWidthOf(titleText);
-  const titleFontSize = titleUnits > 20
-    ? Math.max(44, Math.round(baseTitleFontSize * (21 / Math.min(32, titleUnits))))
+  const titleFontSize = titleUnits > 22
+    ? Math.max(42, Math.round(baseTitleFontSize * (22 / Math.min(36, titleUnits))))
     : baseTitleFontSize;
+  const renderedTitle = truncateVisual(titleText, 34);
+  const estimatedTitleW = estimateTextWidthPx(renderedTitle, titleFontSize, 800);
+  const yearLabel = annual.year ? String(annual.year) : (annual.is_rolling_365 ? '365D' : 'ALL');
+  // C1 防撞：只有右侧剩余宽度足够（>= 310px）才在标题同行展示大水印，否则收束为与眉标同行的精致年份角标，彻底杜绝英文长标题撞 2026！
   const yearWatermark = isProfile
-    ? `<text x="${width - padX + 8}" y="${eyebrowY + 108}" text-anchor="end" font-family="${MONO_FONT}" font-size="136" font-weight="900" letter-spacing="-5" fill="${atm.textPrimary}" opacity="${atm.isDarkSurface ? '0.075' : '0.06'}">${escapeXml(annual.year ? String(annual.year) : 'ALL')}</text>`
+    ? (innerW - estimatedTitleW >= 310
+        ? `<text x="${width - padX + 8}" y="${eyebrowY + 104}" text-anchor="end" font-family="${MONO_FONT}" font-size="126" font-weight="900" letter-spacing="-4" fill="${atm.textPrimary}" opacity="${atm.isDarkSurface ? '0.07' : '0.055'}">${escapeXml(yearLabel)}</text>`
+        : `<rect x="${width - padX - 96}" y="${eyebrowY - 22}" width="96" height="32" rx="16" fill="${atm.accentSoft}" /><text x="${width - padX - 48}" y="${eyebrowY - 6}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="17" font-weight="800" fill="${atm.accent}">${escapeXml(yearLabel)}</text>`)
     : '';
 
+  const eyebrowRendered = isEn ? slide.eyebrow.toUpperCase() : slide.eyebrow;
   const headerSvg = [
     yearWatermark,
-    `<text x="${padX}" y="${eyebrowY}" font-family="${MONO_FONT}" font-size="20" font-weight="700" letter-spacing="2" fill="${atm.accent}">${escapeXml(slide.eyebrow.toUpperCase())}</text>`,
-    `<text x="${padX}" y="${eyebrowY + 68}" font-family="${SANS_FONT}" font-size="${titleFontSize}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(truncateVisual(titleText, 30))}</text>`,
+    `<text x="${padX}" y="${eyebrowY}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="21" font-weight="700" letter-spacing="${isEn ? '2' : '0.8'}" fill="${atm.accent}">${escapeXml(eyebrowRendered)}</text>`,
+    `<text x="${padX}" y="${eyebrowY + 70}" font-family="${SANS_FONT}" font-size="${titleFontSize}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(renderedTitle)}</text>`,
     ...proseLines.map((ln, idx) =>
       `<text x="${padX}" y="${eyebrowY + 118 + idx * proseLineH}" font-family="${SANS_FONT}" font-size="${proseFontSize}" font-weight="500" fill="${atm.textSecondary}">${escapeXml(ln)}</text>`,
     ),
   ].join('');
 
-  const visualTop = eyebrowY + 126 + proseLines.length * proseLineH + 14;
-  const footerY = height - 102;
-  const visualH = Math.max(540, footerY - visualTop - 22);
+  // Tight, harmonious Apple editorial rhythm (~26px below subtitle, zero awkward void band!)
+  const visualTop = eyebrowY + 118 + (proseLines.length - 1) * proseLineH + 30;
+  const footerY = height - (aspect === '9:16' ? 124 : 102);
+  const visualH = Math.max(580, footerY - visualTop - 22);
 
   const visual = renderAnnualSlideVisual(
     annual,
@@ -4047,18 +4504,253 @@ export function renderAnnualSlidePosterSvg(
   };
 }
 
+/**
+ * 专属 9:16 竖屏年度分享卡（1080×1920，独立构图而非第 8 页复用，适配微信朋友圈 / 小红书 / Instagram Story）。
+ * 也可通过 `aspect: '3:4'` 回退渲染为 3:4 总览卡。
+ */
 export function renderAnnualSummaryPosterSvg(
   annual: AnnualReport,
   options: PosterRenderOptions = {},
 ): PosterRenderResult {
-  const rendered = renderAnnualSlidePosterSvg(annual, 'dev_profile', {
-    ...options,
-    aspect: '3:4',
+  if (options.aspect === '3:4' || options.aspect === '4:5') {
+    const rendered = renderAnnualSlidePosterSvg(annual, 'dev_profile', {
+      ...options,
+      aspect: options.aspect,
+    });
+    return {
+      ...rendered,
+      kind: 'annual_summary',
+      suggestedFilename: `gravitybox-annual-${resolveAnnualFilenameSlug(annual)}-passport.png`,
+    };
+  }
+
+  const width = 1080;
+  const height = 1920;
+  const padX = 64;
+  const innerW = width - padX * 2;
+  const atm = getSlideAtmosphere('dev_profile', options.theme);
+  const nickname = sanitizePosterNickname(options.nickname);
+  const isEn = annual.locale === 'en';
+  const uid = 'summary-916';
+  const slug = resolveAnnualFilenameSlug(annual);
+  const extraDefs: string[] = [];
+
+  if (!annual.has_data) {
+    const rendered = renderAnnualSlidePosterSvg(annual, 'dev_profile', { ...options, aspect: '9:16' });
+    return {
+      ...rendered,
+      kind: 'annual_summary',
+      suggestedFilename: `gravitybox-annual-${slug}-share-9x16.png`,
+    };
+  }
+
+  const profileSlide = annual.slides.find(s => s.id === 'dev_profile');
+  const pData = (profileSlide?.data ?? {}) as Record<string, unknown>;
+  const topModelName = typeof pData.top_model_name === 'string' && pData.top_model_name ? pData.top_model_name : '—';
+  const topModelShare = typeof pData.top_model_share_pct === 'number' ? `${pData.top_model_share_pct.toFixed(1)}%` : '';
+  const peakWindow = typeof pData.peak_hour_window === 'string' ? pData.peak_hour_window : '—';
+  const peakHour = typeof pData.peak_hour === 'number' ? pData.peak_hour : null;
+  const hourly = Array.isArray(pData.hourly_requests) ? (pData.hourly_requests as number[]) : new Array<number>(24).fill(0);
+  const maxHr = Math.max(1, ...hourly);
+  const streakDays = annual.longest_streak_range?.days ?? Number(annual.profile.highlights.find(h => h.id === 'longest_streak')?.value ?? 0);
+  const yoy = annual.yoy_comparison;
+  const topModelColor = resolveModelFamilyColor(topModelName, 0, atm.isDarkSurface);
+
+  // Safe top masthead (9:16 Story safe margin)
+  const mastheadY = 92;
+  const eyebrowY = 176;
+  const eyebrowTxt = pt(
+    annual.locale,
+    'insights.poster.share_card_eyebrow',
+    isEn ? `${annual.period_label} SHARE CARD` : `${annual.period_label} 年度分享卡`,
+    { period: annual.period_label },
+  );
+  const titleText = truncateVisual(annual.profile.archetype_title, 28);
+  const titleUnits = visualWidthOf(titleText);
+  const titleFontSize = titleUnits > 20 ? Math.max(46, Math.round(70 * (20 / Math.min(34, titleUnits)))) : 70;
+  const taglineLines = wrapVisualLines(annual.profile.archetype_tagline, isEn ? 52 : 46, 2);
+
+  const headerSvg = [
+    `<text x="${padX}" y="${eyebrowY}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="22" font-weight="700" letter-spacing="${isEn ? '2' : '0.8'}" fill="${atm.accent}">${escapeXml(isEn ? eyebrowTxt.toUpperCase() : eyebrowTxt)}</text>`,
+    `<text x="${padX}" y="${eyebrowY + 76}" font-family="${SANS_FONT}" font-size="${titleFontSize}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(titleText)}</text>`,
+    ...taglineLines.map((ln, idx) =>
+      `<text x="${padX}" y="${eyebrowY + 126 + idx * 38}" font-family="${SANS_FONT}" font-size="27" font-weight="500" fill="${atm.textSecondary}">${escapeXml(ln)}</text>`,
+    ),
+  ].join('');
+
+  // Hero Token Odometer Slab
+  let curY = eyebrowY + 126 + (taglineLines.length - 1) * 38 + 38;
+  const heroH = 340;
+  const odo = renderMechanicalOdometer({
+    valStr: formatCompactTokens(annual.totals.total_tokens),
+    x: padX + 34,
+    y: curY + 86,
+    w: innerW - 68,
+    h: 172,
+    atm,
+    uid: `${uid}-odo`,
   });
+  extraDefs.push(odo.defs);
+
+  let yoyPillSvg = '';
+  if (yoy && typeof yoy.tokens_delta_pct === 'number') {
+    const txt = formatYoYDeltaBadge(yoy, isEn);
+    const pw = Math.max(150, Math.ceil(estimateTextWidthPx(txt, 18.5, 700, isEn) + 34));
+    const isUp = yoy.tokens_delta_pct >= 0;
+    yoyPillSvg = [
+      `<rect x="${padX + innerW - 36 - pw}" y="${curY + 24}" width="${pw}" height="38" rx="19" fill="${isUp ? (atm.isDarkSurface ? 'rgba(52,211,153,0.18)' : 'rgba(5,150,105,0.12)') : atm.accentSoft}" />`,
+      `<text x="${padX + innerW - 36 - pw / 2}" y="${curY + 43}" text-anchor="middle" dominant-baseline="central" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="18.5" font-weight="700" fill="${isUp ? (atm.isDarkSurface ? '#34D399' : '#047857') : atm.accent}">${escapeXml(txt)}</text>`,
+    ].join('');
+  }
+  const heroSlab = [
+    renderGlassCardRect(padX, curY, innerW, heroH, 32, atm, uid, { alt: atm.isDarkSurface, strong: true, shadow: true }),
+    `<text x="${padX + 36}" y="${curY + 50}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="20" font-weight="700" letter-spacing="${isEn ? '1.8' : '0.6'}" fill="${atm.accent}">${isEn ? 'TOTAL TOKENS PROCESSED' : '年度总算力吞吐'}</text>`,
+    yoyPillSvg,
+    odo.body,
+    `<text x="${padX + innerW / 2}" y="${curY + heroH - 34}" text-anchor="middle" font-family="${SANS_FONT}" font-size="22" font-weight="600" fill="${atm.textSecondary}">${escapeXml(isEn ? `${annual.coverage.active_days} Active Days  ·  ${annual.totals.total_requests.toLocaleString('en-US')} Exchanges  ·  ${formatCompactTokens(annual.totals.total_output_tokens)} Output` : `${annual.coverage.active_days} 个活跃日  ·  ${annual.totals.total_requests.toLocaleString('en-US')} 次对话  ·  ${formatCompactTokens(annual.totals.total_output_tokens)} 输出`)}</text>`,
+  ].join('');
+  curY += heroH + 24;
+
+  // 2x2 Curated Highlight Bento (strict equal columns)
+  const gap = 20;
+  const tileW = Math.floor((innerW - gap) / 2);
+  const tileH = 224;
+  const tiles: Array<{ label: string; value: string; sub: string; accent?: string; glyph?: string }> = [
+    {
+      label: isEn ? 'Primary Engine' : '年度本命引擎',
+      value: truncateVisual(topModelName, 17),
+      sub: topModelShare ? (isEn ? `${topModelShare} Token Share` : `Token 份额 ${topModelShare}`) : '—',
+      accent: atm.accent,
+      glyph: renderModelFamilyGlyph(topModelName, padX + tileW - 44, curY + 46, 22, topModelColor, atm.isDarkSurface),
+    },
+    {
+      label: isEn ? 'Cache Saved' : '缓存省下',
+      value: formatPosterUsd(annual.totals.total_cache_saved_usd),
+      sub: isEn ? `API-equiv. · ${annual.totals.overall_cache_hit_pct}% hit` : `API 等效价 · 命中 ${annual.totals.overall_cache_hit_pct}%`,
+      accent: atm.accentAlt,
+    },
+    {
+      label: isEn ? 'Longest Streak' : '最长连续活跃',
+      value: `${streakDays}${isEn ? 'd' : ' 天'}`,
+      sub: annual.longest_streak_range
+        ? formatHumanDateRange(annual.longest_streak_range.start, annual.longest_streak_range.end, annual.locale)
+        : (isEn ? `${annual.milestones.length} medals unlocked` : `点亮 ${annual.milestones.length} 枚年度勋章`),
+    },
+    {
+      label: isEn ? 'Peak Coding Hour' : '黄金编码时段',
+      value: peakWindow,
+      sub: classifyRhythmPersona(peakHour, isEn),
+    },
+  ];
+  const bentoSvg = tiles.map((item, i) => {
+    const col = i % 2;
+    const row = Math.floor(i / 2);
+    const tx = padX + col * (tileW + gap);
+    const ty = curY + row * (tileH + gap);
+    const isModelTile = i === 0;
+    const vFont = isModelTile ? (item.value.length > 14 ? 30 : 36) : (item.value.length > 8 ? 40 : 54);
+    return [
+      renderGlassCardRect(tx, ty, tileW, tileH, 28, atm, uid, { strong: i < 2, shadow: true }),
+      `<text x="${tx + 32}" y="${ty + 46}" font-family="${SANS_FONT}" font-size="20" font-weight="700" fill="${atm.textSecondary}">${escapeXml(item.label)}</text>`,
+      item.glyph ?? '',
+      `<text x="${tx + 32}" y="${ty + Math.round(tileH * 0.54)}" dominant-baseline="central" font-family="${isModelTile ? SANS_FONT : MONO_FONT}" font-size="${vFont}" font-weight="800" fill="${item.accent ?? atm.textPrimary}">${escapeXml(item.value)}</text>`,
+      `<text x="${tx + 32}" y="${ty + tileH - 28}" font-family="${SANS_FONT}" font-size="19" font-weight="600" fill="${atm.textMuted}">${escapeXml(truncateVisual(item.sub, 26))}</text>`,
+    ].join('');
+  }).join('');
+  curY += tileH * 2 + gap + 24;
+
+  // Full-Width 365-Day Activity Heatmap Card
+  const hmH = 266;
+  const hmTitle = pt(annual.locale, 'insights.poster.annual_heatmap', isEn ? 'ANNUAL ACTIVITY HEATMAP' : '年度编码热力图');
+  const covRatio = annual.coverage.covered_days > 0
+    ? Math.min(100, Math.round((annual.coverage.active_days / Math.max(1, annual.coverage.covered_days)) * 100))
+    : 100;
+  const hmCard = [
+    renderGlassCardRect(padX, curY, innerW, hmH, 28, atm, uid, { strong: true, shadow: true }),
+    `<text x="${padX + 36}" y="${curY + 46}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="20" font-weight="700" letter-spacing="${isEn ? '1.6' : '0.6'}" fill="${atm.textMuted}">${escapeXml(hmTitle)}</text>`,
+    `<text x="${padX + innerW - 36}" y="${curY + 46}" text-anchor="end" font-family="${MONO_FONT}" font-size="20" font-weight="800" fill="${atm.accent}">${escapeXml(isEn ? `${annual.coverage.active_days} DAYS · ${covRatio}%` : `${annual.coverage.active_days} 天 · 出勤 ${covRatio}%`)}</text>`,
+    renderActivityHeatmapSvg({
+      annual,
+      cells: annual.daily_activity ?? [],
+      x: padX + 34,
+      y: curY + 68,
+      w: innerW - 68,
+      h: hmH - 122,
+      atm,
+    }),
+    `<text x="${padX + 36}" y="${curY + hmH - 24}" font-family="${SANS_FONT}" font-size="18.5" font-weight="600" fill="${atm.textMuted}">${escapeXml(formatHumanDate(annual.coverage.start_date, annual.locale, annual.is_all_time))}</text>`,
+    `<text x="${padX + innerW - 36}" y="${curY + hmH - 24}" text-anchor="end" font-family="${SANS_FONT}" font-size="18.5" font-weight="600" fill="${atm.textMuted}">${escapeXml(formatHumanDate(annual.coverage.end_date, annual.locale, annual.is_all_time))}</text>`,
+  ].join('');
+  curY += hmH + 24;
+
+  // Compact 24h Rhythm Strip + Zero-PII Passport Line
+  const footerY = height - 130;
+  const stripH = Math.min(168, Math.max(136, footerY - curY - 56));
+  const stripX = padX + 34;
+  const stripW = innerW - 68;
+  const barTop = curY + 54;
+  const barH = Math.max(44, stripH - 96);
+  const bGap = 8;
+  const bW = Math.floor((stripW - bGap * 23) / 24);
+  const hourBars = hourly.map((val, hr) => {
+    const bh = val > 0 ? Math.max(10, Math.round((val / maxHr) * barH)) : 6;
+    const bx = stripX + hr * (bW + bGap);
+    const by = barTop + barH - bh;
+    const isPeak = peakHour !== null ? hr === peakHour && val > 0 : (val === maxHr && val > 0);
+    return `<rect x="${bx}" y="${by}" width="${bW}" height="${bh}" rx="5" fill="${isPeak ? atm.accent : atm.textSecondary}" opacity="${val > 0 ? (isPeak ? '1' : '0.46') : '0.16'}" />`;
+  }).join('');
+  const hourTicks = [0, 6, 12, 18, 23].map(hr => {
+    const tx = stripX + hr * (bW + bGap) + bW / 2;
+    return `<text x="${tx.toFixed(1)}" y="${curY + stripH - 14}" text-anchor="middle" font-family="${MONO_FONT}" font-size="18" font-weight="600" fill="${atm.textMuted}">${String(hr).padStart(2, '0')}</text>`;
+  }).join('');
+  const rhythmCard = [
+    renderGlassCardRect(padX, curY, innerW, stripH, 26, atm, uid, { shadow: true }),
+    `<text x="${stripX}" y="${curY + 38}" font-family="${SANS_FONT}" font-size="20" font-weight="700" fill="${atm.textSecondary}">${isEn ? '24h Coding Rhythm' : '24 小时编码节律'}</text>`,
+    `<text x="${padX + innerW - 34}" y="${curY + 38}" text-anchor="end" font-family="${MONO_FONT}" font-size="20" font-weight="800" fill="${atm.accent}">${escapeXml(peakWindow)}</text>`,
+    hourBars,
+    hourTicks,
+  ].join('');
+
+  const yrCode = annual.year ? String(annual.year).slice(-2) : (annual.is_rolling_365 ? '365D' : 'ALL');
+  const archetypeCode = String(annual.profile.archetype_id || 'BUILDER').toUpperCase().replace(/[^A-Z0-9]+/g, '-');
+  const mrzCode = `GBX-${yrCode} // ${archetypeCode} // ${annual.coverage.active_days}D // ${annual.totals.overall_cache_hit_pct}% CACHE // LOCAL`;
+  const mrzSvg = `<text x="${width / 2}" y="${footerY - 22}" text-anchor="middle" font-family="${MONO_FONT}" font-size="17" font-weight="700" letter-spacing="1.6" fill="${atm.textMuted}" opacity="0.80">${escapeXml(mrzCode)}</text>`;
+
+  const body = [
+    renderEditorialMasthead({
+      width,
+      padX,
+      y: mastheadY,
+      tag: resolveReplayMastheadLabel(annual),
+      slideIndex: 7,
+      totalSlides: 1,
+      nickname,
+      atm,
+      uid,
+    }),
+    headerSvg,
+    heroSlab,
+    bentoSvg,
+    hmCard,
+    rhythmCard,
+    mrzSvg,
+    renderColophonFooter({
+      width,
+      y: footerY,
+      padX,
+      atm,
+      locale: annual.locale,
+      uid,
+      qrSize: 74,
+    }),
+  ].join('');
+
   return {
-    ...rendered,
     kind: 'annual_summary',
-    suggestedFilename: `gravitybox-annual-${resolveAnnualFilenameSlug(annual)}-passport.png`,
+    width,
+    height,
+    svg: renderAtmosphereShell(width, height, atm, uid, body, extraDefs.join(''), true),
+    suggestedFilename: `gravitybox-annual-${slug}-share-9x16.png`,
   };
 }
 
@@ -4141,7 +4833,7 @@ export function renderAnnualLongPosterSvg(
   const kpiRow: Array<[string, string]> = [
     [String(annual.coverage.active_days), isEn ? 'Active Days' : '活跃开发日'],
     [annual.totals.total_requests.toLocaleString('en-US'), isEn ? 'Total Calls' : '累计调用'],
-    [formatPosterUsd(annual.totals.total_usd), isEn ? 'Net Compute' : '等效算力'],
+    [formatPosterUsd(annual.totals.total_usd), isEn ? 'API-Equiv.' : 'API 等效价'],
     [formatPosterUsd(annual.totals.total_cache_saved_usd), isEn ? 'Cache Saved' : '缓存省下'],
   ];
   kpiRow.forEach(([v, l], i) => {
@@ -4306,11 +4998,11 @@ export function renderAnnualLongPosterSvg(
     renderGlassCardRect(padX, curY, innerW, compCardH, 32, atm, uid, { strong: true }),
     `<text x="${padX + 34}" y="${curY + 46}" font-family="${MONO_FONT}" font-size="17" font-weight="700" letter-spacing="1.6" fill="${compAccent}">04  ·  ${isEn ? 'CACHE ALCHEMY &amp; COMPUTE' : '缓存炼金与算力账单'}</text>`,
     `<text x="${padX + 34}" y="${curY + 128}" font-family="${MONO_FONT}" font-size="${compHeroVal.length > 7 ? 56 : 68}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(compHeroVal)}</text>`,
-    `<text x="${padX + 34}" y="${curY + 174}" font-family="${SANS_FONT}" font-size="21" font-weight="700" fill="${compAccent}">${escapeXml(annual.totals.total_cache_saved_usd > 0 ? (isEn ? `Saved by ${annual.totals.overall_cache_hit_pct}% cache hit` : `由 ${annual.totals.overall_cache_hit_pct}% 缓存命中省下`) : (isEn ? 'Net API equivalent spend' : '实际等效 API 消费'))}</text>`,
+    `<text x="${padX + 34}" y="${curY + 174}" font-family="${SANS_FONT}" font-size="21" font-weight="700" fill="${compAccent}">${escapeXml(annual.totals.total_cache_saved_usd > 0 ? (isEn ? `Saved by ${annual.totals.overall_cache_hit_pct}% cache hit · API-equiv.` : `由 ${annual.totals.overall_cache_hit_pct}% 缓存命中省下 · API 等效价`) : (isEn ? 'API-equivalent value at public rates' : '按 API 公开费率折算的等效价'))}</text>`,
     ...compCaptionLines.map((ln, idx) =>
       `<text x="${padX + 34}" y="${curY + 220 + idx * 30}" font-family="${SANS_FONT}" font-size="19" fill="${atm.textSecondary}">${escapeXml(ln)}</text>`,
     ),
-    `<text x="${padX + 34}" y="${curY + compCardH - 36}" font-family="${MONO_FONT}" font-size="17" fill="${atm.textMuted}">${escapeXml(isEn ? `NET ${formatPosterUsd(annual.totals.total_usd)}  ·  GROSS ${formatPosterUsd(annual.totals.total_gross_usd)}` : `实付 ${formatPosterUsd(annual.totals.total_usd)}  ·  原价 ${formatPosterUsd(annual.totals.total_gross_usd)}`)}</text>`,
+    `<text x="${padX + 34}" y="${curY + compCardH - 36}" font-family="${MONO_FONT}" font-size="17" fill="${atm.textMuted}">${escapeXml(isEn ? `API-EQUIV. ${formatPosterUsd(annual.totals.total_gross_usd)} → ${formatPosterUsd(annual.totals.total_usd)} AFTER CACHE` : `API 等效价 ${formatPosterUsd(annual.totals.total_gross_usd)} → 缓存后 ${formatPosterUsd(annual.totals.total_usd)}`)}</text>`,
     ...compBars,
   );
   curY += compCardH + 28;
@@ -4412,11 +5104,11 @@ export function renderAnnualLongPosterSvg(
     ? featuredMedals.map((m, i) => {
         const mcx = padX + 32 + Math.round(medalColW * (i + 0.5));
         const mcy = curY + 190;
-        const rendered = renderOpticalMedalSvg(m, mcx, mcy, medalR, `${uid}-lm${i}`, atm.isDarkSurface);
+        const rendered = renderOpticalMedalSvg(m, mcx, mcy, medalR, `${uid}-lm${i}`, atm.isDarkSurface, isEn);
         extraDefs.push(rendered.defs);
         return [
           rendered.body,
-          `<text x="${mcx}" y="${mcy + medalR + 40}" text-anchor="middle" font-family="${SANS_FONT}" font-size="20" font-weight="700" fill="${atm.textPrimary}">${escapeXml(truncateVisual(m.label, 22))}</text>`,
+          `<text x="${mcx}" y="${mcy + medalR + 40}" text-anchor="middle" font-family="${SANS_FONT}" font-size="${visualWidthOf(m.label) > 22 ? 17 : 20}" font-weight="700" fill="${atm.textPrimary}">${escapeXml(truncateVisual(m.label, 30))}</text>`,
           `<text x="${mcx}" y="${mcy + medalR + 72}" text-anchor="middle" font-family="${MONO_FONT}" font-size="17" fill="${atm.textMuted}">${escapeXml(`${m.badge_value} ${m.badge_sub}`)}</text>`,
         ].join('');
       }).join('')

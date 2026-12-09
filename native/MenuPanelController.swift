@@ -99,6 +99,19 @@ final class MenuPanelController: NSViewController {
     // Bottom Bar
     let openAntigravityBtn = button(L10n.t("sidebar.open_antigravity", fallback: "打开 Antigravity"), target: nil, action: #selector(openAntigravityFromFooter))
     let openMainBtn = button(L10n.t("menu_panel.footer.open_main", fallback: "打开主界面 ↗"), target: nil, action: #selector(openMainFromFooter))
+    private let seasonalAnnualDot: NSView = {
+        let v = NSView()
+        v.wantsLayer = true
+        v.layer?.cornerRadius = 3
+        v.layer?.backgroundColor = Design.blue.cgColor
+        v.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            v.widthAnchor.constraint(equalToConstant: 6),
+            v.heightAnchor.constraint(equalToConstant: 6)
+        ])
+        v.isHidden = true
+        return v
+    }()
 
     // State
     var measuredPanelSize = NSSize(width: MenuPanelController.panelWidth, height: MenuPanelController.defaultPanelHeight)
@@ -420,7 +433,10 @@ final class MenuPanelController: NSViewController {
         // 6. Footer Bar
         openAntigravityBtn.image = NSImage(systemSymbolName: "arrow.up.forward.app", accessibilityDescription: nil)
         openAntigravityBtn.imagePosition = .imageLeading
-        let footerRow = horizontal([openAntigravityBtn, flexibleSpace(), openMainBtn], spacing: 10)
+        let mainActionCluster = horizontal([seasonalAnnualDot, openMainBtn], spacing: 6)
+        mainActionCluster.alignment = .centerY
+        mainActionCluster.detachesHiddenViews = true
+        let footerRow = horizontal([openAntigravityBtn, flexibleSpace(), mainActionCluster], spacing: 10)
         footerRow.alignment = .centerY
         let footerHost = MenuPanelFooterHostView()
         footerHost.translatesAutoresizingMaskIntoConstraints = false
@@ -848,9 +864,28 @@ final class MenuPanelController: NSViewController {
         default:
             openMainBtn.title = L10n.t("menu_panel.footer.open_accounts", fallback: "打开账号页 ↗")
         }
+        updateSeasonalAnnualDotVisibility()
         if resetScroll {
             contentScroll.contentView.scroll(to: .zero)
             contentScroll.reflectScrolledClipView(contentScroll.contentView)
+        }
+    }
+
+    /// D11: 12 月至次年 1 月 20 日季节窗口且用户尚未查看当年年度回顾时，在底部入口旁展示克制的静态小圆点（零弹窗、零推送）。
+    private func updateSeasonalAnnualDotVisibility() {
+        let cal = Calendar.current
+        let now = Date()
+        let month = cal.component(.month, from: now)
+        let day = cal.component(.day, from: now)
+        let inSeasonalWindow = month == 12 || (month == 1 && day <= 20)
+        let currentYear = cal.component(.year, from: now)
+        let reportYear = (month == 1 && day <= 20) ? (currentYear - 1) : currentYear
+        let seenYear = UserDefaults.standard.integer(forKey: "gravitybox.annualReportSeenYear")
+        let showDot = inSeasonalWindow && seenYear != reportYear
+        seasonalAnnualDot.isHidden = !showDot
+        if showDot {
+            seasonalAnnualDot.setAccessibilityLabel(L10n.t("insights.ui.annual_entry_year", ["year": "\(reportYear)"], fallback: "\(reportYear) 年度回顾"))
+            seasonalAnnualDot.layer?.backgroundColor = Design.blue.cgColor
         }
     }
 

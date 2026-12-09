@@ -7,6 +7,9 @@ private final class AnnualReportWindow: NSWindow {
     var onCopyShortcut: (() -> Void)?
     var onEscape: (() -> Void)?
 
+    private var swipeAccumX: CGFloat = 0
+    private var lastSwipeAt: TimeInterval = 0
+
     private var isEditingText: Bool {
         firstResponder is NSText
     }
@@ -47,12 +50,44 @@ private final class AnnualReportWindow: NSWindow {
         }
         super.keyDown(with: event)
     }
+
+    /// D3: 支持触控板双指横向轻扫翻页（手势防抖 + 阈值判定，防止一次滑动连翻多页）。
+    override func scrollWheel(with event: NSEvent) {
+        guard !isEditingText else {
+            super.scrollWheel(with: event)
+            return
+        }
+        if event.phase == .began {
+            swipeAccumX = 0
+        }
+        // 仅在主动触控阶段响应，忽略惯性余波（momentumPhase）避免误连翻
+        if event.momentumPhase == [], abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) {
+            swipeAccumX += event.scrollingDeltaX
+            let now = ProcessInfo.processInfo.systemUptime
+            if abs(swipeAccumX) >= 42, now - lastSwipeAt >= 0.34 {
+                let delta = swipeAccumX < 0 ? 1 : -1
+                swipeAccumX = 0
+                lastSwipeAt = now
+                onKeyNavigate?(delta)
+                return
+            }
+        }
+        if event.phase == .ended || event.phase == .cancelled {
+            swipeAccumX = 0
+        }
+        super.scrollWheel(with: event)
+    }
 }
 
-/// 离线静态 SVG 预览舞台（严格 nonPersistent + baseURL: nil，不拦截键盘翻页事件，切年/切主题即刻清空防残留）。
-private final class OfflinePosterStageView: NSView {
+/// 离线静态 SVG 预览舞台（严格 nonPersistent + baseURL: nil，一次载入 8 页实现无闪烁硬件加速横移转场，遵守 Reduce Motion）。
+private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
     private let webView: WKWebView
-    private var lastRenderedHash: Int = 0
+    private var lastDeckHash: Int = 0
+    private var isDeckReady = false
+    private var pendingSlideIndex: Int = 0
+    private var pendingDirection: Int = 0
+    private var currentSlideIndex: Int = 0
+    private(set) var hasLoadedContent = false
 
     override init(frame frameRect: NSRect) {
         let cfg = WKWebViewConfiguration()
@@ -69,6 +104,7 @@ private final class OfflinePosterStageView: NSView {
 
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.setValue(false, forKey: "drawsBackground")
+        webView.navigationDelegate = self
         addSubview(webView)
         NSLayoutConstraint.activate([
             webView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -95,34 +131,107 @@ private final class OfflinePosterStageView: NSView {
         refreshBorderColor()
     }
 
-    func render(svg: String) {
-        let trimmed = svg.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let h = trimmed.hashValue
-        if h == lastRenderedHash { return }
-        lastRenderedHash = h
+    func loadSlides(_ svgs: [String], initialIndex: Int) {
+        let cleaned = svgs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !cleaned.isEmpty else { return }
+        var hasher = Hasher()
+        for s in cleaned { hasher.combine(s) }
+        let h = hasher.finalize()
+        let clamped = max(0, min(cleaned.count - 1, initialIndex))
+        if h == lastDeckHash && isDeckReady {
+            showSlide(index: clamped, direction: 0)
+            return
+        }
+        lastDeckHash = h
+        isDeckReady = false
+        pendingSlideIndex = clamped
+        pendingDirection = 0
+        currentSlideIndex = clamped
+
+        let sections = cleaned.enumerated().map { idx, svg in
+            let cls = idx == clamped ? "slide active" : "slide"
+            return "<section class=\"\(cls)\" data-idx=\"\(idx)\">\(svg)</section>"
+        }.joined()
         let html = """
         <!doctype html><html><head><meta charset="utf-8"><style>
         html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;}
+        #deck{position:relative;width:100%;height:100%;overflow:hidden;}
+        .slide{position:absolute;inset:0;opacity:0;transform:translate3d(0,0,0) scale(0.985);pointer-events:none;will-change:transform,opacity;}
+        .slide.active{opacity:1;transform:translate3d(0,0,0) scale(1);z-index:2;}
+        .slide.anim{transition:transform 280ms cubic-bezier(0.22,1,0.36,1),opacity 240ms ease;}
+        .slide.anim-fade{transition:opacity 140ms ease;}
         svg{display:block;width:100%;height:100%;}
-        </style></head><body>\(trimmed)</body></html>
+        </style></head><body><div id="deck">\(sections)</div>
+        <script>
+        (function(){
+          var cur = \(clamped);
+          var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+          window.__gbGoToSlide = function(nextIdx, dir, reduceMotion) {
+            if (nextIdx < 0 || nextIdx >= slides.length || nextIdx === cur) return;
+            var prevEl = slides[cur];
+            var nextEl = slides[nextIdx];
+            cur = nextIdx;
+            if (reduceMotion) {
+              slides.forEach(function(el, i){
+                el.className = i === nextIdx ? 'slide anim-fade active' : 'slide anim-fade';
+                el.style.transform = 'translate3d(0,0,0)';
+              });
+              return;
+            }
+            var enterX = dir < 0 ? '-6%' : '6%';
+            var exitX = dir < 0 ? '4%' : '-4%';
+            nextEl.className = 'slide';
+            nextEl.style.transform = 'translate3d(' + enterX + ',0,0) scale(0.99)';
+            nextEl.style.opacity = '0';
+            void nextEl.offsetWidth;
+            prevEl.className = 'slide anim';
+            prevEl.style.transform = 'translate3d(' + exitX + ',0,0) scale(0.985)';
+            prevEl.style.opacity = '0';
+            nextEl.className = 'slide anim active';
+            nextEl.style.transform = 'translate3d(0,0,0) scale(1)';
+            nextEl.style.opacity = '1';
+          };
+        })();
+        </script></body></html>
         """
         webView.loadHTMLString(html, baseURL: nil)
     }
 
+    func showSlide(index: Int, direction: Int) {
+        let dir = direction != 0 ? direction : (index >= currentSlideIndex ? 1 : -1)
+        currentSlideIndex = index
+        pendingSlideIndex = index
+        pendingDirection = dir
+        guard isDeckReady else { return }
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        webView.evaluateJavaScript("window.__gbGoToSlide(\(index), \(dir), \(reduceMotion ? "true" : "false"))", completionHandler: nil)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        isDeckReady = true
+        hasLoadedContent = lastDeckHash != 0
+        if pendingSlideIndex != currentSlideIndex {
+            showSlide(index: pendingSlideIndex, direction: pendingDirection)
+        }
+    }
+
     func clear() {
-        lastRenderedHash = 0
+        lastDeckHash = 0
+        isDeckReady = false
+        hasLoadedContent = false
         webView.stopLoading()
         webView.loadHTMLString("<!doctype html><html><body style='margin:0;background:transparent;'></body></html>", baseURL: nil)
     }
 
     func reset() {
-        lastRenderedHash = 0
+        lastDeckHash = 0
+        isDeckReady = false
+        hasLoadedContent = false
         webView.stopLoading()
     }
 }
 
-/// Appearance-aware 8-segment spoiler-free Story progress segment.
+/// Appearance-aware 8-segment spoiler-free Story progress segment (supports smooth autoplay fillFraction).
 private final class StoryProgressSegmentButton: NSButton {
     enum SegmentState {
         case active
@@ -133,6 +242,13 @@ private final class StoryProgressSegmentButton: NSButton {
     var segmentState: SegmentState = .upcoming {
         didSet {
             if oldValue != segmentState { needsDisplay = true }
+        }
+    }
+
+    /// 0..1 fill progress for active segment during Story autoplay mode.
+    var fillFraction: CGFloat = 1.0 {
+        didSet {
+            if abs(oldValue - fillFraction) > 0.005 { needsDisplay = true }
         }
     }
 
@@ -154,17 +270,24 @@ private final class StoryProgressSegmentButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let color: NSColor
+        let radius = bounds.height / 2
         switch segmentState {
         case .active:
-            color = Design.blue
+            Design.track.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+            let clamped = max(0, min(1, fillFraction))
+            if clamped > 0 {
+                Design.blue.setFill()
+                let fillRect = NSRect(x: 0, y: 0, width: bounds.width * clamped, height: bounds.height)
+                NSBezierPath(roundedRect: fillRect, xRadius: radius, yRadius: radius).fill()
+            }
         case .visited:
-            color = Design.blue.withAlphaComponent(0.50)
+            Design.blue.withAlphaComponent(0.50).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
         case .upcoming:
-            color = Design.track
+            Design.track.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
         }
-        color.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
     }
 }
 
@@ -331,7 +454,68 @@ private final class StageTapZoneView: NSView {
     }
 }
 
-/// 独立纵向极简画廊窗口（脱离主窗口 580pt 高度限制、锁定 3:4 严丝合缝、无底栏、悬浮 Toast、精简样式与 3 项导出菜单）。
+/// 末页悬浮收尾动作条（仅在第 8 页淡入：分享这一年 + 再看一遍，不占常规底栏空间）。
+private final class FloatingFinaleBarView: NSView {
+    let shareButton: NSButton
+    let replayButton: NSButton
+
+    override var isOpaque: Bool { false }
+
+    init(target: AnyObject?, shareAction: Selector, replayAction: Selector) {
+        self.shareButton = button(L10n.t("annual_report.ui.share_year", fallback: "分享这一年"), target: target, action: shareAction)
+        self.replayButton = button(L10n.t("annual_report.ui.replay_again", fallback: "再看一遍"), target: target, action: replayAction)
+        super.init(frame: .zero)
+        wantsLayer = true
+        alphaValue = 0
+        isHidden = true
+        translatesAutoresizingMaskIntoConstraints = false
+
+        shareButton.bezelColor = Design.blue
+        shareButton.controlSize = .small
+        shareButton.keyEquivalent = ""
+        shareButton.identifier = NSUserInterfaceItemIdentifier("annual-finale-share-btn")
+
+        replayButton.controlSize = .small
+        replayButton.keyEquivalent = ""
+        replayButton.identifier = NSUserInterfaceItemIdentifier("annual-finale-replay-btn")
+
+        let row = horizontal([shareButton, replayButton], spacing: 6)
+        row.alignment = .centerY
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let bg = isDark
+            ? NSColor(calibratedRed: 0.06, green: 0.09, blue: 0.16, alpha: 0.88)
+            : NSColor(calibratedWhite: 1.0, alpha: 0.94)
+        let stroke = isDark
+            ? NSColor(calibratedWhite: 1.0, alpha: 0.18)
+            : NSColor(calibratedWhite: 0.0, alpha: 0.12)
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: bounds.height / 2, yRadius: bounds.height / 2)
+        bg.setFill()
+        path.fill()
+        stroke.setStroke()
+        path.lineWidth = 0.8
+        path.stroke()
+    }
+}
+
+/// 独立纵向极简画廊窗口（脱离主窗口 580pt 高度限制、锁定 3:4 严丝合缝、无底栏、平滑转场与自动播放、悬浮 Toast、精简样式、系统分享与 4 项导出菜单）。
 final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private static let maxNicknameLength = 24
     private static let topBarHeight: CGFloat = 42
@@ -341,6 +525,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     private static let stageHorizontalInset: CGFloat = 14
     private static let stageBottomInset: CGFloat = 14
     private static let verticalChromeOverhead: CGFloat = topBarHeight + progressTopGap + progressHeight + stageTopGap + stageBottomInset
+    private static let autoplaySlideDuration: TimeInterval = 6.0
 
     unowned let app: Assistant
     let sheet: NSWindow
@@ -353,7 +538,9 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     private let scopePillView = DynamicScopePillView()
     private let scopePillLabel = text("", size: 10.5, weight: .semibold, color: Design.secondary)
     private let pageIndicator = text("01 / 08", size: 11.5, weight: .semibold, color: Design.secondary)
+    private var playButton: DesignButton!
     private var styleButton: DesignButton!
+    private var shareButton: DesignButton!
     private var copyButton: DesignButton!
     private var exportButton: NSButton!
 
@@ -377,10 +564,17 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
 
     private let toastView = FloatingGalleryToastView()
     private var toastHideWorkItem: DispatchWorkItem?
+    private var finaleBar: FloatingFinaleBarView!
 
-    // Simplified Style Popover controls (Theme + Optional Nickname ONLY; fixed 3:4 + forced QR)
+    private var isAutoPlaying = false
+    private var autoplayTimer: Timer?
+    private var autoplayElapsed: TimeInterval = 0
+    private var lastAutoplayTickAt: TimeInterval = 0
+
+    // Simplified Style Popover controls (Theme + Language + Optional Nickname; fixed 3:4 + forced QR)
     private var stylePopover: NSPopover?
     private let themeSegment: DesignSegmentedControl
+    private let languageSegment: DesignSegmentedControl
     private let nicknameField = NSTextField()
     private var nicknameApplyButton: NSButton!
     private let nicknameWarningLabel = text("", size: 10.5, weight: .medium, color: Design.warningText, wrap: true)
@@ -448,6 +642,20 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             minSegmentWidth: 50
         )
 
+        self.languageSegment = DesignSegmentedControl(
+            labels: [
+                L10n.t("annual_report.ui.poster_lang_zh", fallback: "中文"),
+                L10n.t("annual_report.ui.poster_lang_en", fallback: "英文")
+            ],
+            trackingMode: .selectOne,
+            target: nil,
+            action: nil,
+            compact: true,
+            equalWidthSegments: false,
+            segmentHorizontalPadding: 14,
+            minSegmentWidth: 50
+        )
+
         super.init()
         win.delegate = self
         win.onKeyNavigate = { [weak self] delta in self?.stepSlide(delta) }
@@ -458,6 +666,11 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         themeSegment.selectedSegment = isDarkApp ? 0 : 1
         themeSegment.target = self
         themeSegment.action = #selector(themeChanged)
+
+        languageSegment.selectedSegment = L10n.shared.currentLocale == "en" ? 1 : 0
+        languageSegment.target = self
+        languageSegment.action = #selector(languageChanged)
+        languageSegment.identifier = NSUserInterfaceItemIdentifier("annual-poster-language-segment")
 
         nicknameField.placeholderString = L10n.t("insights.ui.export.nickname_placeholder", fallback: "可选署名（默认匿名）")
         nicknameField.font = .systemFont(ofSize: 12)
@@ -509,6 +722,23 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         pageIndicator.setContentHuggingPriority(.required, for: .horizontal)
         pageIndicator.setContentCompressionResistancePriority(.required, for: .horizontal)
 
+        let plBtn = DesignButton(title: "", target: self, action: #selector(toggleAutoplay))
+        plBtn.bezelStyle = .rounded
+        plBtn.isBordered = false
+        plBtn.imagePosition = .imageOnly
+        plBtn.toolTip = L10n.t("annual_report.ui.play", fallback: "自动播放")
+        plBtn.setAccessibilityLabel(L10n.t("annual_report.ui.play", fallback: "自动播放"))
+        if let img = NSImage(systemSymbolName: "play.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)) {
+            img.isTemplate = true
+            plBtn.image = img
+        }
+        plBtn.translatesAutoresizingMaskIntoConstraints = false
+        plBtn.widthAnchor.constraint(equalToConstant: 26).isActive = true
+        plBtn.heightAnchor.constraint(equalToConstant: 25).isActive = true
+        plBtn.identifier = NSUserInterfaceItemIdentifier("annual-report-play-btn")
+        self.playButton = plBtn
+
         let stBtn = DesignButton(title: "", target: self, action: #selector(toggleStylePopover))
         stBtn.bezelStyle = .rounded
         stBtn.isBordered = false
@@ -521,10 +751,27 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             stBtn.image = img
         }
         stBtn.translatesAutoresizingMaskIntoConstraints = false
-        stBtn.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        stBtn.widthAnchor.constraint(equalToConstant: 26).isActive = true
         stBtn.heightAnchor.constraint(equalToConstant: 25).isActive = true
         stBtn.identifier = NSUserInterfaceItemIdentifier("annual-report-style-btn")
         self.styleButton = stBtn
+
+        let shBtn = DesignButton(title: "", target: self, action: #selector(shareCurrentPosterViaSystem))
+        shBtn.bezelStyle = .rounded
+        shBtn.isBordered = false
+        shBtn.imagePosition = .imageOnly
+        shBtn.toolTip = L10n.t("annual_report.ui.share_system", fallback: "系统分享")
+        shBtn.setAccessibilityLabel(L10n.t("annual_report.ui.share_system", fallback: "系统分享"))
+        if let img = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)) {
+            img.isTemplate = true
+            shBtn.image = img
+        }
+        shBtn.translatesAutoresizingMaskIntoConstraints = false
+        shBtn.widthAnchor.constraint(equalToConstant: 26).isActive = true
+        shBtn.heightAnchor.constraint(equalToConstant: 25).isActive = true
+        shBtn.identifier = NSUserInterfaceItemIdentifier("annual-report-share-btn")
+        self.shareButton = shBtn
 
         let cpBtn = DesignButton(title: "", target: self, action: #selector(copyCurrentPosterImage))
         cpBtn.bezelStyle = .rounded
@@ -538,7 +785,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             cpBtn.image = img
         }
         cpBtn.translatesAutoresizingMaskIntoConstraints = false
-        cpBtn.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        cpBtn.widthAnchor.constraint(equalToConstant: 26).isActive = true
         cpBtn.heightAnchor.constraint(equalToConstant: 25).isActive = true
         cpBtn.identifier = NSUserInterfaceItemIdentifier("annual-report-copy-btn")
         self.copyButton = cpBtn
@@ -553,7 +800,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         let headerLeft = horizontal([yearPopup, scopePillView], spacing: 6)
         headerLeft.alignment = .centerY
         headerLeft.detachesHiddenViews = true
-        let headerRight = horizontal([pageIndicator, stBtn, cpBtn, exportButton], spacing: 6)
+        let headerRight = horizontal([pageIndicator, plBtn, stBtn, shBtn, cpBtn, exportButton], spacing: 5)
         headerRight.alignment = .centerY
         headerRight.detachesHiddenViews = true
         let topBar = horizontal([headerLeft, flexibleSpace(), headerRight], spacing: 8)
@@ -591,8 +838,11 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         stageHost.addSubview(prevBtn)
         stageHost.addSubview(nextBtn)
 
-        // Loading overlay centered on stage
+        // Loading overlay centered on stage (soft scrim preserves previous poster during theme/lang refresh!)
         loadingOverlay.translatesAutoresizingMaskIntoConstraints = false
+        loadingOverlay.wantsLayer = true
+        loadingOverlay.layer?.cornerRadius = 14
+        loadingOverlay.layer?.backgroundColor = NSColor(calibratedWhite: 0.0, alpha: 0.22).cgColor
         loadingOverlay.isHidden = true
         loadingSpinner.style = .spinning
         loadingSpinner.controlSize = .small
@@ -611,6 +861,10 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         // Dedicated Empty State view (shown when has_data == false)
         buildEmptyStateView()
         stageHost.addSubview(emptyStateHost)
+
+        // Finale floating action pill (shown only on the last slide)
+        finaleBar = FloatingFinaleBarView(target: self, shareAction: #selector(shareSummaryCardViaSystem), replayAction: #selector(replayFromBeginning))
+        stageHost.addSubview(finaleBar)
 
         // Floating Toast (replaces permanent footer bar)
         stageHost.addSubview(toastView)
@@ -650,6 +904,9 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             emptyStateHost.trailingAnchor.constraint(equalTo: stageHost.trailingAnchor),
             emptyStateHost.topAnchor.constraint(equalTo: stageHost.topAnchor),
             emptyStateHost.bottomAnchor.constraint(equalTo: stageHost.bottomAnchor),
+
+            finaleBar.centerXAnchor.constraint(equalTo: posterStage.centerXAnchor),
+            finaleBar.bottomAnchor.constraint(equalTo: posterStage.bottomAnchor, constant: -20),
 
             toastView.centerXAnchor.constraint(equalTo: posterStage.centerXAnchor),
             toastView.bottomAnchor.constraint(equalTo: posterStage.bottomAnchor, constant: -18)
@@ -747,12 +1004,12 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     }
 
     private func selectYearToken(_ token: String) {
+        stopAutoplay()
         selectedYearToken = token
         rebuildYearPopup()
         currentSlideIndex = 0
         previewPageSvgs = []
-        posterStage.clear()
-        fetchAnnualReport()
+        fetchAnnualReport(preserveSlideIndex: false)
     }
 
     /// 以独立纵向浮动窗口弹出，脱离主窗口 580pt 高度限制，宽度严格按 3:4 海报比例严丝合缝贴合。
@@ -815,6 +1072,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     }
 
     private func cleanupAndNotifyDismiss(closeWindow: Bool) {
+        stopAutoplay()
         toastHideWorkItem?.cancel()
         stylePopover?.performClose(nil)
         posterStage.reset()
@@ -828,10 +1086,117 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         }
     }
 
+    @objc private func toggleAutoplay() {
+        guard hasData, slides.count > 1 else { return }
+        if isAutoPlaying {
+            stopAutoplay()
+            return
+        }
+        if currentSlideIndex >= slides.count - 1 {
+            currentSlideIndex = 0
+            renderCurrentSlide(direction: -1)
+        }
+        isAutoPlaying = true
+        autoplayElapsed = 0
+        lastAutoplayTickAt = ProcessInfo.processInfo.systemUptime
+        updatePlayButtonAppearance()
+        autoplayTimer?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            self?.tickAutoplay()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        autoplayTimer = timer
+    }
+
+    private func stopAutoplay() {
+        autoplayTimer?.invalidate()
+        autoplayTimer = nil
+        if isAutoPlaying {
+            isAutoPlaying = false
+            autoplayElapsed = 0
+            updatePlayButtonAppearance()
+            if progressBars.indices.contains(currentSlideIndex) {
+                progressBars[currentSlideIndex].fillFraction = 1.0
+            }
+        }
+    }
+
+    private func updatePlayButtonAppearance() {
+        let symName = isAutoPlaying ? "pause.fill" : "play.fill"
+        let tip = isAutoPlaying
+            ? L10n.t("annual_report.ui.pause", fallback: "暂停播放")
+            : L10n.t("annual_report.ui.play", fallback: "自动播放")
+        playButton.toolTip = tip
+        playButton.setAccessibilityLabel(tip)
+        if let img = NSImage(systemSymbolName: symName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)) {
+            img.isTemplate = true
+            playButton.image = img
+        }
+        playButton.softAccentTint = isAutoPlaying ? Design.blue : nil
+        playButton.softAccentForeground = isAutoPlaying ? Design.blue : nil
+        playButton.contentTintColor = isAutoPlaying ? Design.blue : nil
+    }
+
+    private func tickAutoplay() {
+        guard isAutoPlaying, hasData, !slides.isEmpty else {
+            stopAutoplay()
+            return
+        }
+        // 弹窗打开、导出中或鼠标悬停舞台时自动暂停计时
+        if exporting || (stylePopover?.isShown ?? false) || isPointerInsideStage() {
+            lastAutoplayTickAt = ProcessInfo.processInfo.systemUptime
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let dt = max(0, min(0.25, now - lastAutoplayTickAt))
+        lastAutoplayTickAt = now
+        autoplayElapsed += dt
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if progressBars.indices.contains(currentSlideIndex) {
+            progressBars[currentSlideIndex].fillFraction = reduceMotion
+                ? 1.0
+                : CGFloat(min(1.0, autoplayElapsed / Self.autoplaySlideDuration))
+        }
+        if autoplayElapsed >= Self.autoplaySlideDuration {
+            autoplayElapsed = 0
+            if currentSlideIndex + 1 < slides.count {
+                currentSlideIndex += 1
+                renderCurrentSlide(direction: 1)
+            } else {
+                stopAutoplay()
+            }
+        }
+    }
+
+    private func isPointerInsideStage() -> Bool {
+        let ptInWin = sheet.mouseLocationOutsideOfEventStream
+        let ptInStage = stageHost.convert(ptInWin, from: nil)
+        return stageHost.bounds.contains(ptInStage)
+    }
+
+    private func updateFinaleBarVisibility() {
+        guard let finaleBar else { return }
+        let isLast = hasData && !slides.isEmpty && currentSlideIndex == slides.count - 1
+        let shouldShow = isLast && toastView.isHidden
+        if shouldShow {
+            finaleBar.isHidden = false
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.08 : 0.20
+                finaleBar.animator().alphaValue = 1
+            }
+        } else {
+            finaleBar.alphaValue = 0
+            finaleBar.isHidden = true
+        }
+    }
+
     private func showToast(_ message: String, isError: Bool = false, duration: TimeInterval = 2.2) {
         toastHideWorkItem?.cancel()
         toastView.configure(message: message, isError: isError)
         toastView.isHidden = false
+        updateFinaleBarVisibility()
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.16
             toastView.animator().alphaValue = 1
@@ -844,6 +1209,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             }, completionHandler: {
                 if self.toastView.alphaValue <= 0.01 {
                     self.toastView.isHidden = true
+                    self.updateFinaleBarVisibility()
                 }
             })
         }
@@ -864,6 +1230,10 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         let themeRow = horizontal([themeLbl, flexibleSpace(), themeSegment], spacing: 10)
         themeRow.alignment = .centerY
 
+        let langLbl = text(L10n.t("annual_report.ui.poster_language_label", fallback: "海报语言"), size: 12, weight: .semibold, color: Design.secondary)
+        let langRow = horizontal([langLbl, flexibleSpace(), languageSegment], spacing: 10)
+        langRow.alignment = .centerY
+
         let nickLbl = text(L10n.t("annual_report.ui.nickname_label", fallback: "可选署名"), size: 12, weight: .semibold, color: Design.secondary)
         let nickRow = horizontal([nicknameField, nicknameApplyButton], spacing: 6)
         nickRow.alignment = .centerY
@@ -874,15 +1244,15 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             wrap: true
         )
 
-        let stack = vertical([themeRow, nickLbl, nickRow, nicknameWarningLabel, privacyHint], spacing: 8)
+        let stack = vertical([themeRow, langRow, nickLbl, nickRow, nicknameWarningLabel, privacyHint], spacing: 8)
         stack.detachesHiddenViews = true
         for child in stack.arrangedSubviews { fillWidth(child, in: stack) }
 
         let vc = NSViewController()
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: 272, height: 152))
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 284, height: 184))
         content.addSubview(stack)
         pin(stack, to: content, inset: 13)
-        content.widthAnchor.constraint(equalToConstant: 272).isActive = true
+        content.widthAnchor.constraint(equalToConstant: 284).isActive = true
         vc.view = content
         Design.applyControls(content)
 
@@ -939,8 +1309,11 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             years.insert(curYear, at: 0)
         }
         years = Array(Set(years)).sorted(by: >)
+        let availableSet = Set(availableYears)
+        let noDataSuffix = L10n.t("annual_report.ui.year_no_data_suffix", fallback: "（无记录）")
         for y in years {
-            let item = NSMenuItem(title: "\(y)", action: nil, keyEquivalent: "")
+            let label = (!availableSet.isEmpty && !availableSet.contains(y)) ? "\(y)\(noDataSuffix)" : "\(y)"
+            let item = NSMenuItem(title: label, action: nil, keyEquivalent: "")
             item.representedObject = "\(y)"
             yearPopup.menu?.addItem(item)
         }
@@ -962,18 +1335,25 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     }
 
     @objc private func yearChanged() {
+        stopAutoplay()
         selectedYearToken = (yearPopup.selectedItem?.representedObject as? String) ?? "rolling_365"
         currentSlideIndex = 0
         previewPageSvgs = []
-        posterStage.clear()
-        fetchAnnualReport()
+        fetchAnnualReport(preserveSlideIndex: false)
     }
 
     @objc private func themeChanged() {
         guard hasData else { return }
+        // D8: 保留旧画面叠柔和加载遮罩，避免先清空变空白闪烁
         previewPageSvgs = []
-        posterStage.clear()
         fetchPreviewSvgs()
+    }
+
+    @objc private func languageChanged() {
+        guard hasData else { return }
+        // D7: 切换海报语言时同步重拉报告元数据，保证进度条 tooltip 与 VoiceOver 朗读语言一致，且保留当前页码
+        previewPageSvgs = []
+        fetchAnnualReport(preserveSlideIndex: true)
     }
 
     func controlTextDidChange(_ obj: Notification) {
@@ -1024,24 +1404,33 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     }
 
     @objc private func jumpToSlideFromControl(_ sender: NSButton) {
+        stopAutoplay()
         jumpToSlide(sender.tag)
     }
 
     private func jumpToSlide(_ idx: Int) {
         guard hasData, slides.indices.contains(idx), idx != currentSlideIndex else { return }
+        let dir = idx > currentSlideIndex ? 1 : -1
         currentSlideIndex = idx
-        renderCurrentSlide()
+        renderCurrentSlide(direction: dir)
     }
 
-    @objc private func prevSlide() { stepSlide(-1) }
-    @objc private func nextSlide() { stepSlide(1) }
+    @objc private func prevSlide() { stopAutoplay(); stepSlide(-1) }
+    @objc private func nextSlide() { stopAutoplay(); stepSlide(1) }
+
+    @objc private func replayFromBeginning() {
+        stopAutoplay()
+        guard hasData, !slides.isEmpty else { return }
+        currentSlideIndex = 0
+        renderCurrentSlide(direction: -1)
+    }
 
     private func stepSlide(_ delta: Int) {
         guard hasData, !slides.isEmpty else { return }
         let next = max(0, min(slides.count - 1, currentSlideIndex + delta))
         if next != currentSlideIndex {
             currentSlideIndex = next
-            renderCurrentSlide()
+            renderCurrentSlide(direction: delta)
         }
     }
 
@@ -1055,7 +1444,11 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         themeSegment.selectedSegment == 1 ? "light" : "dark"
     }
 
-    private func fetchAnnualReport() {
+    private func activePosterLocale() -> String {
+        languageSegment.selectedSegment == 1 ? "en" : "zh-Hans"
+    }
+
+    private func fetchAnnualReport(preserveSlideIndex: Bool = false) {
         reportRequestSeq += 1
         let reqSeq = reportRequestSeq
         setLoadingOverlayVisible(true)
@@ -1064,7 +1457,8 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             "command": "annual_report",
             "year": yearPayloadValue(),
             "accountId": accountId,
-            "environmentId": environmentId
+            "environmentId": environmentId,
+            "locale": activePosterLocale()
         ]
         app.bridge.send(payload) { [weak self] result in
             DispatchQueue.main.async {
@@ -1090,10 +1484,13 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
 
                     if self.hasData {
                         self.rebuildProgressBars(count: max(1, self.slides.count))
-                        self.currentSlideIndex = 0
-                        self.renderCurrentSlide()
+                        self.currentSlideIndex = preserveSlideIndex
+                            ? max(0, min(self.slides.count - 1, self.currentSlideIndex))
+                            : 0
+                        self.renderCurrentSlide(direction: 0)
                         self.fetchPreviewSvgs()
                     } else {
+                        self.posterStage.clear()
                         self.setLoadingOverlayVisible(false)
                         self.rebuildEmptyActions()
                     }
@@ -1109,9 +1506,12 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         progressContainer.isHidden = !hasData
         pageIndicator.isHidden = !hasData
         emptyStateHost.isHidden = hasData
+        playButton.isEnabled = hasData && !exporting
+        shareButton.isEnabled = hasData && !exporting
         copyButton.isEnabled = hasData && !exporting
         exportButton.isEnabled = hasData && !exporting
         updateEdgeArrowVisibility()
+        updateFinaleBarVisibility()
     }
 
     private func updateEdgeArrowVisibility() {
@@ -1133,6 +1533,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             "accountId": accountId,
             "environmentId": environmentId,
             "theme": activePosterTheme(),
+            "locale": activePosterLocale(),
             "showQrCode": true,
             "qrOnAllPages": true,
             "aspect": "3:4",
@@ -1152,33 +1553,30 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                         svgs = [single]
                     }
                     self.previewPageSvgs = svgs
-                    self.renderCurrentStageSvg()
+                    self.posterStage.loadSlides(svgs, initialIndex: self.currentSlideIndex)
+                    self.updateFinaleBarVisibility()
                 }
             }
         }
     }
 
-    private func renderCurrentStageSvg() {
-        if previewPageSvgs.indices.contains(currentSlideIndex) {
-            posterStage.render(svg: previewPageSvgs[currentSlideIndex])
-        } else if let fallback = previewPageSvgs.first {
-            posterStage.render(svg: fallback)
-        }
-    }
-
-    private func renderCurrentSlide() {
+    private func renderCurrentSlide(direction: Int = 0) {
         guard hasData, slides.indices.contains(currentSlideIndex) else { return }
         let total = slides.count
         pageIndicator.stringValue = String(format: "%02d / %02d", currentSlideIndex + 1, total)
         updateEdgeArrowVisibility()
+        updateFinaleBarVisibility()
 
         for (idx, bar) in progressBars.enumerated() {
             if idx == currentSlideIndex {
                 bar.segmentState = .active
+                bar.fillFraction = isAutoPlaying && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.0 : 1.0
             } else if idx < currentSlideIndex {
                 bar.segmentState = .visited
+                bar.fillFraction = 1.0
             } else {
                 bar.segmentState = .upcoming
+                bar.fillFraction = 0.0
             }
             let title = slides.indices.contains(idx) ? (slides[idx]["title"] as? String ?? "") : ""
             bar.toolTip = title.isEmpty ? nil : String(format: "%02d · %@", idx + 1, title)
@@ -1188,15 +1586,34 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                 fallback: "第 \(idx + 1) 页（共 \(total) 页）：\(title)"
             ))
         }
-        renderCurrentStageSvg()
+
+        // E1: VoiceOver 朗读当前海报真实标题、说明与要点
+        let cur = slides[currentSlideIndex]
+        let curTitle = cur["title"] as? String ?? ""
+        let curCaption = cur["caption"] as? String ?? ""
+        let curBullets = (cur["bullets"] as? [String] ?? []).joined(separator: "；")
+        let spoken = [curTitle, curCaption, curBullets].filter { !$0.isEmpty }.joined(separator: "。")
+        stageHost.setAccessibilityElement(true)
+        stageHost.setAccessibilityRole(.group)
+        stageHost.setAccessibilityLabel(L10n.t(
+            "annual_report.ui.slide_a11y",
+            ["index": "\(currentSlideIndex + 1)", "total": "\(total)", "title": curTitle],
+            fallback: "第 \(currentSlideIndex + 1) 页（共 \(total) 页）：\(curTitle)"
+        ))
+        stageHost.setAccessibilityValue(spoken)
+
+        if !previewPageSvgs.isEmpty {
+            posterStage.showSlide(index: currentSlideIndex, direction: direction)
+        }
     }
 
     @objc private func showExportMenu() {
+        stopAutoplay()
         guard hasData, !exporting else { return }
         let menu = NSMenu()
         let entries: [(String, Selector, String)] = [
             (L10n.t("annual_report.ui.export_current_png", fallback: "当前页 PNG"), #selector(exportCurrentSlidePng), "photo"),
-            (L10n.t("annual_report.ui.export_summary", fallback: "年度总结卡 PNG"), #selector(exportSummaryPng), "sparkles"),
+            (L10n.t("annual_report.ui.export_summary", fallback: "年度分享卡 PNG（9:16 竖屏）"), #selector(exportSummaryPng), "sparkles"),
             (L10n.t("annual_report.ui.export_long", fallback: "整年拼接长图 PNG"), #selector(exportLongPng), "photo.stack"),
             (L10n.t("annual_report.ui.export_pdf", fallback: "完整报告 PDF（8 页）"), #selector(exportPdf), "doc.richtext")
         ]
@@ -1219,32 +1636,46 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             : "cover"
     }
 
+    @objc private func shareCurrentPosterViaSystem() {
+        stopAutoplay()
+        guard hasData else { return }
+        runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: false, toSystemShareAnchor: shareButton, slideId: currentSlideId, aspect: "3:4")
+    }
+
+    @objc private func shareSummaryCardViaSystem() {
+        stopAutoplay()
+        guard hasData else { return }
+        runAnnualExport(kind: "annual_summary", isPdf: false, toClipboard: false, toSystemShareAnchor: finaleBar.shareButton, aspect: "9:16")
+    }
+
     @objc private func copyCurrentPosterImage() {
         guard hasData else { return }
-        runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: true, slideId: currentSlideId)
+        runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: true, slideId: currentSlideId, aspect: "3:4")
     }
 
     @objc private func exportCurrentSlidePng() {
-        runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: false, slideId: currentSlideId)
+        runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: false, slideId: currentSlideId, aspect: "3:4")
     }
 
     @objc private func exportSummaryPng() {
-        runAnnualExport(kind: "annual_summary", isPdf: false, toClipboard: false)
+        runAnnualExport(kind: "annual_summary", isPdf: false, toClipboard: false, aspect: "9:16")
     }
 
     @objc private func exportLongPng() {
-        runAnnualExport(kind: "annual_long", isPdf: false, toClipboard: false)
+        runAnnualExport(kind: "annual_long", isPdf: false, toClipboard: false, aspect: "3:4")
     }
 
     @objc private func exportPdf() {
-        runAnnualExport(kind: "annual_pdf_pages", isPdf: true, toClipboard: false)
+        runAnnualExport(kind: "annual_pdf_pages", isPdf: true, toClipboard: false, aspect: "3:4")
     }
 
     private func runAnnualExport(
         kind: String,
         isPdf: Bool,
         toClipboard: Bool,
-        slideId: String? = nil
+        toSystemShareAnchor: NSView? = nil,
+        slideId: String? = nil,
+        aspect: String = "3:4"
     ) {
         guard hasData, !exporting else { return }
         guard let validNickname = validNicknameForExport() else {
@@ -1256,6 +1687,8 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         exporting = true
         exportButton.isEnabled = false
         copyButton.isEnabled = false
+        shareButton.isEnabled = false
+        playButton.isEnabled = false
         showToast(L10n.t("insights.ui.export.generating", fallback: "正在生成高清矢量海报…"), duration: 10.0)
 
         var payload: [String: Any] = [
@@ -1265,8 +1698,9 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             "accountId": accountId,
             "environmentId": environmentId,
             "theme": activePosterTheme(),
+            "locale": activePosterLocale(),
             "showQrCode": true,
-            "aspect": "3:4",
+            "aspect": aspect,
             "nickname": validNickname
         ]
         if let slideId { payload["slideId"] = slideId }
@@ -1292,6 +1726,12 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                                 } else {
                                     self.finishExport(error: L10n.t("annual_report.ui.copy_failed", fallback: "复制图片失败，请重试"))
                                 }
+                                return
+                            }
+                            if let anchor = toSystemShareAnchor, let img = NSImage(data: data) {
+                                self.finishExport(message: nil)
+                                let picker = NSSharingServicePicker(items: [img])
+                                picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
                                 return
                             }
                             PosterExportRenderer.presentSavePanel(
@@ -1336,6 +1776,8 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         exporting = false
         exportButton.isEnabled = hasData
         copyButton.isEnabled = hasData
+        shareButton.isEnabled = hasData
+        playButton.isEnabled = hasData
         if let error {
             showToast(error, isError: true, duration: 3.2)
         } else if let message, !message.isEmpty {
@@ -1344,6 +1786,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             toastHideWorkItem?.cancel()
             toastView.isHidden = true
             toastView.alphaValue = 0
+            updateFinaleBarVisibility()
         }
     }
 }

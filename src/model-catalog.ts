@@ -638,6 +638,41 @@ export function getEffectiveModelDisplayName(key: string): string {
     ?? key;
 }
 
+const MODEL_SLUG_RE = /^[a-z][a-z0-9]*(?:[-_][a-z0-9.]+)+$/;
+const MODEL_SLUG_WORDS: Record<string, string> = {
+  gpt: 'GPT', oss: 'OSS', ai: 'AI', xl: 'XL', vl: 'VL', it: 'IT', exp: 'Exp',
+};
+
+/**
+ * 目录未收录的小写模型 slug 兜底美化（仅用于展示，不改变任何账本键）：
+ * `gemini-3-pro` → `Gemini 3 Pro`，`claude-sonnet-4-6` → `Claude Sonnet 4.6`，`gpt-5-mini` → `GPT-5 Mini`。
+ * 非 slug 形态（含大写、无分隔符、占位符）原样返回。
+ */
+export function prettifyModelSlug(key: string): string {
+  if (!key || !MODEL_SLUG_RE.test(key)) return key;
+  const parts = key.split(/[-_]+/).filter(Boolean);
+  const out: string[] = [];
+  for (const part of parts) {
+    const prev = out[out.length - 1];
+    if (/^\d+$/.test(part) && prev !== undefined && /^\d+(?:\.\d+)?$/.test(prev) && !prev.includes('.')) {
+      out[out.length - 1] = `${prev}.${part}`; // 连续纯数字段合并为版本号：4-6 → 4.6
+      continue;
+    }
+    if (/^\d/.test(part) && prev === 'GPT') {
+      out[out.length - 1] = `GPT-${part}`;
+      continue;
+    }
+    out.push(MODEL_SLUG_WORDS[part] ?? (/^\d/.test(part) ? part : part.charAt(0).toUpperCase() + part.slice(1)));
+  }
+  return out.join(' ');
+}
+
+/** 展示名：优先目录/观测名，未收录时退回 slug 美化。 */
+export function getFriendlyModelDisplayName(key: string): string {
+  const name = getEffectiveModelDisplayName(key);
+  return name && name !== key ? name : prettifyModelSlug(key);
+}
+
 export function getEffectiveModelPriceAlias(key: string): string | undefined {
   if (!key || FORBIDDEN_KEYS.has(key)) return undefined;
   if (Object.hasOwn(remoteAliases, key)) return remoteAliases[key];

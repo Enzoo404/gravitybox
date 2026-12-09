@@ -486,7 +486,9 @@ test('compute_value and cache_hit: unpriced guard, 4-part cost_breakdown, reuseM
   assert.equal(ch.high_hit_request_pct, 100, 'zero-prompt event must be excluded from high_hit_request_pct denominator');
   assert.ok(ch.cache_write_reuse_ratio !== null && ch.cache_write_reuse_ratio > 0);
   assert.equal(ch.prompt_size_buckets.length, 4);
-  assert.ok(ch.prompt_size_buckets.every(b => b.requests >= 1));
+  assert.ok(ch.prompt_size_buckets.every(b => b.requests >= 1 && typeof b.hit_rate_pct === 'number' && b.hit_rate_pct > 0));
+  assert.ok(typeof rep.cards.cache_hit.sub_takeaways?.prompt_size === 'string' && rep.cards.cache_hit.sub_takeaways.prompt_size.length > 0);
+  assert.ok(typeof rep.cards.cache_hit.sub_takeaways?.model_compare === 'string' && rep.cards.cache_hit.sub_takeaways.model_compare.length > 0);
 
   // Monotonic reuseMultiplier / context_leverage check at 0% and 100%
   const zeroHitRep = computeInsightsReport([
@@ -568,6 +570,11 @@ test('quota_value: all-account isolation, collecting per-pool max (never 3/2), p
   assert.equal(s0.avg_implied_full_usd, 20, 'is_partial_pricing cycle must be excluded from average');
   assert.equal(singleRep.cards.quota_value.data.series_summaries.length, 1);
   assert.equal(singleRep.cards.quota_value.data.series_summaries[0].avg_implied_full_usd, 20);
+  const utilMetric = s0.metrics.find(m => m.id === 'cycle_utilization');
+  const rangeMetric = s0.metrics.find(m => m.id === 'value_range');
+  assert.ok(utilMetric && utilMetric.value === '50%', 'cycle_utilization must reflect settled cycle usage');
+  assert.ok(rangeMetric && rangeMetric.value.includes('$20'), 'value_range metric must replace redundant observed_pool');
+  assert.equal(s0.metrics.some(m => m.id === 'observed_pool'), false);
 });
 
 test('coding_rhythm, session_depth, and token_velocity P0/P1 regressions', () => {
@@ -693,6 +700,23 @@ test('coding_rhythm, session_depth, and token_velocity P0/P1 regressions', () =>
   assert.ok(stdEff && stdEff.speed_sample_count === 4 && deepEff && deepEff.speed_sample_count === 3);
   assert.ok(tv.high_effort_ttft_delta_sec !== null && tv.high_effort_ttft_delta_sec > 1.5);
   assert.ok(velRep.cards.token_velocity.sparkline.every(v => v > 0), 'sparkline must drop null buckets instead of plotting 0 cliffs');
+
+  // High-volume workhorse models (e.g. Neon) must never be crowded out of token_velocity.by_model by tiny-sample faster variants
+  const manyModelEvents = [
+    ...Array.from({ length: 40 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 10, i % 59), model: 'gemini-4-neon', output_tokens: 1_500, streaming_duration_seconds: 10, ttft_seconds: 2.5 })),
+    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 11, i), model: 'fast-variant-1', output_tokens: 6_000, streaming_duration_seconds: 10, ttft_seconds: 1.0 })),
+    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 12, i), model: 'fast-variant-2', output_tokens: 5_500, streaming_duration_seconds: 10, ttft_seconds: 1.1 })),
+    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 13, i), model: 'fast-variant-3', output_tokens: 5_000, streaming_duration_seconds: 10, ttft_seconds: 1.2 })),
+    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 14, i), model: 'fast-variant-4', output_tokens: 4_500, streaming_duration_seconds: 10, ttft_seconds: 1.3 })),
+    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 15, i), model: 'fast-variant-5', output_tokens: 4_200, streaming_duration_seconds: 10, ttft_seconds: 1.4 })),
+    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 16, i), model: 'fast-variant-6', output_tokens: 4_000, streaming_duration_seconds: 10, ttft_seconds: 1.5 })),
+    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 17, i), model: 'fast-variant-7', output_tokens: 3_800, streaming_duration_seconds: 10, ttft_seconds: 1.6 })),
+    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 18, i), model: 'fast-variant-8', output_tokens: 3_600, streaming_duration_seconds: 10, ttft_seconds: 1.7 })),
+  ];
+  const manyRep = computeInsightsReport(manyModelEvents, [], { range: '30d', nowMs: localTs(2026, 12, 5, 12, 0) * 1000, locale: 'zh-Hans' });
+  const manyByModel = manyRep.cards.token_velocity.data.by_model;
+  assert.ok(manyByModel.some(m => m.model === 'gemini-4-neon'), 'high-sample workhorse model must be retained in by_model');
+  assert.ok(manyByModel.some(m => m.model === 'fast-variant-1'), 'fastest reliable model must also be retained in by_model');
 });
 
 test('SQLite data foundation: event_index v2 columns keeping user_version=2, lazy legacyPath, DESC quota snapshot limit, and cache invalidation on snapshot write', async () => {
@@ -871,4 +895,171 @@ test('UsageStatsManager.getInsightsSummary resolves account filters and invalida
     rmSync(dir, { recursive: true, force: true });
     rmSync(geminiDir, { recursive: true, force: true });
   }
+});
+
+test('A02/A03/A04/A05 audit credibility regressions: ongoing cycle isolation, signed cache baseline, scoped 513-turn sessions, and sparse-sample guards', () => {
+  const makeEvent = (timestamp, overrides = {}) => makeSample({ timestamp, ...overrides });
+  const nowMs = Date.UTC(2026, 10, 15, 12, 0, 0);
+  const nowSec = Math.floor(nowMs / 1000);
+
+  // ── A02.1 + A02.2 + A02.4: ongoing cycle excluded from historical avg & tiny USD precision preserved ──
+  const c1Start = nowSec - 30 * 3600;
+  const c2Start = nowSec - 20 * 3600;
+  const c3Start = nowSec - 1 * 3600;
+  const quotaEvents = [
+    makeEvent(c1Start + 600, { account_id: 'acc_q', account_email_lower: 'q@example.invalid', model: 'claude-sonnet-4-6', usd: 0.004, cache_saved_usd: 0, total_tokens: 1000 }),
+    makeEvent(c2Start + 600, { account_id: 'acc_q', account_email_lower: 'q@example.invalid', model: 'claude-sonnet-4-6', usd: 0.004, cache_saved_usd: 0, total_tokens: 1000 }),
+    makeEvent(c3Start + 600, { account_id: 'acc_q', account_email_lower: 'q@example.invalid', model: 'claude-sonnet-4-6', usd: 30, cache_saved_usd: 0, total_tokens: 100_000 }),
+  ];
+  const quotaSnaps = [
+    {
+      snapshot_key: `email:q@example.invalid|claude|5h|${c1Start + 18000}`,
+      account_id: 'acc_q', account_email: 'q@example.invalid', account_email_lower: 'q@example.invalid',
+      subscription_tier: 'PRO', environment_kind: 'local', environment_id: 'local',
+      pool_key: 'claude', pool_display_name: 'Claude', is_standalone: false,
+      included_subfamilies: [], excluded_subfamilies: [], window_kind: '5h',
+      cycle_start_sec: c1Start, cycle_reset_sec: c1Start + 18000, cycle_bucket_sec: c1Start + 18000,
+      min_remaining_pct: 50, latest_remaining_pct: 50, max_used_pct: 50,
+      first_observed_at: c1Start + 300, last_observed_at: c1Start + 3600, peak_observed_at: c1Start + 3600,
+      observation_count: 2, source: 'live',
+    },
+    {
+      snapshot_key: `email:q@example.invalid|claude|5h|${c2Start + 18000}`,
+      account_id: 'acc_q', account_email: 'q@example.invalid', account_email_lower: 'q@example.invalid',
+      subscription_tier: 'PRO', environment_kind: 'local', environment_id: 'local',
+      pool_key: 'claude', pool_display_name: 'Claude', is_standalone: false,
+      included_subfamilies: [], excluded_subfamilies: [], window_kind: '5h',
+      cycle_start_sec: c2Start, cycle_reset_sec: c2Start + 18000, cycle_bucket_sec: c2Start + 18000,
+      min_remaining_pct: 50, latest_remaining_pct: 50, max_used_pct: 50,
+      first_observed_at: c2Start + 300, last_observed_at: c2Start + 3600, peak_observed_at: c2Start + 3600,
+      observation_count: 2, source: 'live',
+    },
+    {
+      // Ongoing 10% cycle projecting $300 must NOT pollute the $0.008 historical average!
+      snapshot_key: `email:q@example.invalid|claude|5h|${c3Start + 18000}`,
+      account_id: 'acc_q', account_email: 'q@example.invalid', account_email_lower: 'q@example.invalid',
+      subscription_tier: 'PRO', environment_kind: 'local', environment_id: 'local',
+      pool_key: 'claude', pool_display_name: 'Claude', is_standalone: false,
+      included_subfamilies: [], excluded_subfamilies: [], window_kind: '5h',
+      cycle_start_sec: c3Start, cycle_reset_sec: c3Start + 18000, cycle_bucket_sec: c3Start + 18000,
+      min_remaining_pct: 90, latest_remaining_pct: 90, max_used_pct: 10,
+      first_observed_at: c3Start + 300, last_observed_at: nowSec - 60, peak_observed_at: nowSec - 60,
+      observation_count: 2, source: 'live',
+    },
+  ];
+  const qRep = computeInsightsReport(quotaEvents, quotaSnaps, {
+    range: '30d',
+    accountId: 'acc_q',
+    accountEmail: 'q@example.invalid',
+    environmentId: 'local',
+    nowMs,
+    locale: 'en',
+  });
+  const qSeries = qRep.cards.quota_value.data.series[0];
+  assert.ok(qSeries, 'quota series must exist');
+  assert.ok(qSeries.avg_implied_full_usd !== null && qSeries.avg_implied_full_usd > 0.005 && qSeries.avg_implied_full_usd < 0.02, `expected ~$0.008 historical avg, got ${qSeries.avg_implied_full_usd}`);
+  assert.equal(qRep.cards.quota_value.data.series_summaries[0].closed_priced_count, 2);
+  assert.equal(qRep.cards.quota_value.data.series_summaries[0].ongoing_count, 1);
+  assert.ok(qRep.cards.quota_value.headline_value === '< $0.01', `tiny positive USD should format as < $0.01, got ${qRep.cards.quota_value.headline_value}`);
+  assert.ok(
+    qRep.cards.quota_value.narrative.some(line => line.includes('shared account-wide')),
+    'environmentId !== all must explain account-wide quota scope',
+  );
+
+  // ── A03.1 + A03.2: signed cache_saved_usd / gross_usd additive baseline & unpriced bucket gap ──
+  const d1 = Math.floor(Date.UTC(2026, 10, 10, 10, 0, 0) / 1000);
+  const d2 = Math.floor(Date.UTC(2026, 10, 11, 10, 0, 0) / 1000);
+  const d3 = Math.floor(Date.UTC(2026, 10, 12, 10, 0, 0) / 1000);
+  const computeEvents = [
+    makeEvent(d1, { usd: 4, cache_read_saved_usd: 0, cache_write_premium_usd: 1, cache_saved_usd: 0, priced: true, total_tokens: 10_000 }),
+    makeEvent(d2, { usd: 4, cache_read_saved_usd: 2, cache_write_premium_usd: 0, cache_saved_usd: 2, priced: true, total_tokens: 10_000 }),
+    makeEvent(d3, { model: 'unpriced-experimental-x', usd: 0, cache_read_saved_usd: 0, cache_write_premium_usd: 0, cache_saved_usd: 0, priced: false, total_tokens: 10_000 }),
+  ];
+  const cRep = computeInsightsReport(computeEvents, [], { range: '30d', nowMs, locale: 'en' });
+  const cData = cRep.cards.compute_value.data;
+  const b1 = cData.buckets.find(b => b.key.endsWith('11-10'));
+  const b2 = cData.buckets.find(b => b.key.endsWith('11-11'));
+  const b3 = cData.buckets.find(b => b.key.endsWith('11-12'));
+  assert.equal(b1.cache_saved_usd, -1);
+  assert.equal(b1.gross_usd, 3);
+  assert.equal(b2.cache_saved_usd, 2);
+  assert.equal(b2.gross_usd, 6);
+  assert.equal(b3.pricing_status, 'unpriced');
+  assert.equal(b3.save_pct, null);
+  const sumBucketGross = cData.buckets.reduce((s, b) => s + b.gross_usd, 0);
+  const sumBucketSaved = cData.buckets.reduce((s, b) => s + b.cache_saved_usd, 0);
+  assert.equal(Number(sumBucketGross.toFixed(2)), cData.total_gross_usd);
+  assert.equal(Number(sumBucketSaved.toFixed(2)), cData.total_cache_saved_usd);
+
+  // ── A04.1 + A04.2: cross-account session isolation & 513-turn handoff preservation ──
+  const sessionEvents = [
+    makeEvent(d1, { account_id: 'acc_a', account_email_lower: 'a@example.invalid', trajectory_id: 'shared_tid', model: 'claude-sonnet-4-6' }),
+    makeEvent(d1 + 60, { account_id: 'acc_b', account_email_lower: 'b@example.invalid', trajectory_id: 'shared_tid', model: 'gemini-3-pro' }),
+  ];
+  const isoRep = computeInsightsReport(sessionEvents, [], { range: '30d', nowMs, locale: 'en' });
+  assert.equal(isoRep.cards.session_depth.data.total_sessions, 2, 'same trajectory_id across 2 accounts must not merge');
+  assert.equal(isoRep.cards.model_mix.data.handoff_pairs.length, 0, 'cross-account trajectory collision must not create phantom handoff');
+
+  const longTurns = [];
+  for (let i = 0; i < 513; i++) {
+    longTurns.push(makeEvent(d1 + i * 10, {
+      account_id: 'acc_long',
+      trajectory_id: 'marathon_513',
+      model: i === 512 ? 'claude-opus-4-6' : 'claude-sonnet-4-6',
+    }));
+  }
+  const fwdLong = computeInsightsReport(longTurns, [], { range: '30d', nowMs, locale: 'en' });
+  const revLong = computeInsightsReport([...longTurns].reverse(), [], { range: '30d', nowMs, locale: 'en' });
+  assert.equal(fwdLong.cards.model_mix.data.handoff_pairs[0]?.count, 1, 'turn #513 handoff must be detected in forward order');
+  assert.equal(revLong.cards.model_mix.data.handoff_pairs[0]?.count, 1, 'turn #513 handoff must be detected in reverse order');
+  assert.equal(fwdLong.cards.session_depth.data.attributed_request_pct, 100);
+
+  // ── A05.1 + A05.2 + A05.3 + A05.4 + A05.6: sparse sample guards & real output tokens ──
+  const twoWeekEvents = [
+    makeEvent(Math.floor(Date.UTC(2026, 9, 1, 12, 0, 0) / 1000), {
+      model: 'gemini-3-pro',
+      input_tokens: 1000,
+      cached_tokens: 9000,
+      output_tokens: 1200,
+      total_tokens: 11200,
+      streaming_duration_seconds: 10,
+    }),
+    makeEvent(Math.floor(Date.UTC(2026, 10, 10, 12, 0, 0) / 1000), {
+      model: 'claude-sonnet-4-6',
+      input_tokens: 1000,
+      cached_tokens: 8000,
+      output_tokens: 1500,
+      total_tokens: 10500,
+      streaming_duration_seconds: 12,
+    }),
+  ];
+  const sparseRep = computeInsightsReport(twoWeekEvents, [], { range: '90d', nowMs, locale: 'en' });
+  assert.equal(
+    sparseRep.cards.model_mix.sub_takeaways?.evolution?.includes('remained your primary model'),
+    false,
+    '2-period top-model change must not claim steady primary model',
+  );
+  assert.equal(
+    sparseRep.cards.cache_hit.sub_takeaways?.model_compare?.includes('leads cache reuse'),
+    false,
+    'low-sample models must not claim cross-model cache leadership',
+  );
+  assert.ok(
+    sparseRep.cards.coding_rhythm.sub_takeaways?.hourly?.includes('more samples needed'),
+    '2-call rhythm must not claim stable 3-hour golden flow window',
+  );
+  assert.equal(
+    sparseRep.cards.token_velocity.narrative.some(line => line.includes('Fastest observed model')),
+    false,
+    '1-sample models must not be crowned fastest model',
+  );
+
+  // Singular English check for 1 call on 1 day + real output tokens on dev_profile
+  const singleCallRep = computeInsightsReport([twoWeekEvents[0]], [], { range: '90d', nowMs, locale: 'en' });
+  assert.ok(singleCallRep.cards.coding_rhythm.narrative[0].includes('1 call total'));
+  assert.ok(singleCallRep.cards.coding_rhythm.summary_line.includes('1 active day'));
+  const outputHl = singleCallRep.cards.dev_profile.data.highlights.find(h => h.id === 'code_scale');
+  assert.equal(outputHl?.label, 'Output Tokens');
+  assert.equal(outputHl?.value, '1.2K');
+  assert.equal(singleCallRep.cards.dev_profile.data.total_output_tokens, 1200);
 });

@@ -918,13 +918,17 @@ function runRequest(payload: {
             if (!hasSnapshots) return [];
             const clauses: string[] = [];
             const params: Array<string | number> = [];
-            if (typeof query.accountId === 'string' && query.accountId.trim()) {
+            const hasAccId = typeof query.accountId === 'string' && query.accountId.trim().length > 0;
+            const hasAccEmail = typeof query.accountEmail === 'string' && query.accountEmail.trim().length > 0;
+            if (hasAccId && hasAccEmail) {
+                clauses.push('(account_id = ? OR account_email_lower = ?)');
+                params.push(query.accountId!.trim(), query.accountEmail!.trim().toLowerCase());
+            } else if (hasAccId) {
                 clauses.push('account_id = ?');
-                params.push(query.accountId.trim());
-            }
-            if (typeof query.accountEmail === 'string' && query.accountEmail.trim()) {
+                params.push(query.accountId!.trim());
+            } else if (hasAccEmail) {
                 clauses.push('account_email_lower = ?');
-                params.push(query.accountEmail.trim().toLowerCase());
+                params.push(query.accountEmail!.trim().toLowerCase());
             }
             if (typeof query.poolKey === 'string' && query.poolKey.trim()) {
                 clauses.push('pool_key = ?');
@@ -1057,6 +1061,7 @@ function runRequest(payload: {
         const preloadAnnualMetaFromIndex = (
             conn: DatabaseSync,
             queryOpts: AnnualReportQueryOptions,
+            bounds?: ReturnType<typeof resolveAnnualReportBounds>,
         ): AnnualReportPreloadedMeta => {
             const filt = buildIndexFilterWhere(queryOpts);
             const whereParts = ['is_synthetic = 0', 'timestamp > 0', ...filt.clauses];
@@ -1070,9 +1075,35 @@ function runRequest(payload: {
             }
             const minRow = conn.prepare(`SELECT MIN(timestamp) AS min_ts FROM event_index WHERE ${whereSql}`).get(...filt.params) as { min_ts?: unknown } | undefined;
             const minTs = minRow?.min_ts !== null && minRow?.min_ts !== undefined ? Number(minRow.min_ts) : null;
+
+            let prevYearSummary: AnnualReportPreloadedMeta['prevYearSummary'] = null;
+            if (bounds && !bounds.isAllTime && !bounds.isRolling365 && bounds.year !== null && years.has(bounds.year - 1)) {
+                const prevYear = bounds.year - 1;
+                const prevStartSec = Math.floor(new Date(prevYear, 0, 1, 0, 0, 0, 0).getTime() / 1000);
+                const prevEndExclusiveSec = bounds.startSec;
+                const prevWhere = `timestamp >= ? AND timestamp < ? AND ${whereSql}`;
+                const agg = conn.prepare(
+                    `SELECT COUNT(*) AS reqs, COALESCE(SUM(total_tokens), 0) AS tokens, COUNT(DISTINCT strftime('%Y-%m-%d', timestamp, 'unixepoch', 'localtime')) AS active_days FROM event_index WHERE ${prevWhere}`
+                ).get(prevStartSec, prevEndExclusiveSec, ...filt.params) as { reqs?: unknown; tokens?: unknown; active_days?: unknown } | undefined;
+                const reqs = Number(agg?.reqs ?? 0);
+                if (reqs > 0) {
+                    const topRow = conn.prepare(
+                        `SELECT model, COALESCE(SUM(total_tokens), 0) AS tok FROM event_index WHERE ${prevWhere} GROUP BY model ORDER BY tok DESC LIMIT 1`
+                    ).get(prevStartSec, prevEndExclusiveSec, ...filt.params) as { model?: unknown } | undefined;
+                    const rawTop = typeof topRow?.model === 'string' && topRow.model ? resolveDatabaseModelFullName(topRow.model, null) : null;
+                    prevYearSummary = {
+                        year: prevYear,
+                        total_tokens: Number(agg?.tokens ?? 0),
+                        total_requests: reqs,
+                        active_days: Number(agg?.active_days ?? 0),
+                        top_model: rawTop,
+                    };
+                }
+            }
             return {
                 availableYears: years,
                 firstEverTimestampSec: minTs && Number.isFinite(minTs) && minTs > 0 ? minTs : null,
+                prevYearSummary,
             };
         };
         const streamInsightEventSamples = (
@@ -1305,9 +1336,13 @@ function runRequest(payload: {
                 ? queryOpts.nowMs
                 : Date.now();
             const bounds = resolveInsightsWindowBounds(queryOpts.range ?? '90d', nowMs);
+            const filterAccId = typeof queryOpts.accountId === 'string' ? queryOpts.accountId.trim() : '';
+            const filterAccEmail = typeof queryOpts.accountEmail === 'string' ? queryOpts.accountEmail.trim().toLowerCase() : '';
             const snapshots = readQuotaCycleSnapshotRows(db, {
                 limit: 5000,
                 ...(bounds.startSec !== null ? { sinceResetSec: bounds.startSec } : {}),
+                ...(filterAccId && filterAccId !== 'all' ? { accountId: filterAccId } : {}),
+                ...(filterAccId && filterAccId !== 'all' && filterAccEmail ? { accountEmail: filterAccEmail } : {}),
             });
             const useIndex = isEventIndexReadyForInsights(db);
             const preloadedMeta = useIndex ? preloadInsightsMetaFromIndex(db, queryOpts, bounds.startSec) : undefined;
@@ -1335,7 +1370,7 @@ function runRequest(payload: {
                 : Date.now();
             const bounds = resolveAnnualReportBounds(queryOpts.year, nowMs);
             const useIndex = isEventIndexReadyForInsights(db);
-            const preloadedMeta = useIndex ? preloadAnnualMetaFromIndex(db, queryOpts) : undefined;
+            const preloadedMeta = useIndex ? preloadAnnualMetaFromIndex(db, queryOpts, bounds) : undefined;
             const acc = new AnnualReportAccumulator(queryOpts, preloadedMeta);
             streamInsightEventSamples(
                 db,

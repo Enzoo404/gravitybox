@@ -149,7 +149,7 @@ function decodeQrBytePayload(qr) {
 }
 
 function buildRichFixtures({ includeSsh = true, allTwelveMonths = false } = {}) {
-  const nowMs = Date.UTC(2026, 11, 6, 12, 0, 0);
+  const nowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
   const events = [];
   const totalCount = allTwelveMonths ? 48 : 24;
   const models = ['claude-opus-4-6', 'claude-sonnet-4-6', 'gemini-3-pro', 'gpt-5-codex'];
@@ -356,17 +356,17 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
   const cacheModelPoster = renderInsightCardPosterSvg(report, 'cache_hit', { theme: 'light', showQrCode: false, subMode: 1 });
   assert.ok(cacheModelPoster.svg.includes('模型对比') && cacheModelPoster.svg.includes('缓存命中'));
   const cacheSizePoster = renderInsightCardPosterSvg(report, 'cache_hit', { theme: 'light', showQrCode: false, subMode: 2 });
-  assert.ok(cacheSizePoster.svg.includes('长度分档'));
+  assert.ok(cacheSizePoster.svg.includes('上下文长度'));
+  const rhythmCalPoster = renderInsightCardPosterSvg(report, 'coding_rhythm', { theme: 'light', showQrCode: false, subMode: 2 });
+  assert.ok(rhythmCalPoster.svg.includes('活跃日历'));
   const depthByModelPoster = renderInsightCardPosterSvg(report, 'session_depth', { theme: 'light', showQrCode: false, subMode: 1 });
   assert.ok(depthByModelPoster.svg.includes('按模型深潜') && depthByModelPoster.svg.includes('中位步数 (P50)'));
   const velScatterPoster = renderInsightCardPosterSvg(report, 'token_velocity', { theme: 'dark', showQrCode: false, subMode: 0 });
   assert.ok(velScatterPoster.svg.includes('模型测速'));
-  const velEffortPoster = renderInsightCardPosterSvg(report, 'token_velocity', { theme: 'light', showQrCode: false, subMode: 3 });
-  assert.ok(velEffortPoster.svg.includes('思考延迟税'));
 
-  // All 8 annual slides lock to canonical 3:4 (1080x1440) across Dark & Light with clean minimal footer and forced QR
+  // All 8 annual slides support 3:4 (1080x1440), 4:5 (1080x1350), and 9:16 (1080x1920) across Dark & Light with clean minimal footer and forced QR
   for (const slideId of ANNUAL_SLIDE_ORDER) {
-    for (const aspect of ['3:4', '9:16']) {
+    for (const [aspect, expectedH, expectedFooterY] of [['3:4', 1440, 1338], ['4:5', 1350, 1248], ['9:16', 1920, 1796]]) {
       for (const theme of ['dark', 'light']) {
         const poster = renderAnnualSlidePosterSvg(annual, slideId, {
           theme,
@@ -376,7 +376,7 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
         });
         assert.equal(poster.kind, 'annual_slide');
         assert.equal(poster.width, 1080);
-        assert.equal(poster.height, 1440, `${slideId} (${aspect}) must lock to canonical 3:4 height 1440`);
+        assert.equal(poster.height, expectedH, `${slideId} (${aspect}) must render height ${expectedH}`);
         assert.ok(poster.svg.startsWith('<?xml version="1.0"'));
         assert.ok(poster.svg.includes('GravityBox'));
         assert.ok(poster.svg.includes('开源 Antigravity 伴侣'));
@@ -384,7 +384,7 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
         assert.equal(poster.svg.includes('扫码生成同款'), false, 'annual QR badge must omit bottom CTA text');
         assert.ok(poster.svg.includes('aria-label="QR Code"'), 'annual slide must always render forced QR badge');
         assert.ok(poster.svg.includes('width="66" height="66"'), 'annual compact QR badge must be 66x66px');
-        assert.ok(poster.svg.includes('y1="1338"'), 'annual compact footer divider must sit at y=1338 (~102px footer band)');
+        assert.ok(poster.svg.includes(`y1="${expectedFooterY}"`), `annual footer divider for ${aspect} must sit at y=${expectedFooterY}`);
         assert.ok(poster.svg.includes(`>${GRAVITYBOX_REPO_SHORT}<`), 'annual footer repo URL must not append ambiguous dates');
         assert.ok(poster.svg.includes('@Dev&lt;Tag&gt;&amp;1'));
         assert.equal(poster.svg.includes('private-user@example.invalid'), false);
@@ -397,17 +397,19 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
     }
   }
 
-  // Opening Cover deduplication + Opening / Part / Summary eyebrow hierarchy
+  // Opening Cover deduplication + unified 01..08 eyebrow hierarchy (and zero leaked UI hint like "推荐单图分享")
   const cover3x4 = renderAnnualSlidePosterSvg(annual, 'cover', { theme: 'light' });
-  assert.ok(cover3x4.svg.includes('开篇 ·'), 'cover slide must carry Opening eyebrow');
+  assert.ok(cover3x4.svg.includes('01 ·'), 'cover slide must carry 01 eyebrow');
+  assert.ok(cover3x4.svg.includes('年度总算力里程表'), 'zh cover slide must localize odometer heading');
   assert.equal(cover3x4.svg.includes('年度等效工程量级'), false, 'cover slide must not duplicate equivalent code scale card from summary');
   assert.equal(cover3x4.svg.includes('缓存累计省下'), false, 'cover slide must not duplicate cache savings from compute/summary');
   const summary3x4 = renderAnnualSlidePosterSvg(annual, 'dev_profile', { theme: 'light' });
-  assert.ok(summary3x4.svg.includes('终章总结 ·'), 'dev_profile slide must carry Summary eyebrow');
+  assert.ok(summary3x4.svg.includes('08 ·'), 'dev_profile slide must carry 08 eyebrow');
+  assert.equal(summary3x4.svg.includes('推荐单图分享'), false, 'dev_profile poster must never leak internal "推荐单图分享" UI hint');
 
   // Chapter-specific fused 3:4 Gravity Replay structural checks
   const monthly3x4 = renderAnnualSlidePosterSvg(annual, 'monthly_models', { theme: 'dark' });
-  assert.ok(monthly3x4.svg.includes('分项 02 ·'), 'monthly_models must carry Part 02 eyebrow');
+  assert.ok(monthly3x4.svg.includes('03 ·'), 'monthly_models must carry 03 eyebrow');
   for (let m = 1; m <= 12; m++) {
     assert.ok(monthly3x4.svg.includes(`${String(m).padStart(2, '0')}月`), `monthly_models 3:4 must render active month ${m} with zero slicing`);
   }
@@ -429,12 +431,12 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
   );
 
   const compute3x4 = renderAnnualSlidePosterSvg(annual, 'compute_value', { theme: 'dark' });
-  assert.ok(compute3x4.svg.includes('极速引擎响应体检'), '3:4 compute_value must embed frameless velocity telemetry strip');
+  assert.ok(compute3x4.svg.includes('响应速度表现'), '3:4 compute_value must embed localized velocity telemetry strip');
   assert.ok(compute3x4.svg.includes('加权输出速率') && compute3x4.svg.includes('中位首字延迟'));
 
   const rhythmSlide = renderAnnualSlidePosterSvg(annual, 'coding_rhythm', { theme: 'dark' });
-  assert.ok(rhythmSlide.svg.includes('24H POLAR CODING DIAL'), 'coding_rhythm must render 24h polar clock');
-  assert.ok(rhythmSlide.svg.includes('年度生物钟记忆锚点'), '3:4 coding_rhythm must embed fused memory anchor strip');
+  assert.ok(rhythmSlide.svg.includes('24 小时编码生物钟'), 'coding_rhythm must render localized 24h polar clock');
+  assert.ok(rhythmSlide.svg.includes('年度高光记忆'), '3:4 coding_rhythm must embed fused memory anchor strip');
 
   const profile3x4 = renderAnnualSlidePosterSvg(annual, 'dev_profile', { theme: 'dark' });
   assert.equal(profile3x4.svg.includes('年度高光勋章'), false, '3:4 dev_profile omits redundant mini medal showcase (owned by Ch.07)');
@@ -463,7 +465,7 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
   assert.equal(enSessSvg.svg.includes('>(s)<'), false, 'host(s) must never split into orphan (s) line');
   const modelDarkSvg = renderAnnualSlidePosterSvg(annual, 'model_mix', { theme: 'dark', aspect: '3:4' });
   assert.equal(modelDarkSvg.svg.includes('hero-ledge-'), false, 'redesigned model_mix omits fake decorative top ledge');
-  assert.ok(modelDarkSvg.svg.includes('#01 PRIMARY') && modelDarkSvg.svg.includes('深度思考'), 'model_mix renders primary focal card and deep-thinking comparison rail');
+  assert.ok(modelDarkSvg.svg.includes('#01 本命主力') && modelDarkSvg.svg.includes('深度思考'), 'model_mix renders localized primary focal card and deep-thinking comparison rail');
 
   // Empty-data long scroll must not emit duplicate $0.01 Y-axis or false 100% local claim
   const emptyAnnual = computeAnnualReport([], { year: 2026, nowMs, locale: 'zh-Hans' });
@@ -517,12 +519,31 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
   assert.ok(unpricedCard.svg.includes('未计价'));
   assert.ok(unpricedCard.svg.includes('当前模型未配置定价'));
 
-  // Annual QR badge is forced on even if caller passes showQrCode=false (with clean watermark & zero PII)
+  // Dedicated 9:16 Share Story Card (distinct from 3:4 Slide 8) & forced QR badge
   const forcedQr = renderAnnualSummaryPosterSvg(annual, { theme: 'dark', showQrCode: false });
+  assert.equal(forcedQr.width, 1080);
+  assert.equal(forcedQr.height, 1920, 'annual_summary defaults to dedicated 9:16 vertical share card');
+  assert.notEqual(forcedQr.svg, profile3x4.svg, '9:16 share card must be distinct from Slide 8');
+  assert.ok(forcedQr.svg.includes('年度编码热力图'), '9:16 share card must include activity heatmap');
   assert.ok(forcedQr.svg.includes('aria-label="QR Code"'), 'annual posters must enforce QR badge');
   assert.ok(forcedQr.svg.includes('GravityBox'));
   assert.ok(forcedQr.svg.includes(`>${GRAVITYBOX_REPO_SHORT}<`));
   assert.equal(forcedQr.svg.includes('private-user@example.invalid'), false);
+
+  // C1 Anti-collision: long English archetype title must NOT render 126px overlapping year watermark
+  const enProfileLong = structuredClone(enAnnual);
+  enProfileLong.profile.archetype_title = 'Multi-Model Orchestrator';
+  const enProfileSvg = renderAnnualSlidePosterSvg(enProfileLong, 'dev_profile', { theme: 'dark', aspect: '3:4' }).svg;
+  assert.equal(enProfileSvg.includes('font-size="126"'), false, 'long English title must avoid colliding 126px year watermark');
+  assert.ok(enProfileSvg.includes('>2026<'), 'year badge must still appear cleanly');
+
+  // C2 Strict equal-width 2-col grid on Slide 8 (both top-row hero cards share identical width 471.0px)
+  const topRects = [...profile3x4.svg.matchAll(/<rect x="([\d.]+)" y="[\d.]+" width="([\d.]+)" height="[\d.]+" rx="28"/g)];
+  assert.ok(topRects.length >= 2 && topRects[0][2] === topRects[1][2], 'Slide 8 top row cards must share identical column width');
+
+  // Slide 1 Cover includes 365-day activity heatmap & Slide 3 uses Era Ribbon for 12-month data
+  assert.ok(cover3x4.svg.includes('年度编码热力图'), 'cover slide must render activity heatmap');
+  assert.ok(monthly3x4.svg.includes('主力模型时代色带'), '12-month slide must render Model Era Ribbon');
 
   // Four-Act Editorial Long Scroll checks (no duplicate archetype title, 12 months intact, compact height)
   const longPoster = renderAnnualLongPosterSvg(annual, { theme: 'light', showQrCode: true });
@@ -540,7 +561,7 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
   assert.equal(pdfPages.pages.length, 8);
   assert.equal(pdfPages.width, 1080);
   assert.equal(pdfPages.height, 1440);
-  assert.ok(pdfPages.pages[0].includes('TOTAL COMPUTE ODOMETER'));
+  assert.ok(pdfPages.pages[0].includes('年度总算力里程表'));
   assert.ok(pdfPages.pages[6].includes('rim-milestones-c-m0'));
   for (let i = 0; i < 8; i++) {
     const pageSvg = pdfPages.pages[i];
@@ -582,11 +603,78 @@ test('IPC insights_poster_svg dispatches card, canonical 3:4 annual_slide, and 8
   assert.ok(replies[0].svg.includes('Coding Rhythm'));
   assert.equal(replies[1].ok, true);
   assert.equal(replies[1].kind, 'annual_slide');
-  assert.equal(replies[1].height, 1440, 'IPC annual_slide locks to canonical 3:4 (1440px height)');
+  assert.equal(replies[1].height, 1920, 'IPC annual_slide honors explicit 9:16 aspect (1920px height)');
   assert.ok(replies[1].suggestedFilename.includes('milestones.png'));
   assert.equal(replies[2].ok, true);
   assert.equal(replies[2].kind, 'annual_pdf_pages');
   assert.equal(replies[2].height, 1440, 'IPC annual_pdf_pages locks to canonical 3:4 (1440px height)');
   assert.equal(replies[2].pages.length, 8);
   assert.ok(replies[2].pages[0].includes('aria-label="QR Code"'));
+});
+
+test('A07 & A08 poster guarantees: 6th quota pool export not clamped at 4, seriesId routing, unpriced gap bars, and no area fill on zoomed 50%+ baseline', async () => {
+  const { nowMs, events, snapshots } = buildRichFixtures();
+  const baseReport = computeInsightsReport(events, snapshots, { range: '90d', nowMs, locale: 'en' });
+
+  // A07: 6 quota pools — index 5 & explicit seriesId must differ cleanly from index 4
+  const multiReport = structuredClone(baseReport);
+  multiReport.cards.quota_value.data.status = 'ready';
+  multiReport.cards.quota_value.data.series = Array.from({ length: 6 }, (_, i) => ({
+    series_id: `pool_${i}`,
+    pool_key: `pool_${i}`,
+    pool_display_name: `Pool ${i}`,
+    window_kind: '5h',
+    subscription_tier: 'PRO',
+    avg_implied_full_usd: (i + 1) * 10,
+    points: [
+      { date_label: '11-01', implied_full_usd: (i + 1) * 10, is_rough: false },
+      { date_label: '11-05', implied_full_usd: (i + 1) * 11, is_rough: false },
+    ],
+  }));
+  multiReport.cards.quota_value.data.series_summaries = Array.from({ length: 6 }, (_, i) => ({
+    series_id: `pool_${i}`,
+    pool_key: `pool_${i}`,
+    pool_display_name: `Pool ${i}`,
+    window_kind: '5h',
+    headline_value: `$${(i + 1) * 10}.00`,
+    headline_unit: '2 cycles',
+    badge: '2 cycles',
+    metrics: [{ label: `Metric${i}`, value: `$${(i + 1) * 10}`, detail: 'ok' }],
+  }));
+
+  const ipcReplies = [];
+  const fakeCtx = {
+    usageManager: {
+      getInsightsSummary: async () => multiReport,
+      getAnnualReport: async () => computeAnnualReport(events, { year: 2026, nowMs, locale: 'en' }),
+    },
+  };
+  await handleInsightsReadCommand('insights_poster_svg', { kind: 'card', cardId: 'quota_value', subMode: 4, theme: 'dark' }, r => ipcReplies.push(r), fakeCtx);
+  await handleInsightsReadCommand('insights_poster_svg', { kind: 'card', cardId: 'quota_value', subMode: 5, theme: 'dark' }, r => ipcReplies.push(r), fakeCtx);
+  await handleInsightsReadCommand('insights_poster_svg', { kind: 'card', cardId: 'quota_value', subMode: 0, seriesId: 'pool_5', theme: 'dark' }, r => ipcReplies.push(r), fakeCtx);
+  assert.ok(ipcReplies[0].svg.includes('$50.00') && ipcReplies[0].svg.includes('Pool 4'));
+  assert.ok(ipcReplies[1].svg.includes('$60.00') && ipcReplies[1].svg.includes('Pool 5'), 'subMode=5 must not clamp to 4');
+  assert.ok(ipcReplies[2].svg.includes('$60.00') && ipcReplies[2].svg.includes('Pool 5'), 'seriesId must route directly to matching pool');
+
+  // A08: zoomed cache_hit chart (min >= 50%) must NOT fill area under truncated baseline
+  const zoomedCache = renderInsightCardPosterSvg(baseReport, 'cache_hit', { theme: 'dark', subMode: 0 });
+  assert.equal(zoomedCache.svg.includes('fill="url(#gb-area-emerald-'), false, 'non-zero 50% floor must omit misleading area fill');
+
+  // A08: compute_value poster renders dashed placeholder & legend for unpriced bucket
+  const partialCompute = structuredClone(baseReport);
+  partialCompute.cards.compute_value.data.buckets.push({
+    key: '2026-12-19',
+    label: '12-19',
+    usd: 0,
+    cache_saved_usd: 0,
+    gross_usd: 0,
+    save_pct: null,
+    tokens: 5000,
+    requests: 2,
+    priced_requests: 0,
+    pricing_status: 'unpriced',
+  });
+  const unpricedGapPoster = renderInsightCardPosterSvg(partialCompute, 'compute_value', { theme: 'dark', subMode: 0 });
+  assert.ok(unpricedGapPoster.svg.includes('Unpriced Gap'), 'compute_value poster must display unpriced gap legend');
+  assert.ok(unpricedGapPoster.svg.includes('stroke-dasharray="3 3"'), 'unpriced bucket must render dashed gap indicator');
 });

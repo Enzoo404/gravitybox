@@ -60,7 +60,7 @@ test('computeAnnualReport produces 8 Replay 3.0 slides with 3-act memory signals
   assert.deepEqual(report.available_years, [2026, 2025]);
   assert.equal(report.coverage.is_partial_year, true);
   assert.equal(report.coverage.is_partial_coverage, true);
-  assert.equal(report.coverage.is_year_in_progress, false, 'Dec 2026 is not mid-year in progress');
+  assert.equal(report.coverage.is_year_in_progress, true, 'Dec 20, 2026 is still in progress until Dec 31 ends');
   assert.equal(report.coverage.start_date, '2026-04-12');
   assert.equal(report.coverage.end_date, '2026-11-28');
   assert.equal(report.coverage.first_seen_date, '2025-11-15');
@@ -323,4 +323,143 @@ test('UsageLedger.queryAnnualReport and IPC router handle insights_summary, annu
     await ledger.close(1000);
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Annual replay data accuracy: actual-value medals, salient model shift, unambiguous month unit, per-model speed, friendly model names, API-equivalent wording', async () => {
+  const { prettifyModelSlug } = await import('../dist/model-catalog.js');
+  const { renderAnnualSlidePosterSvg } = await import('../dist/insights-poster.js');
+  const nowMs = Date.parse('2026-12-20T12:00:00Z');
+  const events = [];
+  // Jan: model-x 主导（短暂）；Feb: model-y 主导 1 个月；Mar–Aug: claude-sonnet-4-6 连续 6 个月霸榜 → 最显著换挡应为 2026-03
+  const plan = [
+    [1, 'gemini-3-pro'], [2, 'claude-opus-4-6'],
+    [3, 'claude-sonnet-4-6'], [4, 'claude-sonnet-4-6'], [5, 'claude-sonnet-4-6'],
+    [6, 'claude-sonnet-4-6'], [7, 'claude-sonnet-4-6'], [8, 'claude-sonnet-4-6'],
+    [9, 'gemini-3-pro'],
+  ];
+  for (const [month, model] of plan) {
+    for (let day = 1; day <= 4; day++) {
+      events.push(makeEvent(localIso(2026, month, day, 14, 0), {
+        model,
+        source_id: `t_${month}`,
+        // gemini 输出更慢，便于验证 Top1 速率不被全局均值替代
+        streaming_duration_seconds: model === 'claude-sonnet-4-6' ? 20 : 120,
+        output_tokens: 3_000,
+      }));
+    }
+  }
+  // 连续 12 天连击（Oct 1–12）
+  for (let day = 1; day <= 12; day++) {
+    events.push(makeEvent(localIso(2026, 10, day, 10, 0), { model: 'claude-sonnet-4-6', source_id: `streak_${day}` }));
+  }
+
+  const report = computeAnnualReport(events, { year: 2026, nowMs, locale: 'zh-Hans' });
+
+  // A3: 最显著换挡（持续最久、累计最多）而非最后一次切换
+  assert.equal(report.model_bond.transition_moment.month, '2026-03');
+  assert.equal(report.model_bond.transition_moment.to_model_id, 'claude-sonnet-4-6');
+
+  // A4: 月数单位不得与百万 Token 的 M 混淆
+  const monthly = report.slides.find(s => s.id === 'monthly_models');
+  assert.equal(/^\d+M$/.test(monthly.headline_unit), false, `ambiguous unit: ${monthly.headline_unit}`);
+  assert.match(monthly.headline_unit, /个月/);
+
+  // A2: 勋章展示真实成绩（连击 12 天，不得低报为 7 天档位）
+  const streak = report.milestones.find(m => m.category === 'streak');
+  assert.equal(streak.badge_value, '12d');
+  assert.match(streak.label, /12/);
+  assert.equal(streak.threshold, 7, 'tier threshold still drives unlock id');
+  const tokensMedal = report.milestones.find(m => m.category === 'tokens');
+  assert.ok(!/\.\d{2}/.test(tokensMedal.badge_value), `badge must stay compact: ${tokensMedal.badge_value}`);
+
+  // A1: Top1 卡片速率为该模型自身速率，不是全局均值
+  const mix = report.slides.find(s => s.id === 'model_mix');
+  assert.equal(mix.data.top_models[0].model, 'claude-sonnet-4-6');
+  assert.equal(typeof mix.data.top_model_avg_tps, 'number');
+  assert.notEqual(mix.data.top_model_avg_tps, report.totals.avg_tps);
+  const mixSvg = renderAnnualSlidePosterSvg(report, 'model_mix', { theme: 'dark', aspect: '3:4' }).svg;
+  assert.ok(mixSvg.includes(`${mix.data.top_model_avg_tps} tok/s`));
+
+  // A5: 目录未收录的 slug 兜底美化；占位符与非 slug 原样
+  assert.equal(prettifyModelSlug('gemini-3-pro'), 'Gemini 3 Pro');
+  assert.equal(prettifyModelSlug('claude-sonnet-4-6'), 'Claude Sonnet 4.6');
+  assert.equal(prettifyModelSlug('gpt-5-mini'), 'GPT-5 Mini');
+  assert.equal(prettifyModelSlug('gemini-2.5-flash'), 'Gemini 2.5 Flash');
+  assert.equal(prettifyModelSlug('unknown'), 'unknown');
+  assert.equal(prettifyModelSlug('MODEL_PLACEHOLDER_M26'), 'MODEL_PLACEHOLDER_M26');
+  assert.equal(JSON.stringify(report.slides).includes('gemini-3-pro"'), true, 'raw id stays in data keys');
+  for (const m of report.monthly_top_models) {
+    assert.equal(/^[a-z]+-/.test(m.display_name), false, `display name must not be a raw slug: ${m.display_name}`);
+  }
+
+  // A6: 缓存账单统一使用「API 等效价」口径，不再出现「实付」
+  const compute = report.slides.find(s => s.id === 'compute_value');
+  assert.match(compute.title, /API 等效价/);
+  assert.equal(compute.caption.includes('实付'), false);
+  const computeSvg = renderAnnualSlidePosterSvg(report, 'compute_value', { theme: 'dark', aspect: '3:4' }).svg;
+  assert.ok(computeSvg.includes('API 等效价'));
+  assert.equal(computeSvg.includes('实付'), false);
+  const enReport = computeAnnualReport(events, { year: 2026, nowMs, locale: 'en' });
+  const enComputeSvg = renderAnnualSlidePosterSvg(enReport, 'compute_value', { theme: 'dark', aspect: '3:4' }).svg;
+  assert.ok(/API-Equiv|API Rates|API list rates/i.test(enComputeSvg));
+
+  // A7: 年度总览不再展示「等效代码行数」估算
+  const profileSvg = renderAnnualSlidePosterSvg(report, 'dev_profile', { theme: 'dark', aspect: '3:4' }).svg;
+  assert.equal(profileSvg.includes('等效代码'), false);
+  assert.equal(JSON.stringify(report.slides.find(s => s.id === 'dev_profile').bullets).includes('行代码'), false);
+});
+
+test('Phases 2-4 emotional dimensions: 365-day heatmap, YoY comparison, weekly rhythm, real session curve, milestone next-tier progress, human dates', () => {
+  const nowMs = Date.parse('2026-12-20T12:00:00Z');
+  const events = [];
+  // 2025 previous year (>= 5 requests so YoY comparison activates)
+  for (let i = 0; i < 6; i++) {
+    events.push(makeEvent(localIso(2025, 5, 1 + i, 14, 0), {
+      model: 'gemini-3-pro',
+      total_tokens: 100_000,
+      source_id: `prev_${i}`,
+    }));
+  }
+  // 2026 current year across weekdays & weekends + multi-turn session
+  for (let i = 0; i < 12; i++) {
+    events.push(makeEvent(localIso(2026, 6, 1 + i, 10, i * 2), {
+      model: 'claude-sonnet-4-6',
+      total_tokens: 200_000,
+      source_id: 'deep_marathon',
+      trajectory_id: 'deep_marathon',
+    }));
+  }
+  const rep = computeAnnualReport(events, { year: 2026, nowMs, locale: 'zh-Hans' });
+  assert.ok(rep.daily_activity.length >= 12);
+  assert.ok(rep.daily_activity.every(c => c.level >= 1 && c.level <= 4));
+  assert.ok(rep.yoy_comparison !== null);
+  assert.equal(rep.yoy_comparison.prev_year, 2025);
+  assert.equal(rep.yoy_comparison.prev_total_requests, 6);
+  assert.equal(rep.yoy_comparison.tokens_delta_pct, 300);
+  assert.ok(rep.weekly_rhythm.weekday_requests > 0 && rep.weekly_rhythm.weekend_requests > 0);
+  assert.equal(Math.round(rep.weekly_rhythm.weekday_share_pct + rep.weekly_rhythm.weekend_share_pct), 100);
+  assert.equal(rep.longest_session_curve.length, 12);
+  assert.ok(rep.longest_session_curve[0] < rep.longest_session_curve[rep.longest_session_curve.length - 1]);
+  const streak = rep.milestones.find(m => m.category === 'streak');
+  assert.ok(streak && streak.next_threshold === 14 && streak.next_gap_label?.includes('2'));
+});
+
+test('A06.1 & A06.2: Dec 9 is still in progress, past year is completed, and tomorrow events are excluded uniformly across monthly and overall totals', () => {
+  const nowMs = Date.parse(localIso(2026, 12, 9, 15, 0));
+  const events = [
+    makeEvent(localIso(2025, 11, 20, 10, 0), { total_tokens: 100_000, model: 'gemini-3-pro' }),
+    makeEvent(localIso(2026, 12, 9, 10, 0), { total_tokens: 250_000, model: 'claude-sonnet-4-6' }),
+    // Future event (tomorrow Dec 10) must be excluded identically from totals AND monthly arrays
+    makeEvent(localIso(2026, 12, 10, 10, 0), { total_tokens: 999_000, model: 'claude-opus-4-6' }),
+  ];
+
+  const rep2026 = computeAnnualReport(events, { year: 2026, nowMs, locale: 'zh-Hans' });
+  assert.equal(rep2026.coverage.is_year_in_progress, true, 'Dec 9 of current year must be marked in progress');
+  assert.equal(rep2026.totals.total_tokens, 250_000, 'future event must be excluded from overall totals');
+  assert.equal(rep2026.monthly_top_models.length, 1);
+  assert.equal(rep2026.monthly_top_models[0].month_tokens, 250_000, 'future event must also be excluded from monthly_top_models');
+  assert.equal(rep2026.monthly_top_models[0].model, 'claude-sonnet-4-6');
+
+  const rep2025 = computeAnnualReport(events, { year: 2025, nowMs, locale: 'zh-Hans' });
+  assert.equal(rep2025.coverage.is_year_in_progress, false, 'completed past year must not be marked in progress');
 });

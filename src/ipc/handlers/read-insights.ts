@@ -47,6 +47,7 @@ function parseOptionalLocale(raw: unknown): string | undefined {
 
 function parsePosterAspect(raw: unknown): PosterAspect | undefined {
   if (raw === '9:16') return '9:16';
+  if (raw === '4:5') return '4:5';
   if (raw === '3:4') return '3:4';
   return undefined;
 }
@@ -126,15 +127,18 @@ export async function handleInsightsReadCommand(
     const targetEnvironmentId = sanitizeFilterId(parsed?.environmentId);
     const locale = parseOptionalLocale(parsed?.locale);
     // Annual report posters now lock to canonical 3:4 aspect; still validate optional aspect input gracefully.
-    void parsePosterAspect(parsed?.aspect);
+    const requestedAspect = parsePosterAspect(parsed?.aspect);
 
     if (kind === 'card') {
       const rawCardId = String(parsed?.cardId ?? '').trim() as InsightCardId;
       const cardId: InsightCardId = VALID_CARD_IDS.has(rawCardId) ? rawCardId : 'dev_profile';
       const range = parseInsightsRange(parsed?.range);
       const subMode = typeof parsed?.subMode === 'number' && Number.isFinite(parsed.subMode)
-        ? Math.max(0, Math.min(4, Math.trunc(parsed.subMode)))
+        ? Math.max(0, Math.min(64, Math.trunc(parsed.subMode)))
         : 0;
+      const seriesId = typeof parsed?.seriesId === 'string' && parsed.seriesId.trim().length > 0
+        ? parsed.seriesId.trim().slice(0, 128)
+        : undefined;
       const report = await ctx.usageManager.getInsightsSummary({
         range,
         accountId: targetAccountId,
@@ -142,7 +146,13 @@ export async function handleInsightsReadCommand(
         ...(locale ? { locale } : {}),
         force: false,
       });
-      const poster = renderInsightCardPosterSvg(report, cardId, { theme, showQrCode, nickname, subMode });
+      const poster = renderInsightCardPosterSvg(report, cardId, {
+        theme,
+        showQrCode,
+        nickname,
+        subMode,
+        ...(seriesId ? { seriesId } : {}),
+      });
       reply({ ok: true, ...poster });
       return true;
     }
@@ -158,7 +168,12 @@ export async function handleInsightsReadCommand(
     if (kind === 'annual_slide') {
       const rawSlideId = String(parsed?.slideId ?? '').trim() as AnnualSlideId;
       const slideId: AnnualSlideId = VALID_ANNUAL_SLIDE_IDS.has(rawSlideId) ? rawSlideId : 'cover';
-      const poster = renderAnnualSlidePosterSvg(annual, slideId, { theme, showQrCode: true, nickname, aspect: '3:4' });
+      const poster = renderAnnualSlidePosterSvg(annual, slideId, {
+        theme,
+        showQrCode: true,
+        nickname,
+        aspect: requestedAspect ?? '3:4',
+      });
       reply({ ok: true, ...poster });
       return true;
     }
@@ -166,7 +181,7 @@ export async function handleInsightsReadCommand(
       theme,
       showQrCode: true,
       nickname,
-      aspect: '3:4' as PosterAspect,
+      aspect: (kind === 'annual_summary' ? (requestedAspect ?? '9:16') : '3:4') as PosterAspect,
       ...(qrOnAllPages !== undefined ? { qrOnAllPages } : {}),
     } as PosterRenderOptions;
     const poster = kind === 'annual_long'
