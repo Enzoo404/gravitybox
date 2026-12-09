@@ -921,7 +921,6 @@ export function InsightsPage({
     const isQuotaCollecting = card.id === 'quota_value' && card.data?.status === 'collecting';
     const isProfileCalibrating = card.id === 'dev_profile' && card.data?.status === 'calibrating';
     const useWarningBadge = isQuotaCollecting || isProfileCalibrating;
-    const useSubtleTintBadge = card.id === 'compute_value' || card.id === 'cache_hit';
     const useSemanticUnitColor = card.id === 'compute_value' || card.id === 'cache_hit';
     const rawBadge = isQuotaCollecting
       ? t('insights.ui.status.collecting')
@@ -940,16 +939,10 @@ export function InsightsPage({
           color: 'var(--warning)',
           border: '0.5px solid var(--warning-border)',
         }
-      : useSubtleTintBadge
-      ? {
+      : {
           background: meta.bg,
           color: meta.color,
           border: `0.5px solid ${meta.border}`,
-        }
-      : {
-          background: 'var(--subcard)',
-          color: 'var(--text-secondary)',
-          border: '0.5px solid var(--border)',
         };
     const tileStyle = { '--insight-accent-border': meta.border } as CSSProperties;
 
@@ -1420,18 +1413,19 @@ export function InsightsPage({
           }}
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: 1 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+              <Sparkles size={13.5} style={{ color: 'var(--icon-indigo)', flexShrink: 0 }} />
               <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {t('insights.ui.year_end_card.title', { year: String(seasonalYear) })}
               </span>
               <span
                 className="gb-pill"
                 style={{
-                  background: 'var(--blue-soft)',
-                  color: 'var(--blue-text)',
-                  border: '0.5px solid var(--blue-border)',
+                  background: 'var(--icon-indigo-bg)',
+                  color: 'var(--icon-indigo)',
+                  border: '0.5px solid var(--icon-indigo-border)',
                   fontSize: 10,
-                  fontWeight: 500,
+                  fontWeight: 600,
                   padding: '1.5px 7px',
                   flexShrink: 0,
                 }}
@@ -1445,19 +1439,9 @@ export function InsightsPage({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 3,
-                fontSize: 12,
-                fontWeight: 500,
-                color: 'var(--blue-text)',
-                whiteSpace: 'nowrap',
-              }}
-            >
+            <span className="gb-year-end-cta-pill">
               <span>{t('insights.ui.year_end_card.cta')}</span>
-              <ChevronRight size={13} className="gb-insight-chevron" style={{ color: 'var(--blue-text)' }} />
+              <ChevronRight size={12.5} className="gb-insight-chevron" style={{ color: 'var(--blue-text)' }} />
             </span>
             <button
               type="button"

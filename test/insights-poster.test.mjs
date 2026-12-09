@@ -179,6 +179,10 @@ function buildRichFixtures({ includeSsh = true, allTwelveMonths = false } = {}) 
       usd: 0.42,
       priced: true,
       cache_saved_usd: 0.86,
+      input_usd: 0.12,
+      output_usd: 0.18,
+      cache_read_usd: 0.08,
+      cache_write_usd: 0.04,
     });
   }
   const c1Start = Math.floor(Date.UTC(2026, 10, 5, 8, 0, 0) / 1000);
@@ -337,6 +341,28 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
   assert.equal(computeCardLight.svg.includes('缓存前毛额'), false);
   const computeCardRate = renderInsightCardPosterSvg(report, 'compute_value', { theme: 'light', showQrCode: false, subMode: 1 });
   assert.ok(computeCardRate.svg.includes('降本率'));
+  const computeCardAnatomy = renderInsightCardPosterSvg(report, 'compute_value', { theme: 'light', showQrCode: false, subMode: 2 });
+  assert.ok(computeCardAnatomy.svg.includes('成本解剖') && computeCardAnatomy.svg.includes('净花费'));
+  const mixSharePoster = renderInsightCardPosterSvg(report, 'model_mix', { theme: 'light', showQrCode: false, subMode: 1 });
+  assert.ok(mixSharePoster.svg.includes('模型占比') && mixSharePoster.svg.includes('主力占比'));
+  assert.equal(mixSharePoster.svg.includes('模型与思考档'), false, 'model_mix subMode 1 must use dedicated Model Share donut without mixed effort heading');
+  const handoffReport = structuredClone(report);
+  handoffReport.cards.model_mix.data.handoff_pairs = [
+    { from_model: 'gemini-3-pro', from_display_name: 'Gemini 3 Pro', to_model: 'claude-opus-4-6', to_display_name: 'Claude Opus 4.6', count: 31, share_pct: 62 },
+    { from_model: 'claude-opus-4-6', from_display_name: 'Claude Opus 4.6', to_model: 'gemini-3-pro', to_display_name: 'Gemini 3 Pro', count: 19, share_pct: 38 },
+  ];
+  const mixHandoffPoster = renderInsightCardPosterSvg(handoffReport, 'model_mix', { theme: 'light', showQrCode: false, subMode: 2 });
+  assert.ok(mixHandoffPoster.svg.includes('模型接力') && mixHandoffPoster.svg.includes('31×'));
+  const cacheModelPoster = renderInsightCardPosterSvg(report, 'cache_hit', { theme: 'light', showQrCode: false, subMode: 1 });
+  assert.ok(cacheModelPoster.svg.includes('模型对比') && cacheModelPoster.svg.includes('缓存命中'));
+  const cacheSizePoster = renderInsightCardPosterSvg(report, 'cache_hit', { theme: 'light', showQrCode: false, subMode: 2 });
+  assert.ok(cacheSizePoster.svg.includes('长度分档'));
+  const depthByModelPoster = renderInsightCardPosterSvg(report, 'session_depth', { theme: 'light', showQrCode: false, subMode: 1 });
+  assert.ok(depthByModelPoster.svg.includes('按模型深潜') && depthByModelPoster.svg.includes('中位步数 (P50)'));
+  const velScatterPoster = renderInsightCardPosterSvg(report, 'token_velocity', { theme: 'dark', showQrCode: false, subMode: 0 });
+  assert.ok(velScatterPoster.svg.includes('模型测速'));
+  const velEffortPoster = renderInsightCardPosterSvg(report, 'token_velocity', { theme: 'light', showQrCode: false, subMode: 3 });
+  assert.ok(velEffortPoster.svg.includes('思考延迟税'));
 
   // All 8 annual slides lock to canonical 3:4 (1080x1440) across Dark & Light with clean minimal footer and forced QR
   for (const slideId of ANNUAL_SLIDE_ORDER) {
@@ -403,16 +429,17 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
   );
 
   const compute3x4 = renderAnnualSlidePosterSvg(annual, 'compute_value', { theme: 'dark' });
-  assert.ok(compute3x4.svg.includes('极速引擎响应体检'), '3:4 compute_value must embed fused velocity telemetry strip');
+  assert.ok(compute3x4.svg.includes('极速引擎响应体检'), '3:4 compute_value must embed frameless velocity telemetry strip');
+  assert.ok(compute3x4.svg.includes('加权输出速率') && compute3x4.svg.includes('中位首字延迟'));
 
   const rhythmSlide = renderAnnualSlidePosterSvg(annual, 'coding_rhythm', { theme: 'dark' });
   assert.ok(rhythmSlide.svg.includes('24H POLAR CODING DIAL'), 'coding_rhythm must render 24h polar clock');
   assert.ok(rhythmSlide.svg.includes('年度生物钟记忆锚点'), '3:4 coding_rhythm must embed fused memory anchor strip');
 
   const profile3x4 = renderAnnualSlidePosterSvg(annual, 'dev_profile', { theme: 'dark' });
-  assert.ok(profile3x4.svg.includes('年度高光勋章'), '3:4 dev_profile must embed compact milestone showcase strip');
+  assert.equal(profile3x4.svg.includes('年度高光勋章'), false, '3:4 dev_profile omits redundant mini medal showcase (owned by Ch.07)');
   assert.ok(profile3x4.svg.includes('GBX-26 //'), 'dev_profile must render zero-PII geek MRZ line');
-  assert.match(profile3x4.svg, /height="122(?:\.0)?"/, 'dev_profile 24h strip must strictly lock height to 122px');
+  assert.match(profile3x4.svg, /height="152(?:\.0)?"/, 'dev_profile 24h strip must strictly lock height to 152px');
 
   // Verify Chinese two-char phrase glue (e.g. 复杂架构 must not split 复 / 杂 across lines)
   const phraseAnnual = structuredClone(annual);
@@ -435,7 +462,8 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
   const enSessSvg = renderAnnualSlidePosterSvg(enAnnual, 'session_depth', { theme: 'dark', aspect: '3:4' });
   assert.equal(enSessSvg.svg.includes('>(s)<'), false, 'host(s) must never split into orphan (s) line');
   const modelDarkSvg = renderAnnualSlidePosterSvg(annual, 'model_mix', { theme: 'dark', aspect: '3:4' });
-  assert.ok(modelDarkSvg.svg.includes('clip-path="url(#hero-ledge-model_mix-c)"'), 'model_mix back ledge must be clipped to avoid dark bleed-through');
+  assert.equal(modelDarkSvg.svg.includes('hero-ledge-'), false, 'redesigned model_mix omits fake decorative top ledge');
+  assert.ok(modelDarkSvg.svg.includes('#01 PRIMARY') && modelDarkSvg.svg.includes('深度思考'), 'model_mix renders primary focal card and deep-thinking comparison rail');
 
   // Empty-data long scroll must not emit duplicate $0.01 Y-axis or false 100% local claim
   const emptyAnnual = computeAnnualReport([], { year: 2026, nowMs, locale: 'zh-Hans' });

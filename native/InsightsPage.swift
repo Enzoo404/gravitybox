@@ -377,7 +377,6 @@ final class InsightTileCardView: DesignCardBox {
     override var focusRingMaskBounds: NSRect { bounds }
 
     private static let semanticUnitCardIds: Set<String> = ["compute_value", "cache_hit"]
-    private static let subtleTintBadgeCardIds: Set<String> = ["compute_value", "cache_hit"]
 
     init(cardId: String, tint: NSColor, layoutStyle: LayoutStyle = .standard) {
         self.cardId = cardId
@@ -393,11 +392,16 @@ final class InsightTileCardView: DesignCardBox {
         kpiRow.alignment = .lastBaseline
         kpiRow.detachesHiddenViews = true
 
+        let bottomSpacer = NSView()
+        bottomSpacer.translatesAutoresizingMaskIntoConstraints = false
+        bottomSpacer.setContentHuggingPriority(.init(1), for: .vertical)
+        bottomSpacer.setContentCompressionResistancePriority(.init(1), for: .vertical)
+
         if layoutStyle == .spotlightProfile {
             miniRadarView.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
-                miniRadarView.widthAnchor.constraint(equalToConstant: 54),
-                miniRadarView.heightAnchor.constraint(equalToConstant: 54)
+                miniRadarView.widthAnchor.constraint(equalToConstant: 56),
+                miniRadarView.heightAnchor.constraint(equalToConstant: 56)
             ])
             visualView.translatesAutoresizingMaskIntoConstraints = false
             visualView.heightAnchor.constraint(equalToConstant: 22).isActive = true
@@ -408,17 +412,19 @@ final class InsightTileCardView: DesignCardBox {
             heroBody.alignment = .centerY
             rightDetail.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-            self.contentStack = vertical([topRow, heroBody, summaryLabel], spacing: 10)
+            self.contentStack = vertical([topRow, heroBody, bottomSpacer, summaryLabel], spacing: 10)
             self.contentStack.setCustomSpacing(10, after: topRow)
-            self.contentStack.setCustomSpacing(10, after: heroBody)
+            self.contentStack.setCustomSpacing(0, after: heroBody)
+            self.contentStack.setCustomSpacing(10, after: bottomSpacer)
         } else {
             visualView.translatesAutoresizingMaskIntoConstraints = false
             visualView.heightAnchor.constraint(equalToConstant: 32).isActive = true
 
-            self.contentStack = vertical([topRow, kpiRow, visualView, summaryLabel], spacing: 10)
+            self.contentStack = vertical([topRow, kpiRow, visualView, bottomSpacer, summaryLabel], spacing: 10)
             self.contentStack.setCustomSpacing(10, after: topRow)
             self.contentStack.setCustomSpacing(10, after: kpiRow)
-            self.contentStack.setCustomSpacing(10, after: visualView)
+            self.contentStack.setCustomSpacing(0, after: visualView)
+            self.contentStack.setCustomSpacing(10, after: bottomSpacer)
         }
 
         super.init(frame: .zero)
@@ -719,7 +725,7 @@ final class InsightTileCardView: DesignCardBox {
 
         var badgeText = (card["badge"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var badgeTone = tint
-        var appearance: BadgeAppearance = Self.subtleTintBadgeCardIds.contains(cardId) ? .subtleTint : .neutral
+        var appearance: BadgeAppearance = .subtleTint
 
         if cardId == "session_depth" {
             let env = data["environment_share"] as? [String: Any] ?? [:]
@@ -948,16 +954,18 @@ final class InsightTileCardView: DesignCardBox {
     }
 }
 
-// MARK: - Apple-Minimalist Year-End Replay Invitation Card (Pure Card Material + Subtle Right-Edge Ambient Glow + 120Hz Elevation)
+// MARK: - Apple-Minimalist Year-End Replay Invitation Card (Aurora Frosted Glass Gradient + Soft Pill CTA + 120Hz Elevation)
 final class InsightYearEndCardView: DesignCardBox {
     var onOpen: (() -> Void)?
     var onDismiss: (() -> Void)?
 
+    private let sparkleView = NSImageView()
     private let titleLabel = text("", size: 14, weight: .semibold)
     private let readyPill = NSView()
-    private let readyLabel = text("", size: 10, weight: .medium)
+    private let readyLabel = text("", size: 10, weight: .semibold)
     private let subtitleLabel = text("", size: 11.5, color: Design.secondary, wrap: false)
-    private let ctaLabel = text("", size: 12, weight: .medium, color: Design.blue)
+    private let ctaPill = NSView()
+    private let ctaLabel = text("", size: 11.5, weight: .semibold, color: Design.blue)
     private let ctaChevron = NSImageView()
     private let dismissButton = YearEndDismissButton()
 
@@ -1007,11 +1015,11 @@ final class InsightYearEndCardView: DesignCardBox {
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
                 layer?.backgroundColor = btnHovered
-                    ? (isDark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.06)).cgColor
+                    ? (isDark ? NSColor.white.withAlphaComponent(0.12) : NSColor.black.withAlphaComponent(0.06)).cgColor
                     : NSColor.clear.cgColor
                 contentTintColor = btnHovered
-                    ? NSColor.labelColor.withAlphaComponent(0.78)
-                    : Design.secondary.withAlphaComponent(0.55)
+                    ? NSColor.labelColor.withAlphaComponent(0.84)
+                    : Design.secondary.withAlphaComponent(0.62)
             }
         }
 
@@ -1041,7 +1049,7 @@ final class InsightYearEndCardView: DesignCardBox {
         boxType = .custom
         titlePosition = .noTitle
         cornerRadius = Design.Radius.card
-        borderWidth = 0.5
+        borderWidth = 0.75
         borderColor = Design.border
         fillColor = Design.card
         contentViewMargins = .zero
@@ -1061,6 +1069,15 @@ final class InsightYearEndCardView: DesignCardBox {
         )
         let ctaStr = L10n.t("insights.ui.year_end_card.cta", fallback: "开启回顾")
         let dismissStr = L10n.t("insights.ui.year_end_card.dismiss", fallback: "暂不提示")
+
+        if let sparkImg = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)) {
+            sparkImg.isTemplate = true
+            sparkleView.image = sparkImg
+        }
+        sparkleView.translatesAutoresizingMaskIntoConstraints = false
+        sparkleView.setContentHuggingPriority(.required, for: .horizontal)
+        sparkleView.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         titleLabel.stringValue = titleStr
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -1085,7 +1102,7 @@ final class InsightYearEndCardView: DesignCardBox {
             readyLabel.bottomAnchor.constraint(equalTo: readyPill.bottomAnchor, constant: -2)
         ])
 
-        let titleRow = horizontal([titleLabel, readyPill, flexibleSpace()], spacing: 7)
+        let titleRow = horizontal([sparkleView, titleLabel, readyPill, flexibleSpace()], spacing: 6)
         titleRow.alignment = .centerY
 
         subtitleLabel.stringValue = subStr
@@ -1104,7 +1121,7 @@ final class InsightYearEndCardView: DesignCardBox {
         ctaLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         if let chev = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)) {
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)) {
             chev.isTemplate = true
             ctaChevron.image = chev
         }
@@ -1115,14 +1132,27 @@ final class InsightYearEndCardView: DesignCardBox {
 
         let ctaGroup = horizontal([ctaLabel, ctaChevron], spacing: 4)
         ctaGroup.alignment = .centerY
-        ctaGroup.setContentHuggingPriority(.required, for: .horizontal)
-        ctaGroup.setContentCompressionResistancePriority(.required, for: .horizontal)
+        ctaGroup.translatesAutoresizingMaskIntoConstraints = false
+
+        ctaPill.wantsLayer = true
+        ctaPill.layer?.cornerRadius = 13
+        ctaPill.layer?.borderWidth = 0.6
+        ctaPill.translatesAutoresizingMaskIntoConstraints = false
+        ctaPill.addSubview(ctaGroup)
+        NSLayoutConstraint.activate([
+            ctaGroup.leadingAnchor.constraint(equalTo: ctaPill.leadingAnchor, constant: 11),
+            ctaGroup.trailingAnchor.constraint(equalTo: ctaPill.trailingAnchor, constant: -9),
+            ctaGroup.topAnchor.constraint(equalTo: ctaPill.topAnchor, constant: 5),
+            ctaGroup.bottomAnchor.constraint(equalTo: ctaPill.bottomAnchor, constant: -5)
+        ])
+        ctaPill.setContentHuggingPriority(.required, for: .horizontal)
+        ctaPill.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         dismissButton.target = self
         dismissButton.action = #selector(handleDismissClick)
         dismissButton.setAccessibilityLabel(dismissStr)
 
-        let rightActions = horizontal([ctaGroup, dismissButton], spacing: 8)
+        let rightActions = horizontal([ctaPill, dismissButton], spacing: 8)
         rightActions.alignment = .centerY
         rightActions.translatesAutoresizingMaskIntoConstraints = false
         rightActions.setContentHuggingPriority(.required, for: .horizontal)
@@ -1193,10 +1223,10 @@ final class InsightYearEndCardView: DesignCardBox {
             layer?.transform = centerTransform(scale: scale, translateY: liftY)
         }
         if let layer {
-            let baseOpacity: Float = isDark ? 0.24 : 0.075
-            let hoverOpacityBoost: Float = isDark ? 0.14 : 0.065
+            let baseOpacity: Float = isDark ? 0.28 : 0.09
+            let hoverOpacityBoost: Float = isDark ? 0.16 : 0.075
             layer.shadowOpacity = baseOpacity + hoverOpacityBoost * Float(hp * (1.0 - 0.45 * pp))
-            layer.shadowRadius = 7.0 + 5.0 * hp * (1.0 - 0.4 * pp)
+            layer.shadowRadius = 8.0 + 5.0 * hp * (1.0 - 0.4 * pp)
             layer.shadowOffset = CGSize(width: 0, height: -(2.0 + 1.5 * hp * (1.0 - 0.4 * pp)))
         }
         let chevShift: CGFloat = shouldScale ? (2.0 * hp) : 0.0
@@ -1206,14 +1236,17 @@ final class InsightYearEndCardView: DesignCardBox {
         CATransaction.commit()
 
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            borderWidth = 0.5
-            if hp > 0.02 {
-                borderColor = Design.blue.withAlphaComponent((isDark ? 0.34 : 0.26) * hp)
-            } else {
-                borderColor = Design.border
-            }
-            ctaLabel.textColor = Design.blue.withAlphaComponent(0.84 + 0.16 * hp)
-            ctaChevron.contentTintColor = Design.blue.withAlphaComponent(0.72 + 0.28 * hp)
+            borderWidth = 0.75
+            let baseBorderAlpha: CGFloat = isDark ? 0.36 : 0.24
+            let hoverBorderBoost: CGFloat = isDark ? 0.22 : 0.18
+            borderColor = Design.GlassIconTone.indigo.color.withAlphaComponent(baseBorderAlpha + hoverBorderBoost * hp)
+
+            let pillBgAlpha: CGFloat = (isDark ? 0.20 : 0.12) + (isDark ? 0.08 : 0.06) * hp
+            let pillBorderAlpha: CGFloat = (isDark ? 0.36 : 0.24) + (isDark ? 0.14 : 0.12) * hp
+            ctaPill.layer?.backgroundColor = Design.blue.withAlphaComponent(pillBgAlpha).cgColor
+            ctaPill.layer?.borderColor = Design.blue.withAlphaComponent(pillBorderAlpha).cgColor
+            ctaLabel.textColor = Design.blue.withAlphaComponent(isDark ? 0.96 : 0.92)
+            ctaChevron.contentTintColor = Design.blue.withAlphaComponent(0.78 + 0.22 * hp)
         }
         needsDisplay = true
     }
@@ -1221,9 +1254,10 @@ final class InsightYearEndCardView: DesignCardBox {
     private func refreshDynamicAppearanceColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            readyPill.layer?.backgroundColor = Design.blue.withAlphaComponent(isDark ? 0.15 : 0.09).cgColor
-            readyPill.layer?.borderColor = Design.blue.withAlphaComponent(isDark ? 0.28 : 0.18).cgColor
-            readyLabel.textColor = Design.blue.withAlphaComponent(isDark ? 0.96 : 0.88)
+            sparkleView.contentTintColor = Design.GlassIconTone.indigo.color.withAlphaComponent(isDark ? 0.96 : 0.90)
+            readyPill.layer?.backgroundColor = Design.GlassIconTone.indigo.color.withAlphaComponent(isDark ? 0.20 : 0.11).cgColor
+            readyPill.layer?.borderColor = Design.GlassIconTone.indigo.color.withAlphaComponent(isDark ? 0.36 : 0.22).cgColor
+            readyLabel.textColor = Design.GlassIconTone.indigo.color.withAlphaComponent(isDark ? 0.98 : 0.90)
             fillColor = Design.card
         }
         dismissButton.updateVisuals()
@@ -1264,19 +1298,30 @@ final class InsightYearEndCardView: DesignCardBox {
         NSGraphicsContext.saveGraphicsState()
         clipPath.addClip()
 
-        // Subtle Apple Replay style ambient glow anchored strictly to the right edge (~4% light / ~8% dark), keeping card body pure white/card surface
-        let glowRect = NSRect(x: bounds.width * 0.42, y: 0, width: bounds.width * 0.58, height: bounds.height)
-        if let rightGlow = NSGradient(colorsAndLocations:
-            (Design.blue.withAlphaComponent(0.0), 0.0),
-            (Design.GlassIconTone.indigo.color.withAlphaComponent(isDark ? 0.045 : 0.022), 0.58),
-            (Design.blue.withAlphaComponent(isDark ? 0.095 : 0.048), 1.0)
+        // Aurora frosted glass tri-tone gradient: unmistakable focal presence in both light & dark mode while staying native
+        let leftBlue = Design.blue.withAlphaComponent(isDark ? 0.15 : 0.075)
+        let midIndigo = Design.GlassIconTone.indigo.color.withAlphaComponent(isDark ? 0.21 : 0.11)
+        let rightSky = Design.GlassIconTone.teal.color.withAlphaComponent(isDark ? 0.16 : 0.085)
+        if let aurora = NSGradient(colorsAndLocations:
+            (leftBlue, 0.0),
+            (midIndigo, 0.56),
+            (rightSky, 1.0)
         ) {
-            rightGlow.draw(in: glowRect, angle: 0)
+            aurora.draw(in: bounds, angle: -12)
+        }
+
+        // Subtle luminous top sheen for Apple glass depth
+        let sheenRect = NSRect(x: 0, y: bounds.height * 0.52, width: bounds.width, height: bounds.height * 0.48)
+        if let topSheen = NSGradient(
+            starting: NSColor.white.withAlphaComponent(isDark ? 0.055 : 0.24),
+            ending: NSColor.white.withAlphaComponent(0.0)
+        ) {
+            topSheen.draw(in: sheenRect, angle: 270)
         }
 
         if hoverProgress > 0.005 {
             (isDark
-                ? NSColor.white.withAlphaComponent(0.024 * hoverProgress)
+                ? NSColor.white.withAlphaComponent(0.035 * hoverProgress)
                 : NSColor.white.withAlphaComponent(0.18 * hoverProgress)).setFill()
             clipPath.fill()
         }

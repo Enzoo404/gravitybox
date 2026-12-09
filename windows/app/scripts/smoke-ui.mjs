@@ -2405,7 +2405,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
       const bentoCheck = await main.evaluate(`(() => {
         const spotlight = Boolean(document.querySelector('[data-testid="insights-group-spotlight"]'));
         const pairedGrid = Boolean(document.querySelector('[data-testid="insights-bento-paired-grid"]'));
-        const interactiveCount = document.querySelectorAll('button.gb-card.gb-card-interactive').length;
+        const interactiveCount = document.querySelectorAll('button.gb-card.gb-insight-tile').length;
         const hasGroupHeadings = document.body.innerText.includes('效率、价值与配额') || document.body.innerText.includes('节律、深潜与体感');
         const hasFooterInfo = Boolean(document.querySelector('[data-testid="insights-view-usage-link"]')) || document.body.innerText.includes('本地账本覆盖') || document.body.innerText.includes('查看用量明细');
         const scopeBtn = document.querySelector('[data-testid="insights-scope-trigger"]');
@@ -2418,7 +2418,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
       assert.equal(bentoCheck.hasGroupHeadings, false, '洞察页不应渲染分组标题');
       assert.equal(bentoCheck.hasFooterInfo, false, '洞察页底部不应保留账本覆盖信息或用量明细链接');
       assert.equal(bentoCheck.scopeBeforePeriod, true, '洞察页合并作用域胶囊应位于时间分段左侧（与用量页一致）');
-      assert.equal(bentoCheck.interactiveCount, 8, `洞察页 8 张卡片应全部具备 .gb-card-interactive（实际 ${bentoCheck.interactiveCount}）`);
+      assert.equal(bentoCheck.interactiveCount, 8, `洞察页 8 张卡片应全部具备 .gb-insight-tile（实际 ${bentoCheck.interactiveCount}）`);
       await captureShot(main, screenshotDir, '06b-insights-zh.png');
 
       // Open detail modal on dev_profile and verify takeaway + 3-col highlights + layered Escape
@@ -2430,6 +2430,8 @@ async function runSmoke({ screenshotDir = null } = {}) {
       })()`);
       assert.equal(openedProfile, true, '洞察页未找到「开发画像」卡片');
       await waitUntil(async () => main.evaluate(`Boolean(document.getElementById('gb-insight-detail-title')) && Boolean(document.querySelector('[data-testid="insight-detail-takeaway"]')) && Boolean(document.querySelector('[data-testid="dev-profile-highlights"]'))`), 5000, 'dev_profile detail takeaway & highlights');
+      const hasLegacyHighlightsHeading = await main.evaluate(`document.body.innerText.includes('本地高光战绩')`);
+      assert.equal(hasLegacyHighlightsHeading, false, '开发画像展开卡片不应再显示多余的「本地高光战绩」标题行');
       await assertViewHealthy(main, '洞察详情弹窗-开发画像', mainErrors);
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`!document.getElementById('gb-insight-detail-title')`), 5000, 'dev_profile detail closed');

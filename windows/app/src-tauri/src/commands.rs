@@ -737,7 +737,7 @@ fn percent_encode_query_component(raw: &str) -> String {
 }
 
 fn compute_annual_window_logical_size(screen_logical_h: f64) -> (f64, f64) {
-    let target_h = (screen_logical_h * 0.80).clamp(620.0, 780.0).floor();
+    let target_h = (screen_logical_h * 0.86).clamp(620.0, 860.0).floor();
     // Top bar (42) + progress bar (14) + bottom inset (14) = 70px chrome overhead
     let poster_h = (target_h - 70.0).max(520.0);
     let poster_w = (poster_h * 0.75).floor();

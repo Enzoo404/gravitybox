@@ -552,7 +552,8 @@ import Cocoa
                                 ["label": "2026-12", "is_empty": false, "shares": ["claude-opus": 61.0, "gemini-pro": 28.0, "gemini-flash": 11.0]]
                             ],
                             "handoff_pairs": [
-                                ["from_model": "gemini-flash", "from_display_name": "Gemini 3 Flash", "to_model": "claude-opus", "to_display_name": "Claude Opus 4.6", "count": 14]
+                                ["from_model": "gemini-flash", "from_display_name": "Gemini 3 Flash", "to_model": "claude-opus", "to_display_name": "Claude Opus 4.6", "count": 48, "share_pct": 60.0],
+                                ["from_model": "claude-opus", "from_display_name": "Claude Opus 4.6", "to_model": "gemini-pro", "to_display_name": "Gemini 3 Pro", "count": 32, "share_pct": 40.0]
                             ],
                             "effort_breakdown": [
                                 ["effort": "high", "share_pct": 42.0, "requests": 620],
@@ -582,8 +583,15 @@ import Cocoa
                                 ["label": "12-04", "hit_rate_pct": 82.4]
                             ],
                             "by_model": [
-                                ["display_name": "Claude Opus 4.6", "hit_rate_pct": 85.1, "write_share_pct": 9.1, "uncached_share_pct": 5.8, "low_sample": false],
-                                ["display_name": "Gemini 3 Pro", "hit_rate_pct": 78.4, "write_share_pct": 11.8, "uncached_share_pct": 9.8, "low_sample": false]
+                                ["display_name": "Claude Opus 4.6", "short_name": "Opus 4.6", "hit_rate_pct": 85.1, "write_share_pct": 9.1, "uncached_share_pct": 5.8, "requests": 790, "low_sample": false],
+                                ["display_name": "Gemini 3 Pro", "short_name": "3 Pro", "hit_rate_pct": 78.4, "write_share_pct": 11.8, "uncached_share_pct": 9.8, "requests": 460, "low_sample": false],
+                                ["display_name": "Gemini 3 Flash", "short_name": "3 Flash", "hit_rate_pct": 71.2, "write_share_pct": 14.5, "uncached_share_pct": 14.3, "requests": 230, "low_sample": false]
+                            ],
+                            "prompt_size_buckets": [
+                                ["id": "le_32k", "requests": 240, "share_pct": 16.2, "tokens": 4_800_000],
+                                ["id": "32k_100k", "requests": 620, "share_pct": 41.9, "tokens": 39_000_000],
+                                ["id": "100k_200k", "requests": 480, "share_pct": 32.4, "tokens": 62_000_000],
+                                ["id": "gt_200k", "requests": 140, "share_pct": 9.5, "tokens": 31_000_000]
                             ]
                         ]
                     ],
@@ -635,8 +643,9 @@ import Cocoa
                                 ["label": "12-04", "avg_tps": 148.6, "median_ttft_sec": 1.18, "p90_ttft_sec": 3.10]
                             ],
                             "by_model": [
-                                ["display_name": "Gemini 3 Flash", "avg_tps": 214.0, "median_ttft_sec": 0.68, "p90_ttft_sec": 1.45],
-                                ["display_name": "Claude Opus 4.6", "avg_tps": 112.4, "median_ttft_sec": 1.86, "p90_ttft_sec": 4.20]
+                                ["display_name": "Gemini 3 Flash", "short_name": "3 Flash", "avg_tps": 214.0, "median_ttft_sec": 0.68, "p90_ttft_sec": 1.45, "sample_count": 230],
+                                ["display_name": "Gemini 3 Pro", "short_name": "3 Pro", "avg_tps": 152.0, "median_ttft_sec": 1.15, "p90_ttft_sec": 2.60, "sample_count": 460],
+                                ["display_name": "Claude Opus 4.6", "short_name": "Opus 4.6", "avg_tps": 112.4, "median_ttft_sec": 1.86, "p90_ttft_sec": 4.20, "sample_count": 790]
                             ],
                             "by_effort": [
                                 ["group": "standard", "requests": 860, "avg_tps": 168.0, "median_ttft_sec": 0.92, "p90_ttft_sec": 2.10, "speed_sample_count": 720, "ttft_sample_count": 700],
@@ -11344,15 +11353,23 @@ import Cocoa
                 check(false, "InsightsPage.openCardDetail(compute_value) must present sheet")
             }
 
-            // Capture redesigned detail sheets across diverse chart grammars + verify dev_profile highlights
-            for (cid, shotName) in [
-                ("quota_value", "insight-detail-quota-light.png"),
-                ("model_mix", "insight-detail-model-mix-light.png"),
-                ("cache_hit", "insight-detail-cache-hit-light.png"),
-                ("token_velocity", "insight-detail-velocity-light.png"),
-                ("coding_rhythm", "insight-detail-rhythm-light.png"),
-                ("session_depth", "insight-detail-session-depth-light.png"),
-                ("dev_profile", "insight-detail-dev-profile-light.png")
+            // Capture redesigned detail sheets across diverse chart grammars + sub-tabs
+            func findSubModeSeg(_ v: NSView) -> DesignSegmentedControl? {
+                if let seg = v as? DesignSegmentedControl { return seg }
+                for sub in v.subviews {
+                    if let hit = findSubModeSeg(sub) { return hit }
+                }
+                return nil
+            }
+            for (cid, shotName, extraTabs) in [
+                ("quota_value", "insight-detail-quota-light.png", [] as [(Int, String)]),
+                ("compute_value", "insight-detail-compute-tab0-light.png", [(2, "insight-detail-compute-anatomy-light.png")]),
+                ("model_mix", "insight-detail-model-mix-light.png", [(1, "insight-detail-model-share-light.png"), (2, "insight-detail-model-handoff-light.png")]),
+                ("cache_hit", "insight-detail-cache-hit-light.png", [(1, "insight-detail-cache-models-light.png"), (2, "insight-detail-cache-size-light.png")]),
+                ("token_velocity", "insight-detail-velocity-light.png", [(3, "insight-detail-velocity-effort-light.png")]),
+                ("coding_rhythm", "insight-detail-rhythm-light.png", []),
+                ("session_depth", "insight-detail-session-depth-light.png", [(1, "insight-detail-session-models-light.png")]),
+                ("dev_profile", "insight-detail-dev-profile-light.png", [])
             ] {
                 activeInsPage.openCardDetail(cid); pump()
                 if let win = window.activeSheetWindow, let content = win.contentView {
@@ -11361,9 +11378,20 @@ import Cocoa
                     check(win.frame.height <= 580 && win.frame.width <= 880, "InsightDetailSheet(\(cid)) must fit within 880x580")
                     if cid == "dev_profile" {
                         let pTexts = allTextValues(content)
-                        check(pTexts.contains("本地高光战绩") && pTexts.contains("最长连击"), "dev_profile detail must render 3-column highlights strip")
+                        check(!pTexts.contains("本地高光战绩") && pTexts.contains("最长连击"), "dev_profile detail must omit redundant highlights heading while rendering 3-column highlights strip")
                     }
                     try capture(content, output.appendingPathComponent(shotName))
+                    if let seg = findSubModeSeg(content) {
+                        for (tabIdx, tabShot) in extraTabs where tabIdx < seg.segmentCount {
+                            seg.selectedSegment = tabIdx
+                            if let act = seg.action {
+                                _ = NSApp.sendAction(act, to: seg.target, from: seg)
+                            }
+                            pump()
+                            content.layoutSubtreeIfNeeded()
+                            try capture(content, output.appendingPathComponent(tabShot))
+                        }
+                    }
                     win.cancelOperation(nil)
                     waitForSheetDetach(on: window, description: "InsightDetailSheetController(\(cid)) to detach")
                 }

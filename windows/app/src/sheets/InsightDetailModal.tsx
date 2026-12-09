@@ -8,7 +8,6 @@ import {
   FileText,
   Image as ImageIcon,
   Info,
-  Sparkles,
 } from 'lucide-react';
 import { Modal } from '../components/Modal';
 import { useAppActions, useAppShell } from '../context/AppContext';
@@ -22,7 +21,6 @@ import { backendRequest } from '../lib/tauri';
 import type {
   ComputeCostBreakdown,
   DevProfileHighlight,
-  DevProfileModifier,
   InsightCardPayload,
   InsightMetricPill,
   InsightsRangeId,
@@ -854,6 +852,622 @@ function DetailSvgChart({
       );
     };
 
+    const renderDonutBreakdown = (
+      centerValue: string,
+      centerLabel: string,
+      items: Array<{ label: string; sharePct: number; rightText: string; color: string; hover: HoverPayload }>,
+      showOtherSlice = false,
+    ) => {
+      if (items.length === 0) return renderEmpty();
+      const size = 188;
+      const cx = size / 2;
+      const cy = size / 2;
+      const midR = 66;
+      const strokeW = 18;
+      const sumPct = items.reduce((acc, it) => acc + Math.max(0, it.sharePct), 0);
+      const denom = showOtherSlice ? Math.max(100, sumPct) : Math.max(0.001, sumPct);
+      const visibleCount = items.filter((it) => it.sharePct > 0.2).length + (showOtherSlice && sumPct < 99.4 ? 1 : 0);
+      const gapDeg = visibleCount > 1 ? 2.0 : 0;
+
+      const polar = (deg: number) => {
+        const rad = ((deg - 90) * Math.PI) / 180;
+        return { x: cx + Math.cos(rad) * midR, y: cy + Math.sin(rad) * midR };
+      };
+      const arcPath = (startDeg: number, endDeg: number) => {
+        const span = Math.max(0.5, Math.min(359.4, endDeg - startDeg));
+        const p1 = polar(startDeg);
+        const p2 = polar(startDeg + span);
+        const largeArc = span > 180 ? 1 : 0;
+        return `M ${p1.x.toFixed(2)} ${p1.y.toFixed(2)} A ${midR} ${midR} 0 ${largeArc} 1 ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`;
+      };
+
+      let cursorDeg = 0;
+      const arcs: Array<{ idx: number; d: string; color: string; hover: HoverPayload }> = [];
+      items.forEach((it, idx) => {
+        const rawDeg = (Math.max(0, it.sharePct) / denom) * 360;
+        if (rawDeg <= 0.4) return;
+        const startDeg = cursorDeg + gapDeg / 2;
+        const endDeg = startDeg + Math.max(0.8, rawDeg - gapDeg);
+        cursorDeg += rawDeg;
+        arcs.push({ idx, d: arcPath(startDeg, endDeg), color: it.color, hover: it.hover });
+      });
+
+      const otherArcD =
+        showOtherSlice && sumPct < 99.4 && ((100 - sumPct) / denom) * 360 > 1.2
+          ? arcPath(cursorDeg + gapDeg / 2, cursorDeg + ((100 - sumPct) / denom) * 360 - gapDeg / 2)
+          : null;
+
+      return (
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(176px, 37%) minmax(0, 1fr)', gap: 14, alignItems: 'center', minHeight: 192 }}>
+          <svg viewBox={`0 0 ${size} ${size}`} width="100%" height={size} role="img" aria-label={card.title} style={{ maxWidth: 210, margin: '0 auto' }}>
+            <circle cx={cx} cy={cy} r={midR} fill="none" stroke="var(--track)" strokeWidth={strokeW} />
+            {arcs.map((a) => {
+              const isHov = hoverIdx === a.idx;
+              const opacity = hoverIdx === null || isHov ? 1 : 0.3;
+              return (
+                <path
+                  key={a.idx}
+                  d={a.d}
+                  fill="none"
+                  stroke={a.color}
+                  strokeWidth={isHov ? strokeW + 3 : strokeW}
+                  strokeLinecap="butt"
+                  opacity={opacity}
+                  style={{ cursor: 'pointer', transition: 'opacity 120ms ease, stroke-width 120ms ease' }}
+                  onMouseEnter={() => {
+                    setHoverIdx(a.idx);
+                    onHoverChange(a.hover);
+                  }}
+                  onMouseLeave={() => {
+                    setHoverIdx(null);
+                    onHoverChange(null);
+                  }}
+                />
+              );
+            })}
+            {otherArcD && (
+              <path
+                d={otherArcD}
+                fill="none"
+                stroke="var(--icon-slate)"
+                strokeWidth={strokeW}
+                opacity={hoverIdx === null ? 0.35 : 0.16}
+              />
+            )}
+            <text
+              x={cx}
+              y={cy - 2}
+              textAnchor="middle"
+              className="tabular"
+              fontSize={centerValue.length > 7 ? 15 : 18}
+              fontWeight="700"
+              fill="var(--text)"
+            >
+              {centerValue}
+            </text>
+            <text x={cx} y={cy + 15} textAnchor="middle" fontSize="10.5" fontWeight="500" fill="var(--text-secondary)">
+              {centerLabel}
+            </text>
+          </svg>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+            {items.map((it, idx) => {
+              const isHov = hoverIdx === idx;
+              const dim = hoverIdx !== null && !isHov ? 0.42 : 1;
+              return (
+                <div
+                  key={idx}
+                  onMouseEnter={() => {
+                    setHoverIdx(idx);
+                    onHoverChange(it.hover);
+                  }}
+                  onMouseLeave={() => {
+                    setHoverIdx(null);
+                    onHoverChange(null);
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    padding: '7px 8px',
+                    borderRadius: 8,
+                    background: isHov ? 'var(--subcard)' : 'transparent',
+                    borderTop: idx > 0 && !isHov ? '0.5px solid var(--divider)' : '0.5px solid transparent',
+                    opacity: dim,
+                    cursor: 'pointer',
+                    transition: 'background 120ms ease, opacity 120ms ease',
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12, fontWeight: 500, color: 'var(--text)', minWidth: 0 }}>
+                    <span style={{ width: 7.5, height: 7.5, borderRadius: '50%', background: it.color, flexShrink: 0 }} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{it.label}</span>
+                  </span>
+                  <span className="tabular" style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', flexShrink: 0 }}>
+                    {it.rightText}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    };
+
+    const renderHandoffFlow = (
+      items: Array<{
+        fromName: string;
+        toName: string;
+        fromColor: string;
+        toColor: string;
+        count: number;
+        sharePct: number;
+        hover: HoverPayload;
+      }>,
+    ) => {
+      if (items.length === 0) return renderEmpty();
+      const maxCount = Math.max(1, ...items.map((it) => it.count));
+      return (
+        <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 8, minHeight: 192, padding: '4px 0' }}>
+          {items.map((it, idx) => {
+            const isHov = hoverIdx === idx;
+            const dim = hoverIdx !== null && !isHov ? 0.38 : 1;
+            const pctW = Math.max(16, Math.min(100, (it.count / maxCount) * 100));
+            return (
+              <div
+                key={idx}
+                onMouseEnter={() => {
+                  setHoverIdx(idx);
+                  onHoverChange(it.hover);
+                }}
+                onMouseLeave={() => {
+                  setHoverIdx(null);
+                  onHoverChange(null);
+                }}
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'minmax(112px, 1.3fr) minmax(72px, 1fr) minmax(112px, 1.3fr) 64px',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '6px 8px',
+                  borderRadius: 9,
+                  background: isHov ? 'var(--subcard)' : 'transparent',
+                  opacity: dim,
+                  cursor: 'pointer',
+                  transition: 'background 120ms ease, opacity 120ms ease',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '4px 9px',
+                    borderRadius: 8,
+                    background: 'var(--subcard)',
+                    border: '0.5px solid var(--border)',
+                    minWidth: 0,
+                  }}
+                >
+                  <span style={{ width: 7, height: 7, borderRadius: '50%', background: it.fromColor, flexShrink: 0 }} />
+                  <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {it.fromName}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 3, minWidth: 0 }}>
+                  <div style={{ flex: 1, height: 6, borderRadius: 999, background: 'var(--track)', overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        width: `${pctW}%`,
+                        height: '100%',
+                        borderRadius: 999,
+                        background: `linear-gradient(90deg, ${it.fromColor}, ${it.toColor})`,
+                      }}
+                    />
+                  </div>
+                  <svg width="7" height="9" viewBox="0 0 7 9" aria-hidden="true" style={{ flexShrink: 0 }}>
+                    <path d="M0 0.5 L6.5 4.5 L0 8.5 Z" fill={it.toColor} />
+                  </svg>
+                </div>
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '4px 9px',
+                    borderRadius: 8,
+                    background: 'var(--subcard)',
+                    border: '0.5px solid var(--border)',
+                    minWidth: 0,
+                  }}
+                >
+                  <span style={{ width: 7, height: 7, borderRadius: '50%', background: it.toColor, flexShrink: 0 }} />
+                  <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {it.toName}
+                  </span>
+                </div>
+                <div className="tabular" style={{ textAlign: 'right', lineHeight: 1.25 }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text)' }}>{it.count}×</div>
+                  {it.sharePct > 0.5 && (
+                    <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>{Math.round(it.sharePct)}%</div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      );
+    };
+
+    const renderVerticalStackedColumns = (
+      items: Array<{
+        label: string;
+        topText: string;
+        segments: Array<{ pct: number; color: string; opacity?: number }>;
+        muted?: boolean;
+        hover: HoverPayload;
+      }>,
+    ) => {
+      if (items.length === 0) return renderEmpty();
+      const localPadT = 24;
+      const localPlotH = H - localPadT - padB;
+      const slot = plotW / items.length;
+      const barW = Math.min(56, Math.max(24, slot * 0.44));
+      return (
+        <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} role="img" aria-label={card.title}>
+          <defs>
+            {items.map((_, i) => {
+              const x = padL + slot * i + (slot - barW) / 2;
+              return (
+                <clipPath key={i} id={`gb-vstack-clip-${i}`}>
+                  <rect x={x} y={localPadT} width={barW} height={localPlotH} rx={6.5} />
+                </clipPath>
+              );
+            })}
+          </defs>
+          {[0, 0.5, 1].map((frac, idx) => {
+            const y = localPadT + localPlotH * (1 - frac);
+            return (
+              <g key={idx}>
+                <line x1={padL} y1={y} x2={padL + plotW} y2={y} stroke="var(--divider)" strokeWidth="1" strokeDasharray={idx === 0 ? undefined : '2.5 3'} />
+                <text x={padL - 8} y={y + 3.5} textAnchor="end" fontSize="10" fill="var(--text-tertiary)">
+                  {Math.round(frac * 100)}%
+                </text>
+              </g>
+            );
+          })}
+          {items.map((it, i) => {
+            const x = padL + slot * i + (slot - barW) / 2;
+            const isHov = hoverIdx === i;
+            const baseOpacity = it.muted ? 0.6 : 1;
+            const opacity = hoverIdx === null || isHov ? baseOpacity : 0.34;
+            let bottomY = localPadT + localPlotH;
+            return (
+              <g
+                key={i}
+                style={{ cursor: 'pointer' }}
+                onMouseEnter={() => {
+                  setHoverIdx(i);
+                  onHoverChange(it.hover);
+                }}
+                onMouseLeave={() => {
+                  setHoverIdx(null);
+                  onHoverChange(null);
+                }}
+              >
+                <rect x={padL + slot * i} y={localPadT} width={slot} height={localPlotH} fill="transparent" />
+                {isHov && <rect x={x - 8} y={localPadT - 14} width={barW + 16} height={localPlotH + 14} rx={8} fill="var(--subcard)" />}
+                <rect x={x} y={localPadT} width={barW} height={localPlotH} rx={6.5} fill="var(--track)" opacity={0.7} />
+                <g clipPath={`url(#gb-vstack-clip-${i})`} opacity={opacity}>
+                  {it.segments.map((seg, sIdx) => {
+                    if (seg.pct <= 0.1) return null;
+                    const sh = (Math.max(0, Math.min(100, seg.pct)) / 100) * localPlotH;
+                    const gap = sIdx > 0 ? 1.5 : 0;
+                    const yTop = bottomY - sh;
+                    const hDraw = Math.max(1.5, sh - gap);
+                    bottomY = yTop;
+                    return (
+                      <rect
+                        key={sIdx}
+                        x={x}
+                        y={yTop}
+                        width={barW}
+                        height={hDraw}
+                        fill={seg.color}
+                        opacity={seg.opacity ?? 1}
+                      />
+                    );
+                  })}
+                </g>
+                <text x={x + barW / 2} y={localPadT - 7} textAnchor="middle" fontSize="11" fontWeight="600" fill="var(--text)">
+                  {it.topText}
+                </text>
+                <text x={x + barW / 2} y={H - 6} textAnchor="middle" fontSize="10.5" fill="var(--text-secondary)">
+                  {it.label.length > 14 ? `${it.label.slice(0, 13)}…` : it.label}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      );
+    };
+
+    const renderDumbbellRange = (
+      items: Array<{ label: string; p50: number; p90: number; rightText: string; tint: string; hover: HoverPayload }>,
+      maxValRaw: number,
+      unitSuffix: string,
+    ) => {
+      if (items.length === 0) return renderEmpty();
+      const safeMax = niceAxisMax(Math.max(1, maxValRaw), 2);
+      const localPadL = 148;
+      const localPadR = 104;
+      const localPadT = 8;
+      const localPadB = 24;
+      const localPlotW = W - localPadL - localPadR;
+      const localPlotH = H - localPadT - localPadB;
+      const rowH = Math.min(35, localPlotH / items.length);
+      const startY = localPadT + Math.max(0, (localPlotH - rowH * items.length) / 2);
+
+      return (
+        <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} role="img" aria-label={card.title}>
+          {[0, 0.5, 1].map((frac, idx) => {
+            const gx = localPadL + localPlotW * frac;
+            const val = Math.round(safeMax * frac);
+            return (
+              <g key={idx}>
+                <line
+                  x1={gx}
+                  y1={localPadT}
+                  x2={gx}
+                  y2={localPadT + localPlotH}
+                  stroke="var(--divider)"
+                  strokeWidth={idx === 0 ? 1 : 0.8}
+                  strokeDasharray={idx === 0 ? undefined : '2.5 3'}
+                />
+                <text x={gx} y={H - 6} textAnchor={idx === 0 ? 'start' : idx === 2 ? 'end' : 'middle'} fontSize="10" fill="var(--text-tertiary)">
+                  {idx === 2 && unitSuffix ? `${val}${unitSuffix}` : val}
+                </text>
+              </g>
+            );
+          })}
+          {items.map((it, idx) => {
+            const rowY = startY + idx * rowH;
+            const midY = rowY + rowH / 2;
+            const isHov = hoverIdx === idx;
+            const opacity = hoverIdx === null || isHov ? 1 : 0.35;
+            const x50 = localPadL + Math.max(0, Math.min(1, it.p50 / safeMax)) * localPlotW;
+            const hi = Math.max(it.p50, it.p90);
+            const x90 = localPadL + Math.max(0, Math.min(1, hi / safeMax)) * localPlotW;
+            return (
+              <g
+                key={idx}
+                style={{ cursor: 'pointer' }}
+                opacity={opacity}
+                onMouseEnter={() => {
+                  setHoverIdx(idx);
+                  onHoverChange(it.hover);
+                }}
+                onMouseLeave={() => {
+                  setHoverIdx(null);
+                  onHoverChange(null);
+                }}
+              >
+                <rect x={0} y={rowY + 1} width={W} height={rowH - 2} rx={8} fill={isHov ? 'var(--subcard)' : 'transparent'} />
+                <text x={6} y={midY + 4} fontSize="11.5" fontWeight="500" fill="var(--text)">
+                  {it.label.length > 18 ? `${it.label.slice(0, 17)}…` : it.label}
+                </text>
+                <rect x={localPadL} y={midY - 0.75} width={localPlotW} height={1.5} rx={0.75} fill="var(--divider)" />
+                {x90 - x50 > 2 && (
+                  <>
+                    <rect x={x50} y={midY - 3.2} width={x90 - x50} height={6.4} rx={3.2} fill="var(--card)" />
+                    <rect x={x50} y={midY - 3.2} width={x90 - x50} height={6.4} rx={3.2} fill={it.tint} opacity={0.36} />
+                    <circle cx={x90} cy={midY} r={isHov ? 5.2 : 4.4} fill="var(--card)" stroke={it.tint} strokeWidth={2} />
+                  </>
+                )}
+                <circle cx={x50} cy={midY} r={isHov ? 5.6 : 4.6} fill={it.tint} stroke="var(--card)" strokeWidth={1.4} />
+                <text x={W - 6} y={midY + 4} textAnchor="end" className="tabular" fontSize="11" fill="var(--text-secondary)">
+                  {it.rightText}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      );
+    };
+
+    const renderVelocityScatter = (
+      points: Array<{
+        shortLabel: string;
+        ttftSec: number;
+        tps: number;
+        samples: number;
+        color: string;
+        hover: HoverPayload;
+      }>,
+      fastZoneLabel: string,
+    ) => {
+      if (points.length === 0) return renderEmpty();
+      const maxTtft = niceAxisMax(Math.max(0.6, Math.max(...points.map((p) => p.ttftSec)) * 1.12), 2);
+      const maxTps = niceAxisMax(Math.max(10, Math.max(...points.map((p) => p.tps)) * 1.1), 2);
+      const maxSamples = Math.max(1, ...points.map((p) => p.samples));
+
+      const placed: Array<{ x: number; y: number; w: number; h: number }> = [];
+      const coords = points.map((pt, idx) => {
+        const px = padL + Math.max(0.03, Math.min(0.97, pt.ttftSec / maxTtft)) * plotW;
+        const py = padT + plotH - Math.max(0.08, Math.min(0.93, pt.tps / maxTps)) * plotH;
+        const r = 6.8 + 7.2 * Math.sqrt(Math.max(1, pt.samples) / maxSamples);
+        const estW = Math.min(110, pt.shortLabel.length * 6.5 + 8);
+        const estH = 14;
+        const cands = [
+          { x: px + r + 5, y: py + 3.5, anchor: 'start' as const, bx: px + r + 5, by: py - 7 },
+          { x: px - r - 5, y: py + 3.5, anchor: 'end' as const, bx: px - r - 5 - estW, by: py - 7 },
+          { x: px, y: py - r - 5, anchor: 'middle' as const, bx: px - estW / 2, by: py - r - 16 },
+          { x: px, y: py + r + 12, anchor: 'middle' as const, bx: px - estW / 2, by: py + r + 2 },
+        ];
+        let picked = cands[0];
+        for (const c of cands) {
+          const inBounds = c.bx >= padL + 2 && c.bx + estW <= padL + plotW - 2 && c.by >= padT + 2 && c.by + estH <= padT + plotH - 2;
+          const overlaps = placed.some((b) => !(c.bx + estW < b.x - 2 || c.bx > b.x + b.w + 2 || c.by + estH < b.y - 2 || c.by > b.y + b.h + 2));
+          if (inBounds && !overlaps) {
+            picked = c;
+            break;
+          }
+        }
+        placed.push({ x: picked.bx, y: picked.by, w: estW, h: estH });
+        return { ...pt, idx, px, py, r, labelX: picked.x, labelY: picked.y, labelAnchor: picked.anchor };
+      });
+
+      return (
+        <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} role="img" aria-label={card.title}>
+          <rect x={padL} y={padT} width={plotW / 2} height={plotH / 2} rx={6} fill="var(--icon-emerald)" opacity={0.06} />
+          <text x={padL + 8} y={padT + 14} fontSize="9.5" fontWeight="600" fill="var(--icon-emerald)" opacity={0.85}>
+            {fastZoneLabel}
+          </text>
+          {[0, 0.5, 1].map((frac, idx) => {
+            const y = padT + plotH * (1 - frac);
+            const x = padL + plotW * frac;
+            return (
+              <g key={idx}>
+                <line x1={padL} y1={y} x2={padL + plotW} y2={y} stroke="var(--divider)" strokeWidth="1" strokeDasharray={idx === 0 ? undefined : '2.5 3'} />
+                <text x={padL - 8} y={y + 3.5} textAnchor="end" fontSize="10" fill="var(--text-tertiary)">
+                  {Math.round(maxTps * frac)}
+                </text>
+                {idx > 0 && <line x1={x} y1={padT} x2={x} y2={padT + plotH} stroke="var(--divider)" strokeWidth="0.8" strokeDasharray="2.5 3" />}
+                <text x={x} y={H - 6} textAnchor={idx === 0 ? 'start' : idx === 2 ? 'end' : 'middle'} fontSize="10" fill="var(--text-tertiary)">
+                  {idx === 0 ? '0s' : `${(maxTtft * frac).toFixed(1)}s`}
+                </text>
+              </g>
+            );
+          })}
+          {coords.map((c) => {
+            const isHov = hoverIdx === c.idx;
+            const opacity = hoverIdx === null || isHov ? 1 : 0.28;
+            return (
+              <g
+                key={c.idx}
+                style={{ cursor: 'pointer' }}
+                opacity={opacity}
+                onMouseEnter={() => {
+                  setHoverIdx(c.idx);
+                  onHoverChange(c.hover);
+                }}
+                onMouseLeave={() => {
+                  setHoverIdx(null);
+                  onHoverChange(null);
+                }}
+              >
+                {isHov && <circle cx={c.px} cy={c.py} r={c.r + 6} fill={c.color} opacity={0.18} />}
+                <circle cx={c.px} cy={c.py} r={c.r} fill={c.color} fillOpacity={0.22} stroke={c.color} strokeWidth={isHov ? 2.2 : 1.7} />
+                <circle cx={c.px} cy={c.py} r={2.6} fill={c.color} />
+                <circle cx={c.px} cy={c.py} r={Math.max(14, c.r + 4)} fill="transparent" />
+                <text x={c.labelX} y={c.labelY} textAnchor={c.labelAnchor} fontSize="10.5" fontWeight="500" fill="var(--text)">
+                  {c.shortLabel}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      );
+    };
+
+    const renderEffortComparison = (
+      groups: Array<{
+        label: string;
+        callsText: string;
+        p50Sec: number | null;
+        p90Sec: number | null;
+        avgTps: number | null;
+        tint: string;
+        hover: HoverPayload;
+      }>,
+      deltaBadge?: string,
+    ) => {
+      if (groups.length === 0) return renderEmpty();
+      const maxLat = Math.max(0.5, ...groups.slice(0, 2).map((g) => Math.max(g.p50Sec ?? 0, g.p90Sec ?? 0)));
+      return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minHeight: 192, justifyContent: 'center' }}>
+          {deltaBadge && (
+            <div style={{ display: 'flex', justifyContent: 'center' }}>
+              <span
+                className="gb-pill tabular"
+                style={{
+                  background: 'var(--icon-indigo-bg)',
+                  color: 'var(--icon-indigo)',
+                  border: '0.5px solid var(--icon-indigo-border)',
+                  fontSize: 11,
+                  fontWeight: 600,
+                }}
+              >
+                {deltaBadge}
+              </span>
+            </div>
+          )}
+          <div style={{ display: 'grid', gridTemplateColumns: `repeat(${Math.min(2, groups.length)}, minmax(0, 1fr))`, gap: 12 }}>
+            {groups.slice(0, 2).map((g, idx) => {
+              const isHov = hoverIdx === idx;
+              const dim = hoverIdx !== null && !isHov ? 0.48 : 1;
+              const p50Pct = g.p50Sec !== null ? Math.max(5, Math.min(100, (g.p50Sec / maxLat) * 100)) : 0;
+              const p90Pct = g.p90Sec !== null ? Math.max(p50Pct, Math.min(100, (g.p90Sec / maxLat) * 100)) : p50Pct;
+              return (
+                <div
+                  key={idx}
+                  onMouseEnter={() => {
+                    setHoverIdx(idx);
+                    onHoverChange(g.hover);
+                  }}
+                  onMouseLeave={() => {
+                    setHoverIdx(null);
+                    onHoverChange(null);
+                  }}
+                  style={{
+                    padding: '13px 14px',
+                    borderRadius: 11,
+                    background: 'var(--subcard)',
+                    border: `0.75px solid ${isHov ? g.tint : 'var(--border)'}`,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10,
+                    opacity: dim,
+                    cursor: 'pointer',
+                    transition: 'opacity 120ms ease, border-color 120ms ease',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: 'var(--text)', minWidth: 0 }}>
+                      <span style={{ width: 7.5, height: 7.5, borderRadius: '50%', background: g.tint, flexShrink: 0 }} />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{g.label}</span>
+                    </span>
+                    <span className="tabular" style={{ fontSize: 10.5, color: 'var(--text-tertiary)', flexShrink: 0 }}>
+                      {g.callsText}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+                    <span className="tabular" style={{ fontSize: 22, fontWeight: 800, color: 'var(--text)', lineHeight: 1.1 }}>
+                      {g.p50Sec !== null ? `${g.p50Sec.toFixed(2)}s` : g.avgTps !== null ? g.avgTps.toFixed(1) : '—'}
+                    </span>
+                    <span style={{ fontSize: 11, color: 'var(--text-secondary)', fontWeight: 500 }}>
+                      {g.p50Sec !== null ? 'P50' : 'tok/s'}
+                    </span>
+                  </div>
+                  <div style={{ position: 'relative', height: 8, borderRadius: 999, background: 'var(--track)', overflow: 'hidden' }}>
+                    {p90Pct > p50Pct && (
+                      <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${p90Pct}%`, background: g.tint, opacity: 0.32, borderRadius: 999 }} />
+                    )}
+                    {p50Pct > 0 && (
+                      <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${p50Pct}%`, background: g.tint, opacity: 0.9, borderRadius: 999 }} />
+                    )}
+                  </div>
+                  <div className="tabular" style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-secondary)' }}>
+                    <span>{g.p90Sec !== null ? `P90 ${g.p90Sec.toFixed(2)}s` : ''}</span>
+                    <span>{g.avgTps !== null ? `${g.avgTps.toFixed(1)} tok/s` : ''}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    };
+
     const renderRadarProfile = (
       dims: Array<{ label: string; shortLabel: string; scorePct: number; valueText: string; detail: string; tint: string; hover: HoverPayload }>,
     ) => {
@@ -1030,12 +1644,11 @@ function DetailSvgChart({
             },
           };
         });
-      const avg = optNum(target.avg_implied_full_usd);
       return renderLine(
         pts,
         'var(--icon-blue)',
         fmtUsdAxis,
-        avg !== null && avg > 0 ? { value: avg, label: t('insights.ui.chart.pool_avg', { avg: fmtUsd(avg) }) } : undefined,
+        undefined,
       );
     }
 
@@ -1056,14 +1669,16 @@ function DetailSvgChart({
           { label: t('insights.ui.micro.cached_read'), usd: num(cb.cache_read_usd), color: 'var(--icon-teal)' },
         ];
         const total = Math.max(1e-6, rows.reduce((acc, r) => acc + r.usd, 0));
-        return renderHorizontalBars(
+        return renderDonutBreakdown(
+          fmtUsd(total),
+          t('insights.ui.chart.donut_total_spend'),
           rows.map((r) => {
             const share = (r.usd / total) * 100;
             return {
               label: r.label,
               sharePct: share,
               rightText: `${fmtUsd(r.usd)} · ${share.toFixed(1)}%`,
-              tint: r.color,
+              color: r.color,
               hover: {
                 primaryValue: fmtUsd(r.usd),
                 secondaryPill: `${share.toFixed(1)}%`,
@@ -1071,10 +1686,10 @@ function DetailSvgChart({
               },
             };
           }),
+          false,
         );
       }
       if (subTabId === 'save_rate') {
-        const savePct = num(detail.cache_save_pct);
         const pts = buckets.map((b) => {
           const usd = num(b.usd);
           const saved = num(b.cache_saved_usd);
@@ -1094,7 +1709,7 @@ function DetailSvgChart({
           pts,
           'var(--icon-emerald)',
           (v) => `${Math.round(v)}%`,
-          savePct > 0 ? { value: savePct, label: `${t('insights.ui.chart.save_rate')} ${savePct.toFixed(1)}%` } : undefined,
+          undefined,
           undefined,
           true,
         );
@@ -1164,54 +1779,74 @@ function DetailSvgChart({
         return renderStackedArea(labels, seriesList, hovers);
       }
 
-      const models = arr(detail.top_models).slice(0, 5);
-      const deepPct = optNum(detail.deep_thinking_share_pct);
-      const handoffs = Array.isArray(detail.handoff_pairs) ? (detail.handoff_pairs as ModelHandoffPair[]).slice(0, 2) : [];
-      return (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {renderHorizontalBars(
-            models.map((m, idx) => {
-              const name = str(m.display_name || m.model);
-              const share = num(m.share_pct);
-              const reqs = num(m.requests);
-              const usd = num(m.usd);
-              const avgTok = reqs > 0 ? num(m.tokens) / reqs : 0;
+      if (subTabId === 'model_handoff') {
+        const models = arr(detail.top_models).slice(0, 5);
+        const colorByModel = new Map<string, string>();
+        models.forEach((m, idx) => {
+          const c = CHART_PALETTE[idx % (CHART_PALETTE.length - 1)];
+          const mk = str(m.model);
+          const dn = str(m.display_name);
+          if (mk) colorByModel.set(mk, c);
+          if (dn) colorByModel.set(dn, c);
+        });
+        const handoffs = Array.isArray(detail.handoff_pairs) ? (detail.handoff_pairs as ModelHandoffPair[]).slice(0, 4) : [];
+        return renderHandoffFlow(
+          handoffs
+            .filter((h) => h.count > 0)
+            .map((h) => {
+              const fName = h.from_display_name || h.from_model;
+              const tName = h.to_display_name || h.to_model;
+              const fColor = colorByModel.get(h.from_model) ?? colorByModel.get(fName) ?? 'var(--icon-indigo)';
+              const tColor = colorByModel.get(h.to_model) ?? colorByModel.get(tName) ?? 'var(--icon-emerald)';
+              const sharePct = num(h.share_pct);
               return {
-                label: name,
-                sharePct: share,
-                rightText: `${share.toFixed(1)}% · ${t('insights.ui.chart.calls_unit', { count: reqs })}`,
-                tint: CHART_PALETTE[idx % (CHART_PALETTE.length - 1)],
+                fromName: fName,
+                toName: tName,
+                fromColor: fColor,
+                toColor: tColor,
+                count: h.count,
+                sharePct,
                 hover: {
-                  primaryValue: `${share.toFixed(1)}%`,
-                  secondaryPill: name,
-                  contextLine: `${t('insights.ui.chart.calls_unit', { count: reqs })} · ${fmtTokens(avgTok)}/call${usd > 0 ? ` · ${fmtUsd(usd)}` : ''}`,
+                  primaryValue: `${h.count}×`,
+                  secondaryPill: sharePct > 0.5 ? t('insights.ui.chart.handoff_share', { pct: Math.round(sharePct) }) : undefined,
+                  contextLine: `${fName} → ${tName} · ${t('insights.ui.chart.handoff_count', { count: h.count })}`,
                 },
               };
             }),
-            undefined,
-            deepPct !== null
-              ? {
-                  leftLabel: `${t('insights.ui.chart.deep_effort')} ${Math.round(deepPct)}%`,
-                  rightLabel: `${t('insights.ui.chart.standard_effort')} ${Math.round(Math.max(0, 100 - deepPct))}%`,
-                  leftPct: deepPct,
-                }
-              : undefined,
-          )}
-          {handoffs.length > 0 && (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '2px 8px 0', flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                {t('insights.ui.chart.handoff_heading')}
-              </span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                {handoffs.map((h, i) => (
-                  <span key={i} className="gb-pill tabular" style={{ background: 'var(--subcard)', border: '0.5px solid var(--border)', color: 'var(--text)' }}>
-                    {h.from_display_name} → {h.to_display_name} · {h.count}×
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
+        );
+      }
+
+      const models = arr(detail.top_models).slice(0, 5);
+      const topShare = models.length > 0 ? `${Math.round(num(models[0].share_pct))}%` : '—';
+      return renderDonutBreakdown(
+        topShare,
+        t('insights.ui.chart.donut_top_share'),
+        models.map((m, idx) => {
+          const name = str(m.display_name || m.model);
+          const share = num(m.share_pct);
+          const reqs = num(m.requests);
+          const usd = num(m.usd);
+          const deepPct = optNum(m.deep_thinking_share_pct);
+          const role = str(m.role_label).trim();
+          const ctxParts = [
+            t('insights.ui.chart.calls_unit', { count: reqs }),
+            deepPct !== null ? `${t('insights.ui.chart.deep_effort')} ${Math.round(deepPct)}%` : '',
+            role,
+            usd > 0 ? fmtUsd(usd) : '',
+          ].filter(Boolean);
+          return {
+            label: name,
+            sharePct: share,
+            rightText: `${share.toFixed(1)}% · ${t('insights.ui.chart.calls_unit', { count: reqs })}`,
+            color: CHART_PALETTE[idx % (CHART_PALETTE.length - 1)],
+            hover: {
+              primaryValue: `${share.toFixed(1)}%`,
+              secondaryPill: name,
+              contextLine: ctxParts.join(' · '),
+            },
+          };
+        }),
+        true,
       );
     }
 
@@ -1219,34 +1854,39 @@ function DetailSvgChart({
     if (card.id === 'cache_hit') {
       if (subTabId === 'model_compare') {
         const models = arr(detail.by_model).slice(0, 5);
-        return renderHorizontalBars(
+        const cLbl = t('insights.ui.micro.cached_read');
+        const wLbl = t('insights.ui.micro.cache_write');
+        const uLbl = t('insights.ui.micro.uncached_input');
+        return renderVerticalStackedColumns(
           models.map((m) => {
-            const name = str(m.display_name || m.model);
+            const fullName = str(m.display_name || m.model);
+            const shortName = str(m.short_name) || fullName;
             const rate = Math.max(0, Math.min(100, num(m.hit_rate_pct)));
             const writePct = Math.max(0, Math.min(100 - rate, num(m.write_share_pct)));
-            const cached = num(m.cached_tokens);
+            const uncachedPct = Math.max(0, Math.min(100 - rate - writePct, num(m.uncached_share_pct)));
             const reqs = num(m.requests);
+            const lowSample = Boolean(m.low_sample);
+            const hasThree = writePct > 0.05 || uncachedPct > 0.05;
+            const segs = hasThree
+              ? [
+                  { pct: rate, color: 'var(--icon-teal)' },
+                  { pct: writePct, color: 'var(--icon-amber)', opacity: 0.85 },
+                  { pct: uncachedPct, color: 'var(--icon-slate)', opacity: 0.42 },
+                ]
+              : [{ pct: rate, color: 'var(--icon-teal)' }];
+            const reqPart = reqs > 0 ? t('insights.ui.chart.calls_unit', { count: reqs }) : '';
+            const ctxParts = hasThree
+              ? [`${cLbl} ${Math.round(rate)}%`, `${wLbl} ${Math.round(writePct)}%`, `${uLbl} ${Math.round(uncachedPct)}%`, reqPart]
+              : [fullName, reqPart];
             return {
-              label: name,
-              sharePct: rate,
-              rightText: `${rate.toFixed(1)}%`,
-              tint: 'var(--icon-teal)',
-              segments:
-                writePct > 0
-                  ? [
-                      { pct: rate, color: 'var(--icon-teal)' },
-                      { pct: writePct, color: 'var(--icon-amber)', opacity: 0.55 },
-                    ]
-                  : undefined,
+              label: shortName,
+              topText: `${rate.toFixed(1)}%`,
+              segments: segs,
+              muted: lowSample,
               hover: {
                 primaryValue: `${rate.toFixed(1)}%`,
-                secondaryPill: name,
-                contextLine: [
-                  cached > 0 ? fmtTokens(cached) : '',
-                  reqs > 0 ? t('insights.ui.chart.calls_unit', { count: reqs }) : '',
-                ]
-                  .filter(Boolean)
-                  .join(' · '),
+                secondaryPill: fullName,
+                contextLine: ctxParts.filter(Boolean).join(' · '),
               },
             };
           }),
@@ -1534,77 +2174,115 @@ function DetailSvgChart({
     if (card.id === 'token_velocity') {
       const customEmpty = card.summary_line || emptyLabel;
       if (subTabId === 'model_speed') {
-        const models = arr(detail.by_model).filter((m) => optNum(m.avg_tps) !== null).slice(0, 5);
-        if (models.length === 0) return renderEmpty(customEmpty);
-        const maxTps = Math.max(1, ...models.map((m) => num(m.avg_tps)));
-        const alphas = [100, 78, 60, 46, 36];
-        return renderHorizontalBars(
-          models.map((m, idx) => {
-            const name = str(m.display_name || m.model);
-            const tps = num(m.avg_tps);
+        const models = arr(detail.by_model).slice(0, 6);
+        const scatterPalette = [
+          'var(--icon-amber)',
+          'var(--icon-blue)',
+          'var(--icon-emerald)',
+          'var(--icon-indigo)',
+          'var(--icon-purple)',
+          'var(--icon-teal)',
+        ];
+        const scatterPts = models
+          .map((m, idx) => {
+            const tps = optNum(m.avg_tps);
             const ttft = optNum(m.median_ttft_sec);
+            if (tps === null || ttft === null || tps <= 0 || ttft <= 0) return null;
+            const fullName = str(m.display_name || m.model);
+            const shortName = str(m.short_name) || fullName;
             const p90 = optNum(m.p90_ttft_sec);
-            const pct = alphas[Math.min(idx, alphas.length - 1)];
+            const samples = Math.max(1, num(m.sample_count, 1));
             return {
-              label: name,
-              sharePct: (tps / maxTps) * 100,
-              rightText: ttft !== null ? `${tps.toFixed(1)} tok/s · P50 ${ttft.toFixed(2)}s` : `${tps.toFixed(1)} tok/s`,
-              tint: `color-mix(in srgb, var(--icon-amber) ${pct}%, transparent)`,
+              shortLabel: shortName,
+              ttftSec: ttft,
+              tps,
+              samples,
+              color: scatterPalette[idx % scatterPalette.length],
               hover: {
                 primaryValue: tps.toFixed(1),
                 secondaryPill: 'tok/s',
                 contextLine: [
-                  name,
-                  ttft !== null ? `${t('insights.ui.chart.ttft_median')} ${ttft.toFixed(2)}s` : '',
+                  fullName,
+                  `${t('insights.ui.chart.ttft_median')} ${ttft.toFixed(2)}s`,
                   p90 !== null ? `${t('insights.ui.chart.ttft_p90')} ${p90.toFixed(2)}s` : '',
+                  t('insights.ui.chart.calls_unit', { count: samples }),
                 ]
                   .filter(Boolean)
                   .join(' · '),
               },
             };
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null);
+
+        if (scatterPts.length >= 2) {
+          return renderVelocityScatter(scatterPts, t('insights.ui.chart.fast_zone'));
+        }
+        const barModels = models.filter((m) => optNum(m.avg_tps) !== null && num(m.avg_tps) > 0).slice(0, 5);
+        if (barModels.length === 0) return renderEmpty(customEmpty);
+        return renderBars(
+          barModels.map((m) => {
+            const fullName = str(m.display_name || m.model);
+            const shortName = str(m.short_name) || fullName;
+            const tps = num(m.avg_tps);
+            const ttft = optNum(m.median_ttft_sec);
+            return {
+              label: shortName,
+              value: tps,
+              hover: {
+                primaryValue: tps.toFixed(1),
+                secondaryPill: 'tok/s',
+                contextLine: [fullName, ttft !== null ? `${t('insights.ui.chart.ttft_median')} ${ttft.toFixed(2)}s` : ''].filter(Boolean).join(' · '),
+              },
+            };
           }),
+          'var(--icon-amber)',
+          (v) => String(Math.round(v)),
         );
       }
 
       if (subTabId === 'effort_tax') {
-        const efforts = arr(detail.by_effort).filter(
-          (e) => optNum(e.median_ttft_sec) !== null || optNum(e.avg_tps) !== null,
-        );
+        const efforts = arr(detail.by_effort)
+          .filter((e) => optNum(e.median_ttft_sec) !== null || optNum(e.avg_tps) !== null)
+          .sort((a, b) => (str(a.group) === 'standard' ? 0 : 1) - (str(b.group) === 'standard' ? 0 : 1));
         if (efforts.length === 0) return renderEmpty(customEmpty);
-        const maxTtft = Math.max(0.1, ...efforts.map((e) => Math.max(num(e.median_ttft_sec), num(e.p90_ttft_sec))));
-        return renderHorizontalBars(
-          efforts.map((e) => {
-            const isDeep = str(e.group) === 'deep';
-            const label = isDeep ? t('insights.ui.chart.deep_effort') : t('insights.ui.chart.standard_effort');
-            const p50 = optNum(e.median_ttft_sec);
-            const p90 = optNum(e.p90_ttft_sec);
-            const tps = optNum(e.avg_tps);
-            const primaryMetric = p50 ?? 0;
-            return {
-              label,
-              sharePct: p50 !== null ? (primaryMetric / maxTtft) * 100 : 10,
-              rightText: [
+        let stdP50: number | null = null;
+        let deepP50: number | null = null;
+        const groups = efforts.map((e) => {
+          const isDeep = str(e.group) === 'deep';
+          const label = isDeep ? t('insights.ui.chart.deep_effort') : t('insights.ui.chart.standard_effort');
+          const p50 = optNum(e.median_ttft_sec);
+          const p90 = optNum(e.p90_ttft_sec);
+          const tps = optNum(e.avg_tps);
+          const reqs = num(e.requests);
+          if (isDeep) deepP50 = p50;
+          else stdP50 = p50;
+          const callsText = t('insights.ui.chart.calls_unit', { count: reqs });
+          return {
+            label,
+            callsText,
+            p50Sec: p50,
+            p90Sec: p90,
+            avgTps: tps,
+            tint: isDeep ? 'var(--icon-indigo)' : 'var(--icon-blue)',
+            hover: {
+              primaryValue: p50 !== null ? `${p50.toFixed(2)}s` : tps !== null ? `${tps.toFixed(1)} tok/s` : '—',
+              secondaryPill: label,
+              contextLine: [
+                callsText,
                 p50 !== null ? `P50 ${p50.toFixed(2)}s` : '',
                 p90 !== null ? `P90 ${p90.toFixed(2)}s` : '',
                 tps !== null ? `${tps.toFixed(1)} tok/s` : '',
               ]
                 .filter(Boolean)
                 .join(' · '),
-              tint: isDeep ? 'var(--icon-purple)' : 'var(--icon-blue)',
-              hover: {
-                primaryValue: p50 !== null ? `${p50.toFixed(2)}s` : tps !== null ? `${tps.toFixed(1)} tok/s` : '—',
-                secondaryPill: label,
-                contextLine: [
-                  t('insights.ui.chart.calls_unit', { count: num(e.requests) }),
-                  p90 !== null ? `${t('insights.ui.chart.ttft_p90')} ${p90.toFixed(2)}s` : '',
-                  tps !== null ? `${tps.toFixed(1)} tok/s` : '',
-                ]
-                  .filter(Boolean)
-                  .join(' · '),
-              },
-            };
-          }),
-        );
+            },
+          };
+        });
+        const deltaBadge =
+          stdP50 !== null && deepP50 !== null && deepP50 > stdP50 && stdP50 > 0.01
+            ? `${t('insights.ui.chart.effort_tax_delta', { sec: (deepP50 - stdP50).toFixed(2) })} · ${t('insights.ui.chart.effort_tax_ratio', { ratio: (deepP50 / stdP50).toFixed(1) })}`
+            : undefined;
+        return renderEffortComparison(groups, deltaBadge);
       }
 
       const isTtft = subTabId === 'ttft_trend';
@@ -1627,19 +2305,11 @@ function DetailSvgChart({
               : `${item.rawLabel} · ${t('insights.ui.chart.throughput_tps')}`,
           },
         }));
-      const avgTps = optNum(detail.avg_tps);
-      const medTtft = optNum(detail.median_ttft_sec);
       return renderLine(
         pts,
         isTtft ? 'var(--icon-amber)' : 'var(--icon-blue)',
         (v) => (isTtft ? `${v.toFixed(1)}s` : `${Math.round(v)}`),
-        isTtft
-          ? medTtft !== null && medTtft > 0
-            ? { value: medTtft, label: `${t('insights.ui.chart.ttft_median')} ${medTtft.toFixed(2)}s` }
-            : undefined
-          : avgTps !== null && avgTps > 0
-          ? { value: avgTps, label: t('insights.ui.chart.pool_avg', { avg: `${avgTps.toFixed(1)}` }) }
-          : undefined,
+        undefined,
         undefined,
         false,
         0,
@@ -1652,26 +2322,33 @@ function DetailSvgChart({
       if (subTabId === 'depth_by_model') {
         const models = arr(detail.by_model).slice(0, 5);
         if (models.length === 0) return renderEmpty();
-        const maxMed = Math.max(1, ...models.map((m) => Math.max(num(m.median_turns), num(m.avg_turns))));
-        const ramp = [96, 78, 62, 48, 36];
-        return renderHorizontalBars(
-          models.map((m, idx) => {
+        const maxP90 = Math.max(1, ...models.map((m) => Math.max(num(m.p90_turns), num(m.median_turns), num(m.avg_turns))));
+        const stepSuffix = t('insights.ui.chart.steps_unit', { count: 0 }).includes('step') ? '' : '步';
+        return renderDumbbellRange(
+          models.map((m) => {
             const name = str(m.display_name || m.model);
             const med = num(m.median_turns, num(m.avg_turns));
-            const p90 = num(m.p90_turns);
+            const p90 = Math.max(med, num(m.p90_turns));
             const sess = num(m.sessions);
+            const rightText =
+              p90 > med + 0.4
+                ? `P50 ${Math.round(med)} · P90 ${Math.round(p90)}`
+                : t('insights.ui.chart.steps_unit', { count: med });
             return {
               label: name,
-              sharePct: (med / maxMed) * 100,
-              rightText: `${t('insights.ui.chart.steps_unit', { count: med })} · ${t('insights.ui.chart.sessions_unit', { count: sess })}`,
-              tint: `color-mix(in srgb, var(--icon-purple) ${ramp[idx % ramp.length]}%, transparent)`,
+              p50: med,
+              p90,
+              rightText,
+              tint: 'var(--icon-purple)',
               hover: {
                 primaryValue: t('insights.ui.chart.steps_unit', { count: med }),
-                secondaryPill: name,
-                contextLine: `${t('insights.ui.chart.sessions_unit', { count: sess })}${p90 > 0 ? ` · P90 ${t('insights.ui.chart.steps_unit', { count: p90 })}` : ''}`,
+                secondaryPill: t('insights.ui.chart.sessions_unit', { count: sess }),
+                contextLine: `${name} · P50 ${Math.round(med)} · P90 ${t('insights.ui.chart.steps_unit', { count: Math.round(p90) })}`,
               },
             };
           }),
+          maxP90,
+          stepSuffix,
         );
       }
 
@@ -1769,16 +2446,16 @@ export function InsightDetailModal({
     if (card.id === 'quota_value') {
       const series = arr(detail.series);
       if (series.length > 1) {
-        const names = series.map((s) => `${str(s.pool_display_name, 'Pool')} · ${str(s.window_kind)}`);
-        const hasDup = new Set(names).size < names.length;
+        const distinctTiers = new Set(series.map((s) => str(s.subscription_tier).trim().toUpperCase()).filter(Boolean));
+        const showTier = distinctTiers.size > 1;
         return series.map((s, idx) => {
           const tier = str(s.subscription_tier).trim();
           const pool = str(s.pool_display_name, 'Pool');
-          const win = str(s.window_kind);
-          const label = tier && (hasDup || tier.toUpperCase() !== 'FREE')
-            ? `${tier} · ${pool} · ${win}`
-            : `${pool} · ${win}`;
-          const id = str(s.series_id) || `${str(s.pool_key, 'pool')}-${win}-${tier || 'std'}-${idx}`;
+          const rawWin = str(s.window_kind).trim();
+          const win = rawWin.toLowerCase() === 'weekly' ? (locale === 'en' ? 'Weekly' : '周') : rawWin;
+          const base = win ? `${pool} · ${win}` : pool;
+          const label = showTier && tier ? `${base} ${tier}` : base;
+          const id = str(s.series_id) || `${str(s.pool_key, 'pool')}-${rawWin}-${tier || 'std'}-${idx}`;
           return { id, label };
         });
       }
@@ -1786,18 +2463,24 @@ export function InsightDetailModal({
     }
     if (card.id === 'compute_value') {
       const cb = detail.cost_breakdown as ComputeCostBreakdown | undefined;
-      const tabs: SubTabSpec[] = [{ id: 'bill_compare', label: t('insights.ui.sub.bill_compare') }];
+      const tabs: SubTabSpec[] = [
+        { id: 'bill_compare', label: t('insights.ui.sub.bill_compare') },
+        { id: 'save_rate', label: t('insights.ui.sub.save_rate') },
+      ];
       if (cb?.has_breakdown) {
         tabs.push({ id: 'cost_breakdown', label: t('insights.ui.sub.cost_breakdown') });
       }
-      tabs.push({ id: 'save_rate', label: t('insights.ui.sub.save_rate') });
       return tabs;
     }
     if (card.id === 'model_mix') {
-      return [
+      const tabs: SubTabSpec[] = [
         { id: 'evolution', label: t('insights.ui.sub.evolution') },
-        { id: 'models_and_effort', label: t('insights.ui.sub.models_and_effort') },
+        { id: 'model_share', label: t('insights.ui.sub.model_share') },
       ];
+      if (arr(detail.handoff_pairs).length > 0) {
+        tabs.push({ id: 'model_handoff', label: t('insights.ui.sub.model_handoff') });
+      }
+      return tabs;
     }
     if (card.id === 'cache_hit') {
       const tabs: SubTabSpec[] = [
@@ -1956,13 +2639,7 @@ export function InsightDetailModal({
         return {
           primary: card.headline_value || '—',
           pill: card.headline_unit || '',
-          legend: '',
-          legendItems: [
-            { label: t('insights.ui.micro.output_tokens'), color: 'var(--icon-indigo)' },
-            { label: t('insights.ui.micro.uncached_input'), color: 'var(--icon-blue)' },
-            { label: t('insights.ui.micro.cache_write'), color: 'var(--icon-amber)' },
-            { label: t('insights.ui.micro.cached_read'), color: 'var(--icon-teal)' },
-          ],
+          legend: t('insights.ui.chart.cost_anatomy_hint'),
         };
       }
       const pill =
@@ -2008,6 +2685,13 @@ export function InsightDetailModal({
           legendItems: items,
         };
       }
+      if (activeSubTabId === 'model_handoff') {
+        return {
+          primary: card.headline_value || '—',
+          pill: card.headline_unit || '',
+          legend: t('insights.ui.chart.handoff_heading'),
+        };
+      }
       return {
         primary: card.headline_value || '—',
         pill: card.headline_unit || '',
@@ -2024,6 +2708,7 @@ export function InsightDetailModal({
           legendItems: [
             { label: t('insights.ui.micro.cached_read'), color: 'var(--icon-teal)' },
             { label: t('insights.ui.micro.cache_write'), color: 'var(--icon-amber)' },
+            { label: t('insights.ui.micro.uncached_input'), color: 'var(--icon-slate)' },
           ],
         };
       }
@@ -2062,8 +2747,15 @@ export function InsightDetailModal({
           legend: '',
           legendItems: [
             { label: t('insights.ui.chart.standard_effort'), color: 'var(--icon-blue)' },
-            { label: t('insights.ui.chart.deep_effort'), color: 'var(--icon-purple)' },
+            { label: t('insights.ui.chart.deep_effort'), color: 'var(--icon-indigo)' },
           ],
+        };
+      }
+      if (activeSubTabId === 'model_speed') {
+        return {
+          primary: card.headline_value || '—',
+          pill: card.headline_unit || '',
+          legend: t('insights.ui.chart.velocity_scatter_hint'),
         };
       }
       return {
@@ -2096,16 +2788,24 @@ export function InsightDetailModal({
     }
 
     if (card.id === 'session_depth') {
+      if (activeSubTabId === 'depth_by_model') {
+        return {
+          primary: card.headline_value || '—',
+          pill: card.headline_unit || '',
+          legend: '',
+          legendItems: [
+            { label: t('insights.ui.chart.deep_range_p50'), color: 'var(--icon-purple)' },
+            { label: t('insights.ui.chart.deep_range_p90'), color: 'var(--icon-purple)', hollow: true },
+          ],
+        };
+      }
       return {
         primary: card.headline_value || '—',
         pill: card.headline_unit || '',
         legend: '',
         legendItems: [
           {
-            label:
-              activeSubTabId === 'depth_by_model'
-                ? t('insights.ui.sub.depth_by_model')
-                : t('insights.ui.sub.depth_distribution'),
+            label: t('insights.ui.sub.depth_distribution'),
             color: 'var(--icon-purple)',
           },
         ],
@@ -2150,11 +2850,6 @@ export function InsightDetailModal({
     if (!card || card.id !== 'dev_profile') return [];
     const raw = card.data?.highlights;
     return Array.isArray(raw) ? (raw as DevProfileHighlight[]).slice(0, 3) : [];
-  }, [card]);
-  const profileModifiers = useMemo<DevProfileModifier[]>(() => {
-    if (!card || card.id !== 'dev_profile') return [];
-    const raw = card.data?.modifiers;
-    return Array.isArray(raw) ? (raw as DevProfileModifier[]).slice(0, 4) : [];
   }, [card]);
 
   const handleExport = async (kind: 'png' | 'pdf' | 'copy') => {
@@ -2389,47 +3084,82 @@ export function InsightDetailModal({
               gap: 12,
             }}
           >
-            <div className="gb-card" style={{ padding: '15px 16px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div
+              className="gb-card"
+              style={{
+                padding: '15px 16px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+                flex: 1,
+                justifyContent: 'space-between',
+              }}
+            >
               {/* Hero KPI + .gb-segmented sub-view tabs */}
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                  <span className="tabular" style={{ fontSize: card.id === 'dev_profile' ? 23 : 27, fontWeight: 800, lineHeight: 1.1 }}>
-                    {activePrimary}
-                  </span>
-                  {activePill && (
-                    <span
-                      className="gb-pill tabular"
-                      style={{
-                        background: cardTone.bg,
-                        color: cardTone.color,
-                        border: `0.5px solid ${cardTone.border}`,
-                        fontSize: 11.5,
-                        fontWeight: 600,
-                      }}
-                    >
-                      {activePill}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flexShrink: 0 }}>
+                    <span className="tabular" style={{ fontSize: card.id === 'dev_profile' ? 23 : 27, fontWeight: 800, lineHeight: 1.1, whiteSpace: 'nowrap' }}>
+                      {activePrimary}
                     </span>
+                    {activePill && (
+                      <span
+                        className="gb-pill tabular"
+                        style={{
+                          background: cardTone.bg,
+                          color: cardTone.color,
+                          border: `0.5px solid ${cardTone.border}`,
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                        }}
+                      >
+                        {activePill}
+                      </span>
+                    )}
+                  </div>
+
+                  {subTabs.length > 0 && !(card.id === 'quota_value' && subTabs.length > 2) && (
+                    <div className="gb-segmented" role="tablist">
+                      {subTabs.map((tab, idx) => {
+                        const active = safeSubMode === idx;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            className={`gb-segmented-btn${active ? ' active' : ''}`}
+                            onClick={() => setSubMode(idx)}
+                            style={{ height: 22, padding: '0 9px', fontSize: 11.5, flex: '0 0 auto' }}
+                          >
+                            {tab.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
 
-                {subTabs.length > 0 && (
-                  <div className="gb-segmented" role="tablist">
-                    {subTabs.map((tab, idx) => {
-                      const active = safeSubMode === idx;
-                      return (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={active}
-                          className={`gb-segmented-btn${active ? ' active' : ''}`}
-                          onClick={() => setSubMode(idx)}
-                          style={{ height: 22, padding: '0 9px', fontSize: 11.5, flex: '0 0 auto' }}
-                        >
-                          {tab.label}
-                        </button>
-                      );
-                    })}
+                {card.id === 'quota_value' && subTabs.length > 2 && (
+                  <div style={{ display: 'flex', alignItems: 'center' }}>
+                    <div className="gb-segmented" role="tablist">
+                      {subTabs.map((tab, idx) => {
+                        const active = safeSubMode === idx;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            className={`gb-segmented-btn${active ? ' active' : ''}`}
+                            onClick={() => setSubMode(idx)}
+                            style={{ height: 22, padding: '0 9px', fontSize: 11.5, flex: '0 0 auto' }}
+                          >
+                            {tab.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>
@@ -2521,13 +3251,23 @@ export function InsightDetailModal({
                     padding: '2px 2px',
                     display: 'flex',
                     alignItems: 'center',
-                    gap: 6,
+                    gap: 7,
                     fontSize: 12,
                     lineHeight: 1.4,
                     color: 'var(--text-secondary)',
                   }}
                 >
-                  <Sparkles size={13} style={{ color: cardTone.color, flexShrink: 0 }} />
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 5,
+                      height: 5,
+                      borderRadius: '50%',
+                      background: cardTone.color,
+                      opacity: 0.72,
+                      flexShrink: 0,
+                    }}
+                  />
                   <div
                     style={{
                       minWidth: 0,
@@ -2553,78 +3293,51 @@ export function InsightDetailModal({
                 </div>
               )}
 
-              {/* dev_profile: Context Modifiers + 3-Column Highlights Strip */}
-              {card.id === 'dev_profile' && profileModifiers.length > 0 && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)', marginRight: 2 }}>
-                    {t('insights.ui.chart.modifiers_heading')}
-                  </span>
-                  {profileModifiers.map((m) => (
-                    <span
-                      key={m.id}
-                      title={m.detail}
-                      className="gb-pill"
-                      style={{
-                        background: cardTone.bg,
-                        color: cardTone.color,
-                        border: `0.5px solid ${cardTone.border}`,
-                      }}
-                    >
-                      {m.label}
-                    </span>
-                  ))}
-                </div>
-              )}
-
+              {/* dev_profile: 3-Column Highlights Strip (aligned with other detail sheets) */}
               {card.id === 'dev_profile' && profileHighlights.length > 0 && (
                 <>
                   <div className="gb-divider" />
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                      {t('insights.ui.chart.highlights_heading')}
-                    </div>
-                    <div
-                      data-testid="dev-profile-highlights"
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: `repeat(${Math.min(3, profileHighlights.length)}, minmax(0, 1fr))`,
-                        gap: 0,
-                      }}
-                    >
-                      {profileHighlights.map((h, idx) => (
-                        <div
-                          key={h.id || idx}
-                          style={{
-                            position: 'relative',
-                            paddingLeft: idx === 0 ? 0 : 14,
-                            paddingRight: idx === profileHighlights.length - 1 ? 0 : 14,
-                            minWidth: 0,
-                          }}
-                        >
-                          {idx > 0 && (
-                            <span
-                              aria-hidden="true"
-                              style={{
-                                position: 'absolute',
-                                left: 0,
-                                top: 4,
-                                bottom: 4,
-                                width: 1,
-                                background: 'var(--divider)',
-                                opacity: 0.6,
-                              }}
-                            />
-                          )}
-                          <div style={{ fontSize: 11, color: 'var(--text-secondary)', fontWeight: 500 }}>{h.label}</div>
-                          <div className="tabular" style={{ fontSize: 15.5, fontWeight: 700, marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {h.value}
-                          </div>
-                          <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {h.detail}
-                          </div>
+                  <div
+                    data-testid="dev-profile-highlights"
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: `repeat(${Math.min(3, profileHighlights.length)}, minmax(0, 1fr))`,
+                      gap: 0,
+                    }}
+                  >
+                    {profileHighlights.map((h, idx) => (
+                      <div
+                        key={h.id || idx}
+                        style={{
+                          position: 'relative',
+                          paddingLeft: idx === 0 ? 0 : 14,
+                          paddingRight: idx === profileHighlights.length - 1 ? 0 : 14,
+                          minWidth: 0,
+                        }}
+                      >
+                        {idx > 0 && (
+                          <span
+                            aria-hidden="true"
+                            style={{
+                              position: 'absolute',
+                              left: 0,
+                              top: 4,
+                              bottom: 4,
+                              width: 1,
+                              background: 'var(--divider)',
+                              opacity: 0.6,
+                            }}
+                          />
+                        )}
+                        <div style={{ fontSize: 11, color: 'var(--text-secondary)', fontWeight: 500 }}>{h.label}</div>
+                        <div className="tabular" style={{ fontSize: 15.5, fontWeight: 700, marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {h.value}
                         </div>
-                      ))}
-                    </div>
+                        <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {h.detail}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </>
               )}

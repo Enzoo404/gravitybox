@@ -38,6 +38,62 @@ final class InsightDetailChartCanvasView: NSView {
         let hover: InsightChartHoverPayload
     }
 
+    struct DonutSliceItem {
+        let label: String
+        let sharePct: Double
+        let rightText: String
+        let detail: String
+        let color: NSColor
+        let hover: InsightChartHoverPayload
+    }
+
+    struct HandoffFlowItem {
+        let fromName: String
+        let toName: String
+        let fromColor: NSColor
+        let toColor: NSColor
+        let count: Int
+        let sharePct: Double
+        let hover: InsightChartHoverPayload
+    }
+
+    struct VerticalStackedColumnItem {
+        let label: String
+        let topText: String
+        let segments: [(pct: Double, color: NSColor)]
+        let muted: Bool
+        let hover: InsightChartHoverPayload
+    }
+
+    struct DumbbellRangeItem {
+        let label: String
+        let p50: Double
+        let p90: Double
+        let rightText: String
+        let tint: NSColor
+        let hover: InsightChartHoverPayload
+    }
+
+    struct VelocityScatterPoint {
+        let shortLabel: String
+        let fullLabel: String
+        let ttftSec: Double
+        let tps: Double
+        let samples: Int
+        let color: NSColor
+        let hover: InsightChartHoverPayload
+    }
+
+    struct EffortComparisonGroup {
+        let label: String
+        let callsText: String
+        let p50Sec: Double?
+        let p90Sec: Double?
+        let avgTps: Double?
+        let tint: NSColor
+        let hover: InsightChartHoverPayload
+    }
+
     enum Mode {
         case line(
             points: [(label: String, value: Double, rough: Bool, hover: InsightChartHoverPayload)],
@@ -76,6 +132,30 @@ final class InsightDetailChartCanvasView: NSView {
         case stackedHorizontalBars(
             items: [StackedHorizontalItem],
             verticalRefPct: (Double, String)?
+        )
+        case donutBreakdown(
+            centerValue: String,
+            centerLabel: String,
+            items: [DonutSliceItem],
+            showOtherSlice: Bool
+        )
+        case handoffFlow(items: [HandoffFlowItem])
+        case verticalStackedColumns(
+            items: [VerticalStackedColumnItem],
+            refPct: (Double, String)?
+        )
+        case dumbbellRange(
+            items: [DumbbellRangeItem],
+            maxAxisValue: Double,
+            unitSuffix: String
+        )
+        case velocityScatter(
+            points: [VelocityScatterPoint],
+            fastZoneLabel: String
+        )
+        case effortComparison(
+            groups: [EffortComparisonGroup],
+            deltaBadge: String?
         )
         case heatmap(matrix: [[Int]], tint: NSColor)
         case activityCalendar(days: [(date: String, requests: Int, tokens: Double)], tint: NSColor)
@@ -875,6 +955,631 @@ final class InsightDetailChartCanvasView: NSView {
                 drawVerticalRefLine(padX: padX, barW: barW, topReserve: topReserve, footerReserve: footerReserve, rowCount: items.count, rowH: rowH, refPct: refPct, refLabel: refLabel)
             }
 
+        case .donutBreakdown(let centerValue, let centerLabel, let items, let showOtherSlice):
+            guard !items.isEmpty else { return }
+            let leftW = min(236, bounds.width * 0.37)
+            let cx = leftW * 0.48
+            let cy = bounds.height * 0.50
+            let outerR = max(36, min(leftW * 0.41, bounds.height * 0.43))
+            let ringWidth = max(13, min(19, outerR * 0.29))
+            let midR = outerR - ringWidth / 2
+            let activeItemIdx: Int? = hoveredIndex.map { $0 % items.count }
+
+            // Background track ring
+            let bgRing = NSBezierPath()
+            bgRing.appendArc(withCenter: NSPoint(x: cx, y: cy), radius: midR, startAngle: 0, endAngle: 360, clockwise: false)
+            Design.track.setStroke()
+            bgRing.lineWidth = ringWidth
+            bgRing.stroke()
+
+            let sumPct = items.reduce(0.0) { $0 + max(0, $1.sharePct) }
+            let normDenom: Double = showOtherSlice ? max(100.0, sumPct) : max(0.001, sumPct)
+            let visibleCount = items.filter { $0.sharePct > 0.2 }.count + ((showOtherSlice && sumPct < 99.4) ? 1 : 0)
+            let gapDeg: CGFloat = visibleCount > 1 ? 1.8 : 0.0
+            var cursorDeg: CGFloat = 90.0
+
+            for (idx, item) in items.enumerated() {
+                let rawDeg = CGFloat((max(0, item.sharePct) / normDenom) * 360.0)
+                if rawDeg <= 0.4 { continue }
+                let drawSpan = max(0.8, rawDeg - gapDeg)
+                let startDeg = cursorDeg - gapDeg / 2
+                let endDeg = startDeg - drawSpan
+                cursorDeg -= rawDeg
+
+                let isHov = activeItemIdx == idx
+                let alpha: CGFloat = (activeItemIdx == nil || isHov) ? 1.0 : 0.30
+                let arc = NSBezierPath()
+                arc.appendArc(withCenter: NSPoint(x: cx, y: cy), radius: midR, startAngle: startDeg, endAngle: endDeg, clockwise: true)
+                item.color.withAlphaComponent(item.color.alphaComponent * alpha).setStroke()
+                arc.lineWidth = isHov ? ringWidth + 2.8 : ringWidth
+                arc.lineCapStyle = .butt
+                arc.stroke()
+
+                // Approximate midpoint hit box on the ring for pointer scrubbing
+                let midRad = ((startDeg + endDeg) / 2.0) * .pi / 180.0
+                let hx = cx + cos(midRad) * midR
+                let hy = cy + sin(midRad) * midR
+                hitTargets.append((NSRect(x: hx - 16, y: hy - 16, width: 32, height: 32), item.hover))
+            }
+
+            if showOtherSlice && sumPct < 99.4 {
+                let remDeg = CGFloat(((100.0 - sumPct) / normDenom) * 360.0)
+                if remDeg > 1.2 {
+                    let startDeg = cursorDeg - gapDeg / 2
+                    let endDeg = startDeg - max(0.8, remDeg - gapDeg)
+                    let arc = NSBezierPath()
+                    arc.appendArc(withCenter: NSPoint(x: cx, y: cy), radius: midR, startAngle: startDeg, endAngle: endDeg, clockwise: true)
+                    let otherAlpha: CGFloat = activeItemIdx == nil ? 0.34 : 0.16
+                    Design.GlassIconTone.slate.color.withAlphaComponent(otherAlpha).setStroke()
+                    arc.lineWidth = ringWidth
+                    arc.lineCapStyle = .butt
+                    arc.stroke()
+                }
+            }
+
+            // Center focal readout
+            let innerMaxW = max(44, (midR - ringWidth / 2) * 1.72)
+            let centerValPara = NSMutableParagraphStyle()
+            centerValPara.alignment = .center
+            centerValPara.lineBreakMode = .byTruncatingTail
+            let centerValFontSize: CGFloat = centerValue.count > 7 ? 13.5 : 16.5
+            let centerValAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: centerValFontSize, weight: .bold),
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: centerValPara
+            ]
+            let centerLblAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 10, weight: .medium),
+                .foregroundColor: Design.secondary,
+                .paragraphStyle: centerValPara
+            ]
+            let valH: CGFloat = 20
+            let lblH: CGFloat = 14
+            (centerValue as NSString).draw(in: NSRect(x: cx - innerMaxW / 2, y: cy - 2, width: innerMaxW, height: valH), withAttributes: centerValAttrs)
+            (centerLabel as NSString).draw(in: NSRect(x: cx - innerMaxW / 2, y: cy - 17, width: innerMaxW, height: lblH), withAttributes: centerLblAttrs)
+
+            // Right aligned ledger
+            let rightX = leftW + 14
+            let rightW = max(80, bounds.width - rightX - 4)
+            let hasDetails = items.contains { !$0.detail.isEmpty }
+            let rowH = min(hasDetails ? 40.0 : 36.0, (bounds.height - 6) / CGFloat(items.count))
+            let startTop = bounds.height - max(3, (bounds.height - rowH * CGFloat(items.count)) / 2)
+            let nameAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.labelColor]
+            let rightAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold), .foregroundColor: NSColor.labelColor]
+            let detAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10.5, weight: .regular), .foregroundColor: Design.secondary]
+
+            for (idx, item) in items.enumerated() {
+                let topY = startTop - CGFloat(idx) * rowH
+                let rowRect = NSRect(x: rightX - 6, y: topY - rowH + 2, width: rightW + 10, height: rowH - 2)
+                let isHov = activeItemIdx == idx
+                let dim: CGFloat = (activeItemIdx == nil || isHov) ? 1.0 : 0.42
+                if isHov {
+                    Design.subcard.setFill()
+                    NSBezierPath(roundedRect: rowRect, xRadius: 8, yRadius: 8).fill()
+                } else if idx > 0 {
+                    designHairline(lightAlpha: 0.055, darkAlpha: 0.07).setFill()
+                    NSRect(x: rightX, y: topY, width: rightW, height: 0.75).fill()
+                }
+
+                let lineCenterY = hasDetails && !item.detail.isEmpty ? (topY - 14) : (topY - rowH / 2 + 1)
+                item.color.withAlphaComponent(item.color.alphaComponent * dim).setFill()
+                NSBezierPath(ovalIn: NSRect(x: rightX, y: lineCenterY - 3.5, width: 7.5, height: 7.5)).fill()
+
+                let rStr = item.rightText as NSString
+                let rW = rStr.size(withAttributes: rightAttrs).width
+                let maxNameW = max(50, rightW - 14 - rW - 10)
+                var rowNameAttrs = nameAttrs
+                rowNameAttrs[.foregroundColor] = NSColor.labelColor.withAlphaComponent(dim)
+                var rowRightAttrs = rightAttrs
+                rowRightAttrs[.foregroundColor] = NSColor.labelColor.withAlphaComponent(dim * 0.88)
+                drawTruncatedText(item.label, in: NSRect(x: rightX + 13, y: lineCenterY - 8, width: maxNameW, height: 16), attributes: rowNameAttrs)
+                rStr.draw(at: NSPoint(x: rightX + rightW - rW, y: lineCenterY - 8), withAttributes: rowRightAttrs)
+
+                if !item.detail.isEmpty {
+                    drawTruncatedText(item.detail, in: NSRect(x: rightX + 13, y: topY - 33, width: max(40, rightW - 14), height: 14), attributes: detAttrs)
+                }
+                hitTargets.append((rowRect, item.hover))
+            }
+
+        case .handoffFlow(let items):
+            guard !items.isEmpty else { return }
+            let padX: CGFloat = 6
+            let usableW = bounds.width - padX * 2
+            let maxCount = max(1, items.map(\.count).max() ?? 1)
+            let rowH = min(44.0, (bounds.height - 8) / CGFloat(items.count))
+            let startTop = bounds.height - max(4, (bounds.height - rowH * CGFloat(items.count)) / 2)
+            let statW: CGFloat = 86
+            let nodeW = max(98, min(190, (usableW - statW - 28) * 0.36))
+            let flowW = max(56, usableW - nodeW * 2 - statW - 24)
+            let nameAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11.5, weight: .medium), .foregroundColor: NSColor.labelColor]
+            let countAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.labelColor]
+            let shareAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular), .foregroundColor: Design.secondary]
+
+            for (idx, item) in items.enumerated() {
+                let topY = startTop - CGFloat(idx) * rowH
+                let rowRect = NSRect(x: 0, y: topY - rowH + 2, width: bounds.width, height: rowH - 2)
+                let midY = rowRect.midY
+                let isHov = hoveredIndex == idx
+                let alpha: CGFloat = (hoveredIndex == nil || isHov) ? 1.0 : 0.38
+                if isHov {
+                    Design.subcard.setFill()
+                    NSBezierPath(roundedRect: rowRect, xRadius: 9, yRadius: 9).fill()
+                }
+
+                // Left source node capsule
+                let pillH: CGFloat = 26
+                let leftRect = NSRect(x: padX, y: midY - pillH / 2, width: nodeW, height: pillH)
+                let leftPath = NSBezierPath(roundedRect: leftRect, xRadius: 8, yRadius: 8)
+                Design.subcard.setFill()
+                leftPath.fill()
+                designHairline(lightAlpha: isHov ? 0.16 : 0.10, darkAlpha: isHov ? 0.22 : 0.15).setStroke()
+                leftPath.lineWidth = 0.75
+                leftPath.stroke()
+                item.fromColor.withAlphaComponent(alpha).setFill()
+                NSBezierPath(ovalIn: NSRect(x: leftRect.minX + 8, y: midY - 3.5, width: 7, height: 7)).fill()
+                drawTruncatedText(item.fromName, in: NSRect(x: leftRect.minX + 20, y: midY - 8, width: nodeW - 26, height: 16), attributes: nameAttrs)
+
+                // Center proportional directional flow bar
+                let flowX = leftRect.maxX + 8
+                let flowEndX = flowX + flowW
+                let trackRect = NSRect(x: flowX, y: midY - 2.5, width: flowW - 7, height: 5)
+                Design.track.setFill()
+                NSBezierPath(roundedRect: trackRect, xRadius: 2.5, yRadius: 2.5).fill()
+
+                let ratio = CGFloat(max(0.16, min(1.0, Double(item.count) / Double(maxCount))))
+                let fillW = max(14, (flowW - 7) * ratio)
+                let fillRect = NSRect(x: flowX, y: midY - 3.0, width: fillW, height: 6)
+                let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: 3, yRadius: 3)
+                let grad = NSGradient(
+                    starting: item.fromColor.withAlphaComponent(0.75 * alpha),
+                    ending: item.toColor.withAlphaComponent(0.92 * alpha)
+                )
+                grad?.draw(in: fillPath, angle: 0)
+
+                // Crisp arrowhead pointing right
+                let arrowX = flowEndX - 1
+                let arrow = NSBezierPath()
+                arrow.move(to: NSPoint(x: arrowX, y: midY))
+                arrow.line(to: NSPoint(x: arrowX - 6.5, y: midY + 4.2))
+                arrow.line(to: NSPoint(x: arrowX - 6.5, y: midY - 4.2))
+                arrow.close()
+                item.toColor.withAlphaComponent(0.88 * alpha).setFill()
+                arrow.fill()
+
+                // Right destination node capsule
+                let rightRect = NSRect(x: flowEndX + 8, y: midY - pillH / 2, width: nodeW, height: pillH)
+                let rightPath = NSBezierPath(roundedRect: rightRect, xRadius: 8, yRadius: 8)
+                Design.subcard.setFill()
+                rightPath.fill()
+                designHairline(lightAlpha: isHov ? 0.16 : 0.10, darkAlpha: isHov ? 0.22 : 0.15).setStroke()
+                rightPath.lineWidth = 0.75
+                rightPath.stroke()
+                item.toColor.withAlphaComponent(alpha).setFill()
+                NSBezierPath(ovalIn: NSRect(x: rightRect.minX + 8, y: midY - 3.5, width: 7, height: 7)).fill()
+                drawTruncatedText(item.toName, in: NSRect(x: rightRect.minX + 20, y: midY - 8, width: nodeW - 26, height: 16), attributes: nameAttrs)
+
+                // Right-aligned tabular count & share
+                let countStr = "\(item.count)×" as NSString
+                let cSz = countStr.size(withAttributes: countAttrs)
+                let shareStr = String(format: "%.0f%%", item.sharePct) as NSString
+                let sSz = shareStr.size(withAttributes: shareAttrs)
+                let rightEdge = bounds.width - padX
+                if item.sharePct > 0.5 {
+                    countStr.draw(at: NSPoint(x: rightEdge - cSz.width, y: midY - 1), withAttributes: countAttrs)
+                    shareStr.draw(at: NSPoint(x: rightEdge - sSz.width, y: midY - 14), withAttributes: shareAttrs)
+                } else {
+                    countStr.draw(at: NSPoint(x: rightEdge - cSz.width, y: midY - cSz.height / 2), withAttributes: countAttrs)
+                }
+
+                hitTargets.append((rowRect, item.hover))
+            }
+
+        case .verticalStackedColumns(let items, let refPct):
+            guard !items.isEmpty else { return }
+            let padL: CGFloat = 44
+            let padR: CGFloat = 14
+            let padT: CGFloat = 22
+            let padB: CGFloat = 24
+            let plotW = bounds.width - padL - padR
+            let plotH = bounds.height - padT - padB
+            let slotW = plotW / CGFloat(items.count)
+            let bw = min(56, max(24, slotW * 0.44))
+            let axisAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular),
+                .foregroundColor: Design.secondary
+            ]
+            let topValAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
+                .foregroundColor: NSColor.labelColor
+            ]
+            let catAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 10.5, weight: .medium),
+                .foregroundColor: Design.secondary
+            ]
+
+            for i in 0...2 {
+                let y = padB + plotH * CGFloat(i) / 2.0
+                Design.border.withAlphaComponent(i == 0 ? 0.75 : 0.35).setStroke()
+                let g = NSBezierPath()
+                g.move(to: NSPoint(x: padL, y: y))
+                g.line(to: NSPoint(x: padL + plotW, y: y))
+                g.lineWidth = i == 0 ? 0.75 : 0.6
+                if i > 0 { g.setLineDash([2.5, 3], count: 2, phase: 0) }
+                g.stroke()
+                let lbl = "\(i * 50)%" as NSString
+                let sz = lbl.size(withAttributes: axisAttrs)
+                lbl.draw(at: NSPoint(x: padL - sz.width - 8, y: y - sz.height / 2), withAttributes: axisAttrs)
+            }
+
+            if let (rv, rLbl) = refPct, rv > 0, rv < 100 {
+                let ry = padB + plotH * CGFloat(rv / 100.0)
+                Design.GlassIconTone.emerald.color.withAlphaComponent(0.65).setStroke()
+                let rp = NSBezierPath()
+                rp.move(to: NSPoint(x: padL, y: ry))
+                rp.line(to: NSPoint(x: padL + plotW, y: ry))
+                rp.lineWidth = 1.0
+                rp.setLineDash([4, 4], count: 2, phase: 0)
+                rp.stroke()
+                let s = rLbl as NSString
+                let rAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold), .foregroundColor: Design.GlassIconTone.emerald.color]
+                let sz = s.size(withAttributes: rAttrs)
+                s.draw(at: NSPoint(x: padL + plotW - sz.width, y: ry + 3), withAttributes: rAttrs)
+            }
+
+            for (idx, item) in items.enumerated() {
+                let slotX = padL + CGFloat(idx) * slotW
+                let bx = slotX + (slotW - bw) / 2
+                let isHov = hoveredIndex == idx
+                let alphaMult: CGFloat = (hoveredIndex == nil || isHov) ? (item.muted ? 0.60 : 1.0) : 0.34
+                if isHov {
+                    Design.subcard.setFill()
+                    NSBezierPath(roundedRect: NSRect(x: bx - 8, y: padB, width: bw + 16, height: plotH + 16), xRadius: 8, yRadius: 8).fill()
+                }
+
+                let colRect = NSRect(x: bx, y: padB, width: bw, height: plotH)
+                let colPath = NSBezierPath(roundedRect: colRect, xRadius: 6.5, yRadius: 6.5)
+                Design.track.withAlphaComponent(0.65).setFill()
+                colPath.fill()
+
+                NSGraphicsContext.saveGraphicsState()
+                colPath.addClip()
+                var curY = padB
+                for (sIdx, seg) in item.segments.enumerated() where seg.pct > 0.1 {
+                    let sh = plotH * CGFloat(max(0, min(100, seg.pct)) / 100.0)
+                    let gap: CGFloat = (sIdx > 0 && curY > padB) ? 1.5 : 0
+                    seg.color.withAlphaComponent(seg.color.alphaComponent * alphaMult).setFill()
+                    NSRect(x: bx, y: curY + gap, width: bw, height: max(1.5, sh - gap)).fill()
+                    curY += sh
+                }
+                NSGraphicsContext.restoreGraphicsState()
+
+                let tStr = item.topText as NSString
+                let tSz = tStr.size(withAttributes: topValAttrs)
+                tStr.draw(at: NSPoint(x: bx + (bw - tSz.width) / 2, y: padB + plotH + 4), withAttributes: topValAttrs)
+
+                let maxLblW = max(36, slotW - 8)
+                let lblPara = NSMutableParagraphStyle()
+                lblPara.alignment = .center
+                lblPara.lineBreakMode = .byTruncatingTail
+                var drawCatAttrs = catAttrs
+                drawCatAttrs[.paragraphStyle] = lblPara
+                (item.label as NSString).draw(in: NSRect(x: slotX + 4, y: 4, width: maxLblW, height: 15), withAttributes: drawCatAttrs)
+
+                hitTargets.append((NSRect(x: slotX, y: padB, width: slotW, height: plotH + 16), item.hover))
+            }
+
+        case .dumbbellRange(let items, let maxAxisValue, let unitSuffix):
+            guard !items.isEmpty else { return }
+            let padL: CGFloat = min(156, max(108, bounds.width * 0.24))
+            let padR: CGFloat = 98
+            let padT: CGFloat = 8
+            let padB: CGFloat = 22
+            let plotX = padL
+            let plotW = max(80, bounds.width - padL - padR)
+            let plotH = bounds.height - padT - padB
+            let safeMax = Self.niceAxisMax(max(1.0, maxAxisValue), steps: 2)
+            let axisAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular),
+                .foregroundColor: Design.secondary
+            ]
+            let nameAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+                .foregroundColor: NSColor.labelColor
+            ]
+            let rightAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+                .foregroundColor: Design.secondary
+            ]
+
+            for i in 0...2 {
+                let gx = plotX + plotW * CGFloat(i) / 2.0
+                Design.border.withAlphaComponent(i == 0 ? 0.65 : 0.30).setStroke()
+                let g = NSBezierPath()
+                g.move(to: NSPoint(x: gx, y: padB))
+                g.line(to: NSPoint(x: gx, y: padB + plotH))
+                g.lineWidth = i == 0 ? 0.75 : 0.6
+                if i > 0 { g.setLineDash([2.5, 3], count: 2, phase: 0) }
+                g.stroke()
+
+                let tickVal = Int(round(safeMax * Double(i) / 2.0))
+                let lbl = (i == 2 && !unitSuffix.isEmpty ? "\(tickVal)\(unitSuffix)" : "\(tickVal)") as NSString
+                let sz = lbl.size(withAttributes: axisAttrs)
+                let lx = max(plotX, min(plotX + plotW - sz.width, gx - sz.width / 2))
+                lbl.draw(at: NSPoint(x: lx, y: 5), withAttributes: axisAttrs)
+            }
+
+            let rowH = min(35.0, plotH / CGFloat(items.count))
+            let startTop = padB + plotH - max(0, (plotH - rowH * CGFloat(items.count)) / 2)
+
+            for (idx, item) in items.enumerated() {
+                let topY = startTop - CGFloat(idx) * rowH
+                let rowRect = NSRect(x: 0, y: topY - rowH + 2, width: bounds.width, height: rowH - 2)
+                let midY = rowRect.midY
+                let isHov = hoveredIndex == idx
+                let alpha: CGFloat = (hoveredIndex == nil || isHov) ? 1.0 : 0.35
+                if isHov {
+                    Design.subcard.setFill()
+                    NSBezierPath(roundedRect: rowRect, xRadius: 8, yRadius: 8).fill()
+                }
+
+                drawTruncatedText(item.label, in: NSRect(x: 6, y: midY - 8, width: padL - 16, height: 16), attributes: nameAttrs)
+
+                // Faint horizontal baseline guide (soft hairline, never competes with range capsule)
+                designHairline(lightAlpha: 0.09, darkAlpha: 0.12).setFill()
+                NSBezierPath(roundedRect: NSRect(x: plotX, y: midY - 0.75, width: plotW, height: 1.5), xRadius: 0.75, yRadius: 0.75).fill()
+
+                let x50 = plotX + plotW * CGFloat(max(0, min(1.0, item.p50 / safeMax)))
+                let hi = max(item.p50, item.p90)
+                let x90 = plotX + plotW * CGFloat(max(0, min(1.0, hi / safeMax)))
+
+                if x90 - x50 > 2.0 {
+                    Design.card.setFill()
+                    NSBezierPath(roundedRect: NSRect(x: x50, y: midY - 3.2, width: x90 - x50, height: 6.4), xRadius: 3.2, yRadius: 3.2).fill()
+                    item.tint.withAlphaComponent(0.36 * alpha).setFill()
+                    NSBezierPath(roundedRect: NSRect(x: x50, y: midY - 3.2, width: x90 - x50, height: 6.4), xRadius: 3.2, yRadius: 3.2).fill()
+
+                    // P90 hollow ring endpoint
+                    let r90: CGFloat = isHov ? 5.2 : 4.4
+                    let p90Dot = NSBezierPath(ovalIn: NSRect(x: x90 - r90, y: midY - r90, width: r90 * 2, height: r90 * 2))
+                    Design.card.setFill()
+                    p90Dot.fill()
+                    item.tint.withAlphaComponent(0.92 * alpha).setStroke()
+                    p90Dot.lineWidth = 1.9
+                    p90Dot.stroke()
+                }
+
+                // P50 solid anchor dot
+                let r50: CGFloat = isHov ? 5.6 : 4.6
+                let p50Dot = NSBezierPath(ovalIn: NSRect(x: x50 - r50, y: midY - r50, width: r50 * 2, height: r50 * 2))
+                item.tint.withAlphaComponent(alpha).setFill()
+                p50Dot.fill()
+                Design.card.setStroke()
+                p50Dot.lineWidth = 1.4
+                p50Dot.stroke()
+
+                let rStr = item.rightText as NSString
+                let rW = rStr.size(withAttributes: rightAttrs).width
+                rStr.draw(at: NSPoint(x: bounds.width - rW - 6, y: midY - 7.5), withAttributes: rightAttrs)
+
+                hitTargets.append((rowRect, item.hover))
+            }
+
+        case .velocityScatter(let points, let fastZoneLabel):
+            guard !points.isEmpty else { return }
+            let padL: CGFloat = 46
+            let padR: CGFloat = 18
+            let padT: CGFloat = 14
+            let padB: CGFloat = 24
+            let plotW = bounds.width - padL - padR
+            let plotH = bounds.height - padT - padB
+            let maxTtft = Self.niceAxisMax(max(0.6, (points.map(\.ttftSec).max() ?? 2.0) * 1.12), steps: 2)
+            let maxTps = Self.niceAxisMax(max(10.0, (points.map(\.tps).max() ?? 50.0) * 1.10), steps: 2)
+            let maxSamples = max(1, points.map(\.samples).max() ?? 1)
+            let axisAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular),
+                .foregroundColor: Design.secondary
+            ]
+
+            // Subtle top-left ideal zone ("Fast & Snappy": lower TTFT, higher TPS)
+            let idealRect = NSRect(x: padL, y: padB + plotH / 2, width: plotW / 2, height: plotH / 2)
+            Design.GlassIconTone.emerald.color.withAlphaComponent(0.055).setFill()
+            NSBezierPath(roundedRect: idealRect, xRadius: 6, yRadius: 6).fill()
+            if !fastZoneLabel.isEmpty {
+                let zAttrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 9.5, weight: .semibold),
+                    .foregroundColor: Design.GlassIconTone.emerald.color.withAlphaComponent(0.80)
+                ]
+                (fastZoneLabel as NSString).draw(at: NSPoint(x: padL + 7, y: padB + plotH - 16), withAttributes: zAttrs)
+            }
+
+            // Horizontal (Y: tok/s) & Vertical (X: TTFT s) gridlines
+            for i in 0...2 {
+                let y = padB + plotH * CGFloat(i) / 2.0
+                Design.border.withAlphaComponent(i == 0 ? 0.75 : 0.30).setStroke()
+                let gh = NSBezierPath()
+                gh.move(to: NSPoint(x: padL, y: y))
+                gh.line(to: NSPoint(x: padL + plotW, y: y))
+                gh.lineWidth = i == 0 ? 0.75 : 0.6
+                if i > 0 { gh.setLineDash([2.5, 3], count: 2, phase: 0) }
+                gh.stroke()
+                let yLbl = formatAxis(maxTps * Double(i) / 2.0, .tps) as NSString
+                let ySz = yLbl.size(withAttributes: axisAttrs)
+                yLbl.draw(at: NSPoint(x: padL - ySz.width - 8, y: y - ySz.height / 2), withAttributes: axisAttrs)
+
+                let x = padL + plotW * CGFloat(i) / 2.0
+                if i > 0 {
+                    Design.border.withAlphaComponent(0.26).setStroke()
+                    let gv = NSBezierPath()
+                    gv.move(to: NSPoint(x: x, y: padB))
+                    gv.line(to: NSPoint(x: x, y: padB + plotH))
+                    gv.lineWidth = 0.6
+                    gv.setLineDash([2.5, 3], count: 2, phase: 0)
+                    gv.stroke()
+                }
+                let xVal = maxTtft * Double(i) / 2.0
+                let xLbl = (i == 0 ? "0s" : String(format: "%.1fs", xVal)) as NSString
+                let xSz = xLbl.size(withAttributes: axisAttrs)
+                let lx = max(padL, min(padL + plotW - xSz.width, x - xSz.width / 2))
+                xLbl.draw(at: NSPoint(x: lx, y: 5), withAttributes: axisAttrs)
+            }
+
+            var placedLabelRects: [NSRect] = []
+            let lblAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 10.5, weight: .medium),
+                .foregroundColor: NSColor.labelColor
+            ]
+
+            for (idx, pt) in points.enumerated() {
+                let px = padL + plotW * CGFloat(max(0.03, min(0.97, pt.ttftSec / maxTtft)))
+                let py = padB + plotH * CGFloat(max(0.08, min(0.93, pt.tps / maxTps)))
+                let normSample = sqrt(Double(max(1, pt.samples)) / Double(maxSamples))
+                let r = CGFloat(6.8 + 7.2 * normSample)
+                let isHov = hoveredIndex == idx
+                let alpha: CGFloat = (hoveredIndex == nil || isHov) ? 1.0 : 0.28
+
+                if isHov {
+                    pt.color.withAlphaComponent(0.16).setFill()
+                    NSBezierPath(ovalIn: NSRect(x: px - r - 6, y: py - r - 6, width: (r + 6) * 2, height: (r + 6) * 2)).fill()
+                }
+
+                let bubble = NSBezierPath(ovalIn: NSRect(x: px - r, y: py - r, width: r * 2, height: r * 2))
+                pt.color.withAlphaComponent(0.24 * alpha).setFill()
+                bubble.fill()
+                pt.color.withAlphaComponent(0.94 * alpha).setStroke()
+                bubble.lineWidth = isHov ? 2.2 : 1.7
+                bubble.stroke()
+
+                let core = NSBezierPath(ovalIn: NSRect(x: px - 2.6, y: py - 2.6, width: 5.2, height: 5.2))
+                pt.color.withAlphaComponent(alpha).setFill()
+                core.fill()
+
+                // Collision-aware label placement
+                let s = pt.shortLabel as NSString
+                let sz = s.size(withAttributes: lblAttrs)
+                let candidates: [NSPoint] = [
+                    NSPoint(x: px + r + 5, y: py - sz.height / 2),
+                    NSPoint(x: px - r - sz.width - 5, y: py - sz.height / 2),
+                    NSPoint(x: px - sz.width / 2, y: py + r + 3),
+                    NSPoint(x: px - sz.width / 2, y: py - r - sz.height - 3)
+                ]
+                var chosen = candidates[0]
+                for cand in candidates {
+                    let clampedX = max(padL + 2, min(padL + plotW - sz.width - 2, cand.x))
+                    let clampedY = max(padB + 2, min(padB + plotH - sz.height - 2, cand.y))
+                    let rect = NSRect(x: clampedX, y: clampedY, width: sz.width, height: sz.height)
+                    if !placedLabelRects.contains(where: { $0.insetBy(dx: -2, dy: -1).intersects(rect) }) {
+                        chosen = NSPoint(x: clampedX, y: clampedY)
+                        break
+                    }
+                }
+                let finalRect = NSRect(x: chosen.x, y: chosen.y, width: sz.width, height: sz.height)
+                placedLabelRects.append(finalRect)
+                var drawLblAttrs = lblAttrs
+                drawLblAttrs[.foregroundColor] = NSColor.labelColor.withAlphaComponent(alpha)
+                s.draw(at: chosen, withAttributes: drawLblAttrs)
+
+                let hitR = max(14, r + 4)
+                hitTargets.append((NSRect(x: px - hitR, y: py - hitR, width: hitR * 2, height: hitR * 2), pt.hover))
+            }
+
+        case .effortComparison(let groups, let deltaBadge):
+            guard !groups.isEmpty else { return }
+            let padX: CGFloat = 4
+            let hasDelta = (deltaBadge != nil && !(deltaBadge!.isEmpty))
+            let badgeBandH: CGFloat = hasDelta ? 28 : 0
+            let gap: CGFloat = 12
+            let cardCount = min(2, groups.count)
+            let cardW = (bounds.width - padX * 2 - gap * CGFloat(max(0, cardCount - 1))) / CGFloat(cardCount)
+            let cardH = min(136, max(106, bounds.height - badgeBandH - 12))
+            let totalH = cardH + badgeBandH
+            let cardY = max(4, floor((bounds.height - totalH) / 2))
+
+            if let badge = deltaBadge, !badge.isEmpty {
+                let bAttrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
+                    .foregroundColor: Design.GlassIconTone.indigo.color
+                ]
+                let bStr = badge as NSString
+                let bSz = bStr.size(withAttributes: bAttrs)
+                let pw = min(bounds.width - 16, bSz.width + 20)
+                let pRect = NSRect(x: bounds.midX - pw / 2, y: cardY + cardH + 8, width: pw, height: 20)
+                Design.GlassIconTone.indigo.color.withAlphaComponent(0.11).setFill()
+                NSBezierPath(roundedRect: pRect, xRadius: 10, yRadius: 10).fill()
+                drawTruncatedText(badge, in: NSRect(x: pRect.minX + 10, y: pRect.minY + 3, width: pw - 20, height: 15), attributes: bAttrs)
+            }
+
+            let maxLatency = max(0.5, groups.prefix(2).map { max($0.p50Sec ?? 0, $0.p90Sec ?? 0) }.max() ?? 1.0)
+            let titleAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.labelColor]
+            let subAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium), .foregroundColor: Design.secondary]
+            let heroAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 22, weight: .bold), .foregroundColor: NSColor.labelColor]
+
+            for (idx, g) in groups.prefix(2).enumerated() {
+                let cx = padX + CGFloat(idx) * (cardW + gap)
+                let rect = NSRect(x: cx, y: cardY, width: cardW, height: cardH)
+                let isHov = hoveredIndex == idx
+                let alpha: CGFloat = (hoveredIndex == nil || isHov) ? 1.0 : 0.45
+
+                let boxPath = NSBezierPath(roundedRect: rect, xRadius: 11, yRadius: 11)
+                Design.subcard.setFill()
+                boxPath.fill()
+                (isHov ? g.tint.withAlphaComponent(0.55) : designHairline(lightAlpha: 0.10, darkAlpha: 0.14)).setStroke()
+                boxPath.lineWidth = isHov ? 1.1 : 0.75
+                boxPath.stroke()
+
+                let ix = cx + 14
+                let iw = max(60, cardW - 28)
+
+                // Header: dot + group name + calls
+                g.tint.withAlphaComponent(alpha).setFill()
+                NSBezierPath(ovalIn: NSRect(x: ix, y: rect.maxY - 22, width: 7.5, height: 7.5)).fill()
+                let callsStr = g.callsText as NSString
+                let cW = callsStr.size(withAttributes: subAttrs).width
+                drawTruncatedText(g.label, in: NSRect(x: ix + 12, y: rect.maxY - 26, width: max(40, iw - 12 - cW - 6), height: 16), attributes: titleAttrs)
+                callsStr.draw(at: NSPoint(x: ix + iw - cW, y: rect.maxY - 25), withAttributes: subAttrs)
+
+                // Big focal P50 value
+                let primaryStr = g.p50Sec.map { String(format: "%.2fs", $0) }
+                    ?? g.avgTps.map { String(format: "%.1f", $0) }
+                    ?? "—"
+                let unitStr = g.p50Sec != nil ? "P50" : "tok/s"
+                let pSz = (primaryStr as NSString).size(withAttributes: heroAttrs)
+                (primaryStr as NSString).draw(at: NSPoint(x: ix, y: rect.maxY - 62), withAttributes: heroAttrs)
+                (unitStr as NSString).draw(at: NSPoint(x: ix + pSz.width + 6, y: rect.maxY - 56), withAttributes: subAttrs)
+
+                // Shared-scale P50 -> P90 latency range bar
+                let trackY = rect.minY + 34
+                let trackRect = NSRect(x: ix, y: trackY, width: iw, height: 8)
+                let trackPath = NSBezierPath(roundedRect: trackRect, xRadius: 4, yRadius: 4)
+                Design.track.setFill()
+                trackPath.fill()
+                if let p50 = g.p50Sec {
+                    let p50W = max(5, iw * CGFloat(min(1.0, p50 / maxLatency)))
+                    let p90W = g.p90Sec.map { max(p50W, iw * CGFloat(min(1.0, $0 / maxLatency))) } ?? p50W
+                    NSGraphicsContext.saveGraphicsState()
+                    trackPath.addClip()
+                    if p90W > p50W {
+                        g.tint.withAlphaComponent(0.32 * alpha).setFill()
+                        NSRect(x: ix, y: trackY, width: p90W, height: 8).fill()
+                    }
+                    g.tint.withAlphaComponent(0.90 * alpha).setFill()
+                    NSRect(x: ix, y: trackY, width: p50W, height: 8).fill()
+                    NSGraphicsContext.restoreGraphicsState()
+                }
+
+                // Footer metadata: P90 on left, tok/s on right
+                let leftMeta = g.p90Sec.map { "P90 \(String(format: "%.2fs", $0))" } ?? ""
+                let rightMeta = g.avgTps.map { String(format: "%.1f tok/s", $0) } ?? ""
+                if !leftMeta.isEmpty {
+                    (leftMeta as NSString).draw(at: NSPoint(x: ix, y: rect.minY + 12), withAttributes: subAttrs)
+                }
+                if !rightMeta.isEmpty {
+                    let rW = (rightMeta as NSString).size(withAttributes: subAttrs).width
+                    (rightMeta as NSString).draw(at: NSPoint(x: ix + iw - rW, y: rect.minY + 12), withAttributes: subAttrs)
+                }
+
+                hitTargets.append((rect, g.hover))
+            }
+
         case .heatmap(let matrix, let tint):
             // Monday -> Sunday ordering (source matrix rows: 0=Sun, 1=Mon..6=Sat)
             let rowOrder = [1, 2, 3, 4, 5, 6, 0]
@@ -893,14 +1598,17 @@ final class InsightDetailChartCanvasView: NSView {
             let padT: CGFloat = 6
             let gap: CGFloat = 3.5
             let cw = max(8, (bounds.width - padL - padR - gap * 23) / 24.0)
-            let ch = min(22, max(10, (bounds.height - padT - padB - gap * 6) / 7.0))
+            let availH = max(70, bounds.height - padT - padB)
+            let ch = min(26, max(10, (availH - gap * 6) / 7.0))
+            let gridH = ch * 7 + gap * 6
+            let topOffset = padT + max(0, (availH - gridH) / 2.0)
             let thresholds = Self.quantileThresholds(positiveValues: matrix.flatMap { $0 })
             let lblAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular), .foregroundColor: Design.secondary]
 
             for displayRow in 0..<7 {
                 let srcDow = rowOrder[displayRow]
                 guard matrix.indices.contains(srcDow) else { continue }
-                let y = bounds.height - padT - CGFloat(displayRow + 1) * ch - CGFloat(displayRow) * gap
+                let y = bounds.height - topOffset - CGFloat(displayRow + 1) * ch - CGFloat(displayRow) * gap
                 (dayLabels[displayRow] as NSString).draw(at: NSPoint(x: 2, y: y + (ch - 12) / 2), withAttributes: lblAttrs)
                 for hr in 0..<min(24, matrix[srcDow].count) {
                     let x = padL + CGFloat(hr) * (cw + gap)
@@ -924,9 +1632,10 @@ final class InsightDetailChartCanvasView: NSView {
                     hitTargets.append((r, hover))
                 }
             }
+            let xAxisY = max(2, bounds.height - topOffset - gridH - 16)
             for hr in [0, 4, 8, 12, 16, 20, 23] {
                 let x = padL + CGFloat(hr) * (cw + gap)
-                (String(format: "%02d", hr) as NSString).draw(at: NSPoint(x: x, y: 3), withAttributes: lblAttrs)
+                (String(format: "%02d", hr) as NSString).draw(at: NSPoint(x: x, y: xAxisY), withAttributes: lblAttrs)
             }
 
         case .activityCalendar(let days, let tint):
@@ -1248,29 +1957,53 @@ private final class InsightDynamicPillView: NSView {
     }
 }
 
+private final class InsightTakeawayDotView: NSView {
+    private let accent: NSColor
+    override var isOpaque: Bool { false }
+    init(accent: NSColor) {
+        self.accent = accent
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 5),
+            heightAnchor.constraint(equalToConstant: 5)
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func draw(_ dirtyRect: NSRect) {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        accent.withAlphaComponent(isDark ? 0.74 : 0.68).setFill()
+        NSBezierPath(ovalIn: bounds).fill()
+    }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+}
+
 private final class InsightKeyTakeawayStripView: NSView {
     private let accent: NSColor
-    private let iconView: NSImageView
+    private let dotView: InsightTakeawayDotView
     private let textLabel = NSTextField(wrappingLabelWithString: "")
 
     override var isOpaque: Bool { false }
 
     init(accent: NSColor) {
         self.accent = accent
-        self.iconView = symbol("sparkles", size: 12, color: accent)
+        self.dotView = InsightTakeawayDotView(accent: accent)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         identifier = NSUserInterfaceItemIdentifier("insight-detail-takeaway-strip")
 
-        iconView.setContentHuggingPriority(.required, for: .horizontal)
-        iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        dotView.setContentHuggingPriority(.required, for: .horizontal)
+        dotView.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         textLabel.maximumNumberOfLines = 2
         textLabel.lineBreakMode = .byTruncatingTail
         textLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         textLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let row = horizontal([iconView, textLabel], spacing: 6)
+        let row = horizontal([dotView, textLabel], spacing: 7)
         row.alignment = .centerY
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
@@ -1367,7 +2100,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         self.takeawayStrip = InsightKeyTakeawayStripView(accent: insightsCardTone(for: cardId))
 
         let win = SheetWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 760, height: 520),
+            contentRect: NSRect(x: 0, y: 0, width: 760, height: 500),
             styleMask: [.titled],
             backing: .buffered,
             defer: false
@@ -1385,12 +2118,20 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         case "quota_value":
             let series = data["series"] as? [[String: Any]] ?? []
             if series.count > 1 {
+                let tiers = Set(series.map { ($0["subscription_tier"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }.filter { !$0.isEmpty })
+                let showTier = tiers.count > 1
                 subLabels = series.map { s in
                     let name = s["pool_display_name"] as? String ?? "Pool"
-                    let wk = s["window_kind"] as? String ?? ""
+                    let rawWk = (s["window_kind"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let wk: String = {
+                        if rawWk.lowercased() == "weekly" {
+                            return L10n.shared.isEnglish ? "Weekly" : "周"
+                        }
+                        return rawWk
+                    }()
                     let tier = (s["subscription_tier"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     let base = wk.isEmpty ? name : "\(name) · \(wk)"
-                    return tier.isEmpty ? base : "\(base) \(tier)"
+                    return (showTier && !tier.isEmpty) ? "\(base) \(tier)" : base
                 }
             } else {
                 subLabels = nil
@@ -1411,17 +2152,27 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                 ]
             }
         case "model_mix":
-            subLabels = [
+            let handoffs = data["handoff_pairs"] as? [[String: Any]] ?? []
+            var mixTabs = [
                 L10n.t("insights.ui.sub.evolution", fallback: "趋势演变"),
-                L10n.t("insights.ui.sub.models_and_effort", fallback: "模型与思考档")
+                L10n.t("insights.ui.sub.model_share", fallback: "模型占比")
             ]
+            if !handoffs.isEmpty {
+                mixTabs.append(L10n.t("insights.ui.sub.model_handoff", fallback: "模型接力"))
+            }
+            subLabels = mixTabs
             let defMode = intVal(data, "default_sub_mode", fallback: 0)
             initialSubMode = (defMode == 1) ? 1 : 0
         case "cache_hit":
-            subLabels = [
+            let psBuckets = data["prompt_size_buckets"] as? [[String: Any]] ?? []
+            var cacheTabs = [
                 L10n.t("insights.ui.sub.stability_trend", fallback: "稳定性趋势"),
                 L10n.t("insights.ui.sub.model_compare", fallback: "模型对比")
             ]
+            if !psBuckets.isEmpty {
+                cacheTabs.append(L10n.t("insights.ui.sub.prompt_size", fallback: "长度分档"))
+            }
+            subLabels = cacheTabs
         case "coding_rhythm":
             let daily = data["daily"] as? [[String: Any]] ?? []
             if !daily.isEmpty {
@@ -1582,7 +2333,8 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
             ? .systemFont(ofSize: 23, weight: .bold)
             : .monospacedDigitSystemFont(ofSize: 27, weight: .bold)
         kpiValueLabel.lineBreakMode = .byTruncatingTail
-        kpiValueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        kpiValueLabel.setContentHuggingPriority(.required, for: .horizontal)
+        kpiValueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         kpiPillLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
         kpiPillLabel.lineBreakMode = .byTruncatingTail
@@ -1595,14 +2347,25 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
             kpiPillLabel.bottomAnchor.constraint(equalTo: kpiPillView.bottomAnchor, constant: -3)
         ])
         kpiPillView.setContentHuggingPriority(.required, for: .horizontal)
+        kpiPillView.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
 
+        let stackSubModeBelow = (cardId == "quota_value" && (subLabels?.count ?? 0) > 2)
         var kpiItems: [NSView] = [kpiValueLabel, kpiPillView, flexibleSpace()]
-        if let subModeSegment { kpiItems.append(subModeSegment) }
+        if let subModeSegment, !stackSubModeBelow { kpiItems.append(subModeSegment) }
         let kpiHeader = horizontal(kpiItems, spacing: 10)
         kpiHeader.alignment = .centerY
         kpiHeader.detachesHiddenViews = true
         heroContent.addArrangedSubview(kpiHeader)
         fillWidth(kpiHeader, in: heroContent)
+
+        if let subModeSegment, stackSubModeBelow {
+            let subModeRow = horizontal([subModeSegment, flexibleSpace()], spacing: 8)
+            subModeRow.alignment = .centerY
+            heroContent.addArrangedSubview(subModeRow)
+            fillWidth(subModeRow, in: heroContent)
+            heroContent.setCustomSpacing(6, after: kpiHeader)
+            heroContent.setCustomSpacing(8, after: subModeRow)
+        }
 
         chartLegendRow.orientation = .horizontal
         chartLegendRow.alignment = .centerY
@@ -1622,7 +2385,9 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         heroContent.setCustomSpacing(6, after: chartLegendRow)
 
         chartView.translatesAutoresizingMaskIntoConstraints = false
-        chartView.heightAnchor.constraint(equalToConstant: cardId == "dev_profile" ? 186 : 184).isActive = true
+        chartView.heightAnchor.constraint(greaterThanOrEqualToConstant: cardId == "dev_profile" ? 186 : 184).isActive = true
+        chartView.setContentHuggingPriority(.init(1), for: .vertical)
+        chartView.setContentCompressionResistancePriority(.defaultHigh, for: .vertical)
         chartView.onHoverChanged = { [weak self] payload in
             self?.handleHover(payload)
         }
@@ -1676,10 +2441,11 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         scrollBody.documentView = doc
         NSLayoutConstraint.activate([
             doc.widthAnchor.constraint(equalTo: scrollBody.contentView.widthAnchor),
+            doc.heightAnchor.constraint(greaterThanOrEqualTo: scrollBody.contentView.heightAnchor),
             heroBox.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 1),
             heroBox.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -1),
             heroBox.topAnchor.constraint(equalTo: doc.topAnchor, constant: 2),
-            heroBox.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -4)
+            heroBox.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -2)
         ])
 
         // 3. Fixed Footer
@@ -1730,7 +2496,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
             let highlights = data["highlights"] as? [[String: Any]] ?? []
             rebuildMetricsStrip(
                 items: Array(highlights.prefix(3)),
-                heading: highlights.isEmpty ? nil : L10n.t("insights.ui.chart.highlights_heading", fallback: "本地高光战绩")
+                heading: nil
             )
         } else {
             let metricsArr = (card["metrics"] as? [[String: Any]]) ?? []
@@ -2083,8 +2849,6 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                         contextLine: ctxParts.joined(separator: " · ")
                     ))
                 }
-                let avg = (summaryObj["avg_implied_full_usd"] as? NSNumber)?.doubleValue
-                    ?? (series[targetIdx]["avg_implied_full_usd"] as? NSNumber)?.doubleValue
                 let hasRough = mapped.contains(where: { $0.2 })
                 var qLegend: [(String, NSColor, Bool)] = [
                     (card["title"] as? String ?? "", accent, false)
@@ -2093,12 +2857,9 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                     qLegend.append((roughLabel, Design.GlassIconTone.amber.color, true))
                 }
                 setStyledChartLegend(qLegend)
-                let avgRef: (Double, String)? = avg.map {
-                    ($0, L10n.t("insights.ui.chart.pool_avg", ["avg": Self.formatCompactUsd($0)], fallback: "均值 \(Self.formatCompactUsd($0))"))
-                }
                 chartView.mode = mapped.isEmpty
                     ? .empty(message: L10n.t("insights.ui.empty_chart", fallback: "当前范围暂无图表数据"))
-                    : .line(points: mapped, tint: accent, refLine: avgRef, targetZoneMin: nil, axisFormat: .currency)
+                    : .line(points: mapped, tint: accent, refLine: nil, targetZoneMin: nil, axisFormat: .currency)
             } else {
                 let valid = intVal(data, "valid_cycle_count")
                 restingHero = ("\(valid) / 2", L10n.t("insights.quota_value.cycles_unit", fallback: "个周期"), Design.GlassIconTone.amber.color)
@@ -2153,18 +2914,30 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                     (L10n.t("insights.ui.micro.cache_write", fallback: "缓存写入"), cwUsd, Design.GlassIconTone.amber.color),
                     (L10n.t("insights.ui.micro.cached_read", fallback: "缓存命中"), crUsd, Design.GlassIconTone.teal.color)
                 ]
-                let items = rows.map { name, usd, color -> (String, Double, String, NSColor, InsightChartHoverPayload) in
+                let slices = rows.map { name, usd, color -> InsightDetailChartCanvasView.DonutSliceItem in
                     let pct = (usd / totalUsd) * 100.0
                     let right = "\(Self.formatCompactUsd(usd)) · \(String(format: "%.1f%%", pct))"
                     let hover = InsightChartHoverPayload(
                         primaryValue: Self.formatCompactUsd(usd),
                         secondaryPill: String(format: "%.1f%%", pct),
-                        contextLine: name
+                        contextLine: "\(name) · \(L10n.t("insights.ui.chart.net_spend", fallback: "净等效花费"))"
                     )
-                    return (name, pct, right, color, hover)
+                    return InsightDetailChartCanvasView.DonutSliceItem(
+                        label: name,
+                        sharePct: pct,
+                        rightText: right,
+                        detail: "",
+                        color: color,
+                        hover: hover
+                    )
                 }
-                setChartLegend([(L10n.t("insights.ui.sub.cost_breakdown", fallback: "成本解剖"), accent)])
-                chartView.mode = .horizontalBars(items: items, verticalRefPct: nil, footerRail: nil)
+                setChartLegend(nil, fallbackText: L10n.t("insights.ui.chart.cost_anatomy_hint", fallback: "按净等效花费构成拆解 · 悬浮查看单项占比"))
+                chartView.mode = .donutBreakdown(
+                    centerValue: Self.formatCompactUsd(totalUsd),
+                    centerLabel: L10n.t("insights.ui.chart.donut_total_spend", fallback: "净花费"),
+                    items: slices,
+                    showOtherSlice: false
+                )
             } else if subModeIndex == 1 {
                 restingHero = (savePct > 0 ? String(format: "%.1f%%", savePct) : "—", basePill, accent)
                 applyHeroDisplay(primary: restingHero.primary, pill: restingHero.pill, tint: restingHero.tint)
@@ -2190,7 +2963,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                     : .line(
                         points: pts,
                         tint: accent,
-                        refLine: savePct > 0 ? (savePct, L10n.t("insights.ui.chart.pool_avg", ["avg": String(format: "%.1f%%", savePct)], fallback: "均值 \(String(format: "%.1f%%", savePct))")) : nil,
+                        refLine: nil,
                         targetZoneMin: nil,
                         axisFormat: .percent
                     )
@@ -2292,16 +3065,62 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                 chartView.mode = labels.isEmpty || seriesList.isEmpty
                     ? .empty(message: L10n.t("insights.ui.empty_chart", fallback: "当前范围暂无图表数据"))
                     : .stackedArea(labels: labels, series: seriesList, hovers: hovers)
+            } else if subModeIndex == 2 {
+                let models = data["top_models"] as? [[String: Any]] ?? []
+                var colorByModel: [String: NSColor] = [:]
+                for (idx, m) in models.prefix(5).enumerated() {
+                    let c = palette[idx % palette.count]
+                    if let key = m["model"] as? String { colorByModel[key] = c }
+                    if let dn = m["display_name"] as? String { colorByModel[dn] = c }
+                }
+                let handoffs = data["handoff_pairs"] as? [[String: Any]] ?? []
+                let flowItems: [InsightDetailChartCanvasView.HandoffFlowItem] = handoffs.prefix(4).compactMap { h in
+                    let fromKey = h["from_model"] as? String ?? ""
+                    let toKey = h["to_model"] as? String ?? ""
+                    let fromName = (h["from_display_name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fromKey
+                    let toName = (h["to_display_name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? toKey
+                    let count = intVal(h, "count")
+                    let sharePct = doubleVal(h, "share_pct")
+                    guard !fromName.isEmpty, !toName.isEmpty, count > 0 else { return nil }
+                    let fCol = colorByModel[fromKey] ?? colorByModel[fromName] ?? Design.GlassIconTone.indigo.color
+                    let tCol = colorByModel[toKey] ?? colorByModel[toName] ?? Design.GlassIconTone.emerald.color
+                    let countLbl = L10n.t("insights.ui.chart.handoff_count", ["count": "\(count)"], fallback: "\(count) 次切换")
+                    let shareLbl = sharePct > 0.5
+                        ? L10n.t("insights.ui.chart.handoff_share", ["pct": "\(Int(round(sharePct)))"], fallback: "占接力 \(Int(round(sharePct)))%")
+                        : nil
+                    let hover = InsightChartHoverPayload(
+                        primaryValue: "\(count)×",
+                        secondaryPill: shareLbl,
+                        contextLine: "\(fromName) → \(toName) · \(countLbl)"
+                    )
+                    return InsightDetailChartCanvasView.HandoffFlowItem(
+                        fromName: fromName,
+                        toName: toName,
+                        fromColor: fCol,
+                        toColor: tCol,
+                        count: count,
+                        sharePct: sharePct,
+                        hover: hover
+                    )
+                }
+                setChartLegend(nil, fallbackText: L10n.t("insights.ui.chart.handoff_heading", fallback: "常见会话内模型接力"))
+                chartView.mode = flowItems.isEmpty
+                    ? .empty(message: L10n.t("insights.ui.empty_chart", fallback: "当前范围暂无图表数据"))
+                    : .handoffFlow(items: flowItems)
             } else {
                 let models = data["top_models"] as? [[String: Any]] ?? []
-                let items = models.prefix(5).enumerated().map { idx, m -> (String, Double, String, NSColor, InsightChartHoverPayload) in
+                let slices = models.prefix(5).enumerated().map { idx, m -> InsightDetailChartCanvasView.DonutSliceItem in
                     let name = m["display_name"] as? String ?? (m["model"] as? String ?? "")
                     let share = doubleVal(m, "share_pct")
                     let reqs = intVal(m, "requests")
                     let usd = doubleVal(m, "usd")
                     let callsText = L10n.t("insights.ui.chart.calls_unit", ["count": "\(reqs)"], fallback: "\(reqs) 次调用")
                     let role = (m["role_label"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let deepPct = (m["deep_thinking_share_pct"] as? NSNumber)?.doubleValue
                     var ctxParts = [callsText]
+                    if let deepPct {
+                        ctxParts.append("\(L10n.t("insights.ui.chart.deep_effort", fallback: "深度思考 (H/XH/MAX)")) \(Int(round(deepPct)))%")
+                    }
                     if !role.isEmpty { ctxParts.append(role) }
                     if usd > 0 { ctxParts.append(Self.formatCompactUsd(usd)) }
                     let hover = InsightChartHoverPayload(
@@ -2310,64 +3129,74 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                         contextLine: ctxParts.joined(separator: " · ")
                     )
                     let rightStr = "\(String(format: "%.1f%%", share)) · \(callsText)"
-                    return (name, share, rightStr, palette[idx % palette.count], hover)
-                }
-
-                // Only show thinking-effort rail when effort tags actually exist (never fake 100% Standard)
-                let deepPctOpt: Double? = {
-                    if let n = data["deep_thinking_share_pct"] as? NSNumber { return n.doubleValue }
-                    let efforts = data["effort_breakdown"] as? [[String: Any]] ?? []
-                    guard !efforts.isEmpty else { return nil }
-                    return efforts.filter {
-                        let e = ($0["effort"] as? String ?? "").lowercased()
-                        return e == "high" || e == "xhigh" || e == "max"
-                    }.reduce(0.0) { $0 + doubleVal($1, "share_pct") }
-                }()
-                let rail: (String, String, Double, NSColor, NSColor)? = deepPctOpt.map { deepShare in
-                    (
-                        "\(L10n.t("insights.ui.chart.deep_effort", fallback: "深度思考 (H/XH/MAX)")) \(Int(round(deepShare)))%",
-                        "\(L10n.t("insights.ui.chart.standard_effort", fallback: "常规思考")) \(Int(round(max(0, 100 - deepShare))))%",
-                        deepShare,
-                        Design.GlassIconTone.indigo.color,
-                        Design.secondary
+                    return InsightDetailChartCanvasView.DonutSliceItem(
+                        label: name,
+                        sharePct: share,
+                        rightText: rightStr,
+                        detail: "",
+                        color: palette[idx % palette.count],
+                        hover: hover
                     )
                 }
-
-                // Surface top in-session handoff pairs concisely
-                let handoffs = data["handoff_pairs"] as? [[String: Any]] ?? []
-                if !handoffs.isEmpty {
-                    let pairSummary = handoffs.prefix(2).compactMap { h -> String? in
-                        let f = (h["from_display_name"] as? String) ?? (h["from_model"] as? String ?? "")
-                        let t = (h["to_display_name"] as? String) ?? (h["to_model"] as? String ?? "")
-                        let c = intVal(h, "count")
-                        guard !f.isEmpty, !t.isEmpty, c > 0 else { return nil }
-                        return "\(f) → \(t) (\(c))"
-                    }.joined(separator: "  ·  ")
-                    if !pairSummary.isEmpty {
-                        let heading = L10n.t("insights.ui.chart.handoff_heading", fallback: "常见会话内模型接力")
-                        setContextNote("\(heading)：\(pairSummary)")
-                    }
-                }
-
-                setChartLegend(nil, fallbackText: L10n.t("insights.ui.chart.model_mix_hint", fallback: "按模型消耗占比排序 · 底部显示深度思考与会话接力"))
-                chartView.mode = items.isEmpty
+                let topShareVal = slices.first.map { String(format: "%.0f%%", $0.sharePct) } ?? "—"
+                setChartLegend(nil, fallbackText: L10n.t("insights.ui.chart.model_mix_hint", fallback: "按模型消耗占比排序 · 悬浮查看单模型思考档与调用明细"))
+                chartView.mode = slices.isEmpty
                     ? .empty(message: L10n.t("insights.ui.empty_chart", fallback: "当前范围暂无图表数据"))
-                    : .horizontalBars(items: items, verticalRefPct: nil, footerRail: rail)
+                    : .donutBreakdown(
+                        centerValue: topShareVal,
+                        centerLabel: L10n.t("insights.ui.chart.donut_top_share", fallback: "主力占比"),
+                        items: slices,
+                        showOtherSlice: true
+                    )
             }
 
         case "cache_hit":
             restingHero = (basePrimary, basePill, accent)
             applyHeroDisplay(primary: restingHero.primary, pill: restingHero.pill, tint: restingHero.tint)
-            if subModeIndex == 1 {
+            if subModeIndex == 2 {
+                let psBuckets = data["prompt_size_buckets"] as? [[String: Any]] ?? []
+                let psLabels: [String: String] = [
+                    "le_32k": "≤32K",
+                    "32k_100k": "32–100K",
+                    "100k_200k": "100–200K",
+                    "gt_200k": ">200K"
+                ]
+                let psTints: [NSColor] = [
+                    Design.GlassIconTone.slate.color.withAlphaComponent(0.75),
+                    Design.GlassIconTone.blue.color,
+                    Design.GlassIconTone.teal.color,
+                    Design.purple
+                ]
+                let items: [(String, Double, String, NSColor, InsightChartHoverPayload)] = psBuckets.enumerated().map { idx, b in
+                    let id = b["id"] as? String ?? ""
+                    let lbl = psLabels[id] ?? id
+                    let share = doubleVal(b, "share_pct")
+                    let reqs = intVal(b, "requests")
+                    let toks = doubleVal(b, "tokens")
+                    let ctx = toks > 0 ? "\(lbl) · \(Self.formatCompactTokens(toks)) Tokens" : lbl
+                    let hover = InsightChartHoverPayload(
+                        primaryValue: String(format: "%.1f%%", share),
+                        secondaryPill: L10n.t("insights.ui.chart.calls_unit", ["count": "\(reqs)"], fallback: "\(reqs) 次调用"),
+                        contextLine: ctx
+                    )
+                    return (lbl, share, String(format: "%.1f%%", share), psTints[idx % psTints.count], hover)
+                }
+                setChartLegend([(L10n.t("insights.ui.sub.prompt_size", fallback: "长度分档"), accent)])
+                chartView.mode = items.isEmpty
+                    ? .empty(message: L10n.t("insights.ui.empty_chart", fallback: "当前范围暂无图表数据"))
+                    : .distributionBars(items: items, footerRail: nil)
+            } else if subModeIndex == 1 {
                 let byModel = data["by_model"] as? [[String: Any]] ?? []
                 let cLbl = L10n.t("insights.ui.micro.cached_read", fallback: "缓存命中")
                 let wLbl = L10n.t("insights.ui.micro.cache_write", fallback: "缓存写入")
                 let uLbl = L10n.t("insights.ui.micro.uncached_input", fallback: "新增输入")
-                let items: [InsightDetailChartCanvasView.StackedHorizontalItem] = byModel.prefix(5).map { m in
-                    let name = m["display_name"] as? String ?? ""
+                let items: [InsightDetailChartCanvasView.VerticalStackedColumnItem] = byModel.prefix(5).map { m in
+                    let fullName = m["display_name"] as? String ?? ""
+                    let shortName = (m["short_name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fullName
                     let rate = doubleVal(m, "hit_rate_pct")
                     let writePct = doubleVal(m, "write_share_pct")
                     let uncachedPct = doubleVal(m, "uncached_share_pct")
+                    let reqs = intVal(m, "requests")
                     let lowSample = (m["low_sample"] as? Bool) == true
                     let hasThree = (writePct > 0.05 || uncachedPct > 0.05)
                     let segs: [(Double, NSColor)] = hasThree
@@ -2377,18 +3206,19 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                             (uncachedPct, Design.GlassIconTone.slate.color.withAlphaComponent(0.42))
                         ]
                         : [(rate, Design.GlassIconTone.teal.color)]
+                    let reqStr = reqs > 0 ? " · \(L10n.t("insights.ui.chart.calls_unit", ["count": "\(reqs)"], fallback: "\(reqs) 次调用"))" : ""
                     let ctx = hasThree
-                        ? "\(cLbl) \(String(format: "%.0f%%", rate)) · \(wLbl) \(String(format: "%.0f%%", writePct)) · \(uLbl) \(String(format: "%.0f%%", uncachedPct))"
-                        : name
+                        ? "\(cLbl) \(String(format: "%.0f%%", rate)) · \(wLbl) \(String(format: "%.0f%%", writePct)) · \(uLbl) \(String(format: "%.0f%%", uncachedPct))\(reqStr)"
+                        : "\(fullName)\(reqStr)"
                     let hover = InsightChartHoverPayload(
                         primaryValue: String(format: "%.1f%%", rate),
-                        secondaryPill: name,
+                        secondaryPill: fullName,
                         contextLine: ctx
                     )
-                    return InsightDetailChartCanvasView.StackedHorizontalItem(
-                        label: name,
+                    return InsightDetailChartCanvasView.VerticalStackedColumnItem(
+                        label: shortName,
+                        topText: String(format: "%.1f%%", rate),
                         segments: segs,
-                        rightText: String(format: "%.1f%%", rate),
                         muted: lowSample,
                         hover: hover
                     )
@@ -2400,7 +3230,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                 ])
                 chartView.mode = items.isEmpty
                     ? .empty(message: L10n.t("insights.ui.empty_chart", fallback: "当前范围暂无图表数据"))
-                    : .stackedHorizontalBars(items: items, verticalRefPct: nil)
+                    : .verticalStackedColumns(items: items, refPct: nil)
             } else {
                 let buckets = data["buckets"] as? [[String: Any]] ?? []
                 let hitLbl = L10n.t("insights.ui.chart.hit_rate", fallback: "命中率")
@@ -2507,8 +3337,14 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
 
             if subModeIndex == 3 {
                 let byEffort = data["by_effort"] as? [[String: Any]] ?? []
-                let maxTtft = max(0.5, byEffort.compactMap { ($0["median_ttft_sec"] as? NSNumber)?.doubleValue }.max() ?? 1.0)
-                let items = byEffort.compactMap { e -> (String, Double, String, NSColor, InsightChartHoverPayload)? in
+                let ordered = byEffort.sorted { a, b in
+                    let ga = (a["group"] as? String ?? "standard").lowercased()
+                    let gb = (b["group"] as? String ?? "standard").lowercased()
+                    return (ga == "standard" ? 0 : 1) < (gb == "standard" ? 0 : 1)
+                }
+                var stdP50: Double? = nil
+                var deepP50: Double? = nil
+                let groups = ordered.compactMap { e -> InsightDetailChartCanvasView.EffortComparisonGroup? in
                     let group = (e["group"] as? String ?? "standard").lowercased()
                     let label = group == "deep"
                         ? L10n.t("insights.ui.chart.deep_effort", fallback: "深度思考 (H/XH/MAX)")
@@ -2516,54 +3352,106 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                     let p50 = (e["median_ttft_sec"] as? NSNumber)?.doubleValue
                     let p90 = (e["p90_ttft_sec"] as? NSNumber)?.doubleValue
                     let tps = (e["avg_tps"] as? NSNumber)?.doubleValue
-                    guard let val = p50 ?? tps else { return nil }
-                    let share = p50 != nil ? (val / maxTtft) * 100.0 : 50.0
-                    var rightParts: [String] = []
-                    if let p50 { rightParts.append("P50 \(String(format: "%.2fs", p50))") }
-                    if let p90 { rightParts.append("P90 \(String(format: "%.2fs", p90))") }
-                    if let tps { rightParts.append(String(format: "%.1f tok/s", tps)) }
-                    let color = group == "deep" ? Design.GlassIconTone.indigo.color : Design.GlassIconTone.amber.color
+                    let reqs = intVal(e, "requests")
+                    guard p50 != nil || tps != nil else { return nil }
+                    if group == "deep" { deepP50 = p50 } else { stdP50 = p50 }
+                    let callsText = L10n.t("insights.ui.chart.calls_unit", ["count": "\(reqs)"], fallback: "\(reqs) 次调用")
+                    var ctxParts = [callsText]
+                    if let p50 { ctxParts.append("P50 \(String(format: "%.2fs", p50))") }
+                    if let p90 { ctxParts.append("P90 \(String(format: "%.2fs", p90))") }
+                    if let tps { ctxParts.append(String(format: "%.1f tok/s", tps)) }
+                    let color = group == "deep" ? Design.GlassIconTone.indigo.color : Design.GlassIconTone.blue.color
                     let hover = InsightChartHoverPayload(
-                        primaryValue: p50.map { String(format: "%.2fs", $0) } ?? String(format: "%.1f", val),
+                        primaryValue: p50.map { String(format: "%.2fs", $0) } ?? tps.map { String(format: "%.1f tok/s", $0) } ?? "—",
                         secondaryPill: label,
-                        contextLine: rightParts.joined(separator: " · ")
+                        contextLine: ctxParts.joined(separator: " · ")
                     )
-                    return (label, share, rightParts.joined(separator: " · "), color, hover)
+                    return InsightDetailChartCanvasView.EffortComparisonGroup(
+                        label: label,
+                        callsText: callsText,
+                        p50Sec: p50,
+                        p90Sec: p90,
+                        avgTps: tps,
+                        tint: color,
+                        hover: hover
+                    )
+                }
+                var deltaBadge: String? = nil
+                if let s = stdP50, let d = deepP50, d > s, s > 0.01 {
+                    let deltaStr = L10n.t("insights.ui.chart.effort_tax_delta", ["sec": String(format: "%.2f", d - s)], fallback: "+\(String(format: "%.2f", d - s))s 延迟税")
+                    let ratioStr = L10n.t("insights.ui.chart.effort_tax_ratio", ["ratio": String(format: "%.1f", d / s)], fallback: "\(String(format: "%.1f", d / s))× 首字耗时")
+                    deltaBadge = "\(deltaStr) · \(ratioStr)"
                 }
                 setChartLegend([
-                    (L10n.t("insights.ui.chart.standard_effort", fallback: "常规思考"), Design.GlassIconTone.amber.color),
+                    (L10n.t("insights.ui.chart.standard_effort", fallback: "常规思考"), Design.GlassIconTone.blue.color),
                     (L10n.t("insights.ui.chart.deep_effort", fallback: "深度思考 (H/XH/MAX)"), Design.GlassIconTone.indigo.color)
                 ])
-                chartView.mode = items.isEmpty
+                chartView.mode = groups.isEmpty
                     ? .empty(message: card["summary_line"] as? String ?? "")
-                    : .horizontalBars(items: items, verticalRefPct: nil, footerRail: nil)
+                    : .effortComparison(groups: groups, deltaBadge: deltaBadge)
             } else if subModeIndex == 0 {
                 let byModel = data["by_model"] as? [[String: Any]] ?? []
-                let maxTps = max(1.0, byModel.compactMap { ($0["avg_tps"] as? NSNumber)?.doubleValue }.max() ?? 1.0)
-                let amberAlphas: [CGFloat] = [1.0, 0.78, 0.60, 0.46, 0.34]
-                let items = byModel.prefix(5).enumerated().compactMap { idx, m -> (String, Double, String, NSColor, InsightChartHoverPayload)? in
-                    guard let tps = (m["avg_tps"] as? NSNumber)?.doubleValue else { return nil }
-                    let name = m["display_name"] as? String ?? ""
-                    let ttft = (m["median_ttft_sec"] as? NSNumber)?.doubleValue
+                let scatterPalette: [NSColor] = [
+                    Design.GlassIconTone.amber.color,
+                    Design.GlassIconTone.blue.color,
+                    Design.GlassIconTone.emerald.color,
+                    Design.GlassIconTone.indigo.color,
+                    Design.purple,
+                    Design.GlassIconTone.teal.color
+                ]
+                let scatterPts: [InsightDetailChartCanvasView.VelocityScatterPoint] = byModel.prefix(6).enumerated().compactMap { idx, m in
+                    guard let tps = (m["avg_tps"] as? NSNumber)?.doubleValue,
+                          let ttft = (m["median_ttft_sec"] as? NSNumber)?.doubleValue,
+                          tps > 0, ttft > 0 else { return nil }
+                    let fullName = m["display_name"] as? String ?? ""
+                    let shortName = (m["short_name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fullName
                     let p90 = (m["p90_ttft_sec"] as? NSNumber)?.doubleValue
-                    let right = ttft != nil
-                        ? String(format: "%.1f tok/s · P50 %.2fs", tps, ttft!)
-                        : String(format: "%.1f tok/s", tps)
-                    var ctxParts = [name]
-                    if let ttft { ctxParts.append("\(L10n.t("insights.ui.chart.ttft_median", fallback: "中位首字 (P50)")) \(String(format: "%.2fs", ttft))") }
+                    let samples = max(1, intVal(m, "sample_count", fallback: 1))
+                    var ctxParts = [fullName, "\(L10n.t("insights.ui.chart.ttft_median", fallback: "中位首字 (P50)")) \(String(format: "%.2fs", ttft))"]
                     if let p90 { ctxParts.append("\(L10n.t("insights.ui.chart.ttft_p90", fallback: "P90 首字")) \(String(format: "%.2fs", p90))") }
+                    ctxParts.append(L10n.t("insights.ui.chart.calls_unit", ["count": "\(samples)"], fallback: "\(samples) 次调用"))
                     let hover = InsightChartHoverPayload(
                         primaryValue: String(format: "%.1f", tps),
                         secondaryPill: "tok/s",
                         contextLine: ctxParts.joined(separator: " · ")
                     )
-                    let alpha = amberAlphas[min(idx, amberAlphas.count - 1)]
-                    return (name, (tps / maxTps) * 100.0, right, Design.dynamicAlpha(accent, alpha, alpha), hover)
+                    return InsightDetailChartCanvasView.VelocityScatterPoint(
+                        shortLabel: shortName,
+                        fullLabel: fullName,
+                        ttftSec: ttft,
+                        tps: tps,
+                        samples: samples,
+                        color: scatterPalette[idx % scatterPalette.count],
+                        hover: hover
+                    )
                 }
-                setChartLegend([(L10n.t("insights.ui.chart.throughput_tps", fallback: "输出速率 (tok/s)"), accent)])
-                chartView.mode = items.isEmpty
-                    ? .empty(message: card["summary_line"] as? String ?? "")
-                    : .horizontalBars(items: items, verticalRefPct: nil, footerRail: nil)
+                if scatterPts.count >= 2 {
+                    setChartLegend(nil, fallbackText: L10n.t("insights.ui.chart.velocity_scatter_hint", fallback: "横轴：首字延迟（越左越快） · 纵轴：输出速率（越高越快） · 气泡大小：样本量"))
+                    chartView.mode = .velocityScatter(
+                        points: scatterPts,
+                        fastZoneLabel: L10n.t("insights.ui.chart.fast_zone", fallback: "快响高速")
+                    )
+                } else {
+                    // Graceful vertical column fallback when < 2 models have both TPS & TTFT
+                    let barItems: [(String, Double, InsightChartHoverPayload)] = byModel.prefix(5).compactMap { m in
+                        guard let tps = (m["avg_tps"] as? NSNumber)?.doubleValue, tps > 0 else { return nil }
+                        let fullName = m["display_name"] as? String ?? ""
+                        let shortName = (m["short_name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fullName
+                        let ttft = (m["median_ttft_sec"] as? NSNumber)?.doubleValue
+                        var ctxParts = [fullName]
+                        if let ttft { ctxParts.append("\(L10n.t("insights.ui.chart.ttft_median", fallback: "中位首字 (P50)")) \(String(format: "%.2fs", ttft))") }
+                        let hover = InsightChartHoverPayload(
+                            primaryValue: String(format: "%.1f", tps),
+                            secondaryPill: "tok/s",
+                            contextLine: ctxParts.joined(separator: " · ")
+                        )
+                        return (shortName, tps, hover)
+                    }
+                    setChartLegend([(L10n.t("insights.ui.chart.throughput_tps", fallback: "输出速率 (tok/s)"), accent)])
+                    chartView.mode = barItems.isEmpty
+                        ? .empty(message: card["summary_line"] as? String ?? "")
+                        : .bars(items: barItems, tint: accent, axisFormat: .tps)
+                }
             } else {
                 let buckets = data["buckets"] as? [[String: Any]] ?? []
                 let pts = buckets.compactMap { b -> (String, Double, Bool, InsightChartHoverPayload)? in
@@ -2585,22 +3473,18 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                     )
                     return (lbl, val, false, hover)
                 }
-                let avgTps = (data["avg_tps"] as? NSNumber)?.doubleValue
                 setChartLegend([(
                     isTtft
                         ? L10n.t("insights.ui.chart.ttft_median", fallback: "中位首字 (P50)")
                         : L10n.t("insights.ui.chart.throughput_tps", fallback: "输出速率 (tok/s)"),
                     isTtft ? accent : Design.GlassIconTone.blue.color
                 )])
-                let ref: (Double, String)? = isTtft
-                    ? ttftVal.map { ($0, L10n.t("insights.ui.chart.pool_avg", ["avg": String(format: "%.2fs", $0)], fallback: "均值 \(String(format: "%.2fs", $0))")) }
-                    : avgTps.map { ($0, L10n.t("insights.ui.chart.pool_avg", ["avg": String(format: "%.1f", $0)], fallback: "均值 \(String(format: "%.1f", $0))")) }
                 chartView.mode = pts.isEmpty
                     ? .empty(message: card["summary_line"] as? String ?? "")
                     : .line(
                         points: pts,
                         tint: isTtft ? accent : Design.GlassIconTone.blue.color,
-                        refLine: ref,
+                        refLine: nil,
                         targetZoneMin: nil,
                         axisFormat: isTtft ? .seconds : .tps
                     )
@@ -2611,29 +3495,41 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
             applyHeroDisplay(primary: restingHero.primary, pill: restingHero.pill, tint: restingHero.tint)
             if subModeIndex == 1 {
                 let byModel = data["by_model"] as? [[String: Any]] ?? []
-                let maxTurns = max(1.0, byModel.map { max(doubleVal($0, "median_turns"), doubleVal($0, "avg_turns")) }.max() ?? 1.0)
-                let purpleAlphas: [CGFloat] = [0.96, 0.78, 0.62, 0.48, 0.36]
-                let items = byModel.prefix(5).enumerated().map { idx, m -> (String, Double, String, NSColor, InsightChartHoverPayload) in
+                let maxP90 = max(1.0, byModel.map { max(doubleVal($0, "p90_turns"), max(doubleVal($0, "median_turns"), doubleVal($0, "avg_turns"))) }.max() ?? 1.0)
+                let items: [InsightDetailChartCanvasView.DumbbellRangeItem] = byModel.prefix(5).map { m in
                     let name = m["display_name"] as? String ?? (m["model"] as? String ?? "")
                     let med = doubleVal(m, "median_turns")
                     let avg = doubleVal(m, "avg_turns")
-                    let p90 = doubleVal(m, "p90_turns")
+                    let p50 = med > 0 ? med : avg
+                    let p90 = max(p50, doubleVal(m, "p90_turns"))
                     let sess = intVal(m, "sessions")
-                    let primary = med > 0 ? med : avg
-                    let stepsText = L10n.t("insights.ui.chart.steps_unit", ["count": String(format: "%.1f", primary)], fallback: "\(String(format: "%.1f", primary)) 步")
+                    let stepsText = L10n.t("insights.ui.chart.steps_unit", ["count": String(format: "%.1f", p50)], fallback: "\(String(format: "%.1f", p50)) 步")
                     let sessText = L10n.t("insights.ui.chart.sessions_unit", ["count": "\(sess)"], fallback: "\(sess) 场会话")
+                    let rightText = p90 > p50 + 0.4
+                        ? "P50 \(Int(round(p50))) · P90 \(Int(round(p90)))"
+                        : "\(stepsText)"
                     let hover = InsightChartHoverPayload(
                         primaryValue: stepsText,
                         secondaryPill: sessText,
-                        contextLine: "\(name) · P90 \(L10n.t("insights.ui.chart.steps_unit", ["count": String(format: "%.0f", p90)], fallback: "\(Int(round(p90))) 步"))"
+                        contextLine: "\(name) · P50 \(Int(round(p50))) · P90 \(L10n.t("insights.ui.chart.steps_unit", ["count": "\(Int(round(p90)))"], fallback: "\(Int(round(p90))) 步"))"
                     )
-                    let alpha = purpleAlphas[min(idx, purpleAlphas.count - 1)]
-                    return (name, (primary / maxTurns) * 100.0, "\(stepsText) · \(sessText)", Design.dynamicAlpha(accent, alpha, min(1.0, alpha + 0.05)), hover)
+                    return InsightDetailChartCanvasView.DumbbellRangeItem(
+                        label: name,
+                        p50: p50,
+                        p90: p90,
+                        rightText: rightText,
+                        tint: accent,
+                        hover: hover
+                    )
                 }
-                setChartLegend([(L10n.t("insights.ui.sub.depth_by_model", fallback: "按模型深潜"), accent)])
+                setStyledChartLegend([
+                    (L10n.t("insights.ui.chart.deep_range_p50", fallback: "中位步数 (P50)"), accent, false),
+                    (L10n.t("insights.ui.chart.deep_range_p90", fallback: "深潜上限 (P90)"), accent, true)
+                ])
+                let unitSuffix = L10n.shared.isEnglish ? "" : "步"
                 chartView.mode = items.isEmpty
                     ? .empty(message: L10n.t("insights.ui.empty_chart", fallback: "当前范围暂无图表数据"))
-                    : .horizontalBars(items: items, verticalRefPct: nil, footerRail: nil)
+                    : .dumbbellRange(items: items, maxAxisValue: maxP90, unitSuffix: unitSuffix)
             } else {
                 let dist = data["distribution"] as? [[String: Any]] ?? []
                 let totalSessions = dist.reduce(0) { $0 + intVal($1, "sessions") }
@@ -2684,12 +3580,6 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
             applyHeroDisplay(primary: restingHero.primary, pill: restingHero.pill, tint: restingHero.tint)
             let tagline = (data["archetype_tagline"] as? String) ?? (card["summary_line"] as? String ?? "")
             setChartLegend(nil, fallbackText: tagline)
-
-            let modifiers = (data["modifiers"] as? [[String: Any]] ?? []).compactMap { $0["label"] as? String }
-            if !modifiers.isEmpty {
-                let heading = L10n.t("insights.ui.chart.modifiers_heading", fallback: "叠加情境特征")
-                setContextNote("\(heading)：\(modifiers.joined(separator: " · "))")
-            }
 
             let dims = data["dimensions"] as? [[String: Any]] ?? []
             let colors: [NSColor] = [

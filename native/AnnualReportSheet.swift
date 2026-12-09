@@ -418,7 +418,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         self.selectedYearToken = "\(defaultYear)"
 
         let win = AnnualReportWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 728),
+            contentRect: NSRect(x: 0, y: 0, width: 580, height: 800),
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -759,7 +759,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     func present(on window: NSWindow) {
         didInvokeDismiss = false
         let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let targetH = min(780, max(620, floor(visibleFrame.height * 0.80)))
+        let targetH = min(860, max(620, floor(visibleFrame.height * 0.86)))
         let posterH = max(520, targetH - Self.verticalChromeOverhead)
         let posterW = floor(posterH * 0.75)
         let targetW = posterW + Self.stageHorizontalInset * 2
