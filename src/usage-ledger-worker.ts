@@ -1341,37 +1341,17 @@ function runRequest(payload: {
                 }
                 // D14: Detect sessions that already had prompt-bearing requests before windowStartSec (same account+env scope)
                 // so continuation requests inside the window are not miscounted as cold starts.
-                const preSessWhere = [
+                // Use two linear DISTINCT scans + in-memory Set intersection (O(N_win + N_pre)) instead of a correlated
+                // EXISTS self-join (which degenerates to O(N_pre * N_win) on large ledgers because session columns are unindexed).
+                const inWinWhere = [
                     'is_synthetic = 0',
-                    'timestamp > 0',
+                    'timestamp >= ?',
                     'timestamp < ?',
-                    '(input_tokens + cached_tokens + cache_write_tokens) > 0',
                     ...fullFilt.clauses,
                 ].join(' AND ');
-                const inWinWhere = [
-                    'w.is_synthetic = 0',
-                    'w.timestamp >= ?',
-                    'w.timestamp < ?',
-                    ...buildIndexFilterWhere(queryOpts, 'w').clauses,
-                ].join(' AND ');
-                const inWinParams = [cutoff, asOfExclusiveSec, ...buildIndexFilterWhere(queryOpts, 'w').params];
-                const preSessSql = `
-                    SELECT DISTINCT p.account_id, p.account_email_lower, p.env_kind, p.env_id, p.trajectory_id, p.source_id, p.db_file
-                    FROM event_index p
-                    WHERE ${preSessWhere}
-                      AND EXISTS (
-                        SELECT 1 FROM event_index w
-                        WHERE ${inWinWhere}
-                          AND w.env_kind = p.env_kind
-                          AND w.env_id = p.env_id
-                          AND (
-                            (p.trajectory_id <> '' AND w.trajectory_id = p.trajectory_id)
-                            OR (p.trajectory_id = '' AND p.source_id <> '' AND w.source_id = p.source_id)
-                            OR (p.trajectory_id = '' AND p.source_id = '' AND p.db_file <> '' AND w.db_file = p.db_file)
-                          )
-                      )
-                `;
-                for (const row of conn.prepare(preSessSql).all(cutoff, ...fullFilt.params, ...inWinParams) as Array<Record<string, unknown>>) {
+                const inWinSessionKeys = new Set<string>();
+                const inWinSql = `SELECT DISTINCT account_id, account_email_lower, env_kind, env_id, trajectory_id, source_id, db_file FROM event_index WHERE ${inWinWhere}`;
+                for (const row of conn.prepare(inWinSql).iterate(cutoff, asOfExclusiveSec, ...fullFilt.params) as Iterable<Record<string, unknown>>) {
                     const sk = resolveScopedSessionKey({
                         account_id: typeof row.account_id === 'string' ? row.account_id : '',
                         account_email_lower: typeof row.account_email_lower === 'string' ? row.account_email_lower : '',
@@ -1381,7 +1361,29 @@ function runRequest(payload: {
                         source_id: typeof row.source_id === 'string' ? row.source_id : '',
                         db_file: typeof row.db_file === 'string' ? row.db_file : '',
                     });
-                    if (sk) preWindowPromptSessionKeys.add(sk);
+                    if (sk) inWinSessionKeys.add(sk);
+                }
+                if (inWinSessionKeys.size > 0) {
+                    const preSessWhere = [
+                        'is_synthetic = 0',
+                        'timestamp > 0',
+                        'timestamp < ?',
+                        '(input_tokens + cached_tokens + cache_write_tokens) > 0',
+                        ...fullFilt.clauses,
+                    ].join(' AND ');
+                    const preSessSql = `SELECT DISTINCT account_id, account_email_lower, env_kind, env_id, trajectory_id, source_id, db_file FROM event_index WHERE ${preSessWhere}`;
+                    for (const row of conn.prepare(preSessSql).iterate(cutoff, ...fullFilt.params) as Iterable<Record<string, unknown>>) {
+                        const sk = resolveScopedSessionKey({
+                            account_id: typeof row.account_id === 'string' ? row.account_id : '',
+                            account_email_lower: typeof row.account_email_lower === 'string' ? row.account_email_lower : '',
+                            env_kind: String(row.env_kind) === 'ssh' ? 'ssh' : 'local',
+                            env_id: typeof row.env_id === 'string' ? row.env_id : 'local',
+                            trajectory_id: typeof row.trajectory_id === 'string' ? row.trajectory_id : '',
+                            source_id: typeof row.source_id === 'string' ? row.source_id : '',
+                            db_file: typeof row.db_file === 'string' ? row.db_file : '',
+                        });
+                        if (sk && inWinSessionKeys.has(sk)) preWindowPromptSessionKeys.add(sk);
+                    }
                 }
             }
             // E03/D23: Preload observed (account_id, account_email_lower) identity pairs up to asOfExclusiveSec
