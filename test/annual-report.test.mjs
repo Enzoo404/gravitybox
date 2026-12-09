@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import { ANNUAL_SLIDE_ORDER, computeAnnualReport } from '../dist/annual-report.js';
 import { UsageLedger } from '../dist/usage-ledger.js';
+import { buildInsightEventIndexSelectQuery } from '../dist/usage-aggregate.js';
 import { handleInsightsReadCommand } from '../dist/ipc/handlers/read-insights.js';
 import { CONCURRENT_ASYNC_READ_COMMANDS } from '../dist/ipc/router.js';
 
@@ -292,7 +294,7 @@ test('UsageLedger.queryAnnualReport and IPC router handle insights_summary, annu
         ),
       },
     };
-    const handled1 = await handleInsightsReadCommand('insights_summary', { range: '30d', account: 'bad\u0000acct', locale: 'en-US' }, v => replies.push(v), fakeCtx);
+    const handled1 = await handleInsightsReadCommand('insights_summary', { range: '30d', accountId: 'all', locale: 'en-US' }, v => replies.push(v), fakeCtx);
     const handled2 = await handleInsightsReadCommand('annual_report', { year: 'all_time' }, v => replies.push(v), fakeCtx);
     const handled3 = await handleInsightsReadCommand('insights_poster_svg', {
       kind: 'annual_pdf_pages',
@@ -311,7 +313,7 @@ test('UsageLedger.queryAnnualReport and IPC router handle insights_summary, annu
     assert.equal(replies.length, 3);
     assert.equal(replies[0].ok, true);
     assert.equal(replies[0].report.range, '30d');
-    assert.equal(replies[0].report.account, undefined, 'control-char account filter must be dropped (sanitized to undefined -> default all)');
+    assert.equal(replies[0].report.accountId, 'all');
     assert.equal(replies[0].report.locale, 'en');
     assert.equal(replies[1].ok, true);
     assert.equal(replies[1].report.is_all_time, true);
@@ -462,4 +464,308 @@ test('A06.1 & A06.2: Dec 9 is still in progress, past year is completed, and tom
 
   const rep2025 = computeAnnualReport(events, { year: 2025, nowMs, locale: 'zh-Hans' });
   assert.equal(rep2025.coverage.is_year_in_progress, false, 'completed past year must not be marked in progress');
+});
+
+test('D02 & D24: IPC rejects invalid accountId/environmentId/range/year/force before calling manager, preserves valid defaults', async () => {
+  let managerCalls = 0;
+  let forceRefreshCalls = 0;
+  const lastOpts = [];
+  const fakeCtx = {
+    getAccountSyncedAt: () => Date.now(),
+    syncActiveAccountToUsageManager: async () => {},
+    runBoundedRemoteSyncForDemand: async () => { forceRefreshCalls += 1; },
+    syncRemoteTargetStateAndMaybeTriggerSync: () => {},
+    usageManager: {
+      getInsightsSummary: async opts => {
+        managerCalls += 1;
+        lastOpts.push(opts);
+        return { mocked: 'insights', ...opts };
+      },
+      getAnnualReport: async opts => {
+        managerCalls += 1;
+        lastOpts.push(opts);
+        return computeAnnualReport([makeEvent('2025-06-10T10:00:00Z')], { year: opts.year ?? 2025, nowMs: Date.parse('2026-12-20T00:00:00Z'), locale: opts.locale ?? 'en' });
+      },
+    },
+  };
+
+  // Invalid filters across all 3 commands -> ok: false, managerCalls === 0
+  const badFilters = [
+    { accountId: 'A\u0000', environmentId: 'local' },
+    { accountId: ['acc_1'] },
+    { accountId: 12345 },
+    { accountId: 'x'.repeat(300) },
+    { environmentId: 'ssh\nbad' },
+    { environmentId: ['local'] },
+  ];
+  for (const bad of badFilters) {
+    for (const [cmd, extra] of [
+      ['insights_summary', { range: '30d' }],
+      ['annual_report', { year: 2025 }],
+      ['insights_poster_svg', { kind: 'annual_slide', year: 2025 }],
+    ]) {
+      const replies = [];
+      await handleInsightsReadCommand(cmd, { ...extra, ...bad }, r => replies.push(r), fakeCtx);
+      assert.equal(replies.length, 1);
+      assert.equal(replies[0].ok, false, `${cmd} must reject ${JSON.stringify(bad)}`);
+    }
+  }
+
+  // D24: string "false", invalid range, array/out-of-range year -> ok: false, never trigger force refresh
+  const badParams = [
+    ['insights_summary', { range: 'garbage', force: 'false' }],
+    ['insights_summary', { range: '30d', force: 'false' }],
+    ['insights_summary', { range: '7d' }],
+    ['annual_report', { year: [2025] }],
+    ['annual_report', { year: 1999 }],
+    ['annual_report', { year: '2025abc' }],
+    ['annual_report', { year: 2025, force: 'false' }],
+  ];
+  for (const [cmd, params] of badParams) {
+    const replies = [];
+    await handleInsightsReadCommand(cmd, params, r => replies.push(r), fakeCtx);
+    assert.equal(replies[0].ok, false, `${cmd} must reject ${JSON.stringify(params)}`);
+  }
+  assert.equal(managerCalls, 0);
+  assert.equal(forceRefreshCalls, 0);
+
+  // Valid omitted, explicit all, email-form accountId, boolean force:false, and valid year formats succeed
+  const okCases = [
+    ['insights_summary', { range: '30d', force: false }],
+    ['insights_summary', { accountId: 'all' }],
+    ['insights_summary', { accountId: 'a@example.invalid', environmentId: 'local' }],
+    ['annual_report', { year: '2025' }],
+    ['annual_report', { year: 2025 }],
+    ['annual_report', { year: 'rolling_365' }],
+    ['annual_report', { year: 'all_time' }],
+  ];
+  for (const [cmd, params] of okCases) {
+    const replies = [];
+    await handleInsightsReadCommand(cmd, params, r => replies.push(r), fakeCtx);
+    assert.equal(replies[0].ok, true, `${cmd} must accept ${JSON.stringify(params)}`);
+  }
+  assert.equal(managerCalls, okCases.length);
+  assert.equal(forceRefreshCalls, 0, 'force:false must never trigger force refresh');
+  assert.equal(lastOpts[0].force, false);
+  assert.equal(lastOpts[3].year, 2025);
+  assert.equal(lastOpts[4].year, 2025);
+  assert.equal(lastOpts[5].year, 'rolling_365');
+  assert.equal(lastOpts[6].year, 'all_time');
+});
+
+test('D06/D07/D10/D16/D17/D20/D23: YTD YoY, leap-day, cent closure, 2049-step curve invariance, output daily avg, and period_start_date', () => {
+  // D06: intraday future & next year excluded from totals, monthly, and available_years
+  const dec9Noon = Date.parse(localIso(2026, 12, 9, 12, 0));
+  const d06Rep = computeAnnualReport([
+    makeEvent(localIso(2026, 12, 8, 10, 0), { total_tokens: 1_000 }),
+    makeEvent(localIso(2026, 12, 9, 23, 0), { total_tokens: 2_000 }),
+    makeEvent(localIso(2026, 12, 10, 0, 0), { total_tokens: 3_000 }),
+    makeEvent(localIso(2027, 1, 1, 0, 0), { total_tokens: 4_000 }),
+  ], { year: 2026, nowMs: dec9Noon, locale: 'en' });
+  assert.equal(d06Rep.totals.total_requests, 1);
+  assert.equal(d06Rep.monthly_top_models[0].requests, 1);
+  assert.equal(d06Rep.available_years.includes(2027), false);
+
+  // D07: YTD YoY compares 2026 Jan 1..Jan 15 against 2025 Jan 1..Jan 15 (ignoring 2025 Dec)
+  const jan15Noon = Date.parse(localIso(2026, 1, 15, 12, 0));
+  const ytdEvents = [
+    ...Array.from({ length: 5 }, (_, i) => makeEvent(localIso(2026, 1, 1 + i, 10, 0), { total_tokens: 1_100, source_id: `y26_${i}` })),
+    ...Array.from({ length: 5 }, (_, i) => makeEvent(localIso(2025, 1, 1 + i, 10, 0), { total_tokens: 1_100, source_id: `y25_jan_${i}` })),
+    ...Array.from({ length: 5 }, (_, i) => makeEvent(localIso(2025, 12, 1 + i, 10, 0), { total_tokens: 1_100, source_id: `y25_dec_${i}` })),
+  ];
+  const ytdRep = computeAnnualReport(ytdEvents, { year: 2026, nowMs: jan15Noon, locale: 'en' });
+  assert.equal(ytdRep.yoy_comparison?.prev_total_requests, 5);
+  assert.equal(ytdRep.yoy_comparison?.tokens_delta_pct, 0);
+  assert.equal(ytdRep.yoy_comparison?.requests_delta_pct, 0);
+
+  // D07: prev YTD < 5 returns null even though full prev year had 10
+  const ytdFew = computeAnnualReport(
+    ytdEvents.filter(e => e.source_id !== 'y25_jan_4'),
+    { year: 2026, nowMs: jan15Noon, locale: 'en' },
+  );
+  assert.equal(ytdFew.yoy_comparison, null);
+
+  // D07: Leap day 2024-02-29 clamps prev-year cutoff to 2023-02-28 (never spills into 2023-03-01)
+  const leapNow = Date.parse(localIso(2024, 2, 29, 23, 0));
+  const leapEvents = [
+    ...Array.from({ length: 5 }, (_, i) => makeEvent(localIso(2024, 2, 1 + i, 10, 0), { total_tokens: 1_000 })),
+    ...Array.from({ length: 5 }, (_, i) => makeEvent(localIso(2023, 2, 1 + i, 10, 0), { total_tokens: 1_000 })),
+    makeEvent(localIso(2023, 3, 1, 0, 1), { total_tokens: 9_999 }),
+  ];
+  const leapRep = computeAnnualReport(leapEvents, { year: 2024, nowMs: leapNow, locale: 'en' });
+  assert.equal(leapRep.yoy_comparison?.prev_total_requests, 5);
+  assert.equal(leapRep.yoy_comparison?.prev_total_tokens, 5_000);
+
+  // D07: rolling_365 & all_time keep yoy_comparison === null
+  assert.equal(computeAnnualReport(ytdEvents, { year: 'rolling_365', nowMs: jan15Noon, locale: 'en' }).yoy_comparison, null);
+  assert.equal(computeAnnualReport(ytdEvents, { year: 'all_time', nowMs: jan15Noon, locale: 'en' }).yoy_comparison, null);
+
+  // D23: Cover output bullet uses output/active_days while totals.daily_avg_tokens keeps total tokens; period_start_date is Jan 1
+  const d23Rep = computeAnnualReport([
+    makeEvent(localIso(2026, 12, 1, 10, 0), { input_tokens: 1_000, cached_tokens: 0, output_tokens: 100, total_tokens: 1_100 }),
+    makeEvent(localIso(2026, 12, 2, 10, 0), { input_tokens: 1_000, cached_tokens: 0, output_tokens: 100, total_tokens: 1_100 }),
+  ], { year: 2026, nowMs: dec9Noon, locale: 'en' });
+  assert.equal(d23Rep.totals.daily_avg_tokens, 1_100);
+  assert.match(d23Rep.slides[0].bullets.join(' | '), /100 avg\/active day/);
+  assert.equal(d23Rep.coverage.period_start_date, '2026-01-01');
+  assert.equal(d23Rep.coverage.start_date, '2026-12-01');
+  assert.equal(d23Rep.slides[0].data.period_start_date, '2026-01-01');
+  const rollRep = computeAnnualReport([
+    makeEvent(localIso(2026, 12, 1, 10, 0), { total_tokens: 1_100 }),
+  ], { year: 'rolling_365', nowMs: dec9Noon, locale: 'en' });
+  assert.notEqual(rollRep.coverage.period_start_date, '2026-12-01');
+
+  // D10: Monthly USD/saved/gross closure against annual totals
+  const d10Rep = computeAnnualReport([
+    makeEvent(localIso(2026, 1, 10, 10, 0), { usd: 0.004, priced: true, cache_read_saved_usd: 0.004, cache_write_premium_usd: 0, cache_saved_usd: 0.004 }),
+    makeEvent(localIso(2026, 2, 10, 10, 0), { usd: 0.004, priced: true, cache_read_saved_usd: 0.004, cache_write_premium_usd: 0, cache_saved_usd: 0.004 }),
+  ], { year: 2026, nowMs: dec9Noon, locale: 'en' });
+  const monthly = d10Rep.slides.find(s => s.id === 'compute_value').data.monthly;
+  assert.equal(
+    monthly.reduce((s, m) => s + Math.round(m.usd * 100), 0),
+    Math.round(d10Rep.totals.total_usd * 100),
+  );
+  for (const m of monthly) {
+    assert.equal(Math.round(m.usd * 100) + Math.round(m.cache_saved_usd * 100), Math.round(m.gross_usd * 100));
+  }
+
+  // D16 + D17: 2,049-step session with ID-only + ID+email merges cleanly; curve.at(-1) === longestSession.tokens & <= 16 & permutation-invariant
+  const startSec = Math.floor(Date.parse(localIso(2026, 6, 1, 10, 0)) / 1000);
+  const steps2049 = Array.from({ length: 2049 }, (_, i) => ({
+    ...makeEvent(new Date((startSec + i) * 1000).toISOString(), {
+      account_id: 'acc_m',
+      account_email_lower: i === 0 ? '' : 'm@example.invalid',
+      trajectory_id: 'marathon_2049',
+      total_tokens: 1_100,
+      input_tokens: 1_000,
+      output_tokens: 100,
+      cached_tokens: 0,
+    }),
+  }));
+  const shuf2049 = [...steps2049.filter((_, i) => i % 2 === 1), ...steps2049.filter((_, i) => i % 2 === 0)];
+  const cFwd = computeAnnualReport(steps2049, { year: 2026, nowMs: dec9Noon, locale: 'en' });
+  const cRev = computeAnnualReport([...steps2049].reverse(), { year: 2026, nowMs: dec9Noon, locale: 'en' });
+  const cShuf = computeAnnualReport(shuf2049, { year: 2026, nowMs: dec9Noon, locale: 'en' });
+  assert.equal(cFwd.longest_session_curve.at(-1), 2_253_900);
+  assert.ok(cFwd.longest_session_curve.length <= 16 && cFwd.longest_session_curve.length >= 2);
+  assert.deepEqual(cFwd.longest_session_curve, cRev.longest_session_curve);
+  assert.deepEqual(cFwd.longest_session_curve, cShuf.longest_session_curve);
+
+  // D20: Tied same-second monthly top models invariant across 3 input permutations
+  const tieIso = localIso(2026, 5, 10, 12, 0);
+  const perm1 = [
+    makeEvent(tieIso, { model: 'gemini-3-pro', total_tokens: 1_000, trajectory_id: 't_a' }),
+    makeEvent(tieIso, { model: 'claude-sonnet-4-6', total_tokens: 1_000, trajectory_id: 't_b' }),
+  ];
+  const perm2 = [perm1[1], perm1[0]];
+  const pRep1 = computeAnnualReport(perm1, { year: 2026, nowMs: dec9Noon, locale: 'en' });
+  const pRep2 = computeAnnualReport(perm2, { year: 2026, nowMs: dec9Noon, locale: 'en' });
+  assert.equal(pRep1.monthly_top_models[0].model, pRep2.monthly_top_models[0].model);
+});
+
+test('D08 & D26: SQLite index vs fallback normalized prev_top_model parity and account/env pushdown row count', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gb-annual-d08-d26-'));
+  const ledger = new UsageLedger(dir);
+  try {
+    const nowMs = Date.parse(localIso(2026, 12, 20, 12, 0));
+    const events = [
+      // 2025 Account A / local: Claude same base model (high + low = 2000) beats Gemini (3 * 600 = 1800)
+      {
+        event_key: 'p25_c1', source_id: 's1', model: 'claude-sonnet-4-6-thinking', thinking_effort: 'high',
+        input_tokens: 900, output_tokens: 100, cached_tokens: 0, total_tokens: 1_000,
+        timestamp_seconds: Math.floor(Date.parse(localIso(2025, 3, 1, 10, 0)) / 1000),
+        account_id: 'acc_a', account_email: 'a@example.invalid', environment_kind: 'local', environment_id: 'local',
+      },
+      {
+        event_key: 'p25_c2', source_id: 's2', model: 'claude-sonnet-4-6', thinking_effort: 'low',
+        input_tokens: 900, output_tokens: 100, cached_tokens: 0, total_tokens: 1_000,
+        timestamp_seconds: Math.floor(Date.parse(localIso(2025, 3, 2, 10, 0)) / 1000),
+        account_id: 'acc_a', account_email: 'a@example.invalid', environment_kind: 'local', environment_id: 'local',
+      },
+      ...Array.from({ length: 3 }, (_, i) => ({
+        event_key: `p25_g${i}`, source_id: `sg${i}`, model: 'gemini-3-pro',
+        input_tokens: 500, output_tokens: 100, cached_tokens: 0, total_tokens: 600,
+        timestamp_seconds: Math.floor(Date.parse(localIso(2025, 4, 1 + i, 10, 0)) / 1000),
+        account_id: 'acc_a', account_email: 'a@example.invalid', environment_kind: 'local', environment_id: 'local',
+      })),
+      // Large 2025 events for B and SSH (must NOT affect A/local YoY)
+      {
+        event_key: 'p25_b_big', source_id: 'sb', model: 'gpt-5',
+        input_tokens: 90_000, output_tokens: 10_000, cached_tokens: 0, total_tokens: 100_000,
+        timestamp_seconds: Math.floor(Date.parse(localIso(2025, 5, 1, 10, 0)) / 1000),
+        account_id: 'acc_b', account_email: 'b@example.invalid', environment_kind: 'local', environment_id: 'local',
+      },
+      {
+        event_key: 'p25_ssh_big', source_id: 'sssh', model: 'gpt-5',
+        input_tokens: 90_000, output_tokens: 10_000, cached_tokens: 0, total_tokens: 100_000,
+        timestamp_seconds: Math.floor(Date.parse(localIso(2025, 5, 2, 10, 0)) / 1000),
+        account_id: 'acc_a', account_email: 'a@example.invalid', environment_kind: 'ssh', environment_id: 'ssh:remote',
+      },
+      // 2026 single target A/local event
+      {
+        event_key: 'y26_target', source_id: 'st', model: 'claude-sonnet-4-6',
+        input_tokens: 900, output_tokens: 100, cached_tokens: 0, total_tokens: 1_000,
+        timestamp_seconds: Math.floor(Date.parse(localIso(2026, 6, 1, 10, 0)) / 1000),
+        account_id: 'acc_a', account_email: 'a@example.invalid', environment_kind: 'local', environment_id: 'local',
+      },
+      // 999 other-account SSH events in 2026 (D26)
+      ...Array.from({ length: 999 }, (_, i) => ({
+        event_key: `y26_other_${i}`, source_id: `so_${i}`, model: 'gemini-3-pro',
+        input_tokens: 90, output_tokens: 10, cached_tokens: 0, total_tokens: 100,
+        timestamp_seconds: Math.floor(Date.parse(localIso(2026, 6, 2, 10, 0)) / 1000) + i,
+        account_id: 'acc_b', account_email: 'b@example.invalid', environment_kind: 'ssh', environment_id: 'ssh:other',
+      })),
+    ];
+    await ledger.save(events);
+
+    const beforeIndex = await ledger.queryAnnualReport({ year: 2026, accountId: 'acc_a', environmentId: 'local', nowMs, locale: 'en' });
+    while ((await ledger.backfillEventIndexStep(2000)).remaining > 0) {}
+    const afterIndex = await ledger.queryAnnualReport({ year: 2026, accountId: 'acc_a', environmentId: 'local', nowMs, locale: 'en' });
+
+    assert.deepEqual(afterIndex.yoy_comparison, beforeIndex.yoy_comparison);
+    assert.equal(afterIndex.yoy_comparison?.prev_top_model, 'Claude Sonnet 4.6');
+    assert.equal(afterIndex.totals.total_tokens, beforeIndex.totals.total_tokens);
+    assert.equal(afterIndex.totals.total_tokens, 1_000);
+
+    // D26: Verify indexed SQL pushdown decodes ONLY 1 row (and still 1 row after adding 10,000 more other-account rows)
+    const db = new DatabaseSync(ledger.path);
+    try {
+      const y26Start = Math.floor(Date.parse(localIso(2026, 1, 1, 0, 0)) / 1000);
+      const y26End = Math.floor(nowMs / 1000) + 1;
+      const q = buildInsightEventIndexSelectQuery({
+        hasRateLocks: true,
+        startSec: y26Start,
+        endExclusiveSec: y26End,
+        filter: { accountId: 'acc_a', environmentId: 'local' },
+      });
+      let decoded = 0;
+      for (const _row of db.prepare(q.sql).iterate(...q.params)) decoded += 1;
+      assert.equal(decoded, 1, 'indexed annual query must decode only 1 matching row out of 1,000');
+      const plan = db.prepare(`EXPLAIN QUERY PLAN ${q.sql}`).all(...q.params).map(r => String(r.detail ?? '')).join(' | ');
+      assert.match(plan, /USING INDEX event_index_synth_acc_time/, `expected composite account index scan, got: ${plan}`);
+
+      // Scale to 10,000 extra other-account rows in event_index -> decoded rows STILL 1
+      db.exec('BEGIN');
+      const ins = db.prepare(
+        `INSERT INTO event_index(
+          event_key, timestamp, last_seq, account_id, account_email, account_email_lower,
+          env_kind, env_id, model, input_tokens, output_tokens, cached_tokens, cache_write_tokens, total_tokens, is_synthetic
+        ) VALUES (?, ?, 1, 'acc_b', 'b@example.invalid', 'b@example.invalid', 'ssh', 'ssh:other', 'gemini-3-pro', 90, 10, 0, 0, 100, 0)`,
+      );
+      const baseOtherTs = Math.floor(Date.parse(localIso(2026, 7, 1, 0, 0)) / 1000);
+      for (let i = 0; i < 10_000; i++) {
+        ins.run(`scale_other_${i}`, baseOtherTs + i);
+      }
+      db.exec('COMMIT');
+
+      let decodedAfter10k = 0;
+      for (const _row of db.prepare(q.sql).iterate(...q.params)) decodedAfter10k += 1;
+      assert.equal(decodedAfter10k, 1, 'with 10,000 additional other-account rows, decoded rows must remain 1');
+    } finally {
+      db.close();
+    }
+  } finally {
+    await ledger.close(1000);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
 });

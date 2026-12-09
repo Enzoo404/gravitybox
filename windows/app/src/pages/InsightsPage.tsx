@@ -453,6 +453,7 @@ function BentoMicroVisual({
     const seriesList = Array.isArray(data.series) ? (data.series as Array<Record<string, unknown>>) : [];
     const primaryPts = Array.isArray(seriesList[0]?.points)
       ? (seriesList[0].points as Array<Record<string, unknown>>)
+          .filter((p) => !(Boolean(p.is_partial_pricing) && num(p.priced_token_pct, 0) < 50))
           .map((p) => ({
             val: p.implied_full_usd !== null && p.implied_full_usd !== undefined ? num(p.implied_full_usd, Number.NaN) : Number.NaN,
             rough: Boolean(p.is_rough || p.is_partial_pricing),
@@ -610,12 +611,21 @@ export function InsightsPage({
   );
 
   const queryKey = `${range}|${accountId}|${environmentId}|${locale}`;
-  const initialCachedReport =
-    cachedSession && cachedSession.key === queryKey ? cachedSession.report : cachedSession?.report ?? null;
+  const initialCommitted =
+    cachedSession && cachedSession.key === queryKey
+      ? {
+          report: cachedSession.report,
+          scope: { range, accountId, environmentId, locale },
+        }
+      : null;
 
-  const [loading, setLoading] = useState<boolean>(!initialCachedReport);
+  const [loading, setLoading] = useState<boolean>(!initialCommitted);
   const [fetchError, setFetchError] = useState<string | null>(null);
-  const [report, setReport] = useState<InsightsReportPayload | null>(initialCachedReport);
+  const [committedReport, setCommittedReport] = useState<{
+    report: InsightsReportPayload;
+    scope: { range: InsightsRangeId; accountId: string; environmentId: string; locale: string };
+  } | null>(initialCommitted);
+  const report = committedReport?.report ?? null;
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [annualOpen, setAnnualOpen] = useState<boolean>(false);
   const [annualInitialYear, setAnnualInitialYear] = useState<number | undefined>(undefined);
@@ -681,7 +691,10 @@ export function InsightsPage({
         });
         if (seq !== fetchSeqRef.current) return;
         if (reply?.ok && reply.report) {
-          setReport(reply.report);
+          setCommittedReport({
+            report: reply.report,
+            scope: { range, accountId, environmentId, locale },
+          });
           onCacheReport?.({ key: queryKey, report: reply.report, fetchedAt: Date.now() });
         } else if (reply?.error) {
           setFetchError(reply.error);
@@ -695,19 +708,22 @@ export function InsightsPage({
         }
       }
     },
-    [reachable, range, accountId, environmentId, queryKey, onCacheReport],
+    [reachable, range, accountId, environmentId, locale, queryKey, onCacheReport],
   );
 
   useEffect(() => {
     if (!reachable) return;
     const cached = cachedSessionRef.current;
     if (cached && cached.key === queryKey && Date.now() - cached.fetchedAt < SESSION_FRESH_TTL_MS) {
-      setReport(cached.report);
+      setCommittedReport({
+        report: cached.report,
+        scope: { range, accountId, environmentId, locale },
+      });
       setLoading(false);
       return;
     }
     void fetchInsights(false);
-  }, [reachable, queryKey, fetchInsights]);
+  }, [reachable, range, accountId, environmentId, locale, queryKey, fetchInsights]);
 
   // Merge report.available_accounts and accountsPayload.accounts with deduplication
   const mergedAccountOptions = useMemo(() => {
@@ -812,24 +828,44 @@ export function InsightsPage({
     };
   }, [accountId, environmentId, mergedAccountOptions, mergedSshHosts, hasSsh, t]);
 
-  const detailScopeLabel = useMemo(() => {
-    const parts: string[] = [t(`insights.ui.range.${range}`)];
-    if (accountId !== 'all') {
-      const acc = mergedAccountOptions.find((a) => a.id === accountId);
-      parts.push(acc ? shortAccountTriggerLabel(acc.label) : accountId);
-    } else {
-      parts.push(t('usage.account.all'));
-    }
-    if (environmentId !== 'all') {
-      if (environmentId === 'local') parts.push(t('ssh.scope.local'));
-      else if (environmentId === 'ssh') parts.push(t('insights.ui.env.ssh_only'));
-      else {
-        const host = mergedSshHosts.find((h) => h.id === environmentId);
-        parts.push(host ? host.label : environmentId.replace(/^(ssh|host):/i, ''));
+  const buildScopeLabel = useCallback(
+    (targetRange: InsightsRangeId, targetAccountId: string, targetEnvId: string) => {
+      const parts: string[] = [t(`insights.ui.range.${targetRange}`)];
+      if (targetAccountId !== 'all') {
+        const acc = mergedAccountOptions.find((a) => a.id === targetAccountId);
+        parts.push(acc ? shortAccountTriggerLabel(acc.label) : targetAccountId);
+      } else {
+        parts.push(t('usage.account.all'));
       }
-    }
-    return parts.join(' · ');
-  }, [range, accountId, environmentId, mergedAccountOptions, mergedSshHosts, t]);
+      if (targetEnvId !== 'all') {
+        if (targetEnvId === 'local') parts.push(t('ssh.scope.local'));
+        else if (targetEnvId === 'ssh') parts.push(t('insights.ui.env.ssh_only'));
+        else {
+          const host = mergedSshHosts.find((h) => h.id === targetEnvId);
+          parts.push(host ? host.label : targetEnvId.replace(/^(ssh|host):/i, ''));
+        }
+      }
+      return parts.join(' · ');
+    },
+    [mergedAccountOptions, mergedSshHosts, t],
+  );
+
+  const detailScopeLabel = useMemo(
+    () => buildScopeLabel(range, accountId, environmentId),
+    [buildScopeLabel, range, accountId, environmentId],
+  );
+
+  const committedScopeLabel = useMemo(
+    () =>
+      committedReport
+        ? buildScopeLabel(
+            committedReport.scope.range,
+            committedReport.scope.accountId,
+            committedReport.scope.environmentId,
+          )
+        : detailScopeLabel,
+    [committedReport, buildScopeLabel, detailScopeLabel],
+  );
 
   const cardGroups = useMemo<InsightCardGroup[]>(() => {
     const groups = report?.card_groups;
@@ -838,16 +874,21 @@ export function InsightsPage({
   }, [report?.card_groups]);
 
   const selectedCard = useMemo<InsightCardPayload | null>(() => {
-    if (!selectedCardId || !report?.cards) return null;
-    return report.cards[selectedCardId] ?? null;
-  }, [selectedCardId, report?.cards]);
+    if (!selectedCardId || !committedReport?.report?.cards) return null;
+    return committedReport.report.cards[selectedCardId] ?? null;
+  }, [selectedCardId, committedReport]);
+
+  const scopeMatchesCurrent =
+    committedReport?.scope.accountId === accountId && committedReport?.scope.environmentId === environmentId;
 
   const availableYears = useMemo(
     () =>
-      Array.isArray(report?.meta?.available_years) && report.meta.available_years.length > 0
+      scopeMatchesCurrent &&
+      Array.isArray(report?.meta?.available_years) &&
+      report.meta.available_years.length > 0
         ? report.meta.available_years
         : [new Date().getFullYear()],
-    [report?.meta?.available_years],
+    [scopeMatchesCurrent, report?.meta?.available_years],
   );
 
   // Seasonal window: Dec 1 – Jan 20
@@ -1527,12 +1568,13 @@ export function InsightsPage({
 
       {/* Modals */}
       <InsightDetailModal
-        open={Boolean(selectedCard)}
+        open={Boolean(selectedCard && committedReport)}
         card={selectedCard}
-        range={range}
-        accountId={accountId}
-        environmentId={environmentId}
-        scopeLabel={detailScopeLabel}
+        range={committedReport?.scope.range ?? range}
+        accountId={committedReport?.scope.accountId ?? accountId}
+        environmentId={committedReport?.scope.environmentId ?? environmentId}
+        scopeLabel={committedScopeLabel}
+        snapshotId={committedReport?.report?.snapshot_id}
         onClose={() => setSelectedCardId(null)}
       />
 

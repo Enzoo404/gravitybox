@@ -8,12 +8,16 @@ import type { LedgerEvent } from './usage-ledger.js';
 import { isOwnedByCurrentUser } from './platform/index.js';
 import {
     aggregateLedger,
+    buildEventIndexFilterWhere,
+    buildInsightEventIndexSelectQuery,
     bumpAggregateModelCatalogEpoch,
     ensureEventIndexSchema,
+    type EventIndexFilter,
     getActiveEventIndexBackfillCursor,
     invalidateAggregateIndexCache,
     isEventIndexCurrent,
     isUnpricedZeroSentinel,
+    isValidRateLockPrice,
     ledgerEventPage,
     markEventIndexSynced,
     resetEventIndexBackfillState,
@@ -48,13 +52,16 @@ import {
 import {
     InsightsAccumulator,
     computeEventCacheMetrics,
+    normalizeInsightBaseModel,
     resolveInsightsWindowBounds,
+    sanitizePublicModelDisplayName,
     type InsightEventSample,
     type InsightsPreloadedMeta,
     type InsightsQueryOptions,
 } from './usage-insights.js';
 import {
     AnnualReportAccumulator,
+    resolveAnnualPrevYearBounds,
     resolveAnnualReportBounds,
     type AnnualReportPreloadedMeta,
     type AnnualReportQueryOptions,
@@ -773,6 +780,13 @@ function runRequest(payload: {
     if (!isReadOnlyWithoutLegacy) {
         getLegacyEvents();
     }
+    if (operation === 'import-legacy-baseline') {
+        const legacyEvents = getLegacyEvents();
+        const ratesPath = join(dirname(path), 'usage-rate-locks.json');
+        if (legacyEvents.length === 0 && !existsSync(ratesPath)) {
+            return { imported: false, ledgerState: null };
+        }
+    }
     if (operation === 'load') {
         for (const event of getLegacyEvents())
             result.set(event.event_key!, {
@@ -913,22 +927,26 @@ function runRequest(payload: {
                 ])
             );
         }
-        const readQuotaCycleSnapshotRows = (conn: DatabaseSync, query: QuotaCycleSnapshotQueryOptions = {}): QuotaCycleSnapshotRow[] => {
-            const hasSnapshots = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='quota_cycle_snapshots'").get()?.ok);
-            if (!hasSnapshots) return [];
+        const buildQuotaCycleSnapshotFilter = (query: QuotaCycleSnapshotQueryOptions = {}) => {
             const clauses: string[] = [];
             const params: Array<string | number> = [];
-            const hasAccId = typeof query.accountId === 'string' && query.accountId.trim().length > 0;
-            const hasAccEmail = typeof query.accountEmail === 'string' && query.accountEmail.trim().length > 0;
-            if (hasAccId && hasAccEmail) {
-                clauses.push('(account_id = ? OR account_email_lower = ?)');
-                params.push(query.accountId!.trim(), query.accountEmail!.trim().toLowerCase());
-            } else if (hasAccId) {
-                clauses.push('account_id = ?');
-                params.push(query.accountId!.trim());
-            } else if (hasAccEmail) {
-                clauses.push('account_email_lower = ?');
-                params.push(query.accountEmail!.trim().toLowerCase());
+            // D13: Unify account identity matching with buildIndexFilterWhere (all / unattributed / email-form accountId / accountEmail)
+            const rawAccId = typeof query.accountId === 'string' ? query.accountId.trim() : '';
+            const rawAccEmail = typeof query.accountEmail === 'string' ? query.accountEmail.trim().toLowerCase() : '';
+            if (rawAccId === 'unattributed') {
+                clauses.push("account_id = '' AND account_email_lower = ''");
+            } else if ((rawAccId && rawAccId !== 'all') || rawAccEmail) {
+                const targetEmail = rawAccEmail || (rawAccId.includes('@') ? rawAccId.toLowerCase() : '');
+                if (rawAccId && rawAccId !== 'all' && targetEmail) {
+                    clauses.push('(account_id = ? OR account_email_lower = ?)');
+                    params.push(rawAccId, targetEmail);
+                } else if (targetEmail) {
+                    clauses.push('account_email_lower = ?');
+                    params.push(targetEmail);
+                } else if (rawAccId && rawAccId !== 'all') {
+                    clauses.push('account_id = ?');
+                    params.push(rawAccId);
+                }
             }
             if (typeof query.poolKey === 'string' && query.poolKey.trim()) {
                 clauses.push('pool_key = ?');
@@ -946,10 +964,48 @@ function runRequest(payload: {
                 clauses.push('cycle_reset_sec <= ?');
                 params.push(Math.floor(query.untilResetSec));
             }
+            if (typeof query.maxCycleStartSec === 'number' && Number.isFinite(query.maxCycleStartSec)) {
+                clauses.push('cycle_start_sec < ?');
+                params.push(Math.floor(query.maxCycleStartSec));
+            }
+            if (typeof query.maxObservedAtSec === 'number' && Number.isFinite(query.maxObservedAtSec)) {
+                clauses.push('first_observed_at < ?');
+                params.push(Math.floor(query.maxObservedAtSec));
+            }
+            if (typeof query.minUsedPct === 'number' && Number.isFinite(query.minUsedPct) && query.minUsedPct > 0) {
+                clauses.push('max_used_pct >= ?');
+                params.push(query.minUsedPct);
+            }
+            // D25: Non-destructively exclude historically persisted contradictory or out-of-window rows before LIMIT
+            clauses.push('cycle_reset_sec > cycle_start_sec');
+            clauses.push('min_remaining_pct >= 0 AND min_remaining_pct <= 100 AND max_used_pct >= 0 AND max_used_pct <= 100');
+            clauses.push('ABS((min_remaining_pct + max_used_pct) - 100) <= 0.15');
+            clauses.push('peak_observed_at >= cycle_start_sec - 180 AND peak_observed_at <= cycle_reset_sec + 60');
+            return { whereSql: clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '', params };
+        };
+        const countQuotaCycleSnapshots = (
+            conn: DatabaseSync,
+            query: QuotaCycleSnapshotQueryOptions = {},
+            minUsedThreshold = 10,
+        ): { totalSnapshotCount: number; filteredLowSampleCount: number } => {
+            const hasSnapshots = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='quota_cycle_snapshots'").get()?.ok);
+            if (!hasSnapshots) return { totalSnapshotCount: 0, filteredLowSampleCount: 0 };
+            const { whereSql, params } = buildQuotaCycleSnapshotFilter({ ...query, minUsedPct: undefined });
+            const row = conn.prepare(
+                `SELECT COUNT(*) AS total_cnt, COALESCE(SUM(CASE WHEN max_used_pct < ? THEN 1 ELSE 0 END), 0) AS low_cnt FROM quota_cycle_snapshots ${whereSql}`
+            ).get(minUsedThreshold, ...params) as { total_cnt?: unknown; low_cnt?: unknown } | undefined;
+            return {
+                totalSnapshotCount: Number(row?.total_cnt ?? 0),
+                filteredLowSampleCount: Number(row?.low_cnt ?? 0),
+            };
+        };
+        const readQuotaCycleSnapshotRows = (conn: DatabaseSync, query: QuotaCycleSnapshotQueryOptions = {}): QuotaCycleSnapshotRow[] => {
+            const hasSnapshots = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='quota_cycle_snapshots'").get()?.ok);
+            if (!hasSnapshots) return [];
+            const { whereSql, params } = buildQuotaCycleSnapshotFilter(query);
             const limit = typeof query.limit === 'number' && Number.isFinite(query.limit) && query.limit > 0
                 ? Math.min(5000, Math.floor(query.limit))
                 : 1000;
-            const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
             // Query newest cycles first (DESC LIMIT) then re-sort ASC so long-running ledgers never truncate latest cycles
             const sql = `SELECT snapshot_key,account_id,account_email,account_email_lower,subscription_tier,environment_kind,environment_id,pool_key,pool_display_name,is_standalone,included_subfamilies,excluded_subfamilies,window_kind,cycle_start_sec,cycle_reset_sec,cycle_bucket_sec,min_remaining_pct,latest_remaining_pct,max_used_pct,first_observed_at,last_observed_at,peak_observed_at,observation_count,source FROM quota_cycle_snapshots ${whereSql} ORDER BY cycle_reset_sec DESC, pool_key DESC, snapshot_key DESC LIMIT ?`;
             const parseStringArray = (raw: unknown): string[] => {
@@ -990,41 +1046,7 @@ function runRequest(payload: {
             rows.sort((a, b) => a.cycle_reset_sec - b.cycle_reset_sec || a.pool_key.localeCompare(b.pool_key) || a.snapshot_key.localeCompare(b.snapshot_key));
             return rows;
         };
-        const buildIndexFilterWhere = (
-            filter: { accountId?: string; accountEmail?: string; environmentId?: string },
-            aliasPrefix = '',
-        ): { clauses: string[]; params: Array<string | number> } => {
-            const p = aliasPrefix ? `${aliasPrefix}.` : '';
-            const clauses: string[] = [];
-            const params: Array<string | number> = [];
-            const accId = (filter.accountId ?? 'all').trim() || 'all';
-            const accEmail = (filter.accountEmail ?? '').trim().toLowerCase();
-            if (accId === 'unattributed') {
-                clauses.push(`${p}account_id = '' AND ${p}account_email_lower = ''`);
-            } else if (accId !== 'all' || accEmail) {
-                const targetEmail = accEmail || (accId.includes('@') ? accId.toLowerCase() : '');
-                if (accId !== 'all' && targetEmail) {
-                    clauses.push(`(${p}account_id = ? OR ${p}account_email_lower = ?)`);
-                    params.push(accId, targetEmail);
-                } else if (targetEmail) {
-                    clauses.push(`${p}account_email_lower = ?`);
-                    params.push(targetEmail);
-                } else if (accId !== 'all') {
-                    clauses.push(`${p}account_id = ?`);
-                    params.push(accId);
-                }
-            }
-            const envId = (filter.environmentId ?? 'all').trim() || 'all';
-            if (envId === 'local') {
-                clauses.push(`${p}env_kind = 'local'`);
-            } else if (envId === 'ssh') {
-                clauses.push(`${p}env_kind = 'ssh'`);
-            } else if (envId !== 'all') {
-                clauses.push(`${p}env_id = ?`);
-                params.push(envId);
-            }
-            return { clauses, params };
-        };
+        const buildIndexFilterWhere = buildEventIndexFilterWhere;
         const isEventIndexReadyForInsights = (conn: DatabaseSync): boolean => {
             const hasRevisions = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_revisions'").get()?.ok);
             const currentRev = hasRevisions
@@ -1036,67 +1058,103 @@ function runRequest(payload: {
             conn: DatabaseSync,
             queryOpts: InsightsQueryOptions,
             windowStartSec: number | null,
+            asOfExclusiveSec: number,
         ): InsightsPreloadedMeta => {
+            const fullFilt = buildIndexFilterWhere(queryOpts);
+            const yearsWhere = ['is_synthetic = 0', 'timestamp > 0', 'timestamp < ?', ...fullFilt.clauses].join(' AND ');
             const years = new Set<number>();
             for (const row of conn.prepare(
-                "SELECT DISTINCT CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS y FROM event_index WHERE is_synthetic = 0 AND timestamp > 0"
-            ).all() as Array<{ y?: unknown }>) {
+                `SELECT DISTINCT CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS y FROM event_index WHERE ${yearsWhere}`
+            ).all(asOfExclusiveSec, ...fullFilt.params) as Array<{ y?: unknown }>) {
                 const y = Number(row.y);
                 if (Number.isInteger(y) && y >= 2020 && y <= 2100) years.add(y);
             }
+            // E01: Isolate has_ssh_data by account only (never filter by environmentId to avoid self-locking the env switcher)
+            const accOnlyFilt = buildIndexFilterWhere({
+                accountId: queryOpts.accountId,
+                accountEmail: queryOpts.accountEmail,
+            });
+            const sshWhere = ['is_synthetic = 0', 'timestamp > 0', 'timestamp < ?', "env_kind = 'ssh'", ...accOnlyFilt.clauses].join(' AND ');
             const hasSsh = Boolean(
-                conn.prepare("SELECT 1 AS ok FROM event_index WHERE is_synthetic = 0 AND env_kind = 'ssh' LIMIT 1").get()?.ok
+                conn.prepare(`SELECT 1 AS ok FROM event_index WHERE ${sshWhere} LIMIT 1`).get(asOfExclusiveSec, ...accOnlyFilt.params)?.ok
             );
             const priorActiveDates = new Set<string>();
             if (windowStartSec !== null) {
-                const filt = buildIndexFilterWhere(queryOpts);
-                const whereParts = ['is_synthetic = 0', 'timestamp > 0', 'timestamp < ?', ...filt.clauses];
+                const cutoff = Math.min(windowStartSec, asOfExclusiveSec);
+                const whereParts = ['is_synthetic = 0', 'timestamp > 0', 'timestamp < ?', ...fullFilt.clauses];
                 const sql = `SELECT DISTINCT strftime('%Y-%m-%d', timestamp, 'unixepoch', 'localtime') AS d FROM event_index WHERE ${whereParts.join(' AND ')}`;
-                for (const row of conn.prepare(sql).all(windowStartSec, ...filt.params) as Array<{ d?: unknown }>) {
+                for (const row of conn.prepare(sql).all(cutoff, ...fullFilt.params) as Array<{ d?: unknown }>) {
                     if (typeof row.d === 'string' && row.d.length === 10) priorActiveDates.add(row.d);
                 }
             }
-            return { availableYears: years, hasAnySshData: hasSsh, priorActiveDates };
+            // E03: Preload observed (account_id, account_email_lower) identity pairs for unambiguous 1:1 quota account unification
+            const accountIdentityPairs: Array<readonly [string, string]> = [];
+            for (const row of conn.prepare(
+                "SELECT DISTINCT account_id, account_email_lower FROM event_index WHERE is_synthetic = 0 AND account_id <> '' AND account_email_lower <> ''"
+            ).all() as Array<{ account_id?: unknown; account_email_lower?: unknown }>) {
+                const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
+                const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
+                if (aid && aem) accountIdentityPairs.push([aid, aem]);
+            }
+            return { availableYears: years, hasAnySshData: hasSsh, priorActiveDates, accountIdentityPairs };
         };
         const preloadAnnualMetaFromIndex = (
             conn: DatabaseSync,
             queryOpts: AnnualReportQueryOptions,
-            bounds?: ReturnType<typeof resolveAnnualReportBounds>,
+            bounds: ReturnType<typeof resolveAnnualReportBounds>,
+            nowMs: number,
         ): AnnualReportPreloadedMeta => {
+            const asOfExclusiveSec = Math.floor(nowMs / 1000) + 1;
             const filt = buildIndexFilterWhere(queryOpts);
-            const whereParts = ['is_synthetic = 0', 'timestamp > 0', ...filt.clauses];
+            const whereParts = ['is_synthetic = 0', 'timestamp > 0', 'timestamp < ?', ...filt.clauses];
             const whereSql = whereParts.join(' AND ');
+            const baseParams: Array<string | number> = [asOfExclusiveSec, ...filt.params];
             const years = new Set<number>();
             for (const row of conn.prepare(
                 `SELECT DISTINCT CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS y FROM event_index WHERE ${whereSql}`
-            ).all(...filt.params) as Array<{ y?: unknown }>) {
+            ).all(...baseParams) as Array<{ y?: unknown }>) {
                 const y = Number(row.y);
                 if (Number.isInteger(y) && y >= 2020 && y <= 2100) years.add(y);
             }
-            const minRow = conn.prepare(`SELECT MIN(timestamp) AS min_ts FROM event_index WHERE ${whereSql}`).get(...filt.params) as { min_ts?: unknown } | undefined;
+            const minRow = conn.prepare(`SELECT MIN(timestamp) AS min_ts FROM event_index WHERE ${whereSql}`).get(...baseParams) as { min_ts?: unknown } | undefined;
             const minTs = minRow?.min_ts !== null && minRow?.min_ts !== undefined ? Number(minRow.min_ts) : null;
 
             let prevYearSummary: AnnualReportPreloadedMeta['prevYearSummary'] = null;
-            if (bounds && !bounds.isAllTime && !bounds.isRolling365 && bounds.year !== null && years.has(bounds.year - 1)) {
-                const prevYear = bounds.year - 1;
-                const prevStartSec = Math.floor(new Date(prevYear, 0, 1, 0, 0, 0, 0).getTime() / 1000);
-                const prevEndExclusiveSec = bounds.startSec;
+            const prevBounds = resolveAnnualPrevYearBounds(bounds, nowMs);
+            if (prevBounds && years.has(prevBounds.year)) {
                 const prevWhere = `timestamp >= ? AND timestamp < ? AND ${whereSql}`;
+                const prevParams: Array<string | number> = [prevBounds.startSec, prevBounds.endExclusiveSec, ...baseParams];
                 const agg = conn.prepare(
                     `SELECT COUNT(*) AS reqs, COALESCE(SUM(total_tokens), 0) AS tokens, COUNT(DISTINCT strftime('%Y-%m-%d', timestamp, 'unixepoch', 'localtime')) AS active_days FROM event_index WHERE ${prevWhere}`
-                ).get(prevStartSec, prevEndExclusiveSec, ...filt.params) as { reqs?: unknown; tokens?: unknown; active_days?: unknown } | undefined;
+                ).get(...prevParams) as { reqs?: unknown; tokens?: unknown; active_days?: unknown } | undefined;
                 const reqs = Number(agg?.reqs ?? 0);
                 if (reqs > 0) {
-                    const topRow = conn.prepare(
-                        `SELECT model, COALESCE(SUM(total_tokens), 0) AS tok FROM event_index WHERE ${prevWhere} GROUP BY model ORDER BY tok DESC LIMIT 1`
-                    ).get(prevStartSec, prevEndExclusiveSec, ...filt.params) as { model?: unknown } | undefined;
-                    const rawTop = typeof topRow?.model === 'string' && topRow.model ? resolveDatabaseModelFullName(topRow.model, null) : null;
+                    // D08: Aggregate by raw model in SQL, then normalize to base model in worker so index and fallback paths match identically
+                    const modelRows = conn.prepare(
+                        `SELECT model, COALESCE(SUM(total_tokens), 0) AS tok FROM event_index WHERE ${prevWhere} GROUP BY model`
+                    ).all(...prevParams) as Array<{ model?: unknown; tok?: unknown }>;
+                    const normalizedTotals = new Map<string, number>();
+                    for (const r of modelRows) {
+                        const rawM = typeof r.model === 'string' ? r.model : '';
+                        const tok = Number(r.tok ?? 0);
+                        if (!rawM || !Number.isFinite(tok)) continue;
+                        const baseM = normalizeInsightBaseModel(resolveDatabaseModelFullName(rawM, null));
+                        normalizedTotals.set(baseM, (normalizedTotals.get(baseM) ?? 0) + tok);
+                    }
+                    let bestBaseModel: string | null = null;
+                    let bestTok = -1;
+                    for (const [m, tok] of normalizedTotals.entries()) {
+                        if (tok > bestTok || (tok === bestTok && (bestBaseModel === null || m.localeCompare(bestBaseModel) < 0))) {
+                            bestTok = tok;
+                            bestBaseModel = m;
+                        }
+                    }
                     prevYearSummary = {
-                        year: prevYear,
+                        year: prevBounds.year,
                         total_tokens: Number(agg?.tokens ?? 0),
                         total_requests: reqs,
                         active_days: Number(agg?.active_days ?? 0),
-                        top_model: rawTop,
+                        top_model: bestBaseModel ? sanitizePublicModelDisplayName(bestBaseModel) : null,
                     };
                 }
             }
@@ -1109,7 +1167,7 @@ function runRequest(payload: {
         const streamInsightEventSamples = (
             conn: DatabaseSync,
             onSample: (sample: InsightEventSample) => void,
-            pushdown?: { startSec?: number | null; endExclusiveSec?: number | null; useIndex?: boolean },
+            pushdown?: { startSec?: number | null; endExclusiveSec?: number | null; useIndex?: boolean; filter?: EventIndexFilter },
         ): void => {
             const hasRateLocks = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='rate_locks'").get()?.ok);
             const useEventIndex = pushdown?.useIndex !== undefined ? pushdown.useIndex : isEventIndexReadyForInsights(conn);
@@ -1150,7 +1208,10 @@ function runRequest(payload: {
                 }
                 const usdNum = typeof effectiveRawUsd === 'number' && Number.isFinite(effectiveRawUsd) && effectiveRawUsd >= 0 ? effectiveRawUsd : null;
                 const price = parseUnitPrice(effectiveRawPrice);
-                const priced = usdNum !== null && price !== null && !isUnpricedZeroSentinel(price);
+                const promptTokens = Math.max(0, inputTokens) + Math.max(0, cachedTokens) + Math.max(0, cacheWriteTokens);
+                const priced = usdNum !== null
+                    && isValidRateLockPrice(price, cacheWriteTokens, promptTokens)
+                    && !isUnpricedZeroSentinel(price);
                 if (!priced) {
                     return {
                         usd: 0,
@@ -1180,33 +1241,12 @@ function runRequest(payload: {
             };
 
             if (useEventIndex) {
-                const whereParts = ['ei.is_synthetic = 0'];
-                const params: Array<string | number> = [];
-                if (typeof pushdown?.startSec === 'number' && Number.isFinite(pushdown.startSec) && pushdown.startSec > 0) {
-                    whereParts.push('ei.timestamp >= ?');
-                    params.push(Math.floor(pushdown.startSec));
-                }
-                if (typeof pushdown?.endExclusiveSec === 'number' && Number.isFinite(pushdown.endExclusiveSec) && pushdown.endExclusiveSec > 0) {
-                    whereParts.push('ei.timestamp < ?');
-                    params.push(Math.floor(pushdown.endExclusiveSec));
-                }
-                const whereSql = `WHERE ${whereParts.join(' AND ')}`;
-                const sql = hasRateLocks
-                    ? `SELECT ei.timestamp, ei.account_id, ei.account_email_lower, ei.env_kind, ei.env_id, ei.model, ei.thinking_effort,
-                              ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
-                              ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
-                              ei.trajectory_id, ei.generation_index, ei.execution, ei.account_type,
-                              rl.usd AS lock_usd, rl.unit_price AS lock_unit_price
-                       FROM event_index ei
-                       LEFT JOIN rate_locks rl ON rl.event_key = ei.event_key
-                       ${whereSql}`
-                    : `SELECT ei.timestamp, ei.account_id, ei.account_email_lower, ei.env_kind, ei.env_id, ei.model, ei.thinking_effort,
-                              ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
-                              ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
-                              ei.trajectory_id, ei.generation_index, ei.execution, ei.account_type,
-                              NULL AS lock_usd, NULL AS lock_unit_price
-                       FROM event_index ei
-                       ${whereSql}`;
+                const { sql, params } = buildInsightEventIndexSelectQuery({
+                    hasRateLocks,
+                    startSec: pushdown?.startSec,
+                    endExclusiveSec: pushdown?.endExclusiveSec,
+                    filter: pushdown?.filter,
+                });
                 for (const row of conn.prepare(sql).iterate(...params)) {
                     const rawModel = String(row.model ?? '');
                     const rawEffort = typeof row.thinking_effort === 'string' ? row.thinking_effort : '';
@@ -1335,26 +1375,72 @@ function runRequest(payload: {
             const nowMs = typeof queryOpts.nowMs === 'number' && Number.isFinite(queryOpts.nowMs) && queryOpts.nowMs > 0
                 ? queryOpts.nowMs
                 : Date.now();
-            const bounds = resolveInsightsWindowBounds(queryOpts.range ?? '90d', nowMs);
-            const filterAccId = typeof queryOpts.accountId === 'string' ? queryOpts.accountId.trim() : '';
-            const filterAccEmail = typeof queryOpts.accountEmail === 'string' ? queryOpts.accountEmail.trim().toLowerCase() : '';
-            const snapshots = readQuotaCycleSnapshotRows(db, {
-                limit: 5000,
+            const resolvedOpts: InsightsQueryOptions = { ...queryOpts, nowMs };
+            const asOfExclusiveSec = Math.floor(nowMs / 1000) + 1;
+            const bounds = resolveInsightsWindowBounds(resolvedOpts.range ?? '90d', nowMs);
+            const effectiveEndExclusiveSec = Math.min(bounds.endExclusiveSec, asOfExclusiveSec);
+            const filterAccId = typeof resolvedOpts.accountId === 'string' ? resolvedOpts.accountId.trim() : '';
+            const filterAccEmail = typeof resolvedOpts.accountEmail === 'string' ? resolvedOpts.accountEmail.trim().toLowerCase() : '';
+            const snapshotBaseQuery: QuotaCycleSnapshotQueryOptions = {
                 ...(bounds.startSec !== null ? { sinceResetSec: bounds.startSec } : {}),
+                maxCycleStartSec: effectiveEndExclusiveSec,
+                maxObservedAtSec: asOfExclusiveSec + 180,
                 ...(filterAccId && filterAccId !== 'all' ? { accountId: filterAccId } : {}),
-                ...(filterAccId && filterAccId !== 'all' && filterAccEmail ? { accountEmail: filterAccEmail } : {}),
+                ...(filterAccEmail && filterAccId !== 'unattributed' ? { accountEmail: filterAccEmail } : {}),
+            };
+            // E04: Count total & <10% idle snapshots in window before pushing down minUsedPct=10 + LIMIT 5000
+            const quotaSnapshotCounts = countQuotaCycleSnapshots(db, snapshotBaseQuery, 10);
+            const snapshots = readQuotaCycleSnapshotRows(db, {
+                ...snapshotBaseQuery,
+                minUsedPct: 10,
+                limit: 5000,
             });
             const useIndex = isEventIndexReadyForInsights(db);
-            const preloadedMeta = useIndex ? preloadInsightsMetaFromIndex(db, queryOpts, bounds.startSec) : undefined;
-            const acc = new InsightsAccumulator(queryOpts, snapshots, preloadedMeta);
+            const preloadedMeta: InsightsPreloadedMeta = {
+                ...(useIndex ? preloadInsightsMetaFromIndex(db, resolvedOpts, bounds.startSec, asOfExclusiveSec) : {}),
+                quotaSnapshotCounts,
+            };
+            const acc = new InsightsAccumulator(resolvedOpts, snapshots, preloadedMeta);
             const minCycleStart = acc.getMinCycleStartSec();
-            const pushStart = useIndex && bounds.startSec !== null
-                ? (minCycleStart !== null ? Math.min(bounds.startSec, minCycleStart - 120) : bounds.startSec)
+            // E09: Look back 2h (22:00-23:59) before window start so 04:00-04:59 on day 1 preserves late-night continuity
+            const rhythmLookbackStart = bounds.startSec !== null ? Math.max(0, bounds.startSec - 7200) : null;
+            const pushStart = useIndex && rhythmLookbackStart !== null
+                ? (minCycleStart !== null ? Math.min(rhythmLookbackStart, minCycleStart - 120) : rhythmLookbackStart)
                 : null;
+            // D26: Push down account & environment filters into event_index SQL while preserving
+            // account-global cross-environment (local + SSH) quota attribution when cycle matchers exist.
+            const hasQuotaMatchers = acc.hasActiveCycleMatchers();
+            const extraQuotaEmails = new Set<string>();
+            if (hasQuotaMatchers && filterAccId && filterAccId !== 'all' && filterAccId !== 'unattributed') {
+                for (const snap of snapshots) {
+                    const em = snap.account_email_lower.trim().toLowerCase();
+                    if (em && em !== filterAccEmail && em !== filterAccId.toLowerCase()) {
+                        extraQuotaEmails.add(em);
+                    }
+                }
+            }
+            const insightsPushFilter: EventIndexFilter | undefined = useIndex
+                ? {
+                    ...(extraQuotaEmails.size <= 1
+                        ? {
+                            accountId: resolvedOpts.accountId,
+                            accountEmail: filterAccEmail || (extraQuotaEmails.size === 1 ? [...extraQuotaEmails][0] : undefined),
+                        }
+                        : {}),
+                    ...(!hasQuotaMatchers ? { environmentId: resolvedOpts.environmentId } : {}),
+                }
+                : undefined;
             streamInsightEventSamples(
                 db,
                 sample => acc.addEvent(sample),
-                useIndex ? { startSec: pushStart, endExclusiveSec: bounds.endExclusiveSec, useIndex: true } : { useIndex: false },
+                useIndex
+                    ? {
+                        startSec: pushStart,
+                        endExclusiveSec: effectiveEndExclusiveSec,
+                        useIndex: true,
+                        filter: insightsPushFilter,
+                    }
+                    : { useIndex: false },
             );
             return acc.finalize();
         }
@@ -1368,18 +1454,27 @@ function runRequest(payload: {
             const nowMs = typeof queryOpts.nowMs === 'number' && Number.isFinite(queryOpts.nowMs) && queryOpts.nowMs > 0
                 ? queryOpts.nowMs
                 : Date.now();
-            const bounds = resolveAnnualReportBounds(queryOpts.year, nowMs);
+            const resolvedOpts: AnnualReportQueryOptions = { ...queryOpts, nowMs };
+            const asOfExclusiveSec = Math.floor(nowMs / 1000) + 1;
+            const bounds = resolveAnnualReportBounds(resolvedOpts.year, nowMs);
+            const effectiveEndExclusiveSec = Math.min(bounds.endExclusiveSec, asOfExclusiveSec);
             const useIndex = isEventIndexReadyForInsights(db);
-            const preloadedMeta = useIndex ? preloadAnnualMetaFromIndex(db, queryOpts, bounds) : undefined;
-            const acc = new AnnualReportAccumulator(queryOpts, preloadedMeta);
+            const preloadedMeta = useIndex ? preloadAnnualMetaFromIndex(db, resolvedOpts, bounds, nowMs) : undefined;
+            const acc = new AnnualReportAccumulator(resolvedOpts, preloadedMeta);
             streamInsightEventSamples(
                 db,
                 sample => acc.addEvent(sample),
                 useIndex
                     ? {
-                        startSec: bounds.startSec > 0 ? bounds.startSec : null,
-                        endExclusiveSec: bounds.endExclusiveSec,
+                        // E09: Look back 2h before Jan 1 00:00 so Jan 1 04:00-04:59 preserves Dec 31 22:00-23:59 continuity
+                        startSec: bounds.startSec > 0 ? Math.max(0, bounds.startSec - 7200) : null,
+                        endExclusiveSec: effectiveEndExclusiveSec,
                         useIndex: true,
+                        filter: {
+                            accountId: resolvedOpts.accountId,
+                            accountEmail: resolvedOpts.accountEmail,
+                            environmentId: resolvedOpts.environmentId,
+                        },
                     }
                     : { useIndex: false },
             );
@@ -1829,8 +1924,16 @@ function runRequest(payload: {
                     return row ? { unit_price: String(row.unit_price), usd: Number(row.usd) } : undefined;
                 };
                 for (const [key, entry] of entryList) {
-                    if (!Number.isFinite(entry.usd) || entry.usd < 0 || !entry.price)
+                    if (
+                        !entry ||
+                        typeof entry !== 'object' ||
+                        typeof entry.usd !== 'number' ||
+                        !Number.isFinite(entry.usd) ||
+                        entry.usd < 0 ||
+                        !isValidRateLockPrice(entry.price)
+                    ) {
                         throw Error(bt('ledger.err.invalid_rate_lock'));
+                    }
                     const price = JSON.stringify(compactUnitPrice(entry.price));
                     const prev = getPrevLock(key);
                     if (!prev || prev.unit_price !== price || prev.usd !== Number(entry.usd)) {
@@ -1864,6 +1967,26 @@ function runRequest(payload: {
                 invalidateAggregateIndexCache(getDbIdentity(path));
             }
             return { saved: Object.keys(options.entries).length };
+        }
+        if (operation === 'import-legacy-baseline') {
+            const legacyEvents = getLegacyEvents();
+            ensureImportedLegacyBaseline(db, path, legacyPath, legacyEvents, true);
+            reconcileDuplicateLegacyAliases(db);
+            if (process.platform !== 'win32') chmodSync(path, 0o600);
+            const instanceId = ((db.prepare("SELECT value FROM ledger_meta WHERE key='ledger_instance_id'").get() as { value?: unknown } | undefined)?.value as string | undefined) ?? null;
+            const maxSeq = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
+            const rateRevision = Number(db.prepare('SELECT COALESCE(MAX(version),0) AS n FROM rate_changes').get()?.n ?? 0);
+            const eventsCount = Number(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n ?? 0);
+            return {
+                imported: true,
+                ledgerState: {
+                    exists: true,
+                    instanceId,
+                    maxSeq,
+                    rateRevision,
+                    eventsCount,
+                },
+            };
         }
         if (operation === 'aggregate') {
             const legacyEvents = getLegacyEvents();

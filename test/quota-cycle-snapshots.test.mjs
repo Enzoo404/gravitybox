@@ -387,3 +387,56 @@ test('UsageStatsManager throttles unchanged observations and AccountsManager tri
     rmSync(geminiDir, { recursive: true, force: true });
   }
 });
+
+test('D25: validQuotaCycleSnapshotInput & recordQuotaCycleSnapshots reject contradictory pct and post-reset observations cleanly', async () => {
+  const base = {
+    snapshot_key: 'email:d25@example.invalid|claude|5h|200',
+    account_id: 'acc_d25',
+    account_email: 'd25@example.invalid',
+    subscription_tier: 'PRO',
+    environment_kind: 'local',
+    environment_id: 'local',
+    pool_key: 'claude',
+    pool_display_name: 'Claude',
+    is_standalone: false,
+    included_subfamilies: [],
+    excluded_subfamilies: [],
+    window_kind: '5h',
+    cycle_start_sec: 100,
+    cycle_reset_sec: 200,
+    cycle_bucket_sec: 200,
+    remaining_pct: 50,
+    used_pct: 50,
+    observed_at: 150,
+    source: 'live',
+  };
+
+  // Exact D25 reproduction: remaining=95, used=100, observed=300
+  assert.equal(validQuotaCycleSnapshotInput({ ...base, observed_at: 300, remaining_pct: 95, used_pct: 100 }), false);
+  // Contradictory pct alone
+  assert.equal(validQuotaCycleSnapshotInput({ ...base, remaining_pct: 95, used_pct: 100 }), false);
+  // Post-reset observation > reset + 60s
+  assert.equal(validQuotaCycleSnapshotInput({ ...base, observed_at: 261 }), false);
+  // Pre-start observation < start - 180s
+  assert.equal(validQuotaCycleSnapshotInput({ ...base, cycle_start_sec: 500, cycle_reset_sec: 1000, cycle_bucket_sec: 1000, observed_at: 300 }), false);
+  // Valid 4-decimal rounding & allowed clock tolerance
+  assert.equal(validQuotaCycleSnapshotInput({ ...base, remaining_pct: 33.3333, used_pct: 66.6667, observed_at: 230 }), true);
+
+  // Real SQLite write: mixed [valid, invalid] batch rejects atomically with 0 rows committed (no partial commit)
+  const dir = mkdtempSync(join(tmpdir(), 'gb-d25-snap-'));
+  const ledger = new UsageLedger(dir);
+  try {
+    await assert.rejects(
+      () => ledger.recordQuotaCycleSnapshots([
+        { ...base, snapshot_key: 'email:d25@example.invalid|gemini|5h|200', pool_key: 'gemini', observed_at: 180, remaining_pct: 50, used_pct: 50 },
+        { ...base, observed_at: 300, remaining_pct: 95, used_pct: 100 },
+      ]),
+      /INVALID_QUOTA_CYCLE_SNAPSHOT/,
+    );
+    const loaded = await ledger.loadQuotaCycleSnapshots({ accountId: 'acc_d25' });
+    assert.equal(loaded.length, 0, 'atomic rejection must not leave partial rows committed');
+  } finally {
+    await ledger.close(1000);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

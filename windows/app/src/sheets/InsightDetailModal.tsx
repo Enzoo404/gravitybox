@@ -36,6 +36,7 @@ interface Props {
   accountId: string;
   environmentId: string;
   scopeLabel?: string;
+  snapshotId?: string;
   onClose: () => void;
 }
 
@@ -111,10 +112,12 @@ function arr(v: unknown): Array<Record<string, unknown>> {
 }
 
 function fmtUsd(v: number): string {
-  if (!Number.isFinite(v)) return '$0.00';
-  if (v >= 1000) return `$${Math.round(v).toLocaleString('en-US')}`;
-  if (v >= 10) return `$${v.toFixed(1)}`;
-  return `$${v.toFixed(2)}`;
+  if (!Number.isFinite(v) || v === 0) return '$0.00';
+  const sign = v < 0 ? '-' : '';
+  const abs = Math.abs(v);
+  if (abs >= 1000) return `${sign}$${Math.round(abs).toLocaleString('en-US')}`;
+  if (abs >= 10) return `${sign}$${abs.toFixed(1)}`;
+  return `${sign}$${abs.toFixed(2)}`;
 }
 
 function fmtUsdAxis(v: number, maxVal: number): string {
@@ -1692,8 +1695,9 @@ function DetailSvgChart({
         );
       }
 
-      const pts = arr(target.points)
-        .filter((p) => optNum(p.implied_full_usd) !== null)
+      // E08: Filter severely partial (<50% priced) USD points; fall back to implied_full_tokens when unpriced
+      const usdPts = arr(target.points)
+        .filter((p) => optNum(p.implied_full_usd) !== null && !(Boolean(p.is_partial_pricing) && num(p.priced_token_pct, 0) < 50))
         .map((p) => {
           const usd = num(p.implied_full_usd);
           const cache = optNum(p.cache_rate_pct);
@@ -1725,10 +1729,44 @@ function DetailSvgChart({
             },
           };
         });
+      if (usdPts.length > 0) {
+        return renderLine(
+          usdPts,
+          'var(--icon-blue)',
+          fmtUsdAxis,
+          undefined,
+        );
+      }
+      const tokPts = arr(target.points)
+        .filter((p) => num(p.implied_full_tokens, 0) > 0)
+        .map((p) => {
+          const tok = num(p.implied_full_tokens, 0);
+          const cache = optNum(p.cache_rate_pct);
+          const isRough = Boolean(p.is_rough);
+          const isOngoing = Boolean(p.is_ongoing);
+          const usedPct = Math.round(num(p.max_used_pct));
+          const dateLabel = str(p.date_label);
+          const usedNote = usedPct > 0
+            ? (isOngoing
+                ? `${t('insights.ui.chart.cycle_used_pct', { pct: usedPct })} (${t('insights.ui.chart.cycle_ongoing_tag')})`
+                : t('insights.ui.chart.cycle_used_pct', { pct: usedPct }))
+            : '';
+          const statusNote = isRough ? t('insights.ui.chart.rough_estimate') : '';
+          return {
+            label: formatBucketLabel(dateLabel),
+            value: tok,
+            rough: isRough,
+            hover: {
+              primaryValue: fmtTokens(tok),
+              secondaryPill: cache !== null ? `${t('insights.ui.chart.hit_rate')} ${Math.round(cache)}%` : undefined,
+              contextLine: [dateLabel, usedNote, statusNote].filter(Boolean).join(' · '),
+            },
+          };
+        });
       return renderLine(
-        pts,
+        tokPts,
         'var(--icon-blue)',
-        fmtUsdAxis,
+        (v) => fmtTokens(v),
         undefined,
       );
     }
@@ -1783,7 +1821,7 @@ function DetailSvgChart({
             const pct = optNum(b.save_pct) ?? (gross > 0 ? (saved / gross) * 100 : 0);
             return {
               label: formatBucketLabel(str(b.label)),
-              value: Math.max(0, pct),
+              value: pct,
               hover: {
                 primaryValue: `${pct.toFixed(1)}%`,
                 secondaryPill: `${t('insights.ui.chart.cache_saved')} ${fmtUsd(saved)}`,
@@ -1791,6 +1829,8 @@ function DetailSvgChart({
               },
             };
           });
+        const minPct = pts.length > 0 ? Math.min(0, ...pts.map((p) => p.value)) : 0;
+        const minAxis = minPct < 0 ? Math.floor(minPct / 20) * 20 : 0;
         return renderLine(
           pts,
           'var(--icon-emerald)',
@@ -1798,6 +1838,7 @@ function DetailSvgChart({
           undefined,
           undefined,
           true,
+          minAxis,
         );
       }
       const items = buckets.map((s) => {
@@ -2581,6 +2622,7 @@ export function InsightDetailModal({
   accountId,
   environmentId,
   scopeLabel,
+  snapshotId,
   onClose,
 }: Props) {
   const { t, locale, isDark } = useAppShell();
@@ -2780,8 +2822,16 @@ export function InsightDetailModal({
     if (card.id === 'compute_value') {
       const savePct = num(d.cache_save_pct);
       if (activeSubTabId === 'save_rate') {
+        const pricingCoverage = str(d.pricing_coverage);
+        const hasSavePct =
+          pricingCoverage !== 'unpriced' &&
+          pricingCoverage !== 'empty' &&
+          arr(d.buckets).some((b) => {
+            const ps = str(b.pricing_status);
+            return ps !== 'unpriced' && ps !== 'empty' && b.save_pct !== null;
+          });
         return {
-          primary: savePct > 0 ? `${savePct.toFixed(1)}%` : '—',
+          primary: hasSavePct ? `${savePct.toFixed(1)}%` : '—',
           pill: card.headline_unit || '',
           legend: t('insights.ui.chart.save_rate'),
         };
@@ -3025,6 +3075,7 @@ export function InsightDetailModal({
         theme: isDark ? 'dark' : 'light',
         showQrCode: false,
         subMode: safeSubMode,
+        ...(snapshotId ? { snapshotId } : {}),
         ...(card.id === 'quota_value' && activeQuotaSummary?.series_id
           ? { seriesId: activeQuotaSummary.series_id }
           : {}),

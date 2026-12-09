@@ -51,6 +51,11 @@ export interface InsightsPreloadedMeta {
   availableYears?: Iterable<number>;
   hasAnySshData?: boolean;
   priorActiveDates?: Iterable<string>;
+  accountIdentityPairs?: Iterable<readonly [string, string]>;
+  quotaSnapshotCounts?: {
+    totalSnapshotCount: number;
+    filteredLowSampleCount: number;
+  };
 }
 
 export interface InsightEventSample {
@@ -337,6 +342,7 @@ export interface ModelMixCardData {
   multi_model_sessions: number;
   multi_model_session_pct: number;
   effort_escalation_count: number;
+  truncated_long_sessions?: number;
   handoff_pairs: ModelHandoffPair[];
   primary_shift: ModelPrimaryShift | null;
   model_effort_shares: ModelEffortShareRow[];
@@ -552,6 +558,7 @@ export interface TokenVelocityCardData {
   total_streaming_seconds: number;
   total_ttft_seconds: number;
   total_wait_seconds: number;
+  paired_wait_sample_count?: number;
   high_effort_ttft_delta_sec: number | null;
   slowest_slot_label: string | null;
   buckets: VelocityBucket[];
@@ -748,6 +755,7 @@ export interface InsightsReportMeta {
 
 export interface InsightsReport {
   schema_version: 2;
+  snapshot_id?: string;
   meta: InsightsReportMeta;
   filters: {
     selected_account_id: string;
@@ -984,10 +992,13 @@ export function computeEventCacheMetrics(
   const scale = typeof lockedUsd === 'number' && Number.isFinite(lockedUsd) && lockedUsd >= 0 && rawSum > 1e-12
     ? lockedUsd / rawSum
     : 1;
+  // E11: Keep cache read savings & write premium proportional to lockedUsd scaling so single-event net + saved === gross
+  const scaledReadSaved = readSaved * scale;
+  const scaledWritePremium = writePremium * scale;
   return {
-    cache_read_saved_usd: readSaved,
-    cache_write_premium_usd: writePremium,
-    cache_saved_usd: Math.max(0, readSaved - writePremium),
+    cache_read_saved_usd: scaledReadSaved,
+    cache_write_premium_usd: scaledWritePremium,
+    cache_saved_usd: Math.max(0, scaledReadSaved - scaledWritePremium),
     input_usd: rawInputUsd * scale,
     output_usd: rawOutputUsd * scale,
     cache_read_usd: rawCacheReadUsd * scale,
@@ -1026,6 +1037,8 @@ export class LogTtftHistogram {
 
   private exact: number[] | null = [];
   private buckets: Uint32Array | null = null;
+  private bucketMin: Float64Array | null = null;
+  private bucketMax: Float64Array | null = null;
   private _count = 0;
   private _sum = 0;
 
@@ -1069,17 +1082,29 @@ export class LogTtftHistogram {
         return;
       }
       const arr = new Uint32Array(LogTtftHistogram.BUCKET_COUNT);
+      const mins = new Float64Array(LogTtftHistogram.BUCKET_COUNT);
+      const maxs = new Float64Array(LogTtftHistogram.BUCKET_COUNT);
+      mins.fill(Number.POSITIVE_INFINITY);
+      maxs.fill(Number.NEGATIVE_INFINITY);
       for (const v of this.exact) {
-        arr[LogTtftHistogram.bucketIndexFor(v)]! += 1;
+        const bi = LogTtftHistogram.bucketIndexFor(v);
+        arr[bi]! += 1;
+        if (v < mins[bi]!) mins[bi] = v;
+        if (v > maxs[bi]!) maxs[bi] = v;
       }
       this.exact = null;
       this.buckets = arr;
+      this.bucketMin = mins;
+      this.bucketMax = maxs;
     }
-    this.buckets![LogTtftHistogram.bucketIndexFor(sec)]! += 1;
+    const bi = LogTtftHistogram.bucketIndexFor(sec);
+    this.buckets![bi]! += 1;
+    if (sec < this.bucketMin![bi]!) this.bucketMin![bi] = sec;
+    if (sec > this.bucketMax![bi]!) this.bucketMax![bi] = sec;
   }
 
   public quantile(q: number): number | null {
-    if (this._count === 0) return null;
+    if (this._count === 0 || !Number.isFinite(q)) return null;
     const clampedQ = Math.max(0, Math.min(1, q));
     if (this.exact !== null) {
       const sorted = [...this.exact].sort((a, b) => a - b);
@@ -1096,7 +1121,12 @@ export class LogTtftHistogram {
       const c = this.buckets![i]!;
       if (c === 0) continue;
       if (cum + c >= targetRank) {
-        const [lo, hi] = LogTtftHistogram.bucketBounds(i);
+        const bMin = this.bucketMin![i]!;
+        const bMax = this.bucketMax![i]!;
+        const [fallbackLo, fallbackHi] = LogTtftHistogram.bucketBounds(i);
+        const lo = Number.isFinite(bMin) ? bMin : fallbackLo;
+        const hi = Number.isFinite(bMax) ? bMax : fallbackHi;
+        if (lo >= hi) return lo;
         const frac = Math.max(0, Math.min(1, (targetRank - cum) / c));
         return lo + (hi - lo) * frac;
       }
@@ -1184,18 +1214,25 @@ export function resolveSessionKey(
 }
 
 /**
- * A04.1: 带账号与环境作用域的稳定会话键，避免相同 trajectory/source_id 在不同账号或本机/SSH 间发生跨作用域串会话。
+ * A04.1 + D16: 带账号与环境作用域的稳定会话键（结构化 null-byte 元组，优先稳定 account_id 且保原大小写，
+ * 避免同账号历史 ID-only 与 ID+邮箱 事件分裂或分隔符碰撞）。
  */
 export function resolveScopedSessionKey(
   ev: Pick<InsightEventSample, 'trajectory_id' | 'db_file' | 'source_id' | 'account_id' | 'account_email_lower' | 'env_kind' | 'env_id'>,
 ): string | null {
   const baseKey = resolveSessionKey(ev);
   if (!baseKey) return null;
-  const accScope = (ev.account_email_lower || ev.account_id || 'anon').trim().toLowerCase();
+  const rawId = typeof ev.account_id === 'string' ? ev.account_id.trim() : '';
+  const rawEmail = typeof ev.account_email_lower === 'string' ? ev.account_email_lower.trim().toLowerCase() : '';
+  const accScope = rawId
+    ? `id:${rawId}`
+    : rawEmail
+      ? `email:${rawEmail}`
+      : 'anon';
   const envScope = ev.env_kind === 'ssh'
-    ? `ssh:${(ev.env_id || 'remote').trim().toLowerCase()}`
+    ? `ssh:${(ev.env_id || 'remote').trim()}`
     : 'local';
-  return `${accScope}|${envScope}|${baseKey}`;
+  return `${accScope}\0${envScope}\0${baseKey}`;
 }
 
 export function buildShortModelName(displayName: string): string {
@@ -1328,15 +1365,118 @@ function formatCompactTokens(tokens: number): string {
 }
 
 function formatUsd(usd: number): string {
-  if (!Number.isFinite(usd) || usd <= 0) return '$0.00';
-  if (usd < 0.01) return '< $0.01';
-  if (usd >= 1000) return `$${usd.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
-  if (usd >= 100) return `$${usd.toFixed(1)}`;
-  return `$${usd.toFixed(2)}`;
+  if (!Number.isFinite(usd) || usd === 0) return '$0.00';
+  const sign = usd < 0 ? '-' : '';
+  const abs = Math.abs(usd);
+  if (abs < 0.01) return `${sign}< $0.01`;
+  if (abs >= 1000) return `${sign}$${abs.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
+  if (abs >= 100) return `${sign}$${abs.toFixed(1)}`;
+  return `${sign}$${abs.toFixed(2)}`;
+}
+
+/**
+ * D10: 确定性整数分最大余数闭合分配（仅向原始正值项分配余数分，不污染零值或未计价桶）。
+ * 保证 sum(allocatedCents) === targetTotalCents，且配合 savedCents = grossCents - netCents
+ * 同时实现横向守恒（net + saved === gross）与纵向可加（分桶之和 === 总额）。
+ */
+export function allocateClosedCents(
+  entries: Array<{ key: string; rawUsd: number }>,
+  targetTotalCents?: number,
+): Map<string, number> {
+  const positive = entries.filter(e => Number.isFinite(e.rawUsd) && e.rawUsd > 0);
+  const out = new Map<string, number>();
+  for (const e of entries) out.set(e.key, 0);
+  if (positive.length === 0) return out;
+  const rawSum = positive.reduce((s, e) => s + e.rawUsd, 0);
+  const totalCents = targetTotalCents !== undefined ? Math.max(0, Math.round(targetTotalCents)) : Math.round(rawSum * 100);
+  if (totalCents <= 0) return out;
+
+  const items = positive.map(e => {
+    const exact = e.rawUsd * 100;
+    const floor = Math.floor(exact);
+    return { key: e.key, floor, rem: exact - floor };
+  });
+  let diff = totalCents - items.reduce((s, it) => s + it.floor, 0);
+  if (diff > 0) {
+    const byRemDesc = [...items].sort((a, b) => b.rem - a.rem || a.key.localeCompare(b.key));
+    let idx = 0;
+    while (diff > 0 && byRemDesc.length > 0) {
+      byRemDesc[idx % byRemDesc.length]!.floor += 1;
+      diff -= 1;
+      idx += 1;
+    }
+  } else if (diff < 0) {
+    const byRemAsc = [...items].sort((a, b) => a.rem - b.rem || b.key.localeCompare(a.key));
+    let guard = 0;
+    while (diff < 0 && guard < byRemAsc.length * 4) {
+      const target = byRemAsc[guard % byRemAsc.length]!;
+      if (target.floor > 0) {
+        target.floor -= 1;
+        diff += 1;
+      }
+      guard += 1;
+    }
+  }
+  for (const it of items) {
+    out.set(it.key, it.floor);
+  }
+  return out;
+}
+
+const PUBLIC_CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
+const PUBLIC_EMAIL_LIKE_RE = /[^\s@]+@[^\s@]+/;
+const PUBLIC_PATH_LIKE_RE = /\\|^[/~]|(?:^|[\s:("'])(?:\/(?:Users|home|root|var|tmp|etc|opt|Volumes|private|Applications)\b|~\/|file:\/\/|[A-Za-z]:[\\/])|(?:^|[\s:(])\/[^\s/]+\/[^\s/]+/i;
+
+export function containsUnsafePublicPii(raw: string): boolean {
+  if (!raw) return false;
+  return PUBLIC_CONTROL_CHAR_RE.test(raw) || PUBLIC_EMAIL_LIKE_RE.test(raw) || PUBLIC_PATH_LIKE_RE.test(raw);
+}
+
+export function sanitizePublicModelId(baseModel: string): string {
+  const clean = String(baseModel ?? '').trim();
+  if (!clean) return CANONICAL_UNKNOWN_MODEL;
+  if (!containsUnsafePublicPii(clean)) return clean;
+  return `redacted:${createHash('sha256').update(clean).digest('hex').slice(0, 12)}`;
+}
+
+export function sanitizePublicModelDisplayName(baseModel: string): string {
+  const resolved = getFriendlyModelDisplayName(baseModel) || baseModel;
+  const trimmed = String(resolved ?? '').trim();
+  if (!trimmed || containsUnsafePublicPii(trimmed)) return 'Custom Model';
+  return trimmed;
+}
+
+export function sanitizePublicPoolKey(raw: string): string {
+  const clean = String(raw ?? '').trim();
+  if (!clean) return 'unknown';
+  if (!containsUnsafePublicPii(clean)) return clean;
+  return `pool:${createHash('sha256').update(clean).digest('hex').slice(0, 12)}`;
+}
+
+export function sanitizePublicPoolDisplayName(raw: string, fallbackKey?: string): string {
+  const clean = String(raw ?? '').trim();
+  if (clean && !containsUnsafePublicPii(clean)) return clean;
+  const fb = String(fallbackKey ?? '').trim();
+  if (fb && !containsUnsafePublicPii(fb)) return fb;
+  return 'Quota Pool';
+}
+
+export function sanitizePublicFilterAccountId(raw: string): string {
+  const clean = String(raw ?? '').trim();
+  if (!clean || clean === 'all' || clean === 'unattributed') return clean || 'all';
+  if (!containsUnsafePublicPii(clean)) return clean;
+  return `acct:${createHash('sha256').update(clean.toLowerCase()).digest('hex').slice(0, 12)}`;
+}
+
+export function sanitizePublicFilterEnvironmentId(raw: string): string {
+  const clean = String(raw ?? '').trim();
+  if (!clean || clean === 'all' || clean === 'local' || clean === 'ssh') return clean || 'all';
+  if (!containsUnsafePublicPii(clean)) return clean;
+  return `env:${createHash('sha256').update(clean.toLowerCase()).digest('hex').slice(0, 12)}`;
 }
 
 function resolveDisplayModelName(baseModel: string): string {
-  return getFriendlyModelDisplayName(baseModel) || baseModel;
+  return sanitizePublicModelDisplayName(baseModel);
 }
 
 function isoDateToDayNum(iso: string): number {
@@ -1447,6 +1587,7 @@ function normalizeSubscriptionTierLabel(raw: string): string {
   if (upper.includes('ENTERPRISE')) return 'ENTERPRISE';
   if (upper.includes('PRO') || upper.includes('PREMIUM')) return 'PRO';
   if (upper.includes('FREE') || upper.includes('STARTER') || upper.includes('TRIAL')) return 'FREE';
+  if (containsUnsafePublicPii(clean)) return 'CUSTOM';
   return upper;
 }
 
@@ -1522,6 +1663,7 @@ interface InternalModelTotals {
   pricedTokens: number;
   outputTokens: number;
   requests: number;
+  promptRequests: number;
   usd: number;
   cached: number;
   cacheWrite: number;
@@ -1540,6 +1682,8 @@ interface InternalModelTotals {
 interface InternalSessionEvent {
   ts: number;
   gen: number;
+  hasGen: boolean;
+  sourceId: string;
   model: string;
   effort: ThinkingEffortLevel | null;
   promptTokens: number;
@@ -1548,6 +1692,11 @@ interface InternalSessionEvent {
 }
 
 interface InternalSession {
+  key: string;
+  accountId: string;
+  emailLower: string;
+  envScope: string;
+  baseKey: string;
   turns: number;
   tokens: number;
   usd: number;
@@ -1559,6 +1708,7 @@ interface InternalSession {
   isWeekend: boolean;
   modelTokens: Map<string, number>;
   events: InternalSessionEvent[];
+  eventsTruncated: boolean;
 }
 
 interface InternalDailyRow {
@@ -1587,9 +1737,11 @@ export class InsightsAccumulator {
   private readonly range: InsightsRangePreset;
   private readonly nowMs: number;
   private readonly nowSec: number;
+  private readonly asOfExclusiveSec: number;
   private readonly locale: InsightsLocale;
   private readonly startSec: number | null;
   private readonly endExclusiveSec: number;
+  private readonly effectiveEndExclusiveSec: number;
   private readonly startDate: string | null;
   private readonly endDate: string;
   private readonly filterAccountId: string;
@@ -1651,7 +1803,7 @@ export class InsightsAccumulator {
   private deepEffortRequests = 0;
   private mediumEffortRequests = 0;
   private lightEffortRequests = 0;
-  private readonly cacheBuckets = new Map<string, { label: string; cached: number; cacheWrite: number; uncachedInput: number; prompt: number; requests: number }>();
+  private readonly cacheBuckets = new Map<string, { label: string; cached: number; cacheWrite: number; uncachedInput: number; prompt: number; requests: number; promptRequests: number }>();
   private readonly velocityBuckets = new Map<string, { label: string; speedTracker: WeightedSpeedTracker; ttftHist: LogTtftHistogram }>();
 
   private readonly hourlyRequests = new Array<number>(24).fill(0);
@@ -1680,6 +1832,9 @@ export class InsightsAccumulator {
   // Global velocity & TTFT
   private readonly globalSpeedTracker = new WeightedSpeedTracker();
   private readonly globalTtftHist = new LogTtftHistogram();
+  private pairedWaitSampleCount = 0;
+  private pairedTtftSeconds = 0;
+  private pairedStreamingSeconds = 0;
   private readonly effortSpeed = {
     standard: { requests: 0, outputTokens: 0, speedTracker: new WeightedSpeedTracker(), ttftHist: new LogTtftHistogram() },
     deep: { requests: 0, outputTokens: 0, speedTracker: new WeightedSpeedTracker(), ttftHist: new LogTtftHistogram() },
@@ -1694,6 +1849,7 @@ export class InsightsAccumulator {
 
   // Sessions & multi-host footprint
   private readonly sessions = new Map<string, InternalSession>();
+  private readonly emailToAccountIds = new Map<string, Set<string>>();
   private untrackedSessionRequests = 0;
   private localTokens = 0;
   private sshTokens = 0;
@@ -1703,13 +1859,34 @@ export class InsightsAccumulator {
   private readonly sshModelTokens = new Map<string, number>();
 
   // Quota cycle matchers (bucketed by account + time bounding box for O(E log S))
-  private readonly cycleMatchers: ActiveCycleMatcher[] = [];
+  private readonly quotaEmailToIds = new Map<string, Set<string>>();
+  private readonly quotaIdToEmails = new Map<string, Set<string>>();
+  private readonly quotaIdentityConflictEmails = new Set<string>();
+  private readonly quotaIdentityConflictIds = new Set<string>();
+  private cycleMatchers: ActiveCycleMatcher[] = [];
   private readonly matchersByEmail = new Map<string, ActiveCycleMatcher[]>();
   private readonly matchersByAccountId = new Map<string, ActiveCycleMatcher[]>();
+  private readonly hasIncompleteIdentitySnapshots: boolean = false;
+  private readonly deferredQuotaEvents: Array<{
+    timestamp: number;
+    model: string;
+    account_id: string;
+    account_email_lower: string;
+    streaming_duration_seconds: number | null;
+    total_tokens: number;
+    input_tokens: number;
+    cached_tokens: number;
+    cache_write_tokens: number;
+    priced: boolean;
+    usd: number;
+    readSaved: number;
+    writePremium: number;
+  }> = [];
   private minCycleStartSec = Infinity;
   private maxCyclePeakSec = 0;
   private totalSnapshotCount = 0;
   private filteredLowSampleCount = 0;
+  private readonly hasPreloadedQuotaCounts: boolean = false;
 
   constructor(
     options: InsightsQueryOptions = {},
@@ -1721,10 +1898,12 @@ export class InsightsAccumulator {
       ? options.nowMs
       : Date.now();
     this.nowSec = Math.floor(this.nowMs / 1000);
+    this.asOfExclusiveSec = this.nowSec + 1;
     this.locale = options.locale ?? getActiveLocale();
     const bounds = resolveInsightsWindowBounds(this.range, this.nowMs);
     this.startSec = bounds.startSec;
     this.endExclusiveSec = bounds.endExclusiveSec;
+    this.effectiveEndExclusiveSec = Math.min(this.endExclusiveSec, this.asOfExclusiveSec);
     this.startDate = bounds.startDate;
     this.endDate = bounds.endDate;
     this.filterAccountId = (options.accountId ?? 'all').trim() || 'all';
@@ -1746,6 +1925,24 @@ export class InsightsAccumulator {
         if (d) this.allFilteredDates.add(d);
       }
     }
+    if (preloadedMeta?.accountIdentityPairs) {
+      for (const [aid, aem] of preloadedMeta.accountIdentityPairs) {
+        this.observeQuotaIdentityPair(aid, aem);
+      }
+    }
+    if (
+      this.filterAccountId !== 'all' &&
+      this.filterAccountId !== 'unattributed' &&
+      !this.filterAccountId.includes('@') &&
+      this.filterAccountEmailLower
+    ) {
+      this.observeQuotaIdentityPair(this.filterAccountId, this.filterAccountEmailLower);
+    }
+    if (preloadedMeta?.quotaSnapshotCounts) {
+      this.hasPreloadedQuotaCounts = true;
+      this.totalSnapshotCount = Math.max(0, preloadedMeta.quotaSnapshotCounts.totalSnapshotCount);
+      this.filteredLowSampleCount = Math.max(0, preloadedMeta.quotaSnapshotCounts.filteredLowSampleCount);
+    }
 
     // Deduplicate adjacent bucket-boundary fragment snapshots (same account + pool + window within 600s/1800s)
     const filteredSnaps: QuotaCycleSnapshotRow[] = [];
@@ -1754,26 +1951,44 @@ export class InsightsAccumulator {
         continue;
       }
       // Note: official quota pools are account-global across local + SSH; never drop snapshots by env filter
+      if (snap.cycle_reset_sec <= snap.cycle_start_sec) continue;
+      if (
+        !Number.isFinite(snap.min_remaining_pct) || snap.min_remaining_pct < 0 || snap.min_remaining_pct > 100 ||
+        !Number.isFinite(snap.max_used_pct) || snap.max_used_pct < 0 || snap.max_used_pct > 100 ||
+        Math.abs((snap.min_remaining_pct + snap.max_used_pct) - 100) > 0.15
+      ) {
+        continue;
+      }
+      if (snap.peak_observed_at > snap.cycle_reset_sec + 60 || snap.peak_observed_at < snap.cycle_start_sec - 180) {
+        continue;
+      }
       if (this.startSec !== null && snap.cycle_reset_sec < this.startSec) continue;
-      if (snap.cycle_start_sec >= this.endExclusiveSec) continue;
+      if (snap.cycle_start_sec >= this.effectiveEndExclusiveSec) continue;
+      this.observeQuotaIdentityPair(snap.account_id, snap.account_email_lower);
       filteredSnaps.push(snap);
     }
 
     const dedupedSnaps = this.mergeAdjacentFragmentSnapshots(filteredSnaps);
+    let incompleteIdentity = false;
     for (const snap of dedupedSnaps) {
-      this.totalSnapshotCount += 1;
+      if (!this.hasPreloadedQuotaCounts) {
+        this.totalSnapshotCount += 1;
+      }
       if (snap.max_used_pct < QUOTA_VALUE_MIN_USED_PCT) {
-        this.filteredLowSampleCount += 1;
+        if (!this.hasPreloadedQuotaCounts) {
+          this.filteredLowSampleCount += 1;
+        }
         continue;
       }
-      const accId = snap.account_id.trim();
-      const accEmail = snap.account_email_lower.trim().toLowerCase();
-      const scopeKey = accEmail ? `e:${accEmail}` : accId ? `i:${accId}` : 'anon';
+      const resolved = this.resolveCanonicalQuotaAccount(snap.account_id, snap.account_email_lower);
+      if (!resolved.canonicalId || !resolved.canonicalEmail) {
+        incompleteIdentity = true;
+      }
       const matcher: ActiveCycleMatcher = {
         snapshot: snap,
-        accountId: accId,
-        accountEmailLower: accEmail,
-        accountScopeKey: scopeKey,
+        accountId: resolved.canonicalId,
+        accountEmailLower: resolved.canonicalEmail,
+        accountScopeKey: resolved.scopeKey,
         poolUsd: 0,
         poolCacheReadSavedUsd: 0,
         poolCacheWritePremiumUsd: 0,
@@ -1788,15 +2003,75 @@ export class InsightsAccumulator {
       this.cycleMatchers.push(matcher);
       if (snap.cycle_start_sec < this.minCycleStartSec) this.minCycleStartSec = snap.cycle_start_sec;
       if (snap.peak_observed_at > this.maxCyclePeakSec) this.maxCyclePeakSec = snap.peak_observed_at;
-      if (accEmail) {
-        const list = this.matchersByEmail.get(accEmail) ?? [];
-        list.push(matcher);
-        this.matchersByEmail.set(accEmail, list);
+    }
+    this.hasIncompleteIdentitySnapshots = incompleteIdentity;
+    this.rebuildQuotaMatcherIndexes();
+  }
+
+  private observeQuotaIdentityPair(rawAccId: string, rawAccEmail: string): void {
+    const accId = (rawAccId || '').trim();
+    const accEmail = (rawAccEmail || '').trim().toLowerCase();
+    if (!accId || !accEmail) return;
+    let ids = this.quotaEmailToIds.get(accEmail);
+    if (!ids) {
+      ids = new Set<string>();
+      this.quotaEmailToIds.set(accEmail, ids);
+    }
+    ids.add(accId);
+    if (ids.size > 1) this.quotaIdentityConflictEmails.add(accEmail);
+
+    let emails = this.quotaIdToEmails.get(accId);
+    if (!emails) {
+      emails = new Set<string>();
+      this.quotaIdToEmails.set(accId, emails);
+    }
+    emails.add(accEmail);
+    if (emails.size > 1) this.quotaIdentityConflictIds.add(accId);
+  }
+
+  private resolveCanonicalQuotaAccount(rawAccId: string, rawAccEmail: string): {
+    canonicalId: string;
+    canonicalEmail: string;
+    scopeKey: string;
+  } {
+    let canonicalId = (rawAccId || '').trim();
+    let canonicalEmail = (rawAccEmail || '').trim().toLowerCase();
+    if (!canonicalId && canonicalEmail && !this.quotaIdentityConflictEmails.has(canonicalEmail)) {
+      const ids = this.quotaEmailToIds.get(canonicalEmail);
+      if (ids && ids.size === 1) {
+        const [onlyId] = ids;
+        if (onlyId && !this.quotaIdentityConflictIds.has(onlyId)) {
+          canonicalId = onlyId;
+        }
       }
-      if (accId) {
-        const list = this.matchersByAccountId.get(accId) ?? [];
+    }
+    if (canonicalId && !canonicalEmail && !this.quotaIdentityConflictIds.has(canonicalId)) {
+      const emails = this.quotaIdToEmails.get(canonicalId);
+      if (emails && emails.size === 1) {
+        const [onlyEmail] = emails;
+        if (onlyEmail && !this.quotaIdentityConflictEmails.has(onlyEmail)) {
+          canonicalEmail = onlyEmail;
+        }
+      }
+    }
+    // E03: Match resolveScopedSessionKey priority (account_id first, then email) so ID-only and ID+email rows unify
+    const scopeKey = canonicalId ? `id:${canonicalId}` : canonicalEmail ? `email:${canonicalEmail}` : 'anon';
+    return { canonicalId, canonicalEmail, scopeKey };
+  }
+
+  private rebuildQuotaMatcherIndexes(): void {
+    this.matchersByEmail.clear();
+    this.matchersByAccountId.clear();
+    for (const matcher of this.cycleMatchers) {
+      if (matcher.accountEmailLower) {
+        const list = this.matchersByEmail.get(matcher.accountEmailLower) ?? [];
         list.push(matcher);
-        this.matchersByAccountId.set(accId, list);
+        this.matchersByEmail.set(matcher.accountEmailLower, list);
+      }
+      if (matcher.accountId) {
+        const list = this.matchersByAccountId.get(matcher.accountId) ?? [];
+        list.push(matcher);
+        this.matchersByAccountId.set(matcher.accountId, list);
       }
     }
   }
@@ -1807,21 +2082,26 @@ export class InsightsAccumulator {
     const out: QuotaCycleSnapshotRow[] = [];
     for (const snap of sorted) {
       const gapThreshold = snap.window_kind === '5h' ? 600 : 1800;
-      const scopeA = snap.account_email_lower.trim().toLowerCase() || snap.account_id.trim();
+      const scopeA = this.resolveCanonicalQuotaAccount(snap.account_id, snap.account_email_lower).scopeKey;
       let merged = false;
       for (let i = out.length - 1; i >= 0; i--) {
         const prev = out[i]!;
         if (snap.cycle_reset_sec - prev.cycle_reset_sec > gapThreshold) break;
-        const scopeB = prev.account_email_lower.trim().toLowerCase() || prev.account_id.trim();
+        const scopeB = this.resolveCanonicalQuotaAccount(prev.account_id, prev.account_email_lower).scopeKey;
         if (
           scopeA === scopeB &&
           prev.pool_key === snap.pool_key &&
-          prev.window_kind === snap.window_kind
+          prev.window_kind === snap.window_kind &&
+          snap.cycle_start_sec < prev.cycle_reset_sec &&
+          Math.abs(snap.cycle_start_sec - prev.cycle_start_sec) <= gapThreshold * 2
         ) {
           const preferNew = snap.max_used_pct > prev.max_used_pct ||
             (snap.max_used_pct === prev.max_used_pct && snap.last_observed_at >= prev.last_observed_at);
           out[i] = {
             ...(preferNew ? snap : prev),
+            account_id: (preferNew ? snap.account_id : prev.account_id) || prev.account_id || snap.account_id,
+            account_email: (preferNew ? snap.account_email : prev.account_email) || prev.account_email || snap.account_email,
+            account_email_lower: (preferNew ? snap.account_email_lower : prev.account_email_lower) || prev.account_email_lower || snap.account_email_lower,
             cycle_start_sec: Math.min(prev.cycle_start_sec, snap.cycle_start_sec),
             first_observed_at: Math.min(prev.first_observed_at, snap.first_observed_at),
             last_observed_at: Math.max(prev.last_observed_at, snap.last_observed_at),
@@ -1843,79 +2123,218 @@ export class InsightsAccumulator {
     return out;
   }
 
+  private attributeEventToQuotaMatchers(ev: {
+    timestamp: number;
+    model: string;
+    account_id: string;
+    account_email_lower: string;
+    streaming_duration_seconds: number | null;
+    total_tokens: number;
+    input_tokens: number;
+    cached_tokens: number;
+    cache_write_tokens: number;
+    priced: boolean;
+    usd: number;
+    readSaved: number;
+    writePremium: number;
+  }): void {
+    const resolved = this.resolveCanonicalQuotaAccount(ev.account_id, ev.account_email_lower);
+    const emailCandidates = resolved.canonicalEmail ? this.matchersByEmail.get(resolved.canonicalEmail) : undefined;
+    const idCandidates = resolved.canonicalId ? this.matchersByAccountId.get(resolved.canonicalId) : undefined;
+    const seenMatchers = emailCandidates && idCandidates ? new Set<ActiveCycleMatcher>() : null;
+    const reqStartSec = typeof ev.streaming_duration_seconds === 'number' && Number.isFinite(ev.streaming_duration_seconds) && ev.streaming_duration_seconds > 0
+      ? ev.timestamp - Math.min(ev.streaming_duration_seconds, 120)
+      : ev.timestamp;
+    type CandidateChoice = {
+      matcher: ActiveCycleMatcher;
+      strictInWindow: boolean;
+      distToWindow: number;
+    };
+    const bestByPoolWindow = new Map<string, CandidateChoice>();
+
+    const inspectList = (list: ActiveCycleMatcher[] | undefined) => {
+      if (!list) return;
+      for (const matcher of list) {
+        if (seenMatchers) {
+          if (seenMatchers.has(matcher)) continue;
+          seenMatchers.add(matcher);
+        }
+        const snap = matcher.snapshot;
+        if (ev.timestamp < snap.cycle_start_sec - 60 || reqStartSec > snap.peak_observed_at) continue;
+        // Exclude events strictly past cycle_reset_sec (half-open boundary belongs to next cycle)
+        if (ev.timestamp > snap.cycle_reset_sec) continue;
+        if (
+          !modelMatchesInsightQuotaPool(snap.pool_key, ev.model, {
+            includedSubfamilies: snap.included_subfamilies,
+            excludedSubfamilies: snap.excluded_subfamilies,
+          })
+        ) {
+          continue;
+        }
+        const strictInWindow = ev.timestamp >= snap.cycle_start_sec && ev.timestamp < snap.cycle_reset_sec;
+        // If an event lands exactly on cycle_reset_sec with no streaming duration, it does not strictly belong to the ended cycle
+        const distToWindow = strictInWindow
+          ? 0
+          : ev.timestamp < snap.cycle_start_sec
+            ? (snap.cycle_start_sec - ev.timestamp)
+            : (ev.timestamp - snap.cycle_reset_sec) + 1;
+        // Reject exact reset-boundary events when there is no streaming overlap before reset
+        if (!strictInWindow && ev.timestamp >= snap.cycle_reset_sec && reqStartSec >= snap.cycle_reset_sec) {
+          continue;
+        }
+        const groupKey = `${matcher.accountScopeKey}\0${snap.pool_key}\0${snap.window_kind}`;
+        const prev = bestByPoolWindow.get(groupKey);
+        const candidate: CandidateChoice = { matcher, strictInWindow, distToWindow };
+        if (!prev) {
+          bestByPoolWindow.set(groupKey, candidate);
+        } else {
+          const better =
+            (candidate.strictInWindow && !prev.strictInWindow) ||
+            (candidate.strictInWindow === prev.strictInWindow && (
+              candidate.distToWindow < prev.distToWindow ||
+              (candidate.distToWindow === prev.distToWindow && (
+                snap.cycle_start_sec > prev.matcher.snapshot.cycle_start_sec ||
+                (snap.cycle_start_sec === prev.matcher.snapshot.cycle_start_sec &&
+                  snap.snapshot_key.localeCompare(prev.matcher.snapshot.snapshot_key) < 0)
+              ))
+            ));
+          if (better) {
+            bestByPoolWindow.set(groupKey, candidate);
+          }
+        }
+      }
+    };
+    inspectList(emailCandidates);
+    inspectList(idCandidates);
+
+    for (const { matcher } of bestByPoolWindow.values()) {
+      matcher.poolTokens += ev.total_tokens;
+      matcher.poolInputTokens += ev.input_tokens;
+      matcher.poolCacheReadTokens += ev.cached_tokens;
+      matcher.poolCacheWriteTokens += ev.cache_write_tokens;
+      if (ev.priced) {
+        matcher.poolUsd += ev.usd;
+        matcher.poolPricedTokens += ev.total_tokens;
+        matcher.poolCacheReadSavedUsd += ev.readSaved;
+        matcher.poolCacheWritePremiumUsd += ev.writePremium;
+        matcher.hasPriced = true;
+      } else {
+        matcher.hasUnpriced = true;
+      }
+    }
+  }
+
+  private finalizeDeferredQuotaAttribution(): void {
+    if (!this.hasIncompleteIdentitySnapshots || this.cycleMatchers.length === 0) return;
+    // Re-merge fragment snapshots using full 1:1 identity pairs learned across the event stream
+    const reMergedSnaps = this.mergeAdjacentFragmentSnapshots(this.cycleMatchers.map(m => m.snapshot));
+    const mergedDropCount = this.cycleMatchers.length - reMergedSnaps.length;
+    if (!this.hasPreloadedQuotaCounts && mergedDropCount > 0) {
+      this.totalSnapshotCount = Math.max(0, this.totalSnapshotCount - mergedDropCount);
+    }
+    this.cycleMatchers = reMergedSnaps.map(snap => {
+      const resolved = this.resolveCanonicalQuotaAccount(snap.account_id, snap.account_email_lower);
+      return {
+        snapshot: snap,
+        accountId: resolved.canonicalId,
+        accountEmailLower: resolved.canonicalEmail,
+        accountScopeKey: resolved.scopeKey,
+        poolUsd: 0,
+        poolCacheReadSavedUsd: 0,
+        poolCacheWritePremiumUsd: 0,
+        poolTokens: 0,
+        poolPricedTokens: 0,
+        poolInputTokens: 0,
+        poolCacheReadTokens: 0,
+        poolCacheWriteTokens: 0,
+        hasUnpriced: false,
+        hasPriced: false,
+      };
+    });
+    this.rebuildQuotaMatcherIndexes();
+    for (const deferred of this.deferredQuotaEvents) {
+      this.attributeEventToQuotaMatchers(deferred);
+    }
+    this.deferredQuotaEvents.length = 0;
+  }
+
   public getMinCycleStartSec(): number | null {
     return Number.isFinite(this.minCycleStartSec) ? this.minCycleStartSec : null;
   }
 
+  public hasActiveCycleMatchers(): boolean {
+    return this.cycleMatchers.length > 0;
+  }
+
+  /** E09: Seed pre-window (22:00-23:59) hour bitmask without counting toward in-window metrics. */
+  public seedPriorNightHourMask(timestampSec: number): void {
+    if (!Number.isFinite(timestampSec) || timestampSec <= 0 || timestampSec >= this.asOfExclusiveSec) return;
+    const dt = this.resolveDateTime(timestampSec);
+    this.dayHourMask.set(dt.dayKey, (this.dayHourMask.get(dt.dayKey) ?? 0) | (1 << dt.hour));
+  }
+
   public addEvent(ev: InsightEventSample): void {
-    if (!Number.isFinite(ev.timestamp) || ev.timestamp <= 0) return;
+    if (!Number.isFinite(ev.timestamp) || ev.timestamp <= 0 || ev.timestamp >= this.asOfExclusiveSec) return;
     const dt = this.resolveDateTime(ev.timestamp);
-    if (dt.year >= 2020 && dt.year <= 2100) {
-      this.availableYears.add(dt.year);
-    }
-    if (ev.env_kind === 'ssh') {
-      this.hasAnySshData = true;
+
+    if (this.hasIncompleteIdentitySnapshots) {
+      this.observeQuotaIdentityPair(ev.account_id, ev.account_email_lower);
     }
 
     const evReadSaved = ev.cache_read_saved_usd !== undefined ? ev.cache_read_saved_usd : ev.cache_saved_usd;
     const evWritePremium = ev.cache_write_premium_usd !== undefined ? ev.cache_write_premium_usd : 0;
 
     // 1. Feed bucketed quota cycle matchers (cycle_start_sec may precede range start by up to 7d)
+    // D15 + E03: Within the same (canonical account, pool_key, window_kind), attribute each event to AT MOST ONE cycle
+    // using half-open [cycle_start_sec, cycle_reset_sec) priority before tolerance-band fallback.
     if (
       this.cycleMatchers.length > 0 &&
       ev.timestamp >= this.minCycleStartSec - 60 &&
       ev.timestamp <= this.maxCyclePeakSec + 120
     ) {
-      const emailCandidates = ev.account_email_lower ? this.matchersByEmail.get(ev.account_email_lower) : undefined;
-      const idCandidates = ev.account_id ? this.matchersByAccountId.get(ev.account_id) : undefined;
-      const seenMatchers = emailCandidates && idCandidates ? new Set<ActiveCycleMatcher>() : null;
-      const checkList = (list: ActiveCycleMatcher[] | undefined) => {
-        if (!list) return;
-        for (const matcher of list) {
-          if (seenMatchers) {
-            if (seenMatchers.has(matcher)) continue;
-            seenMatchers.add(matcher);
-          }
-          const snap = matcher.snapshot;
-          const reqStartSec = typeof ev.streaming_duration_seconds === 'number' && Number.isFinite(ev.streaming_duration_seconds) && ev.streaming_duration_seconds > 0
-            ? ev.timestamp - Math.min(ev.streaming_duration_seconds, 120)
-            : ev.timestamp;
-          if (ev.timestamp < snap.cycle_start_sec - 60 || reqStartSec > snap.peak_observed_at) continue;
-          if (
-            !modelMatchesInsightQuotaPool(snap.pool_key, ev.model, {
-              includedSubfamilies: snap.included_subfamilies,
-              excludedSubfamilies: snap.excluded_subfamilies,
-            })
-          ) {
-            continue;
-          }
-          matcher.poolTokens += ev.total_tokens;
-          matcher.poolInputTokens += ev.input_tokens;
-          matcher.poolCacheReadTokens += ev.cached_tokens;
-          matcher.poolCacheWriteTokens += ev.cache_write_tokens;
-          if (ev.priced) {
-            matcher.poolUsd += ev.usd;
-            matcher.poolPricedTokens += ev.total_tokens;
-            matcher.poolCacheReadSavedUsd += evReadSaved;
-            matcher.poolCacheWritePremiumUsd += evWritePremium;
-            matcher.hasPriced = true;
-          } else {
-            matcher.hasUnpriced = true;
-          }
-        }
+      const quotaPayload = {
+        timestamp: ev.timestamp,
+        model: ev.model,
+        account_id: ev.account_id,
+        account_email_lower: ev.account_email_lower,
+        streaming_duration_seconds: ev.streaming_duration_seconds,
+        total_tokens: ev.total_tokens,
+        input_tokens: ev.input_tokens,
+        cached_tokens: ev.cached_tokens,
+        cache_write_tokens: ev.cache_write_tokens,
+        priced: ev.priced,
+        usd: ev.usd,
+        readSaved: evReadSaved,
+        writePremium: evWritePremium,
       };
-      checkList(emailCandidates);
-      checkList(idCandidates);
+      if (this.hasIncompleteIdentitySnapshots) {
+        this.deferredQuotaEvents.push(quotaPayload);
+      } else {
+        this.attributeEventToQuotaMatchers(quotaPayload);
+      }
     }
 
     if (!matchesInsightAccountFilter(ev.account_id, ev.account_email_lower, this.filterAccountId, this.filterAccountEmailLower)) return;
+    // E01: Track account-level SSH availability BEFORE environment filter so switching to 'local' never self-locks the env menu
+    if (ev.env_kind === 'ssh') {
+      this.hasAnySshData = true;
+    }
     if (!matchesInsightEnvironmentFilter(ev.env_kind, ev.env_id, this.filterEnvId)) return;
+    if (dt.year >= 2020 && dt.year <= 2100) {
+      this.availableYears.add(dt.year);
+    }
 
     // Record all active dates for this account/env before window cutoff so current_streak is never truncated by 30d/90d
     this.allFilteredDates.add(dt.dayKey);
 
-    if (this.startSec !== null && ev.timestamp < this.startSec) return;
-    if (ev.timestamp >= this.endExclusiveSec) return;
+    if (this.startSec !== null && ev.timestamp < this.startSec) {
+      // E09: Preserve previous-night 22:00-23:59 continuity bitmask for day-1 04:00-04:59 late-night detection
+      if (ev.timestamp >= this.startSec - 7200) {
+        this.dayHourMask.set(dt.dayKey, (this.dayHourMask.get(dt.dayKey) ?? 0) | (1 << dt.hour));
+      }
+      return;
+    }
+    if (ev.timestamp >= this.effectiveEndExclusiveSec) return;
 
     const baseModel = normalizeInsightBaseModel(ev.model);
     const effort = resolveInsightThinkingEffort(ev.thinking_effort, ev.model);
@@ -2019,7 +2438,7 @@ export class InsightsAccumulator {
 
     let cacheB = this.cacheBuckets.get(bucketKey);
     if (!cacheB) {
-      cacheB = { label: bucketLabel, cached: 0, cacheWrite: 0, uncachedInput: 0, prompt: 0, requests: 0 };
+      cacheB = { label: bucketLabel, cached: 0, cacheWrite: 0, uncachedInput: 0, prompt: 0, requests: 0, promptRequests: 0 };
       this.cacheBuckets.set(bucketKey, cacheB);
     }
     cacheB.cached += ev.cached_tokens;
@@ -2027,6 +2446,7 @@ export class InsightsAccumulator {
     cacheB.uncachedInput += ev.input_tokens;
     cacheB.prompt += promptTokens;
     cacheB.requests += 1;
+    if (promptTokens > 0) cacheB.promptRequests += 1;
 
     // Daily rhythm & 7x24 heatmap
     let dayRow = this.dailyMap.get(dt.dayKey);
@@ -2080,18 +2500,18 @@ export class InsightsAccumulator {
     if (hour === 23 || (hour >= 0 && hour <= 3)) {
       const offsetMin = ((hour - 5 + 24) % 24) * 60 + dt.minute;
       const prev = this.dayLateDirectCandidates.get(dt.dayKey);
-      if (!prev || offsetMin > prev.offsetMin) {
+      if (!prev || offsetMin > prev.offsetMin || (offsetMin === prev.offsetMin && baseModel.localeCompare(prev.model) < 0)) {
         this.dayLateDirectCandidates.set(dt.dayKey, { offsetMin, time: hhmm, date: dt.dayKey, model: baseModel });
       }
     } else if (hour === 4) {
       const offsetMin = ((hour - 5 + 24) % 24) * 60 + dt.minute;
       const prev = this.dayHour4Candidates.get(dt.dayKey);
-      if (!prev || offsetMin > prev.offsetMin) {
+      if (!prev || offsetMin > prev.offsetMin || (offsetMin === prev.offsetMin && baseModel.localeCompare(prev.model) < 0)) {
         this.dayHour4Candidates.set(dt.dayKey, { offsetMin, minOfDay, time: hhmm, date: dt.dayKey, model: baseModel });
       }
     } else if (EARLY_BIRD_HOURS.has(hour)) {
       const prev = this.dayEarlyMorningCandidates.get(dt.dayKey);
-      if (!prev || minOfDay < prev.minOfDay) {
+      if (!prev || minOfDay < prev.minOfDay || (minOfDay === prev.minOfDay && baseModel.localeCompare(prev.model) < 0)) {
         this.dayEarlyMorningCandidates.set(dt.dayKey, { minOfDay, time: hhmm, date: dt.dayKey, model: baseModel });
       }
     }
@@ -2104,6 +2524,7 @@ export class InsightsAccumulator {
         pricedTokens: 0,
         outputTokens: 0,
         requests: 0,
+        promptRequests: 0,
         usd: 0,
         cached: 0,
         cacheWrite: 0,
@@ -2124,6 +2545,7 @@ export class InsightsAccumulator {
     if (ev.priced) mRow.pricedTokens += ev.total_tokens;
     mRow.outputTokens += ev.output_tokens;
     mRow.requests += 1;
+    if (promptTokens > 0) mRow.promptRequests += 1;
     if (ev.priced) mRow.usd += ev.usd;
     mRow.cached += ev.cached_tokens;
     mRow.cacheWrite += ev.cache_write_tokens;
@@ -2207,14 +2629,38 @@ export class InsightsAccumulator {
         effortGroup.ttftHist.add(ttft);
         slot.ttftHist.add(ttft);
       }
+      if (validSpeed && validTtft) {
+        this.pairedWaitSampleCount += 1;
+        this.pairedTtftSeconds += ev.ttft_seconds!;
+        this.pairedStreamingSeconds += ev.streaming_duration_seconds!;
+      }
+    }
+
+    // Track unambiguous email -> account_id mapping for D16 session identity reconciliation
+    const rawEvAccId = typeof ev.account_id === 'string' ? ev.account_id.trim() : '';
+    const rawEvEmail = typeof ev.account_email_lower === 'string' ? ev.account_email_lower.trim().toLowerCase() : '';
+    if (rawEvAccId && rawEvEmail) {
+      let idSet = this.emailToAccountIds.get(rawEvEmail);
+      if (!idSet) {
+        idSet = new Set();
+        this.emailToAccountIds.set(rawEvEmail, idSet);
+      }
+      idSet.add(rawEvAccId);
     }
 
     // Session depth & multi-host footprint (strict account+env scoped key, zero cross-account collision)
+    const baseSessionKey = resolveSessionKey(ev);
     const sessionKey = resolveScopedSessionKey(ev);
-    if (sessionKey) {
+    if (sessionKey && baseSessionKey) {
+      const envScope = ev.env_kind === 'ssh' ? `ssh:${(ev.env_id || 'remote').trim()}` : 'local';
       let sess = this.sessions.get(sessionKey);
       if (!sess) {
         sess = {
+          key: sessionKey,
+          accountId: rawEvAccId,
+          emailLower: rawEvEmail,
+          envScope,
+          baseKey: baseSessionKey,
           turns: 0,
           tokens: 0,
           usd: 0,
@@ -2226,6 +2672,7 @@ export class InsightsAccumulator {
           isWeekend,
           modelTokens: new Map(),
           events: [],
+          eventsTruncated: false,
         };
         this.sessions.set(sessionKey, sess);
       }
@@ -2234,19 +2681,31 @@ export class InsightsAccumulator {
       if (ev.priced) sess.usd += ev.usd;
       sess.promptTokens += promptTokens;
       sess.cachedTokens += ev.cached_tokens;
-      if (ev.timestamp < sess.firstTs) sess.firstTs = ev.timestamp;
+      if (ev.timestamp < sess.firstTs) {
+        sess.firstTs = ev.timestamp;
+        sess.isWeekend = isWeekend;
+      }
       if (ev.timestamp > sess.lastTs) sess.lastTs = ev.timestamp;
       sess.modelTokens.set(baseModel, (sess.modelTokens.get(baseModel) ?? 0) + ev.total_tokens);
-      if (sess.events.length < MAX_STORED_EVENTS_PER_SESSION) {
-        sess.events.push({
-          ts: ev.timestamp,
-          gen: typeof ev.generation_index === 'number' && Number.isFinite(ev.generation_index) ? ev.generation_index : sess.turns,
-          model: baseModel,
-          effort,
-          promptTokens,
-          cachedTokens: ev.cached_tokens,
-          cacheWriteTokens: ev.cache_write_tokens,
-        });
+      if (!sess.eventsTruncated) {
+        if (sess.events.length < MAX_STORED_EVENTS_PER_SESSION) {
+          const hasGen = typeof ev.generation_index === 'number' && Number.isFinite(ev.generation_index);
+          sess.events.push({
+            ts: ev.timestamp,
+            gen: hasGen ? ev.generation_index! : 0,
+            hasGen,
+            sourceId: ev.source_id || '',
+            model: baseModel,
+            effort,
+            promptTokens,
+            cachedTokens: ev.cached_tokens,
+            cacheWriteTokens: ev.cache_write_tokens,
+          });
+        } else {
+          // D17: Exceeded per-session retention limit; mark truncated and discard partial prefix so sequence stats remain order-independent
+          sess.eventsTruncated = true;
+          sess.events.length = 0;
+        }
       }
     } else {
       this.untrackedSessionRequests += 1;
@@ -2284,11 +2743,63 @@ export class InsightsAccumulator {
     return this.t('insights.common.duration_s', { value: sec }, `${sec}s`);
   }
 
+  /**
+   * D16: Merge email-only historical sessions into their canonical `id:...` session ONLY when
+   * a strict unambiguous 1-to-1 email -> account_id mapping exists.
+   */
+  private reconcileEmailOnlySessions(): void {
+    const toMerge: Array<{ fromKey: string; targetKey: string; soleId: string; fromSess: InternalSession }> = [];
+    for (const [key, sess] of this.sessions.entries()) {
+      if (sess.accountId || !sess.emailLower) continue;
+      const mappedIds = this.emailToAccountIds.get(sess.emailLower);
+      if (!mappedIds || mappedIds.size !== 1) continue;
+      const soleId = [...mappedIds][0]!;
+      const targetKey = `id:${soleId}\0${sess.envScope}\0${sess.baseKey}`;
+      if (targetKey !== key) {
+        toMerge.push({ fromKey: key, targetKey, soleId, fromSess: sess });
+      }
+    }
+    for (const { fromKey, targetKey, soleId, fromSess } of toMerge) {
+      this.sessions.delete(fromKey);
+      const existing = this.sessions.get(targetKey);
+      if (!existing) {
+        fromSess.key = targetKey;
+        fromSess.accountId = soleId;
+        this.sessions.set(targetKey, fromSess);
+        continue;
+      }
+      existing.turns += fromSess.turns;
+      existing.tokens += fromSess.tokens;
+      existing.usd += fromSess.usd;
+      existing.promptTokens += fromSess.promptTokens;
+      existing.cachedTokens += fromSess.cachedTokens;
+      if (fromSess.firstTs < existing.firstTs) {
+        existing.firstTs = fromSess.firstTs;
+        existing.isWeekend = fromSess.isWeekend;
+      }
+      if (fromSess.lastTs > existing.lastTs) {
+        existing.lastTs = fromSess.lastTs;
+      }
+      for (const [m, tok] of fromSess.modelTokens.entries()) {
+        existing.modelTokens.set(m, (existing.modelTokens.get(m) ?? 0) + tok);
+      }
+      if (existing.eventsTruncated || fromSess.eventsTruncated || existing.events.length + fromSess.events.length > MAX_STORED_EVENTS_PER_SESSION) {
+        existing.eventsTruncated = true;
+        existing.events.length = 0;
+      } else {
+        existing.events.push(...fromSess.events);
+      }
+    }
+  }
+
   /** Analyze ordered per-session events once for model handoffs, effort escalations, and warm/cold cache metrics. */
   private analyzeOrderedSessions() {
+    this.reconcileEmailOnlySessions();
+
     let multiModelSessions = 0;
     let effortEscalations = 0;
     let totalHandoffs = 0;
+    let truncatedLongSessions = 0;
     const handoffCounts = new Map<string, { from: string; to: string; count: number }>();
 
     let warmPrompt = 0;
@@ -2301,15 +2812,11 @@ export class InsightsAccumulator {
     const modelSessionTokens = new Map<string, number[]>();
 
     for (const sess of this.sessions.values()) {
-      const ordered = sess.events.length > 1
-        ? [...sess.events].sort((a, b) => a.ts - b.ts || a.gen - b.gen)
-        : sess.events;
-
-      // Primary model of session
+      // Primary model of session (D20 deterministic tie-breaker)
       let primaryModel = '';
       let primaryTok = -1;
       for (const [m, tok] of sess.modelTokens.entries()) {
-        if (tok > primaryTok) {
+        if (tok > primaryTok || (tok === primaryTok && (primaryModel === '' || m.localeCompare(primaryModel) < 0))) {
           primaryTok = tok;
           primaryModel = m;
         }
@@ -2327,11 +2834,30 @@ export class InsightsAccumulator {
         multiModelSessions += 1;
       }
 
+      // D17: Skip order-dependent sequential stats when a session exceeded retention limit
+      if (sess.eventsTruncated) {
+        truncatedLongSessions += 1;
+        continue;
+      }
+
+      const ordered = sess.events.length > 1
+        ? [...sess.events].sort((a, b) =>
+            a.ts - b.ts ||
+            (a.hasGen && b.hasGen && a.sourceId === b.sourceId ? a.gen - b.gen : 0) ||
+            a.model.localeCompare(b.model) ||
+            a.promptTokens - b.promptTokens ||
+            a.cachedTokens - b.cachedTokens,
+          )
+        : sess.events;
+
+      let seenPromptRequest = false;
       for (let i = 0; i < ordered.length; i++) {
         const cur = ordered[i]!;
+        // D19: Cold start is the FIRST request in the session that actually has promptTokens > 0
         if (cur.promptTokens > 0) {
           orderedPromptRequests += 1;
-          if (i === 0) {
+          if (!seenPromptRequest) {
+            seenPromptRequest = true;
             coldStartRequests += 1;
           } else {
             warmPrompt += cur.promptTokens;
@@ -2340,23 +2866,29 @@ export class InsightsAccumulator {
         }
         if (i > 0) {
           const prev = ordered[i - 1]!;
-          if (cur.model !== prev.model) {
-            totalHandoffs += 1;
-            const pairKey = `${prev.model}=>${cur.model}`;
-            const existing = handoffCounts.get(pairKey);
-            if (existing) existing.count += 1;
-            else handoffCounts.set(pairKey, { from: prev.model, to: cur.model, count: 1 });
-          }
-          const prevDeep = prev.effort !== null && DEEP_THINKING_EFFORTS.has(prev.effort);
-          const curDeep = cur.effort !== null && DEEP_THINKING_EFFORTS.has(cur.effort);
-          if (!prevDeep && curDeep) {
-            effortEscalations += 1;
-          }
-          const gapSec = cur.ts - prev.ts;
-          if (gapSec > CACHE_TTL_GAP_SECONDS && cur.promptTokens > 0) {
-            const hitRatio = cur.cachedTokens / cur.promptTokens;
-            if (hitRatio < 0.25 || cur.cacheWriteTokens > cur.cachedTokens) {
-              ttlExpiryEvents += 1;
+          // D20: Only emit directed transitions when temporal order is supported by ts or same-source generation_index
+          const strictlyOrdered =
+            cur.ts > prev.ts ||
+            (cur.ts === prev.ts && prev.hasGen && cur.hasGen && prev.sourceId === cur.sourceId && cur.gen > prev.gen);
+          if (strictlyOrdered) {
+            if (cur.model !== prev.model) {
+              totalHandoffs += 1;
+              const pairKey = `${prev.model}=>${cur.model}`;
+              const existing = handoffCounts.get(pairKey);
+              if (existing) existing.count += 1;
+              else handoffCounts.set(pairKey, { from: prev.model, to: cur.model, count: 1 });
+            }
+            const prevDeep = prev.effort !== null && DEEP_THINKING_EFFORTS.has(prev.effort);
+            const curDeep = cur.effort !== null && DEEP_THINKING_EFFORTS.has(cur.effort);
+            if (!prevDeep && curDeep) {
+              effortEscalations += 1;
+            }
+            const gapSec = cur.ts - prev.ts;
+            if (gapSec > CACHE_TTL_GAP_SECONDS && cur.promptTokens > 0) {
+              const hitRatio = cur.cachedTokens / cur.promptTokens;
+              if (hitRatio < 0.25 || cur.cacheWriteTokens > cur.cachedTokens) {
+                ttlExpiryEvents += 1;
+              }
             }
           }
         }
@@ -2364,12 +2896,12 @@ export class InsightsAccumulator {
     }
 
     const handoffPairs: ModelHandoffPair[] = [...handoffCounts.values()]
-      .sort((a, b) => b.count - a.count || a.from.localeCompare(b.from))
+      .sort((a, b) => b.count - a.count || a.from.localeCompare(b.from) || a.to.localeCompare(b.to))
       .slice(0, 5)
       .map(p => ({
-        from_model: p.from,
+        from_model: sanitizePublicModelId(p.from),
         from_display_name: resolveDisplayModelName(p.from),
-        to_model: p.to,
+        to_model: sanitizePublicModelId(p.to),
         to_display_name: resolveDisplayModelName(p.to),
         count: p.count,
         share_pct: totalHandoffs > 0 ? round1((p.count / totalHandoffs) * 100) : 0,
@@ -2377,6 +2909,7 @@ export class InsightsAccumulator {
 
     return {
       trackedSessions: this.sessions.size,
+      truncatedLongSessions,
       multiModelSessions,
       multiModelSessionPct: this.sessions.size > 0 ? round1((multiModelSessions / this.sessions.size) * 100) : 0,
       effortEscalations,
@@ -2416,7 +2949,6 @@ export class InsightsAccumulator {
       coveredDays,
     });
 
-    const totalNetCacheSavedRaw = Math.max(0, this.totalCacheReadSavedUsd - this.totalCacheWritePremiumUsd);
     const pricedTokenPct = this.totalTokens > 0 ? round1((this.pricedTokens / this.totalTokens) * 100) : 0;
     const availableYears = [...this.availableYears].sort((a, b) => b - a);
     const cardGroups: InsightCardGroup[] = [
@@ -2461,8 +2993,8 @@ export class InsightsAccumulator {
         total_requests: this.totalRequests,
         total_tokens: this.totalTokens,
         total_output_tokens: this.totalOutputTokens,
-        total_usd: round2(this.totalUsd),
-        total_cache_saved_usd: round2(totalNetCacheSavedRaw),
+        total_usd: computeCard.data.total_usd,
+        total_cache_saved_usd: computeCard.data.total_cache_saved_usd,
         priced_token_pct: pricedTokenPct,
         unpriced_tokens: this.unpricedTokens,
         has_enterprise_vertex: this.enterpriseVertexTokens > 0,
@@ -2473,8 +3005,8 @@ export class InsightsAccumulator {
         locale: this.locale,
       },
       filters: {
-        selected_account_id: this.filterAccountId,
-        selected_environment_id: this.filterEnvId,
+        selected_account_id: sanitizePublicFilterAccountId(this.filterAccountId),
+        selected_environment_id: sanitizePublicFilterEnvironmentId(this.filterEnvId),
         has_ssh_data: this.hasAnySshData,
       },
       cards: {
@@ -2493,12 +3025,14 @@ export class InsightsAccumulator {
   }
 
   private buildQuotaValueCard(): InsightCard<QuotaValueCardData> {
+    this.finalizeDeferredQuotaAttribution();
     interface ScopedPoint {
       accountScopeKey: string;
       point: QuotaValuePoint;
       rawPoolUsd: number;
       rawPoolNetSavedUsd: number;
       rawImpliedFullUsd: number | null;
+      rawMaxUsedPct: number;
     }
 
     const allScopedPoints: ScopedPoint[] = [];
@@ -2536,8 +3070,8 @@ export class InsightsAccumulator {
       const pt: QuotaValuePoint = {
         snapshot_key: anonKey,
         cycle_id: anonKey,
-        pool_key: m.snapshot.pool_key,
-        pool_display_name: m.snapshot.pool_display_name || m.snapshot.pool_key,
+        pool_key: sanitizePublicPoolKey(m.snapshot.pool_key),
+        pool_display_name: sanitizePublicPoolDisplayName(m.snapshot.pool_display_name, m.snapshot.pool_key),
         window_kind: m.snapshot.window_kind,
         subscription_tier: tier,
         cycle_start_sec: m.snapshot.cycle_start_sec,
@@ -2569,6 +3103,7 @@ export class InsightsAccumulator {
         rawPoolUsd: m.poolUsd,
         rawPoolNetSavedUsd: poolNetSaved,
         rawImpliedFullUsd,
+        rawMaxUsedPct: m.snapshot.max_used_pct,
       });
       observedAccounts.add(m.accountScopeKey);
       const stat = accountActivity.get(m.accountScopeKey) ?? { count: 0, latestPeak: 0 };
@@ -2630,9 +3165,9 @@ export class InsightsAccumulator {
     for (const [seriesId, scopedPts] of grouped.entries()) {
       scopedPts.sort((a, b) => a.point.cycle_reset_sec - b.point.cycle_reset_sec || a.point.cycle_id.localeCompare(b.point.cycle_id));
       const pts = scopedPts.map(sp => sp.point);
-      // A02.1: 仅已结束且完整计价的周期进入历史加权均值/区间/趋势；进行中周期单列
+      // A02.1 + D14: 仅已结束且完整计价的周期进入历史加权均值/区间/趋势（保留合法真实 $0 周期）；进行中周期单列
       const closedPriced = scopedPts.filter(
-        sp => !sp.point.excluded_from_avg && sp.rawImpliedFullUsd !== null && sp.rawImpliedFullUsd > 0,
+        sp => !sp.point.excluded_from_avg && sp.rawImpliedFullUsd !== null && sp.rawImpliedFullUsd >= 0,
       );
       const ongoingScoped = scopedPts.filter(sp => sp.point.is_ongoing);
       const latestOngoing = ongoingScoped.length > 0 ? ongoingScoped[ongoingScoped.length - 1]! : null;
@@ -2645,7 +3180,7 @@ export class InsightsAccumulator {
       let avgGrossUsd: number | null = null;
       if (closedPriced.length > 0) {
         const sumPoolUsd = closedPriced.reduce((s, sp) => s + sp.rawPoolUsd, 0);
-        const sumUsedFrac = closedPriced.reduce((s, sp) => s + sp.point.max_used_pct / 100, 0);
+        const sumUsedFrac = closedPriced.reduce((s, sp) => s + sp.rawMaxUsedPct / 100, 0);
         if (sumUsedFrac > 0) {
           weightedAvgUsd = roundUsdStat(sumPoolUsd / sumUsedFrac);
           const sumGrossPoolUsd = closedPriced.reduce((s, sp) => s + Math.max(0, sp.rawPoolUsd + sp.rawPoolNetSavedUsd), 0);
@@ -2663,8 +3198,8 @@ export class InsightsAccumulator {
         const half = Math.max(1, Math.floor(closedPriced.length / 2));
         const earlySlice = closedPriced.slice(0, half);
         const recentSlice = closedPriced.slice(-half);
-        const earlyUsedSum = earlySlice.reduce((s, sp) => s + sp.point.max_used_pct, 0);
-        const recentUsedSum = recentSlice.reduce((s, sp) => s + sp.point.max_used_pct, 0);
+        const earlyUsedSum = earlySlice.reduce((s, sp) => s + sp.rawMaxUsedPct, 0);
+        const recentUsedSum = recentSlice.reduce((s, sp) => s + sp.rawMaxUsedPct, 0);
         const earlyRatio = earlyUsedSum > 0
           ? earlySlice.reduce((s, sp) => s + sp.rawPoolUsd, 0) / (earlyUsedSum / 100)
           : 0;
@@ -2912,7 +3447,7 @@ export class InsightsAccumulator {
       }
     } else if (status === 'collecting') {
       if (previewPoint) {
-        headlineValue = previewPoint.implied_full_usd !== null
+        headlineValue = !previewPoint.is_partial_pricing && previewPoint.implied_full_usd !== null
           ? `~${formatUsd(previewPoint.implied_full_usd)}`
           : formatCompactTokens(previewPoint.implied_full_tokens);
         headlineUnit = `${previewPoint.pool_display_name} · ${this.formatWindowKind(previewPoint.window_kind)}`;
@@ -2982,7 +3517,7 @@ export class InsightsAccumulator {
 
     const sparkline = primary
       ? (primary.avg_implied_full_usd !== null
-          ? downsampleSparkline(primary.points.filter(p => p.implied_full_usd !== null).map(p => p.implied_full_usd!))
+          ? downsampleSparkline(primary.points.filter(p => !p.is_partial_pricing && p.implied_full_usd !== null).map(p => p.implied_full_usd!))
           : downsampleSparkline(primary.points.map(p => p.implied_full_tokens)))
       : [];
 
@@ -3050,55 +3585,80 @@ export class InsightsAccumulator {
             ? 'partial'
             : 'full';
 
-    // A03.1 & A03.2: 统一使用普通输入同价基线（usd + readSaved - writePremium）和有符号净影响保证分桶与总计严格可加；
-    // 全未计价桶标 pricing_status='unpriced'、save_pct=null，绝不伪装成 $0 / 0%。
-    const buckets: ComputeValueBucket[] = [...this.computeBuckets.values()]
-      .sort((a, b) => a.key.localeCompare(b.key))
-      .map(b => {
-        const pricingStatus: ComputeValueBucket['pricing_status'] =
-          b.requests === 0
-            ? 'empty'
-            : b.pricedRequests === 0
-              ? 'unpriced'
-              : b.pricedRequests < b.requests
-                ? 'partial'
-                : 'full';
-        const signedNetSavedRaw = b.cacheReadSavedUsd - b.cacheWritePremiumUsd;
-        const grossRaw = Math.max(0, b.usd + signedNetSavedRaw);
-        const savePct = pricingStatus === 'unpriced' || pricingStatus === 'empty'
-          ? null
-          : (grossRaw > 0 ? round1((signedNetSavedRaw / grossRaw) * 100) : 0);
-        const usd = round2(b.usd);
-        const saved = round2(signedNetSavedRaw);
-        const gross = round2(grossRaw);
-        return {
-          key: b.key,
-          label: b.label,
-          usd,
-          cache_saved_usd: saved,
-          gross_usd: gross,
-          save_pct: savePct,
-          tokens: b.tokens,
-          requests: b.requests,
-          priced_requests: b.pricedRequests,
-          priced_tokens: b.pricedTokens,
-          pricing_status: pricingStatus,
-          cache_read_saved_usd: round2(b.cacheReadSavedUsd),
-          cache_write_premium_usd: round2(b.cacheWritePremiumUsd),
-        };
-      });
+    // A03.1 & A03.2 & D10: 统一使用普通输入同价基线（usd + readSaved - writePremium）、有符号净影响及整数分最大余数闭合，
+    // 严格保证每桶与总计满足 net + saved === gross 且分桶之和 === 总计；全未计价桶标 pricing_status='unpriced'、save_pct=null。
+    const sortedComputeRows = [...this.computeBuckets.values()].sort((a, b) => a.key.localeCompare(b.key));
+    const bucketComputedMeta = sortedComputeRows.map(b => {
+      const pricingStatus: ComputeValueBucket['pricing_status'] =
+        b.requests === 0
+          ? 'empty'
+          : b.pricedRequests === 0
+            ? 'unpriced'
+            : b.pricedRequests < b.requests
+              ? 'partial'
+              : 'full';
+      const signedNetSavedRaw = pricingStatus === 'unpriced' || pricingStatus === 'empty'
+        ? 0
+        : (b.cacheReadSavedUsd - b.cacheWritePremiumUsd);
+      const netRaw = pricingStatus === 'unpriced' || pricingStatus === 'empty' ? 0 : b.usd;
+      const grossRaw = pricingStatus === 'unpriced' || pricingStatus === 'empty'
+        ? 0
+        : Math.max(0, netRaw + signedNetSavedRaw);
+      const savePct = pricingStatus === 'unpriced' || pricingStatus === 'empty'
+        ? null
+        : (grossRaw > 0 ? round1((signedNetSavedRaw / grossRaw) * 100) : 0);
+      return { b, pricingStatus, netRaw, signedNetSavedRaw, grossRaw, savePct };
+    });
 
     const totalNetSavedRaw = this.totalCacheReadSavedUsd - this.totalCacheWritePremiumUsd;
     const totalGrossRaw = Math.max(0, this.totalUsd + totalNetSavedRaw);
+    const totalNetCents = Math.round(this.totalUsd * 100);
+    const totalGrossCents = Math.round(totalGrossRaw * 100);
+    const totalSavedCents = totalGrossCents - totalNetCents;
+
+    const netCentsByBucket = allocateClosedCents(
+      bucketComputedMeta.map(x => ({ key: x.b.key, rawUsd: x.netRaw })),
+      totalNetCents,
+    );
+    const grossCentsByBucket = allocateClosedCents(
+      bucketComputedMeta.map(x => ({ key: x.b.key, rawUsd: x.grossRaw })),
+      totalGrossCents,
+    );
+    const fromCents = (c: number) => {
+      const v = c / 100;
+      return Object.is(v, -0) ? 0 : v;
+    };
+
+    const buckets: ComputeValueBucket[] = bucketComputedMeta.map(({ b, pricingStatus, savePct }) => {
+      const usdCents = netCentsByBucket.get(b.key) ?? 0;
+      const grossCents = grossCentsByBucket.get(b.key) ?? 0;
+      const savedCents = grossCents - usdCents;
+      return {
+        key: b.key,
+        label: b.label,
+        usd: fromCents(usdCents),
+        cache_saved_usd: fromCents(savedCents),
+        gross_usd: fromCents(grossCents),
+        save_pct: savePct,
+        tokens: b.tokens,
+        requests: b.requests,
+        priced_requests: b.pricedRequests,
+        priced_tokens: b.pricedTokens,
+        pricing_status: pricingStatus,
+        cache_read_saved_usd: round2(b.cacheReadSavedUsd),
+        cache_write_premium_usd: round2(b.cacheWritePremiumUsd),
+      };
+    });
+
     const cacheSavePct = totalGrossRaw > 0 ? round1((totalNetSavedRaw / totalGrossRaw) * 100) : 0;
     const compressionRatio =
       this.totalUsd > 0 && totalNetSavedRaw > 0
         ? Math.min(99, round1(totalGrossRaw / this.totalUsd))
         : null;
 
-    const totalUsd = round2(this.totalUsd);
-    const totalSaved = round2(totalNetSavedRaw);
-    const totalGross = round2(totalGrossRaw);
+    const totalUsd = fromCents(totalNetCents);
+    const totalSaved = fromCents(totalSavedCents);
+    const totalGross = fromCents(totalGrossCents);
     const pricedTokenPct = this.totalTokens > 0 ? round1((this.pricedTokens / this.totalTokens) * 100) : 0;
     const effectiveUsdPer1M = this.pricedTokens > 0 && this.pricedRequests > 0
       ? round2(this.totalUsd / (this.pricedTokens / 1_000_000))
@@ -3111,13 +3671,34 @@ export class InsightsAccumulator {
       }
     }
 
+    // E05: Close 4-part cost breakdown cents strictly to total_usd (when all events carry breakdown)
+    // and ensure read_saved - write_premium === net_cache_saved without negative clamping drift.
+    const rawBreakdownSum = this.totalOutputUsd + this.totalInputUsd + this.totalCacheWriteUsd + this.totalCacheReadUsd;
+    const targetPartCents = Math.abs(rawBreakdownSum - this.totalUsd) < 1e-6
+      ? totalNetCents
+      : Math.max(0, Math.round(rawBreakdownSum * 100));
+    const partCents = allocateClosedCents(
+      [
+        { key: '1_output', rawUsd: this.totalOutputUsd },
+        { key: '2_input', rawUsd: this.totalInputUsd },
+        { key: '3_cache_write', rawUsd: this.totalCacheWriteUsd },
+        { key: '4_cache_read', rawUsd: this.totalCacheReadUsd },
+      ],
+      targetPartCents,
+    );
+    let writePremCents = Math.max(0, Math.round(this.totalCacheWritePremiumUsd * 100));
+    let readSavedCents = totalSavedCents + writePremCents;
+    if (readSavedCents < 0) {
+      readSavedCents = 0;
+      writePremCents = -totalSavedCents;
+    }
     const costBreakdown: ComputeCostBreakdown = {
-      output_usd: round2(this.totalOutputUsd),
-      input_usd: round2(this.totalInputUsd),
-      cache_write_usd: round2(this.totalCacheWriteUsd),
-      cache_read_usd: round2(this.totalCacheReadUsd),
-      cache_read_gross_saved_usd: round2(this.totalCacheReadSavedUsd),
-      cache_write_premium_usd: round2(this.totalCacheWritePremiumUsd),
+      output_usd: fromCents(partCents.get('1_output') ?? 0),
+      input_usd: fromCents(partCents.get('2_input') ?? 0),
+      cache_write_usd: fromCents(partCents.get('3_cache_write') ?? 0),
+      cache_read_usd: fromCents(partCents.get('4_cache_read') ?? 0),
+      cache_read_gross_saved_usd: fromCents(readSavedCents),
+      cache_write_premium_usd: fromCents(writePremCents),
       net_cache_saved_usd: totalSaved,
       has_breakdown: this.hasAnyCostBreakdown,
     };
@@ -3127,17 +3708,17 @@ export class InsightsAccumulator {
       .map(([model, s]) => {
         const displayName = resolveDisplayModelName(model);
         return {
-          model,
+          model: sanitizePublicModelId(model),
           display_name: displayName,
           short_name: buildShortModelName(displayName),
-          usd: round2(s.usd),
+          usd: s.usd > 0 && s.usd < 0.005 ? Math.round(s.usd * 10000) / 10000 : round2(s.usd),
           usd_share_pct: this.totalUsd > 0 ? round1((s.usd / this.totalUsd) * 100) : 0,
           token_share_pct: this.totalTokens > 0 ? round1((s.tokens / this.totalTokens) * 100) : 0,
           effective_usd_per_1m: s.pricedTokens > 0 ? round2(s.usd / (s.pricedTokens / 1_000_000)) : null,
           cache_hit_pct: s.prompt > 0 ? round1((s.cached / s.prompt) * 100) : 0,
         };
       })
-      .sort((a, b) => b.usd - a.usd || b.token_share_pct - a.token_share_pct)
+      .sort((a, b) => b.usd - a.usd || b.token_share_pct - a.token_share_pct || a.model.localeCompare(b.model))
       .slice(0, 5);
 
     const accountTypeShare =
@@ -3159,13 +3740,31 @@ export class InsightsAccumulator {
         }),
       );
     } else if (this.totalRequests > 0) {
-      narrative.push(
-        this.t('insights.compute_value.narrative_total', {
-          usd: formatUsd(totalUsd),
-          saved: formatUsd(totalSaved),
-          savePct: cacheSavePct,
-        }),
-      );
+      // E07: Distinguish positive savings, net write premium (<0), and flat (=0) to avoid double-negative copy
+      if (totalSaved > 0) {
+        narrative.push(
+          this.t('insights.compute_value.narrative_total', {
+            usd: formatUsd(totalUsd),
+            saved: formatUsd(totalSaved),
+            savePct: cacheSavePct,
+          }),
+        );
+      } else if (totalSaved < 0) {
+        narrative.push(
+          this.t('insights.compute_value.narrative_total_premium', {
+            usd: formatUsd(totalUsd),
+            premium: formatUsd(Math.abs(totalSaved)),
+            premiumPct: Math.abs(cacheSavePct),
+          }),
+        );
+      } else {
+        narrative.push(
+          this.t('insights.compute_value.narrative_total_plain', {
+            usd: formatUsd(totalUsd),
+            tokens: formatCompactTokens(this.totalTokens),
+          }),
+        );
+      }
       if (peak && peak.usd > 0) {
         narrative.push(
           this.t('insights.compute_value.narrative_peak', {
@@ -3280,11 +3879,24 @@ export class InsightsAccumulator {
       subTakeaways.bill_compare = narrative[0];
     }
     if (pricingCoverage !== 'unpriced' && pricingCoverage !== 'empty' && totalGross > 0) {
-      subTakeaways.save_rate = this.t('insights.compute_value.sub_takeaway.save_rate', {
-        gross: formatUsd(totalGross),
-        net: formatUsd(totalUsd),
-        savePct: cacheSavePct,
-      });
+      if (totalSaved > 0) {
+        subTakeaways.save_rate = this.t('insights.compute_value.sub_takeaway.save_rate', {
+          gross: formatUsd(totalGross),
+          net: formatUsd(totalUsd),
+          savePct: cacheSavePct,
+        });
+      } else if (totalSaved < 0) {
+        subTakeaways.save_rate = this.t('insights.compute_value.sub_takeaway.save_rate_premium', {
+          gross: formatUsd(totalGross),
+          net: formatUsd(totalUsd),
+          premiumPct: Math.abs(cacheSavePct),
+        });
+      } else {
+        subTakeaways.save_rate = this.t('insights.compute_value.sub_takeaway.save_rate_flat', {
+          gross: formatUsd(totalGross),
+          net: formatUsd(totalUsd),
+        });
+      }
     }
     if (costBreakdown.has_breakdown) {
       const parts = [
@@ -3343,7 +3955,7 @@ export class InsightsAccumulator {
 
   private buildModelMixCard(sessionAnalytics: ReturnType<InsightsAccumulator['analyzeOrderedSessions']>): InsightCard<ModelMixCardData> {
     const rawEntries = [...this.modelTotals.entries()]
-      .sort((a, b) => b[1].tokens - a[1].tokens || b[1].requests - a[1].requests);
+      .sort((a, b) => b[1].tokens - a[1].tokens || b[1].requests - a[1].requests || a[0].localeCompare(b[0]));
 
     const avgGlobalTurns = sessionAnalytics.trackedSessions > 0
       ? [...this.sessions.values()].reduce((s, x) => s + x.turns, 0) / sessionAnalytics.trackedSessions
@@ -3386,7 +3998,7 @@ export class InsightsAccumulator {
       }
 
       return {
-        model,
+        model: sanitizePublicModelId(model),
         display_name: displayName,
         short_name: shortName,
         tokens: stats.tokens,
@@ -3404,8 +4016,10 @@ export class InsightsAccumulator {
     });
 
     const topModels = entries.slice(0, 8);
-    const trendModels = entries.slice(0, MODEL_MIX_TREND_SERIES_LIMIT).map(e => e.model);
-    const trendSet = new Set(trendModels);
+    const trendRawModels = rawEntries.slice(0, MODEL_MIX_TREND_SERIES_LIMIT).map(([m]) => m);
+    const trendModels = trendRawModels.map(m => sanitizePublicModelId(m));
+    const trendRawToPublic = new Map<string, string>(trendRawModels.map((m, i) => [m, trendModels[i]!]));
+    const trendSet = new Set(trendRawModels);
     let hasOtherTrendSeries = false;
 
     const trendBuckets: ModelMixTrendBucket[] = [...this.modelTrendBuckets.entries()]
@@ -3418,7 +4032,7 @@ export class InsightsAccumulator {
         let otherTokens = 0;
         for (const [m, tok] of bucket.byModel.entries()) {
           if (trendSet.has(m)) {
-            items.push({ key: m, value: tok });
+            items.push({ key: trendRawToPublic.get(m) ?? sanitizePublicModelId(m), value: tok });
           } else {
             otherTokens += tok;
           }
@@ -3433,9 +4047,34 @@ export class InsightsAccumulator {
         return { key, label: bucket.label, total_tokens: bucket.total, requests: bucket.requests, shares };
       });
 
-    // Primary model migration pivot detection (early third vs late third)
+    // D18: Primary model migration pivot detection based on full-model strict bucket ranking
+    const findStrictLeader = (byModel: Map<string, number>): { topModel: string | null; topTokens: number; isTie: boolean } => {
+      let topModel: string | null = null;
+      let topTokens = 0;
+      let isTie = false;
+      for (const [m, tok] of byModel.entries()) {
+        if (tok <= 0) continue;
+        if (tok > topTokens) {
+          topTokens = tok;
+          topModel = m;
+          isTie = false;
+        } else if (tok === topTokens) {
+          isTie = true;
+        }
+      }
+      if (topTokens <= 0 || isTie) {
+        return { topModel: null, topTokens, isTie };
+      }
+      return { topModel, topTokens, isTie: false };
+    };
+
     let primaryShift: ModelPrimaryShift | null = null;
+    let unconfirmedShift: { early: string; late: string } | null = null;
     const nonEmptyTrend = trendBuckets.filter(b => b.total_tokens > 0);
+    const bucketLeaders = nonEmptyTrend.map(b => {
+      const rawB = this.modelTrendBuckets.get(b.key);
+      return rawB ? findStrictLeader(rawB.byModel).topModel : null;
+    });
     if (nonEmptyTrend.length >= 3 && entries.length >= 2) {
       const segLen = Math.max(1, Math.floor(nonEmptyTrend.length / 3));
       const sumWindow = (slice: ModelMixTrendBucket[]) => {
@@ -3449,39 +4088,49 @@ export class InsightsAccumulator {
             totals.set(m, (totals.get(m) ?? 0) + tok);
           }
         }
-        let topM = '';
-        let topT = -1;
-        for (const [m, tok] of totals.entries()) {
-          if (tok > topT) { topT = tok; topM = m; }
-        }
-        return { topModel: topM, totals, sumTok };
+        const leader = findStrictLeader(totals);
+        return { topModel: leader.topModel ?? '', isTie: leader.isTie, totals, sumTok };
       };
-      const early = sumWindow(nonEmptyTrend.slice(0, segLen));
-      const late = sumWindow(nonEmptyTrend.slice(-segLen));
+      const earlySlice = nonEmptyTrend.slice(0, segLen);
+      const lateSlice = nonEmptyTrend.slice(-segLen);
+      const early = sumWindow(earlySlice);
+      const late = sumWindow(lateSlice);
       if (early.topModel && late.topModel && early.topModel !== late.topModel && early.sumTok > 0 && late.sumTok > 0) {
         const earlyNewShare = ((early.totals.get(late.topModel) ?? 0) / early.sumTok) * 100;
         const lateNewShare = ((late.totals.get(late.topModel) ?? 0) / late.sumTok) * 100;
         const deltaPp = round1(lateNewShare - earlyNewShare);
-        if (deltaPp >= 10) {
-          let pivot = nonEmptyTrend[nonEmptyTrend.length - 1]!;
-          for (const b of nonEmptyTrend) {
-            const rawB = this.modelTrendBuckets.get(b.key);
-            if (!rawB) continue;
-            const lateTok = rawB.byModel.get(late.topModel) ?? 0;
-            const earlyTok = rawB.byModel.get(early.topModel) ?? 0;
-            if (lateTok > 0 && lateTok >= earlyTok) {
-              pivot = b;
+        const earlyLeadCount = bucketLeaders.slice(0, segLen).filter(m => m === early.topModel).length;
+        const lateLeadCount = bucketLeaders.slice(-segLen).filter(m => m === late.topModel).length;
+        const hasSustainedMajority = earlyLeadCount * 2 > earlySlice.length && lateLeadCount * 2 > lateSlice.length;
+        if (deltaPp >= 10 && hasSustainedMajority) {
+          // Find the start of the final contiguous run where late.topModel is the strict overall bucket leader
+          let lastLeadIdx = -1;
+          for (let idx = nonEmptyTrend.length - 1; idx >= 0; idx--) {
+            if (bucketLeaders[idx] === late.topModel) {
+              lastLeadIdx = idx;
               break;
             }
           }
-          primaryShift = {
-            from_model: early.topModel,
-            from_display_name: resolveDisplayModelName(early.topModel),
-            to_model: late.topModel,
-            to_display_name: resolveDisplayModelName(late.topModel),
-            pivot_bucket_key: pivot.key,
-            pivot_bucket_label: pivot.label,
-            delta_pp: deltaPp,
+          if (lastLeadIdx >= 0) {
+            let pivotIdx = lastLeadIdx;
+            while (pivotIdx > 0 && bucketLeaders[pivotIdx - 1] === late.topModel) {
+              pivotIdx -= 1;
+            }
+            const pivot = nonEmptyTrend[pivotIdx]!;
+            primaryShift = {
+              from_model: sanitizePublicModelId(early.topModel),
+              from_display_name: resolveDisplayModelName(early.topModel),
+              to_model: sanitizePublicModelId(late.topModel),
+              to_display_name: resolveDisplayModelName(late.topModel),
+              pivot_bucket_key: pivot.key,
+              pivot_bucket_label: pivot.label,
+              delta_pp: deltaPp,
+            };
+          }
+        } else if (deltaPp >= 10) {
+          unconfirmedShift = {
+            early: resolveDisplayModelName(early.topModel),
+            late: resolveDisplayModelName(late.topModel),
           };
         }
       }
@@ -3494,7 +4143,7 @@ export class InsightsAccumulator {
         tokens: stats.tokens,
         share_pct: this.totalRequests > 0 ? round1((stats.requests / this.totalRequests) * 100) : 0,
       }))
-      .sort((a, b) => b.requests - a.requests);
+      .sort((a, b) => b.requests - a.requests || b.tokens - a.tokens || a.effort.localeCompare(b.effort));
 
     const taggedEffortRequestPct = this.totalRequests > 0
       ? round1((this.taggedEffortRequests / this.totalRequests) * 100)
@@ -3667,22 +4316,11 @@ export class InsightsAccumulator {
 
     const defaultSubMode: 0 | 1 = topModels.length <= 1 || nonEmptyTrend.length < 2 ? 1 : 0;
 
-    let twoBucketShift: { early: string; late: string } | null = null;
-    if (!primaryShift && nonEmptyTrend.length === 2) {
-      const topOfBucket = (b: ModelMixTrendBucket): string | null => {
-        const rawB = this.modelTrendBuckets.get(b.key);
-        if (!rawB) return null;
-        let bestM: string | null = null;
-        let bestT = 0;
-        for (const [m, tok] of rawB.byModel.entries()) {
-          if (tok > bestT) { bestT = tok; bestM = m; }
-        }
-        return bestM;
-      };
-      const firstTop = topOfBucket(nonEmptyTrend[0]!);
-      const secondTop = topOfBucket(nonEmptyTrend[1]!);
+    if (!primaryShift && !unconfirmedShift && nonEmptyTrend.length === 2) {
+      const firstTop = bucketLeaders[0] ?? null;
+      const secondTop = bucketLeaders[1] ?? null;
       if (firstTop && secondTop && firstTop !== secondTop) {
-        twoBucketShift = {
+        unconfirmedShift = {
           early: resolveDisplayModelName(firstTop),
           late: resolveDisplayModelName(secondTop),
         };
@@ -3699,10 +4337,10 @@ export class InsightsAccumulator {
             to: primaryShift.to_display_name,
             delta: primaryShift.delta_pp,
           })
-        : twoBucketShift
+        : unconfirmedShift
           ? this.t('insights.model_mix.sub_takeaway.evolution_unconfirmed', {
-              early: twoBucketShift.early,
-              late: twoBucketShift.late,
+              early: unconfirmedShift.early,
+              late: unconfirmedShift.late,
             })
           : nonEmptyTrend.length < 2
             ? this.t('insights.model_mix.sub_takeaway.evolution_single_period')
@@ -3751,8 +4389,8 @@ export class InsightsAccumulator {
         top_models: topModels,
         trend_granularity: this.trendGranularity,
         trend_models: trendModels,
-        trend_model_labels: Object.fromEntries(trendModels.map(m => [m, resolveDisplayModelName(m)])),
-        trend_model_short_labels: Object.fromEntries(trendModels.map(m => [m, buildShortModelName(resolveDisplayModelName(m))])),
+        trend_model_labels: Object.fromEntries(trendRawModels.map((raw, i) => [trendModels[i]!, resolveDisplayModelName(raw)])),
+        trend_model_short_labels: Object.fromEntries(trendRawModels.map((raw, i) => [trendModels[i]!, buildShortModelName(resolveDisplayModelName(raw))])),
         has_other_trend_series: hasOtherTrendSeries,
         trend_buckets: trendBuckets,
         effort_breakdown: effortBreakdown,
@@ -3766,6 +4404,7 @@ export class InsightsAccumulator {
         multi_model_sessions: sessionAnalytics.multiModelSessions,
         multi_model_session_pct: sessionAnalytics.multiModelSessionPct,
         effort_escalation_count: sessionAnalytics.effortEscalations,
+        ...(sessionAnalytics.truncatedLongSessions > 0 ? { truncated_long_sessions: sessionAnalytics.truncatedLongSessions } : {}),
         handoff_pairs: sessionAnalytics.handoffPairs,
         primary_shift: primaryShift,
         model_effort_shares: modelEffortShares,
@@ -3795,7 +4434,7 @@ export class InsightsAccumulator {
         uncached_input_tokens: b.uncachedInput,
         prompt_tokens: b.prompt,
         requests: b.requests,
-        low_sample: b.requests < CACHE_BUCKET_MIN_REQUESTS,
+        low_sample: b.promptRequests < CACHE_BUCKET_MIN_REQUESTS,
       }));
 
     const byModel: CacheHitModelEntry[] = [...this.modelTotals.entries()]
@@ -3806,7 +4445,7 @@ export class InsightsAccumulator {
         const wPct = round1((s.cacheWrite / s.prompt) * 100);
         const uPct = round1(Math.max(0, 100 - hitPct - wPct));
         return {
-          model,
+          model: sanitizePublicModelId(model),
           display_name: displayName,
           short_name: buildShortModelName(displayName),
           hit_rate_pct: hitPct,
@@ -3818,15 +4457,15 @@ export class InsightsAccumulator {
           prompt_tokens: s.prompt,
           requests: s.requests,
           read_to_write_ratio: s.cacheWrite > 0 ? round1(s.cached / s.cacheWrite) : null,
-          low_sample: s.requests < CACHE_MODEL_MIN_REQUESTS,
+          low_sample: s.promptRequests < CACHE_MODEL_MIN_REQUESTS,
         };
       })
-      .sort((a, b) => b.prompt_tokens - a.prompt_tokens)
+      .sort((a, b) => b.prompt_tokens - a.prompt_tokens || b.requests - a.requests || a.model.localeCompare(b.model))
       .slice(0, 6);
 
     const eligibleModels = byModel.filter(m => !m.low_sample);
     const bestCacheModel = eligibleModels.length > 0
-      ? [...eligibleModels].sort((a, b) => b.hit_rate_pct - a.hit_rate_pct || b.prompt_tokens - a.prompt_tokens)[0]!
+      ? [...eligibleModels].sort((a, b) => b.hit_rate_pct - a.hit_rate_pct || b.prompt_tokens - a.prompt_tokens || a.model.localeCompare(b.model))[0]!
       : null;
 
     // Monotonic context leverage (no 100% -> 99x cliff, no 0% -> 1x lie)
@@ -4089,7 +4728,10 @@ export class InsightsAccumulator {
     if (peakDayRow) {
       let topT = -1;
       for (const [m, tok] of peakDayRow.modelTokens.entries()) {
-        if (tok > topT) { topT = tok; peakDayTopModel = m; }
+        if (tok > topT || (tok === topT && (peakDayTopModel === null || m.localeCompare(peakDayTopModel) < 0))) {
+          topT = tok;
+          peakDayTopModel = m;
+        }
       }
     }
     const peakDayTopModelDisplay = peakDayTopModel ? resolveDisplayModelName(peakDayTopModel) : null;
@@ -4199,18 +4841,21 @@ export class InsightsAccumulator {
       if (this.hourlyRequests[h]! > nightPeakV) { nightPeakV = this.hourlyRequests[h]!; nightPeakH = h; }
     }
     let chronotypeId: CodingChronotypeId = 'daylight_cadence';
-    if (periodShares.late_night_pct >= 20 || (peakHour !== null && LATE_NIGHT_HOURS.has(peakHour))) {
-      chronotypeId = 'midnight_owl';
-    } else if (periodShares.morning_pct >= 18 || (peakHour !== null && peakHour >= 5 && peakHour <= 8)) {
-      chronotypeId = 'early_riser';
-    } else if (
-      dayPeakH >= 0 && nightPeakH >= 0 &&
-      Math.min(Math.abs(nightPeakH - dayPeakH), 24 - Math.abs(nightPeakH - dayPeakH)) >= 5 &&
-      Math.min(dayPeakV, nightPeakV) >= Math.max(dayPeakV, nightPeakV) * 0.6
-    ) {
-      chronotypeId = 'split_shift';
-    } else if (periodShares.evening_pct >= 35 || (peakHour !== null && peakHour >= 18 && peakHour <= 22)) {
-      chronotypeId = 'evening_flow';
+    // E09: Require at least 5 requests before assigning specialized chronotype labels
+    if (this.totalRequests >= 5) {
+      if (periodShares.late_night_pct >= 20 || (peakHour !== null && LATE_NIGHT_HOURS.has(peakHour))) {
+        chronotypeId = 'midnight_owl';
+      } else if (periodShares.morning_pct >= 18 || (peakHour !== null && peakHour >= 5 && peakHour <= 8)) {
+        chronotypeId = 'early_riser';
+      } else if (
+        dayPeakH >= 0 && nightPeakH >= 0 &&
+        Math.min(Math.abs(nightPeakH - dayPeakH), 24 - Math.abs(nightPeakH - dayPeakH)) >= 5 &&
+        Math.min(dayPeakV, nightPeakV) >= Math.max(dayPeakV, nightPeakV) * 0.6
+      ) {
+        chronotypeId = 'split_shift';
+      } else if (periodShares.evening_pct >= 35 || (peakHour !== null && peakHour >= 18 && peakHour <= 22)) {
+        chronotypeId = 'evening_flow';
+      }
     }
 
     // Weekday vs weekend contrast
@@ -4221,7 +4866,10 @@ export class InsightsAccumulator {
       let best: string | null = null;
       let bestV = -1;
       for (const [k, v] of m.entries()) {
-        if (v > bestV) { bestV = v; best = k; }
+        if (v > bestV || (v === bestV && (best === null || k.localeCompare(best) < 0))) {
+          bestV = v;
+          best = k;
+        }
       }
       return best;
     };
@@ -4255,7 +4903,7 @@ export class InsightsAccumulator {
           requests: m.requests,
           cache_hit_pct: m.prompt > 0 ? round1((m.cached / m.prompt) * 100) : 0,
           deep_effort_pct: m.requests > 0 ? round1((m.deepEffortRequests / m.requests) * 100) : 0,
-          top_model: topM,
+          top_model: sanitizePublicModelId(topM),
           top_model_display_name: resolveDisplayModelName(topM),
         };
       });
@@ -4434,7 +5082,7 @@ export class InsightsAccumulator {
             active_days: this.weekdayDates.size,
             requests: this.weekdayRequests,
             avg_daily_requests: wdAvgDaily,
-            top_model: wdTopModel,
+            top_model: wdTopModel ? sanitizePublicModelId(wdTopModel) : null,
             top_model_display_name: wdTopModel ? resolveDisplayModelName(wdTopModel) : null,
             deep_effort_pct: this.weekdayRequests > 0 ? round1((this.weekdayDeepEffortRequests / this.weekdayRequests) * 100) : 0,
             avg_turns_per_session: wdAvgTurns,
@@ -4443,7 +5091,7 @@ export class InsightsAccumulator {
             active_days: this.weekendDates.size,
             requests: this.weekendRequests,
             avg_daily_requests: weAvgDaily,
-            top_model: weTopModel,
+            top_model: weTopModel ? sanitizePublicModelId(weTopModel) : null,
             top_model_display_name: weTopModel ? resolveDisplayModelName(weTopModel) : null,
             deep_effort_pct: this.weekendRequests > 0 ? round1((this.weekendDeepEffortRequests / this.weekendRequests) * 100) : 0,
             avg_turns_per_session: weAvgTurns,
@@ -4453,7 +5101,7 @@ export class InsightsAccumulator {
           weekend_peak_hour: weekendPeakHour,
         },
         peak_day: peakDay,
-        peak_day_top_model: peakDayTopModel,
+        peak_day_top_model: peakDayTopModel ? sanitizePublicModelId(peakDayTopModel) : null,
         peak_day_top_model_display_name: peakDayTopModelDisplay,
         peak_hour: peakHour,
         peak_hour_window: peakHourWindow,
@@ -4491,7 +5139,10 @@ export class InsightsAccumulator {
     const p90TtftSec = rawP90 !== null ? round2(rawP90) : null;
     const totalStreamingSeconds = round1(globalSpeed.speed_duration_seconds);
     const totalTtftSeconds = round1(this.globalTtftHist.sum);
-    const totalWaitSeconds = round1(globalSpeed.speed_duration_seconds + this.globalTtftHist.sum);
+    const pairedWaitSampleCount = this.pairedWaitSampleCount;
+    const pairedTtftSeconds = round1(this.pairedTtftSeconds);
+    const pairedStreamingSeconds = round1(this.pairedStreamingSeconds);
+    const totalWaitSeconds = pairedWaitSampleCount > 0 ? round1(this.pairedTtftSeconds + this.pairedStreamingSeconds) : 0;
 
     const buckets: VelocityBucket[] = [...this.velocityBuckets.entries()]
       .sort((a, b) => a[0].localeCompare(b[0]))
@@ -4519,7 +5170,7 @@ export class InsightsAccumulator {
         const m90 = s.ttftHist.quantile(0.9);
         const displayName = resolveDisplayModelName(model);
         return {
-          model,
+          model: sanitizePublicModelId(model),
           display_name: displayName,
           short_name: buildShortModelName(displayName),
           avg_tps: sp.avg_output_tps,
@@ -4540,7 +5191,7 @@ export class InsightsAccumulator {
       const tpsA = a.avg_tps ?? -1;
       const tpsB = b.avg_tps ?? -1;
       if (tpsB !== tpsA) return tpsB - tpsA;
-      return b.sample_count - a.sample_count;
+      return b.sample_count - a.sample_count || a.model.localeCompare(b.model);
     });
     const reliableFastestCandidate = bySpeedDesc.find(m => m.is_reliable && m.avg_tps !== null) ?? null;
 
@@ -4548,7 +5199,7 @@ export class InsightsAccumulator {
       if (a.is_reliable !== b.is_reliable) return a.is_reliable ? -1 : 1;
       if (b.sample_count !== a.sample_count) return b.sample_count - a.sample_count;
       if (b.ttft_sample_count !== a.ttft_sample_count) return b.ttft_sample_count - a.ttft_sample_count;
-      return (b.avg_tps ?? -1) - (a.avg_tps ?? -1);
+      return (b.avg_tps ?? -1) - (a.avg_tps ?? -1) || a.model.localeCompare(b.model);
     });
     const selectedModels = byUsageDesc.slice(0, 8);
     if (
@@ -4566,7 +5217,7 @@ export class InsightsAccumulator {
       const tpsA = a.avg_tps ?? -1;
       const tpsB = b.avg_tps ?? -1;
       if (tpsB !== tpsA) return tpsB - tpsA;
-      return b.sample_count - a.sample_count;
+      return b.sample_count - a.sample_count || a.model.localeCompare(b.model);
     });
 
     const byEffort: VelocityEffortEntry[] = (['standard', 'deep'] as const)
@@ -4602,7 +5253,10 @@ export class InsightsAccumulator {
       let domModel: string | null = null;
       let domCount = 0;
       for (const [m, c] of slot.modelCounts.entries()) {
-        if (c > domCount) { domCount = c; domModel = m; }
+        if (c > domCount || (c === domCount && c > 0 && (domModel === null || m.localeCompare(domModel) < 0))) {
+          domCount = c;
+          domModel = m;
+        }
       }
       return {
         slot_index: slot.slotIndex,
@@ -4683,13 +5337,18 @@ export class InsightsAccumulator {
       {
         id: 'total_wait',
         label: this.t('insights.token_velocity.metric.wait.label'),
-        value: totalWaitSeconds > 0 ? this.formatWaitDuration(totalWaitSeconds) : '—',
-        detail: totalWaitSeconds > 0
+        value: pairedWaitSampleCount > 0 && totalWaitSeconds > 0 ? this.formatWaitDuration(totalWaitSeconds) : '—',
+        detail: pairedWaitSampleCount > 0 && totalWaitSeconds > 0
           ? this.t('insights.token_velocity.metric.wait.detail', {
-              ttft: this.formatWaitDuration(totalTtftSeconds),
-              stream: this.formatWaitDuration(totalStreamingSeconds),
+              ttft: this.formatWaitDuration(pairedTtftSeconds),
+              stream: this.formatWaitDuration(pairedStreamingSeconds),
             })
-          : this.t('insights.token_velocity.metric.wait.detail_empty'),
+          : (totalTtftSeconds > 0 || totalStreamingSeconds > 0)
+            ? this.t('insights.token_velocity.metric.wait.detail', {
+                ttft: totalTtftSeconds > 0 ? this.formatWaitDuration(totalTtftSeconds) : '—',
+                stream: totalStreamingSeconds > 0 ? this.formatWaitDuration(totalStreamingSeconds) : '—',
+              })
+            : this.t('insights.token_velocity.metric.wait.detail_empty'),
       },
     ];
 
@@ -4751,7 +5410,7 @@ export class InsightsAccumulator {
     }
     const topUsedVelModel = [...byModel]
       .filter(m => m.avg_tps !== null && m.median_ttft_sec !== null)
-      .sort((a, b) => b.sample_count - a.sample_count)[0] ?? null;
+      .sort((a, b) => b.sample_count - a.sample_count || a.model.localeCompare(b.model))[0] ?? null;
     if (fastestModel && fastestModel.avg_tps !== null && topUsedVelModel && topUsedVelModel.model !== fastestModel.model) {
       subTakeaways.model_speed = this.t('insights.token_velocity.sub_takeaway.model_speed', {
         fastest: fastestModel.display_name,
@@ -4796,6 +5455,7 @@ export class InsightsAccumulator {
         total_streaming_seconds: totalStreamingSeconds,
         total_ttft_seconds: totalTtftSeconds,
         total_wait_seconds: totalWaitSeconds,
+        paired_wait_sample_count: pairedWaitSampleCount,
         high_effort_ttft_delta_sec: highEffortTtftDeltaSec,
         slowest_slot_label: slowestSlotLabel,
         buckets,
@@ -4820,7 +5480,7 @@ export class InsightsAccumulator {
     const sshTurns: number[] = [];
     let trackedRequests = 0;
     let trackedTokens = 0;
-    const allTopCandidates: SessionDepthTopSession[] = [];
+    const allTopCandidates: Array<SessionDepthTopSession & { _sortKey: string }> = [];
 
     for (const s of this.sessions.values()) {
       trackedRequests += s.turns;
@@ -4836,28 +5496,29 @@ export class InsightsAccumulator {
       bucketAgg[bKey].prompt += s.promptTokens;
       bucketAgg[bKey].cached += s.cachedTokens;
 
-      let topModel = '';
+      let topModelKey = '';
       let topModelTok = -1;
       for (const [m, tok] of s.modelTokens.entries()) {
-        if (tok > topModelTok) {
+        if (tok > topModelTok || (tok === topModelTok && (topModelKey === '' || m.localeCompare(topModelKey) < 0))) {
           topModelTok = tok;
-          topModel = resolveDisplayModelName(m);
+          topModelKey = m;
         }
       }
       allTopCandidates.push({
+        _sortKey: s.key,
         turns: s.turns,
         tokens: s.tokens,
         usd: round2(s.usd),
         date: formatLocalDate(new Date(s.lastTs * 1000)),
         duration_sec: Math.max(0, s.lastTs - s.firstTs),
         cache_hit_rate_pct: s.promptTokens > 0 ? round1((s.cachedTokens / s.promptTokens) * 100) : 0,
-        top_model: topModel,
+        top_model: topModelKey ? resolveDisplayModelName(topModelKey) : '',
         env_kind: s.envKind,
       });
     }
 
-    allTopCandidates.sort((a, b) => b.turns - a.turns || b.tokens - a.tokens);
-    const topSessions = allTopCandidates.slice(0, 3);
+    allTopCandidates.sort((a, b) => b.turns - a.turns || b.tokens - a.tokens || a._sortKey.localeCompare(b._sortKey));
+    const topSessions: SessionDepthTopSession[] = allTopCandidates.slice(0, 3).map(({ _sortKey: _k, ...rest }) => rest);
     const longest = topSessions[0] ?? null;
 
     const avgTurns = totalSessions > 0 ? round1(trackedRequests / totalSessions) : 0;
@@ -4866,8 +5527,23 @@ export class InsightsAccumulator {
     const avgTokens = totalSessions > 0 ? Math.round(trackedTokens / totalSessions) : 0;
     const sessionIdCoveragePct = this.totalRequests > 0 ? round1((trackedRequests / this.totalRequests) * 100) : 0;
 
-    const pct = (n: number) => (totalSessions > 0 ? round1((n / totalSessions) * 100) : 0);
-    const tokPct = (tok: number) => (trackedTokens > 0 ? round1((tok / trackedTokens) * 100) : 0);
+    // D22: Largest Remainder Method closure so distribution shares sum to exactly 100.0%
+    const sessionShares = totalSessions > 0
+      ? allocateClosedSharesTenths([
+          { key: 'short', value: bucketAgg.short.sessions },
+          { key: 'medium', value: bucketAgg.medium.sessions },
+          { key: 'long', value: bucketAgg.long.sessions },
+          { key: 'deep', value: bucketAgg.deep.sessions },
+        ])
+      : {};
+    const tokenShares = trackedTokens > 0
+      ? allocateClosedSharesTenths([
+          { key: 'short', value: bucketAgg.short.tokens },
+          { key: 'medium', value: bucketAgg.medium.tokens },
+          { key: 'long', value: bucketAgg.long.tokens },
+          { key: 'deep', value: bucketAgg.deep.tokens },
+        ])
+      : {};
 
     // Empty state returns [] (NEVER 4 fake 0% bars!)
     const distribution: SessionDepthBucket[] = totalSessions > 0
@@ -4879,9 +5555,9 @@ export class InsightsAccumulator {
             label: this.t('insights.session_depth.bucket.short.label'),
             range_label: this.t('insights.session_depth.bucket.short.range'),
             sessions: bucketAgg.short.sessions,
-            share_pct: pct(bucketAgg.short.sessions),
+            share_pct: sessionShares.short ?? 0,
             tokens: bucketAgg.short.tokens,
-            token_share_pct: tokPct(bucketAgg.short.tokens),
+            token_share_pct: tokenShares.short ?? 0,
             cache_hit_rate_pct: bucketAgg.short.prompt > 0 ? round1((bucketAgg.short.cached / bucketAgg.short.prompt) * 100) : 0,
           },
           {
@@ -4891,9 +5567,9 @@ export class InsightsAccumulator {
             label: this.t('insights.session_depth.bucket.medium.label'),
             range_label: this.t('insights.session_depth.bucket.medium.range'),
             sessions: bucketAgg.medium.sessions,
-            share_pct: pct(bucketAgg.medium.sessions),
+            share_pct: sessionShares.medium ?? 0,
             tokens: bucketAgg.medium.tokens,
-            token_share_pct: tokPct(bucketAgg.medium.tokens),
+            token_share_pct: tokenShares.medium ?? 0,
             cache_hit_rate_pct: bucketAgg.medium.prompt > 0 ? round1((bucketAgg.medium.cached / bucketAgg.medium.prompt) * 100) : 0,
           },
           {
@@ -4903,9 +5579,9 @@ export class InsightsAccumulator {
             label: this.t('insights.session_depth.bucket.long.label'),
             range_label: this.t('insights.session_depth.bucket.long.range'),
             sessions: bucketAgg.long.sessions,
-            share_pct: pct(bucketAgg.long.sessions),
+            share_pct: sessionShares.long ?? 0,
             tokens: bucketAgg.long.tokens,
-            token_share_pct: tokPct(bucketAgg.long.tokens),
+            token_share_pct: tokenShares.long ?? 0,
             cache_hit_rate_pct: bucketAgg.long.prompt > 0 ? round1((bucketAgg.long.cached / bucketAgg.long.prompt) * 100) : 0,
           },
           {
@@ -4915,9 +5591,9 @@ export class InsightsAccumulator {
             label: this.t('insights.session_depth.bucket.deep.label'),
             range_label: this.t('insights.session_depth.bucket.deep.range'),
             sessions: bucketAgg.deep.sessions,
-            share_pct: pct(bucketAgg.deep.sessions),
+            share_pct: sessionShares.deep ?? 0,
             tokens: bucketAgg.deep.tokens,
-            token_share_pct: tokPct(bucketAgg.deep.tokens),
+            token_share_pct: tokenShares.deep ?? 0,
             cache_hit_rate_pct: bucketAgg.deep.prompt > 0 ? round1((bucketAgg.deep.cached / bucketAgg.deep.prompt) * 100) : 0,
           },
         ]
@@ -4929,7 +5605,7 @@ export class InsightsAccumulator {
         const displayName = resolveDisplayModelName(model);
         const deepSessions = turnsArr.filter(t => t >= 21).length;
         return {
-          model,
+          model: sanitizePublicModelId(model),
           display_name: displayName,
           short_name: buildShortModelName(displayName),
           sessions: turnsArr.length,
@@ -4940,7 +5616,7 @@ export class InsightsAccumulator {
           avg_tokens_per_session: tokArr.length > 0 ? Math.round(tokArr.reduce((a, b) => a + b, 0) / tokArr.length) : 0,
         };
       })
-      .sort((a, b) => b.sessions - a.sessions || b.median_turns - a.median_turns)
+      .sort((a, b) => b.sessions - a.sessions || b.median_turns - a.median_turns || a.model.localeCompare(b.model))
       .slice(0, 5);
 
     const envTotalTok = this.localTokens + this.sshTokens;
@@ -4953,16 +5629,25 @@ export class InsightsAccumulator {
     const sshAvgTurns = sshTurns.length > 0 ? round1(sshTurns.reduce((a, b) => a + b, 0) / sshTurns.length) : 0;
     const localMedianTurns = localTurns.length > 0 ? round1(quantileFromNumbers(localTurns, 0.5) ?? 0) : 0;
     const sshMedianTurns = sshTurns.length > 0 ? round1(quantileFromNumbers(sshTurns, 0.5) ?? 0) : 0;
-    let sshTopModel: string | null = null;
+    let sshTopModelKey: string | null = null;
     if (showSsh) {
       let bestT = -1;
       for (const [m, tok] of this.sshModelTokens.entries()) {
-        if (tok > bestT) { bestT = tok; sshTopModel = resolveDisplayModelName(m); }
+        if (tok > bestT || (tok === bestT && (sshTopModelKey === null || m.localeCompare(sshTopModelKey) < 0))) {
+          bestT = tok;
+          sshTopModelKey = m;
+        }
       }
     }
+    const sshTopModel = sshTopModelKey ? resolveDisplayModelName(sshTopModelKey) : null;
 
-    const deepPlusLongPct = round1(pct(bucketAgg.long.sessions) + pct(bucketAgg.deep.sessions));
-    const deepPlusLongTokPct = round1(tokPct(bucketAgg.long.tokens) + tokPct(bucketAgg.deep.tokens));
+    // D22: Compute combined deep+long ratio from raw sums (not rounded bucket percentages)
+    const deepPlusLongPct = totalSessions > 0
+      ? round1(((bucketAgg.long.sessions + bucketAgg.deep.sessions) / totalSessions) * 100)
+      : 0;
+    const deepPlusLongTokPct = trackedTokens > 0
+      ? round1(((bucketAgg.long.tokens + bucketAgg.deep.tokens) / trackedTokens) * 100)
+      : 0;
 
     const narrative: string[] = [];
     if (totalSessions > 0 && longest) {
@@ -5056,7 +5741,11 @@ export class InsightsAccumulator {
     if (narrative[0]) {
       subTakeaways.depth_distribution = narrative[0];
     }
-    const deepestModel = [...byModel].sort((a, b) => b.p90_turns - a.p90_turns || b.median_turns - a.median_turns)[0] ?? null;
+    // D22: Require at least 2 models with >= 3 sessions each before claiming a "deepest" model
+    const comparableDepthModels = byModel.filter(m => m.sessions >= 3);
+    const deepestModel = comparableDepthModels.length >= 2
+      ? [...comparableDepthModels].sort((a, b) => b.p90_turns - a.p90_turns || b.median_turns - a.median_turns || b.sessions - a.sessions || a.model.localeCompare(b.model))[0]!
+      : null;
     if (deepestModel) {
       subTakeaways.depth_by_model = this.t('insights.session_depth.sub_takeaway.by_model', {
         model: deepestModel.display_name,
@@ -5147,8 +5836,13 @@ export class InsightsAccumulator {
     const deepBucket = ctx.sessions.distribution.find(d => d.id === 'deep');
     const shortBucket = ctx.sessions.distribution.find(d => d.id === 'short');
     const medBucket = ctx.sessions.distribution.find(d => d.id === 'medium');
-    const deepThreadPct = round1((longBucket?.share_pct ?? 0) + (deepBucket?.share_pct ?? 0));
-    const quickMedSessionPct = round1((shortBucket?.share_pct ?? 0) + (medBucket?.share_pct ?? 0));
+    const totalSessionsCount = ctx.sessions.total_sessions;
+    const deepThreadPct = totalSessionsCount > 0
+      ? round1((((longBucket?.sessions ?? 0) + (deepBucket?.sessions ?? 0)) / totalSessionsCount) * 100)
+      : 0;
+    const quickMedSessionPct = totalSessionsCount > 0
+      ? round1((((shortBucket?.sessions ?? 0) + (medBucket?.sessions ?? 0)) / totalSessionsCount) * 100)
+      : 0;
 
     const avgDailyReq = ctx.rhythm.active_days > 0 ? this.totalRequests / ctx.rhythm.active_days : 0;
     const avgOutputPerReq = this.totalRequests > 0 ? this.totalOutputTokens / this.totalRequests : 0;
@@ -5160,12 +5854,15 @@ export class InsightsAccumulator {
       ? Math.min(100, round1((ctx.rhythm.active_days / stabilityDenom) * 100))
       : 0;
 
-    // Model agility: normalized Shannon entropy (1 model = 0%, 2 balanced ≈ 63%, 4 balanced = 100%)
-    const activeModels = ctx.models.top_models.length;
+    // D22: Model agility uses ALL active models and exact unrounded shares (top_models stays capped at 8)
+    const positiveTokenModels = [...this.modelTotals.values()].filter(s => s.tokens > 0);
+    const activeModels = positiveTokenModels.length > 0 ? positiveTokenModels.length : this.modelTotals.size;
     let entropy = 0;
-    for (const m of ctx.models.top_models) {
-      const p = m.share_pct / 100;
-      if (p > 0) entropy -= p * Math.log(p);
+    if (this.totalTokens > 0) {
+      for (const s of positiveTokenModels) {
+        const p = s.tokens / this.totalTokens;
+        if (p > 0) entropy -= p * Math.log(p);
+      }
     }
     const modelAgilityPct = activeModels <= 1
       ? 0
@@ -5530,7 +6227,7 @@ export class InsightsAccumulator {
         value_label: `${Math.round(activeStabilityPct)}%`,
         detail: this.t('insights.dev_profile.dim.cadence_stability.detail', {
           active: ctx.rhythm.active_days,
-          covered: calendarCovered,
+          covered: stabilityDenom,
         }),
         is_archetype_driver: driverAxisId === 'cadence_stability',
         has_signal: this.totalRequests > 0,

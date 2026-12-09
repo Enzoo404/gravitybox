@@ -13,17 +13,18 @@ import {
   type AnnualYoYComparison,
 } from './annual-report.js';
 import { renderQrSvgGroup } from './qr-svg.js';
-import type {
-  CacheHitCardData,
-  CodingRhythmCardData,
-  ComputeValueCardData,
-  DevProfileCardData,
-  InsightCardId,
-  InsightsReport,
-  ModelMixCardData,
-  QuotaValueCardData,
-  SessionDepthCardData,
-  TokenVelocityCardData,
+import {
+  containsUnsafePublicPii,
+  type CacheHitCardData,
+  type CodingRhythmCardData,
+  type ComputeValueCardData,
+  type DevProfileCardData,
+  type InsightCardId,
+  type InsightsReport,
+  type ModelMixCardData,
+  type QuotaValueCardData,
+  type SessionDepthCardData,
+  type TokenVelocityCardData,
 } from './usage-insights.js';
 
 export type PosterTheme = 'dark' | 'light';
@@ -112,15 +113,21 @@ function visualWidthOf(str: string): number {
   return u;
 }
 
+function sanitizePosterPublicLabel(raw: unknown, fallback = 'Custom Model'): string {
+  const s = String(raw ?? '').trim();
+  if (!s || containsUnsafePublicPii(s)) return fallback;
+  return s;
+}
+
 /**
- * 清洗用户可选手填署名：去除控制字符、按子串拦截任意邮箱与本机路径，并限制视觉宽度 ≤ 20 units（约 10 汉字或 20 英文字母）。
+ * 清洗用户可选手填署名：去除控制字符、按子串拦截任意邮箱（含无点号内网邮箱）与本机路径，并限制视觉宽度 ≤ 20 units（约 10 汉字或 20 英文字母）。
  */
 export function sanitizePosterNickname(raw: string | null | undefined): string {
   if (typeof raw !== 'string') return '';
   const cleaned = raw.replace(/[\u0000-\u001F\u007F]/g, '').trim();
   if (!cleaned) return '';
-  // Reject any embedded email substring or filesystem path patterns
-  if (/[^\s@]+@[^\s@]+\.[^\s@]+/.test(cleaned)) return '';
+  // Reject any embedded email substring (including intranet forms like user@corp) or filesystem path patterns
+  if (/[^\s@]+@[^\s@]+/.test(cleaned)) return '';
   if (/[/\\]/.test(cleaned) || /^~(?=$|[\s/\\])/.test(cleaned)) return '';
 
   let units = 0;
@@ -334,19 +341,21 @@ function formatCompactTokens(tokens: number): string {
  * 统一海报金额格式化（与 annual-report.ts 完全一致；compact 模式仅用于紧凑坐标轴）。
  */
 function formatPosterUsd(usd: number, compact = false): string {
-  if (!Number.isFinite(usd) || usd <= 0) return '$0';
-  if (compact && usd >= 1000) {
-    const k = usd / 1000;
-    return Math.abs(k - Math.round(k)) < 0.05 ? `$${Math.round(k)}K` : `$${k.toFixed(1)}K`;
+  if (!Number.isFinite(usd) || usd === 0) return compact ? '$0' : '$0.00';
+  const sign = usd < 0 ? '-' : '';
+  const abs = Math.abs(usd);
+  if (compact && abs >= 1000) {
+    const k = abs / 1000;
+    return Math.abs(k - Math.round(k)) < 0.05 ? `${sign}$${Math.round(k)}K` : `${sign}$${k.toFixed(1)}K`;
   }
-  if (usd >= 1000) {
-    return `$${Math.round(usd).toLocaleString('en-US')}`;
+  if (abs >= 1000) {
+    return `${sign}$${Math.round(abs).toLocaleString('en-US')}`;
   }
-  if (usd >= 100) {
-    return `$${Math.round(usd)}`;
+  if (abs >= 100) {
+    return `${sign}$${Math.round(abs)}`;
   }
-  if (usd >= 10) return `$${usd.toFixed(1)}`;
-  return `$${usd.toFixed(2)}`;
+  if (abs >= 10) return `${sign}$${abs.toFixed(1)}`;
+  return `${sign}$${abs.toFixed(2)}`;
 }
 
 function formatDurationCompact(seconds: number, isEn: boolean): string {
@@ -955,10 +964,13 @@ function buildMinimalistCardVisual(
         .map(b => {
           const gross = b.gross_usd ?? Math.max(0, b.usd + b.cache_saved_usd);
           const pct = typeof b.save_pct === 'number' ? b.save_pct : (gross > 0 ? (b.cache_saved_usd / gross) * 100 : 0);
-          return { label: b.label, value: Math.max(0, pct) };
+          return { label: b.label, value: pct };
         });
+      const minPct = pts.length > 0 ? Math.min(0, ...pts.map(pt => pt.value)) : 0;
+      const minValOverride = minPct < 0 ? Math.floor(minPct / 20) * 20 : 0;
+      const hasSavePct = data.pricing_coverage !== 'unpriced' && data.pricing_coverage !== 'empty' && pts.length > 0;
       return {
-        heroValue: savePct > 0 ? `${savePct.toFixed(1)}%` : '—',
+        heroValue: hasSavePct ? `${savePct.toFixed(1)}%` : '—',
         heroPill: card.headline_unit || '',
         heroTint: emerald,
         heroPillBg: pillBg(emerald),
@@ -970,8 +982,9 @@ function buildMinimalistCardVisual(
           stroke: emerald,
           areaGradId: `gb-area-emerald-${uid}`,
           valueFormatter: v => `${Math.round(v)}%`,
-          referenceLine: savePct > 0 ? { value: savePct, label: `${isEn ? 'Overall' : '综合'} ${savePct.toFixed(1)}%` } : undefined,
+          referenceLine: hasSavePct ? { value: savePct, label: `${isEn ? 'Overall' : '综合'} ${savePct.toFixed(1)}%` } : undefined,
           forcePercent: true,
+          minValOverride,
         }),
       };
     }
@@ -1064,7 +1077,7 @@ function buildMinimalistCardVisual(
       const keys = data.trend_models.slice(0, 3);
       const labelMap = data.trend_model_labels ?? {};
       const seriesList: Array<{ name: string; color: string; dashed?: boolean; values: number[] }> = keys.map((k, idx) => ({
-        name: labelMap[k] || k,
+        name: sanitizePosterPublicLabel(labelMap[k] || k, 'Custom Model'),
         color: palette[idx % palette.length]!,
         values: buckets.map(b => Math.max(0, Math.min(100, Number(b.shares[k] ?? 0)))),
       }));
@@ -1159,8 +1172,8 @@ function buildMinimalistCardVisual(
         colorByModel.set(m.display_name, c);
       });
       const flowRows = data.handoff_pairs.slice(0, 4).filter(h => h.count > 0).map(h => {
-        const fName = h.from_display_name || h.from_model;
-        const tName = h.to_display_name || h.to_model;
+        const fName = sanitizePosterPublicLabel(h.from_display_name || h.from_model, 'Custom Model');
+        const tName = sanitizePosterPublicLabel(h.to_display_name || h.to_model, 'Custom Model');
         return {
           fromName: fName,
           toName: tName,
@@ -1835,29 +1848,53 @@ function buildMinimalistCardVisual(
     const series = data.series[targetIdx];
     const summary = Array.isArray(data.series_summaries) ? data.series_summaries[targetIdx] : undefined;
     if (data.status === 'ready' && series && series.points.length > 0) {
-      const hasRough = series.points.some(pt => pt.is_rough);
+      // E08: Exclude null and severely partial (<50% priced) USD points; fall back to implied_full_tokens when unpriced
+      const usdPts = series.points.filter(
+        pt => pt.implied_full_usd !== null && (!pt.is_partial_pricing || pt.priced_token_pct >= 50),
+      );
+      const useUsdSeries = usdPts.length > 0;
+      const tokPts = useUsdSeries ? [] : series.points.filter(pt => pt.implied_full_tokens > 0);
+      const activePts = useUsdSeries ? usdPts : tokPts;
+      const hasRough = activePts.some(pt => pt.is_rough || (useUsdSeries && pt.is_partial_pricing));
       const legendItems: Array<{ label: string; color: string; hollow?: boolean }> = [
-        { label: isEn ? 'Implied Full Quota Value (USD)' : '满额等效 API 价值（USD）', color: blue },
+        {
+          label: useUsdSeries
+            ? (isEn ? 'Implied Full Quota Value (USD)' : '满额等效 API 价值（USD）')
+            : (isEn ? 'Implied Full Quota (Tokens)' : '满额等效容量（Tokens）'),
+          color: blue,
+        },
       ];
       if (hasRough) {
         legendItems.push({ label: isEn ? 'Early Sample Estimate' : '轻样本粗估', color: orange, hollow: true });
       }
-      const modeTier = series.subscription_tier ? ` · ${series.subscription_tier}` : '';
+      const safePoolName = sanitizePosterPublicLabel(series.pool_display_name, 'Quota Pool');
+      const safeTier = series.subscription_tier ? sanitizePosterPublicLabel(series.subscription_tier, 'CUSTOM') : '';
+      const modeTier = safeTier ? ` · ${safeTier}` : '';
       return {
         heroValue: summary?.headline_value
           || (series.avg_implied_full_usd !== null ? formatPosterUsd(series.avg_implied_full_usd) : (card.headline_value || '—')),
         heroPill: summary?.badge || summary?.headline_unit || card.badge || card.headline_unit || '',
         heroTint: blue,
         heroPillBg: pillBg(blue),
-        modeTag: data.series.length > 1 ? `${series.pool_display_name} · ${series.window_kind}${modeTier}` : undefined,
+        modeTag: data.series.length > 1 ? `${safePoolName} · ${series.window_kind}${modeTier}` : undefined,
         legendItems,
         chartSvg: renderLineChartSvg({
           x, y, w, h, p,
-          points: series.points.map(pt => ({ label: pt.date_label, value: pt.implied_full_usd ?? 0, rough: pt.is_rough })),
+          points: useUsdSeries
+            ? usdPts.map(pt => ({
+                label: pt.date_label,
+                value: pt.implied_full_usd!,
+                rough: pt.is_rough || pt.is_partial_pricing,
+              }))
+            : tokPts.map(pt => ({
+                label: pt.date_label,
+                value: pt.implied_full_tokens,
+                rough: pt.is_rough,
+              })),
           stroke: blue,
           areaGradId: `gb-area-blue-${uid}`,
-          valueFormatter: v => formatPosterUsd(v, true),
-          referenceLine: series.avg_implied_full_usd !== null
+          valueFormatter: useUsdSeries ? (v => formatPosterUsd(v, true)) : (v => formatCompactTokens(v)),
+          referenceLine: useUsdSeries && series.avg_implied_full_usd !== null
             ? { value: series.avg_implied_full_usd, label: `${isEn ? 'Avg' : '均值'} ${formatPosterUsd(series.avg_implied_full_usd)}` }
             : undefined,
         }),
@@ -2030,8 +2067,12 @@ export function renderInsightCardPosterSvg(
   const resolvedQuotaIdx = (() => {
     if (cardId !== 'quota_value' || !Array.isArray(quotaData?.series) || quotaData.series.length === 0) return subMode;
     if (typeof options.seriesId === 'string' && options.seriesId.trim().length > 0) {
-      const found = quotaData.series.findIndex(s => s.series_id === options.seriesId!.trim());
-      if (found >= 0) return found;
+      const targetSeriesId = options.seriesId.trim();
+      const found = quotaData.series.findIndex(s => s.series_id === targetSeriesId);
+      if (found < 0) {
+        throw new Error(`INVALID_SERIES_ID: quota series "${targetSeriesId}" not found`);
+      }
+      return found;
     }
     return Math.min(Math.max(0, subMode), quotaData.series.length - 1);
   })();
@@ -2702,9 +2743,14 @@ function formatYoYDeltaBadge(yoy: AnnualYoYComparison, isEn: boolean): string {
   return isEn ? `${sign}${pct}% vs ${yoy.prev_year}` : `较 ${yoy.prev_year} ${sign}${pct}%`;
 }
 
-function classifyRhythmPersona(peakHour: number | null, isEn: boolean): string {
+function classifyRhythmPersona(peakHour: number | null, isEn: boolean, chronotypeId?: string | null): string {
+  // E09: Honor backend chronotype_id (including split_shift) and align late-night threshold to 23:00-04:59 (LATE_NIGHT_HOURS)
+  if (chronotypeId === 'split_shift') return isEn ? 'Dual-Peak Flow' : '双峰节奏';
+  if (chronotypeId === 'midnight_owl') return isEn ? 'Night Architect' : '深夜建筑师';
+  if (chronotypeId === 'early_riser') return isEn ? 'Early Bird Builder' : '晨光早鸟流';
+  if (chronotypeId === 'evening_flow') return isEn ? 'Evening Sprinter' : '晚间黄金冲刺';
   if (peakHour === null) return isEn ? 'Steady Flow' : '稳态编码流';
-  if (peakHour >= 22 || peakHour <= 4) return isEn ? 'Night Architect' : '深夜建筑师';
+  if (peakHour >= 23 || peakHour <= 4) return isEn ? 'Night Architect' : '深夜建筑师';
   if (peakHour >= 5 && peakHour <= 8) return isEn ? 'Early Bird Builder' : '晨光早鸟流';
   if (peakHour >= 9 && peakHour <= 11) return isEn ? 'Morning Focus' : '上午专注型';
   if (peakHour >= 12 && peakHour <= 13) return isEn ? 'Midday Driver' : '午间稳步流';
@@ -2805,6 +2851,7 @@ function renderPolarClockSvg(options: {
   hourly: number[];
   peakHour: number | null;
   peakWindow: string;
+  chronotypeId?: string | null;
   cx: number;
   cy: number;
   radius: number;
@@ -2813,7 +2860,7 @@ function renderPolarClockSvg(options: {
   uid: string;
   compact?: boolean;
 }): { defs: string; body: string } {
-  const { hourly, peakHour, peakWindow, cx, cy, radius, atm, isEn, uid, compact = false } = options;
+  const { hourly, peakHour, peakWindow, chronotypeId, cx, cy, radius, atm, isEn, uid, compact = false } = options;
   const hours = hourly.length === 24 ? hourly : new Array<number>(24).fill(0);
   const maxHr = Math.max(1, ...hours);
   const innerR = radius * 0.49;
@@ -2898,7 +2945,7 @@ function renderPolarClockSvg(options: {
 
   // Center core medallion displaying peak window & chronotype persona
   parts.push(`<circle cx="${cx}" cy="${cy}" r="${(innerR - 4).toFixed(1)}" fill="${atm.isDarkSurface ? '#120F0B' : '#FFFFFF'}" stroke="${atm.borderStrong}" stroke-width="1.5" />`);
-  const persona = classifyRhythmPersona(peakHour, isEn);
+  const persona = classifyRhythmPersona(peakHour, isEn, chronotypeId);
   const winSize = compact ? Math.round(radius * 0.118) : Math.round(radius * 0.114);
   const subSize = compact ? 15 : 20;
   parts.push(`<text x="${cx}" y="${(cy - (compact ? 11 : 15)).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="${winSize}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(truncateVisual(peakWindow || '—', 13))}</text>`);
@@ -3674,11 +3721,15 @@ function renderAnnualSlideVisual(
   // --------------------------------------------------------------------------
   if (slide.id === 'compute_value') {
     const monthly = Array.isArray(data.monthly)
-      ? (data.monthly as Array<{ month: string; usd: number; cache_saved_usd?: number; tokens: number }>)
+      ? (data.monthly as Array<{ month: string; usd: number; cache_saved_usd?: number; gross_usd?: number; tokens: number; pricing_status?: string }>)
       : [];
+    const pricingCoverage = annual.totals.pricing_coverage;
+    const isUnpriced = pricingCoverage === 'unpriced' || pricingCoverage === 'empty';
+    const unpricedLabel = pt(annual.locale, 'insights.compute_value.unpriced', isEn ? 'Unpriced' : '未计价');
     const totalNet = annual.totals.total_usd;
     const totalSaved = annual.totals.total_cache_saved_usd;
-    const totalGross = Math.max(totalNet + totalSaved, annual.totals.total_gross_usd);
+    const totalGross = annual.totals.total_gross_usd;
+    const savePct = annual.totals.cache_save_pct;
     const ratio = typeof data.cache_compression_ratio === 'number'
       ? data.cache_compression_ratio
       : annual.totals.cache_compression_ratio;
@@ -3691,20 +3742,47 @@ function renderAnnualSlideVisual(
     const heroH = 296;
     const savedAccent = atm.accent;
     const netColor = atm.isDarkSurface ? '#60A5FA' : '#2563EB';
-    const netShare = totalGross > 0 ? Math.max(0.08, Math.min(1, totalNet / totalGross)) : 1;
+    const netShare = !isUnpriced && totalGross > 0 ? Math.max(0.08, Math.min(1, totalNet / totalGross)) : 1;
     const barW = w - 76;
-    const netBarW = Math.round(barW * netShare);
+    const netBarW = isUnpriced ? 0 : Math.round(barW * netShare);
 
-    const heroLeftLabel = totalSaved > 0
-      ? pt(annual.locale, 'insights.poster.cache_saved_label', isEn ? 'SAVED BY CACHE · API-EQUIV.' : '缓存累计省下 · API 等效价')
+    const heroLeftLabel = isUnpriced
+      ? (isEn ? 'API PRICING STATUS' : 'API 费率状态')
+      : totalSaved > 0
+        ? pt(annual.locale, 'insights.poster.cache_saved_label', isEn ? 'SAVED BY CACHE · API-EQUIV.' : '缓存累计省下 · API 等效价')
+        : totalSaved < 0
+          ? (isEn ? 'NET CACHE WRITE PREMIUM · API-EQUIV.' : '缓存写入净溢价 · API 等效价')
+          : pt(annual.locale, 'insights.poster.net_api_spend', isEn ? 'API-Equiv. After Cache' : '缓存后 API 等效价');
+    const netSpendLabel = isUnpriced
+      ? (isEn ? 'CACHE HIT RATE' : '缓存命中率')
       : pt(annual.locale, 'insights.poster.net_api_spend', isEn ? 'API-Equiv. After Cache' : '缓存后 API 等效价');
-    const netSpendLabel = pt(annual.locale, 'insights.poster.net_api_spend', isEn ? 'API-Equiv. After Cache' : '缓存后 API 等效价');
     const grossLabel = pt(annual.locale, 'insights.poster.pre_cache_gross', isEn ? 'API-Equiv. Before Cache' : '缓存前 API 等效价');
-    const heroMainUsd = totalSaved > 0 ? formatPosterUsd(totalSaved) : formatPosterUsd(totalNet);
-    const ratioPill = ratio && ratio >= 1.15
+    const heroMainUsd = isUnpriced
+      ? unpricedLabel
+      : totalSaved !== 0
+        ? formatPosterUsd(totalSaved)
+        : formatPosterUsd(totalNet);
+    const rightHeroText = isUnpriced
+      ? `${annual.totals.overall_cache_hit_pct}%`
+      : formatPosterUsd(totalNet);
+    const ratioPill = !isUnpriced && ratio && ratio >= 1.15
       ? pt(annual.locale, 'insights.poster.compression_ratio', isEn ? `≈ 1/${ratio} of list price` : `约为原价 1/${ratio}`, { ratio: String(ratio) })
       : `${annual.totals.overall_cache_hit_pct}% ${isEn ? 'Cache Hit' : '缓存命中'}`;
     const ratioPillW = Math.max(180, Math.ceil(estimateTextWidthPx(ratioPill, 19, 700) + 40));
+
+    const grossLineText = isUnpriced
+      ? (isEn ? 'Public API rates unavailable for active models' : '当前活跃模型暂缺公开 API 费率')
+      : `${grossLabel}：${formatPosterUsd(totalGross)}`.replace('：', isEn ? ': ' : '：');
+    const bottomLeftText = isUnpriced
+      ? (isEn ? 'PRICING COVERAGE 0%' : '计价覆盖率 0%')
+      : (isEn ? `AFTER CACHE ${Math.round(netShare * 100)}%` : `缓存后占比 ${Math.round(netShare * 100)}%`);
+    const bottomRightText = isUnpriced
+      ? unpricedLabel
+      : savePct > 0
+        ? (isEn ? `SAVED -${Math.round(savePct)}%` : `缓存降本 ${Math.round(savePct)}%`)
+        : savePct < 0
+          ? (isEn ? `WRITE PREMIUM +${Math.round(Math.abs(savePct))}%` : `写入净溢价 +${Math.round(Math.abs(savePct))}%`)
+          : (isEn ? 'SAVED 0%' : '缓存降本 0%');
 
     const heroCard = [
       renderGlassCardRect(x, y, w, heroH, 30, atm, uid, { strong: true, shadow: true }),
@@ -3712,19 +3790,19 @@ function renderAnnualSlideVisual(
       `<rect x="${x + w - 38 - ratioPillW}" y="${y + 22}" width="${ratioPillW}" height="40" rx="20" fill="${atm.accentSoft}" />`,
       `<text x="${x + w - 38 - ratioPillW / 2}" y="${y + 42}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="18.5" font-weight="700" fill="${savedAccent}">${escapeXml(ratioPill)}</text>`,
 
-      `<text x="${x + 38}" y="${y + 132}" font-family="${MONO_FONT}" font-size="78" font-weight="800" fill="${atm.textPrimary}">${escapeXml(heroMainUsd)}</text>`,
+      `<text x="${x + 38}" y="${y + 132}" font-family="${isUnpriced ? SANS_FONT : MONO_FONT}" font-size="${isUnpriced ? 56 : 78}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(heroMainUsd)}</text>`,
       `<text x="${x + w - 38}" y="${y + 98}" text-anchor="end" font-family="${SANS_FONT}" font-size="19" font-weight="600" fill="${atm.textMuted}">${escapeXml(netSpendLabel)}</text>`,
-      `<text x="${x + w - 38}" y="${y + 138}" text-anchor="end" font-family="${MONO_FONT}" font-size="40" font-weight="800" fill="${netColor}">${escapeXml(formatPosterUsd(totalNet))}</text>`,
+      `<text x="${x + w - 38}" y="${y + 138}" text-anchor="end" font-family="${MONO_FONT}" font-size="40" font-weight="800" fill="${netColor}">${escapeXml(rightHeroText)}</text>`,
 
-      `<text x="${x + 38}" y="${y + heroH - 96}" font-family="${SANS_FONT}" font-size="20" font-weight="600" fill="${atm.textSecondary}">${escapeXml(`${grossLabel}：${formatPosterUsd(totalGross)}`).replace('：', isEn ? ': ' : '：')}</text>`,
+      `<text x="${x + 38}" y="${y + heroH - 96}" font-family="${SANS_FONT}" font-size="20" font-weight="600" fill="${atm.textSecondary}">${escapeXml(grossLineText)}</text>`,
       `<text x="${x + w - 38}" y="${y + heroH - 96}" text-anchor="end" font-family="${MONO_FONT}" font-size="20" font-weight="700" fill="${savedAccent}">${escapeXml(isEn ? `Hit Rate ${annual.totals.overall_cache_hit_pct}%` : `综合命中率 ${annual.totals.overall_cache_hit_pct}%`)}</text>`,
 
       `<rect x="${x + 38}" y="${y + heroH - 72}" width="${barW}" height="18" rx="9" fill="${atm.track}" />`,
-      `<rect x="${x + 38}" y="${y + heroH - 72}" width="${barW}" height="18" rx="9" fill="${savedAccent}" fill-opacity="0.34" />`,
-      `<rect x="${x + 38}" y="${y + heroH - 72}" width="${netBarW}" height="18" rx="9" fill="${netColor}" />`,
+      !isUnpriced && totalSaved > 0 ? `<rect x="${x + 38}" y="${y + heroH - 72}" width="${barW}" height="18" rx="9" fill="${savedAccent}" fill-opacity="0.34" />` : '',
+      netBarW > 0 ? `<rect x="${x + 38}" y="${y + heroH - 72}" width="${netBarW}" height="18" rx="9" fill="${netColor}" />` : '',
 
-      `<text x="${x + 38}" y="${y + heroH - 26}" font-family="${MONO_FONT}" font-size="19" font-weight="600" fill="${atm.textMuted}">${escapeXml(isEn ? `AFTER CACHE ${Math.round(netShare * 100)}%` : `缓存后占比 ${Math.round(netShare * 100)}%`)}</text>`,
-      `<text x="${x + w - 38}" y="${y + heroH - 26}" text-anchor="end" font-family="${MONO_FONT}" font-size="19.5" font-weight="700" fill="${savedAccent}">${escapeXml(isEn ? `SAVED -${Math.round(annual.totals.cache_save_pct)}%` : `缓存降本 ${Math.round(annual.totals.cache_save_pct)}%`)}</text>`,
+      `<text x="${x + 38}" y="${y + heroH - 26}" font-family="${MONO_FONT}" font-size="19" font-weight="600" fill="${atm.textMuted}">${escapeXml(bottomLeftText)}</text>`,
+      `<text x="${x + w - 38}" y="${y + heroH - 26}" text-anchor="end" font-family="${MONO_FONT}" font-size="19.5" font-weight="700" fill="${savedAccent}">${escapeXml(bottomRightText)}</text>`,
     ].join('');
 
     const velH = 186;
@@ -3737,24 +3815,32 @@ function renderAnnualSlideVisual(
     const plotB = chartY + chartH - 64;
     const plotH = Math.max(140, plotB - plotT);
 
-    const rawPeak = Math.max(0.01, ...monthly.map(m => (m.usd || 0) + (m.cache_saved_usd || 0)));
+    const pricedMonthly = monthly.filter(m => m.pricing_status !== 'unpriced' && m.pricing_status !== 'empty');
+    const monthVisualHeight = (m: { usd: number; cache_saved_usd?: number; gross_usd?: number }) => {
+      const gross = typeof m.gross_usd === 'number' ? m.gross_usd : Math.max(0, (m.usd || 0) + (m.cache_saved_usd || 0));
+      return Math.max(m.usd || 0, gross);
+    };
+    const rawPeak = Math.max(0.01, ...pricedMonthly.map(monthVisualHeight));
     const axisMax = computeNiceAxisMax(rawPeak, 2);
 
     const gridSvg: string[] = [];
-    for (let i = 0; i <= 2; i++) {
-      const gy = plotT + (plotH * i) / 2;
-      const gv = axisMax * (1 - i / 2);
-      const isBase = i === 2;
-      gridSvg.push(
-        `<line x1="${plotL}" y1="${gy.toFixed(1)}" x2="${plotR}" y2="${gy.toFixed(1)}" stroke="${isBase ? atm.borderStrong : atm.border}" stroke-width="${isBase ? 1.4 : 1}"${isBase ? '' : ' stroke-dasharray="5 6"'} />`,
-        `<text x="${plotL - 16}" y="${(gy + 6).toFixed(1)}" text-anchor="end" font-family="${MONO_FONT}" font-size="18.5" font-weight="600" fill="${atm.textMuted}">${escapeXml(formatPosterUsd(gv, true))}</text>`,
-      );
+    if (!isUnpriced && pricedMonthly.length > 0) {
+      for (let i = 0; i <= 2; i++) {
+        const gy = plotT + (plotH * i) / 2;
+        const gv = axisMax * (1 - i / 2);
+        const isBase = i === 2;
+        gridSvg.push(
+          `<line x1="${plotL}" y1="${gy.toFixed(1)}" x2="${plotR}" y2="${gy.toFixed(1)}" stroke="${isBase ? atm.borderStrong : atm.border}" stroke-width="${isBase ? 1.4 : 1}"${isBase ? '' : ' stroke-dasharray="5 6"'} />`,
+          `<text x="${plotL - 16}" y="${(gy + 6).toFixed(1)}" text-anchor="end" font-family="${MONO_FONT}" font-size="18.5" font-weight="600" fill="${atm.textMuted}">${escapeXml(formatPosterUsd(gv, true))}</text>`,
+        );
+      }
     }
 
     let peakIdx = -1;
     let peakSum = -1;
     monthly.forEach((m, idx) => {
-      const s = (m.usd || 0) + (m.cache_saved_usd || 0);
+      if (m.pricing_status === 'unpriced' || m.pricing_status === 'empty') return;
+      const s = monthVisualHeight(m);
       if (s > peakSum) {
         peakSum = s;
         peakIdx = idx;
@@ -3768,10 +3854,17 @@ function renderAnnualSlideVisual(
 
     const bars = monthly.map((m, i) => {
       const bx = startBarX + i * (barColW + gap);
+      const monLabel = m.month.slice(-2);
+      if (m.pricing_status === 'unpriced' || m.pricing_status === 'empty') {
+        const gapH = Math.max(12, Math.round(plotH * 0.14));
+        return [
+          `<rect x="${bx}" y="${plotB - gapH}" width="${barColW}" height="${gapH}" rx="8" fill="${atm.surfaceAlt}" stroke="${atm.borderStrong}" stroke-width="1.2" stroke-dasharray="4 4" />`,
+          `<text x="${bx + barColW / 2}" y="${plotB + 32}" text-anchor="middle" font-family="${MONO_FONT}" font-size="19" font-weight="600" fill="${atm.textMuted}">${escapeXml(monLabel)}</text>`,
+        ].join('');
+      }
       const netH = m.usd > 0 ? Math.max(7, Math.round((m.usd / axisMax) * plotH)) : 0;
       const savH = (m.cache_saved_usd ?? 0) > 0 ? Math.max(7, Math.round(((m.cache_saved_usd ?? 0) / axisMax) * plotH)) : 0;
       const topBarY = Math.max(plotT, plotB - netH - savH - (netH > 0 && savH > 0 ? 3 : 0));
-      const monLabel = m.month.slice(-2);
       const isPeak = i === peakIdx && peakSum > 0;
       const bubble = isPeak
         ? (() => {
@@ -3794,7 +3887,9 @@ function renderAnnualSlideVisual(
       ].join('');
     }).join('');
 
-    const apiFootnote = pt(annual.locale, 'insights.poster.api_equiv_footnote', isEn ? 'Estimated at public API list rates · not an actual bill' : '按各模型 API 公开费率折算的等效价，仅供参考，并非实际账单');
+    const apiFootnote = isUnpriced
+      ? unpricedLabel
+      : pt(annual.locale, 'insights.poster.api_equiv_footnote', isEn ? 'Estimated at public API list rates · not an actual bill' : '按各模型 API 公开费率折算的等效价，仅供参考，并非实际账单');
     const legendNetLabel = isEn ? 'After cache' : '缓存后';
     const legendSavedLabel = isEn ? 'Saved' : '省下';
     const legendSavedX = Math.round(x + w - 38 - estimateTextWidthPx(legendSavedLabel, 19, 600) - 22);
@@ -3803,14 +3898,14 @@ function renderAnnualSlideVisual(
       renderGlassCardRect(x, chartY, w, chartH, 30, atm, uid, { shadow: true }),
       `<text x="${x + 38}" y="${chartY + 48}" font-family="${SANS_FONT}" font-size="21" font-weight="700" fill="${atm.textPrimary}">${isEn ? 'Monthly API-Equiv. Value' : '月度 API 等效价'}</text>`,
       `<text x="${x + 38}" y="${chartY + 80}" font-family="${SANS_FONT}" font-size="16" font-weight="500" fill="${atm.textMuted}">${escapeXml(apiFootnote)}</text>`,
-      `<rect x="${legendNetX}" y="${chartY + 34}" width="14" height="14" rx="4" fill="${netColor}" />`,
-      `<text x="${legendNetX + 22}" y="${chartY + 47}" font-family="${SANS_FONT}" font-size="19" font-weight="600" fill="${atm.textSecondary}">${escapeXml(legendNetLabel)}</text>`,
-      `<rect x="${legendSavedX}" y="${chartY + 34}" width="14" height="14" rx="4" fill="${savedAccent}" />`,
-      `<text x="${legendSavedX + 22}" y="${chartY + 47}" font-family="${SANS_FONT}" font-size="19" font-weight="600" fill="${atm.textSecondary}">${escapeXml(legendSavedLabel)}</text>`,
+      !isUnpriced ? `<rect x="${legendNetX}" y="${chartY + 34}" width="14" height="14" rx="4" fill="${netColor}" />` : '',
+      !isUnpriced ? `<text x="${legendNetX + 22}" y="${chartY + 47}" font-family="${SANS_FONT}" font-size="19" font-weight="600" fill="${atm.textSecondary}">${escapeXml(legendNetLabel)}</text>` : '',
+      !isUnpriced ? `<rect x="${legendSavedX}" y="${chartY + 34}" width="14" height="14" rx="4" fill="${savedAccent}" />` : '',
+      !isUnpriced ? `<text x="${legendSavedX + 22}" y="${chartY + 47}" font-family="${SANS_FONT}" font-size="19" font-weight="600" fill="${atm.textSecondary}">${escapeXml(legendSavedLabel)}</text>` : '',
       ...gridSvg,
-      monthly.length > 0
+      !isUnpriced && pricedMonthly.length > 0
         ? bars
-        : `<text x="${x + w / 2}" y="${plotT + plotH / 2}" text-anchor="middle" font-family="${SANS_FONT}" font-size="24" fill="${atm.textMuted}">—</text>`,
+        : `<text x="${x + w / 2}" y="${plotT + plotH / 2}" text-anchor="middle" font-family="${SANS_FONT}" font-size="24" fill="${atm.textMuted}">${escapeXml(isUnpriced ? unpricedLabel : '—')}</text>`,
     ].join('');
 
     // Frameless 3-column big-number velocity telemetry strip (eliminates tiny 11.5px inner boxes!)
@@ -3890,6 +3985,7 @@ function renderAnnualSlideVisual(
       hourly,
       peakHour,
       peakWindow: slide.headline_value || '—',
+      chronotypeId: typeof data.chronotype_id === 'string' ? data.chronotype_id : null,
       cx: dialCx,
       cy: dialCy,
       radius: dialRadius,
@@ -4302,22 +4398,41 @@ function renderAnnualSlideVisual(
   const streakHl = annual.profile.highlights.find(hl => hl.id === 'longest_streak')?.value;
   const streakDaysVal = streakHl ? `${streakHl}${isEn ? 'd' : ' 天'}` : '0';
   const row2Y = bentoTop + row1H + gap;
-  const totalGrossUsd = Math.max(annual.totals.total_usd + annual.totals.total_cache_saved_usd, annual.totals.total_gross_usd);
+  const passportUnpriced = annual.totals.pricing_coverage === 'unpriced' || annual.totals.pricing_coverage === 'empty';
+  const passportUnpricedLabel = pt(annual.locale, 'insights.compute_value.unpriced', isEn ? 'Unpriced' : '未计价');
+  const totalGrossUsd = annual.totals.total_gross_usd;
+  const passportSavePct = annual.totals.cache_save_pct;
+  const passportSaveTag = passportSavePct > 0
+    ? `-${Math.round(passportSavePct)}%`
+    : passportSavePct < 0
+      ? `+${Math.round(Math.abs(passportSavePct))}%`
+      : '0%';
+  const passportNetPremium = !passportUnpriced && annual.totals.total_cache_saved_usd < 0;
   const quadTiles: Array<[string, string, string, boolean]> = [
     [
-      isEn ? 'Cache Saved' : '缓存省下',
-      formatPosterUsd(annual.totals.total_cache_saved_usd),
-      isEn
-        ? `API-equiv. · ${annual.totals.overall_cache_hit_pct}% hit · -${Math.round(annual.totals.cache_save_pct)}%`
-        : `API 等效价 · 命中 ${annual.totals.overall_cache_hit_pct}%`,
-      true,
+      passportNetPremium
+        ? (isEn ? 'Cache Write Premium' : '缓存净溢价')
+        : (isEn ? 'Cache Saved' : '缓存省下'),
+      passportUnpriced
+        ? passportUnpricedLabel
+        : passportNetPremium
+          ? `+${formatPosterUsd(Math.abs(annual.totals.total_cache_saved_usd))}`
+          : formatPosterUsd(annual.totals.total_cache_saved_usd),
+      passportUnpriced
+        ? (isEn ? `${annual.totals.overall_cache_hit_pct}% cache hit` : `缓存命中 ${annual.totals.overall_cache_hit_pct}%`)
+        : (isEn
+            ? `API-equiv. · ${annual.totals.overall_cache_hit_pct}% hit · ${passportSaveTag}`
+            : `API 等效价 · 命中 ${annual.totals.overall_cache_hit_pct}%`),
+      !passportNetPremium,
     ],
     [
       isEn ? 'API-Equiv. After Cache' : '缓存后 API 等效价',
-      formatPosterUsd(annual.totals.total_usd),
-      totalGrossUsd > annual.totals.total_usd
-        ? (isEn ? `Before cache ${formatPosterUsd(totalGrossUsd)}` : `缓存前 ${formatPosterUsd(totalGrossUsd)}`)
-        : (isEn ? 'Locked public API rates' : '按公开 API 费率估算'),
+      passportUnpriced ? passportUnpricedLabel : formatPosterUsd(annual.totals.total_usd),
+      passportUnpriced
+        ? (isEn ? 'Public rates unavailable' : '暂无公开费率')
+        : (totalGrossUsd > annual.totals.total_usd
+            ? (isEn ? `Before cache ${formatPosterUsd(totalGrossUsd)}` : `缓存前 ${formatPosterUsd(totalGrossUsd)}`)
+            : (isEn ? 'Locked public API rates' : '按公开 API 费率估算')),
       false,
     ],
     [
@@ -4545,6 +4660,10 @@ export function renderAnnualSummaryPosterSvg(
   }
 
   const profileSlide = annual.slides.find(s => s.id === 'dev_profile');
+  const rhythmSlideForShare = annual.slides.find(s => s.id === 'coding_rhythm');
+  const rhythmChronotypeId = typeof (rhythmSlideForShare?.data as Record<string, unknown> | undefined)?.chronotype_id === 'string'
+    ? String((rhythmSlideForShare?.data as Record<string, unknown>).chronotype_id)
+    : null;
   const pData = (profileSlide?.data ?? {}) as Record<string, unknown>;
   const topModelName = typeof pData.top_model_name === 'string' && pData.top_model_name ? pData.top_model_name : '—';
   const topModelShare = typeof pData.top_model_share_pct === 'number' ? `${pData.top_model_share_pct.toFixed(1)}%` : '';
@@ -4615,6 +4734,8 @@ export function renderAnnualSummaryPosterSvg(
   const gap = 20;
   const tileW = Math.floor((innerW - gap) / 2);
   const tileH = 224;
+  const shareIsUnpriced = annual.totals.pricing_coverage === 'unpriced' || annual.totals.pricing_coverage === 'empty';
+  const shareNetPremium = !shareIsUnpriced && annual.totals.total_cache_saved_usd < 0;
   const tiles: Array<{ label: string; value: string; sub: string; accent?: string; glyph?: string }> = [
     {
       label: isEn ? 'Primary Engine' : '年度本命引擎',
@@ -4624,10 +4745,18 @@ export function renderAnnualSummaryPosterSvg(
       glyph: renderModelFamilyGlyph(topModelName, padX + tileW - 44, curY + 46, 22, topModelColor, atm.isDarkSurface),
     },
     {
-      label: isEn ? 'Cache Saved' : '缓存省下',
-      value: formatPosterUsd(annual.totals.total_cache_saved_usd),
-      sub: isEn ? `API-equiv. · ${annual.totals.overall_cache_hit_pct}% hit` : `API 等效价 · 命中 ${annual.totals.overall_cache_hit_pct}%`,
-      accent: atm.accentAlt,
+      label: shareNetPremium
+        ? (isEn ? 'Cache Write Premium' : '缓存净溢价')
+        : (isEn ? 'Cache Saved' : '缓存省下'),
+      value: shareIsUnpriced
+        ? pt(annual.locale, 'insights.compute_value.unpriced', isEn ? 'Unpriced' : '未计价')
+        : shareNetPremium
+          ? `+${formatPosterUsd(Math.abs(annual.totals.total_cache_saved_usd))}`
+          : formatPosterUsd(annual.totals.total_cache_saved_usd),
+      sub: shareIsUnpriced
+        ? (isEn ? `${annual.totals.overall_cache_hit_pct}% cache hit` : `缓存命中 ${annual.totals.overall_cache_hit_pct}%`)
+        : (isEn ? `API-equiv. · ${annual.totals.overall_cache_hit_pct}% hit` : `API 等效价 · 命中 ${annual.totals.overall_cache_hit_pct}%`),
+      accent: shareNetPremium ? atm.textPrimary : atm.accentAlt,
     },
     {
       label: isEn ? 'Longest Streak' : '最长连续活跃',
@@ -4639,7 +4768,7 @@ export function renderAnnualSummaryPosterSvg(
     {
       label: isEn ? 'Peak Coding Hour' : '黄金编码时段',
       value: peakWindow,
-      sub: classifyRhythmPersona(peakHour, isEn),
+      sub: classifyRhythmPersona(peakHour, isEn, rhythmChronotypeId),
     },
   ];
   const bentoSvg = tiles.map((item, i) => {
@@ -4830,17 +4959,32 @@ export function renderAnnualLongPosterSvg(
   // 4 top-line KPI cards across full width
   const kpiGap = 16;
   const kpiW = Math.floor((innerW - kpiGap * 3) / 4);
+  const longIsUnpriced = annual.totals.pricing_coverage === 'unpriced' || annual.totals.pricing_coverage === 'empty';
+  const longUnpricedLabel = pt(annual.locale, 'insights.compute_value.unpriced', isEn ? 'Unpriced' : '未计价');
+  const longNetPremium = !longIsUnpriced && annual.totals.total_cache_saved_usd < 0;
   const kpiRow: Array<[string, string]> = [
     [String(annual.coverage.active_days), isEn ? 'Active Days' : '活跃开发日'],
     [annual.totals.total_requests.toLocaleString('en-US'), isEn ? 'Total Calls' : '累计调用'],
-    [formatPosterUsd(annual.totals.total_usd), isEn ? 'API-Equiv.' : 'API 等效价'],
-    [formatPosterUsd(annual.totals.total_cache_saved_usd), isEn ? 'Cache Saved' : '缓存省下'],
+    [longIsUnpriced ? longUnpricedLabel : formatPosterUsd(annual.totals.total_usd), isEn ? 'API-Equiv.' : 'API 等效价'],
+    [
+      longIsUnpriced
+        ? `${annual.totals.overall_cache_hit_pct}%`
+        : longNetPremium
+          ? `+${formatPosterUsd(Math.abs(annual.totals.total_cache_saved_usd))}`
+          : formatPosterUsd(annual.totals.total_cache_saved_usd),
+      longIsUnpriced
+        ? (isEn ? 'Cache Hit' : '缓存命中')
+        : longNetPremium
+          ? (isEn ? 'Cache Write Premium' : '缓存净溢价')
+          : (isEn ? 'Cache Saved' : '缓存省下'),
+    ],
   ];
   kpiRow.forEach(([v, l], i) => {
     const kx = padX + i * (kpiW + kpiGap);
+    const kpiColor = i === 3 && (longIsUnpriced || annual.totals.total_cache_saved_usd > 0) ? '#34D399' : atm.textPrimary;
     act1Parts.push(
       renderGlassCardRect(kx, curY, kpiW, 126, 24, atm, uid, { shadow: false }),
-      `<text x="${kx + kpiW / 2}" y="${curY + 52}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="${v.length > 7 ? 30 : 38}" font-weight="800" fill="${i === 3 ? '#34D399' : atm.textPrimary}">${escapeXml(v)}</text>`,
+      `<text x="${kx + kpiW / 2}" y="${curY + 52}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="${v.length > 7 ? 30 : 38}" font-weight="800" fill="${kpiColor}">${escapeXml(v)}</text>`,
       `<text x="${kx + kpiW / 2}" y="${curY + 96}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="18" font-weight="600" fill="${atm.textMuted}">${escapeXml(l)}</text>`,
     );
   });
@@ -4947,8 +5091,9 @@ export function renderAnnualLongPosterSvg(
   // --------------------------------------------------------------------------
   const compCardH = 442;
   const compMonthly = (Array.isArray((computeSlide?.data as Record<string, unknown>)?.monthly)
-    ? ((computeSlide?.data as Record<string, unknown>).monthly as Array<{ month: string; usd: number; cache_saved_usd?: number }>)
+    ? ((computeSlide?.data as Record<string, unknown>).monthly as Array<{ month: string; usd: number; cache_saved_usd?: number; gross_usd?: number; pricing_status?: string }>)
     : []);
+  const compPricedMonthly = compMonthly.filter(m => m.pricing_status !== 'unpriced' && m.pricing_status !== 'empty');
   const compCaptionLines = wrapVisualLines(computeSlide?.caption ?? '', isEn ? 36 : 30, 3);
   const compAccent = atm.isDarkSurface ? '#2DD4BF' : '#0D9488';
   const netBlue = atm.isDarkSurface ? '#60A5FA' : '#2563EB';
@@ -4959,8 +5104,8 @@ export function renderAnnualLongPosterSvg(
   const rightPlotH = 278;
 
   const compBars: string[] = [];
-  if (compMonthly.length > 0 && compMonthly.some(m => (m.usd || 0) + (m.cache_saved_usd || 0) > 0)) {
-    const compRawPeak = Math.max(0.01, ...compMonthly.map(m => (m.usd || 0) + (m.cache_saved_usd || 0)));
+  if (!longIsUnpriced && compPricedMonthly.length > 0 && compPricedMonthly.some(m => Math.max(m.usd || 0, m.gross_usd ?? ((m.usd || 0) + (m.cache_saved_usd || 0))) > 0)) {
+    const compRawPeak = Math.max(0.01, ...compPricedMonthly.map(m => Math.max(m.usd || 0, m.gross_usd ?? ((m.usd || 0) + (m.cache_saved_usd || 0)))));
     const compAxisMax = computeNiceAxisMax(compRawPeak, 2);
     for (let i = 0; i <= 2; i++) {
       const gy = rightPlotT + (rightPlotH * i) / 2;
@@ -4977,9 +5122,17 @@ export function renderAnnualLongPosterSvg(
     const sx = rightPlotX + 70 + Math.round((chartInnerW - totW) / 2);
     compMonthly.forEach((m, i) => {
       const bx = sx + i * (bw + g);
+      const base = rightPlotT + rightPlotH;
+      if (m.pricing_status === 'unpriced' || m.pricing_status === 'empty') {
+        const gh = Math.max(10, Math.round(rightPlotH * 0.14));
+        compBars.push(
+          `<rect x="${bx}" y="${base - gh}" width="${bw}" height="${gh}" rx="5" fill="${atm.surfaceAlt}" stroke="${atm.borderStrong}" stroke-dasharray="3 3" />`,
+          `<text x="${bx + bw / 2}" y="${base + 28}" text-anchor="middle" font-family="${MONO_FONT}" font-size="16" fill="${atm.textMuted}">${escapeXml(m.month.slice(-2))}</text>`,
+        );
+        return;
+      }
       const nh = m.usd > 0 ? Math.max(6, Math.round((m.usd / compAxisMax) * rightPlotH)) : 0;
       const sh = (m.cache_saved_usd ?? 0) > 0 ? Math.max(6, Math.round(((m.cache_saved_usd ?? 0) / compAxisMax) * rightPlotH)) : 0;
-      const base = rightPlotT + rightPlotH;
       compBars.push(
         nh > 0 ? `<rect x="${bx}" y="${base - nh}" width="${bw}" height="${nh}" rx="5" fill="${netBlue}" />` : '',
         sh > 0 ? `<rect x="${bx}" y="${Math.max(rightPlotT, base - nh - sh - 2)}" width="${bw}" height="${sh}" rx="5" fill="${compAccent}" opacity="0.88" />` : '',
@@ -4989,20 +5142,34 @@ export function renderAnnualLongPosterSvg(
   } else {
     compBars.push(
       `<rect x="${rightPlotX + 16}" y="${rightPlotT + 16}" width="${rightPlotW - 24}" height="${rightPlotH - 32}" rx="20" fill="${atm.surfaceAlt}" stroke="${atm.border}" stroke-dasharray="5 5" opacity="0.72" />`,
-      `<text x="${rightPlotX + 16 + (rightPlotW - 24) / 2}" y="${rightPlotT + rightPlotH / 2}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="19" fill="${atm.textMuted}">${escapeXml(isEn ? 'No monthly compute data yet' : '暂无月度算力曲线')}</text>`,
+      `<text x="${rightPlotX + 16 + (rightPlotW - 24) / 2}" y="${rightPlotT + rightPlotH / 2}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="19" fill="${atm.textMuted}">${escapeXml(longIsUnpriced ? longUnpricedLabel : (isEn ? 'No monthly compute data yet' : '暂无月度算力曲线'))}</text>`,
     );
   }
 
-  const compHeroVal = formatPosterUsd(annual.totals.total_cache_saved_usd > 0 ? annual.totals.total_cache_saved_usd : annual.totals.total_usd);
+  const compHeroVal = longIsUnpriced
+    ? longUnpricedLabel
+    : annual.totals.total_cache_saved_usd < 0
+      ? `+${formatPosterUsd(Math.abs(annual.totals.total_cache_saved_usd))}`
+      : formatPosterUsd(annual.totals.total_cache_saved_usd > 0 ? annual.totals.total_cache_saved_usd : annual.totals.total_usd);
+  const compSubText = longIsUnpriced
+    ? (isEn ? `Cache Hit ${annual.totals.overall_cache_hit_pct}% · Public rates unavailable` : `缓存命中 ${annual.totals.overall_cache_hit_pct}% · 暂无公开费率`)
+    : annual.totals.total_cache_saved_usd > 0
+      ? (isEn ? `Saved by ${annual.totals.overall_cache_hit_pct}% cache hit · API-equiv.` : `由 ${annual.totals.overall_cache_hit_pct}% 缓存命中省下 · API 等效价`)
+      : annual.totals.total_cache_saved_usd < 0
+        ? (isEn ? `Net cache write premium · ${annual.totals.overall_cache_hit_pct}% hit` : `缓存写入净溢价 · 命中 ${annual.totals.overall_cache_hit_pct}%`)
+        : (isEn ? 'API-equivalent value at public rates' : '按 API 公开费率折算的等效价');
+  const compFooterText = longIsUnpriced
+    ? (isEn ? 'PRICING COVERAGE 0% · UNPRICED' : '计价覆盖率 0% · 未计价')
+    : (isEn ? `API-EQUIV. ${formatPosterUsd(annual.totals.total_gross_usd)} → ${formatPosterUsd(annual.totals.total_usd)} AFTER CACHE` : `API 等效价 ${formatPosterUsd(annual.totals.total_gross_usd)} → 缓存后 ${formatPosterUsd(annual.totals.total_usd)}`);
   act2Parts.push(
     renderGlassCardRect(padX, curY, innerW, compCardH, 32, atm, uid, { strong: true }),
     `<text x="${padX + 34}" y="${curY + 46}" font-family="${MONO_FONT}" font-size="17" font-weight="700" letter-spacing="1.6" fill="${compAccent}">04  ·  ${isEn ? 'CACHE ALCHEMY &amp; COMPUTE' : '缓存炼金与算力账单'}</text>`,
-    `<text x="${padX + 34}" y="${curY + 128}" font-family="${MONO_FONT}" font-size="${compHeroVal.length > 7 ? 56 : 68}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(compHeroVal)}</text>`,
-    `<text x="${padX + 34}" y="${curY + 174}" font-family="${SANS_FONT}" font-size="21" font-weight="700" fill="${compAccent}">${escapeXml(annual.totals.total_cache_saved_usd > 0 ? (isEn ? `Saved by ${annual.totals.overall_cache_hit_pct}% cache hit · API-equiv.` : `由 ${annual.totals.overall_cache_hit_pct}% 缓存命中省下 · API 等效价`) : (isEn ? 'API-equivalent value at public rates' : '按 API 公开费率折算的等效价'))}</text>`,
+    `<text x="${padX + 34}" y="${curY + 128}" font-family="${longIsUnpriced ? SANS_FONT : MONO_FONT}" font-size="${compHeroVal.length > 7 ? 52 : 68}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(compHeroVal)}</text>`,
+    `<text x="${padX + 34}" y="${curY + 174}" font-family="${SANS_FONT}" font-size="21" font-weight="700" fill="${compAccent}">${escapeXml(compSubText)}</text>`,
     ...compCaptionLines.map((ln, idx) =>
       `<text x="${padX + 34}" y="${curY + 220 + idx * 30}" font-family="${SANS_FONT}" font-size="19" fill="${atm.textSecondary}">${escapeXml(ln)}</text>`,
     ),
-    `<text x="${padX + 34}" y="${curY + compCardH - 36}" font-family="${MONO_FONT}" font-size="17" fill="${atm.textMuted}">${escapeXml(isEn ? `API-EQUIV. ${formatPosterUsd(annual.totals.total_gross_usd)} → ${formatPosterUsd(annual.totals.total_usd)} AFTER CACHE` : `API 等效价 ${formatPosterUsd(annual.totals.total_gross_usd)} → 缓存后 ${formatPosterUsd(annual.totals.total_usd)}`)}</text>`,
+    `<text x="${padX + 34}" y="${curY + compCardH - 36}" font-family="${MONO_FONT}" font-size="17" fill="${atm.textMuted}">${escapeXml(compFooterText)}</text>`,
     ...compBars,
   );
   curY += compCardH + 28;
@@ -5024,6 +5191,7 @@ export function renderAnnualLongPosterSvg(
     hourly,
     peakHour,
     peakWindow: rhythmSlide?.headline_value ?? '—',
+    chronotypeId: typeof rData.chronotype_id === 'string' ? rData.chronotype_id : null,
     cx: padX + Math.round(halfW / 2),
     cy: curY + 278,
     radius: 152,

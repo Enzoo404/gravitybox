@@ -678,3 +678,249 @@ test('A07 & A08 poster guarantees: 6th quota pool export not clamped at 4, serie
   assert.ok(unpricedGapPoster.svg.includes('Unpriced Gap'), 'compute_value poster must display unpriced gap legend');
   assert.ok(unpricedGapPoster.svg.includes('stroke-dasharray="3 3"'), 'unpriced bucket must render dashed gap indicator');
 });
+
+test('D01/D05/D09/D12: poster Zero-PII probe, snapshot pinning & seriesId validation, negative cache savings, and full-unpriced annual guard', async () => {
+  // D01: intranet email nickname blocked
+  assert.equal(sanitizePosterNickname('a@corp'), '');
+  assert.equal(sanitizePosterNickname('@builder'), '@builder');
+
+  // D01: email-shaped raw model & accountId never appear in any card or annual poster (SVG/summary/long/PDF)
+  const nowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
+  const piiEvents = [
+    {
+      timestamp: Math.floor(Date.UTC(2026, 11, 10, 10, 0, 0) / 1000),
+      account_id: 'a@example.invalid',
+      account_email_lower: 'a@example.invalid',
+      env_kind: 'local',
+      env_id: 'local',
+      model: 'alice@example.invalid',
+      thinking_effort: 'high',
+      input_tokens: 1_000,
+      output_tokens: 200,
+      cached_tokens: 500,
+      cache_write_tokens: 0,
+      total_tokens: 1_700,
+      streaming_duration_seconds: 5,
+      ttft_seconds: 0.5,
+      source_id: 'pii_s',
+      db_file: 'pii_s.pb',
+      trajectory_id: 'pii_t',
+      usd: 1.5,
+      priced: true,
+      cache_saved_usd: 0.5,
+      cache_read_saved_usd: 0.5,
+      cache_write_premium_usd: 0,
+    },
+  ];
+  const piiRep = computeInsightsReport(piiEvents, [], { range: '90d', accountId: 'a@example.invalid', nowMs, locale: 'en' });
+  const piiAnnual = computeAnnualReport(piiEvents, { year: 2026, accountId: 'a@example.invalid', nowMs, locale: 'en' });
+  for (const cardId of INSIGHT_CARD_ORDER) {
+    const res = renderInsightCardPosterSvg(piiRep, cardId, { theme: 'dark' });
+    assert.doesNotMatch(res.svg, /alice@example\.invalid|a@example\.invalid/i, `card ${cardId} leaked PII`);
+  }
+  for (const slideId of ANNUAL_SLIDE_ORDER) {
+    const res = renderAnnualSlidePosterSvg(piiAnnual, slideId, { theme: 'dark' });
+    assert.doesNotMatch(res.svg, /alice@example\.invalid|a@example\.invalid/i, `annual slide ${slideId} leaked PII`);
+  }
+  assert.doesNotMatch(renderAnnualSummaryPosterSvg(piiAnnual, { theme: 'dark' }).svg, /alice@example\.invalid|a@example\.invalid/i);
+  assert.doesNotMatch(renderAnnualLongPosterSvg(piiAnnual, { theme: 'dark' }).svg, /alice@example\.invalid|a@example\.invalid/i);
+  for (const page of renderAnnualPdfPageSvgs(piiAnnual, { theme: 'light' }).pages) {
+    assert.doesNotMatch(page, /alice@example\.invalid|a@example\.invalid/i);
+  }
+
+  // D09: Negative cache savings never produces "SAVED --" or "$-", preserves negative save_pct
+  const negEvents = [
+    {
+      timestamp: Math.floor(Date.UTC(2026, 11, 10, 10, 0, 0) / 1000),
+      account_id: 'acc_1',
+      account_email_lower: 'dev@example.invalid',
+      env_kind: 'local',
+      env_id: 'local',
+      model: 'claude-sonnet-4-6',
+      thinking_effort: 'high',
+      input_tokens: 1_000,
+      output_tokens: 200,
+      cached_tokens: 0,
+      cache_write_tokens: 10_000,
+      total_tokens: 11_200,
+      streaming_duration_seconds: 5,
+      ttft_seconds: 0.5,
+      source_id: 'neg_s',
+      db_file: 'neg_s.pb',
+      usd: 4,
+      priced: true,
+      cache_saved_usd: -1,
+      cache_read_saved_usd: 0,
+      cache_write_premium_usd: 1,
+    },
+  ];
+  const negIns = computeInsightsReport(negEvents, [], { range: '30d', nowMs, locale: 'en' });
+  const negAnnEn = computeAnnualReport(negEvents, { year: 2026, nowMs, locale: 'en' });
+  const negAnnZh = computeAnnualReport(negEvents, { year: 2026, nowMs, locale: 'zh-Hans' });
+  for (const svg of [
+    renderInsightCardPosterSvg(negIns, 'compute_value', { theme: 'dark', subMode: 0 }).svg,
+    renderInsightCardPosterSvg(negIns, 'compute_value', { theme: 'dark', subMode: 1 }).svg,
+    renderAnnualSlidePosterSvg(negAnnEn, 'compute_value', { theme: 'dark' }).svg,
+    renderAnnualSlidePosterSvg(negAnnEn, 'dev_profile', { theme: 'dark' }).svg,
+    renderAnnualSummaryPosterSvg(negAnnEn, { theme: 'dark' }).svg,
+    renderAnnualLongPosterSvg(negAnnEn, { theme: 'dark' }).svg,
+    renderAnnualSlidePosterSvg(negAnnZh, 'compute_value', { theme: 'dark' }).svg,
+  ]) {
+    assert.doesNotMatch(svg, /SAVED --/);
+    assert.doesNotMatch(svg, /\$-/);
+  }
+  const negCardRateSvg = renderInsightCardPosterSvg(negIns, 'compute_value', { theme: 'dark', subMode: 1 }).svg;
+  assert.match(negCardRateSvg, /-33\.3%/, 'negative cost-cut rate must not be clamped to 0%');
+
+  // D12: Full-unpriced annual compute chapter shows Unpriced / 未计价 and never $0.00; full-priced $0.00 still shows $0.00
+  const unpricedAnnual = computeAnnualReport([
+    {
+      ...negEvents[0],
+      model: 'unpriced-custom-v1',
+      usd: 0,
+      priced: false,
+      cache_saved_usd: 0,
+      cache_read_saved_usd: 0,
+      cache_write_premium_usd: 0,
+    },
+  ], { year: 2026, nowMs, locale: 'en' });
+  const unpricedSlide4 = renderAnnualSlidePosterSvg(unpricedAnnual, 'compute_value', { theme: 'dark' }).svg;
+  const unpricedSlide8 = renderAnnualSlidePosterSvg(unpricedAnnual, 'dev_profile', { theme: 'dark' }).svg;
+  const unpricedSummary = renderAnnualSummaryPosterSvg(unpricedAnnual, { theme: 'dark' }).svg;
+  const unpricedLong = renderAnnualLongPosterSvg(unpricedAnnual, { theme: 'dark' }).svg;
+  for (const svg of [unpricedSlide4, unpricedSlide8, unpricedSummary, unpricedLong]) {
+    assert.match(svg, /Unpriced/);
+    assert.doesNotMatch(svg, /\$0\.00/);
+  }
+  assert.doesNotMatch(unpricedSlide4, /After Cache/);
+
+  const pricedZeroAnnual = computeAnnualReport([
+    {
+      ...negEvents[0],
+      usd: 0,
+      priced: true,
+      cache_saved_usd: 0,
+      cache_read_saved_usd: 0,
+      cache_write_premium_usd: 0,
+    },
+  ], { year: 2026, nowMs, locale: 'en' });
+  const pricedZeroSlide4 = renderAnnualSlidePosterSvg(pricedZeroAnnual, 'compute_value', { theme: 'dark' }).svg;
+  assert.match(pricedZeroSlide4, /\$0\.00/, 'genuine full-priced $0.00 must still render $0.00');
+
+  // D12: Partial months — unpriced huge month must not be chosen as USD peak month
+  const mixedMonthAnnual = computeAnnualReport([
+    { ...negEvents[0], timestamp: Math.floor(Date.UTC(2026, 1, 10, 10, 0, 0) / 1000), usd: 2, priced: true, cache_saved_usd: 0, cache_read_saved_usd: 0, cache_write_premium_usd: 0 },
+    { ...negEvents[0], timestamp: Math.floor(Date.UTC(2026, 2, 10, 10, 0, 0) / 1000), model: 'unpriced-x', total_tokens: 9_999_999, usd: 0, priced: false, cache_saved_usd: 0, cache_read_saved_usd: 0, cache_write_premium_usd: 0 },
+  ], { year: 2026, nowMs, locale: 'en' });
+  const mixedSlide4 = renderAnnualSlidePosterSvg(mixedMonthAnnual, 'compute_value', { theme: 'dark' }).svg;
+  assert.doesNotMatch(mixedSlide4, /Peak Month 2026-03/);
+
+  // D05: Export snapshot pinning & strict seriesId matching (including >128-char valid seriesId & missing explicit seriesId)
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { UsageStatsManager } = await import('../dist/usage.js');
+  const dir = mkdtempSync(join(tmpdir(), 'gb-d05-snap-'));
+  const gemDir = mkdtempSync(join(tmpdir(), 'gb-d05-gem-'));
+  const mgr = new UsageStatsManager({ stateDir: dir, geminiDir: gemDir });
+  try {
+    let reportUsd = 1;
+    const longSeriesId = `pool_${'a'.repeat(160)}_6`;
+    const buildSnapReport = () => {
+      const r = computeInsightsReport([
+        { ...negEvents[0], usd: reportUsd, cache_saved_usd: 0, cache_read_saved_usd: 0, cache_write_premium_usd: 0 },
+      ], [], { range: '30d', nowMs, locale: 'en' });
+      r.cards.quota_value.data.status = 'ready';
+      r.cards.quota_value.data.series = [
+        ...Array.from({ length: 5 }, (_, i) => ({
+          series_id: `pool_${i}`,
+          pool_key: `pool_${i}`,
+          pool_display_name: `Pool ${i}`,
+          window_kind: '5h',
+          subscription_tier: 'PRO',
+          avg_implied_full_usd: (i + 1) * 10,
+          points: [{ date_label: '12-01', implied_full_usd: (i + 1) * 10, is_rough: false }],
+        })),
+        {
+          series_id: longSeriesId,
+          pool_key: 'pool_5',
+          pool_display_name: 'Pool 6 Long',
+          window_kind: '5h',
+          subscription_tier: 'PRO',
+          avg_implied_full_usd: 60,
+          points: [{ date_label: '12-01', implied_full_usd: 60, is_rough: false }],
+        },
+      ];
+      return r;
+    };
+    mgr.ledger = {
+      queryInsights: async () => buildSnapReport(),
+      queryAnnualReport: async () => computeAnnualReport([
+        { ...negEvents[0], usd: reportUsd, cache_saved_usd: 0, cache_read_saved_usd: 0, cache_write_premium_usd: 0 },
+      ], { year: 2026, nowMs, locale: 'en' }),
+      close: async () => {},
+    };
+
+    const preview1 = await mgr.getInsightsSummary({ range: '30d', accountId: 'acc_a', environmentId: 'local', locale: 'en' });
+    assert.ok(preview1.snapshot_id);
+
+    // Simulate new ledger write updating spend to $2.00
+    reportUsd = 2;
+    mgr.loadedLedgerMaxSeq += 1;
+
+    const ctx = { usageManager: mgr };
+    // Export pinned to preview1.snapshot_id MUST still render $1.00
+    const pinnedReplies = [];
+    await handleInsightsReadCommand('insights_poster_svg', {
+      kind: 'card',
+      cardId: 'compute_value',
+      range: '30d',
+      accountId: 'acc_a',
+      environmentId: 'local',
+      locale: 'en',
+      snapshotId: preview1.snapshot_id,
+    }, r => pinnedReplies.push(r), ctx);
+    assert.equal(pinnedReplies[0].ok, true);
+    assert.match(pinnedReplies[0].svg, /\$1\.00/);
+    assert.doesNotMatch(pinnedReplies[0].svg, /\$2\.00/);
+
+    // Expired/unknown snapshotId and cross-scope snapshotId MUST fail
+    const badSnapReplies = [];
+    await handleInsightsReadCommand('insights_poster_svg', {
+      kind: 'card', cardId: 'compute_value', range: '30d', accountId: 'acc_a', environmentId: 'local', locale: 'en', snapshotId: 'old',
+    }, r => badSnapReplies.push(r), ctx);
+    await handleInsightsReadCommand('insights_poster_svg', {
+      kind: 'card', cardId: 'compute_value', range: '30d', accountId: 'acc_b', environmentId: 'local', locale: 'en', snapshotId: preview1.snapshot_id,
+    }, r => badSnapReplies.push(r), ctx);
+    assert.equal(badSnapReplies[0].ok, false);
+    assert.equal(badSnapReplies[1].ok, false);
+
+    // Non-existent explicit seriesId fails; valid >128-char 6th seriesId succeeds
+    const seriesReplies = [];
+    await handleInsightsReadCommand('insights_poster_svg', {
+      kind: 'card', cardId: 'quota_value', range: '30d', accountId: 'acc_a', environmentId: 'local', locale: 'en',
+      snapshotId: preview1.snapshot_id, seriesId: 'missing_series',
+    }, r => seriesReplies.push(r), ctx);
+    await handleInsightsReadCommand('insights_poster_svg', {
+      kind: 'card', cardId: 'quota_value', range: '30d', accountId: 'acc_a', environmentId: 'local', locale: 'en',
+      snapshotId: preview1.snapshot_id, seriesId: longSeriesId,
+    }, r => seriesReplies.push(r), ctx);
+    assert.equal(seriesReplies[0].ok, false, 'unknown explicit seriesId must fail instead of falling back');
+    assert.equal(seriesReplies[1].ok, true, 'valid >128-char 6th seriesId must export');
+    assert.match(seriesReplies[1].svg, /Pool 6 Long/);
+
+    // Refresh preview -> new snapshot renders $2.00
+    const preview2 = await mgr.getInsightsSummary({ range: '30d', accountId: 'acc_a', environmentId: 'local', locale: 'en' });
+    const refreshedReplies = [];
+    await handleInsightsReadCommand('insights_poster_svg', {
+      kind: 'card', cardId: 'compute_value', range: '30d', accountId: 'acc_a', environmentId: 'local', locale: 'en',
+      snapshotId: preview2.snapshot_id,
+    }, r => refreshedReplies.push(r), ctx);
+    assert.equal(refreshedReplies[0].ok, true);
+    assert.match(refreshedReplies[0].svg, /\$2\.00/);
+  } finally {
+    await mgr.shutdown(1000);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmSync(gemDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

@@ -580,6 +580,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     private let nicknameWarningLabel = text("", size: 10.5, weight: .medium, color: Design.warningText, wrap: true)
 
     private var report: [String: Any]?
+    private var reportSnapshotId: String?
     private var slides: [[String: Any]] = []
     private var previewPageSvgs: [String] = []
     private var hasData = true
@@ -1473,6 +1474,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                         return
                     }
                     self.report = rep
+                    self.reportSnapshotId = rep["snapshot_id"] as? String
                     self.slides = rep["slides"] as? [[String: Any]] ?? []
                     if let yrs = (rep["available_years"] as? [NSNumber])?.map(\.intValue), !yrs.isEmpty {
                         self.availableYears = yrs
@@ -1526,7 +1528,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         let reqSeq = previewRequestSeq
         setLoadingOverlayVisible(true)
         let nickname = validNicknameForExport() ?? ""
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "command": "insights_poster_svg",
             "kind": "annual_pdf_pages",
             "year": yearPayloadValue(),
@@ -1539,6 +1541,9 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             "aspect": "3:4",
             "nickname": nickname
         ]
+        if let snapId = reportSnapshotId, !snapId.isEmpty {
+            payload["snapshotId"] = snapId
+        }
         app.bridge.send(payload) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self, reqSeq == self.previewRequestSeq else { return }
@@ -1703,6 +1708,9 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             "aspect": aspect,
             "nickname": validNickname
         ]
+        if let snapId = reportSnapshotId, !snapId.isEmpty {
+            payload["snapshotId"] = snapId
+        }
         if let slideId { payload["slideId"] = slideId }
 
         app.bridge.send(payload) { [weak self] result in

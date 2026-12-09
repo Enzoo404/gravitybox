@@ -19,25 +19,88 @@ const VALID_CARD_IDS = new Set<InsightCardId>(INSIGHT_CARD_ORDER);
 const VALID_ANNUAL_SLIDE_IDS = new Set<AnnualSlideId>(ANNUAL_SLIDE_ORDER);
 const VALID_POSTER_KINDS = new Set<PosterKind>(['card', 'annual_slide', 'annual_summary', 'annual_long', 'annual_pdf_pages']);
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
+const STRICT_YEAR_STRING_RE = /^\d{4}$/;
 
-function parseInsightsRange(raw: unknown): InsightsRangePreset {
-  const s = String(raw ?? '').trim();
-  return VALID_INSIGHTS_RANGES.has(s as InsightsRangePreset) ? (s as InsightsRangePreset) : '90d';
+type ParseResult<T> = { ok: true; value: T } | { ok: false; error: string };
+
+function parseStrictForce(raw: unknown): ParseResult<boolean> {
+  if (raw === undefined) return { ok: true, value: false };
+  if (typeof raw !== 'boolean') {
+    return { ok: false, error: 'INVALID_FORCE_FLAG: force must be a boolean' };
+  }
+  return { ok: true, value: raw };
 }
 
-function parseAnnualPeriod(raw: unknown): AnnualReportPeriod | undefined {
-  if (raw === 'rolling_365') return 'rolling_365';
-  if (raw === 'all_time') return 'all_time';
-  const n = typeof raw === 'number' ? raw : Number(raw);
-  if (Number.isInteger(n) && n >= 2020 && n <= 2100) return n;
-  return undefined;
+function parseInsightsRange(raw: unknown): ParseResult<InsightsRangePreset> {
+  if (raw === undefined) return { ok: true, value: '90d' };
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'INVALID_INSIGHTS_RANGE: range must be one of 30d, 90d, 365d, all' };
+  }
+  const s = raw.trim();
+  if (!VALID_INSIGHTS_RANGES.has(s as InsightsRangePreset)) {
+    return { ok: false, error: 'INVALID_INSIGHTS_RANGE: range must be one of 30d, 90d, 365d, all' };
+  }
+  return { ok: true, value: s as InsightsRangePreset };
 }
 
-function sanitizeFilterId(raw: unknown): string {
-  if (typeof raw !== 'string') return 'all';
+function parseAnnualPeriod(raw: unknown): ParseResult<AnnualReportPeriod | undefined> {
+  if (raw === undefined) return { ok: true, value: undefined };
+  if (raw === 'rolling_365') return { ok: true, value: 'rolling_365' };
+  if (raw === 'all_time') return { ok: true, value: 'all_time' };
+  if (typeof raw === 'number') {
+    if (Number.isSafeInteger(raw) && raw >= 2020 && raw <= 2100) {
+      return { ok: true, value: raw };
+    }
+    return { ok: false, error: 'INVALID_ANNUAL_PERIOD: year must be 2020..2100, rolling_365, or all_time' };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed === 'rolling_365') return { ok: true, value: 'rolling_365' };
+    if (trimmed === 'all_time') return { ok: true, value: 'all_time' };
+    if (STRICT_YEAR_STRING_RE.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isSafeInteger(n) && n >= 2020 && n <= 2100) {
+        return { ok: true, value: n };
+      }
+    }
+  }
+  return { ok: false, error: 'INVALID_ANNUAL_PERIOD: year must be 2020..2100, rolling_365, or all_time' };
+}
+
+function parseStrictFilterId(raw: unknown, field: 'accountId' | 'environmentId'): ParseResult<string> {
+  if (raw === undefined) return { ok: true, value: 'all' };
+  if (typeof raw !== 'string') {
+    return { ok: false, error: `INVALID_${field.toUpperCase()}: ${field} must be a non-empty string` };
+  }
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 256 || CONTROL_CHAR_RE.test(trimmed)) return 'all';
-  return trimmed;
+  if (!trimmed || trimmed.length > 256 || CONTROL_CHAR_RE.test(trimmed)) {
+    return { ok: false, error: `INVALID_${field.toUpperCase()}: ${field} is empty, too long, or contains control characters` };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function parseOptionalSeriesId(raw: unknown): ParseResult<string | undefined> {
+  if (raw === undefined) return { ok: true, value: undefined };
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'INVALID_SERIES_ID: seriesId must be a string' };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512 || CONTROL_CHAR_RE.test(trimmed)) {
+    return { ok: false, error: 'INVALID_SERIES_ID: seriesId is empty, too long, or contains control characters' };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function parseOptionalSnapshotId(raw: unknown): ParseResult<string | undefined> {
+  if (raw === undefined) return { ok: true, value: undefined };
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'INVALID_SNAPSHOT_ID: snapshotId must be a string' };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 128 || CONTROL_CHAR_RE.test(trimmed)) {
+    return { ok: false, error: 'INVALID_SNAPSHOT_ID: snapshotId is invalid' };
+  }
+  return { ok: true, value: trimmed };
 }
 
 function parseOptionalLocale(raw: unknown): string | undefined {
@@ -59,10 +122,19 @@ export async function handleInsightsReadCommand(
   ctx: IpcHandlerContext,
 ): Promise<boolean> {
   if (command === 'insights_summary') {
-    const force = Boolean(parsed?.force);
-    const range = parseInsightsRange(parsed?.range);
-    const targetAccountId = sanitizeFilterId(parsed?.accountId);
-    const targetEnvironmentId = sanitizeFilterId(parsed?.environmentId);
+    const forceRes = parseStrictForce(parsed?.force);
+    if (!forceRes.ok) { reply({ ok: false, error: forceRes.error }); return true; }
+    const rangeRes = parseInsightsRange(parsed?.range);
+    if (!rangeRes.ok) { reply({ ok: false, error: rangeRes.error }); return true; }
+    const accRes = parseStrictFilterId(parsed?.accountId, 'accountId');
+    if (!accRes.ok) { reply({ ok: false, error: accRes.error }); return true; }
+    const envRes = parseStrictFilterId(parsed?.environmentId, 'environmentId');
+    if (!envRes.ok) { reply({ ok: false, error: envRes.error }); return true; }
+
+    const force = forceRes.value;
+    const range = rangeRes.value;
+    const targetAccountId = accRes.value;
+    const targetEnvironmentId = envRes.value;
     const locale = parseOptionalLocale(parsed?.locale);
 
     if (force || ctx.getAccountSyncedAt() === 0) {
@@ -88,10 +160,19 @@ export async function handleInsightsReadCommand(
   }
 
   if (command === 'annual_report') {
-    const force = Boolean(parsed?.force);
-    const year = parseAnnualPeriod(parsed?.year);
-    const targetAccountId = sanitizeFilterId(parsed?.accountId);
-    const targetEnvironmentId = sanitizeFilterId(parsed?.environmentId);
+    const forceRes = parseStrictForce(parsed?.force);
+    if (!forceRes.ok) { reply({ ok: false, error: forceRes.error }); return true; }
+    const yearRes = parseAnnualPeriod(parsed?.year);
+    if (!yearRes.ok) { reply({ ok: false, error: yearRes.error }); return true; }
+    const accRes = parseStrictFilterId(parsed?.accountId, 'accountId');
+    if (!accRes.ok) { reply({ ok: false, error: accRes.error }); return true; }
+    const envRes = parseStrictFilterId(parsed?.environmentId, 'environmentId');
+    if (!envRes.ok) { reply({ ok: false, error: envRes.error }); return true; }
+
+    const force = forceRes.value;
+    const year = yearRes.value;
+    const targetAccountId = accRes.value;
+    const targetEnvironmentId = envRes.value;
     const locale = parseOptionalLocale(parsed?.locale);
 
     if (force || ctx.getAccountSyncedAt() === 0) {
@@ -117,35 +198,88 @@ export async function handleInsightsReadCommand(
   }
 
   if (command === 'insights_poster_svg') {
-    const rawKind = String(parsed?.kind ?? '').trim() as PosterKind;
-    const kind: PosterKind = VALID_POSTER_KINDS.has(rawKind) ? rawKind : 'card';
+    const accRes = parseStrictFilterId(parsed?.accountId, 'accountId');
+    if (!accRes.ok) { reply({ ok: false, error: accRes.error }); return true; }
+    const envRes = parseStrictFilterId(parsed?.environmentId, 'environmentId');
+    if (!envRes.ok) { reply({ ok: false, error: envRes.error }); return true; }
+    const snapRes = parseOptionalSnapshotId(parsed?.snapshotId);
+    if (!snapRes.ok) { reply({ ok: false, error: snapRes.error }); return true; }
+
+    let kind: PosterKind = 'card';
+    if (parsed?.kind !== undefined) {
+      if (typeof parsed.kind !== 'string' || !VALID_POSTER_KINDS.has(parsed.kind.trim() as PosterKind)) {
+        reply({ ok: false, error: 'INVALID_POSTER_KIND: unsupported poster kind' });
+        return true;
+      }
+      kind = parsed.kind.trim() as PosterKind;
+    }
+
     const theme: PosterTheme = parsed?.theme === 'light' ? 'light' : 'dark';
     const showQrCode = parsed?.showQrCode !== false;
     const qrOnAllPages = typeof parsed?.qrOnAllPages === 'boolean' ? parsed.qrOnAllPages : undefined;
     const nickname = typeof parsed?.nickname === 'string' ? parsed.nickname : '';
-    const targetAccountId = sanitizeFilterId(parsed?.accountId);
-    const targetEnvironmentId = sanitizeFilterId(parsed?.environmentId);
+    const targetAccountId = accRes.value;
+    const targetEnvironmentId = envRes.value;
+    const snapshotId = snapRes.value;
     const locale = parseOptionalLocale(parsed?.locale);
     // Annual report posters now lock to canonical 3:4 aspect; still validate optional aspect input gracefully.
     const requestedAspect = parsePosterAspect(parsed?.aspect);
 
     if (kind === 'card') {
-      const rawCardId = String(parsed?.cardId ?? '').trim() as InsightCardId;
-      const cardId: InsightCardId = VALID_CARD_IDS.has(rawCardId) ? rawCardId : 'dev_profile';
-      const range = parseInsightsRange(parsed?.range);
+      let cardId: InsightCardId = 'dev_profile';
+      if (parsed?.cardId !== undefined) {
+        if (typeof parsed.cardId !== 'string' || !VALID_CARD_IDS.has(parsed.cardId.trim() as InsightCardId)) {
+          reply({ ok: false, error: 'INVALID_CARD_ID: unsupported insight card id' });
+          return true;
+        }
+        cardId = parsed.cardId.trim() as InsightCardId;
+      }
+      const rangeRes = parseInsightsRange(parsed?.range);
+      if (!rangeRes.ok) { reply({ ok: false, error: rangeRes.error }); return true; }
+      const seriesRes = parseOptionalSeriesId(parsed?.seriesId);
+      if (!seriesRes.ok) { reply({ ok: false, error: seriesRes.error }); return true; }
+
+      const range = rangeRes.value;
       const subMode = typeof parsed?.subMode === 'number' && Number.isFinite(parsed.subMode)
         ? Math.max(0, Math.min(64, Math.trunc(parsed.subMode)))
         : 0;
-      const seriesId = typeof parsed?.seriesId === 'string' && parsed.seriesId.trim().length > 0
-        ? parsed.seriesId.trim().slice(0, 128)
-        : undefined;
-      const report = await ctx.usageManager.getInsightsSummary({
-        range,
-        accountId: targetAccountId,
-        environmentId: targetEnvironmentId,
-        ...(locale ? { locale } : {}),
-        force: false,
-      });
+      const seriesId = seriesRes.value;
+
+      let report;
+      if (snapshotId) {
+        const resolver = (ctx.usageManager as any).resolveInsightsSnapshot;
+        const resolved = typeof resolver === 'function'
+          ? resolver.call(ctx.usageManager, snapshotId, {
+              range,
+              accountId: targetAccountId,
+              environmentId: targetEnvironmentId,
+              ...(locale ? { locale } : {}),
+            })
+          : null;
+        if (!resolved) {
+          reply({ ok: false, error: 'SNAPSHOT_EXPIRED: preview snapshot expired or scope mismatch; please refresh and retry' });
+          return true;
+        }
+        report = resolved;
+      } else {
+        report = await ctx.usageManager.getInsightsSummary({
+          range,
+          accountId: targetAccountId,
+          environmentId: targetEnvironmentId,
+          ...(locale ? { locale } : {}),
+          force: false,
+        });
+      }
+
+      if (cardId === 'quota_value' && seriesId !== undefined) {
+        const quotaSeries = report.cards.quota_value?.data?.series;
+        const matched = Array.isArray(quotaSeries) && quotaSeries.some((s: { series_id?: string }) => s.series_id === seriesId);
+        if (!matched) {
+          reply({ ok: false, error: 'INVALID_SERIES_ID: requested quota series no longer exists in report; please refresh' });
+          return true;
+        }
+      }
+
       const poster = renderInsightCardPosterSvg(report, cardId, {
         theme,
         showQrCode,
@@ -157,17 +291,45 @@ export async function handleInsightsReadCommand(
       return true;
     }
 
-    const year = parseAnnualPeriod(parsed?.year);
-    const annual = await ctx.usageManager.getAnnualReport({
-      year,
-      accountId: targetAccountId,
-      environmentId: targetEnvironmentId,
-      ...(locale ? { locale } : {}),
-      force: false,
-    });
+    const yearRes = parseAnnualPeriod(parsed?.year);
+    if (!yearRes.ok) { reply({ ok: false, error: yearRes.error }); return true; }
+    const year = yearRes.value;
+
+    let annual;
+    if (snapshotId) {
+      const resolver = (ctx.usageManager as any).resolveAnnualSnapshot;
+      const resolved = typeof resolver === 'function'
+        ? resolver.call(ctx.usageManager, snapshotId, {
+            year,
+            accountId: targetAccountId,
+            environmentId: targetEnvironmentId,
+            ...(locale ? { locale } : {}),
+          })
+        : null;
+      if (!resolved) {
+        reply({ ok: false, error: 'SNAPSHOT_EXPIRED: annual preview snapshot expired or scope mismatch; please refresh and retry' });
+        return true;
+      }
+      annual = resolved;
+    } else {
+      annual = await ctx.usageManager.getAnnualReport({
+        year,
+        accountId: targetAccountId,
+        environmentId: targetEnvironmentId,
+        ...(locale ? { locale } : {}),
+        force: false,
+      });
+    }
+
     if (kind === 'annual_slide') {
-      const rawSlideId = String(parsed?.slideId ?? '').trim() as AnnualSlideId;
-      const slideId: AnnualSlideId = VALID_ANNUAL_SLIDE_IDS.has(rawSlideId) ? rawSlideId : 'cover';
+      let slideId: AnnualSlideId = 'cover';
+      if (parsed?.slideId !== undefined) {
+        if (typeof parsed.slideId !== 'string' || !VALID_ANNUAL_SLIDE_IDS.has(parsed.slideId.trim() as AnnualSlideId)) {
+          reply({ ok: false, error: 'INVALID_SLIDE_ID: unsupported annual slide id' });
+          return true;
+        }
+        slideId = parsed.slideId.trim() as AnnualSlideId;
+      }
       const poster = renderAnnualSlidePosterSvg(annual, slideId, {
         theme,
         showQrCode: true,

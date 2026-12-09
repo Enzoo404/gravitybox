@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
 import {
   DEEP_THINKING_EFFORTS,
   INSIGHT_CARD_ORDER,
   LogTtftHistogram,
+  allocateClosedCents,
   buildShortModelName,
   computeEventCacheMetrics,
   computeEventCacheSavedUsd,
@@ -18,6 +20,12 @@ import {
 } from '../dist/usage-insights.js';
 import { UsageLedger } from '../dist/usage-ledger.js';
 import { UsageStatsManager } from '../dist/usage.js';
+import { computeAnnualReport } from '../dist/annual-report.js';
+import {
+  renderAnnualLongPosterSvg,
+  renderAnnualSummaryPosterSvg,
+  renderInsightCardPosterSvg,
+} from '../dist/insights-poster.js';
 
 function makeSample(overrides = {}) {
   return {
@@ -47,6 +55,8 @@ function makeSample(overrides = {}) {
 function makeSnapshot(overrides = {}) {
   const start = Math.floor(Date.UTC(2026, 11, 1, 10, 0, 0) / 1000);
   const reset = start + 5 * 3600;
+  const maxUsed = typeof overrides.max_used_pct === 'number' ? overrides.max_used_pct : 50;
+  const defaultRem = Math.round((100 - maxUsed) * 10000) / 10000;
   return {
     snapshot_key: `email:dev@example.invalid|claude|5h|${reset}`,
     account_id: 'acc_1',
@@ -64,9 +74,9 @@ function makeSnapshot(overrides = {}) {
     cycle_start_sec: start,
     cycle_reset_sec: reset,
     cycle_bucket_sec: reset,
-    min_remaining_pct: 50,
-    latest_remaining_pct: 50,
-    max_used_pct: 50,
+    min_remaining_pct: defaultRem,
+    latest_remaining_pct: defaultRem,
+    max_used_pct: maxUsed,
     first_observed_at: start + 1800,
     last_observed_at: start + 7200,
     peak_observed_at: start + 7200,
@@ -1062,4 +1072,1149 @@ test('A02/A03/A04/A05 audit credibility regressions: ongoing cycle isolation, si
   assert.equal(outputHl?.label, 'Output Tokens');
   assert.equal(outputHl?.value, '1.2K');
   assert.equal(singleCallRep.cards.dev_profile.data.total_output_tokens, 1200);
+});
+
+test('D01/D06/D09/D10/D11/D13/D14/D15/D26: SQLite Zero-PII, future cutoff, signed savings, cent closure, bad locks, quota SQL parity & attribution', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gb-insights-d-audit-'));
+  const ledger = new UsageLedger(dir);
+  try {
+    const nowMs = Date.UTC(2026, 11, 9, 12, 0, 0);
+    const nowSec = Math.floor(nowMs / 1000);
+
+    // D01: email-shaped model and accountId in SQLite must never leak into public cards or filters, while totals stay exact
+    await ledger.save([
+      {
+        event_key: 'd01_evt',
+        source_id: 'conv_d01',
+        model: 'alice@example.invalid',
+        input_tokens: 1_000,
+        output_tokens: 200,
+        cached_tokens: 0,
+        total_tokens: 1_200,
+        timestamp_seconds: nowSec - 3600,
+        account_id: 'a@example.invalid',
+        account_email: 'a@example.invalid',
+      },
+      // D06: exact nowSec is included; nowSec + 1, intraday future, tomorrow, and 2027 are excluded
+      {
+        event_key: 'd06_exact',
+        source_id: 'conv_d06',
+        model: 'claude-sonnet-4-6',
+        input_tokens: 500,
+        output_tokens: 100,
+        cached_tokens: 0,
+        total_tokens: 600,
+        timestamp_seconds: nowSec,
+        account_id: 'acc_d06',
+        account_email: 'd06@example.invalid',
+      },
+      {
+        event_key: 'd06_plus1',
+        source_id: 'conv_d06',
+        model: 'claude-sonnet-4-6',
+        input_tokens: 500,
+        output_tokens: 100,
+        cached_tokens: 0,
+        total_tokens: 600,
+        timestamp_seconds: nowSec + 1,
+        account_id: 'acc_d06',
+        account_email: 'd06@example.invalid',
+      },
+      {
+        event_key: 'd06_next_year',
+        source_id: 'conv_d06',
+        model: 'claude-sonnet-4-6',
+        input_tokens: 500,
+        output_tokens: 100,
+        cached_tokens: 0,
+        total_tokens: 600,
+        timestamp_seconds: Math.floor(Date.UTC(2027, 0, 1, 0, 0, 0) / 1000),
+        account_id: 'acc_d06',
+        account_email: 'd06@example.invalid',
+      },
+    ]);
+
+    const repBeforeIndex = await ledger.queryInsights({ range: '30d', accountId: 'a@example.invalid', nowMs, locale: 'en' });
+    assert.equal(repBeforeIndex.meta.total_tokens, 1_200);
+    assert.doesNotMatch(JSON.stringify(repBeforeIndex.cards), /alice@example\.invalid|a@example\.invalid/i);
+    assert.doesNotMatch(JSON.stringify(repBeforeIndex.filters), /a@example\.invalid/i);
+
+    while ((await ledger.backfillEventIndexStep(100)).remaining > 0) {}
+    const repAfterIndex = await ledger.queryInsights({ range: '30d', accountId: 'a@example.invalid', nowMs, locale: 'en' });
+    assert.equal(repAfterIndex.meta.total_tokens, 1_200);
+    assert.doesNotMatch(JSON.stringify(repAfterIndex.cards), /alice@example\.invalid|a@example\.invalid/i);
+    assert.doesNotMatch(JSON.stringify(repAfterIndex.filters), /a@example\.invalid/i);
+
+    // D06 across ranges & simulated clock rollback
+    for (const r of ['30d', '90d', '365d', 'all']) {
+      const d06Rep = await ledger.queryInsights({ range: r, accountId: 'acc_d06', nowMs, locale: 'en' });
+      assert.equal(d06Rep.meta.total_requests, 1, `range=${r} must include nowSec and exclude nowSec+1/2027`);
+      assert.equal(d06Rep.meta.available_years.includes(2027), false, `range=${r} must not discover future year 2027`);
+    }
+    const rolledBack = await ledger.queryInsights({ range: '30d', accountId: 'acc_d06', nowMs: (nowSec - 1) * 1000, locale: 'en' });
+    assert.equal(rolledBack.meta.total_requests, 0, 'clock rollback must exclude events now in the future');
+
+    // D11: saveLocks rejects empty price object; historical bad lock degrades safely to unpriced without breakdown
+    await assert.rejects(() => ledger.saveLocks({ d06_exact: { usd: 5, price: {} } }));
+    const rawDb = new DatabaseSync(ledger.path);
+    try {
+      rawDb.prepare('INSERT OR REPLACE INTO rate_locks(event_key, unit_price, usd) VALUES(?, ?, ?)').run(
+        'd06_exact',
+        '{}',
+        5,
+      );
+    } finally {
+      rawDb.close();
+    }
+    const badLockRep = await ledger.queryInsights({ range: '30d', accountId: 'acc_d06', nowMs, locale: 'en' });
+    assert.equal(badLockRep.cards.compute_value.data.pricing_coverage, 'unpriced');
+    assert.equal(badLockRep.cards.compute_value.data.cost_breakdown.has_breakdown, false);
+    assert.equal(badLockRep.cards.compute_value.data.total_usd, 0);
+
+    // D11 valid confirmed $0 price lock stays full coverage (while unverified zero sentinel remains unpriced)
+    await ledger.saveLocks({ d06_exact: { usd: 0, price: { input: 0, output: 0, cached: 0, provenance: { verification: 'confirmed' } } } });
+    const zeroValidRep = await ledger.queryInsights({ range: '30d', accountId: 'acc_d06', nowMs, locale: 'en' });
+    assert.equal(zeroValidRep.cards.compute_value.data.pricing_coverage, 'full');
+    assert.equal(zeroValidRep.cards.compute_value.data.total_usd, 0);
+
+    // D13: email-only accountId matches SQL quota snapshots identically, and 5,000 future snapshots do not evict historical cycles
+    const histStart = nowSec - 4 * 3600;
+    const histReset = nowSec - 1 * 3600;
+    await ledger.save([
+      {
+        event_key: 'd13_local',
+        source_id: 'conv_d13',
+        model: 'claude-sonnet-4-6',
+        input_tokens: 1_000,
+        output_tokens: 100,
+        cached_tokens: 0,
+        total_tokens: 1_100,
+        timestamp_seconds: histStart + 600,
+        account_id: '',
+        account_email: 'q13@example.invalid',
+      },
+      // D26: SSH event for same account must still be attributed to account-global quota under environmentId='local'
+      {
+        event_key: 'd26_ssh_quota',
+        source_id: 'conv_d26_ssh',
+        model: 'claude-sonnet-4-6',
+        input_tokens: 2_000,
+        output_tokens: 200,
+        cached_tokens: 0,
+        total_tokens: 2_200,
+        timestamp_seconds: histStart + 900,
+        account_id: '',
+        account_email: 'q13@example.invalid',
+        environment_kind: 'ssh',
+        environment_id: 'ssh:remote-box',
+      },
+    ]);
+    await ledger.recordQuotaCycleSnapshots([
+      {
+        snapshot_key: `email:q13@example.invalid|claude|5h|${histReset}`,
+        account_id: '',
+        account_email: 'q13@example.invalid',
+        subscription_tier: 'PRO',
+        environment_kind: 'local',
+        environment_id: 'local',
+        pool_key: 'claude',
+        pool_display_name: 'Claude',
+        is_standalone: false,
+        included_subfamilies: [],
+        excluded_subfamilies: [],
+        window_kind: '5h',
+        cycle_start_sec: histStart,
+        cycle_reset_sec: histReset,
+        cycle_bucket_sec: histReset,
+        remaining_pct: 50,
+        used_pct: 50,
+        observed_at: histStart + 1800,
+        source: 'live',
+      },
+    ]);
+    while ((await ledger.backfillEventIndexStep(100)).remaining > 0) {}
+
+    const byEmail = await ledger.queryInsights({ range: '30d', accountId: 'q13@example.invalid', nowMs, locale: 'en' });
+    const byBoth = await ledger.queryInsights({ range: '30d', accountId: 'q13@example.invalid', accountEmail: 'q13@example.invalid', nowMs, locale: 'en' });
+    assert.deepEqual(byEmail.cards.quota_value, byBoth.cards.quota_value);
+    assert.equal(byEmail.cards.quota_value.data.status, 'collecting');
+
+    // D26: querying environmentId='local' filters regular cards to local (1,100) while keeping account-global quota (3,300)
+    const localOnlyWithSshQuota = await ledger.queryInsights({
+      range: '30d',
+      accountId: 'q13@example.invalid',
+      environmentId: 'local',
+      nowMs,
+      locale: 'en',
+    });
+    assert.equal(localOnlyWithSshQuota.meta.total_tokens, 1_100);
+    assert.equal(localOnlyWithSshQuota.cards.quota_value.data.preview_point?.pool_tokens, 3_300);
+
+    // Insert 5,000 future snapshots for same account AND 5,001 snapshots for another account -> historical snapshot survives
+    const floodDb = new DatabaseSync(ledger.path);
+    try {
+      floodDb.exec('BEGIN');
+      const ins = floodDb.prepare(
+        `INSERT INTO quota_cycle_snapshots(
+          snapshot_key, account_id, account_email, account_email_lower, subscription_tier,
+          environment_kind, environment_id, pool_key, pool_display_name, is_standalone,
+          included_subfamilies, excluded_subfamilies, window_kind, cycle_start_sec,
+          cycle_reset_sec, cycle_bucket_sec, min_remaining_pct, latest_remaining_pct,
+          max_used_pct, first_observed_at, last_observed_at, peak_observed_at, observation_count, source
+        ) VALUES (?, ?, ?, ?, 'PRO', 'local', 'local', 'claude', 'Claude', 0, '[]', '[]', '5h', ?, ?, ?, 50, 50, 50, ?, ?, ?, 1, 'live')`,
+      );
+      for (let i = 0; i < 5000; i++) {
+        const fStart = nowSec + 10_000 + i * 18_000;
+        const fReset = fStart + 18_000;
+        ins.run(`future_a_${i}`, '', 'q13@example.invalid', 'q13@example.invalid', fStart, fReset, fReset, fStart + 10, fStart + 10, fStart + 10);
+      }
+      for (let i = 0; i < 5001; i++) {
+        const bStart = histStart - (i + 1) * 18_000;
+        const bReset = bStart + 18_000;
+        ins.run(`other_b_${i}`, 'acc_b', 'b@example.invalid', 'b@example.invalid', bStart, bReset, bReset, bStart + 10, bStart + 10, bStart + 10);
+      }
+      floodDb.exec('COMMIT');
+    } finally {
+      floodDb.close();
+    }
+    const afterFlood = await ledger.queryInsights({ range: '30d', accountId: 'q13@example.invalid', nowMs, locale: 'en' });
+    assert.deepEqual(afterFlood.cards.quota_value, byEmail.cards.quota_value, 'future & other-account snapshots must not evict valid historical cycle');
+
+    // Verify PRAGMA user_version stays 2
+    const checkDb = new DatabaseSync(ledger.path, { readOnly: true });
+    try {
+      assert.equal(Number(checkDb.prepare('PRAGMA user_version').get()?.user_version), 2);
+    } finally {
+      checkDb.close();
+    }
+  } finally {
+    await ledger.close(1000);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+
+  // D09: Negative cache savings must match across meta, compute_value card, and net + saved === gross
+  const nowMs = Date.UTC(2026, 11, 9, 12, 0, 0);
+  const ts1 = Math.floor(Date.UTC(2026, 11, 8, 10, 0, 0) / 1000);
+  const ts2 = Math.floor(Date.UTC(2026, 11, 9, 10, 0, 0) / 1000);
+  const negRep = computeInsightsReport([
+    makeSample({
+      timestamp: ts1,
+      usd: 4,
+      priced: true,
+      cache_read_saved_usd: 0,
+      cache_write_premium_usd: 1,
+      cache_saved_usd: -1,
+    }),
+  ], [], { range: '30d', nowMs, locale: 'en' });
+  assert.equal(negRep.meta.total_cache_saved_usd, -1);
+  assert.equal(negRep.cards.compute_value.data.total_cache_saved_usd, -1);
+  assert.equal(negRep.cards.compute_value.data.total_gross_usd, 3);
+  assert.equal(negRep.cards.compute_value.data.cache_save_pct, -33.3);
+  assert.equal(
+    Math.round((negRep.cards.compute_value.data.total_usd + negRep.cards.compute_value.data.total_cache_saved_usd) * 100),
+    Math.round(negRep.cards.compute_value.data.total_gross_usd * 100),
+  );
+
+  // D10: Micro-amount bucket closure (two $0.004 days sum to $0.01; single bucket net+saved===gross; unpriced stays 0)
+  const microRep = computeInsightsReport([
+    makeSample({ timestamp: ts1, usd: 0.004, priced: true, cache_read_saved_usd: 0.004, cache_write_premium_usd: 0, cache_saved_usd: 0.004 }),
+    makeSample({ timestamp: ts2, usd: 0.004, priced: true, cache_read_saved_usd: 0.004, cache_write_premium_usd: 0, cache_saved_usd: 0.004 }),
+    makeSample({ timestamp: ts1 - 86_400, usd: 0, priced: false, cache_read_saved_usd: 0, cache_write_premium_usd: 0, cache_saved_usd: 0 }),
+  ], [], { range: '30d', nowMs, locale: 'en' });
+  const cv = microRep.cards.compute_value.data;
+  const sumUsdCents = cv.buckets.reduce((s, b) => s + Math.round(b.usd * 100), 0);
+  const sumSavedCents = cv.buckets.reduce((s, b) => s + Math.round(b.cache_saved_usd * 100), 0);
+  const sumGrossCents = cv.buckets.reduce((s, b) => s + Math.round(b.gross_usd * 100), 0);
+  assert.equal(sumUsdCents, Math.round(cv.total_usd * 100));
+  assert.equal(sumSavedCents, Math.round(cv.total_cache_saved_usd * 100));
+  assert.equal(sumGrossCents, Math.round(cv.total_gross_usd * 100));
+  assert.equal(Math.round(cv.total_usd * 100) + Math.round(cv.total_cache_saved_usd * 100), Math.round(cv.total_gross_usd * 100));
+  for (const b of cv.buckets) {
+    assert.equal(Math.round(b.usd * 100) + Math.round(b.cache_saved_usd * 100), Math.round(b.gross_usd * 100));
+    if (b.pricing_status === 'unpriced') assert.equal(b.usd, 0);
+  }
+  const allocA = allocateClosedCents([{ key: 'b', rawUsd: 0.005 }, { key: 'a', rawUsd: 0.005 }]);
+  const allocB = allocateClosedCents([{ key: 'a', rawUsd: 0.005 }, { key: 'b', rawUsd: 0.005 }]);
+  assert.equal(allocA.get('a'), allocB.get('a'));
+  assert.equal(allocA.get('b'), allocB.get('b'));
+
+  // D14: Settled $0 cycle included in priced_complete_count & avg; partial single-cycle collecting omits USD headline
+  const c1Start = Math.floor(Date.UTC(2026, 11, 1, 5, 0, 0) / 1000);
+  const c2Start = Math.floor(Date.UTC(2026, 11, 2, 5, 0, 0) / 1000);
+  const d14ZeroRep = computeInsightsReport(
+    [
+      makeSample({ timestamp: c1Start + 600, model: 'claude-sonnet-4-6', usd: 0, priced: true, total_tokens: 1_000 }),
+      makeSample({ timestamp: c2Start + 600, model: 'claude-sonnet-4-6', usd: 2, priced: true, total_tokens: 1_000 }),
+    ],
+    [
+      makeSnapshot({ snapshot_key: 'z1', cycle_start_sec: c1Start, cycle_reset_sec: c1Start + 18000, cycle_bucket_sec: c1Start + 18000, peak_observed_at: c1Start + 3600, max_used_pct: 50 }),
+      makeSnapshot({ snapshot_key: 'z2', cycle_start_sec: c2Start, cycle_reset_sec: c2Start + 18000, cycle_bucket_sec: c2Start + 18000, peak_observed_at: c2Start + 3600, max_used_pct: 50 }),
+    ],
+    { range: '30d', nowMs, locale: 'en' },
+  );
+  const zSeries = d14ZeroRep.cards.quota_value.data.series[0];
+  assert.equal(zSeries.priced_complete_count, 2);
+  assert.equal(zSeries.weighted_avg_implied_full_usd, 2);
+
+  const d14PartialRep = computeInsightsReport(
+    [
+      makeSample({ timestamp: c1Start + 600, model: 'claude-sonnet-4-6', usd: 1, priced: true, total_tokens: 1_000 }),
+      makeSample({ timestamp: c1Start + 900, model: 'claude-sonnet-4-6', usd: 0, priced: false, total_tokens: 1_000 }),
+    ],
+    [
+      makeSnapshot({ snapshot_key: 'p1', cycle_start_sec: c1Start, cycle_reset_sec: c1Start + 18000, cycle_bucket_sec: c1Start + 18000, peak_observed_at: c1Start + 3600, max_used_pct: 50 }),
+    ],
+    { range: '30d', nowMs, locale: 'en' },
+  );
+  assert.equal(d14PartialRep.cards.quota_value.data.preview_point?.is_partial_pricing, true);
+  assert.equal(d14PartialRep.cards.quota_value.headline_value.includes('$'), false);
+
+  // D15: Adjacent same-window cycle boundary credited once (half-open [start, reset)), while weekly window also observes
+  const bStart1 = Math.floor(Date.UTC(2026, 11, 5, 5, 0, 0) / 1000);
+  const bBoundary = Math.floor(Date.UTC(2026, 11, 5, 10, 0, 0) / 1000);
+  const bReset2 = Math.floor(Date.UTC(2026, 11, 5, 15, 0, 0) / 1000);
+  const d15Rep = computeInsightsReport(
+    [
+      makeSample({ timestamp: bBoundary, model: 'claude-sonnet-4-6', total_tokens: 1_100, streaming_duration_seconds: null, usd: 1, priced: true }),
+    ],
+    [
+      makeSnapshot({ snapshot_key: 'adj1', pool_key: 'claude', window_kind: '5h', cycle_start_sec: bStart1, cycle_reset_sec: bBoundary, cycle_bucket_sec: bBoundary, peak_observed_at: bBoundary - 60, max_used_pct: 50 }),
+      makeSnapshot({ snapshot_key: 'adj2', pool_key: 'claude', window_kind: '5h', cycle_start_sec: bBoundary, cycle_reset_sec: bReset2, cycle_bucket_sec: bReset2, peak_observed_at: bBoundary + 60, max_used_pct: 50 }),
+      makeSnapshot({ snapshot_key: 'wk1', pool_key: 'claude', window_kind: 'weekly', cycle_start_sec: bStart1 - 86400, cycle_reset_sec: bBoundary + 5 * 86400, cycle_bucket_sec: bBoundary + 5 * 86400, peak_observed_at: bBoundary + 60, max_used_pct: 20 }),
+    ],
+    { range: '30d', nowMs, locale: 'en' },
+  );
+  const s5h = d15Rep.cards.quota_value.data.series.find(s => s.window_kind === '5h');
+  const sWk = d15Rep.cards.quota_value.data.series.find(s => s.window_kind === 'weekly');
+  const sum5hTok = (s5h?.points ?? []).reduce((a, p) => a + p.pool_tokens, 0);
+  assert.equal(sum5hTok, 1_100, 'boundary event must be credited only once across adjacent same-window cycles');
+  assert.equal((sWk?.points ?? []).reduce((a, p) => a + p.pool_tokens, 0), 1_100, 'weekly window must still observe the same event');
+});
+
+test('D04: UsageStatsManager cache locks pre-query context across maxSeq, rateRevision, quotaRevision, instanceId, and midnight', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gb-d04-race-'));
+  const geminiDir = mkdtempSync(join(tmpdir(), 'gb-d04-gem-'));
+  const mgr = new UsageStatsManager({ stateDir: dir, geminiDir });
+  try {
+    let queryCount = 0;
+    let releaseFirst = null;
+    let currentResultReq = 1;
+    mgr.ledger = {
+      queryInsights: async opts => {
+        queryCount += 1;
+        const snapReq = currentResultReq;
+        if (queryCount === 1 && releaseFirst === null) {
+          await new Promise(resolve => { releaseFirst = resolve; });
+        }
+        const rep = computeInsightsReport([], [], { range: opts.range ?? '90d', locale: opts.locale ?? 'en' });
+        rep.meta.total_requests = snapReq;
+        return rep;
+      },
+      queryAnnualReport: async opts => {
+        queryCount += 1;
+        const snapReq = currentResultReq;
+        if (releaseFirst === null) {
+          await new Promise(resolve => { releaseFirst = resolve; });
+        }
+        return { has_data: true, year: opts.year ?? 2026, totals: { total_requests: snapReq }, locale: opts.locale ?? 'en', slides: [] };
+      },
+      close: async () => {},
+    };
+    mgr.loadedLedgerInstanceId = 'inst_1';
+    mgr.loadedLedgerMaxSeq = 1;
+    mgr.loadedLedgerRateRevision = 1;
+    mgr.quotaSnapshotRevision = 1;
+
+    // 1) Coalescing when context is unchanged
+    const p1 = mgr.getInsightsSummary({ range: '30d', locale: 'en' });
+    const pCoalesced = mgr.getInsightsSummary({ range: '30d', locale: 'en' });
+    await new Promise(r => setTimeout(r, 10));
+    assert.equal(queryCount, 1);
+
+    // Bump maxSeq while query 1 is in flight -> query 1 must NOT pollute rev=2 cache key
+    mgr.loadedLedgerMaxSeq = 2;
+    currentResultReq = 2;
+    releaseFirst();
+    const [r1, r1b] = await Promise.all([p1, pCoalesced]);
+    assert.equal(r1.meta.total_requests, 1);
+    assert.equal(r1b.meta.total_requests, 1);
+
+    const r2 = await mgr.getInsightsSummary({ range: '30d', locale: 'en' });
+    assert.equal(queryCount, 2);
+    assert.equal(r2.meta.total_requests, 2);
+
+    // 2) Parameterize rateRevision, quotaSnapshotRevision, and instanceId changes
+    const mutations = [
+      () => { mgr.loadedLedgerRateRevision += 1; },
+      () => { mgr.quotaSnapshotRevision += 1; },
+      () => { mgr.loadedLedgerInstanceId = 'inst_2'; },
+    ];
+    for (const mutate of mutations) {
+      const prevQueries = queryCount;
+      currentResultReq += 1;
+      mutate();
+      const res = await mgr.getInsightsSummary({ range: '30d', locale: 'en' });
+      assert.equal(queryCount, prevQueries + 1);
+      assert.equal(res.meta.total_requests, currentResultReq);
+    }
+
+    // 3) Annual report also isolates pre-query context across revision bump
+    releaseFirst = null;
+    const prevAnnualQueries = queryCount;
+    currentResultReq = 10;
+    const pa1 = mgr.getAnnualReport({ year: 2026, locale: 'en' });
+    await new Promise(r => setTimeout(r, 10));
+    mgr.loadedLedgerMaxSeq += 1;
+    currentResultReq = 11;
+    releaseFirst();
+    const ra1 = await pa1;
+    assert.equal(ra1.totals.total_requests, 10);
+    const ra2 = await mgr.getAnnualReport({ year: 2026, locale: 'en' });
+    assert.equal(queryCount, prevAnnualQueries + 2);
+    assert.equal(ra2.totals.total_requests, 11);
+  } finally {
+    await mgr.shutdown(1000);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmSync(geminiDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('D16/D17/D18/D19/D20/D21/D22: session identity, 8193-step invariance, full-model shift, cache prompt gate, tie-breaks, TTFT 513, paired wait, and closure', () => {
+  const nowMs = Date.UTC(2026, 11, 9, 12, 0, 0);
+  const baseTs = Math.floor(Date.UTC(2026, 11, 1, 10, 0, 0) / 1000);
+
+  // D16: ID-only + ID+email merge; unambiguous 1-to-1 email-only merges; conflicting email stays separate; cross-account & SSH separate
+  const d16Events = [
+    makeSample({ timestamp: baseTs, account_id: 'A', account_email_lower: '', trajectory_id: 't1', env_kind: 'local', env_id: 'local' }),
+    makeSample({ timestamp: baseTs + 10, account_id: 'A', account_email_lower: 'a@example.invalid', trajectory_id: 't1', env_kind: 'local', env_id: 'local' }),
+    makeSample({ timestamp: baseTs + 20, account_id: '', account_email_lower: 'a@example.invalid', trajectory_id: 't1', env_kind: 'local', env_id: 'local' }),
+    // Same trajectory on B and on SSH must stay separate
+    makeSample({ timestamp: baseTs + 30, account_id: 'B', account_email_lower: 'b@example.invalid', trajectory_id: 't1', env_kind: 'local', env_id: 'local' }),
+    makeSample({ timestamp: baseTs + 40, account_id: 'A', account_email_lower: 'a@example.invalid', trajectory_id: 't1', env_kind: 'ssh', env_id: 'ssh:box1' }),
+    // Conflicting email (mapped to both C1 and C2) -> email-only session must NOT merge
+    makeSample({ timestamp: baseTs + 50, account_id: 'C1', account_email_lower: 'shared@example.invalid', trajectory_id: 't_conflict' }),
+    makeSample({ timestamp: baseTs + 60, account_id: 'C2', account_email_lower: 'shared@example.invalid', trajectory_id: 't_other' }),
+    makeSample({ timestamp: baseTs + 70, account_id: '', account_email_lower: 'shared@example.invalid', trajectory_id: 't_conflict' }),
+  ];
+  const d16Rep = computeInsightsReport(d16Events, [], { range: '30d', nowMs, locale: 'en' });
+  assert.equal(d16Rep.cards.session_depth.data.longest_session?.turns, 3);
+  assert.equal(d16Rep.cards.session_depth.data.total_sessions, 6);
+
+  // D17: 8,193-step session permutation invariance (forward, reverse, shuffled)
+  const long8193 = [];
+  for (let i = 0; i < 8193; i++) {
+    long8193.push(makeSample({
+      timestamp: baseTs + i,
+      account_id: 'A',
+      trajectory_id: 'mega_8193',
+      model: i === 8192 ? 'gemini-3-pro' : 'claude-sonnet-4-6',
+      total_tokens: 100,
+      input_tokens: 80,
+      output_tokens: 20,
+      cached_tokens: 0,
+    }));
+  }
+  const shuffled8193 = [...long8193.filter((_, idx) => idx % 2 === 1), ...long8193.filter((_, idx) => idx % 2 === 0)];
+  const rFwd = computeInsightsReport(long8193, [], { range: '30d', nowMs, locale: 'en' });
+  const rRev = computeInsightsReport([...long8193].reverse(), [], { range: '30d', nowMs, locale: 'en' });
+  const rShuf = computeInsightsReport(shuffled8193, [], { range: '30d', nowMs, locale: 'en' });
+  assert.deepEqual(rFwd.cards.model_mix.data.handoff_pairs, rRev.cards.model_mix.data.handoff_pairs);
+  assert.deepEqual(rFwd.cards.model_mix.data.handoff_pairs, rShuf.cards.model_mix.data.handoff_pairs);
+  assert.equal(rFwd.cards.model_mix.data.truncated_long_sessions, 1);
+  assert.equal(rFwd.cards.session_depth.data.longest_session?.turns, 8193);
+
+  // D18: 3-model shift pivot skips week where GPT leads; ties, double-zero, and single-bucket spike guarded
+  const wk1 = localTs(2026, 11, 18, 12, 0); // week of 2026-11-16
+  const wk2 = localTs(2026, 11, 25, 12, 0); // week of 2026-11-23
+  const wk3 = localTs(2026, 12, 2, 12, 0);  // week of 2026-11-30
+  const d18Rep = computeInsightsReport([
+    makeSample({ timestamp: wk1, model: 'claude-sonnet-4-6', total_tokens: 1_000 }),
+    makeSample({ timestamp: wk2, model: 'gemini-3-pro', total_tokens: 100 }),
+    makeSample({ timestamp: wk2 + 60, model: 'gpt-5', total_tokens: 1_000 }),
+    makeSample({ timestamp: wk3, model: 'gemini-3-pro', total_tokens: 1_000 }),
+  ], [], { range: '30d', nowMs: localTs(2026, 12, 8, 12, 0) * 1000, locale: 'en' });
+  const shift = d18Rep.cards.model_mix.data.primary_shift;
+  assert.notEqual(shift?.pivot_bucket_key, '2026-11-23');
+  if (shift) assert.equal(shift.pivot_bucket_key, '2026-11-30');
+
+  // D18 tie + single-bucket late spike
+  const tieRep = computeInsightsReport([
+    makeSample({ timestamp: wk1, model: 'claude-sonnet-4-6', total_tokens: 500 }),
+    makeSample({ timestamp: wk1 + 10, model: 'gemini-3-pro', total_tokens: 500 }),
+    makeSample({ timestamp: wk2, model: 'gemini-3-pro', total_tokens: 1_000 }),
+    makeSample({ timestamp: wk3, model: 'gemini-3-pro', total_tokens: 1_000 }),
+  ], [], { range: '30d', nowMs: localTs(2026, 12, 8, 12, 0) * 1000, locale: 'en' });
+  assert.equal(tieRep.cards.model_mix.data.primary_shift, null);
+
+  const spikeEvents = [];
+  for (let w = 0; w < 6; w++) {
+    const ts = localTs(2026, 10, 12 + w * 7, 12, 0);
+    spikeEvents.push(makeSample({
+      timestamp: ts,
+      model: w === 5 ? 'gemini-3-pro' : 'claude-sonnet-4-6',
+      total_tokens: w === 5 ? 5_000 : 1_000,
+    }));
+  }
+  const spikeRep = computeInsightsReport(spikeEvents, [], { range: '90d', nowMs: localTs(2026, 12, 8, 12, 0) * 1000, locale: 'en' });
+  assert.equal(spikeRep.cards.model_mix.data.primary_shift, null, 'single-bucket late spike in 6-week series must not trigger confirmed primary_shift');
+
+  // D19: output-only calls do not satisfy cache low_sample threshold; cold start is first promptTokens > 0
+  const d19ModelEvents = [
+    makeSample({ timestamp: baseTs, model: 'claude-sonnet-4-6', input_tokens: 100, cached_tokens: 900, cache_write_tokens: 0, output_tokens: 100, total_tokens: 1_100, trajectory_id: 'c_m1' }),
+    ...Array.from({ length: 4 }, (_, i) => makeSample({
+      timestamp: baseTs + (i + 1) * 10,
+      model: 'claude-sonnet-4-6',
+      input_tokens: 0,
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      output_tokens: 100,
+      total_tokens: 100,
+      trajectory_id: `c_o${i}`,
+    })),
+  ];
+  const d19Rep = computeInsightsReport(d19ModelEvents, [], { range: '30d', nowMs, locale: 'en' });
+  assert.equal(d19Rep.cards.cache_hit.data.by_model[0].requests, 5);
+  assert.equal(d19Rep.cards.cache_hit.data.by_model[0].low_sample, true);
+  assert.equal(d19Rep.cards.cache_hit.data.buckets[0].low_sample, true);
+
+  const d19ColdRep = computeInsightsReport([
+    makeSample({ timestamp: baseTs, trajectory_id: 'cold_s', input_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, output_tokens: 100, total_tokens: 100 }),
+    makeSample({ timestamp: baseTs + 10, trajectory_id: 'cold_s', input_tokens: 0, cached_tokens: 1000, cache_write_tokens: 0, output_tokens: 100, total_tokens: 1100 }),
+  ], [], { range: '30d', nowMs, locale: 'en' });
+  assert.equal(d19ColdRep.cards.cache_hit.data.warm_hit_rate_pct, null);
+  assert.equal(d19ColdRep.cards.cache_hit.data.cold_start_request_pct, 100);
+
+  // D20: Same-second missing generation_index produces 0 directed handoffs; valid same-source generation_index is order-independent
+  const sameSecNoGen = [
+    makeSample({ timestamp: baseTs, trajectory_id: 'same_sec', source_id: 's1', generation_index: null, model: 'claude-sonnet-4-6', total_tokens: 1_000 }),
+    makeSample({ timestamp: baseTs, trajectory_id: 'same_sec', source_id: 's1', generation_index: null, model: 'gemini-3-pro', total_tokens: 1_000 }),
+  ];
+  const noGenFwd = computeInsightsReport(sameSecNoGen, [], { range: '30d', nowMs, locale: 'en' });
+  const noGenRev = computeInsightsReport([...sameSecNoGen].reverse(), [], { range: '30d', nowMs, locale: 'en' });
+  assert.equal(noGenFwd.cards.model_mix.data.handoff_pairs.length, 0);
+  assert.equal(noGenRev.cards.model_mix.data.handoff_pairs.length, 0);
+
+  const sameSecWithGen = [
+    makeSample({ timestamp: baseTs, trajectory_id: 'same_sec_gen', source_id: 's1', generation_index: 1, model: 'gemini-3-pro', total_tokens: 1_000 }),
+    makeSample({ timestamp: baseTs, trajectory_id: 'same_sec_gen', source_id: 's1', generation_index: 0, model: 'claude-sonnet-4-6', total_tokens: 1_000 }),
+  ];
+  const withGenA = computeInsightsReport(sameSecWithGen, [], { range: '30d', nowMs, locale: 'en' });
+  const withGenB = computeInsightsReport([...sameSecWithGen].reverse(), [], { range: '30d', nowMs, locale: 'en' });
+  assert.equal(withGenA.cards.model_mix.data.handoff_pairs[0]?.from_model, 'claude-sonnet-4-6');
+  assert.equal(withGenA.cards.model_mix.data.handoff_pairs[0]?.to_model, 'gemini-3-pro');
+  assert.deepEqual(withGenA.cards.model_mix.data.handoff_pairs, withGenB.cards.model_mix.data.handoff_pairs);
+
+  // D21: LogTtftHistogram 512/513 exact value + non-finite quantile guard + paired wait + speed boundaries
+  const hist = new LogTtftHistogram();
+  for (let i = 0; i < 512; i++) hist.add(600);
+  assert.equal(hist.quantile(0.5), 600);
+  assert.equal(hist.quantile(0.9), 600);
+  hist.add(600);
+  assert.equal(hist.quantile(0.5), 600);
+  assert.equal(hist.quantile(0.9), 600);
+  assert.equal(hist.quantile(Number.NaN), null);
+  assert.equal(hist.quantile(Number.POSITIVE_INFINITY), null);
+
+  const disjointVel = computeInsightsReport([
+    makeSample({ timestamp: baseTs, ttft_seconds: 2, streaming_duration_seconds: null, output_tokens: 100 }),
+    makeSample({ timestamp: baseTs + 10, ttft_seconds: null, streaming_duration_seconds: 3, output_tokens: 100 }),
+    // Speed filter boundary checks: 0.099s / 9 tokens excluded, 0.100s / 10 tokens included
+    makeSample({ timestamp: baseTs + 20, ttft_seconds: null, streaming_duration_seconds: 0.099, output_tokens: 50 }),
+    makeSample({ timestamp: baseTs + 30, ttft_seconds: null, streaming_duration_seconds: 1.0, output_tokens: 9 }),
+  ], [], { range: '30d', nowMs, locale: 'en' });
+  assert.equal(disjointVel.cards.token_velocity.data.total_wait_seconds, 0);
+  assert.equal(disjointVel.cards.token_velocity.data.paired_wait_sample_count, 0);
+  assert.equal(disjointVel.cards.token_velocity.data.total_ttft_seconds, 2);
+  assert.equal(disjointVel.cards.token_velocity.data.total_streaming_seconds, 3);
+  assert.equal(disjointVel.cards.token_velocity.data.sample_count, 1);
+
+  const boundOkVel = computeInsightsReport([
+    makeSample({ timestamp: baseTs, ttft_seconds: 1, streaming_duration_seconds: 0.1, output_tokens: 10 }),
+  ], [], { range: '30d', nowMs, locale: 'en' });
+  assert.equal(boundOkVel.cards.token_velocity.data.sample_count, 1);
+  assert.equal(boundOkVel.cards.token_velocity.data.paired_wait_sample_count, 1);
+  assert.equal(boundOkVel.cards.token_velocity.data.total_wait_seconds, 1.1);
+
+  // D22: Session distribution tenths closure, 9-model full entropy, single-session deepest guard, stability denominator
+  const d22Sessions = [
+    makeSample({ timestamp: baseTs, trajectory_id: 's_short', model: 'm1' }),
+    ...Array.from({ length: 6 }, (_, i) => makeSample({ timestamp: baseTs + 100 + i, trajectory_id: 's_med', model: 'm2' })),
+    ...Array.from({ length: 22 }, (_, i) => makeSample({ timestamp: baseTs + 200 + i, trajectory_id: 's_long', model: 'm3' })),
+  ];
+  const d22SessRep = computeInsightsReport(d22Sessions, [], { range: '30d', nowMs, locale: 'en' });
+  const sumSessTenths = d22SessRep.cards.session_depth.data.distribution.reduce((s, b) => s + Math.round(b.share_pct * 10), 0);
+  const sumTokTenths = d22SessRep.cards.session_depth.data.distribution.reduce((s, b) => s + Math.round(b.token_share_pct * 10), 0);
+  assert.equal(sumSessTenths, 1000);
+  assert.equal(sumTokTenths, 1000);
+  assert.equal(d22SessRep.cards.session_depth.sub_takeaways?.depth_by_model, undefined, 'single-session models must not claim deepest model');
+
+  const nineModels = Array.from({ length: 9 }, (_, i) => makeSample({
+    timestamp: baseTs + i * 10,
+    model: `custom-model-${i + 1}`,
+    total_tokens: 1_000,
+    trajectory_id: `nine_${i}`,
+  }));
+  const nineRep = computeInsightsReport(nineModels, [], { range: '30d', nowMs, locale: 'en' });
+  assert.equal(nineRep.cards.model_mix.data.top_models.length, 8);
+  const agilityDim = nineRep.cards.dev_profile.data.dimensions.find(d => d.id === 'model_agility');
+  assert.equal(agilityDim?.score_pct, 100);
+  assert.match(agilityDim?.value_label ?? '', /9\b/);
+  const stabilityDim = nineRep.cards.dev_profile.data.dimensions.find(d => d.id === 'cadence_stability');
+  assert.match(stabilityDim?.detail ?? '', /7/, 'stability detail must use the same >=7 denominator as activeStabilityPct');
+});
+
+test('D03: dual-platform client scope binding contract (A success -> B pending -> B fail -> B success)', () => {
+  // Pure state-machine contract matching native/InsightsPage.swift & windows/app/src/pages/InsightsPage.tsx
+  let selectedScope = { range: '90d', accountId: 'acc_a', environmentId: 'local' };
+  let committed = null;
+  let seq = 0;
+
+  const startFetch = () => {
+    const reqSeq = ++seq;
+    const reqScope = { ...selectedScope };
+    return {
+      resolveSuccess(report) {
+        if (reqSeq !== seq) return;
+        committed = { report, scope: reqScope };
+      },
+      resolveError() {
+        if (reqSeq !== seq) return;
+        // On error for B, committed stays null or A — never rebind A's report to B's scope
+      },
+    };
+  };
+  const openDetail = () => {
+    if (!committed) return null;
+    const cardScope = committed.report.scopeTag;
+    const exportScope = `${committed.scope.accountId}|${committed.scope.environmentId}|${committed.scope.range}`;
+    return { cardScope, exportScope };
+  };
+
+  // Step 1: A succeeds
+  const reqA = startFetch();
+  reqA.resolveSuccess({ scopeTag: 'acc_a|local|90d', snapshot_id: 'snap_a' });
+  assert.equal(openDetail().cardScope, openDetail().exportScope);
+
+  // Step 2: Switch to B (pending) -> detail still strictly pairs A's card with A's export scope
+  selectedScope = { range: '90d', accountId: 'acc_b', environmentId: 'ssh:box' };
+  const reqB1 = startFetch();
+  const detailWhilePending = openDetail();
+  assert.equal(detailWhilePending.cardScope, detailWhilePending.exportScope);
+  assert.equal(detailWhilePending.exportScope, 'acc_a|local|90d');
+
+  // Step 3: B fails -> never mixes A's card with B's filter
+  reqB1.resolveError();
+  const detailAfterFail = openDetail();
+  assert.equal(detailAfterFail.cardScope, detailAfterFail.exportScope);
+  assert.notEqual(detailAfterFail.exportScope, 'acc_b|ssh:box|90d');
+
+  // Step 4: B retries and succeeds -> both card and export scope move atomically to B
+  const reqB2 = startFetch();
+  reqB2.resolveSuccess({ scopeTag: 'acc_b|ssh:box|90d', snapshot_id: 'snap_b' });
+  const detailAfterB = openDetail();
+  assert.equal(detailAfterB.cardScope, 'acc_b|ssh:box|90d');
+  assert.equal(detailAfterB.exportScope, 'acc_b|ssh:box|90d');
+
+  // Verify real Swift & Windows client sources enforce committed scope binding & snapshotId forwarding
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const swiftInsights = readFileSync(join(root, 'native/InsightsPage.swift'), 'utf8');
+  const winInsights = readFileSync(join(root, 'windows/app/src/pages/InsightsPage.tsx'), 'utf8');
+  const swiftAnnual = readFileSync(join(root, 'native/AnnualReportSheet.swift'), 'utf8');
+  const winAnnual = readFileSync(join(root, 'windows/app/src/sheets/AnnualReportModal.tsx'), 'utf8');
+  const swiftDetail = readFileSync(join(root, 'native/InsightDetailSheet.swift'), 'utf8');
+  const winDetail = readFileSync(join(root, 'windows/app/src/sheets/InsightDetailModal.tsx'), 'utf8');
+  assert.match(swiftInsights, /struct CommittedInsightsScope/);
+  assert.match(swiftInsights, /let scope = committedScope/);
+  assert.match(winInsights, /const \[committedReport, setCommittedReport\]/);
+  assert.match(winInsights, /setCommittedReport\(\{\s*report: reply\.report,\s*scope: \{ range, accountId, environmentId, locale \}/);
+  assert.match(swiftAnnual, /reportSnapshotId/);
+  assert.match(winAnnual, /snapshotId: report\.snapshot_id/);
+  // D09 dual-platform negative save-rate & negative USD formatting contract
+  const winSaveRateBlock = winDetail.slice(winDetail.indexOf("if (subTabId === 'save_rate')"), winDetail.indexOf("if (subTabId === 'save_rate')") + 1400);
+  assert.doesNotMatch(winSaveRateBlock, /Math\.max\(0,\s*pct\)/);
+  assert.match(winSaveRateBlock, /minAxis/);
+  assert.doesNotMatch(swiftDetail, /value:\s*max\(0,\s*pct\)/);
+});
+
+test('E01: queryInsights isolates available_years by account+env and has_ssh_data by account without env self-locking', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gb-e01-'));
+  const ledger = new UsageLedger(dir);
+  try {
+    const nowMs = Date.UTC(2026, 11, 15, 12, 0, 0);
+    await ledger.save([
+      {
+        event_key: 'e01_a_ssh_2024',
+        source_id: 'src_a_1',
+        model: 'claude-sonnet-4-6',
+        input_tokens: 1000,
+        output_tokens: 200,
+        cached_tokens: 0,
+        cache_write_tokens: 0,
+        total_tokens: 1200,
+        timestamp_seconds: Math.floor(Date.UTC(2024, 5, 10, 12, 0, 0) / 1000),
+        account_id: 'acc_a',
+        account_email: 'a@example.invalid',
+        environment_kind: 'ssh',
+        environment_id: 'ssh:host1',
+      },
+      {
+        event_key: 'e01_a_local_2025',
+        source_id: 'src_a_2',
+        model: 'claude-sonnet-4-6',
+        input_tokens: 1000,
+        output_tokens: 200,
+        cached_tokens: 0,
+        cache_write_tokens: 0,
+        total_tokens: 1200,
+        timestamp_seconds: Math.floor(Date.UTC(2025, 6, 10, 12, 0, 0) / 1000),
+        account_id: 'acc_a',
+        account_email: 'a@example.invalid',
+        environment_kind: 'local',
+        environment_id: 'local',
+      },
+      {
+        event_key: 'e01_b_local_2026',
+        source_id: 'src_b_1',
+        model: 'claude-sonnet-4-6',
+        input_tokens: 1000,
+        output_tokens: 200,
+        cached_tokens: 0,
+        cache_write_tokens: 0,
+        total_tokens: 1200,
+        timestamp_seconds: Math.floor(Date.UTC(2026, 10, 10, 12, 0, 0) / 1000),
+        account_id: 'acc_b',
+        account_email: 'b@example.invalid',
+        environment_kind: 'local',
+        environment_id: 'local',
+      },
+    ]);
+
+    const verifyScope = async (phase) => {
+      const repB = await ledger.queryInsights({ range: '90d', accountId: 'acc_b', environmentId: 'all', nowMs, locale: 'en' });
+      assert.deepEqual(repB.meta.available_years, [2026], `${phase}: acc_b years`);
+      assert.equal(repB.filters.has_ssh_data, false, `${phase}: acc_b has_ssh_data`);
+
+      const repALocal = await ledger.queryInsights({ range: '90d', accountId: 'acc_a', environmentId: 'local', nowMs, locale: 'en' });
+      assert.deepEqual(repALocal.meta.available_years, [2025], `${phase}: acc_a local years`);
+      assert.equal(repALocal.filters.has_ssh_data, true, `${phase}: selecting local must keep account-level has_ssh_data=true`);
+    };
+
+    // Before event_index backfill (non-index streaming path)
+    await verifyScope('pre-index');
+
+    // After event_index backfill (indexed preload path)
+    for (let i = 0; i < 10; i++) {
+      const bf = await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 });
+      if (bf.ready) break;
+    }
+    await verifyScope('post-index');
+  } finally {
+    await ledger.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test('E02: UsageStatsManager syncs valid legacy JSON baseline & rate locks into SQLite for Insights and Annual Replay', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gb-e02-'));
+  const geminiDir = mkdtempSync(join(tmpdir(), 'gb-e02-gem-'));
+  const manager = new UsageStatsManager({ geminiDir, stateDir: dir });
+  try {
+    const ts1 = Math.floor(Date.UTC(2025, 8, 10, 10, 0, 0) / 1000);
+    const ts2 = Math.floor(Date.UTC(2026, 9, 12, 12, 0, 0) / 1000);
+    writeFileSync(join(dir, 'usage-ledger.json'), JSON.stringify({
+      version: 1,
+      events: [
+        {
+          event_key: 'legacy_ev_1',
+          model: 'claude-sonnet-4-6',
+          input_tokens: 100_000,
+          output_tokens: 20_000,
+          cached_tokens: 50_000,
+          cache_write_tokens: 0,
+          total_tokens: 170_000,
+          timestamp_seconds: ts1,
+          db_file: 'conv1.pb',
+        },
+        {
+          event_key: 'legacy_ev_2',
+          model: 'claude-sonnet-4-6',
+          input_tokens: 200_000,
+          output_tokens: 30_000,
+          cached_tokens: 100_000,
+          cache_write_tokens: 0,
+          total_tokens: 330_000,
+          timestamp_seconds: ts2,
+          db_file: 'conv2.pb',
+        },
+      ],
+    }), 'utf8');
+    writeFileSync(join(dir, 'usage-rate-locks.json'), JSON.stringify({
+      version: 1,
+      entries: {
+        legacy_ev_1: { usd: 0.615, price: { input: 3, output: 15, cached: 0.3 } },
+        legacy_ev_2: { usd: 1.08, price: { input: 3, output: 15, cached: 0.3 } },
+      },
+    }), 'utf8');
+
+    const nowMs = Date.UTC(2026, 11, 15, 12, 0, 0);
+    const summary = await manager.getUsageSummary(true);
+    const insights = await manager.getInsightsSummary({ range: 'all', locale: 'en', nowMs });
+    const annual = await manager.getAnnualReport({ year: 'all_time', locale: 'en', nowMs });
+    assert.equal(summary.all_time.totals.request_count, 2);
+    assert.equal(insights.meta.total_requests, summary.all_time.totals.request_count);
+    assert.equal(annual.totals.total_requests, summary.all_time.totals.request_count);
+    assert.ok(insights.meta.total_usd > 1.5, 'legacy locked USD must carry over into SQLite insights');
+  } finally {
+    await manager.shutdown(1000);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    rmSync(geminiDir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test('E03: quota_value unifies ID-only and email-only snapshots/events regardless of arrival order without false multi-account isolation', () => {
+  const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+  const start1 = Math.floor(Date.UTC(2026, 11, 2, 10, 0, 0) / 1000);
+  const start2 = Math.floor(Date.UTC(2026, 11, 4, 10, 0, 0) / 1000);
+  const snap1 = makeSnapshot({
+    snapshot_key: `id:acc_1|claude|5h|${start1 + 5 * 3600}`,
+    account_id: 'acc_1',
+    account_email: '',
+    account_email_lower: '',
+    cycle_start_sec: start1,
+    cycle_reset_sec: start1 + 5 * 3600,
+    cycle_bucket_sec: start1 + 5 * 3600,
+    peak_observed_at: start1 + 4 * 3600,
+    first_observed_at: start1 + 60,
+    last_observed_at: start1 + 4 * 3600,
+    max_used_pct: 50,
+    min_remaining_pct: 50,
+  });
+  const snap2 = makeSnapshot({
+    snapshot_key: `email:a@example.invalid|claude|5h|${start2 + 5 * 3600}`,
+    account_id: '',
+    account_email: 'a@example.invalid',
+    account_email_lower: 'a@example.invalid',
+    cycle_start_sec: start2,
+    cycle_reset_sec: start2 + 5 * 3600,
+    cycle_bucket_sec: start2 + 5 * 3600,
+    peak_observed_at: start2 + 4 * 3600,
+    first_observed_at: start2 + 60,
+    last_observed_at: start2 + 4 * 3600,
+    max_used_pct: 50,
+    min_remaining_pct: 50,
+  });
+  // Deliberately feed ID-only ev2 BEFORE dual-field ev1 to verify order-invariance
+  const ev2 = makeSample({
+    timestamp: start2 + 3600,
+    account_id: 'acc_1',
+    account_email_lower: '',
+    usd: 10,
+    cache_saved_usd: 0,
+  });
+  const ev1 = makeSample({
+    timestamp: start1 + 3600,
+    account_id: 'acc_1',
+    account_email_lower: 'a@example.invalid',
+    usd: 10,
+    cache_saved_usd: 0,
+  });
+
+  const repAll = computeInsightsReport([ev2, ev1], [snap1, snap2], { range: '30d', accountId: 'all', nowMs, locale: 'en' });
+  const qv = repAll.cards.quota_value.data;
+  assert.equal(qv.observed_account_count, 1);
+  assert.equal(qv.multi_account_isolated, false);
+  assert.equal(qv.status, 'ready');
+  assert.equal(qv.series[0].points.length, 2);
+  assert.equal(qv.series[0].avg_implied_full_usd, 20);
+});
+
+test('E04: 5,005 idle (<10% used) snapshots in window do not evict earlier >=10% valid quota cycles', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gb-e04-'));
+  const ledger = new UsageLedger(dir);
+  try {
+    const nowSec = Math.floor(Date.UTC(2026, 11, 20, 12, 0, 0) / 1000);
+    const valid1Start = nowSec - 30 * 86400;
+    const valid2Start = nowSec - 28 * 86400;
+    await ledger.save([
+      {
+        event_key: 'e04_ev_1',
+        source_id: 'e04_s1',
+        model: 'claude-sonnet-4-6',
+        input_tokens: 100_000,
+        output_tokens: 20_000,
+        cached_tokens: 0,
+        cache_write_tokens: 0,
+        total_tokens: 120_000,
+        timestamp_seconds: valid1Start + 3600,
+        account_id: 'acc_1',
+        account_email: 'dev@example.invalid',
+        environment_kind: 'local',
+        environment_id: 'local',
+      },
+      {
+        event_key: 'e04_ev_2',
+        source_id: 'e04_s2',
+        model: 'claude-sonnet-4-6',
+        input_tokens: 100_000,
+        output_tokens: 20_000,
+        cached_tokens: 0,
+        cache_write_tokens: 0,
+        total_tokens: 120_000,
+        timestamp_seconds: valid2Start + 3600,
+        account_id: 'acc_1',
+        account_email: 'dev@example.invalid',
+        environment_kind: 'local',
+        environment_id: 'local',
+      },
+    ], {
+      billingPrices: {
+        'claude-sonnet-4-6': { model: 'claude-sonnet-4-6', input: 3, output: 15, cached: 0.3 },
+      },
+    });
+    // Record 2 valid cycles via normal API first to initialize schema
+    await ledger.recordQuotaCycleSnapshots([
+      {
+        snapshot_key: `e04_valid_1`,
+        account_id: 'acc_1',
+        account_email: 'dev@example.invalid',
+        subscription_tier: 'PRO',
+        environment_kind: 'local',
+        environment_id: 'local',
+        pool_key: 'claude',
+        pool_display_name: 'Claude',
+        is_standalone: false,
+        included_subfamilies: [],
+        excluded_subfamilies: [],
+        window_kind: '5h',
+        cycle_start_sec: valid1Start,
+        cycle_reset_sec: valid1Start + 5 * 3600,
+        cycle_bucket_sec: valid1Start + 5 * 3600,
+        remaining_pct: 50,
+        used_pct: 50,
+        observed_at: valid1Start + 4 * 3600,
+        source: 'live',
+      },
+      {
+        snapshot_key: `e04_valid_2`,
+        account_id: 'acc_1',
+        account_email: 'dev@example.invalid',
+        subscription_tier: 'PRO',
+        environment_kind: 'local',
+        environment_id: 'local',
+        pool_key: 'claude',
+        pool_display_name: 'Claude',
+        is_standalone: false,
+        included_subfamilies: [],
+        excluded_subfamilies: [],
+        window_kind: '5h',
+        cycle_start_sec: valid2Start,
+        cycle_reset_sec: valid2Start + 5 * 3600,
+        cycle_bucket_sec: valid2Start + 5 * 3600,
+        remaining_pct: 50,
+        used_pct: 50,
+        observed_at: valid2Start + 4 * 3600,
+        source: 'live',
+      },
+    ]);
+    // Bulk-insert 5,005 newer idle (<10%) snapshots directly into SQLite
+    const db = new DatabaseSync(ledger.path);
+    try {
+      const stmt = db.prepare(`
+        INSERT INTO quota_cycle_snapshots(
+          snapshot_key, account_id, account_email, account_email_lower, subscription_tier,
+          environment_kind, environment_id, pool_key, pool_display_name, is_standalone,
+          included_subfamilies, excluded_subfamilies, window_kind,
+          cycle_start_sec, cycle_reset_sec, cycle_bucket_sec,
+          min_remaining_pct, latest_remaining_pct, max_used_pct,
+          first_observed_at, last_observed_at, peak_observed_at, observation_count, source
+        ) VALUES (?,?,?,?,?,?,?,?,?,0,'[]','[]','5h',?,?,?,97,97,3,?,?,?,1,'live')
+      `);
+      db.exec('BEGIN IMMEDIATE');
+      const baseIdle = nowSec - 20 * 86400;
+      for (let i = 0; i < 5005; i++) {
+        const s = baseIdle + i * 240;
+        const r = s + 5 * 3600;
+        stmt.run(`e04_idle_${i}`, 'acc_1', 'dev@example.invalid', 'dev@example.invalid', 'PRO', 'local', 'local', 'claude', 'Claude', s, r, r, s + 10, s + 60, s + 60);
+      }
+      db.exec('COMMIT');
+    } finally {
+      db.close();
+    }
+
+    const rep = await ledger.queryInsights({ range: '365d', accountId: 'acc_1', nowMs: nowSec * 1000, locale: 'en' });
+    assert.equal(rep.cards.quota_value.data.status, 'ready');
+    assert.equal(rep.cards.quota_value.data.valid_cycle_count, 2);
+    assert.equal(rep.cards.quota_value.data.filtered_low_sample_count, 5005);
+    assert.equal(rep.cards.quota_value.data.total_snapshot_count, 5007);
+  } finally {
+    await ledger.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test('E05: compute_value cost_breakdown 4-part cents sum strictly equals total_usd and read_saved - write_premium === net_saved even for micro-amounts', () => {
+  const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+  const rep1 = computeInsightsReport([
+    makeSample({
+      usd: 0.016,
+      output_usd: 0.004,
+      input_usd: 0.004,
+      cache_write_usd: 0.004,
+      cache_read_usd: 0.004,
+      cache_read_saved_usd: 0.004,
+      cache_write_premium_usd: 0,
+      cache_saved_usd: 0.004,
+      priced: true,
+    }),
+  ], [], { range: '30d', nowMs, locale: 'en' });
+  const cv1 = rep1.cards.compute_value.data;
+  const cb1 = cv1.cost_breakdown;
+  assert.equal(Math.round((cb1.output_usd + cb1.input_usd + cb1.cache_write_usd + cb1.cache_read_usd) * 100), Math.round(cv1.total_usd * 100));
+  assert.equal(Math.round((cb1.cache_read_gross_saved_usd - cb1.cache_write_premium_usd) * 100), Math.round(cb1.net_cache_saved_usd * 100));
+
+  // Micro-amount edge case: totalUsd=0.004, readSaved=0.004, writePrem=0 => totalSavedCents=1, must still close without clamping error
+  const rep2 = computeInsightsReport([
+    makeSample({
+      usd: 0.004,
+      output_usd: 0.004,
+      input_usd: 0,
+      cache_write_usd: 0,
+      cache_read_usd: 0,
+      cache_read_saved_usd: 0.004,
+      cache_write_premium_usd: 0,
+      cache_saved_usd: 0.004,
+      priced: true,
+    }),
+  ], [], { range: '30d', nowMs, locale: 'en' });
+  const cv2 = rep2.cards.compute_value.data;
+  const cb2 = cv2.cost_breakdown;
+  assert.equal(Math.round((cb2.cache_read_gross_saved_usd - cb2.cache_write_premium_usd) * 100), Math.round(cb2.net_cache_saved_usd * 100));
+  assert.ok(cv2.by_model_cost[0].usd > 0, 'micro-spend model entry must retain sub-cent precision');
+});
+
+test('E06: Annual Slide 4 bullet_peak_month selects highest USD month from closed monthly array rather than unpriced token-heavy month', () => {
+  const nowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
+  const rep = computeAnnualReport([
+    makeSample({
+      timestamp: Math.floor(Date.UTC(2026, 0, 10, 10, 0, 0) / 1000),
+      model: 'claude-opus-4-6',
+      total_tokens: 200_000,
+      usd: 25,
+      cache_saved_usd: 0,
+      cache_read_saved_usd: 0,
+      cache_write_premium_usd: 0,
+      priced: true,
+    }),
+    makeSample({
+      timestamp: Math.floor(Date.UTC(2026, 1, 10, 10, 0, 0) / 1000),
+      model: 'unpriced-preview',
+      total_tokens: 9_000_000,
+      usd: 0,
+      cache_saved_usd: 0,
+      cache_read_saved_usd: 0,
+      cache_write_premium_usd: 0,
+      priced: false,
+    }),
+  ], { year: 2026, nowMs, locale: 'en' });
+  const slide4 = rep.slides.find(s => s.id === 'compute_value');
+  assert.ok(slide4);
+  assert.match(slide4.bullets[0], /2026-01/);
+  assert.match(slide4.bullets[0], /\$25\.00/);
+});
+
+test('E07: negative net cache savings avoids double-negative copy and aligns annual posters (summary + long + slide 8)', () => {
+  const nowMs = Date.UTC(2026, 11, 15, 12, 0, 0);
+  const ev = makeSample({
+    timestamp: Math.floor(Date.UTC(2026, 11, 5, 10, 0, 0) / 1000),
+    usd: 4,
+    priced: true,
+    cache_read_saved_usd: 0,
+    cache_write_premium_usd: 1,
+    cache_saved_usd: -1,
+  });
+  const rep = computeInsightsReport([ev], [], { range: '30d', nowMs, locale: 'zh-Hans' });
+  assert.doesNotMatch(rep.cards.compute_value.narrative[0], /节省约\s*-/);
+  assert.doesNotMatch(rep.cards.compute_value.sub_takeaways?.save_rate ?? '', /压缩至.*\$4\.00/);
+
+  const ann = computeAnnualReport([ev], { year: 2026, nowMs, locale: 'zh-Hans' });
+  const shareSvg = renderAnnualSummaryPosterSvg(ann, { theme: 'dark' }).svg;
+  const longSvg = renderAnnualLongPosterSvg(ann, { theme: 'dark' }).svg;
+  assert.doesNotMatch(shareSvg, /缓存省下[\s\S]{0,160}-\$/);
+  assert.match(shareSvg, /缓存净溢价/);
+  assert.doesNotMatch(longSvg, /缓存省下[\s\S]{0,160}-\$/);
+  assert.doesNotMatch(longSvg, />-\$1\.00<\//);
+  assert.match(longSvg, /缓存净溢价/);
+});
+
+test('E08: quota_value poster excludes null/severely-partial USD cliffs and falls back to implied_full_tokens when unpriced', () => {
+  const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+  const s1 = Math.floor(Date.UTC(2026, 11, 2, 10, 0, 0) / 1000);
+  const s2 = Math.floor(Date.UTC(2026, 11, 4, 10, 0, 0) / 1000);
+  const snaps = [
+    makeSnapshot({ snapshot_key: 'e08_1', cycle_start_sec: s1, cycle_reset_sec: s1 + 5 * 3600, cycle_bucket_sec: s1 + 5 * 3600, peak_observed_at: s1 + 4 * 3600, first_observed_at: s1 + 60, last_observed_at: s1 + 4 * 3600 }),
+    makeSnapshot({ snapshot_key: 'e08_2', cycle_start_sec: s2, cycle_reset_sec: s2 + 5 * 3600, cycle_bucket_sec: s2 + 5 * 3600, peak_observed_at: s2 + 4 * 3600, first_observed_at: s2 + 60, last_observed_at: s2 + 4 * 3600 }),
+  ];
+  const unpricedEvs = [
+    makeSample({ timestamp: s1 + 3600, model: 'claude-unpriced-preview', total_tokens: 6_000_000, usd: 0, priced: false, cache_saved_usd: 0 }),
+    makeSample({ timestamp: s2 + 3600, model: 'claude-unpriced-preview', total_tokens: 8_000_000, usd: 0, priced: false, cache_saved_usd: 0 }),
+  ];
+  const unpricedReport = computeInsightsReport(unpricedEvs, snaps, { range: '30d', nowMs, locale: 'en' });
+  assert.equal(unpricedReport.cards.quota_value.data.status, 'ready');
+  const poster = renderInsightCardPosterSvg(unpricedReport, 'quota_value', { theme: 'dark' });
+  assert.doesNotMatch(poster.svg, />\$0(?:\.00)?<\//);
+  assert.match(poster.svg, /Tokens/);
+});
+
+test('E09: 04:20 call on first day preserves 23:40 previous-night continuity (insights + annual), guards <5 calls chronotype, and aligns 22:00 persona', () => {
+  const localTs = (y, m, d, hh, mm) => Math.floor(new Date(y, m - 1, d, hh, mm, 0, 0).getTime() / 1000);
+  const nowMs = localTs(2026, 12, 30, 12, 0) * 1000; // 30d window starts 2026-12-01 00:00 local
+  const evs = [
+    makeSample({ timestamp: localTs(2026, 11, 30, 23, 40) }),
+    makeSample({ timestamp: localTs(2026, 12, 1, 4, 20) }),
+  ];
+  const r30 = computeInsightsReport(evs, [], { range: '30d', nowMs, locale: 'en' });
+  const r90 = computeInsightsReport(evs, [], { range: '90d', nowMs, locale: 'en' });
+  assert.equal(r30.cards.coding_rhythm.data.latest_night_time, '04:20');
+  assert.equal(r30.cards.coding_rhythm.data.latest_night_time, r90.cards.coding_rhythm.data.latest_night_time);
+  assert.equal(r30.cards.coding_rhythm.data.chronotype_id, 'daylight_cadence', '<5 calls must not lock extreme chronotype');
+
+  // Annual report Jan 1 04:20 continuity with Dec 31 23:40
+  const annEvs = [
+    makeSample({ timestamp: localTs(2025, 12, 31, 23, 40) }),
+    makeSample({ timestamp: localTs(2026, 1, 1, 4, 20) }),
+  ];
+  const ann = computeAnnualReport(annEvs, { year: 2026, nowMs, locale: 'en' });
+  const rhythmSlide = ann.slides.find(s => s.id === 'coding_rhythm');
+  assert.equal(rhythmSlide?.data?.latest_night_time, '04:20');
+
+  // 22:00 peak hour should map to Evening Sprinter, not Night Architect (23:00-04:59)
+  const eveEvs = Array.from({ length: 6 }, (_, i) => makeSample({ timestamp: localTs(2026, 6, 1 + i, 22, 15) }));
+  const ann22 = computeAnnualReport(eveEvs, { year: 2026, nowMs, locale: 'en' });
+  const share22 = renderAnnualSummaryPosterSvg(ann22, { theme: 'dark' }).svg;
+  assert.match(share22, /Evening Sprinter/);
+  assert.doesNotMatch(share22, /Night Architect/);
+});
+
+test('E10: past-year AnnualReport preserves real generation timestamp in generated_at', () => {
+  const nowMs = Date.UTC(2026, 11, 9, 12, 0, 0);
+  const rep = computeAnnualReport([
+    makeSample({ timestamp: Math.floor(Date.UTC(2025, 5, 1, 10, 0, 0) / 1000) }),
+  ], { year: 2025, nowMs, locale: 'en' });
+  assert.equal(rep.generated_at, Math.floor(nowMs / 1000));
+});
+
+test('E11: computeEventCacheMetrics scales cache_read_saved_usd and cache_write_premium_usd consistently with lockedUsd', () => {
+  const zeroLocked = computeEventCacheMetrics(10_000, 2_000, 100_000, 0, { input: 3, output: 15, cached: 0.3 }, 0);
+  assert.equal(zeroLocked.cache_read_saved_usd, 0);
+  assert.equal(zeroLocked.cache_saved_usd, 0);
+  const halfLocked = computeEventCacheMetrics(0, 0, 1_000_000, 0, { input: 3, output: 15, cached: 0.3 }, 0.15);
+  assert.ok(Math.abs(halfLocked.cache_read_usd + halfLocked.cache_read_saved_usd - 1.5) < 1e-9);
+});
+
+test('E12: macOS InsightDetailSheet model_mix evolution slices suffix(16), respects has_other_trend_series, and avoids <100% inflation', () => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const swiftSrc = readFileSync(join(root, 'native/InsightDetailSheet.swift'), 'utf8');
+  assert.match(swiftSrc, /\.suffix\(16\)/);
+  assert.match(swiftSrc, /has_other_trend_series/);
+  assert.match(swiftSrc, /max\(100\.0,\s*tot\)/);
 });

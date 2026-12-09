@@ -1,6 +1,6 @@
 import { USAGE_DATA_DIRECTORY_NAMES, type UsageDataDirectoryName } from './application-target.js';
 import { lstat, readFile } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { homedir } from 'node:os';
@@ -185,6 +185,17 @@ export class UsageStatsManager {
     };
     expiresAt: number;
   }>();
+  private insightsSnapshotCache = new Map<string, {
+    report: InsightsReport & {
+      available_accounts?: AvailableAccountUsageOption[];
+      available_environments?: AvailableEnvironmentUsageOption[];
+    };
+    range: string;
+    accountId: string;
+    environmentId: string;
+    locale: string;
+    expiresAt: number;
+  }>();
   private insightsInFlight = new Map<string, Promise<InsightsReport & {
     available_accounts?: AvailableAccountUsageOption[];
     available_environments?: AvailableEnvironmentUsageOption[];
@@ -194,6 +205,18 @@ export class UsageStatsManager {
       available_accounts?: AvailableAccountUsageOption[];
       available_environments?: AvailableEnvironmentUsageOption[];
     };
+    expiresAt: number;
+  }>();
+  private annualSnapshotCache = new Map<string, {
+    report: AnnualReport & {
+      available_accounts?: AvailableAccountUsageOption[];
+      available_environments?: AvailableEnvironmentUsageOption[];
+    };
+    requestedYearKey: string;
+    resolvedYearKey: string;
+    accountId: string;
+    environmentId: string;
+    locale: string;
     expiresAt: number;
   }>();
   private annualReportInFlight = new Map<string, Promise<AnnualReport & {
@@ -1173,6 +1196,17 @@ export class UsageStatsManager {
         this.setLedgerEventInMap(event.event_key!, event);
       }
       this.loadedLedgerFileIdentity = await this.readCurrentLedgerFileIdentity();
+      // E02: Sync validated legacy JSON baseline & rate locks into SQLite for small/medium ledgers
+      // so read-only Insights & Annual Replay queries see pre-upgrade history without ever reading legacy JSON directly.
+      const legacyJsonPath = join(this.ledger.stateDir, 'usage-ledger.json');
+      if (existsSync(legacyJsonPath) || existsSync(this.rateLocksPath)) {
+        try {
+          await this.ledger.importLegacyBaseline();
+          this.loadedLedgerFileIdentity = await this.readCurrentLedgerFileIdentity();
+        } catch {
+          // Non-fatal: keep memory ledger available even if SQLite baseline sync hits transient lock
+        }
+      }
       try {
         const state = await this.ledger.ledgerState();
         this.loadedLedgerInstanceId = state.instanceId;
@@ -1196,8 +1230,8 @@ export class UsageStatsManager {
         this.usageLedgerLoaded = false;
       } else {
         this.loadedLedgerFileIdentity = await this.readCurrentLedgerFileIdentity();
-      try {
-        const state = await this.ledger.ledgerState();
+        try {
+          const state = await this.ledger.ledgerState();
         this.loadedLedgerInstanceId = state.instanceId;
         this.loadedLedgerMaxSeq = state.maxSeq;
         this.loadedLedgerRateRevision = state.rateRevision;
@@ -3509,7 +3543,147 @@ export class UsageStatsManager {
     const tzOffset = nowDate.getTimezoneOffset();
     const pricingRev = this.getPricingRevision(Math.floor(nowDate.getTime() / 1000));
     const catalogEpoch = getModelMappingEpoch();
-    return `${todayDate}|tz:${tzOffset}|seq:${this.loadedLedgerMaxSeq}|rr:${this.loadedLedgerRateRevision}|qr:${this.quotaSnapshotRevision}|ep:${catalogEpoch}|pr:${pricingRev}`;
+    const inst = this.loadedLedgerInstanceId || '';
+    return `${todayDate}|tz:${tzOffset}|inst:${inst}|seq:${this.loadedLedgerMaxSeq}|rr:${this.loadedLedgerRateRevision}|qr:${this.quotaSnapshotRevision}|ep:${catalogEpoch}|pr:${pricingRev}`;
+  }
+
+  private registerInsightsSnapshot(
+    report: InsightsReport & {
+      available_accounts?: AvailableAccountUsageOption[];
+      available_environments?: AvailableEnvironmentUsageOption[];
+    },
+    scope: { range: string; accountId: string; environmentId: string; locale: string },
+  ): InsightsReport & {
+    available_accounts?: AvailableAccountUsageOption[];
+    available_environments?: AvailableEnvironmentUsageOption[];
+  } {
+    const now = Date.now();
+    const ttlMs = 15 * 60_000;
+    const existingId = typeof report.snapshot_id === 'string' && report.snapshot_id ? report.snapshot_id : '';
+    if (existingId) {
+      const existing = this.insightsSnapshotCache.get(existingId);
+      if (existing && existing.expiresAt > now) {
+        existing.expiresAt = now + ttlMs;
+        return existing.report;
+      }
+    }
+    const snapshotId = `ins_${randomBytes(12).toString('hex')}`;
+    const stamped = { ...report, snapshot_id: snapshotId };
+    for (const [k, v] of this.insightsSnapshotCache.entries()) {
+      if (v.expiresAt <= now) this.insightsSnapshotCache.delete(k);
+    }
+    while (this.insightsSnapshotCache.size >= 16) {
+      const oldest = this.insightsSnapshotCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.insightsSnapshotCache.delete(oldest);
+    }
+    this.insightsSnapshotCache.set(snapshotId, {
+      report: stamped,
+      range: scope.range,
+      accountId: scope.accountId,
+      environmentId: scope.environmentId,
+      locale: scope.locale,
+      expiresAt: now + ttlMs,
+    });
+    return stamped;
+  }
+
+  private registerAnnualSnapshot(
+    report: AnnualReport & {
+      available_accounts?: AvailableAccountUsageOption[];
+      available_environments?: AvailableEnvironmentUsageOption[];
+    },
+    scope: { requestedYearKey: string; accountId: string; environmentId: string; locale: string },
+  ): AnnualReport & {
+    available_accounts?: AvailableAccountUsageOption[];
+    available_environments?: AvailableEnvironmentUsageOption[];
+  } {
+    const now = Date.now();
+    const ttlMs = 15 * 60_000;
+    const existingId = typeof report.snapshot_id === 'string' && report.snapshot_id ? report.snapshot_id : '';
+    if (existingId) {
+      const existing = this.annualSnapshotCache.get(existingId);
+      if (existing && existing.expiresAt > now) {
+        existing.expiresAt = now + ttlMs;
+        return existing.report;
+      }
+    }
+    const snapshotId = `ann_${randomBytes(12).toString('hex')}`;
+    const stamped = { ...report, snapshot_id: snapshotId };
+    const resolvedYearKey = stamped.is_all_time
+      ? 'all_time'
+      : stamped.is_rolling_365
+        ? 'rolling_365'
+        : String(stamped.year ?? '');
+    for (const [k, v] of this.annualSnapshotCache.entries()) {
+      if (v.expiresAt <= now) this.annualSnapshotCache.delete(k);
+    }
+    while (this.annualSnapshotCache.size >= 16) {
+      const oldest = this.annualSnapshotCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.annualSnapshotCache.delete(oldest);
+    }
+    this.annualSnapshotCache.set(snapshotId, {
+      report: stamped,
+      requestedYearKey: scope.requestedYearKey,
+      resolvedYearKey,
+      accountId: scope.accountId,
+      environmentId: scope.environmentId,
+      locale: scope.locale,
+      expiresAt: now + ttlMs,
+    });
+    return stamped;
+  }
+
+  resolveInsightsSnapshot(
+    snapshotId: string,
+    scope: { range: string; accountId: string; environmentId: string; locale?: string },
+  ): (InsightsReport & {
+    available_accounts?: AvailableAccountUsageOption[];
+    available_environments?: AvailableEnvironmentUsageOption[];
+  }) | null {
+    const entry = this.insightsSnapshotCache.get(snapshotId);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now()) {
+      this.insightsSnapshotCache.delete(snapshotId);
+      return null;
+    }
+    if (
+      entry.range !== scope.range ||
+      entry.accountId !== scope.accountId ||
+      entry.environmentId !== scope.environmentId ||
+      (scope.locale !== undefined && entry.locale !== scope.locale)
+    ) {
+      return null;
+    }
+    return entry.report;
+  }
+
+  resolveAnnualSnapshot(
+    snapshotId: string,
+    scope: { year?: AnnualReportQueryOptions['year']; accountId: string; environmentId: string; locale?: string },
+  ): (AnnualReport & {
+    available_accounts?: AvailableAccountUsageOption[];
+    available_environments?: AvailableEnvironmentUsageOption[];
+  }) | null {
+    const entry = this.annualSnapshotCache.get(snapshotId);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now()) {
+      this.annualSnapshotCache.delete(snapshotId);
+      return null;
+    }
+    const yearMatches = scope.year === undefined
+      ? (entry.requestedYearKey === '' || entry.resolvedYearKey === String(new Date().getFullYear()))
+      : (String(scope.year) === entry.resolvedYearKey || String(scope.year) === entry.requestedYearKey);
+    if (
+      !yearMatches ||
+      entry.accountId !== scope.accountId ||
+      entry.environmentId !== scope.environmentId ||
+      (scope.locale !== undefined && entry.locale !== scope.locale)
+    ) {
+      return null;
+    }
+    return entry.report;
   }
 
   async getInsightsSummary(
@@ -3529,7 +3703,12 @@ export class UsageStatsManager {
     if (cacheable) {
       const hit = this.insightsReportCache.get(cacheKey);
       if (hit && hit.expiresAt > Date.now()) {
-        return hit.data;
+        return this.registerInsightsSnapshot(hit.data, {
+          range: resolvedRange,
+          accountId: resolvedAccountId,
+          environmentId: resolvedEnvId,
+          locale: resolvedLocale,
+        });
       }
       const inFlight = this.insightsInFlight.get(cacheKey);
       if (inFlight) {
@@ -3554,7 +3733,10 @@ export class UsageStatsManager {
         }
       }
       await this.ledgerSaveQueue.catch(() => {});
+      // D04: Lock context AFTER save queue drains and BEFORE dispatching worker query so stale results never poison newer keys
+      const preQueryContextKey = this.buildInsightsCacheContextKey();
       const postScanEmail = options.accountEmail || this.resolveAccountEmailForFilter(resolvedAccountId);
+      const preQueryKey = `${resolvedRange}|${resolvedAccountId}|${postScanEmail ?? ''}|${resolvedEnvId}|${resolvedLocale}|${preQueryContextKey}`;
       const report = await this.ledger.queryInsights({
         range: resolvedRange,
         accountId: resolvedAccountId,
@@ -3563,18 +3745,22 @@ export class UsageStatsManager {
         nowMs: options.nowMs,
         locale: resolvedLocale,
       });
-      const result = {
-        ...report,
-        ...(availableAccounts ? { available_accounts: availableAccounts } : {}),
-        ...(availableEnvironments ? { available_environments: availableEnvironments } : {}),
-      };
-      if (cacheable) {
-        const postKey = `${resolvedRange}|${resolvedAccountId}|${postScanEmail ?? ''}|${resolvedEnvId}|${resolvedLocale}|${this.buildInsightsCacheContextKey()}`;
+      const result = this.registerInsightsSnapshot(
+        {
+          ...report,
+          ...(availableAccounts ? { available_accounts: availableAccounts } : {}),
+          ...(availableEnvironments ? { available_environments: availableEnvironments } : {}),
+        },
+        {
+          range: resolvedRange,
+          accountId: resolvedAccountId,
+          environmentId: resolvedEnvId,
+          locale: resolvedLocale,
+        },
+      );
+      if (cacheable && this.buildInsightsCacheContextKey() === preQueryContextKey) {
         if (this.insightsReportCache.size > 24) this.insightsReportCache.clear();
-        this.insightsReportCache.set(postKey, { data: result, expiresAt: Date.now() + 45_000 });
-        if (postKey !== cacheKey) {
-          this.insightsReportCache.set(cacheKey, { data: result, expiresAt: Date.now() + 45_000 });
-        }
+        this.insightsReportCache.set(preQueryKey, { data: result, expiresAt: Date.now() + 45_000 });
       }
       return result;
     };
@@ -3603,11 +3789,17 @@ export class UsageStatsManager {
     const resolvedEmail = options.accountEmail || this.resolveAccountEmailForFilter(resolvedAccountId);
     const cacheable = options.force !== true && options.nowMs === undefined;
     const contextKey = this.buildInsightsCacheContextKey();
-    const cacheKey = `${String(options.year ?? '')}|${resolvedAccountId}|${resolvedEmail ?? ''}|${resolvedEnvId}|${resolvedLocale}|${contextKey}`;
+    const requestedYearKey = String(options.year ?? '');
+    const cacheKey = `${requestedYearKey}|${resolvedAccountId}|${resolvedEmail ?? ''}|${resolvedEnvId}|${resolvedLocale}|${contextKey}`;
     if (cacheable) {
       const hit = this.annualReportCache.get(cacheKey);
       if (hit && hit.expiresAt > Date.now()) {
-        return hit.data;
+        return this.registerAnnualSnapshot(hit.data, {
+          requestedYearKey,
+          accountId: resolvedAccountId,
+          environmentId: resolvedEnvId,
+          locale: resolvedLocale,
+        });
       }
       const inFlight = this.annualReportInFlight.get(cacheKey);
       if (inFlight) {
@@ -3632,7 +3824,9 @@ export class UsageStatsManager {
         }
       }
       await this.ledgerSaveQueue.catch(() => {});
+      const preQueryContextKey = this.buildInsightsCacheContextKey();
       const postScanEmail = options.accountEmail || this.resolveAccountEmailForFilter(resolvedAccountId);
+      const preQueryKey = `${requestedYearKey}|${resolvedAccountId}|${postScanEmail ?? ''}|${resolvedEnvId}|${resolvedLocale}|${preQueryContextKey}`;
       const report = await this.ledger.queryAnnualReport({
         year: options.year,
         accountId: resolvedAccountId,
@@ -3641,18 +3835,22 @@ export class UsageStatsManager {
         nowMs: options.nowMs,
         locale: resolvedLocale,
       });
-      const result = {
-        ...report,
-        ...(availableAccounts ? { available_accounts: availableAccounts } : {}),
-        ...(availableEnvironments ? { available_environments: availableEnvironments } : {}),
-      };
-      if (cacheable) {
-        const postKey = `${String(options.year ?? '')}|${resolvedAccountId}|${postScanEmail ?? ''}|${resolvedEnvId}|${resolvedLocale}|${this.buildInsightsCacheContextKey()}`;
+      const result = this.registerAnnualSnapshot(
+        {
+          ...report,
+          ...(availableAccounts ? { available_accounts: availableAccounts } : {}),
+          ...(availableEnvironments ? { available_environments: availableEnvironments } : {}),
+        },
+        {
+          requestedYearKey,
+          accountId: resolvedAccountId,
+          environmentId: resolvedEnvId,
+          locale: resolvedLocale,
+        },
+      );
+      if (cacheable && this.buildInsightsCacheContextKey() === preQueryContextKey) {
         if (this.annualReportCache.size > 16) this.annualReportCache.clear();
-        this.annualReportCache.set(postKey, { data: result, expiresAt: Date.now() + 45_000 });
-        if (postKey !== cacheKey) {
-          this.annualReportCache.set(cacheKey, { data: result, expiresAt: Date.now() + 45_000 });
-        }
+        this.annualReportCache.set(preQueryKey, { data: result, expiresAt: Date.now() + 45_000 });
       }
       return result;
     };

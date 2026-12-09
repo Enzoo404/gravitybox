@@ -230,7 +230,7 @@ export class UsageLedger {
         };
         const next = this.workerQueue.catch(() => {}).then(execute);
         this.workerQueue = next.catch(() => {});
-        if (operation === 'aggregate' || operation === 'save') {
+        if (operation === 'aggregate' || operation === 'save' || operation === 'import-legacy-baseline') {
             this.backfillPending = true;
             this.backfillFailureCount = 0;
             this.backfillRetryDelayMs = 300;
@@ -278,7 +278,7 @@ export class UsageLedger {
                 return;
             }
             const id = randomUUID();
-            const timeoutMs = ['save', 'aggregate', 'revalue', 'purge-forked-clones', 'query-insights', 'query-annual-report'].includes(operation) ? 90000 : 30000;
+            const timeoutMs = ['save', 'aggregate', 'revalue', 'purge-forked-clones', 'query-insights', 'query-annual-report', 'import-legacy-baseline'].includes(operation) ? 90000 : 30000;
             const timer = setTimeout(() => {
                 if (this.inflight?.id === id) {
                     this.destroyWorker(new Error(bt('ledger.err.timeout')));
@@ -337,6 +337,16 @@ export class UsageLedger {
     aggregate(options: AggregateOptions): Promise<TokenUsageSummary & {
         ledger_snapshot: LedgerSnapshot;
     }> { return this.request('aggregate', undefined, options); }
+    importLegacyBaseline(): Promise<{
+        imported: boolean;
+        ledgerState: {
+            exists: boolean;
+            instanceId: string | null;
+            maxSeq: number;
+            rateRevision: number;
+            eventsCount: number;
+        } | null;
+    }> { return this.request('import-legacy-baseline'); }
     backfillEventIndexStep(options?: { batchSize?: number; timeBudgetMs?: number }): Promise<{
         done: boolean;
         processed: number;

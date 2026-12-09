@@ -211,6 +211,50 @@ export function safeRollback(db: DatabaseSync): void {
     }
 }
 
+export function isValidRateLockPrice(
+    price: unknown,
+    cacheWriteTokens = 0,
+    promptTokens = 0,
+): price is ApiPricing {
+    if (!price || typeof price !== 'object' || Array.isArray(price)) return false;
+    const p = price as Record<string, unknown>;
+    if (
+        typeof p.input !== 'number' || !Number.isFinite(p.input) || p.input < 0 ||
+        typeof p.output !== 'number' || !Number.isFinite(p.output) || p.output < 0 ||
+        typeof p.cached !== 'number' || !Number.isFinite(p.cached) || p.cached < 0
+    ) {
+        return false;
+    }
+    if (p.cacheWrite !== undefined && (typeof p.cacheWrite !== 'number' || !Number.isFinite(p.cacheWrite) || p.cacheWrite < 0)) {
+        return false;
+    }
+    if (p.contextTiers !== undefined) {
+        if (!Array.isArray(p.contextTiers)) return false;
+        for (const tier of p.contextTiers) {
+            if (!tier || typeof tier !== 'object' || Array.isArray(tier)) return false;
+            const t = tier as Record<string, unknown>;
+            if (
+                typeof t.thresholdTokens !== 'number' || !Number.isFinite(t.thresholdTokens) || t.thresholdTokens <= 0 ||
+                typeof t.input !== 'number' || !Number.isFinite(t.input) || t.input < 0 ||
+                typeof t.output !== 'number' || !Number.isFinite(t.output) || t.output < 0 ||
+                typeof t.cached !== 'number' || !Number.isFinite(t.cached) || t.cached < 0
+            ) {
+                return false;
+            }
+            if (t.cacheWrite !== undefined && (typeof t.cacheWrite !== 'number' || !Number.isFinite(t.cacheWrite) || t.cacheWrite < 0)) {
+                return false;
+            }
+        }
+    }
+    if (cacheWriteTokens > 0) {
+        const eff = resolveContextTierPricing(price as ApiPricing, promptTokens);
+        if (typeof eff.cacheWrite !== 'number' || !Number.isFinite(eff.cacheWrite) || eff.cacheWrite < 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 export function isUnpricedZeroSentinel(price: ApiPricing | null | undefined): boolean {
     return Boolean(
         price &&
@@ -479,6 +523,8 @@ export function ensureEventIndexSchema(db: DatabaseSync): void {
         "CREATE INDEX IF NOT EXISTS event_index_time ON event_index(timestamp, last_seq, event_key);",
         "CREATE INDEX IF NOT EXISTS event_index_env_time ON event_index(env_id, timestamp);",
         "CREATE INDEX IF NOT EXISTS event_index_acc_time ON event_index(account_id, timestamp);",
+        "CREATE INDEX IF NOT EXISTS event_index_synth_acc_time ON event_index(is_synthetic, account_id, timestamp);",
+        "CREATE INDEX IF NOT EXISTS event_index_synth_email_time ON event_index(is_synthetic, account_email_lower, timestamp);",
         "CREATE INDEX IF NOT EXISTS event_index_synth_time ON event_index(is_synthetic, timestamp);",
     ].join('\n'));
     const existingCols = new Set(
@@ -496,6 +542,89 @@ export function ensureEventIndexSchema(db: DatabaseSync): void {
     if (!existingCols.has('account_type')) {
         db.exec("ALTER TABLE event_index ADD COLUMN account_type TEXT NOT NULL DEFAULT 'unknown';");
     }
+}
+
+export interface EventIndexFilter {
+    accountId?: string;
+    accountEmail?: string;
+    environmentId?: string;
+}
+
+export function buildEventIndexFilterWhere(
+    filter: EventIndexFilter,
+    aliasPrefix = '',
+): { clauses: string[]; params: Array<string | number> } {
+    const p = aliasPrefix ? `${aliasPrefix}.` : '';
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    const accId = (filter.accountId ?? 'all').trim() || 'all';
+    const accEmail = (filter.accountEmail ?? '').trim().toLowerCase();
+    if (accId === 'unattributed') {
+        clauses.push(`${p}account_id = '' AND ${p}account_email_lower = ''`);
+    } else if (accId !== 'all' || accEmail) {
+        const targetEmail = accEmail || (accId.includes('@') ? accId.toLowerCase() : '');
+        if (accId !== 'all' && targetEmail) {
+            clauses.push(`(${p}account_id = ? OR ${p}account_email_lower = ?)`);
+            params.push(accId, targetEmail);
+        } else if (targetEmail) {
+            clauses.push(`${p}account_email_lower = ?`);
+            params.push(targetEmail);
+        } else if (accId !== 'all') {
+            clauses.push(`${p}account_id = ?`);
+            params.push(accId);
+        }
+    }
+    const envId = (filter.environmentId ?? 'all').trim() || 'all';
+    if (envId === 'local') {
+        clauses.push(`${p}env_kind = 'local'`);
+    } else if (envId === 'ssh') {
+        clauses.push(`${p}env_kind = 'ssh'`);
+    } else if (envId !== 'all') {
+        clauses.push(`${p}env_id = ?`);
+        params.push(envId);
+    }
+    return { clauses, params };
+}
+
+export function buildInsightEventIndexSelectQuery(options: {
+    hasRateLocks: boolean;
+    startSec?: number | null;
+    endExclusiveSec?: number | null;
+    filter?: EventIndexFilter;
+}): { sql: string; params: Array<string | number> } {
+    const whereParts = ['ei.is_synthetic = 0'];
+    const params: Array<string | number> = [];
+    if (typeof options.startSec === 'number' && Number.isFinite(options.startSec) && options.startSec > 0) {
+        whereParts.push('ei.timestamp >= ?');
+        params.push(Math.floor(options.startSec));
+    }
+    if (typeof options.endExclusiveSec === 'number' && Number.isFinite(options.endExclusiveSec) && options.endExclusiveSec > 0) {
+        whereParts.push('ei.timestamp < ?');
+        params.push(Math.floor(options.endExclusiveSec));
+    }
+    if (options.filter) {
+        const filt = buildEventIndexFilterWhere(options.filter, 'ei');
+        whereParts.push(...filt.clauses);
+        params.push(...filt.params);
+    }
+    const whereSql = `WHERE ${whereParts.join(' AND ')}`;
+    const sql = options.hasRateLocks
+        ? `SELECT ei.timestamp, ei.account_id, ei.account_email_lower, ei.env_kind, ei.env_id, ei.model, ei.thinking_effort,
+                  ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
+                  ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
+                  ei.trajectory_id, ei.generation_index, ei.execution, ei.account_type,
+                  rl.usd AS lock_usd, rl.unit_price AS lock_unit_price
+           FROM event_index ei
+           LEFT JOIN rate_locks rl ON rl.event_key = ei.event_key
+           ${whereSql}`
+        : `SELECT ei.timestamp, ei.account_id, ei.account_email_lower, ei.env_kind, ei.env_id, ei.model, ei.thinking_effort,
+                  ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
+                  ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
+                  ei.trajectory_id, ei.generation_index, ei.execution, ei.account_type,
+                  NULL AS lock_usd, NULL AS lock_unit_price
+           FROM event_index ei
+           ${whereSql}`;
+    return { sql, params };
 }
 
 export function extractEventIndexTuple(event: LedgerEvent, lastSeq = 0) {

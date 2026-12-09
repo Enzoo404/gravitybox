@@ -844,11 +844,39 @@ final class InsightTileCardView: DesignCardBox {
             if status == "ready",
                let series = data["series"] as? [[String: Any]],
                let primary = series.first,
-               let pts = primary["points"] as? [[String: Any]], pts.count >= 2 {
-                let vals = pts.map { doubleVal($0, "implied_full_usd") }
-                var rough = Set<Int>()
-                for (idx, pt) in pts.enumerated() where (pt["is_rough"] as? Bool) == true { rough.insert(idx) }
-                visualView.mode = .smoothCurve(values: vals, tint: Design.GlassIconTone.blue.color, roughIndices: rough)
+               let pts = primary["points"] as? [[String: Any]], !pts.isEmpty {
+                // E08: Filter null and severely partial (<50% priced) USD points; fall back to implied_full_tokens when unpriced
+                let validUsdPts: [(Double, Bool)] = pts.compactMap { pt in
+                    guard let n = pt["implied_full_usd"] as? NSNumber else { return nil }
+                    let isPartial = (pt["is_partial_pricing"] as? Bool) == true
+                    let pricedPct = doubleVal(pt, "priced_token_pct")
+                    if isPartial && pricedPct < 50.0 { return nil }
+                    let isRough = (pt["is_rough"] as? Bool) == true || isPartial
+                    return (n.doubleValue, isRough)
+                }
+                if validUsdPts.count >= 2 {
+                    let vals = validUsdPts.map(\.0)
+                    var rough = Set<Int>()
+                    for (idx, item) in validUsdPts.enumerated() where item.1 { rough.insert(idx) }
+                    visualView.mode = .smoothCurve(values: vals, tint: Design.GlassIconTone.blue.color, roughIndices: rough)
+                } else {
+                    let validTokPts: [(Double, Bool)] = pts.compactMap { pt in
+                        let tok = doubleVal(pt, "implied_full_tokens")
+                        guard tok > 0 else { return nil }
+                        return (tok, (pt["is_rough"] as? Bool) == true)
+                    }
+                    if validTokPts.count >= 2 {
+                        let vals = validTokPts.map(\.0)
+                        var rough = Set<Int>()
+                        for (idx, item) in validTokPts.enumerated() where item.1 { rough.insert(idx) }
+                        visualView.mode = .smoothCurve(values: vals, tint: Design.GlassIconTone.blue.color, roughIndices: rough)
+                    } else {
+                        let spark = ((card["sparkline"] as? [NSNumber]) ?? []).map(\.doubleValue).filter { $0 > 0 }
+                        visualView.mode = spark.count >= 2
+                            ? .smoothCurve(values: spark, tint: Design.GlassIconTone.blue.color, roughIndices: [])
+                            : .empty
+                    }
+                }
             } else {
                 let valid = intVal(data, "valid_cycle_count")
                 visualView.mode = .samplingProgress(current: valid, target: 2, tint: Design.GlassIconTone.amber.color)
@@ -1461,12 +1489,20 @@ final class InsightsPage: NSObject {
     private var tileCards: [String: InsightTileCardView] = [:]
     private var currentGroups: [CardGroupSpec] = []
 
+    private struct CommittedInsightsScope: Equatable {
+        let range: String
+        let accountId: String
+        let environmentId: String
+        let snapshotId: String?
+    }
+
     var selectedRangeIndex: Int
     var selectedAccountId: String
     var selectedEnvironmentId: String
     private var availableAccounts: [[String: Any]] = []
     private var availableEnvironments: [[String: Any]] = []
     private var latestReport: [String: Any]?
+    private var committedScope: CommittedInsightsScope?
     private var lastFetchedAt: Date = .distantPast
     private(set) var loading = false
     private var fetchGeneration = 0
@@ -1826,8 +1862,8 @@ final class InsightsPage: NSObject {
         return Self.ranges[idx]
     }
 
-    private var currentRangeLabel: String {
-        switch currentRangeKey {
+    private func rangeLabel(for rangeKey: String) -> String {
+        switch rangeKey {
         case "30d": return L10n.t("insights.ui.range.30d", fallback: "30 天")
         case "365d": return L10n.t("insights.ui.range.365d", fallback: "1 年")
         case "all": return L10n.t("insights.ui.range.all", fallback: "全部")
@@ -1835,30 +1871,46 @@ final class InsightsPage: NSObject {
         }
     }
 
-    func sanitizedFilterScopeLabel(includeRange: Bool) -> String? {
+    private var currentRangeLabel: String {
+        rangeLabel(for: currentRangeKey)
+    }
+
+    func sanitizedFilterScopeLabel(
+        includeRange: Bool,
+        rangeKey: String? = nil,
+        accountId: String? = nil,
+        environmentId: String? = nil
+    ) -> String? {
+        let resolvedRange = rangeKey ?? currentRangeKey
+        let resolvedAccount = accountId ?? selectedAccountId
+        let resolvedEnv = environmentId ?? selectedEnvironmentId
         var parts: [String] = []
         if includeRange {
-            parts.append(currentRangeLabel)
+            parts.append(rangeLabel(for: resolvedRange))
         }
-        if selectedAccountId != "all" {
-            if let acc = availableAccounts.first(where: { ($0["id"] as? String) == selectedAccountId }) {
-                let rawLabel = (acc["email"] as? String) ?? (acc["label"] as? String) ?? selectedAccountId
+        if resolvedAccount != "all" {
+            if let acc = availableAccounts.first(where: { ($0["id"] as? String) == resolvedAccount }) {
+                let rawLabel = (acc["email"] as? String) ?? (acc["label"] as? String) ?? resolvedAccount
                 let display = AccountIdentity.displayName(
                     name: acc["name"] as? String,
                     email: rawLabel,
                     masked: AccountIdentity.isPrivacyMaskEnabled
                 )
                 parts.append(display)
-            } else if let selectedTitle = accountPopup.selectedItem?.title, !selectedTitle.isEmpty {
+            } else if let item = accountPopup.itemArray.first(where: { ($0.representedObject as? String) == resolvedAccount }), !item.title.isEmpty {
+                parts.append(item.title)
+            } else if resolvedAccount == selectedAccountId, let selectedTitle = accountPopup.selectedItem?.title, !selectedTitle.isEmpty {
                 parts.append(selectedTitle)
             }
         }
-        if selectedEnvironmentId != "all" {
-            if selectedEnvironmentId == "local" {
+        if resolvedEnv != "all" {
+            if resolvedEnv == "local" {
                 parts.append(L10n.t("ssh.scope.local", fallback: "本机"))
-            } else if selectedEnvironmentId == "ssh" {
+            } else if resolvedEnv == "ssh" {
                 parts.append(L10n.t("insights.ui.env.ssh_only", fallback: "仅 SSH 远端"))
-            } else if let selectedTitle = envPopup.selectedItem?.title, !selectedTitle.isEmpty {
+            } else if let item = envPopup.itemArray.first(where: { ($0.representedObject as? String) == resolvedEnv }), !item.title.isEmpty {
+                parts.append(item.title)
+            } else if resolvedEnv == selectedEnvironmentId, let selectedTitle = envPopup.selectedItem?.title, !selectedTitle.isEmpty {
                 parts.append(selectedTitle)
             }
         }
@@ -1907,7 +1959,8 @@ final class InsightsPage: NSObject {
             }
             existing.dismissSheet()
         }
-        let meta = latestReport?["meta"] as? [String: Any]
+        let scopeMatchesCurrent = committedScope?.accountId == selectedAccountId && committedScope?.environmentId == selectedEnvironmentId
+        let meta = scopeMatchesCurrent ? (latestReport?["meta"] as? [String: Any]) : nil
         let availableYears = (meta?["available_years"] as? [NSNumber])?.map(\.intValue) ?? []
         let initialYear: Int? = isSeasonalWindow() ? seasonalReportYear : availableYears.first
         let sheet = AnnualReportSheetController(
@@ -1925,17 +1978,25 @@ final class InsightsPage: NSObject {
 
     func openCardDetail(_ cardId: String) {
         guard let parentWindow = app.window, parentWindow.activeSheetWindow == nil else { return }
+        // D03: Strictly bind detail card, scope label, and export params to the committed scope of latestReport
         guard let report = latestReport,
+              let scope = committedScope,
               let cards = report["cards"] as? [String: Any],
               let card = cards[cardId] as? [String: Any] else { return }
         let sheet = InsightDetailSheetController(
             app: app,
             cardId: cardId,
             card: card,
-            range: currentRangeKey,
-            accountId: selectedAccountId,
-            environmentId: selectedEnvironmentId,
-            scopeLabel: sanitizedFilterScopeLabel(includeRange: true)
+            range: scope.range,
+            accountId: scope.accountId,
+            environmentId: scope.environmentId,
+            scopeLabel: sanitizedFilterScopeLabel(
+                includeRange: true,
+                rangeKey: scope.range,
+                accountId: scope.accountId,
+                environmentId: scope.environmentId
+            ),
+            snapshotId: scope.snapshotId
         )
         detailSheet = sheet
         sheet.onDismiss = { [weak self] in self?.detailSheet = nil }
@@ -1961,11 +2022,14 @@ final class InsightsPage: NSObject {
         refreshButton.setBusy(true, available: true)
         errorBannerBox.isHidden = true
 
+        let reqRange = currentRangeKey
+        let reqAccountId = selectedAccountId
+        let reqEnvironmentId = selectedEnvironmentId
         let payload: [String: Any] = [
             "command": "insights_summary",
-            "range": currentRangeKey,
-            "accountId": selectedAccountId,
-            "environmentId": selectedEnvironmentId,
+            "range": reqRange,
+            "accountId": reqAccountId,
+            "environmentId": reqEnvironmentId,
             "force": force
         ]
         app.bridge.send(payload) { [weak self] result in
@@ -1983,6 +2047,12 @@ final class InsightsPage: NSObject {
                     }
                     self.lastFetchedAt = Date()
                     self.latestReport = report
+                    self.committedScope = CommittedInsightsScope(
+                        range: reqRange,
+                        accountId: reqAccountId,
+                        environmentId: reqEnvironmentId,
+                        snapshotId: report["snapshot_id"] as? String
+                    )
                     self.errorBannerBox.isHidden = true
                     self.applyReport(report)
                 case .failure(let error):

@@ -1,11 +1,13 @@
 import { getActiveLocale, translate } from './i18n.js';
-import { getFriendlyModelDisplayName } from './model-catalog.js';
 import {
   InsightsAccumulator,
+  allocateClosedCents,
   matchesInsightAccountFilter,
   matchesInsightEnvironmentFilter,
   normalizeInsightBaseModel,
   resolveScopedSessionKey,
+  sanitizePublicModelDisplayName,
+  sanitizePublicModelId,
   type CodingMomentRecord,
   type CodingRhythmCardData,
   type ComputeCostBreakdown,
@@ -182,6 +184,7 @@ export interface AnnualReportSlide<TData = Record<string, unknown>> {
 }
 
 export interface AnnualReport {
+  snapshot_id?: string;
   period_label: string;
   year: number | null;
   is_rolling_365: boolean;
@@ -243,11 +246,6 @@ function round1(v: number): number {
   return Object.is(r, -0) ? 0 : r;
 }
 
-function round2(v: number): number {
-  const r = Math.round(v * 100) / 100;
-  return Object.is(r, -0) ? 0 : r;
-}
-
 function formatCompactTokens(tokens: number): string {
   if (tokens >= 1_000_000_000) return `${(tokens / 1_000_000_000).toFixed(2)}B`;
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(2)}M`;
@@ -282,7 +280,7 @@ function formatUsd(usd: number): string {
 }
 
 function resolveDisplayModelName(baseModel: string): string {
-  return getFriendlyModelDisplayName(baseModel) || baseModel;
+  return sanitizePublicModelDisplayName(baseModel);
 }
 
 const EN_MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
@@ -396,6 +394,62 @@ export function resolveAnnualReportBounds(
   };
 }
 
+/**
+ * D07: 同口径去年同比区间解析。
+ * - 已结束的历史自然年：与去年整年比较 `[prevYear-01-01, year-01-01)`。
+ * - 进行中的当前自然年：按本地日历分量映射到去年同一时刻（含闰日 2/29 → 2/28 收口），避免 YTD 与去年整年直接相除。
+ * - 滚动 365 天与全历史返回 null。
+ */
+export function resolveAnnualPrevYearBounds(
+  bounds: ReturnType<typeof resolveAnnualReportBounds>,
+  nowMs: number,
+): { year: number; startSec: number; endExclusiveSec: number } | null {
+  if (bounds.isAllTime || bounds.isRolling365 || bounds.year === null) return null;
+  const prevYear = bounds.year - 1;
+  const prevStartSec = Math.floor(new Date(prevYear, 0, 1, 0, 0, 0, 0).getTime() / 1000);
+  const asOfSec = Math.floor(nowMs / 1000);
+  const asOfExclusiveSec = asOfSec + 1;
+
+  // Completed past calendar year (now is at or past the target year's exclusive end)
+  if (asOfExclusiveSec >= bounds.endExclusiveSec) {
+    return {
+      year: prevYear,
+      startSec: prevStartSec,
+      endExclusiveSec: bounds.startSec,
+    };
+  }
+  // Future year (target year hasn't started yet)
+  if (asOfExclusiveSec <= bounds.startSec) {
+    return null;
+  }
+
+  // In-progress calendar year: map local calendar components of asOfSec into prevYear
+  const nowSecDate = new Date(asOfSec * 1000);
+  const month = nowSecDate.getMonth();
+  const day = nowSecDate.getDate();
+  const maxDayInPrevMonth = new Date(prevYear, month + 1, 0).getDate();
+  const clampedDay = Math.min(day, maxDayInPrevMonth);
+  const mappedDate = new Date(
+    prevYear,
+    month,
+    clampedDay,
+    nowSecDate.getHours(),
+    nowSecDate.getMinutes(),
+    nowSecDate.getSeconds(),
+    0,
+  );
+  const prevEndExclusiveSec = Math.min(
+    bounds.startSec,
+    Math.floor(mappedDate.getTime() / 1000) + 1,
+  );
+  if (prevEndExclusiveSec <= prevStartSec) return null;
+  return {
+    year: prevYear,
+    startSec: prevStartSec,
+    endExclusiveSec: prevEndExclusiveSec,
+  };
+}
+
 interface MonthlyAccumulatorRow {
   month: string;
   tokens: number;
@@ -416,6 +470,7 @@ interface MonthlyAccumulatorRow {
 export class AnnualReportAccumulator {
   private readonly locale: InsightsLocale;
   private readonly nowMs: number;
+  private readonly asOfExclusiveSec: number;
   private readonly bounds: ReturnType<typeof resolveAnnualReportBounds>;
   private readonly effectiveEndExclusiveSec: number;
   private readonly filterAccountId: string;
@@ -425,7 +480,18 @@ export class AnnualReportAccumulator {
   private readonly monthlyTokens = new Map<string, MonthlyAccumulatorRow>();
   private readonly dailyActivityMap = new Map<string, { tokens: number; requests: number }>();
   private readonly byWeekdayRequests = new Array<number>(7).fill(0);
-  private readonly sessionCurves = new Map<string, { turns: number; tokens: number; steps: Array<{ ts: number; tok: number }> }>();
+  private readonly sessionCurves = new Map<string, {
+    key: string;
+    accountId: string;
+    emailLower: string;
+    envScope: string;
+    baseKey: string;
+    turns: number;
+    tokens: number;
+    bucketSec: number;
+    buckets: Map<number, number>;
+  }>();
+  private readonly emailToAccountIds = new Map<string, Set<string>>();
   private readonly prevYearBounds: { year: number; startSec: number; endExclusiveSec: number } | null;
   private preloadedPrevYear: AnnualReportPrevYearSummary | null = null;
   private prevYearTokens = 0;
@@ -440,17 +506,12 @@ export class AnnualReportAccumulator {
     this.nowMs = typeof options.nowMs === 'number' && Number.isFinite(options.nowMs) && options.nowMs > 0
       ? options.nowMs
       : Date.now();
+    this.asOfExclusiveSec = Math.floor(this.nowMs / 1000) + 1;
     this.bounds = resolveAnnualReportBounds(options.year, this.nowMs);
     this.filterAccountId = (options.accountId ?? 'all').trim() || 'all';
     this.filterAccountEmailLower = (options.accountEmail ?? '').trim().toLowerCase();
     this.filterEnvId = (options.environmentId ?? 'all').trim() || 'all';
-    this.prevYearBounds = !this.bounds.isAllTime && !this.bounds.isRolling365 && this.bounds.year !== null
-      ? {
-          year: this.bounds.year - 1,
-          startSec: Math.floor(new Date(this.bounds.year - 1, 0, 1, 0, 0, 0, 0).getTime() / 1000),
-          endExclusiveSec: this.bounds.startSec,
-        }
-      : null;
+    this.prevYearBounds = resolveAnnualPrevYearBounds(this.bounds, this.nowMs);
 
     if (preloadedMeta?.availableYears) {
       for (const y of preloadedMeta.availableYears) {
@@ -465,11 +526,7 @@ export class AnnualReportAccumulator {
     }
 
     const innerNowMs = Math.min(this.nowMs, this.bounds.endExclusiveSec * 1000 - 1);
-    const innerNowDate = new Date(innerNowMs);
-    const endOfInnerTodaySec = Math.floor(
-      new Date(innerNowDate.getFullYear(), innerNowDate.getMonth(), innerNowDate.getDate() + 1, 0, 0, 0, 0).getTime() / 1000,
-    );
-    this.effectiveEndExclusiveSec = Math.min(this.bounds.endExclusiveSec, endOfInnerTodaySec);
+    this.effectiveEndExclusiveSec = Math.min(this.bounds.endExclusiveSec, this.asOfExclusiveSec);
 
     this.inner = new InsightsAccumulator(
       {
@@ -485,7 +542,7 @@ export class AnnualReportAccumulator {
   }
 
   public addEvent(ev: InsightEventSample): void {
-    if (!Number.isFinite(ev.timestamp) || ev.timestamp <= 0) return;
+    if (!Number.isFinite(ev.timestamp) || ev.timestamp <= 0 || ev.timestamp >= this.asOfExclusiveSec) return;
 
     // P0 Fix: Apply account & environment filters BEFORE collecting allYears, firstEverTimestampSec, or monthlyTokens!
     if (!matchesInsightAccountFilter(ev.account_id, ev.account_email_lower, this.filterAccountId, this.filterAccountEmailLower)) {
@@ -514,7 +571,14 @@ export class AnnualReportAccumulator {
       const pm = normalizeInsightBaseModel(ev.model);
       this.prevYearModelTokens.set(pm, (this.prevYearModelTokens.get(pm) ?? 0) + ev.total_tokens);
     }
-    if (ev.timestamp < this.bounds.startSec || ev.timestamp >= this.effectiveEndExclusiveSec) return;
+    if (ev.timestamp < this.bounds.startSec) {
+      // E09: Seed Dec 31 22:00-23:59 hour bitmask for Jan 1 04:00-04:59 late-night continuity
+      if (this.bounds.startSec > 0 && ev.timestamp >= this.bounds.startSec - 7200) {
+        this.inner.seedPriorNightHourMask(ev.timestamp);
+      }
+      return;
+    }
+    if (ev.timestamp >= this.effectiveEndExclusiveSec) return;
 
     this.inner.addEvent(ev);
 
@@ -530,18 +594,50 @@ export class AnnualReportAccumulator {
     const weekdayMon0 = (d.getDay() + 6) % 7;
     this.byWeekdayRequests[weekdayMon0]! += 1;
 
-    // 真实会话步级累积追踪（使用与洞察一致的账号+环境作用域会话键，上限 2048 步）
+    // D16+D17: Scoped session curve with permutation-invariant power-of-2 timestamp bucketing (<= 2048 buckets)
+    const evAccId = (ev.account_id || '').trim();
+    const evEmailLower = (ev.account_email_lower || '').trim().toLowerCase();
+    if (evAccId && evEmailLower) {
+      let ids = this.emailToAccountIds.get(evEmailLower);
+      if (!ids) {
+        ids = new Set();
+        this.emailToAccountIds.set(evEmailLower, ids);
+      }
+      ids.add(evAccId);
+    }
     const sKey = resolveScopedSessionKey(ev);
     if (sKey) {
       let sEntry = this.sessionCurves.get(sKey);
       if (!sEntry) {
-        sEntry = { turns: 0, tokens: 0, steps: [] };
+        const firstNul = sKey.indexOf('\0');
+        const secondNul = firstNul >= 0 ? sKey.indexOf('\0', firstNul + 1) : -1;
+        const envScope = firstNul >= 0 && secondNul > firstNul ? sKey.slice(firstNul + 1, secondNul) : 'local';
+        const baseKey = secondNul >= 0 ? sKey.slice(secondNul + 1) : sKey;
+        sEntry = {
+          key: sKey,
+          accountId: evAccId,
+          emailLower: evEmailLower,
+          envScope,
+          baseKey,
+          turns: 0,
+          tokens: 0,
+          bucketSec: 1,
+          buckets: new Map(),
+        };
         this.sessionCurves.set(sKey, sEntry);
       }
       sEntry.turns += 1;
       sEntry.tokens += ev.total_tokens;
-      if (sEntry.steps.length < 2048) {
-        sEntry.steps.push({ ts: ev.timestamp, tok: ev.total_tokens });
+      const bKey = Math.floor(ev.timestamp / sEntry.bucketSec) * sEntry.bucketSec;
+      sEntry.buckets.set(bKey, (sEntry.buckets.get(bKey) ?? 0) + Math.max(0, ev.total_tokens));
+      while (sEntry.buckets.size > 2048) {
+        sEntry.bucketSec *= 2;
+        const nextBuckets = new Map<number, number>();
+        for (const [k, v] of sEntry.buckets.entries()) {
+          const nk = Math.floor(k / sEntry.bucketSec) * sEntry.bucketSec;
+          nextBuckets.set(nk, (nextBuckets.get(nk) ?? 0) + v);
+        }
+        sEntry.buckets = nextBuckets;
       }
     }
 
@@ -811,7 +907,7 @@ export class AnnualReportAccumulator {
       let bestModel = 'unknown';
       let bestTok = -1;
       for (const [mod, tok] of m.modelTokens.entries()) {
-        if (tok > bestTok) {
+        if (tok > bestTok || (tok === bestTok && (bestModel === 'unknown' || mod.localeCompare(bestModel) < 0))) {
           bestTok = tok;
           bestModel = mod;
         }
@@ -819,7 +915,7 @@ export class AnnualReportAccumulator {
       const bestReqs = m.modelRequests.get(bestModel) ?? 0;
       return {
         month: m.month,
-        model: bestModel,
+        model: sanitizePublicModelId(bestModel),
         display_name: resolveDisplayModelName(bestModel),
         tokens: Math.max(0, bestTok),
         month_tokens: m.tokens,
@@ -866,9 +962,9 @@ export class AnnualReportAccumulator {
             ? 'evolved'
             : 'explorer';
 
-    const topMonths = [...monthsSorted].sort((a, b) => b.tokens - a.tokens).slice(0, 3);
+    const topMonths = [...monthsSorted].sort((a, b) => b.tokens - a.tokens || a.month.localeCompare(b.month)).slice(0, 3);
     const peakMonthlyModel = monthlyTopModels.length > 0
-      ? [...monthlyTopModels].sort((a, b) => b.month_tokens - a.month_tokens)[0]!
+      ? [...monthlyTopModels].sort((a, b) => b.month_tokens - a.month_tokens || a.month.localeCompare(b.month))[0]!
       : null;
     const latestMonthlyModel = monthlyTopModels.length > 0
       ? monthlyTopModels[monthlyTopModels.length - 1]!
@@ -876,7 +972,7 @@ export class AnnualReportAccumulator {
 
     const bestCacheMonth = [...monthsSorted]
       .filter(m => m.prompt > 0 && m.requests >= 5)
-      .sort((a, b) => (b.cached / b.prompt) - (a.cached / a.prompt))[0] ?? null;
+      .sort((a, b) => (b.cached / b.prompt) - (a.cached / a.prompt) || b.prompt - a.prompt || a.month.localeCompare(b.month))[0] ?? null;
 
     const nowDate = new Date(this.nowMs);
     const currentCalendarYear = nowDate.getFullYear();
@@ -913,6 +1009,9 @@ export class AnnualReportAccumulator {
 
     const dailyAvgTokens = report.meta.active_days > 0
       ? Math.round(report.meta.total_tokens / report.meta.active_days)
+      : 0;
+    const dailyAvgOutputTokens = report.meta.active_days > 0
+      ? Math.round(report.meta.total_output_tokens / report.meta.active_days)
       : 0;
     const peakDayMultiplier = rhythm.peak_day && dailyAvgTokens > 0
       ? round1(rhythm.peak_day.tokens / dailyAvgTokens)
@@ -1024,7 +1123,7 @@ export class AnnualReportAccumulator {
             let bestM: string | null = null;
             let bestT = -1;
             for (const [m, t] of this.prevYearModelTokens.entries()) {
-              if (t > bestT) { bestT = t; bestM = m; }
+              if (t > bestT || (t === bestT && (bestM === null || m.localeCompare(bestM) < 0))) { bestT = t; bestM = m; }
             }
             return {
               year: this.prevYearBounds.year,
@@ -1041,7 +1140,7 @@ export class AnnualReportAccumulator {
           prev_total_tokens: prev.total_tokens,
           prev_total_requests: prev.total_requests,
           prev_active_days: prev.active_days,
-          prev_top_model: prev.top_model,
+          prev_top_model: prev.top_model ? sanitizePublicModelDisplayName(prev.top_model) : null,
           tokens_delta_pct: Math.round(((report.meta.total_tokens - prev.total_tokens) / prev.total_tokens) * 100),
           requests_delta_pct: Math.round(((report.meta.total_requests - prev.total_requests) / prev.total_requests) * 100),
           active_days_delta: report.meta.active_days - prev.active_days,
@@ -1075,20 +1174,73 @@ export class AnnualReportAccumulator {
       busiest_weekday: busiestWeekday,
     };
 
-    // 4) 最长深潜会话的真实步级 Token 累积曲线（最多 16 采样点，替代装饰伪曲线）
+    // D16: Reconcile unambiguous 1-to-1 email-only sessions to match InsightsAccumulator
+    const curvesToMerge: Array<{ fromKey: string; targetKey: string; soleId: string }> = [];
+    for (const [k, entry] of this.sessionCurves.entries()) {
+      if (entry.accountId || !entry.emailLower) continue;
+      const mappedIds = this.emailToAccountIds.get(entry.emailLower);
+      if (!mappedIds || mappedIds.size !== 1) continue;
+      const soleId = [...mappedIds][0]!;
+      const targetKey = `id:${soleId}\0${entry.envScope}\0${entry.baseKey}`;
+      if (targetKey !== k) {
+        curvesToMerge.push({ fromKey: k, targetKey, soleId });
+      }
+    }
+    for (const { fromKey, targetKey, soleId } of curvesToMerge) {
+      const fromEntry = this.sessionCurves.get(fromKey);
+      if (!fromEntry) continue;
+      this.sessionCurves.delete(fromKey);
+      const existing = this.sessionCurves.get(targetKey);
+      if (!existing) {
+        fromEntry.key = targetKey;
+        fromEntry.accountId = soleId;
+        this.sessionCurves.set(targetKey, fromEntry);
+        continue;
+      }
+      existing.turns += fromEntry.turns;
+      existing.tokens += fromEntry.tokens;
+      const targetBucketSec = Math.max(existing.bucketSec, fromEntry.bucketSec);
+      const merged = new Map<number, number>();
+      for (const [k, v] of existing.buckets.entries()) {
+        const nk = Math.floor(k / targetBucketSec) * targetBucketSec;
+        merged.set(nk, (merged.get(nk) ?? 0) + v);
+      }
+      for (const [k, v] of fromEntry.buckets.entries()) {
+        const nk = Math.floor(k / targetBucketSec) * targetBucketSec;
+        merged.set(nk, (merged.get(nk) ?? 0) + v);
+      }
+      existing.bucketSec = targetBucketSec;
+      existing.buckets = merged;
+      while (existing.buckets.size > 2048) {
+        existing.bucketSec *= 2;
+        const nextBuckets = new Map<number, number>();
+        for (const [k, v] of existing.buckets.entries()) {
+          const nk = Math.floor(k / existing.bucketSec) * existing.bucketSec;
+          nextBuckets.set(nk, (nextBuckets.get(nk) ?? 0) + v);
+        }
+        existing.buckets = nextBuckets;
+      }
+    }
+
+    // 4) 最长深潜会话的真实步级 Token 累积曲线（最多 16 采样点，严格无序无关且末值等于最长会话总量）
     let longestSessionCurve: number[] = [];
     if (hasData && sessions.longest_session && sessions.longest_session.turns >= 2) {
-      let bestSession: { turns: number; tokens: number; steps: Array<{ ts: number; tok: number }> } | null = null;
+      let bestSession: { key: string; turns: number; tokens: number; buckets: Map<number, number> } | null = null;
       for (const s of this.sessionCurves.values()) {
-        if (!bestSession || s.turns > bestSession.turns || (s.turns === bestSession.turns && s.tokens > bestSession.tokens)) {
+        if (
+          !bestSession ||
+          s.turns > bestSession.turns ||
+          (s.turns === bestSession.turns && s.tokens > bestSession.tokens) ||
+          (s.turns === bestSession.turns && s.tokens === bestSession.tokens && s.key.localeCompare(bestSession.key) < 0)
+        ) {
           bestSession = s;
         }
       }
-      if (bestSession && bestSession.steps.length >= 2) {
-        const sortedSteps = [...bestSession.steps].sort((a, b) => a.ts - b.ts);
+      if (bestSession && bestSession.buckets.size >= 2) {
+        const sortedBuckets = [...bestSession.buckets.entries()].sort((a, b) => a[0] - b[0]);
         let running = 0;
-        const cum: number[] = sortedSteps.map(st => {
-          running += Math.max(0, st.tok);
+        const cum: number[] = sortedBuckets.map(([, tok]) => {
+          running += Math.max(0, tok);
           return running;
         });
         const maxPoints = 16;
@@ -1096,7 +1248,9 @@ export class AnnualReportAccumulator {
           longestSessionCurve = cum;
         } else {
           longestSessionCurve = Array.from({ length: maxPoints }, (_, idx) => {
-            const pos = Math.round((idx / (maxPoints - 1)) * (cum.length - 1));
+            const pos = idx === maxPoints - 1
+              ? cum.length - 1
+              : Math.round((idx / (maxPoints - 1)) * (cum.length - 1));
             return cum[pos]!;
           });
         }
@@ -1247,11 +1401,52 @@ export class AnnualReportAccumulator {
               hitRate: cache.overall_hit_rate_pct,
             });
 
+    // E06: Build closed monthly compute series upfront so Slide 4 bullet_peak_month & chart peak bubble use identical USD ranking
+    const computeMonthly = (() => {
+      const slice = monthsSorted.slice(-12);
+      const sliceMeta = slice.map(m => {
+        const pricingStatus = m.requests === 0 ? 'empty' : m.pricedRequests === 0 ? 'unpriced' : m.pricedRequests < m.requests ? 'partial' : 'full';
+        const signedSaved = pricingStatus === 'unpriced' || pricingStatus === 'empty' ? 0 : (m.cacheReadSavedUsd - m.cacheWritePremiumUsd);
+        const netRaw = pricingStatus === 'unpriced' || pricingStatus === 'empty' ? 0 : m.usd;
+        const grossRaw = pricingStatus === 'unpriced' || pricingStatus === 'empty' ? 0 : Math.max(0, netRaw + signedSaved);
+        return { m, pricingStatus, netRaw, grossRaw };
+      });
+      const isFullSpan = slice.length === monthsSorted.length;
+      const targetNetCents = isFullSpan ? Math.round(compute.total_usd * 100) : undefined;
+      const targetGrossCents = isFullSpan ? Math.round(compute.total_gross_usd * 100) : undefined;
+      const netCents = allocateClosedCents(sliceMeta.map(x => ({ key: x.m.month, rawUsd: x.netRaw })), targetNetCents);
+      const grossCents = allocateClosedCents(sliceMeta.map(x => ({ key: x.m.month, rawUsd: x.grossRaw })), targetGrossCents);
+      const fromCents = (c: number) => {
+        const v = c / 100;
+        return Object.is(v, -0) ? 0 : v;
+      };
+      return sliceMeta.map(({ m, pricingStatus }) => {
+        const uC = netCents.get(m.month) ?? 0;
+        const gC = grossCents.get(m.month) ?? 0;
+        const sC = gC - uC;
+        return {
+          month: m.month,
+          usd: fromCents(uC),
+          cache_saved_usd: fromCents(sC),
+          gross_usd: fromCents(gC),
+          tokens: m.tokens,
+          pricing_status: pricingStatus,
+        };
+      });
+    })();
+
+    const pricedComputeMonths = computeMonthly.filter(
+      m => m.pricing_status !== 'unpriced' && m.pricing_status !== 'empty' && (m.usd > 0 || m.gross_usd > 0),
+    );
+    const peakComputeMonth = [...pricedComputeMonths].sort(
+      (a, b) => Math.max(b.usd, b.gross_usd) - Math.max(a.usd, a.gross_usd) || b.usd - a.usd || a.month.localeCompare(b.month),
+    )[0] ?? null;
+
     const computeBullets: string[] = [];
-    if (hasData && topMonths[0] && compute.pricing_coverage !== 'unpriced') {
+    if (hasData && peakComputeMonth && compute.pricing_coverage !== 'unpriced') {
       computeBullets.push(this.t('annual_report.slide.compute_value.bullet_peak_month', {
-        month: topMonths[0].month,
-        usd: formatUsd(topMonths[0].usd),
+        month: peakComputeMonth.month,
+        usd: formatUsd(peakComputeMonth.usd),
         gross: formatUsd(compute.total_gross_usd),
       }));
     }
@@ -1382,7 +1577,7 @@ export class AnnualReportAccumulator {
                 hasSsh ? 'annual_report.slide.cover.bullet_output' : 'annual_report.slide.cover.bullet_output_local',
                 {
                   output: formatCompactTokens(report.meta.total_output_tokens),
-                  daily: formatCompactTokens(dailyAvgTokens),
+                  daily: formatCompactTokens(dailyAvgOutputTokens),
                 },
               ),
             ]
@@ -1398,7 +1593,7 @@ export class AnnualReportAccumulator {
           start_date: actualStart,
           end_date: actualEnd,
           first_seen_date: firstSeenDate,
-          period_start_date: actualStart,
+          period_start_date: expectedStart,
           since_label: sinceFormatted,
           is_all_time: this.bounds.isAllTime,
           is_year_in_progress: isYearInProgress,
@@ -1521,18 +1716,7 @@ export class AnnualReportAccumulator {
           best_cache_month: bestCacheMonth
             ? { month: bestCacheMonth.month, rate_pct: round1((bestCacheMonth.cached / bestCacheMonth.prompt) * 100) }
             : null,
-          monthly: monthsSorted.slice(-12).map(m => {
-            const signedSaved = m.cacheReadSavedUsd - m.cacheWritePremiumUsd;
-            const pricingStatus = m.requests === 0 ? 'empty' : m.pricedRequests === 0 ? 'unpriced' : m.pricedRequests < m.requests ? 'partial' : 'full';
-            return {
-              month: m.month,
-              usd: round2(m.usd),
-              cache_saved_usd: round2(signedSaved),
-              gross_usd: round2(Math.max(0, m.usd + signedSaved)),
-              tokens: m.tokens,
-              pricing_status: pricingStatus,
-            };
-          }),
+          monthly: computeMonthly,
         },
       },
 
@@ -1682,7 +1866,7 @@ export class AnnualReportAccumulator {
       coverage: {
         start_date: actualStart,
         end_date: actualEnd,
-        period_start_date: actualStart,
+        period_start_date: expectedStart,
         first_seen_date: firstSeenDate,
         covered_days: report.meta.covered_days,
         active_days: report.meta.active_days,
@@ -1725,7 +1909,7 @@ export class AnnualReportAccumulator {
       milestones,
       profile,
       slides,
-      generated_at: report.meta.generated_at,
+      generated_at: Math.floor(this.nowMs / 1000),
       locale: this.locale,
     };
   }

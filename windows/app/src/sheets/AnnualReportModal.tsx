@@ -335,6 +335,7 @@ export function AnnualReportGallery({
           qrOnAllPages: true,
           aspect: '3:4',
           nickname: safeNickname,
+          ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
         });
         if (seq !== previewSeqRef.current) return;
         if (reply?.ok) {
@@ -366,6 +367,7 @@ export function AnnualReportGallery({
     posterTheme,
     posterLocale,
     appliedNickname,
+    report?.snapshot_id,
   ]);
 
   const currentSlide = slides[slideIdx] ?? null;
@@ -447,6 +449,7 @@ export function AnnualReportGallery({
           aspect: '3:4',
           slideId: currentSlide?.id ?? 'cover',
           nickname: appliedNickname.trim() || undefined,
+          ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
         });
         if (!reply?.ok || !reply.svg) {
           showFloatingToast(reply?.error || t('annual_report.ui.copy_failed'), true, 3200);
@@ -567,6 +570,7 @@ export function AnnualReportGallery({
           showQrCode: true,
           aspect: '3:4',
           nickname: safeNickname,
+          ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
         });
         if (!reply?.ok) {
           showFloatingToast(reply?.error || t('usage_log.export.failed', { error: 'SVG failed' }), true, 3200);
@@ -607,6 +611,7 @@ export function AnnualReportGallery({
         showQrCode: true,
         aspect: kind === 'summary' ? '9:16' : '3:4',
         nickname: safeNickname,
+        ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
       };
       if (kind === 'slide') {
         payload.slideId = currentSlide?.id ?? 'cover';

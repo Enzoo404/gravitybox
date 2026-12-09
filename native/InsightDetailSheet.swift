@@ -16,6 +16,7 @@ final class InsightDetailChartCanvasView: NSView {
         case tps
         case seconds
         case millions
+        case tokens
         case integer
     }
 
@@ -475,6 +476,8 @@ final class InsightDetailChartCanvasView: NSView {
         case .millions:
             if val >= 1000 { return String(format: "%.1fB", val / 1000.0) }
             return val >= 10 ? String(format: "%.0fM", val) : String(format: "%.1fM", val)
+        case .tokens:
+            return Self.formatCompactTokensLocal(val)
         case .integer:
             if val >= 1000 {
                 let k = val / 1000.0
@@ -802,7 +805,9 @@ final class InsightDetailChartCanvasView: NSView {
                 for idx in labels.indices {
                     let raw = max(0, s.values.indices.contains(idx) ? s.values[idx] : 0)
                     let tot = totalsPerBucket[idx]
-                    let normShare = tot > 0.01 ? (raw / tot) * 100.0 : 0.0
+                    // E12: Cap normalization at max(100, tot) so hiding tiny <1.5% "Other" never inflates remaining shares to 100%
+                    let denom = max(100.0, tot)
+                    let normShare = tot > 0.01 ? (raw / denom) * 100.0 : 0.0
                     let lowPct = cumulativeBottom[idx]
                     let highPct = min(100.0, lowPct + normShare)
                     cumulativeBottom[idx] = highPct
@@ -2645,6 +2650,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
     let accountId: String
     let environmentId: String
     let scopeLabel: String?
+    let snapshotId: String?
     var onDismiss: (() -> Void)?
 
     private let chartView = InsightDetailChartCanvasView()
@@ -2681,7 +2687,8 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         range: String,
         accountId: String,
         environmentId: String,
-        scopeLabel: String? = nil
+        scopeLabel: String? = nil,
+        snapshotId: String? = nil
     ) {
         self.app = app
         self.cardId = cardId
@@ -2690,6 +2697,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         self.accountId = accountId
         self.environmentId = environmentId
         self.scopeLabel = scopeLabel
+        self.snapshotId = snapshotId
         self.takeawayStrip = InsightKeyTakeawayStripView(accent: insightsCardTone(for: cardId))
 
         let win = SheetWindow(
@@ -3292,13 +3300,16 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
     }
 
     private static func formatCompactUsd(_ val: Double) -> String {
-        if val >= 1000 {
+        guard val.isFinite else { return "$0.00" }
+        let sign = val < 0 ? "-" : ""
+        let absVal = abs(val)
+        if absVal >= 1000 {
             let fmt = NumberFormatter()
             fmt.numberStyle = .decimal
             fmt.maximumFractionDigits = 0
-            return "$\(fmt.string(from: NSNumber(value: round(val))) ?? String(format: "%.0f", val))"
+            return "\(sign)$\(fmt.string(from: NSNumber(value: round(absVal))) ?? String(format: "%.0f", absVal))"
         }
-        return val >= 10 ? String(format: "$%.1f", val) : String(format: "$%.2f", val)
+        return absVal >= 10 ? String(format: "%@$%.1f", sign, absVal) : String(format: "%@$%.2f", sign, absVal)
     }
 
     private static func formatCompactTokens(_ count: Double) -> String {
@@ -3459,15 +3470,17 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                 let highCacheLabel = L10n.t("insights.ui.chart.high_cache_cycle", fallback: "高缓存省钱周期")
                 let hitLabel = L10n.t("insights.ui.chart.hit_rate", fallback: "命中率")
                 let ongoingTag = L10n.t("insights.ui.chart.cycle_ongoing_tag", fallback: "进行中")
-                let mapped = pts.compactMap { pt -> (String, Double, Bool, InsightChartHoverPayload)? in
+                // E08: Filter severely partial (<50% priced) USD points; fall back to implied_full_tokens when unpriced
+                let mappedUsd = pts.compactMap { pt -> (String, Double, Bool, InsightChartHoverPayload)? in
                     guard let usdNum = pt["implied_full_usd"] as? NSNumber else { return nil }
+                    let partialPricing = (pt["is_partial_pricing"] as? Bool) == true
+                    let pricedPct = intVal(pt, "priced_token_pct", fallback: 100)
+                    if partialPricing && pricedPct < 50 { return nil }
                     let usd = usdNum.doubleValue
                     let lbl = pt["date_label"] as? String ?? ""
                     let rough = (pt["is_rough"] as? Bool) == true
-                    let partialPricing = (pt["is_partial_pricing"] as? Bool) == true
                     let isOngoing = (pt["is_ongoing"] as? Bool) == true
                     let usedPct = intVal(pt, "max_used_pct")
-                    let pricedPct = intVal(pt, "priced_token_pct", fallback: 100)
                     let cache = pt["cache_rate_pct"] as? NSNumber
                     let pill = cache.map { "\(hitLabel) \(String(format: "%.0f%%", $0.doubleValue))" }
                     let highCache = (cache?.doubleValue ?? 0) >= 80
@@ -3489,9 +3502,36 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                         contextLine: ctxParts.joined(separator: " · ")
                     ))
                 }
+                let useTokenFallback = mappedUsd.isEmpty
+                let mapped = useTokenFallback
+                    ? pts.compactMap { pt -> (String, Double, Bool, InsightChartHoverPayload)? in
+                        let tok = doubleVal(pt, "implied_full_tokens")
+                        guard tok > 0 else { return nil }
+                        let lbl = pt["date_label"] as? String ?? ""
+                        let rough = (pt["is_rough"] as? Bool) == true
+                        let isOngoing = (pt["is_ongoing"] as? Bool) == true
+                        let usedPct = intVal(pt, "max_used_pct")
+                        let cache = pt["cache_rate_pct"] as? NSNumber
+                        let pill = cache.map { "\(hitLabel) \(String(format: "%.0f%%", $0.doubleValue))" }
+                        var ctxParts = [lbl]
+                        if usedPct > 0 {
+                            let usedStr = L10n.t("insights.ui.chart.cycle_used_pct", ["pct": "\(usedPct)"], fallback: "已用 \(usedPct)%")
+                            ctxParts.append(isOngoing ? "\(usedStr) (\(ongoingTag))" : usedStr)
+                        }
+                        if rough { ctxParts.append(roughLabel) }
+                        return (lbl, tok, rough, InsightChartHoverPayload(
+                            primaryValue: Self.formatCompactTokens(tok),
+                            secondaryPill: pill,
+                            contextLine: ctxParts.joined(separator: " · ")
+                        ))
+                    }
+                    : mappedUsd
                 let hasRough = mapped.contains(where: { $0.2 })
+                let baseLegendTitle = useTokenFallback
+                    ? "\(card["title"] as? String ?? "") (Tokens)"
+                    : (card["title"] as? String ?? "")
                 var qLegend: [(String, NSColor, Bool)] = [
-                    (card["title"] as? String ?? "", accent, false)
+                    (baseLegendTitle, accent, false)
                 ]
                 if hasRough {
                     qLegend.append((roughLabel, Design.GlassIconTone.amber.color, true))
@@ -3499,7 +3539,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                 setStyledChartLegend(qLegend)
                 chartView.mode = mapped.isEmpty
                     ? .empty(message: L10n.t("insights.ui.empty_chart", fallback: "当前范围暂无图表数据"))
-                    : .line(points: mapped, tint: accent, refLine: nil, targetZoneMin: nil, axisFormat: .currency)
+                    : .line(points: mapped, tint: accent, refLine: nil, targetZoneMin: nil, axisFormat: useTokenFallback ? .tokens : .currency)
             } else {
                 let valid = intVal(data, "valid_cycle_count")
                 restingHero = ("\(valid) / 2", L10n.t("insights.quota_value.cycles_unit", fallback: "个周期"), Design.GlassIconTone.amber.color)
@@ -3579,7 +3619,13 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                     showOtherSlice: false
                 )
             } else if subModeIndex == 1 {
-                restingHero = (savePct > 0 ? String(format: "%.1f%%", savePct) : "—", basePill, accent)
+                let pricingCoverage = data["pricing_coverage"] as? String ?? ""
+                let hasValidSaveBucket = buckets.contains { b in
+                    let ps = b["pricing_status"] as? String ?? ""
+                    return ps != "unpriced" && ps != "empty" && !(b["save_pct"] is NSNull)
+                }
+                let hasSavePct = pricingCoverage != "unpriced" && pricingCoverage != "empty" && hasValidSaveBucket
+                restingHero = (hasSavePct ? String(format: "%.1f%%", savePct) : "—", basePill, accent)
                 applyHeroDisplay(primary: restingHero.primary, pill: restingHero.pill, tint: restingHero.tint)
                 let netLbl = L10n.t("insights.ui.chart.net_spend", fallback: "净等效花费")
                 let grossLbl = L10n.t("insights.ui.chart.gross_value", fallback: "缓存前原价")
@@ -3598,8 +3644,10 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                         secondaryPill: "\(savedLbl) \(Self.formatCompactUsd(saved))",
                         contextLine: "\(lbl) · \(netLbl) \(Self.formatCompactUsd(usd)) / \(grossLbl) \(Self.formatCompactUsd(gross))"
                     )
-                    return (lbl, max(0, pct), false, hover)
+                    return (lbl, pct, false, hover)
                 }
+                let minPct = pts.map(\.1).min() ?? 0
+                let minAxis = minPct < 0 ? floor(minPct / 20.0) * 20.0 : 0
                 setChartLegend([(L10n.t("insights.ui.chart.save_rate", fallback: "降本率"), accent)])
                 chartView.mode = pts.isEmpty
                     ? .empty(message: L10n.t("insights.ui.empty_chart", fallback: "当前范围暂无图表数据"))
@@ -3608,7 +3656,8 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                         tint: accent,
                         refLine: nil,
                         targetZoneMin: nil,
-                        axisFormat: .percent
+                        axisFormat: .percent,
+                        minValue: minAxis
                     )
             } else {
                 let heroPill = savePct > 0 && !basePill.isEmpty
@@ -3676,7 +3725,8 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
             ]
             if subModeIndex == 0 {
                 let rawBuckets = data["trend_buckets"] as? [[String: Any]] ?? []
-                let trendBuckets = rawBuckets.filter { ($0["is_empty"] as? Bool) != true }
+                // E12: Match Windows detail view with suffix(16) and respect backend has_other_trend_series flag
+                let trendBuckets = Array(rawBuckets.filter { ($0["is_empty"] as? Bool) != true }.suffix(16))
                 let trendModels = Array((data["trend_models"] as? [String] ?? []).prefix(4))
                 let labelMap = data["trend_model_labels"] as? [String: String] ?? [:]
                 let shortMap = data["trend_model_short_labels"] as? [String: String] ?? [:]
@@ -3699,7 +3749,8 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                     let sum = trendModels.reduce(0.0) { $0 + max(0, doubleVal(shares, $1)) }
                     return max(0, 100.0 - sum)
                 }
-                if (otherVals.max() ?? 0) > 1.5 {
+                let hasOtherFlag = (data["has_other_trend_series"] as? Bool) == true
+                if hasOtherFlag || (otherVals.max() ?? 0) > 1.5 {
                     seriesList.append((
                         L10n.t("insights.ui.chart.other_models", fallback: "其他"),
                         Design.dynamicAlpha(Design.GlassIconTone.slate.color, 0.58, 0.58),
@@ -4272,6 +4323,9 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
             "nickname": "",
             "subMode": subModeIndex
         ]
+        if let snapshotId, !snapshotId.isEmpty {
+            payload["snapshotId"] = snapshotId
+        }
         if cardId == "quota_value",
            let data = card["data"] as? [String: Any],
            let series = data["series"] as? [[String: Any]],

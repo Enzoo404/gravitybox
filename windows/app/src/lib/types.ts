@@ -1069,6 +1069,7 @@ export interface InsightsMetaPayload {
 
 export interface InsightsReportPayload {
   schema_version?: number;
+  snapshot_id?: string;
   meta?: InsightsMetaPayload;
   filters?: {
     selected_account_id?: string;
@@ -1101,6 +1102,7 @@ export interface AnnualReportSlide {
 }
 
 export interface AnnualReportPayload {
+  snapshot_id?: string;
   period_label?: string;
   year?: number | null;
   is_rolling_365?: boolean;
