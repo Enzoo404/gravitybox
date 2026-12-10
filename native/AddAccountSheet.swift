@@ -1,12 +1,174 @@
 import Cocoa
 import UniformTypeIdentifiers
 
+struct ExportAccountOption {
+    let id: String
+    let title: String
+    let tooltip: String
+}
+
+private final class ExportAccountListDocumentView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+final class ExportAccountPickerView: NSView {
+    static let pickerWidth: CGFloat = 324
+    private static let rowHeight: CGFloat = 26
+    private static let verticalPadding: CGFloat = 6
+    private static let maxListHeight: CGFloat = 182
+    private static let headerHeight: CGFloat = 24
+    private static let headerSpacing: CGFloat = 8
+
+    let options: [ExportAccountOption]
+    private(set) var checkboxes: [NSButton] = []
+    private let summaryLabel: NSTextField
+    private let selectAllButton: NSButton
+    private let selectNoneButton: NSButton
+    var onSelectionChange: (([String]) -> Void)?
+
+    var selectedIds: [String] {
+        zip(options, checkboxes).compactMap { opt, box in
+            box.state == .on ? opt.id : nil
+        }
+    }
+
+    init(options: [ExportAccountOption]) {
+        self.options = options
+        let contentHeight = CGFloat(options.count) * Self.rowHeight + Self.verticalPadding * 2
+        let listHeight = min(Self.maxListHeight, max(Self.rowHeight + Self.verticalPadding * 2, contentHeight))
+        let totalHeight = Self.headerHeight + Self.headerSpacing + listHeight
+
+        self.summaryLabel = text("", size: 11.5, weight: .medium, color: Design.secondary)
+        self.selectAllButton = NSButton(title: L10n.t("accounts.export.select_all", fallback: "全选"), target: nil, action: nil)
+        self.selectNoneButton = NSButton(title: L10n.t("accounts.export.select_none", fallback: "清空"), target: nil, action: nil)
+
+        super.init(frame: NSRect(x: 0, y: 0, width: Self.pickerWidth, height: totalHeight))
+
+        summaryLabel.lineBreakMode = .byTruncatingTail
+        summaryLabel.frame = NSRect(x: 0, y: listHeight + Self.headerSpacing + 3, width: Self.pickerWidth - 116, height: 18)
+        addSubview(summaryLabel)
+
+        for btn in [selectAllButton, selectNoneButton] {
+            btn.bezelStyle = .rounded
+            btn.controlSize = .small
+            btn.font = .systemFont(ofSize: 11, weight: .medium)
+            btn.target = self
+        }
+        selectAllButton.action = #selector(selectAllClicked)
+        selectNoneButton.action = #selector(selectNoneClicked)
+        selectAllButton.sizeToFit()
+        selectNoneButton.sizeToFit()
+        let noneWidth = max(44, ceil(selectNoneButton.frame.width))
+        let allWidth = max(44, ceil(selectAllButton.frame.width))
+        let btnY = listHeight + Self.headerSpacing + 1
+        selectNoneButton.frame = NSRect(x: Self.pickerWidth - noneWidth, y: btnY, width: noneWidth, height: 22)
+        selectAllButton.frame = NSRect(x: Self.pickerWidth - noneWidth - 6 - allWidth, y: btnY, width: allWidth, height: 22)
+        summaryLabel.frame = NSRect(
+            x: 0,
+            y: listHeight + Self.headerSpacing + 3,
+            width: max(80, selectAllButton.frame.minX - 8),
+            height: 18
+        )
+        addSubview(selectAllButton)
+        addSubview(selectNoneButton)
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: Self.pickerWidth, height: listHeight))
+        container.wantsLayer = true
+        container.layer?.cornerRadius = 8
+        container.layer?.borderWidth = 1
+        container.layer?.borderColor = NSColor.separatorColor.cgColor
+        container.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+        addSubview(container)
+
+        let scrollView = NSScrollView(frame: container.bounds.insetBy(dx: 1, dy: 1))
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = contentHeight > listHeight
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        container.addSubview(scrollView)
+
+        let docWidth = scrollView.contentSize.width
+        let docView = ExportAccountListDocumentView(frame: NSRect(x: 0, y: 0, width: docWidth, height: contentHeight))
+        for (idx, opt) in options.enumerated() {
+            let box = NSButton(checkboxWithTitle: opt.title, target: self, action: #selector(checkboxToggled(_:)))
+            box.state = .on
+            box.font = .systemFont(ofSize: 12, weight: .regular)
+            box.lineBreakMode = .byTruncatingMiddle
+            box.toolTip = opt.tooltip
+            box.frame = NSRect(
+                x: 10,
+                y: Self.verticalPadding + CGFloat(idx) * Self.rowHeight,
+                width: max(120, docWidth - 20),
+                height: Self.rowHeight
+            )
+            docView.addSubview(box)
+            checkboxes.append(box)
+        }
+        scrollView.documentView = docView
+        docView.scroll(NSPoint(x: 0, y: 0))
+
+        updateSummaryAndButtons()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        for sub in subviews where sub.wantsLayer && sub.layer?.cornerRadius == 8 {
+            sub.layer?.borderColor = NSColor.separatorColor.cgColor
+            sub.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+        }
+    }
+
+    @objc private func checkboxToggled(_ sender: NSButton) {
+        notifySelectionChanged()
+    }
+
+    @objc func selectAllClicked() {
+        for box in checkboxes { box.state = .on }
+        notifySelectionChanged()
+    }
+
+    @objc func selectNoneClicked() {
+        for box in checkboxes { box.state = .off }
+        notifySelectionChanged()
+    }
+
+    func setSelected(_ selected: Bool, forId id: String) {
+        for (opt, box) in zip(options, checkboxes) where opt.id == id {
+            box.state = selected ? .on : .off
+        }
+        notifySelectionChanged()
+    }
+
+    private func updateSummaryAndButtons() {
+        let selected = selectedIds.count
+        let total = options.count
+        summaryLabel.stringValue = L10n.t(
+            "accounts.export.select_title",
+            ["selected": selected, "total": total],
+            fallback: "选择要导出的账号（已选 \(selected)/\(total)）"
+        )
+        selectAllButton.isEnabled = selected < total
+        selectNoneButton.isEnabled = selected > 0
+    }
+
+    private func notifySelectionChanged() {
+        updateSummaryAndButtons()
+        onSelectionChange?(selectedIds)
+    }
+}
+
 final class AddAccountSheet: NSObject {
     static let sheetWidth: CGFloat = 460
     static let initialHeight: CGFloat = 370
 
     private weak var app: Assistant?
     let accountCount: Int
+    private let providedAccounts: [[String: Any]]?
     let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: AddAccountSheet.sheetWidth, height: AddAccountSheet.initialHeight),
         styleMask: [.titled],
@@ -42,6 +204,7 @@ final class AddAccountSheet: NSObject {
     var localScanConfirmHook: (([String]) -> Bool)?
     var expiredNoticeHook: ((String, String) -> Void)?
     var exportConfirmHook: (() -> Bool)?
+    var exportSelectionHook: (([ExportAccountOption]) -> [String]?)?
     var exportSavePanelHook: ((String) -> URL?)?
 
     private static let exportDateFormatter: DateFormatter = {
@@ -51,9 +214,10 @@ final class AddAccountSheet: NSObject {
         return f
     }()
 
-    init(app: Assistant, accountCount: Int? = nil, saved: @escaping () -> Void) {
+    init(app: Assistant, accountCount: Int? = nil, accounts: [[String: Any]]? = nil, saved: @escaping () -> Void) {
         self.app = app
-        self.accountCount = max(0, accountCount ?? app.cachedAccounts.count)
+        self.providedAccounts = accounts
+        self.accountCount = max(0, accountCount ?? accounts?.count ?? app.cachedAccounts.count)
         self.saved = saved
         super.init()
         window.title = L10n.t("add_account.title", fallback: "管理账号")
@@ -639,37 +803,105 @@ final class AddAccountSheet: NSObject {
         }
     }
 
+    func resolvedExportOptions() -> [ExportAccountOption] {
+        guard let app else { return [] }
+        let source: [[String: Any]]
+        if let providedAccounts, !providedAccounts.isEmpty {
+            source = providedAccounts
+        } else if !app.cachedAccounts.isEmpty {
+            source = app.cachedAccounts
+        } else {
+            source = app.accountsPage?.accounts ?? []
+        }
+        let activeId = app.activeAccountId
+        let liveEmail = app.statusValue.liveAccountEmail
+        let masked = app.privacyMaskAccounts
+        let currentTag = L10n.t("accounts.export.current_tag", fallback: "当前")
+        var seen = Set<String>()
+        var options: [ExportAccountOption] = []
+        for item in source {
+            guard let id = item["id"] as? String, !id.isEmpty, seen.insert(id).inserted else { continue }
+            let email = (item["email"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let customLabel = (item["custom_label"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawName = customLabel.isEmpty ? (item["name"] as? String ?? "") : customLabel
+            let baseDisplay = AccountIdentity.displayTarget(name: rawName, email: email, masked: masked)
+            let fallbackTitle = baseDisplay.isEmpty ? id : baseDisplay
+            let isActive = (!activeId.isEmpty && id == activeId)
+                || (!liveEmail.isEmpty && !email.isEmpty && email.caseInsensitiveCompare(liveEmail) == .orderedSame)
+            let title = isActive ? "\(fallbackTitle) · \(currentTag)" : fallbackTitle
+            options.append(ExportAccountOption(id: id, title: title, tooltip: title))
+        }
+        return options
+    }
+
     @objc func exportAccounts() {
         guard accountCount > 0 else { return }
+        let options = resolvedExportOptions()
+        if let selectionHook = exportSelectionHook {
+            guard let chosenIds = selectionHook(options), !chosenIds.isEmpty else { return }
+            presentExportSavePanel(selectedAccountIds: chosenIds)
+            return
+        }
         if let confirmHook = exportConfirmHook {
             guard confirmHook() else { return }
-            presentExportSavePanel()
+            presentExportSavePanel(selectedAccountIds: nil)
             return
         }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = L10n.t("accounts.export.confirm_title", fallback: "导出未加密的账号凭据？")
         alert.informativeText = L10n.t("accounts.export.confirm_body", fallback: "导出的 JSON 文件包含未加密的 OAuth 登录凭据（access_token 与 refresh_token）。请妥善保管在安全的本地位置，切勿上传至公开网盘或分享给他人。")
-        alert.addButton(withTitle: L10n.t("accounts.export.confirm_action", fallback: "继续导出…"))
+
+        let picker: ExportAccountPickerView?
+        let confirmButton: NSButton
+        if !options.isEmpty {
+            let p = ExportAccountPickerView(options: options)
+            picker = p
+            alert.accessoryView = p
+            confirmButton = alert.addButton(withTitle: L10n.t(
+                "accounts.export.confirm_action_count",
+                ["count": options.count],
+                fallback: "继续导出（\(options.count) 个）…"
+            ))
+            p.onSelectionChange = { [weak confirmButton] ids in
+                confirmButton?.isEnabled = !ids.isEmpty
+                confirmButton?.title = ids.isEmpty
+                    ? L10n.t("accounts.export.confirm_action", fallback: "继续导出…")
+                    : L10n.t("accounts.export.confirm_action_count", ["count": ids.count], fallback: "继续导出（\(ids.count) 个）…")
+            }
+        } else {
+            picker = nil
+            confirmButton = alert.addButton(withTitle: L10n.t("accounts.export.confirm_action", fallback: "继续导出…"))
+        }
+        _ = confirmButton
         alert.addButton(withTitle: L10n.t("common.cancel", fallback: "取消"))
+
+        let proceedWithPicker: () -> Void = { [weak self] in
+            guard let self else { return }
+            if let picker {
+                let ids = picker.selectedIds
+                guard !ids.isEmpty else { return }
+                self.presentExportSavePanel(selectedAccountIds: ids)
+            } else {
+                self.presentExportSavePanel(selectedAccountIds: nil)
+            }
+        }
         if window.sheetParent != nil {
-            alert.beginSheetModal(for: window) { [weak self] resp in
-                guard let self, resp == .alertFirstButtonReturn else { return }
-                DispatchQueue.main.async {
-                    self.presentExportSavePanel()
-                }
+            alert.beginSheetModal(for: window) { resp in
+                guard resp == .alertFirstButtonReturn else { return }
+                DispatchQueue.main.async(execute: proceedWithPicker)
             }
         } else if alert.runModal() == .alertFirstButtonReturn {
-            presentExportSavePanel()
+            proceedWithPicker()
         }
     }
 
-    private func presentExportSavePanel() {
+    private func presentExportSavePanel(selectedAccountIds: [String]?) {
         let dateTag = Self.exportDateFormatter.string(from: Date())
         let defaultFileName = "gravitybox-accounts-backup-\(dateTag).json"
         if let saveHook = exportSavePanelHook {
             guard let url = saveHook(defaultFileName) else { return }
-            executeExportAccounts(to: url)
+            executeExportAccounts(to: url, selectedAccountIds: selectedAccountIds)
             return
         }
         let panel = NSSavePanel()
@@ -684,7 +916,7 @@ final class AddAccountSheet: NSObject {
         }
         let handleSave: (NSApplication.ModalResponse) -> Void = { [weak self] resp in
             guard let self, resp == .OK, let url = panel.url else { return }
-            self.executeExportAccounts(to: url)
+            self.executeExportAccounts(to: url, selectedAccountIds: selectedAccountIds)
         }
         if window.sheetParent != nil {
             panel.beginSheetModal(for: window, completionHandler: handleSave)
@@ -693,22 +925,26 @@ final class AddAccountSheet: NSObject {
         }
     }
 
-    private func executeExportAccounts(to url: URL) {
+    private func executeExportAccounts(to url: URL, selectedAccountIds: [String]?) {
         guard !isClosed, let app else { return }
         rawFailureMessage = nil
         status.stringValue = L10n.t("add_account.status.exporting_json", fallback: "正在导出账号…")
         status.textColor = Design.secondary
         busy(true)
         cancelButton.isEnabled = false
-        app.bridge.send([
+        var payload: [String: Any] = [
             "command": "account_export_backup",
             "path": url.path,
             "confirmed": true
-        ]) { [weak self] response in
+        ]
+        if let selectedAccountIds {
+            payload["accountIds"] = selectedAccountIds
+        }
+        app.bridge.send(payload) { [weak self] response in
             guard let self, !self.isClosed else { return }
             switch response {
             case .success(let value):
-                let count = intVal(value, "count", fallback: self.accountCount)
+                let count = intVal(value, "count", fallback: selectedAccountIds?.count ?? self.accountCount)
                 self.app?.showMessage(L10n.t("accounts.export.success", ["count": count, "name": url.lastPathComponent], fallback: "已导出 \(count) 个账号至 \(url.lastPathComponent)"))
                 self.dismiss()
             case .failure(let error):

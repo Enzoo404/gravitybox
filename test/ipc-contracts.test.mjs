@@ -711,6 +711,20 @@ test('P0-02/P1-15/P1-17/P1-19/P1-20: 维护目录动态双语、resume切回中�
       for (const secret of ['SECRET_IPC_ACCESS_TOKEN', 'SECRET_IPC_REFRESH_TOKEN', 'SECRET_IPC_ID_TOKEN', 'access_token', 'refresh_token', 'id_token']) {
         assert.equal(exportIpcRaw.includes(secret), false, `account_export_backup 响应不得泄露 ${secret}`);
       }
+
+      const accountsSnap = await rpc(dir, { command: 'account_list' });
+      const firstId = accountsSnap.accounts?.[0]?.id;
+      assert.ok(typeof firstId === 'string' && firstId.length > 0);
+      const subsetTargetPath = join(exportOutDir, 'ipc-exported-subset.json');
+      const emptySelectedExport = await rpc(dir, { command: 'account_export_backup', path: subsetTargetPath, confirmed: true, accountIds: [] });
+      assert.equal(emptySelectedExport.ok, false, '显式传入空 accountIds 必须拒绝导出');
+      const subsetExport = await rpc(dir, { command: 'account_export_backup', path: subsetTargetPath, confirmed: true, accountIds: [firstId] });
+      assert.equal(subsetExport.ok, true);
+      assert.equal(subsetExport.count, 1);
+      const subsetExportRaw = JSON.stringify(subsetExport);
+      for (const secret of ['SECRET_IPC_ACCESS_TOKEN', 'SECRET_IPC_REFRESH_TOKEN', 'SECRET_IPC_ID_TOKEN', 'access_token', 'refresh_token', 'id_token']) {
+        assert.equal(subsetExportRaw.includes(secret), false, `选择性 account_export_backup 响应不得泄露 ${secret}`);
+      }
     } finally {
       await rm(exportOutDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
