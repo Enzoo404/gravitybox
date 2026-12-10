@@ -155,37 +155,77 @@ async function acquireProcessLeaseInternal(
         if (Number.isSafeInteger(legacyPid) && legacyPid > 0) pid = legacyPid;
       }
       if ((!Number.isSafeInteger(pid)||pid<=0) && Date.now()-Number(info.mtimeMs)>15000) {
-        if (isWindows()) {
-          // Windows 下不使用 /usr/sbin/lsof：对超过宽限期且无有效 PID 的残损锁直接尝试原子移走；
-          // 若仍有句柄占用，Windows 会以 EBUSY/EPERM 拒绝重命名，自然保护活跃锁。
-          const check = await statLockFile(path).catch(() => null);
-          if (check?.ino === info.ino && check.dev === info.dev && await readFile(path, 'utf8').catch(() => null) === text) {
+        // P1-05: Coordinate corrupt/orphan lock reclaim under the shared atomic `.reclaim` lease
+        // so two racing reclaimers cannot unlink or rename a newly acquired lock.
+        const reclaimPath = path + '.reclaim';
+        let orphanReclaim;
+        let orphanReclaimCommitted = false;
+        try {
+          orphanReclaim = await open(reclaimPath, 'wx', 0o600);
+          await orphanReclaim.writeFile(JSON.stringify({ pid: process.pid, nonce }));
+          await orphanReclaim.sync();
+          orphanReclaimCommitted = true;
+        } catch (failure) {
+          if (orphanReclaim) {
+            await orphanReclaim.close().catch(() => {});
+            if (!orphanReclaimCommitted) await unlinkWithRetry(reclaimPath).catch(() => {});
+          }
+          orphanReclaim = undefined;
+          // P1-05: When `.reclaim` itself already exists (potentially stale/corrupt), recover it through
+          // the same bounded recursive lease protocol instead of deadlocking forever on a stale coordinator.
+          if ((failure as NodeJS.ErrnoException)?.code === 'EEXIST' && reclaimDepth < MAX_RECLAIM_RECURSION_DEPTH) {
+            const remainingMs = Math.max(0, deadline - Date.now());
             try {
-              await atomicRenameWithRetry(path, path + '.orphan-' + Date.now() + '-' + nonce, { maxRetries: 1, baseDelayMs: 15 });
+              const cleanup = await acquireProcessLeaseInternal(reclaimPath, remainingMs, busyMessage, reclaimDepth + 1);
+              await cleanup.release();
               if (Date.now() < deadline) continue;
               if (!postReclaimCreateRetryUsed) {
                 postReclaimCreateRetryUsed = true;
                 continue;
               }
             } catch {
-              // 仍被占用或已被其它进程回收，按正常退避重试
+              // coordinator genuinely busy; fall through to outer backoff
             }
           }
-        } else {
-          // Legacy half-created locks cannot have an owner after their descriptor is closed.
-          let closed=false;
-          try {await promisify(execFile)('/usr/sbin/lsof',['-t','--',path],{timeout:1500});}
-          catch(error) {closed=(error as any).code===1 && !(error as any).stdout && !(error as any).stderr;}
-          const check=await statLockFile(path).catch(()=>null);
-          if(closed&&check?.ino===info.ino&&check.dev===info.dev&&await readFile(path,'utf8').catch(()=>null)===text) {
-            try {
-              await rename(path,path+'.orphan-'+Date.now()+'-'+nonce);
-              if (Date.now() < deadline) continue;
-              if (!postReclaimCreateRetryUsed) {
-                postReclaimCreateRetryUsed = true;
-                continue;
+        }
+        if (orphanReclaim) {
+          let reclaimedOrphan = false;
+          try {
+            if (isWindows()) {
+              // Windows 下不使用 /usr/sbin/lsof：对超过宽限期且无有效 PID 的残损锁直接尝试原子移走；
+              // 若仍有句柄占用，Windows 会以 EBUSY/EPERM 拒绝重命名，自然保护活跃锁。
+              const check = await statLockFile(path).catch(() => null);
+              if (check?.ino === info.ino && check.dev === info.dev && await readFile(path, 'utf8').catch(() => null) === text) {
+                try {
+                  await atomicRenameWithRetry(path, path + '.orphan-' + Date.now() + '-' + nonce, { maxRetries: 1, baseDelayMs: 15 });
+                  reclaimedOrphan = true;
+                } catch {
+                  // 仍被占用或已被其它进程回收，按正常退避重试
+                }
               }
-            } catch {}
+            } else {
+              // Legacy half-created locks cannot have an owner after their descriptor is closed.
+              let closed=false;
+              try {await promisify(execFile)('/usr/sbin/lsof',['-t','--',path],{timeout:1500});}
+              catch(error) {closed=(error as any).code===1 && !(error as any).stdout && !(error as any).stderr;}
+              const check=await statLockFile(path).catch(()=>null);
+              if(closed&&check?.ino===info.ino&&check.dev===info.dev&&await readFile(path,'utf8').catch(()=>null)===text) {
+                try {
+                  await rename(path,path+'.orphan-'+Date.now()+'-'+nonce);
+                  reclaimedOrphan = true;
+                } catch {}
+              }
+            }
+          } finally {
+            await orphanReclaim.close().catch(() => {});
+            await unlinkWithRetry(reclaimPath).catch(() => {});
+          }
+          if (reclaimedOrphan) {
+            if (Date.now() < deadline) continue;
+            if (!postReclaimCreateRetryUsed) {
+              postReclaimCreateRetryUsed = true;
+              continue;
+            }
           }
         }
       }

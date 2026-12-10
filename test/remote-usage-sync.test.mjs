@@ -1560,12 +1560,11 @@ test('P0-5: 远端无 forkStepIndex 时，SIDE_QUESTION(22) 降级按父会话 e
   );
 });
 
-test('P1-14: 远端事件优先使用 chatStartMetadata 原生时间戳；缺时间戳时仅末条允许回退 lastModifiedSec，其余历史轮次保持 0', async () => {
+test('P1-14 / P0-04: 远端事件仅采信原生/步骤时间戳；末条缺时间戳也不得伪造 lastModifiedSec，须保持 0 并登记 unresolved_ts_offset', async () => {
   const t0 = Date.UTC(2026, 10, 22, 14, 0, 0);
   const nativeTsIso = '2026-11-18T09:30:00Z';
   const lastModIso = '2026-11-22T13:55:00Z';
   const nativeTsSec = Math.floor(Date.parse(nativeTsIso) / 1000);
-  const lastModSec = Math.floor(Date.parse(lastModIso) / 1000);
 
   const res = await syncRemoteSessionUsage({
     target: {
@@ -1593,7 +1592,7 @@ test('P1-14: 远端事件优先使用 chatStartMetadata 原生时间戳；缺时
           return {
             ok: true,
             data: [
-              // 历史第 1 轮：无 gen/step 时间戳 -> 不得回退 lastModifiedSec，应保持 0
+              // 历史第 1 轮：无 gen/step 时间戳 -> 保持 0
               {
                 stepIndices: [0],
                 executionId: 'exec-hist-no-ts',
@@ -1608,7 +1607,7 @@ test('P1-14: 远端事件优先使用 chatStartMetadata 原生时间戳；缺时
                 responseModel: 'gemini-3.8-flash-n',
                 usage: { inputTokens: '200', outputTokens: '40' },
               },
-              // 末条新轮次：无 gen/step 时间戳 -> 允许回退 lastModifiedSec
+              // 末条新轮次：无 gen/step 时间戳 -> 严禁回退 lastModifiedSec，保持 0 等待回补
               {
                 stepIndices: [4],
                 executionId: 'exec-latest-fallback',
@@ -1630,7 +1629,8 @@ test('P1-14: 远端事件优先使用 chatStartMetadata 原生时间戳；缺时
   assert.equal(res.events.length, 3);
   assert.equal(res.events[0].timestamp_seconds, 0, '非末条历史轮次缺失时间戳时必须保持 0，避免错挂为最新 lastModifiedTime');
   assert.equal(res.events[1].timestamp_seconds, nativeTsSec, '应优先使用 chatStartMetadata 原生时间戳');
-  assert.equal(res.events[2].timestamp_seconds, lastModSec, '仅末条新轮次允许回退 lastModifiedSec');
+  assert.equal(res.events[2].timestamp_seconds, 0, '末条缺失真实时间戳时也不得伪造 lastModifiedSec');
+  assert.equal(res.receipts[0].unresolved_ts_offset, 0, '缺失时间戳的事件必须登记 unresolved_ts_offset');
 });
 
 test('P2-4 & P2-7: listEnvironments 冷启动自动 ensureLoaded；远端同步透传 siblingModelIds 解析新代号 Orchestrator', async (t) => {
@@ -1890,7 +1890,8 @@ test('远端用量同步在 includeQuotaInIdentityProbe=false 时仅验证身份
   const round = await coordinator.syncNow({ nowMs: Date.UTC(2026, 10, 30, 10, 0, 0) });
   assert.equal(round.ok, true);
   assert.equal(probeCalls.length, 1);
-  assert.deepEqual(probeCalls[0], { includeQuota: false }, '仅身份复核必须显式传递 includeQuota: false');
+  assert.equal(probeCalls[0]?.includeQuota, false, '仅身份复核必须显式传递 includeQuota: false');
+  assert.ok(typeof probeCalls[0]?.budgetMs === 'number' && probeCalls[0].budgetMs > 0, '应向底层 RPC 透传剩余预算 budgetMs');
   assert.equal(observedCallbacks.length, 1);
   assert.equal(observedCallbacks[0].quotaIncluded, false, 'onIdentityObserved 必须标明 quotaIncluded: false 防止覆写已有配额');
 });

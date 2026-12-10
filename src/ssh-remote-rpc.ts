@@ -75,7 +75,15 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
       : 9000;
   }
 
-  private buildInPageFetchExpression(callsSpecJs: string): string {
+  private clampBudgetMs(budgetMs?: number, defaultMaxMs = this.evalBudgetMs): number {
+    if (typeof budgetMs === 'number' && Number.isFinite(budgetMs) && budgetMs > 0) {
+      return Math.max(200, Math.min(defaultMaxMs, Math.floor(budgetMs)));
+    }
+    return defaultMaxMs;
+  }
+
+  private buildInPageFetchExpression(callsSpecJs: string, budgetOverrideMs?: number): string {
+    const effectivePerReqTimeoutMs = this.clampBudgetMs(budgetOverrideMs, Math.max(200, Math.floor(this.timeoutMs)));
     return `(async () => {
       const startedAt = Date.now();
       let token = '';
@@ -85,7 +93,7 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
       if (!token) {
         return { ok: false, reason: 'auth_expired', authExpired: true, status: 401, latencyMs: Date.now() - startedAt };
       }
-      const perReqTimeoutMs = ${Math.max(200, Math.floor(this.timeoutMs))};
+      const perReqTimeoutMs = ${effectivePerReqTimeoutMs};
       const invoke = async (method, payload, budgetOverrideMs) => {
         const effectiveTimeoutMs = typeof budgetOverrideMs === 'number' && Number.isFinite(budgetOverrideMs)
           ? Math.max(150, Math.min(perReqTimeoutMs, Math.floor(budgetOverrideMs)))
@@ -122,12 +130,16 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
     })()`;
   }
 
-  private async evaluateInWorld<T>(expression: string): Promise<RemoteRpcCallResult<T>> {
+  private async evaluateInWorld<T>(expression: string, budgetOverrideMs?: number): Promise<RemoteRpcCallResult<T>> {
     const contextId = this.getContextId();
     if (contextId === undefined) {
       return { ok: false, reason: 'context_unavailable', authExpired: false };
     }
-    const cdpTimeoutMs = Math.max(6000, Math.max(this.timeoutMs, this.evalBudgetMs) + 2500);
+    const defaultCdpTimeoutMs = Math.max(6000, Math.max(this.timeoutMs, this.evalBudgetMs) + 2500);
+    const cdpTimeoutMs =
+      typeof budgetOverrideMs === 'number' && Number.isFinite(budgetOverrideMs) && budgetOverrideMs > 0
+        ? Math.max(500, Math.min(defaultCdpTimeoutMs, Math.floor(budgetOverrideMs) + 500))
+        : defaultCdpTimeoutMs;
     try {
       const result = await this.cdp.evaluate(expression, contextId, { timeoutMs: cdpTimeoutMs }) as RemoteRpcCallResult<T> | null | undefined;
       if (!result || typeof result !== 'object') {
@@ -146,7 +158,7 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
     }
   }
 
-  async probeUserAndQuota(options?: { includeQuota?: boolean }): Promise<RemoteRpcCallResult<LiveLanguageServerStatus>> {
+  async probeUserAndQuota(options?: { includeQuota?: boolean; budgetMs?: number }): Promise<RemoteRpcCallResult<LiveLanguageServerStatus>> {
     const includeQuota = options?.includeQuota !== false;
     const script = `
       const includeQuota = ${includeQuota ? 'true' : 'false'};
@@ -184,7 +196,8 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
       };
     `;
     const res = await this.evaluateInWorld<{ userStatusData: any; quotaSummaryData: any; quotaSummaryError?: string }>(
-      this.buildInPageFetchExpression(script)
+      this.buildInPageFetchExpression(script, options?.budgetMs),
+      options?.budgetMs,
     );
     if (!res.ok) return res;
     const rawUserStatus = res.data.userStatusData?.userStatus ?? {};
@@ -213,7 +226,7 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
     return { ok: true, data: probe, latencyMs: res.latencyMs };
   }
 
-  async getAllCascadeTrajectories(): Promise<RemoteRpcCallResult<RemoteTrajectorySummary[]>> {
+  async getAllCascadeTrajectories(options?: { budgetMs?: number }): Promise<RemoteRpcCallResult<RemoteTrajectorySummary[]>> {
     const script = `
       const res = await invoke('GetAllCascadeTrajectories', {});
       if (!res.ok) {
@@ -419,15 +432,20 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
       }
       return { ok: true, data: out, latencyMs: Date.now() - startedAt };
     `;
-    return this.evaluateInWorld<RemoteTrajectorySummary[]>(this.buildInPageFetchExpression(script));
+    return this.evaluateInWorld<RemoteTrajectorySummary[]>(
+      this.buildInPageFetchExpression(script, options?.budgetMs),
+      options?.budgetMs,
+    );
   }
 
   async getGeneratorMetadata(
     cascadeId: string,
-    offset = 0
+    offset = 0,
+    options?: { budgetMs?: number },
   ): Promise<RemoteRpcCallResult<RemoteGenMetadataRecord[]>> {
     const safeOffset = Math.max(0, Math.floor(offset));
     const cidJson = JSON.stringify(cascadeId);
+    const effectiveEvalBudgetMs = this.clampBudgetMs(options?.budgetMs, this.evalBudgetMs);
     const script = `
       const allOut = [];
       let curOffset = ${safeOffset};
@@ -438,7 +456,7 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
       let partialReason = undefined;
       let partialStatus = undefined;
       let partialAuthExpired = false;
-      const MAX_EVAL_BUDGET_MS = ${this.evalBudgetMs};
+      const MAX_EVAL_BUDGET_MS = ${effectiveEvalBudgetMs};
       for (let page = 0; page < MAX_PAGES; page++) {
         const remainingMs = MAX_EVAL_BUDGET_MS - (Date.now() - startedAt);
         if (remainingMs < 250) {
@@ -574,7 +592,10 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
         latencyMs: Date.now() - startedAt,
       };
     `;
-    return this.evaluateInWorld<RemoteGenMetadataRecord[]>(this.buildInPageFetchExpression(script));
+    return this.evaluateInWorld<RemoteGenMetadataRecord[]>(
+      this.buildInPageFetchExpression(script, effectiveEvalBudgetMs),
+      effectiveEvalBudgetMs,
+    );
   }
 
   async getExecutorMetadata(cascadeId: string): Promise<RemoteRpcCallResult<ParsedExecutorMetadata | null>> {
@@ -655,11 +676,13 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
   async getTrajectorySteps(
     cascadeId: string,
     stepOffset = 0,
-    expectedTotal = 0
+    expectedTotal = 0,
+    options?: { budgetMs?: number },
   ): Promise<RemoteRpcCallResult<RemoteStepRecord[]>> {
     const safeOffset = Math.max(0, Math.floor(stepOffset));
     const safeExpectedTotal = Math.max(0, Math.floor(expectedTotal));
     const cidJson = JSON.stringify(cascadeId);
+    const effectiveEvalBudgetMs = this.clampBudgetMs(options?.budgetMs, this.evalBudgetMs);
     const script = `
       const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
       const collectIds = (step) => {
@@ -682,7 +705,7 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
       let partialReason = undefined;
       let partialStatus = undefined;
       let partialAuthExpired = false;
-      const MAX_EVAL_BUDGET_MS = ${this.evalBudgetMs};
+      const MAX_EVAL_BUDGET_MS = ${effectiveEvalBudgetMs};
       for (let page = 0; page < MAX_PAGES; page++) {
         const remainingMs = MAX_EVAL_BUDGET_MS - (Date.now() - startedAt);
         if (remainingMs < 250) {
@@ -793,6 +816,9 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
         latencyMs: Date.now() - startedAt,
       };
     `;
-    return this.evaluateInWorld<RemoteStepRecord[]>(this.buildInPageFetchExpression(script));
+    return this.evaluateInWorld<RemoteStepRecord[]>(
+      this.buildInPageFetchExpression(script, effectiveEvalBudgetMs),
+      effectiveEvalBudgetMs,
+    );
   }
 }

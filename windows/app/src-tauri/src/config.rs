@@ -123,19 +123,75 @@ impl ConfigFileLockGuard {
                             None => age >= CONFIG_LOCK_CORRUPT_STALE_AGE,
                         };
                         if can_reclaim {
-                            // Re-verify lock content unchanged right before removing to reduce race with a new owner.
-                            let latest_raw = fs::read_to_string(&lock_path).unwrap_or_default();
-                            let same_content = match &owner_nonce {
-                                Some(n) => serde_json::from_str::<Value>(&latest_raw)
-                                    .ok()
-                                    .and_then(|v| v.get("nonce").and_then(|x| x.as_str()).map(|s| s == n))
-                                    .unwrap_or(false),
-                                None => latest_raw == raw_lock,
-                            };
-                            if same_content && fs::remove_file(&lock_path).is_ok() {
-                                if Instant::now() < deadline {
-                                    continue;
+                            // P1-05: Coordinate stale lock reclaim through the shared atomic `.reclaim` lock
+                            // (matching Node & macOS Swift) so concurrent reclaimers cannot unlink a new owner's lock.
+                            let reclaim_path = PathBuf::from(format!("{}.reclaim", lock_path.display()));
+                            match fs::OpenOptions::new().write(true).create_new(true).open(&reclaim_path) {
+                                Ok(mut rf) => {
+                                    let rpayload = format!(
+                                        "{{\"pid\":{},\"nonce\":\"{}\"}}\n",
+                                        std::process::id(),
+                                        nonce
+                                    );
+                                    let _ = rf.write_all(rpayload.as_bytes());
+                                    let _ = rf.sync_all();
+                                    drop(rf);
+                                    let _reclaim_guard = ConfigFileLockGuard {
+                                        lock_path: reclaim_path.clone(),
+                                        nonce: nonce.clone(),
+                                    };
+                                    let latest_raw = fs::read_to_string(&lock_path).unwrap_or_default();
+                                    let same_content = match &owner_nonce {
+                                        Some(n) => serde_json::from_str::<Value>(&latest_raw)
+                                            .ok()
+                                            .and_then(|v| v.get("nonce").and_then(|x| x.as_str()).map(|s| s == n))
+                                            .unwrap_or(false),
+                                        None => latest_raw == raw_lock,
+                                    };
+                                    if same_content && fs::remove_file(&lock_path).is_ok() {
+                                        if Instant::now() < deadline {
+                                            continue;
+                                        }
+                                    }
                                 }
+                                Err(rerr) if rerr.kind() == std::io::ErrorKind::AlreadyExists => {
+                                    if let Ok(rmeta) = fs::symlink_metadata(&reclaim_path) {
+                                        if rmeta.file_type().is_file() && !rmeta.file_type().is_symlink() {
+                                            let rage = rmeta
+                                                .modified()
+                                                .ok()
+                                                .and_then(|m| SystemTime::now().duration_since(m).ok())
+                                                .unwrap_or_default();
+                                            let rraw = fs::read_to_string(&reclaim_path).unwrap_or_default();
+                                            let rpid = serde_json::from_str::<Value>(&rraw)
+                                                .ok()
+                                                .and_then(|v| v.get("pid").and_then(|p| p.as_u64()))
+                                                .and_then(|p| u32::try_from(p).ok())
+                                                .filter(|&p| p > 0);
+                                            let rnonce = serde_json::from_str::<Value>(&rraw)
+                                                .ok()
+                                                .and_then(|v| v.get("nonce").and_then(|n| n.as_str()).map(|s| s.to_string()));
+                                            let rdead = match rpid {
+                                                Some(pid) => !is_process_alive(pid) && rage >= CONFIG_LOCK_DEAD_GRACE,
+                                                None => rage >= CONFIG_LOCK_CORRUPT_STALE_AGE,
+                                            };
+                                            if rdead {
+                                                let rlatest = fs::read_to_string(&reclaim_path).unwrap_or_default();
+                                                let rsame = match &rnonce {
+                                                    Some(n) => serde_json::from_str::<Value>(&rlatest)
+                                                        .ok()
+                                                        .and_then(|v| v.get("nonce").and_then(|x| x.as_str()).map(|s| s == n))
+                                                        .unwrap_or(false),
+                                                    None => rlatest == rraw,
+                                                };
+                                                if rsame {
+                                                    let _ = fs::remove_file(&reclaim_path);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Err(_) => {}
                             }
                         }
                     }

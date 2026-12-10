@@ -2738,7 +2738,7 @@ test('v1.3.1 final audit regressions: cursor fallback trim, revalue journal prot
       cached_tokens: 0,
       total_tokens: 150,
       timestamp_seconds: nowSec - 20,
-      account_id: '\u00a0acc-other\u000b',
+      account_id: '\u00a0\u000b',
       account_email: '\u00a0ÄLICE@EXAMPLE.INVALID\u000c',
     },
     {

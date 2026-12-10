@@ -2,7 +2,11 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { bt } from './i18n.js';
 import { extractThinkingEffort, normalizeThinkingEffort } from './model-identity.js';
 import type { ApiPricing, ApiPricingEntry } from './pricing.js';
-import { createModelQueryMatcher } from './usage-aggregate.js';
+import {
+  collectConflictingEmailsFromEvents,
+  createModelQueryMatcher,
+  matchesUsageAccountFilter,
+} from './usage-aggregate.js';
 import type { LedgerEvent } from './usage-ledger.js';
 import { computeEventOutputTps, roundOutputTps } from './usage-speed.js';
 import {
@@ -83,13 +87,16 @@ export function queryInMemoryUsageEventsPage(input: InMemoryUsageEventsQueryInpu
     : (end.getTime() / 1000);
 
   const matcher = createModelQueryMatcher(query);
-  let targetEmail: string | null = null;
+  let targetEmail = '';
   const filterBySpecificAccount = Boolean(effectiveAccountId && effectiveAccountId !== 'all' && effectiveAccountId !== 'unattributed');
+  const effectiveIsEmailForm = filterBySpecificAccount && effectiveAccountId.includes('@');
   if (filterBySpecificAccount) {
+    const conflictingEmails = collectConflictingEmailsFromEvents(snapshot.events, knownAccounts);
     const targetOpt = knownAccounts.find(
-      (a) => a.id === effectiveAccountId || (a.email && a.email.toLowerCase() === effectiveAccountId.toLowerCase()),
+      (a) => a.id === effectiveAccountId || (effectiveIsEmailForm && a.email && a.email.toLowerCase() === effectiveAccountId.toLowerCase()),
     );
-    targetEmail = targetOpt?.email?.toLowerCase() || (effectiveAccountId.includes('@') ? effectiveAccountId.toLowerCase() : null);
+    const rawEmail = targetOpt?.email?.toLowerCase() || (effectiveIsEmailForm ? effectiveAccountId.toLowerCase() : '');
+    targetEmail = !effectiveIsEmailForm && rawEmail && conflictingEmails.has(rawEmail) ? '' : rawEmail;
   }
   const filterByEnv = Boolean(effectiveEnvironmentId && effectiveEnvironmentId !== 'all');
   const events: GenerationEvent[] = [];
@@ -98,12 +105,16 @@ export function queryInMemoryUsageEventsPage(input: InMemoryUsageEventsQueryInpu
       if (period === 'custom' && e.timestamp_seconds <= 0) continue;
       if (e.timestamp_seconds < cutoff || e.timestamp_seconds >= upper) continue;
     }
-    if (effectiveAccountId === 'unattributed') {
-      if (e.account_id || e.account_email) continue;
-    } else if (filterBySpecificAccount) {
-      const idHit = Boolean(e.account_id && e.account_id === effectiveAccountId);
-      const emailHit = Boolean(targetEmail && e.account_email && e.account_email.toLowerCase() === targetEmail);
-      if (!idHit && !emailHit) continue;
+    if (
+      effectiveAccountId !== 'all' &&
+      !matchesUsageAccountFilter(
+        e.account_id,
+        typeof e.account_email === 'string' ? e.account_email.trim().toLowerCase() : '',
+        effectiveAccountId,
+        targetEmail,
+      )
+    ) {
+      continue;
     }
     if (filterByEnv && normalizeEventEnvironment(e).id !== effectiveEnvironmentId) continue;
     if (!matcher(e.model, e.thinking_effort)) continue;

@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Check,
   ChevronLeft,
   ChevronRight,
   Copy,
   Download,
   FileText,
+  FolderDown,
   Image as ImageIcon,
-  Pause,
-  Play,
   RotateCw,
   SlidersHorizontal,
   Sparkles,
@@ -21,6 +19,7 @@ import {
   copyPosterPngToClipboard,
   exportPosterPdf,
   exportPosterPng,
+  exportPosterPngBatch,
   extractFileName,
   looksLikeEmail,
 } from '../lib/posterExport';
@@ -58,13 +57,13 @@ interface ModalProps {
   onClose: () => void;
 }
 
-type ExportKind = 'slide' | 'summary' | 'long' | 'pdf' | 'copy';
+type ExportKind = 'slide' | 'batch' | 'long' | 'pdf' | 'copy';
 
 function normalizePosterPages(
   rawPages: Array<string | PosterSvgPage> | undefined,
   fallbackSvg: string | undefined,
   defaultWidth = 1080,
-  defaultHeight = 1440,
+  defaultHeight = 1920,
 ): PosterSvgPage[] {
   if (Array.isArray(rawPages) && rawPages.length > 0) {
     const out: PosterSvgPage[] = [];
@@ -153,18 +152,14 @@ export function AnnualReportGallery({
 
   const [posterTheme, setPosterTheme] = useState<'dark' | 'light'>(isDark ? 'dark' : 'light');
   const [posterLocale, setPosterLocale] = useState<'zh-Hans' | 'en'>(locale);
-  const [previewMode, setPreviewMode] = useState<'chapters' | 'share'>('chapters');
   const [appliedNickname, setAppliedNickname] = useState('');
   const [nicknameDraft, setNicknameDraft] = useState('');
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exporting, setExporting] = useState<ExportKind | null>(null);
   const [exportProgress, setExportProgress] = useState<string>('');
-  const [justCopied, setJustCopied] = useState(false);
   const [stageHovered, setStageHovered] = useState(false);
   const [toastState, setToastState] = useState<{ text: string; isError: boolean } | null>(null);
-  const [isAutoPlaying, setIsAutoPlaying] = useState(false);
-  const [autoplayProgress, setAutoplayProgress] = useState(0);
   const [slideDir, setSlideDir] = useState<1 | -1 | 0>(0);
 
   const reportSeqRef = useRef(0);
@@ -223,7 +218,6 @@ export function AnnualReportGallery({
       setSelectedYear(target);
       setPosterTheme(isDark ? 'dark' : 'light');
       setPosterLocale(locale);
-      setPreviewMode('chapters');
       setSlideIdx(0);
       setReport(null);
       setReportReadyKey('');
@@ -231,9 +225,6 @@ export function AnnualReportGallery({
       setStyleMenuOpen(false);
       setExportMenuOpen(false);
       setExportProgress('');
-      setJustCopied(false);
-      setIsAutoPlaying(false);
-      setAutoplayProgress(0);
       setSlideDir(0);
     }
     wasActiveRef.current = active;
@@ -277,8 +268,7 @@ export function AnnualReportGallery({
 
   const scopeBaseSignature = `${selectedYear}|${accountId}|${environmentId}`;
   const scopeSignature = `${scopeBaseSignature}|${posterLocale}`;
-  const isSharePreview = previewMode === 'share';
-  const expectedPreviewKey = `${scopeSignature}|${previewMode}|${posterTheme}|${appliedNickname.trim()}|${report?.snapshot_id ?? ''}`;
+  const expectedPreviewKey = `${scopeSignature}|9:16|${posterTheme}|${appliedNickname.trim()}|${report?.snapshot_id ?? ''}`;
 
   // Step 1: Fetch annual report metadata & slides (D7: re-fetch on posterLocale change while preserving slideIdx!)
   useEffect(() => {
@@ -336,7 +326,7 @@ export function AnnualReportGallery({
   );
   const hasData = report === null ? true : report.has_data !== false && slides.length > 0;
 
-  // Step 2: Fetch canonical 3:4 WYSIWYG poster preview pages (forced QR)
+  // Step 2: Fetch canonical 9:16 WYSIWYG poster preview pages (forced QR)
   useEffect(() => {
     if (!active || !reportReadyKey || reportReadyKey !== scopeSignature || !hasData || slides.length === 0) {
       setPreviewReadyKey('');
@@ -352,7 +342,7 @@ export function AnnualReportGallery({
       try {
         const reply = await backendRequest<PosterSvgReply>({
           command: 'insights_poster_svg',
-          kind: isSharePreview ? 'annual_summary' : 'annual_pdf_pages',
+          kind: 'annual_pdf_pages',
           year: yearPayload,
           accountId,
           environmentId,
@@ -360,7 +350,7 @@ export function AnnualReportGallery({
           locale: posterLocale,
           showQrCode: true,
           qrOnAllPages: true,
-          aspect: isSharePreview ? '9:16' : '3:4',
+          aspect: '9:16',
           nickname: safeNickname,
           ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
         });
@@ -370,7 +360,7 @@ export function AnnualReportGallery({
             reply.pages,
             reply.svg,
             reply.width ?? 1080,
-            reply.height ?? (isSharePreview ? 1920 : 1440),
+            reply.height ?? 1920,
           );
           setPreviewPages(normalized);
           setPreviewReadyKey(reqPreviewKey);
@@ -395,15 +385,12 @@ export function AnnualReportGallery({
     environmentId,
     posterTheme,
     posterLocale,
-    isSharePreview,
     appliedNickname,
     report?.snapshot_id,
   ]);
 
   const currentSlide = slides[slideIdx] ?? null;
-  // D19: Never fall back to page 0 when slideIdx is missing from previewPages (in 9:16 share preview, index 0 is the single card)
-  const activePreviewIdx = isSharePreview ? 0 : slideIdx;
-  const activePreviewPage = previewPages[activePreviewIdx] ?? null;
+  const activePreviewPage = previewPages[slideIdx] ?? null;
   const previewDataUrls = useMemo(
     () =>
       previewPages.map((p) =>
@@ -411,7 +398,7 @@ export function AnnualReportGallery({
       ),
     [previewPages],
   );
-  const activePreviewDataUrl = previewDataUrls[activePreviewIdx] ?? null;
+  const activePreviewDataUrl = previewDataUrls[slideIdx] ?? null;
 
   const navigateToSlide = useCallback(
     (nextIdx: number) => {
@@ -422,42 +409,9 @@ export function AnnualReportGallery({
         setSlideDir(clamped > prev ? 1 : -1);
         return clamped;
       });
-      setAutoplayProgress(0);
     },
     [hasData, slides.length],
   );
-
-  // D2: Story Autoplay timer (6s per slide; pauses on hover, open popovers, export, or end)
-  useEffect(() => {
-    if (!active || !isAutoPlaying || !hasData || slides.length <= 1) {
-      setAutoplayProgress(0);
-      return;
-    }
-    const durationMs = 6000;
-    let lastTs = performance.now();
-    let elapsed = 0;
-    const id = window.setInterval(() => {
-      const now = performance.now();
-      const dt = Math.min(200, Math.max(0, now - lastTs));
-      lastTs = now;
-      if (stageHovered || styleMenuOpen || exportMenuOpen || exporting) return;
-      elapsed += dt;
-      setAutoplayProgress(prefersReducedMotion ? 1 : Math.min(1, elapsed / durationMs));
-      if (elapsed >= durationMs) {
-        elapsed = 0;
-        setAutoplayProgress(0);
-        setSlideIdx((prev) => {
-          if (prev + 1 < slides.length) {
-            setSlideDir(1);
-            return prev + 1;
-          }
-          setIsAutoPlaying(false);
-          return prev;
-        });
-      }
-    }, 50);
-    return () => window.clearInterval(id);
-  }, [active, isAutoPlaying, hasData, slides.length, stageHovered, styleMenuOpen, exportMenuOpen, exporting, prefersReducedMotion]);
 
   const handleCopyCurrentPoster = useCallback(async () => {
     if (exporting || !hasData || slides.length === 0) return;
@@ -465,9 +419,9 @@ export function AnnualReportGallery({
       showFloatingToast(t('insights.ui.export.nickname_email_rejected'), true, 3200);
       return;
     }
+    setExportMenuOpen(false);
     setExporting('copy');
     try {
-      // D19: Reuse cached preview page ONLY when it strictly matches the committed report, locale, theme, nickname & slide
       const canReuse = canReuseAnnualPreviewPage({
         previewReadyKey,
         expectedPreviewKey,
@@ -480,15 +434,15 @@ export function AnnualReportGallery({
         const committedSnapshotId = reportReadyKey === scopeSignature ? report?.snapshot_id : undefined;
         const reply = await backendRequest<PosterSvgReply>({
           command: 'insights_poster_svg',
-          kind: isSharePreview ? 'annual_summary' : 'annual_slide',
+          kind: 'annual_slide',
           year: yearPayload,
           accountId,
           environmentId,
           theme: posterTheme,
           locale: posterLocale,
           showQrCode: true,
-          aspect: isSharePreview ? '9:16' : '3:4',
-          ...(isSharePreview ? {} : { slideId: currentSlide?.id ?? 'cover' }),
+          aspect: '9:16',
+          slideId: currentSlide?.id ?? 'cover',
           nickname: appliedNickname.trim() || undefined,
           ...(committedSnapshotId ? { snapshotId: committedSnapshotId } : {}),
         });
@@ -499,12 +453,10 @@ export function AnnualReportGallery({
         page = {
           svg: reply.svg,
           width: reply.width ?? 1080,
-          height: reply.height ?? (isSharePreview ? 1920 : 1440),
+          height: reply.height ?? 1920,
         };
       }
       await copyPosterPngToClipboard(page.svg, page.width, page.height, locale);
-      setJustCopied(true);
-      window.setTimeout(() => setJustCopied(false), 1600);
       showFloatingToast(t('annual_report.ui.copied_image'));
     } catch (err) {
       showFloatingToast(err instanceof Error ? err.message : String(err), true, 3200);
@@ -529,7 +481,6 @@ export function AnnualReportGallery({
     environmentId,
     posterTheme,
     posterLocale,
-    isSharePreview,
     currentSlide,
     locale,
     showFloatingToast,
@@ -544,11 +495,14 @@ export function AnnualReportGallery({
     const period = typeof raw.period_label === 'string' ? raw.period_label : selectedYear;
     const totals = (raw.totals ?? {}) as Record<string, unknown>;
     const totalTokens = Number(totals.total_tokens ?? 0);
+    const totalOutput = Number(totals.total_output_tokens ?? 0);
     const hitPct = Math.round(Number(totals.overall_cache_hit_pct ?? 0));
     const savedUsd = Number(totals.total_cache_saved_usd ?? 0);
     const coverage = String(totals.pricing_coverage ?? '');
     const profile = (raw.profile ?? {}) as Record<string, unknown>;
     const archetype = typeof profile.archetype_title === 'string' ? profile.archetype_title : '';
+    const nightMoment = (raw.night_moment ?? {}) as Record<string, unknown>;
+    const nightTime = typeof nightMoment.time === 'string' ? nightMoment.time : '';
 
     const tokenStr =
       totalTokens >= 1_000_000_000
@@ -563,10 +517,21 @@ export function AnnualReportGallery({
         ? `$${Math.round(savedUsd).toLocaleString('en-US')}`
         : `$${savedUsd.toFixed(2)}`;
     const hasSaved = coverage !== 'unpriced' && coverage !== 'empty' && savedUsd > 0;
+    const books = totalOutput >= 300_000 ? Math.max(2, Math.round(totalOutput / 150_000)) : 0;
     const repo = 'github.com/Enzoo404/gravitybox';
     const caption = isEn
-      ? `My ${period} Antigravity Replay: ${tokenStr} tokens processed, ${hasSaved ? `${hitPct}% cache hit (API-equiv. ${savedStr} saved)` : `${hitPct}% prompt cache hit`}${archetype ? `, unlocked "${archetype}"` : ''}. Generated locally with zero upload by open-source GravityBox → ${repo}`
-      : `我的 ${period} Antigravity 年度编码报告：累计吞吐 ${tokenStr} Tokens，${hasSaved ? `${hitPct}% 缓存命中（API 等效省下 ${savedStr}）` : `${hitPct}% 缓存命中率`}${archetype ? `，解锁「${archetype}」画像` : ''}。由开源本地伴侣 GravityBox 零上传生成 → ${repo}`;
+      ? `My ${period} Antigravity Replay: ${[
+          `${tokenStr} tokens`,
+          ...(books > 0 ? [`≈ ${books} technical books written`] : []),
+          hasSaved ? `${hitPct}% cache hit (${savedStr} saved)` : `${hitPct}% cache hit`,
+          ...(nightTime ? [`late-night session at ${nightTime}`] : []),
+        ].join(', ')}${archetype ? ` · Unlocked "${archetype}"` : ''}. Generated locally with GravityBox → ${repo}`
+      : `我的 ${period} Antigravity 年度回顾：${[
+          `累计吞吐 ${tokenStr} Tokens`,
+          ...(books > 0 ? [`写出约 ${books} 本技术专著`] : []),
+          hasSaved ? `${hitPct}% 缓存命中（等效省下 ${savedStr}）` : `${hitPct}% 缓存命中`,
+          ...(nightTime ? [`最晚调试到凌晨 ${nightTime}`] : []),
+        ].join('、')}${archetype ? `，年度人格「${archetype}」` : ''}。由开源伴侣 GravityBox 本地零上传生成 → ${repo}`;
 
     try {
       await navigator.clipboard.writeText(caption);
@@ -575,59 +540,6 @@ export function AnnualReportGallery({
       showFloatingToast(t('annual_report.ui.copy_failed'), true, 3200);
     }
   }, [hasData, report, posterLocale, selectedYear, showFloatingToast, t]);
-
-  const handleCopySummaryPoster = useCallback(async () => {
-    if (exporting || !hasData || slides.length === 0) return;
-    if (looksLikeEmail(appliedNickname)) {
-      showFloatingToast(t('insights.ui.export.nickname_email_rejected'), true, 3200);
-      return;
-    }
-    setExporting('copy');
-    try {
-      const committedSnapshotId = reportReadyKey === scopeSignature ? report?.snapshot_id : undefined;
-      const reply = await backendRequest<PosterSvgReply>({
-        command: 'insights_poster_svg',
-        kind: 'annual_summary',
-        year: yearPayload,
-        accountId,
-        environmentId,
-        theme: posterTheme,
-        locale: posterLocale,
-        showQrCode: true,
-        aspect: '9:16',
-        nickname: appliedNickname.trim() || undefined,
-        ...(committedSnapshotId ? { snapshotId: committedSnapshotId } : {}),
-      });
-      if (!reply?.ok || !reply.svg) {
-        showFloatingToast(reply?.error || t('annual_report.ui.copy_failed'), true, 3200);
-        return;
-      }
-      await copyPosterPngToClipboard(reply.svg, reply.width ?? 1080, reply.height ?? 1920, locale);
-      setJustCopied(true);
-      window.setTimeout(() => setJustCopied(false), 1600);
-      showFloatingToast(t('annual_report.ui.copied_image'));
-    } catch (err) {
-      showFloatingToast(err instanceof Error ? err.message : String(err), true, 3200);
-    } finally {
-      setExporting(null);
-    }
-  }, [
-    exporting,
-    hasData,
-    slides.length,
-    appliedNickname,
-    reportReadyKey,
-    scopeSignature,
-    report?.snapshot_id,
-    yearPayload,
-    accountId,
-    environmentId,
-    posterTheme,
-    posterLocale,
-    locale,
-    showFloatingToast,
-    t,
-  ]);
 
   // Keyboard shortcuts: Left / Right / Space to navigate, Ctrl/Cmd+C to copy, Esc closes popovers or window
   useEffect(() => {
@@ -676,11 +588,9 @@ export function AnnualReportGallery({
 
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        setIsAutoPlaying(false);
         navigateToSlide(slideIdx - 1);
       } else if (e.key === 'ArrowRight' || e.key === ' ') {
         e.preventDefault();
-        setIsAutoPlaying(false);
         navigateToSlide(slideIdx + 1);
       }
     };
@@ -697,10 +607,10 @@ export function AnnualReportGallery({
     setExportMenuOpen(false);
     setExporting(kind);
     setExportProgress('');
-    showFloatingToast(t('insights.ui.export.generating'), false, 10_000);
+    showFloatingToast(t('insights.ui.export.generating'), false, 15_000);
     try {
       const safeNickname = appliedNickname.trim() || undefined;
-      if (kind === 'pdf') {
+      if (kind === 'pdf' || kind === 'batch') {
         const reply = await backendRequest<PosterSvgReply>({
           command: 'insights_poster_svg',
           kind: 'annual_pdf_pages',
@@ -710,7 +620,8 @@ export function AnnualReportGallery({
           theme: posterTheme,
           locale: posterLocale,
           showQrCode: true,
-          aspect: '3:4',
+          qrOnAllPages: kind === 'batch',
+          aspect: '9:16',
           nickname: safeNickname,
           ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
         });
@@ -718,9 +629,31 @@ export function AnnualReportGallery({
           showFloatingToast(reply?.error || t('usage_log.export.failed', { error: 'SVG failed' }), true, 3200);
           return;
         }
-        const pages = normalizePosterPages(reply.pages, reply.svg, reply.width ?? 1080, reply.height ?? 1440);
+        const pages = normalizePosterPages(reply.pages, reply.svg, reply.width ?? 1080, reply.height ?? 1920);
         if (pages.length === 0) {
-          showFloatingToast(t('usage_log.export.failed', { error: 'Empty PDF pages' }), true, 3200);
+          showFloatingToast(t('usage_log.export.failed', { error: 'Empty pages' }), true, 3200);
+          return;
+        }
+        if (kind === 'batch') {
+          const yearSlug = selectedYear.replace(/_/g, '-');
+          const res = await exportPosterPngBatch({
+            pages: pages.map((p, idx) => ({
+              ...p,
+              fileName: `gravitybox-replay-${yearSlug}-${String(idx + 1).padStart(2, '0')}-${slides[idx]?.id ?? `page-${idx + 1}`}.png`,
+            })),
+            dialogTitle: t('annual_report.ui.export_all_dir_prompt'),
+            locale,
+            onProgress: (completed, total) => setExportProgress(`${completed}/${total}`),
+          });
+          if (res.canceled) {
+            setToastState(null);
+            return;
+          }
+          if (res.saved) {
+            showFloatingToast(
+              t('annual_report.ui.saved_all_pngs', { count: String(res.count), dir: res.dirName || '' }),
+            );
+          }
           return;
         }
         const res = await exportPosterPdf({
@@ -740,8 +673,7 @@ export function AnnualReportGallery({
         return;
       }
 
-      const backendKind =
-        kind === 'slide' ? 'annual_slide' : kind === 'summary' ? 'annual_summary' : 'annual_long';
+      const backendKind = kind === 'slide' ? 'annual_slide' : 'annual_long';
       const payload: Record<string, unknown> = {
         command: 'insights_poster_svg',
         kind: backendKind,
@@ -751,7 +683,7 @@ export function AnnualReportGallery({
         theme: posterTheme,
         locale: posterLocale,
         showQrCode: true,
-        aspect: kind === 'summary' ? '9:16' : '3:4',
+        aspect: '9:16',
         nickname: safeNickname,
         ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
       };
@@ -764,15 +696,11 @@ export function AnnualReportGallery({
         return;
       }
       const dialogTitle =
-        kind === 'slide'
-          ? t('annual_report.ui.export_current_png')
-          : kind === 'summary'
-            ? t('annual_report.ui.export_summary')
-            : t('annual_report.ui.export_long');
+        kind === 'slide' ? t('annual_report.ui.export_current_png') : t('annual_report.ui.export_long');
       const res = await exportPosterPng({
         svg: reply.svg,
         width: reply.width || 1080,
-        height: reply.height || 1440,
+        height: reply.height || 1920,
         defaultFileName: reply.suggestedFilename || `gravitybox-annual-${selectedYear}-${kind}.png`,
         dialogTitle,
         locale,
@@ -803,8 +731,8 @@ export function AnnualReportGallery({
     return discoveredYears.filter((y) => y !== selectedNum);
   }, [discoveredYears, selectedYear]);
 
-  const showPrevArrow = hasData && !isSharePreview && !loadingReport && slideIdx > 0;
-  const showNextArrow = hasData && !isSharePreview && !loadingReport && slideIdx < slides.length - 1;
+  const showPrevArrow = hasData && !loadingReport && slideIdx > 0;
+  const showNextArrow = hasData && !loadingReport && slideIdx < slides.length - 1;
 
   return (
     <div
@@ -875,52 +803,14 @@ export function AnnualReportGallery({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-          {hasData && (
-            <span
-              data-testid="annual-slide-counter"
-              className="gb-tabular"
-              style={{
-                fontSize: 11.5,
-                fontWeight: 600,
-                color: 'var(--text-secondary)',
-                marginRight: 2,
-              }}
-            >
-              {isSharePreview
-                ? '9:16'
-                : `${String(slideIdx + 1).padStart(2, '0')} / ${String(totalSlides).padStart(2, '0')}`}
-            </span>
-          )}
-
-          {/* Story Play / Pause Toggle */}
-          {hasData && !isSharePreview && slides.length > 1 && (
-            <button
-              type="button"
-              data-testid="annual-play-btn"
-              className={`gb-btn gb-icon-btn${isAutoPlaying ? ' active' : ''}`}
-              title={isAutoPlaying ? t('annual_report.ui.pause') : t('annual_report.ui.play')}
-              aria-label={isAutoPlaying ? t('annual_report.ui.pause') : t('annual_report.ui.play')}
-              disabled={actionsDisabled}
-              style={{ width: 26, height: 26 }}
-              onClick={() => {
-                if (!isAutoPlaying && slideIdx >= slides.length - 1) {
-                  navigateToSlide(0);
-                }
-                setIsAutoPlaying((prev) => !prev);
-              }}
-            >
-              {isAutoPlaying ? <Pause size={12.5} /> : <Play size={12.5} />}
-            </button>
-          )}
-
-          {/* Simplified Style Popover Trigger (Icon-Only) */}
+          {/* Edit Popover Trigger (Icon-Only: Theme + Language + Optional Handle) */}
           <div ref={styleMenuRef} style={{ position: 'relative' }}>
             <button
               type="button"
               data-testid="annual-style-btn"
               className={`gb-btn gb-icon-btn${styleMenuOpen ? ' active' : ''}`}
-              title={t('annual_report.ui.style_popover')}
-              aria-label={t('annual_report.ui.style_popover')}
+              title={t('annual_report.ui.edit_popover')}
+              aria-label={t('annual_report.ui.edit_popover')}
               aria-expanded={styleMenuOpen}
               aria-haspopup="dialog"
               style={{ width: 28, height: 26 }}
@@ -942,10 +832,10 @@ export function AnnualReportGallery({
               <div
                 role="dialog"
                 data-testid="annual-style-popover"
-                aria-label={t('annual_report.ui.customize_heading')}
+                aria-label={t('annual_report.ui.edit_popover')}
                 className="gb-dropdown"
                 style={{
-                  width: 284,
+                  width: 280,
                   padding: 12,
                   right: 0,
                   left: 'auto',
@@ -955,36 +845,6 @@ export function AnnualReportGallery({
                   zIndex: 60,
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                    {t('annual_report.ui.preview_mode_label')}
-                  </span>
-                  <div className="gb-segmented" role="group">
-                    <button
-                      type="button"
-                      data-testid="annual-preview-mode-chapters"
-                      className={`gb-seg-btn${!isSharePreview ? ' active' : ''}`}
-                      onClick={() => {
-                        setIsAutoPlaying(false);
-                        setPreviewMode('chapters');
-                      }}
-                    >
-                      {t('annual_report.ui.preview_mode_chapters')}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="annual-preview-mode-share"
-                      className={`gb-seg-btn${isSharePreview ? ' active' : ''}`}
-                      onClick={() => {
-                        setIsAutoPlaying(false);
-                        setPreviewMode('share');
-                      }}
-                    >
-                      {t('annual_report.ui.preview_mode_share')}
-                    </button>
-                  </div>
-                </div>
-
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
                     {t('annual_report.ui.poster_theme_label')}
@@ -1105,21 +965,7 @@ export function AnnualReportGallery({
             )}
           </div>
 
-          {/* One-Click Copy Image Icon (Ctrl+C) */}
-          <button
-            type="button"
-            data-testid="annual-copy-btn"
-            className="gb-btn gb-icon-btn"
-            title={t('annual_report.ui.copy_image')}
-            aria-label={t('annual_report.ui.copy_image')}
-            disabled={actionsDisabled}
-            style={{ width: 28, height: 26 }}
-            onClick={() => void handleCopyCurrentPoster()}
-          >
-            {justCopied ? <Check size={13.5} style={{ color: 'var(--success)' }} /> : <Copy size={13.5} />}
-          </button>
-
-          {/* Simplified 3-Item Export Menu */}
+          {/* Unified Share & Export Menu */}
           <div ref={exportMenuRef} style={{ position: 'relative' }}>
             <button
               type="button"
@@ -1137,8 +983,8 @@ export function AnnualReportGallery({
               {exporting && exporting !== 'copy' ? <RotateCw size={12.5} className="gb-spin" /> : null}
               <span>
                 {exportProgress
-                  ? `${t('annual_report.ui.export_menu')} ${exportProgress}`
-                  : t('annual_report.ui.export_menu')}
+                  ? `${t('annual_report.ui.share_menu')} ${exportProgress}`
+                  : t('annual_report.ui.share_menu')}
               </span>
             </button>
 
@@ -1146,8 +992,19 @@ export function AnnualReportGallery({
               <div
                 role="menu"
                 className="gb-dropdown"
-                style={{ minWidth: 184, right: 0, left: 'auto', zIndex: 60 }}
+                style={{ minWidth: 204, right: 0, left: 'auto', zIndex: 60 }}
               >
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="annual-copy-image-item"
+                  className="gb-dropdown-item"
+                  onClick={() => void handleCopyCurrentPoster()}
+                >
+                  <Copy size={13} />
+                  <span>{t('annual_report.ui.copy_image')}</span>
+                </button>
+                <div className="gb-dropdown-sep" />
                 <button
                   type="button"
                   role="menuitem"
@@ -1161,12 +1018,12 @@ export function AnnualReportGallery({
                 <button
                   type="button"
                   role="menuitem"
-                  data-testid="annual-export-summary-png"
+                  data-testid="annual-export-all-pngs"
                   className="gb-dropdown-item"
-                  onClick={() => void handleExport('summary')}
+                  onClick={() => void handleExport('batch')}
                 >
-                  <Sparkles size={13} />
-                  <span>{t('annual_report.ui.export_summary')}</span>
+                  <FolderDown size={13} />
+                  <span>{t('annual_report.ui.export_all_pngs')}</span>
                 </button>
                 <button
                   type="button"
@@ -1178,7 +1035,6 @@ export function AnnualReportGallery({
                   <ImageIcon size={13} />
                   <span>{t('annual_report.ui.export_long')}</span>
                 </button>
-                <div className="gb-dropdown-sep" />
                 <button
                   type="button"
                   role="menuitem"
@@ -1220,7 +1076,7 @@ export function AnnualReportGallery({
       </div>
 
       {/* 8-Segment Spoiler-Free Story Progress Bar */}
-      {hasData && !isSharePreview && (
+      {hasData && (
         <div
           style={{
             padding: '0 14px 10px',
@@ -1241,10 +1097,9 @@ export function AnnualReportGallery({
                 type="button"
                 disabled={!hasData || idx >= slides.length}
                 onClick={() => {
-                  setIsAutoPlaying(false);
                   if (idx < slides.length) navigateToSlide(idx);
                 }}
-                title={slideTitle ? `${String(idx + 1).padStart(2, '0')} · ${slideTitle}` : undefined}
+                title={slideTitle || undefined}
                 aria-label={t('annual_report.ui.slide_a11y', {
                   index: String(idx + 1),
                   total: String(totalSlides),
@@ -1268,12 +1123,8 @@ export function AnnualReportGallery({
                     borderRadius: 999,
                     background: 'var(--blue)',
                     opacity: activeSeg ? 1 : visitedSeg ? 0.5 : 0,
-                    width: activeSeg
-                      ? `${Math.round((isAutoPlaying && !prefersReducedMotion ? autoplayProgress : 1) * 100)}%`
-                      : visitedSeg
-                        ? '100%'
-                        : '0%',
-                    transition: activeSeg && isAutoPlaying ? 'width 60ms linear' : 'width 140ms ease, opacity 140ms ease',
+                    width: activeSeg || visitedSeg ? '100%' : '0%',
+                    transition: 'width 140ms ease, opacity 140ms ease',
                   }}
                 />
               </button>
@@ -1343,6 +1194,8 @@ export function AnnualReportGallery({
         ) : (
           <div
             data-testid="annual-poster-stage"
+            data-slide-index={slideIdx}
+            data-slide-total={totalSlides}
             role="region"
             aria-live="polite"
             aria-label={
@@ -1363,7 +1216,6 @@ export function AnnualReportGallery({
                   const delta = wheelAccumRef.current > 0 ? 1 : -1;
                   wheelAccumRef.current = 0;
                   lastSwipeAtRef.current = now;
-                  setIsAutoPlaying(false);
                   navigateToSlide(slideIdx + delta);
                 }
               }
@@ -1376,7 +1228,6 @@ export function AnnualReportGallery({
               const dx = (e.changedTouches[0]?.clientX ?? touchStartXRef.current) - touchStartXRef.current;
               touchStartXRef.current = null;
               if (Math.abs(dx) >= 42) {
-                setIsAutoPlaying(false);
                 navigateToSlide(slideIdx + (dx < 0 ? 1 : -1));
               }
             }}
@@ -1384,7 +1235,7 @@ export function AnnualReportGallery({
               height: '100%',
               maxHeight: '100%',
               maxWidth: '100%',
-              aspectRatio: isSharePreview ? '9 / 16' : '3 / 4',
+              aspectRatio: '9 / 16',
               borderRadius: 14,
               overflow: 'hidden',
               border: '0.75px solid var(--border-strong)',
@@ -1450,7 +1301,6 @@ export function AnnualReportGallery({
             {showPrevArrow && (
               <div
                 onClick={() => {
-                  setIsAutoPlaying(false);
                   navigateToSlide(slideIdx - 1);
                 }}
                 style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: '22%', cursor: 'pointer', zIndex: 4 }}
@@ -1459,7 +1309,6 @@ export function AnnualReportGallery({
             {showNextArrow && (
               <div
                 onClick={() => {
-                  setIsAutoPlaying(false);
                   navigateToSlide(slideIdx + 1);
                 }}
                 style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: '22%', cursor: 'pointer', zIndex: 4 }}
@@ -1474,7 +1323,6 @@ export function AnnualReportGallery({
                 aria-label={t('annual_report.ui.prev')}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setIsAutoPlaying(false);
                   navigateToSlide(slideIdx - 1);
                 }}
                 style={{
@@ -1510,7 +1358,6 @@ export function AnnualReportGallery({
                 aria-label={t('annual_report.ui.next')}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setIsAutoPlaying(false);
                   navigateToSlide(slideIdx + 1);
                 }}
                 style={{
@@ -1539,62 +1386,7 @@ export function AnnualReportGallery({
               </button>
             )}
 
-            {/* Finale Floating Action Bar (Only on Last Slide when no toast is shown) */}
-            {hasData && !isSharePreview && !toastState && slides.length > 0 && slideIdx === slides.length - 1 && (
-              <div
-                data-testid="annual-finale-bar"
-                style={{
-                  position: 'absolute',
-                  bottom: 18,
-                  left: '50%',
-                  transform: 'translateX(-50%)',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '5px 7px',
-                  borderRadius: 999,
-                  background: isDark ? 'rgba(15, 23, 42, 0.88)' : 'rgba(255, 255, 255, 0.94)',
-                  border: isDark ? '1px solid rgba(255,255,255,0.16)' : '1px solid rgba(15,23,42,0.12)',
-                  backdropFilter: 'blur(12px)',
-                  boxShadow: '0 8px 24px rgba(0, 0, 0, 0.22)',
-                  zIndex: 15,
-                }}
-              >
-                <button
-                  type="button"
-                  data-testid="annual-finale-copy-summary"
-                  className="gb-btn gb-btn-sm gb-btn-primary"
-                  style={{ borderRadius: 999, height: 26, padding: '0 12px', fontSize: 11.5 }}
-                  disabled={actionsDisabled}
-                  onClick={() => void handleCopySummaryPoster()}
-                >
-                  {t('annual_report.ui.copy_share_card')}
-                </button>
-                <button
-                  type="button"
-                  data-testid="annual-finale-save-summary"
-                  className="gb-btn gb-btn-sm gb-btn-ghost"
-                  style={{ borderRadius: 999, height: 26, padding: '0 10px', fontSize: 11.5 }}
-                  disabled={actionsDisabled}
-                  onClick={() => void handleExport('summary')}
-                >
-                  {t('annual_report.ui.save_hd_png')}
-                </button>
-                <button
-                  type="button"
-                  className="gb-btn gb-btn-sm gb-btn-ghost"
-                  style={{ borderRadius: 999, height: 26, padding: '0 10px', fontSize: 11.5 }}
-                  onClick={() => {
-                    setIsAutoPlaying(false);
-                    navigateToSlide(0);
-                  }}
-                >
-                  {t('annual_report.ui.replay_again')}
-                </button>
-              </div>
-            )}
-
-            {/* Floating Bottom Toast (Zero Permanent Footer) */}
+            {/* Floating Bottom Toast (Zero Permanent Footer & Zero Finale Bar Occlusion) */}
             {toastState && (
               <div
                 role="status"
@@ -1660,13 +1452,13 @@ export function AnnualReportModal({
     <Modal
       open={open}
       onClose={handleModalClose}
-      maxWidth={418}
+      maxWidth={392}
       ariaLabelledBy="gb-annual-report-title"
     >
       <span id="gb-annual-report-title" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
         {t('annual_report.ui.window_title')}
       </span>
-      <div style={{ width: '100%', height: 'min(590px, calc(100vh - 28px))', overflow: 'hidden' }}>
+      <div style={{ width: '100%', height: 'min(680px, calc(100vh - 28px))', overflow: 'hidden' }}>
         <AnnualReportGallery
           active={open}
           initialYear={initialYear}

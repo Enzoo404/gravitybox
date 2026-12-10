@@ -6,9 +6,14 @@ import UniformTypeIdentifiers
 
 /// 离线将后端生成的纯矢量 SVG 海报精准渲染为标准 2x 高清 PNG 或 0.5x 逻辑页矢量 PDF（支持多页画册合成），
 /// 严格禁用网络加载 (`baseURL: nil`) 且拒绝写入内部状态目录。
-/// 采用常驻离屏隐藏宿主窗口 + 复用 `WKWebView` 与后台 `CGImageDestination` 编码，
-/// 避免每次导出冷启动 WebContent 进程或被 WebKit 后台节流。
+/// 采用非激活离屏面板 + 复用 `WKWebView` 与后台 `CGImageDestination` 编码，
+/// 仅在执行导出渲染期间短暂上屏、空闲与预热后自动离屏，避免被台前调度（Stage Manager）捕获，
+/// 同时避免每次导出冷启动 WebContent 进程或被 WebKit 后台节流。
 final class PosterExportRenderer: NSObject, WKNavigationDelegate {
+    private final class OffscreenRenderPanel: NSPanel {
+        override var canBecomeKey: Bool { false }
+        override var canBecomeMain: Bool { false }
+    }
     enum ExportError: LocalizedError {
         case invalidSvg
         case snapshotFailed(String)
@@ -58,7 +63,7 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
 
     private static let shared = PosterExportRenderer()
 
-    private var offscreenWindow: NSWindow?
+    private var offscreenWindow: NSPanel?
     private var webView: WKWebView?
     private var pendingJobs: [RenderJob] = []
     private var currentJob: RenderJob?
@@ -66,12 +71,49 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
     private var jobToken: UInt64 = 0
 
     /// 打开详情弹窗或年度报告时静默预热离屏 WebView，避免首次点击导出时冷启动 WebContent 进程卡顿。
+    /// 预热不将离屏面板上屏，避免在台前调度或窗口管理器中产生孤立图标。
     static func warmUp() {
         #if !NATIVE_UI_TEST
         DispatchQueue.main.async {
-            shared.ensureWebView(size: NSSize(width: 1200, height: 760))
+            guard shared.currentJob == nil, shared.pendingJobs.isEmpty else { return }
+            let existed = shared.webView != nil
+            let wv = shared.ensureWebView(size: NSSize(width: 1200, height: 760), orderOnScreen: false)
+            if !existed {
+                wv.loadHTMLString("<!doctype html><html><body></body></html>", baseURL: nil)
+            }
         }
         #endif
+    }
+
+    /// 主窗口关闭或界面收起时确保空闲的离屏宿主面板处于离屏状态。
+    static func hideOffscreenHostIfIdle() {
+        DispatchQueue.main.async {
+            shared.hideHostIfIdle()
+        }
+    }
+
+    static func makeOffscreenHostWindow(size: NSSize) -> NSPanel {
+        let win = OffscreenRenderPanel(
+            contentRect: NSRect(x: -24000, y: -24000, width: size.width, height: size.height),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        win.isFloatingPanel = false
+        win.becomesKeyOnlyIfNeeded = true
+        win.hidesOnDeactivate = false
+        win.worksWhenModal = true
+        win.level = .floating
+        win.isOpaque = false
+        win.backgroundColor = .clear
+        win.alphaValue = 0.001
+        win.ignoresMouseEvents = true
+        win.isExcludedFromWindowsMenu = true
+        win.hasShadow = false
+        win.isReleasedWhenClosed = false
+        win.animationBehavior = .none
+        win.collectionBehavior = [.transient, .ignoresCycle, .stationary, .canJoinAllSpaces, .fullScreenAuxiliary]
+        return win
     }
 
     static func effectivePngScale(height: CGFloat, requestedScale: CGFloat) -> CGFloat {
@@ -193,6 +235,70 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
         }
     }
 
+    static func presentFolderPanel(
+        window: NSWindow?,
+        prompt: String,
+        stateDir: URL?,
+        completion: @escaping (Result<URL?, Error>) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.prompt = L10n.t("annual_report.ui.save_hd_png", fallback: "保存")
+        panel.message = prompt
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else {
+                completion(.success(nil))
+                return
+            }
+            if isForbiddenDestination(url, stateDir: stateDir) {
+                completion(.failure(ExportError.blockedDestination))
+                return
+            }
+            completion(.success(url))
+        }
+        if let window {
+            panel.beginSheetModal(for: window, completionHandler: handleResponse)
+        } else {
+            handleResponse(panel.runModal())
+        }
+    }
+
+    static func renderPagesToPngDataList(
+        pages: [String],
+        width: CGFloat,
+        height: CGFloat,
+        scale: CGFloat = 2.0,
+        onProgress: ((Int, Int) -> Void)? = nil,
+        completion: @escaping (Result<[Data], Error>) -> Void
+    ) {
+        guard !pages.isEmpty else {
+            completion(.failure(ExportError.invalidSvg))
+            return
+        }
+        var results: [Data] = []
+        results.reserveCapacity(pages.count)
+        func renderNext(_ index: Int) {
+            if index >= pages.count {
+                completion(.success(results))
+                return
+            }
+            renderSvgToPngData(svg: pages[index], width: width, height: height, scale: scale) { res in
+                switch res {
+                case .success(let data):
+                    results.append(data)
+                    onProgress?(index + 1, pages.count)
+                    renderNext(index + 1)
+                case .failure(let err):
+                    completion(.failure(err))
+                }
+            }
+        }
+        renderNext(0)
+    }
+
     private func enqueue(_ job: RenderJob) {
         guard !job.svg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             job.completion(.failure(ExportError.invalidSvg))
@@ -210,30 +316,28 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
         offscreenWindow = nil
     }
 
+    private func hideHostIfIdle() {
+        guard currentJob == nil, pendingJobs.isEmpty else { return }
+        offscreenWindow?.orderOut(nil)
+    }
+
     @discardableResult
-    private func ensureWebView(size: NSSize) -> WKWebView {
+    private func ensureWebView(size: NSSize, orderOnScreen: Bool) -> WKWebView {
         if let existing = webView, let win = offscreenWindow {
             let rect = NSRect(origin: .zero, size: size)
             if existing.frame.size != size {
                 win.setContentSize(size)
                 existing.frame = rect
             }
+            if orderOnScreen {
+                win.setFrameOrigin(NSPoint(x: -24000, y: -24000))
+                if !win.isVisible {
+                    win.orderBack(nil)
+                }
+            }
             return existing
         }
-        let win = NSWindow(
-            contentRect: NSRect(x: -24000, y: -24000, width: size.width, height: size.height),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        win.isOpaque = false
-        win.backgroundColor = .clear
-        win.alphaValue = 0.001
-        win.ignoresMouseEvents = true
-        win.isExcludedFromWindowsMenu = true
-        win.hasShadow = false
-        win.isReleasedWhenClosed = false
-        win.collectionBehavior = [.transient, .ignoresCycle]
+        let win = Self.makeOffscreenHostWindow(size: size)
 
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .nonPersistent()
@@ -242,7 +346,9 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
         wv.navigationDelegate = self
         wv.setValue(false, forKey: "drawsBackground")
         win.contentView = wv
-        win.orderBack(nil)
+        if orderOnScreen {
+            win.orderBack(nil)
+        }
 
         self.offscreenWindow = win
         self.webView = wv
@@ -257,7 +363,7 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
         let activeToken = jobToken
 
         let targetSize = job.mode.webViewSize
-        let wv = ensureWebView(size: targetSize)
+        let wv = ensureWebView(size: targetSize, orderOnScreen: true)
 
         timeoutWorkItem?.cancel()
         let timeout = DispatchWorkItem { [weak self] in
@@ -287,6 +393,7 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
         DispatchQueue.main.async { [weak self] in
             finished?.completion(result)
             self?.pumpNextIfIdle()
+            self?.hideHostIfIdle()
         }
     }
 

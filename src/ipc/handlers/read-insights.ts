@@ -222,7 +222,7 @@ export async function handleInsightsReadCommand(
     const targetEnvironmentId = envRes.value;
     const snapshotId = snapRes.value;
     const locale = parseOptionalLocale(parsed?.locale);
-    // Annual report posters now lock to canonical 3:4 aspect; still validate optional aspect input gracefully.
+    // Annual report posters unify on canonical 9:16 vertical Story aspect; still validate optional aspect input gracefully.
     const requestedAspect = parsePosterAspect(parsed?.aspect);
 
     if (kind === 'card') {
@@ -252,15 +252,12 @@ export async function handleInsightsReadCommand(
 
       let report;
       if (snapshotId) {
-        const resolver = (ctx.usageManager as any).resolveInsightsSnapshot;
-        const resolved = typeof resolver === 'function'
-          ? resolver.call(ctx.usageManager, snapshotId, {
-              range,
-              accountId: targetAccountId,
-              environmentId: targetEnvironmentId,
-              ...(locale ? { locale } : {}),
-            })
-          : null;
+        const resolved = ctx.usageManager.resolveInsightsSnapshot?.(snapshotId, {
+          range,
+          accountId: targetAccountId,
+          environmentId: targetEnvironmentId,
+          ...(locale ? { locale } : {}),
+        }) ?? null;
         if (!resolved) {
           reply({ ok: false, error: 'SNAPSHOT_EXPIRED: preview snapshot expired or scope mismatch; please refresh and retry' });
           return true;
@@ -308,15 +305,12 @@ export async function handleInsightsReadCommand(
 
     let annual;
     if (snapshotId) {
-      const resolver = (ctx.usageManager as any).resolveAnnualSnapshot;
-      const resolved = typeof resolver === 'function'
-        ? resolver.call(ctx.usageManager, snapshotId, {
-            year,
-            accountId: targetAccountId,
-            environmentId: targetEnvironmentId,
-            ...(locale ? { locale } : {}),
-          })
-        : null;
+      const resolved = ctx.usageManager.resolveAnnualSnapshot?.(snapshotId, {
+        year,
+        accountId: targetAccountId,
+        environmentId: targetEnvironmentId,
+        ...(locale ? { locale } : {}),
+      }) ?? null;
       if (!resolved) {
         reply({ ok: false, error: 'SNAPSHOT_EXPIRED: annual preview snapshot expired or scope mismatch; please refresh and retry' });
         return true;
@@ -349,7 +343,7 @@ export async function handleInsightsReadCommand(
         theme,
         showQrCode,
         nickname,
-        aspect: requestedAspect ?? '3:4',
+        aspect: requestedAspect ?? '9:16',
         ...(qrOnAllPages !== undefined ? { qrOnAllPages } : {}),
         ...(pageBadge ? { pageBadge } : {}),
       });
@@ -360,7 +354,7 @@ export async function handleInsightsReadCommand(
       theme,
       showQrCode: true,
       nickname,
-      aspect: (kind === 'annual_summary' ? (requestedAspect ?? '9:16') : '3:4') as PosterAspect,
+      aspect: '9:16' as PosterAspect,
       ...(qrOnAllPages !== undefined ? { qrOnAllPages } : {}),
     } as PosterRenderOptions;
     const poster = kind === 'annual_long'

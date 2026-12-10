@@ -3,6 +3,8 @@ export interface IdempotencyStoreOptions {
   inFlightTimeoutMs?: number;
   maxInFlightHoldMs?: number;
   maxEntries?: number;
+  /** Opt-in only: allow evicting an unresolved in-flight owner after maxInFlightHoldMs (default false to prevent dual ownership). */
+  allowStaleOwnerEviction?: boolean;
 }
 
 export type IdempotencyReserveState = 'owner' | 'waiting' | 'conflict' | 'full';
@@ -26,15 +28,17 @@ export class IdempotencyStore {
   private readonly inFlightTimeoutMs: number;
   private readonly maxInFlightHoldMs: number;
   private readonly maxEntries: number;
+  private readonly allowStaleOwnerEviction: boolean;
 
   constructor(options: IdempotencyStoreOptions = {}) {
     this.resultTtlMs = Math.max(1, options.resultTtlMs ?? 60_000);
     this.inFlightTimeoutMs = Math.max(1, options.inFlightTimeoutMs ?? 125_000);
-    // P1-06: 分离「客户端等待超时」与「服务端执行所有权」，原操作仍在途时保留所有权防止同键并发重入
+    // P1-06: 分离「客户端等待超时」与「服务端执行所有权」，原操作仍在途时默认绝不驱逐所有权防止同键并发重入
     this.maxInFlightHoldMs = options.maxInFlightHoldMs !== undefined
       ? Math.max(this.inFlightTimeoutMs, options.maxInFlightHoldMs)
       : Math.max(this.inFlightTimeoutMs * 6, 15 * 60_000);
     this.maxEntries = Math.max(1, options.maxEntries ?? 200);
+    this.allowStaleOwnerEviction = options.allowStaleOwnerEviction === true;
   }
 
   reserve(
@@ -63,11 +67,11 @@ export class IdempotencyStore {
         continue;
       }
       if (v.result === undefined && now - v.at > this.inFlightTimeoutMs) {
-        // 先唤醒已挂起的等待者返回超时（P1-45），但保留正在执行的 entry 直到 complete/fail 或硬上限（P1-06）
+        // 先唤醒已挂起的等待者返回超时（P1-45），但绝不因超时驱逐仍在途任务的 owner 所有权（P1-06）
         if (v.waiters.length) {
           for (const waiter of v.waiters.splice(0)) waiter(timeoutResult);
         }
-        if (now - v.at > this.maxInFlightHoldMs) {
+        if (this.allowStaleOwnerEviction && now - v.at > this.maxInFlightHoldMs) {
           if (v.timer) {
             clearTimeout(v.timer);
             v.timer = undefined;

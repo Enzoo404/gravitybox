@@ -1,5 +1,5 @@
 import { translate, type ResolvedLocale } from './i18n';
-import { isTauriRuntime, pickSavePdfPath, pickSavePngPath, saveBinaryFile } from './tauri';
+import { isTauriRuntime, pickSaveFolderPath, pickSavePdfPath, pickSavePngPath, saveBinaryFile } from './tauri';
 import type { PosterSvgPage } from './types';
 
 function errMsg(locale: ResolvedLocale, key: string): string {
@@ -295,6 +295,40 @@ export async function exportPosterPdf(options: {
     saved: true,
     path: chosen,
     fileName: extractFileName(chosen, options.defaultFileName),
+  };
+}
+
+export async function exportPosterPngBatch(options: {
+  pages: Array<PosterSvgPage & { fileName: string }>;
+  dialogTitle: string;
+  locale?: ResolvedLocale;
+  onProgress?: (current: number, total: number) => void;
+}): Promise<{ saved: boolean; canceled?: boolean; dirName?: string; count: number }> {
+  const locale = options.locale ?? 'en';
+  if (options.pages.length === 0) return { saved: false, count: 0 };
+  if (!isTauriRuntime()) {
+    for (let i = 0; i < options.pages.length; i++) {
+      const p = options.pages[i]!;
+      const bytes = await renderSvgToPngBytes(p.svg, p.width, p.height, 2, locale);
+      triggerBrowserDownload(bytes, p.fileName, 'image/png');
+      options.onProgress?.(i + 1, options.pages.length);
+    }
+    return { saved: true, dirName: 'Downloads', count: options.pages.length };
+  }
+  const folder = await pickSaveFolderPath(options.dialogTitle);
+  if (!folder) return { saved: false, canceled: true, count: 0 };
+  const sep = folder.includes('\\') ? '\\' : '/';
+  const cleanFolder = folder.replace(/[/\\]+$/, '');
+  for (let i = 0; i < options.pages.length; i++) {
+    const p = options.pages[i]!;
+    const bytes = await renderSvgToPngBytes(p.svg, p.width, p.height, 2, locale);
+    await saveBinaryFile(`${cleanFolder}${sep}${p.fileName}`, bytes, 'png');
+    options.onProgress?.(i + 1, options.pages.length);
+  }
+  return {
+    saved: true,
+    dirName: extractFileName(cleanFolder, cleanFolder),
+    count: options.pages.length,
   };
 }
 

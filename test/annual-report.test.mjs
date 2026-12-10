@@ -319,7 +319,7 @@ test('UsageLedger.queryAnnualReport and IPC router handle insights_summary, annu
     assert.equal(replies[1].report.is_all_time, true);
     assert.equal(replies[2].ok, true);
     assert.equal(replies[2].width, 1080);
-    assert.equal(replies[2].height, 1440, 'annual poster renderer locks to canonical 3:4 (1440px height)');
+    assert.equal(replies[2].height, 1920, 'annual poster renderer locks to canonical 9:16 (1920px height)');
     assert.equal(replies[2].pages.length, 8);
   } finally {
     await ledger.close(1000);
@@ -374,13 +374,14 @@ test('Annual replay data accuracy: actual-value medals, salient model shift, una
   const tokensMedal = report.milestones.find(m => m.category === 'tokens');
   assert.ok(!/\.\d{2}/.test(tokensMedal.badge_value), `badge must stay compact: ${tokensMedal.badge_value}`);
 
-  // A1: Top1 卡片速率为该模型自身速率，不是全局均值
+  // A1: Top1 卡片数据仍精准保留该模型自身速率，海报端走聚焦份额与对话次数的极简叙事（不堆砌 tok/s 工程遥测）
   const mix = report.slides.find(s => s.id === 'model_mix');
   assert.equal(mix.data.top_models[0].model, 'claude-sonnet-4-6');
   assert.equal(typeof mix.data.top_model_avg_tps, 'number');
   assert.notEqual(mix.data.top_model_avg_tps, report.totals.avg_tps);
-  const mixSvg = renderAnnualSlidePosterSvg(report, 'model_mix', { theme: 'dark', aspect: '3:4' }).svg;
-  assert.ok(mixSvg.includes(`${mix.data.top_model_avg_tps} tok/s`));
+  const mixSvg = renderAnnualSlidePosterSvg(report, 'model_mix', { theme: 'dark' }).svg;
+  assert.ok(mixSvg.includes('Sonnet 4.6') && mixSvg.includes('算力份额'));
+  assert.equal(mixSvg.includes('tok/s'), false, 'annual model_mix story poster omits noisy tok/s telemetry');
 
   // A5: 目录未收录的 slug 兜底美化；占位符与非 slug 原样
   assert.equal(prettifyModelSlug('gemini-3-pro'), 'Gemini 3 Pro');
@@ -396,14 +397,14 @@ test('Annual replay data accuracy: actual-value medals, salient model shift, una
 
   // A6: 缓存账单标题去噪（仅在图表脚注保留 1 处 API 等效价合规声明），不再出现「实付」
   const compute = report.slides.find(s => s.id === 'compute_value');
-  assert.match(compute.title, /缓存为你省下/);
+  assert.ok(compute.title.length > 0 && compute.title.includes('复用'));
   assert.equal(compute.title.includes('实付'), false);
   assert.equal(compute.caption.includes('实付'), false);
-  const computeSvg = renderAnnualSlidePosterSvg(report, 'compute_value', { theme: 'dark', aspect: '3:4' }).svg;
+  const computeSvg = renderAnnualSlidePosterSvg(report, 'compute_value', { theme: 'dark' }).svg;
   assert.ok(computeSvg.includes('API 公开费率折算的等效价'));
   assert.equal(computeSvg.includes('实付'), false);
   const enReport = computeAnnualReport(events, { year: 2026, nowMs, locale: 'en' });
-  const enComputeSvg = renderAnnualSlidePosterSvg(enReport, 'compute_value', { theme: 'dark', aspect: '3:4' }).svg;
+  const enComputeSvg = renderAnnualSlidePosterSvg(enReport, 'compute_value', { theme: 'dark' }).svg;
   assert.ok(/API-Equiv|API Rates|API list rates/i.test(enComputeSvg));
 
   // A7: 年度总览不再展示「等效代码行数」估算

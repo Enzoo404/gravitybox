@@ -19,7 +19,7 @@ import {
   type SessionDepthCardData,
   type StreakDateRange,
 } from './usage-insights.js';
-import { formatLocalDate } from './usage-aggregate.js';
+import { formatLocalDate, resolveCanonicalSessionGroupKey } from './usage-aggregate.js';
 
 export type AnnualReportPeriod = number | 'rolling_365' | 'all_time';
 
@@ -44,6 +44,9 @@ export interface AnnualReportPreloadedMeta {
   availableYears?: Iterable<number>;
   firstEverTimestampSec?: number | null;
   prevYearSummary?: AnnualReportPrevYearSummary | null;
+  accountIdentityPairs?: Iterable<readonly [string, string]>;
+  accountIdentityPairsComplete?: boolean;
+  streamOrderedBySessionGroup?: boolean;
 }
 
 export type AnnualSlideId =
@@ -503,6 +506,14 @@ export class AnnualReportAccumulator {
     bucketSec: number;
     buckets: Map<number, number>;
   }>();
+  private readonly streamOrderedBySessionGroup: boolean = false;
+  private currentCurveGroupKey: string | null = null;
+  private bestSessionCurve: {
+    key: string;
+    turns: number;
+    tokens: number;
+    buckets: Map<number, number>;
+  } | null = null;
   private readonly emailToAccountIds = new Map<string, Set<string>>();
   private readonly prevYearBounds: { year: number; startSec: number; endExclusiveSec: number } | null;
   private preloadedPrevYear: AnnualReportPrevYearSummary | null = null;
@@ -537,6 +548,22 @@ export class AnnualReportAccumulator {
       this.preloadedPrevYear = preloadedMeta.prevYearSummary;
     }
 
+    if (preloadedMeta?.accountIdentityPairs) {
+      for (const [aid, aem] of preloadedMeta.accountIdentityPairs) {
+        const cleanId = typeof aid === 'string' ? aid.trim() : '';
+        const cleanEm = typeof aem === 'string' ? aem.trim().toLowerCase() : '';
+        if (cleanId && cleanEm) {
+          let ids = this.emailToAccountIds.get(cleanEm);
+          if (!ids) {
+            ids = new Set();
+            this.emailToAccountIds.set(cleanEm, ids);
+          }
+          ids.add(cleanId);
+        }
+      }
+    }
+    this.streamOrderedBySessionGroup = preloadedMeta?.streamOrderedBySessionGroup === true;
+
     const innerNowMs = Math.min(this.nowMs, this.bounds.endExclusiveSec * 1000 - 1);
     this.effectiveEndExclusiveSec = Math.min(this.bounds.endExclusiveSec, this.asOfExclusiveSec);
 
@@ -550,6 +577,13 @@ export class AnnualReportAccumulator {
         locale: this.locale,
       },
       [],
+      preloadedMeta
+        ? {
+            ...(preloadedMeta.accountIdentityPairs ? { accountIdentityPairs: preloadedMeta.accountIdentityPairs } : {}),
+            ...(preloadedMeta.accountIdentityPairsComplete ? { accountIdentityPairsComplete: true } : {}),
+            ...(preloadedMeta.streamOrderedBySessionGroup ? { streamOrderedBySessionGroup: true } : {}),
+          }
+        : undefined,
     );
   }
 
@@ -619,12 +653,19 @@ export class AnnualReportAccumulator {
     }
     const sKey = resolveScopedSessionKey(ev);
     if (sKey) {
+      const firstNul = sKey.indexOf('\0');
+      const secondNul = firstNul >= 0 ? sKey.indexOf('\0', firstNul + 1) : -1;
+      const envScope = firstNul >= 0 && secondNul > firstNul ? sKey.slice(firstNul + 1, secondNul) : 'local';
+      const baseKey = secondNul >= 0 ? sKey.slice(secondNul + 1) : sKey;
+      if (this.streamOrderedBySessionGroup) {
+        const curveGroupKey = resolveCanonicalSessionGroupKey(ev);
+        if (this.currentCurveGroupKey !== null && curveGroupKey !== this.currentCurveGroupKey) {
+          this.flushSessionCurveGroup();
+        }
+        this.currentCurveGroupKey = curveGroupKey;
+      }
       let sEntry = this.sessionCurves.get(sKey);
       if (!sEntry) {
-        const firstNul = sKey.indexOf('\0');
-        const secondNul = firstNul >= 0 ? sKey.indexOf('\0', firstNul + 1) : -1;
-        const envScope = firstNul >= 0 && secondNul > firstNul ? sKey.slice(firstNul + 1, secondNul) : 'local';
-        const baseKey = secondNul >= 0 ? sKey.slice(secondNul + 1) : sKey;
         sEntry = {
           key: sKey,
           accountId: evAccId,
@@ -752,7 +793,7 @@ export class AnnualReportAccumulator {
           medal_style: 'dial',
           badge_value: actual,
           badge_sub: 'TOKENS',
-          label: this.t('annual_report.milestone.tokens', { value: actual }),
+          label: this.t('annual_report.milestone.tokens', { value: formatCompactTokens(ctx.totalTokens) }),
           threshold,
           next_threshold: nextTier ? nextTier[0] : null,
           next_badge_value: nextTier ? nextTier[1] : null,
@@ -905,6 +946,72 @@ export class AnnualReportAccumulator {
     }
 
     return out;
+  }
+
+  private flushSessionCurveGroup(): void {
+    if (this.sessionCurves.size === 0) return;
+    const curvesToMerge: Array<{ fromKey: string; targetKey: string; soleId: string }> = [];
+    for (const [k, entry] of this.sessionCurves.entries()) {
+      if (entry.accountId || !entry.emailLower) continue;
+      const mappedIds = this.emailToAccountIds.get(entry.emailLower);
+      if (!mappedIds || mappedIds.size !== 1) continue;
+      const soleId = [...mappedIds][0]!;
+      const targetKey = `id:${soleId}\0${entry.envScope}\0${entry.baseKey}`;
+      if (targetKey !== k) {
+        curvesToMerge.push({ fromKey: k, targetKey, soleId });
+      }
+    }
+    for (const { fromKey, targetKey, soleId } of curvesToMerge) {
+      const fromEntry = this.sessionCurves.get(fromKey);
+      if (!fromEntry) continue;
+      this.sessionCurves.delete(fromKey);
+      const existing = this.sessionCurves.get(targetKey);
+      if (!existing) {
+        fromEntry.key = targetKey;
+        fromEntry.accountId = soleId;
+        this.sessionCurves.set(targetKey, fromEntry);
+        continue;
+      }
+      existing.turns += fromEntry.turns;
+      existing.tokens += fromEntry.tokens;
+      const targetBucketSec = Math.max(existing.bucketSec, fromEntry.bucketSec);
+      const merged = new Map<number, number>();
+      for (const [k, v] of existing.buckets.entries()) {
+        const nk = Math.floor(k / targetBucketSec) * targetBucketSec;
+        merged.set(nk, (merged.get(nk) ?? 0) + v);
+      }
+      for (const [k, v] of fromEntry.buckets.entries()) {
+        const nk = Math.floor(k / targetBucketSec) * targetBucketSec;
+        merged.set(nk, (merged.get(nk) ?? 0) + v);
+      }
+      existing.bucketSec = targetBucketSec;
+      existing.buckets = merged;
+      while (existing.buckets.size > 128) {
+        existing.bucketSec *= 2;
+        const nextBuckets = new Map<number, number>();
+        for (const [k, v] of existing.buckets.entries()) {
+          const nk = Math.floor(k / existing.bucketSec) * existing.bucketSec;
+          nextBuckets.set(nk, (nextBuckets.get(nk) ?? 0) + v);
+        }
+        existing.buckets = nextBuckets;
+      }
+    }
+    for (const s of this.sessionCurves.values()) {
+      if (
+        !this.bestSessionCurve ||
+        s.turns > this.bestSessionCurve.turns ||
+        (s.turns === this.bestSessionCurve.turns && s.tokens > this.bestSessionCurve.tokens) ||
+        (s.turns === this.bestSessionCurve.turns && s.tokens === this.bestSessionCurve.tokens && s.key.localeCompare(this.bestSessionCurve.key) < 0)
+      ) {
+        this.bestSessionCurve = {
+          key: s.key,
+          turns: s.turns,
+          tokens: s.tokens,
+          buckets: s.buckets,
+        };
+      }
+    }
+    this.sessionCurves.clear();
   }
 
   public finalize(): AnnualReport {
@@ -1214,68 +1321,13 @@ export class AnnualReportAccumulator {
       busiest_weekday: busiestWeekday,
     };
 
-    // D16: Reconcile unambiguous 1-to-1 email-only sessions to match InsightsAccumulator
-    const curvesToMerge: Array<{ fromKey: string; targetKey: string; soleId: string }> = [];
-    for (const [k, entry] of this.sessionCurves.entries()) {
-      if (entry.accountId || !entry.emailLower) continue;
-      const mappedIds = this.emailToAccountIds.get(entry.emailLower);
-      if (!mappedIds || mappedIds.size !== 1) continue;
-      const soleId = [...mappedIds][0]!;
-      const targetKey = `id:${soleId}\0${entry.envScope}\0${entry.baseKey}`;
-      if (targetKey !== k) {
-        curvesToMerge.push({ fromKey: k, targetKey, soleId });
-      }
-    }
-    for (const { fromKey, targetKey, soleId } of curvesToMerge) {
-      const fromEntry = this.sessionCurves.get(fromKey);
-      if (!fromEntry) continue;
-      this.sessionCurves.delete(fromKey);
-      const existing = this.sessionCurves.get(targetKey);
-      if (!existing) {
-        fromEntry.key = targetKey;
-        fromEntry.accountId = soleId;
-        this.sessionCurves.set(targetKey, fromEntry);
-        continue;
-      }
-      existing.turns += fromEntry.turns;
-      existing.tokens += fromEntry.tokens;
-      const targetBucketSec = Math.max(existing.bucketSec, fromEntry.bucketSec);
-      const merged = new Map<number, number>();
-      for (const [k, v] of existing.buckets.entries()) {
-        const nk = Math.floor(k / targetBucketSec) * targetBucketSec;
-        merged.set(nk, (merged.get(nk) ?? 0) + v);
-      }
-      for (const [k, v] of fromEntry.buckets.entries()) {
-        const nk = Math.floor(k / targetBucketSec) * targetBucketSec;
-        merged.set(nk, (merged.get(nk) ?? 0) + v);
-      }
-      existing.bucketSec = targetBucketSec;
-      existing.buckets = merged;
-      while (existing.buckets.size > 2048) {
-        existing.bucketSec *= 2;
-        const nextBuckets = new Map<number, number>();
-        for (const [k, v] of existing.buckets.entries()) {
-          const nk = Math.floor(k / existing.bucketSec) * existing.bucketSec;
-          nextBuckets.set(nk, (nextBuckets.get(nk) ?? 0) + v);
-        }
-        existing.buckets = nextBuckets;
-      }
-    }
+    // D16: Reconcile unambiguous 1-to-1 email-only sessions & reduce best session curve in O(1) memory
+    this.flushSessionCurveGroup();
 
     // 4) 最长深潜会话的真实步级 Token 累积曲线（最多 16 采样点，严格无序无关且末值等于最长会话总量）
     let longestSessionCurve: number[] = [];
     if (hasData && sessions.longest_session && sessions.longest_session.turns >= 2) {
-      let bestSession: { key: string; turns: number; tokens: number; buckets: Map<number, number> } | null = null;
-      for (const s of this.sessionCurves.values()) {
-        if (
-          !bestSession ||
-          s.turns > bestSession.turns ||
-          (s.turns === bestSession.turns && s.tokens > bestSession.tokens) ||
-          (s.turns === bestSession.turns && s.tokens === bestSession.tokens && s.key.localeCompare(bestSession.key) < 0)
-        ) {
-          bestSession = s;
-        }
-      }
+      const bestSession = this.bestSessionCurve;
       if (bestSession && bestSession.buckets.size >= 2) {
         const sortedBuckets = [...bestSession.buckets.entries()].sort((a, b) => a[0] - b[0]);
         let running = 0;
@@ -1646,6 +1698,7 @@ export class AnnualReportAccumulator {
         data: {
           total_tokens: report.meta.total_tokens,
           total_output_tokens: report.meta.total_output_tokens,
+          total_streaming_seconds: velocity.total_streaming_seconds,
           estimated_code_lines: profile.estimated_code_lines,
           daily_avg_tokens: dailyAvgTokens,
           total_requests: report.meta.total_requests,

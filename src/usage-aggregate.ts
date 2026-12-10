@@ -211,6 +211,27 @@ export function safeRollback(db: DatabaseSync): void {
     }
 }
 
+export function parseValidRateLockPriceJson(raw: unknown): ApiPricing | null {
+    if (typeof raw !== 'string' || !raw) return null;
+    try {
+        const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        const input = parsed.input;
+        const output = parsed.output;
+        const cached = parsed.cached;
+        if (
+            typeof input !== 'number' || !Number.isFinite(input) || input < 0 ||
+            typeof output !== 'number' || !Number.isFinite(output) || output < 0 ||
+            typeof cached !== 'number' || !Number.isFinite(cached) || cached < 0
+        ) {
+            return null;
+        }
+        return parsed as unknown as ApiPricing;
+    } catch {
+        return null;
+    }
+}
+
 export function isValidRateLockPrice(
     price: unknown,
     cacheWriteTokens = 0,
@@ -315,6 +336,11 @@ export interface LedgerSnapshot {
     revision: number;
     generatedAt: number;
     accountId: string;
+    /** P0-B: Fixed account email backfill resolved at snapshot creation revision so later appends cannot drift snapshot scope or invalidate cursors. */
+    resolvedAccountEmail?: string;
+    /** R3-P0-2: Pinned known-account & quota-snapshot identity pairs captured at snapshot creation so all-account drill-downs never drift after later appends. */
+    pinnedKnownAccounts?: Array<{ id: string; email: string }>;
+    pinnedQuotaIdentityPairs?: Array<[string, string]>;
     environmentId?: string;
     rateRevision: number;
     snapshotId?: string;
@@ -557,6 +583,497 @@ export function ensureEventIndexSchema(db: DatabaseSync): void {
     }
 }
 
+export interface LegacyRateLockVerifier {
+    canInheritLegacyLock(eventKey: string, legacyKey: string, eventMeta?: Pick<LedgerEvent, 'db_file' | 'timestamp_seconds' | 'account_id' | 'account_email' | 'account_confidence' | 'environment_id' | 'trajectory_id' | 'execution'>): boolean;
+}
+
+/**
+ * 统一判定某规范事件是否允许回退继承 `legacyKey` 对应的费率锁：
+ * 1. `event_aliases` 明确将 `legacyKey` 指向 `eventKey` 时允许（但若存在不兼容的独立 `events[legacyKey]` 行则拒绝）；
+ * 2. `event_aliases` 将 `legacyKey` 指向其他规范事件时拒绝；
+ * 3. `event_aliases` 无记录时，仅当 `events` 中既无不兼容的 `events[legacyKey]` 主行、也无其他活跃事件共享同一 `legacy_event_key` 时，才允许继承孤立历史锁。
+ */
+export function createLegacyRateLockVerifier(
+    db: DatabaseSync,
+    options?: { cacheResults?: boolean },
+): LegacyRateLockVerifier {
+    const cacheResults = options?.cacheResults !== false;
+    const hasAliases = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_aliases'").get()?.ok);
+    const hasEvents = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='events'").get()?.ok);
+    const hasEventIndex = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_index'").get()?.ok);
+    const useIndexForSiblingCheck = cacheResults && hasEventIndex && (() => {
+        try {
+            const rev = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
+            return isEventIndexCurrent(db, rev);
+        } catch {
+            return false;
+        }
+    })();
+    const tryPrepare = (sql: string) => {
+        try {
+            return db.prepare(sql);
+        } catch {
+            return null;
+        }
+    };
+    const selectAlias = hasAliases ? tryPrepare('SELECT event_key FROM event_aliases WHERE legacy_key = ?') : null;
+    const selectEventByKey = hasEvents ? tryPrepare('SELECT payload FROM events WHERE event_key = ?') : null;
+    const selectSiblingFromIndex = useIndexForSiblingCheck
+        ? tryPrepare('SELECT event_key FROM event_index WHERE legacy_event_key = ? AND event_key <> ? LIMIT 1')
+        : null;
+    const selectSiblingFromEvents = !useIndexForSiblingCheck && hasEvents
+        ? tryPrepare(
+            hasAliases
+                ? "SELECT e.event_key FROM events e LEFT JOIN event_aliases a ON a.legacy_key = e.event_key WHERE a.legacy_key IS NULL AND e.event_key <> ? AND json_extract(e.payload, '$.legacy_event_key') = ? LIMIT 1"
+                : "SELECT e.event_key FROM events e WHERE e.event_key <> ? AND json_extract(e.payload, '$.legacy_event_key') = ? LIMIT 1"
+        )
+        : null;
+    const cache = cacheResults ? new Map<string, boolean>() : null;
+
+    const check = (
+        eventKey: string,
+        legacyKey: string,
+        eventMeta?: Pick<LedgerEvent, 'db_file' | 'timestamp_seconds' | 'account_id' | 'account_email' | 'account_confidence' | 'environment_id' | 'trajectory_id' | 'execution'>,
+    ): boolean => {
+        if (!eventKey || !legacyKey || eventKey === legacyKey) return false;
+        const aliasRow = selectAlias?.get(legacyKey) as { event_key?: unknown } | undefined;
+        if (aliasRow && typeof aliasRow.event_key === 'string' && aliasRow.event_key) {
+            if (aliasRow.event_key !== eventKey) return false;
+            if (selectEventByKey && eventMeta) {
+                const legacyEvRow = selectEventByKey.get(legacyKey) as { payload?: unknown } | undefined;
+                if (legacyEvRow?.payload) {
+                    try {
+                        const parsed = JSON.parse(String(legacyEvRow.payload)) as LedgerEvent;
+                        if (!isCompatibleLegacyEventMatch(eventMeta, parsed)) return false;
+                    } catch {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+        if (selectEventByKey) {
+            const legacyEvRow = selectEventByKey.get(legacyKey) as { payload?: unknown } | undefined;
+            if (legacyEvRow?.payload) {
+                if (!eventMeta) return false;
+                try {
+                    const parsed = JSON.parse(String(legacyEvRow.payload)) as LedgerEvent;
+                    if (!isCompatibleLegacyEventMatch(eventMeta, parsed)) return false;
+                } catch {
+                    return false;
+                }
+            }
+        }
+        if (selectSiblingFromIndex) {
+            if (selectSiblingFromIndex.get(legacyKey, eventKey)) return false;
+        } else if (selectSiblingFromEvents) {
+            if (selectSiblingFromEvents.get(eventKey, legacyKey)) return false;
+        }
+        return true;
+    };
+
+    return {
+        canInheritLegacyLock(eventKey, legacyKey, eventMeta) {
+            if (!eventKey || !legacyKey || eventKey === legacyKey) return false;
+            if (!cache) return check(eventKey, legacyKey, eventMeta);
+            const cacheKey = `${eventKey}\0${legacyKey}`;
+            const cached = cache.get(cacheKey);
+            if (cached !== undefined) return cached;
+            const allowed = check(eventKey, legacyKey, eventMeta);
+            if (cache.size < 8192) cache.set(cacheKey, allowed);
+            return allowed;
+        },
+    };
+}
+
+const SESSION_UUID_DB_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(?:db|pb)$/i;
+
+/**
+ * Single source of truth for canonical session base key (shared by SQLite ORDER BY and JS accumulators).
+ */
+export function resolveCanonicalSessionBaseKey(ev: {
+    trajectory_id?: unknown;
+    db_file?: unknown;
+    source_id?: unknown;
+}): string | null {
+    const tid = typeof ev.trajectory_id === 'string' ? ev.trajectory_id.trim().toLowerCase() : '';
+    if (tid) return `traj:${tid}`;
+    const dbLower = typeof ev.db_file === 'string' ? ev.db_file.trim().toLowerCase() : '';
+    if (dbLower === 'token_usage_archive.db') return null;
+    const uuidMatch = dbLower.match(SESSION_UUID_DB_RE);
+    if (uuidMatch?.[1]) return `local:${uuidMatch[1]}`;
+    const src = typeof ev.source_id === 'string' ? ev.source_id.trim() : '';
+    if (src) return `src:${src}`;
+    return null;
+}
+
+/**
+ * Single source of truth for streaming session group key: `${envScope}\0${baseKey}` (or `''` for untracked).
+ * Delegates SSH normalization to `normalizeEventEnvironment` so legacy label-only SSH rows and newer id-bearing
+ * SSH rows share the exact same SQLite ORDER BY & JS grouping key.
+ */
+export function resolveCanonicalSessionGroupKey(ev: {
+    env_kind?: unknown;
+    env_id?: unknown;
+    env_label?: unknown;
+    trajectory_id?: unknown;
+    source_id?: unknown;
+    db_file?: unknown;
+}): string {
+    const baseKey = resolveCanonicalSessionBaseKey(ev);
+    if (!baseKey) return '';
+    const rawEnvId = typeof ev.env_id === 'string' ? ev.env_id.trim() : '';
+    const rawEnvLabel = typeof ev.env_label === 'string' ? ev.env_label.trim() : '';
+    const isSsh = String(ev.env_kind ?? '') === 'ssh' || rawEnvId.startsWith('ssh:');
+    const normalizedEnv = isSsh
+        ? normalizeEventEnvironment({
+            environment_kind: 'ssh',
+            environment_id: rawEnvId,
+            environment_label: rawEnvLabel,
+        })
+        : { kind: 'local' as const, id: 'local', label: '' };
+    const envScope = normalizedEnv.kind === 'ssh' ? `ssh:${normalizedEnv.id || 'remote'}` : 'local';
+    return `${envScope}\0${baseKey}`;
+}
+
+/**
+ * Canonical account+environment scoped session key matching `resolveScopedSessionKey` bit-for-bit,
+ * used by SQLite `gb_scoped_session_key` for cold-start pre-window INTERSECT parity.
+ */
+export function resolveCanonicalScopedSessionKey(ev: {
+    account_id?: unknown;
+    account_email_lower?: unknown;
+    env_kind?: unknown;
+    env_id?: unknown;
+    env_label?: unknown;
+    trajectory_id?: unknown;
+    source_id?: unknown;
+    db_file?: unknown;
+}): string {
+    const groupKey = resolveCanonicalSessionGroupKey(ev);
+    if (!groupKey) return '';
+    const rawId = typeof ev.account_id === 'string' ? ev.account_id.trim() : '';
+    const rawEmail = typeof ev.account_email_lower === 'string' ? ev.account_email_lower.trim().toLowerCase() : '';
+    const accScope = rawId
+        ? `id:${rawId}`
+        : rawEmail
+            ? `email:${rawEmail}`
+            : 'anon';
+    return `${accScope}\0${groupKey}`;
+}
+
+/**
+ * Register deterministic SQLite scalar function `gb_session_group_key(env_kind, env_id, env_label, trajectory_id, source_id, db_file)`
+ * so SQL ORDER BY grouping matches JS session key folding & priority bit-for-bit.
+ * Uses JSON.stringify to eliminate embedded NUL bytes so node:sqlite never C-string-truncates the returned key.
+ */
+export function registerSessionGroupKeyFunction(conn: DatabaseSync): void {
+    conn.function(
+        'gb_session_group_key',
+        { deterministic: true },
+        (envKind: unknown, envId: unknown, envLabel: unknown, trajectoryId: unknown, sourceId: unknown, dbFile: unknown): string => {
+            const key = resolveCanonicalSessionGroupKey({
+                env_kind: envKind,
+                env_id: envId,
+                env_label: envLabel,
+                trajectory_id: trajectoryId,
+                source_id: sourceId,
+                db_file: dbFile,
+            });
+            return key ? JSON.stringify(key) : '';
+        },
+    );
+}
+
+/**
+ * Register deterministic SQLite scalar function `gb_scoped_session_key(...)` for canonical cold-start INTERSECT queries.
+ * Uses JSON.stringify so embedded NUL separators survive node:sqlite result/column round-trips losslessly.
+ */
+export function registerScopedSessionKeyFunction(conn: DatabaseSync): void {
+    conn.function(
+        'gb_scoped_session_key',
+        { deterministic: true },
+        (
+            accountId: unknown,
+            accountEmailLower: unknown,
+            envKind: unknown,
+            envId: unknown,
+            envLabel: unknown,
+            trajectoryId: unknown,
+            sourceId: unknown,
+            dbFile: unknown,
+        ): string => {
+            const key = resolveCanonicalScopedSessionKey({
+                account_id: accountId,
+                account_email_lower: accountEmailLower,
+                env_kind: envKind,
+                env_id: envId,
+                env_label: envLabel,
+                trajectory_id: trajectoryId,
+                source_id: sourceId,
+                db_file: dbFile,
+            });
+            return key ? JSON.stringify(key) : '';
+        },
+    );
+}
+
+/**
+ * Collect emails that belong to more than one distinct explicit non-email account_id across events & known accounts.
+ * Used by in-memory small-ledger paths to guarantee parity with SQLite D02 account isolation.
+ */
+export function collectConflictingEmailsFromEvents(
+    events: ReadonlyArray<{ account_id?: string | null; account_email?: string | null }>,
+    knownAccounts?: ReadonlyArray<{ id: string; email?: string | null }>,
+): Set<string> {
+    const emailToIds = new Map<string, Set<string>>();
+    const record = (rawId: unknown, rawEmail: unknown) => {
+        const aid = typeof rawId === 'string' ? rawId.trim() : '';
+        const em = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
+        if (!aid || !em || aid === 'all' || aid === 'unattributed' || aid.includes('@')) return;
+        let set = emailToIds.get(em);
+        if (!set) {
+            set = new Set<string>();
+            emailToIds.set(em, set);
+        }
+        set.add(aid);
+    };
+    if (knownAccounts) {
+        for (const acc of knownAccounts) record(acc.id, acc.email);
+    }
+    for (const ev of events) {
+        record(ev.account_id, ev.account_email);
+    }
+    const conflicting = new Set<string>();
+    for (const [em, ids] of emailToIds.entries()) {
+        if (ids.size > 1) conflicting.add(em);
+    }
+    return conflicting;
+}
+
+export function normalizePinnedKnownAccounts(
+    accounts?: ReadonlyArray<{ id: string; email?: string | null }>,
+): Array<{ id: string; email: string }> {
+    if (!accounts || accounts.length === 0) return [];
+    const byId = new Map<string, string>();
+    for (const acc of accounts) {
+        const id = typeof acc.id === 'string' ? acc.id.trim() : '';
+        const email = typeof acc.email === 'string' ? acc.email.trim() : '';
+        if (!id || !email) continue;
+        byId.set(id, email);
+    }
+    return [...byId.entries()]
+        .sort((a, b) => a[0].localeCompare(b[0]) || a[1].toLowerCase().localeCompare(b[1].toLowerCase()))
+        .map(([id, email]) => ({ id, email }));
+}
+
+export function normalizeQuotaIdentityPairs(
+    pairs?: ReadonlyArray<readonly [string, string]>,
+): Array<[string, string]> {
+    if (!pairs || pairs.length === 0) return [];
+    const seen = new Set<string>();
+    const out: Array<[string, string]> = [];
+    for (const [rawId, rawEmail] of pairs) {
+        const aid = typeof rawId === 'string' ? rawId.trim() : '';
+        const em = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
+        if (!aid || !em || aid === 'all' || aid === 'unattributed' || aid.includes('@')) continue;
+        const key = `${aid}\0${em}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push([aid, em]);
+    }
+    out.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+    return out;
+}
+
+export function computePinnedIdentityDigest(
+    pinnedKnownAccounts: ReadonlyArray<{ id: string; email?: string | null }>,
+    pinnedQuotaIdentityPairs: ReadonlyArray<readonly [string, string]>,
+): string {
+    const normAccounts = normalizePinnedKnownAccounts(pinnedKnownAccounts)
+        .map(acc => [acc.id, acc.email.toLowerCase()]);
+    const normQuota = normalizeQuotaIdentityPairs(pinnedQuotaIdentityPairs);
+    return createHash('sha256')
+        .update(JSON.stringify([normAccounts, normQuota]))
+        .digest('hex')
+        .slice(0, 16);
+}
+
+export function collectQuotaIdentityPairs(conn: DatabaseSync): Array<[string, string]> {
+    const hasSnapshots = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='quota_cycle_snapshots'").get()?.ok);
+    if (!hasSnapshots) return [];
+    const pairs: Array<[string, string]> = [];
+    for (const row of conn.prepare(
+        "SELECT DISTINCT account_id, account_email_lower FROM quota_cycle_snapshots WHERE account_id <> '' AND account_email_lower <> ''"
+    ).all() as Array<{ account_id?: unknown; account_email_lower?: unknown }>) {
+        const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
+        const em = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
+        if (aid && em && aid !== 'all' && aid !== 'unattributed' && !aid.includes('@')) {
+            pairs.push([aid, em]);
+        }
+    }
+    return normalizeQuotaIdentityPairs(pairs);
+}
+
+/**
+ * 统一检查邮箱是否在多个显式 `account_id` 之间共享（含索引路径、主表/固定修订降级路径、配额快照、请求账号 ID 与已知账号清单）。
+ * 保证索引就绪与索引回填/降级期间、以及单账号/全账户固定修订快照期间冲突判定严格一致。
+ */
+export function isEmailSharedAcrossMultipleIds(
+    conn: DatabaseSync,
+    emailLower: string,
+    options?: {
+        requestedAccountId?: string;
+        asOfExclusiveSec?: number;
+        useIndex?: boolean;
+        maxRevision?: number;
+        knownAccounts?: ReadonlyArray<{ id: string; email?: string | null }>;
+        pinnedQuotaIdentityPairs?: ReadonlyArray<readonly [string, string]>;
+    },
+): boolean {
+    const cleanEmail = typeof emailLower === 'string' ? emailLower.trim().toLowerCase() : '';
+    if (!cleanEmail) return false;
+    const distinctIds = new Set<string>();
+    const addId = (raw: unknown) => {
+        const aid = typeof raw === 'string' ? raw.trim() : '';
+        if (aid && aid !== 'all' && aid !== 'unattributed' && !aid.includes('@')) {
+            distinctIds.add(aid);
+        }
+    };
+    // R3-P0-1: Seed the caller's explicit requested account_id so an unrecorded configured account A
+    // never inherits email-only history when the ledger already attributes that email to another explicit ID B.
+    addId(options?.requestedAccountId);
+    if (options?.knownAccounts) {
+        for (const acc of options.knownAccounts) {
+            if (typeof acc.email === 'string' && acc.email.trim().toLowerCase() === cleanEmail) {
+                addId(acc.id);
+                if (distinctIds.size > 1) return true;
+            }
+        }
+    }
+    const asOf = typeof options?.asOfExclusiveSec === 'number' && Number.isFinite(options.asOfExclusiveSec)
+        ? options.asOfExclusiveSec
+        : null;
+    const maxRev = typeof options?.maxRevision === 'number' && Number.isSafeInteger(options.maxRevision) && options.maxRevision >= 0
+        ? options.maxRevision
+        : null;
+    if (maxRev !== null) {
+        // When evaluating against a pinned historical revision, derive event identity conflicts strictly from that revision
+        // AND still combine with pinned/as-of quota snapshot identities below so pre- and post-append drill-downs stay identical.
+        const hasRevisions = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_revisions'").get()?.ok);
+        if (hasRevisions) {
+            const hasAliases = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_aliases'").get()?.ok);
+            const hasAliasSeq = hasAliases && Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_alias_sequences'").get()?.ok);
+            const aliasFilter = !hasAliases
+                ? ''
+                : hasAliasSeq
+                    ? 'AND NOT EXISTS(SELECT 1 FROM event_aliases a LEFT JOIN event_alias_sequences seq ON seq.legacy_key=a.legacy_key WHERE a.legacy_key=r.event_key AND COALESCE(seq.created_seq,0)<=?)'
+                    : 'AND NOT EXISTS(SELECT 1 FROM event_aliases a WHERE a.legacy_key=r.event_key)';
+            const tsFilter = asOf !== null ? 'AND r.timestamp > 0 AND r.timestamp < ?' : '';
+            const sql = `
+                SELECT DISTINCT trim(COALESCE(json_extract(r.payload, '$.account_id'), '')) AS account_id
+                FROM event_revisions r
+                WHERE r.seq <= ?
+                  AND NOT EXISTS(SELECT 1 FROM event_revisions n WHERE n.event_key = r.event_key AND n.seq > r.seq AND n.seq <= ?)
+                  ${aliasFilter}
+                  ${tsFilter}
+                  AND COALESCE(json_extract(r.payload, '$.db_file'), '') NOT IN ('recovered_session.db', 'recovered_enterprise_session.db')
+                  AND trim(COALESCE(json_extract(r.payload, '$.account_id'), '')) <> ''
+                  AND lower(trim(COALESCE(json_extract(r.payload, '$.account_email'), ''))) = ?
+                LIMIT 2
+            `;
+            const params: Array<string | number> = [
+                maxRev,
+                maxRev,
+                ...(hasAliasSeq ? [maxRev] : []),
+                ...(asOf !== null ? [asOf] : []),
+                cleanEmail,
+            ];
+            for (const row of conn.prepare(sql).all(...params) as Array<{ account_id?: unknown }>) {
+                addId(row.account_id);
+                if (distinctIds.size > 1) return true;
+            }
+        }
+    } else if (options?.useIndex) {
+        const sql = asOf !== null
+            ? "SELECT DISTINCT account_id FROM event_index WHERE is_synthetic = 0 AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower = ? LIMIT 2"
+            : "SELECT DISTINCT account_id FROM event_index WHERE is_synthetic = 0 AND account_id <> '' AND account_email_lower = ? LIMIT 2";
+        const rows = (asOf !== null
+            ? conn.prepare(sql).all(asOf, cleanEmail)
+            : conn.prepare(sql).all(cleanEmail)) as Array<{ account_id?: unknown }>;
+        for (const row of rows) addId(row.account_id);
+        if (distinctIds.size > 1) return true;
+    } else {
+        const hasEvents = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='events'").get()?.ok);
+        if (hasEvents) {
+            const hasAliases = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_aliases'").get()?.ok);
+            const aliasJoin = hasAliases ? 'LEFT JOIN event_aliases a ON a.legacy_key = e.event_key' : '';
+            const aliasCond = hasAliases ? 'a.legacy_key IS NULL AND ' : '';
+            const tsCond = asOf !== null ? 'e.timestamp > 0 AND e.timestamp < ? AND ' : '';
+            const sql = `
+                SELECT DISTINCT trim(COALESCE(json_extract(e.payload, '$.account_id'), COALESCE(e.account_id, ''))) AS account_id
+                FROM events e
+                ${aliasJoin}
+                WHERE ${aliasCond}${tsCond}
+                  COALESCE(json_extract(e.payload, '$.db_file'), '') NOT IN ('recovered_session.db', 'recovered_enterprise_session.db')
+                  AND trim(COALESCE(json_extract(e.payload, '$.account_id'), COALESCE(e.account_id, ''))) <> ''
+                  AND lower(trim(COALESCE(json_extract(e.payload, '$.account_email'), ''))) = ?
+                LIMIT 2
+            `;
+            const rows = (asOf !== null
+                ? conn.prepare(sql).all(asOf, cleanEmail)
+                : conn.prepare(sql).all(cleanEmail)) as Array<{ account_id?: unknown }>;
+            for (const row of rows) addId(row.account_id);
+            if (distinctIds.size > 1) return true;
+        }
+    }
+    if (options?.pinnedQuotaIdentityPairs) {
+        for (const [aid, em] of options.pinnedQuotaIdentityPairs) {
+            if (em === cleanEmail) {
+                addId(aid);
+                if (distinctIds.size > 1) return true;
+            }
+        }
+        return distinctIds.size > 1;
+    }
+    const hasSnapshots = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='quota_cycle_snapshots'").get()?.ok);
+    if (hasSnapshots) {
+        const snapRows = (asOf !== null
+            ? conn.prepare(
+                "SELECT DISTINCT account_id FROM quota_cycle_snapshots WHERE account_id <> '' AND account_email_lower = ? AND first_observed_at < ? LIMIT 2"
+            ).all(cleanEmail, asOf)
+            : conn.prepare(
+                "SELECT DISTINCT account_id FROM quota_cycle_snapshots WHERE account_id <> '' AND account_email_lower = ? LIMIT 2"
+            ).all(cleanEmail)) as Array<{ account_id?: unknown }>;
+        for (const row of snapRows) {
+            addId(row.account_id);
+            if (distinctIds.size > 1) return true;
+        }
+    }
+    return distinctIds.size > 1;
+}
+
+/**
+ * D02 统一账号归属匹配：显式非空 `account_id` 优先，仅当 `account_id` 为空且 `effectiveTargetEmail` 非空时回填历史邮箱行。
+ */
+export function matchesUsageAccountFilter(
+    eventAccountId: string | undefined | null,
+    eventEmailLower: string,
+    selectedAccountId: string,
+    effectiveTargetEmail: string,
+): boolean {
+    if (selectedAccountId === 'all') return true;
+    const aid = typeof eventAccountId === 'string' ? eventAccountId.trim() : '';
+    if (selectedAccountId === 'unattributed') {
+        return !aid && !eventEmailLower;
+    }
+    const isEmailFormFilter = selectedAccountId.includes('@');
+    if (aid && aid === selectedAccountId) return true;
+    if (aid && !isEmailFormFilter) return false;
+    const target = effectiveTargetEmail || (isEmailFormFilter ? selectedAccountId.toLowerCase() : '');
+    return Boolean(target && eventEmailLower && eventEmailLower === target);
+}
+
 export function isCompatibleLegacyEventMatch(
     a: Pick<LedgerEvent, 'db_file' | 'timestamp_seconds' | 'account_id' | 'account_email' | 'account_confidence' | 'environment_id' | 'trajectory_id' | 'execution'>,
     b: Pick<LedgerEvent, 'db_file' | 'timestamp_seconds' | 'account_id' | 'account_email' | 'account_confidence' | 'environment_id' | 'trajectory_id' | 'execution'>,
@@ -605,9 +1122,28 @@ export interface EventIndexFilter {
     environmentId?: string;
 }
 
+/**
+ * P1-03: 亚毫秒探查 `event_index` 中是否存在指定邮箱的无 `account_id` 历史行。
+ * 当不存在时，账号筛选可直接下推纯 `account_id = ?`，避免 `OR` 导致 SQLite 放弃 `event_index_synth_acc_time` 复合索引。
+ */
+export function hasLegacyEmailOnlyIndexRows(conn: DatabaseSync, emailLower: string): boolean {
+    const clean = typeof emailLower === 'string' ? emailLower.trim().toLowerCase() : '';
+    if (!clean) return false;
+    try {
+        return Boolean(
+            conn.prepare(
+                "SELECT 1 AS ok FROM event_index WHERE is_synthetic = 0 AND account_id = '' AND account_email_lower = ? LIMIT 1"
+            ).get(clean)?.ok
+        );
+    } catch {
+        return true;
+    }
+}
+
 export function buildEventIndexFilterWhere(
     filter: EventIndexFilter,
     aliasPrefix = '',
+    conn?: DatabaseSync,
 ): { clauses: string[]; params: Array<string | number> } {
     const p = aliasPrefix ? `${aliasPrefix}.` : '';
     const clauses: string[] = [];
@@ -623,6 +1159,10 @@ export function buildEventIndexFilterWhere(
             if (isEmailFormId) {
                 clauses.push(`(${p}account_id = ? OR ${p}account_email_lower = ?)`);
                 params.push(accId, targetEmail);
+            } else if (conn && !hasLegacyEmailOnlyIndexRows(conn, targetEmail)) {
+                // P1-03: No email-only legacy rows exist for this email; keep pure composite index predicate.
+                clauses.push(`${p}account_id = ?`);
+                params.push(accId);
             } else {
                 // D02: Explicit non-empty account_id takes precedence; email only backfills legacy rows with empty account_id
                 clauses.push(`(${p}account_id = ? OR (${p}account_id = '' AND ${p}account_email_lower = ?))`);
@@ -653,40 +1193,76 @@ export function buildInsightEventIndexSelectQuery(options: {
     startSec?: number | null;
     endExclusiveSec?: number | null;
     filter?: EventIndexFilter;
+    orderBySessionGroup?: boolean;
+    conn?: DatabaseSync;
 }): { sql: string; params: Array<string | number> } {
-    const whereParts = ['ei.is_synthetic = 0'];
-    const params: Array<string | number> = [];
+    const baseWhereParts = ['ei.is_synthetic = 0'];
+    const baseParams: Array<string | number> = [];
     if (typeof options.startSec === 'number' && Number.isFinite(options.startSec) && options.startSec > 0) {
-        whereParts.push('ei.timestamp >= ?');
-        params.push(Math.floor(options.startSec));
+        baseWhereParts.push('ei.timestamp >= ?');
+        baseParams.push(Math.floor(options.startSec));
     }
     if (typeof options.endExclusiveSec === 'number' && Number.isFinite(options.endExclusiveSec) && options.endExclusiveSec > 0) {
-        whereParts.push('ei.timestamp < ?');
-        params.push(Math.floor(options.endExclusiveSec));
+        baseWhereParts.push('ei.timestamp < ?');
+        baseParams.push(Math.floor(options.endExclusiveSec));
     }
-    if (options.filter) {
-        const filt = buildEventIndexFilterWhere(options.filter, 'ei');
-        whereParts.push(...filt.clauses);
-        params.push(...filt.params);
-    }
-    const whereSql = `WHERE ${whereParts.join(' AND ')}`;
-    const sql = options.hasRateLocks
-        ? `SELECT ei.timestamp, ei.account_id, ei.account_email_lower, ei.env_kind, ei.env_id, ei.model, ei.thinking_effort,
+    const selectCols = options.hasRateLocks
+        ? `SELECT ei.event_key, ei.timestamp, ei.account_id, ei.account_email_lower, ei.account_confidence, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort,
                   ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
                   ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
                   ei.trajectory_id, ei.generation_index, ei.execution, ei.account_type,
                   rl.usd AS lock_usd, rl.unit_price AS lock_unit_price
            FROM event_index ei
-           LEFT JOIN rate_locks rl ON rl.event_key = ei.event_key
-           ${whereSql}`
-        : `SELECT ei.timestamp, ei.account_id, ei.account_email_lower, ei.env_kind, ei.env_id, ei.model, ei.thinking_effort,
+           LEFT JOIN rate_locks rl ON rl.event_key = ei.event_key`
+        : `SELECT ei.event_key, ei.timestamp, ei.account_id, ei.account_email_lower, ei.account_confidence, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort,
                   ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
                   ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
                   ei.trajectory_id, ei.generation_index, ei.execution, ei.account_type,
                   NULL AS lock_usd, NULL AS lock_unit_price
-           FROM event_index ei
-           ${whereSql}`;
-    return { sql, params };
+           FROM event_index ei`;
+    if (options.orderBySessionGroup && options.conn) {
+        registerSessionGroupKeyFunction(options.conn);
+    }
+
+    // P1-03: When filtering by explicit accountId + non-conflicting legacy email that DOES have email-only index rows,
+    // split into two mutually exclusive UNION ALL branches so SQLite uses event_index_synth_acc_time and
+    // event_index_synth_email_time instead of degrading to a full time-window scan.
+    const filterAccId = (options.filter?.accountId ?? 'all').trim() || 'all';
+    const filterAccEmail = (options.filter?.accountEmail ?? '').trim().toLowerCase();
+    const shouldUseDisjointUnion = Boolean(
+        options.conn &&
+        filterAccId !== 'all' &&
+        filterAccId !== 'unattributed' &&
+        !filterAccId.includes('@') &&
+        filterAccEmail &&
+        hasLegacyEmailOnlyIndexRows(options.conn, filterAccEmail)
+    );
+    if (shouldUseDisjointUnion) {
+        const envFilt = buildEventIndexFilterWhere({ environmentId: options.filter?.environmentId }, 'ei', options.conn);
+        const branch1Where = [...baseWhereParts, 'ei.account_id = ?', ...envFilt.clauses].join(' AND ');
+        const branch2Where = [...baseWhereParts, "ei.account_id = ''", 'ei.account_email_lower = ?', ...envFilt.clauses].join(' AND ');
+        const branch1Params = [...baseParams, filterAccId, ...envFilt.params];
+        const branch2Params = [...baseParams, filterAccEmail, ...envFilt.params];
+        const unionSql = `${selectCols} WHERE ${branch1Where} UNION ALL ${selectCols} WHERE ${branch2Where}`;
+        if (options.orderBySessionGroup) {
+            const sql = `SELECT * FROM (${unionSql}) u ORDER BY gb_session_group_key(u.env_kind, u.env_id, u.env_label, u.trajectory_id, u.source_id, u.db_file), u.timestamp`;
+            return { sql, params: [...branch1Params, ...branch2Params] };
+        }
+        return { sql: unionSql, params: [...branch1Params, ...branch2Params] };
+    }
+
+    const whereParts = [...baseWhereParts];
+    const params = [...baseParams];
+    if (options.filter) {
+        const filt = buildEventIndexFilterWhere(options.filter, 'ei', options.conn);
+        whereParts.push(...filt.clauses);
+        params.push(...filt.params);
+    }
+    const whereSql = `WHERE ${whereParts.join(' AND ')}`;
+    const orderSql = options.orderBySessionGroup
+        ? ' ORDER BY gb_session_group_key(ei.env_kind, ei.env_id, ei.env_label, ei.trajectory_id, ei.source_id, ei.db_file), ei.timestamp'
+        : '';
+    return { sql: `${selectCols} ${whereSql}${orderSql}`, params };
 }
 
 export function extractEventIndexTuple(event: LedgerEvent, lastSeq = 0) {
@@ -785,18 +1361,32 @@ export function runUpsertEventIndex(
     );
 }
 
-export function isEventIndexCurrent(db: DatabaseSync, revision: number): boolean {
+export function isEventIndexCurrent(
+    db: DatabaseSync,
+    revision: number,
+    options?: { verifyCounts?: boolean },
+): boolean {
     try {
         const schemaRow = db.prepare("SELECT value FROM ledger_meta WHERE key='event_index_schema'").get() as { value?: unknown } | undefined;
         if (schemaRow?.value !== EVENT_INDEX_SCHEMA_VERSION) return false;
         const revRow = db.prepare("SELECT value FROM ledger_meta WHERE key='event_index_rev'").get() as { value?: unknown } | undefined;
         if (revRow?.value !== String(revision)) return false;
-        const aliasRow = db.prepare("SELECT value FROM ledger_meta WHERE key='event_index_aliases'").get() as { value?: unknown } | undefined;
-        const aliasCount = Number(db.prepare('SELECT COUNT(*) AS n FROM event_aliases').get()?.n ?? 0);
-        if (aliasRow?.value !== String(aliasCount)) return false;
-        const evCountRow = db.prepare("SELECT value FROM ledger_meta WHERE key='event_index_events_n'").get() as { value?: unknown } | undefined;
-        const eventsCount = Number(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n ?? 0);
-        return evCountRow?.value === String(eventsCount);
+        const phaseRow = db.prepare("SELECT value FROM ledger_meta WHERE key='event_index_backfill_phase'").get() as { value?: unknown } | undefined;
+        if (phaseRow?.value) return false;
+        // P1-03: Avoid full-table COUNT(*) scans on hot read/write paths; full table verification runs on maintenance/backfill checks.
+        if (options?.verifyCounts) {
+            const aliasRow = db.prepare("SELECT value FROM ledger_meta WHERE key='event_index_aliases'").get() as { value?: unknown } | undefined;
+            if (aliasRow?.value !== undefined) {
+                const aliasCount = Number(db.prepare('SELECT COUNT(*) AS n FROM event_aliases').get()?.n ?? 0);
+                if (aliasRow.value !== String(aliasCount)) return false;
+            }
+            const evCountRow = db.prepare("SELECT value FROM ledger_meta WHERE key='event_index_events_n'").get() as { value?: unknown } | undefined;
+            if (evCountRow?.value !== undefined) {
+                const eventsCount = Number(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n ?? 0);
+                if (evCountRow.value !== String(eventsCount)) return false;
+            }
+        }
+        return true;
     } catch {
         return false;
     }
@@ -814,14 +1404,20 @@ const BACKFILL_META_KEYS_SQL = [
     "'event_index_backfill_verify_retry'",
 ].join(',');
 
-export function markEventIndexSynced(db: DatabaseSync, revision: number): void {
-    const aliasCount = Number(db.prepare('SELECT COUNT(*) AS n FROM event_aliases').get()?.n ?? 0);
-    const eventsCount = Number(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n ?? 0);
+export function markEventIndexSynced(
+    db: DatabaseSync,
+    revision: number,
+    options?: { skipCounts?: boolean },
+): void {
     const put = db.prepare('INSERT OR REPLACE INTO ledger_meta(key,value) VALUES(?,?)');
     put.run('event_index_schema', EVENT_INDEX_SCHEMA_VERSION);
     put.run('event_index_rev', String(revision));
-    put.run('event_index_aliases', String(aliasCount));
-    put.run('event_index_events_n', String(eventsCount));
+    if (!options?.skipCounts) {
+        const aliasCount = Number(db.prepare('SELECT COUNT(*) AS n FROM event_aliases').get()?.n ?? 0);
+        const eventsCount = Number(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n ?? 0);
+        put.run('event_index_aliases', String(aliasCount));
+        put.run('event_index_events_n', String(eventsCount));
+    }
     db.prepare(`DELETE FROM ledger_meta WHERE key IN (${BACKFILL_META_KEYS_SQL})`).run();
 }
 
@@ -1166,7 +1762,8 @@ function hydrateIndexRowFromColumnar(
     row: Record<string, unknown>,
     ignoreLegacyRates: boolean,
     selectLock: ReturnType<DatabaseSync['prepare']>,
-    parseUnitPrice: (raw: string) => ApiPricing,
+    legacyLockVerifier: LegacyRateLockVerifier | null,
+    parseUnitPrice: (raw: string) => ApiPricing | null,
     resolveLocalDateParts: (ts: number) => { localDate: string; localHour: string }
 ): IndexedLedgerRow {
     const rawModel = String(row.model ?? '');
@@ -1219,7 +1816,7 @@ function hydrateIndexRowFromColumnar(
     const hasRawLock = Boolean(row.unit_price);
     let lockPriceStr: string | null = hasRawLock ? String(row.unit_price) : null;
     let lockedUsd: number | null = hasRawLock && row.usd !== null && row.usd !== undefined ? Number(row.usd) : null;
-    if (!ignoreLegacyRates && !hasRawLock && legacyKey) {
+    if (!ignoreLegacyRates && !hasRawLock && legacyKey && (!legacyLockVerifier || legacyLockVerifier.canInheritLegacyLock(event.event_key!, legacyKey, event))) {
         const legacyRow = selectLock.get(legacyKey);
         if (legacyRow && legacyRow.unit_price !== null && legacyRow.unit_price !== undefined) {
             lockPriceStr = String(legacyRow.unit_price);
@@ -1247,8 +1844,9 @@ function hydrateIndexRowFromPayload(
     row: Record<string, unknown>,
     ignoreLegacyRates: boolean,
     selectLock: ReturnType<DatabaseSync['prepare']> | null,
+    legacyLockVerifier: LegacyRateLockVerifier | null,
     dryRunLocks: Map<string, { unit_price: string; usd: number }> | undefined,
-    parseUnitPrice: (raw: string) => ApiPricing,
+    parseUnitPrice: (raw: string) => ApiPricing | null,
     resolveLocalDateParts: (ts: number) => { localDate: string; localHour: string }
 ): IndexedLedgerRow {
     const event = JSON.parse(String(row.payload)) as LedgerEvent;
@@ -1263,7 +1861,7 @@ function hydrateIndexRowFromPayload(
         hasRawLock = Boolean(dryEntry);
         lockPriceStr = dryEntry ? dryEntry.unit_price : null;
         lockedUsd = dryEntry && dryEntry.usd !== null && dryEntry.usd !== undefined ? Number(dryEntry.usd) : null;
-        if (!lockPriceStr && !ignoreLegacyRates && event.legacy_event_key) {
+        if (!lockPriceStr && !ignoreLegacyRates && event.legacy_event_key && (!legacyLockVerifier || legacyLockVerifier.canInheritLegacyLock(event.event_key ?? '', event.legacy_event_key, event))) {
             const lr = dryRunLocks.get(event.legacy_event_key);
             if (lr?.unit_price) {
                 lockPriceStr = lr.unit_price;
@@ -1274,7 +1872,7 @@ function hydrateIndexRowFromPayload(
         hasRawLock = Boolean(row.unit_price);
         lockPriceStr = hasRawLock ? String(row.unit_price) : null;
         lockedUsd = hasRawLock && row.usd !== null && row.usd !== undefined ? Number(row.usd) : null;
-        if (!ignoreLegacyRates && !hasRawLock && event.legacy_event_key && selectLock) {
+        if (!ignoreLegacyRates && !hasRawLock && event.legacy_event_key && selectLock && (!legacyLockVerifier || legacyLockVerifier.canInheritLegacyLock(event.event_key ?? '', event.legacy_event_key, event))) {
             const legacyRow = selectLock.get(event.legacy_event_key);
             if (legacyRow && legacyRow.unit_price !== null && legacyRow.unit_price !== undefined) {
                 lockPriceStr = String(legacyRow.unit_price);
@@ -1383,18 +1981,53 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
     accounts.set('all', { id: 'all', label: bt('usage.all_accounts'), type: 'all', total_tokens: 0, request_count: 0 });
     for (const account of options.accounts)
         accounts.set(account.id, { ...account, label: account.email, type: 'account', total_tokens: 0, request_count: 0 });
+    const dryRunLocks = options.dryRunRateLocks;
+    const revision = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS revision FROM event_revisions').get()?.revision);
+    let rateRevision = Number(db.prepare('SELECT COALESCE(MAX(version),0) AS version FROM rate_changes').get()?.version);
+    const useColumnar = !dryRunLocks && isEventIndexCurrent(db, revision);
     const selectedAccountId = options.accountId && options.accountId.trim() ? options.accountId.trim() : 'all';
     const selectedEnvId = options.environmentId && options.environmentId.trim() ? options.environmentId.trim() : 'all';
-    const targetEmail = options.accounts.find(account => account.id === selectedAccountId)?.email.toLowerCase()
-        ?? (selectedAccountId.includes('@') ? selectedAccountId.toLowerCase() : '');
+    const selectedIsEmailForm = selectedAccountId !== 'all' && selectedAccountId !== 'unattributed' && selectedAccountId.includes('@');
+    const rawTargetEmail = options.accounts.find(account => account.id === selectedAccountId)?.email.toLowerCase()
+        ?? (selectedIsEmailForm ? selectedAccountId.toLowerCase() : '');
+    const emailSharedAcrossIds = Boolean(
+        selectedAccountId !== 'all' &&
+        selectedAccountId !== 'unattributed' &&
+        !selectedIsEmailForm &&
+        rawTargetEmail &&
+        isEmailSharedAcrossMultipleIds(db, rawTargetEmail, {
+            requestedAccountId: selectedAccountId,
+            useIndex: useColumnar,
+            knownAccounts: options.accounts,
+        })
+    );
+    const targetEmail = emailSharedAcrossIds ? '' : rawTargetEmail;
+    const legacyLockVerifier = createLegacyRateLockVerifier(db);
     let unknownCount = 0, unknownTokens = 0, unattributedRequests = 0, unattributedTokens = 0;
-    const dryRunLocks = options.dryRunRateLocks;
     const extraPriceKeys = Object.keys(options.prices);
     const priceEntries = new Map<string, ApiPricingEntry | undefined>();
     const saveLock = dryRunLocks ? null : db.prepare('INSERT INTO rate_locks(event_key,unit_price,usd) VALUES(?,?,?) ON CONFLICT(event_key) DO UPDATE SET usd=excluded.usd,unit_price=excluded.unit_price');
     const liveFileSet = options.liveFiles ? new Set(options.liveFiles) : null;
     const knownById = new Map(options.accounts.map(acc => [acc.id, acc]));
-    const knownByEmail = new Map(options.accounts.map(acc => [acc.email.toLowerCase(), acc]));
+    const knownEmailCounts = new Map<string, number>();
+    for (const acc of options.accounts) {
+        const em = acc.email.toLowerCase();
+        knownEmailCounts.set(em, (knownEmailCounts.get(em) ?? 0) + 1);
+    }
+    const knownByEmail = new Map(
+        options.accounts
+            .filter(acc => (knownEmailCounts.get(acc.email.toLowerCase()) ?? 0) === 1)
+            .map(acc => [acc.email.toLowerCase(), acc])
+    );
+    const sharedEmailCache = new Map<string, boolean>();
+    const isSharedEmailCached = (em: string): boolean => {
+        if (!em) return false;
+        const hit = sharedEmailCache.get(em);
+        if (hit !== undefined) return hit;
+        const res = isEmailSharedAcrossMultipleIds(db, em, { useIndex: useColumnar, knownAccounts: options.accounts });
+        sharedEmailCache.set(em, res);
+        return res;
+    };
     const envStats = new Map<string, EnvAggregateCounters>();
     const allSshEnvsSeen = new Map<string, string>();
     let minPositiveTs = Infinity;
@@ -1424,7 +2057,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                 locked = JSON.parse(dry.unit_price) as ApiPricing;
                 existingUsd = dry.usd;
                 hasRawLock = true;
-            } else if (!options.ignoreLegacyRates && event.legacy_event_key) {
+            } else if (!options.ignoreLegacyRates && event.legacy_event_key && legacyLockVerifier.canInheritLegacyLock(event.event_key, event.legacy_event_key, event)) {
                 const legacyDry = dryRunLocks.get(event.legacy_event_key);
                 if (legacyDry) {
                     locked = JSON.parse(legacyDry.unit_price) as ApiPricing;
@@ -1478,21 +2111,17 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
         return cost;
     };
 
-    const revision = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS revision FROM event_revisions').get()?.revision);
-    let rateRevision = Number(db.prepare('SELECT COALESCE(MAX(version),0) AS version FROM rate_changes').get()?.version);
     const tzOffset = today.getTimezoneOffset();
     const todayDateStr = formatLocalDate(today);
     const resolvedCacheKey = dryRunLocks ? null : resolveAggregateIndexCacheKey(db, options.cacheKey);
     const indexedCache: CachedLedgerIndex | null = resolvedCacheKey
         ? getOrCreateLedgerCacheMeta(resolvedCacheKey, revision, rateRevision, Boolean(options.ignoreLegacyRates), tzOffset)
         : null;
-    const useColumnar = !dryRunLocks && isEventIndexCurrent(db, revision);
-    const priceJsonCache = new Map<string, ApiPricing>();
-    const parseUnitPrice = (raw: string): ApiPricing => {
-        const hit = priceJsonCache.get(raw);
-        if (hit) return hit;
-        const parsed = JSON.parse(raw) as ApiPricing;
-        priceJsonCache.set(raw, parsed);
+    const priceJsonCache = new Map<string, ApiPricing | null>();
+    const parseUnitPrice = (raw: string): ApiPricing | null => {
+        if (priceJsonCache.has(raw)) return priceJsonCache.get(raw) ?? null;
+        const parsed = parseValidRateLockPriceJson(raw);
+        if (priceJsonCache.size < 2048) priceJsonCache.set(raw, parsed);
         return parsed;
     };
     const selectLock = dryRunLocks ? null : db.prepare('SELECT unit_price,usd FROM rate_locks WHERE event_key=?');
@@ -1513,8 +2142,16 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                 if (selectedAccountId === 'unattributed') {
                     conds.push("ei.account_id='' AND ei.account_email=''");
                 } else if (selectedAccountId !== 'all') {
-                    conds.push('(ei.account_id=? OR ei.account_email_lower=?)');
-                    params.push(selectedAccountId, targetEmail || selectedAccountId.toLowerCase());
+                    if (selectedIsEmailForm) {
+                        conds.push('(ei.account_id=? OR ei.account_email_lower=?)');
+                        params.push(selectedAccountId, targetEmail || selectedAccountId.toLowerCase());
+                    } else if (targetEmail && hasLegacyEmailOnlyIndexRows(db, targetEmail)) {
+                        conds.push("(ei.account_id=? OR (ei.account_id='' AND ei.account_email_lower=?))");
+                        params.push(selectedAccountId, targetEmail);
+                    } else {
+                        conds.push('ei.account_id=?');
+                        params.push(selectedAccountId);
+                    }
                 }
                 const stmt = db.prepare(
                     `SELECT ei.event_key,ei.timestamp,ei.account_id,ei.account_email,ei.account_email_lower,ei.account_confidence,
@@ -1527,7 +2164,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                      WHERE ${conds.join(' AND ')}`
                 );
                 for (const row of stmt.iterate(...params) as Iterable<Record<string, unknown>>) {
-                    yield hydrateIndexRowFromColumnar(row, ignoreLegacyRates, selectLock!, parseUnitPrice, resolveLocalDateParts);
+                    yield hydrateIndexRowFromColumnar(row, ignoreLegacyRates, selectLock!, legacyLockVerifier, parseUnitPrice, resolveLocalDateParts);
                 }
                 return;
             }
@@ -1535,7 +2172,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                 ? db.prepare('SELECT e.payload FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL AND e.timestamp>=? AND e.timestamp<?')
                 : db.prepare('SELECT e.payload,l.unit_price,l.usd FROM events e LEFT JOIN rate_locks l ON l.event_key=e.event_key LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL AND e.timestamp>=? AND e.timestamp<?');
             for (const row of stmt.iterate(Math.max(1, range.startSec), range.endExclusiveSec) as Iterable<Record<string, unknown>>) {
-                yield hydrateIndexRowFromPayload(row, ignoreLegacyRates, selectLock, dryRunLocks, parseUnitPrice, resolveLocalDateParts);
+                yield hydrateIndexRowFromPayload(row, ignoreLegacyRates, selectLock, legacyLockVerifier, dryRunLocks, parseUnitPrice, resolveLocalDateParts);
             }
             return;
         }
@@ -1544,7 +2181,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             ? db.prepare('SELECT e.payload FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL')
             : db.prepare('SELECT e.payload,l.unit_price,l.usd FROM events e LEFT JOIN rate_locks l ON l.event_key=e.event_key LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL');
         for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
-            yield hydrateIndexRowFromPayload(row, ignoreLegacyRates, selectLock, dryRunLocks, parseUnitPrice, resolveLocalDateParts);
+            yield hydrateIndexRowFromPayload(row, ignoreLegacyRates, selectLock, legacyLockVerifier, dryRunLocks, parseUnitPrice, resolveLocalDateParts);
         }
     }
 
@@ -1687,6 +2324,11 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
         }
     }
 
+    const sortedLiveFiles = liveFileSet && liveFileSet.size > 0 ? [...liveFileSet].sort() : [];
+    const pinnedKnownAccounts = normalizePinnedKnownAccounts(options.accounts);
+    const pinnedQuotaIdentityPairs = collectQuotaIdentityPairs(db);
+    const pinnedIdentityDigest = computePinnedIdentityDigest(pinnedKnownAccounts, pinnedQuotaIdentityPairs);
+
     const pricingWindowSig = computeActivePricingWindowSignature(options.prices, now);
     const baseSummaryKey = indexedCache && !dryRunLocks
         ? JSON.stringify([
@@ -1696,8 +2338,8 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             tzOffset,
             pricingWindowSig,
             options.prices,
-            liveFileSet ? [...liveFileSet].sort() : null,
-            options.accounts,
+            sortedLiveFiles.length > 0 ? sortedLiveFiles : null,
+            pinnedIdentityDigest,
             options.environments ?? null,
             options.remoteSyncRevision ?? 0,
             receiptStamp,
@@ -1753,8 +2395,16 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             if (selectedAccountId === 'unattributed') {
                 conds.push("ei.account_id='' AND ei.account_email=''");
             } else if (selectedAccountId !== 'all') {
-                conds.push('(ei.account_id=? OR ei.account_email_lower=?)');
-                params.push(selectedAccountId, targetEmail || selectedAccountId.toLowerCase());
+                if (selectedIsEmailForm) {
+                    conds.push('(ei.account_id=? OR ei.account_email_lower=?)');
+                    params.push(selectedAccountId, targetEmail || selectedAccountId.toLowerCase());
+                } else if (targetEmail && hasLegacyEmailOnlyIndexRows(db, targetEmail)) {
+                    conds.push("(ei.account_id=? OR (ei.account_id='' AND ei.account_email_lower=?))");
+                    params.push(selectedAccountId, targetEmail);
+                } else {
+                    conds.push('ei.account_id=?');
+                    params.push(selectedAccountId);
+                }
             }
             const whereSql = conds.join(' AND ');
             // Check whether every row in the target window already has a valid positive rate_lock.
@@ -1928,11 +2578,9 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                 if (selectedEnvId !== 'all' && evEnv.id !== selectedEnvId)
                     continue;
                 if (selectedAccountId !== 'all') {
-                    const matchedAcc = selectedAccountId === 'unattributed'
-                        ? (!event.account_id && !event.account_email)
-                        : (event.account_id === selectedAccountId ||
-                           (Boolean(targetEmail) && rowItem.accountEmailLower === targetEmail));
-                    if (!matchedAcc) continue;
+                    if (!matchesUsageAccountFilter(event.account_id, rowItem.accountEmailLower, selectedAccountId, targetEmail)) {
+                        continue;
+                    }
                 }
                 const cost = resolveIndexedCost(rowItem, true);
                 customResult.totals.input_tokens += event.input_tokens;
@@ -2012,15 +2660,18 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             revision,
             generatedAt: now,
             accountId: selectedAccountId,
+            ...(selectedAccountId !== 'all' && selectedAccountId !== 'unattributed' ? { resolvedAccountEmail: targetEmail } : {}),
+            pinnedKnownAccounts,
+            pinnedQuotaIdentityPairs,
             environmentId: selectedEnvId,
             rateRevision,
             customRange,
-            ...(liveFileSet && liveFileSet.size > 0 ? { liveFiles: [...liveFileSet].sort() } : {}),
+            ...(sortedLiveFiles.length > 0 ? { liveFiles: sortedLiveFiles } : {}),
         };
         const customHashPart = [formatCustomRangeCacheKey(customRange)];
         const hashInput = selectedEnvId === 'all'
-            ? [revision, rateRevision, selectedAccountId, todayDateStr, tzOffset, options.prices, ...customHashPart]
-            : [revision, rateRevision, selectedAccountId, selectedEnvId, todayDateStr, tzOffset, options.prices, ...customHashPart];
+            ? [revision, rateRevision, selectedAccountId, pinnedIdentityDigest, sortedLiveFiles, todayDateStr, tzOffset, options.prices, ...customHashPart]
+            : [revision, rateRevision, selectedAccountId, selectedEnvId, pinnedIdentityDigest, sortedLiveFiles, todayDateStr, tzOffset, options.prices, ...customHashPart];
         const hash = createHash('sha256').update(JSON.stringify(hashInput)).digest('hex').slice(0, 20);
         snapshot.snapshotId = hash;
         db.prepare('INSERT INTO snapshot_pins VALUES(?,?,?) ON CONFLICT(snapshot_id) DO UPDATE SET expires=excluded.expires').run(hash, revision, Date.now() + 600000);
@@ -2078,16 +2729,14 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             }
 
             const matchesEnv = selectedEnvId === 'all' || evEnv.id === selectedEnvId;
-            const matchesAccount =
-                selectedAccountId === 'all' ||
-                (selectedAccountId === 'unattributed'
-                    ? (!event.account_id && !event.account_email)
-                    : (event.account_id === selectedAccountId ||
-                       (Boolean(targetEmail) && rowItem.accountEmailLower === targetEmail)));
+            const matchesAccount = matchesUsageAccountFilter(event.account_id, rowItem.accountEmailLower, selectedAccountId, targetEmail);
 
             if (event.account_id || event.account_email) {
-                const owner = (event.account_id ? knownById.get(event.account_id) : undefined)
-                    ?? (rowItem.accountEmailLower ? knownByEmail.get(rowItem.accountEmailLower) : undefined);
+                const owner = event.account_id
+                    ? knownById.get(event.account_id)
+                    : (rowItem.accountEmailLower && !isSharedEmailCached(rowItem.accountEmailLower)
+                        ? knownByEmail.get(rowItem.accountEmailLower)
+                        : undefined);
                 const id = owner?.id ?? event.account_id ?? event.account_email!;
                 const account = accounts.get(id) ?? { id, label: event.account_email ?? id, email: event.account_email, type: 'account' as const, total_tokens: 0, request_count: 0 };
                 if (matchesEnv) {
@@ -2293,15 +2942,18 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
         revision,
         generatedAt: now,
         accountId,
+        ...(accountId !== 'all' && accountId !== 'unattributed' ? { resolvedAccountEmail: targetEmail } : {}),
+        pinnedKnownAccounts,
+        pinnedQuotaIdentityPairs,
         environmentId: selectedEnvId,
         rateRevision,
         ...(customRange ? { customRange } : {}),
-        ...(liveFileSet && liveFileSet.size > 0 ? { liveFiles: [...liveFileSet].sort() } : {}),
+        ...(sortedLiveFiles.length > 0 ? { liveFiles: sortedLiveFiles } : {}),
     };
     const customHashPart = customRange ? [formatCustomRangeCacheKey(customRange)] : [];
     const hashInput = selectedEnvId === 'all'
-        ? [revision, rateRevision, accountId, todayDateStr, tzOffset, options.prices, ...customHashPart]
-        : [revision, rateRevision, accountId, selectedEnvId, todayDateStr, tzOffset, options.prices, ...customHashPart];
+        ? [revision, rateRevision, accountId, pinnedIdentityDigest, sortedLiveFiles, todayDateStr, tzOffset, options.prices, ...customHashPart]
+        : [revision, rateRevision, accountId, selectedEnvId, pinnedIdentityDigest, sortedLiveFiles, todayDateStr, tzOffset, options.prices, ...customHashPart];
     const hash = createHash('sha256').update(JSON.stringify(hashInput)).digest('hex').slice(0, 20);
     snapshot.snapshotId = hash;
     if (!dryRunLocks) {
@@ -2551,17 +3203,42 @@ export function ledgerEventPage(db: DatabaseSync, options: {
         (options.liveFiles ?? snapshot.liveFiles ?? []).filter(
             (f): f is string => typeof f === 'string' && f.trim().length > 0
         )
-    )];
-    const effectiveTargetEmail =
+    )].sort();
+    const effectiveIsEmailForm = effectiveAccountId !== 'all' && effectiveAccountId !== 'unattributed' && effectiveAccountId.includes('@');
+    const rawEffectiveEmail =
         effectiveAccountId !== 'all' && effectiveAccountId !== 'unattributed'
-            ? (options.targetEmail?.trim().toLowerCase() || effectiveAccountId.toLowerCase())
+            ? (options.targetEmail?.trim().toLowerCase() || (effectiveIsEmailForm ? effectiveAccountId.toLowerCase() : ''))
             : '';
+    // P0-B: When querying the snapshot's own account, trust the identity resolution pinned at snapshot creation;
+    // otherwise resolve conflicts strictly against snapshot.revision so newer appends never drift totals or break cursors.
+    const canUsePinnedSnapshotEmail = Boolean(
+        effectiveAccountId !== 'all' &&
+        effectiveAccountId !== 'unattributed' &&
+        !effectiveIsEmailForm &&
+        effectiveAccountId === snapshotAccId &&
+        typeof snapshot.resolvedAccountEmail === 'string' &&
+        (!options.targetEmail?.trim() || snapshot.resolvedAccountEmail === '' || snapshot.resolvedAccountEmail === rawEffectiveEmail)
+    );
+    const effectiveTargetEmail = (() => {
+        if (effectiveAccountId === 'all' || effectiveAccountId === 'unattributed') return '';
+        if (canUsePinnedSnapshotEmail) return snapshot.resolvedAccountEmail!;
+        if (!effectiveIsEmailForm && rawEffectiveEmail) {
+            const conflicting = isEmailSharedAcrossMultipleIds(db, rawEffectiveEmail, {
+                requestedAccountId: effectiveAccountId,
+                useIndex: useColumnarIndex,
+                maxRevision: useColumnarIndex ? undefined : snapshot.revision,
+                knownAccounts: snapshot.pinnedKnownAccounts,
+                pinnedQuotaIdentityPairs: snapshot.pinnedQuotaIdentityPairs,
+            });
+            if (conflicting) return '';
+        }
+        return rawEffectiveEmail;
+    })();
     const filterDigest = createHash('sha256')
         .update(JSON.stringify([
             snapshot.snapshotId ?? '',
             snapshot.revision,
             snapshot.rateRevision,
-            snapshot.generatedAt,
             options.period,
             options.period === 'custom'
                 ? [effectiveCustomRange?.startSec ?? 0, effectiveCustomRange?.endExclusiveSec ?? 0]
@@ -2640,8 +3317,16 @@ export function ledgerEventPage(db: DatabaseSync, options: {
         if (effectiveAccountId === 'unattributed') {
             conditions.push("ei.account_id='' AND ei.account_email=''");
         } else if (effectiveAccountId !== 'all') {
-            conditions.push('(ei.account_id=? OR ei.account_email_lower=?)');
-            params.push(effectiveAccountId, effectiveTargetEmail);
+            if (effectiveIsEmailForm) {
+                conditions.push('(ei.account_id=? OR ei.account_email_lower=?)');
+                params.push(effectiveAccountId, effectiveTargetEmail || effectiveAccountId.toLowerCase());
+            } else if (effectiveTargetEmail && hasLegacyEmailOnlyIndexRows(db, effectiveTargetEmail)) {
+                conditions.push("(ei.account_id=? OR (ei.account_id='' AND ei.account_email_lower=?))");
+                params.push(effectiveAccountId, effectiveTargetEmail);
+            } else {
+                conditions.push('ei.account_id=?');
+                params.push(effectiveAccountId);
+            }
         }
         if (effectiveEnvId === 'local') {
             conditions.push("ei.env_kind='local'");
@@ -2751,8 +3436,16 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             conditions.push("gb_norm_trim(json_extract(r.payload,'$.account_id'))=''");
             conditions.push("gb_norm_trim(json_extract(r.payload,'$.account_email'))=''");
         } else if (effectiveAccountId !== 'all') {
-            conditions.push("(gb_norm_trim(json_extract(r.payload,'$.account_id'))=? OR gb_norm_lower_trim(json_extract(r.payload,'$.account_email'))=?)");
-            params.push(effectiveAccountId, effectiveTargetEmail);
+            if (effectiveIsEmailForm) {
+                conditions.push("(gb_norm_trim(json_extract(r.payload,'$.account_id'))=? OR gb_norm_lower_trim(json_extract(r.payload,'$.account_email'))=?)");
+                params.push(effectiveAccountId, effectiveTargetEmail || effectiveAccountId.toLowerCase());
+            } else if (effectiveTargetEmail) {
+                conditions.push("(gb_norm_trim(json_extract(r.payload,'$.account_id'))=? OR (gb_norm_trim(json_extract(r.payload,'$.account_id'))='' AND gb_norm_lower_trim(json_extract(r.payload,'$.account_email'))=?))");
+                params.push(effectiveAccountId, effectiveTargetEmail);
+            } else {
+                conditions.push("gb_norm_trim(json_extract(r.payload,'$.account_id'))=?");
+                params.push(effectiveAccountId);
+            }
         }
         if (effectiveEnvId === 'local') {
             conditions.push("COALESCE(json_extract(r.payload,'$.environment_kind'),'local')='local'");
@@ -2804,15 +3497,14 @@ export function ledgerEventPage(db: DatabaseSync, options: {
         }
     }
     const selectLegacyLock = db.prepare('SELECT unit_price, usd FROM rate_locks WHERE event_key=?');
-    const priceJsonCache = new Map<string, ApiPricing>();
-    const parseUnitPriceCached = (raw: string): ApiPricing => {
-        let parsed = priceJsonCache.get(raw);
-        if (!parsed) {
-            parsed = JSON.parse(raw) as ApiPricing;
-            if (priceJsonCache.size < 256) priceJsonCache.set(raw, parsed);
-        }
+    const priceJsonCache = new Map<string, ApiPricing | null>();
+    const parseUnitPriceCached = (raw: string): ApiPricing | null => {
+        if (priceJsonCache.has(raw)) return priceJsonCache.get(raw) ?? null;
+        const parsed = parseValidRateLockPriceJson(raw);
+        if (priceJsonCache.size < 256) priceJsonCache.set(raw, parsed);
         return parsed;
     };
+    const legacyLockVerifier = createLegacyRateLockVerifier(db);
     const modelNameCache = new Map<string, string>();
     const rows = rawPageRows.map(row => {
         const event = JSON.parse(String(row.payload)) as LedgerEvent;
@@ -2828,7 +3520,7 @@ export function ledgerEventPage(db: DatabaseSync, options: {
         event.model = resolvedModel;
         let price = row.unit_price ? parseUnitPriceCached(String(row.unit_price)) : null;
         let existingUsd = row.usd !== null && row.usd !== undefined && Number.isFinite(Number(row.usd)) ? Number(row.usd) : null;
-        if (!price && event.legacy_event_key) {
+        if (!price && event.legacy_event_key && legacyLockVerifier.canInheritLegacyLock(event.event_key ?? '', event.legacy_event_key, event)) {
             const leg = selectLegacyLock.get(event.legacy_event_key) as { unit_price?: string; usd?: number } | undefined;
             if (leg?.unit_price) {
                 price = parseUnitPriceCached(String(leg.unit_price));

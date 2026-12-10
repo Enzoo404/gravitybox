@@ -318,11 +318,58 @@ final class ConfigurationStore {
                     canReclaim = age >= 15.0
                 }
                 if canReclaim {
-                    let latestData = try? Data(contentsOf: lockURL)
-                    let latestNonce = latestData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["nonce"] as? String
-                    let unchanged = (ownerNonce != nil && latestNonce == ownerNonce) || (ownerNonce == nil && latestData == lockData)
-                    if unchanged && unlink(lockURL.path) == 0 && Date() < deadline {
-                        continue
+                    // P1-05: Acquire the shared atomic `.reclaim` coordinator lock before re-checking
+                    // inode + nonce and unlinking, closing the TOCTOU window across Swift/Rust/Node.
+                    let reclaimPath = lockURL.path + ".reclaim"
+                    let reclaimFd = open(reclaimPath, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
+                    if reclaimFd >= 0 {
+                        let reclaimBody = "{\"pid\":\(getpid()),\"nonce\":\"\(nonce)\"}\n"
+                        if let rdata = reclaimBody.data(using: .utf8) {
+                            rdata.withUnsafeBytes { rawBuf in
+                                if let ptr = rawBuf.baseAddress {
+                                    _ = write(reclaimFd, ptr, rawBuf.count)
+                                }
+                            }
+                        }
+                        fsync(reclaimFd)
+                        close(reclaimFd)
+                        defer { unlink(reclaimPath) }
+
+                        var latestSt = stat()
+                        if lstat(lockURL.path, &latestSt) == 0,
+                           latestSt.st_ino == st.st_ino,
+                           latestSt.st_dev == st.st_dev {
+                            let latestData = try? Data(contentsOf: lockURL)
+                            let latestNonce = latestData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["nonce"] as? String
+                            let unchanged = (ownerNonce != nil && latestNonce == ownerNonce) || (ownerNonce == nil && latestData == lockData)
+                            if unchanged && unlink(lockURL.path) == 0 && Date() < deadline {
+                                continue
+                            }
+                        }
+                    } else if errno == EEXIST {
+                        var rst = stat()
+                        if lstat(reclaimPath, &rst) == 0, (rst.st_mode & S_IFMT) == S_IFREG {
+                            let rmtime = Date(timeIntervalSince1970: TimeInterval(rst.st_mtimespec.tv_sec) + TimeInterval(rst.st_mtimespec.tv_nsec) / 1_000_000_000.0)
+                            let rage = Date().timeIntervalSince(rmtime)
+                            let rData = try? Data(contentsOf: URL(fileURLWithPath: reclaimPath))
+                            let rObj = rData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                            let rPid = (rObj?["pid"] as? NSNumber)?.int32Value ?? 0
+                            let rNonce = rObj?["nonce"] as? String
+                            let rDead = rPid > 0 ? (kill(rPid, 0) != 0 && errno == ESRCH && rage >= 0.5) : (rage >= 15.0)
+                            if rDead {
+                                var rst2 = stat()
+                                if lstat(reclaimPath, &rst2) == 0,
+                                   rst2.st_ino == rst.st_ino,
+                                   rst2.st_dev == rst.st_dev {
+                                    let rData2 = try? Data(contentsOf: URL(fileURLWithPath: reclaimPath))
+                                    let rNonce2 = rData2.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["nonce"] as? String
+                                    let rUnchanged = (rNonce != nil && rNonce2 == rNonce) || (rNonce == nil && rData2 == rData)
+                                    if rUnchanged {
+                                        unlink(reclaimPath)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

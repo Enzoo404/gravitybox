@@ -88,6 +88,7 @@ export class WeightedSpeedTracker {
     const tps = Number.isFinite(raw) && raw > 0 ? roundOutputTps(raw) : null;
     return {
       avg_output_tps: tps,
+      // 历史兼容字段别名：保留既有 IPC 键名，真实口径与 avg_output_tps 一致，均为加权吞吐（样本输出 Token / 样本流式总耗时），非分位数中位数。
       median_output_tps: tps,
       speed_sample_count: this.sampleCount,
       speed_output_tokens: this.totalOutputTokens,
@@ -217,10 +218,28 @@ export function parseCustomTimeRange(input: {
   }
   const startLocal = new Date(flooredStartSec * 1000);
   const endInclusiveLocal = new Date(Math.max(flooredStartSec, ceiledEndSec - 1) * 1000);
+  if (!Number.isFinite(startLocal.getTime()) || !Number.isFinite(endInclusiveLocal.getTime())) {
+    throw new Error(
+      bt(
+        'usage.err.invalid_date_range',
+        undefined,
+        'Start date must be on or before end date'
+      )
+    );
+  }
   const startDate = formatLocalCalendarDate(startLocal);
   const endDate = formatLocalCalendarDate(endInclusiveLocal);
   const utcStart = Date.UTC(startLocal.getFullYear(), startLocal.getMonth(), startLocal.getDate());
   const utcEnd = Date.UTC(endInclusiveLocal.getFullYear(), endInclusiveLocal.getMonth(), endInclusiveLocal.getDate());
+  if (!Number.isFinite(utcStart) || !Number.isFinite(utcEnd)) {
+    throw new Error(
+      bt(
+        'usage.err.invalid_date_range',
+        undefined,
+        'Start date must be on or before end date'
+      )
+    );
+  }
   const dayCount = Math.max(1, Math.round((utcEnd - utcStart) / 86_400_000) + 1);
   const cycleWindow = input.cycleWindow === '5h' || input.cycleWindow === 'weekly'
     ? input.cycleWindow

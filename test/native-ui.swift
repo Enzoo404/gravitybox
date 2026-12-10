@@ -759,8 +759,8 @@ import Cocoa
                 let accentAlt = isLightPoster ? "#047857" : "#34D399"
                 let fg = isLightPoster ? "#0F172A" : "#F8FAFC"
                 let muted = isLightPoster ? "#64748B" : "#94A3B8"
-                let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1080\" height=\"1440\" viewBox=\"0 0 1080 1440\"><rect width=\"1080\" height=\"1440\" fill=\"\(bg)\"/><text x=\"64\" y=\"110\" fill=\"\(accent)\" font-family=\"-apple-system,sans-serif\" font-size=\"24\" font-weight=\"700\">ANTIGRAVITY REPLAY '26</text><text x=\"64\" y=\"195\" fill=\"\(fg)\" font-family=\"-apple-system,sans-serif\" font-size=\"62\" font-weight=\"800\">675.47M Tokens</text><rect x=\"60\" y=\"250\" width=\"960\" height=\"360\" rx=\"28\" fill=\"\(card)\" stroke=\"\(accent)\" stroke-opacity=\"0.28\" stroke-width=\"2\"/><rect x=\"120\" y=\"330\" width=\"840\" height=\"160\" rx=\"20\" fill=\"#182436\"/><text x=\"540\" y=\"432\" text-anchor=\"middle\" fill=\"#F8FAFC\" font-family=\"ui-monospace,monospace\" font-size=\"76\" font-weight=\"800\">675.47M</text><rect x=\"60\" y=\"640\" width=\"470\" height=\"260\" rx=\"24\" fill=\"\(card)\"/><text x=\"96\" y=\"760\" fill=\"\(accent)\" font-family=\"-apple-system,sans-serif\" font-size=\"48\" font-weight=\"800\">Opus 4.6</text><rect x=\"550\" y=\"640\" width=\"470\" height=\"260\" rx=\"24\" fill=\"\(card)\"/><text x=\"586\" y=\"760\" fill=\"\(accentAlt)\" font-family=\"ui-monospace,monospace\" font-size=\"52\" font-weight=\"800\">$6,399</text><rect x=\"60\" y=\"930\" width=\"960\" height=\"320\" rx=\"24\" fill=\"\(card)\"/><rect x=\"96\" y=\"1010\" width=\"260\" height=\"180\" rx=\"14\" fill=\"\(accent)\" fill-opacity=\"0.82\"/><rect x=\"380\" y=\"1010\" width=\"280\" height=\"180\" rx=\"14\" fill=\"\(accentAlt)\" fill-opacity=\"0.78\"/><rect x=\"684\" y=\"1010\" width=\"296\" height=\"180\" rx=\"14\" fill=\"\(accent)\" fill-opacity=\"0.42\"/><text x=\"64\" y=\"1356\" fill=\"\(muted)\" font-family=\"ui-monospace,monospace\" font-size=\"20\">GravityBox · github.com/Enzoo404/gravitybox</text></svg>"
-                return ["ok": true, "width": 1080, "height": 1440, "svg": svg, "pages": [["width": 1080, "height": 1440, "svg": svg]]]
+                let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1080\" height=\"1920\" viewBox=\"0 0 1080 1920\"><rect width=\"1080\" height=\"1920\" fill=\"\(bg)\"/><text x=\"64\" y=\"110\" fill=\"\(accent)\" font-family=\"-apple-system,sans-serif\" font-size=\"24\" font-weight=\"700\">ANTIGRAVITY REPLAY '26</text><text x=\"64\" y=\"195\" fill=\"\(fg)\" font-family=\"-apple-system,sans-serif\" font-size=\"62\" font-weight=\"800\">675.47M Tokens</text><rect x=\"60\" y=\"250\" width=\"960\" height=\"360\" rx=\"28\" fill=\"\(card)\" stroke=\"\(accent)\" stroke-opacity=\"0.28\" stroke-width=\"2\"/><rect x=\"120\" y=\"330\" width=\"840\" height=\"160\" rx=\"20\" fill=\"#182436\"/><text x=\"540\" y=\"432\" text-anchor=\"middle\" fill=\"#F8FAFC\" font-family=\"ui-monospace,monospace\" font-size=\"76\" font-weight=\"800\">675.47M</text><rect x=\"60\" y=\"660\" width=\"470\" height=\"300\" rx=\"24\" fill=\"\(card)\"/><text x=\"96\" y=\"810\" fill=\"\(accent)\" font-family=\"-apple-system,sans-serif\" font-size=\"48\" font-weight=\"800\">Opus 4.6</text><rect x=\"550\" y=\"660\" width=\"470\" height=\"300\" rx=\"24\" fill=\"\(card)\"/><text x=\"586\" y=\"810\" fill=\"\(accentAlt)\" font-family=\"ui-monospace,monospace\" font-size=\"52\" font-weight=\"800\">$6,399</text><rect x=\"60\" y=\"1000\" width=\"960\" height=\"660\" rx=\"24\" fill=\"\(card)\"/><rect x=\"96\" y=\"1120\" width=\"260\" height=\"380\" rx=\"14\" fill=\"\(accent)\" fill-opacity=\"0.82\"/><rect x=\"380\" y=\"1120\" width=\"280\" height=\"380\" rx=\"14\" fill=\"\(accentAlt)\" fill-opacity=\"0.78\"/><rect x=\"684\" y=\"1120\" width=\"296\" height=\"380\" rx=\"14\" fill=\"\(accent)\" fill-opacity=\"0.42\"/><text x=\"64\" y=\"1846\" fill=\"\(muted)\" font-family=\"ui-monospace,monospace\" font-size=\"20\">GravityBox · github.com/Enzoo404/gravitybox</text></svg>"
+                return ["ok": true, "width": 1080, "height": 1920, "svg": svg, "pages": [["width": 1080, "height": 1920, "svg": svg]]]
             case "maintenance_scan":
                 let reqRetention = intVal(payload, "retentionDays", fallback: 7)
                 var scanEntries: [[String: Any]] = [
@@ -11459,7 +11459,11 @@ import Cocoa
             if let content = annualSheet.sheet.contentView {
                 content.layoutSubtreeIfNeeded()
                 let aTexts = allTextValues(content)
-                check(aTexts.contains("01 / 08") && aTexts.contains("导出…"), "Standalone vertical annual gallery must expose slide counter and Export…")
+                let editBtn = findViewById(content, "annual-report-style-btn") as? NSButton
+                let shareBtn = findViewById(content, "annual-report-share-btn") as? NSButton
+                check(editBtn != nil && editBtn?.accessibilityLabel() == "编辑" && shareBtn != nil && aTexts.contains("分享"), "Minimal 9:16 annual gallery must expose ONLY Edit and Share controls on top-right")
+                check(findViewById(content, "annual-report-play-btn") == nil && findViewById(content, "annual-report-copy-btn") == nil && findViewById(content, "annual-report-export-btn") == nil, "Minimal 9:16 annual gallery must remove autoplay, standalone copy, and old export buttons")
+                check(!aTexts.contains("01 / 08") && !aTexts.contains("导出…"), "Minimal 9:16 annual gallery must omit redundant page counter and old Export button")
                 check(!aTexts.contains("完成") && !aTexts.contains("上一页") && !aTexts.contains("下一页"), "Minimal vertical gallery must omit permanent footer Done button and bulky text Prev/Next buttons")
                 check(!aTexts.contains("章节目录") && !aTexts.contains("海报样式"), "Standalone annual gallery must omit spoiler directory and permanent form")
                 try captureAnnualWithStageSnapshot(appearanceName: .aqua, filename: "annual-report-light.png")
@@ -11478,10 +11482,16 @@ import Cocoa
             }
             emptyAnnual.dismissSheet(); pump()
 
-            // Verify PosterExportRenderer scale clamp & forbidden stateDir guard
+            // Verify PosterExportRenderer scale clamp, forbidden stateDir guard, and Stage-Manager-safe offscreen host
             check(abs(PosterExportRenderer.effectivePngScale(height: 1440, requestedScale: 2.0) - 2.0) < 0.001, "Standard 3:4 PNG must keep 2.0x scale")
             check(PosterExportRenderer.effectivePngScale(height: 6000, requestedScale: 2.0) * 6000 <= 10000.1, "Long PNG pixel height must clamp to <= 10000")
             check(PosterExportRenderer.isForbiddenDestination(assistant.state.appendingPathComponent("poster.png"), stateDir: assistant.state), "PosterExportRenderer must forbid saving inside stateDir")
+            let offscreenHost = PosterExportRenderer.makeOffscreenHostWindow(size: NSSize(width: 1200, height: 760))
+            check(offscreenHost.styleMask.contains(.nonactivatingPanel), "PosterExportRenderer offscreen host must be a non-activating panel")
+            check(offscreenHost.level != .normal, "PosterExportRenderer offscreen host must stay off the normal window level to avoid Stage Manager capture")
+            check(!offscreenHost.canBecomeKey && !offscreenHost.canBecomeMain, "PosterExportRenderer offscreen host must never become key or main")
+            check(offscreenHost.collectionBehavior.contains([.transient, .ignoresCycle, .stationary, .canJoinAllSpaces, .fullScreenAuxiliary]), "PosterExportRenderer offscreen host must opt out of window switching and Stage Manager")
+            check(!offscreenHost.isVisible, "PosterExportRenderer offscreen host must not order on screen until rendering")
             check(looksLikeEmailHandle("dev@example.com") && !looksLikeEmailHandle("night_coder"), "Email handle guard must reject email addresses and allow nicknames")
         }
 

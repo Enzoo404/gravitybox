@@ -9,7 +9,7 @@ import {
 } from './model-identity.js';
 import { resolveContextTierPricing, type ApiPricing } from './pricing.js';
 import type { QuotaCycleSnapshotRow, QuotaCycleWindowKind } from './quota-cycle-snapshots.js';
-import { formatLocalDate } from './usage-aggregate.js';
+import { formatLocalDate, resolveCanonicalSessionBaseKey, resolveCanonicalSessionGroupKey } from './usage-aggregate.js';
 import { computeEventOutputTps, WeightedSpeedTracker } from './usage-speed.js';
 import { CANONICAL_UNKNOWN_MODEL, resolveDatabaseModelFullName } from './usage-types.js';
 
@@ -58,6 +58,8 @@ export interface InsightsPreloadedMeta {
     totalSnapshotCount: number;
     filteredLowSampleCount: number;
   };
+  /** When true, input events are streamed grouped by (env_kind, env_id, baseSessionKey) so completed sessions can be reduced and freed immediately (O(1) memory). */
+  streamOrderedBySessionGroup?: boolean;
 }
 
 export interface InsightEventSample {
@@ -816,7 +818,6 @@ const GENERIC_GEMINI_TIER_TOKENS = new Set([
   'pro', 'flash', 'ultra', 'nano', 'lite', 'default', 'exp', 'preview', 'trial',
   'high', 'low', 'medium', 'minimal', 'max', 'thinking',
 ]);
-const UUID_DB_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(?:db|pb)$/i;
 
 const wordTokenRegexCache = new Map<string, RegExp>();
 const poolMatchMemoCache = new Map<string, boolean>();
@@ -1226,15 +1227,7 @@ export function resolveInsightThinkingEffort(
 export function resolveSessionKey(
   ev: Pick<InsightEventSample, 'trajectory_id' | 'db_file' | 'source_id'>,
 ): string | null {
-  const tid = typeof ev.trajectory_id === 'string' ? ev.trajectory_id.trim().toLowerCase() : '';
-  if (tid) return `traj:${tid}`;
-  const dbLower = typeof ev.db_file === 'string' ? ev.db_file.trim().toLowerCase() : '';
-  if (dbLower === 'token_usage_archive.db') return null;
-  const uuidMatch = dbLower.match(UUID_DB_RE);
-  if (uuidMatch?.[1]) return `local:${uuidMatch[1]}`;
-  const src = typeof ev.source_id === 'string' ? ev.source_id.trim() : '';
-  if (src) return `src:${src}`;
-  return null;
+  return resolveCanonicalSessionBaseKey(ev);
 }
 
 /**
@@ -1370,15 +1363,36 @@ function round1(n: number): number {
   return Object.is(r, -0) ? 0 : r;
 }
 
-function quantileFromNumbers(values: number[], q: number): number | null {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  if (sorted.length === 1) return sorted[0]!;
-  const pos = Math.max(0, Math.min(1, q)) * (sorted.length - 1);
+/**
+ * Exact quantile from an integer frequency histogram (bit-for-bit identical to sorted linear interpolation, O(distinct_values) memory).
+ */
+function quantileFromHistogram(hist: Map<number, number>, q: number): number | null {
+  let total = 0;
+  for (const c of hist.values()) total += c;
+  if (total === 0) return null;
+  const entries = [...hist.entries()].sort((a, b) => a[0] - b[0]);
+  if (total === 1) return entries[0]![0];
+  const pos = Math.max(0, Math.min(1, q)) * (total - 1);
   const lo = Math.floor(pos);
   const hi = Math.ceil(pos);
-  if (lo === hi) return sorted[lo]!;
-  return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (pos - lo);
+  let acc = 0;
+  let valLo = entries[entries.length - 1]![0];
+  let valHi = valLo;
+  let foundLo = false;
+  for (const [val, cnt] of entries) {
+    const nextAcc = acc + cnt;
+    if (!foundLo && lo < nextAcc) {
+      valLo = val;
+      foundLo = true;
+    }
+    if (hi < nextAcc) {
+      valHi = val;
+      break;
+    }
+    acc = nextAcc;
+  }
+  if (lo === hi) return valLo;
+  return valLo + (valHi - valLo) * (pos - lo);
 }
 
 function formatCompactTokens(tokens: number): string {
@@ -1451,6 +1465,8 @@ const PUBLIC_CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 const PUBLIC_EMAIL_LIKE_RE = /[^\s@]+@[^\s@]+/;
 const PUBLIC_PATH_LIKE_RE = /\\|^[/~]|(?:^|[\s:("'])(?:\/(?:Users|home|root|var|tmp|etc|opt|Volumes|private|Applications)\b|~\/|file:\/\/|[A-Za-z]:[\\/])|(?:^|[\s:("'])[^\s/\\]+\/[^\s/\\]+/i;
 const PUBLIC_PRIVATE_HOST_RE = /\bssh:[^\s]+|\.(?:local|internal|corp|lan|home|test|invalid|localhost)\b/i;
+const PUBLIC_IPV4_RE = /(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])/;
+const PUBLIC_IPV6_RE = /(?:^|[\s[\](:,@"'=])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?|:(?::[0-9a-f]{1,4}){1,7}|::)(?:$|[\s\]),"'/%])/i;
 
 export function containsUnsafePublicPii(raw: string): boolean {
   if (!raw) return false;
@@ -1458,7 +1474,9 @@ export function containsUnsafePublicPii(raw: string): boolean {
     PUBLIC_CONTROL_CHAR_RE.test(raw) ||
     PUBLIC_EMAIL_LIKE_RE.test(raw) ||
     PUBLIC_PATH_LIKE_RE.test(raw) ||
-    PUBLIC_PRIVATE_HOST_RE.test(raw)
+    PUBLIC_PRIVATE_HOST_RE.test(raw) ||
+    PUBLIC_IPV4_RE.test(raw) ||
+    PUBLIC_IPV6_RE.test(raw)
   );
 }
 
@@ -1808,6 +1826,7 @@ interface InternalMonthlyEvo {
 
 const MAX_STORED_EVENTS_PER_SESSION = 8192;
 const MAX_TOTAL_STORED_SESSION_EVENTS = 100_000;
+const MAX_TOTAL_STORED_SESSION_EVENTS_SOFT_CAP = MAX_TOTAL_STORED_SESSION_EVENTS + 65_536;
 
 interface IndexedMatcherBucket {
   matchers: ActiveCycleMatcher[];
@@ -1939,6 +1958,49 @@ export class InsightsAccumulator {
   private readonly sessions = new Map<string, InternalSession>();
   private readonly preWindowPromptSessionKeys = new Set<string>();
   private totalStoredSessionEvents = 0;
+  private readonly streamOrderedBySessionGroup: boolean = false;
+  private currentSessionGroupKey: string | null = null;
+  // P1-02: Deterministic lexical eviction watermark for non-grouped streaming mode
+  private evictedSessionBoundaryKey: string | null = null;
+  // P0-05: Streaming reduced session aggregates (O(1) memory even for 1M+ distinct sessions)
+  private trackedSessionsCount = 0;
+  private trackedRequestsCount = 0;
+  private trackedTokensCount = 0;
+  private wdSessionCount = 0;
+  private wdSessionTurnsSum = 0;
+  private weSessionCount = 0;
+  private weSessionTurnsSum = 0;
+  private multiModelSessionsCount = 0;
+  private truncatedLongSessionsCount = 0;
+  private effortEscalationsCount = 0;
+  private totalHandoffsCount = 0;
+  private readonly handoffCounts = new Map<string, { from: string; to: string; count: number }>();
+  private warmPromptSum = 0;
+  private warmCachedSum = 0;
+  private coldStartRequestsCount = 0;
+  private orderedPromptRequestsCount = 0;
+  private ttlExpiryEventsCount = 0;
+  private readonly sessionBucketAgg = {
+    short: { sessions: 0, tokens: 0, prompt: 0, cached: 0 },
+    medium: { sessions: 0, tokens: 0, prompt: 0, cached: 0 },
+    long: { sessions: 0, tokens: 0, prompt: 0, cached: 0 },
+    deep: { sessions: 0, tokens: 0, prompt: 0, cached: 0 },
+  };
+  private readonly allTurnsHist = new Map<number, number>();
+  private readonly localTurnsHist = new Map<number, number>();
+  private readonly sshTurnsHist = new Map<number, number>();
+  private localSessionsCount = 0;
+  private localSessionsTurnsSum = 0;
+  private sshSessionsCount = 0;
+  private sshSessionsTurnsSum = 0;
+  private readonly modelSessionStats = new Map<string, {
+    sessions: number;
+    turnsSum: number;
+    tokensSum: number;
+    deepSessions: number;
+    turnsHist: Map<number, number>;
+  }>();
+  private readonly topSessionCandidates: Array<SessionDepthTopSession & { _sortKey: string }> = [];
   private readonly emailToAccountIds = new Map<string, Set<string>>();
   private untrackedSessionRequests = 0;
   private localTokens = 0;
@@ -2024,8 +2086,19 @@ export class InsightsAccumulator {
     if (preloadedMeta?.accountIdentityPairs) {
       for (const [aid, aem] of preloadedMeta.accountIdentityPairs) {
         this.observeQuotaIdentityPair(aid, aem);
+        const cleanId = typeof aid === 'string' ? aid.trim() : '';
+        const cleanEm = typeof aem === 'string' ? aem.trim().toLowerCase() : '';
+        if (cleanId && cleanEm) {
+          let set = this.emailToAccountIds.get(cleanEm);
+          if (!set) {
+            set = new Set();
+            this.emailToAccountIds.set(cleanEm, set);
+          }
+          set.add(cleanId);
+        }
       }
     }
+    this.streamOrderedBySessionGroup = preloadedMeta?.streamOrderedBySessionGroup === true;
     if (
       this.filterAccountId !== 'all' &&
       this.filterAccountId !== 'unattributed' &&
@@ -2849,8 +2922,19 @@ export class InsightsAccumulator {
     const sessionKey = resolveScopedSessionKey(ev);
     if (sessionKey && baseSessionKey) {
       const envScope = ev.env_kind === 'ssh' ? `ssh:${(ev.env_id || 'remote').trim()}` : 'local';
+      if (this.streamOrderedBySessionGroup) {
+        const groupKey = resolveCanonicalSessionGroupKey(ev);
+        if (this.currentSessionGroupKey !== null && groupKey !== this.currentSessionGroupKey) {
+          this.flushActiveSessions();
+        }
+        this.currentSessionGroupKey = groupKey;
+      }
       let sess = this.sessions.get(sessionKey);
       if (!sess) {
+        const initiallyTruncated =
+          !this.streamOrderedBySessionGroup &&
+          this.evictedSessionBoundaryKey !== null &&
+          sessionKey >= this.evictedSessionBoundaryKey;
         sess = {
           key: sessionKey,
           accountId: rawEvAccId,
@@ -2868,7 +2952,7 @@ export class InsightsAccumulator {
           isWeekend,
           modelTokens: new Map(),
           events: [],
-          eventsTruncated: false,
+          eventsTruncated: initiallyTruncated,
         };
         this.sessions.set(sessionKey, sess);
       }
@@ -2884,10 +2968,7 @@ export class InsightsAccumulator {
       if (ev.timestamp > sess.lastTs) sess.lastTs = ev.timestamp;
       sess.modelTokens.set(baseModel, (sess.modelTokens.get(baseModel) ?? 0) + ev.total_tokens);
       if (!sess.eventsTruncated) {
-        if (
-          sess.events.length < MAX_STORED_EVENTS_PER_SESSION &&
-          this.totalStoredSessionEvents < MAX_TOTAL_STORED_SESSION_EVENTS
-        ) {
+        if (sess.events.length < MAX_STORED_EVENTS_PER_SESSION) {
           // D13: Unify non-negative safe-integer generation_index check with event_index projection
           const hasGen = typeof ev.generation_index === 'number' && Number.isSafeInteger(ev.generation_index) && ev.generation_index >= 0;
           sess.events.push({
@@ -2902,8 +2983,14 @@ export class InsightsAccumulator {
             cacheWriteTokens: ev.cache_write_tokens,
           });
           this.totalStoredSessionEvents += 1;
+          // P1-02: In non-grouped mode, retain a generous soft buffer while streaming so an overflowing
+          // >8192-turn session cannot prematurely evict valid smaller sessions before it self-truncates.
+          // Exact deterministic lexical trimming to MAX_TOTAL_STORED_SESSION_EVENTS runs once at flush.
+          if (!this.streamOrderedBySessionGroup && this.totalStoredSessionEvents > MAX_TOTAL_STORED_SESSION_EVENTS_SOFT_CAP) {
+            this.evictLargestSessionKeysToBudget(MAX_TOTAL_STORED_SESSION_EVENTS + 32_768);
+          }
         } else {
-          // D17/D23: Exceeded per-session or global retention budget; discard partial prefix so sequence stats remain order-independent
+          // D17/D23: Exceeded per-session retention limit; discard partial prefix so sequence stats remain order-independent
           this.totalStoredSessionEvents = Math.max(0, this.totalStoredSessionEvents - sess.events.length);
           sess.eventsTruncated = true;
           sess.events.length = 0;
@@ -2997,137 +3084,239 @@ export class InsightsAccumulator {
     }
   }
 
-  /** Analyze ordered per-session events once for model handoffs, effort escalations, and warm/cold cache metrics. */
-  private analyzeOrderedSessions() {
-    this.reconcileEmailOnlySessions();
-
-    let multiModelSessions = 0;
-    let effortEscalations = 0;
-    let totalHandoffs = 0;
-    let truncatedLongSessions = 0;
-    const handoffCounts = new Map<string, { from: string; to: string; count: number }>();
-
-    let warmPrompt = 0;
-    let warmCached = 0;
-    let coldStartRequests = 0;
-    let orderedPromptRequests = 0;
-    let ttlExpiryEvents = 0;
-
-    const modelSessionTurns = new Map<string, number[]>();
-    const modelSessionTokens = new Map<string, number[]>();
-
-    for (const sess of this.sessions.values()) {
-      // Primary model of session (D20 deterministic tie-breaker)
-      let primaryModel = '';
-      let primaryTok = -1;
-      for (const [m, tok] of sess.modelTokens.entries()) {
-        if (tok > primaryTok || (tok === primaryTok && (primaryModel === '' || m.localeCompare(primaryModel) < 0))) {
-          primaryTok = tok;
-          primaryModel = m;
-        }
+  /**
+   * P1-02: Batch-evict lexically largest sessions down to `targetBudget` in O(S log S) instead of O(N*S),
+   * tightening `evictedSessionBoundaryKey` only when the soft buffer actually overflows.
+   */
+  private evictLargestSessionKeysToBudget(targetBudget: number): void {
+    const candidates: InternalSession[] = [];
+    for (const s of this.sessions.values()) {
+      if (!s.eventsTruncated && s.events.length > 0) {
+        candidates.push(s);
       }
-      if (primaryModel) {
-        const turnsArr = modelSessionTurns.get(primaryModel) ?? [];
-        turnsArr.push(sess.turns);
-        modelSessionTurns.set(primaryModel, turnsArr);
-        const tokArr = modelSessionTokens.get(primaryModel) ?? [];
-        tokArr.push(sess.tokens);
-        modelSessionTokens.set(primaryModel, tokArr);
+    }
+    candidates.sort((a, b) => (a.key < b.key ? 1 : a.key > b.key ? -1 : 0));
+    for (const victim of candidates) {
+      if (this.totalStoredSessionEvents <= targetBudget) break;
+      this.totalStoredSessionEvents = Math.max(0, this.totalStoredSessionEvents - victim.events.length);
+      victim.eventsTruncated = true;
+      victim.events.length = 0;
+      if (this.evictedSessionBoundaryKey === null || victim.key < this.evictedSessionBoundaryKey) {
+        this.evictedSessionBoundaryKey = victim.key;
       }
+    }
+  }
 
-      if (sess.modelTokens.size >= 2) {
-        multiModelSessions += 1;
+  private consumeCompletedSession(sess: InternalSession): void {
+    this.trackedSessionsCount += 1;
+    this.trackedRequestsCount += sess.turns;
+    this.trackedTokensCount += sess.tokens;
+    if (sess.isWeekend) {
+      this.weSessionCount += 1;
+      this.weSessionTurnsSum += sess.turns;
+    } else {
+      this.wdSessionCount += 1;
+      this.wdSessionTurnsSum += sess.turns;
+    }
+
+    this.allTurnsHist.set(sess.turns, (this.allTurnsHist.get(sess.turns) ?? 0) + 1);
+    if (sess.envKind === 'ssh') {
+      this.sshSessionsCount += 1;
+      this.sshSessionsTurnsSum += sess.turns;
+      this.sshTurnsHist.set(sess.turns, (this.sshTurnsHist.get(sess.turns) ?? 0) + 1);
+    } else {
+      this.localSessionsCount += 1;
+      this.localSessionsTurnsSum += sess.turns;
+      this.localTurnsHist.set(sess.turns, (this.localTurnsHist.get(sess.turns) ?? 0) + 1);
+    }
+
+    const bKey: SessionDepthBucket['id'] =
+      sess.turns <= 5 ? 'short' : sess.turns <= 20 ? 'medium' : sess.turns <= 60 ? 'long' : 'deep';
+    this.sessionBucketAgg[bKey].sessions += 1;
+    this.sessionBucketAgg[bKey].tokens += sess.tokens;
+    this.sessionBucketAgg[bKey].prompt += sess.promptTokens;
+    this.sessionBucketAgg[bKey].cached += sess.cachedTokens;
+
+    // Primary model of session (D20 deterministic tie-breaker)
+    let primaryModel = '';
+    let primaryTok = -1;
+    for (const [m, tok] of sess.modelTokens.entries()) {
+      if (tok > primaryTok || (tok === primaryTok && (primaryModel === '' || m.localeCompare(primaryModel) < 0))) {
+        primaryTok = tok;
+        primaryModel = m;
       }
-
-      // D17: Skip order-dependent sequential stats when a session exceeded retention limit
-      if (sess.eventsTruncated) {
-        truncatedLongSessions += 1;
-        continue;
+    }
+    if (primaryModel) {
+      let mStats = this.modelSessionStats.get(primaryModel);
+      if (!mStats) {
+        mStats = { sessions: 0, turnsSum: 0, tokensSum: 0, deepSessions: 0, turnsHist: new Map() };
+        this.modelSessionStats.set(primaryModel, mStats);
       }
+      mStats.sessions += 1;
+      mStats.turnsSum += sess.turns;
+      mStats.tokensSum += sess.tokens;
+      if (sess.turns >= 21) mStats.deepSessions += 1;
+      mStats.turnsHist.set(sess.turns, (mStats.turnsHist.get(sess.turns) ?? 0) + 1);
+    }
 
-      // D13: Strict weak ordering comparator (transitive across same-second cross-source events)
-      const ordered = sess.events.length > 1
-        ? [...sess.events].sort((a, b) =>
-            a.ts - b.ts ||
-            a.sourceId.localeCompare(b.sourceId) ||
-            (Number(a.hasGen) - Number(b.hasGen)) ||
-            (a.hasGen && b.hasGen ? a.gen - b.gen : 0) ||
-            a.model.localeCompare(b.model) ||
-            a.promptTokens - b.promptTokens ||
-            a.cachedTokens - b.cachedTokens,
-          )
-        : sess.events;
+    // Maintain Top-3 deepest sessions in O(1) memory without allocating candidate objects for every session
+    const shouldConsiderTop =
+      this.topSessionCandidates.length < 3 ||
+      (() => {
+        const worst = this.topSessionCandidates[this.topSessionCandidates.length - 1]!;
+        return (
+          sess.turns > worst.turns ||
+          (sess.turns === worst.turns && sess.tokens > worst.tokens) ||
+          (sess.turns === worst.turns && sess.tokens === worst.tokens && sess.key.localeCompare(worst._sortKey) < 0)
+        );
+      })();
+    if (shouldConsiderTop) {
+      this.topSessionCandidates.push({
+        _sortKey: sess.key,
+        turns: sess.turns,
+        tokens: sess.tokens,
+        usd: round2(sess.usd),
+        date: formatLocalDate(new Date(sess.lastTs * 1000)),
+        duration_sec: Math.max(0, sess.lastTs - sess.firstTs),
+        cache_hit_rate_pct: sess.promptTokens > 0 ? round1((sess.cachedTokens / sess.promptTokens) * 100) : 0,
+        top_model: primaryModel ? resolveDisplayModelName(primaryModel) : '',
+        env_kind: sess.envKind,
+      });
+      this.topSessionCandidates.sort(
+        (a, b) => b.turns - a.turns || b.tokens - a.tokens || a._sortKey.localeCompare(b._sortKey)
+      );
+      if (this.topSessionCandidates.length > 3) {
+        this.topSessionCandidates.length = 3;
+      }
+    }
 
-      // D14: If this session already had a prompt-bearing request before the report window started,
-      // treat the first in-window prompt as a warm continuation rather than a cold start.
-      let seenPromptRequest = this.preWindowPromptSessionKeys.has(sess.key);
-      // D13: If earliest timestamp contains multiple prompt-bearing events whose relative order cannot be established
-      // (cross-source same-second or missing generation_index), exclude that ambiguous initial tie group from cold/warm tally.
-      let ambiguousInitialPromptTs: number | null = null;
-      if (!seenPromptRequest) {
-        const firstPromptEv = ordered.find(e => e.promptTokens > 0);
-        if (firstPromptEv) {
-          const sameTsPrompts = ordered.filter(e => e.ts === firstPromptEv.ts && e.promptTokens > 0);
-          if (sameTsPrompts.length > 1) {
-            const firstSrc = sameTsPrompts[0]!.sourceId;
-            const strictlySortable = sameTsPrompts.every((e, idx) =>
-              e.sourceId === firstSrc && e.hasGen && (idx === 0 || e.gen > sameTsPrompts[idx - 1]!.gen),
-            );
-            if (!strictlySortable) {
-              ambiguousInitialPromptTs = firstPromptEv.ts;
-            }
+    if (sess.modelTokens.size >= 2) {
+      this.multiModelSessionsCount += 1;
+    }
+
+    // D17: Skip order-dependent sequential stats when a session exceeded retention limit
+    if (sess.eventsTruncated) {
+      this.truncatedLongSessionsCount += 1;
+      return;
+    }
+
+    // D13: Strict weak ordering comparator (transitive across same-second cross-source events)
+    const ordered = sess.events.length > 1
+      ? [...sess.events].sort((a, b) =>
+          a.ts - b.ts ||
+          a.sourceId.localeCompare(b.sourceId) ||
+          (Number(a.hasGen) - Number(b.hasGen)) ||
+          (a.hasGen && b.hasGen ? a.gen - b.gen : 0) ||
+          a.model.localeCompare(b.model) ||
+          a.promptTokens - b.promptTokens ||
+          a.cachedTokens - b.cachedTokens,
+        )
+      : sess.events;
+
+    // D14: If this session already had a prompt-bearing request before the report window started,
+    // treat the first in-window prompt as a warm continuation rather than a cold start.
+    let seenPromptRequest = this.preWindowPromptSessionKeys.has(sess.key);
+    // D13: If earliest timestamp contains multiple prompt-bearing events whose relative order cannot be established
+    // (cross-source same-second or missing generation_index), exclude that ambiguous initial tie group from cold/warm tally.
+    let ambiguousInitialPromptTs: number | null = null;
+    if (!seenPromptRequest && ordered.length > 1) {
+      const firstPromptEv = ordered.find(e => e.promptTokens > 0);
+      if (firstPromptEv) {
+        const sameTsPrompts = ordered.filter(e => e.ts === firstPromptEv.ts && e.promptTokens > 0);
+        if (sameTsPrompts.length > 1) {
+          const firstSrc = sameTsPrompts[0]!.sourceId;
+          const strictlySortable = sameTsPrompts.every((e, idx) =>
+            e.sourceId === firstSrc && e.hasGen && (idx === 0 || e.gen > sameTsPrompts[idx - 1]!.gen),
+          );
+          if (!strictlySortable) {
+            ambiguousInitialPromptTs = firstPromptEv.ts;
           }
         }
       }
-      for (let i = 0; i < ordered.length; i++) {
-        const cur = ordered[i]!;
-        // D19/D13/D14: Cold start is the FIRST strictly ordered request in the session that has promptTokens > 0
-        if (cur.promptTokens > 0) {
-          if (ambiguousInitialPromptTs !== null && cur.ts === ambiguousInitialPromptTs) {
+    }
+    for (let i = 0; i < ordered.length; i++) {
+      const cur = ordered[i]!;
+      // D19/D13/D14: Cold start is the FIRST strictly ordered request in the session that has promptTokens > 0
+      if (cur.promptTokens > 0) {
+        if (ambiguousInitialPromptTs !== null && cur.ts === ambiguousInitialPromptTs) {
+          seenPromptRequest = true;
+        } else {
+          this.orderedPromptRequestsCount += 1;
+          if (!seenPromptRequest) {
             seenPromptRequest = true;
+            this.coldStartRequestsCount += 1;
           } else {
-            orderedPromptRequests += 1;
-            if (!seenPromptRequest) {
-              seenPromptRequest = true;
-              coldStartRequests += 1;
-            } else {
-              warmPrompt += cur.promptTokens;
-              warmCached += cur.cachedTokens;
-            }
+            this.warmPromptSum += cur.promptTokens;
+            this.warmCachedSum += cur.cachedTokens;
           }
         }
-        if (i > 0) {
-          const prev = ordered[i - 1]!;
-          // D20: Only emit directed transitions when temporal order is supported by ts or same-source generation_index
-          const strictlyOrdered =
-            cur.ts > prev.ts ||
-            (cur.ts === prev.ts && prev.hasGen && cur.hasGen && prev.sourceId === cur.sourceId && cur.gen > prev.gen);
-          if (strictlyOrdered) {
-            if (cur.model !== prev.model) {
-              totalHandoffs += 1;
-              const pairKey = `${prev.model}=>${cur.model}`;
-              const existing = handoffCounts.get(pairKey);
-              if (existing) existing.count += 1;
-              else handoffCounts.set(pairKey, { from: prev.model, to: cur.model, count: 1 });
-            }
-            const prevDeep = prev.effort !== null && DEEP_THINKING_EFFORTS.has(prev.effort);
-            const curDeep = cur.effort !== null && DEEP_THINKING_EFFORTS.has(cur.effort);
-            if (!prevDeep && curDeep) {
-              effortEscalations += 1;
-            }
-            const gapSec = cur.ts - prev.ts;
-            if (gapSec > CACHE_TTL_GAP_SECONDS && cur.promptTokens > 0) {
-              const hitRatio = cur.cachedTokens / cur.promptTokens;
-              if (hitRatio < 0.25 || cur.cacheWriteTokens > cur.cachedTokens) {
-                ttlExpiryEvents += 1;
-              }
+      }
+      if (i > 0) {
+        const prev = ordered[i - 1]!;
+        // D20: Only emit directed transitions when temporal order is supported by ts or same-source generation_index
+        const strictlyOrdered =
+          cur.ts > prev.ts ||
+          (cur.ts === prev.ts && prev.hasGen && cur.hasGen && prev.sourceId === cur.sourceId && cur.gen > prev.gen);
+        if (strictlyOrdered) {
+          if (cur.model !== prev.model) {
+            this.totalHandoffsCount += 1;
+            const pairKey = `${prev.model}=>${cur.model}`;
+            const existing = this.handoffCounts.get(pairKey);
+            if (existing) existing.count += 1;
+            else this.handoffCounts.set(pairKey, { from: prev.model, to: cur.model, count: 1 });
+          }
+          const prevDeep = prev.effort !== null && DEEP_THINKING_EFFORTS.has(prev.effort);
+          const curDeep = cur.effort !== null && DEEP_THINKING_EFFORTS.has(cur.effort);
+          if (!prevDeep && curDeep) {
+            this.effortEscalationsCount += 1;
+          }
+          const gapSec = cur.ts - prev.ts;
+          if (gapSec > CACHE_TTL_GAP_SECONDS && cur.promptTokens > 0) {
+            const hitRatio = cur.cachedTokens / cur.promptTokens;
+            if (hitRatio < 0.25 || cur.cacheWriteTokens > cur.cachedTokens) {
+              this.ttlExpiryEventsCount += 1;
             }
           }
         }
       }
     }
+  }
 
-    const handoffPairs: ModelHandoffPair[] = [...handoffCounts.values()]
+  private flushActiveSessions(): void {
+    if (this.sessions.size === 0) return;
+    this.reconcileEmailOnlySessions();
+    if (!this.streamOrderedBySessionGroup && this.totalStoredSessionEvents > MAX_TOTAL_STORED_SESSION_EVENTS) {
+      // Exact deterministic lexical prefix retention after all >8192-turn sessions have self-truncated.
+      const eligible: InternalSession[] = [];
+      for (const s of this.sessions.values()) {
+        if (!s.eventsTruncated && s.events.length > 0) eligible.push(s);
+      }
+      eligible.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+      let kept = 0;
+      let overBudget = false;
+      for (const s of eligible) {
+        if (!overBudget && kept + s.events.length <= MAX_TOTAL_STORED_SESSION_EVENTS) {
+          kept += s.events.length;
+        } else {
+          overBudget = true;
+          s.eventsTruncated = true;
+          s.events.length = 0;
+        }
+      }
+      this.totalStoredSessionEvents = kept;
+    }
+    for (const sess of this.sessions.values()) {
+      this.consumeCompletedSession(sess);
+    }
+    this.sessions.clear();
+    this.totalStoredSessionEvents = 0;
+  }
+
+  /** Finalize ordered per-session analytics from incrementally reduced session state. */
+  private analyzeOrderedSessions() {
+    this.flushActiveSessions();
+
+    const handoffPairs: ModelHandoffPair[] = [...this.handoffCounts.values()]
       .sort((a, b) => b.count - a.count || a.from.localeCompare(b.from) || a.to.localeCompare(b.to))
       .slice(0, 5)
       .map(p => ({
@@ -3136,21 +3325,20 @@ export class InsightsAccumulator {
         to_model: sanitizePublicModelId(p.to),
         to_display_name: resolveDisplayModelName(p.to),
         count: p.count,
-        share_pct: totalHandoffs > 0 ? round1((p.count / totalHandoffs) * 100) : 0,
+        share_pct: this.totalHandoffsCount > 0 ? round1((p.count / this.totalHandoffsCount) * 100) : 0,
       }));
 
     return {
-      trackedSessions: this.sessions.size,
-      truncatedLongSessions,
-      multiModelSessions,
-      multiModelSessionPct: this.sessions.size > 0 ? round1((multiModelSessions / this.sessions.size) * 100) : 0,
-      effortEscalations,
+      trackedSessions: this.trackedSessionsCount,
+      truncatedLongSessions: this.truncatedLongSessionsCount,
+      multiModelSessions: this.multiModelSessionsCount,
+      multiModelSessionPct: this.trackedSessionsCount > 0 ? round1((this.multiModelSessionsCount / this.trackedSessionsCount) * 100) : 0,
+      effortEscalations: this.effortEscalationsCount,
       handoffPairs,
-      warmHitRatePct: warmPrompt > 0 ? round1((warmCached / warmPrompt) * 100) : null,
-      coldStartRequestPct: orderedPromptRequests > 0 ? round1((coldStartRequests / orderedPromptRequests) * 100) : 0,
-      ttlExpiryEvents,
-      modelSessionTurns,
-      modelSessionTokens,
+      warmHitRatePct: this.warmPromptSum > 0 ? round1((this.warmCachedSum / this.warmPromptSum) * 100) : null,
+      coldStartRequestPct: this.orderedPromptRequestsCount > 0 ? round1((this.coldStartRequestsCount / this.orderedPromptRequestsCount) * 100) : 0,
+      ttlExpiryEvents: this.ttlExpiryEventsCount,
+      modelSessionStats: this.modelSessionStats,
     };
   }
 
@@ -4236,7 +4424,7 @@ export class InsightsAccumulator {
       .sort((a, b) => b[1].tokens - a[1].tokens || b[1].requests - a[1].requests || a[0].localeCompare(b[0]));
 
     const avgGlobalTurns = sessionAnalytics.trackedSessions > 0
-      ? [...this.sessions.values()].reduce((s, x) => s + x.turns, 0) / sessionAnalytics.trackedSessions
+      ? this.trackedRequestsCount / sessionAnalytics.trackedSessions
       : 0;
 
     const entries: ModelMixEntry[] = rawEntries.map(([model, stats], idx) => {
@@ -4265,9 +4453,10 @@ export class InsightsAccumulator {
           })()
         : { deep_pct: 0, medium_pct: 0, light_pct: 0, untagged_pct: 0 };
 
-      const turnsList = sessionAnalytics.modelSessionTurns.get(model) ?? [];
-      const avgSessionTurns = turnsList.length > 0
-        ? round1(turnsList.reduce((a, b) => a + b, 0) / turnsList.length)
+      const modelStat = sessionAnalytics.modelSessionStats.get(model);
+      const modelSessionCount = modelStat?.sessions ?? 0;
+      const avgSessionTurns = modelSessionCount > 0
+        ? round1(modelStat!.turnsSum / modelSessionCount)
         : 0;
 
       let roleId: ModelRoleId = 'balanced';
@@ -4277,7 +4466,7 @@ export class InsightsAccumulator {
         roleId = 'deep_reasoner';
       } else if (avgSessionTurns >= 12 || (avgGlobalTurns > 0 && avgSessionTurns >= avgGlobalTurns * 1.35 && avgSessionTurns >= 8)) {
         roleId = 'long_thread_partner';
-      } else if (reqSharePct - sharePct >= 10 || (turnsList.length >= 3 && avgSessionTurns <= 4)) {
+      } else if (reqSharePct - sharePct >= 10 || (modelSessionCount >= 3 && avgSessionTurns <= 4)) {
         roleId = 'quick_responder';
       } else if (idx === 0) {
         roleId = 'primary_workhorse';
@@ -5220,10 +5409,8 @@ export class InsightsAccumulator {
       }
       return best;
     };
-    const wdSessions = [...this.sessions.values()].filter(s => !s.isWeekend);
-    const weSessions = [...this.sessions.values()].filter(s => s.isWeekend);
-    const wdAvgTurns = wdSessions.length > 0 ? round1(wdSessions.reduce((a, s) => a + s.turns, 0) / wdSessions.length) : 0;
-    const weAvgTurns = weSessions.length > 0 ? round1(weSessions.reduce((a, s) => a + s.turns, 0) / weSessions.length) : 0;
+    const wdAvgTurns = this.wdSessionCount > 0 ? round1(this.wdSessionTurnsSum / this.wdSessionCount) : 0;
+    const weAvgTurns = this.weSessionCount > 0 ? round1(this.weSessionTurnsSum / this.weSessionCount) : 0;
     const wdTopModel = topFromMap(this.weekdayModelTokens);
     const weTopModel = topFromMap(this.weekendModelTokens);
     const wdAvgDaily = this.weekdayDates.size > 0 ? round1(this.weekdayRequests / this.weekdayDates.size) : 0;
@@ -5820,63 +6007,17 @@ export class InsightsAccumulator {
   }
 
   private buildSessionDepthCard(sessionAnalytics: ReturnType<InsightsAccumulator['analyzeOrderedSessions']>): InsightCard<SessionDepthCardData> {
-    const totalSessions = this.sessions.size;
-    const bucketAgg = {
-      short: { sessions: 0, tokens: 0, prompt: 0, cached: 0 },
-      medium: { sessions: 0, tokens: 0, prompt: 0, cached: 0 },
-      long: { sessions: 0, tokens: 0, prompt: 0, cached: 0 },
-      deep: { sessions: 0, tokens: 0, prompt: 0, cached: 0 },
-    };
+    const totalSessions = this.trackedSessionsCount;
+    const bucketAgg = this.sessionBucketAgg;
+    const trackedRequests = this.trackedRequestsCount;
+    const trackedTokens = this.trackedTokensCount;
 
-    const allTurns: number[] = [];
-    const localTurns: number[] = [];
-    const sshTurns: number[] = [];
-    let trackedRequests = 0;
-    let trackedTokens = 0;
-    const allTopCandidates: Array<SessionDepthTopSession & { _sortKey: string }> = [];
-
-    for (const s of this.sessions.values()) {
-      trackedRequests += s.turns;
-      trackedTokens += s.tokens;
-      allTurns.push(s.turns);
-      if (s.envKind === 'ssh') sshTurns.push(s.turns);
-      else localTurns.push(s.turns);
-
-      const bKey: SessionDepthBucket['id'] =
-        s.turns <= 5 ? 'short' : s.turns <= 20 ? 'medium' : s.turns <= 60 ? 'long' : 'deep';
-      bucketAgg[bKey].sessions += 1;
-      bucketAgg[bKey].tokens += s.tokens;
-      bucketAgg[bKey].prompt += s.promptTokens;
-      bucketAgg[bKey].cached += s.cachedTokens;
-
-      let topModelKey = '';
-      let topModelTok = -1;
-      for (const [m, tok] of s.modelTokens.entries()) {
-        if (tok > topModelTok || (tok === topModelTok && (topModelKey === '' || m.localeCompare(topModelKey) < 0))) {
-          topModelTok = tok;
-          topModelKey = m;
-        }
-      }
-      allTopCandidates.push({
-        _sortKey: s.key,
-        turns: s.turns,
-        tokens: s.tokens,
-        usd: round2(s.usd),
-        date: formatLocalDate(new Date(s.lastTs * 1000)),
-        duration_sec: Math.max(0, s.lastTs - s.firstTs),
-        cache_hit_rate_pct: s.promptTokens > 0 ? round1((s.cachedTokens / s.promptTokens) * 100) : 0,
-        top_model: topModelKey ? resolveDisplayModelName(topModelKey) : '',
-        env_kind: s.envKind,
-      });
-    }
-
-    allTopCandidates.sort((a, b) => b.turns - a.turns || b.tokens - a.tokens || a._sortKey.localeCompare(b._sortKey));
-    const topSessions: SessionDepthTopSession[] = allTopCandidates.slice(0, 3).map(({ _sortKey: _k, ...rest }) => rest);
+    const topSessions: SessionDepthTopSession[] = this.topSessionCandidates.map(({ _sortKey: _k, ...rest }) => rest);
     const longest = topSessions[0] ?? null;
 
     const avgTurns = totalSessions > 0 ? round1(trackedRequests / totalSessions) : 0;
-    const medianTurns = totalSessions > 0 ? round1(quantileFromNumbers(allTurns, 0.5) ?? 0) : 0;
-    const p90Turns = totalSessions > 0 ? round1(quantileFromNumbers(allTurns, 0.9) ?? 0) : 0;
+    const medianTurns = totalSessions > 0 ? round1(quantileFromHistogram(this.allTurnsHist, 0.5) ?? 0) : 0;
+    const p90Turns = totalSessions > 0 ? round1(quantileFromHistogram(this.allTurnsHist, 0.9) ?? 0) : 0;
     const avgTokens = totalSessions > 0 ? Math.round(trackedTokens / totalSessions) : 0;
     const sessionIdCoveragePct = this.totalRequests > 0 ? round1((trackedRequests / this.totalRequests) * 100) : 0;
 
@@ -5952,21 +6093,19 @@ export class InsightsAccumulator {
         ]
       : [];
 
-    const byModel: SessionDepthModelEntry[] = [...sessionAnalytics.modelSessionTurns.entries()]
-      .map(([model, turnsArr]) => {
-        const tokArr = sessionAnalytics.modelSessionTokens.get(model) ?? [];
+    const byModel: SessionDepthModelEntry[] = [...sessionAnalytics.modelSessionStats.entries()]
+      .map(([model, mStat]) => {
         const displayName = resolveDisplayModelName(model);
-        const deepSessions = turnsArr.filter(t => t >= 21).length;
         return {
           model: sanitizePublicModelId(model),
           display_name: displayName,
           short_name: buildShortModelName(displayName),
-          sessions: turnsArr.length,
-          avg_turns: round1(turnsArr.reduce((a, b) => a + b, 0) / turnsArr.length),
-          median_turns: round1(quantileFromNumbers(turnsArr, 0.5) ?? 0),
-          p90_turns: round1(quantileFromNumbers(turnsArr, 0.9) ?? 0),
-          deep_share_pct: round1((deepSessions / turnsArr.length) * 100),
-          avg_tokens_per_session: tokArr.length > 0 ? Math.round(tokArr.reduce((a, b) => a + b, 0) / tokArr.length) : 0,
+          sessions: mStat.sessions,
+          avg_turns: round1(mStat.turnsSum / mStat.sessions),
+          median_turns: round1(quantileFromHistogram(mStat.turnsHist, 0.5) ?? 0),
+          p90_turns: round1(quantileFromHistogram(mStat.turnsHist, 0.9) ?? 0),
+          deep_share_pct: round1((mStat.deepSessions / mStat.sessions) * 100),
+          avg_tokens_per_session: mStat.sessions > 0 ? Math.round(mStat.tokensSum / mStat.sessions) : 0,
         };
       })
       .sort((a, b) => b.sessions - a.sessions || b.median_turns - a.median_turns || a.model.localeCompare(b.model))
@@ -5978,10 +6117,10 @@ export class InsightsAccumulator {
     const hasSsh = this.sshRequests > 0;
     const showSsh = hasSsh && sshSharePct > 0.05;
 
-    const localAvgTurns = localTurns.length > 0 ? round1(localTurns.reduce((a, b) => a + b, 0) / localTurns.length) : 0;
-    const sshAvgTurns = sshTurns.length > 0 ? round1(sshTurns.reduce((a, b) => a + b, 0) / sshTurns.length) : 0;
-    const localMedianTurns = localTurns.length > 0 ? round1(quantileFromNumbers(localTurns, 0.5) ?? 0) : 0;
-    const sshMedianTurns = sshTurns.length > 0 ? round1(quantileFromNumbers(sshTurns, 0.5) ?? 0) : 0;
+    const localAvgTurns = this.localSessionsCount > 0 ? round1(this.localSessionsTurnsSum / this.localSessionsCount) : 0;
+    const sshAvgTurns = this.sshSessionsCount > 0 ? round1(this.sshSessionsTurnsSum / this.sshSessionsCount) : 0;
+    const localMedianTurns = this.localSessionsCount > 0 ? round1(quantileFromHistogram(this.localTurnsHist, 0.5) ?? 0) : 0;
+    const sshMedianTurns = this.sshSessionsCount > 0 ? round1(quantileFromHistogram(this.sshTurnsHist, 0.5) ?? 0) : 0;
     let sshTopModelKey: string | null = null;
     if (showSsh) {
       let bestT = -1;
@@ -6159,8 +6298,8 @@ export class InsightsAccumulator {
           local_share_pct: localSharePct,
           ssh_share_pct: sshSharePct,
           ssh_host_count: this.sshHostIds.size,
-          local_sessions: localTurns.length,
-          ssh_sessions: sshTurns.length,
+          local_sessions: this.localSessionsCount,
+          ssh_sessions: this.sshSessionsCount,
           local_avg_turns: localAvgTurns,
           ssh_avg_turns: sshAvgTurns,
           local_median_turns: localMedianTurns,

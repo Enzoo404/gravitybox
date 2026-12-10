@@ -12,7 +12,7 @@ import {
   defaultGravityBoxStateDir,
   pathsEqual,
 } from './platform/index.js';
-import { formatLocalDate, isCompatibleLegacyEventMatch, isUnpricedZeroSentinel, type LedgerSnapshot } from './usage-aggregate.js';
+import { collectConflictingEmailsFromEvents, formatLocalDate, isCompatibleLegacyEventMatch, isUnpricedZeroSentinel, matchesUsageAccountFilter, type LedgerSnapshot } from './usage-aggregate.js';
 import { UsageLedger, type LedgerEvent } from './usage-ledger.js';
 import { extractThinkingEffort, normalizeThinkingEffort } from './model-identity.js';
 import { formatCustomRangeCacheKey } from './usage-speed.js';
@@ -269,6 +269,8 @@ export class UsageStatsManager {
   } | null = null;
   private readonly memoryCursorKey = randomBytes(32);
   private knownAccounts: Array<{ id: string; email: string; name?: string | null }> = [];
+  private lastReportScanDegraded = false;
+  private lastQuotaSnapshotError: string | null = null;
   private remoteSyncRevision = 0;
   private onlineRemoteEnvironments: KnownEnvironmentContext[] = [];
   private onlineRemoteEnvSig = '[]';
@@ -416,6 +418,9 @@ export class UsageStatsManager {
   }
 
   async previewRevalueHistory(mode: 'force_all' | 'unpriced_only' = 'force_all') {
+    if (mode !== 'force_all' && mode !== 'unpriced_only') {
+      throw Error(`Unsupported revalue mode: ${String(mode)}`);
+    }
     await this.getUsageSummary(true);
     const liveFiles = (await this.discoverDatabaseFiles()).map(path => basename(path));
     return this.ledger.revalue({ action: 'preview', mode, prices: await this.getBillingPricingTable(), accounts: [], liveFiles, now: Math.floor(Date.now() / 1000) });
@@ -488,8 +493,10 @@ export class UsageStatsManager {
     accKey: string,
     envKey: string,
     skippedLargeRecords: number,
-    customKey: string
+    customKey: string,
+    liveFiles: string[] = []
   ): string {
+    const sortedLiveFiles = [...new Set(liveFiles.filter(f => typeof f === 'string' && f.trim().length > 0))].sort();
     return JSON.stringify([
       revision,
       this.calendarKey(),
@@ -502,6 +509,7 @@ export class UsageStatsManager {
       this.onlineRemoteEnvSig,
       skippedLargeRecords,
       customKey,
+      sortedLiveFiles,
     ]);
   }
 
@@ -564,10 +572,13 @@ export class UsageStatsManager {
   }
 
   async revalueHistory(confirmed = false, options?: { mode?: 'force_all' | 'unpriced_only'; previewId?: string }): Promise<{ before: number; after: number; message: string }> {
+    if (options?.mode !== undefined && options.mode !== 'force_all' && options.mode !== 'unpriced_only') {
+      throw Error(`Unsupported revalue mode: ${String(options.mode)}`);
+    }
     if (!confirmed) throw Error(bt('usage.err.revalue_confirm'));
     if (!options?.previewId) throw Error(bt('usage.err.revalue_preview_required'));
     return this.mutateHistoricalPricing(async () => {
-      const result = await this.ledger.revalue({ action: 'apply', confirmed, previewId: options.previewId,
+      const result = await this.ledger.revalue({ action: 'apply', confirmed, mode: options.mode, previewId: options.previewId,
         prices: await this.getBillingPricingTable(), accounts: [], now: Math.floor(Date.now() / 1000) });
       this.rateLocksLoaded = false;
       this.rateLocksFileFatal = false;
@@ -1785,6 +1796,7 @@ export class UsageStatsManager {
         keysToRemove.push({ key, legacyKey: ev.legacy_event_key });
       }
     }
+    const touchedLegacyKeys = new Set<string>();
     for (const [key, ev] of this.pendingLedgerEvents.entries()) {
       if (matchesTarget(ev)) {
         this.pendingLedgerEvents.delete(key);
@@ -1795,8 +1807,7 @@ export class UsageStatsManager {
             oldSet.delete(key);
             if (oldSet.size === 0) this.legacyKeyIndex.delete(ev.legacy_event_key);
           }
-          delete this.rateLocks[ev.legacy_event_key];
-          this.pendingRemovedLockKeys.add(ev.legacy_event_key);
+          touchedLegacyKeys.add(ev.legacy_event_key);
         }
         delete this.rateLocks[key];
         this.pendingRemovedLockKeys.add(key);
@@ -1808,10 +1819,20 @@ export class UsageStatsManager {
       delete this.rateLocks[key];
       this.pendingRemovedLockKeys.add(key);
       if (legacyKey) {
-        delete this.rateLocks[legacyKey];
-        this.pendingRemovedLockKeys.add(legacyKey);
+        touchedLegacyKeys.add(legacyKey);
       }
       removedAny = true;
+    }
+    // P0-01: Only evict an in-memory legacy rate lock when no remaining event uses that key
+    // as its own primary key or legacy_event_key (DB-side purge handles verified alias locks transactionally).
+    for (const legacyKey of touchedLegacyKeys) {
+      const stillReferenced =
+        this.usageLedgerEvents.has(legacyKey) ||
+        this.pendingLedgerEvents.has(legacyKey) ||
+        (this.legacyKeyIndex.get(legacyKey)?.size ?? 0) > 0;
+      if (!stillReferenced) {
+        delete this.rateLocks[legacyKey];
+      }
     }
     if (removedAny) {
       this.usageLedgerDirty = this.pendingLedgerEvents.size > 0;
@@ -2524,10 +2545,17 @@ export class UsageStatsManager {
       }
       const effectiveAccountId = accountId || snapshotAccountId;
       const effectiveEnvironmentId = environmentId || snapshotEnvId;
-      const targetEmail = this.knownAccounts.find(account => account.id === effectiveAccountId)?.email;
+      const targetEmail = snapshot.ledger.pinnedKnownAccounts !== undefined
+        ? snapshot.ledger.pinnedKnownAccounts.find(account => account.id === effectiveAccountId)?.email
+        : this.knownAccounts.find(account => account.id === effectiveAccountId)?.email;
       const effectiveSnapshot = (effectiveAccountId === snapshotAccountId && effectiveEnvironmentId === snapshotEnvId)
         ? snapshot.ledger
-        : { ...snapshot.ledger, accountId: effectiveAccountId, environmentId: effectiveEnvironmentId };
+        : {
+            ...snapshot.ledger,
+            ...(effectiveAccountId !== snapshotAccountId ? { resolvedAccountEmail: undefined } : {}),
+            accountId: effectiveAccountId,
+            environmentId: effectiveEnvironmentId,
+          };
       const cleanCursor = typeof cursor === 'string' && cursor.trim().length > 0 ? cursor.trim() : undefined;
       const page = await this.ledger.events({
         snapshot: effectiveSnapshot,
@@ -2997,7 +3025,8 @@ export class UsageStatsManager {
         accKey,
         envKey,
         skippedLargeRecords,
-        customKey
+        customKey,
+        liveFileNames
       );
       const prior = this.cachedSummariesByAccount.get(cacheKey)?.data;
       const existingSnapshot = prior?.snapshot_id ? this.snapshots.get(prior.snapshot_id) : undefined;
@@ -3046,9 +3075,10 @@ export class UsageStatsManager {
       const id = result.snapshot_id!;
       const previous = this.snapshots.get(id);
       if (previous) result.generated_at = previous.summary.generated_at;
-      this.snapshots.set(id, { summary: result, ledger: aggregated.ledger_snapshot, events: [], prices: {}, rawPricing,
+      const effectiveLedgerSnapshot = previous?.ledger ?? aggregated.ledger_snapshot;
+      this.snapshots.set(id, { summary: result, ledger: effectiveLedgerSnapshot, events: [], prices: {}, rawPricing,
         expires: Date.now() + 600000, pins: previous?.pins ?? 0 });
-      const ledgerVersion = JSON.stringify([aggregated.ledger_snapshot.revision, aggregated.ledger_snapshot.rateRevision]);
+      const ledgerVersion = JSON.stringify([effectiveLedgerSnapshot.revision, effectiveLedgerSnapshot.rateRevision]);
       const postPricingWindowSig = computeActivePricingWindowSignature(rawPricing, Math.floor(Date.now() / 1000));
       this.lastAggregationKeysByAccount.set(
         cacheKey,
@@ -3059,7 +3089,8 @@ export class UsageStatsManager {
           accKey,
           envKey,
           skippedLargeRecords,
-          customKey
+          customKey,
+          liveFileNames
         )
       );
       await this.syncLoadedLedgerWatermarks();
@@ -3259,10 +3290,15 @@ export class UsageStatsManager {
     }
 
     // 3. 单遍统计各账号与全部账号的 token / request / 未归属量与凭据键集合
+    // P0-A: 与 SQLite D02 严格对齐：显式非空 account_id 优先，仅当 account_id 为空且邮箱不跨多 ID 冲突时才按邮箱归户。
+    const conflictingEmails = collectConflictingEmailsFromEvents(allEvents, this.knownAccounts);
     const emailToAccountKey = new Map<string, string>();
     for (const [k, opt] of accountMap.entries()) {
       if (k !== 'all' && opt.email) {
-        emailToAccountKey.set(opt.email.toLowerCase(), k);
+        const em = opt.email.toLowerCase();
+        if (!conflictingEmails.has(em) && !emailToAccountKey.has(em)) {
+          emailToAccountKey.set(em, k);
+        }
       }
     }
     let unattributedRequests = 0;
@@ -3281,27 +3317,31 @@ export class UsageStatsManager {
         continue;
       }
 
+      const evAccId = typeof ev.account_id === 'string' ? ev.account_id.trim() : '';
+      const evEmailLower = typeof ev.account_email === 'string' ? ev.account_email.trim().toLowerCase() : '';
       let targetKey: string | null = null;
-      if (ev.account_id && accountMap.has(ev.account_id)) {
-        targetKey = ev.account_id;
-      } else if (ev.account_email) {
-        targetKey = emailToAccountKey.get(ev.account_email.toLowerCase()) ?? null;
+      if (evAccId) {
+        targetKey = accountMap.has(evAccId) ? evAccId : null;
+      } else if (evEmailLower && !conflictingEmails.has(evEmailLower)) {
+        targetKey = emailToAccountKey.get(evEmailLower) ?? null;
       }
 
       if (!targetKey) {
         // 未在保存列表中的历史有效账号，追加在末尾
-        const newKey = ev.account_id || ev.account_email!;
-        const label = ev.account_email || ev.account_id!;
-        accountMap.set(newKey, {
-          id: newKey,
-          label,
-          email: ev.account_email,
-          type: 'account',
-          total_tokens: 0,
-          request_count: 0,
-        });
-        if (ev.account_email) {
-          emailToAccountKey.set(ev.account_email.toLowerCase(), newKey);
+        const newKey = evAccId || ev.account_email!;
+        const label = ev.account_email || evAccId;
+        if (!accountMap.has(newKey)) {
+          accountMap.set(newKey, {
+            id: newKey,
+            label,
+            email: ev.account_email,
+            type: 'account',
+            total_tokens: 0,
+            request_count: 0,
+          });
+        }
+        if (evEmailLower && !conflictingEmails.has(evEmailLower) && !emailToAccountKey.has(evEmailLower)) {
+          emailToAccountKey.set(evEmailLower, newKey);
         }
         targetKey = newKey;
       }
@@ -3321,18 +3361,23 @@ export class UsageStatsManager {
       });
     }
 
-    // 账号下钻过滤
+    // 账号下钻过滤（与 SQLite D02 统一：显式 ID 优先，冲突邮箱不回填无 ID 历史行）
     let effectiveEvents = allEvents;
     if (accountId === 'unattributed') {
       effectiveEvents = allEvents.filter(ev => !ev.account_id && !ev.account_email);
     } else if (accountId && accountId !== 'all') {
-      const targetOpt = accountMap.get(accountId) || this.knownAccounts.find(a => a.id === accountId || (a.email && a.email.toLowerCase() === accountId.toLowerCase()));
-      const targetEmail = targetOpt?.email?.toLowerCase() || (accountId.includes('@') ? accountId.toLowerCase() : null);
-      effectiveEvents = allEvents.filter(ev => {
-        if (ev.account_id && ev.account_id === accountId) return true;
-        if (targetEmail && ev.account_email && ev.account_email.toLowerCase() === targetEmail) return true;
-        return false;
-      });
+      const isEmailForm = accountId.includes('@');
+      const targetOpt = accountMap.get(accountId) || this.knownAccounts.find(a => a.id === accountId || (isEmailForm && a.email && a.email.toLowerCase() === accountId.toLowerCase()));
+      const rawEmail = targetOpt?.email?.toLowerCase() || (isEmailForm ? accountId.toLowerCase() : '');
+      const effectiveTargetEmail = !isEmailForm && rawEmail && conflictingEmails.has(rawEmail) ? '' : rawEmail;
+      effectiveEvents = allEvents.filter(ev =>
+        matchesUsageAccountFilter(
+          ev.account_id,
+          typeof ev.account_email === 'string' ? ev.account_email.trim().toLowerCase() : '',
+          accountId,
+          effectiveTargetEmail,
+        )
+      );
     }
 
     const rateLocksRevBeforeReport = this.rateLocksRevision;
@@ -3544,7 +3589,8 @@ export class UsageStatsManager {
         }
       }
       return { recorded, skipped };
-    } catch {
+    } catch (error) {
+      this.lastQuotaSnapshotError = error instanceof Error ? error.message : String(error);
       for (const [key, nextEntry] of appliedEntries) {
         if (this.quotaSnapshotDedupCache.get(key) !== nextEntry) continue;
         const committed = this.committedQuotaSnapshotCache.get(key);
@@ -3555,22 +3601,63 @@ export class UsageStatsManager {
     }
   }
 
+  getReportHealthDiagnostics(): { lastReportScanDegraded: boolean; lastQuotaSnapshotError: string | null } {
+    return {
+      lastReportScanDegraded: this.lastReportScanDegraded,
+      lastQuotaSnapshotError: this.lastQuotaSnapshotError,
+    };
+  }
+
   async getQuotaCycleSnapshots(options?: QuotaCycleSnapshotQueryOptions): Promise<QuotaCycleSnapshotRow[]> {
     try {
       return await this.ledger.loadQuotaCycleSnapshots(options);
-    } catch {
+    } catch (error) {
+      this.lastQuotaSnapshotError = error instanceof Error ? error.message : String(error);
       return [];
     }
   }
 
-  private resolveAccountEmailForFilter(accountId?: string): string | undefined {
+  private isKnownAccountEmailConflicting(emailLower: string): boolean {
+    const cleanEmail = emailLower.trim().toLowerCase();
+    if (!cleanEmail) return false;
+    const distinctIds = new Set<string>();
+    for (const acc of this.knownAccounts) {
+      const aid = typeof acc.id === 'string' ? acc.id.trim() : '';
+      const em = typeof acc.email === 'string' ? acc.email.trim().toLowerCase() : '';
+      if (aid && !aid.includes('@') && em === cleanEmail) {
+        distinctIds.add(aid);
+        if (distinctIds.size > 1) return true;
+      }
+    }
+    return false;
+  }
+
+  private resolveAccountEmailForFilter(accountId?: string, explicitEmail?: string): string | undefined {
     const raw = typeof accountId === 'string' ? accountId.trim() : '';
     if (!raw || raw === 'all' || raw === 'unattributed') return undefined;
     if (raw.includes('@')) return raw.toLowerCase();
+    const candidate = (typeof explicitEmail === 'string' && explicitEmail.trim())
+      ? explicitEmail.trim().toLowerCase()
+      : (() => {
+          for (const acc of this.knownAccounts) {
+            if (acc.id === raw && acc.email) return acc.email.trim().toLowerCase();
+          }
+          return undefined;
+        })();
+    if (!candidate) return undefined;
+    // R3-P0-1: If configured knownAccounts already bind multiple distinct explicit IDs to the same email
+    // (or bind another explicit ID different from `raw` to `candidate`), do not allow email-only backfill.
+    const distinctIds = new Set<string>([raw]);
     for (const acc of this.knownAccounts) {
-      if (acc.id === raw && acc.email) return acc.email.trim().toLowerCase();
+      const aid = typeof acc.id === 'string' ? acc.id.trim() : '';
+      const em = typeof acc.email === 'string' ? acc.email.trim().toLowerCase() : '';
+      if (aid && !aid.includes('@') && em === candidate) {
+        distinctIds.add(aid);
+        if (distinctIds.size > 1) return undefined;
+      }
     }
-    return undefined;
+    if (this.isKnownAccountEmailConflicting(candidate)) return undefined;
+    return candidate;
   }
 
   private buildInsightsCacheContextKey(): string {
@@ -3732,7 +3819,7 @@ export class UsageStatsManager {
     const resolvedAccountId = options.accountId ?? 'all';
     const resolvedEnvId = options.environmentId ?? 'all';
     const resolvedLocale = options.locale ?? getActiveLocale();
-    const resolvedEmail = options.accountEmail || this.resolveAccountEmailForFilter(resolvedAccountId);
+    const resolvedEmail = this.resolveAccountEmailForFilter(resolvedAccountId, options.accountEmail);
     const cacheable = options.force !== true && options.nowMs === undefined;
     const nowWallMs = Date.now();
     const nowMonoMs = performance.now();
@@ -3760,24 +3847,43 @@ export class UsageStatsManager {
     const run = async () => {
       let availableAccounts: AvailableAccountUsageOption[] | undefined;
       let availableEnvironments: AvailableEnvironmentUsageOption[] | undefined;
+      let liveScanDegraded = false;
       const freshSummary = options.force !== true ? this.cachedSummariesByAccount.get(this.getSummaryCacheKey('all', 'all')) : undefined;
       if (freshSummary && freshSummary.expiresAt > Date.now()) {
         availableAccounts = freshSummary.data.available_accounts;
         availableEnvironments = freshSummary.data.available_environments;
+        if (
+          freshSummary.data.availability !== 'complete' ||
+          freshSummary.data.has_error === true ||
+          freshSummary.data.hasError === true ||
+          (freshSummary.data.failed_databases_count ?? 0) > 0
+        ) {
+          liveScanDegraded = true;
+        }
       } else {
         try {
           const summary = await this.getUsageSummary(options.force === true);
           availableAccounts = summary.available_accounts;
           availableEnvironments = summary.available_environments;
+          if (
+            summary.availability !== 'complete' ||
+            summary.has_error === true ||
+            summary.hasError === true ||
+            (summary.failed_databases_count ?? 0) > 0
+          ) {
+            liveScanDegraded = true;
+          }
         } catch {
-          // 即使本机实时扫描暂不可用，仍允许基于已持久化 SQLite 账本只读出洞察报告
+          // 即使本机实时扫描暂不可用，仍允许基于已持久化 SQLite 账本只读出洞察报告；但不写入成功缓存
+          liveScanDegraded = true;
         }
       }
+      this.lastReportScanDegraded = liveScanDegraded;
       await this.ledgerSaveQueue.catch(() => {});
       // D04/D20: Lock context & wall clock AFTER save queue drains and BEFORE dispatching worker query
       const queryWallStartMs = Date.now();
       const preQueryContextKey = this.buildInsightsCacheContextKey();
-      const postScanEmail = options.accountEmail || this.resolveAccountEmailForFilter(resolvedAccountId);
+      const postScanEmail = this.resolveAccountEmailForFilter(resolvedAccountId, options.accountEmail);
       const preQueryKey = this.buildReportCacheKey([resolvedRange, resolvedAccountId, postScanEmail ?? '', resolvedEnvId, resolvedLocale, preQueryContextKey]);
       const report = await this.ledger.queryInsights({
         range: resolvedRange,
@@ -3803,6 +3909,7 @@ export class UsageStatsManager {
       const finishedWallMs = Date.now();
       if (
         cacheable &&
+        !liveScanDegraded &&
         finishedWallMs >= queryWallStartMs &&
         this.buildInsightsCacheContextKey() === preQueryContextKey
       ) {
@@ -3845,7 +3952,7 @@ export class UsageStatsManager {
     const resolvedAccountId = options.accountId ?? 'all';
     const resolvedEnvId = options.environmentId ?? 'all';
     const resolvedLocale = options.locale ?? getActiveLocale();
-    const resolvedEmail = options.accountEmail || this.resolveAccountEmailForFilter(resolvedAccountId);
+    const resolvedEmail = this.resolveAccountEmailForFilter(resolvedAccountId, options.accountEmail);
     const cacheable = options.force !== true && options.nowMs === undefined;
     const nowWallMs = Date.now();
     const nowMonoMs = performance.now();
@@ -3874,23 +3981,42 @@ export class UsageStatsManager {
     const run = async () => {
       let availableAccounts: AvailableAccountUsageOption[] | undefined;
       let availableEnvironments: AvailableEnvironmentUsageOption[] | undefined;
+      let liveScanDegraded = false;
       const freshSummary = options.force !== true ? this.cachedSummariesByAccount.get(this.getSummaryCacheKey('all', 'all')) : undefined;
       if (freshSummary && freshSummary.expiresAt > Date.now()) {
         availableAccounts = freshSummary.data.available_accounts;
         availableEnvironments = freshSummary.data.available_environments;
+        if (
+          freshSummary.data.availability !== 'complete' ||
+          freshSummary.data.has_error === true ||
+          freshSummary.data.hasError === true ||
+          (freshSummary.data.failed_databases_count ?? 0) > 0
+        ) {
+          liveScanDegraded = true;
+        }
       } else {
         try {
           const summary = await this.getUsageSummary(options.force === true);
           availableAccounts = summary.available_accounts;
           availableEnvironments = summary.available_environments;
+          if (
+            summary.availability !== 'complete' ||
+            summary.has_error === true ||
+            summary.hasError === true ||
+            (summary.failed_databases_count ?? 0) > 0
+          ) {
+            liveScanDegraded = true;
+          }
         } catch {
-          // 降级只读历史 SQLite 账本
+          // 降级只读历史 SQLite 账本；不写入成功缓存
+          liveScanDegraded = true;
         }
       }
+      this.lastReportScanDegraded = liveScanDegraded;
       await this.ledgerSaveQueue.catch(() => {});
       const queryWallStartMs = Date.now();
       const preQueryContextKey = this.buildInsightsCacheContextKey();
-      const postScanEmail = options.accountEmail || this.resolveAccountEmailForFilter(resolvedAccountId);
+      const postScanEmail = this.resolveAccountEmailForFilter(resolvedAccountId, options.accountEmail);
       const preQueryKey = this.buildReportCacheKey([requestedYearKey, resolvedAccountId, postScanEmail ?? '', resolvedEnvId, resolvedLocale, preQueryContextKey]);
       const report = await this.ledger.queryAnnualReport({
         year: options.year,
@@ -3916,6 +4042,7 @@ export class UsageStatsManager {
       const finishedWallMs = Date.now();
       if (
         cacheable &&
+        !liveScanDegraded &&
         finishedWallMs >= queryWallStartMs &&
         this.buildInsightsCacheContextKey() === preQueryContextKey
       ) {

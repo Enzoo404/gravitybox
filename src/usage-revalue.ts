@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { closeSync, copyFileSync, fstatSync, lstatSync, openSync, readSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, chmodSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { isUnpricedZeroSentinel, safeRollback, type AggregateOptions } from './usage-aggregate.js';
+import { createLegacyRateLockVerifier, isUnpricedZeroSentinel, parseValidRateLockPriceJson, safeRollback, type AggregateOptions } from './usage-aggregate.js';
 import { calculateEstimatedUsd, lookupPricingEntry, resolveContextTierPricing, resolvePricingForTimestamp, type ApiPricing } from './pricing.js';
 import { resolveDatabaseModelFullName } from './usage-types.js';
 import { bt } from './i18n.js';
@@ -131,14 +131,190 @@ export function syncRateLocksJsonMirrorBounded(db: DatabaseSync, ratesPath: stri
     return true;
 }
 
+export interface SuspiciousLegacyRateLockItem {
+    event_key: string;
+    legacy_event_key: string;
+    model: string;
+    timestamp_seconds: number;
+    locked_usd: number;
+    expected_usd: number;
+    reason: 'matched_conflicting_legacy_peer_lock' | 'conflicting_legacy_key_price_mismatch';
+}
+
+export interface ConflictingLegacyRateLockAudit {
+    scanned: number;
+    conflictingKeyEvents: number;
+    suspiciousCount: number;
+    suspiciousEvents: SuspiciousLegacyRateLockItem[];
+}
+
+function canonicalPricingSignature(price: ApiPricing): string {
+    return JSON.stringify({
+        input: price.input,
+        output: price.output,
+        cached: price.cached,
+        cacheWrite: price.cacheWrite ?? null,
+        contextTiers: price.contextTiers ?? null,
+    });
+}
+
+/**
+ * R3-P0-4: Read-only evidence-based scanner for historical rate_locks contaminated by pre-fix legacy_event_key
+ * collisions. Never mutates the database; surfaces concrete evidence for user-approved revaluation.
+ */
+export function inspectConflictingLegacyRateLocks(
+    db: DatabaseSync,
+    options: Pick<AggregateOptions, 'prices' | 'liveFiles'> & { rateLocksDb?: DatabaseSync },
+): ConflictingLegacyRateLockAudit {
+    const locksConn = options.rateLocksDb ?? db;
+    const liveFileSet = options.liveFiles ? new Set(options.liveFiles) : null;
+    const hasEvents = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='events'").get()?.ok);
+    const hasLocks = Boolean(locksConn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='rate_locks'").get()?.ok);
+    if (!hasEvents || !hasLocks) {
+        return { scanned: 0, conflictingKeyEvents: 0, suspiciousCount: 0, suspiciousEvents: [] };
+    }
+    const hasAliases = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_aliases'").get()?.ok);
+    const legacyLockVerifier = createLegacyRateLockVerifier(db);
+    const selectLock = locksConn.prepare('SELECT unit_price, usd FROM rate_locks WHERE event_key = ?');
+    const selectPeerKeys = db.prepare(
+        hasAliases
+            ? "SELECT e.event_key, e.payload FROM events e LEFT JOIN event_aliases a ON a.legacy_key = e.event_key WHERE a.legacy_key IS NULL AND (e.event_key = ? OR json_extract(e.payload, '$.legacy_event_key') = ?)"
+            : "SELECT event_key, payload FROM events WHERE event_key = ? OR json_extract(payload, '$.legacy_event_key') = ?"
+    );
+    const iterSql = hasAliases
+        ? 'SELECT e.event_key, e.payload FROM events e LEFT JOIN event_aliases a ON a.legacy_key = e.event_key WHERE a.legacy_key IS NULL'
+        : 'SELECT event_key, payload FROM events';
+
+    let scanned = 0;
+    let conflictingKeyEvents = 0;
+    const suspiciousEvents: SuspiciousLegacyRateLockItem[] = [];
+
+    for (const row of db.prepare(iterSql).iterate() as Iterable<{ event_key?: unknown; payload?: unknown }>) {
+        let event: any;
+        try {
+            event = JSON.parse(String(row.payload));
+        } catch {
+            continue;
+        }
+        if (!event || event.db_file === 'recovered_session.db' || event.db_file === 'recovered_enterprise_session.db') {
+            continue;
+        }
+        if (!event.source_id && event.db_file && liveFileSet?.has(event.db_file)) {
+            continue;
+        }
+        scanned++;
+        const eventKey = typeof row.event_key === 'string' ? row.event_key : '';
+        const legacyKey = typeof event.legacy_event_key === 'string' ? event.legacy_event_key.trim() : '';
+        if (!eventKey || !legacyKey || legacyKey === eventKey) continue;
+        if (legacyLockVerifier.canInheritLegacyLock(eventKey, legacyKey, event)) continue;
+        conflictingKeyEvents++;
+
+        const ts = typeof event.timestamp_seconds === 'number' && Number.isFinite(event.timestamp_seconds) ? event.timestamp_seconds : 0;
+        if (ts <= 0) continue;
+        const rawLock = selectLock.get(eventKey) as { unit_price?: unknown; usd?: unknown } | undefined;
+        const lockedPrice = typeof rawLock?.unit_price === 'string' ? parseValidRateLockPriceJson(rawLock.unit_price) : null;
+        const lockedUsd = typeof rawLock?.usd === 'number' && Number.isFinite(rawLock.usd) ? rawLock.usd : null;
+        if (!lockedPrice || lockedUsd === null || isUnpricedZeroSentinel(lockedPrice)) continue;
+
+        const normalizedModel = resolveDatabaseModelFullName(event.model, null);
+        const expectedPrice = resolvePricingForTimestamp(
+            lookupPricingEntry(options.prices, normalizedModel)?.entry,
+            ts,
+            normalizedModel,
+        );
+        const cw = event.cache_write_tokens ?? 0;
+        const effectiveExpected = expectedPrice
+            ? resolveContextTierPricing(expectedPrice, (event.input_tokens ?? 0) + (event.cached_tokens ?? 0) + cw)
+            : null;
+        const expectedValid = Boolean(
+            expectedPrice &&
+            !isUnpricedZeroSentinel(expectedPrice) &&
+            effectiveExpected &&
+            !(cw > 0 && (!Number.isFinite(effectiveExpected.cacheWrite) || effectiveExpected.cacheWrite! < 0))
+        );
+        if (!expectedValid || !expectedPrice) continue;
+
+        const expectedUsd = calculateEstimatedUsd(
+            event.input_tokens ?? 0,
+            event.output_tokens ?? 0,
+            event.cached_tokens ?? 0,
+            expectedPrice,
+            cw,
+        );
+        if (Math.abs(lockedUsd - expectedUsd) <= 1e-6) continue;
+
+        const lockedSig = canonicalPricingSignature(lockedPrice);
+        const expectedSig = canonicalPricingSignature(expectedPrice);
+        let matchedVerifiedConflictingPeer = false;
+        for (const peerRow of selectPeerKeys.all(legacyKey, legacyKey) as Array<{ event_key?: unknown; payload?: unknown }>) {
+            const peerKey = typeof peerRow.event_key === 'string' ? peerRow.event_key : '';
+            if (!peerKey || peerKey === eventKey) continue;
+            const peerLock = selectLock.get(peerKey) as { unit_price?: unknown } | undefined;
+            const peerPrice = typeof peerLock?.unit_price === 'string' ? parseValidRateLockPriceJson(peerLock.unit_price) : null;
+            if (!peerPrice || isUnpricedZeroSentinel(peerPrice)) continue;
+            if (canonicalPricingSignature(peerPrice) !== lockedSig) continue;
+
+            // Only treat a shared peer lock as contamination evidence when the peer's own catalog price
+            // legitimately matches that locked rate AND differs from this event's expected catalog rate
+            // (e.g., different model or different effective pricing window). Two independent events with the
+            // same legitimate historical rate after an unversioned catalog price edit must not be flagged as
+            // peer contamination.
+            let peerEvent: any;
+            try {
+                peerEvent = JSON.parse(String(peerRow.payload ?? ''));
+            } catch {
+                continue;
+            }
+            const peerTs = typeof peerEvent?.timestamp_seconds === 'number' && Number.isFinite(peerEvent.timestamp_seconds)
+                ? peerEvent.timestamp_seconds
+                : 0;
+            if (peerTs <= 0) continue;
+            const peerModel = resolveDatabaseModelFullName(peerEvent.model, null);
+            const peerExpected = resolvePricingForTimestamp(
+                lookupPricingEntry(options.prices, peerModel)?.entry,
+                peerTs,
+                peerModel,
+            );
+            if (!peerExpected || isUnpricedZeroSentinel(peerExpected)) continue;
+            const peerExpectedSig = canonicalPricingSignature(peerExpected);
+            if (peerExpectedSig === lockedSig && peerExpectedSig !== expectedSig) {
+                matchedVerifiedConflictingPeer = true;
+                break;
+            }
+        }
+        const reason = matchedVerifiedConflictingPeer
+            ? 'matched_conflicting_legacy_peer_lock'
+            : 'conflicting_legacy_key_price_mismatch';
+        suspiciousEvents.push({
+            event_key: eventKey,
+            legacy_event_key: legacyKey,
+            model: normalizedModel,
+            timestamp_seconds: ts,
+            locked_usd: Math.round(lockedUsd * 1e8) / 1e8,
+            expected_usd: Math.round(expectedUsd * 1e8) / 1e8,
+            reason,
+        });
+    }
+    return {
+        scanned,
+        conflictingKeyEvents,
+        suspiciousCount: suspiciousEvents.length,
+        suspiciousEvents,
+    };
+}
+
 export function revalueLedger(db: DatabaseSync, path: string, options: AggregateOptions & {
     action: 'preview' | 'apply' | 'restore';
-    mode?: 'force_all' | 'unpriced_only';
+    mode?: 'force_all' | 'unpriced_only' | 'conflicting_legacy_only';
+    targetEventKeys?: ReadonlyArray<string>;
     previewId?: string;
     confirmed?: boolean;
 }) {
     const reviews = join(dirname(path), 'ledger-reviews');
     if (options.action === 'preview') {
+        if (options.mode === 'conflicting_legacy_only' && !Array.isArray(options.targetEventKeys)) {
+            throw Error('Selective conflicting_legacy_only revaluation requires explicit approved targetEventKeys');
+        }
         mkdirSync(reviews, { recursive: true, mode: 0o700 });
         removeReceiptTemps(reviews);
         try {
@@ -275,13 +451,11 @@ export function revalueLedger(db: DatabaseSync, path: string, options: Aggregate
             if (process.platform !== 'win32') chmodSync(candidate, 0o600);
 
             const liveFileSet = options.liveFiles ? new Set(options.liveFiles) : null;
-            const unitPriceParseCache = new Map<string, ApiPricing>();
-            const parseUnitPrice = (raw: string): ApiPricing => {
-                let hit = unitPriceParseCache.get(raw);
-                if (!hit) {
-                    hit = JSON.parse(raw) as ApiPricing;
-                    if (unitPriceParseCache.size < 4096) unitPriceParseCache.set(raw, hit);
-                }
+            const unitPriceParseCache = new Map<string, ApiPricing | null>();
+            const parseUnitPrice = (raw: string): ApiPricing | null => {
+                if (unitPriceParseCache.has(raw)) return unitPriceParseCache.get(raw) ?? null;
+                const hit = parseValidRateLockPriceJson(raw);
+                if (unitPriceParseCache.size < 4096) unitPriceParseCache.set(raw, hit);
                 return hit;
             };
             const compactPriceCache = new Map<ApiPricing, string>();
@@ -300,6 +474,7 @@ export function revalueLedger(db: DatabaseSync, path: string, options: Aggregate
             let unknown = 0;
             let backupDb: DatabaseSync | null = null;
             let candidateDb: DatabaseSync | null = null;
+            let suspiciousConflictingKeys: Set<string> | null = null;
             try {
                 const openedBackupDb = new DatabaseSync(backup, { readOnly: true });
                 backupDb = openedBackupDb;
@@ -321,6 +496,28 @@ export function revalueLedger(db: DatabaseSync, path: string, options: Aggregate
                     }
                 };
 
+                const legacyLockVerifier = createLegacyRateLockVerifier(db);
+                suspiciousConflictingKeys = options.mode === 'conflicting_legacy_only'
+                    ? (() => {
+                        const allowed = new Set(
+                            (options.targetEventKeys ?? [])
+                                .filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
+                                .map(k => k.trim())
+                        );
+                        if (allowed.size === 0) return new Set<string>();
+                        const detected = new Set(
+                            inspectConflictingLegacyRateLocks(db, {
+                                prices: options.prices,
+                                liveFiles: options.liveFiles,
+                                rateLocksDb: openedBackupDb,
+                            }).suspiciousEvents.map(item => item.event_key)
+                        );
+                        for (const key of [...detected]) {
+                            if (!allowed.has(key)) detected.delete(key);
+                        }
+                        return detected;
+                    })()
+                    : null;
                 for (const row of db.prepare('SELECT e.event_key,e.payload FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL').iterate() as Iterable<any>) {
                     const event = JSON.parse(String(row.payload));
                     if (event.db_file === 'recovered_session.db' || event.db_file === 'recovered_enterprise_session.db' || (!event.source_id && event.db_file && liveFileSet?.has(event.db_file))) {
@@ -328,7 +525,12 @@ export function revalueLedger(db: DatabaseSync, path: string, options: Aggregate
                     }
                     const eventKey = String(row.event_key);
                     const rawLockRow = selectBackupLock.get(eventKey) as { unit_price?: string; usd?: number } | undefined;
-                    const legacyLockRow = !rawLockRow && typeof event.legacy_event_key === 'string' && event.legacy_event_key
+                    const canInheritLegacy = Boolean(
+                        typeof event.legacy_event_key === 'string' &&
+                        event.legacy_event_key &&
+                        legacyLockVerifier.canInheritLegacyLock(eventKey, event.legacy_event_key, event)
+                    );
+                    const legacyLockRow = !rawLockRow && canInheritLegacy
                         ? (selectBackupLock.get(event.legacy_event_key) as { unit_price?: string; usd?: number } | undefined)
                         : undefined;
                     const lockRow = rawLockRow ?? legacyLockRow;
@@ -362,11 +564,32 @@ export function revalueLedger(db: DatabaseSync, path: string, options: Aggregate
                         unknown++;
                     }
                     const unpriced = !canReuseBackupLock;
-                    const willReprice = newPriceValid && (options.mode !== 'unpriced_only' || unpriced);
+                    const willReprice = newPriceValid && (
+                        options.mode === 'conflicting_legacy_only'
+                            ? Boolean(suspiciousConflictingKeys?.has(eventKey))
+                            : (options.mode !== 'unpriced_only' || unpriced)
+                    );
 
-                    if (willReprice && price) {
+                    if (options.mode === 'conflicting_legacy_only') {
+                        if (willReprice && price) {
+                            deleteCandidateLock.run(eventKey);
+                            if (canInheritLegacy && typeof event.legacy_event_key === 'string' && event.legacy_event_key) {
+                                deleteCandidateLock.run(event.legacy_event_key);
+                            }
+                            if (event.timestamp_seconds > 0) {
+                                const nextUsd = calculateEstimatedUsd(event.input_tokens, event.output_tokens, event.cached_tokens, price, cw);
+                                after += nextUsd;
+                                upsertCandidateLock.run(eventKey, getCompactJson(price), nextUsd);
+                            }
+                            flushCandidateBatchIfNeeded();
+                        } else if (canReuseBackupLock && lockUsd !== null && event.timestamp_seconds > 0) {
+                            // Strictly leave all non-target events untouched in selective mode:
+                            // never backfill unpriced locks or rewrite existing lock amounts outside the approved set.
+                            after += lockUsd;
+                        }
+                    } else if (willReprice && price) {
                         deleteCandidateLock.run(eventKey);
-                        if (typeof event.legacy_event_key === 'string' && event.legacy_event_key) {
+                        if (canInheritLegacy && typeof event.legacy_event_key === 'string' && event.legacy_event_key) {
                             deleteCandidateLock.run(event.legacy_event_key);
                         }
                         if (event.timestamp_seconds > 0) {
@@ -384,7 +607,7 @@ export function revalueLedger(db: DatabaseSync, path: string, options: Aggregate
                             if (lockUsd === null || lockUsd !== nextUsd) {
                                 const targetLockKey = rawLockRow
                                     ? eventKey
-                                    : (typeof event.legacy_event_key === 'string' && event.legacy_event_key ? event.legacy_event_key : eventKey);
+                                    : (canInheritLegacy && typeof event.legacy_event_key === 'string' && event.legacy_event_key ? event.legacy_event_key : eventKey);
                                 upsertCandidateLock.run(targetLockKey, getCompactJson(locked), nextUsd);
                                 flushCandidateBatchIfNeeded();
                             }
@@ -411,6 +634,26 @@ export function revalueLedger(db: DatabaseSync, path: string, options: Aggregate
             let changedCount = 0;
             try {
                 diffDb.exec(`ATTACH DATABASE '${backup.replace(/'/g, "''")}' AS bk`);
+                if (options.mode === 'conflicting_legacy_only') {
+                    const approvedSet = suspiciousConflictingKeys ?? new Set<string>();
+                    const allDiffRows = diffDb.prepare(`
+                        SELECT c.event_key AS key
+                        FROM main.rate_locks c
+                        LEFT JOIN bk.rate_locks b ON b.event_key=c.event_key
+                        WHERE b.event_key IS NULL OR b.usd <> c.usd OR b.unit_price <> c.unit_price
+                        UNION
+                        SELECT b.event_key AS key
+                        FROM bk.rate_locks b
+                        LEFT JOIN main.rate_locks c ON c.event_key=b.event_key
+                        WHERE c.event_key IS NULL
+                    `).all() as Array<{ key?: unknown }>;
+                    for (const r of allDiffRows) {
+                        const k = String(r.key ?? '');
+                        if (!approvedSet.has(k)) {
+                            throw Error(`Selective revaluation candidate mutated unapproved key: ${k}`);
+                        }
+                    }
+                }
                 changedCount = Number(
                     diffDb.prepare(`
                         SELECT (
@@ -460,7 +703,28 @@ export function revalueLedger(db: DatabaseSync, path: string, options: Aggregate
                 throw Error(bt('revalue.err.usage_changed'));
             const roundedBefore = Math.round(before * 1e8) / 1e8;
             const roundedAfter = Math.round(after * 1e8) / 1e8;
-            const receipt = { schema: 1, previewId: id, sourceRevision, sourceFeesDigest, candidateFeesDigest, rateDigest, priceDigest: digest(options.prices), backup, candidate, mode: options.mode ?? 'force_all', before: roundedBefore, after: roundedAfter, changedCount, unverifiableCount: unknown, samples: changes, requiresConfirmation: true };
+            const approvedTargetKeys = options.mode === 'conflicting_legacy_only'
+                ? [...(suspiciousConflictingKeys ?? [])].sort()
+                : undefined;
+            const receipt = {
+                schema: 1,
+                previewId: id,
+                sourceRevision,
+                sourceFeesDigest,
+                candidateFeesDigest,
+                rateDigest,
+                priceDigest: digest(options.prices),
+                backup,
+                candidate,
+                mode: options.mode ?? 'force_all',
+                ...(approvedTargetKeys !== undefined ? { approvedTargetKeys } : {}),
+                before: roundedBefore,
+                after: roundedAfter,
+                changedCount,
+                unverifiableCount: unknown,
+                samples: changes,
+                requiresConfirmation: true,
+            };
             writeFileSync(receiptFile, JSON.stringify(receipt, null, 2), { mode: 0o600, flag: 'wx' });
             return receipt;
         } catch (err) {
@@ -496,6 +760,55 @@ export function revalueLedger(db: DatabaseSync, path: string, options: Aggregate
     } catch {}
 
     const applying = options.action === 'apply';
+    if (applying && options.mode !== undefined && receipt.mode && options.mode !== receipt.mode) {
+        throw Error(`Revalue mode mismatch: requested ${String(options.mode)}, preview was ${String(receipt.mode)}`);
+    }
+    if (applying && receipt.mode === 'conflicting_legacy_only') {
+        if (!Array.isArray(receipt.approvedTargetKeys)) {
+            throw Error('Selective revaluation receipt is missing approvedTargetKeys');
+        }
+        const approvedSet = new Set<string>(
+            receipt.approvedTargetKeys
+                .filter((k: unknown): k is string => typeof k === 'string' && k.trim().length > 0)
+                .map((k: string) => k.trim())
+        );
+        if (options.targetEventKeys !== undefined) {
+            const requestedSet = new Set(
+                options.targetEventKeys
+                    .filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
+                    .map(k => k.trim())
+            );
+            for (const key of approvedSet) {
+                if (!requestedSet.has(key)) {
+                    throw Error(`Selective revaluation apply targetEventKeys missing approved key: ${key}`);
+                }
+            }
+        }
+        const verifyDiffDb = new DatabaseSync(String(receipt.candidate), { readOnly: true });
+        try {
+            verifyDiffDb.exec(`ATTACH DATABASE '${String(receipt.backup).replace(/'/g, "''")}' AS bk`);
+            const diffRows = verifyDiffDb.prepare(`
+                SELECT c.event_key AS key
+                FROM main.rate_locks c
+                LEFT JOIN bk.rate_locks b ON b.event_key=c.event_key
+                WHERE b.event_key IS NULL OR b.usd <> c.usd OR b.unit_price <> c.unit_price
+                UNION
+                SELECT b.event_key AS key
+                FROM bk.rate_locks b
+                LEFT JOIN main.rate_locks c ON c.event_key=b.event_key
+                WHERE c.event_key IS NULL
+            `).all() as Array<{ key?: unknown }>;
+            for (const r of diffRows) {
+                const k = String(r.key ?? '');
+                if (!approvedSet.has(k)) {
+                    throw Error(`Selective revaluation apply blocked unapproved key mutation: ${k}`);
+                }
+            }
+        } finally {
+            try { verifyDiffDb.exec('DETACH DATABASE bk'); } catch {}
+            verifyDiffDb.close();
+        }
+    }
     const phase = applying ? 'applied' : 'restored';
     const currentRev = revision(db);
     const currentFeesDigest = feesDigest(db);
@@ -583,16 +896,32 @@ export function revalueLedger(db: DatabaseSync, path: string, options: Aggregate
             throw Error(bt('revalue.err.restore_path_invalid'));
         db.exec(`ATTACH DATABASE '${selected.replace(/'/g, "''")}' AS reviewed`);
         try {
-            db.exec("BEGIN IMMEDIATE; DELETE FROM rate_locks; INSERT INTO rate_locks SELECT * FROM reviewed.rate_locks; INSERT INTO rate_changes VALUES((SELECT COALESCE(MAX(version),0)+1 FROM rate_changes),0); DELETE FROM ledger_meta WHERE key='rates_reconciled_rev';");
-            const appliedFeesDigest = feesDigest(db);
             const expectedReviewedDigest = applying ? receipt.candidateFeesDigest : receipt.sourceFeesDigest;
+            const diffCountRow = db.prepare(`
+                SELECT (
+                    SELECT COUNT(*) FROM main.rate_locks m LEFT JOIN reviewed.rate_locks r ON r.event_key=m.event_key
+                    WHERE r.event_key IS NULL OR r.usd <> m.usd OR r.unit_price <> m.unit_price
+                ) + (
+                    SELECT COUNT(*) FROM reviewed.rate_locks r LEFT JOIN main.rate_locks m ON m.event_key=r.event_key
+                    WHERE m.event_key IS NULL
+                ) AS n
+            `).get() as { n?: unknown } | undefined;
+            const hasRateLockDiff = Number(diffCountRow?.n ?? 0) > 0;
+
+            db.exec('BEGIN IMMEDIATE;');
+            if (hasRateLockDiff) {
+                db.exec("DELETE FROM rate_locks; INSERT INTO rate_locks SELECT * FROM reviewed.rate_locks; INSERT INTO rate_changes VALUES((SELECT COALESCE(MAX(version),0)+1 FROM rate_changes),0); DELETE FROM ledger_meta WHERE key='rates_reconciled_rev';");
+            }
+            const appliedFeesDigest = hasRateLockDiff ? feesDigest(db) : currentFeesDigest;
             if (typeof expectedReviewedDigest === 'string' && expectedReviewedDigest.length > 0 && appliedFeesDigest !== expectedReviewedDigest) {
                 throw Error(bt('revalue.err.restore_path_invalid'));
             }
             nextJournal = {
                 previewId, phase, sourceRevision: currentRev, sourceFeesDigest: receipt.sourceFeesDigest,
                 appliedFeesDigest,
-                appliedRateDigest: applying ? prepareAppliedMirror() : appliedRateDigest ?? sourceRateDigest,
+                appliedRateDigest: applying
+                    ? (hasRateLockDiff ? prepareAppliedMirror() : sourceRateDigest)
+                    : (appliedRateDigest ?? sourceRateDigest),
                 completedAt: new Date().toISOString(),
             };
             if (currentRateMirrorDigest(ratesPath) !== diskDigest) throw rejectRateDrift();

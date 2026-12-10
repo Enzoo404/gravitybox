@@ -6,7 +6,7 @@ GravityBox (`1.4.0`) 是面向 macOS 14+ (Apple Silicon `arm64`) 的轻量级 Go
 macOS 官方预构建包目前面向 Apple Silicon（`arm64`）；Intel（`x86_64`）支持按宿主架构从源码在本机完成验证与打包及更新架构保护（`#29`、`#31`，致谢 `@lvyandev`），不进入官方发布工作流。
 
 ## 目录与模块分工
-- `native/`：macOS 原生 AppKit 前端（常驻菜单栏浮窗 `MenuFloatingPanel`、5 页主控制台 `Overview / Accounts / Usage / Settings / About`、日历选择器 `DesignDatePicker`、多主机视图 `SshEnvironment.swift`、代理配置与状态探测 `SystemProxy.swift`、`L10n.swift` 本地化运行时、进程守护与自更新校验）
+- `native/`：macOS 原生 AppKit 前端（常驻菜单栏浮窗 `MenuFloatingPanel`、6 页主控制台 `Overview / Accounts / Usage / Insights / Settings / About`、日历选择器 `DesignDatePicker`、多主机视图 `SshEnvironment.swift`、代理配置与状态探测 `SystemProxy.swift`、`L10n.swift` 本地化运行时、进程守护与自更新校验）
 - `src/`：Node 22 / TypeScript 核心后端（CDP 注入控制、应用级双语引擎 `i18n.ts`、纯数据词典热同步 `dictionary-feed.ts`、四阶段切号与同源 `agy` CLI 同步、双周期/多池本地实时配额聚合、`sqlite-worker` 只读投影、区间加权吞吐 `usage-speed.ts`、思考档身份归一 `model-identity.ts`、时序计费与重估、SSH 远程适配 `ssh-context.ts` / `ssh-remote-rpc.ts`、多环境账本增量同步 `remote-usage-sync.ts`、代理注入与覆盖检测 `proxy.ts`、`src/hud/` HUD 引擎与 `cortex-status.ts` 枚举真源、`src/platform/` 跨平台底座与 IPC 服务）
 - `windows/`：同仓隔离的 Windows x64 社区共建端，包含原生 Rust Win32 助手（`win-helper/`，提供 Credential Manager、PEB 脱敏探测、同句柄无跟随安全文件读取 `fs_owner.rs`、单句柄鉴权管道 `pipe.rs`、优雅关闭与回收站 `IFileOperation`）与 Tauri 2 / React 19 桌面客户端及托盘面板（`app/`），不计入 macOS 发布指纹
 - `runtime/`：注入 Isolated World 的零侵入 DOM 观察引擎（`engine.js`）与双语自适应主题会话遥测 HUD 实例（`hud-manager.js` / `hud-i18n.js` / `hud-instance.js` / `hud-popover.js` / `hud-styles.js`）

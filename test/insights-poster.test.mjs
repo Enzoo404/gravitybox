@@ -397,21 +397,25 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
     }
   }
 
-  // Opening Cover deduplication + unified 01..08 eyebrow hierarchy (and zero leaked UI hint like "推荐单图分享")
-  const cover3x4 = renderAnnualSlidePosterSvg(annual, 'cover', { theme: 'light' });
-  assert.ok(cover3x4.svg.includes('01 ·'), 'cover slide must carry 01 eyebrow');
-  assert.ok(cover3x4.svg.includes('年度总算力里程表'), 'zh cover slide must localize odometer heading');
-  assert.equal(cover3x4.svg.includes('年度等效工程量级'), false, 'cover slide must not duplicate equivalent code scale card from summary');
-  assert.equal(cover3x4.svg.includes('缓存累计省下'), false, 'cover slide must not duplicate cache savings from compute/summary');
-  const summary3x4 = renderAnnualSlidePosterSvg(annual, 'dev_profile', { theme: 'light' });
-  assert.ok(summary3x4.svg.includes('08 ·'), 'dev_profile slide must carry 08 eyebrow');
-  assert.equal(summary3x4.svg.includes('推荐单图分享'), false, 'dev_profile poster must never leak internal "推荐单图分享" UI hint');
+  // Opening Cover deduplication + clean eyebrow hierarchy without numeric "01 ·" prefixes (and zero leaked UI hint)
+  const cover916 = renderAnnualSlidePosterSvg(annual, 'cover', { theme: 'light' });
+  assert.equal(cover916.height, 1920, 'annual slide defaults to canonical 9:16 (1920px height)');
+  assert.equal(cover916.svg.includes('01 ·'), false, 'cover slide eyebrow omits redundant numeric 01 prefix');
+  assert.ok(cover916.svg.includes('年度开篇'), 'cover slide must render localized eyebrow');
+  assert.ok(cover916.svg.includes('年度总算力里程表'), 'zh cover slide must localize odometer heading');
+  assert.equal(cover916.svg.includes('年度等效工程量级'), false, 'cover slide must not duplicate equivalent code scale card from summary');
+  assert.equal(cover916.svg.includes('缓存累计省下'), false, 'cover slide must not duplicate cache savings from compute/summary');
+  const summary916 = renderAnnualSlidePosterSvg(annual, 'dev_profile', { theme: 'light' });
+  assert.equal(summary916.svg.includes('08 ·'), false, 'dev_profile slide eyebrow omits redundant numeric 08 prefix');
+  assert.ok(summary916.svg.includes('2026 年度总览'), 'dev_profile slide must render clean year summary eyebrow');
+  assert.equal(summary916.svg.includes('推荐单图分享'), false, 'dev_profile poster must never leak internal "推荐单图分享" UI hint');
 
-  // Chapter-specific fused 3:4 Gravity Replay structural checks
-  const monthly3x4 = renderAnnualSlidePosterSvg(annual, 'monthly_models', { theme: 'dark' });
-  assert.ok(monthly3x4.svg.includes('03 ·'), 'monthly_models must carry 03 eyebrow');
+  // Chapter-specific 9:16 Gravity Replay structural checks
+  const monthly916 = renderAnnualSlidePosterSvg(annual, 'monthly_models', { theme: 'dark' });
+  assert.equal(monthly916.svg.includes('03 ·'), false, 'monthly_models omits redundant numeric 03 prefix');
+  assert.ok(monthly916.svg.includes('逐月吞吐与当月主力（真实线性比例）'), 'monthly_models uses honest linear vertical timeline');
   for (let m = 1; m <= 12; m++) {
-    assert.ok(monthly3x4.svg.includes(`${String(m).padStart(2, '0')}月`), `monthly_models 3:4 must render active month ${m} with zero slicing`);
+    assert.ok(monthly916.svg.includes(`${String(m).padStart(2, '0')}月`), `monthly_models 9:16 must render active month ${m} with zero slicing`);
   }
 
   // Partial-year monthly_models must hide empty months instead of rendering dashed placeholders
@@ -430,18 +434,33 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
     'wider subtitle budget must keep monthly transition caption cleanly intact without orphan trailing word',
   );
 
-  const compute3x4 = renderAnnualSlidePosterSvg(annual, 'compute_value', { theme: 'dark' });
-  assert.ok(compute3x4.svg.includes('响应速度表现'), '3:4 compute_value must embed localized velocity telemetry strip');
-  assert.ok(compute3x4.svg.includes('加权输出速率') && compute3x4.svg.includes('中位首字延迟'));
+  // Chapter 04: Pure Cache Alchemy (off-topic velocity telemetry stripped for single-theme focus)
+  const compute916 = renderAnnualSlidePosterSvg(annual, 'compute_value', { theme: 'dark' });
+  assert.ok(compute916.svg.includes('累计复用缓存') && compute916.svg.includes('最佳缓存效率月'), 'compute_value must focus purely on cache alchemy');
+  assert.equal(compute916.svg.includes('响应速度表现'), false, 'compute_value must not embed off-topic response velocity strip');
 
-  const rhythmSlide = renderAnnualSlidePosterSvg(annual, 'coding_rhythm', { theme: 'dark' });
+  // Chapter 05: Strict weekday + weekend = 100% conservation guard (never 70% + 31% = 101%)
+  const conservationAnnual = structuredClone(annual);
+  conservationAnnual.weekly_rhythm = {
+    weekday_requests: 695,
+    weekend_requests: 305,
+    weekday_share_pct: 69.5,
+    weekend_share_pct: 30.5,
+    busiest_weekday: 1,
+  };
+  const rhythmData = conservationAnnual.slides.find(s => s.id === 'coding_rhythm')?.data;
+  if (rhythmData) rhythmData.weekly_rhythm = conservationAnnual.weekly_rhythm;
+  const rhythmSlide = renderAnnualSlidePosterSvg(conservationAnnual, 'coding_rhythm', { theme: 'dark' });
   assert.ok(rhythmSlide.svg.includes('24 小时编码生物钟'), 'coding_rhythm must render localized 24h polar clock');
-  assert.ok(rhythmSlide.svg.includes('年度高光记忆'), '3:4 coding_rhythm must embed fused memory anchor strip');
+  assert.ok(rhythmSlide.svg.includes('工作日 70% · 周末 30%'), 'coding_rhythm weekday + weekend percentages must strictly conserve 100%');
+  assert.ok(rhythmSlide.svg.includes('日均 1×'), 'coding_rhythm peak card must render explicit 1x baseline marker');
+  assert.ok(rhythmSlide.svg.includes('年度高光记忆'), 'coding_rhythm must embed cinematic memory anchor card');
 
-  const profile3x4 = renderAnnualSlidePosterSvg(annual, 'dev_profile', { theme: 'dark' });
-  assert.equal(profile3x4.svg.includes('年度高光勋章'), false, '3:4 dev_profile omits redundant mini medal showcase (owned by Ch.07)');
-  assert.ok(profile3x4.svg.includes('GBX-26 //'), 'dev_profile must render zero-PII geek MRZ line');
-  assert.match(profile3x4.svg, /height="152(?:\.0)?"/, 'dev_profile 24h strip must strictly lock height to 152px');
+  const profile916 = renderAnnualSlidePosterSvg(annual, 'dev_profile', { theme: 'dark' });
+  assert.equal(profile916.svg.includes('年度高光勋章'), false, 'dev_profile omits redundant mini medal showcase (owned by Ch.07)');
+  assert.ok(profile916.svg.includes('GBX-26 //'), 'dev_profile must render zero-PII geek MRZ line');
+  assert.ok(profile916.svg.includes('年度编码热力图'), 'canonical 9:16 dev_profile includes activity heatmap');
+  assert.ok(profile916.svg.includes('year-mark-'), 'dev_profile renders clean editorial year mark in top-right');
 
   // Verify Chinese two-char phrase glue (e.g. 复杂架构 must not split 复 / 杂 across lines)
   const phraseAnnual = structuredClone(annual);
@@ -463,9 +482,10 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
   enSessSlide.caption = '396 sessions · SSH remote contributed 30.8% across 3 host(s)';
   const enSessSvg = renderAnnualSlidePosterSvg(enAnnual, 'session_depth', { theme: 'dark', aspect: '3:4' });
   assert.equal(enSessSvg.svg.includes('>(s)<'), false, 'host(s) must never split into orphan (s) line');
-  const modelDarkSvg = renderAnnualSlidePosterSvg(annual, 'model_mix', { theme: 'dark', aspect: '3:4' });
+  const modelDarkSvg = renderAnnualSlidePosterSvg(annual, 'model_mix', { theme: 'dark' });
   assert.equal(modelDarkSvg.svg.includes('hero-ledge-'), false, 'redesigned model_mix omits fake decorative top ledge');
-  assert.ok(modelDarkSvg.svg.includes('#01 本命主力') && modelDarkSvg.svg.includes('深度思考'), 'model_mix renders localized primary focal card and deep-thinking comparison rail');
+  assert.ok(modelDarkSvg.svg.includes('#01 本命主力') && modelDarkSvg.svg.includes('深度推理'), 'model_mix renders frameless spotlight crown and human-translated deep-reasoning rail');
+  assert.equal(modelDarkSvg.svg.includes('HIGH+'), false, 'model_mix omits raw HIGH+ engineering jargon');
 
   // Empty-data long scroll must not emit duplicate $0.01 Y-axis or false 100% local claim
   const emptyAnnual = computeAnnualReport([], { year: 2026, nowMs, locale: 'zh-Hans' });
@@ -519,11 +539,11 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
   assert.ok(unpricedCard.svg.includes('未计价'));
   assert.ok(unpricedCard.svg.includes('当前模型未配置定价'));
 
-  // Dedicated 9:16 Developer Passport (distinct from 3:4 Slide 8) with default frosted QR and opt-out support
+  // Canonical 9:16 Summary delegates directly to Chapter 08 (single unified flagship share card) with default QR and opt-out support
   const shareDefault = renderAnnualSummaryPosterSvg(annual, { theme: 'dark' });
   assert.equal(shareDefault.width, 1080);
-  assert.equal(shareDefault.height, 1920, 'annual_summary defaults to dedicated 9:16 vertical passport');
-  assert.notEqual(shareDefault.svg, profile3x4.svg, '9:16 passport must be distinct from Slide 8');
+  assert.equal(shareDefault.height, 1920, 'annual_summary locks to canonical 9:16 vertical passport');
+  assert.equal(shareDefault.svg, profile916.svg, 'annual_summary delegates directly to canonical 9:16 Chapter 08');
   assert.ok(shareDefault.svg.includes('年度编码热力图'), '9:16 passport must include activity heatmap');
   assert.ok(shareDefault.svg.includes('aria-label="QR Code"'), '9:16 passport must render QR by default');
   assert.ok(shareDefault.svg.includes('GravityBox'));
@@ -532,45 +552,47 @@ test('all 8 card posters and all 8 annual chapters (3:4 + 9:16 + long + PDF) ren
   const shareNoQr = renderAnnualSummaryPosterSvg(annual, { theme: 'dark', showQrCode: false });
   assert.equal(shareNoQr.svg.includes('aria-label="QR Code"'), false, 'explicit showQrCode: false disables QR');
 
-  // C1 Anti-collision: long English archetype title pairs with bespoke Archetype Optical Totem (no 126px colliding watermark)
+  // C1 Anti-collision: long English archetype title pairs cleanly with editorial 2026 year mark (no 126px colliding watermark, no concentric circle totem)
   const enProfileLong = structuredClone(enAnnual);
   enProfileLong.profile.archetype_title = 'Multi-Model Orchestrator';
-  const enProfileSvg = renderAnnualSlidePosterSvg(enProfileLong, 'dev_profile', { theme: 'dark', aspect: '3:4' }).svg;
+  const enProfileSvg = renderAnnualSlidePosterSvg(enProfileLong, 'dev_profile', { theme: 'dark' }).svg;
   assert.equal(enProfileSvg.includes('font-size="126"'), false, 'long English title must avoid colliding 126px year watermark');
-  assert.ok(enProfileSvg.includes('2026'), 'year must still appear cleanly in eyebrow');
-  assert.ok(enProfileSvg.includes('totem-'), 'Slide 8 must render Archetype Optical Totem');
+  assert.ok(enProfileSvg.includes('year-mark-'), 'Slide 8 must render clean top-right 2026 editorial year mark');
+  assert.ok(enProfileSvg.includes('>2026<'), 'Slide 8 must render crisp 2026 year mark text');
+  assert.equal(enProfileSvg.includes('totem-glow-'), false, 'Slide 8 replaces circular totem icon with clean 2026 year mark');
 
-  // C2 Strict equal-width 2-col grid on Slide 8 (both top-row hero cards share identical width 471.0px)
-  const topRects = [...profile3x4.svg.matchAll(/<rect x="([\d.]+)" y="[\d.]+" width="([\d.]+)" height="[\d.]+" rx="28"/g)];
+  // C2 Strict equal-width 2-col grid on Slide 8 (both core quad cards share identical column width)
+  const topRects = [...profile916.svg.matchAll(/<rect x="([\d.]+)" y="[\d.]+" width="([\d.]+)" height="[\d.]+" rx="28"/g)];
   assert.ok(topRects.length >= 2 && topRects[0][2] === topRects[1][2], 'Slide 8 top row cards must share identical column width');
 
   // Slide 1 Cover includes 365-day activity heatmap & Slide 3 uses Era Ribbon for 12-month data
-  assert.ok(cover3x4.svg.includes('年度编码热力图'), 'cover slide must render activity heatmap');
-  assert.ok(monthly3x4.svg.includes('主力模型时代色带'), '12-month slide must render Model Era Ribbon');
+  assert.ok(cover916.svg.includes('年度编码热力图'), 'cover slide must render activity heatmap');
+  assert.ok(monthly916.svg.includes('主力模型时代色带'), '12-month slide must render Model Era Ribbon');
 
   // Four-Act Editorial Long Scroll checks (no duplicate archetype title, 12 months intact, compact height)
   const longPoster = renderAnnualLongPosterSvg(annual, { theme: 'light', showQrCode: true });
   assert.equal(longPoster.width, 1080);
   assert.ok(longPoster.height > 2900 && longPoster.height <= 4200, `long scroll height ${longPoster.height} should be ~3000-4200px`);
   assert.ok(longPoster.svg.includes('GravityBox'));
-  assert.ok(longPoster.svg.includes('08  ·  2026 年度总结与开发者人格'));
+  assert.ok(longPoster.svg.includes('2026 年度总结与开发者人格'));
+  assert.equal(longPoster.svg.includes('08  ·  2026'), false, 'long scroll omits redundant 08 numeric prefix');
   const archTitle = annual.profile.archetype_title;
   const occurrences = longPoster.svg.split(`>${archTitle}<`).length - 1;
   assert.equal(occurrences, 1, `annual_long must not duplicate archetype title "${archTitle}"`);
   assert.ok(longPoster.svg.includes('完整展示 12 个活跃月'));
 
-  // 8-page PDF enforces canonical 3:4 (1080x1440): default QR only on closing chapter (page 8), qrOnAllPages: true puts QR on all 8
+  // 8-page PDF enforces canonical 9:16 (1080x1920): default QR only on closing chapter (page 8), qrOnAllPages: true puts QR on all 8
   const pdfDefault = renderAnnualPdfPageSvgs(annual, { theme: 'dark' });
   assert.equal(pdfDefault.pages.length, 8);
   assert.equal(pdfDefault.width, 1080);
-  assert.equal(pdfDefault.height, 1440);
+  assert.equal(pdfDefault.height, 1920);
   assert.ok(pdfDefault.pages[0].includes('年度总算力里程表'));
   assert.ok(pdfDefault.pages[6].includes('rim-milestones-c-d-m0'));
   for (let i = 0; i < 8; i++) {
     const pageSvg = pdfDefault.pages[i];
     assert.equal(pageSvg.includes('aria-label="QR Code"'), i === 7, `default annual PDF page ${i + 1} QR should only appear on closing slide`);
     assert.ok(pageSvg.includes('GravityBox'));
-    assert.ok(pageSvg.includes('height="1440"'), `annual PDF page ${i + 1} must lock height to 1440`);
+    assert.ok(pageSvg.includes('height="1920"'), `annual PDF page ${i + 1} must lock height to 1920`);
     assert.equal(pageSvg.includes('private-user@example.invalid'), false);
     assert.equal(pageSvg.includes('secret-prod-server'), false);
   }
@@ -614,7 +636,7 @@ test('IPC insights_poster_svg dispatches card, canonical 3:4 annual_slide, and 8
   assert.ok(replies[1].suggestedFilename.includes('milestones.png'));
   assert.equal(replies[2].ok, true);
   assert.equal(replies[2].kind, 'annual_pdf_pages');
-  assert.equal(replies[2].height, 1440, 'IPC annual_pdf_pages locks to canonical 3:4 (1440px height)');
+  assert.equal(replies[2].height, 1920, 'IPC annual_pdf_pages locks to canonical 9:16 (1920px height)');
   assert.equal(replies[2].pages.length, 8);
   assert.ok(replies[2].pages[0].includes('aria-label="QR Code"'));
 });
@@ -937,7 +959,7 @@ test('Gravity Replay 4.0: 9 archetype totems, frosted hollow-eye QR, tail-only d
   const annualZh = computeAnnualReport(events, { year: 2026, nowMs, locale: 'zh-Hans' });
   const annualEn = computeAnnualReport(events, { year: 2026, nowMs, locale: 'en' });
 
-  // 1) All 9 mature archetype IDs render distinct vector totems & atmospheres in both dark and light themes
+  // 1) All 9 mature archetype IDs render distinct themed atmospheres + top-right editorial 2026 year mark in both dark and light themes
   const archetypes = [
     'marathon_debugger',
     'night_builder',
@@ -949,22 +971,20 @@ test('Gravity Replay 4.0: 9 archetype totems, frosted hollow-eye QR, tail-only d
     'multi_host_engineer',
     'steady_craftsman',
   ];
-  const totemSignatures = new Set();
+  const atmosphereSignatures = new Set();
   for (const archId of archetypes) {
     const cloned = structuredClone(annualZh);
     cloned.profile.archetype_id = archId;
     const darkSlide = renderAnnualSlidePosterSvg(cloned, 'dev_profile', { theme: 'dark' });
     const lightSlide = renderAnnualSlidePosterSvg(cloned, 'dev_profile', { theme: 'light' });
-    assert.ok(darkSlide.svg.includes('totem-glow-dev_profile-c-d-totem'), `${archId} dark Slide 8 must include optical totem`);
-    assert.ok(lightSlide.svg.includes('totem-glow-dev_profile-c-l-totem'), `${archId} light Slide 8 must include optical totem`);
-    const totemChunk = darkSlide.svg.slice(
-      darkSlide.svg.indexOf('url(#totem-glow-dev_profile-c-d-totem)'),
-      darkSlide.svg.indexOf('08 · '),
-    );
-    assert.ok(totemChunk.length > 80, `${archId} must emit non-trivial totem geometry`);
-    totemSignatures.add(totemChunk);
+    assert.ok(darkSlide.svg.includes('year-mark-dev_profile-c-d'), `${archId} dark Slide 8 must include editorial year mark`);
+    assert.ok(lightSlide.svg.includes('year-mark-dev_profile-c-l'), `${archId} light Slide 8 must include editorial year mark`);
+    assert.ok(darkSlide.svg.includes('>2026<'), `${archId} dark Slide 8 must display 2026 year mark`);
+    const gradMatch = darkSlide.svg.match(/id="year-mark-dev_profile-c-d-yr"[^>]*>([\s\S]*?)<\/linearGradient>/);
+    assert.ok(gradMatch && gradMatch[1], `${archId} must emit themed year-mark gradient`);
+    atmosphereSignatures.add(gradMatch[1]);
   }
-  assert.equal(totemSignatures.size, archetypes.length, 'each of the 9 archetypes must have unique optical totem geometry');
+  assert.ok(atmosphereSignatures.size >= 6, 'archetypes must span distinct themed year-mark atmospheres');
 
   // 2) Frosted fused QR uses hollow stroke finder eyes in dark mode (no jarring solid white sticker tray)
   const slide8Dark = renderAnnualSlidePosterSvg(annualZh, 'dev_profile', { theme: 'dark' });
@@ -1040,15 +1060,16 @@ test('Gravity Replay 4.0: 9 archetype totems, frosted hollow-eye QR, tail-only d
 
   const sumDark = renderAnnualSummaryPosterSvg(annualZh, { theme: 'dark' }).svg;
   const sumLight = renderAnnualSummaryPosterSvg(annualZh, { theme: 'light' }).svg;
-  assert.ok(sumDark.includes('id="bg-summary-916-d"') && sumLight.includes('id="bg-summary-916-l"'), '9:16 summary defs must be theme-scoped');
+  assert.ok(sumDark.includes('id="bg-dev_profile-c-d"') && sumLight.includes('id="bg-dev_profile-c-l"'), '9:16 summary defs must be theme-scoped');
   assert.equal(sumDark.includes('rgba(') || sumLight.includes('rgba(') || slide8Dark.svg.includes('rgba('), false, 'annual poster SVG attributes must normalize rgba() for CoreSVG/QuickLook compatibility');
 
   const singleMedalEn = structuredClone(annualEn);
   singleMedalEn.milestones = singleMedalEn.milestones.slice(0, 1);
+  singleMedalEn.longest_streak_range = null;
   const singleMedalSlide8 = renderAnnualSlidePosterSvg(singleMedalEn, 'dev_profile', { theme: 'dark' }).svg;
-  assert.ok(singleMedalSlide8.includes('1 annual medal unlocked'), 'Slide 8 must use singular "1 annual medal unlocked"');
+  assert.ok(singleMedalSlide8.includes('1 annual medal unlocked'), 'Slide 8 fallback streak subtext must use singular "1 annual medal unlocked"');
   const singleMedalSummary = renderAnnualSummaryPosterSvg(singleMedalEn, { theme: 'dark' }).svg;
-  assert.ok(singleMedalSummary.includes('1 MEDAL'), '9:16 summary must use singular "1 MEDAL"');
+  assert.ok(singleMedalSummary.includes('1 MEDAL'), '9:16 summary medal pill must use singular "1 MEDAL"');
 
   const sub100Annual = structuredClone(annualZh);
   sub100Annual.totals.total_cache_saved_usd = 18.9;
@@ -1064,13 +1085,20 @@ test('Gravity Replay 4.0: 9 archetype totems, frosted hollow-eye QR, tail-only d
   const deepReasonerSvg = renderAnnualSlidePosterSvg(deepReasonerAnnual, 'dev_profile', { theme: 'dark' }).svg;
   assert.equal(deepReasonerSvg.includes('>定音。</text>'), false, 'anti-widow wrap must never split "一锤定音。" into an orphan line');
 
+  // 4-char CJK anti-widow regression guard (<= 8 visual units must rebalance, never leave ">刚到底。</text>")
+  const marathonAnnual = structuredClone(annualZh);
+  marathonAnnual.profile.archetype_id = 'marathon_debugger';
+  marathonAnnual.profile.archetype_tagline = '不把根因揪出来绝不收手，一条长线程里硬刚到底。';
+  const marathonSvg = renderAnnualSlidePosterSvg(marathonAnnual, 'dev_profile', { theme: 'dark' }).svg;
+  assert.equal(marathonSvg.includes('>刚到底。</text>'), false, 'anti-widow wrap must never leave a 4-char CJK widow line');
+
   const dec31Annual = computeAnnualReport(events, { year: 2026, nowMs: new Date(2026, 11, 31, 23, 50, 0).getTime(), locale: 'zh-Hans' });
   const dec31Cover = dec31Annual.slides.find(s => s.id === 'cover');
   assert.equal(dec31Cover?.eyebrow.includes('进行中'), false, 'late December cover eyebrow must switch to year-end review tone');
   assert.equal(dec31Annual.coverage.is_year_in_progress, true, 'statistical coverage.is_year_in_progress must remain true before Jan 1');
 
-  // 8) P1 Visual & Profile upgrades: composable modifiers + secondary archetype + 5D spectrum + brand/model hero
-  //    + streamlined 9:16 (no redundant 24h strip) + long scroll 4..6 extra medal pills + left-anchored @Nickname
+  // 8) Visual & Profile upgrades: composable modifiers + secondary archetype + 2026 year mark + consolidated cache card + brand/model hero
+  //    + streamlined 9:16 (no redundant 24h strip / no defensive 5D spectrum) + long scroll 4..6 extra medal pills + left-anchored @Nickname
   const p1Annual = structuredClone(annualZh);
   p1Annual.profile.status = 'ready';
   p1Annual.profile.secondary_archetype_id = 'polyglot_orchestrator';
@@ -1081,8 +1109,8 @@ test('Gravity Replay 4.0: 9 archetype totems, frosted hollow-eye QR, tail-only d
   const p1Slide8 = renderAnnualSlidePosterSvg(p1Annual, 'dev_profile', { theme: 'dark', nickname: 'Enzoo404' }).svg;
   assert.ok(p1Slide8.includes('✦ SSH 远端协同'), 'Slide 8 must surface composable modifier pills');
   assert.ok(p1Slide8.includes('兼修 ·'), 'Slide 8 must surface secondary archetype pill');
-  assert.ok(p1Slide8.includes('五维工程能力光谱'), 'Slide 8 must render 5-axis engineering spectrum when dimensions exist');
-  assert.ok(p1Slide8.includes('gb-totem-orbit'), 'Archetype totem must render 5D data-driven orbital constellation');
+  assert.equal(p1Slide8.includes('五维工程能力光谱'), false, 'Slide 8 replaces defensive 5-axis spectrum with Memorable Moments + Heatmap');
+  assert.ok(p1Slide8.includes('year-mark-dev_profile-c-d'), 'Slide 8 renders clean editorial 2026 year mark');
   assert.ok(p1Slide8.includes('ANTHROPIC · CLAUDE'), 'Primary engine tile must render two-line brand + model hero');
   assert.ok(p1Slide8.includes('@Enzoo404'), 'Masthead must render left-anchored @Nickname');
 

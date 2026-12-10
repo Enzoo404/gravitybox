@@ -2458,21 +2458,21 @@ async function runSmoke({ screenshotDir = null } = {}) {
         return true;
       })()`);
       assert.equal(openedAnnual, true, '洞察页未找到年度回顾入口按钮');
-      await waitUntil(async () => main.evaluate(`Boolean(document.getElementById('gb-annual-report-title')) && (document.querySelector('[data-testid="annual-slide-counter"]')?.textContent || '').includes('01 / 08')`), 5000, 'annual report modal opened 01 / 08');
-      const noDoubleArrows = await main.evaluate(`!document.body.innerText.includes('← 上一页') && !document.body.innerText.includes('下一页 →')`);
-      assert.equal(noDoubleArrows, true, '年度回顾翻页按钮仍存在冗余文字箭头');
+      await waitUntil(async () => main.evaluate(`Boolean(document.getElementById('gb-annual-report-title')) && document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-slide-index') === '0'`), 5000, 'annual report modal opened slide 0');
+      const noRedundantChrome = await main.evaluate(`!document.body.innerText.includes('← 上一页') && !document.body.innerText.includes('下一页 →') && !document.querySelector('[data-testid="annual-slide-counter"]') && !document.querySelector('[data-testid="annual-finale-bar"]')`);
+      assert.equal(noRedundantChrome, true, '年度回顾精简顶栏不应包含文字箭头、页码计数器或遮挡底栏的末页悬浮条');
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
-      await waitUntil(async () => main.evaluate(`(document.querySelector('[data-testid="annual-slide-counter"]')?.textContent || '').includes('02 / 08')`), 5000, 'annual report stepped to 02 / 08');
-      // Open simplified Style popover (theme + explicit-apply nickname ONLY; no aspect/QR toggles), verify Apply button & layered Esc
+      await waitUntil(async () => main.evaluate(`document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-slide-index') === '1'`), 5000, 'annual report stepped to slide 1');
+      // Open simplified Edit popover (theme + explicit-apply nickname ONLY; no aspect/QR/hide-USD toggles), verify Apply button & layered Esc
       await main.evaluate(`document.querySelector('[data-testid="annual-style-btn"]')?.click()`);
       await waitUntil(async () => main.evaluate(`Boolean(document.querySelector('[data-testid="annual-style-popover"]'))`), 5000, 'annual style popover opened');
       const noLegacyToggles = await main.evaluate(`!document.querySelector('[data-testid="annual-aspect-9-16"]') && !document.querySelector('[data-testid="annual-style-popover"] input[type="checkbox"]') && Boolean(document.querySelector('[data-testid="annual-nickname-apply"]'))`);
-      assert.equal(noLegacyToggles, true, '精简样式弹窗不应包含比例选择或二维码开关，且需包含署名应用按钮');
+      assert.equal(noLegacyToggles, true, '精简编辑弹窗不应包含比例选择或二维码/脱敏开关，且需包含署名应用按钮');
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`!document.querySelector('[data-testid="annual-style-popover"]') && Boolean(document.getElementById('gb-annual-report-title'))`), 5000, 'layered Escape closed popover only');
-      // Verify 4-item plain-language Export menu (Current PNG / Annual Summary PNG / Full Scroll PNG / Full Report PDF)
+      // Verify unified Share menu (Copy Image / Save Current PNG / Batch Save All 8 PNGs / Full Scroll PNG / Full Report PDF / Copy Share Caption)
       await main.evaluate(`document.querySelector('[data-testid="annual-export-btn"]')?.click()`);
-      await waitUntil(async () => main.evaluate(`document.querySelectorAll('[role="menuitem"]').length === 4 && Boolean(document.querySelector('[data-testid="annual-export-summary-png"]'))`), 5000, 'annual export menu has exactly 4 items including summary PNG');
+      await waitUntil(async () => main.evaluate(`document.querySelectorAll('[role="menuitem"]').length === 6 && Boolean(document.querySelector('[data-testid="annual-export-all-pngs"]')) && Boolean(document.querySelector('[data-testid="annual-copy-image-item"]'))`), 5000, 'annual share menu has 6 items including batch export all 8 PNGs and copy image');
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await assertViewHealthy(main, '年度回顾纵向画廊', mainErrors);
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);

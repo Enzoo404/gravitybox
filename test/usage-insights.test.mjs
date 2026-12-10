@@ -23,6 +23,7 @@ import { UsageStatsManager } from '../dist/usage.js';
 import { computeAnnualReport } from '../dist/annual-report.js';
 import {
   renderAnnualLongPosterSvg,
+  renderAnnualSlidePosterSvg,
   renderAnnualSummaryPosterSvg,
   renderInsightCardPosterSvg,
 } from '../dist/insights-poster.js';
@@ -2190,9 +2191,9 @@ test('E09: 04:20 call on first day preserves 23:40 previous-night continuity (in
   // 22:00 peak hour should map to Evening Sprinter, not Night Architect (23:00-04:59)
   const eveEvs = Array.from({ length: 6 }, (_, i) => makeSample({ timestamp: localTs(2026, 6, 1 + i, 22, 15) }));
   const ann22 = computeAnnualReport(eveEvs, { year: 2026, nowMs, locale: 'en' });
-  const share22 = renderAnnualSummaryPosterSvg(ann22, { theme: 'dark' }).svg;
-  assert.match(share22, /Evening Sprinter/);
-  assert.doesNotMatch(share22, /Night Architect/);
+  const rhythm22 = renderAnnualSlidePosterSvg(ann22, 'coding_rhythm', { theme: 'dark' }).svg;
+  assert.match(rhythm22, /Evening Sprinter/);
+  assert.doesNotMatch(rhythm22, /Night Architect/);
 });
 
 test('E10: past-year AnnualReport preserves real generation timestamp in generated_at', () => {

@@ -71,21 +71,20 @@ export async function handleSystemWriteCommand(
   }
 
   if (command === 'stop') {
-    await ctx.runShutdownCleanup({ releaseLease: false });
+    await ctx.runShutdownCleanup({ releaseLease: true });
     let finalized = false;
     let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
-    const finalizeExit = async () => {
+    const finalizeExit = () => {
       if (finalized) return;
       finalized = true;
       if (fallbackTimer) clearTimeout(fallbackTimer);
-      await ctx.getBackendLease()?.release().catch(() => {});
       process.exit(0);
     };
     fallbackTimer = setTimeout(() => {
-      void finalizeExit();
+      finalizeExit();
     }, 500);
     reply({ ok: true, status: ctx.controller.snapshot() }, () => {
-      void finalizeExit();
+      finalizeExit();
     });
     return 'replied';
   }

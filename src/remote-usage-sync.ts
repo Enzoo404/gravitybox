@@ -599,11 +599,15 @@ export async function syncRemoteSessionUsage(
     identityCooldownElapsed ||
     (!effectiveEmail && Boolean(observationStore));
 
+  const remainingBudgetMs = (): number => Math.max(0, deadlineAt - Date.now());
+
   if (shouldVerifyIdentity && typeof target.rpcClient.probeUserAndQuota === 'function') {
     const includeQuota = options.includeQuotaInIdentityProbe !== false;
-    const probeCall = includeQuota
-      ? target.rpcClient.probeUserAndQuota()
-      : target.rpcClient.probeUserAndQuota({ includeQuota: false });
+    const budgetMs = remainingBudgetMs();
+    if (budgetMs <= 0 || options.signal?.aborted) {
+      return emptyFailure(false, true, 'aborted_by_budget');
+    }
+    const probeCall = target.rpcClient.probeUserAndQuota({ includeQuota, budgetMs });
     const probeRaced = await raceWithRemainingBudget(probeCall);
     if (probeRaced.timedOut) {
       return emptyFailure(false, true, 'aborted_by_budget');
@@ -630,7 +634,11 @@ export async function syncRemoteSessionUsage(
     effectiveLocalAccountId = options.resolveMatchedLocalAccountId(effectiveEmail);
   }
 
-  const trajRaced = await raceWithRemainingBudget(target.rpcClient.getAllCascadeTrajectories());
+  const trajBudgetMs = remainingBudgetMs();
+  if (trajBudgetMs <= 0 || options.signal?.aborted) {
+    return emptyFailure(false, true, 'aborted_by_budget');
+  }
+  const trajRaced = await raceWithRemainingBudget(target.rpcClient.getAllCascadeTrajectories({ budgetMs: trajBudgetMs }));
   if (trajRaced.timedOut) {
     return emptyFailure(false, true, 'aborted_by_budget');
   }
@@ -814,7 +822,12 @@ export async function syncRemoteSessionUsage(
       : [];
     const cascadeIdLower = summary.cascadeId.trim().toLowerCase();
 
-    let genRes = await target.rpcClient.getGeneratorMetadata(summary.cascadeId, genFetchOffset);
+    const genBudgetMs = remainingBudgetMs();
+    if (genBudgetMs <= 0 || options.signal?.aborted) {
+      abortedByBudget = true;
+      return;
+    }
+    let genRes = await target.rpcClient.getGeneratorMetadata(summary.cascadeId, genFetchOffset, { budgetMs: genBudgetMs });
     if (finalized || abortedByBudget || options.signal?.aborted) return;
     if (!genRes.ok) {
       if (isAuthExpiredResult(genRes)) {
@@ -837,13 +850,14 @@ export async function syncRemoteSessionUsage(
       genRecords.length === 0 &&
       (stepCount < prevReceipt.step_count || lastModifiedSec > prevReceipt.last_modified_sec)
     ) {
-      if (Date.now() >= deadlineAt) {
+      const retryBudgetMs = remainingBudgetMs();
+      if (retryBudgetMs <= 0 || options.signal?.aborted) {
         abortedByBudget = true;
         return;
       }
       genFetchOffset = 0;
       rescannedFromZero = true;
-      genRes = await target.rpcClient.getGeneratorMetadata(summary.cascadeId, 0);
+      genRes = await target.rpcClient.getGeneratorMetadata(summary.cascadeId, 0, { budgetMs: retryBudgetMs });
       if (finalized || abortedByBudget || options.signal?.aborted) return;
       if (!genRes.ok) {
         if (isAuthExpiredResult(genRes)) {
@@ -920,7 +934,8 @@ export async function syncRemoteSessionUsage(
         stepsDegradedByBudget = true;
         firstError = firstError ?? 'aborted_by_budget';
       } else {
-        const stepsRes = await target.rpcClient.getTrajectorySteps(summary.cascadeId, stepFetchOffset);
+        const stepsBudgetMs = remainingBudgetMs();
+        const stepsRes = await target.rpcClient.getTrajectorySteps(summary.cascadeId, stepFetchOffset, undefined, { budgetMs: stepsBudgetMs });
         if (finalized || options.signal?.aborted) return;
         if (!stepsRes.ok) {
           if (isAuthExpiredResult(stepsRes)) {
@@ -995,11 +1010,12 @@ export async function syncRemoteSessionUsage(
 
       const genIdx = genFetchOffset + i;
       const linkedStep = resolveLinkedStep(rec, stepsByIdx, stepsByExecId);
-      const isLatestRecord = genComplete && i === genRecords.length - 1;
+      // P0-04: Only trust verified generation or linked-step timestamps.
+      // Never synthesize a request timestamp from trajectory summary lastModifiedTime,
+      // which drifts on later edits/title updates and bypasses unresolved_ts_offset backfill.
       const rawTs =
         extractGenRecordTimestampSeconds(rec) ??
-        extractStepTimestampSeconds(linkedStep) ??
-        (isLatestRecord && lastModifiedSec > 0 ? lastModifiedSec : null);
+        extractStepTimestampSeconds(linkedStep);
       let tsSec = rawTs !== null && Number.isFinite(rawTs) ? Math.floor(rawTs) : 0;
       if (tsSec < MIN_VALID_UNIX_SECONDS || tsSec > maxValidTs) {
         tsSec = 0;
@@ -1177,11 +1193,12 @@ export async function syncRemoteSessionUsage(
 
     for (const [parentCidLower, parentCid] of pendingParentCascadeIds) {
       if (authExpired || abortedByBudget || finalized) break;
-      if (options.signal?.aborted || Date.now() >= deadlineAt) {
+      const parentBudgetMs = remainingBudgetMs();
+      if (options.signal?.aborted || parentBudgetMs <= 0) {
         abortedByBudget = true;
         break;
       }
-      const parentGenRes = await target.rpcClient.getGeneratorMetadata(parentCid, 0);
+      const parentGenRes = await target.rpcClient.getGeneratorMetadata(parentCid, 0, { budgetMs: parentBudgetMs });
       if (finalized || abortedByBudget || options.signal?.aborted) break;
       if (!parentGenRes.ok) {
         if (isAuthExpiredResult(parentGenRes)) {

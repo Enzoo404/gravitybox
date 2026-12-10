@@ -294,7 +294,7 @@ test('6-01: CDP 拒绝双参 undefined/非法 contextId，且导航清上下文�
 });
 
 test('12-01: IdempotencyStore 超时后旧请求完成或失败不得污染新重试条目与等待者', async () => {
-  const store = new IdempotencyStore({ inFlightTimeoutMs: 40, maxInFlightHoldMs: 60, resultTtlMs: 60_000 });
+  const store = new IdempotencyStore({ inFlightTimeoutMs: 40, maxInFlightHoldMs: 60, resultTtlMs: 60_000, allowStaleOwnerEviction: true });
   const first = store.reserveWithToken('op-1', 'fp-1', () => {}, { ok: false, error: 'timeout' });
   assert.equal(first.state, 'owner');
 

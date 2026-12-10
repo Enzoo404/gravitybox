@@ -18,7 +18,7 @@ const timestamp = (field, value) => W.encodeLengthDelimited(field, W.encodeVarin
 const meta = (i = 100, o = 50) => Buffer.concat([timestamp(1, 100), timestamp(7, 102), W.encodeLengthDelimited(9, u(i, o))]);
 const setup = async t => {
   const directory = await mkdtemp(join(tmpdir(), 'gb-hud-contract-'));
-  t.after(() => rm(directory, { recursive: true, force: true })); return directory;
+  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })); return directory;
 };
 test('manager recreation retains a monotonic epoch; transcript links never identify a pane', () => {
   const instance = new HudInstance('slot'); instance.switchConversation('A','claude-opus-5-5'); instance.switchConversation('B');

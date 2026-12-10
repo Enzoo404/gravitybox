@@ -3,7 +3,9 @@ import {
   buildAvailableEnvironments,
   buildPeriodEnvironmentBreakdown,
   calculateLockedEventUsd,
+  collectConflictingEmailsFromEvents,
   formatLocalDate,
+  matchesUsageAccountFilter,
   type EnvAggregateCounters,
 } from './usage-aggregate.js';
 import { matchPricingKeys, priceStatus, type ApiPricing, type ApiPricingEntry } from './pricing.js';
@@ -127,17 +129,21 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
 
   const selectedEnvId = environmentId && environmentId.trim() ? environmentId.trim() : 'all';
   const selectedAccountId = accountId && accountId.trim() ? accountId.trim() : 'all';
+  const selectedIsEmailForm = selectedAccountId !== 'all' && selectedAccountId !== 'unattributed' && selectedAccountId.includes('@');
+  const knownFromMap = [...accountMap.values()].filter(a => a.type === 'account');
+  const conflictingEmails = collectConflictingEmailsFromEvents(allEvents, knownFromMap);
   const targetAccountOpt = selectedAccountId !== 'all' ? accountMap.get(selectedAccountId) : undefined;
-  const targetEmail =
+  const rawTargetEmail =
     targetAccountOpt?.email?.toLowerCase() ??
-    (selectedAccountId.includes('@') ? selectedAccountId.toLowerCase() : '');
-  const matchesAccount = (ev: GenerationEvent): boolean => {
-    if (selectedAccountId === 'all') return true;
-    if (selectedAccountId === 'unattributed') return !ev.account_id && !ev.account_email;
-    if (ev.account_id && ev.account_id === selectedAccountId) return true;
-    if (targetEmail && ev.account_email && ev.account_email.toLowerCase() === targetEmail) return true;
-    return false;
-  };
+    (selectedIsEmailForm ? selectedAccountId.toLowerCase() : '');
+  const targetEmail = !selectedIsEmailForm && rawTargetEmail && conflictingEmails.has(rawTargetEmail) ? '' : rawTargetEmail;
+  const matchesAccount = (ev: GenerationEvent): boolean =>
+    matchesUsageAccountFilter(
+      ev.account_id,
+      typeof ev.account_email === 'string' ? ev.account_email.trim().toLowerCase() : '',
+      selectedAccountId,
+      targetEmail,
+    );
   const matchesEnv = (ev: GenerationEvent): boolean =>
     selectedEnvId === 'all' || normalizeEventEnvironment(ev).id === selectedEnvId;
 

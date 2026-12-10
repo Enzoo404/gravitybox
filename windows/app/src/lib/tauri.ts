@@ -339,6 +339,17 @@ export async function pickSavePdfPath(title: string, defaultPath: string): Promi
   return result ?? null;
 }
 
+export async function pickSaveFolderPath(title: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await dialogOpen({
+    title,
+    directory: true,
+    multiple: false,
+  });
+  if (!selected) return null;
+  return Array.isArray(selected) ? (selected[0] ?? null) : selected;
+}
+
 export async function listenEvent<T>(event: string, handler: (payload: T) => void): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return () => {};
   return listen<T>(event, (e) => handler(e.payload));
