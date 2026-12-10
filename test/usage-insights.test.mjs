@@ -302,7 +302,7 @@ test('computeInsightsReport builds all 8 upgraded cards, card_groups, bilingual 
   const enReport = computeInsightsReport(events, snapshots, { range: '30d', nowMs, locale: 'en' });
   assert.equal(enReport.cards.quota_value.title, 'Quota Value');
   assert.equal(enReport.cards.dev_profile.title, 'Dev Profile');
-  assert.equal(enReport.cards.dev_profile.data.archetype_title, 'Multi-Host Engineer');
+  assert.equal(enReport.cards.dev_profile.data.archetype_title, 'Multi-Host Voyager');
 });
 
 test('dev_profile: calibrating guardrail (<15 calls or <3 days), normalized archetype scoring, midnight calendar covered_days, and orthogonal 5 axes', () => {
@@ -1399,13 +1399,17 @@ test('D04: UsageStatsManager cache locks pre-query context across maxSeq, rateRe
   try {
     let queryCount = 0;
     let releaseFirst = null;
+    let signalFirstEntered = null;
+    let firstEntered = new Promise(resolve => { signalFirstEntered = resolve; });
     let currentResultReq = 1;
     mgr.ledger = {
       queryInsights: async opts => {
         queryCount += 1;
         const snapReq = currentResultReq;
         if (queryCount === 1 && releaseFirst === null) {
-          await new Promise(resolve => { releaseFirst = resolve; });
+          const gate = new Promise(resolve => { releaseFirst = resolve; });
+          signalFirstEntered?.();
+          await gate;
         }
         const rep = computeInsightsReport([], [], { range: opts.range ?? '90d', locale: opts.locale ?? 'en' });
         rep.meta.total_requests = snapReq;
@@ -1415,7 +1419,9 @@ test('D04: UsageStatsManager cache locks pre-query context across maxSeq, rateRe
         queryCount += 1;
         const snapReq = currentResultReq;
         if (releaseFirst === null) {
-          await new Promise(resolve => { releaseFirst = resolve; });
+          const gate = new Promise(resolve => { releaseFirst = resolve; });
+          signalFirstEntered?.();
+          await gate;
         }
         return { has_data: true, year: opts.year ?? 2026, totals: { total_requests: snapReq }, locale: opts.locale ?? 'en', slides: [] };
       },
@@ -1429,7 +1435,7 @@ test('D04: UsageStatsManager cache locks pre-query context across maxSeq, rateRe
     // 1) Coalescing when context is unchanged
     const p1 = mgr.getInsightsSummary({ range: '30d', locale: 'en' });
     const pCoalesced = mgr.getInsightsSummary({ range: '30d', locale: 'en' });
-    await new Promise(r => setTimeout(r, 10));
+    await firstEntered;
     assert.equal(queryCount, 1);
 
     // Bump maxSeq while query 1 is in flight -> query 1 must NOT pollute rev=2 cache key
@@ -1461,10 +1467,11 @@ test('D04: UsageStatsManager cache locks pre-query context across maxSeq, rateRe
 
     // 3) Annual report also isolates pre-query context across revision bump
     releaseFirst = null;
+    firstEntered = new Promise(resolve => { signalFirstEntered = resolve; });
     const prevAnnualQueries = queryCount;
     currentResultReq = 10;
     const pa1 = mgr.getAnnualReport({ year: 2026, locale: 'en' });
-    await new Promise(r => setTimeout(r, 10));
+    await firstEntered;
     mgr.loadedLedgerMaxSeq += 1;
     currentResultReq = 11;
     releaseFirst();
@@ -2117,7 +2124,7 @@ test('E06: Annual Slide 4 bullet_peak_month selects highest USD month from close
       priced: false,
     }),
   ], { year: 2026, nowMs, locale: 'en' });
-  const slide4 = rep.slides.find(s => s.id === 'compute_value');
+  const slide4 = rep.slides.find(s => s.id === 'compute_alchemy');
   assert.ok(slide4);
   assert.match(slide4.bullets[0], /2026-01/);
   assert.match(slide4.bullets[0], /\$25\.00/);
@@ -2185,13 +2192,13 @@ test('E09: 04:20 call on first day preserves 23:40 previous-night continuity (in
     makeSample({ timestamp: localTs(2026, 1, 1, 4, 20) }),
   ];
   const ann = computeAnnualReport(annEvs, { year: 2026, nowMs, locale: 'en' });
-  const rhythmSlide = ann.slides.find(s => s.id === 'coding_rhythm');
+  const rhythmSlide = ann.slides.find(s => s.id === 'rhythm_and_depth');
   assert.equal(rhythmSlide?.data?.latest_night_time, '04:20');
 
   // 22:00 peak hour should map to Evening Sprinter, not Night Architect (23:00-04:59)
   const eveEvs = Array.from({ length: 6 }, (_, i) => makeSample({ timestamp: localTs(2026, 6, 1 + i, 22, 15) }));
   const ann22 = computeAnnualReport(eveEvs, { year: 2026, nowMs, locale: 'en' });
-  const rhythm22 = renderAnnualSlidePosterSvg(ann22, 'coding_rhythm', { theme: 'dark' }).svg;
+  const rhythm22 = renderAnnualSlidePosterSvg(ann22, 'rhythm_and_depth', { theme: 'dark' }).svg;
   assert.match(rhythm22, /Evening Sprinter/);
   assert.doesNotMatch(rhythm22, /Night Architect/);
 });

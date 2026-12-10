@@ -52,6 +52,8 @@ export interface InsightsPreloadedMeta {
   hasAnySshData?: boolean;
   priorActiveDates?: Iterable<string>;
   preWindowPromptSessionKeys?: Iterable<string>;
+  /** When true and preWindowPromptSessionKeys is a Set, InsightsAccumulator takes ownership without cloning. */
+  takePreWindowSessionKeysOwnership?: boolean;
   accountIdentityPairs?: Iterable<readonly [string, string]>;
   accountIdentityPairsComplete?: boolean;
   quotaSnapshotCounts?: {
@@ -64,6 +66,7 @@ export interface InsightsPreloadedMeta {
 
 export interface InsightEventSample {
   timestamp: number;
+  timestamp_kind?: 'start' | 'end';
   account_id: string;
   account_email_lower: string;
   env_kind: 'local' | 'ssh';
@@ -77,6 +80,9 @@ export interface InsightEventSample {
   total_tokens: number;
   streaming_duration_seconds: number | null;
   ttft_seconds: number | null;
+  turn_index?: number | null;
+  turn_active_seconds?: number | null;
+  turn_tool_calls?: number | null;
   source_id: string;
   db_file: string;
   usd: number;
@@ -609,6 +615,17 @@ export interface SessionDepthTopSession {
   env_kind: 'local' | 'ssh';
 }
 
+export interface SessionDepthTopTask {
+  duration_sec: number;
+  llm_steps: number;
+  tool_calls: number;
+  tokens: number;
+  usd: number;
+  date: string;
+  top_model: string;
+  env_kind: 'local' | 'ssh';
+}
+
 export interface SessionDepthCardData {
   total_sessions: number;
   avg_turns_per_session: number;
@@ -620,6 +637,9 @@ export interface SessionDepthCardData {
   session_id_coverage_pct: number;
   longest_session: SessionDepthTopSession | null;
   top_sessions: SessionDepthTopSession[];
+  longest_task?: SessionDepthTopTask | null;
+  top_tasks?: SessionDepthTopTask[];
+  tracked_task_count?: number;
   distribution: SessionDepthBucket[];
   by_model: SessionDepthModelEntry[];
   environment_share: {
@@ -1402,6 +1422,18 @@ function formatCompactTokens(tokens: number): string {
   return String(Math.round(tokens));
 }
 
+export function formatTaskDurationCompact(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '—';
+  if (seconds < 1) return '<1s';
+  const rounded = Math.round(seconds);
+  if (rounded < 60) return `${rounded}s`;
+  const hours = Math.floor(rounded / 3600);
+  const mins = Math.floor((rounded % 3600) / 60);
+  const secs = rounded % 60;
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+}
+
 function formatUsd(usd: number): string {
   if (!Number.isFinite(usd) || usd === 0) return '$0.00';
   const sign = usd < 0 ? '-' : '';
@@ -1787,6 +1819,18 @@ interface InternalSessionEvent {
   cacheWriteTokens: number;
 }
 
+interface InternalTurnTask {
+  turnIndex: number;
+  activeSec: number;
+  fallbackModelSec: number;
+  llmSteps: number;
+  toolCalls: number;
+  tokens: number;
+  usd: number;
+  lastTs: number;
+  modelTokens: Map<string, number>;
+}
+
 interface InternalSession {
   key: string;
   accountId: string;
@@ -1803,6 +1847,7 @@ interface InternalSession {
   envKind: 'local' | 'ssh';
   isWeekend: boolean;
   modelTokens: Map<string, number>;
+  turnTasks?: Map<number, InternalTurnTask>;
   events: InternalSessionEvent[];
   eventsTruncated: boolean;
 }
@@ -1956,7 +2001,7 @@ export class InsightsAccumulator {
 
   // Sessions & multi-host footprint
   private readonly sessions = new Map<string, InternalSession>();
-  private readonly preWindowPromptSessionKeys = new Set<string>();
+  private readonly preWindowPromptSessionKeys: Set<string>;
   private totalStoredSessionEvents = 0;
   private readonly streamOrderedBySessionGroup: boolean = false;
   private currentSessionGroupKey: string | null = null;
@@ -2001,6 +2046,8 @@ export class InsightsAccumulator {
     turnsHist: Map<number, number>;
   }>();
   private readonly topSessionCandidates: Array<SessionDepthTopSession & { _sortKey: string }> = [];
+  private readonly topTaskCandidates: Array<SessionDepthTopTask & { _sortKey: string }> = [];
+  private trackedTasksCount = 0;
   private readonly emailToAccountIds = new Map<string, Set<string>>();
   private untrackedSessionRequests = 0;
   private localTokens = 0;
@@ -2022,6 +2069,7 @@ export class InsightsAccumulator {
   private readonly incompleteMatchers: ActiveCycleMatcher[] = [];
   private readonly deferredQuotaEvents: Array<{
     timestamp: number;
+    timestamp_kind?: 'start' | 'end';
     model: string;
     account_id: string;
     account_email_lower: string;
@@ -2078,9 +2126,17 @@ export class InsightsAccumulator {
         if (d) this.allFilteredDates.add(d);
       }
     }
-    if (preloadedMeta?.preWindowPromptSessionKeys) {
-      for (const sk of preloadedMeta.preWindowPromptSessionKeys) {
-        if (sk) this.preWindowPromptSessionKeys.add(sk);
+    if (
+      preloadedMeta?.takePreWindowSessionKeysOwnership &&
+      preloadedMeta.preWindowPromptSessionKeys instanceof Set
+    ) {
+      this.preWindowPromptSessionKeys = preloadedMeta.preWindowPromptSessionKeys;
+    } else {
+      this.preWindowPromptSessionKeys = new Set<string>();
+      if (preloadedMeta?.preWindowPromptSessionKeys) {
+        for (const sk of preloadedMeta.preWindowPromptSessionKeys) {
+          if (sk) this.preWindowPromptSessionKeys.add(sk);
+        }
       }
     }
     if (preloadedMeta?.accountIdentityPairs) {
@@ -2332,6 +2388,7 @@ export class InsightsAccumulator {
 
   private attributeEventToQuotaMatchers(ev: {
     timestamp: number;
+    timestamp_kind?: 'start' | 'end';
     model: string;
     account_id: string;
     account_email_lower: string;
@@ -2349,9 +2406,16 @@ export class InsightsAccumulator {
     const emailCandidates = resolved.canonicalEmail ? this.matchersByEmail.get(resolved.canonicalEmail) : undefined;
     const idCandidates = resolved.canonicalId ? this.matchersByAccountId.get(resolved.canonicalId) : undefined;
     const seenMatchers = emailCandidates && idCandidates ? new Set<ActiveCycleMatcher>() : null;
-    const reqStartSec = typeof ev.streaming_duration_seconds === 'number' && Number.isFinite(ev.streaming_duration_seconds) && ev.streaming_duration_seconds > 0
-      ? ev.timestamp - Math.min(ev.streaming_duration_seconds, 120)
-      : ev.timestamp;
+    // P0-08: Both local scanner (`ChatStartMetadata.started_at`) and SSH (`chatStartMetadata.createdAt/startTime`)
+    // record request START timestamps by default. Only subtract streaming duration when the timestamp is proven
+    // to come from an end-time fallback (`timestamp_kind === 'end'`).
+    const reqStartSec =
+      ev.timestamp_kind === 'end' &&
+      typeof ev.streaming_duration_seconds === 'number' &&
+      Number.isFinite(ev.streaming_duration_seconds) &&
+      ev.streaming_duration_seconds > 0
+        ? ev.timestamp - Math.min(ev.streaming_duration_seconds, 120)
+        : ev.timestamp;
     type CandidateChoice = {
       matcher: ActiveCycleMatcher;
       strictInWindow: boolean;
@@ -2530,6 +2594,7 @@ export class InsightsAccumulator {
     ) {
       const quotaPayload = {
         timestamp: ev.timestamp,
+        ...(ev.timestamp_kind ? { timestamp_kind: ev.timestamp_kind } : {}),
         model: ev.model,
         account_id: ev.account_id,
         account_email_lower: ev.account_email_lower,
@@ -2967,6 +3032,49 @@ export class InsightsAccumulator {
       }
       if (ev.timestamp > sess.lastTs) sess.lastTs = ev.timestamp;
       sess.modelTokens.set(baseModel, (sess.modelTokens.get(baseModel) ?? 0) + ev.total_tokens);
+      if (typeof ev.turn_index === 'number' && Number.isSafeInteger(ev.turn_index) && ev.turn_index > 0) {
+        if (!sess.turnTasks) sess.turnTasks = new Map();
+        let tt = sess.turnTasks.get(ev.turn_index);
+        if (!tt) {
+          tt = {
+            turnIndex: ev.turn_index,
+            activeSec: 0,
+            fallbackModelSec: 0,
+            llmSteps: 0,
+            toolCalls: 0,
+            tokens: 0,
+            usd: 0,
+            lastTs: ev.timestamp,
+            modelTokens: new Map(),
+          };
+          sess.turnTasks.set(ev.turn_index, tt);
+        }
+        tt.llmSteps += 1;
+        tt.tokens += ev.total_tokens;
+        if (ev.priced) tt.usd += ev.usd;
+        if (ev.timestamp > tt.lastTs) tt.lastTs = ev.timestamp;
+        tt.modelTokens.set(baseModel, (tt.modelTokens.get(baseModel) ?? 0) + ev.total_tokens);
+        if (
+          typeof ev.turn_active_seconds === 'number' &&
+          Number.isFinite(ev.turn_active_seconds) &&
+          ev.turn_active_seconds > tt.activeSec &&
+          ev.turn_active_seconds <= 86400
+        ) {
+          tt.activeSec = ev.turn_active_seconds;
+        }
+        if (
+          typeof ev.turn_tool_calls === 'number' &&
+          Number.isSafeInteger(ev.turn_tool_calls) &&
+          ev.turn_tool_calls > tt.toolCalls
+        ) {
+          tt.toolCalls = ev.turn_tool_calls;
+        }
+        const evTtft = typeof ev.ttft_seconds === 'number' && Number.isFinite(ev.ttft_seconds) && ev.ttft_seconds > 0 && ev.ttft_seconds <= MAX_VALID_TTFT_SECONDS ? ev.ttft_seconds : 0;
+        const evStream = typeof ev.streaming_duration_seconds === 'number' && Number.isFinite(ev.streaming_duration_seconds) && ev.streaming_duration_seconds > 0 && ev.streaming_duration_seconds <= 86400 ? ev.streaming_duration_seconds : 0;
+        if (evTtft + evStream > 0) {
+          tt.fallbackModelSec = Math.min(86400, tt.fallbackModelSec + evTtft + evStream);
+        }
+      }
       if (!sess.eventsTruncated) {
         if (sess.events.length < MAX_STORED_EVENTS_PER_SESSION) {
           // D13: Unify non-negative safe-integer generation_index check with event_index projection
@@ -3188,6 +3296,59 @@ export class InsightsAccumulator {
       if (this.topSessionCandidates.length > 3) {
         this.topSessionCandidates.length = 3;
       }
+    }
+
+    // Reduce single-turn tasks into O(1) Top-5 candidates (sorted by HUD-parity active duration)
+    if (sess.turnTasks && sess.turnTasks.size > 0) {
+      for (const tt of sess.turnTasks.values()) {
+        const effectiveSec = round1(tt.activeSec > 0 ? tt.activeSec : tt.fallbackModelSec);
+        if (!Number.isFinite(effectiveSec) || effectiveSec <= 0) continue;
+        this.trackedTasksCount += 1;
+        const sortKey = `${sess.key}#t${tt.turnIndex}`;
+        const shouldConsiderTask =
+          this.topTaskCandidates.length < 5 ||
+          (() => {
+            const worst = this.topTaskCandidates[this.topTaskCandidates.length - 1]!;
+            return (
+              effectiveSec > worst.duration_sec ||
+              (effectiveSec === worst.duration_sec && tt.tokens > worst.tokens) ||
+              (effectiveSec === worst.duration_sec && tt.tokens === worst.tokens && tt.llmSteps > worst.llm_steps) ||
+              (effectiveSec === worst.duration_sec && tt.tokens === worst.tokens && tt.llmSteps === worst.llm_steps && sortKey.localeCompare(worst._sortKey) < 0)
+            );
+          })();
+        if (shouldConsiderTask) {
+          let taskModel = '';
+          let taskModelTok = -1;
+          for (const [m, tok] of tt.modelTokens.entries()) {
+            if (tok > taskModelTok || (tok === taskModelTok && (taskModel === '' || m.localeCompare(taskModel) < 0))) {
+              taskModelTok = tok;
+              taskModel = m;
+            }
+          }
+          this.topTaskCandidates.push({
+            _sortKey: sortKey,
+            duration_sec: effectiveSec,
+            llm_steps: tt.llmSteps,
+            tool_calls: tt.toolCalls,
+            tokens: tt.tokens,
+            usd: round2(tt.usd),
+            date: formatLocalDate(new Date(tt.lastTs * 1000)),
+            top_model: taskModel ? resolveDisplayModelName(taskModel) : '',
+            env_kind: sess.envKind,
+          });
+          this.topTaskCandidates.sort(
+            (a, b) =>
+              b.duration_sec - a.duration_sec ||
+              b.tokens - a.tokens ||
+              b.llm_steps - a.llm_steps ||
+              a._sortKey.localeCompare(b._sortKey)
+          );
+          if (this.topTaskCandidates.length > 5) {
+            this.topTaskCandidates.length = 5;
+          }
+        }
+      }
+      sess.turnTasks.clear();
     }
 
     if (sess.modelTokens.size >= 2) {
@@ -6014,6 +6175,8 @@ export class InsightsAccumulator {
 
     const topSessions: SessionDepthTopSession[] = this.topSessionCandidates.map(({ _sortKey: _k, ...rest }) => rest);
     const longest = topSessions[0] ?? null;
+    const topTasks: SessionDepthTopTask[] = this.topTaskCandidates.map(({ _sortKey: _k, ...rest }) => rest);
+    const longestTask = topTasks[0] ?? null;
 
     const avgTurns = totalSessions > 0 ? round1(trackedRequests / totalSessions) : 0;
     const medianTurns = totalSessions > 0 ? round1(quantileFromHistogram(this.allTurnsHist, 0.5) ?? 0) : 0;
@@ -6175,39 +6338,71 @@ export class InsightsAccumulator {
         ? this.t('insights.session_depth.badge_median', { median: medianTurns })
         : this.t('insights.common.no_data_short');
 
-    const metrics: InsightMetricPill[] = [
-      {
-        id: 'longest_session',
-        label: this.t('insights.session_depth.metric.longest.label'),
-        value: longest ? this.t('insights.session_depth.steps_short', { count: longest.turns }) : '—',
-        detail: longest
-          ? `${longest.date.slice(5)} · ${formatCompactTokens(longest.tokens)}${longest.top_model ? ` · ${buildShortModelName(longest.top_model)}` : ''}`
-          : '—',
-      },
-      {
-        id: 'deep_threads',
-        label: this.t('insights.session_depth.metric.deep.label'),
-        value: totalSessions > 0 ? `${deepPlusLongPct}%` : '—',
-        detail: totalSessions > 0
-          ? this.t('insights.session_depth.metric.deep.detail', { tokPct: deepPlusLongTokPct })
-          : '—',
-      },
-      showSsh
-        ? {
-            id: 'env_split',
-            label: this.t('insights.session_depth.metric.env.label'),
-            value: `${sshSharePct}%`,
-            detail: this.t('insights.session_depth.metric.env.detail', { hosts: Math.max(1, this.sshHostIds.size) }),
-          }
-        : {
-            id: 'total_sessions',
-            label: this.t('insights.session_depth.metric.total.label'),
-            value: totalSessions > 0 ? totalSessions.toLocaleString('en-US') : '—',
-            detail: totalSessions > 0
-              ? this.t('insights.session_depth.metric.total.detail', { tokens: formatCompactTokens(avgTokens) })
+    const metrics: InsightMetricPill[] = longestTask
+      ? [
+          {
+            id: 'longest_task',
+            label: this.t('insights.session_depth.metric.longest_task.label'),
+            value: formatTaskDurationCompact(longestTask.duration_sec),
+            detail: `${longestTask.date.slice(5)} · ${this.t('insights.session_depth.steps_short', { count: longestTask.llm_steps })}${longestTask.top_model ? ` · ${buildShortModelName(longestTask.top_model)}` : ''}`,
+          },
+          {
+            id: 'longest_session',
+            label: this.t('insights.session_depth.metric.longest.label'),
+            value: longest ? this.t('insights.session_depth.steps_short', { count: longest.turns }) : '—',
+            detail: longest
+              ? `${longest.date.slice(5)} · ${formatCompactTokens(longest.tokens)}${longest.top_model ? ` · ${buildShortModelName(longest.top_model)}` : ''}`
               : '—',
           },
-    ];
+          showSsh
+            ? {
+                id: 'env_split',
+                label: this.t('insights.session_depth.metric.env.label'),
+                value: `${sshSharePct}%`,
+                detail: this.t('insights.session_depth.metric.env.detail', { hosts: Math.max(1, this.sshHostIds.size) }),
+              }
+            : {
+                id: 'deep_threads',
+                label: this.t('insights.session_depth.metric.deep.label'),
+                value: totalSessions > 0 ? `${deepPlusLongPct}%` : '—',
+                detail: totalSessions > 0
+                  ? this.t('insights.session_depth.metric.deep.detail', { tokPct: deepPlusLongTokPct })
+                  : '—',
+              },
+        ]
+      : [
+          {
+            id: 'longest_session',
+            label: this.t('insights.session_depth.metric.longest.label'),
+            value: longest ? this.t('insights.session_depth.steps_short', { count: longest.turns }) : '—',
+            detail: longest
+              ? `${longest.date.slice(5)} · ${formatCompactTokens(longest.tokens)}${longest.top_model ? ` · ${buildShortModelName(longest.top_model)}` : ''}`
+              : '—',
+          },
+          {
+            id: 'deep_threads',
+            label: this.t('insights.session_depth.metric.deep.label'),
+            value: totalSessions > 0 ? `${deepPlusLongPct}%` : '—',
+            detail: totalSessions > 0
+              ? this.t('insights.session_depth.metric.deep.detail', { tokPct: deepPlusLongTokPct })
+              : '—',
+          },
+          showSsh
+            ? {
+                id: 'env_split',
+                label: this.t('insights.session_depth.metric.env.label'),
+                value: `${sshSharePct}%`,
+                detail: this.t('insights.session_depth.metric.env.detail', { hosts: Math.max(1, this.sshHostIds.size) }),
+              }
+            : {
+                id: 'total_sessions',
+                label: this.t('insights.session_depth.metric.total.label'),
+                value: totalSessions > 0 ? totalSessions.toLocaleString('en-US') : '—',
+                detail: totalSessions > 0
+                  ? this.t('insights.session_depth.metric.total.detail', { tokens: formatCompactTokens(avgTokens) })
+                  : '—',
+              },
+        ];
 
     const insights: InsightTakeaway[] = [];
     if (narrative[0]) {
@@ -6244,6 +6439,20 @@ export class InsightsAccumulator {
         p50: Math.round(deepestModel.median_turns),
         p90: Math.round(deepestModel.p90_turns),
       });
+    }
+    if (longestTask) {
+      subTakeaways.longest_tasks = longestTask.tool_calls > 0
+        ? this.t('insights.session_depth.sub_takeaway.longest_tasks', {
+            duration: formatTaskDurationCompact(longestTask.duration_sec),
+            steps: longestTask.llm_steps,
+            tools: longestTask.tool_calls,
+            tokens: formatCompactTokens(longestTask.tokens),
+          })
+        : this.t('insights.session_depth.sub_takeaway.longest_tasks_no_tools', {
+            duration: formatTaskDurationCompact(longestTask.duration_sec),
+            steps: longestTask.llm_steps,
+            tokens: formatCompactTokens(longestTask.tokens),
+          });
     }
 
     return {
@@ -6287,6 +6496,9 @@ export class InsightsAccumulator {
         session_id_coverage_pct: sessionIdCoveragePct,
         longest_session: longest,
         top_sessions: topSessions,
+        longest_task: longestTask,
+        top_tasks: topTasks,
+        tracked_task_count: this.trackedTasksCount,
         distribution,
         by_model: byModel,
         environment_share: {
@@ -6577,7 +6789,14 @@ export class InsightsAccumulator {
         id: 'longest_session',
         label: this.t('insights.highlight.longest_session'),
         value: ctx.sessions.longest_session ? `${ctx.sessions.longest_session.turns}` : '—',
-        detail: ctx.sessions.longest_session ? formatCompactTokens(ctx.sessions.longest_session.tokens) : '—',
+        detail: ctx.sessions.longest_session
+          ? (ctx.sessions.longest_task
+              ? this.t('insights.highlight.longest_session_with_task', {
+                  tokens: formatCompactTokens(ctx.sessions.longest_session.tokens),
+                  taskDuration: formatTaskDurationCompact(ctx.sessions.longest_task.duration_sec),
+                })
+              : formatCompactTokens(ctx.sessions.longest_session.tokens))
+          : '—',
       },
       {
         id: 'code_scale',

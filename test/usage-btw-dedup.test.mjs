@@ -66,9 +66,9 @@ async function withFixture(t, fn) {
   return fn({ root, stateDir, geminiDir, convDir });
 }
 
-test('USAGE_PROJECTION_VERSION bumped to 5 invalidates v2/v3/v4 fileCache entries', () => {
-  assert.equal(USAGE_PROJECTION_VERSION, 5);
-  for (const oldVer of [2, 3, 4]) {
+test('USAGE_PROJECTION_VERSION bumped to 7 invalidates older fileCache entries', () => {
+  assert.equal(USAGE_PROJECTION_VERSION, 7);
+  for (const oldVer of [2, 3, 4, 5, 6]) {
     assert.equal(
       isFileCacheEntryReusable({
         hasError: false,
@@ -84,7 +84,7 @@ test('USAGE_PROJECTION_VERSION bumped to 5 invalidates v2/v3/v4 fileCache entrie
       hasError: false,
       skippedLargeRecords: 0,
       size: 4096,
-      projectionVersion: 5,
+      projectionVersion: USAGE_PROJECTION_VERSION,
     }),
     true
   );

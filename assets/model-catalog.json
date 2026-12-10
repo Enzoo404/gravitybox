@@ -7,6 +7,7 @@
     "gemini-3.6-flash-tiered": "gemini-3.6-flash-tiered",
     "gemini-3.6-flash-exp-a": "gemini-3.6-flash-exp-a",
     "gemini-3.1-pro": "Gemini 3.1 Pro",
+    "gemini-3-pro": "Gemini 3 Pro",
     "gemini-3-flash": "Gemini 3 Flash",
     "gemini-3-flash-a": "gemini-3-flash-a",
     "gemini-pro-default": "Gemini Pro",
@@ -902,6 +903,31 @@
         "conditionsEn": "Historical benchmark; excludes regional, long-context, or cache-write surcharges; verify against official source"
       }
     },
+    "gemini-3-pro": {
+      "model": "gemini-3-pro",
+      "input": 2,
+      "output": 12,
+      "cached": 0.2,
+      "contextTiers": [
+        {
+          "thresholdTokens": 200000,
+          "input": 4,
+          "output": 18,
+          "cached": 0.4
+        }
+      ],
+      "provenance": {
+        "sourceUrl": "https://cloud.google.com/model-garden/pricing?hl=en",
+        "platform": "Google Cloud 标准 Global API",
+        "conditions": "Google Cloud 官方 Gemini 3 Pro 历史标准文本基准 (<=200k Tokens)",
+        "checkedAt": "2026-12-10",
+        "validFrom": null,
+        "validUntil": null,
+        "verification": "historical",
+        "platformEn": "Google Cloud Standard Global API",
+        "conditionsEn": "Google Cloud official Gemini 3 Pro historical standard text benchmark (<=200k tokens)"
+      }
+    },
     "gemini-3.1-pro": {
       "model": "gemini-3.1-pro",
       "input": 2,
@@ -1473,6 +1499,7 @@
     "gemini-3.8-flash",
     "gemini-3.8-pro",
     "gemini-3.1-pro",
+    "gemini-3-pro",
     "gemini-2.5-pro",
     "gemini-2.5-flash",
     "gemini-4-argon",
@@ -1491,8 +1518,8 @@
     "gemini-2.5-flash-lite",
     "gemini-3.5-flash-lite"
   ],
-  "pricingVersion": "2026-12-01-r1",
-  "pricingUpdatedAt": "2026-12-01T06:50:00Z",
+  "pricingVersion": "2026-12-10-r1",
+  "pricingUpdatedAt": "2026-12-10T06:30:00Z",
   "capacities": {
     "gemini-3.8-flash": 200000,
     "gemini-3.8-flash-n": 200000,
@@ -1512,6 +1539,7 @@
     "gemini-pro-default": 200000,
     "gemini-3.8-pro": 200000,
     "gemini-3.1-pro": 200000,
+    "gemini-3-pro": 200000,
     "gemini-2.5-pro": 200000,
     "gemini-2.5-flash": 200000,
     "gemini-4-argon": 200000,

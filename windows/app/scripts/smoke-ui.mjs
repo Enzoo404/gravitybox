@@ -1335,23 +1335,21 @@ export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 
               has_data: true,
               available_years: [2026, 2025],
               slides: [
-                { id: 'cover', eyebrow: '01 / 08', title: isEn ? 'Your 2026' : '你的 2026', headline_value: '128.0M', headline_unit: 'Tokens', caption: '2026-09-10 – ' + todayIso, bullets: [isEn ? '1,480 calls' : '1,480 次调用'], data: {} },
-                { id: 'model_mix', eyebrow: '02 / 08', title: isEn ? 'Model Mix' : '主力模型', headline_value: 'Claude Opus', headline_unit: '54%', caption: isEn ? 'Model share' : '模型占比', bullets: [], data: { top_models: [{ display_name: 'Claude Opus', share_pct: 54 }, { display_name: 'Gemini Pro', share_pct: 31 }] } },
-                { id: 'monthly_models', eyebrow: '03 / 08', title: isEn ? 'Monthly Top Models' : '每月主力演变', headline_value: 'Claude Opus', headline_unit: '3M', caption: isEn ? 'Monthly evolution' : '月度主力演变', bullets: [], data: { months: [{ month: '2026-10', display_name: 'Gemini Pro', share_pct: 52, month_tokens: 40_000_000, intensity_pct: 80 }, { month: '2026-11', display_name: 'Claude Opus', share_pct: 60, month_tokens: 50_000_000, intensity_pct: 100 }] } },
-                { id: 'compute_value', eyebrow: '04 / 08', title: isEn ? 'Compute & Cache' : '算力与缓存', headline_value: '$410.25', headline_unit: '82.4%', caption: isEn ? 'Monthly spend & cache savings' : '月度算力与缓存节省', bullets: [], data: { monthly: [{ month: '2026-10', usd: 120, cache_saved_usd: 220 }, { month: '2026-11', usd: 180, cache_saved_usd: 340 }, { month: '2026-12', usd: 110.25, cache_saved_usd: 195 }] } },
-                { id: 'coding_rhythm', eyebrow: '05 / 08', title: isEn ? 'Coding Rhythm' : '编码节律', headline_value: '22:00', headline_unit: isEn ? '14d max streak' : '最长连击 14 天', caption: isEn ? 'Hourly activity' : '24 小时分布', bullets: [], data: { hourly_requests: [0,0,0,0,0,0,0,2,5,12,18,16,10,14,20,22,19,15,12,18,28,34,42,21] } },
-                { id: 'session_depth', eyebrow: '06 / 08', title: isEn ? 'Session Depth' : '深潜战役', headline_value: '96', headline_unit: isEn ? 'steps' : '步', caption: isEn ? 'Deep threads & footprint' : '深潜长谈与多端足迹', bullets: [], data: {} },
-                { id: 'milestones', eyebrow: '07 / 08', title: isEn ? 'Milestones' : '里程碑勋章', headline_value: '4', headline_unit: isEn ? 'Unlocked' : '枚已解锁', caption: isEn ? 'Local milestones unlocked' : '已解锁本地里程碑', bullets: [], data: { count: 4, milestones: [] } },
-                { id: 'dev_profile', eyebrow: '08 / 08', title: isEn ? 'Developer Passport' : '年度开发护照', headline_value: isEn ? 'Night Architect' : '深夜架构师', headline_unit: '2026', caption: 'GravityBox', bullets: [], data: { traits: isEn ? ['Night Owl', 'Cache Master'] : ['夜航选手', '缓存达人'] } },
+                { id: 'cover', eyebrow: '01 / 06', title: isEn ? 'Your 2026' : '你的 2026', headline_value: '128.0M', headline_unit: 'Tokens', caption: '2026-09-10 – ' + todayIso, bullets: [isEn ? '1,480 calls' : '1,480 次调用'], data: {} },
+                { id: 'model_journey', eyebrow: '02 / 06', title: isEn ? 'Your Core Engine & Stack' : '最默契的主力与演进', headline_value: 'Claude Opus', headline_unit: '54%', caption: isEn ? 'Model share & evolution' : '本命引擎与时代演变', bullets: [], data: { top_models: [{ display_name: 'Claude Opus', share_pct: 54 }, { display_name: 'Gemini Pro', share_pct: 31 }], months: [{ month: '2026-10', display_name: 'Gemini Pro', share_pct: 52, month_tokens: 40_000_000, intensity_pct: 80 }, { month: '2026-11', display_name: 'Claude Opus', share_pct: 60, month_tokens: 50_000_000, intensity_pct: 100 }] } },
+                { id: 'compute_alchemy', eyebrow: '03 / 06', title: isEn ? 'The Compound Power of Cache' : '上下文复用的复利奇迹', headline_value: '$410.25', headline_unit: '82.4%', caption: isEn ? 'Monthly spend & cache savings' : '月度算力与缓存节省', bullets: [], data: { monthly: [{ month: '2026-10', usd: 120, cache_saved_usd: 220 }, { month: '2026-11', usd: 180, cache_saved_usd: 340 }, { month: '2026-12', usd: 110.25, cache_saved_usd: 195 }] } },
+                { id: 'rhythm_and_depth', eyebrow: '04 / 06', title: isEn ? 'When Flow Runs Deep' : '心流节律与最深一役', headline_value: '22:00', headline_unit: isEn ? '96 steps' : '96 步', caption: isEn ? 'Hourly activity & deep threads' : '24 小时生物钟与深潜战役', bullets: [], data: { hourly_requests: [0,0,0,0,0,0,0,2,5,12,18,16,10,14,20,22,19,15,12,18,28,34,42,21] } },
+                { id: 'memorable_moments', eyebrow: '05 / 06', title: isEn ? 'Timestamps Worth Keeping' : '值得铭记的时间坐标', headline_value: '2026-10-18', headline_unit: '130.3M', caption: isEn ? 'Three real moments' : '三帧真实瞬间', bullets: [], data: {} },
+                { id: 'dev_profile', eyebrow: '06 / 06', title: isEn ? 'Developer Passport' : '年度开发者档案', headline_value: isEn ? 'Midnight Architect' : '午夜星轨建筑师', headline_unit: '2026', caption: 'GravityBox', bullets: [], data: { traits: isEn ? ['Night Owl', 'Cache Master'] : ['夜航选手', '缓存达人'] } },
               ],
             },
           };
         }
         case 'insights_poster_svg': {
-          const isTall = payload.aspect === '9:16';
+          const isTall = payload.aspect !== '3:4';
           const h = isTall ? 1920 : 1440;
           const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="' + h + '" viewBox="0 0 1080 ' + h + '"><rect width="1080" height="' + h + '" fill="#0D1117"/><text x="64" y="120" fill="#F0F6FC" font-size="48">GravityBox</text></svg>';
-          const pages = Array.from({ length: 8 }, () => ({ width: 1080, height: h, svg }));
+          const pages = Array.from({ length: 6 }, () => ({ width: 1080, height: h, svg }));
           return { ok: true, width: 1080, height: h, svg, pages, suggestedFilename: 'GravityBox-Replay-2026.png' };
         }
         case 'maintenance_scan':
@@ -2463,16 +2461,20 @@ async function runSmoke({ screenshotDir = null } = {}) {
       assert.equal(noRedundantChrome, true, '年度回顾精简顶栏不应包含文字箭头、页码计数器或遮挡底栏的末页悬浮条');
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-slide-index') === '1'`), 5000, 'annual report stepped to slide 1');
-      // Open simplified Edit popover (theme + explicit-apply nickname ONLY; no aspect/QR/hide-USD toggles), verify Apply button & layered Esc
+      // Open Edit popover (Theme + Language + Aspect 9:16/3:4 + Hide Cost Switch + Apply Nickname) & layered Esc
       await main.evaluate(`document.querySelector('[data-testid="annual-style-btn"]')?.click()`);
       await waitUntil(async () => main.evaluate(`Boolean(document.querySelector('[data-testid="annual-style-popover"]'))`), 5000, 'annual style popover opened');
-      const noLegacyToggles = await main.evaluate(`!document.querySelector('[data-testid="annual-aspect-9-16"]') && !document.querySelector('[data-testid="annual-style-popover"] input[type="checkbox"]') && Boolean(document.querySelector('[data-testid="annual-nickname-apply"]'))`);
-      assert.equal(noLegacyToggles, true, '精简编辑弹窗不应包含比例选择或二维码/脱敏开关，且需包含署名应用按钮');
+      const hasV5Controls = await main.evaluate(`Boolean(document.querySelector('[data-testid="annual-aspect-9-16"]')) && Boolean(document.querySelector('[data-testid="annual-aspect-3-4"]')) && Boolean(document.querySelector('[data-testid="annual-hide-cost-switch"]')) && Boolean(document.querySelector('[data-testid="annual-nickname-apply"]'))`);
+      assert.equal(hasV5Controls, true, '5.0 编辑弹窗应包含 9:16/3:4 画幅切换、隐藏等效金额开关与署名应用按钮');
+      await main.evaluate(`document.querySelector('[data-testid="annual-aspect-3-4"]')?.click()`);
+      await waitUntil(async () => main.evaluate(`document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-poster-aspect') === '3:4'`), 5000, 'switched annual preview to 3:4');
+      await main.evaluate(`document.querySelector('[data-testid="annual-aspect-9-16"]')?.click()`);
+      await waitUntil(async () => main.evaluate(`document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-poster-aspect') === '9:16'`), 5000, 'switched annual preview back to 9:16');
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`!document.querySelector('[data-testid="annual-style-popover"]') && Boolean(document.getElementById('gb-annual-report-title'))`), 5000, 'layered Escape closed popover only');
-      // Verify unified Share menu (Copy Image / Save Current PNG / Batch Save All 8 PNGs / Full Scroll PNG / Full Report PDF / Copy Share Caption)
+      // Verify unified Share menu (Copy Image / Save Current PNG / Batch Save All 6 PNGs / Full Scroll PNG / Full Report PDF / Copy Share Caption)
       await main.evaluate(`document.querySelector('[data-testid="annual-export-btn"]')?.click()`);
-      await waitUntil(async () => main.evaluate(`document.querySelectorAll('[role="menuitem"]').length === 6 && Boolean(document.querySelector('[data-testid="annual-export-all-pngs"]')) && Boolean(document.querySelector('[data-testid="annual-copy-image-item"]'))`), 5000, 'annual share menu has 6 items including batch export all 8 PNGs and copy image');
+      await waitUntil(async () => main.evaluate(`document.querySelectorAll('[role="menuitem"]').length === 6 && Boolean(document.querySelector('[data-testid="annual-export-all-pngs"]')) && Boolean(document.querySelector('[data-testid="annual-copy-image-item"]'))`), 5000, 'annual share menu has 6 items including batch export all 6 PNGs and copy image');
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await assertViewHealthy(main, '年度回顾纵向画廊', mainErrors);
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);

@@ -741,7 +741,8 @@ fn compute_annual_window_logical_size(screen_logical_h: f64) -> (f64, f64) {
     // Top bar (42) + progress bar (14) + bottom inset (14) = 70px chrome overhead
     let poster_h = (target_h - 70.0).max(560.0);
     let poster_w = (poster_h * (9.0 / 16.0)).floor();
-    let target_w = (poster_w + 28.0).max(380.0);
+    // Reserve outer left/right nav gutters (34px + 8px gap each side) + 14px window padding so arrows never cover poster text
+    let target_w = (poster_w + 112.0).max(464.0);
     (target_w, target_h)
 }
 

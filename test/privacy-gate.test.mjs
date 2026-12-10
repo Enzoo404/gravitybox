@@ -258,7 +258,12 @@ test('隐私门禁扫描器：拦截硬编码 SSH CSRF / 长 Bearer 凭据，放
 
 test('SSH RPC 源码静态隐私契约：仅页内消耗会话 CSRF 令牌，严格白名单投影不转发提示词与消息体', async () => {
   const rpcSource = await readFile(join(repoRoot, 'src/ssh-remote-rpc.ts'), 'utf8');
-  assert.ok(rpcSource.includes(`localStorage.getItem('${'agy_session_csrf' + '_token'}')`));
+  const protoSource = await readFile(join(repoRoot, 'src/upstream/ls-protocol.ts'), 'utf8');
+  assert.ok(
+    rpcSource.includes(`localStorage.getItem('${'agy_session_csrf' + '_token'}')`) ||
+    (rpcSource.includes('localStorage.getItem(${JSON.stringify(LS_SESSION_CSRF_STORAGE_KEY)})') &&
+      protoSource.includes(`LS_SESSION_CSRF_STORAGE_KEY = '${'agy_session_csrf' + '_token'}'`))
+  );
   assert.ok(rpcSource.includes('includeMessages: false'));
   assert.equal(/\b(?:token|csrfToken)\s*:/m.test(rpcSource), false);
   assert.equal(/return\s+\{[^}]*\btoken\b/m.test(rpcSource), false);

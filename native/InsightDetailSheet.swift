@@ -2790,14 +2790,17 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
             }
         case "session_depth":
             let byModel = data["by_model"] as? [[String: Any]] ?? []
+            let topTasks = data["top_tasks"] as? [[String: Any]] ?? []
+            var labels: [String] = [
+                L10n.t("insights.ui.sub.depth_distribution", fallback: "步数分布")
+            ]
             if !byModel.isEmpty {
-                subLabels = [
-                    L10n.t("insights.ui.sub.depth_distribution", fallback: "步数分布"),
-                    L10n.t("insights.ui.sub.depth_by_model", fallback: "按模型深潜")
-                ]
-            } else {
-                subLabels = nil
+                labels.append(L10n.t("insights.ui.sub.depth_by_model", fallback: "按模型深潜"))
             }
+            if !topTasks.isEmpty {
+                labels.append(L10n.t("insights.ui.sub.longest_tasks", fallback: "最长任务"))
+            }
+            subLabels = labels.count >= 2 ? labels : nil
         case "token_velocity":
             subLabels = [
                 L10n.t("insights.ui.sub.model_speed", fallback: "模型测速"),
@@ -3366,7 +3369,13 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         case "coding_rhythm":
             return subModeIndex == 2 ? "activity_calendar" : (subModeIndex == 1 ? "hourly" : "heatmap")
         case "session_depth":
-            return subModeIndex == 1 ? "depth_by_model" : "depth_distribution"
+            let data = card["data"] as? [String: Any] ?? [:]
+            let byModel = data["by_model"] as? [[String: Any]] ?? []
+            let topTasks = data["top_tasks"] as? [[String: Any]] ?? []
+            var keys = ["depth_distribution"]
+            if !byModel.isEmpty { keys.append("depth_by_model") }
+            if !topTasks.isEmpty { keys.append("longest_tasks") }
+            return subModeIndex < keys.count ? keys[subModeIndex] : "depth_distribution"
         case "token_velocity":
             return subModeIndex == 2 ? "ttft_trend" : (subModeIndex == 1 ? "speed_trend" : "model_speed")
         default:
@@ -4159,10 +4168,69 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
             }
 
         case "session_depth":
-            restingHero = (basePrimary, basePill, accent)
-            applyHeroDisplay(primary: restingHero.primary, pill: restingHero.pill, tint: restingHero.tint)
-            if subModeIndex == 1 {
-                let byModel = data["by_model"] as? [[String: Any]] ?? []
+            let byModel = data["by_model"] as? [[String: Any]] ?? []
+            let topTasks = data["top_tasks"] as? [[String: Any]] ?? []
+            var subKeys = ["depth_distribution"]
+            if !byModel.isEmpty { subKeys.append("depth_by_model") }
+            if !topTasks.isEmpty { subKeys.append("longest_tasks") }
+            let activeKey = subModeIndex < subKeys.count ? subKeys[subModeIndex] : "depth_distribution"
+
+            func formatTaskDur(_ sec: Double) -> String {
+                guard sec.isFinite && sec > 0 else { return "—" }
+                if sec < 1 { return "<1s" }
+                let rounded = Int(round(sec))
+                if rounded < 60 { return "\(rounded)s" }
+                let h = rounded / 3600
+                let m = (rounded % 3600) / 60
+                let s = rounded % 60
+                if h > 0 { return m > 0 ? "\(h)h \(m)m" : "\(h)h" }
+                return s > 0 ? "\(m)m \(s)s" : "\(m)m"
+            }
+
+            if activeKey == "longest_tasks" {
+                let topDur = topTasks.first.map { doubleVal($0, "duration_sec") } ?? 0
+                let topDurStr = formatTaskDur(topDur)
+                restingHero = (topDurStr, L10n.t("insights.ui.sub.longest_tasks", fallback: "最长任务"), accent)
+                applyHeroDisplay(primary: restingHero.primary, pill: restingHero.pill, tint: restingHero.tint)
+                let maxDur = max(1.0, topTasks.prefix(5).map { doubleVal($0, "duration_sec") }.max() ?? 1.0)
+                let items: [(String, Double, String, NSColor, InsightChartHoverPayload)] = topTasks.prefix(5).enumerated().map { idx, t in
+                    let dur = doubleVal(t, "duration_sec")
+                    let durStr = formatTaskDur(dur)
+                    let steps = intVal(t, "llm_steps")
+                    let tools = intVal(t, "tool_calls")
+                    let tokens = doubleVal(t, "tokens")
+                    let dateRaw = t["date"] as? String ?? ""
+                    let shortDate = dateRaw.count >= 10 ? String(dateRaw.dropFirst(5)) : dateRaw
+                    let model = t["top_model"] as? String ?? ""
+                    let label = shortDate.isEmpty ? model : (model.isEmpty ? shortDate : "\(shortDate) · \(model)")
+                    let stepsText = L10n.t("insights.ui.chart.steps_unit", ["count": "\(steps)"], fallback: "\(steps) 步")
+                    let rightText = "\(durStr) · \(stepsText)"
+                    var ctxParts: [String] = []
+                    if !dateRaw.isEmpty { ctxParts.append(dateRaw) }
+                    if !model.isEmpty { ctxParts.append(model) }
+                    ctxParts.append(stepsText)
+                    if tools > 0 {
+                        ctxParts.append(L10n.t("insights.ui.chart.tools_unit", ["count": "\(tools)"], fallback: "\(tools) 次工具"))
+                    }
+                    if tokens > 0 {
+                        ctxParts.append(Self.formatCompactTokens(tokens))
+                    }
+                    let sharePct = (dur / maxDur) * 100.0
+                    let alpha: CGFloat = idx == 0 ? 0.96 : (idx == 1 ? 0.78 : 0.60)
+                    let hover = InsightChartHoverPayload(
+                        primaryValue: durStr,
+                        secondaryPill: stepsText,
+                        contextLine: ctxParts.joined(separator: " · ")
+                    )
+                    return (label, sharePct, rightText, Design.dynamicAlpha(accent, alpha, min(1.0, alpha + 0.04)), hover)
+                }
+                setChartLegend([(L10n.t("insights.ui.chart.task_active_legend", fallback: "单轮有效执行时长"), accent)])
+                chartView.mode = items.isEmpty
+                    ? .empty(message: L10n.t("insights.ui.empty_chart", fallback: "当前范围暂无图表数据"))
+                    : .horizontalBars(items: items, verticalRefPct: nil, footerRail: nil)
+            } else if activeKey == "depth_by_model" {
+                restingHero = (basePrimary, basePill, accent)
+                applyHeroDisplay(primary: restingHero.primary, pill: restingHero.pill, tint: restingHero.tint)
                 let maxP90 = max(1.0, byModel.map { max(doubleVal($0, "p90_turns"), max(doubleVal($0, "median_turns"), doubleVal($0, "avg_turns"))) }.max() ?? 1.0)
                 let items: [InsightDetailChartCanvasView.DumbbellRangeItem] = byModel.prefix(5).map { m in
                     let name = m["display_name"] as? String ?? (m["model"] as? String ?? "")
@@ -4199,6 +4267,8 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                     ? .empty(message: L10n.t("insights.ui.empty_chart", fallback: "当前范围暂无图表数据"))
                     : .dumbbellRange(items: items, maxAxisValue: maxP90, unitSuffix: unitSuffix)
             } else {
+                restingHero = (basePrimary, basePill, accent)
+                applyHeroDisplay(primary: restingHero.primary, pill: restingHero.pill, tint: restingHero.tint)
                 let dist = data["distribution"] as? [[String: Any]] ?? []
                 let totalSessions = dist.reduce(0) { $0 + intVal($1, "sessions") }
                 let purpleAlphas: [CGFloat] = [0.30, 0.52, 0.76, 0.96]
@@ -4311,6 +4381,11 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         exportStatusLabel.textColor = Design.secondary
         exportStatusLabel.stringValue = L10n.t("insights.ui.export.generating", fallback: "正在生成高清矢量海报…")
 
+        var effectiveSubMode = subModeIndex
+        if cardId == "session_depth" {
+            let key = currentSubTakeawayKey()
+            effectiveSubMode = key == "longest_tasks" ? 2 : (key == "depth_by_model" ? 1 : 0)
+        }
         var payload: [String: Any] = [
             "command": "insights_poster_svg",
             "kind": "card",
@@ -4321,7 +4396,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
             "theme": activeAppTheme(),
             "showQrCode": false,
             "nickname": "",
-            "subMode": subModeIndex
+            "subMode": effectiveSubMode
         ]
         if let snapshotId, !snapshotId.isEmpty {
             payload["snapshotId"] = snapshotId

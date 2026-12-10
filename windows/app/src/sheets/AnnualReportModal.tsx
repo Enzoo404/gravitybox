@@ -44,6 +44,8 @@ export interface AnnualReportGalleryProps {
   t: (key: string, params?: Record<string, string | number>) => string;
   standalone?: boolean;
   dismissSubmenuRef?: { current: (() => boolean) | null };
+  /** Called when user toggles 9:16 / 3:4 aspect so host modal can adapt width smoothly. */
+  onAspectChange?: (aspect: '9:16' | '3:4') => void;
   onClose: () => void;
 }
 
@@ -54,6 +56,8 @@ interface ModalProps {
   accountId: string;
   environmentId: string;
   scopeLabel?: string;
+  /** Called when user toggles 9:16 / 3:4 aspect so host modal can adapt width smoothly. */
+  onAspectChange?: (aspect: '9:16' | '3:4') => void;
   onClose: () => void;
 }
 
@@ -115,6 +119,7 @@ export function AnnualReportGallery({
   t,
   standalone = false,
   dismissSubmenuRef,
+  onAspectChange,
   onClose,
 }: AnnualReportGalleryProps) {
   const [discoveredYears, setDiscoveredYears] = useState<number[]>(availableYears);
@@ -152,6 +157,8 @@ export function AnnualReportGallery({
 
   const [posterTheme, setPosterTheme] = useState<'dark' | 'light'>(isDark ? 'dark' : 'light');
   const [posterLocale, setPosterLocale] = useState<'zh-Hans' | 'en'>(locale);
+  const [posterAspect, setPosterAspect] = useState<'9:16' | '3:4'>('9:16');
+  const [hideEquivalentCost, setHideEquivalentCost] = useState(false);
   const [appliedNickname, setAppliedNickname] = useState('');
   const [nicknameDraft, setNicknameDraft] = useState('');
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
@@ -268,7 +275,11 @@ export function AnnualReportGallery({
 
   const scopeBaseSignature = `${selectedYear}|${accountId}|${environmentId}`;
   const scopeSignature = `${scopeBaseSignature}|${posterLocale}`;
-  const expectedPreviewKey = `${scopeSignature}|9:16|${posterTheme}|${appliedNickname.trim()}|${report?.snapshot_id ?? ''}`;
+  const expectedPreviewKey = `${scopeSignature}|${posterAspect}|${hideEquivalentCost ? 'nocost' : 'cost'}|${posterTheme}|${appliedNickname.trim()}|${report?.snapshot_id ?? ''}`;
+
+  useEffect(() => {
+    onAspectChange?.(posterAspect);
+  }, [posterAspect, onAspectChange]);
 
   // Step 1: Fetch annual report metadata & slides (D7: re-fetch on posterLocale change while preserving slideIdx!)
   useEffect(() => {
@@ -348,19 +359,20 @@ export function AnnualReportGallery({
           environmentId,
           theme: posterTheme,
           locale: posterLocale,
-          showQrCode: true,
-          qrOnAllPages: true,
-          aspect: '9:16',
+          hideProgressDots: true,
+          hideEquivalentCost,
+          aspect: posterAspect,
           nickname: safeNickname,
           ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
         });
         if (seq !== previewSeqRef.current) return;
         if (reply?.ok) {
+          const defaultH = posterAspect === '3:4' ? 1440 : 1920;
           const normalized = normalizePosterPages(
             reply.pages,
             reply.svg,
             reply.width ?? 1080,
-            reply.height ?? 1920,
+            reply.height ?? defaultH,
           );
           setPreviewPages(normalized);
           setPreviewReadyKey(reqPreviewKey);
@@ -385,6 +397,8 @@ export function AnnualReportGallery({
     environmentId,
     posterTheme,
     posterLocale,
+    posterAspect,
+    hideEquivalentCost,
     appliedNickname,
     report?.snapshot_id,
   ]);
@@ -440,8 +454,8 @@ export function AnnualReportGallery({
           environmentId,
           theme: posterTheme,
           locale: posterLocale,
-          showQrCode: true,
-          aspect: '9:16',
+          hideEquivalentCost,
+          aspect: posterAspect,
           slideId: currentSlide?.id ?? 'cover',
           nickname: appliedNickname.trim() || undefined,
           ...(committedSnapshotId ? { snapshotId: committedSnapshotId } : {}),
@@ -453,7 +467,7 @@ export function AnnualReportGallery({
         page = {
           svg: reply.svg,
           width: reply.width ?? 1080,
-          height: reply.height ?? 1920,
+          height: reply.height ?? (posterAspect === '3:4' ? 1440 : 1920),
         };
       }
       await copyPosterPngToClipboard(page.svg, page.width, page.height, locale);
@@ -481,6 +495,8 @@ export function AnnualReportGallery({
     environmentId,
     posterTheme,
     posterLocale,
+    posterAspect,
+    hideEquivalentCost,
     currentSlide,
     locale,
     showFloatingToast,
@@ -495,7 +511,6 @@ export function AnnualReportGallery({
     const period = typeof raw.period_label === 'string' ? raw.period_label : selectedYear;
     const totals = (raw.totals ?? {}) as Record<string, unknown>;
     const totalTokens = Number(totals.total_tokens ?? 0);
-    const totalOutput = Number(totals.total_output_tokens ?? 0);
     const hitPct = Math.round(Number(totals.overall_cache_hit_pct ?? 0));
     const savedUsd = Number(totals.total_cache_saved_usd ?? 0);
     const coverage = String(totals.pricing_coverage ?? '');
@@ -516,22 +531,18 @@ export function AnnualReportGallery({
       savedUsd >= 100
         ? `$${Math.round(savedUsd).toLocaleString('en-US')}`
         : `$${savedUsd.toFixed(2)}`;
-    const hasSaved = coverage !== 'unpriced' && coverage !== 'empty' && savedUsd > 0;
-    const books = totalOutput >= 300_000 ? Math.max(2, Math.round(totalOutput / 150_000)) : 0;
-    const repo = 'github.com/Enzoo404/gravitybox';
+    const hasSaved = !hideEquivalentCost && coverage !== 'unpriced' && coverage !== 'empty' && savedUsd > 0;
     const caption = isEn
       ? `My ${period} Antigravity Replay: ${[
           `${tokenStr} tokens`,
-          ...(books > 0 ? [`≈ ${books} technical books written`] : []),
           hasSaved ? `${hitPct}% cache hit (${savedStr} saved)` : `${hitPct}% cache hit`,
           ...(nightTime ? [`late-night session at ${nightTime}`] : []),
-        ].join(', ')}${archetype ? ` · Unlocked "${archetype}"` : ''}. Generated locally with GravityBox → ${repo}`
+        ].join(', ')}${archetype ? ` · Unlocked "${archetype}"` : ''}. Generated locally with GravityBox.`
       : `我的 ${period} Antigravity 年度回顾：${[
           `累计吞吐 ${tokenStr} Tokens`,
-          ...(books > 0 ? [`写出约 ${books} 本技术专著`] : []),
           hasSaved ? `${hitPct}% 缓存命中（等效省下 ${savedStr}）` : `${hitPct}% 缓存命中`,
           ...(nightTime ? [`最晚调试到凌晨 ${nightTime}`] : []),
-        ].join('、')}${archetype ? `，年度人格「${archetype}」` : ''}。由开源伴侣 GravityBox 本地零上传生成 → ${repo}`;
+        ].join('、')}${archetype ? `，年度原型「${archetype}」` : ''}。由 GravityBox 纯本地零上传生成。`;
 
     try {
       await navigator.clipboard.writeText(caption);
@@ -539,7 +550,7 @@ export function AnnualReportGallery({
     } catch {
       showFloatingToast(t('annual_report.ui.copy_failed'), true, 3200);
     }
-  }, [hasData, report, posterLocale, selectedYear, showFloatingToast, t]);
+  }, [hasData, report, posterLocale, hideEquivalentCost, selectedYear, showFloatingToast, t]);
 
   // Keyboard shortcuts: Left / Right / Space to navigate, Ctrl/Cmd+C to copy, Esc closes popovers or window
   useEffect(() => {
@@ -586,6 +597,15 @@ export function AnnualReportGallery({
       }
       if (!hasData || slides.length === 0) return;
 
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[1-6]$/.test(e.key)) {
+        const idx = Number(e.key) - 1;
+        if (idx < slides.length) {
+          e.preventDefault();
+          navigateToSlide(idx);
+        }
+        return;
+      }
+
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         navigateToSlide(slideIdx - 1);
@@ -619,9 +639,8 @@ export function AnnualReportGallery({
           environmentId,
           theme: posterTheme,
           locale: posterLocale,
-          showQrCode: true,
-          qrOnAllPages: kind === 'batch',
-          aspect: '9:16',
+          hideEquivalentCost,
+          aspect: posterAspect,
           nickname: safeNickname,
           ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
         });
@@ -629,17 +648,19 @@ export function AnnualReportGallery({
           showFloatingToast(reply?.error || t('usage_log.export.failed', { error: 'SVG failed' }), true, 3200);
           return;
         }
-        const pages = normalizePosterPages(reply.pages, reply.svg, reply.width ?? 1080, reply.height ?? 1920);
+        const defaultH = posterAspect === '3:4' ? 1440 : 1920;
+        const pages = normalizePosterPages(reply.pages, reply.svg, reply.width ?? 1080, reply.height ?? defaultH);
         if (pages.length === 0) {
           showFloatingToast(t('usage_log.export.failed', { error: 'Empty pages' }), true, 3200);
           return;
         }
         if (kind === 'batch') {
           const yearSlug = selectedYear.replace(/_/g, '-');
+          const aspectSuffix = posterAspect === '3:4' ? '-3x4' : '';
           const res = await exportPosterPngBatch({
             pages: pages.map((p, idx) => ({
               ...p,
-              fileName: `gravitybox-replay-${yearSlug}-${String(idx + 1).padStart(2, '0')}-${slides[idx]?.id ?? `page-${idx + 1}`}.png`,
+              fileName: `gravitybox-replay-${yearSlug}-${String(idx + 1).padStart(2, '0')}-${slides[idx]?.id ?? `page-${idx + 1}`}${aspectSuffix}.png`,
             })),
             dialogTitle: t('annual_report.ui.export_all_dir_prompt'),
             locale,
@@ -682,8 +703,8 @@ export function AnnualReportGallery({
         environmentId,
         theme: posterTheme,
         locale: posterLocale,
-        showQrCode: true,
-        aspect: '9:16',
+        hideEquivalentCost,
+        aspect: kind === 'slide' ? posterAspect : '9:16',
         nickname: safeNickname,
         ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
       };
@@ -724,7 +745,7 @@ export function AnnualReportGallery({
     }
   };
 
-  const totalSlides = Math.max(1, slides.length || 8);
+  const totalSlides = Math.max(1, slides.length || 6);
   const actionsDisabled = !hasData || loadingReport || slides.length === 0 || Boolean(exporting);
   const alternativeYears = useMemo(() => {
     const selectedNum = Number(selectedYear);
@@ -909,6 +930,81 @@ export function AnnualReportGallery({
                       {t('annual_report.ui.poster_lang_en')}
                     </button>
                   </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                    {t('annual_report.ui.poster_aspect_label')}
+                  </span>
+                  <div className="gb-segmented" role="group" data-testid="annual-poster-aspect-segment">
+                    <button
+                      type="button"
+                      data-testid="annual-aspect-9-16"
+                      className={`gb-segmented-btn${posterAspect === '9:16' ? ' active' : ''}`}
+                      style={{ height: 22, padding: '0 9px', fontSize: 11.5 }}
+                      onClick={() => {
+                        if (posterAspect !== '9:16') {
+                          setPosterAspect('9:16');
+                        }
+                      }}
+                    >
+                      {t('annual_report.ui.aspect_9_16')}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="annual-aspect-3-4"
+                      className={`gb-segmented-btn${posterAspect === '3:4' ? ' active' : ''}`}
+                      style={{ height: 22, padding: '0 9px', fontSize: 11.5 }}
+                      onClick={() => {
+                        if (posterAspect !== '3:4') {
+                          setPosterAspect('3:4');
+                        }
+                      }}
+                    >
+                      {t('annual_report.ui.aspect_3_4')}
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                    {t('annual_report.ui.hide_equivalent_cost')}
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={hideEquivalentCost}
+                    aria-label={t('annual_report.ui.hide_equivalent_cost')}
+                    data-testid="annual-hide-cost-switch"
+                    className="gb-switch"
+                    onClick={() => setHideEquivalentCost((prev) => !prev)}
+                    style={{
+                      width: 34,
+                      height: 20,
+                      padding: 2,
+                      borderRadius: 999,
+                      border: 'none',
+                      background: hideEquivalentCost ? 'var(--blue)' : 'var(--switch-off)',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      cursor: 'pointer',
+                      transition: 'background-color 150ms ease',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <span
+                      className="gb-switch-thumb"
+                      style={{
+                        width: 16,
+                        height: 16,
+                        borderRadius: '50%',
+                        background: '#ffffff',
+                        boxShadow: '0 1px 3px rgba(0,0,0,0.22)',
+                        transform: hideEquivalentCost ? 'translateX(14px)' : 'translateX(0)',
+                        transition: 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)',
+                      }}
+                    />
+                  </button>
                 </div>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -1193,231 +1289,239 @@ export function AnnualReportGallery({
           </div>
         ) : (
           <div
-            data-testid="annual-poster-stage"
-            data-slide-index={slideIdx}
-            data-slide-total={totalSlides}
-            role="region"
-            aria-live="polite"
-            aria-label={
-              currentSlide
-                ? [currentSlide.title, currentSlide.caption, ...(currentSlide.bullets ?? [])]
-                    .filter(Boolean)
-                    .join(' — ')
-                : t('annual_report.ui.window_title')
-            }
             onMouseEnter={() => setStageHovered(true)}
             onMouseLeave={() => setStageHovered(false)}
-            onWheel={(e) => {
-              if (!hasData || slides.length <= 1) return;
-              if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 4) {
-                wheelAccumRef.current += e.deltaX;
-                const now = performance.now();
-                if (Math.abs(wheelAccumRef.current) >= 48 && now - lastSwipeAtRef.current >= 340) {
-                  const delta = wheelAccumRef.current > 0 ? 1 : -1;
-                  wheelAccumRef.current = 0;
-                  lastSwipeAtRef.current = now;
-                  navigateToSlide(slideIdx + delta);
-                }
-              }
-            }}
-            onTouchStart={(e) => {
-              touchStartXRef.current = e.touches[0]?.clientX ?? null;
-            }}
-            onTouchEnd={(e) => {
-              if (touchStartXRef.current === null) return;
-              const dx = (e.changedTouches[0]?.clientX ?? touchStartXRef.current) - touchStartXRef.current;
-              touchStartXRef.current = null;
-              if (Math.abs(dx) >= 42) {
-                navigateToSlide(slideIdx + (dx < 0 ? 1 : -1));
-              }
-            }}
             style={{
+              width: '100%',
               height: '100%',
-              maxHeight: '100%',
-              maxWidth: '100%',
-              aspectRatio: '9 / 16',
-              borderRadius: 14,
-              overflow: 'hidden',
-              border: '0.75px solid var(--border-strong)',
-              background: 'var(--subcard)',
-              boxShadow: '0 12px 32px rgba(0, 0, 0, 0.20)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
+              gap: 8,
+              minHeight: 0,
               position: 'relative',
             }}
           >
-            {loadingReport || (loadingPreview && !activePreviewDataUrl) ? (
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: 16, textAlign: 'center' }}>
-                <RotateCw size={18} className="gb-spin" style={{ color: 'var(--blue-text)' }} />
-                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  {loadingReport ? t('insights.ui.loading') : t('annual_report.ui.rendering_preview')}
-                </span>
-              </div>
-            ) : activePreviewDataUrl ? (
-              <>
-                <img
-                  key={`${slideIdx}-${posterTheme}-${posterLocale}`}
-                  src={activePreviewDataUrl}
-                  alt={t('annual_report.ui.slide_alt', {
-                    index: String(slideIdx + 1),
-                    title: currentSlide?.title || '',
-                  })}
-                  style={{
-                    width: '100%',
-                    height: '100%',
-                    display: 'block',
-                    objectFit: 'contain',
-                    opacity: loadingPreview ? 0.55 : 1,
-                    transform: prefersReducedMotion || slideDir === 0 ? 'none' : 'translate3d(0,0,0)',
-                    transition: prefersReducedMotion ? 'opacity 120ms ease' : 'opacity 220ms ease, transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
-                    pointerEvents: 'none',
+            {/* Left Outside Safe-Gutter Nav Button (Zero poster text occlusion!) */}
+            <div style={{ width: 34, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              {showPrevArrow && (
+                <button
+                  type="button"
+                  data-testid="annual-prev-btn"
+                  aria-label={t('annual_report.ui.prev')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    navigateToSlide(slideIdx - 1);
                   }}
-                />
-                {loadingPreview && (
-                  <div
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: '50%',
+                    border: '0.75px solid var(--border-strong)',
+                    background: isDark ? 'rgba(28, 32, 42, 0.76)' : 'rgba(255, 255, 255, 0.88)',
+                    color: isDark ? '#f8fafc' : '#0f172a',
+                    boxShadow: '0 4px 12px rgba(0, 0, 0, 0.14)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    opacity: stageHovered ? 0.96 : 0.68,
+                    transition: 'opacity 150ms ease',
+                  }}
+                >
+                  <ChevronLeft size={16} />
+                </button>
+              )}
+            </div>
+
+            <div
+              data-testid="annual-poster-stage"
+              data-slide-index={slideIdx}
+              data-slide-total={totalSlides}
+              data-poster-aspect={posterAspect}
+              role="region"
+              aria-live="polite"
+              aria-label={
+                currentSlide
+                  ? [currentSlide.title, currentSlide.caption, ...(currentSlide.bullets ?? [])]
+                      .filter(Boolean)
+                      .join(' — ')
+                  : t('annual_report.ui.window_title')
+              }
+              onWheel={(e) => {
+                if (!hasData || slides.length <= 1) return;
+                if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 4) {
+                  wheelAccumRef.current += e.deltaX;
+                  const now = performance.now();
+                  if (Math.abs(wheelAccumRef.current) >= 48 && now - lastSwipeAtRef.current >= 340) {
+                    const delta = wheelAccumRef.current > 0 ? 1 : -1;
+                    wheelAccumRef.current = 0;
+                    lastSwipeAtRef.current = now;
+                    navigateToSlide(slideIdx + delta);
+                  }
+                }
+              }}
+              onTouchStart={(e) => {
+                touchStartXRef.current = e.touches[0]?.clientX ?? null;
+              }}
+              onTouchEnd={(e) => {
+                if (touchStartXRef.current === null) return;
+                const dx = (e.changedTouches[0]?.clientX ?? touchStartXRef.current) - touchStartXRef.current;
+                touchStartXRef.current = null;
+                if (Math.abs(dx) >= 42) {
+                  navigateToSlide(slideIdx + (dx < 0 ? 1 : -1));
+                }
+              }}
+              style={{
+                height: '100%',
+                maxHeight: '100%',
+                maxWidth: 'calc(100% - 84px)',
+                aspectRatio: posterAspect === '3:4' ? '3 / 4' : '9 / 16',
+                borderRadius: 14,
+                overflow: 'hidden',
+                border: '0.75px solid var(--border-strong)',
+                background: 'var(--subcard)',
+                boxShadow: '0 12px 32px rgba(0, 0, 0, 0.20)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                position: 'relative',
+                flexShrink: 1,
+              }}
+            >
+              {loadingReport || (loadingPreview && !activePreviewDataUrl) ? (
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: 16, textAlign: 'center' }}>
+                  <RotateCw size={18} className="gb-spin" style={{ color: 'var(--blue-text)' }} />
+                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                    {loadingReport ? t('insights.ui.loading') : t('annual_report.ui.rendering_preview')}
+                  </span>
+                </div>
+              ) : activePreviewDataUrl ? (
+                <>
+                  <img
+                    key={`${slideIdx}-${posterTheme}-${posterLocale}-${posterAspect}-${hideEquivalentCost}`}
+                    src={activePreviewDataUrl}
+                    alt={t('annual_report.ui.slide_alt', {
+                      index: String(slideIdx + 1),
+                      title: currentSlide?.title || '',
+                    })}
                     style={{
-                      position: 'absolute',
-                      inset: 0,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      background: 'rgba(0,0,0,0.18)',
+                      width: '100%',
+                      height: '100%',
+                      display: 'block',
+                      objectFit: 'contain',
+                      opacity: loadingPreview ? 0.55 : 1,
+                      transform: prefersReducedMotion || slideDir === 0 ? 'none' : 'translate3d(0,0,0)',
+                      transition: prefersReducedMotion ? 'opacity 120ms ease' : 'opacity 220ms ease, transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
                       pointerEvents: 'none',
-                      zIndex: 10,
                     }}
-                  >
-                    <RotateCw size={18} className="gb-spin" style={{ color: '#ffffff' }} />
-                  </div>
-                )}
-              </>
-            ) : (
-              <span style={{ fontSize: 12.5, color: 'var(--text-secondary)', padding: 16, textAlign: 'center' }}>
-                {currentSlide?.title || '—'}
-              </span>
-            )}
+                  />
+                  {loadingPreview && (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        inset: 0,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        background: 'rgba(0,0,0,0.18)',
+                        pointerEvents: 'none',
+                        zIndex: 10,
+                      }}
+                    >
+                      <RotateCw size={18} className="gb-spin" style={{ color: '#ffffff' }} />
+                    </div>
+                  )}
+                </>
+              ) : (
+                <span style={{ fontSize: 12.5, color: 'var(--text-secondary)', padding: 16, textAlign: 'center' }}>
+                  {currentSlide?.title || '—'}
+                </span>
+              )}
 
-            {/* Left / Right Invisible Click Zones */}
-            {showPrevArrow && (
-              <div
-                onClick={() => {
-                  navigateToSlide(slideIdx - 1);
-                }}
-                style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: '22%', cursor: 'pointer', zIndex: 4 }}
-              />
-            )}
-            {showNextArrow && (
-              <div
-                onClick={() => {
-                  navigateToSlide(slideIdx + 1);
-                }}
-                style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: '22%', cursor: 'pointer', zIndex: 4 }}
-              />
-            )}
+              {/* Left / Right Invisible Click Zones */}
+              {showPrevArrow && (
+                <div
+                  onClick={() => {
+                    navigateToSlide(slideIdx - 1);
+                  }}
+                  style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: '22%', cursor: 'pointer', zIndex: 4 }}
+                />
+              )}
+              {showNextArrow && (
+                <div
+                  onClick={() => {
+                    navigateToSlide(slideIdx + 1);
+                  }}
+                  style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: '22%', cursor: 'pointer', zIndex: 4 }}
+                />
+              )}
 
-            {/* Floating Translucent Circular Edge Navigation Arrows */}
-            {showPrevArrow && (
-              <button
-                type="button"
-                data-testid="annual-prev-btn"
-                aria-label={t('annual_report.ui.prev')}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  navigateToSlide(slideIdx - 1);
-                }}
-                style={{
-                  position: 'absolute',
-                  left: 10,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  width: 34,
-                  height: 34,
-                  borderRadius: '50%',
-                  border: '0.75px solid rgba(255,255,255,0.28)',
-                  background: isDark ? 'rgba(20, 23, 30, 0.72)' : 'rgba(255, 255, 255, 0.84)',
-                  color: isDark ? '#f8fafc' : '#0f172a',
-                  backdropFilter: 'blur(12px)',
-                  boxShadow: '0 4px 14px rgba(0, 0, 0, 0.16)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  opacity: stageHovered ? 0.94 : 0.30,
-                  transition: 'opacity 150ms ease',
-                  zIndex: 6,
-                }}
-              >
-                <ChevronLeft size={16} />
-              </button>
-            )}
+              {/* Floating Bottom Toast (Zero Permanent Footer & Zero Finale Bar Occlusion) */}
+              {toastState && (
+                <div
+                  role="status"
+                  data-testid="annual-floating-toast"
+                  style={{
+                    position: 'absolute',
+                    bottom: 16,
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    background: toastState.isError
+                      ? 'rgba(220, 38, 38, 0.94)'
+                      : isDark
+                      ? 'rgba(248, 250, 252, 0.94)'
+                      : 'rgba(15, 23, 42, 0.90)',
+                    color: toastState.isError ? '#ffffff' : isDark ? '#0f172a' : '#ffffff',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    padding: '7px 14px',
+                    borderRadius: 999,
+                    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.24)',
+                    whiteSpace: 'nowrap',
+                    maxWidth: '90%',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    pointerEvents: 'none',
+                    zIndex: 20,
+                  }}
+                >
+                  {toastState.text}
+                </div>
+              )}
+            </div>
 
-            {showNextArrow && (
-              <button
-                type="button"
-                data-testid="annual-next-btn"
-                aria-label={t('annual_report.ui.next')}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  navigateToSlide(slideIdx + 1);
-                }}
-                style={{
-                  position: 'absolute',
-                  right: 10,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  width: 34,
-                  height: 34,
-                  borderRadius: '50%',
-                  border: '0.75px solid rgba(255,255,255,0.28)',
-                  background: isDark ? 'rgba(20, 23, 30, 0.72)' : 'rgba(255, 255, 255, 0.84)',
-                  color: isDark ? '#f8fafc' : '#0f172a',
-                  backdropFilter: 'blur(12px)',
-                  boxShadow: '0 4px 14px rgba(0, 0, 0, 0.16)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  opacity: stageHovered ? 0.94 : 0.30,
-                  transition: 'opacity 150ms ease',
-                  zIndex: 6,
-                }}
-              >
-                <ChevronRight size={16} />
-              </button>
-            )}
-
-            {/* Floating Bottom Toast (Zero Permanent Footer & Zero Finale Bar Occlusion) */}
-            {toastState && (
-              <div
-                role="status"
-                data-testid="annual-floating-toast"
-                style={{
-                  position: 'absolute',
-                  bottom: 16,
-                  left: '50%',
-                  transform: 'translateX(-50%)',
-                  background: toastState.isError
-                    ? 'rgba(220, 38, 38, 0.94)'
-                    : isDark
-                    ? 'rgba(248, 250, 252, 0.94)'
-                    : 'rgba(15, 23, 42, 0.90)',
-                  color: toastState.isError ? '#ffffff' : isDark ? '#0f172a' : '#ffffff',
-                  fontSize: 12,
-                  fontWeight: 600,
-                  padding: '7px 14px',
-                  borderRadius: 999,
-                  boxShadow: '0 8px 24px rgba(0, 0, 0, 0.24)',
-                  whiteSpace: 'nowrap',
-                  maxWidth: '90%',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  pointerEvents: 'none',
-                  zIndex: 20,
-                }}
-              >
-                {toastState.text}
-              </div>
-            )}
+            {/* Right Outside Safe-Gutter Nav Button (Zero poster text occlusion!) */}
+            <div style={{ width: 34, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              {showNextArrow && (
+                <button
+                  type="button"
+                  data-testid="annual-next-btn"
+                  aria-label={t('annual_report.ui.next')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    navigateToSlide(slideIdx + 1);
+                  }}
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: '50%',
+                    border: '0.75px solid var(--border-strong)',
+                    background: isDark ? 'rgba(28, 32, 42, 0.76)' : 'rgba(255, 255, 255, 0.88)',
+                    color: isDark ? '#f8fafc' : '#0f172a',
+                    boxShadow: '0 4px 12px rgba(0, 0, 0, 0.14)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    opacity: stageHovered ? 0.96 : 0.68,
+                    transition: 'opacity 150ms ease',
+                  }}
+                >
+                  <ChevronRight size={16} />
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -1439,6 +1543,7 @@ export function AnnualReportModal({
   onClose,
 }: ModalProps) {
   const { t, locale, isDark } = useAppShell();
+  const [modalAspect, setModalAspect] = useState<'9:16' | '3:4'>('9:16');
   const dismissSubmenuRef = useRef<(() => boolean) | null>(null);
   const handleModalClose = useCallback(() => {
     if (dismissSubmenuRef.current?.()) {
@@ -1452,7 +1557,7 @@ export function AnnualReportModal({
     <Modal
       open={open}
       onClose={handleModalClose}
-      maxWidth={392}
+      maxWidth={modalAspect === '3:4' ? 496 : 436}
       ariaLabelledBy="gb-annual-report-title"
     >
       <span id="gb-annual-report-title" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
@@ -1471,6 +1576,7 @@ export function AnnualReportModal({
           t={t}
           standalone={false}
           dismissSubmenuRef={dismissSubmenuRef}
+          onAspectChange={setModalAspect}
           onClose={onClose}
         />
       </div>

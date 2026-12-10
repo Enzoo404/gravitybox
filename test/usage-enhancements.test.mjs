@@ -200,7 +200,7 @@ test('computeEventOutputTps & WeightedSpeedTracker enforce D4 noise floor, 1-dec
 });
 
 test('GENERATION_PROJECTION, parseProtobufDurationSeconds, and scanDatabaseEvents extract TTFT, streaming duration, and effort', async t => {
-  assert.equal(USAGE_PROJECTION_VERSION, 5);
+  assert.equal(USAGE_PROJECTION_VERSION, 7);
   assert.equal(GENERATION_PROJECTION[1][11], true);
   assert.equal(GENERATION_PROJECTION[1][12], true);
 

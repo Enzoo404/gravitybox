@@ -1,15 +1,33 @@
 /** Select small metadata fields from a protobuf BLOB without loading skipped payloads. */
 import { bt } from './i18n.js';
 export type ProtoSelection = { [field: number]: true | ProtoSelection };
+const USAGE_BILLING_FIELDS_PROJECTION: ProtoSelection = {
+  1: true,
+  2: true,
+  3: true,
+  4: true,
+  5: true,
+};
 export const GENERATION_PROJECTION: ProtoSelection = {
-  1: { 3: true, 4: true, 9: { 4: { 1: true } }, 11: true, 12: true, 19: true, 21: true },
+  1: { 3: true, 4: USAGE_BILLING_FIELDS_PROJECTION, 9: { 4: { 1: true } }, 11: true, 12: true, 19: true, 21: true },
   2: true,
   4: true,
 };
 export const STEP_PROJECTION: ProtoSelection = {
   1: { 1: true },
-  9: true,
+  9: USAGE_BILLING_FIELDS_PROJECTION,
   12: true,
+};
+export const TURN_STEP_PROJECTION: ProtoSelection = {
+  1: true,
+  4: { 2: true },
+  6: true,
+  7: true,
+  8: true,
+  9: USAGE_BILLING_FIELDS_PROJECTION,
+  12: true,
+  22: true,
+  32: true,
 };
 export const HUD_STEP_METADATA_PROJECTION: ProtoSelection = {
   1: true,
@@ -90,7 +108,7 @@ export interface ProtoProjectionLimits {
   skipOversizedLeafFields?: boolean;
 }
 
-export const USAGE_PROJECTION_VERSION = 5;
+export const USAGE_PROJECTION_VERSION = 7;
 
 export const DEFAULT_PROTO_LIMITS: ProtoProjectionLimits = {
   maxReadBytes: 4 * 1024 * 1024,

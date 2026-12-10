@@ -557,7 +557,11 @@ export function ensureEventIndexSchema(db: DatabaseSync): void {
             trajectory_id TEXT NOT NULL DEFAULT '',
             generation_index INTEGER,
             execution TEXT NOT NULL DEFAULT '',
-            account_type TEXT NOT NULL DEFAULT 'unknown'
+            account_type TEXT NOT NULL DEFAULT 'unknown',
+            timestamp_kind TEXT NOT NULL DEFAULT '',
+            turn_index INTEGER,
+            turn_active_seconds REAL,
+            turn_tool_calls INTEGER
         );`,
         "CREATE INDEX IF NOT EXISTS event_index_time ON event_index(timestamp, last_seq, event_key);",
         "CREATE INDEX IF NOT EXISTS event_index_env_time ON event_index(env_id, timestamp);",
@@ -580,6 +584,18 @@ export function ensureEventIndexSchema(db: DatabaseSync): void {
     }
     if (!existingCols.has('account_type')) {
         db.exec("ALTER TABLE event_index ADD COLUMN account_type TEXT NOT NULL DEFAULT 'unknown';");
+    }
+    if (!existingCols.has('timestamp_kind')) {
+        db.exec("ALTER TABLE event_index ADD COLUMN timestamp_kind TEXT NOT NULL DEFAULT '';");
+    }
+    if (!existingCols.has('turn_index')) {
+        db.exec('ALTER TABLE event_index ADD COLUMN turn_index INTEGER;');
+    }
+    if (!existingCols.has('turn_active_seconds')) {
+        db.exec('ALTER TABLE event_index ADD COLUMN turn_active_seconds REAL;');
+    }
+    if (!existingCols.has('turn_tool_calls')) {
+        db.exec('ALTER TABLE event_index ADD COLUMN turn_tool_calls INTEGER;');
     }
 }
 
@@ -1206,18 +1222,45 @@ export function buildInsightEventIndexSelectQuery(options: {
         baseWhereParts.push('ei.timestamp < ?');
         baseParams.push(Math.floor(options.endExclusiveSec));
     }
+    let hasTimestampKindCol = true;
+    let hasTurnIndexCol = true;
+    let hasTurnActiveCol = true;
+    let hasTurnToolCallsCol = true;
+    if (options.conn) {
+        try {
+            const colNames = new Set(
+                (options.conn.prepare('PRAGMA table_info(event_index)').all() as Array<{ name?: unknown }>)
+                    .map(c => String(c.name ?? ''))
+            );
+            hasTimestampKindCol = colNames.has('timestamp_kind');
+            hasTurnIndexCol = colNames.has('turn_index');
+            hasTurnActiveCol = colNames.has('turn_active_seconds');
+            hasTurnToolCallsCol = colNames.has('turn_tool_calls');
+        } catch {
+            hasTimestampKindCol = false;
+            hasTurnIndexCol = false;
+            hasTurnActiveCol = false;
+            hasTurnToolCallsCol = false;
+        }
+    }
+    const tsKindSelect = hasTimestampKindCol ? 'ei.timestamp_kind' : "'' AS timestamp_kind";
+    const turnColsSelect = [
+        hasTurnIndexCol ? 'ei.turn_index' : 'NULL AS turn_index',
+        hasTurnActiveCol ? 'ei.turn_active_seconds' : 'NULL AS turn_active_seconds',
+        hasTurnToolCallsCol ? 'ei.turn_tool_calls' : 'NULL AS turn_tool_calls',
+    ].join(', ');
     const selectCols = options.hasRateLocks
         ? `SELECT ei.event_key, ei.timestamp, ei.account_id, ei.account_email_lower, ei.account_confidence, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort,
                   ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
                   ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
-                  ei.trajectory_id, ei.generation_index, ei.execution, ei.account_type,
+                  ei.trajectory_id, ei.generation_index, ei.execution, ei.account_type, ${tsKindSelect}, ${turnColsSelect},
                   rl.usd AS lock_usd, rl.unit_price AS lock_unit_price
            FROM event_index ei
            LEFT JOIN rate_locks rl ON rl.event_key = ei.event_key`
         : `SELECT ei.event_key, ei.timestamp, ei.account_id, ei.account_email_lower, ei.account_confidence, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort,
                   ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
                   ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
-                  ei.trajectory_id, ei.generation_index, ei.execution, ei.account_type,
+                  ei.trajectory_id, ei.generation_index, ei.execution, ei.account_type, ${tsKindSelect}, ${turnColsSelect},
                   NULL AS lock_usd, NULL AS lock_unit_price
            FROM event_index ei`;
     if (options.orderBySessionGroup && options.conn) {
@@ -1313,6 +1356,19 @@ export function extractEventIndexTuple(event: LedgerEvent, lastSeq = 0) {
         generation_index: genIndex,
         execution: typeof event.execution === 'string' ? event.execution : '',
         account_type: accType,
+        timestamp_kind: event.timestamp_kind === 'end' ? 'end' : event.timestamp_kind === 'start' ? 'start' : '',
+        turn_index:
+            typeof event.turn_index === 'number' && Number.isSafeInteger(event.turn_index) && event.turn_index > 0
+                ? event.turn_index
+                : null,
+        turn_active_seconds:
+            typeof event.turn_active_seconds === 'number' && Number.isFinite(event.turn_active_seconds) && event.turn_active_seconds >= 0 && event.turn_active_seconds <= 86400
+                ? event.turn_active_seconds
+                : null,
+        turn_tool_calls:
+            typeof event.turn_tool_calls === 'number' && Number.isSafeInteger(event.turn_tool_calls) && event.turn_tool_calls >= 0
+                ? event.turn_tool_calls
+                : null,
     };
 }
 
@@ -1321,8 +1377,9 @@ export const UPSERT_EVENT_INDEX_SQL = `INSERT OR REPLACE INTO event_index(
     env_kind,env_id,env_label,model,thinking_effort,
     input_tokens,output_tokens,cached_tokens,cache_write_tokens,total_tokens,
     streaming_duration_seconds,ttft_seconds,source_id,db_file,legacy_event_key,is_synthetic,
-    trajectory_id,generation_index,execution,account_type
-) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`;
+    trajectory_id,generation_index,execution,account_type,timestamp_kind,
+    turn_index,turn_active_seconds,turn_tool_calls
+) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`;
 
 export function runUpsertEventIndex(
     stmt: ReturnType<DatabaseSync['prepare']>,
@@ -1357,7 +1414,11 @@ export function runUpsertEventIndex(
         t.trajectory_id,
         t.generation_index,
         t.execution,
-        t.account_type
+        t.account_type,
+        t.timestamp_kind,
+        t.turn_index,
+        t.turn_active_seconds,
+        t.turn_tool_calls
     );
 }
 
@@ -2407,19 +2468,27 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                 }
             }
             const whereSql = conds.join(' AND ');
-            // Check whether every row in the target window already has a valid positive rate_lock.
-            // 仅对无 contextTiers 且顶层已锁定合法非负 cacheWrite 的 cache_write_tokens > 0 事件放行 SQL 下推；
-            // 含 contextTiers 且带 cache_write_tokens > 0 的事件统一回退逐行精算，避免分档缺 cacheWrite 被误放行。
+            // P1-12: Allow SQL pushdown for verified zero-price locks (provenance.verification IN ('user','confirmed')
+            // or zero-token rows) and for contextTiers locks where top-level cacheWrite is valid non-negative and
+            // no tier explicitly overrides cacheWrite with a negative value (omitted tier cacheWrite inherits top-level per resolveContextTierPricing).
             const needsPerRowPricing = db.prepare(
                 `SELECT 1 AS hit FROM event_index ei
                  LEFT JOIN rate_locks l ON l.event_key=ei.event_key
                  WHERE ${whereSql} AND (
                    l.event_key IS NULL OR
-                   l.usd <= 0 OR
+                   l.usd < 0 OR
+                   (l.usd = 0 AND ei.total_tokens > 0 AND COALESCE(json_extract(l.unit_price, '$.provenance.verification'), '') NOT IN ('user', 'confirmed')) OR
                    (ei.cache_write_tokens > 0 AND (
                      json_extract(l.unit_price, '$.cacheWrite') IS NULL OR
                      json_extract(l.unit_price, '$.cacheWrite') < 0 OR
-                     json_extract(l.unit_price, '$.contextTiers') IS NOT NULL
+                     (
+                       json_extract(l.unit_price, '$.contextTiers') IS NOT NULL AND
+                       EXISTS (
+                         SELECT 1 FROM json_each(l.unit_price, '$.contextTiers') jt
+                         WHERE json_extract(jt.value, '$.cacheWrite') IS NOT NULL
+                           AND json_extract(jt.value, '$.cacheWrite') < 0
+                       )
+                     )
                    ))
                  )
                  LIMIT 1`

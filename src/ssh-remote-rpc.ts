@@ -4,6 +4,8 @@ import { buildLiveProbeResultFromRpc } from './upstream/user-status-decoder.js';
 import {
   LANGUAGE_SERVER_SERVICE_PREFIX,
   LS_CSRF_HEADER,
+  LS_RPC_METHODS,
+  LS_SESSION_CSRF_STORAGE_KEY,
   type RemoteRpcFailureReason,
   type RemoteRpcPartialReason,
   type RemoteRpcCallResult,
@@ -88,7 +90,7 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
       const startedAt = Date.now();
       let token = '';
       try {
-        token = typeof localStorage !== 'undefined' ? (localStorage.getItem('agy_session_csrf_token') || '') : '';
+        token = typeof localStorage !== 'undefined' ? (localStorage.getItem(${JSON.stringify(LS_SESSION_CSRF_STORAGE_KEY)}) || '') : '';
       } catch {}
       if (!token) {
         return { ok: false, reason: 'auth_expired', authExpired: true, status: 401, latencyMs: Date.now() - startedAt };
@@ -467,7 +469,7 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
           partialReason = 'timeout';
           break;
         }
-        const res = await invoke('GetCascadeTrajectoryGeneratorMetadata', {
+        const res = await invoke(${JSON.stringify(LS_RPC_METHODS.GET_GENERATOR_METADATA)}, {
           cascadeId: ${cidJson},
           includeMessages: false,
           generatorMetadataOffset: curOffset,
@@ -482,8 +484,37 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
           partialAuthExpired = Boolean(res.authExpired);
           break;
         }
-        const list = Array.isArray(res.data && res.data.generatorMetadata) ? res.data.generatorMetadata : [];
-        if (list.length === 0) break;
+        const d = res.data;
+        const isPlainObj = Boolean(d && typeof d === 'object' && !Array.isArray(d));
+        const hasGenField = isPlainObj && Object.prototype.hasOwnProperty.call(d, 'generatorMetadata') && d.generatorMetadata !== undefined;
+        const validGenField = hasGenField ? Array.isArray(d.generatorMetadata) : false;
+        // Proto3 JSON legally omits empty repeated fields as {} (or with pagination metadata only).
+        // Reject non-objects, non-array generatorMetadata, or payloads with unexpected array fields (schema drift).
+        const hasUnexpectedArrayField = isPlainObj && !hasGenField && Object.keys(d).some((k) => Array.isArray(d[k]));
+        const hasValidSchema = isPlainObj && (hasGenField ? validGenField : !hasUnexpectedArrayField);
+        if (!hasValidSchema) {
+          if (page === 0) {
+            return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
+          }
+          complete = false;
+          partialReason = 'schema_mismatch';
+          partialStatus = res.status;
+          break;
+        }
+        const list = hasGenField ? d.generatorMetadata : [];
+        if (list.length === 0) {
+          const emptyTotal = Number(d.totalCount ?? d.totalGeneratorMetadata ?? 0) || 0;
+          const emptyClaimsMore = Boolean(d.hasMore === true) || (emptyTotal > 0 && curOffset < emptyTotal);
+          if (emptyClaimsMore) {
+            if (page === 0) {
+              return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
+            }
+            complete = false;
+            partialReason = 'schema_mismatch';
+            partialStatus = res.status;
+          }
+          break;
+        }
         const pageMapped = list.map((item) => {
           const cm = item && item.chatModel && typeof item.chatModel === 'object' ? item.chatModel : {};
           const u = cm.usage && typeof cm.usage === 'object' ? cm.usage : null;
@@ -716,7 +747,7 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
           partialReason = 'timeout';
           break;
         }
-        const res = await invoke('GetCascadeTrajectorySteps', {
+        const res = await invoke(${JSON.stringify(LS_RPC_METHODS.GET_TRAJECTORY_STEPS)}, {
           cascadeId: ${cidJson},
           stepOffset: curOffset,
           disableRehydration: true,
@@ -731,8 +762,35 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
           partialAuthExpired = Boolean(res.authExpired);
           break;
         }
-        const list = Array.isArray(res.data && res.data.steps) ? res.data.steps : [];
-        if (list.length === 0) break;
+        const sd = res.data;
+        const isPlainObj = Boolean(sd && typeof sd === 'object' && !Array.isArray(sd));
+        const hasStepsField = isPlainObj && Object.prototype.hasOwnProperty.call(sd, 'steps') && sd.steps !== undefined;
+        const validStepsField = hasStepsField ? Array.isArray(sd.steps) : false;
+        const hasUnexpectedArrayField = isPlainObj && !hasStepsField && Object.keys(sd).some((k) => Array.isArray(sd[k]));
+        const hasValidSchema = isPlainObj && (hasStepsField ? validStepsField : !hasUnexpectedArrayField);
+        if (!hasValidSchema) {
+          if (page === 0) {
+            return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
+          }
+          complete = false;
+          partialReason = 'schema_mismatch';
+          partialStatus = res.status;
+          break;
+        }
+        const list = hasStepsField ? sd.steps : [];
+        if (list.length === 0) {
+          const emptyTotal = Number(sd.totalCount ?? sd.totalSteps ?? 0) || 0;
+          const emptyClaimsMore = Boolean(sd.hasMore === true) || (emptyTotal > 0 && curOffset < emptyTotal);
+          if (emptyClaimsMore) {
+            if (page === 0) {
+              return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
+            }
+            complete = false;
+            partialReason = 'schema_mismatch';
+            partialStatus = res.status;
+          }
+          break;
+        }
         let added = 0;
         for (let i = 0; i < list.length; i++) {
           const s = list[i];

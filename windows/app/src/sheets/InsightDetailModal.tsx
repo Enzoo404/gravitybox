@@ -2515,6 +2515,55 @@ function DetailSvgChart({
 
     // ─── Card 7: session_depth ───
     if (card.id === 'session_depth') {
+      if (subTabId === 'longest_tasks') {
+        const formatTaskDur = (sec: number): string => {
+          if (!Number.isFinite(sec) || sec <= 0) return '—';
+          if (sec < 1) return '<1s';
+          const rounded = Math.round(sec);
+          if (rounded < 60) return `${rounded}s`;
+          const h = Math.floor(rounded / 3600);
+          const m = Math.floor((rounded % 3600) / 60);
+          const s = rounded % 60;
+          if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+          return s > 0 ? `${m}m ${s}s` : `${m}m`;
+        };
+        const tasks = arr(detail.top_tasks).slice(0, 5);
+        if (tasks.length === 0) return renderEmpty();
+        const maxDur = Math.max(1, ...tasks.map((task) => num(task.duration_sec)));
+        const opacities = [96, 78, 62, 52, 44];
+        return renderHorizontalBars(
+          tasks.map((task, idx) => {
+            const dur = num(task.duration_sec);
+            const durStr = formatTaskDur(dur);
+            const steps = num(task.llm_steps);
+            const tools = num(task.tool_calls);
+            const tokens = num(task.tokens);
+            const dateRaw = str(task.date);
+            const shortDate = dateRaw.length >= 10 ? dateRaw.slice(5) : dateRaw;
+            const model = str(task.top_model);
+            const label = shortDate ? (model ? `${shortDate} · ${model}` : shortDate) : model || '—';
+            const stepsText = t('insights.ui.chart.steps_unit', { count: steps });
+            const ctxParts = [
+              dateRaw,
+              model,
+              stepsText,
+              tools > 0 ? t('insights.ui.chart.tools_unit', { count: tools }) : '',
+              tokens > 0 ? fmtTokens(tokens) : '',
+            ].filter(Boolean);
+            return {
+              label,
+              sharePct: (dur / maxDur) * 100,
+              rightText: `${durStr} · ${stepsText}`,
+              tint: `color-mix(in srgb, var(--icon-purple) ${opacities[idx % opacities.length]}%, transparent)`,
+              hover: {
+                primaryValue: durStr,
+                secondaryPill: stepsText,
+                contextLine: ctxParts.join(' · '),
+              },
+            };
+          }),
+        );
+      }
       if (subTabId === 'depth_by_model') {
         const models = arr(detail.by_model).slice(0, 5);
         if (models.length === 0) return renderEmpty();
@@ -2700,13 +2749,16 @@ export function InsightDetailModal({
       return tabs;
     }
     if (card.id === 'session_depth') {
+      const tabs: Array<{ id: string; label: string }> = [
+        { id: 'depth_distribution', label: t('insights.ui.sub.depth_distribution') },
+      ];
       if (arr(detail.by_model).length > 0) {
-        return [
-          { id: 'depth_distribution', label: t('insights.ui.sub.depth_distribution') },
-          { id: 'depth_by_model', label: t('insights.ui.sub.depth_by_model') },
-        ];
+        tabs.push({ id: 'depth_by_model', label: t('insights.ui.sub.depth_by_model') });
       }
-      return [];
+      if (arr(detail.top_tasks).length > 0) {
+        tabs.push({ id: 'longest_tasks', label: t('insights.ui.sub.longest_tasks') });
+      }
+      return tabs.length >= 2 ? tabs : [];
     }
     if (card.id === 'token_velocity') {
       return [
@@ -2986,6 +3038,29 @@ export function InsightDetailModal({
     }
 
     if (card.id === 'session_depth') {
+      if (activeSubTabId === 'longest_tasks') {
+        const tasks = arr(d.top_tasks);
+        const topSec = tasks.length > 0 ? num(tasks[0]?.duration_sec) : 0;
+        const fmtDur = (sec: number): string => {
+          if (!Number.isFinite(sec) || sec <= 0) return '—';
+          if (sec < 1) return '<1s';
+          const rounded = Math.round(sec);
+          if (rounded < 60) return `${rounded}s`;
+          const h = Math.floor(rounded / 3600);
+          const m = Math.floor((rounded % 3600) / 60);
+          const s = rounded % 60;
+          if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+          return s > 0 ? `${m}m ${s}s` : `${m}m`;
+        };
+        return {
+          primary: fmtDur(topSec),
+          pill: t('insights.ui.sub.longest_tasks'),
+          legend: '',
+          legendItems: [
+            { label: t('insights.ui.chart.task_active_legend'), color: 'var(--icon-purple)' },
+          ],
+        };
+      }
       if (activeSubTabId === 'depth_by_model') {
         return {
           primary: card.headline_value || '—',
@@ -3065,6 +3140,10 @@ export function InsightDetailModal({
     setExportMenuOpen(false);
     setExporting(kind);
     try {
+      const effectiveSubMode =
+        card.id === 'session_depth'
+          ? (activeSubTabId === 'longest_tasks' ? 2 : activeSubTabId === 'depth_by_model' ? 1 : 0)
+          : safeSubMode;
       const reply = await backendRequest<PosterSvgReply>({
         command: 'insights_poster_svg',
         kind: 'card',
@@ -3074,7 +3153,7 @@ export function InsightDetailModal({
         environmentId,
         theme: isDark ? 'dark' : 'light',
         showQrCode: false,
-        subMode: safeSubMode,
+        subMode: effectiveSubMode,
         ...(snapshotId ? { snapshotId } : {}),
         ...(card.id === 'quota_value' && activeQuotaSummary?.series_id
           ? { seriesId: activeQuotaSummary.series_id }

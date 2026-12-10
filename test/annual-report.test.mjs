@@ -68,7 +68,7 @@ test('computeAnnualReport produces 8 Replay 3.0 slides with 3-act memory signals
   assert.equal(report.coverage.first_seen_date, '2025-11-15');
   assert.equal(report.totals.total_requests, 4);
   assert.ok(report.totals.daily_avg_tokens > 0);
-  assert.equal(report.slides.length, 8);
+  assert.equal(report.slides.length, 6);
   assert.deepEqual(report.slides.map(s => s.id), [...ANNUAL_SLIDE_ORDER]);
   // Must NOT include official quota slide in annual report
   assert.equal(report.slides.some(s => String(s.id).includes('quota')), false);
@@ -100,10 +100,10 @@ test('computeAnnualReport produces 8 Replay 3.0 slides with 3-act memory signals
   assert.equal(report.monthly_top_models[1].month, '2026-06');
   assert.equal(report.monthly_top_models[1].model, 'claude-sonnet-4-6');
   assert.equal(report.monthly_top_models[2].intensity_pct, 100);
-  const monthlySlide = report.slides.find(s => s.id === 'monthly_models');
-  assert.equal(monthlySlide.data.switch_count, 1);
+  const modelJourneySlide = report.slides.find(s => s.id === 'model_journey');
+  assert.equal(modelJourneySlide.data.switch_count, 1);
 
-  // Slide 8 title must NOT duplicate headline_value
+  // Slide 6 title must NOT duplicate headline_value
   const passportSlide = report.slides.find(s => s.id === 'dev_profile');
   assert.notEqual(passportSlide.title, passportSlide.headline_value);
 
@@ -153,12 +153,12 @@ test('computeAnnualReport produces 8 Replay 3.0 slides with 3-act memory signals
   // Empty ledger degrades gracefully: NEVER awards fake steady_craftsman passport or dangling units!
   const empty = computeAnnualReport([], { year: 2026, nowMs, locale: 'zh-Hans' });
   assert.equal(empty.has_data, false);
-  assert.equal(empty.slides.length, 8);
+  assert.equal(empty.slides.length, 6);
   assert.deepEqual(empty.milestones, []);
   assert.equal(empty.profile.archetype_id, 'uncalibrated');
-  assert.equal(empty.slides[7].headline_value, '—');
+  assert.equal(empty.slides[5].headline_value, '—');
   assert.equal(empty.slides[0].headline_unit, '');
-  assert.equal(empty.slides[4].headline_unit, '');
+  assert.equal(empty.slides[3].headline_unit, '');
 });
 
 test('P0 AnnualReportAccumulator isolates accounts and environments across available_years, first_seen_date, monthly_top_models, and slides', () => {
@@ -229,8 +229,8 @@ test('P0 AnnualReportAccumulator isolates accounts and environments across avail
   assert.equal(aliceLocal.monthly_top_models.length, 1);
   assert.equal(aliceLocal.monthly_top_models[0].month, '2026-03');
   assert.equal(aliceLocal.monthly_top_models[0].model, 'claude-sonnet-4-6');
-  assert.equal(aliceLocal.slides[3].data.monthly.length, 1, 'compute_value.monthly must not include Bob or SSH months');
-  assert.equal(aliceLocal.slides[5].data.top_months.length, 1, 'session_depth.top_months must not include Bob or SSH months');
+  assert.equal(aliceLocal.slides[2].data.monthly.length, 1, 'compute_alchemy.monthly must not include Bob or SSH months');
+  assert.equal(aliceLocal.slides[3].data.top_months.length, 1, 'rhythm_and_depth.top_months must not include Bob or SSH months');
 
   // Filter to Alice + ssh only
   const aliceSsh = computeAnnualReport(events, {
@@ -276,7 +276,7 @@ test('UsageLedger.queryAnnualReport and IPC router handle insights_summary, annu
 
     const annual = await ledger.queryAnnualReport({ year: 2026, nowMs: Date.parse('2026-12-20T00:00:00Z'), locale: 'zh-Hans' });
     assert.equal(annual.has_data, true);
-    assert.equal(annual.slides.length, 8);
+    assert.equal(annual.slides.length, 6);
     assert.equal(annual.totals.total_tokens, 100_000);
 
     // Verify IPC handler dispatches cleanly including all_time, qrOnAllPages, aspect, and filter sanitization
@@ -319,8 +319,8 @@ test('UsageLedger.queryAnnualReport and IPC router handle insights_summary, annu
     assert.equal(replies[1].report.is_all_time, true);
     assert.equal(replies[2].ok, true);
     assert.equal(replies[2].width, 1080);
-    assert.equal(replies[2].height, 1920, 'annual poster renderer locks to canonical 9:16 (1920px height)');
-    assert.equal(replies[2].pages.length, 8);
+    assert.equal(replies[2].height, 1920, 'annual poster renderer defaults to 9:16 (1920px height)');
+    assert.equal(replies[2].pages.length, 6);
   } finally {
     await ledger.close(1000);
     rmSync(dir, { recursive: true, force: true });
@@ -362,9 +362,9 @@ test('Annual replay data accuracy: actual-value medals, salient model shift, una
   assert.equal(report.model_bond.transition_moment.to_model_id, 'claude-sonnet-4-6');
 
   // A4: 月数单位不得与百万 Token 的 M 混淆
-  const monthly = report.slides.find(s => s.id === 'monthly_models');
-  assert.equal(/^\d+M$/.test(monthly.headline_unit), false, `ambiguous unit: ${monthly.headline_unit}`);
-  assert.match(monthly.headline_unit, /个月/);
+  const journey = report.slides.find(s => s.id === 'model_journey');
+  assert.equal(/^\d+M$/.test(journey.data.months_unit), false, `ambiguous unit: ${journey.data.months_unit}`);
+  assert.match(journey.data.months_unit, /个月/);
 
   // A2: 勋章展示真实成绩（连击 12 天，不得低报为 7 天档位）
   const streak = report.milestones.find(m => m.category === 'streak');
@@ -375,13 +375,12 @@ test('Annual replay data accuracy: actual-value medals, salient model shift, una
   assert.ok(!/\.\d{2}/.test(tokensMedal.badge_value), `badge must stay compact: ${tokensMedal.badge_value}`);
 
   // A1: Top1 卡片数据仍精准保留该模型自身速率，海报端走聚焦份额与对话次数的极简叙事（不堆砌 tok/s 工程遥测）
-  const mix = report.slides.find(s => s.id === 'model_mix');
-  assert.equal(mix.data.top_models[0].model, 'claude-sonnet-4-6');
-  assert.equal(typeof mix.data.top_model_avg_tps, 'number');
-  assert.notEqual(mix.data.top_model_avg_tps, report.totals.avg_tps);
-  const mixSvg = renderAnnualSlidePosterSvg(report, 'model_mix', { theme: 'dark' }).svg;
+  assert.equal(journey.data.top_models[0].model, 'claude-sonnet-4-6');
+  assert.equal(typeof journey.data.top_model_avg_tps, 'number');
+  assert.notEqual(journey.data.top_model_avg_tps, report.totals.avg_tps);
+  const mixSvg = renderAnnualSlidePosterSvg(report, 'model_journey', { theme: 'dark' }).svg;
   assert.ok(mixSvg.includes('Sonnet 4.6') && mixSvg.includes('算力份额'));
-  assert.equal(mixSvg.includes('tok/s'), false, 'annual model_mix story poster omits noisy tok/s telemetry');
+  assert.equal(mixSvg.includes('tok/s'), false, 'annual model_journey story poster omits noisy tok/s telemetry');
 
   // A5: 目录未收录的 slug 兜底美化；占位符与非 slug 原样
   assert.equal(prettifyModelSlug('gemini-3-pro'), 'Gemini 3 Pro');
@@ -396,15 +395,15 @@ test('Annual replay data accuracy: actual-value medals, salient model shift, una
   }
 
   // A6: 缓存账单标题去噪（仅在图表脚注保留 1 处 API 等效价合规声明），不再出现「实付」
-  const compute = report.slides.find(s => s.id === 'compute_value');
+  const compute = report.slides.find(s => s.id === 'compute_alchemy');
   assert.ok(compute.title.length > 0 && compute.title.includes('复用'));
   assert.equal(compute.title.includes('实付'), false);
   assert.equal(compute.caption.includes('实付'), false);
-  const computeSvg = renderAnnualSlidePosterSvg(report, 'compute_value', { theme: 'dark' }).svg;
-  assert.ok(computeSvg.includes('API 公开费率折算的等效价'));
+  const computeSvg = renderAnnualSlidePosterSvg(report, 'compute_alchemy', { theme: 'dark' }).svg;
+  assert.ok(computeSvg.includes('API 费率折算的等效价'));
   assert.equal(computeSvg.includes('实付'), false);
   const enReport = computeAnnualReport(events, { year: 2026, nowMs, locale: 'en' });
-  const enComputeSvg = renderAnnualSlidePosterSvg(enReport, 'compute_value', { theme: 'dark' }).svg;
+  const enComputeSvg = renderAnnualSlidePosterSvg(enReport, 'compute_alchemy', { theme: 'dark' }).svg;
   assert.ok(/API-Equiv|API Rates|API list rates/i.test(enComputeSvg));
 
   // A7: 年度总览不再展示「等效代码行数」估算
@@ -622,7 +621,7 @@ test('D06/D07/D10/D16/D17/D20/D23: YTD YoY, leap-day, cent closure, 2049-step cu
     makeEvent(localIso(2026, 1, 10, 10, 0), { usd: 0.004, priced: true, cache_read_saved_usd: 0.004, cache_write_premium_usd: 0, cache_saved_usd: 0.004 }),
     makeEvent(localIso(2026, 2, 10, 10, 0), { usd: 0.004, priced: true, cache_read_saved_usd: 0.004, cache_write_premium_usd: 0, cache_saved_usd: 0.004 }),
   ], { year: 2026, nowMs: dec9Noon, locale: 'en' });
-  const monthly = d10Rep.slides.find(s => s.id === 'compute_value').data.monthly;
+  const monthly = d10Rep.slides.find(s => s.id === 'compute_alchemy').data.monthly;
   assert.equal(
     monthly.reduce((s, m) => s + Math.round(m.usd * 100), 0),
     Math.round(d10Rep.totals.total_usd * 100),

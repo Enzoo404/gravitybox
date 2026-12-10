@@ -143,10 +143,11 @@ export async function handleInsightsReadCommand(
       void ctx.syncActiveAccountToUsageManager().catch(() => {});
     }
     if (force) {
-      await ctx.runBoundedRemoteSyncForDemand(12_000);
+      await ctx.runBoundedRemoteSyncForDemand(12_000, ctx.signal);
     } else {
       ctx.syncRemoteTargetStateAndMaybeTriggerSync();
     }
+    if (ctx.signal?.aborted) return true;
 
     const report = await ctx.usageManager.getInsightsSummary({
       range,
@@ -154,6 +155,7 @@ export async function handleInsightsReadCommand(
       environmentId: targetEnvironmentId,
       ...(locale ? { locale } : {}),
       force,
+      ...(ctx.signal ? { signal: ctx.signal } : {}),
     });
     reply({ ok: true, report });
     return true;
@@ -181,10 +183,11 @@ export async function handleInsightsReadCommand(
       void ctx.syncActiveAccountToUsageManager().catch(() => {});
     }
     if (force) {
-      await ctx.runBoundedRemoteSyncForDemand(12_000);
+      await ctx.runBoundedRemoteSyncForDemand(12_000, ctx.signal);
     } else {
       ctx.syncRemoteTargetStateAndMaybeTriggerSync();
     }
+    if (ctx.signal?.aborted) return true;
 
     const report = await ctx.usageManager.getAnnualReport({
       year,
@@ -192,6 +195,7 @@ export async function handleInsightsReadCommand(
       environmentId: targetEnvironmentId,
       ...(locale ? { locale } : {}),
       force,
+      ...(ctx.signal ? { signal: ctx.signal } : {}),
     });
     reply({ ok: true, report });
     return true;
@@ -217,12 +221,17 @@ export async function handleInsightsReadCommand(
     const theme: PosterTheme = parsed?.theme === 'light' ? 'light' : 'dark';
     const showQrCode = parsed?.showQrCode !== false;
     const qrOnAllPages = typeof parsed?.qrOnAllPages === 'boolean' ? parsed.qrOnAllPages : undefined;
+    const hideProgressDots = parsed?.hideProgressDots === true;
+    if (parsed?.hideEquivalentCost !== undefined && typeof parsed.hideEquivalentCost !== 'boolean') {
+      reply({ ok: false, error: 'INVALID_HIDE_EQUIVALENT_COST: hideEquivalentCost must be a boolean' });
+      return true;
+    }
+    const hideEquivalentCost = parsed?.hideEquivalentCost === true;
     const nickname = typeof parsed?.nickname === 'string' ? parsed.nickname : '';
     const targetAccountId = accRes.value;
     const targetEnvironmentId = envRes.value;
     const snapshotId = snapRes.value;
     const locale = parseOptionalLocale(parsed?.locale);
-    // Annual report posters unify on canonical 9:16 vertical Story aspect; still validate optional aspect input gracefully.
     const requestedAspect = parsePosterAspect(parsed?.aspect);
 
     if (kind === 'card') {
@@ -335,28 +344,27 @@ export async function handleInsightsReadCommand(
         }
         slideId = parsed.slideId.trim() as AnnualSlideId;
       }
-      const slideIdx = annual.slides.findIndex((s: { id: string }) => s.id === slideId);
-      const pageBadge = slideIdx >= 0 && annual.slides.length > 0
-        ? `${String(slideIdx + 1).padStart(2, '0')} / ${String(annual.slides.length).padStart(2, '0')}`
-        : undefined;
       const poster = renderAnnualSlidePosterSvg(annual, slideId, {
         theme,
         showQrCode,
         nickname,
         aspect: requestedAspect ?? '9:16',
         ...(qrOnAllPages !== undefined ? { qrOnAllPages } : {}),
-        ...(pageBadge ? { pageBadge } : {}),
+        ...(hideProgressDots ? { hideProgressDots: true } : {}),
+        ...(hideEquivalentCost ? { hideEquivalentCost: true } : {}),
       });
       reply({ ok: true, ...poster });
       return true;
     }
-    const baseAnnualOptions = {
+    const baseAnnualOptions: PosterRenderOptions = {
       theme,
-      showQrCode: true,
+      showQrCode,
       nickname,
-      aspect: '9:16' as PosterAspect,
+      aspect: requestedAspect ?? '9:16',
       ...(qrOnAllPages !== undefined ? { qrOnAllPages } : {}),
-    } as PosterRenderOptions;
+      ...(hideProgressDots ? { hideProgressDots: true } : {}),
+      ...(hideEquivalentCost ? { hideEquivalentCost: true } : {}),
+    };
     const poster = kind === 'annual_long'
       ? renderAnnualLongPosterSvg(annual, baseAnnualOptions)
       : kind === 'annual_pdf_pages'

@@ -92,6 +92,9 @@ export function validLedgerEvent(event: unknown): event is LedgerEvent {
         && (row.thinking_effort === undefined || normalizeThinkingEffort(row.thinking_effort) !== undefined)
         && isValidOptionalDuration(row.streaming_duration_seconds)
         && isValidOptionalDuration(row.ttft_seconds)
+        && (row.turn_index === undefined || (typeof row.turn_index === 'number' && Number.isSafeInteger(row.turn_index) && row.turn_index > 0))
+        && isValidOptionalDuration(row.turn_active_seconds)
+        && (row.turn_tool_calls === undefined || (typeof row.turn_tool_calls === 'number' && Number.isSafeInteger(row.turn_tool_calls) && row.turn_tool_calls >= 0))
         && row.total_tokens === row.input_tokens + row.output_tokens + row.cached_tokens + (row.cache_write_tokens ?? 0);
 }
 export function validSyncReceipt(item: unknown): item is SyncReceipt {
@@ -471,6 +474,95 @@ function readValidatedLegacyEvents(legacyPath: string): LedgerEvent[] {
     return legacy.events;
 }
 
+function computeEmptyExecutionEventKey(sourceId: string, generationIndex: number, environmentId?: string): string {
+    const cleanEnv = typeof environmentId === 'string' ? environmentId.trim() : '';
+    if (cleanEnv && cleanEnv !== 'local') {
+        return createHash('sha256').update(JSON.stringify([sourceId, generationIndex, '', cleanEnv])).digest('hex');
+    }
+    return createHash('sha256').update(JSON.stringify([sourceId, generationIndex, ''])).digest('hex');
+}
+
+function computeEmptyExecutionCandidateKeys(sourceId: string, generationIndex: number, environmentId?: string): string[] {
+    const keys = [computeEmptyExecutionEventKey(sourceId, generationIndex)];
+    const cleanEnv = typeof environmentId === 'string' ? environmentId.trim() : '';
+    if (cleanEnv && cleanEnv !== 'local') {
+        const envKey = computeEmptyExecutionEventKey(sourceId, generationIndex, cleanEnv);
+        if (!keys.includes(envKey)) keys.push(envKey);
+    }
+    return keys;
+}
+
+function areAccountIdentitiesCompatible(
+    a: Pick<LedgerEvent, 'account_id' | 'account_email'>,
+    b: Pick<LedgerEvent, 'account_id' | 'account_email'>,
+): boolean {
+    const idA = typeof a.account_id === 'string' ? a.account_id.trim() : '';
+    const idB = typeof b.account_id === 'string' ? b.account_id.trim() : '';
+    if (idA && idB && idA !== idB) return false;
+    const emA = typeof a.account_email === 'string' ? a.account_email.trim().toLowerCase() : '';
+    const emB = typeof b.account_email === 'string' ? b.account_email.trim().toLowerCase() : '';
+    if (emA && emB && emA !== emB) return false;
+    return true;
+}
+
+function isUnknownModelLabel(model: string | undefined): boolean {
+    if (!model) return true;
+    const lower = model.trim().toLowerCase();
+    return !lower || lower === 'unknown' || lower === 'unknown model' || lower === '未知模型';
+}
+
+function isCompatibleExecutionBackfillMatch(withExec: LedgerEvent, withoutExec: LedgerEvent): boolean {
+    const srcA = typeof withExec.source_id === 'string' ? withExec.source_id.trim() : '';
+    const srcB = typeof withoutExec.source_id === 'string' ? withoutExec.source_id.trim() : '';
+    if (!srcA || srcA !== srcB) return false;
+    if (
+        typeof withExec.generation_index !== 'number' ||
+        !Number.isSafeInteger(withExec.generation_index) ||
+        withExec.generation_index !== withoutExec.generation_index
+    ) {
+        return false;
+    }
+    const execA = typeof withExec.execution === 'string' ? withExec.execution.trim() : '';
+    const execB = typeof withoutExec.execution === 'string' ? withoutExec.execution.trim() : '';
+    if (!execA || execB) return false;
+    if (!isCompatibleLegacyEventMatch(withExec, withoutExec)) return false;
+    if (!isUnknownModelLabel(withExec.model) && !isUnknownModelLabel(withoutExec.model) && withExec.model !== withoutExec.model) {
+        return false;
+    }
+    return true;
+}
+
+function olderObservationEnrichesNewer(newer: LedgerEvent, older: LedgerEvent): boolean {
+    if (newer.streaming_duration_seconds === undefined && older.streaming_duration_seconds !== undefined) return true;
+    if (newer.ttft_seconds === undefined && older.ttft_seconds !== undefined) return true;
+    if (newer.turn_index === undefined && older.turn_index !== undefined) return true;
+    if (older.turn_active_seconds !== undefined && (newer.turn_active_seconds === undefined || older.turn_active_seconds > newer.turn_active_seconds)) return true;
+    if (older.turn_tool_calls !== undefined && (newer.turn_tool_calls === undefined || older.turn_tool_calls > newer.turn_tool_calls)) return true;
+    if (!newer.thinking_effort && Boolean(older.thinking_effort)) return true;
+    if (newer.thinking_effort === 'thinking' && Boolean(older.thinking_effort) && older.thinking_effort !== 'thinking') return true;
+    if (newer.timestamp_seconds <= 0 && older.timestamp_seconds > 0) return true;
+    if (newer.timestamp_seconds > 0 && newer.timestamp_seconds === older.timestamp_seconds && !newer.timestamp_kind && Boolean(older.timestamp_kind)) return true;
+    if (!newer.execution && Boolean(older.execution)) return true;
+    if (!newer.trajectory_id && Boolean(older.trajectory_id)) return true;
+    if (!newer.environment_kind && Boolean(older.environment_kind)) return true;
+    const newerRank = confidenceRank(newer.account_confidence);
+    const olderRank = confidenceRank(older.account_confidence);
+    const newerHasId = hasAccountIdentity(newer);
+    const olderHasId = hasAccountIdentity(older);
+    if (olderRank > newerRank && olderHasId) return true;
+    if (olderRank === newerRank && olderHasId) {
+        if (!newerHasId) return true;
+        // P0-03: Never cross-stitch fields across conflicting explicit account identities
+        if (
+            areAccountIdentitiesCompatible(newer, older) &&
+            ((!newer.account_id && Boolean(older.account_id)) || (!newer.account_email && Boolean(older.account_email)))
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
 function mergeLegacyMetadataIntoEvent(
     target: LedgerEvent,
     old: LedgerEvent,
@@ -496,16 +588,22 @@ function mergeLegacyMetadataIntoEvent(
         if (!targetHasId && oldHasId) {
             target.account_id = old.account_id;
             target.account_email = old.account_email;
-        } else if (targetHasId && oldHasId) {
+            if (old.account_type && old.account_type !== 'unknown' && (!target.account_type || target.account_type === 'unknown')) {
+                target.account_type = old.account_type;
+            }
+        } else if (targetHasId && oldHasId && areAccountIdentitiesCompatible(target, old)) {
             if (!target.account_id && old.account_id) target.account_id = old.account_id;
             if (!target.account_email && old.account_email) target.account_email = old.account_email;
-        }
-        if (old.account_type && old.account_type !== 'unknown' && (!target.account_type || target.account_type === 'unknown')) {
-            target.account_type = old.account_type;
+            if (old.account_type && old.account_type !== 'unknown' && (!target.account_type || target.account_type === 'unknown')) {
+                target.account_type = old.account_type;
+            }
         }
     }
     if (!target.timestamp_seconds && old.timestamp_seconds > 0) {
         target.timestamp_seconds = old.timestamp_seconds;
+        if (old.timestamp_kind) target.timestamp_kind = old.timestamp_kind;
+    } else if (target.timestamp_seconds > 0 && target.timestamp_seconds === old.timestamp_seconds && !target.timestamp_kind && old.timestamp_kind) {
+        target.timestamp_kind = old.timestamp_kind;
     }
     if (!target.thinking_effort && old.thinking_effort) {
         target.thinking_effort = old.thinking_effort;
@@ -517,6 +615,15 @@ function mergeLegacyMetadataIntoEvent(
     }
     if (target.ttft_seconds === undefined && old.ttft_seconds !== undefined) {
         target.ttft_seconds = old.ttft_seconds;
+    }
+    if (target.turn_index === undefined && old.turn_index !== undefined) {
+        target.turn_index = old.turn_index;
+    }
+    if (old.turn_active_seconds !== undefined && (target.turn_active_seconds === undefined || old.turn_active_seconds > target.turn_active_seconds)) {
+        target.turn_active_seconds = old.turn_active_seconds;
+    }
+    if (old.turn_tool_calls !== undefined && (target.turn_tool_calls === undefined || old.turn_tool_calls > target.turn_tool_calls)) {
+        target.turn_tool_calls = old.turn_tool_calls;
     }
     if (options?.preserveTargetEnvironment) {
         if (!target.environment_kind && old.environment_kind) target.environment_kind = old.environment_kind;
@@ -1012,25 +1119,46 @@ function runRequest(payload: {
             const incompleteExpr = receiptCols.has('incomplete') ? 'incomplete' : '0 AS incomplete';
             const unresolvedTsExpr = receiptCols.has('unresolved_ts_offset') ? 'unresolved_ts_offset' : '-1 AS unresolved_ts_offset';
             const selectSql = `SELECT source_id,environment_id,cursor_offset,step_offset,last_modified_sec,step_count,committed_at,${incompleteExpr},${unresolvedTsExpr} FROM sync_receipts`;
-            return Object.fromEntries(
-                db.prepare(selectSql).all().map(row => {
-                    const unresolvedTsOffset = Number(row.unresolved_ts_offset ?? -1);
-                    return [
-                        String(row.source_id),
-                        {
-                            source_id: String(row.source_id),
-                            environment_id: String(row.environment_id ?? 'local'),
-                            cursor_offset: Number(row.cursor_offset ?? 0),
-                            step_offset: Number(row.step_offset ?? 0),
-                            last_modified_sec: Number(row.last_modified_sec ?? 0),
-                            step_count: Number(row.step_count ?? 0),
-                            committed_at: Number(row.committed_at ?? 0),
-                            ...(Number(row.incomplete ?? 0) === 1 ? { incomplete: true } : {}),
-                            ...(Number.isSafeInteger(unresolvedTsOffset) && unresolvedTsOffset >= 0 ? { unresolved_ts_offset: unresolvedTsOffset } : {}),
-                        } satisfies SyncReceipt,
-                    ];
-                })
-            );
+            const mapReceiptRow = (row: Record<string, unknown>): SyncReceipt => {
+                const unresolvedTsOffset = Number(row.unresolved_ts_offset ?? -1);
+                return {
+                    source_id: String(row.source_id),
+                    environment_id: String(row.environment_id ?? 'local'),
+                    cursor_offset: Number(row.cursor_offset ?? 0),
+                    step_offset: Number(row.step_offset ?? 0),
+                    last_modified_sec: Number(row.last_modified_sec ?? 0),
+                    step_count: Number(row.step_count ?? 0),
+                    committed_at: Number(row.committed_at ?? 0),
+                    ...(Number(row.incomplete ?? 0) === 1 ? { incomplete: true } : {}),
+                    ...(Number.isSafeInteger(unresolvedTsOffset) && unresolvedTsOffset >= 0 ? { unresolved_ts_offset: unresolvedTsOffset } : {}),
+                };
+            };
+            const scopedByEnv = Boolean((options as { scopedByEnvironment?: unknown } | undefined)?.scopedByEnvironment);
+            const out: Record<string, SyncReceipt> = {};
+            for (const row of db.prepare(selectSql).all() as Array<Record<string, unknown>>) {
+                const rec = mapReceiptRow(row);
+                out[rec.source_id] = rec;
+                if (scopedByEnv && rec.environment_id) {
+                    out[`${rec.environment_id}::${rec.source_id}`] = rec;
+                }
+            }
+            if (scopedByEnv) {
+                const hasEnvReceipts = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='sync_receipts_by_env'").get()?.ok);
+                if (hasEnvReceipts) {
+                    for (const row of db.prepare(
+                        'SELECT source_id,environment_id,cursor_offset,step_offset,last_modified_sec,step_count,committed_at,incomplete,unresolved_ts_offset FROM sync_receipts_by_env'
+                    ).all() as Array<Record<string, unknown>>) {
+                        const rec = mapReceiptRow(row);
+                        if (rec.environment_id) {
+                            out[`${rec.environment_id}::${rec.source_id}`] = rec;
+                        }
+                        if (!out[rec.source_id]) {
+                            out[rec.source_id] = rec;
+                        }
+                    }
+                }
+            }
+            return out;
         }
         if (operation === 'local-source-receipts') {
             if (isEmptyUninitializedDb(db, version)) {
@@ -1055,7 +1183,10 @@ function runRequest(payload: {
                 ])
             );
         }
-        const buildQuotaCycleSnapshotFilter = (query: QuotaCycleSnapshotQueryOptions = {}) => {
+        const buildQuotaCycleSnapshotFilter = (
+            query: QuotaCycleSnapshotQueryOptions = {},
+            options?: { hasObservationsTable?: boolean; deferAsOfMinUsedCheck?: boolean }
+        ) => {
             const clauses: string[] = [];
             const params: Array<string | number> = [];
             // D13: Unify account identity matching with buildIndexFilterWhere (all / unattributed / email-form accountId / accountEmail)
@@ -1112,11 +1243,17 @@ function runRequest(payload: {
                 params.push(Math.floor(query.maxObservedAtSec));
             }
             if (typeof query.maxPeakObservedAtSec === 'number' && Number.isFinite(query.maxPeakObservedAtSec)) {
-                // D06: Exclude cycles whose observed peak occurred at or after the report as-of cutoff
-                clauses.push('peak_observed_at < ?');
-                params.push(Math.floor(query.maxPeakObservedAtSec));
+                const cutoff = Math.floor(query.maxPeakObservedAtSec);
+                if (options?.hasObservationsTable) {
+                    // P1-02: Keep cycles that have valid observations before `cutoff` even if a later observation updated peak_observed_at
+                    clauses.push('(peak_observed_at < ? OR EXISTS (SELECT 1 FROM quota_cycle_snapshot_observations obs WHERE obs.snapshot_key = quota_cycle_snapshots.snapshot_key AND obs.observed_at < ?))');
+                    params.push(cutoff, cutoff);
+                } else {
+                    clauses.push('peak_observed_at < ?');
+                    params.push(cutoff);
+                }
             }
-            if (typeof query.minUsedPct === 'number' && Number.isFinite(query.minUsedPct) && query.minUsedPct > 0) {
+            if (!options?.deferAsOfMinUsedCheck && typeof query.minUsedPct === 'number' && Number.isFinite(query.minUsedPct) && query.minUsedPct > 0) {
                 clauses.push('max_used_pct >= ?');
                 params.push(query.minUsedPct);
             }
@@ -1127,6 +1264,59 @@ function runRequest(payload: {
             clauses.push('peak_observed_at >= cycle_start_sec - 180 AND peak_observed_at <= cycle_reset_sec + 60');
             return { whereSql: clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '', params };
         };
+        const reconstructSnapshotAsOf = (
+            _conn: DatabaseSync,
+            snap: QuotaCycleSnapshotRow,
+            asOfCutoffSec: number | undefined,
+            obsStmt: ReturnType<DatabaseSync['prepare']> | null,
+        ): QuotaCycleSnapshotRow | null => {
+            if (asOfCutoffSec === undefined || !Number.isFinite(asOfCutoffSec)) return snap;
+            const cutoff = Math.floor(asOfCutoffSec);
+            if (snap.first_observed_at >= cutoff) return null;
+            if (snap.peak_observed_at < cutoff && snap.last_observed_at < cutoff) {
+                return snap;
+            }
+            if (!obsStmt) {
+                return snap.peak_observed_at < cutoff ? snap : null;
+            }
+            const obsRows = obsStmt.all(snap.snapshot_key, cutoff) as Array<{ observed_at?: unknown; remaining_pct?: unknown }>;
+            if (obsRows.length === 0) {
+                return snap.peak_observed_at < cutoff ? snap : null;
+            }
+            let minRem = Number.POSITIVE_INFINITY;
+            let peakAt = 0;
+            let firstAt = Number.POSITIVE_INFINITY;
+            let lastAt = 0;
+            let latestRem = 100;
+            for (const obs of obsRows) {
+                const at = Number(obs.observed_at ?? 0);
+                const rem = Number(obs.remaining_pct ?? 100);
+                if (!Number.isFinite(at) || at <= 0 || !Number.isFinite(rem) || rem < 0 || rem > 100) continue;
+                if (at < firstAt) firstAt = at;
+                if (at >= lastAt) {
+                    lastAt = at;
+                    latestRem = rem;
+                }
+                if (rem < minRem - 0.000001) {
+                    minRem = rem;
+                    peakAt = at;
+                }
+            }
+            if (!Number.isFinite(minRem) || peakAt <= 0 || peakAt < snap.cycle_start_sec - 180 || peakAt > snap.cycle_reset_sec + 60) {
+                return null;
+            }
+            const maxUsed = Math.round((100 - minRem) * 100) / 100;
+            return {
+                ...snap,
+                min_remaining_pct: minRem,
+                latest_remaining_pct: latestRem,
+                max_used_pct: maxUsed,
+                first_observed_at: Number.isFinite(firstAt) ? firstAt : snap.first_observed_at,
+                last_observed_at: lastAt > 0 ? lastAt : snap.last_observed_at,
+                peak_observed_at: peakAt,
+                observation_count: obsRows.length,
+            };
+        };
         const countQuotaCycleSnapshots = (
             conn: DatabaseSync,
             query: QuotaCycleSnapshotQueryOptions = {},
@@ -1134,14 +1324,44 @@ function runRequest(payload: {
         ): { totalSnapshotCount: number; filteredLowSampleCount: number } => {
             const hasSnapshots = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='quota_cycle_snapshots'").get()?.ok);
             if (!hasSnapshots) return { totalSnapshotCount: 0, filteredLowSampleCount: 0 };
-            const { whereSql, params } = buildQuotaCycleSnapshotFilter({ ...query, minUsedPct: undefined });
-            const row = conn.prepare(
-                `SELECT COUNT(*) AS total_cnt, COALESCE(SUM(CASE WHEN max_used_pct < ? THEN 1 ELSE 0 END), 0) AS low_cnt FROM quota_cycle_snapshots ${whereSql}`
-            ).get(minUsedThreshold, ...params) as { total_cnt?: unknown; low_cnt?: unknown } | undefined;
-            return {
-                totalSnapshotCount: Number(row?.total_cnt ?? 0),
-                filteredLowSampleCount: Number(row?.low_cnt ?? 0),
-            };
+            const hasObsTable = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='quota_cycle_snapshot_observations'").get()?.ok);
+            const cutoff = typeof query.maxPeakObservedAtSec === 'number' && Number.isFinite(query.maxPeakObservedAtSec)
+                ? Math.floor(query.maxPeakObservedAtSec)
+                : undefined;
+            const { whereSql, params } = buildQuotaCycleSnapshotFilter(
+                { ...query, minUsedPct: undefined },
+                { hasObservationsTable: hasObsTable }
+            );
+            if (cutoff === undefined || !hasObsTable) {
+                const row = conn.prepare(
+                    `SELECT COUNT(*) AS total_cnt, COALESCE(SUM(CASE WHEN max_used_pct < ? THEN 1 ELSE 0 END), 0) AS low_cnt FROM quota_cycle_snapshots ${whereSql}`
+                ).get(minUsedThreshold, ...params) as { total_cnt?: unknown; low_cnt?: unknown } | undefined;
+                return {
+                    totalSnapshotCount: Number(row?.total_cnt ?? 0),
+                    filteredLowSampleCount: Number(row?.low_cnt ?? 0),
+                };
+            }
+            // Fast SQL count for rows entirely before cutoff, plus exact observation reconstruction only for straddling rows
+            const directRow = conn.prepare(
+                `SELECT COUNT(*) AS total_cnt, COALESCE(SUM(CASE WHEN max_used_pct < ? THEN 1 ELSE 0 END), 0) AS low_cnt FROM quota_cycle_snapshots ${whereSql} AND peak_observed_at < ? AND last_observed_at < ?`
+            ).get(minUsedThreshold, ...params, cutoff, cutoff) as { total_cnt?: unknown; low_cnt?: unknown } | undefined;
+            let totalSnapshotCount = Number(directRow?.total_cnt ?? 0);
+            let filteredLowSampleCount = Number(directRow?.low_cnt ?? 0);
+            const obsStmt = conn.prepare(
+                'SELECT observed_at, remaining_pct FROM quota_cycle_snapshot_observations WHERE snapshot_key = ? AND observed_at < ? ORDER BY observed_at ASC'
+            );
+            const straddlingRows = conn.prepare(
+                `SELECT snapshot_key,account_id,account_email,account_email_lower,subscription_tier,environment_kind,environment_id,pool_key,pool_display_name,is_standalone,included_subfamilies,excluded_subfamilies,window_kind,cycle_start_sec,cycle_reset_sec,cycle_bucket_sec,min_remaining_pct,latest_remaining_pct,max_used_pct,first_observed_at,last_observed_at,peak_observed_at,observation_count,source FROM quota_cycle_snapshots ${whereSql} AND (peak_observed_at >= ? OR last_observed_at >= ?)`
+            ).all(...params, cutoff, cutoff) as Array<Record<string, unknown>>;
+            for (const raw of straddlingRows) {
+                const reconstructed = reconstructSnapshotAsOf(conn, mapQuotaCycleSnapshotRow(raw), cutoff, obsStmt);
+                if (!reconstructed) continue;
+                totalSnapshotCount += 1;
+                if (reconstructed.max_used_pct < minUsedThreshold) {
+                    filteredLowSampleCount += 1;
+                }
+            }
+            return { totalSnapshotCount, filteredLowSampleCount };
         };
         const mapQuotaCycleSnapshotRow = (row: Record<string, unknown>): QuotaCycleSnapshotRow => {
             const parseStringArray = (raw: unknown): string[] => {
@@ -1183,13 +1403,33 @@ function runRequest(payload: {
         const readQuotaCycleSnapshotRows = (conn: DatabaseSync, query: QuotaCycleSnapshotQueryOptions = {}): QuotaCycleSnapshotRow[] => {
             const hasSnapshots = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='quota_cycle_snapshots'").get()?.ok);
             if (!hasSnapshots) return [];
-            const { whereSql, params } = buildQuotaCycleSnapshotFilter(query);
+            const hasObsTable = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='quota_cycle_snapshot_observations'").get()?.ok);
+            const cutoff = typeof query.maxPeakObservedAtSec === 'number' && Number.isFinite(query.maxPeakObservedAtSec)
+                ? Math.floor(query.maxPeakObservedAtSec)
+                : undefined;
+            const minUsed = typeof query.minUsedPct === 'number' && Number.isFinite(query.minUsedPct) && query.minUsedPct > 0
+                ? query.minUsedPct
+                : 0;
+            const { whereSql, params } = buildQuotaCycleSnapshotFilter(query, {
+                hasObservationsTable: hasObsTable,
+                deferAsOfMinUsedCheck: cutoff !== undefined && hasObsTable && minUsed > 0,
+            });
+            const obsStmt = cutoff !== undefined && hasObsTable
+                ? conn.prepare('SELECT observed_at, remaining_pct FROM quota_cycle_snapshot_observations WHERE snapshot_key = ? AND observed_at < ? ORDER BY observed_at ASC')
+                : null;
             const limit = typeof query.limit === 'number' && Number.isFinite(query.limit) && query.limit > 0
                 ? Math.min(5000, Math.floor(query.limit))
                 : 1000;
             // Query newest cycles first (DESC LIMIT) then re-sort ASC so long-running ledgers never truncate latest cycles
             const sql = `SELECT snapshot_key,account_id,account_email,account_email_lower,subscription_tier,environment_kind,environment_id,pool_key,pool_display_name,is_standalone,included_subfamilies,excluded_subfamilies,window_kind,cycle_start_sec,cycle_reset_sec,cycle_bucket_sec,min_remaining_pct,latest_remaining_pct,max_used_pct,first_observed_at,last_observed_at,peak_observed_at,observation_count,source FROM quota_cycle_snapshots ${whereSql} ORDER BY cycle_reset_sec DESC, pool_key DESC, snapshot_key DESC LIMIT ?`;
-            const rows = (conn.prepare(sql).all(...params, limit) as Array<Record<string, unknown>>).map(mapQuotaCycleSnapshotRow);
+            const rawRows = (conn.prepare(sql).all(...params, limit) as Array<Record<string, unknown>>).map(mapQuotaCycleSnapshotRow);
+            const rows: QuotaCycleSnapshotRow[] = [];
+            for (const snap of rawRows) {
+                const effective = reconstructSnapshotAsOf(conn, snap, cutoff, obsStmt);
+                if (!effective) continue;
+                if (minUsed > 0 && effective.max_used_pct < minUsed) continue;
+                rows.push(effective);
+            }
             rows.sort((a, b) => a.cycle_reset_sec - b.cycle_reset_sec || a.pool_key.localeCompare(b.pool_key) || a.snapshot_key.localeCompare(b.snapshot_key));
             return rows;
         };
@@ -1205,7 +1445,20 @@ function runRequest(payload: {
         ): QuotaCycleSnapshotRow[] => {
             const hasSnapshots = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='quota_cycle_snapshots'").get()?.ok);
             if (!hasSnapshots) return [];
-            const { whereSql, params } = buildQuotaCycleSnapshotFilter(query);
+            const hasObsTable = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='quota_cycle_snapshot_observations'").get()?.ok);
+            const cutoff = typeof query.maxPeakObservedAtSec === 'number' && Number.isFinite(query.maxPeakObservedAtSec)
+                ? Math.floor(query.maxPeakObservedAtSec)
+                : undefined;
+            const minUsed = typeof query.minUsedPct === 'number' && Number.isFinite(query.minUsedPct) && query.minUsedPct > 0
+                ? query.minUsedPct
+                : 0;
+            const { whereSql, params } = buildQuotaCycleSnapshotFilter(query, {
+                hasObservationsTable: hasObsTable,
+                deferAsOfMinUsedCheck: cutoff !== undefined && hasObsTable && minUsed > 0,
+            });
+            const obsStmt = cutoff !== undefined && hasObsTable
+                ? conn.prepare('SELECT observed_at, remaining_pct FROM quota_cycle_snapshot_observations WHERE snapshot_key = ? AND observed_at < ? ORDER BY observed_at ASC')
+                : null;
             const maxMatchedRows = typeof query.limit === 'number' && Number.isFinite(query.limit) && query.limit > 0
                 ? Math.min(5000, Math.floor(query.limit))
                 : 5000;
@@ -1301,7 +1554,10 @@ function runRequest(payload: {
                 ) as Array<Record<string, unknown>>;
                 if (rawPage.length === 0) break;
                 for (const rawRow of rawPage) {
-                    const snap = mapQuotaCycleSnapshotRow(rawRow);
+                    const mapped = mapQuotaCycleSnapshotRow(rawRow);
+                    const snap = reconstructSnapshotAsOf(conn, mapped, cutoff, obsStmt);
+                    if (!snap) continue;
+                    if (minUsed > 0 && snap.max_used_pct < minUsed) continue;
                     if (hasPotentialMatchingEvent(snap)) {
                         matched.push(snap);
                         if (matched.length >= maxMatchedRows) break;
@@ -1656,6 +1912,7 @@ function runRequest(payload: {
                     const accType = row.account_type === 'consumer' || row.account_type === 'enterprise_vertex' ? row.account_type : 'unknown';
                     onSample({
                         timestamp: Number(row.timestamp ?? 0),
+                        ...(row.timestamp_kind === 'end' ? { timestamp_kind: 'end' as const } : row.timestamp_kind === 'start' ? { timestamp_kind: 'start' as const } : {}),
                         account_id: String(row.account_id ?? ''),
                         account_email_lower: String(row.account_email_lower ?? ''),
                         env_kind: String(row.env_kind) === 'ssh' ? 'ssh' : 'local',
@@ -1669,6 +1926,9 @@ function runRequest(payload: {
                         total_tokens: Number(row.total_tokens ?? 0),
                         streaming_duration_seconds: typeof row.streaming_duration_seconds === 'number' ? row.streaming_duration_seconds : null,
                         ttft_seconds: typeof row.ttft_seconds === 'number' ? row.ttft_seconds : null,
+                        ...(typeof row.turn_index === 'number' && Number.isSafeInteger(row.turn_index) && row.turn_index > 0 ? { turn_index: row.turn_index } : {}),
+                        ...(typeof row.turn_active_seconds === 'number' && Number.isFinite(row.turn_active_seconds) && row.turn_active_seconds >= 0 ? { turn_active_seconds: row.turn_active_seconds } : {}),
+                        ...(typeof row.turn_tool_calls === 'number' && Number.isSafeInteger(row.turn_tool_calls) && row.turn_tool_calls >= 0 ? { turn_tool_calls: row.turn_tool_calls } : {}),
                         source_id: String(row.source_id ?? ''),
                         db_file: String(row.db_file ?? ''),
                         trajectory_id: typeof row.trajectory_id === 'string' ? row.trajectory_id : '',
@@ -1739,6 +1999,7 @@ function runRequest(payload: {
                 const accType = ev.account_type === 'consumer' || ev.account_type === 'enterprise_vertex' ? ev.account_type : 'unknown';
                 onSample({
                     timestamp: Number(ev.timestamp_seconds ?? 0),
+                    ...(ev.timestamp_kind === 'end' ? { timestamp_kind: 'end' as const } : ev.timestamp_kind === 'start' ? { timestamp_kind: 'start' as const } : {}),
                     account_id: typeof ev.account_id === 'string' ? ev.account_id.trim() : '',
                     account_email_lower: typeof ev.account_email === 'string' ? ev.account_email.trim().toLowerCase() : '',
                     env_kind: env.kind,
@@ -1752,6 +2013,9 @@ function runRequest(payload: {
                     total_tokens: Number(ev.total_tokens ?? 0),
                     streaming_duration_seconds: typeof ev.streaming_duration_seconds === 'number' ? ev.streaming_duration_seconds : null,
                     ttft_seconds: typeof ev.ttft_seconds === 'number' ? ev.ttft_seconds : null,
+                    ...(typeof ev.turn_index === 'number' && Number.isSafeInteger(ev.turn_index) && ev.turn_index > 0 ? { turn_index: ev.turn_index } : {}),
+                    ...(typeof ev.turn_active_seconds === 'number' && Number.isFinite(ev.turn_active_seconds) && ev.turn_active_seconds >= 0 ? { turn_active_seconds: ev.turn_active_seconds } : {}),
+                    ...(typeof ev.turn_tool_calls === 'number' && Number.isSafeInteger(ev.turn_tool_calls) && ev.turn_tool_calls >= 0 ? { turn_tool_calls: ev.turn_tool_calls } : {}),
                     source_id: typeof ev.source_id === 'string' ? ev.source_id : '',
                     db_file: typeof ev.db_file === 'string' ? ev.db_file : '',
                     trajectory_id: typeof ev.trajectory_id === 'string' ? ev.trajectory_id : '',
@@ -1854,8 +2118,14 @@ function runRequest(payload: {
                         streamOrderedBySessionGroup: true,
                     }),
                     quotaSnapshotCounts,
+                    takePreWindowSessionKeysOwnership: true,
                 };
                 const accumulator = new InsightsAccumulator(resolvedOpts, snapshots, preloadedMeta);
+                // P1-11: Drop worker-side references immediately after ownership transfer so only one Set stays live
+                if (indexMeta) {
+                    indexMeta.preWindowPromptSessionKeys = undefined;
+                }
+                preloadedMeta.preWindowPromptSessionKeys = undefined;
                 const minCycleStart = accumulator.getMinCycleStartSec();
                 // E09: Look back 2h (22:00-23:59) before window start so 04:00-04:59 on day 1 preserves late-night continuity
                 const rhythmLookbackStart = bounds.startSec !== null ? Math.max(0, bounds.startSec - 7200) : null;
@@ -2054,6 +2324,7 @@ function runRequest(payload: {
                 "CREATE INDEX IF NOT EXISTS events_time ON events(timestamp);",
                 "CREATE INDEX IF NOT EXISTS events_account_time ON events(account_id,timestamp);",
                 "CREATE INDEX IF NOT EXISTS events_legacy_key ON events(json_extract(payload,'$.legacy_event_key'));",
+                "CREATE INDEX IF NOT EXISTS events_source_gen ON events(json_extract(payload,'$.source_id'), json_extract(payload,'$.generation_index')) WHERE json_extract(payload,'$.source_id') IS NOT NULL;",
                 "PRAGMA user_version=2;",
             ].join('\n'));
             db.exec([
@@ -2067,6 +2338,7 @@ function runRequest(payload: {
                 "CREATE TABLE IF NOT EXISTS ledger_maintenance(key TEXT PRIMARY KEY,last_run INTEGER NOT NULL);",
                 "CREATE TABLE IF NOT EXISTS ledger_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);",
                 "CREATE TABLE IF NOT EXISTS sync_receipts(source_id TEXT PRIMARY KEY, environment_id TEXT NOT NULL DEFAULT 'local', cursor_offset INTEGER NOT NULL DEFAULT 0, step_offset INTEGER NOT NULL DEFAULT 0, last_modified_sec REAL NOT NULL DEFAULT 0, step_count INTEGER NOT NULL DEFAULT 0, committed_at INTEGER NOT NULL DEFAULT 0, incomplete INTEGER NOT NULL DEFAULT 0, unresolved_ts_offset INTEGER NOT NULL DEFAULT -1);",
+                "CREATE TABLE IF NOT EXISTS sync_receipts_by_env(environment_id TEXT NOT NULL, source_id TEXT NOT NULL, cursor_offset INTEGER NOT NULL DEFAULT 0, step_offset INTEGER NOT NULL DEFAULT 0, last_modified_sec REAL NOT NULL DEFAULT 0, step_count INTEGER NOT NULL DEFAULT 0, committed_at INTEGER NOT NULL DEFAULT 0, incomplete INTEGER NOT NULL DEFAULT 0, unresolved_ts_offset INTEGER NOT NULL DEFAULT -1, PRIMARY KEY(environment_id, source_id));",
                 "CREATE TABLE IF NOT EXISTS local_source_receipts(source_id TEXT PRIMARY KEY, mtime_ms REAL NOT NULL DEFAULT 0, size INTEGER NOT NULL DEFAULT 0, wal_mtime_ms REAL NOT NULL DEFAULT 0, wal_size INTEGER NOT NULL DEFAULT 0, projection_version INTEGER NOT NULL DEFAULT 0, committed_at INTEGER NOT NULL DEFAULT 0);",
                 "CREATE TABLE IF NOT EXISTS quota_cycle_snapshots(snapshot_key TEXT PRIMARY KEY, account_id TEXT NOT NULL DEFAULT '', account_email TEXT NOT NULL DEFAULT '', account_email_lower TEXT NOT NULL DEFAULT '', subscription_tier TEXT NOT NULL DEFAULT '', environment_kind TEXT NOT NULL DEFAULT 'local', environment_id TEXT NOT NULL DEFAULT 'local', pool_key TEXT NOT NULL, pool_display_name TEXT NOT NULL DEFAULT '', is_standalone INTEGER NOT NULL DEFAULT 0, included_subfamilies TEXT NOT NULL DEFAULT '[]', excluded_subfamilies TEXT NOT NULL DEFAULT '[]', window_kind TEXT NOT NULL, cycle_start_sec INTEGER NOT NULL, cycle_reset_sec INTEGER NOT NULL, cycle_bucket_sec INTEGER NOT NULL, min_remaining_pct REAL NOT NULL, latest_remaining_pct REAL NOT NULL, max_used_pct REAL NOT NULL, first_observed_at INTEGER NOT NULL, last_observed_at INTEGER NOT NULL, peak_observed_at INTEGER NOT NULL, observation_count INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT 'live');",
                 "CREATE TABLE IF NOT EXISTS quota_cycle_snapshot_observations(snapshot_key TEXT NOT NULL, observed_at INTEGER NOT NULL, remaining_pct REAL NOT NULL, PRIMARY KEY(snapshot_key, observed_at));",
@@ -2107,7 +2379,25 @@ function runRequest(payload: {
                 "CREATE TABLE IF NOT EXISTS quota_cycle_snapshot_legacy_bounds(snapshot_key TEXT PRIMARY KEY, legacy_first_observed_at INTEGER NOT NULL, legacy_last_observed_at INTEGER NOT NULL);"
             );
             const selectExistingSnap = db.prepare(
-                'SELECT account_id, account_email_lower, subscription_tier, min_remaining_pct, latest_remaining_pct, first_observed_at, last_observed_at, peak_observed_at FROM quota_cycle_snapshots WHERE snapshot_key = ?'
+                'SELECT account_id, account_email, account_email_lower, subscription_tier, environment_kind, environment_id, pool_display_name, is_standalone, included_subfamilies, excluded_subfamilies, cycle_start_sec, cycle_reset_sec, min_remaining_pct, latest_remaining_pct, max_used_pct, first_observed_at, last_observed_at, peak_observed_at, observation_count, source FROM quota_cycle_snapshots WHERE snapshot_key = ?'
+            );
+            const selectEmailSnapByAccBucket = db.prepare(
+                "SELECT snapshot_key FROM quota_cycle_snapshots WHERE account_id = ? AND pool_key = ? AND window_kind = ? AND cycle_bucket_sec = ? AND snapshot_key LIKE 'email:%' LIMIT 1"
+            );
+            const migrateObsToTargetKey = db.prepare(
+                'INSERT OR IGNORE INTO quota_cycle_snapshot_observations(snapshot_key, observed_at, remaining_pct) SELECT ?, observed_at, remaining_pct FROM quota_cycle_snapshot_observations WHERE snapshot_key = ?'
+            );
+            const deleteObsForKey = db.prepare(
+                'DELETE FROM quota_cycle_snapshot_observations WHERE snapshot_key = ?'
+            );
+            const deleteLegacyBoundsForKey = db.prepare(
+                'DELETE FROM quota_cycle_snapshot_legacy_bounds WHERE snapshot_key = ?'
+            );
+            const deleteSnapshotRow = db.prepare(
+                'DELETE FROM quota_cycle_snapshots WHERE snapshot_key = ?'
+            );
+            const countObsForKey = db.prepare(
+                'SELECT COUNT(*) AS n FROM quota_cycle_snapshot_observations WHERE snapshot_key = ?'
             );
             const hasAnyObservationForKey = db.prepare(
                 'SELECT 1 AS ok FROM quota_cycle_snapshot_observations WHERE snapshot_key = ? LIMIT 1'
@@ -2118,8 +2408,11 @@ function runRequest(payload: {
             const upsertLegacyBounds = db.prepare(
                 'INSERT OR IGNORE INTO quota_cycle_snapshot_legacy_bounds(snapshot_key, legacy_first_observed_at, legacy_last_observed_at) VALUES(?,?,?)'
             );
+            const hasObservationAtTimestamp = db.prepare(
+                'SELECT 1 AS ok FROM quota_cycle_snapshot_observations WHERE snapshot_key = ? AND observed_at = ? LIMIT 1'
+            );
             const recordObservationKey = db.prepare(
-                'INSERT OR IGNORE INTO quota_cycle_snapshot_observations(snapshot_key, observed_at, remaining_pct) VALUES(?,?,?)'
+                'INSERT INTO quota_cycle_snapshot_observations(snapshot_key, observed_at, remaining_pct) VALUES(?,?,?) ON CONFLICT(snapshot_key, observed_at) DO UPDATE SET remaining_pct = MIN(quota_cycle_snapshot_observations.remaining_pct, excluded.remaining_pct)'
             );
             const upsertSnapshot = db.prepare(`
                 INSERT INTO quota_cycle_snapshots(
@@ -2197,6 +2490,87 @@ function runRequest(payload: {
                     if (existingAccId && incomingAccId && existingAccId !== incomingAccId) {
                         effectiveKey = `id:${incomingAccId}|${item.pool_key}|${item.window_kind}|${item.cycle_bucket_sec}`;
                         existingRow = selectExistingSnap.get(effectiveKey) as typeof existingRow;
+                    } else if (incomingAccId && effectiveKey.startsWith('id:')) {
+                        // Reverse arrival: an email-keyed row already exists for this explicit account_id in the same cycle bucket
+                        const existingEmailRow = selectEmailSnapByAccBucket.get(
+                            incomingAccId,
+                            item.pool_key,
+                            item.window_kind,
+                            item.cycle_bucket_sec
+                        ) as { snapshot_key?: unknown } | undefined;
+                        if (typeof existingEmailRow?.snapshot_key === 'string' && existingEmailRow.snapshot_key) {
+                            effectiveKey = existingEmailRow.snapshot_key;
+                            existingRow = selectExistingSnap.get(effectiveKey) as typeof existingRow;
+                        }
+                    } else if (incomingAccId && effectiveKey.startsWith('email:')) {
+                        // P1-01 forward merge: an earlier ID-only row (`id:<accountId>|...`) exists for the same cycle;
+                        // atomically fold it and its observations into the canonical `email:` row so the cycle never splits.
+                        const idOnlyKey = `id:${incomingAccId}|${item.pool_key}|${item.window_kind}|${item.cycle_bucket_sec}`;
+                        if (idOnlyKey !== effectiveKey) {
+                            const idOnlyRow = selectExistingSnap.get(idOnlyKey) as Record<string, unknown> | undefined;
+                            if (idOnlyRow) {
+                                // Ensure pre-upgrade id-only row seeds its provable observations before migrating
+                                if (!hasAnyObservationForKey.get(idOnlyKey)?.ok) {
+                                    const idLast = Number(idOnlyRow.last_observed_at ?? 0);
+                                    const idPeak = Number(idOnlyRow.peak_observed_at ?? 0);
+                                    const idLatest = Number(idOnlyRow.latest_remaining_pct ?? 100);
+                                    const idMin = Number(idOnlyRow.min_remaining_pct ?? 100);
+                                    if (Number.isFinite(idLast) && idLast > 0) {
+                                        recordObservationKey.run(idOnlyKey, Math.floor(idLast), idLatest);
+                                    }
+                                    if (Number.isFinite(idPeak) && idPeak > 0 && Math.floor(idPeak) !== Math.floor(idLast)) {
+                                        recordObservationKey.run(idOnlyKey, Math.floor(idPeak), idMin);
+                                    }
+                                }
+                                migrateObsToTargetKey.run(effectiveKey, idOnlyKey);
+                                deleteObsForKey.run(idOnlyKey);
+                                const idLegacyBounds = selectLegacyBounds.get(idOnlyKey) as { legacy_first_observed_at?: unknown; legacy_last_observed_at?: unknown } | undefined;
+                                if (idLegacyBounds) {
+                                    upsertLegacyBounds.run(
+                                        effectiveKey,
+                                        Number(idLegacyBounds.legacy_first_observed_at ?? 0),
+                                        Number(idLegacyBounds.legacy_last_observed_at ?? 0),
+                                    );
+                                    deleteLegacyBoundsForKey.run(idOnlyKey);
+                                }
+                                // Seed or merge idOnlyRow summary into effectiveKey before applying incoming observation
+                                const mergedObsCount = Math.max(
+                                    Number(idOnlyRow.observation_count ?? 1),
+                                    Number((countObsForKey.get(effectiveKey) as { n?: unknown } | undefined)?.n ?? 0)
+                                );
+                                upsertSnapshot.run(
+                                    effectiveKey,
+                                    incomingAccId,
+                                    item.account_email,
+                                    item.account_email.trim().toLowerCase(),
+                                    String(idOnlyRow.subscription_tier || item.subscription_tier || ''),
+                                    String(idOnlyRow.environment_kind || item.environment_kind || 'local'),
+                                    String(idOnlyRow.environment_id || item.environment_id || 'local'),
+                                    item.pool_key,
+                                    String(idOnlyRow.pool_display_name || item.pool_display_name || ''),
+                                    Number(idOnlyRow.is_standalone ?? (item.is_standalone ? 1 : 0)),
+                                    String(idOnlyRow.included_subfamilies || JSON.stringify(item.included_subfamilies)),
+                                    String(idOnlyRow.excluded_subfamilies || JSON.stringify(item.excluded_subfamilies)),
+                                    item.window_kind,
+                                    Number(idOnlyRow.cycle_start_sec ?? item.cycle_start_sec),
+                                    Number(idOnlyRow.cycle_reset_sec ?? item.cycle_reset_sec),
+                                    item.cycle_bucket_sec,
+                                    Number(idOnlyRow.min_remaining_pct ?? 100),
+                                    Number(idOnlyRow.latest_remaining_pct ?? 100),
+                                    Number(idOnlyRow.max_used_pct ?? 0),
+                                    Number(idOnlyRow.first_observed_at ?? item.observed_at),
+                                    Number(idOnlyRow.last_observed_at ?? item.observed_at),
+                                    Number(idOnlyRow.peak_observed_at ?? item.observed_at),
+                                    String(idOnlyRow.source || item.source || 'live'),
+                                    0,
+                                );
+                                db.prepare('UPDATE quota_cycle_snapshots SET observation_count = MAX(observation_count, ?) WHERE snapshot_key = ?')
+                                    .run(mergedObsCount, effectiveKey);
+                                deleteSnapshotRow.run(idOnlyKey);
+                                existingRow = selectExistingSnap.get(effectiveKey) as typeof existingRow;
+                                recordedCount += 1;
+                            }
+                        }
                     }
                     // P1-01 / R4: For pre-upgrade snapshot rows created before quota_cycle_snapshot_observations existed,
                     // seed ONLY provably exact boundary values (last -> latest, peak -> min) without fabricating
@@ -2231,7 +2605,9 @@ function runRequest(payload: {
                         item.observed_at >= Number(legacyBounds.legacy_first_observed_at) &&
                         item.observed_at <= Number(legacyBounds.legacy_last_observed_at)
                     );
-                    const isNewObservation = Number(recordObservationKey.run(effectiveKey, item.observed_at, item.remaining_pct).changes ?? 0) > 0;
+                    const existedObservationAtSec = Boolean(hasObservationAtTimestamp.get(effectiveKey, item.observed_at)?.ok);
+                    recordObservationKey.run(effectiveKey, item.observed_at, item.remaining_pct);
+                    const isNewObservation = !existedObservationAtSec;
                     const countsAsNewObservation = isNewObservation && !inLegacyCoveredWindow;
                     const didMutate = !existingRow || (() => {
                         const prevLast = Number(existingRow.last_observed_at ?? 0);
@@ -2697,6 +3073,7 @@ function runRequest(payload: {
         const revision = db.prepare('INSERT INTO event_revisions(event_key,timestamp,payload) VALUES(?,?,?)');
         const previous = db.prepare('SELECT payload,observed_at FROM events WHERE event_key=?');
         const byLegacyKey = db.prepare("SELECT event_key,payload,observed_at FROM events WHERE json_extract(payload,'$.legacy_event_key')=? AND event_key<>?");
+        const bySourceGen = db.prepare("SELECT event_key,payload,observed_at FROM events WHERE json_extract(payload,'$.source_id')=? AND json_extract(payload,'$.generation_index')=? AND event_key<>?");
         const copyLock = db.prepare('INSERT OR IGNORE INTO rate_locks(event_key,unit_price,usd) SELECT ?,unit_price,usd FROM rate_locks WHERE event_key=?');
         const alias = prepareAliasWrite(db);
         const redirectAlias = db.prepare('UPDATE event_aliases SET event_key=? WHERE event_key=?');
@@ -2706,8 +3083,14 @@ function runRequest(payload: {
         const selectRateLock = db.prepare('SELECT unit_price,usd FROM rate_locks WHERE event_key=?');
         const saveRateLock = db.prepare('INSERT INTO rate_locks(event_key,unit_price,usd) VALUES(?,?,?) ON CONFLICT(event_key) DO UPDATE SET unit_price=excluded.unit_price,usd=excluded.usd');
         const firstSequence = db.prepare('SELECT MIN(seq) AS seq FROM event_revisions WHERE event_key=?');
+        db.exec(
+            "CREATE TABLE IF NOT EXISTS sync_receipts_by_env(environment_id TEXT NOT NULL, source_id TEXT NOT NULL, cursor_offset INTEGER NOT NULL DEFAULT 0, step_offset INTEGER NOT NULL DEFAULT 0, last_modified_sec REAL NOT NULL DEFAULT 0, step_count INTEGER NOT NULL DEFAULT 0, committed_at INTEGER NOT NULL DEFAULT 0, incomplete INTEGER NOT NULL DEFAULT 0, unresolved_ts_offset INTEGER NOT NULL DEFAULT -1, PRIMARY KEY(environment_id, source_id));"
+        );
         const upsertReceipt = db.prepare(
-            'INSERT INTO sync_receipts(source_id,environment_id,cursor_offset,step_offset,last_modified_sec,step_count,committed_at,incomplete,unresolved_ts_offset) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET environment_id=excluded.environment_id,cursor_offset=excluded.cursor_offset,step_offset=excluded.step_offset,last_modified_sec=excluded.last_modified_sec,step_count=excluded.step_count,committed_at=excluded.committed_at,incomplete=excluded.incomplete,unresolved_ts_offset=excluded.unresolved_ts_offset'
+            'INSERT INTO sync_receipts(source_id,environment_id,cursor_offset,step_offset,last_modified_sec,step_count,committed_at,incomplete,unresolved_ts_offset) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET environment_id=excluded.environment_id,cursor_offset=excluded.cursor_offset,step_offset=excluded.step_offset,last_modified_sec=excluded.last_modified_sec,step_count=excluded.step_count,committed_at=excluded.committed_at,incomplete=excluded.incomplete,unresolved_ts_offset=excluded.unresolved_ts_offset WHERE excluded.committed_at > sync_receipts.committed_at OR (excluded.committed_at = sync_receipts.committed_at AND (excluded.cursor_offset > sync_receipts.cursor_offset OR (excluded.cursor_offset = sync_receipts.cursor_offset AND excluded.incomplete < sync_receipts.incomplete)))'
+        );
+        const upsertEnvReceipt = db.prepare(
+            'INSERT INTO sync_receipts_by_env(environment_id,source_id,cursor_offset,step_offset,last_modified_sec,step_count,committed_at,incomplete,unresolved_ts_offset) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(environment_id,source_id) DO UPDATE SET cursor_offset=excluded.cursor_offset,step_offset=excluded.step_offset,last_modified_sec=excluded.last_modified_sec,step_count=excluded.step_count,committed_at=excluded.committed_at,incomplete=excluded.incomplete,unresolved_ts_offset=excluded.unresolved_ts_offset WHERE excluded.committed_at > sync_receipts_by_env.committed_at OR (excluded.committed_at = sync_receipts_by_env.committed_at AND (excluded.cursor_offset > sync_receipts_by_env.cursor_offset OR (excluded.cursor_offset = sync_receipts_by_env.cursor_offset AND excluded.incomplete < sync_receipts_by_env.incomplete)))'
         );
         const upsertLocalSourceReceipt = db.prepare(
             'INSERT INTO local_source_receipts(source_id,mtime_ms,size,wal_mtime_ms,wal_size,projection_version,committed_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET mtime_ms=excluded.mtime_ms,size=excluded.size,wal_mtime_ms=excluded.wal_mtime_ms,wal_size=excluded.wal_size,projection_version=excluded.projection_version,committed_at=excluded.committed_at'
@@ -2914,18 +3297,62 @@ function runRequest(payload: {
         try {
             for (const rawEvent of eventList) {
                 let event: LedgerEvent = { ...rawEvent };
-                const existingCanonical = selectCanonicalByAlias.get(event.event_key!, event.event_key!) as { event_key: string; payload: string; observed_at: number } | undefined;
+                let existingCanonical = selectCanonicalByAlias.get(event.event_key!, event.event_key!) as { event_key: string; payload: string; observed_at: number } | undefined;
+                let bindIncomingKeyToCanonical = false;
+                // P0-01 reverse arrival: an observation missing `execution` arrives after the same
+                // (source_id, generation_index) slot was already committed with an explicit `execution`.
+                // Only merge when there is a single unambiguous compatible canonical event (never across reused slots).
+                if (
+                    !existingCanonical &&
+                    !event.execution &&
+                    event.source_id &&
+                    typeof event.generation_index === 'number' &&
+                    Number.isSafeInteger(event.generation_index) &&
+                    !previous.get(event.event_key!)
+                ) {
+                    const slotRows = bySourceGen.all(event.source_id, event.generation_index, event.event_key!) as Array<{
+                        event_key: string;
+                        payload: string;
+                        observed_at: number;
+                    }>;
+                    const compatibleExecRows: Array<{ event_key: string; payload: string; observed_at: number }> = [];
+                    for (const row of slotRows) {
+                        if (selectExistingAlias.get(row.event_key)) continue;
+                        try {
+                            const parsedRow = JSON.parse(String(row.payload)) as LedgerEvent;
+                            if (isCompatibleExecutionBackfillMatch(parsedRow, event)) {
+                                compatibleExecRows.push(row);
+                            }
+                        } catch {}
+                    }
+                    if (compatibleExecRows.length === 1) {
+                        existingCanonical = compatibleExecRows[0]!;
+                        bindIncomingKeyToCanonical = true;
+                    }
+                }
                 if (existingCanonical) {
                     try {
                         const canonicalParsed = JSON.parse(String(existingCanonical.payload)) as LedgerEvent;
-                        if (!isCompatibleLegacyEventMatch(event, canonicalParsed)) {
+                        const compatibleCanonical = bindIncomingKeyToCanonical
+                            ? isCompatibleExecutionBackfillMatch(canonicalParsed, event)
+                            : isCompatibleLegacyEventMatch(event, canonicalParsed);
+                        if (!compatibleCanonical) {
                             // D01: Existing alias points to an incompatible canonical event — unbind and keep incoming independent
-                            deleteSelfAlias.run(event.event_key!);
+                            if (!bindIncomingKeyToCanonical) deleteSelfAlias.run(event.event_key!);
                         } else if (canonicalParsed.source_id || !event.source_id) {
                             copiedLocks += Number(copyLock.run(existingCanonical.event_key, event.event_key!).changes ?? 0);
-                            const mergedCanonical: LedgerEvent = { ...canonicalParsed };
-                            mergeLegacyMetadataIntoEvent(mergedCanonical, event, { preserveTargetEnvironment: true });
-                            const nextObserved = Math.max(Number(existingCanonical.observed_at ?? 0), event.source_observed_at ?? 0);
+                            const canonicalObservedAt = Number(existingCanonical.observed_at ?? 0);
+                            const incomingObservedAt = event.source_observed_at ?? 0;
+                            const incomingIsNewer = incomingObservedAt > canonicalObservedAt;
+                            const mergedCanonical: LedgerEvent = incomingIsNewer && !bindIncomingKeyToCanonical
+                                ? { ...event, event_key: existingCanonical.event_key, execution: canonicalParsed.execution ?? event.execution }
+                                : { ...canonicalParsed };
+                            if (incomingIsNewer && !bindIncomingKeyToCanonical) {
+                                mergeLegacyMetadataIntoEvent(mergedCanonical, canonicalParsed, { preserveTargetEnvironment: true });
+                            } else {
+                                mergeLegacyMetadataIntoEvent(mergedCanonical, event, { preserveTargetEnvironment: true });
+                            }
+                            const nextObserved = Math.max(canonicalObservedAt, incomingObservedAt);
                             if (nextObserved > (mergedCanonical.source_observed_at ?? 0)) {
                                 mergedCanonical.source_observed_at = nextObserved;
                             }
@@ -2933,14 +3360,22 @@ function runRequest(payload: {
                             mergedCanonical.timestamp_seconds = nextTs;
                             const nextCanonicalPayload = JSON.stringify(mergedCanonical);
                             let canonicalRevSeq: number | null = null;
-                            if (nextCanonicalPayload !== String(existingCanonical.payload) || nextObserved > Number(existingCanonical.observed_at ?? 0)) {
+                            if (nextCanonicalPayload !== String(existingCanonical.payload) || nextObserved > canonicalObservedAt) {
                                 if (upsert.run(existingCanonical.event_key, nextTs, mergedCanonical.account_id ?? null, mergedCanonical.model, nextCanonicalPayload, nextObserved).changes) {
                                     const revInfo = revision.run(existingCanonical.event_key, nextTs, nextCanonicalPayload);
                                     canonicalRevSeq = Number(revInfo.lastInsertRowid ?? 0);
                                     upsertEventIndexIfNeeded({ ...mergedCanonical, event_key: existingCanonical.event_key }, canonicalRevSeq);
-                                } else if (nextObserved > Number(existingCanonical.observed_at ?? 0)) {
+                                } else if (nextObserved > canonicalObservedAt) {
                                     updateObserved.run(nextObserved, existingCanonical.event_key);
                                 }
+                            }
+                            if (bindIncomingKeyToCanonical && event.event_key && event.event_key !== existingCanonical.event_key) {
+                                if (canonicalRevSeq === null) {
+                                    const revInfo = revision.run(existingCanonical.event_key, nextTs, nextCanonicalPayload);
+                                    canonicalRevSeq = Number(revInfo.lastInsertRowid ?? 0);
+                                    upsertEventIndexIfNeeded({ ...mergedCanonical, event_key: existingCanonical.event_key }, canonicalRevSeq);
+                                }
+                                aliasesWritten += Number(alias(event.event_key, existingCanonical.event_key, canonicalRevSeq).changes ?? 0);
                             }
                             if (event.legacy_event_key && event.legacy_event_key !== existingCanonical.event_key) {
                                 const { hasConflict: legacyConflictOnCanonical } = findMatchingLegacyRows(byLegacyKey, mergedCanonical, previous);
@@ -2974,26 +3409,57 @@ function runRequest(payload: {
                     : { matched: [], hasConflict: false };
                 const legacyMatches = legacyLookup.matched;
                 const hasLegacyConflict = legacyLookup.hasConflict;
+                // P0-01 forward arrival: executionId appeared later for an existing empty-execution record
+                // at the same (source_id, generation_index). Merge it via the existing alias + rate-lock pipeline.
+                if (
+                    event.execution &&
+                    event.source_id &&
+                    typeof event.generation_index === 'number' &&
+                    Number.isSafeInteger(event.generation_index)
+                ) {
+                    const emptyExecKeys = computeEmptyExecutionCandidateKeys(
+                        event.source_id,
+                        event.generation_index,
+                        event.environment_id
+                    );
+                    for (const emptyExecKey of emptyExecKeys) {
+                        if (
+                            emptyExecKey === event.event_key ||
+                            legacyMatches.some(m => m.event_key === emptyExecKey)
+                        ) {
+                            continue;
+                        }
+                        const existingEmptyAlias = selectExistingAlias.get(emptyExecKey) as { event_key?: unknown } | undefined;
+                        if (!existingEmptyAlias || String(existingEmptyAlias.event_key) === event.event_key) {
+                            const emptyRow = previous.get(emptyExecKey) as { payload?: string; observed_at?: number } | undefined;
+                            if (emptyRow?.payload) {
+                                try {
+                                    const parsedEmpty = JSON.parse(String(emptyRow.payload)) as LedgerEvent;
+                                    if (isCompatibleExecutionBackfillMatch(event, parsedEmpty)) {
+                                        legacyMatches.push({
+                                            event_key: emptyExecKey,
+                                            payload: String(emptyRow.payload),
+                                            observed_at: Number(emptyRow.observed_at ?? 0),
+                                            parsed: parsedEmpty,
+                                        });
+                                        legacyMatches.sort((a, b) => a.observed_at - b.observed_at);
+                                    }
+                                } catch {}
+                            }
+                        }
+                    }
+                }
                 if (sameKeyStored) {
                     const old = JSON.parse(String(sameKeyStored.payload)) as LedgerEvent;
                     const storedObservedAt = Number(sameKeyStored.observed_at ?? 0);
                     const incomingObservedAt = event.source_observed_at ?? 0;
                     const isOlderObservation = storedObservedAt > incomingObservedAt;
-                    const enrichesOlderObservation =
-                        (old.streaming_duration_seconds === undefined && event.streaming_duration_seconds !== undefined) ||
-                        (old.ttft_seconds === undefined && event.ttft_seconds !== undefined) ||
-                        (!old.thinking_effort && Boolean(event.thinking_effort)) ||
-                        (old.thinking_effort === 'thinking' && Boolean(event.thinking_effort) && event.thinking_effort !== 'thinking') ||
-                        (old.timestamp_seconds <= 0 && event.timestamp_seconds > 0) ||
-                        event.total_tokens > old.total_tokens;
+                    const enrichesOlderObservation = isOlderObservation && olderObservationEnrichesNewer(old, event);
                     if (isOlderObservation && legacyMatches.length === 0 && !enrichesOlderObservation) {
                         try {
                             applyRateLockForEvent(event.event_key!, old);
                         } catch {}
                         continue;
-                    }
-                    for (const legacyMatch of legacyMatches) {
-                        mergeLegacyMetadataIntoEvent(event, legacyMatch.parsed);
                     }
                     const maxObserved = Math.max(
                         incomingObservedAt,
@@ -3003,21 +3469,26 @@ function runRequest(payload: {
                     if (isOlderObservation) {
                         if (!enrichesOlderObservation) {
                             // 当前事件观测更旧且无补全增量时，不覆写新观测的 payload，仅完成孤立旧别名归并
-                            bindAliases(event.event_key!, old, event.legacy_event_key, legacyMatches, null, hasLegacyConflict);
-                            applyRateLockForEvent(event.event_key!, old);
+                            const preserved: LedgerEvent = { ...old };
+                            for (const legacyMatch of legacyMatches) {
+                                mergeLegacyMetadataIntoEvent(preserved, legacyMatch.parsed, { preserveTargetEnvironment: true });
+                            }
+                            bindAliases(event.event_key!, preserved, event.legacy_event_key, legacyMatches, null, hasLegacyConflict);
+                            applyRateLockForEvent(event.event_key!, preserved);
                             continue;
                         }
-                        const enriched: LedgerEvent = event.total_tokens > old.total_tokens
-                            ? { ...event }
-                            : { ...old };
-                        if (event.total_tokens > old.total_tokens) {
-                            mergeLegacyMetadataIntoEvent(enriched, old, { preserveTargetEnvironment: true });
-                        } else {
-                            mergeLegacyMetadataIntoEvent(enriched, event, { preserveTargetEnvironment: true });
+                        // P0-03: Never let a stale observation become the base record or overwrite newer tokens/account/env/model.
+                        const enriched: LedgerEvent = { ...old };
+                        mergeLegacyMetadataIntoEvent(enriched, event, { preserveTargetEnvironment: true });
+                        for (const legacyMatch of legacyMatches) {
+                            mergeLegacyMetadataIntoEvent(enriched, legacyMatch.parsed, { preserveTargetEnvironment: true });
                         }
                         enriched.source_observed_at = maxObserved;
                         event = enriched;
                     } else {
+                        for (const legacyMatch of legacyMatches) {
+                            mergeLegacyMetadataIntoEvent(event, legacyMatch.parsed);
+                        }
                         mergeLegacyMetadataIntoEvent(event, old);
                         const comparable = { ...event, source_observed_at: old.source_observed_at };
                         if (JSON.stringify(comparable) === String(sameKeyStored.payload)) {
@@ -3033,14 +3504,32 @@ function runRequest(payload: {
                         }
                     }
                 } else if (legacyMatches.length > 0) {
-                    // 换机、备份恢复或底层文件索引变更导致 source_id 变化时，归并全部兼容的同 legacy_event_key 旧版本
-                    let maxObserved = event.source_observed_at ?? 0;
-                    for (const legacyMatch of legacyMatches) {
-                        mergeLegacyMetadataIntoEvent(event, legacyMatch.parsed);
-                        if (legacyMatch.observed_at > maxObserved) maxObserved = legacyMatch.observed_at;
-                    }
-                    if (maxObserved > (event.source_observed_at ?? 0)) {
-                        event.source_observed_at = maxObserved;
+                    // 换机、备份恢复或空执行键补齐导致主键变化时，归并全部兼容旧版本；若旧行观测更新，保留较新观测的业务字段
+                    const incomingObservedAt = event.source_observed_at ?? 0;
+                    const newestMatch = legacyMatches[legacyMatches.length - 1]!;
+                    let maxObserved = Math.max(incomingObservedAt, ...legacyMatches.map(m => m.observed_at));
+                    if (newestMatch.observed_at > incomingObservedAt) {
+                        const base: LedgerEvent = {
+                            ...newestMatch.parsed,
+                            event_key: event.event_key,
+                            ...(event.execution ? { execution: event.execution } : {}),
+                            ...(event.legacy_event_key ? { legacy_event_key: event.legacy_event_key } : {}),
+                        };
+                        mergeLegacyMetadataIntoEvent(base, event, { preserveTargetEnvironment: true });
+                        for (const legacyMatch of legacyMatches) {
+                            if (legacyMatch.event_key !== newestMatch.event_key) {
+                                mergeLegacyMetadataIntoEvent(base, legacyMatch.parsed, { preserveTargetEnvironment: true });
+                            }
+                        }
+                        base.source_observed_at = maxObserved;
+                        event = base;
+                    } else {
+                        for (const legacyMatch of legacyMatches) {
+                            mergeLegacyMetadataIntoEvent(event, legacyMatch.parsed);
+                        }
+                        if (maxObserved > incomingObservedAt) {
+                            event.source_observed_at = maxObserved;
+                        }
                     }
                 }
                 const payload = JSON.stringify(event);
@@ -3066,6 +3555,17 @@ function runRequest(payload: {
                 upsertReceipt.run(
                     rec.source_id,
                     rec.environment_id,
+                    rec.cursor_offset,
+                    rec.step_offset,
+                    rec.last_modified_sec,
+                    rec.step_count,
+                    rec.committed_at,
+                    rec.incomplete ? 1 : 0,
+                    unresolvedTsOffset
+                );
+                upsertEnvReceipt.run(
+                    rec.environment_id,
+                    rec.source_id,
                     rec.cursor_offset,
                     rec.step_offset,
                     rec.last_modified_sec,

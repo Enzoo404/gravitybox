@@ -1,7 +1,7 @@
 {
-  "version": "2026-12-01-r1",
+  "version": "2026-12-10-r1",
   "schema": 1,
-  "updatedAt": "2026-12-01T06:50:00Z",
+  "updatedAt": "2026-12-10T06:30:00Z",
   "source": "https://raw.githubusercontent.com/Enzoo404/gravitybox/main/assets/pricing-feed.json",
   "aliases": {
     "gemini-pro-orchestrator-g1-pro": "gemini-4-argon",
@@ -56,6 +56,7 @@
     "gemini-3.8-flash",
     "gemini-3.8-pro",
     "gemini-3.1-pro",
+    "gemini-3-pro",
     "gemini-2.5-pro",
     "gemini-2.5-flash",
     "gemini-4-argon",
@@ -85,6 +86,10 @@
     },
     "gemini-3.1-pro": {
       "displayName": "Gemini 3.1 Pro",
+      "capacityTokens": 200000
+    },
+    "gemini-3-pro": {
+      "displayName": "Gemini 3 Pro",
       "capacityTokens": 200000
     },
     "gemini-2.5-pro": {
@@ -241,6 +246,35 @@
           "verification": "confirmed",
           "platformEn": "Google Cloud Standard Global API",
           "conditionsEn": "Google Cloud official Gemini 3.1 Pro standard text benchmark (<=200k tokens)"
+        }
+      }
+    ],
+    "gemini-3-pro": [
+      {
+        "model": "gemini-3-pro",
+        "validFrom": null,
+        "validUntil": null,
+        "input": 2,
+        "output": 12,
+        "cached": 0.2,
+        "contextTiers": [
+          {
+            "thresholdTokens": 200000,
+            "input": 4,
+            "output": 18,
+            "cached": 0.4
+          }
+        ],
+        "provenance": {
+          "sourceUrl": "https://cloud.google.com/model-garden/pricing?hl=en",
+          "platform": "Google Cloud 标准 Global API",
+          "conditions": "Google Cloud 官方 Gemini 3 Pro 历史标准文本基准 (<=200k Tokens)",
+          "checkedAt": "2026-12-10",
+          "validFrom": null,
+          "validUntil": null,
+          "verification": "historical",
+          "platformEn": "Google Cloud Standard Global API",
+          "conditionsEn": "Google Cloud official Gemini 3 Pro historical standard text benchmark (<=200k tokens)"
         }
       }
     ],

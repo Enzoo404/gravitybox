@@ -2,10 +2,18 @@ import { cleanHostLabel, sanitizeHostLabel } from './ssh-context.js';
 import type { LiveLanguageServerStatus } from './accounts.js';
 import {
   isPlannerStepType,
+  mapCortexStepTypeToNumeric,
   normalizeTokenInt,
   parseConnectDurationSeconds,
   parseConnectTimestampSeconds,
 } from './upstream/connect-codec.js';
+import { mapCortexStepStatusToNumeric } from './upstream/cortex-status.js';
+import {
+  computeTurnTasksFromSteps,
+  MODEL_STEP_TYPE,
+  type NormalizedTurnStep,
+  type TurnGenerationDurationHint,
+} from './turn-task.js';
 import type {
   RemoteGenMetadataRecord,
   RemoteRpcClientLike,
@@ -72,6 +80,9 @@ export interface RemoteGenerationEvent {
   timestamp_seconds: number;
   streaming_duration_seconds?: number;
   ttft_seconds?: number;
+  turn_index?: number;
+  turn_active_seconds?: number;
+  turn_tool_calls?: number;
   account_id?: string;
   account_email?: string;
   account_type?: RemoteAccountType;
@@ -206,16 +217,23 @@ function pickNonEmptyString(...candidates: unknown[]): string {
   return '';
 }
 
-function extractStepTimestampSeconds(step: RemoteStepRecord | undefined): number | null {
+function extractStepTimestampWithKind(step: RemoteStepRecord | undefined): { seconds: number; kind: 'start' | 'end' } | null {
   const meta = step?.metadata;
   if (!meta) return null;
-  return (
+  const startTs =
     parseConnectTimestampSeconds(meta.createdAt) ??
-    parseConnectTimestampSeconds(meta.startedAt) ??
+    parseConnectTimestampSeconds(meta.startedAt);
+  if (startTs !== null) return { seconds: startTs, kind: 'start' };
+  const endTs =
     parseConnectTimestampSeconds(meta.viewableAt) ??
     parseConnectTimestampSeconds(meta.finishedGeneratingAt) ??
-    parseConnectTimestampSeconds(meta.completedAt)
-  );
+    parseConnectTimestampSeconds(meta.completedAt);
+  if (endTs !== null) return { seconds: endTs, kind: 'end' };
+  return null;
+}
+
+function extractStepTimestampSeconds(step: RemoteStepRecord | undefined): number | null {
+  return extractStepTimestampWithKind(step)?.seconds ?? null;
 }
 
 function resolveEventModelInfo(
@@ -687,7 +705,15 @@ export async function syncRemoteSessionUsage(
       const trajectoryId = typeof summary.trajectoryId === 'string' ? summary.trajectoryId.trim() : '';
       const trajectoryAnchor = trajectoryId || `${environmentId}:${summary.cascadeId}`;
       const remoteSourceId = buildRemoteTrajectorySourceId(trajectoryAnchor);
-      const prevReceipt = receipts[remoteSourceId];
+      // P0-02: Scope sync cursor per (environmentId, sourceId); only fall back to legacy unscoped receipt
+      // when its recorded environment_id explicitly matches this environment (or is absent/local).
+      const envScopedReceipt = receipts[`${environmentId}::${remoteSourceId}`];
+      const legacyReceipt = receipts[remoteSourceId];
+      const prevReceipt =
+        envScopedReceipt ??
+        (legacyReceipt && (!legacyReceipt.environment_id || legacyReceipt.environment_id === environmentId)
+          ? legacyReceipt
+          : undefined);
       const lastModifiedSec = parseConnectTimestampSeconds(summary.lastModifiedTime) ?? 0;
       const stepCount = normalizeNonNegativeInt(summary.stepCount);
       return { summary, trajectoryId, remoteSourceId, prevReceipt, lastModifiedSec, stepCount };
@@ -995,6 +1021,13 @@ export async function syncRemoteSessionUsage(
     }
 
     const localEvents: RemoteGenerationEvent[] = [];
+    const remoteTurnAttribution: Array<{
+      event: RemoteGenerationEvent;
+      stepIndices?: number[];
+      executionId?: string;
+    }> = [];
+    const remoteGenDurByStepIdx = new Map<number, TurnGenerationDurationHint>();
+    const remoteGenDurByExecId = new Map<string, TurnGenerationDurationHint>();
     for (let i = 0; i < genRecords.length; i++) {
       if (excludedByForkCutoff.has(i)) continue;
       const rec = genRecords[i]!;
@@ -1013,9 +1046,11 @@ export async function syncRemoteSessionUsage(
       // P0-04: Only trust verified generation or linked-step timestamps.
       // Never synthesize a request timestamp from trajectory summary lastModifiedTime,
       // which drifts on later edits/title updates and bypasses unresolved_ts_offset backfill.
-      const rawTs =
-        extractGenRecordTimestampSeconds(rec) ??
-        extractStepTimestampSeconds(linkedStep);
+      const genTs = extractGenRecordTimestampSeconds(rec);
+      const stepTsInfo = genTs === null ? extractStepTimestampWithKind(linkedStep) : null;
+      const rawTs = genTs ?? stepTsInfo?.seconds ?? null;
+      const timestampKind: 'start' | 'end' | undefined =
+        genTs !== null ? 'start' : stepTsInfo?.kind;
       let tsSec = rawTs !== null && Number.isFinite(rawTs) ? Math.floor(rawTs) : 0;
       if (tsSec < MIN_VALID_UNIX_SECONDS || tsSec > maxValidTs) {
         tsSec = 0;
@@ -1026,7 +1061,7 @@ export async function syncRemoteSessionUsage(
       const { model, thinkingEffort } = resolveEventModelInfo(rec, linkedStep, summary, siblingModelIds);
       const ttftSeconds = normalizeRemoteDurationSeconds(rec.timeToFirstToken);
       const streamingDurationSeconds = normalizeRemoteDurationSeconds(rec.streamingDuration);
-      const eventKey = buildRemoteEventKey(remoteSourceId, genIdx, executionId);
+      const eventKey = buildRemoteEventKey(remoteSourceId, genIdx, executionId, environmentId);
 
       let attribution: RemoteAttributionResult;
       if (observationStore) {
@@ -1042,7 +1077,7 @@ export async function syncRemoteSessionUsage(
         attribution = { account_confidence: 'unknown' };
       }
 
-      localEvents.push({
+      const remoteEvent: RemoteGenerationEvent = {
         event_key: eventKey,
         source_id: remoteSourceId,
         source_observed_at: nowMs,
@@ -1056,6 +1091,7 @@ export async function syncRemoteSessionUsage(
         ...(cacheWriteTokens > 0 ? { cache_write_tokens: cacheWriteTokens } : {}),
         total_tokens: totalTokens,
         timestamp_seconds: tsSec,
+        ...(tsSec > 0 && timestampKind ? { timestamp_kind: timestampKind } : {}),
         ...(streamingDurationSeconds !== undefined ? { streaming_duration_seconds: streamingDurationSeconds } : {}),
         ...(ttftSeconds !== undefined ? { ttft_seconds: ttftSeconds } : {}),
         ...(attribution.account_id ? { account_id: attribution.account_id } : {}),
@@ -1066,7 +1102,84 @@ export async function syncRemoteSessionUsage(
         environment_label: hostLabel,
         trajectory_id: trajectoryId || summary.cascadeId,
         ...(executionId ? { execution: executionId } : {}),
+      };
+      localEvents.push(remoteEvent);
+      remoteTurnAttribution.push({
+        event: remoteEvent,
+        stepIndices: Array.isArray(rec.stepIndices) ? rec.stepIndices : undefined,
+        executionId,
       });
+      if (ttftSeconds !== undefined || streamingDurationSeconds !== undefined) {
+        const hint: TurnGenerationDurationHint = {
+          ...(ttftSeconds !== undefined ? { ttftSeconds } : {}),
+          ...(streamingDurationSeconds !== undefined ? { streamingDurationSeconds } : {}),
+        };
+        if (Array.isArray(rec.stepIndices)) {
+          for (const sIdx of rec.stepIndices) {
+            if (!remoteGenDurByStepIdx.has(sIdx)) remoteGenDurByStepIdx.set(sIdx, hint);
+          }
+        }
+        if (executionId) {
+          const execKey = executionId.toLowerCase();
+          if (!remoteGenDurByExecId.has(execKey)) remoteGenDurByExecId.set(execKey, hint);
+        }
+      }
+    }
+
+    if (steps.length > 0 && remoteTurnAttribution.length > 0) {
+      const normalizedRemoteSteps: NormalizedTurnStep[] = [];
+      for (const step of steps) {
+        if (!Number.isSafeInteger(step.idx) || step.idx < 0) continue;
+        const stepType = mapCortexStepTypeToNumeric(step.type);
+        const status = mapCortexStepStatusToNumeric(step.status);
+        const createdSec = parseConnectTimestampSeconds(step.metadata?.createdAt);
+        const startedSec = parseConnectTimestampSeconds(step.metadata?.startedAt);
+        const finishedSec = parseConnectTimestampSeconds(step.metadata?.finishedGeneratingAt);
+        const completedSec = parseConnectTimestampSeconds(step.metadata?.completedAt);
+        let startSec: number | null;
+        let endSec: number | null;
+        if (stepType === MODEL_STEP_TYPE) {
+          startSec = createdSec ?? startedSec;
+          endSec = finishedSec ?? completedSec;
+        } else {
+          endSec = completedSec ?? finishedSec;
+          if (
+            startedSec !== null &&
+            (createdSec === null || startedSec >= createdSec) &&
+            (endSec === null || startedSec <= endSec)
+          ) {
+            startSec = startedSec;
+          } else {
+            startSec = createdSec ?? startedSec;
+          }
+        }
+        normalizedRemoteSteps.push({
+          idx: step.idx,
+          stepType,
+          status: status > 0 ? status : 3,
+          startSec,
+          endSec,
+          ...(typeof step.metadata?.toolCallName === 'string' && step.metadata.toolCallName.trim()
+            ? { toolCallName: step.metadata.toolCallName.trim() }
+            : {}),
+          ...(typeof step.metadata?.executionId === 'string' && step.metadata.executionId.trim()
+            ? { executionId: step.metadata.executionId.trim() }
+            : {}),
+        });
+      }
+      const remoteTurnLookup = computeTurnTasksFromSteps(normalizedRemoteSteps, {
+        ...(forkCutoff ? { minStepIdxExclusive: forkCutoff.forkStepIndex } : {}),
+        genDurationsByStepIdx: remoteGenDurByStepIdx,
+        genDurationsByExecId: remoteGenDurByExecId,
+      });
+      for (const item of remoteTurnAttribution) {
+        const matched = remoteTurnLookup.resolveForGeneration(item.stepIndices, item.executionId);
+        if (matched) {
+          item.event.turn_index = matched.turnIndex;
+          item.event.turn_active_seconds = matched.activeSeconds;
+          item.event.turn_tool_calls = matched.toolCalls;
+        }
+      }
     }
 
     if (finalized || (abortedByBudget && !stepsDegradedByBudget) || options.signal?.aborted) return;
@@ -1139,7 +1252,9 @@ export async function syncRemoteSessionUsage(
         : (!effectiveIncomplete)
           ? Math.max(prevReceipt?.step_count ?? 0, stepCount)
           : (prevReceipt?.step_count ?? 0),
-      committed_at: nowSec,
+      committed_at: resetWatermarkOnShortened
+        ? Math.max(nowSec, (prevReceipt?.committed_at ?? 0) + 1)
+        : Math.max(nowSec, prevReceipt?.committed_at ?? 0),
       ...(effectiveIncomplete ? { incomplete: true } : {}),
       ...(nextUnresolvedTsOffset !== undefined ? { unresolved_ts_offset: nextUnresolvedTsOffset } : {}),
     };
@@ -1545,7 +1660,9 @@ export class RemoteUsageSyncCoordinator {
       };
     }
 
-    const existingReceipts = this.ledger ? await this.ledger.receipts() : {};
+    const existingReceipts = this.ledger
+      ? await (this.ledger as { receipts: (opts?: { scopedByEnvironment?: boolean }) => Promise<Record<string, RemoteUsageSyncReceipt>> }).receipts({ scopedByEnvironment: true })
+      : {};
     const receiptsSnapshot: Readonly<Record<string, RemoteUsageSyncReceipt>> = { ...existingReceipts };
     const results: SyncRemoteSessionUsageResult[] = new Array(targets.length);
     const workerCount = Math.min(this.targetConcurrency, targets.length);
@@ -1609,7 +1726,7 @@ export class RemoteUsageSyncCoordinator {
     );
 
     const eventsByKey = new Map<string, RemoteGenerationEvent>();
-    const receiptsBySourceId = new Map<string, RemoteUsageSyncReceipt>();
+    const receiptsByEnvSource = new Map<string, RemoteUsageSyncReceipt>();
     const authExpiredTargets: string[] = [];
     const errors: string[] = [];
     let abortedByBudget = false;
@@ -1629,12 +1746,23 @@ export class RemoteUsageSyncCoordinator {
         eventsByKey.set(ev.event_key, ev);
       }
       for (const receipt of res.receipts) {
-        receiptsBySourceId.set(receipt.source_id, receipt);
+        const receiptKey = `${receipt.environment_id}::${receipt.source_id}`;
+        const prev = receiptsByEnvSource.get(receiptKey);
+        if (
+          !prev ||
+          receipt.committed_at > prev.committed_at ||
+          (receipt.committed_at === prev.committed_at && (
+            receipt.cursor_offset > prev.cursor_offset ||
+            (receipt.cursor_offset === prev.cursor_offset && Number(Boolean(receipt.incomplete)) < Number(Boolean(prev.incomplete)))
+          ))
+        ) {
+          receiptsByEnvSource.set(receiptKey, receipt);
+        }
       }
     }
 
     const allEvents = [...eventsByKey.values()];
-    const allReceipts = [...receiptsBySourceId.values()];
+    const allReceipts = [...receiptsByEnvSource.values()];
 
     if (this.ledger && (allEvents.length > 0 || allReceipts.length > 0)) {
       const billingPrices = this.getBillingPrices ? await this.getBillingPrices() : undefined;

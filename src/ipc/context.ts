@@ -43,6 +43,8 @@ export interface IpcHandlerContext {
   readonly channel: ApplicationChannel;
   readonly target: ApplicationTarget;
   readonly fixture: { port: number; origin: string } | undefined;
+  /** Per-connection abort signal for cancellable concurrent read commands (never attached to serialized writes). */
+  readonly signal?: AbortSignal;
 
   // Core services
   readonly controller: Controller;
@@ -102,7 +104,7 @@ export interface IpcHandlerContext {
   syncActiveOfficialModelsToUsageManager: () => Promise<void>;
   syncActiveAccountToUsageManager: (forceSync?: boolean) => Promise<void>;
   syncRemoteTargetStateAndMaybeTriggerSync: () => void;
-  runBoundedRemoteSyncForDemand: (maxWaitMs?: number) => Promise<void>;
+  runBoundedRemoteSyncForDemand: (maxWaitMs?: number, signal?: AbortSignal) => Promise<void>;
   buildPricingCatalogPayload: () => ReturnType<typeof buildPricingCatalogPayloadSnapshot>;
   startQuotaRefreshTask: (taskOptions?: { shouldContinue?: () => boolean }) => string;
   recommendationPreview: (config: any, cached: boolean) => Promise<any>;

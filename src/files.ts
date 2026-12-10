@@ -146,14 +146,17 @@ export async function commitFileSet(
   }
 }
 
-type AccountCommit = { accountPath:string; indexPath:string; beforeAccount:string|null; beforeIndex:string|null; afterAccount:string; afterIndex:string };
+type AccountCommit = { accountPath:string; indexPath:string; phase?:FileSetPhase; beforeAccount:string|null; beforeIndex:string|null; afterAccount:string; afterIndex:string };
 async function readOptional(path:string) {try{return await readFile(path,'utf8');}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return null;throw error;}}
 async function restoreCommit(record:AccountCommit, forward:boolean) {
   for(const [path,before,after] of [[record.accountPath,record.beforeAccount,record.afterAccount],[record.indexPath,record.beforeIndex,record.afterIndex]] as const) {
     const current=await readOptional(path);
     if(current!==before&&current!==after)throw Error(bt('files.commit_modified'));
   }
-  for(const [path,value] of [[record.accountPath,forward?record.afterAccount:record.beforeAccount],[record.indexPath,forward?record.afterIndex:record.beforeIndex]] as const) {
+  const ordered = forward
+    ? ([[record.accountPath,record.afterAccount],[record.indexPath,record.afterIndex]] as const)
+    : ([[record.indexPath,record.beforeIndex],[record.accountPath,record.beforeAccount]] as const);
+  for(const [path,value] of ordered) {
     if(await readOptional(path)===value)continue;
     if(value===null)await unlinkWithRetry(path);else await atomicText(path,value);
   }
@@ -166,13 +169,15 @@ export async function recoverAccountCommit(indexPath:string):Promise<void> {
     !record ||
     typeof record.indexPath !== 'string' ||
     typeof record.accountPath !== 'string' ||
+    (record.phase !== undefined && record.phase !== 'committing' && record.phase !== 'rolling-back') ||
     !pathsEqual(record.indexPath, indexPath) ||
     !pathsEqual(dirname(record.accountPath), join(dirname(indexPath), 'accounts')) ||
     !record.accountPath.toLowerCase().endsWith('.json')
   )throw Error(bt('files.commit_journal_invalid'));
-  await restoreCommit(record,true);await unlinkWithRetry(journalPath);
+  const forward = record.phase !== 'rolling-back';
+  await restoreCommit(record,forward);await unlinkWithRetry(journalPath);
 }
-/** Journal before either replacement; errors roll back, crashes are reconciled before reads. */
+/** Journal before either replacement; errors persist rollback direction before reverting so restart recovery never flips direction. */
 export async function commitAccountAndIndex(accountPath:string,accountData:unknown,indexPath:string,indexData:unknown,signal?:AbortSignal):Promise<void> {
   await mkdir(dirname(accountPath),{recursive:true,mode:0o700});
   await mkdir(dirname(indexPath),{recursive:true,mode:0o700});
@@ -181,11 +186,18 @@ export async function commitAccountAndIndex(accountPath:string,accountData:unkno
     catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
   }
   const journalPath=indexPath+'.commit.json';
-  const record:AccountCommit={accountPath,indexPath,beforeAccount:await readOptional(accountPath),beforeIndex:await readOptional(indexPath),afterAccount:JSON.stringify(accountData,null,2)+'\n',afterIndex:JSON.stringify(indexData,null,2)+'\n'};
+  const record:AccountCommit={accountPath,indexPath,phase:'committing',beforeAccount:await readOptional(accountPath),beforeIndex:await readOptional(indexPath),afterAccount:JSON.stringify(accountData,null,2)+'\n',afterIndex:JSON.stringify(indexData,null,2)+'\n'};
   signal?.throwIfAborted();await atomicJson(journalPath,record,signal);
   try {
     signal?.throwIfAborted();await atomicText(accountPath,record.afterAccount);await atomicText(indexPath,record.afterIndex);await unlinkWithRetry(journalPath);
   } catch(error) {
+    // Persist rollback direction BEFORE reverting any business file so any crash or I/O error
+    // during compensation converges to `before` on next recovery instead of flipping forward.
+    try {
+      await atomicJson(journalPath,{...record,phase:'rolling-back'});
+    } catch {
+      throw Error(bt('files.commit_incomplete'));
+    }
     try {await restoreCommit(record,false);await unlinkWithRetry(journalPath);}catch{throw Error(bt('files.commit_incomplete'));}
     throw error;
   }

@@ -270,8 +270,16 @@ export interface GenerationEvent {
   cache_write_tokens?: number;
   total_tokens: number;
   timestamp_seconds: number;
+  /** Distinguishes verified start timestamps (default) from end-time fallbacks (e.g., finishedGeneratingAt/completedAt). */
+  timestamp_kind?: 'start' | 'end';
   streaming_duration_seconds?: number;
   ttft_seconds?: number;
+  /** 1-based step idx of the owning USER_INPUT (step_type = 14) boundary within this conversation. */
+  turn_index?: number;
+  /** HUD-parity merged active execution duration (seconds) of the owning single-turn task. */
+  turn_active_seconds?: number;
+  /** Count of non-waiting tool calls executed within the owning single-turn task. */
+  turn_tool_calls?: number;
   account_id?: string;
   account_email?: string;
   account_type?: 'consumer' | 'enterprise_vertex' | 'unknown';

@@ -274,27 +274,41 @@ export class RemoteEnvCoordinator {
     }
   }
 
-  async runBoundedRemoteSyncForDemand(maxWaitMs = 12_000): Promise<void> {
+  async runBoundedRemoteSyncForDemand(maxWaitMs = 12_000, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return;
     this.syncRemoteTargetStateAndMaybeTriggerSync();
     if (this.deps.isStopping() || this.deps.isFixture()) return;
     if (this.deps.controller.getConnectedRemoteRpcTargets().length === 0) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const syncAc = new AbortController();
+    let onCallerAbort: (() => void) | undefined;
     try {
       await Promise.race([
         this.deps.remoteSyncCoordinator.syncNow({ force: true, signal: syncAc.signal }).catch(() => {}),
         new Promise<void>(resolve => {
-          timer = setTimeout(() => {
-            syncAc.abort();
+          const finish = () => {
+            if (!syncAc.signal.aborted) syncAc.abort();
             resolve();
-          }, maxWaitMs);
+          };
+          timer = setTimeout(finish, maxWaitMs);
           timer.unref();
+          if (signal) {
+            if (signal.aborted) {
+              finish();
+              return;
+            }
+            onCallerAbort = finish;
+            signal.addEventListener('abort', finish, { once: true });
+          }
         }),
       ]);
     } catch {
       // 远端同步超时或失败绝不阻塞本机用量查询返回
     } finally {
       if (timer) clearTimeout(timer);
+      if (signal && onCallerAbort) {
+        signal.removeEventListener('abort', onCallerAbort);
+      }
       this.syncRemoteTargetStateAndMaybeTriggerSync();
     }
   }

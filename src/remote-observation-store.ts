@@ -69,10 +69,25 @@ export function buildRemoteTrajectorySourceId(trajectoryAnchor: string): string 
 }
 
 /**
- * 生成与可变 Token 数、模型与主机别名彻底解耦的事件主键，支持流式修订同键覆写。
+ * 生成与可变 Token 数、模型解耦的事件主键：
+ * - 具备显式 `executionId` 时与 SSH 别名/主机解耦，确保同机换别名连接不双计；
+ * - 缺少 `executionId` 时纳入 `environmentId` 隔离，防止多台 SSH 主机从同一轨迹副本独立续写时发生主键碰撞。
  */
-export function buildRemoteEventKey(remoteSourceId: string, genIdx: number, executionId?: string): string {
-  return sha256Hex(JSON.stringify([remoteSourceId, genIdx, executionId || '']));
+export function buildRemoteEventKey(
+  remoteSourceId: string,
+  genIdx: number,
+  executionId?: string,
+  environmentId?: string
+): string {
+  const cleanExec = typeof executionId === 'string' ? executionId.trim() : '';
+  if (cleanExec) {
+    return sha256Hex(JSON.stringify([remoteSourceId, genIdx, cleanExec]));
+  }
+  const cleanEnv = typeof environmentId === 'string' ? environmentId.trim() : '';
+  if (cleanEnv) {
+    return sha256Hex(JSON.stringify([remoteSourceId, genIdx, '', cleanEnv]));
+  }
+  return sha256Hex(JSON.stringify([remoteSourceId, genIdx, '']));
 }
 
 interface DiskSegment {

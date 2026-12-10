@@ -1,4 +1,4 @@
-import { mapCortexStepStatusToNumeric } from '../hud/cortex-status.js';
+import { mapCortexStepStatusToNumeric } from './cortex-status.js';
 
 export { mapCortexStepStatusToNumeric };
 

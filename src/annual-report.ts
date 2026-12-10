@@ -17,6 +17,7 @@ import {
   type InsightsLocale,
   type ModelMixCardData,
   type SessionDepthCardData,
+  type SessionDepthTopTask,
   type StreakDateRange,
 } from './usage-insights.js';
 import { formatLocalDate, resolveCanonicalSessionGroupKey } from './usage-aggregate.js';
@@ -51,24 +52,39 @@ export interface AnnualReportPreloadedMeta {
 
 export type AnnualSlideId =
   | 'cover'
-  | 'model_mix'
-  | 'monthly_models'
-  | 'compute_value'
-  | 'coding_rhythm'
-  | 'session_depth'
-  | 'milestones'
+  | 'model_journey'
+  | 'compute_alchemy'
+  | 'rhythm_and_depth'
+  | 'memorable_moments'
   | 'dev_profile';
 
 export const ANNUAL_SLIDE_ORDER: readonly AnnualSlideId[] = [
   'cover',
-  'model_mix',
-  'monthly_models',
-  'compute_value',
-  'coding_rhythm',
-  'session_depth',
-  'milestones',
+  'model_journey',
+  'compute_alchemy',
+  'rhythm_and_depth',
+  'memorable_moments',
   'dev_profile',
 ];
+
+const LEGACY_ANNUAL_SLIDE_ALIASES: Readonly<Record<string, AnnualSlideId>> = {
+  cover: 'cover',
+  model_journey: 'model_journey',
+  model_mix: 'model_journey',
+  monthly_models: 'model_journey',
+  compute_alchemy: 'compute_alchemy',
+  compute_value: 'compute_alchemy',
+  rhythm_and_depth: 'rhythm_and_depth',
+  coding_rhythm: 'rhythm_and_depth',
+  session_depth: 'rhythm_and_depth',
+  memorable_moments: 'memorable_moments',
+  milestones: 'dev_profile',
+  dev_profile: 'dev_profile',
+};
+
+export function resolveAnnualSlideId(raw: string): AnnualSlideId | null {
+  return LEGACY_ANNUAL_SLIDE_ALIASES[raw] ?? null;
+}
 
 export interface AnnualMonthlyTopModel {
   month: string; // YYYY-MM
@@ -203,11 +219,14 @@ export interface AnnualReport {
     active_days: number;
     is_partial_year: boolean;
     is_year_in_progress: boolean;
+    is_year_end_review_season: boolean;
     is_partial_coverage: boolean;
   };
   totals: {
     total_tokens: number;
     total_output_tokens: number;
+    total_cached_tokens: number;
+    total_sessions: number;
     daily_avg_tokens: number;
     total_requests: number;
     total_usd: number;
@@ -237,6 +256,7 @@ export interface AnnualReport {
   yoy_comparison: AnnualYoYComparison | null;
   weekly_rhythm: AnnualWeeklyRhythm;
   longest_session_curve: number[];
+  longest_task?: SessionDepthTopTask | null;
   milestones: AnnualMilestone[];
   profile: DevProfileCardData;
   slides: AnnualReportSlide[];
@@ -1424,42 +1444,92 @@ export class AnnualReportAccumulator {
       }
     }
 
-    // Slide 3 Monthly Models dynamic headline & crisp 1-line caption (human-localized months!)
+    // Slide 3 Monthly Models dynamic headline & crisp 1-line caption (P1-08: aligned with rendered last-12 active months)
     const includeYearInMonth = this.bounds.isAllTime || this.bounds.isRolling365;
-    const peakMonthLabel = peakMonthlyModel ? formatHumanMonth(peakMonthlyModel.month, this.locale, includeYearInMonth) : '—';
-    const peakMonthTokensLabel = peakMonthlyModel ? formatCompactTokens(peakMonthlyModel.month_tokens) : '—';
-    const transitionMonthHuman = primaryTransition ? formatHumanMonth(primaryTransition.month, this.locale, includeYearInMonth) : '—';
-    const monthlyTitle = monthlyTopModels.length === 0
+    const displayedMonthlyTopModels = monthlyTopModels.slice(-12);
+    const isMonthlyWindowTruncated = monthlyTopModels.length > displayedMonthlyTopModels.length;
+    const slidePeakMonthlyModel = isMonthlyWindowTruncated
+      ? ([...displayedMonthlyTopModels].sort((a, b) => (b.month_tokens - a.month_tokens) || a.month.localeCompare(b.month))[0] ?? null)
+      : peakMonthlyModel;
+    let slideSwitchCount = modelSwitchCount;
+    let slideTransition = primaryTransition;
+    if (isMonthlyWindowTruncated) {
+      slideSwitchCount = 0;
+      const displayedSet = new Set(displayedMonthlyTopModels.map(m => m.month));
+      let bestShift: { month: string; from_model: string; to_model: string; from_display_name: string; to_display_name: string; tokens: number } | null = null;
+      for (let i = 1; i < displayedMonthlyTopModels.length; i++) {
+        const prevM = displayedMonthlyTopModels[i - 1]!;
+        const currM = displayedMonthlyTopModels[i]!;
+        if (prevM.model !== currM.model) {
+          slideSwitchCount += 1;
+          if (!bestShift || currM.month_tokens > bestShift.tokens) {
+            bestShift = {
+              month: currM.month,
+              from_model: prevM.model,
+              to_model: currM.model,
+              from_display_name: prevM.display_name,
+              to_display_name: currM.display_name,
+              tokens: currM.month_tokens,
+            };
+          }
+        }
+      }
+      const origInWindow = Boolean(
+        primaryTransition &&
+        displayedSet.has(primaryTransition.month) &&
+        (() => {
+          const idx = displayedMonthlyTopModels.findIndex(m => m.month === primaryTransition.month);
+          return idx > 0 && displayedMonthlyTopModels[idx - 1]!.model !== displayedMonthlyTopModels[idx]!.model;
+        })()
+      );
+      slideTransition = origInWindow
+        ? primaryTransition
+        : (bestShift
+            ? {
+                month: bestShift.month,
+                from_model: bestShift.from_model,
+                to_model: bestShift.to_model,
+                from_model_id: bestShift.from_model,
+                to_model_id: bestShift.to_model,
+                from_display_name: bestShift.from_display_name,
+                to_display_name: bestShift.to_display_name,
+              }
+            : null);
+    }
+    const peakMonthLabel = slidePeakMonthlyModel ? formatHumanMonth(slidePeakMonthlyModel.month, this.locale, includeYearInMonth) : '—';
+    const peakMonthTokensLabel = slidePeakMonthlyModel ? formatCompactTokens(slidePeakMonthlyModel.month_tokens) : '—';
+    const transitionMonthHuman = slideTransition ? formatHumanMonth(slideTransition.month, this.locale, includeYearInMonth) : '—';
+    const monthlyTitle = displayedMonthlyTopModels.length === 0
       ? this.t('annual_report.slide.monthly_models.title')
-      : primaryTransition
+      : slideTransition
         ? this.t('annual_report.slide.monthly_models.title_shift', {
             month: transitionMonthHuman,
-            to: primaryTransition.to_display_name,
+            to: slideTransition.to_display_name,
           })
-        : modelSwitchCount === 0 && monthlyTopModels.length >= 2
+        : slideSwitchCount === 0 && displayedMonthlyTopModels.length >= 2
           ? this.t('annual_report.slide.monthly_models.title_devoted', {
-              months: monthlyTopModels.length,
+              months: displayedMonthlyTopModels.length,
             })
           : this.t('annual_report.slide.monthly_models.title');
 
-    const monthlyCaption = monthlyTopModels.length === 0
+    const monthlyCaption = displayedMonthlyTopModels.length === 0
       ? this.t('annual_report.empty_caption')
-      : primaryTransition
+      : slideTransition
         ? this.t('annual_report.slide.monthly_models.caption_transition', {
             month: transitionMonthHuman,
-            from: primaryTransition.from_display_name,
-            to: primaryTransition.to_display_name,
+            from: slideTransition.from_display_name,
+            to: slideTransition.to_display_name,
             peakMonth: peakMonthLabel,
             peakTokens: peakMonthTokensLabel,
           })
-        : modelSwitchCount === 0 && latestMonthlyModel
+        : slideSwitchCount === 0 && latestMonthlyModel
           ? this.t('annual_report.slide.monthly_models.caption_devoted', {
-              months: monthlyTopModels.length,
+              months: displayedMonthlyTopModels.length,
               peakMonth: peakMonthLabel,
               peakTokens: peakMonthTokensLabel,
             })
           : this.t('annual_report.slide.monthly_models.caption', {
-              months: monthlyTopModels.length,
+              months: displayedMonthlyTopModels.length,
               peakMonth: peakMonthLabel,
               peakTokens: peakMonthTokensLabel,
             });
@@ -1526,6 +1596,8 @@ export class AnnualReportAccumulator {
           cache_saved_usd: fromCents(sC),
           gross_usd: fromCents(gC),
           tokens: m.tokens,
+          cached_tokens: m.cached,
+          prompt_tokens: m.prompt,
           pricing_status: pricingStatus,
         };
       });
@@ -1664,7 +1736,7 @@ export class AnnualReportAccumulator {
     }
 
     const slides: AnnualReportSlide[] = [
-      // Slide 1: Cover
+      // Slide 01: Opening Monograph (Cover)
       {
         id: 'cover',
         index: 0,
@@ -1699,6 +1771,7 @@ export class AnnualReportAccumulator {
           total_tokens: report.meta.total_tokens,
           total_output_tokens: report.meta.total_output_tokens,
           total_streaming_seconds: velocity.total_streaming_seconds,
+          total_sessions: sessions.total_sessions,
           estimated_code_lines: profile.estimated_code_lines,
           daily_avg_tokens: dailyAvgTokens,
           total_requests: report.meta.total_requests,
@@ -1711,38 +1784,44 @@ export class AnnualReportAccumulator {
           since_label: sinceFormatted,
           is_all_time: this.bounds.isAllTime,
           is_year_in_progress: showInProgressCoverTone,
+          is_year_end_review_season: isYearEndReviewSeason,
           is_partial_coverage: isPartialCoverage,
           daily_activity: dailyActivity,
           yoy_comparison: yoyComparison,
         },
       },
 
-      // Slide 2: Model Stack
+      // Slide 02: Primary Engine & Era Evolution (Merged Model Mix + Monthly Evolution)
       {
-        id: 'model_mix',
+        id: 'model_journey',
         index: 1,
-        eyebrow: this.t('annual_report.slide.model_mix.eyebrow'),
-        title: hasData && topModel
-          ? this.t('annual_report.slide.model_mix.title_hero', { model: topModel.display_name })
-          : this.t('annual_report.slide.model_mix.title'),
+        eyebrow: this.t('annual_report.slide.model_journey.eyebrow'),
+        title: hasData && models.top_models.length === 1
+          ? this.t('annual_report.slide.model_journey.title_solo')
+          : this.t('annual_report.slide.model_journey.title'),
         headline_value: hasData && topModel ? topModel.display_name : '—',
         headline_unit: hasData && topModel ? `${topModel.share_pct}%` : '',
         caption: hasData && topModel
           ? (models.top_models.length === 1
-              ? this.t('annual_report.slide.model_mix.caption_single', {
-                  requests: topModel.requests.toLocaleString('en-US'),
-                })
-              : this.t('annual_report.slide.model_mix.caption', {
-                  perTen: topModelCallsPerTen,
+              ? this.t('annual_report.slide.model_journey.caption_single')
+              : this.t('annual_report.slide.model_journey.caption', {
                   share: topModel.share_pct,
-                  requests: topModel.requests.toLocaleString('en-US'),
+                  model: topModel.display_name,
                 }))
           : this.t('annual_report.empty_caption'),
-        bullets: modelBullets,
+        bullets: [
+          ...modelBullets,
+          ...(peakMonthlyModel
+            ? [this.t('annual_report.slide.monthly_models.bullet_peak', {
+                month: peakMonthlyModel.month,
+                tokens: formatCompactTokens(peakMonthlyModel.month_tokens),
+                model: peakMonthlyModel.display_name,
+              })]
+            : []),
+        ].slice(0, 3),
         data: {
           top_models: models.top_models.slice(0, 5),
           model_count: models.top_models.length,
-          // 仅 Top1 模型自身的加权输出速率（不得回退为全局速率，避免张冠李戴）
           top_model_avg_tps: topModel
             ? (velocity.by_model.find(v => v.model === topModel.model)?.avg_tps ?? null)
             : null,
@@ -1754,38 +1833,6 @@ export class AnnualReportAccumulator {
           deep_thinking_share_pct: models.deep_thinking_share_pct,
           tagged_effort_request_pct: models.tagged_effort_request_pct,
           model_bond: modelBond,
-        },
-      },
-
-      // Slide 3: Monthly Top Models Timeline
-      {
-        id: 'monthly_models',
-        index: 2,
-        eyebrow: this.t('annual_report.slide.monthly_models.eyebrow'),
-        title: monthlyTitle,
-        headline_value: hasData && latestMonthlyModel ? latestMonthlyModel.display_name : '—',
-        headline_unit: hasData && monthlyTopModels.length > 0
-          ? this.t('annual_report.slide.monthly_models.months_unit', { months: monthlyTopModels.length })
-          : '',
-        caption: monthlyCaption,
-        bullets: hasData
-          ? [
-              ...(peakMonthlyModel
-                ? [this.t('annual_report.slide.monthly_models.bullet_peak', {
-                    month: peakMonthlyModel.month,
-                    tokens: formatCompactTokens(peakMonthlyModel.month_tokens),
-                    model: peakMonthlyModel.display_name,
-                  })]
-                : []),
-              ...(latestMonthlyModel
-                ? [this.t('annual_report.slide.monthly_models.bullet_latest', {
-                    model: latestMonthlyModel.display_name,
-                    share: latestMonthlyModel.share_pct,
-                  })]
-                : []),
-            ]
-          : [],
-        data: {
           months: monthlyTopModels.slice(-12),
           switch_count: modelSwitchCount,
           era_archetype_id: eraArchetype,
@@ -1793,20 +1840,25 @@ export class AnnualReportAccumulator {
           transition_moment: primaryTransition,
           peak_month: peakMonthlyModel,
           latest_month: latestMonthlyModel,
+          monthly_caption: monthlyCaption,
+          monthly_title: monthlyTitle,
+          months_unit: hasData && monthlyTopModels.length > 0
+            ? this.t('annual_report.slide.monthly_models.months_unit', { months: monthlyTopModels.length })
+            : '',
         },
       },
 
-      // Slide 4: Compute Value, Cache Alchemy & Velocity
+      // Slide 03: Compute Alchemy (Cache Compound Power + Anti-Distortion Monthly Skyline)
       {
-        id: 'compute_value',
-        index: 3,
-        eyebrow: this.t('annual_report.slide.compute_value.eyebrow'),
+        id: 'compute_alchemy',
+        index: 2,
+        eyebrow: this.t('annual_report.slide.compute_alchemy.eyebrow'),
         title: computeTitle,
         headline_value: !hasData
           ? '—'
           : compute.pricing_coverage === 'unpriced'
             ? this.t('insights.compute_value.unpriced')
-            : formatUsd(compute.total_usd),
+            : formatUsd(compute.total_cache_saved_usd > 0 ? compute.total_cache_saved_usd : compute.total_usd),
         headline_unit: hasData ? `${cache.overall_hit_rate_pct}%` : '',
         caption: computeCaption,
         bullets: computeBullets,
@@ -1834,16 +1886,28 @@ export class AnnualReportAccumulator {
         },
       },
 
-      // Slide 5: Coding Rhythm & Peak Moments
+      // Slide 04: 24h Coding Clock & Deepest Marathon Thread (Merged Rhythm + Session Depth)
       {
-        id: 'coding_rhythm',
-        index: 4,
-        eyebrow: this.t('annual_report.slide.coding_rhythm.eyebrow'),
-        title: rhythmTitle,
+        id: 'rhythm_and_depth',
+        index: 3,
+        eyebrow: this.t('annual_report.slide.rhythm_and_depth.eyebrow'),
+        title: this.t('annual_report.slide.rhythm_and_depth.title'),
         headline_value: hasData ? rhythm.peak_hour_window : '—',
-        headline_unit: hasData ? this.t('annual_report.slide.coding_rhythm.streak_unit', { days: rhythm.longest_streak_days }) : '',
-        caption: rhythmCaption,
-        bullets: rhythmBullets,
+        headline_unit: hasData && sessions.longest_session && sessions.longest_session.turns > 0
+          ? `${sessions.longest_session.turns} ${this.t('insights.session_depth.turns_unit')}`
+          : (hasData ? this.t('annual_report.slide.coding_rhythm.streak_unit', { days: rhythm.longest_streak_days }) : ''),
+        caption: !hasData
+          ? this.t('annual_report.empty_caption')
+          : sessions.longest_session && sessions.longest_session.turns > 0
+            ? this.t('annual_report.slide.rhythm_and_depth.caption', {
+                window: rhythm.peak_hour_window,
+                turns: sessions.longest_session.turns.toLocaleString('en-US'),
+              })
+            : this.t('annual_report.slide.rhythm_and_depth.caption_basic', {
+                window: rhythm.peak_hour_window,
+                streak: rhythm.longest_streak_days,
+              }),
+        bullets: [...rhythmBullets.slice(0, 1), ...sessionBullets.slice(0, 2)],
         data: {
           hourly_requests: rhythm.hourly_requests,
           peak_hour: rhythm.peak_hour,
@@ -1859,79 +1923,49 @@ export class AnnualReportAccumulator {
           early_bird_moment: earlyBirdMoment,
           chronotype_id: rhythm.chronotype_id,
           weekly_rhythm: weeklyRhythm,
-        },
-      },
-
-      // Slide 6: Session Depth & Multi-Host Footprint
-      {
-        id: 'session_depth',
-        index: 5,
-        eyebrow: this.t('annual_report.slide.session_depth.eyebrow'),
-        title: hasData && sessions.longest_session && sessions.longest_session.turns > 0
-          ? this.t('annual_report.slide.session_depth.title_record', { turns: sessions.longest_session.turns.toLocaleString('en-US') })
-          : (hasSsh
-              ? this.t('annual_report.slide.session_depth.title')
-              : this.t('annual_report.slide.session_depth.title_local')),
-        headline_value: hasData && sessions.longest_session ? `${sessions.longest_session.turns}` : '—',
-        headline_unit: hasData && sessions.longest_session ? this.t('insights.session_depth.turns_unit') : '',
-        caption: !hasData
-          ? this.t('annual_report.empty_caption')
-          : hasSsh
-            ? this.t('annual_report.slide.session_depth.caption_ssh', {
-                sessions: sessions.total_sessions,
-                sshPct: sessions.environment_share.ssh_share_pct,
-                hosts: Math.max(1, sessions.environment_share.ssh_host_count),
-              })
-            : this.t('annual_report.slide.session_depth.caption_local', {
-                sessions: sessions.total_sessions,
-                avgTurns: sessions.avg_turns_per_session,
-              }),
-        bullets: sessionBullets,
-        data: {
           total_sessions: sessions.total_sessions,
           avg_turns_per_session: sessions.avg_turns_per_session,
           median_turns: sessions.median_turns,
           p90_turns: sessions.p90_turns,
           longest_session: sessions.longest_session,
           longest_session_curve: longestSessionCurve,
+          longest_task: sessions.longest_task ?? null,
+          top_tasks: sessions.top_tasks ?? [],
           distribution: sessions.distribution,
           environment_share: sessions.environment_share,
           top_months: topMonths.map(m => ({ month: m.month, tokens: m.tokens, requests: m.requests })),
+          rhythm_title: rhythmTitle,
+          rhythm_caption: rhythmCaption,
         },
       },
 
-      // Slide 7: Optical Glass Milestones
+      // Slide 05: Memorable Moments (Dedicated Cinematic Emotional Climax Chapter)
       {
-        id: 'milestones',
-        index: 6,
-        eyebrow: this.t('annual_report.slide.milestones.eyebrow'),
-        title: milestones.length === 1
-          ? this.t('annual_report.slide.milestones.title_unlocked_one')
-          : milestones.length > 1
-            ? this.t('annual_report.slide.milestones.title_unlocked', { count: milestones.length })
-            : this.t('annual_report.slide.milestones.title'),
-        headline_value: hasData ? String(milestones.length) : '0',
-        headline_unit: hasData ? this.t('annual_report.slide.milestones.unit') : '',
-        caption: milestones.length === 1
-          ? this.t('annual_report.slide.milestones.caption_one')
-          : milestones.length > 1
-            ? this.t('annual_report.slide.milestones.caption', {
-                count: milestones.length,
-              })
-            : this.t('annual_report.slide.milestones.empty'),
-        bullets: milestones.slice(0, 4).map(m => m.label),
+        id: 'memorable_moments',
+        index: 4,
+        eyebrow: this.t('annual_report.slide.memorable_moments.eyebrow'),
+        title: this.t('annual_report.slide.memorable_moments.title'),
+        headline_value: hasData && peakDayStory ? peakDayStory.date : '—',
+        headline_unit: hasData && peakDayStory ? formatCompactTokens(peakDayStory.tokens) : '',
+        caption: hasData ? this.t('annual_report.slide.memorable_moments.caption') : this.t('annual_report.empty_caption'),
+        bullets: rhythmBullets,
         data: {
-          count: milestones.length,
-          milestones,
-          featured: milestones.slice(0, 3),
-          extras: milestones.slice(3),
+          night_moment: nightMoment,
+          early_bird_moment: earlyBirdMoment,
+          peak_day_story: peakDayStory,
+          longest_streak_days: rhythm.longest_streak_days,
+          longest_streak_range: longestStreakRange,
+          daily_avg_tokens: dailyAvgTokens,
+          peak_hour_window: rhythm.peak_hour_window,
+          peak_hour: rhythm.peak_hour,
+          chronotype_id: rhythm.chronotype_id,
         },
       },
 
-      // Slide 8: Developer Passport Summary Card (Fixed: never duplicate title===headline_value; never award fake archetype on empty!)
+      // Slide 06: Finale Developer Passport (Generative Totem + 2x2 + Sculpted Micro-Medals + Sole Heatmap)
       {
         id: 'dev_profile',
-        index: 7,
+        index: 5,
         eyebrow: this.t('annual_report.slide.dev_profile.eyebrow', { period: periodTitle }),
         title: this.t('annual_report.slide.dev_profile.title'),
         headline_value: hasData ? profile.archetype_title : '—',
@@ -1951,6 +1985,7 @@ export class AnnualReportAccumulator {
           archetype_id: profile.archetype_id,
           archetype_title: profile.archetype_title,
           archetype_tagline: profile.archetype_tagline,
+          secondary_archetype_id: profile.secondary_archetype_id,
           modifiers: profile.modifiers,
           match_reasons: profile.match_reasons,
           traits: profile.traits,
@@ -1958,7 +1993,8 @@ export class AnnualReportAccumulator {
           estimated_code_lines: profile.estimated_code_lines,
           highlights: profile.highlights,
           milestones_count: milestones.length,
-          featured_milestones: milestones.slice(0, 3),
+          milestones,
+          featured_milestones: milestones.slice(0, 6),
           top_model_name: topModel?.display_name ?? null,
           top_model_share_pct: topModel?.share_pct ?? null,
           overall_hit_rate_pct: cache.overall_hit_rate_pct,
@@ -1966,6 +2002,11 @@ export class AnnualReportAccumulator {
           peak_hour: rhythm.peak_hour,
           peak_hour_window: rhythm.peak_hour_window,
           hourly_requests: rhythm.hourly_requests,
+          longest_streak_days: rhythm.longest_streak_days,
+          longest_session_turns: sessions.longest_session?.turns ?? 0,
+          longest_task_duration_sec: sessions.longest_task?.duration_sec ?? 0,
+          night_moment: nightMoment,
+          environment_share: sessions.environment_share,
           yoy_comparison: yoyComparison,
           daily_activity: dailyActivity,
           passport_serial: passportSerial,
@@ -1990,11 +2031,14 @@ export class AnnualReportAccumulator {
         active_days: report.meta.active_days,
         is_partial_year: isPartialYear,
         is_year_in_progress: isYearInProgress,
+        is_year_end_review_season: isYearEndReviewSeason,
         is_partial_coverage: isPartialCoverage,
       },
       totals: {
         total_tokens: report.meta.total_tokens,
         total_output_tokens: report.meta.total_output_tokens,
+        total_cached_tokens: cache.total_cached_tokens,
+        total_sessions: sessions.total_sessions,
         daily_avg_tokens: dailyAvgTokens,
         total_requests: report.meta.total_requests,
         total_usd: compute.total_usd,
@@ -2024,6 +2068,7 @@ export class AnnualReportAccumulator {
       yoy_comparison: yoyComparison,
       weekly_rhythm: weeklyRhythm,
       longest_session_curve: longestSessionCurve,
+      longest_task: sessions.longest_task ?? null,
       milestones,
       profile,
       slides,

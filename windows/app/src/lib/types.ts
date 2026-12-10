@@ -1118,11 +1118,14 @@ export interface AnnualReportPayload {
     active_days?: number;
     is_partial_year?: boolean;
     is_year_in_progress?: boolean;
+    is_year_end_review_season?: boolean;
     is_partial_coverage?: boolean;
   };
   totals?: {
     total_tokens?: number;
     total_output_tokens?: number;
+    total_cached_tokens?: number;
+    total_sessions?: number;
     daily_avg_tokens?: number;
     total_requests?: number;
     total_usd?: number;

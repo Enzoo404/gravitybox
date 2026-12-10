@@ -22,6 +22,33 @@ export type LedgerEvent = GenerationEvent & {
 /** The legacy JSON is a read-only recovery baseline; only changed rows enter the indexed store. */
 const LEDGER_IDLE_TTL_MS = 300_000;
 
+const CANCELLABLE_READ_OPERATIONS = new Set<string>([
+    'load',
+    'review',
+    'locks',
+    'receipts',
+    'local-source-receipts',
+    'load-quota-snapshots',
+    'query-insights',
+    'query-annual-report',
+    'ledger-state',
+    'version',
+    'events',
+    'aggregate',
+    'count',
+]);
+
+export interface LedgerRequestControl {
+    signal?: AbortSignal;
+    deadlineMs?: number;
+}
+
+function createAbortError(): Error {
+    const err = new Error('Operation cancelled');
+    err.name = 'AbortError';
+    return err;
+}
+
 export class UsageLedger {
     readonly path: string;
     private worker: Worker | null = null;
@@ -187,9 +214,23 @@ export class UsageLedger {
         this.backfillTimer.unref?.();
     }
 
-    private request<T>(operation: string, events?: LedgerEvent[], options?: unknown): Promise<T> {
+    private request<T>(operation: string, events?: LedgerEvent[], options?: unknown, control?: LedgerRequestControl): Promise<T> {
         if (this.closed) {
             return Promise.reject(new Error('UsageLedger is closed'));
+        }
+        const cancellable = CANCELLABLE_READ_OPERATIONS.has(operation);
+        const signal = cancellable ? control?.signal : undefined;
+        const baseTimeoutMs = ['save', 'aggregate', 'revalue', 'purge-forked-clones', 'query-insights', 'query-annual-report', 'import-legacy-baseline'].includes(operation) ? 90000 : 30000;
+        const effectiveDeadlineMs = cancellable
+            ? (typeof control?.deadlineMs === 'number' && Number.isFinite(control.deadlineMs)
+                ? control.deadlineMs
+                : Date.now() + baseTimeoutMs)
+            : undefined;
+        if (signal?.aborted) {
+            return Promise.reject(createAbortError());
+        }
+        if (effectiveDeadlineMs !== undefined && Date.now() >= effectiveDeadlineMs) {
+            return Promise.reject(new Error(bt('ledger.err.timeout')));
         }
         if (operation !== 'backfill-index-step') {
             if (this.backfillPending && !this.backfillQueued && this.backfillDeferredSinceMs === null) {
@@ -197,15 +238,33 @@ export class UsageLedger {
             }
             this.cancelIdleBackfill();
         }
+        let cancelledBeforeDispatch = false;
+        let startedInWorker = false;
         const runWithTerminateBarrier = async (): Promise<T> => {
             if (this.pendingTerminate) await this.pendingTerminate;
+            if (signal?.aborted || cancelledBeforeDispatch) {
+                throw createAbortError();
+            }
+            if (effectiveDeadlineMs !== undefined && Date.now() >= effectiveDeadlineMs) {
+                throw new Error(bt('ledger.err.timeout'));
+            }
+            const remainingBudgetMs = effectiveDeadlineMs !== undefined
+                ? Math.max(50, Math.min(baseTimeoutMs, effectiveDeadlineMs - Date.now()))
+                : baseTimeoutMs;
+            startedInWorker = true;
             try {
-                return await this.performRequest<T>(operation, events, options);
+                return await this.performRequest<T>(operation, events, options, remainingBudgetMs);
             } finally {
                 if (this.pendingTerminate) await this.pendingTerminate;
             }
         };
         const execute = async (): Promise<T> => {
+            if (signal?.aborted || cancelledBeforeDispatch) {
+                throw createAbortError();
+            }
+            if (effectiveDeadlineMs !== undefined && Date.now() >= effectiveDeadlineMs) {
+                throw new Error(bt('ledger.err.timeout'));
+            }
             if (operation === 'backfill-index-step') {
                 this.backfillDeferredSinceMs = null;
                 if (this.closed || !existsSync(this.stateDir) || !existsSync(this.path)) {
@@ -262,10 +321,64 @@ export class UsageLedger {
                 );
             }
         }
-        return next;
+        if (!cancellable || (!signal && effectiveDeadlineMs === undefined)) {
+            return next;
+        }
+        return new Promise<T>((resolve, reject) => {
+            let settled = false;
+            let deadlineTimer: NodeJS.Timeout | undefined;
+            const cleanup = () => {
+                if (deadlineTimer) {
+                    clearTimeout(deadlineTimer);
+                    deadlineTimer = undefined;
+                }
+                if (signal) {
+                    signal.removeEventListener('abort', onAbort);
+                }
+            };
+            const onAbort = () => {
+                if (settled) return;
+                settled = true;
+                if (!startedInWorker) cancelledBeforeDispatch = true;
+                cleanup();
+                reject(createAbortError());
+            };
+            if (signal) {
+                if (signal.aborted) {
+                    onAbort();
+                    return;
+                }
+                signal.addEventListener('abort', onAbort, { once: true });
+            }
+            if (effectiveDeadlineMs !== undefined) {
+                const remain = Math.max(0, effectiveDeadlineMs - Date.now());
+                deadlineTimer = setTimeout(() => {
+                    if (settled || startedInWorker) return;
+                    settled = true;
+                    cancelledBeforeDispatch = true;
+                    cleanup();
+                    reject(new Error(bt('ledger.err.timeout')));
+                }, remain);
+                deadlineTimer.unref?.();
+            }
+            next.then(
+                value => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    resolve(value);
+                },
+                err => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    reject(err);
+                }
+            );
+        });
     }
 
-    private performRequest<T>(operation: string, events?: LedgerEvent[], options?: unknown): Promise<T> {
+    private performRequest<T>(operation: string, events?: LedgerEvent[], options?: unknown, timeoutOverrideMs?: number): Promise<T> {
         if (this.closedAndDrained) {
             return Promise.reject(new Error('UsageLedger is closed'));
         }
@@ -278,7 +391,10 @@ export class UsageLedger {
                 return;
             }
             const id = randomUUID();
-            const timeoutMs = ['save', 'aggregate', 'revalue', 'purge-forked-clones', 'query-insights', 'query-annual-report', 'import-legacy-baseline'].includes(operation) ? 90000 : 30000;
+            const defaultTimeoutMs = ['save', 'aggregate', 'revalue', 'purge-forked-clones', 'query-insights', 'query-annual-report', 'import-legacy-baseline'].includes(operation) ? 90000 : 30000;
+            const timeoutMs = typeof timeoutOverrideMs === 'number' && Number.isFinite(timeoutOverrideMs) && timeoutOverrideMs > 0
+                ? Math.min(defaultTimeoutMs, Math.floor(timeoutOverrideMs))
+                : defaultTimeoutMs;
             const timer = setTimeout(() => {
                 if (this.inflight?.id === id) {
                     this.destroyWorker(new Error(bt('ledger.err.timeout')));
@@ -296,14 +412,16 @@ export class UsageLedger {
             });
         });
     }
-    load(): Promise<LedgerEvent[]> { return this.request('load'); }
+    load(control?: LedgerRequestControl): Promise<LedgerEvent[]> { return this.request('load', undefined, undefined, control); }
     async prune(): Promise<void> { await this.request('prune'); }
-    review(): Promise<Record<string, any>> { return this.request('review'); }
+    review(control?: LedgerRequestControl): Promise<Record<string, any>> { return this.request('review', undefined, undefined, control); }
     locks(): Promise<Record<string, {
         usd: number;
         price: any;
     }>> { return this.request('locks'); }
-    receipts(): Promise<Record<string, SyncReceipt>> { return this.request('receipts'); }
+    receipts(options?: { scopedByEnvironment?: boolean }): Promise<Record<string, SyncReceipt>> {
+        return this.request('receipts', undefined, options);
+    }
     localSourceReceipts(): Promise<Record<string, LocalSourceReceipt>> { return this.request('local-source-receipts'); }
     ledgerState(options?: { includeReceipts?: boolean }): Promise<{
         exists: boolean;
@@ -334,9 +452,9 @@ export class UsageLedger {
     version(): Promise<string> { return this.request('version'); }
     renew(snapshot: LedgerSnapshot): Promise<boolean> { return this.request('renew', undefined, snapshot); }
     count(): Promise<number> { return this.request('count'); }
-    aggregate(options: AggregateOptions): Promise<TokenUsageSummary & {
+    aggregate(options: AggregateOptions, control?: LedgerRequestControl): Promise<TokenUsageSummary & {
         ledger_snapshot: LedgerSnapshot;
-    }> { return this.request('aggregate', undefined, options); }
+    }> { return this.request('aggregate', undefined, options, control); }
     importLegacyBaseline(): Promise<{
         imported: boolean;
         ledgerState: {
@@ -364,14 +482,14 @@ export class UsageLedger {
         accountId?: string;
         environmentId?: string;
         customRange?: CustomDateRange;
-    }): Promise<{
+    }, control?: LedgerRequestControl): Promise<{
         rows: any[];
         total: number;
         offset: number;
         limit: number;
         next_cursor: string | null;
         has_more: boolean;
-    }> { return this.request('events', undefined, options); }
+    }> { return this.request('events', undefined, options, control); }
     async purgeForkedClones(
         targets: Array<{ dbFile: string; excludedGenIndices: number[] }>
     ): Promise<{ deleted: number }> {
@@ -430,11 +548,11 @@ export class UsageLedger {
     ): Promise<QuotaCycleSnapshotRow[]> {
         return this.request('load-quota-snapshots', undefined, options);
     }
-    queryInsights(options?: InsightsQueryOptions): Promise<InsightsReport> {
-        return this.request('query-insights', undefined, options);
+    queryInsights(options?: InsightsQueryOptions, control?: LedgerRequestControl): Promise<InsightsReport> {
+        return this.request('query-insights', undefined, options, control);
     }
-    queryAnnualReport(options?: AnnualReportQueryOptions): Promise<AnnualReport> {
-        return this.request('query-annual-report', undefined, options);
+    queryAnnualReport(options?: AnnualReportQueryOptions, control?: LedgerRequestControl): Promise<AnnualReport> {
+        return this.request('query-annual-report', undefined, options, control);
     }
 
     private async drainAndTerminateWorker(timeoutMs: number, markClosed: boolean): Promise<void> {

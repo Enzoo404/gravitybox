@@ -8,6 +8,7 @@ import {
   projectProtobuf,
   GENERATION_PROJECTION,
   STEP_PROJECTION,
+  TURN_STEP_PROJECTION,
   USAGE_PROTO_LIMITS,
   HUD_GEN_PROTO_LIMITS,
   HUD_STEP_METADATA_PROJECTION,
@@ -16,6 +17,13 @@ import {
   HUD_GEN_METADATA_PROJECTION,
   HUD_EXECUTOR_METADATA_PROJECTION,
 } from './protobuf-projection.js';
+import { parseStepMetadataBlob } from './hud/step-parser.js';
+import {
+  MODEL_STEP_TYPE,
+  NON_TOOL_STEP_TYPES,
+  USER_INPUT_STEP_TYPE,
+  type NormalizedTurnStep,
+} from './turn-task.js';
 
 const HUD_EXECUTOR_HISTORY_MAX_ROWS = 512;
 
@@ -1047,6 +1055,7 @@ export interface UsageWorkerScanResult {
   stepSchemaOk: boolean;
   stepError?: string;
   stepRows: UsageWorkerScanRow[];
+  turnSteps?: NormalizedTurnStep[];
 }
 
 export interface SummariesLookupRequest {
@@ -1449,59 +1458,156 @@ function executeUsageScan(req: UsageWorkerScanRequest): { result: UsageWorkerSca
     let stepSchemaOk = true;
     let stepError: string | undefined;
     const stepRows: UsageWorkerScanRow[] = [];
+    const turnSteps: NormalizedTurnStep[] = [];
 
-    if (mayNeedSteps) {
+    if (mayNeedSteps || genRows.length > 0) {
       try {
-        const stepCols = db.prepare('PRAGMA table_info(steps);').all() as Array<{ name?: unknown }>;
-        const colSet = new Set(stepCols.map(c => String(c.name ?? '')));
-        if (!['idx', 'metadata', 'step_type'].every(col => colSet.has(col))) {
-          stepSchemaOk = false;
-          stepError = bt('scanner.err.missing_timestamp_schema');
+        const hasStepsTable = Boolean(
+          db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'steps' LIMIT 1;").get()
+        );
+        if (!hasStepsTable) {
+          if (mayNeedSteps) {
+            stepSchemaOk = false;
+            stepError = bt('scanner.err.missing_timestamp_schema');
+          }
         } else {
-          const stepStmt = db.prepare(
-            `SELECT idx, COALESCE(length(metadata), 0) AS size, CASE WHEN length(metadata) <= ${inlineLimit} THEN metadata ELSE NULL END AS data_blob FROM steps WHERE step_type = 15 ORDER BY idx;`
-          );
-          let stepChunkStmt: ReturnType<DatabaseSync['prepare']> | undefined;
-          let stepFullStmt: ReturnType<DatabaseSync['prepare']> | undefined;
-          for (const sraw of stepStmt.iterate() as Iterable<any>) {
-            const idx = Number(sraw.idx);
-            const size = Number(sraw.size ?? 0);
-            if (!Number.isSafeInteger(idx)) {
-              throw new Error(bt('scanner.err.unsupported_row_index'));
+          const stepCols = db.prepare('PRAGMA table_info(steps);').all() as Array<{ name?: unknown }>;
+          const colSet = new Set(stepCols.map(c => String(c.name ?? '')));
+          if (!['idx', 'metadata', 'step_type'].every(col => colSet.has(col))) {
+            if (mayNeedSteps) {
+              stepSchemaOk = false;
+              stepError = bt('scanner.err.missing_timestamp_schema');
             }
-            if (size <= 0) continue;
-            if (size <= inlineLimit) {
-              stepRows.push({ idx, size, data_blob: detachBuf(sraw.data_blob) });
-              continue;
-            }
-            try {
-              const projected = projectProtobuf(
-                size,
-                createSqlBlobChunkReader(
+          } else {
+            const hasStatusCol = colSet.has('status');
+            const statusExpr = hasStatusCol ? 'status' : '3 AS status';
+            const stepStmt = db.prepare(
+              `SELECT idx, step_type, ${statusExpr}, COALESCE(length(metadata), 0) AS size, CASE WHEN step_type != ${USER_INPUT_STEP_TYPE} AND length(metadata) <= ${inlineLimit} THEN metadata ELSE NULL END AS data_blob FROM steps ORDER BY idx;`
+            );
+            let stepChunkStmt: ReturnType<DatabaseSync['prepare']> | undefined;
+            let stepFullStmt: ReturnType<DatabaseSync['prepare']> | undefined;
+            const loadStepMetadata = (
+              idx: number,
+              size: number,
+              inlineBlob: Uint8Array | null | undefined,
+              projection: typeof TURN_STEP_PROJECTION
+            ): { buf: Uint8Array | null; projected: boolean } => {
+              if (size <= 0) return { buf: null, projected: false };
+              if (size <= inlineLimit) {
+                return { buf: inlineBlob ?? null, projected: false };
+              }
+              try {
+                const projected = projectProtobuf(
                   size,
+                  createSqlBlobChunkReader(
+                    size,
+                    idx,
+                    () => (stepChunkStmt ??= db.prepare('SELECT substr(metadata, ?, ?) AS chunk FROM steps WHERE idx = ?')),
+                    () => (stepFullStmt ??= db.prepare('SELECT metadata AS data FROM steps WHERE idx = ?')),
+                    USAGE_MAX_MATERIALIZED_BLOB_BYTES
+                  ),
+                  projection,
+                  USAGE_PROTO_LIMITS
+                );
+                return { buf: projected.data, projected: true };
+              } catch {
+                if (size <= maxDirectBlob) {
+                  stepFullStmt ??= db.prepare('SELECT metadata AS data FROM steps WHERE idx = ?');
+                  const full = stepFullStmt.get(idx) as { data?: Uint8Array } | undefined;
+                  return { buf: full?.data ?? null, projected: false };
+                }
+                return { buf: null, projected: false };
+              }
+            };
+
+            for (const sraw of stepStmt.iterate() as Iterable<any>) {
+              const idx = Number(sraw.idx);
+              const stepType = Number(sraw.step_type ?? 0);
+              const status = Number(sraw.status ?? 3);
+              const size = Number(sraw.size ?? 0);
+              if (!Number.isSafeInteger(idx)) {
+                throw new Error(bt('scanner.err.unsupported_row_index'));
+              }
+              if (stepType === USER_INPUT_STEP_TYPE) {
+                turnSteps.push({ idx, stepType, status, startSec: null, endSec: null });
+                continue;
+              }
+              if (stepType === MODEL_STEP_TYPE) {
+                if (size <= 0) {
+                  turnSteps.push({ idx, stepType, status, startSec: null, endSec: null });
+                  continue;
+                }
+                const { buf, projected } = loadStepMetadata(
                   idx,
-                  () => (stepChunkStmt ??= db.prepare('SELECT substr(metadata, ?, ?) AS chunk FROM steps WHERE idx = ?')),
-                  () => (stepFullStmt ??= db.prepare('SELECT metadata AS data FROM steps WHERE idx = ?')),
-                  USAGE_MAX_MATERIALIZED_BLOB_BYTES
-                ),
-                STEP_PROJECTION,
-                USAGE_PROTO_LIMITS
-              );
-              stepRows.push({ idx, size, data_blob: detachBuf(projected.data), projected: true });
-            } catch {
-              if (size <= maxDirectBlob) {
-                stepFullStmt ??= db.prepare('SELECT metadata AS data FROM steps WHERE idx = ?');
-                const full = stepFullStmt.get(idx) as { data?: Uint8Array } | undefined;
-                stepRows.push({ idx, size, data_blob: detachBuf(full?.data) });
-              } else {
-                stepRows.push({ idx, size, data_blob: null });
+                  size,
+                  sraw.data_blob as Uint8Array | null | undefined,
+                  TURN_STEP_PROJECTION
+                );
+                if (buf && buf.byteLength > 0) {
+                  try {
+                    const parsed = parseStepMetadataBlob(idx, stepType, status, buf);
+                    turnSteps.push({
+                      idx,
+                      stepType,
+                      status,
+                      startSec: parsed.startTimeSeconds,
+                      endSec: parsed.endTimeSeconds,
+                      ...(parsed.executionId ? { executionId: parsed.executionId } : {}),
+                    });
+                  } catch {
+                    turnSteps.push({ idx, stepType, status, startSec: null, endSec: null });
+                  }
+                } else {
+                  turnSteps.push({ idx, stepType, status, startSec: null, endSec: null });
+                }
+                if (mayNeedSteps) {
+                  if (buf) {
+                    stepRows.push({
+                      idx,
+                      size,
+                      data_blob: detachBuf(buf),
+                      ...(projected ? { projected: true } : {}),
+                    });
+                  } else {
+                    stepRows.push({ idx, size, data_blob: null });
+                  }
+                }
+                continue;
+              }
+              if (!NON_TOOL_STEP_TYPES.has(stepType)) {
+                const { buf } = loadStepMetadata(
+                  idx,
+                  size,
+                  sraw.data_blob as Uint8Array | null | undefined,
+                  TURN_STEP_PROJECTION
+                );
+                if (buf && buf.byteLength > 0) {
+                  try {
+                    const parsed = parseStepMetadataBlob(idx, stepType, status, buf);
+                    turnSteps.push({
+                      idx,
+                      stepType,
+                      status,
+                      startSec: parsed.startTimeSeconds,
+                      endSec: parsed.endTimeSeconds,
+                      ...(parsed.toolCallName ? { toolCallName: parsed.toolCallName } : {}),
+                      ...(parsed.executionId ? { executionId: parsed.executionId } : {}),
+                    });
+                  } catch {
+                    turnSteps.push({ idx, stepType, status, startSec: null, endSec: null });
+                  }
+                } else {
+                  turnSteps.push({ idx, stepType, status, startSec: null, endSec: null });
+                }
               }
             }
           }
         }
       } catch (err) {
-        stepSchemaOk = false;
-        stepError = (err as Error).message;
+        if (mayNeedSteps) {
+          stepSchemaOk = false;
+          stepError = (err as Error).message;
+        }
       }
     }
 
@@ -1529,6 +1635,7 @@ function executeUsageScan(req: UsageWorkerScanRequest): { result: UsageWorkerSca
         stepSchemaOk,
         stepError,
         stepRows,
+        ...(turnSteps.length > 0 ? { turnSteps } : {}),
       },
       transfers: [...transfers],
     };

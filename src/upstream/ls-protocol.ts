@@ -31,7 +31,8 @@ export type RemoteRpcFailureReason =
   | 'context_unavailable'
   | 'timeout'
   | 'http_error'
-  | 'rpc_error';
+  | 'rpc_error'
+  | 'schema_mismatch';
 
 export type RemoteRpcPartialReason =
   | 'http_error'
@@ -39,7 +40,8 @@ export type RemoteRpcPartialReason =
   | 'rpc_error'
   | 'auth_expired'
   | 'page_limit'
-  | 'duplicate_page';
+  | 'duplicate_page'
+  | 'schema_mismatch';
 
 export type RemoteRpcCallResult<T> =
   | {

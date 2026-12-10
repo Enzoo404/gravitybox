@@ -290,7 +290,7 @@ test('D03: private relative model path and concrete SSH host ID never leak into 
   assert.doesNotMatch(JSON.stringify(ins), leaks);
   assert.doesNotMatch(JSON.stringify(ann), leaks);
   assert.doesNotMatch(renderInsightCardPosterSvg(ins, 'model_mix').svg, leaks);
-  assert.doesNotMatch(renderAnnualSlidePosterSvg(ann, 'model_mix').svg, leaks);
+  assert.doesNotMatch(renderAnnualSlidePosterSvg(ann, 'model_journey').svg, leaks);
   assert.doesNotMatch(renderAnnualSummaryPosterSvg(ann).svg, leaks);
   assert.doesNotMatch(renderAnnualLongPosterSvg(ann).svg, leaks);
 });
@@ -428,7 +428,10 @@ test('D06/D07/D08: quota cutoff excludes future peak, cursor scan rescues valid 
   }]);
   await ledger.backfillEventIndexStep({ batchSize: 100 });
   const repAtT = await ledger.queryInsights({ range: '30d', accountId: 'acc_d06', nowMs: T * 1000, locale: 'en' });
-  assert.equal(repAtT.cards.quota_value.data.series.flatMap(s => s.points).length, 0);
+  // P1-02: Historical as-of query reconstructs the valid T-100 observation (20% used) without leaking the future T+100 peak (80% used)
+  const ptsAtT = repAtT.cards.quota_value.data.series.flatMap(s => s.points);
+  assert.equal(ptsAtT.length, 1);
+  assert.equal(ptsAtT[0]?.max_used_pct, 20);
   const repAtTPlus = await ledger.queryInsights({ range: '30d', accountId: 'acc_d06', nowMs: (T + 100) * 1000, locale: 'en' });
   assert.equal(repAtTPlus.cards.quota_value.data.series[0]?.points[0]?.max_used_pct, 80);
 
@@ -615,7 +618,7 @@ test('D09/D10/D11/D12: pricing sentinel/expiry, signed cache metrics, cent conse
   assert.match(partialCardSvg, /\$0\.20/);
   assert.match(partialCardSvg, /50%/);
   const partialAnn = computeAnnualReport(partialSamples, { year: 2026, nowMs: localTs(2026, 6, 15, 12, 0) * 1000, locale: 'en' });
-  assert.match(renderAnnualSlidePosterSvg(partialAnn, 'compute_value').svg, /50%/);
+  assert.match(renderAnnualSlidePosterSvg(partialAnn, 'compute_alchemy').svg, /50%/);
   assert.match(renderAnnualLongPosterSvg(partialAnn).svg, /50%/);
 });
 
@@ -725,7 +728,7 @@ test('D13/D14/D15/D16/D17/D18/D21/D22/D23/D24: ordering, pre-window warm cache, 
     ],
     { year: 2026, nowMs, locale: 'en' },
   );
-  assert.equal(annOutputOnlyMonth.slides.find(s => s.id === 'compute_value')?.data?.best_cache_month ?? null, null);
+  assert.equal(annOutputOnlyMonth.slides.find(s => s.id === 'compute_alchemy')?.data?.best_cache_month ?? null, null);
 
   const ttft1v1 = computeInsightsReport(
     [
@@ -804,7 +807,7 @@ test('D13/D14/D15/D16/D17/D18/D21/D22/D23/D24: ordering, pre-window warm cache, 
     });
   });
   const ann13 = computeAnnualReport(thirteenMonths, { year: 'all_time', nowMs: localTs(2026, 2, 1, 12, 0) * 1000, locale: 'en' });
-  const compSlide = ann13.slides.find(s => s.id === 'compute_value');
+  const compSlide = ann13.slides.find(s => s.id === 'compute_alchemy');
   assert.ok(compSlide.bullets.some(b => /2025-01/.test(b) && /\$100/.test(b)), `expected 2025-01 $100 in bullets: ${JSON.stringify(compSlide.bullets)}`);
 
   const annMult = computeAnnualReport(

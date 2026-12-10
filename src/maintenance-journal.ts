@@ -11,6 +11,7 @@ export interface JournalMove {
     destIdentity?: string;
     size?: number;
     digest?: string;
+    digestPrecision?: 'full' | 'partial';
 }
 interface MoveTransaction {
     phase: 'prepared' | 'committed' | 'rolled-back' | 'recovery-required';
@@ -23,13 +24,14 @@ export type MaintenanceManifest = Record<string, any> & {
 export type JournalMoveFn = (from: string, to: string) => Promise<void>;
 
 const MAX_FULL_HASH_BYTES = 4 * 1024 * 1024;
-const SAMPLE_CHUNK_BYTES = 64 * 1024;
+const STREAM_HASH_CHUNK_BYTES = 256 * 1024;
 const MAX_DIR_FINGERPRINT_ENTRIES = 5000;
 
 async function defaultMovePath(from: string, to: string): Promise<void> {
     await atomicRenameWithRetry(from, to, { allowCrossDevice: true });
 }
 
+/** Stream full SHA-256 over the entire file in bounded chunks so large files never suffer blind spots outside sample windows. */
 async function hashFileContent(filePath: string, size: number): Promise<string> {
     const hash = createHash('sha256');
     hash.update(`file:${size}:`);
@@ -42,24 +44,25 @@ async function hashFileContent(filePath: string, size: number): Promise<string> 
     }
     const fh = await open(filePath, 'r');
     try {
-        const headBuf = Buffer.allocUnsafe(SAMPLE_CHUNK_BYTES);
-        const headRead = await fh.read(headBuf, 0, SAMPLE_CHUNK_BYTES, 0);
-        hash.update(headBuf.subarray(0, headRead.bytesRead));
-        const midOffset = Math.max(0, Math.floor((size - SAMPLE_CHUNK_BYTES) / 2));
-        const midBuf = Buffer.allocUnsafe(SAMPLE_CHUNK_BYTES);
-        const midRead = await fh.read(midBuf, 0, SAMPLE_CHUNK_BYTES, midOffset);
-        hash.update(midBuf.subarray(0, midRead.bytesRead));
-        const tailOffset = Math.max(0, size - SAMPLE_CHUNK_BYTES);
-        const tailBuf = Buffer.allocUnsafe(SAMPLE_CHUNK_BYTES);
-        const tailRead = await fh.read(tailBuf, 0, SAMPLE_CHUNK_BYTES, tailOffset);
-        hash.update(tailBuf.subarray(0, tailRead.bytesRead));
+        const chunkBuf = Buffer.allocUnsafe(STREAM_HASH_CHUNK_BYTES);
+        let offset = 0;
+        while (offset < size) {
+            const toRead = Math.min(STREAM_HASH_CHUNK_BYTES, size - offset);
+            const { bytesRead } = await fh.read(chunkBuf, 0, toRead, offset);
+            if (bytesRead <= 0) break;
+            hash.update(chunkBuf.subarray(0, bytesRead));
+            offset += bytesRead;
+        }
+        if (offset !== size) {
+            throw Error(bt('maintenance.journal.err.path_changed_during'));
+        }
     } finally {
         await fh.close().catch(() => {});
     }
     return hash.digest('hex');
 }
 
-async function computePathFingerprint(targetPath: string): Promise<{ size: number; digest: string } | null> {
+async function computePathFingerprint(targetPath: string): Promise<{ size: number; digest: string; precision: 'full' | 'partial' } | null> {
     let rootStat;
     try {
         rootStat = await lstat(targetPath);
@@ -74,6 +77,7 @@ async function computePathFingerprint(targetPath: string): Promise<{ size: numbe
         return {
             size: rootStat.size,
             digest: await hashFileContent(targetPath, rootStat.size),
+            precision: 'full',
         };
     }
     if (!rootStat.isDirectory()) {
@@ -82,6 +86,7 @@ async function computePathFingerprint(targetPath: string): Promise<{ size: numbe
     let totalBytes = 0;
     let hashedBytes = 0;
     let count = 0;
+    let isPartial = false;
     const entries: string[] = [];
     const walk = async (dir: string, relPrefix: string): Promise<boolean> => {
         const names = (await readdir(dir)).sort();
@@ -103,6 +108,8 @@ async function computePathFingerprint(targetPath: string): Promise<{ size: numbe
                 if (hashedBytes + st.size <= MAX_FULL_HASH_BYTES) {
                     hashedBytes += st.size;
                     filePart = `:${await hashFileContent(full, st.size)}`;
+                } else {
+                    isPartial = true;
                 }
                 entries.push(`f:${rel}:${st.size}${filePart}`);
             } else {
@@ -118,7 +125,7 @@ async function computePathFingerprint(targetPath: string): Promise<{ size: numbe
     for (const line of entries) {
         hash.update(line).update('\n');
     }
-    return { size: totalBytes, digest: hash.digest('hex') };
+    return { size: totalBytes, digest: hash.digest('hex'), precision: isPartial ? 'partial' : 'full' };
 }
 
 async function identity(path: string): Promise<string | null> {
@@ -177,7 +184,9 @@ export async function reconcileMoves(
                     : null;
                 const sourceIntact = Boolean(
                     from === move.identity &&
+                    move.digestPrecision !== 'partial' &&
                     fromFp &&
+                    fromFp.precision === 'full' &&
                     fromFp.size === move.size &&
                     fromFp.digest === move.digest
                 );
@@ -199,11 +208,12 @@ export async function reconcileMoves(
             if (
                 from !== null &&
                 to === null &&
+                move.digestPrecision !== 'partial' &&
                 typeof move.size === 'number' &&
                 typeof move.digest === 'string'
             ) {
                 const fromFp = await computePathFingerprint(move.from);
-                if (fromFp && fromFp.size === move.size && fromFp.digest === move.digest) {
+                if (fromFp && fromFp.precision === 'full' && fromFp.size === move.size && fromFp.digest === move.digest) {
                     move.identity = from;
                     continue;
                 }
@@ -217,11 +227,12 @@ export async function reconcileMoves(
                 from === null &&
                 to !== null &&
                 move.destIdentity === undefined &&
+                move.digestPrecision !== 'partial' &&
                 typeof move.size === 'number' &&
                 typeof move.digest === 'string'
             ) {
                 const toFp = await computePathFingerprint(move.to);
-                if (toFp && toFp.size === move.size && toFp.digest === move.digest) {
+                if (toFp && toFp.precision === 'full' && toFp.size === move.size && toFp.digest === move.digest) {
                     move.destIdentity = to;
                     matchesDest = true;
                 }
@@ -272,6 +283,7 @@ export async function executeMoves(
         if (fp) {
             move.size = fp.size;
             move.digest = fp.digest;
+            move.digestPrecision = fp.precision;
         }
         simulated.set(move.from, null);
         simulated.set(move.to, source);

@@ -248,6 +248,18 @@ export function resolvePricingForTimestamp(
 
   if (!intervals) {
     if (Array.isArray(entry)) return null;
+    const prov = entry.provenance;
+    if (prov && (prov.validFrom || prov.validUntil)) {
+      const eventMs = timestampSeconds * 1000;
+      const fromMs = prov.validFrom ? Date.parse(prov.validFrom) : -Infinity;
+      const untilMs = prov.validUntil ? Date.parse(prov.validUntil) : Infinity;
+      if ((prov.validFrom && !Number.isFinite(fromMs)) || (prov.validUntil && !Number.isFinite(untilMs))) {
+        return null;
+      }
+      if (eventMs < fromMs || eventMs >= untilMs) {
+        return null;
+      }
+    }
     return entry;
   }
   if (intervals.length === 0) return null;
@@ -463,6 +475,22 @@ export function validateRawPrices(table: unknown): Record<string, ApiPricingEntr
       }
       if (price.contextTiers !== undefined) {
         validateContextTiers(price.contextTiers, key);
+      }
+      if (price.provenance) {
+        const { validFrom, validUntil } = price.provenance;
+        const hasFrom = validFrom !== undefined && validFrom !== null;
+        const hasUntil = validUntil !== undefined && validUntil !== null;
+        const fromMs = hasFrom && typeof validFrom === 'string' ? Date.parse(validFrom) : -Infinity;
+        const untilMs = hasUntil && typeof validUntil === 'string' ? Date.parse(validUntil) : Infinity;
+        if (hasFrom && (typeof validFrom !== 'string' || !Number.isFinite(fromMs))) {
+          throw Error(bt('pricing.err.entry_rate_invalid', { key }));
+        }
+        if (hasUntil && (typeof validUntil !== 'string' || !Number.isFinite(untilMs))) {
+          throw Error(bt('pricing.err.entry_rate_invalid', { key }));
+        }
+        if (hasFrom && hasUntil && fromMs > untilMs) {
+          throw Error(bt('pricing.err.entry_rate_invalid', { key }));
+        }
       }
       if (price.intervals !== undefined) {
         if (!Array.isArray(price.intervals) || price.intervals.length === 0) {

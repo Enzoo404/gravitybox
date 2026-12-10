@@ -364,7 +364,9 @@ async function run() {
       registerObservedModelsFromSource(snap.models);
     }
   })().catch(() => {});
-  const idempotencyStore = new IdempotencyStore();
+  const idempotencyStore = new IdempotencyStore({
+    persistPath: join(stateDir, 'ipc-idempotency-cache.json'),
+  });
   let backendLease: ProcessLease | undefined;
 
   function projectAccountForIpcNormalized(
@@ -642,7 +644,7 @@ async function run() {
     stateDir,
     getTargets: () => controller.getConnectedRemoteRpcTargets(),
     ledger: {
-      receipts: () => usageManager.getSyncReceipts(),
+      receipts: (opts?: { scopedByEnvironment?: boolean }) => usageManager.getSyncReceipts(opts),
       save: async (
         events: RemoteGenerationEvent[],
         options?: { billingPrices?: Record<string, unknown>; receipts?: RemoteUsageSyncReceipt[] }
@@ -925,7 +927,7 @@ async function run() {
     syncActiveOfficialModelsToUsageManager: () => syncActiveOfficialModelsToUsageManager(),
     syncActiveAccountToUsageManager: forceSync => syncActiveAccountToUsageManager(forceSync),
     syncRemoteTargetStateAndMaybeTriggerSync: () => remoteEnv.syncRemoteTargetStateAndMaybeTriggerSync(),
-    runBoundedRemoteSyncForDemand: maxWaitMs => remoteEnv.runBoundedRemoteSyncForDemand(maxWaitMs),
+    runBoundedRemoteSyncForDemand: (maxWaitMs, signal) => remoteEnv.runBoundedRemoteSyncForDemand(maxWaitMs, signal),
     buildPricingCatalogPayload: () => buildPricingCatalogPayload(),
     startQuotaRefreshTask: opts => startQuotaRefreshTask(opts),
     recommendationPreview: (cfg, cached) => recommendationPreview(cfg, cached),
@@ -942,8 +944,13 @@ async function run() {
     runShutdownCleanup: opts => runShutdownCleanup(opts),
   };
   const server = createServer(client => {
+    const connAbort = new AbortController();
+    const abortConnection = () => {
+      if (!connAbort.signal.aborted) connAbort.abort();
+    };
     // 首行请求接收前采用 10s 短超时；解析出合法指令后再切换至 120s 长操作超时
-    client.setTimeout(10_000, () => client.destroy());
+    client.setTimeout(10_000, () => { abortConnection(); client.destroy(); });
+    client.on('close', abortConnection);
     let input = ''; let received = 0; let handled = false; let parsed: any; let idempotencyToken: symbol | undefined;
     const reply = (value: unknown, onFlushed?: () => void) => {
       if (idempotencyToken !== undefined) {
@@ -965,7 +972,7 @@ async function run() {
         : { ...(value as any), ...(parsed?.requestId !== undefined ? { requestId: parsed.requestId } : {}) };
       client.end(JSON.stringify(withId) + '\n', onFlushed);
     };
-    client.on('error', () => {});
+    client.on('error', abortConnection);
     const decoder = new StringDecoder('utf8');
     client.on('data', chunk => {
       if (handled) return;
@@ -973,7 +980,7 @@ async function run() {
       if (received > 4_000_000) { handled = true; reply({ ok: false, error: bt('main.request_too_large') }); return; }
       input += decoder.write(chunk);
       if (!input.includes('\n')) return; handled = true;
-      client.setTimeout(120_000, () => client.destroy());
+      client.setTimeout(120_000, () => { abortConnection(); client.destroy(); });
       try { parsed = JSON.parse(input.split('\n')[0]!); } catch { reply({ ok: false, error: bt('main.request_invalid_format') }); return; }
       if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)){reply({ok:false,error:bt('main.request_invalid_format')});return;}
       if (windowsIpcSession && !verifyIpcAuthToken(parsed.authToken, windowsIpcSession.authToken)) {
@@ -1000,8 +1007,9 @@ async function run() {
       else if (['pause', 'restore'].includes(command)) { cancelRunningDeepScan(); }
       // 只读及自管理锁的配额刷新命令直接并发响应，不阻塞在全局写锁 commandChain 队列后
       if (isConcurrentReadCommand(command, parsed)) {
+        const readCtx = { ...ipcCtx, signal: connAbort.signal };
         (async () => {
-          const handledRead = await dispatchConcurrentReadCommand(command, parsed, reply, ipcCtx);
+          const handledRead = await dispatchConcurrentReadCommand(command, parsed, reply, readCtx);
           if (!handledRead) {
             reply({ ok: false, error: bt('main.unknown_command') });
           }

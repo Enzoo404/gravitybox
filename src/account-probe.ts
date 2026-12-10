@@ -244,7 +244,7 @@ export async function localRpcFetch(
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-codeium-csrf-token': csrfToken,
+          [LS_CSRF_HEADER]: csrfToken,
           'Content-Length': Buffer.byteLength(body),
         },
         rejectUnauthorized: false,

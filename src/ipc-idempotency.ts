@@ -1,3 +1,7 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
 export interface IdempotencyStoreOptions {
   resultTtlMs?: number;
   inFlightTimeoutMs?: number;
@@ -5,6 +9,8 @@ export interface IdempotencyStoreOptions {
   maxEntries?: number;
   /** Opt-in only: allow evicting an unresolved in-flight owner after maxInFlightHoldMs (default false to prevent dual ownership). */
   allowStaleOwnerEviction?: boolean;
+  /** Optional 0600 JSON file path to persist completed results across process restarts within resultTtlMs. */
+  persistPath?: string;
 }
 
 export type IdempotencyReserveState = 'owner' | 'waiting' | 'conflict' | 'full';
@@ -29,6 +35,7 @@ export class IdempotencyStore {
   private readonly maxInFlightHoldMs: number;
   private readonly maxEntries: number;
   private readonly allowStaleOwnerEviction: boolean;
+  private readonly persistPath?: string;
 
   constructor(options: IdempotencyStoreOptions = {}) {
     this.resultTtlMs = Math.max(1, options.resultTtlMs ?? 60_000);
@@ -37,8 +44,66 @@ export class IdempotencyStore {
     this.maxInFlightHoldMs = options.maxInFlightHoldMs !== undefined
       ? Math.max(this.inFlightTimeoutMs, options.maxInFlightHoldMs)
       : Math.max(this.inFlightTimeoutMs * 6, 15 * 60_000);
-    this.maxEntries = Math.max(1, options.maxEntries ?? 200);
+    this.maxEntries = Math.max(1, options.maxEntries ?? 1000);
     this.allowStaleOwnerEviction = options.allowStaleOwnerEviction === true;
+    this.persistPath = options.persistPath;
+    if (this.persistPath) {
+      this.hydrateFromDisk();
+    }
+  }
+
+  private hydrateFromDisk(): void {
+    if (!this.persistPath || !existsSync(this.persistPath)) return;
+    try {
+      const parsed = JSON.parse(readFileSync(this.persistPath, 'utf8')) as {
+        version?: unknown;
+        entries?: Array<{ key?: unknown; at?: unknown; fingerprint?: unknown; result?: unknown }>;
+      };
+      if (parsed?.version !== 1 || !Array.isArray(parsed.entries)) return;
+      const now = Date.now();
+      for (const item of parsed.entries) {
+        if (this.map.size >= this.maxEntries) break;
+        if (
+          typeof item?.key !== 'string' ||
+          !item.key ||
+          typeof item.fingerprint !== 'string' ||
+          typeof item.at !== 'number' ||
+          !Number.isFinite(item.at) ||
+          item.result === undefined ||
+          now - item.at > this.resultTtlMs
+        ) {
+          continue;
+        }
+        this.map.set(item.key, {
+          at: item.at,
+          fingerprint: item.fingerprint,
+          token: Symbol(`idempotency:hydrated:${item.key}`),
+          result: item.result,
+          waiters: [],
+        });
+      }
+    } catch {
+      // Corrupt or unreadable cache never blocks startup
+    }
+  }
+
+  private persistCompletedToDisk(): void {
+    if (!this.persistPath) return;
+    const now = Date.now();
+    const entries: Array<{ key: string; at: number; fingerprint: string; result: unknown }> = [];
+    for (const [key, entry] of this.map) {
+      if (entry.result !== undefined && now - entry.at <= this.resultTtlMs) {
+        entries.push({ key, at: entry.at, fingerprint: entry.fingerprint, result: entry.result });
+      }
+    }
+    try {
+      mkdirSync(dirname(this.persistPath), { recursive: true, mode: 0o700 });
+      const tmp = `${this.persistPath}.${randomUUID()}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ version: 1, entries }), { mode: 0o600 });
+      renameSync(tmp, this.persistPath);
+    } catch {
+      // Best-effort persistence: never fail an already-completed IPC reply
+    }
   }
 
   reserve(
@@ -94,8 +159,10 @@ export class IdempotencyStore {
       return { state: 'waiting' };
     }
     if (this.map.size >= this.maxEntries) {
+      // P1-04: Never evict unexpired completed results before resultTtlMs, otherwise a retry within the
+      // promised cache window could gain a second owner token and re-execute side effects.
       for (const [k, v] of this.map) {
-        if (v.result !== undefined) {
+        if (v.result !== undefined && now - v.at > this.resultTtlMs) {
           if (v.timer) {
             clearTimeout(v.timer);
             v.timer = undefined;
@@ -129,6 +196,7 @@ export class IdempotencyStore {
     }
     hit.result = result;
     hit.at = Date.now();
+    this.persistCompletedToDisk();
     for (const reply of hit.waiters.splice(0)) reply(result);
     return true;
   }

@@ -1435,8 +1435,8 @@ test('R3-P0-3: legacy label-only SSH row and newer id-bearing SSH row stay unifi
   assert.equal(insFallback.cards.session_depth.data.total_sessions, 2, 'fallback must not split legacy label-only SSH session');
   assert.equal(insIndexed.cards.model_mix.data.handoff_pairs[0]?.count, 1);
   assert.equal(insFallback.cards.model_mix.data.handoff_pairs[0]?.count, 1);
-  const annIndexedSessions = annIndexed.slides.find(s => s.id === 'session_depth')?.data?.total_sessions;
-  const annFallbackSessions = annFallback.slides.find(s => s.id === 'session_depth')?.data?.total_sessions;
+  const annIndexedSessions = annIndexed.slides.find(s => s.id === 'rhythm_and_depth')?.data?.total_sessions;
+  const annFallbackSessions = annFallback.slides.find(s => s.id === 'rhythm_and_depth')?.data?.total_sessions;
   assert.equal(annIndexedSessions, 2);
   assert.equal(annFallbackSessions, 2);
 });

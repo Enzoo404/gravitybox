@@ -117,8 +117,8 @@ export class UsageStatsManager {
   private dataDirectoryNames: readonly UsageDataDirectoryName[];
   private pricingCachePath: string;
   public lastDiscoveredDatabaseCount = 0;
-  private inFlightByKey = new Map<string, { promise: Promise<TokenUsageSummary>; forced: boolean }>();
-  private pendingForcedByKey = new Map<string, Promise<TokenUsageSummary>>();
+  private inFlightByKey = new Map<string, { promise: Promise<TokenUsageSummary>; forced: boolean; controller: AbortController; waiters: number }>();
+  private pendingForcedByKey = new Map<string, { promise: Promise<TokenUsageSummary>; controller: AbortController; waiters: number }>();
   private scanInFlight?: { promise: Promise<void>; forced: boolean };
   private pricingMutation?: Promise<unknown>;
   private pricingRevalueApplying?: Promise<void>;
@@ -205,6 +205,8 @@ export class UsageStatsManager {
       available_environments?: AvailableEnvironmentUsageOption[];
     }>;
     startedWallMs: number;
+    controller: AbortController;
+    waiters: number;
   }>();
   private annualReportCache = new Map<string, {
     data: AnnualReport & {
@@ -233,6 +235,8 @@ export class UsageStatsManager {
       available_environments?: AvailableEnvironmentUsageOption[];
     }>;
     startedWallMs: number;
+    controller: AbortController;
+    waiters: number;
   }>();
   private lastAggregationKeysByAccount = new Map<string, string>();
   private customSummaryKeysOrder: string[] = [];
@@ -341,9 +345,67 @@ export class UsageStatsManager {
     }
   }
 
-  async ledgerReview(): Promise<Record<string, unknown>> {
-    try { return await this.ledger.review(); }
-    catch { return { readOnly: true, unavailable: true, message: bt('usage.review.unavailable') }; }
+  private static createAbortError(): Error {
+    const err = new Error('Operation cancelled');
+    err.name = 'AbortError';
+    return err;
+  }
+
+  private static awaitSharedInFlight<T>(
+    entry: { promise: Promise<T>; controller: AbortController; waiters: number },
+    callerSignal?: AbortSignal
+  ): Promise<T> {
+    if (callerSignal?.aborted) {
+      return Promise.reject(UsageStatsManager.createAbortError());
+    }
+    entry.waiters += 1;
+    let released = false;
+    const releaseWaiter = (abortedByCaller: boolean) => {
+      if (released) return;
+      released = true;
+      entry.waiters = Math.max(0, entry.waiters - 1);
+      if (abortedByCaller && entry.waiters === 0 && !entry.controller.signal.aborted) {
+        entry.controller.abort();
+      }
+    };
+    if (!callerSignal) {
+      return entry.promise.finally(() => releaseWaiter(false));
+    }
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        releaseWaiter(true);
+        reject(UsageStatsManager.createAbortError());
+      };
+      callerSignal.addEventListener('abort', onAbort, { once: true });
+      entry.promise.then(
+        val => {
+          if (settled) return;
+          settled = true;
+          callerSignal.removeEventListener('abort', onAbort);
+          releaseWaiter(false);
+          resolve(val);
+        },
+        err => {
+          if (settled) return;
+          settled = true;
+          callerSignal.removeEventListener('abort', onAbort);
+          releaseWaiter(false);
+          reject(err);
+        }
+      );
+    });
+  }
+
+  async ledgerReview(signal?: AbortSignal): Promise<Record<string, unknown>> {
+    if (signal?.aborted) throw UsageStatsManager.createAbortError();
+    try { return await this.ledger.review(signal ? { signal } : undefined); }
+    catch (error) {
+      if ((error as Error)?.name === 'AbortError') throw error;
+      return { readOnly: true, unavailable: true, message: bt('usage.review.unavailable') };
+    }
   }
 
   setAutoRemotePricingSync(enabled: boolean) { this.autoRemotePricingSync = enabled; }
@@ -817,7 +879,7 @@ export class UsageStatsManager {
             projectionVersion: value.projectionVersion ?? 0,
           })
         );
-        if (canCompactToFingerprint && resolvedSourceId && isCommitted && isFileCacheEntryReusable(value)) {
+        if (canCompactToFingerprint && resolvedSourceId && isCommitted && (value.skippedLargeRecords ?? 0) === 0 && isFileCacheEntryReusable(value)) {
           this.totalCachedEvents -= value.events.length;
           this.fileCache.set(key, {
             ...value,
@@ -940,7 +1002,7 @@ export class UsageStatsManager {
     let compacted = false;
     for (const [key, value] of this.fileCache.entries()) {
       if (value.ledgerFlushed || value.events.length === 0) continue;
-      if (!isFileCacheEntryReusable(value)) continue;
+      if ((value.skippedLargeRecords ?? 0) > 0 || !isFileCacheEntryReusable(value)) continue;
       const resolvedSourceId = value.sourceId || value.events[0]?.source_id;
       if (!resolvedSourceId) continue;
       if (!this.isLocalSourceFingerprintCommitted({
@@ -1333,14 +1395,161 @@ export class UsageStatsManager {
     }
   }
 
+  private static areAccountIdentitiesCompatible(
+    a: Pick<LedgerEvent, 'account_id' | 'account_email'>,
+    b: Pick<LedgerEvent, 'account_id' | 'account_email'>,
+  ): boolean {
+    const idA = typeof a.account_id === 'string' ? a.account_id.trim() : '';
+    const idB = typeof b.account_id === 'string' ? b.account_id.trim() : '';
+    if (idA && idB && idA !== idB) return false;
+    const emA = typeof a.account_email === 'string' ? a.account_email.trim().toLowerCase() : '';
+    const emB = typeof b.account_email === 'string' ? b.account_email.trim().toLowerCase() : '';
+    if (emA && emB && emA !== emB) return false;
+    return true;
+  }
+
+  private mergeOlderObservationIntoNewer(newer: LedgerEvent, older: LedgerEvent): LedgerEvent | null {
+    const next: LedgerEvent = { ...newer };
+    let changed = false;
+    if (next.timestamp_seconds <= 0 && older.timestamp_seconds > 0) {
+      next.timestamp_seconds = older.timestamp_seconds;
+      if (older.timestamp_kind) next.timestamp_kind = older.timestamp_kind;
+      changed = true;
+    } else if (next.timestamp_seconds > 0 && next.timestamp_seconds === older.timestamp_seconds && !next.timestamp_kind && older.timestamp_kind) {
+      next.timestamp_kind = older.timestamp_kind;
+      changed = true;
+    }
+    if (!next.thinking_effort && older.thinking_effort) {
+      next.thinking_effort = older.thinking_effort;
+      changed = true;
+    } else if (next.thinking_effort === 'thinking' && older.thinking_effort && older.thinking_effort !== 'thinking') {
+      next.thinking_effort = older.thinking_effort;
+      changed = true;
+    }
+    if (next.streaming_duration_seconds === undefined && older.streaming_duration_seconds !== undefined) {
+      next.streaming_duration_seconds = older.streaming_duration_seconds;
+      changed = true;
+    }
+    if (next.ttft_seconds === undefined && older.ttft_seconds !== undefined) {
+      next.ttft_seconds = older.ttft_seconds;
+      changed = true;
+    }
+    if (next.turn_index === undefined && older.turn_index !== undefined) {
+      next.turn_index = older.turn_index;
+      changed = true;
+    }
+    if (older.turn_active_seconds !== undefined && (next.turn_active_seconds === undefined || older.turn_active_seconds > next.turn_active_seconds)) {
+      next.turn_active_seconds = older.turn_active_seconds;
+      changed = true;
+    }
+    if (older.turn_tool_calls !== undefined && (next.turn_tool_calls === undefined || older.turn_tool_calls > next.turn_tool_calls)) {
+      next.turn_tool_calls = older.turn_tool_calls;
+      changed = true;
+    }
+    if (!next.execution && older.execution) {
+      next.execution = older.execution;
+      changed = true;
+    }
+    if (!next.trajectory_id && older.trajectory_id) {
+      next.trajectory_id = older.trajectory_id;
+      changed = true;
+    }
+    if (!next.environment_kind && older.environment_kind) {
+      next.environment_kind = older.environment_kind;
+      if (older.environment_id !== undefined) next.environment_id = older.environment_id;
+      if (older.environment_label !== undefined) next.environment_label = older.environment_label;
+      changed = true;
+    }
+    const newerRank = this.confidenceRank(next.account_confidence);
+    const olderRank = this.confidenceRank(older.account_confidence);
+    const newerHasId = Boolean(next.account_id || next.account_email);
+    const olderHasId = Boolean(older.account_id || older.account_email);
+    if (olderRank > newerRank && olderHasId) {
+      next.account_id = older.account_id;
+      next.account_email = older.account_email;
+      next.account_confidence = older.account_confidence;
+      if (older.account_type && older.account_type !== 'unknown') next.account_type = older.account_type;
+      changed = true;
+    } else if (olderRank === newerRank && olderHasId) {
+      if (!newerHasId) {
+        if (older.account_id) next.account_id = older.account_id;
+        if (older.account_email) next.account_email = older.account_email;
+        if (older.account_type && older.account_type !== 'unknown' && (!next.account_type || next.account_type === 'unknown')) {
+          next.account_type = older.account_type;
+        }
+        changed = true;
+      } else if (UsageStatsManager.areAccountIdentitiesCompatible(next, older)) {
+        if (!next.account_id && older.account_id) {
+          next.account_id = older.account_id;
+          changed = true;
+        }
+        if (!next.account_email && older.account_email) {
+          next.account_email = older.account_email;
+          changed = true;
+        }
+        if (older.account_type && older.account_type !== 'unknown' && (!next.account_type || next.account_type === 'unknown')) {
+          next.account_type = older.account_type;
+          changed = true;
+        }
+      }
+    }
+    if (older.ingested_at && (!next.ingested_at || older.ingested_at < next.ingested_at)) {
+      next.ingested_at = older.ingested_at;
+      changed = true;
+    }
+    return changed ? next : null;
+  }
+
+  private static shouldReplaceSyncReceipt(
+    existing: SyncReceipt | undefined,
+    incoming: SyncReceipt
+  ): boolean {
+    if (!existing) return true;
+    if (incoming.committed_at > existing.committed_at) return true;
+    if (incoming.committed_at < existing.committed_at) return false;
+    if (incoming.cursor_offset > existing.cursor_offset) return true;
+    if (incoming.cursor_offset < existing.cursor_offset) return false;
+    return Number(Boolean(incoming.incomplete)) < Number(Boolean(existing.incomplete));
+  }
+
+  private static computeEmptyExecutionCandidateKeys(sourceId: string, genIdx: number, environmentId?: string): string[] {
+    const base = createHash('sha256').update(JSON.stringify([sourceId, genIdx, ''])).digest('hex');
+    const cleanEnv = typeof environmentId === 'string' ? environmentId.trim() : '';
+    if (cleanEnv && cleanEnv !== 'local') {
+      const envKey = createHash('sha256').update(JSON.stringify([sourceId, genIdx, '', cleanEnv])).digest('hex');
+      if (envKey !== base) return [base, envKey];
+    }
+    return [base];
+  }
+
+  private static isCompatibleExecutionUpgrade(withExec: LedgerEvent, withoutExec: LedgerEvent): boolean {
+    if (!withExec.source_id || withExec.source_id !== withoutExec.source_id) return false;
+    if (typeof withExec.generation_index !== 'number' || withExec.generation_index !== withoutExec.generation_index) return false;
+    if (!withExec.execution?.trim() || withoutExec.execution?.trim()) return false;
+    if (!isCompatibleLegacyEventMatch(withExec, withoutExec)) return false;
+    const isUnknown = (m: string | undefined) => {
+      const l = (m ?? '').trim().toLowerCase();
+      return !l || l === 'unknown' || l === 'unknown model' || l === '未知模型';
+    };
+    if (!isUnknown(withExec.model) && !isUnknown(withoutExec.model) && withExec.model !== withoutExec.model) return false;
+    return true;
+  }
+
   private mergeLedgerEventRecord(previous: LedgerEvent | undefined, incoming: LedgerEvent): LedgerEvent {
+    const usedIncomingTs = incoming.timestamp_seconds > 0;
+    const resolvedTs = usedIncomingTs ? incoming.timestamp_seconds : (previous?.timestamp_seconds || 0);
+    const resolvedTsKind = usedIncomingTs
+      ? (incoming.timestamp_kind ?? (incoming.timestamp_seconds === previous?.timestamp_seconds ? previous?.timestamp_kind : undefined))
+      : previous?.timestamp_kind;
     const next: LedgerEvent = {
       ...previous,
       ...incoming,
       source_observed_at: Math.max(incoming.source_observed_at ?? 0, previous?.source_observed_at ?? 0) || incoming.source_observed_at,
-      timestamp_seconds: incoming.timestamp_seconds || previous?.timestamp_seconds || 0,
+      timestamp_seconds: resolvedTs,
+      ...(resolvedTsKind ? { timestamp_kind: resolvedTsKind } : {}),
       ingested_at: previous?.ingested_at ?? incoming.ingested_at ?? new Date().toISOString(),
     };
+    if (!resolvedTsKind) delete next.timestamp_kind;
     if (previous) {
       const prevRank = this.confidenceRank(previous.account_confidence);
       const nextRank = this.confidenceRank(incoming.account_confidence);
@@ -1353,9 +1562,22 @@ export class UsageStatsManager {
         next.account_id = previous.account_id;
         next.account_email = previous.account_email;
         next.account_confidence = previous.account_confidence;
-      }
-      if (previous.account_type && previous.account_type !== 'unknown' && (!incoming.account_type || incoming.account_type === 'unknown')) {
-        next.account_type = previous.account_type;
+        if (previous.account_type && previous.account_type !== 'unknown' && (!incoming.account_type || incoming.account_type === 'unknown')) {
+          next.account_type = previous.account_type;
+        }
+      } else if (prevRank === nextRank && nextHasIdentity && prevHasIdentity) {
+        if (UsageStatsManager.areAccountIdentitiesCompatible(incoming, previous)) {
+          if (!next.account_id && previous.account_id) next.account_id = previous.account_id;
+          if (!next.account_email && previous.account_email) next.account_email = previous.account_email;
+          if (previous.account_type && previous.account_type !== 'unknown' && (!incoming.account_type || incoming.account_type === 'unknown')) {
+            next.account_type = previous.account_type;
+          }
+        } else {
+          // Conflicting explicit identity at same confidence: keep incoming's account tuple clean, never inherit previous's fields
+          next.account_id = incoming.account_id;
+          next.account_email = incoming.account_email;
+          next.account_type = incoming.account_type;
+        }
       }
       if (previous.environment_kind) {
         next.environment_kind = previous.environment_kind;
@@ -1376,10 +1598,22 @@ export class UsageStatsManager {
       if (next.ttft_seconds === undefined && previous.ttft_seconds !== undefined) {
         next.ttft_seconds = previous.ttft_seconds;
       }
+      if (next.turn_index === undefined && previous.turn_index !== undefined) {
+        next.turn_index = previous.turn_index;
+      }
+      if (previous.turn_active_seconds !== undefined && (next.turn_active_seconds === undefined || previous.turn_active_seconds > next.turn_active_seconds)) {
+        next.turn_active_seconds = previous.turn_active_seconds;
+      }
+      if (previous.turn_tool_calls !== undefined && (next.turn_tool_calls === undefined || previous.turn_tool_calls > next.turn_tool_calls)) {
+        next.turn_tool_calls = previous.turn_tool_calls;
+      }
     }
     if (next.thinking_effort === undefined) delete next.thinking_effort;
     if (next.streaming_duration_seconds === undefined) delete next.streaming_duration_seconds;
     if (next.ttft_seconds === undefined) delete next.ttft_seconds;
+    if (next.turn_index === undefined) delete next.turn_index;
+    if (next.turn_active_seconds === undefined) delete next.turn_active_seconds;
+    if (next.turn_tool_calls === undefined) delete next.turn_tool_calls;
     return next;
   }
 
@@ -1486,19 +1720,27 @@ export class UsageStatsManager {
     if (changed) this.rateLocksRevision++;
   }
 
-  async getSyncReceipts(options?: { force?: boolean }): Promise<Record<string, SyncReceipt>> {
+  async getSyncReceipts(options?: { force?: boolean; scopedByEnvironment?: boolean }): Promise<Record<string, SyncReceipt>> {
+    const projectReceipts = (all: Record<string, SyncReceipt>): Record<string, SyncReceipt> => {
+      if (options?.scopedByEnvironment) return { ...all };
+      const out: Record<string, SyncReceipt> = {};
+      for (const [k, v] of Object.entries(all)) {
+        if (!k.includes('::')) out[k] = v;
+      }
+      return out;
+    };
     if (!options?.force && this.syncReceiptsCache) {
-      return { ...this.syncReceiptsCache };
+      return projectReceipts(this.syncReceiptsCache);
     }
     const startEpoch = this.syncReceiptsEpoch;
     try {
-      const receipts = await this.ledger.receipts();
+      const receipts = await this.ledger.receipts({ scopedByEnvironment: true });
       if (this.syncReceiptsEpoch === startEpoch) {
         this.syncReceiptsCache = receipts;
       }
-      return { ...receipts };
+      return projectReceipts(receipts);
     } catch {
-      return this.syncReceiptsCache ? { ...this.syncReceiptsCache } : {};
+      return this.syncReceiptsCache ? projectReceipts(this.syncReceiptsCache) : {};
     }
   }
 
@@ -1553,39 +1795,59 @@ export class UsageStatsManager {
         for (const ev of normalizedEvents) {
           const key = ev.event_key;
           if (!key) continue;
-          const prev = this.usageLedgerEvents.get(key);
+          let targetKey = key;
+          let prev = this.usageLedgerEvents.get(key);
+          // P0-01/P0-02 forward arrival in memory map: collapse matching empty-execution record into new execution key
+          if (ev.execution && ev.source_id && typeof ev.generation_index === 'number') {
+            for (const emptyKey of UsageStatsManager.computeEmptyExecutionCandidateKeys(ev.source_id, ev.generation_index, ev.environment_id)) {
+              if (emptyKey === key) continue;
+              const emptyPrev = this.usageLedgerEvents.get(emptyKey);
+              if (emptyPrev && UsageStatsManager.isCompatibleExecutionUpgrade(ev, emptyPrev)) {
+                this.deleteLedgerEventFromMap(emptyKey);
+                this.pendingLedgerEvents.delete(emptyKey);
+                if (this.rateLocks[emptyKey] && !this.rateLocks[key]) {
+                  this.rateLocks[key] = this.rateLocks[emptyKey]!;
+                }
+                if (!prev) prev = emptyPrev;
+              }
+            }
+          } else if (!prev && !ev.execution && ev.source_id && typeof ev.generation_index === 'number') {
+            // P0-01 reverse arrival in memory map: merge into sole compatible canonical record with execution
+            let soleMatch: [string, LedgerEvent] | null = null;
+            let ambiguous = false;
+            for (const [candKey, candEv] of this.usageLedgerEvents.entries()) {
+              if (candKey === key || candEv.source_id !== ev.source_id || candEv.generation_index !== ev.generation_index) continue;
+              if (UsageStatsManager.isCompatibleExecutionUpgrade(candEv, ev)) {
+                if (soleMatch) {
+                  ambiguous = true;
+                  break;
+                }
+                soleMatch = [candKey, candEv];
+              }
+            }
+            if (soleMatch && !ambiguous) {
+              targetKey = soleMatch[0];
+              prev = soleMatch[1];
+            }
+          }
           if (prev && (prev.source_observed_at ?? 0) > (ev.source_observed_at ?? 0)) {
-            const enriches =
-              (prev.streaming_duration_seconds === undefined && ev.streaming_duration_seconds !== undefined) ||
-              (prev.ttft_seconds === undefined && ev.ttft_seconds !== undefined) ||
-              (!prev.thinking_effort && Boolean(ev.thinking_effort)) ||
-              (prev.thinking_effort === 'thinking' && Boolean(ev.thinking_effort) && ev.thinking_effort !== 'thinking') ||
-              (prev.timestamp_seconds <= 0 && ev.timestamp_seconds > 0) ||
-              ev.total_tokens > prev.total_tokens;
-            if (!enriches) continue;
-            const enriched: LedgerEvent = ev.total_tokens > prev.total_tokens
-              ? this.mergeLedgerEventRecord(prev, { ...ev, source_observed_at: prev.source_observed_at })
-              : {
-                  ...prev,
-                  ...(prev.timestamp_seconds <= 0 && ev.timestamp_seconds > 0 ? { timestamp_seconds: ev.timestamp_seconds } : {}),
-                  ...((!prev.thinking_effort && ev.thinking_effort) ||
-                    (prev.thinking_effort === 'thinking' && ev.thinking_effort && ev.thinking_effort !== 'thinking')
-                    ? { thinking_effort: ev.thinking_effort }
-                    : {}),
-                  ...(prev.streaming_duration_seconds === undefined && ev.streaming_duration_seconds !== undefined
-                    ? { streaming_duration_seconds: ev.streaming_duration_seconds }
-                    : {}),
-                  ...(prev.ttft_seconds === undefined && ev.ttft_seconds !== undefined
-                    ? { ttft_seconds: ev.ttft_seconds }
-                    : {}),
-                };
-            this.setLedgerEventInMap(key, enriched);
-            this.pendingLedgerEvents.delete(key);
+            const enriched = this.mergeOlderObservationIntoNewer(prev, ev);
+            if (!enriched) continue;
+            const preserved: LedgerEvent = {
+              ...enriched,
+              event_key: targetKey,
+              ...(ev.execution && !enriched.execution ? { execution: ev.execution } : {}),
+            };
+            this.setLedgerEventInMap(targetKey, preserved);
+            this.pendingLedgerEvents.delete(targetKey);
             continue;
           }
-          const merged = this.mergeLedgerEventRecord(prev, ev);
-          this.setLedgerEventInMap(key, merged);
-          this.pendingLedgerEvents.delete(key);
+          const incomingForTarget: LedgerEvent = targetKey === key
+            ? ev
+            : { ...ev, event_key: targetKey, execution: prev?.execution ?? ev.execution };
+          const merged = this.mergeLedgerEventRecord(prev, incomingForTarget);
+          this.setLedgerEventInMap(targetKey, merged);
+          this.pendingLedgerEvents.delete(targetKey);
         }
         this.usageLedgerDirty = this.pendingLedgerEvents.size > 0;
         if (this.usageLedgerEvents.size > 50_000) {
@@ -1600,7 +1862,14 @@ export class UsageStatsManager {
         if (this.syncReceiptsCache) {
           const nextReceipts = { ...this.syncReceiptsCache };
           for (const rec of incomingReceipts) {
-            if (rec?.source_id) {
+            if (!rec?.source_id) continue;
+            if (rec.environment_id) {
+              const scopedKey = `${rec.environment_id}::${rec.source_id}`;
+              if (UsageStatsManager.shouldReplaceSyncReceipt(nextReceipts[scopedKey], rec)) {
+                nextReceipts[scopedKey] = rec;
+              }
+            }
+            if (UsageStatsManager.shouldReplaceSyncReceipt(nextReceipts[rec.source_id], rec)) {
               nextReceipts[rec.source_id] = rec;
             }
           }
@@ -1638,9 +1907,9 @@ export class UsageStatsManager {
     });
   }
 
-  private upsertLedger(event: LedgerEvent): void {
+  private upsertLedger(event: LedgerEvent): LedgerEvent | undefined {
     const key = event.event_key;
-    if (!key || event.db_file === 'recovered_session.db' || event.db_file === 'recovered_enterprise_session.db') return;
+    if (!key || event.db_file === 'recovered_session.db' || event.db_file === 'recovered_enterprise_session.db') return undefined;
     const sameKeyPrev = this.usageLedgerEvents.get(key);
     let previous = sameKeyPrev;
     const migratedFromKeys: string[] = [];
@@ -1706,44 +1975,63 @@ export class UsageStatsManager {
         }
       }
     }
-    if (sameKeyPrev && (sameKeyPrev.source_observed_at ?? 0) > (event.source_observed_at ?? 0) && migratedFromKeys.length === 0) {
-      const enriches =
-        (sameKeyPrev.streaming_duration_seconds === undefined && event.streaming_duration_seconds !== undefined) ||
-        (sameKeyPrev.ttft_seconds === undefined && event.ttft_seconds !== undefined) ||
-        (!sameKeyPrev.thinking_effort && Boolean(event.thinking_effort)) ||
-        (sameKeyPrev.thinking_effort === 'thinking' && Boolean(event.thinking_effort) && event.thinking_effort !== 'thinking') ||
-        (sameKeyPrev.timestamp_seconds <= 0 && event.timestamp_seconds > 0) ||
-        event.total_tokens > sameKeyPrev.total_tokens;
-      if (!enriches) return;
-      const next: LedgerEvent = event.total_tokens > sameKeyPrev.total_tokens
-        ? this.mergeLedgerEventRecord(sameKeyPrev, { ...event, source_observed_at: sameKeyPrev.source_observed_at })
-        : {
-            ...sameKeyPrev,
-            ...(sameKeyPrev.timestamp_seconds <= 0 && event.timestamp_seconds > 0 ? { timestamp_seconds: event.timestamp_seconds } : {}),
-            ...((!sameKeyPrev.thinking_effort && event.thinking_effort) ||
-              (sameKeyPrev.thinking_effort === 'thinking' && event.thinking_effort && event.thinking_effort !== 'thinking')
-              ? { thinking_effort: event.thinking_effort }
-              : {}),
-            ...(sameKeyPrev.streaming_duration_seconds === undefined && event.streaming_duration_seconds !== undefined
-              ? { streaming_duration_seconds: event.streaming_duration_seconds }
-              : {}),
-            ...(sameKeyPrev.ttft_seconds === undefined && event.ttft_seconds !== undefined
-              ? { ttft_seconds: event.ttft_seconds }
-              : {}),
-          };
-      if (ledgerEventsEqual(sameKeyPrev, next)) return;
-      this.setLedgerEventInMap(key, next);
-      if (this.usageLedgerEvents.size > 50_000) this.largeLedger = true;
-      this.pendingLedgerEvents.set(key, next);
-      this.usageLedgerDirty = true;
-      return;
+    let targetKey = key;
+    if (event.execution && event.source_id && typeof event.generation_index === 'number') {
+      for (const emptyKey of UsageStatsManager.computeEmptyExecutionCandidateKeys(event.source_id, event.generation_index, event.environment_id)) {
+        if (emptyKey === key || migratedFromKeys.includes(emptyKey)) continue;
+        const emptyPrev = this.usageLedgerEvents.get(emptyKey);
+        if (emptyPrev && UsageStatsManager.isCompatibleExecutionUpgrade(event, emptyPrev)) {
+          migratedFromKeys.push(emptyKey);
+          this.deleteLedgerEventFromMap(emptyKey);
+          this.pendingLedgerEvents.delete(emptyKey);
+          if (this.rateLocks[emptyKey] && !this.rateLocks[key]) {
+            this.rateLocks[key] = this.rateLocks[emptyKey]!;
+            this.pendingRemovedLockKeys.delete(key);
+            this.dirtyRateLockKeys.add(key);
+            this.rateLocksDirty = true;
+          }
+          if (!previous) previous = emptyPrev;
+        }
+      }
+    } else if (!sameKeyPrev && !event.execution && event.source_id && typeof event.generation_index === 'number') {
+      // P0-01 reverse arrival in local memory map: match Worker's unambiguous single-canonical merge
+      let soleMatch: [string, LedgerEvent] | null = null;
+      let ambiguous = false;
+      for (const [candKey, candEv] of this.usageLedgerEvents.entries()) {
+        if (candKey === key || candEv.source_id !== event.source_id || candEv.generation_index !== event.generation_index) continue;
+        if (UsageStatsManager.isCompatibleExecutionUpgrade(candEv, event)) {
+          if (soleMatch) {
+            ambiguous = true;
+            break;
+          }
+          soleMatch = [candKey, candEv];
+        }
+      }
+      if (soleMatch && !ambiguous) {
+        targetKey = soleMatch[0];
+        previous = soleMatch[1];
+      }
     }
-    const next = this.mergeLedgerEventRecord(previous, event);
-    if (sameKeyPrev && migratedFromKeys.length === 0 && ledgerEventsEqual(sameKeyPrev, next)) return;
-    this.setLedgerEventInMap(key, next);
+    const effectiveSameKeyPrev = targetKey === key ? sameKeyPrev : previous;
+    const eventForTarget: LedgerEvent = targetKey === key
+      ? event
+      : { ...event, event_key: targetKey, execution: previous?.execution ?? event.execution };
+    if (effectiveSameKeyPrev && (effectiveSameKeyPrev.source_observed_at ?? 0) > (event.source_observed_at ?? 0) && migratedFromKeys.length === 0) {
+      const next = this.mergeOlderObservationIntoNewer(effectiveSameKeyPrev, eventForTarget);
+      if (!next || ledgerEventsEqual(effectiveSameKeyPrev, next)) return effectiveSameKeyPrev;
+      this.setLedgerEventInMap(targetKey, next);
+      if (this.usageLedgerEvents.size > 50_000) this.largeLedger = true;
+      this.pendingLedgerEvents.set(targetKey, next);
+      this.usageLedgerDirty = true;
+      return next;
+    }
+    const next = this.mergeLedgerEventRecord(previous, eventForTarget);
+    if (effectiveSameKeyPrev && migratedFromKeys.length === 0 && ledgerEventsEqual(effectiveSameKeyPrev, next)) return effectiveSameKeyPrev;
+    this.setLedgerEventInMap(targetKey, next);
     if (this.usageLedgerEvents.size > 50_000) this.largeLedger = true;
-    this.pendingLedgerEvents.set(key, next);
+    this.pendingLedgerEvents.set(targetKey, next);
     this.usageLedgerDirty = true;
+    return next;
   }
 
   private recordExcludedForkedClones(dbPath: string, excludedGenIndices?: number[]): void {
@@ -2502,8 +2790,10 @@ export class UsageStatsManager {
     accountId?: string,
     environmentId?: string,
     customRange?: CustomDateRange,
-    cursor?: string
+    cursor?: string,
+    signal?: AbortSignal
   ) {
+    if (signal?.aborted) throw UsageStatsManager.createAbortError();
     if (period === 'custom' && !snapshotId && !customRange) {
       throw Error(bt('usage.err.custom_range_required', undefined, 'Custom date range is required'));
     }
@@ -2517,12 +2807,12 @@ export class UsageStatsManager {
     const accKey = accountId || 'all';
     const envKey = environmentId || 'all';
     const cacheKey = this.getSummaryCacheKey(accKey, envKey, resolvedCustomRange);
-    if (!snapshotId || force) await this.getUsageSummary(force, accountId, environmentId, resolvedCustomRange);
+    if (!snapshotId || force) await this.getUsageSummary(force, accountId, environmentId, resolvedCustomRange, signal);
     let snapshot = (!force && snapshotId)
       ? this.snapshots.get(snapshotId)
       : this.snapshots.get(this.cachedSummariesByAccount.get(cacheKey)?.data.snapshot_id ?? '');
     if (!snapshotId && (!snapshot || snapshot.expires < Date.now())) {
-      const refreshed = await this.getUsageSummary(true, accountId, environmentId, resolvedCustomRange);
+      const refreshed = await this.getUsageSummary(true, accountId, environmentId, resolvedCustomRange, signal);
       snapshot = this.snapshots.get(refreshed.snapshot_id ?? '');
     }
     if (!snapshot || snapshot.expires<Date.now()) throw Error(bt('usage.err.snapshot_expired'));
@@ -2567,7 +2857,7 @@ export class UsageStatsManager {
         targetEmail,
         environmentId: effectiveEnvironmentId,
         ...(effectiveCustomRange ? { customRange: effectiveCustomRange } : {}),
-      });
+      }, signal ? { signal } : undefined);
       return { ...page, generated_at: snapshot.summary.generated_at, snapshot_id: snapshot.summary.snapshot_id, availability: snapshot.summary.availability, scope: snapshot.summary.scan_scope_description };
     }
     const page = queryInMemoryUsageEventsPage({
@@ -2624,40 +2914,54 @@ export class UsageStatsManager {
    * 收集并聚合全量 Token 统计与 API 账单报告（带 30 秒内存 TTL 缓存与扫描基线解耦复用）
    */
   cancelRead() { this.scanAbort?.abort(new Error(bt('usage.err.read_cancelled'))); return !!this.scanAbort; }
-  async getUsageSummary(forceRefresh = false, accountId?: string, environmentId?: string, customRange?: CustomDateRange): Promise<TokenUsageSummary> {
-    while (this.pricingMutation) await this.pricingMutation.catch(() => {});
+  async getUsageSummary(forceRefresh = false, accountId?: string, environmentId?: string, customRange?: CustomDateRange, signal?: AbortSignal): Promise<TokenUsageSummary> {
+    if (signal?.aborted) throw UsageStatsManager.createAbortError();
+    while (this.pricingMutation) {
+      await this.pricingMutation.catch(() => {});
+      if (signal?.aborted) throw UsageStatsManager.createAbortError();
+    }
     const accKey = accountId || 'all';
     const envKey = environmentId || 'all';
     const cacheKey = this.getSummaryCacheKey(accKey, envKey, customRange);
     const existing = this.inFlightByKey.get(cacheKey);
     if (existing) {
-      if (!forceRefresh || existing.forced) return existing.promise;
+      if (!forceRefresh || existing.forced) {
+        return UsageStatsManager.awaitSharedInFlight(existing, signal);
+      }
       let pending = this.pendingForcedByKey.get(cacheKey);
       if (!pending) {
-        pending = existing.promise
+        const deferredController = new AbortController();
+        const deferredPromise = existing.promise
           .catch(() => {})
-          .then(() => this.getUsageSummary(true, accountId, environmentId, customRange))
+          .then(() => {
+            if (deferredController.signal.aborted) {
+              throw UsageStatsManager.createAbortError();
+            }
+            return this.getUsageSummary(true, accountId, environmentId, customRange, deferredController.signal);
+          })
           .finally(() => {
             if (this.pendingForcedByKey.get(cacheKey) === pending) {
               this.pendingForcedByKey.delete(cacheKey);
             }
           });
+        void deferredPromise.catch(() => {});
+        pending = { promise: deferredPromise, controller: deferredController, waiters: 0 };
         this.pendingForcedByKey.set(cacheKey, pending);
       }
-      return pending;
+      return UsageStatsManager.awaitSharedInFlight(pending, signal);
     }
-    const work = this.collectUsage(forceRefresh, accountId, environmentId, customRange);
-    const entry = { promise: work, forced: forceRefresh };
+    const controller = new AbortController();
+    const work = this.collectUsage(forceRefresh, accountId, environmentId, customRange, controller.signal);
+    const entry = { promise: work, forced: forceRefresh, controller, waiters: 0 };
     this.inFlightByKey.set(cacheKey, entry);
-    try {
-      return await work;
-    } finally {
+    void work.finally(() => {
       if (this.inFlightByKey.get(cacheKey) === entry) {
         this.inFlightByKey.delete(cacheKey);
       }
-    }
+    }).catch(() => {});
+    return UsageStatsManager.awaitSharedInFlight(entry, signal);
   }
-  private async collectUsage(forceRefresh: boolean, accountId?: string, environmentId?: string, customRange?: CustomDateRange): Promise<TokenUsageSummary> {
+  private async collectUsage(forceRefresh: boolean, accountId?: string, environmentId?: string, customRange?: CustomDateRange, requestSignal?: AbortSignal): Promise<TokenUsageSummary> {
     const currentMappingEpoch = getModelMappingEpoch();
     if (currentMappingEpoch !== this.lastScanMappingEpoch) {
       this.lastScanMappingEpoch = currentMappingEpoch;
@@ -2834,7 +3138,7 @@ export class UsageStatsManager {
         if (this.largeLedger && !this.ledgerUnavailable) {
           if (!sourceCommitted) {
             for (const event of res.events) this.upsertLedger(event);
-            if (!res.hasError && res.sourceReceipt) {
+            if (!res.hasError && res.skippedLargeRecords === 0 && res.sourceReceipt) {
               this.pendingLocalSourceReceipts.set(res.sourceReceipt.source_id, res.sourceReceipt);
               this.usageLedgerDirty = true;
             }
@@ -2851,7 +3155,7 @@ export class UsageStatsManager {
           }
         } else {
           for (const ev of res.events) allEvents.push(ev);
-          if (!res.hasError && res.sourceReceipt && !sourceCommitted) {
+          if (!res.hasError && res.skippedLargeRecords === 0 && res.sourceReceipt && !sourceCommitted) {
             this.pendingLocalSourceReceipts.set(res.sourceReceipt.source_id, res.sourceReceipt);
             this.usageLedgerDirty = true;
           }
@@ -3058,7 +3362,7 @@ export class UsageStatsManager {
         liveFiles: liveFileNames,
         now: Math.floor(Date.now() / 1000),
         ...(customRange ? { customRange } : {}),
-      });
+      }, requestSignal ? { signal: requestSignal } : undefined);
       const largeStorageWarnings = new Set(this.storageWarnings);
       if (aggregated.ledger_review_records) largeStorageWarnings.add(bt('usage.warn.ledger_review_needed'));
       const largeWarnings = [...this.pricingWarnings, ...largeStorageWarnings];
@@ -3660,14 +3964,15 @@ export class UsageStatsManager {
     return candidate;
   }
 
-  private buildInsightsCacheContextKey(): string {
+  private buildInsightsCacheContextKey(options?: { includeQuotaRevision?: boolean }): string {
     const nowDate = new Date();
     const todayDate = formatLocalDate(nowDate);
     const tzOffset = nowDate.getTimezoneOffset();
     const pricingRev = this.getPricingRevision(Math.floor(nowDate.getTime() / 1000));
     const catalogEpoch = getModelMappingEpoch();
     const inst = this.loadedLedgerInstanceId || '';
-    return `${todayDate}|tz:${tzOffset}|inst:${inst}|seq:${this.loadedLedgerMaxSeq}|rr:${this.loadedLedgerRateRevision}|qr:${this.quotaSnapshotRevision}|ep:${catalogEpoch}|pr:${pricingRev}`;
+    const includeQuota = options?.includeQuotaRevision !== false;
+    return `${todayDate}|tz:${tzOffset}|inst:${inst}|seq:${this.loadedLedgerMaxSeq}|rr:${this.loadedLedgerRateRevision}${includeQuota ? `|qr:${this.quotaSnapshotRevision}` : ''}|ep:${catalogEpoch}|pr:${pricingRev}`;
   }
 
   private registerInsightsSnapshot(
@@ -3810,11 +4115,12 @@ export class UsageStatsManager {
   }
 
   async getInsightsSummary(
-    options: InsightsQueryOptions & { force?: boolean } = {},
+    options: InsightsQueryOptions & { force?: boolean; signal?: AbortSignal } = {},
   ): Promise<InsightsReport & {
     available_accounts?: AvailableAccountUsageOption[];
     available_environments?: AvailableEnvironmentUsageOption[];
   }> {
+    if (options.signal?.aborted) throw UsageStatsManager.createAbortError();
     const resolvedRange = options.range ?? '90d';
     const resolvedAccountId = options.accountId ?? 'all';
     const resolvedEnvId = options.environmentId ?? 'all';
@@ -3840,11 +4146,12 @@ export class UsageStatsManager {
       }
       const inFlight = this.insightsInFlight.get(cacheKey);
       if (inFlight && nowWallMs >= inFlight.startedWallMs) {
-        return inFlight.promise;
+        return UsageStatsManager.awaitSharedInFlight(inFlight, options.signal);
       }
     }
 
-    const run = async () => {
+    const run = async (effectiveSignal?: AbortSignal) => {
+      if (effectiveSignal?.aborted) throw UsageStatsManager.createAbortError();
       let availableAccounts: AvailableAccountUsageOption[] | undefined;
       let availableEnvironments: AvailableEnvironmentUsageOption[] | undefined;
       let liveScanDegraded = false;
@@ -3862,7 +4169,7 @@ export class UsageStatsManager {
         }
       } else {
         try {
-          const summary = await this.getUsageSummary(options.force === true);
+          const summary = await this.getUsageSummary(options.force === true, undefined, undefined, undefined, effectiveSignal);
           availableAccounts = summary.available_accounts;
           availableEnvironments = summary.available_environments;
           if (
@@ -3873,13 +4180,16 @@ export class UsageStatsManager {
           ) {
             liveScanDegraded = true;
           }
-        } catch {
+        } catch (err) {
+          if ((err as Error)?.name === 'AbortError' || effectiveSignal?.aborted) throw err;
           // 即使本机实时扫描暂不可用，仍允许基于已持久化 SQLite 账本只读出洞察报告；但不写入成功缓存
           liveScanDegraded = true;
         }
       }
+      if (effectiveSignal?.aborted) throw UsageStatsManager.createAbortError();
       this.lastReportScanDegraded = liveScanDegraded;
       await this.ledgerSaveQueue.catch(() => {});
+      if (effectiveSignal?.aborted) throw UsageStatsManager.createAbortError();
       // D04/D20: Lock context & wall clock AFTER save queue drains and BEFORE dispatching worker query
       const queryWallStartMs = Date.now();
       const preQueryContextKey = this.buildInsightsCacheContextKey();
@@ -3892,7 +4202,7 @@ export class UsageStatsManager {
         environmentId: resolvedEnvId,
         nowMs: options.nowMs ?? queryWallStartMs,
         locale: resolvedLocale,
-      });
+      }, effectiveSignal ? { signal: effectiveSignal } : undefined);
       const result = this.registerInsightsSnapshot(
         {
           ...report,
@@ -3925,30 +4235,35 @@ export class UsageStatsManager {
     };
 
     if (!cacheable) {
-      return run();
+      return run(options.signal);
     }
+    const controller = new AbortController();
     const entry = {
       startedWallMs: nowWallMs,
+      controller,
+      waiters: 0,
       promise: null as unknown as Promise<InsightsReport & {
         available_accounts?: AvailableAccountUsageOption[];
         available_environments?: AvailableEnvironmentUsageOption[];
       }>,
     };
-    entry.promise = run().finally(() => {
+    entry.promise = run(controller.signal).finally(() => {
       if (this.insightsInFlight.get(cacheKey) === entry) {
         this.insightsInFlight.delete(cacheKey);
       }
     });
+    void entry.promise.catch(() => {});
     this.insightsInFlight.set(cacheKey, entry);
-    return entry.promise;
+    return UsageStatsManager.awaitSharedInFlight(entry, options.signal);
   }
 
   async getAnnualReport(
-    options: AnnualReportQueryOptions & { force?: boolean } = {},
+    options: AnnualReportQueryOptions & { force?: boolean; signal?: AbortSignal } = {},
   ): Promise<AnnualReport & {
     available_accounts?: AvailableAccountUsageOption[];
     available_environments?: AvailableEnvironmentUsageOption[];
   }> {
+    if (options.signal?.aborted) throw UsageStatsManager.createAbortError();
     const resolvedAccountId = options.accountId ?? 'all';
     const resolvedEnvId = options.environmentId ?? 'all';
     const resolvedLocale = options.locale ?? getActiveLocale();
@@ -3956,7 +4271,8 @@ export class UsageStatsManager {
     const cacheable = options.force !== true && options.nowMs === undefined;
     const nowWallMs = Date.now();
     const nowMonoMs = performance.now();
-    const contextKey = this.buildInsightsCacheContextKey();
+    // P1-13: Annual report never consumes quota_cycle_snapshots; exclude quotaSnapshotRevision from its cache key
+    const contextKey = this.buildInsightsCacheContextKey({ includeQuotaRevision: false });
     const requestedYearKey = String(options.year ?? '');
     const cacheKey = this.buildReportCacheKey([requestedYearKey, resolvedAccountId, resolvedEmail ?? '', resolvedEnvId, resolvedLocale, contextKey]);
     if (cacheable) {
@@ -3974,11 +4290,12 @@ export class UsageStatsManager {
       }
       const inFlight = this.annualReportInFlight.get(cacheKey);
       if (inFlight && nowWallMs >= inFlight.startedWallMs) {
-        return inFlight.promise;
+        return UsageStatsManager.awaitSharedInFlight(inFlight, options.signal);
       }
     }
 
-    const run = async () => {
+    const run = async (effectiveSignal?: AbortSignal) => {
+      if (effectiveSignal?.aborted) throw UsageStatsManager.createAbortError();
       let availableAccounts: AvailableAccountUsageOption[] | undefined;
       let availableEnvironments: AvailableEnvironmentUsageOption[] | undefined;
       let liveScanDegraded = false;
@@ -3996,7 +4313,7 @@ export class UsageStatsManager {
         }
       } else {
         try {
-          const summary = await this.getUsageSummary(options.force === true);
+          const summary = await this.getUsageSummary(options.force === true, undefined, undefined, undefined, effectiveSignal);
           availableAccounts = summary.available_accounts;
           availableEnvironments = summary.available_environments;
           if (
@@ -4007,15 +4324,18 @@ export class UsageStatsManager {
           ) {
             liveScanDegraded = true;
           }
-        } catch {
+        } catch (err) {
+          if ((err as Error)?.name === 'AbortError' || effectiveSignal?.aborted) throw err;
           // 降级只读历史 SQLite 账本；不写入成功缓存
           liveScanDegraded = true;
         }
       }
+      if (effectiveSignal?.aborted) throw UsageStatsManager.createAbortError();
       this.lastReportScanDegraded = liveScanDegraded;
       await this.ledgerSaveQueue.catch(() => {});
+      if (effectiveSignal?.aborted) throw UsageStatsManager.createAbortError();
       const queryWallStartMs = Date.now();
-      const preQueryContextKey = this.buildInsightsCacheContextKey();
+      const preQueryContextKey = this.buildInsightsCacheContextKey({ includeQuotaRevision: false });
       const postScanEmail = this.resolveAccountEmailForFilter(resolvedAccountId, options.accountEmail);
       const preQueryKey = this.buildReportCacheKey([requestedYearKey, resolvedAccountId, postScanEmail ?? '', resolvedEnvId, resolvedLocale, preQueryContextKey]);
       const report = await this.ledger.queryAnnualReport({
@@ -4025,7 +4345,7 @@ export class UsageStatsManager {
         environmentId: resolvedEnvId,
         nowMs: options.nowMs ?? queryWallStartMs,
         locale: resolvedLocale,
-      });
+      }, effectiveSignal ? { signal: effectiveSignal } : undefined);
       const result = this.registerAnnualSnapshot(
         {
           ...report,
@@ -4044,7 +4364,7 @@ export class UsageStatsManager {
         cacheable &&
         !liveScanDegraded &&
         finishedWallMs >= queryWallStartMs &&
-        this.buildInsightsCacheContextKey() === preQueryContextKey
+        this.buildInsightsCacheContextKey({ includeQuotaRevision: false }) === preQueryContextKey
       ) {
         if (this.annualReportCache.size > 16) this.annualReportCache.clear();
         this.annualReportCache.set(preQueryKey, {
@@ -4058,21 +4378,25 @@ export class UsageStatsManager {
     };
 
     if (!cacheable) {
-      return run();
+      return run(options.signal);
     }
+    const controller = new AbortController();
     const entry = {
       startedWallMs: nowWallMs,
+      controller,
+      waiters: 0,
       promise: null as unknown as Promise<AnnualReport & {
         available_accounts?: AvailableAccountUsageOption[];
         available_environments?: AvailableEnvironmentUsageOption[];
       }>,
     };
-    entry.promise = run().finally(() => {
+    entry.promise = run(controller.signal).finally(() => {
       if (this.annualReportInFlight.get(cacheKey) === entry) {
         this.annualReportInFlight.delete(cacheKey);
       }
     });
+    void entry.promise.catch(() => {});
     this.annualReportInFlight.set(cacheKey, entry);
-    return entry.promise;
+    return UsageStatsManager.awaitSharedInFlight(entry, options.signal);
   }
 }

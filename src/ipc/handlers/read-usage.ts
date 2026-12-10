@@ -21,7 +21,7 @@ export async function handleUsageReadCommand(
   }
 
   if (command === 'usage_ledger_review') {
-    reply({ ok: true, review: await ctx.usageManager.ledgerReview() });
+    reply({ ok: true, review: await ctx.usageManager.ledgerReview(ctx.signal) });
     return true;
   }
 
@@ -61,10 +61,11 @@ export async function handleUsageReadCommand(
       void ctx.syncActiveAccountToUsageManager().catch(() => {});
     }
     if (force) {
-      await ctx.runBoundedRemoteSyncForDemand(12_000);
+      await ctx.runBoundedRemoteSyncForDemand(12_000, ctx.signal);
     } else {
       ctx.syncRemoteTargetStateAndMaybeTriggerSync();
     }
+    if (ctx.signal?.aborted) return true;
     reply({
       ok: true,
       ...(await ctx.usageManager.getUsageEvents(
@@ -78,7 +79,8 @@ export async function handleUsageReadCommand(
         targetAccountId,
         targetEnvironmentId,
         customRange,
-        typeof parsed.cursor === 'string' && parsed.cursor.trim() ? parsed.cursor.trim() : undefined
+        typeof parsed.cursor === 'string' && parsed.cursor.trim() ? parsed.cursor.trim() : undefined,
+        ctx.signal
       )),
     });
     return true;
@@ -108,11 +110,12 @@ export async function handleUsageReadCommand(
       void ctx.syncActiveAccountToUsageManager().catch(() => {});
     }
     if (force) {
-      await ctx.runBoundedRemoteSyncForDemand(12_000);
+      await ctx.runBoundedRemoteSyncForDemand(12_000, ctx.signal);
     } else {
       ctx.syncRemoteTargetStateAndMaybeTriggerSync();
     }
-    const usage = await ctx.usageManager.getUsageSummary(force, targetAccountId, targetEnvironmentId, customRange);
+    if (ctx.signal?.aborted) return true;
+    const usage = await ctx.usageManager.getUsageSummary(force, targetAccountId, targetEnvironmentId, customRange, ctx.signal);
     if (usage.generated_at && usage.generated_at > 0) {
       ctx.setCachedLocalUsageSyncedAtSec(usage.generated_at);
     }
