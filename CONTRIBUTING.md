@@ -116,6 +116,7 @@ Runs privacy checks (`npm run check:privacy`), orphan build cleanup, TypeScript 
 Additional commands:
 
 - `npm run verify:strict` — strict release gate
+- `npm run audit:poster` — render annual posters with headless Chrome and fail on empty layout bands above `96px` (after `npm run build`)
 - `node tools/check-docs.mjs --source-only` — verify documentation and cross-platform manifest version consistency
 - `node tools/verify.mjs --target-app-version <x.y.z>` — targeted verification for a single Antigravity version
 - `npm run package:mac` / `npm run smoke:mac` / `npm run package:mac:full` — build `.app`/`.dmg` and verify DMG hash, bundle layout/signature, bundled Node 22, and UDS IPC loop

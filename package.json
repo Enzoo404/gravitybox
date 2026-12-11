@@ -24,6 +24,7 @@
     "test:browser": "npm run build && node test/browser.mjs",
     "check:swift": "node tools/native-build.mjs --typecheck",
     "check:privacy": "node tools/check-privacy.mjs",
+    "audit:poster": "node tools/poster-void-audit.mjs --max-band 96",
     "start": "node dist/main.js",
     "dev:backend": "node tools/dev-backend.mjs",
     "dev:win": "node tools/dev-win.mjs",

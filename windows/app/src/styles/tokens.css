@@ -18,6 +18,7 @@
   --ease-slide: cubic-bezier(0.2, 0.9, 0.25, 1);
   --ease-spring: cubic-bezier(0.18, 0.95, 0.32, 1);
   --insight-accent-border: var(--blue-border);
+  --i: 0;
 }
 
 :root,
