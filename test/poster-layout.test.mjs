@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { layoutFlexColumn } from '../dist/poster/layout.js';
 import { planSlide01Layout } from '../dist/poster/slides/slide-01-cover.js';
 import { planSlide02Layout } from '../dist/poster/slides/slide-02-model-journey.js';
+import { planSlide03Layout } from '../dist/poster/slides/slide-03-compute-alchemy.js';
 import { planSlide04Layout } from '../dist/poster/slides/slide-04-rhythm-depth.js';
 import { planSlide05Layout } from '../dist/poster/slides/slide-05-memorable-moments.js';
 import { planSlide06Layout } from '../dist/poster/slides/slide-06-passport.js';
@@ -68,6 +69,12 @@ test('Replay Ch.01/05/06 vertical budget: no overflow and no concentrated void a
       const share2 = p2.stack.residual / (p2.stack.gaps.length + 1);
       assert.ok(share2 <= 32, `${tag2}: residual share ${share2}`);
 
+      const p3 = planSlide03Layout(annual, { footerY: FOOTER_Y });
+      const tag3 = `${label} ch03 series=${p3.hasSeries}`;
+      assert.equal(p3.stack.overflow, 0, `${tag3}: overflow`);
+      const share3 = p3.stack.residual / (p3.stack.gaps.length + 1);
+      assert.ok(share3 <= 32, `${tag3}: residual share ${share3}`);
+
       const p4 = planSlide04Layout(annual, { footerY: FOOTER_Y });
       const tag4 = `${label} ch04 marathon=${p4.hasMarathon}`;
       assert.equal(p4.stack.overflow, 0, `${tag4}: overflow`);
@@ -106,8 +113,8 @@ test('Replay Ch.01/05/06 vertical budget: no overflow and no concentrated void a
   }
 });
 
-test('Replay Ch.01/02/04/05/06 sources never size containers from leftover page height', () => {
-  for (const file of ['slide-01-cover.ts', 'slide-02-model-journey.ts', 'slide-04-rhythm-depth.ts', 'slide-05-memorable-moments.ts', 'slide-06-passport.ts']) {
+test('Replay Ch.01/02/03/04/05/06 sources never size containers from leftover page height', () => {
+  for (const file of ['slide-01-cover.ts', 'slide-02-model-journey.ts', 'slide-03-compute-alchemy.ts', 'slide-04-rhythm-depth.ts', 'slide-05-memorable-moments.ts', 'slide-06-passport.ts']) {
     const src = readFileSync(new URL(`../src/poster/slides/${file}`, import.meta.url), 'utf8');
     assert.doesNotMatch(src, /footerY\s*-\s*\d+\s*-\s*\w+Y\b|footerY\s*-\s*\w+Y\s*-\s*\d+\b/, `${file}: leftover-height container sizing is banned; use layoutFlexColumn`);
   }
