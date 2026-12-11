@@ -15,6 +15,7 @@ import {
 import {
   escapeXml,
   estimateTextWidthPx,
+  fitAndTruncate,
   fitFontSize,
   formatCompactTokens,
   sanitizePosterPublicLabel,
@@ -49,12 +50,15 @@ function formatMedalDisplay(
       nextGap: safeNextGap,
     };
   }
+  const formattedRaw = m.category === 'session_depth' && /^\d+$/.test(m.badge_value.trim())
+    ? Number(m.badge_value.trim()).toLocaleString('en-US')
+    : m.badge_value;
   const zhVal = m.category === 'streak' || m.category === 'active_days'
-    ? m.badge_value.replace(/d$/i, ' 天')
+    ? formattedRaw.replace(/d$/i, ' 天')
     : m.category === 'session_depth'
-      ? `${m.badge_value} 步`
-      : m.badge_value;
-  const val = isEn ? m.badge_value : zhVal;
+      ? `${formattedRaw} 步`
+      : formattedRaw;
+  const val = isEn ? formattedRaw : zhVal;
   const lblMap: Record<AnnualMilestone['category'], [string, string]> = {
     tokens: ['算力吞吐', 'Compute'],
     streak: ['最长连击', 'Streak'],
@@ -72,16 +76,22 @@ export function renderSlide05MemorableMoments(annual: AnnualReport, ctx: AnnualS
   const slide = annual.slides.find(s => s.id === 'memorable_moments');
   const sData = (slide?.data ?? {}) as Record<string, unknown>;
 
-  const eyebrowY = 140;
+  const eyebrowY = 136;
   const eyebrow = isEn ? 'MEMORABLE MOMENTS & HONORS' : '高光记忆与荣耀勋章';
   const title = isEn ? 'Timestamps & Milestones' : '铭记的时间坐标与勋章';
   const sub = annual.has_data
     ? (isEn ? 'Three real timestamps and the verified milestones they forged' : '三帧真实日志坐标，与它们共同铸就的年度勋章')
     : (isEn ? 'Key timestamps and milestones from your local ledger appear here' : '有活跃编码记录后将自动收录高光时刻与年度勋章');
+  const eyebrowRight = annual.has_data && annual.coverage.covered_days > 0
+    ? (isEn ? `${annual.coverage.covered_days}D CHRONICLE` : `跨越 ${annual.coverage.covered_days} 天日志`)
+    : '';
 
   const header = [
     `<g class="gb-anim-rise">`,
     `<text x="${padX}" y="${eyebrowY}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="20" font-weight="700" letter-spacing="${isEn ? '2.0' : '1.0'}" fill="${atm.accent}">${escapeXml(eyebrow)}</text>`,
+    eyebrowRight
+      ? `<text x="${padX + innerW}" y="${eyebrowY}" text-anchor="end" font-family="${isEn ? MONO_FONT : SANS_FONT}" style="${NUM_STYLE}" font-size="17.5" font-weight="600" fill="${atm.textMuted}">${escapeXml(eyebrowRight)}</text>`
+      : '',
     `<text x="${padX}" y="${eyebrowY + 70}" font-family="${SANS_FONT}" font-size="${fitFontSize(title, innerW, 60, 38, 900)}" font-weight="900" letter-spacing="${isEn ? '-1.2' : '-0.9'}" fill="${atm.textPrimary}">${escapeXml(title)}</text>`,
     `<text x="${padX}" y="${eyebrowY + 126}" font-family="${SANS_FONT}" font-size="${fitFontSize(sub, innerW, 29, 18, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(sub)}</text>`,
     `</g>`,
@@ -106,6 +116,7 @@ export function renderSlide05MemorableMoments(annual: AnnualReport, ctx: AnnualS
   const nm = annual.night_moment;
   const eb = annual.early_bird_moment;
   let m1Tag: string;
+  let m1Right = '';
   let m1Hero: string;
   let m1Quote: string;
   let m1Sub: string;
@@ -119,7 +130,8 @@ export function renderSlide05MemorableMoments(annual: AnnualReport, ctx: AnnualS
     const mName = sanitizePosterPublicLabel(nm.model, 'AI');
     const dateHuman = formatHumanDate(nm.date, annual.locale, includeYear);
     m1Tag = isEn ? '01 · MIDNIGHT MEMORY' : '01 · 深夜守夜';
-    m1Hero = `${dateHuman} · ${nm.time}`;
+    m1Right = dateHuman;
+    m1Hero = isEn ? `${nm.time} Late Night` : `凌晨 ${nm.time}`;
     m1Quote = isEn
       ? `“At ${nm.time}, with the world asleep, you were still debugging side-by-side with ${mName}.”`
       : `「万籁俱寂的凌晨 ${nm.time}，你仍和 ${mName} 并肩调试。」`;
@@ -128,13 +140,15 @@ export function renderSlide05MemorableMoments(annual: AnnualReport, ctx: AnnualS
     const mName = sanitizePosterPublicLabel(eb.model, 'AI');
     const dateHuman = formatHumanDate(eb.date, annual.locale, includeYear);
     m1Tag = isEn ? '01 · FIRST LIGHT' : '01 · 晨光开篇';
-    m1Hero = `${dateHuman} · ${eb.time}`;
+    m1Right = dateHuman;
+    m1Hero = isEn ? `${eb.time} First Light` : `清晨 ${eb.time}`;
     m1Quote = isEn
       ? `“At ${eb.time}, before the day began, you opened your earliest build with ${mName}.”`
       : `「清晨 ${eb.time}，天色微明，你用 ${mName} 敲下这一天最早的代码。」`;
     m1Sub = isEn ? `Earliest kickoff · ${mName}` : `最早的一次晨光编码 · ${mName}`;
   } else {
     m1Tag = isEn ? '01 · BALANCED CRAFT' : '01 · 稳健作息典范';
+    m1Right = peakWindow;
     m1Hero = isEn ? 'Zero Midnight Burnout' : '全年零深夜透支';
     m1Quote = isEn
       ? `“No 2 AM firefights—your sharpest thinking stayed anchored in ${peakWindow}.”`
@@ -402,15 +416,17 @@ export function renderSlide05MemorableMoments(annual: AnnualReport, ctx: AnnualS
   return [
     header,
     filament,
-    `<text x="${padX + innerW}" y="${(L1.tagY + 114).toFixed(1)}" text-anchor="end" font-family="${SERIF_FONT}" font-size="210" font-weight="700" fill="${atm.accent}" opacity="${atm.isDark ? '0.11' : '0.09'}">“</text>`,
 
     // Moment 1
     `<g class="gb-anim-rise">`,
     drawNode(L1.tagY - 6, atm.accent),
     `<text x="${contentX}" y="${L1.tagY.toFixed(1)}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="17.5" font-weight="700" letter-spacing="${isEn ? '1.8' : '1.0'}" fill="${atm.accent}">${escapeXml(m1Tag)}</text>`,
+    m1Right
+      ? `<text x="${padX + innerW}" y="${L1.tagY.toFixed(1)}" text-anchor="end" font-family="${SANS_FONT}" font-size="17.5" font-weight="600" fill="${atm.textMuted}">${escapeXml(m1Right)}</text>`
+      : '',
     `<text x="${contentX}" y="${L1.heroY.toFixed(1)}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(m1Hero, contentW, 54, 34, 900)}" font-weight="900" letter-spacing="-1.4" fill="${atm.textPrimary}">${escapeXml(m1Hero)}</text>`,
     ...quoteLine(m1Lines, L1.quoteY),
-    `<text x="${contentX}" y="${L1.subY.toFixed(1)}" font-family="${MONO_FONT}" font-size="16" font-weight="600" fill="${atm.textMuted}">${escapeXml(m1Sub)}</text>`,
+    `<text x="${contentX}" y="${L1.subY.toFixed(1)}" font-family="${MONO_FONT}" font-size="${fitAndTruncate(m1Sub, contentW, 16, 13.5, 600, true).fs}" font-weight="600" fill="${atm.textMuted}">${escapeXml(fitAndTruncate(m1Sub, contentW, 16, 13.5, 600, true).text)}</text>`,
     `</g>`,
 
     `<line x1="${contentX}" y1="${div1Y.toFixed(1)}" x2="${padX + innerW}" y2="${div1Y.toFixed(1)}" stroke="${atm.border}" stroke-width="1" />`,
@@ -425,7 +441,7 @@ export function renderSlide05MemorableMoments(annual: AnnualReport, ctx: AnnualS
     `<text x="${contentX}" y="${L2.heroY.toFixed(1)}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(m2Hero, contentW, 52, 32, 900)}" font-weight="900" letter-spacing="-1.4" fill="${atm.textPrimary}">${escapeXml(m2Hero)}</text>`,
     ...quoteLine(m2Lines, L2.quoteY),
     m2Sub
-      ? `<text x="${contentX}" y="${L2.subY.toFixed(1)}" font-family="${MONO_FONT}" font-size="16" font-weight="600" fill="${atm.textMuted}">${escapeXml(m2Sub)}</text>`
+      ? `<text x="${contentX}" y="${L2.subY.toFixed(1)}" font-family="${MONO_FONT}" font-size="${fitAndTruncate(m2Sub, contentW, 16, 13.5, 600, true).fs}" font-weight="600" fill="${atm.textMuted}">${escapeXml(fitAndTruncate(m2Sub, contentW, 16, 13.5, 600, true).text)}</text>`
       : '',
     `</g>`,
 
@@ -453,12 +469,12 @@ const CAB_HEAD = 78;
 const GRID_R = 38;
 const GRID_R_CAP = 16;
 const GRID_ROW_GAP = 14;
-const GRID_ROW_GAP_CAP = 36;
+const GRID_ROW_GAP_CAP = 48;
 const GRID_PAD_TOP = 18;
 const GRID_PAD_BOTTOM = 22;
-const GRID_PAD_CAP = 22;
-const LIST_ROW_H = 108;
-const LIST_ROW_CAP = 48;
+const GRID_PAD_CAP = 26;
+const LIST_ROW_H = 112;
+const LIST_ROW_CAP = 62;
 const LIST_PAD_TOP = 10;
 const LIST_PAD_TOP_CAP = 14;
 const LIST_PAD_BOTTOM = 14;
@@ -539,8 +555,8 @@ export function planSlide05Layout(
       { h: cabinet.h, cap: cabinet.cap },
     ],
     [
-      { base: 50, cap: 34 },
-      { base: 50, cap: 34 },
+      { base: 50, cap: 24 },
+      { base: 50, cap: 24 },
       { base: 44, cap: 20 },
     ],
   );

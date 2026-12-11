@@ -569,8 +569,8 @@ function resolveHeatmapRange(annual: AnnualReport): HeatmapRange {
 
 /** Tall-mode heatmap column geometry for a given width (shared by measure + render). */
 function tallHeatmapColumns(cols: number, w: number): { colGap: number; cellW: number } {
-  const colGap = cols <= 24 ? 6 : cols <= 32 ? 4 : 3;
-  const maxCellW = cols <= 24 ? 28 : 22;
+  const colGap = cols <= 24 ? 6 : cols <= 32 ? 5 : 3;
+  const maxCellW = cols <= 32 ? 30 : 22;
   const cellW = Math.max(8, Math.min(maxCellW, Math.floor((w - colGap * (cols - 1)) / cols)));
   return { colGap, cellW };
 }
@@ -588,12 +588,13 @@ export function measureAdaptiveHeatmap(
 ): { cellW: number; cellH: number; rowGap: number; gridH: number; blockH: number; cap: number; cellHMax: number; rowGapMax: number } {
   const { cols } = resolveHeatmapRange(annual);
   const { cellW } = tallHeatmapColumns(cols, w);
-  const cellH = Math.max(cellW, Math.round(cellW * 1.25));
-  const cellHMax = Math.max(cellH, Math.min(Math.round(cellW * 1.9), 30));
+  // Lock strict 1:1 square cells across 12/28/52-week ranges so full-year grids never stretch into vertical bars.
+  const cellH = cellW;
+  const cellHMax = cellW;
   const rowGap = 5;
-  const rowGapMax = 8;
+  const rowGapMax = cols <= 32 ? 9 : 10;
   const gridH = 7 * cellH + 6 * rowGap;
-  const cap = 7 * (cellHMax - cellH) + 6 * (rowGapMax - rowGap);
+  const cap = 6 * (rowGapMax - rowGap);
   return { cellW, cellH, rowGap, gridH, blockH: gridH + HEATMAP_LEGEND_BLOCK_H, cap, cellHMax, rowGapMax };
 }
 

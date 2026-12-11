@@ -100,15 +100,15 @@ test('Replay Ch.01/05/06 vertical budget: no overflow and no concentrated void a
         assert.equal(p5.stack.h[3], Math.round((p5.cabinet.h + p5.cabinet.cap * p5.stack.fill) * 10) / 10, `${tag}: cabinet hug`);
       }
     }
-    for (const crownBottom of [456, 500]) {
+    for (const crownBottom of [424, 464]) {
       const p6 = planSlide06Layout(annual, { innerW: INNER_W, footerY: FOOTER_Y }, crownBottom);
       const tag = `${label} ch06 crownBottom=${crownBottom}`;
       assert.equal(p6.stack.overflow, 0, `${tag}: overflow`);
       const share6 = p6.stack.residual / (p6.stack.gaps.length + 1);
       assert.ok(share6 <= 30, `${tag}: residual share ${share6}`);
       // Heatmap card = header + grid/legend block + footer padding (+ shared fill), not leftover space.
-      const hmNatural = 72 + p6.heatmap.blockH + 26;
-      assert.ok(p6.stack.h[2] - hmNatural <= p6.heatmap.cap + 14 + 0.1, `${tag}: heatmap card hug`);
+      const hmNatural = 84 + p6.heatmap.blockH + 30;
+      assert.ok(p6.stack.h[2] - hmNatural <= p6.heatmap.cap + 36 + 0.1, `${tag}: heatmap card hug`);
     }
   }
 });

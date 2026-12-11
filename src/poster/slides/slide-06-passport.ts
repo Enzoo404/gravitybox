@@ -13,6 +13,7 @@ import {
   buildYearStamp,
   escapeXml,
   estimateTextWidthPx,
+  fitAndTruncate,
   fitFontSize,
   formatCompactTokens,
   formatUsd,
@@ -32,13 +33,13 @@ import { flex, layoutFlexColumn, type FlexColumnResult } from '../layout.js';
 
 // Content-first vertical budget for Ch.06 (see layout.ts). Natural heights hug content;
 // spare height is shared by tiles / heatmap cells / gaps up to their caps.
-const TILE_H = 236;
+const TILE_H = 276;
 const TILE_CAP = 84;
 const TILE_GAP = 24;
-const HM_HEAD = 72;
-const HM_FOOT = 26;
-const HM_FOOT_CAP = 14;
-const MRZ_H = 84;
+const HM_HEAD = 84;
+const HM_FOOT = 30;
+const HM_FOOT_CAP = 36;
+const MRZ_H = 92;
 
 export interface Slide06LayoutPlan {
   crownBottom: number;
@@ -63,9 +64,9 @@ export function planSlide06Layout(
       { h: MRZ_H },
     ],
     [
-      { base: 36, cap: 20 },
-      { base: 24, cap: 24 },
-      { base: 24, cap: 16 },
+      { base: 20, cap: 12 },
+      { base: 26, cap: 24 },
+      { base: 26, cap: 18 },
     ],
   );
   return { crownBottom, stack, heatmap };
@@ -88,10 +89,10 @@ export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRend
     : [0.75, 0.70, 0.80, 0.65, 0.72];
 
   // Layer 1: Elevated Identity Crown (r=122 Generative 5D Totem + Safe Modifier Pills)
-  const eyebrowY = 148;
+  const eyebrowY = 136;
   const totemR = 122;
   const totemCx = padX + innerW - totemR - 4;
-  const totemCy = eyebrowY + 152;
+  const totemCy = eyebrowY + 126;
   const totem = renderArchetypeTotem(archId, totemCx, totemCy, totemR, atm, uid, seedMetrics);
   extraDefs.push(totem.defs);
 
@@ -133,9 +134,9 @@ export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRend
     pillPad = 18;
   }
 
-  const tagStartY = eyebrowY + 132;
+  const tagStartY = eyebrowY + 128;
   const tagEndY = tagStartY + Math.max(0, tagLines.length - 1) * tagLH;
-  const pillY = Math.max(eyebrowY + 206, tagEndY + 30);
+  const pillY = Math.max(eyebrowY + 190, tagEndY + 28);
   const pillH = 38;
   let px = padX;
   const modPills = rawPills
@@ -167,7 +168,7 @@ export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRend
   ].join('');
 
   // Layer 2: Golden 2x2 Core Stats Grid (content-first height, value centered in its band)
-  const crownBottom = Math.max(totemCy + totemR + 34, pillY + pillH + 20);
+  const crownBottom = Math.max(totemCy + totemR + 28, pillY + pillH + 12);
   const plan = planSlide06Layout(annual, ctx, crownBottom);
   const { stack } = plan;
   const gridY = stack.y[1]!;
@@ -299,7 +300,7 @@ export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRend
       lbl: isEn ? 'Peak Records' : '年度极限印记',
       val: annual.has_data
         ? (longestTurns > 0
-            ? (isEn ? `${streakDays}d · ${longestTurns} steps` : `${streakDays} 天 · ${longestTurns} 步`)
+            ? (isEn ? `${streakDays}d · ${longestTurns.toLocaleString('en-US')} steps` : `${streakDays} 天 · ${longestTurns.toLocaleString('en-US')} 步`)
             : (isEn ? `${streakDays}d streak` : `连击 ${streakDays} 天`))
         : '—',
       sub: !annual.has_data
@@ -329,17 +330,18 @@ export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRend
         ? renderModelGlyph(t.glyph, tx + tileW - 44, ty + 46, 21, t.glyphCol ?? atm.accent, atm.isDark)
         : '';
       const valMaxW = t.unit ? tileW - 146 : tileW - 60;
-      const valFs = fitFontSize(t.val, valMaxW, 58, 28, 900);
-      const valBaseline = Math.round(ty + (50 + (tileH - 68)) / 2 + valFs * 0.36);
+      const valFitted = fitAndTruncate(t.val, valMaxW, 58, 26, 900);
+      const subFitted = fitAndTruncate(t.sub, tileW - 60, 18.5, 14.5, 600);
+      const valBaseline = Math.round(ty + (50 + (tileH - 68)) / 2 + valFitted.fs * 0.36);
       return [
         `<g class="gb-anim-rise" style="--i:${i}">`,
         renderGlassRect(tx, ty, tileW, tileH, 28, atm, uid, { strong: i < 2 }),
         `<text x="${(tx + 30).toFixed(1)}" y="${ty + 50}" font-family="${SANS_FONT}" font-size="19.5" font-weight="700" fill="${atm.textSecondary}">${escapeXml(t.lbl)}</text>`,
         pillSvg,
         glyphSvg,
-        `<text x="${(tx + 30).toFixed(1)}" y="${valBaseline}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${valFs}" font-weight="900" letter-spacing="-1.2" fill="${t.valCol ?? atm.textPrimary}">${escapeXml(t.val)}${t.unit ? `<tspan dx="10" font-size="22" font-weight="700" letter-spacing="0" fill="${atm.textMuted}">${escapeXml(t.unit)}</tspan>` : ''}</text>`,
+        `<text x="${(tx + 30).toFixed(1)}" y="${valBaseline}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${valFitted.fs}" font-weight="900" letter-spacing="${valFitted.fs >= 40 ? '-1.2' : '-0.4'}" fill="${t.valCol ?? atm.textPrimary}">${escapeXml(valFitted.text)}${t.unit ? `<tspan dx="10" font-size="22" font-weight="700" letter-spacing="0" fill="${atm.textMuted}">${escapeXml(t.unit)}</tspan>` : ''}</text>`,
         `<line x1="${(tx + 30).toFixed(1)}" y1="${ty + tileH - 68}" x2="${(tx + tileW - 30).toFixed(1)}" y2="${ty + tileH - 68}" stroke="${atm.border}" stroke-width="1" />`,
-        `<text x="${(tx + 30).toFixed(1)}" y="${ty + tileH - 32}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(t.sub, tileW - 60, 18.5, 16, 600)}" font-weight="600" fill="${atm.textMuted}">${escapeXml(t.sub)}</text>`,
+        `<text x="${(tx + 30).toFixed(1)}" y="${ty + tileH - 32}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${subFitted.fs}" font-weight="600" fill="${atm.textMuted}">${escapeXml(subFitted.text)}</text>`,
         `</g>`,
       ].join('');
     })
@@ -364,15 +366,20 @@ export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRend
     ? (isEn ? `${annual.coverage.active_days} DAYS · ${activePct}%` : `${annual.coverage.active_days} 活跃天 · ${activePct}%`)
     : '—';
 
+  const hmRowGapRounded = Math.round(hmRowGap);
+  const actualBlockH = 7 * hmCellH + 6 * hmRowGapRounded + 62;
+  const hmSlotH = hmH - HM_HEAD - HM_FOOT;
+  const hmExtraTop = Math.max(0, Math.round((hmSlotH - actualBlockH) / 2));
+
   const hmCard = [
     `<g class="gb-anim-rise">`,
     renderGlassRect(padX, hmY, innerW, hmH, 30, atm, uid, { strong: true }),
     `<text x="${padX + 26}" y="${hmY + 46}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="18" font-weight="700" letter-spacing="${isEn ? '1.6' : '0.8'}" fill="${atm.textMuted}">${escapeXml(hmTitle)}</text>`,
     `<text x="${padX + innerW - 26}" y="${hmY + 46}" text-anchor="end" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="18.5" font-weight="700" fill="${atm.accent}">${escapeXml(hmBadge)}</text>`,
-    renderAdaptiveHeatmap(annual, padX + 22, hmY + HM_HEAD, innerW - 44, hmH - HM_HEAD - HM_FOOT, atm, isEn, {
+    renderAdaptiveHeatmap(annual, padX + 22, hmY + HM_HEAD + hmExtraTop, innerW - 44, hmSlotH - hmExtraTop, atm, isEn, {
       tall: true,
       fixedCellH: hmCellH,
-      fixedRowGap: Math.round(hmRowGap),
+      fixedRowGap: hmRowGapRounded,
     }),
     `</g>`,
   ].join('');
@@ -382,8 +389,8 @@ export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRend
   const mrzSvg = [
     `<g class="gb-anim-fade">`,
     renderGlassRect(padX, mrzBoxY, innerW, mrzBoxH, 20, atm, uid, { alt: atm.isDark, shadow: false }),
-    `<text x="${width / 2}" y="${mrzBoxY + 28}" text-anchor="middle" font-family="${MONO_FONT}" font-size="13.5" font-weight="700" letter-spacing="2.6" fill="${atm.accent}" opacity="0.82">${isEn ? 'LOCAL VERIFIED PASSPORT MRZ' : 'ZERO-PII PASSPORT MRZ'}</text>`,
-    `<text x="${width / 2}" y="${mrzBoxY + 58}" text-anchor="middle" font-family="${MONO_FONT}" font-size="${fitFontSize(mrz, innerW - 48, 16, 13, 700, true)}" font-weight="700" letter-spacing="1.6" fill="${atm.textMuted}" opacity="0.92">${escapeXml(mrz)}</text>`,
+    `<text x="${width / 2}" y="${mrzBoxY + 32}" text-anchor="middle" font-family="${MONO_FONT}" font-size="13.5" font-weight="700" letter-spacing="2.6" fill="${atm.accent}" opacity="0.82">${isEn ? 'LOCAL VERIFIED PASSPORT MRZ' : 'ZERO-PII PASSPORT MRZ'}</text>`,
+    `<text x="${width / 2}" y="${mrzBoxY + 64}" text-anchor="middle" font-family="${MONO_FONT}" font-size="${fitFontSize(mrz, innerW - 48, 16, 13, 700, true)}" font-weight="700" letter-spacing="1.6" fill="${atm.textMuted}" opacity="0.92">${escapeXml(mrz)}</text>`,
     `</g>`,
   ].join('');
 
