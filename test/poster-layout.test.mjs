@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { layoutFlexColumn } from '../dist/poster/layout.js';
 import { planSlide05Layout } from '../dist/poster/slides/slide-05-memorable-moments.js';
 import { planSlide06Layout } from '../dist/poster/slides/slide-06-passport.js';
 import { buildPosterAuditFixtures } from '../tools/poster-audit-fixtures.mjs';
+import { auditSvgTexts, findChrome, findEmptyRects } from '../tools/poster-void-audit.mjs';
 
 const FOOTER_Y = 1920 - 66;
 const INNER_W = 1080 - 64 * 2;
@@ -84,4 +87,61 @@ test('Replay Ch.05/06 sources never size containers from leftover page height', 
     const src = readFileSync(new URL(`../src/poster/slides/${file}`, import.meta.url), 'utf8');
     assert.doesNotMatch(src, /footerY\s*-\s*\d+\s*-\s*\w+Y\b/, `${file}: leftover-height container sizing is banned; use layoutFlexColumn`);
   }
+});
+
+test('G2 findEmptyRects: detects synthetic 2D void above threshold and passes packed layout', () => {
+  const W = 1080;
+  const H = 1920;
+  const makeGrid = (voidRect) => {
+    const luma = new Float32Array(W * H).fill(240);
+    // Draw horizontal + vertical texture every 32px except inside voidRect
+    for (let y = 110; y < 1836; y++) {
+      for (let x = 88; x < 992; x++) {
+        if (voidRect && x >= voidRect.x && x < voidRect.x + voidRect.w && y >= voidRect.y && y < voidRect.y + voidRect.h) {
+          continue;
+        }
+        if (y % 32 === 0 || x % 32 === 0) luma[y * W + x] = 40;
+      }
+    }
+    return { width: W, height: H, luma };
+  };
+
+  const clean = findEmptyRects(makeGrid(null), { maxRectW: 280, maxRectH: 200 });
+  assert.equal(clean.worstViolation, null);
+  assert.equal(clean.violations, 0);
+
+  const hollow = findEmptyRects(makeGrid({ x: 200, y: 600, w: 400, h: 280 }), { maxRectW: 280, maxRectH: 200 });
+  assert.ok(hollow.worstViolation, 'expected synthetic 400x280 void to trigger G2');
+  assert.ok(hollow.worstViolation.w >= 384 && hollow.worstViolation.w <= 408, `width ${hollow.worstViolation.w}`);
+  assert.ok(hollow.worstViolation.h >= 264 && hollow.worstViolation.h <= 288, `height ${hollow.worstViolation.h}`);
+});
+
+test('G3 auditSvgTexts: catches manufactured overlap, column overflow, and card overflow', async (t) => {
+  const chrome = findChrome();
+  if (!chrome) {
+    t.skip('No Chrome/Chromium installed');
+    return;
+  }
+  const workDir = mkdtempSync(join(tmpdir(), 'gb-g3-test-'));
+  t.after(() => rmSync(workDir, { recursive: true, force: true }));
+
+  const cleanSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="400" viewBox="0 0 1080 400"><g><rect x="64" y="40" width="952" height="300" rx="24" fill="#111" /><text x="100" y="120" font-family="sans-serif" font-size="28" fill="#fff">Line One</text><text x="100" y="200" font-family="sans-serif" font-size="28" fill="#fff">Line Two</text></g></svg>`;
+  const brokenSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="400" viewBox="0 0 1080 400"><g><rect x="64" y="40" width="220" height="120" rx="24" fill="#111" /><text x="90" y="100" font-family="sans-serif" font-size="28" fill="#fff">Overlapping Label A</text><text x="100" y="104" font-family="sans-serif" font-size="28" fill="#fff">Overlapping Label B</text></g><text x="960" y="280" font-family="sans-serif" font-size="32" fill="#fff">Overflowing Column Edge</text></svg>`;
+
+  const res = await auditSvgTexts(
+    chrome,
+    [
+      { name: 'clean', width: 1080, height: 400, svg: cleanSvg },
+      { name: 'broken', width: 1080, height: 400, svg: brokenSvg },
+    ],
+    workDir,
+  );
+  const c = res.get('clean');
+  const b = res.get('broken');
+  assert.equal(c.overlaps.length, 0);
+  assert.equal(c.colOverflows.length, 0);
+  assert.equal(c.cardOverflows.length, 0);
+  assert.ok(b.overlaps.length >= 1, 'expected overlap to be detected');
+  assert.ok(b.colOverflows.length >= 1, 'expected column overflow to be detected');
+  assert.ok(b.cardOverflows.length >= 1, 'expected card overflow to be detected');
 });
