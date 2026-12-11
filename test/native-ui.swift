@@ -1193,9 +1193,38 @@ import Cocoa
                 return URL(fileURLWithPath: "/tmp/\(defaultName)")
             }
             exportSheet.exportAccounts(); pump()
-            assistant.bridge.fixtureReply = prevFixtureReplyForImport
             check((exportedPayloadFromSheet?["confirmed"] as? Bool) == true && (exportedPayloadFromSheet?["path"] as? String)?.hasPrefix("/tmp/gravitybox-accounts-backup-") == true, "Export accounts inside Manage Accounts sheet must send account_export_backup with confirmed: true")
             exportSheet.dismiss(); waitForSheetDetach(on: window, description: "Export AddAccountSheet to detach")
+
+            // Selective export picker + accountIds payload verification
+            let selectiveAccounts: [[String: Any]] = [
+                ["id": "acc-sel-1", "email": "alpha@example.test", "name": "Alpha"],
+                ["id": "acc-sel-2", "email": "beta@example.test", "name": "Beta"],
+                ["id": "acc-sel-3", "email": "gamma@example.test", "name": "Gamma"]
+            ]
+            let selectiveSheet = AddAccountSheet(app: assistant, accountCount: selectiveAccounts.count, accounts: selectiveAccounts, saved: {})
+            let exportOptions = selectiveSheet.resolvedExportOptions()
+            check(exportOptions.map(\.id) == ["acc-sel-1", "acc-sel-2", "acc-sel-3"], "resolvedExportOptions must preserve provided accounts in order")
+            let pickerView = ExportAccountPickerView(options: exportOptions)
+            check(pickerView.selectedIds == ["acc-sel-1", "acc-sel-2", "acc-sel-3"], "ExportAccountPickerView must select all accounts by default")
+            pickerView.selectNoneClicked()
+            check(pickerView.selectedIds.isEmpty, "ExportAccountPickerView Clear must deselect all accounts")
+            pickerView.setSelected(true, forId: "acc-sel-2")
+            check(pickerView.selectedIds == ["acc-sel-2"], "ExportAccountPickerView must allow toggling individual accounts")
+            exportedPayloadFromSheet = nil
+            selectiveSheet.show(in: window, onDismiss: {})
+            selectiveSheet.exportSelectionHook = { opts in
+                check(opts.count == 3, "exportSelectionHook must receive all exportable options")
+                return ["acc-sel-2"]
+            }
+            selectiveSheet.exportSavePanelHook = { defaultName in
+                URL(fileURLWithPath: "/tmp/\(defaultName)")
+            }
+            selectiveSheet.exportAccounts(); pump()
+            assistant.bridge.fixtureReply = prevFixtureReplyForImport
+            let sentAccountIds = exportedPayloadFromSheet?["accountIds"] as? [String]
+            check(sentAccountIds == ["acc-sel-2"], "Selective account export must include chosen accountIds in account_export_backup payload")
+            selectiveSheet.dismiss(); waitForSheetDetach(on: window, description: "Selective export AddAccountSheet to detach")
             assistant.statusValue = prevStatusForAdd
             let logSheet = UsageLogController(app:assistant,period:"today")
             logSheet.show(in:window,onDismiss:{})

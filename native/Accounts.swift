@@ -2125,7 +2125,7 @@ final class AccountsPage: NSObject {
     var addAccountSheet: AddAccountSheet?
     @objc func addAccount() {
         guard let window = app.window, window.activeSheetWindow == nil else { return }
-        let sheet = AddAccountSheet(app: app, accountCount: accounts.count) { [weak app = self.app] in app?.accountsPage?.fetch(); app?.refresh() }
+        let sheet = AddAccountSheet(app: app, accountCount: accounts.count, accounts: accounts) { [weak app = self.app] in app?.accountsPage?.fetch(); app?.refresh() }
         addAccountSheet = sheet
         sheet.show(in: window) { [weak self] in self?.addAccountSheet = nil }
     }
