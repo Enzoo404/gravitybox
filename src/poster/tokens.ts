@@ -290,7 +290,7 @@ export function getChapterAtmosphere(
             g1Op: 0.30,
           }
         : {
-            lightBg: ['#F4F7FC', '#EFF4FB', '#EBF1FA'],
+            lightBg: ['#E8F0FC', '#DCE8FA', '#D0E0F7'],
             accent: '#1D4ED8',
             alt: '#0284C7',
             soft: 'rgba(29,78,216,0.10)',
@@ -310,7 +310,7 @@ export function getChapterAtmosphere(
     return makeAtmosphere(
       {
         bg: mv.bg,
-        lightBg: ['#FBF7F0', '#F8F2E8', '#F5EDE0'],
+        lightBg: ['#FCEBE3', '#F9DDD0', '#F4CEBC'],
         accent: mv.color,
         alt: mv.alt,
         soft: mv.soft,
@@ -338,7 +338,7 @@ export function getChapterAtmosphere(
             g1Op: 0.28,
           }
         : {
-            lightBg: ['#F2FAF7', '#ECF7F2', '#E6F4EE'],
+            lightBg: ['#E2F5EC', '#D1EEE0', '#C0E6D4'],
             accent: '#047857',
             alt: '#1D4ED8',
             soft: 'rgba(4,120,87,0.10)',
@@ -368,7 +368,7 @@ export function getChapterAtmosphere(
             g2Op: 0.20,
           }
         : {
-            lightBg: ['#FAF6EE', '#F6F0E5', '#F3EBDC'],
+            lightBg: ['#FBF0D9', '#F6E4BE', '#F0D8A6'],
             accent: '#B45309',
             alt: '#C2410C',
             soft: 'rgba(180,83,9,0.10)',
@@ -398,7 +398,7 @@ export function getChapterAtmosphere(
             g2Op: 0.16,
           }
         : {
-            lightBg: ['#FAF3F5', '#F7EEF0', '#F4E8EC'],
+            lightBg: ['#FAE6EE', '#F5D6E3', '#EFC6D7'],
             accent: '#B45309',
             alt: '#BE185D',
             soft: 'rgba(180,83,9,0.10)',
@@ -415,7 +415,7 @@ export function getChapterAtmosphere(
   return makeAtmosphere(
     isDark
       ? { ...spec.dark, g1Cx: '84%', g1Cy: '14%', g1Op: 0.36 }
-      : { ...spec.light, lightBg: ['#F1F8F7', '#EBF5F3', '#E5F2F0'], g1Cx: '84%', g1Cy: '14%' },
+      : { ...spec.light, lightBg: ['#DEF2F3', '#CBEAEA', '#B8E2E2'], g1Cx: '84%', g1Cy: '14%' },
     isDark,
   );
 }

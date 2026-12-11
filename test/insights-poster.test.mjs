@@ -367,12 +367,12 @@ test('all 8 card posters and all 6 annual chapters (3:4 + 9:16 + long + PDF) ren
   // All 6 Gravity Replay 5.1 chapters converge to pure 9:16 (1080x1920) across Dark & Light;
   // legacy aspect='3:4' coerces silently to 9:16 with no -3x4 filename suffix.
   const LIGHT_PAPER_TOP_BY_SLIDE = {
-    cover: '#F4F7FC',
-    model_journey: '#FBF7F0',
-    compute_alchemy: '#F2FAF7',
-    rhythm_and_depth: '#FAF6EE',
-    memorable_moments: '#FAF3F5',
-    dev_profile: '#F1F8F7',
+    cover: '#E8F0FC',
+    model_journey: '#FCEBE3',
+    compute_alchemy: '#E2F5EC',
+    rhythm_and_depth: '#FBF0D9',
+    memorable_moments: '#FAE6EE',
+    dev_profile: '#DEF2F3',
   };
   assert.equal(ANNUAL_SLIDE_ORDER.length, 6);
   for (const slideId of ANNUAL_SLIDE_ORDER) {
@@ -563,13 +563,13 @@ test('all 8 card posters and all 6 annual chapters (3:4 + 9:16 + long + PDF) ren
   const longNoCost = renderAnnualLongPosterSvg(annual, { theme: 'dark', hideEquivalentCost: true });
   assert.equal(longNoCost.svg.includes('$'), false, 'annual_long with hideEquivalentCost must omit all $ values');
 
-  // 6-page PDF honors pure 9:16, disables grain filter when forPdf: true, zero QR, zero repo URL
+  // 6-page PDF honors pure 9:16, omits film-grain feTurbulence globally (P3-2), zero QR, zero repo URL
   const pdfDefault = renderAnnualPdfPageSvgs(annual, { theme: 'dark' });
   assert.equal(pdfDefault.pages.length, 6);
   assert.equal(pdfDefault.width, 1080);
   assert.equal(pdfDefault.height, 1920);
   assert.ok(pdfDefault.pages[0].includes('年度总算力里程表'));
-  assert.ok(pdfDefault.pages[0].includes('feTurbulence'), 'interactive/PNG render includes subtle film grain');
+  assert.equal(pdfDefault.pages[0].includes('feTurbulence'), false, 'P3-2: film-grain feTurbulence is permanently removed');
   assert.ok(pdfDefault.pages[5].includes('aria-label="Archetype Totem"'));
   for (let i = 0; i < 6; i++) {
     const pageSvg = pdfDefault.pages[i];

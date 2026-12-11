@@ -243,7 +243,7 @@ export function renderSlide05MemorableMoments(annual: AnnualReport, ctx: AnnualS
     : '';
 
   const drawNode = (ny: number, col: string) =>
-    `<circle cx="${railX}" cy="${ny.toFixed(1)}" r="16" fill="${col}" opacity="0.14" /><circle cx="${railX}" cy="${ny.toFixed(1)}" r="10.5" fill="${col}" opacity="0.28" /><circle cx="${railX}" cy="${ny.toFixed(1)}" r="5.2" fill="${col}" stroke="${atm.isDark ? '#0C0815' : '#FAF3F5'}" stroke-width="2" />`;
+    `<circle cx="${railX}" cy="${ny.toFixed(1)}" r="16" fill="${col}" opacity="0.14" /><circle cx="${railX}" cy="${ny.toFixed(1)}" r="10.5" fill="${col}" opacity="0.28" /><circle cx="${railX}" cy="${ny.toFixed(1)}" r="5.2" fill="${col}" stroke="${atm.isDark ? '#0C0815' : atm.bgMid}" stroke-width="2" />`;
 
   // ---- Honor medal cabinet (card hugs its content) ---------------------------------------
   const medalY = stack.y[3]!;

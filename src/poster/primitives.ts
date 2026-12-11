@@ -110,13 +110,9 @@ export function renderAtmosphereShell(
     : '';
 
   const specMidOp = atm.isDark ? '0.34' : '0.88';
-  const disableGrain = forPdf || height > 2200;
-  const grainDef = disableGrain
-    ? ''
-    : `<filter id="grain-${uid}" x="0%" y="0%" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.78" numOctaves="2" stitchTiles="stitch"/></filter>`;
-  const grainLayer = disableGrain
-    ? ''
-    : `<rect width="${width}" height="${height}" filter="url(#grain-${uid})" opacity="0.025" />`;
+  // P3-2: film-grain feTurbulence filter removed permanently (invisible at 0.025 and inflates PDFs).
+  // `forPdf` stays in the signature for API/IPC backwards compatibility.
+  void forPdf;
 
   return [
     `<?xml version="1.0" encoding="UTF-8"?>`,
@@ -131,13 +127,11 @@ export function renderAtmosphereShell(
     `<linearGradient id="rim-${uid}" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${atm.rimStart}"/><stop offset="50%" stop-color="${atm.border}"/><stop offset="100%" stop-color="${atm.rimEnd}"/></linearGradient>`,
     `<linearGradient id="spec-${uid}" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="0"/><stop offset="50%" stop-color="#FFFFFF" stop-opacity="${specMidOp}"/><stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/></linearGradient>`,
     `<filter id="sh-${uid}" x="-8%" y="-8%" width="116%" height="122%"><feDropShadow dx="0" dy="8" stdDeviation="16" flood-color="#0F172A" flood-opacity="0.055"/></filter>`,
-    grainDef,
     extraDefs,
     `</defs>`,
     `<rect width="${width}" height="${height}" fill="url(#bg-${uid})" />`,
     `<rect class="gb-anim-fade" width="${width}" height="${height}" fill="url(#g1-${uid})" />`,
     `<rect class="gb-anim-fade" width="${width}" height="${height}" fill="url(#g2-${uid})" />`,
-    grainLayer,
     fieldArcs,
     regMarks,
     body,
