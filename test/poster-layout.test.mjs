@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { layoutFlexColumn } from '../dist/poster/layout.js';
+import { planSlide01Layout } from '../dist/poster/slides/slide-01-cover.js';
 import { planSlide05Layout } from '../dist/poster/slides/slide-05-memorable-moments.js';
 import { planSlide06Layout } from '../dist/poster/slides/slide-06-passport.js';
 import { buildPosterAuditFixtures } from '../tools/poster-audit-fixtures.mjs';
@@ -46,10 +47,18 @@ test('layoutFlexColumn: natural fit, proportional fill, residual spread, overflo
   assert.throws(() => layoutFlexColumn(0, 100, [{ h: 10 }, { h: 10 }], []), /expected 1 gaps/);
 });
 
-test('Replay Ch.05/06 vertical budget: no overflow and no concentrated void across load profiles', () => {
+test('Replay Ch.01/05/06 vertical budget: no overflow and no concentrated void across load profiles', () => {
   const fixtures = buildPosterAuditFixtures();
   for (const [label, annual] of Object.entries(fixtures)) {
     const isEn = annual.locale === 'en';
+    for (const epiLinesCount of [1, 2]) {
+      const p1 = planSlide01Layout(annual, { footerY: FOOTER_Y }, { epiLinesCount });
+      const tag1 = `${label} ch01 epi=${epiLinesCount}`;
+      assert.equal(p1.stack.overflow, 0, `${tag1}: overflow`);
+      const share1 = p1.stack.residual / (p1.stack.gaps.length + 1);
+      const maxShare1 = p1.hasPulse ? 30 : 48;
+      assert.ok(share1 <= maxShare1, `${tag1}: residual share ${share1}`);
+    }
     for (const hideCost of [false, true]) {
       for (const lines of [
         { m1Lines: 1, m2Lines: 1, m2HasSub: true, m3Lines: 1 },
@@ -82,8 +91,8 @@ test('Replay Ch.05/06 vertical budget: no overflow and no concentrated void acro
   }
 });
 
-test('Replay Ch.05/06 sources never size containers from leftover page height', () => {
-  for (const file of ['slide-05-memorable-moments.ts', 'slide-06-passport.ts']) {
+test('Replay Ch.01/05/06 sources never size containers from leftover page height', () => {
+  for (const file of ['slide-01-cover.ts', 'slide-05-memorable-moments.ts', 'slide-06-passport.ts']) {
     const src = readFileSync(new URL(`../src/poster/slides/${file}`, import.meta.url), 'utf8');
     assert.doesNotMatch(src, /footerY\s*-\s*\d+\s*-\s*\w+Y\b/, `${file}: leftover-height container sizing is banned; use layoutFlexColumn`);
   }
