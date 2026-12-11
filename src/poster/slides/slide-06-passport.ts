@@ -22,14 +22,57 @@ import {
   wrapVisualLines,
 } from '../text-layout.js';
 import {
+  measureAdaptiveHeatmap,
   renderAdaptiveHeatmap,
   renderGlassRect,
   renderModelGlyph,
 } from '../primitives.js';
 import { renderArchetypeTotem } from '../totems.js';
+import { flex, layoutFlexColumn, type FlexColumnResult } from '../layout.js';
+
+// Content-first vertical budget for Ch.06 (see layout.ts). Natural heights hug content;
+// spare height is shared by tiles / heatmap cells / gaps up to their caps.
+const TILE_H = 236;
+const TILE_CAP = 84;
+const TILE_GAP = 24;
+const HM_HEAD = 72;
+const HM_FOOT = 26;
+const HM_FOOT_CAP = 14;
+const MRZ_H = 84;
+
+export interface Slide06LayoutPlan {
+  crownBottom: number;
+  stack: FlexColumnResult;
+  heatmap: ReturnType<typeof measureAdaptiveHeatmap>;
+}
+
+export function planSlide06Layout(
+  annual: AnnualReport,
+  ctx: Pick<AnnualSlideRenderContext, 'innerW' | 'footerY'>,
+  crownBottom: number,
+): Slide06LayoutPlan {
+  const heatmap = measureAdaptiveHeatmap(annual, ctx.innerW - 44);
+  const stack = layoutFlexColumn(
+    crownBottom,
+    ctx.footerY - 26,
+    [
+      // Zero-height anchor so the crown→grid spacing participates as a regular elastic gap.
+      { h: 0 },
+      { h: TILE_H * 2 + TILE_GAP, cap: TILE_CAP * 2 },
+      { h: HM_HEAD + heatmap.blockH + HM_FOOT, cap: heatmap.cap + HM_FOOT_CAP },
+      { h: MRZ_H },
+    ],
+    [
+      { base: 36, cap: 20 },
+      { base: 24, cap: 24 },
+      { base: 24, cap: 16 },
+    ],
+  );
+  return { crownBottom, stack, heatmap };
+}
 
 export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRenderContext): string {
-  const { width, padX, innerW, isEn, hideCost, atm, uid, footerY, extraDefs } = ctx;
+  const { width, padX, innerW, isEn, hideCost, atm, uid, extraDefs } = ctx;
   const profile = annual.profile;
   const archId = annual.has_data ? (profile.archetype_id || 'steady_craftsman') : 'uncalibrated';
   const spec = ARCHETYPE_THEMES[archId] ?? ARCHETYPE_THEMES.steady_craftsman!;
@@ -123,11 +166,14 @@ export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRend
     `</g>`,
   ].join('');
 
-  // Layer 2: Golden 2x2 Core Stats Grid (Generous Card Rhythm + Strict Baseline Alignment)
-  const gridY = 532;
-  const gGap = 24;
+  // Layer 2: Golden 2x2 Core Stats Grid (content-first height, value centered in its band)
+  const crownBottom = Math.max(totemCy + totemR + 34, pillY + pillH + 20);
+  const plan = planSlide06Layout(annual, ctx, crownBottom);
+  const { stack } = plan;
+  const gridY = stack.y[1]!;
+  const gGap = TILE_GAP;
   const tileW = (innerW - gGap) / 2;
-  const tileH = 304;
+  const tileH = (stack.h[1]! - gGap) / 2;
   const emerald = atm.isDark ? '#34D399' : '#047857';
   const warnAmber = atm.isDark ? '#FBBF24' : '#B45309';
 
@@ -284,13 +330,14 @@ export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRend
         : '';
       const valMaxW = t.unit ? tileW - 146 : tileW - 60;
       const valFs = fitFontSize(t.val, valMaxW, 58, 28, 900);
+      const valBaseline = Math.round(ty + (50 + (tileH - 68)) / 2 + valFs * 0.36);
       return [
         `<g class="gb-anim-rise" style="--i:${i}">`,
         renderGlassRect(tx, ty, tileW, tileH, 28, atm, uid, { strong: i < 2 }),
         `<text x="${(tx + 30).toFixed(1)}" y="${ty + 50}" font-family="${SANS_FONT}" font-size="19.5" font-weight="700" fill="${atm.textSecondary}">${escapeXml(t.lbl)}</text>`,
         pillSvg,
         glyphSvg,
-        `<text x="${(tx + 30).toFixed(1)}" y="${ty + 172}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${valFs}" font-weight="900" letter-spacing="-1.2" fill="${t.valCol ?? atm.textPrimary}">${escapeXml(t.val)}${t.unit ? `<tspan dx="10" font-size="22" font-weight="700" letter-spacing="0" fill="${atm.textMuted}">${escapeXml(t.unit)}</tspan>` : ''}</text>`,
+        `<text x="${(tx + 30).toFixed(1)}" y="${valBaseline}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${valFs}" font-weight="900" letter-spacing="-1.2" fill="${t.valCol ?? atm.textPrimary}">${escapeXml(t.val)}${t.unit ? `<tspan dx="10" font-size="22" font-weight="700" letter-spacing="0" fill="${atm.textMuted}">${escapeXml(t.unit)}</tspan>` : ''}</text>`,
         `<line x1="${(tx + 30).toFixed(1)}" y1="${ty + tileH - 68}" x2="${(tx + tileW - 30).toFixed(1)}" y2="${ty + tileH - 68}" stroke="${atm.border}" stroke-width="1" />`,
         `<text x="${(tx + 30).toFixed(1)}" y="${ty + tileH - 32}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(t.sub, tileW - 60, 18.5, 16, 600)}" font-weight="600" fill="${atm.textMuted}">${escapeXml(t.sub)}</text>`,
         `</g>`,
@@ -298,11 +345,13 @@ export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRend
     })
     .join('');
 
-  // Layer 3: Lush Sole 365-Day Activity Heatmap (Expanded vertical cells + symmetrical padding)
-  const hmY = gridY + tileH * 2 + gGap + 34;
-  const mrzBoxH = 84;
-  const mrzBoxY = footerY - 30 - mrzBoxH;
-  const hmH = Math.max(360, mrzBoxY - 30 - hmY);
+  // Layer 3: Sole 365-Day Activity Heatmap — card hugs the grid (no centered void)
+  const hmY = stack.y[2]!;
+  const hmH = stack.h[2]!;
+  const mrzBoxH = MRZ_H;
+  const mrzBoxY = stack.y[3]!;
+  const hmCellH = flex(plan.heatmap.cellH, plan.heatmap.cellHMax - plan.heatmap.cellH, stack.fill);
+  const hmRowGap = flex(plan.heatmap.rowGap, plan.heatmap.rowGapMax - plan.heatmap.rowGap, stack.fill);
   const spanTone = resolveAnnualSpanTone(annual);
   const hmTitle = spanTone === 'all_time'
     ? (isEn ? 'ALL-TIME ACTIVITY HEATMAP' : '全历史编码热力图')
@@ -320,7 +369,11 @@ export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRend
     renderGlassRect(padX, hmY, innerW, hmH, 30, atm, uid, { strong: true }),
     `<text x="${padX + 26}" y="${hmY + 46}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="18" font-weight="700" letter-spacing="${isEn ? '1.6' : '0.8'}" fill="${atm.textMuted}">${escapeXml(hmTitle)}</text>`,
     `<text x="${padX + innerW - 26}" y="${hmY + 46}" text-anchor="end" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="18.5" font-weight="700" fill="${atm.accent}">${escapeXml(hmBadge)}</text>`,
-    renderAdaptiveHeatmap(annual, padX + 22, hmY + 72, innerW - 44, hmH - 92, atm, isEn, { tall: true }),
+    renderAdaptiveHeatmap(annual, padX + 22, hmY + HM_HEAD, innerW - 44, hmH - HM_HEAD - HM_FOOT, atm, isEn, {
+      tall: true,
+      fixedCellH: hmCellH,
+      fixedRowGap: Math.round(hmRowGap),
+    }),
     `</g>`,
   ].join('');
 

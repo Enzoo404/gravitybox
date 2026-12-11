@@ -530,21 +530,14 @@ function fmtYmdUtc(d: Date): string {
  * Crops partial-year users cleanly to their active month window (min 12 weeks) so late joiners
  * never see 9 months of empty gray void, while full-year users see all 12 months cleanly.
  */
-export function renderAdaptiveHeatmap(
-  annual: AnnualReport,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  atm: SlideAtmosphere,
-  isEn: boolean,
-  opts: { tall?: boolean } = {},
-): string {
-  const activityMap = new Map<string, number>();
-  for (const c of annual.daily_activity as readonly AnnualDailyActivityCell[]) {
-    if (c.date) activityMap.set(c.date, c.level);
-  }
+interface HeatmapRange {
+  startDate: Date;
+  endDate: Date;
+  gridStart: Date;
+  cols: number;
+}
 
+function resolveHeatmapRange(annual: AnnualReport): HeatmapRange {
   let endDate = parseYmdUtc(annual.coverage.end_date ?? '') ?? new Date(Date.UTC(annual.year ?? new Date().getUTCFullYear(), 11, 31));
   let startDate: Date;
 
@@ -577,32 +570,85 @@ export function renderAdaptiveHeatmap(
   gridStart.setUTCDate(gridStart.getUTCDate() - gridStart.getUTCDay());
   const totalDays = Math.max(7, Math.floor((endDate.getTime() - gridStart.getTime()) / 86400_000) + 1);
   const cols = Math.min(54, Math.max(8, Math.ceil(totalDays / 7)));
+  return { startDate, endDate, gridStart, cols };
+}
+
+/** Tall-mode heatmap column geometry for a given width (shared by measure + render). */
+function tallHeatmapColumns(cols: number, w: number): { colGap: number; cellW: number } {
+  const colGap = cols <= 24 ? 6 : cols <= 32 ? 4 : 3;
+  const maxCellW = cols <= 24 ? 28 : 22;
+  const cellW = Math.max(8, Math.min(maxCellW, Math.floor((w - colGap * (cols - 1)) / cols)));
+  return { colGap, cellW };
+}
+
+/** Height of the legend/tick block rendered under the heatmap grid (tick row + legend row). */
+export const HEATMAP_LEGEND_BLOCK_H = 62;
+
+/**
+ * Content-first measurement for the tall heatmap: natural grid height at a compact cell ratio,
+ * plus how many px the grid can grow (taller cells / row gaps) before looking stretched.
+ */
+export function measureAdaptiveHeatmap(
+  annual: AnnualReport,
+  w: number,
+): { cellW: number; cellH: number; rowGap: number; gridH: number; blockH: number; cap: number; cellHMax: number; rowGapMax: number } {
+  const { cols } = resolveHeatmapRange(annual);
+  const { cellW } = tallHeatmapColumns(cols, w);
+  const cellH = Math.max(cellW, Math.round(cellW * 1.25));
+  const cellHMax = Math.max(cellH, Math.min(Math.round(cellW * 1.9), 30));
+  const rowGap = 5;
+  const rowGapMax = 8;
+  const gridH = 7 * cellH + 6 * rowGap;
+  const cap = 7 * (cellHMax - cellH) + 6 * (rowGapMax - rowGap);
+  return { cellW, cellH, rowGap, gridH, blockH: gridH + HEATMAP_LEGEND_BLOCK_H, cap, cellHMax, rowGapMax };
+}
+
+export function renderAdaptiveHeatmap(
+  annual: AnnualReport,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  atm: SlideAtmosphere,
+  isEn: boolean,
+  opts: { tall?: boolean; fixedCellH?: number; fixedRowGap?: number } = {},
+): string {
+  const activityMap = new Map<string, number>();
+  for (const c of annual.daily_activity as readonly AnnualDailyActivityCell[]) {
+    if (c.date) activityMap.set(c.date, c.level);
+  }
+  const { startDate, endDate, gridStart, cols } = resolveHeatmapRange(annual);
 
   const rows = 7;
-  const showLegend = h >= 210;
+  const fixed = opts.tall && typeof opts.fixedCellH === 'number';
+  const showLegend = fixed || h >= 210;
   const tickH = showLegend ? 68 : 28;
   const availH = Math.max(60, h - tickH);
-  const colGap = opts.tall
-    ? (cols <= 24 ? 6 : cols <= 32 ? 4 : 3)
-    : (cols <= 24 ? 6 : cols <= 32 ? 5 : 4);
-  const rowGap = opts.tall ? 6 : colGap;
+  const tallCols = tallHeatmapColumns(cols, w);
+  const colGap = opts.tall ? tallCols.colGap : (cols <= 24 ? 6 : cols <= 32 ? 5 : 4);
+  const rowGap = fixed ? (opts.fixedRowGap ?? 5) : opts.tall ? 6 : colGap;
   const maxCellW = cols <= 24 ? 28 : 22;
-  const cellW = Math.max(
-    8,
-    Math.min(
-      maxCellW,
-      Math.floor((w - colGap * (cols - 1)) / cols),
-      opts.tall ? maxCellW : Math.floor((availH - rowGap * (rows - 1)) / rows),
-    ),
-  );
-  const cellH = opts.tall
-    ? Math.max(cellW, Math.min(Math.round(cellW * 1.72), 26, Math.floor((availH - rowGap * (rows - 1)) / rows)))
-    : cellW;
+  const cellW = opts.tall
+    ? tallCols.cellW
+    : Math.max(
+        8,
+        Math.min(
+          maxCellW,
+          Math.floor((w - colGap * (cols - 1)) / cols),
+          Math.floor((availH - rowGap * (rows - 1)) / rows),
+        ),
+      );
+  const cellH = fixed
+    ? Math.round(opts.fixedCellH!)
+    : opts.tall
+      ? Math.max(cellW, Math.min(Math.round(cellW * 1.72), 26, Math.floor((availH - rowGap * (rows - 1)) / rows)))
+      : cellW;
   const gridW = cols * cellW + (cols - 1) * colGap;
   const gridH = rows * cellH + (rows - 1) * rowGap;
   const gx = x + Math.round((w - gridW) / 2);
   const contentBlockH = gridH + (showLegend ? 62 : 24);
-  const gy = y + Math.max(0, Math.round((h - contentBlockH) / 2));
+  // Fixed (content-first) mode anchors the grid to the top of its slot: the card hugs it.
+  const gy = fixed ? y : y + Math.max(0, Math.round((h - contentBlockH) / 2));
   const rx = Math.max(2.5, Math.round(Math.min(cellW, cellH) * 0.26));
 
   const fills: [string, string, string, string, string] = atm.isDark
@@ -660,7 +706,7 @@ export function renderAdaptiveHeatmap(
 
   let legendSvg = '';
   if (showLegend) {
-    const legY = Math.min(y + h - 8, tickY + 30);
+    const legY = fixed ? tickY + 30 : Math.min(y + h - 8, tickY + 30);
     const spanTxt = annual.coverage.start_date && annual.coverage.end_date
       ? formatHumanDateRange(annual.coverage.start_date, annual.coverage.end_date, annual.locale)
       : annual.period_label;
