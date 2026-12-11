@@ -1067,13 +1067,15 @@ test('v1.1.3 Issue #20: JSON 批量导入、嵌套 token 解析、过期时间�
   assert.equal(rawBackup.accounts.length, 3);
   assert.ok(rawBackup.accounts.every(a => a.device_profile === undefined), '导出备份应剥离本机 device_profile');
 
-  // 5b. 测试按指定 accountIds 选择导出与空选择校验
+  // 5b. 测试按指定 accountIds 选择导出与空选择/异常选择校验
   const allSummaries = (await mgr.loadIndex()).accounts;
   const subsetPath = join(srcDir, 'exported-subset-backup.json');
   await assert.rejects(mgr.exportAccountsBackup(subsetPath, true, []), /有效账号|no valid account/i);
+  await assert.rejects(mgr.exportAccountsBackup(subsetPath, true, /** @type {any} */ (null)), /有效账号|no valid account/i);
+  await assert.rejects(mgr.exportAccountsBackup(subsetPath, true, ['non-existent-account-id']), /有效账号|no valid account/i);
   const subsetTarget = allSummaries.find(a => a.email === 'tools.user@example.test');
   assert.ok(subsetTarget);
-  const subsetExportRes = await mgr.exportAccountsBackup(subsetPath, true, [subsetTarget.id]);
+  const subsetExportRes = await mgr.exportAccountsBackup(subsetPath, true, [subsetTarget.id, subsetTarget.id]);
   assert.equal(subsetExportRes.count, 1);
   const rawSubsetBackup = JSON.parse(await readFile(subsetPath, 'utf8'));
   assert.equal(rawSubsetBackup.accounts.length, 1);

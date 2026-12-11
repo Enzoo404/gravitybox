@@ -583,6 +583,9 @@ export async function exportAccountsBackupWithHost(
   if (confirmed !== true) {
     throw new Error(bt('accounts.export.err.confirm_required'));
   }
+  if (accountIds !== undefined && !Array.isArray(accountIds)) {
+    throw new Error(bt('accounts.export.err.no_accounts'));
+  }
   const selectedIds = accountIds !== undefined
     ? new Set(accountIds.map(id => (typeof id === 'string' ? id.trim() : '')).filter(Boolean))
     : null;

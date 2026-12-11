@@ -308,6 +308,10 @@ export function AddAccountModal({
     }
   };
 
+  const validSelectedExportIds = accounts
+    .map((acc) => acc.id)
+    .filter((id) => selectedExportIds.includes(id));
+
   const handleExport = () => {
     if (accounts.length === 0) return;
     setSelectedExportIds(accounts.map((acc) => acc.id));
@@ -321,7 +325,7 @@ export function AddAccountModal({
   };
 
   const handleConfirmExport = async () => {
-    const chosenIds = accounts.map((acc) => acc.id).filter((id) => selectedExportIds.includes(id));
+    const chosenIds = validSelectedExportIds;
     if (chosenIds.length === 0) return;
     setExportPickerOpen(false);
 
@@ -577,7 +581,8 @@ export function AddAccountModal({
   };
 
   return (
-    <Modal open={open} onClose={handleCancelOAuthOrClose} maxWidth={520} ariaLabelledBy="gb-add-account-title">
+    <>
+      <Modal open={open} onClose={handleCancelOAuthOrClose} maxWidth={520} ariaLabelledBy="gb-add-account-title">
       <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 12, overflowY: 'auto' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <div
@@ -942,31 +947,34 @@ export function AddAccountModal({
           </button>
         </div>
       </div>
+    </Modal>
 
       <Modal
         open={exportPickerOpen}
         onClose={() => setExportPickerOpen(false)}
         maxWidth={430}
-        ariaLabel={t('accounts.export.confirm_title')}
+        ariaLabelledBy="gb-export-picker-title"
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div style={{ fontSize: 15, fontWeight: 600 }}>{t('accounts.export.confirm_title')}</div>
-          <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+        <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 12, overflowY: 'auto' }}>
+          <h3 id="gb-export-picker-title" style={{ margin: 0, fontSize: 15.5, fontWeight: 700, lineHeight: 1.35 }}>
+            {t('accounts.export.confirm_title')}
+          </h3>
+          <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
             {t('accounts.export.confirm_body')}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-secondary)' }}>
               {t('accounts.export.select_title', {
-                selected: selectedExportIds.length,
+                selected: validSelectedExportIds.length,
                 total: accounts.length,
               })}
             </span>
-            <div style={{ display: 'flex', gap: 6 }}>
+            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
               <button
                 type="button"
                 className="gb-btn gb-btn-sm"
-                disabled={selectedExportIds.length >= accounts.length}
+                disabled={validSelectedExportIds.length >= accounts.length}
                 onClick={() => setSelectedExportIds(accounts.map((acc) => acc.id))}
               >
                 {t('accounts.export.select_all')}
@@ -974,7 +982,7 @@ export function AddAccountModal({
               <button
                 type="button"
                 className="gb-btn gb-btn-sm"
-                disabled={selectedExportIds.length === 0}
+                disabled={validSelectedExportIds.length === 0}
                 onClick={() => setSelectedExportIds([])}
               >
                 {t('accounts.export.select_none')}
@@ -996,7 +1004,7 @@ export function AddAccountModal({
             }}
           >
             {accounts.map((acc) => {
-              const checked = selectedExportIds.includes(acc.id);
+              const checked = validSelectedExportIds.includes(acc.id);
               const customLabel = typeof acc.custom_label === 'string' ? acc.custom_label.trim() : '';
               const rawName = customLabel || acc.name;
               const identity = displayAccountIdentity(rawName, acc.email, locale, Boolean(config.privacyMaskAccounts));
@@ -1025,6 +1033,7 @@ export function AddAccountModal({
                   <input
                     type="checkbox"
                     checked={checked}
+                    style={{ accentColor: 'var(--blue)' }}
                     onChange={() => toggleExportAccount(acc.id)}
                   />
                   <span
@@ -1049,7 +1058,9 @@ export function AddAccountModal({
             })}
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingTop: 4 }}>
+          <div className="gb-divider" />
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <button
               type="button"
               className="gb-btn"
@@ -1060,16 +1071,16 @@ export function AddAccountModal({
             <button
               type="button"
               className="gb-btn gb-btn-danger"
-              disabled={selectedExportIds.length === 0}
+              disabled={validSelectedExportIds.length === 0}
               onClick={() => void handleConfirmExport()}
             >
-              {selectedExportIds.length > 0
-                ? t('accounts.export.confirm_action_count', { count: selectedExportIds.length })
+              {validSelectedExportIds.length > 0
+                ? t('accounts.export.confirm_action_count', { count: validSelectedExportIds.length })
                 : t('accounts.export.confirm_action')}
             </button>
           </div>
         </div>
       </Modal>
-    </Modal>
+    </>
   );
 }
