@@ -111,6 +111,29 @@ export function truncateVisual(text: string, maxUnits: number): string {
   return out;
 }
 
+/** Shrink font size down to minSize, and if still wider than maxPx, truncate cleanly to prevent G3 overflow. */
+export function fitAndTruncate(
+  text: string,
+  maxPx: number,
+  maxSize: number,
+  minSize: number,
+  weight = 700,
+  isMono = false,
+): { text: string; fs: number } {
+  const clean = String(text ?? '').trim();
+  const fs = fitFontSize(clean, maxPx, maxSize, minSize, weight, isMono);
+  if (estimateTextWidthPx(clean, fs, weight, isMono) <= maxPx) {
+    return { text: clean, fs };
+  }
+  let budget = Math.max(6, Math.floor((maxPx / Math.max(1, fs * 0.58)) * 2));
+  let out = truncateVisual(clean, budget);
+  while (budget > 6 && estimateTextWidthPx(out, fs, weight, isMono) > maxPx) {
+    budget -= 2;
+    out = truncateVisual(clean, budget);
+  }
+  return { text: out, fs };
+}
+
 const NO_LINE_START_PUNCT_RE = /^[。，、；：！？）》】」』”’.,!?:;)\]}%]$/;
 const NO_LINE_END_PUNCT_RE = /^[（【《「『(“‘\[{]$/;
 const CJK_PHRASE_RE =
