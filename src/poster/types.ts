@@ -16,6 +16,8 @@ export interface PosterRenderOptions {
   hideProgressDots?: boolean;
   /** Hide all API-equivalent dollar figures across annual posters, replacing them with reuse/hit-rate metrics. */
   hideEquivalentCost?: boolean;
+  /** Disable subtle raster film-grain overlay when generating multi-page vector PDF exports. */
+  forPdf?: boolean;
 }
 
 export interface PosterRenderResult {
@@ -80,7 +82,6 @@ export interface AnnualSlideRenderContext {
   height: number;
   padX: number;
   innerW: number;
-  is34: boolean;
   isEn: boolean;
   hideCost: boolean;
   atm: SlideAtmosphere;

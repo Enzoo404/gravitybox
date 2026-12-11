@@ -44,8 +44,6 @@ export interface AnnualReportGalleryProps {
   t: (key: string, params?: Record<string, string | number>) => string;
   standalone?: boolean;
   dismissSubmenuRef?: { current: (() => boolean) | null };
-  /** Called when user toggles 9:16 / 3:4 aspect so host modal can adapt width smoothly. */
-  onAspectChange?: (aspect: '9:16' | '3:4') => void;
   onClose: () => void;
 }
 
@@ -56,8 +54,6 @@ interface ModalProps {
   accountId: string;
   environmentId: string;
   scopeLabel?: string;
-  /** Called when user toggles 9:16 / 3:4 aspect so host modal can adapt width smoothly. */
-  onAspectChange?: (aspect: '9:16' | '3:4') => void;
   onClose: () => void;
 }
 
@@ -107,6 +103,51 @@ export function canReuseAnnualPreviewPage(options: {
   );
 }
 
+/**
+ * Safe inline SVG renderer for the interactive annual poster stage so CSS reveal animations
+ * (.gb-anim-* and .gb-totem-orbit) work identically to macOS WKWebView while stripping any
+ * untrusted script/event-handler nodes under strict CSP.
+ */
+function SafeInlinePosterSvg({ svg, className }: { svg: string; className?: string }) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    host.replaceChildren();
+    if (!svg.trim()) return;
+    try {
+      const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml');
+      const root = parsed.documentElement;
+      if (!root || root.tagName.toLowerCase() !== 'svg') return;
+      root.querySelectorAll('script, foreignObject').forEach((node) => node.remove());
+      const walker = parsed.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+      let el = walker.currentNode as Element | null;
+      while (el) {
+        for (const attr of Array.from(el.attributes)) {
+          const name = attr.name.toLowerCase();
+          if (name.startsWith('on') || (name === 'href' && /^\s*javascript:/i.test(attr.value))) {
+            el.removeAttribute(attr.name);
+          }
+        }
+        el = walker.nextNode() as Element | null;
+      }
+      const imported = document.importNode(root, true);
+      imported.style.width = '100%';
+      imported.style.height = '100%';
+      imported.style.display = 'block';
+      host.appendChild(imported);
+    } catch {
+      // Fallback safely leaves host empty on malformed SVG
+    }
+    return () => {
+      host.replaceChildren();
+    };
+  }, [svg]);
+
+  return <div ref={hostRef} className={className} style={{ width: '100%', height: '100%' }} />;
+}
+
 export function AnnualReportGallery({
   active,
   initialYear,
@@ -119,7 +160,6 @@ export function AnnualReportGallery({
   t,
   standalone = false,
   dismissSubmenuRef,
-  onAspectChange,
   onClose,
 }: AnnualReportGalleryProps) {
   const [discoveredYears, setDiscoveredYears] = useState<number[]>(availableYears);
@@ -157,7 +197,6 @@ export function AnnualReportGallery({
 
   const [posterTheme, setPosterTheme] = useState<'dark' | 'light'>(isDark ? 'dark' : 'light');
   const [posterLocale, setPosterLocale] = useState<'zh-Hans' | 'en'>(locale);
-  const [posterAspect, setPosterAspect] = useState<'9:16' | '3:4'>('9:16');
   const [hideEquivalentCost, setHideEquivalentCost] = useState(false);
   const [appliedNickname, setAppliedNickname] = useState('');
   const [nicknameDraft, setNicknameDraft] = useState('');
@@ -275,11 +314,7 @@ export function AnnualReportGallery({
 
   const scopeBaseSignature = `${selectedYear}|${accountId}|${environmentId}`;
   const scopeSignature = `${scopeBaseSignature}|${posterLocale}`;
-  const expectedPreviewKey = `${scopeSignature}|${posterAspect}|${hideEquivalentCost ? 'nocost' : 'cost'}|${posterTheme}|${appliedNickname.trim()}|${report?.snapshot_id ?? ''}`;
-
-  useEffect(() => {
-    onAspectChange?.(posterAspect);
-  }, [posterAspect, onAspectChange]);
+  const expectedPreviewKey = `${scopeSignature}|9:16|${hideEquivalentCost ? 'nocost' : 'cost'}|${posterTheme}|${appliedNickname.trim()}|${report?.snapshot_id ?? ''}`;
 
   // Step 1: Fetch annual report metadata & slides (D7: re-fetch on posterLocale change while preserving slideIdx!)
   useEffect(() => {
@@ -361,18 +396,17 @@ export function AnnualReportGallery({
           locale: posterLocale,
           hideProgressDots: true,
           hideEquivalentCost,
-          aspect: posterAspect,
+          aspect: '9:16',
           nickname: safeNickname,
           ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
         });
         if (seq !== previewSeqRef.current) return;
         if (reply?.ok) {
-          const defaultH = posterAspect === '3:4' ? 1440 : 1920;
           const normalized = normalizePosterPages(
             reply.pages,
             reply.svg,
             reply.width ?? 1080,
-            reply.height ?? defaultH,
+            reply.height ?? 1920,
           );
           setPreviewPages(normalized);
           setPreviewReadyKey(reqPreviewKey);
@@ -397,7 +431,6 @@ export function AnnualReportGallery({
     environmentId,
     posterTheme,
     posterLocale,
-    posterAspect,
     hideEquivalentCost,
     appliedNickname,
     report?.snapshot_id,
@@ -405,14 +438,6 @@ export function AnnualReportGallery({
 
   const currentSlide = slides[slideIdx] ?? null;
   const activePreviewPage = previewPages[slideIdx] ?? null;
-  const previewDataUrls = useMemo(
-    () =>
-      previewPages.map((p) =>
-        p?.svg ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(p.svg)}` : null,
-      ),
-    [previewPages],
-  );
-  const activePreviewDataUrl = previewDataUrls[slideIdx] ?? null;
 
   const navigateToSlide = useCallback(
     (nextIdx: number) => {
@@ -455,7 +480,7 @@ export function AnnualReportGallery({
           theme: posterTheme,
           locale: posterLocale,
           hideEquivalentCost,
-          aspect: posterAspect,
+          aspect: '9:16',
           slideId: currentSlide?.id ?? 'cover',
           nickname: appliedNickname.trim() || undefined,
           ...(committedSnapshotId ? { snapshotId: committedSnapshotId } : {}),
@@ -467,7 +492,7 @@ export function AnnualReportGallery({
         page = {
           svg: reply.svg,
           width: reply.width ?? 1080,
-          height: reply.height ?? (posterAspect === '3:4' ? 1440 : 1920),
+          height: reply.height ?? 1920,
         };
       }
       await copyPosterPngToClipboard(page.svg, page.width, page.height, locale);
@@ -495,7 +520,6 @@ export function AnnualReportGallery({
     environmentId,
     posterTheme,
     posterLocale,
-    posterAspect,
     hideEquivalentCost,
     currentSlide,
     locale,
@@ -508,22 +532,29 @@ export function AnnualReportGallery({
     setExportMenuOpen(false);
     const isEn = posterLocale === 'en';
     const raw = report as unknown as Record<string, unknown>;
+    const isAllTime = raw.is_all_time === true || selectedYear === 'all_time';
+    const isRolling365 = raw.is_rolling_365 === true || selectedYear === 'rolling_365';
+    const yearNum = typeof raw.year === 'number' ? raw.year : null;
     const period = typeof raw.period_label === 'string' ? raw.period_label : selectedYear;
+    const coverageObj = (raw.coverage ?? {}) as Record<string, unknown>;
+    const activeDays = Math.max(0, Math.round(Number(coverageObj.active_days ?? 0)));
     const totals = (raw.totals ?? {}) as Record<string, unknown>;
     const totalTokens = Number(totals.total_tokens ?? 0);
-    const hitPct = Math.round(Number(totals.overall_cache_hit_pct ?? 0));
+    const hitPctRaw = Number(totals.overall_cache_hit_pct ?? 0);
     const savedUsd = Number(totals.total_cache_saved_usd ?? 0);
-    const coverage = String(totals.pricing_coverage ?? '');
+    const pricingCoverage = String(totals.pricing_coverage ?? '');
+    const modelBond = (raw.model_bond ?? {}) as Record<string, unknown>;
+    const topModel = String(modelBond.top_model_display_name ?? modelBond.top_model ?? '').trim();
     const profile = (raw.profile ?? {}) as Record<string, unknown>;
-    const archetype = typeof profile.archetype_title === 'string' ? profile.archetype_title : '';
-    const nightMoment = (raw.night_moment ?? {}) as Record<string, unknown>;
-    const nightTime = typeof nightMoment.time === 'string' ? nightMoment.time : '';
+    const archId = String(profile.archetype_id ?? '');
+    const rawArchetype = typeof profile.archetype_title === 'string' ? profile.archetype_title.trim() : '';
+    const archetype = archId !== 'calibrating' && archId !== 'uncalibrated' ? rawArchetype : '';
 
     const tokenStr =
       totalTokens >= 1_000_000_000
         ? `${(totalTokens / 1_000_000_000).toFixed(2)}B`
         : totalTokens >= 1_000_000
-          ? `${(totalTokens / 1_000_000).toFixed(1)}M`
+          ? `${(totalTokens / 1_000_000).toFixed(2)}M`
           : totalTokens >= 1_000
             ? `${(totalTokens / 1_000).toFixed(1)}K`
             : String(Math.round(totalTokens));
@@ -531,18 +562,53 @@ export function AnnualReportGallery({
       savedUsd >= 100
         ? `$${Math.round(savedUsd).toLocaleString('en-US')}`
         : `$${savedUsd.toFixed(2)}`;
-    const hasSaved = !hideEquivalentCost && coverage !== 'unpriced' && coverage !== 'empty' && savedUsd > 0;
-    const caption = isEn
-      ? `My ${period} Antigravity Replay: ${[
-          `${tokenStr} tokens`,
-          hasSaved ? `${hitPct}% cache hit (${savedStr} saved)` : `${hitPct}% cache hit`,
-          ...(nightTime ? [`late-night session at ${nightTime}`] : []),
-        ].join(', ')}${archetype ? ` · Unlocked "${archetype}"` : ''}. Generated locally with GravityBox.`
-      : `我的 ${period} Antigravity 年度回顾：${[
-          `累计吞吐 ${tokenStr} Tokens`,
-          hasSaved ? `${hitPct}% 缓存命中（等效省下 ${savedStr}）` : `${hitPct}% 缓存命中`,
-          ...(nightTime ? [`最晚调试到凌晨 ${nightTime}`] : []),
-        ].join('、')}${archetype ? `，年度原型「${archetype}」` : ''}。由 GravityBox 纯本地零上传生成。`;
+    const hasSaved = !hideEquivalentCost && pricingCoverage !== 'unpriced' && pricingCoverage !== 'empty' && savedUsd > 0;
+    const hitStr = Math.abs(hitPctRaw - Math.round(hitPctRaw)) < 0.05
+      ? `${Math.round(hitPctRaw)}%`
+      : `${hitPctRaw.toFixed(1)}%`;
+
+    let caption: string;
+    if (isEn) {
+      const lead = isAllTime
+        ? `${activeDays} active days with Antigravity (All Time)`
+        : isRolling365
+          ? `${activeDays} active days with Antigravity over the last 365 days`
+          : yearNum
+            ? `${activeDays} active days with Antigravity in ${yearNum}`
+            : `${activeDays} active days with Antigravity (${period})`;
+      const parts = [
+        `${tokenStr} tokens in motion`,
+        hasSaved ? `${savedStr} saved via prompt caching` : `${hitStr} prompt cache hit rate`,
+        ...(topModel ? [`led by ${topModel}`] : []),
+      ];
+      const personaPart = !archetype
+        ? ''
+        : isAllTime
+          ? ` My persona: ${archetype}.`
+          : yearNum
+            ? ` My ${yearNum} persona: ${archetype}.`
+            : ` My persona: ${archetype}.`;
+      caption = `${lead} — ${parts.join(', ')}.${personaPart} #GravityBox`;
+    } else {
+      const leadZh = isAllTime
+        ? `全历史和 Antigravity 并肩编码 ${activeDays} 天`
+        : isRolling365
+          ? `近 365 天和 Antigravity 并肩编码 ${activeDays} 天`
+          : yearNum
+            ? `${yearNum}年和 Antigravity 并肩编码 ${activeDays} 天`
+            : `${period}和 Antigravity 并肩编码 ${activeDays} 天`;
+      const partsZh = [
+        `${tokenStr} 算力流转`,
+        hasSaved ? `上下文缓存省下 ${savedStr}` : `缓存综合命中率 ${hitStr}`,
+        ...(topModel ? [`主力引擎 ${topModel}`] : []),
+      ];
+      const personaZh = !archetype
+        ? ''
+        : isAllTime
+          ? `——我的工程师画像是「${archetype}」`
+          : `——我的年度画像是「${archetype}」`;
+      caption = `${leadZh}，${partsZh.join('，')}${personaZh}。#GravityBox`;
+    }
 
     try {
       await navigator.clipboard.writeText(caption);
@@ -640,7 +706,8 @@ export function AnnualReportGallery({
           theme: posterTheme,
           locale: posterLocale,
           hideEquivalentCost,
-          aspect: posterAspect,
+          aspect: '9:16',
+          ...(kind === 'pdf' ? { forPdf: true } : {}),
           nickname: safeNickname,
           ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
         });
@@ -648,19 +715,17 @@ export function AnnualReportGallery({
           showFloatingToast(reply?.error || t('usage_log.export.failed', { error: 'SVG failed' }), true, 3200);
           return;
         }
-        const defaultH = posterAspect === '3:4' ? 1440 : 1920;
-        const pages = normalizePosterPages(reply.pages, reply.svg, reply.width ?? 1080, reply.height ?? defaultH);
+        const pages = normalizePosterPages(reply.pages, reply.svg, reply.width ?? 1080, reply.height ?? 1920);
         if (pages.length === 0) {
           showFloatingToast(t('usage_log.export.failed', { error: 'Empty pages' }), true, 3200);
           return;
         }
         if (kind === 'batch') {
           const yearSlug = selectedYear.replace(/_/g, '-');
-          const aspectSuffix = posterAspect === '3:4' ? '-3x4' : '';
           const res = await exportPosterPngBatch({
             pages: pages.map((p, idx) => ({
               ...p,
-              fileName: `gravitybox-replay-${yearSlug}-${String(idx + 1).padStart(2, '0')}-${slides[idx]?.id ?? `page-${idx + 1}`}${aspectSuffix}.png`,
+              fileName: `gravitybox-replay-${yearSlug}-${String(idx + 1).padStart(2, '0')}-${slides[idx]?.id ?? `page-${idx + 1}`}.png`,
             })),
             dialogTitle: t('annual_report.ui.export_all_dir_prompt'),
             locale,
@@ -704,7 +769,7 @@ export function AnnualReportGallery({
         theme: posterTheme,
         locale: posterLocale,
         hideEquivalentCost,
-        aspect: kind === 'slide' ? posterAspect : '9:16',
+        aspect: '9:16',
         nickname: safeNickname,
         ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
       };
@@ -934,40 +999,6 @@ export function AnnualReportGallery({
 
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                    {t('annual_report.ui.poster_aspect_label')}
-                  </span>
-                  <div className="gb-segmented" role="group" data-testid="annual-poster-aspect-segment">
-                    <button
-                      type="button"
-                      data-testid="annual-aspect-9-16"
-                      className={`gb-segmented-btn${posterAspect === '9:16' ? ' active' : ''}`}
-                      style={{ height: 22, padding: '0 9px', fontSize: 11.5 }}
-                      onClick={() => {
-                        if (posterAspect !== '9:16') {
-                          setPosterAspect('9:16');
-                        }
-                      }}
-                    >
-                      {t('annual_report.ui.aspect_9_16')}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="annual-aspect-3-4"
-                      className={`gb-segmented-btn${posterAspect === '3:4' ? ' active' : ''}`}
-                      style={{ height: 22, padding: '0 9px', fontSize: 11.5 }}
-                      onClick={() => {
-                        if (posterAspect !== '3:4') {
-                          setPosterAspect('3:4');
-                        }
-                      }}
-                    >
-                      {t('annual_report.ui.aspect_3_4')}
-                    </button>
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
                     {t('annual_report.ui.hide_equivalent_cost')}
                   </span>
                   <button
@@ -1171,7 +1202,7 @@ export function AnnualReportGallery({
         </div>
       </div>
 
-      {/* 8-Segment Spoiler-Free Story Progress Bar */}
+      {/* 6-Segment Spoiler-Free Story Progress Bar */}
       {hasData && (
         <div
           style={{
@@ -1338,7 +1369,7 @@ export function AnnualReportGallery({
               data-testid="annual-poster-stage"
               data-slide-index={slideIdx}
               data-slide-total={totalSlides}
-              data-poster-aspect={posterAspect}
+              data-poster-aspect="9:16"
               role="region"
               aria-live="polite"
               aria-label={
@@ -1376,7 +1407,7 @@ export function AnnualReportGallery({
                 height: '100%',
                 maxHeight: '100%',
                 maxWidth: 'calc(100% - 84px)',
-                aspectRatio: posterAspect === '3:4' ? '3 / 4' : '9 / 16',
+                aspectRatio: '9 / 16',
                 borderRadius: 14,
                 overflow: 'hidden',
                 border: '0.75px solid var(--border-strong)',
@@ -1389,33 +1420,42 @@ export function AnnualReportGallery({
                 flexShrink: 1,
               }}
             >
-              {loadingReport || (loadingPreview && !activePreviewDataUrl) ? (
+              {loadingReport || (loadingPreview && !activePreviewPage?.svg) ? (
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: 16, textAlign: 'center' }}>
                   <RotateCw size={18} className="gb-spin" style={{ color: 'var(--blue-text)' }} />
                   <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
                     {loadingReport ? t('insights.ui.loading') : t('annual_report.ui.rendering_preview')}
                   </span>
                 </div>
-              ) : activePreviewDataUrl ? (
+              ) : activePreviewPage?.svg ? (
                 <>
-                  <img
-                    key={`${slideIdx}-${posterTheme}-${posterLocale}-${posterAspect}-${hideEquivalentCost}`}
-                    src={activePreviewDataUrl}
-                    alt={t('annual_report.ui.slide_alt', {
+                  <div
+                    className="gb-stage-animated"
+                    aria-label={t('annual_report.ui.slide_alt', {
                       index: String(slideIdx + 1),
                       title: currentSlide?.title || '',
                     })}
                     style={{
                       width: '100%',
                       height: '100%',
-                      display: 'block',
-                      objectFit: 'contain',
+                      position: 'relative',
                       opacity: loadingPreview ? 0.55 : 1,
-                      transform: prefersReducedMotion || slideDir === 0 ? 'none' : 'translate3d(0,0,0)',
-                      transition: prefersReducedMotion ? 'opacity 120ms ease' : 'opacity 220ms ease, transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
                       pointerEvents: 'none',
                     }}
-                  />
+                  >
+                    <section
+                      key={`${slideIdx}-${posterTheme}-${posterLocale}-${hideEquivalentCost}-${appliedNickname}`}
+                      className="slide active"
+                      style={{
+                        width: '100%',
+                        height: '100%',
+                        transform: prefersReducedMotion || slideDir === 0 ? 'none' : 'translate3d(0,0,0)',
+                        transition: prefersReducedMotion ? 'opacity 120ms ease' : 'opacity 220ms ease, transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
+                      }}
+                    >
+                      <SafeInlinePosterSvg svg={activePreviewPage.svg} />
+                    </section>
+                  </div>
                   {loadingPreview && (
                     <div
                       style={{
@@ -1530,7 +1570,7 @@ export function AnnualReportGallery({
 }
 
 /**
- * Fallback narrow 3:4 vertical gallery modal used when running outside the Tauri multi-window desktop runtime
+ * Fallback narrow 9:16 vertical gallery modal used when running outside the Tauri multi-window desktop runtime
  * (e.g. browser preview / Playwright UI smoke checks). Desktop runtime opens the standalone `annual` window.
  */
 export function AnnualReportModal({
@@ -1543,7 +1583,6 @@ export function AnnualReportModal({
   onClose,
 }: ModalProps) {
   const { t, locale, isDark } = useAppShell();
-  const [modalAspect, setModalAspect] = useState<'9:16' | '3:4'>('9:16');
   const dismissSubmenuRef = useRef<(() => boolean) | null>(null);
   const handleModalClose = useCallback(() => {
     if (dismissSubmenuRef.current?.()) {
@@ -1557,7 +1596,7 @@ export function AnnualReportModal({
     <Modal
       open={open}
       onClose={handleModalClose}
-      maxWidth={modalAspect === '3:4' ? 496 : 436}
+      maxWidth={436}
       ariaLabelledBy="gb-annual-report-title"
     >
       <span id="gb-annual-report-title" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
@@ -1576,7 +1615,6 @@ export function AnnualReportModal({
           t={t}
           standalone={false}
           dismissSubmenuRef={dismissSubmenuRef}
-          onAspectChange={setModalAspect}
           onClose={onClose}
         />
       </div>

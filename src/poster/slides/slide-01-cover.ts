@@ -1,5 +1,7 @@
 import {
+  formatHumanDate,
   formatHumanDateRange,
+  formatHumanMonth,
   type AnnualReport,
 } from '../../annual-report.js';
 import type { AnnualSlideRenderContext } from '../types.js';
@@ -16,13 +18,14 @@ import {
   formatCompactTokens,
   formatDurationHuman,
   resolveAnnualSpanTone,
+  wrapVisualLines,
 } from '../text-layout.js';
 import { renderGlassRect, renderOdometer } from '../primitives.js';
 
 export function renderSlide01Cover(annual: AnnualReport, ctx: AnnualSlideRenderContext): string {
-  const { width, padX, innerW, is34, isEn, atm, uid, extraDefs } = ctx;
+  const { width, padX, innerW, isEn, atm, uid, extraDefs } = ctx;
   const coverSlide = annual.slides.find(s => s.id === 'cover');
-  const eyebrowY = is34 ? 116 : 144;
+  const eyebrowY = 144;
   const spanTone = resolveAnnualSpanTone(annual);
 
   // Dynamic YoY badge (e.g. "4.0×" when >= 1.2x, or "+35%" when positive delta)
@@ -38,8 +41,10 @@ export function renderSlide01Cover(annual: AnnualReport, ctx: AnnualSlideRenderC
   }
 
   const eyebrow = annual.has_data
-    ? (coverSlide?.eyebrow
-        || (isEn ? `${annual.period_label.toUpperCase()} OPENING` : `${annual.period_label} 年度序幕`))
+    ? (annual.is_all_time
+        ? (isEn ? 'ALL-TIME CHRONICLE' : '全历史算力档案')
+        : (coverSlide?.eyebrow
+            || (isEn ? `${annual.period_label.toUpperCase()} OPENING` : `${annual.period_label} 年度序幕`)))
     : (isEn ? `${annual.period_label.toUpperCase()} REPLAY` : `${annual.period_label} 年度序幕`);
 
   let title: string;
@@ -57,26 +62,62 @@ export function renderSlide01Cover(annual: AnnualReport, ctx: AnnualSlideRenderC
       : `与代码共赴的 ${annual.coverage.active_days} 天`;
   }
 
-  const subtitle = coverSlide?.caption
-    || (isEn
+  // Pure temporal origin subtitle (zero duplication of mid-page ledger numbers)
+  let subtitle: string;
+  if (!annual.has_data) {
+    subtitle = isEn
+      ? 'Every question, refactor, and breakthrough will leave a clear mark here'
+      : '每一次提问与推演，都将在这里留下清晰的算力回响';
+  } else if (annual.is_all_time) {
+    const firstMonth = annual.coverage.start_date
+      ? formatHumanMonth(annual.coverage.start_date, annual.locale, true)
+      : null;
+    subtitle = firstMonth
+      ? (isEn
+          ? `Since ${firstMonth}, tracing every breakthrough across your full coding arc`
+          : `自 ${firstMonth} 初次相遇起，记录每一次并肩推演的轨迹`)
+      : (isEn
+          ? 'Every prompt and breakthrough, traced across your full coding arc'
+          : '跨越完整开发轨迹，把灵感一行行写进现实');
+  } else if (annual.is_rolling_365) {
+    subtitle = isEn
+      ? '365 days of focused building alongside your always-on coding partner'
+      : '过去 365 天里，你的代码库多了一位全天候搭档';
+  } else if (annual.coverage.is_partial_coverage && annual.coverage.start_date) {
+    const startMon = formatHumanMonth(annual.coverage.start_date, annual.locale, false);
+    subtitle = isEn
+      ? `Since ${startMon}, your codebase gained an always-on engineering partner`
+      : `从 ${startMon} 起，你的代码库多了一位全天候搭档`;
+  } else if (annual.coverage.start_date) {
+    const startDay = formatHumanDate(annual.coverage.start_date, annual.locale, false);
+    subtitle = isEn
+      ? `Since your first exchange on ${startDay}, an always-on partner joined your repo`
+      : `从 ${startDay} 第一场对话起，你的代码库多了一位全天候搭档`;
+  } else {
+    subtitle = isEn
       ? 'Every question, refactor, and breakthrough left a clear mark'
-      : '每一次提问与推演，都留下了清晰的算力回响');
+      : '每一次提问与推演，都留下了清晰的算力回响';
+  }
 
   const header = [
+    `<g class="gb-anim-rise">`,
     `<text x="${padX}" y="${eyebrowY}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="20" font-weight="700" letter-spacing="${isEn ? '2.2' : '1.0'}" fill="${atm.accent}">${escapeXml(eyebrow)}</text>`,
-    `<text x="${padX}" y="${eyebrowY + (is34 ? 64 : 74)}" font-family="${SANS_FONT}" font-size="${fitFontSize(title, innerW, is34 ? 58 : 66, 40, 900)}" font-weight="900" letter-spacing="-1.2" fill="${atm.textPrimary}">${escapeXml(title)}</text>`,
-    `<text x="${padX}" y="${eyebrowY + (is34 ? 114 : 132)}" font-family="${SANS_FONT}" font-size="${fitFontSize(subtitle, innerW, is34 ? 26 : 32, 19, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(subtitle)}</text>`,
+    `<text x="${padX}" y="${eyebrowY + 74}" font-family="${SANS_FONT}" font-size="${fitFontSize(title, innerW, 66, 40, 900)}" font-weight="900" letter-spacing="${isEn ? '-1.2' : '-0.9'}" fill="${atm.textPrimary}">${escapeXml(title)}</text>`,
+    `<text x="${padX}" y="${eyebrowY + 132}" font-family="${SANS_FONT}" font-size="${fitFontSize(subtitle, innerW, 30, 19, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(subtitle)}</text>`,
+    `</g>`,
   ].join('');
 
-  const odoTop = is34 ? 286 : 350;
-  const odoLabel = isEn ? 'TOTAL COMPUTE ODOMETER' : '年度总算力里程表';
+  const odoTop = 354;
+  const odoLabel = isEn
+    ? (annual.is_all_time ? 'ALL-TIME COMPUTE ODOMETER' : 'TOTAL COMPUTE ODOMETER')
+    : (annual.is_all_time ? '全历史总算力里程表' : '年度总算力里程表');
   const yoyPill = yoyBadge && yoy
     ? (() => {
         const txt = isEn
           ? `${yoyBadge} vs ${yoy.prev_year}`
           : yoyBadge.endsWith('×')
-            ? `较 ${yoy.prev_year} 跃升 ${yoyBadge}`
-            : `较 ${yoy.prev_year} ${yoyBadge}`;
+            ? `较 ${yoy.prev_year}年跃升 ${yoyBadge}`
+            : `较 ${yoy.prev_year}年 ${yoyBadge}`;
         const pw = Math.ceil(estimateTextWidthPx(txt, 17.5, 700, isEn) + 34);
         const bg = atm.isDark ? 'rgba(52,211,153,0.18)' : 'rgba(5,150,105,0.12)';
         const fg = atm.isDark ? '#34D399' : '#047857';
@@ -84,11 +125,11 @@ export function renderSlide01Cover(annual: AnnualReport, ctx: AnnualSlideRenderC
       })()
     : '';
 
-  const odoH = is34 ? 182 : 212;
+  const odoH = 216;
   const odoValue = annual.has_data ? formatCompactTokens(annual.totals.total_tokens) : '0';
-  const odo = renderOdometer(odoValue, padX, odoTop + (is34 ? 36 : 50), innerW, odoH, atm, uid);
+  const odo = renderOdometer(odoValue, padX, odoTop + 50, innerW, odoH, atm, uid);
   extraDefs.push(odo.defs);
-  const odoSubY = odoTop + (is34 ? 36 : 50) + odoH + (is34 ? 38 : 48);
+  const odoSubY = odoTop + 50 + odoH + 48;
 
   const coveredDays = Math.max(1, annual.coverage.covered_days || annual.coverage.active_days || 1);
   const activePct = annual.has_data
@@ -113,14 +154,14 @@ export function renderSlide01Cover(annual: AnnualReport, ctx: AnnualSlideRenderC
   const spanLine = annual.has_data ? `${humanRange}  ·  ${activePhrase}` : activePhrase;
 
   // Open Frameless 3-Column Hairline Ledger
-  const stripY = is34 ? 662 : 842;
-  const stripH = is34 ? 214 : 268;
+  const stripY = 842;
+  const stripH = 264;
   const stripMid = stripY + Math.round(stripH * 0.50);
   const colW = innerW / 3;
   const colsData: Array<[string, string, string]> = [
     [
       annual.has_data ? String(annual.coverage.active_days) : '—',
-      isEn ? 'Active Days' : '活跃开发日',
+      isEn ? 'Active Days' : '活跃开发天',
       atm.textPrimary,
     ],
     [
@@ -144,21 +185,23 @@ export function renderSlide01Cover(annual: AnnualReport, ctx: AnnualSlideRenderC
           : '';
       return [
         sep,
-        `<text x="${cx.toFixed(1)}" y="${stripMid - 18}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(v, colW - 28, is34 ? 54 : 66, 34, 900)}" font-weight="900" letter-spacing="-1.6" fill="${c}">${escapeXml(v)}</text>`,
-        `<text x="${cx.toFixed(1)}" y="${stripMid + (is34 ? 38 : 46)}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="${is34 ? 19 : 21}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(l)}</text>`,
+        `<text x="${cx.toFixed(1)}" y="${stripMid - 18}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(v, colW - 28, 66, 36, 900)}" font-weight="900" letter-spacing="-1.6" fill="${c}">${escapeXml(v)}</text>`,
+        `<text x="${cx.toFixed(1)}" y="${stripMid + 46}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="21" font-weight="600" fill="${atm.textSecondary}">${escapeXml(l)}</text>`,
       ].join('');
     })
     .join('');
 
   const openStrip = [
+    `<g class="gb-anim-rise">`,
     `<line x1="${padX}" y1="${stripY}" x2="${padX + innerW}" y2="${stripY}" stroke="${atm.borderStrong}" stroke-width="1.1" />`,
     cols,
     `<line x1="${padX}" y1="${stripY + stripH}" x2="${padX + innerW}" y2="${stripY + stripH}" stroke="${atm.borderStrong}" stroke-width="1.1" />`,
+    `</g>`,
   ].join('');
 
-  // Twin Physical Scale Instruments (honest, grounded, zero inflated book analogies)
-  const twinY = is34 ? 928 : 1188;
-  const twinH = is34 ? 226 : 272;
+  // Twin Physical Scale Instruments
+  const twinY = 1178;
+  const twinH = 272;
   const tGap = 22;
   const halfW = (innerW - tGap) / 2;
   const streamingSec = annual.totals.total_streaming_seconds || 0;
@@ -180,7 +223,7 @@ export function renderSlide01Cover(annual: AnnualReport, ctx: AnnualSlideRenderC
           : `沉淀于 ${totalSessions.toLocaleString('en-US')} 场专注会话`)
       : (isEn
           ? `Across ${annual.coverage.active_days} active coding days`
-          : `分布于 ${annual.coverage.active_days} 个活跃开发日`);
+          : `分布于 ${annual.coverage.active_days} 个活跃开发天`);
 
   const twins = [
     {
@@ -200,31 +243,48 @@ export function renderSlide01Cover(annual: AnnualReport, ctx: AnnualSlideRenderC
   ]
     .map((t, idx) =>
       [
+        `<g class="gb-anim-rise" style="--i:${idx}">`,
         renderGlassRect(t.x, twinY, halfW, twinH, 28, atm, uid, { alt: idx === 1 && atm.isDark, strong: true }),
-        `<text x="${(t.x + 32).toFixed(1)}" y="${twinY + (is34 ? 46 : 54)}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="17.5" font-weight="700" letter-spacing="${isEn ? '1.4' : '0.8'}" fill="${t.acc}">${escapeXml(t.ey)}</text>`,
-        `<text x="${(t.x + 32).toFixed(1)}" y="${twinY + Math.round(twinH * 0.53)}" dominant-baseline="central" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(t.val, halfW - 64, is34 ? 48 : 58, 34, 900)}" font-weight="900" letter-spacing="-1.4" fill="${atm.textPrimary}">${escapeXml(t.val)}</text>`,
-        `<text x="${(t.x + 32).toFixed(1)}" y="${twinY + twinH - (is34 ? 30 : 38)}" font-family="${SANS_FONT}" font-size="${fitFontSize(t.sub, halfW - 64, 18.5, 14, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(t.sub)}</text>`,
+        `<text x="${(t.x + 32).toFixed(1)}" y="${twinY + 54}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="18" font-weight="700" letter-spacing="${isEn ? '1.6' : '0.8'}" fill="${t.acc}">${escapeXml(t.ey)}</text>`,
+        `<text x="${(t.x + 32).toFixed(1)}" y="${twinY + Math.round(twinH * 0.53)}" dominant-baseline="central" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(t.val, halfW - 64, 58, 34, 900)}" font-weight="900" letter-spacing="-1.4" fill="${atm.textPrimary}">${escapeXml(t.val)}</text>`,
+        `<text x="${(t.x + 32).toFixed(1)}" y="${twinY + twinH - 36}" font-family="${SANS_FONT}" font-size="${fitFontSize(t.sub, halfW - 64, 18.5, 16, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(t.sub)}</text>`,
+        `</g>`,
       ].join(''),
     )
     .join('');
 
-  // Closing Editorial Epigraph
-  const epiY = is34 ? 1272 : 1656;
+  // Elevated Editorial Serif Epigraph (fills bottom gracefully with high-contrast serif warmth)
   const epigraph = !annual.has_data
     ? (isEn ? '“Your next breakthrough begins with the very first prompt.”' : '「下一段年度编码轨迹，从下一次提问启程。」')
-    : isEn
-      ? `“${annual.coverage.active_days} days of turning complex ideas into working code.”`
-      : `「${annual.coverage.active_days} 个并肩编码的日夜，把灵感一行行写进现实。」`;
+    : annual.is_all_time
+      ? (isEn
+          ? `“${annual.coverage.active_days} days of turning complex ideas into enduring software.”`
+          : `「${annual.coverage.active_days} 天并肩编码的日夜，把灵感一行行沉淀为现实。」`)
+      : isEn
+        ? `“${annual.coverage.active_days} days of turning complex ideas into working code.”`
+        : `「${annual.coverage.active_days} 天并肩编码的日夜，把灵感一行行写进现实。」`;
+  const epiLines = wrapVisualLines(epigraph, isEn ? 58 : 54, 2);
+  const epiStartY = epiLines.length > 1 ? 1618 : 1644;
+  const epiColor = atm.isDark ? atm.textSecondary : '#334155';
+  const epiSvg = [
+    `<g class="gb-anim-fade">`,
+    `<line x1="${width / 2 - 44}" y1="${epiStartY - 46}" x2="${width / 2 + 44}" y2="${epiStartY - 46}" stroke="${atm.accent}" stroke-width="2" stroke-opacity="0.45" stroke-linecap="round" />`,
+    ...epiLines.map(
+      (ln, idx) =>
+        `<text x="${width / 2}" y="${epiStartY + idx * 39}" text-anchor="middle" font-family="${SERIF_FONT}" font-size="${fitFontSize(ln, innerW - 24, 27, 20, 500)}" font-weight="500" fill="${epiColor}" opacity="${atm.isDark ? '0.92' : '0.95'}">${escapeXml(ln)}</text>`,
+    ),
+    `</g>`,
+  ].join('');
 
   return [
     header,
-    `<text x="${padX}" y="${odoTop}" dominant-baseline="central" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="18.5" font-weight="700" letter-spacing="${isEn ? '1.8' : '0.8'}" fill="${atm.textMuted}">${escapeXml(odoLabel)}</text>`,
+    `<text class="gb-anim-fade" x="${padX}" y="${odoTop}" dominant-baseline="central" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="18.5" font-weight="700" letter-spacing="${isEn ? '1.8' : '0.8'}" fill="${atm.textMuted}">${escapeXml(odoLabel)}</text>`,
     yoyPill,
     odo.body,
-    `<text x="${width / 2}" y="${odoSubY}" text-anchor="middle" font-family="${MONO_FONT}" font-size="15.5" font-weight="700" letter-spacing="3.6" fill="${atm.textMuted}">TOTAL TOKENS PROCESSED</text>`,
-    `<text x="${width / 2}" y="${odoSubY + (is34 ? 38 : 46)}" text-anchor="middle" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(spanLine, innerW, 19.5, 15, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(spanLine)}</text>`,
+    `<text class="gb-anim-fade" x="${width / 2}" y="${odoSubY}" text-anchor="middle" font-family="${MONO_FONT}" font-size="16" font-weight="700" letter-spacing="3.4" fill="${atm.textMuted}">TOTAL TOKENS PROCESSED</text>`,
+    `<text class="gb-anim-fade" x="${width / 2}" y="${odoSubY + 46}" text-anchor="middle" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(spanLine, innerW, 20, 16, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(spanLine)}</text>`,
     openStrip,
     twins,
-    `<text x="${width / 2}" y="${epiY}" text-anchor="middle" font-family="${SERIF_FONT}" font-size="${fitFontSize(epigraph, innerW, is34 ? 22 : 25, 17, 500)}" font-weight="500" fill="${atm.textSecondary}" opacity="0.86">${escapeXml(epigraph)}</text>`,
+    epiSvg,
   ].join('');
 }

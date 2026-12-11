@@ -1482,11 +1482,12 @@ final class InsightsPage: NSObject {
     /// 复用「用量」页同款「环境 · 账号」合并作用域胶囊：位于标题与时间分段之间。
     let scopeButton = UsageCustomTriggerButton()
     private let accountPopup = DesignPopUpButton(frame: .zero, pullsDown: false)
-    private let envPopup = DesignPopUpButton(frame: .zero, pullsDown: false)
+    private let environmentPill = EnvironmentContextPill(style: .headerPill, compact: false, minWidth: 68, maxWidth: 180, height: 26)
     private var annualButton: DesignButton!
     private var refreshButton: InlineRefreshButton!
     private let seasonalReportYear: Int
     private var hasRemoteEnvironment = false
+    private var environmentPillItems: [EnvironmentContextPill.Item] = []
 
     private var yearEndCardView: InsightYearEndCardView!
     private var yearEndDismissed = false
@@ -1524,7 +1525,11 @@ final class InsightsPage: NSObject {
         self.app = app
         self.selectedRangeIndex = max(0, min(Self.ranges.count - 1, app.insightsSelectedRangeIndex))
         self.selectedAccountId = app.insightsSelectedAccount.isEmpty ? "all" : app.insightsSelectedAccount
-        self.selectedEnvironmentId = app.insightsSelectedEnvironment.isEmpty ? "all" : app.insightsSelectedEnvironment
+        let savedEnv = app.insightsSelectedEnvironment.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.selectedEnvironmentId = (savedEnv.isEmpty || savedEnv == "ssh") ? "all" : savedEnv
+        if savedEnv == "ssh" {
+            app.insightsSelectedEnvironment = "all"
+        }
 
         let cal = Calendar.current
         let now = Date()
@@ -1575,9 +1580,16 @@ final class InsightsPage: NSObject {
         accountPopup.action = #selector(accountChanged)
         rebuildAccountPopup()
 
-        envPopup.target = self
-        envPopup.action = #selector(environmentChanged)
-        envPopup.isHidden = true
+        environmentPill.onSelectScope = { [weak self] scope in
+            guard let self else { return }
+            let nextId = scope.rawEnvironmentId
+            guard nextId != self.selectedEnvironmentId else { return }
+            self.selectedEnvironmentId = nextId
+            self.app.insightsSelectedEnvironment = nextId
+            self.syncScopeButton()
+            self.fetch(force: false)
+        }
+        rebuildEnvironmentPill(breakdown: nil, hasSshFlag: false)
         syncScopeButton()
 
         let annualTitle = isSeasonalWindow(now: now)
@@ -1916,12 +1928,13 @@ final class InsightsPage: NSObject {
         if resolvedEnv != "all" {
             if resolvedEnv == "local" {
                 parts.append(L10n.t("ssh.scope.local", fallback: "本机"))
-            } else if resolvedEnv == "ssh" {
-                parts.append(L10n.t("insights.ui.env.ssh_only", fallback: "仅 SSH 远端"))
-            } else if let item = envPopup.itemArray.first(where: { ($0.representedObject as? String) == resolvedEnv }), !item.title.isEmpty {
-                parts.append(item.title)
-            } else if resolvedEnv == selectedEnvironmentId, let selectedTitle = envPopup.selectedItem?.title, !selectedTitle.isEmpty {
-                parts.append(selectedTitle)
+            } else if let item = environmentPillItems.first(where: { $0.id == resolvedEnv }) {
+                let clean = SshEnvironmentResolver.cleanHostLabel(item.hostLabel)
+                parts.append(clean.isEmpty ? item.hostLabel : clean)
+            } else if resolvedEnv == selectedEnvironmentId {
+                parts.append(UsagePage.scopeEnvironmentShortLabel(environmentPill.displayTitle))
+            } else {
+                parts.append(UsagePage.scopeEnvironmentShortLabel(resolvedEnv))
             }
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -1936,13 +1949,6 @@ final class InsightsPage: NSObject {
     @objc private func accountChanged() {
         selectedAccountId = (accountPopup.selectedItem?.representedObject as? String) ?? "all"
         app.insightsSelectedAccount = selectedAccountId
-        syncScopeButton()
-        fetch(force: false)
-    }
-
-    @objc private func environmentChanged() {
-        selectedEnvironmentId = (envPopup.selectedItem?.representedObject as? String) ?? "all"
-        app.insightsSelectedEnvironment = selectedEnvironmentId
         syncScopeButton()
         fetch(force: false)
     }
@@ -2093,52 +2099,23 @@ final class InsightsPage: NSObject {
             }
         }
 
-        // Merge report.available_accounts with cachedAccounts to avoid filter source drift
-        var mergedAccounts: [[String: Any]] = []
-        var seenAccIds = Set<String>()
-        if let reportAccounts = report["available_accounts"] as? [[String: Any]] {
-            for acc in reportAccounts {
-                let id = (acc["id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !id.isEmpty && id != "all" && seenAccIds.insert(id).inserted {
-                    mergedAccounts.append(acc)
-                }
-            }
-        }
-        for acc in app.cachedAccounts {
-            let id = (acc["id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !id.isEmpty && id != "all" && seenAccIds.insert(id).inserted {
-                mergedAccounts.append(acc)
-            }
-        }
-        availableAccounts = mergedAccounts
+        app.syncUsageEnvironmentsFromReport(report)
+        availableAccounts = UsageFilterSupport.extractAvailableAccounts(from: report)
         rebuildAccountPopup()
 
-        // Merge report.available_environments with canonicalRemoteHosts
         let filters = report["filters"] as? [String: Any]
         let hasSshFlag = (filters?["has_ssh_data"] as? Bool) == true
-        var mergedEnvs: [[String: Any]] = []
-        var seenEnvIds = Set<String>()
-        if let reportEnvs = report["available_environments"] as? [[String: Any]] {
-            for env in reportEnvs {
-                let id = (env["id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !id.isEmpty && seenEnvIds.insert(id).inserted {
-                    mergedEnvs.append(env)
-                }
-            }
-        }
-        for host in app.canonicalRemoteHosts() {
-            let id = host.environmentId.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !id.isEmpty && seenEnvIds.insert(id).inserted {
-                mergedEnvs.append(["id": id, "kind": "ssh", "label": host.hostLabel])
-            }
-        }
-        availableEnvironments = mergedEnvs
-        let hasRemoteEnv = hasSshFlag || mergedEnvs.contains { ($0["kind"] as? String) == "ssh" }
-        rebuildEnvironmentPopup(hasSsh: hasRemoteEnv)
+        availableEnvironments = UsageFilterSupport.extractAvailableEnvironments(from: report)
+        let breakdown = UsageFilterSupport.extractEnvironmentBreakdown(from: report)
+        rebuildEnvironmentPill(breakdown: breakdown, hasSshFlag: hasSshFlag)
     }
 
     func refreshPrivacyMaskState() {
         rebuildAccountPopup()
+        let breakdown = latestReport.flatMap { UsageFilterSupport.extractEnvironmentBreakdown(from: $0) }
+        let filters = latestReport?["filters"] as? [String: Any]
+        let hasSshFlag = (filters?["has_ssh_data"] as? Bool) == true
+        rebuildEnvironmentPill(breakdown: breakdown, hasSshFlag: hasSshFlag)
     }
 
     private func scopeAccountTitles() -> (selected: String?, others: [String]) {
@@ -2152,26 +2129,14 @@ final class InsightsPage: NSObject {
     }
 
     private func currentEnvironmentShortLabel() -> String {
-        if selectedEnvironmentId == "all" {
-            return L10n.t("ssh.scope.all", fallback: "全部")
-        }
-        if selectedEnvironmentId == "local" {
-            return L10n.t("ssh.scope.local", fallback: "本机")
-        }
-        if selectedEnvironmentId == "ssh" {
-            return L10n.t("insights.ui.env.ssh_only", fallback: "仅 SSH 远端")
-        }
-        if let item = envPopup.itemArray.first(where: { ($0.representedObject as? String) == selectedEnvironmentId }) {
-            return UsagePage.scopeEnvironmentShortLabel(item.title)
-        }
-        return UsagePage.scopeEnvironmentShortLabel(selectedEnvironmentId)
+        UsagePage.scopeEnvironmentShortLabel(environmentPill.displayTitle)
     }
 
     private func syncScopeButton() {
-        let envVisible = hasRemoteEnvironment
+        let envVisible = hasRemoteEnvironment && !environmentPill.isHidden
         let realAccountCount = (accountPopup.menu?.items ?? []).filter { item in
             guard let id = item.representedObject as? String else { return false }
-            return !id.isEmpty && id != "all"
+            return !id.isEmpty && id != "all" && id != "unattributed"
         }.count
         let accountVisible = realAccountCount > 1 || selectedAccountId != "all"
         scopeButton.isHidden = !(envVisible || accountVisible)
@@ -2179,7 +2144,7 @@ final class InsightsPage: NSObject {
         let titles = scopeAccountTitles()
         let accountShort: String? = (selectedAccountId == "all") ? nil
             : titles.selected.map { UsagePage.scopeAccountShortLabel($0, others: titles.others) }
-        let envActive = envVisible && selectedEnvironmentId != "all"
+        let envActive = envVisible && !EnvironmentScope(rawEnvironmentId: selectedEnvironmentId).isAll
         let nextTitle: String
         if envVisible {
             scopeButton.iconName = "square.3.layers.3d"
@@ -2198,10 +2163,10 @@ final class InsightsPage: NSObject {
     func buildScopeMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let envVisible = hasRemoteEnvironment
+        let envVisible = hasRemoteEnvironment && !environmentPill.isHidden
         let realAccountCount = (accountPopup.menu?.items ?? []).filter { item in
             guard let id = item.representedObject as? String else { return false }
-            return !id.isEmpty && id != "all"
+            return !id.isEmpty && id != "all" && id != "unattributed"
         }.count
         let accountVisible = realAccountCount > 1 || selectedAccountId != "all"
 
@@ -2209,13 +2174,15 @@ final class InsightsPage: NSObject {
             if accountVisible {
                 menu.addItem(NSMenuItem.sectionHeader(title: L10n.t("usage.scope.section.environment", fallback: "环境")))
             }
-            for (idx, source) in (envPopup.menu?.items ?? []).enumerated() where !source.isSeparatorItem {
-                let item = NSMenuItem(title: source.title, action: #selector(scopeEnvironmentItemSelected(_:)), keyEquivalent: "")
-                item.target = self
-                item.tag = idx
-                item.representedObject = source.representedObject
-                item.isEnabled = true
-                item.state = ((source.representedObject as? String) == selectedEnvironmentId) ? .on : .off
+            let envMenu = environmentPill.buildMenu()
+            let envItems = envMenu.items
+            envMenu.removeAllItems()
+            for item in envItems {
+                if item.representedObject is String {
+                    item.target = self
+                    item.action = #selector(scopeEnvironmentItemSelected(_:))
+                    item.isEnabled = true
+                }
                 menu.addItem(item)
             }
         }
@@ -2230,7 +2197,7 @@ final class InsightsPage: NSObject {
                 item.tag = idx
                 item.representedObject = source.representedObject
                 item.isEnabled = true
-                item.state = ((source.representedObject as? String) == selectedAccountId) ? .on : .off
+                item.state = (accountPopup.indexOfSelectedItem == idx) ? .on : .off
                 menu.addItem(item)
             }
         }
@@ -2245,86 +2212,56 @@ final class InsightsPage: NSObject {
 
     @objc private func scopeEnvironmentItemSelected(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
-        selectedEnvironmentId = id
-        app.insightsSelectedEnvironment = id
-        if let idx = envPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == id }) {
-            envPopup.selectItem(at: idx)
-        }
+        environmentPill.selectItem(id: id, notify: true)
         syncScopeButton()
-        fetch(force: false)
     }
 
     @objc private func scopeAccountItemSelected(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        selectedAccountId = id
-        app.insightsSelectedAccount = id
-        if let idx = accountPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == id }) {
-            accountPopup.selectItem(at: idx)
-        }
-        syncScopeButton()
-        fetch(force: false)
+        guard sender.tag >= 0, sender.tag < accountPopup.numberOfItems else { return }
+        accountPopup.selectItem(at: sender.tag)
+        accountChanged()
     }
 
     private func rebuildAccountPopup() {
-        accountPopup.removeAllItems()
-        let allItem = NSMenuItem(title: L10n.t("usage.account.all", fallback: "全部账号"), action: nil, keyEquivalent: "")
-        allItem.representedObject = "all"
-        accountPopup.menu?.addItem(allItem)
-
-        for acc in availableAccounts {
-            let id = acc["id"] as? String ?? ""
-            if id.isEmpty || id == "all" { continue }
-            let rawLabel = (acc["email"] as? String) ?? (acc["label"] as? String) ?? id
-            let display = AccountIdentity.displayName(name: acc["name"] as? String, email: rawLabel, masked: AccountIdentity.isPrivacyMaskEnabled)
-            let item = NSMenuItem(title: display, action: nil, keyEquivalent: "")
-            item.representedObject = id
-            accountPopup.menu?.addItem(item)
-        }
-        if let idx = accountPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == selectedAccountId }) {
-            accountPopup.selectItem(at: idx)
-        } else {
-            accountPopup.selectItem(at: 0)
-            selectedAccountId = "all"
-            app.insightsSelectedAccount = "all"
+        let normalizedAcc = UsageFilterSupport.syncAccountPopup(
+            accountPopup,
+            accounts: availableAccounts,
+            cachedAccounts: app.cachedAccounts,
+            selectedId: selectedAccountId,
+            allTitle: L10n.t("usage.account.all", fallback: "全部账号"),
+            maxWidth: 210,
+            fitsSelectedTitleOnly: true
+        )
+        if selectedAccountId == "unattributed"
+            || (!(availableAccounts.isEmpty && app.cachedAccounts.isEmpty) && normalizedAcc != selectedAccountId) {
+            selectedAccountId = normalizedAcc
+            app.insightsSelectedAccount = normalizedAcc
         }
         syncScopeButton()
     }
 
-    private func rebuildEnvironmentPopup(hasSsh: Bool) {
+    private func rebuildEnvironmentPill(breakdown: [String: Any]?, hasSshFlag: Bool) {
+        let hasSsh = hasSshFlag
+            || UsageFilterSupport.hasSshEnvironment(environments: availableEnvironments, breakdown: breakdown)
+            || !app.canonicalAllEnvironments(includeLocal: false, includeHistorical: true).isEmpty
         hasRemoteEnvironment = hasSsh
-        envPopup.isHidden = !hasSsh
-        guard hasSsh else {
+        if selectedEnvironmentId == "ssh" || (!hasSsh && selectedEnvironmentId != "all") {
             selectedEnvironmentId = "all"
             app.insightsSelectedEnvironment = "all"
-            syncScopeButton()
-            return
         }
-        envPopup.removeAllItems()
-        let opts: [(String, String)] = [
-            ("all", L10n.t("ssh.scope.all", fallback: "全部")),
-            ("local", L10n.t("ssh.scope.local", fallback: "本机")),
-            ("ssh", L10n.t("insights.ui.env.ssh_only", fallback: "仅 SSH 远端"))
-        ]
-        for (id, title) in opts {
-            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            item.representedObject = id
-            envPopup.menu?.addItem(item)
-        }
-        for env in availableEnvironments {
-            let id = env["id"] as? String ?? ""
-            let kind = env["kind"] as? String ?? ""
-            if kind != "ssh" || id.isEmpty { continue }
-            let label = (env["label"] as? String) ?? (env["host_label"] as? String) ?? id
-            let item = NSMenuItem(title: label, action: nil, keyEquivalent: "")
-            item.representedObject = id
-            envPopup.menu?.addItem(item)
-        }
-        if let idx = envPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == selectedEnvironmentId }) {
-            envPopup.selectItem(at: idx)
-        } else {
-            envPopup.selectItem(at: 0)
+        let items = UsageFilterSupport.resolvedEnvironmentPillItems(
+            app: app,
+            environments: availableEnvironments,
+            breakdown: breakdown,
+            selectedEnvironmentId: selectedEnvironmentId
+        )
+        environmentPillItems = items
+        let selectedScope = EnvironmentScope(rawEnvironmentId: selectedEnvironmentId)
+        environmentPill.update(items: items, selectedScope: selectedScope)
+        if !items.contains(where: { $0.id == selectedEnvironmentId }) && selectedEnvironmentId != "all" {
             selectedEnvironmentId = "all"
             app.insightsSelectedEnvironment = "all"
+            environmentPill.update(items: items, selectedScope: .all)
         }
         syncScopeButton()
     }

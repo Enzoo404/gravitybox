@@ -29,8 +29,9 @@ import { renderSlide05MemorableMoments } from './slides/slide-05-memorable-momen
 import { renderSlide06Passport } from './slides/slide-06-passport.js';
 export { renderAnnualLongPosterSvg } from './annual-long.js';
 
-function resolvePosterAspect(aspect: PosterAspect | undefined): '9:16' | '3:4' {
-  return aspect === '3:4' ? '3:4' : '9:16';
+function resolvePosterAspect(_aspect: PosterAspect | undefined): '9:16' {
+  // Replay 5.1 converges all single-page chapters to pure 9:16 (1080×1920); legacy '3:4' calls coerce silently.
+  return '9:16';
 }
 
 function renderAnnualSlideInternal(
@@ -39,24 +40,24 @@ function renderAnnualSlideInternal(
   options: PosterRenderOptions = {},
 ): PosterRenderResult {
   const theme = options.theme ?? 'dark';
-  const aspect = resolvePosterAspect(options.aspect);
-  const is34 = aspect === '3:4';
+  resolvePosterAspect(options.aspect);
   const isEn = annual.locale === 'en';
   const hideCost = Boolean(options.hideEquivalentCost);
   const hideProgressDots = Boolean(options.hideProgressDots);
+  const forPdf = Boolean(options.forPdf);
   const nickname = sanitizePosterNickname(options.nickname);
 
   const width = 1080;
-  const height = is34 ? 1440 : 1920;
-  const padX = is34 ? 58 : 64;
+  const height = 1920;
+  const padX = 64;
   const innerW = width - padX * 2;
   const atm = getChapterAtmosphere(slideId, annual, theme);
-  const uid = `r5-${slideId}-${atm.isDark ? 'd' : 'l'}-${is34 ? '34' : '916'}`;
+  const uid = `r5-${slideId}-${atm.isDark ? 'd' : 'l'}-916`;
   const slideIdx = Math.max(0, ANNUAL_SLIDE_ORDER.indexOf(slideId));
-  const mastY = is34 ? 54 : 66;
-  const footerY = height - (is34 ? 60 : 66);
+  const mastY = 66;
+  const footerY = height - 66;
   const pageStamp = `0${slideIdx + 1} / 0${ANNUAL_SLIDE_ORDER.length}`;
-  const tag = buildReplayTag(annual);
+  const tag = buildReplayTag(annual, isEn);
 
   const extraDefs: string[] = [];
   const ctx: AnnualSlideRenderContext = {
@@ -64,7 +65,6 @@ function renderAnnualSlideInternal(
     height,
     padX,
     innerW,
-    is34,
     isEn,
     hideCost,
     atm,
@@ -97,30 +97,28 @@ function renderAnnualSlideInternal(
   }
 
   const fullBody = [
-    renderEditorialMasthead(width, padX, mastY, tag, slideIdx, ANNUAL_SLIDE_ORDER.length, nickname, atm, uid, hideProgressDots),
+    renderEditorialMasthead(width, padX, mastY, tag, slideIdx, ANNUAL_SLIDE_ORDER.length, nickname, atm, uid, hideProgressDots, annual.is_all_time),
     body,
     renderMinimalColophon(width, footerY, padX, atm, uid, pageStamp),
   ].join('');
 
   const withArcs = slideId === 'cover' || slideId === 'rhythm_and_depth' || slideId === 'dev_profile';
   const svg = normalizeSvgRgbaAttributes(
-    renderAtmosphereShell(width, height, atm, uid, fullBody, extraDefs.join(''), withArcs),
+    renderAtmosphereShell(width, height, atm, uid, fullBody, extraDefs.join(''), withArcs, forPdf),
   );
 
   const periodSlug = annual.year ? String(annual.year) : annual.is_rolling_365 ? '365d' : 'all-time';
-  const aspectSuffix = is34 ? '-3x4' : '';
   return {
     kind: 'annual_slide',
     width,
     height,
     svg,
-    suggestedFilename: `gravitybox-replay-${periodSlug}-${slideId}${aspectSuffix}.png`,
+    suggestedFilename: `gravitybox-replay-${periodSlug}-${slideId}.png`,
   };
 }
 
 /**
- * Render one of the 6 Gravity Replay 5.0 annual report chapters in 9:16 (1080×1920)
- * or dedicated 3:4 (1080×1440) editorial composition.
+ * Render one of the 6 Gravity Replay 5.1 annual report chapters in pure 9:16 (1080×1920).
  */
 export function renderAnnualSlidePosterSvg(
   annual: AnnualReport,
@@ -132,8 +130,7 @@ export function renderAnnualSlidePosterSvg(
 }
 
 /**
- * Render the flagship single-image Annual Summary / Developer Passport card (Chapter 06).
- * Honors requested aspect ('9:16' default, or '3:4') and hideEquivalentCost.
+ * Render the flagship single-image Annual Summary / Developer Passport card (Chapter 06, 9:16).
  */
 export function renderAnnualSummaryPosterSvg(
   annual: AnnualReport,
@@ -141,17 +138,16 @@ export function renderAnnualSummaryPosterSvg(
 ): PosterRenderResult {
   const res = renderAnnualSlideInternal(annual, 'dev_profile', options);
   const periodSlug = annual.year ? String(annual.year) : annual.is_rolling_365 ? '365d' : 'all-time';
-  const aspectSuffix = resolvePosterAspect(options.aspect) === '3:4' ? '-3x4' : '';
   return {
     ...res,
     kind: 'annual_summary',
-    suggestedFilename: `gravitybox-replay-${periodSlug}-passport${aspectSuffix}.png`,
+    suggestedFilename: `gravitybox-replay-${periodSlug}-passport.png`,
   };
 }
 
 /**
- * Render all 6 Gravity Replay 5.0 chapter pages (for batch PNG, multi-page vector PDF, or in-app preview).
- * Honors requested aspect ('9:16' default, or '3:4'), hideProgressDots, and hideEquivalentCost.
+ * Render all 6 Gravity Replay 5.1 chapter pages in 9:16 (for batch PNG, multi-page vector PDF, or in-app preview).
+ * Pass `forPdf: true` when generating vector PDFs so film-grain rasterization is automatically disabled.
  */
 export function renderAnnualPdfPageSvgs(
   annual: AnnualReport,
@@ -162,12 +158,11 @@ export function renderAnnualPdfPageSvgs(
     const rendered = renderAnnualSlideInternal(annual, slideId, { ...options, aspect });
     return rendered.svg ?? '';
   });
-  const height = aspect === '3:4' ? 1440 : 1920;
   const periodSlug = annual.year ? String(annual.year) : annual.is_rolling_365 ? '365d' : 'all-time';
   return {
     kind: 'annual_pdf_pages',
     width: 1080,
-    height,
+    height: 1920,
     pages,
     suggestedFilename: `gravitybox-replay-${periodSlug}.pdf`,
   };

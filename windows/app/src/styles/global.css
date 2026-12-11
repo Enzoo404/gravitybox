@@ -2635,3 +2635,92 @@ body,
     transform: none !important;
   }
 }
+
+/* Gravity Replay 5.1 — Interactive Poster Stage Reveal Animations (zero export pollution) */
+@keyframes gbAnimFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes gbAnimRise {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes gbAnimFlap {
+  from { opacity: 0; transform: translateY(-10px) scaleY(0.86); }
+  to { opacity: 1; transform: translateY(0) scaleY(1); }
+}
+@keyframes gbAnimBar {
+  from { opacity: 0; transform: scaleY(0.08); }
+  to { opacity: 1; transform: scaleY(1); }
+}
+@keyframes gbAnimDraw {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes gbAnimPop {
+  from { opacity: 0; transform: scale(0.76); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes gbTotemOrbitSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.gb-stage-animated .slide:not(.active) .gb-anim-fade,
+.gb-stage-animated .slide:not(.active) .gb-anim-rise,
+.gb-stage-animated .slide:not(.active) .gb-anim-flap,
+.gb-stage-animated .slide:not(.active) .gb-anim-bar,
+.gb-stage-animated .slide:not(.active) .gb-anim-pop {
+  opacity: 0;
+  animation: none;
+}
+.gb-stage-animated .slide:not(.active) .gb-anim-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: none;
+}
+.gb-stage-animated .slide.active .gb-anim-fade {
+  animation: gbAnimFade 320ms ease-out 0ms both;
+}
+.gb-stage-animated .slide.active .gb-anim-rise {
+  animation: gbAnimRise 360ms cubic-bezier(0.22, 1, 0.36, 1) calc(120ms + var(--i, 0) * 45ms) both;
+}
+.gb-stage-animated .slide.active .gb-anim-flap {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gbAnimFlap 340ms cubic-bezier(0.22, 1, 0.36, 1) calc(120ms + var(--i, 0) * 55ms) both;
+}
+.gb-stage-animated .slide.active .gb-anim-bar {
+  transform-box: fill-box;
+  transform-origin: bottom;
+  animation: gbAnimBar 420ms cubic-bezier(0.22, 1, 0.36, 1) calc(260ms + var(--i, 0) * 26ms) both;
+}
+.gb-stage-animated .slide.active .gb-anim-draw {
+  stroke-dasharray: 1;
+  animation: gbAnimDraw 680ms cubic-bezier(0.22, 1, 0.36, 1) 260ms both;
+}
+.gb-stage-animated .slide.active .gb-anim-pop {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gbAnimPop 320ms cubic-bezier(0.34, 1.56, 0.64, 1) calc(260ms + var(--i, 0) * 24ms) both;
+}
+.gb-stage-animated .slide.active .gb-totem-orbit {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gbTotemOrbitSpin 32s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gb-stage-animated .slide .gb-anim-fade,
+  .gb-stage-animated .slide .gb-anim-rise,
+  .gb-stage-animated .slide .gb-anim-flap,
+  .gb-stage-animated .slide .gb-anim-bar,
+  .gb-stage-animated .slide .gb-anim-draw,
+  .gb-stage-animated .slide .gb-anim-pop,
+  .gb-stage-animated .slide .gb-totem-orbit {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    stroke-dashoffset: 0 !important;
+  }
+}

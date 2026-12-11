@@ -131,8 +131,10 @@ export function pt(
 function normalizeProseSpacing(raw: string): string {
   return String(raw ?? '')
     .replace(/\s+/g, ' ')
-    .replace(/(\d+)\s*年\s*(\d+)\s*月\s*起/g, '$1 年 $2 月起')
-    .replace(/(\d+)\s*月\s+起/g, '$1 月起')
+    .replace(/(\d+)\s*年\s*(\d+)\s*月\s*(\d+)\s*日/g, '$1年$2月$3日')
+    .replace(/(\d+)\s*年\s*(\d+)\s*月/g, '$1年$2月')
+    .replace(/(\d+)\s*月\s*(\d+)\s*日/g, '$1月$2日')
+    .replace(/(\d+)\s*月\s+起/g, '$1月起')
     .trim();
 }
 
@@ -396,10 +398,10 @@ export function resolveAnnualSpanTone(annual: AnnualReport): 'all_time' | 'rolli
   return 'partial_span';
 }
 
-export function buildReplayTag(annual: AnnualReport): string {
+export function buildReplayTag(annual: AnnualReport, isEn = true): string {
   if (annual.year) return `ANTIGRAVITY REPLAY ’${String(annual.year).slice(-2)}`;
   if (annual.is_rolling_365) return 'ANTIGRAVITY REPLAY · 365D';
-  return 'ANTIGRAVITY REPLAY · ALL TIME';
+  return isEn ? 'ANTIGRAVITY ALL-TIME' : '全历史算力档案';
 }
 
 export function buildYearStamp(annual: AnnualReport): string {

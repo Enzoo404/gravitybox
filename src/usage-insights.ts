@@ -42,14 +42,39 @@ export interface InsightsQueryOptions {
   range?: InsightsRangePreset;
   accountId?: string;
   accountEmail?: string;
+  /** Under 'all' account scope, quota_value prefers isolating to the currently signed-in account before falling back to the most active single account. */
+  preferredQuotaAccountId?: string;
+  preferredQuotaAccountEmail?: string;
   environmentId?: string;
   nowMs?: number;
   locale?: InsightsLocale;
+  /** Internal flag for UsageStatsManager to hydrate per-environment totals into available_environments before stripping from public breakdown. */
+  includeEnvironmentTotals?: boolean;
+}
+
+export interface InsightsEnvironmentTotal {
+  id: string;
+  kind: 'local' | 'ssh';
+  total_tokens: number;
+  request_count: number;
+}
+
+export interface InsightsEnvironmentBreakdown {
+  local_tokens: number;
+  ssh_tokens: number;
+  local_usd: number;
+  ssh_usd: number;
+  local_share_pct: number;
+  ssh_share_pct: number;
+  has_ssh_data: boolean;
+  offline_ssh_hosts: string[];
+  by_environment?: InsightsEnvironmentTotal[];
 }
 
 export interface InsightsPreloadedMeta {
   availableYears?: Iterable<number>;
   hasAnySshData?: boolean;
+  environmentTotals?: readonly InsightsEnvironmentTotal[];
   priorActiveDates?: Iterable<string>;
   preWindowPromptSessionKeys?: Iterable<string>;
   /** When true and preWindowPromptSessionKeys is a Set, InsightsAccumulator takes ownership without cloning. */
@@ -788,6 +813,7 @@ export interface InsightsReport {
     selected_environment_id: string;
     has_ssh_data: boolean;
   };
+  environment_breakdown?: InsightsEnvironmentBreakdown;
   cards: {
     quota_value: InsightCard<QuotaValueCardData>;
     compute_value: InsightCard<ComputeValueCardData>;
@@ -1894,6 +1920,8 @@ export class InsightsAccumulator {
   private readonly endDate: string;
   private readonly filterAccountId: string;
   private readonly filterAccountEmailLower: string;
+  private readonly preferredQuotaAccountId: string;
+  private readonly preferredQuotaAccountEmailLower: string;
   private readonly filterEnvId: string;
   private readonly granularity: 'day' | 'week' | 'month';
   private readonly trendGranularity: 'week' | 'month';
@@ -2056,6 +2084,9 @@ export class InsightsAccumulator {
   private sshRequests = 0;
   private readonly sshHostIds = new Set<string>();
   private readonly sshModelTokens = new Map<string, number>();
+  private readonly hasPreloadedEnvTotals: boolean = false;
+  private readonly includeEnvironmentTotals: boolean = false;
+  private readonly envWindowTotals = new Map<string, InsightsEnvironmentTotal>();
 
   // Quota cycle matchers (bucketed by account + sorted by cycle_start_sec with prefix-max peak for O(E log S))
   private readonly quotaEmailToIds = new Map<string, Set<string>>();
@@ -2109,7 +2140,10 @@ export class InsightsAccumulator {
     this.endDate = bounds.endDate;
     this.filterAccountId = (options.accountId ?? 'all').trim() || 'all';
     this.filterAccountEmailLower = (options.accountEmail ?? '').trim().toLowerCase();
+    this.preferredQuotaAccountId = (options.preferredQuotaAccountId ?? '').trim();
+    this.preferredQuotaAccountEmailLower = (options.preferredQuotaAccountEmail ?? '').trim().toLowerCase();
     this.filterEnvId = (options.environmentId ?? 'all').trim() || 'all';
+    this.includeEnvironmentTotals = options.includeEnvironmentTotals === true;
     this.granularity = this.range === '30d' ? 'day' : this.range === '90d' ? 'week' : 'month';
     this.trendGranularity = this.range === '30d' || this.range === '90d' ? 'week' : 'month';
 
@@ -2120,6 +2154,25 @@ export class InsightsAccumulator {
     }
     if (preloadedMeta?.hasAnySshData) {
       this.hasAnySshData = true;
+    }
+    if (preloadedMeta?.environmentTotals) {
+      this.hasPreloadedEnvTotals = true;
+      for (const row of preloadedMeta.environmentTotals) {
+        const kind: 'local' | 'ssh' = row.kind === 'ssh' ? 'ssh' : 'local';
+        const rawId = typeof row.id === 'string' ? row.id.trim() : '';
+        const id = kind === 'local' ? 'local' : rawId;
+        if (!id) continue;
+        const tokens = Math.max(0, Number(row.total_tokens) || 0);
+        const reqs = Math.max(0, Number(row.request_count) || 0);
+        const existing = this.envWindowTotals.get(id);
+        if (existing) {
+          existing.total_tokens += tokens;
+          existing.request_count += reqs;
+        } else {
+          this.envWindowTotals.set(id, { id, kind, total_tokens: tokens, request_count: reqs });
+        }
+        if (kind === 'ssh') this.hasAnySshData = true;
+      }
     }
     if (preloadedMeta?.priorActiveDates) {
       for (const d of preloadedMeta.priorActiveDates) {
@@ -2633,6 +2686,24 @@ export class InsightsAccumulator {
     // E01: Track account-level SSH availability BEFORE environment filter so switching to 'local' never self-locks the env menu
     if (ev.env_kind === 'ssh') {
       this.hasAnySshData = true;
+    }
+    if (
+      !this.hasPreloadedEnvTotals &&
+      (this.startSec === null || ev.timestamp >= this.startSec) &&
+      ev.timestamp < this.effectiveEndExclusiveSec
+    ) {
+      const envKind: 'local' | 'ssh' = ev.env_kind === 'ssh' ? 'ssh' : 'local';
+      const envId = envKind === 'local' ? 'local' : (ev.env_id || '').trim();
+      if (envId) {
+        const existing = this.envWindowTotals.get(envId);
+        const tok = Math.max(0, Number(ev.total_tokens) || 0);
+        if (existing) {
+          existing.total_tokens += tok;
+          existing.request_count += 1;
+        } else {
+          this.envWindowTotals.set(envId, { id: envId, kind: envKind, total_tokens: tok, request_count: 1 });
+        }
+      }
     }
     if (!matchesInsightEnvironmentFilter(ev.env_kind, ev.env_id, this.filterEnvId)) return;
     if (dt.year >= 2020 && dt.year <= 2100) {
@@ -3590,6 +3661,7 @@ export class InsightsAccumulator {
         selected_environment_id: sanitizePublicFilterEnvironmentId(this.filterEnvId),
         has_ssh_data: this.hasAnySshData,
       },
+      environment_breakdown: this.buildEnvironmentBreakdown(),
       cards: {
         quota_value: quotaCard,
         compute_value: computeCard,
@@ -3602,6 +3674,39 @@ export class InsightsAccumulator {
       },
       card_order: [...INSIGHT_CARD_ORDER],
       card_groups: cardGroups,
+    };
+  }
+
+  private buildEnvironmentBreakdown(): InsightsEnvironmentBreakdown {
+    let localTokens = 0;
+    let sshTokens = 0;
+    const byEnvironment: InsightsEnvironmentTotal[] = [];
+    for (const row of this.envWindowTotals.values()) {
+      if (row.kind === 'ssh') {
+        sshTokens += row.total_tokens;
+      } else {
+        localTokens += row.total_tokens;
+      }
+      byEnvironment.push({
+        id: row.id,
+        kind: row.kind,
+        total_tokens: row.total_tokens,
+        request_count: row.request_count,
+      });
+    }
+    const total = localTokens + sshTokens;
+    const localSharePct = total > 0 ? Math.round((localTokens / total) * 1000) / 10 : 0;
+    const sshSharePct = total > 0 ? Math.round((sshTokens / total) * 1000) / 10 : 0;
+    return {
+      local_tokens: localTokens,
+      ssh_tokens: sshTokens,
+      local_usd: 0,
+      ssh_usd: 0,
+      local_share_pct: localSharePct,
+      ssh_share_pct: sshSharePct,
+      has_ssh_data: this.hasAnySshData || sshTokens > 0,
+      offline_ssh_hosts: [],
+      ...(this.includeEnvironmentTotals ? { by_environment: byEnvironment } : {}),
     };
   }
 
@@ -3693,18 +3798,38 @@ export class InsightsAccumulator {
       accountActivity.set(m.accountScopeKey, stat);
     }
 
-    // Isolate to primary account under 'all' when multiple accounts have snapshots to prevent cross-account trend contamination
+    // Isolate to a single account under 'all' when multiple accounts have snapshots to prevent cross-account trend contamination.
+    // Prefer the currently signed-in account when it has samples in window; otherwise fall back to the most active single account.
     let multiAccountIsolated = false;
     let activeScopedPoints = allScopedPoints;
     if (this.filterAccountId === 'all' && !this.filterAccountEmailLower && observedAccounts.size > 1) {
       let bestScope = '';
-      let bestCount = -1;
-      let bestPeak = -1;
-      for (const [scope, st] of accountActivity.entries()) {
-        if (st.count > bestCount || (st.count === bestCount && st.latestPeak > bestPeak)) {
-          bestScope = scope;
-          bestCount = st.count;
-          bestPeak = st.latestPeak;
+      if (this.preferredQuotaAccountId || this.preferredQuotaAccountEmailLower) {
+        const resolvedPref = this.resolveCanonicalQuotaAccount(
+          this.preferredQuotaAccountId,
+          this.preferredQuotaAccountEmailLower,
+        );
+        const prefCandidates = [
+          resolvedPref.scopeKey,
+          this.preferredQuotaAccountId ? `id:${this.preferredQuotaAccountId}` : '',
+          this.preferredQuotaAccountEmailLower ? `email:${this.preferredQuotaAccountEmailLower}` : '',
+        ].filter(Boolean);
+        for (const candidate of prefCandidates) {
+          if (accountActivity.has(candidate)) {
+            bestScope = candidate;
+            break;
+          }
+        }
+      }
+      if (!bestScope) {
+        let bestCount = -1;
+        let bestPeak = -1;
+        for (const [scope, st] of accountActivity.entries()) {
+          if (st.count > bestCount || (st.count === bestCount && st.latestPeak > bestPeak)) {
+            bestScope = scope;
+            bestCount = st.count;
+            bestPeak = st.latestPeak;
+          }
         }
       }
       activeScopedPoints = allScopedPoints.filter(sp => sp.accountScopeKey === bestScope);

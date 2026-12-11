@@ -561,6 +561,59 @@ test('quota_value: all-account isolation, collecting per-pool max (never 3/2), p
     'all-account view must isolate to a single account rather than mixing PRO ($20) and ULTRA ($100) into $60',
   );
 
+  // 2b) Under 'all' view, preferredQuotaAccountId (currently signed-in account) MUST win even if another account has more cycles
+  const extraUltraSnap = makeSnapshot({
+    snapshot_key: 'a2_c3',
+    account_id: 'acc_b',
+    account_email: 'b@example.invalid',
+    account_email_lower: 'b@example.invalid',
+    subscription_tier: 'ULTRA',
+    cycle_start_sec: t3,
+    cycle_reset_sec: t3 + 18000,
+    cycle_bucket_sec: t3 + 18000,
+    peak_observed_at: t3 + 7200,
+    max_used_pct: 50,
+  });
+  const extraUltraEvent = makeSample({ account_id: 'acc_b', account_email_lower: 'b@example.invalid', timestamp: t3 + 3600, usd: 50 });
+  const prefActiveRep = computeInsightsReport(
+    [...multiAccEvents, extraUltraEvent],
+    [...multiAccSnaps, extraUltraSnap],
+    {
+      range: '30d',
+      nowMs,
+      locale: 'zh-Hans',
+      preferredQuotaAccountId: 'acc_a',
+      preferredQuotaAccountEmail: 'a@example.invalid',
+    },
+  );
+  assert.equal(prefActiveRep.cards.quota_value.data.multi_account_isolated, true);
+  assert.equal(prefActiveRep.cards.quota_value.data.series.length, 1);
+  assert.equal(
+    prefActiveRep.cards.quota_value.data.series[0].avg_implied_full_usd,
+    20,
+    'preferred currently signed-in PRO account ($20) must be selected over historical ULTRA account ($100) with more cycles',
+  );
+  assert.equal(
+    JSON.stringify(prefActiveRep.cards).includes('a@example.invalid'),
+    false,
+    'preferredQuotaAccountEmail must never leak into public cards payload',
+  );
+
+  // 2c) When preferred signed-in account has NO snapshots in window, fall back cleanly to the most active single account (ULTRA $100)
+  const prefFallbackRep = computeInsightsReport(
+    [...multiAccEvents, extraUltraEvent],
+    [...multiAccSnaps, extraUltraSnap],
+    {
+      range: '30d',
+      nowMs,
+      locale: 'zh-Hans',
+      preferredQuotaAccountId: 'acc_new_empty',
+      preferredQuotaAccountEmail: 'new-empty@example.invalid',
+    },
+  );
+  assert.equal(prefFallbackRep.cards.quota_value.data.multi_account_isolated, true);
+  assert.equal(prefFallbackRep.cards.quota_value.data.series[0].avg_implied_full_usd, 100);
+
   // Filtering to a single account unlocks accurate pool value + excludes is_partial_pricing from average!
   const partialSnaps = [
     makeSnapshot({ snapshot_key: 'p1', cycle_start_sec: t1, cycle_reset_sec: t1 + 18000, cycle_bucket_sec: t1 + 18000, peak_observed_at: t1 + 7200, max_used_pct: 50 }),

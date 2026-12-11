@@ -1081,6 +1081,16 @@ export interface InsightsReportPayload {
   card_groups?: InsightCardGroup[];
   available_accounts?: AvailableAccountUsageOption[];
   available_environments?: EnvironmentNode[];
+  environment_breakdown?: {
+    local_tokens?: number;
+    ssh_tokens?: number;
+    local_usd?: number;
+    ssh_usd?: number;
+    local_share_pct?: number;
+    ssh_share_pct?: number;
+    has_ssh_data?: boolean;
+    offline_ssh_hosts?: string[];
+  };
 }
 
 export interface InsightsSummaryReply {
@@ -1189,6 +1199,16 @@ export interface AnnualReportPayload {
   slides?: AnnualReportSlide[];
   available_accounts?: AvailableAccountUsageOption[];
   available_environments?: EnvironmentNode[];
+  environment_breakdown?: {
+    local_tokens?: number;
+    ssh_tokens?: number;
+    local_usd?: number;
+    ssh_usd?: number;
+    local_share_pct?: number;
+    ssh_share_pct?: number;
+    has_ssh_data?: boolean;
+    offline_ssh_hosts?: string[];
+  };
 }
 
 export interface AnnualReportReply {

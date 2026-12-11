@@ -321,12 +321,18 @@ export class UsageStatsManager {
   private activeUnpricedOfficialModels: string[] | null = null;
 
   constructor(options?: { geminiDir?: string; stateDir?: string; remotePricingUrl?: string; fallbackPricingUrls?: string[]; dataDirectoryName?: UsageDataDirectoryName }) {
+    if (options !== undefined && (typeof options !== 'object' || options === null || Array.isArray(options))) {
+      throw new TypeError('UsageStatsManager options must be a plain object (e.g. { stateDir, geminiDir })');
+    }
     const defaultGeminiDir = join(homedir(), '.gemini');
     const defaultStateDir = defaultGravityBoxStateDir();
     this.geminiDir = options?.geminiDir ?? defaultGeminiDir;
     if (options?.dataDirectoryName && !USAGE_DATA_DIRECTORY_NAMES.includes(options.dataDirectoryName)) throw new Error(bt('usage.err.official_only'));
     this.dataDirectoryNames = options?.dataDirectoryName ? [options.dataDirectoryName] : USAGE_DATA_DIRECTORY_NAMES;
     const stateDir = options?.stateDir ?? (options?.geminiDir && !pathsEqual(options.geminiDir, defaultGeminiDir) ? join(options.geminiDir, '.gravitybox_state') : defaultStateDir);
+    if (process.env.GRAVITYBOX_TEST_ISOLATION === '1' && pathsEqual(stateDir, defaultStateDir)) {
+      throw new Error('Test isolation violation: UsageStatsManager resolved to live user stateDir; pass isolated { stateDir, geminiDir }');
+    }
     this.observationsPath = join(stateDir, 'usage-account-observations.json');
     this.ledger = new UsageLedger(stateDir);
     this.rateLocksPath = join(stateDir, 'usage-rate-locks.json');
@@ -4126,11 +4132,26 @@ export class UsageStatsManager {
     const resolvedEnvId = options.environmentId ?? 'all';
     const resolvedLocale = options.locale ?? getActiveLocale();
     const resolvedEmail = this.resolveAccountEmailForFilter(resolvedAccountId, options.accountEmail);
+    const preferredQuotaAccountId = resolvedAccountId === 'all'
+      ? (options.preferredQuotaAccountId ?? this.currentAccountContext?.id ?? '').trim() || undefined
+      : undefined;
+    const preferredQuotaAccountEmail = resolvedAccountId === 'all'
+      ? (options.preferredQuotaAccountEmail ?? this.currentAccountContext?.email ?? '').trim().toLowerCase() || undefined
+      : undefined;
     const cacheable = options.force !== true && options.nowMs === undefined;
     const nowWallMs = Date.now();
     const nowMonoMs = performance.now();
     const contextKey = this.buildInsightsCacheContextKey();
-    const cacheKey = this.buildReportCacheKey([resolvedRange, resolvedAccountId, resolvedEmail ?? '', resolvedEnvId, resolvedLocale, contextKey]);
+    const cacheKey = this.buildReportCacheKey([
+      resolvedRange,
+      resolvedAccountId,
+      resolvedEmail ?? '',
+      preferredQuotaAccountId ?? '',
+      preferredQuotaAccountEmail ?? '',
+      resolvedEnvId,
+      resolvedLocale,
+      contextKey,
+    ]);
     if (cacheable) {
       const hit = this.insightsReportCache.get(cacheKey);
       if (hit) {
@@ -4194,20 +4215,100 @@ export class UsageStatsManager {
       const queryWallStartMs = Date.now();
       const preQueryContextKey = this.buildInsightsCacheContextKey();
       const postScanEmail = this.resolveAccountEmailForFilter(resolvedAccountId, options.accountEmail);
-      const preQueryKey = this.buildReportCacheKey([resolvedRange, resolvedAccountId, postScanEmail ?? '', resolvedEnvId, resolvedLocale, preQueryContextKey]);
+      const postScanPrefId = resolvedAccountId === 'all'
+        ? (options.preferredQuotaAccountId ?? this.currentAccountContext?.id ?? '').trim() || undefined
+        : undefined;
+      const postScanPrefEmail = resolvedAccountId === 'all'
+        ? (options.preferredQuotaAccountEmail ?? this.currentAccountContext?.email ?? '').trim().toLowerCase() || undefined
+        : undefined;
+      const preQueryKey = this.buildReportCacheKey([
+        resolvedRange,
+        resolvedAccountId,
+        postScanEmail ?? '',
+        postScanPrefId ?? '',
+        postScanPrefEmail ?? '',
+        resolvedEnvId,
+        resolvedLocale,
+        preQueryContextKey,
+      ]);
       const report = await this.ledger.queryInsights({
         range: resolvedRange,
         accountId: resolvedAccountId,
         ...(postScanEmail ? { accountEmail: postScanEmail } : {}),
+        ...(postScanPrefId ? { preferredQuotaAccountId: postScanPrefId } : {}),
+        ...(postScanPrefEmail ? { preferredQuotaAccountEmail: postScanPrefEmail } : {}),
         environmentId: resolvedEnvId,
         nowMs: options.nowMs ?? queryWallStartMs,
         locale: resolvedLocale,
+        includeEnvironmentTotals: true,
       }, effectiveSignal ? { signal: effectiveSignal } : undefined);
+      const breakdown = report.environment_breakdown;
+      const scopedEnvironments: AvailableEnvironmentUsageOption[] | undefined = (() => {
+        if (!availableEnvironments && !breakdown?.by_environment?.length) return availableEnvironments;
+        const envMetrics = new Map<string, { total_tokens: number; request_count: number; kind: 'local' | 'ssh' }>();
+        for (const item of breakdown?.by_environment ?? []) {
+          envMetrics.set(item.id, {
+            total_tokens: item.total_tokens,
+            request_count: item.request_count,
+            kind: item.kind,
+          });
+        }
+        const totalWindowTokens = (breakdown?.local_tokens ?? 0) + (breakdown?.ssh_tokens ?? 0);
+        const totalWindowReqs = (breakdown?.by_environment ?? []).reduce((sum, item) => sum + item.request_count, 0);
+        const mapped: AvailableEnvironmentUsageOption[] = [];
+        const seen = new Set<string>();
+        for (const env of availableEnvironments ?? []) {
+          const id = String(env.id ?? '').trim();
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          if (id === 'all' || env.kind === 'all') {
+            mapped.push({
+              ...env,
+              ...(breakdown ? { total_tokens: totalWindowTokens, request_count: totalWindowReqs } : {}),
+            });
+          } else if (breakdown) {
+            const metric = envMetrics.get(id);
+            mapped.push({
+              ...env,
+              total_tokens: metric?.total_tokens ?? 0,
+              request_count: metric?.request_count ?? 0,
+            });
+          } else {
+            mapped.push({ ...env });
+          }
+        }
+        for (const [id, metric] of envMetrics.entries()) {
+          if (seen.has(id)) continue;
+          seen.add(id);
+          mapped.push({
+            id,
+            kind: metric.kind,
+            label: metric.kind === 'local' ? bt('usage.env.local') : id,
+            online: metric.kind === 'local',
+            total_tokens: metric.total_tokens,
+            request_count: metric.request_count,
+          });
+        }
+        return mapped;
+      })();
+      const publicBreakdown = breakdown
+        ? {
+            local_tokens: breakdown.local_tokens,
+            ssh_tokens: breakdown.ssh_tokens,
+            local_usd: breakdown.local_usd,
+            ssh_usd: breakdown.ssh_usd,
+            local_share_pct: breakdown.local_share_pct,
+            ssh_share_pct: breakdown.ssh_share_pct,
+            has_ssh_data: breakdown.has_ssh_data,
+            offline_ssh_hosts: breakdown.offline_ssh_hosts,
+          }
+        : undefined;
       const result = this.registerInsightsSnapshot(
         {
           ...report,
+          ...(publicBreakdown ? { environment_breakdown: publicBreakdown } : {}),
           ...(availableAccounts ? { available_accounts: availableAccounts } : {}),
-          ...(availableEnvironments ? { available_environments: availableEnvironments } : {}),
+          ...(scopedEnvironments ? { available_environments: scopedEnvironments } : {}),
         },
         {
           range: resolvedRange,

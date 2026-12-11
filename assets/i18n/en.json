@@ -420,7 +420,7 @@
     "insights.ui.info.compute_value": "Net spend and cache savings are locked at the public rate active when each call occurred; later price updates never rewrite past records.",
     "insights.ui.info.dev_profile": "All archetypes, orthogonal 5-axis scores, and scale estimates are derived locally from SQLite. Full profile unlocks after 15 calls across 3 active days.",
     "insights.ui.info.model_mix": "Models are ranked by total token share in this window; thinking efforts reflect actual request effort tiers.",
-    "insights.ui.info.quota_value": "Passively logs live cycles once usage reaches ≥ 10% and projects 100% full-cycle API value after 2 valid cycles. High cache reuse lowers equivalent spend without indicating reduced quota.",
+    "insights.ui.info.quota_value": "Passively logs live cycles once usage reaches ≥ 10% and projects 100% full-cycle API value after 2 valid cycles. High cache reuse lowers equivalent spend without indicating reduced quota. Quotas are accounted per account tier; the global view defaults to the currently signed-in account, and you can switch accounts in the Insights top bar.",
     "insights.ui.info.session_depth": "Groups sessions by total reasoning steps (model calls) and breaks down local vs. SSH remote footprint.",
     "insights.ui.info.session_depth_local": "Groups sessions by total reasoning steps (model calls), separating quick exchanges from deep threads.",
     "insights.ui.info.token_velocity": "Throughput uses the same duration-weighted streaming filter as Usage (≥0.1s & ≥10 output tokens); TTFT reports P50 / P90 from an untruncated log histogram.",

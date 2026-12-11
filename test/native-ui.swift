@@ -1787,11 +1787,12 @@ import Cocoa
         ov.update(force: true)
         check(ov.rightBentoTitleLabel.stringValue == "今日活跃模型", "Single model Bento title must remain 今日活跃模型")
         check(ov.rightBentoCountBadge.stringValue == "1 个模型", "Single model Bento label must show 1 个模型")
-        check(ov.bentoRightStack.arrangedSubviews.filter { $0.accessibilityRole() == .group }.count == 2, "Single model Bento must maintain exactly 2 subrows for layout symmetry")
+        check(ov.bentoRightStack.arrangedSubviews.filter { $0.accessibilityRole() == .group }.count == 1, "Single model Bento must render only the 1 real model row without fake placeholder row")
         func allLabels(_ view: NSView) -> [NSTextField] { (view as? NSTextField).map{[$0]} ?? view.subviews.flatMap{allLabels($0)} }
+        func allButtons(_ view: NSView) -> [NSButton] { (view as? NSButton).map{[$0]} ?? view.subviews.flatMap{allButtons($0)} }
         let singleLabels = allLabels(ov.bentoRightStack).map { $0.stringValue }
         check(singleLabels.contains(where: { $0.contains("占今日全部调用") }), "Single model Bento must state 占今日全部调用")
-        check(singleLabels.contains("查看更多模型统计"), "Single model Bento row 2 must provide guide card 查看更多模型统计")
+        check(!singleLabels.contains("查看更多模型统计") && !singleLabels.contains("-- Token"), "Single model Bento must not render fake placeholder row or -- Token")
 
         // Test zero / inactive models in Overview Bento (e.g. 0 tokens & 0 requests)
         assistant.cachedUsageReportsByPeriod["today"] = [
@@ -1801,14 +1802,13 @@ import Cocoa
         ov.update(force: true)
         check(ov.rightBentoTitleLabel.stringValue == "今日活跃模型", "Zero model Bento title must remain 今日活跃模型")
         check(ov.rightBentoCountBadge.stringValue == "暂无调用", "Zero/inactive model Bento label must show 暂无调用")
-        check(ov.bentoRightStack.arrangedSubviews.filter { $0.accessibilityRole() == .group }.count == 2, "Empty state Bento must display exactly 2 symmetrical subrows")
+        check(ov.trendDetailLabel.isHidden && ov.trendDetailLabel.stringValue.isEmpty, "Empty trend chart must hide the 0-token current-hour detail readout")
+        check(ov.bentoRightStack.arrangedSubviews.filter { $0.accessibilityRole() == .group }.count == 1, "Empty state Bento must display a single centered empty state host instead of 2 fake rows")
         let emptyLabels = allLabels(ov.bentoRightStack).map { $0.stringValue }
-        check(emptyLabels.contains("今日暂无模型调用"), "Empty state Bento row 1 must show 今日暂无模型调用")
-        check(emptyLabels.contains("模型用量明细"), "Empty state Bento row 2 must show 模型用量明细")
-        for box in ov.bentoRightStack.arrangedSubviews.filter({ $0.accessibilityRole() == .group }) {
-            check(box.toolTip == nil || box.toolTip?.isEmpty == true, "Both empty state rows must be read-only without deep-link tooltip")
-            check(box.accessibilityRole() == .group, "Both empty state rows must be accessible display groups, not buttons")
-        }
+        check(emptyLabels.contains("今日暂无模型调用"), "Empty state Bento must show 今日暂无模型调用")
+        check(!emptyLabels.contains("模型用量明细") && !emptyLabels.contains("-- Token") && !emptyLabels.contains("-- 次"), "Empty state Bento must not render fake data placeholders")
+        let emptyBtns = allButtons(ov.bentoRightStack)
+        check(emptyBtns.isEmpty, "Empty state Bento must stay minimal without extra action buttons")
 
         // Restore fixture data
         assistant.cachedUsageReportsByPeriod["today"] = [
@@ -3795,9 +3795,17 @@ import Cocoa
             check(ultraDash.standaloneDivider.isHidden && ultraDash.standaloneQuotaStack.isHidden, "Ultra overview must hide standalone divider and rows")
             check(!ultraDashTexts.contains(where: { $0.contains("Argon") || $0.contains("Carbon") || $0.contains("周期未知") }), "Ultra overview must not show Argon, Carbon, or 周期未知")
             check(ultraDash.trendTitleLabel.stringValue == "今日时段消耗" && ultraDash.trendTitleLabel.bounds.width >= 60, "Overview trend title must remain visible without collapsing to 0pt")
-            check(ultraDash.trendDetailLabel.stringValue.hasPrefix("今日 ") && ultraDash.trendDetailLabel.bounds.width >= 110, "Overview trend detail subtitle must have enough horizontal room without truncating at 920px (got width=\(ultraDash.trendDetailLabel.bounds.width))")
+            check(ultraDash.trendDetailLabel.isHidden && ultraDash.trendDetailLabel.stringValue.isEmpty, "Overview trend detail must stay hidden when today has zero usage")
             check(ultraDash.todayPeakBadge.frame.minX > ultraDash.trendTitleLabel.frame.maxX + 8, "Overview peak caption must align to trailing edge after trend title")
             check(ultraDash.todayTrendChart.bounds.height > 100 && ultraDash.todayTrendChart.bounds.height <= 114.5, "Overview trend chart must cap vertical bar height at <= 114pt while keeping compact clarity (got \(ultraDash.todayTrendChart.bounds.height))")
+            ultraDash.renderSummary([
+                "accounts": ultraDashAcc,
+                "usage": ["todayHourly": [["hour": "2026-12-11 09:00", "totalTokens": 12000]]]
+            ], isStaleFallback: false)
+            ultraDash.view.layoutSubtreeIfNeeded(); pump()
+            check(!ultraDash.trendDetailLabel.isHidden && ultraDash.trendDetailLabel.stringValue.hasPrefix("今日 ") && ultraDash.trendDetailLabel.bounds.width >= 110, "Overview trend detail subtitle must have enough horizontal room without truncating at 920px (got width=\(ultraDash.trendDetailLabel.bounds.width))")
+            ultraDash.renderSummary(["accounts": ultraDashAcc], isStaleFallback: false)
+            ultraDash.view.layoutSubtreeIfNeeded(); pump()
 
             let proDash = DashboardPage(app: dashHost)
             proDash.view.frame = NSRect(x: 0, y: 0, width: 920, height: 760)
@@ -11402,13 +11410,13 @@ import Cocoa
                 }
             }
 
-            // Open AnnualReportSheet as a standalone vertical 3:4 gallery window (detached from 880x580 main sheet bounds)
+            // Open AnnualReportSheet as a standalone vertical 9:16 gallery window (detached from 880x580 main sheet bounds)
             let annualSheet = AnnualReportSheetController(app: assistant, availableYears: [2026], accountId: "all", environmentId: "all", initialYear: 2026)
             annualSheet.present(on: window); pump()
             waitUntil(step: 0.02, description: "AnnualReportSheet preview SVGs & WKWebView stage to settle") {
                 !annualSheet.isLoadingPreview && annualSheet.hasLoadedStageContent
             }
-            pump(0.12)
+            pump(0.65)
             check(window.activeSheetWindow == nil, "AnnualReportSheetController must open as standalone vertical window rather than host sheet")
             check(annualSheet.sheet.frame.height >= 620 && annualSheet.sheet.frame.height > annualSheet.sheet.frame.width, "Standalone vertical annual window (\(annualSheet.sheet.frame.size)) must expand vertically beyond 580pt host ceiling")
             func captureAnnualWithStageSnapshot(appearanceName: NSAppearance.Name, filename: String) throws {
@@ -11481,7 +11489,7 @@ import Cocoa
             emptyAnnual.dismissSheet(); pump()
 
             // Verify PosterExportRenderer scale clamp, forbidden stateDir guard, and Stage-Manager-safe offscreen host
-            check(abs(PosterExportRenderer.effectivePngScale(height: 1440, requestedScale: 2.0) - 2.0) < 0.001, "Standard 3:4 PNG must keep 2.0x scale")
+            check(abs(PosterExportRenderer.effectivePngScale(height: 1920, requestedScale: 2.0) - 2.0) < 0.001, "Standard 9:16 PNG must keep 2.0x scale")
             check(PosterExportRenderer.effectivePngScale(height: 6000, requestedScale: 2.0) * 6000 <= 10000.1, "Long PNG pixel height must clamp to <= 10000")
             check(PosterExportRenderer.isForbiddenDestination(assistant.state.appendingPathComponent("poster.png"), stateDir: assistant.state), "PosterExportRenderer must forbid saving inside stateDir")
             let offscreenHost = PosterExportRenderer.makeOffscreenHostWindow(size: NSSize(width: 1200, height: 760))

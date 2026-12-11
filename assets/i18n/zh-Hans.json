@@ -420,7 +420,7 @@
     "insights.ui.info.compute_value": "按每笔调用发生时刻的公开费率锁定核算净花费与上下文缓存节省；后续价格调整不篡改历史账本。",
     "insights.ui.info.dev_profile": "全部原型判定、五维正交雷达与规模换算均基于本机 SQLite 账本实时推算；满 15 次调用且覆盖 3 天后解锁完整原型。",
     "insights.ui.info.model_mix": "按区间内各基座模型消耗的总 Token 占比排序，思考档位按实际请求的思考强度分类统计。",
-    "insights.ui.info.quota_value": "当单周期配额消耗 ≥ 10% 时静默记录快照，满 2 个有效周期后按当前进度推算 100% 满额等效 API 价值；高缓存会拉低等效消费但不代表官方额度缩水。",
+    "insights.ui.info.quota_value": "当单周期配额消耗 ≥ 10% 时静默记录快照，满 2 个有效周期后按当前进度推算 100% 满额等效 API 价值；高缓存会拉低等效消费但不代表官方额度缩水。配额按单账号等级独立核算，全局视角默认优先展示当前已登录账号，可在洞察顶栏切换查看其他账号。",
     "insights.ui.info.session_depth": "按单次会话累计推理步（模型调用次数）分桶统计，自动识别本机与 SSH 远端协作占比。",
     "insights.ui.info.session_depth_local": "按单次会话累计推理步（模型调用次数）分桶统计，呈现短问快答与长线深潜分布。",
     "insights.ui.info.token_velocity": "输出速率遵循与用量页一致的流式时长加权规则（≥0.1s 且 ≥10 输出 Token）；首字延迟取无截断对数直方图的 P50 / P90。",

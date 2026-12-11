@@ -77,7 +77,7 @@ export function renderAnnualLongPosterSvg(
   let curY = 66;
 
   parts.push(
-    renderEditorialMasthead(width, padX, curY, buildReplayTag(annual), 0, 1, nickname, atm, uid, true),
+    renderEditorialMasthead(width, padX, curY, buildReplayTag(annual, isEn), 0, 1, nickname, atm, uid, true, annual.is_all_time),
   );
   curY += 68;
 
@@ -141,7 +141,7 @@ export function renderAnnualLongPosterSvg(
   }
 
   const kpis: Array<[string, string, string]> = [
-    [annual.has_data ? String(annual.coverage.active_days) : '—', isEn ? 'Active Days' : '活跃开发日', atm.textPrimary],
+    [annual.has_data ? String(annual.coverage.active_days) : '—', isEn ? 'Active Days' : '活跃开发天', atm.textPrimary],
     [annual.has_data ? annual.totals.total_requests.toLocaleString('en-US') : '—', isEn ? 'Exchanges' : '累计协作', atm.textPrimary],
     [annual.has_data ? formatCompactTokens(annual.totals.total_output_tokens) : '—', isEn ? 'Output' : '输出生成', atm.accent],
     kpi4,
@@ -149,7 +149,7 @@ export function renderAnnualLongPosterSvg(
   kpis.forEach(([v, l, c], i) => {
     const kx = padX + i * (kw + kGap);
     parts.push(
-      renderGlassRect(kx, curY, kw, 118, 22, atm, uid),
+      renderGlassRect(kx, curY, kw, 118, 22, atm, uid, { flatShadow: true }),
       `<text x="${(kx + kw / 2).toFixed(1)}" y="${curY + 48}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(v, kw - 24, 38, 22, 900)}" font-weight="900" letter-spacing="-0.8" fill="${c}">${escapeXml(v)}</text>`,
       `<text x="${(kx + kw / 2).toFixed(1)}" y="${curY + 90}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="16.5" font-weight="600" fill="${atm.textMuted}">${escapeXml(l)}</text>`,
     );
@@ -176,9 +176,9 @@ export function renderAnnualLongPosterSvg(
     tokens: Math.max(0, Number(m.month_tokens ?? m.tokens ?? 0)),
   }));
 
-  const act2H = 564;
+  const act2H = 612;
   parts.push(
-    renderGlassRect(padX, curY, innerW, act2H, 30, atm, uid, { strong: true }),
+    renderGlassRect(padX, curY, innerW, act2H, 30, atm, uid, { strong: true, flatShadow: true }),
     `<text x="${padX + 34}" y="${curY + 44}" font-family="${MONO_FONT}" font-size="16.5" font-weight="700" letter-spacing="1.6" fill="${atm.accent}">ACT II  ·  ${isEn ? 'PRIMARY ENGINE & ERAS' : '本命引擎与逐月演进'}</text>`,
   );
 
@@ -237,6 +237,46 @@ export function renderAnnualLongPosterSvg(
       );
     });
 
+    // Consecutive-month Era Ribbon under ACT II monthly wave (synced with Ch.02)
+    const eras: Array<{ model: string; startMonth: string; endMonth: string; count: number; color: string }> = [];
+    for (const row of months) {
+      const prev = eras[eras.length - 1];
+      if (prev && prev.model === row.name) {
+        prev.endMonth = row.month;
+        prev.count++;
+      } else {
+        eras.push({
+          model: row.name,
+          startMonth: row.month,
+          endMonth: row.month,
+          count: 1,
+          color: getModelVisual(row.name, atm.isDark).color,
+        });
+      }
+    }
+    const ribY = mWaveY + mWaveH + 40;
+    const ribH = 30;
+    let ribX = mPlotX;
+    const ribAvail = mPlotW - 5 * Math.max(0, eras.length - 1);
+    eras.forEach((e, idx) => {
+      const isLast = idx === eras.length - 1;
+      const sw = isLast
+        ? Math.max(32, mPlotX + mPlotW - ribX)
+        : Math.max(32, Math.round((ribAvail * e.count) / months.length));
+      const m1 = Number(e.startMonth.slice(5, 7));
+      const m2 = Number(e.endMonth.slice(5, 7));
+      const span = e.startMonth === e.endMonth
+        ? (isEn ? formatShortMonthLabel(e.startMonth, true) : `${m1}月`)
+        : (isEn ? `${m1}–${m2}` : `${m1}–${m2}月`);
+      parts.push(
+        `<rect x="${ribX}" y="${ribY}" width="${sw}" height="${ribH}" rx="8" fill="${e.color}" opacity="0.92" />`,
+        sw >= 48
+          ? `<text x="${(ribX + sw / 2).toFixed(1)}" y="${(ribY + ribH / 2).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="14" font-weight="800" fill="#FFFFFF">${escapeXml(span)}</text>`
+          : '',
+      );
+      ribX += sw + 5;
+    });
+
     const mCounts = new Map<string, number>();
     for (const r of months) mCounts.set(r.name, (mCounts.get(r.name) ?? 0) + 1);
     const uniqM: Array<{ name: string; count: number; color: string }> = [];
@@ -248,10 +288,10 @@ export function renderAnnualLongPosterSvg(
     let ulx = mPlotX;
     uniqM.slice(0, 4).forEach(u => {
       const lbl = `${truncateVisual(u.name, 18)} (${isEn ? `${u.count}m` : `${u.count} 个月`})`;
-      const itemW = Math.ceil(estimateTextWidthPx(lbl, 15, 700) + 34);
+      const itemW = Math.ceil(estimateTextWidthPx(lbl, 15.5, 700) + 34);
       if (ulx + itemW > mPlotX + mPlotW + 8 && ulx > mPlotX) return;
       parts.push(
-        `<circle cx="${ulx + 6}" cy="${curY + act2H - 36}" r="5.5" fill="${u.color}" /><text x="${ulx + 18}" y="${curY + act2H - 31}" font-family="${SANS_FONT}" font-size="15" font-weight="700" fill="${atm.textSecondary}">${escapeXml(lbl)}</text>`,
+        `<circle cx="${ulx + 6}" cy="${curY + act2H - 34}" r="5.5" fill="${u.color}" /><text x="${ulx + 18}" y="${curY + act2H - 29}" font-family="${SANS_FONT}" font-size="15.5" font-weight="700" fill="${atm.textSecondary}">${escapeXml(lbl)}</text>`,
       );
       ulx += itemW + 6;
     });
@@ -288,7 +328,7 @@ export function renderAnnualLongPosterSvg(
     rx + halfW / 2,
     curY + 258,
     152,
-    { ...atm, accent: rAtm.accent },
+    { ...atm, accent: rAtm.accent, alt: rAtm.alt },
     `${uid}-p`,
   );
   extraDefs.push(dial.defs);
@@ -379,24 +419,24 @@ export function renderAnnualLongPosterSvg(
 
   parts.push(
     // Left Top: ACT III Cache Alchemy
-    renderGlassRect(padX, curY, halfW, 236, 30, atm, uid, { strong: true }),
+    renderGlassRect(padX, curY, halfW, 236, 30, atm, uid, { strong: true, flatShadow: true }),
     `<text x="${padX + 28}" y="${curY + 42}" font-family="${MONO_FONT}" font-size="16" font-weight="700" letter-spacing="1.4" fill="${act3Color}">ACT III  ·  ${isEn ? 'CACHE ALCHEMY' : '缓存炼金'}</text>`,
     `<text x="${padX + 28}" y="${curY + 124}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(act3Hero, halfW - 56, 60, 34, 900)}" font-weight="900" letter-spacing="-2" fill="${act3Color}">${escapeXml(act3Hero)}</text>`,
     `<text x="${padX + 28}" y="${curY + 168}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(act3Line1, halfW - 56, 18.5, 13.5, 700)}" font-weight="700" fill="${atm.textPrimary}">${escapeXml(act3Line1)}</text>`,
     `<text x="${padX + 28}" y="${curY + 206}" font-family="${SANS_FONT}" font-size="${fitFontSize(act3Line2, halfW - 56, 15.5, 12.5, 500)}" fill="${atm.textMuted}">${escapeXml(act3Line2)}</text>`,
 
-    // Left Bottom: ACT V Highlights
-    renderGlassRect(padX, curY + 258, halfW, 238, 30, atm, uid, { strong: true }),
-    `<text x="${padX + 28}" y="${curY + 298}" font-family="${MONO_FONT}" font-size="16" font-weight="700" letter-spacing="1.4" fill="${atm.alt}">ACT V  ·  ${isEn ? 'HIGHLIGHTS' : '深潜与高光'}</text>`,
+    // Left Bottom: ACT V Highlights (warm gold/copper accent synced with Ch.04)
+    renderGlassRect(padX, curY + 258, halfW, 238, 30, atm, uid, { strong: true, flatShadow: true }),
+    `<text x="${padX + 28}" y="${curY + 298}" font-family="${MONO_FONT}" font-size="16" font-weight="700" letter-spacing="1.4" fill="${rAtm.alt}">ACT V  ·  ${isEn ? 'HIGHLIGHTS' : '深潜与高光'}</text>`,
     `<text x="${padX + 28}" y="${curY + (act5TaskLine ? 356 : 366)}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${act5TaskLine ? 44 : 48}" font-weight="900" letter-spacing="-1.4" fill="${atm.textPrimary}">${annual.has_data && maxTurns > 0 ? maxTurns : '—'}<tspan dx="8" font-size="19" font-weight="700" letter-spacing="0" fill="${atm.textSecondary}">${annual.has_data && maxTurns > 0 ? (isEn ? 'steps max' : '步最长深潜') : ''}</tspan></text>`,
     act5TaskLine
-      ? `<text x="${padX + 28}" y="${curY + 402}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(act5TaskLine, halfW - 56, 17, 13, 700)}" font-weight="700" fill="${atm.alt}">${escapeXml(act5TaskLine)}</text>`
+      ? `<text x="${padX + 28}" y="${curY + 402}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(act5TaskLine, halfW - 56, 17, 13, 700)}" font-weight="700" fill="${rAtm.alt}">${escapeXml(act5TaskLine)}</text>`
       : '',
     `<text x="${padX + 28}" y="${curY + (act5TaskLine ? 436 : 416)}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(act5Line1, halfW - 56, 16.5, 13, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(act5Line1)}</text>`,
     `<text x="${padX + 28}" y="${curY + (act5TaskLine ? 470 : 458)}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(act5Line2, halfW - 56, 16.5, 13, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(act5Line2)}</text>`,
 
     // Right: ACT IV 24h Coding Clock
-    renderGlassRect(rx, curY, halfW, splitH, 30, atm, uid, { strong: true }),
+    renderGlassRect(rx, curY, halfW, splitH, 30, atm, uid, { strong: true, flatShadow: true }),
     `<text x="${rx + 28}" y="${curY + 42}" font-family="${MONO_FONT}" font-size="16" font-weight="700" letter-spacing="1.4" fill="${rAtm.accent}">ACT IV  ·  ${isEn ? 'CODING CLOCK' : '24H 编码生物钟'}</text>`,
     dial.body,
     `<text x="${(rx + halfW / 2).toFixed(1)}" y="${curY + splitH - 28}" text-anchor="middle" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(clockFoot, halfW - 40, 16.5, 13.5, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(clockFoot)}</text>`,
@@ -435,8 +475,7 @@ export function renderAnnualLongPosterSvg(
         extraDefs.push(mm.defs);
         let val = m.badge_value;
         if (m.category === 'cache_saved' && hideCost) val = `${hitPct}%`;
-        else if (!isEn && m.category === 'streak') val = val.replace(/d$/i, ' 天');
-        else if (!isEn && m.category === 'active_days') val = val.replace(/d$/i, ' 日');
+        else if (!isEn && (m.category === 'streak' || m.category === 'active_days')) val = val.replace(/d$/i, ' 天');
         else if (!isEn && m.category === 'session_depth') val = `${val} 步`;
         return `${mm.body}<text x="${mcx.toFixed(1)}" y="${mcy + 46}" text-anchor="middle" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(val, Math.max(84, msW - 10), 17, 13, 800)}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(val)}</text>`;
       })
@@ -454,12 +493,12 @@ export function renderAnnualLongPosterSvg(
   const coveredDays = Math.max(1, annual.coverage.covered_days || annual.coverage.active_days || 1);
   const activePct = annual.has_data ? Math.min(100, Math.round((annual.coverage.active_days / coveredDays) * 100)) : 0;
   const hmBadge = annual.has_data
-    ? (isEn ? `${annual.coverage.active_days} DAYS · ${activePct}%` : `${annual.coverage.active_days} 活跃日 · ${activePct}%`)
+    ? (isEn ? `${annual.coverage.active_days} DAYS · ${activePct}%` : `${annual.coverage.active_days} 活跃天 · ${activePct}%`)
     : '—';
   const mrz = buildPassportMrzCode(annual);
 
   parts.push(
-    renderGlassRect(padX, curY, innerW, act6H, 32, atm, uid, { alt: atm.isDark, strong: true }),
+    renderGlassRect(padX, curY, innerW, act6H, 32, atm, uid, { alt: atm.isDark, strong: true, flatShadow: true }),
     lTotem.body,
     `<text x="${padX + 34}" y="${curY + 46}" font-family="${MONO_FONT}" font-size="16.5" font-weight="700" letter-spacing="1.6" fill="${atm.accent}">ACT VI  ·  ${isEn ? 'DEVELOPER PASSPORT' : '年度开发者档案'}</text>`,
     `<text x="${padX + 34}" y="${curY + 118}" font-family="${SANS_FONT}" font-size="${fitFontSize(archTitle, innerW - 260, 56, 36, 900)}" font-weight="900" letter-spacing="-1.4" fill="${atm.textPrimary}">${escapeXml(archTitle)}</text>`,
@@ -484,7 +523,7 @@ export function renderAnnualLongPosterSvg(
   parts.push(renderMinimalColophon(width, footerY, padX, atm, uid, rightStamp));
 
   const svg = normalizeSvgRgbaAttributes(
-    renderAtmosphereShell(width, height, atm, uid, parts.join(''), extraDefs.join(''), true),
+    renderAtmosphereShell(width, height, atm, uid, parts.join(''), extraDefs.join(''), true, Boolean(options.forPdf)),
   );
   const periodSlug = annual.year ? String(annual.year) : annual.is_rolling_365 ? '365d' : 'all-time';
   return {

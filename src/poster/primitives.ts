@@ -58,13 +58,23 @@ export function renderGlassRect(
   rx: number,
   atm: SlideAtmosphere,
   uid: string,
-  opts: { alt?: boolean; strong?: boolean; shadow?: boolean } = {},
+  opts: { alt?: boolean; strong?: boolean; shadow?: boolean; flatShadow?: boolean } = {},
 ): string {
   const fill = opts.alt ? atm.surfaceAlt : atm.surface;
-  const stroke = opts.strong ? `url(#rim-${uid})` : atm.border;
+  const stroke = opts.strong
+    ? (atm.isDark ? `url(#rim-${uid})` : atm.borderStrong)
+    : atm.border;
   const sw = opts.strong ? 1.35 : 1.0;
-  const sh = !atm.isDark && opts.shadow !== false ? ` filter="url(#sh-${uid})"` : '';
-  return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="${rx}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${sh} />`;
+  const useFlatShadow = !atm.isDark && Boolean(opts.flatShadow);
+  const sh = !atm.isDark && !useFlatShadow && opts.shadow !== false ? ` filter="url(#sh-${uid})"` : '';
+  const flatShadowEl = useFlatShadow
+    ? `<rect x="${(x + 0.5).toFixed(1)}" y="${(y + 5).toFixed(1)}" width="${(w - 1).toFixed(1)}" height="${h.toFixed(1)}" rx="${rx}" fill="rgba(15,23,42,0.022)" /><rect x="${x.toFixed(1)}" y="${(y + 2).toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="${rx}" fill="rgba(15,23,42,0.032)" />`
+    : '';
+  const inset = Math.min(w * 0.25, Math.max(16, rx * 0.85));
+  const rimLight = w > inset * 2 + 8
+    ? `<line x1="${(x + inset).toFixed(1)}" y1="${(y + 1.1).toFixed(1)}" x2="${(x + w - inset).toFixed(1)}" y2="${(y + 1.1).toFixed(1)}" stroke="url(#spec-${uid})" stroke-width="1.1" stroke-linecap="round" />`
+    : '';
+  return `${flatShadowEl}<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="${rx}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${sh} />${rimLight}`;
 }
 
 export function renderAtmosphereShell(
@@ -75,6 +85,7 @@ export function renderAtmosphereShell(
   body: string,
   extraDefs = '',
   withArcs = false,
+  forPdf = false,
 ): string {
   const regColor = atm.isDark ? '#FFFFFF' : '#0F172A';
   const regMarks = [
@@ -98,6 +109,15 @@ export function renderAtmosphereShell(
         .join('')
     : '';
 
+  const specMidOp = atm.isDark ? '0.34' : '0.88';
+  const disableGrain = forPdf || height > 2200;
+  const grainDef = disableGrain
+    ? ''
+    : `<filter id="grain-${uid}" x="0%" y="0%" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.78" numOctaves="2" stitchTiles="stitch"/></filter>`;
+  const grainLayer = disableGrain
+    ? ''
+    : `<rect width="${width}" height="${height}" filter="url(#grain-${uid})" opacity="0.025" />`;
+
   return [
     `<?xml version="1.0" encoding="UTF-8"?>`,
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
@@ -109,12 +129,15 @@ export function renderAtmosphereShell(
     `<radialGradient id="g1-${uid}" cx="${atm.g1Cx}" cy="${atm.g1Cy}" r="72%"><stop offset="0%" stop-color="${atm.g1}" stop-opacity="${atm.g1Op}"/><stop offset="36%" stop-color="${atm.g1}" stop-opacity="${(atm.g1Op * 0.46).toFixed(3)}"/><stop offset="70%" stop-color="${atm.g1}" stop-opacity="${(atm.g1Op * 0.12).toFixed(3)}"/><stop offset="100%" stop-color="${atm.g1}" stop-opacity="0"/></radialGradient>`,
     `<radialGradient id="g2-${uid}" cx="${atm.g2Cx}" cy="${atm.g2Cy}" r="68%"><stop offset="0%" stop-color="${atm.g2}" stop-opacity="${atm.g2Op}"/><stop offset="40%" stop-color="${atm.g2}" stop-opacity="${(atm.g2Op * 0.42).toFixed(3)}"/><stop offset="74%" stop-color="${atm.g2}" stop-opacity="${(atm.g2Op * 0.10).toFixed(3)}"/><stop offset="100%" stop-color="${atm.g2}" stop-opacity="0"/></radialGradient>`,
     `<linearGradient id="rim-${uid}" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${atm.rimStart}"/><stop offset="50%" stop-color="${atm.border}"/><stop offset="100%" stop-color="${atm.rimEnd}"/></linearGradient>`,
+    `<linearGradient id="spec-${uid}" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="0"/><stop offset="50%" stop-color="#FFFFFF" stop-opacity="${specMidOp}"/><stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/></linearGradient>`,
     `<filter id="sh-${uid}" x="-8%" y="-8%" width="116%" height="122%"><feDropShadow dx="0" dy="8" stdDeviation="16" flood-color="#0F172A" flood-opacity="0.055"/></filter>`,
+    grainDef,
     extraDefs,
     `</defs>`,
     `<rect width="${width}" height="${height}" fill="url(#bg-${uid})" />`,
-    `<rect width="${width}" height="${height}" fill="url(#g1-${uid})" />`,
-    `<rect width="${width}" height="${height}" fill="url(#g2-${uid})" />`,
+    `<rect class="gb-anim-fade" width="${width}" height="${height}" fill="url(#g1-${uid})" />`,
+    `<rect class="gb-anim-fade" width="${width}" height="${height}" fill="url(#g2-${uid})" />`,
+    grainLayer,
     fieldArcs,
     regMarks,
     body,
@@ -133,9 +156,25 @@ export function renderEditorialMasthead(
   atm: SlideAtmosphere,
   uid: string,
   hideProgressDots = false,
+  isAllTime = false,
 ): string {
-  const tagW = estimateTextWidthPx(tag, 18.5, 700, true) + tag.length * 1.4;
-  let dx = padX + Math.round(tagW) + 22;
+  const hasCjkTag = /[\u4e00-\u9fff]/.test(tag);
+  const tagFont = hasCjkTag ? SANS_FONT : MONO_FONT;
+  const tagLs = hasCjkTag ? 1.2 : 1.8;
+  const tagTextW = estimateTextWidthPx(tag, 18, 700, !hasCjkTag) + tag.length * (hasCjkTag ? 1.1 : 1.5);
+  let dx = padX + Math.round(tagTextW) + 22;
+  let tagEl: string;
+  if (isAllTime) {
+    const badgeW = Math.ceil(tagTextW + 28);
+    const badgeBg = atm.isDark ? 'rgba(226,232,240,0.12)' : 'rgba(180,83,9,0.09)';
+    const badgeStroke = atm.isDark ? 'rgba(251,191,36,0.48)' : 'rgba(180,83,9,0.34)';
+    const badgeFg = atm.isDark ? '#FDE68A' : '#92400E';
+    tagEl = `<rect x="${padX}" y="${y - 21}" width="${badgeW}" height="32" rx="16" fill="${badgeBg}" stroke="${badgeStroke}" stroke-width="1.1" /><text x="${(padX + badgeW / 2).toFixed(1)}" y="${y - 5}" text-anchor="middle" dominant-baseline="central" font-family="${tagFont}" font-size="17" font-weight="700" letter-spacing="${tagLs}" fill="${badgeFg}">${escapeXml(tag)}</text>`;
+    dx = padX + badgeW + 16;
+  } else {
+    tagEl = `<text x="${padX}" y="${y}" font-family="${tagFont}" font-size="18.5" font-weight="700" letter-spacing="${tagLs}" fill="${atm.textPrimary}" opacity="0.88">${escapeXml(tag)}</text>`;
+  }
+
   const dotY = y - 5;
   const beads: string[] = [];
   if (!hideProgressDots && totalSlides > 1) {
@@ -152,9 +191,12 @@ export function renderEditorialMasthead(
   if (nickname) {
     const lbl = `@${nickname}`;
     const px = dx + (beads.length > 0 ? 14 : 4);
-    const maxW = Math.max(96, width - padX - 42 - px);
-    const pw = Math.min(maxW, Math.ceil(estimateTextWidthPx(lbl, 16, 700, true) + 28));
-    nickEl = `<rect x="${px}" y="${y - 20}" width="${pw}" height="30" rx="15" fill="${atm.soft}" stroke="${atm.borderStrong}" stroke-width="1" /><text x="${(px + pw / 2).toFixed(1)}" y="${y - 5}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="16" font-weight="700" fill="${atm.accent}">${escapeXml(truncateVisual(lbl, 16))}</text>`;
+    const maxW = Math.max(0, width - padX - 42 - px);
+    if (maxW >= 72) {
+      const pw = Math.min(maxW, Math.ceil(estimateTextWidthPx(lbl, 16, 700, true) + 28));
+      const maxChars = Math.max(6, Math.floor((pw - 24) / 10));
+      nickEl = `<rect x="${px}" y="${y - 20}" width="${pw}" height="30" rx="15" fill="${atm.soft}" stroke="${atm.borderStrong}" stroke-width="1" /><text x="${(px + pw / 2).toFixed(1)}" y="${y - 5}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="16" font-weight="700" fill="${atm.accent}">${escapeXml(truncateVisual(lbl, maxChars))}</text>`;
+    }
   }
   const rightMark = renderArchMark(
     width - padX - 24,
@@ -166,7 +208,7 @@ export function renderEditorialMasthead(
     atm.isDark ? 0.55 : 0.45,
     atm.isDark,
   );
-  return `<g><text x="${padX}" y="${y}" font-family="${MONO_FONT}" font-size="18.5" font-weight="700" letter-spacing="1.6" fill="${atm.textPrimary}" opacity="0.88">${escapeXml(tag)}</text>${beads.join('')}${nickEl}${rightMark}</g>`;
+  return `<g class="gb-anim-fade">${tagEl}${beads.join('')}${nickEl}${rightMark}</g>`;
 }
 
 /**
@@ -251,7 +293,7 @@ export function renderOdometer(
 ): { defs: string; body: string } {
   const chars = [...String(valStr || '0')];
   const gap = 12;
-  const dotW = 24;
+  const dotW = 30;
   const nonDot = chars.filter(c => c !== '.').length;
   const dots = chars.length - nonDot;
   const tileW = Math.min(132, Math.floor((w - gap * Math.max(0, chars.length - 1) - dots * dotW) / Math.max(1, nonDot)));
@@ -265,27 +307,39 @@ export function renderOdometer(
     `<linearGradient id="ob-${uid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${isDark ? '#0D1627' : '#E9EFF8'}"/><stop offset="100%" stop-color="${isDark ? '#182843' : '#FFFFFF'}"/></linearGradient>`,
     `<linearGradient id="ou-${uid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${atm.accent}" stop-opacity="${isDark ? '0.32' : '0.96'}"/><stop offset="100%" stop-color="${atm.accent}" stop-opacity="${isDark ? '0.16' : '0.82'}"/></linearGradient>`,
     `<radialGradient id="ofl-${uid}" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="${atm.accent}" stop-opacity="${isDark ? '0.26' : '0.12'}"/><stop offset="100%" stop-color="${atm.accent}" stop-opacity="0"/></radialGradient>`,
-    `<filter id="osh-${uid}" x="-12%" y="-12%" width="124%" height="136%"><feDropShadow dx="0" dy="${isDark ? '12' : '8'}" stdDeviation="${isDark ? '16' : '12'}" flood-color="#040814" flood-opacity="${isDark ? '0.46' : '0.10'}"/></filter>`,
+    `<filter id="osh-${uid}" x="-12%" y="-12%" width="124%" height="136%"><feDropShadow dx="0" dy="${isDark ? '12' : '9'}" stdDeviation="${isDark ? '16' : '13'}" flood-color="${isDark ? '#040814' : '#334155'}" flood-opacity="${isDark ? '0.48' : '0.13'}"/></filter>`,
   ].join('');
 
   const floorGlow = `<ellipse cx="${(x + w / 2).toFixed(1)}" cy="${y + tileH + 14}" rx="${Math.round(totalW * 0.48)}" ry="26" fill="url(#ofl-${uid})" />`;
   const tiles = chars
-    .map(ch => {
+    .map((ch, idx) => {
       const isDot = ch === '.';
       const cw = isDot ? dotW : tileW;
       const isUnit = /[A-Za-z]/.test(ch);
       const midY = y + Math.round(tileH / 2);
       const fs = Math.min(Math.round(tileH * 0.50), cw >= 110 ? 104 : cw >= 88 ? 88 : 72);
       const el = isDot
-        ? `<circle cx="${(cx + cw / 2).toFixed(1)}" cy="${y + tileH - 36}" r="14" fill="${atm.accent}" opacity="0.22" /><circle cx="${(cx + cw / 2).toFixed(1)}" cy="${y + tileH - 36}" r="7.5" fill="${atm.accent}" />`
+        ? (() => {
+            const dcx = cx + cw / 2;
+            const dcy = y + Math.round(tileH * 0.72);
+            const pedH = Math.round(tileH * 0.42);
+            const pedY = y + tileH - pedH - 12;
+            return [
+              `<g class="gb-anim-flap" style="--i:${idx}">`,
+              `<rect x="${cx + 2}" y="${pedY}" width="${cw - 4}" height="${pedH}" rx="12" fill="${isDark ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.90)'}" stroke="${isDark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.10)'}" stroke-width="1" />`,
+              `<circle cx="${dcx.toFixed(1)}" cy="${dcy}" r="11" fill="${atm.accent}" opacity="0.22" />`,
+              `<circle cx="${dcx.toFixed(1)}" cy="${dcy}" r="5.5" fill="${atm.accent}" />`,
+              `</g>`,
+            ].join('');
+          })()
         : [
-            `<g filter="url(#osh-${uid})">`,
-            `<rect x="${cx}" y="${y}" width="${cw}" height="${tileH}" rx="24" fill="${isUnit ? `url(#ou-${uid})` : `url(#ob-${uid})`}" stroke="${isUnit ? atm.accent : isDark ? 'rgba(255,255,255,0.20)' : 'rgba(15,23,42,0.14)'}" stroke-width="${isUnit ? '1.8' : '1.3'}" />`,
+            `<g class="gb-anim-flap" style="--i:${idx}" filter="url(#osh-${uid})">`,
+            `<rect x="${cx}" y="${y}" width="${cw}" height="${tileH}" rx="24" fill="${isUnit ? `url(#ou-${uid})` : `url(#ob-${uid})`}" stroke="${isUnit ? atm.accent : isDark ? 'rgba(255,255,255,0.20)' : 'rgba(15,23,42,0.13)'}" stroke-width="${isUnit ? '1.8' : '1.3'}" />`,
             `<path d="M${cx + 1} ${y + 24} Q${cx + 1} ${y + 1} ${cx + 24} ${y + 1} L${cx + cw - 24} ${y + 1} Q${cx + cw - 1} ${y + 1} ${cx + cw - 1} ${y + 24} L${cx + cw - 1} ${midY} L${cx + 1} ${midY} Z" fill="${isUnit ? '#FFFFFF' : `url(#ot-${uid})`}" fill-opacity="${isUnit ? '0.12' : '1'}" />`,
-            `<line x1="${cx + 5}" y1="${midY}" x2="${cx + cw - 5}" y2="${midY}" stroke="${isDark ? 'rgba(0,0,0,0.62)' : 'rgba(15,23,42,0.14)'}" stroke-width="${isDark ? '2.2' : '1.2'}" />`,
-            `<line x1="${cx + 5}" y1="${(midY + 1.6).toFixed(1)}" x2="${cx + cw - 5}" y2="${(midY + 1.6).toFixed(1)}" stroke="${isDark ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.92)'}" stroke-width="1" />`,
-            `<circle cx="${cx + 10}" cy="${midY}" r="2.2" fill="${isDark ? '#94A3B8' : '#64748B'}" opacity="0.45" />`,
-            `<circle cx="${cx + cw - 10}" cy="${midY}" r="2.2" fill="${isDark ? '#94A3B8' : '#64748B'}" opacity="0.45" />`,
+            `<line x1="${cx + 4}" y1="${midY}" x2="${cx + cw - 4}" y2="${midY}" stroke="${isDark ? 'rgba(0,0,0,0.74)' : 'rgba(15,23,42,0.18)'}" stroke-width="${isDark ? '2.8' : '1.5'}" />`,
+            `<line x1="${cx + 4}" y1="${(midY + 2.0).toFixed(1)}" x2="${cx + cw - 4}" y2="${(midY + 2.0).toFixed(1)}" stroke="${isDark ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.96)'}" stroke-width="1" />`,
+            `<rect x="${cx + 5}" y="${midY - 7}" width="4" height="14" rx="2" fill="${isDark ? '#0B1220' : '#CBD5E1'}" stroke="${isDark ? 'rgba(255,255,255,0.18)' : 'rgba(15,23,42,0.16)'}" stroke-width="0.8" />`,
+            `<rect x="${cx + cw - 9}" y="${midY - 7}" width="4" height="14" rx="2" fill="${isDark ? '#0B1220' : '#CBD5E1'}" stroke="${isDark ? 'rgba(255,255,255,0.18)' : 'rgba(15,23,42,0.16)'}" stroke-width="0.8" />`,
             `<text x="${(cx + cw / 2).toFixed(1)}" y="${midY + 2}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fs}" font-weight="800" fill="${isUnit ? (isDark ? atm.accent : '#FFFFFF') : isDark ? '#F8FAFC' : '#0F172A'}">${escapeXml(ch)}</text>`,
             `</g>`,
           ].join('');
@@ -364,7 +418,7 @@ export function renderPolarAstrolabe(
     const rayCol = isPeak ? atm.accent : val > 0 ? (atm.isDark ? '#FDE68A' : '#D97706') : atm.textMuted;
     const rayOp = val > 0 ? (isPeak ? 1.0 : 0.30 + ratio * 0.52) : 0.16;
     parts.push(
-      `<line x1="${(cx + cos * rStart).toFixed(1)}" y1="${(cy + sin * rStart).toFixed(1)}" x2="${(cx + cos * rEnd).toFixed(1)}" y2="${(cy + sin * rEnd).toFixed(1)}" stroke="${rayCol}" stroke-width="${rayW.toFixed(1)}" stroke-linecap="round" opacity="${rayOp.toFixed(2)}" />`,
+      `<line class="gb-anim-bar" style="--i:${hr}" x1="${(cx + cos * rStart).toFixed(1)}" y1="${(cy + sin * rStart).toFixed(1)}" x2="${(cx + cos * rEnd).toFixed(1)}" y2="${(cy + sin * rEnd).toFixed(1)}" stroke="${rayCol}" stroke-width="${rayW.toFixed(1)}" stroke-linecap="round" opacity="${rayOp.toFixed(2)}" />`,
     );
     if (hr === peakHour && val > 0) {
       parts.push(
@@ -435,10 +489,23 @@ export function renderMicroMedal(
   } else {
     glyph = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(s * 0.42).toFixed(1)}" fill="none" stroke="${fg}" stroke-width="${sw}" /><circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(s * 0.16).toFixed(1)}" fill="${fg}" />`;
   }
+  const hiR = r - 1.6;
+  const a1 = (-145 * Math.PI) / 180;
+  const a2 = (-35 * Math.PI) / 180;
+  const hx1 = (cx + Math.cos(a1) * hiR).toFixed(1);
+  const hy1 = (cy + Math.sin(a1) * hiR).toFixed(1);
+  const hx2 = (cx + Math.cos(a2) * hiR).toFixed(1);
+  const hy2 = (cy + Math.sin(a2) * hiR).toFixed(1);
+  const lightShadow = isDark
+    ? `<circle cx="${cx.toFixed(1)}" cy="${(cy + 3).toFixed(1)}" r="${(r + 1).toFixed(1)}" fill="#000000" fill-opacity="0.32" />`
+    : `<circle cx="${cx.toFixed(1)}" cy="${(cy + 3.5).toFixed(1)}" r="${(r + 1).toFixed(1)}" fill="#0F172A" fill-opacity="0.11" />`;
+  const rimThickness = Math.max(3.4, r * 0.105);
   const body = [
+    lightShadow,
     `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r.toFixed(1)}" fill="url(#mm-${uid})" />`,
-    `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(r - 3.2).toFixed(1)}" fill="${face}" />`,
-    `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(r - 5.2).toFixed(1)}" fill="none" stroke="${r1}" stroke-opacity="0.38" stroke-width="0.9" />`,
+    `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(r - rimThickness).toFixed(1)}" fill="${face}" />`,
+    `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(r - rimThickness - 2.2).toFixed(1)}" fill="none" stroke="${r1}" stroke-opacity="${isDark ? '0.45' : '0.36'}" stroke-width="1.0" />`,
+    `<path d="M${hx1} ${hy1} A${hiR.toFixed(1)} ${hiR.toFixed(1)} 0 0 1 ${hx2} ${hy2}" fill="none" stroke="#FFFFFF" stroke-opacity="${isDark ? '0.48' : '0.82'}" stroke-width="1.6" stroke-linecap="round" />`,
     glyph,
   ].join('');
   return { defs, body };
@@ -471,6 +538,7 @@ export function renderAdaptiveHeatmap(
   h: number,
   atm: SlideAtmosphere,
   isEn: boolean,
+  opts: { tall?: boolean } = {},
 ): string {
   const activityMap = new Map<string, number>();
   for (const c of annual.daily_activity as readonly AnnualDailyActivityCell[]) {
@@ -512,23 +580,30 @@ export function renderAdaptiveHeatmap(
 
   const rows = 7;
   const showLegend = h >= 210;
-  const tickH = showLegend ? 62 : 26;
+  const tickH = showLegend ? 68 : 28;
   const availH = Math.max(60, h - tickH);
-  const gap = cols <= 24 ? 6 : cols <= 32 ? 5 : 4;
-  const maxCell = cols <= 24 ? 26 : 20;
-  const cell = Math.max(
+  const colGap = opts.tall
+    ? (cols <= 24 ? 6 : cols <= 32 ? 4 : 3)
+    : (cols <= 24 ? 6 : cols <= 32 ? 5 : 4);
+  const rowGap = opts.tall ? 6 : colGap;
+  const maxCellW = cols <= 24 ? 28 : 22;
+  const cellW = Math.max(
     8,
     Math.min(
-      maxCell,
-      Math.floor((w - gap * (cols - 1)) / cols),
-      Math.floor((availH - gap * (rows - 1)) / rows),
+      maxCellW,
+      Math.floor((w - colGap * (cols - 1)) / cols),
+      opts.tall ? maxCellW : Math.floor((availH - rowGap * (rows - 1)) / rows),
     ),
   );
-  const gridW = cols * cell + (cols - 1) * gap;
-  const gridH = rows * cell + (rows - 1) * gap;
+  const cellH = opts.tall
+    ? Math.max(cellW, Math.min(Math.round(cellW * 1.72), 26, Math.floor((availH - rowGap * (rows - 1)) / rows)))
+    : cellW;
+  const gridW = cols * cellW + (cols - 1) * colGap;
+  const gridH = rows * cellH + (rows - 1) * rowGap;
   const gx = x + Math.round((w - gridW) / 2);
-  const gy = y + Math.round((availH - gridH) / 2);
-  const rx = Math.max(2.5, Math.round(cell * 0.26));
+  const contentBlockH = gridH + (showLegend ? 62 : 24);
+  const gy = y + Math.max(0, Math.round((h - contentBlockH) / 2));
+  const rx = Math.max(2.5, Math.round(Math.min(cellW, cellH) * 0.26));
 
   const fills: [string, string, string, string, string] = atm.isDark
     ? [atm.track, `${atm.accent}42`, `${atm.accent}7D`, `${atm.accent}BF`, atm.accent]
@@ -556,11 +631,11 @@ export function renderAdaptiveHeatmap(
         const hex6 = fillVal.slice(0, 7);
         const op = (parseInt(fillVal.slice(7, 9), 16) / 255).toFixed(3);
         rects.push(
-          `<rect x="${gx + c * (cell + gap)}" y="${gy + r * (cell + gap)}" width="${cell}" height="${cell}" rx="${rx}" fill="${hex6}" fill-opacity="${op}" />`,
+          `<rect x="${gx + c * (cellW + colGap)}" y="${gy + r * (cellH + rowGap)}" width="${cellW}" height="${cellH}" rx="${rx}" fill="${hex6}" fill-opacity="${op}" />`,
         );
       } else {
         rects.push(
-          `<rect x="${gx + c * (cell + gap)}" y="${gy + r * (cell + gap)}" width="${cell}" height="${cell}" rx="${rx}" fill="${fillVal}" />`,
+          `<rect x="${gx + c * (cellW + colGap)}" y="${gy + r * (cellH + rowGap)}" width="${cellW}" height="${cellH}" rx="${rx}" fill="${fillVal}" />`,
         );
       }
     }
@@ -574,26 +649,27 @@ export function renderAdaptiveHeatmap(
   }
 
   const enM = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const tickY = gy + gridH + 24;
   const ticks = monthLabels
     .map(({ col, month }) => {
-      const tx = gx + col * (cell + gap);
+      const tx = gx + col * (cellW + colGap);
       const label = isEn ? enM[month]! : `${month + 1}月`;
-      return `<text x="${tx}" y="${gy + gridH + 22}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="14" font-weight="600" fill="${atm.textMuted}">${label}</text>`;
+      return `<text x="${tx}" y="${tickY}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="15" font-weight="600" fill="${atm.textMuted}">${label}</text>`;
     })
     .join('');
 
   let legendSvg = '';
   if (showLegend) {
-    const legY = y + h - 14;
+    const legY = Math.min(y + h - 8, tickY + 30);
     const spanTxt = annual.coverage.start_date && annual.coverage.end_date
       ? formatHumanDateRange(annual.coverage.start_date, annual.coverage.end_date, annual.locale)
       : annual.period_label;
-    const swatchSize = 12;
+    const swatchSize = 13;
     const swatchGap = 5;
     const moreLabel = isEn ? 'More' : '高';
     const lessLabel = isEn ? 'Less' : '低';
     const rightEnd = gx + gridW;
-    const moreW = isEn ? 38 : 18;
+    const moreW = isEn ? 42 : 20;
     const boxesTotal = 5 * swatchSize + 4 * swatchGap;
     const boxesStart = rightEnd - moreW - 8 - boxesTotal;
     const swatches = fills
@@ -609,10 +685,10 @@ export function renderAdaptiveHeatmap(
       })
       .join('');
     legendSvg = [
-      `<text x="${gx}" y="${legY}" font-family="${SANS_FONT}" font-size="14.5" font-weight="600" fill="${atm.textMuted}" opacity="0.88">${escapeXml(spanTxt)}</text>`,
-      `<text x="${boxesStart - 10}" y="${legY}" text-anchor="end" font-family="${SANS_FONT}" font-size="13.5" font-weight="600" fill="${atm.textMuted}" opacity="0.85">${lessLabel}</text>`,
+      `<text x="${gx}" y="${legY}" font-family="${SANS_FONT}" font-size="15.5" font-weight="600" fill="${atm.textMuted}" opacity="0.90">${escapeXml(spanTxt)}</text>`,
+      `<text x="${boxesStart - 10}" y="${legY}" text-anchor="end" font-family="${SANS_FONT}" font-size="15" font-weight="600" fill="${atm.textMuted}" opacity="0.86">${lessLabel}</text>`,
       swatches,
-      `<text x="${rightEnd}" y="${legY}" text-anchor="end" font-family="${SANS_FONT}" font-size="13.5" font-weight="600" fill="${atm.textMuted}" opacity="0.85">${moreLabel}</text>`,
+      `<text x="${rightEnd}" y="${legY}" text-anchor="end" font-family="${SANS_FONT}" font-size="15" font-weight="600" fill="${atm.textMuted}" opacity="0.86">${moreLabel}</text>`,
     ].join('');
   }
 

@@ -1346,8 +1346,7 @@ export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 
           };
         }
         case 'insights_poster_svg': {
-          const isTall = payload.aspect !== '3:4';
-          const h = isTall ? 1920 : 1440;
+          const h = 1920;
           const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="' + h + '" viewBox="0 0 1080 ' + h + '"><rect width="1080" height="' + h + '" fill="#0D1117"/><text x="64" y="120" fill="#F0F6FC" font-size="48">GravityBox</text></svg>';
           const pages = Array.from({ length: 6 }, () => ({ width: 1080, height: h, svg }));
           return { ok: true, width: 1080, height: h, svg, pages, suggestedFilename: 'GravityBox-Replay-2026.png' };
@@ -2461,15 +2460,11 @@ async function runSmoke({ screenshotDir = null } = {}) {
       assert.equal(noRedundantChrome, true, '年度回顾精简顶栏不应包含文字箭头、页码计数器或遮挡底栏的末页悬浮条');
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-slide-index') === '1'`), 5000, 'annual report stepped to slide 1');
-      // Open Edit popover (Theme + Language + Aspect 9:16/3:4 + Hide Cost Switch + Apply Nickname) & layered Esc
+      // Open Edit popover (Theme + Language + Hide Cost Switch + Apply Nickname, pure 9:16 stage) & layered Esc
       await main.evaluate(`document.querySelector('[data-testid="annual-style-btn"]')?.click()`);
       await waitUntil(async () => main.evaluate(`Boolean(document.querySelector('[data-testid="annual-style-popover"]'))`), 5000, 'annual style popover opened');
-      const hasV5Controls = await main.evaluate(`Boolean(document.querySelector('[data-testid="annual-aspect-9-16"]')) && Boolean(document.querySelector('[data-testid="annual-aspect-3-4"]')) && Boolean(document.querySelector('[data-testid="annual-hide-cost-switch"]')) && Boolean(document.querySelector('[data-testid="annual-nickname-apply"]'))`);
-      assert.equal(hasV5Controls, true, '5.0 编辑弹窗应包含 9:16/3:4 画幅切换、隐藏等效金额开关与署名应用按钮');
-      await main.evaluate(`document.querySelector('[data-testid="annual-aspect-3-4"]')?.click()`);
-      await waitUntil(async () => main.evaluate(`document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-poster-aspect') === '3:4'`), 5000, 'switched annual preview to 3:4');
-      await main.evaluate(`document.querySelector('[data-testid="annual-aspect-9-16"]')?.click()`);
-      await waitUntil(async () => main.evaluate(`document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-poster-aspect') === '9:16'`), 5000, 'switched annual preview back to 9:16');
+      const hasV51Controls = await main.evaluate(`!document.querySelector('[data-testid="annual-aspect-3-4"]') && !document.querySelector('[data-testid="annual-poster-aspect-segment"]') && Boolean(document.querySelector('[data-testid="annual-hide-cost-switch"]')) && Boolean(document.querySelector('[data-testid="annual-nickname-apply"]')) && document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-poster-aspect') === '9:16'`);
+      assert.equal(hasV51Controls, true, '5.1 编辑弹窗应下线 3:4 画幅控件、锁定 9:16，并保留隐藏等效金额开关与署名应用按钮');
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`!document.querySelector('[data-testid="annual-style-popover"]') && Boolean(document.getElementById('gb-annual-report-title'))`), 5000, 'layered Escape closed popover only');
       // Verify unified Share menu (Copy Image / Save Current PNG / Batch Save All 6 PNGs / Full Scroll PNG / Full Report PDF / Copy Share Caption)

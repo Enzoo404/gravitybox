@@ -21,7 +21,32 @@ export function TrendChart({
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
   const maxVal = points.reduce((acc, p) => (p.value > acc ? p.value : acc), 0);
-  const safeMax = maxVal > 0 ? maxVal : 1;
+  if (points.length === 0 || maxVal <= 0) {
+    const emptyText =
+      points.length === 0
+        ? locale === 'en'
+          ? 'No session records in this period'
+          : '暂无该时段会话记录'
+        : locale === 'en'
+        ? 'No usage in this period'
+        : '当前时段暂无消耗分布';
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: height + 18,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          color: 'var(--text-secondary)',
+          fontSize: 12,
+        }}
+      >
+        {emptyText}
+      </div>
+    );
+  }
+  const safeMax = maxVal;
 
   const formatAxis = (v: number) => {
     if (v <= 0) return '0';

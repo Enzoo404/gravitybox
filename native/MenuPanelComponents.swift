@@ -758,13 +758,6 @@ final class MenuTrendChartView: NSView {
             .foregroundColor: Design.secondary
         ]
 
-        let baseLine = NSBezierPath()
-        baseLine.move(to: NSPoint(x: leftGutter, y: chartBottom))
-        baseLine.line(to: NSPoint(x: bounds.width - rightPad, y: chartBottom))
-        designHairline(lightAlpha: 0.22, darkAlpha: 0.22).setStroke()
-        baseLine.lineWidth = 1
-        baseLine.stroke()
-
         let peakVal = buckets.filter { !$0.isFuture }.map(\.value).max() ?? 0
         guard !buckets.isEmpty, peakVal > 0 else {
             let emptyStr = (buckets.isEmpty ? L10n.t("component.chart.no_sessions", fallback: "暂无该时段会话记录") : L10n.t("component.chart.no_distribution", fallback: "当前时段暂无消耗分布")) as NSString
@@ -773,9 +766,16 @@ final class MenuTrendChartView: NSView {
                 .foregroundColor: Design.secondary
             ]
             let sz = emptyStr.size(withAttributes: attrs)
-            emptyStr.draw(at: NSPoint(x: leftGutter + (usableWidth - sz.width) / 2, y: chartBottom + (chartHeight - sz.height) / 2), withAttributes: attrs)
+            emptyStr.draw(at: NSPoint(x: (bounds.width - sz.width) / 2, y: (bounds.height - sz.height) / 2), withAttributes: attrs)
             return
         }
+
+        let baseLine = NSBezierPath()
+        baseLine.move(to: NSPoint(x: leftGutter, y: chartBottom))
+        baseLine.line(to: NSPoint(x: bounds.width - rightPad, y: chartBottom))
+        designHairline(lightAlpha: 0.22, darkAlpha: 0.22).setStroke()
+        baseLine.lineWidth = 1
+        baseLine.stroke()
 
         let peakText = formatAxisValue(peakVal) as NSString
         let peakSize = peakText.size(withAttributes: axisAttrs)

@@ -29,7 +29,7 @@ interface ComputeMonthEntry {
 }
 
 export function renderSlide03ComputeAlchemy(annual: AnnualReport, ctx: AnnualSlideRenderContext): string {
-  const { width, padX, innerW, is34, isEn, hideCost, atm, uid, footerY, extraDefs } = ctx;
+  const { width, padX, innerW, isEn, hideCost, atm, uid, footerY, extraDefs } = ctx;
   const slide = annual.slides.find(s => s.id === 'compute_alchemy');
   const sData = (slide?.data ?? {}) as Record<string, unknown>;
 
@@ -51,7 +51,7 @@ export function renderSlide03ComputeAlchemy(annual: AnnualReport, ctx: AnnualSli
   const bestCacheMonth = (sData.best_cache_month ?? null) as { month: string; rate_pct: number } | null;
   const monthly = Array.isArray(sData.monthly) ? (sData.monthly as ComputeMonthEntry[]) : [];
 
-  const eyebrowY = is34 ? 114 : 140;
+  const eyebrowY = 140;
   const eyebrow = isEn ? 'CACHE ALCHEMY' : '缓存炼金奇迹';
   const title = hideCost
     ? (isEn ? 'The Compound Power of Reuse' : '上下文复用的算力复利')
@@ -73,17 +73,19 @@ export function renderSlide03ComputeAlchemy(annual: AnnualReport, ctx: AnnualSli
           : `综合上下文缓存命中率 ${hitPct}%，记录每一次长上下文演进`);
 
   const header = [
+    `<g class="gb-anim-rise">`,
     `<text x="${padX}" y="${eyebrowY}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="20" font-weight="700" letter-spacing="${isEn ? '2.0' : '1.0'}" fill="${atm.accent}">${escapeXml(eyebrow)}</text>`,
-    `<text x="${padX}" y="${eyebrowY + (is34 ? 60 : 70)}" font-family="${SANS_FONT}" font-size="${fitFontSize(title, innerW, is34 ? 54 : 62, 38, 900)}" font-weight="900" letter-spacing="-1.2" fill="${atm.textPrimary}">${escapeXml(title)}</text>`,
-    `<text x="${padX}" y="${eyebrowY + (is34 ? 110 : 128)}" font-family="${SANS_FONT}" font-size="${fitFontSize(physicalLever, innerW, is34 ? 25.5 : 30, 18, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(physicalLever)}</text>`,
+    `<text x="${padX}" y="${eyebrowY + 70}" font-family="${SANS_FONT}" font-size="${fitFontSize(title, innerW, 62, 38, 900)}" font-weight="900" letter-spacing="${isEn ? '-1.2' : '-0.9'}" fill="${atm.textPrimary}">${escapeXml(title)}</text>`,
+    `<text x="${padX}" y="${eyebrowY + 128}" font-family="${SANS_FONT}" font-size="${fitFontSize(physicalLever, innerW, 30, 18, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(physicalLever)}</text>`,
+    `</g>`,
   ].join('');
 
   const netBlue = atm.isDark ? '#60A5FA' : '#2563EB';
   const warnAmber = atm.isDark ? '#FBBF24' : '#B45309';
 
-  // Top Open Editorial Hero Number (zero heavy card chrome)
-  const heroY = is34 ? 272 : 324;
-  const heroH = is34 ? 276 : 368;
+  // Top Open Editorial Hero Number
+  const heroY = 324;
+  const heroH = 368;
 
   let mainVal: string;
   let mainLabel: string;
@@ -146,7 +148,7 @@ export function renderSlide03ComputeAlchemy(annual: AnnualReport, ctx: AnnualSli
     mainVal = formatUsd(savedUsd);
     mainLabel = isEn ? 'SAVED BY PROMPT CACHE (API-EQUIV.)' : '缓存累计省下（API 等效价）';
     pillTxt = compRatio && compRatio >= 1.2
-      ? (isEn ? `≈ 1/${compRatio} of list price` : `压缩至原价 1/${compRatio}`)
+      ? (isEn ? `≈ 1/${compRatio} of list price · ${compRatio}× leverage` : `压缩至原价 1/${compRatio} · ${compRatio}× 杠杆`)
       : (isEn ? `COST REDUCED -${Math.round(savePct)}%` : `综合降本 -${Math.round(savePct)}%`);
     rightTopLbl = isEn ? 'After Cache' : '缓存后等效';
     rightTopVal = formatUsd(netUsd);
@@ -156,7 +158,6 @@ export function renderSlide03ComputeAlchemy(annual: AnnualReport, ctx: AnnualSli
       : `缓存前原价 ${formatUsd(grossUsd)} · 缓存后仅占 ${Math.round(netFrac * 100)}%`;
     barRightMeta = isEn ? `COST REDUCED -${Math.round(savePct)}%` : `综合降本 -${Math.round(savePct)}%`;
   } else {
-    // Full priced with $0 saved (including genuine $0.00 free tier)
     mainVal = formatUsd(netUsd);
     mainLabel = isEn ? 'API-EQUIV. COMPUTE' : '等效算力价值（API 等效价）';
     pillTxt = isEn ? `${hitPct}% Cache Hit` : `缓存命中率 ${hitPct}%`;
@@ -171,35 +172,37 @@ export function renderSlide03ComputeAlchemy(annual: AnnualReport, ctx: AnnualSli
   const pillBg = isNegativeSave
     ? (atm.isDark ? 'rgba(251,191,36,0.16)' : 'rgba(180,83,9,0.10)')
     : atm.soft;
-  const pillW = pillTxt ? Math.ceil(estimateTextWidthPx(pillTxt, 17, 700) + 36) : 0;
-  const mainFs = fitFontSize(mainVal, innerW - 260, is34 ? 98 : 122, 54, 900);
-  const barY = heroY + (is34 ? 204 : 268);
+  const pillW = pillTxt ? Math.min(innerW - 260, Math.ceil(estimateTextWidthPx(pillTxt, 17, 700) + 34)) : 0;
+  const mainFs = fitFontSize(mainVal, innerW - 260, 122, 54, 900);
+  const barY = heroY + 268;
   const netBarW = Math.round(innerW * netFrac);
 
   const heroZone = [
+    `<g class="gb-anim-rise">`,
     `<text x="${padX}" y="${heroY + 26}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="18.5" font-weight="700" letter-spacing="${isEn ? '1.6' : '0.8'}" fill="${isNegativeSave ? warnAmber : atm.accent}">${escapeXml(mainLabel)}</text>`,
     pillTxt
-      ? `<rect x="${padX + innerW - pillW}" y="${heroY + 4}" width="${pillW}" height="36" rx="18" fill="${pillBg}" /><text x="${(padX + innerW - pillW / 2).toFixed(1)}" y="${heroY + 22}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="17" font-weight="700" fill="${pillColor}">${escapeXml(pillTxt)}</text>`
+      ? `<rect x="${padX + innerW - pillW}" y="${heroY + 4}" width="${pillW}" height="36" rx="18" fill="${pillBg}" /><text x="${(padX + innerW - pillW / 2).toFixed(1)}" y="${heroY + 22}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="${fitFontSize(pillTxt, pillW - 22, 17, 15, 700)}" font-weight="700" fill="${pillColor}">${escapeXml(pillTxt)}</text>`
       : '',
-    `<text x="${padX}" y="${heroY + (is34 ? 140 : 178)}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${mainFs}" font-weight="900" letter-spacing="-3" fill="${mainColor}">${escapeXml(mainVal)}</text>`,
-    `<text x="${padX + innerW}" y="${heroY + (is34 ? 96 : 124)}" text-anchor="end" font-family="${SANS_FONT}" font-size="18.5" font-weight="600" fill="${atm.textMuted}">${escapeXml(rightTopLbl)}</text>`,
-    `<text x="${padX + innerW}" y="${heroY + (is34 ? 146 : 182)}" text-anchor="end" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(rightTopVal, 260, is34 ? 44 : 52, 28, 800)}" font-weight="800" letter-spacing="-1.2" fill="${isNegativeSave ? warnAmber : netBlue}">${escapeXml(rightTopVal)}</text>`,
+    `<text x="${padX}" y="${heroY + 178}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${mainFs}" font-weight="900" letter-spacing="-3" fill="${mainColor}">${escapeXml(mainVal)}</text>`,
+    `<text x="${padX + innerW}" y="${heroY + 124}" text-anchor="end" font-family="${SANS_FONT}" font-size="18.5" font-weight="600" fill="${atm.textMuted}">${escapeXml(rightTopLbl)}</text>`,
+    `<text x="${padX + innerW}" y="${heroY + 182}" text-anchor="end" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(rightTopVal, 260, 52, 28, 800)}" font-weight="800" letter-spacing="-1.2" fill="${isNegativeSave ? warnAmber : netBlue}">${escapeXml(rightTopVal)}</text>`,
     `<rect x="${padX}" y="${barY}" width="${innerW}" height="18" rx="9" fill="${atm.track}" />`,
     `<rect x="${padX}" y="${barY}" width="${innerW}" height="18" rx="9" fill="${isNegativeSave ? warnAmber : atm.accent}" fill-opacity="0.34" />`,
     `<rect x="${padX}" y="${barY}" width="${netBarW}" height="18" rx="9" fill="${netBlue}" />`,
     `<text x="${padX}" y="${barY + 44}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="18.5" font-weight="600" fill="${atm.textSecondary}">${escapeXml(barLeftMeta)}</text>`,
     `<text x="${padX + innerW}" y="${barY + 44}" text-anchor="end" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="19" font-weight="700" fill="${isNegativeSave ? warnAmber : atm.accent}">${escapeXml(barRightMeta)}</text>`,
+    `</g>`,
   ].join('');
 
   // Middle: Anti-Distortion Dual-Layer Mountain Skyline (pow 0.62)
-  const chartY = heroY + heroH + (is34 ? 12 : 26);
-  const footH = is34 ? 182 : 236;
-  const chartH = footerY - chartY - footH - (is34 ? 38 : 48);
+  const chartY = heroY + heroH + 26;
+  const footH = 232;
+  const chartH = footerY - chartY - footH - 44;
   const plotL = padX + 36;
   const plotR = padX + innerW - 36;
   const plotW = plotR - plotL;
   const plotT = chartY + 92;
-  const plotB = chartY + chartH - 76;
+  const plotB = chartY + chartH - 92;
   const plotH = Math.max(80, plotB - plotT);
 
   const metricOf = (m: ComputeMonthEntry): number => {
@@ -255,7 +258,7 @@ export function renderSlide03ComputeAlchemy(annual: AnnualReport, ctx: AnnualSli
       extraDefs.push(
         `<linearGradient id="mtn-${uid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${atm.accent}" stop-opacity="${atm.isDark ? '0.22' : '0.14'}"/><stop offset="100%" stop-color="${atm.accent}" stop-opacity="0.01"/></linearGradient>`,
       );
-      areaPath = `<path d="${d} L${topPts[topPts.length - 1]![0].toFixed(1)} ${plotB} L${topPts[0]![0].toFixed(1)} ${plotB} Z" fill="url(#mtn-${uid})" />`;
+      areaPath = `<path class="gb-anim-fade" d="${d} L${topPts[topPts.length - 1]![0].toFixed(1)} ${plotB} L${topPts[0]![0].toFixed(1)} ${plotB} Z" fill="url(#mtn-${uid})" />`;
     }
 
     const bars = monthly
@@ -280,12 +283,14 @@ export function renderSlide03ComputeAlchemy(annual: AnnualReport, ctx: AnnualSli
         const pkW = Math.max(88, Math.ceil(estimateTextWidthPx(pkTxt, 17, 800) + 28));
         const pkX = Math.max(plotL + pkW / 2, Math.min(plotR - pkW / 2, bx + colW / 2));
         return [
+          `<g class="gb-anim-bar" style="--i:${i}">`,
           `<rect x="${bx}" y="${plotB - netH}" width="${colW}" height="${netH}" rx="7" fill="${netBlue}" />`,
           savH >= 4
             ? `<rect x="${bx}" y="${topY.toFixed(1)}" width="${colW}" height="${savH}" rx="7" fill="${atm.accent}" opacity="${isPk ? '1' : '0.82'}" />`
             : '',
+          `</g>`,
           isPk
-            ? `<rect x="${(pkX - pkW / 2).toFixed(1)}" y="${(topY - 40).toFixed(1)}" width="${pkW}" height="32" rx="16" fill="${atm.accent}" /><text x="${pkX.toFixed(1)}" y="${(topY - 24).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="16.5" font-weight="800" fill="${atm.isDark ? '#041414' : '#FFFFFF'}">${escapeXml(pkTxt)}</text>`
+            ? `<rect class="gb-anim-pop" x="${(pkX - pkW / 2).toFixed(1)}" y="${(topY - 40).toFixed(1)}" width="${pkW}" height="32" rx="16" fill="${atm.accent}" /><text class="gb-anim-pop" x="${pkX.toFixed(1)}" y="${(topY - 24).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="16.5" font-weight="800" fill="${atm.isDark ? '#041414' : '#FFFFFF'}">${escapeXml(pkTxt)}</text>`
             : '',
           `<text x="${(bx + colW / 2).toFixed(1)}" y="${plotB + 28}" text-anchor="middle" font-family="${MONO_FONT}" font-size="17" font-weight="${isPk ? 800 : 600}" fill="${isPk ? atm.textPrimary : atm.textMuted}">${escapeXml(monthNum)}</text>`,
         ].join('');
@@ -326,14 +331,14 @@ export function renderSlide03ComputeAlchemy(annual: AnnualReport, ctx: AnnualSli
     `<circle cx="${plotR - 180}" cy="${chartY + 39}" r="6" fill="${netBlue}" /><text x="${plotR - 166}" y="${chartY + 45}" font-family="${SANS_FONT}" font-size="17" font-weight="600" fill="${atm.textSecondary}">${useTokenChart ? (isEn ? 'Fresh' : '新输入') : (isEn ? 'After' : '缓存后')}</text>`,
     `<circle cx="${plotR - 74}" cy="${chartY + 39}" r="6" fill="${atm.accent}" /><text x="${plotR - 60}" y="${chartY + 45}" font-family="${SANS_FONT}" font-size="17" font-weight="600" fill="${atm.textSecondary}">${useTokenChart ? (isEn ? 'Reused' : '复用') : (isEn ? 'Saved' : '省下')}</text>`,
     chartInterior,
-    `<text x="${width / 2}" y="${chartY + chartH - 18}" text-anchor="middle" font-family="${SANS_FONT}" font-size="${fitFontSize(footnote, innerW - 60, 14, 11.5, 500)}" fill="${atm.textMuted}" opacity="0.86">${escapeXml(footnote)}</text>`,
+    `<text x="${width / 2}" y="${chartY + chartH - 22}" text-anchor="middle" font-family="${SANS_FONT}" font-size="${fitFontSize(footnote, innerW - 60, 15.5, 15, 500)}" fill="${atm.textMuted}" opacity="0.90">${escapeXml(footnote)}</text>`,
   ].join('');
 
   // Bottom Open Twin Hairline Highlights
-  const footY = chartY + chartH + (is34 ? 16 : 22);
+  const footY = chartY + chartH + 22;
   const halfW = innerW / 2;
   const bestMonthLabel = bestCacheMonth
-    ? formatHumanMonth(bestCacheMonth.month, annual.locale, annual.is_all_time || annual.is_rolling_365)
+    ? formatHumanMonth(bestCacheMonth.month, annual.locale, annual.is_all_time || annual.is_rolling_365 || true)
     : `${hitPct}%`;
   const bestMonthTitle = bestCacheMonth
     ? (isEn ? 'PEAK CACHE MONTH' : '最佳缓存效率月')
@@ -343,14 +348,16 @@ export function renderSlide03ComputeAlchemy(annual: AnnualReport, ctx: AnnualSli
     : (isEn ? 'Across all prompt-bearing requests' : '覆盖周期内全部提示词请求');
 
   const bottomStrip = [
+    `<g class="gb-anim-rise">`,
     `<line x1="${padX}" y1="${footY}" x2="${padX + innerW}" y2="${footY}" stroke="${atm.borderStrong}" stroke-width="1" />`,
     `<line x1="${padX + halfW}" y1="${footY + 26}" x2="${padX + halfW}" y2="${footY + footH - 22}" stroke="${atm.border}" stroke-width="1" />`,
-    `<text x="${padX}" y="${footY + (is34 ? 42 : 50)}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="17" font-weight="700" letter-spacing="${isEn ? '1.4' : '0.8'}" fill="${atm.accent}">${isEn ? 'REUSED CONTEXT' : '累计命中复用'}</text>`,
-    `<text x="${padX}" y="${footY + (is34 ? 106 : 128)}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(formatCompactTokens(cachedTokens), halfW - 30, is34 ? 50 : 62, 34, 900)}" font-weight="900" letter-spacing="-1.6" fill="${atm.textPrimary}">${escapeXml(annual.has_data ? formatCompactTokens(cachedTokens) : '—')}</text>`,
-    `<text x="${padX}" y="${footY + (is34 ? 148 : 178)}" font-family="${SANS_FONT}" font-size="${fitFontSize(isEn ? 'Prompt tokens served straight from cache' : '免除重复计算的上下文 Token', halfW - 24, 18, 14, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(isEn ? 'Prompt tokens served straight from cache' : '免除重复计算的上下文 Token')}</text>`,
-    `<text x="${padX + halfW + 34}" y="${footY + (is34 ? 42 : 50)}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="17" font-weight="700" letter-spacing="${isEn ? '1.4' : '0.8'}" fill="${netBlue}">${escapeXml(bestMonthTitle)}</text>`,
-    `<text x="${padX + halfW + 34}" y="${footY + (is34 ? 106 : 128)}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(bestMonthLabel, halfW - 44, is34 ? 50 : 62, 34, 900)}" font-weight="900" letter-spacing="-1.6" fill="${atm.textPrimary}">${escapeXml(annual.has_data ? bestMonthLabel : '—')}</text>`,
-    `<text x="${padX + halfW + 34}" y="${footY + (is34 ? 148 : 178)}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(bestMonthSub, halfW - 40, 18, 14, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(bestMonthSub)}</text>`,
+    `<text x="${padX}" y="${footY + 50}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="17.5" font-weight="700" letter-spacing="${isEn ? '1.4' : '0.8'}" fill="${atm.accent}">${isEn ? 'REUSED CONTEXT' : '累计命中复用'}</text>`,
+    `<text x="${padX}" y="${footY + 126}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(formatCompactTokens(cachedTokens), halfW - 30, 62, 34, 900)}" font-weight="900" letter-spacing="-1.6" fill="${atm.textPrimary}">${escapeXml(annual.has_data ? formatCompactTokens(cachedTokens) : '—')}</text>`,
+    `<text x="${padX}" y="${footY + 176}" font-family="${SANS_FONT}" font-size="${fitFontSize(isEn ? 'Prompt tokens served straight from cache' : '免除重复计算的上下文 Token', halfW - 24, 18, 16, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(isEn ? 'Prompt tokens served straight from cache' : '免除重复计算的上下文 Token')}</text>`,
+    `<text x="${padX + halfW + 34}" y="${footY + 50}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="17.5" font-weight="700" letter-spacing="${isEn ? '1.4' : '0.8'}" fill="${netBlue}">${escapeXml(bestMonthTitle)}</text>`,
+    `<text x="${padX + halfW + 34}" y="${footY + 126}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(bestMonthLabel, halfW - 44, 58, 34, 900)}" font-weight="900" letter-spacing="-1.4" fill="${atm.textPrimary}">${escapeXml(annual.has_data ? bestMonthLabel : '—')}</text>`,
+    `<text x="${padX + halfW + 34}" y="${footY + 176}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(bestMonthSub, halfW - 40, 18, 16, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(bestMonthSub)}</text>`,
+    `</g>`,
   ].join('');
 
   return header + heroZone + chartCard + bottomStrip;

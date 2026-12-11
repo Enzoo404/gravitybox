@@ -227,6 +227,11 @@ export async function handleInsightsReadCommand(
       return true;
     }
     const hideEquivalentCost = parsed?.hideEquivalentCost === true;
+    if (parsed?.forPdf !== undefined && typeof parsed.forPdf !== 'boolean') {
+      reply({ ok: false, error: 'INVALID_FOR_PDF: forPdf must be a boolean' });
+      return true;
+    }
+    const forPdf = parsed?.forPdf === true;
     const nickname = typeof parsed?.nickname === 'string' ? parsed.nickname : '';
     const targetAccountId = accRes.value;
     const targetEnvironmentId = envRes.value;
@@ -352,6 +357,7 @@ export async function handleInsightsReadCommand(
         ...(qrOnAllPages !== undefined ? { qrOnAllPages } : {}),
         ...(hideProgressDots ? { hideProgressDots: true } : {}),
         ...(hideEquivalentCost ? { hideEquivalentCost: true } : {}),
+        ...(forPdf ? { forPdf: true } : {}),
       });
       reply({ ok: true, ...poster });
       return true;
@@ -364,6 +370,7 @@ export async function handleInsightsReadCommand(
       ...(qrOnAllPages !== undefined ? { qrOnAllPages } : {}),
       ...(hideProgressDots ? { hideProgressDots: true } : {}),
       ...(hideEquivalentCost ? { hideEquivalentCost: true } : {}),
+      ...(forPdf ? { forPdf: true } : {}),
     };
     const poster = kind === 'annual_long'
       ? renderAnnualLongPosterSvg(annual, baseAnnualOptions)

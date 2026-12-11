@@ -85,7 +85,7 @@ private final class AnnualReportWindow: NSWindow {
     }
 }
 
-/// 离线静态 SVG 预览舞台（严格 nonPersistent + baseURL: nil，一次载入 8 页实现无闪烁硬件加速横移转场，遵守 Reduce Motion）。
+/// 离线静态 SVG 预览舞台（严格 nonPersistent + baseURL: nil，一次载入 6 页实现无闪烁硬件加速横移转场与分段揭晓动效，遵守 Reduce Motion）。
 private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
     private let webView: WKWebView
     private var lastDeckHash: Int = 0
@@ -167,10 +167,36 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
         .slide.anim{transition:transform 280ms cubic-bezier(0.22,1,0.36,1),opacity 240ms ease;}
         .slide.anim-fade{transition:opacity 140ms ease;}
         svg{display:block;max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;}
+        @keyframes gbAnimFade{from{opacity:0;}to{opacity:1;}}
+        @keyframes gbAnimRise{from{opacity:0;transform:translateY(12px);}to{opacity:1;transform:translateY(0);}}
+        @keyframes gbAnimFlap{from{opacity:0;transform:translateY(-10px) scaleY(0.86);}to{opacity:1;transform:translateY(0) scaleY(1);}}
+        @keyframes gbAnimBar{from{opacity:0;transform:scaleY(0.08);}to{opacity:1;transform:scaleY(1);}}
+        @keyframes gbAnimDraw{from{stroke-dashoffset:1;}to{stroke-dashoffset:0;}}
+        @keyframes gbAnimPop{from{opacity:0;transform:scale(0.76);}to{opacity:1;transform:scale(1);}}
         @keyframes gbTotemOrbitSpin{from{transform:rotate(0deg);}to{transform:rotate(360deg);}}
-        .slide.active .gb-totem-orbit{animation:gbTotemOrbitSpin 32s linear infinite;}
-        @media (prefers-reduced-motion: reduce){.slide.active .gb-totem-orbit{animation:none !important;}}
-        </style></head><body><div id="deck">\(sections)</div>
+        .gb-stage-animated .slide:not(.active) .gb-anim-fade,
+        .gb-stage-animated .slide:not(.active) .gb-anim-rise,
+        .gb-stage-animated .slide:not(.active) .gb-anim-flap,
+        .gb-stage-animated .slide:not(.active) .gb-anim-bar,
+        .gb-stage-animated .slide:not(.active) .gb-anim-pop{opacity:0;animation:none;}
+        .gb-stage-animated .slide:not(.active) .gb-anim-draw{stroke-dasharray:1;stroke-dashoffset:1;animation:none;}
+        .gb-stage-animated .slide.active .gb-anim-fade{animation:gbAnimFade 320ms ease-out 0ms both;}
+        .gb-stage-animated .slide.active .gb-anim-rise{animation:gbAnimRise 360ms cubic-bezier(0.22,1,0.36,1) calc(120ms + var(--i,0) * 45ms) both;}
+        .gb-stage-animated .slide.active .gb-anim-flap{transform-box:fill-box;transform-origin:center;animation:gbAnimFlap 340ms cubic-bezier(0.22,1,0.36,1) calc(120ms + var(--i,0) * 55ms) both;}
+        .gb-stage-animated .slide.active .gb-anim-bar{transform-box:fill-box;transform-origin:bottom;animation:gbAnimBar 420ms cubic-bezier(0.22,1,0.36,1) calc(260ms + var(--i,0) * 26ms) both;}
+        .gb-stage-animated .slide.active .gb-anim-draw{stroke-dasharray:1;animation:gbAnimDraw 680ms cubic-bezier(0.22,1,0.36,1) 260ms both;}
+        .gb-stage-animated .slide.active .gb-anim-pop{transform-box:fill-box;transform-origin:center;animation:gbAnimPop 320ms cubic-bezier(0.34,1.56,0.64,1) calc(260ms + var(--i,0) * 24ms) both;}
+        .gb-stage-animated .slide.active .gb-totem-orbit{transform-box:fill-box;transform-origin:center;animation:gbTotemOrbitSpin 32s linear infinite;}
+        @media (prefers-reduced-motion: reduce){
+          .gb-stage-animated .slide .gb-anim-fade,
+          .gb-stage-animated .slide .gb-anim-rise,
+          .gb-stage-animated .slide .gb-anim-flap,
+          .gb-stage-animated .slide .gb-anim-bar,
+          .gb-stage-animated .slide .gb-anim-draw,
+          .gb-stage-animated .slide .gb-anim-pop,
+          .gb-stage-animated .slide .gb-totem-orbit{animation:none !important;opacity:1 !important;transform:none !important;stroke-dashoffset:0 !important;}
+        }
+        </style></head><body><div id="deck" class="gb-stage-animated">\(sections)</div>
         <script>
         (function(){
           var cur = \(clamped);
@@ -250,7 +276,7 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
     }
 }
 
-/// Appearance-aware 8-segment spoiler-free Story progress segment (supports smooth autoplay fillFraction).
+/// Appearance-aware 6-segment spoiler-free Story progress segment (supports smooth fillFraction).
 private final class StoryProgressSegmentButton: NSButton {
     enum SegmentState {
         case active
@@ -539,7 +565,7 @@ private final class StageTapZoneView: NSView {
     }
 }
 
-/// 独立纵向极简画廊窗口（支持 9:16 / 3:4 实时所见即所得切换、隐藏等效金额、无底栏零遮挡、批量导出全部 6 张 PNG）。
+/// 独立纵向极简 9:16 画廊窗口（支持深浅色/双语/隐藏等效金额/无底栏零遮挡/批量导出全部 6 张 PNG）。
 final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private static let maxNicknameLength = 24
     private static let topBarHeight: CGFloat = 42
@@ -551,7 +577,6 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     private static let stageBottomInset: CGFloat = 14
     private static let verticalChromeOverhead: CGFloat = topBarHeight + progressTopGap + progressHeight + stageTopGap + stageBottomInset
     private static let aspectRatio9x16: CGFloat = 9.0 / 16.0
-    private static let aspectRatio3x4: CGFloat = 3.0 / 4.0
 
     unowned let app: Assistant
     let sheet: NSWindow
@@ -586,11 +611,10 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     private let toastView = FloatingGalleryToastView()
     private var toastHideWorkItem: DispatchWorkItem?
 
-    // Edit Popover controls (Theme + Language + Aspect 9:16/3:4 + Hide Cost + Optional Nickname)
+    // Edit Popover controls (Theme + Language + Hide Cost + Optional Nickname)
     private var stylePopover: NSPopover?
     private let themeSegment: DesignSegmentedControl
     private let languageSegment: DesignSegmentedControl
-    private let aspectSegment: DesignSegmentedControl
     private let hideCostSwitch = NSSwitch()
     private let nicknameField = NSTextField()
     private var nicknameApplyButton: NSButton!
@@ -674,20 +698,6 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             minSegmentWidth: 50
         )
 
-        self.aspectSegment = DesignSegmentedControl(
-            labels: [
-                L10n.t("annual_report.ui.aspect_9_16", fallback: "9:16 竖屏"),
-                L10n.t("annual_report.ui.aspect_3_4", fallback: "3:4 图文")
-            ],
-            trackingMode: .selectOne,
-            target: nil,
-            action: nil,
-            compact: true,
-            equalWidthSegments: false,
-            segmentHorizontalPadding: 10,
-            minSegmentWidth: 56
-        )
-
         super.init()
         win.delegate = self
         win.onKeyNavigate = { [weak self] delta in self?.stepSlide(delta) }
@@ -704,11 +714,6 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         languageSegment.target = self
         languageSegment.action = #selector(languageChanged)
         languageSegment.identifier = NSUserInterfaceItemIdentifier("annual-poster-language-segment")
-
-        aspectSegment.selectedSegment = 0
-        aspectSegment.target = self
-        aspectSegment.action = #selector(aspectChanged)
-        aspectSegment.identifier = NSUserInterfaceItemIdentifier("annual-poster-aspect-segment")
 
         hideCostSwitch.controlSize = .small
         hideCostSwitch.state = .off
@@ -979,21 +984,17 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         fetchAnnualReport(preserveSlideIndex: false)
     }
 
-    private func activeAspectMultiplier() -> CGFloat {
-        aspectSegment.selectedSegment == 1 ? Self.aspectRatio3x4 : Self.aspectRatio9x16
-    }
-
     private func updateWindowSizeForAspect(visibleFrame: NSRect, anchorCenterX: CGFloat, anchorCenterY: CGFloat, animate: Bool) {
         let targetH = min(880, max(660, floor(visibleFrame.height * 0.88)))
         let posterH = max(560, targetH - Self.verticalChromeOverhead)
-        let posterW = ceil(posterH * activeAspectMultiplier())
+        let posterW = ceil(posterH * Self.aspectRatio9x16)
         let maxWinW = max(464, floor(visibleFrame.width * 0.90))
         let targetW = min(maxWinW, max(464, posterW + (Self.stageHorizontalInset + Self.navGutterWidth) * 2))
 
         if let old = posterAspectConstraint {
             old.isActive = false
         }
-        let nextAspect = posterStage.widthAnchor.constraint(equalTo: posterStage.heightAnchor, multiplier: activeAspectMultiplier())
+        let nextAspect = posterStage.widthAnchor.constraint(equalTo: posterStage.heightAnchor, multiplier: Self.aspectRatio9x16)
         nextAspect.isActive = true
         posterAspectConstraint = nextAspect
 
@@ -1006,7 +1007,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         sheet.setFrame(nextFrame, display: true, animate: animate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
-    /// 以独立纵向浮动窗口弹出，按所选画幅（9:16 或 3:4）并在两侧留出外置翻页安全区，零遮挡海报文字。
+    /// 以独立纵向浮动窗口弹出，锁定 9:16 安全区并在两侧留出外置翻页通道，零遮挡海报文字。
     func present(on window: NSWindow) {
         didInvokeDismiss = false
         let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -1108,10 +1109,6 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         let langRow = horizontal([langLbl, flexibleSpace(), languageSegment], spacing: 10)
         langRow.alignment = .centerY
 
-        let aspectLbl = text(L10n.t("annual_report.ui.poster_aspect_label", fallback: "海报比例"), size: 12, weight: .semibold, color: Design.secondary)
-        let aspectRow = horizontal([aspectLbl, flexibleSpace(), aspectSegment], spacing: 10)
-        aspectRow.alignment = .centerY
-
         let hideCostLbl = text(L10n.t("annual_report.ui.hide_equivalent_cost", fallback: "隐藏等效金额"), size: 12, weight: .semibold, color: Design.secondary)
         let hideCostRow = horizontal([hideCostLbl, flexibleSpace(), hideCostSwitch], spacing: 10)
         hideCostRow.alignment = .centerY
@@ -1126,12 +1123,12 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             wrap: true
         )
 
-        let stack = vertical([themeRow, langRow, aspectRow, hideCostRow, nickLbl, nickRow, nicknameWarningLabel, privacyHint], spacing: 9)
+        let stack = vertical([themeRow, langRow, hideCostRow, nickLbl, nickRow, nicknameWarningLabel, privacyHint], spacing: 9)
         stack.detachesHiddenViews = true
         for child in stack.arrangedSubviews { fillWidth(child, in: stack) }
 
         let vc = NSViewController()
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: 304, height: 256))
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 304, height: 224))
         content.addSubview(stack)
         pin(stack, to: content, inset: 13)
         content.widthAnchor.constraint(equalToConstant: 304).isActive = true
@@ -1235,15 +1232,6 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         fetchAnnualReport(preserveSlideIndex: true)
     }
 
-    @objc private func aspectChanged() {
-        let visibleFrame = (sheet.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let curFrame = sheet.frame
-        updateWindowSizeForAspect(visibleFrame: visibleFrame, anchorCenterX: curFrame.midX, anchorCenterY: curFrame.midY, animate: true)
-        guard hasData else { return }
-        previewPageSvgs = []
-        fetchPreviewSvgs()
-    }
-
     @objc private func hideCostChanged() {
         guard hasData else { return }
         previewPageSvgs = []
@@ -1332,10 +1320,6 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
 
     private func activePosterLocale() -> String {
         languageSegment.selectedSegment == 1 ? "en" : "zh-Hans"
-    }
-
-    private func activePosterAspect() -> String {
-        aspectSegment.selectedSegment == 1 ? "3:4" : "9:16"
     }
 
     private func isHideEquivalentCostEnabled() -> Bool {
@@ -1427,7 +1411,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             "locale": activePosterLocale(),
             "hideProgressDots": true,
             "hideEquivalentCost": isHideEquivalentCostEnabled(),
-            "aspect": activePosterAspect(),
+            "aspect": "9:16",
             "nickname": nickname
         ]
         if let snapId = reportSnapshotId, !snapId.isEmpty {
@@ -1512,22 +1496,29 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
 
     private func buildZeroPiiShareCaption() -> String {
         let isEn = activePosterLocale() == "en"
+        let isAllTime = (report?["is_all_time"] as? Bool) ?? (selectedYearToken == "all_time")
+        let isRolling365 = (report?["is_rolling_365"] as? Bool) ?? (selectedYearToken == "rolling_365")
+        let yearNum = (report?["year"] as? NSNumber)?.intValue
         let period = (report?["period_label"] as? String) ?? selectedYearToken
+        let coverageDict = report?["coverage"] as? [String: Any]
+        let activeDays = (coverageDict?["active_days"] as? NSNumber)?.intValue ?? 0
         let totals = report?["totals"] as? [String: Any]
         let totalTokens = (totals?["total_tokens"] as? NSNumber)?.doubleValue ?? 0
         let hitPct = (totals?["overall_cache_hit_pct"] as? NSNumber)?.doubleValue ?? 0
         let savedUsd = (totals?["total_cache_saved_usd"] as? NSNumber)?.doubleValue ?? 0
-        let coverage = (totals?["pricing_coverage"] as? String) ?? ""
+        let pricingCoverage = (totals?["pricing_coverage"] as? String) ?? ""
+        let modelBond = report?["model_bond"] as? [String: Any]
+        let topModel = ((modelBond?["top_model_display_name"] as? String) ?? (modelBond?["top_model"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let profile = report?["profile"] as? [String: Any]
-        let archetype = (profile?["archetype_title"] as? String) ?? ""
-        let nightMoment = report?["night_moment"] as? [String: Any]
-        let nightTime = nightMoment?["time"] as? String
+        let archId = (profile?["archetype_id"] as? String) ?? ""
+        let rawArchetype = (profile?["archetype_title"] as? String) ?? ""
+        let archetype = (archId != "calibrating" && archId != "uncalibrated") ? rawArchetype.trimmingCharacters(in: .whitespacesAndNewlines) : ""
 
         let tokenStr: String
         if totalTokens >= 1_000_000_000 {
             tokenStr = String(format: "%.2fB", totalTokens / 1_000_000_000)
         } else if totalTokens >= 1_000_000 {
-            tokenStr = String(format: "%.1fM", totalTokens / 1_000_000)
+            tokenStr = String(format: "%.2fM", totalTokens / 1_000_000)
         } else if totalTokens >= 1_000 {
             tokenStr = String(format: "%.1fK", totalTokens / 1_000)
         } else {
@@ -1539,21 +1530,60 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         } else {
             savedStr = String(format: "$%.2f", savedUsd)
         }
-        let hasSaved = !isHideEquivalentCostEnabled() && coverage != "unpriced" && coverage != "empty" && savedUsd > 0
-        let hitStr = String(format: "%.0f%%", hitPct)
+        let hasSaved = !isHideEquivalentCostEnabled() && pricingCoverage != "unpriced" && pricingCoverage != "empty" && savedUsd > 0
+        let hitStr = abs(hitPct - hitPct.rounded()) < 0.05
+            ? String(format: "%.0f%%", hitPct)
+            : String(format: "%.1f%%", hitPct)
 
         if isEn {
-            var hooks: [String] = ["\(tokenStr) tokens"]
-            hooks.append(hasSaved ? "\(hitStr) cache hit (\(savedStr) saved)" : "\(hitStr) cache hit")
-            if let nightTime, !nightTime.isEmpty { hooks.append("late-night session at \(nightTime)") }
-            let rolePart = archetype.isEmpty ? "" : " · Unlocked \"\(archetype)\""
-            return "My \(period) Antigravity Replay: \(hooks.joined(separator: ", "))\(rolePart). Generated locally with GravityBox."
+            let lead: String
+            if isAllTime {
+                lead = "\(activeDays) active days with Antigravity (All Time)"
+            } else if isRolling365 {
+                lead = "\(activeDays) active days with Antigravity over the last 365 days"
+            } else if let y = yearNum {
+                lead = "\(activeDays) active days with Antigravity in \(y)"
+            } else {
+                lead = "\(activeDays) active days with Antigravity (\(period))"
+            }
+            var parts: [String] = ["\(tokenStr) tokens in motion"]
+            parts.append(hasSaved ? "\(savedStr) saved via prompt caching" : "\(hitStr) prompt cache hit rate")
+            if !topModel.isEmpty { parts.append("led by \(topModel)") }
+            let personaPart: String
+            if archetype.isEmpty {
+                personaPart = ""
+            } else if isAllTime {
+                personaPart = " My persona: \(archetype)."
+            } else if let y = yearNum {
+                personaPart = " My \(y) persona: \(archetype)."
+            } else {
+                personaPart = " My persona: \(archetype)."
+            }
+            return "\(lead) — \(parts.joined(separator: ", ")).\(personaPart) #GravityBox"
         }
-        var hooks: [String] = ["累计吞吐 \(tokenStr) Tokens"]
-        hooks.append(hasSaved ? "\(hitStr) 缓存命中（等效省下 \(savedStr)）" : "\(hitStr) 缓存命中")
-        if let nightTime, !nightTime.isEmpty { hooks.append("最晚调试到凌晨 \(nightTime)") }
-        let rolePart = archetype.isEmpty ? "" : "，年度原型「\(archetype)」"
-        return "我的 \(period) Antigravity 年度回顾：\(hooks.joined(separator: "、"))\(rolePart)。由 GravityBox 纯本地零上传生成。"
+
+        let leadZh: String
+        if isAllTime {
+            leadZh = "全历史和 Antigravity 并肩编码 \(activeDays) 天"
+        } else if isRolling365 {
+            leadZh = "近 365 天和 Antigravity 并肩编码 \(activeDays) 天"
+        } else if let y = yearNum {
+            leadZh = "\(y)年和 Antigravity 并肩编码 \(activeDays) 天"
+        } else {
+            leadZh = "\(period)和 Antigravity 并肩编码 \(activeDays) 天"
+        }
+        var partsZh: [String] = ["\(tokenStr) 算力流转"]
+        partsZh.append(hasSaved ? "上下文缓存省下 \(savedStr)" : "缓存综合命中率 \(hitStr)")
+        if !topModel.isEmpty { partsZh.append("主力引擎 \(topModel)") }
+        let personaZh: String
+        if archetype.isEmpty {
+            personaZh = ""
+        } else if isAllTime {
+            personaZh = "——我的工程师画像是「\(archetype)」"
+        } else {
+            personaZh = "——我的年度画像是「\(archetype)」"
+        }
+        return "\(leadZh)，\(partsZh.joined(separator: "，"))\(personaZh)。#GravityBox"
     }
 
     @objc private func copyShareCaption() {
@@ -1599,17 +1629,17 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
 
     @objc private func shareCurrentPosterViaSystem() {
         guard hasData else { return }
-        runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: false, toSystemShareAnchor: shareButton, slideId: currentSlideId, aspect: activePosterAspect())
+        runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: false, toSystemShareAnchor: shareButton, slideId: currentSlideId)
     }
 
     @objc private func copyCurrentPosterImage() {
         guard hasData else { return }
-        runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: true, slideId: currentSlideId, aspect: activePosterAspect())
+        runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: true, slideId: currentSlideId)
     }
 
     @objc private func exportCurrentSlidePng() {
         guard hasData else { return }
-        runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: false, slideId: currentSlideId, aspect: activePosterAspect())
+        runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: false, slideId: currentSlideId)
     }
 
     @objc private func exportAllSlidesPngBatch() {
@@ -1619,7 +1649,6 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             finishExport(error: L10n.t("insights.ui.export.nickname_email_rejected", fallback: "海报昵称不支持填写邮箱格式，请使用自定义代号"))
             return
         }
-        let chosenAspect = activePosterAspect()
         PosterExportRenderer.presentFolderPanel(
             window: sheet,
             prompt: L10n.t("annual_report.ui.export_all_dir_prompt", fallback: "选择保存 6 张年度海报的文件夹"),
@@ -1643,7 +1672,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                     "theme": self.activePosterTheme(),
                     "locale": self.activePosterLocale(),
                     "hideEquivalentCost": self.isHideEquivalentCostEnabled(),
-                    "aspect": chosenAspect,
+                    "aspect": "9:16",
                     "nickname": validNickname
                 ]
                 if let snapId = self.reportSnapshotId, !snapId.isEmpty {
@@ -1656,9 +1685,8 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                         case .failure(let err):
                             self.finishExport(error: err.localizedDescription)
                         case .success(let value):
-                            let defaultH: CGFloat = chosenAspect == "3:4" ? 1440 : 1920
                             let w = CGFloat((value["width"] as? NSNumber)?.doubleValue ?? 1080)
-                            let h = CGFloat((value["height"] as? NSNumber)?.doubleValue ?? Double(defaultH))
+                            let h = CGFloat((value["height"] as? NSNumber)?.doubleValue ?? 1920)
                             var pages: [String] = []
                             if let rawStrings = value["pages"] as? [String] {
                                 pages = rawStrings
@@ -1671,13 +1699,12 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                                     self.finishExport(error: err.localizedDescription)
                                 case .success(let pngList):
                                     let yearSlug = self.selectedYearToken.replacingOccurrences(of: "_", with: "-")
-                                    let aspectSuffix = chosenAspect == "3:4" ? "-3x4" : ""
                                     do {
                                         for (idx, pngData) in pngList.enumerated() {
                                             let slideSlug = self.slides.indices.contains(idx)
                                                 ? ((self.slides[idx]["id"] as? String) ?? "page-\(idx + 1)")
                                                 : "page-\(idx + 1)"
-                                            let fileName = String(format: "gravitybox-replay-%@-%02d-%@%@.png", yearSlug, idx + 1, slideSlug, aspectSuffix)
+                                            let fileName = String(format: "gravitybox-replay-%@-%02d-%@.png", yearSlug, idx + 1, slideSlug)
                                             let fileUrl = folderUrl.appendingPathComponent(fileName)
                                             try pngData.write(to: fileUrl, options: .atomic)
                                         }
@@ -1699,11 +1726,11 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     }
 
     @objc private func exportLongPng() {
-        runAnnualExport(kind: "annual_long", isPdf: false, toClipboard: false, aspect: "9:16")
+        runAnnualExport(kind: "annual_long", isPdf: false, toClipboard: false)
     }
 
     @objc private func exportPdf() {
-        runAnnualExport(kind: "annual_pdf_pages", isPdf: true, toClipboard: false, aspect: activePosterAspect())
+        runAnnualExport(kind: "annual_pdf_pages", isPdf: true, toClipboard: false)
     }
 
     private func runAnnualExport(
@@ -1711,8 +1738,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         isPdf: Bool,
         toClipboard: Bool,
         toSystemShareAnchor: NSView? = nil,
-        slideId: String? = nil,
-        aspect: String = "9:16"
+        slideId: String? = nil
     ) {
         guard hasData, !exporting else { return }
         guard let validNickname = validNicknameForExport() else {
@@ -1734,9 +1760,12 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             "theme": activePosterTheme(),
             "locale": activePosterLocale(),
             "hideEquivalentCost": isHideEquivalentCostEnabled(),
-            "aspect": aspect,
+            "aspect": "9:16",
             "nickname": validNickname
         ]
+        if isPdf {
+            payload["forPdf"] = true
+        }
         if let snapId = reportSnapshotId, !snapId.isEmpty {
             payload["snapshotId"] = snapId
         }

@@ -3209,8 +3209,6 @@ export function InsightDetailModal({
     }
   };
 
-  const showMultiAccountNotice =
-    card?.id === 'quota_value' && Boolean(card.data?.multi_account_isolated);
   const showPartialPricingNotice =
     card?.id === 'compute_value' &&
     card.data?.pricing_coverage === 'partial' &&
@@ -3572,12 +3570,7 @@ export function InsightDetailModal({
                 </div>
               )}
 
-              {/* Contextual Notices (Multi-account isolation / Partial pricing) */}
-              {showMultiAccountNotice && (
-                <div style={{ fontSize: 11, color: 'var(--text-tertiary)', padding: '0 2px' }}>
-                  {t('insights.ui.chart.multi_account_notice')}
-                </div>
-              )}
+              {/* Contextual Notices (Partial pricing) */}
               {showPartialPricingNotice && (
                 <div style={{ fontSize: 11, color: 'var(--warning)', padding: '0 2px' }}>
                   {t('insights.ui.chart.partial_pricing_note', { pct: Math.round(num(card.data?.priced_token_pct)) })}

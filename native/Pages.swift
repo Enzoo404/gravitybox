@@ -502,6 +502,7 @@ final class DashboardPage: NSObject {
         let trendCard = group([trendHeader, trendDivider, trendDetailLabel, trendChartHost], inset: 14, spacing: 8)
         if let trendStack = groupStack(trendCard) {
             trendStack.distribution = .fill
+            trendStack.detachesHiddenViews = true
             trendStack.setCustomSpacing(4, after: trendDetailLabel)
         }
         trendCard.cornerRadius = Design.Radius.card
@@ -749,14 +750,22 @@ final class DashboardPage: NSObject {
     }
 
     func syncTrendDetailLabel(currentHour: Int? = nil) {
+        let hasData = currentTrendPoints.contains { $0.tokens > 0 }
+        guard hasData else {
+            trendDetailLabel.stringValue = ""
+            trendDetailLabel.isHidden = true
+            return
+        }
         let resolvedHour = currentHour ?? Calendar.current.component(.hour, from: Date())
         let defaultPoint = currentTrendPoints.indices.contains(resolvedHour)
             ? currentTrendPoints[resolvedHour]
             : currentTrendPoints.last
         if let target = hoveredTrendPoint ?? defaultPoint {
             trendDetailLabel.stringValue = formatTrendDetail(target)
+            trendDetailLabel.isHidden = false
         } else {
             trendDetailLabel.stringValue = ""
+            trendDetailLabel.isHidden = true
         }
     }
 
@@ -975,20 +984,12 @@ final class DashboardPage: NSObject {
             bentoRightStack.addArrangedSubview(row1)
             fillWidth(row1, in: bentoRightStack)
 
-            let sep = divider()
-            bentoRightStack.addArrangedSubview(sep)
-            fillWidth(sep, in: bentoRightStack)
-
-            let hintRow = Self.makeBentoSubRow(
-                title: L10n.t("overview.bento.more_title"),
-                badgeText: L10n.t("overview.bento.single_model_badge"),
-                badgeTint: Design.inactivePill,
-                subtitle: L10n.t("overview.bento.more_sub"),
-                trailingText: L10n.t("overview.bento.empty_tokens_trailing"),
-                trailingTint: Design.secondary
-            )
-            bentoRightStack.addArrangedSubview(hintRow)
-            fillWidth(hintRow, in: bentoRightStack)
+            let bottomSpacer = NSView()
+            bottomSpacer.translatesAutoresizingMaskIntoConstraints = false
+            bottomSpacer.setContentHuggingPriority(NSLayoutConstraint.Priority(150), for: .vertical)
+            bottomSpacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(150), for: .vertical)
+            bentoRightStack.addArrangedSubview(bottomSpacer)
+            fillWidth(bottomSpacer, in: bentoRightStack)
         } else {
             renderEmptyActiveModelsBento()
         }
@@ -1003,31 +1004,38 @@ final class DashboardPage: NSObject {
         rightBentoCountBadge.stringValue = L10n.t("overview.bento.no_calls_badge")
         rightBentoCountBadge.textColor = Design.secondary
 
-        let emptyRow1 = Self.makeBentoSubRow(
-            title: L10n.t("overview.bento.empty_title"),
-            badgeText: L10n.t("overview.bento.empty_badge"),
-            badgeTint: Design.inactivePill,
-            subtitle: L10n.t("overview.bento.empty_sub"),
-            trailingText: L10n.t("overview.bento.empty_tokens_trailing"),
-            trailingTint: Design.secondary
-        )
-        bentoRightStack.addArrangedSubview(emptyRow1)
-        fillWidth(emptyRow1, in: bentoRightStack)
+        let titleLbl = text(L10n.t("overview.bento.empty_title"), size: 12.5, weight: .medium, color: .secondaryLabelColor)
+        titleLbl.alignment = .center
+        titleLbl.lineBreakMode = .byTruncatingTail
 
-        let sep = divider()
-        bentoRightStack.addArrangedSubview(sep)
-        fillWidth(sep, in: bentoRightStack)
+        let subLbl = text(L10n.t("overview.bento.empty_sub"), size: 11, weight: .regular, color: Design.secondary.withAlphaComponent(0.85), wrap: true)
+        subLbl.alignment = .center
+        subLbl.maximumNumberOfLines = 2
 
-        let emptyRow2 = Self.makeBentoSubRow(
-            title: L10n.t("overview.bento.detail_title"),
-            badgeText: L10n.t("overview.bento.detail_badge"),
-            badgeTint: Design.inactivePill,
-            subtitle: L10n.t("overview.bento.detail_sub"),
-            trailingText: L10n.t("overview.bento.empty_reqs_trailing"),
-            trailingTint: Design.secondary
-        )
-        bentoRightStack.addArrangedSubview(emptyRow2)
-        fillWidth(emptyRow2, in: bentoRightStack)
+        let centerStack = vertical([titleLbl, subLbl], spacing: 4)
+        centerStack.alignment = .centerX
+        centerStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let emptyHost = NSView()
+        emptyHost.translatesAutoresizingMaskIntoConstraints = false
+        emptyHost.identifier = NSUserInterfaceItemIdentifier("overview-bento-empty-state")
+        emptyHost.setAccessibilityElement(true)
+        emptyHost.setAccessibilityRole(.group)
+        emptyHost.setAccessibilityLabel("\(titleLbl.stringValue)，\(subLbl.stringValue)")
+        emptyHost.setContentHuggingPriority(NSLayoutConstraint.Priority(180), for: .vertical)
+        emptyHost.addSubview(centerStack)
+        NSLayoutConstraint.activate([
+            emptyHost.heightAnchor.constraint(greaterThanOrEqualToConstant: 96),
+            centerStack.centerXAnchor.constraint(equalTo: emptyHost.centerXAnchor),
+            centerStack.centerYAnchor.constraint(equalTo: emptyHost.centerYAnchor),
+            centerStack.leadingAnchor.constraint(greaterThanOrEqualTo: emptyHost.leadingAnchor, constant: 12),
+            centerStack.trailingAnchor.constraint(lessThanOrEqualTo: emptyHost.trailingAnchor, constant: -12),
+            centerStack.topAnchor.constraint(greaterThanOrEqualTo: emptyHost.topAnchor, constant: 8),
+            centerStack.bottomAnchor.constraint(lessThanOrEqualTo: emptyHost.bottomAnchor, constant: -8)
+        ])
+
+        bentoRightStack.addArrangedSubview(emptyHost)
+        fillWidth(emptyHost, in: bentoRightStack)
     }
 
     @objc func safeRelaunchAntigravityPressed() {

@@ -37,15 +37,8 @@ interface LongestTaskData {
   top_model?: string | null;
 }
 
-interface EnvShareData {
-  has_ssh?: boolean;
-  local_share_pct?: number;
-  ssh_share_pct?: number;
-  ssh_host_count?: number;
-}
-
 export function renderSlide04RhythmDepth(annual: AnnualReport, ctx: AnnualSlideRenderContext): string {
-  const { width, padX, innerW, is34, isEn, atm, uid, footerY, extraDefs } = ctx;
+  const { width, padX, innerW, isEn, atm, uid, footerY, extraDefs } = ctx;
   const slide = annual.slides.find(s => s.id === 'rhythm_and_depth');
   const sData = (slide?.data ?? {}) as Record<string, unknown>;
 
@@ -71,13 +64,7 @@ export function renderSlide04RhythmDepth(annual: AnnualReport, ctx: AnnualSlideR
     ? (sData.longest_session_curve as number[])
     : annual.longest_session_curve;
 
-  const envShare = (sData.environment_share ?? {}) as EnvShareData;
-  const hasSsh = Boolean(envShare.has_ssh && (envShare.ssh_share_pct ?? 0) > 0.05);
-  const sshPct = Math.round((envShare.ssh_share_pct ?? 0) * 10) / 10;
-  const localPct = Math.round((envShare.local_share_pct ?? (100 - sshPct)) * 10) / 10;
-  const sshHosts = Math.max(1, Number(envShare.ssh_host_count ?? 1));
-
-  const eyebrowY = is34 ? 114 : 140;
+  const eyebrowY = 140;
   const eyebrow = isEn ? 'CODING RHYTHM & MARATHON' : '编码生物钟与深潜战役';
   const title = isEn ? 'When Flow Runs Deep' : '心流节律与最深一役';
   const sub = !annual.has_data
@@ -88,56 +75,83 @@ export function renderSlide04RhythmDepth(annual: AnnualReport, ctx: AnnualSlideR
           : `黄金心流锁定 ${peakWindow} · 单场最长深潜 ${longestSession.turns.toLocaleString('en-US')} 步`)
       : (isEn
           ? `Peak window ${peakWindow} · ${annual.coverage.active_days} active coding days`
-          : `黄金心流锁定 ${peakWindow} · 点亮 ${annual.coverage.active_days} 个活跃日`);
+          : `黄金心流锁定 ${peakWindow} · 点亮 ${annual.coverage.active_days} 个活跃天`);
 
   const header = [
+    `<g class="gb-anim-rise">`,
     `<text x="${padX}" y="${eyebrowY}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="20" font-weight="700" letter-spacing="${isEn ? '2.0' : '1.0'}" fill="${atm.accent}">${escapeXml(eyebrow)}</text>`,
-    `<text x="${padX}" y="${eyebrowY + (is34 ? 60 : 70)}" font-family="${SANS_FONT}" font-size="${fitFontSize(title, innerW, is34 ? 54 : 62, 38, 900)}" font-weight="900" letter-spacing="-1.2" fill="${atm.textPrimary}">${escapeXml(title)}</text>`,
-    `<text x="${padX}" y="${eyebrowY + (is34 ? 110 : 128)}" font-family="${SANS_FONT}" font-size="${fitFontSize(sub, innerW, is34 ? 25.5 : 30, 18, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(sub)}</text>`,
+    `<text x="${padX}" y="${eyebrowY + 70}" font-family="${SANS_FONT}" font-size="${fitFontSize(title, innerW, 62, 38, 900)}" font-weight="900" letter-spacing="${isEn ? '-1.2' : '-0.9'}" fill="${atm.textPrimary}">${escapeXml(title)}</text>`,
+    `<text x="${padX}" y="${eyebrowY + 128}" font-family="${SANS_FONT}" font-size="${fitFontSize(sub, innerW, 30, 18, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(sub)}</text>`,
+    `</g>`,
   ].join('');
 
   // Top: Frameless Floating 24h Horology Polar Astrolabe
-  const dialR = is34 ? 194 : 264;
-  const dialCy = is34 ? 514 : 668;
+  const dialR = 264;
+  const dialCy = 662;
   const dial = renderPolarAstrolabe(hourly, peakHour, peakWindow, persona, width / 2, dialCy, dialR, atm, uid);
   extraDefs.push(dial.defs);
 
-  const rhythmLineY = dialCy + dialR + (is34 ? 76 : 98);
+  const rhythmLineY = dialCy + dialR + 96;
   const rhythmStats = totalWvw > 0
     ? (isEn
         ? `Weekdays ${wdInt}%  ·  Weekends ${weInt}%${busiest !== '—' ? `  ·  Busiest: ${busiest}` : ''}`
         : `工作日 ${wdInt}%  ·  周末 ${weInt}%${busiest !== '—' ? `  ·  最忙${busiest}` : ''}`)
     : (isEn ? 'No hourly activity recorded yet' : '暂无时段活跃分布记录');
 
-  // Bottom: Deepest Marathon Battle Card (Zero embarrassing "63% Short Q&A" grey bar!)
-  const cardY = rhythmLineY + (is34 ? 30 : 42);
+  // Bottom: Pure Deepest Marathon Battle Card (Unified Warm Gold -> Warm Copper, zero SSH rail)
+  const cardY = rhythmLineY + 42;
   const cardH = footerY - cardY - 26;
   const padIn = 34;
   const curveX = padX + padIn;
   const curveW = innerW - padIn * 2;
-  const envDivY = cardY + cardH - (is34 ? 76 : 94);
-  const envY = cardY + cardH - (is34 ? 36 : 46);
+  const footDivY = cardY + cardH - 122;
 
-  const envSvg = !annual.has_data || totalSessions === 0
-    ? [
-        `<line x1="${curveX}" y1="${envDivY}" x2="${curveX + curveW}" y2="${envDivY}" stroke="${atm.border}" stroke-width="1" />`,
-        `<text x="${curveX}" y="${envY + 2}" font-family="${SANS_FONT}" font-size="17" font-weight="600" fill="${atm.textMuted}">${escapeXml(isEn ? 'No session records yet' : '暂无会话深度分布记录')}</text>`,
-      ].join('')
-    : hasSsh
-      ? (() => {
-          const locW = Math.round((curveW * Math.max(0, Math.min(100, localPct))) / 100);
-          return [
-            `<line x1="${curveX}" y1="${envDivY}" x2="${curveX + curveW}" y2="${envDivY}" stroke="${atm.border}" stroke-width="1" />`,
-            `<text x="${curveX}" y="${envY - 12}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="16.5" font-weight="700" fill="${atm.textSecondary}">${escapeXml(isEn ? `Local ${localPct}%` : `本机工作区 ${localPct}%`)}</text>`,
-            `<text x="${curveX + curveW}" y="${envY - 12}" text-anchor="end" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="16.5" font-weight="700" fill="${atm.alt}">${escapeXml(isEn ? `SSH Remote ${sshPct}% (${sshHosts} ${sshHosts === 1 ? 'host' : 'hosts'})` : `SSH 远端 ${sshPct}%（${sshHosts} 台主机）`)}</text>`,
-            `<rect x="${curveX}" y="${envY + 4}" width="${curveW}" height="10" rx="5" fill="${atm.alt}" fill-opacity="0.82" />`,
-            `<rect x="${curveX}" y="${envY + 4}" width="${locW}" height="10" rx="5" fill="${atm.accent}" />`,
-          ].join('');
-        })()
-      : [
-          `<line x1="${curveX}" y1="${envDivY}" x2="${curveX + curveW}" y2="${envDivY}" stroke="${atm.border}" stroke-width="1" />`,
-          `<text x="${curveX}" y="${envY + 2}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(isEn ? `${totalSessions} sessions · Top 10% exceeded ${p90Turns} steps · 100% Local` : `本机专注深潜节奏 · ${totalSessions} 场会话 · 前 10% 深度超 ${p90Turns} 步`, curveW, 17, 13.5, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(isEn ? `${totalSessions} sessions · Top 10% exceeded ${p90Turns} steps · 100% Local` : `本机专注深潜节奏 · ${totalSessions} 场会话 · 前 10% 深度超 ${p90Turns} 步`)}</text>`,
-        ].join('');
+  // Bottom 3-Column Clean Depth Comparison Strip
+  const colW = curveW / 3;
+  const colY = footDivY + 26;
+  const taskDur = hasLongestTask && longestTask ? formatTaskDurationCompact(longestTask.duration_sec) : null;
+  const taskSub = hasLongestTask && longestTask
+    ? (isEn
+        ? `${longestTask.llm_steps} steps${longestTask.tool_calls > 0 ? ` · ${longestTask.tool_calls} tools` : ''}`
+        : `${longestTask.llm_steps} 步推理${longestTask.tool_calls > 0 ? ` · ${longestTask.tool_calls} 工具` : ''}`)
+    : (isEn ? 'Focused sessions' : '累计专注会话');
+  const bottomCols: Array<[string, string, string, string]> = [
+    [
+      hasLongestTask ? (isEn ? 'LONGEST TURN' : '最长单轮任务') : (isEn ? 'SESSIONS' : '累计专注会话'),
+      annual.has_data ? (taskDur ?? String(totalSessions)) : '—',
+      annual.has_data ? taskSub : (isEn ? 'Local ledger' : '本地账本统计'),
+      atm.alt,
+    ],
+    [
+      isEn ? 'AVG DEPTH' : '场均对话深度',
+      annual.has_data && avgTurns > 0 ? (isEn ? `${avgTurns} steps` : `${avgTurns} 步`) : '—',
+      annual.has_data ? (isEn ? `${totalSessions.toLocaleString('en-US')} total threads` : `共 ${totalSessions.toLocaleString('en-US')} 场协作`) : '—',
+      atm.textPrimary,
+    ],
+    [
+      isEn ? 'TOP 10% (P90)' : '前 10% 深度',
+      annual.has_data && p90Turns > 0 ? (isEn ? `${p90Turns}+ steps` : `${p90Turns}+ 步`) : '—',
+      isEn ? 'Deep-dive threshold' : '高阶长线程门槛',
+      atm.accent,
+    ],
+  ];
+
+  const bottomStripSvg = [
+    `<line x1="${curveX}" y1="${footDivY}" x2="${curveX + curveW}" y2="${footDivY}" stroke="${atm.border}" stroke-width="1" />`,
+    ...bottomCols.map(([lbl, val, subTxt, col], i) => {
+      const x0 = curveX + i * colW + (i > 0 ? 18 : 0);
+      const availW = colW - (i > 0 ? 22 : 12);
+      const sep = i > 0
+        ? `<line x1="${(curveX + i * colW).toFixed(1)}" y1="${footDivY + 18}" x2="${(curveX + i * colW).toFixed(1)}" y2="${cardY + cardH - 22}" stroke="${atm.border}" stroke-width="1" />`
+        : '';
+      return [
+        sep,
+        `<text x="${x0.toFixed(1)}" y="${colY + 8}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="16" font-weight="700" letter-spacing="${isEn ? '1.2' : '0.6'}" fill="${atm.textMuted}">${escapeXml(lbl)}</text>`,
+        `<text x="${x0.toFixed(1)}" y="${colY + 46}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(val, availW, 30, 20, 800)}" font-weight="800" fill="${col}">${escapeXml(val)}</text>`,
+        `<text x="${x0.toFixed(1)}" y="${colY + 76}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(subTxt, availW, 16, 15, 500)}" font-weight="500" fill="${atm.textSecondary}">${escapeXml(subTxt)}</text>`,
+      ].join('');
+    }),
+  ].join('');
 
   let marathonBody: string;
   if (annual.has_data && longestSession && longestSession.turns > 0) {
@@ -145,9 +159,9 @@ export function renderSlide04RhythmDepth(annual: AnnualReport, ctx: AnnualSlideR
     const lsDate = longestSession.date
       ? formatHumanDate(longestSession.date, annual.locale, annual.is_all_time)
       : '';
-    const curveBaseY = envDivY - (is34 ? 36 : 44);
-    const curveTopLimit = cardY + (hasLongestTask ? (is34 ? 174 : 226) : (is34 ? 148 : 196));
-    const curveH = Math.max(72, curveBaseY - curveTopLimit);
+    const curveBaseY = footDivY - 46;
+    const curveTopLimit = cardY + 196;
+    const curveH = Math.max(96, curveBaseY - curveTopLimit);
 
     let curveSvg = '';
     if (sessionCurve.length >= 2) {
@@ -160,76 +174,50 @@ export function renderSlide04RhythmDepth(annual: AnnualReport, ctx: AnnualSlideR
       const areaD = `${lineD} L${pts[pts.length - 1]![0].toFixed(1)} ${curveBaseY} L${pts[0]![0].toFixed(1)} ${curveBaseY} Z`;
       extraDefs.push(
         `<linearGradient id="mc-${uid}" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="${atm.accent}"/><stop offset="100%" stop-color="${atm.alt}"/></linearGradient>`,
-        `<linearGradient id="ma-${uid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${atm.alt}" stop-opacity="${atm.isDark ? '0.32' : '0.18'}"/><stop offset="100%" stop-color="${atm.accent}" stop-opacity="0.01"/></linearGradient>`,
+        `<linearGradient id="ma-${uid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${atm.alt}" stop-opacity="${atm.isDark ? '0.34' : '0.18'}"/><stop offset="100%" stop-color="${atm.accent}" stop-opacity="0.01"/></linearGradient>`,
       );
       const endPt = pts[pts.length - 1]!;
       const startStepLbl = isEn ? 'STEP 01' : '第 1 步';
       const endStepLbl = isEn ? `STEP ${longestSession.turns}` : `第 ${longestSession.turns} 步`;
+      const endTokLbl = formatCompactTokens(longestSession.tokens);
+      const badgeW = Math.max(88, Math.ceil(estimateTextWidthPx(endTokLbl, 17.5, 800, false) + 26));
+      const badgeH = 34;
+      const badgeX = Math.max(curveX, endPt[0] - badgeW - 6);
+      const badgeY = Math.max(cardY + 148, endPt[1] - badgeH - 18);
       curveSvg = [
         `<line x1="${curveX}" y1="${curveBaseY}" x2="${curveX + curveW}" y2="${curveBaseY}" stroke="${atm.border}" stroke-width="1" stroke-dasharray="4 5" />`,
-        `<path d="${areaD}" fill="url(#ma-${uid})" />`,
-        `<path d="${lineD}" fill="none" stroke="url(#mc-${uid})" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round" />`,
+        `<path class="gb-anim-fade" d="${areaD}" fill="url(#ma-${uid})" />`,
+        `<path class="gb-anim-draw" pathLength="1" d="${lineD}" fill="none" stroke="url(#mc-${uid})" stroke-width="4.0" stroke-linecap="round" stroke-linejoin="round" />`,
         `<circle cx="${pts[0]![0].toFixed(1)}" cy="${pts[0]![1].toFixed(1)}" r="4.5" fill="${atm.accent}" />`,
-        `<circle cx="${endPt[0].toFixed(1)}" cy="${endPt[1].toFixed(1)}" r="15" fill="${atm.alt}" opacity="0.24" />`,
-        `<circle cx="${endPt[0].toFixed(1)}" cy="${endPt[1].toFixed(1)}" r="6" fill="#FFFFFF" stroke="${atm.alt}" stroke-width="2.4" />`,
-        `<text x="${curveX}" y="${curveBaseY + 22}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="13.5" font-weight="600" fill="${atm.textMuted}">${escapeXml(startStepLbl)}</text>`,
-        `<text x="${curveX + curveW}" y="${curveBaseY + 22}" text-anchor="end" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="13.5" font-weight="700" fill="${atm.alt}">${escapeXml(endStepLbl)}</text>`,
+        `<circle class="gb-anim-pop" cx="${endPt[0].toFixed(1)}" cy="${endPt[1].toFixed(1)}" r="16" fill="${atm.alt}" opacity="0.26" />`,
+        `<circle class="gb-anim-pop" cx="${endPt[0].toFixed(1)}" cy="${endPt[1].toFixed(1)}" r="6.5" fill="#FFFFFF" stroke="${atm.alt}" stroke-width="2.6" />`,
+        `<g class="gb-anim-pop">`,
+        `<rect x="${badgeX.toFixed(1)}" y="${badgeY.toFixed(1)}" width="${badgeW}" height="${badgeH}" rx="17" fill="${atm.alt}" />`,
+        `<text x="${(badgeX + badgeW / 2).toFixed(1)}" y="${(badgeY + badgeH / 2).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="17.5" font-weight="800" fill="${atm.isDark ? '#1A0D05' : '#FFFFFF'}">${escapeXml(endTokLbl)}</text>`,
+        `</g>`,
+        `<text x="${curveX}" y="${curveBaseY + 26}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="16" font-weight="600" fill="${atm.textMuted}">${escapeXml(startStepLbl)}</text>`,
+        `<text x="${curveX + curveW}" y="${curveBaseY + 26}" text-anchor="end" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="16" font-weight="700" fill="${atm.alt}">${escapeXml(endStepLbl)}</text>`,
       ].join('');
     }
 
-    const detailSuffix = `${isEn ? (longestSession.turns === 1 ? 'step' : 'steps') : '步连续推演'}  ·  ${formatCompactTokens(longestSession.tokens)}  ·  ${lsModel}`;
-    const marathonMeta = !is34
-      ? `<text x="${curveX}" y="${cardY + (hasLongestTask ? 162 : 172)}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="18" font-weight="600" fill="${atm.textMuted}">${escapeXml(isEn ? `${totalSessions} total sessions · Avg ${avgTurns} steps · P90 ${p90Turns} steps` : `累计 ${totalSessions} 场协作 · 场均 ${avgTurns} 步 · 前 10% 深度达 ${p90Turns}+ 步`)}</text>`
-      : '';
-    let longestTaskRow = '';
-    if (hasLongestTask && longestTask) {
-      const taskDur = formatTaskDurationCompact(longestTask.duration_sec);
-      const taskDate = longestTask.date
-        ? formatHumanDate(longestTask.date, annual.locale, annual.is_all_time)
-        : '';
-      const pillLabel = isEn ? `Longest Turn ${taskDur}` : `最长单轮任务 ${taskDur}`;
-      const pillFs = is34 ? 14.5 : 16;
-      const pillW = Math.min(curveW, Math.ceil(estimateTextWidthPx(pillLabel, pillFs, 700) + 28));
-      const pillH = is34 ? 28 : 32;
-      const pillY = cardY + (is34 ? 132 : 178);
-      const pillBg = atm.isDark ? 'rgba(192,132,252,0.16)' : 'rgba(124,58,237,0.11)';
-      const taskMetaParts: string[] = [
-        isEn
-          ? `${longestTask.llm_steps} ${longestTask.llm_steps === 1 ? 'step' : 'steps'}`
-          : `${longestTask.llm_steps} 步推理`,
-      ];
-      if (longestTask.tool_calls > 0) {
-        taskMetaParts.push(isEn ? `${longestTask.tool_calls} tools` : `${longestTask.tool_calls} 次工具`);
-      }
-      if (taskDate) taskMetaParts.push(taskDate);
-      const taskMetaTxt = taskMetaParts.join(' · ');
-      const metaX = curveX + pillW + 14;
-      const metaAvailW = Math.max(80, curveX + curveW - metaX);
-      longestTaskRow = [
-        `<rect x="${curveX}" y="${pillY}" width="${pillW}" height="${pillH}" rx="${Math.round(pillH / 2)}" fill="${pillBg}" stroke="${atm.alt}" stroke-opacity="0.38" />`,
-        `<text x="${(curveX + pillW / 2).toFixed(1)}" y="${(pillY + pillH / 2).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${pillFs}" font-weight="700" fill="${atm.alt}">${escapeXml(pillLabel)}</text>`,
-        metaAvailW >= 120
-          ? `<text x="${metaX}" y="${(pillY + pillH / 2).toFixed(1)}" dominant-baseline="central" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(taskMetaTxt, metaAvailW, is34 ? 15 : 16.5, 12.5, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(taskMetaTxt)}</text>`
-          : '',
-      ].join('');
-    }
-
+    const stepUnit = isEn ? (longestSession.turns === 1 ? 'step' : 'steps') : '步连续推演';
+    const modelPillW = Math.min(280, Math.ceil(estimateTextWidthPx(lsModel, 16, 700) + 28));
     marathonBody = [
-      `<text x="${curveX}" y="${cardY + (is34 ? 38 : 46)}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="17.5" font-weight="700" letter-spacing="${isEn ? '1.6' : '0.8'}" fill="${atm.alt}">${isEn ? 'DEEPEST MARATHON THREAD' : '单场最长深潜战役'}</text>`,
+      `<text x="${curveX}" y="${cardY + 44}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="18" font-weight="700" letter-spacing="${isEn ? '1.6' : '0.8'}" fill="${atm.accent}">${isEn ? 'DEEPEST MARATHON THREAD' : '单场最长深潜战役'}</text>`,
       lsDate
-        ? `<text x="${curveX + curveW}" y="${cardY + (is34 ? 38 : 46)}" text-anchor="end" font-family="${SANS_FONT}" font-size="18" font-weight="600" fill="${atm.textMuted}">${escapeXml(lsDate)}</text>`
+        ? `<text x="${curveX + curveW}" y="${cardY + 44}" text-anchor="end" font-family="${SANS_FONT}" font-size="18.5" font-weight="600" fill="${atm.textMuted}">${escapeXml(lsDate)}</text>`
         : '',
-      `<text x="${curveX}" y="${cardY + (is34 ? 102 : 126)}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${is34 ? 64 : 80}" font-weight="900" letter-spacing="-2.4" fill="${atm.textPrimary}">${longestSession.turns}<tspan dx="12" font-size="${fitFontSize(detailSuffix, curveW - 180, is34 ? 21 : 24, 15, 700)}" font-weight="700" letter-spacing="0" fill="${atm.textSecondary}">${escapeXml(detailSuffix)}</tspan></text>`,
-      marathonMeta,
-      longestTaskRow,
+      `<text x="${curveX}" y="${cardY + 126}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="82" font-weight="900" letter-spacing="-2.4" fill="${atm.textPrimary}">${longestSession.turns}<tspan dx="12" font-size="25" font-weight="700" letter-spacing="0" fill="${atm.textSecondary}">${escapeXml(stepUnit)}</tspan></text>`,
+      `<rect x="${curveX + curveW - modelPillW}" y="${cardY + 90}" width="${modelPillW}" height="34" rx="17" fill="${atm.soft}" stroke="${atm.accent}" stroke-opacity="0.34" />`,
+      `<text x="${(curveX + curveW - modelPillW / 2).toFixed(1)}" y="${cardY + 107}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="${fitFontSize(lsModel, modelPillW - 20, 16, 14, 700)}" font-weight="700" fill="${atm.accent}">${escapeXml(lsModel)}</text>`,
       curveSvg,
-      envSvg,
+      bottomStripSvg,
     ].join('');
   } else {
     marathonBody = [
-      `<text x="${curveX}" y="${cardY + (is34 ? 38 : 46)}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="17.5" font-weight="700" letter-spacing="${isEn ? '1.6' : '0.8'}" fill="${atm.alt}">${isEn ? 'DEEPEST MARATHON THREAD' : '单场最长深潜战役'}</text>`,
-      `<text x="${width / 2}" y="${cardY + Math.round((envDivY - cardY) * 0.56)}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="22" font-weight="600" fill="${atm.textMuted}">${escapeXml(isEn ? 'No multi-step marathon session recorded yet' : '尚无多步深潜会话记录')}</text>`,
-      envSvg,
+      `<text x="${curveX}" y="${cardY + 44}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="18" font-weight="700" letter-spacing="${isEn ? '1.6' : '0.8'}" fill="${atm.accent}">${isEn ? 'DEEPEST MARATHON THREAD' : '单场最长深潜战役'}</text>`,
+      `<text x="${width / 2}" y="${cardY + Math.round((footDivY - cardY) * 0.56)}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="22" font-weight="600" fill="${atm.textMuted}">${escapeXml(isEn ? 'No multi-step marathon session recorded yet' : '尚无多步深潜会话记录')}</text>`,
+      bottomStripSvg,
     ].join('');
   }
 
@@ -238,7 +226,7 @@ export function renderSlide04RhythmDepth(annual: AnnualReport, ctx: AnnualSlideR
   return [
     header,
     dial.body,
-    `<text x="${width / 2}" y="${rhythmLineY}" text-anchor="middle" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${is34 ? 19 : 21}" font-weight="700" fill="${atm.textSecondary}">${escapeXml(rhythmStats)}</text>`,
+    `<text class="gb-anim-fade" x="${width / 2}" y="${rhythmLineY}" text-anchor="middle" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="21" font-weight="700" fill="${atm.textSecondary}">${escapeXml(rhythmStats)}</text>`,
     marathonCard,
   ].join('');
 }

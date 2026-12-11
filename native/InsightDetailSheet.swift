@@ -3452,10 +3452,6 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
             let series = data["series"] as? [[String: Any]] ?? []
             let summaries = data["series_summaries"] as? [[String: Any]] ?? []
             let targetIdx = min(max(0, subModeIndex), max(0, series.count - 1))
-            let multiIsolated = (data["multi_account_isolated"] as? Bool) == true
-            if multiIsolated {
-                setContextNote(L10n.t("insights.ui.chart.multi_account_notice", fallback: "当前为多账号汇总视角，切换单一账号即可独立绘制每周期等效价值曲线。"))
-            }
 
             if status == "ready", series.indices.contains(targetIdx),
                let pts = series[targetIdx]["points"] as? [[String: Any]], !pts.isEmpty {

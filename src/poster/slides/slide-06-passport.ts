@@ -1,4 +1,4 @@
-import type { AnnualMilestone, AnnualReport } from '../../annual-report.js';
+import type { AnnualReport } from '../../annual-report.js';
 import type { AnnualSlideRenderContext } from '../types.js';
 import {
   ARCHETYPE_THEMES,
@@ -24,51 +24,12 @@ import {
 import {
   renderAdaptiveHeatmap,
   renderGlassRect,
-  renderMicroMedal,
   renderModelGlyph,
 } from '../primitives.js';
 import { renderArchetypeTotem } from '../totems.js';
 
-function formatMedalDisplay(
-  m: AnnualMilestone,
-  annual: AnnualReport,
-  isEn: boolean,
-  hideCost: boolean,
-): { val: string; lbl: string } {
-  if (m.category === 'cache_saved') {
-    if (hideCost) {
-      return {
-        val: `${annual.totals.overall_cache_hit_pct}%`,
-        lbl: isEn ? 'Cache Hit' : '缓存命中',
-      };
-    }
-    return {
-      val: m.badge_value,
-      lbl: isEn ? 'Saved' : '缓存省下',
-    };
-  }
-  const zhVal = m.category === 'streak'
-    ? m.badge_value.replace(/d$/i, ' 天')
-    : m.category === 'active_days'
-      ? m.badge_value.replace(/d$/i, ' 日')
-      : m.category === 'session_depth'
-        ? `${m.badge_value} 步`
-        : m.badge_value;
-  const val = isEn ? m.badge_value : zhVal;
-  const lblMap: Record<AnnualMilestone['category'], [string, string]> = {
-    tokens: ['算力吞吐', 'Compute'],
-    streak: ['最长连击', 'Streak'],
-    cache_saved: ['缓存省下', 'Saved'],
-    active_days: ['活跃开发', 'Active'],
-    session_depth: ['单场深潜', 'Marathon'],
-    ssh: ['多端远征', 'Multi-Host'],
-  };
-  const pair = lblMap[m.category] ?? ['里程碑', 'Medal'];
-  return { val, lbl: isEn ? pair[1] : pair[0] };
-}
-
 export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRenderContext): string {
-  const { width, padX, innerW, is34, isEn, hideCost, atm, uid, footerY, extraDefs } = ctx;
+  const { width, padX, innerW, isEn, hideCost, atm, uid, footerY, extraDefs } = ctx;
   const profile = annual.profile;
   const archId = annual.has_data ? (profile.archetype_id || 'steady_craftsman') : 'uncalibrated';
   const spec = ARCHETYPE_THEMES[archId] ?? ARCHETYPE_THEMES.steady_craftsman!;
@@ -83,19 +44,20 @@ export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRend
     ? profile.dimensions.slice(0, 5).map(d => Math.max(0, Math.min(1, Number(d.score_pct ?? 50) / 100)))
     : [0.75, 0.70, 0.80, 0.65, 0.72];
 
-  // Top Crown: Archetype Title + Tagline + Smart-Fit Modifier Pills + Deterministic Generative SVG Totem
-  const eyebrowY = is34 ? 114 : 140;
-  const totemR = is34 ? 76 : 98;
-  const totemCx = padX + innerW - totemR - 8;
-  const totemCy = eyebrowY + (is34 ? 86 : 114);
+  // Layer 1: Elevated Identity Crown (r=122 Generative 5D Totem + Safe Modifier Pills)
+  const eyebrowY = 148;
+  const totemR = 122;
+  const totemCx = padX + innerW - totemR - 4;
+  const totemCy = eyebrowY + 152;
   const totem = renderArchetypeTotem(archId, totemCx, totemCy, totemR, atm, uid, seedMetrics);
   extraDefs.push(totem.defs);
 
-  const leftMaxW = innerW - totemR * 2 - 42;
-  const tagFs = is34 ? 22.5 : 25;
-  const tagLines = wrapVisualLines(archTagline, is34 ? (isEn ? 56 : 52) : (isEn ? 50 : 48), 2);
+  const leftMaxW = innerW - totemR * 2 - 44;
+  const tagFs = 25;
+  const tagLH = 37;
+  const tagLines = wrapVisualLines(archTagline, isEn ? 46 : 42, 2);
 
-  // Build up to 3 smart-fit pills (modifiers + optional secondary archetype) that fit cleanly left of totem
+  // Build up to 3 smart-fit pills with strict whitelist on secondary_archetype_id (zero raw snake_case leak)
   const rawPills: string[] = [];
   if (annual.has_data && Array.isArray(profile.modifiers)) {
     for (const mod of profile.modifiers.slice(0, 2)) {
@@ -103,59 +65,69 @@ export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRend
     }
   }
   if (annual.has_data && profile.secondary_archetype_id) {
-    const secId = profile.secondary_archetype_id;
-    const secSpec = ARCHETYPE_THEMES[secId];
-    const secTitle = pt(
-      annual.locale,
-      `insights.archetype.${secId}.title`,
-      isEn ? (secSpec?.fallbackTitleEn ?? secId) : (secSpec?.fallbackTitleZh ?? secId),
-    );
-    rawPills.push(isEn ? `Also · ${secTitle}` : `兼修 · ${secTitle}`);
+    const secId = String(profile.secondary_archetype_id).trim();
+    const secSpec = Object.prototype.hasOwnProperty.call(ARCHETYPE_THEMES, secId)
+      ? ARCHETYPE_THEMES[secId]
+      : undefined;
+    const translated = pt(annual.locale, `insights.archetype.${secId}.title`, '');
+    const resolvedTitle = translated || (secSpec ? (isEn ? secSpec.fallbackTitleEn : secSpec.fallbackTitleZh) : '');
+    if (resolvedTitle && resolvedTitle !== secId && !/^[a-z0-9]+_[a-z0-9_]+$/.test(resolvedTitle)) {
+      rawPills.push(isEn ? `Also · ${resolvedTitle}` : `兼修 · ${resolvedTitle}`);
+    }
   }
 
-  let pillFs = is34 ? 15.5 : 17;
-  let pillPad = 30;
+  let pillFs = 17;
+  let pillPad = 28;
   const pillGap = 10;
   const measureTotal = (fs: number, pad: number): number =>
     rawPills.reduce((sum, txt, i) => sum + Math.ceil(estimateTextWidthPx(txt, fs, 700) + pad) + (i > 0 ? pillGap : 0), 0);
-  if (rawPills.length > 0 && measureTotal(pillFs, pillPad) > leftMaxW + 18) {
-    pillFs = is34 ? 13.5 : 14.5;
+  if (rawPills.length > 0 && measureTotal(pillFs, pillPad) > leftMaxW + 14) {
+    pillFs = 15.5;
     pillPad = 22;
   }
-  if (rawPills.length > 0 && measureTotal(pillFs, pillPad) > leftMaxW + 18) {
-    pillFs = is34 ? 12.2 : 13.2;
+  if (rawPills.length > 0 && measureTotal(pillFs, pillPad) > leftMaxW + 14) {
+    pillFs = 14.5;
     pillPad = 18;
   }
 
+  const tagStartY = eyebrowY + 132;
+  const tagEndY = tagStartY + Math.max(0, tagLines.length - 1) * tagLH;
+  const pillY = Math.max(eyebrowY + 206, tagEndY + 30);
+  const pillH = 38;
   let px = padX;
-  const pillY = eyebrowY + (is34 ? 174 : 216);
-  const pillH = is34 ? 32 : 36;
   const modPills = rawPills
     .map(txt => {
       const pw = Math.ceil(estimateTextWidthPx(txt, pillFs, 700) + pillPad);
+      if (px + pw > padX + leftMaxW + 24 && px > padX) return '';
       const s = `<rect x="${px}" y="${pillY}" width="${pw}" height="${pillH}" rx="${Math.round(pillH / 2)}" fill="${atm.soft}" stroke="${atm.accent}" stroke-opacity="0.40" /><text x="${(px + pw / 2).toFixed(1)}" y="${(pillY + pillH / 2).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="${pillFs}" font-weight="700" fill="${atm.accent}">${escapeXml(txt)}</text>`;
       px += pw + pillGap;
       return s;
     })
     .join('');
 
+  const passportEyebrow = annual.is_all_time
+    ? (isEn ? 'ALL-TIME DEVELOPER PASSPORT' : '全历史开发者算力护照')
+    : (isEn ? `${annual.period_label.toUpperCase()} DEVELOPER PASSPORT` : `${annual.period_label} 开发者算力护照`);
+
   const crown = [
+    `<g class="gb-anim-rise">`,
     totem.body,
-    `<text x="${totemCx}" y="${totemCy + totemR + (is34 ? 22 : 26)}" text-anchor="middle" font-family="${MONO_FONT}" font-size="16" font-weight="800" letter-spacing="2" fill="${atm.textMuted}">${escapeXml(buildYearStamp(annual))}</text>`,
-    `<text x="${padX}" y="${eyebrowY}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="19" font-weight="700" letter-spacing="${isEn ? '2.0' : '1.0'}" fill="${atm.accent}">${escapeXml(isEn ? `${annual.period_label.toUpperCase()} DEVELOPER PASSPORT` : `${annual.period_label} 开发者档案`)}</text>`,
-    `<text x="${padX}" y="${eyebrowY + (is34 ? 62 : 74)}" font-family="${SANS_FONT}" font-size="${fitFontSize(archTitle, leftMaxW, is34 ? 52 : 62, 34, 900)}" font-weight="900" letter-spacing="-1.4" fill="${atm.textPrimary}">${escapeXml(archTitle)}</text>`,
+    `<text x="${totemCx}" y="${totemCy + totemR + 28}" text-anchor="middle" font-family="${MONO_FONT}" font-size="16.5" font-weight="800" letter-spacing="2.2" fill="${atm.textMuted}">${escapeXml(buildYearStamp(annual))}</text>`,
+    `<text x="${padX}" y="${eyebrowY}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="19.5" font-weight="700" letter-spacing="${isEn ? '2.0' : '1.0'}" fill="${atm.accent}">${escapeXml(passportEyebrow)}</text>`,
+    `<text x="${padX}" y="${eyebrowY + 76}" font-family="${SANS_FONT}" font-size="${fitFontSize(archTitle, leftMaxW, 64, 36, 900)}" font-weight="900" letter-spacing="${isEn ? '-1.4' : '-1.0'}" fill="${atm.textPrimary}">${escapeXml(archTitle)}</text>`,
     ...tagLines.map(
       (ln, i) =>
-        `<text x="${padX}" y="${eyebrowY + (is34 ? 110 : 128) + i * (is34 ? 32 : 38)}" font-family="${SANS_FONT}" font-size="${fitFontSize(ln, leftMaxW, tagFs, 16, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(ln)}</text>`,
+        `<text x="${padX}" y="${tagStartY + i * tagLH}" font-family="${SANS_FONT}" font-size="${fitFontSize(ln, leftMaxW, tagFs, 17, 600)}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(ln)}</text>`,
     ),
     modPills,
+    `</g>`,
   ].join('');
 
-  // Layer 2: Golden 2x2 Grid (Strict equal column width, zero 3:4 collision)
-  const gridY = is34 ? 344 : 454;
-  const gGap = is34 ? 18 : 24;
+  // Layer 2: Golden 2x2 Core Stats Grid (Generous Card Rhythm + Strict Baseline Alignment)
+  const gridY = 532;
+  const gGap = 24;
   const tileW = (innerW - gGap) / 2;
-  const tileH = is34 ? 156 : 246;
+  const tileH = 304;
   const emerald = atm.isDark ? '#34D399' : '#047857';
   const warnAmber = atm.isDark ? '#FBBF24' : '#B45309';
 
@@ -255,14 +227,14 @@ export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRend
 
   const tilesData: GridTileSpec[] = [
     {
-      lbl: isEn ? 'Total Compute' : '年度总算力',
+      lbl: annual.is_all_time ? (isEn ? 'All-Time Compute' : '全历史总算力') : (isEn ? 'Total Compute' : '年度总算力'),
       val: annual.has_data ? formatCompactTokens(annual.totals.total_tokens) : '—',
       unit: annual.has_data ? 'Tokens' : undefined,
       sub: !annual.has_data
-        ? (isEn ? '0 active days' : '0 活跃日')
+        ? (isEn ? '0 active days' : '0 活跃天')
         : yoyTag && yoy
-          ? (isEn ? `${annual.coverage.active_days} active days · ${yoyTag} vs ${yoy.prev_year}` : `${annual.coverage.active_days} 活跃日 · 较 ${yoy.prev_year} ${yoyTag}`)
-          : (isEn ? `${annual.coverage.active_days} active days · ${annual.totals.total_requests.toLocaleString('en-US')} calls` : `${annual.coverage.active_days} 活跃日 · ${annual.totals.total_requests.toLocaleString('en-US')} 次协作`),
+          ? (isEn ? `${annual.coverage.active_days} active days · ${yoyTag} vs ${yoy.prev_year}` : `${annual.coverage.active_days} 活跃天 · 较 ${yoy.prev_year}年 ${yoyTag}`)
+          : (isEn ? `${annual.coverage.active_days} active days · ${annual.totals.total_requests.toLocaleString('en-US')} calls` : `${annual.coverage.active_days} 活跃天 · ${annual.totals.total_requests.toLocaleString('en-US')} 次协作`),
       pill: yoyTag,
       pillCol: emerald,
     },
@@ -281,7 +253,7 @@ export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRend
       lbl: isEn ? 'Peak Records' : '年度极限印记',
       val: annual.has_data
         ? (longestTurns > 0
-            ? (isEn ? `${streakDays}d · ${longestTurns} steps` : `${streakDays}天 · ${longestTurns}步`)
+            ? (isEn ? `${streakDays}d · ${longestTurns} steps` : `${streakDays} 天 · ${longestTurns} 步`)
             : (isEn ? `${streakDays}d streak` : `连击 ${streakDays} 天`))
         : '—',
       sub: !annual.has_data
@@ -300,92 +272,67 @@ export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRend
       const ty = gridY + row * (tileH + gGap);
       const pillSvg = t.pill
         ? (() => {
-            const pw = Math.max(66, Math.ceil(estimateTextWidthPx(t.pill, 14.5, 800, true) + 22));
+            const pw = Math.max(66, Math.ceil(estimateTextWidthPx(t.pill, 15, 800, true) + 24));
             const pBg = t.pillCol === warnAmber
               ? (atm.isDark ? 'rgba(251,191,36,0.16)' : 'rgba(180,83,9,0.10)')
               : (atm.isDark ? 'rgba(52,211,153,0.16)' : 'rgba(4,120,87,0.11)');
-            return `<rect x="${(tx + tileW - 26 - pw).toFixed(1)}" y="${ty + (is34 ? 18 : 24)}" width="${pw}" height="28" rx="14" fill="${pBg}" /><text x="${(tx + tileW - 26 - pw / 2).toFixed(1)}" y="${ty + (is34 ? 32 : 38)}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="14.5" font-weight="800" fill="${t.pillCol ?? emerald}">${escapeXml(t.pill)}</text>`;
+            return `<rect x="${(tx + tileW - 28 - pw).toFixed(1)}" y="${ty + 28}" width="${pw}" height="30" rx="15" fill="${pBg}" /><text x="${(tx + tileW - 28 - pw / 2).toFixed(1)}" y="${ty + 43}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="15" font-weight="800" fill="${t.pillCol ?? emerald}">${escapeXml(t.pill)}</text>`;
           })()
         : '';
       const glyphSvg = t.glyph
-        ? renderModelGlyph(t.glyph, tx + tileW - 42, ty + (is34 ? 36 : 44), is34 ? 17 : 20, t.glyphCol ?? atm.accent, atm.isDark)
+        ? renderModelGlyph(t.glyph, tx + tileW - 44, ty + 46, 21, t.glyphCol ?? atm.accent, atm.isDark)
         : '';
-      const valFs = fitFontSize(t.val + (t.unit ? '  ' : ''), tileW - 56, is34 ? 42 : 52, 26, 900);
+      const valMaxW = t.unit ? tileW - 146 : tileW - 60;
+      const valFs = fitFontSize(t.val, valMaxW, 58, 28, 900);
       return [
-        renderGlassRect(tx, ty, tileW, tileH, 26, atm, uid, { strong: i < 2 }),
-        `<text x="${(tx + 28).toFixed(1)}" y="${ty + (is34 ? 36 : 46)}" font-family="${SANS_FONT}" font-size="${is34 ? 17.5 : 19}" font-weight="700" fill="${atm.textSecondary}">${escapeXml(t.lbl)}</text>`,
+        `<g class="gb-anim-rise" style="--i:${i}">`,
+        renderGlassRect(tx, ty, tileW, tileH, 28, atm, uid, { strong: i < 2 }),
+        `<text x="${(tx + 30).toFixed(1)}" y="${ty + 50}" font-family="${SANS_FONT}" font-size="19.5" font-weight="700" fill="${atm.textSecondary}">${escapeXml(t.lbl)}</text>`,
         pillSvg,
         glyphSvg,
-        `<text x="${(tx + 28).toFixed(1)}" y="${ty + (is34 ? 90 : 118)}" dominant-baseline="central" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${valFs}" font-weight="900" letter-spacing="-1.2" fill="${t.valCol ?? atm.textPrimary}">${escapeXml(t.val)}${t.unit ? `<tspan dx="8" font-size="${is34 ? 18 : 22}" font-weight="700" letter-spacing="0" fill="${atm.textMuted}">${escapeXml(t.unit)}</tspan>` : ''}</text>`,
-        `<text x="${(tx + 28).toFixed(1)}" y="${ty + tileH - (is34 ? 22 : 28)}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(t.sub, tileW - 56, is34 ? 16 : 18, 12.5, 600)}" font-weight="600" fill="${atm.textMuted}">${escapeXml(t.sub)}</text>`,
+        `<text x="${(tx + 30).toFixed(1)}" y="${ty + 172}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${valFs}" font-weight="900" letter-spacing="-1.2" fill="${t.valCol ?? atm.textPrimary}">${escapeXml(t.val)}${t.unit ? `<tspan dx="10" font-size="22" font-weight="700" letter-spacing="0" fill="${atm.textMuted}">${escapeXml(t.unit)}</tspan>` : ''}</text>`,
+        `<line x1="${(tx + 30).toFixed(1)}" y1="${ty + tileH - 68}" x2="${(tx + tileW - 30).toFixed(1)}" y2="${ty + tileH - 68}" stroke="${atm.border}" stroke-width="1" />`,
+        `<text x="${(tx + 30).toFixed(1)}" y="${ty + tileH - 32}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(t.sub, tileW - 60, 18.5, 16, 600)}" font-weight="600" fill="${atm.textMuted}">${escapeXml(t.sub)}</text>`,
+        `</g>`,
       ].join('');
     })
     .join('');
 
-  // Layer 3: Sculpted Micro-Medal Collector's Tray (Real Achieved Honors!)
-  const medalY = gridY + tileH * 2 + gGap + (is34 ? 18 : 28);
-  const medalH = is34 ? 166 : 274;
-  const medals = annual.milestones.slice(0, 6);
-  const mRad = is34 ? 24 : 36;
-
-  let medalItems = '';
-  if (medals.length > 0) {
-    const mSlotW = (innerW - 48) / medals.length;
-    medalItems = medals
-      .map((m, i) => {
-        const mcx = padX + 24 + mSlotW * (i + 0.5);
-        const mcy = medalY + (is34 ? 82 : 128);
-        const mm = renderMicroMedal(m.category, mcx, mcy, mRad, `${uid}-mm${i}`, atm.isDark);
-        extraDefs.push(mm.defs);
-        const { val, lbl } = formatMedalDisplay(m, annual, isEn, hideCost);
-        return [
-          mm.body,
-          `<text x="${mcx.toFixed(1)}" y="${mcy + mRad + (is34 ? 24 : 32)}" text-anchor="middle" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${fitFontSize(val, Math.max(88, mSlotW - 10), is34 ? 18 : 21, 13, 800)}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(val)}</text>`,
-          `<text x="${mcx.toFixed(1)}" y="${mcy + mRad + (is34 ? 45 : 58)}" text-anchor="middle" font-family="${SANS_FONT}" font-size="${is34 ? 13.5 : 15}" font-weight="600" fill="${atm.textMuted}">${escapeXml(lbl)}</text>`,
-        ].join('');
-      })
-      .join('');
-  } else {
-    medalItems = `<text x="${width / 2}" y="${medalY + Math.round(medalH * 0.62)}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="18.5" font-weight="600" fill="${atm.textMuted}">${escapeXml(isEn ? 'Keep building in Antigravity to unlock verified local medals' : '继续在 Antigravity 中编码，即可自动点亮年度荣誉勋章')}</text>`;
-  }
-
-  const unlockedBadge = medals.length === 1
-    ? (isEn ? '1 MEDAL' : '点亮 1 枚')
-    : (isEn ? `${medals.length} Unlocked` : `点亮 ${medals.length} 枚`);
-
-  const medalTray = [
-    renderGlassRect(padX, medalY, innerW, medalH, 26, atm, uid, { alt: atm.isDark }),
-    `<text x="${padX + 28}" y="${medalY + (is34 ? 34 : 42)}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="16.5" font-weight="700" letter-spacing="${isEn ? '1.6' : '0.8'}" fill="${atm.accent}">${isEn ? 'VERIFIED MILESTONES' : '年度荣耀勋章'}</text>`,
-    `<text x="${padX + innerW - 28}" y="${medalY + (is34 ? 34 : 42)}" text-anchor="end" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="16.5" font-weight="700" fill="${atm.textSecondary}">${escapeXml(unlockedBadge)}</text>`,
-    medalItems,
-  ].join('');
-
-  // Layer 4: SOLE Annual Activity Heatmap
-  const hmY = medalY + medalH + (is34 ? 18 : 28);
-  const mrzY = footerY - (is34 ? 22 : 28);
-  const hmH = Math.max(150, mrzY - 28 - hmY);
+  // Layer 3: Lush Sole 365-Day Activity Heatmap (Expanded vertical cells + symmetrical padding)
+  const hmY = gridY + tileH * 2 + gGap + 34;
+  const mrzBoxH = 84;
+  const mrzBoxY = footerY - 30 - mrzBoxH;
+  const hmH = Math.max(360, mrzBoxY - 30 - hmY);
   const spanTone = resolveAnnualSpanTone(annual);
   const hmTitle = spanTone === 'all_time'
     ? (isEn ? 'ALL-TIME ACTIVITY HEATMAP' : '全历史编码热力图')
     : spanTone === 'rolling_365'
       ? (isEn ? '365-DAY ACTIVITY HEATMAP' : '近 365 天编码热力图')
-      : (isEn ? 'ANNUAL ACTIVITY HEATMAP' : '年度编码热力图');
+      : (isEn ? '365-DAY ACTIVITY HEATMAP' : '年度编码热力图');
   const coveredDays = Math.max(1, annual.coverage.covered_days || annual.coverage.active_days || 1);
   const activePct = annual.has_data ? Math.min(100, Math.round((annual.coverage.active_days / coveredDays) * 100)) : 0;
   const hmBadge = annual.has_data
-    ? (isEn ? `${annual.coverage.active_days} DAYS · ${activePct}%` : `${annual.coverage.active_days} 活跃日 · ${activePct}%`)
+    ? (isEn ? `${annual.coverage.active_days} DAYS · ${activePct}%` : `${annual.coverage.active_days} 活跃天 · ${activePct}%`)
     : '—';
 
   const hmCard = [
-    renderGlassRect(padX, hmY, innerW, hmH, 28, atm, uid, { strong: true }),
-    `<text x="${padX + 28}" y="${hmY + (is34 ? 38 : 44)}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="17" font-weight="700" letter-spacing="${isEn ? '1.6' : '0.8'}" fill="${atm.textMuted}">${escapeXml(hmTitle)}</text>`,
-    `<text x="${padX + innerW - 28}" y="${hmY + (is34 ? 38 : 44)}" text-anchor="end" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="17.5" font-weight="700" fill="${atm.accent}">${escapeXml(hmBadge)}</text>`,
-    renderAdaptiveHeatmap(annual, padX + 28, hmY + (is34 ? 52 : 66), innerW - 56, hmH - (is34 ? 66 : 84), atm, isEn),
+    `<g class="gb-anim-rise">`,
+    renderGlassRect(padX, hmY, innerW, hmH, 30, atm, uid, { strong: true }),
+    `<text x="${padX + 26}" y="${hmY + 46}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="18" font-weight="700" letter-spacing="${isEn ? '1.6' : '0.8'}" fill="${atm.textMuted}">${escapeXml(hmTitle)}</text>`,
+    `<text x="${padX + innerW - 26}" y="${hmY + 46}" text-anchor="end" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="18.5" font-weight="700" fill="${atm.accent}">${escapeXml(hmBadge)}</text>`,
+    renderAdaptiveHeatmap(annual, padX + 22, hmY + 72, innerW - 44, hmH - 92, atm, isEn, { tall: true }),
+    `</g>`,
   ].join('');
 
-  // Layer 5: Zero-PII Geek Passport MRZ
+  // Layer 4: Zero-PII Geek Passport MRZ Security Band
   const mrz = buildPassportMrzCode(annual);
-  const mrzSvg = `<text x="${width / 2}" y="${mrzY}" text-anchor="middle" font-family="${MONO_FONT}" font-size="${fitFontSize(mrz, innerW, 14.5, 11.5, 700, true)}" font-weight="700" letter-spacing="1.4" fill="${atm.textMuted}" opacity="0.82">${escapeXml(mrz)}</text>`;
+  const mrzSvg = [
+    `<g class="gb-anim-fade">`,
+    renderGlassRect(padX, mrzBoxY, innerW, mrzBoxH, 20, atm, uid, { alt: atm.isDark, shadow: false }),
+    `<text x="${width / 2}" y="${mrzBoxY + 28}" text-anchor="middle" font-family="${MONO_FONT}" font-size="13.5" font-weight="700" letter-spacing="2.6" fill="${atm.accent}" opacity="0.82">${isEn ? 'LOCAL VERIFIED PASSPORT MRZ' : 'ZERO-PII PASSPORT MRZ'}</text>`,
+    `<text x="${width / 2}" y="${mrzBoxY + 58}" text-anchor="middle" font-family="${MONO_FONT}" font-size="${fitFontSize(mrz, innerW - 48, 16, 13, 700, true)}" font-weight="700" letter-spacing="1.6" fill="${atm.textMuted}" opacity="0.92">${escapeXml(mrz)}</text>`,
+    `</g>`,
+  ].join('');
 
-  return crown + gridSvg + medalTray + hmCard + mrzSvg;
+  return crown + gridSvg + hmCard + mrzSvg;
 }

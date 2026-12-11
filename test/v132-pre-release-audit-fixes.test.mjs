@@ -494,7 +494,7 @@ test('P2-01: 缓存清理仅对 .db 目标探测 SQLite sidecar，不得误扫�
 // ---------------------------------------------------------------------------
 test('P2-02: recordQuotaCycleObservation 落盘失败时仅回滚未被并发更新覆盖的去重项', async t => {
   const sandbox = await makeTempSandbox(t, 'gb-p202-');
-  const mgr = new UsageStatsManager(join(sandbox.dir, 'state'));
+  const mgr = new UsageStatsManager({ stateDir: join(sandbox.dir, 'state'), geminiDir: join(sandbox.dir, 'gemini') });
   sandbox.defer(() => mgr.shutdown());
 
   let callIdx = 0;
@@ -784,7 +784,7 @@ test('R2-P1-04: 首条记录永久缺时间戳且超过单轮分页预算时，�
 
 test('R2-P2-01: 两次并发快照写均失败后，不得将未提交值残留为去重基线', async t => {
   const sandbox = await makeTempSandbox(t, 'gb-r2-p201-');
-  const mgr = new UsageStatsManager(join(sandbox.dir, 'state'));
+  const mgr = new UsageStatsManager({ stateDir: join(sandbox.dir, 'state'), geminiDir: join(sandbox.dir, 'gemini') });
   sandbox.defer(() => mgr.shutdown());
 
   let writeCalls = 0;
@@ -946,7 +946,7 @@ test('R3-P1-06: 持续活跃会话不断刷新 committed_at 时，跨过 300s �
 
 test('R3-P2-01: 前一次观测写失败、紧接下一次成功时，已提交基线不得继承前一次失败的更低值', async t => {
   const sandbox = await makeTempSandbox(t, 'gb-r3-p201-');
-  const mgr = new UsageStatsManager(join(sandbox.dir, 'state'));
+  const mgr = new UsageStatsManager({ stateDir: join(sandbox.dir, 'state'), geminiDir: join(sandbox.dir, 'gemini') });
   sandbox.defer(() => mgr.shutdown());
 
   let writeCalls = 0;

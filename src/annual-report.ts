@@ -319,7 +319,7 @@ export function formatHumanMonth(ym: string | null | undefined, locale: Insights
     const mon = EN_MONTH_SHORT[monthNum - 1]!;
     return includeYear ? `${mon} ${year}` : mon;
   }
-  return includeYear ? `${year} 年 ${monthNum} 月` : `${monthNum} 月`;
+  return includeYear ? `${year}年${monthNum}月` : `${monthNum}月`;
 }
 
 export function formatHumanDate(iso: string | null | undefined, locale: InsightsLocale, includeYear = false): string {
@@ -334,7 +334,7 @@ export function formatHumanDate(iso: string | null | undefined, locale: Insights
     const mon = EN_MONTH_SHORT[monthNum - 1]!;
     return includeYear ? `${mon} ${dayNum}, ${year}` : `${mon} ${dayNum}`;
   }
-  return includeYear ? `${year} 年 ${monthNum} 月 ${dayNum} 日` : `${monthNum} 月 ${dayNum} 日`;
+  return includeYear ? `${year}年${monthNum}月${dayNum}日` : `${monthNum}月${dayNum}日`;
 }
 
 export function formatHumanDateRange(start: string | null | undefined, end: string | null | undefined, locale: InsightsLocale): string {
@@ -351,13 +351,9 @@ export function formatHumanDateRange(start: string | null | undefined, end: stri
     if (sy === ey) return `${EN_MONTH_SHORT[sm - 1]!} ${sd} – ${EN_MONTH_SHORT[em - 1]!} ${ed}`;
     return `${EN_MONTH_SHORT[sm - 1]!} ${sd}, ${sy} – ${EN_MONTH_SHORT[em - 1]!} ${ed}, ${ey}`;
   }
-  if (sy === ey && sm === em) return `${sm} 月 ${sd} 日 – ${ed} 日`;
-  if (sy === ey) return `${sm} 月 ${sd} 日 – ${em} 月 ${ed} 日`;
-  return `${sy} 年 ${sm} 月 ${sd} 日 – ${ey} 年 ${em} 月 ${ed} 日`;
-}
-
-function formatIntLocale(n: number, locale: InsightsLocale): string {
-  return new Intl.NumberFormat(locale === 'en' ? 'en-US' : 'zh-CN').format(Math.round(n));
+  if (sy === ey && sm === em) return `${sm}月${sd}日–${ed}日`;
+  if (sy === ey) return `${sm}月${sd}日–${em}月${ed}日`;
+  return `${sy}年${sm}月${sd}日–${ey}年${em}月${ed}日`;
 }
 
 function calendarDayDiff(startIso: string, endIso: string): number {
@@ -1369,41 +1365,23 @@ export class AnnualReportAccumulator {
       }
     }
 
-    // Slide 1 Cover caption & dynamic punchy title (1-line subtitle, zero widow line; onboarding narrative for mid-year joiners)
-    const reqsFormatted = formatIntLocale(report.meta.total_requests, this.locale);
+    // Slide 1 Cover caption & dynamic punchy title (clean origin narrative; zero duplicate ledger counts)
     const startMonthHuman = formatHumanMonth(actualStart, this.locale);
     const coverCaption = !hasData
       ? this.t('annual_report.empty_caption')
       : this.bounds.isAllTime
-        ? this.t('annual_report.slide.cover.narrative_all_time', {
-            activeDays: report.meta.active_days,
-            requests: reqsFormatted,
-            daily: formatCompactTokens(dailyAvgTokens),
-          })
+        ? this.t('annual_report.slide.cover.narrative_all_time')
         : this.bounds.isRolling365
-          ? this.t('annual_report.slide.cover.narrative_rolling_365', {
-              activeDays: report.meta.active_days,
-              requests: reqsFormatted,
-              daily: formatCompactTokens(dailyAvgTokens),
-            })
+          ? this.t('annual_report.slide.cover.narrative_rolling_365')
           : isPartialCoverage && actualStart
             ? this.t('annual_report.slide.cover.narrative_partial_start', {
                 startMonth: startMonthHuman,
-                activeDays: report.meta.active_days,
-                requests: reqsFormatted,
               })
             : showInProgressCoverTone
               ? this.t('annual_report.slide.cover.narrative_in_progress', {
                   endMonth: endMonthFormatted,
-                  activeDays: report.meta.active_days,
-                  requests: reqsFormatted,
-                  daily: formatCompactTokens(dailyAvgTokens),
                 })
-              : this.t('annual_report.slide.cover.narrative_full', {
-                  activeDays: report.meta.active_days,
-                  requests: reqsFormatted,
-                  daily: formatCompactTokens(dailyAvgTokens),
-                });
+              : this.t('annual_report.slide.cover.narrative_full');
 
     const coverEyebrow = showInProgressCoverTone
       ? this.t('annual_report.slide.cover.eyebrow_in_progress', { period: periodTitle })

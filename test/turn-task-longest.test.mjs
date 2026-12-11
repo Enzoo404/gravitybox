@@ -258,12 +258,13 @@ test('Insights, Annual Report, single-card subMode=2, Ch.04 (9:16 & 3:4), and Lo
   assert.ok(cardPoster.svg.includes('18m 24s') && cardPoster.svg.includes('最长任务'));
   assert.equal(cardPoster.svg.includes('private@example.invalid'), false);
 
-  // Annual Ch.04 (9:16 + 3:4, ZH + EN) and Long Scroll ACT V
+  // Annual Ch.04 (9:16 ZH + EN, legacy 3:4 silently coerced) and Long Scroll ACT V
   const ch4Zh916 = renderAnnualSlidePosterSvg(annZh, 'rhythm_and_depth', { theme: 'dark', aspect: '9:16' });
-  const ch4En34 = renderAnnualSlidePosterSvg(annEn, 'rhythm_and_depth', { theme: 'light', aspect: '3:4' });
+  const ch4EnCoerced = renderAnnualSlidePosterSvg(annEn, 'rhythm_and_depth', { theme: 'light', aspect: '3:4' });
   const longZh = renderAnnualLongPosterSvg(annZh, { theme: 'dark' });
-  assert.ok(ch4Zh916.svg.includes('最长单轮任务 18m 24s') && ch4Zh916.svg.includes('24 次工具'));
-  assert.ok(ch4En34.svg.includes('Longest Turn 18m 24s') && ch4En34.svg.includes('24 tools'));
+  assert.equal(ch4EnCoerced.height, 1920);
+  assert.ok(ch4Zh916.svg.includes('最长单轮任务') && ch4Zh916.svg.includes('18m 24s') && ch4Zh916.svg.includes('24 工具'));
+  assert.ok(ch4EnCoerced.svg.includes('LONGEST TURN') && ch4EnCoerced.svg.includes('18m 24s') && ch4EnCoerced.svg.includes('24 tools'));
   assert.ok(longZh.svg.includes('最长单轮任务：18m 24s'));
 
   // Legacy events without turn_index must gracefully omit longest-turn labels without showing 0s

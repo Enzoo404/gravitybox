@@ -23,7 +23,7 @@ const LOCAL_GIT_ENV_VARS = [
 ];
 
 export function buildSanitizedTestEnv(baseEnv = process.env) {
-  const env = { ...baseEnv };
+  const env = { ...baseEnv, GRAVITYBOX_TEST_ISOLATION: '1' };
   for (const key of LOCAL_GIT_ENV_VARS) {
     delete env[key];
   }

@@ -20,6 +20,11 @@ import {
 } from 'lucide-react';
 import { useAccountsState, useAppShell, useLiveStatus } from '../context/AppContext';
 import { formatAccountOptionLabel } from '../lib/format';
+import {
+  normalizeSshEnvironment,
+  sshStateI18nKey,
+  sshStateSortOrder,
+} from '../lib/ssh';
 import { backendRequest, isTauriRuntime, openAnnualReportWindow } from '../lib/tauri';
 import type {
   AvailableAccountUsageOption,
@@ -586,7 +591,8 @@ export function InsightsPage({
 
   const range = controlledRange ?? localRange;
   const accountId = controlledAccountId ?? localAccountId;
-  const environmentId = controlledEnvId ?? localEnvId;
+  const rawEnvironmentId = controlledEnvId ?? localEnvId;
+  const environmentId = rawEnvironmentId === 'ssh' ? 'all' : rawEnvironmentId;
 
   const setRange = useCallback(
     (next: InsightsRangeId) => {
@@ -725,92 +731,115 @@ export function InsightsPage({
     void fetchInsights(false);
   }, [reachable, range, accountId, environmentId, locale, queryKey, fetchInsights]);
 
-  // Merge report.available_accounts and accountsPayload.accounts with deduplication
+  // Align account options with UsagePage (exclude 'unattributed', keep consistent label formatting)
   const mergedAccountOptions = useMemo(() => {
     const byId = new Map<string, AvailableAccountUsageOption>();
-    const saved = Array.isArray(accountsPayload?.accounts) ? accountsPayload.accounts : [];
-    for (const acc of saved) {
-      const id = String(acc.id ?? '').trim();
-      if (!id || id === 'all') continue;
-      byId.set(id, {
-        id,
-        email: String(acc.email ?? ''),
-        name: acc.name ?? '',
-        label: String(acc.name || acc.email || id),
-      });
-    }
     const fromReport = Array.isArray(report?.available_accounts) ? report.available_accounts : [];
     for (const opt of fromReport) {
       const id = String(opt.id ?? '').trim();
-      if (!id || id === 'all') continue;
-      if (!byId.has(id)) {
+      if (!id || id === 'all' || id === 'unattributed' || byId.has(id)) continue;
+      byId.set(id, {
+        id,
+        email: opt.email ?? '',
+        name: opt.name ?? '',
+        label: opt.label || opt.email || id,
+      });
+    }
+    if (byId.size === 0) {
+      const saved = Array.isArray(accountsPayload?.accounts) ? accountsPayload.accounts : [];
+      for (const acc of saved) {
+        const id = String(acc.id ?? '').trim();
+        if (!id || id === 'all' || id === 'unattributed' || byId.has(id)) continue;
         byId.set(id, {
           id,
-          email: opt.email ?? '',
-          name: opt.name ?? '',
-          label: opt.label || opt.email || id,
+          email: String(acc.email ?? ''),
+          name: acc.name ?? '',
+          label: String(acc.email || acc.name || id),
         });
       }
     }
     return Array.from(byId.values()).map((opt) => ({
       id: opt.id,
-      label:
-        opt.id === 'unattributed'
-          ? t('usage.account.unattributed')
-          : formatAccountOptionLabel(opt, privacyMaskAccounts),
+      label: formatAccountOptionLabel(opt, privacyMaskAccounts),
     }));
-  }, [accountsPayload, report?.available_accounts, privacyMaskAccounts, t]);
+  }, [accountsPayload, report?.available_accounts, privacyMaskAccounts]);
 
-  // Merge live sshEnvironments and report.available_environments with deduplication
-  const mergedSshHosts = useMemo(() => {
-    const byId = new Map<string, { id: string; label: string; offline: boolean }>();
-    const live = Array.isArray(sshEnvironments) ? sshEnvironments : [];
-    for (const env of live) {
-      const id = String(env.environmentId ?? env.id ?? '').trim();
-      if (!id || id === 'all' || id === 'local') continue;
-      const label = String(env.hostLabel ?? env.host_label ?? env.label ?? id.replace(/^(ssh|host):/i, ''));
-      const state = String(env.lifecycleState ?? env.lifecycle_state ?? '').toLowerCase();
-      const offline = env.online === false || state === 'historical_only' || state === 'offline_recent';
-      byId.set(id, { id, label, offline });
+  // Merge live sshEnvironments and report.available_environments using UsagePage's canonical SSH normalizer
+  const normalizedSshHosts = useMemo(() => {
+    const fallback = t('ssh.remote_fallback');
+    const seen = new Map<string, ReturnType<typeof normalizeSshEnvironment>>();
+    for (const env of Array.isArray(sshEnvironments) ? sshEnvironments : []) {
+      const norm = normalizeSshEnvironment(env, fallback);
+      if (norm.id && norm.id !== 'local' && norm.id !== 'all') seen.set(norm.id, norm);
     }
-    const fromReport = Array.isArray(report?.available_environments) ? report.available_environments : [];
-    for (const env of fromReport) {
-      const id = String(env.environmentId ?? env.id ?? '').trim();
-      const kind = String(env.kind ?? '').toLowerCase();
-      if (!id || id === 'all' || id === 'local') continue;
-      if (kind !== 'ssh' && !id.startsWith('ssh:') && !id.startsWith('host:')) continue;
-      if (!byId.has(id)) {
-        const label = String(env.hostLabel ?? env.host_label ?? env.label ?? id.replace(/^(ssh|host):/i, ''));
-        const state = String(env.lifecycleState ?? env.lifecycle_state ?? '').toLowerCase();
-        const offline = env.online === false || state === 'historical_only' || state === 'offline_recent';
-        byId.set(id, { id, label, offline });
+    for (const env of Array.isArray(report?.available_environments) ? report.available_environments : []) {
+      const norm = normalizeSshEnvironment(env, fallback);
+      if (norm.id && norm.id !== 'local' && norm.id !== 'all' && !seen.has(norm.id)) {
+        seen.set(norm.id, norm);
       }
     }
-    return Array.from(byId.values());
-  }, [sshEnvironments, report?.available_environments]);
+    return Array.from(seen.values()).sort(
+      (a, b) => sshStateSortOrder(b.state) - sshStateSortOrder(a.state) || a.hostLabel.localeCompare(b.hostLabel),
+    );
+  }, [sshEnvironments, report?.available_environments, t]);
+
+  const envShareTextById = useMemo(() => {
+    const map = new Map<string, string>();
+    const rawEnvs = Array.isArray(report?.available_environments) ? report.available_environments : [];
+    const tokenById = new Map<string, number>();
+    for (const item of rawEnvs) {
+      const rec = item as unknown as Record<string, unknown>;
+      const id = String(rec?.id ?? rec?.environmentId ?? '').trim();
+      if (!id || id === 'all' || tokenById.has(id)) continue;
+      const tok = Number(rec?.totalTokens ?? rec?.total_tokens ?? 0) || 0;
+      if (tok > 0) tokenById.set(id, tok);
+    }
+    let sumTok = 0;
+    for (const v of tokenById.values()) sumTok += v;
+    if (sumTok > 0) {
+      for (const [id, tok] of tokenById.entries()) {
+        const pct = Math.round((tok / sumTok) * 100);
+        map.set(id, pct === 0 ? '<1%' : `${pct}%`);
+      }
+    }
+    const breakdown = report?.environment_breakdown;
+    const localSharePct = Number(breakdown?.local_share_pct ?? 0) || 0;
+    const sshSharePct = Number(breakdown?.ssh_share_pct ?? 0) || 0;
+    const hasSshBreakdown = Boolean(breakdown?.has_ssh_data) || (Number(breakdown?.ssh_tokens ?? 0) || 0) > 0;
+    if (!map.has('local') && (localSharePct > 0 || hasSshBreakdown)) {
+      map.set('local', `${Math.round(localSharePct)}%`);
+    }
+    if (normalizedSshHosts.length === 1 && sshSharePct > 0) {
+      const onlyHost = normalizedSshHosts[0]!;
+      if (!map.has(onlyHost.id)) {
+        const pct = Math.round(sshSharePct);
+        map.set(onlyHost.id, pct === 0 ? '<1%' : `${pct}%`);
+      }
+    }
+    return map;
+  }, [report?.available_environments, report?.environment_breakdown, normalizedSshHosts]);
 
   const hasSsh =
     Boolean(report?.filters?.has_ssh_data) ||
-    mergedSshHosts.length > 0 ||
+    Boolean(report?.environment_breakdown?.has_ssh_data) ||
+    normalizedSshHosts.length > 0 ||
     (environmentId !== 'all' && environmentId !== 'local');
 
-  const showScopePill =
-    mergedAccountOptions.length > 0 || hasSsh || accountId !== 'all' || environmentId !== 'all';
+  const showAccountSection = mergedAccountOptions.length > 1 || accountId !== 'all';
+  const showScopePill = showAccountSection || hasSsh || environmentId !== 'all';
 
   const scopeSummary = useMemo(() => {
     const accObj = accountId === 'all' ? null : mergedAccountOptions.find((a) => a.id === accountId) ?? null;
     const accLabel = accObj ? shortAccountTriggerLabel(accObj.label) : null;
     const envObj =
-      environmentId === 'all' || environmentId === 'local' || environmentId === 'ssh'
+      environmentId === 'all' || environmentId === 'local'
         ? null
-        : mergedSshHosts.find((h) => h.id === environmentId) ?? null;
+        : normalizedSshHosts.find((h) => h.id === environmentId) ?? null;
     const envLabel =
       environmentId === 'local'
         ? t('ssh.scope.local')
-        : environmentId === 'ssh'
-        ? t('insights.ui.env.ssh_only')
         : envObj
-        ? clipText(envObj.label, 12)
+        ? clipText(envObj.hostLabel, 12)
         : null;
 
     if (accLabel && envLabel) {
@@ -826,7 +855,7 @@ export function InsightsPage({
       label: hasSsh ? t('ssh.scope.all') : t('usage.scope.all_accounts_short'),
       active: false,
     };
-  }, [accountId, environmentId, mergedAccountOptions, mergedSshHosts, hasSsh, t]);
+  }, [accountId, environmentId, mergedAccountOptions, normalizedSshHosts, hasSsh, t]);
 
   const buildScopeLabel = useCallback(
     (targetRange: InsightsRangeId, targetAccountId: string, targetEnvId: string) => {
@@ -837,17 +866,16 @@ export function InsightsPage({
       } else {
         parts.push(t('usage.account.all'));
       }
-      if (targetEnvId !== 'all') {
+      if (targetEnvId !== 'all' && targetEnvId !== 'ssh') {
         if (targetEnvId === 'local') parts.push(t('ssh.scope.local'));
-        else if (targetEnvId === 'ssh') parts.push(t('insights.ui.env.ssh_only'));
         else {
-          const host = mergedSshHosts.find((h) => h.id === targetEnvId);
-          parts.push(host ? host.label : targetEnvId.replace(/^(ssh|host):/i, ''));
+          const host = normalizedSshHosts.find((h) => h.id === targetEnvId);
+          parts.push(host ? host.hostLabel : targetEnvId.replace(/^(ssh|host):/i, ''));
         }
       }
       return parts.join(' · ');
     },
-    [mergedAccountOptions, mergedSshHosts, t],
+    [mergedAccountOptions, normalizedSshHosts, t],
   );
 
   const detailScopeLabel = useMemo(
@@ -1244,46 +1272,118 @@ export function InsightsPage({
                   <ChevronDown size={11.5} className="gb-usage-pill-chevron" />
                 </button>
 
-                {scopeMenuOpen && (
+                {scopeMenuOpen && (() => {
+                  const onlineHosts = normalizedSshHosts.filter(
+                    (h) => h.state === 'online' || h.state === 'auth_expired',
+                  );
+                  const offlineHosts = normalizedSshHosts.filter(
+                    (h) => h.state !== 'online' && h.state !== 'auth_expired',
+                  );
+                  const renderHostButton = (host: ReturnType<typeof normalizeSshEnvironment>) => {
+                    const isSelected = environmentId === host.id;
+                    const label =
+                      host.state === 'auth_expired'
+                        ? `${host.hostLabel} · ${t(sshStateI18nKey(host.state))}`
+                        : host.state !== 'online'
+                        ? `${host.hostLabel} · ${t(sshStateI18nKey(host.state))}`
+                        : host.hostLabel;
+                    const shareText = envShareTextById.get(host.id);
+                    return (
+                      <button
+                        key={host.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isSelected}
+                        className={`gb-usage-scope-item${isSelected ? ' is-selected' : ''}`}
+                        onClick={() => {
+                          setEnvironmentId(host.id);
+                          setScopeMenuOpen(false);
+                        }}
+                      >
+                        <span className="gb-usage-scope-item-main">
+                          <span className="gb-usage-scope-item-check">
+                            {isSelected && <Check size={12} />}
+                          </span>
+                          <span className="gb-usage-scope-item-label">{label}</span>
+                        </span>
+                        {shareText && (
+                          <span className="gb-usage-scope-item-meta tabular">{shareText}</span>
+                        )}
+                      </button>
+                    );
+                  };
+                  return (
                   <div role="menu" className="gb-dropdown gb-usage-scope-menu" data-testid="insights-scope-menu">
                     {hasSsh && (
                       <>
-                        <div className="gb-usage-scope-section">{t('usage.scope.section.environment')}</div>
-                        {[
-                          { id: 'all', label: t('ssh.scope.all') },
-                          { id: 'local', label: t('ssh.scope.local') },
-                          { id: 'ssh', label: t('insights.ui.env.ssh_only') },
-                          ...mergedSshHosts.map((h) => ({
-                            id: h.id,
-                            label: h.offline ? t('usage.env.offline_suffix', { label: h.label }) : h.label,
-                          })),
-                        ].map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={environmentId === opt.id}
-                            className={`gb-usage-scope-item${environmentId === opt.id ? ' is-selected' : ''}`}
-                            onClick={() => {
-                              setEnvironmentId(opt.id);
-                              setScopeMenuOpen(false);
-                            }}
-                          >
-                            <span className="gb-usage-scope-item-main">
-                              <span className="gb-usage-scope-item-check">
-                                {environmentId === opt.id && <Check size={12} />}
-                              </span>
-                              <span className="gb-usage-scope-item-label">{opt.label}</span>
+                        {showAccountSection && (
+                          <div className="gb-usage-scope-section">{t('usage.scope.section.environment')}</div>
+                        )}
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={environmentId === 'all'}
+                          className={`gb-usage-scope-item${environmentId === 'all' ? ' is-selected' : ''}`}
+                          onClick={() => {
+                            setEnvironmentId('all');
+                            setScopeMenuOpen(false);
+                          }}
+                        >
+                          <span className="gb-usage-scope-item-main">
+                            <span className="gb-usage-scope-item-check">
+                              {environmentId === 'all' && <Check size={12} />}
                             </span>
-                          </button>
-                        ))}
-                        {mergedAccountOptions.length > 0 && <div className="gb-usage-scope-divider" />}
+                            <span className="gb-usage-scope-item-label">{t('ssh.scope.all')}</span>
+                          </span>
+                          {(envShareTextById.has('local') || normalizedSshHosts.length > 0) && (
+                            <span className="gb-usage-scope-item-meta tabular">100%</span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={environmentId === 'local'}
+                          className={`gb-usage-scope-item${environmentId === 'local' ? ' is-selected' : ''}`}
+                          onClick={() => {
+                            setEnvironmentId('local');
+                            setScopeMenuOpen(false);
+                          }}
+                        >
+                          <span className="gb-usage-scope-item-main">
+                            <span className="gb-usage-scope-item-check">
+                              {environmentId === 'local' && <Check size={12} />}
+                            </span>
+                            <span className="gb-usage-scope-item-label">{t('ssh.scope.local')}</span>
+                          </span>
+                          {envShareTextById.get('local') && (
+                            <span className="gb-usage-scope-item-meta tabular">
+                              {envShareTextById.get('local')}
+                            </span>
+                          )}
+                        </button>
+                        {onlineHosts.length > 0 && (
+                          <>
+                            <div className="gb-usage-scope-divider" />
+                            <div className="gb-usage-scope-section">{t('ssh.picker.group.online')}</div>
+                            {onlineHosts.map(renderHostButton)}
+                          </>
+                        )}
+                        {offlineHosts.length > 0 && (
+                          <>
+                            <div className="gb-usage-scope-divider" />
+                            <div className="gb-usage-scope-section">{t('ssh.picker.group.offline')}</div>
+                            {offlineHosts.map(renderHostButton)}
+                          </>
+                        )}
+                        {showAccountSection && <div className="gb-usage-scope-divider" />}
                       </>
                     )}
 
-                    {mergedAccountOptions.length > 0 && (
+                    {showAccountSection && (
                       <>
-                        <div className="gb-usage-scope-section">{t('usage.scope.section.account')}</div>
+                        {hasSsh && (
+                          <div className="gb-usage-scope-section">{t('usage.scope.section.account')}</div>
+                        )}
                         <button
                           type="button"
                           role="menuitemradio"
@@ -1324,7 +1424,8 @@ export function InsightsPage({
                       </>
                     )}
                   </div>
-                )}
+                  );
+                })()}
               </div>
             )}
 

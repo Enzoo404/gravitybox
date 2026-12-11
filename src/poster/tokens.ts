@@ -9,6 +9,7 @@ export const NUM_STYLE = 'font-variant-numeric:tabular-nums';
 
 interface AtmospherePaletteInput {
   bg?: [string, string, string];
+  lightBg?: [string, string, string];
   accent: string;
   alt: string;
   soft: string;
@@ -238,31 +239,32 @@ function makeAtmosphere(palette: AtmospherePaletteInput, isDark: boolean): Slide
       isDark: true,
     };
   }
+  const lightBg = palette.lightBg ?? ['#FAF9F6', '#F4F5F9', '#ECEFF6'];
   return {
-    bgTop: '#FAF9F6',
-    bgMid: '#F4F5F9',
-    bgBottom: '#ECEFF6',
+    bgTop: lightBg[0],
+    bgMid: lightBg[1],
+    bgBottom: lightBg[2],
     g1: palette.g1,
     g2: palette.g2,
     g1Cx: palette.g1Cx ?? '84%',
     g1Cy: palette.g1Cy ?? '14%',
-    g1Op: 0.14,
+    g1Op: 0.13,
     g2Cx: palette.g2Cx ?? '14%',
     g2Cy: palette.g2Cy ?? '84%',
-    g2Op: 0.09,
+    g2Op: 0.08,
     accent: palette.accent,
     alt: palette.alt,
     soft: palette.soft,
     textPrimary: '#0F172A',
     textSecondary: '#475569',
-    textMuted: '#6E7C91',
-    surface: 'rgba(255,255,255,0.88)',
-    surfaceAlt: 'rgba(255,255,255,0.96)',
-    border: 'rgba(15,23,42,0.085)',
-    borderStrong: 'rgba(15,23,42,0.16)',
-    rimStart: 'rgba(15,23,42,0.13)',
-    rimEnd: 'rgba(15,23,42,0.04)',
-    track: 'rgba(15,23,42,0.08)',
+    textMuted: '#64748B',
+    surface: '#FFFFFF',
+    surfaceAlt: '#FFFFFF',
+    border: 'rgba(15,23,42,0.08)',
+    borderStrong: 'rgba(15,23,42,0.14)',
+    rimStart: 'rgba(15,23,42,0.12)',
+    rimEnd: 'rgba(15,23,42,0.035)',
+    track: 'rgba(15,23,42,0.075)',
     isDark: false,
   };
 }
@@ -288,6 +290,7 @@ export function getChapterAtmosphere(
             g1Op: 0.30,
           }
         : {
+            lightBg: ['#F4F7FC', '#EFF4FB', '#EBF1FA'],
             accent: '#1D4ED8',
             alt: '#0284C7',
             soft: 'rgba(29,78,216,0.10)',
@@ -307,6 +310,7 @@ export function getChapterAtmosphere(
     return makeAtmosphere(
       {
         bg: mv.bg,
+        lightBg: ['#FBF7F0', '#F8F2E8', '#F5EDE0'],
         accent: mv.color,
         alt: mv.alt,
         soft: mv.soft,
@@ -334,6 +338,7 @@ export function getChapterAtmosphere(
             g1Op: 0.28,
           }
         : {
+            lightBg: ['#F2FAF7', '#ECF7F2', '#E6F4EE'],
             accent: '#047857',
             alt: '#1D4ED8',
             soft: 'rgba(4,120,87,0.10)',
@@ -350,24 +355,25 @@ export function getChapterAtmosphere(
       isDark
         ? {
             bg: ['#130D08', '#17110C', '#070606'],
-            accent: '#FBBF24',
-            alt: '#C084FC',
-            soft: 'rgba(251,191,36,0.17)',
+            accent: '#F59E0B',
+            alt: '#FB923C',
+            soft: 'rgba(245,158,11,0.18)',
             g1: '#F59E0B',
-            g2: '#9333EA',
+            g2: '#EA580C',
             g1Cx: '50%',
             g1Cy: '34%',
-            g1Op: 0.24,
+            g1Op: 0.26,
             g2Cx: '76%',
             g2Cy: '84%',
             g2Op: 0.20,
           }
         : {
+            lightBg: ['#FAF6EE', '#F6F0E5', '#F3EBDC'],
             accent: '#B45309',
-            alt: '#7E22CE',
+            alt: '#C2410C',
             soft: 'rgba(180,83,9,0.10)',
             g1: '#F59E0B',
-            g2: '#A855F7',
+            g2: '#EA580C',
             g1Cx: '50%',
             g1Cy: '32%',
           },
@@ -392,6 +398,7 @@ export function getChapterAtmosphere(
             g2Op: 0.16,
           }
         : {
+            lightBg: ['#FAF3F5', '#F7EEF0', '#F4E8EC'],
             accent: '#B45309',
             alt: '#BE185D',
             soft: 'rgba(180,83,9,0.10)',
@@ -408,7 +415,7 @@ export function getChapterAtmosphere(
   return makeAtmosphere(
     isDark
       ? { ...spec.dark, g1Cx: '84%', g1Cy: '14%', g1Op: 0.36 }
-      : { ...spec.light, g1Cx: '84%', g1Cy: '14%' },
+      : { ...spec.light, lightBg: ['#F1F8F7', '#EBF5F3', '#E5F2F0'], g1Cx: '84%', g1Cy: '14%' },
     isDark,
   );
 }

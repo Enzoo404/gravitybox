@@ -466,6 +466,100 @@ enum UsageFilterSupport {
         popup.needsDisplay = true
     }
 
+    static func resolvedEnvironmentPillItems(
+        app: Assistant,
+        environments: [[String: Any]],
+        breakdown: [String: Any]?,
+        selectedEnvironmentId: String
+    ) -> [EnvironmentContextPill.Item] {
+        var baseItems = app.buildContextPillItems(
+            includeAll: true,
+            includeHistorical: true,
+            includeSharePct: true
+        )
+        var seenIds = Set(baseItems.map(\.id))
+
+        for env in environments {
+            let id = ((env["environmentId"] as? String) ?? (env["id"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, !seenIds.contains(id) else { continue }
+            let kindStr = ((env["kind"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard kindStr == "ssh" || id.hasPrefix("ssh:") || id.hasPrefix("host:") else { continue }
+            seenIds.insert(id)
+            let rawHost = ((env["host_label"] as? String)
+                ?? (env["hostLabel"] as? String)
+                ?? (env["label"] as? String)
+                ?? id).trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanHost = SshEnvironmentResolver.cleanHostLabel(rawHost)
+            let hostLabel = cleanHost.isEmpty ? id : cleanHost
+            let rawState = (env["lifecycleState"] as? String) ?? (env["state"] as? String)
+            let state: SshHostState
+            if let rawState, !rawState.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                state = SshHostState(rawSessionState: rawState)
+            } else if (env["online"] as? Bool) == true {
+                state = .online
+            } else {
+                state = .historicalOnly
+            }
+            let winCount = state.isOfflineLike ? 0 : ((env["windowCount"] as? Int) ?? (env["window_count"] as? Int) ?? 1)
+            baseItems.append(EnvironmentContextPill.Item(
+                scope: .remote(environmentId: id),
+                hostLabel: hostLabel,
+                state: state,
+                windowCount: winCount
+            ))
+        }
+
+        let currentScope = EnvironmentScope(rawEnvironmentId: selectedEnvironmentId)
+        if case .remote(let remoteEnvId) = currentScope, !seenIds.contains(currentScope.rawEnvironmentId) {
+            let fallbackHost = SshEnvironmentResolver.cleanHostLabel(remoteEnvId)
+            baseItems.append(EnvironmentContextPill.Item(
+                scope: currentScope,
+                hostLabel: fallbackHost.isEmpty ? remoteEnvId : fallbackHost,
+                state: .historicalOnly,
+                windowCount: 0
+            ))
+        }
+
+        let sshItemsCount = max(
+            baseItems.filter { $0.kind == .ssh }.count,
+            environments.filter { (($0["kind"] as? String) ?? "") == "ssh" || (($0["id"] as? String) ?? "").hasPrefix("ssh:") }.count
+        )
+        let localSharePct = localSharePercent(environments: environments, breakdown: breakdown)
+        let hasReportShare = !environments.isEmpty || breakdown != nil
+
+        return baseItems.map { item in
+            let reportSecondary: String?
+            if hasReportShare {
+                switch item.kind {
+                case .all:
+                    reportSecondary = (localSharePct != nil || sshItemsCount > 0) ? "100%" : nil
+                case .local:
+                    reportSecondary = localSharePct.map { "\($0)%" }
+                case .ssh:
+                    reportSecondary = sshSharePercentText(
+                        for: item.id,
+                        environments: environments,
+                        breakdown: breakdown,
+                        sshCount: max(1, sshItemsCount)
+                    )
+                }
+            } else {
+                reportSecondary = nil
+            }
+            let resolvedSecondary = reportSecondary ?? item.secondaryText
+            guard resolvedSecondary != item.secondaryText else { return item }
+            return EnvironmentContextPill.Item(
+                scope: item.scope,
+                hostLabel: item.hostLabel,
+                state: item.state,
+                windowCount: item.windowCount,
+                email: item.email,
+                secondaryText: resolvedSecondary
+            )
+        }
+    }
+
     static func breakdownFingerprint(_ breakdown: [String: Any]?, environments: [[String: Any]]) -> String {
         let envSig = environments.map { env in
             let id = env["id"] as? String ?? ""

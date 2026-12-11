@@ -750,16 +750,18 @@ export function OverviewPage() {
 
           <div className="gb-divider" />
 
-          <div className="tabular" style={{ fontSize: 11.5, color: 'var(--text-secondary)', minHeight: 16 }}>
-            {activeTrendPoint
-              ? activeTrendPoint.isFuture
-                ? t('menu_panel.hover.future', { label: activeTrendPoint.tooltipLabel })
-                : t('menu_panel.hover.tokens', {
-                    label: activeTrendPoint.tooltipLabel,
-                    tokens: formatCompactTokens(activeTrendPoint.value, locale, true),
-                  })
-              : ''}
-          </div>
+          {peakPoint && peakPoint.value > 0 && (
+            <div className="tabular" style={{ fontSize: 11.5, color: 'var(--text-secondary)', minHeight: 16 }}>
+              {activeTrendPoint
+                ? activeTrendPoint.isFuture
+                  ? t('menu_panel.hover.future', { label: activeTrendPoint.tooltipLabel })
+                  : t('menu_panel.hover.tokens', {
+                      label: activeTrendPoint.tooltipLabel,
+                      tokens: formatCompactTokens(activeTrendPoint.value, locale, true),
+                    })
+                : ''}
+            </div>
+          )}
 
           <TrendChart
             points={hourlyPoints}
@@ -785,33 +787,34 @@ export function OverviewPage() {
 
           <div className="gb-divider" />
 
-          <div style={{ display: 'flex', flexDirection: 'column', flex: 1, justifyContent: 'center' }}>
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              flex: 1,
+              justifyContent: activeModels.length === 0 ? 'center' : 'flex-start',
+            }}
+          >
             {activeModels.length === 0 ? (
-              <>
-                <div style={{ padding: '10px 2px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontSize: 12.5, fontWeight: 600 }}>{t('overview.bento.empty_title')}</span>
-                    <span className="gb-pill gb-pill-neutral">{t('overview.bento.empty_badge')}</span>
-                  </div>
-                  <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 4 }}>
-                    {t('overview.bento.empty_sub')}
-                  </div>
-                </div>
-                <div className="gb-divider" />
-                <div
-                  className="gb-bento-row-hover"
-                  style={{ cursor: 'pointer' }}
-                  onClick={() => setActivePage('usage')}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontSize: 12.5, fontWeight: 600 }}>{t('overview.bento.detail_title')}</span>
-                    <span className="gb-pill gb-pill-neutral">{t('overview.bento.detail_badge')}</span>
-                  </div>
-                  <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 4 }}>
-                    {t('overview.bento.detail_sub')}
-                  </div>
-                </div>
-              </>
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  textAlign: 'center',
+                  gap: 4,
+                  padding: '14px 12px',
+                  minHeight: 112,
+                }}
+              >
+                <span style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--text-secondary)' }}>
+                  {t('overview.bento.empty_title')}
+                </span>
+                <span style={{ fontSize: 11, color: 'var(--text-secondary)', opacity: 0.85 }}>
+                  {t('overview.bento.empty_sub')}
+                </span>
+              </div>
             ) : (
               activeModels.slice(0, 2).map((item, idx) => {
                 const share = totalModelTokens > 0 ? item.totalTokens / totalModelTokens : 1;

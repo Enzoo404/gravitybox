@@ -709,17 +709,18 @@ test('P1-07/08/09/10, P2-01 & 3:4 Chapter 03 layout: poster accuracy, Zero-PII n
   const passportAll = renderAnnualSlidePosterSvg(repAll, 'dev_profile', { aspect: '9:16', theme: 'light' });
   assert.equal(passportAll.svg.includes('全历史编码热力图'), true);
 
-  // P1-08 + 3:4 Chapter 02 (model_journey) layout + filename suffix
+  // P1-08 + Replay 5.1 silent 3:4 -> 9:16 coercion (no -3x4 suffix)
   const ch02 = renderAnnualSlidePosterSvg(repAll, 'model_journey', { aspect: '3:4', theme: 'dark' });
-  assert.equal(ch02.suggestedFilename.endsWith('-3x4.png'), true);
+  assert.equal(ch02.height, 1920);
+  assert.equal(ch02.suggestedFilename.includes('-3x4'), false);
   assert.equal(ch02.svg.includes('★ '), true, 'visible 12-month window must highlight its own peak');
   assert.equal(ch02.svg.includes('近 12 个活跃月'), true);
   assert.equal(ch02.svg.includes('全年巅峰'), false);
 
-  // P1-10: 100K+ milestone in Ch.06 collector tray shows honest achieved badge value (290K)
+  // P1-10: 100K+ milestone migrated into Ch.05 honor cabinet shows honest achieved badge value (290K)
   const rep100k = computeAnnualReport([samples[2], samples[3]], { year: 2025, locale: 'zh-Hans', nowMs: Date.UTC(2025, 11, 20) });
-  const ch06 = renderAnnualSlidePosterSvg(rep100k, 'dev_profile', { aspect: '9:16', theme: 'dark' });
-  assert.equal(ch06.svg.includes('>290K<'), true);
+  const ch05 = renderAnnualSlidePosterSvg(rep100k, 'memorable_moments', { aspect: '9:16', theme: 'dark' });
+  assert.equal(ch05.svg.includes('>290K<'), true);
 
   // P2-01: Gravity Replay 5.0 omits QR and repo URL across annual_summary, annual_long, annual_pdf_pages & IPC handler
   const sumNoQr = renderAnnualSummaryPosterSvg(repAll, { showQrCode: false, qrOnAllPages: true });
@@ -1208,4 +1209,99 @@ test('P1-02 R2, P1-04 R2, P1-05 R2, P1-07 R2 & P1-12 R2: same-sec quota MIN, per
   });
   assert.equal(aggInherit.custom?.totals.request_count, 1);
   assert.equal(aggInherit.custom?.unpriced_models, 0);
+});
+
+test('UsageStatsManager rejects non-object constructor options and enforces test stateDir isolation', () => {
+  assert.throws(
+    () => new UsageStatsManager('/tmp/wrong-positional-state-dir'),
+    /plain object/i,
+    'positional string path must throw instead of silently falling back to live user stateDir',
+  );
+  assert.throws(
+    () => new UsageStatsManager(null),
+    /plain object/i,
+    'null options must throw TypeError',
+  );
+  assert.throws(
+    () => new UsageStatsManager(['/tmp/bad-array']),
+    /plain object/i,
+    'array options must throw TypeError',
+  );
+
+  const prevIsolation = process.env.GRAVITYBOX_TEST_ISOLATION;
+  process.env.GRAVITYBOX_TEST_ISOLATION = '1';
+  try {
+    assert.throws(
+      () => new UsageStatsManager({}),
+      /Test isolation violation/i,
+      'empty options under GRAVITYBOX_TEST_ISOLATION=1 must block fallback to live user stateDir',
+    );
+  } finally {
+    if (prevIsolation === undefined) delete process.env.GRAVITYBOX_TEST_ISOLATION;
+    else process.env.GRAVITYBOX_TEST_ISOLATION = prevIsolation;
+  }
+});
+
+test('getInsightsReport returns window-scoped environment_breakdown and per-env tokens even when filtered to local', async t => {
+  const dir = await makeTmpDir(t, 'gb-insights-env-breakdown-');
+  const geminiDir = await makeTmpDir(t, 'gb-insights-env-gem-');
+  const mgr = new UsageStatsManager({ stateDir: dir, geminiDir });
+  t.after(async () => { await mgr.shutdown(2000); });
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  await mgr.ledger.save([
+    {
+      event_key: createHash('sha256').update('ins-env-local-1').digest('hex'),
+      db_file: 'local.db',
+      source_id: 'src-local-1',
+      model: 'gemini-3-pro',
+      input_tokens: 800,
+      output_tokens: 200,
+      cached_tokens: 0,
+      total_tokens: 1000,
+      timestamp_seconds: nowSec - 3600,
+      account_id: 'acc-1',
+      account_email: 'user1@example.invalid',
+      account_confidence: 'observed',
+      environment_kind: 'local',
+      environment_id: 'local',
+    },
+    {
+      event_key: createHash('sha256').update('ins-env-ssh-1').digest('hex'),
+      db_file: 'remote.db',
+      source_id: 'src-ssh-1',
+      model: 'gemini-3-pro',
+      input_tokens: 150,
+      output_tokens: 100,
+      cached_tokens: 0,
+      total_tokens: 250,
+      timestamp_seconds: nowSec - 1800,
+      account_id: 'acc-1',
+      account_email: 'user1@example.invalid',
+      account_confidence: 'observed',
+      environment_kind: 'ssh',
+      environment_id: 'ssh:abcdef123456',
+      environment_label: 'demo-remote-host',
+    },
+  ]);
+
+  // Even when scoped to 'local', environment_breakdown keeps full account-level local vs SSH comparison
+  const report = await mgr.getInsightsSummary({
+    range: '30d',
+    accountId: 'acc-1',
+    environmentId: 'local',
+    locale: 'zh-Hans',
+    force: true,
+  });
+  assert.equal(report.environment_breakdown?.local_tokens, 1000);
+  assert.equal(report.environment_breakdown?.ssh_tokens, 250);
+  assert.equal(report.environment_breakdown?.local_share_pct, 80);
+  assert.equal(report.environment_breakdown?.ssh_share_pct, 20);
+  assert.equal(report.environment_breakdown?.has_ssh_data, true);
+  assert.equal('by_environment' in (report.environment_breakdown ?? {}), false, 'public breakdown must stay aligned with Usage breakdown schema');
+
+  const localEnv = (report.available_environments ?? []).find(e => e.id === 'local');
+  const sshEnv = (report.available_environments ?? []).find(e => e.id === 'ssh:abcdef123456');
+  assert.equal(localEnv?.total_tokens, 1000);
+  assert.equal(sshEnv?.total_tokens, 250);
 });

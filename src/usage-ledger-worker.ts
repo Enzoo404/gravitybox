@@ -1606,6 +1606,28 @@ function runRequest(payload: {
             const hasSsh = Boolean(
                 conn.prepare(`SELECT 1 AS ok FROM event_index WHERE ${sshWhere} LIMIT 1`).get(asOfExclusiveSec, ...accOnlyFilt.params)?.ok
             );
+            const envWhereParts = ['is_synthetic = 0', 'timestamp > 0', 'timestamp < ?'];
+            const envParams: Array<string | number> = [asOfExclusiveSec];
+            if (windowStartSec !== null) {
+                envWhereParts.push('timestamp >= ?');
+                envParams.push(windowStartSec);
+            }
+            envWhereParts.push(...accOnlyFilt.clauses);
+            envParams.push(...accOnlyFilt.params);
+            const environmentTotals: Array<{ id: string; kind: 'local' | 'ssh'; total_tokens: number; request_count: number }> = [];
+            for (const row of conn.prepare(
+                `SELECT env_kind, env_id, COALESCE(SUM(total_tokens), 0) AS total_tokens, COUNT(*) AS request_count FROM event_index WHERE ${envWhereParts.join(' AND ')} GROUP BY env_kind, env_id`
+            ).all(...envParams) as Array<{ env_kind?: unknown; env_id?: unknown; total_tokens?: unknown; request_count?: unknown }>) {
+                const kind: 'local' | 'ssh' = String(row.env_kind) === 'ssh' ? 'ssh' : 'local';
+                const id = kind === 'local' ? 'local' : String(row.env_id ?? '').trim();
+                if (!id) continue;
+                environmentTotals.push({
+                    id,
+                    kind,
+                    total_tokens: Math.max(0, Number(row.total_tokens ?? 0)),
+                    request_count: Math.max(0, Number(row.request_count ?? 0)),
+                });
+            }
             const priorActiveDates = new Set<string>();
             const preWindowPromptSessionKeys = new Set<string>();
             if (windowStartSec !== null) {
@@ -1671,6 +1693,7 @@ function runRequest(payload: {
             return {
                 availableYears: years,
                 hasAnySshData: hasSsh,
+                environmentTotals,
                 priorActiveDates,
                 preWindowPromptSessionKeys,
                 accountIdentityPairs,
