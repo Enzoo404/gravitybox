@@ -742,6 +742,10 @@ final class InsightTileCardView: DesignCardBox {
                 badgeTone = Design.GlassIconTone.amber.color
                 appearance = .warning
             }
+            if (data["scope_ignores_env_filter"] as? Bool) == true {
+                let allEnvBadge = L10n.t("insights.quota_value.scope_all_env_badge", fallback: "账号全环境")
+                badgeText = badgeText.isEmpty ? allEnvBadge : "\(badgeText) · \(allEnvBadge)"
+            }
         } else if cardId == "dev_profile" {
             let status = data["status"] as? String ?? "ready"
             if status == "calibrating" {
@@ -1929,12 +1933,23 @@ final class InsightsPage: NSObject {
             if resolvedEnv == "local" {
                 parts.append(L10n.t("ssh.scope.local", fallback: "本机"))
             } else if let item = environmentPillItems.first(where: { $0.id == resolvedEnv }) {
-                let clean = SshEnvironmentResolver.cleanHostLabel(item.hostLabel)
-                parts.append(clean.isEmpty ? item.hostLabel : clean)
+                parts.append(
+                    SshEnvironmentResolver.displayHostLabel(
+                        item.hostLabel,
+                        environmentId: item.id,
+                        masked: AccountIdentity.isPrivacyMaskEnabled
+                    )
+                )
             } else if resolvedEnv == selectedEnvironmentId {
                 parts.append(UsagePage.scopeEnvironmentShortLabel(environmentPill.displayTitle))
             } else {
-                parts.append(UsagePage.scopeEnvironmentShortLabel(resolvedEnv))
+                parts.append(
+                    SshEnvironmentResolver.displayHostLabel(
+                        resolvedEnv,
+                        environmentId: resolvedEnv,
+                        masked: AccountIdentity.isPrivacyMaskEnabled
+                    )
+                )
             }
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -2015,6 +2030,9 @@ final class InsightsPage: NSObject {
             snapshotId: scope.snapshotId
         )
         detailSheet = sheet
+        sheet.onSnapshotExpired = { [weak self] in
+            self?.fetch(force: true)
+        }
         sheet.onDismiss = { [weak self] in self?.detailSheet = nil }
         sheet.present(on: parentWindow)
     }
@@ -2108,6 +2126,17 @@ final class InsightsPage: NSObject {
         availableEnvironments = UsageFilterSupport.extractAvailableEnvironments(from: report)
         let breakdown = UsageFilterSupport.extractEnvironmentBreakdown(from: report)
         rebuildEnvironmentPill(breakdown: breakdown, hasSshFlag: hasSshFlag)
+
+        let availability = report["data_availability"] as? String ?? "complete"
+        if availability == "historical_only" {
+            errorBannerLabel.stringValue = L10n.t(
+                "insights.ui.historical_only_notice",
+                fallback: "实时扫描暂不可用，当前仅展示已持久化历史账本。"
+            )
+            errorBannerBox.isHidden = false
+        } else {
+            errorBannerBox.isHidden = true
+        }
     }
 
     func refreshPrivacyMaskState() {

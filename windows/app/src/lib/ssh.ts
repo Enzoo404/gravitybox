@@ -37,10 +37,49 @@ export function normalizeSshState(env: EnvironmentNode): SshHostState {
 export function cleanSshHostLabel(raw: string | undefined, fallback: string): string {
   const cleaned = String(raw ?? '')
     .trim()
-    .replace(/^ssh:\s*/i, '')
-    .replace(/^host:\s*/i, '')
+    .replace(/^(?:ssh\s*(?:[:·]|-\s)\s*|host:\s*)+/i, '')
     .trim();
   return cleaned || fallback;
+}
+
+const maskedSshIndexByKey = new Map<string, number>();
+
+export function resetMaskedSshHostRegistry(): void {
+  maskedSshIndexByKey.clear();
+}
+
+export function getStableMaskedSshHostIndex(envId: string | undefined, rawHost: string | undefined): number {
+  const cleanId = String(envId ?? '').trim().toLowerCase();
+  const cleanHost = cleanSshHostLabel(rawHost, '').toLowerCase();
+  const key = cleanId || cleanHost || 'remote';
+  const existing = maskedSshIndexByKey.get(key);
+  if (existing !== undefined) return existing;
+  const next = maskedSshIndexByKey.size + 1;
+  maskedSshIndexByKey.set(key, next);
+  return next;
+}
+
+export function displaySshHostLabel(
+  rawHost: string | undefined,
+  envId: string | undefined,
+  masked: boolean,
+  locale: ResolvedLocale,
+  fallback: string,
+): string {
+  const trimmedId = String(envId ?? '').trim();
+  if (trimmedId === 'local') {
+    return locale === 'en' ? 'Local' : '本机';
+  }
+  const cleaned = cleanSshHostLabel(rawHost, '');
+  if (masked) {
+    if (cleaned.startsWith('SSH 环境 ') || cleaned.startsWith('SSH Host ')) {
+      return cleaned;
+    }
+    const index = getStableMaskedSshHostIndex(trimmedId, cleaned || rawHost);
+    return locale === 'en' ? `SSH Host ${index}` : `SSH 环境 ${index}`;
+  }
+  if (cleaned) return cleaned;
+  return cleanSshHostLabel(trimmedId, fallback);
 }
 
 export function toEpochMs(raw: unknown): number {
@@ -58,15 +97,19 @@ export function toEpochMs(raw: unknown): number {
   return 0;
 }
 
-export function normalizeSshEnvironment(env: EnvironmentNode, remoteFallback: string): NormalizedSshEnv {
+export function normalizeSshEnvironment(
+  env: EnvironmentNode,
+  remoteFallback: string,
+  options?: { masked?: boolean; locale?: ResolvedLocale },
+): NormalizedSshEnv {
   const rec = env as Record<string, unknown>;
   const quotaObj =
     rec.quota && typeof rec.quota === 'object' ? (rec.quota as Record<string, unknown>) : null;
   const id = String(env.environmentId ?? env.id ?? env.remoteKey ?? '').trim();
-  const hostLabel = cleanSshHostLabel(
-    env.hostLabel ?? env.host_label ?? env.label ?? id,
-    remoteFallback,
-  );
+  const rawHost = env.hostLabel ?? env.host_label ?? env.label ?? id;
+  const hostLabel = options?.masked
+    ? displaySshHostLabel(rawHost, id, true, options.locale ?? 'zh-Hans', remoteFallback)
+    : cleanSshHostLabel(rawHost, remoteFallback);
   const state = normalizeSshState({
     ...env,
     lifecycleState:

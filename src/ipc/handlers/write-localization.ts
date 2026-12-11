@@ -61,20 +61,25 @@ export async function handleLocalizationWriteCommand(
 
   if (command === 'translation_set') {
     const enable = parsed.enabled !== false;
-    ctx.setExplicitTranslationPreference(enable);
     if (!enable) {
+      ctx.setExplicitTranslationPreference(false);
       await ctx.saveRuntimePreferences({ translationEnabled: false, persistTranslationPreference: true });
       ctx.cancelRunningDeepScan();
       await ctx.controller.pause();
       return 'status';
     }
-    await ctx.ensureDictionaryReady();
     if (getActiveLocale() === 'en') {
-      await ctx.applyLocalePreference('zh-Hans', 'zh-Hans', { persistTranslationPreference: true });
-    } else {
-      await ctx.saveRuntimePreferences({ translationEnabled: true, persistTranslationPreference: true });
-      await ctx.controller.resume();
+      reply({
+        ok: false,
+        errorCode: 'translation_unavailable_in_english',
+        error: bt('main.translation.english_locale'),
+      });
+      return 'replied';
     }
+    ctx.setExplicitTranslationPreference(true);
+    await ctx.ensureDictionaryReady();
+    await ctx.saveRuntimePreferences({ translationEnabled: true, persistTranslationPreference: true });
+    await ctx.controller.resume();
     return 'status';
   }
 
@@ -87,14 +92,18 @@ export async function handleLocalizationWriteCommand(
   }
 
   if (command === 'resume' || command === 'reapply') {
+    if (getActiveLocale() === 'en') {
+      reply({
+        ok: false,
+        errorCode: 'translation_unavailable_in_english',
+        error: bt('main.translation.english_locale'),
+      });
+      return 'replied';
+    }
     ctx.setExplicitTranslationPreference(true);
     await ctx.ensureDictionaryReady();
-    if (getActiveLocale() === 'en') {
-      await ctx.applyLocalePreference('zh-Hans', 'zh-Hans', { persistTranslationPreference: true });
-    } else {
-      await ctx.saveRuntimePreferences({ translationEnabled: true, persistTranslationPreference: true });
-      await ctx.controller.resume();
-    }
+    await ctx.saveRuntimePreferences({ translationEnabled: true, persistTranslationPreference: true });
+    await ctx.controller.resume();
     return 'status';
   }
 

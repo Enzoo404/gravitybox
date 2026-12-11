@@ -174,6 +174,17 @@ enum SystemProxyResolver {
                     message: L10n.t("proxy.error.invalid_url", fallback: "代理地址格式无效，请使用 http://host:port 格式")
                 ))
             }
+            let decodedUserInfo = rawUserInfo.removingPercentEncoding ?? rawUserInfo
+            if rawUserInfo.localizedCaseInsensitiveContains("[REDACTED]")
+                || rawUserInfo.localizedCaseInsensitiveContains("%5BREDACTED%5D")
+                || decodedUserInfo.localizedCaseInsensitiveContains("[REDACTED]") {
+                return .failure(BackendFailure(
+                    message: L10n.t(
+                        "proxy.error.redacted_credentials",
+                        fallback: "代理地址包含脱敏占位符，请重新输入完整的代理认证信息"
+                    )
+                ))
+            }
             userInfoPrefix = rawUserInfo + "@"
             hostPort = String(remainder[remainder.index(after: atIndex)...])
         } else {
@@ -276,6 +287,43 @@ enum SystemProxyResolver {
 
         // P1-8: Drop full userinfo (including username or percent-encoded email) so no identity leaks into UI/diagnostics.
         return "\(schemePrefix)[REDACTED]@\(hostPart)\(pathOnly)"
+    }
+
+    static func hasEmbeddedCredentials(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let rest: Substring
+        if let schemeRange = trimmed.range(of: "://") {
+            rest = trimmed[schemeRange.upperBound...]
+        } else {
+            rest = trimmed[...]
+        }
+        let authorityEnd = rest.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? rest.endIndex
+        let authority = rest[..<authorityEnd]
+        guard let atIndex = authority.lastIndex(of: "@") else { return false }
+        return atIndex > authority.startIndex
+    }
+
+    /// 剥离手动代理 URL 中的认证凭据，仅回填协议、主机与端口供输入框展示。
+    static func manualDisplayEndpoint(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let schemePrefix: String
+        let rest: Substring
+        if let schemeRange = trimmed.range(of: "://") {
+            schemePrefix = String(trimmed[..<schemeRange.upperBound]).lowercased()
+            rest = trimmed[schemeRange.upperBound...]
+        } else {
+            schemePrefix = ""
+            rest = trimmed[...]
+        }
+        let authorityEnd = rest.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? rest.endIndex
+        let authority = rest[..<authorityEnd]
+        guard let atIndex = authority.lastIndex(of: "@") else {
+            return "\(schemePrefix)\(authority)"
+        }
+        let hostPart = authority[authority.index(after: atIndex)...]
+        return "\(schemePrefix)\(hostPart)"
     }
 
     static func resolve(

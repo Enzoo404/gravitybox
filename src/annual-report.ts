@@ -2,6 +2,7 @@ import { getActiveLocale, translate } from './i18n.js';
 import {
   InsightsAccumulator,
   allocateClosedCents,
+  createReportPublicModelLabelResolver,
   matchesInsightAccountFilter,
   matchesInsightEnvironmentFilter,
   normalizeInsightBaseModel,
@@ -16,6 +17,7 @@ import {
   type InsightEventSample,
   type InsightsLocale,
   type ModelMixCardData,
+  type ReportDataAvailability,
   type SessionDepthCardData,
   type SessionDepthTopTask,
   type StreakDateRange,
@@ -204,6 +206,7 @@ export interface AnnualReportSlide<TData = Record<string, unknown>> {
 
 export interface AnnualReport {
   snapshot_id?: string;
+  data_availability?: ReportDataAvailability;
   period_label: string;
   year: number | null;
   is_rolling_365: boolean;
@@ -460,8 +463,8 @@ export function resolveAnnualPrevYearBounds(
     targetSecond,
     0,
   );
-  // D18: Detect spring-forward DST gap (e.g. 02:30 rolled forward to 03:30) and clamp exclusive cutoff to first valid
-  // local instant after the gap (e.g. 03:00:00) so events inside 03:00-03:29 are not over-counted in YoY baseline.
+  // D18 + B04-05: Detect spring-forward DST gap (including 30/60/120m jumps such as Antarctica/Troll 01:00->03:00)
+  // and binary-search the exact first valid local instant after the gap so no valid post-gap requests are over-counted.
   const hitSpringDstGap =
     mappedDate.getFullYear() !== prevYear ||
     mappedDate.getMonth() !== month ||
@@ -469,7 +472,21 @@ export function resolveAnnualPrevYearBounds(
     mappedDate.getHours() !== targetHour ||
     mappedDate.getMinutes() !== targetMinute;
   const rawPrevEndExclusiveSec = hitSpringDstGap
-    ? Math.floor(new Date(mappedDate.getFullYear(), mappedDate.getMonth(), mappedDate.getDate(), mappedDate.getHours(), 0, 0, 0).getTime() / 1000)
+    ? (() => {
+        const jumpedSec = Math.floor(mappedDate.getTime() / 1000);
+        const postGapOffset = mappedDate.getTimezoneOffset();
+        let lo = jumpedSec - 4 * 3600;
+        let hi = jumpedSec;
+        while (lo < hi) {
+          const mid = lo + Math.floor((hi - lo) / 2);
+          if (new Date(mid * 1000).getTimezoneOffset() === postGapOffset) {
+            hi = mid;
+          } else {
+            lo = mid + 1;
+          }
+        }
+        return hi;
+      })()
     : Math.floor(mappedDate.getTime() / 1000) + 1;
   const prevEndExclusiveSec = Math.min(bounds.startSec, rawPrevEndExclusiveSec);
   if (prevEndExclusiveSec <= prevStartSec) return null;
@@ -731,13 +748,15 @@ export class AnnualReportAccumulator {
       this.monthlyTokens.set(monthKey, row);
     }
     const evReadSaved = ev.cache_read_saved_usd !== undefined ? ev.cache_read_saved_usd : ev.cache_saved_usd;
+    const evReadPrem = ev.cache_read_premium_usd !== undefined ? ev.cache_read_premium_usd : 0;
+    const evWriteSaved = ev.cache_write_saved_usd !== undefined ? ev.cache_write_saved_usd : 0;
     const evWritePrem = ev.cache_write_premium_usd !== undefined ? ev.cache_write_premium_usd : 0;
 
     row.tokens += ev.total_tokens;
     if (ev.priced) {
       row.usd += ev.usd;
-      row.cacheReadSavedUsd += evReadSaved;
-      row.cacheWritePremiumUsd += evWritePrem;
+      row.cacheReadSavedUsd += evReadSaved + evWriteSaved;
+      row.cacheWritePremiumUsd += evReadPrem + evWritePrem;
       row.pricedRequests += 1;
     }
     row.requests += 1;
@@ -1043,6 +1062,11 @@ export class AnnualReportAccumulator {
     const profile: DevProfileCardData = report.cards.dev_profile.data;
 
     const monthsSorted = [...this.monthlyTokens.values()].sort((a, b) => a.month.localeCompare(b.month));
+    const allAnnualModelKeys = new Set<string>();
+    for (const m of monthsSorted) {
+      for (const k of m.modelTokens.keys()) allAnnualModelKeys.add(k);
+    }
+    const resolveAnnualModelLabel = createReportPublicModelLabelResolver(allAnnualModelKeys);
     const peakMonthTokens = Math.max(1, ...monthsSorted.map(m => m.tokens));
     const monthlyTopModels: AnnualMonthlyTopModel[] = monthsSorted.map(m => {
       let bestModel = 'unknown';
@@ -1057,7 +1081,7 @@ export class AnnualReportAccumulator {
       return {
         month: m.month,
         model: sanitizePublicModelId(bestModel),
-        display_name: resolveDisplayModelName(bestModel),
+        display_name: resolveAnnualModelLabel(bestModel),
         tokens: Math.max(0, bestTok),
         month_tokens: m.tokens,
         share_pct: m.tokens > 0 ? round1((Math.max(0, bestTok) / m.tokens) * 100) : 0,
@@ -1553,8 +1577,10 @@ export class AnnualReportAccumulator {
       });
       const isFullSpan = slice.length === monthsSorted.length;
       const targetNetCents = isFullSpan ? Math.round(compute.total_usd * 100) : undefined;
-      const targetReadCents = isFullSpan ? Math.round(compute.cost_breakdown.cache_read_gross_saved_usd * 100) : undefined;
-      const targetWriteCents = isFullSpan ? Math.round(compute.cost_breakdown.cache_write_premium_usd * 100) : undefined;
+      const totalReadSavedAll = (compute.cost_breakdown.cache_read_gross_saved_usd ?? 0) + (compute.cost_breakdown.cache_write_saved_usd ?? 0);
+      const totalWritePremAll = (compute.cost_breakdown.cache_read_premium_usd ?? 0) + (compute.cost_breakdown.cache_write_premium_usd ?? 0);
+      const targetReadCents = isFullSpan ? Math.round(totalReadSavedAll * 100) : undefined;
+      const targetWriteCents = isFullSpan ? Math.round(totalWritePremAll * 100) : undefined;
       const netCents = allocateClosedCents(sliceMeta.map(x => ({ key: x.m.month, rawUsd: x.netRaw })), targetNetCents);
       const readCents = allocateClosedCents(sliceMeta.map(x => ({ key: x.m.month, rawUsd: x.readRaw })), targetReadCents);
       const writeCents = allocateClosedCents(sliceMeta.map(x => ({ key: x.m.month, rawUsd: x.writeRaw })), targetWriteCents);

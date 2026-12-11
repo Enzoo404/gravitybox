@@ -19,7 +19,7 @@ import {
   formatUsd,
   pt,
   resolveAnnualSpanTone,
-  sanitizePosterPublicLabel,
+  sanitizePosterPublicModelLabel,
   wrapVisualLines,
 } from '../text-layout.js';
 import {
@@ -178,7 +178,7 @@ export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRend
   const emerald = atm.isDark ? '#34D399' : '#047857';
   const warnAmber = atm.isDark ? '#FBBF24' : '#B45309';
 
-  const topModelName = sanitizePosterPublicLabel(
+  const topModelName = sanitizePosterPublicModelLabel(
     annual.model_bond?.top_model_display_name || annual.model_bond?.top_model || '',
     '',
   );

@@ -47,7 +47,7 @@ test('P0-01: NSIS 安装器必须拦截根目录/重解析点/非空陌生目录
   assert.match(nsi, /Function IsSafeGravityBoxInstallDir/);
   assert.match(nsi, /Function VerifyInstallDirOnLeave/);
   assert.match(nsi, /!macro EnsureSafeInstallDir/);
-  assert.match(nsi, /!insertmacro EnsureSafeInstallDir/);
+  assert.match(nsi, /Call IsSafeGravityBoxInstallDir/);
   assert.match(nsi, /GetFileAttributesW/);
   assert.match(nsi, /IntOp \$1 \$0 & 0x400/);
   assert.match(nsi, /StrLen \$0 "\$INSTDIR"/);
@@ -61,11 +61,11 @@ test('P0-01: NSIS 安装器必须拦截根目录/重解析点/非空陌生目录
     .join('\n');
   assert.equal(fnCodeLines.includes('.gb-install-manifest.txt'), false, 'IsSafeGravityBoxInstallDir 不得仅凭单一文本标记放行混合目录');
   assert.equal(fnCodeLines.includes('recovery-required.txt'), false, 'IsSafeGravityBoxInstallDir 不得仅凭恢复提示文本放行混合目录');
-  // 确认 SecCore 开头即校验目录，静默 /S /D=... 同样受保护
+  // 确认 SecCore 开头即校验目录并释放互斥锁，静默 /S /D=... 同样受保护
   const secCoreIdx = nsi.indexOf('Section "$(SEC_CoreTitle)" SecCore');
-  const guardIdx = nsi.indexOf('!insertmacro EnsureSafeInstallDir', secCoreIdx);
+  const guardIdx = nsi.indexOf('Call IsSafeGravityBoxInstallDir', secCoreIdx);
   const stageIdx = nsi.indexOf('File /r "${STAGE_DIR}\\*"', secCoreIdx);
-  assert.ok(secCoreIdx > 0 && guardIdx > secCoreIdx && guardIdx < stageIdx, 'EnsureSafeInstallDir 必须在 SecCore 写暂存区前执行');
+  assert.ok(secCoreIdx > 0 && guardIdx > secCoreIdx && guardIdx < stageIdx, 'IsSafeGravityBoxInstallDir 必须在 SecCore 写暂存区前执行');
 });
 
 // ---------------------------------------------------------------------------

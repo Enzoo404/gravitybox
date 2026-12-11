@@ -7,8 +7,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { fileSha256, verifySha256Sidecar } from './release-integrity.mjs';
-import { resolveWindowsPackagePaths } from './package-win.mjs';
+import {
+  assertPeX64,
+  fileSha256,
+  sourceDigest,
+  verifySha256Sidecar,
+  windowsSourceDigest,
+} from './release-integrity.mjs';
+import { resolveWindowsPackagePaths, WINDOWS_TARGET_ARCH } from './package-win.mjs';
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -70,7 +76,16 @@ export function validateWinPortableLayout(extractDir) {
 }
 
 /** Validate packaged Windows build-info.json fields and executable SHA-256 checksums. */
-export function validateWinBuildInfo(buildInfo, { expectedVersion, actualHashes } = {}) {
+export function validateWinBuildInfo(
+  buildInfo,
+  {
+    expectedVersion,
+    expectedArch = WINDOWS_TARGET_ARCH,
+    expectedSourceDigest = null,
+    expectedWindowsSourceDigest = null,
+    actualHashes,
+  } = {},
+) {
   const errors = [];
   if (!buildInfo || typeof buildInfo !== 'object' || Array.isArray(buildInfo)) {
     return { ok: false, errors: ['build-info.json 不是有效的 JSON 对象'] };
@@ -81,14 +96,23 @@ export function validateWinBuildInfo(buildInfo, { expectedVersion, actualHashes 
   if (buildInfo.platform !== 'win32') {
     errors.push(`platform 不匹配：期望 win32，实际 ${String(buildInfo.platform)}`);
   }
+  if (expectedArch && buildInfo.arch !== expectedArch) {
+    errors.push(`arch 不匹配：期望 ${expectedArch}，实际 ${String(buildInfo.arch)}`);
+  }
   if (buildInfo.verified !== true) {
     errors.push(`verified 必须为 true，实际 ${String(buildInfo.verified)}`);
   }
-  if (!SHA256_HEX_RE.test(String(buildInfo.sourceDigest ?? ''))) {
+  const actualSourceDigest = String(buildInfo.sourceDigest ?? '');
+  if (!SHA256_HEX_RE.test(actualSourceDigest)) {
     errors.push('缺少有效的 64 位 sourceDigest');
+  } else if (expectedSourceDigest && actualSourceDigest !== expectedSourceDigest) {
+    errors.push(`sourceDigest 与当前提交不一致：${actualSourceDigest.slice(0, 12)} ≠ ${expectedSourceDigest.slice(0, 12)}`);
   }
-  if (!SHA256_HEX_RE.test(String(buildInfo.windowsSourceDigest ?? ''))) {
+  const actualWinDigest = String(buildInfo.windowsSourceDigest ?? '');
+  if (!SHA256_HEX_RE.test(actualWinDigest)) {
     errors.push('缺少有效的 64 位 windowsSourceDigest');
+  } else if (expectedWindowsSourceDigest && actualWinDigest !== expectedWindowsSourceDigest) {
+    errors.push(`windowsSourceDigest 与当前提交不一致：${actualWinDigest.slice(0, 12)} ≠ ${expectedWindowsSourceDigest.slice(0, 12)}`);
   }
   for (const key of ['desktopBinarySha256', 'winHelperSha256', 'nodeSha256']) {
     const expected = actualHashes?.[key];
@@ -118,16 +142,16 @@ export function parseHelperJsonLine(stdout) {
 }
 
 /** Build `/S /D=<dir>` args for NSIS silent install, rejecting empty/relative/whitespace paths. */
-export function buildNsisSilentInstallArgs(installDir) {
+export function buildNsisSilentInstallArgs(installDir, { isolated = false } = {}) {
   const value = String(installDir ?? '');
   if (!WINDOWS_ABS_NO_SPACE_RE.test(value) || /\s/.test(value)) {
     throw new Error(`NSIS 静默安装目录必须为不含空白字符的 Windows 绝对路径：${value}`);
   }
-  return ['/S', `/D=${value}`];
+  return isolated ? ['/S', '/SMOKE_ISOLATED', `/D=${value}`] : ['/S', `/D=${value}`];
 }
 
 /** Build `/S /WAITPID=<pid> /D=<dir>` raw args for NSIS silent in-app upgrade (supports spaces in path). */
-export function buildNsisSilentUpgradeArgs(waitPid, installDir, { autoLaunch = false } = {}) {
+export function buildNsisSilentUpgradeArgs(waitPid, installDir, { autoLaunch = false, isolated = false } = {}) {
   const pid = Number(waitPid);
   if (!Number.isInteger(pid) || pid <= 0) {
     throw new Error(`NSIS 静默升级 waitPid 必须为正整数：${waitPid}`);
@@ -136,18 +160,20 @@ export function buildNsisSilentUpgradeArgs(waitPid, installDir, { autoLaunch = f
   if (!/^[A-Za-z]:\\/.test(value) || value.length <= 3 || /["%&|<>^\r\n\0]/.test(value)) {
     throw new Error(`NSIS 静默升级安装目录不合法：${value}`);
   }
-  return autoLaunch
-    ? ['/S', `/WAITPID=${pid}`, '/LAUNCH', `/D=${value}`]
-    : ['/S', `/WAITPID=${pid}`, `/D=${value}`];
+  const args = ['/S', `/WAITPID=${pid}`];
+  if (autoLaunch) args.push('/LAUNCH');
+  if (isolated) args.push('/SMOKE_ISOLATED');
+  args.push(`/D=${value}`);
+  return args;
 }
 
 /** Build `/S _?=<dir>` args for synchronous NSIS silent uninstall without self-copy race. */
-export function buildNsisSilentUninstallArgs(installDir) {
+export function buildNsisSilentUninstallArgs(installDir, { isolated = false } = {}) {
   const value = String(installDir ?? '');
   if (!WINDOWS_ABS_NO_SPACE_RE.test(value) || /\s/.test(value)) {
     throw new Error(`NSIS 静默卸载目录必须为不含空白字符的 Windows 绝对路径：${value}`);
   }
-  return ['/S', `_?=${value}`];
+  return isolated ? ['/S', '/SMOKE_ISOLATED', `_?=${value}`] : ['/S', `_?=${value}`];
 }
 
 /** Validate core 1.3.0 Windows Named Pipe IPC replies collected during packaged smoke testing. */
@@ -421,7 +447,12 @@ async function main() {
   const withInstaller = argv.includes('--installer');
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   const version = pkg.version;
-  const defaultPaths = resolveWindowsPackagePaths({ projectRoot: root, version, arch: process.arch });
+  const currentSourceDigest = await sourceDigest(root);
+  const currentWindowsSourceDigest = await windowsSourceDigest(root);
+  const currentCommit = await run('git', ['rev-parse', '--verify', 'HEAD'], { cwd: root, windowsHide: true })
+    .then(r => r.stdout.trim())
+    .catch(() => '');
+  const defaultPaths = resolveWindowsPackagePaths({ projectRoot: root, version, arch: WINDOWS_TARGET_ARCH });
   const zipPath = resolve(cliFlagValue(argv, '--zip') ?? defaultPaths.zipPath);
   const installerPath = resolve(cliFlagValue(argv, '--setup') ?? defaultPaths.installerPath);
   const reportDir = join(root, '质检报告', `${version}-改造验收`);
@@ -461,13 +492,19 @@ async function main() {
     }
   }
 
-  try {
-    let desktopExeSha = null;
-    let portableAppDir = portableDir;
+  let desktopExeSha = null;
+  let zipSha256 = null;
+  let installerSha256 = null;
+  let peArchVerified = false;
+  let zipSmokePassed = false;
+  let installerSmokePassed = false;
+  let portableAppDir = portableDir;
 
+  try {
     await runStage('便携 ZIP 校验、解压与布局核验', async () => {
       if (!existsSync(zipPath)) throw new Error(`未找到便携安装包：${zipPath}`);
       const sidecar = await verifySha256Sidecar(zipPath);
+      zipSha256 = sidecar.hash;
       const psScript = 'Expand-Archive -LiteralPath $env:GB_SMOKE_ZIP -DestinationPath $env:GB_SMOKE_DST -Force';
       await run(resolveWindowsPowerShell(), ['-NoProfile', '-NonInteractive', '-Command', psScript], {
         env: {
@@ -484,15 +521,26 @@ async function main() {
       if (!layout.ok) {
         throw new Error(`便携包缺少必需文件：${layout.missing.join(', ')}`);
       }
+      const stagedDesktopExe = join(portableAppDir, 'GravityBox.exe');
+      const stagedHelperExe = join(portableAppDir, 'resources', 'gravitybox-win-helper.exe');
+      const stagedNodeExe = join(portableAppDir, 'resources', 'runtime', 'node.exe');
+      await Promise.all([
+        assertPeX64(stagedDesktopExe, 'ZIP GravityBox.exe'),
+        assertPeX64(stagedHelperExe, 'ZIP gravitybox-win-helper.exe'),
+        assertPeX64(stagedNodeExe, 'ZIP resources/runtime/node.exe'),
+      ]);
       const buildInfo = JSON.parse(await readFile(join(portableAppDir, 'resources', 'build-info.json'), 'utf8'));
       const [actualDesktopSha, actualHelperSha, actualNodeSha] = await Promise.all([
-        fileSha256(join(portableAppDir, 'GravityBox.exe')),
-        fileSha256(join(portableAppDir, 'resources', 'gravitybox-win-helper.exe')),
-        fileSha256(join(portableAppDir, 'resources', 'runtime', 'node.exe')),
+        fileSha256(stagedDesktopExe),
+        fileSha256(stagedHelperExe),
+        fileSha256(stagedNodeExe),
       ]);
       desktopExeSha = actualDesktopSha;
       const check = validateWinBuildInfo(buildInfo, {
         expectedVersion: version,
+        expectedArch: WINDOWS_TARGET_ARCH,
+        expectedSourceDigest: currentSourceDigest,
+        expectedWindowsSourceDigest: currentWindowsSourceDigest,
         actualHashes: {
           desktopBinarySha256: actualDesktopSha,
           winHelperSha256: actualHelperSha,
@@ -502,7 +550,9 @@ async function main() {
       if (!check.ok) {
         throw new Error(`build-info.json 校验失败：${check.errors.join('; ')}`);
       }
-      return `sha256=${sidecar.hash.slice(0, 12)}…, files=${REQUIRED_WIN_PORTABLE_FILES.length}`;
+      peArchVerified = true;
+      zipSmokePassed = true;
+      return `sha256=${sidecar.hash.slice(0, 12)}…, pe=x64(3/3), files=${REQUIRED_WIN_PORTABLE_FILES.length}`;
     });
 
     await runStage('内置 Node 22 与 Win32 Helper 实运行探针', async () => {
@@ -793,8 +843,9 @@ async function main() {
       await runStage('NSIS 安装包静默安装与卸载冒烟', async () => {
         if (!existsSync(installerPath)) throw new Error(`未找到 NSIS 安装包：${installerPath}`);
         const setupSidecar = await verifySha256Sidecar(installerPath);
+        installerSha256 = setupSidecar.hash;
         await mkdir(installDir, { recursive: true });
-        await run(installerPath, buildNsisSilentInstallArgs(installDir), {
+        await run(installerPath, buildNsisSilentInstallArgs(installDir, { isolated: true }), {
           windowsHide: true,
           timeout: 120_000,
           maxBuffer: 8e6,
@@ -812,11 +863,16 @@ async function main() {
             throw new Error(`NSIS 静默安装缺少文件：${full}`);
           }
         }
+        await Promise.all([
+          assertPeX64(join(installDir, 'GravityBox.exe'), 'NSIS GravityBox.exe'),
+          assertPeX64(join(installDir, 'resources', 'gravitybox-win-helper.exe'), 'NSIS gravitybox-win-helper.exe'),
+          assertPeX64(join(installDir, 'resources', 'runtime', 'node.exe'), 'NSIS resources/runtime/node.exe'),
+        ]);
         const installedExeSha = await fileSha256(join(installDir, 'GravityBox.exe'));
         if (desktopExeSha && installedExeSha !== desktopExeSha) {
           throw new Error('NSIS 安装后的 GravityBox.exe 与便携包 SHA-256 不一致');
         }
-        await run(join(installDir, 'Uninstall.exe'), buildNsisSilentUninstallArgs(installDir), {
+        await run(join(installDir, 'Uninstall.exe'), buildNsisSilentUninstallArgs(installDir, { isolated: true }), {
           windowsHide: true,
           timeout: 120_000,
           maxBuffer: 8e6,
@@ -824,13 +880,13 @@ async function main() {
         if (existsSync(join(installDir, 'GravityBox.exe')) || existsSync(join(installDir, 'resources'))) {
           throw new Error('NSIS 静默卸载未能清除 GravityBox.exe 或 resources 目录');
         }
-        return `setupSha=${setupSidecar.hash.slice(0, 12)}…, install+uninstall clean`;
+        return `setupSha=${setupSidecar.hash.slice(0, 12)}…, install+uninstall clean (isolated)`;
       });
 
       await runStage('NSIS 含空格目录 + 持锁 1.5s 静默覆盖升级冒烟', async () => {
         const spacedDir = join(workRoot, 'GravityBox Smoke Dir');
         await mkdir(spacedDir, { recursive: true });
-        await run(installerPath, ['/S', `/D=${spacedDir}`], {
+        await run(installerPath, ['/S', '/SMOKE_ISOLATED', `/D=${spacedDir}`], {
           windowsHide: true,
           windowsVerbatimArguments: true,
           timeout: 120_000,
@@ -845,7 +901,7 @@ async function main() {
           void lockHandle.close().catch(() => {});
         }, 1500);
         try {
-          await run(installerPath, buildNsisSilentUpgradeArgs(process.pid, spacedDir, { autoLaunch: false }), {
+          await run(installerPath, buildNsisSilentUpgradeArgs(process.pid, spacedDir, { autoLaunch: false, isolated: true }), {
             windowsHide: true,
             windowsVerbatimArguments: true,
             timeout: 120_000,
@@ -861,13 +917,14 @@ async function main() {
         if (!existsSync(targetExe) || !existsSync(join(spacedDir, 'resources', 'core', 'dist', 'main.js'))) {
           throw new Error('NSIS 静默覆盖升级完成后核心文件缺失');
         }
-        await run(join(spacedDir, 'Uninstall.exe'), ['/S', `_?=${spacedDir}`], {
+        await run(join(spacedDir, 'Uninstall.exe'), ['/S', '/SMOKE_ISOLATED', `_?=${spacedDir}`], {
           windowsHide: true,
           windowsVerbatimArguments: true,
           timeout: 120_000,
           maxBuffer: 8e6,
         });
-        return 'spacedDir=ok, lockWait1.5s=ok, atomicUpgrade=ok';
+        installerSmokePassed = true;
+        return 'spacedDir=ok, lockWait1.5s=ok, atomicUpgrade=ok (isolated)';
       });
     }
 
@@ -886,10 +943,18 @@ async function main() {
     const report = {
       ok: overallOk,
       version,
-      arch: process.arch,
+      commit: currentCommit,
+      arch: WINDOWS_TARGET_ARCH,
+      sourceDigest: currentSourceDigest,
+      windowsSourceDigest: currentWindowsSourceDigest,
+      peArchVerified,
+      zipSmokePassed: overallOk && zipSmokePassed,
+      installerSmokePassed: overallOk && withInstaller && installerSmokePassed,
       includeInstaller: withInstaller,
       zipPath,
+      zipSha256,
       installerPath: withInstaller ? installerPath : null,
+      installerSha256: withInstaller ? installerSha256 : null,
       at: new Date().toISOString(),
       steps,
     };

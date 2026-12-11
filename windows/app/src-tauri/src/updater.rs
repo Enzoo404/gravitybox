@@ -187,10 +187,28 @@ pub fn compute_file_sha256(path: &Path) -> Result<(String, u64), String> {
     Ok((format!("{:x}", hasher.finalize()), total))
 }
 
-/// 轻量纯 Rust PE 魔数与 `VS_FIXEDFILEINFO` 版本提取：
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeInstallerMetadata {
+    pub version: Option<(u16, u16, u16, u16)>,
+    pub has_product_identity: bool,
+}
+
+fn encode_utf16le_bytes(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() * 2);
+    for unit in text.encode_utf16() {
+        out.extend_from_slice(&unit.to_le_bytes());
+    }
+    out
+}
+
+fn contains_bytes_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.len() >= needle.len() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// 轻量纯 Rust PE 魔数、`VS_FIXEDFILEINFO` 版本及 `ProductName=GravityBox` 资源扫描：
 /// 1) 强校验 DOS `MZ` 头与 `PE\0\0` 签名；
-/// 2) 若 `.rsrc` 节存在 `VS_FIXEDFILEINFO`（NSIS `VIProductVersion` 写入的固定版本结构），提取 `(major, minor, patch, build)` 供防版本错配校验。
-pub fn inspect_pe_header_and_version(path: &Path) -> Result<Option<(u16, u16, u16, u16)>, String> {
+/// 2) 解析 `.rsrc` 节中的 `VS_FIXEDFILEINFO` `(major, minor, patch, build)` 与 UTF-16LE `ProductName`/`GravityBox` 标识。
+pub fn inspect_pe_installer_metadata(path: &Path) -> Result<PeInstallerMetadata, String> {
     let mut file = File::open(path).map_err(|e| format!("无法打开安装包进行 PE 校验：{}", e))?;
     let file_len = file
         .metadata()
@@ -224,20 +242,35 @@ pub fn inspect_pe_header_and_version(path: &Path) -> Result<Option<(u16, u16, u1
         .saturating_add(24)
         .saturating_add(opt_hdr_size);
     if num_sections == 0 || num_sections > 96 {
-        return Ok(None);
+        return Ok(PeInstallerMetadata {
+            version: None,
+            has_product_identity: false,
+        });
     }
     if sec_table_offset.saturating_add((num_sections as u64) * 40) > file_len {
-        return Ok(None);
+        return Ok(PeInstallerMetadata {
+            version: None,
+            has_product_identity: false,
+        });
     }
     file.seek(SeekFrom::Start(sec_table_offset))
         .map_err(|_| "PE 节表定位失败。".to_string())?;
     let mut sec_buf = vec![0u8; num_sections * 40];
     if file.read_exact(&mut sec_buf).is_err() {
-        return Ok(None);
+        return Ok(PeInstallerMetadata {
+            version: None,
+            has_product_identity: false,
+        });
     }
 
-    // 查找 `.rsrc` 节并扫描 VS_FIXEDFILEINFO (0xFEEF04BD, struct version 0x00010000)
+    // 查找 `.rsrc` 节并扫描 VS_FIXEDFILEINFO (0xFEEF04BD, struct version 0x00010000) 及 ProductName="GravityBox"
     const MAX_RSRC_SCAN: usize = 2 * 1024 * 1024;
+    let product_name_utf16 = encode_utf16le_bytes("ProductName");
+    let gravitybox_utf16 = encode_utf16le_bytes("GravityBox");
+    let mut found_version: Option<(u16, u16, u16, u16)> = None;
+    let mut has_product_name = false;
+    let mut has_gravitybox = false;
+
     for chunk in sec_buf.chunks_exact(40) {
         if !chunk[0..5].eq(b".rsrc") {
             continue;
@@ -255,25 +288,43 @@ pub fn inspect_pe_header_and_version(path: &Path) -> Result<Option<(u16, u16, u1
         if file.read_exact(&mut rsrc).is_err() {
             continue;
         }
-        let sig = [0xBDu8, 0x04, 0xEF, 0xFE];
-        let mut i = 0;
-        while i + 52 <= rsrc.len() {
-            if rsrc[i..i + 4] == sig {
-                let struc_ver = u32::from_le_bytes([rsrc[i + 4], rsrc[i + 5], rsrc[i + 6], rsrc[i + 7]]);
-                if struc_ver == 0x0001_0000 {
-                    let ms = u32::from_le_bytes([rsrc[i + 8], rsrc[i + 9], rsrc[i + 10], rsrc[i + 11]]);
-                    let ls = u32::from_le_bytes([rsrc[i + 12], rsrc[i + 13], rsrc[i + 14], rsrc[i + 15]]);
-                    let major = (ms >> 16) as u16;
-                    let minor = (ms & 0xFFFF) as u16;
-                    let patch = (ls >> 16) as u16;
-                    let build = (ls & 0xFFFF) as u16;
-                    return Ok(Some((major, minor, patch, build)));
+        if contains_bytes_subslice(&rsrc, &product_name_utf16) {
+            has_product_name = true;
+        }
+        if contains_bytes_subslice(&rsrc, &gravitybox_utf16) {
+            has_gravitybox = true;
+        }
+        if found_version.is_none() {
+            let sig = [0xBDu8, 0x04, 0xEF, 0xFE];
+            let mut i = 0;
+            while i + 52 <= rsrc.len() {
+                if rsrc[i..i + 4] == sig {
+                    let struc_ver = u32::from_le_bytes([rsrc[i + 4], rsrc[i + 5], rsrc[i + 6], rsrc[i + 7]]);
+                    if struc_ver == 0x0001_0000 {
+                        let ms = u32::from_le_bytes([rsrc[i + 8], rsrc[i + 9], rsrc[i + 10], rsrc[i + 11]]);
+                        let ls = u32::from_le_bytes([rsrc[i + 12], rsrc[i + 13], rsrc[i + 14], rsrc[i + 15]]);
+                        let major = (ms >> 16) as u16;
+                        let minor = (ms & 0xFFFF) as u16;
+                        let patch = (ls >> 16) as u16;
+                        let build = (ls & 0xFFFF) as u16;
+                        found_version = Some((major, minor, patch, build));
+                        break;
+                    }
                 }
+                i += 1;
             }
-            i += 1;
         }
     }
-    Ok(None)
+
+    Ok(PeInstallerMetadata {
+        version: found_version,
+        has_product_identity: has_product_name && has_gravitybox,
+    })
+}
+
+#[allow(dead_code)]
+pub fn inspect_pe_header_and_version(path: &Path) -> Result<Option<(u16, u16, u16, u16)>, String> {
+    inspect_pe_installer_metadata(path).map(|m| m.version)
 }
 
 #[cfg(windows)]
@@ -469,12 +520,38 @@ pub fn build_nsis_silent_upgrade_raw_args(wait_pid: u32, install_dir: &str) -> R
     Ok(format!("/S /WAITPID={} /LAUNCH /D={}", wait_pid, dir))
 }
 
-pub fn verify_cached_installer(
+fn normalize_expected_sha256(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("更新交接缺少有效的远端 SHA-256 摘要，已停止安装。".to_string());
+    }
+    Ok(trimmed)
+}
+
+fn verify_pe_installer_strict(path: &Path, target_ver: (u64, u64, u64), clean_ver: &str) -> Result<(), String> {
+    let pe_meta = inspect_pe_installer_metadata(path)?;
+    let Some((maj, min, pat, _)) = pe_meta.version else {
+        return Err("安装包缺少有效的 PE 版本资源（VS_FIXEDFILEINFO），已停止安装。".to_string());
+    };
+    if (maj as u64, min as u64, pat as u64) != target_ver {
+        return Err(format!(
+            "安装包版本信息不匹配（文件版本 {}.{}.{} ≠ 目标版本 {}），已停止安装。",
+            maj, min, pat, clean_ver
+        ));
+    }
+    if !pe_meta.has_product_identity {
+        return Err("安装包缺少有效的 GravityBox 产品身份资源，已停止安装。".to_string());
+    }
+    Ok(())
+}
+
+pub fn verify_cached_installer_with_expected(
     cache_dir: &Path,
     version: &str,
     current_version: &str,
     min_bytes: u64,
     require_pe: bool,
+    expected_sha256: Option<&str>,
 ) -> Result<PathBuf, String> {
     let target_ver = parse_strict_semver(version)
         .ok_or_else(|| "更新版本号无效，已停止更新。".to_string())?;
@@ -495,28 +572,83 @@ pub fn verify_cached_installer(
     }
     let sha_raw = fs::read_to_string(&sha_path)
         .map_err(|e| format!("无法读取安装包哈希文件：{}", e))?;
-    let expected_sha = parse_sha256_sidecar(&sha_raw, &exe_name)?;
+    let sidecar_sha = parse_sha256_sidecar(&sha_raw, &exe_name)?;
+
+    let authoritative_sha = if let Some(exp) = expected_sha256 {
+        let normalized = normalize_expected_sha256(exp)?;
+        if normalized != sidecar_sha {
+            return Err("缓存哈希文件与下载阶段确认的远端摘要不一致，已停止安装。".to_string());
+        }
+        normalized
+    } else {
+        sidecar_sha
+    };
 
     let (actual_sha, size) = compute_file_sha256(&exe_path)?;
     if size < min_bytes || size > MAX_INSTALLER_BYTES {
         return Err("安装包文件大小异常，请重新下载更新。".to_string());
     }
-    if actual_sha != expected_sha {
+    if actual_sha != authoritative_sha {
         return Err("安装包 SHA-256 二次校验未通过，已停止安装。".to_string());
     }
 
     if require_pe {
-        if let Some((maj, min, pat, _)) = inspect_pe_header_and_version(&exe_path)? {
-            if (maj as u64, min as u64, pat as u64) != target_ver {
-                return Err(format!(
-                    "安装包版本信息不匹配（文件版本 {}.{}.{} ≠ 目标版本 {}），已停止安装。",
-                    maj, min, pat, clean_ver
-                ));
-            }
+        verify_pe_installer_strict(&exe_path, target_ver, &clean_ver)?;
+    }
+
+    // 复制到事务私有暂存路径并针对同一待执行副本重新验证 SHA-256 与 PE 元数据，消除交接替换窗口
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tx_dir = cache_dir
+        .join("transactions")
+        .join(format!("install-{}-{}", std::process::id(), stamp));
+    fs::create_dir_all(&tx_dir)
+        .map_err(|e| format!("无法创建安装事务暂存目录：{}", e))?;
+    let staged_exe = tx_dir.join(&exe_name);
+    if let Err(e) = fs::copy(&exe_path, &staged_exe) {
+        let _ = fs::remove_dir_all(&tx_dir);
+        return Err(format!("无法准备安装事务私有副本：{}", e));
+    }
+
+    let (staged_sha, staged_size) = match compute_file_sha256(&staged_exe) {
+        Ok(res) => res,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&tx_dir);
+            return Err(e);
+        }
+    };
+    if staged_size < min_bytes || staged_size > MAX_INSTALLER_BYTES || staged_sha != authoritative_sha {
+        let _ = fs::remove_dir_all(&tx_dir);
+        return Err("安装事务私有副本完整性校验未通过，已停止安装。".to_string());
+    }
+    if require_pe {
+        if let Err(e) = verify_pe_installer_strict(&staged_exe, target_ver, &clean_ver) {
+            let _ = fs::remove_dir_all(&tx_dir);
+            return Err(e);
         }
     }
 
-    Ok(exe_path)
+    Ok(staged_exe)
+}
+
+#[allow(dead_code)]
+pub fn verify_cached_installer(
+    cache_dir: &Path,
+    version: &str,
+    current_version: &str,
+    min_bytes: u64,
+    require_pe: bool,
+) -> Result<PathBuf, String> {
+    verify_cached_installer_with_expected(
+        cache_dir,
+        version,
+        current_version,
+        min_bytes,
+        require_pe,
+        None,
+    )
 }
 
 pub fn write_pending_receipt(
@@ -597,6 +729,28 @@ pub fn cleanup_obsolete_cached_installers(cache_dir: &Path, current_version: &st
             }
         }
     }
+    // 清理过期的事务私有副本目录
+    let tx_root = cache_dir.join("transactions");
+    if !is_reparse_point(&tx_root) {
+        if let Ok(tx_entries) = fs::read_dir(&tx_root) {
+            for entry in tx_entries.flatten() {
+                let p = entry.path();
+                if is_reparse_point(&p) {
+                    continue;
+                }
+                let stale = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| now.duration_since(t).ok())
+                    .map(|age| age > Duration::from_secs(3600))
+                    .unwrap_or(false);
+                if stale {
+                    let _ = fs::remove_dir_all(&p);
+                }
+            }
+        }
+    }
     // 若 verified-cache.json 记录的版本 <= 当前版本，同步清理
     let meta_path = cache_dir.join("verified-cache.json");
     if let Ok(raw) = fs::read_to_string(&meta_path) {
@@ -612,7 +766,28 @@ pub fn cleanup_obsolete_cached_installers(cache_dir: &Path, current_version: &st
     }
 }
 
+fn cleanup_verified_upgrade_backup_dir(install_dir: &str) {
+    let trimmed = install_dir.trim();
+    if trimmed.len() <= 3 {
+        return;
+    }
+    let root_path = Path::new(trimmed);
+    if is_reparse_point(root_path) || !root_path.is_dir() {
+        return;
+    }
+    if !root_path.join("GravityBox.exe").is_file()
+        || !root_path.join("resources").join("core").join("dist").join("main.js").is_file()
+    {
+        return;
+    }
+    let backup = root_path.join(".gb-upgrade-backup");
+    if backup.exists() && !is_reparse_point(&backup) && backup.is_dir() {
+        let _ = fs::remove_dir_all(&backup);
+    }
+}
+
 /// 启动时核销 `update-pending.json` 与 `update-last-result.json`，并清理已过期缓存安装包。
+/// 对于 `staged_relaunch` 状态（新版尚未完成 Node 后端 IPC 握手），保留收据与 `.gb-upgrade-backup` 待就绪后提交。
 pub fn reconcile_post_update(
     state_dir: &Path,
     cache_dir: &Path,
@@ -637,6 +812,10 @@ pub fn reconcile_post_update(
 
     // 1) 优先处理 NSIS 写入的明确结果回执
     if let Some(res) = last_result {
+        if res.status == "staged_relaunch" {
+            // B05-06: 保留 pending 收据、result 文件及 .gb-upgrade-backup，等待 Node 后端 IPC 就绪握手后再提交
+            return None;
+        }
         let _ = fs::remove_file(&result_path);
         let _ = fs::remove_file(&pending_path);
         let target_ver = if !res.target_version.trim().is_empty() {
@@ -650,6 +829,9 @@ pub fn reconcile_post_update(
         if res.status == "ok" {
             if let (Some(c), Some(t)) = (cur_sem, parse_strict_semver(&target_ver)) {
                 if c >= t {
+                    if let Some(ref p) = pending {
+                        cleanup_verified_upgrade_backup_dir(&p.install_dir);
+                    }
                     return Some(PostUpdateNotice {
                         status: "succeeded".to_string(),
                         version: current_version.to_string(),
@@ -658,7 +840,10 @@ pub fn reconcile_post_update(
             }
             return None;
         }
-        if matches!(res.status.as_str(), "locked" | "rolled_back" | "rollback_failed") {
+        if matches!(
+            res.status.as_str(),
+            "locked" | "rolled_back" | "rollback_failed" | "downgrade_blocked"
+        ) {
             return Some(PostUpdateNotice {
                 status: res.status,
                 version: target_ver,
@@ -672,6 +857,7 @@ pub fn reconcile_post_update(
         if let (Some(c), Some(t)) = (cur_sem, parse_strict_semver(&p.to_version)) {
             if c >= t {
                 let _ = fs::remove_file(&pending_path);
+                cleanup_verified_upgrade_backup_dir(&p.install_dir);
                 return Some(PostUpdateNotice {
                     status: "succeeded".to_string(),
                     version: current_version.to_string(),
@@ -683,6 +869,86 @@ pub fn reconcile_post_update(
         }
     }
     None
+}
+
+/// B05-06: 新版 Node 后端启动并完成 IPC 握手后正式提交更新成功，随后安全清理 `.gb-upgrade-backup`。
+pub fn commit_post_update_after_backend_ready(
+    state_dir: &Path,
+    cache_dir: &Path,
+    current_version: &str,
+) -> Option<PostUpdateNotice> {
+    cleanup_obsolete_cached_installers(cache_dir, current_version);
+
+    let pending_path = state_dir.join("update-pending.json");
+    let result_path = state_dir.join("update-last-result.json");
+    let pending: Option<UpdatePendingReceipt> = fs::read_to_string(&pending_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok());
+    let last_result: Option<SilentUpdateResultFile> = fs::read_to_string(&result_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok());
+
+    let Some(res) = last_result else {
+        return None;
+    };
+    if res.status != "staged_relaunch" && res.status != "ok" {
+        return None;
+    }
+
+    let cur_sem = parse_strict_semver(current_version)?;
+    let target_ver = if !res.target_version.trim().is_empty() {
+        res.target_version.trim().to_string()
+    } else {
+        pending
+            .as_ref()
+            .map(|p| p.to_version.clone())
+            .unwrap_or_else(|| current_version.to_string())
+    };
+    let target_sem = parse_strict_semver(&target_ver)?;
+    if cur_sem < target_sem {
+        return None;
+    }
+
+    let _ = fs::remove_file(&result_path);
+    let _ = fs::remove_file(&pending_path);
+    if let Some(ref p) = pending {
+        cleanup_verified_upgrade_backup_dir(&p.install_dir);
+    }
+    Some(PostUpdateNotice {
+        status: "succeeded".to_string(),
+        version: current_version.to_string(),
+    })
+}
+
+/// B05-06: 若新版 Node 后端就绪失败，保留 `.gb-upgrade-backup` 完整并在其中留下恢复说明。
+pub fn mark_post_update_backend_failed(state_dir: &Path, current_version: &str) {
+    let pending_path = state_dir.join("update-pending.json");
+    let result_path = state_dir.join("update-last-result.json");
+    let pending: Option<UpdatePendingReceipt> = fs::read_to_string(&pending_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok());
+    let last_result: Option<SilentUpdateResultFile> = fs::read_to_string(&result_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok());
+
+    let Some(res) = last_result else {
+        return;
+    };
+    if res.status != "staged_relaunch" {
+        return;
+    }
+    if let Some(ref p) = pending {
+        let backup = Path::new(p.install_dir.trim()).join(".gb-upgrade-backup");
+        if backup.is_dir() && !is_reparse_point(&backup) {
+            let marker = backup.join("recovery-required.txt");
+            let msg = format!(
+                "GravityBox {} backend startup check failed during post-update handshake.\r\n\
+                 Previous installation files remain preserved in .gb-upgrade-backup.\r\n",
+                current_version
+            );
+            let _ = fs::write(marker, msg);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -730,13 +996,18 @@ pub fn launch_detached_nsis_upgrade(
     Err("仅支持在 Windows 环境下启动静默安装包。".to_string())
 }
 
-pub fn verify_cached_installer_production(cache_dir: &Path, version: &str) -> Result<PathBuf, String> {
-    verify_cached_installer(
+pub fn verify_cached_installer_production(
+    cache_dir: &Path,
+    version: &str,
+    expected_sha256: &str,
+) -> Result<PathBuf, String> {
+    verify_cached_installer_with_expected(
         cache_dir,
         version,
         env!("CARGO_PKG_VERSION"),
         MIN_INSTALLER_BYTES,
         true,
+        Some(expected_sha256),
     )
 }
 
@@ -755,7 +1026,13 @@ mod tests {
         dir
     }
 
-    fn build_minimal_pe_with_version(major: u16, minor: u16, patch: u16) -> Vec<u8> {
+    fn build_minimal_pe_with_version_and_identity(
+        major: u16,
+        minor: u16,
+        patch: u16,
+        include_version_info: bool,
+        include_identity: bool,
+    ) -> Vec<u8> {
         let mut data = vec![0u8; 2048];
         // DOS header
         data[0] = b'M';
@@ -776,15 +1053,25 @@ mod tests {
         let rsrc_size: u32 = 512;
         data[s + 16..s + 20].copy_from_slice(&rsrc_size.to_le_bytes());
         data[s + 20..s + 24].copy_from_slice(&rsrc_ptr.to_le_bytes());
-        // Embed VS_FIXEDFILEINFO inside `.rsrc`
-        let v = (rsrc_ptr as usize) + 64;
-        data[v..v + 4].copy_from_slice(&0xFEEF_04BDu32.to_le_bytes());
-        data[v + 4..v + 8].copy_from_slice(&0x0001_0000u32.to_le_bytes());
-        let ms: u32 = ((major as u32) << 16) | (minor as u32);
-        let ls: u32 = (patch as u32) << 16;
-        data[v + 8..v + 12].copy_from_slice(&ms.to_le_bytes());
-        data[v + 12..v + 16].copy_from_slice(&ls.to_le_bytes());
+        if include_version_info {
+            let v = (rsrc_ptr as usize) + 64;
+            data[v..v + 4].copy_from_slice(&0xFEEF_04BDu32.to_le_bytes());
+            data[v + 4..v + 8].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+            let ms: u32 = ((major as u32) << 16) | (minor as u32);
+            let ls: u32 = (patch as u32) << 16;
+            data[v + 8..v + 12].copy_from_slice(&ms.to_le_bytes());
+            data[v + 12..v + 16].copy_from_slice(&ls.to_le_bytes());
+        }
+        if include_identity {
+            let id_bytes = [encode_utf16le_bytes("ProductName"), encode_utf16le_bytes("GravityBox")].concat();
+            let dst = (rsrc_ptr as usize) + 200;
+            data[dst..dst + id_bytes.len()].copy_from_slice(&id_bytes);
+        }
         data
+    }
+
+    fn build_minimal_pe_with_version(major: u16, minor: u16, patch: u16) -> Vec<u8> {
+        build_minimal_pe_with_version_and_identity(major, minor, patch, true, true)
     }
 
     #[test]
@@ -854,14 +1141,45 @@ mod tests {
         fs::write(&sha_path, format!("{}  {}\n", digest, exe_name)).unwrap();
 
         let verified = verify_cached_installer(&dir, ver, "1.4.0", 512, true).expect("valid installer must pass");
-        assert_eq!(verified, exe_path);
+        assert!(verified.starts_with(dir.join("transactions")), "must verify and return private transaction copy");
+        assert_ne!(verified, exe_path);
 
         // Downgrade / same version rejected
         assert!(verify_cached_installer(&dir, ver, "1.5.0", 512, true).is_err());
 
+        // Mismatched authoritative expected_sha256 rejected (even if sidecar matches file)
+        assert!(
+            verify_cached_installer_with_expected(&dir, ver, "1.4.0", 512, true, Some(&"f".repeat(64)))
+                .is_err()
+        );
+        assert!(
+            verify_cached_installer_with_expected(&dir, ver, "1.4.0", 512, true, Some(&digest))
+                .is_ok()
+        );
+
         // Tampered hash rejected
         fs::write(&sha_path, format!("{}  {}\n", "0".repeat(64), exe_name)).unwrap();
         assert!(verify_cached_installer(&dir, ver, "1.4.0", 512, true).is_err());
+
+        // B05-02: Missing VS_FIXEDFILEINFO must fail when require_pe = true
+        let no_ver_pe = build_minimal_pe_with_version_and_identity(1, 5, 0, false, true);
+        fs::write(&exe_path, &no_ver_pe).unwrap();
+        let (no_ver_digest, _) = compute_file_sha256(&exe_path).unwrap();
+        fs::write(&sha_path, format!("{}  {}\n", no_ver_digest, exe_name)).unwrap();
+        assert!(
+            verify_cached_installer_with_expected(&dir, ver, "1.4.0", 512, true, Some(&no_ver_digest))
+                .is_err()
+        );
+
+        // B05-02: Missing GravityBox ProductName identity must fail when require_pe = true
+        let no_id_pe = build_minimal_pe_with_version_and_identity(1, 5, 0, true, false);
+        fs::write(&exe_path, &no_id_pe).unwrap();
+        let (no_id_digest, _) = compute_file_sha256(&exe_path).unwrap();
+        fs::write(&sha_path, format!("{}  {}\n", no_id_digest, exe_name)).unwrap();
+        assert!(
+            verify_cached_installer_with_expected(&dir, ver, "1.4.0", 512, true, Some(&no_id_digest))
+                .is_err()
+        );
 
         // Mismatched PE version rejected
         let wrong_pe = build_minimal_pe_with_version(1, 4, 9);
@@ -878,8 +1196,15 @@ mod tests {
         let root = temp_test_dir("reconcile");
         let state = root.join("state");
         let cache = root.join("cache");
+        let install_dir = root.join("app");
+        let backup_dir = install_dir.join(".gb-upgrade-backup");
         fs::create_dir_all(&state).unwrap();
         fs::create_dir_all(&cache).unwrap();
+        fs::create_dir_all(install_dir.join("resources").join("core").join("dist")).unwrap();
+        fs::create_dir_all(&backup_dir).unwrap();
+        fs::write(install_dir.join("GravityBox.exe"), b"exe").unwrap();
+        fs::write(install_dir.join("resources").join("core").join("dist").join("main.js"), b"//").unwrap();
+        fs::write(backup_dir.join("GravityBox.exe"), b"old-exe").unwrap();
 
         // Obsolete 1.4.0 cached installer should be cleaned; future 1.5.0 preserved
         let old_exe = cache.join(installer_file_name("1.4.0"));
@@ -887,7 +1212,23 @@ mod tests {
         fs::write(&old_exe, b"old").unwrap();
         fs::write(&new_exe, b"new").unwrap();
 
+        // B05-06: staged_relaunch keeps backup & pending receipts until backend handshake commits
+        write_pending_receipt(&state, "1.4.0", "1.5.0", &install_dir.to_string_lossy()).unwrap();
+        fs::write(
+            state.join("update-last-result.json"),
+            r#"{"status":"staged_relaunch","targetVersion":"1.5.0"}"#,
+        )
+        .unwrap();
+        assert!(reconcile_post_update(&state, &cache, "1.5.0").is_none());
+        assert!(backup_dir.exists(), "backup must stay intact before backend handshake");
+        let committed = commit_post_update_after_backend_ready(&state, &cache, "1.5.0")
+            .expect("commit after backend ready should return succeeded notice");
+        assert_eq!(committed.status, "succeeded");
+        assert!(!backup_dir.exists(), "backup should be removed after backend ready commit");
+        assert!(!new_exe.exists(), "installed 1.5.0 cache should be cleaned after commit");
+
         // Rolled back result notice
+        fs::write(&new_exe, b"new").unwrap();
         fs::write(
             state.join("update-last-result.json"),
             r#"{"status":"rolled_back","targetVersion":"1.5.0"}"#,
@@ -899,8 +1240,8 @@ mod tests {
         assert!(!old_exe.exists(), "obsolete <= current installer must be removed");
         assert!(new_exe.exists(), "newer installer must remain cached for retry");
 
-        // Success reconciliation once running 1.5.0
-        write_pending_receipt(&state, "1.4.0", "1.5.0", r"C:\App").unwrap();
+        // Success reconciliation once running 1.5.0 with direct pending receipt
+        write_pending_receipt(&state, "1.4.0", "1.5.0", &install_dir.to_string_lossy()).unwrap();
         let ok_notice = reconcile_post_update(&state, &cache, "1.5.0").expect("should report success");
         assert_eq!(ok_notice.status, "succeeded");
         assert_eq!(ok_notice.version, "1.5.0");

@@ -23,7 +23,7 @@ import {
   extractFileName,
   looksLikeEmail,
 } from '../lib/posterExport';
-import { backendRequest } from '../lib/tauri';
+import { backendRequest, isBackendRequestError } from '../lib/tauri';
 import type {
   AnnualReportPayload,
   AnnualReportReply,
@@ -312,9 +312,23 @@ export function AnnualReportGallery({
     return Number(selectedYear);
   }, [selectedYear]);
 
+  const [reloadNonce, setReloadNonce] = useState(0);
   const scopeBaseSignature = `${selectedYear}|${accountId}|${environmentId}`;
   const scopeSignature = `${scopeBaseSignature}|${posterLocale}`;
   const expectedPreviewKey = `${scopeSignature}|9:16|${hideEquivalentCost ? 'nocost' : 'cost'}|${posterTheme}|${appliedNickname.trim()}|${report?.snapshot_id ?? ''}`;
+
+  const handleSnapshotExpired = useCallback(() => {
+    setReport((prev) => (prev ? { ...prev, snapshot_id: undefined } : prev));
+    setReloadNonce((n) => n + 1);
+    showFloatingToast(t('insights.ui.export.snapshot_expired_refreshing'), true, 4200);
+  }, [showFloatingToast, t]);
+
+  const isSnapshotExpiredFailure = (err: unknown, reply?: { errorCode?: string; error?: string } | null): boolean => {
+    if (isBackendRequestError(err) && err.errorCode === 'snapshot_expired') return true;
+    if (reply?.errorCode === 'snapshot_expired') return true;
+    const msg = err instanceof Error ? err.message : reply?.error || '';
+    return msg.includes('SNAPSHOT_EXPIRED');
+  };
 
   // Step 1: Fetch annual report metadata & slides (D7: re-fetch on posterLocale change while preserving slideIdx!)
   useEffect(() => {
@@ -364,7 +378,7 @@ export function AnnualReportGallery({
         }
       }
     })();
-  }, [active, yearPayload, accountId, environmentId, posterLocale, scopeBaseSignature, scopeSignature, showFloatingToast]);
+  }, [active, yearPayload, accountId, environmentId, posterLocale, scopeBaseSignature, scopeSignature, reloadNonce, showFloatingToast]);
 
   const slides: AnnualReportSlide[] = useMemo(
     () => (Array.isArray(report?.slides) ? report.slides : []),
@@ -486,6 +500,10 @@ export function AnnualReportGallery({
           ...(committedSnapshotId ? { snapshotId: committedSnapshotId } : {}),
         });
         if (!reply?.ok || !reply.svg) {
+          if (isSnapshotExpiredFailure(null, reply)) {
+            handleSnapshotExpired();
+            return;
+          }
           showFloatingToast(reply?.error || t('annual_report.ui.copy_failed'), true, 3200);
           return;
         }
@@ -498,7 +516,11 @@ export function AnnualReportGallery({
       await copyPosterPngToClipboard(page.svg, page.width, page.height, locale);
       showFloatingToast(t('annual_report.ui.copied_image'));
     } catch (err) {
-      showFloatingToast(err instanceof Error ? err.message : String(err), true, 3200);
+      if (isSnapshotExpiredFailure(err)) {
+        handleSnapshotExpired();
+      } else {
+        showFloatingToast(err instanceof Error ? err.message : String(err), true, 3200);
+      }
     } finally {
       setExporting(null);
     }
@@ -543,6 +565,7 @@ export function AnnualReportGallery({
     const hitPctRaw = Number(totals.overall_cache_hit_pct ?? 0);
     const savedUsd = Number(totals.total_cache_saved_usd ?? 0);
     const pricingCoverage = String(totals.pricing_coverage ?? '');
+    const pricedTokenPct = Number(totals.priced_token_pct ?? 0);
     const modelBond = (raw.model_bond ?? {}) as Record<string, unknown>;
     const topModel = String(modelBond.top_model_display_name ?? modelBond.top_model ?? '').trim();
     const profile = (raw.profile ?? {}) as Record<string, unknown>;
@@ -562,7 +585,16 @@ export function AnnualReportGallery({
       savedUsd >= 100
         ? `$${Math.round(savedUsd).toLocaleString('en-US')}`
         : `$${savedUsd.toFixed(2)}`;
-    const hasSaved = !hideEquivalentCost && pricingCoverage !== 'unpriced' && pricingCoverage !== 'empty' && savedUsd > 0;
+    const isPartialPricing = pricingCoverage === 'partial';
+    const hasSaved =
+      !hideEquivalentCost &&
+      pricingCoverage !== 'unpriced' &&
+      pricingCoverage !== 'empty' &&
+      savedUsd > 0 &&
+      (!isPartialPricing || pricedTokenPct > 0);
+    const pctStr = Math.abs(pricedTokenPct - Math.round(pricedTokenPct)) < 0.05
+      ? `${Math.round(pricedTokenPct)}%`
+      : `${pricedTokenPct.toFixed(1)}%`;
     const hitStr = Math.abs(hitPctRaw - Math.round(hitPctRaw)) < 0.05
       ? `${Math.round(hitPctRaw)}%`
       : `${hitPctRaw.toFixed(1)}%`;
@@ -576,9 +608,14 @@ export function AnnualReportGallery({
           : yearNum
             ? `${activeDays} active days with Antigravity in ${yearNum}`
             : `${activeDays} active days with Antigravity (${period})`;
+      const savingPart = hasSaved
+        ? isPartialPricing
+          ? `${savedStr} saved on priced subset (${pctStr} priced) via prompt caching`
+          : `${savedStr} saved via prompt caching`
+        : `${hitStr} prompt cache hit rate`;
       const parts = [
         `${tokenStr} tokens in motion`,
-        hasSaved ? `${savedStr} saved via prompt caching` : `${hitStr} prompt cache hit rate`,
+        savingPart,
         ...(topModel ? [`led by ${topModel}`] : []),
       ];
       const personaPart = !archetype
@@ -597,9 +634,14 @@ export function AnnualReportGallery({
           : yearNum
             ? `${yearNum}年和 Antigravity 并肩编码 ${activeDays} 天`
             : `${period}和 Antigravity 并肩编码 ${activeDays} 天`;
+      const savingPartZh = hasSaved
+        ? isPartialPricing
+          ? `已计价部分（覆盖 ${pctStr}）缓存省下 ${savedStr}`
+          : `上下文缓存省下 ${savedStr}`
+        : `缓存综合命中率 ${hitStr}`;
       const partsZh = [
         `${tokenStr} 算力流转`,
-        hasSaved ? `上下文缓存省下 ${savedStr}` : `缓存综合命中率 ${hitStr}`,
+        savingPartZh,
         ...(topModel ? [`主力引擎 ${topModel}`] : []),
       ];
       const personaZh = !archetype
@@ -712,6 +754,10 @@ export function AnnualReportGallery({
           ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
         });
         if (!reply?.ok) {
+          if (isSnapshotExpiredFailure(null, reply)) {
+            handleSnapshotExpired();
+            return;
+          }
           showFloatingToast(reply?.error || t('usage_log.export.failed', { error: 'SVG failed' }), true, 3200);
           return;
         }
@@ -778,6 +824,10 @@ export function AnnualReportGallery({
       }
       const reply = await backendRequest<PosterSvgReply>(payload);
       if (!reply?.ok || !reply.svg) {
+        if (isSnapshotExpiredFailure(null, reply)) {
+          handleSnapshotExpired();
+          return;
+        }
         showFloatingToast(reply?.error || t('usage_log.export.failed', { error: 'SVG failed' }), true, 3200);
         return;
       }
@@ -799,11 +849,15 @@ export function AnnualReportGallery({
         showFloatingToast(t('insights.ui.export.saved', { file: res.fileName || extractFileName(res.path, 'annual.png') }));
       }
     } catch (err) {
-      showFloatingToast(
-        t('usage_log.export.failed', { error: err instanceof Error ? err.message : String(err) }),
-        true,
-        3200,
-      );
+      if (isSnapshotExpiredFailure(err)) {
+        handleSnapshotExpired();
+      } else {
+        showFloatingToast(
+          t('usage_log.export.failed', { error: err instanceof Error ? err.message : String(err) }),
+          true,
+          3200,
+        );
+      }
     } finally {
       setExporting(null);
       setExportProgress('');
@@ -1261,6 +1315,24 @@ export function AnnualReportGallery({
       )}
 
       {/* Full-Height Poster Gallery Stage (Zero Footer!) */}
+      {hasData && report?.data_availability === 'historical_only' && (
+        <div
+          data-testid="annual-historical-only-notice"
+          style={{
+            margin: '0 14px 8px',
+            padding: '5px 10px',
+            borderRadius: 8,
+            fontSize: 11,
+            color: 'var(--warning)',
+            background: 'var(--warning-soft)',
+            border: '0.5px solid var(--warning-border)',
+            textAlign: 'center',
+            flexShrink: 0,
+          }}
+        >
+          {t('annual_report.ui.historical_only_notice')}
+        </div>
+      )}
       <div
         style={{
           flex: 1,
@@ -1291,10 +1363,14 @@ export function AnnualReportGallery({
               <Sparkles size={18} />
             </span>
             <div style={{ fontSize: 15.5, fontWeight: 700, color: 'var(--text)' }}>
-              {t('annual_report.ui.empty_title')}
+              {report?.data_availability === 'unavailable'
+                ? t('annual_report.empty.unavailable_title')
+                : t('annual_report.ui.empty_title')}
             </div>
             <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-              {t('annual_report.ui.empty_body')}
+              {report?.data_availability === 'unavailable'
+                ? t('annual_report.empty.unavailable_body')
+                : t('annual_report.ui.empty_body')}
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 4 }}>
               {alternativeYears.slice(0, 2).map((yr) => (

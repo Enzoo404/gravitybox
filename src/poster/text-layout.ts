@@ -1,5 +1,6 @@
 import { translate } from '../i18n.js';
 import type { AnnualReport } from '../annual-report.js';
+import { getTrustedPublicModelDisplayName, isTrustedPublicDisplayValue } from '../model-catalog.js';
 import { containsUnsafePublicPii } from '../usage-insights.js';
 
 export function escapeXml(raw: unknown): string {
@@ -26,6 +27,21 @@ export function sanitizePosterPublicLabel(raw: unknown, fallback = 'Custom Model
   const s = String(raw ?? '').trim();
   if (!s || containsUnsafePublicPii(s)) return fallback;
   return s;
+}
+
+const ANONYMOUS_CUSTOM_MODEL_RE = /^(?:Custom Model(?:\s+\d+)?|AI)$/;
+
+/**
+ * 海报模型标签安全兜底：仅允许受信任公开目录展示名或匿名占位（Custom Model / AI）通过，
+ * 拦截任意私有模型 ID 或自定义显示名直接落盘至 SVG。
+ */
+export function sanitizePosterPublicModelLabel(raw: unknown, fallback = 'Custom Model'): string {
+  const s = String(raw ?? '').trim();
+  if (!s || containsUnsafePublicPii(s)) return fallback;
+  if (ANONYMOUS_CUSTOM_MODEL_RE.test(s) || isTrustedPublicDisplayValue(s)) return s;
+  const trusted = getTrustedPublicModelDisplayName(s);
+  if (trusted && !containsUnsafePublicPii(trusted)) return trusted;
+  return fallback;
 }
 
 /**

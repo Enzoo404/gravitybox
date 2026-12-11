@@ -625,6 +625,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     private var slides: [[String: Any]] = []
     private var previewPageSvgs: [String] = []
     private var hasData = true
+    private var dataAvailability: String = "complete"
     private(set) var isLoadingPreview = false
     private var currentSlideIndex = 0
     private var selectedYearToken: String
@@ -758,14 +759,9 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             scopePillLabel.trailingAnchor.constraint(equalTo: scopePillView.trailingAnchor, constant: -7),
             scopePillLabel.topAnchor.constraint(equalTo: scopePillView.topAnchor, constant: 2.5),
             scopePillLabel.bottomAnchor.constraint(equalTo: scopePillView.bottomAnchor, constant: -2.5),
-            scopePillView.widthAnchor.constraint(lessThanOrEqualToConstant: 96)
+            scopePillView.widthAnchor.constraint(lessThanOrEqualToConstant: 210)
         ])
-        if let scopeLabel, !scopeLabel.isEmpty, (accountId != "all" || environmentId != "all") {
-            scopePillLabel.stringValue = scopeLabel
-            scopePillView.isHidden = false
-        } else {
-            scopePillView.isHidden = true
-        }
+        refreshScopePill()
 
         let edBtn = DesignButton(title: "", target: self, action: #selector(toggleStylePopover))
         edBtn.bezelStyle = .rounded
@@ -1359,6 +1355,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                         self.rebuildYearPopup()
                     }
                     let reportHasData = (rep["has_data"] as? Bool) ?? !self.slides.isEmpty
+                    self.dataAvailability = (rep["data_availability"] as? String) ?? "complete"
                     self.hasData = reportHasData && !self.slides.isEmpty
                     self.applyDataAvailabilityState()
 
@@ -1379,6 +1376,25 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         }
     }
 
+    private func refreshScopePill() {
+        var parts: [String] = []
+        if let scopeLabel = initialScopeLabel, !scopeLabel.isEmpty, (accountId != "all" || environmentId != "all") {
+            parts.append(scopeLabel)
+        }
+        if hasData && dataAvailability == "historical_only" {
+            parts.append(L10n.t("annual_report.ui.historical_only_notice", fallback: "实时扫描暂不可用，当前仅展示已持久化历史账本。"))
+            scopePillView.toolTip = L10n.t("annual_report.ui.historical_only_notice", fallback: "实时扫描暂不可用，当前仅展示已持久化历史账本。")
+        } else {
+            scopePillView.toolTip = nil
+        }
+        if parts.isEmpty {
+            scopePillView.isHidden = true
+        } else {
+            scopePillLabel.stringValue = parts.joined(separator: " · ")
+            scopePillView.isHidden = false
+        }
+    }
+
     private func applyDataAvailabilityState() {
         posterStage.isHidden = !hasData
         leftTapZone.isHidden = !hasData
@@ -1386,6 +1402,16 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         progressContainer.isHidden = !hasData
         emptyStateHost.isHidden = hasData
         shareButton.isEnabled = hasData && !exporting
+        if !hasData {
+            if dataAvailability == "unavailable" {
+                emptyTitleLabel.stringValue = L10n.t("annual_report.empty.unavailable_title", fallback: "实时用量扫描暂不可用")
+                emptyBodyLabel.stringValue = L10n.t("annual_report.empty.unavailable_body", fallback: "本次未能完成实时扫描，且当前筛选范围暂无可用历史账本，请稍后重试。")
+            } else {
+                emptyTitleLabel.stringValue = L10n.t("annual_report.ui.empty_title", fallback: "所选周期暂无本地记录")
+                emptyBodyLabel.stringValue = L10n.t("annual_report.ui.empty_body", fallback: "当前筛选范围内尚无 Antigravity 用量记录，可切换其他有数据的年份或查看全部历史。")
+            }
+        }
+        refreshScopePill()
         updateEdgeArrowVisibility()
     }
 
@@ -1421,6 +1447,12 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             DispatchQueue.main.async {
                 guard let self, reqSeq == self.previewRequestSeq else { return }
                 self.setLoadingOverlayVisible(false)
+                if case .failure(let err) = result,
+                   (err as? BackendFailure)?.errorCode == "snapshot_expired" {
+                    self.reportSnapshotId = nil
+                    self.fetchAnnualReport(preserveSlideIndex: true)
+                    return
+                }
                 if case .success(let value) = result {
                     var svgs: [String] = []
                     if let rawStrings = value["pages"] as? [String] {
@@ -1507,6 +1539,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         let hitPct = (totals?["overall_cache_hit_pct"] as? NSNumber)?.doubleValue ?? 0
         let savedUsd = (totals?["total_cache_saved_usd"] as? NSNumber)?.doubleValue ?? 0
         let pricingCoverage = (totals?["pricing_coverage"] as? String) ?? ""
+        let pricedTokenPct = (totals?["priced_token_pct"] as? NSNumber)?.doubleValue ?? 0
         let modelBond = report?["model_bond"] as? [String: Any]
         let topModel = ((modelBond?["top_model_display_name"] as? String) ?? (modelBond?["top_model"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let profile = report?["profile"] as? [String: Any]
@@ -1530,7 +1563,15 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         } else {
             savedStr = String(format: "$%.2f", savedUsd)
         }
-        let hasSaved = !isHideEquivalentCostEnabled() && pricingCoverage != "unpriced" && pricingCoverage != "empty" && savedUsd > 0
+        let isPartialPricing = pricingCoverage == "partial"
+        let hasSaved = !isHideEquivalentCostEnabled()
+            && pricingCoverage != "unpriced"
+            && pricingCoverage != "empty"
+            && savedUsd > 0
+            && (!isPartialPricing || pricedTokenPct > 0)
+        let pctStr = abs(pricedTokenPct - pricedTokenPct.rounded()) < 0.05
+            ? String(format: "%.0f%%", pricedTokenPct)
+            : String(format: "%.1f%%", pricedTokenPct)
         let hitStr = abs(hitPct - hitPct.rounded()) < 0.05
             ? String(format: "%.0f%%", hitPct)
             : String(format: "%.1f%%", hitPct)
@@ -1547,7 +1588,15 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                 lead = "\(activeDays) active days with Antigravity (\(period))"
             }
             var parts: [String] = ["\(tokenStr) tokens in motion"]
-            parts.append(hasSaved ? "\(savedStr) saved via prompt caching" : "\(hitStr) prompt cache hit rate")
+            if hasSaved {
+                if isPartialPricing {
+                    parts.append("\(savedStr) saved on priced subset (\(pctStr) priced) via prompt caching")
+                } else {
+                    parts.append("\(savedStr) saved via prompt caching")
+                }
+            } else {
+                parts.append("\(hitStr) prompt cache hit rate")
+            }
             if !topModel.isEmpty { parts.append("led by \(topModel)") }
             let personaPart: String
             if archetype.isEmpty {
@@ -1573,7 +1622,15 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             leadZh = "\(period)和 Antigravity 并肩编码 \(activeDays) 天"
         }
         var partsZh: [String] = ["\(tokenStr) 算力流转"]
-        partsZh.append(hasSaved ? "上下文缓存省下 \(savedStr)" : "缓存综合命中率 \(hitStr)")
+        if hasSaved {
+            if isPartialPricing {
+                partsZh.append("已计价部分（覆盖 \(pctStr)）缓存省下 \(savedStr)")
+            } else {
+                partsZh.append("上下文缓存省下 \(savedStr)")
+            }
+        } else {
+            partsZh.append("缓存综合命中率 \(hitStr)")
+        }
         if !topModel.isEmpty { partsZh.append("主力引擎 \(topModel)") }
         let personaZh: String
         if archetype.isEmpty {
@@ -1683,7 +1740,16 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                         guard let self else { return }
                         switch result {
                         case .failure(let err):
-                            self.finishExport(error: err.localizedDescription)
+                            if (err as? BackendFailure)?.errorCode == "snapshot_expired" {
+                                self.reportSnapshotId = nil
+                                self.finishExport(error: L10n.t(
+                                    "insights.ui.export.snapshot_expired_refreshing",
+                                    fallback: "当前预览快照已失效，已自动刷新最新数据，请确认后再次导出"
+                                ))
+                                self.fetchAnnualReport(preserveSlideIndex: true)
+                            } else {
+                                self.finishExport(error: err.localizedDescription)
+                            }
                         case .success(let value):
                             let w = CGFloat((value["width"] as? NSNumber)?.doubleValue ?? 1080)
                             let h = CGFloat((value["height"] as? NSNumber)?.doubleValue ?? 1920)
@@ -1776,7 +1842,16 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                 guard let self else { return }
                 switch result {
                 case .failure(let err):
-                    self.finishExport(error: err.localizedDescription)
+                    if (err as? BackendFailure)?.errorCode == "snapshot_expired" {
+                        self.reportSnapshotId = nil
+                        self.finishExport(error: L10n.t(
+                            "insights.ui.export.snapshot_expired_refreshing",
+                            fallback: "当前预览快照已失效，已自动刷新最新数据，请确认后再次导出"
+                        ))
+                        self.fetchAnnualReport(preserveSlideIndex: true)
+                    } else {
+                        self.finishExport(error: err.localizedDescription)
+                    }
                 case .success(let value):
                     let w = CGFloat((value["width"] as? NSNumber)?.doubleValue ?? 1080)
                     let h = CGFloat((value["height"] as? NSNumber)?.doubleValue ?? 1920)
@@ -1784,7 +1859,16 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                     let handleRendered: (Result<Data, Error>) -> Void = { r in
                         switch r {
                         case .failure(let err):
-                            self.finishExport(error: err.localizedDescription)
+                            if (err as? BackendFailure)?.errorCode == "snapshot_expired" {
+                                self.reportSnapshotId = nil
+                                self.finishExport(error: L10n.t(
+                                    "insights.ui.export.snapshot_expired_refreshing",
+                                    fallback: "当前预览快照已失效，已自动刷新最新数据，请确认后再次导出"
+                                ))
+                                self.fetchAnnualReport(preserveSlideIndex: true)
+                            } else {
+                                self.finishExport(error: err.localizedDescription)
+                            }
                         case .success(let data):
                             if toClipboard {
                                 if PosterExportRenderer.copyPngDataToPasteboard(data) {

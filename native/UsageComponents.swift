@@ -490,8 +490,11 @@ enum UsageFilterSupport {
                 ?? (env["hostLabel"] as? String)
                 ?? (env["label"] as? String)
                 ?? id).trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanHost = SshEnvironmentResolver.cleanHostLabel(rawHost)
-            let hostLabel = cleanHost.isEmpty ? id : cleanHost
+            let hostLabel = SshEnvironmentResolver.displayHostLabel(
+                rawHost,
+                environmentId: id,
+                masked: AccountIdentity.isPrivacyMaskEnabled
+            )
             let rawState = (env["lifecycleState"] as? String) ?? (env["state"] as? String)
             let state: SshHostState
             if let rawState, !rawState.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -512,10 +515,14 @@ enum UsageFilterSupport {
 
         let currentScope = EnvironmentScope(rawEnvironmentId: selectedEnvironmentId)
         if case .remote(let remoteEnvId) = currentScope, !seenIds.contains(currentScope.rawEnvironmentId) {
-            let fallbackHost = SshEnvironmentResolver.cleanHostLabel(remoteEnvId)
+            let fallbackHost = SshEnvironmentResolver.displayHostLabel(
+                remoteEnvId,
+                environmentId: remoteEnvId,
+                masked: AccountIdentity.isPrivacyMaskEnabled
+            )
             baseItems.append(EnvironmentContextPill.Item(
                 scope: currentScope,
-                hostLabel: fallbackHost.isEmpty ? remoteEnvId : fallbackHost,
+                hostLabel: fallbackHost,
                 state: .historicalOnly,
                 windowCount: 0
             ))

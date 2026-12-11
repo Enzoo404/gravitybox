@@ -13,6 +13,7 @@ import {
 export interface HudCoordinatorDeps {
   geminiDir?: string;
   stateDir?: string;
+  privacyMaskAccounts?: boolean;
   getEndpoint: () => Endpoint | undefined;
   getFixture: () => { port: number; origin: string } | undefined;
   getEffectiveHudLocale: () => string;
@@ -36,6 +37,7 @@ export class HudCoordinator {
     this.hudBridge = new CdpHudBridge({
       geminiDir: deps.geminiDir || process.env.GRAVITYBOX_GEMINI_DIR || process.env.GEMINI_DIR,
       stateDir: deps.stateDir,
+      privacyMaskAccounts: deps.privacyMaskAccounts === true,
     });
   }
 
@@ -103,6 +105,10 @@ export class HudCoordinator {
 
   public async refreshAllForLocaleChange(): Promise<void> {
     await this.hudBridge.refreshAllForLocaleChange();
+  }
+
+  public async setPrivacyMaskAccounts(masked: boolean): Promise<void> {
+    await this.hudBridge.setPrivacyMaskAccounts(masked);
   }
 
   public async refreshAllForPricingChange(): Promise<void> {

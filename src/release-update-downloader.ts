@@ -36,6 +36,7 @@ export interface ReleaseUpdateDownloadStatus {
   percent: number | null;
   silent: boolean;
   cached: boolean;
+  expectedSha256: string | null;
   error: string | null;
   errorCode: string | null;
 }
@@ -237,6 +238,7 @@ export class ReleaseUpdateDownloader {
     percent: null,
     silent: false,
     cached: false,
+    expectedSha256: null,
     error: null,
     errorCode: null,
   };
@@ -281,6 +283,7 @@ export class ReleaseUpdateDownloader {
         ...this.status,
         phase: 'cancelled',
         silent: false,
+        expectedSha256: null,
         error: null,
         errorCode: null,
       };
@@ -357,6 +360,7 @@ export class ReleaseUpdateDownloader {
       percent: null,
       silent,
       cached: false,
+      expectedSha256: null,
       error: null,
       errorCode: null,
     };
@@ -471,6 +475,7 @@ export class ReleaseUpdateDownloader {
             totalBytes: cached.size,
             percent: 100,
             cached: true,
+            expectedSha256: expectedSha,
             error: null,
             errorCode: null,
           };
@@ -557,6 +562,7 @@ export class ReleaseUpdateDownloader {
         totalBytes: dlResult.bytesWritten,
         percent: 100,
         cached: false,
+        expectedSha256: expectedSha,
         error: null,
         errorCode: null,
       };
@@ -569,6 +575,7 @@ export class ReleaseUpdateDownloader {
             ...this.status,
             phase: 'cancelled',
             silent: false,
+            expectedSha256: null,
             error: null,
             errorCode: null,
           };
@@ -583,6 +590,7 @@ export class ReleaseUpdateDownloader {
         ...this.status,
         phase: 'failed',
         silent: false,
+        expectedSha256: null,
         error: sanitizeErrorMessage(error),
         errorCode: errCode,
       };

@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createConnection } from 'node:net';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { createConnection, createServer } from 'node:net';
+import { mkdtemp, mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveClientIpcTarget } from '../dist/platform/index.js';
+import { sanitizeErrorMessage } from '../dist/ipc/utils.js';
 import { stopBackendChild } from './test-ipc.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -45,6 +46,58 @@ async function exchange(directory, chunks, { timeout = 5000 } = {}) {
   });
 }
 
+/** B07-07: Waits until the server closes the connection so delayed duplicate replies cannot hide behind early socket destruction. */
+async function exchangeUntilClose(endpointOrDir, chunks, { timeout = 5000, rawEndpoint = false } = {}) {
+  let endpoint = endpointOrDir;
+  let wireChunks = chunks;
+  if (!rawEndpoint) {
+    const target = await resolveClientIpcTarget(endpointOrDir);
+    if (!target) throw new Error('IPC 端点未就绪');
+    endpoint = target.endpoint;
+    if (target.authToken && chunks.every(c => typeof c === 'string')) {
+      const joined = chunks.join('');
+      if (joined.endsWith('\n')) {
+        try {
+          const parsed = JSON.parse(joined.slice(0, -1));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.authToken === undefined) {
+            const withAuth = JSON.stringify({ ...parsed, authToken: target.authToken }) + '\n';
+            wireChunks = chunks.length > 1 ? [withAuth.slice(0, 9), withAuth.slice(9)] : [withAuth];
+          }
+        } catch {}
+      }
+    }
+  }
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(endpoint);
+    let value = '';
+    let settled = false;
+    const done = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) {
+        socket.destroy();
+        reject(error);
+      } else {
+        resolve(value);
+      }
+    };
+    const timer = setTimeout(() => done(new Error('IPC EOF 超时')), timeout);
+    socket.on('connect', async () => {
+      for (const chunk of wireChunks) {
+        socket.write(chunk);
+        await sleep(60);
+      }
+    });
+    socket.on('data', chunk => {
+      value += chunk.toString('utf8');
+    });
+    socket.on('end', () => done());
+    socket.on('close', () => done());
+    socket.on('error', done);
+  });
+}
+
 async function startBackend() {
   const directory = await mkdtemp(join(tmpdir(), 'gb-ipc-hard-'));
   await mkdir(join(directory, '词典'));
@@ -79,17 +132,41 @@ async function waitForStatus(directory) {
   throw new Error('后台未在时限内启动');
 }
 
-test('IPC：半包分片仍只产生一条回复，且不重复应答', async () => {
+test('IPC：半包分片等待服务端正常结束后仍严格只有一条回复（B07-07 含双回包对照）', async (t) => {
   const backend = await startBackend();
   try {
     await waitForStatus(backend.directory);
     const payload = JSON.stringify({ command: 'status', includeTasks: false }) + '\n';
-    const raw = await exchange(backend.directory, [payload.slice(0, 9), payload.slice(9)]);
-    const line = raw.split('\n')[0];
-    assert.equal(JSON.parse(line).ok, true);
-    // 一条请求只允许一条回复：分片不应造成两次应答。
-    assert.equal(raw.split('\n').filter(Boolean).length, 1);
-  } finally { backend.child.kill(); }
+    const raw = await exchangeUntilClose(backend.directory, [payload.slice(0, 9), payload.slice(9)]);
+    const lines = raw.split('\n').filter(Boolean);
+    assert.equal(lines.length, 1, `一条分片请求只允许一条回复，实收 ${lines.length} 条`);
+    assert.equal(JSON.parse(lines[0]).ok, true);
+  } finally {
+    await backend.cleanup();
+  }
+
+  // 对照验证：若服务端在第二帧延迟再发一行，exchangeUntilClose 必须真实检出 2 行
+  const tmpSockDir = await mkdtemp(join(tmpdir(), 'gb-ipc-dup-'));
+  t.after(() => rm(tmpSockDir, { recursive: true, force: true }));
+  const dupEndpoint = process.platform === 'win32'
+    ? `\\\\.\\pipe\\gb-dup-test-${process.pid}-${Date.now()}`
+    : join(tmpSockDir, 'dup.sock');
+  const dupServer = createServer(sock => {
+    sock.once('data', () => {
+      sock.write('{"ok":true,"seq":1}\n');
+      setTimeout(() => {
+        sock.write('{"ok":true,"seq":2}\n');
+        sock.end();
+      }, 40);
+    });
+  });
+  await new Promise((resolve, reject) => {
+    dupServer.once('error', reject);
+    dupServer.listen(dupEndpoint, resolve);
+  });
+  t.after(() => new Promise(resolve => dupServer.close(() => resolve())));
+  const dupRaw = await exchangeUntilClose(dupEndpoint, ['{"command":"ping"}\n'], { rawEndpoint: true });
+  assert.equal(dupRaw.split('\n').filter(Boolean).length, 2, '对照读取器必须能捕获延迟发出的第二条回复');
 });
 
 test('IPC：超过 4MB 的请求收到明确拒绝而不是静默断连', async () => {
@@ -148,22 +225,102 @@ test('IPC v2：只读命令 dashboard_summary 支持立即应答且异常信息�
     assert.equal(rep.id, 'dash-01');
     assert.ok(rep.dictionary);
 
-    // 测试错误脱敏：请求未知命令或非法参数时，返回信息不得包含敏感物理路径
+    // 测试错误脱敏：不仅校验非法 ID 被拒，更校验确实携带物理路径/凭据的异常经过脱敏函数与 IPC 回包彻底擦除（B07-09）
     const badRaw = await exchange(backend.directory, [JSON.stringify({ command: 'account_upsert', data: { id: '/Users/private/bad' } }) + '\n']);
     const badRep = JSON.parse(badRaw.split('\n')[0]);
     assert.equal(badRep.ok, false);
     assert.ok(!badRep.error.includes('/Users/private'), '异常文案中不得泄漏系统物理路径');
-  } finally { backend.child.kill(); }
+
+    const rawSensitiveErr = new Error(
+      'ENOENT: open /Users/demo/Library/Application Support/secret.json and C:\\Users\\demo\\AppData\\token.json failed for alice@example.invalid Authorization: Bearer ya29.synthetic-secret-token',
+    );
+    const sanitized = sanitizeErrorMessage(rawSensitiveErr);
+    assert.ok(sanitized.length > 0 && sanitized.includes('ENOENT'), '脱敏后仍应保留可诊断的错误类别');
+    assert.ok(!sanitized.includes('/Users/demo'), 'sanitizeErrorMessage 必须擦除 POSIX 用户目录路径');
+    assert.ok(!sanitized.includes('C:\\Users\\demo'), 'sanitizeErrorMessage 必须擦除 Windows 用户目录路径');
+    assert.ok(!sanitized.includes('ya29.synthetic-secret-token'), 'sanitizeErrorMessage 必须擦除 Bearer Token');
+
+    // 通过真实文件系统异常（ENOTDIR，Node 错误原文明确含输入路径）验证 IPC catch 链路的端到端脱敏
+    const exportFailRaw = await exchange(backend.directory, [
+      JSON.stringify({
+        command: 'account_export_backup',
+        confirmed: true,
+        path: join(backend.directory, 'config.json', 'Users', 'demo', 'out.json'),
+      }) + '\n',
+    ]);
+    const exportFailRep = JSON.parse(exportFailRaw.split('\n')[0]);
+    assert.equal(exportFailRep.ok, false);
+    assert.ok(typeof exportFailRep.error === 'string' && exportFailRep.error.length > 0);
+    assert.ok(!exportFailRep.error.includes('/Users/demo'), '真实异常 IPC 回包不得回显私有目录路径');
+    assert.ok(!exportFailRep.error.includes(backend.directory), '真实异常 IPC 回包不得回显后端状态目录绝对路径');
+  } finally { await backend.cleanup(); }
 });
 
-test('幂等键绑定业务账号，传输 requestId 不参与业务指纹', async()=>{
- const backend=await startBackend(); try {
-  await waitForStatus(backend.directory);
-  const payload={command:'account_upsert',data:{email:'idempotent@example.invalid',refreshToken:'synthetic-refresh',accessToken:'synthetic-access',expiresIn:3600},idempotencyKey:'write-once'};
-  const replies=await Promise.all(['one','two'].map(requestId=>exchange(backend.directory,[JSON.stringify({...payload,requestId})+'\n'])));
-  const values=replies.map(JSON.parse); for(const value of values)assert.equal(value.ok,true);
-  assert.equal(values[0].account.id,values[1].account.id);assert.notEqual(values[0].requestId,values[1].requestId);
-  const conflict=JSON.parse(await exchange(backend.directory,[JSON.stringify({...payload,data:{...payload.data,email:'different@example.invalid'}})+'\n']));
-  assert.equal(conflict.ok,false);assert.match(conflict.error,/其他请求/);
- }finally{backend.child.kill();}
+test('幂等键绑定业务账号，传输 requestId 不参与业务指纹，且同键重放底层仅写入一次（B07-06）', async () => {
+  const backend = await startBackend();
+  try {
+    await waitForStatus(backend.directory);
+    const payload = {
+      command: 'account_upsert',
+      data: {
+        email: 'idempotent@example.invalid',
+        refreshToken: 'synthetic-refresh',
+        accessToken: 'synthetic-access',
+        expiresIn: 3600,
+      },
+      idempotencyKey: 'write-once',
+    };
+    const replies = await Promise.all(
+      ['one', 'two'].map(requestId =>
+        exchange(backend.directory, [JSON.stringify({ ...payload, requestId }) + '\n']),
+      ),
+    );
+    const values = replies.map(JSON.parse);
+    for (const value of values) assert.equal(value.ok, true);
+    assert.equal(values[0].account.id, values[1].account.id);
+    assert.notEqual(values[0].requestId, values[1].requestId);
+
+    const accountsDir = join(backend.directory, 'accounts');
+    const accountJsonFiles = (await readdir(accountsDir)).filter(f => f.endsWith('.json') && f !== 'index.json');
+    assert.equal(accountJsonFiles.length, 1);
+    const accountFilePath = join(accountsDir, accountJsonFiles[0]);
+    const statBeforeReplay = await stat(accountFilePath, { bigint: true });
+
+    await sleep(30);
+    const replayReply = JSON.parse(
+      (await exchange(backend.directory, [JSON.stringify({ ...payload, requestId: 'three' }) + '\n'])).split('\n')[0],
+    );
+    assert.equal(replayReply.ok, true);
+    assert.equal(replayReply.requestId, 'three');
+    const statAfterReplay = await stat(accountFilePath, { bigint: true });
+    assert.equal(statAfterReplay.ino, statBeforeReplay.ino, 'B07-06: 同幂等键重放不得再次替换账号文件 inode');
+    assert.equal(statAfterReplay.mtimeNs, statBeforeReplay.mtimeNs, 'B07-06: 同幂等键重放不得改写账号文件 mtime');
+
+    // 对照：不带幂等键的同载荷请求会真实重写账号文件
+    await sleep(30);
+    const nonIdemPayload = { ...payload };
+    delete nonIdemPayload.idempotencyKey;
+    const nonIdemReply = JSON.parse(
+      (await exchange(backend.directory, [JSON.stringify({ ...nonIdemPayload, requestId: 'four' }) + '\n'])).split('\n')[0],
+    );
+    assert.equal(nonIdemReply.ok, true);
+    const statAfterNonIdem = await stat(accountFilePath, { bigint: true });
+    assert.ok(
+      statAfterNonIdem.ino !== statBeforeReplay.ino || statAfterNonIdem.mtimeNs !== statBeforeReplay.mtimeNs,
+      '对照验证：无幂等键写入应真实更新磁盘文件，证明上述断言具备区分能力',
+    );
+
+    const conflict = JSON.parse(
+      await exchange(backend.directory, [
+        JSON.stringify({
+          ...payload,
+          data: { ...payload.data, email: 'different@example.invalid' },
+        }) + '\n',
+      ]),
+    );
+    assert.equal(conflict.ok, false);
+    assert.match(conflict.error, /其他请求/);
+  } finally {
+    await backend.cleanup();
+  }
 });

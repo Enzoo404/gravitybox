@@ -24,7 +24,16 @@ import {
     THINKING_EFFORT_OR_LATEST_SUFFIX_RE,
     type ThinkingEffortLevel,
 } from './model-identity.js';
-import { computeEventOutputTps, formatCustomRangeCacheKey, WeightedSpeedTracker, roundOutputTps } from './usage-speed.js';
+import {
+    computeEventOutputTps,
+    finalizeHourlyTrendBuckets,
+    formatCustomRangeCacheKey,
+    resolveLocalHourBucket,
+    resolveLocalPeriodBounds,
+    roundOutputTps,
+    startOfLocalDayOffset,
+    WeightedSpeedTracker,
+} from './usage-speed.js';
 import { DEFAULT_API_PRICES, computeActivePricingWindowSignature, lookupPricingEntry, resolveContextTierPricing, resolvePricingForTimestamp, matchPricingKeys, calculateEstimatedUsd, priceStatus, type ApiPricing, type ApiPricingEntry } from './pricing.js';
 import { bt, getActiveLocale } from './i18n.js';
 import { cleanHostLabel } from './ssh-context.js';
@@ -396,7 +405,16 @@ interface IndexedLedgerRow {
     accountEmailLower: string;
     localDate: string;
     localHour: string;
+    localHourStartSec: number;
+    localOffsetSuffix: string;
 }
+
+type AggHourlyBucketEntry = {
+    hourStartSec: number;
+    baseHourStr: string;
+    offsetSuffix: string;
+    bucket: HourlyTokenUsage;
+};
 
 interface CachedBaseSummary {
     today: TokenUsagePeriod;
@@ -431,16 +449,19 @@ const aggregateIndexCache = new Map<string, CachedLedgerIndex>();
 function createLocalDatePartsResolver() {
     // 15-minute buckets (900s) align cleanly with every IANA timezone offset and DST shift
     // (including UTC+5:30 Kolkata, UTC+9:30 Darwin, UTC+5:45 Kathmandu, and 30m Lord Howe DST).
-    const quarterCache = new Map<number, { localDate: string; localHour: string }>();
-    return (ts: number): { localDate: string; localHour: string } => {
-        if (ts <= 0) return { localDate: '', localHour: '' };
+    const quarterCache = new Map<number, { localDate: string; localHour: string; localHourStartSec: number; localOffsetSuffix: string }>();
+    return (ts: number): { localDate: string; localHour: string; localHourStartSec: number; localOffsetSuffix: string } => {
+        if (ts <= 0) return { localDate: '', localHour: '', localHourStartSec: 0, localOffsetSuffix: '' };
         const quarterBucket = Math.floor(ts / 900);
         const hit = quarterCache.get(quarterBucket);
         if (hit) return hit;
-        const d = new Date(ts * 1000);
-        const localDate = formatLocalDate(d);
-        const localHour = `${localDate} ${String(d.getHours()).padStart(2, '0')}:00`;
-        const parts = { localDate, localHour };
+        const resolved = resolveLocalHourBucket(ts);
+        const parts = {
+            localDate: resolved.dateStr,
+            localHour: resolved.baseHourStr,
+            localHourStartSec: resolved.hourStartSec,
+            localOffsetSuffix: resolved.offsetSuffix,
+        };
         if (quarterCache.size >= 32_768) {
             const oldest = quarterCache.keys().next().value;
             if (oldest !== undefined) quarterCache.delete(oldest);
@@ -525,7 +546,7 @@ function resolveAggregateIndexCacheKey(db: DatabaseSync, explicitCacheKey?: stri
     return `memory:${memId}|ep=${aggregateModelCatalogEpoch}`;
 }
 
-const EVENT_INDEX_SCHEMA_VERSION = '2';
+export const EVENT_INDEX_SCHEMA_VERSION = '2';
 
 export function ensureEventIndexSchema(db: DatabaseSync): void {
     db.exec([
@@ -1222,6 +1243,10 @@ export function buildInsightEventIndexSelectQuery(options: {
         baseWhereParts.push('ei.timestamp < ?');
         baseParams.push(Math.floor(options.endExclusiveSec));
     }
+    let hasTrajectoryIdCol = true;
+    let hasGenerationIndexCol = true;
+    let hasExecutionCol = true;
+    let hasAccountTypeCol = true;
     let hasTimestampKindCol = true;
     let hasTurnIndexCol = true;
     let hasTurnActiveCol = true;
@@ -1232,17 +1257,31 @@ export function buildInsightEventIndexSelectQuery(options: {
                 (options.conn.prepare('PRAGMA table_info(event_index)').all() as Array<{ name?: unknown }>)
                     .map(c => String(c.name ?? ''))
             );
+            hasTrajectoryIdCol = colNames.has('trajectory_id');
+            hasGenerationIndexCol = colNames.has('generation_index');
+            hasExecutionCol = colNames.has('execution');
+            hasAccountTypeCol = colNames.has('account_type');
             hasTimestampKindCol = colNames.has('timestamp_kind');
             hasTurnIndexCol = colNames.has('turn_index');
             hasTurnActiveCol = colNames.has('turn_active_seconds');
             hasTurnToolCallsCol = colNames.has('turn_tool_calls');
         } catch {
+            hasTrajectoryIdCol = false;
+            hasGenerationIndexCol = false;
+            hasExecutionCol = false;
+            hasAccountTypeCol = false;
             hasTimestampKindCol = false;
             hasTurnIndexCol = false;
             hasTurnActiveCol = false;
             hasTurnToolCallsCol = false;
         }
     }
+    const extColsSelect = [
+        hasTrajectoryIdCol ? 'ei.trajectory_id' : "'' AS trajectory_id",
+        hasGenerationIndexCol ? 'ei.generation_index' : 'NULL AS generation_index',
+        hasExecutionCol ? 'ei.execution' : "'' AS execution",
+        hasAccountTypeCol ? 'ei.account_type' : "'unknown' AS account_type",
+    ].join(', ');
     const tsKindSelect = hasTimestampKindCol ? 'ei.timestamp_kind' : "'' AS timestamp_kind";
     const turnColsSelect = [
         hasTurnIndexCol ? 'ei.turn_index' : 'NULL AS turn_index',
@@ -1253,14 +1292,14 @@ export function buildInsightEventIndexSelectQuery(options: {
         ? `SELECT ei.event_key, ei.timestamp, ei.account_id, ei.account_email_lower, ei.account_confidence, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort,
                   ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
                   ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
-                  ei.trajectory_id, ei.generation_index, ei.execution, ei.account_type, ${tsKindSelect}, ${turnColsSelect},
+                  ${extColsSelect}, ${tsKindSelect}, ${turnColsSelect},
                   rl.usd AS lock_usd, rl.unit_price AS lock_unit_price
            FROM event_index ei
            LEFT JOIN rate_locks rl ON rl.event_key = ei.event_key`
         : `SELECT ei.event_key, ei.timestamp, ei.account_id, ei.account_email_lower, ei.account_confidence, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort,
                   ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
                   ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
-                  ei.trajectory_id, ei.generation_index, ei.execution, ei.account_type, ${tsKindSelect}, ${turnColsSelect},
+                  ${extColsSelect}, ${tsKindSelect}, ${turnColsSelect},
                   NULL AS lock_usd, NULL AS lock_unit_price
            FROM event_index ei`;
     if (options.orderBySessionGroup && options.conn) {
@@ -1422,6 +1461,48 @@ export function runUpsertEventIndex(
     );
 }
 
+const REQUIRED_EVENT_INDEX_COLUMNS = [
+    'event_key',
+    'timestamp',
+    'account_id',
+    'account_email_lower',
+    'account_confidence',
+    'env_kind',
+    'env_id',
+    'env_label',
+    'model',
+    'thinking_effort',
+    'input_tokens',
+    'output_tokens',
+    'cached_tokens',
+    'cache_write_tokens',
+    'total_tokens',
+    'source_id',
+    'db_file',
+    'legacy_event_key',
+    'is_synthetic',
+    'trajectory_id',
+    'generation_index',
+    'execution',
+    'account_type',
+    'timestamp_kind',
+    'turn_index',
+    'turn_active_seconds',
+    'turn_tool_calls',
+] as const;
+
+export function hasRequiredEventIndexColumns(db: DatabaseSync): boolean {
+    try {
+        const cols = new Set(
+            (db.prepare('PRAGMA table_info(event_index)').all() as Array<{ name?: unknown }>)
+                .map(c => String(c.name ?? ''))
+        );
+        return REQUIRED_EVENT_INDEX_COLUMNS.every(col => cols.has(col));
+    } catch {
+        return false;
+    }
+}
+
 export function isEventIndexCurrent(
     db: DatabaseSync,
     revision: number,
@@ -1434,6 +1515,8 @@ export function isEventIndexCurrent(
         if (revRow?.value !== String(revision)) return false;
         const phaseRow = db.prepare("SELECT value FROM ledger_meta WHERE key='event_index_backfill_phase'").get() as { value?: unknown } | undefined;
         if (phaseRow?.value) return false;
+        // B07-05: Verify physical columns match the advertised schema version so mixed-schema ledgers fall back cleanly.
+        if (!hasRequiredEventIndexColumns(db)) return false;
         // P1-03: Avoid full-table COUNT(*) scans on hot read/write paths; full table verification runs on maintenance/backfill checks.
         if (options?.verifyCounts) {
             const aliasRow = db.prepare("SELECT value FROM ledger_meta WHERE key='event_index_aliases'").get() as { value?: unknown } | undefined;
@@ -1825,7 +1908,7 @@ function hydrateIndexRowFromColumnar(
     selectLock: ReturnType<DatabaseSync['prepare']>,
     legacyLockVerifier: LegacyRateLockVerifier | null,
     parseUnitPrice: (raw: string) => ApiPricing | null,
-    resolveLocalDateParts: (ts: number) => { localDate: string; localHour: string }
+    resolveLocalDateParts: (ts: number) => { localDate: string; localHour: string; localHourStartSec: number; localOffsetSuffix: string }
 ): IndexedLedgerRow {
     const rawModel = String(row.model ?? '');
     const rawEffort = typeof row.thinking_effort === 'string' && row.thinking_effort ? row.thinking_effort : undefined;
@@ -1887,7 +1970,7 @@ function hydrateIndexRowFromColumnar(
         }
     }
     const lockedPrice = lockPriceStr ? parseUnitPrice(lockPriceStr) : null;
-    const { localDate, localHour } = resolveLocalDateParts(ts);
+    const { localDate, localHour, localHourStartSec, localOffsetSuffix } = resolveLocalDateParts(ts);
     return {
         event,
         evEnv,
@@ -1898,6 +1981,8 @@ function hydrateIndexRowFromColumnar(
         accountEmailLower: accEmailLower,
         localDate,
         localHour,
+        localHourStartSec,
+        localOffsetSuffix,
     };
 }
 
@@ -1908,7 +1993,7 @@ function hydrateIndexRowFromPayload(
     legacyLockVerifier: LegacyRateLockVerifier | null,
     dryRunLocks: Map<string, { unit_price: string; usd: number }> | undefined,
     parseUnitPrice: (raw: string) => ApiPricing | null,
-    resolveLocalDateParts: (ts: number) => { localDate: string; localHour: string }
+    resolveLocalDateParts: (ts: number) => { localDate: string; localHour: string; localHourStartSec: number; localOffsetSuffix: string }
 ): IndexedLedgerRow {
     const event = JSON.parse(String(row.payload)) as LedgerEvent;
     hydrateIndexedLedgerEvent(event);
@@ -1944,9 +2029,9 @@ function hydrateIndexRowFromPayload(
         }
     }
     const lockedPrice = lockPriceStr ? parseUnitPrice(lockPriceStr) : null;
-    const { localDate, localHour } = resolveLocalDateParts(event.timestamp_seconds);
+    const { localDate, localHour, localHourStartSec, localOffsetSuffix } = resolveLocalDateParts(event.timestamp_seconds);
     const accountEmailLower = event.account_email ? event.account_email.toLowerCase() : '';
-    return { event, evEnv, isSynthetic, lockedPrice, lockedUsd, hasRawLock, accountEmailLower, localDate, localHour };
+    return { event, evEnv, isSynthetic, lockedPrice, lockedUsd, hasRawLock, accountEmailLower, localDate, localHour, localHourStartSec, localOffsetSuffix };
 }
 
 function getOrCreateLedgerCacheMeta(
@@ -1999,14 +2084,13 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
     ledger_snapshot: LedgerSnapshot;
     healed_unpriced_count?: number;
 } {
-    const now = options.now, today = new Date(now * 1000);
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    const seven = new Date(today);
-    seven.setDate(seven.getDate() - 6);
-    const thirty = new Date(today);
-    thirty.setDate(thirty.getDate() - 29);
+    const now = options.now;
+    const {
+        todayDate: today,
+        tomorrowDate: tomorrow,
+        sevenDaysDate: seven,
+        thirtyDaysDate: thirty,
+    } = resolveLocalPeriodBounds(now * 1000);
     const customRange = options.customRange;
     const periodCount = customRange ? 5 : 4;
     const periods = Array.from({ length: periodCount }, () => period());
@@ -2034,10 +2118,10 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
     const models = periods.map(() => new Map<string, AggModelBucket>());
     const effortModels = periods.map(() => new Map<string, AggModelBucket>());
     const periodSpeedTrackers = periods.map(() => new WeightedSpeedTracker());
-    const daily = new Map<string, any>(), hourly = new Map<string, any>();
+    const daily = new Map<string, any>(), hourly = new Map<number, AggHourlyBucketEntry>();
     const customDaily = customRange ? new Map<string, DailyTokenUsage>() : null;
     const customHourlyEnabled = Boolean(customRange && (customRange.isSingleDay || customRange.useHourly));
-    const customHourly = customHourlyEnabled ? new Map<string, HourlyTokenUsage>() : null;
+    const customHourly = customHourlyEnabled ? new Map<number, AggHourlyBucketEntry>() : null;
     const accounts = new Map<string, AvailableAccountUsageOption>();
     accounts.set('all', { id: 'all', label: bt('usage.all_accounts'), type: 'all', total_tokens: 0, request_count: 0 });
     for (const account of options.accounts)
@@ -2339,16 +2423,41 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
         value.request_count++;
     };
 
+    const addHourlyBucket = (
+        map: Map<number, AggHourlyBucketEntry>,
+        hourStartSec: number,
+        baseHourStr: string,
+        offsetSuffix: string,
+        event: LedgerEvent
+    ) => {
+        let entry = map.get(hourStartSec);
+        if (!entry) {
+            entry = {
+                hourStartSec,
+                baseHourStr,
+                offsetSuffix,
+                bucket: { hour: baseHourStr, input_tokens: 0, output_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, total_tokens: 0, request_count: 0 },
+            };
+            map.set(hourStartSec, entry);
+        }
+        const value = entry.bucket;
+        value.input_tokens += event.input_tokens;
+        value.output_tokens += event.output_tokens;
+        value.cached_tokens += event.cached_tokens;
+        value.cache_write_tokens = (value.cache_write_tokens ?? 0) + (event.cache_write_tokens ?? 0);
+        value.total_tokens += event.total_tokens;
+        value.request_count++;
+    };
+
     const fillCustomDailyGaps = () => {
         if (customRange && customDaily && customRange.dayCount <= 366) {
             const [sy, sm, sd] = customRange.startDate.split('-').map(Number);
-            const cur = new Date(sy!, sm! - 1, sd!, 0, 0, 0, 0);
             for (let i = 0; i < customRange.dayCount; i++) {
+                const cur = new Date(sy!, sm! - 1, sd! + i, 0, 0, 0, 0);
                 const key = formatLocalDate(cur);
                 if (!customDaily.has(key)) {
                     customDaily.set(key, { date: key, input_tokens: 0, output_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, total_tokens: 0, request_count: 0 });
                 }
-                cur.setDate(cur.getDate() + 1);
             }
         }
         if (customRange?.isExactTimestamp && customRange.useHourly && customHourly) {
@@ -2357,9 +2466,14 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             const maxSlots = 48;
             const maxSteps = maxSlots * 4 + 4;
             for (let ts = firstBucketSec, step = 0; ts <= lastAllowedSec && customHourly.size < maxSlots && step < maxSteps; ts += 900, step++) {
-                const { localHour } = resolveLocalDateParts(ts);
-                if (localHour && !customHourly.has(localHour)) {
-                    customHourly.set(localHour, { hour: localHour, input_tokens: 0, output_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, total_tokens: 0, request_count: 0 });
+                const { localHour, localHourStartSec, localOffsetSuffix } = resolveLocalDateParts(ts);
+                if (localHour && !customHourly.has(localHourStartSec)) {
+                    customHourly.set(localHourStartSec, {
+                        hourStartSec: localHourStartSec,
+                        baseHourStr: localHour,
+                        offsetSuffix: localOffsetSuffix,
+                        bucket: { hour: localHour, input_tokens: 0, output_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, total_tokens: 0, request_count: 0 },
+                    });
                 }
             }
         }
@@ -2367,22 +2481,38 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
 
     let receiptStamp = '0';
     const receiptSyncTimes = new Map<string, number>();
+    const hasEnvReceipts = Boolean(
+        db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='sync_receipts_by_env'").get()?.ok
+    );
     const hasSyncReceipts = Boolean(
         db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='sync_receipts'").get()?.ok
     );
-    if (hasSyncReceipts) {
-        const receiptPairs: string[] = [];
-        for (const r of db.prepare('SELECT environment_id, MAX(committed_at) AS committed_at FROM sync_receipts GROUP BY environment_id').all() as Array<{ environment_id: string; committed_at: number }>) {
+    if (hasEnvReceipts) {
+        for (const r of db.prepare('SELECT environment_id, MAX(committed_at) AS committed_at FROM sync_receipts_by_env GROUP BY environment_id').all() as Array<{ environment_id: string; committed_at: number }>) {
             if (typeof r.environment_id === 'string' && r.environment_id && Number(r.committed_at) > 0) {
                 const ts = Number(r.committed_at);
-                receiptSyncTimes.set(r.environment_id, ts);
-                receiptPairs.push(`${r.environment_id}:${ts}`);
+                const prev = receiptSyncTimes.get(r.environment_id) ?? 0;
+                if (ts > prev) receiptSyncTimes.set(r.environment_id, ts);
             }
         }
-        if (receiptPairs.length > 0) {
-            receiptPairs.sort();
-            receiptStamp = receiptPairs.join(',');
+    }
+    if (hasSyncReceipts) {
+        const legacyReceiptSql = hasEnvReceipts
+            ? 'SELECT s.environment_id, MAX(s.committed_at) AS committed_at FROM sync_receipts s WHERE NOT EXISTS (SELECT 1 FROM sync_receipts_by_env e WHERE e.environment_id = s.environment_id AND e.source_id = s.source_id) GROUP BY s.environment_id'
+            : 'SELECT environment_id, MAX(committed_at) AS committed_at FROM sync_receipts GROUP BY environment_id';
+        for (const r of db.prepare(legacyReceiptSql).all() as Array<{ environment_id: string; committed_at: number }>) {
+            if (typeof r.environment_id === 'string' && r.environment_id && Number(r.committed_at) > 0) {
+                const ts = Number(r.committed_at);
+                const prev = receiptSyncTimes.get(r.environment_id) ?? 0;
+                if (ts > prev) receiptSyncTimes.set(r.environment_id, ts);
+            }
         }
+    }
+    if (receiptSyncTimes.size > 0) {
+        const receiptPairs = [...receiptSyncTimes.entries()]
+            .map(([envId, ts]) => `${envId}:${ts}`)
+            .sort();
+        receiptStamp = receiptPairs.join(',');
     }
 
     const sortedLiveFiles = liveFileSet && liveFileSet.size > 0 ? [...liveFileSet].sort() : [];
@@ -2499,15 +2629,15 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                 const groupedRows = db.prepare(
                     `SELECT ei.model, ei.thinking_effort, ei.env_kind,
                             COUNT(*) AS req_cnt,
-                            COALESCE(SUM(ei.input_tokens), 0) AS in_tok,
-                            COALESCE(SUM(ei.output_tokens), 0) AS out_tok,
-                            COALESCE(SUM(ei.cached_tokens), 0) AS ca_tok,
-                            COALESCE(SUM(ei.cache_write_tokens), 0) AS cw_tok,
-                            COALESCE(SUM(ei.total_tokens), 0) AS tot_tok,
-                            COALESCE(SUM(l.usd), 0) AS sum_usd,
-                            COALESCE(SUM(CASE WHEN ei.output_tokens>=10 AND ei.streaming_duration_seconds>=0.1 THEN ei.output_tokens ELSE 0 END), 0) AS spd_out,
-                            COALESCE(SUM(CASE WHEN ei.output_tokens>=10 AND ei.streaming_duration_seconds>=0.1 THEN ei.streaming_duration_seconds ELSE 0 END), 0) AS spd_dur,
-                            COALESCE(SUM(CASE WHEN ei.output_tokens>=10 AND ei.streaming_duration_seconds>=0.1 THEN 1 ELSE 0 END), 0) AS spd_cnt
+                            TOTAL(ei.input_tokens) AS in_tok,
+                            TOTAL(ei.output_tokens) AS out_tok,
+                            TOTAL(ei.cached_tokens) AS ca_tok,
+                            TOTAL(ei.cache_write_tokens) AS cw_tok,
+                            TOTAL(ei.total_tokens) AS tot_tok,
+                            TOTAL(l.usd) AS sum_usd,
+                            TOTAL(CASE WHEN ei.output_tokens>=10 AND ei.streaming_duration_seconds>=0.1 THEN ei.output_tokens ELSE 0 END) AS spd_out,
+                            TOTAL(CASE WHEN ei.output_tokens>=10 AND ei.streaming_duration_seconds>=0.1 THEN ei.streaming_duration_seconds ELSE 0 END) AS spd_dur,
+                            TOTAL(CASE WHEN ei.output_tokens>=10 AND ei.streaming_duration_seconds>=0.1 THEN 1 ELSE 0 END) AS spd_cnt
                      FROM event_index ei
                      JOIN rate_locks l ON l.event_key=ei.event_key
                      WHERE ${whereSql}
@@ -2602,11 +2732,11 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                     const quarterBuckets = db.prepare(
                         `SELECT CAST(ei.timestamp / 900 AS INTEGER) AS q_bucket,
                                 COUNT(*) AS req_cnt,
-                                COALESCE(SUM(ei.input_tokens), 0) AS in_tok,
-                                COALESCE(SUM(ei.output_tokens), 0) AS out_tok,
-                                COALESCE(SUM(ei.cached_tokens), 0) AS ca_tok,
-                                COALESCE(SUM(ei.cache_write_tokens), 0) AS cw_tok,
-                                COALESCE(SUM(ei.total_tokens), 0) AS tot_tok
+                                TOTAL(ei.input_tokens) AS in_tok,
+                                TOTAL(ei.output_tokens) AS out_tok,
+                                TOTAL(ei.cached_tokens) AS ca_tok,
+                                TOTAL(ei.cache_write_tokens) AS cw_tok,
+                                TOTAL(ei.total_tokens) AS tot_tok
                          FROM event_index ei
                          WHERE ${whereSql}
                          GROUP BY q_bucket`
@@ -2626,11 +2756,26 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                     };
                     for (const qb of quarterBuckets) {
                         const tsSample = Number(qb.q_bucket ?? 0) * 900;
-                        const { localDate, localHour } = resolveLocalDateParts(tsSample);
+                        const { localDate, localHour, localHourStartSec, localOffsetSuffix } = resolveLocalDateParts(tsSample);
                         if (!localDate) continue;
                         addAggTrend(customDaily, localDate, 'date', qb);
                         if (customHourly) {
-                            addAggTrend(customHourly, localHour, 'hour', qb);
+                            let hEntry = customHourly.get(localHourStartSec);
+                            if (!hEntry) {
+                                hEntry = {
+                                    hourStartSec: localHourStartSec,
+                                    baseHourStr: localHour,
+                                    offsetSuffix: localOffsetSuffix,
+                                    bucket: { hour: localHour, input_tokens: 0, output_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, total_tokens: 0, request_count: 0 },
+                                };
+                                customHourly.set(localHourStartSec, hEntry);
+                            }
+                            hEntry.bucket.input_tokens += Number(qb.in_tok ?? 0);
+                            hEntry.bucket.output_tokens += Number(qb.out_tok ?? 0);
+                            hEntry.bucket.cached_tokens += Number(qb.ca_tok ?? 0);
+                            hEntry.bucket.cache_write_tokens = (hEntry.bucket.cache_write_tokens ?? 0) + Number(qb.cw_tok ?? 0);
+                            hEntry.bucket.total_tokens += Number(qb.tot_tok ?? 0);
+                            hEntry.bucket.request_count += Number(qb.req_cnt ?? 0);
                         }
                     }
                 }
@@ -2675,7 +2820,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                 if (customDaily) {
                     addTrend(customDaily, rowItem.localDate, 'date', event);
                     if (customHourly) {
-                        addTrend(customHourly, rowItem.localHour, 'hour', event);
+                        addHourlyBucket(customHourly, rowItem.localHourStartSec, rowItem.localHour, rowItem.localOffsetSuffix, event);
                     }
                 }
             }
@@ -2756,7 +2901,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             custom: customResult,
             custom_range: customRange,
             custom_daily_trends: customDaily ? [...customDaily.values()].sort((a, b) => a.date.localeCompare(b.date)) : [],
-            ...(customHourlyEnabled && customHourly ? { custom_hourly: [...customHourly.values()].sort((a, b) => a.hour.localeCompare(b.hour)) } : {}),
+            ...(customHourlyEnabled && customHourly ? { custom_hourly: finalizeHourlyTrendBuckets(customHourly.values()) } : {}),
             daily_trends: cachedBase.daily_trends,
             today_hourly: cachedBase.today_hourly,
             available_accounts: cachedBase.available_accounts,
@@ -2890,7 +3035,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             if (inCustomRange && customDaily) {
                 addTrend(customDaily, rowItem.localDate, 'date', event);
                 if (customHourly) {
-                    addTrend(customHourly, rowItem.localHour, 'hour', event);
+                    addHourlyBucket(customHourly, rowItem.localHourStartSec, rowItem.localHour, rowItem.localOffsetSuffix, event);
                 }
             }
             // 次日零点之后的轻微未来时钟偏移事件仍保留在 all_time 中，但不写入 daily_trends，防止 7/30 天趋势切片右移一天
@@ -2898,7 +3043,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                 if (ts < minPositiveTs) minPositiveTs = ts;
                 addTrend(daily, rowItem.localDate, 'date', event);
                 if (inToday)
-                    addTrend(hourly, rowItem.localHour, 'hour', event);
+                    addHourlyBucket(hourly, rowItem.localHourStartSec, rowItem.localHour, rowItem.localOffsetSuffix, event);
             }
         }
         if (writeTxOpened) {
@@ -2967,21 +3112,23 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
     }
     let earliestStartDate = new Date(thirty);
     if (Number.isFinite(minPositiveTs)) {
-        const minDate = new Date(minPositiveTs * 1000);
-        minDate.setHours(0, 0, 0, 0);
-        const maxHistoryCap = new Date(today);
-        maxHistoryCap.setDate(maxHistoryCap.getDate() - 365);
+        const minDate = startOfLocalDayOffset(minPositiveTs * 1000, 0);
+        const maxHistoryCap = startOfLocalDayOffset(now * 1000, -365);
         const boundedMin = minDate < maxHistoryCap ? maxHistoryCap : minDate;
         if (boundedMin < earliestStartDate) earliestStartDate = boundedMin;
     }
-    for (const date = new Date(earliestStartDate); date <= today; date.setDate(date.getDate() + 1)) {
+    for (
+        let date = new Date(earliestStartDate.getFullYear(), earliestStartDate.getMonth(), earliestStartDate.getDate(), 0, 0, 0, 0);
+        date <= today;
+        date = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1, 0, 0, 0, 0)
+    ) {
         const key = formatLocalDate(date);
         if (!daily.has(key))
             daily.set(key, { date: key, input_tokens: 0, output_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, total_tokens: 0, request_count: 0 });
     }
     fillCustomDailyGaps();
     const sortedDailyTrends = [...daily.values()].sort((a, b) => a.date.localeCompare(b.date));
-    const sortedTodayHourly = [...hourly.values()].sort((a, b) => a.hour.localeCompare(b.hour));
+    const sortedTodayHourly = finalizeHourlyTrendBuckets(hourly.values());
     const availableAccountsList = [...accounts.values()];
     if (indexedCache && baseSummaryKey && !dryRunLocks) {
         indexedCache.baseSummaryCache.delete(baseSummaryKey);
@@ -3034,7 +3181,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             custom: periods[4]!,
             custom_range: customRange,
             custom_daily_trends: customDaily ? [...customDaily.values()].sort((a, b) => a.date.localeCompare(b.date)) : [],
-            ...(customHourlyEnabled && customHourly ? { custom_hourly: [...customHourly.values()].sort((a, b) => a.hour.localeCompare(b.hour)) } : {}),
+            ...(customHourlyEnabled && customHourly ? { custom_hourly: finalizeHourlyTrendBuckets(customHourly.values()) } : {}),
         } : {}),
         daily_trends: sortedDailyTrends, today_hourly: sortedTodayHourly,
         available_accounts: availableAccountsList, selected_account_id: accountId,
@@ -3206,14 +3353,17 @@ export function ledgerEventPage(db: DatabaseSync, options: {
         throw Error(bt('usage.err.snapshot_account_mismatch'));
     }
     const effectiveEnvId = requestedEnvId ?? snapshotEnvId;
-    const start = new Date(snapshot.generatedAt * 1000);
-    start.setHours(0, 0, 0, 0);
-    if (options.period === '7d')
-        start.setDate(start.getDate() - 6);
-    if (options.period === '30d')
-        start.setDate(start.getDate() - 29);
-    const end = new Date(snapshot.generatedAt * 1000);
-    end.setHours(24, 0, 0, 0);
+    const {
+        todayDate,
+        tomorrowDate: end,
+        sevenDaysDate,
+        thirtyDaysDate,
+    } = resolveLocalPeriodBounds(snapshot.generatedAt * 1000);
+    const start = options.period === '7d'
+        ? sevenDaysDate
+        : options.period === '30d'
+            ? thirtyDaysDate
+            : todayDate;
     const decodedCursor = typeof options.cursor === 'string' && options.cursor.trim().length > 0
         ? decodeEventPageCursor(options.cursor.trim())
         : null;

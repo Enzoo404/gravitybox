@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { closeSync, copyFileSync, fstatSync, lstatSync, openSync, readSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, chmodSync } from 'node:fs';
+import { existsSync, closeSync, copyFileSync, fstatSync, lstatSync, openSync, readSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, chmodSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { createLegacyRateLockVerifier, isUnpricedZeroSentinel, parseValidRateLockPriceJson, safeRollback, type AggregateOptions } from './usage-aggregate.js';
@@ -301,6 +301,113 @@ export function inspectConflictingLegacyRateLocks(
         suspiciousCount: suspiciousEvents.length,
         suspiciousEvents,
     };
+}
+
+function verifyDbLocksMatchSnapshot(
+    db: DatabaseSync,
+    snapshotPath: string,
+    companionDeletePath?: string,
+): boolean {
+    if (!existsSync(snapshotPath)) return false;
+    const hasCompanion = Boolean(companionDeletePath && existsSync(companionDeletePath));
+    const alias = 'chk_snap';
+    const bkAlias = 'chk_bk';
+    db.exec(`ATTACH DATABASE '${snapshotPath.replace(/'/g, "''")}' AS ${alias}`);
+    if (hasCompanion) {
+        db.exec(`ATTACH DATABASE '${companionDeletePath!.replace(/'/g, "''")}' AS ${bkAlias}`);
+    }
+    try {
+        const mismatch = db.prepare(`
+            SELECT 1 AS hit FROM ${alias}.rate_locks s
+            LEFT JOIN main.rate_locks m ON m.event_key = s.event_key
+            WHERE m.event_key IS NULL OR m.usd <> s.usd OR m.unit_price <> s.unit_price
+            LIMIT 1
+        `).get() as { hit?: unknown } | undefined;
+        if (mismatch?.hit) return false;
+        if (hasCompanion) {
+            const staleRestored = db.prepare(`
+                SELECT 1 AS hit FROM ${bkAlias}.rate_locks b
+                LEFT JOIN ${alias}.rate_locks s ON s.event_key = b.event_key
+                JOIN main.rate_locks m ON m.event_key = b.event_key
+                WHERE s.event_key IS NULL
+                LIMIT 1
+            `).get() as { hit?: unknown } | undefined;
+            if (staleRestored?.hit) return false;
+        }
+        return true;
+    } finally {
+        if (hasCompanion) {
+            try { db.exec(`DETACH DATABASE ${bkAlias}`); } catch {}
+        }
+        try { db.exec(`DETACH DATABASE ${alias}`); } catch {}
+    }
+}
+
+export function settlePendingRevalueJournal(
+    db: DatabaseSync,
+    dbPath: string,
+): { settled: boolean; previewId?: string } {
+    let savedJournal: any = null;
+    try {
+        const row = db.prepare("SELECT value FROM ledger_meta WHERE key='revalue_journal'").get() as { value?: unknown } | undefined;
+        savedJournal = typeof row?.value === 'string' ? JSON.parse(row.value) : null;
+    } catch {
+        return { settled: false };
+    }
+    if (!savedJournal || typeof savedJournal.previewId !== 'string' || !/^[a-f0-9-]{36}$/i.test(savedJournal.previewId)) {
+        return { settled: false };
+    }
+    if (savedJournal.settled === true) {
+        return { settled: false };
+    }
+    const reviews = join(dirname(dbPath), 'ledger-reviews');
+    const previewId = String(savedJournal.previewId);
+    const receiptPath = join(reviews, previewId + '.json');
+    const ratesPath = join(dirname(dbPath), 'usage-rate-locks.json');
+    let receipt: any;
+    try {
+        receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+    } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT' && savedJournal.phase === 'restored') {
+            const settledJournal = { ...savedJournal, settled: true };
+            db.prepare("INSERT OR REPLACE INTO ledger_meta(key,value) VALUES('revalue_journal',?)").run(JSON.stringify(settledJournal));
+            return { settled: true, previewId };
+        }
+        throw err;
+    }
+    if (!receipt || receipt.schema !== 1) {
+        throw Error(bt('revalue.err.pending_journal'));
+    }
+    const expectedTargetPath = join(reviews, previewId + (savedJournal.phase === 'applied' ? '-candidate.sqlite' : '-before.sqlite'));
+    const expectedCompanionPath = join(reviews, previewId + (savedJournal.phase === 'applied' ? '-before.sqlite' : '-candidate.sqlite'));
+    const targetSnapPath = savedJournal.phase === 'applied' ? receipt.candidate : receipt.backup;
+    const companionPath = savedJournal.phase === 'applied' ? receipt.backup : receipt.candidate;
+    if (targetSnapPath !== expectedTargetPath || (companionPath !== undefined && companionPath !== expectedCompanionPath)) {
+        throw Error(bt('revalue.err.restore_path_invalid'));
+    }
+
+    const currentFeesDigest = feesDigest(db);
+    const exactFeesMatch = typeof savedJournal.appliedFeesDigest === 'string' && currentFeesDigest === savedJournal.appliedFeesDigest;
+    if (!exactFeesMatch) {
+        const currentRev = revision(db);
+        const canVerifyPostCommit =
+            typeof savedJournal.sourceRevision === 'number' &&
+            currentRev > savedJournal.sourceRevision &&
+            verifyDbLocksMatchSnapshot(db, expectedTargetPath, expectedCompanionPath);
+        if (!canVerifyPostCommit) {
+            throw Error(bt('revalue.err.pending_journal'));
+        }
+    }
+
+    const lockCount = Number(db.prepare('SELECT COUNT(*) AS n FROM rate_locks').get()?.n ?? 0);
+    if (receipt.rateDigest !== null && lockCount <= MAX_RATE_LOCKS_JSON_MIRROR_ROWS) {
+        writeRateLocksJsonMirror(db, ratesPath);
+    }
+    replaceFile(receiptPath, JSON.stringify({ ...receipt, ...savedJournal, settled: true }, null, 2));
+    removeReceiptTemps(reviews, previewId);
+    const settledJournal = { ...savedJournal, settled: true };
+    db.prepare("INSERT OR REPLACE INTO ledger_meta(key,value) VALUES('revalue_journal',?)").run(JSON.stringify(settledJournal));
+    return { settled: true, previewId };
 }
 
 export function revalueLedger(db: DatabaseSync, path: string, options: AggregateOptions & {
@@ -736,7 +843,7 @@ export function revalueLedger(db: DatabaseSync, path: string, options: Aggregate
         throw Error(bt('revalue.err.confirm_required'));
     const previewId = options.previewId;
     const receiptPath = join(reviews, previewId + '.json');
-    const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+    let receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
     const ratesPath = join(dirname(path), 'usage-rate-locks.json');
     type Journal = {
         previewId: string;
@@ -843,8 +950,125 @@ export function revalueLedger(db: DatabaseSync, path: string, options: Aggregate
         }
     }
 
-    if (receipt.schema !== 1 || receipt.sourceRevision !== currentRev || (applying && receipt.priceDigest !== digest(options.prices)))
+    if (receipt.schema !== 1 || (applying && receipt.priceDigest !== digest(options.prices)))
         throw Error(bt('revalue.err.changed_after_preview'));
+
+    const expectedCandidatePath = join(reviews, previewId + '-candidate.sqlite');
+    const expectedBackupPath = join(reviews, previewId + '-before.sqlite');
+    if (
+        savedJournal &&
+        savedJournal.previewId === previewId &&
+        savedJournal.settled !== true &&
+        typeof savedJournal.sourceRevision === 'number' &&
+        revision(db) > savedJournal.sourceRevision
+    ) {
+        try {
+            const settled = settlePendingRevalueJournal(db, path);
+            if (settled.settled) {
+                receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+                const refreshedRow = db.prepare("SELECT value FROM ledger_meta WHERE key='revalue_journal'").get();
+                const refreshed = typeof refreshedRow?.value === 'string' ? JSON.parse(refreshedRow.value) : null;
+                if (refreshed && refreshed.previewId === previewId) {
+                    savedJournal = refreshed as Journal;
+                    journal = savedJournal;
+                }
+            }
+        } catch {}
+    }
+    const postPreviewEventAdded = typeof receipt.sourceRevision === 'number' && currentRev > receipt.sourceRevision;
+    if (receipt.sourceRevision !== currentRev && !postPreviewEventAdded) {
+        throw Error(bt('revalue.err.changed_after_preview'));
+    }
+
+    // B03-02: 若本 preview 已在 SQLite 提交并结算，即使后续正常入账推进了 event_revisions，同 previewId 重试 apply 仍保持幂等成功；
+    // 若尚未应用即有新入账，则必须按原规则拒绝过时预览。
+    if (applying && postPreviewEventAdded) {
+        const alreadyApplied =
+            receipt.phase === 'applied' &&
+            receipt.candidate === expectedCandidatePath &&
+            receipt.backup === expectedBackupPath &&
+            verifyDbLocksMatchSnapshot(db, expectedCandidatePath, expectedBackupPath);
+        if (!alreadyApplied) {
+            throw Error(bt('revalue.err.changed_after_preview'));
+        }
+        return {
+            before: receipt.before,
+            after: receipt.after,
+            previewId,
+            backupPath: receipt.backup,
+            message: bt('revalue.msg.applied'),
+        };
+    }
+
+    // B03-02: 已应用重估后若又有新事件入账，撤销时仅恢复预览期范围内的事件费率锁，完整保留预览之后新入账事件的费率锁。
+    if (!applying && postPreviewEventAdded) {
+        if (
+            receipt.phase !== 'applied' ||
+            receipt.candidate !== expectedCandidatePath ||
+            receipt.backup !== expectedBackupPath
+        ) {
+            throw Error(bt('revalue.err.rates_changed_after_confirm'));
+        }
+        if (!verifyDbLocksMatchSnapshot(db, expectedCandidatePath, expectedBackupPath)) {
+            throw Error(bt('revalue.err.rates_changed_after_confirm'));
+        }
+        const lockCountNow = Number(db.prepare('SELECT COUNT(*) AS n FROM rate_locks').get()?.n ?? 0);
+        if (diskDigest !== null && lockCountNow <= MAX_RATE_LOCKS_JSON_MIRROR_ROWS) {
+            const sqliteDigestNow = rateMirrorDigest(serializeRateLocks(db));
+            if (
+                diskDigest !== sqliteDigestNow &&
+                diskDigest !== receipt.appliedRateDigest &&
+                diskDigest !== receipt.rateDigest
+            ) {
+                throw Error(bt('revalue.err.rates_changed_after_confirm'));
+            }
+        }
+        db.exec(`ATTACH DATABASE '${expectedBackupPath.replace(/'/g, "''")}' AS bk`);
+        db.exec(`ATTACH DATABASE '${expectedCandidatePath.replace(/'/g, "''")}' AS cand`);
+        let nextJournalPartial: Journal;
+        try {
+            db.exec('BEGIN IMMEDIATE;');
+            db.exec(
+                'DELETE FROM rate_locks WHERE event_key IN (SELECT c.event_key FROM cand.rate_locks c LEFT JOIN bk.rate_locks b ON b.event_key=c.event_key WHERE b.event_key IS NULL);'
+            );
+            db.exec('INSERT OR REPLACE INTO rate_locks SELECT * FROM bk.rate_locks;');
+            db.exec(
+                "INSERT INTO rate_changes VALUES((SELECT COALESCE(MAX(version),0)+1 FROM rate_changes),0); DELETE FROM ledger_meta WHERE key='rates_reconciled_rev';"
+            );
+            nextJournalPartial = {
+                previewId,
+                phase: 'restored',
+                sourceRevision: currentRev,
+                sourceFeesDigest: receipt.sourceFeesDigest,
+                appliedFeesDigest: feesDigest(db),
+                appliedRateDigest: receipt.rateDigest,
+                completedAt: new Date().toISOString(),
+            };
+            db.prepare("INSERT OR REPLACE INTO ledger_meta(key,value) VALUES('revalue_journal',?)").run(JSON.stringify(nextJournalPartial));
+            db.exec('COMMIT;');
+        } catch (error) {
+            safeRollback(db);
+            throw error;
+        } finally {
+            try { db.exec('DETACH DATABASE cand'); } catch {}
+            try { db.exec('DETACH DATABASE bk'); } catch {}
+        }
+        if ((receipt.rateDigest !== null || diskDigest !== null) && lockCountNow <= MAX_RATE_LOCKS_JSON_MIRROR_ROWS) {
+            writeRateLocksJsonMirror(db, ratesPath);
+        }
+        replaceFile(receiptPath, JSON.stringify({ ...receipt, ...nextJournalPartial, settled: true }, null, 2));
+        removeReceiptTemps(reviews, previewId);
+        db.prepare("INSERT OR REPLACE INTO ledger_meta(key,value) VALUES('revalue_journal',?)").run(
+            JSON.stringify({ ...nextJournalPartial, settled: true })
+        );
+        return {
+            before: receipt.before,
+            after: receipt.before,
+            previewId,
+            backupPath: receipt.backup,
+            message: bt('revalue.msg.restored'),
+        };
+    }
 
     const sourceRateDigest: string | null = receipt.rateDigest;
     const effectivePhase = journal?.phase ?? receipt.phase;

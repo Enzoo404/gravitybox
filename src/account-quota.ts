@@ -438,6 +438,7 @@ export type AccountErrorCode =
   | 'name_too_long'
   | 'identity_verify_failed'
   | 'email_unverified'
+  | 'session_identity_conflict'
   | 'http_3501'
   | 'network';
 
@@ -448,7 +449,7 @@ const ACCOUNT_ERROR_CODES = new Set<string>([
   'no_access_token', 'token_invalid', 'token_no_access', 'token_network', 'invalid_id',
   'corrupt_file', 'conflict_modified', 'credentials_updated', 'deleted_stop_refresh',
   'removed_stop_refresh', 'not_found', 'invalid_refresh_token', 'missing_email',
-  'name_too_long', 'identity_verify_failed', 'email_unverified', 'http_3501', 'network',
+  'name_too_long', 'identity_verify_failed', 'email_unverified', 'session_identity_conflict', 'http_3501', 'network',
 ]);
 
 export class CodedAccountError extends Error {

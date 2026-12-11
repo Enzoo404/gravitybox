@@ -745,6 +745,7 @@ final class AddAccountSheet: NSObject {
             case .success(let value):
                 let found = (value["found"] as? Bool) ?? false
                 let displayPaths = (value["displayPaths"] as? [String] ?? []).filter { !$0.isEmpty }
+                let scanToken = value["scanToken"] as? String
                 guard found, !displayPaths.isEmpty else {
                     self.fail(L10n.t("add_account.scan.not_found", fallback: "未在本机常见目录中检测到可导入的账号文件，请手动选择文件或文件夹。"))
                     return
@@ -754,7 +755,7 @@ final class AddAccountSheet: NSObject {
                 self.cancelButton.isEnabled = true
                 if let confirmHook = self.localScanConfirmHook {
                     guard confirmHook(displayPaths) else { return }
-                    self.performLocalScanImport()
+                    self.performLocalScanImport(scanToken: scanToken)
                     return
                 }
                 let pathLines = displayPaths.map { "• \($0)" }.joined(separator: "\n")
@@ -772,11 +773,11 @@ final class AddAccountSheet: NSObject {
                     alert.beginSheetModal(for: self.window) { [weak self] resp in
                         guard let self, resp == .alertFirstButtonReturn else { return }
                         DispatchQueue.main.async {
-                            self.performLocalScanImport()
+                            self.performLocalScanImport(scanToken: scanToken)
                         }
                     }
                 } else if alert.runModal() == .alertFirstButtonReturn {
-                    self.performLocalScanImport()
+                    self.performLocalScanImport(scanToken: scanToken)
                 }
             case .failure(let error):
                 self.fail(error.localizedDescription)
@@ -784,14 +785,18 @@ final class AddAccountSheet: NSObject {
         }
     }
 
-    private func performLocalScanImport() {
+    private func performLocalScanImport(scanToken: String? = nil) {
         guard !isClosed, let app else { return }
         rawFailureMessage = nil
         status.stringValue = L10n.t("add_account.status.importing_json", fallback: "正在从 JSON 导入账号…")
         status.textColor = Design.secondary
         busy(true)
         cancelButton.isEnabled = false
-        app.bridge.send(["command": "account_import_local_scan"]) { [weak self] response in
+        var req: [String: Any] = ["command": "account_import_local_scan"]
+        if let scanToken, !scanToken.isEmpty {
+            req["scanToken"] = scanToken
+        }
+        app.bridge.send(req) { [weak self] response in
             guard let self, !self.isClosed else { return }
             switch response {
             case .success(let value):

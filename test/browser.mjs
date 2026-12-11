@@ -3559,6 +3559,33 @@ ${engine}`,auth.executionContextId);assert.equal(await cdp.evaluate('!!globalThi
     assert.equal(await main.evaluate('globalThis.__GRAVITYBOX_HUD_V1__?.isStandalone?.() === false', mainCtx.executionContextId), true, 'resume 后应将路由守卫交回 engine');
     assert.equal(await main.evaluate('globalThis.__GRAVITYBOX_HUD_V1__?.__gbIdentityTag', mainCtx.executionContextId), 'keep-alive-hud', 'hudOnly -> full 切换不得销毁重建 HUD 实例');
   });
+  await check('B06-07: 显式 data-gravitybox-user-name 保护时间形状文本，真实时间徽标仍可翻译', async () => {
+    await main.evaluate(`(() => {
+      document.getElementById('b06-07-fixture')?.remove();
+      const row = document.createElement('div');
+      row.id = 'b06-07-fixture';
+      row.setAttribute('data-testid', 'conversation-row-sidebar');
+      const userName = document.createElement('span');
+      userName.id = 'b06-07-user-name';
+      userName.setAttribute('data-gravitybox-user-name', '');
+      userName.textContent = '3d';
+      const userWrap = document.createElement('div');
+      userWrap.setAttribute('data-gravitybox-user-content', '');
+      const userChild = document.createElement('span');
+      userChild.id = 'b06-07-user-content-child';
+      userChild.textContent = '5h';
+      userWrap.appendChild(userChild);
+      const realBadge = document.createElement('span');
+      realBadge.id = 'b06-07-real-badge';
+      realBadge.textContent = '3d';
+      row.append(userName, userWrap, realBadge);
+      document.body.appendChild(row);
+    })()`);
+    await until(async () => (await text(main, '#b06-07-real-badge')) === '3天前', 8000, 'real relative time badge translated');
+    assert.equal(await text(main, '#b06-07-user-name'), '3d', 'data-gravitybox-user-name 不得被相对时间例外改写');
+    assert.equal(await text(main, '#b06-07-user-content-child'), '5h', 'data-gravitybox-user-content 子节点不得被相对时间例外改写');
+    await main.evaluate(`document.getElementById('b06-07-fixture')?.remove()`);
+  });
   const resources = (await execute('/bin/ps', ['-p', String(backend.pid), '-o', 'rss=,%cpu=,time='])).stdout.trim();
   const finalStatus = await status();
   const finalHeap = await main.send('Runtime.getHeapUsage');

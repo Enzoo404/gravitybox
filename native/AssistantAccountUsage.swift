@@ -447,6 +447,7 @@ extension Assistant {
             let shouldCleanDetachedDaemons = !insidersRunning && !shouldQuitUi && detachedDaemonCount > 0
             let shouldRelaunchAfterSwitch = shouldQuitUi
             let hasRunningTask = (payload["hasRunningTask"] as? Bool == true) || (payload["safe"] as? Bool == false)
+            let preflightToken = payload["preflightToken"] as? String
             let masked = privacyMaskAccounts
             let targetDisplay = AccountIdentity.displayTarget(name: name, email: email, masked: masked, isEnglish: L10n.shared.isEnglish)
             let display = targetDisplay.isEmpty ? L10n.t("assistant_account.target_fallback") : targetDisplay
@@ -458,7 +459,11 @@ extension Assistant {
             let performSwitch = { [weak self] in
                 guard let self else { return }
                 self.suppressLifecycleAutoQuit(seconds: 75.0)
-                self.bridge.send(["command": "account_switch", "id": id, "target": "all", "autoRefreshToken": true]) { [weak self] response in
+                var switchReq: [String: Any] = ["command": "account_switch", "id": id, "target": "all", "autoRefreshToken": true]
+                if let preflightToken, !preflightToken.isEmpty {
+                    switchReq["preflightToken"] = preflightToken
+                }
+                self.bridge.send(switchReq) { [weak self] response in
                     guard let self else { return }; self.setAccountSwitchInFlight(false)
                     switch response {
                     case .failure(let error):
@@ -504,7 +509,11 @@ extension Assistant {
                 guard confirmed else { self.setAccountSwitchInFlight(false); return }
                 #if NATIVE_UI_TEST
                 if self.confirmSwitchForTesting != nil {
-                    self.bridge.send(["command": "account_switch", "id": id, "target": "all", "autoRefreshToken": true]) { [weak self] response in
+                    var testSwitchReq: [String: Any] = ["command": "account_switch", "id": id, "target": "all", "autoRefreshToken": true]
+                    if let preflightToken, !preflightToken.isEmpty {
+                        testSwitchReq["preflightToken"] = preflightToken
+                    }
+                    self.bridge.send(testSwitchReq) { [weak self] response in
                         guard let self else { return }; self.setAccountSwitchInFlight(false)
                         if case .success(let value) = response {
                             self.singleAccountRefreshNotices[id] = nil

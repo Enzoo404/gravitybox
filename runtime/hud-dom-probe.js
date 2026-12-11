@@ -142,27 +142,30 @@ export function collectDomSubagentIdsFromDom(scopedView = null, mainPaneCount = 
   return [...ids];
 }
 
+function isUsableComposerNode(el, view) {
+  if (!el || el.isConnected === false) return false;
+  if (isInsideFloatingComposerInDom(el)) return false;
+  return isNodeVisibleInDom(el, view);
+}
+
 export function pickComposerCandidateFromDom(view, selector) {
   if (!view || typeof view.querySelector !== 'function') return null;
   const isMainConv = view.getAttribute?.('data-testid') === 'conversation-view';
   if (typeof view.querySelectorAll !== 'function') {
     const el = view.querySelector(selector);
-    if (!el || isInsideFloatingComposerInDom(el)) return null;
+    if (!isUsableComposerNode(el, view)) return null;
     if (isMainConv && isInsideNestedSubpaneInDom(view, el)) return null;
     return el;
   }
   const matches = view.querySelectorAll(selector);
   if (!matches) return null;
   const list = typeof matches[Symbol.iterator] === 'function' ? [...matches] : Array.from(matches);
-  let firstAllowed = null;
   for (const el of list) {
-    if (!el || isInsideFloatingComposerInDom(el)) continue;
+    if (!isUsableComposerNode(el, view)) continue;
     if (isMainConv && isInsideNestedSubpaneInDom(view, el)) continue;
-    if (isMainConv) return el;
-    if (!firstAllowed) firstAllowed = el;
-    if (isNodeVisibleInDom(el, view)) return el;
+    return el;
   }
-  return firstAllowed;
+  return null;
 }
 
 export function resolveComposerElementFromDom(view) {
@@ -173,7 +176,7 @@ export function resolveComposerElementFromDom(view) {
     pickComposerCandidateFromDom(view, cs.nestedSurfaceComposer) ||
     pickComposerCandidateFromDom(view, cs.surfaceComposer) ||
     pickComposerCandidateFromDom(view, cs.inputBox) ||
-    (!isInsideFloatingComposerInDom(view) && view.matches?.(cs.inputBox) ? view : null)
+    (isUsableComposerNode(view, null) && view.matches?.(cs.inputBox) ? view : null)
   );
 }
 

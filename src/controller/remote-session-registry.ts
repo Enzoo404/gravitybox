@@ -1,6 +1,6 @@
 import { cleanHostLabel } from '../ssh-context.js';
 import type { RemoteRpcClientLike } from '../ssh-remote-rpc.js';
-import { buildRemoteEnvironmentId } from '../remote-usage-sync.js';
+import { resolveSessionRemoteEnvironmentId } from '../remote-usage-sync.js';
 import { mergeLiveQuotaWithSaved } from '../ipc-projections.js';
 import type { LiveLanguageServerStatus, QuotaData } from '../accounts.js';
 import type { ConnectedRemoteRpcTarget, PageSession, RemoteSessionState } from './types.js';
@@ -51,7 +51,11 @@ export class RemoteSessionRegistry {
       origin = new URL(session.url).origin;
     } catch {}
     const hostLabel = cleanHostLabel(session.hostLabel) || session.hostLabel || 'ssh-host';
-    const environmentId = session.environmentId || buildRemoteEnvironmentId(hostLabel);
+    const environmentId = session.environmentId || resolveSessionRemoteEnvironmentId({
+      hostLabel,
+      machineId: session.machineId,
+      remoteKey: session.remoteKey,
+    });
     session.hostLabel = hostLabel;
     session.environmentId = environmentId;
 
@@ -166,7 +170,13 @@ export class RemoteSessionRegistry {
       if (session.detaching) continue;
       if (session.sourceKind === 'remote') {
         const host = cleanHostLabel(session.hostLabel) || session.hostLabel || 'ssh-host';
-        const envId = session.environmentId || buildRemoteEnvironmentId(host);
+        const envId =
+          session.environmentId ||
+          resolveSessionRemoteEnvironmentId({
+            hostLabel: host,
+            remoteKey: session.remoteKey,
+            machineId: session.machineId,
+          });
         counts.set(envId, (counts.get(envId) ?? 0) + 1);
       } else {
         counts.set('local', (counts.get('local') ?? 0) + 1);
@@ -272,18 +282,23 @@ export class RemoteSessionRegistry {
       const entry = this.remoteSessions.get(session.remoteKey);
       if (entry?.state === 'disconnected') continue;
       const hostLabel = cleanHostLabel(entry?.hostLabel || session.hostLabel || 'ssh-host') || 'ssh-host';
-      const environmentId = session.environmentId || entry?.environmentId || buildRemoteEnvironmentId(hostLabel);
+      const environmentId = session.environmentId || entry?.environmentId || resolveSessionRemoteEnvironmentId({
+        hostLabel,
+        machineId: session.machineId ?? entry?.machineId,
+        remoteKey: session.remoteKey,
+      });
+      const mergeKey = environmentId;
       const hasContext = session.contextId !== undefined ? 1 : 0;
       const healthyAuth = entry?.state !== 'auth_expired' ? 1 : 0;
       const lastFocusedAt = Math.max(entry?.lastFocusedAt ?? 0, session.lastFocusedAt ?? 0);
-      const existing = bestByEnvId.get(environmentId);
+      const existing = bestByEnvId.get(mergeKey);
       const shouldReplace =
         !existing ||
         hasContext > existing.hasContext ||
         (hasContext === existing.hasContext && healthyAuth > existing.healthyAuth) ||
         (hasContext === existing.hasContext && healthyAuth === existing.healthyAuth && lastFocusedAt > existing.lastFocusedAt);
       if (shouldReplace) {
-        bestByEnvId.set(environmentId, {
+        bestByEnvId.set(mergeKey, {
           session,
           entry,
           rpcClient: session.rpcClient,
@@ -295,8 +310,14 @@ export class RemoteSessionRegistry {
     }
 
     const targets: Array<{ target: ConnectedRemoteRpcTarget; lastFocusedAt: number }> = [];
-    for (const [environmentId, picked] of bestByEnvId.entries()) {
+    for (const [, picked] of bestByEnvId.entries()) {
       const { session, entry, rpcClient, lastFocusedAt } = picked;
+      const hostLabel = cleanHostLabel(entry?.hostLabel || session.hostLabel || 'ssh-host') || 'ssh-host';
+      const environmentId = session.environmentId || entry?.environmentId || resolveSessionRemoteEnvironmentId({
+        hostLabel,
+        machineId: session.machineId ?? entry?.machineId,
+        remoteKey: session.remoteKey,
+      });
       let origin = entry?.origin ?? '';
       if (!origin) {
         try {
@@ -305,7 +326,6 @@ export class RemoteSessionRegistry {
           origin = '';
         }
       }
-      const hostLabel = cleanHostLabel(entry?.hostLabel || session.hostLabel || 'ssh-host') || 'ssh-host';
       targets.push({
         lastFocusedAt,
         target: {

@@ -21,6 +21,7 @@ import {
 import { useAccountsState, useAppShell, useLiveStatus } from '../context/AppContext';
 import { formatAccountOptionLabel } from '../lib/format';
 import {
+  displaySshHostLabel,
   normalizeSshEnvironment,
   sshStateI18nKey,
   sshStateSortOrder,
@@ -769,11 +770,11 @@ export function InsightsPage({
     const fallback = t('ssh.remote_fallback');
     const seen = new Map<string, ReturnType<typeof normalizeSshEnvironment>>();
     for (const env of Array.isArray(sshEnvironments) ? sshEnvironments : []) {
-      const norm = normalizeSshEnvironment(env, fallback);
+      const norm = normalizeSshEnvironment(env, fallback, { masked: privacyMaskAccounts, locale });
       if (norm.id && norm.id !== 'local' && norm.id !== 'all') seen.set(norm.id, norm);
     }
     for (const env of Array.isArray(report?.available_environments) ? report.available_environments : []) {
-      const norm = normalizeSshEnvironment(env, fallback);
+      const norm = normalizeSshEnvironment(env, fallback, { masked: privacyMaskAccounts, locale });
       if (norm.id && norm.id !== 'local' && norm.id !== 'all' && !seen.has(norm.id)) {
         seen.set(norm.id, norm);
       }
@@ -781,7 +782,7 @@ export function InsightsPage({
     return Array.from(seen.values()).sort(
       (a, b) => sshStateSortOrder(b.state) - sshStateSortOrder(a.state) || a.hostLabel.localeCompare(b.hostLabel),
     );
-  }, [sshEnvironments, report?.available_environments, t]);
+  }, [locale, privacyMaskAccounts, sshEnvironments, report?.available_environments, t]);
 
   const envShareTextById = useMemo(() => {
     const map = new Map<string, string>();
@@ -870,7 +871,17 @@ export function InsightsPage({
         if (targetEnvId === 'local') parts.push(t('ssh.scope.local'));
         else {
           const host = normalizedSshHosts.find((h) => h.id === targetEnvId);
-          parts.push(host ? host.hostLabel : targetEnvId.replace(/^(ssh|host):/i, ''));
+          parts.push(
+            host
+              ? host.hostLabel
+              : displaySshHostLabel(
+                  targetEnvId,
+                  targetEnvId,
+                  privacyMaskAccounts,
+                  locale,
+                  t('ssh.remote_fallback'),
+                ),
+          );
         }
       }
       return parts.join(' · ');
@@ -1002,7 +1013,12 @@ export function InsightsPage({
       card.id === 'session_depth' &&
       (!Boolean(envShare.has_ssh) || num(envShare.ssh_share_pct, 0) <= 0.05) &&
       rawBadge.toUpperCase().includes('SSH');
-    const badgeText = hideZeroSshBadge ? '' : rawBadge;
+    const baseBadgeText = hideZeroSshBadge ? '' : rawBadge;
+    const scopeAllEnvBadge =
+      card.id === 'quota_value' && Boolean(card.data?.scope_ignores_env_filter)
+        ? t('insights.quota_value.scope_all_env_badge')
+        : '';
+    const badgeText = [baseBadgeText, scopeAllEnvBadge].filter(Boolean).join(' · ');
     const badgeStyle = useWarningBadge
       ? {
           background: 'var(--warning-soft)',
@@ -1531,6 +1547,37 @@ export function InsightsPage({
         </div>
       )}
 
+      {!fetchError && report?.data_availability === 'historical_only' && (
+        <div
+          role="status"
+          data-testid="insights-historical-only-banner"
+          className="gb-card"
+          style={{
+            padding: '10px 14px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            borderColor: 'var(--warning-border)',
+            background: 'var(--warning-soft)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, fontSize: 12, color: 'var(--warning)' }}>
+            <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {t('insights.ui.historical_only_notice')}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="gb-btn gb-btn-sm"
+            onClick={() => void fetchInsights(true)}
+          >
+            {t('insights.ui.retry')}
+          </button>
+        </div>
+      )}
+
       {/* Apple-Minimalist Year-End Invitation Card (Dec 1 – Jan 20, pure card material + subtle right-edge ambient glow) */}
       {showYearEndCard && (
         <div
@@ -1676,6 +1723,7 @@ export function InsightsPage({
         environmentId={committedReport?.scope.environmentId ?? environmentId}
         scopeLabel={committedScopeLabel}
         snapshotId={committedReport?.report?.snapshot_id}
+        onSnapshotExpired={() => void fetchInsights(true)}
         onClose={() => setSelectedCardId(null)}
       />
 

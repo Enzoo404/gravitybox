@@ -516,9 +516,27 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     }
     func setPrivacyMaskAccounts(_ masked: Bool) {
         guard configuration != nil else { return }
-        if configuration.value.privacyMaskAccounts != masked {
+        let previous = configuration.value.privacyMaskAccounts
+        var saveError: Error?
+        if previous != masked {
             configuration.value.privacyMaskAccounts = masked
-            try? configuration.save()
+            do {
+                try configuration.save()
+            } catch {
+                saveError = error
+                if !masked {
+                    // Turning off privacy protection requires confirmed persistence; keep current protection active on disk write failure.
+                    configuration.value.privacyMaskAccounts = true
+                    showMessage(
+                        L10n.t(
+                            "accounts.privacy.save_failed_disable",
+                            fallback: "保存配置失败，已保持隐私遮挡开启，请检查目录权限后重试"
+                        ),
+                        error: true
+                    )
+                    return
+                }
+            }
         }
         AccountIdentity.isPrivacyMaskEnabled = masked
         if let rawErr = rawLastOperationError {
@@ -540,6 +558,18 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         menuPanelController?.refreshPrivacyMaskState()
         updateQuotaRefreshControls()
         NotificationCenter.default.post(name: Self.privacyMaskDidChangeNotification, object: self)
+        if reachable {
+            bridge.send(["command": "privacy_mask_set", "enabled": masked]) { _ in }
+        }
+        if saveError != nil && masked {
+            showMessage(
+                L10n.t(
+                    "accounts.privacy.save_failed_enabled",
+                    fallback: "隐私遮挡已在本次会话生效，但保存配置失败（重启后可能还原），请检查目录权限后重试"
+                ),
+                error: true
+            )
+        }
     }
     @discardableResult func add(_ menu: NSMenu, _ title: String, _ action: Selector, _ key: String = "", target: AnyObject? = nil) -> NSMenuItem {
         let entry = NSMenuItem(title: title, action: action, keyEquivalent: key); entry.target = target ?? self

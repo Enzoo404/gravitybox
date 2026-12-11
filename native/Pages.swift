@@ -1384,8 +1384,11 @@ final class DashboardPage: NSObject {
         let hostState = canonicalHost?.state ?? SshHostState(rawSessionState: state)
         let hostRaw = (remote["hostLabel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let rawResolvedHost = hostRaw.isEmpty ? (canonicalHost?.hostLabel ?? "") : hostRaw
-        let cleanHost = SshEnvironmentResolver.cleanHostLabel(rawResolvedHost)
-        let host = cleanHost.isEmpty ? L10n.t("ssh.remote_fallback", fallback: "远端") : cleanHost
+        let host = SshEnvironmentResolver.displayHostLabel(
+            rawResolvedHost,
+            environmentId: currentEnvId.isEmpty ? nil : currentEnvId,
+            masked: app.privacyMaskAccounts
+        )
         let email = (canonicalHost?.email.isEmpty == false ? canonicalHost?.email : nil)
             ?? ((remote["email"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
         let name = (canonicalHost?.name.isEmpty == false ? canonicalHost?.name : nil)

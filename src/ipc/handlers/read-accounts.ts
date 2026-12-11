@@ -193,6 +193,10 @@ export async function handleAccountsReadCommand(
         }
       }
       const sshSummary = ctx.controller.getActiveSshWindowsSummary();
+      const targetId = typeof parsed.id === 'string' ? parsed.id.trim() : '';
+      const preflightRecord = targetId
+        ? await ctx.switchService.issuePreflightToken(targetId).catch(() => null)
+        : null;
       reply({
         ok: true,
         appRunning,
@@ -208,6 +212,7 @@ export async function handleAccountsReadCommand(
         taskReason,
         activeSshWindowsCount: sshSummary.count,
         activeSshHosts: sshSummary.hosts,
+        ...(preflightRecord ? { preflightToken: preflightRecord.token, targetRevision: preflightRecord.targetRevision } : {}),
       });
     } catch (error) {
       reply({ ok: false, state: 'unknown', safe: false, error: sanitizeErrorMessage(error) });

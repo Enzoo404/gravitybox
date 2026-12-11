@@ -30,7 +30,7 @@ import {
   normalizeSvgRgbaAttributes,
   resolveAnnualSpanTone,
   sanitizePosterNickname,
-  sanitizePosterPublicLabel,
+  sanitizePosterPublicModelLabel,
   truncateVisual,
   wrapVisualLines,
 } from './text-layout.js';
@@ -214,7 +214,7 @@ export function renderAnnualLongPosterSvg(
   const mjData = (mjSlide?.data ?? {}) as Record<string, unknown>;
   const rawModels = Array.isArray(mjData.top_models) ? (mjData.top_models as TopModelEntry[]) : [];
   const topModels = rawModels.map(m => ({
-    name: sanitizePosterPublicLabel(m.display_name || m.model, 'Custom Model'),
+    name: sanitizePosterPublicModelLabel(m.display_name || m.model, 'Custom Model'),
     share: Number(m.share_pct ?? 0),
     tokens: Number(m.tokens ?? 0),
   }));
@@ -223,7 +223,7 @@ export function renderAnnualLongPosterSvg(
     : annual.monthly_top_models.slice(-12);
   const months = rawMonths.slice(-12).map(m => ({
     month: m.month,
-    name: sanitizePosterPublicLabel(m.display_name || m.model, 'Custom Model'),
+    name: sanitizePosterPublicModelLabel(m.display_name || m.model, 'Custom Model'),
     tokens: Math.max(0, Number(m.month_tokens ?? m.tokens ?? 0)),
   }));
 
@@ -648,9 +648,12 @@ export function renderAnnualLongPosterSvg(
 
   const footerY = curY;
   const height = footerY + 66;
-  const rightStamp = annual.coverage.start_date && annual.coverage.end_date
+  const baseStamp = annual.coverage.start_date && annual.coverage.end_date
     ? formatHumanDateRange(annual.coverage.start_date, annual.coverage.end_date, annual.locale)
     : annual.period_label;
+  const rightStamp = annual.data_availability === 'historical_only'
+    ? `${baseStamp} · ${isEn ? 'PERSISTED HISTORY ONLY' : '仅含历史账本'}`
+    : baseStamp;
   parts.push(renderMinimalColophon(width, footerY, padX, atm, uid, rightStamp));
 
   const svg = normalizeSvgRgbaAttributes(

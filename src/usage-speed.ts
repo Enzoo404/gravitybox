@@ -170,6 +170,87 @@ function formatLocalCalendarDate(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
+/**
+ * B03-06: 从锚点本地年月日加减偏移构造独立自然日零点，避免经 setHours(0,0,0,0) 后再用 setDate 保留 DST 跳时后的 01:00。
+ */
+export function startOfLocalDayOffset(anchorMs: number, deltaDays: number): Date {
+  const base = new Date(anchorMs);
+  return new Date(base.getFullYear(), base.getMonth(), base.getDate() + deltaDays, 0, 0, 0, 0);
+}
+
+export function resolveLocalPeriodBounds(anchorMs: number): {
+  todayDate: Date;
+  todayStart: number;
+  tomorrowDate: Date;
+  tomorrowStart: number;
+  sevenDaysDate: Date;
+  sevenDaysStart: number;
+  thirtyDaysDate: Date;
+  thirtyDaysStart: number;
+} {
+  const todayDate = startOfLocalDayOffset(anchorMs, 0);
+  const tomorrowDate = startOfLocalDayOffset(anchorMs, 1);
+  const sevenDaysDate = startOfLocalDayOffset(anchorMs, -6);
+  const thirtyDaysDate = startOfLocalDayOffset(anchorMs, -29);
+  return {
+    todayDate,
+    todayStart: Math.floor(todayDate.getTime() / 1000),
+    tomorrowDate,
+    tomorrowStart: Math.floor(tomorrowDate.getTime() / 1000),
+    sevenDaysDate,
+    sevenDaysStart: Math.floor(sevenDaysDate.getTime() / 1000),
+    thirtyDaysDate,
+    thirtyDaysStart: Math.floor(thirtyDaysDate.getTime() / 1000),
+  };
+}
+
+export interface LocalHourBucketParts {
+  dateStr: string;
+  baseHourStr: string;
+  hourStartSec: number;
+  offsetSuffix: string;
+}
+
+function formatUtcOffsetSuffix(offsetMinutesEast: number): string {
+  const sign = offsetMinutesEast >= 0 ? '+' : '-';
+  const abs = Math.abs(Math.trunc(offsetMinutesEast));
+  const hh = String(Math.floor(abs / 60)).padStart(2, '0');
+  const mm = String(abs % 60).padStart(2, '0');
+  return `${sign}${hh}:${mm}`;
+}
+
+/**
+ * B03-08: 计算带绝对起点秒与 UTC 偏移后缀的小时分桶信息，用于区分夏令时回拨日重复的同一本地小时。
+ */
+export function resolveLocalHourBucket(tsSec: number): LocalHourBucketParts {
+  const wholeSec = Math.floor(tsSec);
+  const d = new Date(wholeSec * 1000);
+  const dateStr = formatLocalCalendarDate(d);
+  const baseHourStr = `${dateStr} ${String(d.getHours()).padStart(2, '0')}:00`;
+  const hourStartSec = wholeSec - (d.getMinutes() * 60 + d.getSeconds());
+  const offsetSuffix = formatUtcOffsetSuffix(-d.getTimezoneOffset());
+  return { dateStr, baseHourStr, hourStartSec, offsetSuffix };
+}
+
+/**
+ * 按绝对小时起点升序输出小时趋势桶：仅当同一本地小时因夏令时回拨出现多次时附带 UTC 偏移消歧，其余保持 `YYYY-MM-DD HH:00`。
+ */
+export function finalizeHourlyTrendBuckets<T extends { hour: string }>(
+  entries: Iterable<{ hourStartSec: number; baseHourStr: string; offsetSuffix: string; bucket: T }>
+): T[] {
+  const sorted = [...entries].sort((a, b) => a.hourStartSec - b.hourStartSec);
+  const baseCounts = new Map<string, number>();
+  for (const item of sorted) {
+    baseCounts.set(item.baseHourStr, (baseCounts.get(item.baseHourStr) ?? 0) + 1);
+  }
+  return sorted.map(item => ({
+    ...item.bucket,
+    hour: (baseCounts.get(item.baseHourStr) ?? 0) > 1
+      ? `${item.baseHourStr}${item.offsetSuffix}`
+      : item.baseHourStr,
+  }));
+}
+
 export function formatCustomRangeCacheKey(customRange: CustomDateRange): string {
   return customRange.isExactTimestamp
     ? `custom:ts:${customRange.startSec}:${customRange.endExclusiveSec}`

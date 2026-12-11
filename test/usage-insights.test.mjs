@@ -768,19 +768,19 @@ test('coding_rhythm, session_depth, and token_velocity P0/P1 regressions', () =>
   // High-volume workhorse models (e.g. Neon) must never be crowded out of token_velocity.by_model by tiny-sample faster variants
   const manyModelEvents = [
     ...Array.from({ length: 40 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 10, i % 59), model: 'gemini-4-neon', output_tokens: 1_500, streaming_duration_seconds: 10, ttft_seconds: 2.5 })),
-    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 11, i), model: 'fast-variant-1', output_tokens: 6_000, streaming_duration_seconds: 10, ttft_seconds: 1.0 })),
-    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 12, i), model: 'fast-variant-2', output_tokens: 5_500, streaming_duration_seconds: 10, ttft_seconds: 1.1 })),
-    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 13, i), model: 'fast-variant-3', output_tokens: 5_000, streaming_duration_seconds: 10, ttft_seconds: 1.2 })),
-    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 14, i), model: 'fast-variant-4', output_tokens: 4_500, streaming_duration_seconds: 10, ttft_seconds: 1.3 })),
-    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 15, i), model: 'fast-variant-5', output_tokens: 4_200, streaming_duration_seconds: 10, ttft_seconds: 1.4 })),
-    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 16, i), model: 'fast-variant-6', output_tokens: 4_000, streaming_duration_seconds: 10, ttft_seconds: 1.5 })),
-    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 17, i), model: 'fast-variant-7', output_tokens: 3_800, streaming_duration_seconds: 10, ttft_seconds: 1.6 })),
-    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 18, i), model: 'fast-variant-8', output_tokens: 3_600, streaming_duration_seconds: 10, ttft_seconds: 1.7 })),
+    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 11, i), model: 'gemini-3-flash', output_tokens: 6_000, streaming_duration_seconds: 10, ttft_seconds: 1.0 })),
+    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 12, i), model: 'gemini-3.5-flash', output_tokens: 5_500, streaming_duration_seconds: 10, ttft_seconds: 1.1 })),
+    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 13, i), model: 'gemini-3.6-flash', output_tokens: 5_000, streaming_duration_seconds: 10, ttft_seconds: 1.2 })),
+    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 14, i), model: 'gemini-3.7-flash', output_tokens: 4_500, streaming_duration_seconds: 10, ttft_seconds: 1.3 })),
+    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 15, i), model: 'gemini-3.8-flash', output_tokens: 4_200, streaming_duration_seconds: 10, ttft_seconds: 1.4 })),
+    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 16, i), model: 'gemini-3.9-flash', output_tokens: 4_000, streaming_duration_seconds: 10, ttft_seconds: 1.5 })),
+    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 17, i), model: 'claude-3-5-haiku', output_tokens: 3_800, streaming_duration_seconds: 10, ttft_seconds: 1.6 })),
+    ...Array.from({ length: 4 }, (_, i) => makeSample({ timestamp: localTs(2026, 12, 1, 18, i), model: 'gpt-4o-mini', output_tokens: 3_600, streaming_duration_seconds: 10, ttft_seconds: 1.7 })),
   ];
   const manyRep = computeInsightsReport(manyModelEvents, [], { range: '30d', nowMs: localTs(2026, 12, 5, 12, 0) * 1000, locale: 'zh-Hans' });
   const manyByModel = manyRep.cards.token_velocity.data.by_model;
   assert.ok(manyByModel.some(m => m.model === 'gemini-4-neon'), 'high-sample workhorse model must be retained in by_model');
-  assert.ok(manyByModel.some(m => m.model === 'fast-variant-1'), 'fastest reliable model must also be retained in by_model');
+  assert.ok(manyByModel.some(m => m.model === 'gemini-3-flash'), 'fastest reliable model must also be retained in by_model');
 });
 
 test('SQLite data foundation: event_index v2 columns keeping user_version=2, lazy legacyPath, DESC quota snapshot limit, and cache invalidation on snapshot write', async () => {

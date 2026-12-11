@@ -185,7 +185,7 @@ test('saveCurrentAccount: Keychain 过期凭据与 state.vscdb 较新凭据合�
   assert.equal(savedRev.token.project_id, 'ent-project-from-vscdb');
   assert.equal(savedRev.token.id_token, 'eyJ.reverse.id');
 
-  // 邮箱与 refresh_token 均不匹配时，严禁将 state.vscdb 的异主凭据串号合并到 Keychain 账号
+  // S05: 邮箱与 refresh_token 均不匹配且无实时进程消歧时，拒绝静默保存旧账号，避免误存错号
   const rootMismatch = await mkdtemp(join(tmpdir(), 'gb-save-mismatch-'));
   t.after(() => rm(rootMismatch, { recursive: true, force: true }));
   const mismatchAppSupport = join(rootMismatch, 'AppSupport');
@@ -208,14 +208,15 @@ test('saveCurrentAccount: Keychain 过期凭据与 state.vscdb 较新凭据合�
     email: 'owner-b@example.invalid',
   });
   const mgrMismatch = new AccountsManager(join(rootMismatch, 'state'));
-  const savedMismatch = await mgrMismatch.saveCurrentAccount({
-    keychain: mismatchKeychain,
-    homeDir: rootMismatch,
-    appSupportDir: mismatchAppSupport,
-  });
-  assert.equal(savedMismatch.email, 'owner-a@example.invalid');
-  assert.equal(savedMismatch.token.refresh_token, '1//owner-a-rt');
-  assert.equal(savedMismatch.token.access_token, 'keychain-owner-a');
+  await assert.rejects(
+    () => mgrMismatch.saveCurrentAccount({
+      keychain: mismatchKeychain,
+      homeDir: rootMismatch,
+      appSupportDir: mismatchAppSupport,
+    }),
+    err => err?.code === 'session_identity_conflict'
+  );
+  assert.equal((await mgrMismatch.loadIndex()).accounts.length, 0);
 });
 
 test('upsertAccount: 同 refresh_token 下保留更鲜活的有效 access_token，且不误清 missing_oauth_client 错误', async t => {

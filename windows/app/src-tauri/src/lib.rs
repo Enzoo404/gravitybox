@@ -385,8 +385,41 @@ pub fn run() {
 
             // Start Node 22 backend daemon in background so window appears instantaneously
             let backend_boot = Arc::clone(&backend);
+            let app_handle_boot = app.handle().clone();
             std::thread::spawn(move || {
-                let _ = backend_boot.ensure_started();
+                match backend_boot.ensure_started() {
+                    Ok(()) => {
+                        if !is_isolated {
+                            let ipc_ok = backend_boot
+                                .request(serde_json::json!({ "command": "live_status" }))
+                                .map(|v| v.get("ok").and_then(|b| b.as_bool()) != Some(false))
+                                .unwrap_or(false);
+                            if ipc_ok {
+                                if let Some(committed) = updater::commit_post_update_after_backend_ready(
+                                    &backend_boot.state_dir,
+                                    &updater::resolve_update_cache_dir(),
+                                    env!("CARGO_PKG_VERSION"),
+                                ) {
+                                    updater::store_post_update_notice(Some(committed.clone()));
+                                    let _ = tauri::Emitter::emit(&app_handle_boot, "post-update-notice", &committed);
+                                }
+                            } else {
+                                updater::mark_post_update_backend_failed(
+                                    &backend_boot.state_dir,
+                                    env!("CARGO_PKG_VERSION"),
+                                );
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        if !is_isolated {
+                            updater::mark_post_update_backend_failed(
+                                &backend_boot.state_dir,
+                                env!("CARGO_PKG_VERSION"),
+                            );
+                        }
+                    }
+                }
                 backend_boot.spawn_watchdog();
             });
 
@@ -487,6 +520,7 @@ pub fn run() {
             commands::set_autostart,
             commands::load_ui_config,
             commands::save_ui_config,
+            commands::broadcast_privacy_mask,
             commands::show_main_window,
             commands::hide_tray_window_cmd,
             commands::open_annual_report_window,

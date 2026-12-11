@@ -645,12 +645,21 @@ test('P0-02/P1-15/P1-17/P1-19/P1-20: 维护目录动态双语、resume切回中�
     assert.equal(initialStatus.status.locale, 'en');
     assert.equal(initialStatus.status.translationEnabled, false);
 
-    const resumed = await rpc(dir, { command: 'resume' });
-    assert.equal(resumed.ok, true);
-    assert.equal(resumed.status.locale, 'zh-Hans');
-    assert.equal(resumed.status.configuredLanguage, 'zh-Hans');
-    assert.equal(resumed.status.translationEnabled, true);
-    assert.ok(resumed.status.entries > 0, '从 en 恢复必须加载中文词典词条');
+    const resumedInEn = await rpc(dir, { command: 'resume' });
+    assert.equal(resumedInEn.ok, false);
+    assert.equal(resumedInEn.errorCode, 'translation_unavailable_in_english');
+
+    const statusAfterRejectedResume = await rpc(dir, { command: 'status' });
+    assert.equal(statusAfterRejectedResume.ok, true);
+    assert.equal(statusAfterRejectedResume.status.locale, 'en');
+    assert.equal(statusAfterRejectedResume.status.translationEnabled, false);
+
+    const switchedToZh = await rpc(dir, { command: 'language_set', language: 'zh-Hans' });
+    assert.equal(switchedToZh.ok, true);
+    assert.equal(switchedToZh.status.locale, 'zh-Hans');
+    assert.equal(switchedToZh.status.configuredLanguage, 'zh-Hans');
+    assert.equal(switchedToZh.status.translationEnabled, true);
+    assert.ok(switchedToZh.status.entries > 0, '从 en 通过 language_set 切回中文必须加载中文词典词条');
 
     const persistedConfig = JSON.parse(await readFile(join(dir, 'config.json'), 'utf8'));
     assert.equal(persistedConfig.appLanguage, 'zh-Hans');

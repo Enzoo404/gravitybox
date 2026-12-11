@@ -228,8 +228,15 @@ export function AccountsPage() {
 
     try {
       try {
-        const res = await backendRequest<{ message?: string }>({ command: 'account_switch_rollback' });
-        showToast(res?.message || t('accounts.rollback.restored'));
+        const res = await backendRequest<{
+          message?: string;
+          partial?: boolean;
+          cliPending?: number;
+          cliExternalConflicts?: number;
+        }>({ command: 'account_switch_rollback' });
+        const isPartial =
+          res?.partial === true || (res?.cliPending ?? 0) > 0 || (res?.cliExternalConflicts ?? 0) > 0;
+        showToast(res?.message || t('accounts.rollback.restored'), isPartial);
       } finally {
         if (hasUiRunning) {
           await launchAntigravity().catch((e) => {
@@ -295,8 +302,19 @@ export function AccountsPage() {
     });
     if (!confirmed) return;
     try {
-      await backendRequest({ command: 'account_delete', id: acc.id });
-      showToast(t('accounts.delete.success'));
+      const delRes = await backendRequest<{
+        recoveryPurge?: { status?: string; pending?: boolean; message?: string };
+      }>({ command: 'account_delete', id: acc.id });
+      const purgePending =
+        delRes?.recoveryPurge?.pending === true || delRes?.recoveryPurge?.status === 'pending';
+      if (purgePending) {
+        showToast(
+          delRes.recoveryPurge?.message || t('accounts.delete.success_recovery_pending'),
+          true,
+        );
+      } else {
+        showToast(t('accounts.delete.success'));
+      }
       await fetchAccounts();
     } catch (err) {
       showToast(
@@ -335,9 +353,9 @@ export function AccountsPage() {
   const normalizedSshHosts = useMemo(() => {
     const fallback = t('ssh.remote_fallback');
     return sshEnvironments
-      .map((env) => normalizeSshEnvironment(env, fallback))
+      .map((env) => normalizeSshEnvironment(env, fallback, { masked, locale }))
       .sort((a, b) => sshStateSortOrder(b.state) - sshStateSortOrder(a.state) || a.hostLabel.localeCompare(b.hostLabel));
-  }, [sshEnvironments, t]);
+  }, [locale, masked, sshEnvironments, t]);
 
   // VC-P2-33: Merge matched SSH hosts onto local account cards; keep only unmanaged SSH hosts in bottom read-only section
   const { sshByLocalId, unmanagedSshHosts } = useMemo(() => {

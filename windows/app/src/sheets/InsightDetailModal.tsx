@@ -17,7 +17,7 @@ import {
   exportPosterPng,
   extractFileName,
 } from '../lib/posterExport';
-import { backendRequest } from '../lib/tauri';
+import { backendRequest, isBackendRequestError } from '../lib/tauri';
 import type {
   ComputeCostBreakdown,
   DevProfileHighlight,
@@ -37,6 +37,7 @@ interface Props {
   environmentId: string;
   scopeLabel?: string;
   snapshotId?: string;
+  onSnapshotExpired?: () => void;
   onClose: () => void;
 }
 
@@ -1688,6 +1689,11 @@ function DetailSvgChart({
                 {optNum(previewPoint.max_used_pct) !== null ? ` (${Math.round(num(previewPoint.max_used_pct))}%)` : ''}
               </div>
             )}
+            {Boolean(detail.scope_ignores_env_filter) && (
+              <div className="gb-subcard" style={{ padding: '4px 10px', fontSize: 11, color: 'var(--text-secondary)' }}>
+                {t('insights.quota_value.scope_all_env_badge')}
+              </div>
+            )}
             <div style={{ maxWidth: 460, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
               {t('insights.ui.quota.calibration_subtitle')}
             </div>
@@ -2672,6 +2678,7 @@ export function InsightDetailModal({
   environmentId,
   scopeLabel,
   snapshotId,
+  onSnapshotExpired,
   onClose,
 }: Props) {
   const { t, locale, isDark } = useAppShell();
@@ -2850,16 +2857,20 @@ export function InsightDetailModal({
 
     if (card.id === 'quota_value') {
       const status = str(d.status, 'empty');
+      const allEnvBadge = Boolean(d.scope_ignores_env_filter)
+        ? t('insights.quota_value.scope_all_env_badge')
+        : '';
       if (status !== 'ready') {
         const valid = num(d.valid_cycle_count, 0);
         return {
           primary: `${valid} / 2`,
-          pill: t('insights.ui.status.collecting'),
+          pill: [t('insights.ui.status.collecting'), allEnvBadge].filter(Boolean).join(' · '),
           legend: card.summary_line || t('insights.ui.quota.calibration_title'),
         };
       }
       const primaryVal = activeQuotaSummary?.headline_value || card.headline_value || '—';
-      const pillVal = activeQuotaSummary?.headline_unit || activeQuotaSummary?.badge || card.headline_unit || '';
+      const basePillVal = activeQuotaSummary?.headline_unit || activeQuotaSummary?.badge || card.headline_unit || '';
+      const pillVal = [basePillVal, allEnvBadge].filter(Boolean).join(' · ');
       return {
         primary: primaryVal,
         pill: pillVal,
@@ -3203,7 +3214,15 @@ export function InsightDetailModal({
         showToast(t('insights.ui.export.saved', { file: safeName }));
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
+      const isExpired =
+        (isBackendRequestError(err) && err.errorCode === 'snapshot_expired') ||
+        (err instanceof Error && err.message.includes('SNAPSHOT_EXPIRED'));
+      if (isExpired) {
+        onSnapshotExpired?.();
+        showToast(t('insights.ui.export.snapshot_expired_refreshing'), true);
+      } else {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
     } finally {
       setExporting(null);
     }

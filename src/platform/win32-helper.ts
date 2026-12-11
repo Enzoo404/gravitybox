@@ -148,9 +148,10 @@ const DEFAULT_HELPER_TIMEOUT_MS = 8_000;
  * Candidate search order for `gravitybox-win-helper.exe`:
  * 1. Explicit `explicitPath` option
  * 2. `process.env.GRAVITYBOX_WIN_HELPER_PATH`
- * 3. `windows/win-helper/target/release/gravitybox-win-helper.exe`
- * 4. `windows/win-helper/target/debug/gravitybox-win-helper.exe`
- * 5. Packaged relative `resources/gravitybox-win-helper.exe` locations
+ * 3. `windows/win-helper/target/x86_64-pc-windows-msvc/release/gravitybox-win-helper.exe`
+ * 4. `windows/win-helper/target/release/gravitybox-win-helper.exe`
+ * 5. `windows/win-helper/target/debug/gravitybox-win-helper.exe`
+ * 6. Packaged relative `resources/gravitybox-win-helper.exe` locations
  */
 function stripVerbatimPrefix(filePath: string): string {
   if (/^\\\\\?\\UNC\\/i.test(filePath)) return '\\\\' + filePath.slice(8);
@@ -166,6 +167,7 @@ export function resolveWin32HelperCandidates(explicitPath?: string): string[] {
   const raw = [
     explicitPath?.trim(),
     process.env.GRAVITYBOX_WIN_HELPER_PATH?.trim(),
+    join(repoRoot, 'windows', 'win-helper', 'target', 'x86_64-pc-windows-msvc', 'release', HELPER_BINARY_NAME),
     join(repoRoot, 'windows', 'win-helper', 'target', 'release', HELPER_BINARY_NAME),
     join(repoRoot, 'windows', 'win-helper', 'target', 'debug', HELPER_BINARY_NAME),
     join(repoRoot, 'resources', HELPER_BINARY_NAME),

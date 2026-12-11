@@ -259,11 +259,15 @@ pub async fn install_windows_update(
     app: AppHandle,
     backend: State<'_, Arc<BackendManager>>,
     version: String,
+    expected_sha256: Option<String>,
 ) -> Result<(), String> {
     let mgr = Arc::clone(backend.inner());
     let state_dir = mgr.state_dir.clone();
     let is_isolated = mgr.is_isolated();
     let clean_version = version.trim().trim_start_matches(['v', 'V']).to_string();
+    let caller_expected = expected_sha256
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
 
     let (installer_path, install_dir) = tokio::task::spawn_blocking(move || {
         let env = detect_current_install_environment(is_isolated);
@@ -273,8 +277,34 @@ pub async fn install_windows_update(
         let Some(install_dir) = env.install_dir else {
             return Err("未能定位 GravityBox 安装目录。".to_string());
         };
+        // B05-02: Query the running Node backend in-memory download state before stopping it,
+        // binding installation strictly to the authenticated expectedSha256 (never trust disk sidecar alone).
+        let dl_reply = mgr
+            .request(serde_json::json!({ "command": "release_update_download_status" }))
+            .map_err(|e| format!("无法核验下载状态与预期摘要：{}", e))?;
+        let state_obj = dl_reply
+            .get("state")
+            .and_then(|v| v.as_object())
+            .ok_or_else(|| "下载状态缺失，请先重新下载并校验更新包。".to_string())?;
+        let phase = state_obj.get("phase").and_then(|v| v.as_str()).unwrap_or("");
+        let dl_ver = state_obj.get("version").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let backend_expected = state_obj
+            .get("expectedSha256")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        if phase != "ready" || dl_ver != clean_version || backend_expected.len() != 64 {
+            return Err("尚未完成更新包下载或版本摘要未就绪，请先重新校验后再安装。".to_string());
+        }
+        if let Some(ref c_exp) = caller_expected {
+            if c_exp != &backend_expected {
+                return Err("安装请求摘要与后端已验证下载摘要不一致，已停止安装。".to_string());
+            }
+        }
+
         let cache_dir = resolve_update_cache_dir();
-        let installer_path = verify_cached_installer_production(&cache_dir, &clean_version)?;
+        let installer_path =
+            verify_cached_installer_production(&cache_dir, &clean_version, &backend_expected)?;
         write_pending_receipt(&state_dir, env!("CARGO_PKG_VERSION"), &clean_version, &install_dir)?;
         // 先优雅停止随附 Node 后端，避免 NSIS 遇到 resources\runtime\node.exe 文件锁。
         mgr.graceful_stop();
@@ -700,6 +730,14 @@ pub async fn save_ui_config(
         .map_err(|e| format!("保存配置任务失败: {}", e))??;
     let _ = app.emit("ui-config-changed", &merged);
     Ok(merged)
+}
+
+#[tauri::command]
+pub fn broadcast_privacy_mask(app: AppHandle, masked: bool) {
+    let _ = app.emit(
+        "ui-privacy-mask-session",
+        serde_json::json!({ "privacyMaskAccounts": masked }),
+    );
 }
 
 #[tauri::command]

@@ -1068,7 +1068,11 @@ final class MenuPanelController: NSViewController {
                         ?? (env["hostLabel"] as? String)
                         ?? (env["label"] as? String)
                         ?? id).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let cleanHost = SshEnvironmentResolver.cleanHostLabel(rawHost)
+                    let cleanHost = SshEnvironmentResolver.displayHostLabel(
+                        rawHost,
+                        environmentId: id,
+                        masked: AccountIdentity.isPrivacyMaskEnabled
+                    )
                     let liveHost = hostById[id]
                     let online = (env["online"] as? Bool) ?? true
                     let rawState = env["state"] as? String
@@ -1093,10 +1097,14 @@ final class MenuPanelController: NSViewController {
             let currentScope = EnvironmentScope(rawEnvironmentId: selectedEnvironmentId)
             if case .remote(let envId) = currentScope,
                !items.contains(where: { $0.scope == currentScope }) {
-                let cleanSel = SshEnvironmentResolver.cleanHostLabel(envId)
+                let cleanSel = SshEnvironmentResolver.displayHostLabel(
+                    envId,
+                    environmentId: envId,
+                    masked: AccountIdentity.isPrivacyMaskEnabled
+                )
                 items.append(EnvironmentContextPill.Item(
                     scope: currentScope,
-                    hostLabel: cleanSel.isEmpty ? envId : cleanSel,
+                    hostLabel: cleanSel,
                     state: .offlineRecent,
                     windowCount: 0
                 ))

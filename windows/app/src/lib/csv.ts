@@ -7,6 +7,8 @@ const LEADING_WS_RE = /^[\s\u00A0\uFEFF]+/;
 
 const EMAIL_PATTERN_SRC = String.raw`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`;
 const EMAIL_ONLY_RE = new RegExp(EMAIL_PATTERN_SRC, 'gi');
+const PATH_OR_PRIVATE_HOST_RE = /(?:https?:\/\/\S+|file:\/\/\S+|(?:~|\/)[A-Za-z0-9._@/-]{2,}|[A-Za-z]:\\[^\s]+|\bssh:[^\s]+|(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9][A-Za-z0-9._-]*|\b[A-Za-z0-9.-]+\.(?:local|internal|corp|lan|home|test|invalid|localhost)\b|(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.]))/gi;
+const PUBLIC_EXPORT_MODEL_RE = /^(?:gemini|claude|gpt|o1|o3|o4|deepseek|qwen|llama|mistral|mixtral|codestral|grok|command|sonnet|opus|haiku|imagen|veo|palm|bison|unicorn|text-embedding|embedding|whisper|tts|dall-e|sora|model_placeholder_m\d+|unknown|total|custom\s+model(?:\s+\d+)?|custom-model-\d+)(?:[-_\s.][a-z0-9.]+)*(?:\s*[（(]\s*(?:low|medium|high|minimal|xhigh|max)\s*[)）])?$/i;
 const PRIVATE_ACCOUNT_FIELDS = new Set([
   'accountId', 'account_id', 'selectedAccountId', 'selected_account_id', 'matchedLocalAccountId',
   'accountEmail', 'account_email', 'email', 'accountName', 'account_name', 'accountNickname', 'account_nickname', 'ownerEmail',
@@ -16,14 +18,109 @@ const ACCOUNT_OBJECT_MARKERS = new Set([
   'accountNickname', 'account_nickname', 'ownerEmail',
 ]);
 const ACCOUNT_EXTRA_KEYS = new Set(['id', 'name', 'nickname', 'displayName', 'label']);
+const ENV_ID_FIELDS = new Set(['environmentId', 'environment_id', 'selectedEnvironmentId', 'selected_environment_id']);
+const ENV_LABEL_FIELDS = new Set(['environmentLabel', 'environment_label', 'hostLabel', 'host_label', 'remoteHostLabel', 'remote_host_label']);
+const OFFLINE_HOST_LIST_FIELDS = new Set(['offlineSshHosts', 'offline_ssh_hosts']);
+const AVAILABLE_ENV_LIST_FIELDS = new Set(['availableEnvironments', 'available_environments']);
+const MODEL_ID_FIELDS = new Set(['model', 'modelId', 'model_id', 'rawModel', 'raw_model']);
+const MODEL_DISPLAY_FIELDS = new Set(['displayName', 'display_name']);
+const SCOPE_OR_PATH_FIELDS = new Set([
+  'scope', 'scanScopeDescription', 'scan_scope_description',
+  'sourceId', 'source_id', 'dbFile', 'db_file', 'trajectoryId', 'trajectory_id', 'conversationId', 'conversation_id',
+]);
 const TECHNICAL_EXPORT_FIELDS = new Set([
   'timestamp', 'createdAt', 'created_at', 'timeLabel', 'period',
-  'startDate', 'endDate', 'start_date', 'end_date', 'snapshotId', 'snapshot_id',
-  'thinkingEffort', 'thinking_effort', 'pricingKey', 'pricing_key',
+  'startDate', 'endDate', 'start_date', 'end_date', 'startUtc', 'endExclusiveUtc', 'cycleWindow',
+  'snapshotId', 'snapshot_id', 'thinkingEffort', 'thinking_effort', 'pricingKey', 'pricing_key',
   'pricingStatus', 'pricingProvenance', 'availability', 'view_mode',
 ]);
 const ACCOUNT_SENTINELS = new Set(['', 'all', 'unattributed', 'local']);
+const ENV_SENTINELS = new Set(['', 'all', 'local', 'ssh']);
 const REDACTED = '•••';
+
+export interface UsageExportRedactionState {
+  envAliases: Map<string, string>;
+  envLabelAliases: Map<string, string>;
+  customModelAliases: Map<string, number>;
+}
+
+export function createUsageExportRedactionState(): UsageExportRedactionState {
+  return {
+    envAliases: new Map(),
+    envLabelAliases: new Map(),
+    customModelAliases: new Map(),
+  };
+}
+
+function scrubScopeOrPathText(raw: string, mask: (text: string) => string): string {
+  return mask(raw).replace(PATH_OR_PRIVATE_HOST_RE, REDACTED);
+}
+
+function redactExportEnvironmentId(raw: string, state: UsageExportRedactionState): string {
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
+  if (ENV_SENTINELS.has(lower)) return lower || trimmed;
+  const existing = state.envAliases.get(lower);
+  if (existing) return existing;
+  const next = `ssh-${state.envAliases.size + 1}`;
+  state.envAliases.set(lower, next);
+  return next;
+}
+
+function redactExportEnvironmentLabel(raw: string, state: UsageExportRedactionState, linkedEnvId?: string): string {
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
+  if (!trimmed) return trimmed;
+  if (lower === 'local' || trimmed === '本机' || trimmed === 'Local') return 'local';
+  if (lower === 'all') return 'all';
+  if (linkedEnvId && !ENV_SENTINELS.has(linkedEnvId.trim().toLowerCase())) {
+    const safeEnv = redactExportEnvironmentId(linkedEnvId, state);
+    if (safeEnv.startsWith('ssh-')) return `SSH Remote ${safeEnv.slice(4)}`;
+  }
+  const existing = state.envLabelAliases.get(lower);
+  if (existing) return existing;
+  const next = `SSH Remote ${state.envLabelAliases.size + 1}`;
+  state.envLabelAliases.set(lower, next);
+  return next;
+}
+
+function isSafePublicExportModel(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('~') || trimmed.includes(':') || trimmed.includes('@')) {
+    return false;
+  }
+  if (new RegExp(EMAIL_PATTERN_SRC, 'i').test(trimmed)) return false;
+  if (new RegExp(PATH_OR_PRIVATE_HOST_RE.source, 'i').test(trimmed)) return false;
+  return PUBLIC_EXPORT_MODEL_RE.test(trimmed);
+}
+
+function customModelOrdinal(raw: string, state: UsageExportRedactionState): number {
+  const key = raw.trim().toLowerCase();
+  const existing = state.customModelAliases.get(key);
+  if (existing !== undefined) return existing;
+  const next = state.customModelAliases.size + 1;
+  state.customModelAliases.set(key, next);
+  return next;
+}
+
+function redactExportModelId(raw: string, mask: (text: string) => string, state: UsageExportRedactionState): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+  if (mask(trimmed) !== trimmed || !isSafePublicExportModel(trimmed)) {
+    return `custom-model-${customModelOrdinal(trimmed, state)}`;
+  }
+  return trimmed;
+}
+
+function redactExportModelDisplayName(raw: string, mask: (text: string) => string, state: UsageExportRedactionState): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+  if (mask(trimmed) !== trimmed || !isSafePublicExportModel(trimmed)) {
+    return `Custom Model ${customModelOrdinal(trimmed, state)}`;
+  }
+  return trimmed;
+}
 
 function redactAccount(raw: string): string {
   return ACCOUNT_SENTINELS.has(raw) ? raw : REDACTED;
@@ -53,37 +150,74 @@ export function createUsageExportMask(accounts: readonly object[], accountId: st
   return (text) => text.replace(pattern, REDACTED);
 }
 
-export function redactUsageExport<T>(value: T, maskText?: (text: string) => string): T {
+export function redactUsageExport<T>(
+  value: T,
+  maskText?: (text: string) => string,
+  state?: UsageExportRedactionState,
+): T {
   if (!maskText) return value;
   const mask = maskText;
-  function redact(item: unknown, inAvailableAccounts = false): unknown {
-    if (typeof item === 'string') return mask(item);
-    if (Array.isArray(item)) return item.map((entry) => redact(entry, inAvailableAccounts));
+  const aliasState = state ?? createUsageExportRedactionState();
+  function redact(item: unknown, inAvailableAccounts = false, inAvailableEnvironments = false): unknown {
+    if (typeof item === 'string') return scrubScopeOrPathText(item, mask);
+    if (Array.isArray(item)) return item.map((entry) => redact(entry, inAvailableAccounts, inAvailableEnvironments));
     if (item && typeof item === 'object') {
       const fields = Object.entries(item);
       const record = item as Record<string, unknown>;
       const typeLower = typeof record.type === 'string' ? record.type.trim().toLowerCase() : '';
+      const hasEventOrModelFields = fields.some(([key]) => (
+        MODEL_ID_FIELDS.has(key) ||
+        key === 'total_tokens' ||
+        key === 'totalTokens' ||
+        key === 'timestamp' ||
+        key === 'created_at' ||
+        key === 'createdAt'
+      ));
       const isAccountObject =
         typeLower === 'account' ||
         (inAvailableAccounts && typeLower !== 'all') ||
-        fields.some(([key]) => ACCOUNT_OBJECT_MARKERS.has(key));
+        (!hasEventOrModelFields && fields.some(([key]) => ACCOUNT_OBJECT_MARKERS.has(key)));
+      const rowEnvId = typeof record.environmentId === 'string'
+        ? record.environmentId
+        : typeof record.environment_id === 'string'
+          ? record.environment_id
+          : typeof record.id === 'string'
+            ? record.id
+            : undefined;
+      const isEnvObject = inAvailableEnvironments || (typeof record.kind === 'string' && record.kind.toLowerCase() === 'ssh');
       return Object.fromEntries(fields.map(([key, field]) => {
         const nextInAccounts = key === 'availableAccounts' || key === 'available_accounts';
-        return [
-          key,
-          typeof field === 'string' && (PRIVATE_ACCOUNT_FIELDS.has(key) || (isAccountObject && ACCOUNT_EXTRA_KEYS.has(key)))
-            ? redactAccount(field)
-            : key === 'query' && typeof field === 'string' && field
-              ? REDACTED
-              : typeof field === 'string' && TECHNICAL_EXPORT_FIELDS.has(key)
-                ? field.replace(EMAIL_ONLY_RE, REDACTED)
-                : redact(field, nextInAccounts),
-        ];
+        const nextInEnvs = AVAILABLE_ENV_LIST_FIELDS.has(key);
+        let mapped: unknown;
+        if (typeof field === 'string' && (PRIVATE_ACCOUNT_FIELDS.has(key) || (isAccountObject && ACCOUNT_EXTRA_KEYS.has(key)))) {
+          mapped = redactAccount(field);
+        } else if (key === 'query' && typeof field === 'string' && field) {
+          mapped = REDACTED;
+        } else if (typeof field === 'string' && (ENV_ID_FIELDS.has(key) || (isEnvObject && key === 'id'))) {
+          mapped = redactExportEnvironmentId(field, aliasState);
+        } else if (typeof field === 'string' && (ENV_LABEL_FIELDS.has(key) || (isEnvObject && key === 'label'))) {
+          mapped = redactExportEnvironmentLabel(field, aliasState, rowEnvId);
+        } else if (Array.isArray(field) && OFFLINE_HOST_LIST_FIELDS.has(key)) {
+          mapped = field.map((entry) =>
+            typeof entry === 'string' ? redactExportEnvironmentLabel(entry, aliasState) : redact(entry, false, false),
+          );
+        } else if (typeof field === 'string' && !isAccountObject && MODEL_ID_FIELDS.has(key)) {
+          mapped = redactExportModelId(field, mask, aliasState);
+        } else if (typeof field === 'string' && !isAccountObject && MODEL_DISPLAY_FIELDS.has(key)) {
+          mapped = redactExportModelDisplayName(field, mask, aliasState);
+        } else if (typeof field === 'string' && SCOPE_OR_PATH_FIELDS.has(key)) {
+          mapped = scrubScopeOrPathText(field, mask);
+        } else if (typeof field === 'string' && TECHNICAL_EXPORT_FIELDS.has(key)) {
+          mapped = field.replace(EMAIL_ONLY_RE, REDACTED);
+        } else {
+          mapped = redact(field, nextInAccounts, nextInEnvs);
+        }
+        return [key, mapped];
       }));
     }
     return item;
   }
-  return redact(value, false) as T;
+  return redact(value, false, false) as T;
 }
 
 /** RFC 4180 escaping with spreadsheet formula-injection neutralization for text cells. */
@@ -147,14 +281,19 @@ export function buildUsageSummaryCsv(params: {
   period: string;
   startDate: string;
   endDate: string;
+  startSec?: number;
+  endExclusiveSec?: number;
+  cycleWindow?: '5h' | 'weekly';
   environmentId: string;
   accountId: string;
   effortSplit: boolean;
   maskAccountText?: (value: string) => string;
 }): string {
-  const { period, startDate, endDate, accountId, effortSplit, maskAccountText } = params;
-  const report = redactUsageExport(params.report, maskAccountText);
-  const environmentId = maskAccountText ? maskAccountText(params.environmentId) : params.environmentId;
+  const { period, startDate, endDate, startSec, endExclusiveSec, cycleWindow, accountId, effortSplit, maskAccountText } = params;
+  const periodCell = formatExactPeriodCsvCell({ period, startSec, endExclusiveSec, cycleWindow });
+  const aliasState = maskAccountText ? createUsageExportRedactionState() : undefined;
+  const report = redactUsageExport(params.report, maskAccountText, aliasState);
+  const environmentId = aliasState ? redactExportEnvironmentId(params.environmentId, aliasState) : params.environmentId;
   const summary = (report.summary ?? {}) as unknown as Record<string, unknown>;
   const reportRec = report as unknown as Record<string, unknown>;
   const rawByEffort: ModelUsageRaw[] = Array.isArray(report.byModelEffort)
@@ -219,7 +358,7 @@ export function buildUsageSummaryCsv(params: {
 
     lines.push(
       [
-        escapeCsvCell(period),
+        escapeCsvCell(periodCell),
         escapeCsvCell(startDate),
         escapeCsvCell(endDate),
         escapeCsvCell(environmentId),
@@ -258,7 +397,7 @@ export function buildUsageSummaryCsv(params: {
 
   lines.push(
     [
-      escapeCsvCell(period),
+      escapeCsvCell(periodCell),
       escapeCsvCell(startDate),
       escapeCsvCell(endDate),
       escapeCsvCell(environmentId),
@@ -305,16 +444,55 @@ export const USAGE_EVENTS_CSV_HEADER = [
   'trajectory_id',
 ].join(',');
 
+export function inferCycleWindow(startSec?: number, endExclusiveSec?: number): '5h' | 'weekly' | undefined {
+  if (typeof startSec !== 'number' || typeof endExclusiveSec !== 'number' || !Number.isFinite(startSec) || !Number.isFinite(endExclusiveSec) || endExclusiveSec <= startSec) {
+    return undefined;
+  }
+  const span = endExclusiveSec - startSec;
+  if (Math.abs(span - 5 * 3600) <= 60) return '5h';
+  if (Math.abs(span - 7 * 86400) <= 3600) return 'weekly';
+  return undefined;
+}
+
+export function formatExactPeriodCsvCell(params: {
+  period: string;
+  startSec?: number;
+  endExclusiveSec?: number;
+  cycleWindow?: '5h' | 'weekly';
+}): string {
+  const { period, startSec, endExclusiveSec, cycleWindow } = params;
+  if (
+    period === 'custom' &&
+    typeof startSec === 'number' &&
+    typeof endExclusiveSec === 'number' &&
+    Number.isFinite(startSec) &&
+    Number.isFinite(endExclusiveSec) &&
+    endExclusiveSec > startSec
+  ) {
+    const startUtc = new Date(startSec * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const endUtc = new Date(endExclusiveSec * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const win = cycleWindow ?? inferCycleWindow(startSec, endExclusiveSec);
+    return win ? `custom:${startUtc}..${endUtc}|${win}` : `custom:${startUtc}..${endUtc}`;
+  }
+  return period;
+}
+
 export function formatUsageEventCsvRow(params: {
   row: UsageEventRow;
   period: string;
   environmentId: string;
   accountId: string;
   maskAccountText?: (value: string) => string;
+  redactionState?: UsageExportRedactionState;
+  startSec?: number;
+  endExclusiveSec?: number;
+  cycleWindow?: '5h' | 'weekly';
 }): string {
-  const { period, accountId, maskAccountText } = params;
-  const row = redactUsageExport(params.row, maskAccountText);
-  const environmentId = maskAccountText ? maskAccountText(params.environmentId) : params.environmentId;
+  const { period, accountId, maskAccountText, redactionState, startSec, endExclusiveSec, cycleWindow } = params;
+  const aliasState = maskAccountText ? (redactionState ?? createUsageExportRedactionState()) : undefined;
+  const row = redactUsageExport(params.row, maskAccountText, aliasState);
+  const environmentId = aliasState ? redactExportEnvironmentId(params.environmentId, aliasState) : params.environmentId;
+  const effectivePeriod = formatExactPeriodCsvCell({ period, startSec, endExclusiveSec, cycleWindow });
   const rec = row as unknown as Record<string, unknown>;
   let ts = strField(rec, ['timestamp', 'createdAt', 'created_at', 'timeLabel']);
   if (!ts) {
@@ -324,12 +502,18 @@ export function formatUsageEventCsvRow(params: {
       ts = new Date(epochMs).toISOString();
     }
   }
-  const rowEnv = strField(rec, ['environmentId', 'environment_id']) || environmentId;
-  const rowEnvLabel = strField(rec, ['environmentLabel', 'environment_label', 'hostLabel', 'host_label', 'remoteHostLabel', 'remote_host_label']);
+  const rawRowEnv = strField(rec, ['environmentId', 'environment_id']);
+  const rowEnv = rawRowEnv ? (aliasState ? redactExportEnvironmentId(rawRowEnv, aliasState) : rawRowEnv) : environmentId;
+  const rawEnvLabel = strField(rec, ['environmentLabel', 'environment_label', 'hostLabel', 'host_label', 'remoteHostLabel', 'remote_host_label']);
+  const rowEnvLabel = rawEnvLabel && aliasState ? redactExportEnvironmentLabel(rawEnvLabel, aliasState, rowEnv) : rawEnvLabel;
   const rawAcc = strField(rec, ['accountEmail', 'account_email', 'accountId', 'account_id']) || accountId;
   const safeAcc = maskAccountText ? redactAccount(rawAcc) : rawAcc;
-  const modelId = strField(rec, ['modelId', 'model_id', 'model', 'rawModel', 'raw_model']);
-  const modelName = strField(rec, ['displayName', 'display_name', 'model']) || modelId;
+  const rawModelId = strField(rec, ['modelId', 'model_id', 'model', 'rawModel', 'raw_model']);
+  const modelId = rawModelId && maskAccountText && aliasState ? redactExportModelId(rawModelId, maskAccountText, aliasState) : rawModelId;
+  const rawModelName = strField(rec, ['displayName', 'display_name', 'model']);
+  const modelName = rawModelName
+    ? (maskAccountText && aliasState ? redactExportModelDisplayName(rawModelName, maskAccountText, aliasState) : rawModelName)
+    : modelId;
   const effort = strField(rec, ['thinkingEffort', 'thinking_effort']);
   const inputTokens = intField(rec, ['inputTokens', 'input_tokens', 'promptTokens']);
   const cacheRead = intField(rec, ['cachedTokens', 'cached_tokens', 'cacheReadTokens', 'cache_read_tokens']);
@@ -343,11 +527,12 @@ export function formatUsageEventCsvRow(params: {
     if (rec.priced === false) pricingStatus = 'unpriced';
     else if (rec.priced === true) pricingStatus = 'priced';
   }
-  const trajectoryId = strField(rec, ['trajectoryId', 'trajectory_id', 'conversationId', 'conversation_id', 'id']);
+  const rawTrajectoryId = strField(rec, ['trajectoryId', 'trajectory_id', 'conversationId', 'conversation_id', 'id']);
+  const trajectoryId = rawTrajectoryId && maskAccountText ? scrubScopeOrPathText(rawTrajectoryId, maskAccountText) : rawTrajectoryId;
 
   return [
     escapeCsvCell(ts),
-    escapeCsvCell(period),
+    escapeCsvCell(effectivePeriod),
     escapeCsvCell(rowEnv),
     escapeCsvCell(rowEnvLabel),
     escapeCsvCell(safeAcc),
@@ -372,12 +557,29 @@ export function formatUsageEventsCsvChunk(params: {
   environmentId: string;
   accountId: string;
   maskAccountText?: (value: string) => string;
+  redactionState?: UsageExportRedactionState;
+  startSec?: number;
+  endExclusiveSec?: number;
+  cycleWindow?: '5h' | 'weekly';
 }): string {
-  const { rows, period, environmentId, accountId, maskAccountText } = params;
+  const { rows, period, environmentId, accountId, maskAccountText, redactionState, startSec, endExclusiveSec, cycleWindow } = params;
   if (rows.length === 0) return '';
+  const aliasState = maskAccountText ? (redactionState ?? createUsageExportRedactionState()) : undefined;
   const lines: string[] = [];
   for (const row of rows) {
-    lines.push(formatUsageEventCsvRow({ row, period, environmentId, accountId, maskAccountText }));
+    lines.push(
+      formatUsageEventCsvRow({
+        row,
+        period,
+        environmentId,
+        accountId,
+        maskAccountText,
+        redactionState: aliasState,
+        startSec,
+        endExclusiveSec,
+        cycleWindow,
+      }),
+    );
   }
   return `${lines.join('\r\n')}\r\n`;
 }

@@ -44,7 +44,7 @@ jobs:
             echo "browser_e2e=$3" >> "$GITHUB_OUTPUT"
             echo "native_swift=$4" >> "$GITHUB_OUTPUT"
           }
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.event_name }}" = "push" ]; then
             emit_all true true true true
             exit 0
           fi

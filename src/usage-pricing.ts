@@ -618,6 +618,9 @@ export async function executeRemotePricingSync(options: {
         allowLoopback,
       });
       if (fetched.notModified) {
+        if (!canUseEtag) {
+          throw new Error(bt('pricing.err.table_invalid'));
+        }
         const finalizeNotModified = async () => {
           state.lastRemoteSyncAt = now;
           state.lastCheckAt = now;
@@ -711,10 +714,6 @@ export async function executeRemotePricingSync(options: {
         ? Object.fromEntries(Object.entries(validated).filter(([k]) => !Object.hasOwn(DEFAULT_API_PRICES, k)))
         : validated;
       const finalizeWrite = async () => {
-        resetAndRegisterRemoteModelMetadata(remoteMeta, {
-          onlyNewEntries: isOlderDatedFeed,
-          authoritativeSnapshot: !isOlderDatedFeed,
-        });
         await atomicJson(remotePricingCachePath, {
           version: 1,
           syncedAt: new Date(now).toISOString(),
@@ -727,6 +726,10 @@ export async function executeRemotePricingSync(options: {
           ...(remoteMeta.feedModels ? { feedModels: remoteMeta.feedModels } : {}),
           ...(remoteMeta.models ? { models: remoteMeta.models } : {}),
           prices: persistedPrices,
+        });
+        resetAndRegisterRemoteModelMetadata(remoteMeta, {
+          onlyNewEntries: isOlderDatedFeed,
+          authoritativeSnapshot: !isOlderDatedFeed,
         });
         state.lastRemoteSyncAt = now;
         state.lastCheckAt = now;

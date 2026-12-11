@@ -3,9 +3,14 @@ import Darwin
 
 struct BackendFailure: LocalizedError {
     let message: String
+    let errorCode: String?
     /// Connection-level failures happen while the helper is still booting; they are worth a short retry.
     let retryable: Bool
-    init(message: String, retryable: Bool = false) { self.message = message; self.retryable = retryable }
+    init(message: String, retryable: Bool = false, errorCode: String? = nil) {
+        self.message = message
+        self.retryable = retryable
+        self.errorCode = errorCode
+    }
     var errorDescription: String? { message }
 }
 
@@ -362,7 +367,11 @@ final class BackendBridge {
         try writeAll(data, fd: fd, deadline: deadline)
         let value = try readReply(fd: fd, deadline: deadline)
         if value["ok"] as? Bool == false {
-            throw BackendFailure(message: value["error"] as? String ?? value["message"] as? String ?? L10n.t("assistant.action_incomplete", fallback: "操作未完成"))
+            let code = (value["errorCode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw BackendFailure(
+                message: value["error"] as? String ?? value["message"] as? String ?? L10n.t("assistant.action_incomplete", fallback: "操作未完成"),
+                errorCode: (code?.isEmpty == false) ? code : nil
+            )
         }
         return value
     }

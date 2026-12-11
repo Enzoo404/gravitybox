@@ -12,14 +12,13 @@ import {
 } from '../discovery.js';
 import {
   cleanHostLabel,
-  probeMainWorldSshRemote,
   supportsSshRemoteBridge,
   verifyRemotePageWindow,
   type RemoteWindowVerification,
   type WindowSourceKind,
 } from '../ssh-context.js';
 import { SshRemoteRpcClient } from '../ssh-remote-rpc.js';
-import { buildRemoteEnvironmentId } from '../remote-usage-sync.js';
+import { resolveSessionRemoteEnvironmentId } from '../remote-usage-sync.js';
 import { RemoteSessionRegistry } from './remote-session-registry.js';
 import {
   WORLD,
@@ -138,6 +137,92 @@ export class CdpSessionManager {
       ...params,
       localBrowserContextIds: this.localBrowserContextIds,
     });
+  }
+
+  private invalidateRemoteSessionIdentity(session: PageSession, nextOrigin?: string): void {
+    if (session.sourceKind !== 'remote') return;
+    this.remoteRegistry.markRemoteSessionDisconnected(session);
+    session.contextId = undefined;
+    session.rpcClient = undefined;
+    session.bundleSha256 = undefined;
+    session.verifiedBundle = undefined;
+    session.domContractPassed = undefined;
+    session.bootedConservative = undefined;
+    session.remoteKey = undefined;
+    session.hostLabel = undefined;
+    session.environmentId = undefined;
+    session.machineId = undefined;
+    session.verifiedOrigin = undefined;
+    this.deps.onTargetContextCleared(session.targetId);
+    if (nextOrigin && nextOrigin !== 'null') {
+      this.deps.onTargetOriginChanged(session.targetId, nextOrigin);
+    }
+  }
+
+  private async reverifyRemoteOriginChange(session: PageSession, nextUrl: string): Promise<boolean> {
+    if (session.sourceKind !== 'remote') return true;
+    if (session.detaching || this.stopped || this.pages.get(session.targetId) !== session) {
+      return false;
+    }
+    let nextOrigin = '';
+    try {
+      nextOrigin = new URL(nextUrl).origin;
+    } catch {}
+    if (!nextOrigin || nextOrigin === 'null' || !allowedTarget({ type: 'page', url: nextUrl }, this.deps.fixture?.origin)) {
+      this.invalidateRemoteSessionIdentity(session);
+      await this.detach(session);
+      this.pages.delete(session.targetId);
+      return false;
+    }
+    if (session.verifiedOrigin === nextOrigin) {
+      session.url = nextUrl;
+      return true;
+    }
+    this.invalidateRemoteSessionIdentity(session, nextOrigin);
+    const endpoint = this.endpoint;
+    if ((!endpoint && !this.deps.verifyRemoteWindow) || (!this.deps.verifyRemoteWindow && endpoint && !supportsSshRemoteBridge(endpoint.appVersion))) {
+      await this.detach(session);
+      this.pages.delete(session.targetId);
+      return false;
+    }
+    const verification = await this.verifyRemoteWindowTarget({
+      appVersion: endpoint?.appVersion ?? '',
+      antigravityPid: endpoint?.pid ?? 0,
+      url: nextUrl,
+      cdp: session.cdp,
+      browserContextId: session.browserContextId,
+    });
+    if (session.detaching || this.stopped || this.pages.get(session.targetId) !== session) {
+      return false;
+    }
+    if (verification.status !== 'verified') {
+      await this.detach(session);
+      this.pages.delete(session.targetId);
+      if (verification.status === 'pending') {
+        this.scheduleSync(500);
+      }
+      return false;
+    }
+    const nextHostLabel = cleanHostLabel(verification.identity.hostLabel) || verification.identity.hostLabel;
+    session.url = nextUrl;
+    session.verifiedOrigin = nextOrigin;
+    session.remoteKey = verification.identity.remoteKey;
+    session.hostLabel = nextHostLabel;
+    session.machineId = verification.identity.machineId;
+    session.environmentId = resolveSessionRemoteEnvironmentId({
+      hostLabel: nextHostLabel,
+      machineId: verification.identity.machineId,
+      remoteKey: verification.identity.remoteKey,
+    });
+    session.rpcClient = new SshRemoteRpcClient({
+      cdp: session.cdp,
+      getContextId: () => session.contextId,
+    });
+    this.remoteRegistry.upsertConnectedRemoteSession(session);
+    if (!this.deps.isObserveOnly()) {
+      await this.applyDocumentRegistration(session);
+    }
+    return true;
   }
 
   public closeProfileWatchers(): void {
@@ -397,47 +482,51 @@ export class CdpSessionManager {
           this.remoteRegistry.markRemoteSessionDisconnected(session);
           await this.detach(session);
           this.pages.delete(id);
-        } else if (target.url !== session.url || (session.contextId === undefined && !session.detaching)) {
+        } else {
+          let prevOrigin = '';
+          let nextOrigin = '';
+          let prevIsFixture = false;
+          let nextIsFixture = false;
           try {
-            if (target.url !== session.url) {
-              let prevOrigin = '';
-              let nextOrigin = '';
-              let prevIsFixture = false;
-              let nextIsFixture = false;
-              try {
-                const prevU = new URL(session.url);
-                const nextU = new URL(target.url);
-                prevOrigin = prevU.origin;
-                nextOrigin = nextU.origin;
-                prevIsFixture = prevU.pathname === '/fixture';
-                nextIsFixture = nextU.pathname === '/fixture';
-              } catch {}
-              session.url = target.url;
-              if (session.sourceKind === 'remote' && prevOrigin !== nextOrigin) {
-                session.bundleSha256 = undefined;
-                session.verifiedBundle = undefined;
-                if (!this.deps.verifyRemoteWindow) {
-                  const recheck = await probeMainWorldSshRemote(session.cdp, 800);
-                  if (!recheck.ready || recheck.kind !== 'ssh') {
-                    this.remoteRegistry.markRemoteSessionDisconnected(session);
-                    await this.detach(session);
-                    this.pages.delete(id);
-                    continue;
-                  }
+            const prevU = new URL(session.url);
+            const nextU = new URL(target.url);
+            prevOrigin = prevU.origin;
+            nextOrigin = nextU.origin;
+            prevIsFixture = prevU.pathname === '/fixture';
+            nextIsFixture = nextU.pathname === '/fixture';
+          } catch {}
+          const remoteOriginChanged =
+            session.sourceKind === 'remote' &&
+            Boolean(nextOrigin) &&
+            nextOrigin !== 'null' &&
+            nextOrigin !== session.verifiedOrigin;
+          if (target.url !== session.url || remoteOriginChanged || (session.contextId === undefined && !session.detaching)) {
+            try {
+              if (remoteOriginChanged) {
+                const originCheck = session.updateChain
+                  .catch(() => {})
+                  .then(() => this.reverifyRemoteOriginChange(session, target.url));
+                session.updateChain = originCheck.then(
+                  () => {},
+                  () => {}
+                );
+                const reverified = await originCheck;
+                if (!reverified) {
+                  continue;
                 }
-                if (nextOrigin) this.deps.onTargetOriginChanged(id, nextOrigin);
-                this.remoteRegistry.upsertConnectedRemoteSession(session);
+              } else if (target.url !== session.url) {
+                session.url = target.url;
+                // 生产环境 SPA 同 origin 切换对话路径无需经 CDP WS 重传整本词典与引擎脚本
+                if (!this.deps.isObserveOnly() && (prevOrigin !== nextOrigin || prevIsFixture !== nextIsFixture)) {
+                  await this.refreshRegistration(session);
+                }
               }
-              // 生产环境 SPA 同 origin 切换对话路径无需经 CDP WS 重传整本词典与引擎脚本
-              if (!this.deps.isObserveOnly() && (prevOrigin !== nextOrigin || prevIsFixture !== nextIsFixture)) {
-                await this.refreshRegistration(session);
-              }
+              await this.deps.onQueueBootstrap(session, false);
+            } catch {
+              this.remoteRegistry.markRemoteSessionDisconnected(session);
+              await this.detach(session);
+              this.pages.delete(id);
             }
-            await this.deps.onQueueBootstrap(session, false);
-          } catch {
-            this.remoteRegistry.markRemoteSessionDisconnected(session);
-            await this.detach(session);
-            this.pages.delete(id);
           }
         }
       }
@@ -537,7 +626,14 @@ export class CdpSessionManager {
             cdp.close();
             break;
           }
-          const environmentId = sourceKind === 'remote' ? buildRemoteEnvironmentId(hostLabel || 'ssh-host') : 'local';
+          const environmentId = sourceKind === 'remote'
+            ? resolveSessionRemoteEnvironmentId({ hostLabel, machineId, remoteKey })
+            : 'local';
+          let initialOrigin: string | undefined;
+          try {
+            const parsedOrigin = new URL(target.url).origin;
+            if (parsedOrigin && parsedOrigin !== 'null') initialOrigin = parsedOrigin;
+          } catch {}
           const session: PageSession = {
             cdp,
             targetId: target.id,
@@ -545,6 +641,7 @@ export class CdpSessionManager {
             url: target.url,
             updateChain: Promise.resolve(),
             sourceKind,
+            verifiedOrigin: initialOrigin,
             remoteKey,
             environmentId,
             machineId,
@@ -576,13 +673,35 @@ export class CdpSessionManager {
               session.navigationGeneration = (session.navigationGeneration ?? 0) + 1;
               session.contextId = undefined;
               if (session.sourceKind === 'remote' && event.frame?.url) {
+                let nextOrigin = '';
                 try {
-                  const nextOrigin = new URL(event.frame.url).origin;
-                  if (nextOrigin && nextOrigin !== 'null') {
-                    session.url = event.frame.url;
-                    this.deps.onTargetOriginChanged(target.id, nextOrigin);
-                  }
+                  nextOrigin = new URL(event.frame.url).origin;
                 } catch {}
+                if (nextOrigin && nextOrigin !== 'null' && nextOrigin !== session.verifiedOrigin) {
+                  this.invalidateRemoteSessionIdentity(session, nextOrigin);
+                  const nextUrl = event.frame.url;
+                  const reverifyPromise = session.updateChain
+                    .catch(() => {})
+                    .then(async () => {
+                      if (this.stopped || session.detaching || this.pages.get(target.id) !== session) {
+                        return false;
+                      }
+                      return this.reverifyRemoteOriginChange(session, nextUrl);
+                    });
+                  session.updateChain = reverifyPromise.then(
+                    () => {},
+                    () => {}
+                  );
+                  void reverifyPromise
+                    .then(verified => {
+                      if (!verified || this.stopped || session.detaching || this.pages.get(target.id) !== session) {
+                        return;
+                      }
+                      return this.deps.onQueueBootstrap(session);
+                    })
+                    .catch(() => this.scheduleSync(1500));
+                  return;
+                }
               }
               void this.deps.onQueueBootstrap(session).catch(() => this.scheduleSync(1500));
             }
@@ -609,8 +728,10 @@ export class CdpSessionManager {
               this.deps.onHudBridgeBinding(target.id, event.payload);
             }
           });
-          if (!this.deps.isObserveOnly()) await this.refreshRegistration(session);
           await this.deps.onQueueBootstrap(session, false);
+          if (!this.deps.isObserveOnly() && !session.detaching && !this.stopped && !session.registration && this.pages.get(target.id) === session) {
+            await this.refreshRegistration(session);
+          }
         } catch (error) {
           tempCdp?.close();
           const failed = this.pages.get(target.id);

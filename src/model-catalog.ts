@@ -673,6 +673,84 @@ export function getFriendlyModelDisplayName(key: string): string {
   return name && name !== key ? name : prettifyModelSlug(key);
 }
 
+/**
+ * 仅依据受信任公开目录（内置 `MODEL_NAMES`、受控远端 `remoteModelSpecs` 及公开别名）解析展示名；
+ * 严格排除本机 Live IDE `observedDisplayNames`/`observedAliases`，防止私有代号或项目名透传至公开报告与 SVG 海报。
+ */
+export function getTrustedPublicModelDisplayName(key: string): string | null {
+  if (!isSafeCatalogKey(key)) return null;
+  const trimmed = key.trim();
+  if (!trimmed || /[\u0000-\u001F\u007F/\\]/.test(trimmed)) return null;
+
+  const tryDirectTrusted = (candidate: string): string | null => {
+    if (!isSafeCatalogKey(candidate)) return null;
+    const candLower = candidate.toLowerCase();
+    const spec = getRemoteModelSpec(candLower);
+    if (spec?.displayName && spec.displayName.trim()) {
+      const disp = spec.displayName.trim();
+      return disp === candidate || disp.toLowerCase() === candLower ? prettifyModelSlug(disp) : disp;
+    }
+    if (Object.hasOwn(MODEL_NAMES, candidate)) {
+      const disp = MODEL_NAMES[candidate]!.trim();
+      return disp === candidate ? prettifyModelSlug(disp) : disp;
+    }
+    if (Object.hasOwn(MODEL_NAMES, candLower)) {
+      const disp = MODEL_NAMES[candLower]!.trim();
+      return disp === candLower ? prettifyModelSlug(disp) : disp;
+    }
+    return null;
+  };
+
+  const resolveTrustedAlias = (candidate: string): string | undefined => {
+    if (!isSafeCatalogKey(candidate)) return undefined;
+    const candLower = candidate.toLowerCase();
+    if (Object.hasOwn(remoteAliases, candidate)) return remoteAliases[candidate];
+    if (Object.hasOwn(remoteAliases, candLower)) return remoteAliases[candLower];
+    if (!remoteAliasesTakeover) {
+      if (Object.hasOwn(MODEL_PRICE_ALIASES, candidate)) return MODEL_PRICE_ALIASES[candidate];
+      if (Object.hasOwn(MODEL_PRICE_ALIASES, candLower)) return MODEL_PRICE_ALIASES[candLower];
+    }
+    return undefined;
+  };
+
+  const stripped = stripModelProviderPrefix(trimmed) || trimmed;
+  const normalized = normalizeModelId(stripped);
+  const withoutEffort = normalized ? normalized.replace(TIERED_OR_THINKING_EFFORT_SUFFIX_RE, '') : '';
+  const candidates = Array.from(
+    new Set([trimmed, trimmed.toLowerCase(), stripped, stripped.toLowerCase(), normalized, withoutEffort].filter(Boolean))
+  );
+
+  for (const cand of candidates) {
+    const direct = tryDirectTrusted(cand);
+    if (direct) return direct;
+    const aliased = resolveTrustedAlias(cand);
+    if (aliased) {
+      const viaAlias = tryDirectTrusted(aliased);
+      if (viaAlias) return viaAlias;
+    }
+  }
+  return null;
+}
+
+export function isTrustedPublicModel(key: string): boolean {
+  return getTrustedPublicModelDisplayName(key) !== null;
+}
+
+/** 判断传入字符串是否本身就是受信任公开目录（内置 `MODEL_NAMES` 或受控远端 `remoteModelSpecs`）的规范展示名。 */
+export function isTrustedPublicDisplayValue(displayName: string): boolean {
+  if (typeof displayName !== 'string') return false;
+  const trimmed = displayName.trim();
+  if (!trimmed || /[\u0000-\u001F\u007F/\\]/.test(trimmed)) return false;
+  const lower = trimmed.toLowerCase();
+  for (const val of Object.values(MODEL_NAMES)) {
+    if (typeof val === 'string' && val.trim().toLowerCase() === lower) return true;
+  }
+  for (const spec of Object.values(remoteModelSpecs)) {
+    if (typeof spec?.displayName === 'string' && spec.displayName.trim().toLowerCase() === lower) return true;
+  }
+  return false;
+}
+
 export function getEffectiveModelPriceAlias(key: string): string | undefined {
   if (!key || FORBIDDEN_KEYS.has(key)) return undefined;
   if (Object.hasOwn(remoteAliases, key)) return remoteAliases[key];

@@ -82,9 +82,14 @@ export function OverviewPage() {
   const normalizedSshHosts = useMemo(() => {
     const fallback = t('ssh.remote_fallback');
     return sshEnvironments
-      .map((env) => normalizeSshEnvironment(env, fallback))
+      .map((env) =>
+        normalizeSshEnvironment(env, fallback, {
+          masked: Boolean(config.privacyMaskAccounts),
+          locale,
+        }),
+      )
       .sort((a, b) => sshStateSortOrder(b.state) - sshStateSortOrder(a.state) || a.hostLabel.localeCompare(b.hostLabel));
-  }, [sshEnvironments, t]);
+  }, [config.privacyMaskAccounts, locale, sshEnvironments, t]);
   const onlineSshHosts = useMemo(
     () => normalizedSshHosts.filter((h) => h.state === 'online' || h.state === 'auth_expired'),
     [normalizedSshHosts],

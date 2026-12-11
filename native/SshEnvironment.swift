@@ -230,12 +230,23 @@ struct CanonicalHostEnvironment {
         kind == "local" || environmentId == "local"
     }
 
-    var cleanHostLabel: String {
+    var rawCleanHostLabel: String {
         if isLocal {
             return L10n.t("ssh.scope.local", fallback: "本机")
         }
         let cleaned = SshEnvironmentResolver.cleanHostLabel(hostLabel)
         return cleaned.isEmpty ? L10n.t("ssh.remote_fallback", fallback: "远端") : cleaned
+    }
+
+    var cleanHostLabel: String {
+        if isLocal {
+            return L10n.t("ssh.scope.local", fallback: "本机")
+        }
+        return SshEnvironmentResolver.displayHostLabel(
+            hostLabel,
+            environmentId: environmentId,
+            masked: AccountIdentity.isPrivacyMaskEnabled
+        )
     }
 
     var displayName: String {
@@ -930,6 +941,50 @@ enum SshEnvironmentResolver {
         return trimmedHost.caseInsensitiveCompare(trimmedLocal) == .orderedSame
     }
 
+    private static let maskedHostLock = NSLock()
+    private static var maskedHostIndexByKey: [String: Int] = [:]
+
+    static func stableMaskedHostIndex(environmentId: String?, rawHost: String) -> Int {
+        let envKey = (environmentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanedHostKey = cleanHostLabel(rawHost).lowercased()
+        let key = !envKey.isEmpty ? envKey : (!cleanedHostKey.isEmpty ? cleanedHostKey : "remote")
+        maskedHostLock.lock()
+        defer { maskedHostLock.unlock() }
+        if let existing = maskedHostIndexByKey[key] {
+            return existing
+        }
+        let next = maskedHostIndexByKey.count + 1
+        maskedHostIndexByKey[key] = next
+        return next
+    }
+
+    static func displayHostLabel(
+        _ rawHost: String,
+        environmentId: String? = nil,
+        masked: Bool = AccountIdentity.isPrivacyMaskEnabled
+    ) -> String {
+        let trimmedEnv = (environmentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedEnv == "local" {
+            return L10n.t("ssh.scope.local", fallback: "本机")
+        }
+        let cleaned = cleanHostLabel(rawHost)
+        if masked {
+            if cleaned.hasPrefix("SSH 环境 ") || cleaned.hasPrefix("SSH Host ") {
+                return cleaned
+            }
+            let idx = stableMaskedHostIndex(environmentId: trimmedEnv.isEmpty ? nil : trimmedEnv, rawHost: cleaned.isEmpty ? rawHost : cleaned)
+            return L10n.t("ssh.privacy.masked_host", ["index": idx], fallback: "SSH 环境 \(idx)")
+        }
+        if !cleaned.isEmpty {
+            return cleaned
+        }
+        let cleanedId = cleanHostLabel(trimmedEnv)
+        if !cleanedId.isEmpty {
+            return cleanedId
+        }
+        return L10n.t("ssh.remote_fallback", fallback: "远端")
+    }
+
     static func cleanHostLabel(_ raw: String) -> String {
         var result = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         for suffix in ["（离线）", " (Offline)", "(Offline)"] {
@@ -1343,6 +1398,7 @@ final class SshHostTagBadge: NSView {
 
     func update(
         hostLabel: String,
+        environmentId: String? = nil,
         state: SshHostState = .online,
         windowCount: Int = 1,
         extraCount: Int = 0,
@@ -1351,8 +1407,11 @@ final class SshHostTagBadge: NSView {
         if let showStatusDot, showStatusDot != self.showStatusDot {
             self.showStatusDot = showStatusDot
         }
-        let cleaned = SshEnvironmentResolver.cleanHostLabel(hostLabel)
-        let resolvedHost = cleaned.isEmpty ? L10n.t("ssh.remote_fallback", fallback: "远端") : cleaned
+        let resolvedHost = SshEnvironmentResolver.displayHostLabel(
+            hostLabel,
+            environmentId: environmentId,
+            masked: AccountIdentity.isPrivacyMaskEnabled
+        )
         let clampedWindows = max(0, windowCount)
         let clampedExtra = max(0, extraCount)
 
@@ -2767,15 +2826,11 @@ final class EnvironmentPickerControl: NSView {
     }
 
     private static func resolvedDisplayHostLabel(_ rawHost: String, fallbackId: String) -> String {
-        let cleaned = cleanHostLabel(rawHost)
-        if !cleaned.isEmpty {
-            return cleaned
-        }
-        let cleanedId = cleanHostLabel(fallbackId)
-        if !cleanedId.isEmpty {
-            return cleanedId
-        }
-        return L10n.t("ssh.remote_fallback", fallback: "远端")
+        SshEnvironmentResolver.displayHostLabel(
+            rawHost,
+            environmentId: fallbackId,
+            masked: AccountIdentity.isPrivacyMaskEnabled
+        )
     }
 
     private static func compactHostLabel(_ raw: String, maxLength: Int) -> String {

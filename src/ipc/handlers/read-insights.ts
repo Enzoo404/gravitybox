@@ -1,5 +1,5 @@
 import type { IpcHandlerContext, IpcReplyFn } from '../context.js';
-import { normalizeLocale } from '../../i18n.js';
+import { bt, normalizeLocale } from '../../i18n.js';
 import { INSIGHT_CARD_ORDER, type InsightCardId, type InsightsRangePreset } from '../../usage-insights.js';
 import { ANNUAL_SLIDE_ORDER, type AnnualReportPeriod, type AnnualSlideId } from '../../annual-report.js';
 import {
@@ -273,7 +273,11 @@ export async function handleInsightsReadCommand(
           ...(locale ? { locale } : {}),
         }) ?? null;
         if (!resolved) {
-          reply({ ok: false, error: 'SNAPSHOT_EXPIRED: preview snapshot expired or scope mismatch; please refresh and retry' });
+          reply({
+            ok: false,
+            errorCode: 'snapshot_expired',
+            error: bt('insights.export.snapshot_expired'),
+          });
           return true;
         }
         report = resolved;
@@ -326,7 +330,11 @@ export async function handleInsightsReadCommand(
         ...(locale ? { locale } : {}),
       }) ?? null;
       if (!resolved) {
-        reply({ ok: false, error: 'SNAPSHOT_EXPIRED: annual preview snapshot expired or scope mismatch; please refresh and retry' });
+        reply({
+          ok: false,
+          errorCode: 'snapshot_expired',
+          error: bt('insights.export.snapshot_expired'),
+        });
         return true;
       }
       annual = resolved;

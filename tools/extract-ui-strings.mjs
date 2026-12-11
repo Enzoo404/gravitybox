@@ -77,6 +77,10 @@ export async function registerSupportedBundle(version, bundleSha256, projectRoot
 export async function registerExtractionSnapshot(value, projectRoot = root) {
   const file = join(projectRoot, 'assets', 'ui-extraction-manifest.json');
   const manifest = JSON.parse(await readFile(file, 'utf8'));
+  try {
+    const baseJson = await readFile(join(projectRoot, 'dict', 'base.json'), 'utf8');
+    manifest.dictionaryBaseSha256 = computeBundleSha256(baseJson);
+  } catch {}
   manifest.versions[value.appVersion] = { bundleSha256: value.bundleSha256, snapshotSha256: snapshotDigest(value),
     extractor: value.extractor, trust: 'explicit-byte-extraction', byteVerifiedAt: new Date().toISOString() };
   await writeFile(file, JSON.stringify(manifest, null, 2) + '\n');

@@ -183,6 +183,7 @@ async function run() {
   let configuredAppLanguage: unknown;
   let configuredAutoPricingSync: unknown;
   let configuredAutoDictionarySync: unknown;
+  let configuredPrivacyMaskAccounts: unknown;
   try {
     const parsedCfg = JSON.parse(readFileSync(join(stateDir, 'config.json'), 'utf8'));
     configuredChannel = parsedCfg.applicationChannel;
@@ -191,6 +192,7 @@ async function run() {
     configuredAppLanguage = parsedCfg.appLanguage;
     configuredAutoPricingSync = parsedCfg.autoPricingSyncEnabled;
     configuredAutoDictionarySync = parsedCfg.autoDictionarySyncEnabled;
+    configuredPrivacyMaskAccounts = parsedCfg.privacyMaskAccounts;
   }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(bt('main.channel_config_unreadable')); }
   loadProxyConfigFromStateDir(stateDir);
@@ -270,6 +272,8 @@ async function run() {
   const homeDir = option('--home-dir', process.env.GRAVITYBOX_HOME_DIR || homedir())!;
   const appSupportDir = option('--app-support-dir', process.env.GRAVITYBOX_APP_SUPPORT_DIR || defaultAppSupportDir())!;
   const switchService = new AccountSwitchService(accountsManager, { stateDir, profile, channel, homeDir, geminiDir });
+  void switchService.drainPendingRecoveryPurges().catch(() => {});
+  void switchService.pruneExpiredRecovery().catch(() => {});
   const usageManager = new UsageStatsManager({ stateDir, geminiDir });
   cacheMaintenance.setHooks({
     archiveDatabases: dbPaths => usageManager.archiveDatabasesBeforeClear(dbPaths),
@@ -364,6 +368,25 @@ async function run() {
       registerObservedModelsFromSource(snap.models);
     }
   })().catch(() => {});
+  const PERSISTABLE_IDEMPOTENCY_COMMANDS = new Set<string>([
+    'account_upsert',
+    'account_rename',
+    'account_reorder',
+    'account_delete',
+    'account_switch',
+    'account_switch_rollback',
+    'account_recovery_clear',
+    'account_import_json',
+    'account_import_local_scan',
+    'account_import_cockpit',
+    'auto_switch_set',
+    'language_set',
+    'translation_set',
+    'proxy_set',
+    'privacy_mask_set',
+    'maintenance_clear',
+    'maintenance_restore',
+  ]);
   const idempotencyStore = new IdempotencyStore({
     persistPath: join(stateDir, 'ipc-idempotency-cache.json'),
   });
@@ -629,6 +652,7 @@ async function run() {
     hasTargetDictionary: initialDictInfo.hasTargetDictionary,
     shortcutEnabled,
     hudEnabled,
+    privacyMaskAccounts: configuredPrivacyMaskAccounts === true,
     appPath,
     profile,
     fixture,
@@ -932,7 +956,7 @@ async function run() {
     startQuotaRefreshTask: opts => startQuotaRefreshTask(opts),
     recommendationPreview: (cfg, cached) => recommendationPreview(cfg, cached),
     saveRuntimePreferences: patch => saveRuntimePreferences(patch),
-    applyLocalePreference: (requested, resolved) => applyLocalePreference(requested, resolved),
+    applyLocalePreference: (requested, resolved, options) => applyLocalePreference(requested, resolved, options),
     ensureDictionaryReady: () => ensureDictionaryReady(),
     ensureDictionaryFeedHydrated: () => ensureDictionaryFeedHydrated(),
     setExplicitTranslationPreference: enabled => { explicitTranslationDisabled = !enabled; },
@@ -960,7 +984,8 @@ async function run() {
         if (value && typeof value === 'object' && (value as { ok?: unknown }).ok === false) {
           idempotencyStore.fail(key, value, token);
         } else {
-          idempotencyStore.complete(key, value, token);
+          const allowDiskPersist = typeof parsed?.command === 'string' && PERSISTABLE_IDEMPOTENCY_COMMANDS.has(parsed.command);
+          idempotencyStore.complete(key, value, token, { persist: allowDiskPersist });
         }
       }
       if (client.destroyed) {
@@ -1036,6 +1061,7 @@ async function run() {
     usageManager,
     isStopping: () => stopping,
   });
+  usageManager.setOnAutoPricingSyncDue(() => maybeScheduleAutoPricingSync('timer'));
   pricingSyncScheduler.start();
   dictionarySyncScheduler = new DictionarySyncScheduler({
     dictionaryFeed,

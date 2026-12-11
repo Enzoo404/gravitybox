@@ -18,6 +18,89 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(windows)]
+const MUI_LANGUAGE_NAME: u32 = 0x08;
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetUserPreferredUILanguages(
+        dw_flags: u32,
+        pul_num_languages: *mut u32,
+        pwsz_languages_buffer: *mut u16,
+        pcch_languages_buffer: *mut u32,
+    ) -> i32;
+}
+
+fn push_unique_locale(out: &mut Vec<String>, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let clean = trimmed.split('.').next().unwrap_or(trimmed).trim();
+    if clean.is_empty() || clean.eq_ignore_ascii_case("c") || clean.eq_ignore_ascii_case("posix") {
+        return;
+    }
+    if !out.iter().any(|existing| existing.eq_ignore_ascii_case(clean)) {
+        out.push(clean.to_string());
+    }
+}
+
+pub(crate) fn detect_system_preferred_locales() -> Vec<String> {
+    let mut locales = Vec::new();
+    if let Ok(env_override) = std::env::var("GRAVITYBOX_SYSTEM_LOCALES") {
+        for part in env_override.split(',') {
+            push_unique_locale(&mut locales, part);
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        let mut num_langs: u32 = 0;
+        let mut buf_len: u32 = 0;
+        let ok_size = unsafe {
+            GetUserPreferredUILanguages(
+                MUI_LANGUAGE_NAME,
+                &mut num_langs,
+                std::ptr::null_mut(),
+                &mut buf_len,
+            )
+        };
+        if ok_size != 0 && buf_len > 1 && buf_len <= 4096 {
+            let mut buf: Vec<u16> = vec![0; buf_len as usize];
+            let ok_read = unsafe {
+                GetUserPreferredUILanguages(
+                    MUI_LANGUAGE_NAME,
+                    &mut num_langs,
+                    buf.as_mut_ptr(),
+                    &mut buf_len,
+                )
+            };
+            if ok_read != 0 {
+                let mut start = 0usize;
+                for (i, &unit) in buf.iter().enumerate() {
+                    if unit == 0 {
+                        if i > start {
+                            let lang = String::from_utf16_lossy(&buf[start..i]);
+                            push_unique_locale(&mut locales, &lang);
+                        } else if i == start {
+                            break;
+                        }
+                        start = i + 1;
+                    }
+                }
+            }
+        }
+    }
+
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(key) {
+            push_unique_locale(&mut locales, &val);
+        }
+    }
+    locales
+}
+
 const RESTART_BUDGET_WINDOW: Duration = Duration::from_secs(60);
 const MAX_RESTARTS_PER_WINDOW: u32 = 5;
 
@@ -374,11 +457,17 @@ impl BackendManager {
             .arg("--state-dir")
             .arg(&clean_state_dir);
 
-        if let Some(lang) = cfg.app_language.as_deref() {
-            let trimmed = lang.trim();
-            if !trimmed.is_empty() {
-                cmd.arg("--locale").arg(trimmed);
-            }
+        let locale_arg = cfg
+            .app_language
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("system");
+        cmd.arg("--locale").arg(locale_arg);
+
+        let system_locales = detect_system_preferred_locales();
+        if !system_locales.is_empty() {
+            cmd.arg("--system-locales").arg(system_locales.join(","));
         }
 
         if let Some(helper) = resolve_win_helper_exe(self.resource_dir.as_deref()) {

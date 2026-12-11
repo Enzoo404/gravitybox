@@ -27,6 +27,7 @@ import {
   pt,
   sanitizePosterNickname,
   sanitizePosterPublicLabel,
+  sanitizePosterPublicModelLabel,
   truncateVisual,
 } from './poster/text-layout.js';
 
@@ -718,7 +719,7 @@ function buildMinimalistCardVisual(
       const keys = data.trend_models.slice(0, 3);
       const labelMap = data.trend_model_labels ?? {};
       const seriesList: Array<{ name: string; color: string; dashed?: boolean; values: number[] }> = keys.map((k, idx) => ({
-        name: sanitizePosterPublicLabel(labelMap[k] || k, 'Custom Model'),
+        name: sanitizePosterPublicModelLabel(labelMap[k] || k, 'Custom Model'),
         color: palette[idx % palette.length]!,
         values: buckets.map(b => Math.max(0, Math.min(100, Number(b.shares[k] ?? 0)))),
       }));
@@ -813,8 +814,8 @@ function buildMinimalistCardVisual(
         colorByModel.set(m.display_name, c);
       });
       const flowRows = data.handoff_pairs.slice(0, 4).filter(h => h.count > 0).map(h => {
-        const fName = sanitizePosterPublicLabel(h.from_display_name || h.from_model, 'Custom Model');
-        const tName = sanitizePosterPublicLabel(h.to_display_name || h.to_model, 'Custom Model');
+        const fName = sanitizePosterPublicModelLabel(h.from_display_name || h.from_model, 'Custom Model');
+        const tName = sanitizePosterPublicModelLabel(h.to_display_name || h.to_model, 'Custom Model');
         return {
           fromName: fName,
           toName: tName,
@@ -1377,7 +1378,7 @@ function buildMinimalistCardVisual(
         const midY = startY + idx * rowH + rowH / 2;
         const barH = 14;
         const barW = Math.max(12, Math.round((Math.max(0, task.duration_sec) / maxDur) * plotW));
-        const modelLabel = sanitizePosterPublicLabel(task.top_model || '', 'AI');
+        const modelLabel = sanitizePosterPublicModelLabel(task.top_model || '', 'AI');
         const shortDate = task.date && task.date.length >= 10 ? task.date.slice(5) : (task.date || '');
         const leftText = shortDate ? `${shortDate} · ${modelLabel}` : modelLabel;
         const stepsTxt = isEn
@@ -1555,13 +1556,18 @@ function buildMinimalistCardVisual(
       const safePoolName = sanitizePosterPublicLabel(series.pool_display_name, 'Quota Pool');
       const safeTier = series.subscription_tier ? sanitizePosterPublicLabel(series.subscription_tier, 'CUSTOM') : '';
       const modeTier = safeTier ? ` · ${safeTier}` : '';
+      const seriesTag = data.series.length > 1 ? `${safePoolName} · ${series.window_kind}${modeTier}` : '';
+      const allEnvTag = data.scope_ignores_env_filter
+        ? pt(report.meta.locale, 'insights.quota_value.scope_all_env_badge', isEn ? 'All Environments (Account)' : '账号全环境')
+        : '';
+      const modeTag = [seriesTag, allEnvTag].filter(Boolean).join(' · ') || undefined;
       return {
         heroValue: summary?.headline_value
           || (series.avg_implied_full_usd !== null ? formatPosterUsd(series.avg_implied_full_usd) : (card.headline_value || '—')),
         heroPill: summary?.badge || summary?.headline_unit || card.badge || card.headline_unit || '',
         heroTint: blue,
         heroPillBg: pillBg(blue),
-        modeTag: data.series.length > 1 ? `${safePoolName} · ${series.window_kind}${modeTier}` : undefined,
+        modeTag,
         legendItems,
         chartSvg: renderLineChartSvg({
           x, y, w, h, p,
@@ -1603,11 +1609,15 @@ function buildMinimalistCardVisual(
       }),
       `<text x="${cx}" y="${y + h - 34}" text-anchor="middle" font-family="${SANS_FONT}" font-size="14" fill="${p.textSecondary}">${escapeXml(isEn ? 'Passively snapshots cycles ≥ 10% usage; unlocks curve at 2 cycles.' : '单周期配额消耗满 10% 时自动静默记录快照；满 2 个有效周期后解锁曲线。')}</text>`,
     ].join('');
+    const collectingAllEnvTag = data.scope_ignores_env_filter
+      ? pt(report.meta.locale, 'insights.quota_value.scope_all_env_badge', isEn ? 'All Environments (Account)' : '账号全环境')
+      : undefined;
     return {
       heroValue: `${valid} / 2`,
       heroPill: isEn ? 'cycles' : '个周期',
       heroTint: blue,
       heroPillBg: pillBg(blue),
+      modeTag: collectingAllEnvTag,
       legendItems: [],
       fallbackLegendText: isEn ? 'Passive local calibration · Zero extra requests' : '被动本地校准 · 零额外请求',
       chartSvg: progSvg,
@@ -1880,11 +1890,14 @@ export function renderInsightCardPosterSvg(
 
   // Upgraded Brand Footer (Dual-Arch Color Mark + 80x80 social-compression-proof QR quiet=3 + i18n trust note)
   const footerLineY = 644;
-  const footerNote = pt(
+  const baseFooterNote = pt(
     report.meta.locale,
     'insights.poster.card_trust_line',
     isEn ? 'Computed locally by open-source GravityBox · Zero upload' : '由开源伴侣 GravityBox 纯本地核算 · 零上传',
   );
+  const footerNote = report.data_availability === 'historical_only'
+    ? `${baseFooterNote} · ${isEn ? 'Persisted history only' : '仅含历史账本'}`
+    : baseFooterNote;
   const qrSize = 80;
   const qrX = width - padX - qrSize;
   const qrY = footerLineY + 18;

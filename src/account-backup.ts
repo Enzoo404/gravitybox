@@ -1,6 +1,6 @@
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { bt } from './i18n.js';
 import { atomicJson, commitFileSet } from './files.js';
 import { isOwnedByCurrentUser, isWindows, safeOpenFlagsNoFollow } from './platform/index.js';
@@ -93,11 +93,13 @@ async function verifyWindowsEntryOwned(entryPath: string): Promise<boolean> {
 export async function readSafeLocalFile(
   filePath: string,
   maxBytes: number,
-  expectedIdentity?: { dev: number; ino: number }
+  expectedIdentity?: { dev: number; ino: number },
+  options?: { allowFallbackWhenHelperMissing?: boolean }
 ): Promise<Buffer> {
   // P1-02: Windows production path reads on a single Win32 handle inside win-helper
   // (verifies ancestor reparse points, leaf non-reparse/regular file, Owner SID, and bounded bytes atomically).
   if (isWindows() && !windowsFileOwnerCheckerHook) {
+    let fallbackToNodeHandle = false;
     try {
       const { readSafeFile, Win32HelperError } = await import('./platform/win32-helper.js');
       try {
@@ -106,11 +108,20 @@ export async function readSafeLocalFile(
         if (err instanceof Win32HelperError) {
           if (err.code === 'FILE_TOO_LARGE') throw new SafeLocalFileReadError('file_too_large');
           if (err.code === 'UNSAFE_FILE') throw new SafeLocalFileReadError('unsafe_file');
+          if (err.code === 'HELPER_NOT_FOUND' && options?.allowFallbackWhenHelperMissing) {
+            fallbackToNodeHandle = true;
+          } else {
+            throw new SafeLocalFileReadError('unreadable');
+          }
+        } else {
+          throw new SafeLocalFileReadError('unreadable');
         }
-        throw new SafeLocalFileReadError('unreadable');
       }
     } catch (err) {
       if (err instanceof SafeLocalFileReadError) throw err;
+      throw new SafeLocalFileReadError('unsafe_file');
+    }
+    if (!fallbackToNodeHandle) {
       throw new SafeLocalFileReadError('unsafe_file');
     }
   }
@@ -781,10 +792,77 @@ export interface LocalAccountScanImportResult {
   searchedPaths: string[];
   resolvedPaths: string[];
   displayPaths: string[];
+  scanToken?: string;
   imported: number;
   updated: number;
   skipped: Array<{ source: string; reason: string }>;
   expiredWithoutRefreshConfig: number;
+}
+
+interface LocalScanFileFingerprint {
+  path: string;
+  sha256: string;
+}
+
+interface LocalScanBatchRecord {
+  homeDir: string;
+  resolvedPaths: string[];
+  displayPaths: string[];
+  searchedPaths: string[];
+  files: LocalScanFileFingerprint[];
+  expiresAt: number;
+}
+
+const LOCAL_SCAN_BATCH_TTL_MS = 5 * 60_000;
+const MAX_LOCAL_SCAN_BATCHES = 32;
+const localScanBatches = new Map<string, LocalScanBatchRecord>();
+
+function pruneExpiredLocalScanBatches(nowMs = Date.now()): void {
+  for (const [token, batch] of localScanBatches) {
+    if (batch.expiresAt <= nowMs) localScanBatches.delete(token);
+  }
+  while (localScanBatches.size >= MAX_LOCAL_SCAN_BATCHES) {
+    const oldestKey = localScanBatches.keys().next().value;
+    if (!oldestKey) break;
+    localScanBatches.delete(oldestKey);
+  }
+}
+
+async function fingerprintLocalScanInputs(inputPaths: string[]): Promise<LocalScanFileFingerprint[]> {
+  const MAX_FILE_BYTES = 2 * 1024 * 1024;
+  const seen = new Set<string>();
+  const out: LocalScanFileFingerprint[] = [];
+  for (const rawPath of inputPaths) {
+    const absPath = resolve(rawPath);
+    const st = await lstat(absPath).catch(() => null);
+    if (!st || st.isSymbolicLink() || !isOwnedByCurrentUser(st) || !(await verifyWindowsEntryOwned(absPath))) continue;
+    if (st.isDirectory()) {
+      const entries = await readdir(absPath, { withFileTypes: true }).catch(() => null);
+      if (!entries) continue;
+      const jsonEntries = entries
+        .filter(e => e.name.toLowerCase().endsWith('.json') && e.name !== 'accounts.json' && e.name !== 'accounts-deleted.json' && e.name !== 'auto_switch.json')
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of jsonEntries) {
+        const childPath = join(absPath, entry.name);
+        if (seen.has(childPath)) continue;
+        const childSt = await lstat(childPath).catch(() => null);
+        if (!childSt || !childSt.isFile() || childSt.isSymbolicLink() || !isOwnedByCurrentUser(childSt) || childSt.size > MAX_FILE_BYTES) continue;
+        try {
+          const buf = await readSafeLocalFile(childPath, MAX_FILE_BYTES, { dev: childSt.dev, ino: childSt.ino });
+          seen.add(childPath);
+          out.push({ path: childPath, sha256: createHash('sha256').update(buf).digest('hex') });
+        } catch {}
+      }
+    } else if (st.isFile() && st.size <= MAX_FILE_BYTES && !seen.has(absPath)) {
+      try {
+        const buf = await readSafeLocalFile(absPath, MAX_FILE_BYTES, { dev: st.dev, ino: st.ino });
+        seen.add(absPath);
+        out.push({ path: absPath, sha256: createHash('sha256').update(buf).digest('hex') });
+      } catch {}
+    }
+  }
+  out.sort((a, b) => a.path.localeCompare(b.path));
+  return out;
 }
 
 export async function importAccountsFromLocalScanWithHost(
@@ -794,19 +872,63 @@ export async function importAccountsFromLocalScanWithHost(
     customPaths?: unknown;
     env?: NodeJS.ProcessEnv;
     dryRun?: boolean;
+    scanToken?: string;
   } = {}
 ): Promise<LocalAccountScanImportResult> {
+  // S06: When confirming a previewed batch with scanToken, lock import strictly to the previewed files & digests.
+  if (options.dryRun !== true && options.scanToken !== undefined) {
+    const token = typeof options.scanToken === 'string' ? options.scanToken.trim() : '';
+    const nowMs = Date.now();
+    pruneExpiredLocalScanBatches(nowMs);
+    const batch = token ? localScanBatches.get(token) : undefined;
+    if (token) localScanBatches.delete(token);
+    if (!batch || batch.expiresAt <= nowMs || batch.homeDir !== resolve(homeDir)) {
+      throw new Error(bt('accounts.scan.token_invalid'));
+    }
+    const currentSnapshot = await fingerprintLocalScanInputs(batch.resolvedPaths);
+    const sameBatch =
+      currentSnapshot.length === batch.files.length &&
+      currentSnapshot.every((item, idx) => item.path === batch.files[idx]!.path && item.sha256 === batch.files[idx]!.sha256);
+    if (!sameBatch) {
+      throw new Error(bt('accounts.scan.batch_changed'));
+    }
+    const filePaths = batch.files.map(item => item.path);
+    const result = await importAccountsFromJsonWithHost(host, filePaths);
+    return {
+      found: true,
+      searchedPaths: batch.searchedPaths,
+      resolvedPaths: batch.resolvedPaths,
+      displayPaths: batch.displayPaths,
+      ...result,
+    };
+  }
+
   const { resolvedPaths, displayPaths, searchedPaths } = await resolveKnownLocalAccountPaths(
     homeDir,
     options.customPaths,
     options.env
   );
   if (resolvedPaths.length === 0 || options.dryRun === true) {
+    let scanToken: string | undefined;
+    if (options.dryRun === true && resolvedPaths.length > 0) {
+      const files = await fingerprintLocalScanInputs(resolvedPaths);
+      pruneExpiredLocalScanBatches();
+      scanToken = randomUUID();
+      localScanBatches.set(scanToken, {
+        homeDir: resolve(homeDir),
+        resolvedPaths,
+        displayPaths,
+        searchedPaths,
+        files,
+        expiresAt: Date.now() + LOCAL_SCAN_BATCH_TTL_MS,
+      });
+    }
     return {
       found: resolvedPaths.length > 0,
       searchedPaths,
       resolvedPaths,
       displayPaths,
+      ...(scanToken ? { scanToken } : {}),
       imported: 0,
       updated: 0,
       skipped: [],

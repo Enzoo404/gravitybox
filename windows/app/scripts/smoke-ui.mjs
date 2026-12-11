@@ -1460,8 +1460,42 @@ export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 
         case 'hud_set':
           state.uiConfig.hudEnabled = Boolean(payload.enabled);
           return { ok: true };
+        case 'privacy_mask_set':
+          state.uiConfig.privacyMaskAccounts = Boolean(payload.enabled);
+          return { ok: true, privacyMaskAccounts: Boolean(payload.enabled) };
         case 'task_list':
           return { ok: true, tasks: [] };
+        case 'account_save_current':
+        case 'account_export_backup':
+        case 'account_switch':
+        case 'account_switch_rollback':
+        case 'account_rename':
+        case 'account_delete':
+        case 'account_reorder':
+        case 'auto_switch_set':
+        case 'pause':
+        case 'resume':
+        case 'translation_set':
+          if (state.backendOverrides && Object.prototype.hasOwnProperty.call(state.backendOverrides, command)) {
+            const override = state.backendOverrides[command];
+            delete state.backendOverrides[command];
+            return typeof override === 'function' ? override(payload) : override;
+          }
+          return { ok: true };
+        case 'account_switch_preflight':
+          if (state.backendOverrides && Object.prototype.hasOwnProperty.call(state.backendOverrides, command)) {
+            const override = state.backendOverrides[command];
+            delete state.backendOverrides[command];
+            return typeof override === 'function' ? override(payload) : override;
+          }
+          return {
+            ok: true,
+            uiRunning: false,
+            insidersRunning: false,
+            detachedDaemonCount: 0,
+            detachedDaemonKinds: [],
+            detachedDaemonPids: [],
+          };
         case 'quota_refresh_start':
         case 'quota_refresh_all':
         case 'quota_refresh':
@@ -1473,7 +1507,7 @@ export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 
           }
           return { ok: true, refreshed: true };
         default:
-          return { ok: true };
+          throw new Error('Unregistered mock backend command: ' + String(command));
       }
     };
 
@@ -1518,6 +1552,8 @@ export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 
           case 'save_ui_config':
             state.uiConfig = { ...state.uiConfig, ...(args.config || {}) };
             return { ...state.uiConfig };
+          case 'broadcast_privacy_mask':
+            return null;
           case 'get_app_info':
             return {
               version: SEED.version,
@@ -1576,6 +1612,8 @@ export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 
           case 'save_binary_file':
           case 'quit_app':
             return null;
+          case 'plugin:dialog|save':
+            return state.nextSaveDialogPath || null;
           case 'safe_relaunch_antigravity_cmd':
             return { ok: true, debugPortReady: true, needsBackgroundExitConfirmation: false, reason: 'ready', message: 'Ready' };
           case 'quit_antigravity_and_wait_cmd':
@@ -1904,7 +1942,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await main.evaluate(`document.querySelector('.gb-privacy-eye-btn')?.click()`);
       await waitUntil(async () => main.evaluate(`document.querySelector('.gb-privacy-eye-btn')?.getAttribute('aria-pressed') === 'false' && document.body.innerText.includes('alice@example.test')`), 5000, 'privacy mask off');
 
-      // Open and close AddAccountModal
+      // Open AddAccountModal and verify B07-01 negative business-error paths (save & backup)
       const openedAddAccount = await main.evaluate(`(() => {
         const btn = Array.from(document.querySelectorAll('.gb-page-header button')).find(b => /管理账号|添加账号|Manage Accounts|Add Account/i.test(b.textContent || ''));
         if (!btn) return false;
@@ -1914,8 +1952,92 @@ async function runSmoke({ screenshotDir = null } = {}) {
       assert.equal(openedAddAccount, true, '账号页未找到管理/添加账号按钮');
       await waitUntil(async () => main.evaluate(`Boolean(document.querySelector('.gb-modal-overlay'))`), 5000, 'add account modal open');
       await assertViewHealthy(main, '添加账号弹窗', mainErrors);
+
+      // B07-01 (1): account_save_current returns transport OK + { ok: false, error } -> modal stays open, no success toast, error visible
+      await main.evaluate(`(() => {
+        window.__GB_SMOKE_STATE__.backendOverrides = {
+          account_save_current: { ok: false, error: '当前未检测到有效登录凭据（负向测试）' },
+        };
+        const btn = Array.from(document.querySelectorAll('.gb-modal-overlay button')).find(b => /保存当前账号|Save Current/i.test(b.textContent || ''));
+        if (!btn) throw new Error('missing save current button');
+        btn.click();
+      })()`);
+      await waitUntil(
+        async () => main.evaluate(`document.querySelector('.gb-modal-overlay')?.innerText.includes('当前未检测到有效登录凭据（负向测试）')`),
+        5000,
+        'save current business error rendered in modal',
+      );
+      const saveErrState = await main.evaluate(`({
+        modalOpen: Boolean(document.querySelector('.gb-modal-overlay')),
+        bodyText: document.body.innerText,
+      })`);
+      assert.equal(saveErrState.modalOpen, true, 'B07-01: 保存账号业务失败时弹窗不得自动关闭');
+      assert.ok(!/账号已保存|Account saved/i.test(saveErrState.bodyText), 'B07-01: 保存账号业务失败不得出现成功提示');
+
+      // B07-01 (2): account_export_backup returns { ok: false, error } -> modal stays open, no export success toast, error visible
+      await main.evaluate(`(() => {
+        window.__GB_SMOKE_STATE__.nextSaveDialogPath = 'C:\\\\Users\\\\demo\\\\Desktop\\\\gb-negative-backup.json';
+        window.__GB_SMOKE_STATE__.backendOverrides = {
+          account_export_backup: { ok: false, error: '备份目录不可写（负向测试）' },
+        };
+        const btn = Array.from(document.querySelectorAll('.gb-modal-overlay button')).find(b => /导出备份|Export Backup|导出/i.test(b.textContent || ''));
+        if (!btn) throw new Error('missing export button');
+        btn.click();
+      })()`);
+      await waitUntil(
+        async () => main.evaluate(`Array.from(document.querySelectorAll('.gb-modal-overlay button')).some(b => /继续导出|Continue Export/i.test(b.textContent || ''))`),
+        5000,
+        'export picker modal open',
+      );
+      await main.evaluate(`(() => {
+        const btn = Array.from(document.querySelectorAll('.gb-modal-overlay button')).find(b => /继续导出|Continue Export/i.test(b.textContent || ''));
+        if (!btn) throw new Error('missing confirm export button');
+        btn.click();
+      })()`);
+      await waitUntil(
+        async () => main.evaluate(`document.querySelector('.gb-modal-overlay')?.innerText.includes('备份目录不可写（负向测试）')`),
+        5000,
+        'export backup business error rendered in modal',
+      );
+      const exportErrState = await main.evaluate(`({
+        modalOpen: Boolean(document.querySelector('.gb-modal-overlay')),
+        bodyText: document.body.innerText,
+      })`);
+      assert.equal(exportErrState.modalOpen, true, 'B07-01: 导出备份业务失败时弹窗不得自动关闭');
+      assert.ok(!/已导出 .* 个账号|Exported .* account/i.test(exportErrState.bodyText), 'B07-01: 导出备份业务失败不得出现成功提示');
+
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`!document.querySelector('.gb-modal-overlay')`), 5000, 'add account modal close');
+
+      // B07-01 (3): account_switch returns { ok: false, error } -> error toast shown, never "switched to"
+      await main.evaluate(`(() => {
+        window.__GB_SMOKE_STATE__.backendOverrides = {
+          account_switch_preflight: { ok: true, uiRunning: false, insidersRunning: false, detachedDaemonCount: 0, detachedDaemonKinds: [], detachedDaemonPids: [] },
+          account_switch: { ok: false, error: '目标账号凭据校验拒绝（负向测试）' },
+        };
+        const btn = Array.from(document.querySelectorAll('button')).find(b => /^切换账号$|^Switch$/i.test((b.textContent || '').trim()));
+        if (!btn) throw new Error('missing switch button');
+        btn.click();
+      })()`);
+      await waitUntil(
+        async () => main.evaluate(`Boolean(document.querySelector('.gb-modal-overlay')) || document.body.innerText.includes('目标账号凭据校验拒绝（负向测试）')`),
+        5000,
+        'switch confirm or error visible',
+      );
+      const hasConfirmModal = await main.evaluate(`Boolean(document.querySelector('.gb-modal-overlay'))`);
+      if (hasConfirmModal) {
+        await main.evaluate(`(() => {
+          const btn = Array.from(document.querySelectorAll('.gb-modal-overlay button.gb-btn-primary, .gb-modal-overlay button.gb-btn-danger'))[0];
+          if (btn) btn.click();
+        })()`);
+      }
+      await waitUntil(
+        async () => main.evaluate(`document.body.innerText.includes('目标账号凭据校验拒绝（负向测试）')`),
+        5000,
+        'account switch business error toast visible',
+      );
+      const switchErrText = await main.evaluate(`document.body.innerText`);
+      assert.ok(!/已切换至|Switched to/i.test(switchErrText), 'B07-01: 切号业务失败不得提示已切换成功');
     });
 
     await runCheck('主窗口-用量页、1.3.0 按思考档切换、自定义日历与明细/定价弹窗', async () => {

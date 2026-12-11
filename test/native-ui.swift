@@ -6775,6 +6775,40 @@ import Cocoa
             check(prefs.proxyManualContainer.isHidden && prefs.proxyRelaunchBtn.isHidden, "Switching back to off must hide manual container and relaunch button")
             check(proxySetCalls.last?["mode"] as? String == "off", "Switching back to off must sync proxy_set mode=off")
 
+            // B02-01: Credentialed manual proxy URL must never display username/password in proxyManualField,
+            // must reject [REDACTED] submissions, and must preserve credentials across off -> manual toggles
+            prefs.proxyModePopup.selectItem(at: 2)
+            prefs.proxyModeChanged()
+            prefs.proxyManualField.stringValue = "http://alice:secret@127.0.0.1:7890"
+            prefs.applyManualProxy()
+            pump()
+            check(proxyHost.configuration.value.antigravityProxyManualUrl == "http://alice:secret@127.0.0.1:7890", "B02-01: valid credentialed URL must persist full credentials in config")
+            check(prefs.proxyManualField.stringValue == "http://127.0.0.1:7890", "B02-01: proxyManualField must display scheme://host:port only without exposing saved username/password (got \(prefs.proxyManualField.stringValue))")
+            check(!prefs.proxySubtitleLabel.stringValue.contains("alice") && !prefs.proxySubtitleLabel.stringValue.contains("secret"), "B02-01: proxySubtitleLabel must never expose saved credentials")
+
+            let reopenedPrefs = PreferencesController(app: proxyHost)
+            check(reopenedPrefs.proxyManualField.stringValue == "http://127.0.0.1:7890", "B02-01: reopening preferences must not fill saved username/password into proxyManualField")
+            reopenedPrefs.proxyModePopup.selectItem(at: 0)
+            reopenedPrefs.proxyModeChanged()
+            reopenedPrefs.proxyModePopup.selectItem(at: 2)
+            reopenedPrefs.proxyModeChanged()
+            check(proxyHost.configuration.value.antigravityProxyManualUrl == "http://alice:secret@127.0.0.1:7890", "B02-01: toggling off -> manual without editing field must preserve existing credentials")
+            reopenedPrefs.applyManualProxy()
+            check(proxyHost.configuration.value.antigravityProxyManualUrl == "http://alice:secret@127.0.0.1:7890", "B02-01: clicking Apply without editing field must preserve existing credentials")
+            check(reopenedPrefs.proxyManualField.stringValue == "http://127.0.0.1:7890", "B02-01: proxyManualField must stay credential-free after re-applying")
+
+            reopenedPrefs.proxyManualField.stringValue = "http://alice:[REDACTED]@127.0.0.1:7890"
+            reopenedPrefs.applyManualProxy()
+            check(proxyHost.configuration.value.antigravityProxyManualUrl == "http://alice:secret@127.0.0.1:7890", "B02-01: [REDACTED] placeholder must be rejected without overwriting credentials")
+            reopenedPrefs.proxyManualField.stringValue = "http://alice:%5BREDACTED%5D@127.0.0.1:7890"
+            reopenedPrefs.applyManualProxy()
+            check(proxyHost.configuration.value.antigravityProxyManualUrl == "http://alice:secret@127.0.0.1:7890", "B02-01: %5BREDACTED%5D placeholder must be rejected without overwriting credentials")
+
+            // Restore clean proxy mode before English locale checks
+            prefs.proxyModePopup.selectItem(at: 0)
+            prefs.proxyModeChanged()
+            pump()
+
             // English locale verification across states (zero Han leakage)
             L10n.shared.setLanguage("en", notify: false)
             let enPrefs = PreferencesController(app: proxyHost)

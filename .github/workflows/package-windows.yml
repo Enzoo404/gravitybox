@@ -101,7 +101,7 @@ jobs:
 
       - name: Build Win32 helper release binary
         working-directory: windows/win-helper
-        run: cargo build --release
+        run: cargo build --release --target x86_64-pc-windows-msvc
 
       - name: Run full Windows verification gate
         run: npm run verify

@@ -633,6 +633,7 @@ test('main.ts IPC loads proxy config from config.json and handles proxy_get / pr
       manualUrl: 'http://127.0.0.1:7890',
       effectiveUrl: 'http://127.0.0.1:7890',
       source: 'manual',
+      hasCredentials: false,
     });
 
     // Invalid proxy_set returns { ok: false, error } and keeps existing config intact
@@ -668,6 +669,7 @@ test('main.ts IPC loads proxy config from config.json and handles proxy_get / pr
       manualUrl: 'http://127.0.0.1:8888',
       effectiveUrl: 'http://127.0.0.1:8888',
       source: 'manual',
+      hasCredentials: false,
     });
 
     // Credentialed manual proxy URL must be redacted in both proxy_set and proxy_get IPC replies
@@ -682,6 +684,7 @@ test('main.ts IPC loads proxy config from config.json and handles proxy_get / pr
       manualUrl: 'http://alice:[REDACTED]@127.0.0.1:8888',
       effectiveUrl: 'http://alice:[REDACTED]@127.0.0.1:8888',
       source: 'manual',
+      hasCredentials: true,
     });
     assert.equal(JSON.stringify(authManual).includes('super-secret-pass'), false);
 
@@ -692,6 +695,7 @@ test('main.ts IPC loads proxy config from config.json and handles proxy_get / pr
       manualUrl: 'http://alice:[REDACTED]@127.0.0.1:8888',
       effectiveUrl: 'http://alice:[REDACTED]@127.0.0.1:8888',
       source: 'manual',
+      hasCredentials: true,
     });
     assert.equal(JSON.stringify(authGet).includes('super-secret-pass'), false);
 

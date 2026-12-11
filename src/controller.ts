@@ -163,6 +163,7 @@ export class Controller {
     inspectPort?: number; // Deprecated: never opens a main-process inspector.
     shortcutEnabled?: boolean;
     hudEnabled?: boolean;
+    privacyMaskAccounts?: boolean;
     initiallyPaused?: boolean;
     locale?: string;
     configuredLanguage?: string;
@@ -283,6 +284,7 @@ export class Controller {
     this.hud = new HudCoordinator({
       geminiDir: options.geminiDir,
       stateDir: options.stateDir,
+      privacyMaskAccounts: options.privacyMaskAccounts === true,
       getEndpoint: () => this.sessions.endpoint,
       getFixture: () => this.options.fixture,
       getEffectiveHudLocale: () => this.effectiveHudLocale(),
@@ -348,7 +350,7 @@ export class Controller {
     if (session?.upstreamNativeLocalized) {
       return this.hudEnabled ? this.hud.bootHud(url, true) : '';
     }
-    const engineSource = this.localization.bootEngine(url, session);
+    const engineSource = this.localization.bootEngine(url, session, { shellValidated: false });
     if (!this.hudEnabled) return engineSource;
     return `${engineSource}\n${this.hud.bootHud(url, false)}`;
   }
@@ -911,6 +913,13 @@ export class Controller {
         return;
       }
       this.publish();
+    });
+  }
+
+  public setPrivacyMaskAccounts(masked: boolean): Promise<void> {
+    return this.enqueueControl(async () => {
+      this.options.privacyMaskAccounts = Boolean(masked);
+      await this.hud.setPrivacyMaskAccounts(Boolean(masked));
     });
   }
 

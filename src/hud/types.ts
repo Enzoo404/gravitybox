@@ -58,6 +58,10 @@ export interface ConversationHudMetrics {
   sourceKind?: 'local' | 'remote';
   /** 脱敏后的远程主机展示标签 */
   remoteHostLabel?: string;
+  /** 是否处于隐私遮挡模式（开启时不展示真实远程主机名） */
+  privacyMaskAccounts?: boolean;
+  /** 隐私遮挡模式下的稳定远程主机序号（从 1 开始） */
+  remoteHostMaskIndex?: number;
   /** 底层数据库/WAL 真实观测毫秒时间戳 (读失败回退旧缓存时不刷新) */
   observedAt?: number | null;
   /** 最近一次成功读取底层数据库的毫秒时间戳 */

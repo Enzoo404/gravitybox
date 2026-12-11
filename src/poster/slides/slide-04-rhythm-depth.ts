@@ -18,7 +18,7 @@ import {
   fitAndTruncate,
   fitFontSize,
   formatCompactTokens,
-  sanitizePosterPublicLabel,
+  sanitizePosterPublicModelLabel,
 } from '../text-layout.js';
 import { renderGlassRect, renderPolarAstrolabe } from '../primitives.js';
 import { layoutFlexColumn, type FlexColumnResult } from '../layout.js';
@@ -232,7 +232,7 @@ export function renderSlide04RhythmDepth(annual: AnnualReport, ctx: AnnualSlideR
 
   let marathonBody: string;
   if (plan.hasMarathon && longestSession) {
-    const lsModel = sanitizePosterPublicLabel(longestSession.top_model || annual.model_bond?.top_model_display_name || 'AI', 'AI');
+    const lsModel = sanitizePosterPublicModelLabel(longestSession.top_model || annual.model_bond?.top_model_display_name || 'AI', 'AI');
     const lsDate = longestSession.date
       ? formatHumanDate(longestSession.date, annual.locale, annual.is_all_time)
       : '';

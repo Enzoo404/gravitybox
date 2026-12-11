@@ -43,9 +43,11 @@ export async function handleAccountsWriteCommand(
   if (command === 'account_import_local_scan' || command === 'account_import_cockpit') {
     const dryRun = parsed.dryRun === true;
     const customPaths = parsed.paths !== undefined ? parsed.paths : parsed.files;
+    const scanToken = parsed.scanToken !== undefined ? String(parsed.scanToken ?? '') : undefined;
     const res = await ctx.accountsManager.importAccountsFromLocalScan(ctx.homeDir, {
       customPaths,
       dryRun,
+      ...(scanToken !== undefined ? { scanToken } : {}),
     });
     if (!dryRun && res.imported + res.updated > 0) {
       await ctx.syncActiveAccountToUsageManager(true).catch(() => {});
@@ -54,6 +56,7 @@ export async function handleAccountsWriteCommand(
       ok: true,
       found: res.found,
       displayPaths: res.displayPaths,
+      ...(res.scanToken ? { scanToken: res.scanToken } : {}),
       imported: res.imported,
       updated: res.updated,
       skipped: res.skipped,
@@ -121,8 +124,25 @@ export async function handleAccountsWriteCommand(
       : undefined;
     const deletedEmail = existingAccount?.email ?? indexSummary?.email ?? null;
     await ctx.accountsManager.deleteAccount(deleteId);
-    await ctx.switchService.purgeRecoveryForDeletedAccount({ id: deleteId, email: deletedEmail }).catch(() => {});
-    reply({ ok: true });
+    const purgeResult = await ctx.switchService
+      .purgeRecoveryForDeletedAccount({ id: deleteId, email: deletedEmail })
+      .catch(() => ({ cleared: false, pending: true, reason: 'write_failed' as const }));
+    const purgeStatus = purgeResult.pending
+      ? 'pending'
+      : purgeResult.cleared
+        ? 'cleared'
+        : 'not_needed';
+    reply({
+      ok: true,
+      accountDeleted: true,
+      recoveryPurge: {
+        status: purgeStatus,
+        cleared: purgeResult.cleared,
+        pending: purgeResult.pending,
+        reason: purgeResult.reason,
+        ...(purgeResult.pending ? { message: bt('accounts.delete.recovery_purge_pending') } : {}),
+      },
+    });
     return 'replied';
   }
 
@@ -147,6 +167,9 @@ export async function handleAccountsWriteCommand(
 
   if (command === 'account_switch') {
     const targetId = String(parsed.id || '');
+    if (parsed.preflightToken !== undefined) {
+      await ctx.switchService.consumeAndVerifyPreflightToken(String(parsed.preflightToken ?? ''), targetId);
+    }
     if (parsed.autoRefreshToken === true && targetId) {
       const existing = await ctx.accountsManager.getAccount(targetId);
       if (existing && !existing.disabled && !existing.validation_blocked && existing.token?.refresh_token) {

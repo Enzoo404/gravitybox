@@ -72,8 +72,11 @@ extension MenuPanelController {
            !hasSsh,
            selectedEnvironmentId != "all",
            !envs.contains(where: { ($0["id"] as? String) == selectedEnvironmentId }) {
-            let droppedHost = SshEnvironmentResolver.cleanHostLabel(selectedEnvironmentId)
-            let hostDisplay = droppedHost.isEmpty ? selectedEnvironmentId : droppedHost
+            let hostDisplay = SshEnvironmentResolver.displayHostLabel(
+                selectedEnvironmentId,
+                environmentId: selectedEnvironmentId,
+                masked: AccountIdentity.isPrivacyMaskEnabled
+            )
             let allLabel = L10n.t("usage.env.all", fallback: "全部环境")
             usageEnvFallbackNotice = L10n.shared.isEnglish
                 ? "Environment \(hostDisplay) unavailable; switched back to \(allLabel)."

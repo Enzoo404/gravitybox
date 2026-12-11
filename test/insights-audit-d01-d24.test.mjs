@@ -72,10 +72,37 @@ function makeSample(overrides = {}) {
   };
 }
 
+const tempCleanups = new WeakMap();
+
+function getTempCleanupBucket(t) {
+  let bucket = tempCleanups.get(t);
+  if (!bucket) {
+    bucket = { dirs: [], closers: [] };
+    tempCleanups.set(t, bucket);
+    t.after(async () => {
+      for (let i = bucket.closers.length - 1; i >= 0; i -= 1) {
+        try {
+          await bucket.closers[i]();
+        } catch {
+          // best-effort handle close before directory removal
+        }
+      }
+      for (let i = bucket.dirs.length - 1; i >= 0; i -= 1) {
+        rmSync(bucket.dirs[i], { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
+      }
+    });
+  }
+  return bucket;
+}
+
 function makeTempDir(t, prefix = 'gb-audit-d-') {
   const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  getTempCleanupBucket(t).dirs.push(dir);
   return dir;
+}
+
+function registerCloser(t, fn) {
+  getTempCleanupBucket(t).closers.push(fn);
 }
 
 // ============================================================================
@@ -117,7 +144,7 @@ test('D01: shared legacy_event_key with conflicting timestamp/account preserves 
   for (const order of [[evA, evB], [evB, evA]]) {
     const dir = makeTempDir(t, 'gb-d01-');
     const ledger = new UsageLedger(dir);
-    t.after(async () => { await ledger.close(1000); });
+    registerCloser(t, () => ledger.close(1000));
     await ledger.save([order[0]]);
     await ledger.save([order[1]]);
     await ledger.save(order);
@@ -128,7 +155,7 @@ test('D01: shared legacy_event_key with conflicting timestamp/account preserves 
   // Backup-restore of the SAME event (same timestamp & account, changed source_id) MUST still deduplicate to 1 event
   const dirRestore = makeTempDir(t, 'gb-d01-restore-');
   const ledgerRestore = new UsageLedger(dirRestore);
-  t.after(async () => { await ledgerRestore.close(1000); });
+  registerCloser(t, () => ledgerRestore.close(1000));
   await ledgerRestore.save([evA]);
   await ledgerRestore.save([{ ...evA, event_key: 'canon-A-restored', source_id: 'src-A-new-disk', source_observed_at: 300 }]);
   const restored = await ledgerRestore.load();
@@ -137,7 +164,7 @@ test('D01: shared legacy_event_key with conflicting timestamp/account preserves 
   // Repair historically mis-aliased DB where canon-A was aliased to canon-B despite conflicting timestamp/account
   const dirRepair = makeTempDir(t, 'gb-d01-repair-');
   const ledgerRepair = new UsageLedger(dirRepair);
-  t.after(async () => { await ledgerRepair.close(1000); });
+  registerCloser(t, () => ledgerRepair.close(1000));
   await ledgerRepair.save([evA, evB]);
   await ledgerRepair.close(1000);
   const rawDb = new DatabaseSync(join(dirRepair, 'usage-ledger-v2.sqlite'));
@@ -145,7 +172,7 @@ test('D01: shared legacy_event_key with conflicting timestamp/account preserves 
   rawDb.prepare("DELETE FROM ledger_maintenance WHERE key = 'repair_conflicting_legacy_aliases_v1'").run();
   rawDb.close();
   const ledgerAfter = new UsageLedger(dirRepair);
-  t.after(async () => { await ledgerAfter.close(1000); });
+  registerCloser(t, () => ledgerAfter.close(1000));
   // Trigger save path maintenance with a normal save call
   await ledgerAfter.save([evB]);
   const repaired = await ledgerAfter.load();
@@ -158,7 +185,7 @@ test('D01: shared legacy_event_key with conflicting timestamp/account preserves 
 test('D02: conflicting non-empty account_id sharing email isolates years, YoY, first_seen, and quota attribution', async t => {
   const dir = makeTempDir(t, 'gb-d02-');
   const ledger = new UsageLedger(dir);
-  t.after(async () => { await ledger.close(1000); });
+  registerCloser(t, () => ledger.close(1000));
   const sharedEmail = 'shared@example.invalid';
   const nowMs = localTs(2026, 6, 20, 12, 0) * 1000;
   const events = [
@@ -301,7 +328,7 @@ test('D03: private relative model path and concrete SSH host ID never leak into 
 test('D04 & D20: cache keys with "|" never collide across scopes and same-day clock rollback invalidates future cache', async t => {
   const dir = makeTempDir(t, 'gb-d04-d20-');
   const mgr = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'gemini') });
-  t.after(async () => { await mgr.close?.(); });
+  registerCloser(t, () => mgr.close?.());
   // Stub ledger queries and getUsageSummary to isolate cache behavior
   let queryCalls = 0;
   mgr.getUsageSummary = async () => ({ available_accounts: [], available_environments: [] });
@@ -367,7 +394,7 @@ test('D04 & D20: cache keys with "|" never collide across scopes and same-day cl
 test('D06/D07/D08: quota cutoff excludes future peak, cursor scan rescues valid cycle behind 5000 empty cycles, fragment preserves latest reset and ongoing omits averaged narrative', async t => {
   const dir = makeTempDir(t, 'gb-d06-d08-');
   const ledger = new UsageLedger(dir);
-  t.after(async () => { await ledger.close(1000); });
+  registerCloser(t, () => ledger.close(1000));
   const T = localTs(2026, 6, 20, 12, 0, 0);
 
   // D06: Cycle observed at T-100s (20%) then updated at T+100s (80%) must be excluded when querying as-of T
@@ -438,7 +465,7 @@ test('D06/D07/D08: quota cutoff excludes future peak, cursor scan rescues valid 
   // D07: 5,005 newer eventless snapshots from other accounts must not evict A's earlier valid cycle under 'all'
   const dir7 = makeTempDir(t, 'gb-d07-');
   const ledger7 = new UsageLedger(dir7);
-  t.after(async () => { await ledger7.close(1000); });
+  registerCloser(t, () => ledger7.close(1000));
   const earlyT = T - 10 * 86400;
   await ledger7.save([{
     event_key: 'd07-ev-a',
@@ -499,7 +526,7 @@ test('D06/D07/D08: quota cutoff excludes future peak, cursor scan rescues valid 
   db7.exec('COMMIT');
   db7.close();
   const ledger7b = new UsageLedger(dir7);
-  t.after(async () => { await ledger7b.close(1000); });
+  registerCloser(t, () => ledger7b.close(1000));
   await ledger7b.backfillEventIndexStep({ batchSize: 100 });
   const repAll7 = await ledger7b.queryInsights({ range: '30d', accountId: 'all', nowMs: T * 1000, locale: 'en' });
   assert.equal(repAll7.cards.quota_value.data.total_valid_cycle_count, 1);
@@ -630,9 +657,9 @@ test('D13/D14/D15/D16/D17/D18/D21/D22/D23/D24: ordering, pre-window warm cache, 
 
   // D13: Same-second cross-source 3-event permutations produce identical handoffs & warm/cold stats
   const tSame = localTs(2026, 6, 15, 12, 0, 0);
-  const eX1 = makeSample({ timestamp: tSame, trajectory_id: 'tr1', source_id: 'X', generation_index: 1, model: 'qwen-z' });
-  const eX2 = makeSample({ timestamp: tSame, trajectory_id: 'tr1', source_id: 'X', generation_index: 2, model: 'qwen-a' });
-  const eY1 = makeSample({ timestamp: tSame, trajectory_id: 'tr1', source_id: 'Y', generation_index: 1, model: 'qwen-m' });
+  const eX1 = makeSample({ timestamp: tSame, trajectory_id: 'tr1', source_id: 'X', generation_index: 1, model: 'gpt-4o-mini' });
+  const eX2 = makeSample({ timestamp: tSame, trajectory_id: 'tr1', source_id: 'X', generation_index: 2, model: 'claude-3-5-haiku' });
+  const eY1 = makeSample({ timestamp: tSame, trajectory_id: 'tr1', source_id: 'Y', generation_index: 1, model: 'gemini-3-flash' });
   const perms = [
     [eX1, eX2, eY1], [eX1, eY1, eX2], [eX2, eX1, eY1],
     [eX2, eY1, eX1], [eY1, eX1, eX2], [eY1, eX2, eX1],
@@ -641,8 +668,8 @@ test('D13/D14/D15/D16/D17/D18/D21/D22/D23/D24: ordering, pre-window warm cache, 
   for (const r of results) {
     assert.deepEqual(r.cards.model_mix.data.handoff_pairs, results[0].cards.model_mix.data.handoff_pairs);
     assert.equal(r.cards.model_mix.data.handoff_pairs.length, 1);
-    assert.equal(r.cards.model_mix.data.handoff_pairs[0].from_model, 'qwen-z');
-    assert.equal(r.cards.model_mix.data.handoff_pairs[0].to_model, 'qwen-a');
+    assert.equal(r.cards.model_mix.data.handoff_pairs[0].from_model, 'gpt-4o-mini');
+    assert.equal(r.cards.model_mix.data.handoff_pairs[0].to_model, 'claude-3-5-haiku');
   }
 
   // D14: Session continuing across 30d window boundary is warm (50%), not 100% cold start
@@ -693,12 +720,20 @@ test('D13/D14/D15/D16/D17/D18/D21/D22/D23/D24: ordering, pre-window warm cache, 
   assert.doesNotMatch(renderAnnualSummaryPosterSvg(sparseAnn).svg, /Night Architect/);
 
   // D17: 7th model with 100% cache hit wins over 6 high-volume 0% models; 1-prompt month cannot win best_cache_month; 1v1 TTFT delta is null
+  const zeroPublicModels = [
+    'gemini-3-flash',
+    'gemini-3.5-flash',
+    'gemini-3.6-flash',
+    'gemini-3.7-flash',
+    'gemini-3.8-flash',
+    'gemini-3.9-flash',
+  ];
   const cache7Samples = [];
-  for (let m = 1; m <= 6; m++) {
+  for (let m = 0; m < zeroPublicModels.length; m++) {
     for (let k = 0; k < 5; k++) {
       cache7Samples.push(makeSample({
-        timestamp: localTs(2026, 6, 10, 12, m * 5 + k),
-        model: `model-zero-${m}`,
+        timestamp: localTs(2026, 6, 10, 12, (m + 1) * 5 + k),
+        model: zeroPublicModels[m],
         input_tokens: 10_000,
         cached_tokens: 0,
         total_tokens: 10_000,
@@ -708,14 +743,14 @@ test('D13/D14/D15/D16/D17/D18/D21/D22/D23/D24: ordering, pre-window warm cache, 
   for (let k = 0; k < 5; k++) {
     cache7Samples.push(makeSample({
       timestamp: localTs(2026, 6, 11, 12, k),
-      model: 'model-champ-7',
+      model: 'gemini-4-argon',
       input_tokens: 0,
       cached_tokens: 1_000,
       total_tokens: 1_000,
     }));
   }
   const rep7 = computeInsightsReport(cache7Samples, [], { range: '30d', nowMs, locale: 'en' });
-  const champEntry = rep7.cards.cache_hit.data.by_model.find(m => m.model === 'model-champ-7');
+  const champEntry = rep7.cards.cache_hit.data.by_model.find(m => m.model === 'gemini-4-argon');
   assert.ok(champEntry && champEntry.hit_rate_pct === 100);
 
   const annOutputOnlyMonth = computeAnnualReport(

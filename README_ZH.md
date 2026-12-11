@@ -36,7 +36,7 @@
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/hero-dark.png" />
     <img src="assets/screenshots/macos/hero.png" alt="GravityBox 主控制台与常驻菜单栏浮窗" width="100%" />
   </picture>
-  <sub><em>macOS 原生主控制台与菜单栏浮窗（Swift 6 / AppKit，跟随深浅色模式）— Windows x64 端提供功能对等的 Tauri 2 / React 控制台与系统托盘浮窗</em><br /><a href="#安装与平台">安装方式：Homebrew · Scoop · Releases ↓</a></sub>
+  <sub><em>macOS 原生六页主控制台与菜单栏浮窗（Swift 6 / AppKit，跟随深浅色模式）— Windows x64（Preview）提供覆盖共享核心能力的 Tauri 2 / React 控制台与系统托盘浮窗（配置 OAuth 客户端后另支持浏览器授权登录）</em><br /><a href="#安装与平台">安装方式：Homebrew · Scoop · Releases ↓</a></sub>
 </div>
 
 ---
@@ -45,7 +45,7 @@
 
 > **100% 本地运行 · 不做 API 反代 · 不篡改 `app.asar` · 不劫持 OAuth · 零遥测**
 
-**GravityBox** 是一款专为 **Google Antigravity** 官方正式版打造的轻量级、零侵入伴侣工具箱。通过 **对话框 HUD**、**菜单栏 / 系统托盘浮窗**（`⌘1/2/3`）与 **五页桌面主控制台** 三端协同，在不修改官方应用包的前提下，为你提供实时遥测、零改包双语热汉化、配额监控、等效费用核算、安全切号与免 TUN 代理转发。
+**GravityBox** 是一款专为 **Google Antigravity** 官方正式版打造的轻量级、零侵入伴侣工具箱。通过 **对话框 HUD**、**菜单栏 / 系统托盘浮窗**（`⌘1/2/3`）与 **六页桌面主控制台**（总览、账号、用量、洞察与年度回顾、设置、关于）三端协同，在不修改官方应用包的前提下，为你提供实时遥测、零改包双语热汉化、配额监控、等效费用核算、安全切号与免 TUN 代理转发（官方登录态仅在你主动确认切号时按事务写入）。
 
 ### 为什么选择零侵入方案
 
@@ -98,15 +98,15 @@
     </tr>
     <tr>
       <td><b>切号与脱敏</b></td>
-      <td>支持一键保存当前会话、JSON 批量导入导出、自动扫描导入本机第三方工具账号凭据（<code>#51</code>）、同源 <code>agy</code> CLI 凭据同步、<code>⇧⌘M</code> / <code>Ctrl+Shift+M</code> 一键界面脱敏（覆盖卡片/弹窗/报错/Toast），以及四阶段原子切号、删号快照清理与无强杀安全重启。</td>
+      <td>支持一键保存当前会话、JSON 批量导入导出、自动扫描导入本机第三方工具账号凭据（<code>#51</code>；Windows 端配置 OAuth 客户端后另支持浏览器授权登录）、同源 <code>agy</code> CLI 凭据同步、<code>⇧⌘M</code> / <code>Ctrl+Shift+M</code> 一键界面脱敏（覆盖卡片/SSH 环境标签/弹窗/报错/Toast/辅助功能与明细导出），以及四阶段原子切号（含删号恢复快照清理与失败重试）和保护可见窗口的安全重启。</td>
     </tr>
     <tr>
       <td><b>费用与速率</b></td>
-      <td>只读 SQLite 账本（覆盖桌面端与同源 <code>agy</code> CLI 会话，<code>#49</code>）核算等效 API 费用（可选同步公开定价表），支持区间加权输出速率（<code>tok/s</code>）、<b>「按模型｜按思考档」</b> 模型明细切换、官方 <b>5h / 本周配额周期</b> 筛选与 <b>100% 满额等效估算</b>、自然日历预设及 JSON/CSV 请求明细导出（<code>#35</code>）。</td>
+      <td>对官方源库只读投影并写入 GravityBox 自有 SQLite 账本（覆盖桌面端与同源 <code>agy</code> CLI 会话，<code>#49</code>），核算等效 API 费用（可选同步公开定价表），支持区间加权输出速率（<code>tok/s</code>）、<b>「按模型｜按思考档」</b> 模型明细切换、官方 <b>5h / 本周配额周期</b> 筛选与 <b>100% 满额等效估算</b>、自然日历预设及 JSON/CSV 请求明细导出（<code>#35</code>）。</td>
     </tr>
     <tr>
       <td><b>免 TUN 代理</b></td>
-      <td>支持关闭、跟随系统或手动配置 <code>http(s)://</code> 代理（含 Shell 覆盖冲突检测）；按白名单清理无状态缓存至 macOS 废纸篓或 Windows 回收站并支持一键还原。</td>
+      <td>支持关闭、跟随系统或手动配置 <code>http(s)://</code> 代理（含 Shell 覆盖冲突检测）；按白名单清理无状态缓存至 macOS 废纸篓或 Windows 回收站（按系统回收站还原；Windows 回收站不可用时回退至应用内 <code>maintenance-trash</code> 并支持应用内一键还原）。</td>
     </tr>
     <tr>
       <td><b>SSH 远程</b></td>
@@ -182,7 +182,7 @@
 
 ## 界面预览
 
-> *以下截图摄于已实机验收的 macOS 原生端（Swift 6 / AppKit）。Windows x64 (Preview) 已实现功能对等的五页控制台（总览 · 账号 · 用量 · 设置 · 关于）与系统托盘面板（各版本验收状态见 [`CHANGELOG.md`](./CHANGELOG.md)）。*
+> *以下截图摄于已实机验收的 macOS 原生端（Swift 6 / AppKit）。Windows x64 (Preview) 提供覆盖共享核心能力的六页控制台（总览 · 账号 · 用量 · 洞察 · 设置 · 关于）与系统托盘面板（各版本验收状态见 [`CHANGELOG.md`](./CHANGELOG.md)）。*
 
 <table>
   <tr>
@@ -284,7 +284,9 @@ scoop install gravitybox
 ```
 
 <details>
-<summary>备选方式：零依赖 PowerShell 安装脚本与 SmartScreen 放行说明</summary>
+<summary>备选方式：PowerShell 安装脚本与 SmartScreen 放行说明</summary>
+
+如需先审阅再执行，可先下载 [`tools/install-win.ps1`](https://github.com/Enzoo404/gravitybox/blob/main/tools/install-win.ps1) 查看内容，或直接从 [Releases](https://github.com/Enzoo404/gravitybox/releases/latest) 获取附带 `.sha256` 校验的 `.zip` / `-setup.exe`。直接运行脚本命令如下：
 
 ```powershell
 irm https://raw.githubusercontent.com/Enzoo404/gravitybox/main/tools/install-win.ps1 | iex
@@ -311,19 +313,19 @@ irm https://raw.githubusercontent.com/Enzoo404/gravitybox/main/tools/install-win
   <tbody>
     <tr>
       <td><b>零遥测外联</b></td>
-      <td>无第三方统计、云端配额直连或协议桥接；<b>更新检查</b>、<b>模型定价同步</b>与<b>纯数据词典热同步</b>均默认关闭且严禁下发可执行代码；配额设为「仅手动」时零后台轮询。</td>
+      <td>无第三方统计、云端配额直连或协议桥接；<b>模型定价同步</b>与<b>纯数据词典热同步</b>默认关闭且仅拉取纯数据（绝不下发可执行代码）；<b>更新检查</b>默认关闭且仅拉取 Release 元数据，仅在用户主动触发或启用自动下载时才下载经 SHA-256 校验的 <code>.dmg</code> / <code>-setup.exe</code> 安装包；配额设为「仅手动」时零后台轮询。</td>
     </tr>
     <tr>
       <td><b>不改官方包</b></td>
-      <td>仅通过本机回环（<code>127.0.0.1</code>）CDP 隔离世界与只读 SQLite 运行，绝不解包、篡改或重签名 Antigravity。</td>
+      <td>仅通过本机回环（<code>127.0.0.1</code>）CDP 隔离世界运行，绝不解包、篡改或重签名 Antigravity；用量分析对官方源库只读投影，仅在用户主动确认切号时按事务写入官方 <code>state.vscdb</code> 登录行与系统凭据。</td>
     </tr>
     <tr>
       <td><b>隔离与保护</b></td>
-      <td>输入框、对话正文、代码块、Diff、CSV 视口、LSP 引用、Notebook 与终端输出受保护；凭据与状态严格隔离于本机（macOS <code>0600</code>/钥匙串；Windows 凭据管理器 2560B 守卫与清零、256-bit Token + SID 鉴权 Named Pipe 及严格 CSP）。</td>
+      <td>输入框、对话正文、代码块、Diff、CSV 视口、LSP 引用、Notebook 与终端输出受保护；双端本地账号池（<code>accounts/&lt;id&gt;.json</code>）均保存在用户数据目录下（macOS <code>0600</code>，Windows 当前用户目录权限；文件系统权限不等于加密），官方登录态分别由 macOS Keychain 与 Windows 凭据管理器（2560B 守卫与清零）读写；Windows IPC 由客户端助手（<code>win-helper</code>）单句柄核验服务端 PID/SID/完整性后发送 256-bit <code>authToken</code>，Node 后端校验该 Token，并配合严格 Tauri CSP。</td>
     </tr>
     <tr>
       <td><b>脱敏与清理</b></td>
-      <td>一键脱敏界面昵称、邮箱、弹窗提示与请求明细导出（<code>⇧⌘M</code> / <code>Ctrl+Shift+M</code>），删号同步清理关联恢复快照；缓存清理仅移入系统废纸篓 / 回收站（<code>IFileOperation</code>）并支持还原。详见 <a href="./SECURITY.md"><code>SECURITY.md</code></a>。</td>
+      <td>一键脱敏界面昵称、邮箱、SSH 环境标签、弹窗提示、辅助功能标签与请求明细 JSON/CSV 导出（<code>⇧⌘M</code> / <code>Ctrl+Shift+M</code>）；删号清理已完成的关联恢复快照，若因中断事务或写入异常暂未完成则持久化待清理队列并在界面明确提示、后续自动重试；缓存清理默认移入系统废纸篓 / 回收站（<code>IFileOperation</code>，系统侧还原），Windows 回收站不可用时回退至应用内 <code>maintenance-trash</code> 支持应用内还原。详见 <a href="./SECURITY.md"><code>SECURITY.md</code></a>。</td>
     </tr>
   </tbody>
 </table>
@@ -337,9 +339,9 @@ irm https://raw.githubusercontent.com/Enzoo404/gravitybox/main/tools/install-win
 
 ```mermaid
 flowchart LR
-  UI["桌面前端<br/>macOS: Swift 6 / AppKit · Win: Tauri 2 / React"] <-->|"macOS: UDS · Win: SID 鉴权 Named Pipe"| Core["核心引擎 (Node 22 / TypeScript)<br/>四阶段切号 · 只读 SQLite 账本 · 配额融合"]
+  UI["桌面前端<br/>macOS: Swift 6 / AppKit · Win: Tauri 2 / React"] <-->|"macOS: UDS · Win: 客户端 SID 核验 Named Pipe + authToken"| Core["核心引擎 (Node 22 / TypeScript)<br/>四阶段切号 · SQLite 账本 · 配额融合"]
   Core -->|"本机回环 CDP (零改包)"| IDE["官方正式版 Antigravity<br/>界面热汉化 · 对话状态栏 HUD"]
-  Core -->|"只读快照 + 废纸篓 / 回收站还原"| Local["本机数据与凭据<br/>macOS App Support / Keychain · Win %APPDATA% / 凭据管理器"]
+  Core -->|"只读分析 · 确认切号写入 · 废纸篓/回收站"| Local["本机数据与凭据<br/>macOS App Support / Keychain · Win %APPDATA% / 凭据管理器"]
 ```
 
 </details>
@@ -385,7 +387,7 @@ gravitybox/
 <details>
 <summary><b>为什么切号前需要先退出 Antigravity？</b></summary>
 
-Antigravity 运行时会持续持有 `state.vscdb` 与认证文件锁。GravityBox 会先确认优雅退出（绝不在后台强杀），再通过四阶段快照事务执行切换并在异常时原位回滚。
+Antigravity 运行时会持续持有 `state.vscdb` 与认证文件锁。GravityBox 默认先确认优雅退出并保护可见窗口（绝不在后台静默强杀；Windows 端仅在用户显式确认且复核无可见顶层窗口后，才允许终止残留的无窗口后台进程），再通过四阶段快照事务写入官方 `state.vscdb` 登录行、系统凭据与同源 `agy` 配置。提交前明确失败会自动原位回滚；若提交结果不确定或外部状态已被改动，会暂停覆盖并保留恢复日志，供你在「账号」页核对与恢复。
 
 </details>
 
@@ -406,7 +408,7 @@ GravityBox 仅通过本机回环（`127.0.0.1`）CDP 隔离世界在运行期完
 <details>
 <summary><b>Antigravity <code>2.33.0+</code> 提示「未开启调试端口」（<code>--remote-debugging-port=0</code>）怎么办？</b></summary>
 
-新版 Antigravity 从外部直接启动时默认不再开启本地调试端口。建议点击 GravityBox 左下角 **「打开 Antigravity」**（或开启 **设置 → 启动时自动打开 Antigravity**）；若已从外部启动，直接点击总览页横幅的 **「安全重启以连接」** 即可优雅重启重连，绝不在后台强杀进程。
+新版 Antigravity 从外部直接启动时默认不再开启本地调试端口。建议点击 GravityBox 左下角 **「打开 Antigravity」**（或开启 **设置 → 启动时自动打开 Antigravity**）；若已从外部启动，直接点击总览页横幅的 **「安全重启以连接」** 即可优雅重启重连（绝不后台静默强杀可见窗口；Windows 端结束残留无窗口后台进程需经你显式确认）。
 
 </details>
 

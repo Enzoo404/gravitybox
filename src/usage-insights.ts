@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { getActiveLocale, translate } from './i18n.js';
-import { getFriendlyModelDisplayName } from './model-catalog.js';
+import { getTrustedPublicModelDisplayName } from './model-catalog.js';
 import {
   extractThinkingEffort,
   normalizeThinkingEffort,
@@ -119,6 +119,8 @@ export interface InsightEventSample {
   execution?: string;
   account_type?: 'consumer' | 'enterprise_vertex' | 'unknown';
   cache_read_saved_usd?: number;
+  cache_read_premium_usd?: number;
+  cache_write_saved_usd?: number;
   cache_write_premium_usd?: number;
   input_usd?: number;
   output_usd?: number;
@@ -230,6 +232,8 @@ export interface ComputeCostBreakdown {
   cache_write_usd: number;
   cache_read_usd: number;
   cache_read_gross_saved_usd: number;
+  cache_read_premium_usd?: number;
+  cache_write_saved_usd?: number;
   cache_write_premium_usd: number;
   net_cache_saved_usd: number;
   has_breakdown: boolean;
@@ -804,9 +808,12 @@ export interface InsightsReportMeta {
   locale: InsightsLocale;
 }
 
+export type ReportDataAvailability = 'complete' | 'historical_only' | 'unavailable';
+
 export interface InsightsReport {
   schema_version: 2;
   snapshot_id?: string;
+  data_availability?: ReportDataAvailability;
   meta: InsightsReportMeta;
   filters: {
     selected_account_id: string;
@@ -978,6 +985,8 @@ export function modelMatchesInsightQuotaPool(
 
 export interface EventCacheAndCostMetrics {
   cache_read_saved_usd: number;
+  cache_read_premium_usd: number;
+  cache_write_saved_usd: number;
   cache_write_premium_usd: number;
   cache_saved_usd: number;
   signed_cache_saved_usd?: number;
@@ -1019,6 +1028,8 @@ export function computeEventCacheMetrics(
   if (!rates || !Number.isFinite(rates.inputRate)) {
     return {
       cache_read_saved_usd: 0,
+      cache_read_premium_usd: 0,
+      cache_write_saved_usd: 0,
       cache_write_premium_usd: 0,
       cache_saved_usd: 0,
       input_usd: 0,
@@ -1028,7 +1039,7 @@ export function computeEventCacheMetrics(
     };
   }
   const { inputRate, outputRate, cachedRate, writeRate } = rates;
-  // D10: Preserve signed cache counterfactual differentials for both read premium (cached > input) and write discount (write < input)
+  // D10 + B04-07: Separate signed cache read vs write differentials so read overhead never masquerades as write premium
   const signedReadSaved =
     Number.isFinite(cachedRate) && cachedTokens > 0
       ? (cachedTokens * (inputRate - cachedRate)) / 1_000_000
@@ -1037,8 +1048,6 @@ export function computeEventCacheMetrics(
     cacheWriteTokens > 0 && Number.isFinite(writeRate)
       ? (cacheWriteTokens * (inputRate - writeRate)) / 1_000_000
       : 0;
-  const grossPositiveSaved = Math.max(0, signedReadSaved) + Math.max(0, signedWriteSaved);
-  const grossNegativePremium = Math.max(0, -signedReadSaved) + Math.max(0, -signedWriteSaved);
   const rawInputUsd = Math.max(0, inputTokens) * Math.max(0, inputRate) / 1_000_000;
   const rawOutputUsd = Math.max(0, outputTokens) * Math.max(0, outputRate) / 1_000_000;
   const rawCacheReadUsd = Number.isFinite(cachedRate) ? Math.max(0, cachedTokens) * Math.max(0, cachedRate) / 1_000_000 : 0;
@@ -1047,12 +1056,15 @@ export function computeEventCacheMetrics(
   const scale = typeof lockedUsd === 'number' && Number.isFinite(lockedUsd) && lockedUsd >= 0 && rawSum > 1e-12
     ? lockedUsd / rawSum
     : 1;
-  // E11/D10: Keep savings & premium proportional to lockedUsd scaling so net + (readSaved - writePremium) === counterfactual gross
-  const scaledReadSaved = grossPositiveSaved * scale;
-  const scaledWritePremium = grossNegativePremium * scale;
-  const signedNetSaved = scaledReadSaved - scaledWritePremium;
+  const scaledReadSaved = Math.max(0, signedReadSaved) * scale;
+  const scaledReadPremium = Math.max(0, -signedReadSaved) * scale;
+  const scaledWriteSaved = Math.max(0, signedWriteSaved) * scale;
+  const scaledWritePremium = Math.max(0, -signedWriteSaved) * scale;
+  const signedNetSaved = (signedReadSaved + signedWriteSaved) * scale;
   return {
     cache_read_saved_usd: scaledReadSaved,
+    cache_read_premium_usd: scaledReadPremium,
+    cache_write_saved_usd: scaledWriteSaved,
     cache_write_premium_usd: scaledWritePremium,
     cache_saved_usd: Math.max(0, signedNetSaved),
     signed_cache_saved_usd: signedNetSaved,
@@ -1542,17 +1554,49 @@ const RESERVED_MODEL_KEYS = new Set(['__other__', '__proto__', 'constructor', 'p
 
 export function sanitizePublicModelId(baseModel: string): string {
   const clean = String(baseModel ?? '').trim();
-  if (!clean) return CANONICAL_UNKNOWN_MODEL;
-  // D21: Escape reserved prototype / summary bucket keys so real model IDs never collide with __other__ or Object.prototype
-  if (!containsUnsafePublicPii(clean) && !RESERVED_MODEL_KEYS.has(clean)) return clean;
+  if (!clean || clean === CANONICAL_UNKNOWN_MODEL) return CANONICAL_UNKNOWN_MODEL;
+  // D21 + B04-01: Escape reserved prototype keys and non-catalog / private model IDs so internal identifiers never leak publicly
+  if (!containsUnsafePublicPii(clean) && !RESERVED_MODEL_KEYS.has(clean) && getTrustedPublicModelDisplayName(clean) !== null) {
+    return clean;
+  }
   return `redacted:${createHash('sha256').update(clean).digest('hex').slice(0, 12)}`;
 }
 
 export function sanitizePublicModelDisplayName(baseModel: string): string {
-  const resolved = getFriendlyModelDisplayName(baseModel) || baseModel;
-  const trimmed = String(resolved ?? '').trim();
-  if (!trimmed || containsUnsafePublicPii(trimmed)) return 'Custom Model';
-  return trimmed;
+  const clean = String(baseModel ?? '').trim();
+  if (!clean) return 'Custom Model';
+  if (/^Custom Model(?:\s+\d+)?$/.test(clean)) return clean;
+  const trusted = getTrustedPublicModelDisplayName(clean);
+  if (!trusted || containsUnsafePublicPii(trusted)) return 'Custom Model';
+  return trusted;
+}
+
+export function createReportPublicModelLabelResolver(rawModels: Iterable<string>): (baseModel: string) => string {
+  const customKeys = new Set<string>();
+  for (const raw of rawModels) {
+    const clean = String(raw ?? '').trim();
+    if (!clean) continue;
+    const trusted = getTrustedPublicModelDisplayName(clean);
+    if (!trusted || containsUnsafePublicPii(trusted)) {
+      customKeys.add(clean);
+    }
+  }
+  const sortedCustom = [...customKeys].sort((a, b) => a.localeCompare(b));
+  const customMap = new Map<string, string>();
+  if (sortedCustom.length === 1) {
+    customMap.set(sortedCustom[0]!, 'Custom Model');
+  } else {
+    sortedCustom.forEach((k, idx) => {
+      customMap.set(k, `Custom Model ${idx + 1}`);
+    });
+  }
+  return (baseModel: string): string => {
+    const clean = String(baseModel ?? '').trim();
+    if (!clean) return 'Custom Model';
+    const trusted = getTrustedPublicModelDisplayName(clean);
+    if (trusted && !containsUnsafePublicPii(trusted)) return trusted;
+    return customMap.get(clean) ?? 'Custom Model';
+  };
 }
 
 export function sanitizePublicPoolKey(raw: string): string {
@@ -1926,6 +1970,7 @@ export class InsightsAccumulator {
   private readonly granularity: 'day' | 'week' | 'month';
   private readonly trendGranularity: 'week' | 'month';
   private readonly resolveDateTime = createQuarterDateTimeResolver();
+  private reportModelLabelResolver: (baseModel: string) => string = sanitizePublicModelDisplayName;
 
   private readonly availableYears = new Set<number>();
   private hasAnySshData = false;
@@ -1940,6 +1985,8 @@ export class InsightsAccumulator {
   private totalCacheWriteTokens = 0;
   private totalUsd = 0;
   private totalCacheReadSavedUsd = 0;
+  private totalCacheReadPremiumUsd = 0;
+  private totalCacheWriteSavedUsd = 0;
   private totalCacheWritePremiumUsd = 0;
   private totalInputUsd = 0;
   private totalOutputUsd = 0;
@@ -2635,6 +2682,8 @@ export class InsightsAccumulator {
     }
 
     const evReadSaved = ev.cache_read_saved_usd !== undefined ? ev.cache_read_saved_usd : ev.cache_saved_usd;
+    const evReadPremium = ev.cache_read_premium_usd !== undefined ? ev.cache_read_premium_usd : 0;
+    const evWriteSaved = ev.cache_write_saved_usd !== undefined ? ev.cache_write_saved_usd : 0;
     const evWritePremium = ev.cache_write_premium_usd !== undefined ? ev.cache_write_premium_usd : 0;
 
     // 1. Feed bucketed quota cycle matchers (cycle_start_sec may precede range start by up to 7d)
@@ -2744,6 +2793,8 @@ export class InsightsAccumulator {
       this.pricedTokens += ev.total_tokens;
       this.totalUsd += ev.usd;
       this.totalCacheReadSavedUsd += evReadSaved;
+      this.totalCacheReadPremiumUsd += evReadPremium;
+      this.totalCacheWriteSavedUsd += evWriteSaved;
       this.totalCacheWritePremiumUsd += evWritePremium;
       if (
         ev.input_usd !== undefined ||
@@ -3553,9 +3604,9 @@ export class InsightsAccumulator {
       .slice(0, 5)
       .map(p => ({
         from_model: sanitizePublicModelId(p.from),
-        from_display_name: resolveDisplayModelName(p.from),
+        from_display_name: this.reportModelLabelResolver(p.from),
         to_model: sanitizePublicModelId(p.to),
-        to_display_name: resolveDisplayModelName(p.to),
+        to_display_name: this.reportModelLabelResolver(p.to),
         count: p.count,
         share_pct: this.totalHandoffsCount > 0 ? round1((p.count / this.totalHandoffsCount) * 100) : 0,
       }));
@@ -3575,6 +3626,7 @@ export class InsightsAccumulator {
   }
 
   public finalize(): InsightsReport {
+    this.reportModelLabelResolver = createReportPublicModelLabelResolver(this.modelTotals.keys());
     const sortedDays = [...this.dailyMap.keys()].sort();
     const actualStartDate = Number.isFinite(this.minTs) ? formatLocalDate(new Date(this.minTs * 1000)) : null;
     const actualEndDate = this.maxTs > 0 ? formatLocalDate(new Date(this.maxTs * 1000)) : null;
@@ -4321,14 +4373,17 @@ export class InsightsAccumulator {
       return { b, pricingStatus, netRaw, signedNetSavedRaw, grossRaw, savePct };
     });
 
-    const totalNetSavedRaw = this.totalCacheReadSavedUsd - this.totalCacheWritePremiumUsd;
+    const totalPositiveSavedRaw = this.totalCacheReadSavedUsd + this.totalCacheWriteSavedUsd;
+    const totalNegativePremRaw = this.totalCacheReadPremiumUsd + this.totalCacheWritePremiumUsd;
+    const totalNetSavedRaw = totalPositiveSavedRaw - totalNegativePremRaw;
     const totalGrossRaw = Math.max(0, this.totalUsd + totalNetSavedRaw);
-    // D11: Allocate fundamental non-negative components (net, readSaved, writePremium) in integer cents first,
-    // then derive saved = readSaved - writePremium and gross = net + saved so every bucket and total strictly close
-    // both horizontally and vertically without cross-bucket sign inversion.
     const totalNetCents = Math.round(this.totalUsd * 100);
-    const totalReadSavedCents = Math.max(0, Math.round(this.totalCacheReadSavedUsd * 100));
-    let totalWritePremCents = Math.max(0, Math.round(this.totalCacheWritePremiumUsd * 100));
+    const totalReadSavedCents = Math.max(0, Math.round(totalPositiveSavedRaw * 100));
+    const totalReadSavedOnlyCents = Math.max(0, Math.round(this.totalCacheReadSavedUsd * 100));
+    const totalReadPremiumCents = Math.max(0, Math.round(this.totalCacheReadPremiumUsd * 100));
+    const totalWriteSavedCents = Math.max(0, Math.round(this.totalCacheWriteSavedUsd * 100));
+    const strictWritePremCents = Math.max(0, Math.round(this.totalCacheWritePremiumUsd * 100));
+    let totalWritePremCents = Math.max(0, Math.round(totalNegativePremRaw * 100));
     if (totalNetCents + totalReadSavedCents - totalWritePremCents < 0) {
       totalWritePremCents = totalNetCents + totalReadSavedCents;
     }
@@ -4449,8 +4504,10 @@ export class InsightsAccumulator {
       input_usd: fromCents(partCents.get('2_input') ?? 0),
       cache_write_usd: fromCents(partCents.get('3_cache_write') ?? 0),
       cache_read_usd: fromCents(partCents.get('4_cache_read') ?? 0),
-      cache_read_gross_saved_usd: fromCents(totalReadSavedCents),
-      cache_write_premium_usd: fromCents(totalWritePremCents),
+      cache_read_gross_saved_usd: fromCents(totalReadSavedOnlyCents),
+      cache_read_premium_usd: fromCents(totalReadPremiumCents),
+      cache_write_saved_usd: fromCents(totalWriteSavedCents),
+      cache_write_premium_usd: fromCents(strictWritePremCents),
       net_cache_saved_usd: totalSaved,
       has_breakdown: this.hasAnyCostBreakdown,
     };
@@ -4458,7 +4515,7 @@ export class InsightsAccumulator {
     const byModelCost: ComputeModelCostEntry[] = [...this.modelTotals.entries()]
       .filter(([, s]) => s.usd > 0 || s.pricedTokens > 0)
       .map(([model, s]) => {
-        const displayName = resolveDisplayModelName(model);
+        const displayName = this.reportModelLabelResolver(model);
         return {
           model: sanitizePublicModelId(model),
           display_name: displayName,
@@ -4502,12 +4559,18 @@ export class InsightsAccumulator {
           }),
         );
       } else if (totalSaved < 0) {
+        const writeDrivenPremium = this.totalCacheWriteTokens > 0 && strictWritePremCents >= totalReadPremiumCents && strictWritePremCents > 0;
         narrative.push(
-          this.t('insights.compute_value.narrative_total_premium', {
-            usd: formatUsd(totalUsd),
-            premium: formatUsd(Math.abs(totalSaved)),
-            premiumPct: Math.abs(cacheSavePct),
-          }),
+          this.t(
+            writeDrivenPremium
+              ? 'insights.compute_value.narrative_total_premium'
+              : 'insights.compute_value.narrative_total_net_cost',
+            {
+              usd: formatUsd(totalUsd),
+              premium: formatUsd(Math.abs(totalSaved)),
+              premiumPct: Math.abs(cacheSavePct),
+            },
+          ),
         );
       } else {
         narrative.push(
@@ -4714,7 +4777,7 @@ export class InsightsAccumulator {
       : 0;
 
     const entries: ModelMixEntry[] = rawEntries.map(([model, stats], idx) => {
-      const displayName = resolveDisplayModelName(model);
+      const displayName = this.reportModelLabelResolver(model);
       const shortName = buildShortModelName(displayName);
       const sharePct = this.totalTokens > 0 ? round1((stats.tokens / this.totalTokens) * 100) : 0;
       const reqSharePct = this.totalRequests > 0 ? (stats.requests / this.totalRequests) * 100 : 0;
@@ -4897,9 +4960,9 @@ export class InsightsAccumulator {
             const pivot = nonEmptyTrend[pivotIdx]!;
             primaryShift = {
               from_model: sanitizePublicModelId(early.topModel),
-              from_display_name: resolveDisplayModelName(early.topModel),
+              from_display_name: this.reportModelLabelResolver(early.topModel),
               to_model: sanitizePublicModelId(late.topModel),
-              to_display_name: resolveDisplayModelName(late.topModel),
+              to_display_name: this.reportModelLabelResolver(late.topModel),
               pivot_bucket_key: pivot.key,
               pivot_bucket_label: pivot.label,
               delta_pp: deltaPp,
@@ -4907,8 +4970,8 @@ export class InsightsAccumulator {
           }
         } else if (deltaPp >= 10) {
           unconfirmedShift = {
-            early: resolveDisplayModelName(early.topModel),
-            late: resolveDisplayModelName(late.topModel),
+            early: this.reportModelLabelResolver(early.topModel),
+            late: this.reportModelLabelResolver(late.topModel),
           };
         }
       }
@@ -5111,8 +5174,8 @@ export class InsightsAccumulator {
       const secondTop = bucketLeaders[1] ?? null;
       if (firstTop && secondTop && firstTop !== secondTop) {
         unconfirmedShift = {
-          early: resolveDisplayModelName(firstTop),
-          late: resolveDisplayModelName(secondTop),
+          early: this.reportModelLabelResolver(firstTop),
+          late: this.reportModelLabelResolver(secondTop),
         };
       }
     }
@@ -5179,8 +5242,8 @@ export class InsightsAccumulator {
         top_models: topModels,
         trend_granularity: this.trendGranularity,
         trend_models: trendModels,
-        trend_model_labels: Object.fromEntries(trendRawModels.map((raw, i) => [trendModels[i]!, resolveDisplayModelName(raw)])),
-        trend_model_short_labels: Object.fromEntries(trendRawModels.map((raw, i) => [trendModels[i]!, buildShortModelName(resolveDisplayModelName(raw))])),
+        trend_model_labels: Object.fromEntries(trendRawModels.map((raw, i) => [trendModels[i]!, this.reportModelLabelResolver(raw)])),
+        trend_model_short_labels: Object.fromEntries(trendRawModels.map((raw, i) => [trendModels[i]!, buildShortModelName(this.reportModelLabelResolver(raw))])),
         has_other_trend_series: hasOtherTrendSeries,
         trend_buckets: trendBuckets,
         effort_breakdown: effortBreakdown,
@@ -5237,7 +5300,7 @@ export class InsightsAccumulator {
     const allCacheModels: Array<{ entry: CacheHitModelEntry; rawHitRate: number }> = [...this.modelTotals.entries()]
       .filter(([, s]) => s.prompt > 0)
       .map(([model, s]) => {
-        const displayName = resolveDisplayModelName(model);
+        const displayName = this.reportModelLabelResolver(model);
         const closed = allocateClosedCacheBreakdownTenths(s.cached, s.cacheWrite, s.uncachedInput, s.prompt);
         return {
           rawHitRate: s.cached / s.prompt,
@@ -5544,7 +5607,7 @@ export class InsightsAccumulator {
         }
       }
     }
-    const peakDayTopModelDisplay = peakDayTopModel ? resolveDisplayModelName(peakDayTopModel) : null;
+    const peakDayTopModelDisplay = peakDayTopModel ? this.reportModelLabelResolver(peakDayTopModel) : null;
 
     let peakHour: number | null = null;
     let peakHourReq = 0;
@@ -5619,10 +5682,10 @@ export class InsightsAccumulator {
     }
 
     const latestNightMoment: CodingMomentRecord | null = bestLate
-      ? { date: bestLate.date, time: bestLate.time, model: resolveDisplayModelName(bestLate.model) }
+      ? { date: bestLate.date, time: bestLate.time, model: this.reportModelLabelResolver(bestLate.model) }
       : null;
     const earlyBirdMoment: CodingMomentRecord | null = bestEarly
-      ? { date: bestEarly.date, time: bestEarly.time, model: resolveDisplayModelName(bestEarly.model) }
+      ? { date: bestEarly.date, time: bestEarly.time, model: this.reportModelLabelResolver(bestEarly.model) }
       : null;
 
     // 4 physiological period shares
@@ -5724,7 +5787,7 @@ export class InsightsAccumulator {
           cache_hit_pct: m.prompt > 0 ? round1((m.cached / m.prompt) * 100) : 0,
           deep_effort_pct: m.requests > 0 ? round1((m.deepEffortRequests / m.requests) * 100) : 0,
           top_model: sanitizePublicModelId(topM),
-          top_model_display_name: resolveDisplayModelName(topM),
+          top_model_display_name: this.reportModelLabelResolver(topM),
         };
       });
 
@@ -5903,7 +5966,7 @@ export class InsightsAccumulator {
             requests: this.weekdayRequests,
             avg_daily_requests: wdAvgDaily,
             top_model: wdTopModel ? sanitizePublicModelId(wdTopModel) : null,
-            top_model_display_name: wdTopModel ? resolveDisplayModelName(wdTopModel) : null,
+            top_model_display_name: wdTopModel ? this.reportModelLabelResolver(wdTopModel) : null,
             deep_effort_pct: this.weekdayRequests > 0 ? round1((this.weekdayDeepEffortRequests / this.weekdayRequests) * 100) : 0,
             avg_turns_per_session: wdAvgTurns,
           },
@@ -5912,7 +5975,7 @@ export class InsightsAccumulator {
             requests: this.weekendRequests,
             avg_daily_requests: weAvgDaily,
             top_model: weTopModel ? sanitizePublicModelId(weTopModel) : null,
-            top_model_display_name: weTopModel ? resolveDisplayModelName(weTopModel) : null,
+            top_model_display_name: weTopModel ? this.reportModelLabelResolver(weTopModel) : null,
             deep_effort_pct: this.weekendRequests > 0 ? round1((this.weekendDeepEffortRequests / this.weekendRequests) * 100) : 0,
             avg_turns_per_session: weAvgTurns,
           },
@@ -5988,7 +6051,7 @@ export class InsightsAccumulator {
         const sp = s.speedTracker.summary();
         const m50 = s.ttftHist.quantile(0.5);
         const m90 = s.ttftHist.quantile(0.9);
-        const displayName = resolveDisplayModelName(model);
+        const displayName = this.reportModelLabelResolver(model);
         return {
           model: sanitizePublicModelId(model),
           display_name: displayName,
@@ -6092,7 +6155,7 @@ export class InsightsAccumulator {
         p90_ttft_sec: m90 !== null ? round2(m90) : null,
         speed_sample_count: sp.speed_sample_count,
         ttft_sample_count: slot.ttftHist.count,
-        dominant_model: domModel ? resolveDisplayModelName(domModel) : null,
+        dominant_model: domModel ? this.reportModelLabelResolver(domModel) : null,
       };
     });
 
@@ -6383,7 +6446,7 @@ export class InsightsAccumulator {
 
     const byModel: SessionDepthModelEntry[] = [...sessionAnalytics.modelSessionStats.entries()]
       .map(([model, mStat]) => {
-        const displayName = resolveDisplayModelName(model);
+        const displayName = this.reportModelLabelResolver(model);
         return {
           model: sanitizePublicModelId(model),
           display_name: displayName,
@@ -6419,7 +6482,7 @@ export class InsightsAccumulator {
         }
       }
     }
-    const sshTopModel = sshTopModelKey ? resolveDisplayModelName(sshTopModelKey) : null;
+    const sshTopModel = sshTopModelKey ? this.reportModelLabelResolver(sshTopModelKey) : null;
 
     // D22: Compute combined deep+long ratio from raw sums (not rounded bucket percentages)
     const deepPlusLongPct = totalSessions > 0

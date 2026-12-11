@@ -13,6 +13,11 @@ export function isHudRouteAllowedNow(boot) {
 }
 
 export function resolveHudBootContext() {
+  try {
+    if (typeof window !== 'undefined' && window.self !== window.top) return { allowed: false };
+  } catch {
+    return { allowed: false };
+  }
   const hudBoot = globalThis.__GRAVITYBOX_HUD_BOOT__;
   const engineBoot = globalThis.__GRAVITYBOX_BOOT__;
 

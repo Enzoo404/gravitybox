@@ -903,6 +903,80 @@ final class AppUpdateManager {
         try UpdatePackageIntegrity.verify(file, expected: expected)
     }
 
+    private static func verifiedMetadataURL(for dmgFile: URL) -> URL {
+        dmgFile.deletingLastPathComponent().appendingPathComponent("verified-cache.json")
+    }
+
+    static func writeVerifiedMetadata(
+        for dmgFile: URL,
+        version: String,
+        tagName: String,
+        sha256: String,
+        dmgURL: URL?,
+        sha256URL: URL?
+    ) throws {
+        let iso = ISO8601DateFormatter()
+        let obj: [String: Any] = [
+            "schema": 1,
+            "version": version,
+            "tagName": tagName,
+            "fileName": dmgFile.lastPathComponent,
+            "sha256": sha256.lowercased(),
+            "dmgURL": dmgURL?.absoluteString ?? "",
+            "sha256URL": sha256URL?.absoluteString ?? "",
+            "verifiedAt": iso.string(from: Date())
+        ]
+        let data = try JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: verifiedMetadataURL(for: dmgFile), options: .atomic)
+    }
+
+    static func readVerifiedMetadataHash(
+        for dmgFile: URL,
+        expectedVersion: String,
+        expectedTagName: String
+    ) -> String? {
+        let metaURL = verifiedMetadataURL(for: dmgFile)
+        guard let data = try? Data(contentsOf: metaURL),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (dict["schema"] as? Int) == 1,
+              (dict["version"] as? String) == expectedVersion,
+              (dict["tagName"] as? String) == expectedTagName,
+              (dict["fileName"] as? String) == dmgFile.lastPathComponent,
+              let hash = (dict["sha256"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              hash.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else {
+            return nil
+        }
+        return hash
+    }
+
+    /// B05-03: Stage DMG into a private `0700` transaction work directory, verify its content against
+    /// the previously confirmed expected SHA-256 on that exact staged copy, and mount only that copy.
+    static func stageAndVerifyDMGForMount(
+        sourceDMG: URL,
+        workDir: URL,
+        expectedHash: String,
+        fileManager fm: FileManager = .default
+    ) throws -> URL {
+        let cleanExpected = expectedHash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard cleanExpected.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else {
+            throw UpdatePackageIntegrity.failure(L10n.t("update.error.sha_read_failed", fallback: "更新校验摘要缺失或无效，已停止安装。"))
+        }
+        let attrs = try fm.attributesOfItem(atPath: sourceDMG.path)
+        if (attrs[.type] as? FileAttributeType) == .typeSymbolicLink {
+            throw UpdatePackageIntegrity.failure(L10n.t("update.error.save_failed", fallback: "安装包路径无效（符号链接），已停止更新。"))
+        }
+        try fm.createDirectory(at: workDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: workDir.path)
+
+        let stagedDMG = workDir.appendingPathComponent("package.dmg")
+        if fm.fileExists(atPath: stagedDMG.path) {
+            try fm.removeItem(at: stagedDMG)
+        }
+        try fm.copyItem(at: sourceDMG, to: stagedDMG)
+        try UpdatePackageIntegrity.verify(stagedDMG, expected: cleanExpected)
+        return stagedDMG
+    }
+
     static let allowedApiHosts: Set<String> = [
         "api.github.com",
     ]
@@ -1284,6 +1358,14 @@ final class AppUpdateManager {
                     if fm.fileExists(atPath: targetFile.path),
                        (try? Self.verifyCachedDownload(targetFile)) != nil,
                        (try? UpdatePackageIntegrity.fileHash(targetFile)) == expected {
+                        try Self.writeVerifiedMetadata(
+                            for: targetFile,
+                            version: release.version,
+                            tagName: release.tagName,
+                            sha256: expected,
+                            dmgURL: dmgURL,
+                            sha256URL: shaURL
+                        )
                         return (targetFile, expected)
                     }
                     let dir = targetFile.deletingLastPathComponent()
@@ -1305,11 +1387,31 @@ final class AppUpdateManager {
                     // A crash between these writes leaves an unusable cache, never an unchecked ready state.
                     try Data("\(expected)  \(expectedDMGName)\n".utf8).write(to: targetFile.appendingPathExtension("sha256"), options: .atomic)
                     try Self.verifyCachedDownload(targetFile)
+                    try Self.writeVerifiedMetadata(
+                        for: targetFile,
+                        version: release.version,
+                        tagName: release.tagName,
+                        sha256: expected,
+                        dmgURL: dmgURL,
+                        sha256URL: shaURL
+                    )
                     return (targetFile, expected)
                 }
-                // Offline/local cached release without remote URLs: still requires valid local sha256 self-verification.
+                // Offline/local cached release without remote URLs: require verified metadata or valid sidecar alongside DMG.
                 if fm.fileExists(atPath: targetFile.path), (try? Self.verifyCachedDownload(targetFile)) != nil {
-                    return (targetFile, nil)
+                    let metaHash = Self.readVerifiedMetadataHash(
+                        for: targetFile,
+                        expectedVersion: release.version,
+                        expectedTagName: release.tagName
+                    )
+                    let sidecarText = try? String(contentsOf: targetFile.appendingPathExtension("sha256"), encoding: .utf8)
+                    let sidecarHash = sidecarText.flatMap { try? UpdatePackageIntegrity.expectedHash($0, fileName: expectedDMGName) }
+                    if let resolvedOffline = metaHash ?? sidecarHash {
+                        if let m = metaHash, let s = sidecarHash, m != s {
+                            throw UpdatePackageIntegrity.failure(L10n.t("update.error.sha_read_failed", fallback: "本地安装包校验记录不一致，请重新下载更新。"))
+                        }
+                        return (targetFile, resolvedOffline)
+                    }
                 }
                 throw UpdatePackageIntegrity.failure(L10n.t("update.error.missing_assets", fallback: "该版本缺少安装包或 SHA-256 校验文件，已停止更新；当前版本仍可继续使用。"))
             }()
@@ -1345,7 +1447,7 @@ final class AppUpdateManager {
                     self.transition(.readyToInstall(release, file))
                     if shouldAutoInstall && !self.installationInFlight {
                         self.installationInFlight = true
-                        self.executeInstall(release: release, dmgFile: file)
+                        self.executeInstall(release: release, dmgFile: file, expectedHash: expectedHash)
                     }
                     completion?(.success(file))
                 case .failure(let error):
@@ -1414,13 +1516,25 @@ final class AppUpdateManager {
         if FileManager.default.fileExists(atPath: cached.path),
            FileManager.default.fileExists(atPath: cached.appendingPathExtension("sha256").path),
            matchesVerifiedCacheRecord(for: release, file: cached) {
-            executeInstall(release: release, dmgFile: cached)
+            let confirmedHash = verifiedCacheRecord?.expectedHash ?? Self.readVerifiedMetadataHash(
+                for: cached,
+                expectedVersion: release.version,
+                expectedTagName: release.tagName
+            )
+            executeInstall(release: release, dmgFile: cached, expectedHash: confirmedHash)
             return
         }
         // The cached path must pass the same validation as a newly downloaded package.
         preDownloadRelease(release, silent: false) { [weak self] result in
             switch result {
-            case .success(let file): self?.executeInstall(release: release, dmgFile: file)
+            case .success(let file):
+                guard let self else { return }
+                let confirmedHash = self.verifiedCacheRecord?.expectedHash ?? Self.readVerifiedMetadataHash(
+                    for: file,
+                    expectedVersion: release.version,
+                    expectedTagName: release.tagName
+                )
+                self.executeInstall(release: release, dmgFile: file, expectedHash: confirmedHash)
             case .failure: self?.installationInFlight = false
             }
         }
@@ -1927,9 +2041,44 @@ final class AppUpdateManager {
         try? fileManager.removeItem(at: workDir)
     }
 
-    private func executeInstall(release: AppReleaseInfo, dmgFile: URL) {
+    private func executeInstall(release: AppReleaseInfo, dmgFile: URL, expectedHash: String?) {
         let configuredLang = app.effectiveConfiguredLanguage()
         let stateDir = app.state
+        let resolvedExpectedHash: String? = {
+            if let dmgURL = release.dmgURL, let shaURL = release.sha256URL {
+                guard let record = verifiedCacheRecord,
+                      record.version == release.version,
+                      record.tagName == release.tagName,
+                      record.dmgURL == dmgURL.absoluteString,
+                      record.sha256URL == shaURL.absoluteString,
+                      record.filePath == dmgFile.path else {
+                    return nil
+                }
+                if let explicit = expectedHash?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                   !explicit.isEmpty,
+                   explicit != record.expectedHash.lowercased() {
+                    return nil
+                }
+                return record.expectedHash.lowercased()
+            }
+            if release.dmgURL != nil || release.sha256URL != nil {
+                return nil
+            }
+            let explicit = expectedHash?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if let explicit, explicit.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil {
+                return explicit
+            }
+            return Self.readVerifiedMetadataHash(
+                for: dmgFile,
+                expectedVersion: release.version,
+                expectedTagName: release.tagName
+            )
+        }()
+        guard let confirmedHash = resolvedExpectedHash else {
+            installationInFlight = false
+            transition(.failed(L10n.t("update.error.sha_read_failed", fallback: "未能绑定已确认的安装包远端摘要，已中止挂载，请重新下载更新。")))
+            return
+        }
         transition(.installing(release))
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
@@ -1938,11 +2087,24 @@ final class AppUpdateManager {
             let mountDir = workDir.appendingPathComponent("mount")
             let stagedApp = workDir.appendingPathComponent("GravityBox.app")
             do {
-                try Self.verifyCachedDownload(dmgFile)
+                let sidecarURL = dmgFile.appendingPathExtension("sha256")
+                if fm.fileExists(atPath: sidecarURL.path) {
+                    let sidecarText = try String(contentsOf: sidecarURL, encoding: .utf8)
+                    let sidecarHash = try UpdatePackageIntegrity.expectedHash(sidecarText, fileName: dmgFile.lastPathComponent)
+                    guard sidecarHash.lowercased() == confirmedHash else {
+                        throw UpdatePackageIntegrity.failure(L10n.t("update.error.sha_mismatch", fallback: "安装包本地校验文件与远端已确认摘要不一致，已停止安装。"))
+                    }
+                }
+                let stagedDMG = try Self.stageAndVerifyDMGForMount(
+                    sourceDMG: dmgFile,
+                    workDir: workDir,
+                    expectedHash: confirmedHash,
+                    fileManager: fm
+                )
                 try fm.createDirectory(at: mountDir, withIntermediateDirectories: true)
                 let attach = Process()
                 attach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-                attach.arguments = ["attach", "-nobrowse", "-readonly", "-quiet", "-mountpoint", mountDir.path, dmgFile.path]
+                attach.arguments = ["attach", "-nobrowse", "-readonly", "-quiet", "-mountpoint", mountDir.path, stagedDMG.path]
                 Self.configureSilentProcess(attach)
                 try attach.run()
                 attach.waitUntilExit()

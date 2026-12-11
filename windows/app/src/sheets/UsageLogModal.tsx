@@ -26,7 +26,7 @@ import {
   writeExportStream,
 } from '../lib/tauri';
 import { USAGE_EXPORT_PAGE_SIZE, exportUsageEventsStream } from '../lib/usage-log-export';
-import { cleanSshHostLabel, normalizeSshEnvironment } from '../lib/ssh';
+import { displaySshHostLabel, normalizeSshEnvironment } from '../lib/ssh';
 import type {
   AvailableAccountUsageOption,
   FixedUsagePeriodKey,
@@ -149,8 +149,9 @@ export function UsageLogModal({
   const openRef = useRef<boolean>(open);
   openRef.current = open;
 
+  const masked = Boolean(config.privacyMaskAccounts);
   const normalizedSshHosts = sshEnvironments.map((env) =>
-    normalizeSshEnvironment(env, t('ssh.remote_fallback')),
+    normalizeSshEnvironment(env, t('ssh.remote_fallback'), { masked, locale }),
   );
   const accountOptions = availableAccounts.filter(
     (opt) => opt.id && opt.id !== 'all' && opt.id !== 'unattributed',
@@ -794,12 +795,15 @@ export function UsageLogModal({
               const rowEnvKind = row.environmentKind || row.environment_kind || '';
               const isRemote = (rowEnvId && rowEnvId !== 'local') || rowEnvKind === 'ssh';
               const remoteHostLabel = isRemote
-                ? cleanSshHostLabel(
+                ? displaySshHostLabel(
                     row.hostLabel ||
                       row.host_label ||
                       row.environmentLabel ||
                       row.environment_label ||
                       rowEnvId,
+                    rowEnvId,
+                    masked,
+                    locale,
                     t('ssh.remote_fallback'),
                   )
                 : '';
@@ -870,8 +874,13 @@ export function UsageLogModal({
                         </span>
                       )}
                       {isRemote ? (
-                        <span className="gb-pill gb-pill-neutral" style={{ flexShrink: 0 }}>
-                          {t('usage_log.env.ssh_label', { host: remoteHostLabel })}
+                        <span
+                          className="gb-pill gb-pill-neutral"
+                          style={{ flexShrink: 0 }}
+                          title={masked ? remoteHostLabel : t('usage_log.env.ssh_label', { host: remoteHostLabel })}
+                          aria-label={masked ? remoteHostLabel : t('usage_log.env.ssh_label', { host: remoteHostLabel })}
+                        >
+                          {masked ? remoteHostLabel : t('usage_log.env.ssh_label', { host: remoteHostLabel })}
                         </span>
                       ) : normalizedSshHosts.length > 0 ? (
                         <span className="gb-pill gb-pill-neutral" style={{ flexShrink: 0 }}>

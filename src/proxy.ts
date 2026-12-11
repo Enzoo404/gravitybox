@@ -554,10 +554,56 @@ export async function readSystemProxySnapshot(options?: {
   }
 }
 
+const REDACTED_MARKER = '[redacted]';
+
+function decodeProxyUserInfoPart(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part;
+  }
+}
+
+/**
+ * Check whether a proxy URL authority carries a redacted credential placeholder (`[REDACTED]` / `%5BREDACTED%5D`).
+ */
+export function containsRedactedProxyCredentials(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const schemeIdx = trimmed.indexOf('://');
+  const rest = schemeIdx >= 0 ? trimmed.slice(schemeIdx + 3) : trimmed;
+  const delimIdx = rest.search(/[/?#]/);
+  const authority = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest;
+  const atIdx = authority.lastIndexOf('@');
+  if (atIdx < 0) return false;
+  const userInfo = authority.slice(0, atIdx);
+  const lowerRaw = userInfo.toLowerCase();
+  if (lowerRaw.includes(REDACTED_MARKER) || lowerRaw.includes('%5bredacted%5d')) {
+    return true;
+  }
+  const lowerDecoded = decodeProxyUserInfoPart(userInfo).toLowerCase();
+  return lowerDecoded.includes(REDACTED_MARKER);
+}
+
+/**
+ * Check whether a proxy URL contains embedded authentication credentials in its authority.
+ */
+export function proxyUrlHasCredentials(raw: string | null | undefined): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const schemeIdx = trimmed.indexOf('://');
+  const rest = schemeIdx >= 0 ? trimmed.slice(schemeIdx + 3) : trimmed;
+  const delimIdx = rest.search(/[/?#]/);
+  const authority = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest;
+  const atIdx = authority.lastIndexOf('@');
+  return atIdx > 0;
+}
+
 /**
  * Normalize and validate a manual proxy URL.
  * Accepts `http://host:port`, `https://host:port`, or bare `host:port` (normalized to `http://host:port`).
- * Rejects unsupported schemes, missing/invalid ports, empty hosts, paths, queries, and control chars.
+ * Rejects unsupported schemes, missing/invalid ports, empty hosts, paths, queries, control chars, and redacted placeholders.
  */
 export function normalizeManualProxyUrl(raw: unknown): string {
   if (typeof raw !== 'string') {
@@ -589,6 +635,10 @@ export function normalizeManualProxyUrl(raw: unknown): string {
     candidate = `http://${trimmed}`;
   }
 
+  if (containsRedactedProxyCredentials(candidate)) {
+    throw new Error(bt('proxy.err.redacted_credentials'));
+  }
+
   let parsed: URL;
   try {
     parsed = new URL(candidate);
@@ -604,6 +654,11 @@ export function normalizeManualProxyUrl(raw: unknown): string {
   }
   if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
     throw new Error(bt('proxy.err.disallowed_path_query_fragment'));
+  }
+  const decodedUser = decodeProxyUserInfoPart(parsed.username).toLowerCase();
+  const decodedPass = decodeProxyUserInfoPart(parsed.password).toLowerCase();
+  if (decodedUser.includes(REDACTED_MARKER) || decodedPass.includes(REDACTED_MARKER)) {
+    throw new Error(bt('proxy.err.redacted_credentials'));
   }
 
   // Verify explicit numeric port in raw authority (also handles default ports :80 and :443).

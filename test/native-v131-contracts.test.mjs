@@ -213,6 +213,82 @@ import Foundation
     assert(!shortText.contains("\\"Pro\\""))
     assert(!shortText.contains("\\"1\\""))
 
+    // B04-02 + B04-10: Redacted export strips offline SSH hostnames & private model paths, and preserves exact cycle bounds
+    let offlineHost = "offline-secret-prod.internal"
+    let privateModelPath = "/Users/alice/private-models/client-alpha"
+    let b04Start = 1775001234
+    let b04End = 1775019234
+    for (name, format) in [("b04-detail.json", UsageExportFormat.json), ("b04-detail.csv", UsageExportFormat.csv)] {
+      let target = outside.appendingPathComponent(name)
+      let writer = try UsageStreamingExportWriter(targetURL: target, format: format, protectedDirectories: [state])
+      try writer.writeHeaderIfNeeded(
+        period: "custom",
+        startDate: "2026-04-01",
+        endDate: "2026-04-01",
+        query: "",
+        environmentId: "ssh:host-1",
+        accountId: opaqueId,
+        scope: "/Users/alice/workspace/secret-repo",
+        generatedAt: 1,
+        snapshotId: "snap-b04",
+        total: 2,
+        privacy: privacy,
+        startSec: b04Start,
+        endExclusiveSec: b04End,
+        cycleWindow: "5h"
+      )
+      try writer.appendRows(
+        [
+          [
+            "account_email": email,
+            "accountName": nickname,
+            "environment_id": "ssh:offline-1",
+            "environment_label": offlineHost,
+            "model": privateModelPath,
+            "source_id": "/var/folders/private/src-1.db",
+            "db_file": "/Users/alice/secret.sqlite",
+            "total_tokens": 100
+          ],
+          [
+            "account_email": email,
+            "environment_id": "local",
+            "environment_label": "local",
+            "model": "Secret Internal Alpha",
+            "total_tokens": 80
+          ],
+          [
+            "account_email": email,
+            "environment_id": "local",
+            "environment_label": "local",
+            "model": "gemini-3-pro",
+            "total_tokens": 50
+          ]
+        ],
+        period: "custom",
+        environmentId: "all",
+        accountId: opaqueId,
+        maskPrivacy: true,
+        privacy: privacy,
+        startSec: b04Start,
+        endExclusiveSec: b04End,
+        cycleWindow: "5h"
+      )
+      try writer.commit()
+      let b04Content = try String(contentsOf: target, encoding: .utf8)
+      assert(!b04Content.contains(offlineHost), "redacted export must strip offline SSH hostname")
+      assert(!b04Content.contains("private-models"), "redacted export must strip private model path")
+      assert(!b04Content.contains("Secret Internal Alpha"), "redacted export must strip free-text private model label")
+      assert(!b04Content.contains("/Users/alice"), "redacted export must strip user home paths")
+      assert(b04Content.contains("gemini-3-pro"), "public allowlisted model should remain readable")
+      assert(b04Content.contains("1775001234") || b04Content.contains("2026-03-31T23:53:54Z"), "exact start bound must be preserved")
+      assert(b04Content.contains("1775019234") || b04Content.contains("2026-04-01T04:53:54Z"), "exact end bound must be preserved")
+      if name.hasSuffix(".json") {
+        assert(b04Content.contains("\\"cycleWindow\\":\\"5h\\"") || b04Content.contains("\\"cycleWindow\\" : \\"5h\\""))
+      } else {
+        assert(b04Content.contains("custom:2026-03-31T23:53:54Z..2026-04-01T04:53:54Z|5h"))
+      }
+    }
+
     try fm.removeItem(at: alias)
     try fm.createSymbolicLink(at: alias, withDestinationURL: state)
     let existingCSV = state.appendingPathComponent("fixture.csv")

@@ -75,9 +75,17 @@ export function validateDraft(release, tag, { requireAllPlatforms = false } = {}
   return release;
 }
 
-export function requireAcceptance(confirmed, expectedHash, expectedWinInstallerHash = '') {
+export function requireAcceptance(
+  confirmed,
+  expectedHash,
+  expectedWinInstallerHash = '',
+  { requireWindowsInstaller = false } = {},
+) {
   if (confirmed !== 'true' || expectedHash?.length !== 64 || !/^[0-9a-f]{64}$/i.test(expectedHash)) throw Error('需要明确确认实际验收，并提供所验收 DMG 的完整 SHA-256');
   const trimmedWin = String(expectedWinInstallerHash ?? '').trim();
+  if (requireWindowsInstaller && !/^[0-9a-f]{64}$/i.test(trimmedWin)) {
+    throw Error('需要提供实机验收的 Windows 安装器 (-setup.exe) 完整 SHA-256');
+  }
   if (trimmedWin && !/^[0-9a-f]{64}$/i.test(trimmedWin)) {
     throw Error('所提供的 Windows 安装器验收 SHA-256 格式无效（需为 64 位十六进制）');
   }
@@ -89,8 +97,33 @@ export const REQUIRED_RELEASE_CI_WORKFLOWS = [
   '.github/workflows/ci-windows.yml',
 ];
 
+export const REQUIRED_RELEASE_CI_JOBS = {
+  '.github/workflows/ci.yml': [
+    'Docs & Markdown Links',
+    'Unit Tests & Dictionary Gates',
+    'Browser CDP E2E',
+    'Native Swift Compile & Tests',
+    'CI Gate',
+  ],
+  '.github/workflows/ci-windows.yml': [
+    'Build, Privacy, Rust & Unit Tests (Windows x64)',
+  ],
+};
+
+async function fetchWorkflowRunAttemptJobs(api, runId, attempt) {
+  const jobs = [];
+  for (let page = 1; page <= 10; page++) {
+    const query = page === 1 ? 'per_page=100' : `per_page=100&page=${page}`;
+    const payload = await api(`actions/runs/${runId}/attempts/${attempt}/jobs?${query}`);
+    const pageJobs = Array.isArray(payload?.jobs) ? payload.jobs : [];
+    jobs.push(...pageJobs);
+    if (pageJobs.length < 100) return jobs;
+  }
+  throw Error(`CI 运行 ${runId} 作业列表超出查询上限`);
+}
+
 /**
- * 11-01: Verify that both macOS/core CI and Windows CI succeeded on the exact release tag commit.
+ * 11-01 / B05-07: Verify that both macOS/core CI and Windows CI actually ran and passed all required jobs on the exact release commit.
  */
 export async function verifyDualPlatformCiSuccess(api, commit) {
   if (!/^[0-9a-f]{40}$/.test(commit ?? '')) {
@@ -100,13 +133,41 @@ export async function verifyDualPlatformCiSuccess(api, commit) {
   const runs = Array.isArray(payload?.workflow_runs) ? payload.workflow_runs : [];
   const missing = [];
   for (const wfPath of REQUIRED_RELEASE_CI_WORKFLOWS) {
-    const matched = runs.some(
-      run => run?.head_sha === commit && run?.path === wfPath && run?.conclusion === 'success'
-    );
-    if (!matched) missing.push(wfPath);
+    const candidateRuns = runs
+      .filter(run => run?.head_sha === commit && run?.path === wfPath && run?.conclusion === 'success')
+      .sort((a, b) => Number(b?.run_attempt ?? 1) - Number(a?.run_attempt ?? 1));
+    const requiredJobs = REQUIRED_RELEASE_CI_JOBS[wfPath] ?? [];
+    let verified = false;
+    const failureReasons = [];
+    for (const run of candidateRuns) {
+      if (!Number.isSafeInteger(run?.id) || run.id <= 0) {
+        failureReasons.push('缺少 run.id，无法核验必跑作业');
+        continue;
+      }
+      const attempt = Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0 ? run.run_attempt : 1;
+      const jobs = await fetchWorkflowRunAttemptJobs(api, run.id, attempt);
+      const jobByName = new Map(jobs.map(job => [job?.name, job]));
+      const unmet = [];
+      for (const jobName of requiredJobs) {
+        const job = jobByName.get(jobName);
+        if (!job) {
+          unmet.push(`${jobName}:missing`);
+        } else if (job.status !== 'completed' || job.conclusion !== 'success') {
+          unmet.push(`${jobName}:${job.conclusion ?? job.status}`);
+        }
+      }
+      if (unmet.length === 0) {
+        verified = true;
+        break;
+      }
+      failureReasons.push(unmet.join(', '));
+    }
+    if (!verified) {
+      missing.push(failureReasons.length > 0 ? `${wfPath} (${failureReasons[0]})` : wfPath);
+    }
   }
   if (missing.length > 0) {
-    throw Error(`标签提交 ${commit.slice(0, 12)} 缺少同提交双端 CI 成功结论：${missing.join(', ')}`);
+    throw Error(`标签提交 ${commit.slice(0, 12)} 缺少同提交双端全量 CI 成功结论（必跑作业未执行或未通过）：${missing.join('; ')}`);
   }
   return { commit, verifiedWorkflows: [...REQUIRED_RELEASE_CI_WORKFLOWS] };
 }
@@ -204,6 +265,7 @@ export async function verifyAcceptedFiles(
     expectedSourceDigests = null,
     requireWindowsSmoke = false,
     expectedWinInstallerHash = '',
+    requireWinInstallerHash = false,
   } = {}
 ) {
   const [dmgName, sidecarName, manifestName] = releaseAssetNames(context.version);
@@ -239,8 +301,35 @@ export async function verifyAcceptedFiles(
     if (expectedSourceDigests && winManifest.windowsDigest !== expectedSourceDigests.windowsDigest) {
       throw Error('Windows 构建来源清单 windowsDigest 与标签干净源码快照摘要不一致');
     }
-    if (requireWindowsSmoke && winManifest.smokeTest?.installerSmokePassed !== true) {
-      throw Error('Windows 构建来源清单未记录安装器冒烟通过（installerSmokePassed !== true），禁止公开');
+    const hasSourceDigest = Object.prototype.hasOwnProperty.call(winManifest, 'sourceDigest');
+    if (hasSourceDigest || requireWindowsSmoke) {
+      if (!/^[0-9a-f]{64}$/.test(winManifest.sourceDigest ?? '')) {
+        throw Error('Windows 构建来源清单缺少有效的 sourceDigest');
+      }
+      if (expectedSourceDigests && winManifest.sourceDigest !== expectedSourceDigests.sourceDigest) {
+        throw Error('Windows 构建来源清单 sourceDigest 与标签干净源码快照摘要不一致');
+      }
+    }
+    const smoke = winManifest.smokeTest;
+    if (smoke && smoke.executed === false && (smoke.installerSmokePassed === true || smoke.zipSmokePassed === true || smoke.peArchVerified === true)) {
+      throw Error('Windows 构建来源清单 smokeTest 状态自相矛盾（executed=false 却标记冒烟通过）');
+    }
+    if (requireWindowsSmoke) {
+      if (winManifest.arch !== 'x64') {
+        throw Error('Windows 构建来源清单架构必须为 x64');
+      }
+      if (!smoke || smoke.executed !== true || smoke.zipSmokePassed !== true || smoke.installerSmokePassed !== true) {
+        throw Error('Windows 构建来源清单未记录完整的双包实运行冒烟通过证据（executed / zipSmokePassed / installerSmokePassed !== true）');
+      }
+      if (smoke.peArchVerified !== true) {
+        throw Error('Windows 构建来源清单未记录 x64 PE 架构校验通过证据');
+      }
+      if (smoke.zipSha256 !== present.zip.sha256) {
+        throw Error('Windows 构建来源清单 smokeTest.zipSha256 与实际 ZIP 附件不一致');
+      }
+      if (present.installer && smoke.installerSha256 !== present.installer.sha256) {
+        throw Error('Windows 构建来源清单 smokeTest.installerSha256 与实际安装器附件不一致');
+      }
     }
     for (const role of ['zip', 'installer']) {
       const expected = present[role];
@@ -249,11 +338,14 @@ export async function verifyAcceptedFiles(
         throw Error(`Windows 构建来源清单的 ${role} 与实际附件 SHA-256 不一致`);
       }
     }
-    const normalizedWinHash = String(expectedWinInstallerHash ?? '').trim().toLowerCase();
-    if (normalizedWinHash) {
-      if (!present.installer || present.installer.sha256 !== normalizedWinHash) {
-        throw Error('人工录入的 Windows 安装器 SHA-256 与实际附件不一致');
-      }
+  }
+  const normalizedWinHash = String(expectedWinInstallerHash ?? '').trim().toLowerCase();
+  if (requireWinInstallerHash && (!normalizedWinHash || !/^[0-9a-f]{64}$/.test(normalizedWinHash))) {
+    throw Error('缺少实机验收的 Windows 安装器 SHA-256，禁止公开发布');
+  }
+  if (normalizedWinHash) {
+    if (!present.installer || present.installer.sha256 !== normalizedWinHash) {
+      throw Error('人工录入的 Windows 安装器 SHA-256 与实际附件不一致');
     }
   }
   return actual;
@@ -278,6 +370,7 @@ export async function publishAcceptedDraft({
   requireCiChecks = false,
   requireWindowsSmoke = false,
   expectedWinInstallerHash = '',
+  requireWinInstallerHash = false,
 }) {
   const draft = validateDraft(await findReleaseByTag(api, context.tag), context.tag, { requireAllPlatforms: true });
   if (requireCiChecks) {
@@ -287,6 +380,7 @@ export async function publishAcceptedDraft({
     expectedSourceDigests,
     requireWindowsSmoke,
     expectedWinInstallerHash,
+    requireWinInstallerHash,
   });
   await verifyDraftAssetDigests(draft, directory);
   // Detect replacement/removal while the downloaded files were being verified.
@@ -307,7 +401,12 @@ async function main() {
   if (!['preflight', 'manifest', 'inspect', 'prepublish', 'publish'].includes(mode)) throw Error('使用 preflight / manifest / inspect / prepublish / publish');
   const expectedWinInstallerHash = (process.env.EXPECTED_WIN_INSTALLER_SHA256 ?? '').trim().toLowerCase();
   const expectedHash = ['prepublish', 'publish'].includes(mode)
-    ? requireAcceptance(process.env.ACCEPTANCE_CONFIRMED, process.env.EXPECTED_DMG_SHA256, expectedWinInstallerHash)
+    ? requireAcceptance(
+        process.env.ACCEPTANCE_CONFIRMED,
+        process.env.EXPECTED_DMG_SHA256,
+        expectedWinInstallerHash,
+        { requireWindowsInstaller: true },
+      )
     : undefined;
   const context = await releaseContext(root, tag, api, { requireHead: ['preflight', 'manifest'].includes(mode) });
   if (mode === 'preflight') {
@@ -349,6 +448,7 @@ async function main() {
       expectedSourceDigests,
       requireCiChecks: true,
       requireWindowsSmoke: true,
+      requireWinInstallerHash: true,
       expectedWinInstallerHash,
     })));
   }

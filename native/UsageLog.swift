@@ -12,7 +12,18 @@ enum UsageExportFormat {
 }
 
 struct UsageExportPrivacy {
+    private final class AliasBox {
+        var envAliases: [String: String] = [:]
+        var envLabelAliases: [String: String] = [:]
+        var customModelAliases: [String: Int] = [:]
+    }
+
     private static let emailPattern = "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"
+    private static let pathOrPrivatePattern = #"(?:https?://\S+|file://\S+|(?:~|/)[A-Za-z0-9._@/-]{2,}|[A-Za-z]:\\[^\s]+|\bssh:[^\s]+|(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9][A-Za-z0-9._-]*|\b[A-Za-z0-9.-]+\.(?:local|internal|corp|lan|home|test|invalid|localhost)\b|(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.]))"#
+    private static let publicModelRegex = try? NSRegularExpression(
+        pattern: #"^(?:gemini|claude|gpt|o1|o3|o4|deepseek|qwen|llama|mistral|mixtral|codestral|grok|command|sonnet|opus|haiku|imagen|veo|palm|bison|unicorn|text-embedding|embedding|whisper|tts|dall-e|sora|model_placeholder_m\d+|unknown|total|custom\s+model(?:\s+\d+)?|custom-model-\d+)(?:[-_\s.][a-z0-9.]+)*(?:\s*[（(]\s*(?:low|medium|high|minimal|xhigh|max)\s*[)）])?$"#,
+        options: [.caseInsensitive]
+    )
     private static let identityKeys: Set<String> = [
         "accountId", "account_id", "selectedAccountId", "selected_account_id",
         "matchedLocalAccountId", "accountEmail", "account_email", "email",
@@ -23,15 +34,31 @@ struct UsageExportPrivacy {
         "accountNickname", "account_nickname", "ownerEmail"
     ]
     private static let accountExtraKeys: Set<String> = ["id", "name", "nickname", "displayName", "label"]
+    private static let envIdKeys: Set<String> = [
+        "environmentId", "environment_id", "selectedEnvironmentId", "selected_environment_id"
+    ]
+    private static let envLabelKeys: Set<String> = [
+        "environmentLabel", "environment_label", "hostLabel", "host_label", "remoteHostLabel", "remote_host_label"
+    ]
+    private static let offlineHostListKeys: Set<String> = ["offlineSshHosts", "offline_ssh_hosts"]
+    private static let availableEnvListKeys: Set<String> = ["availableEnvironments", "available_environments"]
+    private static let modelIdKeys: Set<String> = ["model", "modelId", "model_id", "rawModel", "raw_model"]
+    private static let modelDisplayKeys: Set<String> = ["displayName", "display_name"]
+    private static let scopeOrPathKeys: Set<String> = [
+        "scope", "scanScopeDescription", "scan_scope_description",
+        "sourceId", "source_id", "dbFile", "db_file", "trajectoryId", "trajectory_id", "conversationId", "conversation_id"
+    ]
     private static let technicalFields: Set<String> = [
         "timestamp", "createdAt", "created_at", "timeLabel", "period",
-        "startDate", "endDate", "start_date", "end_date", "snapshotId", "snapshot_id",
-        "thinkingEffort", "thinking_effort", "pricingKey", "pricing_key",
+        "startDate", "endDate", "start_date", "end_date", "startUtc", "endExclusiveUtc", "cycleWindow",
+        "snapshotId", "snapshot_id", "thinkingEffort", "thinking_effort", "pricingKey", "pricing_key",
         "pricingStatus", "pricingProvenance", "availability", "view_mode"
     ]
     private static let replacement = "•••"
     private static let sentinels: Set<String> = ["", "all", "unattributed", "local"]
+    private static let envSentinels: Set<String> = ["", "all", "local", "ssh"]
     private let pattern: String
+    private let aliasBox = AliasBox()
 
     init(accounts: [[String: Any]], accountId: String = "") {
         let keys = ["id", "email", "name", "label", "accountId", "accountEmail", "accountName", "displayName", "nickname", "account_id", "account_email", "account_name"]
@@ -64,36 +91,145 @@ struct UsageExportPrivacy {
         raw.replacingOccurrences(of: Self.emailPattern, with: Self.replacement, options: [.regularExpression, .caseInsensitive])
     }
 
+    func scrubScopeOrPathText(_ raw: String) -> String {
+        let afterAccounts = text(raw)
+        return afterAccounts.replacingOccurrences(of: Self.pathOrPrivatePattern, with: Self.replacement, options: [.regularExpression, .caseInsensitive])
+    }
+
     func account(_ raw: String) -> String {
         Self.sentinels.contains(raw) ? raw : Self.replacement
     }
 
-    func record(_ raw: [String: Any], inAvailableAccounts: Bool = false) -> [String: Any] {
+    func environmentId(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if Self.envSentinels.contains(lower) { return lower.isEmpty ? trimmed : lower }
+        if let existing = aliasBox.envAliases[lower] { return existing }
+        let next = "ssh-\(aliasBox.envAliases.count + 1)"
+        aliasBox.envAliases[lower] = next
+        return next
+    }
+
+    func environmentLabel(_ raw: String, linkedEnvId: String? = nil) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if trimmed.isEmpty { return trimmed }
+        if lower == "local" || trimmed == "本机" || trimmed == "Local" { return "local" }
+        if lower == "all" { return "all" }
+        if let envId = linkedEnvId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !Self.envSentinels.contains(envId.lowercased()) {
+            let safeEnv = environmentId(envId)
+            if safeEnv.hasPrefix("ssh-") {
+                return "SSH Remote \(safeEnv.dropFirst(4))"
+            }
+        }
+        if let existing = aliasBox.envLabelAliases[lower] { return existing }
+        let next = "SSH Remote \(aliasBox.envLabelAliases.count + 1)"
+        aliasBox.envLabelAliases[lower] = next
+        return next
+    }
+
+    private func isSafePublicModelString(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains("/"),
+              !trimmed.contains("\\"),
+              !trimmed.contains("~"),
+              !trimmed.contains(":"),
+              !trimmed.contains("@"),
+              trimmed.range(of: Self.emailPattern, options: .regularExpression) == nil,
+              trimmed.range(of: Self.pathOrPrivatePattern, options: [.regularExpression, .caseInsensitive]) == nil,
+              let regex = Self.publicModelRegex else {
+            return false
+        }
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        return regex.firstMatch(in: trimmed, options: [], range: range) != nil
+    }
+
+    private func customModelOrdinal(for raw: String) -> Int {
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let idx = aliasBox.customModelAliases[key] { return idx }
+        let idx = aliasBox.customModelAliases.count + 1
+        aliasBox.customModelAliases[key] = idx
+        return idx
+    }
+
+    func redactModelId(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return trimmed }
+        let afterAccounts = text(trimmed)
+        if afterAccounts != trimmed { return "custom-model-\(customModelOrdinal(for: trimmed))" }
+        if isSafePublicModelString(trimmed) { return trimmed }
+        return "custom-model-\(customModelOrdinal(for: trimmed))"
+    }
+
+    func redactModelDisplayName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return trimmed }
+        let afterAccounts = text(trimmed)
+        if afterAccounts != trimmed { return "Custom Model \(customModelOrdinal(for: trimmed))" }
+        if isSafePublicModelString(trimmed) { return trimmed }
+        return "Custom Model \(customModelOrdinal(for: trimmed))"
+    }
+
+    func record(_ raw: [String: Any], inAvailableAccounts: Bool = false, inAvailableEnvironments: Bool = false) -> [String: Any] {
         var safe: [String: Any] = [:]
         let typeLower = (raw["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let hasEventOrModelFields = raw.keys.contains { key in
+            Self.modelIdKeys.contains(key)
+                || key == "total_tokens"
+                || key == "totalTokens"
+                || key == "timestamp"
+                || key == "created_at"
+                || key == "createdAt"
+        }
         let isAccountObject = typeLower == "account"
             || (inAvailableAccounts && typeLower != "all")
-            || raw.keys.contains { Self.accountObjectMarkers.contains($0) }
+            || (!hasEventOrModelFields && raw.keys.contains { Self.accountObjectMarkers.contains($0) })
+        let rawRowEnvId = (raw["environmentId"] as? String) ?? (raw["environment_id"] as? String)
+        let isEnvObject = inAvailableEnvironments || ((raw["kind"] as? String)?.lowercased() == "ssh")
         for (key, value) in raw {
             let nextInAccounts = key == "availableAccounts" || key == "available_accounts"
+            let nextInEnvs = Self.availableEnvListKeys.contains(key)
             if let string = value as? String,
                Self.identityKeys.contains(key) || (isAccountObject && Self.accountExtraKeys.contains(key)) {
                 safe[key] = account(string)
             } else if key == "query", let string = value as? String {
                 safe[key] = string.isEmpty ? string : Self.replacement
+            } else if let string = value as? String,
+                      Self.envIdKeys.contains(key) || (isEnvObject && key == "id") {
+                safe[key] = environmentId(string)
+            } else if let string = value as? String,
+                      Self.envLabelKeys.contains(key) || (isEnvObject && key == "label") {
+                safe[key] = environmentLabel(string, linkedEnvId: rawRowEnvId ?? (raw["id"] as? String))
+            } else if let list = value as? [Any], Self.offlineHostListKeys.contains(key) {
+                safe[key] = list.map { entry -> Any in
+                    if let s = entry as? String { return environmentLabel(s) }
+                    return redact(entry, inAvailableAccounts: false, inAvailableEnvironments: false)
+                }
+            } else if let string = value as? String, !isAccountObject, Self.modelIdKeys.contains(key) {
+                safe[key] = redactModelId(string)
+            } else if let string = value as? String, !isAccountObject, Self.modelDisplayKeys.contains(key) {
+                safe[key] = redactModelDisplayName(string)
+            } else if let string = value as? String, Self.scopeOrPathKeys.contains(key) {
+                safe[key] = scrubScopeOrPathText(string)
             } else if let string = value as? String, Self.technicalFields.contains(key) {
                 safe[key] = emailOnly(string)
             } else {
-                safe[key] = redact(value, inAvailableAccounts: nextInAccounts)
+                safe[key] = redact(value, inAvailableAccounts: nextInAccounts, inAvailableEnvironments: nextInEnvs)
             }
         }
         return safe
     }
 
-    private func redact(_ value: Any, inAvailableAccounts: Bool = false) -> Any {
-        if let string = value as? String { return text(string) }
-        if let record = value as? [String: Any] { return self.record(record, inAvailableAccounts: inAvailableAccounts) }
-        if let list = value as? [Any] { return list.map { redact($0, inAvailableAccounts: inAvailableAccounts) } }
+    private func redact(_ value: Any, inAvailableAccounts: Bool = false, inAvailableEnvironments: Bool = false) -> Any {
+        if let string = value as? String { return scrubScopeOrPathText(string) }
+        if let record = value as? [String: Any] {
+            return self.record(record, inAvailableAccounts: inAvailableAccounts, inAvailableEnvironments: inAvailableEnvironments)
+        }
+        if let list = value as? [Any] {
+            return list.map { redact($0, inAvailableAccounts: inAvailableAccounts, inAvailableEnvironments: inAvailableEnvironments) }
+        }
         return value
     }
 }
@@ -163,11 +299,20 @@ enum UsageCsvExporter {
         accountId: String,
         effortSplit: Bool,
         maskPrivacy: Bool,
-        privacy: UsageExportPrivacy? = nil
+        privacy: UsageExportPrivacy? = nil,
+        startSec: Int? = nil,
+        endExclusiveSec: Int? = nil,
+        cycleWindow: String? = nil
     ) -> String {
         let redactor = privacy ?? (maskPrivacy ? UsageExportPrivacy(accounts: UsageFilterSupport.extractAvailableAccounts(from: report), accountId: accountId) : nil)
         let report = redactor?.record(report) ?? report
         let environmentId = redactor?.text(environmentId) ?? environmentId
+        let periodCell = UsageStreamingExportWriter.formatExactPeriodCell(
+            period: period,
+            startSec: startSec,
+            endExclusiveSec: endExclusiveSec,
+            cycleWindow: cycleWindow
+        )
         let summary = report["summary"] as? [String: Any] ?? [:]
         let rawByEffort = (report["byModelEffort"] as? [[String: Any]])
             ?? (report["by_model_effort"] as? [[String: Any]])
@@ -218,7 +363,7 @@ enum UsageCsvExporter {
             }
 
             let cols = [
-                escapeCell(period),
+                escapeCell(periodCell),
                 escapeCell(startDate),
                 escapeCell(endDate),
                 escapeCell(environmentId),
@@ -255,7 +400,7 @@ enum UsageCsvExporter {
         let totalStatus = stringField(summary, ["availability"])
 
         lines.append([
-            escapeCell(period),
+            escapeCell(periodCell),
             escapeCell(startDate),
             escapeCell(endDate),
             escapeCell(environmentId),
@@ -297,7 +442,7 @@ enum UsageCsvExporter {
     ) -> String {
         let redactor = privacy ?? (maskPrivacy ? UsageExportPrivacy(accounts: [], accountId: accountId) : nil)
         let row = redactor?.record(row) ?? row
-        let environmentId = redactor?.text(environmentId) ?? environmentId
+        let environmentId = redactor?.environmentId(environmentId) ?? environmentId
         let ts: String
         if let iso = row["timestamp"] as? String, !iso.isEmpty {
             ts = iso
@@ -307,18 +452,20 @@ enum UsageCsvExporter {
         } else {
             ts = stringField(row, ["createdAt", "created_at", "timeLabel"])
         }
-        let rowEnv = stringField(row, ["environmentId", "environment_id"]).isEmpty
-            ? environmentId
-            : stringField(row, ["environmentId", "environment_id"])
-        let rowEnvLabel = stringField(row, ["environmentLabel", "environment_label", "hostLabel", "host_label", "remoteHostLabel", "remote_host_label"])
+        let rawRowEnv = stringField(row, ["environmentId", "environment_id"])
+        let rowEnv = rawRowEnv.isEmpty ? environmentId : (redactor?.environmentId(rawRowEnv) ?? rawRowEnv)
+        let rawRowEnvLabel = stringField(row, ["environmentLabel", "environment_label", "hostLabel", "host_label", "remoteHostLabel", "remote_host_label"])
+        let rowEnvLabel = rawRowEnvLabel.isEmpty ? "" : (redactor?.environmentLabel(rawRowEnvLabel, linkedEnvId: rowEnv) ?? rawRowEnvLabel)
         let rawAcc = stringField(row, ["accountEmail", "account_email", "accountId", "account_id"]).isEmpty
             ? accountId
             : stringField(row, ["accountEmail", "account_email", "accountId", "account_id"])
         let safeAcc = redactor?.account(rawAcc) ?? rawAcc
-        let modelId = stringField(row, ["modelId", "model_id", "model", "rawModel", "raw_model"])
-        let modelName = stringField(row, ["displayName", "display_name", "model"]).isEmpty
+        let rawModelId = stringField(row, ["modelId", "model_id", "model", "rawModel", "raw_model"])
+        let modelId = rawModelId.isEmpty ? "" : (redactor?.redactModelId(rawModelId) ?? rawModelId)
+        let rawModelName = stringField(row, ["displayName", "display_name", "model"])
+        let modelName = rawModelName.isEmpty
             ? modelId
-            : stringField(row, ["displayName", "display_name", "model"])
+            : (redactor?.redactModelDisplayName(rawModelName) ?? rawModelName)
         let effort = stringField(row, ["thinkingEffort", "thinking_effort"])
         let inputTokens = intField(row, ["inputTokens", "input_tokens", "promptTokens"])
         let cacheRead = intField(row, ["cachedTokens", "cached_tokens", "cacheReadTokens", "cache_read_tokens"])
@@ -335,7 +482,8 @@ enum UsageCsvExporter {
                 pricingStatus = "priced"
             }
         }
-        let trajectoryId = stringField(row, ["trajectoryId", "trajectory_id", "conversationId", "conversation_id", "id"])
+        let rawTrajectoryId = stringField(row, ["trajectoryId", "trajectory_id", "conversationId", "conversation_id", "id"])
+        let trajectoryId = rawTrajectoryId.isEmpty ? "" : (redactor?.scrubScopeOrPathText(rawTrajectoryId) ?? rawTrajectoryId)
 
         return [
             escapeCell(ts),
@@ -465,6 +613,29 @@ final class UsageStreamingExportWriter {
         return String(arr.dropFirst().dropLast())
     }
 
+    static func formatExactPeriodCell(period: String, startSec: Int?, endExclusiveSec: Int?, cycleWindow: String? = nil) -> String {
+        guard period == "custom", let sSec = startSec, let eSec = endExclusiveSec, eSec > sSec else {
+            return period
+        }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        let startUtc = iso.string(from: Date(timeIntervalSince1970: TimeInterval(sSec)))
+        let endUtc = iso.string(from: Date(timeIntervalSince1970: TimeInterval(eSec)))
+        let inferredWindow = cycleWindow ?? Self.inferCycleWindow(startSec: sSec, endExclusiveSec: eSec)
+        if let w = inferredWindow, !w.isEmpty {
+            return "custom:\(startUtc)..\(endUtc)|\(w)"
+        }
+        return "custom:\(startUtc)..\(endUtc)"
+    }
+
+    static func inferCycleWindow(startSec: Int?, endExclusiveSec: Int?) -> String? {
+        guard let s = startSec, let e = endExclusiveSec, e > s else { return nil }
+        let span = e - s
+        if abs(span - 5 * 3600) <= 60 { return "5h" }
+        if abs(span - 7 * 86400) <= 3600 { return "weekly" }
+        return nil
+    }
+
     func writeHeaderIfNeeded(
         period: String,
         startDate: String?,
@@ -476,7 +647,10 @@ final class UsageStreamingExportWriter {
         generatedAt: Int,
         snapshotId: String,
         total: Int,
-        privacy: UsageExportPrivacy? = nil
+        privacy: UsageExportPrivacy? = nil,
+        startSec: Int? = nil,
+        endExclusiveSec: Int? = nil,
+        cycleWindow: String? = nil
     ) throws {
         guard !headerWritten else { return }
         headerWritten = true
@@ -484,19 +658,32 @@ final class UsageStreamingExportWriter {
         case .csv:
             try writeUTF8("\u{FEFF}\(UsageCsvExporter.usageEventsCsvHeader)\r\n")
         case .json:
+            let effectiveEnv = privacy?.environmentId(environmentId) ?? environmentId
+            let effectiveScope = privacy?.scrubScopeOrPathText(scope) ?? scope
             var parts: [String] = [
                 "\"accountId\":\(try Self.jsonString(privacy?.account(accountId) ?? accountId))",
-                "\"environmentId\":\(try Self.jsonString(privacy?.text(environmentId) ?? environmentId))",
+                "\"environmentId\":\(try Self.jsonString(effectiveEnv))",
                 "\"generatedAt\":\(generatedAt)",
                 "\"period\":\(try Self.jsonString(period))",
                 "\"query\":\(try Self.jsonString(privacy == nil || query.isEmpty ? query : "•••"))",
-                "\"scope\":\(try Self.jsonString(privacy?.text(scope) ?? scope))",
+                "\"scope\":\(try Self.jsonString(effectiveScope))",
                 "\"snapshotId\":\(try Self.jsonString(snapshotId))",
                 "\"total\":\(total)"
             ]
             if let s = startDate, !s.isEmpty, let e = endDate, !e.isEmpty {
                 parts.append("\"startDate\":\(try Self.jsonString(s))")
                 parts.append("\"endDate\":\(try Self.jsonString(e))")
+            }
+            if period == "custom", let sSec = startSec, let eSec = endExclusiveSec, eSec > sSec {
+                let startUtc = isoFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(sSec)))
+                let endUtc = isoFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(eSec)))
+                parts.append("\"startSec\":\(sSec)")
+                parts.append("\"endExclusiveSec\":\(eSec)")
+                parts.append("\"startUtc\":\(try Self.jsonString(startUtc))")
+                parts.append("\"endExclusiveUtc\":\(try Self.jsonString(endUtc))")
+                if let w = cycleWindow ?? Self.inferCycleWindow(startSec: sSec, endExclusiveSec: eSec), !w.isEmpty {
+                    parts.append("\"cycleWindow\":\(try Self.jsonString(w))")
+                }
             }
             try writeUTF8("{\n  \(parts.joined(separator: ",\n  ")),\n  \"rows\": [\n")
         }
@@ -508,18 +695,22 @@ final class UsageStreamingExportWriter {
         environmentId: String,
         accountId: String,
         maskPrivacy: Bool,
-        privacy: UsageExportPrivacy? = nil
+        privacy: UsageExportPrivacy? = nil,
+        startSec: Int? = nil,
+        endExclusiveSec: Int? = nil,
+        cycleWindow: String? = nil
     ) throws {
         guard !batch.isEmpty else { return }
         let redactor = privacy ?? (maskPrivacy ? UsageExportPrivacy(accounts: [], accountId: accountId) : nil)
         switch format {
         case .csv:
+            let effectivePeriod = Self.formatExactPeriodCell(period: period, startSec: startSec, endExclusiveSec: endExclusiveSec, cycleWindow: cycleWindow)
             var chunk = ""
             chunk.reserveCapacity(batch.count * 160)
             for row in batch {
                 chunk += UsageCsvExporter.formatUsageEventCsvRow(
                     row,
-                    period: period,
+                    period: effectivePeriod,
                     environmentId: environmentId,
                     accountId: accountId,
                     maskPrivacy: maskPrivacy,
@@ -1138,8 +1329,11 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
                 ?? (env["hostLabel"] as? String)
                 ?? (env["label"] as? String)
                 ?? id).trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanHost = SshEnvironmentResolver.cleanHostLabel(rawHost)
-            let hostLabel = cleanHost.isEmpty ? id : cleanHost
+            let hostLabel = SshEnvironmentResolver.displayHostLabel(
+                rawHost,
+                environmentId: id,
+                masked: AccountIdentity.isPrivacyMaskEnabled
+            )
             let rawState = (env["lifecycleState"] as? String) ?? (env["state"] as? String)
             let state: SshHostState
             if let rawState, !rawState.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1178,10 +1372,14 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
 
         let currentScope = EnvironmentScope(rawEnvironmentId: selectedEnvironmentId)
         if case .remote(let remoteEnvId) = currentScope, !seenIds.contains(currentScope.rawEnvironmentId) {
-            let fallbackHost = SshEnvironmentResolver.cleanHostLabel(remoteEnvId)
+            let fallbackHost = SshEnvironmentResolver.displayHostLabel(
+                remoteEnvId,
+                environmentId: remoteEnvId,
+                masked: AccountIdentity.isPrivacyMaskEnabled
+            )
             items.append(EnvironmentContextPill.Item(
                 scope: currentScope,
-                hostLabel: fallbackHost.isEmpty ? remoteEnvId : fallbackHost,
+                hostLabel: fallbackHost,
                 state: .historicalOnly,
                 windowCount: 0
             ))
@@ -1784,6 +1982,8 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
                         if let writer {
                             let startStr = chosenCustom ? customStartDate : nil
                             let endStr = chosenCustom ? customEndDate : nil
+                            let sSecCopy = chosenCustom ? customStartSec : nil
+                            let eSecCopy = chosenCustom ? customEndExclusiveSec : nil
                             let snapStr = snapshotID ?? ""
                             let scopeCopy = scope
                             exportWriteQueue.async {
@@ -1799,7 +1999,9 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
                                         generatedAt: stamp,
                                         snapshotId: snapStr,
                                         total: lockedTotal,
-                                        privacy: privacy
+                                        privacy: privacy,
+                                        startSec: sSecCopy,
+                                        endExclusiveSec: eSecCopy
                                     )
                                     try writer.appendRows(
                                         batch,
@@ -1807,7 +2009,9 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
                                         environmentId: chosenEnv,
                                         accountId: chosenAcc,
                                         maskPrivacy: maskPrivacy,
-                                        privacy: privacy
+                                        privacy: privacy,
+                                        startSec: sSecCopy,
+                                        endExclusiveSec: eSecCopy
                                     )
                                     if isFinalPage {
                                         try writer.commit()

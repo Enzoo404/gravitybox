@@ -2650,7 +2650,8 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
     let accountId: String
     let environmentId: String
     let scopeLabel: String?
-    let snapshotId: String?
+    var snapshotId: String?
+    var onSnapshotExpired: (() -> Void)?
     var onDismiss: (() -> Void)?
 
     private let chartView = InsightDetailChartCanvasView()
@@ -3448,6 +3449,9 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
 
         switch cardId {
         case "quota_value":
+            if (data["scope_ignores_env_filter"] as? Bool) == true {
+                setContextNote(L10n.t("insights.quota_value.scope_all_env_badge", fallback: "账号全环境"))
+            }
             let status = data["status"] as? String ?? "empty"
             let series = data["series"] as? [[String: Any]] ?? []
             let summaries = data["series_summaries"] as? [[String: Any]] ?? []
@@ -4411,7 +4415,16 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                 guard let self else { return }
                 switch result {
                 case .failure(let err):
-                    self.finishExport(error: err.localizedDescription)
+                    if (err as? BackendFailure)?.errorCode == "snapshot_expired" {
+                        self.snapshotId = nil
+                        self.onSnapshotExpired?()
+                        self.finishExport(error: L10n.t(
+                            "insights.ui.export.snapshot_expired_refreshing",
+                            fallback: "当前预览快照已失效，已自动刷新最新数据，请确认后再次导出"
+                        ))
+                    } else {
+                        self.finishExport(error: err.localizedDescription)
+                    }
                 case .success(let value):
                     guard let svg = value["svg"] as? String else {
                         self.finishExport(error: L10n.t("insights.ui.export.err_invalid", fallback: "海报内容为空或格式无效"))

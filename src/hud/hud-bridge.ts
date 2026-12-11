@@ -144,6 +144,7 @@ export class CdpHudBridge implements ICdpHudBridge {
     conversationsDir?: string;
     stateDir?: string;
     pollIntervalMs?: number;
+    privacyMaskAccounts?: boolean;
   }) {
     this.engine =
       options?.engine ??
@@ -154,6 +155,46 @@ export class CdpHudBridge implements ICdpHudBridge {
       });
     const interval = options?.pollIntervalMs ?? 250;
     this.basePollIntervalMs = interval;
+    this.privacyMaskAccounts = options?.privacyMaskAccounts === true;
+  }
+
+  private privacyMaskAccounts = false;
+  private readonly remoteMaskIndexByKey = new Map<string, number>();
+
+  private resolveRemoteMaskIndex(target: AttachedTargetEntry): number {
+    const key = (target.remoteKey || target.hostLabel || target.origin || 'remote').trim().toLowerCase();
+    const existing = this.remoteMaskIndexByKey.get(key);
+    if (existing !== undefined) return existing;
+    const next = this.remoteMaskIndexByKey.size + 1;
+    this.remoteMaskIndexByKey.set(key, next);
+    return next;
+  }
+
+  private applyRemoteHostPrivacyFields(metrics: ConversationHudMetrics, target: AttachedTargetEntry): ConversationHudMetrics {
+    metrics.privacyMaskAccounts = this.privacyMaskAccounts;
+    if (this.privacyMaskAccounts) {
+      delete metrics.remoteHostLabel;
+      metrics.remoteHostMaskIndex = this.resolveRemoteMaskIndex(target);
+    } else {
+      delete metrics.remoteHostMaskIndex;
+      if (target.hostLabel) {
+        metrics.remoteHostLabel = target.hostLabel;
+      } else {
+        delete metrics.remoteHostLabel;
+      }
+    }
+    return metrics;
+  }
+
+  public getPrivacyMaskAccounts(): boolean {
+    return this.privacyMaskAccounts;
+  }
+
+  public async setPrivacyMaskAccounts(masked: boolean): Promise<void> {
+    const next = Boolean(masked);
+    if (this.privacyMaskAccounts === next) return;
+    this.privacyMaskAccounts = next;
+    await this.refreshAllForLocaleChange();
   }
 
   private clearPollTimer(): void {
@@ -726,8 +767,7 @@ export class CdpHudBridge implements ICdpHudBridge {
       steps: [],
     });
     metrics.sourceKind = 'remote';
-    if (target.hostLabel) metrics.remoteHostLabel = target.hostLabel;
-    return metrics;
+    return this.applyRemoteHostPrivacyFields(metrics, target);
   }
 
   private async resolvePricingForRemote(): Promise<Record<string, any> | undefined> {
@@ -784,6 +824,8 @@ export class CdpHudBridge implements ICdpHudBridge {
       availability: metrics.availability,
       sourceKind: metrics.sourceKind ?? 'local',
       remoteHostLabel: metrics.remoteHostLabel ?? '',
+      privacyMaskAccounts: metrics.privacyMaskAccounts === true,
+      remoteHostMaskIndex: metrics.remoteHostMaskIndex ?? 0,
       observedAt: metrics.isStreaming && metrics.availability === 'ready' ? 0 : metrics.observedAt,
       lastSuccessAt: metrics.availability === 'remote_stale' ? metrics.lastSuccessAt : undefined,
       failedChildCount: metrics.failedChildCount,
@@ -880,8 +922,9 @@ export class CdpHudBridge implements ICdpHudBridge {
           executorMetadata: cached.executorMetadata,
           childTrajectories: cached.childTrajectories,
           failedChildCount: cached.failedChildCount,
-          remoteHostLabel: target.hostLabel,
+          remoteHostLabel: this.privacyMaskAccounts ? undefined : target.hostLabel,
         });
+        this.applyRemoteHostPrivacyFields(recomputed, target);
         cached.lastMetrics = recomputed;
         this.setRemoteCacheEntry(cached);
         await this.commitMetricsIfChanged(paneKey, session, recomputed, nextSeq, forcePush);
@@ -928,8 +971,9 @@ export class CdpHudBridge implements ICdpHudBridge {
           executorMetadata: cached.executorMetadata,
           childTrajectories: cached.childTrajectories,
           failedChildCount: cached.failedChildCount,
-          remoteHostLabel: target.hostLabel,
+          remoteHostLabel: this.privacyMaskAccounts ? undefined : target.hostLabel,
         });
+        this.applyRemoteHostPrivacyFields(staleMetrics, target);
         cached.lastMetrics = staleMetrics;
         await this.commitMetricsIfChanged(paneKey, session, staleMetrics, nextSeq, forcePush);
         return;
@@ -1040,8 +1084,9 @@ export class CdpHudBridge implements ICdpHudBridge {
               executorMetadata: cached.executorMetadata,
               childTrajectories: cached.childTrajectories,
               failedChildCount: 0,
-              remoteHostLabel: target.hostLabel,
+              remoteHostLabel: this.privacyMaskAccounts ? undefined : target.hostLabel,
             });
+            this.applyRemoteHostPrivacyFields(recomputed, target);
             cached.summary = nextMain;
             cached.lastMetrics = recomputed;
             this.setRemoteCacheEntry(cached);
@@ -1274,8 +1319,9 @@ export class CdpHudBridge implements ICdpHudBridge {
       executorMetadata,
       childTrajectories,
       failedChildCount,
-      remoteHostLabel: target.hostLabel,
+      remoteHostLabel: this.privacyMaskAccounts ? undefined : target.hostLabel,
     });
+    this.applyRemoteHostPrivacyFields(metrics, target);
 
     if (origin) {
       this.setRemoteCacheEntry({

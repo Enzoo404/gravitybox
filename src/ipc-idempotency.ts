@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -7,6 +7,10 @@ export interface IdempotencyStoreOptions {
   inFlightTimeoutMs?: number;
   maxInFlightHoldMs?: number;
   maxEntries?: number;
+  /** Max serialized bytes per persisted entry (default 64 KiB). */
+  maxEntryBytes?: number;
+  /** Max total serialized bytes for the persisted cache file (default 1 MiB). */
+  maxTotalBytes?: number;
   /** Opt-in only: allow evicting an unresolved in-flight owner after maxInFlightHoldMs (default false to prevent dual ownership). */
   allowStaleOwnerEviction?: boolean;
   /** Optional 0600 JSON file path to persist completed results across process restarts within resultTtlMs. */
@@ -24,6 +28,7 @@ interface IdempotencyEntry {
   fingerprint: string;
   token: symbol;
   result?: any;
+  persistable?: boolean;
   waiters: ((result: any) => void)[];
   timer?: ReturnType<typeof setTimeout>;
 }
@@ -34,6 +39,8 @@ export class IdempotencyStore {
   private readonly inFlightTimeoutMs: number;
   private readonly maxInFlightHoldMs: number;
   private readonly maxEntries: number;
+  private readonly maxEntryBytes: number;
+  private readonly maxTotalBytes: number;
   private readonly allowStaleOwnerEviction: boolean;
   private readonly persistPath?: string;
 
@@ -45,6 +52,8 @@ export class IdempotencyStore {
       ? Math.max(this.inFlightTimeoutMs, options.maxInFlightHoldMs)
       : Math.max(this.inFlightTimeoutMs * 6, 15 * 60_000);
     this.maxEntries = Math.max(1, options.maxEntries ?? 1000);
+    this.maxEntryBytes = Math.max(256, options.maxEntryBytes ?? 64 * 1024);
+    this.maxTotalBytes = Math.max(this.maxEntryBytes, options.maxTotalBytes ?? 1024 * 1024);
     this.allowStaleOwnerEviction = options.allowStaleOwnerEviction === true;
     this.persistPath = options.persistPath;
     if (this.persistPath) {
@@ -54,15 +63,22 @@ export class IdempotencyStore {
 
   private hydrateFromDisk(): void {
     if (!this.persistPath || !existsSync(this.persistPath)) return;
+    let shouldRewrite = false;
     try {
       const parsed = JSON.parse(readFileSync(this.persistPath, 'utf8')) as {
         version?: unknown;
         entries?: Array<{ key?: unknown; at?: unknown; fingerprint?: unknown; result?: unknown }>;
       };
-      if (parsed?.version !== 1 || !Array.isArray(parsed.entries)) return;
+      if (parsed?.version !== 1 || !Array.isArray(parsed.entries)) {
+        try { unlinkSync(this.persistPath); } catch {}
+        return;
+      }
       const now = Date.now();
       for (const item of parsed.entries) {
-        if (this.map.size >= this.maxEntries) break;
+        if (this.map.size >= this.maxEntries) {
+          shouldRewrite = true;
+          break;
+        }
         if (
           typeof item?.key !== 'string' ||
           !item.key ||
@@ -72,6 +88,7 @@ export class IdempotencyStore {
           item.result === undefined ||
           now - item.at > this.resultTtlMs
         ) {
+          shouldRewrite = true;
           continue;
         }
         this.map.set(item.key, {
@@ -79,29 +96,65 @@ export class IdempotencyStore {
           fingerprint: item.fingerprint,
           token: Symbol(`idempotency:hydrated:${item.key}`),
           result: item.result,
+          persistable: true,
           waiters: [],
         });
       }
+      // S10: Immediately scrub expired/dropped bytes from disk on startup instead of leaving stale records behind.
+      if (shouldRewrite) {
+        this.persistCompletedToDisk();
+      }
     } catch {
-      // Corrupt or unreadable cache never blocks startup
+      // Corrupt or unreadable cache never blocks startup; remove stale unreadable bytes best-effort.
+      try { unlinkSync(this.persistPath); } catch {}
     }
   }
 
   private persistCompletedToDisk(): void {
     if (!this.persistPath) return;
     const now = Date.now();
-    const entries: Array<{ key: string; at: number; fingerprint: string; result: unknown }> = [];
+    const candidates: Array<{ key: string; at: number; fingerprint: string; result: unknown; bytes: number }> = [];
     for (const [key, entry] of this.map) {
+      if (entry.persistable === false) continue;
       if (entry.result !== undefined && now - entry.at <= this.resultTtlMs) {
-        entries.push({ key, at: entry.at, fingerprint: entry.fingerprint, result: entry.result });
+        const serialized = JSON.stringify({ key, at: entry.at, fingerprint: entry.fingerprint, result: entry.result });
+        const bytes = Buffer.byteLength(serialized, 'utf8');
+        if (bytes <= this.maxEntryBytes) {
+          candidates.push({ key, at: entry.at, fingerprint: entry.fingerprint, result: entry.result, bytes });
+        }
       }
     }
+    if (candidates.length === 0) {
+      try {
+        if (existsSync(this.persistPath)) unlinkSync(this.persistPath);
+      } catch {}
+      return;
+    }
+    candidates.sort((a, b) => b.at - a.at);
+    const entries: Array<{ key: string; at: number; fingerprint: string; result: unknown }> = [];
+    let totalBytes = 32;
+    for (const item of candidates) {
+      if (totalBytes + item.bytes + 2 > this.maxTotalBytes) continue;
+      totalBytes += item.bytes + 2;
+      entries.push({ key: item.key, at: item.at, fingerprint: item.fingerprint, result: item.result });
+    }
+    if (entries.length === 0) {
+      try {
+        if (existsSync(this.persistPath)) unlinkSync(this.persistPath);
+      } catch {}
+      return;
+    }
+    let tmp: string | null = null;
     try {
       mkdirSync(dirname(this.persistPath), { recursive: true, mode: 0o700 });
-      const tmp = `${this.persistPath}.${randomUUID()}.tmp`;
+      tmp = `${this.persistPath}.${randomUUID()}.tmp`;
       writeFileSync(tmp, JSON.stringify({ version: 1, entries }), { mode: 0o600 });
       renameSync(tmp, this.persistPath);
+      tmp = null;
     } catch {
+      if (tmp) {
+        try { unlinkSync(tmp); } catch {}
+      }
       // Best-effort persistence: never fail an already-completed IPC reply
     }
   }
@@ -186,7 +239,7 @@ export class IdempotencyStore {
     return { state: 'owner', token };
   }
 
-  complete(key: string, result: any, ownerToken?: symbol): boolean {
+  complete(key: string, result: any, ownerToken?: symbol, options?: { persist?: boolean }): boolean {
     const hit = this.map.get(key);
     if (!hit) return false;
     if (ownerToken !== undefined && hit.token !== ownerToken) return false;
@@ -195,8 +248,11 @@ export class IdempotencyStore {
       hit.timer = undefined;
     }
     hit.result = result;
+    hit.persistable = options?.persist !== false;
     hit.at = Date.now();
-    this.persistCompletedToDisk();
+    if (hit.persistable) {
+      this.persistCompletedToDisk();
+    }
     for (const reply of hit.waiters.splice(0)) reply(result);
     return true;
   }

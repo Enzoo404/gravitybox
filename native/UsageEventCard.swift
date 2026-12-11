@@ -330,9 +330,19 @@ final class UsageEventCard: NSView {
         let isSsh = rawEnvKind == "ssh" || rawEnvId.hasPrefix("ssh:") || rawEnvId.hasPrefix("host:")
         if isSsh {
             let rawHost = rawEnvLabel.isEmpty ? rawEnvId : rawEnvLabel
-            let cleanedHost = SshEnvironmentResolver.cleanHostLabel(rawHost)
-            let resolvedHost = cleanedHost.isEmpty ? rawEnvId : cleanedHost
-            sshTag.update(hostLabel: resolvedHost, state: .online, windowCount: 1, extraCount: 0, showStatusDot: false)
+            let resolvedHost = SshEnvironmentResolver.displayHostLabel(
+                rawHost,
+                environmentId: rawEnvId.isEmpty ? nil : rawEnvId,
+                masked: AccountIdentity.isPrivacyMaskEnabled
+            )
+            sshTag.update(
+                hostLabel: resolvedHost,
+                environmentId: rawEnvId.isEmpty ? nil : rawEnvId,
+                state: .online,
+                windowCount: 1,
+                extraCount: 0,
+                showStatusDot: false
+            )
             sshTag.isHidden = false
             localBadge.isHidden = true
         } else if showLocalEnvironmentBadge {

@@ -20,8 +20,11 @@ import {
   type ResolvedLocale,
 } from '../lib/i18n';
 import { UsageCacheCoordinator } from '../lib/usage-cache-state';
+import { pollBackendTaskUntilDone, type BackendTaskItem } from '../lib/task-polling';
 import {
   backendRequest,
+  backendRequestRaw,
+  broadcastPrivacyMask,
   consumePostUpdateNotice,
   getAppInfo,
   getAntigravityRunning,
@@ -50,6 +53,7 @@ import type {
   LiveStatus,
   MaintenanceScanReply,
   PageKey,
+  PostUpdateNotice,
   ProxyInfo,
   ProxyMode,
   ReleaseUpdateCheckReply,
@@ -212,6 +216,8 @@ export function AppProvider({
   const autoSwitchReqSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const updateCheckInFlightRef = useRef(false);
+  const readyExpectedShaRef = useRef<string | null>(null);
+  const postUpdateHandledRef = useRef(false);
   const quotaRefreshLockRef = useRef(false);
   const remoteSyncRevisionRef = useRef<string | number>(0);
   remoteSyncRevisionRef.current = status.remoteSyncRevision ?? 0;
@@ -397,12 +403,44 @@ export function AppProvider({
     }
   }, [locale, configLoaded, windowRole]);
 
-  // VC-P1-30: Send only the changed Partial<UiConfig> patch for Rust field-level merge
+  // VC-P1-30 & B06-05: Send only the changed Partial<UiConfig> patch for Rust field-level merge,
+  // with fail-closed persistence semantics for privacyMaskAccounts.
   const updateConfig = useCallback(async (patch: Partial<UiConfig>) => {
     const rev = ++configRevisionRef.current;
+    const hasPrivacyPatch = typeof patch.privacyMaskAccounts === 'boolean';
+    const targetMasked = patch.privacyMaskAccounts;
+
+    if (hasPrivacyPatch && targetMasked === false) {
+      // Turning off privacy mask must wait for confirmed disk persistence before revealing identities.
+      try {
+        const merged = await saveUiConfig(patch);
+        if (configRevisionRef.current === rev && mountedRef.current) {
+          const applied: UiConfig =
+            merged && typeof merged.schema === 'number'
+              ? merged
+              : { ...configRef.current, ...patch };
+          configRef.current = applied;
+          setConfig(applied);
+        }
+        void broadcastPrivacyMask(false);
+        void backendRequest({ command: 'privacy_mask_set', enabled: false }).catch(() => {});
+      } catch {
+        const loc = resolveLocale(normalizeLanguageSetting(configRef.current.appLanguage));
+        showToastRef.current(translate(loc, 'accounts.privacy.save_failed_disable'), true);
+      }
+      return;
+    }
+
     const next: UiConfig = { ...configRef.current, ...patch };
     configRef.current = next;
     setConfig(next);
+
+    if (hasPrivacyPatch && targetMasked === true) {
+      // Enabling privacy mask protects current and sibling windows immediately even if disk write fails.
+      void broadcastPrivacyMask(true);
+      void backendRequest({ command: 'privacy_mask_set', enabled: true }).catch(() => {});
+    }
+
     try {
       const merged = await saveUiConfig(patch);
       if (
@@ -415,7 +453,11 @@ export function AppProvider({
         setConfig(merged);
       }
     } catch {
-      // Ignore transient disk write failure
+      if (hasPrivacyPatch && targetMasked === true) {
+        const loc = resolveLocale(normalizeLanguageSetting(configRef.current.appLanguage));
+        showToastRef.current(translate(loc, 'accounts.privacy.save_failed_enabled'), true);
+      }
+      // Ignore transient disk write failure for non-privacy UI preferences
     }
   }, []);
 
@@ -725,6 +767,7 @@ export function AppProvider({
     setUpdateCheck((prev) => {
       if (prev.status === 'installing') return prev;
       if (dl.phase === 'downloading' || dl.phase === 'verifying') {
+        readyExpectedShaRef.current = null;
         return {
           ...prev,
           status: dl.phase,
@@ -739,6 +782,10 @@ export function AppProvider({
         };
       }
       if (dl.phase === 'ready') {
+        readyExpectedShaRef.current =
+          typeof dl.expectedSha256 === 'string' && /^[0-9a-f]{64}$/i.test(dl.expectedSha256.trim())
+            ? dl.expectedSha256.trim().toLowerCase()
+            : null;
         return {
           ...prev,
           status: 'readyToInstall',
@@ -753,6 +800,7 @@ export function AppProvider({
         };
       }
       if (dl.phase === 'cancelled') {
+        readyExpectedShaRef.current = null;
         return {
           ...prev,
           status: prev.latestVersion ? 'available' : 'idle',
@@ -765,6 +813,7 @@ export function AppProvider({
         };
       }
       if (dl.phase === 'failed') {
+        readyExpectedShaRef.current = null;
         // 后台静默预下载瞬时失败不打扰用户、保留可用版本状态；显式下载失败才展示错误与重试按钮。
         if (prev.downloadSilent) {
           return {
@@ -806,7 +855,7 @@ export function AppProvider({
         errorCode: undefined,
       }));
       try {
-        const res = await backendRequest<ReleaseUpdateDownloadReply>({
+        const res = await backendRequestRaw<ReleaseUpdateDownloadReply>({
           command: 'release_update_download_start',
           version,
           tagName: current.tagName ?? `v${version}`,
@@ -891,7 +940,7 @@ export function AppProvider({
     if (!version || updateCheckRef.current.status === 'installing') return;
     setUpdateCheck((prev) => ({ ...prev, status: 'installing', error: undefined, errorCode: undefined }));
     try {
-      await installWindowsUpdate(version);
+      await installWindowsUpdate(version, readyExpectedShaRef.current);
     } catch (err) {
       if (!mountedRef.current) return;
       setUpdateCheck((prev) => ({
@@ -908,7 +957,7 @@ export function AppProvider({
     let active = true;
     const poll = async () => {
       try {
-        const res = await backendRequest<ReleaseUpdateDownloadReply>({
+        const res = await backendRequestRaw<ReleaseUpdateDownloadReply>({
           command: 'release_update_download_status',
         });
         if (!active || !mountedRef.current || !res?.ok || !res.state) return;
@@ -944,7 +993,7 @@ export function AppProvider({
         setUpdateCheck((prev) => ({ ...prev, status: 'checking', error: undefined }));
       }
       try {
-        const res = await backendRequest<ReleaseUpdateCheckReply>({
+        const res = await backendRequestRaw<ReleaseUpdateCheckReply>({
           command: 'release_update_check',
         });
         if (!mountedRef.current) return res;
@@ -1086,6 +1135,7 @@ export function AppProvider({
         source: mode,
       };
       setProxyInfo(nextProxy);
+      // 仅当调用方显式提供新 manualUrl 时才落盘，避免模式切换或保留凭据时覆写已有配置中的真实认证信息
       await updateConfig({
         antigravityProxyMode: nextProxy.mode,
         ...(manualUrl !== undefined ? { antigravityProxyManualUrl: manualUrl.trim() } : {}),
@@ -1380,34 +1430,28 @@ export function AppProvider({
     let taskFailureMessage = '';
     try {
       const start = await backendRequest<{ taskId?: string }>({ command: 'quota_refresh_start' });
-      const taskId = start?.taskId;
+      const taskId = typeof start?.taskId === 'string' ? start.taskId.trim() : '';
       if (taskId) {
-        // Poll task completion up to 60s
-        let completed = false;
-        const deadline = Date.now() + 60_000;
-        while (Date.now() < deadline) {
-          if (!mountedRef.current) break;
-          await new Promise((r) => setTimeout(r, 450));
-          if (!mountedRef.current) break;
-          const list = await backendRequest<{ tasks?: Array<{ id: string; state: string; message?: string; error?: string }> }>({
-            command: 'task_list',
-          }).catch(() => null);
-          if (!mountedRef.current) break;
-          if (!list) continue;
-          const task = list.tasks?.find((item) => item.id === taskId);
-          if (!task || task.state !== 'running') {
-            if (task?.state === 'failed' || task?.state === 'cancelled' || task?.state === 'error') {
-              taskFailureMessage = task.error || task.message || t('assistant.quota_refresh_incomplete');
-              if (!silent) showToast(taskFailureMessage, true);
-            } else if (!silent && task?.message) {
-              showToast(task.message);
-            }
-            completed = true;
-            break;
-          }
-        }
-        if (!completed && mountedRef.current) {
-          taskFailureMessage = t('assistant.quota_refresh_timeout');
+        const outcome = await pollBackendTaskUntilDone({
+          taskId,
+          fetchTaskList: () =>
+            backendRequest<{ tasks?: BackendTaskItem[] }>({ command: 'task_list' }).catch(() => null),
+          isActive: () => mountedRef.current,
+          timeoutMs: 60_000,
+          pollIntervalMs: 450,
+          maxMissingPolls: 5,
+          messages: {
+            incomplete: t('assistant.quota_refresh_incomplete'),
+            partialFallback: t('assistant.quota_refresh_incomplete'),
+            interruptedFallback: t('assistant.quota_refresh_incomplete'),
+            missing: t('assistant.quota_refresh_incomplete'),
+            timeout: t('assistant.quota_refresh_timeout'),
+          },
+        });
+        if (outcome.status === 'succeeded') {
+          if (!silent && outcome.message) showToast(outcome.message);
+        } else if (outcome.status === 'partial' || outcome.status === 'failed' || outcome.status === 'missing' || outcome.status === 'timeout') {
+          taskFailureMessage = outcome.message;
           if (!silent) showToast(taskFailureMessage, true);
         }
       } else {
@@ -1583,6 +1627,7 @@ export function AppProvider({
             id: acc.id,
             target: 'all',
             autoRefreshToken: true,
+            ...(preflight?.preflightToken ? { preflightToken: preflight.preflightToken } : {}),
           });
           const maskedNow = Boolean(configRef.current.privacyMaskAccounts);
           const switchedMsg = switchRes?.message
@@ -1661,39 +1706,102 @@ export function AppProvider({
         setActivePageState(PAGE_INDEX_MAP[effectiveCfg.lastPage]);
       }
       await refreshAllRef.current(false, { includeProxy: windowRole === 'main', includeAppInfo: false });
+      if (mounted && windowRole === 'main') {
+        if (configRef.current.privacyMaskAccounts) {
+          void backendRequest({ command: 'privacy_mask_set', enabled: true }).catch(() => {});
+        }
+        const langSetting = normalizeLanguageSetting(configRef.current.appLanguage);
+        const expectedLocale = resolveLocale(langSetting);
+        if (langSetting === 'system') {
+          try {
+            const st = await backendRequest<{ status?: LiveStatus }>({
+              command: 'status',
+              includeTasks: false,
+              includeAccounts: false,
+            });
+            const backendLocale = (st?.status?.locale || '').trim();
+            if (mounted && backendLocale && backendLocale !== expectedLocale) {
+              const syncRes = await backendRequest<{ status?: LiveStatus }>({
+                command: 'language_set',
+                language: 'system',
+                systemLocales: getSystemLocales(),
+              });
+              if (mounted && syncRes?.status) {
+                setStatus((prev) => ({ ...prev, ...syncRes.status }));
+              }
+            }
+          } catch {
+            // Non-fatal: backend may still be starting or offline
+          }
+        }
+      }
       // dashboard_summary.usage.periods 已回填今日用量，避免冷启动冗余二次拉取；
       // 维护磁盘扫描仅在主窗口按需执行（总览/设置页需要展示可清理容量），托盘窗口跳过以防双窗并发扫盘。
+      const handlePostUpdateNotice = (notice: PostUpdateNotice | null | undefined) => {
+        if (!mounted || !notice || postUpdateHandledRef.current) return;
+        postUpdateHandledRef.current = true;
+        const loc = resolveLocale(normalizeLanguageSetting(configRef.current.appLanguage));
+        const tag = notice.version.startsWith('v') ? notice.version : `v${notice.version}`;
+        if (notice.status === 'succeeded') {
+          showToastRef.current(translate(loc, 'update.notice.succeeded', { tag }));
+        } else if (notice.status === 'locked') {
+          const msg = translate(loc, 'update.notice.locked', { tag });
+          setActivePageState('about');
+          setUpdateCheck({ status: 'failed', error: msg, checkedAt: Date.now() });
+          showToastRef.current(msg, true);
+        } else {
+          const msg = translate(loc, 'update.notice.rolled_back', { tag });
+          setActivePageState('about');
+          setUpdateCheck({ status: 'failed', error: msg, checkedAt: Date.now() });
+          showToastRef.current(msg, true);
+        }
+      };
+
       if (windowRole === 'main') {
         void fetchMaintenanceScanRef.current(7, false);
         void consumePostUpdateNotice()
-          .then((notice) => {
-            if (!mounted || !notice) return;
-            const loc = resolveLocale(normalizeLanguageSetting(configRef.current.appLanguage));
-            const tag = notice.version.startsWith('v') ? notice.version : `v${notice.version}`;
-            if (notice.status === 'succeeded') {
-              showToastRef.current(translate(loc, 'update.notice.succeeded', { tag }));
-            } else if (notice.status === 'locked') {
-              const msg = translate(loc, 'update.notice.locked', { tag });
-              setActivePageState('about');
-              setUpdateCheck({ status: 'failed', error: msg, checkedAt: Date.now() });
-              showToastRef.current(msg, true);
-            } else {
-              const msg = translate(loc, 'update.notice.rolled_back', { tag });
-              setActivePageState('about');
-              setUpdateCheck({ status: 'failed', error: msg, checkedAt: Date.now() });
-              showToastRef.current(msg, true);
-            }
-          })
+          .then(handlePostUpdateNotice)
           .catch(() => {});
       }
     })();
 
     const unlisteners: Array<Promise<() => void>> = [
+      listenEvent<PostUpdateNotice>('post-update-notice', (notice) => {
+        if (!mounted || windowRole !== 'main' || !notice || postUpdateHandledRef.current) return;
+        postUpdateHandledRef.current = true;
+        const loc = resolveLocale(normalizeLanguageSetting(configRef.current.appLanguage));
+        const tag = notice.version.startsWith('v') ? notice.version : `v${notice.version}`;
+        if (notice.status === 'succeeded') {
+          showToastRef.current(translate(loc, 'update.notice.succeeded', { tag }));
+        } else if (notice.status === 'locked') {
+          const msg = translate(loc, 'update.notice.locked', { tag });
+          setActivePageState('about');
+          setUpdateCheck({ status: 'failed', error: msg, checkedAt: Date.now() });
+          showToastRef.current(msg, true);
+        } else {
+          const msg = translate(loc, 'update.notice.rolled_back', { tag });
+          setActivePageState('about');
+          setUpdateCheck({ status: 'failed', error: msg, checkedAt: Date.now() });
+          showToastRef.current(msg, true);
+        }
+      }),
       listenEvent<UiConfig>('ui-config-changed', (nextCfg) => {
         if (!nextCfg || typeof nextCfg !== 'object' || typeof nextCfg.schema !== 'number') {
           return;
         }
         configRevisionRef.current += 1;
+        configRef.current = nextCfg;
+        setConfig(nextCfg);
+      }),
+      listenEvent<{ privacyMaskAccounts?: boolean }>('ui-privacy-mask-session', (payload) => {
+        if (!payload || typeof payload.privacyMaskAccounts !== 'boolean') {
+          return;
+        }
+        configRevisionRef.current += 1;
+        const nextCfg: UiConfig = {
+          ...configRef.current,
+          privacyMaskAccounts: payload.privacyMaskAccounts,
+        };
         configRef.current = nextCfg;
         setConfig(nextCfg);
       }),

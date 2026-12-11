@@ -1,5 +1,10 @@
 import { bt } from '../../i18n.js';
-import { redactProxyUrl, resolveEffectiveProxy, setRuntimeProxyConfig } from '../../proxy.js';
+import {
+  proxyUrlHasCredentials,
+  redactProxyUrl,
+  resolveEffectiveProxy,
+  setRuntimeProxyConfig,
+} from '../../proxy.js';
 import type { IpcHandlerContext, IpcReplyFn } from '../context.js';
 import type { WriteCommandOutcome } from './write-accounts.js';
 
@@ -28,6 +33,7 @@ export async function handleSystemWriteCommand(
         manualUrl: redactProxyUrl(resolved.manualUrl) ?? '',
         effectiveUrl: redactProxyUrl(resolved.effectiveUrl),
         source: resolved.source,
+        hasCredentials: proxyUrlHasCredentials(resolved.manualUrl),
       },
     });
     return 'replied';
@@ -39,6 +45,13 @@ export async function handleSystemWriteCommand(
     await ctx.controller.configureHud(nextHud);
     await ctx.awaitWriteChain();
     reply({ ok: true, status: ctx.controller.snapshot() });
+    return 'replied';
+  }
+
+  if (command === 'privacy_mask_set') {
+    const masked = parsed.enabled === true;
+    await ctx.controller.setPrivacyMaskAccounts(masked);
+    reply({ ok: true, privacyMaskAccounts: masked });
     return 'replied';
   }
 

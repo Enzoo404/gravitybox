@@ -551,10 +551,17 @@ export function renderUnavailableOrRemoteFallback({
     compactionsRow?.removeAttribute('hidden');
     for (const sel of ['#hud-txt-tokens .hud-tok-total','#hud-txt-tokens .hud-cache-val','#hud-txt-context','#pop-session-badge','#pop-tokens-badge','#val-cache-hit','#val-uncached-in','#val-cached-read','#val-output-tok','#val-est-cost','#val-cache-saved','#val-model-dur','#val-tool-dur','#val-ttft','#val-tps','#val-ttft-latest','#val-tps-latest','#val-turn-dur','#val-ctx-step-cache','#val-ctx-peak','#val-ctx-compactions']) setTxt(sel, '—');
   } else if (isRemoteUnbridged) {
+    const isPrivacyMasked = metrics.privacyMaskAccounts === true;
+    const rawMaskIndex = Number(metrics.remoteHostMaskIndex);
+    const hasMaskIndex = Number.isInteger(rawMaskIndex) && rawMaskIndex > 0;
     const cleanHost = typeof metrics.remoteHostLabel === 'string' ? metrics.remoteHostLabel.trim() : '';
-    const hostLabel = cleanHost
-      ? inst.t('remoteHostBadge', { host: cleanHost })
-      : inst.t('remoteHostFallback');
+    const hostLabel = isPrivacyMasked
+      ? hasMaskIndex
+        ? inst.t('remoteHostMasked', { index: rawMaskIndex })
+        : inst.t('remoteHostFallback')
+      : cleanHost
+        ? inst.t('remoteHostBadge', { host: cleanHost })
+        : inst.t('remoteHostFallback');
     const observedSec =
       isWorkingNow || (liveElapsedSec !== null && liveElapsedSec > 0)
         ? Math.max(0, Number(liveElapsedSec || 0))

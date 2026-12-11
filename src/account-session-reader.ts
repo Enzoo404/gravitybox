@@ -1,7 +1,7 @@
-import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import type { ApplicationTarget } from './application-target.js';
+import { readSafeLocalFile } from './account-backup.js';
 import {
   ANTIGRAVITY_SESSION_READ_VSCDB_KEYS,
   ANTIGRAVITY_VSCDB_KEYS,
@@ -108,10 +108,16 @@ export function shouldPreferTokenCandidate(current: TokenData, candidate: TokenD
   return candExp > curExp;
 }
 
+export interface LocalSessionIdentityConflict {
+  primaryEmail: string;
+  vscdbEmail: string;
+  vscdbToken?: TokenData;
+}
+
 export async function readLocalSessionCredentialsFromHost(
   host: LocalSessionReaderHost,
   options?: ReadLocalSessionCredentialsOptions
-): Promise<{ token: TokenData | null; email: string | null }> {
+): Promise<{ token: TokenData | null; email: string | null; conflict?: LocalSessionIdentityConflict }> {
   const defaultStateDir = defaultGravityBoxStateDir();
   const isDefaultStateDir = pathsEqual(host.stateDir, defaultStateDir);
   const defaultProfileDir = defaultAntigravityProfileDir(homedir(), process.env, process.platform, host.target.name);
@@ -146,7 +152,8 @@ export async function readLocalSessionCredentialsFromHost(
     ];
     for (const p of candidates) {
       try {
-        const raw = await readFile(p, 'utf8');
+        // S08: Route CLI credential file reads through single-handle no-follow safe reader.
+        const raw = (await readSafeLocalFile(p, 2 * 1024 * 1024, undefined, { allowFallbackWhenHelperMissing: true })).toString('utf8');
         const json = JSON.parse(raw);
         const t = json.token || json;
         if (t?.refresh_token) {
@@ -200,6 +207,7 @@ export async function readLocalSessionCredentialsFromHost(
         options?.appSupportDir ? [fallbackProfileVscdb, primaryProfileVscdb] : [primaryProfileVscdb]
       ));
 
+  let conflict: LocalSessionIdentityConflict | undefined;
   for (const vscdbPath of candidateVscdbPaths) {
     const stateRows = await readAntigravityStateDb(vscdbPath, [...ANTIGRAVITY_SESSION_READ_VSCDB_KEYS]);
     if (stateRows.size === 0) continue;
@@ -250,6 +258,13 @@ export async function readLocalSessionCredentialsFromHost(
         ) {
           extractedToken = vscdbToken;
           extractedEmail = candidateEmail;
+        } else if (emailsConflict && (!expectedLower || currentEmail!.trim().toLowerCase() !== expectedLower)) {
+          // S05: Surface keychain vs state.vscdb identity divergence instead of silently keeping stale credentials.
+          conflict = {
+            primaryEmail: currentEmail!.trim(),
+            vscdbEmail: candidateEmail!.trim(),
+            vscdbToken,
+          };
         } else if (!emailsConflict && (sameRefresh || sameEmail)) {
           const nowSec = Math.floor(Date.now() / 1000);
           const preferVscdb = shouldPreferTokenCandidate(extractedToken, vscdbToken, nowSec);
@@ -269,7 +284,12 @@ export async function readLocalSessionCredentialsFromHost(
           !vscdbEmail ||
           !currentEmail ||
           vscdbEmail.trim().toLowerCase() === currentEmail.trim().toLowerCase();
-        if (vscdbMatchesUser && !extractedToken.project_id && entProjectId) {
+        if (!vscdbMatchesUser && (!expectedLower || currentEmail!.trim().toLowerCase() !== expectedLower)) {
+          conflict = {
+            primaryEmail: currentEmail!.trim(),
+            vscdbEmail: vscdbEmail!.trim(),
+          };
+        } else if (vscdbMatchesUser && !extractedToken.project_id && entProjectId) {
           extractedToken.project_id = entProjectId;
         }
       }
@@ -277,5 +297,5 @@ export async function readLocalSessionCredentialsFromHost(
     break;
   }
 
-  return { token: extractedToken, email: extractedEmail };
+  return { token: extractedToken, email: extractedEmail, ...(conflict ? { conflict } : {}) };
 }

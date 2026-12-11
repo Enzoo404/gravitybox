@@ -57,9 +57,8 @@ export function parseProtobufDurationSeconds(buf: Buffer | Uint8Array | null | u
     return undefined;
   }
   const total = seconds + nanos / 1e9;
-  if (!Number.isFinite(total) || total < 0 || total > MAX_DURATION_SECONDS) return undefined;
-  const rounded = Math.round(total * 1e6) / 1e6;
-  return rounded > 0 ? rounded : undefined;
+  if (!Number.isFinite(total) || total <= 0 || total > MAX_DURATION_SECONDS) return undefined;
+  return total;
 }
 
 export interface DiscoveredDbStat {

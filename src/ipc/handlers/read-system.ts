@@ -7,7 +7,7 @@ import {
   mergeLiveQuotaWithSaved,
   normalizeSubscriptionTier,
 } from '../../ipc-projections.js';
-import { redactProxyUrl, resolveEffectiveProxy } from '../../proxy.js';
+import { proxyUrlHasCredentials, redactProxyUrl, resolveEffectiveProxy } from '../../proxy.js';
 import { checkLatestGitHubRelease } from '../../release-update-checker.js';
 import { defaultReleaseUpdateDownloader } from '../../release-update-downloader.js';
 import type { AvailableEnvironmentUsageOption } from '../../usage-types.js';
@@ -334,6 +334,7 @@ export async function handleSystemReadCommand(
         manualUrl: redactProxyUrl(resolved.manualUrl) ?? '',
         effectiveUrl: redactProxyUrl(resolved.effectiveUrl),
         source: resolved.source,
+        hasCredentials: proxyUrlHasCredentials(resolved.manualUrl),
       },
     });
     return true;

@@ -237,6 +237,7 @@ export interface SanitizedRemoteManifest {
   latestVerifiedAt: string;
   totalVersions: number;
   remoteOnlyBundles: Record<string, string>;
+  dictionaryBaseSha256?: string;
 }
 
 class ManifestOlderThanBuiltinError extends Error {
@@ -265,6 +266,13 @@ export function sanitizeRemoteManifest(
   if (doc.schema !== 1 || !doc.versions || typeof doc.versions !== 'object' || Array.isArray(doc.versions)) {
     throw new Error(bt('dictionary_feed.err.manifest_invalid'));
   }
+  let dictionaryBaseSha256: string | undefined;
+  if (Object.hasOwn(doc, 'dictionaryBaseSha256') && doc.dictionaryBaseSha256 !== undefined) {
+    if (typeof doc.dictionaryBaseSha256 !== 'string' || !SHA256_HEX_RE.test(doc.dictionaryBaseSha256)) {
+      throw new Error(bt('dictionary_feed.err.manifest_invalid'));
+    }
+    dictionaryBaseSha256 = doc.dictionaryBaseSha256;
+  }
   const remoteOnlyBundles: Record<string, string> = Object.create(null);
   let latestVersion = '';
   let latestVerifiedMs = 0;
@@ -275,21 +283,32 @@ export function sanitizeRemoteManifest(
   for (const [ver, meta] of Object.entries(doc.versions as Record<string, unknown>)) {
     if (totalVersions >= MAX_MANIFEST_VERSIONS) break;
     if (!VERSION_KEY_RE.test(ver) || !meta || typeof meta !== 'object' || Array.isArray(meta)) continue;
-    const sha = (meta as Record<string, unknown>).bundleSha256;
+    const metaObj = meta as Record<string, unknown>;
+    const sha = metaObj.bundleSha256;
     if (typeof sha !== 'string' || !SHA256_HEX_RE.test(sha)) continue;
+    const isBuiltinVersion = SUPPORTED_BUNDLES.has(ver);
+    const verifiedAtRaw = metaObj.byteVerifiedAt;
+    const parsedVerifiedMs =
+      typeof verifiedAtRaw === 'string' && verifiedAtRaw.trim() ? Date.parse(verifiedAtRaw) : Number.NaN;
+    const hasExplicitByteExtraction =
+      metaObj.trust === 'explicit-byte-extraction' &&
+      metaObj.byteVerifiedThisRun !== false &&
+      Number.isFinite(parsedVerifiedMs);
+
+    if (!isBuiltinVersion && !hasExplicitByteExtraction) {
+      // 非内置版本必须提供明确字节提取证据与验收时间，禁止未验收快照提升指纹或提前宣告覆盖
+      continue;
+    }
+
     totalVersions += 1;
     if (!latestVersion || compareSemverString(ver, latestVersion) > 0) {
       latestVersion = ver;
     }
-    const verifiedAtRaw = (meta as Record<string, unknown>).byteVerifiedAt;
-    if (typeof verifiedAtRaw === 'string' && verifiedAtRaw.trim()) {
-      const ms = Date.parse(verifiedAtRaw);
-      if (Number.isFinite(ms) && ms > latestVerifiedMs) {
-        latestVerifiedMs = ms;
-        latestVerifiedAt = new Date(ms).toISOString();
-      }
+    if (Number.isFinite(parsedVerifiedMs) && parsedVerifiedMs > latestVerifiedMs) {
+      latestVerifiedMs = parsedVerifiedMs;
+      latestVerifiedAt = new Date(parsedVerifiedMs).toISOString();
     }
-    if (!SUPPORTED_BUNDLES.has(ver) && remoteCount < MAX_REMOTE_BUNDLES) {
+    if (!isBuiltinVersion && remoteCount < MAX_REMOTE_BUNDLES) {
       remoteOnlyBundles[ver] = sha;
       remoteCount += 1;
     }
@@ -307,6 +326,7 @@ export function sanitizeRemoteManifest(
     latestVerifiedAt,
     totalVersions,
     remoteOnlyBundles,
+    ...(dictionaryBaseSha256 ? { dictionaryBaseSha256 } : {}),
   };
 }
 
@@ -368,6 +388,7 @@ interface RemoteDictionaryCacheDoc {
   manifestLatestVersion: string;
   manifestLatestVerifiedAt?: string;
   manifestSha256: string;
+  manifestDictionaryBaseSha256?: string;
   baseSha256: string;
   cachedForBuiltinSha256: string;
   cachedForBuiltinVersion: string;
@@ -608,6 +629,9 @@ export class DictionaryFeedManager {
           ? { manifestLatestVerifiedAt: parsed.manifestLatestVerifiedAt }
           : {}),
         manifestSha256: typeof parsed.manifestSha256 === 'string' ? parsed.manifestSha256 : '',
+        ...(typeof parsed.manifestDictionaryBaseSha256 === 'string' && SHA256_HEX_RE.test(parsed.manifestDictionaryBaseSha256)
+          ? { manifestDictionaryBaseSha256: parsed.manifestDictionaryBaseSha256 }
+          : {}),
         baseSha256,
         cachedForBuiltinSha256: typeof parsed.cachedForBuiltinSha256 === 'string' ? parsed.cachedForBuiltinSha256 : '',
         cachedForBuiltinVersion: typeof parsed.cachedForBuiltinVersion === 'string' ? parsed.cachedForBuiltinVersion : '',
@@ -795,9 +819,10 @@ export class DictionaryFeedManager {
   }
 
   async setAutoSyncEnabled(enabled: boolean): Promise<void> {
-    this.autoSyncEnabled = enabled === true;
+    const nextEnabled = enabled === true;
     await this.ensureFeedDir();
-    await atomicJson(this.prefsPath, { enabled: this.autoSyncEnabled });
+    await atomicJson(this.prefsPath, { enabled: nextEnabled });
+    this.autoSyncEnabled = nextEnabled;
   }
 
   isAutoSyncDue(now = Date.now()): boolean {
@@ -912,7 +937,14 @@ export class DictionaryFeedManager {
           }),
         ]);
 
-        if (manifestFetch.notModified && baseFetch.notModified && hasManifestBaseline && hasBaseBaseline) {
+        if (
+          manifestFetch.notModified &&
+          baseFetch.notModified &&
+          manifestEtag !== null &&
+          baseEtag !== null &&
+          hasManifestBaseline &&
+          hasBaseBaseline
+        ) {
           const finalizeNotModified = async (): Promise<DictionarySyncCheckResult> => {
             this.lastSyncAt = now;
             this.lastCheckAt = now;
@@ -946,12 +978,15 @@ export class DictionaryFeedManager {
 
         let manifestMeta: SanitizedRemoteManifest;
         let manifestSha256: string;
-        if (manifestFetch.notModified && hasManifestBaseline) {
+        if (manifestFetch.notModified && manifestEtag !== null && hasManifestBaseline) {
           manifestMeta = {
             latestVersion: existingCache?.manifestLatestVersion ?? this.lastSyncedManifestVersion ?? baseline.latestVersion,
             latestVerifiedAt: existingCache?.manifestLatestVerifiedAt ?? '',
             totalVersions: 1,
             remoteOnlyBundles: existingCache?.bundles ?? this.lastSyncedBundles,
+            ...(existingCache?.manifestDictionaryBaseSha256
+              ? { dictionaryBaseSha256: existingCache.manifestDictionaryBaseSha256 }
+              : {}),
           };
           manifestSha256 = existingCache?.manifestSha256 ?? this.lastSyncedManifestSha256;
         } else {
@@ -978,7 +1013,7 @@ export class DictionaryFeedManager {
         let entries: Record<string, string>;
         let entryCount: number;
         let baseSha256: string;
-        if (baseFetch.notModified && hasBaseBaseline) {
+        if (baseFetch.notModified && baseEtag !== null && hasBaseBaseline) {
           const fallbackEntries = existingCache?.entries ?? baseline.entries;
           const sanitized = sanitizeRemoteDictionaryEntries(fallbackEntries, baseline.entryCount);
           entries = sanitized.entries;
@@ -996,6 +1031,12 @@ export class DictionaryFeedManager {
         }
 
         const remoteBundleCount = Object.keys(manifestMeta.remoteOnlyBundles).length;
+        if (manifestMeta.dictionaryBaseSha256 && manifestMeta.dictionaryBaseSha256 !== baseSha256) {
+          throw new Error(bt('dictionary_feed.err.manifest_invalid'));
+        }
+        if (remoteBundleCount > 0 && !manifestMeta.dictionaryBaseSha256) {
+          throw new Error(bt('dictionary_feed.err.manifest_invalid'));
+        }
         const matchesBuiltinExactly =
           Boolean(baseline.sha256 && baseSha256 === baseline.sha256) && remoteBundleCount === 0;
 
@@ -1055,6 +1096,9 @@ export class DictionaryFeedManager {
                 manifestLatestVersion: manifestMeta.latestVersion,
                 ...(manifestMeta.latestVerifiedAt ? { manifestLatestVerifiedAt: manifestMeta.latestVerifiedAt } : {}),
                 manifestSha256,
+                ...(manifestMeta.dictionaryBaseSha256
+                  ? { manifestDictionaryBaseSha256: manifestMeta.dictionaryBaseSha256 }
+                  : {}),
                 baseSha256,
                 cachedForBuiltinSha256: baseline.sha256,
                 cachedForBuiltinVersion: baseline.latestVersion,

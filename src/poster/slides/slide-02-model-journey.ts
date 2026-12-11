@@ -19,7 +19,7 @@ import {
   formatCompactTokens,
   formatShortMonthLabel,
   resolveAnnualSpanTone,
-  sanitizePosterPublicLabel,
+  sanitizePosterPublicModelLabel,
   truncateVisual,
 } from '../text-layout.js';
 import { renderGlassRect, renderModelGlyph } from '../primitives.js';
@@ -123,7 +123,7 @@ export function renderSlide02ModelJourney(annual: AnnualReport, ctx: AnnualSlide
 
   const rawTopModels = Array.isArray(sData.top_models) ? (sData.top_models as TopModelEntry[]) : [];
   const topModels = rawTopModels.map(m => ({
-    name: sanitizePosterPublicLabel(m.display_name || m.model, 'Custom Model'),
+    name: sanitizePosterPublicModelLabel(m.display_name || m.model, 'Custom Model'),
     share: Number.isFinite(m.share_pct) ? m.share_pct : 0,
     tokens: Number.isFinite(m.tokens) ? m.tokens : 0,
     requests: Number.isFinite(m.requests) ? m.requests : 0,
@@ -138,7 +138,7 @@ export function renderSlide02ModelJourney(annual: AnnualReport, ctx: AnnualSlide
     : annual.monthly_top_models.slice(-12);
   const months = rawMonths.slice(-12).map(m => ({
     month: m.month,
-    name: sanitizePosterPublicLabel(m.display_name || m.model, 'Custom Model'),
+    name: sanitizePosterPublicModelLabel(m.display_name || m.model, 'Custom Model'),
     tokens: Math.max(0, Number(m.month_tokens ?? m.tokens ?? 0)),
     share: Number(m.share_pct ?? 0),
   }));
@@ -484,7 +484,7 @@ export function renderSlide02ModelJourney(annual: AnnualReport, ctx: AnnualSlide
   if (trans && transIdx >= 0 && barCoords[transIdx]) {
     const tc = barCoords[transIdx]!;
     const transM = formatHumanMonth(trans.month, annual.locale, incYear);
-    const toRaw = sanitizePosterPublicLabel(trans.to_display_name || trans.to_model, top1.name);
+    const toRaw = sanitizePosterPublicModelLabel(trans.to_display_name || trans.to_model, top1.name);
     const isPeakCollision = tc.month === peakM.month;
     const anchorX = tc.bx + barW / 2;
     const preferLeft = anchorX > chartX + chartW * 0.42;
@@ -593,7 +593,7 @@ export function renderSlide02ModelJourney(annual: AnnualReport, ctx: AnnualSlide
   let storyTxt: string;
   if (trans && !isTruncatedTo12) {
     const transM = formatHumanMonth(trans.month, annual.locale, incYear);
-    const toName = truncateVisual(sanitizePosterPublicLabel(trans.to_display_name || trans.to_model, top1.name), 28);
+    const toName = truncateVisual(sanitizePosterPublicModelLabel(trans.to_display_name || trans.to_model, top1.name), 28);
     storyTxt = isEn
       ? `Shifted to ${toName} in ${transM}, peaking at ${formatCompactTokens(peakM.tokens)} in ${peakMonthHuman}.`
       : `${transM}主力切换至 ${toName}，并在 ${peakMonthHuman}冲上峰值 ${formatCompactTokens(peakM.tokens)}。`;

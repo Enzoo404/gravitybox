@@ -1,7 +1,9 @@
 import {
   USAGE_EVENTS_CSV_BOM,
   USAGE_EVENTS_CSV_HEADER,
+  createUsageExportRedactionState,
   formatUsageEventsCsvChunk,
+  inferCycleWindow,
   redactUsageExport,
 } from './csv';
 import type { UsageEventsReply, UsagePeriodKey } from './types';
@@ -24,6 +26,7 @@ export interface UsageEventsExportOptions {
     endDate: string;
     startSec?: number;
     endExclusiveSec?: number;
+    cycleWindow?: '5h' | 'weekly';
   } | null;
   environmentId: string;
   accountId: string;
@@ -63,6 +66,7 @@ export async function exportUsageEventsStream(
   let nextCursor: string | null = null;
   let writtenCount = 0;
   let headerWritten = false;
+  const redactionState = opts.maskAccountText ? createUsageExportRedactionState() : undefined;
 
   const checkCancelled = () => {
     if (opts.signal?.aborted) {
@@ -172,10 +176,38 @@ export async function exportUsageEventsStream(
         if (opts.format === 'csv') {
           await opts.stream.write(sessionId, `${USAGE_EVENTS_CSV_BOM}${USAGE_EVENTS_CSV_HEADER}\r\n`);
         } else {
+          const exactStartSec =
+            opts.period === 'custom' &&
+            typeof opts.customRange?.startSec === 'number' &&
+            Number.isFinite(opts.customRange.startSec)
+              ? opts.customRange.startSec
+              : undefined;
+          const exactEndExclusiveSec =
+            opts.period === 'custom' &&
+            typeof opts.customRange?.endExclusiveSec === 'number' &&
+            Number.isFinite(opts.customRange.endExclusiveSec)
+              ? opts.customRange.endExclusiveSec
+              : undefined;
+          const hasExactRange =
+            exactStartSec !== undefined &&
+            exactEndExclusiveSec !== undefined &&
+            exactEndExclusiveSec > exactStartSec;
+          const cycleWindow = hasExactRange
+            ? (opts.customRange?.cycleWindow ?? inferCycleWindow(exactStartSec, exactEndExclusiveSec))
+            : undefined;
           const meta: Record<string, unknown> = {
             period: opts.period,
             ...(opts.period === 'custom' && opts.customRange
               ? { startDate: opts.customRange.startDate, endDate: opts.customRange.endDate }
+              : {}),
+            ...(hasExactRange
+              ? {
+                  startSec: exactStartSec,
+                  endExclusiveSec: exactEndExclusiveSec,
+                  startUtc: new Date(exactStartSec! * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+                  endExclusiveUtc: new Date(exactEndExclusiveSec! * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+                  ...(cycleWindow ? { cycleWindow } : {}),
+                }
               : {}),
             environmentId: opts.environmentId,
             accountId: opts.accountId,
@@ -183,7 +215,8 @@ export async function exportUsageEventsStream(
             scope: exportScope,
             total: lockedTotal!,
           };
-          const metaEntries = Object.entries(redactUsageExport(meta, opts.maskAccountText))
+          const metaEntries = Object.entries(redactUsageExport(meta, opts.maskAccountText, redactionState))
+            .filter(([, v]) => v !== undefined)
             .map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)}`)
             .join(',\n');
           await opts.stream.write(sessionId, `{\n${metaEntries},\n  "rows": [\n`);
@@ -198,13 +231,21 @@ export async function exportUsageEventsStream(
             environmentId: opts.environmentId,
             accountId: opts.accountId,
             maskAccountText: opts.maskAccountText,
+            redactionState,
+            ...(opts.period === 'custom' && opts.customRange
+              ? {
+                  startSec: opts.customRange.startSec,
+                  endExclusiveSec: opts.customRange.endExclusiveSec,
+                  cycleWindow: opts.customRange.cycleWindow,
+                }
+              : {}),
           });
           await opts.stream.write(sessionId, csvChunk);
         } else {
           const parts: string[] = [];
           for (let i = 0; i < batch.length; i += 1) {
             const prefix = writtenCount + i > 0 ? ',\n    ' : '    ';
-            parts.push(`${prefix}${JSON.stringify(redactUsageExport(batch[i], opts.maskAccountText))}`);
+            parts.push(`${prefix}${JSON.stringify(redactUsageExport(batch[i], opts.maskAccountText, redactionState))}`);
           }
           await opts.stream.write(sessionId, parts.join(''));
         }

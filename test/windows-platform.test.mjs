@@ -329,7 +329,10 @@ test('platform/ipc: Windows 随机管道名、ipc-session.json 防抢注、timin
 });
 
 test('main.ts IPC: Windows 随机 Named Pipe 强制校验 authToken、CLI 自动鉴权与退出清理', async (t) => {
-  if (process.platform !== 'win32') return;
+  if (process.platform !== 'win32') {
+    t.skip('仅在 Windows 平台执行 Named Pipe 原生集成测试');
+    return;
+  }
   const stateDir = await mkdtemp(join(tmpdir(), 'gb-win-main-ipc-'));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
 
@@ -896,9 +899,15 @@ test('release-integrity: macOS/core sourceDigest 严格排除 windows/，windows
 });
 
 test('win32-helper: verifyPipeServer 原生 SID/PID 鉴权与 resolveClientIpcTarget 自动防抢注', async (t) => {
-  if (process.platform !== 'win32') return;
+  if (process.platform !== 'win32') {
+    t.skip('仅在 Windows 平台执行 win32-helper 原生鉴权测试');
+    return;
+  }
   const helperPath = resolveWin32HelperPath();
   if (!helperPath) {
+    if (process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true') {
+      assert.fail('Windows CI 门禁要求必须构建 gravitybox-win-helper.exe，禁止跳过原生 SID/PID 鉴权测试');
+    }
     t.skip('gravitybox-win-helper.exe 尚未构建');
     return;
   }
@@ -995,9 +1004,15 @@ test('win32-helper: verifyPipeServer 原生 SID/PID 鉴权与 resolveClientIpcTa
 });
 
 test('win32-helper: appGracefulClose 默认零 TerminateProcess 返回 background_resident，显式 confirmBackgroundExit 才终止隔离无窗口进程', async (t) => {
-  if (process.platform !== 'win32') return;
+  if (process.platform !== 'win32') {
+    t.skip('仅在 Windows 平台执行 win32-helper 进程关闭测试');
+    return;
+  }
   const helperPath = resolveWin32HelperPath();
   if (!helperPath) {
+    if (process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true') {
+      assert.fail('Windows CI 门禁要求必须构建 gravitybox-win-helper.exe，禁止跳过原生关闭行为测试');
+    }
     t.skip('gravitybox-win-helper.exe 尚未构建');
     return;
   }
@@ -1575,6 +1590,7 @@ test('smoke-test-win-package: 便携包布局、build-info 校验、Helper 解�
   const validInfo = {
     version: '1.3.0',
     platform: 'win32',
+    arch: 'x64',
     verified: true,
     sourceDigest: digestA,
     windowsSourceDigest: digestB,
@@ -1813,13 +1829,13 @@ test('Windows 便捷安装脚本与 Scoop manifest 契约及 macOS sourceDigest 
 test('10-01: NSIS 升级脚本保留残留备份、严格核验三处回滚错误并搬运顶层许可文件', async () => {
   const nsiText = await readFile(new URL('../tools/gravitybox-win.nsi', import.meta.url), 'utf8');
 
-  // 1. 安装入口段（SecCore 到展开 stage 前）只清理 .gb-upgrade-stage，严禁无条件删除 .gb-upgrade-backup
+  // 1. 安装入口段（SecCore 到展开 stage 前）只清理当次 PID 暂存目录 $GB_STAGE_DIR，严禁无条件删除 .gb-upgrade-backup
   const entrySlice = nsiText.match(/Section "\$\(SEC_CoreTitle\)" SecCore([\s\S]*?)File \/r "\$\{STAGE_DIR\}\\\*"/)?.[1] ?? '';
   assert.ok(entrySlice.length > 0, '必须匹配到 SecCore 安装入口段');
   assert.equal(
-    entrySlice.includes('RMDir /r "$INSTDIR\\.gb-upgrade-stage"'),
+    entrySlice.includes('RMDir /r "$GB_STAGE_DIR"'),
     true,
-    '入口段必须清理临时 .gb-upgrade-stage 目录',
+    '入口段必须清理当次 PID 临时 $GB_STAGE_DIR 目录',
   );
   assert.equal(
     entrySlice.includes('RMDir /r "$INSTDIR\\.gb-upgrade-backup"'),
@@ -1845,7 +1861,7 @@ test('10-01: NSIS 升级脚本保留残留备份、严格核验三处回滚错�
   // 3. 三处回滚分支均须检查 ClearErrors + ${If} ${Errors}，仅 0 错误且旧主程序就位时删除备份，失败路径保留备份并写 recovery-required
   const rollbackBlocks = [
     nsiText.match(/; Rollback branch 1:[\s\S]*?StrCpy \$R2 "1"/)?.[0] ?? '',
-    nsiText.match(/; Rollback branch 2:[\s\S]*?Rename "\$INSTDIR\\\.gb-upgrade-stage\\\$\{APP_EXE\}"/)?.[0] ?? '',
+    nsiText.match(/; Rollback branch 2:[\s\S]*?Rename "\$GB_STAGE_DIR\\\$\{APP_EXE\}"/)?.[0] ?? '',
     nsiText.match(/; Rollback branch 3:[\s\S]*?; Move top-level license files/)?.[0] ?? '',
   ];
   rollbackBlocks.forEach((block, idx) => {
@@ -1878,21 +1894,22 @@ test('10-01: NSIS 升级脚本保留残留备份、严格核验三处回滚错�
   assert.ok(commitSlice.length > 0, '缺少新版提交后顶层许可文件搬运段');
   assert.match(
     commitSlice,
-    /\$\{If\} \$\{FileExists\} "\$INSTDIR\\\.gb-upgrade-stage\\LICENSE"[\s\S]*?Delete "\$INSTDIR\\LICENSE"[\s\S]*?Rename "\$INSTDIR\\\.gb-upgrade-stage\\LICENSE" "\$INSTDIR\\LICENSE"/,
+    /\$\{If\} \$\{FileExists\} "\$GB_STAGE_DIR\\LICENSE"[\s\S]*?Delete "\$INSTDIR\\LICENSE"[\s\S]*?Rename "\$GB_STAGE_DIR\\LICENSE" "\$INSTDIR\\LICENSE"/,
     '新版提交段必须覆盖搬运 LICENSE',
   );
   assert.match(
     commitSlice,
-    /\$\{If\} \$\{FileExists\} "\$INSTDIR\\\.gb-upgrade-stage\\THIRD_PARTY_NOTICES\.md"[\s\S]*?Delete "\$INSTDIR\\THIRD_PARTY_NOTICES\.md"[\s\S]*?Rename "\$INSTDIR\\\.gb-upgrade-stage\\THIRD_PARTY_NOTICES\.md" "\$INSTDIR\\THIRD_PARTY_NOTICES\.md"/,
+    /\$\{If\} \$\{FileExists\} "\$GB_STAGE_DIR\\THIRD_PARTY_NOTICES\.md"[\s\S]*?Delete "\$INSTDIR\\THIRD_PARTY_NOTICES\.md"[\s\S]*?Rename "\$GB_STAGE_DIR\\THIRD_PARTY_NOTICES\.md" "\$INSTDIR\\THIRD_PARTY_NOTICES\.md"/,
     '新版提交段必须覆盖搬运 THIRD_PARTY_NOTICES.md',
   );
-  const licenseIdx = commitSlice.indexOf('Rename "$INSTDIR\\.gb-upgrade-stage\\LICENSE"');
-  const noticesIdx = commitSlice.indexOf('Rename "$INSTDIR\\.gb-upgrade-stage\\THIRD_PARTY_NOTICES.md"');
-  const stageCleanIdx = commitSlice.indexOf('RMDir /r "$INSTDIR\\.gb-upgrade-stage"');
-  const backupCleanIdx = commitSlice.indexOf('RMDir /r "$INSTDIR\\.gb-upgrade-backup"');
+  const licenseIdx = commitSlice.indexOf('Rename "$GB_STAGE_DIR\\LICENSE"');
+  const noticesIdx = commitSlice.indexOf('Rename "$GB_STAGE_DIR\\THIRD_PARTY_NOTICES.md"');
+  const stageCleanIdx = commitSlice.indexOf('RMDir /r "$GB_STAGE_DIR"');
+  const afterUninstallerSlice = nsiText.slice(nsiText.indexOf('WriteUninstaller "$INSTDIR\\Uninstall.exe"'));
+  const backupDeferredIdx = afterUninstallerSlice.indexOf('pending-commit.json');
   assert.ok(
-    licenseIdx > 0 && noticesIdx > licenseIdx && stageCleanIdx > noticesIdx && backupCleanIdx > stageCleanIdx,
-    '顶层许可文件必须在清理 .gb-upgrade-stage 与 .gb-upgrade-backup 之前搬运完成',
+    licenseIdx > 0 && noticesIdx > licenseIdx && stageCleanIdx > noticesIdx && backupDeferredIdx > 0,
+    '顶层许可文件必须在清理 $GB_STAGE_DIR 之前搬运完成，且静默更新备份清理延后到新版本启动握手后执行',
   );
 });
 

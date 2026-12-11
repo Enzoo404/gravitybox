@@ -47,6 +47,7 @@ import {
 } from '../lib/format';
 import { parseQuotaContract } from '../lib/quota';
 import {
+  displaySshHostLabel,
   normalizeSshEnvironment,
   sshStateI18nKey,
   sshStateSortOrder,
@@ -525,14 +526,15 @@ export function UsagePage() {
 
   const normalizedSshHosts = useMemo(() => {
     const fallback = t('ssh.remote_fallback');
+    const masked = Boolean(config.privacyMaskAccounts);
     const seen = new Map<string, ReturnType<typeof normalizeSshEnvironment>>();
     for (const env of sshEnvironments) {
-      const norm = normalizeSshEnvironment(env, fallback);
+      const norm = normalizeSshEnvironment(env, fallback, { masked, locale });
       if (norm.id) seen.set(norm.id, norm);
     }
     const baseReport = period === 'custom' ? scopedReport : usageByPeriod[period];
     for (const av of baseReport?.availableEnvironments ?? baseReport?.available_environments ?? []) {
-      const norm = normalizeSshEnvironment(av, fallback);
+      const norm = normalizeSshEnvironment(av, fallback, { masked, locale });
       if (norm.id && norm.id !== 'local' && norm.id !== 'all' && !seen.has(norm.id)) {
         seen.set(norm.id, norm);
       }
@@ -540,7 +542,7 @@ export function UsagePage() {
     return Array.from(seen.values()).sort(
       (a, b) => sshStateSortOrder(b.state) - sshStateSortOrder(a.state) || a.hostLabel.localeCompare(b.hostLabel),
     );
-  }, [period, scopedReport, sshEnvironments, t, usageByPeriod]);
+  }, [config.privacyMaskAccounts, locale, period, scopedReport, sshEnvironments, t, usageByPeriod]);
 
   // VC-P1-23: Clear stale scopedReport immediately on scope switch and require scopedQueryKey === currentQueryKey
   useEffect(() => {
@@ -989,6 +991,18 @@ export function UsagePage() {
       ? createUsageExportMask([...availableAccountOptions, ...accounts, ...sshEnvironments], accountId)
       : undefined;
     try {
+      const exactCycle =
+        period === 'custom' &&
+        activeQuotaCycle &&
+        typeof activeQuotaCycle.startSec === 'number' &&
+        typeof activeQuotaCycle.endExclusiveSec === 'number' &&
+        activeQuotaCycle.endExclusiveSec > activeQuotaCycle.startSec
+          ? {
+              startSec: activeQuotaCycle.startSec,
+              endExclusiveSec: activeQuotaCycle.endExclusiveSec,
+              cycleWindow: activeQuotaCycle.window,
+            }
+          : null;
       if (format === 'csv') {
         const defaultName = t('usage.models.export_csv_filename', { period: periodSlug });
         const path = await pickSaveCsvPath(t('usage.title'), defaultName);
@@ -998,6 +1012,7 @@ export function UsagePage() {
           period,
           startDate: period === 'custom' ? customStartDate : '',
           endDate: period === 'custom' ? customEndDate : '',
+          ...(exactCycle ?? {}),
           environmentId,
           accountId,
           effortSplit: showEffortSplit,
@@ -1008,10 +1023,20 @@ export function UsagePage() {
         const defaultName = t('usage.models.export_filename', { period: periodSlug });
         const path = await pickSaveJsonPath(t('usage.title'), defaultName);
         if (!path) return;
-        const payload =
+        let payload: Record<string, unknown> =
           period === 'custom' && !report.customRange && !report.custom_range
             ? { ...report, customRange: { startDate: customStartDate, endDate: customEndDate } }
-            : report;
+            : { ...report };
+        if (exactCycle) {
+          payload = {
+            ...payload,
+            startSec: exactCycle.startSec,
+            endExclusiveSec: exactCycle.endExclusiveSec,
+            startUtc: new Date(exactCycle.startSec * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+            endExclusiveUtc: new Date(exactCycle.endExclusiveSec * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+            cycleWindow: exactCycle.cycleWindow,
+          };
+        }
         await saveJsonFile(path, redactUsageExport(payload, exportMask));
       }
       showToast(t('usage_log.export.done'));
@@ -1187,7 +1212,14 @@ export function UsagePage() {
           ? t('ssh.scope.all', undefined, '全部')
           : environmentId === 'local'
           ? t('ssh.scope.local', undefined, '本机')
-          : selectedSshHost?.hostLabel ?? environmentId.replace(/^(ssh|host):/i, '');
+          : selectedSshHost?.hostLabel ??
+            displaySshHostLabel(
+              environmentId,
+              environmentId,
+              Boolean(config.privacyMaskAccounts),
+              locale,
+              t('ssh.remote_fallback'),
+            );
       const envShort = scopeEnvironmentShortLabel(rawEnvLabel);
       return {
         label: accountShort ? `${envShort} · ${accountShort}` : envShort,

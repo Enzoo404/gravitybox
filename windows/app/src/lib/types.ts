@@ -20,6 +20,7 @@ export interface ProxyInfo {
   manualUrl: string;
   effectiveUrl: string | null;
   source: EffectiveProxySource;
+  hasCredentials?: boolean;
   runningState?: 'not_running' | 'matched' | 'missing' | 'mismatch' | 'overridden' | 'unknown' | string;
   runningActualUrl?: string | null;
 }
@@ -62,6 +63,7 @@ export interface ReleaseUpdateDownloadStatus {
   percent: number | null;
   silent: boolean;
   cached: boolean;
+  expectedSha256?: string | null;
   error: string | null;
   errorCode: string | null;
 }
@@ -108,6 +110,8 @@ export interface SwitchPreflightReply {
   hasRunningTask?: boolean;
   safe?: boolean;
   taskReason?: string;
+  preflightToken?: string;
+  targetRevision?: string;
   error?: string;
 }
 
@@ -1070,6 +1074,7 @@ export interface InsightsMetaPayload {
 export interface InsightsReportPayload {
   schema_version?: number;
   snapshot_id?: string;
+  data_availability?: 'complete' | 'historical_only' | 'unavailable';
   meta?: InsightsMetaPayload;
   filters?: {
     selected_account_id?: string;
@@ -1118,6 +1123,7 @@ export interface AnnualReportPayload {
   is_rolling_365?: boolean;
   is_all_time?: boolean;
   has_data?: boolean;
+  data_availability?: 'complete' | 'historical_only' | 'unavailable';
   available_years?: number[];
   coverage?: {
     start_date?: string | null;
@@ -1231,4 +1237,5 @@ export interface PosterSvgReply {
   pages?: Array<string | PosterSvgPage>;
   suggestedFilename?: string;
   error?: string;
+  errorCode?: string;
 }

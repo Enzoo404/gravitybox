@@ -14,6 +14,7 @@ import {
 } from './platform/index.js';
 import { collectConflictingEmailsFromEvents, formatLocalDate, isCompatibleLegacyEventMatch, isUnpricedZeroSentinel, matchesUsageAccountFilter, type LedgerSnapshot } from './usage-aggregate.js';
 import { UsageLedger, type LedgerEvent } from './usage-ledger.js';
+import { areSameKeyEventsCompatible, resolveConflictScopedEventKey } from './remote-observation-store.js';
 import { extractThinkingEffort, normalizeThinkingEffort } from './model-identity.js';
 import { formatCustomRangeCacheKey } from './usage-speed.js';
 import {
@@ -317,6 +318,7 @@ export class UsageStatsManager {
   private pricingRevisionSeq = 0;
   private unchangedHealChecked = false;
   private onPricingUpdatedHook?: (info: { version?: string; healedCount?: number }) => void;
+  private onAutoPricingSyncDueHook?: () => void;
   private activeOfficialModels: string[] | null = null;
   private activeUnpricedOfficialModels: string[] | null = null;
 
@@ -1803,6 +1805,27 @@ export class UsageStatsManager {
           if (!key) continue;
           let targetKey = key;
           let prev = this.usageLedgerEvents.get(key);
+          if (
+            prev &&
+            prev.environment_id &&
+            ev.environment_id &&
+            prev.environment_id !== ev.environment_id &&
+            !areSameKeyEventsCompatible(prev, ev)
+          ) {
+            const hasRemoteExecKeyCollision = Boolean(prev.execution || ev.execution);
+            const isStaleSameSourceReplay = Boolean(
+              prev.source_id &&
+              ev.source_id &&
+              prev.source_id === ev.source_id &&
+              (ev.source_observed_at ?? 0) > 0 &&
+              (prev.source_observed_at ?? 0) > 0 &&
+              (ev.source_observed_at ?? 0) < (prev.source_observed_at ?? 0)
+            );
+            if (hasRemoteExecKeyCollision || !isStaleSameSourceReplay) {
+              targetKey = resolveConflictScopedEventKey(key, ev);
+              prev = this.usageLedgerEvents.get(targetKey);
+            }
+          }
           // P0-01/P0-02 forward arrival in memory map: collapse matching empty-execution record into new execution key
           if (ev.execution && ev.source_id && typeof ev.generation_index === 'number') {
             for (const emptyKey of UsageStatsManager.computeEmptyExecutionCandidateKeys(ev.source_id, ev.generation_index, ev.environment_id)) {
@@ -1982,6 +2005,27 @@ export class UsageStatsManager {
       }
     }
     let targetKey = key;
+    if (
+      sameKeyPrev &&
+      sameKeyPrev.environment_id &&
+      event.environment_id &&
+      sameKeyPrev.environment_id !== event.environment_id &&
+      !areSameKeyEventsCompatible(sameKeyPrev, event)
+    ) {
+      const hasRemoteExecKeyCollision = Boolean(sameKeyPrev.execution || event.execution);
+      const isStaleSameSourceReplay = Boolean(
+        sameKeyPrev.source_id &&
+        event.source_id &&
+        sameKeyPrev.source_id === event.source_id &&
+        (event.source_observed_at ?? 0) > 0 &&
+        (sameKeyPrev.source_observed_at ?? 0) > 0 &&
+        (event.source_observed_at ?? 0) < (sameKeyPrev.source_observed_at ?? 0)
+      );
+      if (hasRemoteExecKeyCollision || !isStaleSameSourceReplay) {
+        targetKey = resolveConflictScopedEventKey(key, event);
+        previous = this.usageLedgerEvents.get(targetKey);
+      }
+    }
     if (event.execution && event.source_id && typeof event.generation_index === 'number') {
       for (const emptyKey of UsageStatsManager.computeEmptyExecutionCandidateKeys(event.source_id, event.generation_index, event.environment_id)) {
         if (emptyKey === key || migratedFromKeys.includes(emptyKey)) continue;
@@ -2519,7 +2563,18 @@ export class UsageStatsManager {
     await this.syncStatePromise;
   }
 
+  private isAutoPricingNetworkDisabled(): boolean {
+    return process.env.GRAVITYBOX_DISABLE_AUTO_PRICING_NETWORK === '1';
+  }
+
+  setOnAutoPricingSyncDue(hook?: () => void): void {
+    this.onAutoPricingSyncDueHook = hook;
+  }
+
   async syncRemotePricing(feedUrl?: string, force = false): Promise<{ synced: boolean; unchanged?: boolean; error?: string; count?: number; sourceUrl?: string; version?: string; updatedAt?: string; healedCount?: number }> {
+    if (!force && this.isAutoPricingNetworkDisabled()) {
+      return { synced: false, error: 'auto pricing network disabled' };
+    }
     if (this.pricingSyncInFlight) {
       if (!force && !feedUrl) {
         return this.pricingSyncInFlight;
@@ -3286,8 +3341,12 @@ export class UsageStatsManager {
         releaseScan();
       }
     }
-    if (this.autoRemotePricingSync && Date.now() >= this.nextAutoSyncAt) {
-      void this.syncRemotePricing().catch(() => {});
+    if (this.autoRemotePricingSync && !this.isAutoPricingNetworkDisabled() && Date.now() >= this.nextAutoSyncAt) {
+      if (this.onAutoPricingSyncDueHook) {
+        this.onAutoPricingSyncDueHook();
+      } else {
+        void this.syncRemotePricing(undefined, false).catch(() => {});
+      }
     }
     const runLargeLedgerAggregate = async (): Promise<TokenUsageSummary | null> => {
       if (!reuseRecentLargeScan && !this.lastLargeLedgerScanMeta) {
@@ -3974,11 +4033,18 @@ export class UsageStatsManager {
     const nowDate = new Date();
     const todayDate = formatLocalDate(nowDate);
     const tzOffset = nowDate.getTimezoneOffset();
+    const tzName = (() => {
+      try {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+      } catch {
+        return '';
+      }
+    })();
     const pricingRev = this.getPricingRevision(Math.floor(nowDate.getTime() / 1000));
     const catalogEpoch = getModelMappingEpoch();
     const inst = this.loadedLedgerInstanceId || '';
     const includeQuota = options?.includeQuotaRevision !== false;
-    return `${todayDate}|tz:${tzOffset}|inst:${inst}|seq:${this.loadedLedgerMaxSeq}|rr:${this.loadedLedgerRateRevision}${includeQuota ? `|qr:${this.quotaSnapshotRevision}` : ''}|ep:${catalogEpoch}|pr:${pricingRev}`;
+    return `${todayDate}|tz:${tzOffset}|tzName:${tzName}|inst:${inst}|seq:${this.loadedLedgerMaxSeq}|rr:${this.loadedLedgerRateRevision}${includeQuota ? `|qr:${this.quotaSnapshotRevision}` : ''}|ep:${catalogEpoch}|pr:${pricingRev}`;
   }
 
   private registerInsightsSnapshot(
@@ -4306,6 +4372,11 @@ export class UsageStatsManager {
       const result = this.registerInsightsSnapshot(
         {
           ...report,
+          data_availability: !liveScanDegraded
+            ? 'complete'
+            : report.meta.total_requests > 0
+              ? 'historical_only'
+              : 'unavailable',
           ...(publicBreakdown ? { environment_breakdown: publicBreakdown } : {}),
           ...(availableAccounts ? { available_accounts: availableAccounts } : {}),
           ...(scopedEnvironments ? { available_environments: scopedEnvironments } : {}),
@@ -4450,6 +4521,11 @@ export class UsageStatsManager {
       const result = this.registerAnnualSnapshot(
         {
           ...report,
+          data_availability: !liveScanDegraded
+            ? 'complete'
+            : report.has_data
+              ? 'historical_only'
+              : 'unavailable',
           ...(availableAccounts ? { available_accounts: availableAccounts } : {}),
           ...(availableEnvironments ? { available_environments: availableEnvironments } : {}),
         },

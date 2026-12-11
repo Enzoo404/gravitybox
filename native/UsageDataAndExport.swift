@@ -931,9 +931,29 @@ extension UsagePage {
         let privacy = AccountIdentity.isPrivacyMaskEnabled
             ? UsageExportPrivacy(accounts: UsageFilterSupport.extractAvailableAccounts(from: snapshot) + app.cachedAccounts + app.remoteSessions, accountId: selectedAccountId)
             : nil
+        let exactCycle: (startSec: Int, endExclusiveSec: Int, window: String)? = {
+            guard selected == "custom",
+                  let cyc = activeQuotaCycle,
+                  let sSec = cyc.startSec,
+                  let eSec = cyc.endExclusiveSec,
+                  eSec > sSec else {
+                return nil
+            }
+            return (sSec, eSec, cyc.window)
+        }()
         switch format {
         case .json:
-            saveUsageJSON(privacy?.record(snapshot) ?? snapshot, name: L10n.t("usage.models.export_filename", ["period": exportPeriodSlug]), window: window, app: app)
+            var exportSnapshot = snapshot
+            if let exactCycle {
+                let iso = ISO8601DateFormatter()
+                iso.formatOptions = [.withInternetDateTime]
+                exportSnapshot["startSec"] = exactCycle.startSec
+                exportSnapshot["endExclusiveSec"] = exactCycle.endExclusiveSec
+                exportSnapshot["startUtc"] = iso.string(from: Date(timeIntervalSince1970: TimeInterval(exactCycle.startSec)))
+                exportSnapshot["endExclusiveUtc"] = iso.string(from: Date(timeIntervalSince1970: TimeInterval(exactCycle.endExclusiveSec)))
+                exportSnapshot["cycleWindow"] = exactCycle.window
+            }
+            saveUsageJSON(privacy?.record(exportSnapshot) ?? exportSnapshot, name: L10n.t("usage.models.export_filename", ["period": exportPeriodSlug]), window: window, app: app)
         case .csv:
             let csv = UsageCsvExporter.buildUsageSummaryCsv(
                 report: snapshot,
@@ -944,7 +964,10 @@ extension UsagePage {
                 accountId: selectedAccountId,
                 effortSplit: hasThinkingEffortVariants && isEffortSplitMode,
                 maskPrivacy: privacy != nil,
-                privacy: privacy
+                privacy: privacy,
+                startSec: exactCycle?.startSec,
+                endExclusiveSec: exactCycle?.endExclusiveSec,
+                cycleWindow: exactCycle?.window
             )
             saveUsageCSV(csv, name: L10n.t("usage.models.export_csv_filename", ["period": exportPeriodSlug]), window: window, app: app)
         }

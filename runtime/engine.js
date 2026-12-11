@@ -2,6 +2,11 @@
 (function bootstrapRuntime() {
   'use strict';
   const options = globalThis.__GRAVITYBOX_BOOT__;
+  try {
+    if (typeof window !== 'undefined' && window.self !== window.top) return;
+  } catch {
+    return;
+  }
   if (!options || location.origin !== options.origin) return;
   if (options.path === '/fixture' && location.pathname !== '/fixture') return;
   const allowedPath=location.pathname==='/'||/^\/(?:feeds|history|sidecars|customizations|automations|settings|settings-standalone|terminal-standalone|new-project|multi|artifact|s|chatski-connect)(?:\/.*)?$/i.test(location.pathname)||/^\/c(?:\/|\/(?:[0-9a-f-]{36}|_new)(?:\/.*)?)?$/i.test(location.pathname)||/^\/(?:forked|view|battle)\/.*$/i.test(location.pathname)||(options.path==='/fixture'&&location.pathname==='/fixture');
@@ -68,7 +73,7 @@
     }
     return null;
   }
-  if(options.conservative&&options.path!=='/fixture'&&!options.shellValidated){
+  if(options.path!=='/fixture'&&(options.shellValidated===false||(options.conservative&&!options.shellValidated))){
     const ready=()=>!!document.body&&(!!systemSettingsPane()||(!!document.querySelector('[aria-label*="Sidebar" i],[aria-label*="侧边栏"],[data-testid*="sidebar" i],[data-testid="agent-input-box"]')&&!!document.querySelector('[data-testid="model-selector-trigger"],a[href="/history"],a[href="/customizations"],[data-testid="agent-input-box"],textarea,input'))||(/^\/(?:settings(?:\/[^?#]*)?|settings-standalone)$/.test(location.pathname)&&!!document.querySelector('[role="dialog"][aria-label="Settings"],[role="dialog"][aria-label="设置"],[data-testid*="settings"]')&&!!document.querySelector('[role="tablist"],nav,[role="navigation"]'))||(location.pathname==='/terminal-standalone'&&!!document.querySelector('.xterm,.monaco-editor,[data-testid*="terminal"]')));
     if(!ready()){
       globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel();let stopped=false;const watcher=new MutationObserver(()=>{if(!stopped&&ready()){cancel();options.shellValidated=true;bootstrapRuntime();}});const timeout=setTimeout(()=>cancel(),5000);
@@ -516,8 +521,13 @@
 
   const MODEL_LABELS = new Set(['Model', 'Usage', 'View Usage', 'Weekly limit', 'Daily limit', 'Weekly Limit Remaining', 'Five Hour Limit Remaining', 'Gemini Models', 'Claude and GPT models', 'Gemini 4 Argon', 'Gemini 4 Argon Weekly Limit', 'Gemini 4 Carbon', 'Gemini 4 Carbon Weekly Limit', 'New', 'Notice', 'Unavailable', 'Refreshing...', 'No quota information available.', '% left']);
   const MODEL_RESET_LABEL = /^(?:(?:Weekly|Daily|\d+[smhd])\s+limit,\s*)?resets in (?:<1m|\d+[dhms](?:\s+\d+[dhms])*)$/i;
+  function hasExplicitUserContentProtection(element) {
+    if (!element || element.nodeType !== Node.ELEMENT_NODE) return false;
+    return Boolean(element.closest?.(USER_CONTENT) || ancestors(element).some(el => matches(el, USER_CONTENT)));
+  }
+
   function modelUiLabel(element) {
-    if (!element || element.childElementCount || !element.closest('[role="menu"],[role="tooltip"],[data-testid="model-selector-panel"],[data-testid="model-quota-panel"],[data-select-popup]')) return false;
+    if (!element || element.childElementCount || hasExplicitUserContentProtection(element) || !element.closest('[role="menu"],[role="tooltip"],[data-testid="model-selector-panel"],[data-testid="model-quota-panel"],[data-select-popup]')) return false;
     const original = nodeSlots.get(element.firstChild)?.get('')?.original ?? element.textContent ?? '';
     const value = normalize(original);
     if (!MODEL_LABELS.has(value) && !MODEL_LIMIT_LABEL.test(value) && !MODEL_PERCENT_LEFT.test(value) && !MODEL_GROUP_LABEL.test(value) && !MODEL_RESET_LABEL.test(value)) return false;
@@ -526,7 +536,7 @@
   }
 
   function isRelativeTimeBadge(element) {
-    if (!element || element.nodeType !== Node.ELEMENT_NODE || element.childElementCount) return false;
+    if (!element || element.nodeType !== Node.ELEMENT_NODE || element.childElementCount || hasExplicitUserContentProtection(element)) return false;
     // A time-shaped user title/body is still user content. Only a leaf badge inside a known row
     // can bypass the row's protection; use its saved original so Chinese does not change eligibility.
     const row = element.closest('[data-testid="conversation-row-sidebar"]');
@@ -590,8 +600,10 @@
     const cached = blockedCache.get(element);
     if (cached !== undefined && cached.scan === scan) return cached.val;
     let isProt;
-    // Appearance uses a styled DIV for its static code preview, without code/pre markup.
-    if (inSystemSettings(element,scan)&&ancestors(element).some(el=>el.classList?.contains('font-mono')&&/^(pre|pre-wrap|break-spaces)$/.test(el.style.whiteSpace))) {
+    // Explicit J01 user-content markers and their descendants are unconditionally protected before any exceptions.
+    if (hasExplicitUserContentProtection(element)) {
+      isProt = true;
+    } else if (inSystemSettings(element,scan)&&ancestors(element).some(el=>el.classList?.contains('font-mono')&&/^(pre|pre-wrap|break-spaces)$/.test(el.style.whiteSpace))) {
       isProt = true;
     } else if (isRelativeTimeBadge(element) || modelUiLabel(element)) {
       isProt = false;
@@ -644,7 +656,9 @@
     const cached = eligibleCache.get(element);
     if (cached !== undefined && cached.scan === scan) return cached.val;
     let isElig;
-    if (isRelativeTimeBadge(element) || modelUiLabel(element)) {
+    if (hasExplicitUserContentProtection(element)) {
+      isElig = false;
+    } else if (isRelativeTimeBadge(element) || modelUiLabel(element)) {
       isElig = true;
     } else if (isDialogPromptParagraph(element)) {
       isElig = !blocked(element, scan);

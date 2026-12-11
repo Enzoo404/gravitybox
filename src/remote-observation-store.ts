@@ -54,11 +54,144 @@ function normalizePositiveUnixSec(raw: unknown): number {
 }
 
 /**
- * 基于规范化主机标签生成稳定的远端环境 ID：`ssh:<12位sha256>`。
+ * 判断展示用主机标签是否为空或缺省占位值（`ssh-host` 等），此类标签不得作为独立环境身份归并依据。
  */
-export function buildRemoteEnvironmentId(hostLabel: string): string {
+export function isGenericRemoteHostLabel(hostLabel: string | undefined): boolean {
+  const clean = typeof hostLabel === 'string' ? hostLabel.trim().toLowerCase() : '';
+  return (
+    !clean ||
+    clean === 'ssh-host' ||
+    clean === 'ssh host' ||
+    clean === 'ssh' ||
+    clean === 'remote' ||
+    clean === 'localhost' ||
+    clean === '127.0.0.1' ||
+    clean === '::1' ||
+    clean === 'unknown'
+  );
+}
+
+/**
+ * 基于稳定标识（`machineId` / 连接标识）或规范化主机标签生成稳定的远端环境 ID：`ssh:<12位sha256>`。
+ */
+export function buildRemoteEnvironmentId(hostLabel: string, stableIdentity?: string): string {
+  const cleanStable = typeof stableIdentity === 'string' ? stableIdentity.trim().toLowerCase() : '';
+  if (cleanStable) {
+    return `ssh:${sha256Hex(JSON.stringify(['ssh-env-id', cleanStable])).slice(0, 12)}`;
+  }
   const normalizedHostLabel = (cleanHostLabel(hostLabel) || sanitizeHostLabel(hostLabel)).toLowerCase();
   return `ssh:${sha256Hex(JSON.stringify(['ssh-env', normalizedHostLabel])).slice(0, 12)}`;
+}
+
+/**
+ * 为会话解析远端环境 ID：优先使用可验证的 `machineId`；对缺少主机名的通用连接按 `remoteKey` 隔离。
+ */
+export function resolveSessionRemoteEnvironmentId(opts: {
+  hostLabel?: string;
+  machineId?: string;
+  remoteKey?: string;
+}): string {
+  const cleanMachine = typeof opts.machineId === 'string' ? opts.machineId.trim() : '';
+  if (cleanMachine) {
+    return buildRemoteEnvironmentId(opts.hostLabel || 'ssh-host', cleanMachine);
+  }
+  if (isGenericRemoteHostLabel(opts.hostLabel) && opts.remoteKey?.trim()) {
+    return buildRemoteEnvironmentId(opts.hostLabel || 'ssh-host', `conn:${opts.remoteKey.trim()}`);
+  }
+  return buildRemoteEnvironmentId(opts.hostLabel || 'ssh-host');
+}
+
+/**
+ * 为存在明确身份/指标冲突的同源事件生成确定性环境隔离物理键，避免静默覆写原执行归属与用量。
+ */
+export function buildConflictScopedEventKey(baseEventKey: string, scopeId: string): string {
+  return sha256Hex(JSON.stringify(['conflict-scoped', baseEventKey, scopeId.trim() || 'conflict']));
+}
+
+/**
+ * 为存在跨环境身份/指标冲突的事件计算确定性隔离物理键：
+ * 对明确账号归属优先按「账号 + 模型 + Token 指标」归并，使同账号多 SSH 别名无论到达顺序均稳定去重。
+ */
+export function resolveConflictScopedEventKey(
+  baseEventKey: string,
+  event: {
+    account_id?: string;
+    account_email?: string;
+    account_confidence?: string;
+    environment_id?: string;
+    model?: string;
+    input_tokens?: number;
+    output_tokens?: number;
+    cached_tokens?: number;
+    cache_write_tokens?: number;
+  },
+): string {
+  const isFirm = (c?: string) => c !== 'inferred' && c !== 'unknown' && c !== 'legacy';
+  const firmAcct = isFirm(event.account_confidence)
+    ? ((event.account_id ?? '').trim() || (event.account_email ?? '').trim().toLowerCase())
+    : '';
+  const conflictScope = firmAcct
+    ? `acct:${firmAcct}|${event.model || ''}|${Number(event.input_tokens ?? 0)}:${Number(event.output_tokens ?? 0)}:${Number(event.cached_tokens ?? 0)}:${Number(event.cache_write_tokens ?? 0)}`
+    : ((event.environment_id ?? '').trim() || 'conflict');
+  return buildConflictScopedEventKey(baseEventKey, conflictScope);
+}
+
+/**
+ * 判断两条同 `event_key` 的事件是否代表同一合法执行的去重/补齐（如单机多 SSH 别名）：
+ * - 明确不同的账号归属互不兼容；
+ * - 跨不同 `environment_id` 时，要求时间戳、已解析模型与 Token 计数一致才允许合并。
+ */
+export function areSameKeyEventsCompatible(
+  a: {
+    account_id?: string;
+    account_email?: string;
+    account_confidence?: string;
+    environment_id?: string;
+    model?: string;
+    timestamp_seconds?: number;
+    input_tokens?: number;
+    output_tokens?: number;
+    cached_tokens?: number;
+    cache_write_tokens?: number;
+  },
+  b: {
+    account_id?: string;
+    account_email?: string;
+    account_confidence?: string;
+    environment_id?: string;
+    model?: string;
+    timestamp_seconds?: number;
+    input_tokens?: number;
+    output_tokens?: number;
+    cached_tokens?: number;
+    cache_write_tokens?: number;
+  }
+): boolean {
+  const isFirm = (c?: string) => c !== 'inferred' && c !== 'unknown' && c !== 'legacy';
+  if (isFirm(a.account_confidence) && isFirm(b.account_confidence)) {
+    const idA = (a.account_id ?? '').trim();
+    const idB = (b.account_id ?? '').trim();
+    if (idA && idB && idA !== idB) return false;
+    const emA = (a.account_email ?? '').trim().toLowerCase();
+    const emB = (b.account_email ?? '').trim().toLowerCase();
+    if (emA && emB && emA !== emB) return false;
+  }
+  const envA = (a.environment_id ?? '').trim();
+  const envB = (b.environment_id ?? '').trim();
+  if (envA && envB && envA !== envB) {
+    const tsA = Number(a.timestamp_seconds ?? 0);
+    const tsB = Number(b.timestamp_seconds ?? 0);
+    if (tsA > 0 && tsB > 0 && tsA !== tsB) return false;
+    const isUnknownModel = (m?: string) => {
+      const lower = (m ?? '').trim().toLowerCase();
+      return !lower || lower === 'unknown' || lower === 'unknown model' || lower === '未知模型';
+    };
+    if (!isUnknownModel(a.model) && !isUnknownModel(b.model) && a.model !== b.model) return false;
+    const tokA = [a.input_tokens ?? 0, a.output_tokens ?? 0, a.cached_tokens ?? 0, a.cache_write_tokens ?? 0];
+    const tokB = [b.input_tokens ?? 0, b.output_tokens ?? 0, b.cached_tokens ?? 0, b.cache_write_tokens ?? 0];
+    if (tokA.some((v, i) => v !== tokB[i])) return false;
+  }
+  return true;
 }
 
 /**

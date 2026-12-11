@@ -12,6 +12,7 @@ import {
   verifyDualPlatformCiSuccess,
   releaseAssetNames,
   optionalReleaseAssetNames,
+  REQUIRED_RELEASE_CI_JOBS,
 } from '../tools/release-control.mjs';
 import { fileSha256, writeSha256Sidecar } from '../tools/release-integrity.mjs';
 import { updateHomebrewCask } from '../tools/update-homebrew-cask.mjs';
@@ -43,7 +44,7 @@ test('11-01 & 11-02: 公开门禁强校验双端 CI 绿灯、Windows 冒烟通�
     await writeFile(join(dir, installer), 'synthetic setup');
     const installerHash = (await writeSha256Sidecar(join(dir, installer))).hash;
     await writeFile(join(dir, winManifest), JSON.stringify({
-      schema: 1, version, commit, windowsDigest: winDigest,
+      schema: 1, version, commit, sourceDigest: macDigest, windowsDigest: winDigest, arch: 'x64',
       smokeTest: { executed: false, installerSmokePassed: false },
       assets: {
         zip: { name: zip, sha256: zipHash },
@@ -78,18 +79,36 @@ test('11-01 & 11-02: 公开门禁强校验双端 CI 绿灯、Windows 冒烟通�
 
     // 11-01: 双端 CI 缺任一工作流绿灯必须拒绝
     await assert.rejects(
-      () => verifyDualPlatformCiSuccess(async () => ({
-        workflow_runs: [
-          { head_sha: commit, path: '.github/workflows/ci.yml', conclusion: 'success' },
-        ],
-      }), commit),
+      () => verifyDualPlatformCiSuccess(async path => {
+        if (path.startsWith('actions/runs/101/attempts/1/jobs')) {
+          return {
+            jobs: REQUIRED_RELEASE_CI_JOBS['.github/workflows/ci.yml'].map(name => ({
+              name,
+              status: 'completed',
+              conclusion: 'success',
+            })),
+          };
+        }
+        return {
+          workflow_runs: [
+            { id: 101, run_attempt: 1, head_sha: commit, path: '.github/workflows/ci.yml', conclusion: 'success' },
+          ],
+        };
+      }, commit),
       /ci-windows\.yml/,
     );
 
     // 补全 installerSmokePassed=true 与双端 CI 绿灯后可通过公开
     await writeFile(join(dir, winManifest), JSON.stringify({
-      schema: 1, version, commit, windowsDigest: winDigest,
-      smokeTest: { executed: true, installerSmokePassed: true },
+      schema: 1, version, commit, sourceDigest: macDigest, windowsDigest: winDigest, arch: 'x64',
+      smokeTest: {
+        executed: true,
+        zipSmokePassed: true,
+        installerSmokePassed: true,
+        peArchVerified: true,
+        zipSha256: zipHash,
+        installerSha256: installerHash,
+      },
       assets: {
         zip: { name: zip, sha256: zipHash },
         installer: { name: installer, sha256: installerHash },
@@ -109,9 +128,27 @@ test('11-01 & 11-02: 公开门禁强校验双端 CI 绿灯、Windows 冒烟通�
       if (path.startsWith('actions/runs?')) {
         return {
           workflow_runs: [
-            { head_sha: commit, path: '.github/workflows/ci.yml', conclusion: 'success' },
-            { head_sha: commit, path: '.github/workflows/ci-windows.yml', conclusion: 'success' },
+            { id: 201, run_attempt: 1, head_sha: commit, path: '.github/workflows/ci.yml', conclusion: 'success' },
+            { id: 202, run_attempt: 1, head_sha: commit, path: '.github/workflows/ci-windows.yml', conclusion: 'success' },
           ],
+        };
+      }
+      if (path.startsWith('actions/runs/201/attempts/1/jobs')) {
+        return {
+          jobs: REQUIRED_RELEASE_CI_JOBS['.github/workflows/ci.yml'].map(name => ({
+            name,
+            status: 'completed',
+            conclusion: 'success',
+          })),
+        };
+      }
+      if (path.startsWith('actions/runs/202/attempts/1/jobs')) {
+        return {
+          jobs: REQUIRED_RELEASE_CI_JOBS['.github/workflows/ci-windows.yml'].map(name => ({
+            name,
+            status: 'completed',
+            conclusion: 'success',
+          })),
         };
       }
       if (path.startsWith('commits/')) return { sha: commit };

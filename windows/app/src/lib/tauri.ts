@@ -13,13 +13,51 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-export async function backendRequest<T = Record<string, unknown>>(
+export class BackendRequestError extends Error {
+  readonly errorCode?: string;
+  readonly payload?: Record<string, unknown>;
+
+  constructor(
+    message: string,
+    options?: { errorCode?: string; payload?: Record<string, unknown> },
+  ) {
+    super(message);
+    this.name = 'BackendRequestError';
+    this.errorCode = options?.errorCode;
+    this.payload = options?.payload;
+  }
+}
+
+export function isBackendRequestError(err: unknown): err is BackendRequestError {
+  return err instanceof BackendRequestError;
+}
+
+export async function backendRequestRaw<T = Record<string, unknown>>(
   payload: Record<string, unknown>,
 ): Promise<T> {
   if (!isTauriRuntime()) {
     throw new Error('Not running inside GravityBox desktop runtime');
   }
   return invoke<T>('backend_request', { payload });
+}
+
+export async function backendRequest<T = Record<string, unknown>>(
+  payload: Record<string, unknown>,
+): Promise<T> {
+  const res = await backendRequestRaw<T>(payload);
+  if (res && typeof res === 'object' && (res as Record<string, unknown>).ok === false) {
+    const rec = res as Record<string, unknown>;
+    const message =
+      (typeof rec.error === 'string' && rec.error.trim()) ||
+      (typeof rec.message === 'string' && rec.message.trim()) ||
+      'Backend request failed';
+    const errorCode =
+      typeof rec.errorCode === 'string' && rec.errorCode.trim()
+        ? rec.errorCode.trim()
+        : undefined;
+    throw new BackendRequestError(message, { errorCode, payload: rec });
+  }
+  return res;
 }
 
 export async function restartBackend(): Promise<void> {
@@ -32,11 +70,14 @@ export async function consumePostUpdateNotice(): Promise<PostUpdateNotice | null
   return invoke<PostUpdateNotice | null>('consume_post_update_notice');
 }
 
-export async function installWindowsUpdate(version: string): Promise<void> {
+export async function installWindowsUpdate(version: string, expectedSha256?: string | null): Promise<void> {
   if (!isTauriRuntime()) {
     throw new Error('Not running inside GravityBox desktop runtime');
   }
-  await invoke('install_windows_update', { version });
+  await invoke('install_windows_update', {
+    version,
+    expectedSha256: expectedSha256 ?? null,
+  });
 }
 
 export async function getAppInfo(): Promise<AppInfo> {
@@ -197,6 +238,11 @@ export async function saveUiConfig(config: Partial<UiConfig>): Promise<UiConfig 
   if (!isTauriRuntime()) return null;
   const res = await invoke<UiConfig | null | undefined>('save_ui_config', { config });
   return res && typeof res === 'object' ? res : null;
+}
+
+export async function broadcastPrivacyMask(masked: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke('broadcast_privacy_mask', { masked }).catch(() => {});
 }
 
 export async function showMainWindow(page?: string): Promise<void> {

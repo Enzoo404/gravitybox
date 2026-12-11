@@ -8,7 +8,7 @@ import {
   matchesUsageAccountFilter,
 } from './usage-aggregate.js';
 import type { LedgerEvent } from './usage-ledger.js';
-import { computeEventOutputTps, roundOutputTps } from './usage-speed.js';
+import { computeEventOutputTps, resolveLocalPeriodBounds, roundOutputTps } from './usage-speed.js';
 import {
   normalizeEventEnvironment,
   resolveDatabaseModelFullName,
@@ -73,15 +73,16 @@ export function queryInMemoryUsageEventsPage(input: InMemoryUsageEventsQueryInpu
 
   const effectiveAccountId = accountId ?? snapshotAccountId;
   const effectiveEnvironmentId = environmentId ?? snapshotEnvId;
-  const start = new Date(summary.generated_at * 1000);
-  start.setHours(0, 0, 0, 0);
-  if (period === '7d') start.setDate(start.getDate() - 6);
-  if (period === '30d') start.setDate(start.getDate() - 29);
+  const bounds = resolveLocalPeriodBounds(summary.generated_at * 1000);
+  const start = period === '7d'
+    ? bounds.sevenDaysDate
+    : period === '30d'
+      ? bounds.thirtyDaysDate
+      : bounds.todayDate;
   const cutoff = period === 'custom' && customRange
     ? customRange.startSec
     : (period === 'all' ? 0 : start.getTime() / 1000);
-  const end = new Date(summary.generated_at * 1000);
-  end.setHours(24, 0, 0, 0);
+  const end = bounds.tomorrowDate;
   const upper = period === 'custom' && customRange
     ? customRange.endExclusiveSec
     : (end.getTime() / 1000);

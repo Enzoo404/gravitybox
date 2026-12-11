@@ -127,6 +127,7 @@ describe('词典与指纹纯数据热同步 · dictionary-feed', { concurrency: 
           },
           '99.1.0': {
             bundleSha256: 'a'.repeat(64),
+            trust: 'explicit-byte-extraction',
             byteVerifiedAt: '2026-11-27T01:02:03Z',
           },
           bad_version: {
@@ -305,10 +306,12 @@ describe('词典与指纹纯数据热同步 · dictionary-feed', { concurrency: 
     const remoteBaseBody = JSON.stringify(remoteEntries);
     const remoteManifestBody = JSON.stringify({
       schema: 1,
+      dictionaryBaseSha256: sha256Hex(remoteBaseBody),
       versions: {
         [builtinLatest]: { bundleSha256: SUPPORTED_BUNDLES.get(builtinLatest) },
         '99.3.0': {
           bundleSha256: 'e'.repeat(64),
+          trust: 'explicit-byte-extraction',
           byteVerifiedAt: '2026-11-27T04:00:00Z',
         },
       },
@@ -464,21 +467,31 @@ describe('词典与指纹纯数据热同步 · dictionary-feed', { concurrency: 
     const requestedUrls = [];
     let phase = 'cdn_wins';
 
+    const cdnDict = JSON.stringify(makeSampleEntries(100, { FromCdn: '来自镜像' }));
     const cdnManifest = JSON.stringify({
       schema: 1,
+      dictionaryBaseSha256: sha256Hex(cdnDict),
       versions: {
-        '99.4.0': { bundleSha256: '1'.repeat(64), byteVerifiedAt: '2026-11-27T01:00:00Z' },
+        '99.4.0': {
+          bundleSha256: '1'.repeat(64),
+          trust: 'explicit-byte-extraction',
+          byteVerifiedAt: '2026-11-27T01:00:00Z',
+        },
       },
     });
-    const cdnDict = JSON.stringify(makeSampleEntries(100, { FromCdn: '来自镜像' }));
 
+    const apiDict = JSON.stringify(makeSampleEntries(100, { FromApi: '来自源站 API' }));
     const apiManifest = JSON.stringify({
       schema: 1,
+      dictionaryBaseSha256: sha256Hex(apiDict),
       versions: {
-        '99.5.0': { bundleSha256: '2'.repeat(64), byteVerifiedAt: '2026-11-27T02:00:00Z' },
+        '99.5.0': {
+          bundleSha256: '2'.repeat(64),
+          trust: 'explicit-byte-extraction',
+          byteVerifiedAt: '2026-11-27T02:00:00Z',
+        },
       },
     });
-    const apiDict = JSON.stringify(makeSampleEntries(100, { FromApi: '来自源站 API' }));
 
     globalThis.fetch = async (url, _init) => {
       const href = String(url);
@@ -544,25 +557,29 @@ describe('词典与指纹纯数据热同步 · dictionary-feed', { concurrency: 
     await writeFile(join(baseDir, 'base.json'), JSON.stringify(makeSampleEntries(100)));
 
     const builtinLatest = getLatestSupportedBundleVersion();
+    const dictBody = JSON.stringify(makeSampleEntries(100, { NewerMirrorWord: '更新镜像词' }));
     const olderManifest = JSON.stringify({
       schema: 1,
+      dictionaryBaseSha256: sha256Hex(dictBody),
       versions: {
         '2.34.0': {
           bundleSha256: SUPPORTED_BUNDLES.get('2.34.0') ?? '4'.repeat(64),
+          trust: 'explicit-byte-extraction',
           byteVerifiedAt: '2026-11-23T00:00:00Z',
         },
       },
     });
     const newerManifest = JSON.stringify({
       schema: 1,
+      dictionaryBaseSha256: sha256Hex(dictBody),
       versions: {
         '99.6.0': {
           bundleSha256: '5'.repeat(64),
+          trust: 'explicit-byte-extraction',
           byteVerifiedAt: '2026-11-27T13:00:00Z',
         },
       },
     });
-    const dictBody = JSON.stringify(makeSampleEntries(100, { NewerMirrorWord: '更新镜像词' }));
 
     const originalFetch = globalThis.fetch;
     let mode = 'all_older';
@@ -644,9 +661,11 @@ describe('词典与指纹纯数据热同步 · dictionary-feed', { concurrency: 
     });
     const remoteManifestPayload = JSON.stringify({
       schema: 1,
+      dictionaryBaseSha256: sha256Hex(remoteDictPayload),
       versions: {
         '99.9.0': {
           bundleSha256: sha256Hex('fake-bundle-99-9-0'),
+          trust: 'explicit-byte-extraction',
           byteVerifiedAt: '2026-11-27T08:00:00Z',
         },
       },
@@ -814,6 +833,7 @@ describe('词典与指纹纯数据热同步 · dictionary-feed', { concurrency: 
     await writeFile(join(baseDir, 'base.json'), JSON.stringify(builtinEntries, null, 2));
 
     const remoteEntries = { ...builtinEntries, 'New Remote Key': '远端新词条' };
+    const remoteDictBody = JSON.stringify(remoteEntries);
     const remoteHash = sha256Hex('atomic-rollback-bundle');
     const server = createServer((req, res) => {
       if (req.url === '/assets/ui-extraction-manifest.json') {
@@ -821,8 +841,13 @@ describe('词典与指纹纯数据热同步 · dictionary-feed', { concurrency: 
         res.end(
           JSON.stringify({
             schema: 1,
+            dictionaryBaseSha256: sha256Hex(remoteDictBody),
             versions: {
-              '99.8.0': { bundleSha256: remoteHash, verifiedAt: '2026-11-30T00:00:00Z' },
+              '99.8.0': {
+                bundleSha256: remoteHash,
+                trust: 'explicit-byte-extraction',
+                byteVerifiedAt: '2026-11-30T00:00:00Z',
+              },
             },
           })
         );
@@ -830,7 +855,7 @@ describe('词典与指纹纯数据热同步 · dictionary-feed', { concurrency: 
       }
       if (req.url === '/dict/base.json') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(remoteEntries));
+        res.end(remoteDictBody);
         return;
       }
       res.writeHead(404);
@@ -946,6 +971,8 @@ describe('词典与指纹纯数据热同步 · dictionary-feed', { concurrency: 
     await writeFile(join(baseDir, 'base.json'), JSON.stringify(builtinEntries, null, 2));
 
     const remoteEntries = { ...builtinEntries, 'Remote Only Key': '远端专有译文' };
+    const remoteDictBody = JSON.stringify(remoteEntries);
+    const builtinDictBody = JSON.stringify(builtinEntries);
     const remoteHash = sha256Hex('rollback-501-bundle');
     let serveBuiltinExact = false;
 
@@ -955,16 +982,29 @@ describe('词典与指纹纯数据热同步 · dictionary-feed', { concurrency: 
         res.end(
           JSON.stringify({
             schema: 1,
+            dictionaryBaseSha256: sha256Hex(serveBuiltinExact ? builtinDictBody : remoteDictBody),
             versions: serveBuiltinExact
-              ? {}
-              : { '99.9.0': { bundleSha256: remoteHash, verifiedAt: '2026-12-01T00:00:00Z' } },
+              ? {
+                  [getLatestSupportedBundleVersion()]: {
+                    bundleSha256: SUPPORTED_BUNDLES.get(getLatestSupportedBundleVersion()),
+                    trust: 'explicit-byte-extraction',
+                    byteVerifiedAt: '2026-12-04T00:00:00Z',
+                  },
+                }
+              : {
+                  '99.9.0': {
+                    bundleSha256: remoteHash,
+                    trust: 'explicit-byte-extraction',
+                    byteVerifiedAt: '2026-12-01T00:00:00Z',
+                  },
+                },
           })
         );
         return;
       }
       if (req.url === '/dict/base.json') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(serveBuiltinExact ? builtinEntries : remoteEntries));
+        res.end(serveBuiltinExact ? builtinDictBody : remoteDictBody);
         return;
       }
       res.writeHead(404);
@@ -1047,17 +1087,30 @@ describe('词典与指纹纯数据热同步 · dictionary-feed', { concurrency: 
     const builtinEntries = makeSampleEntries(100);
     await writeFile(join(baseDir, 'base.json'), JSON.stringify(builtinEntries, null, 2));
     const remoteEntries = { ...builtinEntries, 'D5-5 Remote Key': 'D5-5 远端译文' };
+    const remoteDictBody = JSON.stringify(remoteEntries);
     const remoteHash = sha256Hex('d5-5-bundle');
 
     const server = createServer((req, res) => {
       if (req.url === '/assets/ui-extraction-manifest.json') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ schema: 1, versions: { '99.10.0': { bundleSha256: remoteHash, verifiedAt: '2026-12-01T00:00:00Z' } } }));
+        res.end(
+          JSON.stringify({
+            schema: 1,
+            dictionaryBaseSha256: sha256Hex(remoteDictBody),
+            versions: {
+              '99.10.0': {
+                bundleSha256: remoteHash,
+                trust: 'explicit-byte-extraction',
+                byteVerifiedAt: '2026-12-01T00:00:00Z',
+              },
+            },
+          })
+        );
         return;
       }
       if (req.url === '/dict/base.json') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(remoteEntries));
+        res.end(remoteDictBody);
         return;
       }
       res.writeHead(404);

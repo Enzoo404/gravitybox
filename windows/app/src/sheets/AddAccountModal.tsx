@@ -25,6 +25,7 @@ import {
   pickImportJsonFiles,
   pickSaveJsonPath,
 } from '../lib/tauri';
+import { pollBackendTaskUntilDone, type BackendTaskItem } from '../lib/task-polling';
 
 type OAuthLoginPhase =
   | 'waiting'
@@ -91,7 +92,8 @@ export function AddAccountModal({
   const [copiedAuthUrl, setCopiedAuthUrl] = useState(false);
   const importMenuRef = useRef<HTMLDivElement | null>(null);
   const pollRef = useRef<number | null>(null);
-  const pollInFlightRef = useRef(false);
+  const oauthGenerationRef = useRef(0);
+  const activeOauthSessionIdRef = useRef<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const openRef = useRef(open);
@@ -110,16 +112,20 @@ export function AddAccountModal({
     : '';
   const oauthConfigured = status.oauthClientConfigured === true;
 
-  const stopPolling = () => {
-    if (pollRef.current) {
+  const stopPolling = (expectedTimerId?: number) => {
+    if (expectedTimerId !== undefined && pollRef.current !== expectedTimerId) {
+      return;
+    }
+    if (pollRef.current !== null) {
       window.clearInterval(pollRef.current);
       pollRef.current = null;
     }
-    pollInFlightRef.current = false;
   };
 
   useEffect(() => {
     if (!open) {
+      oauthGenerationRef.current += 1;
+      activeOauthSessionIdRef.current = null;
       stopPolling();
       if (copyTimerRef.current) {
         window.clearTimeout(copyTimerRef.current);
@@ -137,6 +143,8 @@ export function AddAccountModal({
       setCopiedAuthUrl(false);
     }
     return () => {
+      oauthGenerationRef.current += 1;
+      activeOauthSessionIdRef.current = null;
       stopPolling();
       if (copyTimerRef.current) {
         window.clearTimeout(copyTimerRef.current);
@@ -241,6 +249,7 @@ export function AddAccountModal({
       const probe = await backendRequest<{
         found?: boolean;
         displayPaths?: string[];
+        scanToken?: string;
       }>({
         command: 'account_import_local_scan',
         dryRun: true,
@@ -268,6 +277,7 @@ export function AddAccountModal({
         expiredWithoutRefreshConfig?: number;
       }>({
         command: 'account_import_local_scan',
+        ...(probe.scanToken ? { scanToken: probe.scanToken } : {}),
       });
       if (res.found === false) {
         setErrorMsg(t('add_account.scan.not_found'));
@@ -341,14 +351,18 @@ export function AddAccountModal({
     setStatusMsg(t('add_account.status.exporting_json'));
     setBusy(true);
     try {
-      const res = await backendRequest<{ count?: number }>({
+      const res = await backendRequest<{ ok?: boolean; count?: number }>({
         command: 'account_export_backup',
         path: targetPath,
         confirmed: true,
         accountIds: chosenIds,
       });
+      if (res.ok === false || (typeof res.count === 'number' && res.count <= 0)) {
+        throw new Error(t('assistant.action_incomplete'));
+      }
+      const exportedCount = typeof res.count === 'number' ? res.count : chosenIds.length;
       const fileName = targetPath.split(/[\\/]/).pop() ?? targetPath;
-      showToast(t('accounts.export.success', { count: res.count ?? chosenIds.length, name: fileName }));
+      showToast(t('accounts.export.success', { count: exportedCount, name: fileName }));
       onClose();
     } catch (err) {
       setErrorMsg(t('accounts.export.failed', { error: err instanceof Error ? err.message : String(err) }));
@@ -405,6 +419,9 @@ export function AddAccountModal({
   };
 
   const handleOAuthBegin = async () => {
+    const gen = ++oauthGenerationRef.current;
+    activeOauthSessionIdRef.current = null;
+    stopPolling();
     setErrorMsg('');
     setStatusMsg(locale === 'en' ? 'Opening Google sign-in…' : '正在打开 Google 授权登录…');
     setBusy(true);
@@ -414,9 +431,16 @@ export function AddAccountModal({
       });
       const authUrl = (res.authUrl || res.url || '').trim();
       const id = (res.id || '').trim();
+      if (!mountedRef.current || !openRef.current || oauthGenerationRef.current !== gen) {
+        if (id) {
+          void backendRequest({ command: 'account_oauth_cancel', id }).catch(() => {});
+        }
+        return;
+      }
       if (!authUrl || !id || !isSafeGoogleOAuthUrl(authUrl)) {
         throw new Error(invalidOAuthUrlMsg);
       }
+      activeOauthSessionIdRef.current = id;
       setOauthSessionId(id);
       setOauthAuthUrl(authUrl);
       setCopiedAuthUrl(false);
@@ -429,29 +453,39 @@ export function AddAccountModal({
       try {
         await openExternalUrl(authUrl);
       } catch (openErr) {
+        if (!mountedRef.current || !openRef.current || oauthGenerationRef.current !== gen) return;
         setErrorMsg(
           locale === 'en'
             ? `Could not open browser automatically (${openErr instanceof Error ? openErr.message : String(openErr)}). Use "Reopen Browser" or "Copy Auth Link" below.`
             : `未能自动拉起浏览器（${openErr instanceof Error ? openErr.message : String(openErr)}），请使用下方「重新打开浏览器」或「复制授权链接」。`,
         );
       }
+      if (!mountedRef.current || !openRef.current || oauthGenerationRef.current !== gen) return;
 
       stopPolling();
       let consecutiveErrors = 0;
-      pollRef.current = window.setInterval(async () => {
-        if (!mountedRef.current || !openRef.current) {
-          stopPolling();
+      let pollInFlight = false;
+      const isCurrentSession = () =>
+        mountedRef.current &&
+        openRef.current &&
+        oauthGenerationRef.current === gen &&
+        activeOauthSessionIdRef.current === id;
+
+      let timerId = 0;
+      timerId = window.setInterval(async () => {
+        if (!isCurrentSession()) {
+          stopPolling(timerId);
           return;
         }
-        if (pollInFlightRef.current) return;
-        pollInFlightRef.current = true;
+        if (pollInFlight) return;
+        pollInFlight = true;
         try {
           const st = await backendRequest<OAuthStatusReply>({
             command: 'account_oauth_status',
             id,
           });
-          if (!mountedRef.current || !openRef.current) {
-            stopPolling();
+          if (!isCurrentSession()) {
+            stopPolling(timerId);
             return;
           }
           consecutiveErrors = 0;
@@ -461,15 +495,19 @@ export function AddAccountModal({
           } else if (phase === 'saving') {
             setStatusMsg(t('oauth.err.saving_in_progress'));
           } else if (phase === 'succeeded' || phase === 'completed') {
-            stopPolling();
+            stopPolling(timerId);
+            activeOauthSessionIdRef.current = null;
             setOauthSessionId(null);
             setOauthAuthUrl('');
             setBusy(false);
             showToast(st.message || t('oauth.msg.succeeded'));
             await refreshAll(true);
-            if (mountedRef.current && openRef.current) onClose();
+            if (mountedRef.current && openRef.current && oauthGenerationRef.current === gen) {
+              onClose();
+            }
           } else if (phase === 'failed' || phase === 'cancelled' || phase === 'expired') {
-            stopPolling();
+            stopPolling(timerId);
+            activeOauthSessionIdRef.current = null;
             setOauthSessionId(null);
             setOauthAuthUrl('');
             setBusy(false);
@@ -477,13 +515,14 @@ export function AddAccountModal({
             setErrorMsg(st.error || st.message || t('oauth.err.incomplete'));
           }
         } catch (pollErr) {
-          if (!mountedRef.current || !openRef.current) {
-            stopPolling();
+          if (!isCurrentSession()) {
+            stopPolling(timerId);
             return;
           }
           consecutiveErrors += 1;
           if (consecutiveErrors >= 6) {
-            stopPolling();
+            stopPolling(timerId);
+            activeOauthSessionIdRef.current = null;
             setOauthSessionId(null);
             setOauthAuthUrl('');
             setBusy(false);
@@ -491,11 +530,13 @@ export function AddAccountModal({
             setErrorMsg(pollErr instanceof Error ? pollErr.message : t('oauth.err.incomplete'));
           }
         } finally {
-          pollInFlightRef.current = false;
+          pollInFlight = false;
         }
       }, 900);
+      pollRef.current = timerId;
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || oauthGenerationRef.current !== gen) return;
+      activeOauthSessionIdRef.current = null;
       setErrorMsg(err instanceof Error ? err.message : String(err));
       setStatusMsg('');
       setOauthSessionId(null);
@@ -505,9 +546,11 @@ export function AddAccountModal({
   };
 
   const handleCancelOAuthOrClose = async () => {
-    if (oauthSessionId) {
+    const activeId = activeOauthSessionIdRef.current || oauthSessionId;
+    if (activeId) {
+      oauthGenerationRef.current += 1;
+      activeOauthSessionIdRef.current = null;
       stopPolling();
-      const activeId = oauthSessionId;
       setOauthSessionId(null);
       setOauthAuthUrl('');
       setCopiedAuthUrl(false);
@@ -536,34 +579,32 @@ export function AddAccountModal({
         refreshToken: token,
       });
       if (!mountedRef.current || !openRef.current) return;
-      const taskId = start.taskId;
-      if (taskId) {
-        let completed = false;
-        const deadline = Date.now() + 30_000;
-        while (Date.now() < deadline) {
-          await new Promise((r) => setTimeout(r, 400));
-          if (!mountedRef.current || !openRef.current) return;
-          const list = await backendRequest<{ tasks?: Array<{ id: string; state: string; message?: string; error?: string }> }>({
-            command: 'task_list',
-          }).catch(() => null);
-          if (!mountedRef.current || !openRef.current) return;
-          if (!list) continue;
-          const task = list.tasks?.find((x) => x.id === taskId);
-          if (!task || task.state !== 'running') {
-            if (task?.state === 'failed' || task?.state === 'cancelled' || task?.state === 'error') {
-              throw new Error(task.error || task.message || t('assistant.action_incomplete'));
-            }
-            if (task?.message) {
-              showToast(task.message);
-            }
-            completed = true;
-            break;
-          }
-        }
-        if (!mountedRef.current || !openRef.current) return;
-        if (!completed) {
-          throw new Error(t('backend.error.reply_timeout'));
-        }
+      const taskId = typeof start?.taskId === 'string' ? start.taskId.trim() : '';
+      if (!taskId) {
+        throw new Error(t('assistant.action_incomplete'));
+      }
+      const outcome = await pollBackendTaskUntilDone({
+        taskId,
+        fetchTaskList: () =>
+          backendRequest<{ tasks?: BackendTaskItem[] }>({ command: 'task_list' }).catch(() => null),
+        isActive: () => mountedRef.current && openRef.current,
+        timeoutMs: 30_000,
+        pollIntervalMs: 400,
+        maxMissingPolls: 5,
+        messages: {
+          incomplete: t('assistant.action_incomplete'),
+          partialFallback: t('assistant.action_incomplete'),
+          interruptedFallback: t('assistant.action_incomplete'),
+          missing: t('assistant.action_incomplete'),
+          timeout: t('backend.error.reply_timeout'),
+        },
+      });
+      if (!mountedRef.current || !openRef.current || outcome.status === 'aborted') return;
+      if (outcome.status !== 'succeeded') {
+        throw new Error(outcome.message || t('assistant.action_incomplete'));
+      }
+      if (outcome.message) {
+        showToast(outcome.message);
       }
       await refreshAll(true);
       if (!mountedRef.current || !openRef.current) return;

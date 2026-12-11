@@ -14,6 +14,7 @@ import {
   writeSha256Sidecar,
   verifySha256Sidecar,
   fileSha256,
+  assertPeX64,
 } from './release-integrity.mjs';
 import { VALIDATION_SCOPE_ALL, buildInfoPayload, describeValidationScope, resolvePackagingScope } from './release-scope.mjs';
 import { scanDirectoryForPrivacy } from './check-privacy.mjs';
@@ -22,6 +23,8 @@ const run = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
 
 export { WIN_RELEASE_BUILD_META_REL };
+export const WINDOWS_TARGET_ARCH = 'x64';
+export const WINDOWS_CARGO_TARGET = 'x86_64-pc-windows-msvc';
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
 /** Records the release binary hashes bound to the exact windowsSourceDigest used to build them. */
@@ -350,10 +353,10 @@ async function main() {
   }
 
   const winHelperManifest = join(root, 'windows', 'win-helper', 'Cargo.toml');
-  const winHelperBin = join(root, 'windows', 'win-helper', 'target', 'release', 'gravitybox-win-helper.exe');
+  const winHelperBin = join(root, 'windows', 'win-helper', 'target', WINDOWS_CARGO_TARGET, 'release', 'gravitybox-win-helper.exe');
   const winAppDir = join(root, 'windows', 'app');
   const winAppCargo = join(winAppDir, 'src-tauri', 'Cargo.toml');
-  const winDesktopBin = join(winAppDir, 'src-tauri', 'target', 'release', 'gravitybox-desktop.exe');
+  const winDesktopBin = join(winAppDir, 'src-tauri', 'target', WINDOWS_CARGO_TARGET, 'release', 'gravitybox-desktop.exe');
 
   if (skipBuild && !skipVerifyStamp) {
     await verifyWinSkipBuildBinaries({
@@ -366,8 +369,8 @@ async function main() {
   } else {
     let builtAny = false;
     if (!skipBuild || !existsSync(winHelperBin)) {
-      process.stdout.write('[package-win] 构建 gravitybox-win-helper.exe (release)...\n');
-      await run('cargo', ['build', '--release'], {
+      process.stdout.write(`[package-win] 构建 gravitybox-win-helper.exe (${WINDOWS_CARGO_TARGET} release)...\n`);
+      await run('cargo', ['build', '--release', '--target', WINDOWS_CARGO_TARGET], {
         cwd: dirname(winHelperManifest),
         maxBuffer: 16e6,
         windowsHide: true,
@@ -379,14 +382,14 @@ async function main() {
     }
 
     if (!skipBuild || !existsSync(winDesktopBin)) {
-      process.stdout.write('[package-win] 构建 Windows 桌面端前端与 Tauri release 二进制...\n');
+      process.stdout.write(`[package-win] 构建 Windows 桌面端前端与 Tauri (${WINDOWS_CARGO_TARGET} release)...\n`);
       const feBuild = npmExecSpec(['run', 'build']);
       await run(feBuild.binary, feBuild.args, {
         cwd: winAppDir,
         maxBuffer: 16e6,
         windowsHide: true,
       });
-      await run('cargo', ['build', '--release', '--manifest-path', winAppCargo], {
+      await run('cargo', ['build', '--release', '--target', WINDOWS_CARGO_TARGET, '--manifest-path', winAppCargo], {
         cwd: winAppDir,
         maxBuffer: 16e6,
         windowsHide: true,
@@ -409,7 +412,7 @@ async function main() {
   const { outputDir, stageDir, appDir, resourcesDir, zipPath, installerPath } = resolveWindowsPackagePaths({
     projectRoot: root,
     version,
-    arch: process.arch,
+    arch: WINDOWS_TARGET_ARCH,
   });
 
   await rm(stageDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
@@ -455,19 +458,29 @@ async function main() {
     await copyFile(tauriIconIco, stagedIconIco);
   }
 
-  // 6. Build metadata
+  // 6. Verify x64 PE Machine across all 3 packaged Windows executables before metadata & archive
+  const stagedDesktopExe = join(appDir, 'GravityBox.exe');
+  const stagedHelperExe = join(resourcesDir, 'gravitybox-win-helper.exe');
+  const stagedNodeExe = join(resourcesDir, 'runtime', 'node.exe');
+  await Promise.all([
+    assertPeX64(stagedDesktopExe, 'GravityBox.exe'),
+    assertPeX64(stagedHelperExe, 'gravitybox-win-helper.exe'),
+    assertPeX64(stagedNodeExe, 'resources/runtime/node.exe'),
+  ]);
+
   const build = computeWinBuildNumber(version);
   const [winHelperSha256, desktopBinarySha256, nodeSha256] = await Promise.all([
-    fileSha256(join(resourcesDir, 'gravitybox-win-helper.exe')),
-    fileSha256(join(appDir, 'GravityBox.exe')),
-    fileSha256(join(resourcesDir, 'runtime', 'node.exe')),
+    fileSha256(stagedHelperExe),
+    fileSha256(stagedDesktopExe),
+    fileSha256(stagedNodeExe),
   ]);
   const buildInfo = {
     ...buildInfoPayload({ version, build, verification, scope, node: process.versions.node }),
     signing: 'unsigned',
     windowsSourceDigest: currentWindowsDigest,
     platform: 'win32',
-    arch: process.arch,
+    arch: WINDOWS_TARGET_ARCH,
+    cargoTarget: WINDOWS_CARGO_TARGET,
     verified: !skipVerifyStamp,
     winHelperSha256,
     desktopBinarySha256,
@@ -503,7 +516,7 @@ async function main() {
     process.stdout.write(`[package-win] 构建自包含 NSIS 安装包：${installerPath}\n`);
     await buildSelfContainedNsisInstaller({
       version,
-      arch: process.arch,
+      arch: WINDOWS_TARGET_ARCH,
       appDir,
       installerPath,
       iconPath: existsSync(stagedIconIco) ? stagedIconIco : tauriIconIco,
@@ -526,7 +539,7 @@ async function main() {
     desktopBinarySha256,
     nodeVersion: process.versions.node,
     platform: 'win32',
-    arch: process.arch,
+    arch: WINDOWS_TARGET_ARCH,
     verified: !skipVerifyStamp,
     installers,
     validationScope: {

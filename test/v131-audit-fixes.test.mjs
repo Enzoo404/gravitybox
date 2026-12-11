@@ -3288,7 +3288,7 @@ try {
   const stageCopyIdx = nsisSrc.indexOf('File /r "${STAGE_DIR}\\*"');
   const setOutIdx = nsisSrc.indexOf('SetOutPath "$INSTDIR"', stageCopyIdx);
   assert.ok(stageCopyIdx > 0 && setOutIdx > stageCopyIdx && setOutIdx - stageCopyIdx < 200, 'NSIS must restore SetOutPath "$INSTDIR" right after staging files');
-  const noBackupAborts = nsisSrc.match(/\$\{Else\}\s+RMDir \/r "\$INSTDIR\\\.gb-upgrade-stage"\s+MessageBox MB_OK\|MB_ICONSTOP "\$\(ERR_AppRunning\)" \/SD IDOK\s+Abort\s+\$\{EndIf\}/g) || [];
+  const noBackupAborts = nsisSrc.match(/\$\{Else\}\s+RMDir \/r "\$GB_STAGE_DIR"\s+Call ReleaseInstallDirLock\s+MessageBox MB_OK\|MB_ICONSTOP "\$\(ERR_AppRunning\)" \/SD IDOK\s+Abort\s+\$\{EndIf\}/g) || [];
   assert.ok(noBackupAborts.length >= 2, `NSIS outer no-backup rollback paths must display MessageBox before Abort (found ${noBackupAborts.length})`);
 
   const scoopWfSrc = await readFile(join(process.cwd(), 'tools/scoop/sync-scoop-bucket.yml.example'), 'utf8');

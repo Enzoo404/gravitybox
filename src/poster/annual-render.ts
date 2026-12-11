@@ -81,7 +81,9 @@ function renderAnnualSlideInternal(
     const emptyUid = `r5-empty-${emptyAtm.isDark ? 'd' : 'l'}-916`;
     const emptyCtx: AnnualSlideRenderContext = { ...ctx, atm: emptyAtm, uid: emptyUid };
     const guideBody = renderEmptyGuideBody(annual, emptyCtx);
-    const emptyStamp = isEn ? 'READY TO RECORD' : '等待首次记录';
+    const emptyStamp = annual.data_availability === 'unavailable'
+      ? (isEn ? 'SCAN UNAVAILABLE' : '扫描暂不可用')
+      : (isEn ? 'READY TO RECORD' : '等待首次记录');
     const fullEmptyBody = [
       renderEditorialMasthead(width, padX, mastY, tag, 0, 1, nickname, emptyAtm, emptyUid, true, annual.is_all_time),
       guideBody,
@@ -123,10 +125,13 @@ function renderAnnualSlideInternal(
       break;
   }
 
+  const stampedPageStamp = annual.data_availability === 'historical_only'
+    ? `${pageStamp} · ${isEn ? 'HISTORY ONLY' : '仅含历史账本'}`
+    : pageStamp;
   const fullBody = [
     renderEditorialMasthead(width, padX, mastY, tag, slideIdx, ANNUAL_SLIDE_ORDER.length, nickname, atm, uid, hideProgressDots, annual.is_all_time),
     body,
-    renderMinimalColophon(width, footerY, padX, atm, uid, pageStamp),
+    renderMinimalColophon(width, footerY, padX, atm, uid, stampedPageStamp),
   ].join('');
 
   const withArcs = slideId === 'cover' || slideId === 'rhythm_and_depth' || slideId === 'dev_profile';

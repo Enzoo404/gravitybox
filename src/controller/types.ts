@@ -122,6 +122,7 @@ export type PageSession = {
   upstreamNativeLocalized?: boolean;
   detaching?: boolean;
   sourceKind?: WindowSourceKind;
+  verifiedOrigin?: string;
   remoteKey?: string;
   environmentId?: string;
   machineId?: string;

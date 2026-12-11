@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { cpus } from 'node:os';
 import { promisify } from 'node:util';
-import { readdir, mkdir, readFile, writeFile, appendFile } from 'node:fs/promises';
+import { readdir, mkdir, readFile, writeFile, appendFile, rename } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -28,8 +28,13 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
  */
 export async function resolveVerifiedWinBinaryHashes(projectRoot, winDigest) {
   const metaPath = join(projectRoot, WIN_RELEASE_BUILD_META_REL);
-  const winHelperBin = join(projectRoot, 'windows', 'win-helper', 'target', 'release', 'gravitybox-win-helper.exe');
-  const winDesktopBin = join(projectRoot, 'windows', 'app', 'src-tauri', 'target', 'release', 'gravitybox-desktop.exe');
+  const targetDir = 'x86_64-pc-windows-msvc';
+  const targetHelperBin = join(projectRoot, 'windows', 'win-helper', 'target', targetDir, 'release', 'gravitybox-win-helper.exe');
+  const targetDesktopBin = join(projectRoot, 'windows', 'app', 'src-tauri', 'target', targetDir, 'release', 'gravitybox-desktop.exe');
+  const legacyHelperBin = join(projectRoot, 'windows', 'win-helper', 'target', 'release', 'gravitybox-win-helper.exe');
+  const legacyDesktopBin = join(projectRoot, 'windows', 'app', 'src-tauri', 'target', 'release', 'gravitybox-desktop.exe');
+  const winHelperBin = existsSync(targetHelperBin) ? targetHelperBin : legacyHelperBin;
+  const winDesktopBin = existsSync(targetDesktopBin) ? targetDesktopBin : legacyDesktopBin;
   if (!existsSync(metaPath) || !existsSync(winHelperBin) || !existsSync(winDesktopBin)) {
     return { winHelperSha256: null, desktopBinarySha256: null };
   }
@@ -460,57 +465,69 @@ async function main() {
     return;
   }
   await mkdir(join(root, '.cache'), { recursive: true });
+  const strict = argv.includes('--strict');
+  const verifiedPath = join(root, '.cache/verified-release.json');
+  const tempVerifiedPath = join(root, `.cache/verified-release.${process.pid}.tmp`);
 
+  let verifiedPayload;
   if (isWin) {
     const { winHelperSha256, desktopBinarySha256 } = await resolveVerifiedWinBinaryHashes(root, winDigest);
-    await writeFile(join(root, '.cache/verified-release.json'), JSON.stringify({
+    verifiedPayload = {
       platform: 'win32',
-      arch: process.arch,
+      arch: 'x64',
       digest,
       windowsDigest: winDigest,
       vendorEvidence: await vendorEvidence(root),
       artifacts: await collectReleaseArtifacts(root),
       winHelperSha256,
       desktopBinarySha256,
+      strictConsistency: strict,
       at: new Date().toISOString(),
       version,
       ...recordedScopeFields(scope),
-    }, null, 2) + '\n');
+    };
   } else if (isMac) {
-    await writeFile(join(root, '.cache/verified-release.json'), JSON.stringify({
+    verifiedPayload = {
       digest,
       vendorEvidence: await vendorEvidence(root),
       artifacts: await collectReleaseArtifacts(root),
       nativeBinarySha256: createHash('sha256').update(await readFile(join(root, '.cache/GravityBox-native-verified'))).digest('hex'),
+      strictConsistency: strict,
       at: new Date().toISOString(),
       version,
       nativeUi: { included: false, command: 'npm run test:native-ui' },
       ...recordedScopeFields(scope),
-    }));
+    };
   } else {
-    await writeFile(join(root, '.cache/verified-release.json'), JSON.stringify({
+    verifiedPayload = {
       platform: process.platform,
       arch: process.arch,
       digest,
       vendorEvidence: await vendorEvidence(root),
       artifacts: await collectReleaseArtifacts(root),
+      strictConsistency: strict,
       at: new Date().toISOString(),
       version,
       ...recordedScopeFields(scope),
-    }, null, 2) + '\n');
+    };
   }
 
-  /* 发布一致性：macOS 核对 DMG / sidecar / 已安装应用；其他平台跳过 macOS DMG 一致性检查。 */
-  const strict = argv.includes('--strict');
+  /* B05-11: macOS 必须在写入 `.cache/verified-release.json` 之前先执行一致性校验（尤其是 `--strict`）；
+   * strict 失败时立刻抛错中止，绝不写入或刷新旧验证凭证。 */
   if (isMac) {
     const release = await checkReleaseConsistency({ root, digest, strict });
     for (const line of renderReleaseConsistency(release)) process.stdout.write(line + '\n');
-    if (strict && release.warnings.length) throw new Error(`发布一致性检查未通过（--strict，${release.warnings.length} 项警告），见上方明细`);
+    if (strict && release.warnings.length) {
+      throw new Error(`发布一致性检查未通过（--strict，${release.warnings.length} 项警告），已拒绝写入或刷新验证凭证`);
+    }
   } else if (isWin) {
     process.stdout.write('[verify] Windows 平台跳过 macOS DMG 发布一致性检查\n');
   } else {
     process.stdout.write(`[verify] ${process.platform} 平台跳过 macOS DMG 发布一致性检查\n`);
   }
+
+  await writeFile(tempVerifiedPath, JSON.stringify(verifiedPayload, null, 2) + '\n', 'utf8');
+  await rename(tempVerifiedPath, verifiedPath);
   if (scope.mode === VALIDATION_SCOPE_TARGETED) process.stdout.write(`[verify] 发布通过仅覆盖 ${scope.targetAppVersions.join('、')}；${scope.historicalUnverified.join('、') || '无历史版本'} 本轮未验证，不得宣称通过。\n`);
   await reportSuccessToStepSummary({ version, scope, digest, steps: completedSteps });
   await writeFile(join(out, 'gate-timings.json'), JSON.stringify({ totalMs: performance.now() - startedAt, steps: timings }, null, 2) + '\n');

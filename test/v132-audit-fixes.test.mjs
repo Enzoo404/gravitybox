@@ -51,29 +51,49 @@ test('v1.3.2 审计 P1-2: DictionaryStore.startDeferred 下 selectVersion 保持
   assert.equal(loaded.entries['Remote Key'], '远端词条');
 });
 
-test('v1.3.2 审计 P1-3: 英文界面下开启汉化（translation_set / resume）透传 persistTranslationPreference: true', async t => {
+test('v1.3.2/v1.4.0 审计 B06-09: 英文界面下开启汉化（translation_set / resume）拒绝改写显示语言并返回明确错误码', async t => {
   const prevLocale = getActiveLocale();
   t.after(() => setActiveLocale(prevLocale));
   setActiveLocale('en');
 
-  const calls = [];
+  const localeCalls = [];
+  const replies = [];
   const fakeCtx = {
-    setExplicitTranslationPreference() {},
+    setExplicitTranslationPreference() {
+      throw new Error('should not mutate translation preference when locale is en');
+    },
     async ensureDictionaryReady() {},
     async applyLocalePreference(requested, resolved, options) {
-      calls.push({ requested, resolved, options });
+      localeCalls.push({ requested, resolved, options });
       return true;
     },
-    async saveRuntimePreferences() {},
+    async saveRuntimePreferences() {
+      throw new Error('should not persist runtime preferences when rejected in en');
+    },
     cancelRunningDeepScan() {},
     controller: { async pause() {}, async resume() {} },
   };
 
-  await handleLocalizationWriteCommand('translation_set', { command: 'translation_set', enabled: true }, () => {}, fakeCtx);
-  await handleLocalizationWriteCommand('resume', { command: 'resume' }, () => {}, fakeCtx);
-  assert.equal(calls.length, 2);
-  assert.deepEqual(calls[0], { requested: 'zh-Hans', resolved: 'zh-Hans', options: { persistTranslationPreference: true } });
-  assert.deepEqual(calls[1], { requested: 'zh-Hans', resolved: 'zh-Hans', options: { persistTranslationPreference: true } });
+  const out1 = await handleLocalizationWriteCommand(
+    'translation_set',
+    { command: 'translation_set', enabled: true },
+    r => replies.push(r),
+    fakeCtx,
+  );
+  const out2 = await handleLocalizationWriteCommand(
+    'resume',
+    { command: 'resume' },
+    r => replies.push(r),
+    fakeCtx,
+  );
+  assert.equal(out1, 'replied');
+  assert.equal(out2, 'replied');
+  assert.equal(localeCalls.length, 0);
+  assert.equal(replies.length, 2);
+  assert.equal(replies[0].ok, false);
+  assert.equal(replies[0].errorCode, 'translation_unavailable_in_english');
+  assert.equal(replies[1].ok, false);
+  assert.equal(replies[1].errorCode, 'translation_unavailable_in_english');
 });
 
 test('v1.3.2 审计 P1-4: usage-aggregate SQL 下推不得放行含 contextTiers 但缺 cacheWrite 的 cache_write_tokens 事件', () => {

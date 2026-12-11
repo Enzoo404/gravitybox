@@ -24,10 +24,14 @@ import { extractThinkingEffort, type ThinkingEffortLevel } from './model-identit
 import { resolveDatabaseModelFullName } from './usage-types.js';
 import {
   RemoteAccountObservationStore,
+  areSameKeyEventsCompatible,
+  buildConflictScopedEventKey,
   buildRemoteEnvironmentId,
   buildRemoteTrajectorySourceId,
   buildRemoteEventKey,
+  isGenericRemoteHostLabel,
   normalizeRemoteAccountType,
+  resolveSessionRemoteEnvironmentId,
   type RemoteAccountConfidence,
   type RemoteAccountType,
   type RemoteObservationSegment,
@@ -47,6 +51,7 @@ export type {
 export {
   RemoteAccountObservationStore,
   buildRemoteEnvironmentId,
+  resolveSessionRemoteEnvironmentId,
   buildRemoteTrajectorySourceId,
   buildRemoteEventKey,
 };
@@ -97,6 +102,7 @@ export interface RemoteRpcTargetLike {
   remoteKey: string;
   hostLabel: string;
   environmentId?: string;
+  machineId?: string;
   origin?: string;
   rpcClient: RemoteRpcClientLike;
   email?: string;
@@ -277,8 +283,7 @@ function resolveEventModelInfo(
 function normalizeRemoteDurationSeconds(raw: unknown): number | undefined {
   const sec = parseConnectDurationSeconds(raw);
   if (sec === null || !Number.isFinite(sec) || sec <= 0 || sec > 86400) return undefined;
-  const rounded = Math.round(sec * 1e6) / 1e6;
-  return rounded > 0 ? rounded : undefined;
+  return sec;
 }
 
 function resolveLinkedStep(
@@ -1637,16 +1642,43 @@ export class RemoteUsageSyncCoordinator {
     const rawTargets = this.getTargets();
     const stateRank = (s?: RemoteRpcTargetLike['state']) =>
       s === 'connected' || s === undefined ? 3 : s === 'unverified' ? 2 : s === 'auth_expired' ? 1 : 0;
-    const dedupByEnv = new Map<string, RemoteRpcTargetLike>();
+    const dedupByTargetKey = new Map<
+      string,
+      RemoteRpcTargetLike & { hasVerifiedEnvIdentity: boolean }
+    >();
     for (const target of rawTargets) {
       const hostLabel = cleanHostLabel(target.hostLabel) || 'ssh-host';
-      const envId = target.environmentId || buildRemoteEnvironmentId(hostLabel);
-      const existing = dedupByEnv.get(envId);
+      const explicitEnvId = target.environmentId?.trim() || '';
+      const cleanMachineId = target.machineId?.trim() || '';
+      const hasVerifiedEnvIdentity = Boolean(explicitEnvId || cleanMachineId);
+      const rawEnvId =
+        explicitEnvId ||
+        (cleanMachineId
+          ? buildRemoteEnvironmentId(hostLabel, cleanMachineId)
+          : isGenericRemoteHostLabel(target.hostLabel) && target.remoteKey
+            ? buildRemoteEnvironmentId(hostLabel, `conn:${target.remoteKey}`)
+            : buildRemoteEnvironmentId(hostLabel));
+      const targetKey = explicitEnvId || (cleanMachineId ? rawEnvId : target.remoteKey?.trim() || target.origin?.trim() || rawEnvId);
+      const existing = dedupByTargetKey.get(targetKey);
       if (!existing || stateRank(target.state) > stateRank(existing.state)) {
-        dedupByEnv.set(envId, { ...target, hostLabel, environmentId: envId });
+        dedupByTargetKey.set(targetKey, { ...target, hostLabel, environmentId: rawEnvId, hasVerifiedEnvIdentity });
       }
     }
-    const targets = [...dedupByEnv.values()];
+    const envTargetCounts = new Map<string, number>();
+    for (const target of dedupByTargetKey.values()) {
+      const envId = target.environmentId!;
+      envTargetCounts.set(envId, (envTargetCounts.get(envId) ?? 0) + 1);
+    }
+    const targets = [...dedupByTargetKey.values()].map(({ hasVerifiedEnvIdentity, ...target }) => {
+      const envId = target.environmentId!;
+      if (!hasVerifiedEnvIdentity && (envTargetCounts.get(envId) ?? 0) > 1 && target.remoteKey) {
+        return {
+          ...target,
+          environmentId: buildRemoteEnvironmentId(target.hostLabel || 'ssh-host', `conn:${target.remoteKey}`),
+        };
+      }
+      return target;
+    });
     if (targets.length === 0) {
       return {
         ok: true,
@@ -1743,7 +1775,21 @@ export class RemoteUsageSyncCoordinator {
         errors.push(`${res.hostLabel}: ${res.error}`);
       }
       for (const ev of res.events) {
-        eventsByKey.set(ev.event_key, ev);
+        const prev = eventsByKey.get(ev.event_key);
+        if (!prev) {
+          eventsByKey.set(ev.event_key, ev);
+          continue;
+        }
+        if (areSameKeyEventsCompatible(prev, ev)) {
+          const prevObs = prev.source_observed_at ?? 0;
+          const nextObs = ev.source_observed_at ?? 0;
+          if (nextObs >= prevObs) {
+            eventsByKey.set(ev.event_key, ev);
+          }
+        } else {
+          const scopedKey = buildConflictScopedEventKey(ev.event_key, ev.environment_id || ev.account_id || 'ssh-conflict');
+          eventsByKey.set(scopedKey, { ...ev, event_key: scopedKey });
+        }
       }
       for (const receipt of res.receipts) {
         const receiptKey = `${receipt.environment_id}::${receipt.source_id}`;

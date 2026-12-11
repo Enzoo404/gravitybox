@@ -1,4 +1,4 @@
-import { readdir, readFile, writeFile, stat } from 'node:fs/promises';
+import { readdir, readFile, writeFile, stat, open } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
@@ -292,6 +292,54 @@ export async function listCompiledScripts(root) {
   }
   await walk();
   return results.concat(GENERATED_DIST_FILES).sort();
+}
+
+export const PE_MACHINE_AMD64 = 0x8664;
+export const PE_MACHINE_I386 = 0x014c;
+export const PE_MACHINE_ARM64 = 0xaa64;
+
+/** Reads the COFF Machine field from a Windows PE executable without launching external tools. */
+export async function readPeMachine(filePath) {
+  const fh = await open(filePath, 'r');
+  try {
+    const { size } = await fh.stat();
+    if (size < 128) {
+      throw new Error(`PE 文件过小，不是有效的 Windows 可执行文件：${filePath}`);
+    }
+    const dos = Buffer.alloc(64);
+    await fh.read(dos, 0, 64, 0);
+    if (dos[0] !== 0x4d || dos[1] !== 0x5a) {
+      throw new Error(`缺少有效的 DOS MZ 头：${filePath}`);
+    }
+    const peOffset = dos.readUInt32LE(60);
+    if (peOffset < 64 || peOffset + 6 > size) {
+      throw new Error(`无效的 PE 头偏移 (${peOffset})：${filePath}`);
+    }
+    const pePrefix = Buffer.alloc(6);
+    await fh.read(pePrefix, 0, 6, peOffset);
+    if (pePrefix[0] !== 0x50 || pePrefix[1] !== 0x45 || pePrefix[2] !== 0x00 || pePrefix[3] !== 0x00) {
+      throw new Error(`缺少有效的 PE\\0\\0 签名：${filePath}`);
+    }
+    return pePrefix.readUInt16LE(4);
+  } finally {
+    await fh.close();
+  }
+}
+
+function formatPeMachineLabel(machine) {
+  if (machine === PE_MACHINE_AMD64) return 'x64 (AMD64, 0x8664)';
+  if (machine === PE_MACHINE_I386) return 'x86 (I386, 0x014c)';
+  if (machine === PE_MACHINE_ARM64) return 'arm64 (0xaa64)';
+  return `0x${machine.toString(16)}`;
+}
+
+/** Asserts that a Windows PE executable targets x64 (COFF Machine 0x8664). */
+export async function assertPeX64(filePath, label = basename(filePath)) {
+  const machine = await readPeMachine(filePath);
+  if (machine !== PE_MACHINE_AMD64) {
+    throw new Error(`${label} PE 架构不匹配：期望 x64 (0x8664)，实际 ${formatPeMachineLabel(machine)}`);
+  }
+  return machine;
 }
 
 export async function collectReleaseArtifacts(root) {

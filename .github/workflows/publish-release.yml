@@ -12,12 +12,11 @@ on:
         required: true
         type: string
       win_installer_sha256:
-        description: '（可选）实际实机验收的 Windows 安装器 (-setup.exe) 的完整 SHA-256'
-        required: false
-        default: ''
+        description: '实际实机验收的 Windows 安装器 (-setup.exe) 的完整 SHA-256'
+        required: true
         type: string
       acceptance_confirmed:
-        description: '我已验收该 DMG 的安装、升级和数据保留，并确认公开发布'
+        description: '我已验收该 DMG 与 Windows 安装器的安装、升级和数据保留，并确认公开发布'
         required: true
         default: false
         type: boolean
@@ -51,6 +50,7 @@ jobs:
         shell: bash
         run: |
           [[ "$CONTROLLER_REF" == refs/heads/main ]] || { echo '请从 main 运行发布流程' >&2; exit 1; }
+          [[ -n "${EXPECTED_WIN_INSTALLER_SHA256:-}" ]] || { echo '需要提供实机验收的 Windows 安装器完整 SHA-256' >&2; exit 1; }
           [[ "$ACCEPTANCE_CONFIRMED" == true ]] || { echo '需要先完成安装、升级和数据保留验收' >&2; exit 1; }
 
       - name: Checkout Release Controller

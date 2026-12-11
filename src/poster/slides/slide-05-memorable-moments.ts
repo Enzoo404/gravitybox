@@ -18,7 +18,7 @@ import {
   fitAndTruncate,
   fitFontSize,
   formatCompactTokens,
-  sanitizePosterPublicLabel,
+  sanitizePosterPublicModelLabel,
   truncateVisual,
   wrapVisualLines,
 } from '../text-layout.js';
@@ -127,7 +127,7 @@ export function renderSlide05MemorableMoments(annual: AnnualReport, ctx: AnnualS
     m1Quote = isEn ? '“Waiting for your first recorded session in this period.”' : '「等待你的第一场编码对话点亮时间轴。」';
     m1Sub = isEn ? 'Local ledger · zero upload' : '纯本地账本核算 · 零上传';
   } else if (nm) {
-    const mName = sanitizePosterPublicLabel(nm.model, 'AI');
+    const mName = sanitizePosterPublicModelLabel(nm.model, 'AI');
     const dateHuman = formatHumanDate(nm.date, annual.locale, includeYear);
     m1Tag = isEn ? '01 · MIDNIGHT MEMORY' : '01 · 深夜守夜';
     m1Right = dateHuman;
@@ -137,7 +137,7 @@ export function renderSlide05MemorableMoments(annual: AnnualReport, ctx: AnnualS
       : `「万籁俱寂的凌晨 ${nm.time}，你仍和 ${mName} 并肩调试。」`;
     m1Sub = isEn ? `Latest night session · ${mName}` : `最晚的一次并肩调试 · ${mName}`;
   } else if (eb) {
-    const mName = sanitizePosterPublicLabel(eb.model, 'AI');
+    const mName = sanitizePosterPublicModelLabel(eb.model, 'AI');
     const dateHuman = formatHumanDate(eb.date, annual.locale, includeYear);
     m1Tag = isEn ? '01 · FIRST LIGHT' : '01 · 晨光开篇';
     m1Right = dateHuman;
@@ -166,7 +166,7 @@ export function renderSlide05MemorableMoments(annual: AnnualReport, ctx: AnnualS
   let m2Sub = '';
   if (annual.has_data && pd) {
     const pdDate = formatHumanDate(pd.date, annual.locale, includeYear);
-    const pdModel = sanitizePosterPublicLabel(pd.top_model_display_name || pd.top_model || annual.model_bond?.top_model_display_name || 'AI', 'AI');
+    const pdModel = sanitizePosterPublicModelLabel(pd.top_model_display_name || pd.top_model || annual.model_bond?.top_model_display_name || 'AI', 'AI');
     m2Hero = `${pdDate} · ${formatCompactTokens(pd.tokens)}`;
     if (pd.multiplier && pd.multiplier >= 1.5) {
       m2Pill = isEn ? `${pd.multiplier}× DAILY AVG` : `日常 ${pd.multiplier}×`;

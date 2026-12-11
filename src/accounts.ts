@@ -28,17 +28,20 @@ import {
 } from './account-keychain.js';
 import {
   defaultGravityBoxStateDir,
+  isOwnedByCurrentUser,
   pathsEqual,
   unlinkWithRetry,
 } from './platform/index.js';
 import {
   parseExplicitExpiryTimestamp,
   readLocalSessionCredentialsFromHost,
+  type LocalSessionIdentityConflict,
 } from './account-session-reader.js';
 import {
   importAccountsFromJsonWithHost,
   importAccountsFromLocalScanWithHost,
   exportAccountsBackupWithHost,
+  readSafeLocalFile,
   type AccountBackupHost,
   type LocalAccountScanImportResult,
 } from './account-backup.js';
@@ -434,10 +437,18 @@ export class AccountsManager {
     }
     try {
       const st = await lstat(this.indexPath);
+      if (!st.isFile() || st.isSymbolicLink() || !isOwnedByCurrentUser(st)) {
+        throw new Error('unsafe_index_file');
+      }
       if (this.indexCache && this.indexCache.mtimeMs === st.mtimeMs && this.indexCache.size === st.size) {
         return structuredClone(this.indexCache.index);
       }
-      const raw = await readFile(this.indexPath);
+      const raw = await readSafeLocalFile(
+        this.indexPath,
+        10 * 1024 * 1024,
+        { dev: st.dev, ino: st.ino },
+        { allowFallbackWhenHelperMissing: true }
+      );
       const sanitized = sanitizeJsonString(raw);
       if (sanitized.trim()) {
         const parsed = JSON.parse(sanitized);
@@ -491,7 +502,12 @@ export class AccountsManager {
       for (const file of files) {
         if (!file.endsWith('.json')) continue;
         try {
-          const raw = await readFile(join(this.accountsDir, file));
+          const raw = await readSafeLocalFile(
+            join(this.accountsDir, file),
+            2 * 1024 * 1024,
+            undefined,
+            { allowFallbackWhenHelperMissing: true }
+          );
           const acc = JSON.parse(sanitizeJsonString(raw)) as Account;
           if (acc && acc.id && (tombIds.has(acc.id) || tombEmails.has(String(acc.email || '').toLowerCase()))) {
             // 已删除账号的残留文件：清理而不是复活。
@@ -543,11 +559,19 @@ export class AccountsManager {
     const filePath = join(this.accountsDir, `${id}.json`);
     try {
       const st = await lstat(filePath);
+      if (!st.isFile() || st.isSymbolicLink() || !isOwnedByCurrentUser(st)) {
+        throw new Error(bt('accounts.err.corrupt_file'));
+      }
       const cached = this.accountCache.get(id);
       if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
         return cached;
       }
-      const raw = await readFile(filePath);
+      const raw = await readSafeLocalFile(
+        filePath,
+        2 * 1024 * 1024,
+        { dev: st.dev, ino: st.ino },
+        { allowFallbackWhenHelperMissing: true }
+      );
       const acc = JSON.parse(sanitizeJsonString(raw)) as Account;
       if (!acc) return null;
       if (acc.quota_refresh_error && /双周期|dual window/i.test(acc.quota_refresh_error)) {
@@ -1002,7 +1026,7 @@ export class AccountsManager {
    */
   async importAccountsFromLocalScan(
     homeDir: string,
-    options: { customPaths?: unknown; env?: NodeJS.ProcessEnv; dryRun?: boolean } = {}
+    options: { customPaths?: unknown; env?: NodeJS.ProcessEnv; dryRun?: boolean; scanToken?: string } = {}
   ): Promise<LocalAccountScanImportResult> {
     return importAccountsFromLocalScanWithHost(this.createBackupHost(), homeDir, options);
   }
@@ -1539,7 +1563,7 @@ export class AccountsManager {
     profileDir?: string;
     expectedEmail?: string;
     strictSandboxGuard?: boolean;
-  }): Promise<{ token: TokenData | null; email: string | null }> {
+  }): Promise<{ token: TokenData | null; email: string | null; conflict?: LocalSessionIdentityConflict }> {
     return readLocalSessionCredentialsFromHost(
       { stateDir: this.stateDir, target: this.target },
       options
@@ -1634,21 +1658,44 @@ export class AccountsManager {
     keychain?: KeychainAdapter;
     homeDir?: string;
     appSupportDir?: string;
+    profileDir?: string;
   }): Promise<Account> {
     const homeDir = options?.homeDir ?? homedir();
     const isSandboxHome = homeDir !== homedir();
-    let { token: extractedToken, email: extractedEmail } = await this.readLocalSessionCredentials(options);
+    let { token: extractedToken, email: extractedEmail, conflict } = await this.readLocalSessionCredentials(options);
     let extractedName: string | null = null;
     let liveQuota: QuotaData | null = null;
 
-    // A live identity may enrich the same account, or provide the email for the active local session when state.vscdb is absent.
-    if (!isSandboxHome && (extractedEmail || extractedToken)) {
-      const lsStatus = await this.probeLiveLanguageServer(globalThis.fetch, { forceRefresh: true });
-      if (lsStatus?.email && (!extractedEmail || lsStatus.email.trim().toLowerCase() === extractedEmail.trim().toLowerCase())) {
-        extractedEmail = extractedEmail || lsStatus.email;
-        extractedName = lsStatus.name || null;
-        liveQuota = { ...lsStatus.quota, source: 'live' };
+    // A live identity may disambiguate a keychain vs state.vscdb conflict, enrich the same account,
+    // or provide the email for the active local session when state.vscdb is absent.
+    const lsStatus = (!isSandboxHome && (extractedEmail || extractedToken || conflict))
+      ? await this.probeLiveLanguageServer(globalThis.fetch, { forceRefresh: true })
+      : null;
+
+    if (conflict) {
+      const liveLower = lsStatus?.email?.trim().toLowerCase() ?? '';
+      const primaryLower = conflict.primaryEmail.trim().toLowerCase();
+      const vscdbLower = conflict.vscdbEmail.trim().toLowerCase();
+      if (liveLower && liveLower === primaryLower) {
+        // Live language_server confirms the primary keychain credential belongs to the active session.
+      } else if (liveLower && liveLower === vscdbLower && conflict.vscdbToken) {
+        extractedToken = conflict.vscdbToken;
+        extractedEmail = conflict.vscdbEmail;
+      } else {
+        throw new CodedAccountError(
+          'session_identity_conflict',
+          bt('accounts.err.session_identity_conflict', {
+            keychainEmail: conflict.primaryEmail,
+            vscdbEmail: conflict.vscdbEmail,
+          })
+        );
       }
+    }
+
+    if (lsStatus?.email && (!extractedEmail || lsStatus.email.trim().toLowerCase() === extractedEmail.trim().toLowerCase())) {
+      extractedEmail = extractedEmail || lsStatus.email;
+      extractedName = lsStatus.name || null;
+      liveQuota = { ...lsStatus.quota, source: 'live' };
     }
 
     if (!extractedToken || !extractedToken.refresh_token) {
