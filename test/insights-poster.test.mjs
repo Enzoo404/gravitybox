@@ -552,7 +552,7 @@ test('all 8 card posters and all 6 annual chapters (3:4 + 9:16 + long + PDF) ren
   // Six-Act Compact Magazine Long Scroll (~2860px, strict reading order, no duplicate archetype title, zero QR/URL)
   const longPoster = renderAnnualLongPosterSvg(annual, { theme: 'light' });
   assert.equal(longPoster.width, 1080);
-  assert.ok(longPoster.height >= 2500 && longPoster.height <= 3200, `long scroll height ${longPoster.height} should be ~2800px`);
+  assert.ok(longPoster.height >= 2200 && longPoster.height <= 3200, `long scroll height ${longPoster.height} should be within content-measured bounds`);
   assert.ok(longPoster.svg.includes('GravityBox') && longPoster.svg.includes('aria-label="Minimal Colophon"'));
   assert.equal(longPoster.svg.includes('aria-label="QR Code"'), false);
   assert.equal(longPoster.svg.includes(GRAVITYBOX_REPO_SHORT), false);

@@ -18,6 +18,7 @@ import {
 import {
   escapeXml,
   estimateTextWidthPx,
+  fitFontSize,
   truncateVisual,
 } from './text-layout.js';
 
@@ -439,10 +440,11 @@ export function renderPolarAstrolabe(
 
   const windowDisplay = peakWindow && peakWindow !== '—' ? peakWindow : '—';
   const winFs = Math.round(r * (windowDisplay.length > 7 ? 0.112 : 0.128));
+  const personaFs = fitFontSize(persona, (innerR - 14) * 1.85, r < 220 ? 14.5 : 19, 11, 700);
   parts.push(
     `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(innerR - 4).toFixed(1)}" fill="${atm.isDark ? '#0D0A08' : '#FFFFFF'}" stroke="${atm.borderStrong}" stroke-width="1.4" />`,
     `<text x="${cx.toFixed(1)}" y="${(cy - (r < 220 ? 11 : 14)).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${MONO_FONT}" font-size="${winFs}" font-weight="800" fill="${atm.textPrimary}">${escapeXml(windowDisplay)}</text>`,
-    `<text x="${cx.toFixed(1)}" y="${(cy + (r < 220 ? 16 : 22)).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="${r < 220 ? 15.5 : 19}" font-weight="700" fill="${atm.accent}">${escapeXml(persona)}</text>`,
+    `<text x="${cx.toFixed(1)}" y="${(cy + (r < 220 ? 16 : 22)).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${SANS_FONT}" font-size="${personaFs}" font-weight="700" fill="${atm.accent}">${escapeXml(persona)}</text>`,
   );
 
   return { defs, body: parts.join('') };
