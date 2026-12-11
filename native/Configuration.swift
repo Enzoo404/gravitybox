@@ -57,6 +57,7 @@ struct AppConfiguration: Codable {
     var appLanguage: String? = nil
     var antigravityProxyMode = "off"
     var antigravityProxyManualUrl = ""
+    var antigravityProxyAuthRef: String? = nil
     var privacyMaskAccounts = false
     var starPromptDismissed = false
     var starPromptShownVersions: [String] = []
@@ -66,7 +67,7 @@ struct AppConfiguration: Codable {
     static let maxStarPromptVersions = 3
 
     enum CodingKeys: String, CodingKey {
-        case autoPricingSyncEnabled, autoDictionarySyncEnabled, hudEnabled, translationEnabled, quotaRefreshMinutes, schema, lastPage, navigationVersion, launchAntigravityOnStart, autoUpdateEnabled, lastCleanedVersion, accountsCollapsed, menuSelectedTab, menuUsagePeriod, menuUsageEnvironmentId, menuTrendMetric, applicationChannel, appLanguage, antigravityProxyMode, antigravityProxyManualUrl, privacyMaskAccounts, starPromptDismissed, starPromptShownVersions
+        case autoPricingSyncEnabled, autoDictionarySyncEnabled, hudEnabled, translationEnabled, quotaRefreshMinutes, schema, lastPage, navigationVersion, launchAntigravityOnStart, autoUpdateEnabled, lastCleanedVersion, accountsCollapsed, menuSelectedTab, menuUsagePeriod, menuUsageEnvironmentId, menuTrendMetric, applicationChannel, appLanguage, antigravityProxyMode, antigravityProxyManualUrl, antigravityProxyAuthRef, privacyMaskAccounts, starPromptDismissed, starPromptShownVersions
     }
 
     init() {}
@@ -110,6 +111,12 @@ struct AppConfiguration: Codable {
         }
         antigravityProxyManualUrl = ((try? container.decodeIfPresent(String.self, forKey: .antigravityProxyManualUrl)) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let rawAuthRef = try? container.decodeIfPresent(String.self, forKey: .antigravityProxyAuthRef) {
+            let trimmedRef = rawAuthRef.trimmingCharacters(in: .whitespacesAndNewlines)
+            antigravityProxyAuthRef = trimmedRef.isEmpty ? nil : trimmedRef
+        } else {
+            antigravityProxyAuthRef = nil
+        }
         privacyMaskAccounts = (try? container.decode(Bool.self, forKey: .privacyMaskAccounts)) ?? false
         if container.contains(.starPromptDismissed) {
             if let decoded = try? container.decode(Bool.self, forKey: .starPromptDismissed) {

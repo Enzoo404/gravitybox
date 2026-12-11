@@ -531,7 +531,7 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
         }
 
         let currentMode = app.effectiveProxyMode()
-        let currentManualUrl = app.configuration.value.antigravityProxyManualUrl
+        let currentManualUrl = "\(app.configuration.value.antigravityProxyManualUrl)#\(app.configuration.value.antigravityProxyAuthRef ?? "")"
         let now = Date()
         let hasTestOverride = SystemProxyResolver.testSystemProxySettingsOverride != nil
             || SystemProxyResolver.testRunningProxyStateOverride != nil
@@ -606,7 +606,7 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
                     guard self.proxyInspectGeneration == targetGeneration,
                           !self.editingManualProxyMode,
                           self.app.effectiveProxyMode() == expectedMode,
-                          self.app.configuration.value.antigravityProxyManualUrl == expectedManualUrl,
+                          "\(self.app.configuration.value.antigravityProxyManualUrl)#\(self.app.configuration.value.antigravityProxyAuthRef ?? "")" == expectedManualUrl,
                           (self.lastProxyResolution?.resolution ?? expectedResolution) == expectedResolution else {
                         return
                     }
@@ -1137,7 +1137,7 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
             editingManualProxyMode = false
             proxyManualValidationError = nil
             do {
-                try app.applyProxyConfiguration(mode: mode, manualUrl: app.configuration.value.antigravityProxyManualUrl)
+                try app.applyProxyConfiguration(mode: mode, manualUrl: "", preserveCredentials: true)
             } catch {
                 showError(error)
             }
@@ -1147,9 +1147,8 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
             }
         case .manual:
             let candidate = proxyManualField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            let saved = app.configuration.value.antigravityProxyManualUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-            let savedEndpoint = SystemProxyResolver.manualDisplayEndpoint(saved)
-            let preserveSavedCredentials = !proxyManualFieldDirty && !saved.isEmpty && (candidate.isEmpty || candidate == savedEndpoint)
+            let savedEndpoint = SystemProxyResolver.manualDisplayEndpoint(app.configuration.value.antigravityProxyManualUrl)
+            let preserveSavedCredentials = !proxyManualFieldDirty && !savedEndpoint.isEmpty && (candidate.isEmpty || candidate == savedEndpoint)
             if candidate.isEmpty && !preserveSavedCredentials {
                 editingManualProxyMode = true
                 proxyManualValidationError = nil
@@ -1174,7 +1173,11 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
                 return
             }
             do {
-                try app.applyProxyConfiguration(mode: .manual, manualUrl: preserveSavedCredentials ? saved : candidate)
+                try app.applyProxyConfiguration(
+                    mode: .manual,
+                    manualUrl: preserveSavedCredentials ? savedEndpoint : candidate,
+                    preserveCredentials: preserveSavedCredentials
+                )
                 editingManualProxyMode = false
                 proxyManualFieldDirty = false
                 proxyManualValidationError = nil
@@ -1192,11 +1195,14 @@ final class PreferencesController: NSObject, NSTextFieldDelegate {
 
     @objc func applyManualProxy() {
         let raw = proxyManualField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let saved = app.configuration.value.antigravityProxyManualUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        let savedEndpoint = SystemProxyResolver.manualDisplayEndpoint(saved)
-        let preserveSavedCredentials = !proxyManualFieldDirty && !saved.isEmpty && raw == savedEndpoint
+        let savedEndpoint = SystemProxyResolver.manualDisplayEndpoint(app.configuration.value.antigravityProxyManualUrl)
+        let preserveSavedCredentials = !proxyManualFieldDirty && !savedEndpoint.isEmpty && raw == savedEndpoint
         do {
-            try app.applyProxyConfiguration(mode: .manual, manualUrl: preserveSavedCredentials ? saved : raw)
+            try app.applyProxyConfiguration(
+                mode: .manual,
+                manualUrl: preserveSavedCredentials ? savedEndpoint : raw,
+                preserveCredentials: preserveSavedCredentials
+            )
             editingManualProxyMode = false
             proxyManualFieldDirty = false
             proxyManualValidationError = nil

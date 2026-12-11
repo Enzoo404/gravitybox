@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream, readFileSync } from 'node:fs';
 import { unlink } from 'node:fs/promises';
@@ -950,17 +950,40 @@ export function setRuntimeProxyConfig(input: {
   return { ...runtimeProxyConfig };
 }
 
+export function readMacProxyAuthFromKeychain(authRef: string): string | null {
+  const trimmed = authRef.trim();
+  if (process.platform !== 'darwin' || !/^[a-zA-Z0-9._-]{1,128}$/.test(trimmed)) return null;
+  if (process.env.GRAVITYBOX_DISABLE_KEYCHAIN_PROXY_READ === '1') return null;
+  try {
+    const out = execFileSync(
+      '/usr/bin/security',
+      ['find-generic-password', '-s', 'com.gravitybox.antigravity.proxy', '-a', trimmed, '-w'],
+      { encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+    const secret = out.replace(/\r?\n$/, '');
+    return secret.length > 0 ? secret : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Load `antigravityProxyMode` and `antigravityProxyManualUrl` from `<stateDir>/config.json` on startup.
- * Fails safe to `'off'` if config is missing or unreadable; never crashes startup.
+ * Load `antigravityProxyMode`, `antigravityProxyManualUrl`, and optional macOS Keychain `antigravityProxyAuthRef`
+ * from `<stateDir>/config.json` on startup. Fails safe to `'off'` if config is missing or unreadable.
  */
-export function loadProxyConfigFromStateDir(stateDir: string): ProxyRuntimeConfig {
+export function loadProxyConfigFromStateDir(
+  stateDir: string,
+  options?: { readKeychainAuth?: (ref: string) => string | null },
+): ProxyRuntimeConfig {
   const configPath = join(stateDir, 'config.json');
   try {
     const parsed = JSON.parse(readFileSync(configPath, 'utf8'));
     const rawMode = parsed?.antigravityProxyMode;
     const rawManual = typeof parsed?.antigravityProxyManualUrl === 'string'
       ? parsed.antigravityProxyManualUrl.trim()
+      : '';
+    const rawAuthRef = typeof parsed?.antigravityProxyAuthRef === 'string'
+      ? parsed.antigravityProxyAuthRef.trim()
       : '';
     const mode: ProxyMode = isProxyMode(rawMode) ? rawMode : 'off';
     let manualUrl = rawManual;
@@ -969,6 +992,17 @@ export function loadProxyConfigFromStateDir(stateDir: string): ProxyRuntimeConfi
         manualUrl = normalizeManualProxyUrl(rawManual);
       } catch {
         manualUrl = rawManual;
+      }
+      if (rawAuthRef && !proxyUrlHasCredentials(manualUrl)) {
+        const reader = options?.readKeychainAuth ?? readMacProxyAuthFromKeychain;
+        const userInfo = reader(rawAuthRef);
+        const schemeIdx = manualUrl.indexOf('://');
+        if (userInfo && schemeIdx > 0) {
+          const assembled = `${manualUrl.slice(0, schemeIdx + 3)}${userInfo}@${manualUrl.slice(schemeIdx + 3)}`;
+          try {
+            manualUrl = normalizeManualProxyUrl(assembled);
+          } catch {}
+        }
       }
     }
     runtimeProxyConfig = { mode, manualUrl };

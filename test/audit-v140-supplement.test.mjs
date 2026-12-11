@@ -15,6 +15,10 @@ import {
   replaceTopicRow,
 } from '../dist/upstream/state-vscdb-schema.js';
 import { setActiveLocale } from '../dist/i18n.js';
+import { loadProxyConfigFromStateDir } from '../dist/proxy.js';
+import { resolve } from 'node:path';
+
+const ROOT = resolve(import.meta.dirname, '..');
 
 async function fileExists(p) {
   try {
@@ -513,4 +517,214 @@ test('S11: expired completed recovery journal auto-purges credentials while pres
   const prunedPending = await service.pruneExpiredRecovery();
   assert.equal(prunedPending.pruned, false);
   assert.match(await readFile(journalPath, 'utf8'), /must-keep-cli-snapshot/);
+});
+
+test('10-handoff: crash between writing cli-rollback-pending and unlinking rollbackPath recovers cleanly on restart', async (t) => {
+  setActiveLocale('zh-Hans');
+  const dir = await mkdtemp(join(tmpdir(), 'gb-10-handoff-'));
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  const stateDir = join(dir, 'state');
+  const profileDir = join(dir, 'profile');
+  const geminiDir = join(dir, 'gemini');
+  const cliDir = join(geminiDir, 'antigravity-cli');
+  await mkdir(cliDir, { recursive: true });
+
+  const manager = new AccountsManager(stateDir);
+  const accA = await manager.upsertAccount({
+    id: 'acc-10h-a',
+    email: 'h10-a@example.invalid',
+    name: 'H10 A',
+    token: { access_token: 'a1', refresh_token: 'r1', expiry_timestamp: Math.floor(Date.now() / 1000) + 3600 },
+  });
+  const accB = await manager.upsertAccount({
+    id: 'acc-10h-b',
+    email: 'h10-b@example.invalid',
+    name: 'H10 B',
+    token: { access_token: 'a2', refresh_token: 'r2', expiry_timestamp: Math.floor(Date.now() / 1000) + 3600 },
+  });
+  await manager.setCurrentAccount(accA.id);
+  await createStateVscdb(profileDir, accA);
+  const keychain = new MockKeychainAdapter();
+  await syncAccountToKeychain(accA, keychain);
+
+  const cliPath = join(cliDir, 'antigravity-oauth-token');
+  const cliPayloadA = `${buildGoOauthPayload(accA)}\n`;
+  await writeFile(cliPath, cliPayloadA, 'utf8');
+
+  let failCli = false;
+  const makeService = () => new AccountSwitchService(manager, {
+    stateDir,
+    profile: profileDir,
+    geminiDir,
+    keychain,
+    isRunning: async () => false,
+    writeCliText: async (targetPath, content) => {
+      if (failCli) {
+        const err = new Error('EACCES: injected CLI fault');
+        err.code = 'EACCES';
+        throw err;
+      }
+      await writeFile(targetPath, content, 'utf8');
+    },
+  });
+
+  const svc1 = makeService();
+  await svc1.switchAccount(accB.id);
+  const journalPath = join(stateDir, 'account-switch-journal-stable.json');
+  const rollbackPath = join(stateDir, 'account-switch-journal-stable.json.rollback.json');
+  const preRollbackJournal = JSON.parse(await readFile(journalPath, 'utf8'));
+
+  // Trigger partial CLI rollback failure -> journal transitions to cli-rollback-pending.
+  failCli = true;
+  const partial = await svc1.rollback();
+  assert.equal(partial.partial, true);
+
+  // Reconstruct the exact crash window: journal is cli-rollback-pending AND rollbackPath was not unlinked yet.
+  const dbPath = join(profileDir, 'User', 'globalStorage', 'state.vscdb');
+  const currentDb = new DatabaseSync(dbPath);
+  const rowsAfter = {};
+  try {
+    for (const row of currentDb.prepare('SELECT key, value FROM ItemTable').all()) {
+      rowsAfter[row.key] = row.value;
+    }
+  } finally {
+    currentDb.close();
+  }
+  const filesSnap = await Promise.all(
+    preRollbackJournal.files.map(async (f) => ({
+      path: f.path,
+      before: f.after,
+      after: await readFile(f.path, 'utf8'),
+    })),
+  );
+  await writeFile(
+    rollbackPath,
+    JSON.stringify({
+      version: 1,
+      phase: 'committed',
+      databasePath: dbPath,
+      hadDatabase: true,
+      rowsBefore: preRollbackJournal.after,
+      rowsAfter,
+      files: filesSnap,
+      cliSnapshots: preRollbackJournal.cliSnapshots,
+      keychainBefore: preRollbackJournal.keychainAfter,
+      keychainAfter: await keychain.readPassword('gemini', 'antigravity'),
+      originalJournal: preRollbackJournal,
+    }),
+    'utf8',
+  );
+
+  // Restart with a brand-new service instance after fault clears: must reconcile without journal_modified error!
+  failCli = false;
+  const svc2 = makeService();
+  const recovered = await svc2.rollback();
+  assert.notEqual(recovered.partial, true);
+  assert.equal(await readFile(cliPath, 'utf8'), cliPayloadA);
+  assert.equal(await fileExists(rollbackPath), false, 'stale rollbackPath must be unlinked after recovery');
+  assert.equal((await svc2.recoveryInfo()).status, 'rolled-back');
+});
+
+test('03-prestage: preparePendingRecoveryPurge propagates write errors, skips live accounts on restart, and drains deleted accounts', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-03-prestage-'));
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  const manager = new AccountsManager(dir);
+  const service = new AccountSwitchService(manager, {
+    stateDir: dir,
+    profile: join(dir, 'profile'),
+    isRunning: async () => false,
+  });
+
+  const acc = await manager.upsertAccount({
+    id: 'acc-03-pre',
+    email: 'pre03@example.invalid',
+    name: 'Pre03',
+    token: { access_token: 'a1', refresh_token: 'r1', expiry_timestamp: Math.floor(Date.now() / 1000) + 3600 },
+  });
+
+  const journalPath = join(dir, 'account-switch-journal-stable.json');
+  await writeFile(
+    journalPath,
+    JSON.stringify({
+      version: 1,
+      status: 'complete',
+      at: new Date().toISOString(),
+      before: { user: acc.email },
+      after: {},
+      files: [],
+      cliSnapshots: [],
+      keychainBefore: 'secret-pre03',
+      keychainAfter: '',
+    }),
+    'utf8',
+  );
+
+  // 1) Queue write failure must throw (never swallowed) so account deletion can abort safely.
+  await assert.rejects(
+    () => service.preparePendingRecoveryPurge(
+      { id: acc.id, email: acc.email },
+      { writeQueue: async () => { throw new Error('ENOSPC: queue write failed'); } },
+    ),
+    /ENOSPC/,
+  );
+
+  // 2) Pre-staging before crash (account still exists): restart drain cancels intent and preserves journal.
+  await service.preparePendingRecoveryPurge({ id: acc.id, email: acc.email });
+  const drainLive = await service.drainPendingRecoveryPurges();
+  assert.equal(drainLive.cleared, 0);
+  assert.equal(drainLive.remaining, 0);
+  assert.match(await readFile(journalPath, 'utf8'), /secret-pre03/);
+
+  // 3) Pre-staging + account deleted + immediate crash before purge: restart drain scrubs journal cleanly.
+  await service.preparePendingRecoveryPurge({ id: acc.id, email: acc.email });
+  await manager.deleteAccount(acc.id);
+  const drainDeleted = await service.drainPendingRecoveryPurges();
+  assert.equal(drainDeleted.cleared, 1);
+  assert.equal(drainDeleted.remaining, 0);
+  assert.equal((await readFile(journalPath, 'utf8')).includes('secret-pre03'), false);
+});
+
+test('01/08/09 contracts: Node proxy Keychain authRef loader, NSIS post-lock re-verify, and strict backendRequest ok===true', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-01-proxy-'));
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  // 01: Node startup loader assembles manualUrl from clean endpoint + Keychain ref without writing secrets to config.json.
+  const cfgPath = join(dir, 'config.json');
+  await writeFile(
+    cfgPath,
+    JSON.stringify({
+      antigravityProxyMode: 'manual',
+      antigravityProxyManualUrl: 'http://127.0.0.1:7890',
+      antigravityProxyAuthRef: 'manual-proxy-test-ref',
+    }),
+    'utf8',
+  );
+  const loaded = loadProxyConfigFromStateDir(dir, {
+    readKeychainAuth: (ref) => (ref === 'manual-proxy-test-ref' ? 'proxyuser:proxypass' : null),
+  });
+  assert.equal(loaded.mode, 'manual');
+  assert.equal(loaded.manualUrl, 'http://proxyuser:proxypass@127.0.0.1:7890');
+  const diskCfg = await readFile(cfgPath, 'utf8');
+  assert.equal(diskCfg.includes('proxypass'), false);
+
+  // 08: NSIS Uninstall section re-verifies target ownership AFTER acquiring install dir lock.
+  const nsi = await readFile(join(ROOT, 'tools', 'gravitybox-win.nsi'), 'utf8');
+  const uninstallSection = nsi.slice(nsi.indexOf('Section "Uninstall"'));
+  const lockIdx = uninstallSection.indexOf('Call un.AcquireInstallDirLock');
+  const postLockVerifyIdx = uninstallSection.indexOf('Call un.VerifyUninstallTarget', lockIdx);
+  const firstDeleteIdx = uninstallSection.indexOf('RMDir /r "$INSTDIR\\resources"');
+  assert.ok(lockIdx > 0 && postLockVerifyIdx > lockIdx && postLockVerifyIdx < firstDeleteIdx, 'NSIS must re-verify target after lock and before deletion');
+
+  // 09: Windows backendRequest strictly requires ok === true (rejects malformed/missing ok).
+  const tauriTs = await readFile(join(ROOT, 'windows', 'app', 'src', 'lib', 'tauri.ts'), 'utf8');
+  assert.match(tauriTs, /if \(!res \|\| typeof res !== 'object' \|\| Array\.isArray\(res\)\)/);
+  assert.match(tauriTs, /if \(rec\.ok !== true\)/);
 });

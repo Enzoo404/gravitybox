@@ -45,8 +45,11 @@ export async function backendRequest<T = Record<string, unknown>>(
   payload: Record<string, unknown>,
 ): Promise<T> {
   const res = await backendRequestRaw<T>(payload);
-  if (res && typeof res === 'object' && (res as Record<string, unknown>).ok === false) {
-    const rec = res as Record<string, unknown>;
+  if (!res || typeof res !== 'object' || Array.isArray(res)) {
+    throw new BackendRequestError('Invalid backend response');
+  }
+  const rec = res as Record<string, unknown>;
+  if (rec.ok !== true) {
     const message =
       (typeof rec.error === 'string' && rec.error.trim()) ||
       (typeof rec.message === 'string' && rec.message.trim()) ||

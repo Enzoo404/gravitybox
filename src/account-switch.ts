@@ -931,7 +931,31 @@ export class AccountSwitchService {
       stripControlledCliMeta(this.completedRollback(original)),
     ];
     const canonicalCurrent = JSON.stringify(stripControlledCliMeta(currentJournal));
-    if (!knownJournals.some(value => JSON.stringify(value) === canonicalCurrent)) {
+    let journalMatchesKnown = knownJournals.some(value => JSON.stringify(value) === canonicalCurrent);
+    // 10-handoff: Also accept cli-rollback-pending written right before rollbackPath unlinks,
+    // verifying desktop fields match pendingCliRollback(original, []) and every remaining CLI
+    // snapshot belongs verbatim to the original transaction's snapshot set.
+    if (!journalMatchesKnown && currentJournal.status === 'cli-rollback-pending') {
+      const allowedCliSet = new Set(
+        (record.cliSnapshots ?? original.cliSnapshots ?? []).map(snap => JSON.stringify(snap)),
+      );
+      const currentCliList = Array.isArray(currentJournal.cliSnapshots) ? currentJournal.cliSnapshots : null;
+      const cliSubsetValid = Boolean(
+        currentCliList &&
+        currentCliList.length > 0 &&
+        currentCliList.every(snap => allowedCliSet.has(JSON.stringify(snap))),
+      );
+      const expectedPendingBase = JSON.stringify(
+        stripControlledCliMeta(this.pendingCliRollback(original, [])),
+      );
+      const currentPendingBase = JSON.stringify(
+        stripControlledCliMeta({ ...currentJournal, cliSnapshots: [] }),
+      );
+      if (cliSubsetValid && currentPendingBase === expectedPendingBase) {
+        journalMatchesKnown = true;
+      }
+    }
+    if (!journalMatchesKnown) {
       throw new Error(bt('switch.err.journal_modified'));
     }
     if (await this.optionalRegular(dbPath) !== record.hadDatabase) throw new Error(bt('switch.err.db_changed_rollback_kept'));
@@ -941,7 +965,12 @@ export class AccountSwitchService {
       const rows = tx ? await tx.rows() : {};
       const isBefore = rowsDigest(rows) === rowsDigest(record.rowsBefore), isAfter = rowsDigest(rows) === rowsDigest(record.rowsAfter);
       if (!isBefore && !isAfter) throw new Error(bt('switch.err.db_external_modified'));
-      const committed = isAfter && (!isBefore || record.phase === 'committed' || currentJournal.status === 'rolled-back');
+      const committed = isAfter && (
+        !isBefore ||
+        record.phase === 'committed' ||
+        currentJournal.status === 'rolled-back' ||
+        currentJournal.status === 'cli-rollback-pending'
+      );
       for (const file of record.files) {
         await this.regular(file.path);
         const value = await readFile(file.path, 'utf8');
@@ -969,7 +998,10 @@ export class AccountSwitchService {
       // If any CLI snapshot fails with a retryable I/O error, persist cli-rollback-pending instead of terminal rolled-back.
       let cliStillPending = false;
       if (committed) {
-        const cliSnapshots = record.cliSnapshots ?? original.cliSnapshots;
+        const cliSnapshots =
+          currentJournal.status === 'cli-rollback-pending' && Array.isArray(currentJournal.cliSnapshots)
+            ? currentJournal.cliSnapshots
+            : (record.cliSnapshots ?? original.cliSnapshots);
         const cliSync = await this.restoreCliSnapshots(cliSnapshots, original);
         if (cliSync.retryableSnapshots.length > 0) {
           cliStillPending = true;
@@ -1356,23 +1388,45 @@ export class AccountSwitchService {
     }
   }
 
-  private async writePendingPurges(entries: Array<{ id: string; email?: string; queuedAt: string }>): Promise<void> {
+  private async writePendingPurges(
+    entries: Array<{ id: string; email?: string; queuedAt: string }>,
+    writeQueue: (path: string, value: unknown) => Promise<void> = atomicJson,
+  ): Promise<void> {
     if (entries.length === 0) {
       await unlink(this.pendingPurgesPath).catch(() => {});
       return;
     }
     await mkdir(this.options.stateDir, { recursive: true, mode: 0o700 });
-    await atomicJson(this.pendingPurgesPath, entries.slice(-200));
+    await writeQueue(this.pendingPurgesPath, entries.slice(-200));
   }
 
-  private async upsertPendingRecoveryPurge(target: { id: string; email?: string | null }): Promise<void> {
+  /**
+   * 03: Persist recovery-purge intent durably BEFORE committing account deletion.
+   * Unlike best-effort helpers, write errors propagate so deletion cannot silently drop purge intent.
+   */
+  async preparePendingRecoveryPurge(
+    target: { id: string; email?: string | null },
+    options?: { writeQueue?: (path: string, value: unknown) => Promise<void> },
+  ): Promise<void> {
     const id = target.id.trim();
     if (!id) return;
     const email = typeof target.email === 'string' && target.email.trim() ? target.email.trim().toLowerCase() : undefined;
     const current = await this.readPendingPurges();
     const filtered = current.filter(item => item.id !== id && (!email || (item.email || '').toLowerCase() !== email));
     filtered.push({ id, ...(email ? { email } : {}), queuedAt: new Date().toISOString() });
-    await this.writePendingPurges(filtered).catch(() => {});
+    await this.writePendingPurges(filtered, options?.writeQueue ?? atomicJson);
+  }
+
+  private async upsertPendingRecoveryPurge(
+    target: { id: string; email?: string | null },
+    options?: { writeQueue?: (path: string, value: unknown) => Promise<void> },
+  ): Promise<boolean> {
+    try {
+      await this.preparePendingRecoveryPurge(target, options);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private async removePendingRecoveryPurge(target: { id: string; email?: string | null }): Promise<void> {
@@ -1387,7 +1441,11 @@ export class AccountSwitchService {
 
   async purgeRecoveryForDeletedAccount(
     target: { id: string; email?: string | null },
-    options?: { persistOnFailure?: boolean; writeJournal?: (path: string, value: unknown) => Promise<void> },
+    options?: {
+      persistOnFailure?: boolean;
+      writeJournal?: (path: string, value: unknown) => Promise<void>;
+      writeQueue?: (path: string, value: unknown) => Promise<void>;
+    },
   ): Promise<{
     cleared: boolean;
     pending: boolean;
@@ -1396,7 +1454,7 @@ export class AccountSwitchService {
     const shouldPersist = options?.persistOnFailure !== false;
     const writeJournal = options?.writeJournal ?? atomicJson;
     if (shouldPersist) {
-      await this.upsertPendingRecoveryPurge(target);
+      await this.upsertPendingRecoveryPurge(target, options);
     }
     try {
       const result = await this.locked(async () => {
@@ -1462,6 +1520,12 @@ export class AccountSwitchService {
     let cleared = 0;
     const remaining: Array<{ id: string; email?: string; queuedAt: string }> = [];
     for (const entry of entries) {
+      // If deletion failed or crashed before removing the account, cancel the pre-staged purge intent
+      // instead of scrubbing recovery data belonging to a still-live account.
+      const stillExists = await this.manager.getAccount(entry.id).catch(() => null);
+      if (stillExists) {
+        continue;
+      }
       const res = await this.purgeRecoveryForDeletedAccount(
         { id: entry.id, email: entry.email ?? null },
         { persistOnFailure: false, ...(options?.writeJournal ? { writeJournal: options.writeJournal } : {}) },

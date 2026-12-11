@@ -31,7 +31,7 @@ test('B06-01: Windows backendRequest 将 ok:false 转为 BackendRequestError，�
   const tauriSrc = await readFile(join(rootDir, 'windows/app/src/lib/tauri.ts'), 'utf8');
   assert.match(tauriSrc, /export class BackendRequestError extends Error/);
   assert.match(tauriSrc, /export async function backendRequestRaw/);
-  assert.match(tauriSrc, /\(res as Record<string, unknown>\)\.ok === false/);
+  assert.match(tauriSrc, /if \(rec\.ok !== true\)/);
   assert.match(tauriSrc, /throw new BackendRequestError\(message,\s*\{\s*errorCode,\s*payload:\s*rec\s*\}\)/);
 
   const addModalSrc = await readFile(join(rootDir, 'windows/app/src/sheets/AddAccountModal.tsx'), 'utf8');

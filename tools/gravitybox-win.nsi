@@ -1250,16 +1250,20 @@ Function un.VerifyUninstallTarget
   Return
 
   invalid_uninstall:
+  Call un.ReleaseInstallDirLock
   MessageBox MB_OK|MB_ICONSTOP "$(ERR_InvalidUninstallDir)" /SD IDOK
   Abort
 FunctionEnd
 
 Section "Uninstall"
-  ; B05-01: Verify directory safety, payload identity, and HKCU ownership BEFORE modifying anything
+  ; B05-01: Verify directory safety, payload identity, and HKCU ownership BEFORE acquiring lock or modifying anything
   Call un.VerifyUninstallTarget
 
-  ; B05-05: Acquire directory lock before inspecting file locks or deleting payload
+  ; B05-05: Acquire directory lock before re-verifying target, inspecting file locks, or deleting payload
   Call un.AcquireInstallDirLock
+
+  ; 08: Re-verify target ownership and payload sentinels AFTER holding directory lock to close pre-lock TOCTOU window
+  Call un.VerifyUninstallTarget
 
   ; Verify running lock before removing binary files, shortcuts, or registry entries
   !insertmacro EnsureAppNotLockedFor "un."

@@ -393,6 +393,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
             try? configuration.save()
         }
         Self.applicationChannel = effectiveChannel
+        _ = migrateLegacyProxyCredentialsIfNeeded()
         AccountIdentity.isPrivacyMaskEnabled = configuration.value.privacyMaskAccounts
         let configuredLanguage = resolveAndPersistInitialLanguage()
         bridge = BackendBridge(resources: resources, state: state)

@@ -123,6 +123,9 @@ export async function handleAccountsWriteCommand(
       ? (await ctx.accountsManager.loadIndex().catch(() => null))?.accounts.find(item => item.id === deleteId)
       : undefined;
     const deletedEmail = existingAccount?.email ?? indexSummary?.email ?? null;
+    // 03: Persist recovery-purge intent durably BEFORE deleting the account so a crash immediately
+    // after deletion still replays cleanup on restart; abort deletion if intent cannot be persisted.
+    await ctx.switchService.preparePendingRecoveryPurge({ id: deleteId, email: deletedEmail });
     await ctx.accountsManager.deleteAccount(deleteId);
     const purgeResult = await ctx.switchService
       .purgeRecoveryForDeletedAccount({ id: deleteId, email: deletedEmail })

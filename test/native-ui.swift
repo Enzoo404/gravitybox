@@ -6627,6 +6627,10 @@ import Cocoa
             check(store2.value.antigravityProxyMode == "manual" && store2.value.antigravityProxyManualUrl == "http://127.0.0.1:7890", "ConfigurationStore must round-trip antigravityProxyMode and antigravityProxyManualUrl")
 
             // 4. PreferencesController UI controls in zh-Hans & en
+            let previousProxyCredStore = SystemProxyResolver.credentialStore
+            let proxyCredStore = InMemoryProxyCredentialStore()
+            SystemProxyResolver.credentialStore = proxyCredStore
+            defer { SystemProxyResolver.credentialStore = previousProxyCredStore }
             let proxyUiStateDir = state.appendingPathComponent("proxy-ui-test", isDirectory: true)
             try? FileManager.default.removeItem(at: proxyUiStateDir)
             let proxyHost = Assistant(state: proxyUiStateDir)
@@ -6775,34 +6779,74 @@ import Cocoa
             check(prefs.proxyManualContainer.isHidden && prefs.proxyRelaunchBtn.isHidden, "Switching back to off must hide manual container and relaunch button")
             check(proxySetCalls.last?["mode"] as? String == "off", "Switching back to off must sync proxy_set mode=off")
 
-            // B02-01: Credentialed manual proxy URL must never display username/password in proxyManualField,
-            // must reject [REDACTED] submissions, and must preserve credentials across off -> manual toggles
+            // 01 / B02-01: Credentialed manual proxy URL must store user:pass in Keychain only,
+            // keep config.json + UI free of plaintext credentials, reject [REDACTED], support rotation/migration/write-failure recovery
+            let proxyConfigFile = proxyUiStateDir.appendingPathComponent("config.json")
             prefs.proxyModePopup.selectItem(at: 2)
             prefs.proxyModeChanged()
             prefs.proxyManualField.stringValue = "http://alice:secret@127.0.0.1:7890"
             prefs.applyManualProxy()
             pump()
-            check(proxyHost.configuration.value.antigravityProxyManualUrl == "http://alice:secret@127.0.0.1:7890", "B02-01: valid credentialed URL must persist full credentials in config")
-            check(prefs.proxyManualField.stringValue == "http://127.0.0.1:7890", "B02-01: proxyManualField must display scheme://host:port only without exposing saved username/password (got \(prefs.proxyManualField.stringValue))")
-            check(!prefs.proxySubtitleLabel.stringValue.contains("alice") && !prefs.proxySubtitleLabel.stringValue.contains("secret"), "B02-01: proxySubtitleLabel must never expose saved credentials")
+            check(proxyHost.configuration.value.antigravityProxyManualUrl == "http://127.0.0.1:7890", "01: config manualUrl must store sanitized endpoint only (got \(proxyHost.configuration.value.antigravityProxyManualUrl))")
+            let initialAuthRef = proxyHost.configuration.value.antigravityProxyAuthRef ?? ""
+            check(!initialAuthRef.isEmpty && proxyCredStore.read(account: initialAuthRef) == "alice:secret", "01: proxy auth userInfo must be stored in Keychain store under opaque ref")
+            let rawConfigAfterSave = (try? String(contentsOf: proxyConfigFile, encoding: .utf8)) ?? ""
+            check(!rawConfigAfterSave.contains("alice") && !rawConfigAfterSave.contains("secret"), "01: config.json on disk must never contain plaintext proxy username or password")
+            check(proxyHost.effectiveManualProxyUrl() == "http://alice:secret@127.0.0.1:7890", "01: effectiveManualProxyUrl must assemble endpoint + Keychain secret in memory")
+            check(proxySetCalls.last?["manualUrl"] as? String == "http://alice:secret@127.0.0.1:7890", "01: proxy_set sync must pass effective credentialed URL to backend")
+            check(prefs.proxyManualField.stringValue == "http://127.0.0.1:7890", "01: proxyManualField must display scheme://host:port only without exposing saved username/password (got \(prefs.proxyManualField.stringValue))")
+            check(!prefs.proxySubtitleLabel.stringValue.contains("alice") && !prefs.proxySubtitleLabel.stringValue.contains("secret"), "01: proxySubtitleLabel must never expose saved credentials")
 
             let reopenedPrefs = PreferencesController(app: proxyHost)
-            check(reopenedPrefs.proxyManualField.stringValue == "http://127.0.0.1:7890", "B02-01: reopening preferences must not fill saved username/password into proxyManualField")
+            check(reopenedPrefs.proxyManualField.stringValue == "http://127.0.0.1:7890", "01: reopening preferences must not fill saved username/password into proxyManualField")
             reopenedPrefs.proxyModePopup.selectItem(at: 0)
             reopenedPrefs.proxyModeChanged()
             reopenedPrefs.proxyModePopup.selectItem(at: 2)
             reopenedPrefs.proxyModeChanged()
-            check(proxyHost.configuration.value.antigravityProxyManualUrl == "http://alice:secret@127.0.0.1:7890", "B02-01: toggling off -> manual without editing field must preserve existing credentials")
+            check(proxyHost.effectiveManualProxyUrl() == "http://alice:secret@127.0.0.1:7890", "01: toggling off -> manual without editing field must preserve Keychain credentials")
             reopenedPrefs.applyManualProxy()
-            check(proxyHost.configuration.value.antigravityProxyManualUrl == "http://alice:secret@127.0.0.1:7890", "B02-01: clicking Apply without editing field must preserve existing credentials")
-            check(reopenedPrefs.proxyManualField.stringValue == "http://127.0.0.1:7890", "B02-01: proxyManualField must stay credential-free after re-applying")
+            check(proxyHost.effectiveManualProxyUrl() == "http://alice:secret@127.0.0.1:7890", "01: clicking Apply without editing field must preserve Keychain credentials")
+            check(reopenedPrefs.proxyManualField.stringValue == "http://127.0.0.1:7890", "01: proxyManualField must stay credential-free after re-applying")
 
             reopenedPrefs.proxyManualField.stringValue = "http://alice:[REDACTED]@127.0.0.1:7890"
             reopenedPrefs.applyManualProxy()
-            check(proxyHost.configuration.value.antigravityProxyManualUrl == "http://alice:secret@127.0.0.1:7890", "B02-01: [REDACTED] placeholder must be rejected without overwriting credentials")
+            check(proxyHost.effectiveManualProxyUrl() == "http://alice:secret@127.0.0.1:7890", "01: [REDACTED] placeholder must be rejected without overwriting credentials")
             reopenedPrefs.proxyManualField.stringValue = "http://alice:%5BREDACTED%5D@127.0.0.1:7890"
             reopenedPrefs.applyManualProxy()
-            check(proxyHost.configuration.value.antigravityProxyManualUrl == "http://alice:secret@127.0.0.1:7890", "B02-01: %5BREDACTED%5D placeholder must be rejected without overwriting credentials")
+            check(proxyHost.effectiveManualProxyUrl() == "http://alice:secret@127.0.0.1:7890", "01: %5BREDACTED%5D placeholder must be rejected without overwriting credentials")
+
+            // Explicit password rotation replaces Keychain ref cleanly and keeps config.json credential-free
+            reopenedPrefs.proxyManualField.stringValue = "http://alice:newpass@127.0.0.1:7890"
+            reopenedPrefs.applyManualProxy()
+            let rotatedAuthRef = proxyHost.configuration.value.antigravityProxyAuthRef ?? ""
+            check(!rotatedAuthRef.isEmpty && rotatedAuthRef != initialAuthRef, "01: rotating proxy credentials must issue new Keychain ref")
+            check(proxyCredStore.read(account: initialAuthRef) == nil && proxyCredStore.read(account: rotatedAuthRef) == "alice:newpass", "01: rotating proxy credentials must clean old Keychain entry and store new secret")
+            let rawConfigAfterRotate = (try? String(contentsOf: proxyConfigFile, encoding: .utf8)) ?? ""
+            check(!rawConfigAfterRotate.contains("alice") && !rawConfigAfterRotate.contains("newpass"), "01: config.json must stay free of plaintext credentials after rotation")
+
+            // Keychain write failure must preserve existing ref and effective credentials
+            proxyCredStore.failNextWriteError = BackendFailure(message: "Injected Keychain failure")
+            reopenedPrefs.proxyManualField.stringValue = "http://alice:failpass@127.0.0.1:7890"
+            reopenedPrefs.applyManualProxy()
+            check(proxyHost.configuration.value.antigravityProxyAuthRef == rotatedAuthRef && proxyHost.effectiveManualProxyUrl() == "http://alice:newpass@127.0.0.1:7890", "01: Keychain write failure must preserve previous working credentials")
+
+            // Legacy inline credential migration (with write failure recovery)
+            proxyHost.configuration.value.antigravityProxyManualUrl = "http://legacy:oldpass@127.0.0.1:7891"
+            proxyHost.configuration.value.antigravityProxyAuthRef = nil
+            try proxyHost.configuration.save()
+            proxyCredStore.failNextWriteError = BackendFailure(message: "Injected migration Keychain failure")
+            check(proxyHost.migrateLegacyProxyCredentialsIfNeeded() == false, "01: failed legacy migration must return false")
+            check(proxyHost.effectiveManualProxyUrl() == "http://legacy:oldpass@127.0.0.1:7891", "01: failed legacy migration must retain working legacy credentials")
+            check(proxyHost.migrateLegacyProxyCredentialsIfNeeded() == true, "01: retrying legacy migration after fault clears must succeed")
+            let migratedRef = proxyHost.configuration.value.antigravityProxyAuthRef ?? ""
+            check(proxyHost.configuration.value.antigravityProxyManualUrl == "http://127.0.0.1:7891" && !migratedRef.isEmpty, "01: migrated config must store clean endpoint + ref")
+            check(proxyHost.effectiveManualProxyUrl() == "http://legacy:oldpass@127.0.0.1:7891", "01: migrated proxy must remain authenticated via Keychain")
+            let rawConfigAfterMigration = (try? String(contentsOf: proxyConfigFile, encoding: .utf8)) ?? ""
+            check(!rawConfigAfterMigration.contains("legacy") && !rawConfigAfterMigration.contains("oldpass"), "01: config.json must no longer contain legacy plaintext credentials after migration")
+
+            // Editing to a non-credentialed endpoint must remove Keychain entry and clear authRef
+            try proxyHost.applyProxyConfiguration(mode: .manual, manualUrl: "http://127.0.0.1:8080", preserveCredentials: false)
+            check(proxyHost.configuration.value.antigravityProxyAuthRef == nil && proxyCredStore.read(account: migratedRef) == nil, "01: replacing with unauthenticated endpoint must delete Keychain entry and clear authRef")
 
             // Restore clean proxy mode before English locale checks
             prefs.proxyModePopup.selectItem(at: 0)

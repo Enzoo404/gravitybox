@@ -120,10 +120,72 @@ extension Assistant {
         return AntigravityProxyMode(rawValue: raw) ?? .off
     }
 
+    /// 01: 仅在内存中组合完整手动代理 URL（端点来自配置，认证段来自 macOS Keychain；旧配置未迁移成功时兼容回退）。
+    func effectiveManualProxyUrl() -> String {
+        guard let config = configuration?.value else { return "" }
+        let rawStored = config.antigravityProxyManualUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawStored.isEmpty else { return "" }
+        if SystemProxyResolver.hasEmbeddedCredentials(rawStored) {
+            return rawStored
+        }
+        if let ref = config.antigravityProxyAuthRef?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !ref.isEmpty,
+           let userInfo = SystemProxyResolver.credentialStore.read(account: ref) {
+            return SystemProxyResolver.assembleManualProxyUrl(endpoint: rawStored, userInfo: userInfo)
+        }
+        return rawStored
+    }
+
+    func hasStoredManualProxyCredentials() -> Bool {
+        guard let config = configuration?.value else { return false }
+        if SystemProxyResolver.hasEmbeddedCredentials(config.antigravityProxyManualUrl) {
+            return true
+        }
+        guard let ref = config.antigravityProxyAuthRef?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !ref.isEmpty else {
+            return false
+        }
+        return SystemProxyResolver.credentialStore.read(account: ref) != nil
+    }
+
+    /// 01: 启动时无损迁移旧配置中的明文代理认证段至 macOS Keychain；若 Keychain 或配置落盘失败则保留原值供下次重试。
+    @discardableResult
+    func migrateLegacyProxyCredentialsIfNeeded() -> Bool {
+        guard let configuration else { return false }
+        let rawStored = configuration.value.antigravityProxyManualUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard SystemProxyResolver.hasEmbeddedCredentials(rawStored) else { return false }
+        guard case .success(let normalized) = SystemProxyResolver.normalizeManualProxyUrl(rawStored) else { return false }
+        let parts = SystemProxyResolver.splitManualProxyCredentials(normalized)
+        guard let userInfo = parts.userInfo, !userInfo.isEmpty else { return false }
+        let previousUrl = configuration.value.antigravityProxyManualUrl
+        let previousRef = configuration.value.antigravityProxyAuthRef
+        let newRef = "manual-proxy-\(UUID().uuidString.lowercased())"
+        do {
+            try SystemProxyResolver.credentialStore.write(userInfo, account: newRef)
+        } catch {
+            // Preserve legacy inline URL intact so proxy authentication keeps working until Keychain succeeds.
+            return false
+        }
+        configuration.value.antigravityProxyManualUrl = parts.endpoint
+        configuration.value.antigravityProxyAuthRef = newRef
+        do {
+            try configuration.save()
+            if let previousRef, !previousRef.isEmpty, previousRef != newRef {
+                SystemProxyResolver.credentialStore.delete(account: previousRef)
+            }
+            return true
+        } catch {
+            configuration.value.antigravityProxyManualUrl = previousUrl
+            configuration.value.antigravityProxyAuthRef = previousRef
+            SystemProxyResolver.credentialStore.delete(account: newRef)
+            return false
+        }
+    }
+
     func currentProxyResolution() -> ProxyResolution {
         SystemProxyResolver.resolve(
             mode: effectiveProxyMode(),
-            manualUrl: configuration?.value.antigravityProxyManualUrl ?? ""
+            manualUrl: effectiveManualProxyUrl()
         )
     }
 
@@ -135,7 +197,7 @@ extension Assistant {
     func syncBackendProxyConfiguration() {
         guard let bridge else { return }
         let mode = effectiveProxyMode()
-        let manualUrl = configuration?.value.antigravityProxyManualUrl ?? ""
+        let manualUrl = effectiveManualProxyUrl()
         bridge.send([
             "command": "proxy_set",
             "mode": mode.rawValue,
@@ -143,27 +205,105 @@ extension Assistant {
         ]) { _ in }
     }
 
-    func applyProxyConfiguration(mode: AntigravityProxyMode, manualUrl: String) throws {
+    func applyProxyConfiguration(
+        mode: AntigravityProxyMode,
+        manualUrl: String,
+        preserveCredentials: Bool = false
+    ) throws {
+        guard let configuration else { return }
         let trimmedManual = manualUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        let nextManualUrl: String
+        let previousMode = configuration.value.antigravityProxyMode
+        let previousUrl = configuration.value.antigravityProxyManualUrl
+        let previousRef = configuration.value.antigravityProxyAuthRef
+        let existingFullUrl = effectiveManualProxyUrl()
+
+        var nextEndpoint = SystemProxyResolver.manualDisplayEndpoint(previousUrl)
+        var nextRef = previousRef
+        var newlyWrittenRef: String? = nil
+        var obsoleteRefToDelete: String? = nil
+
         switch mode {
         case .manual:
             switch SystemProxyResolver.normalizeManualProxyUrl(trimmedManual) {
-            case .success(let normalized):
-                nextManualUrl = normalized
             case .failure(let error):
                 throw error
+            case .success(let normalized):
+                let parts = SystemProxyResolver.splitManualProxyCredentials(normalized)
+                nextEndpoint = parts.endpoint
+                if let incomingUserInfo = parts.userInfo, !incomingUserInfo.isEmpty {
+                    let candidateRef = "manual-proxy-\(UUID().uuidString.lowercased())"
+                    try SystemProxyResolver.credentialStore.write(incomingUserInfo, account: candidateRef)
+                    newlyWrittenRef = candidateRef
+                    nextRef = candidateRef
+                    if let previousRef, !previousRef.isEmpty, previousRef != candidateRef {
+                        obsoleteRefToDelete = previousRef
+                    }
+                } else if preserveCredentials {
+                    // Keep existing Keychain reference (or migrate legacy inline credentials if still present).
+                    if previousRef == nil,
+                       let legacyUserInfo = SystemProxyResolver.splitManualProxyCredentials(existingFullUrl).userInfo,
+                       !legacyUserInfo.isEmpty {
+                        let candidateRef = "manual-proxy-\(UUID().uuidString.lowercased())"
+                        try SystemProxyResolver.credentialStore.write(legacyUserInfo, account: candidateRef)
+                        newlyWrittenRef = candidateRef
+                        nextRef = candidateRef
+                    } else {
+                        nextRef = previousRef
+                    }
+                } else {
+                    nextRef = nil
+                    if let previousRef, !previousRef.isEmpty {
+                        obsoleteRefToDelete = previousRef
+                    }
+                }
             }
         case .off, .system:
-            if trimmedManual.isEmpty {
-                nextManualUrl = configuration?.value.antigravityProxyManualUrl ?? ""
-            } else {
-                nextManualUrl = trimmedManual
+            if !trimmedManual.isEmpty,
+               case .success(let normalized) = SystemProxyResolver.normalizeManualProxyUrl(trimmedManual) {
+                let parts = SystemProxyResolver.splitManualProxyCredentials(normalized)
+                nextEndpoint = parts.endpoint
+                if let incomingUserInfo = parts.userInfo, !incomingUserInfo.isEmpty {
+                    let candidateRef = "manual-proxy-\(UUID().uuidString.lowercased())"
+                    try SystemProxyResolver.credentialStore.write(incomingUserInfo, account: candidateRef)
+                    newlyWrittenRef = candidateRef
+                    nextRef = candidateRef
+                    if let previousRef, !previousRef.isEmpty, previousRef != candidateRef {
+                        obsoleteRefToDelete = previousRef
+                    }
+                }
+            } else if SystemProxyResolver.hasEmbeddedCredentials(previousUrl),
+                      case .success(let normalized) = SystemProxyResolver.normalizeManualProxyUrl(previousUrl) {
+                let parts = SystemProxyResolver.splitManualProxyCredentials(normalized)
+                if let legacyUserInfo = parts.userInfo, !legacyUserInfo.isEmpty {
+                    let candidateRef = "manual-proxy-\(UUID().uuidString.lowercased())"
+                    try SystemProxyResolver.credentialStore.write(legacyUserInfo, account: candidateRef)
+                    newlyWrittenRef = candidateRef
+                    nextEndpoint = parts.endpoint
+                    nextRef = candidateRef
+                    if let previousRef, !previousRef.isEmpty, previousRef != candidateRef {
+                        obsoleteRefToDelete = previousRef
+                    }
+                }
             }
         }
-        configuration?.value.antigravityProxyMode = mode.rawValue
-        configuration?.value.antigravityProxyManualUrl = nextManualUrl
-        try configuration?.save()
+
+        configuration.value.antigravityProxyMode = mode.rawValue
+        configuration.value.antigravityProxyManualUrl = nextEndpoint
+        configuration.value.antigravityProxyAuthRef = nextRef
+        do {
+            try configuration.save()
+        } catch {
+            configuration.value.antigravityProxyMode = previousMode
+            configuration.value.antigravityProxyManualUrl = previousUrl
+            configuration.value.antigravityProxyAuthRef = previousRef
+            if let newlyWrittenRef {
+                SystemProxyResolver.credentialStore.delete(account: newlyWrittenRef)
+            }
+            throw error
+        }
+        if let obsoleteRefToDelete {
+            SystemProxyResolver.credentialStore.delete(account: obsoleteRefToDelete)
+        }
         syncBackendProxyConfiguration()
         updateViews()
     }

@@ -1,6 +1,101 @@
 import Cocoa
 import CFNetwork
 import Darwin
+import Security
+
+protocol ProxyCredentialStoring: AnyObject {
+    func read(account: String) -> String?
+    func write(_ secret: String, account: String) throws
+    func delete(account: String)
+}
+
+final class KeychainProxyCredentialStore: ProxyCredentialStoring {
+    static let service = "com.gravitybox.antigravity.proxy"
+
+    func read(account: String) -> String? {
+        let trimmed = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.service,
+            kSecAttrAccount as String: trimmed,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess, let data = item as? Data else { return nil }
+        let decoded = String(data: data, encoding: .utf8)
+        return (decoded?.isEmpty == false) ? decoded : nil
+    }
+
+    func write(_ secret: String, account: String) throws {
+        let trimmed = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let data = secret.data(using: .utf8) else {
+            throw BackendFailure(message: L10n.t("proxy.error.invalid_url", fallback: "代理地址格式无效，请使用 http://host:port 格式"))
+        }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.service,
+            kSecAttrAccount as String: trimmed,
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return
+        }
+        if updateStatus == errSecItemNotFound {
+            var addQuery = query
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+            if addStatus == errSecSuccess {
+                return
+            }
+            throw BackendFailure(message: "Unable to save proxy credentials to Keychain (OSStatus \(addStatus))")
+        }
+        throw BackendFailure(message: "Unable to update proxy credentials in Keychain (OSStatus \(updateStatus))")
+    }
+
+    func delete(account: String) {
+        let trimmed = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.service,
+            kSecAttrAccount as String: trimmed,
+        ]
+        _ = SecItemDelete(query as CFDictionary)
+    }
+}
+
+final class InMemoryProxyCredentialStore: ProxyCredentialStoring {
+    private var entries: [String: String] = [:]
+    var failNextWriteError: Error?
+
+    func read(account: String) -> String? {
+        entries[account]
+    }
+
+    func write(_ secret: String, account: String) throws {
+        if let err = failNextWriteError {
+            failNextWriteError = nil
+            throw err
+        }
+        entries[account] = secret
+    }
+
+    func delete(account: String) {
+        entries.removeValue(forKey: account)
+    }
+
+    func allKeys() -> [String] {
+        Array(entries.keys).sorted()
+    }
+}
 
 enum AntigravityProxyMode: String, CaseIterable, Codable {
     case off
@@ -306,8 +401,13 @@ enum SystemProxyResolver {
 
     /// 剥离手动代理 URL 中的认证凭据，仅回填协议、主机与端口供输入框展示。
     static func manualDisplayEndpoint(_ raw: String) -> String {
+        splitManualProxyCredentials(raw).endpoint
+    }
+
+    /// 01: 将规范化或原始手动代理 URL 拆分为不含认证段的端点与可选 userInfo（如 `user:pass`）。
+    static func splitManualProxyCredentials(_ raw: String) -> (endpoint: String, userInfo: String?) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
+        guard !trimmed.isEmpty else { return ("", nil) }
         let schemePrefix: String
         let rest: Substring
         if let schemeRange = trimmed.range(of: "://") {
@@ -320,11 +420,28 @@ enum SystemProxyResolver {
         let authorityEnd = rest.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? rest.endIndex
         let authority = rest[..<authorityEnd]
         guard let atIndex = authority.lastIndex(of: "@") else {
-            return "\(schemePrefix)\(authority)"
+            return ("\(schemePrefix)\(authority)", nil)
         }
+        let userInfo = String(authority[..<atIndex])
         let hostPart = authority[authority.index(after: atIndex)...]
-        return "\(schemePrefix)\(hostPart)"
+        return ("\(schemePrefix)\(hostPart)", userInfo.isEmpty ? nil : userInfo)
     }
+
+    /// 01: 仅在内存中把干净端点与 Keychain 读出的 userInfo 组合为完整代理 URL，供运行期进程注入与后端同步。
+    static func assembleManualProxyUrl(endpoint: String, userInfo: String?) -> String {
+        let cleanEndpoint = manualDisplayEndpoint(endpoint)
+        guard !cleanEndpoint.isEmpty,
+              let userInfo,
+              !userInfo.isEmpty,
+              let schemeRange = cleanEndpoint.range(of: "://") else {
+            return cleanEndpoint
+        }
+        let schemePrefix = cleanEndpoint[..<schemeRange.upperBound]
+        let hostPart = cleanEndpoint[schemeRange.upperBound...]
+        return "\(schemePrefix)\(userInfo)@\(hostPart)"
+    }
+
+    static var credentialStore: ProxyCredentialStoring = KeychainProxyCredentialStore()
 
     static func resolve(
         mode: AntigravityProxyMode,
