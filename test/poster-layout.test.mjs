@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import { layoutFlexColumn } from '../dist/poster/layout.js';
 import { planSlide01Layout } from '../dist/poster/slides/slide-01-cover.js';
+import { planSlide02Layout } from '../dist/poster/slides/slide-02-model-journey.js';
 import { planSlide05Layout } from '../dist/poster/slides/slide-05-memorable-moments.js';
 import { planSlide06Layout } from '../dist/poster/slides/slide-06-passport.js';
 import { buildPosterAuditFixtures } from '../tools/poster-audit-fixtures.mjs';
@@ -59,6 +60,13 @@ test('Replay Ch.01/05/06 vertical budget: no overflow and no concentrated void a
       const maxShare1 = p1.hasPulse ? 30 : 48;
       assert.ok(share1 <= maxShare1, `${tag1}: residual share ${share1}`);
     }
+    if (annual.has_data) {
+      const p2 = planSlide02Layout(annual, { footerY: FOOTER_Y });
+      const tag2 = `${label} ch02 solo=${p2.isSolo} rest=${p2.restCount}`;
+      assert.equal(p2.stack.overflow, 0, `${tag2}: overflow`);
+      const share2 = p2.stack.residual / (p2.stack.gaps.length + 1);
+      assert.ok(share2 <= 32, `${tag2}: residual share ${share2}`);
+    }
     for (const hideCost of [false, true]) {
       for (const lines of [
         { m1Lines: 1, m2Lines: 1, m2HasSub: true, m3Lines: 1 },
@@ -91,10 +99,10 @@ test('Replay Ch.01/05/06 vertical budget: no overflow and no concentrated void a
   }
 });
 
-test('Replay Ch.01/05/06 sources never size containers from leftover page height', () => {
-  for (const file of ['slide-01-cover.ts', 'slide-05-memorable-moments.ts', 'slide-06-passport.ts']) {
+test('Replay Ch.01/02/05/06 sources never size containers from leftover page height', () => {
+  for (const file of ['slide-01-cover.ts', 'slide-02-model-journey.ts', 'slide-05-memorable-moments.ts', 'slide-06-passport.ts']) {
     const src = readFileSync(new URL(`../src/poster/slides/${file}`, import.meta.url), 'utf8');
-    assert.doesNotMatch(src, /footerY\s*-\s*\d+\s*-\s*\w+Y\b/, `${file}: leftover-height container sizing is banned; use layoutFlexColumn`);
+    assert.doesNotMatch(src, /footerY\s*-\s*\d+\s*-\s*\w+Y\b|footerY\s*-\s*\w+Y\s*-\s*\d+\b/, `${file}: leftover-height container sizing is banned; use layoutFlexColumn`);
   }
 });
 
