@@ -63,7 +63,18 @@ export async function handleAccountsWriteCommand(
   }
 
   if (command === 'account_export_backup') {
-    const res = await ctx.accountsManager.exportAccountsBackup(String(parsed.path ?? ''), parsed.confirmed === true);
+    let accountIds: string[] | undefined;
+    if (parsed.accountIds !== undefined) {
+      if (!Array.isArray(parsed.accountIds) || parsed.accountIds.some((id: unknown) => typeof id !== 'string')) {
+        throw new Error(bt('accounts.export.err.no_accounts'));
+      }
+      accountIds = parsed.accountIds;
+    }
+    const res = await ctx.accountsManager.exportAccountsBackup(
+      String(parsed.path ?? ''),
+      parsed.confirmed === true,
+      accountIds
+    );
     reply({ ok: true, path: res.path, count: res.count });
     return 'replied';
   }

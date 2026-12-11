@@ -572,15 +572,22 @@ export async function importAccountsFromJsonWithHost(
 }
 
 /**
- * 导出全量账号备份 JSON（强制 confirmed === true，由后端直接以 0600 权限原子落盘，IPC 零凭据返回）
+ * 导出账号备份 JSON（支持全量或按 accountIds 选择导出；强制 confirmed === true，由后端直接以 0600 权限原子落盘，IPC 零凭据返回）
  */
 export async function exportAccountsBackupWithHost(
   host: AccountBackupHost,
   targetPath: string,
-  confirmed: boolean
+  confirmed: boolean,
+  accountIds?: string[]
 ): Promise<{ path: string; count: number }> {
   if (confirmed !== true) {
     throw new Error(bt('accounts.export.err.confirm_required'));
+  }
+  const selectedIds = accountIds !== undefined
+    ? new Set(accountIds.map(id => (typeof id === 'string' ? id.trim() : '')).filter(Boolean))
+    : null;
+  if (selectedIds !== null && selectedIds.size === 0) {
+    throw new Error(bt('accounts.export.err.no_accounts'));
   }
   const cleanPath = typeof targetPath === 'string' ? targetPath.trim() : '';
   if (!cleanPath) {
@@ -628,6 +635,7 @@ export async function exportAccountsBackupWithHost(
     const index = await host.loadIndex();
     const exportedAccounts: Array<Record<string, unknown>> = [];
     for (const summary of index.accounts) {
+      if (selectedIds !== null && !selectedIds.has(summary.id)) continue;
       const acc = await host.getAccount(summary.id);
       if (!acc || !acc.token?.refresh_token) continue;
       exportedAccounts.push({

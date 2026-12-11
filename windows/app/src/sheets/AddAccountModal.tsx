@@ -77,9 +77,11 @@ export function AddAccountModal({
   open: boolean;
   onClose: () => void;
 }) {
-  const { t, locale, config, appInfo, status, accounts, refreshAll, showToast, askConfirm, maskText } = useApp();
+  const { t, locale, config, appInfo, status, accounts, activeAccountId, refreshAll, showToast, askConfirm, maskText } = useApp();
   const [busy, setBusy] = useState(false);
   const [importMenuOpen, setImportMenuOpen] = useState(false);
+  const [exportPickerOpen, setExportPickerOpen] = useState(false);
+  const [selectedExportIds, setSelectedExportIds] = useState<string[]>([]);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [showManualToken, setShowManualToken] = useState(false);
@@ -124,6 +126,8 @@ export function AddAccountModal({
         copyTimerRef.current = null;
       }
       setBusy(false);
+      setExportPickerOpen(false);
+      setSelectedExportIds([]);
       setStatusMsg('');
       setErrorMsg('');
       setShowManualToken(false);
@@ -304,15 +308,22 @@ export function AddAccountModal({
     }
   };
 
-  const handleExport = async () => {
+  const handleExport = () => {
     if (accounts.length === 0) return;
-    const confirmed = await askConfirm({
-      title: t('accounts.export.confirm_title'),
-      body: t('accounts.export.confirm_body'),
-      confirmLabel: t('accounts.export.confirm_action'),
-      danger: true,
-    });
-    if (!confirmed) return;
+    setSelectedExportIds(accounts.map((acc) => acc.id));
+    setExportPickerOpen(true);
+  };
+
+  const toggleExportAccount = (id: string) => {
+    setSelectedExportIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const handleConfirmExport = async () => {
+    const chosenIds = accounts.map((acc) => acc.id).filter((id) => selectedExportIds.includes(id));
+    if (chosenIds.length === 0) return;
+    setExportPickerOpen(false);
 
     const now = new Date();
     const tag = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
@@ -330,9 +341,10 @@ export function AddAccountModal({
         command: 'account_export_backup',
         path: targetPath,
         confirmed: true,
+        accountIds: chosenIds,
       });
       const fileName = targetPath.split(/[\\/]/).pop() ?? targetPath;
-      showToast(t('accounts.export.success', { count: res.count ?? accounts.length, name: fileName }));
+      showToast(t('accounts.export.success', { count: res.count ?? chosenIds.length, name: fileName }));
       onClose();
     } catch (err) {
       setErrorMsg(t('accounts.export.failed', { error: err instanceof Error ? err.message : String(err) }));
@@ -496,6 +508,8 @@ export function AddAccountModal({
       setOauthAuthUrl('');
       setCopiedAuthUrl(false);
       setBusy(false);
+      setExportPickerOpen(false);
+      setSelectedExportIds([]);
       setStatusMsg('');
       await backendRequest({ command: 'account_oauth_cancel', id: activeId }).catch(() => {});
       return;
@@ -928,6 +942,134 @@ export function AddAccountModal({
           </button>
         </div>
       </div>
+
+      <Modal
+        open={exportPickerOpen}
+        onClose={() => setExportPickerOpen(false)}
+        maxWidth={430}
+        ariaLabel={t('accounts.export.confirm_title')}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ fontSize: 15, fontWeight: 600 }}>{t('accounts.export.confirm_title')}</div>
+          <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+            {t('accounts.export.confirm_body')}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-secondary)' }}>
+              {t('accounts.export.select_title', {
+                selected: selectedExportIds.length,
+                total: accounts.length,
+              })}
+            </span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                className="gb-btn gb-btn-sm"
+                disabled={selectedExportIds.length >= accounts.length}
+                onClick={() => setSelectedExportIds(accounts.map((acc) => acc.id))}
+              >
+                {t('accounts.export.select_all')}
+              </button>
+              <button
+                type="button"
+                className="gb-btn gb-btn-sm"
+                disabled={selectedExportIds.length === 0}
+                onClick={() => setSelectedExportIds([])}
+              >
+                {t('accounts.export.select_none')}
+              </button>
+            </div>
+          </div>
+
+          <div
+            style={{
+              maxHeight: 200,
+              overflowY: 'auto',
+              border: '1px solid var(--border)',
+              borderRadius: 8,
+              background: 'var(--surface-muted)',
+              padding: '6px 8px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+            }}
+          >
+            {accounts.map((acc) => {
+              const checked = selectedExportIds.includes(acc.id);
+              const customLabel = typeof acc.custom_label === 'string' ? acc.custom_label.trim() : '';
+              const rawName = customLabel || acc.name;
+              const identity = displayAccountIdentity(rawName, acc.email, locale, Boolean(config.privacyMaskAccounts));
+              const isActive =
+                (Boolean(activeAccountId) && acc.id === activeAccountId) ||
+                (Boolean(rawCurrentEmail) && acc.email.toLowerCase() === rawCurrentEmail.toLowerCase());
+              const labelText =
+                identity.name && identity.email && identity.name.toLowerCase() !== identity.email.toLowerCase()
+                  ? locale === 'en'
+                    ? `${identity.name} (${identity.email})`
+                    : `${identity.name}（${identity.email}）`
+                  : identity.email || identity.name || acc.id;
+              return (
+                <label
+                  key={acc.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '4px 4px',
+                    borderRadius: 6,
+                    cursor: 'pointer',
+                    fontSize: 12.5,
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleExportAccount(acc.id)}
+                  />
+                  <span
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                    title={labelText}
+                  >
+                    {labelText}
+                  </span>
+                  {isActive && (
+                    <span style={{ fontSize: 11, color: 'var(--blue)', fontWeight: 500, flexShrink: 0 }}>
+                      {t('accounts.export.current_tag')}
+                    </span>
+                  )}
+                </label>
+              );
+            })}
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingTop: 4 }}>
+            <button
+              type="button"
+              className="gb-btn"
+              onClick={() => setExportPickerOpen(false)}
+            >
+              {t('common.cancel')}
+            </button>
+            <button
+              type="button"
+              className="gb-btn gb-btn-danger"
+              disabled={selectedExportIds.length === 0}
+              onClick={() => void handleConfirmExport()}
+            >
+              {selectedExportIds.length > 0
+                ? t('accounts.export.confirm_action_count', { count: selectedExportIds.length })
+                : t('accounts.export.confirm_action')}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </Modal>
   );
 }

@@ -1017,10 +1017,14 @@ export class AccountsManager {
   }
 
   /**
-   * 导出全量账号备份 JSON（强制 confirmed === true，由后端直接以 0600 权限原子落盘，IPC 零凭据返回）
+   * 导出账号备份 JSON（支持全量或按 accountIds 选择导出；强制 confirmed === true，由后端直接以 0600 权限原子落盘，IPC 零凭据返回）
    */
-  async exportAccountsBackup(targetPath: string, confirmed: boolean): Promise<{ path: string; count: number }> {
-    return exportAccountsBackupWithHost(this.createBackupHost(), targetPath, confirmed);
+  async exportAccountsBackup(
+    targetPath: string,
+    confirmed: boolean,
+    accountIds?: string[]
+  ): Promise<{ path: string; count: number }> {
+    return exportAccountsBackupWithHost(this.createBackupHost(), targetPath, confirmed, accountIds);
   }
 
   async addAccountWithRefreshToken(
