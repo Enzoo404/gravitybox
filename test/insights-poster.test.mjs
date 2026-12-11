@@ -491,11 +491,15 @@ test('all 8 card posters and all 6 annual chapters (3:4 + 9:16 + long + PDF) ren
   const phraseSlide = renderAnnualSlidePosterSvg(phraseAnnual, 'dev_profile', { theme: 'dark' });
   assert.ok(phraseSlide.svg.includes('复杂架构'), 'Chinese phrase 复杂架构 must stay glued on one line');
 
-  // Empty-data long scroll must not emit synthetic $0.01 or false 100% local claim
+  // Empty-data reports render the single-page "Start Recording" onboarding poster (P3-1 / Option 1A)
   const emptyAnnual = computeAnnualReport([], { year: 2026, nowMs, locale: 'zh-Hans' });
   const emptyLong = renderAnnualLongPosterSvg(emptyAnnual, { theme: 'dark' });
   assert.equal(emptyLong.svg.includes('$0.01'), false, 'empty long scroll must not show synthetic $0.01 axis');
   assert.equal(emptyLong.svg.includes('100% 本机'), false, 'empty long scroll must not claim 100% local on 0 sessions');
+  assert.equal(emptyLong.height, 1920, 'empty long scroll delegates to canonical 9:16 onboarding poster');
+  assert.ok(emptyLong.svg.includes('开启你的年度编码档案'), 'empty onboarding poster shows Chinese guidance title');
+  const emptyPdf = renderAnnualPdfPageSvgs(emptyAnnual, { theme: 'light' });
+  assert.equal(emptyPdf.pages.length, 1, 'empty annual PDF collapses to 1 onboarding page instead of 6 hollow shells');
 
   // Single-card quota_value subMode syncs series_summaries[subMode] hero & metrics
   const multiPoolReport = structuredClone(report);

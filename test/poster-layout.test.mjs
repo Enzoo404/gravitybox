@@ -11,6 +11,7 @@ import { planSlide03Layout } from '../dist/poster/slides/slide-03-compute-alchem
 import { planSlide04Layout } from '../dist/poster/slides/slide-04-rhythm-depth.js';
 import { planSlide05Layout } from '../dist/poster/slides/slide-05-memorable-moments.js';
 import { planSlide06Layout } from '../dist/poster/slides/slide-06-passport.js';
+import { planEmptyGuideLayout } from '../dist/poster/slides/slide-empty-guide.js';
 import { buildPosterAuditFixtures } from '../tools/poster-audit-fixtures.mjs';
 import { auditSvgTexts, findChrome, findEmptyRects } from '../tools/poster-void-audit.mjs';
 
@@ -111,10 +112,13 @@ test('Replay Ch.01/05/06 vertical budget: no overflow and no concentrated void a
       assert.ok(p6.stack.h[2] - hmNatural <= p6.heatmap.cap + 36 + 0.1, `${tag}: heatmap card hug`);
     }
   }
+  const pEmpty = planEmptyGuideLayout({ footerY: FOOTER_Y });
+  assert.equal(pEmpty.stack.overflow, 0, 'empty guide: overflow');
+  assert.equal(pEmpty.stack.residual, 0, 'empty guide: residual');
 });
 
-test('Replay Ch.01/02/03/04/05/06 sources never size containers from leftover page height', () => {
-  for (const file of ['slide-01-cover.ts', 'slide-02-model-journey.ts', 'slide-03-compute-alchemy.ts', 'slide-04-rhythm-depth.ts', 'slide-05-memorable-moments.ts', 'slide-06-passport.ts']) {
+test('Replay Ch.01/02/03/04/05/06/empty sources never size containers from leftover page height', () => {
+  for (const file of ['slide-01-cover.ts', 'slide-02-model-journey.ts', 'slide-03-compute-alchemy.ts', 'slide-04-rhythm-depth.ts', 'slide-05-memorable-moments.ts', 'slide-06-passport.ts', 'slide-empty-guide.ts']) {
     const src = readFileSync(new URL(`../src/poster/slides/${file}`, import.meta.url), 'utf8');
     assert.doesNotMatch(src, /footerY\s*-\s*\d+\s*-\s*\w+Y\b|footerY\s*-\s*\w+Y\s*-\s*\d+\b/, `${file}: leftover-height container sizing is banned; use layoutFlexColumn`);
   }

@@ -47,6 +47,7 @@ import {
   renderPolarAstrolabe,
 } from './primitives.js';
 import { renderArchetypeTotem } from './totems.js';
+import { renderEmptyGuideBody } from './slides/slide-empty-guide.js';
 
 interface TopModelEntry {
   model: string;
@@ -71,6 +72,47 @@ export function renderAnnualLongPosterSvg(
   const hideCost = Boolean(options.hideEquivalentCost);
   const nickname = sanitizePosterNickname(options.nickname);
   const width = 1080;
+
+  // P3-1 (Option 1A): Empty annual reports render the single-page "Start Recording" onboarding poster
+  // instead of a 6-act hollow placeholder scroll.
+  if (!annual.has_data) {
+    const padX = 64;
+    const innerW = width - padX * 2;
+    const height = 1920;
+    const footerY = height - 66;
+    const emptyAtm = getChapterAtmosphere('cover', annual, theme);
+    const emptyUid = `r5-empty-long-${emptyAtm.isDark ? 'd' : 'l'}`;
+    const emptyExtraDefs: string[] = [];
+    const guideBody = renderEmptyGuideBody(annual, {
+      width,
+      height,
+      padX,
+      innerW,
+      isEn,
+      hideCost,
+      atm: emptyAtm,
+      uid: emptyUid,
+      footerY,
+      extraDefs: emptyExtraDefs,
+    });
+    const fullEmptyBody = [
+      renderEditorialMasthead(width, padX, 66, buildReplayTag(annual, isEn), 0, 1, nickname, emptyAtm, emptyUid, true, annual.is_all_time),
+      guideBody,
+      renderMinimalColophon(width, footerY, padX, emptyAtm, emptyUid, isEn ? 'READY TO RECORD' : '等待首次记录'),
+    ].join('');
+    const svg = normalizeSvgRgbaAttributes(
+      renderAtmosphereShell(width, height, emptyAtm, emptyUid, fullEmptyBody, emptyExtraDefs.join(''), true, Boolean(options.forPdf)),
+    );
+    const periodSlug = annual.year ? String(annual.year) : annual.is_rolling_365 ? '365d' : 'all-time';
+    return {
+      kind: 'annual_long',
+      width,
+      height,
+      svg,
+      suggestedFilename: `gravitybox-replay-${periodSlug}-start.png`,
+    };
+  }
+
   const padX = 60;
   const innerW = width - padX * 2;
   const atm = getChapterAtmosphere('dev_profile', annual, theme);

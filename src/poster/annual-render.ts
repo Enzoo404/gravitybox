@@ -27,6 +27,7 @@ import { renderSlide03ComputeAlchemy } from './slides/slide-03-compute-alchemy.j
 import { renderSlide04RhythmDepth } from './slides/slide-04-rhythm-depth.js';
 import { renderSlide05MemorableMoments } from './slides/slide-05-memorable-moments.js';
 import { renderSlide06Passport } from './slides/slide-06-passport.js';
+import { renderEmptyGuideBody } from './slides/slide-empty-guide.js';
 export { renderAnnualLongPosterSvg } from './annual-long.js';
 
 function resolvePosterAspect(_aspect: PosterAspect | undefined): '9:16' {
@@ -72,6 +73,32 @@ function renderAnnualSlideInternal(
     footerY,
     extraDefs,
   };
+
+  // P3-1 (Option 1A): Empty annual reports render a single clean "Start Recording" onboarding poster
+  // instead of 6 hollow placeholder chapters filled with em-dashes.
+  if (!annual.has_data) {
+    const emptyAtm = getChapterAtmosphere('cover', annual, theme);
+    const emptyUid = `r5-empty-${emptyAtm.isDark ? 'd' : 'l'}-916`;
+    const emptyCtx: AnnualSlideRenderContext = { ...ctx, atm: emptyAtm, uid: emptyUid };
+    const guideBody = renderEmptyGuideBody(annual, emptyCtx);
+    const emptyStamp = isEn ? 'READY TO RECORD' : '等待首次记录';
+    const fullEmptyBody = [
+      renderEditorialMasthead(width, padX, mastY, tag, 0, 1, nickname, emptyAtm, emptyUid, true, annual.is_all_time),
+      guideBody,
+      renderMinimalColophon(width, footerY, padX, emptyAtm, emptyUid, emptyStamp),
+    ].join('');
+    const svg = normalizeSvgRgbaAttributes(
+      renderAtmosphereShell(width, height, emptyAtm, emptyUid, fullEmptyBody, extraDefs.join(''), true, forPdf),
+    );
+    const periodSlug = annual.year ? String(annual.year) : annual.is_rolling_365 ? '365d' : 'all-time';
+    return {
+      kind: 'annual_slide',
+      width,
+      height,
+      svg,
+      suggestedFilename: `gravitybox-replay-${periodSlug}-start.png`,
+    };
+  }
 
   let body: string;
   switch (slideId) {
@@ -154,10 +181,12 @@ export function renderAnnualPdfPageSvgs(
   options: PosterRenderOptions = {},
 ): PosterRenderResult {
   const aspect = resolvePosterAspect(options.aspect);
-  const pages = ANNUAL_SLIDE_ORDER.map(slideId => {
-    const rendered = renderAnnualSlideInternal(annual, slideId, { ...options, aspect });
-    return rendered.svg ?? '';
-  });
+  const pages = !annual.has_data
+    ? [renderAnnualSlideInternal(annual, 'cover', { ...options, aspect }).svg ?? '']
+    : ANNUAL_SLIDE_ORDER.map(slideId => {
+        const rendered = renderAnnualSlideInternal(annual, slideId, { ...options, aspect });
+        return rendered.svg ?? '';
+      });
   const periodSlug = annual.year ? String(annual.year) : annual.is_rolling_365 ? '365d' : 'all-time';
   return {
     kind: 'annual_pdf_pages',
