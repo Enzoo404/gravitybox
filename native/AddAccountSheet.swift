@@ -12,7 +12,7 @@ private final class ExportAccountListDocumentView: NSView {
 }
 
 final class ExportAccountPickerView: NSView {
-    static let pickerWidth: CGFloat = 324
+    static let pickerWidth: CGFloat = 380
     private static let rowHeight: CGFloat = 26
     private static let verticalPadding: CGFloat = 6
     private static let maxListHeight: CGFloat = 182
@@ -21,9 +21,10 @@ final class ExportAccountPickerView: NSView {
 
     let options: [ExportAccountOption]
     private(set) var checkboxes: [NSButton] = []
-    private let summaryLabel: NSTextField
+    let summaryLabel: NSTextField
     private let selectAllButton: NSButton
     private let selectNoneButton: NSButton
+    private let containerView: NSView
     var onSelectionChange: (([String]) -> Void)?
 
     var selectedIds: [String] {
@@ -41,11 +42,11 @@ final class ExportAccountPickerView: NSView {
         self.summaryLabel = text("", size: 11.5, weight: .medium, color: Design.secondary)
         self.selectAllButton = NSButton(title: L10n.t("accounts.export.select_all", fallback: "全选"), target: nil, action: nil)
         self.selectNoneButton = NSButton(title: L10n.t("accounts.export.select_none", fallback: "清空"), target: nil, action: nil)
+        self.containerView = NSView(frame: NSRect(x: 0, y: 0, width: Self.pickerWidth, height: listHeight))
 
         super.init(frame: NSRect(x: 0, y: 0, width: Self.pickerWidth, height: totalHeight))
 
         summaryLabel.lineBreakMode = .byTruncatingTail
-        summaryLabel.frame = NSRect(x: 0, y: listHeight + Self.headerSpacing + 3, width: Self.pickerWidth - 116, height: 18)
         addSubview(summaryLabel)
 
         for btn in [selectAllButton, selectNoneButton] {
@@ -72,20 +73,18 @@ final class ExportAccountPickerView: NSView {
         addSubview(selectAllButton)
         addSubview(selectNoneButton)
 
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: Self.pickerWidth, height: listHeight))
-        container.wantsLayer = true
-        container.layer?.cornerRadius = 8
-        container.layer?.borderWidth = 1
-        container.layer?.borderColor = NSColor.separatorColor.cgColor
-        container.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-        addSubview(container)
+        containerView.wantsLayer = true
+        containerView.layer?.cornerRadius = 8
+        containerView.layer?.borderWidth = 1
+        applyContainerColors()
+        addSubview(containerView)
 
-        let scrollView = NSScrollView(frame: container.bounds.insetBy(dx: 1, dy: 1))
+        let scrollView = NSScrollView(frame: containerView.bounds.insetBy(dx: 1, dy: 1))
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = contentHeight > listHeight
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
-        container.addSubview(scrollView)
+        containerView.addSubview(scrollView)
 
         let docWidth = scrollView.contentSize.width
         let docView = ExportAccountListDocumentView(frame: NSRect(x: 0, y: 0, width: docWidth, height: contentHeight))
@@ -115,12 +114,16 @@ final class ExportAccountPickerView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private func applyContainerColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            containerView.layer?.borderColor = NSColor.separatorColor.cgColor
+            containerView.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+        }
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        for sub in subviews where sub.wantsLayer && sub.layer?.cornerRadius == 8 {
-            sub.layer?.borderColor = NSColor.separatorColor.cgColor
-            sub.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-        }
+        applyContainerColors()
     }
 
     @objc private func checkboxToggled(_ sender: NSButton) {

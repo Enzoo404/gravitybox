@@ -1211,6 +1211,19 @@ import Cocoa
             check(pickerView.selectedIds.isEmpty, "ExportAccountPickerView Clear must deselect all accounts")
             pickerView.setSelected(true, forId: "acc-sel-2")
             check(pickerView.selectedIds == ["acc-sel-2"], "ExportAccountPickerView must allow toggling individual accounts")
+            // English header must not truncate the (10/10) selection count
+            L10n.shared.setLanguage("en", notify: false)
+            let tenOptions = (1...10).map { ExportAccountOption(id: "acc-en-\($0)", title: "user\($0)@example.test", tooltip: "user\($0)@example.test") }
+            let enPicker = ExportAccountPickerView(options: tenOptions)
+            check(enPicker.summaryLabel.stringValue.contains("(10/10)"), "English ExportAccountPickerView summary must include (10/10) count")
+            check(enPicker.summaryLabel.fittingSize.width <= enPicker.summaryLabel.frame.width + 1, "English ExportAccountPickerView summary must fit without truncating count (fit=\(enPicker.summaryLabel.fittingSize.width), frame=\(enPicker.summaryLabel.frame.width))")
+            L10n.shared.setLanguage("zh-Hans", notify: false)
+            // Privacy mask must protect both title and tooltip in export picker options
+            let prevPrivacyMaskForExport = assistant.configuration.value.privacyMaskAccounts
+            assistant.configuration.value.privacyMaskAccounts = true
+            let maskedExportOptions = selectiveSheet.resolvedExportOptions()
+            check(maskedExportOptions.allSatisfy { !$0.title.contains("alpha@example.test") && !$0.tooltip.contains("alpha@example.test") && !$0.title.contains("beta@example.test") && !$0.tooltip.contains("beta@example.test") }, "Export picker options must mask raw emails in both title and tooltip when privacy mask is enabled")
+            assistant.configuration.value.privacyMaskAccounts = prevPrivacyMaskForExport
             exportedPayloadFromSheet = nil
             selectiveSheet.show(in: window, onDismiss: {})
             selectiveSheet.exportSelectionHook = { opts in

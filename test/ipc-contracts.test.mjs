@@ -718,6 +718,12 @@ test('P0-02/P1-15/P1-17/P1-19/P1-20: 维护目录动态双语、resume切回中�
       const subsetTargetPath = join(exportOutDir, 'ipc-exported-subset.json');
       const emptySelectedExport = await rpc(dir, { command: 'account_export_backup', path: subsetTargetPath, confirmed: true, accountIds: [] });
       assert.equal(emptySelectedExport.ok, false, '显式传入空 accountIds 必须拒绝导出');
+      const nullSelectedExport = await rpc(dir, { command: 'account_export_backup', path: subsetTargetPath, confirmed: true, accountIds: null });
+      assert.equal(nullSelectedExport.ok, false, '显式传入 null accountIds 必须拒绝导出');
+      const nonStringSelectedExport = await rpc(dir, { command: 'account_export_backup', path: subsetTargetPath, confirmed: true, accountIds: [123] });
+      assert.equal(nonStringSelectedExport.ok, false, '显式传入非字符串 accountIds 必须拒绝导出');
+      const missingSelectedExport = await rpc(dir, { command: 'account_export_backup', path: subsetTargetPath, confirmed: true, accountIds: ['missing-account-id'] });
+      assert.equal(missingSelectedExport.ok, false, '传入不存在的 accountIds 必须拒绝导出');
       const subsetExport = await rpc(dir, { command: 'account_export_backup', path: subsetTargetPath, confirmed: true, accountIds: [firstId] });
       assert.equal(subsetExport.ok, true);
       assert.equal(subsetExport.count, 1);
