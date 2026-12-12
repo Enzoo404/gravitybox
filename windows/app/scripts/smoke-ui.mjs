@@ -2589,7 +2589,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
         initialTheme: 'light',
         initialLanguage: 'zh-Hans',
       });
-      await waitUntil(async () => annualCdp.evaluate(`Boolean(document.querySelector('[data-testid="annual-report-modal"]')) && document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-slide-index') === '0'`), 5000, 'annual standalone window opened slide 0');
+      await waitUntil(async () => annualCdp.evaluate(`Boolean(document.querySelector('[data-testid="annual-report-modal"]')) && Boolean(document.querySelector('[data-testid="annual-next-btn"]')) && Boolean(document.querySelector('[data-testid="annual-poster-stage"] svg')) && document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-slide-index') === '0'`), 5000, 'annual standalone window opened slide 0');
       const noRedundantChrome = await annualCdp.evaluate(`!document.body.innerText.includes('← 上一页') && !document.body.innerText.includes('下一页 →') && !document.querySelector('[data-testid="annual-slide-counter"]') && !document.querySelector('[data-testid="annual-finale-bar"]')`);
       assert.equal(noRedundantChrome, true, '年度回顾精简顶栏不应包含文字箭头、页码计数器或遮挡底栏的末页悬浮条');
       await annualCdp.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
@@ -2949,7 +2949,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
         initialTheme: 'dark',
         initialLanguage: 'zh-Hans',
       });
-      await waitUntil(async () => annualDarkCdp.evaluate(`Boolean(document.querySelector('[data-testid="annual-poster-stage"]')) && Boolean(document.querySelector('[data-testid="annual-close-btn"]'))`), 5000, 'annual vertical gallery dark');
+      await waitUntil(async () => annualDarkCdp.evaluate(`Boolean(document.querySelector('[data-testid="annual-poster-stage"] svg')) && Boolean(document.querySelector('[data-testid="annual-next-btn"]')) && Boolean(document.querySelector('[data-testid="annual-close-btn"]'))`), 5000, 'annual vertical gallery dark');
       await new Promise((r) => setTimeout(r, 260));
       const annualFit = await annualDarkCdp.evaluate(`(() => {
         const panel = document.querySelector('[data-testid="annual-report-modal"]');
