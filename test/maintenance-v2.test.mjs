@@ -830,7 +830,9 @@ test('H-03/H-10/H-11/H-18: scan 前置自动恢复一致性、单路径 WAL 指�
     const snapDir = join(trash, snapId);
     await mkdir(join(snapDir, 'Cache'), { recursive: true });
     await writeFile(join(snapDir, 'Cache', 'data.bin'), 'recovered-bytes');
-    const st = await lstat(join(snapDir, 'Cache'));
+    const st = await (process.platform === 'win32'
+      ? lstat(join(snapDir, 'Cache'), { bigint: true })
+      : lstat(join(snapDir, 'Cache')));
     await writeFile(
       join(snapDir, '恢复清单.json'),
       JSON.stringify({

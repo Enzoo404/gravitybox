@@ -256,28 +256,30 @@ struct Batch5UpdateRunner {
 }
 `;
 
-  const dir = await mkdtemp(join(tmpdir(), 'gb-b0503-swift-'));
-  try {
-    const runnerFile = join(dir, 'Batch5UpdateRunner.swift');
-    const outBin = join(dir, 'b0503-runner');
-    await writeFile(runnerFile, swiftSrc, 'utf8');
-    const baseArgs = await nativeBuildArgs(repoRoot, outBin, { optimize: false });
-    assert.ok(baseArgs.includes(nativeTargetTriple()));
-    const filtered = baseArgs.filter(a => a !== '-O' && a !== '-whole-module-optimization' && a !== '-DNATIVE_UI_TEST');
-    await execFileAsync('/usr/bin/swiftc', ['-DNATIVE_UI_TEST', ...filtered, runnerFile], {
-      cwd: repoRoot,
-      timeout: NATIVE_TEST_TIMEOUT_MS,
-      maxBuffer: 4e6,
-    });
-    const { stdout } = await execFileAsync(outBin, [dir], { timeout: 10000, maxBuffer: 2e6 });
-    assert.match(stdout, /OK_B05_03_SWIFT/);
-
-    const mgrSrc = await readFile(join(repoRoot, 'native/AppUpdateManager.swift'), 'utf8');
-    assert.match(mgrSrc, /private func executeInstall\(release: AppReleaseInfo, dmgFile: URL, expectedHash: String\?\)/);
-    assert.match(mgrSrc, /let stagedDMG = try Self\.stageAndVerifyDMGForMount\(/);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
+  if (process.platform === 'darwin') {
+    const dir = await mkdtemp(join(tmpdir(), 'gb-b0503-swift-'));
+    try {
+      const runnerFile = join(dir, 'Batch5UpdateRunner.swift');
+      const outBin = join(dir, 'b0503-runner');
+      await writeFile(runnerFile, swiftSrc, 'utf8');
+      const baseArgs = await nativeBuildArgs(repoRoot, outBin, { optimize: false });
+      assert.ok(baseArgs.includes(nativeTargetTriple()));
+      const filtered = baseArgs.filter(a => a !== '-O' && a !== '-whole-module-optimization' && a !== '-DNATIVE_UI_TEST');
+      await execFileAsync('/usr/bin/swiftc', ['-DNATIVE_UI_TEST', ...filtered, runnerFile], {
+        cwd: repoRoot,
+        timeout: NATIVE_TEST_TIMEOUT_MS,
+        maxBuffer: 4e6,
+      });
+      const { stdout } = await execFileAsync(outBin, [dir], { timeout: 10000, maxBuffer: 2e6 });
+      assert.match(stdout, /OK_B05_03_SWIFT/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }
+
+  const mgrSrc = await readFile(join(repoRoot, 'native/AppUpdateManager.swift'), 'utf8');
+  assert.match(mgrSrc, /private func executeInstall\(release: AppReleaseInfo, dmgFile: URL, expectedHash: String\?\)/);
+  assert.match(mgrSrc, /let stagedDMG = try Self\.stageAndVerifyDMGForMount\(/);
 });
 
 test('B05-04: PE 架构校验精确识别 x64 并拒绝 arm64 / x86，构建脚本与工作流锁定 x86_64-pc-windows-msvc', async t => {
