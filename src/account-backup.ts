@@ -8,12 +8,12 @@ import { getGoogleClientId, getGoogleClientSecret } from './account-cloud.js';
 import {
   computeAccountRevision,
   generateDeviceProfile,
+  parseExplicitExpiryTimestamp,
   sanitizeJsonString,
   type Account,
   type AccountIndex,
   type AccountSummary,
 } from './account-quota.js';
-import { parseExplicitExpiryTimestamp } from './account-session-reader.js';
 
 /**
  * 账号批量 JSON 导入与全量备份导出安全事务模块。
@@ -189,6 +189,21 @@ export async function readSafeLocalFile(
   }
 }
 
+const MAX_EXTERNAL_IMPORT_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_EXTERNAL_IMPORT_ACCOUNTS = 200;
+const MAX_GRAVITYBOX_BACKUP_BYTES = 16 * 1024 * 1024;
+const MAX_GRAVITYBOX_BACKUP_ACCOUNTS = 1000;
+
+function isGravityBoxBackupObject(parsed: unknown): boolean {
+  return Boolean(
+    parsed &&
+    typeof parsed === 'object' &&
+    !Array.isArray(parsed) &&
+    (parsed as Record<string, unknown>).schema === 'gravitybox.accounts.backup' &&
+    Array.isArray((parsed as Record<string, unknown>).accounts)
+  );
+}
+
 /**
  * 批量从 JSON 文件或目录导入账号（单锁批量事务，仅按标准化 email 去重，隔离外部 id 碰撞）
  */
@@ -211,8 +226,7 @@ export async function importAccountsFromJsonWithHost(
     throw new Error(bt('accounts.import.err.no_paths'));
   }
 
-  const MAX_FILE_BYTES = 2 * 1024 * 1024;
-  const MAX_ACCOUNTS_PER_IMPORT = 200;
+  const MAX_FILE_BYTES = MAX_GRAVITYBOX_BACKUP_BYTES;
   const skipped: Array<{ source: string; reason: string }> = [];
   const candidateFiles: Array<{ path: string; dev: number; ino: number }> = [];
   const seenFiles = new Set<string>();
@@ -292,6 +306,12 @@ export async function importAccountsFromJsonWithHost(
       skipped.push({ source: filePath, reason: bt('accounts.import.err.invalid_json') });
       continue;
     }
+    const isNativeBackup = isGravityBoxBackupObject(parsed);
+    // H-35: External files remain bounded to 2 MiB / 200 records; GravityBox's own backup schema allows symmetrical 16 MiB / 1000 records.
+    if (!isNativeBackup && rawBuf.byteLength > MAX_EXTERNAL_IMPORT_FILE_BYTES) {
+      skipped.push({ source: filePath, reason: bt('accounts.import.err.file_too_large') });
+      continue;
+    }
     const extracted = extractCandidatesFromParsedJson(parsed);
     if (extracted.isIndexOnly) {
       skipped.push({ source: filePath, reason: bt('accounts.import.err.index_file') });
@@ -301,9 +321,10 @@ export async function importAccountsFromJsonWithHost(
       skipped.push({ source: filePath, reason: bt('accounts.import.err.empty_records') });
       continue;
     }
+    const recordLimit = isNativeBackup ? MAX_GRAVITYBOX_BACKUP_ACCOUNTS : MAX_EXTERNAL_IMPORT_ACCOUNTS;
     for (let i = 0; i < extracted.items.length; i++) {
-      if (rawRecords.length >= MAX_ACCOUNTS_PER_IMPORT) {
-        skipped.push({ source: `${filePath}#${i + 1}`, reason: bt('accounts.import.err.limit_exceeded', { max: MAX_ACCOUNTS_PER_IMPORT }) });
+      if (rawRecords.length >= recordLimit) {
+        skipped.push({ source: `${filePath}#${i + 1}`, reason: bt('accounts.import.err.limit_exceeded', { max: recordLimit }) });
         continue;
       }
       rawRecords.push({
@@ -325,8 +346,6 @@ export async function importAccountsFromJsonWithHost(
     const clearedIds = new Set<string>();
     const touchedEmailStatus = new Map<string, boolean>();
     const pendingAccountsById = new Map<string, Account>();
-    let tombstones = await host.loadTombstones();
-    let tombstonesChanged = false;
 
     for (const { source, data } of rawRecords) {
       if (!data || typeof data !== 'object') {
@@ -385,9 +404,21 @@ export async function importAccountsFromJsonWithHost(
       // 严格仅按标准化小写 email 匹配现有账号，绝不按外部 JSON 里的 id 匹配覆盖其他邮箱
       const existingIdx = index.accounts.findIndex(a => a.email.toLowerCase() === emailKey);
       const existingSummary = existingIdx >= 0 ? index.accounts[existingIdx] : undefined;
-      const existing = existingSummary
-        ? (pendingAccountsById.get(existingSummary.id) ?? await host.getAccount(existingSummary.id).catch(() => null))
-        : null;
+      let existing: Account | null = null;
+      if (existingSummary) {
+        // H-33: When email matches an existing index entry, a read error or missing file must fail this record
+        // rather than creating a second UUID and orphaning the original account file.
+        try {
+          existing = pendingAccountsById.get(existingSummary.id) ?? await host.getAccount(existingSummary.id);
+        } catch {
+          skipped.push({ source, reason: bt('accounts.import.err.unreadable') });
+          continue;
+        }
+        if (!existing) {
+          skipped.push({ source, reason: bt('accounts.import.err.unreadable') });
+          continue;
+        }
+      }
 
       let toSave: Account;
       if (existing && existingSummary) {
@@ -491,13 +522,6 @@ export async function importAccountsFromJsonWithHost(
         imported += 1;
       }
 
-      if (tombstones.length > 0) {
-        const nextTombstones = tombstones.filter(item => item.id !== toSave.id && item.email.toLowerCase() !== emailKey);
-        if (nextTombstones.length !== tombstones.length) {
-          tombstones = nextTombstones;
-          tombstonesChanged = true;
-        }
-      }
       pendingAccountsById.set(toSave.id, toSave);
       clearedEmails.add(emailKey);
       clearedIds.add(toSave.id);
@@ -544,7 +568,7 @@ export async function importAccountsFromJsonWithHost(
           after: JSON.stringify(accPayload, null, 2) + '\n',
         });
       }
-      if (tombstonesChanged || clearedEmails.size > 0 || clearedIds.size > 0) {
+      if (clearedEmails.size > 0 || clearedIds.size > 0) {
         const latestTombstones = await host.loadTombstones();
         const nextTombstones = latestTombstones.filter(
           item => !clearedIds.has(item.id) && !clearedEmails.has(item.email.toLowerCase())
@@ -648,10 +672,18 @@ export async function exportAccountsBackupWithHost(
   return host.withWriteLock(async () => {
     const index = await host.loadIndex();
     const exportedAccounts: Array<Record<string, unknown>> = [];
+    const exportedIds = new Set<string>();
     for (const summary of index.accounts) {
       if (selectedIds !== null && !selectedIds.has(summary.id)) continue;
-      const acc = await host.getAccount(summary.id);
+      let acc: Account | null;
+      try {
+        acc = await host.getAccount(summary.id);
+      } catch (err) {
+        if (selectedIds !== null) throw err;
+        continue;
+      }
       if (!acc || !acc.token?.refresh_token) continue;
+      exportedIds.add(summary.id);
       exportedAccounts.push({
         email: acc.email,
         name: acc.name ?? null,
@@ -676,6 +708,17 @@ export async function exportAccountsBackupWithHost(
     if (exportedAccounts.length === 0) {
       throw new Error(bt('accounts.export.err.no_accounts'));
     }
+    // H-36: When explicit accountIds were requested, never silently drop missing/unreadable accounts.
+    if (selectedIds !== null) {
+      const missingIds = [...selectedIds].filter(id => !exportedIds.has(id));
+      if (missingIds.length > 0) {
+        throw new Error(bt('accounts.err.not_found_by_id', { id: missingIds.join(', ') }));
+      }
+    }
+    // H-35: Enforce symmetrical count & byte limits so every exported GravityBox backup can be re-imported completely.
+    if (exportedAccounts.length > MAX_GRAVITYBOX_BACKUP_ACCOUNTS) {
+      throw new Error(bt('accounts.import.err.limit_exceeded', { max: MAX_GRAVITYBOX_BACKUP_ACCOUNTS }));
+    }
     const exportedIso = new Date().toISOString();
     const payload = {
       schema: 'gravitybox.accounts.backup',
@@ -684,6 +727,10 @@ export async function exportAccountsBackupWithHost(
       exported_at: exportedIso,
       accounts: exportedAccounts,
     };
+    const serializedBytes = Buffer.byteLength(JSON.stringify(payload, null, 2) + '\n', 'utf8');
+    if (serializedBytes > MAX_GRAVITYBOX_BACKUP_BYTES) {
+      throw new Error(bt('accounts.import.err.file_too_large'));
+    }
     await atomicJson(resolvedPath, payload);
     return { path: resolvedPath, count: exportedAccounts.length };
   });
@@ -817,11 +864,12 @@ const LOCAL_SCAN_BATCH_TTL_MS = 5 * 60_000;
 const MAX_LOCAL_SCAN_BATCHES = 32;
 const localScanBatches = new Map<string, LocalScanBatchRecord>();
 
-function pruneExpiredLocalScanBatches(nowMs = Date.now()): void {
+function pruneExpiredLocalScanBatches(nowMs = Date.now(), options: { reserveSlot?: boolean } = {}): void {
   for (const [token, batch] of localScanBatches) {
     if (batch.expiresAt <= nowMs) localScanBatches.delete(token);
   }
-  while (localScanBatches.size >= MAX_LOCAL_SCAN_BATCHES) {
+  const limit = options.reserveSlot ? MAX_LOCAL_SCAN_BATCHES - 1 : MAX_LOCAL_SCAN_BATCHES;
+  while (localScanBatches.size > limit) {
     const oldestKey = localScanBatches.keys().next().value;
     if (!oldestKey) break;
     localScanBatches.delete(oldestKey);
@@ -910,24 +958,29 @@ export async function importAccountsFromLocalScanWithHost(
   );
   if (resolvedPaths.length === 0 || options.dryRun === true) {
     let scanToken: string | undefined;
+    let found = false;
     if (options.dryRun === true && resolvedPaths.length > 0) {
       const files = await fingerprintLocalScanInputs(resolvedPaths);
-      pruneExpiredLocalScanBatches();
-      scanToken = randomUUID();
-      localScanBatches.set(scanToken, {
-        homeDir: resolve(homeDir),
-        resolvedPaths,
-        displayPaths,
-        searchedPaths,
-        files,
-        expiresAt: Date.now() + LOCAL_SCAN_BATCH_TTL_MS,
-      });
+      // H-44: Only report found=true and issue scanToken when candidate JSON files actually exist.
+      if (files.length > 0) {
+        found = true;
+        pruneExpiredLocalScanBatches(Date.now(), { reserveSlot: true });
+        scanToken = randomUUID();
+        localScanBatches.set(scanToken, {
+          homeDir: resolve(homeDir),
+          resolvedPaths,
+          displayPaths,
+          searchedPaths,
+          files,
+          expiresAt: Date.now() + LOCAL_SCAN_BATCH_TTL_MS,
+        });
+      }
     }
     return {
-      found: resolvedPaths.length > 0,
+      found,
       searchedPaths,
-      resolvedPaths,
-      displayPaths,
+      resolvedPaths: found ? resolvedPaths : [],
+      displayPaths: found ? displayPaths : [],
       ...(scanToken ? { scanToken } : {}),
       imported: 0,
       updated: 0,
@@ -943,17 +996,4 @@ export async function importAccountsFromLocalScanWithHost(
     displayPaths,
     ...result,
   };
-}
-
-/** @deprecated 请优先使用 resolveKnownLocalAccountPaths */
-export const resolveCockpitAccountsPaths = resolveKnownLocalAccountPaths;
-
-/** @deprecated 请优先使用 importAccountsFromLocalScanWithHost */
-export async function importAccountsFromCockpitWithHost(
-  host: AccountBackupHost,
-  homeDir: string,
-  customPaths?: unknown,
-  env?: NodeJS.ProcessEnv
-): Promise<LocalAccountScanImportResult> {
-  return importAccountsFromLocalScanWithHost(host, homeDir, { customPaths, env });
 }

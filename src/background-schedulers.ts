@@ -222,7 +222,8 @@ export class QuotaRefreshScheduler {
     quota: QuotaData | null | undefined,
     nowMs: number = Date.now(),
   ): void {
-    if (this.deps.isStopping() || this.deps.isFixture() || !this.isAutoQuotaRefreshEnabled()) return;
+    // H-71: Respect GRAVITYBOX_DISABLE_AUTO_QUOTA_REFRESH / isDisabledByEnv() uniformly across all automatic refresh paths.
+    if (this.deps.isStopping() || this.deps.isFixture() || this.isDisabledByEnv() || !this.isAutoQuotaRefreshEnabled()) return;
     if (!hasExpiredQuotaWindow(quota, nowMs)) return;
     const key = targetId || '__live_unsaved__';
     const lastAttempt = this.expiredWindowRefreshAt.get(key) ?? 0;
@@ -230,7 +231,7 @@ export class QuotaRefreshScheduler {
     this.expiredWindowRefreshAt.set(key, nowMs);
     const scheduledEpoch = this.autoQuotaRefreshEpoch;
     const shouldContinue = () =>
-      !this.deps.isStopping() && this.isAutoQuotaRefreshEnabled() && this.autoQuotaRefreshEpoch === scheduledEpoch;
+      !this.deps.isStopping() && !this.isDisabledByEnv() && this.isAutoQuotaRefreshEnabled() && this.autoQuotaRefreshEpoch === scheduledEpoch;
     if (targetId) {
       void this.deps.accountsManager.refreshQuota(targetId, globalThis.fetch, { shouldContinue }).catch(() => {});
     } else {

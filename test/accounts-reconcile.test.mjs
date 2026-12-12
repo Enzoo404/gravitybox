@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -17,8 +17,9 @@ function account(id, email) {
   };
 }
 
-test('崩溃窗口：账号文件已写、索引未写时，启动会自愈索引', async () => {
+test('崩溃窗口：账号文件已写、索引未写时，启动会自愈索引', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'gb-reconcile-'));
+  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   await mkdir(join(directory, 'accounts'), { recursive: true });
   const id = randomUUID();
   await writeFile(join(directory, 'accounts', `${id}.json`), JSON.stringify(account(id, 'crash-window@example.test')));
@@ -36,8 +37,9 @@ test('崩溃窗口：账号文件已写、索引未写时，启动会自愈索�
   assert.ok(persisted.accounts.some(item => item.id === id), '自愈结果必须落盘，而不是只改内存');
 });
 
-test('崩溃窗口：索引里残留幽灵条目时，启动会剔除', async () => {
+test('崩溃窗口：索引里残留幽灵条目时，启动会剔除', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'gb-reconcile-ghost-'));
+  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   await mkdir(join(directory, 'accounts'), { recursive: true });
   const ghost = randomUUID();
   await writeFile(join(directory, 'accounts.json'), JSON.stringify({
@@ -54,8 +56,9 @@ test('崩溃窗口：索引里残留幽灵条目时，启动会剔除', async ()
   assert.equal(index.current_account_id, null);
 });
 
-test('索引与目录一致时不会无谓重写索引', async () => {
+test('索引与目录一致时不会无谓重写索引', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'gb-reconcile-stable-'));
+  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   await mkdir(join(directory, 'accounts'), { recursive: true });
   const id = randomUUID();
   await writeFile(join(directory, 'accounts', `${id}.json`), JSON.stringify(account(id, 'stable@example.test')));

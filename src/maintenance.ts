@@ -21,7 +21,6 @@ import {
   probeAntigravityRunning,
   probeBrowserProfileRunning,
   readProcessCommands,
-  type CacheCategory,
   type CacheMaintenanceOptions,
   type InspectedCacheEntry,
   type MaintenanceScope,
@@ -37,6 +36,7 @@ import {
   pathsEqual,
 } from './platform/index.js';
 import {
+  SQLITE_SIDECAR_SUFFIXES,
   checkRunningConversation,
   collectAgentConversationTargets,
   collectBrowserProfileCandidates,
@@ -94,14 +94,8 @@ export class CacheMaintenance {
     entries: Array<{
       name: string;
       fingerprint: string;
-      bytes: number;
-      fileCount: number;
-      category: CacheCategory;
       defaultSelected: boolean;
-      isSingleLegacyRoot: boolean;
-      subTargets: SubTargetSpec[];
     }>;
-    fingerprints: string[];
   };
 
   private useDefaultRunningProbe = false;
@@ -360,9 +354,10 @@ export class CacheMaintenance {
     }
   }
 
-  private async recoverPendingSnapshots(): Promise<void> {
-    await this.mutex.run(async () => {
-      if (await this.probeHostState() !== 'stopped') return;
+  private async recoverPendingSnapshots(): Promise<boolean> {
+    return await this.mutex.run(async () => {
+      if (await this.probeHostState() !== 'stopped') return false;
+      let recoveredAny = false;
       for (const vaultRoot of this.candidateTrashDirs()) {
         let names: string[];
         try {
@@ -377,11 +372,71 @@ export class CacheMaintenance {
           if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) continue;
           try {
             const manifest = await readMaintenanceManifest(file);
-            await reconcileMoves(file, manifest, move => this.guardJournalMove(dir, move));
+            const changed = await reconcileMoves(file, manifest, move => this.guardJournalMove(dir, move));
+            if (changed) recoveredAny = true;
           } catch { /* Keep the prepared plan visible; explicit restore can retry after conflicts are resolved. */ }
         }
       }
+      if (recoveredAny) {
+        this.cachedProtectedSummary = undefined;
+        this.prepared = undefined;
+        await this.options.onMutated?.();
+      }
+      return recoveredAny;
     }, { label: bt('maintenance.lock.clear') });
+  }
+
+  private extractExpectedSidecars(
+    manifest: Record<string, any>,
+    movedItem: Record<string, any>,
+  ): Array<{ suffix: string; from: string; to: string }> {
+    const toPath = typeof movedItem?.to === 'string' ? movedItem.to : '';
+    const fromPath = typeof movedItem?.from === 'string' ? movedItem.from : '';
+    if (!toPath) return [];
+    if (Array.isArray(movedItem.sidecars)) {
+      const result: Array<{ suffix: string; from: string; to: string }> = [];
+      for (const s of movedItem.sidecars) {
+        if (
+          s &&
+          typeof s.suffix === 'string' &&
+          (SQLITE_SIDECAR_SUFFIXES as readonly string[]).includes(s.suffix) &&
+          typeof s.to === 'string' &&
+          typeof s.from === 'string'
+        ) {
+          result.push({ suffix: s.suffix, from: s.from, to: s.to });
+        }
+      }
+      return result;
+    }
+    // Backward compatibility with legacy snapshots: inspect the original clear transaction moves.
+    const tx = manifest?.transaction;
+    if (tx?.purpose === 'clear' && Array.isArray(tx.moves)) {
+      const legacy: Array<{ suffix: string; from: string; to: string }> = [];
+      for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
+        const expectedTo = `${toPath}${suffix}`;
+        const matched = tx.moves.find((mv: any) => typeof mv?.to === 'string' && pathsEqual(mv.to, expectedTo));
+        if (matched && typeof matched.from === 'string') {
+          legacy.push({ suffix, from: matched.from, to: matched.to });
+        }
+      }
+      return legacy;
+    }
+    void fromPath;
+    return [];
+  }
+
+  private async hasAllExpectedSidecarsPresent(
+    manifest: Record<string, any>,
+    movedItem: Record<string, any>,
+  ): Promise<boolean> {
+    const expectedSidecars = this.extractExpectedSidecars(manifest, movedItem);
+    for (const sidecar of expectedSidecars) {
+      const st = await lstat(sidecar.to).catch(() => null);
+      if (!st || st.isSymbolicLink() || !st.isFile()) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private async ensureSafeAncestors(rootDir: string, targetPath: string): Promise<void> {
@@ -555,8 +610,10 @@ export class CacheMaintenance {
     };
   }
 
-  async history() {
-    await this.recoverPendingSnapshots();
+  async history(options?: { skipRecovery?: boolean }) {
+    if (!options?.skipRecovery) {
+      await this.recoverPendingSnapshots();
+    }
     const snapshots: Array<{
       id: string;
       at: string;
@@ -615,7 +672,10 @@ export class CacheMaintenance {
             try {
               const targetStat = await lstat(toPath);
               if (!targetStat.isSymbolicLink() && (targetStat.isDirectory() || targetStat.isFile())) {
-                restorableCount++;
+                const sidecarsIntact = await this.hasAllExpectedSidecarsPresent(manifest, m);
+                if (sidecarsIntact) {
+                  restorableCount++;
+                }
                 if (typeof manifest.totalBytes !== 'number') {
                   const stats = await this.inspectReadOnlyPaths([toPath], 10000, 600);
                   fallbackBytes += stats.bytes;
@@ -636,7 +696,7 @@ export class CacheMaintenance {
           fileCount: typeof manifest.fileCount === 'number' ? manifest.fileCount : fallbackFiles,
           items,
           itemTitles,
-          movedCount: Array.isArray(manifest.scope) && manifest.scope.length > 0 ? manifest.scope.length : items.length || moved.length,
+          movedCount: items.length || moved.length,
           restorable: pendingRecovery || (!rolledBack && !manifest.interrupted && !manifest.restoredAt && restorableCount > 0 && restorableCount === moved.length),
           interrupted: manifest.interrupted === true || pendingRecovery,
           snapshotPath: dir,
@@ -649,6 +709,10 @@ export class CacheMaintenance {
 
   async scan(scanOptions?: { retentionDays?: unknown }) {
     return this.mutex.run(async () => {
+      // Run any pending crash recovery serially BEFORE collecting cache entries so the
+      // scan result and token fingerprints strictly match the post-recovery filesystem state.
+      await this.recoverPendingSnapshots();
+
       const retentionDays = scanOptions?.retentionDays !== undefined
         ? normalizeRetentionDays(scanOptions.retentionDays)
         : this.lastRetentionDays;
@@ -708,7 +772,7 @@ export class CacheMaintenance {
           browserSpecs: browserCandidates,
           agentTargets: agentConvTargets,
         }),
-        this.history(),
+        this.history({ skipRecovery: true }),
         this.isPrimaryTrashAccessible(),
       ]);
 
@@ -735,14 +799,8 @@ export class CacheMaintenance {
         entries: fullEntries.map(e => ({
           name: e.name,
           fingerprint: e.fingerprint,
-          bytes: e.bytes,
-          fileCount: e.fileCount,
-          category: e.category,
           defaultSelected: e.defaultSelected,
-          isSingleLegacyRoot: e.isSingleLegacyRoot,
-          subTargets: e.subTargets,
         })),
-        fingerprints: fullEntries.map(e => e.fingerprint),
       };
 
       const { running, browserBusy, hostState, browserState, processProbeUnknown } = procState;
@@ -835,7 +893,19 @@ export class CacheMaintenance {
       .map(sub => sub.path);
     if (usageDbsToArchive.length > 0) {
       if (!this.options.archiveDatabases) throw Error(bt('maintenance.err.missing_archive_service'));
-      await this.options.archiveDatabases(usageDbsToArchive);
+      const archiveRes = await this.options.archiveDatabases(usageDbsToArchive);
+      const archivedPaths = Array.isArray(archiveRes?.archivedPaths)
+        ? archiveRes.archivedPaths.filter((p): p is string => typeof p === 'string' && p.length > 0)
+        : null;
+      const allArchived = Boolean(
+        archivedPaths &&
+        typeof archiveRes?.archivedCount === 'number' &&
+        archiveRes.archivedCount >= usageDbsToArchive.length &&
+        usageDbsToArchive.every(expected => archivedPaths.some(actual => pathsEqual(resolve(actual), resolve(expected))))
+      );
+      if (!allArchived) {
+        throw Error(bt('usage.err.archive_not_persisted'));
+      }
     }
 
     const usesMultiSchema = activeRows.some(row => !row.isSingleLegacyRoot);
@@ -897,7 +967,12 @@ export class CacheMaintenance {
       target = created.dirPath;
     }
 
-    const moved: Array<{ entryName: string; from: string; to: string }> = [];
+    const moved: Array<{
+      entryName: string;
+      from: string;
+      to: string;
+      sidecars?: Array<{ suffix: string; from: string; to: string }>;
+    }> = [];
     const operations: JournalMove[] = [];
     let sequence = 0;
     const needPostArchiveRecheck = usageDbsToArchive.length > 0;
@@ -917,7 +992,13 @@ export class CacheMaintenance {
         const to = row.isSingleLegacyRoot
           ? join(target, row.name)
           : join(target, 'items', row.name, `${++sequence}-${basename(sub.path)}`);
-        moved.push({ entryName: row.name, from: sub.path, to });
+        const movedEntry: {
+          entryName: string;
+          from: string;
+          to: string;
+          sidecars?: Array<{ suffix: string; from: string; to: string }>;
+        } = { entryName: row.name, from: sub.path, to };
+        moved.push(movedEntry);
         operations.push({ from: sub.path, to });
         const subStat = await lstat(sub.path).catch(() => null);
         const isSqliteSidecarCandidate = Boolean(
@@ -926,7 +1007,8 @@ export class CacheMaintenance {
         );
         if (isSqliteSidecarCandidate) {
           const subDir = dirname(sub.path);
-          for (const suffix of ['-journal', '-wal', '-shm']) {
+          const recordedSidecars: Array<{ suffix: string; from: string; to: string }> = [];
+          for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
             const sidecarPath = sub.path + suffix;
             const sidecarRoot = this.resolveAllowedOwnerRoot(sidecarPath);
             if (!sidecarRoot || !pathsEqual(sidecarRoot, ownerRoot) || !pathsEqual(dirname(sidecarPath), subDir)) {
@@ -938,8 +1020,13 @@ export class CacheMaintenance {
             const stat = await lstat(sidecarPath).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
             if (stat) {
               if (stat.isSymbolicLink() || !stat.isFile()) throw Error(bt('maintenance.err.wal_identity'));
-              operations.push({ from: sidecarPath, to: to + suffix });
+              const sidecarTo = to + suffix;
+              recordedSidecars.push({ suffix, from: sidecarPath, to: sidecarTo });
+              operations.push({ from: sidecarPath, to: sidecarTo });
             }
+          }
+          if (recordedSidecars.length > 0) {
+            movedEntry.sidecars = recordedSidecars;
           }
         }
       }
@@ -1105,7 +1192,7 @@ export class CacheMaintenance {
     }, { label: bt('maintenance.lock.clear') });
   }
 
-  async clear(token: unknown, selectedNames?: unknown, _options?: { force?: boolean; keepLocalSnapshots?: number }) {
+  async clear(token: unknown, selectedNames?: unknown, _options?: { keepLocalSnapshots?: number }) {
     return this.mutex.run(async () => {
       const saved = this.prepared;
       this.prepared = undefined;
@@ -1115,13 +1202,15 @@ export class CacheMaintenance {
       await this.guardHostStoppedForMutation('maintenance.err.quit_before_clear');
       const allowedSet = new Set<string>(ALL_ALLOWED_CACHE_NAMES);
       let targetNames: string[];
-      if (Array.isArray(selectedNames) && selectedNames.length > 0) {
+      if (selectedNames === undefined) {
+        targetNames = saved.entries.filter(e => e.defaultSelected !== false).map(e => e.name);
+      } else if (Array.isArray(selectedNames) && selectedNames.length > 0) {
         targetNames = selectedNames.map(String).filter(n => allowedSet.has(n));
         if (targetNames.length === 0 || targetNames.length !== selectedNames.length) {
           throw Error(bt('maintenance.err.invalid_selection'));
         }
       } else {
-        targetNames = saved.entries.filter(e => e.defaultSelected !== false).map(e => e.name);
+        throw Error(bt('maintenance.err.invalid_selection'));
       }
 
       // 独立沙箱浏览器进程（如 MCP Chromium）占用或无法确认浏览器进程状态时：局部跳过 AgentBrowserCache，不阻断其余项
@@ -1233,6 +1322,7 @@ export class CacheMaintenance {
         expectedFrom: string;
         expectedTo: string;
         ownerRoot: string;
+        requiredSidecars: Array<{ suffix: string; from: string; to: string }>;
       }
       const plans: ValidatedMovePlan[] = [];
       const seenFromPaths = new Set<string>();
@@ -1242,6 +1332,7 @@ export class CacheMaintenance {
       for (const item of moved) {
         const toPath = typeof item?.to === 'string' ? item.to : '';
         const fromPath = typeof item?.from === 'string' ? item.from : '';
+        const requiredSidecars = this.extractExpectedSidecars(manifest, item);
 
         if (!isSchemaV2) {
           const name = basename(toPath);
@@ -1257,6 +1348,7 @@ export class CacheMaintenance {
             expectedFrom,
             expectedTo,
             ownerRoot: resolve(this.profile),
+            requiredSidecars,
           });
         } else {
           const entryName = typeof item?.entryName === 'string' ? item.entryName : basename(toPath);
@@ -1286,6 +1378,7 @@ export class CacheMaintenance {
             expectedFrom: normFrom,
             expectedTo: normTo,
             ownerRoot,
+            requiredSidecars,
           });
         }
       }
@@ -1307,11 +1400,15 @@ export class CacheMaintenance {
             }
           }
         }
-        for (const suffix of ['-journal', '-wal', '-shm']) {
+        const requiredSuffixSet = new Set(plan.requiredSidecars.map(s => s.suffix));
+        for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
           const sideTo = `${plan.expectedTo}${suffix}`;
           const sideStat = await lstat(sideTo).catch(() => null);
           if (sideStat && sideStat.isSymbolicLink()) {
             throw Error(bt('maintenance.err.snapshot_log_symlink', { label: plan.label, suffix }));
+          }
+          if (requiredSuffixSet.has(suffix) && (!sideStat || !sideStat.isFile())) {
+            throw Error(bt('maintenance.err.snapshot_entry_missing', { label: `${plan.label}${suffix}` }));
           }
           const sideExisting = await lstat(`${plan.expectedFrom}${suffix}`).catch(() => null);
           if (sideExisting && sideExisting.isSymbolicLink()) {

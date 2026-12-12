@@ -241,3 +241,33 @@ test('parsePsPidPpidCpuArgs 兼容逗号小数区域设置，避免非英文 LC_
   assert.equal(classified.detachedDaemons.length, 1);
   assert.equal(classified.maxLsCpu, 14.8);
 });
+
+test('H-06: 普通应用进程命令行携带包含 chrome_crashpad_handler 的路径参数不被误判为 Crashpad', async () => {
+  const { isCrashpadHandlerArgs } = await import('../dist/antigravity-processes.js');
+  const macMainWithArg =
+    '/Applications/Antigravity.app/Contents/MacOS/Electron /Users/demo/project/chrome_crashpad_handler.ts';
+  const macHelperWithArg =
+    '/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper (GPU).app/Contents/MacOS/Antigravity Helper (GPU) --log-file=/tmp/chrome_crashpad_handler.log';
+  const macRealCrashpad =
+    '/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/chrome_crashpad_handler --monitor-self';
+  const winMainWithArg =
+    '"C:\\Users\\demo\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe" C:\\proj\\chrome_crashpad_handler.exe';
+  const winRealCrashpad =
+    '"C:\\Users\\demo\\AppData\\Local\\Programs\\Antigravity\\chrome_crashpad_handler.exe" --monitor-self';
+
+  assert.equal(isCrashpadHandlerArgs(macMainWithArg), false);
+  assert.equal(isCrashpadHandlerArgs(macHelperWithArg), false);
+  assert.equal(isCrashpadHandlerArgs(macRealCrashpad), true);
+  assert.equal(isCrashpadHandlerArgs(winMainWithArg), false);
+  assert.equal(isCrashpadHandlerArgs(winRealCrashpad), true);
+
+  assert.equal(hasAntigravityCommand([macMainWithArg], '/Applications/Antigravity.app'), true);
+  assert.equal(
+    hasAntigravityCommand([winMainWithArg], 'C:\\Users\\demo\\AppData\\Local\\Programs\\Antigravity'),
+    true,
+  );
+  const classified = classifyAntigravityProcesses([
+    { pid: 1001, ppid: 1, cpu: 1.0, args: macMainWithArg },
+  ]);
+  assert.equal(classified.uiRunning, true);
+});

@@ -3080,7 +3080,7 @@ test('v1.3.1 全量审计收口回归：并发刷新取消隔离、Controller �
 
   const schedulersAuditSrc = await readFile(join(process.cwd(), 'src/background-schedulers.ts'), 'utf8');
   const remoteEnvAuditSrc = await readFile(join(process.cwd(), 'src/remote-env-coordinator.ts'), 'utf8');
-  assert.match(schedulersAuditSrc, /const scheduledEpoch = this\.autoQuotaRefreshEpoch;\s*const shouldContinue = \(\) =>\s*!this\.deps\.isStopping\(\) && this\.isAutoQuotaRefreshEnabled\(\) && this\.autoQuotaRefreshEpoch === scheduledEpoch;/);
+  assert.match(schedulersAuditSrc, /const scheduledEpoch = this\.autoQuotaRefreshEpoch;\s*const shouldContinue = \(\) =>\s*!this\.deps\.isStopping\(\) && !this\.isDisabledByEnv\(\) && this\.isAutoQuotaRefreshEnabled\(\) && this\.autoQuotaRefreshEpoch === scheduledEpoch;/);
   assert.match(remoteEnvAuditSrc, /const sshAutoRefreshIntervalMs = autoRefreshEnabled \? resolveSshAutoRefreshIntervalMs\(\) : 0/);
   assert.match(schedulersAuditSrc, /watcher\.on\('error'/);
 

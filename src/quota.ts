@@ -167,7 +167,9 @@ export function normalizeResetTime(value: unknown): string | null {
   if (typeof value === 'string' && value.trim() && !Number.isNaN(Date.parse(value))) return value;
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
     const ms = value < 1e11 ? value * 1000 : value;
-    return new Date(ms).toISOString();
+    const d = new Date(ms);
+    // H-73: Guard against finite numbers outside ECMAScript Date range so toISOString() never throws RangeError.
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
   }
   return null;
 }
@@ -175,9 +177,11 @@ export function normalizeResetTime(value: unknown): string | null {
 export function classifyWindow(rawWindow: unknown, bucketId?: unknown, displayName?: unknown): WindowKind {
   const raw = `${String(rawWindow ?? '')} ${String(bucketId ?? '')} ${String(displayName ?? '')}`.toLowerCase();
   const text = raw.replace(/[_-]+/g, ' ');
-  if (/5\s*h(?:our)?s?\b|\bfive\s*hours?\b|fivehour/.test(text)) return '5h';
+  // H-61: Require word boundaries and explicitly reject multi-week / non-standard durations (e.g. 15h, 17 days, biweekly).
+  if (/\b5\s*h(?:our)?s?\b|\bfive\s*hours?\b|\bfivehour\b/.test(text)) return '5h';
   if (/\bdaily\b|\b24\s*h(?:our)?s?\b|\b1\s*d(?:ay)?\b|\bper\s*day\b/.test(text)) return 'daily';
-  if (/week|7\s*d|seven\s*day/.test(text)) return 'weekly';
+  if (/\b(?:biweekly|fortnight|(?:[2-9]|\d{2,})\s*weeks?)\b/.test(text)) return 'unspecified';
+  if (/\b(?:weekly|week|7\s*d(?:ay)?s?|seven\s*days?)\b/.test(text)) return 'weekly';
   return 'unspecified';
 }
 
@@ -617,7 +621,12 @@ export function normalizeLiveModels(
 // 分组 / 桶（retrieveUserQuotaSummary）
 // ---------------------------------------------------------------------------
 
-function normalizeBuckets(rawBuckets: any, observedAt: number, source: QuotaSource): NormalizedBucket[] {
+function normalizeBuckets(
+  rawBuckets: any,
+  observedAt: number,
+  source: QuotaSource,
+  groupStale = false,
+): NormalizedBucket[] {
   const buckets: NormalizedBucket[] = [];
   for (const raw of Array.isArray(rawBuckets) ? rawBuckets : []) {
     if (!raw || typeof raw !== 'object') continue;
@@ -627,6 +636,11 @@ function normalizeBuckets(rawBuckets: any, observedAt: number, source: QuotaSour
     const explicitKnown = raw.remaining_fraction_known ?? raw.remainingFractionKnown;
     const known = explicitKnown === false ? false : fraction !== null;
     const disabled = raw.disabled === true || raw.isDisabled === true;
+    const rawSource: QuotaSource = (raw.source === 'carried' || raw.source === 'live' || raw.source === 'cloud')
+      ? raw.source
+      : source;
+    // H-60: A bucket belonging to a carried or stale group must inherit carried/stale state so it can never masquerade as live.
+    const effectiveSource: QuotaSource = source === 'carried' ? 'carried' : rawSource;
     buckets.push({
       bucket_id: bucketId,
       window,
@@ -639,8 +653,8 @@ function normalizeBuckets(rawBuckets: any, observedAt: number, source: QuotaSour
       description: typeof raw.description === 'string' ? raw.description : undefined,
       ...(disabled ? { disabled: true } : {}),
       observed_at: numOrNull(raw.observedAt ?? raw.observed_at ?? raw.last_updated) ?? observedAt,
-      stale: raw.stale === true,
-      source: (raw.source === 'carried' || raw.source === 'live' || raw.source === 'cloud') ? raw.source : source,
+      stale: groupStale || raw.stale === true,
+      source: effectiveSource,
     });
   }
   return buckets;
@@ -658,7 +672,9 @@ function normalizeGroupEntries(rawGroups: any, observedAt: number, source: Quota
     const declaredFamily = raw.family === 'gemini' || raw.family === 'claude' || raw.family === 'argon' || raw.family === 'carbon' || raw.family === 'other' ? raw.family as Family : null;
     const family = declaredFamily ?? classifyFamily({ groupName: displayName, description, bucketId: (raw.buckets ?? [])[0]?.bucketId ?? (raw.buckets ?? [])[0]?.bucket_id });
     const groupObserved = numOrNull(raw.observedAt ?? raw.observed_at ?? raw.last_updated) ?? observedAt;
-    const buckets = normalizeBuckets(raw.buckets, groupObserved, source);
+    const groupSource: QuotaSource = (raw.source === 'carried' || raw.source === 'live' || raw.source === 'cloud') ? raw.source : source;
+    const groupStale = raw.stale === true;
+    const buckets = normalizeBuckets(raw.buckets, groupObserved, groupSource, groupStale);
     groups.push({
       ...(groupId ? { group_id: groupId } : {}),
       display_name: displayName,
@@ -666,8 +682,8 @@ function normalizeGroupEntries(rawGroups: any, observedAt: number, source: Quota
       family,
       observed_at: groupObserved,
       buckets,
-      stale: raw.stale === true || (buckets.length > 0 && buckets.every(bucket => bucket.stale)),
-      source: (raw.source === 'carried' || raw.source === 'live' || raw.source === 'cloud') ? raw.source : source,
+      stale: groupStale || (buckets.length > 0 && buckets.every(bucket => bucket.stale)),
+      source: groupSource,
     });
   }
   return groups;
@@ -1483,12 +1499,20 @@ export function resolveStandaloneFamilyStatus(
   const familyWindowPair = family === 'argon' ? familyWindows.argon : (familyWindows.carbon ?? { fiveHour: null, weekly: null });
   const familyGroups = groups.filter(g => g.family === family);
   if (familyGroups.length > 0 && familyGroups.every(isGroupAllDisabled)) {
+    // H-62: Explicitly disabled pools must report disabled availability and null remaining so they never enter candidate recommendations.
     const status = buildStandaloneFamilyStatus(familyModels, { fiveHour: null, weekly: null }, nowMs, {
       shortLabel: options.shortLabel,
       fullLabel: options.fullLabel,
       inferredDisabled: true,
     });
-    return { ...status, mode: 'disabled', pooledInFamily: null };
+    return {
+      ...status,
+      availability: 'disabled',
+      quotaState: 'not_reported',
+      remaining: null,
+      mode: 'disabled',
+      pooledInFamily: null,
+    };
   }
   const activeFamilyGroups = familyGroups.filter(g => !isGroupAllDisabled(g));
   const hasDedicatedGroup = activeFamilyGroups.length > 0
@@ -1513,7 +1537,14 @@ export function resolveStandaloneFamilyStatus(
       fullLabel: options.fullLabel,
       inferredDisabled: true,
     });
-    return { ...status, mode: 'disabled', pooledInFamily: null };
+    return {
+      ...status,
+      availability: 'disabled',
+      quotaState: 'not_reported',
+      remaining: null,
+      mode: 'disabled',
+      pooledInFamily: null,
+    };
   }
 
   const enabledModels = nonStaleModels.filter(m => m.disabled !== true);
@@ -1580,7 +1611,6 @@ export function buildCarbonStatus(
   groups: NormalizedGroup[],
   familyWindows: FamilyWindows,
   nowMs: number,
-  _argonStatus?: ArgonStatus,
   subscriptionTier?: string | null,
   staleAfterSeconds?: number,
 ): ArgonStatus {
@@ -1630,7 +1660,7 @@ export function buildStandaloneModels(
   staleAfterSeconds: number = 900,
 ): StandaloneModelStatus[] {
   const resolvedArgon = argonStatus ?? buildArgonStatus(models, groups, familyWindows, nowMs, subscriptionTier, staleAfterSeconds);
-  const resolvedCarbon = carbonStatus ?? buildCarbonStatus(models, groups, familyWindows, nowMs, resolvedArgon, subscriptionTier, staleAfterSeconds);
+  const resolvedCarbon = carbonStatus ?? buildCarbonStatus(models, groups, familyWindows, nowMs, subscriptionTier, staleAfterSeconds);
 
   const list: StandaloneModelStatus[] = [];
   const hasAuthoritativeGroups = groups.length > 0;

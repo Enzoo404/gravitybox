@@ -201,18 +201,18 @@ test('v2 存储治理: 严格保护主对话、已归档对话树(archived=1)与
     await seedConvFiles(subArchived, 20);
     await seedConvFiles(rootRunning, 0.0005); // 约 43 秒前（近 3 分钟内活跃）
     await seedConvFiles(subRunning, 20);      // 即使子任务旧，因整棵树处于 RUNNING 仍受保护
-    await seedConvFiles(subOrphan, 1);        // 孤儿残留仅 1 天前，不受 7 天窗口限制
+    await seedConvFiles(subOrphan, 1);        // 缺父关系的未知归属会话：不作为无损孤儿删除，始终受保护
 
     const m = new CacheMaintenance(profile, trash, async () => false, {
       geminiDir,
       browserRunning: async () => false,
-      archiveDatabases: async () => ({ complete: true }),
+      archiveDatabases: async paths => ({ archivedCount: paths.length, eventCount: 0, archivedPaths: paths }),
     });
 
     // 活跃 RUNNING 会话在 3 分钟内有写入，hasRunningConversation 应返回 true
     assert.equal(await m.hasRunningConversation(), true);
 
-    // 1. 测试保留近 30 天窗口：仅孤儿项进入清单，12 天前的历史瘦身项不出现
+    // 1. 测试保留近 30 天窗口：未知归属会话不进入 OrphanAgentData，12 天前的历史瘦身项也不出现
     const scan30 = await m.scan({ retentionDays: 30 });
     assert.equal(scan30.retentionDays, 30);
     assert.ok(!scan30.entries.some(e => e.name === 'OrphanAgentData')); // 缺父关系不是安全删除证据
@@ -231,7 +231,7 @@ test('v2 存储治理: 严格保护主对话、已归档对话树(archived=1)与
     assert.ok(subDb0);
     assert.equal(subDb0.itemCount, 2);
 
-    // 执行 7 天窗口全项清理（含无损孤儿 + 3 项历史深度瘦身）
+    // 执行 7 天窗口 3 项历史深度瘦身
     const scanExec = await m.scan({ retentionDays: 7 });
     await m.clear(scanExec.token, [
       'AgentTaskStepLogs',
@@ -239,7 +239,7 @@ test('v2 存储治理: 严格保护主对话、已归档对话树(archived=1)与
       'AgentSubagentDatabases',
     ]);
 
-    // 验证孤儿数据与 subOld.db 已被移入废纸篓
+    // 验证缺父关系的未知归属会话受保护保留，仅 subOld.db 被移入废纸篓
     assert.ok(await lstat(join(convDir, `${subOrphan}.db`)));
     assert.ok(await lstat(join(brainDir, subOrphan)));
     await assert.rejects(lstat(join(convDir, `${subOld}.db`)));
@@ -269,7 +269,7 @@ test('v2 存储治理: 严格保护主对话、已归档对话树(archived=1)与
   }
 });
 
-test('v2 存储治理: 清理孤儿与历史 Subagent .db 前自动固化本地 Token 账本，清理后统计零丢失、恢复后幂等零双计', async () => {
+test('v2 存储治理: 清理历史 Subagent .db 前自动固化本地 Token 账本（缺父关系库受保护），清理后统计零丢失、恢复后幂等零双计', async () => {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'gb-maint-v2-ledger-')));
   const profile = join(temp, 'profile');
   const geminiDir = join(temp, 'gemini');
@@ -286,6 +286,7 @@ test('v2 存储治理: 清理孤儿与历史 Subagent .db 前自动固化本地 
   const orphanId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
   const missingParent = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 
+  let usageMgr;
   try {
     await createSummariesDb(join(agentDir, 'conversation_summaries.db'), [
       { id: rootId, parentId: '', status: 'CASCADE_RUN_STATUS_IDLE' },
@@ -306,7 +307,7 @@ test('v2 存储治理: 清理孤儿与历史 Subagent .db 前自动固化本地 
     await setAgeDays(subDb, 10);
     await setAgeDays(orphanDb, 10);
 
-    const usageMgr = new UsageStatsManager({ geminiDir, stateDir });
+    usageMgr = new UsageStatsManager({ geminiDir, stateDir });
     const m = new CacheMaintenance(profile, trash, async () => false, {
       geminiDir,
       stateDir,
@@ -325,7 +326,7 @@ test('v2 存储治理: 清理孤儿与历史 Subagent .db 前自动固化本地 
     assert.ok(before.all_time.estimated_usd > 0);
     const baselineUsd = before.all_time.estimated_usd;
 
-    // 2. 清理孤儿与历史 Subagent 数据库
+    // 2. 清理历史 Subagent 数据库（缺父关系的 orphanDb 保持受保护留在原位）
     const scan = await m.scan({ retentionDays: 7 });
     const cleared = await m.clear(scan.token, ['AgentSubagentDatabases']);
     assert.equal(cleared.moved, 1);
@@ -352,7 +353,7 @@ test('v2 存储治理: 清理孤儿与历史 Subagent .db 前自动固化本地 
     assert.equal(revalued.before, baselineUsd);
     assert.equal(revalued.after, baselineUsd);
 
-    // 3. 从废纸篓一键原位还原两个 .db 后，验证 event_key 幂等去重，绝不重复双倍计费
+    // 3. 从废纸篓一键原位还原 subDb 后，验证 event_key 幂等去重，绝不重复双倍计费
     const restored = await m.restore(basename(cleared.restorePath));
     assert.equal(restored.restored, 1);
     assert.ok(await lstat(subDb));
@@ -366,7 +367,8 @@ test('v2 存储治理: 清理孤儿与历史 Subagent .db 前自动固化本地 
     assert.equal(afterRestore.all_time.totals.request_count, 3);
     assert.equal(afterRestore.all_time.estimated_usd, baselineUsd);
   } finally {
-    await rm(temp, { recursive: true, force: true });
+    await usageMgr?.shutdown();
+    await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -492,17 +494,22 @@ test('v2 存储治理: macOS TCC ~/.Trash 受限(EPERM/EACCES)时退出重扫、
     assert.equal((await lstat(join(profile, 'Cache', 'a.bin'))).size, 2048);
     assert.equal((await lstat(join(profile, 'Code Cache', 'b.bin'))).size, 1024);
 
-    // 5. 若目标在退出后已自然为空（0 B / 不存在），clear 不会生成空快照目录
-    const emptyScan = await m.scan();
+    // 5a. 目标目录不存在时，clear 不会生成空快照目录
     await rm(join(profile, 'GPUCache'), { recursive: true, force: true });
-    const emptyScan2 = await m.scan();
-    const zeroClear = await m.clear(emptyScan2.token, ['GPUCache']);
+    const missingScan = await m.scan();
+    const zeroClear = await m.clear(missingScan.token, ['GPUCache']);
     assert.equal(zeroClear.moved, 0);
     assert.equal(zeroClear.restorePath, '');
-    assert.equal((await m.history()).length, 1, '0 字节无实际移动时不得生成新的空快照');
+    assert.equal((await m.history()).length, 1, '目标不存在无实际移动时不得生成新的空快照');
+
+    // 5b. 存在但为 0 字节的空目录：smartClear 过滤 bytes === 0 不生成快照
+    await mkdir(join(profile, 'GPUCache'), { recursive: true });
+    const emptyDirSmart = await m.smartClear({ scopes: ['runtime_cache'], keepLocalSnapshots: 1 });
+    assert.equal(emptyDirSmart.clearedBytes, 2048 + 1024);
+    assert.ok(await lstat(join(profile, 'GPUCache')), 'smartClear 不会移动 0 字节空目录');
   } finally {
     await chmod(blockedTrash, 0o700).catch(() => {});
-    await rm(temp, { recursive: true, force: true });
+    await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -525,6 +532,7 @@ test('v3 三卡片双开关: scan 双桶聚合、smartClear 免令牌清理、�
   const rootId = '10101010-1010-4010-8010-101010101010';
   const subId = '20202020-2020-4020-8020-202020202020';
 
+  let usageMgr;
   try {
     await chmod(blockedTrash, 0o000);
     await createSummariesDb(join(agentDir, 'conversation_summaries.db'), [
@@ -552,7 +560,7 @@ test('v3 三卡片双开关: scan 双桶聚合、smartClear 免令牌清理、�
     await mkdir(bpCache, { recursive: true });
     await writeFile(join(bpCache, 'web.bin'), Buffer.alloc(1024, 2));
 
-    const usageMgr = new UsageStatsManager({ geminiDir, stateDir });
+    usageMgr = new UsageStatsManager({ geminiDir, stateDir });
     const m = new CacheMaintenance(
       profile,
       process.platform === 'win32' ? undefined : blockedTrash,
@@ -614,8 +622,9 @@ test('v3 三卡片双开关: scan 双桶聚合、smartClear 免令牌清理、�
     assert.equal(undone.ok, true);
     assert.ok(await lstat(subDb));
   } finally {
+    await usageMgr?.shutdown();
     await chmod(blockedTrash, 0o700).catch(() => {});
-    await rm(temp, { recursive: true, force: true });
+    await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -699,6 +708,174 @@ test('P0-07: 进程探测返回 null(超时/权限错误) 时进入 unknown 态�
     }
   } finally {
     await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('H-01: SQLite WAL 快照缺失必需 -wal 时 history 标记不可恢复且 restore 拒绝改动原目录', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'gb-maint-h01-wal-')));
+  const profile = join(temp, 'profile');
+  const geminiDir = join(temp, 'gemini');
+  const trash = join(temp, 'trash');
+  const stateDir = join(temp, 'state');
+  await Promise.all([mkdir(profile), mkdir(geminiDir), mkdir(trash), mkdir(stateDir)]);
+
+  const agentDir = join(geminiDir, 'antigravity');
+  const convDir = join(agentDir, 'conversations');
+  await mkdir(convDir, { recursive: true });
+  const rootId = '11111111-1111-4111-8111-111111111111';
+  const subId = '22222222-2222-4222-8222-222222222222';
+  let usageMgr;
+  try {
+    await createSummariesDb(join(agentDir, 'conversation_summaries.db'), [
+      { id: rootId, parentId: '', status: 'CASCADE_RUN_STATUS_IDLE' },
+      { id: subId, parentId: rootId, status: 'CASCADE_RUN_STATUS_IDLE' },
+    ]);
+    const liveDbPath = join(temp, 'live-sub.db');
+    const liveDb = new DatabaseSync(liveDbPath);
+    liveDb.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE steps (id INTEGER PRIMARY KEY, val TEXT);');
+    liveDb.prepare('INSERT INTO steps VALUES (1, ?)').run('only-in-wal');
+    const subDbPath = join(convDir, `${subId}.db`);
+    const { copyFile } = await import('node:fs/promises');
+    for (const suffix of ['', '-wal', '-shm']) {
+      await copyFile(liveDbPath + suffix, subDbPath + suffix);
+    }
+    liveDb.close();
+    for (const suffix of ['', '-wal', '-shm']) {
+      await setAgeDays(subDbPath + suffix, 10);
+    }
+
+    usageMgr = new UsageStatsManager({ geminiDir, stateDir });
+    const m = new CacheMaintenance(profile, trash, async () => false, {
+      geminiDir,
+      stateDir,
+      browserRunning: async () => false,
+      archiveDatabases: paths => usageMgr.archiveDatabasesBeforeClear(paths),
+    });
+
+    const scan = await m.scan({ retentionDays: 7 });
+    const cleared = await m.clear(scan.token, ['AgentSubagentDatabases']);
+    assert.equal(cleared.moved, 1);
+
+    const manifest = JSON.parse(await readFile(join(cleared.restorePath, '恢复清单.json'), 'utf8'));
+    assert.ok(Array.isArray(manifest.moved[0].sidecars) && manifest.moved[0].sidecars.some(s => s.suffix === '-wal'));
+    const histIntact = await m.history();
+    assert.equal(histIntact[0].restorable, true);
+
+    const walEntry = manifest.moved[0].sidecars.find(s => s.suffix === '-wal');
+    await rm(walEntry.to);
+
+    const histBroken = await m.history();
+    assert.equal(histBroken[0].restorable, false, '缺失必需 WAL 时 history 必须标记不可恢复');
+    await assert.rejects(() => m.restore(cleared.snapshotId), /缺失|missing/i);
+    await assert.rejects(lstat(subDbPath), '拒绝恢复后不得改动原路径');
+  } finally {
+    await usageMgr?.shutdown();
+    await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('H-02: 归档阶段文件缺失/读错或未返回完整归档路径集合时，必须中止清理并保留原数据库', async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'gb-maint-h02-archive-')));
+  const profile = join(temp, 'profile');
+  const geminiDir = join(temp, 'gemini');
+  const trash = join(temp, 'trash');
+  const stateDir = join(temp, 'state');
+  await Promise.all([mkdir(profile), mkdir(geminiDir), mkdir(trash), mkdir(stateDir)]);
+
+  const agentDir = join(geminiDir, 'antigravity');
+  const convDir = join(agentDir, 'conversations');
+  await mkdir(convDir, { recursive: true });
+  const rootId = '33333333-3333-4333-8333-333333333333';
+  const subId = '44444444-4444-4444-8444-444444444444';
+  let usageMgr;
+  try {
+    await createSummariesDb(join(agentDir, 'conversation_summaries.db'), [
+      { id: rootId, parentId: '', status: 'CASCADE_RUN_STATUS_IDLE' },
+      { id: subId, parentId: rootId, status: 'CASCADE_RUN_STATUS_IDLE' },
+    ]);
+    const tenDaysAgoSec = Math.floor((Date.now() - 10 * 86_400_000) / 1000);
+    const subDb = join(convDir, `${subId}.db`);
+    await createUsageDb(subDb, { input: 1000, output: 500, cached: 0, tsSec: tenDaysAgoSec });
+    await setAgeDays(subDb, 10);
+
+    usageMgr = new UsageStatsManager({ geminiDir, stateDir });
+    await assert.rejects(
+      () => usageMgr.archiveDatabasesBeforeClear([join(convDir, 'missing-sub.db')]),
+      /归档|archive|中止/i,
+    );
+
+    const incompleteMaint = new CacheMaintenance(profile, trash, async () => false, {
+      geminiDir,
+      stateDir,
+      browserRunning: async () => false,
+      archiveDatabases: async () => ({ archivedCount: 0, eventCount: 0, archivedPaths: [] }),
+    });
+    const scan = await incompleteMaint.scan({ retentionDays: 7 });
+    await assert.rejects(() => incompleteMaint.clear(scan.token, ['AgentSubagentDatabases']), /归档|固化|archive|persisted/i);
+    assert.ok(await lstat(subDb), '归档不完整时原 .db 必须留在原位');
+  } finally {
+    await usageMgr?.shutdown();
+    await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('H-03/H-10/H-11/H-18: scan 前置自动恢复一致性、单路径 WAL 指纹绑定、空选择拒绝与真实 movedCount', async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'gb-maint-h03-10-11-18-')));
+  const profile = join(temp, 'profile');
+  const trash = join(temp, 'trash');
+  await Promise.all([mkdir(profile), mkdir(trash)]);
+  try {
+    const snapId = `GravityBox-缓存-${Date.now()}`;
+    const snapDir = join(trash, snapId);
+    await mkdir(join(snapDir, 'Cache'), { recursive: true });
+    await writeFile(join(snapDir, 'Cache', 'data.bin'), 'recovered-bytes');
+    const st = await lstat(join(snapDir, 'Cache'));
+    await writeFile(
+      join(snapDir, '恢复清单.json'),
+      JSON.stringify({
+        schema: 1,
+        at: new Date().toISOString(),
+        moved: [{ entryName: 'Cache', from: join(profile, 'Cache'), to: join(snapDir, 'Cache') }],
+        transaction: {
+          phase: 'prepared',
+          purpose: 'clear',
+          moves: [{ from: join(profile, 'Cache'), to: join(snapDir, 'Cache'), identity: `${st.dev}:${st.ino}` }],
+        },
+      }),
+    );
+
+    let mutatedCalls = 0;
+    const m = new CacheMaintenance(profile, trash, async () => false, {
+      onMutated: () => { mutatedCalls++; },
+    });
+    const scanAfterRecovery = await m.scan();
+    const cacheEntry = scanAfterRecovery.entries.find(e => e.name === 'Cache');
+    assert.equal(cacheEntry?.exists, true, 'H-03: scan 必须反映自动恢复后的真实磁盘状态');
+    assert.ok((cacheEntry?.bytes ?? 0) > 0);
+    assert.equal(mutatedCalls, 1, 'H-03: 自动恢复落盘必须触发 onMutated');
+
+    await assert.rejects(() => m.clear(scanAfterRecovery.token, []), /无效|选择|selection/i);
+    const scan2 = await m.scan();
+    await assert.rejects(() => m.clear(scan2.token, 'Cache'), /无效|选择|selection/i);
+
+    const scan3 = await m.scan();
+    const clearRes = await m.clear(scan3.token, ['Cache', 'Code Cache', 'GPUCache']);
+    assert.equal(clearRes.moved, 1);
+    const hist = await m.history();
+    const latest = hist.find(s => s.id === clearRes.snapshotId);
+    assert.equal(latest?.movedCount, 1, 'H-18: history().movedCount 必须反映实际移动数量而非请求 scope 长度');
+
+    await writeFile(join(profile, 'CachedData'), 'main-db-bytes');
+    await writeFile(join(profile, 'CachedData-wal'), 'wal-extra-bytes-1234567890');
+    const sidecarScan = await m.scan();
+    const cdEntry = sidecarScan.entries.find(e => e.name === 'CachedData');
+    assert.equal(cdEntry?.bytes, Buffer.byteLength('main-db-bytes') + Buffer.byteLength('wal-extra-bytes-1234567890'));
+    assert.equal(cdEntry?.fileCount, 2);
+    await writeFile(join(profile, 'CachedData-wal'), 'mutated-wal-after-scan!!');
+    await assert.rejects(() => m.clear(sidecarScan.token, ['CachedData']), /变化|changed/i);
+  } finally {
+    await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 

@@ -9,6 +9,7 @@ import { basename, join } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID, createHash } from 'node:crypto';
 import { atomicJson, atomicText, sanitizeError } from './files.js';
+import { ReentrantMutex } from './mutex.js';
 import { withProcessLease } from './process-lock.js';
 import { AccountsManager, SystemKeychainAdapter, buildGoOauthPayload, decodeKeychainOauthPayload, syncAccountToKeychain, type KeychainAdapter, type Account } from './accounts.js';
 import {
@@ -525,22 +526,36 @@ function resolveManagedFileTarget(
       (curObj.current_target_ide ?? null) === (afterObj.current_target_ide ?? null)
     );
     if (!matchesIndexBefore && !matchesIndexAfter) return null;
-    if (targetDirection === 'after') return afterObj ? file.after : null;
+    const targetObj = targetDirection === 'after' ? afterObj : beforeObj;
+    if (!targetObj) return null;
 
     const merged: Record<string, any> = { ...curObj };
-    if ('current_account_id' in beforeObj) merged.current_account_id = beforeObj.current_account_id;
+    if ('current_account_id' in targetObj) merged.current_account_id = targetObj.current_account_id;
     else delete merged.current_account_id;
-    if ('current_target_ide' in beforeObj) merged.current_target_ide = beforeObj.current_target_ide;
+    if ('current_target_ide' in targetObj) merged.current_target_ide = targetObj.current_target_ide;
     else delete merged.current_target_ide;
 
-    const targetAccountId = typeof afterObj?.current_account_id === 'string' ? afterObj.current_account_id : null;
-    if (targetAccountId && Array.isArray(curObj.accounts) && Array.isArray(beforeObj.accounts)) {
-      const prevEntry = beforeObj.accounts.find((a: any) => a && typeof a === 'object' && a.id === targetAccountId);
-      if (prevEntry) {
+    const targetAccountIds = new Set<string>();
+    if (typeof beforeObj.current_account_id === 'string' && beforeObj.current_account_id) {
+      targetAccountIds.add(beforeObj.current_account_id);
+    }
+    if (typeof afterObj?.current_account_id === 'string' && afterObj.current_account_id) {
+      targetAccountIds.add(afterObj.current_account_id);
+    }
+    if (targetAccountIds.size > 0 && Array.isArray(curObj.accounts) && Array.isArray(targetObj.accounts)) {
+      const targetEntriesById = new Map<string, Record<string, any>>();
+      for (const a of targetObj.accounts) {
+        if (a && typeof a === 'object' && typeof a.id === 'string' && targetAccountIds.has(a.id)) {
+          targetEntriesById.set(a.id, a);
+        }
+      }
+      if (targetEntriesById.size > 0) {
         merged.accounts = curObj.accounts.map((a: any) => {
-          if (!a || typeof a !== 'object' || a.id !== targetAccountId) return a;
+          if (!a || typeof a !== 'object' || typeof a.id !== 'string') return a;
+          const targetEntry = targetEntriesById.get(a.id);
+          if (!targetEntry) return a;
           const nextEntry = { ...a };
-          if ('last_used' in prevEntry) nextEntry.last_used = prevEntry.last_used;
+          if ('last_used' in targetEntry) nextEntry.last_used = targetEntry.last_used;
           else delete nextEntry.last_used;
           return nextEntry;
         });
@@ -559,9 +574,10 @@ function resolveManagedFileTarget(
   ) {
     return null;
   }
-  if (targetDirection === 'after') return file.after;
+  const targetAccountObj = targetDirection === 'after' ? tryParseJsonRecord(file.after) : beforeObj;
+  if (!targetAccountObj) return null;
   const mergedAccount: Record<string, any> = { ...curObj };
-  if ('last_used' in beforeObj) mergedAccount.last_used = beforeObj.last_used;
+  if ('last_used' in targetAccountObj) mergedAccount.last_used = targetAccountObj.last_used;
   else delete mergedAccount.last_used;
   return JSON.stringify(mergedAccount, null, 2) + '\n';
 }
@@ -570,6 +586,7 @@ export class AccountSwitchService {
   private keychain: KeychainAdapter;
   private journalPath: string;
   private target: ApplicationTarget;
+  private purgeQueueMutex = new ReentrantMutex();
   private preflightTokens = new Map<string, { targetAccountId: string; targetRevision: string; expiresAt: number }>();
   constructor(private manager: AccountsManager, private options: {
     stateDir: string; profile: string; keychain?: KeychainAdapter; channel?: ApplicationChannel; target?: ApplicationTarget;
@@ -1374,18 +1391,75 @@ export class AccountSwitchService {
     return join(this.options.stateDir, 'pending-recovery-purges.json');
   }
 
+  /**
+   * H-34: Coordinate account deletion with any pending `.rollback.json` transaction.
+   * Attempts safe convergence if Antigravity is stopped; if a pending rollback still depends
+   * on the account being deleted (or cannot safely converge), refuses deletion rather than
+   * stranding subsequent switch/rollback operations in ENOENT deadlock.
+   */
+  async guardAccountDeletion(id: string): Promise<void> {
+    const targetId = id.trim();
+    if (!targetId) return;
+    await this.locked(async () => {
+      if (!(await this.optionalRegular(this.rollbackPath))) return;
+      let canReconcile = false;
+      try {
+        await this.guardStopped();
+        canReconcile = true;
+      } catch {
+        canReconcile = false;
+      }
+      if (canReconcile) {
+        try {
+          await this.reconcileRollback();
+          if (!(await this.optionalRegular(this.rollbackPath))) {
+            return;
+          }
+        } catch {
+          // Fall through to dependency check below.
+        }
+      }
+      const targetAccountFile = join(this.options.stateDir, 'accounts', `${targetId}.json`);
+      let dependsOnAccount = true;
+      try {
+        const record = JSON.parse(await readFile(this.rollbackPath, 'utf8')) as RollbackRecord;
+        if (Array.isArray(record?.files)) {
+          dependsOnAccount = record.files.some(
+            file => typeof file?.path === 'string' && pathsEqual(file.path, targetAccountFile)
+          );
+        }
+      } catch {
+        dependsOnAccount = true;
+      }
+      if (dependsOnAccount) {
+        throw new Error(bt('switch.err.rollback_unfinished_clear'));
+      }
+    });
+  }
+
+  private async withPurgeQueueLock<T>(action: () => Promise<T>): Promise<T> {
+    return this.purgeQueueMutex.run(
+      () => withProcessLease(join(this.options.stateDir, 'pending-recovery-purges.lock'), action),
+      { label: 'AccountSwitchService.purgeQueue' },
+    );
+  }
+
   private async readPendingPurges(): Promise<Array<{ id: string; email?: string; queuedAt: string }>> {
+    let raw: string;
     try {
-      const raw = await readFile(this.pendingPurgesPath, 'utf8');
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return [];
-      return parsed.filter(
-        (item): item is { id: string; email?: string; queuedAt: string } =>
-          Boolean(item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim().length > 0),
-      );
-    } catch {
-      return [];
+      raw = await readFile(this.pendingPurgesPath, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
     }
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      throw new Error('pending-recovery-purges.json has invalid format');
+    }
+    return parsed.filter(
+      (item): item is { id: string; email?: string; queuedAt: string } =>
+        Boolean(item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim().length > 0),
+    );
   }
 
   private async writePendingPurges(
@@ -1393,7 +1467,11 @@ export class AccountSwitchService {
     writeQueue: (path: string, value: unknown) => Promise<void> = atomicJson,
   ): Promise<void> {
     if (entries.length === 0) {
-      await unlink(this.pendingPurgesPath).catch(() => {});
+      try {
+        await unlinkWithRetry(this.pendingPurgesPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
       return;
     }
     await mkdir(this.options.stateDir, { recursive: true, mode: 0o700 });
@@ -1402,7 +1480,7 @@ export class AccountSwitchService {
 
   /**
    * 03: Persist recovery-purge intent durably BEFORE committing account deletion.
-   * Unlike best-effort helpers, write errors propagate so deletion cannot silently drop purge intent.
+   * Unlike best-effort helpers, read/write errors propagate so deletion cannot silently drop or overwrite purge intent.
    */
   async preparePendingRecoveryPurge(
     target: { id: string; email?: string | null },
@@ -1411,10 +1489,12 @@ export class AccountSwitchService {
     const id = target.id.trim();
     if (!id) return;
     const email = typeof target.email === 'string' && target.email.trim() ? target.email.trim().toLowerCase() : undefined;
-    const current = await this.readPendingPurges();
-    const filtered = current.filter(item => item.id !== id && (!email || (item.email || '').toLowerCase() !== email));
-    filtered.push({ id, ...(email ? { email } : {}), queuedAt: new Date().toISOString() });
-    await this.writePendingPurges(filtered, options?.writeQueue ?? atomicJson);
+    await this.withPurgeQueueLock(async () => {
+      const current = await this.readPendingPurges();
+      const filtered = current.filter(item => item.id !== id && (!email || (item.email || '').toLowerCase() !== email));
+      filtered.push({ id, ...(email ? { email } : {}), queuedAt: new Date().toISOString() });
+      await this.writePendingPurges(filtered, options?.writeQueue ?? atomicJson);
+    });
   }
 
   private async upsertPendingRecoveryPurge(
@@ -1432,11 +1512,18 @@ export class AccountSwitchService {
   private async removePendingRecoveryPurge(target: { id: string; email?: string | null }): Promise<void> {
     const id = target.id.trim();
     const email = typeof target.email === 'string' && target.email.trim() ? target.email.trim().toLowerCase() : '';
-    const current = await this.readPendingPurges();
-    const next = current.filter(item => item.id !== id && (!email || (item.email || '').toLowerCase() !== email));
-    if (next.length !== current.length) {
-      await this.writePendingPurges(next).catch(() => {});
-    }
+    await this.withPurgeQueueLock(async () => {
+      let current: Array<{ id: string; email?: string; queuedAt: string }>;
+      try {
+        current = await this.readPendingPurges();
+      } catch {
+        return;
+      }
+      const next = current.filter(item => item.id !== id && (!email || (item.email || '').toLowerCase() !== email));
+      if (next.length !== current.length) {
+        await this.writePendingPurges(next).catch(() => {});
+      }
+    });
   }
 
   async purgeRecoveryForDeletedAccount(
@@ -1513,17 +1600,33 @@ export class AccountSwitchService {
   async drainPendingRecoveryPurges(options?: {
     writeJournal?: (path: string, value: unknown) => Promise<void>;
   }): Promise<{ processed: number; cleared: number; remaining: number }> {
-    const entries = await this.readPendingPurges();
+    let entries: Array<{ id: string; email?: string; queuedAt: string }>;
+    try {
+      entries = await this.withPurgeQueueLock(() => this.readPendingPurges());
+    } catch {
+      // Queue file temporarily unreadable — leave it untouched so queued purges are never lost.
+      return { processed: 0, cleared: 0, remaining: 1 };
+    }
     if (entries.length === 0) {
       return { processed: 0, cleared: 0, remaining: 0 };
     }
     let cleared = 0;
-    const remaining: Array<{ id: string; email?: string; queuedAt: string }> = [];
+    const completedEntries: Array<{ id: string; queuedAt: string }> = [];
     for (const entry of entries) {
-      // If deletion failed or crashed before removing the account, cancel the pre-staged purge intent
-      // instead of scrubbing recovery data belonging to a still-live account.
-      const stillExists = await this.manager.getAccount(entry.id).catch(() => null);
-      if (stillExists) {
+      // H-27: Three-state account existence probe — distinguish exists, absent, and unknown (read error).
+      // Only scrub recovery data when the account is definitively absent.
+      let accountPresence: 'exists' | 'absent' | 'unknown';
+      try {
+        const found = await this.manager.getAccount(entry.id);
+        accountPresence = found ? 'exists' : 'absent';
+      } catch {
+        accountPresence = 'unknown';
+      }
+      if (accountPresence === 'unknown') {
+        continue;
+      }
+      if (accountPresence === 'exists') {
+        completedEntries.push({ id: entry.id, queuedAt: entry.queuedAt });
         continue;
       }
       const res = await this.purgeRecoveryForDeletedAccount(
@@ -1531,12 +1634,34 @@ export class AccountSwitchService {
         { persistOnFailure: false, ...(options?.writeJournal ? { writeJournal: options.writeJournal } : {}) },
       );
       if (res.cleared) cleared += 1;
-      if (res.pending) {
-        remaining.push(entry);
+      if (!res.pending) {
+        completedEntries.push({ id: entry.id, queuedAt: entry.queuedAt });
       }
     }
-    await this.writePendingPurges(remaining).catch(() => {});
-    return { processed: entries.length, cleared, remaining: remaining.length };
+    // H-32: Re-read the latest queue under lock and remove only confirmed-completed (id, queuedAt) pairs
+    // so tasks enqueued concurrently during draining are never overwritten or dropped.
+    const remainingCount = await this.withPurgeQueueLock(async () => {
+      let latest: Array<{ id: string; email?: string; queuedAt: string }>;
+      try {
+        latest = await this.readPendingPurges();
+      } catch {
+        return entries.length;
+      }
+      const next = latest.filter(
+        item => !completedEntries.some(done => done.id === item.id && done.queuedAt === item.queuedAt),
+      );
+      if (next.length !== latest.length) {
+        try {
+          await this.writePendingPurges(next);
+          return next.length;
+        } catch {
+          // Persist/unlink failed — report actual on-disk queue count rather than falsely returning 0.
+          return latest.length;
+        }
+      }
+      return latest.length;
+    });
+    return { processed: entries.length, cleared, remaining: remainingCount };
   }
   async rollback() {
     const result = await this.locked(async () => {

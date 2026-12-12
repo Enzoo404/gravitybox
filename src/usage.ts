@@ -3,7 +3,7 @@ import { lstat, readFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { atomicJson, atomicText } from './files.js';
 import { bt, getActiveLocale } from './i18n.js';
@@ -2435,9 +2435,9 @@ export class UsageStatsManager {
    * 在存储维护将非活跃 Subagent / 孤儿会话 .db 移入废纸篓前，
    * 先将其中的 Token 生成事件与锁定费率固化至 GravityBox 本地归档账本，确保历史账单零丢失。
    */
-  public async archiveDatabasesBeforeClear(dbPaths: string[]): Promise<{ archivedCount: number; eventCount: number }> {
+  public async archiveDatabasesBeforeClear(dbPaths: string[]): Promise<{ archivedCount: number; eventCount: number; archivedPaths: string[] }> {
     if (!Array.isArray(dbPaths) || dbPaths.length === 0) {
-      return { archivedCount: 0, eventCount: 0 };
+      return { archivedCount: 0, eventCount: 0, archivedPaths: [] };
     }
     await this.loadArchivedEvents();
     await this.loadPersistentFileCache();
@@ -2448,10 +2448,21 @@ export class UsageStatsManager {
 
     let archivedCount = 0;
     let eventCount = 0;
+    const archivedPaths: string[] = [];
     for (const dbPath of dbPaths) {
-      if (typeof dbPath !== 'string' || !dbPath.endsWith('.db')) continue;
-      const st = await lstat(dbPath).catch(() => null);
-      if (!st || !st.isFile() || st.isSymbolicLink()) continue;
+      if (typeof dbPath !== 'string' || !dbPath.endsWith('.db')) {
+        throw new Error(bt('usage.err.archive_db_failed', { name: basename(String(dbPath ?? '')), error: bt('usage.err.cannot_read') }));
+      }
+      let st;
+      try {
+        st = await lstat(dbPath);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : bt('usage.err.cannot_read');
+        throw new Error(bt('usage.err.archive_db_failed', { name: basename(dbPath), error: msg }));
+      }
+      if (!st.isFile() || st.isSymbolicLink()) {
+        throw new Error(bt('usage.err.archive_db_failed', { name: basename(dbPath), error: bt('usage.err.cannot_read') }));
+      }
       const res = await this.scanDatabaseEvents(dbPath, true);
       this.recordExcludedForkedClones(dbPath, res.excludedForkedGenIndices);
       if (res.hasError || res.usedCached || res.skippedLargeRecords > 0) {
@@ -2470,6 +2481,7 @@ export class UsageStatsManager {
       });
       archivedCount++;
       eventCount += res.events.length;
+      archivedPaths.push(resolve(dbPath));
     }
 
     if (archivedCount > 0) {
@@ -2491,7 +2503,7 @@ export class UsageStatsManager {
       if (JSON.stringify(persisted.databases) !== JSON.stringify(Object.fromEntries(this.archivedByDb))) throw Error(bt('usage.err.archive_verify_failed'));
       this.invalidateCache();
     }
-    return { archivedCount, eventCount };
+    return { archivedCount, eventCount, archivedPaths };
   }
 
   public resolvePricing(

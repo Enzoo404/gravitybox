@@ -207,18 +207,20 @@ test('Core-P2-2: Tasks.cancel 与非 AbortError 外部取消并发复用时，�
       { groups: [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.85 }] }] },
     );
 
-    const origLoadIndex = mgr.loadIndex.bind(mgr);
-    const waitForNthLoadIndex = (targetCount) => {
-      let seen = 0;
-      let resolveWait;
-      const ready = new Promise(r => { resolveWait = r; });
-      mgr.loadIndex = async (...args) => {
-        const res = await origLoadIndex(...args);
-        seen += 1;
-        if (seen === targetCount) {
-          queueMicrotask(() => setTimeout(resolveWait, 10));
+    // H-46: Replace fragile loadIndex call-count & fixed 10ms delay with deterministic Map.get observation
+    // that resolves the exact turn when the second caller subscribes to the active inFlightRefreshes entry.
+    const waitForInFlightSubscription = (targetId) => {
+      const map = mgr.inFlightRefreshes;
+      const origGet = map.get.bind(map);
+      let resolveSub;
+      const ready = new Promise(r => { resolveSub = r; });
+      map.get = (key) => {
+        const entry = origGet(key);
+        if (key === targetId && entry) {
+          map.get = origGet;
+          queueMicrotask(() => resolveSub());
         }
-        return res;
+        return entry;
       };
       return ready;
     };
@@ -230,7 +232,6 @@ test('Core-P2-2: Tasks.cancel 与非 AbortError 外部取消并发复用时，�
     let releaseFirstProbe;
     const firstProbeReady = new Promise(r => { firstProbeStarted = r; });
     const firstProbeGate = new Promise(r => { releaseFirstProbe = r; });
-    const secondCallerEnteredInFlight = waitForNthLoadIndex(2);
     mgr.probeLiveLanguageServer = async () => {
       probeAttempt += 1;
       if (probeAttempt === 1) {
@@ -245,6 +246,7 @@ test('Core-P2-2: Tasks.cancel 与非 AbortError 外部取消并发复用时，�
       return await mgr.refreshQuota(acc.id, async () => { throw new Error('unexpected cloud'); }, { signal });
     });
     await firstProbeReady;
+    const secondCallerEnteredInFlight = waitForInFlightSubscription(acc.id);
     const concurrentCall = mgr.refreshQuota(acc.id, async () => { throw new Error('unexpected cloud'); });
     const [refreshedBySecondCaller] = await Promise.all([
       concurrentCall,
@@ -263,7 +265,6 @@ test('Core-P2-2: Tasks.cancel 与非 AbortError 外部取消并发复用时，�
     probeAttempt = 0;
     let secondStarted;
     const secondReady = new Promise(r => { secondStarted = r; });
-    const secondUncancelledEnteredInFlight = waitForNthLoadIndex(2);
     const controller = new AbortController();
     mgr.probeLiveLanguageServer = async () => {
       probeAttempt += 1;
@@ -279,6 +280,7 @@ test('Core-P2-2: Tasks.cancel 与非 AbortError 外部取消并发复用时，�
       signal: controller.signal,
     });
     await secondReady;
+    const secondUncancelledEnteredInFlight = waitForInFlightSubscription(acc.id);
     const uncancelledCaller = mgr.refreshQuota(acc.id, async () => { throw new Error('unexpected cloud'); });
     const [abortedSettled, uncancelledSettled] = await Promise.allSettled([
       abortedCaller,

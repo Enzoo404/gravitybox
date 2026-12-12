@@ -1,9 +1,16 @@
 import { sanitizeError } from '../files.js';
 import { bt } from '../i18n.js';
 
+export function cliOption(argv: string[], name: string, fallback: string): string;
+export function cliOption(argv: string[], name: string, fallback?: undefined): string | undefined;
 export function cliOption(argv: string[], name: string, fallback?: string): string | undefined {
   const index = argv.indexOf(name);
-  return index < 0 ? fallback : argv[index + 1];
+  if (index < 0) return fallback;
+  const value = argv[index + 1];
+  if (typeof value !== 'string' || value.trim() === '' || /^--[a-z][a-z0-9-]*$/i.test(value)) {
+    throw new Error(`Missing value for CLI option ${name}`);
+  }
+  return value;
 }
 
 export function sanitizeErrorMessage(err: unknown): string {

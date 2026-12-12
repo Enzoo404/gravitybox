@@ -105,12 +105,17 @@ async function acquireProcessLeaseInternal(
                 await unlinkWithRetry(releasedPath).catch(() => {});
                 return;
               } catch {
-                await unlinkWithRetry(path);
+                await unlinkWithRetry(path, { maxRetries: 3, baseDelayMs: 15 });
                 return;
               }
             }
-            await unlink(path);
-          } catch {}
+            await unlinkWithRetry(path, { maxRetries: 3, baseDelayMs: 15 });
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException)?.code ?? '';
+            if (code !== 'ENOENT') {
+              console.warn(`[process-lock] Failed to release lock (${code || 'unknown'})`);
+            }
+          }
         },
         releaseSync() {
           try {
@@ -124,7 +129,12 @@ async function acquireProcessLeaseInternal(
               } catch {}
             }
             unlinkSync(path);
-          } catch {}
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException)?.code ?? '';
+            if (code !== 'ENOENT') {
+              console.warn(`[process-lock] Failed to release lock synchronously (${code || 'unknown'})`);
+            }
+          }
         },
       };
     } catch (error) {

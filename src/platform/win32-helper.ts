@@ -438,7 +438,9 @@ export async function lsInspect(
     ...options,
     sensitiveOutput: true,
   });
-  if (!Array.isArray(res.processes)) return [];
+  if (!Array.isArray(res.processes)) {
+    throw new Win32HelperError('HELPER_INVALID_RESPONSE', 'win32-helper ls-inspect returned invalid processes list');
+  }
   return res.processes
     .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
     .map((item) => ({
@@ -467,7 +469,9 @@ export async function portOwner(
     ['port-owner', '--port', String(port)],
     options,
   );
-  if (!Array.isArray(res.owners)) return [];
+  if (!Array.isArray(res.owners)) {
+    throw new Win32HelperError('HELPER_INVALID_RESPONSE', 'win32-helper port-owner returned invalid owners list');
+  }
   return res.owners
     .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
     .map((item) => ({
@@ -493,7 +497,9 @@ export async function appProcesses(
     }
   }
   const res = await invokeWin32Helper<{ ok: true; processes?: unknown }>(args, options);
-  if (!Array.isArray(res.processes)) return [];
+  if (!Array.isArray(res.processes)) {
+    throw new Win32HelperError('HELPER_INVALID_RESPONSE', 'win32-helper app-processes returned invalid processes list');
+  }
   return res.processes
     .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
     .map((item): Win32AppProcess => {
@@ -521,7 +527,9 @@ export async function processTree(
   options?: Win32HelperOptions,
 ): Promise<Win32ProcessTreeEntry[]> {
   const res = await invokeWin32Helper<{ ok: true; processes?: unknown }>(['process-tree'], options);
-  if (!Array.isArray(res.processes)) return [];
+  if (!Array.isArray(res.processes)) {
+    throw new Win32HelperError('HELPER_INVALID_RESPONSE', 'win32-helper process-tree returned invalid processes list');
+  }
   return res.processes
     .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
     .map((item) => ({
@@ -620,7 +628,7 @@ export function classifyWindowsProcesses(
     if (
       proc.role === 'crashpad' ||
       exeName === 'chrome_crashpad_handler.exe' ||
-      proc.cmdLine.toLowerCase().includes('chrome_crashpad_handler')
+      exeName === 'chrome_crashpad_handler'
     ) {
       continue;
     }

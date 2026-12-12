@@ -60,8 +60,38 @@ export function isChromiumHelperArgs(args: string): boolean {
   return CHROMIUM_HELPER_TYPES.some(flag => args.includes(flag));
 }
 
+function extractExecutableBasenameLower(args: string): string {
+  const trimmed = args.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('"')) {
+    const closeIdx = trimmed.indexOf('"', 1);
+    const quoted = closeIdx > 1 ? trimmed.slice(1, closeIdx) : trimmed.slice(1);
+    const norm = quoted.replaceAll('\\', '/').toLowerCase();
+    const slash = norm.lastIndexOf('/');
+    return slash >= 0 ? norm.slice(slash + 1) : norm;
+  }
+  const exeMatch = trimmed.match(/^([^\r\n]+?\.exe)(?=\s|$)/i);
+  if (exeMatch && exeMatch[1]) {
+    const norm = exeMatch[1].replaceAll('\\', '/').toLowerCase();
+    const slash = norm.lastIndexOf('/');
+    return slash >= 0 ? norm.slice(slash + 1) : norm;
+  }
+  const macOsMarker = '/Contents/MacOS/';
+  const macOsIdx = trimmed.indexOf(macOsMarker);
+  if (macOsIdx >= 0) {
+    const afterMarker = trimmed.slice(macOsIdx + macOsMarker.length);
+    const firstToken = afterMarker.split(/\s+/)[0] ?? '';
+    return firstToken.toLowerCase();
+  }
+  const firstToken = trimmed.split(/\s+/)[0] ?? '';
+  const norm = firstToken.replaceAll('\\', '/').toLowerCase();
+  const slash = norm.lastIndexOf('/');
+  return slash >= 0 ? norm.slice(slash + 1) : norm;
+}
+
 export function isCrashpadHandlerArgs(args: string): boolean {
-  return args.includes('chrome_crashpad_handler');
+  const exeName = extractExecutableBasenameLower(args);
+  return exeName === 'chrome_crashpad_handler' || exeName === 'chrome_crashpad_handler.exe';
 }
 
 export function isLanguageServerArgs(args: string, appPath: string): boolean {

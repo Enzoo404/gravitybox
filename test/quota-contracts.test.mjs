@@ -954,7 +954,7 @@ test('Keychain 免密写入、倒计时格式化与 5 桶配额架构', async ()
   }
 });
 
-test('live RetrieveUserQuotaSummary 失败返回空分组时自动回退云端补全分组，且 dashboard 不残留旧 stale_groups', async () => {
+test('live RetrieveUserQuotaSummary 失败返回空分组时不回退云端且保留旧分组，完整 live 恢复后 dashboard 不残留旧 stale_groups', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-live-fallback-'));
   await mkdir(join(dir, '词典'), { recursive: true });
   const mgr = new AccountsManager(dir);
@@ -1121,12 +1121,9 @@ test('动态配额过期阈值：30/60 分钟自动刷新下在周期窗口内�
   }
 });
 
-test('重置窗口纠偏：live 缺分组不伪改 last_updated；过期 live 桶保留未过期 saved 桶且强刷可回退云端', async () => {
+test('重置窗口纠偏：live 缺分组不伪改 last_updated；过期 live 桶保留未过期 saved 桶且强刷绝不回退云端', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-reset-overdue-'));
-  const origin = 'https://daily-cloudcode-pa.googleapis.com';
-  const mgr = new AccountsManager(dir, {
-    providerContext: { origin, userAgent: 'antigravity/2.33.0', appVersion: '2.33.0' },
-  });
+  const mgr = new AccountsManager(dir);
   try {
     const nowMs = Date.now();
     const nowSec = Math.floor(nowMs / 1000);

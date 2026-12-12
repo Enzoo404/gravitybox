@@ -1333,6 +1333,26 @@ fn should_fail_on_access_denied_for_session(
     should_fail_on_access_denied(prefixes, err, exe_name)
 }
 
+fn cmd_line_exe_name_lower(cmd_line: &str) -> String {
+    let trimmed = cmd_line.trim_start();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let token = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("")
+    } else if let Some(pos) = trimmed.to_ascii_lowercase().find(".exe") {
+        let end = pos + 4;
+        if trimmed.len() == end || trimmed.as_bytes()[end].is_ascii_whitespace() {
+            &trimmed[..end]
+        } else {
+            trimmed.split_whitespace().next().unwrap_or("")
+        }
+    } else {
+        trimmed.split_whitespace().next().unwrap_or("")
+    };
+    path_file_name_lower(token)
+}
+
 fn classify_app_process_role(
     pid: u32,
     exe_path: &str,
@@ -1341,8 +1361,13 @@ fn classify_app_process_role(
     exe_name_map: &HashMap<u32, String>,
 ) -> String {
     let exe_lower = path_file_name_lower(exe_path);
+    let effective_exe = if exe_lower.is_empty() {
+        cmd_line_exe_name_lower(cmd_line)
+    } else {
+        exe_lower.clone()
+    };
     let cmd_lower = cmd_line.to_ascii_lowercase();
-    if exe_lower == "chrome_crashpad_handler.exe" || cmd_lower.contains("chrome_crashpad_handler") {
+    if effective_exe == "chrome_crashpad_handler.exe" || effective_exe == "chrome_crashpad_handler" {
         return "crashpad".to_string();
     }
     if exe_lower == "antigravity.exe" {
@@ -3187,6 +3212,42 @@ mod tests {
                 &names
             ),
             None
+        );
+    }
+
+    #[test]
+    fn classify_app_process_role_ignores_crashpad_substring_in_ordinary_args() {
+        let parents = HashMap::new();
+        let names = HashMap::new();
+        assert_eq!(
+            classify_app_process_role(
+                100,
+                r"C:\Antigravity\Antigravity.exe",
+                r#""C:\Antigravity\Antigravity.exe" C:\workspace\chrome_crashpad_handler.rs"#,
+                &parents,
+                &names
+            ),
+            "ui"
+        );
+        assert_eq!(
+            classify_app_process_role(
+                101,
+                r"C:\Antigravity\chrome_crashpad_handler.exe",
+                r#""C:\Antigravity\chrome_crashpad_handler.exe" --monitor-self"#,
+                &parents,
+                &names
+            ),
+            "crashpad"
+        );
+        assert_eq!(
+            classify_app_process_role(
+                102,
+                "",
+                r#""C:\Antigravity\chrome_crashpad_handler.exe" --monitor-self"#,
+                &parents,
+                &names
+            ),
+            "crashpad"
         );
     }
 

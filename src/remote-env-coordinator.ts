@@ -469,6 +469,7 @@ export class RemoteEnvCoordinator {
     };
     const getQuotaOverview = (quota: QuotaData, tsMs: number) =>
       this.deps.accountsManager.getAccountQuotaOverview({ quota }, { nowMs: tsMs });
+    const overdueKeySet = new Set(overdueRemoteKeys);
     const refreshed = await Promise.all(
       overdueRemoteKeys.map(rk =>
         this.deps.controller.probeRemoteSessions({
@@ -481,21 +482,28 @@ export class RemoteEnvCoordinator {
       )
     );
     if (this.deps.isStopping() || (shouldContinue && !shouldContinue())) return;
+    // H-72: Deduplicate probed sessions by remoteKey so N overdue remotes trigger N observations instead of N^2.
+    const latestSessionByKey = new Map<string, (typeof refreshed)[number][number]>();
     for (const list of refreshed) {
       for (const s of list) {
-        if (s.quota?.models?.length) {
-          registerObservedModelsFromSource(s.quota.models);
-          if (s.state === 'connected' && !this.deps.isFixture()) {
-            void this.deps.usageManager.recordQuotaCycleObservation?.({
-              accountId: s.matchedLocalAccountId ?? null,
-              accountEmail: s.email || null,
-              subscriptionTier: s.tier || s.quota.subscription_tier || null,
-              environmentKind: 'ssh',
-              environmentId: s.environmentId || buildRemoteEnvironmentId(cleanHostLabel(s.hostLabel) || s.hostLabel),
-              quota: s.quota,
-              staleAfterSeconds: this.deps.accountsManager.getConfiguredQuotaStaleSeconds(),
-            }).catch(() => {});
-          }
+        if (s.remoteKey && overdueKeySet.has(s.remoteKey)) {
+          latestSessionByKey.set(s.remoteKey, s);
+        }
+      }
+    }
+    for (const s of latestSessionByKey.values()) {
+      if (s.quota?.models?.length) {
+        registerObservedModelsFromSource(s.quota.models);
+        if (s.state === 'connected' && !this.deps.isFixture()) {
+          void this.deps.usageManager.recordQuotaCycleObservation?.({
+            accountId: s.matchedLocalAccountId ?? null,
+            accountEmail: s.email || null,
+            subscriptionTier: s.tier || s.quota.subscription_tier || null,
+            environmentKind: 'ssh',
+            environmentId: s.environmentId || buildRemoteEnvironmentId(cleanHostLabel(s.hostLabel) || s.hostLabel),
+            quota: s.quota,
+            staleAfterSeconds: this.deps.accountsManager.getConfiguredQuotaStaleSeconds(),
+          }).catch(() => {});
         }
       }
     }

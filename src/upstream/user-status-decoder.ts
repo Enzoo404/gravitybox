@@ -179,7 +179,7 @@ export function buildLiveProbeResultFromRpc(
     const windows = familyWindowsFromGroups(groups, Date.now());
     const applied = applyFamilyWindows(models, windows);
     const liveArgon = buildArgonStatus(applied, groups, windows, Date.now(), tier);
-    const liveCarbon = buildCarbonStatus(applied, groups, windows, Date.now(), liveArgon, tier);
+    const liveCarbon = buildCarbonStatus(applied, groups, windows, Date.now(), tier);
     const isIgnoredStandalone = (family: 'gemini' | 'claude' | 'argon' | 'carbon'): boolean =>
       (family === 'argon' && (liveArgon.mode === 'unified' || liveArgon.mode === 'disabled'))
       || (family === 'carbon' && (liveCarbon.mode === 'unified' || liveCarbon.mode === 'disabled'));
@@ -188,12 +188,31 @@ export function buildLiveProbeResultFromRpc(
       && models.some(model => model.family === family && !isExcludedFromStandaloneModelPool(model))
       && !groups.some(group => group.family === family && group.buckets.some(bucket => bucket.disabled !== true && bucket.remaining_fraction_known))
       && !((family === 'argon' || family === 'carbon') && models.some(m => m.family === family && !isExcludedFromStandaloneModelPool(m) && m.own_percentage_known && !m.own_stale)));
-    const hasMissingExplicitOther = models.some(model =>
-      model.family === 'other'
-      && !isExcludedFromStandaloneModelPool(model)
-      && Boolean(model.quota_bucket_name && model.quota_bucket_name.trim())
-      && (!model.own_percentage_known || model.own_stale)
-    ) && !groups.some(group => group.family === 'other' && group.buckets.some(bucket => bucket.disabled !== true && bucket.remaining_fraction_known));
+    // H-69: Validate each explicit standalone `other` pool individually by bucket/group name instead of letting any unrelated `other` group mask a missing pool.
+    const validOtherPoolTokens = new Set<string>();
+    for (const group of groups) {
+      if (group.family !== 'other') continue;
+      if (!group.buckets.some(bucket => bucket.disabled !== true && bucket.remaining_fraction_known)) continue;
+      if (group.display_name?.trim()) validOtherPoolTokens.add(group.display_name.trim().toLowerCase());
+      if (group.group_id?.trim()) validOtherPoolTokens.add(group.group_id.trim().toLowerCase());
+      for (const b of group.buckets) {
+        if (b.bucket_id?.trim()) validOtherPoolTokens.add(b.bucket_id.trim().toLowerCase());
+        if (b.display_name?.trim()) validOtherPoolTokens.add(b.display_name.trim().toLowerCase());
+      }
+    }
+    const hasMissingExplicitOther = models.some(model => {
+      if (model.family !== 'other' || isExcludedFromStandaloneModelPool(model)) return false;
+      const bucketName = typeof model.quota_bucket_name === 'string' ? model.quota_bucket_name.trim() : '';
+      if (!bucketName) return false;
+      if (model.own_percentage_known && !model.own_stale) return false;
+      const needle = bucketName.toLowerCase();
+      for (const token of validOtherPoolTokens) {
+        if (token === needle || token.includes(needle) || needle.includes(token)) {
+          return false;
+        }
+      }
+      return true;
+    });
     if (hasMissingExplicitOther) {
       missingFamilies.push('other');
     }

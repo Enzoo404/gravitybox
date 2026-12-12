@@ -40,17 +40,23 @@ import {
   type WindowStatus,
 } from './quota.js';
 
-/** cloudcode 端点优先级：production(0) > daily(1) > sandbox(2)。 */
-export function endpointPriority(url: string): number {
-  if (url.includes('daily-cloudcode-pa.sandbox.googleapis.com')) return 2;
-  if (url.includes('daily-cloudcode-pa.googleapis.com')) return 1;
-  if (url.includes('cloudcode-pa.googleapis.com')) return 0;
-  if (url.includes('oauth2.googleapis.com')) return 0;
-  return 3;
-}
-
-export function endpointHost(url: string): string {
-  try { return new URL(url).host; } catch { return url; }
+export function parseExplicitExpiryTimestamp(rawExpiryTs: unknown, rawExpiryIso: unknown): number | undefined {
+  if (typeof rawExpiryTs === 'number' && Number.isFinite(rawExpiryTs) && rawExpiryTs > 0) {
+    return rawExpiryTs > 1e11 ? Math.floor(rawExpiryTs / 1000) : Math.floor(rawExpiryTs);
+  }
+  if (typeof rawExpiryTs === 'string' && /^\d+(\.\d+)?$/.test(rawExpiryTs.trim())) {
+    const num = Number(rawExpiryTs.trim());
+    if (Number.isFinite(num) && num > 0) {
+      return num > 1e11 ? Math.floor(num / 1000) : Math.floor(num);
+    }
+  }
+  if (typeof rawExpiryIso === 'string' && rawExpiryIso.trim()) {
+    const ms = Date.parse(rawExpiryIso.trim());
+    if (Number.isFinite(ms) && ms > 0) {
+      return Math.floor(ms / 1000);
+    }
+  }
+  return undefined;
 }
 
 export function pickNextReset(
@@ -183,7 +189,6 @@ export interface ModelQuota {
   /** 兼容投影 = effective = min(own, 相关 family 已知新鲜窗口)；不覆盖 own 真值 */
   percentage: number;
   percentage_known?: boolean;
-  observed_remaining_fraction?: number;
   quota_bucket_id?: string;
   reset_time: string;
   reset_countdown?: string;
@@ -234,9 +239,6 @@ export interface QuotaRefreshState {
   /** 本轮是否使用了非生产端点（daily/sandbox）作为数据来源 */
   usedFallbackEndpoint?: boolean;
   error?: string;
-  providerOrigin?: string;
-  providerUserAgent?: string;
-  requestScope?: 'account';
   projectId?: string;
 }
 
@@ -775,7 +777,8 @@ export function normalizedModelFromStored(
     ...(model.quota_bucket_name ? { quota_bucket_name: model.quota_bucket_name } : {}),
     own_percentage: ownKnown ? ownPercentage : null,
     own_percentage_known: ownKnown,
-    own_reset_time: normalizeResetTime(model.own_reset_time ?? model.reset_time),
+    // H-64: Only fall back to legacy `reset_time` when `own_reset_time` property is absent; preserve explicit `null`.
+    own_reset_time: normalizeResetTime(model.own_reset_time !== undefined ? model.own_reset_time : model.reset_time),
     own_observed_at: model.own_observed_at ?? null,
     own_stale: model.own_stale ?? model.stale === true,
     family_5h: (model.family_5h ?? null) as WindowStatus | null,
@@ -1088,6 +1091,7 @@ export function computeAccountRemaining(
   const isAllTarget = !trimmed || trimmed === 'all';
 
   const resolveStandaloneRemaining = (status: ArgonStatus): number | null => {
+    if (status.mode === 'disabled') return null;
     if (status.mode === 'unified' && status.pooledInFamily) {
       const poolValues = familyValues(status.pooledInFamily);
       if (poolValues.length > 0) return bounded(Math.min(...poolValues));
@@ -1103,7 +1107,7 @@ export function computeAccountRemaining(
     const standalone = (overview.standaloneModels ?? []).find(item =>
       item.key.toLowerCase() === trimmed || item.displayName.toLowerCase() === trimmed);
     if (standalone) {
-      if (standalone.availability !== 'available') return null;
+      if (standalone.mode === 'disabled' || standalone.availability !== 'available') return null;
       if (standalone.quotaState !== 'known' || standalone.remaining === null) return null;
       if (typeof standalone.observedAt === 'number' && nowSec - standalone.observedAt > FRESH_SECONDS) return null;
       return bounded(standalone.remaining);
@@ -1145,8 +1149,6 @@ export function computeAccountRemaining(
       if (typeof observed === 'number' && nowSec - observed > FRESH_SECONDS) return null;
       return bounded((model.effective_percentage ?? 0) / 100);
     }
-    if (trimmed === 'gemini-4-argon') return resolveStandaloneRemaining(overview.argonStatus);
-    if (trimmed === 'gemini-4-carbon') return resolveStandaloneRemaining(overview.carbonStatus);
     return null;
   }
 
@@ -1583,7 +1585,7 @@ export function buildAccountQuotaOverview(
   const applied = applyFamilyWindows(models, familyWindows);
   const legacy = legacyFromFamilyWindows(familyWindows, nowMs);
   const argonStatus = buildArgonStatus(applied, groups, familyWindows, nowMs, quota.subscription_tier, staleAfterSeconds);
-  const carbonStatus = buildCarbonStatus(applied, groups, familyWindows, nowMs, argonStatus, quota.subscription_tier, staleAfterSeconds);
+  const carbonStatus = buildCarbonStatus(applied, groups, familyWindows, nowMs, quota.subscription_tier, staleAfterSeconds);
   const standaloneModels = buildStandaloneModels(applied, groups, familyWindows, nowMs, argonStatus, carbonStatus, quota.subscription_tier, staleAfterSeconds);
   const argonConverged = argonStatus.mode === 'unified' || argonStatus.mode === 'disabled';
   const carbonConverged = carbonStatus.mode === 'unified' || carbonStatus.mode === 'disabled';
@@ -1974,7 +1976,7 @@ function resolveTargetFamiliesForCandidate(
   overview: QuotaOverview,
   monitoredModel: string,
   nowSec = Math.floor(Date.now() / 1000),
-): { families: Set<Family>; matchedModel: ModelQuota | null } {
+): { families: Set<Family>; matchedModel: ModelQuota | null; matchedStandalone?: StandaloneModelStatus | null } {
   const trimmed = monitoredModel.trim().toLowerCase();
   if (trimmed === 'argon' || trimmed === 'gemini 4 argon' || trimmed === 'gemini-4-argon') {
     if (overview.argonStatus.mode === 'unified' && overview.argonStatus.pooledInFamily) {
@@ -2017,15 +2019,23 @@ function resolveTargetFamiliesForCandidate(
     };
   }
 
+  // H-63: Match dynamic standalone pools (e.g. Nova) before falling back to model/family matching so they participate in candidate recommendations.
+  const matchedStandalone = (overview.standaloneModels ?? []).find(item =>
+    item.key.toLowerCase() === trimmed || item.displayName.toLowerCase() === trimmed
+  ) ?? null;
+  if (matchedStandalone) {
+    return { families: new Set<Family>(), matchedModel: null, matchedStandalone };
+  }
+
   const matchedModels = findMatchingModels(overview.models, trimmed);
   const model = matchedModels.find(m => m.disabled !== true && m.stale !== true) ?? matchedModels[0] ?? null;
   if (model) {
     const modelFamily = model.family ?? classifyFamily({ modelId: model.name, displayName: model.display_name });
     if ((model.is_argon || modelFamily === 'argon') && overview.argonStatus.mode === 'unified' && overview.argonStatus.pooledInFamily) {
-      return { families: new Set<Family>([overview.argonStatus.pooledInFamily]), matchedModel: model };
+      return { families: new Set<Family>([overview.argonStatus.pooledInFamily]), matchedModel: model, matchedStandalone: null };
     }
     if ((model.is_carbon || modelFamily === 'carbon') && overview.carbonStatus.mode === 'unified' && overview.carbonStatus.pooledInFamily) {
-      return { families: new Set<Family>([overview.carbonStatus.pooledInFamily]), matchedModel: model };
+      return { families: new Set<Family>([overview.carbonStatus.pooledInFamily]), matchedModel: model, matchedStandalone: null };
     }
     if (modelFamily === 'other') {
       const sourceDefault: QuotaSource = account.quota?.source === 'live' ? 'live' : 'cloud';
@@ -2039,18 +2049,17 @@ function resolveTargetFamiliesForCandidate(
         normalizedAll,
       )?.family ?? null;
       if (pooledFamily) {
-        return { families: new Set<Family>([pooledFamily]), matchedModel: model };
+        return { families: new Set<Family>([pooledFamily]), matchedModel: model, matchedStandalone: null };
       }
     }
-    return { families: new Set<Family>([modelFamily]), matchedModel: model };
+    return { families: new Set<Family>([modelFamily]), matchedModel: model, matchedStandalone: null };
   }
 
-  if (trimmed === 'gemini-4-argon') return { families: new Set<Family>(['argon']), matchedModel: null };
-  if (trimmed === 'gemini-4-carbon') return { families: new Set<Family>(['carbon']), matchedModel: null };
   const classified = classifyFamily({ modelId: trimmed, displayName: trimmed });
   return {
     families: new Set<Family>(classified === 'other' ? [] : [classified]),
     matchedModel: null,
+    matchedStandalone: null,
   };
 }
 
@@ -2076,9 +2085,10 @@ export function evaluateStandbyCandidate(
     nowMs,
     staleAfterSeconds: options?.staleAfterSeconds,
   });
-  const { families: targetFamilies, matchedModel } = resolveTargetFamiliesForCandidate(account, overview, monitoredModel, Math.floor(nowSec));
+  const { families: targetFamilies, matchedModel, matchedStandalone } = resolveTargetFamiliesForCandidate(account, overview, monitoredModel, Math.floor(nowSec));
   if (matchedModel?.disabled === true) return null;
-  if (targetFamilies.size === 0 && !matchedModel) return null;
+  if (matchedStandalone?.availability === 'disabled' || matchedStandalone?.mode === 'disabled') return null;
+  if (targetFamilies.size === 0 && !matchedModel && !matchedStandalone) return null;
 
   const expiredResetMs: number[] = [];
   const unexpiredFractions: number[] = [];
@@ -2093,6 +2103,19 @@ export function evaluateStandbyCandidate(
       unexpiredFractions.push(remaining);
     }
   };
+
+  if (matchedStandalone) {
+    if (Array.isArray(matchedStandalone.windows) && matchedStandalone.windows.length > 0) {
+      for (const w of matchedStandalone.windows) {
+        inspectWindow(w.status.known, w.status.remaining, w.status.resetTime);
+      }
+    } else {
+      const frac = typeof matchedStandalone.remaining === 'number'
+        ? normalizeFraction(matchedStandalone.remaining / 100)
+        : null;
+      inspectWindow(matchedStandalone.quotaState === 'known' || matchedStandalone.quotaState === 'stale', frac, matchedStandalone.resetTime);
+    }
+  }
 
   for (const family of targetFamilies) {
     if (family === 'gemini' || family === 'claude' || family === 'argon' || family === 'carbon') {
@@ -2125,7 +2148,7 @@ export function evaluateStandbyCandidate(
     if (matchedModel.own_percentage_known && typeof matchedModel.own_percentage === 'number') {
       const frac = normalizeFraction(matchedModel.own_percentage / 100);
       if (frac !== null) {
-        inspectWindow(true, frac, matchedModel.own_reset_time ?? matchedModel.reset_time);
+        inspectWindow(true, frac, matchedModel.own_reset_time !== undefined ? matchedModel.own_reset_time : matchedModel.reset_time);
       }
     }
     if (matchedModel.family_5h) inspectWindow(matchedModel.family_5h.known, matchedModel.family_5h.remaining, matchedModel.family_5h.resetTime);
@@ -2148,7 +2171,7 @@ export function evaluateStandbyCandidate(
         || (fw?.daily?.known && !fw.daily.stale)
         || (fw?.weekly?.known && !fw.weekly.stale)
       );
-      const resetIso = normalizeResetTime(model.own_reset_time ?? model.reset_time);
+      const resetIso = normalizeResetTime(model.own_reset_time !== undefined ? model.own_reset_time : model.reset_time);
       const resetMs = resetIso ? Date.parse(resetIso) : Number.NaN;
       if (Number.isFinite(resetMs) && resetMs <= nowMs) {
         if (!hasFreshFamilyWin) {

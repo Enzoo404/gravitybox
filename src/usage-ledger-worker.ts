@@ -1471,7 +1471,8 @@ function runRequest(payload: {
             if (!Number.isFinite(minRem) || peakAt <= 0 || peakAt < effectiveCycleStart - 180 || peakAt > effectiveCycleReset + 60) {
                 return null;
             }
-            const maxUsed = Math.round((100 - minRem) * 100) / 100;
+            // H-68: Match write-side 4-decimal precision (roundPct4) so historical replay never drifts across thresholds.
+            const maxUsed = Math.round((100 - minRem) * 10_000) / 10_000;
             return {
                 ...snap,
                 subscription_tier: effectiveTier,
@@ -1595,15 +1596,45 @@ function runRequest(payload: {
             const limit = typeof query.limit === 'number' && Number.isFinite(query.limit) && query.limit > 0
                 ? Math.min(5000, Math.floor(query.limit))
                 : 1000;
-            // Query newest cycles first (DESC LIMIT) then re-sort ASC so long-running ledgers never truncate latest cycles
-            const sql = `SELECT snapshot_key,account_id,account_email,account_email_lower,subscription_tier,environment_kind,environment_id,pool_key,pool_display_name,is_standalone,included_subfamilies,excluded_subfamilies,window_kind,cycle_start_sec,cycle_reset_sec,cycle_bucket_sec,min_remaining_pct,latest_remaining_pct,max_used_pct,first_observed_at,last_observed_at,peak_observed_at,observation_count,source FROM quota_cycle_snapshots ${whereSql} ORDER BY cycle_reset_sec DESC, pool_key DESC, snapshot_key DESC LIMIT ?`;
-            const rawRows = (conn.prepare(sql).all(...params, limit) as Array<Record<string, unknown>>).map(mapQuotaCycleSnapshotRow);
+            // Query newest cycles first (DESC LIMIT) then re-sort ASC so long-running ledgers never truncate latest cycles.
+            // H-75: When cutoff + post-filter minUsed is active, page via cursor until `limit` matching rows are collected
+            // so unfiltered rows above the cutoff never evict valid cycles below `limit`.
             const rows: QuotaCycleSnapshotRow[] = [];
-            for (const snap of rawRows) {
-                const effective = reconstructSnapshotAsOf(conn, snap, cutoff, obsStmt);
-                if (!effective) continue;
-                if (minUsed > 0 && effective.max_used_pct < minUsed) continue;
-                rows.push(effective);
+            if (cutoff !== undefined && hasObsTable && minUsed > 0) {
+                const pageSize = Math.min(500, Math.max(limit * 2, 100));
+                const baseWhere = whereSql ? `${whereSql} AND` : 'WHERE';
+                const pageSql = `SELECT snapshot_key,account_id,account_email,account_email_lower,subscription_tier,environment_kind,environment_id,pool_key,pool_display_name,is_standalone,included_subfamilies,excluded_subfamilies,window_kind,cycle_start_sec,cycle_reset_sec,cycle_bucket_sec,min_remaining_pct,latest_remaining_pct,max_used_pct,first_observed_at,last_observed_at,peak_observed_at,observation_count,source FROM quota_cycle_snapshots ${baseWhere} (cycle_reset_sec < ? OR (cycle_reset_sec = ? AND (pool_key < ? OR (pool_key = ? AND snapshot_key < ?)))) ORDER BY cycle_reset_sec DESC, pool_key DESC, snapshot_key DESC LIMIT ?`;
+                const firstPageSql = `SELECT snapshot_key,account_id,account_email,account_email_lower,subscription_tier,environment_kind,environment_id,pool_key,pool_display_name,is_standalone,included_subfamilies,excluded_subfamilies,window_kind,cycle_start_sec,cycle_reset_sec,cycle_bucket_sec,min_remaining_pct,latest_remaining_pct,max_used_pct,first_observed_at,last_observed_at,peak_observed_at,observation_count,source FROM quota_cycle_snapshots ${whereSql} ORDER BY cycle_reset_sec DESC, pool_key DESC, snapshot_key DESC LIMIT ?`;
+                const firstStmt = conn.prepare(firstPageSql);
+                const pageStmt = conn.prepare(pageSql);
+                let cursor: { resetSec: number; poolKey: string; snapshotKey: string } | null = null;
+                while (rows.length < limit) {
+                    const batch = (cursor === null
+                        ? firstStmt.all(...params, pageSize)
+                        : pageStmt.all(...params, cursor.resetSec, cursor.resetSec, cursor.poolKey, cursor.poolKey, cursor.snapshotKey, pageSize)
+                    ) as Array<Record<string, unknown>>;
+                    if (batch.length === 0) break;
+                    for (const rawRow of batch) {
+                        const snap = mapQuotaCycleSnapshotRow(rawRow);
+                        const effective = reconstructSnapshotAsOf(conn, snap, cutoff, obsStmt);
+                        if (!effective) continue;
+                        if (effective.max_used_pct < minUsed) continue;
+                        rows.push(effective);
+                        if (rows.length >= limit) break;
+                    }
+                    if (batch.length < pageSize) break;
+                    const last = mapQuotaCycleSnapshotRow(batch[batch.length - 1]!);
+                    cursor = { resetSec: last.cycle_reset_sec, poolKey: last.pool_key, snapshotKey: last.snapshot_key };
+                }
+            } else {
+                const sql = `SELECT snapshot_key,account_id,account_email,account_email_lower,subscription_tier,environment_kind,environment_id,pool_key,pool_display_name,is_standalone,included_subfamilies,excluded_subfamilies,window_kind,cycle_start_sec,cycle_reset_sec,cycle_bucket_sec,min_remaining_pct,latest_remaining_pct,max_used_pct,first_observed_at,last_observed_at,peak_observed_at,observation_count,source FROM quota_cycle_snapshots ${whereSql} ORDER BY cycle_reset_sec DESC, pool_key DESC, snapshot_key DESC LIMIT ?`;
+                const rawRows = (conn.prepare(sql).all(...params, limit) as Array<Record<string, unknown>>).map(mapQuotaCycleSnapshotRow);
+                for (const snap of rawRows) {
+                    const effective = reconstructSnapshotAsOf(conn, snap, cutoff, obsStmt);
+                    if (!effective) continue;
+                    if (minUsed > 0 && effective.max_used_pct < minUsed) continue;
+                    rows.push(effective);
+                }
             }
             rows.sort((a, b) => a.cycle_reset_sec - b.cycle_reset_sec || a.pool_key.localeCompare(b.pool_key) || a.snapshot_key.localeCompare(b.snapshot_key));
             return rows;
@@ -2596,9 +2627,28 @@ function runRequest(payload: {
             const selectEmailSnapByAccBucket = db.prepare(
                 "SELECT snapshot_key FROM quota_cycle_snapshots WHERE account_id = ? AND pool_key = ? AND window_kind = ? AND cycle_bucket_sec = ? AND snapshot_key LIKE 'email:%' LIMIT 1"
             );
-            const migrateObsToTargetKey = db.prepare(
-                'INSERT OR IGNORE INTO quota_cycle_snapshot_observations(snapshot_key, observed_at, remaining_pct, subscription_tier, environment_kind, environment_id, pool_display_name, is_standalone, included_subfamilies, excluded_subfamilies, cycle_start_sec, cycle_reset_sec, has_meta) SELECT ?, observed_at, remaining_pct, subscription_tier, environment_kind, environment_id, pool_display_name, is_standalone, included_subfamilies, excluded_subfamilies, cycle_start_sec, cycle_reset_sec, has_meta FROM quota_cycle_snapshot_observations WHERE snapshot_key = ?'
-            );
+            // H-57: On same-second conflict during identity migration, keep the lower remaining_pct and its matching metadata.
+            const migrateObsToTargetKey = db.prepare(`
+                INSERT INTO quota_cycle_snapshot_observations(
+                    snapshot_key, observed_at, remaining_pct, subscription_tier, environment_kind, environment_id,
+                    pool_display_name, is_standalone, included_subfamilies, excluded_subfamilies, cycle_start_sec, cycle_reset_sec, has_meta
+                )
+                SELECT ?, observed_at, remaining_pct, subscription_tier, environment_kind, environment_id,
+                       pool_display_name, is_standalone, included_subfamilies, excluded_subfamilies, cycle_start_sec, cycle_reset_sec, has_meta
+                FROM quota_cycle_snapshot_observations WHERE snapshot_key = ?
+                ON CONFLICT(snapshot_key, observed_at) DO UPDATE SET
+                    subscription_tier = CASE WHEN excluded.remaining_pct < quota_cycle_snapshot_observations.remaining_pct - 0.000001 OR (quota_cycle_snapshot_observations.has_meta = 0 AND excluded.has_meta = 1) THEN excluded.subscription_tier ELSE quota_cycle_snapshot_observations.subscription_tier END,
+                    environment_kind = CASE WHEN excluded.remaining_pct < quota_cycle_snapshot_observations.remaining_pct - 0.000001 OR (quota_cycle_snapshot_observations.has_meta = 0 AND excluded.has_meta = 1) THEN excluded.environment_kind ELSE quota_cycle_snapshot_observations.environment_kind END,
+                    environment_id = CASE WHEN excluded.remaining_pct < quota_cycle_snapshot_observations.remaining_pct - 0.000001 OR (quota_cycle_snapshot_observations.has_meta = 0 AND excluded.has_meta = 1) THEN excluded.environment_id ELSE quota_cycle_snapshot_observations.environment_id END,
+                    pool_display_name = CASE WHEN excluded.remaining_pct < quota_cycle_snapshot_observations.remaining_pct - 0.000001 OR (quota_cycle_snapshot_observations.has_meta = 0 AND excluded.has_meta = 1) THEN excluded.pool_display_name ELSE quota_cycle_snapshot_observations.pool_display_name END,
+                    is_standalone = CASE WHEN excluded.remaining_pct < quota_cycle_snapshot_observations.remaining_pct - 0.000001 OR (quota_cycle_snapshot_observations.has_meta = 0 AND excluded.has_meta = 1) THEN excluded.is_standalone ELSE quota_cycle_snapshot_observations.is_standalone END,
+                    included_subfamilies = CASE WHEN excluded.remaining_pct < quota_cycle_snapshot_observations.remaining_pct - 0.000001 OR (quota_cycle_snapshot_observations.has_meta = 0 AND excluded.has_meta = 1) THEN excluded.included_subfamilies ELSE quota_cycle_snapshot_observations.included_subfamilies END,
+                    excluded_subfamilies = CASE WHEN excluded.remaining_pct < quota_cycle_snapshot_observations.remaining_pct - 0.000001 OR (quota_cycle_snapshot_observations.has_meta = 0 AND excluded.has_meta = 1) THEN excluded.excluded_subfamilies ELSE quota_cycle_snapshot_observations.excluded_subfamilies END,
+                    cycle_start_sec = CASE WHEN excluded.remaining_pct < quota_cycle_snapshot_observations.remaining_pct - 0.000001 OR (quota_cycle_snapshot_observations.has_meta = 0 AND excluded.has_meta = 1) THEN excluded.cycle_start_sec ELSE quota_cycle_snapshot_observations.cycle_start_sec END,
+                    cycle_reset_sec = CASE WHEN excluded.remaining_pct < quota_cycle_snapshot_observations.remaining_pct - 0.000001 OR (quota_cycle_snapshot_observations.has_meta = 0 AND excluded.has_meta = 1) THEN excluded.cycle_reset_sec ELSE quota_cycle_snapshot_observations.cycle_reset_sec END,
+                    has_meta = MAX(quota_cycle_snapshot_observations.has_meta, excluded.has_meta),
+                    remaining_pct = MIN(quota_cycle_snapshot_observations.remaining_pct, excluded.remaining_pct)
+            `);
             const deleteObsForKey = db.prepare(
                 'DELETE FROM quota_cycle_snapshot_observations WHERE snapshot_key = ?'
             );
@@ -2618,17 +2668,71 @@ function runRequest(payload: {
                 'SELECT legacy_first_observed_at, legacy_last_observed_at FROM quota_cycle_snapshot_legacy_bounds WHERE snapshot_key = ?'
             );
             const upsertLegacyBounds = db.prepare(
-                'INSERT OR IGNORE INTO quota_cycle_snapshot_legacy_bounds(snapshot_key, legacy_first_observed_at, legacy_last_observed_at) VALUES(?,?,?)'
+                'INSERT INTO quota_cycle_snapshot_legacy_bounds(snapshot_key, legacy_first_observed_at, legacy_last_observed_at) VALUES(?,?,?) ON CONFLICT(snapshot_key) DO UPDATE SET legacy_first_observed_at = MIN(quota_cycle_snapshot_legacy_bounds.legacy_first_observed_at, excluded.legacy_first_observed_at), legacy_last_observed_at = MAX(quota_cycle_snapshot_legacy_bounds.legacy_last_observed_at, excluded.legacy_last_observed_at)'
             );
-            const hasObservationAtTimestamp = db.prepare(
-                'SELECT 1 AS ok FROM quota_cycle_snapshot_observations WHERE snapshot_key = ? AND observed_at = ? LIMIT 1'
+            const selectObservationAtTimestamp = db.prepare(
+                'SELECT remaining_pct, has_meta FROM quota_cycle_snapshot_observations WHERE snapshot_key = ? AND observed_at = ? LIMIT 1'
             );
             const recordLegacySeedObservationKey = db.prepare(
                 'INSERT INTO quota_cycle_snapshot_observations(snapshot_key, observed_at, remaining_pct, has_meta) VALUES(?,?,?,0) ON CONFLICT(snapshot_key, observed_at) DO UPDATE SET remaining_pct = MIN(quota_cycle_snapshot_observations.remaining_pct, excluded.remaining_pct)'
             );
-            const recordObservationKey = db.prepare(
-                'INSERT INTO quota_cycle_snapshot_observations(snapshot_key, observed_at, remaining_pct, subscription_tier, environment_kind, environment_id, pool_display_name, is_standalone, included_subfamilies, excluded_subfamilies, cycle_start_sec, cycle_reset_sec, has_meta) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1) ON CONFLICT(snapshot_key, observed_at) DO UPDATE SET remaining_pct = MIN(quota_cycle_snapshot_observations.remaining_pct, excluded.remaining_pct), subscription_tier = excluded.subscription_tier, environment_kind = excluded.environment_kind, environment_id = excluded.environment_id, pool_display_name = excluded.pool_display_name, is_standalone = excluded.is_standalone, included_subfamilies = excluded.included_subfamilies, excluded_subfamilies = excluded.excluded_subfamilies, cycle_start_sec = excluded.cycle_start_sec, cycle_reset_sec = excluded.cycle_reset_sec, has_meta = 1'
-            );
+            // H-58: Same-second shallower replay must never overwrite metadata of the deeper winning observation.
+            const recordObservationKey = db.prepare(`
+                INSERT INTO quota_cycle_snapshot_observations(
+                    snapshot_key, observed_at, remaining_pct, subscription_tier, environment_kind, environment_id,
+                    pool_display_name, is_standalone, included_subfamilies, excluded_subfamilies, cycle_start_sec, cycle_reset_sec, has_meta
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1)
+                ON CONFLICT(snapshot_key, observed_at) DO UPDATE SET
+                    subscription_tier = CASE WHEN excluded.remaining_pct < quota_cycle_snapshot_observations.remaining_pct - 0.000001 OR quota_cycle_snapshot_observations.has_meta = 0 THEN excluded.subscription_tier ELSE quota_cycle_snapshot_observations.subscription_tier END,
+                    environment_kind = CASE WHEN excluded.remaining_pct < quota_cycle_snapshot_observations.remaining_pct - 0.000001 OR quota_cycle_snapshot_observations.has_meta = 0 THEN excluded.environment_kind ELSE quota_cycle_snapshot_observations.environment_kind END,
+                    environment_id = CASE WHEN excluded.remaining_pct < quota_cycle_snapshot_observations.remaining_pct - 0.000001 OR quota_cycle_snapshot_observations.has_meta = 0 THEN excluded.environment_id ELSE quota_cycle_snapshot_observations.environment_id END,
+                    pool_display_name = CASE WHEN excluded.remaining_pct < quota_cycle_snapshot_observations.remaining_pct - 0.000001 OR quota_cycle_snapshot_observations.has_meta = 0 THEN excluded.pool_display_name ELSE quota_cycle_snapshot_observations.pool_display_name END,
+                    is_standalone = CASE WHEN excluded.remaining_pct < quota_cycle_snapshot_observations.remaining_pct - 0.000001 OR quota_cycle_snapshot_observations.has_meta = 0 THEN excluded.is_standalone ELSE quota_cycle_snapshot_observations.is_standalone END,
+                    included_subfamilies = CASE WHEN excluded.remaining_pct < quota_cycle_snapshot_observations.remaining_pct - 0.000001 OR quota_cycle_snapshot_observations.has_meta = 0 THEN excluded.included_subfamilies ELSE quota_cycle_snapshot_observations.included_subfamilies END,
+                    excluded_subfamilies = CASE WHEN excluded.remaining_pct < quota_cycle_snapshot_observations.remaining_pct - 0.000001 OR quota_cycle_snapshot_observations.has_meta = 0 THEN excluded.excluded_subfamilies ELSE quota_cycle_snapshot_observations.excluded_subfamilies END,
+                    cycle_start_sec = CASE WHEN excluded.remaining_pct < quota_cycle_snapshot_observations.remaining_pct - 0.000001 OR quota_cycle_snapshot_observations.has_meta = 0 THEN excluded.cycle_start_sec ELSE quota_cycle_snapshot_observations.cycle_start_sec END,
+                    cycle_reset_sec = CASE WHEN excluded.remaining_pct < quota_cycle_snapshot_observations.remaining_pct - 0.000001 OR quota_cycle_snapshot_observations.has_meta = 0 THEN excluded.cycle_reset_sec ELSE quota_cycle_snapshot_observations.cycle_reset_sec END,
+                    has_meta = 1,
+                    remaining_pct = MIN(quota_cycle_snapshot_observations.remaining_pct, excluded.remaining_pct)
+            `);
+            // H-59: Shared legacy seeding helper used by both normal and ID-only -> email migration paths.
+            const ensureLegacySeedAndBounds = (
+                snapKey: string,
+                row: {
+                    first_observed_at?: unknown;
+                    last_observed_at?: unknown;
+                    peak_observed_at?: unknown;
+                    latest_remaining_pct?: unknown;
+                    min_remaining_pct?: unknown;
+                },
+            ): { legacy_first_observed_at: number; legacy_last_observed_at: number } | undefined => {
+                const existingBounds = selectLegacyBounds.get(snapKey) as { legacy_first_observed_at?: unknown; legacy_last_observed_at?: unknown } | undefined;
+                if (existingBounds && Number.isFinite(Number(existingBounds.legacy_first_observed_at)) && Number.isFinite(Number(existingBounds.legacy_last_observed_at))) {
+                    return {
+                        legacy_first_observed_at: Number(existingBounds.legacy_first_observed_at),
+                        legacy_last_observed_at: Number(existingBounds.legacy_last_observed_at),
+                    };
+                }
+                if (hasAnyObservationForKey.get(snapKey)?.ok) return undefined;
+                const prevLast = Number(row.last_observed_at ?? 0);
+                const prevPeak = Number(row.peak_observed_at ?? 0);
+                const prevFirst = Number(row.first_observed_at ?? 0);
+                const prevLatest = Number(row.latest_remaining_pct ?? 100);
+                const prevMin = Number(row.min_remaining_pct ?? 100);
+                if (Number.isFinite(prevLast) && prevLast > 0) {
+                    recordLegacySeedObservationKey.run(snapKey, Math.floor(prevLast), prevLatest);
+                }
+                if (Number.isFinite(prevPeak) && prevPeak > 0 && Math.floor(prevPeak) !== Math.floor(prevLast)) {
+                    recordLegacySeedObservationKey.run(snapKey, Math.floor(prevPeak), prevMin);
+                }
+                if (Number.isFinite(prevFirst) && prevFirst > 0 && Number.isFinite(prevLast) && prevLast >= prevFirst) {
+                    const f = Math.floor(prevFirst);
+                    const l = Math.floor(prevLast);
+                    upsertLegacyBounds.run(snapKey, f, l);
+                    return { legacy_first_observed_at: f, legacy_last_observed_at: l };
+                }
+                return undefined;
+            };
             const upsertSnapshot = db.prepare(`
                 INSERT INTO quota_cycle_snapshots(
                     snapshot_key, account_id, account_email, account_email_lower, subscription_tier,
@@ -2724,27 +2828,19 @@ function runRequest(payload: {
                         if (idOnlyKey !== effectiveKey) {
                             const idOnlyRow = selectExistingSnap.get(idOnlyKey) as Record<string, unknown> | undefined;
                             if (idOnlyRow) {
-                                // Ensure pre-upgrade id-only row seeds its provable observations before migrating
-                                if (!hasAnyObservationForKey.get(idOnlyKey)?.ok) {
-                                    const idLast = Number(idOnlyRow.last_observed_at ?? 0);
-                                    const idPeak = Number(idOnlyRow.peak_observed_at ?? 0);
-                                    const idLatest = Number(idOnlyRow.latest_remaining_pct ?? 100);
-                                    const idMin = Number(idOnlyRow.min_remaining_pct ?? 100);
-                                    if (Number.isFinite(idLast) && idLast > 0) {
-                                        recordLegacySeedObservationKey.run(idOnlyKey, Math.floor(idLast), idLatest);
-                                    }
-                                    if (Number.isFinite(idPeak) && idPeak > 0 && Math.floor(idPeak) !== Math.floor(idLast)) {
-                                        recordLegacySeedObservationKey.run(idOnlyKey, Math.floor(idPeak), idMin);
-                                    }
+                                // H-59: Seed both idOnlyRow and any pre-existing target email row BEFORE migrating observations,
+                                // so pre-upgrade legacy time bounds are preserved across the ID->email fold.
+                                const idLegacyBounds = ensureLegacySeedAndBounds(idOnlyKey, idOnlyRow);
+                                if (existingRow) {
+                                    ensureLegacySeedAndBounds(effectiveKey, existingRow);
                                 }
                                 migrateObsToTargetKey.run(effectiveKey, idOnlyKey);
                                 deleteObsForKey.run(idOnlyKey);
-                                const idLegacyBounds = selectLegacyBounds.get(idOnlyKey) as { legacy_first_observed_at?: unknown; legacy_last_observed_at?: unknown } | undefined;
                                 if (idLegacyBounds) {
                                     upsertLegacyBounds.run(
                                         effectiveKey,
-                                        Number(idLegacyBounds.legacy_first_observed_at ?? 0),
-                                        Number(idLegacyBounds.legacy_last_observed_at ?? 0),
+                                        idLegacyBounds.legacy_first_observed_at,
+                                        idLegacyBounds.legacy_last_observed_at,
                                     );
                                     deleteLegacyBoundsForKey.run(idOnlyKey);
                                 }
@@ -2787,32 +2883,10 @@ function runRequest(payload: {
                             }
                         }
                     }
-                    // P1-01 / R4: For pre-upgrade snapshot rows created before quota_cycle_snapshot_observations existed,
-                    // seed ONLY provably exact boundary values (last -> latest, peak -> min) without fabricating
-                    // an unknown remaining_pct for first_observed_at, and record the covered legacy time window
-                    // [first_observed_at, last_observed_at] so replaying legacy in-window observations never inflates observation_count.
-                    let legacyBounds = existingRow
-                        ? (selectLegacyBounds.get(effectiveKey) as { legacy_first_observed_at?: unknown; legacy_last_observed_at?: unknown } | undefined)
+                    // P1-01 / R4 / H-59: Seed pre-upgrade snapshot rows via the shared helper before recording incoming observation.
+                    const legacyBounds = existingRow
+                        ? ensureLegacySeedAndBounds(effectiveKey, existingRow)
                         : undefined;
-                    if (existingRow && !legacyBounds && !hasAnyObservationForKey.get(effectiveKey)?.ok) {
-                        const prevLast = Number(existingRow.last_observed_at ?? 0);
-                        const prevPeak = Number(existingRow.peak_observed_at ?? 0);
-                        const prevFirst = Number(existingRow.first_observed_at ?? 0);
-                        const prevLatest = Number(existingRow.latest_remaining_pct ?? 100);
-                        const prevMin = Number(existingRow.min_remaining_pct ?? 100);
-                        if (Number.isFinite(prevLast) && prevLast > 0) {
-                            recordLegacySeedObservationKey.run(effectiveKey, Math.floor(prevLast), prevLatest);
-                        }
-                        if (Number.isFinite(prevPeak) && prevPeak > 0 && Math.floor(prevPeak) !== Math.floor(prevLast)) {
-                            recordLegacySeedObservationKey.run(effectiveKey, Math.floor(prevPeak), prevMin);
-                        }
-                        if (Number.isFinite(prevFirst) && prevFirst > 0 && Number.isFinite(prevLast) && prevLast >= prevFirst) {
-                            const f = Math.floor(prevFirst);
-                            const l = Math.floor(prevLast);
-                            upsertLegacyBounds.run(effectiveKey, f, l);
-                            legacyBounds = { legacy_first_observed_at: f, legacy_last_observed_at: l };
-                        }
-                    }
                     const inLegacyCoveredWindow = Boolean(
                         legacyBounds &&
                         Number.isFinite(Number(legacyBounds.legacy_first_observed_at)) &&
@@ -2820,21 +2894,16 @@ function runRequest(payload: {
                         item.observed_at >= Number(legacyBounds.legacy_first_observed_at) &&
                         item.observed_at <= Number(legacyBounds.legacy_last_observed_at)
                     );
-                    const existedObservationAtSec = Boolean(hasObservationAtTimestamp.get(effectiveKey, item.observed_at)?.ok);
-                    recordObservationKey.run(
-                        effectiveKey,
-                        item.observed_at,
-                        item.remaining_pct,
-                        item.subscription_tier,
-                        item.environment_kind,
-                        item.environment_id,
-                        item.pool_display_name,
-                        item.is_standalone ? 1 : 0,
-                        JSON.stringify(item.included_subfamilies),
-                        JSON.stringify(item.excluded_subfamilies),
-                        item.cycle_start_sec,
-                        item.cycle_reset_sec,
-                    );
+                    const existingObsAtSec = selectObservationAtTimestamp.get(effectiveKey, item.observed_at) as {
+                        remaining_pct?: unknown;
+                        has_meta?: unknown;
+                    } | undefined;
+                    const existedObservationAtSec = Boolean(existingObsAtSec);
+                    const obsDeepens = Boolean(existingObsAtSec)
+                        && item.remaining_pct < Number(existingObsAtSec!.remaining_pct ?? 100) - 0.000001;
+                    const obsWouldMutate = !existingObsAtSec
+                        || obsDeepens
+                        || Number(existingObsAtSec.has_meta ?? 0) === 0;
                     const isNewObservation = !existedObservationAtSec;
                     const countsAsNewObservation = isNewObservation && !inLegacyCoveredWindow;
                     const didMutate = !existingRow || (() => {
@@ -2851,10 +2920,27 @@ function runRequest(payload: {
                             item.remaining_pct < prevMin - 0.000001 ||
                             (item.observed_at === prevLast && item.remaining_pct < prevLatest - 0.000001) ||
                             (prevAccId === '' && incomingAccId !== '') ||
-                            (prevTier === '' && item.subscription_tier.trim() !== '')
+                            (prevTier === '' && item.subscription_tier.trim() !== '') ||
+                            obsDeepens
                         );
                     })();
                     if (!didMutate) continue;
+                    if (obsWouldMutate) {
+                        recordObservationKey.run(
+                            effectiveKey,
+                            item.observed_at,
+                            item.remaining_pct,
+                            item.subscription_tier,
+                            item.environment_kind,
+                            item.environment_id,
+                            item.pool_display_name,
+                            item.is_standalone ? 1 : 0,
+                            JSON.stringify(item.included_subfamilies),
+                            JSON.stringify(item.excluded_subfamilies),
+                            item.cycle_start_sec,
+                            item.cycle_reset_sec,
+                        );
+                    }
                     upsertSnapshot.run(
                         effectiveKey,
                         incomingAccId,

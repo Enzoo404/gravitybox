@@ -236,7 +236,7 @@ test('Gemini 4 Carbon 与无 groups[] 降级兼容：无模型证据时保持未
   const windows = familyWindowsFromGroups([], now);
   const argonState = buildArgonStatus(proArgonDisabled, [], windows, now);
   assert.equal(argonState.availability, 'disabled');
-  const carbonForPro = buildCarbonStatus(proArgonDisabled, [], windows, now, argonState, 'PRO');
+  const carbonForPro = buildCarbonStatus(proArgonDisabled, [], windows, now, 'PRO');
   assert.equal(carbonForPro.availability, 'unknown');
   assert.equal(carbonForPro.remaining, null);
 
@@ -256,7 +256,7 @@ test('Gemini 4 Carbon 与无 groups[] 降级兼容：无模型证据时保持未
   const ultraWindows = familyWindowsFromGroups([], now);
   const applied = applyFamilyWindows([...ultraModels, carriedGhost], ultraWindows);
   const ultraArgon = buildArgonStatus(applied, [], ultraWindows, now);
-  const ultraCarbon = buildCarbonStatus(applied, [], ultraWindows, now, ultraArgon, 'ULTRA');
+  const ultraCarbon = buildCarbonStatus(applied, [], ultraWindows, now, 'ULTRA');
   assert.equal(ultraCarbon.availability, 'available');
   assert.equal(ultraCarbon.remaining, .9);
   const standalones = buildStandaloneModels(applied, [], ultraWindows, now, ultraArgon, ultraCarbon);

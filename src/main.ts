@@ -155,11 +155,12 @@ async function run() {
     }
   }
   const args = process.argv.slice(2);
-  const option = (name: string, fallback?: string) => cliOption(args, name, fallback);
+  const option = (name: string, fallback?: string) =>
+    fallback === undefined ? cliOption(args, name) : cliOption(args, name, fallback);
   const command = option('--command');
   if (command) { console.log(JSON.stringify(await request(command))); return; }
   if (args.includes('--heal')) throw new Error(bt('main.heal_unsupported'));
-  const stateDir = resolve(option('--state-dir', defaultGravityBoxStateDir())!);
+  const stateDir = resolve(cliOption(args, '--state-dir', defaultGravityBoxStateDir()));
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   const stateInfo = await lstat(stateDir);
   if (!stateInfo.isDirectory() || stateInfo.isSymbolicLink() || !isOwnedByCurrentUser(stateInfo)) throw new Error(bt('main.state_dir_mismatch'));

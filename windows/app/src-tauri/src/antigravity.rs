@@ -292,13 +292,38 @@ fn is_crashpad_entry(item: &Value) -> bool {
         .get("exePath")
         .and_then(|v| v.as_str())
         .unwrap_or("")
+        .trim();
+    let exe_name = exe
+        .rsplit(|c| c == '\\' || c == '/')
+        .next()
+        .unwrap_or("")
         .to_ascii_lowercase();
+    if !exe_name.is_empty() {
+        return exe_name == "chrome_crashpad_handler.exe" || exe_name == "chrome_crashpad_handler";
+    }
     let cmd = item
         .get("cmdLine")
         .and_then(|v| v.as_str())
         .unwrap_or("")
+        .trim_start();
+    let first_tok = if let Some(rest) = cmd.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("")
+    } else if let Some(pos) = cmd.to_ascii_lowercase().find(".exe") {
+        let end = pos + 4;
+        if cmd.len() == end || cmd.as_bytes()[end].is_ascii_whitespace() {
+            &cmd[..end]
+        } else {
+            cmd.split_whitespace().next().unwrap_or("")
+        }
+    } else {
+        cmd.split_whitespace().next().unwrap_or("")
+    };
+    let cmd_exe_name = first_tok
+        .rsplit(|c| c == '\\' || c == '/')
+        .next()
+        .unwrap_or("")
         .to_ascii_lowercase();
-    exe.ends_with("chrome_crashpad_handler.exe") || cmd.contains("chrome_crashpad_handler")
+    cmd_exe_name == "chrome_crashpad_handler.exe" || cmd_exe_name == "chrome_crashpad_handler"
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

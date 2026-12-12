@@ -21,7 +21,8 @@ import {
   pathsEqual,
 } from './platform/index.js';
 import { readAntigravityStateDb } from './account-probe.js';
-import type { TokenData } from './account-quota.js';
+import { parseExplicitExpiryTimestamp, type TokenData } from './account-quota.js';
+export { parseExplicitExpiryTimestamp } from './account-quota.js';
 
 /**
  * 本机 Antigravity 活跃会话凭据只读采集与多源（Keychain / OAuth 文件 / state.vscdb Protobuf）择优合并模块。
@@ -39,25 +40,6 @@ export interface ReadLocalSessionCredentialsOptions {
   profileDir?: string;
   expectedEmail?: string;
   strictSandboxGuard?: boolean;
-}
-
-export function parseExplicitExpiryTimestamp(rawExpiryTs: unknown, rawExpiryIso: unknown): number | undefined {
-  if (typeof rawExpiryTs === 'number' && Number.isFinite(rawExpiryTs) && rawExpiryTs > 0) {
-    return rawExpiryTs > 1e11 ? Math.floor(rawExpiryTs / 1000) : Math.floor(rawExpiryTs);
-  }
-  if (typeof rawExpiryTs === 'string' && /^\d+(\.\d+)?$/.test(rawExpiryTs.trim())) {
-    const num = Number(rawExpiryTs.trim());
-    if (Number.isFinite(num) && num > 0) {
-      return num > 1e11 ? Math.floor(num / 1000) : Math.floor(num);
-    }
-  }
-  if (typeof rawExpiryIso === 'string' && rawExpiryIso.trim()) {
-    const ms = Date.parse(rawExpiryIso.trim());
-    if (Number.isFinite(ms) && ms > 0) {
-      return Math.floor(ms / 1000);
-    }
-  }
-  return undefined;
 }
 
 export function buildExtractedOAuthToken(rawToken: any, fallbackEmail: string | null): { token: TokenData; email: string | null } {

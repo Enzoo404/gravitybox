@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,14 +22,22 @@ import { UsageStatsManager } from '../dist/usage.js';
 import { handleUsageWriteCommand } from '../dist/ipc/handlers/write-usage.js';
 import { parseCustomTimeRange } from '../dist/usage-speed.js';
 
+const createdTempDirs = [];
+after(() => {
+  for (const dir of createdTempDirs) {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
 function makeTempDir(prefix) {
-  return mkdtempSync(join(tmpdir(), prefix));
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  createdTempDirs.push(dir);
+  return dir;
 }
 
 test('P0-01: purgeForkedClones preserves independent canonical event sharing the same legacy_event_key', async (t) => {
   const dir = makeTempDir('gb-p0-01-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => ledger.close(1000));
 
   const sharedLegacyKey = 'shared-legacy-key-01';
@@ -116,7 +124,6 @@ test('P0-01: purgeForkedClones preserves independent canonical event sharing the
 test('P0-02: conflicting independent events sharing legacy_event_key never cross-inherit rate locks across save/aggregate/page/insights/revalue', async (t) => {
   const dir = makeTempDir('gb-p0-02-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => ledger.close(1000));
 
   const sharedLegacyKey = 'shared-legacy-rate-key';
@@ -233,7 +240,6 @@ test('P0-02: conflicting independent events sharing legacy_event_key never cross
 test('P0-03: account filtering matches across aggregate, event page, insights, annual report, and index vs fallback parity', async (t) => {
   const dir = makeTempDir('gb-p0-03-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => ledger.close(1000));
 
   const tsBase = Math.floor(Date.UTC(2026, 5, 10, 10, 0, 0) / 1000);
@@ -390,7 +396,6 @@ test('P0-04: SSH sync keeps timestamp_seconds=0 when gen/step timestamps are abs
 test('P1-01: out-of-order quota snapshots never regress identity/tier and duplicate replays are idempotent', async (t) => {
   const dir = makeTempDir('gb-p1-01-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => ledger.close(1000));
 
   const t1 = Math.floor(Date.UTC(2026, 11, 5, 10, 0, 0) / 1000);
@@ -543,7 +548,6 @@ test('P1-02: InsightsAccumulator produces identical model handoffs regardless of
 test('P1-03: account+email filter keeps event_index_synth_acc_time composite index when no email-only legacy rows exist', async (t) => {
   const dir = makeTempDir('gb-p1-03-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => ledger.close(1000));
 
   const ts = Math.floor(Date.UTC(2026, 5, 10, 10, 0, 0) / 1000);
@@ -622,8 +626,6 @@ test('P1-08: degraded live scan fallback does not poison the 45s insights succes
   const dir = makeTempDir('gb-p1-08-');
   const geminiDir = makeTempDir('gb-p1-08-gem-');
   const mgr = new UsageStatsManager({ stateDir: dir, geminiDir });
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
-  t.after(() => rmSync(geminiDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => mgr.shutdown(1000));
 
   let summaryCalls = 0;
@@ -648,7 +650,6 @@ test('P1-08: degraded live scan fallback does not poison the 45s insights succes
 test('P0-05: streaming grouped insights & annual queries handle 50k distinct sessions across BOTH indexed and fallback paths within low memory', async (t) => {
   const dir = makeTempDir('gb-p0-05-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => ledger.close(1000));
 
   const nowMs = Date.UTC(2026, 5, 20, 12, 0, 0);
@@ -756,8 +757,6 @@ test('R2-P0-A: small-ledger UsageStatsManager summary & events match D02 account
   const dir = makeTempDir('gb-r2-p0-a-');
   const geminiDir = makeTempDir('gb-r2-p0-a-gem-');
   const mgr = new UsageStatsManager({ stateDir: dir, geminiDir });
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
-  t.after(() => rmSync(geminiDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => mgr.shutdown(1000));
 
   const tsBase = Math.floor(Date.UTC(2026, 5, 10, 10, 0, 0) / 1000);
@@ -803,7 +802,6 @@ test('R2-P0-A: small-ledger UsageStatsManager summary & events match D02 account
 test('R2-P0-B: pinned snapshot event page & cursor stay stable after appending a conflicting second account sharing the same email', async (t) => {
   const dir = makeTempDir('gb-r2-p0-b-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => ledger.close(1000));
 
   const ts = Math.floor(Date.UTC(2026, 5, 10, 10, 0, 0) / 1000);
@@ -881,7 +879,6 @@ test('R2-P0-B: pinned snapshot event page & cursor stay stable after appending a
 test('R2-P0-C: purgeForkedClones re-indexes revived independent event when unbinding a historical mis-alias', async (t) => {
   const dir = makeTempDir('gb-r2-p0-c-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => ledger.close(1000));
 
   const ts1 = Math.floor(Date.UTC(2026, 5, 1, 10, 0, 0) / 1000);
@@ -937,7 +934,6 @@ test('R2-P0-C: purgeForkedClones re-indexes revived independent event when unbin
 test('R2-P0-D: SQL streaming session grouping matches canonical case-folded trajectory keys across index and fallback', async (t) => {
   const dir = makeTempDir('gb-r2-p0-d-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => ledger.close(1000));
 
   const ts = Math.floor(Date.UTC(2026, 5, 10, 10, 0, 0) / 1000);
@@ -1031,7 +1027,6 @@ test('R2-P1-02: overflowing >8192-turn session arriving before vs after normal s
 test('R2-P1-03: account+email query with existing email-only legacy rows uses UNION ALL hitting both composite indexes', async (t) => {
   const dir = makeTempDir('gb-r2-p1-03-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => ledger.close(1000));
 
   const ts = Math.floor(Date.UTC(2026, 5, 10, 10, 0, 0) / 1000);
@@ -1073,7 +1068,6 @@ test('R2-P1-03: account+email query with existing email-only legacy rows uses UN
 test('R2-P1-01: same-second quota replays stay monotonic and no-op replay returns recorded=0', async (t) => {
   const dir = makeTempDir('gb-r2-p1-01-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => ledger.close(1000));
 
   const t1 = Math.floor(Date.UTC(2026, 11, 5, 10, 0, 0) / 1000);
@@ -1127,7 +1121,6 @@ test('R2-P1-01: same-second quota replays stay monotonic and no-op replay return
 
 test('R2-P1-05: acquireProcessLease recovers when both corrupt main lock and corrupt .reclaim lock are stale', async (t) => {
   const dir = makeTempDir('gb-r2-p1-05-');
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
   const lockPath = join(dir, 'config.json.lock');
   const reclaimPath = `${lockPath}.reclaim`;
@@ -1145,8 +1138,6 @@ test('R2-P1-08: cached availability with hasError=true marks report degraded and
   const dir = makeTempDir('gb-r2-p1-08-');
   const geminiDir = makeTempDir('gb-r2-p1-08-gem-');
   const mgr = new UsageStatsManager({ stateDir: dir, geminiDir });
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
-  t.after(() => rmSync(geminiDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => mgr.shutdown(1000));
 
   let calls = 0;
@@ -1171,7 +1162,6 @@ test('R2-P1-08: cached availability with hasError=true marks report degraded and
 test('R2-P2-01: corrupt historical rate_locks JSON does not abort saving valid sibling events in the same batch', async (t) => {
   const dir = makeTempDir('gb-r2-p2-01-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => ledger.close(1000));
 
   const ts = Math.floor(Date.UTC(2026, 5, 10, 10, 0, 0) / 1000);
@@ -1251,8 +1241,6 @@ test('R3-P0-1: unrecorded configured account A sharing email with recorded accou
   const dir = makeTempDir('gb-r3-p0-1-');
   const geminiDir = makeTempDir('gb-r3-p0-1-gem-');
   const mgr = new UsageStatsManager({ stateDir: dir, geminiDir });
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
-  t.after(() => rmSync(geminiDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => mgr.shutdown(1000));
 
   const ts = Math.floor(Date.UTC(2026, 5, 10, 10, 0, 0) / 1000);
@@ -1288,7 +1276,6 @@ test('R3-P0-1: unrecorded configured account A sharing email with recorded accou
 test('R3-P0-2: all-account snapshot drill-down preserves quota-based email conflict and cursor after unrelated append', async (t) => {
   const dir = makeTempDir('gb-r3-p0-2-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => ledger.close(1000));
 
   const ts = Math.floor(Date.UTC(2026, 5, 10, 10, 0, 0) / 1000);
@@ -1399,7 +1386,6 @@ test('R3-P0-2: all-account snapshot drill-down preserves quota-based email confl
 test('R3-P0-3: legacy label-only SSH row and newer id-bearing SSH row stay unified in both indexed and fallback paths', async (t) => {
   const dir = makeTempDir('gb-r3-p0-3-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => ledger.close(1000));
 
   const ts = Math.floor(Date.UTC(2026, 5, 10, 10, 0, 0) / 1000);
@@ -1444,7 +1430,6 @@ test('R3-P0-3: legacy label-only SSH row and newer id-bearing SSH row stay unifi
 test('R3-Edge-1: pre-window warm-session detection matches across trajectory case and source_id changes in indexed and fallback paths', async (t) => {
   const dir = makeTempDir('gb-r3-edge-1-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => ledger.close(1000));
 
   const nowMs = Date.UTC(2026, 6, 20, 12, 0, 0);
@@ -1477,7 +1462,6 @@ test('R3-Edge-1: pre-window warm-session detection matches across trajectory cas
 test('R3-Edge-2: replaying an identical pre-upgrade quota snapshot stays idempotent without bumping observation_count', async (t) => {
   const dir = makeTempDir('gb-r3-edge-2-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => ledger.close(1000));
 
   const t1 = Math.floor(Date.UTC(2026, 11, 5, 10, 0, 0) / 1000);
@@ -1537,7 +1521,6 @@ test('R3-Edge-2: replaying an identical pre-upgrade quota snapshot stays idempot
 test('R3-P0-4: read-only inspectConflictingLegacyRateLocks detects pre-fix contaminated locks and conflicting_legacy_only repairs selectively', async (t) => {
   const dir = makeTempDir('gb-r3-p0-4-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   t.after(() => ledger.close(1000));
 
   const tsOld = Math.floor(Date.UTC(2026, 0, 10, 10, 0, 0) / 1000);
@@ -1651,8 +1634,6 @@ test('R4-P0-03a: pinned all-account snapshot ignores later-added account config 
   const geminiDir = makeTempDir('gb-r4-p0-03a-gem-');
   const manager = new UsageStatsManager({ stateDir: dir, geminiDir });
   t.after(() => manager.shutdown(1000));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
-  t.after(() => rmSync(geminiDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
   const ts = Math.floor(Date.UTC(2026, 6, 15, 10, 0, 0) / 1000);
   const events = [
@@ -1709,8 +1690,6 @@ test('R4-P0-03b: quota identity change produces a distinct snapshot_id without c
   const geminiDir = makeTempDir('gb-r4-p0-03b-gem-');
   const manager = new UsageStatsManager({ stateDir: dir, geminiDir });
   t.after(() => manager.shutdown(1000));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
-  t.after(() => rmSync(geminiDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
   const ts = Math.floor(Date.UTC(2026, 6, 16, 10, 0, 0) / 1000);
   await manager.ledger.save([
@@ -1794,7 +1773,6 @@ test('R4-P0-02a: conflicting_legacy_only with zero suspicious locks leaves unrel
   const dir = makeTempDir('gb-r4-p0-02a-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
   t.after(() => ledger.close(1000));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
   const ts = Math.floor(Date.UTC(2026, 6, 10, 10, 0, 0) / 1000);
   // Save one normal event WITHOUT billingPrices so it has no rate_lock
@@ -1849,7 +1827,6 @@ test('R4-P0-02b: two independent events with legitimate shared historical rate a
   const dir = makeTempDir('gb-r4-p0-02b-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
   t.after(() => ledger.close(1000));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
   const ts1 = Math.floor(Date.UTC(2026, 2, 10, 10, 0, 0) / 1000);
   const ts2 = Math.floor(Date.UTC(2026, 2, 11, 10, 0, 0) / 1000);
@@ -1951,7 +1928,6 @@ test('R4-P1-01: pre-upgrade multi-observation quota migration never fabricates f
   const ledgerPath = join(dir, 'ledger.sqlite');
   const ledger = new UsageLedger(ledgerPath);
   t.after(() => ledger.close(1000));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
   const resetSec = Math.floor(Date.UTC(2026, 7, 1, 12, 0, 0) / 1000);
   const t1 = resetSec - 4000;
@@ -2047,8 +2023,6 @@ test('R5-P0-03a: renaming account display name and refreshing keeps same snapsho
   const geminiDir = makeTempDir('gb-r5-p0-03a-gem-');
   const manager = new UsageStatsManager({ stateDir: dir, geminiDir });
   t.after(() => manager.shutdown(1000));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
-  t.after(() => rmSync(geminiDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
   const ts = Math.floor(Date.UTC(2026, 6, 20, 10, 0, 0) / 1000);
   await manager.ledger.save([
@@ -2090,7 +2064,6 @@ test('R5-P0-03b: same-day ledger.aggregate rebuild with newer now keeps same sna
   const dir = makeTempDir('gb-r5-p0-03b-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
   t.after(() => ledger.close(1000));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
   const ts = Math.floor(Date.UTC(2026, 6, 21, 10, 0, 0) / 1000);
   await ledger.save([
@@ -2143,7 +2116,6 @@ test('R5-P0-03c: changing liveFiles produces distinct snapshot_id and keeps prio
   const dir = makeTempDir('gb-r5-p0-03c-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
   t.after(() => ledger.close(1000));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
   const ts = Math.floor(Date.UTC(2026, 6, 22, 10, 0, 0) / 1000);
   await ledger.save([
@@ -2212,7 +2184,6 @@ test('R5-P0-02a: retroactive versioned catalog revision never auto-mutates legit
   const dir = makeTempDir('gb-r5-p0-02a-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
   t.after(() => ledger.close(1000));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
   const tsJan = Math.floor(Date.UTC(2026, 0, 15, 10, 0, 0) / 1000);
   const tsJul = Math.floor(Date.UTC(2026, 6, 15, 10, 0, 0) / 1000);
@@ -2288,7 +2259,6 @@ test('R5-P0-02b: selective revaluation ignores non-conflicting keys and blocks a
   const dir = makeTempDir('gb-r5-p0-02b-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
   t.after(() => ledger.close(1000));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
   const tsJan = Math.floor(Date.UTC(2026, 0, 15, 10, 0, 0) / 1000);
   const tsJul = Math.floor(Date.UTC(2026, 6, 15, 10, 0, 0) / 1000);
@@ -2375,7 +2345,6 @@ test('R6-P1: zero-change selective revaluation apply/restore preserves rate_chan
   const dir = makeTempDir('gb-r6-p1-');
   const ledger = new UsageLedger(join(dir, 'ledger.sqlite'));
   t.after(() => ledger.close(1000));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
   const ts = Math.floor(Date.UTC(2026, 6, 25, 10, 0, 0) / 1000);
   const prices = {

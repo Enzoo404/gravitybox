@@ -18,10 +18,6 @@ export function isWindows(platform: NodeJS.Platform = process.platform): boolean
   return platform === 'win32';
 }
 
-export function isMacOS(platform: NodeJS.Platform = process.platform): boolean {
-  return platform === 'darwin';
-}
-
 function pathFor(platform: NodeJS.Platform): typeof win32 | typeof posix {
   return platform === 'win32' ? win32 : posix;
 }

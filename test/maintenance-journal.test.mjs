@@ -51,3 +51,70 @@ test('B-05: 维护日志默认移动策略统一启用 allowCrossDevice 并支�
   });
   assert.equal(await readFile(to, 'utf8'), 'move-across-fs');
 });
+
+test('H-04/H-16: 恢复事务在首次位移前中断时，同内容文件与超预算大目录均能可靠收敛为 rolled-back', async (t) => {
+  const { mkdir } = await import('node:fs/promises');
+  // 场景 A: 原路径与快照内容完全相同的小文件（原逻辑误判 toLooksLikeOurCopy 导致卡死 recovery-required）
+  const dirSame = await mkdtemp(join(tmpdir(), 'gb-journal-h04-same-'));
+  t.after(() => rm(dirSame, { recursive: true, force: true }));
+  const origA = join(dirSame, 'orig.bin');
+  const displacedA = join(dirSame, 'displaced', 'orig.bin');
+  const snapA = join(dirSame, 'snap', 'orig.bin');
+  await mkdir(join(dirSame, 'snap'), { recursive: true });
+  await writeFile(origA, 'identical-payload');
+  await writeFile(snapA, 'identical-payload');
+  const manifestA = join(dirSame, 'manifest.json');
+  let guardCallsA = 0;
+  await assert.rejects(
+    executeMoves(
+      manifestA,
+      {},
+      [
+        { from: origA, to: displacedA },
+        { from: snapA, to: origA },
+      ],
+      async () => {
+        // 模拟规划落盘后、第一个实际移动执行前即中断
+        if (++guardCallsA === 3) throw new Error('abort-before-first-move');
+      },
+      { restoredAt: new Date().toISOString() },
+    ),
+    /abort-before-first-move/,
+  );
+  const parsedA = await readMaintenanceManifest(manifestA);
+  assert.equal(parsedA.transaction.phase, 'rolled-back');
+  assert.equal(await readFile(origA, 'utf8'), 'identical-payload');
+  assert.equal(await readFile(snapA, 'utf8'), 'identical-payload');
+
+  // 场景 B: 超过 4MB 完整摘要预算的大目录（原逻辑因 digestPrecision=partial 直接落入 recovery-required）
+  const dirLarge = await mkdtemp(join(tmpdir(), 'gb-journal-h04-large-'));
+  t.after(() => rm(dirLarge, { recursive: true, force: true }));
+  const origDir = join(dirLarge, 'Cache');
+  const displacedDir = join(dirLarge, 'displaced', 'Cache');
+  const snapDir = join(dirLarge, 'snap', 'Cache');
+  await mkdir(origDir, { recursive: true });
+  await mkdir(snapDir, { recursive: true });
+  await writeFile(join(origDir, 'big.bin'), Buffer.alloc(5 * 1024 * 1024, 1));
+  await writeFile(join(snapDir, 'big.bin'), Buffer.alloc(5 * 1024 * 1024, 2));
+  const manifestB = join(dirLarge, 'manifest.json');
+  let guardCallsB = 0;
+  await assert.rejects(
+    executeMoves(
+      manifestB,
+      {},
+      [
+        { from: origDir, to: displacedDir },
+        { from: snapDir, to: origDir },
+      ],
+      async () => {
+        if (++guardCallsB === 3) throw new Error('abort-large-dir-before-first-move');
+      },
+      { restoredAt: new Date().toISOString() },
+    ),
+    /abort-large-dir-before-first-move/,
+  );
+  const parsedB = await readMaintenanceManifest(manifestB);
+  assert.equal(parsedB.transaction.phase, 'rolled-back');
+  assert.equal((await readFile(join(origDir, 'big.bin')))[0], 1);
+  assert.equal((await readFile(join(snapDir, 'big.bin')))[0], 2);
+});

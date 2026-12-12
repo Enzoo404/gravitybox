@@ -1,6 +1,5 @@
 export {
   isWindows,
-  isMacOS,
   defaultAppSupportDir,
   defaultGravityBoxStateDir,
   defaultGravityBoxCacheDir,

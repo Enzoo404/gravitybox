@@ -167,20 +167,14 @@ test('D04: 刷新途中取消 → 不落盘 token/配额/错误，也不继续�
     let probeCalls = 0;
     mgr.probeLiveLanguageServer = async () => {
       probeCalls++;
-      if (probeCalls >= 2) {
-        controller.abort();
-        throw new DOMException('aborted', 'AbortError');
-      }
-      return {
-        email: first.email,
-        tier: 'PRO',
-        quota: mgr.fuseQuota({ models: { 'gemini-test': { quotaInfo: { remainingFraction: 0.8 } } } }, { groups: [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.8 }] }] }),
-      };
+      controller.abort();
+      throw new DOMException('aborted', 'AbortError');
     };
     const mockFetch = async () => {
       throw new Error('unexpected network');
     };
     await assert.rejects(mgr.refreshAllQuotas(mockFetch, { signal: controller.signal }));
+    assert.equal(probeCalls, 1, '取消后不得继续重复探测');
     assert.equal(await accountFile(dir, first.id), beforeFirst, '取消后不得写第一个账号文件');
     assert.equal(await accountFile(dir, second.id), beforeSecond, '取消后不得继续刷新第二个账号');
     const persisted = JSON.parse(await accountFile(dir, first.id));

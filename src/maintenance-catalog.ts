@@ -402,8 +402,10 @@ export async function antigravityRunning(appPath = defaultAntigravityAppPath()) 
   return (await probeAntigravityRunning(appPath)) !== 'stopped';
 }
 
-export async function browserProfileRunning(browserProfileDir: string): Promise<boolean> {
-  return (await probeBrowserProfileRunning(browserProfileDir)) !== 'stopped';
+export interface ArchiveDatabasesResult {
+  archivedCount: number;
+  eventCount?: number;
+  archivedPaths: string[];
 }
 
 export interface CacheMaintenanceOptions {
@@ -413,7 +415,7 @@ export interface CacheMaintenanceOptions {
   geminiDir?: string;
   browserRunning?: () => Promise<boolean | ProcessProbeState>;
   processProbe?: () => Promise<string[] | null>;
-  archiveDatabases?: (dbPaths: string[]) => Promise<unknown>;
+  archiveDatabases?: (dbPaths: string[]) => Promise<ArchiveDatabasesResult>;
   onMutated?: () => void | Promise<void>;
   /** Optional override for tests verifying Windows Recycle Bin vs fallback behavior. */
   moveToSystemTrash?: (paths: string[]) => Promise<unknown>;

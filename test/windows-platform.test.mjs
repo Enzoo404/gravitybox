@@ -1930,3 +1930,76 @@ test('Win-P2 静态契约：tauri.conf.json minWidth 为 880、NSIS 首次备份
   const quotaSrc = await readFile(new URL('../windows/app/src/lib/quota.ts', import.meta.url), 'utf8');
   assert.match(quotaSrc, /return countdown \? `\$\{staleWord\} · \$\{countdown\}` : staleWord;/);
 });
+
+test('H-05/H-06/H-07/H-15: Helper 非法列表抛 HELPER_INVALID_RESPONSE、Windows 进程参数防误伤、IPC 读故障不误删及 cliOption 缺值报错', async (t) => {
+  const { cliOption } = await import('../dist/ipc/utils.js');
+  const { chmod } = await import('node:fs/promises');
+
+  // H-15: cliOption 缺值或紧跟下一个 flag 必须报错，不再静默返回 undefined
+  assert.equal(cliOption(['--state-dir', '/tmp/gb'], '--state-dir'), '/tmp/gb');
+  assert.equal(cliOption(['--other', '1'], '--state-dir', '/fallback'), '/fallback');
+  assert.throws(() => cliOption(['--state-dir'], '--state-dir', '/fallback'), /Missing value for CLI option --state-dir/);
+  assert.throws(() => cliOption(['--command'], '--command'), /Missing value for CLI option --command/);
+  assert.throws(() => cliOption(['--command', '--state-dir', '/tmp/gb'], '--command'), /Missing value for CLI option --command/);
+
+  // H-06: Windows classifyWindowsProcesses 普通主进程命令行含 chrome_crashpad_handler 不被误判
+  const winApp = 'C:\\Users\\demo\\AppData\\Local\\Programs\\Antigravity';
+  const winClassified = classifyWindowsProcesses(
+    [
+      {
+        pid: 901,
+        ppid: 1,
+        exePath: `${winApp}\\Antigravity.exe`,
+        cmdLine: `"${winApp}\\Antigravity.exe" C:\\workspace\\chrome_crashpad_handler.rs`,
+      },
+    ],
+    winApp,
+    ['C:\\Users\\demo\\AppData\\Local\\Programs'],
+  );
+  assert.equal(winClassified.uiRunning, true);
+
+  // H-05: 模拟 helper 返回 { ok: true } 但缺少 processes/owners 数组，必须抛出 HELPER_INVALID_RESPONSE
+  if (process.platform !== 'win32') {
+    const fakeDir = await mkdtemp(join(tmpdir(), 'gb-fake-helper-'));
+    t.after(() => rm(fakeDir, { recursive: true, force: true }));
+    const fakeHelper = join(fakeDir, 'fake-helper.sh');
+    await writeFile(fakeHelper, '#!/bin/sh\necho \'{"ok":true}\'\n', 'utf8');
+    await chmod(fakeHelper, 0o755);
+
+    const { appProcesses, lsInspect, portOwner, processTree } = await import('../dist/platform/win32-helper.js');
+    await assert.rejects(
+      () => appProcesses([], { helperPath: fakeHelper }),
+      err => err instanceof Win32HelperError && err.code === 'HELPER_INVALID_RESPONSE',
+    );
+    await assert.rejects(
+      () => processTree({ helperPath: fakeHelper }),
+      err => err instanceof Win32HelperError && err.code === 'HELPER_INVALID_RESPONSE',
+    );
+    await assert.rejects(
+      () => lsInspect({ helperPath: fakeHelper }),
+      err => err instanceof Win32HelperError && err.code === 'HELPER_INVALID_RESPONSE',
+    );
+    await assert.rejects(
+      () => portOwner(8080, { helperPath: fakeHelper }),
+      err => err instanceof Win32HelperError && err.code === 'HELPER_INVALID_RESPONSE',
+    );
+  }
+
+  // H-07: readIpcSession 遇到非 ENOENT 读取失败必须抛错，cleanupIpcSession(expectedPid) 遇到读故障不得删除会话文件
+  if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+    const ipcDir = await mkdtemp(join(tmpdir(), 'gb-ipc-h07-'));
+    t.after(async () => {
+      await chmod(ipcSessionPath(ipcDir), 0o600).catch(() => {});
+      await rm(ipcDir, { recursive: true, force: true });
+    });
+    const sess = createWindowsIpcSession(ipcDir, process.pid + 100);
+    await writeIpcSession(ipcDir, sess);
+    const sessPath = ipcSessionPath(ipcDir);
+    await chmod(sessPath, 0o000);
+    await assert.rejects(() => readIpcSession(ipcDir), err => err && (err.code === 'EACCES' || err.code === 'EPERM'));
+    await cleanupIpcSession(ipcDir, process.pid);
+    await chmod(sessPath, 0o600);
+    const stillPresent = await readIpcSession(ipcDir);
+    assert.equal(stillPresent?.pid, process.pid + 100, '读取失败时 cleanupIpcSession 不得误删其他实例的会话文件');
+  }
+});

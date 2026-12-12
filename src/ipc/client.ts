@@ -91,7 +91,7 @@ export function sendIpcRequestToEndpoint(
 
 export async function request(command: string, deps: IpcClientRequestDeps = {}): Promise<any> {
   const argv = process.argv.slice(2);
-  const targetStateDir = resolve(deps.stateDir ?? cliOption(argv, '--state-dir', defaultGravityBoxStateDir())!);
+  const targetStateDir = resolve(deps.stateDir ?? cliOption(argv, '--state-dir', defaultGravityBoxStateDir()));
   const platform = deps.platform ?? process.platform;
   const resolveTarget = deps.resolveClientIpcTargetImpl ?? resolveClientIpcTarget;
   const isWin = platform === 'win32';

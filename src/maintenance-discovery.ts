@@ -81,6 +81,45 @@ export async function inspectPathTree(root: string, deadline: number, counter: {
   return { bytes, fileCount, lastModifiedAt, items: rawItems.map(item => item.line) };
 }
 
+export const SQLITE_SIDECAR_SUFFIXES = ['-journal', '-wal', '-shm'] as const;
+export type SqliteSidecarSuffix = (typeof SQLITE_SIDECAR_SUFFIXES)[number];
+
+export async function inspectSqliteSidecars(targetPath: string): Promise<{
+  bytes: number;
+  fileCount: number;
+  lastModifiedAt: number;
+  marks: string[];
+}> {
+  let bytes = 0;
+  let fileCount = 0;
+  let lastModifiedAt = 0;
+  const marks: string[] = [];
+  for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
+    try {
+      const sideStat = await lstat(`${targetPath}${suffix}`);
+      if (sideStat.isSymbolicLink()) throw Error(bt('maintenance.err.symlink_skipped'));
+      if (sideStat.isFile()) {
+        bytes += sideStat.size;
+        fileCount += 1;
+        if (sideStat.mtimeMs > lastModifiedAt) lastModifiedAt = sideStat.mtimeMs;
+        // SQLite readers update SHM read marks. That coordination timestamp is
+        // not a change to DB/WAL content; still bind its identity, owner and size.
+        marks.push(JSON.stringify([
+          suffix,
+          sideStat.dev,
+          sideStat.ino,
+          sideStat.uid,
+          sideStat.size,
+          suffix === '-shm' ? null : sideStat.mtimeMs,
+        ]));
+      }
+    } catch (sideErr) {
+      if ((sideErr as NodeJS.ErrnoException).code !== 'ENOENT') throw sideErr;
+    }
+  }
+  return { bytes, fileCount, lastModifiedAt, marks };
+}
+
 export async function inspectSingleProfileItem(ctx: MaintenanceDiscoveryContext, name: string): Promise<InspectedCacheEntry> {
   const meta: CacheItemMetadata = getCacheMetadata(name) ?? {
     title: name,
@@ -95,7 +134,17 @@ export async function inspectSingleProfileItem(ctx: MaintenanceDiscoveryContext,
   try {
     const base = await lstat(ctx.profile);
     if (base.isSymbolicLink() || !base.isDirectory()) throw Error(bt('maintenance.err.path_link_skipped'));
+    const rootStat = await lstat(root);
     const tree = await inspectPathTree(root, deadline, { count: 0 });
+    const sidecars = rootStat.isFile() && !rootStat.isSymbolicLink()
+      ? await inspectSqliteSidecars(root)
+      : { bytes: 0, fileCount: 0, lastModifiedAt: 0, marks: [] };
+    const totalBytes = tree.bytes + sidecars.bytes;
+    const totalFiles = tree.fileCount + sidecars.fileCount;
+    const latestMtime = Math.max(tree.lastModifiedAt, sidecars.lastModifiedAt);
+    const fingerprintPayload = sidecars.marks.length > 0
+      ? `${tree.items.join('\n')}\nSIDE:${sidecars.marks.join(',')}`
+      : tree.items.join('\n');
     return {
       name,
       title: meta.title,
@@ -105,12 +154,12 @@ export async function inspectSingleProfileItem(ctx: MaintenanceDiscoveryContext,
       section: meta.section ?? 'runtime',
       defaultSelected: meta.defaultSelected,
       ...(meta.impactWarning ? { impactWarning: meta.impactWarning } : {}),
-      bytes: tree.bytes,
-      fileCount: tree.fileCount,
-      lastModifiedAt: tree.lastModifiedAt > 0 ? Math.floor(tree.lastModifiedAt / 1000) : 0,
+      bytes: totalBytes,
+      fileCount: totalFiles,
+      lastModifiedAt: latestMtime > 0 ? Math.floor(latestMtime / 1000) : 0,
       exists: true,
       clearable: true,
-      fingerprint: createHash('sha256').update(tree.items.join('\n')).digest('hex'),
+      fingerprint: createHash('sha256').update(fingerprintPayload).digest('hex'),
       isSingleLegacyRoot: true,
       subTargets: [{ path: root }],
     };
@@ -210,30 +259,12 @@ export async function inspectMultiTargetItem(
       await ctx.ensureSafeAncestors(rootOwner, spec.path);
       try {
         const tree = await inspectPathTree(spec.path, deadline, counter);
-        let sidecarBytes = 0;
-        let sidecarFiles = 0;
-        const sidecarMarks: string[] = [];
-        for (const suffix of ['-journal', '-wal', '-shm']) {
-          try {
-            const sideStat = await lstat(`${spec.path}${suffix}`);
-            if (sideStat.isSymbolicLink()) throw Error(bt('maintenance.err.symlink_skipped'));
-            if (sideStat.isFile()) {
-              sidecarBytes += sideStat.size;
-              sidecarFiles += 1;
-              if (sideStat.mtimeMs > lastModifiedAt) lastModifiedAt = sideStat.mtimeMs;
-              // SQLite readers update SHM read marks. That coordination timestamp is
-              // not a change to DB/WAL content; still bind its identity, owner and size.
-              sidecarMarks.push(JSON.stringify([suffix, sideStat.dev, sideStat.ino, sideStat.uid,
-                sideStat.size, suffix === '-shm' ? null : sideStat.mtimeMs]));
-            }
-          } catch (sideErr) {
-            if ((sideErr as NodeJS.ErrnoException).code !== 'ENOENT') throw sideErr;
-          }
-        }
-        totalBytes += tree.bytes + sidecarBytes;
-        totalFiles += tree.fileCount + sidecarFiles;
+        const sidecars = await inspectSqliteSidecars(spec.path);
+        totalBytes += tree.bytes + sidecars.bytes;
+        totalFiles += tree.fileCount + sidecars.fileCount;
+        if (sidecars.lastModifiedAt > lastModifiedAt) lastModifiedAt = sidecars.lastModifiedAt;
         if (tree.lastModifiedAt > lastModifiedAt) lastModifiedAt = tree.lastModifiedAt;
-        hash.update(`TARGET:${spec.path}\n${tree.items.join('\n')}\nSIDE:${sidecarMarks.join(',')}\n`);
+        hash.update(`TARGET:${spec.path}\n${tree.items.join('\n')}\nSIDE:${sidecars.marks.join(',')}\n`);
         activeTargets.push(spec);
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
@@ -474,14 +505,10 @@ export type AgentConversationTargetsResult = {
   uncertainCount: number;
 };
 
-export async function collectAgentConversationTargets(ctx: MaintenanceDiscoveryContext, retentionDays: number): Promise<{
-  orphanTargets: SubTargetSpec[];
-  taskStepTargets: SubTargetSpec[];
-  verboseTranscriptTargets: SubTargetSpec[];
-  subagentDbTargets: SubTargetSpec[];
-  subagentCount: number;
-  uncertainCount: number;
-}> {
+export async function collectAgentConversationTargets(
+  ctx: MaintenanceDiscoveryContext,
+  retentionDays: number,
+): Promise<AgentConversationTargetsResult> {
   const empty = {
     orphanTargets: [] as SubTargetSpec[],
     taskStepTargets: [] as SubTargetSpec[],

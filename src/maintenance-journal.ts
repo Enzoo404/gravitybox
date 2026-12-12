@@ -3,12 +3,13 @@ import { lstat, mkdir, readFile, readdir, open } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { atomicJson } from './files.js';
 import { bt } from './i18n.js';
-import { atomicRenameWithRetry, isOwnedByCurrentUser } from './platform/index.js';
+import { atomicRenameWithRetry, isOwnedByCurrentUser, pathsEqual } from './platform/index.js';
 export interface JournalMove {
     from: string;
     to: string;
     identity?: string;
     destIdentity?: string;
+    initialDestIdentity?: string;
     size?: number;
     digest?: string;
     digestPrecision?: 'full' | 'partial';
@@ -164,18 +165,36 @@ export async function reconcileMoves(
     manifest: MaintenanceManifest,
     guard: (move: JournalMove) => Promise<void>,
     moveImpl: JournalMoveFn = defaultMovePath
-): Promise<void> {
+): Promise<boolean> {
     const transaction = manifest.transaction;
     if (!transaction || ['committed', 'rolled-back'].includes(transaction.phase))
-        return;
+        return false;
     let complete = true;
-    for (const move of [...transaction.moves].reverse()) {
+    const moves = transaction.moves;
+    for (let idx = moves.length - 1; idx >= 0; idx -= 1) {
+        const move = moves[idx]!;
         try {
             await guard(move);
             const [from, to] = await Promise.all([identity(move.from), identity(move.to)]);
             if (from === move.identity && to === null)
                 continue;
             if (from !== null && to !== null) {
+                // If move.to still holds the exact pre-transaction object scheduled to be displaced
+                // by an earlier move (whose displacement destination does not yet exist), this move
+                // could never have started — safe to skip even for large directories or identical files.
+                const priorDisplace = moves.slice(0, idx).find(prev =>
+                    pathsEqual(prev.from, move.to) && prev.identity === to
+                );
+                if (
+                    from === move.identity &&
+                    move.destIdentity === undefined &&
+                    typeof move.initialDestIdentity === 'string' &&
+                    to === move.initialDestIdentity &&
+                    priorDisplace !== undefined &&
+                    (await identity(priorDisplace.to)) === null
+                ) {
+                    continue;
+                }
                 // 7-02: 跨盘移动已落盘目的副本但删源中途失败时，源目录根 inode 可能未变但内部已残缺。
                 // 仅当源对象 identity 未变、完整内容指纹严格匹配且目的端不是本次移动副本（如移动前已有外部占位文件）时，
                 // 才说明源端从未受损可安全跳过；否则必须标记 recovery-required 并保留副本。
@@ -257,6 +276,7 @@ export async function reconcileMoves(
     await atomicJson(path, manifest);
     if (!complete)
         throw Error(bt('maintenance.journal.err.reconcile_blocked'));
+    return true;
 }
 export async function executeMoves(
     path: string,
@@ -273,12 +293,17 @@ export async function executeMoves(
             if (!simulated.has(targetPath))
                 simulated.set(targetPath, await identity(targetPath));
         }
+    const initialDiskIds = new Map(simulated);
     for (const move of moves) {
         await guard(move);
         const source = simulated.get(move.from);
         if (!source || simulated.get(move.to) !== null)
             throw Error(bt('maintenance.journal.err.path_changed_before'));
         move.identity = source;
+        const initialDest = initialDiskIds.get(move.to);
+        if (initialDest) {
+            move.initialDestIdentity = initialDest;
+        }
         const fp = await computePathFingerprint(move.from);
         if (fp) {
             move.size = fp.size;
@@ -328,6 +353,7 @@ export async function readMaintenanceManifest(path: string): Promise<Maintenance
             || typeof move.to !== 'string'
             || !/^\d+:\d+$/.test(move.identity ?? '')
             || (move.destIdentity !== undefined && (typeof move.destIdentity !== 'string' || !/^\d+:\d+$/.test(move.destIdentity)))
+            || (move.initialDestIdentity !== undefined && (typeof move.initialDestIdentity !== 'string' || !/^\d+:\d+$/.test(move.initialDestIdentity)))
             || (move.size !== undefined && (typeof move.size !== 'number' || !Number.isSafeInteger(move.size) || move.size < 0))
             || (move.digest !== undefined && (typeof move.digest !== 'string' || !/^[a-f0-9]{64}$/.test(move.digest)))
         )))

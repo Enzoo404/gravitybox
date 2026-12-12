@@ -39,10 +39,12 @@ export function normalizeSubscriptionTier(value: unknown): string {
   if (upper === 'FREE') return 'FREE';
   if (upper === 'PRO') return 'PRO';
   if (upper === 'ULTRA') return 'ULTRA';
+  if (upper === 'MAX') return 'MAX';
   if (upper === 'ENTERPRISE') return 'ENTERPRISE';
   if (upper === 'TEAM' || upper === 'TEAMS' || upper === 'BUSINESS' || upper === 'WORKSPACE') return 'TEAM';
   if (upper === 'PLUS') return 'PLUS';
   if (/\bULTRA\b/i.test(tokenized)) return 'ULTRA';
+  if (/\bMAX\b/i.test(tokenized)) return 'MAX';
   if (/\bENTERPRISE\b/i.test(tokenized)) return 'ENTERPRISE';
   if (/\b(?:TEAM|TEAMS|BUSINESS|WORKSPACE)\b/i.test(tokenized)) return 'TEAM';
   if (/\bPLUS\b/i.test(tokenized)) return 'PLUS';
@@ -527,51 +529,106 @@ export function mergeLiveQuotaWithSaved(
     : (hasLiveGroups && liveComplete ? undefined : savedQuota.stale_groups);
 
   let mergedGroups: QuotaGroup[];
+  let carriedMissingWindow = false;
   if (!hasLiveGroups) {
     mergedGroups = savedGroups;
   } else if (!hasSavedGroups) {
     mergedGroups = liveGroups;
   } else {
+    // H-56: Isolate distinct standalone `other` pools by group_id / display_name so Neon and Indigo never share a bucket key.
+    const resolveGroupIdentityKey = (group: QuotaGroup, fam: string): string => {
+      if (fam !== 'other') return fam;
+      const rawId = typeof group.group_id === 'string' ? group.group_id.trim().toLowerCase() : '';
+      const rawName = typeof group.display_name === 'string' ? group.display_name.trim().toLowerCase() : '';
+      return `other:${rawId || rawName || 'other'}`;
+    };
     const savedBucketsBySemantic = new Map<string, QuotaBucket>();
+    const savedGroupsByKey = new Map<string, { group: QuotaGroup; fam: string; bucketsByWin: Map<string, QuotaBucket> }>();
     for (const sg of savedGroups) {
       const fam = sg.family ?? classifyFamily({
         groupName: sg.display_name,
         description: sg.description,
         bucketId: sg.buckets?.[0]?.bucket_id,
       });
+      const groupKey = resolveGroupIdentityKey(sg, fam);
+      const bucketsByWin = savedGroupsByKey.get(groupKey)?.bucketsByWin ?? new Map<string, QuotaBucket>();
+      if (!savedGroupsByKey.has(groupKey)) {
+        savedGroupsByKey.set(groupKey, { group: sg, fam, bucketsByWin });
+      }
       for (const sb of sg.buckets ?? []) {
-        if (sb.stale === true || sb.remaining_fraction_known === false) continue;
+        if (sb.remaining_fraction_known === false) continue;
         const win = sb.window ?? classifyWindow(undefined, sb.bucket_id, sb.display_name);
         if (win === 'unspecified') continue;
+        if (!bucketsByWin.has(win)) {
+          bucketsByWin.set(win, sb);
+        }
+        if (sb.stale === true) continue;
         if (isFutureResetIso(sb.reset_time, nowMs)) {
-          savedBucketsBySemantic.set(`${fam}:${win}`, sb);
+          savedBucketsBySemantic.set(`${groupKey}:${win}`, sb);
         }
       }
     }
+    const seenLiveGroupKeys = new Set<string>();
     mergedGroups = liveGroups.map(lg => {
       const fam = lg.family ?? classifyFamily({
         groupName: lg.display_name,
         description: lg.description,
         bucketId: lg.buckets?.[0]?.bucket_id,
       });
+      const groupKey = resolveGroupIdentityKey(lg, fam);
+      seenLiveGroupKeys.add(groupKey);
+      const seenLiveWindows = new Set<string>();
       const nextBuckets = (lg.buckets ?? []).map(lb => {
         const win = lb.window ?? classifyWindow(undefined, lb.bucket_id, lb.display_name);
+        if (win !== 'unspecified') seenLiveWindows.add(win);
         if (win !== 'unspecified' && isExpiredResetIso(lb.reset_time, nowMs)) {
-          const fresherSaved = savedBucketsBySemantic.get(`${fam}:${win}`);
+          const fresherSaved = savedBucketsBySemantic.get(`${groupKey}:${win}`);
           if (fresherSaved) {
             return { ...fresherSaved };
           }
         }
         return lb;
       });
+      // H-66: Carry forward missing historical windows (e.g. weekly quota omitted in a partial live response) as stale.
+      const savedEntry = savedGroupsByKey.get(groupKey);
+      if (savedEntry) {
+        for (const [win, sb] of savedEntry.bucketsByWin) {
+          if (!seenLiveWindows.has(win)) {
+            carriedMissingWindow = true;
+            nextBuckets.push({ ...sb, stale: true, source: 'carried' });
+          }
+        }
+      }
       return { ...lg, buckets: nextBuckets };
     });
+    // H-66: Also preserve missing saved core groups (gemini/claude) as carried stale groups if absent from liveGroups.
+    for (const [groupKey, savedEntry] of savedGroupsByKey) {
+      if (seenLiveGroupKeys.has(groupKey)) continue;
+      if (savedEntry.fam !== 'gemini' && savedEntry.fam !== 'claude') continue;
+      const carriedBuckets = (savedEntry.group.buckets ?? []).map(sb => ({ ...sb, stale: true, source: 'carried' as const }));
+      if (carriedBuckets.length > 0) {
+        carriedMissingWindow = true;
+        mergedGroups.push({
+          ...savedEntry.group,
+          stale: true,
+          source: 'carried',
+          buckets: carriedBuckets,
+        });
+      }
+    }
   }
 
   const effectiveLastUpdated =
     !hasLiveGroups && hasSavedGroups && typeof savedQuota.last_updated === 'number' && savedQuota.last_updated > 0
       ? savedQuota.last_updated
       : liveQuota.last_updated;
+
+  const mergedRefreshState = liveQuota.refresh_state
+    ? {
+        ...liveQuota.refresh_state,
+        complete: liveQuota.refresh_state.complete === true && !carriedMissingWindow,
+      }
+    : undefined;
 
   const merged: QuotaData = {
     ...savedQuota,
@@ -580,8 +637,9 @@ export function mergeLiveQuotaWithSaved(
     quota_groups: mergedGroups,
     models: (hasLiveGroups || hasKnownLiveModels || !hasSavedModels) ? liveQuota.models : savedQuota.models,
     subscription_tier: mergeSubscriptionTier(liveQuota.subscription_tier, savedQuota.subscription_tier, {
-      allowFreeDowngrade: (liveComplete && hasLiveGroups) || !savedQuota.subscription_tier,
+      allowFreeDowngrade: (liveComplete && !carriedMissingWindow && hasLiveGroups) || !savedQuota.subscription_tier,
     }),
+    ...(mergedRefreshState ? { refresh_state: mergedRefreshState } : {}),
   };
   if (mergedStaleGroups?.length) merged.stale_groups = mergedStaleGroups;
   else delete merged.stale_groups;
@@ -633,8 +691,16 @@ export interface FusedAccountQuotaResult {
 
 function isValidQuotaPayload(quota: QuotaData | null | undefined): quota is QuotaData {
   if (!quota || quota.is_forbidden) return false;
-  return (Array.isArray(quota.quota_groups) && quota.quota_groups.length > 0) ||
-    (Array.isArray(quota.models) && quota.models.length > 0);
+  const hasGroups = Array.isArray(quota.quota_groups) && quota.quota_groups.some(g =>
+    Array.isArray(g?.buckets) && g.buckets.some(b =>
+      b && b.remaining_fraction_known !== false
+      && (typeof b.remaining_fraction === 'number' || typeof (b as unknown as Record<string, unknown>).percentage === 'number')
+    )
+  );
+  const hasKnownModels = Array.isArray(quota.models) && quota.models.some(m =>
+    m && m.percentage_known !== false && typeof m.percentage === 'number'
+  );
+  return hasGroups || hasKnownModels;
 }
 
 /**
@@ -665,16 +731,18 @@ export function fuseAccountQuotaAcrossEnvironments(params: {
   const savedQuota = params.savedQuota ?? null;
   const liveLocalQuota = params.liveLocalQuota ?? null;
   const savedObservedMs = (savedQuota?.last_updated ?? 0) * 1000;
-  const liveLocalUsable = Boolean(
-    liveLocalQuota &&
-    !liveLocalQuota.is_forbidden &&
-    (
-      isValidQuotaPayload(liveLocalQuota) ||
-      Object.keys(liveLocalQuota as Record<string, unknown>).some(
-        key => !['last_updated', 'is_forbidden', 'model_forwarding_rules', 'refresh_state'].includes(key),
-      )
-    ),
-  );
+  // H-65: An empty real QuotaData payload (models:[], quota_groups:[] or all unknown) must never outrank a valid newer SSH observation.
+  const rawLiveLocal = liveLocalQuota && typeof liveLocalQuota === 'object'
+    ? (liveLocalQuota as unknown as Record<string, unknown>)
+    : null;
+  const hasStandardQuotaShape = Boolean(rawLiveLocal && ('models' in rawLiveLocal || 'quota_groups' in rawLiveLocal));
+  const liveLocalUsable = isValidQuotaPayload(liveLocalQuota)
+    || (!hasStandardQuotaShape
+      && Boolean(rawLiveLocal && !rawLiveLocal.is_forbidden)
+      && Object.keys(rawLiveLocal!).some(key => ![
+        'last_updated', 'source', 'stale_groups', 'is_forbidden',
+        'model_forwarding_rules', 'subscription_tier', 'refresh_state',
+      ].includes(key)));
   const localLiveObservedMs = liveLocalQuota && typeof liveLocalQuota.last_updated === 'number' && liveLocalQuota.last_updated > 0
     ? liveLocalQuota.last_updated * 1000
     : 0;
@@ -994,8 +1062,10 @@ export class EnvironmentRegistry {
       const matchedId = s.email && input.matchAccountId
         ? input.matchAccountId(s.email)
         : s.matchedLocalAccountId;
+      // H-67: Always recompute SSH overview at current `nowMs` when getQuotaOverview is provided,
+      // matching local environment freshness & expiration semantics instead of reusing a stale cached overview.
       const overview = s.quota
-        ? ((s.quotaOverview as QuotaOverview | null) ?? input.getQuotaOverview?.(s.quota, nowMs) ?? null)
+        ? (input.getQuotaOverview?.(s.quota, nowMs) ?? (s.quotaOverview as QuotaOverview | null) ?? null)
         : null;
       const contract = projectQuotaContract(overview ?? {
         familyWindows: null,

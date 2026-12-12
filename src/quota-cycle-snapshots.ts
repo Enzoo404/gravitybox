@@ -180,8 +180,8 @@ function sanitizeSubscriptionTier(rawTier: string | null | undefined, overviewTi
     if (typeof value !== 'string') return '';
     const trimmed = value.trim();
     if (!trimmed) return '';
-    // Avoid persisting localized pending placeholders as concrete tiers.
-    if (/^(?:待获取|pending|unknown|n\/a|--|-)$/i.test(trimmed)) return '';
+    // H-70: Avoid persisting localized pending placeholders ("待确认" / "待获取" / "Pending") as concrete tiers.
+    if (/^(?:待获取|待确认|pending|unknown|n\/a|--|-)$/i.test(trimmed)) return '';
     return trimmed.slice(0, 64);
   };
   return pick(rawTier) || pick(overviewTier);

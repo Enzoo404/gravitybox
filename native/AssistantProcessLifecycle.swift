@@ -477,7 +477,17 @@ extension Assistant {
     }
 
     private static func isCrashpadHandlerArgs(_ args: String) -> Bool {
-        args.contains("chrome_crashpad_handler")
+        let trimmed = args.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let exeName: String
+        if let range = trimmed.range(of: "/Contents/MacOS/") {
+            let after = trimmed[range.upperBound...]
+            exeName = String(after.split(whereSeparator: { $0.isWhitespace }).first ?? "").lowercased()
+        } else {
+            let firstToken = String(trimmed.split(whereSeparator: { $0.isWhitespace }).first ?? "")
+            exeName = URL(fileURLWithPath: firstToken).lastPathComponent.lowercased()
+        }
+        return exeName == "chrome_crashpad_handler" || exeName == "chrome_crashpad_handler.exe"
     }
 
     private static func isLanguageServerArgs(_ args: String, appPaths: [String]) -> Bool {

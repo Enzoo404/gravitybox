@@ -85,7 +85,13 @@ export async function refreshStandbyAccountViaRemoteSsh(deps: {
   );
   if (!matchingRemote) return null;
 
-  await deps.probeRemoteByEnvironmentId(matchingRemote.environmentId).catch(() => null);
+  let probeFailed = false;
+  let probeErrorMessage = '';
+  await deps.probeRemoteByEnvironmentId(matchingRemote.environmentId).catch(error => {
+    probeFailed = true;
+    probeErrorMessage = error instanceof Error ? error.message : String(error ?? '');
+    return null;
+  });
   const afterNowMs = Date.now();
   const afterRemotes = deps.getRemoteSessionsSnapshot(afterNowMs);
   const freshRemote = afterRemotes.find(
@@ -100,8 +106,19 @@ export async function refreshStandbyAccountViaRemoteSsh(deps: {
     return null;
   }
 
+  let syncFailed = false;
+  const syncedAccFromRemote = await deps
+    .syncRemoteObservedQuota(targetAcc.id, freshRemote.quota, freshRemote.tier)
+    .catch(() => {
+      syncFailed = true;
+      return null;
+    });
+  if (probeFailed && syncFailed) {
+    deps.publishSnapshot();
+    return null;
+  }
   const syncedAcc =
-    (await deps.syncRemoteObservedQuota(targetAcc.id, freshRemote.quota, freshRemote.tier).catch(() => null)) ??
+    syncedAccFromRemote ??
     (await deps.getAccount(targetAcc.id).catch(() => null)) ??
     targetAcc;
   const fused = fuseAccountQuotaAcrossEnvironments({
@@ -125,10 +142,13 @@ export async function refreshStandbyAccountViaRemoteSsh(deps: {
   });
   const envSnapshot = deps.buildEnvironmentSnapshot({ nowMs: afterNowMs });
   deps.publishSnapshot();
+  const isPartial = probeFailed || syncFailed;
+  const fallbackPartialMsg = probeErrorMessage || bt('accounts.err.refresh_failed_retry');
   return {
     ok: true,
-    partial: false,
-    message: deps.readOkMessage ?? bt('main.quota.read_ok'),
+    partial: isPartial,
+    ...(isPartial ? { cached: true } : {}),
+    message: isPartial ? fallbackPartialMsg : (deps.readOkMessage ?? bt('main.quota.read_ok')),
     quota: projected?.quota ?? null,
     account: projected,
     subscription_tier: normalizeSubscriptionTier(projected?.subscription_tier),

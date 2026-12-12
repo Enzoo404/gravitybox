@@ -123,6 +123,8 @@ export async function handleAccountsWriteCommand(
       ? (await ctx.accountsManager.loadIndex().catch(() => null))?.accounts.find(item => item.id === deleteId)
       : undefined;
     const deletedEmail = existingAccount?.email ?? indexSummary?.email ?? null;
+    // H-34: Ensure any pending rollback referencing this account is safely converged (or block deletion).
+    await ctx.switchService.guardAccountDeletion(deleteId);
     // 03: Persist recovery-purge intent durably BEFORE deleting the account so a crash immediately
     // after deletion still replays cleanup on restart; abort deletion if intent cannot be persisted.
     await ctx.switchService.preparePendingRecoveryPurge({ id: deleteId, email: deletedEmail });
