@@ -18,7 +18,7 @@
 
 ### Fixed
 - **发版前全量体检深度收口（macOS / Windows / Node / Rust `win-helper`）**：
-  - **海报与洞察口径**：修复年度贡献热力图仅按活跃周日换列导致工作日开发者热力图坍缩成单列的缺陷（改为按真实 UTC 日历周分桶并补齐空日底格）；修复第 2 章模型旅程切换箭头误标全年总榜第 1 模型、作息画像枚举失配丢失 4 类画像、同比 `prev_top_model` 二次清洗变 `"Custom Model"`、`allocateClosedCents` 负差额提前退出及小账本同日 `5h` `snapshot_id` 碰撞与环境筛选串户问题。
+  - **洞察口径与海报底座**：修复 `usage-insights` 同比/模型名二次清洗、`allocateClosedCents` 负差额提前退出、小账本同日 `5h` `snapshot_id` 碰撞与环境筛选串户问题，以及年度贡献热力图按真实 UTC 日历周分桶、作息画像枚举对齐等底层统计口径。
   - **后端安全、事务与跨平台契约**：统一兼容 Windows `language_server_windows_<arch>.exe` 命名与 `16 MiB` 自有账号备份重导入上限；提前 `backend.lock` 进程锁至幂等缓存与恢复任务之前；修复并发读取消锁死 `IdempotencyStore`、代理 Token-in-Username / 无 Scheme URL 脱敏绕过（含 Windows `lib/ssh.ts` 副本）、无代理下载器超时与 `.exe` 防杀软锁原子重命名、维护停机后补跑挂起恢复、`account_upsert` 剥离协议字段与校验、`recoveryInfo` 补查文件凭据、OAuth 锁内取消守卫，以及 `win-helper` 祖先重解析点校验、`127.0.0.1` 独占端口过滤与 `Antigravity.exe` 运行 `sidecar_sdk` 角色分类。
   - **CDP / SSH / 官中避让**：修复 `native_upstream` 每轮 `sync()` 重拉 `/main.js`、暂停/切英文状态卡死、重开 HUD 丢独立守卫与水合竞态；修复 SSH `duplicate_page` 每 45s 翻倍重复记账、无 `main.log` 佐证远端窗口增补 `/main.js` 指纹核验、端口缓存 PID 验活与已钉 `https` 禁降级、多窗口预检 fail-open、SSH `-32000` 仅手动模式重试与运行时模板正则 ReDoS 同步。
   - **双端交互与隐私脱敏**：修复 `presentRetainedSheet` 统一重绑无边框 `\r`、`WKWebView` 离线 CSP 与导航拦截、状态栏图标移出屏外压扁浮窗、`ModelIcons` 锁保护，以及双端洞察详情/更新报错动态隐私遮挡、Windows 平衡 `<details>` 剥离、`SafeInlinePosterSvg` 纵深净化与空态 Toast 挂载。

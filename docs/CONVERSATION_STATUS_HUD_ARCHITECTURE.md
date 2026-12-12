@@ -1,6 +1,6 @@
 # Conversation Status HUD 指标与展示合同
 
-适用分支：main / 1.3.2（兼容 1.2.0+）。更新日期：2026-12-06。
+适用分支：main / 1.4.0（兼容 1.2.0+）。更新日期：2026-12-12。
 
 ## 统计范围
 
@@ -87,3 +87,8 @@ Token 账本仅从步骤用量累计一次。生成记录用于匹配计时和�
   - 并发工具耗时严格排除 `swarm_wait` 非活跃等待步，跨轮次活跃子步按轮次起点夹紧；严防部分远端 RPC 失败或截断子轨迹污染缓存，采用令牌化远端轮询锁、会话切换解除分栏阻塞，并对 `metricsSequence` 实施单调提交守卫。
   - `buildSig` 纳入 `runtimeId`，开启汉化时平滑替换 HUD-only 占位引擎；隔离隐藏子标签页并保持 BTW 兄弟输入框探测与有界 MutationObserver 扫描。
 - **Antigravity `2.36.0` 浮动输入宿主与子代理面板隔离**：`runtime/hud-manager.js` 显式排除 `[data-testid="aux-pane-floating-composer"]` 与 `[data-testid="aux-pane-floating-composer-host"]` 浮动输入宿主，并将 `[data-testid="subagent-tab-content"]` 纳入子分栏识别与嵌套选择器，避免主对话 HUD 误挂到辅助浮动输入层。
+
+## v1.4.0 双协议回环兼容与单轮任务耗时对齐
+
+- **Antigravity `2.40.0` `http/https` 回环双协议**：本机与 SSH 远端 CDP 探测同步兼容 `http://127.0.0.1:<port>` 与 `https://127.0.0.1:<port>`，对已钉 `https` 窗口禁止盲目降级并仍强制经进程属主与三联验真拦截非官方回环服务。
+- **单轮任务耗时口径对齐（`src/turn-task.ts`）**：洞察页「会话深度与单轮任务耗时」复用与 HUD 同口径的 `USER_INPUT`（`step_type=14`）轮次边界与模型/工具并集活跃耗时（排除人工等待与 `swarm_wait` 非运行步）。

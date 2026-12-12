@@ -105,6 +105,10 @@
       <td>对官方源库只读投影并写入 GravityBox 自有 SQLite 账本（覆盖桌面端与同源 <code>agy</code> CLI 会话，<code>#49</code>），核算等效 API 费用（可选同步公开定价表），支持区间加权输出速率（<code>tok/s</code>）、<b>「按模型｜按思考档」</b> 模型明细切换、官方 <b>5h / 本周配额周期</b> 筛选与 <b>100% 满额等效估算</b>、自然日历预设及 JSON/CSV 请求明细导出（<code>#35</code>）。</td>
     </tr>
     <tr>
+      <td><b>本地洞察</b></td>
+      <td>主控制台独立第 6 页「洞察」，提供 8 张 Bento 卡片（<b>开发画像</b>、<b>模型偏好</b>、<b>算力账单</b>、<b>缓存效率</b>、<b>额度价值</b>、<b>编码节律</b>、<b>会话深度与单轮耗时</b>、<b>生成速度</b>）、交互详情弹窗及单卡离线 PNG / PDF 导出（全程本地 Zero-PII 核算）。</td>
+    </tr>
+    <tr>
       <td><b>免 TUN 代理</b></td>
       <td>支持关闭、跟随系统或手动配置 <code>http(s)://</code> 代理（含 Shell 覆盖冲突检测）；按白名单清理无状态缓存至 macOS 废纸篓或 Windows 回收站（按系统回收站还原；Windows 回收站不可用时回退至应用内 <code>maintenance-trash</code> 并支持应用内一键还原）。</td>
     </tr>
@@ -285,7 +289,7 @@
 
 ## 安装与平台
 
-需配合官方正式版 **Antigravity** 使用（各版本 Windows 验收状态见 [`CHANGELOG.md`](./CHANGELOG.md)）。
+需配合官方正式版 **Antigravity** 使用（已验证 `2.23.0`–`2.40.0`，更高版本自动自适应兼容；各版本 Windows 验收状态见 [`CHANGELOG.md`](./CHANGELOG.md)）。
 
 **macOS 14+ (Apple Silicon)** — Homebrew Cask（或从 [Releases](https://github.com/Enzoo404/gravitybox/releases/latest) 下载 `arm64.dmg`；开源版采用本地签名，首次运行前执行一次 `xattr -cr` 放行 Gatekeeper）：
 ```bash
