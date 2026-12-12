@@ -3,7 +3,15 @@ import { createReadStream } from 'node:fs';
 import { lstat, mkdir, open, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { bt } from './i18n.js';
+import { getActiveLocale, translate } from './i18n.js';
+
+function appText(
+  key: string,
+  params?: Record<string, string | number | boolean | null | undefined>,
+  fallback?: string
+): string {
+  return translate(getActiveLocale(), key, params, { namespace: 'app', fallback });
+}
 import { sanitizeErrorMessage } from './ipc/utils.js';
 import {
   createProxyFetch,
@@ -94,16 +102,16 @@ export function parseSha256SidecarText(rawText: string, expectedFileName: string
     .map(l => l.trim())
     .filter(Boolean);
   if (lines.length !== 1) {
-    throw Object.assign(new Error(bt('update.error.sha_format_invalid')), { code: 'sha_format_invalid' });
+    throw Object.assign(new Error(appText('update.error.sha_format_invalid')), { code: 'sha_format_invalid' });
   }
   const match = lines[0]!.match(SHA256_LINE_RE);
   if (!match) {
-    throw Object.assign(new Error(bt('update.error.sha_format_invalid')), { code: 'sha_format_invalid' });
+    throw Object.assign(new Error(appText('update.error.sha_format_invalid')), { code: 'sha_format_invalid' });
   }
   const hash = match[1]!.toLowerCase();
   const fileName = match[2]!.trim();
   if (fileName !== expectedFileName) {
-    throw Object.assign(new Error(bt('update.error.sha_name_mismatch')), { code: 'sha_name_mismatch' });
+    throw Object.assign(new Error(appText('update.error.sha_name_mismatch')), { code: 'sha_name_mismatch' });
   }
   return hash;
 }
@@ -111,7 +119,7 @@ export function parseSha256SidecarText(rawText: string, expectedFileName: string
 async function computeFileSha256(filePath: string): Promise<{ sha256: string; size: number }> {
   const st = await lstat(filePath);
   if (!st.isFile() || st.isSymbolicLink()) {
-    throw Object.assign(new Error(bt('update.error.save_failed')), { code: 'invalid_cache_file' });
+    throw Object.assign(new Error(appText('update.error.save_failed')), { code: 'invalid_cache_file' });
   }
   return await new Promise((resolve, reject) => {
     const hash = createHash('sha256');
@@ -179,7 +187,7 @@ async function fetchSidecarText(
       (!allowCustomPort && currentUrl.port && currentUrl.port !== '443') ||
       !allowedHosts.has(currentUrl.hostname.toLowerCase())
     ) {
-      throw Object.assign(new Error(bt('update.error.sha_read_failed')), { code: 'sha_untrusted_host' });
+      throw Object.assign(new Error(appText('update.error.sha_read_failed')), { code: 'sha_untrusted_host' });
     }
     const response = await fetchFn(currentUrl.href, {
       method: 'GET',
@@ -191,24 +199,24 @@ async function fetchSidecarText(
       const location = response.headers.get('location')?.trim() ?? '';
       void response.body?.cancel?.().catch(() => {});
       if (!location || hop >= MAX_SIDECAR_REDIRECTS) {
-        throw Object.assign(new Error(bt('update.error.sha_read_failed')), { code: 'sha_redirect_failed' });
+        throw Object.assign(new Error(appText('update.error.sha_read_failed')), { code: 'sha_redirect_failed' });
       }
       currentUrl = new URL(location, currentUrl);
       continue;
     }
     if (!response.ok) {
       void response.body?.cancel?.().catch(() => {});
-      throw Object.assign(new Error(bt('update.error.sha_read_failed')), {
+      throw Object.assign(new Error(appText('update.error.sha_read_failed')), {
         code: response.status === 404 ? 'missing_assets' : 'sha_read_failed',
       });
     }
     const text = await response.text();
     if (Buffer.byteLength(text, 'utf8') > MAX_SIDECAR_BYTES) {
-      throw Object.assign(new Error(bt('update.error.sha_read_failed')), { code: 'sha_too_large' });
+      throw Object.assign(new Error(appText('update.error.sha_read_failed')), { code: 'sha_too_large' });
     }
     return text;
   }
-  throw Object.assign(new Error(bt('update.error.sha_read_failed')), { code: 'sha_read_failed' });
+  throw Object.assign(new Error(appText('update.error.sha_read_failed')), { code: 'sha_read_failed' });
 }
 
 /**
@@ -298,14 +306,14 @@ export class ReleaseUpdateDownloader {
   } {
     const cleanVersion = String(params.version ?? '').trim().replace(/^v/i, '');
     if (!STRICT_SEMVER_RE.test(cleanVersion)) {
-      return { ok: false, state: this.getStatus(), error: bt('update.error.invalid_version') };
+      return { ok: false, state: this.getStatus(), error: appText('update.error.invalid_version') };
     }
     if (compareStrictSemver(cleanVersion, this.currentVersion.replace(/^v/i, '')) <= 0) {
-      return { ok: false, state: this.getStatus(), error: bt('update.error.invalid_version') };
+      return { ok: false, state: this.getStatus(), error: appText('update.error.invalid_version') };
     }
     const tagName = (typeof params.tagName === 'string' && params.tagName.trim()) || `v${cleanVersion}`;
     if (!RELEASE_TAG_RE.test(tagName)) {
-      return { ok: false, state: this.getStatus(), error: bt('update.error.invalid_version') };
+      return { ok: false, state: this.getStatus(), error: appText('update.error.invalid_version') };
     }
 
     const { setup: setupName, sha256: shaName } = buildWindowsInstallerAssetNames(cleanVersion);
@@ -323,7 +331,7 @@ export class ReleaseUpdateDownloader {
       (!isAllowedInitialWinReleaseAssetUrl(installerUrl, tagName, setupName) ||
         !isAllowedInitialWinReleaseAssetUrl(sha256Url, tagName, shaName))
     ) {
-      return { ok: false, state: this.getStatus(), error: bt('update.error.missing_assets') };
+      return { ok: false, state: this.getStatus(), error: appText('update.error.missing_assets') };
     }
 
     const silent = params.silent === true;
@@ -421,7 +429,7 @@ export class ReleaseUpdateDownloader {
       await mkdir(this.cacheDir, { recursive: true, mode: 0o700 });
       const dirStat = await lstat(this.cacheDir);
       if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
-        throw Object.assign(new Error(bt('update.error.save_failed')), { code: 'cache_dir_invalid' });
+        throw Object.assign(new Error(appText('update.error.save_failed')), { code: 'cache_dir_invalid' });
       }
       await this.cleanupStaleParts();
       if (!isCurrent()) return;
@@ -519,13 +527,13 @@ export class ReleaseUpdateDownloader {
       };
 
       if (dlResult.bytesWritten < this.minInstallerBytes || dlResult.bytesWritten > this.maxInstallerBytes) {
-        throw Object.assign(new Error(bt('update.error.sha_mismatch')), { code: 'invalid_size' });
+        throw Object.assign(new Error(appText('update.error.sha_mismatch')), { code: 'invalid_size' });
       }
       if (dlResult.sha256.toLowerCase() !== expectedSha) {
-        throw Object.assign(new Error(bt('update.error.sha_mismatch')), { code: 'sha_mismatch' });
+        throw Object.assign(new Error(appText('update.error.sha_mismatch')), { code: 'sha_mismatch' });
       }
       if (this.requirePeHeader && !(await hasPeHeader(tempPart))) {
-        throw Object.assign(new Error(bt('update.error.sha_mismatch')), { code: 'invalid_pe_header' });
+        throw Object.assign(new Error(appText('update.error.sha_mismatch')), { code: 'invalid_pe_header' });
       }
       if (!isCurrent()) {
         await unlink(tempPart).catch(() => {});

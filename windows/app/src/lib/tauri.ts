@@ -214,6 +214,8 @@ export async function loadUiConfig(): Promise<UiConfig> {
     return {
       schema: 2,
       lastPage: 0,
+      lastPageKey: 'overview',
+      navigationVersion: 6,
       quotaRefreshMinutes: 0,
       hudEnabled: true,
       autoPricingSyncEnabled: false,

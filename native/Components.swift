@@ -1043,4 +1043,3 @@ func looksLikeEmailHandle(_ text: String) -> Bool {
     guard !trimmed.isEmpty, trimmed.contains("@") else { return false }
     return trimmed.range(of: #"[^\s@]+@[^\s@]+\.[^\s@]+"#, options: .regularExpression) != nil
 }
-

@@ -2645,13 +2645,14 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
     unowned let app: Assistant
     let sheet: SheetWindow
     let cardId: String
-    let card: [String: Any]
+    var card: [String: Any]
     let range: String
     let accountId: String
     let environmentId: String
     let scopeLabel: String?
     var snapshotId: String?
     var onSnapshotExpired: (() -> Void)?
+    var onRequireSnapshotRefresh: (() -> Void)?
     var onDismiss: (() -> Void)?
 
     private let chartView = InsightDetailChartCanvasView()
@@ -2679,6 +2680,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
     private var restingHero = (primary: "—", pill: "", tint: Design.blue)
     private var subModeIndex = 0
     private var exporting = false
+    private var awaitingSnapshotRefresh = false
     private weak var hostWindow: NSWindow?
 
     init(
@@ -4373,8 +4375,85 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
     @objc private func exportPng() { runCardExport(asPdf: false, toClipboard: false) }
     @objc private func exportPdf() { runCardExport(asPdf: true, toClipboard: false) }
 
+    func syncFromCommittedReport(card updatedCard: [String: Any], snapshotId nextSnapshotId: String?) {
+        let wasAwaitingRefresh = awaitingSnapshotRefresh
+        let previousSnapshotId = snapshotId
+        self.card = updatedCard
+        if let cleanId = nextSnapshotId, !cleanId.isEmpty {
+            self.snapshotId = cleanId
+        }
+        if let title = updatedCard["title"] as? String, !title.isEmpty {
+            sheet.title = title
+        }
+        let data = updatedCard["data"] as? [String: Any] ?? [:]
+        if let insights = updatedCard["insights"] as? [[String: Any]], let first = insights.first {
+            let t = first["title"] as? String ?? ""
+            let d = first["detail"] as? String ?? ""
+            takeawayStrip.configure(title: t, detail: d)
+        } else {
+            takeawayStrip.isHidden = true
+        }
+        if cardId == "dev_profile" {
+            let highlights = data["highlights"] as? [[String: Any]] ?? []
+            rebuildMetricsStrip(items: Array(highlights.prefix(3)), heading: nil)
+        } else {
+            let metricsArr = (updatedCard["metrics"] as? [[String: Any]]) ?? []
+            rebuildMetricsStrip(items: Array(metricsArr.prefix(3)), heading: nil)
+        }
+        if let subModeSegment {
+            let maxIdx = max(0, subModeSegment.segmentCount - 1)
+            subModeIndex = min(max(0, subModeIndex), maxIdx)
+            subModeSegment.selectedSegment = subModeIndex
+        }
+        renderChart()
+
+        let hasValidSnapshot = !(self.snapshotId ?? "").isEmpty
+        if wasAwaitingRefresh {
+            awaitingSnapshotRefresh = false
+            if !exporting {
+                exportButton.isEnabled = true
+                copyButton.isEnabled = true
+            }
+            if hasValidSnapshot {
+                exportStatusLabel.textColor = Design.GlassIconTone.emerald.color
+                exportStatusLabel.stringValue = L10n.t(
+                    "insights.ui.export.snapshot_expired_refreshing",
+                    fallback: "当前预览快照已失效，已自动刷新最新数据，请确认后再次导出"
+                )
+            }
+        } else if previousSnapshotId == nil && hasValidSnapshot && !exporting {
+            exportStatusLabel.textColor = Design.secondary
+            exportStatusLabel.stringValue = defaultFooterNote()
+        }
+    }
+
+    func notifySnapshotRefreshFailed(errorMessage: String) {
+        guard awaitingSnapshotRefresh else { return }
+        awaitingSnapshotRefresh = false
+        if !exporting {
+            exportButton.isEnabled = true
+            copyButton.isEnabled = true
+        }
+        exportStatusLabel.textColor = accessibleWarningColor()
+        exportStatusLabel.stringValue = errorMessage
+    }
+
     private func runCardExport(asPdf: Bool, toClipboard: Bool) {
-        guard !exporting else { return }
+        guard !exporting, !awaitingSnapshotRefresh else { return }
+        // A4: Preview, Copy Image, PNG, and PDF must bind to the exact same committed snapshot.
+        // Never fall back to an unbound live query when opened from bootstrap cache or after expiration.
+        guard let boundSnapshotId = snapshotId, !boundSnapshotId.isEmpty else {
+            awaitingSnapshotRefresh = true
+            exportButton.isEnabled = false
+            copyButton.isEnabled = false
+            exportStatusLabel.textColor = accessibleWarningColor()
+            exportStatusLabel.stringValue = L10n.t(
+                "insights.ui.export.snapshot_expired_refreshing",
+                fallback: "当前预览快照已失效，已自动刷新最新数据，请确认后再次导出"
+            )
+            onRequireSnapshotRefresh?()
+            return
+        }
         exporting = true
         exportButton.isEnabled = false
         copyButton.isEnabled = false
@@ -4396,11 +4475,9 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
             "theme": activeAppTheme(),
             "showQrCode": false,
             "nickname": "",
-            "subMode": effectiveSubMode
+            "subMode": effectiveSubMode,
+            "snapshotId": boundSnapshotId
         ]
-        if let snapshotId, !snapshotId.isEmpty {
-            payload["snapshotId"] = snapshotId
-        }
         if cardId == "quota_value",
            let data = card["data"] as? [String: Any],
            let series = data["series"] as? [[String: Any]],
@@ -4417,11 +4494,12 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                 case .failure(let err):
                     if (err as? BackendFailure)?.errorCode == "snapshot_expired" {
                         self.snapshotId = nil
-                        self.onSnapshotExpired?()
+                        self.awaitingSnapshotRefresh = true
                         self.finishExport(error: L10n.t(
                             "insights.ui.export.snapshot_expired_refreshing",
                             fallback: "当前预览快照已失效，已自动刷新最新数据，请确认后再次导出"
                         ))
+                        self.onSnapshotExpired?()
                     } else {
                         self.finishExport(error: err.localizedDescription)
                     }
@@ -4486,8 +4564,9 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
 
     private func finishExport(message: String? = nil, error: String? = nil) {
         exporting = false
-        exportButton.isEnabled = true
-        copyButton.isEnabled = true
+        let allowActions = !awaitingSnapshotRefresh
+        exportButton.isEnabled = allowActions
+        copyButton.isEnabled = allowActions
         if let error {
             exportStatusLabel.textColor = accessibleWarningColor()
             exportStatusLabel.stringValue = error

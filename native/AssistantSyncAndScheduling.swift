@@ -460,6 +460,8 @@ extension Assistant {
                 aboutPage?.update()
             default: break
             }
+        } else if reachable && currentPage == 3 && window?.isVisible == true && window?.isMiniaturized != true && insightsPage?.needsInitialLiveFetch == true {
+            insightsPage?.update()
         }
         updateQuotaRefreshControls()
         if menuPanelController?.isViewLoaded == true {

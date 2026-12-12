@@ -488,10 +488,11 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
         const isPlainObj = Boolean(d && typeof d === 'object' && !Array.isArray(d));
         const hasGenField = isPlainObj && Object.prototype.hasOwnProperty.call(d, 'generatorMetadata') && d.generatorMetadata !== undefined;
         const validGenField = hasGenField ? Array.isArray(d.generatorMetadata) : false;
-        // Proto3 JSON legally omits empty repeated fields as {} (or with pagination metadata only).
-        // Reject non-objects, non-array generatorMetadata, or payloads with unexpected array fields (schema drift).
-        const hasUnexpectedArrayField = isPlainObj && !hasGenField && Object.keys(d).some((k) => Array.isArray(d[k]));
-        const hasValidSchema = isPlainObj && (hasGenField ? validGenField : !hasUnexpectedArrayField);
+        // Proto3 JSON legally omits empty repeated fields as {} (or with known pagination metadata only).
+        // Reject non-objects, non-array generatorMetadata, or unknown keys/nested payloads when generatorMetadata is absent.
+        const allowedEmptyKeys = new Set(['hasMore', 'nextOffset', 'totalCount', 'totalGeneratorMetadata', 'cascadeId', 'trajectoryId']);
+        const hasUnexpectedFieldWhenEmpty = isPlainObj && !hasGenField && Object.keys(d).some((k) => !allowedEmptyKeys.has(k));
+        const hasValidSchema = isPlainObj && (hasGenField ? validGenField : !hasUnexpectedFieldWhenEmpty);
         if (!hasValidSchema) {
           if (page === 0) {
             return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
@@ -504,7 +505,8 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
         const list = hasGenField ? d.generatorMetadata : [];
         if (list.length === 0) {
           const emptyTotal = Number(d.totalCount ?? d.totalGeneratorMetadata ?? 0) || 0;
-          const emptyClaimsMore = Boolean(d.hasMore === true) || (emptyTotal > 0 && curOffset < emptyTotal);
+          const emptyNextOffset = typeof d.nextOffset === 'number' && Number.isFinite(d.nextOffset) ? d.nextOffset : 0;
+          const emptyClaimsMore = Boolean(d.hasMore === true) || (emptyTotal > 0 && curOffset < emptyTotal) || emptyNextOffset > curOffset;
           if (emptyClaimsMore) {
             if (page === 0) {
               return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
@@ -513,6 +515,19 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
             partialReason = 'schema_mismatch';
             partialStatus = res.status;
           }
+          break;
+        }
+        const hasInvalidItem = list.some((item) => !item || typeof item !== 'object' || Array.isArray(item));
+        const allEmptyItems = !hasInvalidItem && list.every((item) => Object.keys(item).length === 0);
+        const rawNextOffset = typeof d.nextOffset === 'number' && Number.isFinite(d.nextOffset) ? d.nextOffset : null;
+        const hasContradictoryNextOffset = rawNextOffset !== null && rawNextOffset > curOffset && rawNextOffset !== curOffset + list.length;
+        if (hasInvalidItem || allEmptyItems || hasContradictoryNextOffset) {
+          if (page === 0) {
+            return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
+          }
+          complete = false;
+          partialReason = 'schema_mismatch';
+          partialStatus = res.status;
           break;
         }
         const pageMapped = list.map((item) => {
@@ -766,8 +781,9 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
         const isPlainObj = Boolean(sd && typeof sd === 'object' && !Array.isArray(sd));
         const hasStepsField = isPlainObj && Object.prototype.hasOwnProperty.call(sd, 'steps') && sd.steps !== undefined;
         const validStepsField = hasStepsField ? Array.isArray(sd.steps) : false;
-        const hasUnexpectedArrayField = isPlainObj && !hasStepsField && Object.keys(sd).some((k) => Array.isArray(sd[k]));
-        const hasValidSchema = isPlainObj && (hasStepsField ? validStepsField : !hasUnexpectedArrayField);
+        const allowedEmptyStepKeys = new Set(['hasMore', 'nextStepOffset', 'nextOffset', 'totalSteps', 'stepCount', 'totalCount', 'cascadeId', 'trajectoryId']);
+        const hasUnexpectedStepFieldWhenEmpty = isPlainObj && !hasStepsField && Object.keys(sd).some((k) => !allowedEmptyStepKeys.has(k));
+        const hasValidSchema = isPlainObj && (hasStepsField ? validStepsField : !hasUnexpectedStepFieldWhenEmpty);
         if (!hasValidSchema) {
           if (page === 0) {
             return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
@@ -780,7 +796,10 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
         const list = hasStepsField ? sd.steps : [];
         if (list.length === 0) {
           const emptyTotal = Number(sd.totalCount ?? sd.totalSteps ?? 0) || 0;
-          const emptyClaimsMore = Boolean(sd.hasMore === true) || (emptyTotal > 0 && curOffset < emptyTotal);
+          const emptyNextStepOffset = typeof sd.nextStepOffset === 'number' && Number.isFinite(sd.nextStepOffset)
+            ? sd.nextStepOffset
+            : (typeof sd.nextOffset === 'number' && Number.isFinite(sd.nextOffset) ? sd.nextOffset : 0);
+          const emptyClaimsMore = Boolean(sd.hasMore === true) || (emptyTotal > 0 && curOffset < emptyTotal) || emptyNextStepOffset > curOffset;
           if (emptyClaimsMore) {
             if (page === 0) {
               return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
@@ -789,6 +808,21 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
             partialReason = 'schema_mismatch';
             partialStatus = res.status;
           }
+          break;
+        }
+        const hasInvalidStepItem = list.some((item) => !item || typeof item !== 'object' || Array.isArray(item));
+        const allEmptyStepItems = !hasInvalidStepItem && list.every((item) => Object.keys(item).length === 0);
+        const rawNextStepOffset = typeof sd.nextStepOffset === 'number' && Number.isFinite(sd.nextStepOffset)
+          ? sd.nextStepOffset
+          : (typeof sd.nextOffset === 'number' && Number.isFinite(sd.nextOffset) ? sd.nextOffset : null);
+        const hasContradictoryNextStepOffset = rawNextStepOffset !== null && rawNextStepOffset > curOffset && rawNextStepOffset !== curOffset + list.length;
+        if (hasInvalidStepItem || allEmptyStepItems || hasContradictoryNextStepOffset) {
+          if (page === 0) {
+            return { ok: false, reason: 'schema_mismatch', status: res.status, latencyMs: Date.now() - startedAt };
+          }
+          complete = false;
+          partialReason = 'schema_mismatch';
+          partialStatus = res.status;
           break;
         }
         let added = 0;

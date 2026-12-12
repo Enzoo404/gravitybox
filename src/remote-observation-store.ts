@@ -110,7 +110,7 @@ export function buildConflictScopedEventKey(baseEventKey: string, scopeId: strin
 
 /**
  * 为存在跨环境身份/指标冲突的事件计算确定性隔离物理键：
- * 对明确账号归属优先按「账号 + 模型 + Token 指标」归并，使同账号多 SSH 别名无论到达顺序均稳定去重。
+ * 仅依赖稳定环境/账号维度（不包含可变 Token 计数），避免同一记录 Token 修订或身份补齐时分裂新行。
  */
 export function resolveConflictScopedEventKey(
   baseEventKey: string,
@@ -130,10 +130,73 @@ export function resolveConflictScopedEventKey(
   const firmAcct = isFirm(event.account_confidence)
     ? ((event.account_id ?? '').trim() || (event.account_email ?? '').trim().toLowerCase())
     : '';
-  const conflictScope = firmAcct
-    ? `acct:${firmAcct}|${event.model || ''}|${Number(event.input_tokens ?? 0)}:${Number(event.output_tokens ?? 0)}:${Number(event.cached_tokens ?? 0)}:${Number(event.cache_write_tokens ?? 0)}`
-    : ((event.environment_id ?? '').trim() || 'conflict');
+  const cleanEnv = (event.environment_id ?? '').trim();
+  const conflictScope = cleanEnv
+    ? (firmAcct ? `env:${cleanEnv}|acct:${firmAcct}` : `env:${cleanEnv}`)
+    : (firmAcct ? `acct:${firmAcct}` : 'conflict');
   return buildConflictScopedEventKey(baseEventKey, conflictScope);
+}
+
+export interface ConflictMatchEventLike {
+  execution?: string;
+  account_id?: string;
+  account_email?: string;
+  account_confidence?: string;
+  environment_id?: string;
+  model?: string;
+  timestamp_seconds?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cached_tokens?: number;
+  cache_write_tokens?: number;
+}
+
+/**
+ * 在同逻辑槽位（`source_id` + `generation_index` + `execution`）的既有物理行中，
+ * 按确定性优先级查找与当前冲突事件兼容的目标物理行：
+ * 1. 同 `environment_id` 优先（支持同环境 Token 修订与身份升级原地更新）；
+ * 2. 跨环境但 `areSameKeyEventsCompatible` 兼容（支持同机多 SSH 别名去重）；
+ * 3. `observed_at` 较新优先，最后按 `event_key` 字典序兜底。
+ */
+export function selectCompatibleConflictCandidate<T extends {
+  event_key: string;
+  event: ConflictMatchEventLike;
+  observed_at?: number;
+}>(
+  baseEventKey: string,
+  incoming: ConflictMatchEventLike,
+  candidates: readonly T[],
+): T | null {
+  const incomingExec = (incoming.execution ?? '').trim();
+  const incomingEnv = (incoming.environment_id ?? '').trim();
+  let best: T | null = null;
+  let bestSameEnv = false;
+  let bestObservedAt = -1;
+
+  for (const cand of candidates) {
+    if (!cand.event_key || cand.event_key === baseEventKey) continue;
+    const candExec = (cand.event.execution ?? '').trim();
+    if (candExec !== incomingExec) continue;
+    if (!areSameKeyEventsCompatible(cand.event, incoming)) continue;
+
+    const candEnv = (cand.event.environment_id ?? '').trim();
+    const sameEnv = Boolean(incomingEnv && candEnv && incomingEnv === candEnv);
+    const observedAt = Number(cand.observed_at ?? 0);
+
+    if (
+      !best ||
+      (sameEnv !== bestSameEnv ? sameEnv : (
+        observedAt !== bestObservedAt
+          ? observedAt > bestObservedAt
+          : cand.event_key < best.event_key
+      ))
+    ) {
+      best = cand;
+      bestSameEnv = sameEnv;
+      bestObservedAt = observedAt;
+    }
+  }
+  return best;
 }
 
 /**

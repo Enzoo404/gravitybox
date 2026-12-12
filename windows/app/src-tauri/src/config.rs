@@ -228,6 +228,10 @@ pub struct UiConfig {
     #[serde(default)]
     pub last_page: u32,
     #[serde(default)]
+    pub last_page_key: Option<String>,
+    #[serde(default)]
+    pub navigation_version: Option<u32>,
+    #[serde(default)]
     pub quota_refresh_minutes: u32,
     #[serde(default = "default_true")]
     pub hud_enabled: bool,
@@ -294,6 +298,8 @@ impl Default for UiConfig {
         Self {
             schema: 2,
             last_page: 0,
+            last_page_key: Some("overview".to_string()),
+            navigation_version: Some(CURRENT_NAVIGATION_VERSION),
             quota_refresh_minutes: 0,
             hud_enabled: true,
             translation_enabled: None,
@@ -318,9 +324,75 @@ impl Default for UiConfig {
 }
 
 const MAX_CONFIG_BYTES: u64 = 1_048_576;
+const CURRENT_NAVIGATION_VERSION: u32 = 6;
+const VALID_PAGE_KEYS: [&str; 6] = [
+    "overview",
+    "accounts",
+    "usage",
+    "insights",
+    "settings",
+    "about",
+];
+
+fn page_key_to_index(key: &str) -> Option<u32> {
+    VALID_PAGE_KEYS
+        .iter()
+        .position(|k| *k == key)
+        .map(|i| i as u32)
+}
+
+fn index_to_page_key(idx: u32) -> &'static str {
+    VALID_PAGE_KEYS.get(idx as usize).copied().unwrap_or("overview")
+}
+
+fn migrate_navigation(cfg: &mut UiConfig) {
+    let valid_key = cfg
+        .last_page_key
+        .as_deref()
+        .map(str::trim)
+        .and_then(|k| page_key_to_index(k).map(|idx| (idx, k.to_string())));
+
+    if cfg.navigation_version == Some(CURRENT_NAVIGATION_VERSION) {
+        if let Some((idx, key)) = valid_key {
+            cfg.last_page = idx;
+            cfg.last_page_key = Some(key);
+        } else {
+            let clamped = if (cfg.last_page as usize) < VALID_PAGE_KEYS.len() {
+                cfg.last_page
+            } else {
+                0
+            };
+            cfg.last_page = clamped;
+            cfg.last_page_key = Some(index_to_page_key(clamped).to_string());
+        }
+        return;
+    }
+
+    if let Some((idx, key)) = valid_key {
+        cfg.last_page = idx;
+        cfg.last_page_key = Some(key);
+        cfg.navigation_version = Some(CURRENT_NAVIGATION_VERSION);
+        return;
+    }
+
+    // 1.4.0 preview builds could already store lastPage = 5 (About), which never existed in 1.3.2 (0..4)
+    let migrated_idx = match cfg.last_page {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        3 => 4, // 1.3.2 Settings -> 1.4.0 Settings
+        4 => 5, // 1.3.2 About -> 1.4.0 About
+        5 => 5, // 1.4.0 preview About -> About
+        _ => 0,
+    };
+    cfg.last_page = migrated_idx;
+    cfg.last_page_key = Some(index_to_page_key(migrated_idx).to_string());
+    cfg.navigation_version = Some(CURRENT_NAVIGATION_VERSION);
+}
 
 fn normalize_ui_config(mut cfg: UiConfig) -> UiConfig {
     cfg.schema = 2;
+    migrate_navigation(&mut cfg);
     cfg.application_channel = "stable".to_string();
     if !matches!(cfg.quota_refresh_minutes, 0 | 5 | 10 | 15 | 30 | 60) {
         cfg.quota_refresh_minutes = 0;
@@ -492,6 +564,25 @@ pub fn save_config_patch(state_dir: &Path, patch: Value) -> Result<UiConfig, Str
             known_map.insert(k.clone(), v.clone());
         }
     }
+    if patch_obj.contains_key("lastPage") && !patch_obj.contains_key("lastPageKey") {
+        if let Some(idx) = patch_obj.get("lastPage").and_then(|v| v.as_u64()) {
+            let clamped = if (idx as usize) < VALID_PAGE_KEYS.len() {
+                idx as u32
+            } else {
+                0
+            };
+            known_map.insert(
+                "lastPageKey".to_string(),
+                Value::String(index_to_page_key(clamped).to_string()),
+            );
+        }
+    } else if patch_obj.contains_key("lastPageKey") && !patch_obj.contains_key("lastPage") {
+        if let Some(key) = patch_obj.get("lastPageKey").and_then(|v| v.as_str()) {
+            if let Some(idx) = page_key_to_index(key.trim()) {
+                known_map.insert("lastPage".to_string(), Value::from(idx));
+            }
+        }
+    }
 
     let merged_cfg: UiConfig = serde_json::from_value(Value::Object(known_map))
         .map_err(|e| format!("配置字段格式无效: {}", e))?;
@@ -651,6 +742,66 @@ mod tests {
             Some(&Value::String("keep-me".to_string()))
         );
         assert!(raw.get("appLanguage").is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrates_legacy_five_page_navigation_to_six_pages_once() {
+        let dir = temp_state_dir("nav-migrate");
+
+        // 1.3.2 first upgrade: 2(Usage)->2, 3(Settings)->4, 4(About)->5
+        for (old_idx, expected_idx, expected_key) in [
+            (2u32, 2u32, "usage"),
+            (3u32, 4u32, "settings"),
+            (4u32, 5u32, "about"),
+        ] {
+            fs::write(
+                dir.join("config.json"),
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "schema": 2,
+                    "lastPage": old_idx
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let loaded = load_config(&dir);
+            assert_eq!(loaded.navigation_version, Some(6));
+            assert_eq!(loaded.last_page, expected_idx);
+            assert_eq!(loaded.last_page_key.as_deref(), Some(expected_key));
+        }
+
+        // Second launch after migration: lastPage=3 with navigationVersion=6 stays on Insights
+        let saved = save_config_patch(
+            &dir,
+            serde_json::json!({
+                "lastPage": 3,
+                "lastPageKey": "insights",
+                "navigationVersion": 6
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved.last_page, 3);
+        assert_eq!(saved.last_page_key.as_deref(), Some("insights"));
+        let reloaded = load_config(&dir);
+        assert_eq!(reloaded.navigation_version, Some(6));
+        assert_eq!(reloaded.last_page, 3);
+        assert_eq!(reloaded.last_page_key.as_deref(), Some("insights"));
+
+        // 1.4.0 preview config without navigationVersion but lastPage=5 stays on About
+        fs::write(
+            dir.join("config.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema": 2,
+                "lastPage": 5
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let preview = load_config(&dir);
+        assert_eq!(preview.navigation_version, Some(6));
+        assert_eq!(preview.last_page, 5);
+        assert_eq!(preview.last_page_key.as_deref(), Some("about"));
 
         let _ = fs::remove_dir_all(&dir);
     }

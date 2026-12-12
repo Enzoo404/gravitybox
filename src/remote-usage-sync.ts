@@ -25,7 +25,6 @@ import { resolveDatabaseModelFullName } from './usage-types.js';
 import {
   RemoteAccountObservationStore,
   areSameKeyEventsCompatible,
-  buildConflictScopedEventKey,
   buildRemoteEnvironmentId,
   buildRemoteTrajectorySourceId,
   buildRemoteEventKey,
@@ -1757,7 +1756,7 @@ export class RemoteUsageSyncCoordinator {
       })
     );
 
-    const eventsByKey = new Map<string, RemoteGenerationEvent>();
+    const eventBucketsByKey = new Map<string, RemoteGenerationEvent[]>();
     const receiptsByEnvSource = new Map<string, RemoteUsageSyncReceipt>();
     const authExpiredTargets: string[] = [];
     const errors: string[] = [];
@@ -1775,20 +1774,23 @@ export class RemoteUsageSyncCoordinator {
         errors.push(`${res.hostLabel}: ${res.error}`);
       }
       for (const ev of res.events) {
-        const prev = eventsByKey.get(ev.event_key);
-        if (!prev) {
-          eventsByKey.set(ev.event_key, ev);
+        const bucket = eventBucketsByKey.get(ev.event_key);
+        if (!bucket) {
+          eventBucketsByKey.set(ev.event_key, [ev]);
           continue;
         }
-        if (areSameKeyEventsCompatible(prev, ev)) {
+        // 在批内仅对兼容事件（如同机多 SSH 别名重复观测）做去重合并；
+        // 对不兼容的跨环境冲突事件保留原始逻辑 event_key，统一交由账本层按既有实体顺序无关归并。
+        const compatIdx = bucket.findIndex((prev) => areSameKeyEventsCompatible(prev, ev));
+        if (compatIdx >= 0) {
+          const prev = bucket[compatIdx]!;
           const prevObs = prev.source_observed_at ?? 0;
           const nextObs = ev.source_observed_at ?? 0;
           if (nextObs >= prevObs) {
-            eventsByKey.set(ev.event_key, ev);
+            bucket[compatIdx] = ev;
           }
         } else {
-          const scopedKey = buildConflictScopedEventKey(ev.event_key, ev.environment_id || ev.account_id || 'ssh-conflict');
-          eventsByKey.set(scopedKey, { ...ev, event_key: scopedKey });
+          bucket.push(ev);
         }
       }
       for (const receipt of res.receipts) {
@@ -1807,7 +1809,10 @@ export class RemoteUsageSyncCoordinator {
       }
     }
 
-    const allEvents = [...eventsByKey.values()];
+    const allEvents: RemoteGenerationEvent[] = [];
+    for (const bucket of eventBucketsByKey.values()) {
+      for (const ev of bucket) allEvents.push(ev);
+    }
     const allReceipts = [...receiptsByEnvSource.values()];
 
     if (this.ledger && (allEvents.length > 0 || allReceipts.length > 0)) {

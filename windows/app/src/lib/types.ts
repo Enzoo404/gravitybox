@@ -163,6 +163,8 @@ export interface EnvironmentNode {
 export interface UiConfig {
   schema: number;
   lastPage: number;
+  lastPageKey?: PageKey | null;
+  navigationVersion?: number;
   quotaRefreshMinutes: number;
   hudEnabled: boolean;
   translationEnabled?: boolean;

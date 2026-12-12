@@ -11442,6 +11442,33 @@ import Cocoa
                 check(abs(velTile.frame.width - quotaTile.frame.width) <= 1.5, "Paired Bento cards (Row 4) must share equal width with zero full-width orphan")
             }
 
+            // Verify cold-launch bootstrap cache renders immediately (non-skeleton) and offline->online recovery fetches live data
+            do {
+                let prevReachable = assistant.reachable
+                assistant.reachable = false
+                let cachedColdPage = InsightsPage(app: assistant)
+                let cachedTiles = collectTileCards(cachedColdPage.view)
+                check(cachedTiles.count == 8 && cachedTiles.allSatisfy { !$0.isSkeleton }, "Cold-launch InsightsPage with bootstrap cache must render non-skeleton cards immediately even before backend is reachable")
+                let cachedTexts = allTextValues(cachedColdPage.view)
+                check(cachedTexts.contains("$42.6") && cachedTexts.contains("82.4%"), "Cold-launch InsightsPage with bootstrap cache must populate cached KPI values immediately")
+                check(cachedColdPage.needsInitialLiveFetch, "Bootstrapped InsightsPage must still mark needsInitialLiveFetch until live fetch completes")
+
+                let savedCache = assistant.cachedInsightsBootstrapReports
+                assistant.cachedInsightsBootstrapReports.removeAll()
+                let uncachedOfflinePage = InsightsPage(app: assistant)
+                let offlineTiles = collectTileCards(uncachedOfflinePage.view)
+                check(offlineTiles.count == 8 && offlineTiles.allSatisfy { $0.isSkeleton }, "Uncached InsightsPage while offline must stay in clean skeleton state instead of blank dash cards")
+                assistant.reachable = true
+                uncachedOfflinePage.update()
+                waitUntil(step: 0.01, description: "Offline InsightsPage auto-fetch after reachable becomes true") {
+                    !uncachedOfflinePage.loading && collectTileCards(uncachedOfflinePage.view).allSatisfy { !$0.isSkeleton }
+                }
+                let recoveredTexts = allTextValues(uncachedOfflinePage.view)
+                check(recoveredTexts.contains("$42.6") && recoveredTexts.contains("82.4%"), "InsightsPage must auto-load live content once backend becomes reachable")
+                assistant.cachedInsightsBootstrapReports = savedCache
+                assistant.reachable = prevReachable
+            }
+
             // Verify language switch preserves Insights filter state
             insPage.selectedRangeIndex = 2
             assistant.applyLocalizedChrome(); pump()
@@ -11484,6 +11511,76 @@ import Cocoa
                 waitForSheetDetach(on: window, description: "InsightDetailSheetController to detach")
             } else {
                 check(false, "InsightsPage.openCardDetail(compute_value) must present sheet")
+            }
+
+            // A4 regression: InsightDetailSheet opened from bootstrap cache (snapshotId == nil) must never send unbound export,
+            // must trigger refresh, and must update its card + snapshotId in place via syncFromCommittedReport.
+            do {
+                let sampleCard: [String: Any] = [
+                    "id": "compute_value",
+                    "title": "算力账单",
+                    "headline": "$0.44",
+                    "metrics": [
+                        ["label": "缓存前花费", "value": "$0.44"],
+                        ["label": "缓存降本幅度", "value": "0%"],
+                        ["label": "最重度周期", "value": "12-12"]
+                    ],
+                    "insights": [["title": "旧预览", "detail": "旧预览明细 $0.44"]],
+                    "data": [
+                        "actual_usd": 0.44,
+                        "gross_usd": 0.44,
+                        "saved_usd": 0.0,
+                        "series": []
+                    ]
+                ]
+                let updatedCard: [String: Any] = [
+                    "id": "compute_value",
+                    "title": "算力账单",
+                    "headline": "$0.88",
+                    "metrics": [
+                        ["label": "缓存前花费", "value": "$0.88"],
+                        ["label": "缓存降本幅度", "value": "0%"],
+                        ["label": "最重度周期", "value": "12-12"]
+                    ],
+                    "insights": [["title": "新预览", "detail": "已同步新预览明细 $0.88"]],
+                    "data": [
+                        "actual_usd": 0.88,
+                        "gross_usd": 0.88,
+                        "saved_usd": 0.0,
+                        "series": []
+                    ]
+                ]
+                let cachedSheet = InsightDetailSheetController(
+                    app: assistant,
+                    cardId: "compute_value",
+                    card: sampleCard,
+                    range: "30d",
+                    accountId: "all",
+                    environmentId: "all",
+                    scopeLabel: "30D",
+                    snapshotId: nil
+                )
+                func findBtnById(_ v: NSView, id: String) -> NSButton? {
+                    if let b = v as? NSButton, b.identifier?.rawValue == id { return b }
+                    for sub in v.subviews {
+                        if let hit = findBtnById(sub, id: id) { return hit }
+                    }
+                    return nil
+                }
+                var refreshRequested = 0
+                cachedSheet.onRequireSnapshotRefresh = { refreshRequested += 1 }
+                let copyBtn = findBtnById(cachedSheet.sheet.contentView!, id: "insight-detail-copy-btn")
+                let exportBtn = findBtnById(cachedSheet.sheet.contentView!, id: "insight-detail-export-btn")
+                check(copyBtn != nil && exportBtn != nil, "A4 test: InsightDetailSheet must expose copy & export buttons")
+                copyBtn?.performClick(nil); pump()
+                check(refreshRequested == 1, "A4 test: Clicking export/copy with nil snapshotId must request snapshot refresh instead of unbound export")
+                check(copyBtn?.isEnabled == false && exportBtn?.isEnabled == false, "A4 test: Actions must stay disabled while awaiting snapshot refresh")
+                cachedSheet.syncFromCommittedReport(card: updatedCard, snapshotId: "ins_bound_new_1")
+                pump()
+                check(cachedSheet.snapshotId == "ins_bound_new_1", "A4 test: syncFromCommittedReport must bind new snapshotId")
+                check(copyBtn?.isEnabled == true && exportBtn?.isEnabled == true, "A4 test: Actions must re-enable after synced snapshot arrives")
+                let syncedTexts = allTextValues(cachedSheet.sheet.contentView!)
+                check(syncedTexts.contains("$0.88"), "A4 test: Open InsightDetailSheet must refresh visible KPI to match synced snapshot ($0.88)")
             }
 
             // Capture redesigned detail sheets across diverse chart grammars + sub-tabs

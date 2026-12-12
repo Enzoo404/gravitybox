@@ -485,6 +485,10 @@ export function AnnualReportGallery({
       let page = canReuse ? activePreviewPage : null;
       if (!page) {
         const committedSnapshotId = reportReadyKey === scopeSignature ? report?.snapshot_id : undefined;
+        if (!committedSnapshotId) {
+          showFloatingToast(t('insights.ui.export.snapshot_expired_refreshing'), true, 4200);
+          return;
+        }
         const reply = await backendRequest<PosterSvgReply>({
           command: 'insights_poster_svg',
           kind: 'annual_slide',
@@ -497,7 +501,7 @@ export function AnnualReportGallery({
           aspect: '9:16',
           slideId: currentSlide?.id ?? 'cover',
           nickname: appliedNickname.trim() || undefined,
-          ...(committedSnapshotId ? { snapshotId: committedSnapshotId } : {}),
+          snapshotId: committedSnapshotId,
         });
         if (!reply?.ok || !reply.svg) {
           if (isSnapshotExpiredFailure(null, reply)) {
@@ -728,6 +732,11 @@ export function AnnualReportGallery({
 
   const handleExport = async (kind: Exclude<ExportKind, 'copy'>) => {
     if (exporting || !hasData || slides.length === 0) return;
+    const committedSnapshotId = reportReadyKey === scopeSignature ? report?.snapshot_id : undefined;
+    if (!committedSnapshotId) {
+      showFloatingToast(t('insights.ui.export.snapshot_expired_refreshing'), true, 4200);
+      return;
+    }
     if (looksLikeEmail(appliedNickname)) {
       showFloatingToast(t('insights.ui.export.nickname_email_rejected'), true, 3200);
       return;
@@ -751,7 +760,7 @@ export function AnnualReportGallery({
           aspect: '9:16',
           ...(kind === 'pdf' ? { forPdf: true } : {}),
           nickname: safeNickname,
-          ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
+          snapshotId: committedSnapshotId,
         });
         if (!reply?.ok) {
           if (isSnapshotExpiredFailure(null, reply)) {
@@ -817,7 +826,7 @@ export function AnnualReportGallery({
         hideEquivalentCost,
         aspect: '9:16',
         nickname: safeNickname,
-        ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
+        snapshotId: committedSnapshotId,
       };
       if (kind === 'slide') {
         payload.slideId = currentSlide?.id ?? 'cover';

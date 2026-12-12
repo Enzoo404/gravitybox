@@ -3245,6 +3245,10 @@ export class InsightsAccumulator {
     return translate(this.locale, key, params, { namespace: 'backend', fallback: fallback || key });
   }
 
+  private tApp(key: string, params?: Record<string, string | number>, fallback = ''): string {
+    return translate(this.locale, key, params, { namespace: 'app', fallback: fallback || key });
+  }
+
   private formatWindowKind(windowKind: QuotaCycleWindowKind): string {
     return this.t(`insights.quota_value.window.${windowKind}`, undefined, windowKind);
   }
@@ -4715,10 +4719,10 @@ export class InsightsAccumulator {
     }
     if (costBreakdown.has_breakdown) {
       const parts = [
-        { label: this.t('insights.ui.micro.output_tokens'), usd: costBreakdown.output_usd },
-        { label: this.t('insights.ui.micro.uncached_input'), usd: costBreakdown.input_usd },
-        { label: this.t('insights.ui.micro.cache_write'), usd: costBreakdown.cache_write_usd },
-        { label: this.t('insights.ui.micro.cached_read'), usd: costBreakdown.cache_read_usd },
+        { label: this.tApp('insights.ui.micro.output_tokens'), usd: costBreakdown.output_usd },
+        { label: this.tApp('insights.ui.micro.uncached_input'), usd: costBreakdown.input_usd },
+        { label: this.tApp('insights.ui.micro.cache_write'), usd: costBreakdown.cache_write_usd },
+        { label: this.tApp('insights.ui.micro.cached_read'), usd: costBreakdown.cache_read_usd },
       ];
       const sumPartUsd = parts.reduce((s, x) => s + Math.max(0, x.usd), 0);
       const topPart = [...parts].sort((a, b) => b.usd - a.usd)[0];

@@ -1974,4 +1974,3 @@ export function renderInsightCardPosterSvg(
     suggestedFilename: `gravitybox-insight-${cardId}-${report.meta.range}.png`,
   };
 }
-

@@ -53,7 +53,9 @@ import { extractThinkingEffort, normalizeThinkingEffort } from './model-identity
 import { resolveDatabaseModelFullName, type LocalSourceReceipt, type SyncReceipt } from './usage-types.js';
 import {
     areSameKeyEventsCompatible,
+    buildConflictScopedEventKey,
     resolveConflictScopedEventKey,
+    selectCompatibleConflictCandidate,
 } from './remote-observation-store.js';
 import {
     validQuotaCycleSnapshotInput,
@@ -3684,12 +3686,59 @@ function runRequest(payload: {
                             isCrossEnvCollision &&
                             (hasRemoteExecKeyCollision || !isStaleSameSourceReplay)
                         ) {
-                            const scopedKey = resolveConflictScopedEventKey(event.event_key!, event);
-                            if (event.legacy_event_key === event.event_key) {
+                            const baseKey = event.event_key!;
+                            const conflictCandidates: Array<{
+                                event_key: string;
+                                event: LedgerEvent;
+                                observed_at: number;
+                                row: { payload: string; observed_at: number };
+                            }> = [];
+                            const seenCandKeys = new Set<string>([baseKey]);
+                            const pushCand = (candKey: string, row: { payload: string; observed_at: number } | undefined) => {
+                                if (!candKey || seenCandKeys.has(candKey) || !row?.payload) return;
+                                if (selectExistingAlias.get(candKey)) return;
+                                seenCandKeys.add(candKey);
+                                try {
+                                    const parsedCand = JSON.parse(String(row.payload)) as LedgerEvent;
+                                    conflictCandidates.push({
+                                        event_key: candKey,
+                                        event: parsedCand,
+                                        observed_at: Number(row.observed_at ?? 0),
+                                        row,
+                                    });
+                                } catch {}
+                            };
+                            if (
+                                event.source_id &&
+                                typeof event.generation_index === 'number' &&
+                                Number.isSafeInteger(event.generation_index)
+                            ) {
+                                const slotRows = bySourceGen.all(event.source_id, event.generation_index, baseKey) as Array<{
+                                    event_key: string;
+                                    payload: string;
+                                    observed_at: number;
+                                }>;
+                                for (const slotRow of slotRows) {
+                                    pushCand(slotRow.event_key, { payload: slotRow.payload, observed_at: slotRow.observed_at });
+                                }
+                            }
+                            const stableScopedKey = resolveConflictScopedEventKey(baseKey, event);
+                            pushCand(stableScopedKey, previous.get(stableScopedKey) as { payload: string; observed_at: number } | undefined);
+                            if (event.environment_id) {
+                                const legacyEnvScopedKey = buildConflictScopedEventKey(baseKey, event.environment_id);
+                                pushCand(legacyEnvScopedKey, previous.get(legacyEnvScopedKey) as { payload: string; observed_at: number } | undefined);
+                            }
+                            const matchedConflict = selectCompatibleConflictCandidate(baseKey, event, conflictCandidates);
+                            if (event.legacy_event_key === baseKey) {
                                 delete event.legacy_event_key;
                             }
-                            event.event_key = scopedKey;
-                            sameKeyStored = previous.get(scopedKey) as { payload: string; observed_at: number } | undefined;
+                            if (matchedConflict) {
+                                event.event_key = matchedConflict.event_key;
+                                sameKeyStored = matchedConflict.row;
+                            } else {
+                                event.event_key = stableScopedKey;
+                                sameKeyStored = previous.get(stableScopedKey) as { payload: string; observed_at: number } | undefined;
+                            }
                         }
                     } catch {}
                 }

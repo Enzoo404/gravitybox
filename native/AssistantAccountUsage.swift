@@ -40,7 +40,59 @@ extension Assistant {
                 bootstrappedUsagePeriods.insert(p)
             }
         }
+        if let insightsByKey = raw["insightsByKey"] as? [String: [String: Any]] {
+            for (k, report) in insightsByKey where report["cards"] is [String: Any] {
+                cachedInsightsBootstrapReports[k] = report
+            }
+        }
         #endif
+    }
+
+    func insightsBootstrapCacheKey(
+        range: String,
+        accountId: String,
+        environmentId: String,
+        locale: String = L10n.shared.currentLocale
+    ) -> String {
+        "\(range)|acc=\(accountId)|env=\(environmentId)|loc=\(locale)"
+    }
+
+    func cachedInsightsBootstrapReport(
+        range: String,
+        accountId: String,
+        environmentId: String,
+        locale: String = L10n.shared.currentLocale
+    ) -> [String: Any]? {
+        let key = insightsBootstrapCacheKey(range: range, accountId: accountId, environmentId: environmentId, locale: locale)
+        return cachedInsightsBootstrapReports[key]
+    }
+
+    func cacheInsightsBootstrapReport(
+        _ report: [String: Any],
+        range: String,
+        accountId: String,
+        environmentId: String,
+        locale: String = L10n.shared.currentLocale
+    ) {
+        let key = insightsBootstrapCacheKey(range: range, accountId: accountId, environmentId: environmentId, locale: locale)
+        cachedInsightsBootstrapReports[key] = report
+        if cachedInsightsBootstrapReports.count > 8 {
+            let preferredSuffix = "|acc=all|env=all|loc=\(locale)"
+            let removable = cachedInsightsBootstrapReports.keys
+                .filter { $0 != key }
+                .sorted { lhs, rhs in
+                    let lKeep = lhs.hasSuffix(preferredSuffix)
+                    let rKeep = rhs.hasSuffix(preferredSuffix)
+                    if lKeep != rKeep { return !lKeep }
+                    return lhs < rhs
+                }
+            for k in removable.prefix(cachedInsightsBootstrapReports.count - 8) {
+                cachedInsightsBootstrapReports.removeValue(forKey: k)
+            }
+        }
+        if accountId == "all" && environmentId == "all" && ["30d", "90d", "365d", "all"].contains(range) {
+            scheduleUIBootstrapSave()
+        }
     }
 
     func scheduleUIBootstrapSave() {
@@ -49,6 +101,8 @@ extension Assistant {
         let dashSnap = cachedDashboardBootstrapSummary
         let accSnap = cachedAccountsBootstrapPayload
         let usageSnap = cachedUsageReportsByPeriod
+        let insightsSnap = cachedInsightsBootstrapReports
+        let activeLocaleSuffix = "|acc=all|env=all|loc=\(L10n.shared.currentLocale)"
         let targetURL = state.appendingPathComponent("ui-bootstrap-cache-v1.json")
         let work = DispatchWorkItem { [weak self] in
             guard self != nil else { return }
@@ -65,6 +119,13 @@ extension Assistant {
             }
             if !validUsage.isEmpty {
                 doc["usageByPeriod"] = validUsage
+            }
+            var validInsights: [String: Any] = [:]
+            for (k, v) in insightsSnap where k.hasSuffix(activeLocaleSuffix) && JSONSerialization.isValidJSONObject(v) {
+                validInsights[k] = v
+            }
+            if !validInsights.isEmpty {
+                doc["insightsByKey"] = validInsights
             }
             guard JSONSerialization.isValidJSONObject(doc),
                   let bytes = try? JSONSerialization.data(withJSONObject: doc) else { return }
@@ -407,10 +468,14 @@ extension Assistant {
         usageRemoteSyncRevisionByPeriod.removeAll()
         usageFetchErrorsByPeriod.removeAll()
         bootstrappedUsagePeriods.removeAll()
+        cachedInsightsBootstrapReports.removeAll()
+        scheduleUIBootstrapSave()
         overview?.metricsKey = ""
         usagePage?.metricsKey = ""
         if contentVisible && currentPage == 2 {
             usagePage?.fetch()
+        } else if contentVisible && currentPage == 3 {
+            insightsPage?.fetch(force: true)
         }
         if menuTracking || isMenuPanelShown {
             let periodKey = menuPanelController.map { MenuPanelController.periods[$0.selectedPeriod] } ?? "today"

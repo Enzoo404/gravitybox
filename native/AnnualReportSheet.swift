@@ -1701,6 +1701,14 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
 
     @objc private func exportAllSlidesPngBatch() {
         guard hasData, !exporting else { return }
+        guard let boundSnapId = reportSnapshotId, !boundSnapId.isEmpty else {
+            finishExport(error: L10n.t(
+                "insights.ui.export.snapshot_expired_refreshing",
+                fallback: "当前预览快照已失效，已自动刷新最新数据，请确认后再次导出"
+            ))
+            fetchAnnualReport(preserveSlideIndex: true)
+            return
+        }
         guard let validNickname = validNicknameForExport() else {
             nicknameWarningLabel.isHidden = false
             finishExport(error: L10n.t("insights.ui.export.nickname_email_rejected", fallback: "海报昵称不支持填写邮箱格式，请使用自定义代号"))
@@ -1717,10 +1725,18 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                 self.finishExport(error: err.localizedDescription)
             case .success(let folderUrl):
                 guard let folderUrl else { return }
+                guard let activeSnapId = self.reportSnapshotId, !activeSnapId.isEmpty else {
+                    self.finishExport(error: L10n.t(
+                        "insights.ui.export.snapshot_expired_refreshing",
+                        fallback: "当前预览快照已失效，已自动刷新最新数据，请确认后再次导出"
+                    ))
+                    self.fetchAnnualReport(preserveSlideIndex: true)
+                    return
+                }
                 self.exporting = true
                 self.shareButton.isEnabled = false
                 self.showToast(L10n.t("insights.ui.export.generating", fallback: "正在生成高清矢量海报…"), duration: 30.0)
-                var payload: [String: Any] = [
+                let payload: [String: Any] = [
                     "command": "insights_poster_svg",
                     "kind": "annual_pdf_pages",
                     "year": self.yearPayloadValue(),
@@ -1730,11 +1746,9 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                     "locale": self.activePosterLocale(),
                     "hideEquivalentCost": self.isHideEquivalentCostEnabled(),
                     "aspect": "9:16",
-                    "nickname": validNickname
+                    "nickname": validNickname,
+                    "snapshotId": activeSnapId
                 ]
-                if let snapId = self.reportSnapshotId, !snapId.isEmpty {
-                    payload["snapshotId"] = snapId
-                }
                 self.app.bridge.send(payload) { [weak self] result in
                     DispatchQueue.main.async {
                         guard let self else { return }
@@ -1807,6 +1821,14 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         slideId: String? = nil
     ) {
         guard hasData, !exporting else { return }
+        guard let activeSnapId = reportSnapshotId, !activeSnapId.isEmpty else {
+            finishExport(error: L10n.t(
+                "insights.ui.export.snapshot_expired_refreshing",
+                fallback: "当前预览快照已失效，已自动刷新最新数据，请确认后再次导出"
+            ))
+            fetchAnnualReport(preserveSlideIndex: true)
+            return
+        }
         guard let validNickname = validNicknameForExport() else {
             nicknameWarningLabel.isHidden = false
             finishExport(error: L10n.t("insights.ui.export.nickname_email_rejected", fallback: "海报昵称不支持填写邮箱格式，请使用自定义代号"))
@@ -1827,13 +1849,11 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             "locale": activePosterLocale(),
             "hideEquivalentCost": isHideEquivalentCostEnabled(),
             "aspect": "9:16",
-            "nickname": validNickname
+            "nickname": validNickname,
+            "snapshotId": activeSnapId
         ]
         if isPdf {
             payload["forPdf"] = true
-        }
-        if let snapId = reportSnapshotId, !snapId.isEmpty {
-            payload["snapshotId"] = snapId
         }
         if let slideId { payload["slideId"] = slideId }
 

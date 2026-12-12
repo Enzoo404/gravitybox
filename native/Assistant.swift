@@ -191,6 +191,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     var updateSheetController: UpdateSheetController?
     var cachedDashboardBootstrapSummary: [String: Any]?
     var cachedAccountsBootstrapPayload: [String: Any]?
+    var cachedInsightsBootstrapReports: [String: [String: Any]] = [:]
     var bootstrappedAccounts = false
     var bootstrappedUsagePeriods = Set<String>()
     var lastMaintenanceScanPayload: [String: Any]?

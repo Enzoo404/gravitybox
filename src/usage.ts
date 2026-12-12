@@ -14,7 +14,12 @@ import {
 } from './platform/index.js';
 import { collectConflictingEmailsFromEvents, formatLocalDate, isCompatibleLegacyEventMatch, isUnpricedZeroSentinel, matchesUsageAccountFilter, type LedgerSnapshot } from './usage-aggregate.js';
 import { UsageLedger, type LedgerEvent } from './usage-ledger.js';
-import { areSameKeyEventsCompatible, resolveConflictScopedEventKey } from './remote-observation-store.js';
+import {
+  areSameKeyEventsCompatible,
+  buildConflictScopedEventKey,
+  resolveConflictScopedEventKey,
+  selectCompatibleConflictCandidate,
+} from './remote-observation-store.js';
 import { extractThinkingEffort, normalizeThinkingEffort } from './model-identity.js';
 import { formatCustomRangeCacheKey } from './usage-speed.js';
 import {
@@ -275,6 +280,7 @@ export class UsageStatsManager {
   private readonly memoryCursorKey = randomBytes(32);
   private knownAccounts: Array<{ id: string; email: string; name?: string | null }> = [];
   private lastReportScanDegraded = false;
+  private reportScanDegradedEpoch = 0;
   private lastQuotaSnapshotError: string | null = null;
   private remoteSyncRevision = 0;
   private onlineRemoteEnvironments: KnownEnvironmentContext[] = [];
@@ -1543,6 +1549,46 @@ export class UsageStatsManager {
     return true;
   }
 
+  private resolveInMemoryConflictTarget(
+    baseKey: string,
+    incoming: LedgerEvent,
+  ): { targetKey: string; prev: LedgerEvent | undefined } {
+    const candidates: Array<{ event_key: string; event: LedgerEvent; observed_at: number }> = [];
+    const seen = new Set<string>([baseKey]);
+    const pushCand = (candKey: string, candEv: LedgerEvent | undefined) => {
+      if (!candKey || seen.has(candKey) || !candEv) return;
+      seen.add(candKey);
+      candidates.push({
+        event_key: candKey,
+        event: candEv,
+        observed_at: candEv.source_observed_at ?? 0,
+      });
+    };
+    if (
+      incoming.source_id &&
+      typeof incoming.generation_index === 'number' &&
+      Number.isSafeInteger(incoming.generation_index)
+    ) {
+      for (const [candKey, candEv] of this.usageLedgerEvents.entries()) {
+        if (candKey === baseKey) continue;
+        if (candEv.source_id === incoming.source_id && candEv.generation_index === incoming.generation_index) {
+          pushCand(candKey, candEv);
+        }
+      }
+    }
+    const stableScopedKey = resolveConflictScopedEventKey(baseKey, incoming);
+    pushCand(stableScopedKey, this.usageLedgerEvents.get(stableScopedKey));
+    if (incoming.environment_id) {
+      const legacyEnvScopedKey = buildConflictScopedEventKey(baseKey, incoming.environment_id);
+      pushCand(legacyEnvScopedKey, this.usageLedgerEvents.get(legacyEnvScopedKey));
+    }
+    const matched = selectCompatibleConflictCandidate(baseKey, incoming, candidates);
+    if (matched) {
+      return { targetKey: matched.event_key, prev: matched.event };
+    }
+    return { targetKey: stableScopedKey, prev: this.usageLedgerEvents.get(stableScopedKey) };
+  }
+
   private mergeLedgerEventRecord(previous: LedgerEvent | undefined, incoming: LedgerEvent): LedgerEvent {
     const usedIncomingTs = incoming.timestamp_seconds > 0;
     const resolvedTs = usedIncomingTs ? incoming.timestamp_seconds : (previous?.timestamp_seconds || 0);
@@ -1822,20 +1868,21 @@ export class UsageStatsManager {
               (ev.source_observed_at ?? 0) < (prev.source_observed_at ?? 0)
             );
             if (hasRemoteExecKeyCollision || !isStaleSameSourceReplay) {
-              targetKey = resolveConflictScopedEventKey(key, ev);
-              prev = this.usageLedgerEvents.get(targetKey);
+              const resolvedConflict = this.resolveInMemoryConflictTarget(key, ev);
+              targetKey = resolvedConflict.targetKey;
+              prev = resolvedConflict.prev;
             }
           }
           // P0-01/P0-02 forward arrival in memory map: collapse matching empty-execution record into new execution key
           if (ev.execution && ev.source_id && typeof ev.generation_index === 'number') {
             for (const emptyKey of UsageStatsManager.computeEmptyExecutionCandidateKeys(ev.source_id, ev.generation_index, ev.environment_id)) {
-              if (emptyKey === key) continue;
+              if (emptyKey === targetKey) continue;
               const emptyPrev = this.usageLedgerEvents.get(emptyKey);
               if (emptyPrev && UsageStatsManager.isCompatibleExecutionUpgrade(ev, emptyPrev)) {
                 this.deleteLedgerEventFromMap(emptyKey);
                 this.pendingLedgerEvents.delete(emptyKey);
-                if (this.rateLocks[emptyKey] && !this.rateLocks[key]) {
-                  this.rateLocks[key] = this.rateLocks[emptyKey]!;
+                if (this.rateLocks[emptyKey] && !this.rateLocks[targetKey]) {
+                  this.rateLocks[targetKey] = this.rateLocks[emptyKey]!;
                 }
                 if (!prev) prev = emptyPrev;
               }
@@ -2022,22 +2069,23 @@ export class UsageStatsManager {
         (event.source_observed_at ?? 0) < (sameKeyPrev.source_observed_at ?? 0)
       );
       if (hasRemoteExecKeyCollision || !isStaleSameSourceReplay) {
-        targetKey = resolveConflictScopedEventKey(key, event);
-        previous = this.usageLedgerEvents.get(targetKey);
+        const resolvedConflict = this.resolveInMemoryConflictTarget(key, event);
+        targetKey = resolvedConflict.targetKey;
+        previous = resolvedConflict.prev;
       }
     }
     if (event.execution && event.source_id && typeof event.generation_index === 'number') {
       for (const emptyKey of UsageStatsManager.computeEmptyExecutionCandidateKeys(event.source_id, event.generation_index, event.environment_id)) {
-        if (emptyKey === key || migratedFromKeys.includes(emptyKey)) continue;
+        if (emptyKey === targetKey || migratedFromKeys.includes(emptyKey)) continue;
         const emptyPrev = this.usageLedgerEvents.get(emptyKey);
         if (emptyPrev && UsageStatsManager.isCompatibleExecutionUpgrade(event, emptyPrev)) {
           migratedFromKeys.push(emptyKey);
           this.deleteLedgerEventFromMap(emptyKey);
           this.pendingLedgerEvents.delete(emptyKey);
-          if (this.rateLocks[emptyKey] && !this.rateLocks[key]) {
-            this.rateLocks[key] = this.rateLocks[emptyKey]!;
-            this.pendingRemovedLockKeys.delete(key);
-            this.dirtyRateLockKeys.add(key);
+          if (this.rateLocks[emptyKey] && !this.rateLocks[targetKey]) {
+            this.rateLocks[targetKey] = this.rateLocks[emptyKey]!;
+            this.pendingRemovedLockKeys.delete(targetKey);
+            this.dirtyRateLockKeys.add(targetKey);
             this.rateLocksDirty = true;
           }
           if (!previous) previous = emptyPrev;
@@ -3595,7 +3643,13 @@ export class UsageStatsManager {
       ? `${cacheKey}|rev:${this.remoteSyncRevision}|envs:${this.onlineRemoteEnvSig}|accs:${knownAccountsSig}|${calKey}|pw:${pricingWindowSig}|${this.lastDiscoveredDatabaseCount}|${dbPaths.map(p => { const c = this.fileCache.get(p); return c ? `${p}:${c.mtimeMs}:${c.size}:${c.walMtimeMs}:${c.walSize}:${c.hasError ? 1 : 0}:${c.skippedLargeRecords}:${c.projectionVersion ?? 0}` : p; }).join(';')}|arch:${archivedStampParts.join(';')}|${JSON.stringify(rawPricing)}|${this.pricingWarnings.join(',')}`
       : '';
     const cachedByAccEntry = this.cachedSummariesByAccount.get(cacheKey);
-    if (aggKey && aggKey === this.lastAggregationKeysByAccount.get(cacheKey) && cachedByAccEntry?.data && this.periodKey === calKey) {
+    if (
+      aggKey &&
+      aggKey === this.lastAggregationKeysByAccount.get(cacheKey) &&
+      cachedByAccEntry?.data &&
+      !this.isSummaryLiveScanDegraded(cachedByAccEntry.data) &&
+      this.periodKey === calKey
+    ) {
       const reusedWarnings = [...this.pricingWarnings, ...this.storageWarnings];
       const reused: TokenUsageSummary = {
         ...cachedByAccEntry.data,
@@ -3840,8 +3894,10 @@ export class UsageStatsManager {
         };
       }
     }
-    if (aggKey && !incompleteLargeFallback) {
+    if (aggKey && !incompleteLargeFallback && !this.isSummaryLiveScanDegraded(summary)) {
       this.lastAggregationKeysByAccount.set(cacheKey, aggKey);
+    } else {
+      this.lastAggregationKeysByAccount.delete(cacheKey);
     }
     this.setSummaryCacheEntry(cacheKey, summary, Date.now() + ((failedDatabasesCount > 0 || incompleteLargeFallback) ? 2000 : 30000), customRange);
     if (!this.snapshots.has(summary.snapshot_id!)) {
@@ -4044,7 +4100,16 @@ export class UsageStatsManager {
     const catalogEpoch = getModelMappingEpoch();
     const inst = this.loadedLedgerInstanceId || '';
     const includeQuota = options?.includeQuotaRevision !== false;
-    return `${todayDate}|tz:${tzOffset}|tzName:${tzName}|inst:${inst}|seq:${this.loadedLedgerMaxSeq}|rr:${this.loadedLedgerRateRevision}${includeQuota ? `|qr:${this.quotaSnapshotRevision}` : ''}|ep:${catalogEpoch}|pr:${pricingRev}`;
+    return `${todayDate}|tz:${tzOffset}|tzName:${tzName}|inst:${inst}|seq:${this.loadedLedgerMaxSeq}|rr:${this.loadedLedgerRateRevision}${includeQuota ? `|qr:${this.quotaSnapshotRevision}` : ''}|deg:${this.reportScanDegradedEpoch}|ep:${catalogEpoch}|pr:${pricingRev}`;
+  }
+
+  private invalidateReportCachesForScanDegradation(clearSummaryCache = false): void {
+    this.reportScanDegradedEpoch++;
+    this.insightsReportCache.clear();
+    this.annualReportCache.clear();
+    if (clearSummaryCache) {
+      this.cachedSummariesByAccount.clear();
+    }
   }
 
   private registerInsightsSnapshot(
@@ -4186,6 +4251,34 @@ export class UsageStatsManager {
     return entry.report;
   }
 
+  private isSummaryLiveScanDegraded(summary: TokenUsageSummary): boolean {
+    if (summary.availability === 'unavailable' || summary.availability === 'cached') {
+      return true;
+    }
+    if ((summary.failed_databases_count ?? 0) > 0 || (summary.skipped_large_records ?? 0) > 0) {
+      return true;
+    }
+    if (
+      summary.databases_discovered !== undefined &&
+      summary.databases_scanned !== undefined &&
+      summary.databases_discovered > summary.databases_scanned
+    ) {
+      return true;
+    }
+    if (this.ledgerUnavailable || this.ledgerCorrupt || this.archivedUnavailable) {
+      return true;
+    }
+    const warningCodes = summary.pricing_warning_codes ?? [];
+    if (warningCodes.some((code) => code === 'ledger_save_failed' || code === 'ledger_unreadable' || code === 'archive_unreadable')) {
+      return true;
+    }
+    const hasErrorFlag = summary.has_error === true || summary.hasError === true;
+    if (hasErrorFlag && (summary.unknown_time_records ?? 0) === 0) {
+      return true;
+    }
+    return false;
+  }
+
   async getInsightsSummary(
     options: InsightsQueryOptions & { force?: boolean; signal?: AbortSignal } = {},
   ): Promise<InsightsReport & {
@@ -4246,12 +4339,7 @@ export class UsageStatsManager {
       if (freshSummary && freshSummary.expiresAt > Date.now()) {
         availableAccounts = freshSummary.data.available_accounts;
         availableEnvironments = freshSummary.data.available_environments;
-        if (
-          freshSummary.data.availability !== 'complete' ||
-          freshSummary.data.has_error === true ||
-          freshSummary.data.hasError === true ||
-          (freshSummary.data.failed_databases_count ?? 0) > 0
-        ) {
+        if (this.isSummaryLiveScanDegraded(freshSummary.data)) {
           liveScanDegraded = true;
         }
       } else {
@@ -4259,21 +4347,21 @@ export class UsageStatsManager {
           const summary = await this.getUsageSummary(options.force === true, undefined, undefined, undefined, effectiveSignal);
           availableAccounts = summary.available_accounts;
           availableEnvironments = summary.available_environments;
-          if (
-            summary.availability !== 'complete' ||
-            summary.has_error === true ||
-            summary.hasError === true ||
-            (summary.failed_databases_count ?? 0) > 0
-          ) {
+          if (this.isSummaryLiveScanDegraded(summary)) {
             liveScanDegraded = true;
+            this.invalidateReportCachesForScanDegradation(false);
           }
         } catch (err) {
           if ((err as Error)?.name === 'AbortError' || effectiveSignal?.aborted) throw err;
-          // 即使本机实时扫描暂不可用，仍允许基于已持久化 SQLite 账本只读出洞察报告；但不写入成功缓存
+          // 即使本机实时扫描暂不可用，仍允许基于已持久化 SQLite 账本只读出洞察报告；但不写入成功缓存并立即失效旧成功缓存
           liveScanDegraded = true;
+          this.invalidateReportCachesForScanDegradation(true);
         }
       }
       if (effectiveSignal?.aborted) throw UsageStatsManager.createAbortError();
+      if (liveScanDegraded && (this.insightsReportCache.size > 0 || this.annualReportCache.size > 0)) {
+        this.invalidateReportCachesForScanDegradation(false);
+      }
       this.lastReportScanDegraded = liveScanDegraded;
       await this.ledgerSaveQueue.catch(() => {});
       if (effectiveSignal?.aborted) throw UsageStatsManager.createAbortError();
@@ -4475,12 +4563,7 @@ export class UsageStatsManager {
       if (freshSummary && freshSummary.expiresAt > Date.now()) {
         availableAccounts = freshSummary.data.available_accounts;
         availableEnvironments = freshSummary.data.available_environments;
-        if (
-          freshSummary.data.availability !== 'complete' ||
-          freshSummary.data.has_error === true ||
-          freshSummary.data.hasError === true ||
-          (freshSummary.data.failed_databases_count ?? 0) > 0
-        ) {
+        if (this.isSummaryLiveScanDegraded(freshSummary.data)) {
           liveScanDegraded = true;
         }
       } else {
@@ -4488,21 +4571,21 @@ export class UsageStatsManager {
           const summary = await this.getUsageSummary(options.force === true, undefined, undefined, undefined, effectiveSignal);
           availableAccounts = summary.available_accounts;
           availableEnvironments = summary.available_environments;
-          if (
-            summary.availability !== 'complete' ||
-            summary.has_error === true ||
-            summary.hasError === true ||
-            (summary.failed_databases_count ?? 0) > 0
-          ) {
+          if (this.isSummaryLiveScanDegraded(summary)) {
             liveScanDegraded = true;
+            this.invalidateReportCachesForScanDegradation(false);
           }
         } catch (err) {
           if ((err as Error)?.name === 'AbortError' || effectiveSignal?.aborted) throw err;
-          // 降级只读历史 SQLite 账本；不写入成功缓存
+          // 降级只读历史 SQLite 账本；不写入成功缓存并立即失效旧成功缓存
           liveScanDegraded = true;
+          this.invalidateReportCachesForScanDegradation(true);
         }
       }
       if (effectiveSignal?.aborted) throw UsageStatsManager.createAbortError();
+      if (liveScanDegraded && (this.insightsReportCache.size > 0 || this.annualReportCache.size > 0)) {
+        this.invalidateReportCachesForScanDegradation(false);
+      }
       this.lastReportScanDegraded = liveScanDegraded;
       await this.ledgerSaveQueue.catch(() => {});
       if (effectiveSignal?.aborted) throw UsageStatsManager.createAbortError();

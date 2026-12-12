@@ -20,6 +20,12 @@ import {
   type ResolvedLocale,
 } from '../lib/i18n';
 import { UsageCacheCoordinator } from '../lib/usage-cache-state';
+import {
+  NAVIGATION_VERSION,
+  PAGE_INDEX_MAP,
+  pageKeyToIndex,
+  resolveMigratedNavigation,
+} from '../lib/navigation';
 import { pollBackendTaskUntilDone, type BackendTaskItem } from '../lib/task-polling';
 import {
   backendRequest,
@@ -112,6 +118,8 @@ export {
 const DEFAULT_CONFIG: UiConfig = {
   schema: 2,
   lastPage: 0,
+  lastPageKey: 'overview',
+  navigationVersion: NAVIGATION_VERSION,
   quotaRefreshMinutes: 0,
   hudEnabled: true,
   translationEnabled: true,
@@ -132,8 +140,6 @@ const DEFAULT_CONFIG: UiConfig = {
   antigravityProxyManualUrl: '',
   privacyMaskAccounts: false,
 };
-
-const PAGE_INDEX_MAP: PageKey[] = ['overview', 'accounts', 'usage', 'insights', 'settings', 'about'];
 
 function readInitialThemeMode(): ThemeMode {
   try {
@@ -464,9 +470,13 @@ export function AppProvider({
   const setActivePage = useCallback(
     (page: PageKey) => {
       setActivePageState(page);
-      const idx = PAGE_INDEX_MAP.indexOf(page);
-      if (idx >= 0 && windowRole === 'main') {
-        void updateConfig({ lastPage: idx });
+      const idx = pageKeyToIndex(page);
+      if (windowRole === 'main') {
+        void updateConfig({
+          lastPage: idx,
+          lastPageKey: page,
+          navigationVersion: NAVIGATION_VERSION,
+        });
       }
     },
     [updateConfig, windowRole],
@@ -1702,8 +1712,16 @@ export function AppProvider({
       setConfigLoaded(true);
       setAppInfo(info);
       const effectiveCfg = configRef.current;
-      if (windowRole === 'main' && effectiveCfg.lastPage >= 0 && effectiveCfg.lastPage < PAGE_INDEX_MAP.length) {
-        setActivePageState(PAGE_INDEX_MAP[effectiveCfg.lastPage]);
+      if (windowRole === 'main') {
+        const nav = resolveMigratedNavigation(effectiveCfg);
+        setActivePageState(nav.page);
+        if (nav.migrated) {
+          void updateConfig({
+            lastPage: nav.lastPage,
+            lastPageKey: nav.lastPageKey,
+            navigationVersion: nav.navigationVersion,
+          });
+        }
       }
       await refreshAllRef.current(false, { includeProxy: windowRole === 'main', includeAppInfo: false });
       if (mounted && windowRole === 'main') {

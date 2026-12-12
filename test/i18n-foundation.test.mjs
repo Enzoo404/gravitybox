@@ -411,3 +411,81 @@ test('P1-13 & P1-14 & P2-19: app/backend 命名空间禁绝占位符冲突重名
     await ctrl.stop();
   }
 });
+
+test('src/** 后端所有静态 i18n 调用必须命中对应命名空间，且洞察成本解剖与更新校验不泄漏原始 Key', async () => {
+  const enPack = JSON.parse(await readFile(join(i18nDir, 'en.json'), 'utf8'));
+  const zhPack = JSON.parse(await readFile(join(i18nDir, 'zh-Hans.json'), 'utf8'));
+  const srcRoot = join(root, 'src');
+  const tsFiles = [];
+  async function walk(dir) {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) await walk(full);
+      else if (entry.name.endsWith('.ts')) tsFiles.push(full);
+    }
+  }
+  await walk(srcRoot);
+
+  const backendCallRe = /(?:\bthis\.t|\bbt)\(\s*['"]([a-z0-9_.-]+)['"]/g;
+  const appCallRe = /(?:\bthis\.tApp|\bappText)\(\s*['"]([a-z0-9_.-]+)['"]/g;
+  const missing = [];
+  for (const file of tsFiles) {
+    const content = await readFile(file, 'utf8');
+    const rel = file.slice(root.length);
+    for (const m of content.matchAll(backendCallRe)) {
+      const key = m[1];
+      if (!(key in enPack.backend) || !(key in zhPack.backend)) {
+        missing.push(`${rel}: backend 缺失 key "${key}"`);
+      }
+    }
+    for (const m of content.matchAll(appCallRe)) {
+      const key = m[1];
+      if (!(key in enPack.app) || !(key in zhPack.app)) {
+        missing.push(`${rel}: app 缺失 key "${key}"`);
+      }
+    }
+  }
+  assert.deepEqual(missing, [], `存在命名空间错配或缺失的 i18n key:\n${missing.join('\n')}`);
+
+  const { computeInsightsReport } = await import('../dist/usage-insights.js');
+  const nowSec = Math.floor(Date.UTC(2026, 5, 15, 12, 0, 0) / 1000);
+  const sample = {
+    timestamp: nowSec - 60,
+    model: 'claude-sonnet-4-6',
+    input_tokens: 1_000_000,
+    output_tokens: 100_000,
+    cached_tokens: 500_000,
+    cache_write_tokens: 0,
+    total_tokens: 1_600_000,
+    usd: 4.65,
+    priced: true,
+    cache_saved_usd: 1.35,
+    input_usd: 3.0,
+    output_usd: 1.5,
+    cache_write_usd: 0,
+    cache_read_usd: 0.15,
+  };
+  const zhReport = computeInsightsReport([sample], [], { range: '30d', nowMs: nowSec * 1000, locale: 'zh-Hans' });
+  const enReport = computeInsightsReport([sample], [], { range: '30d', nowMs: nowSec * 1000, locale: 'en' });
+  const zhBreakdown = zhReport.cards.compute_value.sub_takeaways?.cost_breakdown ?? '';
+  const enBreakdown = enReport.cards.compute_value.sub_takeaways?.cost_breakdown ?? '';
+  assert.ok(zhBreakdown.includes('新增输入') && !zhBreakdown.includes('insights.ui.micro.'), `中文成本解剖异常: ${zhBreakdown}`);
+  assert.ok(enBreakdown.includes('Uncached Input') && !enBreakdown.includes('insights.ui.micro.'), `英文成本解剖异常: ${enBreakdown}`);
+
+  const { parseSha256SidecarText } = await import('../dist/release-update-downloader.js');
+  const prevLocale = getActiveLocale();
+  try {
+    setActiveLocale('zh-Hans');
+    assert.throws(
+      () => parseSha256SidecarText('invalid', 'GravityBox.exe'),
+      (err) => err instanceof Error && err.message.includes('SHA-256') && !err.message.includes('update.error.'),
+    );
+    setActiveLocale('en');
+    assert.throws(
+      () => parseSha256SidecarText('invalid', 'GravityBox.exe'),
+      (err) => err instanceof Error && err.message.includes('SHA-256') && !err.message.includes('update.error.'),
+    );
+  } finally {
+    setActiveLocale(prevLocale);
+  }
+});

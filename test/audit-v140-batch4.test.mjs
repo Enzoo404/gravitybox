@@ -610,6 +610,40 @@ test('B04-06: degraded live scan surfaces unavailable vs historical_only cleanly
     const annComplete = await mgr.getAnnualReport({ year: 2026, locale: 'en', force: true, nowMs: (ts + 120) * 1000 });
     assert.equal(insComplete.data_availability, 'complete');
     assert.equal(annComplete.data_availability, 'complete');
+
+    // 4. Live scan succeeds completely, availability is only 'partial' due to legacy historical receipts => still complete
+    mgr.getUsageSummary = async () => ({
+      availability: 'partial',
+      has_error: false,
+      hasError: false,
+      failed_databases_count: 0,
+      skipped_large_records: 0,
+      unknown_time_records: 0,
+      databases_scanned: 350,
+      databases_discovered: 350,
+      historical_amount_receipts: { unmatchedCount: 1956, unmatchedUsd: 26.12 },
+      pricing_warning_codes: ['receipts_unmatched'],
+      available_accounts: [],
+      available_environments: [],
+    });
+    const insLegacyPartial = await mgr.getInsightsSummary({ range: '30d', locale: 'en', force: true, nowMs: (ts + 180) * 1000 });
+    const annLegacyPartial = await mgr.getAnnualReport({ year: 2026, locale: 'en', force: true, nowMs: (ts + 180) * 1000 });
+    assert.equal(insLegacyPartial.data_availability, 'complete');
+    assert.equal(annLegacyPartial.data_availability, 'complete');
+
+    // 5. Real live scan degradation (failed DB / cached / ledger save failure) => still historical_only
+    for (const degradedSummary of [
+      { availability: 'partial', has_error: true, failed_databases_count: 1, databases_scanned: 9, databases_discovered: 10 },
+      { availability: 'partial', has_error: false, failed_databases_count: 0, skipped_large_records: 1, databases_scanned: 10, databases_discovered: 10 },
+      { availability: 'cached', has_error: true, failed_databases_count: 0 },
+      { availability: 'partial', has_error: false, failed_databases_count: 0, pricing_warning_codes: ['ledger_save_failed'] },
+    ]) {
+      mgr.getUsageSummary = async () => ({ ...degradedSummary, available_accounts: [], available_environments: [] });
+      const insDeg = await mgr.getInsightsSummary({ range: '30d', locale: 'en', force: true, nowMs: (ts + 240) * 1000 });
+      const annDeg = await mgr.getAnnualReport({ year: 2026, locale: 'en', force: true, nowMs: (ts + 240) * 1000 });
+      assert.equal(insDeg.data_availability, 'historical_only');
+      assert.equal(annDeg.data_availability, 'historical_only');
+    }
   });
 });
 

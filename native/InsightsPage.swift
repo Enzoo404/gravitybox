@@ -1519,8 +1519,13 @@ final class InsightsPage: NSObject {
     private var latestReport: [String: Any]?
     private var committedScope: CommittedInsightsScope?
     private var lastFetchedAt: Date = .distantPast
+    private var lastFailedAt: Date = .distantPast
+    private var wasReachableAtLastUpdate = false
     private(set) var loading = false
     private var fetchGeneration = 0
+    var needsInitialLiveFetch: Bool {
+        lastFetchedAt == .distantPast && !loading
+    }
     private var detailSheet: InsightDetailSheetController?
     private var annualSheet: AnnualReportSheetController?
     private var privacyObserver: NSObjectProtocol?
@@ -1661,7 +1666,23 @@ final class InsightsPage: NSObject {
 
         // 2-Column Paired Apple Bento Grid
         bentoContainer.detachesHiddenViews = true
-        rebuildBentoLayout(groups: defaultCardGroups())
+        let initialCachedReport = app.cachedInsightsBootstrapReport(
+            range: currentRangeKey,
+            accountId: selectedAccountId,
+            environmentId: selectedEnvironmentId
+        )
+        if let cached = initialCachedReport {
+            latestReport = cached
+            committedScope = CommittedInsightsScope(
+                range: currentRangeKey,
+                accountId: selectedAccountId,
+                environmentId: selectedEnvironmentId,
+                snapshotId: nil
+            )
+            applyReport(cached)
+        } else {
+            rebuildBentoLayout(groups: defaultCardGroups())
+        }
 
         let root = vertical([headerRow, yearEndCardView, errorBannerBox, bentoContainer], spacing: 12)
         root.detachesHiddenViews = true
@@ -1677,6 +1698,7 @@ final class InsightsPage: NSObject {
             self?.rebuildAccountPopup()
         }
 
+        wasReachableAtLastUpdate = app.reachable
         fetch(force: false)
     }
 
@@ -1877,8 +1899,14 @@ final class InsightsPage: NSObject {
     }
 
     func update() {
+        let becameReachable = app.reachable && !wasReachableAtLastUpdate
+        wasReachableAtLastUpdate = app.reachable
+        if becameReachable {
+            lastFailedAt = .distantPast
+        }
         let stale = Date().timeIntervalSince(lastFetchedAt) >= 30.0
-        if (latestReport == nil || stale) && !loading {
+        let inFailureCooldown = !becameReachable && Date().timeIntervalSince(lastFailedAt) < 15.0
+        if (latestReport == nil || stale) && !loading && !inFailureCooldown {
             fetch(force: false)
         }
     }
@@ -1958,6 +1986,22 @@ final class InsightsPage: NSObject {
     @objc private func rangeChanged() {
         selectedRangeIndex = max(0, min(Self.ranges.count - 1, rangeSegment.selectedSegment))
         app.insightsSelectedRangeIndex = selectedRangeIndex
+        if let cached = app.cachedInsightsBootstrapReport(
+            range: currentRangeKey,
+            accountId: selectedAccountId,
+            environmentId: selectedEnvironmentId
+        ) {
+            latestReport = cached
+            committedScope = CommittedInsightsScope(
+                range: currentRangeKey,
+                accountId: selectedAccountId,
+                environmentId: selectedEnvironmentId,
+                snapshotId: nil
+            )
+            applyReport(cached)
+        }
+
+        wasReachableAtLastUpdate = app.reachable
         fetch(force: false)
     }
 
@@ -1965,6 +2009,22 @@ final class InsightsPage: NSObject {
         selectedAccountId = (accountPopup.selectedItem?.representedObject as? String) ?? "all"
         app.insightsSelectedAccount = selectedAccountId
         syncScopeButton()
+        if let cached = app.cachedInsightsBootstrapReport(
+            range: currentRangeKey,
+            accountId: selectedAccountId,
+            environmentId: selectedEnvironmentId
+        ) {
+            latestReport = cached
+            committedScope = CommittedInsightsScope(
+                range: currentRangeKey,
+                accountId: selectedAccountId,
+                environmentId: selectedEnvironmentId,
+                snapshotId: nil
+            )
+            applyReport(cached)
+        }
+
+        wasReachableAtLastUpdate = app.reachable
         fetch(force: false)
     }
 
@@ -2033,15 +2093,24 @@ final class InsightsPage: NSObject {
         sheet.onSnapshotExpired = { [weak self] in
             self?.fetch(force: true)
         }
+        sheet.onRequireSnapshotRefresh = { [weak self] in
+            guard let self else { return }
+            if !self.loading {
+                self.fetch(force: false)
+            }
+        }
         sheet.onDismiss = { [weak self] in self?.detailSheet = nil }
         sheet.present(on: parentWindow)
     }
 
     func fetch(force: Bool) {
-        guard app.reachable else {
+        let canAttempt = app.reachable || app.bridge.isOwnedProcessRunning
+        guard canAttempt else {
             errorBannerBox.isHidden = true
-            for tile in tileCards.values where tile.isSkeleton {
-                tile.setSkeleton(false, animated: false)
+            if latestReport == nil {
+                for tile in tileCards.values where !tile.isSkeleton {
+                    tile.setSkeleton(true, animated: false)
+                }
             }
             return
         }
@@ -2059,6 +2128,7 @@ final class InsightsPage: NSObject {
         let reqRange = currentRangeKey
         let reqAccountId = selectedAccountId
         let reqEnvironmentId = selectedEnvironmentId
+        let reqLocale = L10n.shared.currentLocale
         let payload: [String: Any] = [
             "command": "insights_summary",
             "range": reqRange,
@@ -2070,15 +2140,16 @@ final class InsightsPage: NSObject {
             DispatchQueue.main.async {
                 guard let self, gen == self.fetchGeneration else { return }
                 self.loading = false
-                self.refreshButton.setBusy(false, available: self.app.reachable)
                 switch result {
                 case .success(let value):
+                    self.refreshButton.setBusy(false, available: true)
                     guard let report = value["report"] as? [String: Any] else {
                         for tile in self.tileCards.values where tile.isSkeleton {
                             tile.setSkeleton(false, animated: false)
                         }
                         return
                     }
+                    self.lastFailedAt = .distantPast
                     self.lastFetchedAt = Date()
                     self.latestReport = report
                     self.committedScope = CommittedInsightsScope(
@@ -2087,9 +2158,37 @@ final class InsightsPage: NSObject {
                         environmentId: reqEnvironmentId,
                         snapshotId: report["snapshot_id"] as? String
                     )
+                    self.app.cacheInsightsBootstrapReport(
+                        report,
+                        range: reqRange,
+                        accountId: reqAccountId,
+                        environmentId: reqEnvironmentId,
+                        locale: reqLocale
+                    )
                     self.errorBannerBox.isHidden = true
                     self.applyReport(report)
+                    if let sheet = self.detailSheet,
+                       sheet.range == reqRange,
+                       sheet.accountId == reqAccountId,
+                       sheet.environmentId == reqEnvironmentId,
+                       let cards = report["cards"] as? [String: Any],
+                       let updatedCard = cards[sheet.cardId] as? [String: Any] {
+                        sheet.syncFromCommittedReport(
+                            card: updatedCard,
+                            snapshotId: report["snapshot_id"] as? String
+                        )
+                    }
                 case .failure(let error):
+                    self.refreshButton.setBusy(false, available: self.app.reachable)
+                    self.lastFailedAt = Date()
+                    if self.latestReport == nil && !self.app.reachable && self.app.bridge.isOwnedProcessRunning {
+                        // 后端冷启动尚未完成监听：保持骨架等待服务就绪后由 update() 立即补拉，不闪现无意义错误
+                        for tile in self.tileCards.values where !tile.isSkeleton {
+                            tile.setSkeleton(true, animated: false)
+                        }
+                        self.errorBannerBox.isHidden = true
+                        return
+                    }
                     for tile in self.tileCards.values where tile.isSkeleton {
                         tile.setSkeleton(false, animated: false)
                     }
@@ -2100,6 +2199,12 @@ final class InsightsPage: NSObject {
                         fallback: "读取本地洞察失败：\(errMsg)"
                     )
                     self.errorBannerBox.isHidden = false
+                    if let sheet = self.detailSheet,
+                       sheet.range == reqRange,
+                       sheet.accountId == reqAccountId,
+                       sheet.environmentId == reqEnvironmentId {
+                        sheet.notifySnapshotRefreshFailed(errorMessage: errMsg)
+                    }
                 }
             }
         }
