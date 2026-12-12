@@ -225,6 +225,18 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+!macro WriteSilentUpdateResult STATUS
+  ${If} $GB_AUTO_LAUNCH == "1"
+    CreateDirectory "$APPDATA\${APP_NAME}"
+    ClearErrors
+    FileOpen $0 "$APPDATA\${APP_NAME}\update-last-result.json" w
+    ${IfNot} ${Errors}
+      FileWrite $0 '{"status":"${STATUS}","targetVersion":"${APP_VERSION}"}$\r$\n'
+      FileClose $0
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 !macro GB_DEFINE_LOCK_HELPERS UN
 Function ${UN}BuildNormalizedInstDir
   Exch $0
@@ -544,18 +556,6 @@ VIAddVersionKey /LANG=${LANG_ENGLISH} "FileVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=${LANG_ENGLISH} "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey /LANG=${LANG_ENGLISH} "LegalCopyright" "MIT License"
-
-!macro WriteSilentUpdateResult STATUS
-  ${If} $GB_AUTO_LAUNCH == "1"
-    CreateDirectory "$APPDATA\${APP_NAME}"
-    ClearErrors
-    FileOpen $0 "$APPDATA\${APP_NAME}\update-last-result.json" w
-    ${IfNot} ${Errors}
-      FileWrite $0 '{"status":"${STATUS}","targetVersion":"${APP_VERSION}"}$\r$\n'
-      FileClose $0
-    ${EndIf}
-  ${EndIf}
-!macroend
 
 !macro RelaunchAppIfAutoLaunch
   ${If} $GB_AUTO_LAUNCH == "1"
