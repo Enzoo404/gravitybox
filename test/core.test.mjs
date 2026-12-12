@@ -27,9 +27,12 @@ test('仅本机且无凭据的调试接口、同一个监听进程', () => {
 });
 test('未知网页、OAuth 页面与非应用标签不允许注入', () => {
   assert.equal(allowedTarget({ type: 'page', url: 'https://127.0.0.1:4321/' }), true);
+  assert.equal(allowedTarget({ type: 'page', url: 'http://127.0.0.1:4321/' }), true);
+  assert.equal(allowedTarget({ type: 'page', url: 'http://127.0.0.1:4321/c/00000000-0000-0000-0000-000000000000?project=abc' }), true);
   for (const path of ['/feeds','/feeds/123','/history','/sidecars','/sidecars/123','/customizations','/customizations/installed','/c/00000000-0000-0000-0000-000000000000','/customizations/plugins/gdrive','/customizations/marketplaces/official/plugins/gdocs']) assert.equal(allowedTarget({ type: 'page', url: 'https://127.0.0.1:4321'+path }), true);
-  for (const url of ['https://accounts.google.com/', 'https://evil.example/', 'https://127.0.0.1.evil:4321/', 'https://127.0.0.1:4321/login', 'https://127.0.0.1/', 'file:///tmp/index.html']) assert.equal(allowedTarget({ type: 'page', url }), false);
+  for (const url of ['https://accounts.google.com/', 'https://evil.example/', 'http://evil.example:4321/', 'https://127.0.0.1.evil:4321/', 'http://127.0.0.1:4321/login', 'https://127.0.0.1:4321/login', 'https://127.0.0.1/', 'http://127.0.0.1/', 'file:///tmp/index.html']) assert.equal(allowedTarget({ type: 'page', url }), false);
   assert.equal(allowedTarget({ type: 'iframe', url: 'https://127.0.0.1:4321/' }), false);
+  assert.equal(allowedTarget({ type: 'iframe', url: 'http://127.0.0.1:4321/' }), false);
   for (const path of ['/c/not-a-conversation','/api/stream','/browser','/preview','/oauth/callback']) assert.equal(allowedTarget({ type: 'page', url: 'https://127.0.0.1:4321'+path }), false);
 });
 test('其他本机服务不能冒充 Antigravity 页面服务', async () => {
@@ -38,6 +41,7 @@ test('其他本机服务不能冒充 Antigravity 页面服务', async () => {
   try {
     const port = server.address().port;
     assert.equal(await verifyPageService(`https://127.0.0.1:${port}/`, '/Applications/Antigravity.app'), false);
+    assert.equal(await verifyPageService(`http://127.0.0.1:${port}/`, '/Applications/Antigravity.app'), false);
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
 test('原子保存触发热更新；无效 JSON 保留有效词典；删除覆盖恢复基础译文', async () => {

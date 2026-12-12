@@ -7,6 +7,7 @@
 ## [1.4.0] - Unreleased
 
 ### Added
+- **Antigravity `2.40.0` 官方双协议、指纹与完整词典适配**：兼容 Antigravity `2.40.0` 桌面端页面由自签名 `https://127.0.0.1:<port>` 切换为 `http://127.0.0.1:<port>` 的本地及 SSH 远端窗口连接（仍强制经进程属主/三联验真拦截非官方回环服务），登记并验证 `2.40.0` 官方界面包指纹与冻结快照（`ui-strings/2.40.0.json`，内置覆盖 `2.23.0`～`2.40.0`），补齐 262 条新增界面词条与 3 条 JSX 内联组整句实现 100% 覆盖。
 - **双端「洞察（Insights）」与年度回顾剧场（Year in Review / Replay 3.0）**：在主控制台新增第 6 导航页「洞察」（`navigationVersion` 5→6 平滑迁移既有 `lastPage`），提供三层 Bento 洞察卡片、深度详情弹窗、8 屏年度回顾剧场翻页及 3:4 / 9:16 / 长图 / PDF 品牌海报离线渲染导出（macOS AppKit 与 Windows Tauri/React 双端同步）。
 
 ### Changed

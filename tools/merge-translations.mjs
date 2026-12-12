@@ -95,10 +95,10 @@ function validateWithRuntime(items, existing = {}) {
       continue;
     }
 
-    // 若原文包含英文单词且译文不含 CJK，检查是否是纯标识符/代码
+    // 若原文包含英文单词且译文不含 CJK，检查是否是纯标识符/代码或已登记的保留专名
     const hasWord = /[a-zA-Z]{2,}/.test(key);
     if (hasWord && !hasCJK(zh)) {
-      const isIdentifierOrCode = /^[\w\-./\\]+$/.test(key) || /^(Alt|Ctrl|Cmd|Shift)\+/i.test(key);
+      const isIdentifierOrCode = /^[\w\-./\\]+$/.test(key) || /^(Alt|Ctrl|Cmd|Shift)\+/i.test(key) || preservedIdentifier(key);
       if (!isIdentifierOrCode) {
         reject(key, '译文缺少中文字符');
         continue;

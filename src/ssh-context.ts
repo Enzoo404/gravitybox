@@ -310,7 +310,10 @@ export async function matchMainLogRemotePort(
     ? join(defaultAntigravityProfileDir(), 'logs', 'main.log')
     : join(homedir(), 'Library', 'Logs', 'Antigravity', 'main.log');
   const logPath = options?.logPath ?? defaultLogPath;
-  const needle = `[SSH] Connected to ${hostLabel} at https://127.0.0.1:${originPort}/`;
+  const needles = [
+    `[SSH] Connected to ${hostLabel} at https://127.0.0.1:${originPort}/`,
+    `[SSH] Connected to ${hostLabel} at http://127.0.0.1:${originPort}/`,
+  ];
   try {
     const st = await stat(logPath);
     if (!st.isFile() || st.size <= 0) return false;
@@ -325,7 +328,7 @@ export async function matchMainLogRemotePort(
       const lines = text.split('\n');
       for (let i = lines.length - 1; i >= 0; i--) {
         const line = lines[i]!;
-        if (!line.includes(needle)) continue;
+        if (!needles.some(needle => line.includes(needle))) continue;
         if (options?.sinceMs !== undefined) {
           const tsMatch = line.match(LOG_TIMESTAMP_RE);
           if (tsMatch) {
@@ -376,7 +379,7 @@ export async function verifyRemotePageWindow(params: {
   let parsedUrl: URL;
   try {
     parsedUrl = new URL(params.url);
-    if (parsedUrl.protocol !== 'https:' || parsedUrl.hostname !== '127.0.0.1' || !parsedUrl.port) {
+    if ((parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') || parsedUrl.hostname !== '127.0.0.1' || !parsedUrl.port) {
       return { status: 'rejected', reason: 'invalid_url' };
     }
   } catch {

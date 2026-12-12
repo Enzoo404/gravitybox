@@ -2167,10 +2167,13 @@ test('status environment deltas reject a previous process instance with an ident
   assert.equal(restarted.matchesStatusRevision(rev + 1, restarted.instanceId), false);
 });
 
-test('bilingual release README carries dynamic release badge, 2.38.0 support bound, browser E2E prerequisite and export-masking guarantee without conflict markers', async () => {
+test('bilingual release README carries dynamic release badge, latest support bound, browser E2E prerequisite and export-masking guarantee without conflict markers', async () => {
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const { getLatestSupportedBundleVersion } = await import('../dist/bundle.js');
+  const latestSupported = getLatestSupportedBundleVersion();
   const version = pkg.version;
   assert.ok(typeof version === 'string' && version.length > 0);
+  assert.ok(typeof latestSupported === 'string' && latestSupported.length > 0);
   const expectations = [
     ['README.md', /request-log exports/],
     ['README_ZH.md', /请求明细导出/],
@@ -2186,7 +2189,7 @@ test('bilingual release README carries dynamic release badge, 2.38.0 support bou
       content.includes('img.shields.io/github/v/release/Enzoo404/gravitybox'),
       `${name} missing dynamic release badge`,
     );
-    assert.ok(content.includes('2.38.0'), `${name} missing 2.38.0 supported bundle upper bound`);
+    assert.ok(content.includes(latestSupported), `${name} missing ${latestSupported} supported bundle upper bound`);
     assert.ok(content.includes('node tools/setup-test-browser.mjs'), `${name} missing setup-test-browser prerequisite`);
     assert.match(content, exportPattern);
   }

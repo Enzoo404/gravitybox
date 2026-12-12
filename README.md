@@ -218,7 +218,7 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
 
 ## Install & Platforms
 
-Requires the official stable **Antigravity** app (verified on `2.23.0`–`2.38.0`, with automatic compatibility fallback for newer builds; see [`CHANGELOG.md`](./CHANGELOG.md) for per-release Windows verification status).
+Requires the official stable **Antigravity** app (verified on `2.23.0`–`2.40.0`, with automatic compatibility fallback for newer builds; see [`CHANGELOG.md`](./CHANGELOG.md) for per-release Windows verification status).
 
 **macOS 14+ (Apple Silicon)** — Homebrew Cask (or `arm64.dmg` on [Releases](https://github.com/Enzoo404/gravitybox/releases/latest); run `xattr -cr` once to clear Gatekeeper):
 ```bash

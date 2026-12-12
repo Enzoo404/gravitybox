@@ -319,6 +319,22 @@ test('verifyRemotePageWindow 完整覆盖版本、上下文隔离、pending、�
     assert.equal(okRes.identity.hostLabel, 'demo-host');
     assert.equal(okRes.identity.origin, 'https://127.0.0.1:44139');
     assert.equal(okRes.identity.verifiedBy, 'process+log');
+
+    // Antigravity 2.40.0+ loopback HTTP origin compatibility
+    const httpLogPath = join(dir, 'main-http.log');
+    await writeFile(httpLogPath, '2026-12-12 08:50:00.000 [info] [SSH] Connected to demo-host at http://127.0.0.1:50213/\n');
+    const okHttpRes = await verifyRemotePageWindow({
+      appVersion: '2.40.0',
+      antigravityPid: 100,
+      url: 'http://127.0.0.1:50213/c/1234',
+      cdp: sshCdp,
+      browserContextId: 'ctx-ssh-2',
+      localBrowserContextIds: new Set(['ctx-local']),
+      deps: { execFile: mockPs, logPath: httpLogPath },
+    });
+    assert.equal(okHttpRes.status, 'verified');
+    assert.equal(okHttpRes.identity.origin, 'http://127.0.0.1:50213');
+    assert.equal(okHttpRes.identity.verifiedBy, 'process+log');
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
