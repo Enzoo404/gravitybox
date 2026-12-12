@@ -137,6 +137,10 @@ Windows CI and packaging run independently in `.github/workflows/ci-windows.yml`
 
 Development uses `main` with short-lived topic branches. Push changes after local verification, open a PR, and merge once checks pass.
 
+- `main` is the only long-lived branch and must stay releasable. Name topic branches `feat/…`, `fix/…`, `docs/…`, or `chore/…`, and keep them short-lived; unfinished work stays on its own branch until it is ready.
+- CI runs on every PR targeting `main` and again on `main` after merge. Pushes to topic branches do not trigger CI, so open a PR early (a draft PR is fine) to get feedback. The `CI Gate` check must pass before merging.
+- Releases are cut from `main`: bump the version and seal `CHANGELOG.md` in a dedicated PR, then tag `vX.Y.Z` on the merged commit. A temporary `release/x.y.x` branch is only needed to patch an older release while `main` holds unreleased work.
+
 We follow [Conventional Commits](https://www.conventionalcommits.org/):
 
 - `feat(scope): describe new feature`
