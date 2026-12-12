@@ -61,6 +61,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
+      actions: write
       contents: write
       pull-requests: write
       issues: write
@@ -132,6 +133,7 @@ jobs:
         id: pr
         env:
           GH_TOKEN: ${{ secrets.PRICING_AUTO_MERGE_TOKEN || secrets.GITHUB_TOKEN }}
+          PRICING_AUTO_MERGE_TOKEN: ${{ secrets.PRICING_AUTO_MERGE_TOKEN }}
           DECISION: ${{ steps.audit.outputs.decision }}
           GATE_PASSED: ${{ steps.gate.outputs.passed }}
           STAGED_NEW_COUNT: ${{ steps.audit.outputs.staged_new_count || '0' }}
@@ -236,6 +238,14 @@ jobs:
             PR_URL=$(gh pr create --base "${{ github.event.repository.default_branch || github.ref_name }}" --head "$BRANCH" --title "$PR_TITLE" --body-file "$BODY_FILE")
           fi
           echo "PR URL: $PR_URL"
+
+          if [ "$EFFECTIVE_DECISION" = "green_auto_merge" ] && [ "$NEED_PUSH" = "true" ]; then
+            # PRs opened with GITHUB_TOKEN do not trigger pull_request workflows. Dispatch CI on the PR branch so the
+            # required "CI Gate" check reports on the PR head commit and auto-merge can complete under protect-main.
+            if [ -z "${PRICING_AUTO_MERGE_TOKEN:-}" ]; then
+              gh workflow run ci.yml --ref "$BRANCH" || echo "::warning::Failed to dispatch CI on $BRANCH; the PR will wait for manual CI."
+            fi
+          fi
 
           if [ "$EFFECTIVE_DECISION" = "green_auto_merge" ]; then
             if gh pr merge "$PR_URL" --squash --delete-branch; then
