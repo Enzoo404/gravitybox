@@ -1346,10 +1346,14 @@ export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 
           };
         }
         case 'insights_poster_svg': {
-          const h = 1920;
-          const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="' + h + '" viewBox="0 0 1080 ' + h + '"><rect width="1080" height="' + h + '" fill="#0D1117"/><text x="64" y="120" fill="#F0F6FC" font-size="48">GravityBox</text></svg>';
-          const pages = Array.from({ length: 6 }, () => ({ width: 1080, height: h, svg }));
-          return { ok: true, width: 1080, height: h, svg, pages, suggestedFilename: 'GravityBox-Replay-2026.png' };
+          const isLong = payload.kind === 'annual_long';
+          const h = isLong ? 2400 : 1440;
+          const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="' + h + '" viewBox="0 0 1080 ' + h + '"><rect width="1080" height="' + h + '" fill="#111214"/><text x="68" y="120" fill="#F4F0E8" font-size="48">GravityBox</text></svg>';
+          if (isLong) {
+            return { ok: true, width: 1080, height: h, svg, suggestedFilename: 'GravityBox-Replay-2026-long.png' };
+          }
+          const pages = Array.from({ length: 6 }, () => ({ width: 1080, height: 1440, svg }));
+          return { ok: true, width: 1080, height: 1440, svg, pages, suggestedFilename: 'GravityBox-Replay-2026.png' };
         }
         case 'maintenance_scan':
           return buildMaintenanceScan();
@@ -2582,13 +2586,16 @@ async function runSmoke({ screenshotDir = null } = {}) {
       assert.equal(noRedundantChrome, true, '年度回顾精简顶栏不应包含文字箭头、页码计数器或遮挡底栏的末页悬浮条');
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-slide-index') === '1'`), 5000, 'annual report stepped to slide 1');
-      // Open Edit popover (Theme + Language + Hide Cost Switch + Apply Nickname, pure 9:16 stage) & layered Esc
+      // Open Edit popover (Theme + Language + Hide Cost Switch + Apply Nickname, pure 3:4 stage + 7th long-scroll slide) & layered Esc
       await main.evaluate(`document.querySelector('[data-testid="annual-style-btn"]')?.click()`);
       await waitUntil(async () => main.evaluate(`Boolean(document.querySelector('[data-testid="annual-style-popover"]'))`), 5000, 'annual style popover opened');
-      const hasV51Controls = await main.evaluate(`!document.querySelector('[data-testid="annual-aspect-3-4"]') && !document.querySelector('[data-testid="annual-poster-aspect-segment"]') && Boolean(document.querySelector('[data-testid="annual-hide-cost-switch"]')) && Boolean(document.querySelector('[data-testid="annual-nickname-apply"]')) && document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-poster-aspect') === '9:16'`);
-      assert.equal(hasV51Controls, true, '5.1 编辑弹窗应下线 3:4 画幅控件、锁定 9:16，并保留隐藏等效金额开关与署名应用按钮');
+      const hasV60Controls = await main.evaluate(`!document.querySelector('[data-testid="annual-aspect-3-4"]') && !document.querySelector('[data-testid="annual-poster-aspect-segment"]') && Boolean(document.querySelector('[data-testid="annual-hide-cost-switch"]')) && Boolean(document.querySelector('[data-testid="annual-nickname-apply"]')) && document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-poster-aspect') === '3:4'`);
+      assert.equal(hasV60Controls, true, '6.0 编辑弹窗应锁定 3:4 画幅，并保留隐藏等效金额开关与署名应用按钮');
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`!document.querySelector('[data-testid="annual-style-popover"]') && Boolean(document.getElementById('gb-annual-report-title'))`), 5000, 'layered Escape closed popover only');
+      // Step directly to 7th page (Annual Long Scroll) via key '7'
+      await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: '7', bubbles: true }))`);
+      await waitUntil(async () => main.evaluate(`document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-slide-index') === '6'`), 5000, 'annual report stepped to 7th slide (annual_long)');
       // Verify unified Share menu (Copy Image / Save Current PNG / Batch Save All 6 PNGs / Full Scroll PNG / Full Report PDF / Copy Share Caption)
       await main.evaluate(`document.querySelector('[data-testid="annual-export-btn"]')?.click()`);
       await waitUntil(async () => main.evaluate(`document.querySelectorAll('[role="menuitem"]').length === 6 && Boolean(document.querySelector('[data-testid="annual-export-all-pngs"]')) && Boolean(document.querySelector('[data-testid="annual-copy-image-item"]'))`), 5000, 'annual share menu has 6 items including batch export all 6 PNGs and copy image');

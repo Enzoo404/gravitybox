@@ -30,9 +30,14 @@ import { renderSlide06Passport } from './slides/slide-06-passport.js';
 import { renderEmptyGuideBody } from './slides/slide-empty-guide.js';
 export { renderAnnualLongPosterSvg } from './annual-long.js';
 
-function resolvePosterAspect(_aspect: PosterAspect | undefined): '9:16' {
-  // Replay 5.1 converges all single-page chapters to pure 9:16 (1080×1920); legacy '3:4' calls coerce silently.
-  return '9:16';
+export const ANNUAL_SLIDE_WIDTH = 1080;
+export const ANNUAL_SLIDE_HEIGHT = 1440;
+export const ANNUAL_SLIDE_PAD_X = 68;
+export const ANNUAL_SLIDE_FOOTER_Y = ANNUAL_SLIDE_HEIGHT - 46;
+
+function resolvePosterAspect(_aspect: PosterAspect | undefined): '3:4' {
+  // Replay 6.0 Editorial converges all single-page chapters to 3:4 (1080×1440); legacy '9:16' calls coerce silently.
+  return '3:4';
 }
 
 function renderAnnualSlideInternal(
@@ -48,15 +53,15 @@ function renderAnnualSlideInternal(
   const forPdf = Boolean(options.forPdf);
   const nickname = sanitizePosterNickname(options.nickname);
 
-  const width = 1080;
-  const height = 1920;
-  const padX = 64;
+  const width = ANNUAL_SLIDE_WIDTH;
+  const height = ANNUAL_SLIDE_HEIGHT;
+  const padX = ANNUAL_SLIDE_PAD_X;
   const innerW = width - padX * 2;
   const atm = getChapterAtmosphere(slideId, annual, theme);
-  const uid = `r5-${slideId}-${atm.isDark ? 'd' : 'l'}-916`;
+  const uid = `r6-${slideId}-${atm.isDark ? 'd' : 'l'}-34`;
   const slideIdx = Math.max(0, ANNUAL_SLIDE_ORDER.indexOf(slideId));
-  const mastY = 66;
-  const footerY = height - 66;
+  const mastY = 62;
+  const footerY = ANNUAL_SLIDE_FOOTER_Y;
   const pageStamp = `0${slideIdx + 1} / 0${ANNUAL_SLIDE_ORDER.length}`;
   const tag = buildReplayTag(annual, isEn);
 
@@ -74,11 +79,9 @@ function renderAnnualSlideInternal(
     extraDefs,
   };
 
-  // P3-1 (Option 1A): Empty annual reports render a single clean "Start Recording" onboarding poster
-  // instead of 6 hollow placeholder chapters filled with em-dashes.
   if (!annual.has_data) {
     const emptyAtm = getChapterAtmosphere('cover', annual, theme);
-    const emptyUid = `r5-empty-${emptyAtm.isDark ? 'd' : 'l'}-916`;
+    const emptyUid = `r6-empty-${emptyAtm.isDark ? 'd' : 'l'}-34`;
     const emptyCtx: AnnualSlideRenderContext = { ...ctx, atm: emptyAtm, uid: emptyUid };
     const guideBody = renderEmptyGuideBody(annual, emptyCtx);
     const emptyStamp = annual.data_availability === 'unavailable'
@@ -134,7 +137,7 @@ function renderAnnualSlideInternal(
     renderMinimalColophon(width, footerY, padX, atm, uid, stampedPageStamp),
   ].join('');
 
-  const withArcs = slideId === 'cover' || slideId === 'rhythm_and_depth' || slideId === 'dev_profile';
+  const withArcs = slideId === 'cover' || slideId === 'dev_profile';
   const svg = normalizeSvgRgbaAttributes(
     renderAtmosphereShell(width, height, atm, uid, fullBody, extraDefs.join(''), withArcs, forPdf),
   );
@@ -150,7 +153,7 @@ function renderAnnualSlideInternal(
 }
 
 /**
- * Render one of the 6 Gravity Replay 5.1 annual report chapters in pure 9:16 (1080×1920).
+ * Render one of the 6 Gravity Replay 6.0 annual report pages in 3:4 Editorial format (1080×1440).
  */
 export function renderAnnualSlidePosterSvg(
   annual: AnnualReport,
@@ -162,7 +165,7 @@ export function renderAnnualSlidePosterSvg(
 }
 
 /**
- * Render the flagship single-image Annual Summary / Developer Passport card (Chapter 06, 9:16).
+ * Render the flagship single-image Annual Summary / Developer Passport card (Page 06, 3:4).
  */
 export function renderAnnualSummaryPosterSvg(
   annual: AnnualReport,
@@ -178,8 +181,7 @@ export function renderAnnualSummaryPosterSvg(
 }
 
 /**
- * Render all 6 Gravity Replay 5.1 chapter pages in 9:16 (for batch PNG, multi-page vector PDF, or in-app preview).
- * Pass `forPdf: true` when generating vector PDFs so film-grain rasterization is automatically disabled.
+ * Render all 6 Gravity Replay 6.0 chapter pages in 3:4 (for batch PNG, multi-page vector PDF, or in-app preview).
  */
 export function renderAnnualPdfPageSvgs(
   annual: AnnualReport,
@@ -195,8 +197,8 @@ export function renderAnnualPdfPageSvgs(
   const periodSlug = annual.year ? String(annual.year) : annual.is_rolling_365 ? '365d' : 'all-time';
   return {
     kind: 'annual_pdf_pages',
-    width: 1080,
-    height: 1920,
+    width: ANNUAL_SLIDE_WIDTH,
+    height: ANNUAL_SLIDE_HEIGHT,
     pages,
     suggestedFilename: `gravitybox-replay-${periodSlug}.pdf`,
   };

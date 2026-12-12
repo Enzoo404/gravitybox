@@ -224,6 +224,7 @@
     "annual_report.ui.export_summary": "年度分享卡 PNG（9:16 竖屏）",
     "annual_report.ui.hide_equivalent_cost": "隐藏等效金额",
     "annual_report.ui.historical_only_notice": "实时扫描未完整 · 当前仅展示已持久化历史账本",
+    "annual_report.ui.long_scroll_title": "年度长卷",
     "annual_report.ui.next": "下一页",
     "annual_report.ui.nickname_apply": "应用",
     "annual_report.ui.nickname_label": "可选署名",

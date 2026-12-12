@@ -39,7 +39,7 @@ private final class AnnualReportWindow: NSWindow {
         }
         if !isEditingText {
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if flags.isEmpty, let ch = event.charactersIgnoringModifiers, ch.count == 1, let digit = Int(ch), digit >= 1, digit <= 6 {
+            if flags.isEmpty, let ch = event.charactersIgnoringModifiers, ch.count == 1, let digit = Int(ch), digit >= 1, digit <= 7 {
                 onJumpToSlide?(digit - 1)
                 return
             }
@@ -85,7 +85,7 @@ private final class AnnualReportWindow: NSWindow {
     }
 }
 
-/// 离线静态 SVG 预览舞台（严格 nonPersistent + baseURL: nil，一次载入 6 页实现无闪烁硬件加速横移转场与分段揭晓动效，遵守 Reduce Motion）。
+/// 离线静态 SVG 预览舞台（严格 nonPersistent + baseURL: nil，一次载入 6 页 3:4 单页 + 第 7 页可滚动年度长卷，遵守 Reduce Motion）。
 private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
     private let webView: WKWebView
     private var lastDeckHash: Int = 0
@@ -93,6 +93,7 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
     private var pendingSlideIndex: Int = 0
     private var pendingDirection: Int = 0
     private var currentSlideIndex: Int = 0
+    private var scrollableSlideIndex: Int? = nil
     private(set) var hasLoadedContent = false
 
     override init(frame frameRect: NSRect) {
@@ -123,6 +124,9 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
+        if let scrollIdx = scrollableSlideIndex, currentSlideIndex == scrollIdx {
+            return super.hitTest(point)
+        }
         return nil
     }
 
@@ -137,13 +141,15 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
         refreshBorderColor()
     }
 
-    func loadSlides(_ svgs: [String], initialIndex: Int) {
+    func loadSlides(_ svgs: [String], initialIndex: Int, scrollableIndex: Int? = nil) {
         let cleaned = svgs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         guard !cleaned.isEmpty else { return }
         var hasher = Hasher()
         for s in cleaned { hasher.combine(s) }
+        hasher.combine(scrollableIndex ?? -1)
         let h = hasher.finalize()
         let clamped = max(0, min(cleaned.count - 1, initialIndex))
+        scrollableSlideIndex = scrollableIndex
         if h == lastDeckHash && isDeckReady {
             showSlide(index: clamped, direction: 0)
             return
@@ -155,7 +161,9 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
         currentSlideIndex = clamped
 
         let sections = cleaned.enumerated().map { idx, svg in
-            let cls = idx == clamped ? "slide active" : "slide"
+            let isScroll = scrollableIndex == idx
+            var cls = isScroll ? "slide slide-scroll" : "slide"
+            if idx == clamped { cls += " active" }
             return "<section class=\"\(cls)\" data-idx=\"\(idx)\">\(svg)</section>"
         }.joined()
         let html = """
@@ -163,10 +171,13 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
         html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;}
         #deck{position:relative;width:100%;height:100%;overflow:hidden;}
         .slide{position:absolute;inset:0;opacity:0;transform:translate3d(0,0,0) scale(0.985);pointer-events:none;will-change:transform,opacity;display:flex;align-items:center;justify-content:center;}
+        .slide.slide-scroll{display:block;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;}
         .slide.active{opacity:1;transform:translate3d(0,0,0) scale(1);z-index:2;}
+        .slide.slide-scroll.active{pointer-events:auto;}
         .slide.anim{transition:transform 280ms cubic-bezier(0.22,1,0.36,1),opacity 240ms ease;}
         .slide.anim-fade{transition:opacity 140ms ease;}
         svg{display:block;max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;}
+        .slide.slide-scroll svg{width:100%;height:auto;max-height:none;object-fit:initial;}
         @keyframes gbAnimFade{from{opacity:0;}to{opacity:1;}}
         @keyframes gbAnimRise{from{opacity:0;transform:translateY(12px);}to{opacity:1;transform:translateY(0);}}
         @keyframes gbAnimFlap{from{opacity:0;transform:translateY(-10px) scaleY(0.86);}to{opacity:1;transform:translateY(0) scaleY(1);}}
@@ -201,28 +212,30 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
         (function(){
           var cur = \(clamped);
           var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+          function baseClass(el){ return el.classList.contains('slide-scroll') ? 'slide slide-scroll' : 'slide'; }
           window.__gbGoToSlide = function(nextIdx, dir, reduceMotion) {
             if (nextIdx < 0 || nextIdx >= slides.length || nextIdx === cur) return;
             var prevEl = slides[cur];
             var nextEl = slides[nextIdx];
             cur = nextIdx;
+            if (nextEl.classList.contains('slide-scroll')) { nextEl.scrollTop = 0; }
             if (reduceMotion) {
               slides.forEach(function(el, i){
-                el.className = i === nextIdx ? 'slide anim-fade active' : 'slide anim-fade';
+                el.className = baseClass(el) + (i === nextIdx ? ' anim-fade active' : ' anim-fade');
                 el.style.transform = 'translate3d(0,0,0)';
               });
               return;
             }
             var enterX = dir < 0 ? '-6%' : '6%';
             var exitX = dir < 0 ? '4%' : '-4%';
-            nextEl.className = 'slide';
+            nextEl.className = baseClass(nextEl);
             nextEl.style.transform = 'translate3d(' + enterX + ',0,0) scale(0.99)';
             nextEl.style.opacity = '0';
             void nextEl.offsetWidth;
-            prevEl.className = 'slide anim';
+            prevEl.className = baseClass(prevEl) + ' anim';
             prevEl.style.transform = 'translate3d(' + exitX + ',0,0) scale(0.985)';
             prevEl.style.opacity = '0';
-            nextEl.className = 'slide anim active';
+            nextEl.className = baseClass(nextEl) + ' anim active';
             nextEl.style.transform = 'translate3d(0,0,0) scale(1)';
             nextEl.style.opacity = '1';
           };
@@ -565,7 +578,7 @@ private final class StageTapZoneView: NSView {
     }
 }
 
-/// 独立纵向极简 9:16 画廊窗口（支持深浅色/双语/隐藏等效金额/无底栏零遮挡/批量导出全部 6 张 PNG）。
+/// 独立纵向极简 3:4 画册窗口（前 6 页 3:4 单页 + 第 7 页紧跟可滚动年度长卷，支持深浅色/双语/隐藏等效金额/无底栏零遮挡）。
 final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private static let maxNicknameLength = 24
     private static let topBarHeight: CGFloat = 42
@@ -576,7 +589,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     private static let navGutterWidth: CGFloat = 42
     private static let stageBottomInset: CGFloat = 14
     private static let verticalChromeOverhead: CGFloat = topBarHeight + progressTopGap + progressHeight + stageTopGap + stageBottomInset
-    private static let aspectRatio9x16: CGFloat = 9.0 / 16.0
+    private static let aspectRatio3x4: CGFloat = 3.0 / 4.0
 
     unowned let app: Assistant
     let sheet: NSWindow
@@ -595,7 +608,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     private var progressBars: [StoryProgressSegmentButton] = []
 
     private let stageHost = NSView()
-    private let posterStage = OfflinePosterStageView(frame: NSRect(x: 0, y: 0, width: 416, height: 740))
+    private let posterStage = OfflinePosterStageView(frame: NSRect(x: 0, y: 0, width: 540, height: 720))
     private var posterAspectConstraint: NSLayoutConstraint?
     private let leftTapZone = StageTapZoneView()
     private let rightTapZone = StageTapZoneView()
@@ -655,7 +668,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         self.selectedYearToken = "\(defaultYear)"
 
         let win = AnnualReportWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 538, height: 830),
+            contentRect: NSRect(x: 0, y: 0, width: 656, height: 800),
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -798,15 +811,15 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         topBar.alignment = .centerY
         topBar.translatesAutoresizingMaskIntoConstraints = false
 
-        // Top 6-Segment Spoiler-Free Story Progress Bar
+        // Top 7-Segment Story Progress Bar (6 × 3:4 chapters + Page 7 Annual Chronicle Long Scroll)
         progressContainer.orientation = .horizontal
         progressContainer.distribution = .fillEqually
         progressContainer.spacing = 5
         progressContainer.translatesAutoresizingMaskIntoConstraints = false
         progressContainer.heightAnchor.constraint(equalToConstant: Self.progressHeight).isActive = true
-        rebuildProgressBars(count: 6)
+        rebuildProgressBars(count: 7)
 
-        // Full-Height 9:16 Poster Gallery Stage (Zero Footer & Zero Finale Bar Occlusion!)
+        // Full-Height 3:4 Poster Gallery Stage (Zero Footer & Zero Finale Bar Occlusion!)
         stageHost.translatesAutoresizingMaskIntoConstraints = false
         posterStage.translatesAutoresizingMaskIntoConstraints = false
         stageHost.addSubview(posterStage)
@@ -840,7 +853,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         // Floating Toast (only shown transiently during export/copy feedback)
         stageHost.addSubview(toastView)
 
-        let aspectConstraint = posterStage.widthAnchor.constraint(equalTo: posterStage.heightAnchor, multiplier: Self.aspectRatio9x16)
+        let aspectConstraint = posterStage.widthAnchor.constraint(equalTo: posterStage.heightAnchor, multiplier: Self.aspectRatio3x4)
         self.posterAspectConstraint = aspectConstraint
 
         NSLayoutConstraint.activate([
@@ -981,16 +994,16 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     }
 
     private func updateWindowSizeForAspect(visibleFrame: NSRect, anchorCenterX: CGFloat, anchorCenterY: CGFloat, animate: Bool) {
-        let targetH = min(880, max(660, floor(visibleFrame.height * 0.88)))
-        let posterH = max(560, targetH - Self.verticalChromeOverhead)
-        let posterW = ceil(posterH * Self.aspectRatio9x16)
-        let maxWinW = max(464, floor(visibleFrame.width * 0.90))
-        let targetW = min(maxWinW, max(464, posterW + (Self.stageHorizontalInset + Self.navGutterWidth) * 2))
+        let targetH = min(840, max(640, floor(visibleFrame.height * 0.86)))
+        let posterH = max(540, targetH - Self.verticalChromeOverhead)
+        let posterW = ceil(posterH * Self.aspectRatio3x4)
+        let maxWinW = max(540, floor(visibleFrame.width * 0.90))
+        let targetW = min(maxWinW, max(540, posterW + (Self.stageHorizontalInset + Self.navGutterWidth) * 2))
 
         if let old = posterAspectConstraint {
             old.isActive = false
         }
-        let nextAspect = posterStage.widthAnchor.constraint(equalTo: posterStage.heightAnchor, multiplier: Self.aspectRatio9x16)
+        let nextAspect = posterStage.widthAnchor.constraint(equalTo: posterStage.heightAnchor, multiplier: Self.aspectRatio3x4)
         nextAspect.isActive = true
         posterAspectConstraint = nextAspect
 
@@ -1285,8 +1298,16 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         jumpToSlide(sender.tag)
     }
 
+    private var totalGalleryPages: Int {
+        hasData ? slides.count + 1 : 0
+    }
+
+    private var isOnLongScrollPage: Bool {
+        hasData && currentSlideIndex == slides.count
+    }
+
     private func jumpToSlide(_ idx: Int) {
-        guard hasData, slides.indices.contains(idx), idx != currentSlideIndex else { return }
+        guard hasData, idx >= 0, idx < totalGalleryPages, idx != currentSlideIndex else { return }
         let dir = idx > currentSlideIndex ? 1 : -1
         currentSlideIndex = idx
         renderCurrentSlide(direction: dir)
@@ -1296,8 +1317,8 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     @objc private func nextSlide() { stepSlide(1) }
 
     private func stepSlide(_ delta: Int) {
-        guard hasData, !slides.isEmpty else { return }
-        let next = max(0, min(slides.count - 1, currentSlideIndex + delta))
+        guard hasData, totalGalleryPages > 0 else { return }
+        let next = max(0, min(totalGalleryPages - 1, currentSlideIndex + delta))
         if next != currentSlideIndex {
             currentSlideIndex = next
             renderCurrentSlide(direction: delta)
@@ -1360,9 +1381,10 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                     self.applyDataAvailabilityState()
 
                     if self.hasData {
-                        self.rebuildProgressBars(count: max(1, self.slides.count))
+                        let pageCount = max(1, self.totalGalleryPages)
+                        self.rebuildProgressBars(count: pageCount)
                         self.currentSlideIndex = preserveSlideIndex
-                            ? max(0, min(self.slides.count - 1, self.currentSlideIndex))
+                            ? max(0, min(pageCount - 1, self.currentSlideIndex))
                             : 0
                         self.renderCurrentSlide(direction: 0)
                         self.fetchPreviewSvgs()
@@ -1416,9 +1438,12 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     }
 
     private func updateEdgeArrowVisibility() {
-        let total = slides.count
+        let total = totalGalleryPages
         prevBtn.isHidden = !hasData || currentSlideIndex <= 0
         nextBtn.isHidden = !hasData || currentSlideIndex >= max(0, total - 1)
+        let hideInnerTaps = !hasData || isOnLongScrollPage
+        leftTapZone.isHidden = hideInnerTaps
+        rightTapZone.isHidden = hideInnerTaps
     }
 
     private func fetchPreviewSvgs() {
@@ -1427,9 +1452,8 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         let reqSeq = previewRequestSeq
         setLoadingOverlayVisible(true)
         let nickname = validNicknameForExport() ?? ""
-        var payload: [String: Any] = [
+        var basePayload: [String: Any] = [
             "command": "insights_poster_svg",
-            "kind": "annual_pdf_pages",
             "year": yearPayloadValue(),
             "accountId": accountId,
             "environmentId": environmentId,
@@ -1437,42 +1461,80 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             "locale": activePosterLocale(),
             "hideProgressDots": true,
             "hideEquivalentCost": isHideEquivalentCostEnabled(),
-            "aspect": "9:16",
+            "aspect": "3:4",
             "nickname": nickname
         ]
         if let snapId = reportSnapshotId, !snapId.isEmpty {
-            payload["snapshotId"] = snapId
+            basePayload["snapshotId"] = snapId
         }
-        app.bridge.send(payload) { [weak self] result in
+        var slidesPayload = basePayload
+        slidesPayload["kind"] = "annual_pdf_pages"
+        var longPayload = basePayload
+        longPayload["kind"] = "annual_long"
+
+        let group = DispatchGroup()
+        var slideSvgs: [String] = []
+        var longSvg: String? = nil
+        var expired = false
+
+        group.enter()
+        app.bridge.send(slidesPayload) { result in
             DispatchQueue.main.async {
-                guard let self, reqSeq == self.previewRequestSeq else { return }
-                self.setLoadingOverlayVisible(false)
-                if case .failure(let err) = result,
-                   (err as? BackendFailure)?.errorCode == "snapshot_expired" {
-                    self.reportSnapshotId = nil
-                    self.fetchAnnualReport(preserveSlideIndex: true)
+                defer { group.leave() }
+                if case .failure(let err) = result, (err as? BackendFailure)?.errorCode == "snapshot_expired" {
+                    expired = true
                     return
                 }
                 if case .success(let value) = result {
-                    var svgs: [String] = []
                     if let rawStrings = value["pages"] as? [String] {
-                        svgs = rawStrings
+                        slideSvgs = rawStrings
                     } else if let rawObjs = value["pages"] as? [[String: Any]] {
-                        svgs = rawObjs.compactMap { $0["svg"] as? String }
+                        slideSvgs = rawObjs.compactMap { $0["svg"] as? String }
                     } else if let single = value["svg"] as? String {
-                        svgs = [single]
+                        slideSvgs = [single]
                     }
-                    self.previewPageSvgs = svgs
-                    self.posterStage.loadSlides(svgs, initialIndex: self.currentSlideIndex)
                 }
             }
+        }
+
+        group.enter()
+        app.bridge.send(longPayload) { result in
+            DispatchQueue.main.async {
+                defer { group.leave() }
+                if case .failure(let err) = result, (err as? BackendFailure)?.errorCode == "snapshot_expired" {
+                    expired = true
+                    return
+                }
+                if case .success(let value) = result, let svg = value["svg"] as? String, !svg.isEmpty {
+                    longSvg = svg
+                }
+            }
+        }
+
+        group.notify(queue: .main) { [weak self] in
+            guard let self, reqSeq == self.previewRequestSeq else { return }
+            self.setLoadingOverlayVisible(false)
+            if expired {
+                self.reportSnapshotId = nil
+                self.fetchAnnualReport(preserveSlideIndex: true)
+                return
+            }
+            var combined = slideSvgs
+            var scrollIdx: Int? = nil
+            if let longSvg {
+                scrollIdx = combined.count
+                combined.append(longSvg)
+            }
+            self.previewPageSvgs = combined
+            self.posterStage.loadSlides(combined, initialIndex: self.currentSlideIndex, scrollableIndex: scrollIdx)
         }
     }
 
     private func renderCurrentSlide(direction: Int = 0) {
-        guard hasData, slides.indices.contains(currentSlideIndex) else { return }
-        let total = slides.count
+        let total = totalGalleryPages
+        guard hasData, currentSlideIndex >= 0, currentSlideIndex < total else { return }
         updateEdgeArrowVisibility()
+        let longTitle = L10n.t("annual_report.ui.long_scroll_title", fallback: "年度长卷")
 
         for (idx, bar) in progressBars.enumerated() {
             if idx == currentSlideIndex {
@@ -1485,7 +1547,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                 bar.segmentState = .upcoming
                 bar.fillFraction = 0.0
             }
-            let title = slides.indices.contains(idx) ? (slides[idx]["title"] as? String ?? "") : ""
+            let title = slides.indices.contains(idx) ? (slides[idx]["title"] as? String ?? "") : longTitle
             bar.toolTip = title.isEmpty ? nil : title
             bar.setAccessibilityLabel(L10n.t(
                 "annual_report.ui.slide_a11y",
@@ -1495,11 +1557,18 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         }
 
         // E1: VoiceOver 朗读当前海报真实标题、说明与要点
-        let cur = slides[currentSlideIndex]
-        let curTitle = cur["title"] as? String ?? ""
-        let curCaption = cur["caption"] as? String ?? ""
-        let curBullets = (cur["bullets"] as? [String] ?? []).joined(separator: "；")
-        let spoken = [curTitle, curCaption, curBullets].filter { !$0.isEmpty }.joined(separator: "。")
+        let curTitle: String
+        let spoken: String
+        if slides.indices.contains(currentSlideIndex) {
+            let cur = slides[currentSlideIndex]
+            curTitle = cur["title"] as? String ?? ""
+            let curCaption = cur["caption"] as? String ?? ""
+            let curBullets = (cur["bullets"] as? [String] ?? []).joined(separator: "；")
+            spoken = [curTitle, curCaption, curBullets].filter { !$0.isEmpty }.joined(separator: "。")
+        } else {
+            curTitle = longTitle
+            spoken = longTitle
+        }
         stageHost.setAccessibilityElement(true)
         stageHost.setAccessibilityRole(.group)
         stageHost.setAccessibilityLabel(L10n.t(
@@ -1686,17 +1755,29 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
 
     @objc private func shareCurrentPosterViaSystem() {
         guard hasData else { return }
-        runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: false, toSystemShareAnchor: shareButton, slideId: currentSlideId)
+        if isOnLongScrollPage {
+            runAnnualExport(kind: "annual_long", isPdf: false, toClipboard: false, toSystemShareAnchor: shareButton)
+        } else {
+            runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: false, toSystemShareAnchor: shareButton, slideId: currentSlideId)
+        }
     }
 
     @objc private func copyCurrentPosterImage() {
         guard hasData else { return }
-        runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: true, slideId: currentSlideId)
+        if isOnLongScrollPage {
+            runAnnualExport(kind: "annual_long", isPdf: false, toClipboard: true)
+        } else {
+            runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: true, slideId: currentSlideId)
+        }
     }
 
     @objc private func exportCurrentSlidePng() {
         guard hasData else { return }
-        runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: false, slideId: currentSlideId)
+        if isOnLongScrollPage {
+            runAnnualExport(kind: "annual_long", isPdf: false, toClipboard: false)
+        } else {
+            runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: false, slideId: currentSlideId)
+        }
     }
 
     @objc private func exportAllSlidesPngBatch() {
@@ -1745,7 +1826,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                     "theme": self.activePosterTheme(),
                     "locale": self.activePosterLocale(),
                     "hideEquivalentCost": self.isHideEquivalentCostEnabled(),
-                    "aspect": "9:16",
+                    "aspect": "3:4",
                     "nickname": validNickname,
                     "snapshotId": activeSnapId
                 ]
@@ -1766,7 +1847,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                             }
                         case .success(let value):
                             let w = CGFloat((value["width"] as? NSNumber)?.doubleValue ?? 1080)
-                            let h = CGFloat((value["height"] as? NSNumber)?.doubleValue ?? 1920)
+                            let h = CGFloat((value["height"] as? NSNumber)?.doubleValue ?? 1440)
                             var pages: [String] = []
                             if let rawStrings = value["pages"] as? [String] {
                                 pages = rawStrings
@@ -1848,7 +1929,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             "theme": activePosterTheme(),
             "locale": activePosterLocale(),
             "hideEquivalentCost": isHideEquivalentCostEnabled(),
-            "aspect": "9:16",
+            "aspect": "3:4",
             "nickname": validNickname,
             "snapshotId": activeSnapId
         ]
@@ -1874,7 +1955,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                     }
                 case .success(let value):
                     let w = CGFloat((value["width"] as? NSNumber)?.doubleValue ?? 1080)
-                    let h = CGFloat((value["height"] as? NSNumber)?.doubleValue ?? 1920)
+                    let h = CGFloat((value["height"] as? NSNumber)?.doubleValue ?? 1440)
                     let fileName = (value["suggestedFilename"] as? String) ?? (isPdf ? "gravitybox-annual.pdf" : "gravitybox-annual.png")
                     let handleRendered: (Result<Data, Error>) -> Void = { r in
                         switch r {

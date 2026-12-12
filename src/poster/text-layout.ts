@@ -448,3 +448,68 @@ export function buildYearStamp(annual: AnnualReport): string {
   if (annual.is_rolling_365) return '365D';
   return 'ALL';
 }
+
+export function formatCompactTokensParts(tokens: number): { value: string; unit: string } {
+  if (!Number.isFinite(tokens) || tokens <= 0) return { value: '0', unit: '' };
+  if (tokens >= 1_000_000_000) return { value: (tokens / 1_000_000_000).toFixed(2), unit: 'B' };
+  if (tokens >= 1_000_000) return { value: (tokens / 1_000_000).toFixed(2), unit: 'M' };
+  if (tokens >= 1_000) return { value: (tokens / 1_000).toFixed(1), unit: 'K' };
+  return { value: String(Math.round(tokens)), unit: '' };
+}
+
+export function formatShortDateLabel(isoDate: string | null | undefined, isEn: boolean, includeYear = false): string {
+  const s = String(isoDate || '').trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (!m) return s || '—';
+  const yr = m[1]!;
+  const mon = Number(m[2]!);
+  const day = Number(m[3]!);
+  if (isEn) {
+    const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const base = `${names[Math.max(0, Math.min(11, mon - 1))]!} ${day}`;
+    return includeYear ? `${base}, ${yr}` : base;
+  }
+  const base = `${mon} 月 ${day} 日`;
+  return includeYear ? `${yr} 年 ${base}` : base;
+}
+
+export function formatDotDateRange(
+  startIso: string | null | undefined,
+  endIso: string | null | undefined,
+  isEn: boolean,
+): string {
+  const s = String(startIso || '').trim();
+  const e = String(endIso || '').trim();
+  if (!s || !e) return '';
+  if (isEn) {
+    const sm = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+    const em = /^(\d{4})-(\d{2})-(\d{2})/.exec(e);
+    if (!sm || !em) return `${s} — ${e}`;
+    const names = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+    const sLabel = `${names[Number(sm[2]) - 1] ?? sm[2]} ${Number(sm[3])}`;
+    const eLabel = `${names[Number(em[2]) - 1] ?? em[2]} ${Number(em[3])}`;
+    return sm[1] === em[1] ? `${sLabel} — ${eLabel}, ${em[1]}` : `${sLabel}, ${sm[1]} — ${eLabel}, ${em[1]}`;
+  }
+  return `${s.replace(/-/g, '.')} — ${e.replace(/-/g, '.')}`;
+}
+
+/**
+ * Editorial prose wrapper: wraps by visual units without ever splitting ASCII numbers/words,
+ * avoids orphan punctuation at line start, and balances short Chinese orphan tails at commas.
+ */
+export function wrapEditorialLines(text: string, maxVisualUnits: number, isEn: boolean, maxLines = 3): string[] {
+  const clean = String(text ?? '').trim();
+  if (!clean) return [];
+  const lines = wrapVisualLines(clean, maxVisualUnits, maxLines);
+  if (!isEn && lines.length === 2 && !lines[1]!.endsWith('…') && visualWidthOf(lines[1]!) <= 12) {
+    const commaIdx = clean.indexOf('，');
+    if (commaIdx > 4 && commaIdx < clean.length - 4) {
+      const a = clean.slice(0, commaIdx + 1).trim();
+      const b = clean.slice(commaIdx + 1).trim();
+      if (visualWidthOf(a) <= maxVisualUnits && visualWidthOf(b) <= maxVisualUnits) {
+        return [a, b];
+      }
+    }
+  }
+  return lines;
+}

@@ -258,14 +258,15 @@ test('Insights, Annual Report, single-card subMode=2, Ch.04 (9:16 & 3:4), and Lo
   assert.ok(cardPoster.svg.includes('18m 24s') && cardPoster.svg.includes('最长任务'));
   assert.equal(cardPoster.svg.includes('private@example.invalid'), false);
 
-  // Annual Ch.04 (9:16 ZH + EN, legacy 3:4 silently coerced) and Long Scroll ACT V
-  const ch4Zh916 = renderAnnualSlidePosterSvg(annZh, 'rhythm_and_depth', { theme: 'dark', aspect: '9:16' });
-  const ch4EnCoerced = renderAnnualSlidePosterSvg(annEn, 'rhythm_and_depth', { theme: 'light', aspect: '3:4' });
+  // Annual Ch.05 Memorable Moments (3:4 ZH + EN, legacy 9:16 silently coerced) and Long Scroll
+  const ch5Zh = renderAnnualSlidePosterSvg(annZh, 'memorable_moments', { theme: 'dark', aspect: '9:16' });
+  const ch5En = renderAnnualSlidePosterSvg(annEn, 'memorable_moments', { theme: 'light', aspect: '3:4' });
   const longZh = renderAnnualLongPosterSvg(annZh, { theme: 'dark' });
-  assert.equal(ch4EnCoerced.height, 1920);
-  assert.ok(ch4Zh916.svg.includes('最长单轮任务') && ch4Zh916.svg.includes('18m 24s') && ch4Zh916.svg.includes('24 工具'));
-  assert.ok(ch4EnCoerced.svg.includes('LONGEST TURN') && ch4EnCoerced.svg.includes('18m 24s') && ch4EnCoerced.svg.includes('24 tools'));
-  assert.ok(longZh.svg.includes('最长单轮任务：18m 24s'));
+  assert.equal(ch5En.height, 1440);
+  assert.equal(ch5Zh.height, 1440);
+  assert.ok(ch5Zh.svg.includes('18 分钟') && ch5Zh.svg.includes('12 步'));
+  assert.ok(ch5En.svg.includes('(18m)') && ch5En.svg.includes('12-step'));
+  assert.ok(longZh.svg.includes('最长单轮 18 分钟'));
 
   // Legacy events without turn_index must gracefully omit longest-turn labels without showing 0s
   const legacyEvents = eventsWithTasks.map(({ turn_index: _a, turn_active_seconds: _b, turn_tool_calls: _c, ...rest }) => rest);
@@ -273,8 +274,8 @@ test('Insights, Annual Report, single-card subMode=2, Ch.04 (9:16 & 3:4), and Lo
   const annLegacy = computeAnnualReport(legacyEvents, { year: 2026, nowMs, locale: 'zh-Hans' });
   assert.equal(insLegacy.cards.session_depth.data.longest_task, null);
   assert.equal(insLegacy.cards.session_depth.metrics[0]?.id, 'longest_session');
-  const ch4Legacy = renderAnnualSlidePosterSvg(annLegacy, 'rhythm_and_depth', { theme: 'dark' });
+  const ch5Legacy = renderAnnualSlidePosterSvg(annLegacy, 'memorable_moments', { theme: 'dark' });
   const longLegacy = renderAnnualLongPosterSvg(annLegacy, { theme: 'dark' });
-  assert.equal(ch4Legacy.svg.includes('最长单轮任务'), false);
-  assert.equal(longLegacy.svg.includes('最长单轮任务'), false);
+  assert.equal(ch5Legacy.svg.includes('18 分钟'), false);
+  assert.equal(longLegacy.svg.includes('最长单轮'), false);
 });

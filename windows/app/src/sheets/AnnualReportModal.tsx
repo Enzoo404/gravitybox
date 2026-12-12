@@ -63,7 +63,7 @@ function normalizePosterPages(
   rawPages: Array<string | PosterSvgPage> | undefined,
   fallbackSvg: string | undefined,
   defaultWidth = 1080,
-  defaultHeight = 1920,
+  defaultHeight = 1440,
 ): PosterSvgPage[] {
   if (Array.isArray(rawPages) && rawPages.length > 0) {
     const out: PosterSvgPage[] = [];
@@ -108,7 +108,15 @@ export function canReuseAnnualPreviewPage(options: {
  * (.gb-anim-* and .gb-totem-orbit) work identically to macOS WKWebView while stripping any
  * untrusted script/event-handler nodes under strict CSP.
  */
-function SafeInlinePosterSvg({ svg, className }: { svg: string; className?: string }) {
+function SafeInlinePosterSvg({
+  svg,
+  className,
+  scrollable = false,
+}: {
+  svg: string;
+  className?: string;
+  scrollable?: boolean;
+}) {
   const hostRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -134,7 +142,7 @@ function SafeInlinePosterSvg({ svg, className }: { svg: string; className?: stri
       }
       const imported = document.importNode(root, true);
       imported.style.width = '100%';
-      imported.style.height = '100%';
+      imported.style.height = scrollable ? 'auto' : '100%';
       imported.style.display = 'block';
       host.appendChild(imported);
     } catch {
@@ -143,9 +151,15 @@ function SafeInlinePosterSvg({ svg, className }: { svg: string; className?: stri
     return () => {
       host.replaceChildren();
     };
-  }, [svg]);
+  }, [svg, scrollable]);
 
-  return <div ref={hostRef} className={className} style={{ width: '100%', height: '100%' }} />;
+  return (
+    <div
+      ref={hostRef}
+      className={className}
+      style={{ width: '100%', height: scrollable ? 'auto' : '100%' }}
+    />
+  );
 }
 
 export function AnnualReportGallery({
@@ -315,7 +329,7 @@ export function AnnualReportGallery({
   const [reloadNonce, setReloadNonce] = useState(0);
   const scopeBaseSignature = `${selectedYear}|${accountId}|${environmentId}`;
   const scopeSignature = `${scopeBaseSignature}|${posterLocale}`;
-  const expectedPreviewKey = `${scopeSignature}|9:16|${hideEquivalentCost ? 'nocost' : 'cost'}|${posterTheme}|${appliedNickname.trim()}|${report?.snapshot_id ?? ''}`;
+  const expectedPreviewKey = `${scopeSignature}|3:4|${hideEquivalentCost ? 'nocost' : 'cost'}|${posterTheme}|${appliedNickname.trim()}|${report?.snapshot_id ?? ''}`;
 
   const handleSnapshotExpired = useCallback(() => {
     setReport((prev) => (prev ? { ...prev, snapshot_id: undefined } : prev));
@@ -386,7 +400,7 @@ export function AnnualReportGallery({
   );
   const hasData = report === null ? true : report.has_data !== false && slides.length > 0;
 
-  // Step 2: Fetch canonical 9:16 WYSIWYG poster preview pages (forced QR)
+  // Step 2: Fetch canonical 3:4 WYSIWYG preview pages + Page 7 Annual Chronicle Long Scroll
   useEffect(() => {
     if (!active || !reportReadyKey || reportReadyKey !== scopeSignature || !hasData || slides.length === 0) {
       setPreviewReadyKey('');
@@ -400,9 +414,8 @@ export function AnnualReportGallery({
 
     void (async () => {
       try {
-        const reply = await backendRequest<PosterSvgReply>({
+        const basePayload = {
           command: 'insights_poster_svg',
-          kind: 'annual_pdf_pages',
           year: yearPayload,
           accountId,
           environmentId,
@@ -410,18 +423,29 @@ export function AnnualReportGallery({
           locale: posterLocale,
           hideProgressDots: true,
           hideEquivalentCost,
-          aspect: '9:16',
+          aspect: '3:4',
           nickname: safeNickname,
           ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
-        });
+        };
+        const [pagesReply, longReply] = await Promise.all([
+          backendRequest<PosterSvgReply>({ ...basePayload, kind: 'annual_pdf_pages' }),
+          backendRequest<PosterSvgReply>({ ...basePayload, kind: 'annual_long' }),
+        ]);
         if (seq !== previewSeqRef.current) return;
-        if (reply?.ok) {
+        if (pagesReply?.ok) {
           const normalized = normalizePosterPages(
-            reply.pages,
-            reply.svg,
-            reply.width ?? 1080,
-            reply.height ?? 1920,
+            pagesReply.pages,
+            pagesReply.svg,
+            pagesReply.width ?? 1080,
+            pagesReply.height ?? 1440,
           );
+          if (longReply?.ok && typeof longReply.svg === 'string' && longReply.svg.trim()) {
+            normalized.push({
+              width: longReply.width ?? 1080,
+              height: longReply.height ?? 2400,
+              svg: longReply.svg,
+            });
+          }
           setPreviewPages(normalized);
           setPreviewReadyKey(reqPreviewKey);
         }
@@ -450,20 +474,22 @@ export function AnnualReportGallery({
     report?.snapshot_id,
   ]);
 
+  const totalGalleryPages = hasData && slides.length > 0 ? slides.length + 1 : 0;
+  const isOnLongScrollPage = hasData && slides.length > 0 && slideIdx === slides.length;
   const currentSlide = slides[slideIdx] ?? null;
   const activePreviewPage = previewPages[slideIdx] ?? null;
 
   const navigateToSlide = useCallback(
     (nextIdx: number) => {
-      if (!hasData || slides.length === 0) return;
-      const clamped = Math.max(0, Math.min(slides.length - 1, nextIdx));
+      if (!hasData || totalGalleryPages === 0) return;
+      const clamped = Math.max(0, Math.min(totalGalleryPages - 1, nextIdx));
       setSlideIdx((prev) => {
         if (clamped === prev) return prev;
         setSlideDir(clamped > prev ? 1 : -1);
         return clamped;
       });
     },
-    [hasData, slides.length],
+    [hasData, totalGalleryPages],
   );
 
   const handleCopyCurrentPoster = useCallback(async () => {
@@ -491,15 +517,15 @@ export function AnnualReportGallery({
         }
         const reply = await backendRequest<PosterSvgReply>({
           command: 'insights_poster_svg',
-          kind: 'annual_slide',
+          kind: isOnLongScrollPage ? 'annual_long' : 'annual_slide',
           year: yearPayload,
           accountId,
           environmentId,
           theme: posterTheme,
           locale: posterLocale,
           hideEquivalentCost,
-          aspect: '9:16',
-          slideId: currentSlide?.id ?? 'cover',
+          aspect: '3:4',
+          ...(isOnLongScrollPage ? {} : { slideId: currentSlide?.id ?? 'cover' }),
           nickname: appliedNickname.trim() || undefined,
           snapshotId: committedSnapshotId,
         });
@@ -514,7 +540,7 @@ export function AnnualReportGallery({
         page = {
           svg: reply.svg,
           width: reply.width ?? 1080,
-          height: reply.height ?? 1920,
+          height: reply.height ?? 1440,
         };
       }
       await copyPosterPngToClipboard(page.svg, page.width, page.height, locale);
@@ -709,9 +735,9 @@ export function AnnualReportGallery({
       }
       if (!hasData || slides.length === 0) return;
 
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[1-6]$/.test(e.key)) {
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[1-7]$/.test(e.key)) {
         const idx = Number(e.key) - 1;
-        if (idx < slides.length) {
+        if (idx < totalGalleryPages) {
           e.preventDefault();
           navigateToSlide(idx);
         }
@@ -728,7 +754,7 @@ export function AnnualReportGallery({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [active, hasData, slides.length, slideIdx, styleMenuOpen, exportMenuOpen, handleCopyCurrentPoster, navigateToSlide, onClose]);
+  }, [active, hasData, slides.length, totalGalleryPages, slideIdx, styleMenuOpen, exportMenuOpen, handleCopyCurrentPoster, navigateToSlide, onClose]);
 
   const handleExport = async (kind: Exclude<ExportKind, 'copy'>) => {
     if (exporting || !hasData || slides.length === 0) return;
@@ -757,7 +783,7 @@ export function AnnualReportGallery({
           theme: posterTheme,
           locale: posterLocale,
           hideEquivalentCost,
-          aspect: '9:16',
+          aspect: '3:4',
           ...(kind === 'pdf' ? { forPdf: true } : {}),
           nickname: safeNickname,
           snapshotId: committedSnapshotId,
@@ -770,7 +796,7 @@ export function AnnualReportGallery({
           showFloatingToast(reply?.error || t('usage_log.export.failed', { error: 'SVG failed' }), true, 3200);
           return;
         }
-        const pages = normalizePosterPages(reply.pages, reply.svg, reply.width ?? 1080, reply.height ?? 1920);
+        const pages = normalizePosterPages(reply.pages, reply.svg, reply.width ?? 1080, reply.height ?? 1440);
         if (pages.length === 0) {
           showFloatingToast(t('usage_log.export.failed', { error: 'Empty pages' }), true, 3200);
           return;
@@ -814,7 +840,8 @@ export function AnnualReportGallery({
         return;
       }
 
-      const backendKind = kind === 'slide' ? 'annual_slide' : 'annual_long';
+      const effectiveLong = kind === 'long' || (kind === 'slide' && isOnLongScrollPage);
+      const backendKind = effectiveLong ? 'annual_long' : 'annual_slide';
       const payload: Record<string, unknown> = {
         command: 'insights_poster_svg',
         kind: backendKind,
@@ -824,11 +851,11 @@ export function AnnualReportGallery({
         theme: posterTheme,
         locale: posterLocale,
         hideEquivalentCost,
-        aspect: '9:16',
+        aspect: '3:4',
         nickname: safeNickname,
         snapshotId: committedSnapshotId,
       };
-      if (kind === 'slide') {
+      if (!effectiveLong) {
         payload.slideId = currentSlide?.id ?? 'cover';
       }
       const reply = await backendRequest<PosterSvgReply>(payload);
@@ -841,11 +868,11 @@ export function AnnualReportGallery({
         return;
       }
       const dialogTitle =
-        kind === 'slide' ? t('annual_report.ui.export_current_png') : t('annual_report.ui.export_long');
+        !effectiveLong ? t('annual_report.ui.export_current_png') : t('annual_report.ui.export_long');
       const res = await exportPosterPng({
         svg: reply.svg,
         width: reply.width || 1080,
-        height: reply.height || 1920,
+        height: reply.height || 1440,
         defaultFileName: reply.suggestedFilename || `gravitybox-annual-${selectedYear}-${kind}.png`,
         dialogTitle,
         locale,
@@ -873,7 +900,7 @@ export function AnnualReportGallery({
     }
   };
 
-  const totalSlides = Math.max(1, slides.length || 6);
+  const totalSlides = Math.max(1, totalGalleryPages || 7);
   const actionsDisabled = !hasData || loadingReport || slides.length === 0 || Boolean(exporting);
   const alternativeYears = useMemo(() => {
     const selectedNum = Number(selectedYear);
@@ -881,7 +908,7 @@ export function AnnualReportGallery({
   }, [discoveredYears, selectedYear]);
 
   const showPrevArrow = hasData && !loadingReport && slideIdx > 0;
-  const showNextArrow = hasData && !loadingReport && slideIdx < slides.length - 1;
+  const showNextArrow = hasData && !loadingReport && slideIdx < totalGalleryPages - 1;
 
   return (
     <div
@@ -1278,16 +1305,17 @@ export function AnnualReportGallery({
         >
           {Array.from({ length: totalSlides }, (_, idx) => {
             const slide = slides[idx];
-            const slideTitle = slide?.title || '';
+            const slideTitle = slide?.title || t('annual_report.ui.long_scroll_title');
             const activeSeg = hasData && idx === slideIdx;
             const visitedSeg = hasData && idx < slideIdx;
+            const clickable = hasData && idx < totalGalleryPages;
             return (
               <button
                 key={idx}
                 type="button"
-                disabled={!hasData || idx >= slides.length}
+                disabled={!clickable}
                 onClick={() => {
-                  if (idx < slides.length) navigateToSlide(idx);
+                  if (clickable) navigateToSlide(idx);
                 }}
                 title={slideTitle || undefined}
                 aria-label={t('annual_report.ui.slide_a11y', {
@@ -1300,7 +1328,7 @@ export function AnnualReportGallery({
                   border: 'none',
                   borderRadius: 999,
                   padding: 0,
-                  cursor: hasData && idx < slides.length ? 'pointer' : 'default',
+                  cursor: clickable ? 'pointer' : 'default',
                   background: 'var(--track)',
                   overflow: 'hidden',
                   position: 'relative',
@@ -1454,7 +1482,7 @@ export function AnnualReportGallery({
               data-testid="annual-poster-stage"
               data-slide-index={slideIdx}
               data-slide-total={totalSlides}
-              data-poster-aspect="9:16"
+              data-poster-aspect="3:4"
               role="region"
               aria-live="polite"
               aria-label={
@@ -1462,10 +1490,12 @@ export function AnnualReportGallery({
                   ? [currentSlide.title, currentSlide.caption, ...(currentSlide.bullets ?? [])]
                       .filter(Boolean)
                       .join(' — ')
-                  : t('annual_report.ui.window_title')
+                  : isOnLongScrollPage
+                    ? t('annual_report.ui.long_scroll_title')
+                    : t('annual_report.ui.window_title')
               }
               onWheel={(e) => {
-                if (!hasData || slides.length <= 1) return;
+                if (!hasData || totalGalleryPages <= 1) return;
                 if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 4) {
                   wheelAccumRef.current += e.deltaX;
                   const now = performance.now();
@@ -1492,7 +1522,7 @@ export function AnnualReportGallery({
                 height: '100%',
                 maxHeight: '100%',
                 maxWidth: 'calc(100% - 84px)',
-                aspectRatio: '9 / 16',
+                aspectRatio: '3 / 4',
                 borderRadius: 14,
                 overflow: 'hidden',
                 border: '0.75px solid var(--border-strong)',
@@ -1518,14 +1548,16 @@ export function AnnualReportGallery({
                     className="gb-stage-animated"
                     aria-label={t('annual_report.ui.slide_alt', {
                       index: String(slideIdx + 1),
-                      title: currentSlide?.title || '',
+                      title: currentSlide?.title || t('annual_report.ui.long_scroll_title'),
                     })}
                     style={{
                       width: '100%',
                       height: '100%',
                       position: 'relative',
                       opacity: loadingPreview ? 0.55 : 1,
-                      pointerEvents: 'none',
+                      pointerEvents: isOnLongScrollPage ? 'auto' : 'none',
+                      overflowY: isOnLongScrollPage ? 'auto' : 'hidden',
+                      overflowX: 'hidden',
                     }}
                   >
                     <section
@@ -1533,12 +1565,12 @@ export function AnnualReportGallery({
                       className="slide active"
                       style={{
                         width: '100%',
-                        height: '100%',
+                        height: isOnLongScrollPage ? 'auto' : '100%',
                         transform: prefersReducedMotion || slideDir === 0 ? 'none' : 'translate3d(0,0,0)',
                         transition: prefersReducedMotion ? 'opacity 120ms ease' : 'opacity 220ms ease, transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
                       }}
                     >
-                      <SafeInlinePosterSvg svg={activePreviewPage.svg} />
+                      <SafeInlinePosterSvg svg={activePreviewPage.svg} scrollable={isOnLongScrollPage} />
                     </section>
                   </div>
                   {loadingPreview && (
@@ -1560,12 +1592,12 @@ export function AnnualReportGallery({
                 </>
               ) : (
                 <span style={{ fontSize: 12.5, color: 'var(--text-secondary)', padding: 16, textAlign: 'center' }}>
-                  {currentSlide?.title || '—'}
+                  {currentSlide?.title || t('annual_report.ui.long_scroll_title')}
                 </span>
               )}
 
-              {/* Left / Right Invisible Click Zones */}
-              {showPrevArrow && (
+              {/* Left / Right Invisible Click Zones (disabled on Page 7 scrollable Long Scroll so vertical scroll stays smooth) */}
+              {showPrevArrow && !isOnLongScrollPage && (
                 <div
                   onClick={() => {
                     navigateToSlide(slideIdx - 1);
@@ -1573,7 +1605,7 @@ export function AnnualReportGallery({
                   style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: '22%', cursor: 'pointer', zIndex: 4 }}
                 />
               )}
-              {showNextArrow && (
+              {showNextArrow && !isOnLongScrollPage && (
                 <div
                   onClick={() => {
                     navigateToSlide(slideIdx + 1);
@@ -1655,7 +1687,7 @@ export function AnnualReportGallery({
 }
 
 /**
- * Fallback narrow 9:16 vertical gallery modal used when running outside the Tauri multi-window desktop runtime
+ * Fallback narrow 3:4 vertical gallery modal used when running outside the Tauri multi-window desktop runtime
  * (e.g. browser preview / Playwright UI smoke checks). Desktop runtime opens the standalone `annual` window.
  */
 export function AnnualReportModal({
@@ -1681,7 +1713,7 @@ export function AnnualReportModal({
     <Modal
       open={open}
       onClose={handleModalClose}
-      maxWidth={436}
+      maxWidth={448}
       ariaLabelledBy="gb-annual-report-title"
     >
       <span id="gb-annual-report-title" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>

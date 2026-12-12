@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -28,11 +28,16 @@ import { parseBenchmarkArgs } from '../tools/benchmark-usage.mjs';
 import { parseCustomTimeRange } from '../dist/usage-speed.js';
 import { resolveAnnualSpanTone } from '../dist/poster/text-layout.js';
 
-function makeTmpDir(t, prefix = 'gb-audit-v140-') {
+const createdTmpDirs = [];
+after(async () => {
+  for (const dir of createdTmpDirs) {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
+  }
+});
+
+function makeTmpDir(_t, prefix = 'gb-audit-v140-') {
   return mkdtemp(join(tmpdir(), prefix)).then(dir => {
-    t.after(async () => {
-      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
-    });
+    createdTmpDirs.push(dir);
     return dir;
   });
 }
@@ -709,18 +714,20 @@ test('P1-07/08/09/10, P2-01 & 3:4 Chapter 03 layout: poster accuracy, Zero-PII n
   const passportAll = renderAnnualSlidePosterSvg(repAll, 'dev_profile', { aspect: '9:16', theme: 'light' });
   assert.equal(passportAll.svg.includes('全历史编码热力图'), true);
 
-  // P1-08 + Replay 5.1 silent 3:4 -> 9:16 coercion (no -3x4 suffix)
+  // P1-08 + Replay 6.0 canonical 3:4 Editorial format (1080×1440, no -3x4 suffix)
   const ch02 = renderAnnualSlidePosterSvg(repAll, 'model_journey', { aspect: '3:4', theme: 'dark' });
-  assert.equal(ch02.height, 1920);
+  assert.equal(ch02.height, 1440);
   assert.equal(ch02.suggestedFilename.includes('-3x4'), false);
   assert.equal(ch02.svg.includes('★ '), true, 'visible 12-month window must highlight its own peak');
   assert.equal(ch02.svg.includes('近 12 个活跃月'), true);
   assert.equal(ch02.svg.includes('全年巅峰'), false);
 
-  // P1-10: 100K+ milestone migrated into Ch.05 honor cabinet shows honest achieved badge value (290K)
+  // P1-10: Ch.05 renders 3 clean editorial keepsake frames without medal-cabinet clutter
   const rep100k = computeAnnualReport([samples[2], samples[3]], { year: 2025, locale: 'zh-Hans', nowMs: Date.UTC(2025, 11, 20) });
-  const ch05 = renderAnnualSlidePosterSvg(rep100k, 'memorable_moments', { aspect: '9:16', theme: 'dark' });
-  assert.equal(ch05.svg.includes('>290K<'), true);
+  const ch05 = renderAnnualSlidePosterSvg(rep100k, 'memorable_moments', { aspect: '3:4', theme: 'dark' });
+  assert.equal(ch05.height, 1440);
+  assert.equal(ch05.svg.includes('三帧值得记住的时间切片'), true);
+  assert.equal(ch05.svg.includes('年度荣耀勋章柜'), false);
 
   // P2-01: Gravity Replay 5.0 omits QR and repo URL across annual_summary, annual_long, annual_pdf_pages & IPC handler
   const sumNoQr = renderAnnualSummaryPosterSvg(repAll, { showQrCode: false, qrOnAllPages: true });

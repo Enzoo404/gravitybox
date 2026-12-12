@@ -319,7 +319,7 @@ test('UsageLedger.queryAnnualReport and IPC router handle insights_summary, annu
     assert.equal(replies[1].report.is_all_time, true);
     assert.equal(replies[2].ok, true);
     assert.equal(replies[2].width, 1080);
-    assert.equal(replies[2].height, 1920, 'annual poster renderer defaults to 9:16 (1920px height)');
+    assert.equal(replies[2].height, 1440, 'annual poster renderer defaults to 3:4 (1440px height)');
     assert.equal(replies[2].pages.length, 6);
   } finally {
     await ledger.close(1000);
@@ -379,7 +379,7 @@ test('Annual replay data accuracy: actual-value medals, salient model shift, una
   assert.equal(typeof journey.data.top_model_avg_tps, 'number');
   assert.notEqual(journey.data.top_model_avg_tps, report.totals.avg_tps);
   const mixSvg = renderAnnualSlidePosterSvg(report, 'model_journey', { theme: 'dark' }).svg;
-  assert.ok(mixSvg.includes('Sonnet 4.6') && mixSvg.includes('算力份额'));
+  assert.ok(mixSvg.includes('Sonnet 4.6') && mixSvg.includes('全年算力占比'));
   assert.equal(mixSvg.includes('tok/s'), false, 'annual model_journey story poster omits noisy tok/s telemetry');
 
   // A5: 目录未收录的 slug 兜底美化；占位符与非 slug 原样

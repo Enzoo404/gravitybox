@@ -367,12 +367,12 @@ test('all 8 card posters and all 6 annual chapters (3:4 + 9:16 + long + PDF) ren
   // All 6 Gravity Replay 5.1 chapters converge to pure 9:16 (1080x1920) across Dark & Light;
   // legacy aspect='3:4' coerces silently to 9:16 with no -3x4 filename suffix.
   const LIGHT_PAPER_TOP_BY_SLIDE = {
-    cover: '#E8F0FC',
-    model_journey: '#FCEBE3',
-    compute_alchemy: '#E2F5EC',
-    rhythm_and_depth: '#FBF0D9',
-    memorable_moments: '#FAE6EE',
-    dev_profile: '#DEF2F3',
+    cover: '#F7F4EE',
+    model_journey: '#F8F4EC',
+    compute_alchemy: '#F3F5F1',
+    rhythm_and_depth: '#F8F3E9',
+    memorable_moments: '#F8F2EF',
+    dev_profile: '#F5F4F0',
   };
   assert.equal(ANNUAL_SLIDE_ORDER.length, 6);
   for (const slideId of ANNUAL_SLIDE_ORDER) {
@@ -385,42 +385,41 @@ test('all 8 card posters and all 6 annual chapters (3:4 + 9:16 + long + PDF) ren
         });
         assert.equal(poster.kind, 'annual_slide');
         assert.equal(poster.width, 1080);
-        assert.equal(poster.height, 1920, `${slideId} (${aspect}) must render canonical 9:16 height 1920`);
+        assert.equal(poster.height, 1440, `${slideId} (${aspect}) must render canonical 3:4 height 1440`);
         assert.equal(poster.suggestedFilename.includes('-3x4'), false, `${slideId} must not append -3x4 suffix`);
         assert.ok(poster.svg.startsWith('<?xml version="1.0"'));
         assert.ok(poster.svg.includes('GravityBox'));
         assert.ok(poster.svg.includes('aria-label="Minimal Colophon"'));
-        assert.equal(poster.svg.includes('aria-label="QR Code"'), false, 'annual Replay 5.1 poster must omit QR code');
-        assert.equal(poster.svg.includes(GRAVITYBOX_REPO_SHORT), false, 'annual Replay 5.1 poster must omit GitHub URL');
-        assert.ok(poster.svg.includes('y1="1854"'), `annual minimal colophon hairline must sit at y=1854`);
+        assert.equal(poster.svg.includes('aria-label="QR Code"'), false, 'annual Replay 6.0 poster must omit QR code');
+        assert.equal(poster.svg.includes(GRAVITYBOX_REPO_SHORT), false, 'annual Replay 6.0 poster must omit GitHub URL');
+        assert.ok(poster.svg.includes('y1="1366"'), 'annual minimal colophon hairline must sit at y=1366 for 1440px 3:4 canvas');
         assert.ok(poster.svg.includes('@Dev&lt;Tag&gt;&amp;1'));
         assert.equal(poster.svg.includes('private-user@example.invalid'), false);
         assert.equal(poster.svg.includes('secret-prod-server'), false);
         assert.equal(poster.svg.includes('rgba('), false, `${slideId} (${aspect}/${theme}) must normalize rgba() for CoreSVG`);
+        assert.equal(poster.svg.includes('第一章') || poster.svg.includes('第二章'), false, `${slideId} must omit chapter prefix`);
         if (theme === 'light') {
-          assert.ok(poster.svg.includes(LIGHT_PAPER_TOP_BY_SLIDE[slideId]), `${slideId} light theme must use its Editorial Paper palette`);
+          assert.ok(poster.svg.includes(LIGHT_PAPER_TOP_BY_SLIDE[slideId]), `${slideId} light theme must use Editorial Warm Paper palette`);
         }
       }
     }
   }
 
-  // Chapter 01 Cover: Monumental frameless odometer + zero heatmap spoiler (heatmap lives solely on Ch.06!)
-  const cover916 = renderAnnualSlidePosterSvg(annual, 'cover', { theme: 'light' });
-  assert.equal(cover916.height, 1920, 'annual slide defaults to canonical 9:16 (1920px height)');
-  assert.ok(cover916.svg.includes('年度总算力里程表'), 'zh cover slide must localize odometer heading');
-  assert.ok(cover916.svg.includes('TOTAL TOKENS PROCESSED'));
-  assert.equal(cover916.svg.includes('年度编码热力图'), false, 'cover slide must NOT spoil heatmap (owned solely by Ch.06)');
-  assert.equal(cover916.svg.includes('本技术专著'), false, 'cover slide must omit inflated book analogy');
+  // Page 01 Opening: Monumental typographic token sculpture + zero heatmap spoiler
+  const cover34 = renderAnnualSlidePosterSvg(annual, 'cover', { theme: 'light' });
+  assert.equal(cover34.height, 1440, 'annual slide defaults to canonical 3:4 (1440px height)');
+  assert.ok(cover34.svg.includes('序幕'));
+  assert.ok(cover34.svg.includes('TOTAL TOKENS PROCESSED'));
+  assert.equal(cover34.svg.includes('年度编码热力图'), false, 'cover slide must NOT spoil heatmap (owned solely by Passport)');
+  assert.equal(cover34.svg.includes('本技术专著'), false, 'cover slide must omit inflated book analogy');
 
-  // Chapter 02 Model Journey (Merged Model Mix + 12-Month Era Wave): unified model family colors + clean "(N 个月)"
-  const journey916 = renderAnnualSlidePosterSvg(annual, 'model_journey', { theme: 'dark' });
-  assert.ok(journey916.svg.includes('#01 年度本命引擎') && journey916.svg.includes('算力份额'));
-  assert.ok(journey916.svg.includes('逐月算力波峰与时代色带'));
-  assert.match(journey916.svg, /\(\d+ 个月\)/, 'Chinese era legend must use "(N 个月)"');
-  assert.doesNotMatch(journey916.svg, /\(\d+月\)/, 'Chinese era legend must never print ambiguous "(N月)"');
-  assert.equal(journey916.svg.includes('HIGH+'), false, 'model_journey omits raw HIGH+ engineering jargon');
+  // Page 02 Companion: sole monthly chart + chronological era ribbon + quiet supporting cast
+  const journey34 = renderAnnualSlidePosterSvg(annual, 'model_journey', { theme: 'dark' });
+  assert.ok(journey34.svg.includes('同行引擎') && journey34.svg.includes('全年算力占比'));
+  assert.ok(journey34.svg.includes('逐月算力脉搏与主力换挡'));
+  assert.equal(journey34.svg.includes('HIGH+'), false, 'model_journey omits raw HIGH+ engineering jargon');
   for (let m = 1; m <= 12; m++) {
-    assert.ok(journey916.svg.includes(`>${m}月<`), `model_journey 9:16 must render active month ${m}`);
+    assert.ok(journey34.svg.includes(`>${m}月<`), `model_journey 3:4 must render active month ${m}`);
   }
 
   // Partial-year model_journey hides empty leading months
@@ -433,55 +432,46 @@ test('all 8 card posters and all 6 annual chapters (3:4 + 9:16 + long + PDF) ren
   assert.equal(partialJourneySvg.svg.includes('>1月<'), false, 'model_journey must not render empty leading months');
   assert.ok(partialJourneySvg.svg.includes('>6月<') && partialJourneySvg.svg.includes('>12月<'));
 
-  // Chapter 03 Compute Alchemy: physical reuse leverage + hideEquivalentCost removes ALL "$" symbols!
-  const compute916 = renderAnnualSlidePosterSvg(annual, 'compute_alchemy', { theme: 'dark' });
-  assert.ok(compute916.svg.includes('累计命中复用') && compute916.svg.includes('最佳缓存效率月'));
-  assert.ok(compute916.svg.includes('每输入 10 份上下文'));
-  assert.equal(compute916.svg.includes('响应速度表现'), false);
+  // Page 03 Resonance: 10x10 Editorial dot matrix + hideEquivalentCost removes ALL "$" symbols
+  const compute34 = renderAnnualSlidePosterSvg(annual, 'compute_alchemy', { theme: 'dark' });
+  assert.ok(compute34.svg.includes('隐形默契') && compute34.svg.includes('上下文缓存命中率'));
+  assert.ok(compute34.svg.includes('累计命中复用 Token') && compute34.svg.includes('默契度最高月份'));
   const computeNoCost = renderAnnualSlidePosterSvg(annual, 'compute_alchemy', { theme: 'dark', hideEquivalentCost: true });
   assert.equal(computeNoCost.svg.includes('$'), false, 'hideEquivalentCost: true must strip all $ values from Ch.03');
-  assert.ok(computeNoCost.svg.includes('综合上下文缓存命中率') && computeNoCost.svg.includes('已隐藏等效金额'));
+  assert.ok(computeNoCost.svg.includes('上下文复用倍数'));
 
-  // Chapter 04 Rhythm & Depth (Merged 24h Polar Astrolabe + Marathon Battle, ZERO "Short Q&A" grey bar!)
+  // Page 04 Cadence: Pure transparent 24H astronomical clock + 7-day weekly pulse (no orange wall of bars)
   const conservationAnnual = structuredClone(annual);
   conservationAnnual.weekly_rhythm = {
     weekday_requests: 695,
     weekend_requests: 305,
     weekday_share_pct: 69.5,
     weekend_share_pct: 30.5,
+    by_weekday_requests: [100, 120, 90, 80, 75, 45, 30],
     busiest_weekday: 1,
   };
   const rdData = conservationAnnual.slides.find(s => s.id === 'rhythm_and_depth')?.data;
   if (rdData) rdData.weekly_rhythm = conservationAnnual.weekly_rhythm;
   const rhythmSlide = renderAnnualSlidePosterSvg(conservationAnnual, 'rhythm_and_depth', { theme: 'dark' });
-  assert.ok(rhythmSlide.svg.includes('data-peak-beacon="true"'), 'rhythm_and_depth polar clock must render peak beacon');
+  assert.ok(rhythmSlide.svg.includes('心流节律') && rhythmSlide.svg.includes('一周七日节拍'));
   assert.ok(rhythmSlide.svg.includes('工作日 70%  ·  周末 30%'), 'weekday + weekend percentages must strictly conserve 100%');
-  assert.ok(rhythmSlide.svg.includes('单场最长深潜战役') && rhythmSlide.svg.includes('第 1 步'));
-  assert.equal(rhythmSlide.svg.includes('>STEP 01<'), false, 'Chinese rhythm_and_depth localizes STEP 01');
   assert.equal(rhythmSlide.svg.includes('短问答'), false, 'rhythm_and_depth removes anti-narrative Short Q&A bar');
-
-  // Chapter 04 removes SSH rail completely and uses unified warm amber/copper palette (zero legacy cold purple)
   assert.equal(rhythmSlide.svg.includes('SSH 远端'), false, 'Ch.04 removes SSH rail completely');
-  assert.equal(rhythmSlide.svg.includes('#C084FC'), false, 'Ch.04 dark theme must replace legacy purple with warm copper');
-  assert.ok(rhythmSlide.svg.includes('#FB923C'), 'Ch.04 dark theme must use warm copper gradient');
+  assert.equal(rhythmSlide.svg.includes('#C084FC'), false, 'Ch.04 dark theme must keep warm amber/editorial palette');
 
-  // Chapter 05 Memorable Moments & Honors: vertical golden <rect> filament + 3 serif moments + migrated Medal Cabinet
-  const moments916 = renderAnnualSlidePosterSvg(annual, 'memorable_moments', { theme: 'dark' });
-  assert.ok(moments916.svg.includes('高光记忆与荣耀勋章') && moments916.svg.includes('铭记的时间坐标与勋章'));
-  assert.ok(moments916.svg.includes('fill="url(#fil-r5-memorable_moments-d-916)"'), 'Ch.05 vertical filament must use gradient-filled <rect>');
-  assert.ok(moments916.svg.includes('02 · 年度巅峰爆发日') && moments916.svg.includes('03 · 连续不熄火'));
-  assert.ok(moments916.svg.includes('年度荣耀勋章柜'), 'Ch.05 must host the migrated Medal Cabinet');
-  assert.equal(/\d+ 日</.test(moments916.svg), false, 'Ch.05 Chinese medals must unify day unit as 天, never 日');
+  // Page 05 Keepsakes: 3 pure cinematic film slices (no medal cabinet / gap-nagging)
+  const moments34 = renderAnnualSlidePosterSvg(annual, 'memorable_moments', { theme: 'dark' });
+  assert.ok(moments34.svg.includes('难忘瞬间') && moments34.svg.includes('三帧值得记住的时间切片'));
+  assert.equal(moments34.svg.includes('年度荣耀勋章柜'), false, 'Ch.05 must omit medal cabinet');
+  assert.equal(moments34.svg.includes('还差'), false, 'Ch.05 must never nag users with gap-to-next-tier copy');
   const momentsNoCost = renderAnnualSlidePosterSvg(annual, 'memorable_moments', { theme: 'dark', hideEquivalentCost: true });
-  assert.equal(momentsNoCost.svg.includes('$'), false, 'hideEquivalentCost: true must strip all $ values including cache_saved next_gap_label from Ch.05');
+  assert.equal(momentsNoCost.svg.includes('$'), false, 'hideEquivalentCost: true must strip all $ values from Ch.05');
 
-  // Chapter 06 Developer Passport: lean 4-layer card (Totem + 2x2 + Sole Heatmap + Zero-PII MRZ, no medals)
-  const profile916 = renderAnnualSlidePosterSvg(annual, 'dev_profile', { theme: 'dark' });
-  assert.ok(profile916.svg.includes('aria-label="Archetype Totem"'), 'Ch.06 must render deterministic Generative SVG Totem');
-  assert.ok(profile916.svg.includes('gb-totem-orbit'), 'Ch.06 totem must attach gb-totem-orbit outer ring');
-  assert.equal(profile916.svg.includes('年度荣耀勋章'), false, 'Ch.06 must no longer render medal tray after migration to Ch.05');
-  assert.ok(profile916.svg.includes('年度编码热力图'), 'Ch.06 owns the sole Annual Activity Heatmap');
-  assert.ok(profile916.svg.includes('GBX-26 //') && profile916.svg.includes('HYBRID-SSH // ZERO-UPLOAD'));
+  // Page 06 Developer Passport: hairline 2x2 ledger + circular embossed seal + fixed-scale heatmap + Zero-PII MRZ
+  const profile34 = renderAnnualSlidePosterSvg(annual, 'dev_profile', { theme: 'dark' });
+  assert.ok(profile34.svg.includes('LOCAL VERIFIED'), 'Ch.06 must render circular embossed passport seal');
+  assert.ok(profile34.svg.includes('年度编码足迹'), 'Ch.06 owns the sole Annual Activity Heatmap');
+  assert.ok(profile34.svg.includes('GBX-26 //') && profile34.svg.includes('HYBRID-SSH // ZERO-UPLOAD'));
   const profileNoCost = renderAnnualSlidePosterSvg(annual, 'dev_profile', { theme: 'dark', hideEquivalentCost: true });
   assert.equal(profileNoCost.svg.includes('$'), false, 'hideEquivalentCost: true must strip all $ values from Ch.06');
 
@@ -491,13 +481,13 @@ test('all 8 card posters and all 6 annual chapters (3:4 + 9:16 + long + PDF) ren
   const phraseSlide = renderAnnualSlidePosterSvg(phraseAnnual, 'dev_profile', { theme: 'dark' });
   assert.ok(phraseSlide.svg.includes('复杂架构'), 'Chinese phrase 复杂架构 must stay glued on one line');
 
-  // Empty-data reports render the single-page "Start Recording" onboarding poster (P3-1 / Option 1A)
+  // Empty-data reports render the 3:4 Editorial onboarding page
   const emptyAnnual = computeAnnualReport([], { year: 2026, nowMs, locale: 'zh-Hans' });
   const emptyLong = renderAnnualLongPosterSvg(emptyAnnual, { theme: 'dark' });
   assert.equal(emptyLong.svg.includes('$0.01'), false, 'empty long scroll must not show synthetic $0.01 axis');
   assert.equal(emptyLong.svg.includes('100% 本机'), false, 'empty long scroll must not claim 100% local on 0 sessions');
-  assert.equal(emptyLong.height, 1920, 'empty long scroll delegates to canonical 9:16 onboarding poster');
-  assert.ok(emptyLong.svg.includes('开启你的年度编码档案'), 'empty onboarding poster shows Chinese guidance title');
+  assert.equal(emptyLong.height, 1440, 'empty long scroll delegates to canonical 3:4 onboarding poster');
+  assert.ok(emptyLong.svg.includes('你的年度故事，即将落笔'), 'empty onboarding poster shows Chinese editorial title');
   const emptyPdf = renderAnnualPdfPageSvgs(emptyAnnual, { theme: 'light' });
   assert.equal(emptyPdf.pages.length, 1, 'empty annual PDF collapses to 1 onboarding page instead of 6 hollow shells');
 
@@ -538,57 +528,54 @@ test('all 8 card posters and all 6 annual chapters (3:4 + 9:16 + long + PDF) ren
   assert.ok(unpricedCard.svg.includes('未计价'));
   assert.ok(unpricedCard.svg.includes('当前模型未配置定价'));
 
-  // Annual Summary delegates directly to Chapter 06 (pure 9:16, legacy 3:4 coerces silently, zero QR!)
+  // Annual Summary delegates directly to Page 06 (canonical 3:4 Editorial passport, legacy 9:16 coerces silently, zero QR!)
   const shareDefault = renderAnnualSummaryPosterSvg(annual, { theme: 'dark' });
   assert.equal(shareDefault.width, 1080);
-  assert.equal(shareDefault.height, 1920, 'annual_summary defaults to canonical 9:16 vertical passport');
-  assert.equal(shareDefault.svg, profile916.svg, 'annual_summary delegates directly to Chapter 06');
+  assert.equal(shareDefault.height, 1440, 'annual_summary defaults to canonical 3:4 passport');
+  assert.equal(shareDefault.svg, profile34.svg, 'annual_summary delegates directly to Page 06');
   assert.equal(shareDefault.svg.includes('aria-label="QR Code"'), false);
   assert.equal(shareDefault.svg.includes(GRAVITYBOX_REPO_SHORT), false);
-  const shareLegacy3x4 = renderAnnualSummaryPosterSvg(annual, { theme: 'dark', aspect: '3:4' });
-  assert.equal(shareLegacy3x4.height, 1920, 'legacy 3:4 aspect coerces silently to 9:16');
-  assert.equal(shareLegacy3x4.suggestedFilename.includes('-3x4'), false);
+  const shareLegacy9x16 = renderAnnualSummaryPosterSvg(annual, { theme: 'dark', aspect: '9:16' });
+  assert.equal(shareLegacy9x16.height, 1440, 'legacy 9:16 aspect coerces silently to 3:4');
+  assert.equal(shareLegacy9x16.suggestedFilename.includes('-3x4'), false);
 
-  // Strict equal-width 2-col grid on Ch.06
-  const topRects = [...profile916.svg.matchAll(/<rect x="([\d.]+)" y="[\d.]+" width="([\d.]+)" height="[\d.]+" rx="28"/g)];
-  assert.ok(topRects.length >= 2 && topRects[0][2] === topRects[1][2], 'Ch.06 top row cards must share identical column width');
-
-  // Six-Act Compact Magazine Long Scroll (~2860px, strict reading order, no duplicate archetype title, zero QR/URL)
+  // Seamless Editorial Long Scroll (single-paper color-matched chronicle, zero QR/URL)
   const longPoster = renderAnnualLongPosterSvg(annual, { theme: 'light' });
   assert.equal(longPoster.width, 1080);
-  assert.ok(longPoster.height >= 2200 && longPoster.height <= 3200, `long scroll height ${longPoster.height} should be within content-measured bounds`);
+  assert.ok(longPoster.height >= 2000 && longPoster.height <= 3000, `long scroll height ${longPoster.height} should be within content-measured bounds`);
   assert.ok(longPoster.svg.includes('GravityBox') && longPoster.svg.includes('aria-label="Minimal Colophon"'));
   assert.equal(longPoster.svg.includes('aria-label="QR Code"'), false);
   assert.equal(longPoster.svg.includes(GRAVITYBOX_REPO_SHORT), false);
   const archTitle = annual.profile.archetype_title;
   const occurrences = longPoster.svg.split(`>${archTitle}<`).length - 1;
   assert.equal(occurrences, 1, `annual_long must not duplicate archetype title "${archTitle}"`);
-  assert.ok(longPoster.svg.includes('ACT III') && longPoster.svg.includes('ACT IV') && longPoster.svg.includes('ACT VI'));
+  assert.ok(longPoster.svg.includes('同行引擎与逐月流变') && longPoster.svg.includes('上下文默契') && longPoster.svg.includes('年度开发者档案'));
+  assert.equal(longPoster.svg.includes('ACT III'), false, 'annual_long must omit legacy ACT chapter prefixes');
   const longNoCost = renderAnnualLongPosterSvg(annual, { theme: 'dark', hideEquivalentCost: true });
   assert.equal(longNoCost.svg.includes('$'), false, 'annual_long with hideEquivalentCost must omit all $ values');
 
-  // 6-page PDF honors pure 9:16, omits film-grain feTurbulence globally (P3-2), zero QR, zero repo URL
+  // 6-page PDF honors canonical 3:4 (1080x1440), omits film-grain feTurbulence globally (P3-2), zero QR, zero repo URL
   const pdfDefault = renderAnnualPdfPageSvgs(annual, { theme: 'dark' });
   assert.equal(pdfDefault.pages.length, 6);
   assert.equal(pdfDefault.width, 1080);
-  assert.equal(pdfDefault.height, 1920);
-  assert.ok(pdfDefault.pages[0].includes('年度总算力里程表'));
+  assert.equal(pdfDefault.height, 1440);
+  assert.ok(pdfDefault.pages[0].includes('这一年，你写下的刻度。'));
   assert.equal(pdfDefault.pages[0].includes('feTurbulence'), false, 'P3-2: film-grain feTurbulence is permanently removed');
-  assert.ok(pdfDefault.pages[5].includes('aria-label="Archetype Totem"'));
+  assert.ok(pdfDefault.pages[5].includes('aria-label="Passport Seal"'));
   for (let i = 0; i < 6; i++) {
     const pageSvg = pdfDefault.pages[i];
     assert.equal(pageSvg.includes('aria-label="QR Code"'), false);
     assert.equal(pageSvg.includes(GRAVITYBOX_REPO_SHORT), false);
     assert.ok(pageSvg.includes('GravityBox'));
-    assert.ok(pageSvg.includes('height="1920"'), `annual PDF page ${i + 1} must be 1920px in 9:16`);
+    assert.ok(pageSvg.includes('height="1440"'), `annual PDF page ${i + 1} must be 1440px in 3:4`);
     assert.equal(pageSvg.includes('private-user@example.invalid'), false);
     assert.equal(pageSvg.includes('secret-prod-server'), false);
   }
-  const pdfVector = renderAnnualPdfPageSvgs(annual, { theme: 'light', aspect: '3:4', hideEquivalentCost: true, forPdf: true });
+  const pdfVector = renderAnnualPdfPageSvgs(annual, { theme: 'light', aspect: '9:16', hideEquivalentCost: true, forPdf: true });
   assert.equal(pdfVector.pages.length, 6);
-  assert.equal(pdfVector.height, 1920);
+  assert.equal(pdfVector.height, 1440);
   for (let i = 0; i < 6; i++) {
-    assert.ok(pdfVector.pages[i].includes('height="1920"'), `legacy 3:4 PDF page ${i + 1} coerces silently to 1920px`);
+    assert.ok(pdfVector.pages[i].includes('height="1440"'), `legacy 9:16 PDF page ${i + 1} coerces silently to 1440px`);
     assert.equal(pdfVector.pages[i].includes('feTurbulence'), false, `forPdf: true must omit film-grain filter on page ${i + 1}`);
     assert.equal(pdfVector.pages[i].includes('$'), false, `hideEquivalentCost page ${i + 1} must omit $`);
   }
@@ -628,11 +615,11 @@ test('IPC insights_poster_svg dispatches card, annual_slide, 6-page annual_pdf_p
   assert.ok(replies[0].svg.includes('Coding Rhythm'));
   assert.equal(replies[1].ok, true);
   assert.equal(replies[1].kind, 'annual_slide');
-  assert.equal(replies[1].height, 1920, 'IPC annual_slide honors canonical 9:16 aspect (1920px height)');
+  assert.equal(replies[1].height, 1440, 'IPC annual_slide honors canonical 3:4 aspect (1440px height)');
   assert.ok(replies[1].suggestedFilename.includes('memorable_moments.png'));
   assert.equal(replies[2].ok, true);
   assert.equal(replies[2].kind, 'annual_pdf_pages');
-  assert.equal(replies[2].height, 1920, 'IPC annual_pdf_pages coerces legacy 3:4 silently to 9:16 (1920px height)');
+  assert.equal(replies[2].height, 1440, 'IPC annual_pdf_pages renders canonical 3:4 (1440px height)');
   assert.equal(replies[2].pages.length, 6);
   assert.equal(replies[2].pages.every(p => !p.includes('$') && !p.includes('aria-label="QR Code"') && !p.includes('feTurbulence')), true);
   assert.equal(replies[3].ok, false, 'unknown slideId must be rejected');
@@ -951,12 +938,12 @@ test('D01/D05/D09/D12: poster Zero-PII probe, snapshot pinning & seriesId valida
   }
 });
 
-test('Gravity Replay 5.0: 9 generative archetype totems, zero-QR 48px colophon, light WCAG contrast, sole adaptive heatmap, anti-widow & modifiers', () => {
+test('Gravity Replay 6.0 Editorial: 9 archetype themes, circular embossed seal, zero-QR colophon, warm paper light mode, adaptive heatmap, anti-widow', () => {
   const { nowMs, events } = buildRichFixtures();
   const annualZh = computeAnnualReport(events, { year: 2026, nowMs, locale: 'zh-Hans' });
   const annualEn = computeAnnualReport(events, { year: 2026, nowMs, locale: 'en' });
 
-  // 1) All 9 mature archetype IDs render distinct themed atmospheres + algorithmic SVG Generative Totems
+  // 1) All 9 mature archetype IDs render distinct themed atmospheres + circular embossed seal
   const archetypes = [
     'marathon_debugger',
     'night_builder',
@@ -968,39 +955,36 @@ test('Gravity Replay 5.0: 9 generative archetype totems, zero-QR 48px colophon, 
     'multi_host_engineer',
     'steady_craftsman',
   ];
-  const totemSignatures = new Set();
+  const accentSet = new Set();
   for (const archId of archetypes) {
     const cloned = structuredClone(annualZh);
     cloned.profile.archetype_id = archId;
     const darkSlide = renderAnnualSlidePosterSvg(cloned, 'dev_profile', { theme: 'dark' });
     const lightSlide = renderAnnualSlidePosterSvg(cloned, 'dev_profile', { theme: 'light' });
-    assert.ok(darkSlide.svg.includes(`data-archetype="${archId}"`), `${archId} dark Ch.06 must include generative totem`);
-    assert.ok(lightSlide.svg.includes(`data-archetype="${archId}"`), `${archId} light Ch.06 must include generative totem`);
-    assert.ok(darkSlide.svg.includes('>’26<'), `${archId} dark Ch.06 must display year stamp`);
-    const totemMatch = darkSlide.svg.match(/aria-label="Archetype Totem">([\s\S]*?)<\/g>/);
-    assert.ok(totemMatch && totemMatch[1], `${archId} must emit vector totem geometry`);
-    totemSignatures.add(totemMatch[1]);
+    assert.ok(darkSlide.svg.includes('LOCAL VERIFIED') && darkSlide.svg.includes('EDITION 2026'), `${archId} dark Ch.06 must include embossed seal`);
+    assert.ok(lightSlide.svg.includes('LOCAL VERIFIED') && lightSlide.svg.includes('EDITION 2026'), `${archId} light Ch.06 must include embossed seal`);
+    const m = darkSlide.svg.match(/<text[^>]*fill="(#[0-9A-F]{6})"[^>]*>2026 开发者算力护照/i);
+    if (m) accentSet.add(m[1]);
   }
-  assert.equal(totemSignatures.size, 9, 'all 9 archetypes must render unique generative totem geometry');
+  assert.ok(accentSet.size >= 6, 'archetypes must render distinct editorial accent palettes');
 
-  // 2) Zero QR code & zero GitHub repo URL on all 6 chapters (clean 48px Minimal Gallery Colophon)
+  // 2) Zero QR code & zero GitHub repo URL on all 6 chapters
   const slide6Dark = renderAnnualSlidePosterSvg(annualZh, 'dev_profile', { theme: 'dark' });
   assert.equal(slide6Dark.svg.includes('aria-label="QR Code"'), false);
   assert.equal(slide6Dark.svg.includes(GRAVITYBOX_REPO_SHORT), false);
   assert.ok(slide6Dark.svg.includes('aria-label="Minimal Colophon"'));
 
-  // 3) Porcelain Gallery light mode WCAG contrast & localization guards on Long Scroll
+  // 3) Warm Paper light mode & clean Chinese localization on Long Scroll
   const longLightZh = renderAnnualLongPosterSvg(annualZh, { theme: 'light' });
-  assert.doesNotMatch(longLightZh.svg, /<text[^>]*fill="#34D399"/i, 'light long scroll text must not use low-contrast neon #34D399 on white');
-  assert.ok(longLightZh.svg.includes('fill="#047857"'), 'light long scroll must use WCAG AA deep emerald #047857 for savings text');
-  assert.ok(longLightZh.svg.includes('★ 巅峰'), 'Chinese long scroll must localize peak badge as ★ 巅峰');
+  assert.ok(longLightZh.svg.includes('#F7F3EB'), 'light long scroll must use Warm Editorial Paper canvas');
+  assert.doesNotMatch(longLightZh.svg, /<text[^>]*fill="#34D399"/i, 'light long scroll text must not use low-contrast neon #34D399');
   assert.equal(longLightZh.svg.includes('>PEAK<'), false, 'Chinese long scroll must not leak English PEAK');
 
-  // 4) Zero fabricated rankings or inflated book analogies on Ch.06 & Ch.05
+  // 4) Zero fabricated rankings or inflated book analogies
   const passportZh = renderAnnualSummaryPosterSvg(annualZh, { theme: 'dark' });
   assert.doesNotMatch(passportZh.svg, /击败|超过\s*9\d%|Top\s*1%|本技术专著/i, 'must never fabricate rankings or inflated book analogies');
   const momentsEn = renderAnnualSlidePosterSvg(annualEn, 'memorable_moments', { theme: 'dark' });
-  assert.ok(momentsEn.svg.includes('MEMORABLE MOMENTS'));
+  assert.ok(momentsEn.svg.includes('KEEPSAKES'));
 
   // 5) Adaptive partial-year heatmap crops partial-year users (Oct–Dec) on Ch.06 (and Ch.01 uses 记录期 wording)
   const partialCoverSvg = renderAnnualSlidePosterSvg(annualZh, 'cover', { theme: 'dark' }).svg;
@@ -1009,10 +993,8 @@ test('Gravity Replay 5.0: 9 generative archetype totems, zero-QR 48px colophon, 
   assert.ok(partialPassportSvg.includes('>10月<') && partialPassportSvg.includes('>12月<'), 'partial-year Ch.06 adaptive heatmap must label Oct..Dec');
   assert.equal(partialPassportSvg.includes('>1月<'), false, 'partial-year Ch.06 adaptive heatmap must not waste width on empty 1月');
 
-  // 6) P0 Quality & Consistency guards: SSH/Local MRZ, SVG theme-isolated defs, rgba normalization,
-  //    singular English medals, consistent 2-decimal <$100 USD, CJK anti-widow wrap, and late-Dec review tone
+  // 6) P0 Quality & Consistency guards: SSH/Local MRZ, SVG theme-isolated defs, rgba normalization, CJK anti-widow wrap
   const longDark = renderAnnualLongPosterSvg(annualZh, { theme: 'dark' }).svg;
-  assert.match(longDark, /\(\d+ 个月\)/, 'Chinese long scroll monthly legend must use "(N 个月)"');
   assert.ok(longDark.includes('HYBRID-SSH // ZERO-UPLOAD'), 'SSH-active annual report MRZ must state HYBRID-SSH // ZERO-UPLOAD');
   assert.equal(longDark.includes('LOCAL-ONLY'), false, 'MRZ must never hardcode contradictory LOCAL-ONLY');
 
@@ -1032,13 +1014,8 @@ test('Gravity Replay 5.0: 9 generative archetype totems, zero-QR 48px colophon, 
 
   const sumDark = renderAnnualSummaryPosterSvg(annualZh, { theme: 'dark' }).svg;
   const sumLight = renderAnnualSummaryPosterSvg(annualZh, { theme: 'light' }).svg;
-  assert.ok(sumDark.includes('id="bg-r5-dev_profile-d-916"') && sumLight.includes('id="bg-r5-dev_profile-l-916"'), '9:16 summary defs must be theme-scoped');
+  assert.ok(sumDark.includes('id="r6-dev_profile-d-34-bg"') && sumLight.includes('id="r6-dev_profile-l-34-bg"'), '3:4 summary defs must be theme-scoped');
   assert.equal(sumDark.includes('rgba(') || sumLight.includes('rgba(') || slide6Dark.svg.includes('rgba('), false, 'annual poster SVG attributes must normalize rgba() for CoreSVG/QuickLook compatibility');
-
-  const singleMedalEn = structuredClone(annualEn);
-  singleMedalEn.milestones = singleMedalEn.milestones.slice(0, 1);
-  const singleMedalCh05 = renderAnnualSlidePosterSvg(singleMedalEn, 'memorable_moments', { theme: 'dark' }).svg;
-  assert.ok(singleMedalCh05.includes('1 MEDAL'), 'Ch.05 medal cabinet must use singular "1 MEDAL"');
 
   // Unknown secondary_archetype_id must be silently dropped (never leak raw snake_case!)
   const unknownSecAnnual = structuredClone(annualZh);
@@ -1058,19 +1035,18 @@ test('Gravity Replay 5.0: 9 generative archetype totems, zero-QR 48px colophon, 
   sub100Annual.totals.total_usd = 8.55;
   const sub100Slide3 = renderAnnualSlidePosterSvg(sub100Annual, 'compute_alchemy', { theme: 'dark' }).svg;
   assert.ok(sub100Slide3.includes('$18.90'), 'USD values between $10 and $99.99 must preserve 2 decimals ($18.90)');
-  assert.ok(sub100Slide3.includes('$8.55'), 'USD values under $10 must preserve 2 decimals ($8.55)');
 
   const deepReasonerAnnual = structuredClone(annualZh);
   deepReasonerAnnual.profile.archetype_id = 'deep_reasoner';
   deepReasonerAnnual.profile.archetype_tagline = '遇到硬骨头从不凑合，习惯把高思考档拉满再一锤定音。';
-  const deepReasonerSvg = renderAnnualSlidePosterSvg(deepReasonerAnnual, 'dev_profile', { theme: 'dark' }).svg;
-  assert.equal(deepReasonerSvg.includes('>定音。</text>'), false, 'anti-widow wrap must never split "一锤定音。" into an orphan line');
+  const deepReasonerSvg = renderAnnualSlidePosterSvg(deepReasonerAnnual, 'dev_profile', { theme: 'dark' });
+  assert.equal(deepReasonerSvg.svg.includes('>定音。</text>'), false, 'anti-widow wrap must never split "一锤定音。" into an orphan line');
 
   const marathonAnnual = structuredClone(annualZh);
   marathonAnnual.profile.archetype_id = 'marathon_debugger';
   marathonAnnual.profile.archetype_tagline = '不把根因揪出来绝不收手，一条长线程里硬刚到底。';
-  const marathonSvg = renderAnnualSlidePosterSvg(marathonAnnual, 'dev_profile', { theme: 'dark' }).svg;
-  assert.equal(marathonSvg.includes('>刚到底。</text>'), false, 'anti-widow wrap must never leave a 4-char CJK widow line');
+  const marathonSvg = renderAnnualSlidePosterSvg(marathonAnnual, 'dev_profile', { theme: 'dark' });
+  assert.equal(marathonSvg.svg.includes('>刚到底。</text>'), false, 'anti-widow wrap must never leave a 4-char CJK widow line');
 
   const dec31Annual = computeAnnualReport(events, { year: 2026, nowMs: new Date(2026, 11, 31, 23, 50, 0).getTime(), locale: 'zh-Hans' });
   const dec31Cover = dec31Annual.slides.find(s => s.id === 'cover');
@@ -1078,24 +1054,13 @@ test('Gravity Replay 5.0: 9 generative archetype totems, zero-QR 48px colophon, 
   assert.equal(dec31Annual.coverage.is_year_in_progress, true, 'statistical coverage.is_year_in_progress must remain true before Jan 1');
   assert.equal(dec31Annual.coverage.is_year_end_review_season, true);
 
-  // 7) Modifiers + secondary archetype smart-fit + hideProgressDots + brand/model hero
+  // 7) Hairline traits + nickname + hideProgressDots
   const p1Annual = structuredClone(annualZh);
   p1Annual.profile.status = 'ready';
-  p1Annual.profile.secondary_archetype_id = 'polyglot_orchestrator';
-  p1Annual.profile.modifiers = [
-    { id: 'ssh_remote', label: 'SSH 远端协同', detail: '22% 远端开发' },
-    { id: 'high_cache', label: '高缓存复用', detail: '88% 缓存命中' },
-  ];
   const p1Slide6 = renderAnnualSlidePosterSvg(p1Annual, 'dev_profile', { theme: 'dark', nickname: 'Enzoo404' }).svg;
-  assert.ok(p1Slide6.includes('✦ SSH 远端协同'), 'Ch.06 must surface composable modifier pills');
-  assert.ok(p1Slide6.includes('兼修 ·'), 'Ch.06 must surface secondary archetype pill');
-  assert.ok(p1Slide6.includes('ANTHROPIC · CLAUDE'), 'Primary engine tile must render brand + model');
-  assert.ok(p1Slide6.includes('@Enzoo404'), 'Masthead must render left-anchored @Nickname');
-  assert.ok(p1Slide6.includes('fill="#34D399"'), 'Ch.06 dark mode Saved by Cache must use emerald #34D399');
-  if (p1Annual.totals.cache_save_pct >= 1) {
-    assert.ok(p1Slide6.includes(`>-${Math.round(p1Annual.totals.cache_save_pct)}%<`), 'Ch.06 Saved by Cache tile must display compact cost-cut corner badge');
-  }
+  assert.ok(p1Slide6.includes('SSH 远端协同'), 'Ch.06 must surface SSH trait pill');
+  assert.ok(p1Slide6.includes('@Enzoo404'), 'Masthead must render @Nickname');
 
   const hiddenDotsSvg = renderAnnualSlidePosterSvg(annualZh, 'cover', { theme: 'dark', hideProgressDots: true }).svg;
-  assert.equal(hiddenDotsSvg.includes('width="22" height="6" rx="3"'), false, 'hideProgressDots: true must omit SVG masthead story progress beads');
+  assert.equal(hiddenDotsSvg.includes('width="24" height="3.5"'), false, 'hideProgressDots: true must omit SVG masthead progress bar');
 });

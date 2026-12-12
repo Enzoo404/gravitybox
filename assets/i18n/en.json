@@ -224,6 +224,7 @@
     "annual_report.ui.export_summary": "Share Story Card PNG (9:16)",
     "annual_report.ui.hide_equivalent_cost": "Hide API-Equiv. Cost",
     "annual_report.ui.historical_only_notice": "Live scan incomplete — showing persisted ledger history only",
+    "annual_report.ui.long_scroll_title": "Annual Chronicle",
     "annual_report.ui.next": "Next",
     "annual_report.ui.nickname_apply": "Apply",
     "annual_report.ui.nickname_label": "Optional Handle",

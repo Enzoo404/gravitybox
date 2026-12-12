@@ -78,7 +78,6 @@ fn is_backend_mutating_command(payload: &Value) -> Option<&str> {
             | "quota_refresh_all"
             | "quota_refresh_start"
             | "remote_quota_refresh"
-            | "maintenance_clean"
             | "maintenance_clear"
             | "maintenance_smart_clear"
             | "maintenance_restore"
@@ -775,12 +774,12 @@ fn percent_encode_query_component(raw: &str) -> String {
 }
 
 fn compute_annual_window_logical_size(screen_logical_h: f64) -> (f64, f64) {
-    let target_h = (screen_logical_h * 0.88).clamp(660.0, 880.0).floor();
+    let target_h = (screen_logical_h * 0.86).clamp(640.0, 840.0).floor();
     // Top bar (42) + progress bar (14) + bottom inset (14) = 70px chrome overhead
-    let poster_h = (target_h - 70.0).max(560.0);
-    let poster_w = (poster_h * (9.0 / 16.0)).floor();
+    let poster_h = (target_h - 70.0).max(540.0);
+    let poster_w = (poster_h * (3.0 / 4.0)).floor();
     // Reserve outer left/right nav gutters (34px + 8px gap each side) + 14px window padding so arrows never cover poster text
-    let target_w = (poster_w + 112.0).max(464.0);
+    let target_w = (poster_w + 112.0).max(540.0);
     (target_w, target_h)
 }
 
@@ -1720,8 +1719,8 @@ mod tests {
             "proxy_set",
             "auto_switch_set",
             "auto_switch_execute",
-            "maintenance_clean",
             "maintenance_clear",
+            "maintenance_smart_clear",
             "maintenance_restore",
             "config_set",
             "language_set",
