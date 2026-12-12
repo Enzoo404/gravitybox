@@ -1474,7 +1474,7 @@ final class InsightsPage: NSObject {
 
     private static let ranges = ["30d", "90d", "365d", "all"]
     /// 1.4.0 暂隐全部年度总结用户入口，保留底层剧场与海报能力供后续版本优化后重新开启。
-    static let annualReportEntryEnabled = false
+    static let annualReportEntryEnabled = true
     private static let annualSeenDefaultsKey = "gravitybox.annualReportSeenYear"
     private static let annualDismissedDefaultsKey = "gravitybox.annualReportDismissedYear"
 

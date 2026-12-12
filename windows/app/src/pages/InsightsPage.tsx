@@ -41,7 +41,7 @@ import { AnnualReportModal } from '../sheets/AnnualReportModal';
 import { InsightDetailModal } from '../sheets/InsightDetailModal';
 
 /** 1.4.0 暂隐全部年度总结用户入口，保留底层剧场与海报能力供后续版本优化后重新开启。 */
-export const ANNUAL_REPORT_ENTRY_ENABLED = false;
+export const ANNUAL_REPORT_ENTRY_ENABLED = true;
 
 const SEASONAL_SEEN_KEY = 'gravitybox.annualReportSeenYear';
 const SEASONAL_DISMISSED_KEY = 'gravitybox.annualReportDismissedYear';
