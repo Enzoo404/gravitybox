@@ -897,6 +897,10 @@ final class MenuPanelController: NSViewController {
 
     /// D11: 12 月至次年 1 月 20 日季节窗口且用户尚未查看当年年度回顾时，在底部入口旁展示克制的静态小圆点（零弹窗、零推送）。
     private func updateSeasonalAnnualDotVisibility() {
+        guard InsightsPage.annualReportEntryEnabled else {
+            seasonalAnnualDot.isHidden = true
+            return
+        }
         let cal = Calendar.current
         let now = Date()
         let month = cal.component(.month, from: now)
@@ -916,6 +920,7 @@ final class MenuPanelController: NSViewController {
     }
 
     @objc private func openInsightsFromSeasonalDot() {
+        guard InsightsPage.annualReportEntryEnabled else { return }
         app.closeMenuPopover(animated: false)
         app.selectPage(3)
     }

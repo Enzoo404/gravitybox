@@ -8,11 +8,11 @@
 
 ### Added
 - **Antigravity `2.40.0` 官方双协议、指纹与完整词典适配**：兼容 Antigravity `2.40.0` 桌面端页面由自签名 `https://127.0.0.1:<port>` 切换为 `http://127.0.0.1:<port>` 的本地及 SSH 远端窗口连接（仍强制经进程属主/三联验真拦截非官方回环服务），登记并验证 `2.40.0` 官方界面包指纹与冻结快照（`ui-strings/2.40.0.json`，内置覆盖 `2.23.0`～`2.40.0`），补齐 262 条新增界面词条、3 条 JSX 内联组整句及 `Workspaces` / 新设置屏防误译保护，实现 100% 覆盖。
-- **双端「洞察（Insights）」与年度回顾书册（Year in Review / Replay 6.0）**：在主控制台新增第 6 导航页「洞察」（`navigationVersion` 5→6 平滑迁移既有 `lastPage`），提供三层 Bento 洞察卡片、深度详情弹窗、单轮任务耗时洞察（`src/turn-task.ts`）以及 6 章 `3:4` 编辑书册单页 + 第 7 屏连续年度长卷剧场（含空账本单页引导、离线 PNG/批量 PNG/长图/多页 PDF 导出，macOS AppKit 与 Windows Tauri/React 双端同步）。
+- **双端「洞察（Insights）」页面**：在主控制台新增第 6 导航页「洞察」（`navigationVersion` 5→6 平滑迁移既有 `lastPage`），提供三层 Bento 洞察卡片、深度详情弹窗（含离线单卡 PNG / PDF 导出与剪贴板复制）以及单轮任务耗时洞察（`src/turn-task.ts`），macOS AppKit 与 Windows Tauri/React 双端同步。
 - **双端选择性账号备份导出（PR `#56`，致谢 `@huaxu0098`）**：支持在账号导出弹窗按勾选子集或全量导出 `0600` 本地备份 JSON，保持 `stateDir` 逃逸防护与零 IPC 凭据返回契约。
 
 ### Changed
-- **年度回顾海报内容优先布局与空洞审计门禁（Replay 6.0）**：将年度总结海报重构为内容优先 `3:4` 无框编辑书册弹性排版（`src/poster/layout.ts`、`src/poster/slides/`），新增像素级海报空洞与文本碰撞审计脚本（`tools/poster-void-audit.mjs`）及布局契约单测（`test/poster-layout.test.mjs`），确保单页 144 组与长图 48 组渲染门禁全绿。
+- **年度总结入口暂隐收口**：为持续打磨排版与交互体验，本版本暂隐藏所有用户侧年度总结入口（洞察页顶栏按钮、季节性邀请横幅及菜单栏提示圆点），相关底层海报渲染与空洞审计门禁（`tools/poster-void-audit.mjs`、`test/poster-layout.test.mjs`）保留供后续版本优化后重新开启。
 - **双端 Apple HIG 更新弹窗与关于页交互重构（macOS / Windows）**：主动点击「检查更新」查到新版时直接弹出更新内容卡片，后台静默检查保持零打扰；macOS 后台自动预下载期间保留更新要点视图并内嵌轻量进度条，彻底移除双端更新弹窗内的 Star 引导；补齐流动不确定进度条、SHA-256/DMG 校验阶段提示、进度态显式「查看更新内容 / 后台继续 / 稍后再说」按钮、失败态「重试更新」文案、标准 `Return` / `Esc` 快捷键与全键盘焦点环；macOS 与 Windows「关于」页收敛为无冗余副标题的极简结构并修正 Windows 安全存储描述与 `SECURITY.md` 对齐。
 - **账本性能、凭据隔离与 Stage Manager 适配**：将账本预窗口会话查询从 `O(N²)` 优化至 `O(N)` 集合求交；将 macOS 手动代理账密迁入系统 Keychain 隔离存储；为离屏海报导出宿主面板补充防 Stage Manager / 窗口切换捕获保护。
 
@@ -21,7 +21,7 @@
   - **海报与洞察口径**：修复年度贡献热力图仅按活跃周日换列导致工作日开发者热力图坍缩成单列的缺陷（改为按真实 UTC 日历周分桶并补齐空日底格）；修复第 2 章模型旅程切换箭头误标全年总榜第 1 模型、作息画像枚举失配丢失 4 类画像、同比 `prev_top_model` 二次清洗变 `"Custom Model"`、`allocateClosedCents` 负差额提前退出及小账本同日 `5h` `snapshot_id` 碰撞与环境筛选串户问题。
   - **后端安全、事务与跨平台契约**：统一兼容 Windows `language_server_windows_<arch>.exe` 命名与 `16 MiB` 自有账号备份重导入上限；提前 `backend.lock` 进程锁至幂等缓存与恢复任务之前；修复并发读取消锁死 `IdempotencyStore`、代理 Token-in-Username / 无 Scheme URL 脱敏绕过（含 Windows `lib/ssh.ts` 副本）、无代理下载器超时与 `.exe` 防杀软锁原子重命名、维护停机后补跑挂起恢复、`account_upsert` 剥离协议字段与校验、`recoveryInfo` 补查文件凭据、OAuth 锁内取消守卫，以及 `win-helper` 祖先重解析点校验、`127.0.0.1` 独占端口过滤与 `Antigravity.exe` 运行 `sidecar_sdk` 角色分类。
   - **CDP / SSH / 官中避让**：修复 `native_upstream` 每轮 `sync()` 重拉 `/main.js`、暂停/切英文状态卡死、重开 HUD 丢独立守卫与水合竞态；修复 SSH `duplicate_page` 每 45s 翻倍重复记账、无 `main.log` 佐证远端窗口增补 `/main.js` 指纹核验、端口缓存 PID 验活与已钉 `https` 禁降级、多窗口预检 fail-open、SSH `-32000` 仅手动模式重试与运行时模板正则 ReDoS 同步。
-  - **双端交互与隐私脱敏**：修复 macOS 切语言残留僵尸年度回顾窗口、第 7 屏长卷吞 `firstResponder` 快捷键、关闭弹窗后异步导出弹出孤儿保存/分享框、`presentRetainedSheet` 统一重绑无边框 `\r`、`WKWebView` 离线 CSP 与导航拦截、状态栏图标移出屏外压扁浮窗、菜单栏年度小蓝点同步与直达洞察页、`ModelIcons` 锁保护，以及双端剧场/详情/更新报错动态隐私遮挡与 Windows 平衡 `<details>` 剥离、`SafeInlinePosterSvg` 纵深净化与空态 Toast 挂载。
+  - **双端交互与隐私脱敏**：修复 `presentRetainedSheet` 统一重绑无边框 `\r`、`WKWebView` 离线 CSP 与导航拦截、状态栏图标移出屏外压扁浮窗、`ModelIcons` 锁保护，以及双端洞察详情/更新报错动态隐私遮挡、Windows 平衡 `<details>` 剥离、`SafeInlinePosterSvg` 纵深净化与空态 Toast 挂载。
 
 ## [1.3.2] - 2026-12-07
 

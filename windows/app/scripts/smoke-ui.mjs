@@ -1886,7 +1886,10 @@ async function runSmoke({ screenshotDir = null } = {}) {
         source: buildTauriMockInitScript({ version, initialTheme, initialLanguage, fixtureProfile }),
       });
       await cdp.send('Page.navigate', { url: `${origin}/index.html${hash}` });
-      await waitUntil(async () => cdp.evaluate(`document.readyState === 'complete' && (document.body?.innerText?.trim()?.length || 0) > 40`), 10000, `render ${hash}`);
+      const readyExpr = hash.includes('#annual')
+        ? `document.readyState === 'complete' && Boolean(document.querySelector('[data-testid="annual-report-modal"]'))`
+        : `document.readyState === 'complete' && (document.body?.innerText?.trim()?.length || 0) > 40`;
+      await waitUntil(async () => cdp.evaluate(readyExpr), 10000, `render ${hash}`);
       return { cdp, errors, targetId };
     };
 
@@ -2572,41 +2575,42 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`!document.getElementById('gb-insight-detail-title')`), 5000, 'session_depth detail closed');
 
-      // Open annual report theater modal, check 01 / 08 -> 02 / 08, style popover + layered Esc
-      const hadYearEndBannerBefore = await main.evaluate(`Boolean(document.querySelector('[data-testid="insights-year-end-card"]'))`);
-      const openedAnnual = await main.evaluate(`(() => {
-        const btn = document.querySelector('[data-testid="insights-annual-report-btn"]');
-        if (!btn) return false;
-        btn.click();
-        return true;
-      })()`);
-      assert.equal(openedAnnual, true, '洞察页未找到年度回顾入口按钮');
-      await waitUntil(async () => main.evaluate(`Boolean(document.getElementById('gb-annual-report-title')) && document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-slide-index') === '0'`), 5000, 'annual report modal opened slide 0');
-      const noRedundantChrome = await main.evaluate(`!document.body.innerText.includes('← 上一页') && !document.body.innerText.includes('下一页 →') && !document.querySelector('[data-testid="annual-slide-counter"]') && !document.querySelector('[data-testid="annual-finale-bar"]')`);
+      // Verify 1.4.0 hides all annual report entries on InsightsPage, then test standalone #annual gallery directly
+      const annualEntryCounts = await main.evaluate(`({
+        btn: document.querySelectorAll('[data-testid="insights-annual-report-btn"]').length,
+        card: document.querySelectorAll('[data-testid="insights-year-end-card"]').length,
+      })`);
+      assert.deepEqual(annualEntryCounts, { btn: 0, card: 0 }, '1.4.0 洞察页不应渲染任何年度回顾入口按钮或季节横幅卡片');
+
+      const { cdp: annualCdp, errors: annualErrors, targetId: annualTargetId } = await openMockedPage({
+        hash: '?year=2026&years=2026,2025&accountId=all&environmentId=all#annual',
+        width: 540,
+        height: 780,
+        initialTheme: 'light',
+        initialLanguage: 'zh-Hans',
+      });
+      await waitUntil(async () => annualCdp.evaluate(`Boolean(document.querySelector('[data-testid="annual-report-modal"]')) && document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-slide-index') === '0'`), 5000, 'annual standalone window opened slide 0');
+      const noRedundantChrome = await annualCdp.evaluate(`!document.body.innerText.includes('← 上一页') && !document.body.innerText.includes('下一页 →') && !document.querySelector('[data-testid="annual-slide-counter"]') && !document.querySelector('[data-testid="annual-finale-bar"]')`);
       assert.equal(noRedundantChrome, true, '年度回顾精简顶栏不应包含文字箭头、页码计数器或遮挡底栏的末页悬浮条');
-      await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
-      await waitUntil(async () => main.evaluate(`document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-slide-index') === '1'`), 5000, 'annual report stepped to slide 1');
+      await annualCdp.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
+      await waitUntil(async () => annualCdp.evaluate(`document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-slide-index') === '1'`), 5000, 'annual report stepped to slide 1');
       // Open Edit popover (Theme + Language + Hide Cost Switch + Apply Nickname, pure 3:4 stage + 7th long-scroll slide) & layered Esc
-      await main.evaluate(`document.querySelector('[data-testid="annual-style-btn"]')?.click()`);
-      await waitUntil(async () => main.evaluate(`Boolean(document.querySelector('[data-testid="annual-style-popover"]'))`), 5000, 'annual style popover opened');
-      const hasV60Controls = await main.evaluate(`!document.querySelector('[data-testid="annual-aspect-3-4"]') && !document.querySelector('[data-testid="annual-poster-aspect-segment"]') && Boolean(document.querySelector('[data-testid="annual-hide-cost-switch"]')) && Boolean(document.querySelector('[data-testid="annual-nickname-apply"]')) && document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-poster-aspect') === '3:4'`);
+      await annualCdp.evaluate(`document.querySelector('[data-testid="annual-style-btn"]')?.click()`);
+      await waitUntil(async () => annualCdp.evaluate(`Boolean(document.querySelector('[data-testid="annual-style-popover"]'))`), 5000, 'annual style popover opened');
+      const hasV60Controls = await annualCdp.evaluate(`!document.querySelector('[data-testid="annual-aspect-3-4"]') && !document.querySelector('[data-testid="annual-poster-aspect-segment"]') && Boolean(document.querySelector('[data-testid="annual-hide-cost-switch"]')) && Boolean(document.querySelector('[data-testid="annual-nickname-apply"]')) && document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-poster-aspect') === '3:4'`);
       assert.equal(hasV60Controls, true, '6.0 编辑弹窗应锁定 3:4 画幅，并保留隐藏等效金额开关与署名应用按钮');
-      await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
-      await waitUntil(async () => main.evaluate(`!document.querySelector('[data-testid="annual-style-popover"]') && Boolean(document.getElementById('gb-annual-report-title'))`), 5000, 'layered Escape closed popover only');
+      await annualCdp.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+      await waitUntil(async () => annualCdp.evaluate(`!document.querySelector('[data-testid="annual-style-popover"]') && Boolean(document.querySelector('[data-testid="annual-report-modal"]'))`), 5000, 'layered Escape closed popover only');
       // Step directly to 7th page (Annual Long Scroll) via key '7'
-      await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: '7', bubbles: true }))`);
-      await waitUntil(async () => main.evaluate(`document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-slide-index') === '6'`), 5000, 'annual report stepped to 7th slide (annual_long)');
+      await annualCdp.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: '7', bubbles: true }))`);
+      await waitUntil(async () => annualCdp.evaluate(`document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-slide-index') === '6'`), 5000, 'annual report stepped to 7th slide (annual_long)');
       // Verify unified Share menu (Copy Image / Save Current PNG / Batch Save All 6 PNGs / Full Scroll PNG / Full Report PDF / Copy Share Caption)
-      await main.evaluate(`document.querySelector('[data-testid="annual-export-btn"]')?.click()`);
-      await waitUntil(async () => main.evaluate(`document.querySelectorAll('[role="menuitem"]').length === 6 && Boolean(document.querySelector('[data-testid="annual-export-all-pngs"]')) && Boolean(document.querySelector('[data-testid="annual-copy-image-item"]'))`), 5000, 'annual share menu has 6 items including batch export all 6 PNGs and copy image');
-      await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
-      await assertViewHealthy(main, '年度回顾纵向画廊', mainErrors);
-      await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
-      await waitUntil(async () => main.evaluate(`!document.getElementById('gb-annual-report-title')`), 5000, 'annual report modal closed');
-      if (hadYearEndBannerBefore) {
-        const stillVisibleAfterOpen = await main.evaluate(`Boolean(document.querySelector('[data-testid="insights-year-end-card"]'))`);
-        assert.equal(stillVisibleAfterOpen, true, '打开年度回顾不应静默隐藏顶部年度回顾横幅卡片（仅显式关闭按钮才隐藏）');
-      }
+      await annualCdp.evaluate(`document.querySelector('[data-testid="annual-export-btn"]')?.click()`);
+      await waitUntil(async () => annualCdp.evaluate(`document.querySelectorAll('[role="menuitem"]').length === 6 && Boolean(document.querySelector('[data-testid="annual-export-all-pngs"]')) && Boolean(document.querySelector('[data-testid="annual-copy-image-item"]'))`), 5000, 'annual share menu has 6 items including batch export all 6 PNGs and copy image');
+      await annualCdp.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+      await assertViewHealthy(annualCdp, '年度回顾纵向画廊', annualErrors);
+      try { annualCdp.close(); } catch {}
+      await browserCdp.send('Target.closeTarget', { targetId: annualTargetId }).catch(() => {});
     });
 
     await runCheck('主窗口-设置页、词典热同步交互与中英实时切换', async () => {
@@ -2933,11 +2937,22 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`!document.getElementById('gb-insight-detail-title')`), 5000, 'detail modal closed 880x580');
 
-      await main.evaluate(`document.querySelector('[data-testid="insights-annual-report-btn"]')?.click()`);
-      await waitUntil(async () => main.evaluate(`Boolean(document.querySelector('[data-testid="annual-poster-stage"]')) && Boolean(document.querySelector('[data-testid="annual-close-btn"]'))`), 5000, 'annual vertical gallery 880x580');
+      const darkAnnualEntryCounts = await main.evaluate(`({
+        btn: document.querySelectorAll('[data-testid="insights-annual-report-btn"]').length,
+        card: document.querySelectorAll('[data-testid="insights-year-end-card"]').length,
+      })`);
+      assert.deepEqual(darkAnnualEntryCounts, { btn: 0, card: 0 }, '880x580 深色洞察页不应渲染年度回顾入口');
+      const { cdp: annualDarkCdp, targetId: annualDarkTargetId } = await openMockedPage({
+        hash: '?year=2026&years=2026,2025&accountId=all&environmentId=all#annual',
+        width: 440,
+        height: 640,
+        initialTheme: 'dark',
+        initialLanguage: 'zh-Hans',
+      });
+      await waitUntil(async () => annualDarkCdp.evaluate(`Boolean(document.querySelector('[data-testid="annual-poster-stage"]')) && Boolean(document.querySelector('[data-testid="annual-close-btn"]'))`), 5000, 'annual vertical gallery dark');
       await new Promise((r) => setTimeout(r, 260));
-      const annualFit = await main.evaluate(`(() => {
-        const panel = document.querySelector('.gb-modal-panel');
+      const annualFit = await annualDarkCdp.evaluate(`(() => {
+        const panel = document.querySelector('[data-testid="annual-report-modal"]');
         const closeBtn = document.querySelector('[data-testid="annual-close-btn"]');
         const stage = document.querySelector('[data-testid="annual-poster-stage"]');
         if (!panel || !closeBtn || !stage) return { ok: false, reason: 'missing' };
@@ -2958,10 +2973,10 @@ async function runSmoke({ screenshotDir = null } = {}) {
           winH: window.innerHeight,
         };
       })()`);
-      assert.equal(annualFit.ok, true, `880x580 下年度回顾纵向画廊被裁切或未呈纵向展开: ${JSON.stringify(annualFit)}`);
-      await captureShot(main, screenshotDir, '10b-annual-dark-880x580.png');
-      await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
-      await waitUntil(async () => main.evaluate(`!document.getElementById('gb-annual-report-title')`), 5000, 'annual theater closed 880x580');
+      assert.equal(annualFit.ok, true, `深色独立年度回顾纵向画廊被裁切或未呈纵向展开: ${JSON.stringify(annualFit)}`);
+      await captureShot(annualDarkCdp, screenshotDir, '10b-annual-dark-880x580.png');
+      try { annualDarkCdp.close(); } catch {}
+      await browserCdp.send('Target.closeTarget', { targetId: annualDarkTargetId }).catch(() => {});
 
       // Open English 880x580 UsageCustomRangePopover and verify zero left/right clipping & single-row header
       const { cdp: mainEn, errors: mainEnErrors } = await openMockedPage({ hash: '#main', width: 880, height: 580, initialTheme: 'light', initialLanguage: 'en' });

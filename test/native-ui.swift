@@ -1411,6 +1411,17 @@ import Cocoa
         menuPanel.selectTab(0, persist: false); menuPanel.panelWillOpen(); pump()
         let multiModelHeight = menuPanel.preferredContentSize.height
         check(menuPanel.selectedTab == 0, "Menu panel must default to Usage tab (0)")
+        func findVisibleSeasonalAnnualDot(_ v: NSView) -> NSView? {
+            if !v.isHidden, let b = v as? NSButton {
+                let lbl = b.accessibilityLabel() ?? ""
+                if lbl.contains("年度回顾") || lbl.contains("Replay") { return b }
+            }
+            for sub in v.subviews {
+                if let hit = findVisibleSeasonalAnnualDot(sub) { return hit }
+            }
+            return nil
+        }
+        check(findVisibleSeasonalAnnualDot(menuPanel.view) == nil, "1.4.0 must hide MenuPanelController seasonalAnnualDot entry")
         check(menuPanel.usageFooterLabel.stringValue.hasPrefix("更新于 "), "Menu usage footer must use concise 更新于 timestamp")
         check(menuPanel.usageFooterLabel.superview === menuPanel.usageRoot, "Menu usage footer must reside directly in usageRoot, outside modelsCard")
         check(menuPanel.tokensTile.valueLabel.stringValue == "98.2M", "Menu usage tab must match Usage KPI tokens")
@@ -11416,6 +11427,10 @@ import Cocoa
             check(texts.contains("$42.6") && texts.contains("82.4%"), "InsightsPage must populate fixture KPI values")
             check(!texts.contains("查看用量明细 →") && !texts.contains(where: { $0.contains("本地账本覆盖") }), "InsightsPage must omit bottom footer info and usage link")
             check(!insPage.scopeButton.isHidden, "InsightsPage must render merged scope trigger pill aligned with UsagePage")
+            check(findViewById(insPage.view, "insights-annual-report-btn")?.isHidden == true, "1.4.0 must hide InsightsPage annual report header button")
+            check(findViewById(insPage.view, "insights-year-end-card")?.isHidden == true, "1.4.0 must hide InsightsPage seasonal year-end invitation card")
+            insPage.openAnnualReport(); pump()
+            check(insPage.annualSheet == nil, "1.4.0 must keep openAnnualReport entry disabled when annualReportEntryEnabled is false")
 
             // Verify uniform 2x4 equal-width equal-height Bento geometry + keyboard accessibility
             func collectTileCards(_ v: NSView) -> [InsightTileCardView] {

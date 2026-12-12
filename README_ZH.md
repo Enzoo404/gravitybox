@@ -45,7 +45,7 @@
 
 > **100% 本地运行 · 不做 API 反代 · 不篡改 `app.asar` · 不劫持 OAuth · 零遥测**
 
-**GravityBox** 是一款专为 **Google Antigravity** 官方正式版打造的轻量级、零侵入伴侣工具箱。通过 **对话框 HUD**、**菜单栏 / 系统托盘浮窗**（`⌘1/2/3`）与 **六页桌面主控制台**（总览、账号、用量、洞察与年度回顾、设置、关于）三端协同，在不修改官方应用包的前提下，为你提供实时遥测、零改包双语热汉化、配额监控、等效费用核算、安全切号与免 TUN 代理转发（官方登录态仅在你主动确认切号时按事务写入）。
+**GravityBox** 是一款专为 **Google Antigravity** 官方正式版打造的轻量级、零侵入伴侣工具箱。通过 **对话框 HUD**、**菜单栏 / 系统托盘浮窗**（`⌘1/2/3`）与 **六页桌面主控制台**（总览、账号、用量、洞察、设置、关于）三端协同，在不修改官方应用包的前提下，为你提供实时遥测、零改包双语热汉化、配额监控、等效费用核算、安全切号与免 TUN 代理转发（官方登录态仅在你主动确认切号时按事务写入）。
 
 ### 为什么选择零侵入方案
 
@@ -210,10 +210,10 @@
       </picture>
     </td>
     <td width="50%" align="center">
-      <b>洞察与年度回顾</b><br /><br />
+      <b>洞察</b><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/dark-insights.png" />
-        <img src="assets/screenshots/macos/insights.png" alt="GravityBox 洞察与年度回顾" width="100%" />
+        <img src="assets/screenshots/macos/insights.png" alt="GravityBox 洞察" width="100%" />
       </picture>
     </td>
   </tr>

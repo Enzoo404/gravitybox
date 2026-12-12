@@ -40,6 +40,9 @@ import type {
 import { AnnualReportModal } from '../sheets/AnnualReportModal';
 import { InsightDetailModal } from '../sheets/InsightDetailModal';
 
+/** 1.4.0 暂隐全部年度总结用户入口，保留底层剧场与海报能力供后续版本优化后重新开启。 */
+export const ANNUAL_REPORT_ENTRY_ENABLED = false;
+
 const SEASONAL_SEEN_KEY = 'gravitybox.annualReportSeenYear';
 const SEASONAL_DISMISSED_KEY = 'gravitybox.annualReportDismissedYear';
 const SESSION_FRESH_TTL_MS = 30_000;
@@ -939,7 +942,10 @@ export function InsightsPage({
   const seasonalUnseen = isSeasonal && seenSeasonalYear !== String(seasonalYear);
   const seasonalCardVisible = isSeasonal && dismissedSeasonalYear !== String(seasonalYear);
   const hasLedgerData = (report?.meta?.total_requests ?? 0) > 0;
-  const showYearEndCard = seasonalCardVisible && (hasLedgerData || availableYears.includes(seasonalYear));
+  const showYearEndCard =
+    ANNUAL_REPORT_ENTRY_ENABLED &&
+    seasonalCardVisible &&
+    (hasLedgerData || availableYears.includes(seasonalYear));
 
   const annualBtnLabel = isSeasonal
     ? t('insights.ui.annual_entry_year', { year: String(seasonalYear) })
@@ -961,6 +967,7 @@ export function InsightsPage({
 
   const openAnnualReport = useCallback(
     (explicitYear?: number) => {
+      if (!ANNUAL_REPORT_ENTRY_ENABLED) return;
       markSeasonalSeen();
       const targetYear =
         explicitYear ?? (isSeasonal ? seasonalYear : (availableYears[0] ?? new Date().getFullYear()));
@@ -1469,37 +1476,39 @@ export function InsightsPage({
           </div>
 
           <div className="gb-usage-header-actions">
-            <button
-              type="button"
-              data-testid="insights-annual-report-btn"
-              className="gb-btn gb-btn-sm"
-              style={
-                isSeasonal && !showYearEndCard && seasonalUnseen
-                  ? {
-                      borderColor: 'var(--blue-border)',
-                      background: 'var(--blue-soft)',
-                      color: 'var(--blue-text)',
-                      fontWeight: 600,
-                    }
-                  : undefined
-              }
-              onClick={() => openAnnualReport()}
-            >
-              <Sparkles size={13} />
-              <span>{annualBtnLabel}</span>
-              {seasonalUnseen && !showYearEndCard && (
-                <span
-                  aria-hidden="true"
-                  style={{
-                    width: 6,
-                    height: 6,
-                    borderRadius: '50%',
-                    background: 'var(--blue)',
-                    flexShrink: 0,
-                  }}
-                />
-              )}
-            </button>
+            {ANNUAL_REPORT_ENTRY_ENABLED && (
+              <button
+                type="button"
+                data-testid="insights-annual-report-btn"
+                className="gb-btn gb-btn-sm"
+                style={
+                  isSeasonal && !showYearEndCard && seasonalUnseen
+                    ? {
+                        borderColor: 'var(--blue-border)',
+                        background: 'var(--blue-soft)',
+                        color: 'var(--blue-text)',
+                        fontWeight: 600,
+                      }
+                    : undefined
+                }
+                onClick={() => openAnnualReport()}
+              >
+                <Sparkles size={13} />
+                <span>{annualBtnLabel}</span>
+                {seasonalUnseen && !showYearEndCard && (
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      background: 'var(--blue)',
+                      flexShrink: 0,
+                    }}
+                  />
+                )}
+              </button>
+            )}
 
             <button
               type="button"
@@ -1727,15 +1736,17 @@ export function InsightsPage({
         onClose={() => setSelectedCardId(null)}
       />
 
-      <AnnualReportModal
-        open={annualOpen}
-        initialYear={annualInitialYear}
-        availableYears={availableYears}
-        accountId={accountId}
-        environmentId={environmentId}
-        scopeLabel={accountId !== 'all' || environmentId !== 'all' ? detailScopeLabel : undefined}
-        onClose={() => setAnnualOpen(false)}
-      />
+      {ANNUAL_REPORT_ENTRY_ENABLED && (
+        <AnnualReportModal
+          open={annualOpen}
+          initialYear={annualInitialYear}
+          availableYears={availableYears}
+          accountId={accountId}
+          environmentId={environmentId}
+          scopeLabel={accountId !== 'all' || environmentId !== 'all' ? detailScopeLabel : undefined}
+          onClose={() => setAnnualOpen(false)}
+        />
+      )}
     </div>
   );
 }

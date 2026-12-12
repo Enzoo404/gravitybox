@@ -1473,6 +1473,8 @@ final class InsightsPage: NSObject {
     var view: NSView!
 
     private static let ranges = ["30d", "90d", "365d", "all"]
+    /// 1.4.0 暂隐全部年度总结用户入口，保留底层剧场与海报能力供后续版本优化后重新开启。
+    static let annualReportEntryEnabled = false
     private static let annualSeenDefaultsKey = "gravitybox.annualReportSeenYear"
     private static let annualDismissedDefaultsKey = "gravitybox.annualReportDismissedYear"
 
@@ -1617,6 +1619,7 @@ final class InsightsPage: NSObject {
         annualBtn.setContentHuggingPriority(.required, for: .horizontal)
         annualBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         annualBtn.identifier = NSUserInterfaceItemIdentifier("insights-annual-report-btn")
+        annualBtn.isHidden = !Self.annualReportEntryEnabled
         self.annualButton = annualBtn
         updateAnnualButtonAccent()
 
@@ -1644,6 +1647,7 @@ final class InsightsPage: NSObject {
 
         let actionsCluster = horizontal([annualBtn, refreshButton], spacing: 6)
         actionsCluster.alignment = .centerY
+        actionsCluster.detachesHiddenViews = true
         actionsCluster.setContentHuggingPriority(.required, for: .horizontal)
         actionsCluster.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -1873,6 +1877,7 @@ final class InsightsPage: NSObject {
     }
 
     private var isYearEndCardVisible: Bool {
+        guard Self.annualReportEntryEnabled else { return false }
         let dismissedYear = UserDefaults.standard.integer(forKey: Self.annualDismissedDefaultsKey)
         return isSeasonalWindow() && dismissedYear != seasonalReportYear && !yearEndDismissed
     }
@@ -1880,7 +1885,7 @@ final class InsightsPage: NSObject {
     private func updateAnnualButtonAccent() {
         let seenYear = UserDefaults.standard.integer(forKey: Self.annualSeenDefaultsKey)
         // Avoid double-blue visual competition while the pure-white invitation card is visible
-        let highlight = isSeasonalWindow() && seenYear != seasonalReportYear && !isYearEndCardVisible
+        let highlight = Self.annualReportEntryEnabled && isSeasonalWindow() && seenYear != seasonalReportYear && !isYearEndCardVisible
         annualButton.softAccentTint = highlight ? Design.blue : nil
         annualButton.softAccentForeground = highlight ? Design.blue : nil
         annualButton.contentTintColor = highlight ? Design.blue : nil
@@ -2050,6 +2055,7 @@ final class InsightsPage: NSObject {
     }
 
     @objc func openAnnualReport() {
+        guard Self.annualReportEntryEnabled else { return }
         guard let parentWindow = app.window, parentWindow.activeSheetWindow == nil else { return }
         markSeasonalReportSeen()
         if let existing = annualSheet {

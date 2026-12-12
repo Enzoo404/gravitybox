@@ -45,7 +45,7 @@
 
 > **100% local · Zero telemetry · Zero binary patches · No API proxy · Open source (MIT)**
 
-**GravityBox** brings real-time observability, quota clarity, API cost analytics, insights, and multi-account control to the official stable release of **Google Antigravity**. Across three surfaces—an **In-IDE HUD** beneath each chat composer, a **Menu Bar / System Tray Panel** (`⌘1/2/3`), and a **6-Page Desktop Console** (Overview, Accounts, Usage, Insights &amp; Year in Review, Settings, About)—everything runs locally over loopback CDP and read-only usage analytics without ever touching the official Antigravity application bundle (official login records are written only when you explicitly confirm an account switch).
+**GravityBox** brings real-time observability, quota clarity, API cost analytics, insights, and multi-account control to the official stable release of **Google Antigravity**. Across three surfaces—an **In-IDE HUD** beneath each chat composer, a **Menu Bar / System Tray Panel** (`⌘1/2/3`), and a **6-Page Desktop Console** (Overview, Accounts, Usage, Insights, Settings, About)—everything runs locally over loopback CDP and read-only usage analytics without ever touching the official Antigravity application bundle (official login records are written only when you explicitly confirm an account switch).
 
 ### Why Zero-Patch?
 
@@ -159,7 +159,7 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
       </picture>
     </td>
     <td width="50%" align="center">
-      <b>Insights &amp; Year in Review</b><br /><br />
+      <b>Insights</b><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/en-dark-insights.png" />
         <img src="assets/screenshots/macos/en-insights.png" alt="GravityBox Insights" width="100%" />
