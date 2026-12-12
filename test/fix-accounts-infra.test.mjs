@@ -244,12 +244,12 @@ test('C1-03 & CE-08: exportAccountsBackup blocks stateDir writes via realpath, c
     );
   }
 
-  // 3. 祖先符号链接指向 stateDir，其下子目录并非直接 symlink，依赖 realpath 拦截
+  // 3. 祖先符号链接指向 stateDir，其下子目录并非直接 symlink，依赖 realpath / Windows 重解析点拦截
   const linkToState = join(root, 'state-alias');
   await symlink(stateDir, linkToState, process.platform === 'win32' ? 'junction' : undefined);
   await assert.rejects(
     () => mgr.exportAccountsBackup(join(linkToState, 'nested', 'backup.json'), true),
-    /有效|路径|path/i,
+    /有效|路径|父目录|权限|path|parent/i,
   );
 
   // 4. CE-08: 位于 stateDir 同级外部目录的 `..backup.json` 应正常放行
