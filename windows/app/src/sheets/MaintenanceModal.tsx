@@ -276,23 +276,16 @@ export function MaintenanceModal({
       if (!closeOutcome.closed) {
         setBusy(false);
         if (closeOutcome.reason === 'user_cancelled') {
-          const cancelMsg =
-            locale === 'en'
-              ? 'Cancelled. You can quit Antigravity manually from the system tray.'
-              : '已取消。您可自行从系统托盘退出 Antigravity 后重试。';
+          const cancelMsg = t('assistant.win_close.cancelled_toast');
           setFeedback({ text: cancelMsg, error: false });
           showToast(cancelMsg);
           return;
         }
         const msg =
           closeOutcome.reason === 'visible_window_open'
-            ? locale === 'en'
-              ? 'Visible Antigravity windows are still open. Save and close them before cleaning.'
-              : '检测到 Antigravity 仍有未关闭的可见窗口，请先保存并关闭后再执行清理。'
+            ? t('assistant.win_close.visible_clean')
             : closeOutcome.reason === 'uipi_access_denied'
-            ? locale === 'en'
-              ? 'Antigravity is running elevated (administrator). Close it manually before cleaning.'
-              : '检测到 Antigravity 以管理员权限运行，无法直接关闭。请先手动退出后再执行清理。'
+            ? t('assistant.win_close.uipi_clean')
             : detachedOnly
             ? t('maintenance.error.detached_daemons_remaining', {
                 kinds: kindsLabel,
@@ -356,23 +349,16 @@ export function MaintenanceModal({
       if (!closeOutcome.closed) {
         setBusy(false);
         if (closeOutcome.reason === 'user_cancelled') {
-          const cancelMsg =
-            locale === 'en'
-              ? 'Cancelled. You can quit Antigravity manually from the system tray.'
-              : '已取消。您可自行从系统托盘退出 Antigravity 后重试。';
+          const cancelMsg = t('assistant.win_close.cancelled_toast');
           setFeedback({ text: cancelMsg, error: false });
           showToast(cancelMsg);
           return;
         }
         const msg =
           closeOutcome.reason === 'visible_window_open'
-            ? locale === 'en'
-              ? 'Visible Antigravity windows are still open. Save and close them before restoring.'
-              : '检测到 Antigravity 仍有未关闭的可见窗口，请先保存并关闭后再执行还原。'
+            ? t('assistant.win_close.visible_restore')
             : closeOutcome.reason === 'uipi_access_denied'
-            ? locale === 'en'
-              ? 'Antigravity is running elevated (administrator). Close it manually before restoring.'
-              : '检测到 Antigravity 以管理员权限运行，无法直接关闭。请先手动退出后再执行还原。'
+            ? t('assistant.win_close.uipi_restore')
             : detachedOnly
             ? t('maintenance.error.detached_daemons_remaining', {
                 kinds: kindsLabel,

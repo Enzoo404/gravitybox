@@ -160,13 +160,23 @@ export class CdpHudBridge implements ICdpHudBridge {
 
   private privacyMaskAccounts = false;
   private readonly remoteMaskIndexByKey = new Map<string, number>();
+  private static readonly MAX_REMOTE_MASK_KEYS = 128;
 
   private resolveRemoteMaskIndex(target: AttachedTargetEntry): number {
-    const key = (target.remoteKey || target.hostLabel || target.origin || 'remote').trim().toLowerCase();
-    const existing = this.remoteMaskIndexByKey.get(key);
+    const cleanHost = (target.hostLabel || '').trim().toLowerCase();
+    const stableKey =
+      cleanHost && cleanHost !== 'ssh-host' && cleanHost !== 'remote'
+        ? `host:${cleanHost}`
+        : (target.remoteKey || target.origin || 'remote').trim().toLowerCase();
+    const existing = this.remoteMaskIndexByKey.get(stableKey);
     if (existing !== undefined) return existing;
+    while (this.remoteMaskIndexByKey.size >= CdpHudBridge.MAX_REMOTE_MASK_KEYS) {
+      const oldest = this.remoteMaskIndexByKey.keys().next().value;
+      if (oldest === undefined) break;
+      this.remoteMaskIndexByKey.delete(oldest);
+    }
     const next = this.remoteMaskIndexByKey.size + 1;
-    this.remoteMaskIndexByKey.set(key, next);
+    this.remoteMaskIndexByKey.set(stableKey, next);
     return next;
   }
 
@@ -1662,6 +1672,7 @@ export class CdpHudBridge implements ICdpHudBridge {
     this.closeConversationsWatcher();
     this.targets.clear();
     this.activePanes.clear();
+    this.remoteMaskIndexByKey.clear();
     this.remoteSessionCache.clear();
     this.inFlightPaneRefreshes.clear();
     this.pendingPaneRefreshForce.clear();

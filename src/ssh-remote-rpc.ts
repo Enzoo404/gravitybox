@@ -151,9 +151,11 @@ export class SshRemoteRpcClient implements RemoteRpcClientLike {
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       const isTimeout = /timeout|超时/i.test(msg);
+      const isContextUnavailable =
+        /-32000|cannot find context|execution context was destroyed|context_unavailable/i.test(msg);
       return {
         ok: false,
-        reason: isTimeout ? 'timeout' : 'rpc_error',
+        reason: isTimeout ? 'timeout' : isContextUnavailable ? 'context_unavailable' : 'rpc_error',
         authExpired: false,
         error: msg,
       };

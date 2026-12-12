@@ -65,7 +65,7 @@ export async function handleUsageReadCommand(
     } else {
       ctx.syncRemoteTargetStateAndMaybeTriggerSync();
     }
-    if (ctx.signal?.aborted) return true;
+    if (ctx.signal?.aborted) { reply({ ok: false, error: 'aborted' }); return true; }
     reply({
       ok: true,
       ...(await ctx.usageManager.getUsageEvents(
@@ -114,7 +114,7 @@ export async function handleUsageReadCommand(
     } else {
       ctx.syncRemoteTargetStateAndMaybeTriggerSync();
     }
-    if (ctx.signal?.aborted) return true;
+    if (ctx.signal?.aborted) { reply({ ok: false, error: 'aborted' }); return true; }
     const usage = await ctx.usageManager.getUsageSummary(force, targetAccountId, targetEnvironmentId, customRange, ctx.signal);
     if (usage.generated_at && usage.generated_at > 0) {
       ctx.setCachedLocalUsageSyncedAtSec(usage.generated_at);

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { formatCompactTokens, formatInteger, formatUsd } from '../lib/format';
-import type { ResolvedLocale } from '../lib/i18n';
+import { translate, type ResolvedLocale } from '../lib/i18n';
 import type { TrendBarPoint } from '../lib/types';
 
 export type { TrendBarPoint };
@@ -24,12 +24,8 @@ export function TrendChart({
   if (points.length === 0 || maxVal <= 0) {
     const emptyText =
       points.length === 0
-        ? locale === 'en'
-          ? 'No session records in this period'
-          : '暂无该时段会话记录'
-        : locale === 'en'
-        ? 'No usage in this period'
-        : '当前时段暂无消耗分布';
+        ? translate(locale, 'usage.trend.empty_records')
+        : translate(locale, 'usage.trend.empty_usage');
     return (
       <div
         style={{
@@ -75,14 +71,14 @@ export function TrendChart({
     if (!hoveredPt) return '';
     const prefix = (hoveredPt.tooltipLabel || hoveredPt.label || '').trim();
     if (hoveredPt.isFuture) {
-      const futureWord = locale === 'en' ? 'Not yet reached' : '尚未到达';
+      const futureWord = translate(locale, 'usage.trend.future_label');
       return prefix ? `${prefix} · ${futureWord}` : futureWord;
     }
     const valStr =
       metric === 'cost'
         ? formatUsd(hoveredPt.value)
         : metric === 'requests'
-        ? `${formatInteger(hoveredPt.value, locale)} ${locale === 'en' ? 'req' : '次'}`
+        ? `${formatInteger(hoveredPt.value, locale)} ${translate(locale, 'usage.trend.req_unit')}`
         : `${formatCompactTokens(hoveredPt.value, locale, true)} Token`;
     return prefix ? `${prefix} · ${valStr}` : valStr;
   })();

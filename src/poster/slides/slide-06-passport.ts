@@ -5,6 +5,7 @@ import {
   annualHasSshFootprint,
   buildPassportMrzCode,
   escapeXml,
+  estimateTextWidthPx,
   fitAndTruncate,
   fitFontSize,
   formatCompactTokens,
@@ -88,12 +89,16 @@ export function renderSlide06Passport(annual: AnnualReport, ctx: AnnualSlideRend
   }
 
   let traitX = padX;
+  const traitMaxRight = padX + crownLeftW;
   const traitY = descLines.length >= 2 ? 406 : 374;
   const traitsXml = traits.slice(0, 2).map(t => {
-    const estW = [...t].reduce((acc, ch) => acc + ((ch.codePointAt(0) ?? 0) > 0x2e80 ? 20 : 11.2), 0) + 38;
+    const availW = traitMaxRight - traitX;
+    if (availW < 110) return '';
+    const fitted = fitAndTruncate(t, Math.max(72, availW - 38), 18.5, 14, 600, false);
+    const estW = Math.min(availW, Math.ceil(estimateTextWidthPx(fitted.text, fitted.fs, 600, false)) + 38);
     const out = [
       `<rect x="${traitX.toFixed(1)}" y="${traitY}" width="${estW.toFixed(1)}" height="40" rx="20" fill="none" stroke="${atm.borderStrong}" stroke-width="1.3" />`,
-      `<text x="${(traitX + estW / 2).toFixed(1)}" y="${traitY + 27}" text-anchor="middle" font-family="${SANS_FONT}" font-size="18.5" font-weight="600" fill="${atm.textSecondary}">${escapeXml(t)}</text>`,
+      `<text x="${(traitX + estW / 2).toFixed(1)}" y="${traitY + 27}" text-anchor="middle" font-family="${SANS_FONT}" font-size="${fitted.fs}" font-weight="600" fill="${atm.textSecondary}">${escapeXml(fitted.text)}</text>`,
     ].join('');
     traitX += estW + 14;
     return out;

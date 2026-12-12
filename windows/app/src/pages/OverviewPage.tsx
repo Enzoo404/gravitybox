@@ -188,8 +188,8 @@ export function OverviewPage() {
     locale,
   );
   const privacyActionTitle = masked
-    ? t('accounts.privacy.show', undefined, locale === 'en' ? 'Show Account Info' : '显示账号信息')
-    : t('accounts.privacy.hide', undefined, locale === 'en' ? 'Hide Account Info' : '隐藏账号信息');
+    ? t('accounts.privacy.show')
+    : t('accounts.privacy.hide');
   const privacyLabel = `${privacyActionTitle} (Ctrl+Shift+M)`;
 
   const contract = useMemo(
@@ -346,7 +346,7 @@ export function OverviewPage() {
           {!reachable && (
             <button type="button" className="gb-btn gb-btn-sm" onClick={() => void reconnectBackend()}>
               <WifiOff size={12} />
-              <span>{locale === 'en' ? 'Reconnect' : '重新连接'}</span>
+              <span>{t('common.reconnect')}</span>
             </button>
           )}
         </div>

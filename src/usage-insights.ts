@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { getActiveLocale, translate } from './i18n.js';
-import { getTrustedPublicModelDisplayName } from './model-catalog.js';
+import { getTrustedPublicModelDisplayName, isTrustedPublicDisplayValue } from './model-catalog.js';
 import {
   extractThinkingEffort,
   normalizeThinkingEffort,
@@ -1515,14 +1515,23 @@ export function allocateClosedCents(
     }
   } else if (diff < 0) {
     const byRemAsc = [...items].sort((a, b) => a.rem - b.rem || b.key.localeCompare(a.key));
-    let guard = 0;
-    while (diff < 0 && guard < byRemAsc.length * 4) {
-      const target = byRemAsc[guard % byRemAsc.length]!;
-      if (target.floor > 0) {
-        target.floor -= 1;
-        diff += 1;
+    while (diff < 0) {
+      const active = byRemAsc.filter(it => it.floor > 0);
+      if (active.length === 0) break;
+      const minFloor = active.reduce((m, it) => Math.min(m, it.floor), Infinity);
+      const bulkStep = Math.min(minFloor, Math.floor(-diff / active.length));
+      if (bulkStep > 0) {
+        for (const it of active) {
+          it.floor -= bulkStep;
+        }
+        diff += bulkStep * active.length;
+      } else {
+        for (const it of active) {
+          if (diff >= 0) break;
+          it.floor -= 1;
+          diff += 1;
+        }
       }
-      guard += 1;
     }
   }
   for (const it of items) {
@@ -1566,6 +1575,7 @@ export function sanitizePublicModelDisplayName(baseModel: string): string {
   const clean = String(baseModel ?? '').trim();
   if (!clean) return 'Custom Model';
   if (/^Custom Model(?:\s+\d+)?$/.test(clean)) return clean;
+  if (isTrustedPublicDisplayValue(clean) && !containsUnsafePublicPii(clean)) return clean;
   const trusted = getTrustedPublicModelDisplayName(clean);
   if (!trusted || containsUnsafePublicPii(trusted)) return 'Custom Model';
   return trusted;

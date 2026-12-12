@@ -180,9 +180,15 @@ export function renderSlide02ModelJourney(annual: AnnualReport, ctx: AnnualSlide
         `<circle cx="${(bx + barW / 2).toFixed(1)}" cy="${(by - 8).toFixed(1)}" r="3.5" fill="${col}" />`,
       ].join('');
     }
-    if (i === transitionIdx && i !== peakIdx) {
+    if (i === transitionIdx && i > 0 && i !== peakIdx) {
       const tx = bx + barW / 2;
-      const toShort = fitAndTruncate(primaryName.replace(/^Claude\s+/i, ''), 200, 21, 16, 700).text;
+      const transitionToName = sanitizePosterPublicModelLabel(
+        annual.model_bond?.transition_moment?.to_display_name
+          || annual.model_bond?.transition_moment?.to_model
+          || mName,
+        mName,
+      );
+      const toShort = fitAndTruncate(transitionToName.replace(/^Claude\s+/i, ''), 200, 21, 16, 700).text;
       const trLabel = isEn ? `Switched to ${toShort}` : `${formatShortMonthLabel(m.month, false)} · 切换至 ${toShort}`;
       const labelX = Math.max(padX + 120, Math.min(width - padX - 120, tx));
       transitionMarker = [

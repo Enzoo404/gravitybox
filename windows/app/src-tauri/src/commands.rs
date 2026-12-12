@@ -82,6 +82,7 @@ fn is_backend_mutating_command(payload: &Value) -> Option<&str> {
             | "maintenance_smart_clear"
             | "maintenance_restore"
             | "language_set"
+            | "translation_set"
             | "hud_set"
             | "set_application_channel"
             | "pause"

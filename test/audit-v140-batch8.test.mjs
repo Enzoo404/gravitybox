@@ -197,9 +197,9 @@ test('B08 doc alignment contracts: SECURITY.md, README.md, README_ZH.md, PROJECT
     readFile(join(ROOT, 'PROJECT.md'), 'utf8'),
   ]);
 
-  // B08-08: SECURITY.md distinguishes unreleased 1.4.x from current public stable 1.3.x
-  assert.match(security, /\|\s*`1\.4\.x`\s*\|[^\n]*Pre-release[^\n]*not yet publicly released/i);
-  assert.match(security, /\|\s*`1\.3\.x`\s*\|[^\n]*current public stable release series/i);
+  // B08-08 / v1.4.0 release: SECURITY.md marks 1.4.x as current public stable release series
+  assert.match(security, /\|\s*`1\.4\.x`\s*\|[^\n]*Supported[^\n]*current public stable release series/i);
+  assert.match(security, /\|\s*`1\.3\.x`\s*\|[^\n]*Upgrade to the latest public stable release recommended/i);
 
   // B08-01A: SECURITY.md discloses Windows accounts/<id>.json plaintext token storage
   assert.match(security, /%APPDATA%\\GravityBox\\accounts\\<id>\.json/);

@@ -1193,7 +1193,7 @@ export function AppProvider({
             : {}),
         });
         await Promise.all([fetchStatus(), fetchDashboard(true), fetchAccounts()]);
-        showToast(locale === 'en' ? 'Remote SSH environments synced' : '已同步 SSH 远端配额与用量');
+        showToast(t('ssh.sync.synced_toast'));
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
         if (opts?.rethrow) throw err;
@@ -1299,27 +1299,14 @@ export function AppProvider({
   const askBackgroundExitConfirmation = useCallback(
     async (message: string, purpose: 'relaunch' | 'switch' | 'maintenance' = 'relaunch'): Promise<boolean> => {
       const confirmLabel =
-        locale === 'en'
-          ? purpose === 'switch'
-            ? 'End Background & Switch'
-            : purpose === 'maintenance'
-            ? 'End Background & Continue'
-            : 'End Background & Relaunch'
-          : purpose === 'switch'
-          ? '确认结束并切号'
+        purpose === 'switch'
+          ? t('assistant.win_close.bg_confirm_switch')
           : purpose === 'maintenance'
-          ? '确认结束并继续'
-          : '确认结束并重启';
+          ? t('assistant.win_close.bg_confirm_continue')
+          : t('assistant.win_close.bg_confirm_relaunch');
       return askConfirm({
-        title:
-          locale === 'en'
-            ? 'Close Windowless Background Processes?'
-            : '确认结束无界面后台进程？',
-        body:
-          message ||
-          (locale === 'en'
-            ? 'All visible Antigravity windows are closed, but windowless background/tray processes are still running. End them to continue, or click Cancel to quit manually from the system tray.'
-            : 'Antigravity 的可见窗口已全部关闭，但仍有无界面后台/托盘进程驻留。是否确认结束这些无界面后台进程以继续？（也可点「取消」自行从系统托盘退出）'),
+        title: t('assistant.win_close.bg_confirm_title'),
+        body: message || t('assistant.win_close.bg_confirm_body'),
         confirmLabel,
         cancelLabel: t('common.cancel'),
         danger: true,
@@ -1370,11 +1357,7 @@ export function AppProvider({
       if (first.needsBackgroundExitConfirmation) {
         const bgConfirmed = await askBackgroundExitConfirmation(first.message, 'relaunch');
         if (!bgConfirmed) {
-          showToast(
-            locale === 'en'
-              ? 'Cancelled. You can quit Antigravity manually from the system tray.'
-              : '已取消。您可自行从系统托盘退出 Antigravity 后重试。',
-          );
+          showToast(t('assistant.win_close.cancelled_toast'));
           return;
         }
         const second = await safeRelaunchAntigravity(true);
@@ -1603,22 +1586,14 @@ export function AppProvider({
           const outcome = await closeAntigravitySafely(18_000, 'switch', detachedOnly);
           if (!outcome.closed) {
             if (outcome.reason === 'user_cancelled') {
-              showToast(
-                locale === 'en'
-                  ? 'Cancelled. You can quit Antigravity manually from the system tray.'
-                  : '已取消。您可自行从系统托盘退出 Antigravity 后重试。',
-              );
+              showToast(t('assistant.win_close.cancelled_toast'));
               return;
             }
             showToast(
               outcome.reason === 'visible_window_open'
-                ? locale === 'en'
-                  ? 'Visible Antigravity windows are still open. Save and close them before switching accounts.'
-                  : '检测到 Antigravity 仍有未关闭的可见窗口，请先保存并关闭后再切换账号。'
+                ? t('assistant.win_close.visible_switch')
                 : outcome.reason === 'uipi_access_denied'
-                ? locale === 'en'
-                  ? 'Antigravity is running elevated (administrator). Close it manually before switching accounts.'
-                  : '检测到 Antigravity 以管理员权限运行，无法直接关闭。请先手动退出后再切换账号。'
+                ? t('assistant.win_close.uipi_switch')
                 : detachedOnly
                 ? t('assistant_account.detached_daemons_remaining', {
                     kinds: kindsLabel,

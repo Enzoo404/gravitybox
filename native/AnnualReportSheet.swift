@@ -15,8 +15,17 @@ private final class AnnualReportWindow: NSWindow {
         firstResponder is NSText
     }
 
+    private func handleEscapeFallback() {
+        if let onEscape {
+            onEscape()
+        } else {
+            orderOut(nil)
+            close()
+        }
+    }
+
     override func cancelOperation(_ sender: Any?) {
-        onEscape?()
+        handleEscapeFallback()
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -26,15 +35,71 @@ private final class AnnualReportWindow: NSWindow {
             return true
         }
         if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "w" {
-            onEscape?()
+            handleEscapeFallback()
             return true
         }
         return super.performKeyEquivalent(with: event)
     }
 
+    override func sendEvent(_ event: NSEvent) {
+        // P1-25: Intercept theatre navigation keys & horizontal swipe at the window level so
+        // clicking the 7th scrollable WKWebView never traps firstResponder and breaks shortcuts.
+        if event.type == .keyDown {
+            if event.keyCode == 53 {
+                handleEscapeFallback()
+                return
+            }
+            if !isEditingText {
+                let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                if flags.isEmpty, let ch = event.charactersIgnoringModifiers, ch.count == 1, let digit = Int(ch), digit >= 1, digit <= 7 {
+                    onJumpToSlide?(digit - 1)
+                    return
+                }
+                if flags.isEmpty {
+                    switch event.keyCode {
+                    case 123:
+                        onKeyNavigate?(-1)
+                        return
+                    case 124, 49:
+                        onKeyNavigate?(1)
+                        return
+                    default:
+                        break
+                    }
+                }
+            }
+        } else if event.type == .scrollWheel, !isEditingText {
+            if handleHorizontalSwipeIfTriggered(event) {
+                return
+            }
+        }
+        super.sendEvent(event)
+    }
+
+    private func handleHorizontalSwipeIfTriggered(_ event: NSEvent) -> Bool {
+        if event.phase == .began {
+            swipeAccumX = 0
+        }
+        if event.momentumPhase == [], abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) * 1.35 {
+            swipeAccumX += event.scrollingDeltaX
+            let now = ProcessInfo.processInfo.systemUptime
+            if abs(swipeAccumX) >= 42, now - lastSwipeAt >= 0.34 {
+                let delta = swipeAccumX < 0 ? 1 : -1
+                swipeAccumX = 0
+                lastSwipeAt = now
+                onKeyNavigate?(delta)
+                return true
+            }
+        }
+        if event.phase == .ended || event.phase == .cancelled {
+            swipeAccumX = 0
+        }
+        return false
+    }
+
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { // Esc
-            onEscape?()
+            handleEscapeFallback()
             return
         }
         if !isEditingText {
@@ -63,23 +128,8 @@ private final class AnnualReportWindow: NSWindow {
             super.scrollWheel(with: event)
             return
         }
-        if event.phase == .began {
-            swipeAccumX = 0
-        }
-        // 仅在主动触控阶段响应，忽略惯性余波（momentumPhase）避免误连翻
-        if event.momentumPhase == [], abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) {
-            swipeAccumX += event.scrollingDeltaX
-            let now = ProcessInfo.processInfo.systemUptime
-            if abs(swipeAccumX) >= 42, now - lastSwipeAt >= 0.34 {
-                let delta = swipeAccumX < 0 ? 1 : -1
-                swipeAccumX = 0
-                lastSwipeAt = now
-                onKeyNavigate?(delta)
-                return
-            }
-        }
-        if event.phase == .ended || event.phase == .cancelled {
-            swipeAccumX = 0
+        if handleHorizontalSwipeIfTriggered(event) {
+            return
         }
         super.scrollWheel(with: event)
     }
@@ -167,7 +217,7 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
             return "<section class=\"\(cls)\" data-idx=\"\(idx)\">\(svg)</section>"
         }.joined()
         let html = """
-        <!doctype html><html><head><meta charset="utf-8"><style>
+        <!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';"><style>
         html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;}
         #deck{position:relative;width:100%;height:100%;overflow:hidden;}
         .slide{position:absolute;inset:0;opacity:0;transform:translate3d(0,0,0) scale(0.985);pointer-events:none;will-change:transform,opacity;display:flex;align-items:center;justify-content:center;}
@@ -253,6 +303,17 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
         guard isDeckReady else { return }
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         webView.evaluateJavaScript("window.__gbGoToSlide(\(index), \(dir), \(reduceMotion ? "true" : "false"))", completionHandler: nil)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        let url = navigationAction.request.url
+        let isInitialLocalLoad = navigationAction.navigationType == .other
+            && (url == nil || url?.absoluteString == "about:blank")
+        decisionHandler(isInitialLocalLoad ? .allow : .cancel)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -595,7 +656,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     let sheet: NSWindow
     let accountId: String
     let environmentId: String
-    private let initialScopeLabel: String?
+    private var currentScopeLabel: String?
     var onDismiss: (() -> Void)?
 
     private let yearPopup = DesignPopUpButton(frame: .zero, pullsDown: false)
@@ -661,7 +722,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         self.availableYears = availableYears
         self.accountId = accountId
         self.environmentId = environmentId
-        self.initialScopeLabel = scopeLabel
+        self.currentScopeLabel = scopeLabel
 
         let curYear = Calendar.current.component(.year, from: Date())
         let defaultYear = initialYear ?? availableYears.first ?? curYear
@@ -1016,7 +1077,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         sheet.setFrame(nextFrame, display: true, animate: animate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
-    /// 以独立纵向浮动窗口弹出，锁定 9:16 安全区并在两侧留出外置翻页通道，零遮挡海报文字。
+    /// 以独立纵向浮动窗口弹出，锁定 3:4 书册安全区并在两侧留出外置翻页通道，零遮挡海报文字。
     func present(on window: NSWindow) {
         didInvokeDismiss = false
         let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -1038,6 +1099,29 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         sheet.makeKeyAndOrderFront(nil)
         #endif
         sheet.makeFirstResponder(nil)
+        app.syncActivationPolicy()
+    }
+
+    deinit {
+        toastHideWorkItem?.cancel()
+        if !didInvokeDismiss {
+            didInvokeDismiss = true
+            let win = sheet
+            if Thread.isMainThread {
+                win.orderOut(nil)
+                win.close()
+            } else {
+                DispatchQueue.main.async {
+                    win.orderOut(nil)
+                    win.close()
+                }
+            }
+        }
+    }
+
+    func updateScopeLabel(_ label: String?) {
+        currentScopeLabel = label
+        refreshScopePill()
     }
 
     func focusExistingWindow() {
@@ -1076,6 +1160,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             didInvokeDismiss = true
             onDismiss?()
         }
+        app.syncActivationPolicy()
     }
 
     private func showToast(_ message: String, isError: Bool = false, duration: TimeInterval = 2.2) {
@@ -1400,7 +1485,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
 
     private func refreshScopePill() {
         var parts: [String] = []
-        if let scopeLabel = initialScopeLabel, !scopeLabel.isEmpty, (accountId != "all" || environmentId != "all") {
+        if let scopeLabel = currentScopeLabel, !scopeLabel.isEmpty, (accountId != "all" || environmentId != "all") {
             parts.append(scopeLabel)
         }
         if hasData && dataAvailability == "historical_only" {
@@ -1533,6 +1618,9 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     private func renderCurrentSlide(direction: Int = 0) {
         let total = totalGalleryPages
         guard hasData, currentSlideIndex >= 0, currentSlideIndex < total else { return }
+        if !isOnLongScrollPage, let responderView = sheet.firstResponder as? NSView, responderView.isDescendant(of: posterStage) {
+            sheet.makeFirstResponder(nil)
+        }
         updateEdgeArrowVisibility()
         let longTitle = L10n.t("annual_report.ui.long_scroll_title", fallback: "年度长卷")
 
@@ -1854,7 +1942,8 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                             } else if let rawObjs = value["pages"] as? [[String: Any]] {
                                 pages = rawObjs.compactMap { $0["svg"] as? String }
                             }
-                            PosterExportRenderer.renderPagesToPngDataList(pages: pages, width: w, height: h, scale: 2.0) { renderRes in
+                            PosterExportRenderer.renderPagesToPngDataList(pages: pages, width: w, height: h, scale: 2.0) { [weak self] renderRes in
+                                guard let self, !self.didInvokeDismiss, self.sheet.isVisible else { return }
                                 switch renderRes {
                                 case .failure(let err):
                                     self.finishExport(error: err.localizedDescription)
@@ -1957,7 +2046,8 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                     let w = CGFloat((value["width"] as? NSNumber)?.doubleValue ?? 1080)
                     let h = CGFloat((value["height"] as? NSNumber)?.doubleValue ?? 1440)
                     let fileName = (value["suggestedFilename"] as? String) ?? (isPdf ? "gravitybox-annual.pdf" : "gravitybox-annual.png")
-                    let handleRendered: (Result<Data, Error>) -> Void = { r in
+                    let handleRendered: (Result<Data, Error>) -> Void = { [weak self] r in
+                        guard let self, !self.didInvokeDismiss, self.sheet.isVisible else { return }
                         switch r {
                         case .failure(let err):
                             if (err as? BackendFailure)?.errorCode == "snapshot_expired" {
@@ -1990,7 +2080,8 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                                 suggestedFilename: fileName,
                                 contentType: isPdf ? .pdf : .png,
                                 stateDir: self.app.state
-                            ) { saveResult in
+                            ) { [weak self] saveResult in
+                                guard let self, !self.didInvokeDismiss else { return }
                                 switch saveResult {
                                 case .failure(let err):
                                     self.finishExport(error: err.localizedDescription)

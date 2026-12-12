@@ -83,7 +83,12 @@ export async function handleAccountsWriteCommand(
   }
 
   if (command === 'account_upsert') {
-    const acc = await ctx.accountsManager.upsertAccount(parsed.data ?? parsed.account ?? parsed);
+    let payload: unknown = parsed.data ?? parsed.account;
+    if (payload === undefined) {
+      const { command: _cmd, id: _rpcId, requestId: _reqId, idempotencyKey: _ik, authToken: _at, ...rest } = parsed;
+      payload = rest;
+    }
+    const acc = await ctx.accountsManager.upsertAccount(payload);
     const identity = await ctx.resolveActiveIdentityForIpc();
     const isActive = ctx.isIdentityActiveAccount(identity, acc);
     reply({

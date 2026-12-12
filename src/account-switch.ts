@@ -1362,6 +1362,12 @@ export class AccountSwitchService {
       const hasBeforeCreds = Object.values(journal.before ?? {}).some(
         v => typeof v === 'string' && v.length > 0 && v !== '[REDACTED_OAUTH_TOKEN]' && v !== '[REDACTED_STATE_ROW]' && v !== '[REDACTED]'
       );
+      const hasFileCreds = Boolean(journal.files?.some(f => {
+        if (isNonSensitiveIndexFile(f.path)) return false;
+        const beforeRaw = typeof f.before === 'string' && f.before.length > 0 && f.before !== '[REDACTED_ACCOUNT]';
+        const afterRaw = typeof f.after === 'string' && f.after.length > 0 && f.after !== '[REDACTED_ACCOUNT]';
+        return beforeRaw || afterRaw;
+      }));
       const isTerminalHidden = journal.status === 'cleared' || journal.status === 'expired';
       return {
         available: !isTerminalHidden || interruptedUndo,
@@ -1371,7 +1377,7 @@ export class AccountSwitchService {
         pending,
         expired: !pending && (journal.status === 'expired' || !expiresAt || Date.parse(expiresAt) < this.nowMs()),
         digest: sha256(raw),
-        containsCredentials: interruptedUndo || hasBeforeCreds || !!journal.keychainBefore || hasCliCreds,
+        containsCredentials: interruptedUndo || hasBeforeCreds || hasFileCreds || !!journal.keychainBefore || hasCliCreds,
       };
     } catch(error) {if((error as NodeJS.ErrnoException).code==='ENOENT')return{available:false}; throw new Error(bt('switch.err.recovery_unreadable'));}
   }

@@ -4,7 +4,7 @@ import { readFile, stat as fsStat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { openAsarArchive } from './asar.js';
 import { assertLoopback } from './cdp.js';
-import { resolveBundleLayout, targetForApp } from './application-target.js';
+import { isLanguageServerExecutableForApp, resolveBundleLayout, targetForApp } from './application-target.js';
 import { atomicJson } from './files.js';
 import { bt } from './i18n.js';
 import {
@@ -152,8 +152,19 @@ export async function inspectBundle(appPath: string): Promise<{ version: string;
       let version = '';
       try {
         const pe = await peVersion(layout.executablePath);
+        const prodLower = String(pe.productName ?? '').trim().toLowerCase();
+        const compLower = String(pe.companyName ?? '').trim().toLowerCase();
+        if (prodLower && (!prodLower.includes('antigravity') || prodLower.includes('insiders'))) {
+          throw new Error(bt('discovery.app_mismatch'));
+        }
+        if (compLower && !compLower.includes('google')) {
+          throw new Error(bt('discovery.app_mismatch'));
+        }
         version = normalizePeVersionString(pe.fileVersion) || normalizePeVersionString(pe.productVersion);
-      } catch {
+      } catch (err) {
+        if (err instanceof Error && err.message === bt('discovery.app_mismatch')) {
+          throw err;
+        }
         // Fall back to app.asar package.json when win32-helper is unavailable
       }
 
@@ -398,7 +409,18 @@ function setBoundedDiscoveryCache<T extends { expiresAt: number }>(
   cache.set(key, value);
 }
 
-const verifiedPortCache = new Map<string, { valid: boolean; expiresAt: number }>();
+const verifiedPortCache = new Map<string, { valid: boolean; ownerPid?: number; expiresAt: number }>();
+
+function isCachedOwnerPidAlive(ownerPid: number | undefined): boolean {
+  if (ownerPid === undefined) return true;
+  if (!Number.isSafeInteger(ownerPid) || ownerPid <= 0) return false;
+  try {
+    process.kill(ownerPid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export type PageServiceKind = 'local' | 'unlisted' | 'foreign';
 
@@ -408,7 +430,12 @@ export async function inspectPageService(url: string, appPath: string): Promise<
   const cacheKey = `${appPath}:${port}`;
   const now = Date.now();
   const cached = verifiedPortCache.get(cacheKey);
-  if (cached && cached.expiresAt > now) return cached.valid ? 'local' : 'foreign';
+  if (cached && cached.expiresAt > now) {
+    if (isCachedOwnerPidAlive(cached.ownerPid)) {
+      return cached.valid ? 'local' : 'foreign';
+    }
+    verifiedPortCache.delete(cacheKey);
+  }
 
   if (isWindows()) {
     try {
@@ -431,7 +458,12 @@ export async function inspectPageService(url: string, appPath: string): Promise<
         (o) => pathsEqual(o.exePath, layout.languageServerPath, 'win32') || isPathUnder(o.exePath, appPath, 'win32'),
       );
       if (valid) {
-        setBoundedDiscoveryCache(verifiedPortCache, cacheKey, { valid: true, expiresAt: now + 60_000 }, now);
+        setBoundedDiscoveryCache(
+          verifiedPortCache,
+          cacheKey,
+          { valid: true, ownerPid: uniquePids[0], expiresAt: now + 15_000 },
+          now,
+        );
         return 'local';
       }
       verifiedPortCache.delete(cacheKey);
@@ -474,7 +506,12 @@ export async function inspectPageService(url: string, appPath: string): Promise<
         binPath.startsWith(appPath + '/Contents/');
     });
     if (valid) {
-      setBoundedDiscoveryCache(verifiedPortCache, cacheKey, { valid: true, expiresAt: now + 60_000 }, now);
+      setBoundedDiscoveryCache(
+        verifiedPortCache,
+        cacheKey,
+        { valid: true, ownerPid: owners[0]!.pid, expiresAt: now + 15_000 },
+        now,
+      );
       return 'local';
     }
     verifiedPortCache.delete(cacheKey);
@@ -524,10 +561,9 @@ export async function resolveVerifiedLanguageServerPorts(pid: number, appPath = 
   try {
     await inspectBundle(appPath);
     if (isWindows()) {
-      const layout = resolveBundleLayout(appPath);
       const lsProcs = await lsInspect();
       const matched = lsProcs.find(
-        (proc) => proc.pid === pid && pathsEqual(proc.exePath, layout.languageServerPath, 'win32'),
+        (proc) => proc.pid === pid && isLanguageServerExecutableForApp(proc.exePath, appPath, true),
       );
       if (!matched || matched.ports.length === 0) return null;
       const ports = Array.from(new Set(matched.ports.filter((p) => Number.isInteger(p) && p > 0 && p <= 65535)));

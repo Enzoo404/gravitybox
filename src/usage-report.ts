@@ -19,6 +19,7 @@ import {
 import {
   WeightedSpeedTracker,
   finalizeHourlyTrendBuckets,
+  formatCustomRangeCacheKey,
   resolveLocalHourBucket,
   resolveLocalPeriodBounds,
   startOfLocalDayOffset,
@@ -366,8 +367,9 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
     emailToAccountKey = new Map<string, string>();
     for (const [k, opt] of accountMap.entries()) {
       effectiveAccountMap.set(k, { ...opt, total_tokens: 0, request_count: 0 });
-      if (k !== 'all' && opt.email) {
-        emailToAccountKey.set(opt.email.toLowerCase(), k);
+      const em = typeof opt.email === 'string' ? opt.email.trim().toLowerCase() : '';
+      if (k !== 'all' && em && !conflictingEmails.has(em)) {
+        emailToAccountKey.set(em, k);
       }
     }
     if (!effectiveAccountMap.has('all')) {
@@ -395,30 +397,53 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
         effectiveUnattributedRequests++;
         effectiveUnattributedTokens += ev.total_tokens;
       } else {
+        const evAccId = typeof ev.account_id === 'string' && ev.account_id.trim() ? ev.account_id.trim() : '';
+        const evEmailLower = typeof ev.account_email === 'string' && ev.account_email.trim() ? ev.account_email.trim().toLowerCase() : '';
         let targetKey: string | null = null;
-        if (ev.account_id && effectiveAccountMap.has(ev.account_id)) {
-          targetKey = ev.account_id;
-        } else if (ev.account_email && emailToAccountKey) {
-          targetKey = emailToAccountKey.get(ev.account_email.toLowerCase()) ?? null;
-        }
-        if (!targetKey) {
-          const newKey = ev.account_id || ev.account_email!;
-          effectiveAccountMap.set(newKey, {
-            id: newKey,
-            label: ev.account_email || ev.account_id!,
-            email: ev.account_email,
-            type: 'account',
-            total_tokens: 0,
-            request_count: 0,
-          });
-          if (ev.account_email && emailToAccountKey) {
-            emailToAccountKey.set(ev.account_email.toLowerCase(), newKey);
+        if (evAccId) {
+          if (effectiveAccountMap.has(evAccId)) {
+            targetKey = evAccId;
+          } else {
+            effectiveAccountMap.set(evAccId, {
+              id: evAccId,
+              label: ev.account_email || evAccId,
+              email: ev.account_email,
+              type: 'account',
+              total_tokens: 0,
+              request_count: 0,
+            });
+            if (evEmailLower && emailToAccountKey && !conflictingEmails.has(evEmailLower)) {
+              emailToAccountKey.set(evEmailLower, evAccId);
+            }
+            targetKey = evAccId;
           }
-          targetKey = newKey;
+        } else if (evEmailLower) {
+          if (emailToAccountKey && !conflictingEmails.has(evEmailLower)) {
+            targetKey = emailToAccountKey.get(evEmailLower) ?? null;
+          }
+          if (!targetKey) {
+            const newKey = ev.account_email!;
+            if (!effectiveAccountMap.has(newKey)) {
+              effectiveAccountMap.set(newKey, {
+                id: newKey,
+                label: ev.account_email!,
+                email: ev.account_email,
+                type: 'account',
+                total_tokens: 0,
+                request_count: 0,
+              });
+            }
+            if (emailToAccountKey && !conflictingEmails.has(evEmailLower)) {
+              emailToAccountKey.set(evEmailLower, newKey);
+            }
+            targetKey = newKey;
+          }
         }
-        const item = effectiveAccountMap.get(targetKey)!;
-        item.total_tokens = (item.total_tokens ?? 0) + ev.total_tokens;
-        item.request_count = (item.request_count ?? 0) + 1;
+        if (targetKey) {
+          const item = effectiveAccountMap.get(targetKey)!;
+          item.total_tokens = (item.total_tokens ?? 0) + ev.total_tokens;
+          item.request_count = (item.request_count ?? 0) + 1;
+        }
       }
     }
     // 非当前选定环境（被 environmentId 筛选排除）且符合当前账号的事件：只读补齐环境分布计数，不触发 rateLocks 写副作用
@@ -822,7 +847,7 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
       const hash = createHash('sha256');
       hash.update(`account:${accKey}\n`);
       if (selectedEnvId !== 'all') hash.update(`env:${selectedEnvId}\n`);
-      if (customRange) hash.update(`custom:${customRange.startDate}:${customRange.endDate}\n`);
+      if (customRange) hash.update(`${formatCustomRangeCacheKey(customRange)}\n`);
       if (precomputedEventsDigest) {
         hash.update(`events-digest:${precomputedEventsDigest}\n`);
       } else {

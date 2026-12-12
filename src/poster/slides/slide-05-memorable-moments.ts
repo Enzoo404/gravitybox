@@ -225,14 +225,17 @@ export function renderSlide05MemorableMoments(annual: AnnualReport, ctx: AnnualS
       ).join('');
     }
     const lines = wrapEditorialLines(f.story, isEn ? 62 : 58, isEn, 2);
-    const storyY = f.dotsCount >= 2 ? y + 250 : y + 228;
+    const singleLineNoEmbers = f.dotsCount < 2 && lines.length <= 1;
+    const heroY = singleLineNoEmbers ? y + 170 : y + 160;
+    const badgeY = singleLineNoEmbers ? y + 160 : y + 150;
+    const storyY = f.dotsCount >= 2 ? y + 250 : singleLineNoEmbers ? y + 256 : y + 228;
 
     return `<g class="gb-anim-rise" style="--i:${idx + 1}">
       <line x1="${padX}" y1="${y}" x2="${width - padX}" y2="${y}" stroke="${atm.borderStrong}" stroke-width="${idx === 0 ? 1.5 : 1}" />
       <text x="${padX}" y="${y + 46}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="${isEn ? 18 : 21}" font-weight="700" fill="${atm.accent}" letter-spacing="${isEn ? '2.0' : '1.2'}">${f.num}  ·  ${escapeXml(f.tag)}</text>
       ${f.date ? `<text x="${width - padX}" y="${y + 46}" text-anchor="end" font-family="${isEn ? MONO_FONT : SANS_FONT}" style="${NUM_STYLE}" font-size="${isEn ? 18 : 21}" font-weight="600" fill="${atm.textSecondary}" letter-spacing="0.8">${escapeXml(f.date)}</text>` : ''}
-      <text x="${padX}" y="${y + 160}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${heroFs}" font-weight="800" fill="${atm.textPrimary}" letter-spacing="-3">${escapeXml(f.hero)}</text>
-      ${f.badge ? `<text x="${width - padX}" y="${y + 150}" text-anchor="end" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="${badgeFs}" font-weight="700" fill="${atm.accent}" letter-spacing="${isEn ? '1.3' : '0.6'}">${escapeXml(f.badge)}</text>` : ''}
+      <text x="${padX}" y="${heroY}" font-family="${SANS_FONT}" style="${NUM_STYLE}" font-size="${heroFs}" font-weight="800" fill="${atm.textPrimary}" letter-spacing="-3">${escapeXml(f.hero)}</text>
+      ${f.badge ? `<text x="${width - padX}" y="${badgeY}" text-anchor="end" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="${badgeFs}" font-weight="700" fill="${atm.accent}" letter-spacing="${isEn ? '1.3' : '0.6'}">${escapeXml(f.badge)}</text>` : ''}
       ${embers}
       ${lines.map((ln, li) =>
         `<text x="${padX}" y="${storyY + li * 42}" font-family="${SERIF_FONT}" font-size="${isEn ? 27 : 30}" fill="${atm.textSecondary}">${escapeXml(ln)}</text>`,

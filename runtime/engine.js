@@ -572,7 +572,7 @@
     } else {
       const headings=[...root.querySelectorAll('h2')].filter(e=>pane?!pane.contains(e):!e.closest('main,[role="tabpanel"]'));
       const label=e=>normalize(originalText(e))||(e.textContent||'').replace(/\s+/g,' ').trim();
-      start=headings.find(e=>['Projects','Project list','项目列表','项目'].includes(label(e))) ?? null;
+      start=headings.find(e=>['Projects','Project list','Workspaces','项目列表','项目','工作区'].includes(label(e))) ?? null;
       next=start ? (headings.find(e=>e!==start&&(start.compareDocumentPosition(e)&Node.DOCUMENT_POSITION_FOLLOWING)) ?? null) : null;
       settingsHeadingsCache = { scan, root, pane, start, next };
     }
@@ -1697,7 +1697,7 @@
     draftState(){
       const rendered=e=>!!e?.getClientRects().length&&getComputedStyle(e).visibility!=="hidden";
       const draft=[...document.querySelectorAll('input,textarea,[contenteditable]:not([contenteditable="false"])')].some(e=>rendered(e)&&!e.readOnly&&!e.disabled&&!['button','submit','reset','checkbox','radio','range','hidden','file'].includes(e.type)&&(e.value??e.textContent??'').trim());
-      const attachments=[...document.querySelectorAll('input[type="file"]')].some(e=>e.files?.length>0)||[...document.querySelectorAll('[data-testid*="attachment"],[data-testid*="file-chip"]')].some(rendered);
+      const attachments=[...document.querySelectorAll('input[type="file"]')].some(e=>e.files?.length>0)||[...document.querySelectorAll('[data-testid*="attachment"],[data-testid*="file-chip"],[data-testid*="context-chip"],[data-testid="attached-context-pill"]')].some(rendered);
       const unsaved=[...document.querySelectorAll('.tab.dirty,[data-dirty="true"],[role="tab"][aria-label*="unsaved" i]')].some(rendered);
       const generating=[...document.querySelectorAll('button,[role="button"]')].some(e=>{
         if(!rendered(e))return false;

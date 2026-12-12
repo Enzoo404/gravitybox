@@ -1,11 +1,11 @@
 # GravityBox Screenshot Assets
 
-This directory contains all **100 high-DPI (2x Retina) screenshots** organized by platform and surface, with complete English / Simplified Chinese and Light / Dark appearance pairs:
+This directory contains all **108 high-DPI (2x Retina) screenshots** organized by platform and surface, with complete English / Simplified Chinese and Light / Dark appearance pairs:
 
 ```text
 assets/screenshots/
-├── macos/     # 40 PNGs — macOS Swift 6 / AppKit primary console, Menu Bar panel & Hero composites
-├── windows/   # 40 PNGs — Windows x64 Tauri 2 / React 19 console, System Tray panel & Hero composites
+├── macos/     # 44 PNGs — macOS Swift 6 / AppKit 6-page primary console, Menu Bar panel & Hero composites
+├── windows/   # 44 PNGs — Windows x64 Tauri 2 / React 19 6-page console, System Tray panel & Hero composites
 └── hud/       # 20 PNGs — Cross-platform In-IDE Telemetry HUD overview, capsules & breakdown popovers
 ```
 
@@ -15,13 +15,13 @@ All accounts, emails, paths, quotas, and token metrics are generated from isolat
 
 ## Generation Pipeline
 
-- **macOS Native AppKit (`macos/`, 40 PNGs)**: captured via `npm run test:native-ui` in headless isolation and composited with macOS window framing and Studio Hero backdrops by `swift tools/generate-screenshots.swift`.
-- **Windows x64 Tauri / React (`windows/`, 40 PNGs)**: rendered from the production `windows/app/dist` bundle with the isolated mock IPC bridge inside headless Chromium at `deviceScaleFactor: 2` and composited with Windows 11 window chrome and Studio Hero backdrops via `npm --prefix windows/app run screenshots`.
+- **macOS Native AppKit (`macos/`, 44 PNGs)**: captured via `npm run test:native-ui` in headless isolation and composited with macOS window framing and Studio Hero backdrops by `swift tools/generate-screenshots.swift`.
+- **Windows x64 Tauri / React (`windows/`, 44 PNGs)**: rendered from the production `windows/app/dist` bundle with the isolated mock IPC bridge inside headless Chromium at `deviceScaleFactor: 2` and composited with Windows 11 window chrome and Studio Hero backdrops via `npm --prefix windows/app run screenshots`.
 - **In-IDE Telemetry HUD (`hud/`, 20 PNGs)**: rendered with the real compiled `dist/engine.js` (`runtime/hud-*.js`) inside headless Chromium at `deviceScaleFactor: 2` via `node tools/capture-hud-screenshots.mjs`.
 
 ## Asset Index
 
-### 1. macOS Native (`macos/`, 40 PNGs)
+### 1. macOS Native (`macos/`, 44 PNGs)
 
 | Surface | English (Light / Dark) | Simplified Chinese (Light / Dark) | Resolution |
 | :--- | :--- | :--- | :--- |
@@ -29,6 +29,7 @@ All accounts, emails, paths, quotas, and token metrics are generated from isolat
 | **Main · Overview** | `macos/en-overview.png` / `macos/en-dark-overview.png` | `macos/overview.png` / `macos/dark-overview.png` | `2200×1520` |
 | **Main · Accounts** | `macos/en-accounts.png` / `macos/en-dark-accounts.png` | `macos/accounts.png` / `macos/dark-accounts.png` | `2200×1520` |
 | **Main · Usage** | `macos/en-usage.png` / `macos/en-dark-usage.png` | `macos/usage.png` / `macos/dark-usage.png` | `2200×1520` |
+| **Main · Insights** | `macos/en-insights.png` / `macos/en-dark-insights.png` | `macos/insights.png` / `macos/dark-insights.png` | `2200×1520` |
 | **Main · Settings** | `macos/en-settings.png` / `macos/en-dark-settings.png` | `macos/settings.png` / `macos/dark-settings.png` | `2200×1520` |
 | **Main · About** (`about.png`, `v1.4.0`) | `macos/en-about.png` / `macos/en-dark-about.png` | `macos/about.png` / `macos/dark-about.png` | `2200×1520` |
 | **Menu Bar · Usage** | `macos/en-menubar.png` / `macos/en-dark-menubar.png` | `macos/menubar.png` / `macos/dark-menubar.png` | `848×1284` |
@@ -36,7 +37,7 @@ All accounts, emails, paths, quotas, and token metrics are generated from isolat
 | **Menu Bar · Accounts** | `macos/en-menubar-accounts.png` / `macos/en-dark-menubar-accounts.png` | `macos/menubar-accounts.png` / `macos/dark-menubar-accounts.png` | `848×700` |
 | **Storage & Maintenance** | `macos/en-maintenance.png` / `macos/en-dark-maintenance.png` | `macos/maintenance.png` / `macos/dark-maintenance.png` | `1240×928` |
 
-### 2. Windows x64 (`windows/`, 40 PNGs)
+### 2. Windows x64 (`windows/`, 44 PNGs)
 
 | Surface | English (Light / Dark) | Simplified Chinese (Light / Dark) | Resolution |
 | :--- | :--- | :--- | :--- |
@@ -44,6 +45,7 @@ All accounts, emails, paths, quotas, and token metrics are generated from isolat
 | **Main · Overview** | `windows/en-overview.png` / `windows/en-dark-overview.png` | `windows/overview.png` / `windows/dark-overview.png` | `2200×1520` |
 | **Main · Accounts** | `windows/en-accounts.png` / `windows/en-dark-accounts.png` | `windows/accounts.png` / `windows/dark-accounts.png` | `2200×1520` |
 | **Main · Usage** | `windows/en-usage.png` / `windows/en-dark-usage.png` | `windows/usage.png` / `windows/dark-usage.png` | `2200×1520` |
+| **Main · Insights** | `windows/en-insights.png` / `windows/en-dark-insights.png` | `windows/insights.png` / `windows/dark-insights.png` | `2200×1520` |
 | **Main · Settings** | `windows/en-settings.png` / `windows/en-dark-settings.png` | `windows/settings.png` / `windows/dark-settings.png` | `2200×1520` |
 | **Main · About** (`v1.4.0`) | `windows/en-about.png` / `windows/en-dark-about.png` | `windows/about.png` / `windows/dark-about.png` | `2200×1520` |
 | **System Tray · Usage** | `windows/en-tray.png` / `windows/en-dark-tray.png` | `windows/tray.png` / `windows/dark-tray.png` | `848×1080` |

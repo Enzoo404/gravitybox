@@ -462,8 +462,8 @@ export function TrayWindow() {
   const showTrayLocalizationAction = !isNativeUpstream && locale !== 'en' && status.locale !== 'en';
   const masked = Boolean(config.privacyMaskAccounts);
   const privacyActionTitle = masked
-    ? t('accounts.privacy.show', undefined, locale === 'en' ? 'Show Account Info' : '显示账号信息')
-    : t('accounts.privacy.hide', undefined, locale === 'en' ? 'Hide Account Info' : '隐藏账号信息');
+    ? t('accounts.privacy.show')
+    : t('accounts.privacy.hide');
   const privacyLabel = `${privacyActionTitle} (Ctrl+Shift+M)`;
 
   const footerMainTarget: { page: string; label: string } =
@@ -612,13 +612,7 @@ export function TrayWindow() {
                 >
                   {isDark ? <Sun size={13} /> : <Moon size={13} />}
                   <span>
-                    {locale === 'en'
-                      ? isDark
-                        ? 'Light Theme'
-                        : 'Dark Theme'
-                      : isDark
-                      ? '切换浅色模式'
-                      : '切换深色模式'}
+                    {isDark ? t('settings.theme.switch_light') : t('settings.theme.switch_dark')}
                   </span>
                 </button>
                 <div className="gb-dropdown-sep" />

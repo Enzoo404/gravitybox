@@ -3030,9 +3030,12 @@ test('v1.3.1 全量审计收口回归：并发刷新取消隔离、Controller �
   const probeCalls = [];
   let releaseFirstProbe;
   const firstProbeGate = new Promise(r => { releaseFirstProbe = r; });
+  let markFirstProbeEntered;
+  const firstProbeEntered = new Promise(r => { markFirstProbeEntered = r; });
   mgr.probeLiveOnceOverride = async (_target, _fetchImpl, opts) => {
     probeCalls.push({ identityOnly: Boolean(opts?.identityOnly), forceRefresh: Boolean(opts?.forceRefresh) });
     if (probeCalls.length === 1) {
+      markFirstProbeEntered();
       await firstProbeGate;
     }
     return {
@@ -3058,7 +3061,7 @@ test('v1.3.1 全量审计收口回归：并发刷新取消隔离、Controller �
     acc => ({ ok: true, acc }),
     err => ({ ok: false, err }),
   );
-  await new Promise(r => setTimeout(r, 25));
+  await firstProbeEntered;
   // Concurrent manual refresh joins inFlightRefreshes without external cancellation
   const manualPromise = mgr.refreshQuota('acc-iso-1', globalThis.fetch);
   autoAllow = false;

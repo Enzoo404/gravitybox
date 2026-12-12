@@ -836,7 +836,7 @@ export async function readSafeFile(
   if (typeof filePath !== 'string' || !filePath.trim()) {
     throw new Win32HelperError('INVALID_ARGS', 'filePath must be a non-empty string');
   }
-  const safeMaxBytes = Math.max(1, Math.min(4 * 1024 * 1024, Math.floor(maxBytes)));
+  const safeMaxBytes = Math.max(1, Math.min(16 * 1024 * 1024, Math.floor(maxBytes)));
   const res = await invokeWin32Helper<{
     ok: true;
     contentBase64?: unknown;

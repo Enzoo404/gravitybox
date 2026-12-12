@@ -303,8 +303,11 @@ test('v1.3.2 审计 P1/P2 静态契约回归: HUD dispose 守卫、双端英文�
   const macPrefs = await readFile(join(repoRoot, 'native/Preferences.swift'), 'utf8');
   assert.match(macPrefs, /let hideDictionarySyncRow = \(!translationEffective && !isNativeUpstream\) \|\| isEnglishUI/);
 
+  const pkgJson = JSON.parse(await readFile(join(repoRoot, 'package.json'), 'utf8'));
+  const [maj = 0, min = 0, pat = 0] = String(pkgJson.version || '').split('.').map(Number);
+  const expectedMacBuild = String(maj * 10000 + min * 100 + pat);
   const macUpdate = await readFile(join(repoRoot, 'native/AppUpdateManager.swift'), 'utf8');
-  assert.match(macUpdate, /return buildStr\.isEmpty \? "10302" : buildStr/);
+  assert.match(macUpdate, new RegExp(`return buildStr\\.isEmpty \\? "${expectedMacBuild}" : buildStr`));
   assert.match(macUpdate, /func stripBalancedHtmlBlocks/);
 
   const winSettings = await readFile(join(repoRoot, 'windows/app/src/pages/SettingsPage.tsx'), 'utf8');

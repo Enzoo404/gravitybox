@@ -189,9 +189,9 @@ export function sshStateI18nKey(state: SshHostState): string {
 export function redactProxyUrl(raw: string | null | undefined): string {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return '';
-  const schemeIdx = trimmed.indexOf('://');
-  const schemePrefix = schemeIdx >= 0 ? trimmed.slice(0, schemeIdx + 3) : '';
-  const rest = schemeIdx >= 0 ? trimmed.slice(schemeIdx + 3) : trimmed;
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(trimmed);
+  const schemePrefix = schemeMatch ? `${schemeMatch[1].toLowerCase()}://` : '';
+  const rest = schemeMatch ? trimmed.slice(schemeMatch[0].length) : trimmed;
   const slashIdx = rest.search(/[/?#]/);
   const authority = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
   const atIdx = authority.lastIndexOf('@');

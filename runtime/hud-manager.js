@@ -549,6 +549,7 @@ export class AntigravityHudManager {
     }
     if (!views || !views.length) {
       this.clearComposerTextObservers();
+      this.lastContextWakeupAtBySlot.clear();
       for (const [id, instance] of this.instances.entries()) {
         instance.dispose();
         this.instances.delete(id);
@@ -864,6 +865,7 @@ export class AntigravityHudManager {
       this.themeObserver = null;
     }
     this.clearComposerTextObservers();
+    this.lastContextWakeupAtBySlot.clear();
     for (const instance of this.instances.values()) {
       instance.dispose();
     }

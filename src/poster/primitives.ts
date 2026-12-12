@@ -280,23 +280,74 @@ export function renderPassportSeal(
 
 export const HEATMAP_LEGEND_BLOCK_H = 68;
 
-function groupDailyActivityToWeeks(cells: AnnualDailyActivityCell[]): Array<Array<AnnualDailyActivityCell | null>> {
+function parseUtcDayNumber(dateStr: string): { dayNum: number; dow: number } | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr ?? '').trim());
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const ms = Date.UTC(y, mo - 1, d);
+  if (!Number.isFinite(ms)) return null;
+  const dt = new Date(ms);
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== mo || dt.getUTCDate() !== d) return null;
+  return { dayNum: Math.floor(ms / 86_400_000), dow: dt.getUTCDay() };
+}
+
+function formatUtcDayNumber(dayNum: number): string {
+  const dt = new Date(dayNum * 86_400_000);
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function groupDailyActivityToWeeks(cells: AnnualDailyActivityCell[]): Array<Array<AnnualDailyActivityCell | null>> {
   if (!cells.length) return [];
-  const weeks: Array<Array<AnnualDailyActivityCell | null>> = [];
-  let cur: Array<AnnualDailyActivityCell | null> = new Array(7).fill(null);
-  for (let i = 0; i < cells.length; i++) {
-    const c = cells[i]!;
-    const d = new Date(`${c.date}T12:00:00`);
-    const dow = Number.isFinite(d.getTime()) ? d.getDay() : (i % 7);
-    if (i > 0 && dow === 0) {
-      weeks.push(cur);
-      cur = new Array(7).fill(null);
+  const byDayNum = new Map<number, AnnualDailyActivityCell>();
+  let minDayNum = Infinity;
+  let maxDayNum = -Infinity;
+  for (const c of cells) {
+    const parsed = parseUtcDayNumber(c.date);
+    if (!parsed) continue;
+    const prev = byDayNum.get(parsed.dayNum);
+    if (!prev || c.level > prev.level || c.tokens > prev.tokens) {
+      byDayNum.set(parsed.dayNum, c);
     }
-    cur[dow] = c;
+    if (parsed.dayNum < minDayNum) minDayNum = parsed.dayNum;
+    if (parsed.dayNum > maxDayNum) maxDayNum = parsed.dayNum;
   }
-  weeks.push(cur);
-  // Keep trailing 53 weeks for multi-year all_time spans
-  return weeks.length > 53 ? weeks.slice(weeks.length - 53) : weeks;
+  if (!Number.isFinite(minDayNum) || !Number.isFinite(maxDayNum)) {
+    // Fallback for malformed test fixtures with non-ISO date strings
+    const weeks: Array<Array<AnnualDailyActivityCell | null>> = [];
+    for (let i = 0; i < cells.length; i += 7) {
+      const wk: Array<AnnualDailyActivityCell | null> = new Array(7).fill(null);
+      for (let d = 0; d < 7 && i + d < cells.length; d++) wk[d] = cells[i + d]!;
+      weeks.push(wk);
+    }
+    return weeks.length > 53 ? weeks.slice(weeks.length - 53) : weeks;
+  }
+
+  const firstDow = new Date(minDayNum * 86_400_000).getUTCDay();
+  const anchorSunday = minDayNum - firstDow;
+  const totalWeeks = Math.floor((maxDayNum - anchorSunday) / 7) + 1;
+  const startWeekIdx = Math.max(0, totalWeeks - 53);
+  const weeks: Array<Array<AnnualDailyActivityCell | null>> = [];
+
+  for (let w = startWeekIdx; w < totalWeeks; w++) {
+    const wk: Array<AnnualDailyActivityCell | null> = new Array(7).fill(null);
+    const weekStartDay = anchorSunday + w * 7;
+    for (let dow = 0; dow < 7; dow++) {
+      const dayNum = weekStartDay + dow;
+      const existing = byDayNum.get(dayNum);
+      if (existing) {
+        wk[dow] = existing;
+      } else if (dayNum >= minDayNum && dayNum <= maxDayNum) {
+        wk[dow] = { date: formatUtcDayNumber(dayNum), tokens: 0, requests: 0, level: 0 };
+      }
+    }
+    weeks.push(wk);
+  }
+  return weeks;
 }
 
 export function measureAdaptiveHeatmap(

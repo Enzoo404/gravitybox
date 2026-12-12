@@ -2705,7 +2705,7 @@ export function InsightDetailModal({
           const tier = str(s.subscription_tier).trim();
           const pool = str(s.pool_display_name, 'Pool');
           const rawWin = str(s.window_kind).trim();
-          const win = rawWin.toLowerCase() === 'weekly' ? (locale === 'en' ? 'Weekly' : '周') : rawWin;
+          const win = rawWin.toLowerCase() === 'weekly' ? t('common.period.weekly_short') : rawWin;
           const base = win ? `${pool} · ${win}` : pool;
           const label = showTier && tier ? `${base} ${tier}` : base;
           const id = str(s.series_id) || `${str(s.pool_key, 'pool')}-${rawWin}-${tier || 'std'}-${idx}`;

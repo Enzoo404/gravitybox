@@ -171,7 +171,7 @@ export function resolveSmokeBrowserBin({ env = process.env, platform = process.p
 }
 
 /** Build the browser init script that installs a faithful Tauri 2 IPC & event mock using synthetic privacy-safe data. */
-export function buildTauriMockInitScript({ version = '1.3.0', initialLanguage = 'zh-Hans', initialTheme = 'light', fixtureProfile = 'default' } = {}) {
+export function buildTauriMockInitScript({ version = '1.4.0', initialLanguage = 'zh-Hans', initialTheme = 'light', fixtureProfile = 'default' } = {}) {
   const configJson = JSON.stringify({ version, initialLanguage, initialTheme, fixtureProfile });
   return `(() => {
     const SEED = ${configJson};
@@ -1709,7 +1709,7 @@ async function waitUntil(fn, timeoutMs = 10000, label = 'condition') {
   throw new Error(`等待超时 [${label}]${lastErr ? ': ' + lastErr.message : ''}`);
 }
 
-export function startDistServer({ preview = false, version = '1.3.0' } = {}) {
+export function startDistServer({ preview = false, version = '1.4.0' } = {}) {
   const mockScript = preview ? buildTauriMockInitScript({ version }) : null;
   return new Promise((resolveSrv, rejectSrv) => {
     const server = createServer(async (req, res) => {
@@ -1787,7 +1787,7 @@ async function assertViewHealthy(cdp, label, errors) {
 
 async function runSmoke({ screenshotDir = null } = {}) {
   const pkg = JSON.parse(await readFile(join(appRoot, 'package.json'), 'utf8'));
-  const version = pkg.version || '1.3.0';
+  const version = pkg.version || '1.4.0';
   if (!existsSync(join(distDir, 'index.html'))) {
     throw new Error(`未找到生产前端构建产物：${join(distDir, 'index.html')}，请先运行 npm --prefix windows/app run build`);
   }
@@ -2521,7 +2521,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await waitUntil(async () => main.evaluate(`!document.querySelector('[data-testid="win-usage-scope-menu"]')`), 5000, 'scope restored to all');
     });
 
-    await runCheck('主窗口-洞察页三层 Bento、核心洞见条详情弹窗与年度回顾 8 屏剧场翻页', async () => {
+    await runCheck('主窗口-洞察页三层 Bento、核心洞见条详情弹窗与年度回顾 6 章 + 长卷剧场翻页', async () => {
       await main.evaluate(`document.querySelectorAll('.gb-nav-item')[3]?.click()`);
       await waitUntil(async () => main.evaluate(`document.body.innerText.includes('额度价值') && document.body.innerText.includes('开发画像')`), 8000, 'insights loaded');
       await assertViewHealthy(main, '洞察页-中文', mainErrors);
@@ -2779,7 +2779,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
           windowsInstallerSha256Url: 'https://github.com/Enzoo404/gravitybox/releases/download/v9.9.9/GravityBox-9.9.9-win-x64-setup.exe.sha256',
           releaseUrl: 'https://github.com/Enzoo404/gravitybox/releases/tag/v9.9.9',
           publishedAt: '2026-12-08T00:00:00Z',
-          changelog: '<!-- app-update-zh -->\\n- Windows 新增应用内全自动静默升级与 SHA-256 校验\\n- 优化 GitHub 限流时的网页优先更新检查\\n<!-- /app-update-zh -->',
+          changelog: 'English fallback header\\n\\n<!-- app-update-zh\\n- Windows 新增应用内全自动静默升级与 SHA-256 校验\\n- 优化 GitHub 限流时的网页优先更新检查\\n-->',
         };
         const btn = Array.from(document.querySelectorAll('button')).find(b => /检查更新|Check Updates/i.test(b.textContent || ''));
         btn?.click();
@@ -3236,7 +3236,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
 
 async function runPreview() {
   const pkg = JSON.parse(await readFile(join(appRoot, 'package.json'), 'utf8'));
-  const version = pkg.version || '1.3.0';
+  const version = pkg.version || '1.4.0';
   if (!existsSync(join(distDir, 'index.html'))) {
     throw new Error(`未找到生产前端构建产物：${join(distDir, 'index.html')}，请先运行 npm --prefix windows/app run build`);
   }

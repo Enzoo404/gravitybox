@@ -10,7 +10,11 @@ type Tokens = { access_token: string; refresh_token: string; expires_in?: number
 type Session = { id: string; phase: LoginPhase; state: string; verifier: string; redirect: string; url: string; server: Server; controller: AbortController; timer: NodeJS.Timeout; message: string; expiresAt: number; work?: Promise<void> };
 export class GoogleAccountLogin {
   private sessions = new Map<string, Session>();
-  constructor(private readonly save: (token: Tokens, signal: AbortSignal) => Promise<void>, private readonly fetchImpl: typeof fetch = globalThis.fetch, private readonly timeoutMs = 600_000) {}
+  constructor(
+    private readonly save: (token: Tokens, signal: AbortSignal, beforeCommit?: () => void) => Promise<void>,
+    private readonly fetchImpl: typeof fetch = globalThis.fetch,
+    private readonly timeoutMs = 600_000,
+  ) {}
   async begin(): Promise<{ id: string; url: string }> {
     const clientId = getGoogleClientId(), clientSecret = getGoogleClientSecret();
     if (!clientId || !clientSecret) throw new Error(bt('oauth.err.missing_client'));
@@ -74,8 +78,18 @@ export class GoogleAccountLogin {
       const token = await reply.json() as Tokens;
       if (!token.access_token || !token.refresh_token || typeof token.access_token !== 'string' || typeof token.refresh_token !== 'string') throw new CodedAccountError('oauth_no_credentials', bt('oauth.err.no_credentials'));
       s.controller.signal.throwIfAborted();
-      s.phase = 'saving'; clearTimeout(s.timer);
-      await this.save(token, s.controller.signal);
+      const enterSaving = () => {
+        if (s.phase === 'exchanging') {
+          s.phase = 'saving';
+          clearTimeout(s.timer);
+        }
+      };
+      if (this.save.length >= 3) {
+        await this.save(token, s.controller.signal, enterSaving);
+      } else {
+        enterSaving();
+        await this.save(token, s.controller.signal);
+      }
       this.finish(s, 'succeeded', bt('oauth.msg.succeeded'));
     } catch (error) {
       if (s.controller.signal.aborted) return;

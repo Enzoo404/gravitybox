@@ -463,7 +463,7 @@ export function UsageLogModal({
       await navigator.clipboard.writeText(trimmed);
       showToast(t('overview.copy_model_id'));
     } catch {
-      showToast(locale === 'en' ? 'Failed to copy model ID' : '复制模型 ID 失败', true);
+      showToast(t('usage_log.copy_model_id_failed'), true);
     }
   };
 

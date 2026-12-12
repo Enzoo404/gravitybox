@@ -254,9 +254,26 @@ pub fn ls_inspect(exe_filter: Option<&str>) -> Result<LsInspectResponse, HelperE
     if let Ok(v6_rows) = query_ipv6_listeners() {
         tcp_rows.extend(v6_rows);
     }
+    // P1-18: Only accept exclusive exact-127.0.0.1 (or IPv4-mapped ::ffff:127.0.0.1) listeners;
+    // reject ports shared across multiple PIDs or also exposed on wildcard/non-127.0.0.1 addresses.
+    let mut pids_by_port: HashMap<u16, std::collections::HashSet<u32>> = HashMap::new();
+    let mut unsafe_ports: std::collections::HashSet<u16> = std::collections::HashSet::new();
+    for row in &tcp_rows {
+        pids_by_port.entry(row.port).or_default().insert(row.pid);
+        let exact_v4_loopback =
+            row.local_address == "127.0.0.1" || row.local_address.eq_ignore_ascii_case("::ffff:127.0.0.1");
+        if !exact_v4_loopback {
+            unsafe_ports.insert(row.port);
+        }
+    }
     let mut loopback_ports_by_pid: HashMap<u32, Vec<u16>> = HashMap::new();
     for row in tcp_rows {
-        if row.is_loopback {
+        let exact_v4_loopback =
+            row.local_address == "127.0.0.1" || row.local_address.eq_ignore_ascii_case("::ffff:127.0.0.1");
+        let unique_pid = pids_by_port
+            .get(&row.port)
+            .is_some_and(|set| set.len() == 1);
+        if exact_v4_loopback && unique_pid && !unsafe_ports.contains(&row.port) {
             loopback_ports_by_pid.entry(row.pid).or_default().push(row.port);
         }
     }

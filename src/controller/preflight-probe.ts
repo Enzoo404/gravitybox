@@ -27,7 +27,7 @@ export const PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS = Object.freeze({
   overlayAndRunningRowBoundary:
     '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-select-popup],[data-testid="running-row"],[data-testid="running-selection-bar"]',
   composerBoundary: '[data-testid="agent-input-box"],.surface-composer',
-  attachmentChipBoundary: '[data-testid*="attachment"],[data-testid*="file-chip"]',
+  attachmentChipBoundary: '[data-testid*="attachment"],[data-testid*="file-chip"],[data-testid*="context-chip"],[data-testid="attached-context-pill"]',
 } as const);
 
 export function buildRunningAgentTaskProbeScript(streamingBusyMsg: string, agentBusyMsg: string): string {
@@ -100,14 +100,17 @@ export class PreflightProbe {
   constructor(private readonly deps: PreflightProbeDeps) {}
 
   async hasRunningAgentTask(): Promise<{ busy: boolean; checked?: boolean; reason?: string }> {
-    let checked = false;
+    let eligiblePages = 0;
+    let checkedPages = 0;
     const script = buildRunningAgentTaskProbeScript(
       this.deps.t('controller.task.streaming_busy'),
       this.deps.t('controller.task.agent_busy')
     );
     for (const page of this.deps.getPages()) {
+      if (page.detaching) continue;
+      eligiblePages++;
       const pageCtxId = page.contextId;
-      if (!isValidExecutionContextId(pageCtxId) || page.detaching) continue;
+      if (!isValidExecutionContextId(pageCtxId)) continue;
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const res = await Promise.race([
@@ -116,14 +119,14 @@ export class PreflightProbe {
             timer = setTimeout(() => resolve({ busy: false, checked: false }), 600);
           }),
         ]);
-        if (res?.checked) checked = true;
         if (res?.busy) return res;
+        if (res?.checked) checkedPages++;
       } catch {
       } finally {
         if (timer) clearTimeout(timer);
       }
     }
-    return { busy: false, checked };
+    return { busy: false, checked: eligiblePages > 0 && checkedPages === eligiblePages };
   }
 
   async maintenancePreflight(): Promise<{ ok: true; pid: number; activeSshWindowsCount: number; activeSshHosts: string[] }> {

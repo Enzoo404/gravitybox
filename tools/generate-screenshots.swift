@@ -12,7 +12,7 @@ let appVersion: String = {
        let version = json["version"] as? String, !version.isEmpty {
         return version
     }
-    return "1.3.0"
+    return "1.4.0"
 }()
 let sourceDir = root.appendingPathComponent("质检报告/\(appVersion)-改造验收/原生布局")
 let targetDir = root.appendingPathComponent("assets/screenshots/macos")
@@ -268,7 +268,7 @@ func composeHero(mainWin: NSBitmapImageRep, menuWin: NSBitmapImageRep, isDark: B
 // 主逻辑
 print("== 开始生成超高清 Retina 实机截图与画廊资产 ==")
 
-let pageNames = ["overview", "accounts", "usage", "settings", "about"]
+let pageNames = ["overview", "accounts", "usage", "insights", "settings", "about"]
 
 // 1. 生成浅色模式主页面截图
 var lightMainPages: [String: NSBitmapImageRep] = [:]

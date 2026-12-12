@@ -197,7 +197,6 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
     static let notesBgProgressExtraHeight: CGFloat = 34
     static let progressSheetHeight: CGFloat = 178
 
-    static let starWarmTint = NSColor.systemOrange
     static let starWarmForeground = Design.color(0xC96A00, 0xFFB340)
 
     enum DisplayMode: Equatable {
@@ -779,13 +778,14 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
             notesTitleLabel.stringValue = L10n.t("update.sheet.title_available", fallback: "发现新版本")
             notesVersionPill.title = release.tagName
             fullNotesLinkBtn.title = L10n.t("update.sheet.full_notes", fallback: "完整日志 ↗")
-            notesErrorLabel.stringValue = message
-            notesErrorLabel.isHidden = message.isEmpty
+            let safeMessage = app.maskSensitiveText(message, masked: AccountIdentity.isPrivacyMaskEnabled)
+            notesErrorLabel.stringValue = safeMessage
+            notesErrorLabel.isHidden = safeMessage.isEmpty
             notesLaterBtn.title = L10n.t("update.sheet.later", fallback: "稍后再说")
             notesPrimaryBtn.title = L10n.t("update.sheet.retry", fallback: "重试更新")
             notesPrimaryBtn.isEnabled = true
             let errorExtraHeight: CGFloat
-            if message.isEmpty {
+            if safeMessage.isEmpty {
                 errorExtraHeight = 0
             } else {
                 let errorWidth = max(120, Self.sheetWidth - 40)

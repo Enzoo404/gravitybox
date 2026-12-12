@@ -1370,9 +1370,6 @@ fn classify_app_process_role(
     if effective_exe == "chrome_crashpad_handler.exe" || effective_exe == "chrome_crashpad_handler" {
         return "crashpad".to_string();
     }
-    if exe_lower == "antigravity.exe" {
-        return "ui".to_string();
-    }
     let is_chromium_helper = [
         "--type=renderer",
         "--type=gpu-process",
@@ -1401,7 +1398,7 @@ fn classify_app_process_role(
         }
         return "detached_daemon".to_string();
     }
-    if exe_lower.starts_with("antigravity") || is_chromium_helper {
+    if exe_lower == "antigravity.exe" || exe_lower.starts_with("antigravity") || is_chromium_helper {
         return "ui".to_string();
     }
     "other".to_string()

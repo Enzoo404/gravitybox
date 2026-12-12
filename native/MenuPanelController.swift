@@ -99,16 +99,40 @@ final class MenuPanelController: NSViewController {
     // Bottom Bar
     let openAntigravityBtn = button(L10n.t("sidebar.open_antigravity", fallback: "打开 Antigravity"), target: nil, action: #selector(openAntigravityFromFooter))
     let openMainBtn = button(L10n.t("menu_panel.footer.open_main", fallback: "打开主界面 ↗"), target: nil, action: #selector(openMainFromFooter))
-    private let seasonalAnnualDot: NSView = {
-        let v = NSView()
-        v.wantsLayer = true
-        v.layer?.cornerRadius = 3
-        v.layer?.backgroundColor = Design.blue.cgColor
-        v.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            v.widthAnchor.constraint(equalToConstant: 6),
-            v.heightAnchor.constraint(equalToConstant: 6)
-        ])
+    private final class SeasonalAnnualDotButton: NSButton {
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            isBordered = false
+            title = ""
+            wantsLayer = true
+            layer?.cornerRadius = 3
+            translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                widthAnchor.constraint(equalToConstant: 6),
+                heightAnchor.constraint(equalToConstant: 6)
+            ])
+            refreshTint()
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            refreshTint()
+        }
+        override func updateLayer() {
+            super.updateLayer()
+            refreshTint()
+        }
+        func refreshTint() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                layer?.backgroundColor = Design.blue.cgColor
+            }
+        }
+    }
+
+    private lazy var seasonalAnnualDot: SeasonalAnnualDotButton = {
+        let v = SeasonalAnnualDotButton(frame: .zero)
+        v.target = self
+        v.action = #selector(openInsightsFromSeasonalDot)
         v.isHidden = true
         return v
     }()
@@ -881,12 +905,19 @@ final class MenuPanelController: NSViewController {
         let currentYear = cal.component(.year, from: now)
         let reportYear = (month == 1 && day <= 20) ? (currentYear - 1) : currentYear
         let seenYear = UserDefaults.standard.integer(forKey: "gravitybox.annualReportSeenYear")
-        let showDot = inSeasonalWindow && seenYear != reportYear
+        let dismissedYear = UserDefaults.standard.integer(forKey: "gravitybox.annualReportDismissedYear")
+        let showDot = inSeasonalWindow && seenYear != reportYear && dismissedYear != reportYear
         seasonalAnnualDot.isHidden = !showDot
         if showDot {
-            seasonalAnnualDot.setAccessibilityLabel(L10n.t("insights.ui.annual_entry_year", ["year": "\(reportYear)"], fallback: "\(reportYear) 年度回顾"))
-            seasonalAnnualDot.layer?.backgroundColor = Design.blue.cgColor
+            let tip = L10n.t("insights.ui.annual_entry_year", ["year": "\(reportYear)"], fallback: "\(reportYear) 年度回顾")
+            seasonalAnnualDot.setAccessibilityLabel(tip)
+            seasonalAnnualDot.refreshTint()
         }
+    }
+
+    @objc private func openInsightsFromSeasonalDot() {
+        app.closeMenuPopover(animated: false)
+        app.selectPage(3)
     }
 
     func ensureDataForActiveTab(force: Bool) {

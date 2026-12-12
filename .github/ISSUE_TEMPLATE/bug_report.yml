@@ -53,7 +53,7 @@ body:
       label: "Google Antigravity Version / Antigravity 版本"
       description: "Select the Antigravity Stable version you are using. / 选择当前使用的官方正式版范围。"
       options:
-        - "Stable (2.31.0 – 2.38.0)"
+        - "Stable (2.31.0 – 2.40.0)"
         - "Stable (2.23.0 – 2.30.0)"
         - "Stable (Other version)"
     validations:

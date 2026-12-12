@@ -233,8 +233,9 @@ extension Assistant {
 
     func syncActivationPolicy() {
         #if !NATIVE_UI_TEST
+        let hasVisibleAnnualWindow = insightsPage?.annualSheet?.sheet.isVisible == true
         let desired = Self.desiredActivationPolicy(
-            isWindowVisible: window?.isVisible == true,
+            isWindowVisible: (window?.isVisible == true) || hasVisibleAnnualWindow,
             isWindowMiniaturized: window?.isMiniaturized == true,
             isQuitting: quitting
         )

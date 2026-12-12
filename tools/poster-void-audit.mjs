@@ -20,7 +20,7 @@
  *     --hide-cost                  Render with hideEquivalentCost: true
  *     --with-hide-cost             Render both normal and hideEquivalentCost: true
  *     --max-band 96                Max allowed 1D empty band height in px (default 120; 140 for --long)
- *     --max-rect 280x200           Max allowed 2D empty rectangle WxH in px (default 280x200; 0 to disable)
+ *     --max-rect 380x280           Max allowed 2D empty rectangle WxH in px (default 380x280 for Replay 6.0 frameless editorial; 0 to disable)
  *     --no-text-audit              Skip G3 text bbox collision/overflow check
  *     --out dir                    Keep rendered PNGs/HTMLs in dir
  *     --keep-png                   Keep temporary output dir
@@ -163,8 +163,8 @@ export function findEmptyRects(img, opts = {}) {
   const cell = Math.max(2, opts.cellSize ?? 8);
   const gradThr = opts.gradThr ?? 14;
   const d = Math.max(1, Math.round(3 * scale));
-  const maxRectW = opts.maxRectW ?? 280;
-  const maxRectH = opts.maxRectH ?? 200;
+  const maxRectW = opts.maxRectW ?? 380;
+  const maxRectH = opts.maxRectH ?? 280;
 
   const cols = Math.max(1, Math.floor((lx1 - lx0) / cell));
   const rows = Math.max(1, Math.floor((ly1 - ly0) / cell));
@@ -522,7 +522,9 @@ function parseArgs(argv) {
     report: null,
     out: null,
     maxBand: null,
-    maxRect: { w: 280, h: 200 },
+    // Replay 6.0 3:4 frameless editorial allows centered seal side margins (w<=360) and display-headline breathing space (h<=272)
+    // while still catching true missing-section voids (both w>380 and h>280).
+    maxRect: { w: 380, h: 280 },
     locales: null,
     hideCost: false,
     withHideCost: false,

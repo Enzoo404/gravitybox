@@ -147,7 +147,7 @@ export async function handleInsightsReadCommand(
     } else {
       ctx.syncRemoteTargetStateAndMaybeTriggerSync();
     }
-    if (ctx.signal?.aborted) return true;
+    if (ctx.signal?.aborted) { reply({ ok: false, error: 'aborted' }); return true; }
 
     const report = await ctx.usageManager.getInsightsSummary({
       range,
@@ -187,7 +187,7 @@ export async function handleInsightsReadCommand(
     } else {
       ctx.syncRemoteTargetStateAndMaybeTriggerSync();
     }
-    if (ctx.signal?.aborted) return true;
+    if (ctx.signal?.aborted) { reply({ ok: false, error: 'aborted' }); return true; }
 
     const report = await ctx.usageManager.getAnnualReport({
       year,

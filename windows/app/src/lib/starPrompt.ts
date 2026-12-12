@@ -179,16 +179,68 @@ function extractCommentBlock(source: string, tag: string): Array<{ bullet: boole
   return items.length > 0 ? items : null;
 }
 
+function findMatchingCloseTagEnd(source: string, tag: string, afterOpenIndex: number): number {
+  const tokenRe = new RegExp(`<(\\/)?${tag}\\b[^>]*>`, 'gi');
+  tokenRe.lastIndex = afterOpenIndex;
+  let depth = 1;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(source)) !== null) {
+    if (match[1]) {
+      depth -= 1;
+      if (depth === 0) {
+        return tokenRe.lastIndex;
+      }
+    } else if (!match[0].endsWith('/>')) {
+      depth += 1;
+    }
+  }
+  return -1;
+}
+
+function stripBalancedHtmlBlocks(source: string, tag: string): string {
+  const openRe = new RegExp(`<${tag}\\b[^>]*>`, 'gi');
+  let out = '';
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = openRe.exec(source)) !== null) {
+    if (match.index < cursor) continue;
+    out += source.slice(cursor, match.index);
+    if (match[0].endsWith('/>')) {
+      out += '\n';
+      cursor = openRe.lastIndex;
+      continue;
+    }
+    const closeEnd = findMatchingCloseTagEnd(source, tag, openRe.lastIndex);
+    if (closeEnd >= 0) {
+      out += '\n';
+      cursor = closeEnd;
+      openRe.lastIndex = closeEnd;
+    } else {
+      // Unclosed block: drop remainder conservatively to prevent leaking nested Chinese sections into EN UI
+      cursor = source.length;
+      break;
+    }
+  }
+  out += source.slice(cursor);
+  return out;
+}
+
 function extractChineseDetailsBody(source: string): string | null {
-  const match = source.match(/<details[^>]*>\s*<summary[^>]*>[^<]*(?:简体中文|中文)[^<]*<\/summary>([\s\S]*?)<\/details>/i);
-  return match?.[1] ?? null;
+  const headerRe = /<details\b[^>]*>\s*<summary\b[^>]*>[^<]*(?:简体中文|中文)[^<]*<\/summary>/gi;
+  const match = headerRe.exec(source);
+  if (!match) return null;
+  const bodyStart = headerRe.lastIndex;
+  const closeEnd = findMatchingCloseTagEnd(source, 'details', bodyStart);
+  if (closeEnd < 0) return source.slice(bodyStart);
+  const closeStart = source.lastIndexOf('</', closeEnd);
+  return closeStart >= bodyStart ? source.slice(bodyStart, closeStart) : source.slice(bodyStart, closeEnd);
 }
 
 function stripHtmlBlocks(source: string, stripDetails: boolean): string {
   let s = source;
   const tags = stripDetails ? ['table', 'picture', 'div', 'details'] : ['table', 'picture', 'div'];
   for (const tag of tags) {
-    s = s.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, 'gi'), '\n');
+    s = stripBalancedHtmlBlocks(s, tag);
   }
   return s.replace(/<!--[\s\S]*?-->/g, '\n');
 }

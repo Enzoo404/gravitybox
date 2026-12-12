@@ -217,8 +217,8 @@ export function MainWindow() {
               type="button"
               className="gb-btn gb-btn-ghost gb-icon-btn"
               style={{ width: 24, height: 24 }}
-              title={locale === 'en' ? 'Toggle Light/Dark Theme' : '切换浅色/深色主题'}
-              aria-label={locale === 'en' ? 'Toggle Light/Dark Theme' : '切换浅色/深色主题'}
+              title={t('settings.theme.toggle_a11y')}
+              aria-label={t('settings.theme.toggle_a11y')}
               onClick={() => void setThemeMode(isDark ? 'light' : 'dark')}
             >
               {isDark ? <Sun size={13} /> : <Moon size={13} />}

@@ -1486,7 +1486,7 @@ export function UsagePage() {
                                 <RotateCw size={11} className={remoteSyncing ? 'gb-spin' : undefined} />
                               </span>
                               <span className="gb-usage-scope-item-label">
-                                {locale === 'en' ? 'Sync SSH' : '同步 SSH'}
+                                {t('ssh.sync.short_btn')}
                               </span>
                             </span>
                           </button>

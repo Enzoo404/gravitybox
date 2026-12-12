@@ -341,6 +341,7 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
 
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .nonPersistent()
+        cfg.defaultWebpagePreferences.allowsContentJavaScript = false
         cfg.suppressesIncrementalRendering = false
         let wv = WKWebView(frame: NSRect(origin: .zero, size: size), configuration: cfg)
         wv.navigationDelegate = self
@@ -377,7 +378,7 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
         let wPx = Int(round(targetSize.width))
         let hPx = Int(round(targetSize.height))
         let html = """
-        <!doctype html><html><head><meta charset="utf-8"><style>
+        <!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'none';"><style>
         html,body{margin:0;padding:0;width:\(wPx)px;height:\(hPx)px;overflow:hidden;background:transparent;}
         svg{display:block;width:\(wPx)px;height:\(hPx)px;}
         </style></head><body>\(job.svg)</body></html>
@@ -430,6 +431,17 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
         if currentJob != nil {
             finishCurrent(.failure(error))
         }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        let url = navigationAction.request.url
+        let isInitialLocalLoad = navigationAction.navigationType == .other
+            && (url == nil || url?.absoluteString == "about:blank")
+        decisionHandler(isInitialLocalLoad ? .allow : .cancel)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

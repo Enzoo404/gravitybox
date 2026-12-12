@@ -564,14 +564,28 @@ function decodeProxyUserInfoPart(part: string): string {
   }
 }
 
+const PROXY_RFC3986_SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//;
+
+function splitProxyScheme(trimmed: string): { hasScheme: boolean; rawScheme: string; schemePrefix: string; rest: string } {
+  const m = PROXY_RFC3986_SCHEME_RE.exec(trimmed);
+  if (!m || !m[1]) {
+    return { hasScheme: false, rawScheme: '', schemePrefix: '', rest: trimmed };
+  }
+  return {
+    hasScheme: true,
+    rawScheme: m[1],
+    schemePrefix: `${m[1].toLowerCase()}://`,
+    rest: trimmed.slice(m[0].length),
+  };
+}
+
 /**
  * Check whether a proxy URL authority carries a redacted credential placeholder (`[REDACTED]` / `%5BREDACTED%5D`).
  */
 export function containsRedactedProxyCredentials(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
-  const schemeIdx = trimmed.indexOf('://');
-  const rest = schemeIdx >= 0 ? trimmed.slice(schemeIdx + 3) : trimmed;
+  const { rest } = splitProxyScheme(trimmed);
   const delimIdx = rest.search(/[/?#]/);
   const authority = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest;
   const atIdx = authority.lastIndexOf('@');
@@ -592,8 +606,7 @@ export function proxyUrlHasCredentials(raw: string | null | undefined): boolean 
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
   if (!trimmed) return false;
-  const schemeIdx = trimmed.indexOf('://');
-  const rest = schemeIdx >= 0 ? trimmed.slice(schemeIdx + 3) : trimmed;
+  const { rest } = splitProxyScheme(trimmed);
   const delimIdx = rest.search(/[/?#]/);
   const authority = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest;
   const atIdx = authority.lastIndexOf('@');
@@ -698,11 +711,7 @@ export function redactProxyUrl(raw: string | null): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return raw;
 
-  const schemeIdx = trimmed.indexOf('://');
-  const hasScheme = schemeIdx >= 0;
-  const rawScheme = hasScheme ? trimmed.slice(0, schemeIdx) : '';
-  const schemePrefix = hasScheme ? `${rawScheme.toLowerCase()}://` : '';
-  const rest = hasScheme ? trimmed.slice(schemeIdx + 3) : trimmed;
+  const { hasScheme, schemePrefix, rest } = splitProxyScheme(trimmed);
 
   const delimIdx = rest.search(/[/?#]/);
   const authority = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest;
@@ -718,7 +727,10 @@ export function redactProxyUrl(raw: string | null): string | null {
   const userInfo = authority.slice(0, atIdx);
   const hostPort = authority.slice(atIdx + 1);
   const colonIdx = userInfo.indexOf(':');
-  const authPart = colonIdx >= 0
+  // Empty password (`token:@host`) or token-only (`token@host`) redacts the entire userInfo;
+  // explicit `user:pass@host` keeps the non-empty username prefix per established proxy contract.
+  const hasExplicitPassword = colonIdx >= 0 && colonIdx < userInfo.length - 1;
+  const authPart = hasExplicitPassword
     ? `${userInfo.slice(0, colonIdx)}:[REDACTED]`
     : '[REDACTED]';
   return `${schemePrefix}${authPart}@${hostPort}`;
@@ -1724,6 +1736,13 @@ export function createProxyFetch(options?: ProxyFetchFactoryOptions): typeof glo
       return await getDirectFetch()(input, init);
     }
 
+    const withDirectTimeout = (reqInit?: RequestInit): RequestInit | undefined => {
+      if (!timeoutMs || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return reqInit;
+      const timeoutSig = AbortSignal.timeout(timeoutMs);
+      const mergedSig = reqInit?.signal ? AbortSignal.any([reqInit.signal, timeoutSig]) : timeoutSig;
+      return { ...(reqInit ?? {}), signal: mergedSig };
+    };
+
     const resolved = await resolveProxyFn();
     const initialProxyStr = currentUrl.protocol === 'https:' ? resolved.httpsUrl : resolved.httpUrl;
     if (
@@ -1731,7 +1750,7 @@ export function createProxyFetch(options?: ProxyFetchFactoryOptions): typeof glo
       !initialProxyStr ||
       shouldBypassProxy(currentUrl, resolved.exceptions)
     ) {
-      return await getDirectFetch()(input, init);
+      return await getDirectFetch()(input, withDirectTimeout(init));
     }
 
     const unbracketHost = (hostname: string): string => {
@@ -1760,7 +1779,7 @@ export function createProxyFetch(options?: ProxyFetchFactoryOptions): typeof glo
           ...(signal ? { signal } : {}),
           ...(currentBody !== null ? { body: new Uint8Array(currentBody) } : {}),
         };
-        response = await getDirectFetch()(currentUrl.href, directInit);
+        response = await getDirectFetch()(currentUrl.href, withDirectTimeout(directInit));
       } else {
         const proxyUrl = new URL(hopProxyStr);
         response = await sendSingleProxiedHttpRequest({

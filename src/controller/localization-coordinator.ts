@@ -17,7 +17,7 @@ import {
 } from '../coverage.js';
 import { readPluginCatalog } from '../plugin-catalog.js';
 import { sanitizeNativeMenus, deepMarkdown, type DeepReport } from '../deep-scan.js';
-import { isValidExecutionContextId } from '../cdp.js';
+import { isValidExecutionContextId, type CDP } from '../cdp.js';
 import { discover, type Endpoint } from '../discovery.js';
 import { compareLayers, type Dictionary } from '../dictionary.js';
 import {
@@ -123,8 +123,18 @@ export class LocalizationCoordinator {
     );
   }
 
+  public async verifyRemoteBundleHash(cdp: Pick<CDP, 'evaluate'>, contextId: number, appVersion: string): Promise<boolean> {
+    try {
+      const remoteBundle = await fetchRemoteBundleHashViaCdp(cdp, contextId);
+      return isSupportedBundleHash(appVersion, remoteBundle.hash);
+    } catch {
+      return false;
+    }
+  }
+
   public verifiedBundle(session?: PageSession): boolean {
     if (this.deps.getFixture()) return true;
+    if (session?.upstreamNativeLocalized === true) return true;
     if (session && session.verifiedBundle !== undefined) return session.verifiedBundle;
     const status = this.deps.getStatus();
     return isSupportedBundleHash(status.appVersion, status.bundleSha256);
@@ -177,7 +187,14 @@ export class LocalizationCoordinator {
 
   public shouldInspectBundleInBackground(localSession?: PageSession): boolean {
     const endpoint = this.deps.getEndpoint();
-    if (this.deps.getFixture() || this.deps.isPaused() || !endpoint || !localSession || this.inspectingBundle) {
+    if (
+      this.deps.getFixture() ||
+      this.deps.isPaused() ||
+      !endpoint ||
+      !localSession ||
+      localSession.upstreamNativeLocalized === true ||
+      this.inspectingBundle
+    ) {
       return false;
     }
     return (

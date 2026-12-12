@@ -555,8 +555,10 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         overview?.refreshPrivacyMaskState()
         accountsPage?.refreshPrivacyMaskState()
         usagePage?.refreshPrivacyMaskState()
+        insightsPage?.refreshPrivacyMaskState()
         preferencesController?.update()
         aboutPage?.refreshUpdateState()
+        updateSheetController?.refreshState(animatedResize: false)
         menuPanelController?.refreshPrivacyMaskState()
         updateQuotaRefreshControls()
         NotificationCenter.default.post(name: Self.privacyMaskDidChangeNotification, object: self)
@@ -891,6 +893,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
             Design.activateApplicationForcingFront()
         }
         #endif
+        let borderlessReturnButtons = Self.collectBorderlessReturnButtons(in: sheetWindow.contentView)
         parent.beginSheet(sheetWindow) { [weak self, weak sheetWindow] response in
             if let sheetWindow {
                 self?.releaseSheetController(for: sheetWindow)
@@ -900,6 +903,22 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
                 self?.flushPendingLocalizedRebuildIfReady()
             }
         }
+        // P1-27: AppKit beginSheet may reset keyEquivalent="\r" on borderless NSButtons; restore uniformly.
+        for btn in borderlessReturnButtons {
+            btn.keyEquivalent = "\r"
+        }
+    }
+
+    private static func collectBorderlessReturnButtons(in view: NSView?) -> [NSButton] {
+        guard let view else { return [] }
+        var result: [NSButton] = []
+        if let btn = view as? NSButton, !btn.isBordered, btn.keyEquivalent == "\r" {
+            result.append(btn)
+        }
+        for sub in view.subviews {
+            result.append(contentsOf: collectBorderlessReturnButtons(in: sub))
+        }
+        return result
     }
 
     func openMenuPopover() {
@@ -923,15 +942,36 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         var resolvedTopY: CGFloat?
         if let btnWin = button.window {
             let btnRect = btnWin.convertToScreen(button.convert(button.bounds, to: nil))
-            let screenFrame = (btnWin.screen ?? NSScreen.main)?.visibleFrame
-                ?? NSScreen.screens.first?.visibleFrame
+            let fallbackScreen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) })
+                ?? NSScreen.main
+                ?? NSScreen.screens.first
+            let screen = btnWin.screen ?? fallbackScreen
+            let screenFrame = screen?.visibleFrame
                 ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-            let topY = min(round(btnRect.minY - 5), round(screenFrame.maxY - 4))
-            let maxAvailableH = max(300, topY - (screenFrame.minY + 8))
-            let finalSize = NSSize(width: desiredSize.width, height: min(desiredSize.height, maxAvailableH))
-            let x = min(max(screenFrame.minX + 8, round(btnRect.midX - finalSize.width / 2)), screenFrame.maxX - finalSize.width - 8)
-            let y = max(screenFrame.minY + 8, round(topY - finalSize.height))
-            finalFrame = NSRect(origin: NSPoint(x: x, y: y), size: finalSize)
+            // P2-24: When Bartender / Ice hides or moves the status item off-screen (e.g. negative Y),
+            // anchor safely to the active screen's top-right safe area instead of squashing to 300pt at bottom-left.
+            let isValidAnchor = !btnRect.isEmpty
+                && btnRect.minY >= screenFrame.minY + 120
+                && btnRect.minY <= screenFrame.maxY + 80
+                && btnRect.maxX >= screenFrame.minX
+                && btnRect.minX <= screenFrame.maxX
+            let topY: CGFloat
+            let x: CGFloat
+            if isValidAnchor {
+                topY = min(round(btnRect.minY - 5), round(screenFrame.maxY - 4))
+                let maxAvailableH = max(300, topY - (screenFrame.minY + 8))
+                let finalSize = NSSize(width: desiredSize.width, height: min(desiredSize.height, maxAvailableH))
+                x = min(max(screenFrame.minX + 8, round(btnRect.midX - finalSize.width / 2)), screenFrame.maxX - finalSize.width - 8)
+                let y = max(screenFrame.minY + 8, round(topY - finalSize.height))
+                finalFrame = NSRect(origin: NSPoint(x: x, y: y), size: finalSize)
+            } else {
+                topY = round(screenFrame.maxY - 4)
+                let maxAvailableH = max(300, topY - (screenFrame.minY + 8))
+                let finalSize = NSSize(width: desiredSize.width, height: min(desiredSize.height, maxAvailableH))
+                x = max(screenFrame.minX + 8, round(screenFrame.maxX - finalSize.width - 8))
+                let y = max(screenFrame.minY + 8, round(topY - finalSize.height))
+                finalFrame = NSRect(origin: NSPoint(x: x, y: y), size: finalSize)
+            }
             resolvedTopY = topY
         }
         menuPanelAnchorMaxY = resolvedTopY
@@ -1640,6 +1680,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
                     insightsSelectedRangeIndex = insightsPage.selectedRangeIndex
                     insightsSelectedAccount = insightsPage.selectedAccountId
                     insightsSelectedEnvironment = insightsPage.selectedEnvironmentId
+                    insightsPage.annualSheet?.dismissSheet()
                 }
                 overview = nil
                 accountsPage = nil

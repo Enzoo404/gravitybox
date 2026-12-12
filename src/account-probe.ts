@@ -6,12 +6,13 @@ import * as http from 'node:http';
 import {
   applicationTarget,
   isLanguageServerCommandForTarget,
+  isLanguageServerExecutableForApp,
   matchingTargetForLanguageServerCommand,
   resolveBundleLayout,
   type ApplicationTarget,
 } from './application-target.js';
 import { inspectBundle, resolveVerifiedLanguageServerPorts } from './discovery.js';
-import { isWindows, lsInspect, pathsEqual, type Win32LsProcess } from './platform/index.js';
+import { isWindows, lsInspect, type Win32LsProcess } from './platform/index.js';
 import { SqliteReadSnapshot } from './sqlite-read.js';
 import {
   applyFamilyWindows,
@@ -324,7 +325,18 @@ let cachedLiveEndpoint: {
   port: number;
   protocol: 'https' | 'http';
   csrfToken: string;
+  expiresAt: number;
 } | null = null;
+const LIVE_ENDPOINT_CACHE_TTL_MS = 60_000;
+
+function isTlsPlaintextFallbackCandidateError(err: unknown): boolean {
+  const code = typeof (err as { code?: unknown })?.code === 'string' ? (err as { code: string }).code : '';
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (/EPROTO|ERR_SSL_WRONG_VERSION_NUMBER|ERR_SSL_PACKET_LENGTH_TOO_LONG|ERR_SSL_HTTP_REQUEST/i.test(code)) {
+    return true;
+  }
+  return /wrong version number|http request|packet length too long|ssl routines|socket hang up|ECONNRESET/i.test(msg);
+}
 
 export function clearLiveEndpointCache(): void {
   cachedLiveEndpoint = null;
@@ -375,11 +387,18 @@ export async function probeLiveLanguageServerOnce(
       try {
         const data = await localRpcFetch(firstProto, port, lsRpcPath(LS_RPC_METHODS.GET_USER_STATUS), csrfToken, '{}', 1200);
         if (data?.userStatus?.email) return { port, userStatusData: data, activeProtocol: firstProto };
-      } catch {
-        try {
-          const data = await localRpcFetch(secondProto, port, lsRpcPath(LS_RPC_METHODS.GET_USER_STATUS), csrfToken, '{}', 1000);
-          if (data?.userStatus?.email) return { port, userStatusData: data, activeProtocol: secondProto };
-        } catch {}
+      } catch (err) {
+        // P1-18 / P1-19: Never downgrade a pinned cached protocol; on initial discovery only fall back
+        // from https -> http when TLS handshake indicates a plaintext HTTP loopback service.
+        const allowFallback =
+          preferredProtocol === undefined &&
+          (firstProto !== 'https' || isTlsPlaintextFallbackCandidateError(err));
+        if (allowFallback) {
+          try {
+            const data = await localRpcFetch(secondProto, port, lsRpcPath(LS_RPC_METHODS.GET_USER_STATUS), csrfToken, '{}', 1000);
+            if (data?.userStatus?.email) return { port, userStatusData: data, activeProtocol: secondProto };
+          } catch {}
+        }
       }
       return null;
     };
@@ -419,6 +438,7 @@ export async function probeLiveLanguageServerOnce(
         port,
         protocol: activeProtocol,
         csrfToken,
+        expiresAt: Date.now() + LIVE_ENDPOINT_CACHE_TTL_MS,
       };
     }
 
@@ -455,6 +475,7 @@ export async function probeLiveLanguageServerOnce(
       fetchImpl === globalThis.fetch &&
       cachedLiveEndpoint &&
       cachedLiveEndpoint.targetAppPath === target.appPath &&
+      cachedLiveEndpoint.expiresAt > Date.now() &&
       isPidAlive(cachedLiveEndpoint.pid)
     ) {
       const fastRes = await tryPortList(
@@ -471,13 +492,12 @@ export async function probeLiveLanguageServerOnce(
 
     if (options?.lsInspectImpl || (isWindows() && !options?.execFileImpl)) {
       const inspectFn = options?.lsInspectImpl ?? (() => lsInspect());
-      const layout = resolveBundleLayout(target.appPath);
       const processes = await inspectFn();
       const verifiedApps = new Set<string>();
       for (const proc of processes) {
         if (!Number.isSafeInteger(proc.pid) || proc.pid <= 0) continue;
         let matchedTarget: ApplicationTarget | null = null;
-        if (proc.exePath && pathsEqual(proc.exePath, layout.languageServerPath, 'win32')) {
+        if (proc.exePath && isLanguageServerExecutableForApp(proc.exePath, target.appPath, true)) {
           const dataDirMatch = proc.cmdLine?.match(/(?:^|\s)--app_data_dir(?:=|\s+)(?:"([^"]+)"|([^\s"]+))/);
           const dataDirectory = dataDirMatch?.[1] ?? dataDirMatch?.[2];
           if (!dataDirectory || dataDirectory === target.dataDirectoryName) {
@@ -487,8 +507,7 @@ export async function probeLiveLanguageServerOnce(
         if (!matchedTarget && proc.cmdLine) {
           const cmdMatched = matchingTargetForLanguageServerCommand(proc.cmdLine, target);
           if (cmdMatched) {
-            const matchedLayout = resolveBundleLayout(cmdMatched.appPath);
-            if (!proc.exePath || pathsEqual(proc.exePath, matchedLayout.languageServerPath, 'win32')) {
+            if (!proc.exePath || isLanguageServerExecutableForApp(proc.exePath, cmdMatched.appPath, true)) {
               matchedTarget = cmdMatched;
             }
           }

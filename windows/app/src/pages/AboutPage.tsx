@@ -86,7 +86,7 @@ export const AboutPage = memo(function AboutPage() {
   const copyText = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      showToast(locale === 'en' ? 'Copied to clipboard' : '已复制到剪贴板');
+      showToast(t('common.copied_clipboard'));
     } catch {
       // Ignore clipboard error
     }
@@ -126,11 +126,6 @@ export const AboutPage = memo(function AboutPage() {
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span style={{ fontSize: 18, fontWeight: 700 }}>GravityBox</span>
                 <span className="gb-pill gb-pill-blue">v{version}</span>
-              </div>
-              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 3 }}>
-                {locale === 'en'
-                  ? 'Native Windows Companion for Antigravity · Localization, Quota, Accounts & Usage'
-                  : 'Antigravity Windows 原生伴侣 · 双语热汉化、配额监控、多账号切换与用量统计'}
               </div>
             </div>
           </div>
@@ -399,9 +394,7 @@ export const AboutPage = memo(function AboutPage() {
               <ShieldCheck size={14} />
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
-              {locale === 'en'
-                ? 'Zero third-party telemetry. Antigravity binaries and app.asar are never modified; credentials remain stored locally in Windows Credential Manager.'
-                : '零第三方遥测外联。绝不修改官方 Antigravity.exe 与 app.asar，所有账号凭据均仅安全存储于本机 Windows Credential Manager。'}
+              {t('about.security.local_notice')}
             </div>
           </div>
         </div>

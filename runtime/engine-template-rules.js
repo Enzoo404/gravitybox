@@ -12,33 +12,58 @@ export function isRepeatableBraceQuantifier(tail) {
   return Number(m[2]) >= 2;
 }
 export function hasNestedQuantifiedGroup(pattern) {
-  const groupHasQuantifier = [];
+  const groupState = [];
   let inCharClass = false;
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i];
-    if (ch === '\\') { i++; continue; }
+    if (ch === '\\') {
+      const escaped = pattern[i + 1] ?? '';
+      if (!inCharClass) {
+        if ((escaped >= '1' && escaped <= '9') || (escaped === 'k' && pattern[i + 2] === '<')) {
+          return true;
+        }
+      }
+      i++;
+      continue;
+    }
     if (ch === '[') { inCharClass = true; continue; }
     if (ch === ']' && inCharClass) { inCharClass = false; continue; }
     if (inCharClass) continue;
     if (ch === '(') {
-      groupHasQuantifier.push(false);
+      if (
+        pattern[i + 1] === '?' &&
+        (pattern[i + 2] === '=' ||
+          pattern[i + 2] === '!' ||
+          (pattern[i + 2] === '<' && (pattern[i + 3] === '=' || pattern[i + 3] === '!')))
+      ) {
+        return true;
+      }
+      groupState.push({ quantified: false, alternated: false });
+    } else if (ch === '|') {
+      if (groupState.length > 0) {
+        groupState[groupState.length - 1].alternated = true;
+      }
     } else if (ch === ')') {
-      const innerQuantified = groupHasQuantifier.pop() ?? false;
+      const state = groupState.pop() ?? { quantified: false, alternated: false };
       const next = pattern[i + 1] ?? '';
       const outerRepeats =
         next === '+' ||
         next === '*' ||
         (next === '{' && isRepeatableBraceQuantifier(pattern.slice(i + 1)));
       const outerOptional = next === '?';
-      if (innerQuantified && (outerRepeats || outerOptional)) return true;
-      if ((innerQuantified || outerRepeats) && groupHasQuantifier.length > 0) {
-        groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      if (state.quantified && (outerRepeats || outerOptional)) return true;
+      if (state.alternated && outerRepeats) return true;
+      if ((state.quantified || outerRepeats) && groupState.length > 0) {
+        groupState[groupState.length - 1].quantified = true;
+      }
+      if (state.alternated && groupState.length > 0) {
+        groupState[groupState.length - 1].alternated = true;
       }
     } else if (
       (ch === '+' || ch === '*' || (ch === '{' && isRepeatableBraceQuantifier(pattern.slice(i))))
-      && groupHasQuantifier.length > 0
+      && groupState.length > 0
     ) {
-      groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      groupState[groupState.length - 1].quantified = true;
     }
   }
   return false;

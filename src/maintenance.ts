@@ -1115,6 +1115,7 @@ export class CacheMaintenance {
     return this.mutex.run(async () => {
       this.prepared = undefined;
       await this.guardHostStoppedForMutation('maintenance.err.quit_before_clear');
+      await this.recoverPendingSnapshots();
       const scopes: MaintenanceScope[] = normalizeMaintenanceScopes(smartOptions?.scopes);
       const retentionDays = smartOptions?.retentionDays !== undefined
         ? normalizeRetentionDays(smartOptions.retentionDays)
@@ -1200,6 +1201,9 @@ export class CacheMaintenance {
         throw Error(bt('maintenance.err.manifest_expired'));
       }
       await this.guardHostStoppedForMutation('maintenance.err.quit_before_clear');
+      if (await this.recoverPendingSnapshots()) {
+        throw Error(bt('maintenance.err.cache_changed'));
+      }
       const allowedSet = new Set<string>(ALL_ALLOWED_CACHE_NAMES);
       let targetNames: string[];
       if (selectedNames === undefined) {

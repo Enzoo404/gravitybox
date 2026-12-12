@@ -984,30 +984,46 @@ export class AccountsManager {
     await this.init();
     return this.withWriteLock(async () => {
       const index = await this.loadIndex();
+      const assertSafeString = (val: unknown, maxLen: number): string | null | undefined => {
+        if (val === undefined) return undefined;
+        if (val === null) return null;
+        if (typeof val !== 'string') throw new Error(bt('accounts.err.invalid_id'));
+        if (val.length > maxLen || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(val)) {
+          throw new Error(bt('accounts.err.invalid_id'));
+        }
+        return val;
+      };
       const email = String(data.email ?? data.token?.email ?? data.id_token_email ?? '').trim();
+      if (email.length > 320 || /[\r\n\x00-\x1f\x7f]/.test(email)) {
+        throw new Error(bt('accounts.err.invalid_id'));
+      }
       const emailLower = email.toLowerCase();
       const byEmail = emailLower ? index.accounts.find(a => a.email.toLowerCase() === emailLower) : undefined;
       const byId = data.id ? index.accounts.find(a => a.id === data.id) : undefined;
       const existingSummary = byEmail ?? (!emailLower ? byId : undefined);
 
       let account: Account;
-      if (data.id && !/^[a-zA-Z0-9_-]+$/.test(String(data.id))) throw new Error(bt('accounts.err.invalid_id'));
+      if (data.id !== undefined && data.id !== null) {
+        if (typeof data.id !== 'string' || data.id.length > 128 || !/^[a-zA-Z0-9_-]+$/.test(data.id)) {
+          throw new Error(bt('accounts.err.invalid_id'));
+        }
+      }
       const now = Math.floor(Date.now() / 1000);
-      const refreshToken = data.refreshToken ?? data.refresh_token ?? data.token?.refresh_token ?? data.token?.refreshToken;
-      const accessToken = data.accessToken ?? data.access_token ?? data.token?.access_token ?? data.token?.accessToken;
+      const refreshToken = assertSafeString(data.refreshToken ?? data.refresh_token ?? data.token?.refresh_token ?? data.token?.refreshToken, 16384) ?? undefined;
+      const accessToken = assertSafeString(data.accessToken ?? data.access_token ?? data.token?.access_token ?? data.token?.accessToken, 16384) ?? undefined;
       const rawExpiresIn = data.expiresIn ?? data.expires_in ?? data.token?.expires_in ?? data.token?.expiresIn;
       const expiresIn = typeof rawExpiresIn === 'number' && Number.isFinite(rawExpiresIn) ? Math.floor(rawExpiresIn) : undefined;
       const explicitExpiryTs = AccountsManager.parseExplicitExpiryTimestamp(
         data.expiryTimestamp ?? data.expiry_timestamp ?? data.token?.expiry_timestamp ?? data.token?.expiryTimestamp,
         data.expiry ?? data.token?.expiry
       );
-      const customLabel = data.custom_label !== undefined ? data.custom_label : data.customLabel;
-      const name = data.name;
-      const projectId = data.projectId !== undefined ? data.projectId : (data.project_id !== undefined ? data.project_id : (data.token?.project_id !== undefined ? data.token.project_id : data.token?.projectId));
-      const oauthClientKey = data.oauthClientKey !== undefined ? data.oauthClientKey : (data.oauth_client_key !== undefined ? data.oauth_client_key : (data.token?.oauth_client_key !== undefined ? data.token.oauth_client_key : data.token?.oauthClientKey));
+      const customLabel = assertSafeString(data.custom_label !== undefined ? data.custom_label : data.customLabel, 160);
+      const name = assertSafeString(data.name, 160);
+      const projectId = assertSafeString(data.projectId !== undefined ? data.projectId : (data.project_id !== undefined ? data.project_id : (data.token?.project_id !== undefined ? data.token.project_id : data.token?.projectId)), 256);
+      const oauthClientKey = assertSafeString(data.oauthClientKey !== undefined ? data.oauthClientKey : (data.oauth_client_key !== undefined ? data.oauth_client_key : (data.token?.oauth_client_key !== undefined ? data.token.oauth_client_key : data.token?.oauthClientKey)), 256);
       const isGcpTos = data.isGcpTos !== undefined ? data.isGcpTos : (data.is_gcp_tos !== undefined ? data.is_gcp_tos : (data.token?.is_gcp_tos !== undefined ? data.token.is_gcp_tos : data.token?.isGcpTos));
-      const idToken = data.idToken !== undefined ? data.idToken : (data.id_token !== undefined ? data.id_token : (data.token?.id_token !== undefined ? data.token.id_token : data.token?.idToken));
-      const tokenType = data.token_type ?? data.tokenType ?? data.token?.token_type ?? data.token?.tokenType;
+      const idToken = assertSafeString(data.idToken !== undefined ? data.idToken : (data.id_token !== undefined ? data.id_token : (data.token?.id_token !== undefined ? data.token.id_token : data.token?.idToken)), 32768);
+      const tokenType = assertSafeString(data.token_type ?? data.tokenType ?? data.token?.token_type ?? data.token?.tokenType, 64) ?? undefined;
 
       if (existingSummary) {
         const existing = await this.getAccount(existingSummary.id, { bypassCache: true });
@@ -1224,7 +1240,12 @@ export class AccountsManager {
     });
   }
 
-  async addAccountFromOAuth(token: { access_token: string; refresh_token: string; expires_in?: number; id_token?: string }, signal: AbortSignal, fetchImpl: typeof fetch = globalThis.fetch): Promise<void> {
+  async addAccountFromOAuth(
+    token: { access_token: string; refresh_token: string; expires_in?: number; id_token?: string },
+    signal: AbortSignal,
+    fetchImpl: typeof fetch = globalThis.fetch,
+    options?: { beforeCommit?: () => void },
+  ): Promise<void> {
     const outboundFetch = resolveOutboundFetch(fetchImpl);
     const reply = await outboundFetch('https://www.googleapis.com/oauth2/v2/userinfo', {
       headers: { Authorization: `Bearer ${token.access_token}` }, signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
@@ -1232,9 +1253,12 @@ export class AccountsManager {
     if (!reply.ok) throw new CodedAccountError('oauth_verify_failed', bt('accounts.err.oauth_verify_failed'));
     const identity: any = await reply.json();
     if (typeof identity.email !== 'string' || !/^[^\s@]+@[^\s@]+$/.test(identity.email) || identity.verified_email !== true) throw new CodedAccountError('oauth_unverified_email', bt('accounts.err.oauth_unverified_email'));
-    signal.throwIfAborted();
-    await this.upsertAccount({ email: identity.email, name: identity.name, accessToken: token.access_token,
-      refreshToken: token.refresh_token, expiresIn: Number(token.expires_in) || 3600, idToken: token.id_token });
+    await this.withWriteLock(async () => {
+      signal.throwIfAborted();
+      options?.beforeCommit?.();
+      await this.upsertAccount({ email: identity.email, name: identity.name, accessToken: token.access_token,
+        refreshToken: token.refresh_token, expiresIn: Number(token.expires_in) || 3600, idToken: token.id_token });
+    });
   }
 
   async deleteAccount(id: string): Promise<boolean> {
@@ -1988,10 +2012,10 @@ export class AccountsManager {
     };
     options?.signal?.throwIfAborted();
     checkContinue();
-    const index = await this.loadIndex();
+    const index = id ? null : await this.loadIndex();
     options?.signal?.throwIfAborted();
     checkContinue();
-    const targetId = id || index.current_account_id;
+    const targetId = id || index?.current_account_id;
     if (!targetId) {
       throw new Error(bt('accounts.err.no_target_id'));
     }

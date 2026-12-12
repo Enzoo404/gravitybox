@@ -1992,6 +1992,7 @@ extension Assistant {
     }
 
     func dismissAllSheetsAndPopovers(forceForUpdateQuit: Bool = false) {
+        insightsPage?.annualSheet?.dismissSheet()
         cachePage?.dismissDetailPopover()
         closeMenuPopover()
         guard let window else { return }

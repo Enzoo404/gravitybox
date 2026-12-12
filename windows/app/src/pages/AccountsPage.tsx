@@ -198,22 +198,14 @@ export function AccountsPage() {
       }));
       if (!outcome.closed) {
         if (outcome.reason === 'user_cancelled') {
-          showToast(
-            locale === 'en'
-              ? 'Cancelled. You can quit Antigravity manually from the system tray.'
-              : '已取消。您可自行从系统托盘退出 Antigravity 后重试。',
-          );
+          showToast(t('assistant.win_close.cancelled_toast'));
           return;
         }
         showToast(
           outcome.reason === 'visible_window_open'
-            ? locale === 'en'
-              ? 'Visible Antigravity windows are still open. Save and close them before rolling back.'
-              : '检测到 Antigravity 仍有未关闭的可见窗口，请先保存并关闭后再撤销切换。'
+            ? t('assistant.win_close.visible_rollback')
             : outcome.reason === 'uipi_access_denied'
-            ? locale === 'en'
-              ? 'Antigravity is running elevated (administrator). Close it manually before rolling back.'
-              : '检测到 Antigravity 以管理员权限运行，无法直接关闭。请先手动退出后再撤销切换。'
+            ? t('assistant.win_close.uipi_rollback')
             : detachedOnly
             ? t('assistant_account.detached_daemons_remaining', {
                 kinds: kindsLabel,
@@ -346,8 +338,8 @@ export function AccountsPage() {
   }, [accounts, autoSwitchPreview, masked, t]);
 
   const privacyActionTitle = masked
-    ? t('accounts.privacy.show', undefined, locale === 'en' ? 'Show Account Info' : '显示账号信息')
-    : t('accounts.privacy.hide', undefined, locale === 'en' ? 'Hide Account Info' : '隐藏账号信息');
+    ? t('accounts.privacy.show')
+    : t('accounts.privacy.hide');
   const privacyLabel = `${privacyActionTitle} (Ctrl+Shift+M)`;
 
   const normalizedSshHosts = useMemo(() => {

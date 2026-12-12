@@ -437,9 +437,9 @@ export function SettingsPage() {
       setProxyManualInput(stripProxyCredentials(updated.manualUrl || trimmed));
       setProxyDirtyRelaunch(updated.runningState !== 'matched');
       showToast(
-        locale === 'en'
-          ? `Proxy applied (${redactProxyUrl(updated.effectiveUrl || updated.manualUrl || trimmed)})`
-          : `已应用代理（${redactProxyUrl(updated.effectiveUrl || updated.manualUrl || trimmed)}）`,
+        t('settings.proxy.applied_toast', {
+          url: redactProxyUrl(updated.effectiveUrl || updated.manualUrl || trimmed),
+        }),
       );
     } catch (err) {
       setProxyError(err instanceof Error ? err.message : String(err));
@@ -669,24 +669,22 @@ export function SettingsPage() {
             </div>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 13, fontWeight: 600 }}>
-                {locale === 'en' ? 'Appearance Theme' : '外观主题'}
+                {t('settings.theme.title')}
               </div>
               <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                {locale === 'en'
-                  ? 'Follow Windows 11 system appearance or switch manually'
-                  : '跟随 Windows 11 系统深浅色模式或手动切换'}
+                {t('settings.theme.subtitle_win')}
               </div>
             </div>
             <select
               className="gb-select"
               style={{ minWidth: 128 }}
-              aria-label={locale === 'en' ? 'Appearance Theme' : '外观主题'}
+              aria-label={t('settings.theme.title')}
               value={themeMode}
               onChange={(e) => void setThemeMode(e.target.value as ThemeMode)}
             >
               <option value="system">{t('language.system')}</option>
-              <option value="light">{locale === 'en' ? 'Light' : '浅色'}</option>
-              <option value="dark">{locale === 'en' ? 'Dark' : '深色'}</option>
+              <option value="light">{t('settings.theme.light')}</option>
+              <option value="dark">{t('settings.theme.dark')}</option>
             </select>
           </div>
 
@@ -1042,7 +1040,7 @@ export function SettingsPage() {
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
                   <span style={{ fontSize: 13, fontWeight: 600 }}>
-                    {locale === 'en' ? 'SSH Remote Sync' : 'SSH 远端环境与同步'}
+                    {t('settings.ssh.title')}
                   </span>
                   <span className={`gb-pill ${onlineSshCount > 0 ? 'gb-pill-success' : 'gb-pill-neutral'}`}>
                     {onlineSshCount > 0
@@ -1053,9 +1051,7 @@ export function SettingsPage() {
                 <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2, lineHeight: 1.45 }}>
                   {normalizedSshHosts.length > 0
                     ? t('ssh.context.accounts_local_only_note')
-                    : locale === 'en'
-                    ? 'Automatically detects Remote-SSH Antigravity windows to aggregate remote quota & usage (read-only).'
-                    : '自动发现 Antigravity 的 Remote-SSH 窗口，只读汇总远端配额与 Token 用量。'}
+                    : t('settings.ssh.subtitle')}
                 </div>
               </div>
               <button
@@ -1065,7 +1061,7 @@ export function SettingsPage() {
                 onClick={() => void refreshRemoteEnvironments()}
               >
                 <RotateCw size={12} className={remoteSyncing ? 'gb-spin' : undefined} />
-                <span>{locale === 'en' ? 'Sync Now' : '立即同步'}</span>
+                <span>{t('settings.ssh.sync_now')}</span>
               </button>
             </div>
 

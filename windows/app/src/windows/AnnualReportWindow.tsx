@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
+import { maskEmailsInText } from '../lib/format';
 import { normalizeLanguageSetting, resolveLocale, translate, type ResolvedLocale } from '../lib/i18n';
-import { closeAnnualReportWindow, listenEvent, loadUiConfig, setWindowDarkMode } from '../lib/tauri';
+import {
+  broadcastPrivacyMask,
+  closeAnnualReportWindow,
+  listenEvent,
+  loadUiConfig,
+  saveUiConfig,
+  setWindowDarkMode,
+} from '../lib/tauri';
+import type { UiConfig } from '../lib/types';
 import { AnnualReportGallery } from '../sheets/AnnualReportModal';
 
 interface AnnualWindowParams {
@@ -35,7 +44,10 @@ function parseInitialParamsFromUrl(): AnnualWindowParams {
 
 export function AnnualReportWindow() {
   const [params, setParams] = useState<AnnualWindowParams>(() => parseInitialParamsFromUrl());
+  const [configLoaded, setConfigLoaded] = useState(false);
+  const [themeMode, setThemeMode] = useState<string>('system');
   const [locale, setLocale] = useState<ResolvedLocale>(() => resolveLocale('system'));
+  const [privacyMasked, setPrivacyMasked] = useState(false);
   const [isDark, setIsDark] = useState<boolean>(() => {
     if (typeof document !== 'undefined') {
       return document.documentElement.dataset.theme === 'dark';
@@ -43,16 +55,39 @@ export function AnnualReportWindow() {
     return false;
   });
 
-  const applyThemeFromConfig = useCallback((themeMode: string | undefined) => {
+  const applyThemeFromConfig = useCallback((nextThemeMode: string | undefined) => {
+    const mode = nextThemeMode || 'system';
+    setThemeMode(mode);
     const prefersDark =
       typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
-    const dark = themeMode === 'dark' || (themeMode !== 'light' && Boolean(prefersDark));
+    const dark = mode === 'dark' || (mode !== 'light' && Boolean(prefersDark));
     setIsDark(dark);
     if (typeof document !== 'undefined') {
       document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     }
-    void setWindowDarkMode(dark);
+    void setWindowDarkMode(dark).then((backdrop) => {
+      if (typeof document !== 'undefined' && typeof backdrop === 'string' && backdrop) {
+        document.documentElement.dataset.backdrop = backdrop;
+      }
+    });
   }, []);
+
+  const applyUiConfig = useCallback(
+    (cfg: Partial<UiConfig> | null | undefined) => {
+      if (!cfg) return;
+      if (cfg.appLanguage !== undefined) {
+        const lang = normalizeLanguageSetting(cfg.appLanguage);
+        setLocale(resolveLocale(lang));
+      }
+      if (cfg.themeMode !== undefined) {
+        applyThemeFromConfig(cfg.themeMode);
+      }
+      if (typeof cfg.privacyMaskAccounts === 'boolean') {
+        setPrivacyMasked(cfg.privacyMaskAccounts);
+      }
+    },
+    [applyThemeFromConfig],
+  );
 
   useEffect(() => {
     let alive = true;
@@ -60,11 +95,11 @@ export function AnnualReportWindow() {
       try {
         const cfg = await loadUiConfig();
         if (!alive) return;
-        const lang = normalizeLanguageSetting(cfg.appLanguage);
-        setLocale(resolveLocale(lang));
-        applyThemeFromConfig(cfg.themeMode);
+        applyUiConfig(cfg);
       } catch {
         // Keep system defaults
+      } finally {
+        if (alive) setConfigLoaded(true);
       }
     })();
 
@@ -85,11 +120,66 @@ export function AnnualReportWindow() {
       },
     );
 
+    const unlistenConfigPromise = listenEvent<Partial<UiConfig>>('ui-config-changed', (payload) => {
+      if (!alive || !payload) return;
+      applyUiConfig(payload);
+    });
+
+    const unlistenPrivacyPromise = listenEvent<{ masked?: boolean }>('ui-privacy-mask-session', (payload) => {
+      if (!alive || !payload || typeof payload.masked !== 'boolean') return;
+      setPrivacyMasked(payload.masked);
+    });
+
     return () => {
       alive = false;
       void unlistenParamsPromise.then((fn) => fn());
+      void unlistenConfigPromise.then((fn) => fn());
+      void unlistenPrivacyPromise.then((fn) => fn());
     };
-  }, [applyThemeFromConfig]);
+  }, [applyUiConfig]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => {
+      if (themeMode === 'system') {
+        applyThemeFromConfig('system');
+      }
+    };
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, [themeMode, applyThemeFromConfig]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        const nextMasked = !privacyMasked;
+        setPrivacyMasked(nextMasked);
+        void broadcastPrivacyMask(nextMasked);
+        void saveUiConfig({ privacyMaskAccounts: nextMasked }).catch(() => {});
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [privacyMasked]);
+
+  const maskText = useCallback(
+    (raw: string | undefined | null): string => {
+      const text = String(raw ?? '');
+      if (!privacyMasked || !text) return text;
+      const emailMasked = maskEmailsInText(text, [], true);
+      if (emailMasked !== text) return emailMasked;
+      return text;
+    },
+    [privacyMasked],
+  );
+
+  const displayScopeLabel = params.scopeLabel
+    ? privacyMasked
+      ? maskEmailsInText(params.scopeLabel, [], true)
+      : params.scopeLabel
+    : undefined;
 
   const t = useCallback(
     (key: string, vars?: Record<string, string | number>) => translate(locale, key, vars),
@@ -103,15 +193,16 @@ export function AnnualReportWindow() {
   return (
     <div style={{ width: '100vw', height: '100vh', overflow: 'hidden' }}>
       <AnnualReportGallery
-        active
+        active={configLoaded}
         initialYear={params.year}
         availableYears={params.availableYears}
         accountId={params.accountId}
         environmentId={params.environmentId}
-        scopeLabel={params.scopeLabel}
+        scopeLabel={displayScopeLabel}
         locale={locale}
         isDark={isDark}
         t={t}
+        maskText={maskText}
         standalone
         onClose={handleClose}
       />

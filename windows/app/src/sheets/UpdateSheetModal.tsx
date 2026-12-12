@@ -142,7 +142,7 @@ export function UpdateSheetModal() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, [updateModalOpen, hasRelease, isInstalling, viewMode, updateCheck.status, handlePrimaryAction]);
 
   const showProgressView =
     viewMode === 'progress' &&
@@ -452,7 +452,7 @@ export function UpdateSheetModal() {
                   {(updateCheck.status === 'downloading' || updateCheck.status === 'verifying') && (
                     <button
                       type="button"
-                      className="gb-btn gb-btn-primary"
+                      className="gb-btn"
                       onClick={demoteUpdateDownloadToBackground}
                     >
                       {t('update.sheet.continue_background')}

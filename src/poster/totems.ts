@@ -1,4 +1,5 @@
 import type { SlideAtmosphere } from './types.js';
+import { escapeXml } from './text-layout.js';
 
 export interface TotemRenderOutput {
   defs: string;
@@ -221,6 +222,6 @@ export function renderArchetypeTotem(
 
   return {
     defs,
-    body: `<g class="gb-totem" data-archetype="${archetypeId}" aria-label="Archetype Totem">${parts.join('')}</g>`,
+    body: `<g class="gb-totem" data-archetype="${escapeXml(archetypeId)}" aria-label="Archetype Totem">${parts.join('')}</g>`,
   };
 }

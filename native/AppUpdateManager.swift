@@ -120,7 +120,7 @@ final class AppUpdateManager {
                 break
             }
         }
-        return buildStr.isEmpty ? "10302" : buildStr
+        return buildStr.isEmpty ? "10400" : buildStr
     }
 
     static func normalizeVersion(_ raw: String) -> String {

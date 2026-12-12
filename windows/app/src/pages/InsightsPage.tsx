@@ -581,7 +581,7 @@ export function InsightsPage({
   onEnvironmentChange,
   onCacheReport,
 }: InsightsPageProps = {}) {
-  const { t, locale, config, isDark } = useAppShell();
+  const { t, locale, config, isDark, maskText } = useAppShell();
   const { accountsPayload } = useAccountsState();
   const { reachable, sshEnvironments } = useLiveStatus();
   const privacyMaskAccounts = Boolean(config.privacyMaskAccounts);
@@ -1534,7 +1534,7 @@ export function InsightsPage({
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, fontSize: 12, color: 'var(--danger)' }}>
             <AlertTriangle size={14} style={{ flexShrink: 0 }} />
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {t('insights.ui.error_banner', { error: fetchError })}
+              {t('insights.ui.error_banner', { error: maskText(fetchError) })}
             </span>
           </div>
           <button

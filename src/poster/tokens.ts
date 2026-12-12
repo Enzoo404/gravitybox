@@ -479,12 +479,17 @@ export function getChronotypePersonaLabel(
   isEn: boolean,
 ): string {
   switch (chronotypeId) {
+    case 'midnight_owl':
     case 'night_owl':
       return isEn ? 'Night Architect' : '深夜星轨建筑师';
+    case 'early_riser':
     case 'early_bird':
       return isEn ? 'Early Bird' : '晨光早鸟流';
+    case 'evening_flow':
     case 'evening_sprinter':
       return isEn ? 'Evening Sprinter' : '晚间黄金冲刺';
+    case 'split_shift':
+      return isEn ? 'Dual-Peak Rhythm' : '双峰分段节律';
     case 'morning_builder':
       return isEn ? 'Morning Flow' : '上午高效心流';
     case 'afternoon_focus':
@@ -498,7 +503,7 @@ export function getChronotypePersonaLabel(
     if (peakHour >= 23 || peakHour <= 4) return isEn ? 'Night Architect' : '深夜星轨建筑师';
     if (peakHour >= 5 && peakHour <= 8) return isEn ? 'Early Bird' : '晨光早鸟流';
     if (peakHour >= 9 && peakHour <= 12) return isEn ? 'Morning Flow' : '上午高效心流';
-    if (peakHour >= 13 && peakHour <= 18) return isEn ? 'Afternoon Focus' : '午后深潜工匠';
+    if (peakHour >= 13 && peakHour <= 17) return isEn ? 'Afternoon Focus' : '午后深潜工匠';
     return isEn ? 'Evening Sprinter' : '晚间黄金冲刺';
   }
   return isEn ? 'Balanced Cadence' : '稳健编码节拍';

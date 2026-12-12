@@ -239,6 +239,35 @@ export function targetForApp(appPath: string, home = homedir()): ApplicationTarg
   return applicationTarget('stable', home, { appPath });
 }
 
+const WIN_LANGUAGE_SERVER_BASENAME_RE = /^(?:language_server\.exe|language_server_windows_[a-z0-9_]+\.exe)$/i;
+
+/**
+ * Verify whether an executable path belongs to the official Antigravity language_server binary
+ * for the given app bundle. On Windows, accepts both legacy `language_server.exe` and
+ * architecture-suffixed `language_server_windows_<arch>.exe` under `<appPath>\resources\`.
+ */
+export function isLanguageServerExecutableForApp(
+  exePath: string,
+  appPath: string,
+  winMode = !appPath.toLowerCase().endsWith('.app') && (isWindows() || /^[a-zA-Z]:[\\/]/.test(appPath)),
+): boolean {
+  if (!exePath || !appPath) return false;
+  const layout = resolveBundleLayout(appPath);
+  if (!winMode) {
+    return pathsEqual(exePath, layout.languageServerPath, 'darwin');
+  }
+  if (pathsEqual(exePath, layout.languageServerPath, 'win32')) {
+    return true;
+  }
+  const normExe = normalizePathForCompare(exePath, 'win32');
+  const normResources = normalizePathForCompare(layout.resourcesDir, 'win32');
+  if (!normExe || !normResources) return false;
+  const prefix = normResources.endsWith('/') ? normResources : `${normResources}/`;
+  if (!normExe.startsWith(prefix)) return false;
+  const baseName = normExe.slice(normExe.lastIndexOf('/') + 1);
+  return WIN_LANGUAGE_SERVER_BASENAME_RE.test(baseName);
+}
+
 function commandStartsWithExecutable(command: string, expectedExecutable: string, winMode: boolean): boolean {
   const trimmed = command.trimStart();
   if (!trimmed || !expectedExecutable) return false;
@@ -270,11 +299,37 @@ function commandStartsWithExecutable(command: string, expectedExecutable: string
   return nextChar === '' || /\s/.test(nextChar);
 }
 
+function commandStartsWithLanguageServerForApp(command: string, appPath: string, winMode: boolean): boolean {
+  const layout = resolveBundleLayout(appPath);
+  if (commandStartsWithExecutable(command, layout.languageServerPath, winMode)) {
+    return true;
+  }
+  if (!winMode) return false;
+  const trimmed = command.trimStart();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('"')) {
+    const closeIdx = trimmed.indexOf('"', 1);
+    if (closeIdx <= 1) return false;
+    const afterQuote = trimmed.slice(closeIdx + 1);
+    if (afterQuote.length > 0 && !/^\s/.test(afterQuote)) return false;
+    return isLanguageServerExecutableForApp(trimmed.slice(1, closeIdx), appPath, true);
+  }
+  let cleanedCmd = trimmed;
+  if (/^\\\\\?\\UNC\\/i.test(cleanedCmd)) {
+    cleanedCmd = '\\\\' + cleanedCmd.slice(8);
+  } else if (/^\\\\\?\\/.test(cleanedCmd)) {
+    cleanedCmd = cleanedCmd.slice(4);
+  }
+  const exeEndMatch = /\.exe(?=$|\s)/i.exec(cleanedCmd);
+  if (!exeEndMatch) return false;
+  const candidateExe = cleanedCmd.slice(0, exeEndMatch.index + 4);
+  return isLanguageServerExecutableForApp(candidateExe, appPath, true);
+}
+
 /** Check whether a language_server command line belongs to the given application target. */
 export function isLanguageServerCommandForTarget(command: string, target: ApplicationTarget): boolean {
-  const layout = resolveBundleLayout(target.appPath);
   const winMode = !target.appPath.toLowerCase().endsWith('.app') && (isWindows() || /^[a-zA-Z]:[\\/]/.test(target.appPath));
-  if (!commandStartsWithExecutable(command, layout.languageServerPath, winMode)) {
+  if (!commandStartsWithLanguageServerForApp(command, target.appPath, winMode)) {
     return false;
   }
   const match = command.match(/(?:^|\s)--app_data_dir(?:=|\s+)(?:"([^"]+)"|([^\s"]+))/);

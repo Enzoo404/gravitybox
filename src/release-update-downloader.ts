@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, mkdir, open, readdir, rename, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { getActiveLocale, translate } from './i18n.js';
+import { atomicRenameWithRetry } from './platform/fs.js';
 
 function appText(
   key: string,
@@ -156,11 +157,11 @@ async function hasPeHeader(filePath: string): Promise<boolean> {
   }
 }
 
-async function atomicWriteUtf8(targetPath: string, content: string): Promise<void> {
+async function atomicWriteUtf8(targetPath: string, content: string, signal?: AbortSignal): Promise<void> {
   const tmpPath = `${targetPath}.${randomUUID()}.tmp`;
   try {
     await writeFile(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
-    await rename(tmpPath, targetPath);
+    await atomicRenameWithRetry(tmpPath, targetPath, { signal });
   } catch (error) {
     await unlink(tmpPath).catch(() => {});
     throw error;
@@ -189,11 +190,12 @@ async function fetchSidecarText(
     ) {
       throw Object.assign(new Error(appText('update.error.sha_read_failed')), { code: 'sha_untrusted_host' });
     }
+    const hopSignal = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
     const response = await fetchFn(currentUrl.href, {
       method: 'GET',
       redirect: 'manual',
       headers: { 'User-Agent': 'GravityBox' },
-      signal,
+      signal: hopSignal,
     });
     if (isRedirectStatus(response.status)) {
       const location = response.headers.get('location')?.trim() ?? '';
@@ -210,9 +212,32 @@ async function fetchSidecarText(
         code: response.status === 404 ? 'missing_assets' : 'sha_read_failed',
       });
     }
-    const text = await response.text();
-    if (Buffer.byteLength(text, 'utf8') > MAX_SIDECAR_BYTES) {
-      throw Object.assign(new Error(appText('update.error.sha_read_failed')), { code: 'sha_too_large' });
+    let text: string;
+    if (response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const chunks: Buffer[] = [];
+      let total = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          total += value.byteLength;
+          if (total > MAX_SIDECAR_BYTES) {
+            void reader.cancel().catch(() => {});
+            throw Object.assign(new Error(appText('update.error.sha_read_failed')), { code: 'sha_too_large' });
+          }
+          chunks.push(Buffer.from(value));
+        }
+      } finally {
+        try { reader.releaseLock(); } catch {}
+      }
+      text = Buffer.concat(chunks, total).toString('utf8');
+    } else {
+      text = await response.text();
+      if (Buffer.byteLength(text, 'utf8') > MAX_SIDECAR_BYTES) {
+        throw Object.assign(new Error(appText('update.error.sha_read_failed')), { code: 'sha_too_large' });
+      }
     }
     return text;
   }
@@ -540,9 +565,9 @@ export class ReleaseUpdateDownloader {
         return;
       }
 
-      // 原子落盘：先移除旧目标（Windows rename 在目标存在时需安全覆盖，Node fs.rename 在 Windows 上支持同卷 MoveFileExW 替换），再写侧车与元数据。
-      await rename(tempPart, targetExe);
-      await atomicWriteUtf8(targetSha, `${expectedSha}  ${ctx.setupName}\n`);
+      // 原子落盘：Windows 上刚写完并校验 PE 头的 .exe 易被 Defender 实时扫描短时锁定，统一走带重试的原子重命名。
+      await atomicRenameWithRetry(tempPart, targetExe, { signal: ctx.signal });
+      await atomicWriteUtf8(targetSha, `${expectedSha}  ${ctx.setupName}\n`, ctx.signal);
       await atomicWriteUtf8(
         verifiedMeta,
         JSON.stringify(
@@ -560,6 +585,7 @@ export class ReleaseUpdateDownloader {
           null,
           2,
         ),
+        ctx.signal,
       );
       if (!isCurrent()) return;
 

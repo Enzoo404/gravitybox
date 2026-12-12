@@ -75,10 +75,10 @@ export function deriveOrthogonalStatusStates(input: {
 
   let localizationState: LocalizationState;
   if (mode === 'legacy-blocked') localizationState = 'legacy_blocked';
-  else if (upstreamNativeLocalized) localizationState = 'native_upstream';
-  else if (mode === 'unsupported') localizationState = 'unsupported';
   else if (locale === 'en' || !hasTargetDictionary) localizationState = 'disabled_by_locale';
   else if (paused) localizationState = 'paused';
+  else if (upstreamNativeLocalized) localizationState = 'native_upstream';
+  else if (mode === 'unsupported') localizationState = 'unsupported';
   else if (mode === 'adaptive' || !isVerified) localizationState = 'adaptive';
   else localizationState = 'active';
 
@@ -239,6 +239,7 @@ export class Controller {
       verifyPage: options.verifyPage,
       inspectPage: options.inspectPage,
       verifyRemoteWindow: options.verifyRemoteWindow,
+      verifyRemoteBundle: (cdp, contextId, appVersion) => this.localization.verifyRemoteBundleHash(cdp, contextId, appVersion),
       getStatus: () => this.status,
       isObserveOnly: () => this.observeOnly,
       isDormant: () => this.dormant,
@@ -596,6 +597,27 @@ export class Controller {
             return;
           }
           await this.probeSessionUpstreamLocale(session);
+          // 客户端水合滞后场景：若注入后才探测到官方原生中文，立即执行退让清理避免官中与汉化双写
+          if (!this.paused && this.locale === 'zh-Hans' && isUpstreamNativeChinese(session.upstreamLocale)) {
+            session.upstreamNativeLocalized = true;
+            session.languageMode = 'en';
+            const cleanupExpr = this.hudEnabled
+              ? '(globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel?.(),globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.({keepHud:true}))'
+              : '(globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel?.(),globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.(),globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.())';
+            await this.sessions.evaluateInIsolatedWorld(
+              session,
+              ready.contextId,
+              ready.navGeneration,
+              cleanupExpr
+            ).catch(() => {});
+            await this.sessions.applyDocumentRegistration(session).catch(() => {});
+            if (this.hudEnabled) {
+              await this.hud.bootstrapHudOnlySession(session, frame);
+            } else {
+              await this.sessions.installObserveFocusListener(session);
+            }
+            return;
+          }
           const effectiveHudLocale = !this.paused && session.languageMode === 'en' ? 'en' : this.effectiveHudLocale();
           if (this.hudEnabled) {
             await this.hud.attachBridge(session);
@@ -654,6 +676,7 @@ export class Controller {
           await this.sessions.installObserveFocusListener(session);
         }
         session.languageMode = 'en';
+        session.upstreamNativeLocalized = false;
         session.bootedConservative = undefined;
       } catch {
         this.sessions.remoteRegistry.markRemoteSessionDisconnected(session);
@@ -718,6 +741,7 @@ export class Controller {
                 standalone: true,
               });
               session.languageMode = 'en';
+              session.upstreamNativeLocalized = false;
               session.bootedConservative = undefined;
             } catch (err) {
               if (err instanceof StaleExecutionContextError) {
@@ -952,15 +976,16 @@ export class Controller {
           const navGen = session.navigationGeneration ?? 0;
           if (isValidExecutionContextId(ctxId) && !session.detaching) {
             if (enabled) {
+              const isNativeUpstreamStandalone = session.upstreamNativeLocalized === true;
               await this.hud.attachBridge(session);
               await this.hud.ensureMounted(session, ctxId, navGen, {
                 locale: effectiveHudLocale,
-                standalone: false,
-                syncEngineBootFlag: true,
+                standalone: isNativeUpstreamStandalone,
+                syncEngineBootFlag: !isNativeUpstreamStandalone,
               });
             } else {
               await this.hud.disableSessionHud(session, ctxId, navGen, {
-                syncEngineBootFlag: true,
+                syncEngineBootFlag: session.upstreamNativeLocalized !== true,
                 detachBridge: true,
               });
             }

@@ -10,21 +10,21 @@ export interface EmptyGuideLayoutPlan {
 }
 
 export function planEmptyGuideLayout(ctx: Pick<AnnualSlideRenderContext, 'footerY'>): EmptyGuideLayoutPlan {
-  const top = 190;
-  const bottom = ctx.footerY - 40;
+  const top = 176;
+  const bottom = ctx.footerY - 36;
   const stack = layoutFlexColumn(
     top,
     bottom,
     [
       { h: 256, cap: 16 }, // Emblem Seal
       { h: 210, cap: 20 }, // Eyebrow + Title + Subtitle
-      { h: 386, cap: 24 }, // Quiet Table of Contents (3 hairline rows)
+      { h: 420, cap: 32 }, // Quiet Table of Contents (3 hairline rows)
       { h: 48, cap: 16 },  // Pure local ledger footnote
     ],
     [
-      { base: 34, cap: 20 },
-      { base: 36, cap: 20 },
-      { base: 44, cap: 24 },
+      { base: 32, cap: 18 },
+      { base: 34, cap: 18 },
+      { base: 34, cap: 16 },
     ],
   );
   return { stack };
@@ -70,8 +70,10 @@ export function renderEmptyGuideBody(annual: AnnualReport, ctx: AnnualSlideRende
   const sealCy = stack.y[0]! + 124;
   const titleTop = stack.y[1]!;
   const tocTop = stack.y[2]!;
+  const tocH = stack.h[2]!;
   const footY = stack.y[3]! + 26;
   const subLines = wrapEditorialLines(subtitle, isEn ? 58 : 48, isEn, 2);
+  const tocRowStep = Math.round(tocH / chapters.length);
 
   return [
     `<g transform="translate(${width / 2}, ${sealCy})" class="gb-anim-fade">`,
@@ -91,12 +93,13 @@ export function renderEmptyGuideBody(annual: AnnualReport, ctx: AnnualSlideRende
     `<g class="gb-anim-rise" style="--i:2">`,
     `<line x1="${padX}" y1="${tocTop}" x2="${width - padX}" y2="${tocTop}" stroke="${atm.borderStrong}" stroke-width="1.2" />`,
     ...chapters.map(([label, desc], i) => {
-      const y = tocTop + 82 + i * 114;
+      const rowBottom = tocTop + (i + 1) * tocRowStep;
+      const y = rowBottom - Math.round(tocRowStep * 0.42);
       const descFs = fitFontSize(desc, innerW - 196, 26, 18, 500, false);
       return [
         `<text x="${padX}" y="${y}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="${isEn ? 18 : 22}" font-weight="700" fill="${atm.accent}" letter-spacing="${isEn ? '1.8' : '1.0'}">${escapeXml(label)}</text>`,
         `<text x="${padX + 190}" y="${y}" font-family="${SANS_FONT}" font-size="${descFs}" font-weight="500" fill="${atm.textPrimary}">${escapeXml(desc)}</text>`,
-        `<line x1="${padX}" y1="${y + 46}" x2="${width - padX}" y2="${y + 46}" stroke="${atm.border}" stroke-width="1" />`,
+        `<line x1="${padX}" y1="${rowBottom}" x2="${width - padX}" y2="${rowBottom}" stroke="${atm.border}" stroke-width="1" />`,
       ].join('');
     }),
     `</g>`,

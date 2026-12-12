@@ -159,10 +159,26 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
       </picture>
     </td>
     <td width="50%" align="center">
+      <b>Insights &amp; Year in Review</b><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/en-dark-insights.png" />
+        <img src="assets/screenshots/macos/en-insights.png" alt="GravityBox Insights" width="100%" />
+      </picture>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
       <b>Settings</b><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/en-dark-settings.png" />
         <img src="assets/screenshots/macos/en-settings.png" alt="GravityBox Settings" width="100%" />
+      </picture>
+    </td>
+    <td width="50%" align="center">
+      <b>About &amp; Updates</b><br /><br />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/en-dark-about.png" />
+        <img src="assets/screenshots/macos/en-about.png" alt="About GravityBox" width="100%" />
       </picture>
     </td>
   </tr>
@@ -359,7 +375,7 @@ Open-source builds are ad-hoc signed / unsigned rather than commercially notariz
 
 See [`CONTRIBUTING.md`](./CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md), [`SECURITY.md`](./SECURITY.md), and [`CHANGELOG.md`](./CHANGELOG.md). Feedback is welcome via [GitHub Issues](https://github.com/Enzoo404/gravitybox/issues).
 
-**Acknowledgements**: Contributors `@Agonie0v0`, `@lvyandev`, `@dysonkai`, `@Allenbayern`, `@willingning-coder`, `@YangFuting`, `@MongoRolls`, `@CodingOX`, `@wjf2016`, and everyone in [`CHANGELOG.md`](./CHANGELOG.md) · Community support from [LINUX DO](https://linux.do/).
+**Acknowledgements**: Contributors `@Agonie0v0`, `@lvyandev`, `@dysonkai`, `@Allenbayern`, `@willingning-coder`, `@YangFuting`, `@MongoRolls`, `@CodingOX`, `@wjf2016`, `@huaxu0098`, and everyone in [`CHANGELOG.md`](./CHANGELOG.md) · Community support from [LINUX DO](https://linux.do/).
 
 <p align="center">
   <sub>Released under the <a href="./LICENSE">MIT License</a> · Third-party notices in <a href="./THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a> · Not affiliated with or endorsed by Google, Apple, or Microsoft.</sub>

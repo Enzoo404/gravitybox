@@ -28,12 +28,12 @@ export function planSlide03Layout(
     top,
     bottom,
     [
-      { h: 540, cap: 24 }, // 10×10 dot matrix (left) + Giant hit rate & passage (right)
-      { h: 242, cap: 22 }, // 3-column bottom ledger
+      { h: 548, cap: 24 }, // 10×10 dot matrix (left) + Giant hit rate & passage (right)
+      { h: 248, cap: 22 }, // 3-column bottom ledger
       { h: 72, cap: 18 },  // Footnote disclaimer
     ],
     [
-      { base: 34, cap: 18 },
+      { base: 24, cap: 12 },
       { base: 24, cap: 16 },
     ],
   );

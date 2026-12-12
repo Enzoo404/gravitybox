@@ -211,7 +211,7 @@ export function AddAccountModal({
       const updated = res.updated ?? 0;
       const skipped = res.skipped ?? [];
       if (imported + updated === 0) {
-        const reason = skipped[0]?.reason ?? (locale === 'en' ? 'No account records found' : '未找到任何账号记录');
+        const reason = skipped[0]?.reason ?? t('add_account.import.no_records');
         setErrorMsg(t('add_account.import.none_imported', { skipped: Math.max(1, skipped.length), reason }));
         setStatusMsg('');
         return;
@@ -288,7 +288,7 @@ export function AddAccountModal({
       const updated = res.updated ?? 0;
       const skipped = res.skipped ?? [];
       if (imported + updated === 0) {
-        const reason = skipped[0]?.reason ?? (locale === 'en' ? 'No account records found' : '未找到任何账号记录');
+        const reason = skipped[0]?.reason ?? t('add_account.import.no_records');
         setErrorMsg(t('add_account.import.none_imported', { skipped: Math.max(1, skipped.length), reason }));
         setStatusMsg('');
         return;
@@ -377,7 +377,7 @@ export function AddAccountModal({
     try {
       const dir = appInfo?.stateDir || (await getAppInfo()).stateDir;
       if (!dir) {
-        throw new Error(locale === 'en' ? 'Unable to locate GravityBox config folder' : '无法定位 GravityBox 配置目录');
+        throw new Error(t('add_account.err.config_dir_missing'));
       }
       await openFolder(dir);
     } catch (err) {
@@ -385,10 +385,7 @@ export function AddAccountModal({
     }
   };
 
-  const invalidOAuthUrlMsg =
-    locale === 'en'
-      ? 'Invalid Google OAuth authorization link.'
-      : '无效的 Google OAuth 授权链接。';
+  const invalidOAuthUrlMsg = t('add_account.oauth.invalid_link');
 
   const handleReopenOAuthUrl = async () => {
     if (!oauthAuthUrl || !isSafeGoogleOAuthUrl(oauthAuthUrl)) {
@@ -414,7 +411,7 @@ export function AddAccountModal({
       if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => setCopiedAuthUrl(false), 2000);
     } catch {
-      setErrorMsg(locale === 'en' ? 'Failed to copy authorization link' : '复制授权链接失败');
+      setErrorMsg(t('add_account.oauth.copy_failed'));
     }
   };
 
@@ -423,7 +420,7 @@ export function AddAccountModal({
     activeOauthSessionIdRef.current = null;
     stopPolling();
     setErrorMsg('');
-    setStatusMsg(locale === 'en' ? 'Opening Google sign-in…' : '正在打开 Google 授权登录…');
+    setStatusMsg(t('add_account.oauth.opening'));
     setBusy(true);
     try {
       const res = await backendRequest<OAuthBeginReply>({
@@ -444,20 +441,16 @@ export function AddAccountModal({
       setOauthSessionId(id);
       setOauthAuthUrl(authUrl);
       setCopiedAuthUrl(false);
-      setStatusMsg(
-        locale === 'en'
-          ? 'Complete Google sign-in in your browser…'
-          : '请在浏览器中完成 Google 授权登录…',
-      );
+      setStatusMsg(t('add_account.oauth.complete_in_browser'));
 
       try {
         await openExternalUrl(authUrl);
       } catch (openErr) {
         if (!mountedRef.current || !openRef.current || oauthGenerationRef.current !== gen) return;
         setErrorMsg(
-          locale === 'en'
-            ? `Could not open browser automatically (${openErr instanceof Error ? openErr.message : String(openErr)}). Use "Reopen Browser" or "Copy Auth Link" below.`
-            : `未能自动拉起浏览器（${openErr instanceof Error ? openErr.message : String(openErr)}），请使用下方「重新打开浏览器」或「复制授权链接」。`,
+          t('add_account.oauth.open_browser_failed', {
+            detail: openErr instanceof Error ? openErr.message : String(openErr),
+          }),
         );
       }
       if (!mountedRef.current || !openRef.current || oauthGenerationRef.current !== gen) return;
@@ -491,7 +484,7 @@ export function AddAccountModal({
           consecutiveErrors = 0;
           const phase = st.phase || st.state || st.status || '';
           if (phase === 'exchanging') {
-            setStatusMsg(locale === 'en' ? 'Exchanging Google authorization...' : '正在交换 Google 授权凭据...');
+            setStatusMsg(t('add_account.oauth.exchanging'));
           } else if (phase === 'saving') {
             setStatusMsg(t('oauth.err.saving_in_progress'));
           } else if (phase === 'succeeded' || phase === 'completed') {
@@ -652,9 +645,7 @@ export function AddAccountModal({
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 13, fontWeight: 600 }}>{t('add_account.current_card_title')}</div>
             <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2, lineHeight: 1.45 }}>
-              {locale === 'en'
-                ? 'Recommended (no OAuth setup needed): sign in to the target Google account in Antigravity, then click Save Current Account to store it.'
-                : '多账号推荐方式（无需配置 OAuth）：先在 Antigravity 登录目标 Google 账号，再点「保存当前账号」一键收入。'}
+              {t('add_account.current_recommended_sub')}
             </div>
             {currentEmail && (
               <div
@@ -848,13 +839,11 @@ export function AddAccountModal({
             </div>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 13, fontWeight: 600 }}>
-                {locale === 'en' ? 'Google Browser Sign-In (Optional)' : 'Google 浏览器授权（可选）'}
+                {t('add_account.oauth.title')}
               </div>
               <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2, lineHeight: 1.45 }}>
                 {oauthConfigured
-                  ? locale === 'en'
-                    ? 'Authorize an additional Google account directly in your browser without switching Antigravity first.'
-                    : '直接在浏览器中完成 Google 授权并保存，无需先在 Antigravity 内切换登录。'
+                  ? t('add_account.oauth.subtitle')
                   : t('oauth.err.missing_client.win')}
               </div>
             </div>
@@ -866,7 +855,7 @@ export function AddAccountModal({
                   disabled={busy}
                   onClick={handleOAuthBegin}
                 >
-                  {locale === 'en' ? 'Sign In with Google' : 'Google 授权登录'}
+                  {t('add_account.oauth.sign_in_btn')}
                 </button>
               ) : (
                 <button
@@ -876,7 +865,7 @@ export function AddAccountModal({
                   onClick={() => void handleOpenConfigDir()}
                 >
                   <FolderOpen size={12} />
-                  <span>{locale === 'en' ? 'Open Config Folder' : '打开配置目录'}</span>
+                  <span>{t('add_account.oauth.open_config_btn')}</span>
                 </button>
               )}
               <button
@@ -886,7 +875,7 @@ export function AddAccountModal({
                 onClick={() => setShowManualToken((v) => !v)}
               >
                 <KeyRound size={12} />
-                <span>{locale === 'en' ? 'Manual Token' : '手动 Token'}</span>
+                <span>{t('add_account.oauth.manual_token_btn')}</span>
               </button>
             </div>
           </div>
@@ -902,9 +891,7 @@ export function AddAccountModal({
               }}
             >
               <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
-                {locale === 'en'
-                  ? 'Waiting for Google browser authorization callback. If the browser did not open, reopen or copy the link:'
-                  : '正在等待浏览器完成 Google 授权回调；若浏览器未自动弹出，可重新打开或复制授权链接：'}
+                {t('add_account.oauth.waiting_callback')}
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button
@@ -913,7 +900,7 @@ export function AddAccountModal({
                   onClick={() => void handleReopenOAuthUrl()}
                 >
                   <ExternalLink size={12} />
-                  <span>{locale === 'en' ? 'Reopen Browser' : '重新打开浏览器'}</span>
+                  <span>{t('add_account.oauth.reopen_browser_btn')}</span>
                 </button>
                 <button
                   type="button"
@@ -922,13 +909,7 @@ export function AddAccountModal({
                 >
                   {copiedAuthUrl ? <Check size={12} /> : <Copy size={12} />}
                   <span>
-                    {copiedAuthUrl
-                      ? locale === 'en'
-                        ? 'Copied'
-                        : '已复制'
-                      : locale === 'en'
-                      ? 'Copy Auth Link'
-                      : '复制授权链接'}
+                    {copiedAuthUrl ? t('common.copied') : t('add_account.oauth.copy_link_btn')}
                   </span>
                 </button>
               </div>
@@ -941,7 +922,7 @@ export function AddAccountModal({
                 type="password"
                 className="gb-input"
                 style={{ flex: 1 }}
-                placeholder={locale === 'en' ? 'Paste Google Refresh Token (1//...)' : '粘贴 Google Refresh Token（1//...）'}
+                placeholder={t('add_account.oauth.manual_token_placeholder')}
                 value={refreshToken}
                 disabled={busy}
                 onChange={(e) => setRefreshToken(e.target.value)}

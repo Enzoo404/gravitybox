@@ -10,8 +10,8 @@ Security updates and patches are provided for the latest stable minor release se
 
 | Version | Supported |
 | :--- | :--- |
-| `1.4.x` | :construction: Pre-release (upcoming supported release series; not yet publicly released) |
-| `1.3.x` | :white_check_mark: Supported (current public stable release series) |
+| `1.4.x` | :white_check_mark: Supported (current public stable release series) |
+| `1.3.x` | :warning: Upgrade to the latest public stable release recommended |
 | `1.2.x` | :warning: Upgrade to the latest public stable release recommended |
 | `1.1.x` | :warning: Upgrade to the latest public stable release recommended |
 | `1.0.x` | :warning: Upgrade to the latest public stable release recommended |

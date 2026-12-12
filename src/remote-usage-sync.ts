@@ -872,6 +872,33 @@ export async function syncRemoteSessionUsage(
 
     let genRecords = Array.isArray(genRes.data) ? genRes.data : [];
     let genComplete = genRes.complete !== false;
+    const hitDuplicatePage = genRes.partialReason === 'duplicate_page';
+    // P1-16: When the remote language_server ignores generatorMetadataOffset and returns a duplicate page
+    // while resuming from genFetchOffset > 0, accepting those records at offset + i would mint fresh event_keys
+    // and double-count usage every 45s. Discard the duplicate replay and clear incomplete pagination.
+    if (hitDuplicatePage && genFetchOffset > 0) {
+      const stableReceipt: RemoteUsageSyncReceipt = {
+        source_id: remoteSourceId,
+        environment_id: environmentId,
+        cursor_offset: prevCursor,
+        step_offset: Math.max(prevStepOffset, stepCount),
+        last_modified_sec: Math.max(prevReceipt?.last_modified_sec ?? 0, lastModifiedSec),
+        step_count: Math.max(prevReceipt?.step_count ?? 0, stepCount),
+        committed_at: Math.max(nowSec, prevReceipt?.committed_at ?? 0),
+        ...(prevUnresolvedTsOffset !== undefined ? { unresolved_ts_offset: prevUnresolvedTsOffset } : {}),
+      };
+      trajectoriesScanned++;
+      scannedBatches.push({
+        sourceId: remoteSourceId,
+        isSideQuestion: sideQuestion,
+        hasForkCutoff: forkCutoff !== null,
+        parentCascadeIds,
+        events: [],
+        receipt: stableReceipt,
+        isComplete: true,
+      });
+      return;
+    }
     if (
       genFetchOffset > 0 &&
       prevReceipt &&
@@ -1248,18 +1275,18 @@ export async function syncRemoteSessionUsage(
       step_offset: nextStepOffset,
       last_modified_sec: resetWatermarkOnShortened
         ? (lastModifiedSec > 0 ? lastModifiedSec : (prevReceipt?.last_modified_sec ?? 0))
-        : (!effectiveIncomplete)
+        : (!effectiveIncomplete || hitDuplicatePage)
           ? Math.max(prevReceipt?.last_modified_sec ?? 0, lastModifiedSec)
           : (prevReceipt?.last_modified_sec ?? 0),
       step_count: resetWatermarkOnShortened
         ? stepCount
-        : (!effectiveIncomplete)
+        : (!effectiveIncomplete || hitDuplicatePage)
           ? Math.max(prevReceipt?.step_count ?? 0, stepCount)
           : (prevReceipt?.step_count ?? 0),
       committed_at: resetWatermarkOnShortened
         ? Math.max(nowSec, (prevReceipt?.committed_at ?? 0) + 1)
         : Math.max(nowSec, prevReceipt?.committed_at ?? 0),
-      ...(effectiveIncomplete ? { incomplete: true } : {}),
+      ...(effectiveIncomplete && !hitDuplicatePage ? { incomplete: true } : {}),
       ...(nextUnresolvedTsOffset !== undefined ? { unresolved_ts_offset: nextUnresolvedTsOffset } : {}),
     };
 
@@ -1501,6 +1528,20 @@ export class RemoteUsageSyncCoordinator {
   private readonly lastIdentityVerifiedAtByEnv = new Map<string, number>();
   private readonly knownExecutionIdsByEnv = new Map<string, Set<string>>();
   private readonly orphanParentNotFoundCountsByEnv = new Map<string, Map<string, number>>();
+  private static readonly MAX_TRACKED_ENV_MAPS = 64;
+
+  private pruneBoundedEnvMaps(): void {
+    const pruneMap = <V>(map: Map<string, V>) => {
+      while (map.size > RemoteUsageSyncCoordinator.MAX_TRACKED_ENV_MAPS) {
+        const oldest = map.keys().next().value;
+        if (oldest === undefined) break;
+        map.delete(oldest);
+      }
+    };
+    pruneMap(this.lastIdentityVerifiedAtByEnv);
+    pruneMap(this.knownExecutionIdsByEnv);
+    pruneMap(this.orphanParentNotFoundCountsByEnv);
+  }
   private inFlight?: Promise<RemoteSyncRoundResult>;
   private revision = 0;
   private stopped = false;
@@ -1555,6 +1596,10 @@ export class RemoteUsageSyncCoordinator {
       ? hostLabelOrEnvId
       : buildRemoteEnvironmentId(hostLabelOrEnvId);
     this.observationStore.markDisconnected(envId, disconnectedAtSec);
+    this.lastIdentityVerifiedAtByEnv.delete(envId);
+    this.knownExecutionIdsByEnv.delete(envId);
+    this.orphanParentNotFoundCountsByEnv.delete(envId);
+    this.pruneBoundedEnvMaps();
   }
 
   /**

@@ -1,7 +1,7 @@
 /**
  * GravityBox Windows x64 (Tauri 2 / React 19) 高清 2x Retina 截图与 Hero 画廊生成器
- * 输出 40 张 PNG 至 assets/screenshots/windows/（与 macos/ 40 张 1:1 对称）：
- * - 主窗口 5 页 × (zh/en × light/dark) = 20 张 (2200x1520, 带 Windows 11 窗口标题栏与圆角描边)
+ * 输出 44 张 PNG 至 assets/screenshots/windows/（与 macos/ 44 张 1:1 对称）：
+ * - 主窗口 6 页 × (zh/en × light/dark) = 24 张 (2200x1520, 带 Windows 11 窗口标题栏与圆角描边)
  * - 托盘 3 标签 (tray / tray-quota / tray-accounts) × 4 = 12 张 (848x1080)
  * - 维护弹窗 (maintenance) × 4 = 4 张 (居中裁切模态弹窗)
  * - 全景 Hero 合成 (hero / hero-dark / en-hero / en-hero-dark) = 4 张 (2560x1440)
@@ -373,7 +373,7 @@ async function run() {
       const prefix = filePrefix(combo);
       const tag = `[WIN ${locale === 'en' ? 'EN ' : ''}${isDark ? 'Dark' : 'Light'}]`;
 
-      // 1. Main Window (5 pages + Maintenance modal)
+      // 1. Main Window (6 pages + Maintenance modal)
       const mainWin = await openWindow({ hash: '#main', width: MAIN_W, height: MAIN_VIEW_H, theme, locale });
       await waitUntil(async () => mainWin.cdp.evaluate(`document.body.innerText.includes('82%') && document.body.innerText.includes('alice@example.test')`), 8000, 'overview ready');
       await checkPageClean(mainWin.cdp, `${tag} overview`);
@@ -382,8 +382,9 @@ async function run() {
         { idx: 0, name: 'overview', ready: `document.body.innerText.includes('82%')` },
         { idx: 1, name: 'accounts', ready: `document.body.innerText.includes('bob@example.test')` },
         { idx: 2, name: 'usage', ready: `document.body.innerText.includes('1.35M')` },
-        { idx: 3, name: 'settings', ready: `document.body.innerText.includes('http://127.0.0.1:7890') || document.querySelectorAll('.gb-switch').length >= 3` },
-        { idx: 4, name: 'about', ready: `document.body.innerText.includes('${version}')` },
+        { idx: 3, name: 'insights', ready: `Boolean(document.querySelector('[data-testid="insight-card-dev_profile"]')) && Boolean(document.querySelector('[data-testid="insights-bento-paired-grid"]'))` },
+        { idx: 4, name: 'settings', ready: `document.body.innerText.includes('http://127.0.0.1:7890') || document.querySelectorAll('.gb-switch').length >= 3` },
+        { idx: 5, name: 'about', ready: `document.body.innerText.includes('${version}')` },
       ];
 
       let overviewFramedB64 = null;
@@ -391,7 +392,7 @@ async function run() {
         if (page.idx > 0) {
           await mainWin.cdp.evaluate(`document.querySelectorAll('.gb-nav-item')[${page.idx}]?.click()`);
           await waitUntil(async () => mainWin.cdp.evaluate(page.ready), 8000, `${page.name} ready`);
-          await mainWin.cdp.evaluate(`document.querySelector('.gb-main-scroll, .gb-content')?.scrollTo?.(0, 0)`);
+          await mainWin.cdp.evaluate(`document.querySelector('.gb-page-scroll, .gb-main-scroll, .gb-content')?.scrollTo?.(0, 0)`);
         }
         await checkPageClean(mainWin.cdp, `${tag} ${page.name}`);
         const rawB64 = await capturePngBase64(mainWin.cdp);
@@ -403,7 +404,7 @@ async function run() {
       }
 
       // Open Maintenance modal from Settings page (click Manage Storage)
-      await mainWin.cdp.evaluate(`document.querySelectorAll('.gb-nav-item')[3]?.click()`);
+      await mainWin.cdp.evaluate(`document.querySelectorAll('.gb-nav-item')[4]?.click()`);
       await waitUntil(async () => mainWin.cdp.evaluate(`Array.from(document.querySelectorAll('button')).some(b => /管理存储|Manage Storage/i.test(b.textContent || ''))`), 6000, 'settings maint btn');
       await mainWin.cdp.evaluate(`Array.from(document.querySelectorAll('button')).find(b => /管理存储|Manage Storage/i.test(b.textContent || ''))?.click()`);
       await waitUntil(async () => mainWin.cdp.evaluate(`(() => {
@@ -463,7 +464,7 @@ async function run() {
       console.log(`✓ 已合成 ${tag} ${heroName} (2560x1440)`);
     }
 
-    console.log('== Windows x64 全部 40 张超高清截图与 Hero 画廊生成完成 ==');
+    console.log('== Windows x64 全部 44 张超高清截图与 Hero 画廊生成完成 ==');
   } finally {
     for (const c of openClients) {
       try { c.close(); } catch {}

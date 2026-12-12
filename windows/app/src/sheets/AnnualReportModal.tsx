@@ -42,6 +42,7 @@ export interface AnnualReportGalleryProps {
   locale: 'zh-Hans' | 'en';
   isDark: boolean;
   t: (key: string, params?: Record<string, string | number>) => string;
+  maskText?: (raw: string | undefined | null) => string;
   standalone?: boolean;
   dismissSubmenuRef?: { current: (() => boolean) | null };
   onClose: () => void;
@@ -128,13 +129,17 @@ function SafeInlinePosterSvg({
       const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml');
       const root = parsed.documentElement;
       if (!root || root.tagName.toLowerCase() !== 'svg') return;
-      root.querySelectorAll('script, foreignObject').forEach((node) => node.remove());
+      root
+        .querySelectorAll('script, foreignObject, iframe, object, embed, animate, animateTransform, animateMotion, set')
+        .forEach((node) => node.remove());
       const walker = parsed.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
       let el = walker.currentNode as Element | null;
       while (el) {
         for (const attr of Array.from(el.attributes)) {
           const name = attr.name.toLowerCase();
-          if (name.startsWith('on') || (name === 'href' && /^\s*javascript:/i.test(attr.value))) {
+          const localName = (attr.localName || attr.name).toLowerCase();
+          const isHref = localName === 'href' || name === 'href' || name === 'xlink:href';
+          if (name.startsWith('on') || (isHref && !attr.value.trim().startsWith('#'))) {
             el.removeAttribute(attr.name);
           }
         }
@@ -172,6 +177,7 @@ export function AnnualReportGallery({
   locale,
   isDark,
   t,
+  maskText,
   standalone = false,
   dismissSubmenuRef,
   onClose,
@@ -961,21 +967,24 @@ export function AnnualReportGallery({
             ))}
           </select>
 
-          {scopeLabel && (accountId !== 'all' || environmentId !== 'all') && (
-            <span
-              className="gb-pill gb-pill-neutral"
-              title={scopeLabel}
-              style={{
-                fontSize: 10.5,
-                maxWidth: 108,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {scopeLabel}
-            </span>
-          )}
+          {scopeLabel && (accountId !== 'all' || environmentId !== 'all') && (() => {
+            const safeScope = maskText ? maskText(scopeLabel) : scopeLabel;
+            return (
+              <span
+                className="gb-pill gb-pill-neutral"
+                title={safeScope}
+                style={{
+                  fontSize: 10.5,
+                  maxWidth: 108,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {safeScope}
+              </span>
+            );
+          })()}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
@@ -1282,8 +1291,8 @@ export function AnnualReportGallery({
             type="button"
             data-testid="annual-close-btn"
             className="gb-btn gb-btn-ghost gb-icon-btn"
-            title={locale === 'en' ? 'Close (Esc)' : '关闭 (Esc)'}
-            aria-label={locale === 'en' ? 'Close' : '关闭'}
+            title={t('common.close_esc')}
+            aria-label={t('common.close')}
             style={{ width: 26, height: 26 }}
             onClick={onClose}
           >
@@ -1613,39 +1622,6 @@ export function AnnualReportGallery({
                   style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: '22%', cursor: 'pointer', zIndex: 4 }}
                 />
               )}
-
-              {/* Floating Bottom Toast (Zero Permanent Footer & Zero Finale Bar Occlusion) */}
-              {toastState && (
-                <div
-                  role="status"
-                  data-testid="annual-floating-toast"
-                  style={{
-                    position: 'absolute',
-                    bottom: 16,
-                    left: '50%',
-                    transform: 'translateX(-50%)',
-                    background: toastState.isError
-                      ? 'rgba(220, 38, 38, 0.94)'
-                      : isDark
-                      ? 'rgba(248, 250, 252, 0.94)'
-                      : 'rgba(15, 23, 42, 0.90)',
-                    color: toastState.isError ? '#ffffff' : isDark ? '#0f172a' : '#ffffff',
-                    fontSize: 12,
-                    fontWeight: 600,
-                    padding: '7px 14px',
-                    borderRadius: 999,
-                    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.24)',
-                    whiteSpace: 'nowrap',
-                    maxWidth: '90%',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    pointerEvents: 'none',
-                    zIndex: 20,
-                  }}
-                >
-                  {toastState.text}
-                </div>
-              )}
             </div>
 
             {/* Right Outside Safe-Gutter Nav Button (Zero poster text occlusion!) */}
@@ -1681,6 +1657,39 @@ export function AnnualReportGallery({
             </div>
           </div>
         )}
+
+        {/* Floating Bottom Toast (mounted above empty/stage branches so empty-state errors remain visible) */}
+        {toastState && (
+          <div
+            role="status"
+            data-testid="annual-floating-toast"
+            style={{
+              position: 'absolute',
+              bottom: 16,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              background: toastState.isError
+                ? 'rgba(220, 38, 38, 0.94)'
+                : isDark
+                ? 'rgba(248, 250, 252, 0.94)'
+                : 'rgba(15, 23, 42, 0.90)',
+              color: toastState.isError ? '#ffffff' : isDark ? '#0f172a' : '#ffffff',
+              fontSize: 12,
+              fontWeight: 600,
+              padding: '7px 14px',
+              borderRadius: 999,
+              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.24)',
+              whiteSpace: 'nowrap',
+              maxWidth: '90%',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              pointerEvents: 'none',
+              zIndex: 20,
+            }}
+          >
+            {maskText ? maskText(toastState.text) : toastState.text}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1699,7 +1708,7 @@ export function AnnualReportModal({
   scopeLabel,
   onClose,
 }: ModalProps) {
-  const { t, locale, isDark } = useAppShell();
+  const { t, locale, isDark, maskText } = useAppShell();
   const dismissSubmenuRef = useRef<(() => boolean) | null>(null);
   const handleModalClose = useCallback(() => {
     if (dismissSubmenuRef.current?.()) {
@@ -1730,6 +1739,7 @@ export function AnnualReportModal({
           locale={locale}
           isDark={isDark}
           t={t}
+          maskText={maskText}
           standalone={false}
           dismissSubmenuRef={dismissSubmenuRef}
           onClose={onClose}

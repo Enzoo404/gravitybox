@@ -23,7 +23,7 @@ use crate::error::HelperError;
 use crate::util::{OwnedHandle, TokenOwnerBuffer, TokenUserBuffer, to_wide_null, zeroize_bytes};
 
 const MAX_SECURITY_DESCRIPTOR_BYTES: usize = 64 * 1024;
-const MAX_SAFE_READ_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SAFE_READ_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Serialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -241,9 +241,11 @@ pub fn read_safe_file(path: &str, max_bytes: usize) -> Result<ReadSafeFileRespon
             "path must be non-empty and contain no NUL characters",
         ));
     }
+    validate_local_drive_file_path(trimmed)?;
+    verify_ancestors_no_reparse_point(trimmed)?;
     if max_bytes == 0 || max_bytes > MAX_SAFE_READ_BYTES {
         return Err(HelperError::invalid_args(
-            "max-bytes must be between 1 and 4194304",
+            "max-bytes must be between 1 and 16777216",
         ));
     }
 
@@ -358,6 +360,8 @@ pub fn check_file_owner(path: &str) -> Result<CheckFileOwnerResponse, HelperErro
             "path must be non-empty and contain no NUL characters",
         ));
     }
+    validate_local_drive_file_path(trimmed)?;
+    verify_ancestors_no_reparse_point(trimmed)?;
 
     let path_w = to_wide_null(trimmed);
     let flags = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;

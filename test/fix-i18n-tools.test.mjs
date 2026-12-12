@@ -704,7 +704,8 @@ test('IT-15 & IT-17: dev watcher 监听 metric-format、verify 跨平台提示�
   assert.equal(devBackendSrc.includes('metric-format.ts') && devBackendSrc.includes('metric-format.js'), true);
   assert.equal(devWinSrc.includes('metric-format.ts') && devWinSrc.includes('metric-format.js'), true);
   assert.equal(verifySrc.includes('else if (isMac)'), true);
-  assert.equal(screenshotsSwiftSrc.includes('return "1.3.0"'), true);
+  const pkgVersion = JSON.parse(await readFile(join(repoRoot, 'package.json'), 'utf8')).version;
+  assert.equal(screenshotsSwiftSrc.includes(`return "${pkgVersion}"`), true);
   assert.equal(screenshotsSwiftSrc.includes('try! savePNG'), false);
 
   // benchmark-usage 参数校验：拒绝缺失 --out 路径，避免 --out 后的纯数字文件名被误判为压测条数

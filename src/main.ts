@@ -230,11 +230,29 @@ async function run() {
     const endpoint = await discover(appPath, profile);
     console.log(JSON.stringify(endpoint ? { found: true, pid: endpoint.pid, appVersion: endpoint.appVersion, legacyPatch: endpoint.legacyPatch, loopback: true } : { found: false })); return;
   }
+  const backendLease: ProcessLease = await acquireProcessLease(join(stateDir, 'backend.lock'), 0);
+  const earlySignalExit = () => { backendLease.releaseSync(); process.exit(0); };
+  process.once('exit', () => backendLease.releaseSync());
+  process.once('SIGTERM', earlySignalExit);
+  process.once('SIGINT', earlySignalExit);
+  let stopping = false;
+  let storeHandle: DictionaryStore | undefined;
+  let controllerHandle: Controller | undefined;
+  let tasksHandle: Tasks | undefined;
+  let serverHandle: ReturnType<typeof createServer> | undefined;
+  let cleanupIpcHandle: (() => Promise<void>) | undefined;
+  let pricingSyncScheduler: PricingSyncScheduler | undefined;
+  let dictionarySyncScheduler: DictionarySyncScheduler | undefined;
+  let quotaRefreshScheduler: QuotaRefreshScheduler | undefined;
+  let remoteEnvCoordinator: RemoteEnvCoordinator | undefined;
+  let accountLoginHandle: GoogleAccountLogin | undefined;
+  let usageManagerHandle: UsageStatsManager | undefined;
+  let liveSnapshotWriteChain = Promise.resolve();
+  try {
   const geminiDir = option('--gemini-dir', process.env.GRAVITYBOX_GEMINI_DIR || process.env.GEMINI_DIR || join(homedir(), '.gemini'))!;
   const cacheMaintenance = new CacheMaintenance(profile, isWindows() ? undefined : join(homedir(), '.Trash'), undefined, { stateDir: channelStateDir, geminiDir, appPath });
   const accountsManager = new AccountsManager(stateDir, { target });
   const liveIdeModelsPath = join(stateDir, 'live-ide-models.json');
-  let liveSnapshotWriteChain = Promise.resolve();
   let lastLiveSnapshotDedupKey = '';
   async function persistLiveIdeModelsIfPresent(live: Parameters<typeof sanitizeLiveIdeModelsSnapshot>[0]): Promise<void> {
     if (!live?.quota?.models?.length) return;
@@ -269,13 +287,17 @@ async function run() {
     }
     return live;
   }
-  const accountLogin = new GoogleAccountLogin((token, signal) => accountsManager.addAccountFromOAuth(token, signal));
+  const accountLogin = new GoogleAccountLogin((token, signal, beforeCommit) =>
+    accountsManager.addAccountFromOAuth(token, signal, globalThis.fetch, { beforeCommit })
+  );
+  accountLoginHandle = accountLogin;
   const homeDir = option('--home-dir', process.env.GRAVITYBOX_HOME_DIR || homedir())!;
   const appSupportDir = option('--app-support-dir', process.env.GRAVITYBOX_APP_SUPPORT_DIR || defaultAppSupportDir())!;
   const switchService = new AccountSwitchService(accountsManager, { stateDir, profile, channel, homeDir, geminiDir });
   void switchService.drainPendingRecoveryPurges().catch(() => {});
   void switchService.pruneExpiredRecovery().catch(() => {});
   const usageManager = new UsageStatsManager({ stateDir, geminiDir });
+  usageManagerHandle = usageManager;
   cacheMaintenance.setHooks({
     archiveDatabases: dbPaths => usageManager.archiveDatabasesBeforeClear(dbPaths),
     onMutated: () => usageManager.invalidateCache(),
@@ -331,10 +353,6 @@ async function run() {
       accountsManager,
     });
 
-  let pricingSyncScheduler: PricingSyncScheduler | undefined;
-  let dictionarySyncScheduler: DictionarySyncScheduler | undefined;
-  let quotaRefreshScheduler: QuotaRefreshScheduler | undefined;
-  let remoteEnvCoordinator: RemoteEnvCoordinator | undefined;
   const maybeScheduleAutoPricingSync = (
     reason: 'startup' | 'timer' | 'unpriced' | 'enabled' | 'proxy_updated',
     unpricedKeys?: string[],
@@ -391,7 +409,6 @@ async function run() {
   const idempotencyStore = new IdempotencyStore({
     persistPath: join(stateDir, 'ipc-idempotency-cache.json'),
   });
-  let backendLease: ProcessLease | undefined;
 
   function projectAccountForIpcNormalized(
     account: Parameters<typeof projectAccountNormalizedWithManager>[0],
@@ -422,18 +439,6 @@ async function run() {
     }
     return Boolean(!identity.activeEmailLower && account.id && identity.activeId === account.id);
   };
-  backendLease = await acquireProcessLease(join(stateDir, 'backend.lock'), 0);
-  const earlySignalExit = () => { backendLease?.releaseSync(); process.exit(0); };
-  process.once('exit', () => backendLease?.releaseSync());
-  process.once('SIGTERM', earlySignalExit);
-  process.once('SIGINT', earlySignalExit);
-  let stopping = false;
-  let storeHandle: DictionaryStore | undefined;
-  let controllerHandle: Controller | undefined;
-  let tasksHandle: Tasks | undefined;
-  let serverHandle: ReturnType<typeof createServer> | undefined;
-  let cleanupIpcHandle: (() => Promise<void>) | undefined;
-  try {
   // Preserve the original config once before migrating the retired channel.
   if (configuredChannel === 'insiders') {
     const configPath = join(stateDir, 'config.json');
@@ -1035,11 +1040,19 @@ async function run() {
       if (isConcurrentReadCommand(command, parsed)) {
         const readCtx = { ...ipcCtx, signal: connAbort.signal };
         (async () => {
-          const handledRead = await dispatchConcurrentReadCommand(command, parsed, reply, readCtx);
-          if (!handledRead) {
-            reply({ ok: false, error: bt('main.unknown_command') });
+          try {
+            const handledRead = await dispatchConcurrentReadCommand(command, parsed, reply, readCtx);
+            if (!handledRead) {
+              reply({ ok: false, error: bt('main.unknown_command') });
+            }
+          } catch (error) {
+            reply({ ok: false, error: sanitizeErrorMessage(error) });
+          } finally {
+            if (idempotencyToken !== undefined) {
+              reply({ ok: false, error: connAbort.signal.aborted ? 'aborted' : bt('main.request_timeout') });
+            }
           }
-        })().catch(error => reply({ ok: false, error: sanitizeErrorMessage(error) }));
+        })();
         return;
       }
       commandChain = commandChain.catch(() => {}).then(async () => {
@@ -1053,7 +1066,13 @@ async function run() {
           if (outcome === 'unhandled') throw new Error(bt('main.unknown_command'));
           await writeChain.catch(() => {}); await cacheChain.catch(() => {});
           reply({ ok: true, status: controller.snapshot() });
-        } catch (error) { reply({ ok: false, error: sanitizeErrorMessage(error) }); }
+        } catch (error) {
+          reply({ ok: false, error: sanitizeErrorMessage(error) });
+        } finally {
+          if (idempotencyToken !== undefined) {
+            reply({ ok: false, error: connAbort.signal.aborted ? 'aborted' : bt('main.request_timeout') });
+          }
+        }
       });
     });
   });
@@ -1170,11 +1189,11 @@ async function run() {
     quotaRefreshScheduler?.dispose();
     remoteEnvCoordinator?.stopPeriodicSync();
     try { serverHandle?.close(); } catch {}
-    await accountLogin.close().catch(() => {});
+    await accountLoginHandle?.close().catch(() => {});
     await tasksHandle?.stop().catch(() => {});
     try { storeHandle?.close(); } catch {}
     await controllerHandle?.stop().catch(() => {});
-    await usageManager.shutdown().catch(() => {});
+    await usageManagerHandle?.shutdown().catch(() => {});
     await closeSqliteReadPool().catch(() => {});
     await liveSnapshotWriteChain.catch(() => {});
     if (cleanupIpcHandle) {
@@ -1182,7 +1201,7 @@ async function run() {
     } else if (windowsIpcSession) {
       await cleanupIpcSession(stateDir, process.pid).catch(() => {});
     }
-    await backendLease?.release().catch(() => {});
+    await backendLease.release().catch(() => {});
     throw error;
   }
 }

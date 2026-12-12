@@ -646,17 +646,37 @@ export async function exportAccountsBackupWithHost(
         !isAbsolute(relToState))
     );
   };
+  if (isWindows()) {
+    const trimmedRaw = targetPath.trim();
+    if (trimmedRaw.includes('\0') || trimmedRaw.slice(2).includes(':')) {
+      throw new Error(bt('accounts.export.err.invalid_path'));
+    }
+  }
   if (isInsideStateDir(resolvedPath, resolvedStateDir)) {
     throw new Error(bt('accounts.export.err.invalid_path'));
   }
   const parentDir = dirname(resolvedPath);
   const parentInfo = await lstat(parentDir).catch(() => null);
-  if (!parentInfo || !parentInfo.isDirectory() || parentInfo.isSymbolicLink() || !isOwnedByCurrentUser(parentInfo)) {
+  if (
+    !parentInfo ||
+    !parentInfo.isDirectory() ||
+    parentInfo.isSymbolicLink() ||
+    !isOwnedByCurrentUser(parentInfo) ||
+    !(await verifyWindowsEntryOwned(parentDir))
+  ) {
     throw new Error(bt('accounts.export.err.invalid_parent'));
   }
-  const realParentDir = await realpath(parentDir).catch(() => parentDir);
+  let realParentDir: string;
+  try {
+    realParentDir = await realpath(parentDir);
+  } catch {
+    throw new Error(bt('accounts.export.err.invalid_parent'));
+  }
   const canonicalTarget = join(realParentDir, basename(resolvedPath));
-  const realStateDir = await realpath(resolvedStateDir).catch(() => resolvedStateDir);
+  const realStateDir = await realpath(resolvedStateDir).catch((err: NodeJS.ErrnoException) => {
+    if (err?.code === 'ENOENT') return resolvedStateDir;
+    throw new Error(bt('accounts.export.err.invalid_path'));
+  });
   if (isInsideStateDir(canonicalTarget, realStateDir)) {
     throw new Error(bt('accounts.export.err.invalid_path'));
   }
@@ -664,7 +684,13 @@ export async function exportAccountsBackupWithHost(
     if (err?.code === 'ENOENT') return null;
     throw err;
   });
-  if (existingInfo && (!existingInfo.isFile() || existingInfo.isSymbolicLink() || !isOwnedByCurrentUser(existingInfo))) {
+  if (
+    existingInfo &&
+    (!existingInfo.isFile() ||
+      existingInfo.isSymbolicLink() ||
+      !isOwnedByCurrentUser(existingInfo) ||
+      !(await verifyWindowsEntryOwned(resolvedPath)))
+  ) {
     throw new Error(bt('files.refuse_non_user_file'));
   }
 

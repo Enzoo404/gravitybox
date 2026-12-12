@@ -1108,7 +1108,7 @@ final class InsightYearEndCardView: DesignCardBox {
         let badgeStr = L10n.t("insights.ui.year_end_card.badge", fallback: "已就绪")
         let subStr = L10n.t(
             "insights.ui.year_end_card.subtitle",
-            fallback: "8 章本地编码记忆：年度算力、模型演进、编码节律与开发护照"
+            fallback: "6 章本地编码记忆与年度长卷：年度算力、模型演进、编码节律与开发护照"
         )
         let ctaStr = L10n.t("insights.ui.year_end_card.cta", fallback: "开启回顾")
         let dismissStr = L10n.t("insights.ui.year_end_card.dismiss", fallback: "暂不提示")
@@ -1527,7 +1527,7 @@ final class InsightsPage: NSObject {
         lastFetchedAt == .distantPast && !loading
     }
     private var detailSheet: InsightDetailSheetController?
-    private var annualSheet: AnnualReportSheetController?
+    private(set) var annualSheet: AnnualReportSheetController?
     private var privacyObserver: NSObjectProtocol?
 
     init(app: Assistant) {
@@ -1695,7 +1695,7 @@ final class InsightsPage: NSObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.rebuildAccountPopup()
+            self?.refreshPrivacyMaskState()
         }
 
         wasReachableAtLastUpdate = app.reachable
@@ -1705,6 +1705,15 @@ final class InsightsPage: NSObject {
     deinit {
         if let privacyObserver {
             NotificationCenter.default.removeObserver(privacyObserver)
+        }
+        let openAnnual = annualSheet
+        annualSheet = nil
+        if let openAnnual {
+            if Thread.isMainThread {
+                openAnnual.dismissSheet()
+            } else {
+                DispatchQueue.main.async { openAnnual.dismissSheet() }
+            }
         }
     }
 
@@ -2250,6 +2259,25 @@ final class InsightsPage: NSObject {
         let filters = latestReport?["filters"] as? [String: Any]
         let hasSshFlag = (filters?["has_ssh_data"] as? Bool) == true
         rebuildEnvironmentPill(breakdown: breakdown, hasSshFlag: hasSshFlag)
+        if let annualSheet {
+            annualSheet.updateScopeLabel(
+                sanitizedFilterScopeLabel(
+                    includeRange: false,
+                    accountId: annualSheet.accountId,
+                    environmentId: annualSheet.environmentId
+                )
+            )
+        }
+        if let detailSheet {
+            detailSheet.updateScopeLabel(
+                sanitizedFilterScopeLabel(
+                    includeRange: true,
+                    rangeKey: detailSheet.range,
+                    accountId: detailSheet.accountId,
+                    environmentId: detailSheet.environmentId
+                )
+            )
+        }
     }
 
     private func scopeAccountTitles() -> (selected: String?, others: [String]) {

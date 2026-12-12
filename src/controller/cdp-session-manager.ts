@@ -45,6 +45,7 @@ export interface CdpSessionManagerDeps {
     browserContextId?: string;
     localBrowserContextIds: ReadonlySet<string>;
   }) => Promise<RemoteWindowVerification>;
+  verifyRemoteBundle?: (cdp: Pick<CDP, 'evaluate'>, contextId: number, appVersion: string) => Promise<boolean>;
   getStatus: () => AssistantStatus;
   isObserveOnly: () => boolean;
   isDormant: () => boolean;
@@ -583,16 +584,47 @@ export class CdpSessionManager {
                 cdp: tempCdp,
                 browserContextId,
               });
-              if (verification.status === 'verified') {
+              let effectiveVerification = verification;
+              // P1-17: Without main.log port corroboration (`verifiedBy === 'process'`), a page in an isolated
+              // browserContextId could spoof window.sshRemote in observeOnly/hudOnly modes that skip /main.js check.
+              // Require either main.log corroboration or a verified official /main.js SHA-256 before trusting RPC.
+              if (
+                effectiveVerification.status === 'verified' &&
+                effectiveVerification.identity.verifiedBy !== 'process+log' &&
+                !this.deps.verifyRemoteWindow
+              ) {
+                let verifiedOfficialBundle = false;
+                try {
+                  const frameTree = await tempCdp.send('Page.getFrameTree');
+                  const frameId = frameTree?.frameTree?.frame?.id;
+                  if (typeof frameId === 'string' && frameId) {
+                    const world = await tempCdp.send('Page.createIsolatedWorld', {
+                      frameId,
+                      worldName: WORLD,
+                      grantUniveralAccess: false,
+                    });
+                    const ctxId = world?.executionContextId;
+                    if (isValidExecutionContextId(ctxId) && this.deps.verifyRemoteBundle) {
+                      verifiedOfficialBundle = await this.deps.verifyRemoteBundle(tempCdp, ctxId, this.endpoint.appVersion);
+                    }
+                  }
+                } catch {
+                  verifiedOfficialBundle = false;
+                }
+                if (!verifiedOfficialBundle) {
+                  effectiveVerification = { status: 'pending', reason: 'bridge_not_ready' };
+                }
+              }
+              if (effectiveVerification.status === 'verified') {
                 sourceKind = 'remote';
-                remoteKey = verification.identity.remoteKey;
-                hostLabel = cleanHostLabel(verification.identity.hostLabel) || verification.identity.hostLabel;
-                machineId = verification.identity.machineId;
+                remoteKey = effectiveVerification.identity.remoteKey;
+                hostLabel = cleanHostLabel(effectiveVerification.identity.hostLabel) || effectiveVerification.identity.hostLabel;
+                machineId = effectiveVerification.identity.machineId;
                 this.pendingRemoteTargets.delete(target.id);
               } else {
                 tempCdp.close();
                 tempCdp = undefined;
-                if (verification.status === 'pending') {
+                if (effectiveVerification.status === 'pending') {
                   const tries = (prevPending && prevPending.url === target.url ? prevPending.tries : 0) + 1;
                   const exhausted = tries >= 30;
                   this.pendingRemoteTargets.set(target.id, { url: target.url, tries, exhausted });

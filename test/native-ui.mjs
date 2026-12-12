@@ -10,9 +10,9 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {computeUiTestSwiftInputsDigest,nativeBuildArgs} from '../tools/native-build.mjs';
 const run=promisify(execFile),root=fileURLToPath(new URL('../',import.meta.url));
-// Intel 机器上 -Onone 全量编译 + 30 套 AppKit 布局明显更慢；超时只用于兜住挂死，不放宽断言。
+// Intel 机器上 -Onone 全量编译 + 36 套 AppKit 布局明显更慢；超时只用于兜住挂死，不放宽断言。
 const timeout = 600000;
-test('当前五页原生布局、菜单完整身份、部分计价与真实切号控制流隔离检查',{timeout},async t=>{
+test('当前六页原生布局、菜单完整身份、部分计价与真实切号控制流隔离检查',{timeout},async t=>{
  const temp=await mkdtemp(join(tmpdir(),'gb-native-ui-'));
  const cacheDir=join(root,'.cache');
  await mkdir(cacheDir,{recursive:true});
@@ -57,7 +57,7 @@ test('当前五页原生布局、菜单完整身份、部分计价与真实切�
   for(const name of report.enCaptures){const data=await readFile(join(output,name));assert.equal(data.subarray(1,4).toString(),'PNG');assert.ok(data.length>10000);}
   if(process.env.GRAVITYBOX_COPY_SCREENSHOTS_TO){
     await mkdir(process.env.GRAVITYBOX_COPY_SCREENSHOTS_TO,{recursive:true});
-    for(const file of ['en-light-880x580-4.png','en-dark-880x580-4.png','en-light-880x580-3.png','en-dark-880x580-3.png','en-light-880x580-0.png','en-dark-880x580-0.png','en-light-menu-panel-usage.png','en-dark-menu-panel-usage.png','light-880x580-4.png','dark-880x580-4.png','light-880x580-3.png','dark-880x580-3.png']){
+    for(const file of ['en-light-880x580-5.png','en-dark-880x580-5.png','en-light-880x580-4.png','en-dark-880x580-4.png','en-light-880x580-3.png','en-dark-880x580-3.png','en-light-880x580-0.png','en-dark-880x580-0.png','en-light-menu-panel-usage.png','en-dark-menu-panel-usage.png','light-880x580-5.png','dark-880x580-5.png','light-880x580-4.png','dark-880x580-4.png','light-880x580-3.png','dark-880x580-3.png']){
       await copyFile(join(output,file),join(process.env.GRAVITYBOX_COPY_SCREENSHOTS_TO,file));
     }
   }

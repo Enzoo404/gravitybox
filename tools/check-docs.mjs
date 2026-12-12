@@ -328,15 +328,49 @@ export async function checkDocs({
     const minorMatch = /^(\d+)\.(\d+)\.\d+$/.exec(facts.version);
     if (securityText !== null && minorMatch) {
       const minorSeries = `${minorMatch[1]}.${minorMatch[2]}.x`;
-      const hasCurrentSeries = new RegExp(`^\\|\\s*\`?${escapeRegExp(minorSeries)}\`?\\s*\\|[^\\n]*(?:white_check_mark|当前维护|supported)`, 'mi').test(securityText);
+      const seriesRowMatch = new RegExp(`^\\|\\s*\`?${escapeRegExp(minorSeries)}\`?\\s*\\|([^\\n]+)`, 'mi').exec(securityText);
+      const rowCell = seriesRowMatch?.[1] ?? '';
+      const isMarkedPreRelease = /pre-release|upcoming|construction/i.test(rowCell);
+      const hasCurrentSeries = Boolean(seriesRowMatch) && !isMarkedPreRelease && /(?:white_check_mark|当前维护|\bsupported\b)/i.test(rowCell);
       verify(
         'error',
         'SECURITY_VERSION_STALE',
         'SECURITY.md',
         null,
-        `SECURITY.md 受支持版本表缺少当前维护系列 ${minorSeries}`,
+        `SECURITY.md 受支持版本表缺少当前维护系列 ${minorSeries}（不得仍标 Pre-release/upcoming）`,
         hasCurrentSeries,
       );
+    }
+  }
+
+  const bugReportTemplatePath = join(root, '.github', 'ISSUE_TEMPLATE', 'bug_report.yml');
+  if (existsSync(bugReportTemplatePath) && latestSupportedBundle) {
+    const templateText = await readText(bugReportTemplatePath);
+    if (templateText !== null) {
+      const uppers = [];
+      for (const m of templateText.matchAll(/Stable\s*\(\s*\d+\.\d+\.\d+\s*(?:–|—|~|～|-)\s*(\d+\.\d+\.\d+)\s*\)/g)) {
+        uppers.push({ upper: m[1], line: templateText.slice(0, m.index).split('\n').length });
+      }
+      if (uppers.length > 0) {
+        const compareVer = (a, b) => {
+          const pa = a.split('.').map(Number);
+          const pb = b.split('.').map(Number);
+          for (let i = 0; i < 3; i++) {
+            if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
+          }
+          return 0;
+        };
+        uppers.sort((a, b) => compareVer(a.upper, b.upper));
+        const maxEntry = uppers[uppers.length - 1];
+        verify(
+          'error',
+          'DOC_SUPPORTED_BUNDLE_STALE',
+          '.github/ISSUE_TEMPLATE/bug_report.yml',
+          maxEntry.line,
+          `Issue 模板最新 Antigravity 版本上限 ${maxEntry.upper} ≠ SUPPORTED_BUNDLES 最新版本 ${latestSupportedBundle}`,
+          maxEntry.upper === latestSupportedBundle,
+        );
+      }
     }
   }
 

@@ -2649,7 +2649,9 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
     let range: String
     let accountId: String
     let environmentId: String
-    let scopeLabel: String?
+    private(set) var scopeLabel: String?
+    private var scopePillView: InsightDynamicPillView?
+    private var scopePillLabel: NSTextField?
     var snapshotId: String?
     var onSnapshotExpired: (() -> Void)?
     var onRequireSnapshotRefresh: (() -> Void)?
@@ -2680,6 +2682,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
     private var restingHero = (primary: "—", pill: "", tint: Design.blue)
     private var subModeIndex = 0
     private var exporting = false
+    private var isDismissed = false
     private var awaitingSnapshotRefresh = false
     private weak var hostWindow: NSWindow?
 
@@ -2870,24 +2873,25 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         infoButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         var titleItems: [NSView] = [titleLbl, infoButton]
-        if let scopeLabel, !scopeLabel.isEmpty {
-            let scopePill = InsightDynamicPillView()
-            scopePill.tintColor = Design.secondary
-            scopePill.fillAlpha = 0.11
-            scopePill.cornerRadiusValue = 8.5
-            let sLbl = text(scopeLabel, size: 10.5, weight: .medium, color: Design.secondary)
-            sLbl.lineBreakMode = .byTruncatingTail
-            sLbl.translatesAutoresizingMaskIntoConstraints = false
-            scopePill.addSubview(sLbl)
-            NSLayoutConstraint.activate([
-                sLbl.leadingAnchor.constraint(equalTo: scopePill.leadingAnchor, constant: 7),
-                sLbl.trailingAnchor.constraint(equalTo: scopePill.trailingAnchor, constant: -7),
-                sLbl.topAnchor.constraint(equalTo: scopePill.topAnchor, constant: 2),
-                sLbl.bottomAnchor.constraint(equalTo: scopePill.bottomAnchor, constant: -2),
-                scopePill.widthAnchor.constraint(lessThanOrEqualToConstant: 210)
-            ])
-            titleItems.append(scopePill)
-        }
+        let scopePill = InsightDynamicPillView()
+        scopePill.tintColor = Design.secondary
+        scopePill.fillAlpha = 0.11
+        scopePill.cornerRadiusValue = 8.5
+        let sLbl = text(scopeLabel ?? "", size: 10.5, weight: .medium, color: Design.secondary)
+        sLbl.lineBreakMode = .byTruncatingTail
+        sLbl.translatesAutoresizingMaskIntoConstraints = false
+        scopePill.addSubview(sLbl)
+        NSLayoutConstraint.activate([
+            sLbl.leadingAnchor.constraint(equalTo: scopePill.leadingAnchor, constant: 7),
+            sLbl.trailingAnchor.constraint(equalTo: scopePill.trailingAnchor, constant: -7),
+            sLbl.topAnchor.constraint(equalTo: scopePill.topAnchor, constant: 2),
+            sLbl.bottomAnchor.constraint(equalTo: scopePill.bottomAnchor, constant: -2),
+            scopePill.widthAnchor.constraint(lessThanOrEqualToConstant: 210)
+        ])
+        scopePill.isHidden = (scopeLabel ?? "").isEmpty
+        self.scopePillView = scopePill
+        self.scopePillLabel = sLbl
+        titleItems.append(scopePill)
         let titleRow = horizontal(titleItems, spacing: 6)
         titleRow.alignment = .centerY
 
@@ -3325,7 +3329,15 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         return "\(Int(round(count)))"
     }
 
+    func updateScopeLabel(_ label: String?) {
+        scopeLabel = label
+        let clean = label ?? ""
+        scopePillLabel?.stringValue = clean
+        scopePillView?.isHidden = clean.isEmpty
+    }
+
     func present(on window: NSWindow) {
+        isDismissed = false
         hostWindow = window
         // Adapt dynamically to host window (guarantees zero clipping even at 880×580 minimum window)
         let targetW = min(760, max(640, window.frame.width - 60))
@@ -3334,12 +3346,14 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
 
         PosterExportRenderer.warmUp()
         app.presentRetainedSheet(controller: self, sheet: sheet, in: window) { [weak self] _ in
+            self?.isDismissed = true
             self?.infoPopover?.performClose(nil)
             self?.onDismiss?()
         }
     }
 
     @objc func dismissSheet() {
+        isDismissed = true
         infoPopover?.performClose(nil)
         if let hostWindow {
             hostWindow.endSheet(sheet)
@@ -4520,7 +4534,8 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                             PosterExportRenderer.renderSvgToPngData(svg: svg, width: w, height: h, scale: 2.0, completion: cb)
                         }
                     }
-                    renderBlock { renderResult in
+                    renderBlock { [weak self] renderResult in
+                        guard let self, !self.isDismissed, self.sheet.isVisible else { return }
                         switch renderResult {
                         case .failure(let err):
                             self.finishExport(error: err.localizedDescription)
@@ -4538,7 +4553,8 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
                                 suggestedFilename: fileName,
                                 contentType: asPdf ? .pdf : .png,
                                 stateDir: self.app.state
-                            ) { saveResult in
+                            ) { [weak self] saveResult in
+                                guard let self, !self.isDismissed else { return }
                                 switch saveResult {
                                 case .failure(let err):
                                     self.finishExport(error: err.localizedDescription)
