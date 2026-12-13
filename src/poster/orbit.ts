@@ -1,0 +1,784 @@
+import { groupDailyActivityToWeeks, renderAdaptiveHeatmap } from './primitives.js';
+import { ANNUAL_SLIDE_ORDER, type AnnualReport, type AnnualSlideId } from '../annual-report.js';
+import { ARCHETYPE_THEMES } from './tokens.js';
+import {
+  escapeXml,
+  fitAndTruncate,
+  formatCompactTokens as compactTokens,
+  formatShortDateLabel,
+  formatShortMonthLabel,
+  formatUsd,
+  sanitizePosterPublicModelLabel as modelLabel,
+} from './text-layout.js';
+import { GRAVITY_ARCH_INNER_PATH, GRAVITY_ARCH_OUTER_PATH, type AnnualSlideRenderContext } from './types.js';
+
+const repeatSvg = (n: number, f: (index: number) => string) =>
+  Array.from({ length: n }, (_, i) => f(i)).join('');
+const { sin, cos, PI, sqrt } = Math,
+  tau = 2 * PI,
+  fix = (x: number) => +x.toFixed(2);
+// The fixed 1080 × 1440 canvas is shared by preview, PNG and vector PDF.
+const logo = [GRAVITY_ARCH_OUTER_PATH, GRAVITY_ARCH_INNER_PATH];
+
+export const ORBIT_LONG_HEIGHT = 2720;
+
+export function renderOrbit(
+  annual: AnnualReport,
+  chapter: AnnualSlideId | 'chronicle',
+  ctx: Pick<AnnualSlideRenderContext, 'isEn' | 'atm' | 'uid' | 'hideCost'>,
+  nickname: string,
+  hideProgress: boolean,
+) {
+  const long = chapter === 'chronicle';
+  const height = long ? ORBIT_LONG_HEIGHT : 1440;
+  const en = ctx.isEn,
+    light = !ctx.atm.isDark;
+  const localize = (zh: string, english: string) => (en ? english : zh);
+  const period = annual.year
+    ? String(annual.year)
+    : annual.is_rolling_365
+      ? '365D'
+      : localize('全历史', 'ALL TIME');
+  const days = annual.coverage.active_days,
+    totals = annual.totals;
+  const arch = annual.profile.archetype_id;
+  let seed = 137 + days,
+    rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const palette: Record<AnnualSlideId, [string, string, string, string, string, string]> = {
+    cover: ['#060824', '#eff1ff', '#5361ff', '#88efff', '#ea99ff', '#293fc5'],
+    model_journey: ['#190915', '#fff1e4', '#fb4437', '#ffcb66', '#fe77aa', '#a92913'],
+    compute_alchemy: ['#001a21', '#e4faf4', '#008694', '#89ffd5', '#47dfff', '#00625f'],
+    rhythm_and_depth: ['#080e23', '#fff5df', '#495edf', '#ffcb67', '#ff712d', '#964010'],
+    memorable_moments: ['#1c091f', '#fff0ef', '#bc236a', '#ffb1a3', '#ff665e', '#a31a50'],
+    dev_profile: ['#110c28', '#f4efff', '#7745ff', '#99efff', '#fda6fc', '#5b2ba6'],
+  };
+  let [background, paper, primary, highlight, secondary, ink] = palette[long ? 'cover' : chapter];
+  if (chapter === 'dev_profile' && arch !== 'deep_reasoner') {
+    const spec = ARCHETYPE_THEMES[arch] ?? ARCHETYPE_THEMES.calibrating!;
+    primary = spec.dark.g1;
+    highlight = spec.dark.accent;
+    secondary = spec.dark.alt;
+    ink = spec.light.accent;
+    background = spec.dark.bg[0];
+  }
+  const foreground = light ? '#11142a' : '#fffaff',
+    accent = light ? ink : highlight,
+    base = light ? paper : background;
+  let defs = '',
+    artwork = '',
+    id = 0;
+  function grad(colors: [string, number?][], rad = false, angle = 0) {
+    let name = ctx.uid + '-orbit-' + id++,
+      tag = rad ? 'radialGradient' : 'linearGradient';
+    defs +=
+      `<${tag} id="${name}" ${rad ? '' : `gradientTransform="rotate(${angle} .5 .5)"`}>` +
+      colors
+        .map(
+          (x, i) =>
+            `<stop offset="${i / (colors.length - 1)}" stop-color="${x[0]}" stop-opacity="${x[1] ?? 1}"/>`,
+        )
+        .join('') +
+      `</${tag}>`;
+    return 'url(#' + name + ')';
+  }
+  const linear = (...args: string[]) => grad(args.map((x) => [x])),
+    haloFill = (col: string, op = 1) =>
+      grad(
+        [
+          [col, op],
+          [col, op * 0.38],
+          [col, 0],
+        ],
+        true,
+      );
+  const ellipse = (
+    x: number,
+    y: number,
+    rx: number,
+    ry: number,
+    f: string,
+    op = 1,
+    stroke = 'none',
+    w = 1,
+    rot = 0,
+  ) =>
+    `<ellipse cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" fill="${f}" opacity="${op}" stroke="${stroke}" stroke-width="${w}" transform="rotate(${rot} ${x} ${y})"/>`;
+  const dot = (x: number, y: number, r: number, f: string, op = 1) =>
+    `<circle cx="${x}" cy="${y}" r="${r}" fill="${f}" opacity="${fix(op)}"/>`;
+  const path = (p: string, col: string, w = 1, op = 1, fill = 'none') =>
+    `<path d="${p}" stroke="${col}" stroke-width="${w}" opacity="${op}" fill="${fill}" stroke-linecap="round" stroke-linejoin="round"/>`;
+  const text = (
+    x: number,
+    y: number,
+    str: string,
+    size: number,
+    wt = 600,
+    col = foreground,
+    anchor = 'middle',
+    ls = 0,
+    maxWidth = 920,
+  ) => {
+    const fit = fitAndTruncate(str, maxWidth, size, Math.min(size, 32), wt);
+    return `<text x="${x}" y="${y}" fill="${col}" font-size="${fit.fs}" font-weight="${wt}" text-anchor="${anchor}" letter-spacing="${ls}">${escapeXml(fit.text)}</text>`;
+  };
+  const star = (x: number, y: number, r: number) =>
+    `<g transform="translate(${x} ${y}) scale(${r})"><path d="M0 -1 Q.04 -.05 .74 0 Q.04 .05 0 1 Q-.04 .05 -.74 0 Q-.04 -.05 0 -1" fill="${foreground}"/></g>`;
+  const polar = (r: number, t: number, y = 720): [number, number] => [
+    fix(540 + r * sin(t)),
+    fix(y - r * cos(t)),
+  ];
+
+  const heading = (title: string, size = 88) => text(76, 230, title, size, 700, foreground, 'start', -3);
+  const footer = (a1: string, a2: string, detailSize = 40) =>
+    text(540, 1244, a1, 51, 650, foreground, 'middle', -1) + text(540, 1320, a2, detailSize, 500, accent);
+  artwork +=
+    `<rect width="1080" height="${height}" fill="${base}"/>` +
+    dot(530, 698, 802, haloFill(primary, light ? 0.17 : 0.38));
+  artwork += repeatSvg(long ? 405 : 225, () =>
+    dot(
+      fix(rand() * 1080),
+      fix(117 + rand() * (height - 400)),
+      fix(rand() * 1.8 + 0.3),
+      foreground,
+      fix(rand() * (light ? 0.28 : 0.67)),
+    ),
+  );
+  const glow = linear(primary, secondary, highlight, '#fff', highlight, primary),
+    ice = linear(primary, highlight, '#fff', secondary, primary);
+  function planet() {
+    const tilt = -17 + (days % 10) * 0.5;
+    let artwork = '';
+    artwork += dot(540, 720, 528, haloFill(primary, 0.93)) + dot(418, 536, 343, haloFill(secondary, 0.62));
+    artwork += repeatSvg(16, (i) =>
+      ellipse(540, 720, 409 + i * 30, 161 + i * 10, 'none', 0.27, light ? ink : highlight, 1, tilt),
+    );
+    artwork += ellipse(540, 720, 880, 183, 'none', 0.9, ice, 7, tilt);
+    const orb = grad([[highlight], [primary], [background], [background]], true);
+    artwork += dot(540, 720, 321, ice) + dot(540, 720, 316, orb);
+    // A displaced light source and curved latitude bands give the sphere depth.
+    const core = ctx.uid + '-core';
+    defs += `<radialGradient id="${core}" cx=".29" cy=".12" r=".89">
+       <stop stop-color="#d6f9ff"/><stop offset=".13" stop-color="#80ceff"/>
+       <stop offset=".38" stop-color="#5451ed"/><stop offset=".7" stop-color="#181051"/>
+       <stop offset=".93" stop-color="#050721"/><stop offset="1" stop-color="#5536a0"/>
+    </radialGradient>`;
+    artwork += dot(540, 720, 315, 'url(#' + core + ')');
+    artwork += `<g transform="translate(540 720) rotate(${tilt})">`;
+    artwork +=
+      repeatSvg(94, (i) => {
+        const latitude = ((i + 1) * PI) / 95;
+        const width = fix(313 * sin(latitude)),
+          y = fix(-313 * cos(latitude));
+        const bend = fix(width * width * 0.00089);
+        return path(
+          `M-${width} ${y} Q0 ${y + bend} ${width} ${y}`,
+          i % 7 === 0 ? secondary : highlight,
+          1 + 1.5 * sin(i * 0.27) ** 4,
+          0.05 + 0.13 * cos(i * 0.18) ** 6,
+        );
+      }) + '</g>';
+    artwork += repeatSvg(13, (i) => ellipse(540, 720, 316 - i, 316 - i, 'none', 0.42 * (1 - i / 13), ice, 1.5));
+    artwork += dot(386, 447, 127, haloFill('#e7faff', 0.64)) + star(386, 447, 46);
+    artwork += `<g transform="translate(540 720) rotate(${tilt})">`;
+    artwork +=
+      ellipse(0, 138, 800, 125, haloFill(secondary, 0.66)) +
+      ellipse(0, 152, 690, 67, haloFill(highlight, 0.84));
+    artwork += repeatSvg(92, (i) => {
+      let r = 396 + i * 3.8,
+        h = 90 + i * 1.25 + rand() * 10;
+      return path(`M-${r} 0 A${r} ${h} 0 0 0 ${r} 0`, glow, rand() * 3 + 0.6, rand() * 0.76 + 0.19);
+    });
+    artwork += repeatSvg(780, (i) => {
+      let t = rand() * PI,
+        r = 382 + rand() * 470;
+      return dot(
+        fix(r * cos(t)),
+        fix((r * 0.25 + rand() * 38) * sin(t)),
+        fix(rand() * 2.4),
+        i % 2 ? highlight : '#fff',
+        rand(),
+      );
+    });
+    artwork += '</g>';
+    // Map each calendar month to its clock position, folding multiple years into one orbit.
+    const monthTotals = Array<number>(12).fill(0);
+    for (const row of annual.monthly_top_models) {
+      const i = Number(row.month.slice(-2)) - 1;
+      if (i >= 0 && i < 12) monthTotals[i] = monthTotals[i]! + row.month_tokens;
+    }
+    const brightest = Math.max(1, ...monthTotals),
+      halo = haloFill(highlight);
+    artwork += repeatSvg(12, (i) => {
+      if (!monthTotals[i]) return '';
+      const t = ((i + 0.5) * tau) / 12,
+        r = 4 + 15 * sqrt(monthTotals[i]! / brightest),
+        [x, y] = polar(365, t);
+      return dot(x, y, r * 3, halo) + dot(x, y, r, foreground);
+    });
+    artwork += star(861, 907, 23);
+    return artwork;
+  }
+  function seal() {
+    let artwork = '';
+    const y = 630;
+    artwork += dot(540, y, 467, haloFill(primary, 0.73));
+    artwork += repeatSvg(3, (i) => ellipse(540, y, 346 + 16 * i, 346 + 16 * i, 'none', 0.48, accent, 1.4));
+    artwork += repeatSvg(144, (i) =>
+      path(
+        'M' + polar(359, (i * tau) / 144, y) + 'L' + polar(i % 6 ? 366 : 379, (i * tau) / 144, y),
+        accent,
+        i % 6 ? 1 : 3,
+        0.8,
+      ),
+    );
+    artwork += repeatSvg(4, (i) => star(...polar(362, (i * PI) / 2, y), 23));
+    artwork += dot(540, y, 320, haloFill(secondary, 0.2));
+    artwork += ellipse(540, y, 306, 306, 'none', 0.42, ice, 1.6);
+    artwork += repeatSvg(36, (i) =>
+      dot(...polar(324, (tau * i) / 36, y), i % 3 === 0 ? 3.5 : 1.6, accent, 0.78),
+    );
+    if (arch === 'deep_reasoner') {
+      for (let j = 4; j >= 0; j--) {
+        let cy = y - 104 + j * 48;
+        const pts = [
+          [540, cy - 134],
+          [802, cy],
+          [540, cy + 134],
+          [278, cy],
+        ];
+        let side = `M278 ${cy}l262 134 262 -134v30l-262 134 -262 -134Z`;
+        artwork += path(side, '#fff', 1.7, 1, linear(primary, secondary, '#fff', primary, highlight));
+        artwork += path(
+          'M' + pts.join('L') + 'Z',
+          ice,
+          4,
+          1,
+          grad([[primary], [background], [primary]], false, 42),
+        );
+        artwork += repeatSvg(14, (i) => {
+          let w = 249 - 16 * i;
+          return path(
+            `M540 ${cy - w * 0.51}l${w} ${w * 0.51} -${w} ${w * 0.51} -${w} -${w * 0.51}Z`,
+            ice,
+            1.8,
+            0.81,
+          );
+        });
+        if (!j) artwork += star(540, cy, 45);
+      }
+    } else if (arch === 'loyal_craftsman') {
+      const vertices = Array.from({ length: 8 }, (_, i) => polar(254, (i * PI) / 4, y));
+      artwork += repeatSvg(8, (i) =>
+        path(
+          'M540 ' + y + 'L' + vertices[i] + 'L' + vertices[(i + 1) % 8] + 'Z',
+          '#fff',
+          2,
+          1,
+          i % 2 ? ice : glow,
+        ),
+      );
+      artwork += repeatSvg(8, (i) =>
+        path(
+          'M' + vertices[i] + 'L' + polar(139, ((i + 0.5) * PI) / 4, y) + 'L' + vertices[(i + 1) % 8],
+          foreground,
+          2,
+          0.8,
+        ),
+      );
+      artwork += path(
+        'M' + repeatSvg(8, (i) => (i ? 'L' : '') + polar(139, ((i + 0.5) * PI) / 4, y)) + 'Z',
+        ice,
+        4,
+        0.9,
+        background,
+      );
+      artwork += star(540, y, 85);
+    } else if (arch === 'night_builder') {
+      artwork += path('M613 409 A232 232 0 1 0 761 703 A204 204 0 0 1 613 409 Z', ice, 3, 1, ice);
+      artwork += repeatSvg(10, (i) =>
+        path(
+          `M${593 - i * 9} ${420 + i * 3} Q${334 + i * 7} ${734 - i * 9} ${748 - i * 7} ${716 + i * 8}`,
+          background,
+          1.4,
+          0.5,
+        ),
+      );
+      artwork += star(636, y - 60, 88) + star(717, y - 132, 24);
+    } else if (arch === 'multi_host_engineer') {
+      artwork +=
+        repeatSvg(3, (i) => ellipse(540, y, 266, 102, 'none', 1, ice, 11, i * 60)) + dot(540, y, 42, ice);
+      artwork += repeatSvg(3, (i) => dot(...polar(266, PI / 2 + (tau * i) / 3, y), 19, ice));
+    } else if (arch === 'high_velocity_shipper') {
+      artwork += repeatSvg(3, (i) => {
+        const top = y + 38 - i * 126;
+        return (
+          path(`M345 ${top + 101}L540 ${top - 42}l195 143v80L540 ${top + 44}l-195 137Z`, ice, 3, 1, ice) +
+          path(`M345 ${top + 101}L540 ${top - 42}v86l-195 137Z`, primary, 1, 0.42, background) +
+          path(`M345 ${top + 102}L540 ${top - 42}l195 144`, '#fff', 3, 0.84)
+        );
+      });
+    } else if (arch === 'marathon_debugger') {
+      artwork += repeatSvg(32, (i) => ellipse(540, y, 244, 106, 'none', 0.85, ice, 4, i * 2.5 - 40));
+    } else if (arch === 'polyglot_orchestrator') {
+      artwork += repeatSvg(6, (i) =>
+        ellipse(...polar(116, (tau * i) / 6, y), 82, 157, 'none', 1, ice, 9, i * 60),
+      );
+      artwork += repeatSvg(6, (i) => dot(...polar(271, (tau * i) / 6, y), 14, ice)) + star(540, y, 51);
+    } else if (arch === 'cache_architect') {
+      artwork += repeatSvg(34, (i) => ellipse(540, y, 254 - i * 3, 204 - i * 4, 'none', 0.9, ice, 4, i * 5));
+    } else if (arch === 'steady_craftsman') {
+      // Growth rings share a center but change shape gradually from the core to the rim.
+      artwork += repeatSvg(25, (layer) => {
+        const ring = repeatSvg(112, (point) => {
+          const angle = (tau * point) / 112;
+          const radius =
+            (39 + 8.6 * layer) * (1 + 0.055 * sin(5 * angle + layer / 9) + 0.038 * cos(3 * angle - layer / 12));
+          return (point ? 'L' : 'M') + polar(radius, angle, y);
+        });
+        return path(ring + 'Z', ice, layer % 5 === 4 ? 5 : 2.5);
+      });
+      artwork += star(540, y, 26);
+    } else {
+      artwork += star(540, y, 186);
+    }
+    return artwork;
+  }
+  // The top contour encodes actual monthly tokens. Interior strokes only provide texture.
+  function monthlyContours(
+    curveY: number[],
+    start: number,
+    dx: number,
+    bottom: number,
+    wave: string,
+    layers: number,
+  ) {
+    if (curveY.length < 2) return '';
+    return repeatSvg(layers, (i) => {
+      const fraction = i / layers;
+      const y = (j: number) =>
+        fix(curveY[j]! + fraction * (bottom - curveY[j]!) * (0.86 + 0.11 * sin(j * 0.9 + fraction * 4)));
+      let d = 'M' + start + ' ' + y(0);
+      for (let j = 1; j < curveY.length; j++) {
+        const x = fix(start + (j - 0.5) * dx);
+        d += `C${x} ${y(j - 1)} ${x} ${y(j)} ${fix(start + j * dx)} ${y(j)}`;
+      }
+      return path(d, wave, i === 0 ? 5 : 1.8, 1 - fraction * 0.9);
+    });
+  }
+  function leader() {
+    const data = annual.slides.find((row) => row.id === 'model_journey')?.data;
+    const top = Array.isArray(data?.top_models) ? data.top_models[0] : null;
+    const share = Number.isFinite(top?.share_pct) ? Math.max(0, Math.min(100, top.share_pct)) + '%' : '—';
+    return { top, share };
+  }
+  function rhythm() {
+    const hours = annual.slides.find((row) => row.id === 'rhythm_and_depth')?.data.hourly_requests;
+    const h = Array.from({ length: 24 }, (_, i) => (Array.isArray(hours) ? Number(hours[i]) || 0 : 0));
+    const maximum = Math.max(...h),
+      peak = h.indexOf(maximum),
+      hh = (i: number) => String(i).padStart(2, '0');
+    return { h, maximum, peak, hh };
+  }
+  function cacheCost() {
+    const value = totals.total_cache_saved_usd;
+    const cost = ctx.hideCost
+      ? ''
+      : totals.pricing_coverage === 'full' || totals.pricing_coverage === 'partial'
+        ? localize('按 API 价格估算', 'API estimate') +
+          (totals.pricing_coverage === 'partial' ? localize('（部分计价）', ' (partial)') : '') +
+          (value < 0 ? localize('，额外成本 ', ' · premium ') : localize('，节省 ', ' · saved ')) +
+          formatUsd(Math.abs(value))
+        : localize('未计价', 'Unpriced');
+    return cost;
+  }
+  if (long) {
+    const section = (y: number, label: string) => text(80, y, label, 39, 550, accent, 'start');
+    const line = (y: number) => path('M80 ' + y + 'H1000', foreground, 1, 0.23);
+    const gold = light ? '#9b4216' : '#ffbf7a';
+    const mint = light ? '#006653' : '#83efc9';
+    const { top, share } = leader();
+    const model = modelLabel(top?.display_name || annual.model_bond.top_model_display_name, '—');
+    artwork += text(540, 265, period, 154, 720, foreground, 'middle', -5);
+    artwork += '<g transform="translate(210.6 72) scale(.61)">' + planet() + '</g>';
+    artwork += text(
+      540,
+      835,
+      compactTokens(totals.total_tokens) + ' Tokens',
+      100,
+      700,
+      foreground,
+      'middle',
+      -3,
+    );
+    artwork += text(
+      540,
+      912,
+      localize(
+        '活跃 ' + days + ' 天   ·   ' + totals.total_sessions + ' 场会话',
+        days + ' active days   ·   ' + totals.total_sessions + ' sessions',
+      ),
+      42,
+      550,
+      accent,
+    );
+    artwork +=
+      line(974) +
+      section(1042, localize('主力模型', 'Leading model')) +
+      text(1000, 1042, localize('Token 占比', 'Token share'), 39, 550, accent, 'end');
+    artwork +=
+      text(80, 1136, model, 71, 680, foreground, 'start', -2, 612) +
+      text(1000, 1136, share, 82, 700, gold, 'end', -3, 274);
+    const months = annual.monthly_top_models;
+    const max = Math.max(1, ...months.map((row) => row.month_tokens));
+    const monthlyX = (i: number) => (months.length === 1 ? 540 : 110 + (i * 860) / (months.length - 1));
+    const interval = Math.max(1, Math.ceil(months.length / (annual.year ? 12 : 6)));
+    const contour = months.map((month) => 1306 - (116 * month.month_tokens) / max);
+    const wave = light ? linear(ink, gold, ink) : linear(secondary, gold, highlight);
+    artwork += monthlyContours(contour, 110, 860 / Math.max(1, months.length - 1), 1350, wave, 32);
+    artwork += repeatSvg(months.length, (i) => {
+      const month = months[i]!,
+        x = monthlyX(i);
+      const label = annual.year ? month.month.slice(-2) : month.month.slice(2).replace('-', '.');
+      return (
+        dot(x, contour[i]!, month.month_tokens === max ? 10 : 5, foreground) +
+        (i % interval === 0 ? text(x, 1385, label, 36, 550) : '')
+      );
+    });
+    const peakMonth = months.find((row) => row.month_tokens === max);
+    if (peakMonth)
+      artwork += text(
+        540,
+        1456,
+        localize('月用量峰值', 'Peak monthly usage') +
+          '   ·   ' +
+          peakMonth.month +
+          '   ·   ' +
+          compactTokens(max) +
+          ' Tokens',
+        38,
+        550,
+        gold,
+      );
+    const { h, maximum, peak, hh } = rhythm();
+    const pct = Math.max(0, Math.min(100, totals.overall_cache_hit_pct));
+    artwork += dot(302, 1698, 356, haloFill(primary, 0.26)) + dot(778, 1698, 354, haloFill(mint, 0.12));
+    const radial = (cx: number, r: number, t: number) => [fix(cx + r * sin(t)), fix(1698 - r * cos(t))];
+    artwork += repeatSvg(120, (i) => {
+      const t = (tau * i) / 120,
+        v = h[Math.floor(((i + 2) % 120) / 5)]! / Math.max(1, maximum);
+      return (
+        path(
+          'M' + radial(302, 132, t) + 'L' + radial(302, 141 + 51 * v, t),
+          gold,
+          4,
+          v ? 0.6 + 0.4 * v : 0.27,
+        ) +
+        path(
+          'M' + radial(778, 132, t) + 'L' + radial(778, 163 + 12 * sin(4 * t), t + 0.07),
+          mint,
+          4,
+          i < Math.round(pct * 1.2) ? 1 : 0.17,
+        )
+      );
+    });
+    artwork +=
+      text(302, 1716, maximum ? hh(peak) + ':00' : '—', 65, 700, foreground, 'middle', -2) +
+      text(778, 1716, pct + '%', 65, 700, foreground, 'middle', -2);
+    artwork +=
+      text(302, 1935, localize('最活跃时段', 'Peak hour'), 38, 600, gold) +
+      text(778, 1935, localize('缓存命中率', 'Cache hit rate'), 38, 600, mint);
+    const cost = cacheCost();
+    artwork += text(
+      540,
+      2001,
+      cost || localize('累计缓存命中 ', 'Cached tokens · ') + compactTokens(totals.total_cached_tokens),
+      39,
+      500,
+    );
+    const cells = annual.daily_activity;
+    // The shared heatmap displays at most 53 weeks, even on multi-year reports.
+    const visible = groupDailyActivityToWeeks(cells)
+      .flat()
+      .filter((cell) => cell !== null);
+    const first = visible[0]?.date,
+      last = visible.at(-1)?.date;
+    const recent = first && last && cells.some((cell) => cell.date < first);
+    const map = renderAdaptiveHeatmap(cells, 82, 2153, 916, ctx.atm, en, accent, 'mobile');
+    artwork +=
+      line(2053) +
+      section(
+        2121,
+        recent ? first.slice(0, 7) + ' — ' + last.slice(0, 7) : localize('编码足迹', 'Daily activity'),
+      );
+    const streak = annual.longest_streak_range?.days ?? 0;
+    if (streak > 1)
+      artwork += text(
+        1000,
+        2121,
+        localize('最长连续 ' + streak + ' 天', streak + '-day streak'),
+        37,
+        550,
+        foreground,
+        'end',
+        0,
+        410,
+      );
+    artwork += map.svg;
+    const spec = ARCHETYPE_THEMES[arch] ?? ARCHETYPE_THEMES.calibrating!;
+    artwork += '<g transform="translate(32 2240) scale(.43)">' + seal() + '</g>';
+    artwork +=
+      text(473, 2482, localize('开发者护照', 'Developer passport'), 39, 550, accent, 'start') +
+      text(
+        473,
+        2572,
+        localize(spec.fallbackTitleZh, spec.fallbackTitleEn),
+        70,
+        700,
+        foreground,
+        'start',
+        -1,
+        518,
+      );
+  } else if (chapter === 'cover') {
+    artwork += text(540, 318, period, annual.year ? 225 : 165, 750, foreground, 'middle', -7);
+    artwork += planet();
+    artwork +=
+      text(540, 1208, compactTokens(totals.total_tokens) + ' Tokens', 93, 700, foreground, 'middle', -2) +
+      text(
+        540,
+        1311,
+        localize(
+          (annual.coverage.is_partial_coverage ? '记录期活跃 ' : '活跃 ') +
+            days +
+            ' 天     ·     ' +
+            totals.total_sessions +
+            ' 场会话',
+          days + ' active days    /    ' + totals.total_sessions + ' sessions',
+        ),
+        42,
+        500,
+        accent,
+      );
+  } else if (chapter === 'model_journey') {
+    const { top, share } = leader();
+    artwork +=
+      heading(modelLabel(top?.display_name || annual.model_bond.top_model_display_name, '—'), 91) +
+      text(78, 406, share, 141, 700, accent, 'start', -4) +
+      text(72, 475, localize('占总 Token 用量', 'of total tokens'), 37, 500, foreground, 'start');
+    const months = annual.monthly_top_models,
+      maximum = Math.max(1, ...months.map((z) => z.month_tokens)),
+      dx = (annual.year ? 892 : 864) / Math.max(1, months.length - 1),
+      start = months.length === 1 ? 540 : annual.year ? 94 : 108;
+    const change = annual.model_bond.transition_moment;
+    const index = months.findIndex((row) => row.month === change?.month);
+    const curveY = months.map((z) => 1000 - 409 * (z.month_tokens / maximum));
+    const wave = light ? linear(ink, primary, ink) : glow;
+    if (index >= 0) {
+      const marker = start + index * dx;
+      artwork += path(`M${marker} ${curveY[index]! + 20} V1113`, accent, 2, 0.76);
+    }
+    artwork += ellipse(570, 874, 790, 315, haloFill(primary, 0.54));
+    artwork += monthlyContours(curveY, start, dx, 1110, wave, 74);
+    const peakIndex = months.findIndex((row) => row.month_tokens === maximum);
+    const interval = Math.max(1, Math.ceil(months.length / (annual.year ? 12 : 6)));
+    artwork += repeatSvg(months.length, (j) => {
+      const row = months[j]!,
+        x = start + j * dx,
+        y = curveY[j]!,
+        top = j === peakIndex;
+      const label = annual.year ? row.month.slice(-2) : row.month.slice(2).replace('-', '.');
+      return (
+        dot(x, y, top ? 13 : 6, foreground) +
+        (j % interval === 0 ? text(x, 1152, label, 26) : '') +
+        (top
+          ? text(
+              x,
+              y - 42,
+              compactTokens(maximum),
+              40,
+              700,
+              foreground,
+              x > 840 ? 'end' : x < 240 ? 'start' : 'middle',
+            )
+          : '')
+      );
+    });
+    if (months.length === 1)
+      artwork += ellipse(540, 800, 161, 270, haloFill(highlight, 0.45)) + path('M540 615V1080', accent, 4);
+    if (change && index >= 0) {
+      const x = start + index * dx;
+      artwork += dot(x, curveY[index]!, 19, accent, 0.65) + dot(x, curveY[index]!, 8, foreground);
+      const label = annual.year ? formatShortMonthLabel(change.month, en) : change.month;
+      artwork +=
+        text(540, 1250, localize(label + ' 主力模型切换', 'Model change · ' + label), 36, 500, accent) +
+        text(540, 1320, modelLabel(change.from_display_name) + ' → ' + modelLabel(change.to_display_name), 45);
+    } else {
+      artwork += footer(
+        localize('月度 Token 用量', 'Monthly tokens'),
+        months[peakIndex]
+          ? localize('峰值月份 ', 'Peak month · ') + months[peakIndex]!.month
+          : localize('暂无月度数据', 'No monthly data'),
+        35,
+      );
+    }
+  } else if (chapter === 'compute_alchemy') {
+    artwork += text(70, 222, localize('上下文复用', 'Context reuse'), 82, 700, foreground, 'start', -2);
+    artwork += dot(540, 728, 510, haloFill(primary, 0.64));
+    const pct = Math.max(0, Math.min(100, totals.overall_cache_hit_pct)),
+      thread = light ? linear(ink, primary, ink) : ice;
+    artwork += repeatSvg(240, (i) => {
+      let t = (i * tau) / 240,
+        [x, y] = polar(335, t, 722),
+        active = i < Math.round((240 * pct) / 100);
+      return ellipse(
+        x,
+        y,
+        62 + 42 * sin(t * 3),
+        117 + 22 * cos(5 * t),
+        'none',
+        active ? 0.75 : 0.12,
+        active ? thread : foreground,
+        active ? 2.4 : 1.5,
+        i * 1.5 + 25 + 30 * sin(t * 3),
+      );
+    });
+    artwork +=
+      text(540, 759, pct + '%', 124, 750, foreground, 'middle', -4) +
+      text(540, 836, localize('缓存命中率', 'Cache hit rate'), 40, 550, accent);
+    const cost = cacheCost();
+    artwork += footer(
+      compactTokens(totals.total_cached_tokens) + ' Tokens',
+      localize('缓存命中量', 'Cached tokens') + (cost ? ' · ' + cost : ''),
+    );
+  } else if (chapter === 'rhythm_and_depth') {
+    const { h, maximum, peak, hh } = rhythm();
+    const y = 712;
+    artwork += text(540, 173, localize('一天里的编码节律', 'Your coding rhythm'), 57, 650);
+    artwork += dot(540, y, 442, haloFill(primary, 0.43));
+
+    for (const r of [229, 252, 326, 400, 425]) artwork += ellipse(540, y, r, r, 'none', 0.35, foreground, 1);
+    artwork += repeatSvg(144, (i) => {
+      let t = (i * tau) / 144;
+      return path(
+        'M' + polar(407, t, y) + 'L' + polar(i % 6 ? 414 : 423, t, y),
+        foreground,
+        i % 6 ? 1.4 : 3,
+        0.7,
+      );
+    });
+    artwork += repeatSvg(24, (i) => {
+      let t = (i * tau) / 24,
+        v = h[i]! / Math.max(1, maximum);
+      let lines = repeatSvg(9, (j) => {
+        let u = t + (j - 4) * 0.023;
+        return path(
+          'M' + polar(254, u, y) + 'L' + polar(258 + 139 * v, u, y),
+          v ? (light ? ink : i === peak ? '#fff' : highlight) : foreground,
+          4.6,
+          v ? 0.5 + 0.5 * v : 0.3,
+        );
+      });
+      return lines + (i % 3 === 0 ? text(polar(455, t, y)[0], polar(455, t, y)[1] + 11, hh(i), 36, 600) : '');
+    });
+    let [x, y1] = polar(354, (peak * tau) / 24, y);
+    if (maximum)
+      artwork += dot(x, y1, 160, haloFill(secondary, 0.85)) + star(...polar(397, (peak * tau) / 24, y), 32);
+    artwork +=
+      text(540, 714, maximum ? hh(peak) + ':00' : '—', 112, 720, foreground, 'middle', -2) +
+      text(540, 780, localize('最活跃时段', 'Peak hour'), 39, 550, accent);
+    artwork += text(
+      540,
+      1315,
+      !maximum
+        ? localize('暂无小时分布', 'No hourly data')
+        : localize(
+            peak + ' 点至 ' + (peak + 1) + ' 点，共 ' + maximum + ' 次请求',
+            maximum + ' requests from ' + hh(peak) + ':00 to ' + hh(peak + 1) + ':00',
+          ),
+      41,
+    );
+  } else if (chapter === 'memorable_moments') {
+    const night = annual.night_moment,
+      first = annual.coverage.first_seen_date || annual.coverage.start_date;
+    const day = night?.date || first;
+    const date = (iso: string | null) => formatShortDateLabel(iso, en, !annual.year);
+    artwork += heading(
+      night ? localize('深夜的一次请求', 'A late-night request') : localize('第一条记录', 'First activity'),
+      85,
+    );
+    artwork += text(84, 462, night ? night.time : date(first), 209, 700, foreground, 'start', -6);
+    artwork += text(
+      72,
+      566,
+      night
+        ? date(night.date) + '     ·     ' + modelLabel(night.model)
+        : localize('首次记录到使用活动', 'First recorded activity'),
+      39,
+      500,
+      accent,
+      'start',
+    );
+    artwork +=
+      dot(733, 815, 408, haloFill(secondary, 0.72)) +
+      dot(733, 813, 153, grad([['#fff7cd'], [highlight], [secondary]], false, 90));
+    artwork += path('M150 841 Q496 762 932 581', accent, 1.8) + star(895, 596, 29);
+    artwork += repeatSvg(48, (i) => {
+      let p = 'M-10 1100';
+      for (let x = -10; x < 1100; x += 6) {
+        let y =
+          829 +
+          5.65 * i +
+          sin(x / 111 + i * 0.097) * 42 +
+          sin(x / 57 - i * 0.08) * 10 +
+          sin(x / 230 - i * 0.1) * 59;
+        p += 'L' + x + ' ' + fix(y);
+      }
+      return path(p, light ? ink : glow, 2.1, 0.96 - i / 68, base);
+    });
+    artwork += `<rect y="1030" width="1080" height="410" fill="${grad([[base, 0], [base], [base]], false, 90)}"/>`;
+    const peak = annual.peak_day_story,
+      streak = annual.longest_streak_range?.days ?? 0;
+    const hasPeak = peak && peak.date !== day && peak.multiplier !== 1;
+    const summary = hasPeak
+      ? localize(date(peak.date) + '，单日用量最高', 'Peak usage · ' + date(peak.date))
+      : localize('活跃 ' + days + ' 天', days + ' active days');
+    const detail = hasPeak
+      ? compactTokens(peak.tokens) + ' Tokens'
+      : localize(totals.total_requests + ' 次请求', totals.total_requests + ' requests');
+    artwork += footer(
+      summary,
+      detail +
+        (streak > 1 ? localize(' · 最长连续活跃 ' + streak + ' 天', ' · ' + streak + '-day streak') : ''),
+    );
+  } else {
+    const spec = ARCHETYPE_THEMES[arch] ?? ARCHETYPE_THEMES.calibrating!;
+    const title = localize(spec.fallbackTitleZh, spec.fallbackTitleEn);
+    artwork += text(540, 218, localize('开发者护照', 'Developer passport'), 48, 600, accent);
+    artwork += seal();
+    artwork += text(540, 1143, title, en ? 78 : 110, 720, foreground, 'middle', -3);
+    artwork += text(
+      540,
+      1271,
+      localize(
+        days + ' 天活跃     /     ' + totals.total_sessions + ' 场会话',
+        days + ' days     /     ' + totals.total_sessions + ' sessions',
+      ),
+      43,
+      550,
+      accent,
+    );
+  }
+  artwork +=
+    `<g transform="translate(64 56) scale(.48)" fill="${foreground}"><path d="${logo[0]}"/><path opacity=".65" d="${logo[1]}"/></g>` +
+    text(125, 93, 'GravityBox', 38, 680, foreground, 'start', -1.4) +
+    text(1010, 92, 'REPLAY   /   ' + period, 29, 620, foreground, 'end', 3);
+  if (nickname)
+    artwork += text(515, 92, '@' + nickname.replace(/^@/, ''), 26, 500, foreground, 'middle', 0, 218);
+  if (annual.data_availability === 'historical_only')
+    artwork += text(540, height - 45, localize('仅含历史账本', 'History only'), 25, 500, accent);
+  else if (!long && !hideProgress)
+    artwork += repeatSvg(ANNUAL_SLIDE_ORDER.length, (i) =>
+      dot(480 + i * 24, 1388, 4, foreground, i === ANNUAL_SLIDE_ORDER.indexOf(chapter) ? 1 : 0.28),
+    );
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="${height}" viewBox="0 0 1080 ${height}" font-family="Helvetica Neue,Arial,PingFang SC,sans-serif"><defs>${defs}</defs>${artwork}</svg>`;
+}

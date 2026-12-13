@@ -1411,6 +1411,35 @@ import Cocoa
         menuPanel.selectTab(0, persist: false); menuPanel.panelWillOpen(); pump()
         let multiModelHeight = menuPanel.preferredContentSize.height
         check(menuPanel.selectedTab == 0, "Menu panel must default to Usage tab (0)")
+        // R-12 + P2-13: Verify seasonal annual dot visibility, 18x18pt hit target, and tooltip in Dec/Jan seasonal window
+        do {
+            func findSeasonalAnnualDot(_ v: NSView) -> NSButton? {
+                if let b = v as? NSButton {
+                    let lbl = b.accessibilityLabel() ?? ""
+                    if lbl.contains("年度回顾") || lbl.contains("Replay") { return b }
+                }
+                for sub in v.subviews {
+                    if let hit = findSeasonalAnnualDot(sub) { return hit }
+                }
+                return nil
+            }
+            let cal = Calendar.current
+            let now = Date()
+            let m = cal.component(.month, from: now)
+            let d = cal.component(.day, from: now)
+            if m == 12 || (m == 1 && d <= 20) {
+                UserDefaults.standard.removeObject(forKey: "gravitybox.annualReportSeenYear")
+                UserDefaults.standard.removeObject(forKey: "gravitybox.annualReportDismissedYear")
+                menuPanel.panelWillOpen(); pump()
+                if let dot = findSeasonalAnnualDot(menuPanel.view) {
+                    check(!dot.isHidden, "R-12: MenuPanelController seasonalAnnualDot must be visible when annualReportEntryEnabled is true in seasonal window")
+                    check(dot.frame.width >= 18 && dot.frame.height >= 18, "P2-13: seasonalAnnualDot hit area must be at least 18x18pt, got \(dot.frame.size)")
+                    check(dot.toolTip == nil, "MenuPanelController must honor global tooltip cleanup contract on seasonalAnnualDot")
+                } else {
+                    check(false, "R-12: MenuPanelController must expose seasonalAnnualDot in seasonal window")
+                }
+            }
+        }
         check(menuPanel.usageFooterLabel.stringValue.hasPrefix("更新于 "), "Menu usage footer must use concise 更新于 timestamp")
         check(menuPanel.usageFooterLabel.superview === menuPanel.usageRoot, "Menu usage footer must reside directly in usageRoot, outside modelsCard")
         check(menuPanel.tokensTile.valueLabel.stringValue == "98.2M", "Menu usage tab must match Usage KPI tokens")
@@ -11416,6 +11445,10 @@ import Cocoa
             check(texts.contains("$42.6") && texts.contains("82.4%"), "InsightsPage must populate fixture KPI values")
             check(!texts.contains("查看用量明细 →") && !texts.contains(where: { $0.contains("本地账本覆盖") }), "InsightsPage must omit bottom footer info and usage link")
             check(!insPage.scopeButton.isHidden, "InsightsPage must render merged scope trigger pill aligned with UsagePage")
+            check(findViewById(insPage.view, "insights-annual-report-btn")?.isHidden == false, "R-12: InsightsPage must show annual report header button when annualReportEntryEnabled is true")
+            insPage.openAnnualReport(); pump()
+            check(insPage.annualSheet != nil, "R-12: openAnnualReport must present AnnualReportSheet when annualReportEntryEnabled is true")
+            insPage.annualSheet?.dismissSheet(); pump()
 
             // Verify uniform 2x4 equal-width equal-height Bento geometry + keyboard accessibility
             func collectTileCards(_ v: NSView) -> [InsightTileCardView] {
@@ -11642,6 +11675,40 @@ import Cocoa
             pump(0.65)
             check(window.activeSheetWindow == nil, "AnnualReportSheetController must open as standalone vertical window rather than host sheet")
             check(annualSheet.sheet.frame.height >= 620 && annualSheet.sheet.frame.height > annualSheet.sheet.frame.width, "Standalone vertical annual window (\(annualSheet.sheet.frame.size)) must expand vertically beyond 580pt host ceiling")
+            // R-02: Verify sendEvent handles arrow keys carrying real AppKit .numericPad | .function flags
+            do {
+                check(annualSheet.currentSlideIndex == 0, "AnnualReportSheet must start at slide 0")
+                if let rightEv = NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: [.numericPad, .function],
+                    timestamp: 0,
+                    windowNumber: annualSheet.sheet.windowNumber,
+                    context: nil,
+                    characters: "\u{F703}",
+                    charactersIgnoringModifiers: "\u{F703}",
+                    isARepeat: false,
+                    keyCode: 124
+                ) {
+                    annualSheet.sheet.sendEvent(rightEv); pump()
+                }
+                check(annualSheet.currentSlideIndex == 1, "R-02: Right arrow with .numericPad|.function must advance to slide 1, got \(annualSheet.currentSlideIndex)")
+                if let leftEv = NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: [.numericPad, .function],
+                    timestamp: 0,
+                    windowNumber: annualSheet.sheet.windowNumber,
+                    context: nil,
+                    characters: "\u{F702}",
+                    charactersIgnoringModifiers: "\u{F702}",
+                    isARepeat: false,
+                    keyCode: 123
+                ) {
+                    annualSheet.sheet.sendEvent(leftEv); pump()
+                }
+                check(annualSheet.currentSlideIndex == 0, "R-02: Left arrow with .numericPad|.function must step back to slide 0, got \(annualSheet.currentSlideIndex)")
+            }
             func captureAnnualWithStageSnapshot(appearanceName: NSAppearance.Name, filename: String) throws {
                 annualSheet.sheet.appearance = NSAppearance(named: appearanceName)
                 guard let content = annualSheet.sheet.contentView else { return }

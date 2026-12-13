@@ -358,6 +358,7 @@ export async function handleInsightsReadCommand(
         slideId = parsed.slideId.trim() as AnnualSlideId;
       }
       const poster = renderAnnualSlidePosterSvg(annual, slideId, {
+        annualStyle: 'orbit',
         theme,
         showQrCode,
         nickname,
@@ -371,6 +372,7 @@ export async function handleInsightsReadCommand(
       return true;
     }
     const baseAnnualOptions: PosterRenderOptions = {
+      annualStyle: 'orbit',
       theme,
       showQrCode,
       nickname,

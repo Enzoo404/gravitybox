@@ -540,6 +540,8 @@ export class Controller {
         }
         // D10-2: 当宿主 Antigravity 已启用官方原生中文（<html lang="zh-*">）且本应用处于中文汉化态时，
         // 自动退让为纯 HUD 零词典通道（跳过 /main.js 提取与 DOM 翻译），切回英文后自动恢复汉化。
+        const prevUpstreamLocale = session.upstreamLocale;
+        const prevUpstreamNative = session.upstreamNativeLocalized === true;
         if (!this.paused && this.locale === 'zh-Hans') {
           const detectedUpstream = await this.ensureContextAndProbeUpstreamLocale(session, frame.id);
           const wasUpstreamNativeLocalized = session.upstreamNativeLocalized === true;
@@ -563,6 +565,9 @@ export class Controller {
             } else {
               await this.sessions.installObserveFocusListener(session);
             }
+            if (!prevUpstreamNative || session.upstreamLocale !== prevUpstreamLocale) {
+              this.publish();
+            }
             return;
           }
           session.upstreamNativeLocalized = false;
@@ -582,13 +587,27 @@ export class Controller {
             localizationError = locErr;
           }
           // D10-1: 汉化引擎引导失败（例如上游改版致 /main.js 404 或 DOM 契约失效）时硬隔离故障边界，
-          // 确保独立 HUD 仍可零中断挂载运行。
+          // 确保独立 HUD 仍可零中断挂载运行；若此时晚水合出官方原生中文，按官中退让收口避免误报汉化错误。
           if (localizationError !== null) {
             if (this.hudEnabled) {
               try {
                 await this.hud.bootstrapHudOnlySession(session, frame);
                 await this.probeSessionUpstreamLocale(session);
               } catch {}
+            } else {
+              try {
+                await this.ensureContextAndProbeUpstreamLocale(session, frame.id);
+              } catch {}
+            }
+            if (!this.paused && this.locale === 'zh-Hans' && isUpstreamNativeChinese(session.upstreamLocale)) {
+              session.upstreamNativeLocalized = true;
+              session.languageMode = 'en';
+              await this.sessions.applyDocumentRegistration(session).catch(() => {});
+              if (!this.hudEnabled) {
+                await this.sessions.installObserveFocusListener(session).catch(() => {});
+              }
+              this.publish();
+              return;
             }
             throw localizationError;
           }
@@ -616,6 +635,7 @@ export class Controller {
             } else {
               await this.sessions.installObserveFocusListener(session);
             }
+            this.publish();
             return;
           }
           const effectiveHudLocale = !this.paused && session.languageMode === 'en' ? 'en' : this.effectiveHudLocale();
@@ -628,6 +648,9 @@ export class Controller {
             });
           } else {
             await this.hud.disableSessionHud(session, ready.contextId, ready.navGeneration);
+          }
+          if (prevUpstreamNative !== (session.upstreamNativeLocalized === true) || prevUpstreamLocale !== session.upstreamLocale) {
+            this.publish();
           }
         } catch (err) {
           if (err instanceof StaleExecutionContextError) {
@@ -988,6 +1011,9 @@ export class Controller {
                 syncEngineBootFlag: session.upstreamNativeLocalized !== true,
                 detachBridge: true,
               });
+              if (session.upstreamNativeLocalized === true) {
+                await this.sessions.installObserveFocusListener(session).catch(() => {});
+              }
             }
           }
         })

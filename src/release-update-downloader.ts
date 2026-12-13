@@ -481,7 +481,7 @@ export class ReleaseUpdateDownloader {
           (!this.requirePeHeader || (await hasPeHeader(targetExe)))
         ) {
           if (!isCurrent()) return;
-          await atomicWriteUtf8(targetSha, `${expectedSha}  ${ctx.setupName}\n`);
+          await atomicWriteUtf8(targetSha, `${expectedSha}  ${ctx.setupName}\n`, ctx.signal);
           await atomicWriteUtf8(
             verifiedMeta,
             JSON.stringify(
@@ -499,6 +499,7 @@ export class ReleaseUpdateDownloader {
               null,
               2,
             ),
+            ctx.signal,
           );
           if (!isCurrent()) return;
           this.status = {

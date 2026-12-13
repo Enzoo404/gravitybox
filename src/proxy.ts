@@ -1736,11 +1736,50 @@ export function createProxyFetch(options?: ProxyFetchFactoryOptions): typeof glo
       return await getDirectFetch()(input, init);
     }
 
-    const withDirectTimeout = (reqInit?: RequestInit): RequestInit | undefined => {
-      if (!timeoutMs || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return reqInit;
+    const withDirectTimeout = (reqInit?: RequestInit, fallbackSignal?: AbortSignal): RequestInit | undefined => {
+      const baseSignal = reqInit?.signal ?? fallbackSignal;
+      if (!timeoutMs || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+        return baseSignal && !reqInit?.signal ? { ...(reqInit ?? {}), signal: baseSignal } : reqInit;
+      }
       const timeoutSig = AbortSignal.timeout(timeoutMs);
-      const mergedSig = reqInit?.signal ? AbortSignal.any([reqInit.signal, timeoutSig]) : timeoutSig;
+      const mergedSig = baseSignal ? AbortSignal.any([baseSignal, timeoutSig]) : timeoutSig;
       return { ...(reqInit ?? {}), signal: mergedSig };
+    };
+
+    const enforceDirectMaxBytes = (resp: Response): Response => {
+      if (!Number.isFinite(maxResponseBytes) || maxResponseBytes <= 0) return resp;
+      const contentLen = Number(resp.headers.get('content-length') ?? '');
+      if (Number.isFinite(contentLen) && contentLen > maxResponseBytes) {
+        void resp.body?.cancel?.().catch(() => {});
+        throw new Error(`HTTP response exceeds ${maxResponseBytes} bytes`);
+      }
+      if (!resp.body) return resp;
+      let total = 0;
+      const reader = resp.body.getReader();
+      const limitedBody = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const { done, value } = await reader.read();
+          if (done) {
+            controller.close();
+            return;
+          }
+          total += value.byteLength;
+          if (total > maxResponseBytes) {
+            void reader.cancel().catch(() => {});
+            controller.error(new Error(`HTTP response exceeds ${maxResponseBytes} bytes`));
+            return;
+          }
+          controller.enqueue(value);
+        },
+        cancel(reason) {
+          return reader.cancel(reason);
+        },
+      });
+      return new Response(limitedBody, {
+        status: resp.status,
+        statusText: resp.statusText,
+        headers: resp.headers,
+      });
     };
 
     const resolved = await resolveProxyFn();
@@ -1750,7 +1789,7 @@ export function createProxyFetch(options?: ProxyFetchFactoryOptions): typeof glo
       !initialProxyStr ||
       shouldBypassProxy(currentUrl, resolved.exceptions)
     ) {
-      return await getDirectFetch()(input, withDirectTimeout(init));
+      return enforceDirectMaxBytes(await getDirectFetch()(input, withDirectTimeout(init, signal)));
     }
 
     const unbracketHost = (hostname: string): string => {
@@ -1779,7 +1818,9 @@ export function createProxyFetch(options?: ProxyFetchFactoryOptions): typeof glo
           ...(signal ? { signal } : {}),
           ...(currentBody !== null ? { body: new Uint8Array(currentBody) } : {}),
         };
-        response = await getDirectFetch()(currentUrl.href, withDirectTimeout(directInit));
+        response = enforceDirectMaxBytes(
+          await getDirectFetch()(currentUrl.href, withDirectTimeout(directInit, signal))
+        );
       } else {
         const proxyUrl = new URL(hopProxyStr);
         response = await sendSingleProxiedHttpRequest({

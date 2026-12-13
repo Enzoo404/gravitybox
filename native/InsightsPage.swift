@@ -1473,7 +1473,7 @@ final class InsightsPage: NSObject {
     var view: NSView!
 
     private static let ranges = ["30d", "90d", "365d", "all"]
-    /// 1.4.0 暂隐全部年度总结用户入口，保留底层剧场与海报能力供后续版本优化后重新开启。
+    /// 开启全部年度总结用户入口（洞察页顶栏按钮、季节性邀请横幅与菜单栏提示圆点）。
     static let annualReportEntryEnabled = true
     private static let annualSeenDefaultsKey = "gravitybox.annualReportSeenYear"
     private static let annualDismissedDefaultsKey = "gravitybox.annualReportDismissedYear"
@@ -2207,7 +2207,7 @@ final class InsightsPage: NSObject {
                     for tile in self.tileCards.values where tile.isSkeleton {
                         tile.setSkeleton(false, animated: false)
                     }
-                    let errMsg = error.localizedDescription
+                    let errMsg = self.app.maskSensitiveText(error.localizedDescription)
                     self.errorBannerLabel.stringValue = L10n.t(
                         "insights.ui.error_banner",
                         ["error": errMsg],

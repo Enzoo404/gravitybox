@@ -188,13 +188,14 @@ export function renderSlide02ModelJourney(annual: AnnualReport, ctx: AnnualSlide
           || mName,
         mName,
       );
-      const toShort = fitAndTruncate(transitionToName.replace(/^Claude\s+/i, ''), 200, 21, 16, 700).text;
-      const trLabel = isEn ? `Switched to ${toShort}` : `${formatShortMonthLabel(m.month, false)} · 切换至 ${toShort}`;
+      const toFit = fitAndTruncate(transitionToName.replace(/^Claude\s+/i, ''), 200, 21, 16, 700);
+      const trLabelRaw = isEn ? `Switched to ${toFit.text}` : `${formatShortMonthLabel(m.month, false)} · 切换至 ${toFit.text}`;
+      const trFit = fitAndTruncate(trLabelRaw, Math.max(240, width - padX * 2 - 40), toFit.fs, 15, 700);
       const labelX = Math.max(padX + 120, Math.min(width - padX - 120, tx));
       transitionMarker = [
         `<line x1="${tx.toFixed(1)}" y1="${chartY + 26}" x2="${tx.toFixed(1)}" y2="${(by - 10).toFixed(1)}" stroke="${col}" stroke-width="1.5" stroke-dasharray="3 4" opacity="0.8" />`,
         `<circle cx="${tx.toFixed(1)}" cy="${(by - 6).toFixed(1)}" r="4.5" fill="${col}" />`,
-        `<text x="${labelX.toFixed(1)}" y="${chartY + 12}" text-anchor="middle" font-family="${SANS_FONT}" font-size="21" font-weight="700" fill="${col}">${escapeXml(trLabel)}</text>`,
+        `<text x="${labelX.toFixed(1)}" y="${chartY + 12}" text-anchor="middle" font-family="${SANS_FONT}" font-size="${trFit.fs}" font-weight="700" fill="${col}">${escapeXml(trFit.text)}</text>`,
       ].join('');
     }
 

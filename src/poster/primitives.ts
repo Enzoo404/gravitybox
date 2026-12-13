@@ -372,11 +372,13 @@ export function renderAdaptiveHeatmap(
   atm: SlideAtmosphere,
   isEn: boolean,
   accentOverride?: string,
+  labelsMode: 'standard' | 'mobile' = 'standard',
 ): { svg: string; height: number } {
+  const mobile = labelsMode === 'mobile';
   const weeks = groupDailyActivityToWeeks(cells);
   if (!weeks.length) {
     return {
-      svg: `<text x="${(x + maxW / 2).toFixed(1)}" y="${(y + 52).toFixed(1)}" text-anchor="middle" font-family="${SANS_FONT}" font-size="18" fill="${atm.textMuted}">${isEn ? 'No daily activity yet' : '暂无每日活跃记录'}</text>`,
+      svg: `<text x="${(x + maxW / 2).toFixed(1)}" y="${(y + 52).toFixed(1)}" text-anchor="middle" font-family="${SANS_FONT}" font-size="18" fill="${mobile ? atm.textSecondary : atm.textMuted}">${isEn ? 'No daily activity yet' : '暂无每日活跃记录'}</text>`,
       height: 104,
     };
   }
@@ -396,10 +398,13 @@ export function renderAdaptiveHeatmap(
   weeks.forEach((wk, col) => {
     const first = wk.find(Boolean);
     if (first) {
-      const mon = Number(first.date.slice(5, 7));
+      const trimmedDate = typeof first.date === 'string' ? first.date.trim() : '';
+      const mon = Number(trimmedDate.slice(5, 7));
       if (Number.isFinite(mon) && mon >= 1 && mon <= 12 && mon !== lastMonth) {
-        const lx = startX + col * pitch;
-        if (monthStarts.length === 0 || lx - monthStarts[monthStarts.length - 1]!.x >= 52) {
+        const labelMinRightPad = mobile ? 80 : isEn ? 32 : 30;
+        const rawLx = startX + col * pitch;
+        const lx = Math.min(rawLx, x + maxW - labelMinRightPad);
+        if (monthStarts.length === 0 || lx - monthStarts[monthStarts.length - 1]!.x >= (mobile ? 125 : 52)) {
           monthStarts.push({ m: mon, x: lx });
         }
         lastMonth = mon;
@@ -420,25 +425,27 @@ export function renderAdaptiveHeatmap(
   const gridH = 7 * pitch;
   const mNamesEn = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const labels = monthStarts.map(ms =>
-    `<text x="${ms.x.toFixed(1)}" y="${(y + gridH + 26).toFixed(1)}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="16" font-weight="500" fill="${atm.textSecondary}">${isEn ? mNamesEn[ms.m - 1]! : `${ms.m}月`}</text>`,
+    `<text x="${ms.x.toFixed(1)}" y="${(y + gridH + (mobile ? 41 : 26)).toFixed(1)}" font-family="${isEn ? MONO_FONT : SANS_FONT}" font-size="${mobile ? 34 : 16}" font-weight="500" fill="${atm.textSecondary}">${isEn ? mNamesEn[ms.m - 1]! : `${ms.m}月`}</text>`,
   ).join('');
 
   // Dedicated legend row below month labels (ZERO overlap with Nov/Dec or swatches!)
-  const legY = y + gridH + 56;
+  const legY = y + gridH + (mobile ? 90 : 56);
   const legRight = x + maxW;
-  const rightWordW = isEn ? 48 : 26;
+  const rightWordW = mobile ? (isEn ? 97 : 48) : isEn ? 48 : 26;
+  const size = mobile ? 22 : 13;
+  const step = mobile ? 30 : 18;
   const swatchesEnd = legRight - rightWordW;
   const swatches = levels.map((col, i) =>
-    `<rect x="${(swatchesEnd - 13 - (4 - i) * 18).toFixed(1)}" y="${(legY - 12).toFixed(1)}" width="13" height="13" rx="3" fill="${col}" />`,
+    `<rect x="${(swatchesEnd - size - (4 - i) * step).toFixed(1)}" y="${(legY - size + 1).toFixed(1)}" width="${size}" height="${size}" rx="3" fill="${col}" />`,
   ).join('');
 
   const svg = `<g class="gb-anim-fade">
     ${rects.join('')}
     ${labels}
-    <text x="${(swatchesEnd - 13 - 4 * 18 - 10).toFixed(1)}" y="${legY.toFixed(1)}" text-anchor="end" font-family="${SANS_FONT}" font-size="16" fill="${atm.textMuted}">${isEn ? 'Less' : '低'}</text>
+    <text x="${(swatchesEnd - size - 4 * step - 10).toFixed(1)}" y="${legY.toFixed(1)}" text-anchor="end" font-family="${SANS_FONT}" font-size="${mobile ? 34 : 16}" fill="${mobile ? atm.textSecondary : atm.textMuted}">${isEn ? 'Less' : '低'}</text>
     ${swatches}
-    <text x="${legRight.toFixed(1)}" y="${legY.toFixed(1)}" text-anchor="end" font-family="${SANS_FONT}" font-size="16" fill="${atm.textMuted}">${isEn ? 'More' : '高'}</text>
+    <text x="${legRight.toFixed(1)}" y="${legY.toFixed(1)}" text-anchor="end" font-family="${SANS_FONT}" font-size="${mobile ? 34 : 16}" fill="${mobile ? atm.textSecondary : atm.textMuted}">${isEn ? 'More' : '高'}</text>
   </g>`;
 
-  return { svg, height: Math.round(gridH + HEATMAP_LEGEND_BLOCK_H) };
+  return { svg, height: Math.round(gridH + (mobile ? 105 : HEATMAP_LEGEND_BLOCK_H)) };
 }

@@ -50,19 +50,27 @@ private final class AnnualReportWindow: NSWindow {
                 return
             }
             if !isEditingText {
-                let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-                if flags.isEmpty, let ch = event.charactersIgnoringModifiers, ch.count == 1, let digit = Int(ch), digit >= 1, digit <= 7 {
+                // R-02: Arrow keys carry `.numericPad | .function` inside `.deviceIndependentFlagsMask`
+                // and Caps Lock sets `.capsLock`. Check only active modifier keys so arrows/digits work reliably.
+                let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+                if mods.isEmpty, let ch = event.charactersIgnoringModifiers, ch.count == 1, let digit = Int(ch), digit >= 1, digit <= 7 {
                     onJumpToSlide?(digit - 1)
                     return
                 }
-                if flags.isEmpty {
+                if mods.isEmpty {
                     switch event.keyCode {
                     case 123:
                         onKeyNavigate?(-1)
                         return
-                    case 124, 49:
+                    case 124:
                         onKeyNavigate?(1)
                         return
+                    case 49:
+                        // Preserve Full Keyboard Access activation when a native NSControl button has focus
+                        if !(firstResponder is NSControl) {
+                            onKeyNavigate?(1)
+                            return
+                        }
                     default:
                         break
                     }
@@ -103,34 +111,34 @@ private final class AnnualReportWindow: NSWindow {
             return
         }
         if !isEditingText {
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if flags.isEmpty, let ch = event.charactersIgnoringModifiers, ch.count == 1, let digit = Int(ch), digit >= 1, digit <= 7 {
+            let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            if mods.isEmpty, let ch = event.charactersIgnoringModifiers, ch.count == 1, let digit = Int(ch), digit >= 1, digit <= 7 {
                 onJumpToSlide?(digit - 1)
                 return
             }
-            switch event.keyCode {
-            case 123: // Left arrow
-                onKeyNavigate?(-1)
-                return
-            case 124, 49: // Right arrow or Space
-                onKeyNavigate?(1)
-                return
-            default:
-                break
+            if mods.isEmpty {
+                switch event.keyCode {
+                case 123: // Left arrow
+                    onKeyNavigate?(-1)
+                    return
+                case 124: // Right arrow
+                    onKeyNavigate?(1)
+                    return
+                case 49: // Space
+                    if !(firstResponder is NSControl) {
+                        onKeyNavigate?(1)
+                        return
+                    }
+                default:
+                    break
+                }
             }
         }
         super.keyDown(with: event)
     }
 
-    /// D3: 支持触控板双指横向轻扫翻页（手势防抖 + 阈值判定，防止一次滑动连翻多页）。
+    /// D3: 触控板双指横向轻扫翻页统一在 `sendEvent` 前置处理，避免非滚动视图冒泡导致位移双重累加。
     override func scrollWheel(with event: NSEvent) {
-        guard !isEditingText else {
-            super.scrollWheel(with: event)
-            return
-        }
-        if handleHorizontalSwipeIfTriggered(event) {
-            return
-        }
         super.scrollWheel(with: event)
     }
 }
@@ -701,7 +709,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     private var hasData = true
     private var dataAvailability: String = "complete"
     private(set) var isLoadingPreview = false
-    private var currentSlideIndex = 0
+    private(set) var currentSlideIndex = 0
     private var selectedYearToken: String
     private var availableYears: [Int]
     private var exporting = false
@@ -1160,12 +1168,15 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             didInvokeDismiss = true
             onDismiss?()
         }
-        app.syncActivationPolicy()
+        let hostApp = app
+        DispatchQueue.main.async {
+            hostApp.syncActivationPolicy()
+        }
     }
 
     private func showToast(_ message: String, isError: Bool = false, duration: TimeInterval = 2.2) {
         toastHideWorkItem?.cancel()
-        toastView.configure(message: message, isError: isError)
+        toastView.configure(message: app.maskSensitiveText(message), isError: isError)
         toastView.isHidden = false
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.16
@@ -1920,7 +1931,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                 ]
                 self.app.bridge.send(payload) { [weak self] result in
                     DispatchQueue.main.async {
-                        guard let self else { return }
+                        guard let self, !self.didInvokeDismiss, self.sheet.isVisible else { return }
                         switch result {
                         case .failure(let err):
                             if (err as? BackendFailure)?.errorCode == "snapshot_expired" {
@@ -2029,7 +2040,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
 
         app.bridge.send(payload) { [weak self] result in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, !self.didInvokeDismiss, self.sheet.isVisible else { return }
                 switch result {
                 case .failure(let err):
                     if (err as? BackendFailure)?.errorCode == "snapshot_expired" {

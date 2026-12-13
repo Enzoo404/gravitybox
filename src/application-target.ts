@@ -320,9 +320,15 @@ function commandStartsWithLanguageServerForApp(command: string, appPath: string,
   } else if (/^\\\\\?\\/.test(cleanedCmd)) {
     cleanedCmd = cleanedCmd.slice(4);
   }
-  const exeEndMatch = /\.exe(?=$|\s)/i.exec(cleanedCmd);
+  const normResources = normalizePathForCompare(layout.resourcesDir, 'win32');
+  if (!normResources) return false;
+  const prefix = normResources.endsWith('/') ? normResources : `${normResources}/`;
+  const normCmd = cleanedCmd.replaceAll('\\', '/').toLowerCase();
+  if (!normCmd.startsWith(prefix)) return false;
+  const remainder = cleanedCmd.slice(prefix.length);
+  const exeEndMatch = /^[^\s"']+\.exe(?=$|\s)/i.exec(remainder);
   if (!exeEndMatch) return false;
-  const candidateExe = cleanedCmd.slice(0, exeEndMatch.index + 4);
+  const candidateExe = cleanedCmd.slice(0, prefix.length + exeEndMatch[0].length);
   return isLanguageServerExecutableForApp(candidateExe, appPath, true);
 }
 

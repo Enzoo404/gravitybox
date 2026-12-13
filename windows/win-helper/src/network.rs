@@ -254,15 +254,17 @@ pub fn ls_inspect(exe_filter: Option<&str>) -> Result<LsInspectResponse, HelperE
     if let Ok(v6_rows) = query_ipv6_listeners() {
         tcp_rows.extend(v6_rows);
     }
-    // P1-18: Only accept exclusive exact-127.0.0.1 (or IPv4-mapped ::ffff:127.0.0.1) listeners;
-    // reject ports shared across multiple PIDs or also exposed on wildcard/non-127.0.0.1 addresses.
+    // P1-18 + R-04: Only accept exclusive exact-127.0.0.1 (or IPv4-mapped ::ffff:127.0.0.1) listeners;
+    // allow same-PID dual-stack loopback (`127.0.0.1` + `::1`) matching macOS discovery, while still
+    // rejecting ports shared across multiple PIDs or exposed on wildcard/non-loopback addresses.
     let mut pids_by_port: HashMap<u16, std::collections::HashSet<u32>> = HashMap::new();
     let mut unsafe_ports: std::collections::HashSet<u16> = std::collections::HashSet::new();
     for row in &tcp_rows {
         pids_by_port.entry(row.port).or_default().insert(row.pid);
         let exact_v4_loopback =
             row.local_address == "127.0.0.1" || row.local_address.eq_ignore_ascii_case("::ffff:127.0.0.1");
-        if !exact_v4_loopback {
+        let is_loopback = exact_v4_loopback || row.local_address == "::1";
+        if !is_loopback {
             unsafe_ports.insert(row.port);
         }
     }

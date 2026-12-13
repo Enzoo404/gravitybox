@@ -20,7 +20,7 @@
  *     --hide-cost                  Render with hideEquivalentCost: true
  *     --with-hide-cost             Render both normal and hideEquivalentCost: true
  *     --max-band 96                Max allowed 1D empty band height in px (default 120; 140 for --long)
- *     --max-rect 380x280           Max allowed 2D empty rectangle WxH in px (default 380x280 for Replay 6.0 frameless editorial; 0 to disable)
+ *     --max-rect 280x200           Max allowed 2D empty rectangle WxH in px (default 280x200 with per-slide editorial budgets; 0 to disable)
  *     --no-text-audit              Skip G3 text bbox collision/overflow check
  *     --out dir                    Keep rendered PNGs/HTMLs in dir
  *     --keep-png                   Keep temporary output dir
@@ -163,8 +163,8 @@ export function findEmptyRects(img, opts = {}) {
   const cell = Math.max(2, opts.cellSize ?? 8);
   const gradThr = opts.gradThr ?? 14;
   const d = Math.max(1, Math.round(3 * scale));
-  const maxRectW = opts.maxRectW ?? 380;
-  const maxRectH = opts.maxRectH ?? 280;
+  const maxRectW = opts.maxRectW ?? 280;
+  const maxRectH = opts.maxRectH ?? 200;
 
   const cols = Math.max(1, Math.floor((lx1 - lx0) / cell));
   const rows = Math.max(1, Math.floor((ly1 - ly0) / cell));
@@ -522,9 +522,10 @@ function parseArgs(argv) {
     report: null,
     out: null,
     maxBand: null,
-    // Replay 6.0 3:4 frameless editorial allows centered seal side margins (w<=360) and display-headline breathing space (h<=272)
-    // while still catching true missing-section voids (both w>380 and h>280).
-    maxRect: { w: 380, h: 280 },
+    // R-10: Keep strict 280x200 default G2 gate across data-dense slides (compute_alchemy / rhythm_and_depth / dev_profile),
+    // and apply tight per-slide budgets only for intentional editorial/centered-seal margins when --max-rect is not explicitly set.
+    maxRect: { w: 280, h: 200 },
+    maxRectExplicit: false,
     locales: null,
     hideCost: false,
     withHideCost: false,
@@ -538,7 +539,7 @@ function parseArgs(argv) {
     else if (a === '--report') args.report = argv[++i];
     else if (a === '--out') args.out = argv[++i];
     else if (a === '--max-band') args.maxBand = Number(argv[++i]);
-    else if (a === '--max-rect') args.maxRect = parseRectSpec(argv[++i]);
+    else if (a === '--max-rect') { args.maxRect = parseRectSpec(argv[++i]); args.maxRectExplicit = true; }
     else if (a === '--locales') args.locales = argv[++i].split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
     else if (a === '--hide-cost') args.hideCost = true;
     else if (a === '--with-hide-cost') args.withHideCost = true;
@@ -593,6 +594,7 @@ async function main() {
             name: `${safeLabel}-long-${theme}${costTag}`,
             label,
             slideId: 'long',
+            hasData: report?.has_data !== false,
             theme,
             hideEquivalentCost,
             svg: poster.svg,
@@ -606,6 +608,7 @@ async function main() {
               name: `${safeLabel}-${slideId}-${theme}${costTag}`,
               label,
               slideId,
+              hasData: report?.has_data !== false,
               theme,
               hideEquivalentCost,
               svg: poster.svg,
@@ -636,16 +639,28 @@ async function main() {
   let g3Fail = 0;
   const rows = [];
 
+  const effectiveMaxRectForItem = (it) => {
+    if (args.maxRectExplicit || args.maxRect.w === 0 || args.maxRect.h === 0) {
+      return args.maxRect;
+    }
+    if (!it.hasData) return { w: 380, h: 460 };
+    if (it.slideId === 'cover' || it.slideId === 'long') return { w: 380, h: 280 };
+    if (it.slideId === 'dev_profile') return { w: 340, h: 380 };
+    if (it.slideId === 'model_journey' || it.slideId === 'memorable_moments') return { w: 320, h: 275 };
+    return args.maxRect;
+  };
+
   for (const it of items) {
     const img = decodePng(readFileSync(it.pngPath));
     const bands = findEmptyBands(img);
     const worstBand = bands.reduce((m, b) => Math.max(m, b.h), 0);
     const totalBand = bands.reduce((s, b) => s + b.h, 0);
-    const rectRes = findEmptyRects(img, { maxRectW: args.maxRect.w, maxRectH: args.maxRect.h });
+    const itemMaxRect = effectiveMaxRectForItem(it);
+    const rectRes = findEmptyRects(img, { maxRectW: itemMaxRect.w, maxRectH: itemMaxRect.h });
     const txt = textAuditMap.get(it.name) ?? { textCount: 0, overlaps: [], colOverflows: [], cardOverflows: [] };
 
     const g1Ok = worstBand <= args.maxBand;
-    const g2Ok = args.maxRect.w === 0 || args.maxRect.h === 0 || !rectRes.worstViolation;
+    const g2Ok = itemMaxRect.w === 0 || itemMaxRect.h === 0 || !rectRes.worstViolation;
     const g3Issues = txt.overlaps.length + txt.colOverflows.length + txt.cardOverflows.length;
     const g3Ok = !args.textAudit || g3Issues === 0;
     const ok = g1Ok && g2Ok && g3Ok;

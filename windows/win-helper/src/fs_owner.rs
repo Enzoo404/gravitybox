@@ -249,9 +249,6 @@ pub fn read_safe_file(path: &str, max_bytes: usize) -> Result<ReadSafeFileRespon
         ));
     }
 
-    validate_local_drive_file_path(trimmed)?;
-    verify_ancestors_no_reparse_point(trimmed)?;
-
     let path_w = to_wide_null(trimmed);
     let raw = unsafe {
         CreateFileW(

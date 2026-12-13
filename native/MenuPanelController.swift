@@ -100,20 +100,28 @@ final class MenuPanelController: NSViewController {
     let openAntigravityBtn = button(L10n.t("sidebar.open_antigravity", fallback: "打开 Antigravity"), target: nil, action: #selector(openAntigravityFromFooter))
     let openMainBtn = button(L10n.t("menu_panel.footer.open_main", fallback: "打开主界面 ↗"), target: nil, action: #selector(openMainFromFooter))
     private final class SeasonalAnnualDotButton: NSButton {
+        private let dotLayer = CALayer()
         override init(frame frameRect: NSRect) {
             super.init(frame: frameRect)
             isBordered = false
             title = ""
             wantsLayer = true
-            layer?.cornerRadius = 3
+            dotLayer.cornerRadius = 3
+            dotLayer.bounds = CGRect(x: 0, y: 0, width: 6, height: 6)
+            layer?.addSublayer(dotLayer)
             translatesAutoresizingMaskIntoConstraints = false
+            // 视觉保持 6x6pt 克制圆点，点击热区扩展至 18x18pt 以符合 Apple HIG 可点击精度
             NSLayoutConstraint.activate([
-                widthAnchor.constraint(equalToConstant: 6),
-                heightAnchor.constraint(equalToConstant: 6)
+                widthAnchor.constraint(equalToConstant: 18),
+                heightAnchor.constraint(equalToConstant: 18)
             ])
             refreshTint()
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        override func layout() {
+            super.layout()
+            dotLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        }
         override func viewDidChangeEffectiveAppearance() {
             super.viewDidChangeEffectiveAppearance()
             refreshTint()
@@ -124,7 +132,7 @@ final class MenuPanelController: NSViewController {
         }
         func refreshTint() {
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                layer?.backgroundColor = Design.blue.cgColor
+                dotLayer.backgroundColor = Design.blue.cgColor
             }
         }
     }

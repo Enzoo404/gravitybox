@@ -160,12 +160,13 @@ export class CdpHudBridge implements ICdpHudBridge {
 
   private privacyMaskAccounts = false;
   private readonly remoteMaskIndexByKey = new Map<string, number>();
+  private nextRemoteMaskIndex = 1;
   private static readonly MAX_REMOTE_MASK_KEYS = 128;
 
   private resolveRemoteMaskIndex(target: AttachedTargetEntry): number {
     const cleanHost = (target.hostLabel || '').trim().toLowerCase();
     const stableKey =
-      cleanHost && cleanHost !== 'ssh-host' && cleanHost !== 'remote'
+      cleanHost && cleanHost !== 'ssh-host' && cleanHost !== 'ssh host' && cleanHost !== 'remote'
         ? `host:${cleanHost}`
         : (target.remoteKey || target.origin || 'remote').trim().toLowerCase();
     const existing = this.remoteMaskIndexByKey.get(stableKey);
@@ -175,7 +176,7 @@ export class CdpHudBridge implements ICdpHudBridge {
       if (oldest === undefined) break;
       this.remoteMaskIndexByKey.delete(oldest);
     }
-    const next = this.remoteMaskIndexByKey.size + 1;
+    const next = this.nextRemoteMaskIndex++;
     this.remoteMaskIndexByKey.set(stableKey, next);
     return next;
   }

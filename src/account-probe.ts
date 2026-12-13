@@ -365,7 +365,8 @@ export async function probeLiveLanguageServerOnce(
     targetPid: number,
     csrfToken: string,
     ports: number[],
-    preferredProtocol?: 'https' | 'http'
+    preferredProtocol?: 'https' | 'http',
+    refreshCacheExpiry = true
   ): Promise<LiveLanguageServerStatus | null> => {
     const probeSinglePortStatus = async (port: number): Promise<{ port: number; userStatusData: any; activeProtocol: 'https' | 'http' } | null> => {
       if (fetchImpl !== globalThis.fetch) {
@@ -432,13 +433,17 @@ export async function probeLiveLanguageServerOnce(
     if (!userStatus?.email) return null;
 
     if (fetchImpl === globalThis.fetch) {
+      const nextExpiresAt =
+        !refreshCacheExpiry && cachedLiveEndpoint && cachedLiveEndpoint.pid === targetPid && cachedLiveEndpoint.port === port
+          ? cachedLiveEndpoint.expiresAt
+          : Date.now() + LIVE_ENDPOINT_CACHE_TTL_MS;
       cachedLiveEndpoint = {
         targetAppPath: target.appPath,
         pid: targetPid,
         port,
         protocol: activeProtocol,
         csrfToken,
-        expiresAt: Date.now() + LIVE_ENDPOINT_CACHE_TTL_MS,
+        expiresAt: nextExpiresAt,
       };
     }
 
@@ -482,7 +487,8 @@ export async function probeLiveLanguageServerOnce(
         cachedLiveEndpoint.pid,
         cachedLiveEndpoint.csrfToken,
         [cachedLiveEndpoint.port],
-        cachedLiveEndpoint.protocol
+        cachedLiveEndpoint.protocol,
+        false
       );
       if (fastRes) return fastRes;
       cachedLiveEndpoint = null;

@@ -648,7 +648,9 @@ export async function exportAccountsBackupWithHost(
   };
   if (isWindows()) {
     const trimmedRaw = targetPath.trim();
-    if (trimmedRaw.includes('\0') || trimmedRaw.slice(2).includes(':')) {
+    const rawWithoutDrive = /^[A-Za-z]:/.test(trimmedRaw) ? trimmedRaw.slice(2) : trimmedRaw;
+    const resolvedWithoutDrive = /^[A-Za-z]:/.test(resolvedPath) ? resolvedPath.slice(2) : resolvedPath;
+    if (trimmedRaw.includes('\0') || rawWithoutDrive.includes(':') || resolvedWithoutDrive.includes(':')) {
       throw new Error(bt('accounts.export.err.invalid_path'));
     }
   }

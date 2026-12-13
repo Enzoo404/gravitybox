@@ -1253,6 +1253,7 @@ export class AccountsManager {
     if (!reply.ok) throw new CodedAccountError('oauth_verify_failed', bt('accounts.err.oauth_verify_failed'));
     const identity: any = await reply.json();
     if (typeof identity.email !== 'string' || !/^[^\s@]+@[^\s@]+$/.test(identity.email) || identity.verified_email !== true) throw new CodedAccountError('oauth_unverified_email', bt('accounts.err.oauth_unverified_email'));
+    await this.init();
     await this.withWriteLock(async () => {
       signal.throwIfAborted();
       options?.beforeCommit?.();

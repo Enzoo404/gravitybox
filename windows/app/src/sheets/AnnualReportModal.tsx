@@ -182,10 +182,12 @@ export function AnnualReportGallery({
   dismissSubmenuRef,
   onClose,
 }: AnnualReportGalleryProps) {
+  const availableYearsKey = availableYears.join(',');
   const [discoveredYears, setDiscoveredYears] = useState<number[]>(availableYears);
   useEffect(() => {
     setDiscoveredYears(availableYears);
-  }, [availableYears]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [availableYearsKey]);
 
   const yearOptions = useMemo(() => {
     const curYear = new Date().getFullYear();
@@ -231,6 +233,7 @@ export function AnnualReportGallery({
   const reportSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
   const wasActiveRef = useRef(false);
+  const prevStandaloneScopeRef = useRef<string>('');
   const prevScopeBaseRef = useRef<string>('');
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const styleMenuRef = useRef<HTMLDivElement | null>(null);
@@ -277,24 +280,46 @@ export function AnnualReportGallery({
     };
   }, []);
 
-  // Sync initialYear / app theme / app locale when opened or standalone params update
+  // R-01: Keep theme / locale syncing decoupled from report state so toggling dark mode or
+  // refocusing the standalone #annual window never clears reportReadyKey into a permanent blank stage.
   useEffect(() => {
-    if (active && (!wasActiveRef.current || standalone)) {
-      const target = String(initialYear ?? availableYears[0] ?? new Date().getFullYear());
-      setSelectedYear(target);
-      setPosterTheme(isDark ? 'dark' : 'light');
-      setPosterLocale(locale);
-      setSlideIdx(0);
-      setReport(null);
-      setReportReadyKey('');
-      setPreviewPages([]);
-      setStyleMenuOpen(false);
-      setExportMenuOpen(false);
-      setExportProgress('');
-      setSlideDir(0);
+    if (!active) return;
+    setPosterTheme(isDark ? 'dark' : 'light');
+  }, [active, isDark]);
+
+  useEffect(() => {
+    if (!active) return;
+    setPosterLocale(locale);
+  }, [active, locale]);
+
+  // Reset gallery state only when opening from inactive, or when standalone scope parameters actually change.
+  const standaloneScopeKey = `${initialYear ?? ''}|${accountId}|${environmentId}`;
+  useEffect(() => {
+    if (active) {
+      const openingFromInactive = !wasActiveRef.current;
+      const standaloneScopeChanged =
+        standalone &&
+        prevStandaloneScopeRef.current !== '' &&
+        prevStandaloneScopeRef.current !== standaloneScopeKey;
+      if (openingFromInactive || standaloneScopeChanged) {
+        const target = String(initialYear ?? availableYears[0] ?? new Date().getFullYear());
+        setSelectedYear(target);
+        setPosterTheme(isDark ? 'dark' : 'light');
+        setPosterLocale(locale);
+        setSlideIdx(0);
+        setReport(null);
+        setReportReadyKey('');
+        setPreviewPages([]);
+        setStyleMenuOpen(false);
+        setExportMenuOpen(false);
+        setExportProgress('');
+        setSlideDir(0);
+      }
+      prevStandaloneScopeRef.current = standaloneScopeKey;
     }
     wasActiveRef.current = active;
-  }, [active, standalone, initialYear, availableYears, isDark, locale]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, standalone, standaloneScopeKey]);
 
   useEffect(() => {
     if (!dismissSubmenuRef) return;

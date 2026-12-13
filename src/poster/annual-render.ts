@@ -21,6 +21,7 @@ import {
   renderEditorialMasthead,
   renderMinimalColophon,
 } from './primitives.js';
+import { renderOrbit } from './orbit.js';
 import { renderSlide01Cover } from './slides/slide-01-cover.js';
 import { renderSlide02ModelJourney } from './slides/slide-02-model-journey.js';
 import { renderSlide03ComputeAlchemy } from './slides/slide-03-compute-alchemy.js';
@@ -105,6 +106,18 @@ function renderAnnualSlideInternal(
     };
   }
 
+  const periodSlug = annual.year ? String(annual.year) : annual.is_rolling_365 ? '365d' : 'all-time';
+  const page = (svg: string): PosterRenderResult => ({
+    kind: 'annual_slide',
+    width,
+    height,
+    svg,
+    suggestedFilename: `gravitybox-replay-${periodSlug}-${slideId}.png`,
+  });
+  if (options.annualStyle === 'orbit') {
+    return page(renderOrbit(annual, slideId, ctx, nickname, hideProgressDots));
+  }
+
   let body: string;
   switch (slideId) {
     case 'cover':
@@ -142,14 +155,7 @@ function renderAnnualSlideInternal(
     renderAtmosphereShell(width, height, atm, uid, fullBody, extraDefs.join(''), withArcs, forPdf),
   );
 
-  const periodSlug = annual.year ? String(annual.year) : annual.is_rolling_365 ? '365d' : 'all-time';
-  return {
-    kind: 'annual_slide',
-    width,
-    height,
-    svg,
-    suggestedFilename: `gravitybox-replay-${periodSlug}-${slideId}.png`,
-  };
+  return page(svg);
 }
 
 /**

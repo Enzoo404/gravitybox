@@ -141,7 +141,7 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
   const conflictingEmails = collectConflictingEmailsFromEvents(allEvents, knownFromMap);
   const targetAccountOpt = selectedAccountId !== 'all' ? accountMap.get(selectedAccountId) : undefined;
   const rawTargetEmail =
-    targetAccountOpt?.email?.toLowerCase() ??
+    targetAccountOpt?.email?.trim().toLowerCase() ??
     (selectedIsEmailForm ? selectedAccountId.toLowerCase() : '');
   const targetEmail = !selectedIsEmailForm && rawTargetEmail && conflictingEmails.has(rawTargetEmail) ? '' : rawTargetEmail;
   const matchesAccount = (ev: GenerationEvent): boolean =>
@@ -393,12 +393,13 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
       const allOpt = effectiveAccountMap.get('all')!;
       allOpt.total_tokens = (allOpt.total_tokens ?? 0) + ev.total_tokens;
       allOpt.request_count = (allOpt.request_count ?? 0) + 1;
-      if (!ev.account_id && !ev.account_email) {
+      const evAccId = typeof ev.account_id === 'string' && ev.account_id.trim() ? ev.account_id.trim() : '';
+      const evEmailTrimmed = typeof ev.account_email === 'string' ? ev.account_email.trim() : '';
+      const evEmailLower = evEmailTrimmed ? evEmailTrimmed.toLowerCase() : '';
+      if (!evAccId && !evEmailLower) {
         effectiveUnattributedRequests++;
         effectiveUnattributedTokens += ev.total_tokens;
       } else {
-        const evAccId = typeof ev.account_id === 'string' && ev.account_id.trim() ? ev.account_id.trim() : '';
-        const evEmailLower = typeof ev.account_email === 'string' && ev.account_email.trim() ? ev.account_email.trim().toLowerCase() : '';
         let targetKey: string | null = null;
         if (evAccId) {
           if (effectiveAccountMap.has(evAccId)) {
@@ -406,8 +407,8 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
           } else {
             effectiveAccountMap.set(evAccId, {
               id: evAccId,
-              label: ev.account_email || evAccId,
-              email: ev.account_email,
+              label: evEmailTrimmed || evAccId,
+              email: evEmailTrimmed || undefined,
               type: 'account',
               total_tokens: 0,
               request_count: 0,
@@ -422,12 +423,12 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
             targetKey = emailToAccountKey.get(evEmailLower) ?? null;
           }
           if (!targetKey) {
-            const newKey = ev.account_email!;
+            const newKey = evEmailLower;
             if (!effectiveAccountMap.has(newKey)) {
               effectiveAccountMap.set(newKey, {
                 id: newKey,
-                label: ev.account_email!,
-                email: ev.account_email,
+                label: evEmailTrimmed,
+                email: evEmailTrimmed,
                 type: 'account',
                 total_tokens: 0,
                 request_count: 0,

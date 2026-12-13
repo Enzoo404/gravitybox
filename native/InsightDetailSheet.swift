@@ -4503,7 +4503,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         }
         app.bridge.send(payload) { [weak self] result in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, !self.isDismissed, self.sheet.isVisible else { return }
                 switch result {
                 case .failure(let err):
                     if (err as? BackendFailure)?.errorCode == "snapshot_expired" {

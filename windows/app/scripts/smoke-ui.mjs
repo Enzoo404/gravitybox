@@ -237,8 +237,8 @@ export function buildTauriMockInitScript({ version = '1.4.0', initialLanguage = 
       dictionarySync: {
         autoSyncEnabled: false,
         active: false,
-        builtinAntigravityVersion: '2.38.0',
-        latestAntigravityVersion: '2.38.0',
+        builtinAntigravityVersion: '2.40.0',
+        latestAntigravityVersion: '2.40.0',
         entryCount: 1420,
         lastCheckAt: nowSec - 1800,
         lastCheckSuccess: true,
@@ -776,7 +776,7 @@ export function buildTauriMockInitScript({ version = '1.4.0', initialLanguage = 
             ok: true,
             status: {
               mode: 'connected',
-              appVersion: '2.38.0',
+              appVersion: '2.40.0',
               locale: state.uiConfig.appLanguage === 'en' ? 'en' : 'zh-Hans',
               configuredLanguage: state.uiConfig.appLanguage || 'system',
               translationEnabled: true,
@@ -1520,10 +1520,23 @@ export function buildTauriMockInitScript({ version = '1.4.0', initialLanguage = 
     const listeners = new Map();
 
     window.__GB_SMOKE_STATE__ = state;
+    window.__GB_SMOKE_EMIT__ = (eventName, payload) => {
+      const map = listeners.get(eventName);
+      if (!map) return 0;
+      let fired = 0;
+      for (const [, handlerId] of map.entries()) {
+        const entry = callbacks.get(handlerId);
+        if (entry && typeof entry.callback === 'function') {
+          entry.callback({ event: eventName, id: handlerId, payload });
+          fired += 1;
+        }
+      }
+      return fired;
+    };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
       unregisterListener(event, eventId) {
-        const set = listeners.get(event);
-        if (set) set.delete(eventId);
+        const map = listeners.get(event);
+        if (map) map.delete(eventId);
       },
     };
     window.__TAURI_INTERNALS__ = {
@@ -1543,8 +1556,8 @@ export function buildTauriMockInitScript({ version = '1.4.0', initialLanguage = 
         switch (cmd) {
           case 'plugin:event|listen': {
             const id = nextCbId++;
-            if (!listeners.has(args.event)) listeners.set(args.event, new Set());
-            listeners.get(args.event).add(id);
+            if (!listeners.has(args.event)) listeners.set(args.event, new Map());
+            listeners.get(args.event).set(id, args.handler);
             return id;
           }
           case 'plugin:event|unlisten':
@@ -1572,7 +1585,7 @@ export function buildTauriMockInitScript({ version = '1.4.0', initialLanguage = 
                 installDir: 'C:\\\\Users\\\\demo\\\\AppData\\\\Local\\\\Programs\\\\Antigravity',
                 exePath: 'C:\\\\Users\\\\demo\\\\AppData\\\\Local\\\\Programs\\\\Antigravity\\\\Antigravity.exe',
                 installed: true,
-                version: '2.38.0',
+                version: '2.40.0',
                 running: true,
                 debugPortReady: true,
               },
@@ -1886,7 +1899,10 @@ async function runSmoke({ screenshotDir = null } = {}) {
         source: buildTauriMockInitScript({ version, initialTheme, initialLanguage, fixtureProfile }),
       });
       await cdp.send('Page.navigate', { url: `${origin}/index.html${hash}` });
-      await waitUntil(async () => cdp.evaluate(`document.readyState === 'complete' && (document.body?.innerText?.trim()?.length || 0) > 40`), 10000, `render ${hash}`);
+      const readyExpr = hash.includes('#annual')
+        ? `document.readyState === 'complete' && Boolean(document.querySelector('[data-testid="annual-report-modal"]'))`
+        : `document.readyState === 'complete' && (document.body?.innerText?.trim()?.length || 0) > 40`;
+      await waitUntil(async () => cdp.evaluate(readyExpr), 10000, `render ${hash}`);
       return { cdp, errors, targetId };
     };
 
@@ -2611,7 +2627,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
 
     await runCheck('主窗口-设置页、词典热同步交互与中英实时切换', async () => {
       await main.evaluate(`document.querySelectorAll('.gb-nav-item')[4]?.click()`);
-      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('刷新与同步') && document.body.innerText.includes('2.38.0')`), 8000, 'settings loaded');
+      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('刷新与同步') && document.body.innerText.includes('2.40.0')`), 8000, 'settings loaded');
       await assertViewHealthy(main, '设置页-中文', mainErrors);
       await captureShot(main, screenshotDir, '07-settings-zh.png');
 
@@ -2713,7 +2729,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
 
     await runCheck('主窗口-关于页与受控更新检查', async () => {
       await main.evaluate(`document.querySelectorAll('.gb-nav-item')[5]?.click()`);
-      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('v${version}') && document.body.innerText.includes('Antigravity 2.38.0')`), 8000, 'about loaded');
+      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('v${version}') && document.body.innerText.includes('Antigravity 2.40.0')`), 8000, 'about loaded');
       await main.evaluate(`(() => {
         const btn = Array.from(document.querySelectorAll('button')).find(b => /检查更新|Check for Updates/i.test(b.textContent || ''));
         btn?.click();
@@ -2962,6 +2978,44 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await captureShot(main, screenshotDir, '10b-annual-dark-880x580.png');
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`!document.getElementById('gb-annual-report-title')`), 5000, 'annual theater closed 880x580');
+
+      // R-01 + R-12: Standalone #annual window regression test (theme switch + refocus new availableYears ref must never blank stage)
+      const { cdp: annualStandalone, errors: annualStandaloneErrors, targetId: annualStandaloneTargetId } = await openMockedPage({
+        hash: '?year=2026&years=2026,2025&accountId=all&environmentId=all&scope=dev-box.example.test%20%C2%B7%20Alice%20Demo#annual',
+        width: 440,
+        height: 640,
+        initialTheme: 'dark',
+        initialLanguage: 'zh-Hans',
+      });
+      await waitUntil(
+        async () => annualStandalone.evaluate(`Boolean(document.querySelector('[data-testid="annual-poster-stage"] svg')) && Boolean(document.querySelector('[data-testid="annual-close-btn"]'))`),
+        8000,
+        'standalone #annual initial render'
+      );
+      // 1) Toggle theme dark -> light via ui-config-changed (previously wiped reportReadyKey -> permanent blank stage)
+      const firedTheme = await annualStandalone.evaluate(`window.__GB_SMOKE_EMIT__('ui-config-changed', { themeMode: 'light' })`);
+      assert.ok(firedTheme >= 1, 'standalone #annual 应注册 ui-config-changed 监听器');
+      await waitUntil(
+        async () => annualStandalone.evaluate(`document.documentElement.dataset.theme === 'light' && Boolean(document.querySelector('[data-testid="annual-poster-stage"] svg'))`),
+        5000,
+        'standalone #annual stays rendered after theme toggle'
+      );
+      // 2) Refocus with fresh availableYears array reference via gb:annual-report-params
+      const firedRefocus = await annualStandalone.evaluate(`window.__GB_SMOKE_EMIT__('gb:annual-report-params', { year: 2026, availableYears: [2026, 2025], accountId: 'all', environmentId: 'all', scopeLabel: 'dev-box.example.test · Alice Demo' })`);
+      assert.ok(firedRefocus >= 1, 'standalone #annual 应注册 gb:annual-report-params 监听器');
+      await new Promise((r) => setTimeout(r, 200));
+      const stillHasSvgAfterRefocus = await annualStandalone.evaluate(`Boolean(document.querySelector('[data-testid="annual-poster-stage"] svg'))`);
+      assert.equal(stillHasSvgAfterRefocus, true, 'R-01: 独立 #annual 窗口二次聚焦后不得白屏卡死');
+      // 3) P2-12: Privacy mask toggle masks SSH host & nickname segments in standalone scopeLabel
+      await annualStandalone.evaluate(`window.__GB_SMOKE_EMIT__('ui-privacy-mask-session', { masked: true })`);
+      await waitUntil(
+        async () => annualStandalone.evaluate(`!document.body.innerText.includes('dev-box.example.test') && !document.body.innerText.includes('Alice Demo')`),
+        4000,
+        'standalone #annual privacy masks host and nickname'
+      );
+      assert.deepEqual(annualStandaloneErrors, [], `独立 #annual 窗口运行出现前端错误: ${annualStandaloneErrors.join('; ')}`);
+      try { annualStandalone.close(); } catch {}
+      await browserCdp.send('Target.closeTarget', { targetId: annualStandaloneTargetId }).catch(() => {});
 
       // Open English 880x580 UsageCustomRangePopover and verify zero left/right clipping & single-row header
       const { cdp: mainEn, errors: mainEnErrors } = await openMockedPage({ hash: '#main', width: 880, height: 580, initialTheme: 'light', initialLanguage: 'en' });

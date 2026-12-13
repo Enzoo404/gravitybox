@@ -140,6 +140,45 @@ export class CdpSessionManager {
     });
   }
 
+  private async enforceRemoteBundleCorroboration(
+    verification: RemoteWindowVerification,
+    cdp: CDP,
+    appVersion: string
+  ): Promise<RemoteWindowVerification> {
+    // P1-17: Without main.log port corroboration (`verifiedBy === 'process'`), a page in an isolated
+    // browserContextId could spoof window.sshRemote in observeOnly/hudOnly modes that skip /main.js check.
+    // Require either main.log corroboration or verified official /main.js corroboration before trusting RPC.
+    if (
+      verification.status !== 'verified' ||
+      verification.identity.verifiedBy === 'process+log' ||
+      this.deps.verifyRemoteWindow
+    ) {
+      return verification;
+    }
+    let verifiedOfficialBundle = false;
+    try {
+      const frameTree = await cdp.send('Page.getFrameTree');
+      const frameId = frameTree?.frameTree?.frame?.id;
+      if (typeof frameId === 'string' && frameId) {
+        const world = await cdp.send('Page.createIsolatedWorld', {
+          frameId,
+          worldName: WORLD,
+          grantUniveralAccess: false,
+        });
+        const ctxId = world?.executionContextId;
+        if (isValidExecutionContextId(ctxId) && this.deps.verifyRemoteBundle) {
+          verifiedOfficialBundle = await this.deps.verifyRemoteBundle(cdp, ctxId, appVersion);
+        }
+      }
+    } catch {
+      verifiedOfficialBundle = false;
+    }
+    if (!verifiedOfficialBundle) {
+      return { status: 'pending', reason: 'bridge_not_ready' };
+    }
+    return verification;
+  }
+
   private invalidateRemoteSessionIdentity(session: PageSession, nextOrigin?: string): void {
     if (session.sourceKind !== 'remote') return;
     this.remoteRegistry.markRemoteSessionDisconnected(session);
@@ -186,13 +225,18 @@ export class CdpSessionManager {
       this.pages.delete(session.targetId);
       return false;
     }
-    const verification = await this.verifyRemoteWindowTarget({
+    const rawVerification = await this.verifyRemoteWindowTarget({
       appVersion: endpoint?.appVersion ?? '',
       antigravityPid: endpoint?.pid ?? 0,
       url: nextUrl,
       cdp: session.cdp,
       browserContextId: session.browserContextId,
     });
+    const verification = await this.enforceRemoteBundleCorroboration(
+      rawVerification,
+      session.cdp,
+      endpoint?.appVersion ?? ''
+    );
     if (session.detaching || this.stopped || this.pages.get(session.targetId) !== session) {
       return false;
     }
@@ -584,37 +628,11 @@ export class CdpSessionManager {
                 cdp: tempCdp,
                 browserContextId,
               });
-              let effectiveVerification = verification;
-              // P1-17: Without main.log port corroboration (`verifiedBy === 'process'`), a page in an isolated
-              // browserContextId could spoof window.sshRemote in observeOnly/hudOnly modes that skip /main.js check.
-              // Require either main.log corroboration or a verified official /main.js SHA-256 before trusting RPC.
-              if (
-                effectiveVerification.status === 'verified' &&
-                effectiveVerification.identity.verifiedBy !== 'process+log' &&
-                !this.deps.verifyRemoteWindow
-              ) {
-                let verifiedOfficialBundle = false;
-                try {
-                  const frameTree = await tempCdp.send('Page.getFrameTree');
-                  const frameId = frameTree?.frameTree?.frame?.id;
-                  if (typeof frameId === 'string' && frameId) {
-                    const world = await tempCdp.send('Page.createIsolatedWorld', {
-                      frameId,
-                      worldName: WORLD,
-                      grantUniveralAccess: false,
-                    });
-                    const ctxId = world?.executionContextId;
-                    if (isValidExecutionContextId(ctxId) && this.deps.verifyRemoteBundle) {
-                      verifiedOfficialBundle = await this.deps.verifyRemoteBundle(tempCdp, ctxId, this.endpoint.appVersion);
-                    }
-                  }
-                } catch {
-                  verifiedOfficialBundle = false;
-                }
-                if (!verifiedOfficialBundle) {
-                  effectiveVerification = { status: 'pending', reason: 'bridge_not_ready' };
-                }
-              }
+              const effectiveVerification = await this.enforceRemoteBundleCorroboration(
+                verification,
+                tempCdp,
+                this.endpoint.appVersion
+              );
               if (effectiveVerification.status === 'verified') {
                 sourceKind = 'remote';
                 remoteKey = effectiveVerification.identity.remoteKey;

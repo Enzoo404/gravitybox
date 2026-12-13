@@ -1,0 +1,141 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildPosterAuditFixtures } from '../tools/poster-audit-fixtures.mjs';
+import { renderAnnualLongPosterSvg, renderAnnualPdfPageSvgs, renderAnnualSlidePosterSvg } from '../dist/poster/annual-render.js';
+import { ARCHETYPE_THEMES } from '../dist/poster/tokens.js';
+import { handleInsightsReadCommand } from '../dist/ipc/handlers/read-insights.js';
+
+const samples = buildPosterAuditFixtures();
+const orbit = { annualStyle: 'orbit' };
+const render = (annual, id, opts = {}) => renderAnnualSlidePosterSvg(annual, id, { ...orbit, ...opts }).svg;
+
+test('Orbit IPC uses the same artwork for slides, passport and PDF, preserving the empty guide', async () => {
+  const annual = samples['rich-zh'];
+  const ctx = { usageManager: { getAnnualReport: async () => annual } };
+  for (const kind of ['annual_slide', 'annual_summary', 'annual_pdf_pages']) {
+    let result;
+    await handleInsightsReadCommand('insights_poster_svg',
+      { kind, theme: 'dark', year: 2026, slideId: 'dev_profile' }, reply => { result = reply; }, ctx);
+    assert.ok(result.ok);
+    const page = result.pages?.[5] ?? result.svg;
+    assert.ok(page.includes('-orbit-'));
+    assert.equal(page, render(annual, 'dev_profile'));
+  }
+  const empty = samples['empty-zh'];
+  assert.deepEqual(renderAnnualPdfPageSvgs(empty, orbit).pages, renderAnnualPdfPageSvgs(empty).pages);
+});
+
+test('Orbit renders the fixture matrix without missing values, personal names or hidden prices', () => {
+  for (const annual of Object.values(samples)) {
+    for (const theme of ['light', 'dark']) {
+      const opts = { ...orbit, theme, forPdf: true, hideEquivalentCost: true, nickname: 'user@example.invalid' };
+      const pages = renderAnnualPdfPageSvgs(annual, opts).pages;
+      assert.equal(pages.length, annual.has_data ? 6 : 1);
+      for (const svg of pages) {
+        assert.doesNotMatch(svg, /NaN|undefined|Infinity|example\.invalid|\$|<script|foreignObject/);
+        assert.match(svg, /width="1080" height="1440"/);
+      }
+    }
+  }
+});
+
+test('Orbit responds to sparse, one-month, historical and unpriced data without inventing a streak', () => {
+  const annual = structuredClone(samples['sparse-zh']);
+  annual.monthly_top_models = annual.monthly_top_models.slice(0, 1);
+  annual.data_availability = 'historical_only';
+  const month = render(annual, 'model_journey');
+  assert.match(month, /仅含历史账本/);
+  assert.doesNotMatch(month, /NaN|Infinity|主力模型切换/);
+  assert.doesNotMatch(render(annual, 'memorable_moments'), /连续活跃 1 天|深夜的一次请求/);
+  annual.totals.pricing_coverage = 'unpriced';
+  assert.doesNotMatch(render(annual, 'compute_alchemy'), /\$/);
+  annual.totals.pricing_coverage = 'full';
+  annual.totals.total_cache_saved_usd = -18.9;
+  assert.match(render(annual, 'compute_alchemy'), /额外成本 \$18\.90/);
+  assert.doesNotMatch(render(annual, 'compute_alchemy', { hideEquivalentCost: true }), /额外成本|\$/);
+});
+
+test('Orbit sanitizes external labels, escapes nicknames and draws distinct deterministic badges', () => {
+  const annual = structuredClone(samples['rich-en']);
+  annual.slides.find(s => s.id === 'model_journey').data.top_models[0].display_name = 'example@example.invalid';
+  annual.model_bond.transition_moment.to_display_name = 'example@example.invalid';
+  annual.night_moment.model = 'example@example.invalid';
+  for (const id of ['model_journey', 'memorable_moments']) {
+    assert.doesNotMatch(render(annual, id), /example\.invalid/);
+  }
+  assert.match(render(annual, 'cover', { nickname: 'A&B' }), /A&amp;B/);
+  const shapes = new Set();
+  for (const id of Object.keys(ARCHETYPE_THEMES).filter(id => !id.includes('calibrat'))) {
+    annual.profile.archetype_id = id;
+    const svg = render(annual, 'dev_profile');
+    assert.equal(svg, render(annual, 'dev_profile'));
+    shapes.add(svg.replace(/<defs>.*?<\/defs>|<text.*?<\/text>|#[\da-f]{6}/gi, ''));
+  }
+  assert.equal(shapes.size, 9);
+});
+
+test('Orbit long export uses the shared IPC route and preserves cost, attribution and history controls', async () => {
+  const annual = structuredClone(samples['rich-zh']);
+  annual.data_availability = 'historical_only';
+  const ctx = { usageManager: { getAnnualReport: async () => annual } };
+  let result;
+  await handleInsightsReadCommand('insights_poster_svg', {
+    kind: 'annual_long', year: 2026, theme: 'dark', nickname: 'Replay', hideEquivalentCost: true,
+  }, reply => { result = reply; }, ctx);
+  assert.ok(result.ok);
+  assert.equal(result.height, 2720);
+  assert.equal(result.width, 1080);
+  assert.ok(result.svg.includes('viewBox="0 0 1080 2720"'));
+  for (const label of ['@Replay', '仅含历史账本', '编码足迹', '深思架构师', '22:00', '89.4%']) {
+    assert.ok(result.svg.includes(label), label);
+  }
+  assert.doesNotMatch(result.svg, /\$|rgba\(|undefined|NaN/);
+  const normal = renderAnnualLongPosterSvg(annual, orbit);
+  assert.match(normal.svg, /按 API 价格估算/);
+  assert.equal(normal.svg, renderAnnualLongPosterSvg(annual, orbit).svg);
+});
+
+test('Orbit long export handles multi-year, private, sparse and empty activity', () => {
+  for (const a of Object.values(samples)) {
+    for (const theme of ['dark', 'light']) {
+      const annual = structuredClone(a);
+      const journey = annual.slides.find(s => s.id === 'model_journey');
+      if (journey?.data.top_models?.length) journey.data.top_models[0].display_name = 'test@example.invalid';
+      const result = renderAnnualLongPosterSvg(annual, {
+        ...orbit, theme, hideEquivalentCost: true, nickname: 'test@example.invalid',
+      });
+      assert.equal(result.height, annual.has_data ? 2720 : 1440);
+      assert.doesNotMatch(result.svg, /NaN|Infinity|undefined|\$|example\.invalid|<script/);
+      if (!annual.has_data) assert.equal(result.svg, renderAnnualLongPosterSvg(annual, { theme }).svg);
+    }
+  }
+  const all = renderAnnualLongPosterSvg(samples['all-time-en'], orbit);
+  assert.match(all.svg, /\d{4}-\d\d — \d{4}-\d\d/);
+});
+
+test('Orbit journey aligns the switch with its month and never infers one from a single model', () => {
+  const a = structuredClone(samples['rich-zh']);
+  const change = a.model_bond.transition_moment;
+  const journey = render(a, 'model_journey');
+  assert.ok(journey.includes('6月 主力模型切换'));
+  const marker = svg => svg.match(/<circle cx="([^"]+)" cy="[^"]+" r="19"/)?.[1];
+  assert.ok(marker(journey));
+  change.month = '2026-10';
+  const moved = render(a, 'model_journey');
+  assert.ok(Number(marker(moved)) > Number(marker(journey)));
+  assert.ok(moved.includes('10月 主力模型切换'));
+  for (const key of ['sparse-zh', 'solo-full-zh']) {
+    const solo = render(samples[key], 'model_journey');
+    assert.doesNotMatch(solo, /主力模型切换|→/);
+    assert.equal(marker(solo), undefined);
+  }
+});
+
+test('Orbit keeps the larger calendar labels and the original journey axis', () => {
+  const annual = samples['rich-zh'];
+  const mobile = renderAnnualLongPosterSvg(annual, orbit).svg;
+  const editorial = renderAnnualLongPosterSvg(annual).svg;
+  assert.match(mobile, /font-size="34"[^>]*>1月<\/text>/);
+  assert.match(editorial, /font-size="16"[^>]*>1月<\/text>/);
+  assert.match(render(annual, 'model_journey'), /font-size="26"[^>]*>06<\/text>/);
+});

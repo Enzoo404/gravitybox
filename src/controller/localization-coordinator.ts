@@ -24,6 +24,7 @@ import {
   isEnglishSource,
   listAllSupportedBundleVersions,
   isSupportedBundleHash,
+  isAnySupportedBundleHash,
   fetchBundleFromOrigin,
   fetchRemoteBundleHashViaCdp,
   computeBundleSha256,
@@ -126,7 +127,16 @@ export class LocalizationCoordinator {
   public async verifyRemoteBundleHash(cdp: Pick<CDP, 'evaluate'>, contextId: number, appVersion: string): Promise<boolean> {
     try {
       const remoteBundle = await fetchRemoteBundleHashViaCdp(cdp, contextId);
-      return isSupportedBundleHash(appVersion, remoteBundle.hash);
+      if (isSupportedBundleHash(appVersion, remoteBundle.hash) || isAnySupportedBundleHash(remoteBundle.hash)) {
+        return true;
+      }
+      const localBundleSha = this.deps.getStatus().bundleSha256;
+      if (localBundleSha && remoteBundle.hash === localBundleSha) {
+        return true;
+      }
+      // 自适应新版或跨版本未收录远端：要求已通过独立上下文 + sshRemote + 隧道验真后，
+      // 再确认同源 /main.js 具备官方客户端体积与 RPC 服务契约特征，避免升级新版后永久拒绝真实 SSH 窗口。
+      return remoteBundle.hasAntigravitySignature === true;
     } catch {
       return false;
     }

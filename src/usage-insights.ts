@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { getActiveLocale, translate } from './i18n.js';
-import { getTrustedPublicModelDisplayName, isTrustedPublicDisplayValue } from './model-catalog.js';
+import { getCanonicalTrustedPublicDisplayValue, getTrustedPublicModelDisplayName } from './model-catalog.js';
 import {
   extractThinkingEffort,
   normalizeThinkingEffort,
@@ -1575,10 +1575,11 @@ export function sanitizePublicModelDisplayName(baseModel: string): string {
   const clean = String(baseModel ?? '').trim();
   if (!clean) return 'Custom Model';
   if (/^Custom Model(?:\s+\d+)?$/.test(clean)) return clean;
-  if (isTrustedPublicDisplayValue(clean) && !containsUnsafePublicPii(clean)) return clean;
   const trusted = getTrustedPublicModelDisplayName(clean);
-  if (!trusted || containsUnsafePublicPii(trusted)) return 'Custom Model';
-  return trusted;
+  if (trusted && !containsUnsafePublicPii(trusted)) return trusted;
+  const canonicalDisplay = getCanonicalTrustedPublicDisplayValue(clean);
+  if (canonicalDisplay && !containsUnsafePublicPii(canonicalDisplay)) return canonicalDisplay;
+  return 'Custom Model';
 }
 
 export function createReportPublicModelLabelResolver(rawModels: Iterable<string>): (baseModel: string) => string {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { BrandMark } from '../components/BrandMark';
 import { Modal } from '../components/Modal';
@@ -78,15 +78,15 @@ export function UpdateSheetModal() {
       : `v${updateCheck.latestVersion}`
     : '';
 
-  const openReleasePage = () => {
+  const openReleasePage = useCallback(() => {
     const target =
       updateCheck.releaseUrl && updateCheck.releaseUrl.startsWith('https://github.com/')
         ? updateCheck.releaseUrl
         : RELEASES_URL;
     void openExternalUrl(target).catch((e) => showToast(String(e), true));
-  };
+  }, [updateCheck.releaseUrl, showToast]);
 
-  const handleCopyScoopCmd = async () => {
+  const handleCopyScoopCmd = useCallback(async () => {
     try {
       await navigator.clipboard.writeText(SCOOP_UPDATE_CMD);
       showToast(t('update.sheet.scoop_copied'));
@@ -94,9 +94,9 @@ export function UpdateSheetModal() {
     } catch {
       showToast(SCOOP_UPDATE_CMD);
     }
-  };
+  }, [showToast, t, closeUpdateModal]);
 
-  const handlePrimaryAction = () => {
+  const handlePrimaryAction = useCallback(() => {
     if (isInstalling) return;
     if (installMode === 'scoop') {
       void handleCopyScoopCmd();
@@ -114,7 +114,17 @@ export function UpdateSheetModal() {
     }
     setViewMode('progress');
     void startUpdateDownload({ silent: false });
-  };
+  }, [
+    isInstalling,
+    installMode,
+    handleCopyScoopCmd,
+    canAutoInstall,
+    openReleasePage,
+    closeUpdateModal,
+    isReady,
+    installDownloadedUpdate,
+    startUpdateDownload,
+  ]);
 
   const handleDismiss = () => {
     if (isInstalling) return;

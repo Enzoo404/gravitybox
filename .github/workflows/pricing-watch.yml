@@ -59,7 +59,7 @@ jobs:
     name: Auto Pricing Audit & Consensus Sync
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       actions: write
       contents: write
@@ -239,10 +239,28 @@ jobs:
           fi
           echo "PR URL: $PR_URL"
 
-          if [ "$EFFECTIVE_DECISION" = "green_auto_merge" ] && [ "$NEED_PUSH" = "true" ]; then
-            # PRs opened with GITHUB_TOKEN do not trigger pull_request workflows. Dispatch CI on the PR branch so the
-            # required "CI Gate" check reports on the PR head commit and auto-merge can complete under protect-main.
-            if [ -z "${PRICING_AUTO_MERGE_TOKEN:-}" ]; then
+          purge_jsdelivr() {
+            PURGE_URL="https://purge.jsdelivr.net/gh/${{ github.repository }}@main/assets/pricing-feed.json"
+            PURGED=false
+            for attempt in 1 2; do
+              if PURGE_RESP=$(curl -fsS --max-time 15 "$PURGE_URL" 2>&1); then
+                echo "jsDelivr purge succeeded (attempt $attempt): $PURGE_RESP"
+                PURGED=true
+                break
+              fi
+              [ "$attempt" -lt 2 ] && sleep 3
+            done
+            if [ "$PURGED" != "true" ]; then
+              echo "::warning::jsDelivr CDN purge failed after 2 attempts for $PURGE_URL: $PURGE_RESP"
+            fi
+          }
+
+          # PRs opened/pushed with GITHUB_TOKEN do not trigger pull_request workflows. Dispatch CI whenever
+          # the branch was pushed or its head commit still lacks a "CI Gate" check (covers both green & yellow PRs
+          # as well as NEED_PUSH=false re-runs).
+          if [ -z "${PRICING_AUTO_MERGE_TOKEN:-}" ]; then
+            HAS_CI_GATE=$(gh pr view "$PR_URL" --json statusCheckRollup --jq '[.statusCheckRollup[]? | select(.name == "CI Gate")] | length' 2>/dev/null || echo "0")
+            if [ "$NEED_PUSH" = "true" ] || [ "${HAS_CI_GATE:-0}" = "0" ]; then
               gh workflow run ci.yml --ref "$BRANCH" || echo "::warning::Failed to dispatch CI on $BRANCH; the PR will wait for manual CI."
             fi
           fi
@@ -251,22 +269,32 @@ jobs:
             if gh pr merge "$PR_URL" --squash --delete-branch; then
               echo "Auto-merged immediately into ${{ github.ref_name }}."
               echo "merged=true" >> "$GITHUB_OUTPUT"
-              PURGE_URL="https://purge.jsdelivr.net/gh/${{ github.repository }}@main/assets/pricing-feed.json"
-              PURGED=false
-              for attempt in 1 2; do
-                if PURGE_RESP=$(curl -fsS --max-time 15 "$PURGE_URL" 2>&1); then
-                  echo "jsDelivr purge succeeded (attempt $attempt): $PURGE_RESP"
-                  PURGED=true
-                  break
-                fi
-                [ "$attempt" -lt 2 ] && sleep 3
-              done
-              if [ "$PURGED" != "true" ]; then
-                echo "::warning::jsDelivr CDN purge failed after 2 attempts for $PURGE_URL: $PURGE_RESP"
-              fi
+              purge_jsdelivr
             elif gh pr merge "$PR_URL" --auto --squash --delete-branch; then
               echo "Enabled auto-merge pending required status checks."
-              echo "merged=auto_queued" >> "$GITHUB_OUTPUT"
+              MERGED_AFTER_WAIT=false
+              # R-11: When auto-merge completes under GITHUB_TOKEN, GitHub Actions will not trigger on: push
+              # (purge-cdn). Wait up to ~8 minutes for CI Gate & auto-merge so we can purge jsDelivr immediately.
+              if [ -z "${PRICING_AUTO_MERGE_TOKEN:-}" ]; then
+                for poll in $(seq 1 24); do
+                  sleep 20
+                  PR_STATE=$(gh pr view "$PR_URL" --json state --jq '.state' 2>/dev/null || echo "")
+                  if [ "$PR_STATE" = "MERGED" ]; then
+                    echo "Auto-merge completed on poll $poll; purging jsDelivr CDN cache."
+                    purge_jsdelivr
+                    MERGED_AFTER_WAIT=true
+                    break
+                  elif [ "$PR_STATE" = "CLOSED" ]; then
+                    echo "::warning::PR $PR_URL was closed without merging."
+                    break
+                  fi
+                done
+              fi
+              if [ "$MERGED_AFTER_WAIT" = "true" ]; then
+                echo "merged=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "merged=auto_queued" >> "$GITHUB_OUTPUT"
+              fi
             else
               echo "::warning::Created green PR $PR_URL, but GitHub repository settings prevented automatic merge."
               gh pr comment "$PR_URL" --body "已通过双源共识与本地定价门禁，但仓库分支保护或自动合并权限阻止了自动合入。如需全自动合入，请启用仓库 Allow auto-merge，或在分支保护需要 CI Gate 时配置 \`PRICING_AUTO_MERGE_TOKEN\`。"

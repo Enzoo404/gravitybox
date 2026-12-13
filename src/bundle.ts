@@ -37,6 +37,17 @@ export function isSupportedBundleHash(version: string | undefined, sha256: strin
   return Boolean(ADDITIONAL_REMOTE_BUNDLES.get(version)?.has(sha256));
 }
 
+export function isAnySupportedBundleHash(sha256: string | undefined): boolean {
+  if (!sha256) return false;
+  for (const expected of SUPPORTED_BUNDLES.values()) {
+    if (expected === sha256) return true;
+  }
+  for (const hashes of ADDITIONAL_REMOTE_BUNDLES.values()) {
+    if (hashes.has(sha256)) return true;
+  }
+  return false;
+}
+
 export function isVerifiedVersion(version?: string): boolean {
   return typeof version === 'string' && VERIFIED_VERSIONS.has(version);
 }
@@ -516,7 +527,7 @@ export async function fetchBundleWithHash(origin: string, timeout = 8000): Promi
 export async function fetchRemoteBundleHashViaCdp(
   cdp: Pick<CDP, 'evaluate'>,
   contextId: number
-): Promise<{ source: string | undefined; hash: string; bytes: number }> {
+): Promise<{ source: string | undefined; hash: string; bytes: number; hasAntigravitySignature?: boolean }> {
   if (!isValidExecutionContextId(contextId)) {
     throw new Error(bt('cdp.eval_failed'));
   }
@@ -531,7 +542,14 @@ export async function fetchRemoteBundleHashViaCdp(
         if (buf.byteLength > 20000000) throw new Error('bundle_size_exceeded');
         const digest = await crypto.subtle.digest('SHA-256', buf);
         const hash = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
-        return { hash, bytes: buf.byteLength };
+        let hasAntigravitySignature = false;
+        if (buf.byteLength >= 100000) {
+          try {
+            const text = new TextDecoder('utf-8', { fatal: false }).decode(buf);
+            hasAntigravitySignature = text.includes('exa.language_server_pb.LanguageServerService');
+          } catch {}
+        }
+        return { hash, bytes: buf.byteLength, hasAntigravitySignature };
       } finally {
         if (timer !== null) clearTimeout(timer);
       }
@@ -542,7 +560,12 @@ export async function fetchRemoteBundleHashViaCdp(
   if (!res || typeof res.hash !== 'string' || !/^[0-9a-f]{64}$/i.test(res.hash)) {
     throw new Error(bt('bundle.resource_timeout'));
   }
-  return { source: undefined, hash: res.hash.toLowerCase(), bytes: Number(res.bytes) || 0 };
+  return {
+    source: undefined,
+    hash: res.hash.toLowerCase(),
+    bytes: Number(res.bytes) || 0,
+    hasAntigravitySignature: res.hasAntigravitySignature === true,
+  };
 }
 
 /** Keep extractor evidence; generic text is a label, never invent a button role. */

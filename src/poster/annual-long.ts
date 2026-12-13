@@ -1,3 +1,4 @@
+import { ORBIT_LONG_HEIGHT, renderOrbit } from './orbit.js';
 import type { AnnualMonthlyTopModel, AnnualReport, AnnualWeeklyRhythm } from '../annual-report.js';
 import type { AnnualSlideRenderContext, PosterRenderOptions, PosterRenderResult } from './types.js';
 import {
@@ -134,6 +135,16 @@ export function renderAnnualLongPosterSvg(
 
   const atm = getLongScrollAtmosphere(annual, theme);
   const uid = `r6-long-${atm.isDark ? 'd' : 'l'}`;
+  if (options.annualStyle === 'orbit') {
+    const svg = renderOrbit(annual, 'chronicle', { isEn, atm, uid, hideCost }, nickname, true);
+    return {
+      kind: 'annual_long',
+      width,
+      height: ORBIT_LONG_HEIGHT,
+      svg: normalizeSvgRgbaAttributes(svg),
+      suggestedFilename: `gravitybox-replay-${periodSlug}-chronicle.png`,
+    };
+  }
   const mainColor = atm.accent;
   const extraDefs: string[] = [];
 
