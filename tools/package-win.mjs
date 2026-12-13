@@ -18,6 +18,7 @@ import {
 } from './release-integrity.mjs';
 import { VALIDATION_SCOPE_ALL, buildInfoPayload, describeValidationScope, resolvePackagingScope } from './release-scope.mjs';
 import { scanDirectoryForPrivacy } from './check-privacy.mjs';
+import { isDirectEntry, SHA256_HEX_RE } from './lib/common.mjs';
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -25,7 +26,6 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 export { WIN_RELEASE_BUILD_META_REL };
 export const WINDOWS_TARGET_ARCH = 'x64';
 export const WINDOWS_CARGO_TARGET = 'x86_64-pc-windows-msvc';
-const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
 /** Records the release binary hashes bound to the exact windowsSourceDigest used to build them. */
 export async function writeWinReleaseBuildMeta({
@@ -550,15 +550,7 @@ async function main() {
   }, null, 2));
 }
 
-function isDirectEntry() {
-  if (typeof process.argv[1] !== 'string') return false;
-  if (process.platform === 'win32') {
-    return resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase();
-  }
-  return import.meta.url === pathToFileURL(process.argv[1]).href;
-}
-
-if (isDirectEntry()) {
+if (isDirectEntry(import.meta.url)) {
   main().catch(error => {
     console.error(`[package-win] ${error?.message ?? error}`);
     process.exitCode = 1;

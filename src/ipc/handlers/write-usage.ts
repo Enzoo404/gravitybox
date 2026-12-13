@@ -1,8 +1,7 @@
 import { join } from 'node:path';
 import { atomicJson } from '../../files.js';
 import { bt } from '../../i18n.js';
-import type { IpcHandlerContext, IpcReplyFn } from '../context.js';
-import type { WriteCommandOutcome } from './write-accounts.js';
+import type { IpcHandlerContext, IpcReplyFn, WriteCommandOutcome } from '../context.js';
 
 function parseSupportedRevalueMode(raw: unknown): 'force_all' | 'unpriced_only' {
   if (raw === undefined || raw === null || raw === '') return 'force_all';

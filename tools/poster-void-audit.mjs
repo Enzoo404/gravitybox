@@ -33,19 +33,10 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { inflateSync } from 'node:zlib';
+import { findChromeBinary } from './lib/chrome.mjs';
 
 const execFileAsync = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-
-const CHROME_CANDIDATES = [
-  process.env.GRAVITYBOX_CHROME,
-  process.env.CHROME_BIN,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-].filter(Boolean);
 
 // ---------- PNG decode (8-bit RGB/RGBA, non-interlaced; what Chrome emits) ----------
 export function decodePng(buf) {
@@ -238,7 +229,7 @@ export function findEmptyRects(img, opts = {}) {
 }
 
 export function findChrome() {
-  return CHROME_CANDIDATES.find(p => existsSync(p)) ?? null;
+  return findChromeBinary({ includeTestBrowser: false });
 }
 
 function unescapeHtmlEntities(str) {

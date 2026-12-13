@@ -17,6 +17,7 @@ function appText(
 import {
   createProxyFetch,
   downloadFileWithProxy,
+  isRedirectStatus,
   type ProxyStreamDownloadOptions,
   type ProxyStreamDownloadResult,
 } from './proxy.js';
@@ -166,10 +167,6 @@ async function atomicWriteUtf8(targetPath: string, content: string, signal?: Abo
     await unlink(tmpPath).catch(() => {});
     throw error;
   }
-}
-
-function isRedirectStatus(status: number): boolean {
-  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
 }
 
 async function fetchSidecarText(

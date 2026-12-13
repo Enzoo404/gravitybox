@@ -15,10 +15,10 @@ import {
   windowsSourceDigest,
 } from './release-integrity.mjs';
 import { resolveWindowsPackagePaths, WINDOWS_TARGET_ARCH } from './package-win.mjs';
+import { SHA256_HEX_RE } from './lib/common.mjs';
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
-const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const WINDOWS_ABS_NO_SPACE_RE = /^[A-Za-z]:\\[^\s]+$/;
 const FATAL_LOG_RE = /ERR_MODULE_NOT_FOUND|SyntaxError|ReferenceError|UnhandledPromiseRejection|TypeError:/;
 

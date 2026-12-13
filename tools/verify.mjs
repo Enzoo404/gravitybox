@@ -18,8 +18,7 @@ import {
 } from './release-integrity.mjs';
 import { describeValidationScope, parseTargetAppVersionArg, recordedScopeFields, resolveValidationScope, VALIDATION_SCOPE_TARGETED } from './release-scope.mjs';
 import { computeSwiftInputsDigest, nativeBuildArgs } from './native-build.mjs';
-
-const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+import { isDirectEntry, SHA256_HEX_RE } from './lib/common.mjs';
 
 /**
  * Only records Windows release binary hashes into `.cache/verified-release.json` when
@@ -534,15 +533,7 @@ async function main() {
   process.stdout.write('全部自动检查通过\n');
 }
 
-function isDirectEntry() {
-  if (typeof process.argv[1] !== 'string') return false;
-  if (isWin) {
-    return resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase();
-  }
-  return import.meta.url === pathToFileURL(process.argv[1]).href;
-}
-
-if (isDirectEntry()) {
+if (isDirectEntry(import.meta.url)) {
   main().catch(async error => {
     console.error(`[verify] ${error?.message ?? error}`);
     await reportGenericErrorToStepSummary(error);

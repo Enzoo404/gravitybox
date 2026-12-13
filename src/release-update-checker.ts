@@ -1,5 +1,5 @@
 import { bt } from './i18n.js';
-import { createProxyFetch } from './proxy.js';
+import { createProxyFetch, isRedirectStatus as isRedirectStatusCode } from './proxy.js';
 import { APP_VERSION } from './version.js';
 import { sanitizeErrorMessage } from './errors.js';
 
@@ -143,10 +143,6 @@ function isAllowedHttpsGitHubReleaseEndpoint(url: URL): boolean {
     !url.password &&
     GITHUB_RELEASE_ALLOWED_HOSTS.has(url.hostname.toLowerCase())
   );
-}
-
-function isRedirectStatusCode(status: number): boolean {
-  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
 }
 
 const MAX_RELEASE_RESPONSE_BYTES = 512 * 1024;

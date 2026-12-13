@@ -1,9 +1,9 @@
-import type { IpcHandlerContext, IpcReplyFn } from './context.js';
+import type { IpcHandlerContext, IpcReplyFn, WriteCommandOutcome } from './context.js';
 import { tryHandleSyncSystemCommand, handleSystemReadCommand } from './handlers/read-system.js';
 import { handleAccountsReadCommand } from './handlers/read-accounts.js';
 import { handleUsageReadCommand } from './handlers/read-usage.js';
 import { handleInsightsReadCommand } from './handlers/read-insights.js';
-import { handleAccountsWriteCommand, type WriteCommandOutcome } from './handlers/write-accounts.js';
+import { handleAccountsWriteCommand } from './handlers/write-accounts.js';
 import { handleUsageWriteCommand } from './handlers/write-usage.js';
 import { handleLocalizationWriteCommand } from './handlers/write-localization.js';
 import { handleSystemWriteCommand } from './handlers/write-system.js';

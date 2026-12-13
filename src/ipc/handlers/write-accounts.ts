@@ -2,9 +2,8 @@ import type { Account } from '../../accounts.js';
 import { bt } from '../../i18n.js';
 import { registerObservedModelsFromSource } from '../../pricing-catalog-runtime.js';
 import { fuseAccountQuotaAcrossEnvironments } from '../../ipc-projections.js';
-import type { IpcHandlerContext, IpcReplyFn } from '../context.js';
-
-export type WriteCommandOutcome = 'replied' | 'status' | 'unhandled';
+import type { IpcHandlerContext, IpcReplyFn, WriteCommandOutcome } from '../context.js';
+export type { WriteCommandOutcome };
 
 export async function handleAccountsWriteCommand(
   command: string,

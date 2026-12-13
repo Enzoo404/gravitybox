@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, resolve } from 'node:path';
 import { TEST_CHROME_PATH } from './setup-test-browser.mjs';
+import { resolveChromeBinaryOrThrow } from './lib/chrome.mjs';
+import { isDirectEntry } from './lib/common.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const defaultAssetsDir = join(root, 'assets');
@@ -80,18 +82,11 @@ function buildTraySvg(statusKey) {
 }
 
 export function resolveChromeBin(env = process.env, existsFn = existsSync) {
-  const candidates = [
-    env.CHROME_BIN,
-    env.CHROME_PATH,
-    env.PUPPETEER_EXECUTABLE_PATH,
-    TEST_CHROME_PATH,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  ].filter(Boolean);
-  const hit = candidates.find(candidate => existsFn(candidate));
-  if (!hit) {
-    throw new Error('未找到可用的 Chrome/Chromium，请设置 CHROME_BIN 或运行 node tools/setup-test-browser.mjs');
-  }
-  return hit;
+  return resolveChromeBinaryOrThrow({
+    env,
+    existsFn,
+    includeTestBrowser: Boolean(TEST_CHROME_PATH),
+  });
 }
 
 const SIZES = [
@@ -164,14 +159,6 @@ export function generateIcons({
   }
 }
 
-function isDirectEntry() {
-  if (typeof process.argv[1] !== 'string') return false;
-  if (process.platform === 'win32') {
-    return resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase();
-  }
-  return import.meta.url === pathToFileURL(process.argv[1]).href;
-}
-
-if (isDirectEntry()) {
+if (isDirectEntry(import.meta.url)) {
   generateIcons();
 }

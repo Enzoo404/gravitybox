@@ -7,24 +7,16 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CDP } from '../dist/cdp.js';
-import { TEST_CHROME_PATH } from './setup-test-browser.mjs';
+import { resolveChromeBinaryOrThrow } from './lib/chrome.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, '..');
 const defaultOutDir = join(root, 'assets', 'screenshots', 'hud');
 
 function resolveChromeBinary() {
-  const candidates = [
-    process.env.CHROME_BIN,
-    process.env.CHROME_PATH,
-    process.env.PUPPETEER_EXECUTABLE_PATH,
-    TEST_CHROME_PATH,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  ].filter(Boolean);
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-  throw new Error('未找到可用的 Chromium / Chrome 可执行文件，请先运行 node tools/setup-test-browser.mjs 或设置 CHROME_BIN');
+  return resolveChromeBinaryOrThrow({
+    errorMessage: '未找到可用的 Chromium / Chrome 可执行文件，请先运行 node tools/setup-test-browser.mjs 或设置 CHROME_BIN',
+  });
 }
 
 function buildShowcaseHtml({ locale, dark, compactBarOnly }) {

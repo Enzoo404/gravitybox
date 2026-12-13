@@ -1,6 +1,5 @@
 import { bt, getActiveLocale, resolveLocale } from '../../i18n.js';
-import type { IpcHandlerContext, IpcReplyFn } from '../context.js';
-import type { WriteCommandOutcome } from './write-accounts.js';
+import type { IpcHandlerContext, IpcReplyFn, WriteCommandOutcome } from '../context.js';
 
 export async function handleLocalizationWriteCommand(
   command: string,

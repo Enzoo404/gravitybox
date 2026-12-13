@@ -5,8 +5,7 @@ import {
   resolveEffectiveProxy,
   setRuntimeProxyConfig,
 } from '../../proxy.js';
-import type { IpcHandlerContext, IpcReplyFn } from '../context.js';
-import type { WriteCommandOutcome } from './write-accounts.js';
+import type { IpcHandlerContext, IpcReplyFn, WriteCommandOutcome } from '../context.js';
 
 export async function handleSystemWriteCommand(
   command: string,

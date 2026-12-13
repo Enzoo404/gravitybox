@@ -1,6 +1,7 @@
 import { readdir, realpath } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -37,27 +38,49 @@ export function selectTestFiles(entries, mode = 'all') {
     .sort().map(name => join('test', name));
 }
 
-async function main() {
-  const args = process.argv.slice(2);
-  if (args.length > 1 || args.some(arg => !['--native', '--fast'].includes(arg))) {
-    throw new Error('用法：node tools/run-tests.mjs [--native | --fast]');
+export function parseRunTestArgs(args) {
+  const flags = args.filter(arg => arg.startsWith('-'));
+  const files = args.filter(arg => !arg.startsWith('-'));
+  if (flags.some(arg => !['--native', '--fast'].includes(arg))) {
+    throw new Error('用法：node tools/run-tests.mjs [--native | --fast | <test-file.mjs> ...]');
   }
-  const mode = args[0]?.slice(2) ?? 'all';
-  let selected = selectTestFiles(await readdir(join(root, 'test')), mode);
-  if (selected.length === 0) throw new Error(`未找到匹配的测试文件（mode=${mode}）`);
+  if (flags.length > 1 || (flags.length > 0 && files.length > 0)) {
+    throw new Error('用法：node tools/run-tests.mjs [--native | --fast | <test-file.mjs> ...]');
+  }
+  if (files.length > 0) {
+    return { mode: 'explicit', files };
+  }
+  return { mode: flags[0]?.slice(2) ?? 'all', files: [] };
+}
+
+async function main() {
+  const parsed = parseRunTestArgs(process.argv.slice(2));
+  let selected;
+  if (parsed.mode === 'explicit') {
+    selected = parsed.files.map((f) => {
+      const abs = resolve(root, f);
+      if (!f.endsWith('.mjs') || !existsSync(abs)) {
+        throw new Error(`未找到测试文件：${f}`);
+      }
+      return f;
+    });
+  } else {
+    selected = selectTestFiles(await readdir(join(root, 'test')), parsed.mode);
+    if (selected.length === 0) throw new Error(`未找到匹配的测试文件（mode=${parsed.mode}）`);
+  }
 
   if (process.platform === 'win32') {
-    if (mode === 'native') {
+    if (parsed.mode === 'native') {
       process.stdout.write('[run-tests] Windows 环境无 macOS Swift 工具链，跳过 macOS native-*.test.mjs\n');
       return;
     }
-    if (mode === 'all') {
+    if (parsed.mode === 'all') {
       const macNative = selected.filter(file => basename(file).startsWith('native-'));
       if (macNative.length > 0) {
         process.stdout.write(`[run-tests] Windows 环境自动跳过 ${macNative.length} 个 macOS Swift 原生测试（native-*.test.mjs）\n`);
         selected = selected.filter(file => !basename(file).startsWith('native-'));
       }
-      if (selected.length === 0) throw new Error(`未找到匹配的测试文件（mode=${mode}）`);
+      if (selected.length === 0) throw new Error(`未找到匹配的测试文件（mode=${parsed.mode}）`);
     }
   }
 
