@@ -145,8 +145,19 @@ test('Orbit keeps the larger calendar and monthly labels without altering the ed
 });
 
 test('Every standalone Orbit export pairs Antigravity header with GravityBox credit', async () => {
+  const stripInlineTags = (raw) => {
+    let out = '';
+    let inTag = false;
+    for (let i = 0; i < raw.length; i += 1) {
+      const ch = raw[i];
+      if (ch === '<') { inTag = true; continue; }
+      if (ch === '>') { inTag = false; continue; }
+      if (!inTag) out += ch;
+    }
+    return out;
+  };
   const extractText = svg =>
-    [...svg.matchAll(/<text\b[^>]*>([\s\S]*?)<\/text>/g)].map(m => m[1].replace(/<[^>]+>/g, ''));
+    [...svg.matchAll(/<text\b[^>]*>([\s\S]*?)<\/text>/g)].map(m => stripInlineTags(m[1]));
   for (const locale of ['zh', 'en']) {
     const annual = samples['rich-' + locale];
     const ctx = { usageManager: { getAnnualReport: async () => annual } };

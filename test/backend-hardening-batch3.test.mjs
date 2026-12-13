@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as proxyBarrel from '../dist/proxy.js';
 import { safeDecodeComponent, unbracketHost } from '../dist/proxy/url.js';
 import { findChromeBinary, resolveChromeBinaryOrThrow } from '../tools/lib/chrome.mjs';
@@ -78,9 +78,12 @@ test('tools/lib 与 run-tests: 共享 Chrome 探测、SHA256 正则、isDirectEn
   assert.equal(SHA256_HEX_RE.test('A'.repeat(64)), false);
   assert.equal(SHA256_HEX_RE.test('a'.repeat(63)), false);
 
-  assert.equal(isDirectEntry('file:///tmp/demo.mjs', '/tmp/demo.mjs', 'darwin'), true);
-  assert.equal(isDirectEntry('file:///tmp/demo.mjs', '/tmp/other.mjs', 'darwin'), false);
-  assert.equal(isDirectEntry('file:///tmp/demo.mjs', undefined, 'darwin'), false);
+  const selfFilePath = fileURLToPath(import.meta.url);
+  const selfFileUrl = pathToFileURL(selfFilePath).href;
+  const otherFilePath = join(REPO_ROOT, 'tools', 'run-tests.mjs');
+  assert.equal(isDirectEntry(selfFileUrl, selfFilePath), true);
+  assert.equal(isDirectEntry(selfFileUrl, otherFilePath), false);
+  assert.equal(isDirectEntry(selfFileUrl, ''), false);
 
   const picked = findChromeBinary({
     env: { CHROME_BIN: '/fake/chrome-bin' },
