@@ -742,20 +742,28 @@ export function getCanonicalTrustedPublicDisplayValue(displayName: string): stri
   const trimmed = displayName.trim();
   if (!trimmed || /[\u0000-\u001F\u007F/\\]/.test(trimmed)) return null;
   const lower = trimmed.toLowerCase();
+  const resolveCanonical = (key: string, val: string): string => {
+    const cleanVal = val.trim();
+    return cleanVal === key || cleanVal.toLowerCase() === key.toLowerCase()
+      ? prettifyModelSlug(cleanVal)
+      : cleanVal;
+  };
   for (const [key, val] of Object.entries(MODEL_NAMES)) {
-    if (typeof val === 'string' && val.trim().toLowerCase() === lower) {
-      const cleanVal = val.trim();
-      return cleanVal === key || cleanVal.toLowerCase() === key.toLowerCase()
-        ? prettifyModelSlug(cleanVal)
-        : cleanVal;
+    if (typeof val !== 'string') continue;
+    const cleanVal = val.trim();
+    if (!cleanVal) continue;
+    const canonical = resolveCanonical(key, cleanVal);
+    if (cleanVal.toLowerCase() === lower || canonical.toLowerCase() === lower) {
+      return canonical;
     }
   }
   for (const [key, spec] of Object.entries(remoteModelSpecs)) {
-    if (typeof spec?.displayName === 'string' && spec.displayName.trim().toLowerCase() === lower) {
-      const cleanVal = spec.displayName.trim();
-      return cleanVal === key || cleanVal.toLowerCase() === key.toLowerCase()
-        ? prettifyModelSlug(cleanVal)
-        : cleanVal;
+    if (typeof spec?.displayName !== 'string') continue;
+    const cleanVal = spec.displayName.trim();
+    if (!cleanVal) continue;
+    const canonical = resolveCanonical(key, cleanVal);
+    if (cleanVal.toLowerCase() === lower || canonical.toLowerCase() === lower) {
+      return canonical;
     }
   }
   return null;

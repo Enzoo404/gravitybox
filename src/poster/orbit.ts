@@ -379,18 +379,24 @@ export function renderOrbit(
     return { h, maximum, peak, hh };
   }
   function cacheCost() {
-    const value = totals.total_cache_saved_usd;
+    const value = Number.isFinite(totals.total_cache_saved_usd) ? totals.total_cache_saved_usd : 0;
     const cost = ctx.hideCost
       ? ''
       : totals.pricing_coverage === 'full' || totals.pricing_coverage === 'partial'
-        ? localize('按 API 价格估算', 'API estimate') +
-          (totals.pricing_coverage === 'partial' ? localize('（部分计价）', ' (partial)') : '') +
-          (value < 0 ? localize('，额外成本 ', ' · premium ') : localize('，节省 ', ' · saved ')) +
-          formatUsd(Math.abs(value))
+        ? Math.abs(value) < 0.005
+          ? ''
+          : localize('按 API 价格估算', 'API estimate') +
+            (totals.pricing_coverage === 'partial' ? localize('（部分计价）', ' (partial)') : '') +
+            (value < 0 ? localize('，额外成本 ', ' · premium ') : localize('，节省 ', ' · saved ')) +
+            formatUsd(Math.abs(value))
         : localize('未计价', 'Unpriced');
     return cost;
   }
-  const fmt = (n: number) => n.toLocaleString('en-US');
+  const fmt = (n: number) => (Number.isFinite(n) ? Math.round(n) : 0).toLocaleString('en-US');
+  const safeCacheHitPct = Number.isFinite(totals.overall_cache_hit_pct)
+    ? Math.max(0, Math.min(100, Math.round(totals.overall_cache_hit_pct * 10) / 10))
+    : 0;
+  const formatPct = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
 
   const left = (y: number, msg: string, size = 40, color = foreground, weight = 520) =>
     text(78, y, msg, size, weight, color, 'start', 0, 918);
@@ -434,7 +440,7 @@ export function renderOrbit(
     const { top, share } = leader();
     const model = modelLabel(top?.display_name || annual.model_bond.top_model_display_name, '—');
     artwork += text(540, 248, period, 152, 720, foreground, 'middle', -5);
-    artwork += dateCaption(298, 26);
+    artwork += dateCaption(312, 26);
     artwork += '<g transform="translate(226.8 128) scale(.58)">' + planet() + '</g>';
     artwork += text(
       540,
@@ -450,8 +456,8 @@ export function renderOrbit(
       540,
       934,
       localize(
-        '活跃 ' + days + ' 天   ·   ' + totals.total_sessions + ' 场会话',
-        days + ' active days   ·   ' + totals.total_sessions + ' sessions',
+        '活跃 ' + fmt(days) + ' 天   ·   ' + fmt(totals.total_sessions) + ' 场会话',
+        fmt(days) + ' active days   ·   ' + fmt(totals.total_sessions) + ' sessions',
       ),
       42,
       550,
@@ -495,7 +501,7 @@ export function renderOrbit(
         gold,
       );
     const { h, maximum, peak, hh } = rhythm();
-    const pct = Math.max(0, Math.min(100, totals.overall_cache_hit_pct));
+    const pct = safeCacheHitPct;
     const dialY = 1876;
     artwork += dot(302, dialY, 356, haloFill(primary, 0.26)) + dot(778, dialY, 354, haloFill(mint, 0.12));
     const radial = (cx: number, r: number, t: number) => [fix(cx + r * sin(t)), fix(dialY - r * cos(t))];
@@ -519,7 +525,7 @@ export function renderOrbit(
     });
     artwork +=
       text(302, dialY + 18, maximum ? hh(peak) + ':00' : '—', 65, 700, foreground, 'middle', -2) +
-      text(778, dialY + 18, pct + '%', 65, 700, foreground, 'middle', -2);
+      text(778, dialY + 18, formatPct(pct) + '%', 65, 700, foreground, 'middle', -2);
     artwork +=
       text(302, 2116, localize('最活跃时段', 'Peak hour'), 38, 600, gold) +
       text(778, 2116, localize('缓存命中率', 'Cache hit rate'), 38, 600, mint);
@@ -576,7 +582,7 @@ export function renderOrbit(
   } else if (chapter === 'cover') {
     artwork += aura(885, 376, 605, secondary, light ? 0.14 : 0.22);
     artwork += center(276, period, annual.year ? 196 : 142, 720);
-    artwork += dateCaption(326, 27);
+    artwork += dateCaption(352, 27);
     artwork += '<g transform="translate(64.8 70) scale(.88)">' + planet() + '</g>';
     artwork += center(1174, compactTokens(totals.total_tokens) + ' Tokens', 108, 710);
     artwork += note(
@@ -666,10 +672,10 @@ export function renderOrbit(
         before.length + after.length > 32
           ? localize(label + '，' + after + ' 成为主力。', after + ' took the lead in ' + label)
           : label + '  ·  ' + before + ' → ' + after;
-      artwork += note(1290, summary, foreground, 44);
+      artwork += note(1266, summary, foreground, 44);
     } else if (months[peakIndex]) {
       artwork += note(
-        1290,
+        1266,
         localize(
           '月用量在 ' + months[peakIndex]!.month + ' 达到峰值',
           'Monthly usage peaked in ' + months[peakIndex]!.month,
@@ -683,7 +689,7 @@ export function renderOrbit(
     artwork += aura(754, 705, 770, primary, 0.3);
     artwork += '<g transform="translate(27 26) scale(.95)">';
     artwork += dot(540, 728, 510, haloFill(primary, 0.64));
-    const pct = Math.max(0, Math.min(100, totals.overall_cache_hit_pct)),
+    const pct = safeCacheHitPct,
       thread = light ? linear(ink, primary, ink) : ice;
     artwork += repeatSvg(240, (i) => {
       let t = (i * tau) / 240,
@@ -701,11 +707,11 @@ export function renderOrbit(
         i * 1.5 + 25 + 30 * sin(t * 3),
       );
     });
-    artwork += '</g>' + text(540, 748, pct + '%', 116, 720, foreground, 'middle', -4);
+    artwork += '</g>' + text(540, 748, formatPct(pct) + '%', 116, 720, foreground, 'middle', -4);
     artwork += text(540, 820, localize('输入缓存命中率', 'Cache hit rate'), 40, 570, foreground);
     const amount = compactTokens(totals.total_cached_tokens);
     artwork += note(
-      1300,
+      1272,
       localize('共复用 ' + amount + ' 个输入 Token', amount + ' input tokens reused'),
       accent,
       52,
@@ -745,11 +751,11 @@ export function renderOrbit(
     let [x, y1] = polar(354, (peak * tau) / 24, y);
     if (maximum)
       artwork += dot(x, y1, 160, haloFill(secondary, 0.85)) + star(...polar(397, (peak * tau) / 24, y), 32);
-    const windowLabel = hh(peak) + ':00–' + hh(peak + 1) + ':00';
+    const windowLabel = hh(peak) + ':00–' + hh((peak + 1) % 24) + ':00';
     artwork += text(540, 739, maximum ? windowLabel : '—', 74, 700, foreground, 'middle', -2, 412);
     artwork += '</g>';
     artwork += center(
-      1305,
+      1285,
       maximum
         ? localize(
             '记录期内，这一时段共 ' + fmt(maximum) + ' 次请求',
@@ -773,7 +779,7 @@ export function renderOrbit(
       accent,
       610,
     );
-    artwork += text(66, 480, night ? night.time : date(first), 222, 720, foreground, 'start', -8);
+    artwork += text(66, 480, night ? night.time : date(first), 222, 720, foreground, 'start', night ? -8 : -2);
     artwork +=
       aura(773, 777, 590, secondary, 0.83) +
       dot(773, 791, 161, grad([['#fff7cd'], [highlight], [secondary]], false, 90));
@@ -851,7 +857,7 @@ export function renderOrbit(
         localize(' 占了你 ' + model.share + ' 的用量。', ' accounted for ' + model.share + ' of tokens.'),
       cache_architect:
         localize('输入 Token 的缓存命中率为 ', 'Input token cache hit rate · ') +
-        totals.overall_cache_hit_pct +
+        formatPct(safeCacheHitPct) +
         '%',
       polyglot_orchestrator: !Number.isFinite(modelData.model_count)
         ? fallback
@@ -899,8 +905,9 @@ export function renderOrbit(
   artwork += `<g opacity="${chromeOpacity}">`;
   artwork += `<g transform="translate(69 ${creditY - 24}) scale(.30)" fill="${foreground}"><path d="${logo[0]}"/><path opacity=".65" d="${logo[1]}"/></g>`;
   artwork += text(106, creditY, 'by GravityBox', 25, 580, foreground, 'start', -0.4, 340);
-  if (nickname)
-    artwork += text(1008, creditY, '@' + nickname.replace(/^@/, ''), 25, 540, foreground, 'end', 0, 310);
+  const cleanNick = nickname.replace(/^@+/, '').trim();
+  if (cleanNick)
+    artwork += text(1008, creditY, '@' + cleanNick, 25, 540, foreground, 'end', 0, 310);
   artwork += '</g>';
   if (annual.data_availability === 'historical_only')
     artwork += text(540, height - 45, localize('仅含历史账本', 'History only'), 25, 500, accent);
@@ -908,5 +915,5 @@ export function renderOrbit(
     artwork += repeatSvg(ANNUAL_SLIDE_ORDER.length, (i) =>
       dot(480 + i * 24, 1388, 4, foreground, i === ANNUAL_SLIDE_ORDER.indexOf(chapter) ? 0.9 : 0.28),
     );
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="${height}" viewBox="0 0 1080 ${height}" font-family="Helvetica Neue,Arial,PingFang SC,sans-serif"><defs>${defs}</defs>${artwork}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="${height}" viewBox="0 0 1080 ${height}" font-family="Helvetica Neue,Arial,PingFang SC,Segoe UI,Microsoft YaHei,sans-serif"><defs>${defs}</defs>${artwork}</svg>`;
 }

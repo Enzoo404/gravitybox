@@ -120,6 +120,18 @@ test('lintReleaseNotes：英文部分与英文折叠块提及禁用词、或英�
   // R-09: CJK inside <!-- app-update-en --> must fail
   const enBlockCjk = base.replace('<!-- app-update-en\n- Added a thing', '<!-- app-update-en\n- Added 某功能');
   assert.ok(lintReleaseNotes(enBlockCjk, ctx).some((p) => p.includes('CJK')));
+
+  // T3-09: Nested <details> inside Chinese block must not truncate outer block and cause false-positive English leak
+  const nestedZh = base.replace(
+    '- 新增词典热同步优化',
+    '- 新增词典热同步优化\n\n<details><summary>更多细节</summary>\n\n- 汉化词典明细\n\n</details>',
+  );
+  assert.deepEqual(lintReleaseNotes(nestedZh, ctx), []);
+
+  // T3-09: Exceeding 12 bullets in update blocks must fail
+  const thirteen = Array.from({ length: 13 }, (_, i) => `- Item ${i + 1}`).join('\n');
+  const tooManyEn = base.replace('<!-- app-update-en\n- Added a thing', `<!-- app-update-en\n${thirteen}`);
+  assert.ok(lintReleaseNotes(tooManyEn, ctx).some((p) => p.includes('上限')));
 });
 
 test('lintReleaseNotes：缺少 SHA、Windows 文件名或更新弹窗块时报错', () => {
@@ -132,7 +144,7 @@ test('lintReleaseNotes：缺少 SHA、Windows 文件名或更新弹窗块时报�
   assert.ok(problems.some((p) => p.includes('app-update-zh')));
 });
 
-test('parsePrepareCliOptions 校验缺失选项值与未知选项', () => {
+test('parsePrepareCliOptions 校验缺失选项值、非法 --prev 与未知选项', () => {
   assert.deepEqual(parsePrepareCliOptions(['--dir', 'out', '--prev', 'v1.4.0', '--win-run-id', '123', '--dry-run']), {
     dir: 'out',
     prev: 'v1.4.0',
@@ -141,5 +153,6 @@ test('parsePrepareCliOptions 校验缺失选项值与未知选项', () => {
   });
   assert.throws(() => parsePrepareCliOptions(['--dir']), /缺少参数值/);
   assert.throws(() => parsePrepareCliOptions(['--prev', '--dry-run']), /缺少参数值/);
+  assert.throws(() => parsePrepareCliOptions(['--prev', 'v01.4.0']), /标签格式/);
   assert.throws(() => parsePrepareCliOptions(['--bogus']), /未知选项/);
 });

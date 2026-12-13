@@ -2979,18 +2979,18 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`!document.getElementById('gb-annual-report-title')`), 5000, 'annual theater closed 880x580');
 
-      // R-01 + R-12: Standalone #annual window regression test (theme switch + refocus new availableYears ref must never blank stage)
+      // R-01 + R-12 + T3-03 + T3-04: Standalone #annual window regression test (theme switch, refocus, same-year switch, real mask/unmask)
       const { cdp: annualStandalone, errors: annualStandaloneErrors, targetId: annualStandaloneTargetId } = await openMockedPage({
-        hash: '?year=2026&years=2026,2025&accountId=all&environmentId=all&scope=dev-box.example.test%20%C2%B7%20Alice%20Demo#annual',
+        hash: '?year=2026&years=2026,2025&accountId=acc-1&environmentId=ssh:dev-box.example.test&scope=Alice%20Demo%20%C2%B7%20dev-box.example.test#annual',
         width: 440,
         height: 640,
         initialTheme: 'dark',
         initialLanguage: 'zh-Hans',
       });
       await waitUntil(
-        async () => annualStandalone.evaluate(`Boolean(document.querySelector('[data-testid="annual-poster-stage"] svg')) && Boolean(document.querySelector('[data-testid="annual-close-btn"]'))`),
+        async () => annualStandalone.evaluate(`Boolean(document.querySelector('[data-testid="annual-poster-stage"] svg')) && Boolean(document.querySelector('[data-testid="annual-close-btn"]')) && document.body.innerText.includes('Alice Demo') && document.body.innerText.includes('dev-box.example.test')`),
         8000,
-        'standalone #annual initial render'
+        'standalone #annual initial render with visible unmasked scopeLabel'
       );
       // 1) Toggle theme dark -> light via ui-config-changed (previously wiped reportReadyKey -> permanent blank stage)
       const firedTheme = await annualStandalone.evaluate(`window.__GB_SMOKE_EMIT__('ui-config-changed', { themeMode: 'light' })`);
@@ -3001,17 +3001,40 @@ async function runSmoke({ screenshotDir = null } = {}) {
         'standalone #annual stays rendered after theme toggle'
       );
       // 2) Refocus with fresh availableYears array reference via gb:annual-report-params
-      const firedRefocus = await annualStandalone.evaluate(`window.__GB_SMOKE_EMIT__('gb:annual-report-params', { year: 2026, availableYears: [2026, 2025], accountId: 'all', environmentId: 'all', scopeLabel: 'dev-box.example.test · Alice Demo' })`);
+      const firedRefocus = await annualStandalone.evaluate(`window.__GB_SMOKE_EMIT__('gb:annual-report-params', { year: 2026, availableYears: [2026, 2025], accountId: 'acc-1', environmentId: 'ssh:dev-box.example.test', scopeLabel: 'Alice Demo · dev-box.example.test' })`);
       assert.ok(firedRefocus >= 1, 'standalone #annual 应注册 gb:annual-report-params 监听器');
       await new Promise((r) => setTimeout(r, 200));
       const stillHasSvgAfterRefocus = await annualStandalone.evaluate(`Boolean(document.querySelector('[data-testid="annual-poster-stage"] svg'))`);
       assert.equal(stillHasSvgAfterRefocus, true, 'R-01: 独立 #annual 窗口二次聚焦后不得白屏卡死');
-      // 3) P2-12: Privacy mask toggle masks SSH host & nickname segments in standalone scopeLabel
+      // 3) T3-03: User selects 2025 inside #annual, then main window refocuses with year: 2025 -> must stay rendered
+      await annualStandalone.evaluate(`(() => {
+        const sel = document.querySelector('select');
+        if (!sel) return;
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+        setter.call(sel, '2025');
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await waitUntil(
+        async () => annualStandalone.evaluate(`document.querySelector('select')?.value === '2025' && Boolean(document.querySelector('[data-testid="annual-poster-stage"] svg'))`),
+        5000,
+        'standalone #annual switched to 2025'
+      );
+      await annualStandalone.evaluate(`window.__GB_SMOKE_EMIT__('gb:annual-report-params', { year: 2025, availableYears: [2026, 2025], accountId: 'acc-1', environmentId: 'ssh:dev-box.example.test', scopeLabel: 'Alice Demo · dev-box.example.test' })`);
+      await new Promise((r) => setTimeout(r, 200));
+      const stillHasSvgAfterSameYear = await annualStandalone.evaluate(`Boolean(document.querySelector('[data-testid="annual-poster-stage"] svg'))`);
+      assert.equal(stillHasSvgAfterSameYear, true, 'T3-03: 独立 #annual 窗口切至 2025 后收到同年份聚焦事件不得白屏');
+      // 4) T3-04: Privacy mask toggle masks AND cleanly unmasks SSH host & nickname segments in standalone scopeLabel
       await annualStandalone.evaluate(`window.__GB_SMOKE_EMIT__('ui-privacy-mask-session', { masked: true })`);
       await waitUntil(
         async () => annualStandalone.evaluate(`!document.body.innerText.includes('dev-box.example.test') && !document.body.innerText.includes('Alice Demo')`),
         4000,
         'standalone #annual privacy masks host and nickname'
+      );
+      await annualStandalone.evaluate(`window.__GB_SMOKE_EMIT__('ui-privacy-mask-session', { masked: false })`);
+      await waitUntil(
+        async () => annualStandalone.evaluate(`document.body.innerText.includes('dev-box.example.test') && document.body.innerText.includes('Alice Demo')`),
+        4000,
+        'standalone #annual privacy unmasks host and nickname'
       );
       assert.deepEqual(annualStandaloneErrors, [], `独立 #annual 窗口运行出现前端错误: ${annualStandaloneErrors.join('; ')}`);
       try { annualStandalone.close(); } catch {}

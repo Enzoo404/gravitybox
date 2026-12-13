@@ -984,7 +984,6 @@ export async function syncRemoteSessionUsage(
 
     let stepsComplete = true;
     let stepsDegradedByBudget = false;
-    let stepsHitDuplicatePage = false;
     if (needsStepsForMetadata) {
       if (authExpired || finalized || options.signal?.aborted) {
         return;
@@ -1013,12 +1012,8 @@ export async function syncRemoteSessionUsage(
             authExpired = true;
             firstError = firstError ?? 'auth_expired';
           }
-          if (stepsRes.complete === false) {
-            if (stepsRes.partialReason === 'duplicate_page') {
-              stepsHitDuplicatePage = true;
-            } else {
-              stepsComplete = false;
-            }
+          if (stepsRes.complete === false && stepsRes.partialReason !== 'duplicate_page') {
+            stepsComplete = false;
           }
           steps = Array.isArray(stepsRes.data) ? stepsRes.data : [];
         }
@@ -1223,7 +1218,7 @@ export async function syncRemoteSessionUsage(
 
     if (finalized || (abortedByBudget && !stepsDegradedByBudget) || options.signal?.aborted) return;
 
-    const isComplete = genComplete && stepsComplete && !genRes.authExpired;
+    const isComplete = (genComplete || hitDuplicatePage) && stepsComplete && !genRes.authExpired;
     let firstUnresolvedTsGenIdx: number | undefined;
     for (const ev of localEvents) {
       if (ev.timestamp_seconds <= 0) {
@@ -1276,7 +1271,6 @@ export async function syncRemoteSessionUsage(
       : isComplete
         ? Math.max(prevStepOffset, stepCount, maxFetchedStepOffset)
         : Math.max(prevStepOffset, maxFetchedStepOffset);
-    const settledDuplicatePage = hitDuplicatePage || stepsHitDuplicatePage;
     const nextReceipt: RemoteUsageSyncReceipt = {
       source_id: remoteSourceId,
       environment_id: environmentId,
@@ -1284,22 +1278,22 @@ export async function syncRemoteSessionUsage(
       step_offset: nextStepOffset,
       last_modified_sec: resetWatermarkOnShortened
         ? (lastModifiedSec > 0 ? lastModifiedSec : (prevReceipt?.last_modified_sec ?? 0))
-        : (!effectiveIncomplete || settledDuplicatePage)
+        : !effectiveIncomplete
           ? Math.max(prevReceipt?.last_modified_sec ?? 0, lastModifiedSec)
           : (prevReceipt?.last_modified_sec ?? 0),
       step_count: resetWatermarkOnShortened
         ? stepCount
-        : (!effectiveIncomplete || settledDuplicatePage)
+        : !effectiveIncomplete
           ? Math.max(prevReceipt?.step_count ?? 0, stepCount)
           : (prevReceipt?.step_count ?? 0),
       committed_at: resetWatermarkOnShortened
         ? Math.max(nowSec, (prevReceipt?.committed_at ?? 0) + 1)
         : Math.max(nowSec, prevReceipt?.committed_at ?? 0),
-      ...(effectiveIncomplete && !settledDuplicatePage ? { incomplete: true } : {}),
+      ...(effectiveIncomplete ? { incomplete: true } : {}),
       ...(nextUnresolvedTsOffset !== undefined ? { unresolved_ts_offset: nextUnresolvedTsOffset } : {}),
     };
 
-    if (effectiveIncomplete && !settledDuplicatePage) {
+    if (effectiveIncomplete) {
       trajectoriesFailed++;
       firstError = firstError ?? genRes.partialReason ?? 'incomplete_pagination';
     } else {

@@ -11446,6 +11446,16 @@ import Cocoa
             check(!texts.contains("查看用量明细 →") && !texts.contains(where: { $0.contains("本地账本覆盖") }), "InsightsPage must omit bottom footer info and usage link")
             check(!insPage.scopeButton.isHidden, "InsightsPage must render merged scope trigger pill aligned with UsagePage")
             check(findViewById(insPage.view, "insights-annual-report-btn")?.isHidden == false, "R-12: InsightsPage must show annual report header button when annualReportEntryEnabled is true")
+            // T3-15: Verify seasonal year-end invitation card visibility in Dec / Jan 1-20 window
+            do {
+                let cal = Calendar.current
+                let now = Date()
+                let m = cal.component(.month, from: now)
+                let d = cal.component(.day, from: now)
+                if m == 12 || (m == 1 && d <= 20) {
+                    check(findViewById(insPage.view, "insights-year-end-card")?.isHidden == false, "T3-15: InsightsPage must display seasonal insights-year-end-card when annualReportEntryEnabled is true in seasonal window")
+                }
+            }
             insPage.openAnnualReport(); pump()
             check(insPage.annualSheet != nil, "R-12: openAnnualReport must present AnnualReportSheet when annualReportEntryEnabled is true")
             insPage.annualSheet?.dismissSheet(); pump()

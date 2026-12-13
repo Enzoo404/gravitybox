@@ -215,7 +215,7 @@ export function sanitizeError(msg: string, secrets: (string | undefined | null)[
   unique.forEach((secret, index) => { cleaned = cleaned.split(secret).join(SECRET_SENTINEL(index)); });
   cleaned = cleaned.replace(/\b((?:proxy-)?authorization\s*[:=]\s*)(?:bearer|basic|digest|token)\s+[^\s,;]+/gi, `$1${REDACTED_TOKEN}`);
   cleaned = cleaned.replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi, `$1 ${REDACTED_TOKEN}`);
-  cleaned = cleaned.replace(/\b((?:https?|socks4a?|socks5h?|socks):\/\/)([^\s/]+)/gi, (full, scheme: string, authority: string) => {
+  cleaned = cleaned.replace(/\b((?:https?|socks4a?|socks5h?|socks):\/\/)([^\s/"'<>()\[\]{},;]+)/gi, (full, scheme: string, authority: string) => {
     const atIdx = authority.lastIndexOf('@');
     if (atIdx < 0) return full;
     const userInfo = authority.slice(0, atIdx);

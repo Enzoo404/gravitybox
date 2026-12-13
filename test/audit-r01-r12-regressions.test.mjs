@@ -189,3 +189,122 @@ test('P2-05: CdpHudBridge 排除带空格 SSH Host 并在驱逐后分配唯一�
   }
   assert.equal(seen.size, 135);
 });
+
+test('T3-02: sanitizeError 在紧凑 JSON 与逗号分隔多 URL 中完整脱敏所有代理密码', async () => {
+  const { sanitizeError } = await import('../dist/files.js');
+  const compactJson = sanitizeError('{"url":"https://api.github.com","proxy":"http://alice:SuperSecret@127.0.0.1:8080"}');
+  assert.ok(!compactJson.includes('SuperSecret'), `must redact JSON proxy password: ${compactJson}`);
+  assert.ok(compactJson.includes('http://alice:[REDACTED_API_KEY]@127.0.0.1:8080'), compactJson);
+
+  const multiUrl = sanitizeError('http://u1:PASS1@127.0.0.1:8080,http://u2:PASS2@127.0.0.1:8081');
+  assert.ok(!multiUrl.includes('PASS1') && !multiUrl.includes('PASS2'), `must redact both passwords: ${multiUrl}`);
+  assert.ok(multiUrl.includes('http://u1:[REDACTED_API_KEY]@127.0.0.1:8080,http://u2:[REDACTED_API_KEY]@127.0.0.1:8081'), multiUrl);
+});
+
+test('T3-07: sanitizePosterPublicModelLabel 与 getCanonicalTrustedPublicDisplayValue 统一规范美化 slug 与大小写', async () => {
+  const { sanitizePosterPublicModelLabel } = await import('../dist/poster/text-layout.js');
+  const { getCanonicalTrustedPublicDisplayValue } = await import('../dist/model-catalog.js');
+  assert.equal(sanitizePosterPublicModelLabel('gemini-4-argon-trial'), 'Gemini 4 Argon Trial');
+  assert.equal(sanitizePosterPublicModelLabel('gemini pro'), 'Gemini Pro');
+  assert.equal(getCanonicalTrustedPublicDisplayValue('Gemini 4 Argon Trial'), 'Gemini 4 Argon Trial');
+});
+
+test('T3-01: SSH genRes page_limit 不得被 stepsRes duplicate_page 误掩盖为已完成', async () => {
+  const { syncRemoteSessionUsage } = await import('../dist/remote-usage-sync.js');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const fakeRpc = {
+    async getUserStatus() {
+      return { ok: true, data: { email: 'alice@example.test', subscriptionTier: 'PRO' } };
+    },
+    async getAllCascadeTrajectories() {
+      return {
+        ok: true,
+        data: [
+          {
+            cascadeId: 'cas-page-limit',
+            trajectoryId: 'traj-page-limit',
+            stepCount: 10,
+            lastModifiedTime: new Date(nowSec * 1000).toISOString(),
+          },
+        ],
+      };
+    },
+    async getGeneratorMetadata() {
+      return {
+        ok: true,
+        complete: false,
+        partialReason: 'page_limit',
+        data: [
+          {
+            model: 'gemini-3-pro-high',
+            usage: { inputTokens: 100, outputTokens: 20 },
+            stepIndices: [0],
+            createdAt: new Date((nowSec - 30) * 1000).toISOString(),
+          },
+        ],
+        nextOffset: 1,
+      };
+    },
+    async getTrajectorySteps() {
+      return {
+        ok: true,
+        complete: false,
+        partialReason: 'duplicate_page',
+        data: [{ idx: 0, type: 'PLANNER', metadata: { createdAt: new Date((nowSec - 30) * 1000).toISOString() } }],
+      };
+    },
+  };
+  const res = await syncRemoteSessionUsage({
+    target: { hostLabel: 'dev-box', environmentId: 'ssh:dev-box', rpcClient: fakeRpc },
+    receipts: {},
+    nowMs: nowSec * 1000,
+  });
+  assert.equal(res.receipts.length, 1);
+  assert.equal(res.receipts[0].incomplete, true, 'genRes page_limit 必须保留 incomplete: true');
+  assert.equal(res.receipts[0].step_count, 0, '未完成分页不得提前推进 step_count 水位');
+});
+
+test('T3-08: Orbit 引擎修复 NaN 缓存命中、0 节省、23:00–00:00、裸 @ 昵称与 Windows 字体回退', async () => {
+  const { buildPosterAuditFixtures } = await import('../tools/poster-audit-fixtures.mjs');
+  const { renderAnnualLongPosterSvg, renderAnnualSlidePosterSvg } = await import('../dist/poster/annual-render.js');
+  const annual = structuredClone(buildPosterAuditFixtures()['rich-zh']);
+  annual.totals.overall_cache_hit_pct = Number.NaN;
+  annual.totals.total_cache_saved_usd = 0;
+  annual.totals.total_sessions = 1234;
+  const rhythmSlide = annual.slides.find((s) => s.id === 'rhythm_and_depth');
+  rhythmSlide.data.hourly_requests = Array.from({ length: 24 }, (_, h) => (h === 23 ? 500 : 1));
+  annual.night_moment = null;
+
+  const longSvg = renderAnnualLongPosterSvg(annual, { annualStyle: 'orbit', nickname: '@' }).svg;
+  assert.doesNotMatch(longSvg, /NaN%|节省 \$0\.00|saved \$0\.00|">@</);
+  assert.ok(longSvg.includes('1,234 场会话'), '长卷会话数应格式化千分位');
+  assert.ok(longSvg.includes('Segoe UI') && longSvg.includes('Microsoft YaHei'), '应包含 Windows 字体回退');
+
+  const rhythmSvg = renderAnnualSlidePosterSvg(annual, 'rhythm_and_depth', { annualStyle: 'orbit' }).svg;
+  assert.ok(rhythmSvg.includes('23:00–00:00'), 'peak=23 应显示 23:00–00:00');
+  assert.ok(!rhythmSvg.includes('23:00–24:00'));
+
+  const momentsSvg = renderAnnualSlidePosterSvg(annual, 'memorable_moments', { annualStyle: 'orbit' }).svg;
+  assert.ok(!momentsSvg.includes('letter-spacing="-8"'), 'night_moment 缺失回退日期不得套用 letter-spacing="-8"');
+});
+
+test('T3-12: createProxyFetch 直连限流包装保留 Response.url 与 Response.redirected', async () => {
+  const { createProxyFetch } = await import('../dist/proxy.js');
+  const fakeDirect = async () => {
+    const base = new Response('ok', { status: 200 });
+    Object.defineProperties(base, {
+      url: { value: 'https://example.test/final' },
+      redirected: { value: true },
+    });
+    return base;
+  };
+  const proxyFetch = createProxyFetch({
+    resolveProxy: async () => ({ mode: 'off', httpUrl: null, httpsUrl: null, exceptions: [] }),
+    directFetch: fakeDirect,
+    maxResponseBytes: 1024,
+  });
+  const resp = await proxyFetch('https://example.test/start');
+  assert.equal(resp.url, 'https://example.test/final');
+  assert.equal(resp.redirected, true);
+  assert.equal(await resp.text(), 'ok');
+});

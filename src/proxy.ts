@@ -1775,11 +1775,16 @@ export function createProxyFetch(options?: ProxyFetchFactoryOptions): typeof glo
           return reader.cancel(reason);
         },
       });
-      return new Response(limitedBody, {
+      const wrapped = new Response(limitedBody, {
         status: resp.status,
         statusText: resp.statusText,
         headers: resp.headers,
       });
+      Object.defineProperties(wrapped, {
+        url: { value: resp.url, configurable: true },
+        redirected: { value: resp.redirected, configurable: true },
+      });
+      return wrapped;
     };
 
     const resolved = await resolveProxyFn();

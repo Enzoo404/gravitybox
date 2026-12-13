@@ -1,6 +1,6 @@
 import { translate } from '../i18n.js';
 import type { AnnualReport } from '../annual-report.js';
-import { getTrustedPublicModelDisplayName, isTrustedPublicDisplayValue } from '../model-catalog.js';
+import { getCanonicalTrustedPublicDisplayValue, getTrustedPublicModelDisplayName } from '../model-catalog.js';
 import { containsUnsafePublicPii } from '../usage-insights.js';
 
 export function escapeXml(raw: unknown): string {
@@ -38,9 +38,11 @@ const ANONYMOUS_CUSTOM_MODEL_RE = /^(?:Custom Model(?:\s+\d+)?|AI)$/;
 export function sanitizePosterPublicModelLabel(raw: unknown, fallback = 'Custom Model'): string {
   const s = String(raw ?? '').trim();
   if (!s || containsUnsafePublicPii(s)) return fallback;
-  if (ANONYMOUS_CUSTOM_MODEL_RE.test(s) || isTrustedPublicDisplayValue(s)) return s;
+  if (ANONYMOUS_CUSTOM_MODEL_RE.test(s)) return s;
   const trusted = getTrustedPublicModelDisplayName(s);
   if (trusted && !containsUnsafePublicPii(trusted)) return trusted;
+  const canonicalDisplay = getCanonicalTrustedPublicDisplayValue(s);
+  if (canonicalDisplay && !containsUnsafePublicPii(canonicalDisplay)) return canonicalDisplay;
   return fallback;
 }
 

@@ -602,6 +602,14 @@ export class Controller {
             if (!this.paused && this.locale === 'zh-Hans' && isUpstreamNativeChinese(session.upstreamLocale)) {
               session.upstreamNativeLocalized = true;
               session.languageMode = 'en';
+              if (!this.hudEnabled && isValidExecutionContextId(session.contextId)) {
+                await this.sessions.evaluateInIsolatedWorld(
+                  session,
+                  session.contextId,
+                  session.navigationGeneration ?? 0,
+                  '(globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel?.(),globalThis.__GRAVITYBOX_ENGINE_V1__?.dispose?.(),globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.())'
+                ).catch(() => {});
+              }
               await this.sessions.applyDocumentRegistration(session).catch(() => {});
               if (!this.hudEnabled) {
                 await this.sessions.installObserveFocusListener(session).catch(() => {});

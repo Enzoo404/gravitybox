@@ -183,9 +183,24 @@ export function AnnualReportWindow() {
       'All Accounts',
       '未归属',
       'Unattributed',
+      '30 天',
+      '90 天',
+      '1 年',
+      '365 天',
+      '全部',
+      '30d',
+      '90d',
+      '365d',
+      '30 Days',
+      '90 Days',
+      '1 Year',
+      'All Time',
+      'SSH',
     ]);
     if (genericSegments.has(clean)) return clean;
-    if (/^SSH\s*\(\d+\)$/i.test(clean) || /^SSH\s*·\s*\*\*\*/i.test(clean)) return clean;
+    if (/^(?:\d+\s*(?:天|日|年|d|days?|years?)|SSH(?:\s*(?:环境|Host)\s*\d+|\s*\(\d+\)|\s*·\s*\*\*\*))$/i.test(clean)) {
+      return clean;
+    }
     return maskDisplayName(clean);
   }, []);
 

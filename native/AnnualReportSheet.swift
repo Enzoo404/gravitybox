@@ -29,7 +29,7 @@ private final class AnnualReportWindow: NSWindow {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "c", !isEditingText {
             onCopyShortcut?()
             return true
@@ -151,6 +151,7 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
     private var pendingSlideIndex: Int = 0
     private var pendingDirection: Int = 0
     private var currentSlideIndex: Int = 0
+    private var renderedSlideIndex: Int = 0
     private var scrollableSlideIndex: Int? = nil
     private(set) var hasLoadedContent = false
 
@@ -217,6 +218,7 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
         pendingSlideIndex = clamped
         pendingDirection = 0
         currentSlideIndex = clamped
+        renderedSlideIndex = clamped
 
         let sections = cleaned.enumerated().map { idx, svg in
             let isScroll = scrollableIndex == idx
@@ -309,6 +311,7 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
         pendingSlideIndex = index
         pendingDirection = dir
         guard isDeckReady else { return }
+        renderedSlideIndex = index
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         webView.evaluateJavaScript("window.__gbGoToSlide(\(index), \(dir), \(reduceMotion ? "true" : "false"))", completionHandler: nil)
     }
@@ -327,7 +330,7 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isDeckReady = true
         hasLoadedContent = lastDeckHash != 0
-        if pendingSlideIndex != currentSlideIndex {
+        if pendingSlideIndex != renderedSlideIndex {
             showSlide(index: pendingSlideIndex, direction: pendingDirection)
         }
     }
@@ -1899,7 +1902,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             prompt: L10n.t("annual_report.ui.export_all_dir_prompt", fallback: "选择保存 6 张年度海报的文件夹"),
             stateDir: app.state
         ) { [weak self] folderResult in
-            guard let self else { return }
+            guard let self, !self.didInvokeDismiss, self.sheet.isVisible else { return }
             switch folderResult {
             case .failure(let err):
                 self.finishExport(error: err.localizedDescription)

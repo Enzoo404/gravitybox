@@ -4585,7 +4585,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         copyButton.isEnabled = allowActions
         if let error {
             exportStatusLabel.textColor = accessibleWarningColor()
-            exportStatusLabel.stringValue = error
+            exportStatusLabel.stringValue = app.maskSensitiveText(error)
         } else if let message, !message.isEmpty {
             exportStatusLabel.textColor = Design.GlassIconTone.emerald.color
             exportStatusLabel.stringValue = message

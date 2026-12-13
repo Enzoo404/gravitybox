@@ -201,14 +201,39 @@ export function renderReleaseNotes({ version, repo, prevTag, dmgSha, zipSha, exe
   ].join('\n');
 }
 
+const MAX_UPDATE_BULLETS = 12;
+
+/** 平衡标签栈剥离包含中文摘要的最外层 `<details>...</details>`，避免嵌套 `<details>` 早截断。 */
 function stripChineseDetailsBlocks(text) {
-  return text.replace(/<details\b[^>]*>[\s\S]*?<\/details>/gi, (block) => {
-    const summaryMatch = /<summary\b[^>]*>([\s\S]*?)<\/summary>/i.exec(block);
-    if (summaryMatch && CJK_RE.test(summaryMatch[1])) {
-      return '';
+  const tokenRe = /<details\b[^>]*>|<\/details>/gi;
+  let out = '';
+  let cursor = 0;
+  let depth = 0;
+  let blockStart = -1;
+  let m;
+  while ((m = tokenRe.exec(text)) !== null) {
+    const isClose = m[0].toLowerCase().startsWith('</');
+    if (!isClose) {
+      if (depth === 0) {
+        out += text.slice(cursor, m.index);
+        blockStart = m.index;
+      }
+      depth += 1;
+    } else if (depth > 0) {
+      depth -= 1;
+      if (depth === 0 && blockStart >= 0) {
+        const block = text.slice(blockStart, tokenRe.lastIndex);
+        const summaryMatch = /<summary\b[^>]*>([\s\S]*?)<\/summary>/i.exec(block);
+        if (!summaryMatch || !CJK_RE.test(summaryMatch[1])) {
+          out += block;
+        }
+        cursor = tokenRe.lastIndex;
+        blockStart = -1;
+      }
     }
-    return block;
-  });
+  }
+  out += text.slice(depth > 0 && blockStart >= 0 ? blockStart : cursor);
+  return out;
 }
 
 export function lintReleaseNotes(text, { version, shas }) {
@@ -220,8 +245,16 @@ export function lintReleaseNotes(text, { version, shas }) {
   }
   const enBlock = /<!-- app-update-en\n([\s\S]*?)-->/.exec(normalized);
   const zhBlock = /<!-- app-update-zh\n([\s\S]*?)-->/.exec(normalized);
-  if (!enBlock || !/^- \S/m.test(enBlock[1])) problems.push('缺少有效的 <!-- app-update-en --> 要点块');
-  if (!zhBlock || !/^- \S/m.test(zhBlock[1])) problems.push('缺少有效的 <!-- app-update-zh --> 要点块');
+  const enBullets = enBlock ? (enBlock[1].match(/^- \S.*$/gm) ?? []) : [];
+  const zhBullets = zhBlock ? (zhBlock[1].match(/^- \S.*$/gm) ?? []) : [];
+  if (!enBlock || enBullets.length === 0) problems.push('缺少有效的 <!-- app-update-en --> 要点块');
+  if (!zhBlock || zhBullets.length === 0) problems.push('缺少有效的 <!-- app-update-zh --> 要点块');
+  if (enBullets.length > MAX_UPDATE_BULLETS) {
+    problems.push(`<!-- app-update-en --> 要点超过上限（${enBullets.length}/${MAX_UPDATE_BULLETS} 条）`);
+  }
+  if (zhBullets.length > MAX_UPDATE_BULLETS) {
+    problems.push(`<!-- app-update-zh --> 要点超过上限（${zhBullets.length}/${MAX_UPDATE_BULLETS} 条）`);
+  }
   if (enBlock) {
     if (CJK_RE.test(enBlock[1])) problems.push('<!-- app-update-en --> 要点块不得包含中文/CJK 字符');
     const enBlockHit = FORBIDDEN_EN.exec(enBlock[1]);
@@ -380,8 +413,10 @@ export function parsePrepareCliOptions(args) {
         throw new Error(`选项 ${a} 缺少参数值`);
       }
       if (a === '--dir') opts.dir = val;
-      else if (a === '--prev') opts.prev = val;
-      else if (a === '--win-run-id') opts.winRunId = val;
+      else if (a === '--prev') {
+        parseTag(val);
+        opts.prev = val;
+      } else if (a === '--win-run-id') opts.winRunId = val;
       i += 1;
     } else {
       throw new Error(`未知选项: ${a}`);
@@ -398,7 +433,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
       const args = [b, ...rest].filter((v) => v !== undefined);
       await prepare(a, parsePrepareCliOptions(args));
     } else if (mode === 'lint') {
-      if (!a || !b) throw new Error('用法: release-prepare.mjs lint <notes.md> vX.Y.Z');
+      if (!a || !b || rest.length > 0) throw new Error('用法: release-prepare.mjs lint <notes.md> vX.Y.Z');
       lint(a, b);
     } else {
       console.error('用法: release-prepare.mjs prepare vX.Y.Z [--dir D] [--prev vA.B.C] [--win-run-id ID] [--dry-run] | lint <notes.md> vX.Y.Z');

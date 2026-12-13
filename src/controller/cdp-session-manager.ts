@@ -225,6 +225,14 @@ export class CdpSessionManager {
       this.pages.delete(session.targetId);
       return false;
     }
+    if (!this.deps.fixture && !this.deps.verifyRemoteWindow) {
+      const serviceKind = await this.inspectPageState(nextUrl, this.activeAppPath());
+      if (serviceKind !== 'unlisted') {
+        await this.detach(session);
+        this.pages.delete(session.targetId);
+        return false;
+      }
+    }
     const rawVerification = await this.verifyRemoteWindowTarget({
       appVersion: endpoint?.appVersion ?? '',
       antigravityPid: endpoint?.pid ?? 0,

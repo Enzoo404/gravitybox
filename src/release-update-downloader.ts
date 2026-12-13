@@ -515,7 +515,10 @@ export class ReleaseUpdateDownloader {
           };
           return;
         }
-      } catch {
+      } catch (err) {
+        if (ctx.signal.aborted || !isCurrent()) {
+          throw err;
+        }
         // 缓存不存在或校验未通过，继续重新下载
       }
 

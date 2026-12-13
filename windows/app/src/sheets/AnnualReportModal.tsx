@@ -292,7 +292,8 @@ export function AnnualReportGallery({
     setPosterLocale(locale);
   }, [active, locale]);
 
-  // Reset gallery state only when opening from inactive, or when standalone scope parameters actually change.
+  // Reset gallery state only when opening from inactive, or when standalone scope parameters actually
+  // target a different effective scope than the currently displayed report (T3-03).
   const standaloneScopeKey = `${initialYear ?? ''}|${accountId}|${environmentId}`;
   useEffect(() => {
     if (active) {
@@ -301,9 +302,10 @@ export function AnnualReportGallery({
         standalone &&
         prevStandaloneScopeRef.current !== '' &&
         prevStandaloneScopeRef.current !== standaloneScopeKey;
-      if (openingFromInactive || standaloneScopeChanged) {
-        const target = String(initialYear ?? availableYears[0] ?? new Date().getFullYear());
-        setSelectedYear(target);
+      const targetYear = String(initialYear ?? availableYears[0] ?? new Date().getFullYear());
+      const targetScopeBase = `${targetYear}|${accountId}|${environmentId}`;
+      if (openingFromInactive || (standaloneScopeChanged && targetScopeBase !== scopeBaseSignature)) {
+        setSelectedYear(targetYear);
         setPosterTheme(isDark ? 'dark' : 'light');
         setPosterLocale(locale);
         setSlideIdx(0);
@@ -314,6 +316,12 @@ export function AnnualReportGallery({
         setExportMenuOpen(false);
         setExportProgress('');
         setSlideDir(0);
+        if (targetScopeBase === scopeBaseSignature) {
+          setReloadNonce((n) => n + 1);
+        }
+      } else if (standaloneScopeChanged) {
+        setStyleMenuOpen(false);
+        setExportMenuOpen(false);
       }
       prevStandaloneScopeRef.current = standaloneScopeKey;
     }
@@ -391,6 +399,7 @@ export function AnnualReportGallery({
     setReportReadyKey('');
 
     void (async () => {
+      let reportCommitted = false;
       try {
         const reply = await backendRequest<AnnualReportReply>({
           command: 'annual_report',
@@ -401,6 +410,7 @@ export function AnnualReportGallery({
         });
         if (seq !== reportSeqRef.current) return;
         if (reply?.ok && reply.report) {
+          reportCommitted = true;
           setReport(reply.report);
           if (!sameScopeBase) {
             setSlideIdx(0);
@@ -420,6 +430,9 @@ export function AnnualReportGallery({
       } finally {
         if (seq === reportSeqRef.current) {
           setLoadingReport(false);
+          if (!reportCommitted) {
+            setLoadingPreview(false);
+          }
         }
       }
     })();
@@ -775,10 +788,17 @@ export function AnnualReportGallery({
         return;
       }
 
+      const isInteractiveControl = Boolean(
+        target?.closest?.('button, a[href], [role="button"], [role="switch"], [role="menuitem"], [role="option"]'),
+      );
+
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         navigateToSlide(slideIdx - 1);
-      } else if (e.key === 'ArrowRight' || e.key === ' ') {
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        navigateToSlide(slideIdx + 1);
+      } else if (e.key === ' ' && !isInteractiveControl) {
         e.preventDefault();
         navigateToSlide(slideIdx + 1);
       }
