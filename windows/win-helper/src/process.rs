@@ -495,7 +495,9 @@ pub fn redact_sensitive_cmd_line(cmd: &str) -> String {
             continue;
         }
 
-        let ch = cmd[i..].chars().next().unwrap();
+        let Some(ch) = cmd[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -1602,22 +1604,24 @@ pub fn proxy_inspect(prefixes: &[String]) -> Result<ProxyInspectResponse, Helper
         } else {
             None
         };
-        let cmd_line = peb_params
-            .as_ref()
-            .map(|(_, head)| read_peb_command_line(handle.as_raw(), head))
-            .unwrap_or_default();
+        let cmd_line = ZeroizingString::new(
+            peb_params
+                .as_ref()
+                .map(|(_, head)| read_peb_command_line(handle.as_raw(), head))
+                .unwrap_or_default(),
+        );
 
         let Some(kind) = classify_proxy_inspect_kind(
             pid,
             &exe_path,
-            &cmd_line,
+            cmd_line.as_str(),
             &parent_map,
             &exe_name_map,
         ) else {
             continue;
         };
 
-        let cli_scan = scan_cli_proxy_server(&cmd_line);
+        let cli_scan = scan_cli_proxy_server(cmd_line.as_str());
         let env_scan = peb_params.and_then(|(params_addr, head)| {
             if head.environment == 0 {
                 return None;
@@ -1889,15 +1893,15 @@ fn find_matching_processes(
         if !prefixes.iter().any(|p| path_matches_prefix(&exe_path, p)) {
             continue;
         }
-        let cmd_line = if has_vm_read {
+        let cmd_line = ZeroizingString::new(if has_vm_read {
             read_peb_cmdline_and_csrf(handle.as_raw(), false).0
         } else {
             String::new()
-        };
+        });
         if !should_include_process_for_close(
             pid,
             &exe_path,
-            &cmd_line,
+            cmd_line.as_str(),
             has_vm_read,
             &parent_map,
             &exe_name_map,
@@ -2090,15 +2094,15 @@ fn terminate_matching_pid(
             exe_name_map.insert(entry.pid, entry.exe_name.clone());
         }
     }
-    let cmd_line = if has_vm_read {
+    let cmd_line = ZeroizingString::new(if has_vm_read {
         read_peb_cmdline_and_csrf(handle.as_raw(), false).0
     } else {
         String::new()
-    };
+    });
     if !should_include_process_for_close(
         pid,
         &exe_path,
-        &cmd_line,
+        cmd_line.as_str(),
         has_vm_read,
         &parent_map,
         &exe_name_map,
@@ -2241,7 +2245,8 @@ pub fn app_graceful_close(
                 }
                 sent_visible_close_at = Some(now);
             } else if !retried_visible_close
-                && now.duration_since(sent_visible_close_at.unwrap()) >= VISIBLE_RETRY_INTERVAL
+                && sent_visible_close_at
+                    .is_some_and(|sent_at| now.duration_since(sent_at) >= VISIBLE_RETRY_INTERVAL)
             {
                 retried_visible_close = true;
                 // Only retry on unowned main windows when no owned modal dialog (e.g. Save prompt) is visible.

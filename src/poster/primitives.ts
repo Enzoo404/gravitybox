@@ -18,18 +18,6 @@ export function renderArchMark(
   </g>`;
 }
 
-export function renderGlassRect(
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  rx: number,
-  atm: SlideAtmosphere,
-  _uid: string,
-): string {
-  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${atm.surface}" stroke="${atm.border}" stroke-width="1" />`;
-}
-
 export function renderAtmosphereShell(
   width: number,
   height: number,

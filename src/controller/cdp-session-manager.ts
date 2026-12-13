@@ -304,6 +304,7 @@ export class CdpSessionManager {
             watcher.close();
           } catch {}
         });
+        watcher.unref?.();
         this.profileWatchers.push(watcher);
       } catch {
         /* A missing profile uses bounded discovery retries. */
@@ -477,6 +478,7 @@ export class CdpSessionManager {
     this.reconnection = setTimeout(() => {
       void this.tryConnect();
     }, wait);
+    this.reconnection.unref?.();
     if (delay === undefined) this.reconnectionDelay = Math.min(30000, this.reconnectionDelay * 2);
   }
 
@@ -487,6 +489,7 @@ export class CdpSessionManager {
       () => void this.sync().catch(() => this.deps.publish('error', this.deps.t('status.probe_failed'))),
       delayMs
     );
+    this.targetTimer.unref?.();
   }
 
   public async waitForSyncIdle(): Promise<void> {
@@ -921,10 +924,19 @@ export class CdpSessionManager {
             }
           } catch {}
         };
-        if (typeof window !== 'undefined') window.addEventListener('focus', report, true);
-        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => {
+        const onVisibility = () => {
           if (typeof document === 'undefined' || !document.hidden) report();
-        }, true);
+        };
+        if (typeof window !== 'undefined') window.addEventListener('focus', report, true);
+        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility, true);
+        globalThis.__GRAVITYBOX_OBS_FOCUS_DISPOSE__ = () => {
+          try {
+            if (typeof window !== 'undefined') window.removeEventListener('focus', report, true);
+            if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility, true);
+          } catch {}
+          globalThis.__GRAVITYBOX_OBS_FOCUS__ = false;
+          globalThis.__GRAVITYBOX_OBS_FOCUS_DISPOSE__ = undefined;
+        };
       })()`
     ).catch(() => {});
   }

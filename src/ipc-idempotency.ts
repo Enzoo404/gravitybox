@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -144,13 +144,36 @@ export class IdempotencyStore {
       } catch {}
       return;
     }
+    const persistPath = this.persistPath;
+    if (!persistPath) return;
     let tmp: string | null = null;
     try {
-      mkdirSync(dirname(this.persistPath), { recursive: true, mode: 0o700 });
-      tmp = `${this.persistPath}.${randomUUID()}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ version: 1, entries }), { mode: 0o600 });
-      renameSync(tmp, this.persistPath);
-      tmp = null;
+      const parentDir = dirname(persistPath);
+      mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+      const parentStat = lstatSync(parentDir);
+      if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return;
+      try {
+        const destStat = lstatSync(persistPath);
+        if (destStat.isSymbolicLink()) return;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') return;
+      }
+      const tmpPath = `${persistPath}.${randomUUID()}.tmp`;
+      tmp = tmpPath;
+      writeFileSync(tmpPath, JSON.stringify({ version: 1, entries }), { mode: 0o600, flag: 'wx' });
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          renameSync(tmpPath, persistPath);
+          tmp = null;
+          break;
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if (attempt < 4 && (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES')) {
+            continue;
+          }
+          throw err;
+        }
+      }
     } catch {
       if (tmp) {
         try { unlinkSync(tmp); } catch {}

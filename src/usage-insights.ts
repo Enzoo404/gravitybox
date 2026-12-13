@@ -9,7 +9,7 @@ import {
 } from './model-identity.js';
 import { resolveContextTierPricing, type ApiPricing } from './pricing.js';
 import type { QuotaCycleSnapshotRow, QuotaCycleWindowKind } from './quota-cycle-snapshots.js';
-import { formatLocalDate, resolveCanonicalSessionBaseKey, resolveCanonicalSessionGroupKey } from './usage-aggregate.js';
+import { formatLocalDate, resolveCanonicalScopedSessionKey, resolveCanonicalSessionBaseKey, resolveCanonicalSessionGroupKey } from './usage-aggregate.js';
 import { computeEventOutputTps, WeightedSpeedTracker } from './usage-speed.js';
 import { CANONICAL_UNKNOWN_MODEL, resolveDatabaseModelFullName } from './usage-types.js';
 
@@ -1295,19 +1295,8 @@ export function resolveSessionKey(
 export function resolveScopedSessionKey(
   ev: Pick<InsightEventSample, 'trajectory_id' | 'db_file' | 'source_id' | 'account_id' | 'account_email_lower' | 'env_kind' | 'env_id'>,
 ): string | null {
-  const baseKey = resolveSessionKey(ev);
-  if (!baseKey) return null;
-  const rawId = typeof ev.account_id === 'string' ? ev.account_id.trim() : '';
-  const rawEmail = typeof ev.account_email_lower === 'string' ? ev.account_email_lower.trim().toLowerCase() : '';
-  const accScope = rawId
-    ? `id:${rawId}`
-    : rawEmail
-      ? `email:${rawEmail}`
-      : 'anon';
-  const envScope = ev.env_kind === 'ssh'
-    ? `ssh:${(ev.env_id || 'remote').trim()}`
-    : 'local';
-  return `${accScope}\0${envScope}\0${baseKey}`;
+  const key = resolveCanonicalScopedSessionKey(ev);
+  return key || null;
 }
 
 export function buildShortModelName(displayName: string): string {

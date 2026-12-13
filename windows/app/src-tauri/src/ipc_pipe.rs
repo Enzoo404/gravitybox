@@ -842,135 +842,145 @@ mod win_impl {
     ) -> Result<Vec<u8>, PipeError> {
         let mut reply = Vec::with_capacity(4096);
         let mut buf = vec![0u8; 65_536];
-        loop {
-            let rem = remaining_ms(deadline);
-            if rem == 0 {
-                return Err(PipeError {
-                    message: "后台响应超时，请稍后重试".to_string(),
-                    retryable: false,
-                });
-            }
-            let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
-            ov.hEvent = event.0;
-            unsafe {
-                ResetEvent(event.0);
-            }
-            let mut read_bytes: u32 = 0;
-            let ok = unsafe {
-                ReadFile(
-                    pipe.0,
-                    buf.as_mut_ptr(),
-                    buf.len() as u32,
-                    &mut read_bytes,
-                    &mut ov,
-                )
-            };
-            if ok != 0 {
-                if read_bytes == 0 {
-                    break;
-                }
-                let n = (read_bytes as usize).min(buf.len());
-                let chunk = &buf[..n];
-                let has_nl = chunk.contains(&b'\n');
-                reply.extend_from_slice(chunk);
-                if reply.len() > MAX_REPLY_BYTES {
-                    return Err(PipeError {
-                        message: "后台响应超出大小限制".to_string(),
-                        retryable: false,
-                    });
-                }
-                if has_nl {
-                    break;
-                }
-                continue;
-            }
-            let err = unsafe { GetLastError() };
-            if err == ERROR_MORE_DATA {
-                let mut has_nl = false;
-                if read_bytes > 0 {
-                    let n = (read_bytes as usize).min(buf.len());
-                    let chunk = &buf[..n];
-                    has_nl = chunk.contains(&b'\n');
-                    reply.extend_from_slice(chunk);
-                }
-                if reply.len() > MAX_REPLY_BYTES {
-                    return Err(PipeError {
-                        message: "后台响应超出大小限制".to_string(),
-                        retryable: false,
-                    });
-                }
-                if has_nl {
-                    break;
-                }
-                continue;
-            }
-            if err == ERROR_IO_PENDING {
-                let wait = unsafe { WaitForSingleObject(event.0, rem) };
-                if wait == WAIT_TIMEOUT {
-                    cancel_and_drain_overlapped(pipe, &ov);
+        let result: Result<(), PipeError> = (|| {
+            loop {
+                let rem = remaining_ms(deadline);
+                if rem == 0 {
                     return Err(PipeError {
                         message: "后台响应超时，请稍后重试".to_string(),
                         retryable: false,
                     });
                 }
-                if wait != WAIT_OBJECT_0 {
-                    cancel_and_drain_overlapped(pipe, &ov);
-                    return Err(PipeError {
-                        message: "后台响应无效或连接已中断".to_string(),
-                        retryable: false,
-                    });
+                let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+                ov.hEvent = event.0;
+                unsafe {
+                    ResetEvent(event.0);
                 }
-                let res = unsafe { GetOverlappedResult(pipe.0, &ov, &mut read_bytes, 1) };
-                if res == 0 {
-                    let ov_err = unsafe { GetLastError() };
-                    if ov_err == ERROR_MORE_DATA && read_bytes > 0 {
+                let mut read_bytes: u32 = 0;
+                let ok = unsafe {
+                    ReadFile(
+                        pipe.0,
+                        buf.as_mut_ptr(),
+                        buf.len() as u32,
+                        &mut read_bytes,
+                        &mut ov,
+                    )
+                };
+                if ok != 0 {
+                    if read_bytes == 0 {
+                        break;
+                    }
+                    let n = (read_bytes as usize).min(buf.len());
+                    let chunk = &buf[..n];
+                    let has_nl = chunk.contains(&b'\n');
+                    reply.extend_from_slice(chunk);
+                    if reply.len() > MAX_REPLY_BYTES {
+                        return Err(PipeError {
+                            message: "后台响应超出大小限制".to_string(),
+                            retryable: false,
+                        });
+                    }
+                    if has_nl {
+                        break;
+                    }
+                    continue;
+                }
+                let err = unsafe { GetLastError() };
+                if err == ERROR_MORE_DATA {
+                    let mut has_nl = false;
+                    if read_bytes > 0 {
                         let n = (read_bytes as usize).min(buf.len());
                         let chunk = &buf[..n];
-                        let has_nl = chunk.contains(&b'\n');
+                        has_nl = chunk.contains(&b'\n');
                         reply.extend_from_slice(chunk);
-                        if reply.len() > MAX_REPLY_BYTES {
-                            return Err(PipeError {
-                                message: "后台响应超出大小限制".to_string(),
-                                retryable: false,
-                            });
-                        }
-                        if has_nl {
-                            break;
-                        }
-                        continue;
                     }
-                    return Err(PipeError {
-                        message: "后台响应无效或连接已中断".to_string(),
-                        retryable: false,
-                    });
+                    if reply.len() > MAX_REPLY_BYTES {
+                        return Err(PipeError {
+                            message: "后台响应超出大小限制".to_string(),
+                            retryable: false,
+                        });
+                    }
+                    if has_nl {
+                        break;
+                    }
+                    continue;
                 }
-                if read_bytes == 0 {
+                if err == ERROR_IO_PENDING {
+                    let wait = unsafe { WaitForSingleObject(event.0, rem) };
+                    if wait == WAIT_TIMEOUT {
+                        cancel_and_drain_overlapped(pipe, &ov);
+                        return Err(PipeError {
+                            message: "后台响应超时，请稍后重试".to_string(),
+                            retryable: false,
+                        });
+                    }
+                    if wait != WAIT_OBJECT_0 {
+                        cancel_and_drain_overlapped(pipe, &ov);
+                        return Err(PipeError {
+                            message: "后台响应无效或连接已中断".to_string(),
+                            retryable: false,
+                        });
+                    }
+                    let res = unsafe { GetOverlappedResult(pipe.0, &ov, &mut read_bytes, 1) };
+                    if res == 0 {
+                        let ov_err = unsafe { GetLastError() };
+                        if ov_err == ERROR_MORE_DATA && read_bytes > 0 {
+                            let n = (read_bytes as usize).min(buf.len());
+                            let chunk = &buf[..n];
+                            let has_nl = chunk.contains(&b'\n');
+                            reply.extend_from_slice(chunk);
+                            if reply.len() > MAX_REPLY_BYTES {
+                                return Err(PipeError {
+                                    message: "后台响应超出大小限制".to_string(),
+                                    retryable: false,
+                                });
+                            }
+                            if has_nl {
+                                break;
+                            }
+                            continue;
+                        }
+                        return Err(PipeError {
+                            message: "后台响应无效或连接已中断".to_string(),
+                            retryable: false,
+                        });
+                    }
+                    if read_bytes == 0 {
+                        break;
+                    }
+                    let n = (read_bytes as usize).min(buf.len());
+                    let chunk = &buf[..n];
+                    let has_nl = chunk.contains(&b'\n');
+                    reply.extend_from_slice(chunk);
+                    if reply.len() > MAX_REPLY_BYTES {
+                        return Err(PipeError {
+                            message: "后台响应超出大小限制".to_string(),
+                            retryable: false,
+                        });
+                    }
+                    if has_nl {
+                        break;
+                    }
+                    continue;
+                }
+                if !reply.is_empty() {
                     break;
                 }
-                let n = (read_bytes as usize).min(buf.len());
-                let chunk = &buf[..n];
-                let has_nl = chunk.contains(&b'\n');
-                reply.extend_from_slice(chunk);
-                if reply.len() > MAX_REPLY_BYTES {
-                    return Err(PipeError {
-                        message: "后台响应超出大小限制".to_string(),
-                        retryable: false,
-                    });
-                }
-                if has_nl {
-                    break;
-                }
-                continue;
+                return Err(PipeError {
+                    message: "后台响应无效或连接已中断".to_string(),
+                    retryable: false,
+                });
             }
-            if !reply.is_empty() {
-                break;
+            Ok(())
+        })();
+        zeroize_bytes(&mut buf);
+        match result {
+            Ok(()) => Ok(reply),
+            Err(err) => {
+                zeroize_bytes(&mut reply);
+                Err(err)
             }
-            return Err(PipeError {
-                message: "后台响应无效或连接已中断".to_string(),
-                retryable: false,
-            });
         }
-        Ok(reply)
     }
 
     pub(super) fn send_authenticated_request_with_exe(
@@ -1019,13 +1029,15 @@ mod win_impl {
         zeroize_bytes(&mut encoded);
         write_result?;
 
-        let raw = read_line_overlapped(&pipe, &event, deadline)?;
+        let mut raw = read_line_overlapped(&pipe, &event, deadline)?;
 
         let line = match raw.iter().position(|&b| b == b'\n') {
             Some(pos) => &raw[..pos],
             None => raw.as_slice(),
         };
-        let value: Value = serde_json::from_slice(line).map_err(|_| PipeError {
+        let parsed = serde_json::from_slice::<Value>(line);
+        zeroize_bytes(&mut raw);
+        let value: Value = parsed.map_err(|_| PipeError {
             message: "后台响应无效或连接已中断".to_string(),
             retryable: false,
         })?;

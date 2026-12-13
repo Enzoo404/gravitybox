@@ -115,7 +115,7 @@ function renderAnnualSlideInternal(
     suggestedFilename: `gravitybox-replay-${periodSlug}-${slideId}.png`,
   });
   if (options.annualStyle === 'orbit') {
-    return page(renderOrbit(annual, slideId, ctx, nickname, hideProgressDots));
+    return page(normalizeSvgRgbaAttributes(renderOrbit(annual, slideId, ctx, nickname, hideProgressDots)));
   }
 
   let body: string;

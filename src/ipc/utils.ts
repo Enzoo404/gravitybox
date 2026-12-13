@@ -1,5 +1,4 @@
-import { sanitizeError } from '../files.js';
-import { bt } from '../i18n.js';
+export { sanitizeErrorMessage } from '../errors.js';
 
 export function cliOption(argv: string[], name: string, fallback: string): string;
 export function cliOption(argv: string[], name: string, fallback?: undefined): string | undefined;
@@ -11,16 +10,6 @@ export function cliOption(argv: string[], name: string, fallback?: string): stri
     throw new Error(`Missing value for CLI option ${name}`);
   }
   return value;
-}
-
-export function sanitizeErrorMessage(err: unknown): string {
-  if (!(err instanceof Error)) return bt('common.action_incomplete');
-  const msg = err.message || '';
-  const redacted = sanitizeError(msg);
-  const sanitized = redacted
-    .replace(/\/(?:Users|private|var|tmp|Volumes)\/[^\s'"]+/g, bt('common.path_token'))
-    .replace(/[A-Za-z]:\\(?:Users|ProgramData|Windows\\Temp)\\[^\s'"]+/gi, bt('common.path_token'));
-  return sanitized.slice(0, 200);
 }
 
 export function formatResetTime(resetTime: number | null | undefined): string {

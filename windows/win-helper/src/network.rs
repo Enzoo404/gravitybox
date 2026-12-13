@@ -71,7 +71,6 @@ pub struct PortOwnerResponse {
 struct TcpListenRow {
     pid: u32,
     local_address: String,
-    is_loopback: bool,
     port: u16,
 }
 
@@ -148,10 +147,12 @@ fn query_extended_tcp_table_raw(af: u32) -> Result<(Vec<u32>, usize), HelperErro
     ))
 }
 
+#[cfg(test)]
 fn is_ipv4_loopback(addr: Ipv4Addr) -> bool {
     addr.is_loopback()
 }
 
+#[cfg(test)]
 fn is_ipv6_loopback(addr: Ipv6Addr) -> bool {
     addr.is_loopback() || addr.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
 }
@@ -187,7 +188,6 @@ fn query_ipv4_listeners() -> Result<Vec<TcpListenRow>, HelperError> {
         rows.push(TcpListenRow {
             pid: row.dwOwningPid,
             local_address: addr.to_string(),
-            is_loopback: is_ipv4_loopback(addr),
             port,
         });
     }
@@ -225,7 +225,6 @@ fn query_ipv6_listeners() -> Result<Vec<TcpListenRow>, HelperError> {
         rows.push(TcpListenRow {
             pid: row.dwOwningPid,
             local_address: addr.to_string(),
-            is_loopback: is_ipv6_loopback(addr),
             port,
         });
     }

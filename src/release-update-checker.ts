@@ -1,7 +1,7 @@
 import { bt } from './i18n.js';
 import { createProxyFetch } from './proxy.js';
 import { APP_VERSION } from './version.js';
-import { sanitizeErrorMessage } from './ipc/utils.js';
+import { sanitizeErrorMessage } from './errors.js';
 
 export const GITHUB_LATEST_RELEASE_URL = 'https://api.github.com/repos/Enzoo404/gravitybox/releases/latest';
 export const GITHUB_RELEASES_PAGE_URL = 'https://github.com/Enzoo404/gravitybox/releases';

@@ -637,7 +637,7 @@ export class CacheMaintenance {
         names = await readdir(vaultRoot);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT' || isTrashPermissionError(error)) continue;
-        continue;
+        throw error;
       }
       for (const name of names) {
         const m = name.match(/^GravityBox-缓存-(\d+)$/);
@@ -1285,7 +1285,7 @@ export class CacheMaintenance {
         const candidate = join(vaultRoot, snapshotId);
         const st = await lstat(candidate).catch(error => {
           if ((error as NodeJS.ErrnoException).code === 'ENOENT' || isTrashPermissionError(error)) return null;
-          return null;
+          throw error;
         });
         if (st && !st.isSymbolicLink() && st.isDirectory()) {
           dir = candidate;
@@ -1392,18 +1392,13 @@ export class CacheMaintenance {
         if (!toStat || toStat.isSymbolicLink()) {
           throw Error(bt('maintenance.err.snapshot_entry_missing', { label: plan.label }));
         }
-        // 检查目标父目录链是否存在符号链接
-        const relParent = relative(plan.ownerRoot, dirname(plan.expectedFrom));
-        if (relParent && relParent !== '.') {
-          let cursor = plan.ownerRoot;
-          for (const seg of relParent.split(sep).filter(Boolean)) {
-            cursor = join(cursor, seg);
-            const pst = await lstat(cursor).catch(() => null);
-            if (pst && pst.isSymbolicLink()) {
-              throw Error(bt('maintenance.err.target_parent_symlink', { seg }));
-            }
-          }
-        }
+        // 复用 assertSafeDirectoryChain 严格检查根目录与目标父目录链（含根目录 lstat 与 isDirectory）
+        await this.assertSafeDirectoryChain(plan.ownerRoot, plan.expectedFrom, {
+          allowMissing: true,
+          boundaryError: bt('maintenance.err.tx_out_of_bounds'),
+          rootError: bt('maintenance.err.tx_root_mismatch'),
+          segmentError: bt('maintenance.err.tx_parent_mismatch'),
+        });
         const requiredSuffixSet = new Set(plan.requiredSidecars.map(s => s.suffix));
         for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
           const sideTo = `${plan.expectedTo}${suffix}`;

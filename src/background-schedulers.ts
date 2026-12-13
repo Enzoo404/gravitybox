@@ -8,9 +8,13 @@ import {
 } from './accounts.js';
 import type { RemoteSessionState } from './controller.js';
 import type { DictionaryFeedManager } from './dictionary-feed.js';
-import type { ActiveIpcIdentity } from './ipc/context.js';
 import { isAutoQuotaRefreshMinutes } from './remote-env-coordinator.js';
 import type { UsageStatsManager } from './usage.js';
+
+export interface ActiveIpcIdentity {
+  activeId: string | null;
+  activeEmailLower: string | null;
+}
 
 export type PricingSyncTriggerReason = 'startup' | 'timer' | 'unpriced' | 'enabled' | 'proxy_updated';
 export type DictionarySyncTriggerReason = 'startup' | 'timer' | 'enabled' | 'proxy_updated';

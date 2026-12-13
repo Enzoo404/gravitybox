@@ -46,6 +46,7 @@ export function isManualOnlyQuotaRefreshConfiguredFor(
 }
 export { mergeLiveQuotaWithSaved, normalizeSubscriptionTier, projectQuotaContract };
 import { CacheMaintenance } from './maintenance.js';
+import { defaultReleaseUpdateDownloader } from './release-update-downloader.js';
 import { mkdir, lstat, chmod, readFile, writeFile } from 'node:fs/promises';
 import { realpathSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -245,9 +246,12 @@ async function run() {
   let dictionarySyncScheduler: DictionarySyncScheduler | undefined;
   let quotaRefreshScheduler: QuotaRefreshScheduler | undefined;
   let remoteEnvCoordinator: RemoteEnvCoordinator | undefined;
+  let remoteSyncCoordinatorHandle: RemoteUsageSyncCoordinator | undefined;
   let accountLoginHandle: GoogleAccountLogin | undefined;
   let usageManagerHandle: UsageStatsManager | undefined;
   let liveSnapshotWriteChain = Promise.resolve();
+  let writeChain = Promise.resolve();
+  let cacheChain = Promise.resolve();
   try {
   const geminiDir = option('--gemini-dir', process.env.GRAVITYBOX_GEMINI_DIR || process.env.GEMINI_DIR || join(homedir(), '.gemini'))!;
   const cacheMaintenance = new CacheMaintenance(profile, isWindows() ? undefined : join(homedir(), '.Trash'), undefined, { stateDir: channelStateDir, geminiDir, appPath });
@@ -404,6 +408,7 @@ async function run() {
     'proxy_set',
     'privacy_mask_set',
     'maintenance_clear',
+    'maintenance_smart_clear',
     'maintenance_restore',
   ]);
   const idempotencyStore = new IdempotencyStore({
@@ -502,8 +507,6 @@ async function run() {
   const store = new DictionaryStore(initialDictInfo.baseDir, userDir);
   storeHandle = store;
   let applyChain = Promise.resolve();
-  let writeChain = Promise.resolve();
-  let cacheChain = Promise.resolve();
   let latestRemoteDictEntries: Record<string, string> | null = null;
   const dictionaryFeed = new DictionaryFeedManager({
     stateDir,
@@ -635,8 +638,16 @@ async function run() {
       const configPath = join(stateDir, 'config.json');
       try {
         await withProcessLease(join(stateDir, 'config.json.lock'), async () => {
-          const cfg = JSON.parse(await readFile(configPath, 'utf8'));
-          if (cfg && typeof cfg === 'object' && !Array.isArray(cfg) && (cfg.schema === undefined || cfg.schema === 2)) {
+          let cfg: Record<string, unknown> = { schema: 2 };
+          try {
+            const parsed = JSON.parse(await readFile(configPath, 'utf8'));
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              cfg = parsed as Record<string, unknown>;
+            }
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+          }
+          if (cfg.schema === undefined || cfg.schema === 2) {
             await atomicJson(configPath, {
               ...cfg,
               ...(typeof patch.hudEnabled === 'boolean' ? { hudEnabled } : {}),
@@ -647,7 +658,9 @@ async function run() {
             });
           }
         }, { timeoutMs: 5000 });
-      } catch {}
+      } catch (err) {
+        console.error(`[GravityBox] saveRuntimePreferences(config.json) failed: ${sanitizeError((err as Error)?.message ?? String(err))}`);
+      }
     }
     await atomicJson(join(stateDir, 'runtime-preferences.json'), nextPrefs);
   };
@@ -733,6 +746,7 @@ async function run() {
       }
     },
   });
+  remoteSyncCoordinatorHandle = remoteSyncCoordinator;
   const remoteEnv = new RemoteEnvCoordinator({
     controller,
     accountsManager,
@@ -897,6 +911,7 @@ async function run() {
     try { serverHandle?.close(); } catch {}
     shutdownPromise = (async () => {
       try {
+        defaultReleaseUpdateDownloader.cancelDownload();
         await accountLogin.close().catch(() => {});
         await tasks.stop().catch(() => {});
         try { store.close(); } catch {}
@@ -1184,6 +1199,7 @@ async function run() {
   void syncActiveAccountToUsageManager(true).catch(() => {});
   } catch (error) {
     stopping = true;
+    defaultReleaseUpdateDownloader.cancelDownload();
     pricingSyncScheduler?.dispose();
     dictionarySyncScheduler?.dispose();
     quotaRefreshScheduler?.dispose();
@@ -1193,9 +1209,12 @@ async function run() {
     await tasksHandle?.stop().catch(() => {});
     try { storeHandle?.close(); } catch {}
     await controllerHandle?.stop().catch(() => {});
+    await remoteSyncCoordinatorHandle?.shutdown(2000).catch(() => {});
     await usageManagerHandle?.shutdown().catch(() => {});
     await closeSqliteReadPool().catch(() => {});
     await liveSnapshotWriteChain.catch(() => {});
+    await writeChain.catch(() => {});
+    await cacheChain.catch(() => {});
     if (cleanupIpcHandle) {
       await cleanupIpcHandle().catch(() => {});
     } else if (windowsIpcSession) {

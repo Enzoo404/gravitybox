@@ -8,6 +8,7 @@ import { EventEmitter } from 'node:events';
 import { atomicJson } from './files.js';
 import { SUPPORTED_BUNDLES, normalizeText as normalize } from './bundle.js';
 import { bt, getActiveLocale } from './i18n.js';
+import { parseAppVersionRank } from './semver.js';
 import { atomicRenameWithRetry, isOwnedByCurrentUser, safeOpenFlagsNoFollow } from './platform/index.js';
 
 export type DeclarativeTemplateRule = {
@@ -316,12 +317,8 @@ function layerRank(name: string): [number, number[], string] {
   if (name.toLowerCase() === 'base.json') return [0, [], name];
   const version = name.match(/^(\d+(?:\.\d+)*)\.json$/);
   if (version) {
-    const parts = version[1]!.split('.').map(Number);
-    // Date-stamped releases (e.g. 1.0.20261103010115) rank above 2.x.y semver layers
-    if (parts.length >= 3 && parts[0] === 1 && parts[1] === 0 && (version[1]!.split('.')[2]?.length ?? 0) >= 8) {
-      return [1, [9999, ...parts], name];
-    }
-    return [1, parts, name];
+    const rank = parseAppVersionRank(version[1]!);
+    if (rank) return [1, rank, name];
   }
   return [2, [], name];
 }
@@ -734,7 +731,9 @@ export class DictionaryStore extends EventEmitter {
       const watcher = watch(dir, () => {
         clearTimeout(this.timer);
         this.timer = setTimeout(() => void this.reload(), 150);
+        this.timer.unref?.();
       });
+      watcher.unref?.();
       watcher.on('error', () => this.emit('invalid', bt('dictionary.err.watcher_failed')));
       this.watchers.push(watcher);
     }
@@ -838,6 +837,7 @@ export class DictionaryStore extends EventEmitter {
         await this.reload();
       })();
     }, 150);
+    this.timer.unref?.();
   }
   private async reloadInternal(): Promise<void> {
     if (this.closed) return;

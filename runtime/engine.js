@@ -1946,6 +1946,7 @@
     window.addEventListener('keydown', handleKeydown, true);
   }
 
+  globalThis.__GRAVITYBOX_OBS_FOCUS_DISPOSE__?.();
   globalThis[KEY] = api;
   globalThis.__GRAVITYBOX_ATTACH_DEEP_SCAN__?.();
   globalThis.__GRAVITYBOX_ATTACH_HUD__?.();

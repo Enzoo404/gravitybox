@@ -322,11 +322,6 @@ pub fn inspect_pe_installer_metadata(path: &Path) -> Result<PeInstallerMetadata,
     })
 }
 
-#[allow(dead_code)]
-pub fn inspect_pe_header_and_version(path: &Path) -> Result<Option<(u16, u16, u16, u16)>, String> {
-    inspect_pe_installer_metadata(path).map(|m| m.version)
-}
-
 #[cfg(windows)]
 fn read_nsis_registry_install_dir() -> Option<PathBuf> {
     use std::ffi::OsStr;

@@ -18,13 +18,10 @@ import type {
 import type { buildPricingCatalogPayloadSnapshot } from '../pricing-catalog-runtime.js';
 import type { AvailableEnvironmentUsageOption, EnvironmentNode } from '../usage-types.js';
 import type { resolveLocale } from '../i18n.js';
+import type { ActiveIpcIdentity } from '../background-schedulers.js';
 
 export type IpcReplyFn = (value: unknown, onFlushed?: () => void) => void;
-
-export interface ActiveIpcIdentity {
-  activeId: string | null;
-  activeEmailLower: string | null;
-}
+export type { ActiveIpcIdentity };
 
 export interface UnifiedEnvironmentSnapshot {
   remoteSessions: Record<string, unknown>[];

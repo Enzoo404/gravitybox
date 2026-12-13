@@ -1103,21 +1103,19 @@ fn evaluate_process_proxy(
     }
 
     if split_protocols {
-        if let Some(h) = env_https {
-            if normalize_proxy_for_compare(h) != norm_exp_https {
-                return ProcessProxyCheck::Mismatch(redact_proxy_url_for_compare(h));
-            }
-        } else {
+        let Some(https_val) = env_https else {
             return ProcessProxyCheck::Missing;
+        };
+        if normalize_proxy_for_compare(https_val) != norm_exp_https {
+            return ProcessProxyCheck::Mismatch(redact_proxy_url_for_compare(https_val));
         }
-        if let Some(h) = env_http {
-            if normalize_proxy_for_compare(h) != norm_exp_http {
-                return ProcessProxyCheck::Mismatch(redact_proxy_url_for_compare(h));
-            }
-        } else {
+        let Some(http_val) = env_http else {
             return ProcessProxyCheck::Missing;
+        };
+        if normalize_proxy_for_compare(http_val) != norm_exp_http {
+            return ProcessProxyCheck::Mismatch(redact_proxy_url_for_compare(http_val));
         }
-        return ProcessProxyCheck::Matched(redact_proxy_url_for_compare(env_https.unwrap()));
+        return ProcessProxyCheck::Matched(redact_proxy_url_for_compare(https_val));
     }
 
     let target_norm = if !norm_exp_https.is_empty() {

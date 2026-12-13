@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import { lstat, mkdir, open, readdir, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { sanitizeErrorMessage } from './errors.js';
 import { getActiveLocale, translate } from './i18n.js';
 import { atomicRenameWithRetry } from './platform/fs.js';
 
@@ -13,7 +14,6 @@ function appText(
 ): string {
   return translate(getActiveLocale(), key, params, { namespace: 'app', fallback });
 }
-import { sanitizeErrorMessage } from './ipc/utils.js';
 import {
   createProxyFetch,
   downloadFileWithProxy,

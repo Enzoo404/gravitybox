@@ -109,6 +109,7 @@ export function createHudStandaloneGuards(hudApi, initialBoot) {
     }
     active = true;
     try {
+      globalThis.__GRAVITYBOX_OBS_FOCUS_DISPOSE__?.();
       if (typeof window !== 'undefined') {
         window.addEventListener('focus', reportWindowFocus, true);
         window.addEventListener('popstate', checkRoute);
@@ -117,7 +118,10 @@ export function createHudStandaloneGuards(hudApi, initialBoot) {
       if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', handleVisibilityFocus, true);
       }
-      routeTimer = setInterval(() => checkRoute(false), 500);
+      routeTimer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        checkRoute(false);
+      }, 1500);
       if (typeof routeTimer?.unref === 'function') routeTimer.unref();
     } catch {}
     checkRoute(true);

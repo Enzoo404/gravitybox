@@ -9,7 +9,7 @@ import {
   TERMINAL_ABORTED_STEP_STATUSES,
   TERMINAL_INACTIVE_STEP_STATUSES,
   mapCortexStepStatusToNumeric,
-} from '../hud/cortex-status.js';
+} from './cortex-status.js';
 import type {
   ConversationHudMetrics,
   HudActivityPhase,
