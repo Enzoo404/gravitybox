@@ -20,7 +20,7 @@ const { sin, cos, PI, sqrt } = Math,
 // The fixed 1080 × 1440 canvas is shared by preview, PNG and vector PDF.
 const logo = [GRAVITY_ARCH_OUTER_PATH, GRAVITY_ARCH_INNER_PATH];
 
-export const ORBIT_LONG_HEIGHT = 2720;
+export const ORBIT_LONG_HEIGHT = 3160;
 
 export function renderOrbit(
   annual: AnnualReport,
@@ -131,7 +131,7 @@ export function renderOrbit(
   artwork +=
     `<rect width="1080" height="${height}" fill="${base}"/>` +
     dot(530, 698, 802, haloFill(primary, light ? 0.17 : 0.38));
-  artwork += repeatSvg(long ? 405 : 225, () =>
+  artwork += repeatSvg(long ? 470 : 225, () =>
     dot(
       fix(rand() * 1080),
       fix(117 + rand() * (height - 400)),
@@ -408,6 +408,24 @@ export function renderOrbit(
   const note = (y: number, str: string, color = foreground, fs = 40) =>
     text(540, y, str, fs, 530, color, 'middle', 0, 912);
 
+  const { start_date, end_date } = annual.coverage;
+  const sameSelectedYear =
+    Boolean(annual.year) &&
+    Boolean(start_date?.startsWith(annual.year + '-')) &&
+    Boolean(end_date?.startsWith(annual.year + '-'));
+  const formatCoverageDate = (iso: string) =>
+    (sameSelectedYear ? iso.slice(5) : iso).replaceAll('-', '.');
+  const dateRange =
+    start_date && end_date
+      ? start_date === end_date
+        ? formatCoverageDate(start_date)
+        : formatCoverageDate(start_date) + ' — ' + formatCoverageDate(end_date)
+      : '';
+  const dateCaption = (y: number, fs = 27) =>
+    dateRange
+      ? `<text x="540" y="${y}" fill="${foreground}" opacity="${light ? '0.68' : '0.72'}" font-size="${fs}" font-weight="520" text-anchor="middle" letter-spacing="2.2">${escapeXml(dateRange)}</text>`
+      : '';
+
   if (long) {
     const section = (y: number, label: string) => text(80, y, label, 39, 550, accent, 'start');
 
@@ -415,11 +433,12 @@ export function renderOrbit(
     const mint = light ? '#006653' : '#83efc9';
     const { top, share } = leader();
     const model = modelLabel(top?.display_name || annual.model_bond.top_model_display_name, '—');
-    artwork += text(540, 265, period, 154, 720, foreground, 'middle', -5);
-    artwork += '<g transform="translate(210.6 72) scale(.61)">' + planet() + '</g>';
+    artwork += text(540, 248, period, 152, 720, foreground, 'middle', -5);
+    artwork += dateCaption(298, 26);
+    artwork += '<g transform="translate(226.8 128) scale(.58)">' + planet() + '</g>';
     artwork += text(
       540,
-      835,
+      860,
       compactTokens(totals.total_tokens) + ' Tokens',
       100,
       700,
@@ -429,7 +448,7 @@ export function renderOrbit(
     );
     artwork += text(
       540,
-      912,
+      934,
       localize(
         '活跃 ' + days + ' 天   ·   ' + totals.total_sessions + ' 场会话',
         days + ' active days   ·   ' + totals.total_sessions + ' sessions',
@@ -438,48 +457,33 @@ export function renderOrbit(
       550,
       accent,
     );
-    artwork += note(
-      973,
-      localize(
-        fmt(totals.total_requests) +
-          ' 次请求   ·   输出 ' +
-          compactTokens(totals.total_output_tokens) +
-          ' Tokens',
-        fmt(totals.total_requests) +
-          ' requests   ·   ' +
-          compactTokens(totals.total_output_tokens) +
-          ' output tokens',
-      ),
-      foreground,
-      34,
-    );
     artwork +=
-      section(1038, localize('主力模型', 'Leading model')) +
-      text(1000, 1038, localize('Token 占比', 'Token share'), 39, 550, accent, 'end');
+      section(1106, localize('主力模型', 'Leading model')) +
+      text(1000, 1106, localize('Token 占比', 'Token share'), 39, 550, accent, 'end');
     artwork +=
-      text(80, 1136, model, 71, 680, foreground, 'start', -2, 612) +
-      text(1000, 1136, share, 82, 700, gold, 'end', -3, 274);
+      text(80, 1204, model, 71, 680, foreground, 'start', -2, 612) +
+      text(1000, 1204, share, 82, 700, gold, 'end', -3, 274);
     const months = annual.monthly_top_models;
     const max = Math.max(1, ...months.map((row) => row.month_tokens));
     const monthlyX = (i: number) => (months.length === 1 ? 540 : 110 + (i * 860) / (months.length - 1));
     const interval = Math.max(1, Math.ceil(months.length / (annual.year ? 12 : 6)));
-    const contour = months.map((month) => 1306 - (116 * month.month_tokens) / max);
+    const contour = months.map((month) => 1378 - (124 * month.month_tokens) / max);
     const wave = light ? linear(ink, gold, ink) : linear(secondary, gold, highlight);
-    artwork += monthlyContours(contour, 110, 860 / Math.max(1, months.length - 1), 1350, wave, 32);
+    artwork += monthlyContours(contour, 110, 860 / Math.max(1, months.length - 1), 1422, wave, 32);
     artwork += repeatSvg(months.length, (i) => {
       const month = months[i]!,
         x = monthlyX(i);
       const label = annual.year ? month.month.slice(-2) : month.month.slice(2).replace('-', '.');
       return (
         dot(x, contour[i]!, month.month_tokens === max ? 10 : 5, foreground) +
-        (i % interval === 0 ? text(x, 1385, label, 36, 550) : '')
+        (i % interval === 0 ? text(x, 1460, label, 36, 550) : '')
       );
     });
     const peakMonth = months.find((row) => row.month_tokens === max);
     if (peakMonth)
       artwork += text(
         540,
-        1456,
+        1536,
         localize('月用量峰值', 'Peak monthly usage') +
           '   ·   ' +
           peakMonth.month +
@@ -492,8 +496,9 @@ export function renderOrbit(
       );
     const { h, maximum, peak, hh } = rhythm();
     const pct = Math.max(0, Math.min(100, totals.overall_cache_hit_pct));
-    artwork += dot(302, 1698, 356, haloFill(primary, 0.26)) + dot(778, 1698, 354, haloFill(mint, 0.12));
-    const radial = (cx: number, r: number, t: number) => [fix(cx + r * sin(t)), fix(1698 - r * cos(t))];
+    const dialY = 1876;
+    artwork += dot(302, dialY, 356, haloFill(primary, 0.26)) + dot(778, dialY, 354, haloFill(mint, 0.12));
+    const radial = (cx: number, r: number, t: number) => [fix(cx + r * sin(t)), fix(dialY - r * cos(t))];
     artwork += repeatSvg(120, (i) => {
       const t = (tau * i) / 120,
         v = h[Math.floor(((i + 2) % 120) / 5)]! / Math.max(1, maximum);
@@ -513,15 +518,15 @@ export function renderOrbit(
       );
     });
     artwork +=
-      text(302, 1716, maximum ? hh(peak) + ':00' : '—', 65, 700, foreground, 'middle', -2) +
-      text(778, 1716, pct + '%', 65, 700, foreground, 'middle', -2);
+      text(302, dialY + 18, maximum ? hh(peak) + ':00' : '—', 65, 700, foreground, 'middle', -2) +
+      text(778, dialY + 18, pct + '%', 65, 700, foreground, 'middle', -2);
     artwork +=
-      text(302, 1935, localize('最活跃时段', 'Peak hour'), 38, 600, gold) +
-      text(778, 1935, localize('缓存命中率', 'Cache hit rate'), 38, 600, mint);
+      text(302, 2116, localize('最活跃时段', 'Peak hour'), 38, 600, gold) +
+      text(778, 2116, localize('缓存命中率', 'Cache hit rate'), 38, 600, mint);
     const cost = cacheCost();
     artwork += text(
       540,
-      2001,
+      2188,
       cost || localize('累计缓存命中 ', 'Cached tokens · ') + compactTokens(totals.total_cached_tokens),
       39,
       500,
@@ -534,16 +539,16 @@ export function renderOrbit(
     const first = visible[0]?.date,
       last = visible.at(-1)?.date;
     const recent = first && last && cells.some((cell) => cell.date < first);
-    const map = renderAdaptiveHeatmap(cells, 82, 2153, 916, ctx.atm, en, accent, 'mobile');
+    const map = renderAdaptiveHeatmap(cells, 82, 2404, 916, ctx.atm, en, accent, 'mobile');
     artwork += section(
-      2121,
+      2368,
       recent ? first.slice(0, 7) + ' — ' + last.slice(0, 7) : localize('编码足迹', 'Daily activity'),
     );
     const streak = annual.longest_streak_range?.days ?? 0;
     if (streak > 1)
       artwork += text(
         1000,
-        2121,
+        2368,
         localize('最长连续 ' + streak + ' 天', streak + '-day streak'),
         37,
         550,
@@ -554,12 +559,12 @@ export function renderOrbit(
       );
     artwork += map.svg;
     const spec = ARCHETYPE_THEMES[arch] ?? ARCHETYPE_THEMES.calibrating!;
-    artwork += '<g transform="translate(55 2244) scale(.386)">' + seal() + '</g>';
+    artwork += '<g transform="translate(55 2644) scale(.386)">' + seal() + '</g>';
     artwork +=
-      text(473, 2482, localize('开发者护照', 'Developer passport'), 39, 550, accent, 'start') +
+      text(473, 2876, localize('开发者护照', 'Developer passport'), 39, 550, accent, 'start') +
       text(
         473,
-        2572,
+        2966,
         localize(spec.fallbackTitleZh, spec.fallbackTitleEn),
         70,
         700,
@@ -570,8 +575,9 @@ export function renderOrbit(
       );
   } else if (chapter === 'cover') {
     artwork += aura(885, 376, 605, secondary, light ? 0.14 : 0.22);
-    artwork += center(305, period, annual.year ? 207 : 146, 720);
-    artwork += '<g transform="translate(54 49) scale(.90)">' + planet() + '</g>';
+    artwork += center(276, period, annual.year ? 196 : 142, 720);
+    artwork += dateCaption(326, 27);
+    artwork += '<g transform="translate(64.8 70) scale(.88)">' + planet() + '</g>';
     artwork += center(1174, compactTokens(totals.total_tokens) + ' Tokens', 108, 710);
     artwork += note(
       1284,
@@ -882,22 +888,25 @@ export function renderOrbit(
     artwork += star(540, 1320, 28);
   }
   // The subject and period travel with every shared image, independently of the app chrome.
-  const subject = localize('Antigravity 用量回顾', 'Antigravity Usage');
-  const { start_date, end_date } = annual.coverage;
-  const showDates = (chapter === 'cover' || long) && start_date && end_date;
-  const stamp = showDates ? [start_date, end_date].join(' — ').replaceAll('-', '.') : period;
-  artwork += text(72, 94, subject, 45, 700, foreground, 'start', -1, 510);
-  artwork += text(1008, 93, stamp, showDates ? 30 : 38, 580, foreground, 'end', 0, 405);
+  const replayPeriod = annual.year ? String(annual.year) : annual.is_rolling_365 ? '365D' : 'ALL TIME';
+  const chromeOpacity = light ? '0.88' : '0.9';
+  artwork +=
+    `<g opacity="${chromeOpacity}">` +
+    text(72, 88, 'Antigravity', 28, 600, foreground, 'start', -0.4, 480) +
+    text(1008, 88, 'REPLAY / ' + replayPeriod, 24, 540, foreground, 'end', 2.2, 440) +
+    '</g>';
   const creditY = height - 45;
-  artwork += `<g transform="translate(69 ${creditY - 30}) scale(.36)" fill="${foreground}"><path d="${logo[0]}"/><path opacity=".65" d="${logo[1]}"/></g>`;
-  artwork += text(112, creditY, 'GravityBox', 29, 620, foreground, 'start', -0.7);
+  artwork += `<g opacity="${chromeOpacity}">`;
+  artwork += `<g transform="translate(69 ${creditY - 24}) scale(.30)" fill="${foreground}"><path d="${logo[0]}"/><path opacity=".65" d="${logo[1]}"/></g>`;
+  artwork += text(106, creditY, 'by GravityBox', 25, 580, foreground, 'start', -0.4, 340);
   if (nickname)
-    artwork += text(1008, creditY, '@' + nickname.replace(/^@/, ''), 27, 520, foreground, 'end', 0, 310);
+    artwork += text(1008, creditY, '@' + nickname.replace(/^@/, ''), 25, 540, foreground, 'end', 0, 310);
+  artwork += '</g>';
   if (annual.data_availability === 'historical_only')
     artwork += text(540, height - 45, localize('仅含历史账本', 'History only'), 25, 500, accent);
   else if (!long && !hideProgress)
     artwork += repeatSvg(ANNUAL_SLIDE_ORDER.length, (i) =>
-      dot(480 + i * 24, 1388, 4, foreground, i === ANNUAL_SLIDE_ORDER.indexOf(chapter) ? 1 : 0.28),
+      dot(480 + i * 24, 1388, 4, foreground, i === ANNUAL_SLIDE_ORDER.indexOf(chapter) ? 0.9 : 0.28),
     );
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="${height}" viewBox="0 0 1080 ${height}" font-family="Helvetica Neue,Arial,PingFang SC,sans-serif"><defs>${defs}</defs>${artwork}</svg>`;
 }

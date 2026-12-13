@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildPosterAuditFixtures } from '../tools/poster-audit-fixtures.mjs';
 import { renderAnnualLongPosterSvg, renderAnnualPdfPageSvgs, renderAnnualSlidePosterSvg } from '../dist/poster/annual-render.js';
+import { ORBIT_LONG_HEIGHT } from '../dist/poster/orbit.js';
 import { ARCHETYPE_THEMES } from '../dist/poster/tokens.js';
 import { handleInsightsReadCommand } from '../dist/ipc/handlers/read-insights.js';
 
@@ -86,9 +87,9 @@ test('Orbit long export uses the shared IPC route and preserves cost, attributio
     kind: 'annual_long', year: 2026, theme: 'dark', nickname: 'Replay', hideEquivalentCost: true,
   }, reply => { result = reply; }, ctx);
   assert.ok(result.ok);
-  assert.equal(result.height, 2720);
+  assert.equal(result.height, ORBIT_LONG_HEIGHT);
   assert.equal(result.width, 1080);
-  assert.ok(result.svg.includes('viewBox="0 0 1080 2720"'));
+  assert.ok(result.svg.includes(`viewBox="0 0 1080 ${ORBIT_LONG_HEIGHT}"`));
   for (const label of ['@Replay', '仅含历史账本', '编码足迹', '深思架构师', '22:00', '89.4%']) {
     assert.ok(result.svg.includes(label), label);
   }
@@ -107,7 +108,7 @@ test('Orbit long export handles multi-year, private, sparse and empty activity',
       const result = renderAnnualLongPosterSvg(annual, {
         ...orbit, theme, hideEquivalentCost: true, nickname: 'test@example.invalid',
       });
-      assert.equal(result.height, annual.has_data ? 2720 : 1440);
+      assert.equal(result.height, annual.has_data ? ORBIT_LONG_HEIGHT : 1440);
       assert.doesNotMatch(result.svg, /NaN|Infinity|undefined|\$|example\.invalid|<script/);
       if (!annual.has_data) assert.equal(result.svg, renderAnnualLongPosterSvg(annual, { theme }).svg);
     }
@@ -143,10 +144,11 @@ test('Orbit keeps the larger calendar and monthly labels without altering the ed
   assert.match(render(annual, 'model_journey'), /font-size="34"[^>]*>06<\/text>/);
 });
 
-test('Every standalone Orbit export identifies Antigravity usage and credits GravityBox', async () => {
+test('Every standalone Orbit export pairs Antigravity header with GravityBox credit', async () => {
+  const extractText = svg =>
+    [...svg.matchAll(/<text\b[^>]*>([\s\S]*?)<\/text>/g)].map(m => m[1].replace(/<[^>]+>/g, ''));
   for (const locale of ['zh', 'en']) {
     const annual = samples['rich-' + locale];
-    const subject = locale === 'zh' ? 'Antigravity 用量回顾' : 'Antigravity Usage';
     const ctx = { usageManager: { getAnnualReport: async () => annual } };
     for (const theme of ['light', 'dark']) {
       for (const kind of ['annual_slide', 'annual_summary', 'annual_pdf_pages', 'annual_long']) {
@@ -156,14 +158,23 @@ test('Every standalone Orbit export identifies Antigravity usage and credits Gra
         assert.ok(reply.ok);
         const pages = reply.pages ?? [reply.svg];
         assert.equal(pages.length, kind === 'annual_pdf_pages' ? 6 : 1);
-        for (const svg of pages) {
-          const labels = [...svg.matchAll(/<text\b[^>]*>([^<]+)<\/text>/g)].map(m => m[1]);
-          assert.equal(labels.filter(label => label === subject).length, 1, kind);
-          assert.ok(labels.includes('GravityBox'));
-          assert.ok(labels.includes('@Replay'));
-          assert.ok(labels.some(label => label.includes('2026')));
+        for (const [idx, svg] of pages.entries()) {
+          const labels = extractText(svg);
+          assert.equal(labels.filter(label => label === 'Antigravity').length, 1, kind);
+          assert.ok(labels.includes('REPLAY / 2026'), kind);
+          assert.ok(labels.includes('by GravityBox'), kind);
+          assert.ok(labels.includes('@Replay'), kind);
+          assert.doesNotMatch(svg, /Antigravity 用量回顾|Antigravity Usage|github\.com/);
+          if (kind === 'annual_long' || (kind === 'annual_pdf_pages' && idx === 0)) {
+            assert.ok(labels.some(label => label.includes('01.01 — 12.21')), kind);
+            assert.doesNotMatch(svg, /2026\.01\.01 — 2026\.12\.21/);
+          }
         }
       }
     }
   }
+  const anonymous = render(samples['rich-zh'], 'cover');
+  assert.doesNotMatch(anonymous, /github\.com|@/);
+  const allTimeCover = render(samples['all-time-en'], 'cover');
+  assert.match(allTimeCover, /\d{4}\.\d\d\.\d\d — \d{4}\.\d\d\.\d\d/);
 });
