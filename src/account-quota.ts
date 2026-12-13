@@ -17,7 +17,9 @@ import {
   legacyFromFamilyWindows,
   matchModelToSharedPool,
   mergeGroupSets,
+  mergeGroupsWithPrevious,
   mergeModelCatalogues,
+  mergeModelsWithPrevious,
   mergeWindowStatuses,
   normalizeBaseModelKey,
   normalizeCloudGroups,
@@ -2306,4 +2308,92 @@ export function hasExpiredQuotaWindow(quota: QuotaData | null | undefined, nowMs
     }
   }
   return false;
+}
+
+export interface MergeLiveQuotaSnapshotParams {
+  fresh: QuotaData;
+  previous?: QuotaData | null;
+  subscriptionTier?: string | null;
+  baseRefreshState: QuotaRefreshState;
+  staleSeconds: number;
+  nowMs?: number;
+  source?: QuotaData['source'];
+  requireNonEmptyGroupsForComplete?: boolean;
+}
+
+export interface MergedLiveQuotaSnapshotResult {
+  quota: QuotaData;
+  complete: boolean;
+  carriedGroups: number;
+  carriedModels: number;
+}
+
+/**
+ * 统一合并最新实时配额快照（本地 LS 或远端 SSH）与历史快照：
+ * 保留缺失分组/窗口作为 stale，重算模型家族窗口、有效 last_updated 与完整 refresh_state。
+ */
+export function mergeLiveQuotaSnapshot(params: MergeLiveQuotaSnapshotParams): MergedLiveQuotaSnapshotResult {
+  const {
+    fresh,
+    previous,
+    subscriptionTier,
+    baseRefreshState,
+    staleSeconds,
+    nowMs = Date.now(),
+    source,
+    requireNonEmptyGroupsForComplete = false,
+  } = params;
+
+  const freshGroups = normalizeStoredGroups(fresh.quota_groups, fresh.last_updated, 'live');
+  const prevGroups = normalizeStoredGroups(previous?.quota_groups, previous?.last_updated ?? fresh.last_updated);
+  const { groups, staleGroups } = mergeGroupsWithPrevious(freshGroups, prevGroups, nowMs);
+  const { models, carriedCount } = mergeModelsWithPrevious(
+    (fresh.models ?? []).map(model => normalizedModelFromStored(model, 'live')),
+    (previous?.models ?? []).map(model => normalizedModelFromStored(model)),
+  );
+  const missingWindows = groups.flatMap(group =>
+    group.buckets.filter(bucket => bucket.stale).map(bucket => ({ family: group.family, window: bucket.window })),
+  );
+  const complete = requireNonEmptyGroupsForComplete
+    ? Boolean(
+        baseRefreshState.complete !== false &&
+        staleGroups.length === 0 &&
+        groups.length > 0 &&
+        missingWindows.length === 0,
+      )
+    : Boolean(baseRefreshState.complete && staleGroups.length === 0);
+  const obsValues = [
+    ...groups.map(g => g.observed_at),
+    ...staleGroups.map(sg => sg.observed_at),
+  ].filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
+  const effectiveLastUpdated =
+    staleGroups.length > 0 && obsValues.length > 0
+      ? Math.floor(Math.min(...obsValues))
+      : freshGroups.length === 0 && typeof previous?.last_updated === 'number' && previous.last_updated > 0
+        ? previous.last_updated
+        : fresh.last_updated;
+
+  const merged: QuotaData = {
+    ...fresh,
+    last_updated: effectiveLastUpdated,
+    ...(subscriptionTier !== undefined ? { subscription_tier: subscriptionTier } : {}),
+    ...(source !== undefined ? { source } : {}),
+    models: applyFamilyWindows(models, familyWindowsFromGroups(groups, nowMs, staleSeconds)).map(modelQuotaFromNormalized),
+    quota_groups: groups.map(groupToQuotaGroup),
+    ...(staleGroups.length ? { stale_groups: staleGroups } : {}),
+    refresh_state: {
+      ...baseRefreshState,
+      complete,
+      missingWindows,
+      carriedGroups: staleGroups.length,
+      carriedModels: carriedCount,
+    },
+  };
+
+  return {
+    quota: merged,
+    complete,
+    carriedGroups: staleGroups.length,
+    carriedModels: carriedCount,
+  };
 }

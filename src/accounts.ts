@@ -58,14 +58,7 @@ import {
   validCachedCloudProviderContext,
   type CloudProviderContext,
 } from './account-probe.js';
-import {
-  applyFamilyWindows,
-  familyWindowsFromGroups,
-  mergeGroupsWithPrevious,
-  mergeModelsWithPrevious,
-  normalizeStoredGroups,
-  resolveQuotaStaleSeconds,
-} from './quota.js';
+import { resolveQuotaStaleSeconds } from './quota.js';
 import {
   CodedAccountError,
   MISSING_OAUTH_CLIENT_PATTERN,
@@ -84,6 +77,7 @@ import {
   groupToQuotaGroup,
   hasExpiredQuotaWindow,
   localizeStoredQuotaError,
+  mergeLiveQuotaSnapshot,
   modelQuotaFromNormalized,
   normalizedModelFromStored,
   parseExplicitExpiryTimestamp,
@@ -864,49 +858,16 @@ export class AccountsManager {
         { allowFreeDowngrade: !remoteSummaryFailed }
       );
       const nowMs = Date.now();
-      const staleSeconds = this.getConfiguredQuotaStaleSeconds();
-      const freshGroups = normalizeStoredGroups(remoteQuota.quota_groups, remoteQuota.last_updated, 'live');
-      const prevGroups = normalizeStoredGroups(oldQuota?.quota_groups, oldQuota?.last_updated ?? remoteQuota.last_updated);
-      const { groups, staleGroups } = mergeGroupsWithPrevious(freshGroups, prevGroups, nowMs);
-      const { models, carriedCount } = mergeModelsWithPrevious(
-        remoteQuota.models.map(model => normalizedModelFromStored(model, 'live')),
-        (oldQuota?.models ?? []).map(model => normalizedModelFromStored(model))
-      );
-      const missingWindows = groups.flatMap(group =>
-        group.buckets.filter(bucket => bucket.stale).map(bucket => ({ family: group.family, window: bucket.window }))
-      );
       const baseRefreshState = remoteQuota.refresh_state ?? this.getAccountQuotaOverview({ quota: remoteQuota }).refreshState;
-      const completeNow = Boolean(
-        baseRefreshState.complete !== false &&
-        staleGroups.length === 0 &&
-        groups.length > 0 &&
-        missingWindows.length === 0
-      );
-      const obsValues = [
-        ...groups.map(g => g.observed_at),
-        ...staleGroups.map(sg => sg.observed_at),
-      ].filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
-      const effectiveLastUpdated =
-        staleGroups.length > 0 && obsValues.length > 0
-          ? Math.floor(Math.min(...obsValues))
-          : freshGroups.length === 0 && typeof oldQuota?.last_updated === 'number' && oldQuota.last_updated > 0
-            ? oldQuota.last_updated
-            : remoteQuota.last_updated;
-      const mergedQuota: QuotaData = {
-        ...remoteQuota,
-        last_updated: effectiveLastUpdated,
-        ...(nextTier ? { subscription_tier: nextTier } : {}),
-        models: applyFamilyWindows(models, familyWindowsFromGroups(groups, nowMs, staleSeconds)).map(modelQuotaFromNormalized),
-        quota_groups: groups.map(groupToQuotaGroup),
-        ...(staleGroups.length ? { stale_groups: staleGroups } : {}),
-        refresh_state: {
-          ...baseRefreshState,
-          complete: completeNow,
-          missingWindows,
-          carriedGroups: staleGroups.length,
-          carriedModels: carriedCount,
-        },
-      };
+      const { quota: mergedQuota, complete: completeNow } = mergeLiveQuotaSnapshot({
+        fresh: remoteQuota,
+        previous: oldQuota,
+        subscriptionTier: nextTier || undefined,
+        baseRefreshState,
+        staleSeconds: this.getConfiguredQuotaStaleSeconds(),
+        nowMs,
+        requireNonEmptyGroupsForComplete: true,
+      });
       const toSave: Account = {
         ...diskAccount,
         quota: mergedQuota,
@@ -1889,47 +1850,16 @@ export class AccountsManager {
         const resolvedTier = mergeSubscriptionTier(liveQuota.subscription_tier, old.subscription_tier, {
           allowFreeDowngrade: liveGroupsOk,
         });
-        const freshGroups = normalizeStoredGroups(liveQuota.quota_groups, liveQuota.last_updated, 'live');
-        const { groups, staleGroups } = mergeGroupsWithPrevious(
-          freshGroups,
-          normalizeStoredGroups(old.quota_groups, old.last_updated ?? liveQuota.last_updated),
-          Date.now()
-        );
-        const { models, carriedCount } = mergeModelsWithPrevious(
-          liveQuota.models.map(m => normalizedModelFromStored(m, 'live')),
-          (old.models ?? []).map(m => normalizedModelFromStored(m))
-        );
-        const missingWindows = groups.flatMap(g =>
-          g.buckets.filter(b => b.stale).map(b => ({ family: g.family, window: b.window }))
-        );
-        const staleSeconds = this.getConfiguredQuotaStaleSeconds();
         const baseState = this.getAccountQuotaOverview({ quota: { ...liveQuota, subscription_tier: resolvedTier } }).refreshState;
-        const obsValues = [
-          ...groups.map(g => g.observed_at),
-          ...staleGroups.map(sg => sg.observed_at),
-        ].filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
-        const effectiveLastUpdated =
-          staleGroups.length > 0 && obsValues.length > 0
-            ? Math.floor(Math.min(...obsValues))
-            : freshGroups.length === 0 && typeof old.last_updated === 'number' && old.last_updated > 0
-              ? old.last_updated
-              : liveQuota.last_updated;
-        account.quota = {
-          ...liveQuota,
-          last_updated: effectiveLastUpdated,
-          subscription_tier: resolvedTier,
+        account.quota = mergeLiveQuotaSnapshot({
+          fresh: liveQuota,
+          previous: old,
+          subscriptionTier: resolvedTier,
+          baseRefreshState: baseState,
+          staleSeconds: this.getConfiguredQuotaStaleSeconds(),
+          nowMs: Date.now(),
           source: 'live',
-          models: applyFamilyWindows(models, familyWindowsFromGroups(groups, Date.now(), staleSeconds)).map(modelQuotaFromNormalized),
-          quota_groups: groups.map(groupToQuotaGroup),
-          ...(staleGroups.length ? { stale_groups: staleGroups } : {}),
-          refresh_state: {
-            ...baseState,
-            complete: baseState.complete && staleGroups.length === 0,
-            missingWindows,
-            carriedGroups: staleGroups.length,
-            carriedModels: carriedCount,
-          },
-        };
+        }).quota;
       } else {
         account.quota = liveQuota;
       }
@@ -2236,33 +2166,14 @@ export class AccountsManager {
       });
       const freshWithTier: QuotaData = { ...fresh, subscription_tier: resolvedTier };
       const freshState = this.getAccountQuotaOverview({ quota: freshWithTier }).refreshState;
-      const freshGroups = normalizeStoredGroups(fresh.quota_groups, fresh.last_updated, 'live');
-      const { groups, staleGroups } = mergeGroupsWithPrevious(
-        freshGroups,
-        normalizeStoredGroups(old?.quota_groups, old?.last_updated ?? fresh.last_updated), Date.now());
-      const { models, carriedCount } = mergeModelsWithPrevious(
-        fresh.models.map(model => normalizedModelFromStored(model, 'live')),
-        (old?.models ?? []).map(model => normalizedModelFromStored(model)));
-      const missingWindows = groups.flatMap(group => group.buckets.filter(bucket => bucket.stale)
-        .map(bucket => ({ family: group.family, window: bucket.window })));
-      const staleSeconds = this.getConfiguredQuotaStaleSeconds();
-      const obsValues = [
-        ...groups.map(g => g.observed_at),
-        ...staleGroups.map(sg => sg.observed_at),
-      ].filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
-      const effectiveLastUpdated =
-        staleGroups.length > 0 && obsValues.length > 0
-          ? Math.floor(Math.min(...obsValues))
-          : freshGroups.length === 0 && typeof old?.last_updated === 'number' && old.last_updated > 0
-            ? old.last_updated
-            : fresh.last_updated;
-      account.quota = { ...freshWithTier, last_updated: effectiveLastUpdated, source: 'live',
-        models: applyFamilyWindows(models, familyWindowsFromGroups(groups, Date.now(), staleSeconds)).map(modelQuotaFromNormalized),
-        quota_groups: groups.map(groupToQuotaGroup),
-        ...(staleGroups.length ? { stale_groups: staleGroups } : {}),
-        refresh_state: { ...freshState, complete: freshState.complete && staleGroups.length === 0,
-          missingWindows, carriedGroups: staleGroups.length, carriedModels: carriedCount },
-      };
+      account.quota = mergeLiveQuotaSnapshot({
+        fresh: freshWithTier,
+        previous: old,
+        baseRefreshState: freshState,
+        staleSeconds: this.getConfiguredQuotaStaleSeconds(),
+        nowMs: Date.now(),
+        source: 'live',
+      }).quota;
       account.quota_refresh_error = null;
       account.quota_refresh_error_code = null;
       if (lsStatus!.name && !account.name) account.name = lsStatus!.name;

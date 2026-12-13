@@ -15,28 +15,20 @@ import type { InsightsQueryOptions, InsightsReport } from './usage-insights.js';
 import type { AnnualReport, AnnualReportQueryOptions } from './annual-report.js';
 import type { AggregateOptions, LedgerSnapshot } from './usage-aggregate.js';
 import { bt, getActiveLocale } from './i18n.js';
+import {
+    USAGE_LEDGER_CANCELLABLE_READ_OPERATIONS,
+    USAGE_LEDGER_LEASELESS_READ_OPERATIONS,
+    USAGE_LEDGER_LONG_TIMEOUT_OPERATIONS,
+    type UsageLedgerOperation,
+    type UsageLedgerWorkerMessage,
+    type UsageLedgerWorkerResponse,
+} from './usage-ledger-protocol.js';
 export type LedgerEvent = GenerationEvent & {
     db_file?: string;
     ingested_at?: string;
 };
 /** The legacy JSON is a read-only recovery baseline; only changed rows enter the indexed store. */
 const LEDGER_IDLE_TTL_MS = 300_000;
-
-const CANCELLABLE_READ_OPERATIONS = new Set<string>([
-    'load',
-    'review',
-    'locks',
-    'receipts',
-    'local-source-receipts',
-    'load-quota-snapshots',
-    'query-insights',
-    'query-annual-report',
-    'ledger-state',
-    'version',
-    'events',
-    'aggregate',
-    'count',
-]);
 
 export interface LedgerRequestControl {
     signal?: AbortSignal;
@@ -109,7 +101,7 @@ export class UsageLedger {
             execArgv: ['--disable-warning=ExperimentalWarning'],
             resourceLimits: { maxOldGenerationSizeMb: 256 },
         });
-        worker.on('message', (result: any) => {
+        worker.on('message', (result: UsageLedgerWorkerResponse) => {
             const active = this.inflight;
             if (!active || result?.id !== active.id) return;
             this.inflight = null;
@@ -214,13 +206,13 @@ export class UsageLedger {
         this.backfillTimer.unref?.();
     }
 
-    private request<T>(operation: string, events?: LedgerEvent[], options?: unknown, control?: LedgerRequestControl): Promise<T> {
+    private request<T>(operation: UsageLedgerOperation, events?: LedgerEvent[], options?: unknown, control?: LedgerRequestControl): Promise<T> {
         if (this.closed) {
             return Promise.reject(new Error('UsageLedger is closed'));
         }
-        const cancellable = CANCELLABLE_READ_OPERATIONS.has(operation);
+        const cancellable = USAGE_LEDGER_CANCELLABLE_READ_OPERATIONS.has(operation);
         const signal = cancellable ? control?.signal : undefined;
-        const baseTimeoutMs = ['save', 'aggregate', 'revalue', 'purge-forked-clones', 'query-insights', 'query-annual-report', 'import-legacy-baseline'].includes(operation) ? 90000 : 30000;
+        const baseTimeoutMs = USAGE_LEDGER_LONG_TIMEOUT_OPERATIONS.has(operation) ? 90000 : 30000;
         const effectiveDeadlineMs = cancellable
             ? (typeof control?.deadlineMs === 'number' && Number.isFinite(control.deadlineMs)
                 ? control.deadlineMs
@@ -281,7 +273,7 @@ export class UsageLedger {
                     throw error;
                 }
             }
-            if (!['load', 'review', 'locks', 'receipts', 'local-source-receipts', 'load-quota-snapshots', 'query-insights', 'query-annual-report', 'ledger-state', 'version'].includes(operation)) {
+            if (!USAGE_LEDGER_LEASELESS_READ_OPERATIONS.has(operation)) {
                 await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
                 return withProcessLease(this.path + '.lock', runWithTerminateBarrier);
             }
@@ -378,7 +370,7 @@ export class UsageLedger {
         });
     }
 
-    private performRequest<T>(operation: string, events?: LedgerEvent[], options?: unknown, timeoutOverrideMs?: number): Promise<T> {
+    private performRequest<T>(operation: UsageLedgerOperation, events?: LedgerEvent[], options?: unknown, timeoutOverrideMs?: number): Promise<T> {
         if (this.closedAndDrained) {
             return Promise.reject(new Error('UsageLedger is closed'));
         }
@@ -391,7 +383,7 @@ export class UsageLedger {
                 return;
             }
             const id = randomUUID();
-            const defaultTimeoutMs = ['save', 'aggregate', 'revalue', 'purge-forked-clones', 'query-insights', 'query-annual-report', 'import-legacy-baseline'].includes(operation) ? 90000 : 30000;
+            const defaultTimeoutMs = USAGE_LEDGER_LONG_TIMEOUT_OPERATIONS.has(operation) ? 90000 : 30000;
             const timeoutMs = typeof timeoutOverrideMs === 'number' && Number.isFinite(timeoutOverrideMs) && timeoutOverrideMs > 0
                 ? Math.min(defaultTimeoutMs, Math.floor(timeoutOverrideMs))
                 : defaultTimeoutMs;
@@ -401,7 +393,7 @@ export class UsageLedger {
                 }
             }, timeoutMs);
             this.inflight = { id, resolve, reject, timer };
-            worker.postMessage({
+            const message: UsageLedgerWorkerMessage = {
                 id,
                 locale: getActiveLocale(),
                 path: this.path,
@@ -409,7 +401,8 @@ export class UsageLedger {
                 operation,
                 events,
                 options,
-            });
+            };
+            worker.postMessage(message);
         });
     }
     load(control?: LedgerRequestControl): Promise<LedgerEvent[]> { return this.request('load', undefined, undefined, control); }

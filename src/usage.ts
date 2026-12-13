@@ -15,6 +15,13 @@ import {
 import { collectConflictingEmailsFromEvents, formatLocalDate, isCompatibleLegacyEventMatch, isUnpricedZeroSentinel, matchesUsageAccountFilter, type LedgerSnapshot } from './usage-aggregate.js';
 import { UsageLedger, type LedgerEvent } from './usage-ledger.js';
 import {
+  areAccountIdentitiesCompatible as areSharedAccountIdentitiesCompatible,
+  computeEmptyExecutionCandidateKeys as computeSharedEmptyExecutionCandidateKeys,
+  confidenceRank as sharedConfidenceRank,
+  isCompatibleExecutionBackfillMatch,
+  mergeOlderObservationIntoNewer as mergeSharedOlderObservationIntoNewer,
+} from './usage-event-merge.js';
+import {
   areSameKeyEventsCompatible,
   buildConflictScopedEventKey,
   resolveConflictScopedEventKey,
@@ -1395,123 +1402,18 @@ export class UsageStatsManager {
   }
 
   private confidenceRank(confidence?: GenerationEvent['account_confidence']): number {
-    switch (confidence) {
-      case 'observed':
-        return 3;
-      case 'inferred':
-        return 2;
-      case 'unknown':
-        return 1;
-      case 'legacy':
-        return 0;
-      default:
-        return -1;
-    }
+    return sharedConfidenceRank(confidence);
   }
 
   private static areAccountIdentitiesCompatible(
     a: Pick<LedgerEvent, 'account_id' | 'account_email'>,
     b: Pick<LedgerEvent, 'account_id' | 'account_email'>,
   ): boolean {
-    const idA = typeof a.account_id === 'string' ? a.account_id.trim() : '';
-    const idB = typeof b.account_id === 'string' ? b.account_id.trim() : '';
-    if (idA && idB && idA !== idB) return false;
-    const emA = typeof a.account_email === 'string' ? a.account_email.trim().toLowerCase() : '';
-    const emB = typeof b.account_email === 'string' ? b.account_email.trim().toLowerCase() : '';
-    if (emA && emB && emA !== emB) return false;
-    return true;
+    return areSharedAccountIdentitiesCompatible(a, b);
   }
 
   private mergeOlderObservationIntoNewer(newer: LedgerEvent, older: LedgerEvent): LedgerEvent | null {
-    const next: LedgerEvent = { ...newer };
-    let changed = false;
-    if (next.timestamp_seconds <= 0 && older.timestamp_seconds > 0) {
-      next.timestamp_seconds = older.timestamp_seconds;
-      if (older.timestamp_kind) next.timestamp_kind = older.timestamp_kind;
-      changed = true;
-    } else if (next.timestamp_seconds > 0 && next.timestamp_seconds === older.timestamp_seconds && !next.timestamp_kind && older.timestamp_kind) {
-      next.timestamp_kind = older.timestamp_kind;
-      changed = true;
-    }
-    if (!next.thinking_effort && older.thinking_effort) {
-      next.thinking_effort = older.thinking_effort;
-      changed = true;
-    } else if (next.thinking_effort === 'thinking' && older.thinking_effort && older.thinking_effort !== 'thinking') {
-      next.thinking_effort = older.thinking_effort;
-      changed = true;
-    }
-    if (next.streaming_duration_seconds === undefined && older.streaming_duration_seconds !== undefined) {
-      next.streaming_duration_seconds = older.streaming_duration_seconds;
-      changed = true;
-    }
-    if (next.ttft_seconds === undefined && older.ttft_seconds !== undefined) {
-      next.ttft_seconds = older.ttft_seconds;
-      changed = true;
-    }
-    if (next.turn_index === undefined && older.turn_index !== undefined) {
-      next.turn_index = older.turn_index;
-      changed = true;
-    }
-    if (older.turn_active_seconds !== undefined && (next.turn_active_seconds === undefined || older.turn_active_seconds > next.turn_active_seconds)) {
-      next.turn_active_seconds = older.turn_active_seconds;
-      changed = true;
-    }
-    if (older.turn_tool_calls !== undefined && (next.turn_tool_calls === undefined || older.turn_tool_calls > next.turn_tool_calls)) {
-      next.turn_tool_calls = older.turn_tool_calls;
-      changed = true;
-    }
-    if (!next.execution && older.execution) {
-      next.execution = older.execution;
-      changed = true;
-    }
-    if (!next.trajectory_id && older.trajectory_id) {
-      next.trajectory_id = older.trajectory_id;
-      changed = true;
-    }
-    if (!next.environment_kind && older.environment_kind) {
-      next.environment_kind = older.environment_kind;
-      if (older.environment_id !== undefined) next.environment_id = older.environment_id;
-      if (older.environment_label !== undefined) next.environment_label = older.environment_label;
-      changed = true;
-    }
-    const newerRank = this.confidenceRank(next.account_confidence);
-    const olderRank = this.confidenceRank(older.account_confidence);
-    const newerHasId = Boolean(next.account_id || next.account_email);
-    const olderHasId = Boolean(older.account_id || older.account_email);
-    if (olderRank > newerRank && olderHasId) {
-      next.account_id = older.account_id;
-      next.account_email = older.account_email;
-      next.account_confidence = older.account_confidence;
-      if (older.account_type && older.account_type !== 'unknown') next.account_type = older.account_type;
-      changed = true;
-    } else if (olderRank === newerRank && olderHasId) {
-      if (!newerHasId) {
-        if (older.account_id) next.account_id = older.account_id;
-        if (older.account_email) next.account_email = older.account_email;
-        if (older.account_type && older.account_type !== 'unknown' && (!next.account_type || next.account_type === 'unknown')) {
-          next.account_type = older.account_type;
-        }
-        changed = true;
-      } else if (UsageStatsManager.areAccountIdentitiesCompatible(next, older)) {
-        if (!next.account_id && older.account_id) {
-          next.account_id = older.account_id;
-          changed = true;
-        }
-        if (!next.account_email && older.account_email) {
-          next.account_email = older.account_email;
-          changed = true;
-        }
-        if (older.account_type && older.account_type !== 'unknown' && (!next.account_type || next.account_type === 'unknown')) {
-          next.account_type = older.account_type;
-          changed = true;
-        }
-      }
-    }
-    if (older.ingested_at && (!next.ingested_at || older.ingested_at < next.ingested_at)) {
-      next.ingested_at = older.ingested_at;
-      changed = true;
-    }
-    return changed ? next : null;
+    return mergeSharedOlderObservationIntoNewer(newer, older, { preserveTargetEnvironment: true });
   }
 
   private static shouldReplaceSyncReceipt(
@@ -1527,26 +1429,11 @@ export class UsageStatsManager {
   }
 
   private static computeEmptyExecutionCandidateKeys(sourceId: string, genIdx: number, environmentId?: string): string[] {
-    const base = createHash('sha256').update(JSON.stringify([sourceId, genIdx, ''])).digest('hex');
-    const cleanEnv = typeof environmentId === 'string' ? environmentId.trim() : '';
-    if (cleanEnv && cleanEnv !== 'local') {
-      const envKey = createHash('sha256').update(JSON.stringify([sourceId, genIdx, '', cleanEnv])).digest('hex');
-      if (envKey !== base) return [base, envKey];
-    }
-    return [base];
+    return computeSharedEmptyExecutionCandidateKeys(sourceId, genIdx, environmentId);
   }
 
   private static isCompatibleExecutionUpgrade(withExec: LedgerEvent, withoutExec: LedgerEvent): boolean {
-    if (!withExec.source_id || withExec.source_id !== withoutExec.source_id) return false;
-    if (typeof withExec.generation_index !== 'number' || withExec.generation_index !== withoutExec.generation_index) return false;
-    if (!withExec.execution?.trim() || withoutExec.execution?.trim()) return false;
-    if (!isCompatibleLegacyEventMatch(withExec, withoutExec)) return false;
-    const isUnknown = (m: string | undefined) => {
-      const l = (m ?? '').trim().toLowerCase();
-      return !l || l === 'unknown' || l === 'unknown model' || l === '未知模型';
-    };
-    if (!isUnknown(withExec.model) && !isUnknown(withoutExec.model) && withExec.model !== withoutExec.model) return false;
-    return true;
+    return isCompatibleExecutionBackfillMatch(withExec, withoutExec);
   }
 
   private resolveInMemoryConflictTarget(

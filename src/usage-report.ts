@@ -25,6 +25,12 @@ import {
   startOfLocalDayOffset,
 } from './usage-speed.js';
 import {
+  fillCustomDailyUsageGaps,
+  fillCustomHourlyUsageGaps,
+  fillDailyUsageGaps,
+  sortDailyUsageTrends,
+} from './usage-summary-builder.js';
+import {
   normalizeEventEnvironment,
   resolveDatabaseModelFullName,
   type AvailableAccountUsageOption,
@@ -590,64 +596,12 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
   }
 
   // 连续自然日零值补齐（至少覆盖近 30 天，至多回溯 365 天）
-  for (
-    let cur = new Date(earliestStartDate.getFullYear(), earliestStartDate.getMonth(), earliestStartDate.getDate(), 0, 0, 0, 0);
-    cur <= todayDate;
-    cur = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + 1, 0, 0, 0, 0)
-  ) {
-    const curStr = formatLocalDate(cur);
-    if (!dailyMap.has(curStr)) {
-      dailyMap.set(curStr, {
-        date: curStr,
-        input_tokens: 0,
-        output_tokens: 0,
-        cached_tokens: 0,
-        total_tokens: 0,
-        request_count: 0,
-      });
-    }
+  fillDailyUsageGaps(dailyMap, earliestStartDate, todayDate, formatLocalDate);
+  if (customRange && customDailyMap) {
+    fillCustomDailyUsageGaps(customDailyMap, customRange, formatLocalDate);
   }
-  if (customRange && customDailyMap && customRange.dayCount <= 366) {
-    const [sy, sm, sd] = customRange.startDate.split('-').map(Number);
-    for (let i = 0; i < customRange.dayCount; i++) {
-      const cur = new Date(sy!, sm! - 1, sd! + i, 0, 0, 0, 0);
-      const curStr = formatLocalDate(cur);
-      if (!customDailyMap.has(curStr)) {
-        customDailyMap.set(curStr, {
-          date: curStr,
-          input_tokens: 0,
-          output_tokens: 0,
-          cached_tokens: 0,
-          total_tokens: 0,
-          request_count: 0,
-        });
-      }
-    }
-  }
-  if (customRange?.isExactTimestamp && customRange.useHourly && customHourlyMap) {
-    // 15-minute buckets (900s) align cleanly with half-hour/45m timezones and 30m DST shifts (matching usage-aggregate.ts).
-    const firstBucketSec = Math.floor(customRange.startSec / 900) * 900;
-    const lastAllowedSec = Math.max(customRange.startSec, customRange.endExclusiveSec - 1);
-    const maxSlots = 48;
-    const maxSteps = maxSlots * 4 + 4;
-    for (let ts = firstBucketSec, step = 0; ts <= lastAllowedSec && customHourlyMap.size < maxSlots && step < maxSteps; ts += 900, step++) {
-      const { hourStr, hourStartSec, offsetSuffix } = resolveLocalDateParts(ts);
-      if (!customHourlyMap.has(hourStartSec)) {
-        customHourlyMap.set(hourStartSec, {
-          hourStartSec,
-          baseHourStr: hourStr,
-          offsetSuffix,
-          bucket: {
-            hour: hourStr,
-            input_tokens: 0,
-            output_tokens: 0,
-            cached_tokens: 0,
-            total_tokens: 0,
-            request_count: 0,
-          },
-        });
-      }
-    }
+  if (customRange && customHourlyMap) {
+    fillCustomHourlyUsageGaps(customHourlyMap, customRange, (ts) => resolveLocalDateParts(ts));
   }
 
   const { availableEnvironments, offlineSshHosts } = buildAvailableEnvironments(
@@ -810,13 +764,13 @@ export function buildUsageSummaryReport(input: BuildUsageReportInput): TokenUsag
     ...(customRange && customPeriod ? {
       custom: customPeriod,
       custom_range: customRange,
-      custom_daily_trends: customDailyMap ? [...customDailyMap.values()].sort((a, b) => compareAscii(a.date, b.date)) : [],
+      custom_daily_trends: sortDailyUsageTrends(customDailyMap),
       ...(customHourlyEnabled && customHourlyMap ? { custom_hourly: finalizeHourlyTrendBuckets(customHourlyMap.values()) } : {}),
     } : {}),
     unattributed_requests: effectiveUnattributedRequests,
     unattributed_tokens: effectiveUnattributedTokens,
     historical_amount_receipts: { unmatchedCount: unmatchedReceiptCount, unmatchedUsd: unmatchedReceiptUsd },
-    daily_trends: [...dailyMap.values()].sort((a, b) => compareAscii(a.date, b.date)),
+    daily_trends: sortDailyUsageTrends(dailyMap),
     today_hourly: finalizeHourlyTrendBuckets(hourlyMap.values()),
     available_accounts: [...effectiveAccountMap.values()],
     selected_account_id: selectedAccountId,

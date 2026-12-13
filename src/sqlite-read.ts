@@ -188,6 +188,84 @@ export class SqliteReadSnapshot {
   }
 }
 
+interface PooledSqliteWorkerResponse {
+  id?: string;
+  ok?: boolean;
+  error?: string;
+  hudResult?: HudWorkerScanResult;
+  usageResult?: UsageWorkerScanResult;
+  summariesResult?: SummariesLookupResult;
+}
+
+function runPooledSqliteTask<T>(params: {
+  payload: Record<string, unknown>;
+  timeoutMs: number;
+  signal?: AbortSignal;
+  onMessage: (msg: PooledSqliteWorkerResponse, resolve: (value: T) => void, reject: (err: Error) => void) => void;
+  onError: (err: Error, resolve: (value: T) => void, reject: (err: Error) => void) => void;
+  onExit: (resolve: (value: T) => void, reject: (err: Error) => void) => void;
+  onTimeout: (resolve: (value: T) => void, reject: (err: Error) => void) => void;
+  onAbort?: (resolve: (value: T) => void, reject: (err: Error) => void) => void;
+}): Promise<T> {
+  const { payload, timeoutMs, signal, onMessage, onError, onExit, onTimeout, onAbort } = params;
+  const worker = acquirePooledWorker('');
+  const id = randomUUID();
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (signal && handleAbort) signal.removeEventListener('abort', handleAbort);
+      worker.removeListener('message', handleMessage);
+      worker.removeListener('error', handleError);
+      worker.removeListener('exit', handleExit);
+    };
+    const handleAbort = onAbort
+      ? () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          void terminateWorkerSafely(worker);
+          onAbort(resolve, reject);
+        }
+      : undefined;
+    const handleMessage = (msg: PooledSqliteWorkerResponse) => {
+      if (!msg || msg.id !== id || settled) return;
+      settled = true;
+      cleanup();
+      releasePooledWorker(worker);
+      onMessage(msg, resolve, reject);
+    };
+    const handleError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      void terminateWorkerSafely(worker);
+      onError(err, resolve, reject);
+    };
+    const handleExit = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      onExit(resolve, reject);
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      void terminateWorkerSafely(worker);
+      onTimeout(resolve, reject);
+    }, timeoutMs);
+
+    if (signal && handleAbort) {
+      signal.addEventListener('abort', handleAbort, { once: true });
+    }
+    worker.on('message', handleMessage);
+    worker.once('error', handleError);
+    worker.once('exit', handleExit);
+    worker.postMessage({ id, ...payload, locale: getActiveLocale() });
+  });
+}
+
 /**
  * 在只读 Worker 线程池中执行单次无长事务 HUD 数据库增量/全量扫描，
  * 单次请求内自动提交并立即关闭 SQLite 句柄，绝不阻塞主进程事件循环或宿主 wal_checkpoint。
@@ -196,52 +274,16 @@ export async function runHudDbScanInWorker(
   hudScan: HudWorkerScanRequest,
   timeoutMs = 3000
 ): Promise<HudWorkerScanResult> {
-  const worker = acquirePooledWorker('');
-  const id = randomUUID();
-  return new Promise<HudWorkerScanResult>((resolve, reject) => {
-    let settled = false;
-    const cleanup = () => {
-      clearTimeout(timer);
-      worker.removeListener('message', onMessage);
-      worker.removeListener('error', onError);
-      worker.removeListener('exit', onExit);
-    };
-    const onMessage = (msg: any) => {
-      if (!msg || msg.id !== id || settled) return;
-      settled = true;
-      cleanup();
-      releasePooledWorker(worker);
-      if (msg.ok && msg.hudResult) {
-        resolve(msg.hudResult as HudWorkerScanResult);
-      } else {
-        reject(new Error(msg.error || bt('sqlite.err.hud_read_failed')));
-      }
-    };
-    const onError = (err: Error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      void terminateWorkerSafely(worker);
-      reject(err);
-    };
-    const onExit = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new Error(bt('sqlite.err.hud_worker_crashed')));
-    };
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      void terminateWorkerSafely(worker);
-      reject(new Error(bt('sqlite.err.hud_timeout_budget')));
-    }, timeoutMs);
-
-    worker.on('message', onMessage);
-    worker.once('error', onError);
-    worker.once('exit', onExit);
-    worker.postMessage({ id, hudScan, locale: getActiveLocale() });
+  return runPooledSqliteTask<HudWorkerScanResult>({
+    payload: { hudScan },
+    timeoutMs,
+    onMessage: (msg, resolve, reject) => {
+      if (msg.ok && msg.hudResult) resolve(msg.hudResult);
+      else reject(new Error(msg.error || bt('sqlite.err.hud_read_failed')));
+    },
+    onError: (err, _resolve, reject) => reject(err),
+    onExit: (_resolve, reject) => reject(new Error(bt('sqlite.err.hud_worker_crashed'))),
+    onTimeout: (_resolve, reject) => reject(new Error(bt('sqlite.err.hud_timeout_budget'))),
   });
 }
 
@@ -250,46 +292,22 @@ export async function runUsageDbScanInWorker(
   signal?: AbortSignal,
   timeoutMs = 8000
 ): Promise<UsageWorkerScanResult> {
-  if (signal?.aborted) {
-    return {
-      ok: false,
-      error: String((signal.reason as Error | undefined)?.message ?? bt('sqlite.err.read_cancelled')),
-      genRows: [],
-      stepSchemaOk: true,
-      stepRows: [],
-    };
-  }
-  const worker = acquirePooledWorker('');
-  const id = randomUUID();
-  return new Promise<UsageWorkerScanResult>((resolve) => {
-    let settled = false;
-    const cleanup = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
-      worker.removeListener('message', onMessage);
-      worker.removeListener('error', onError);
-      worker.removeListener('exit', onExit);
-    };
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      void terminateWorkerSafely(worker);
-      resolve({
-        ok: false,
-        error: String((signal?.reason as Error | undefined)?.message ?? bt('sqlite.err.read_cancelled')),
-        genRows: [],
-        stepSchemaOk: true,
-        stepRows: [],
-      });
-    };
-    const onMessage = (msg: any) => {
-      if (!msg || msg.id !== id || settled) return;
-      settled = true;
-      cleanup();
-      releasePooledWorker(worker);
+  const cancelledResult = (): UsageWorkerScanResult => ({
+    ok: false,
+    error: String((signal?.reason as Error | undefined)?.message ?? bt('sqlite.err.read_cancelled')),
+    genRows: [],
+    stepSchemaOk: true,
+    stepRows: [],
+  });
+  if (signal?.aborted) return cancelledResult();
+  return runPooledSqliteTask<UsageWorkerScanResult>({
+    payload: { usageScan },
+    timeoutMs,
+    signal,
+    onAbort: (resolve) => resolve(cancelledResult()),
+    onMessage: (msg, resolve) => {
       if (msg.ok && msg.usageResult) {
-        resolve(msg.usageResult as UsageWorkerScanResult);
+        resolve(msg.usageResult);
       } else {
         resolve({
           ok: false,
@@ -299,33 +317,10 @@ export async function runUsageDbScanInWorker(
           stepRows: [],
         });
       }
-    };
-    const onError = (err: Error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      void terminateWorkerSafely(worker);
-      resolve({ ok: false, error: err.message, genRows: [], stepSchemaOk: true, stepRows: [] });
-    };
-    const onExit = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve({ ok: false, error: bt('sqlite.err.connection_closed'), genRows: [], stepSchemaOk: true, stepRows: [] });
-    };
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      void terminateWorkerSafely(worker);
-      resolve({ ok: false, error: bt('sqlite.err.batch_budget'), genRows: [], stepSchemaOk: true, stepRows: [] });
-    }, timeoutMs);
-
-    signal?.addEventListener('abort', onAbort, { once: true });
-    worker.on('message', onMessage);
-    worker.once('error', onError);
-    worker.once('exit', onExit);
-    worker.postMessage({ id, usageScan, locale: getActiveLocale() });
+    },
+    onError: (err, resolve) => resolve({ ok: false, error: err.message, genRows: [], stepSchemaOk: true, stepRows: [] }),
+    onExit: (resolve) => resolve({ ok: false, error: bt('sqlite.err.connection_closed'), genRows: [], stepSchemaOk: true, stepRows: [] }),
+    onTimeout: (resolve) => resolve({ ok: false, error: bt('sqlite.err.batch_budget'), genRows: [], stepSchemaOk: true, stepRows: [] }),
   });
 }
 
@@ -333,50 +328,12 @@ export async function runSummariesLookupInWorker(
   summariesLookup: SummariesLookupRequest,
   timeoutMs = 1500
 ): Promise<SummariesLookupResult | null> {
-  const worker = acquirePooledWorker('');
-  const id = randomUUID();
-  return new Promise<SummariesLookupResult | null>((resolve) => {
-    let settled = false;
-    const cleanup = () => {
-      clearTimeout(timer);
-      worker.removeListener('message', onMessage);
-      worker.removeListener('error', onError);
-      worker.removeListener('exit', onExit);
-    };
-    const onMessage = (msg: any) => {
-      if (!msg || msg.id !== id || settled) return;
-      settled = true;
-      cleanup();
-      releasePooledWorker(worker);
-      if (msg.ok && msg.summariesResult) {
-        resolve(msg.summariesResult as SummariesLookupResult);
-      } else {
-        resolve(null);
-      }
-    };
-    const onError = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      void terminateWorkerSafely(worker);
-      resolve(null);
-    };
-    const onExit = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(null);
-    };
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      void terminateWorkerSafely(worker);
-      resolve(null);
-    }, timeoutMs);
-    worker.on('message', onMessage);
-    worker.once('error', onError);
-    worker.once('exit', onExit);
-    worker.postMessage({ id, summariesLookup, locale: getActiveLocale() });
+  return runPooledSqliteTask<SummariesLookupResult | null>({
+    payload: { summariesLookup },
+    timeoutMs,
+    onMessage: (msg, resolve) => resolve(msg.ok && msg.summariesResult ? msg.summariesResult : null),
+    onError: (_err, resolve) => resolve(null),
+    onExit: (resolve) => resolve(null),
+    onTimeout: (resolve) => resolve(null),
   });
 }

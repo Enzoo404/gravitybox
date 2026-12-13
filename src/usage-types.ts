@@ -425,41 +425,50 @@ function resolveUnderlyingModelFromLabel(
 
   // Single-word codename (e.g. "Carbon", "Hydrogen", "Neon", "Nova")
   if (/^[a-z][a-z0-9]*$/i.test(phrase)) {
-    const codename = phrase.toLowerCase();
-    if (
-      codename === 'pro' ||
-      codename === 'flash' ||
-      codename === 'default' ||
-      codename === 'unknown' ||
-      codename === 'g1' ||
-      NON_GEMINI_ORCHESTRATOR_CODENAMES.has(codename)
-    ) {
-      return null;
-    }
-    const cap = codename.charAt(0).toUpperCase() + codename.slice(1);
-    const explicitAlias =
-      getEffectiveModelPriceAlias(`gemini-pro-orchestrator-${codename}`) ??
-      getEffectiveModelPriceAlias(`Orchestrator (${cap})`) ??
-      getEffectiveModelPriceAlias(`orchestrator (${codename})`);
-    if (explicitAlias) return explicitAlias;
+    const resolved = resolveOrchestratorCodename(phrase, siblingModelIds);
+    if (resolved) return resolved;
+  }
 
-    const versionedRe = new RegExp(`^gemini-(\\d+(?:\\.\\d+)?)-${codename}$`, 'i');
-    if (siblingModelIds) {
-      for (const raw of siblingModelIds) {
-        const cleaned = stripModelProviderPrefix(String(raw ?? ''))
-          .trim()
-          .replace(/(?:^|[-_])disabled$/i, '')
-          .replace(ORCHESTRATOR_THINKING_SUFFIX_RE, '');
-        const m = cleaned.match(versionedRe);
-        if (m) return `gemini-${m[1]}-${codename}`;
-      }
-    }
-    for (const known of getEffectiveModelAliasKeys()) {
-      const m = known.match(versionedRe);
+  return null;
+}
+
+function resolveOrchestratorCodename(
+  rawCodename: string,
+  siblingModelIds?: Iterable<string>,
+): string | null {
+  const codename = rawCodename.toLowerCase();
+  if (
+    codename === 'pro' ||
+    codename === 'flash' ||
+    codename === 'default' ||
+    codename === 'unknown' ||
+    codename === 'g1' ||
+    NON_GEMINI_ORCHESTRATOR_CODENAMES.has(codename)
+  ) {
+    return null;
+  }
+  const cap = codename.charAt(0).toUpperCase() + codename.slice(1);
+  const explicitAlias =
+    getEffectiveModelPriceAlias(`gemini-pro-orchestrator-${codename}`) ??
+    getEffectiveModelPriceAlias(`Orchestrator (${cap})`) ??
+    getEffectiveModelPriceAlias(`orchestrator (${codename})`);
+  if (explicitAlias) return explicitAlias;
+
+  const versionedRe = new RegExp(`^gemini-(\\d+(?:\\.\\d+)?)-${codename}$`, 'i');
+  if (siblingModelIds) {
+    for (const raw of siblingModelIds) {
+      const cleaned = stripModelProviderPrefix(String(raw ?? ''))
+        .trim()
+        .replace(/(?:^|[-_])disabled$/i, '')
+        .replace(ORCHESTRATOR_THINKING_SUFFIX_RE, '');
+      const m = cleaned.match(versionedRe);
       if (m) return `gemini-${m[1]}-${codename}`;
     }
   }
-
+  for (const known of getEffectiveModelAliasKeys()) {
+    const m = known.match(versionedRe);
+    if (m) return `gemini-${m[1]}-${codename}`;
+  }
   return null;
 }
 
@@ -501,28 +510,8 @@ export function resolveDynamicOrchestratorModel(
   ) {
     return null;
   }
-  const cap = codename.charAt(0).toUpperCase() + codename.slice(1);
-  const explicitAlias =
-    getEffectiveModelPriceAlias(`gemini-pro-orchestrator-${codename}`) ??
-    getEffectiveModelPriceAlias(`Orchestrator (${cap})`) ??
-    getEffectiveModelPriceAlias(`orchestrator (${codename})`);
-  if (explicitAlias) return explicitAlias;
-
-  const versionedRe = new RegExp(`^gemini-(\\d+(?:\\.\\d+)?)-${codename}$`, 'i');
-  if (siblingModelIds) {
-    for (const raw of siblingModelIds) {
-      const cleaned = stripModelProviderPrefix(String(raw ?? ''))
-        .trim()
-        .replace(/(?:^|[-_])disabled$/i, '')
-        .replace(ORCHESTRATOR_THINKING_SUFFIX_RE, '');
-      const m = cleaned.match(versionedRe);
-      if (m) return `gemini-${m[1]}-${codename}`;
-    }
-  }
-  for (const known of getEffectiveModelAliasKeys()) {
-    const m = known.match(versionedRe);
-    if (m) return `gemini-${m[1]}-${codename}`;
-  }
+  const directMatch = resolveOrchestratorCodename(codename, siblingModelIds);
+  if (directMatch) return directMatch;
   // Infer gemini-<highestMajor>-<codename> when the upstream ID itself explicitly starts with gemini-pro-orchestrator-
   if (idCodename) {
     let highestMajor = 0;

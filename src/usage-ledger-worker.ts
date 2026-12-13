@@ -5,6 +5,17 @@ import { existsSync, lstatSync, readFileSync, writeFileSync, chmodSync, mkdirSyn
 import { createHash, randomUUID } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import type { LedgerEvent } from './usage-ledger.js';
+import type {
+    UsageLedgerWorkerMessage,
+    UsageLedgerWorkerRequestPayload,
+} from './usage-ledger-protocol.js';
+import {
+    computeEmptyExecutionCandidateKeys,
+    confidenceRank,
+    isCompatibleExecutionBackfillMatch,
+    mergeOlderObservationInPlace,
+    olderObservationEnrichesNewer,
+} from './usage-event-merge.js';
 import { isOwnedByCurrentUser } from './platform/index.js';
 import {
     aggregateLedger,
@@ -127,18 +138,6 @@ export function validLocalSourceReceipt(item: unknown): item is LocalSourceRecei
         && typeof r.wal_size === 'number' && Number.isSafeInteger(r.wal_size) && r.wal_size >= 0
         && typeof r.projection_version === 'number' && Number.isSafeInteger(r.projection_version) && r.projection_version >= 0
         && typeof r.committed_at === 'number' && Number.isFinite(r.committed_at) && r.committed_at >= 0;
-}
-const CONFIDENCE_RANK: Record<string, number> = {
-    legacy: 1,
-    unknown: 2,
-    inferred: 3,
-    observed: 4,
-};
-function confidenceRank(value: unknown): number {
-    return typeof value === 'string' && Object.hasOwn(CONFIDENCE_RANK, value) ? CONFIDENCE_RANK[value]! : 0;
-}
-function hasAccountIdentity(ev: Partial<LedgerEvent>): boolean {
-    return Boolean(ev.account_id || ev.account_email);
 }
 const isSyntheticRecoveredDb = (dbFile?: string) =>
     dbFile === 'recovered_session.db' || dbFile === 'recovered_enterprise_session.db';
@@ -534,170 +533,14 @@ function readValidatedLegacyEvents(legacyPath: string): LedgerEvent[] {
     return legacy.events;
 }
 
-function computeEmptyExecutionEventKey(sourceId: string, generationIndex: number, environmentId?: string): string {
-    const cleanEnv = typeof environmentId === 'string' ? environmentId.trim() : '';
-    if (cleanEnv && cleanEnv !== 'local') {
-        return createHash('sha256').update(JSON.stringify([sourceId, generationIndex, '', cleanEnv])).digest('hex');
-    }
-    return createHash('sha256').update(JSON.stringify([sourceId, generationIndex, ''])).digest('hex');
-}
-
-function computeEmptyExecutionCandidateKeys(sourceId: string, generationIndex: number, environmentId?: string): string[] {
-    const keys = [computeEmptyExecutionEventKey(sourceId, generationIndex)];
-    const cleanEnv = typeof environmentId === 'string' ? environmentId.trim() : '';
-    if (cleanEnv && cleanEnv !== 'local') {
-        const envKey = computeEmptyExecutionEventKey(sourceId, generationIndex, cleanEnv);
-        if (!keys.includes(envKey)) keys.push(envKey);
-    }
-    return keys;
-}
-
-function areAccountIdentitiesCompatible(
-    a: Pick<LedgerEvent, 'account_id' | 'account_email'>,
-    b: Pick<LedgerEvent, 'account_id' | 'account_email'>,
-): boolean {
-    const idA = typeof a.account_id === 'string' ? a.account_id.trim() : '';
-    const idB = typeof b.account_id === 'string' ? b.account_id.trim() : '';
-    if (idA && idB && idA !== idB) return false;
-    const emA = typeof a.account_email === 'string' ? a.account_email.trim().toLowerCase() : '';
-    const emB = typeof b.account_email === 'string' ? b.account_email.trim().toLowerCase() : '';
-    if (emA && emB && emA !== emB) return false;
-    return true;
-}
-
-function isUnknownModelLabel(model: string | undefined): boolean {
-    if (!model) return true;
-    const lower = model.trim().toLowerCase();
-    return !lower || lower === 'unknown' || lower === 'unknown model' || lower === '未知模型';
-}
-
-function isCompatibleExecutionBackfillMatch(withExec: LedgerEvent, withoutExec: LedgerEvent): boolean {
-    const srcA = typeof withExec.source_id === 'string' ? withExec.source_id.trim() : '';
-    const srcB = typeof withoutExec.source_id === 'string' ? withoutExec.source_id.trim() : '';
-    if (!srcA || srcA !== srcB) return false;
-    if (
-        typeof withExec.generation_index !== 'number' ||
-        !Number.isSafeInteger(withExec.generation_index) ||
-        withExec.generation_index !== withoutExec.generation_index
-    ) {
-        return false;
-    }
-    const execA = typeof withExec.execution === 'string' ? withExec.execution.trim() : '';
-    const execB = typeof withoutExec.execution === 'string' ? withoutExec.execution.trim() : '';
-    if (!execA || execB) return false;
-    if (!isCompatibleLegacyEventMatch(withExec, withoutExec)) return false;
-    if (!isUnknownModelLabel(withExec.model) && !isUnknownModelLabel(withoutExec.model) && withExec.model !== withoutExec.model) {
-        return false;
-    }
-    return true;
-}
-
-function olderObservationEnrichesNewer(newer: LedgerEvent, older: LedgerEvent): boolean {
-    if (newer.streaming_duration_seconds === undefined && older.streaming_duration_seconds !== undefined) return true;
-    if (newer.ttft_seconds === undefined && older.ttft_seconds !== undefined) return true;
-    if (newer.turn_index === undefined && older.turn_index !== undefined) return true;
-    if (older.turn_active_seconds !== undefined && (newer.turn_active_seconds === undefined || older.turn_active_seconds > newer.turn_active_seconds)) return true;
-    if (older.turn_tool_calls !== undefined && (newer.turn_tool_calls === undefined || older.turn_tool_calls > newer.turn_tool_calls)) return true;
-    if (!newer.thinking_effort && Boolean(older.thinking_effort)) return true;
-    if (newer.thinking_effort === 'thinking' && Boolean(older.thinking_effort) && older.thinking_effort !== 'thinking') return true;
-    if (newer.timestamp_seconds <= 0 && older.timestamp_seconds > 0) return true;
-    if (newer.timestamp_seconds > 0 && newer.timestamp_seconds === older.timestamp_seconds && !newer.timestamp_kind && Boolean(older.timestamp_kind)) return true;
-    if (!newer.execution && Boolean(older.execution)) return true;
-    if (!newer.trajectory_id && Boolean(older.trajectory_id)) return true;
-    if (!newer.environment_kind && Boolean(older.environment_kind)) return true;
-    const newerRank = confidenceRank(newer.account_confidence);
-    const olderRank = confidenceRank(older.account_confidence);
-    const newerHasId = hasAccountIdentity(newer);
-    const olderHasId = hasAccountIdentity(older);
-    if (olderRank > newerRank && olderHasId) return true;
-    if (olderRank === newerRank && olderHasId) {
-        if (!newerHasId) return true;
-        // P0-03: Never cross-stitch fields across conflicting explicit account identities
-        if (
-            areAccountIdentitiesCompatible(newer, older) &&
-            ((!newer.account_id && Boolean(older.account_id)) || (!newer.account_email && Boolean(older.account_email)))
-        ) {
-            return true;
-        }
-    }
-    return false;
-}
-
 function mergeLegacyMetadataIntoEvent(
     target: LedgerEvent,
     old: LedgerEvent,
     options?: { preserveTargetEnvironment?: boolean }
 ): void {
-    if (old.ingested_at && (!target.ingested_at || old.ingested_at < target.ingested_at)) {
-        target.ingested_at = old.ingested_at;
-    }
-    const targetRank = confidenceRank(target.account_confidence);
-    const oldRank = confidenceRank(old.account_confidence);
-    const targetHasId = hasAccountIdentity(target);
-    const oldHasId = hasAccountIdentity(old);
-    if (oldRank > targetRank && (oldHasId || !targetHasId)) {
-        target.account_id = old.account_id;
-        target.account_email = old.account_email;
-        target.account_confidence = old.account_confidence;
-        if (old.account_type && old.account_type !== 'unknown') {
-            target.account_type = old.account_type;
-        } else if (!target.account_type && old.account_type) {
-            target.account_type = old.account_type;
-        }
-    } else if (oldRank === targetRank) {
-        if (!targetHasId && oldHasId) {
-            target.account_id = old.account_id;
-            target.account_email = old.account_email;
-            if (old.account_type && old.account_type !== 'unknown' && (!target.account_type || target.account_type === 'unknown')) {
-                target.account_type = old.account_type;
-            }
-        } else if (targetHasId && oldHasId && areAccountIdentitiesCompatible(target, old)) {
-            if (!target.account_id && old.account_id) target.account_id = old.account_id;
-            if (!target.account_email && old.account_email) target.account_email = old.account_email;
-            if (old.account_type && old.account_type !== 'unknown' && (!target.account_type || target.account_type === 'unknown')) {
-                target.account_type = old.account_type;
-            }
-        }
-    }
-    if (!target.timestamp_seconds && old.timestamp_seconds > 0) {
-        target.timestamp_seconds = old.timestamp_seconds;
-        if (old.timestamp_kind) target.timestamp_kind = old.timestamp_kind;
-    } else if (target.timestamp_seconds > 0 && target.timestamp_seconds === old.timestamp_seconds && !target.timestamp_kind && old.timestamp_kind) {
-        target.timestamp_kind = old.timestamp_kind;
-    }
-    if (!target.thinking_effort && old.thinking_effort) {
-        target.thinking_effort = old.thinking_effort;
-    } else if (target.thinking_effort === 'thinking' && old.thinking_effort && old.thinking_effort !== 'thinking') {
-        target.thinking_effort = old.thinking_effort;
-    }
-    if (target.streaming_duration_seconds === undefined && old.streaming_duration_seconds !== undefined) {
-        target.streaming_duration_seconds = old.streaming_duration_seconds;
-    }
-    if (target.ttft_seconds === undefined && old.ttft_seconds !== undefined) {
-        target.ttft_seconds = old.ttft_seconds;
-    }
-    if (target.turn_index === undefined && old.turn_index !== undefined) {
-        target.turn_index = old.turn_index;
-    }
-    if (old.turn_active_seconds !== undefined && (target.turn_active_seconds === undefined || old.turn_active_seconds > target.turn_active_seconds)) {
-        target.turn_active_seconds = old.turn_active_seconds;
-    }
-    if (old.turn_tool_calls !== undefined && (target.turn_tool_calls === undefined || old.turn_tool_calls > target.turn_tool_calls)) {
-        target.turn_tool_calls = old.turn_tool_calls;
-    }
-    if (options?.preserveTargetEnvironment) {
-        if (!target.environment_kind && old.environment_kind) target.environment_kind = old.environment_kind;
-        if (!target.environment_id && old.environment_id) target.environment_id = old.environment_id;
-        if (!target.environment_label && old.environment_label) target.environment_label = old.environment_label;
-        if (!target.trajectory_id && old.trajectory_id) target.trajectory_id = old.trajectory_id;
-        if (!target.execution && old.execution) target.execution = old.execution;
-    } else {
-        if (old.environment_kind) target.environment_kind = old.environment_kind;
-        if (old.environment_id) target.environment_id = old.environment_id;
-        if (old.environment_label) target.environment_label = old.environment_label;
-        if (old.trajectory_id) target.trajectory_id = old.trajectory_id;
-        if (old.execution && !target.execution) target.execution = old.execution;
-    }
+    mergeOlderObservationInPlace(target, old, {
+        preserveTargetEnvironment: options?.preserveTargetEnvironment ?? false,
+    });
 }
 
 interface LegacyCandidateRow {
@@ -1056,14 +899,7 @@ function reconcileDuplicateLegacyAliases(db: DatabaseSync): void {
     }
 }
 
-function runRequest(payload: {
-    locale?: string;
-    path: string;
-    legacyPath: string;
-    operation: string;
-    events?: LedgerEvent[];
-    options?: any;
-}): unknown {
+function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
     if (typeof payload.locale === 'string' && payload.locale) {
         setActiveLocale(payload.locale);
     }
@@ -4060,7 +3896,7 @@ if (workerData && typeof workerData === 'object' && typeof workerData.operation 
     }
 }
 else {
-    parentPort?.on('message', (req: any) => {
+    parentPort?.on('message', (req: UsageLedgerWorkerMessage) => {
         const id = req?.id;
         try {
             parentPort?.postMessage({ id, ok: true, value: runRequest(req) });

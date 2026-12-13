@@ -3,6 +3,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, lstatSync } from 'node:fs';
 import {
+    fillCustomDailyUsageGaps,
+    fillCustomHourlyUsageGaps,
+    fillDailyUsageGaps,
+    sortDailyUsageTrends,
+} from './usage-summary-builder.js';
+import {
     normalizeEventEnvironment,
     resolveDatabaseModelFullName,
     type AvailableAccountUsageOption,
@@ -2450,32 +2456,14 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
     };
 
     const fillCustomDailyGaps = () => {
-        if (customRange && customDaily && customRange.dayCount <= 366) {
-            const [sy, sm, sd] = customRange.startDate.split('-').map(Number);
-            for (let i = 0; i < customRange.dayCount; i++) {
-                const cur = new Date(sy!, sm! - 1, sd! + i, 0, 0, 0, 0);
-                const key = formatLocalDate(cur);
-                if (!customDaily.has(key)) {
-                    customDaily.set(key, { date: key, input_tokens: 0, output_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, total_tokens: 0, request_count: 0 });
-                }
-            }
+        if (customRange && customDaily) {
+            fillCustomDailyUsageGaps(customDaily, customRange, formatLocalDate);
         }
-        if (customRange?.isExactTimestamp && customRange.useHourly && customHourly) {
-            const firstBucketSec = Math.floor(customRange.startSec / 900) * 900;
-            const lastAllowedSec = Math.max(customRange.startSec, customRange.endExclusiveSec - 1);
-            const maxSlots = 48;
-            const maxSteps = maxSlots * 4 + 4;
-            for (let ts = firstBucketSec, step = 0; ts <= lastAllowedSec && customHourly.size < maxSlots && step < maxSteps; ts += 900, step++) {
+        if (customRange && customHourly) {
+            fillCustomHourlyUsageGaps(customHourly, customRange, (ts) => {
                 const { localHour, localHourStartSec, localOffsetSuffix } = resolveLocalDateParts(ts);
-                if (localHour && !customHourly.has(localHourStartSec)) {
-                    customHourly.set(localHourStartSec, {
-                        hourStartSec: localHourStartSec,
-                        baseHourStr: localHour,
-                        offsetSuffix: localOffsetSuffix,
-                        bucket: { hour: localHour, input_tokens: 0, output_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, total_tokens: 0, request_count: 0 },
-                    });
-                }
-            }
+                return localHour ? { hourStr: localHour, hourStartSec: localHourStartSec, offsetSuffix: localOffsetSuffix } : null;
+            });
         }
     };
 
@@ -2900,7 +2888,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             all_time: cachedBase.all_time,
             custom: customResult,
             custom_range: customRange,
-            custom_daily_trends: customDaily ? [...customDaily.values()].sort((a, b) => a.date.localeCompare(b.date)) : [],
+            custom_daily_trends: sortDailyUsageTrends(customDaily),
             ...(customHourlyEnabled && customHourly ? { custom_hourly: finalizeHourlyTrendBuckets(customHourly.values()) } : {}),
             daily_trends: cachedBase.daily_trends,
             today_hourly: cachedBase.today_hourly,
@@ -3117,17 +3105,9 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
         const boundedMin = minDate < maxHistoryCap ? maxHistoryCap : minDate;
         if (boundedMin < earliestStartDate) earliestStartDate = boundedMin;
     }
-    for (
-        let date = new Date(earliestStartDate.getFullYear(), earliestStartDate.getMonth(), earliestStartDate.getDate(), 0, 0, 0, 0);
-        date <= today;
-        date = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1, 0, 0, 0, 0)
-    ) {
-        const key = formatLocalDate(date);
-        if (!daily.has(key))
-            daily.set(key, { date: key, input_tokens: 0, output_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, total_tokens: 0, request_count: 0 });
-    }
+    fillDailyUsageGaps(daily, earliestStartDate, today, formatLocalDate);
     fillCustomDailyGaps();
-    const sortedDailyTrends = [...daily.values()].sort((a, b) => a.date.localeCompare(b.date));
+    const sortedDailyTrends = sortDailyUsageTrends(daily);
     const sortedTodayHourly = finalizeHourlyTrendBuckets(hourly.values());
     const availableAccountsList = [...accounts.values()];
     if (indexedCache && baseSummaryKey && !dryRunLocks) {
@@ -3180,7 +3160,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
         ...(customRange ? {
             custom: periods[4]!,
             custom_range: customRange,
-            custom_daily_trends: customDaily ? [...customDaily.values()].sort((a, b) => a.date.localeCompare(b.date)) : [],
+            custom_daily_trends: sortDailyUsageTrends(customDaily),
             ...(customHourlyEnabled && customHourly ? { custom_hourly: finalizeHourlyTrendBuckets(customHourly.values()) } : {}),
         } : {}),
         daily_trends: sortedDailyTrends, today_hourly: sortedTodayHourly,
