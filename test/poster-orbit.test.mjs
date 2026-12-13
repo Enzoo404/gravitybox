@@ -51,7 +51,10 @@ test('Orbit responds to sparse, one-month, historical and unpriced data without 
   assert.doesNotMatch(render(annual, 'compute_alchemy'), /\$/);
   annual.totals.pricing_coverage = 'full';
   annual.totals.total_cache_saved_usd = -18.9;
-  assert.match(render(annual, 'compute_alchemy'), /额外成本 \$18\.90/);
+  // Orbit singles focus on reuse. The long export owns the API estimate.
+  assert.doesNotMatch(render(annual, 'compute_alchemy'), /\$/);
+  assert.match(renderAnnualLongPosterSvg(annual, orbit).svg, /额外成本 \$18\.90/);
+  assert.doesNotMatch(renderAnnualLongPosterSvg(annual, { ...orbit, hideEquivalentCost: true }).svg, /额外成本|\$/);
   assert.doesNotMatch(render(annual, 'compute_alchemy', { hideEquivalentCost: true }), /额外成本|\$/);
 });
 
@@ -117,13 +120,13 @@ test('Orbit journey aligns the switch with its month and never infers one from a
   const a = structuredClone(samples['rich-zh']);
   const change = a.model_bond.transition_moment;
   const journey = render(a, 'model_journey');
-  assert.ok(journey.includes('6月 主力模型切换'));
-  const marker = svg => svg.match(/<circle cx="([^"]+)" cy="[^"]+" r="19"/)?.[1];
+  assert.match(journey, /6月\s+·\s+Claude Sonnet 4\.6 → Claude Opus 4\.6/);
+  const marker = svg => svg.match(/<g aria-label="主力模型切换"><circle cx="([^"]+)"/)?.[1];
   assert.ok(marker(journey));
   change.month = '2026-10';
   const moved = render(a, 'model_journey');
   assert.ok(Number(marker(moved)) > Number(marker(journey)));
-  assert.ok(moved.includes('10月 主力模型切换'));
+  assert.match(moved, /10月\s+·\s+Claude Sonnet 4\.6 → Claude Opus 4\.6/);
   for (const key of ['sparse-zh', 'solo-full-zh']) {
     const solo = render(samples[key], 'model_journey');
     assert.doesNotMatch(solo, /主力模型切换|→/);
@@ -131,11 +134,36 @@ test('Orbit journey aligns the switch with its month and never infers one from a
   }
 });
 
-test('Orbit keeps the larger calendar labels and the original journey axis', () => {
+test('Orbit keeps the larger calendar and monthly labels without altering the editorial heatmap', () => {
   const annual = samples['rich-zh'];
   const mobile = renderAnnualLongPosterSvg(annual, orbit).svg;
   const editorial = renderAnnualLongPosterSvg(annual).svg;
   assert.match(mobile, /font-size="34"[^>]*>1月<\/text>/);
   assert.match(editorial, /font-size="16"[^>]*>1月<\/text>/);
-  assert.match(render(annual, 'model_journey'), /font-size="26"[^>]*>06<\/text>/);
+  assert.match(render(annual, 'model_journey'), /font-size="34"[^>]*>06<\/text>/);
+});
+
+test('Every standalone Orbit export identifies Antigravity usage and credits GravityBox', async () => {
+  for (const locale of ['zh', 'en']) {
+    const annual = samples['rich-' + locale];
+    const subject = locale === 'zh' ? 'Antigravity 用量回顾' : 'Antigravity Usage';
+    const ctx = { usageManager: { getAnnualReport: async () => annual } };
+    for (const theme of ['light', 'dark']) {
+      for (const kind of ['annual_slide', 'annual_summary', 'annual_pdf_pages', 'annual_long']) {
+        let reply;
+        const request = { kind, year: 2026, theme, nickname: 'Replay', hideProgressDots: true, forPdf: kind === 'annual_pdf_pages' };
+        await handleInsightsReadCommand('insights_poster_svg', request, r => { reply = r; }, ctx);
+        assert.ok(reply.ok);
+        const pages = reply.pages ?? [reply.svg];
+        assert.equal(pages.length, kind === 'annual_pdf_pages' ? 6 : 1);
+        for (const svg of pages) {
+          const labels = [...svg.matchAll(/<text\b[^>]*>([^<]+)<\/text>/g)].map(m => m[1]);
+          assert.equal(labels.filter(label => label === subject).length, 1, kind);
+          assert.ok(labels.includes('GravityBox'));
+          assert.ok(labels.includes('@Replay'));
+          assert.ok(labels.some(label => label.includes('2026')));
+        }
+      }
+    }
+  }
 });
