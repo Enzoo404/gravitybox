@@ -10,6 +10,7 @@
 
 import { constants } from 'node:fs';
 import { lstat, mkdir, open } from 'node:fs/promises';
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { bt } from '../i18n.js';
@@ -32,7 +33,25 @@ import {
   type KeychainAdapter,
 } from '../account-keychain.js';
 import type { Account } from './types.js';
-import { sha256, type UnifiedFlagSnapshot } from './switch-db.js';
+import type { UnifiedFlagSnapshot } from './switch-db.js';
+
+export function digestSecretValue(secret: string): string {
+  const salt = randomBytes(16).toString('hex');
+  const derived = scryptSync(secret, salt, 32).toString('hex');
+  return `scrypt:v1:${salt}:${derived}`;
+}
+
+export function verifySecretDigest(secret: string, digest: string): boolean {
+  const parts = digest.split(':');
+  if (parts.length !== 4 || parts[0] !== 'scrypt' || parts[1] !== 'v1') return false;
+  const [, , salt, expectedHex] = parts;
+  if (!salt || !expectedHex || !/^[0-9a-f]+$/i.test(expectedHex) || expectedHex.length % 2 !== 0) {
+    return false;
+  }
+  const expectedBuf = Buffer.from(expectedHex, 'hex');
+  const actualBuf = scryptSync(secret, salt, expectedBuf.length);
+  return actualBuf.length === expectedBuf.length && timingSafeEqual(actualBuf, expectedBuf);
+}
 
 export interface SwitchGeminiDirSource {
   stateDir: string;
@@ -198,7 +217,7 @@ export async function planKeychainSlotTransition(
       keychainAfterDigest: undefined,
       unifiedKeychainBefore,
       unifiedKeychainAfter: encodedPayload,
-      unifiedKeychainAfterDigest: sha256(encodedPayload),
+      unifiedKeychainAfterDigest: digestSecretValue(encodedPayload),
       unifiedFlagSnapshots,
     };
   }
@@ -214,7 +233,7 @@ export async function planKeychainSlotTransition(
     legacyKeychainUntouched: false,
     keychainBefore,
     keychainAfter: encodedPayload,
-    keychainAfterDigest: sha256(encodedPayload),
+    keychainAfterDigest: digestSecretValue(encodedPayload),
     unifiedKeychainBefore,
     unifiedKeychainAfter: null,
     unifiedKeychainAfterDigest: undefined,
@@ -280,7 +299,7 @@ export function matchesRecordedKeychainValue(
     ? current === null
     : Boolean(
         (after && after !== '[REDACTED]' && current === after)
-        || (afterDigest && current !== null && sha256(current) === afterDigest),
+        || (afterDigest && current !== null && verifySecretDigest(current, afterDigest)),
       );
   return { matchesBefore, matchesAfter };
 }

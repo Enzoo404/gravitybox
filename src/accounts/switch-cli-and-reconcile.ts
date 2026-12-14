@@ -34,7 +34,6 @@ import type { Account } from './types.js';
 import {
   DatabaseTransaction,
   rowsDigest,
-  sha256,
   type CliSnapshot,
   type Journal,
   type RollbackRecord,
@@ -52,10 +51,12 @@ import {
 } from './switch-journal.js';
 import {
   applyUnifiedFlagSnapshots,
+  digestSecretValue,
   hasRecordedUnifiedSlotState,
   isAllowedUnifiedFlagPath,
   matchesRecordedKeychainValue,
   resolveSwitchGeminiDir,
+  verifySecretDigest,
   type UnifiedKeychainRestoreSpec,
 } from './switch-slots.js';
 
@@ -213,8 +214,8 @@ export async function snapshotExistingCliCredentials(
   const snapshots: CliSnapshot[] = [];
   const targetUnified = isUnifiedOauthAccount(acc);
   const afterText = payloadJson ? (payloadJson.endsWith('\n') ? payloadJson : `${payloadJson}\n`) : null;
-  const afterDigest = afterText ? sha256(afterText) : undefined;
-  const afterRefreshDigest = acc.token?.refresh_token ? sha256(acc.token.refresh_token) : undefined;
+  const afterDigest = afterText ? digestSecretValue(afterText) : undefined;
+  const afterRefreshDigest = acc.token?.refresh_token ? digestSecretValue(acc.token.refresh_token) : undefined;
   for (const cliPath of getCliCredentialPaths(ctx, { targetUnified })) {
     const info = await lstat(cliPath).catch((err: NodeJS.ErrnoException) => {
       if (err?.code === 'ENOENT') return null;
@@ -347,7 +348,7 @@ export async function restoreCliSnapshots(
         syncedPaths.push(snap.path);
         continue;
       }
-      const matchesAfterDigest = Boolean(snap.afterDigest && sha256(current) === snap.afterDigest);
+      const matchesAfterDigest = Boolean(snap.afterDigest && verifySecretDigest(current, snap.afterDigest));
       let matchesSameAccountRefresh = false;
       if (!matchesAfterDigest && snap.afterEmail) {
         const parsed = tryParseJsonRecord(current);
@@ -359,7 +360,7 @@ export async function restoreCliSnapshots(
         if (
           typeof curEmail === 'string' &&
           curEmail.toLowerCase() === snap.afterEmail.toLowerCase() &&
-          (!snap.afterRefreshDigest || (typeof curRefresh === 'string' && sha256(curRefresh) === snap.afterRefreshDigest))
+          (!snap.afterRefreshDigest || (typeof curRefresh === 'string' && verifySecretDigest(curRefresh, snap.afterRefreshDigest)))
         ) {
           matchesSameAccountRefresh = true;
         }
