@@ -137,7 +137,7 @@ export function hudManagerAttachDomObservers(manager, hooks = {}) {
       hasUrgent = true;
     }
 
-    const delayMs = hasUrgent ? 20 : hasContentChildList && !hasAttrMutation ? 220 : 60;
+    const delayMs = hasUrgent ? 20 : hasContentChildList && !hasAttrMutation ? 140 : 60;
     manager.reconcileTimer = setTimeout(() => {
       manager.reconcileTimer = null;
       manager.checkRoute();

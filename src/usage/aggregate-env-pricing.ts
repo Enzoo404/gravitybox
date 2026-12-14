@@ -374,13 +374,16 @@ export function createEmptyPeriod(): TokenUsagePeriod {
 }
 
 let hydratedModelCacheEpoch = -1;
+let hydratedModelCacheLocale = '';
 const hydratedModelCache = new Map<string, { resolved: string; inferredEffort?: ThinkingEffortLevel }>();
 
 export function resolveHydratedModelInfo(rawModel: string): { resolved: string; inferredEffort?: ThinkingEffortLevel } {
     const epoch = getModelMappingEpoch();
-    if (epoch !== hydratedModelCacheEpoch) {
+    const locale = getActiveLocale();
+    if (epoch !== hydratedModelCacheEpoch || locale !== hydratedModelCacheLocale) {
         hydratedModelCache.clear();
         hydratedModelCacheEpoch = epoch;
+        hydratedModelCacheLocale = locale;
     }
     const hit = hydratedModelCache.get(rawModel);
     if (hit) return hit;
