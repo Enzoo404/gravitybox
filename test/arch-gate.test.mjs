@@ -173,3 +173,37 @@ test('Phase 1A 性能契约：IPC 路由器按需懒加载冷门域，空账本�
   // 验证上述只读查询全程零 Worker 启动
   assert.equal(ledger.worker, null);
 });
+
+test('Phase 2A 门禁契约：全栈棘轮覆盖 Swift/React/Rust 超行拦截，且 native-build 支持递归子目录', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-fullstack-arch-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'src'), { recursive: true });
+  await mkdir(join(dir, 'runtime'), { recursive: true });
+  await mkdir(join(dir, 'native', 'Core'), { recursive: true });
+  await mkdir(join(dir, 'windows', 'app', 'src', 'pages'), { recursive: true });
+  await mkdir(join(dir, 'windows', 'app', 'src-tauri', 'src'), { recursive: true });
+
+  await writeFile(join(dir, 'native', 'Root.swift'), 'struct Root {}\n');
+  await writeFile(join(dir, 'native', 'Core', 'Sub.swift'), 'struct Sub {}\n');
+  await writeFile(join(dir, 'windows', 'app', 'src', 'pages', 'Demo.tsx'), 'export const Demo = () => null;\n');
+  await writeFile(join(dir, 'windows', 'app', 'src-tauri', 'src', 'mod.rs'), 'pub fn ok() {}\n');
+
+  const { collectNativeSwiftSources } = await import('../tools/native-build.mjs');
+  const swiftFiles = await collectNativeSwiftSources(dir);
+  assert.deepEqual(swiftFiles.map((s) => s.rel), ['Core/Sub.swift', 'Root.swift']);
+
+  const baseMetrics = scanArchitectureMetrics(dir);
+  const ratchet = buildRatchetFromMetrics(baseMetrics);
+  assert.equal(evaluateArchitectureGate(baseMetrics, ratchet, dir).ok, true);
+
+  await writeFile(join(dir, 'native', 'Core', 'Sub.swift'), '// line\n'.repeat(810));
+  await writeFile(join(dir, 'windows', 'app', 'src', 'pages', 'Demo.tsx'), '// line\n'.repeat(810));
+  await writeFile(join(dir, 'windows', 'app', 'src-tauri', 'src', 'mod.rs'), '// line\n'.repeat(810));
+
+  const broken = scanArchitectureMetrics(dir);
+  const res = evaluateArchitectureGate(broken, ratchet, dir);
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some((e) => e.includes('native/Core/Sub.swift')));
+  assert.ok(res.errors.some((e) => e.includes('windows/app/src/pages/Demo.tsx')));
+  assert.ok(res.errors.some((e) => e.includes('windows/app/src-tauri/src/mod.rs')));
+});

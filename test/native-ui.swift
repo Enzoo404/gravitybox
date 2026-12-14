@@ -8566,9 +8566,14 @@ import Cocoa
                 .deletingLastPathComponent()
                 .deletingLastPathComponent()
                 .appendingPathComponent("native", isDirectory: true)
-            let nativeFiles = (try? FileManager.default.contentsOfDirectory(at: nativeDir, includingPropertiesForKeys: nil)
-                .filter { $0.pathExtension == "swift" }) ?? []
-            check(!nativeFiles.isEmpty, "Regression: must locate native/*.swift files for activation guard")
+            var nativeFiles: [URL] = []
+            if let enumerator = FileManager.default.enumerator(at: nativeDir, includingPropertiesForKeys: nil) {
+                for case let url as URL in enumerator where url.pathExtension == "swift" {
+                    nativeFiles.append(url)
+                }
+            }
+            nativeFiles.sort { $0.path < $1.path }
+            check(!nativeFiles.isEmpty, "Regression: must locate native/**/*.swift files for activation guard")
             for swiftFile in nativeFiles {
                 let source = try String(contentsOf: swiftFile, encoding: .utf8)
                 check(!source.contains("NSApp.activate()"), "Regression: bare cooperative NSApp.activate() is forbidden in \(swiftFile.lastPathComponent); use Design.activateApplicationForcingFront()")

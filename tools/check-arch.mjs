@@ -155,6 +155,10 @@ export function findStronglyConnectedComponents(graph) {
 export function scanArchitectureMetrics(rootDir = DEFAULT_ROOT) {
   const srcFiles = walkFiles(join(rootDir, 'src'), ['.ts'], rootDir);
   const runtimeFiles = walkFiles(join(rootDir, 'runtime'), ['.js'], rootDir);
+  const nativeFiles = walkFiles(join(rootDir, 'native'), ['.swift'], rootDir);
+  const winAppFiles = walkFiles(join(rootDir, 'windows', 'app', 'src'), ['.ts', '.tsx', '.css'], rootDir);
+  const winTauriFiles = walkFiles(join(rootDir, 'windows', 'app', 'src-tauri', 'src'), ['.rs'], rootDir);
+  const winHelperFiles = walkFiles(join(rootDir, 'windows', 'win-helper', 'src'), ['.rs'], rootDir);
   const srcRelSet = new Set(srcFiles.map((f) => f.rel));
 
   const graph = new Map();
@@ -175,7 +179,7 @@ export function scanArchitectureMetrics(rootDir = DEFAULT_ROOT) {
     }
   }
 
-  for (const file of runtimeFiles) {
+  for (const file of [...runtimeFiles, ...nativeFiles, ...winAppFiles, ...winTauriFiles, ...winHelperFiles]) {
     const content = readFileSync(file.abs, 'utf8');
     fileLineCounts[file.rel] = countLines(content);
   }
@@ -185,6 +189,9 @@ export function scanArchitectureMetrics(rootDir = DEFAULT_ROOT) {
   return {
     srcFileCount: srcFiles.length,
     runtimeFileCount: runtimeFiles.length,
+    nativeFileCount: nativeFiles.length,
+    winAppFileCount: winAppFiles.length,
+    winRustFileCount: winTauriFiles.length + winHelperFiles.length,
     sccs,
     fileLineCounts,
     explicitAnyByFile,
@@ -347,6 +354,9 @@ export function evaluateArchitectureGate(metrics, ratchet, rootDir = DEFAULT_ROO
     summary: {
       srcFiles: metrics.srcFileCount,
       runtimeFiles: metrics.runtimeFileCount,
+      nativeFiles: metrics.nativeFileCount ?? 0,
+      winAppFiles: metrics.winAppFileCount ?? 0,
+      winRustFiles: metrics.winRustFileCount ?? 0,
       cycles: metrics.sccs.length,
       maxCycles,
       oversizedFiles: Object.values(metrics.fileLineCounts).filter((n) => n > maxFileLines).length,
@@ -446,7 +456,7 @@ function main() {
 
   const s = result.summary;
   process.stdout.write(
-    `✅ [arch-gate] 架构门禁通过（src=${s.srcFiles} 文件, runtime=${s.runtimeFiles} 文件, cycles=${s.cycles}/${s.maxCycles}, >${currentRatchet.maxFileLines}行=${s.oversizedFiles}, any=${s.explicitAny}/${s.maxExplicitAny}, barrel域=[${s.barrelDomains.join(',')}]）\n`
+    `✅ [arch-gate] 架构门禁通过（src=${s.srcFiles}, runtime=${s.runtimeFiles}, native=${s.nativeFiles}, winApp=${s.winAppFiles}, winRust=${s.winRustFiles}, cycles=${s.cycles}/${s.maxCycles}, >${currentRatchet.maxFileLines}行=${s.oversizedFiles}, any=${s.explicitAny}/${s.maxExplicitAny}, barrel域=[${s.barrelDomains.join(',')}]）\n`
   );
   if (result.tightenHints.length > 0) {
     process.stdout.write(`💡 [arch-gate] 有 ${result.tightenHints.length} 项棘轮可收紧（运行 node tools/check-arch.mjs --tighten-ratchet）\n`);

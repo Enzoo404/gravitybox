@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NATIVE_TEST_TIMEOUT_MS, nativeTargetTriple } from '../tools/native-target.mjs';
+import { collectNativeSwiftSources } from '../tools/native-build.mjs';
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -892,10 +893,7 @@ struct NativeCoreFixesDriver {
 
   await writeFile(driverPath, swiftDriver, 'utf8');
 
-  const nativeSources = (await readdir(join(root, 'native')))
-    .filter((name) => name.endsWith('.swift'))
-    .sort()
-    .map((name) => join(root, 'native', name));
+  const nativeSources = (await collectNativeSwiftSources(root)).map((item) => item.abs);
 
   await run('/usr/bin/swiftc', [
     '-Onone',
