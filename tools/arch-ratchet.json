@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "maxFileLines": 800,
   "maxCycles": 0,
-  "maxExplicitAny": 139,
+  "maxExplicitAny": 89,
   "barrelDomains": [
     "proxy"
   ],
@@ -14,10 +14,6 @@
     "runtime/hud-instance.js": 2375,
     "runtime/hud-manager.js": 960,
     "runtime/hud-styles.js": 1522,
-    "src/account-backup.ts": 1028,
-    "src/account-quota.ts": 2400,
-    "src/account-switch.ts": 1838,
-    "src/accounts.ts": 2458,
     "src/annual-report.ts": 2102,
     "src/controller.ts": 1154,
     "src/controller/cdp-session-manager.ts": 1022,
@@ -33,7 +29,6 @@
     "src/platform/win32-helper.ts": 956,
     "src/poster/orbit.ts": 956,
     "src/proxy/transport.ts": 1028,
-    "src/quota.ts": 1919,
     "src/remote-usage-sync.ts": 1900,
     "src/ssh-remote-rpc.ts": 919,
     "src/usage-aggregate.ts": 3780,
@@ -46,12 +41,6 @@
     "src/usage.ts": 4855
   },
   "explicitAnyLimits": {
-    "src/account-backup.ts": 3,
-    "src/account-probe.ts": 8,
-    "src/account-quota.ts": 4,
-    "src/account-session-reader.ts": 1,
-    "src/account-switch.ts": 7,
-    "src/accounts.ts": 11,
     "src/background-schedulers.ts": 1,
     "src/cdp.ts": 4,
     "src/controller.ts": 2,
@@ -69,7 +58,6 @@
     "src/maintenance.ts": 6,
     "src/mutex.ts": 1,
     "src/process-lock.ts": 3,
-    "src/quota.ts": 16,
     "src/remote-observation-store.ts": 1,
     "src/ssh-context.ts": 6,
     "src/ssh-remote-rpc.ts": 2,

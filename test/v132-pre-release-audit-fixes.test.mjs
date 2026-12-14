@@ -137,7 +137,7 @@ test('P1-02: readSafeLocalFile 单句柄限长读取、拒软链并执行 Window
 // P1-03: agy CLI 同步必须先于切号/回滚完成标记落盘
 // ---------------------------------------------------------------------------
 test('P1-03: account-switch 必须先完成 CLI 同步/恢复，再写入 complete / rolled-back 终态标记', async () => {
-  const switchSrc = await readFile(join(repoRoot, 'src/account-switch.ts'), 'utf8');
+  const switchSrc = await readFile(join(repoRoot, 'src/accounts/switch-service.ts'), 'utf8');
   const finalizeStart = switchSrc.indexOf('const finalizeCommittedSwitch = async');
   assert.ok(finalizeStart > 0);
   const finalizeSlice = switchSrc.slice(finalizeStart, finalizeStart + 3500);

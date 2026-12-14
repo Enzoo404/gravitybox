@@ -197,15 +197,36 @@ export function cloudProviderContextFromCommand(command: string, appVersion: str
   };
 }
 
-export function validCachedCloudProviderContext(value: any, appVersion: string, target = applicationTarget()): value is CloudProviderContext {
-  if (!value || value.identityVersion !== 2 || !CLOUD_ORIGINS.has(value.origin)
-    || typeof value.clientSubType !== 'string'
-    || (value.clientSubType !== '' && !/^[a-z][a-z0-9_-]{0,31}$/.test(value.clientSubType))) return false;
+function asRpcRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+interface RawUserStatusRpcResponse {
+  userStatus?: {
+    email?: string;
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+}
+
+function isUserStatusRpcResponse(value: unknown): value is RawUserStatusRpcResponse {
+  const rec = asRpcRecord(value);
+  const userStatus = asRpcRecord(rec?.userStatus);
+  return Boolean(userStatus && typeof userStatus.email === 'string' && userStatus.email);
+}
+
+export function validCachedCloudProviderContext(value: unknown, appVersion: string, target = applicationTarget()): value is CloudProviderContext {
+  const rec = asRpcRecord(value);
+  if (!rec || rec.identityVersion !== 2 || typeof rec.origin !== 'string' || !CLOUD_ORIGINS.has(rec.origin)
+    || typeof rec.clientSubType !== 'string'
+    || (rec.clientSubType !== '' && !/^[a-z][a-z0-9_-]{0,31}$/.test(rec.clientSubType))) return false;
   const lsPath = resolveBundleLayout(target.appPath).languageServerPath;
   const commandPrefix = /\s/.test(lsPath) ? `"${lsPath}"` : lsPath;
   const expected = cloudProviderContextFromCommand(commandPrefix + ' --cloud_code_endpoint '
-    + value.origin + (value.clientSubType ? ' --subclient_type ' + value.clientSubType : ''), appVersion, target);
-  return !!expected && value.appVersion === expected.appVersion && value.userAgent === expected.userAgent;
+    + rec.origin + (rec.clientSubType ? ' --subclient_type ' + rec.clientSubType : ''), appVersion, target);
+  return !!expected && rec.appVersion === expected.appVersion && rec.userAgent === expected.userAgent;
 }
 
 export class CloudQuotaAuthorityError extends Error {}
@@ -222,11 +243,11 @@ export async function localRpcFetch(
   csrfToken: string,
   body = '{}',
   timeoutMs = 2500
-): Promise<any> {
-  return new Promise((resolveReply, rejectReply) => {
+): Promise<unknown> {
+  return new Promise<unknown>((resolveReply, rejectReply) => {
     let settled = false;
     let wallTimer: ReturnType<typeof setTimeout> | null = null;
-    const finish = (fn: (val: any) => void, val: any) => {
+    const finish = <T>(fn: (val: T) => void, val: T) => {
       if (settled) return;
       settled = true;
       if (wallTimer) {
@@ -368,7 +389,7 @@ export async function probeLiveLanguageServerOnce(
     preferredProtocol?: 'https' | 'http',
     refreshCacheExpiry = true
   ): Promise<LiveLanguageServerStatus | null> => {
-    const probeSinglePortStatus = async (port: number): Promise<{ port: number; userStatusData: any; activeProtocol: 'https' | 'http' } | null> => {
+    const probeSinglePortStatus = async (port: number): Promise<{ port: number; userStatusData: RawUserStatusRpcResponse; activeProtocol: 'https' | 'http' } | null> => {
       if (fetchImpl !== globalThis.fetch) {
         try {
           const resp = await fetchImpl(`http://127.0.0.1:${port}${lsRpcPath(LS_RPC_METHODS.GET_USER_STATUS)}`, {
@@ -377,8 +398,8 @@ export async function probeLiveLanguageServerOnce(
             body: '{}',
           });
           if (resp.ok) {
-            const data = await resp.json();
-            if (data?.userStatus?.email) return { port, userStatusData: data, activeProtocol: preferredProtocol ?? 'https' };
+            const data: unknown = await resp.json();
+            if (isUserStatusRpcResponse(data)) return { port, userStatusData: data, activeProtocol: preferredProtocol ?? 'https' };
           }
         } catch {}
         return null;
@@ -387,7 +408,7 @@ export async function probeLiveLanguageServerOnce(
       const secondProto: 'https' | 'http' = firstProto === 'https' ? 'http' : 'https';
       try {
         const data = await localRpcFetch(firstProto, port, lsRpcPath(LS_RPC_METHODS.GET_USER_STATUS), csrfToken, '{}', 1200);
-        if (data?.userStatus?.email) return { port, userStatusData: data, activeProtocol: firstProto };
+        if (isUserStatusRpcResponse(data)) return { port, userStatusData: data, activeProtocol: firstProto };
       } catch (err) {
         // P1-18 / P1-19: Never downgrade a pinned cached protocol; on initial discovery only fall back
         // from https -> http when TLS handshake indicates a plaintext HTTP loopback service.
@@ -397,14 +418,14 @@ export async function probeLiveLanguageServerOnce(
         if (allowFallback) {
           try {
             const data = await localRpcFetch(secondProto, port, lsRpcPath(LS_RPC_METHODS.GET_USER_STATUS), csrfToken, '{}', 1000);
-            if (data?.userStatus?.email) return { port, userStatusData: data, activeProtocol: secondProto };
+            if (isUserStatusRpcResponse(data)) return { port, userStatusData: data, activeProtocol: secondProto };
           } catch {}
         }
       }
       return null;
     };
 
-    let matchedPortInfo: { port: number; userStatusData: any; activeProtocol: 'https' | 'http' } | null = null;
+    let matchedPortInfo: { port: number; userStatusData: RawUserStatusRpcResponse; activeProtocol: 'https' | 'http' } | null = null;
     if (fetchImpl !== globalThis.fetch || ports.length <= 1) {
       for (const port of ports) {
         const found = await probeSinglePortStatus(port);
@@ -447,7 +468,7 @@ export async function probeLiveLanguageServerOnce(
       };
     }
 
-    let quotaSummaryData: any = null;
+    let quotaSummaryData: unknown = null;
     if (options?.identityOnly !== true) {
       if (fetchImpl !== globalThis.fetch) {
         try {
@@ -457,8 +478,8 @@ export async function probeLiveLanguageServerOnce(
             body: '{}',
           });
           if (respQ.ok) {
-            const qRes = await respQ.json() as any;
-            quotaSummaryData = qRes.response || qRes;
+            const qRes: unknown = await respQ.json();
+            quotaSummaryData = asRpcRecord(qRes)?.response ?? qRes;
           }
         } catch {}
       } else {
@@ -467,7 +488,7 @@ export async function probeLiveLanguageServerOnce(
         const summaryTimeoutMs = options?.forceRefresh === true ? 4500 : 2200;
         try {
           const qRes = await localRpcFetch(activeProtocol, port, lsRpcPath(LS_RPC_METHODS.RETRIEVE_USER_QUOTA_SUMMARY), csrfToken, reqBody, summaryTimeoutMs);
-          quotaSummaryData = qRes?.response || qRes;
+          quotaSummaryData = asRpcRecord(qRes)?.response ?? qRes;
         } catch {}
       }
     }

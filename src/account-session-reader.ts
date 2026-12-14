@@ -42,7 +42,21 @@ export interface ReadLocalSessionCredentialsOptions {
   strictSandboxGuard?: boolean;
 }
 
-export function buildExtractedOAuthToken(rawToken: any, fallbackEmail: string | null): { token: TokenData; email: string | null } {
+export interface RawExtractedOAuthToken {
+  access_token?: unknown;
+  refresh_token?: unknown;
+  expires_in?: unknown;
+  expiry_timestamp?: unknown;
+  expiry?: unknown;
+  token_type?: unknown;
+  email?: unknown;
+  project_id?: unknown;
+  is_gcp_tos?: unknown;
+  id_token?: unknown;
+}
+
+export function buildExtractedOAuthToken(rawTokenInput: RawExtractedOAuthToken | Record<string, unknown>, fallbackEmail: string | null): { token: TokenData; email: string | null } {
+  const rawToken = rawTokenInput as RawExtractedOAuthToken;
   const nowSec = Math.floor(Date.now() / 1000);
   const explicitTs = parseExplicitExpiryTimestamp(rawToken.expiry_timestamp, rawToken.expiry);
   const accessToken = typeof rawToken.access_token === 'string' ? rawToken.access_token : '';
@@ -54,18 +68,21 @@ export function buildExtractedOAuthToken(rawToken: any, fallbackEmail: string | 
     !accessToken ||
     accessToken === 'pending_refresh';
   const expiryTs = explicitTs ?? (hasZeroExpiry ? 0 : nowSec + (Number(rawToken.expires_in) || 3600));
-  const email = rawToken.email || fallbackEmail || null;
+  const email = (typeof rawToken.email === 'string' && rawToken.email) || fallbackEmail || null;
+  const rawExpiresIn = typeof rawToken.expires_in === 'number' && Number.isFinite(rawToken.expires_in)
+    ? rawToken.expires_in
+    : undefined;
   return {
     token: {
       access_token: accessToken,
-      refresh_token: rawToken.refresh_token,
-      expires_in: rawToken.expires_in ?? (expiryTs > nowSec ? expiryTs - nowSec : 0),
+      refresh_token: typeof rawToken.refresh_token === 'string' ? rawToken.refresh_token : '',
+      expires_in: rawExpiresIn ?? (expiryTs > nowSec ? expiryTs - nowSec : 0),
       expiry_timestamp: expiryTs,
-      token_type: rawToken.token_type || 'Bearer',
+      token_type: typeof rawToken.token_type === 'string' && rawToken.token_type ? rawToken.token_type : 'Bearer',
       email,
-      project_id: rawToken.project_id || null,
+      project_id: typeof rawToken.project_id === 'string' && rawToken.project_id ? rawToken.project_id : null,
       is_gcp_tos: Boolean(rawToken.is_gcp_tos),
-      id_token: rawToken.id_token || null,
+      id_token: typeof rawToken.id_token === 'string' && rawToken.id_token ? rawToken.id_token : null,
     },
     email,
   };
