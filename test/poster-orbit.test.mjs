@@ -200,6 +200,10 @@ test('Orbit passport reasons express long-thread, late-night and remote habits a
   ];
   annual.profile.archetype_id = 'marathon_debugger';
   assert.match(render(annual, 'dev_profile'), /难题从不浅尝辄止，72\.6% 的对话超过 20 步/);
+  const longMarathon = renderAnnualLongPosterSvg(annual, orbit).svg;
+  assert.match(longMarathon, /难题从不浅尝辄止，/);
+  assert.match(longMarathon, /72\.6% 的对话超过 20 步/);
+  assert.doesNotMatch(longMarathon, /超过 20\.\.\.|超过 20…/);
 
   rhythmSlide.data.hourly_requests = Array.from({ length: 24 }, (_, h) => (h === 23 ? 385 : h === 14 ? 615 : 0));
   annual.profile.archetype_id = 'night_builder';

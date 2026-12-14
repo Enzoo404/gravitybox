@@ -8,6 +8,7 @@ import {
   formatShortDateLabel,
   formatShortMonthLabel,
   sanitizePosterPublicModelLabel as modelLabel,
+  wrapEditorialLines,
 } from './text-layout.js';
 import type { AnnualSlideRenderContext } from './types.js';
 
@@ -653,12 +654,14 @@ export function renderOrbit(
       );
     artwork += map.svg;
     const spec = ARCHETYPE_THEMES[arch] ?? ARCHETYPE_THEMES.calibrating!;
+    const reasonLines = wrapEditorialLines(profileReason(), en ? 34 : 36, en, 2);
+    const passportShiftY = reasonLines.length > 1 ? -16 : 0;
     artwork += '<g transform="translate(47 2568) scale(.386)">' + seal() + '</g>';
     artwork +=
-      text(456, 2750, localize('开发者护照', 'Developer passport'), 34, 550, accent, 'start') +
+      text(456, 2750 + passportShiftY, localize('开发者护照', 'Developer passport'), 34, 550, accent, 'start') +
       text(
         456,
-        2830,
+        2830 + passportShiftY,
         localize(spec.fallbackTitleZh, spec.fallbackTitleEn),
         66,
         700,
@@ -667,9 +670,11 @@ export function renderOrbit(
         -1,
         552,
       ) +
-      `<g opacity="${light ? '0.68' : '0.72'}">` +
-      text(456, 2886, profileReason(), 28, 500, foreground, 'start', 0, 552) +
-      '</g>';
+      reasonLines
+        .map((line, i) =>
+          text(456, 2886 + passportShiftY + i * 40, line, 27, 530, accent, 'start', 0, 552),
+        )
+        .join('');
   } else if (chapter === 'cover') {
     artwork += aura(885, 376, 605, secondary, light ? 0.14 : 0.22);
     artwork += center(276, period, annual.year ? 196 : 142, 720);
