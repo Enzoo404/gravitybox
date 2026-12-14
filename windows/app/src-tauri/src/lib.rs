@@ -99,8 +99,8 @@ fn resolve_initial_is_dark_with_system(
 #[cfg_attr(not(windows), allow(dead_code))]
 fn solid_backdrop_rgba(is_tray: bool, is_dark: bool) -> (u8, u8, u8, u8) {
     match (is_tray, is_dark) {
-        (false, true) => (28, 31, 38, 255),    // #1c1f26 (--shell-bg dark)
-        (false, false) => (238, 242, 247, 255), // #eef2f7 (--shell-bg light)
+        (false, true) => (29, 30, 34, 255),    // #1d1e22 (--shell-bg dark)
+        (false, false) => (243, 245, 249, 255), // #f3f5f9 (--shell-bg light)
         (true, true) => (32, 32, 38, 255),     // #202026 (--tray-bg dark)
         (true, false) => (238, 240, 245, 255), // #eef0f5 (--tray-bg light)
     }
@@ -593,8 +593,8 @@ mod tests {
 
     #[test]
     fn solid_backdrop_matches_shell_and_tray_theme_tokens() {
-        assert_eq!(solid_backdrop_rgba(false, false), (238, 242, 247, 255));
-        assert_eq!(solid_backdrop_rgba(false, true), (28, 31, 38, 255));
+        assert_eq!(solid_backdrop_rgba(false, false), (243, 245, 249, 255));
+        assert_eq!(solid_backdrop_rgba(false, true), (29, 30, 34, 255));
         assert_eq!(solid_backdrop_rgba(true, false), (238, 240, 245, 255));
         assert_eq!(solid_backdrop_rgba(true, true), (32, 32, 38, 255));
     }

@@ -37,7 +37,6 @@ export const PERSISTABLE_IDEMPOTENCY_COMMANDS = new Set<string>([
   'account_recovery_clear',
   'account_import_json',
   'account_import_local_scan',
-  'account_import_cockpit',
   'auto_switch_set',
   'language_set',
   'translation_set',

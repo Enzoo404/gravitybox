@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 use std::time::Duration;
 
+#[cfg(windows)]
 const MAX_REPLY_BYTES: usize = 4_000_000;
 const IPC_SESSION_FILENAME: &str = "ipc-session.json";
 const MAX_SESSION_FILE_BYTES: u64 = 64 * 1024;

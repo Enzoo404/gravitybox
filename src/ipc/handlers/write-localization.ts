@@ -40,15 +40,6 @@ export async function handleLocalizationWriteCommand(
     return 'replied';
   }
 
-  if (command === 'metadata_scan_start') {
-    await ctx.ensureDictionaryReady();
-    const taskId = ctx.tasks.begin('deep-scan', bt('main.task.deep_scan_title'), async (signal, _progress, commit) =>
-      ctx.controller.metadataScan(signal, parsed.nativeMenus, commit)
-    );
-    reply({ ok: true, taskId });
-    return 'replied';
-  }
-
   if (command === 'language_set') {
     const requested = typeof parsed.language === 'string' && parsed.language.trim() ? parsed.language.trim() : 'system';
     const systemLocales = Array.isArray(parsed.systemLocales)

@@ -24,8 +24,8 @@
 :root,
 [data-theme="light"] {
   color-scheme: light;
-  --bg: #eef2f7;
-  --shell-bg: #eef2f7;
+  --bg: #f3f5f9;
+  --shell-bg: #f3f5f9;
   --sidebar-bg: transparent;
   --sidebar-border: transparent;
   --sidebar-shadow: none;
@@ -93,7 +93,9 @@
   --bar-grad-bottom: #1565e8;
   --quota-low: #c62828;
   --quota-warn: #c07318;
-  --sticky-header-bg: rgba(243, 245, 249, 0.82);
+  --sticky-header-bg: rgba(243, 245, 249, 0.84);
+  --skeleton-base: rgba(15, 23, 42, 0.055);
+  --skeleton-highlight: rgba(15, 23, 42, 0.105);
 
   /* Low-saturation glass icon tones (synced with macOS Design.GlassIconTone) */
   --icon-blue: #256fe0;
@@ -122,8 +124,8 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #1c1f26;
-  --shell-bg: #1c1f26;
+  --bg: #1d1e22;
+  --shell-bg: #1d1e22;
   --sidebar-bg: transparent;
   --sidebar-border: transparent;
   --sidebar-shadow: none;
@@ -191,7 +193,9 @@
   --bar-grad-bottom: #3b82f6;
   --quota-low: #fb7185;
   --quota-warn: #f0a94b;
-  --sticky-header-bg: rgba(23, 23, 26, 0.80);
+  --sticky-header-bg: rgba(29, 30, 34, 0.84);
+  --skeleton-base: rgba(255, 255, 255, 0.06);
+  --skeleton-highlight: rgba(255, 255, 255, 0.12);
 
   /* Low-saturation glass icon tones (synced with macOS Design.GlassIconTone) */
   --icon-blue: #5aa9ff;

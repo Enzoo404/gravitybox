@@ -162,8 +162,12 @@
   .gb-modal-overlay,
   .gb-modal-panel,
   .gb-calendar-popover,
-  .gb-custom-range-popover {
+  .gb-custom-range-popover,
+  .gb-page-skeleton-bar {
     animation: none !important;
+  }
+  .gb-page-skeleton-bar {
+    background: var(--skeleton-base) !important;
   }
   .gb-btn,
   .gb-nav-item,
@@ -173,6 +177,7 @@
   .gb-bento-row-hover,
   .gb-usage-pill-trigger,
   .gb-usage-sticky-header,
+  .gb-usage-sticky-header::before,
   .gb-switch,
   .gb-switch-thumb,
   .gb-quota-fill,
@@ -485,4 +490,64 @@
   height: 1px;
   background: var(--divider);
   margin: 4px 6px;
+}
+
+/* Lazy route skeleton (Apple-calm shimmer with Reduce Motion static fallback) */
+@keyframes gb-skeleton-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.gb-page-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.gb-page-skeleton-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 36px;
+}
+
+.gb-page-skeleton-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gb-page-skeleton-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 15px 16px;
+}
+
+.gb-page-skeleton-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.gb-page-skeleton-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.gb-page-skeleton-bar {
+  border-radius: 8px;
+  background: linear-gradient(
+    90deg,
+    var(--skeleton-base) 25%,
+    var(--skeleton-highlight) 50%,
+    var(--skeleton-base) 75%
+  );
+  background-size: 200% 100%;
+  animation: gb-skeleton-shimmer 1.5s ease-in-out infinite;
 }

@@ -1,8 +1,6 @@
-use crate::config::load_config;
 use crate::ipc_pipe::strip_verbatim_prefix;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashSet;
 use std::io::Read;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -450,14 +448,16 @@ pub fn get_antigravity_info(resource_dir: Option<&Path>) -> AntigravityInfo {
 mod proxy_plan;
 mod proxy_inspect;
 pub use proxy_plan::RunningProxyInspection;
-pub(crate) use proxy_plan::{
-    build_chromium_proxy_args, normalize_and_validate_http_proxy_url, parse_env_proxy_from,
-    parse_windows_proxy_server_value, resolve_launch_proxy_plan, sanitize_env_no_proxy_list,
-    sanitize_no_proxy_list, InspectedProxyProcess, LaunchProxyPlan,
+pub(crate) use proxy_plan::resolve_launch_proxy_plan;
+use proxy_plan::{build_chromium_proxy_args, proxy_plan_to_env_pairs};
+#[cfg(test)]
+use proxy_plan::{
+    normalize_and_validate_http_proxy_url, parse_env_proxy_from, parse_windows_proxy_server_value,
+    InspectedProxyProcess, LaunchProxyPlan,
 };
-use proxy_plan::proxy_plan_to_env_pairs;
 pub use proxy_inspect::inspect_running_antigravity_proxy;
-pub(crate) use proxy_inspect::{classify_running_proxy_processes, redact_proxy_url_for_compare};
+#[cfg(test)]
+use proxy_inspect::{classify_running_proxy_processes, redact_proxy_url_for_compare};
 
 pub fn launch_antigravity(state_dir: Option<&Path>) -> Result<(), String> {
     let exe = resolve_antigravity_exe();

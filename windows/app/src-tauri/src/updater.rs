@@ -189,11 +189,8 @@ pub fn compute_file_sha256(path: &Path) -> Result<(String, u64), String> {
 
 mod pe_env;
 #[cfg(test)]
-use pe_env::encode_utf16le_bytes;
-pub use pe_env::{
-    detect_current_install_environment, detect_install_environment_in,
-    inspect_pe_installer_metadata, PeInstallerMetadata,
-};
+use pe_env::{detect_install_environment_in, encode_utf16le_bytes};
+pub use pe_env::{detect_current_install_environment, inspect_pe_installer_metadata};
 
 /// 构造 NSIS 静默升级命令行（使用 `CommandExt::raw_arg` 传入）：
 /// NSIS 规范要求 `/D=` 必须位于命令行最末尾且绝对不可带双引号（即便路径包含空格）。

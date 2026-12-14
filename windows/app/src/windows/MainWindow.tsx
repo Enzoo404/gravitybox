@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { BrandMark } from '../components/BrandMark';
 import { Modal } from '../components/Modal';
+import { PageSkeleton } from '../components/PageSkeleton';
 import { ToastBanner } from '../components/Toast';
 import { useAppActions, useAppShell, useLiveStatus } from '../context/AppContext';
 import type { InsightsRangeId, InsightsReportPayload, PageKey } from '../lib/types';
@@ -258,7 +259,7 @@ export function MainWindow() {
       {/* Main Scrollable Content Pane */}
       <main className="gb-main-area">
         <div ref={pageScrollRef} className="gb-page-scroll" onScroll={syncPageScrollEdge}>
-          <Suspense fallback={<div className="gb-page-inner" aria-busy="true" />}>
+          <Suspense fallback={<PageSkeleton />}>
             {activePage === 'overview' && <OverviewPage />}
             {activePage === 'accounts' && <AccountsPage />}
             {activePage === 'usage' && <UsagePage />}

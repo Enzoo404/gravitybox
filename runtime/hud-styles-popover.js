@@ -338,6 +338,8 @@ export const HUD_STYLES_POPOVER_CSS = `
 
 @media (prefers-reduced-motion: reduce) {
   .capsule,
+  .capsule-donut,
+  .hud-compaction-badge,
   .hud-status-dot,
   .hud-popover,
   .hud-progress-seg,
@@ -348,9 +350,14 @@ export const HUD_STYLES_POPOVER_CSS = `
   .capsule.is-skeleton,
   .capsule.is-streaming .hud-status-dot,
   .hud-popover.is-streaming .hud-status-dot,
+  .capsule.is-generating .hud-status-dot,
+  .hud-popover.is-generating .hud-status-dot,
   .capsule.is-executing .hud-status-dot,
   .hud-popover.is-executing .hud-status-dot {
     animation: none !important;
+  }
+  .capsule.is-skeleton {
+    background: var(--hud-skeleton-base) !important;
   }
   .capsule:active {
     transform: none !important;

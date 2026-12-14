@@ -91,8 +91,8 @@ const HUD_STYLES_THEME_CSS = `
   --hud-text-secondary: #A1A1AA;
   --hud-text-muted: #8E8E98;
   --hud-popover-bg: #16171B;
-  --hud-popover-border: rgba(255, 255, 255, 0.10);
-  --hud-popover-shadow: 0 16px 40px -6px rgba(0, 0, 0, 0.60), 0 6px 16px rgba(0, 0, 0, 0.40), inset 0 0.5px 0 rgba(255, 255, 255, 0.08);
+  --hud-popover-border: rgba(255, 255, 255, 0.12);
+  --hud-popover-shadow: 0 16px 40px -6px rgba(0, 0, 0, 0.62), 0 6px 16px rgba(0, 0, 0, 0.42), inset 0 0.75px 0 rgba(255, 255, 255, 0.11);
   --hud-badge-bg: rgba(255, 255, 255, 0.07);
   --hud-divider: rgba(255, 255, 255, 0.09);
   --hud-progress-track: rgba(255, 255, 255, 0.10);
@@ -204,7 +204,7 @@ const HUD_STYLES_THEME_CSS = `
 :host([data-theme="dark"][data-theme-sync="native"]) {
   --hud-popover-bg: var(--onyx-raised, var(--card, #16171B));
   --hud-popover-border: var(--card-border, var(--border, rgba(255, 255, 255, 0.10)));
-  --hud-popover-shadow: 0 16px 40px -6px rgba(0, 0, 0, 0.60), 0 6px 16px rgba(0, 0, 0, 0.40), inset 0 0.5px 0 color-mix(in srgb, var(--foreground, #FFFFFF) 10%, transparent);
+  --hud-popover-shadow: 0 16px 40px -6px rgba(0, 0, 0, 0.62), 0 6px 16px rgba(0, 0, 0, 0.42), inset 0 0.75px 0 color-mix(in srgb, var(--foreground, #FFFFFF) 12%, transparent);
   --hud-text-primary: var(--foreground, #F4F4F6);
   --hud-text-secondary: var(--secondary-foreground, var(--muted-foreground, #A1A1AA));
   --hud-text-muted: color-mix(in srgb, var(--muted-foreground, #8E8E98) 80%, var(--foreground, #F4F4F6) 20%);

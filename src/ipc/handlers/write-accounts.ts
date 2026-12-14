@@ -41,7 +41,7 @@ export async function handleAccountsWriteCommand(
     return 'replied';
   }
 
-  if (command === 'account_import_local_scan' || command === 'account_import_cockpit') {
+  if (command === 'account_import_local_scan') {
     const dryRun = parsed.dryRun === true;
     const customPaths = parsed.paths !== undefined ? parsed.paths : parsed.files;
     const scanToken = parsed.scanToken !== undefined ? String(parsed.scanToken ?? '') : undefined;
