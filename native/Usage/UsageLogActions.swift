@@ -1,0 +1,590 @@
+import Cocoa
+import UniformTypeIdentifiers
+
+extension UsageLogController {
+
+    func fetch(force: Bool = false, fromSearch: Bool = false) {
+        guard let app else { return }
+        searchDebounce?.cancel(); loading = true; pageNumber.isEnabled = false
+        refreshButton.setBusy(true, available: app.reachable)
+        if fromSearch {
+            searchSpinner.isHidden = false; searchSpinner.startAnimation(nil)
+        } else {
+            searchSpinner.stopAnimation(nil); searchSpinner.isHidden = true
+        }
+        previous.isEnabled = false; next.isEnabled = false; exportButton.isEnabled = false
+        status.stringValue = L10n.t("usage_log.loading"); status.textColor = Design.secondary; updateEmptyState()
+        requestRevision += 1; let revision = requestRevision
+        let requestedCustom = usingCustomRange
+        let requestedPeriod = requestedCustom ? "custom" : periods[max(0, min(periods.count - 1, period.selectedSegment))]
+        let requestedEnv = selectedEnvironmentId
+        let requestedAcc = selectedAccountId
+        var payload: [String:Any] = [
+            "command": "usage_events",
+            "period": requestedPeriod,
+            "query": search.stringValue,
+            "offset": offset,
+            "limit": 200,
+            "environmentId": requestedEnv,
+            "accountId": requestedAcc
+        ]
+        if requestedCustom {
+            if let sSec = customStartSec, let eSec = customEndExclusiveSec {
+                payload["startSec"] = sSec
+                payload["endExclusiveSec"] = eSec
+            } else if let s = customStartDate, let e = customEndDate {
+                payload["startDate"] = s
+                payload["endDate"] = e
+            }
+        }
+        if force {
+            payload["force"] = true
+            payload["pinSnapshot"] = true
+        } else if let snapshotID {
+            payload["snapshotId"] = snapshotID
+        } else {
+            payload["pinSnapshot"] = true
+        }
+        let acquiring = snapshotID == nil || force
+        app.bridge.send(payload) { [weak self] response in
+            guard let self else { return }
+            let currentPeriod = self.usingCustomRange ? "custom" : self.periods[max(0, min(self.periods.count - 1, self.period.selectedSegment))]
+            guard !self.closed,
+                  let activeApp = self.app,
+                  revision == self.requestRevision,
+                  currentPeriod == requestedPeriod,
+                  self.selectedEnvironmentId == requestedEnv,
+                  self.selectedAccountId == requestedAcc else {
+                if acquiring, case .success(let value) = response, let id = value["snapshot_id"] as? String { self.app?.bridge.send(["command":"usage_snapshot_release","snapshotId":id]) { _ in } }
+                return
+            }
+            self.loading = false
+            self.refreshButton.setBusy(false, available: activeApp.reachable)
+            self.searchSpinner.stopAnimation(nil); self.searchSpinner.isHidden = true
+            switch response {
+            case .failure(let error):
+                self.snapshotID = nil
+                self.lastReadErrorMessage = error.localizedDescription
+                let safeErr = activeApp.maskSensitiveText(error.localizedDescription)
+                self.rows = []; self.table.reloadData(); self.status.stringValue = L10n.t("usage_log.status.read_failed", ["error": safeErr]); self.status.textColor = accessibleDangerColor(); self.emptyTitle.stringValue = L10n.t("usage_log.empty.failed"); self.updateEmptyState(failed:true)
+            case .success(let value):
+                let retPeriod = (value["period"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let retEnv = ((value["selectedEnvironmentId"] as? String) ?? (value["selected_environment_id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let retAcc = ((value["selectedAccountId"] as? String) ?? (value["selected_account_id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if (!retPeriod.isEmpty && retPeriod != requestedPeriod)
+                    || (!retEnv.isEmpty && retEnv != requestedEnv)
+                    || (!retAcc.isEmpty && retAcc != requestedAcc) {
+                    if acquiring, let id = value["snapshot_id"] as? String {
+                        activeApp.bridge.send(["command": "usage_snapshot_release", "snapshotId": id]) { _ in }
+                    }
+                    self.snapshotID = nil
+                    self.lastReadErrorMessage = L10n.t("usage.error.period_mismatch")
+                    self.rows = []
+                    self.table.reloadData()
+                    self.status.stringValue = L10n.t("usage.error.period_mismatch")
+                    self.status.textColor = accessibleDangerColor()
+                    self.emptyTitle.stringValue = L10n.t("usage_log.empty.failed")
+                    self.updateEmptyState(failed: true)
+                    return
+                }
+                self.lastReadErrorMessage = nil
+                self.snapshotID = value["snapshot_id"] as? String
+                self.rows = value["rows"] as? [[String: Any]] ?? []; self.total = intVal(value, "total")
+                let respEnvs = UsageFilterSupport.extractAvailableEnvironments(from: value)
+                if !respEnvs.isEmpty {
+                    self.availableEnvironments = respEnvs
+                    activeApp.syncUsageEnvironmentsFromReport(value)
+                }
+                self.cachedRemoteHosts = activeApp.canonicalRemoteHosts()
+                let respAccounts = UsageFilterSupport.extractAvailableAccounts(from: value)
+                if !respAccounts.isEmpty { self.availableAccounts = respAccounts }
+                self.syncFilterControls()
+                let animateTable = Design.shouldAnimate(in: self.table)
+                if animateTable {
+                    self.table.wantsLayer = true
+                    self.table.alphaValue = 0.35
+                } else {
+                    self.table.alphaValue = 1.0
+                }
+                self.table.reloadData()
+                if animateTable {
+                    NSAnimationContext.runAnimationGroup { ctx in
+                        ctx.duration = 0.14
+                        ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                        self.table.animator().alphaValue = 1.0
+                    }
+                }
+                self.previous.isEnabled = self.offset > 0; self.next.isEnabled = self.offset + self.rows.count < self.total
+                self.status.textColor = Design.secondary
+                let rawScope = (value["scope"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                self.listScopeFromBackend = !rawScope.isEmpty
+                let scope = rawScope.isEmpty ? L10n.t("usage_log.scope.default") : rawScope
+                self.listScope = scope; self.pageNumber.stringValue = "\(self.offset / 200 + 1)"; self.pageNumber.isEnabled = self.total > 0; self.pageNumber.needsDisplay = true; self.pageCount.stringValue = L10n.t("usage_log.page_count", ["pages": InterfaceText.formatInteger(max(1, (self.total + 199) / 200))])
+                if self.rows.isEmpty {
+                    // F08: never print "N 个 · 0 条 · 当前 0–0"; the footer must match the empty state.
+                    if self.filterActive {
+                        self.status.stringValue = L10n.t("usage_log.status.no_match")
+                    } else if self.total == 0 {
+                        self.status.stringValue = L10n.t("usage_log.status.no_records_period")
+                    } else if self.offset > 0 {
+                        self.status.stringValue = L10n.t("usage_log.status.page_empty", ["total": InterfaceText.formatInteger(self.total)])
+                    } else {
+                        self.status.stringValue = L10n.t("usage_log.status.total", ["total": InterfaceText.formatInteger(self.total)])
+                    }
+                } else {
+                    self.status.stringValue = self.pageStatus()
+                }
+                self.exportButton.isEnabled = self.total > 0 && self.snapshotID != nil && (value["availability"] as? String) != "unavailable"
+                self.updateEmptyState(); self.scroll.contentView.scroll(to:.zero); self.scroll.reflectScrolledClipView(self.scroll.contentView)
+                if force {
+                    activeApp.usagePage?.update(force: false)
+                }
+            }
+        }
+    }
+
+    @objc func showExportMenu() {
+        guard !exporting, !loading, total > 0, app != nil else { return }
+        let menu = NSMenu()
+        let jsonItem = NSMenuItem(title: L10n.t("usage.export.json"), action: #selector(exportRowsAsJSON), keyEquivalent: "")
+        jsonItem.target = self
+        menu.addItem(jsonItem)
+        let csvItem = NSMenuItem(title: L10n.t("usage.export.csv"), action: #selector(exportRowsAsCSV), keyEquivalent: "")
+        csvItem.target = self
+        menu.addItem(csvItem)
+        Design.popUpMenu(menu, below: exportButton, spacing: 4)
+    }
+
+    @objc func exportRows() {
+        performExportRows(format: .json)
+    }
+
+    @objc func exportRowsAsJSON() {
+        performExportRows(format: .json)
+    }
+
+    @objc func exportRowsAsCSV() {
+        performExportRows(format: .csv)
+    }
+
+    func performExportRows(format: UsageExportFormat) {
+        guard !exporting, !loading, total > 0, app != nil else { return }
+        let chosenCustom = usingCustomRange
+        let chosenPeriod = chosenCustom ? "custom" : periods[max(0, min(periods.count - 1, period.selectedSegment))]
+        let chosenEnv = selectedEnvironmentId
+        let chosenAcc = selectedAccountId
+        let query = search.stringValue
+        var exportPeriodSlug = chosenPeriod
+        if chosenCustom, let s = customStartDate, let e = customEndDate, !s.isEmpty, !e.isEmpty {
+            exportPeriodSlug = "custom-\(s)-to-\(e)"
+        }
+        let defaultFilename = format == .csv
+            ? L10n.t("usage_log.export.csv_filename", ["period": exportPeriodSlug])
+            : L10n.t("usage_log.export.filename", ["period": exportPeriodSlug])
+
+        var useTestHook = false
+        #if NATIVE_UI_TEST
+        useTestHook = (format == .json && saveUsageJSONTestHook != nil) || (format == .csv && saveUsageCSVTestHook != nil)
+        #endif
+
+        func startExport(targetURL: URL?) {
+            guard !self.closed, !self.exporting, let currentApp = self.app else { return }
+            let writer: UsageStreamingExportWriter?
+            if let targetURL {
+                do {
+                    let created = try UsageStreamingExportWriter(
+                        targetURL: targetURL, format: format, protectedDirectories: usageExportProtectedDirectories(state: currentApp.state)
+                    )
+                    writer = created
+                    self.activeExportWriter = created
+                } catch {
+                    let safeErr = currentApp.maskSensitiveText(error.localizedDescription)
+                    self.status.stringValue = L10n.t("usage_log.export.failed", ["error": safeErr])
+                    self.status.textColor = accessibleDangerColor()
+                    return
+                }
+            } else {
+                writer = nil
+            }
+            exporting = true
+            status.textColor = Design.secondary
+            refreshButton.isEnabled = false
+            exportButton.isEnabled = false
+            pageNumber.isEnabled = false
+            period.isEnabled = false
+            environmentPill.isEnabled = false
+            accountPopup.isEnabled = false
+            search.isEnabled = false
+            previous.isEnabled = false
+            next.isEnabled = false
+
+            let exportPageSize = 500
+            let maskPrivacy = AccountIdentity.isPrivacyMaskEnabled
+            let privacy = maskPrivacy ? UsageExportPrivacy(accounts: availableAccounts + currentApp.cachedAccounts + currentApp.remoteSessions, accountId: chosenAcc) : nil
+            var collectedForTestHook: [[String: Any]] = []
+            var writtenCount = 0
+            var expectedTotal: Int?
+            var generation: Int?
+            var snapshotID: String? = self.snapshotID
+            var nextCursor: String?
+            var scope = ""
+
+            func finishExport(errorMsg: String? = nil, abortStream: Bool = false) {
+                if abortStream, let writer {
+                    writer.requestCancel()
+                    exportWriteQueue.async {
+                        writer.abort()
+                    }
+                }
+                if let writer, self.activeExportWriter === writer {
+                    self.activeExportWriter = nil
+                }
+                exporting = false
+                refreshButton.setBusy(false, available: app?.reachable ?? false)
+                exportButton.isEnabled = total > 0 && self.snapshotID != nil
+                pageNumber.isEnabled = total > 0
+                period.isEnabled = true
+                environmentPill.isEnabled = true
+                accountPopup.isEnabled = true
+                search.isEnabled = true
+                previous.isEnabled = offset > 0
+                next.isEnabled = offset + rows.count < total
+                if let errorMsg {
+                    status.stringValue = errorMsg
+                    status.textColor = accessibleDangerColor()
+                    currentApp.showMessage(errorMsg, error: true)
+                } else {
+                    status.textColor = Design.secondary
+                }
+            }
+
+            func readPage() {
+                guard !self.closed, let activeApp = app else {
+                    if let writer {
+                        writer.requestCancel()
+                        exportWriteQueue.async {
+                            writer.abort()
+                        }
+                    }
+                    if !self.closed {
+                        finishExport(errorMsg: L10n.t("usage_log.export.snapshot_changed"), abortStream: true)
+                    }
+                    return
+                }
+                var payload: [String: Any] = [
+                    "command": "usage_events",
+                    "period": chosenPeriod,
+                    "query": query,
+                    "environmentId": chosenEnv,
+                    "accountId": chosenAcc,
+                    "offset": writtenCount,
+                    "limit": exportPageSize
+                ]
+                if let cursor = nextCursor, !cursor.isEmpty {
+                    payload["cursor"] = cursor
+                }
+                if chosenCustom {
+                    if let sSec = customStartSec, let eSec = customEndExclusiveSec {
+                        payload["startSec"] = sSec
+                        payload["endExclusiveSec"] = eSec
+                    } else if let s = customStartDate, let e = customEndDate {
+                        payload["startDate"] = s
+                        payload["endDate"] = e
+                    }
+                }
+                if let snapshotID { payload["snapshotId"] = snapshotID }
+                let writeQueue = self.exportWriteQueue
+                activeApp.bridge.send(payload) { [weak self] result in
+                    guard let self else {
+                        if let writer {
+                            writer.requestCancel()
+                            writeQueue.async { writer.abort() }
+                        }
+                        return
+                    }
+                    guard !self.closed else {
+                        if let writer {
+                            writer.requestCancel()
+                            writeQueue.async { writer.abort() }
+                        }
+                        return
+                    }
+                    guard self.selectedEnvironmentId == chosenEnv, self.selectedAccountId == chosenAcc, let liveApp = self.app else {
+                        finishExport(errorMsg: L10n.t("usage_log.export.snapshot_changed"), abortStream: true)
+                        return
+                    }
+                    switch result {
+                    case .failure(let error):
+                        let safeErr = liveApp.maskSensitiveText(error.localizedDescription)
+                        finishExport(errorMsg: L10n.t("usage_log.export.failed", ["error": safeErr]), abortStream: true)
+                    case .success(let value):
+                        let retPeriod = (value["period"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let retEnv = ((value["selectedEnvironmentId"] as? String) ?? (value["selected_environment_id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let retAcc = ((value["selectedAccountId"] as? String) ?? (value["selected_account_id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if (!retPeriod.isEmpty && retPeriod != chosenPeriod)
+                            || (!retEnv.isEmpty && retEnv != chosenEnv)
+                            || (!retAcc.isEmpty && retAcc != chosenAcc) {
+                            finishExport(errorMsg: L10n.t("usage_log.export.snapshot_changed"), abortStream: true)
+                            return
+                        }
+                        let returnedID = value["snapshot_id"] as? String
+                        guard let returnedID, !returnedID.isEmpty, snapshotID == nil || snapshotID == returnedID else {
+                            finishExport(errorMsg: L10n.t("usage_log.export.snapshot_changed"), abortStream: true)
+                            return
+                        }
+                        snapshotID = returnedID
+                        let stamp = intVal(value, "generated_at")
+                        if let old = generation, old != stamp {
+                            finishExport(errorMsg: L10n.t("usage_log.export.records_updated"), abortStream: true)
+                            return
+                        }
+                        generation = stamp
+                        if let retScope = value["scope"] as? String, !retScope.isEmpty {
+                            scope = retScope
+                        }
+                        let pageTotal = intVal(value, "total")
+                        if let locked = expectedTotal {
+                            if pageTotal != locked {
+                                finishExport(errorMsg: L10n.t("usage_log.export.snapshot_changed"), abortStream: true)
+                                return
+                            }
+                        } else {
+                            if pageTotal < 0 {
+                                finishExport(errorMsg: L10n.t("usage_log.export.snapshot_changed"), abortStream: true)
+                                return
+                            }
+                            expectedTotal = pageTotal
+                        }
+                        let lockedTotal = expectedTotal ?? 0
+                        let batch = value["rows"] as? [[String: Any]] ?? []
+                        let nextCount = writtenCount + batch.count
+                        if nextCount > lockedTotal {
+                            finishExport(errorMsg: L10n.t("usage_log.export.snapshot_changed"), abortStream: true)
+                            return
+                        }
+                        if lockedTotal > 0 && batch.isEmpty && writtenCount < lockedTotal {
+                            finishExport(
+                                errorMsg: L10n.t("usage_log.export.incomplete", [
+                                    "loaded": InterfaceText.formatInteger(writtenCount),
+                                    "total": InterfaceText.formatInteger(lockedTotal)
+                                ]),
+                                abortStream: true
+                            )
+                            return
+                        }
+                        if nextCount < lockedTotal && batch.count < exportPageSize {
+                            finishExport(
+                                errorMsg: L10n.t("usage_log.export.incomplete", [
+                                    "loaded": InterfaceText.formatInteger(nextCount),
+                                    "total": InterfaceText.formatInteger(lockedTotal)
+                                ]),
+                                abortStream: true
+                            )
+                            return
+                        }
+                        nextCursor = (value["next_cursor"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                        let isFinalPage = nextCount == lockedTotal
+                        let fallbackScope = scope.isEmpty ? L10n.t("usage_log.scope.default") : scope
+
+                        if let writer {
+                            let startStr = chosenCustom ? customStartDate : nil
+                            let endStr = chosenCustom ? customEndDate : nil
+                            let sSecCopy = chosenCustom ? customStartSec : nil
+                            let eSecCopy = chosenCustom ? customEndExclusiveSec : nil
+                            let snapStr = snapshotID ?? ""
+                            let scopeCopy = scope
+                            exportWriteQueue.async {
+                                let writeResult = Result {
+                                    try writer.writeHeaderIfNeeded(
+                                        period: chosenPeriod,
+                                        startDate: startStr,
+                                        endDate: endStr,
+                                        query: query,
+                                        environmentId: chosenEnv,
+                                        accountId: chosenAcc,
+                                        scope: scopeCopy,
+                                        generatedAt: stamp,
+                                        snapshotId: snapStr,
+                                        total: lockedTotal,
+                                        privacy: privacy,
+                                        startSec: sSecCopy,
+                                        endExclusiveSec: eSecCopy
+                                    )
+                                    try writer.appendRows(
+                                        batch,
+                                        period: chosenPeriod,
+                                        environmentId: chosenEnv,
+                                        accountId: chosenAcc,
+                                        maskPrivacy: maskPrivacy,
+                                        privacy: privacy,
+                                        startSec: sSecCopy,
+                                        endExclusiveSec: eSecCopy
+                                    )
+                                    if isFinalPage {
+                                        try writer.commit()
+                                    }
+                                }
+                                DispatchQueue.main.async { [weak self] in
+                                    guard let self else {
+                                        writer.requestCancel()
+                                        writeQueue.async { writer.abort() }
+                                        return
+                                    }
+                                    guard !self.closed else {
+                                        writer.requestCancel()
+                                        writeQueue.async { writer.abort() }
+                                        return
+                                    }
+                                    switch writeResult {
+                                    case .failure(let err):
+                                        let safeErr = liveApp.maskSensitiveText(err.localizedDescription)
+                                        finishExport(errorMsg: L10n.t("usage_log.export.failed", ["error": safeErr]), abortStream: true)
+                                    case .success:
+                                        writtenCount = nextCount
+                                        self.status.stringValue = L10n.t("usage_log.export.progress", [
+                                            "loaded": InterfaceText.formatInteger(writtenCount),
+                                            "total": InterfaceText.formatInteger(lockedTotal)
+                                        ])
+                                        if isFinalPage {
+                                            finishExport()
+                                            liveApp.showMessage(L10n.t("usage_log.export.done"))
+                                            self.status.stringValue = L10n.t("usage_log.export.saved", [
+                                                "count": InterfaceText.formatInteger(writtenCount),
+                                                "scope": fallbackScope
+                                            ])
+                                        } else {
+                                            readPage()
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            collectedForTestHook += batch
+                            writtenCount = nextCount
+                            self.status.stringValue = L10n.t("usage_log.export.progress", [
+                                "loaded": InterfaceText.formatInteger(writtenCount),
+                                "total": InterfaceText.formatInteger(lockedTotal)
+                            ])
+                            if !isFinalPage {
+                                readPage()
+                            } else {
+                                let exportedCount = collectedForTestHook.count
+                                var exportDoc: [String: Any] = [
+                                    "period": chosenPeriod,
+                                    "query": query,
+                                    "environmentId": chosenEnv,
+                                    "accountId": chosenAcc,
+                                    "scope": scope,
+                                    "generatedAt": stamp,
+                                    "snapshotId": snapshotID ?? "",
+                                    "total": exportedCount,
+                                    "rows": collectedForTestHook
+                                ]
+                                if chosenCustom, let s = customStartDate, let e = customEndDate {
+                                    exportDoc["startDate"] = s
+                                    exportDoc["endDate"] = e
+                                }
+                                let onSaveDone: (Bool) -> Void = { [weak self] saved in
+                                    guard let self, !self.closed else { return }
+                                    finishExport()
+                                    if saved {
+                                        self.status.stringValue = L10n.t("usage_log.export.saved", [
+                                            "count": InterfaceText.formatInteger(exportedCount),
+                                            "scope": fallbackScope
+                                        ])
+                                    } else {
+                                        self.status.stringValue = self.pageStatus()
+                                    }
+                                }
+                                switch format {
+                                case .json:
+                                    saveUsageJSON(privacy?.record(exportDoc) ?? exportDoc, name: defaultFilename, window: self.sheet, app: liveApp, onCompletion: onSaveDone)
+                                case .csv:
+                                    let csv = UsageCsvExporter.buildUsageEventsCsv(
+                                        rows: collectedForTestHook,
+                                        period: chosenPeriod,
+                                        environmentId: chosenEnv,
+                                        accountId: chosenAcc,
+                                        maskPrivacy: maskPrivacy,
+                                        privacy: privacy
+                                    )
+                                    saveUsageCSV(csv, name: defaultFilename, window: self.sheet, app: liveApp, onCompletion: onSaveDone)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            readPage()
+        }
+
+        if useTestHook {
+            startExport(targetURL: nil)
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = format == .csv ? [.commaSeparatedText] : [.json]
+        panel.nameFieldStringValue = defaultFilename
+        panel.beginSheetModal(for: self.sheet) { [weak self] response in
+            guard let self, !self.closed, response == .OK, let url = panel.url else { return }
+            startExport(targetURL: url)
+        }
+    }
+    func updateEmptyState(failed: Bool = false) {
+        emptyView.isHidden = !rows.isEmpty; scroll.isHidden = rows.isEmpty
+        let symbolName: String
+        if failed {
+            symbolName = "exclamationmark.triangle"
+            emptyIcon.contentTintColor = accessibleWarningColor()
+            emptyTitle.stringValue = L10n.t("usage_log.empty.failed")
+        } else if loading {
+            symbolName = "magnifyingglass"
+            emptyIcon.contentTintColor = Design.secondary
+            emptyTitle.stringValue = L10n.t("usage_log.loading_rows")
+        } else if filterActive {
+            symbolName = "line.3.horizontal.decrease.circle"
+            emptyIcon.contentTintColor = .secondaryLabelColor
+            emptyTitle.stringValue = L10n.t("usage_log.status.no_match")
+        } else {
+            symbolName = "magnifyingglass"
+            emptyIcon.contentTintColor = Design.secondary
+            emptyTitle.stringValue = L10n.t("usage_log.empty.none")
+        }
+        emptyIcon.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
+        let showActions = filterActive && !failed && !loading
+        let showClearSearch = showActions && hasSearchQuery
+        let showClearAll = showActions && hasScopeFilter
+        clearSearchButton.isHidden = !showClearSearch
+        clearFiltersButton.isHidden = !showClearAll
+        emptyActionsRow.isHidden = !showActions
+    }
+    static func isSshEventRow(_ row: [String: Any]) -> Bool {
+        let rawEnvKind = ((row["environment_kind"] as? String) ?? (row["environmentKind"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawEnvId = ((row["environment_id"] as? String) ?? (row["environmentId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return rawEnvKind == "ssh" || rawEnvId.hasPrefix("ssh:") || rawEnvId.hasPrefix("host:")
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { 64 }
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard rows.indices.contains(row) else { return nil }
+        let card = (tableView.makeView(withIdentifier:NSUserInterfaceItemIdentifier("usage-event-card"),owner:self) as? UsageEventCard) ?? UsageEventCard(frame:.zero)
+        let showLocalBadge = selectedEnvironmentId != "local" && cachedHasSshRows
+        var rowPayload = rows[row]
+        if Self.isSshEventRow(rowPayload) {
+            let cleanHost = UsageFilterSupport.cleanedHostLabel(
+                from: rowPayload,
+                environments: availableEnvironments,
+                canonicalHosts: cachedRemoteHosts
+            )
+            let stripped = SshEnvironmentResolver.cleanHostLabel(cleanHost)
+            let resolvedCleanHost = stripped.isEmpty ? cleanHost : stripped
+            rowPayload["environment_kind"] = "ssh"
+            rowPayload["environment_label"] = resolvedCleanHost
+        }
+        card.configure(rowPayload, highlight: search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), showLocalEnvironmentBadge: showLocalBadge)
+        return card
+    }
+}

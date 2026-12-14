@@ -812,25 +812,29 @@ test('B04-08: quota_value sets scope_ignores_env_filter under non-all env and su
   const svgCollecting = renderInsightCardPosterSvg(collectingReport, 'quota_value', { theme: 'dark' }).svg ?? '';
   assert.ok(svgCollecting.includes('All Environments (Account)'));
 
-  const [macPage, macDetail, winPage, winDetail] = await Promise.all([
+  const [macPage, macPageActions, macDetail, macDetailOps2, winPage, winDetail] = await Promise.all([
     readFile(new URL('../native/InsightsPage.swift', import.meta.url), 'utf8'),
+    readFile(new URL('../native/Pages/InsightsPageActions.swift', import.meta.url), 'utf8'),
     readFile(new URL('../native/InsightDetailSheet.swift', import.meta.url), 'utf8'),
+    readFile(new URL('../native/Sheets/InsightDetail/InsightDetailControllerOps2.swift', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/pages/InsightsPage.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/sheets/InsightDetailModal.tsx', import.meta.url), 'utf8'),
   ]);
-  for (const src of [macPage, macDetail, winPage, winDetail]) {
+  for (const src of [macPage + '\n' + macPageActions, macDetail + '\n' + macDetailOps2, winPage, winDetail]) {
     assert.ok(src.includes('scope_ignores_env_filter'));
     assert.ok(src.includes('insights.quota_value.scope_all_env_badge'));
   }
 });
 
 test('B04-09: Annual Report UI on macOS & Windows omits API-cost toggles and share captions while grouping share actions', async () => {
-  const [macSheet, winModal] = await Promise.all([
+  const [macSheet, macSheetActions1, macSheetActions2, winModal] = await Promise.all([
     readFile(new URL('../native/AnnualReportSheet.swift', import.meta.url), 'utf8'),
+    readFile(new URL('../native/Sheets/AnnualReportActions1.swift', import.meta.url), 'utf8'),
+    readFile(new URL('../native/Sheets/AnnualReportActions2.swift', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/sheets/AnnualReportModal.tsx', import.meta.url), 'utf8'),
   ]);
 
-  for (const src of [macSheet, winModal]) {
+  for (const src of [macSheet + '\n' + macSheetActions1 + '\n' + macSheetActions2, winModal]) {
     assert.ok(src.includes('annual_report.ui.share_section_current'));
     assert.ok(src.includes('annual_report.ui.share_section_full'));
     assert.ok(!src.includes('annual-hide-cost-switch'));
@@ -980,16 +984,31 @@ test('A4-01: 导出快照强绑定合约与双端客户端防无快照回退守�
   assert.equal(expiredReply.errorCode, 'snapshot_expired');
 
   // 源码守卫：macOS InsightDetailSheet、AnnualReportSheet 与 Windows AnnualReportModal 均强制带 snapshotId，绝不省略回退重查
-  const detailSwift = await readFile(join(rootDir, 'native/InsightDetailSheet.swift'), 'utf8');
+  const detailSwift = (
+    await Promise.all([
+      readFile(join(rootDir, 'native/InsightDetailSheet.swift'), 'utf8'),
+      readFile(join(rootDir, 'native/Sheets/InsightDetail/InsightDetailControllerOps1.swift'), 'utf8'),
+      readFile(join(rootDir, 'native/Sheets/InsightDetail/InsightDetailControllerOps3.swift'), 'utf8'),
+    ])
+  ).join('\n');
   assert.match(detailSwift, /guard let boundSnapshotId = snapshotId, !boundSnapshotId\.isEmpty else/);
   assert.match(detailSwift, /"snapshotId": boundSnapshotId/);
   assert.match(detailSwift, /func syncFromCommittedReport\(/);
 
-  const pageSwift = await readFile(join(rootDir, 'native/InsightsPage.swift'), 'utf8');
+  const pageSwift =
+    (await readFile(join(rootDir, 'native/InsightsPage.swift'), 'utf8')) +
+    '\n' +
+    (await readFile(join(rootDir, 'native/Pages/InsightsPageActions.swift'), 'utf8'));
   assert.match(pageSwift, /sheet\.syncFromCommittedReport\(/);
   assert.match(pageSwift, /sheet\.notifySnapshotRefreshFailed\(/);
 
-  const annualSwift = await readFile(join(rootDir, 'native/AnnualReportSheet.swift'), 'utf8');
+  const annualSwift = (
+    await Promise.all([
+      readFile(join(rootDir, 'native/AnnualReportSheet.swift'), 'utf8'),
+      readFile(join(rootDir, 'native/Sheets/AnnualReportActions1.swift'), 'utf8'),
+      readFile(join(rootDir, 'native/Sheets/AnnualReportActions2.swift'), 'utf8'),
+    ])
+  ).join('\n');
   assert.match(annualSwift, /guard let activeSnapId = reportSnapshotId, !activeSnapId\.isEmpty else/);
 
   const annualTsx = await readFile(join(rootDir, 'windows/app/src/sheets/AnnualReportModal.tsx'), 'utf8');
@@ -1071,7 +1090,10 @@ test('B07-02: 未登记离线无点 user@host SSH 历史明细在遮挡 JSON/CSV
   assert.equal(csvLines.length, 2, 'CSV 必须包含表头与 1 条数据行');
   assert.ok(csvLines[1].includes(',1000,400,100,250,1750,'), `CSV Token 计数应保持精确: ${csvLines[1]}`);
 
-  const swiftUsageLogSrc = await readFile(join(rootDir, 'native/UsageLog.swift'), 'utf8');
+  const swiftUsageLogSrc =
+    (await readFile(join(rootDir, 'native/UsageLog.swift'), 'utf8')) +
+    '\n' +
+    (await readFile(join(rootDir, 'native/Usage/UsageCsvExporter.swift'), 'utf8'));
   assert.match(swiftUsageLogSrc, /@\[A-Za-z0-9\]\[A-Za-z0-9\._-\]\*/, 'macOS UsageLog.swift 自由文本正则须同步覆盖无点 user@host');
 });
 

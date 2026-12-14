@@ -75,7 +75,7 @@ enum DetachedPollStepEvaluation: Equatable {
 }
 
 #if NATIVE_UI_TEST
-private var isAntigravityRunningTestingOverride: (() -> Bool)? = nil
+var isAntigravityRunningTestingOverride: (() -> Bool)? = nil
 struct SafeRelaunchTestingHooks {
     var confirm: ((NSAlert, @escaping (Bool) -> Void) -> Void)? = nil
     var isRunning: (() -> Bool)? = nil
@@ -86,7 +86,7 @@ struct SafeRelaunchTestingHooks {
     var pollIntervalMilliseconds: Int? = nil
     var relaunchRetryDelayMilliseconds: Int? = nil
 }
-private var safeRelaunchTestingHooksById: [ObjectIdentifier: SafeRelaunchTestingHooks] = [:]
+var safeRelaunchTestingHooksById: [ObjectIdentifier: SafeRelaunchTestingHooks] = [:]
 #endif
 
 extension Assistant {

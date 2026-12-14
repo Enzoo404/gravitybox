@@ -488,7 +488,13 @@ describe('IPC 幂等性、取消传播、快照错误码与上下文边界回归
 
     const swiftBackendSrc = await readFile(join(repoRoot, 'native/Backend.swift'), 'utf8');
     assert.match(swiftBackendSrc, /let errorCode: String\?/);
-    const swiftAnnualSrc = await readFile(join(repoRoot, 'native/AnnualReportSheet.swift'), 'utf8');
+    const swiftAnnualSrc = (
+      await Promise.all([
+        readFile(join(repoRoot, 'native/AnnualReportSheet.swift'), 'utf8'),
+        readFile(join(repoRoot, 'native/Sheets/AnnualReportActions1.swift'), 'utf8'),
+        readFile(join(repoRoot, 'native/Sheets/AnnualReportActions2.swift'), 'utf8'),
+      ])
+    ).join('\n');
     assert.match(swiftAnnualSrc, /errorCode == "snapshot_expired"/);
     const winAnnualSrc = await readFile(join(repoRoot, 'windows/app/src/sheets/AnnualReportModal.tsx'), 'utf8');
     assert.match(winAnnualSrc, /errorCode === 'snapshot_expired'/);

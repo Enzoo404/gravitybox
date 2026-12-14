@@ -2274,7 +2274,11 @@ test('E11: computeEventCacheMetrics scales cache_read_saved_usd and cache_write_
 
 test('E12: macOS InsightDetailSheet model_mix evolution slices suffix(16), respects has_other_trend_series, and avoids <100% inflation', () => {
   const root = fileURLToPath(new URL('../', import.meta.url));
-  const swiftSrc = readFileSync(join(root, 'native/InsightDetailSheet.swift'), 'utf8');
+  const swiftSrc = [
+    readFileSync(join(root, 'native/InsightDetailSheet.swift'), 'utf8'),
+    readFileSync(join(root, 'native/Sheets/InsightDetail/InsightDetailControllerOps2.swift'), 'utf8'),
+    readFileSync(join(root, 'native/Sheets/InsightDetail/InsightDetailChartDraw1.swift'), 'utf8'),
+  ].join('\n');
   assert.match(swiftSrc, /\.suffix\(16\)/);
   assert.match(swiftSrc, /has_other_trend_series/);
   assert.match(swiftSrc, /max\(100\.0,\s*tot\)/);

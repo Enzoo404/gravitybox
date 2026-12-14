@@ -463,7 +463,13 @@ test('P1-10/11/12: 轮询单飞世代、三端 config.json.lock 跨进程锁与 
   assert.match(swiftCfg, /config\.json\.lock/);
   assert.match(rustCfg, /config\.json\.lock/);
 
-  const macUpd = await readFile(join(repoRoot, 'native/AppUpdateManager.swift'), 'utf8');
+  const macUpd = (
+    await Promise.all([
+      readFile(join(repoRoot, 'native/AppUpdateManager.swift'), 'utf8'),
+      readFile(join(repoRoot, 'native/Updater/AppUpdateManagerOps1.swift'), 'utf8'),
+      readFile(join(repoRoot, 'native/Updater/AppUpdateManagerOps2.swift'), 'utf8'),
+    ])
+  ).join('\n');
   assert.match(macUpd, /isAllowedInitialReleaseAssetURL/);
   assert.match(macUpd, /isAllowedUpdateDownloadURL/);
   assert.match(macUpd, /isAllowedApiURL/);

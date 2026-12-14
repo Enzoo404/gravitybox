@@ -528,8 +528,15 @@ struct Batch5UpdateRunner {
     assert.match(stdout, /OK_B05_03_SWIFT/);
   }
 
-  const mgrSrc = await readFile(join(repoRoot, 'native/AppUpdateManager.swift'), 'utf8');
-  assert.match(mgrSrc, /private func executeInstall\(release: AppReleaseInfo, dmgFile: URL, expectedHash: String\?\)/);
+  const mgrSrc = (
+    await Promise.all([
+      readFile(join(repoRoot, 'native/AppUpdateManager.swift'), 'utf8'),
+      readFile(join(repoRoot, 'native/Updater/AppUpdateManagerOps1.swift'), 'utf8'),
+      readFile(join(repoRoot, 'native/Updater/AppUpdateManagerOps2.swift'), 'utf8'),
+      readFile(join(repoRoot, 'native/Updater/AppUpdateManagerOps3.swift'), 'utf8'),
+    ])
+  ).join('\n');
+  assert.match(mgrSrc, /(?:private )?func executeInstall\(release: AppReleaseInfo, dmgFile: URL, expectedHash: String\?\)/);
   assert.match(mgrSrc, /let stagedDMG = try Self\.stageAndVerifyDMGForMount\(/);
 });
 

@@ -300,13 +300,22 @@ test('v1.3.2 审计 P1/P2 静态契约回归: HUD dispose 守卫、双端英文�
   const macAssistant = await readFile(join(repoRoot, 'native/Assistant.swift'), 'utf8');
   assert.equal(macAssistant.includes('hudToggle.isEnabled = reachable && statusValue.mode != "unsupported"'), false);
 
-  const macPrefs = await readFile(join(repoRoot, 'native/Preferences.swift'), 'utf8');
+  const macPrefs =
+    (await readFile(join(repoRoot, 'native/Preferences.swift'), 'utf8')) +
+    '\n' +
+    (await readFile(join(repoRoot, 'native/Pages/PreferencesActions.swift'), 'utf8'));
   assert.match(macPrefs, /let hideDictionarySyncRow = \(!translationEffective && !isNativeUpstream\) \|\| isEnglishUI/);
 
   const pkgJson = JSON.parse(await readFile(join(repoRoot, 'package.json'), 'utf8'));
   const [maj = 0, min = 0, pat = 0] = String(pkgJson.version || '').split('.').map(Number);
   const expectedMacBuild = String(maj * 10000 + min * 100 + pat);
-  const macUpdate = await readFile(join(repoRoot, 'native/AppUpdateManager.swift'), 'utf8');
+  const macUpdate = (
+    await Promise.all([
+      readFile(join(repoRoot, 'native/AppUpdateManager.swift'), 'utf8'),
+      readFile(join(repoRoot, 'native/Updater/AppUpdateManagerOps1.swift'), 'utf8'),
+      readFile(join(repoRoot, 'native/Updater/AppUpdateManagerOps2.swift'), 'utf8'),
+    ])
+  ).join('\n');
   assert.match(macUpdate, new RegExp(`return buildStr\\.isEmpty \\? "${expectedMacBuild}" : buildStr`));
   assert.match(macUpdate, /func stripBalancedHtmlBlocks/);
 

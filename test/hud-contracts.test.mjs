@@ -2267,7 +2267,10 @@ describeContractGroup("HUD 契约 · popover-geometry & privacy-mask & composer-
       bridge.dispose();
     }
 
-    const swiftSshSrc = await readFile(path.join(rootDir, 'native/SshEnvironment.swift'), 'utf8');
+    const swiftSshSrc =
+      (await readFile(path.join(rootDir, 'native/SshEnvironment.swift'), 'utf8')) +
+      '\n' +
+      (await readFile(path.join(rootDir, 'native/Ssh/SshEnvironmentResolverOps.swift'), 'utf8'));
     assert.match(swiftSshSrc, /static func displayHostLabel\(/);
     const swiftUsageCardSrc = await readFile(path.join(rootDir, 'native/UsageEventCard.swift'), 'utf8');
     assert.match(swiftUsageCardSrc, /SshEnvironmentResolver\.displayHostLabel\(/);
