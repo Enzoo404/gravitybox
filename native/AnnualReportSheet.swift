@@ -421,6 +421,36 @@ private final class StoryProgressSegmentButton: NSButton {
     }
 }
 
+/// 高可读性自适应磨砂底衬：抑制高透玻璃 Popover 浮在深色/浅色高饱和海报上时的背景透色干扰。
+private final class StylePopoverBackdropView: NSView {
+    override var isOpaque: Bool { false }
+    override var allowsVibrancy: Bool { false }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let alpha: CGFloat = reduceTransparency ? 1.0 : 0.90
+        let fill: NSColor = isDark
+            ? NSColor(srgbRed: 0.135, green: 0.142, blue: 0.175, alpha: alpha)
+            : NSColor(srgbRed: 0.972, green: 0.976, blue: 0.988, alpha: alpha)
+        let cornerRadius: CGFloat
+        if let parentRadius = superview?.layer?.cornerRadius, parentRadius > 0 {
+            cornerRadius = parentRadius
+        } else {
+            let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+            cornerRadius = major >= 26 ? 20 : 12
+        }
+        let path = NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius)
+        fill.setFill()
+        path.fill()
+    }
+}
+
 private final class DynamicScopePillView: NSView {
     override var isOpaque: Bool { false }
     override func draw(_ dirtyRect: NSRect) {
@@ -696,11 +726,10 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     private let toastView = FloatingGalleryToastView()
     private var toastHideWorkItem: DispatchWorkItem?
 
-    // Edit Popover controls (Theme + Language + Hide Cost + Optional Nickname)
+    // Edit Popover controls (Theme + Language + Optional Nickname)
     private var stylePopover: NSPopover?
     private let themeSegment: DesignSegmentedControl
     private let languageSegment: DesignSegmentedControl
-    private let hideCostSwitch = NSSwitch()
     private let nicknameField = NSTextField()
     private var nicknameApplyButton: NSButton!
     private let nicknameWarningLabel = text("", size: 10.5, weight: .medium, color: Design.warningText, wrap: true)
@@ -800,12 +829,6 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         languageSegment.target = self
         languageSegment.action = #selector(languageChanged)
         languageSegment.identifier = NSUserInterfaceItemIdentifier("annual-poster-language-segment")
-
-        hideCostSwitch.controlSize = .small
-        hideCostSwitch.state = .off
-        hideCostSwitch.target = self
-        hideCostSwitch.action = #selector(hideCostChanged)
-        hideCostSwitch.identifier = NSUserInterfaceItemIdentifier("annual-hide-cost-switch")
 
         nicknameField.placeholderString = L10n.t("insights.ui.export.nickname_placeholder", fallback: "可选署名（默认匿名）")
         nicknameField.font = .systemFont(ofSize: 12)
@@ -1209,19 +1232,15 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         nicknameWarningLabel.isHidden = true
         nicknameApplyButton.isEnabled = true
 
-        let themeLbl = text(L10n.t("annual_report.ui.poster_theme_label", fallback: "海报主题"), size: 12, weight: .semibold, color: Design.secondary)
+        let themeLbl = text(L10n.t("annual_report.ui.poster_theme_label", fallback: "海报主题"), size: 12, weight: .semibold, color: Design.primary)
         let themeRow = horizontal([themeLbl, flexibleSpace(), themeSegment], spacing: 10)
         themeRow.alignment = .centerY
 
-        let langLbl = text(L10n.t("annual_report.ui.poster_language_label", fallback: "海报语言"), size: 12, weight: .semibold, color: Design.secondary)
+        let langLbl = text(L10n.t("annual_report.ui.poster_language_label", fallback: "海报语言"), size: 12, weight: .semibold, color: Design.primary)
         let langRow = horizontal([langLbl, flexibleSpace(), languageSegment], spacing: 10)
         langRow.alignment = .centerY
 
-        let hideCostLbl = text(L10n.t("annual_report.ui.hide_equivalent_cost", fallback: "隐藏等效金额"), size: 12, weight: .semibold, color: Design.secondary)
-        let hideCostRow = horizontal([hideCostLbl, flexibleSpace(), hideCostSwitch], spacing: 10)
-        hideCostRow.alignment = .centerY
-
-        let nickLbl = text(L10n.t("annual_report.ui.nickname_label", fallback: "可选署名"), size: 12, weight: .semibold, color: Design.secondary)
+        let nickLbl = text(L10n.t("annual_report.ui.nickname_label", fallback: "可选署名"), size: 12, weight: .semibold, color: Design.primary)
         let nickRow = horizontal([nicknameField, nicknameApplyButton], spacing: 6)
         nickRow.alignment = .centerY
         let privacyHint = text(
@@ -1231,12 +1250,12 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             wrap: true
         )
 
-        let stack = vertical([themeRow, langRow, hideCostRow, nickLbl, nickRow, nicknameWarningLabel, privacyHint], spacing: 9)
+        let stack = vertical([themeRow, langRow, nickLbl, nickRow, nicknameWarningLabel, privacyHint], spacing: 9)
         stack.detachesHiddenViews = true
         for child in stack.arrangedSubviews { fillWidth(child, in: stack) }
 
         let vc = NSViewController()
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: 304, height: 224))
+        let content = StylePopoverBackdropView(frame: NSRect(x: 0, y: 0, width: 304, height: 194))
         content.addSubview(stack)
         pin(stack, to: content, inset: 13)
         content.widthAnchor.constraint(equalToConstant: 304).isActive = true
@@ -1340,12 +1359,6 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         fetchAnnualReport(preserveSlideIndex: true)
     }
 
-    @objc private func hideCostChanged() {
-        guard hasData else { return }
-        previewPageSvgs = []
-        fetchPreviewSvgs()
-    }
-
     func controlTextDidChange(_ obj: Notification) {
         var current = nicknameField.stringValue
         if current.count > Self.maxNicknameLength {
@@ -1436,10 +1449,6 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
 
     private func activePosterLocale() -> String {
         languageSegment.selectedSegment == 1 ? "en" : "zh-Hans"
-    }
-
-    private func isHideEquivalentCostEnabled() -> Bool {
-        hideCostSwitch.state == .on
     }
 
     private func fetchAnnualReport(preserveSlideIndex: Bool = false) {
@@ -1559,7 +1568,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             "theme": activePosterTheme(),
             "locale": activePosterLocale(),
             "hideProgressDots": true,
-            "hideEquivalentCost": isHideEquivalentCostEnabled(),
+            "hideEquivalentCost": true,
             "aspect": "3:4",
             "nickname": nickname
         ]
@@ -1697,155 +1706,37 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         posterStage.captureSnapshot(completion: completion)
     }
 
-    private func buildZeroPiiShareCaption() -> String {
-        let isEn = activePosterLocale() == "en"
-        let isAllTime = (report?["is_all_time"] as? Bool) ?? (selectedYearToken == "all_time")
-        let isRolling365 = (report?["is_rolling_365"] as? Bool) ?? (selectedYearToken == "rolling_365")
-        let yearNum = (report?["year"] as? NSNumber)?.intValue
-        let period = (report?["period_label"] as? String) ?? selectedYearToken
-        let coverageDict = report?["coverage"] as? [String: Any]
-        let activeDays = (coverageDict?["active_days"] as? NSNumber)?.intValue ?? 0
-        let totals = report?["totals"] as? [String: Any]
-        let totalTokens = (totals?["total_tokens"] as? NSNumber)?.doubleValue ?? 0
-        let hitPct = (totals?["overall_cache_hit_pct"] as? NSNumber)?.doubleValue ?? 0
-        let savedUsd = (totals?["total_cache_saved_usd"] as? NSNumber)?.doubleValue ?? 0
-        let pricingCoverage = (totals?["pricing_coverage"] as? String) ?? ""
-        let pricedTokenPct = (totals?["priced_token_pct"] as? NSNumber)?.doubleValue ?? 0
-        let modelBond = report?["model_bond"] as? [String: Any]
-        let topModel = ((modelBond?["top_model_display_name"] as? String) ?? (modelBond?["top_model"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let profile = report?["profile"] as? [String: Any]
-        let archId = (profile?["archetype_id"] as? String) ?? ""
-        let rawArchetype = (profile?["archetype_title"] as? String) ?? ""
-        let archetype = (archId != "calibrating" && archId != "uncalibrated") ? rawArchetype.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-
-        let tokenStr: String
-        if totalTokens >= 1_000_000_000 {
-            tokenStr = String(format: "%.2fB", totalTokens / 1_000_000_000)
-        } else if totalTokens >= 1_000_000 {
-            tokenStr = String(format: "%.2fM", totalTokens / 1_000_000)
-        } else if totalTokens >= 1_000 {
-            tokenStr = String(format: "%.1fK", totalTokens / 1_000)
-        } else {
-            tokenStr = "\(Int(totalTokens.rounded()))"
-        }
-        let savedStr: String
-        if savedUsd >= 100 {
-            savedStr = "$\(Int(savedUsd.rounded()).formatted(.number.grouping(.automatic)))"
-        } else {
-            savedStr = String(format: "$%.2f", savedUsd)
-        }
-        let isPartialPricing = pricingCoverage == "partial"
-        let hasSaved = !isHideEquivalentCostEnabled()
-            && pricingCoverage != "unpriced"
-            && pricingCoverage != "empty"
-            && savedUsd > 0
-            && (!isPartialPricing || pricedTokenPct > 0)
-        let pctStr = abs(pricedTokenPct - pricedTokenPct.rounded()) < 0.05
-            ? String(format: "%.0f%%", pricedTokenPct)
-            : String(format: "%.1f%%", pricedTokenPct)
-        let hitStr = abs(hitPct - hitPct.rounded()) < 0.05
-            ? String(format: "%.0f%%", hitPct)
-            : String(format: "%.1f%%", hitPct)
-
-        if isEn {
-            let lead: String
-            if isAllTime {
-                lead = "\(activeDays) active days with Antigravity (All Time)"
-            } else if isRolling365 {
-                lead = "\(activeDays) active days with Antigravity over the last 365 days"
-            } else if let y = yearNum {
-                lead = "\(activeDays) active days with Antigravity in \(y)"
-            } else {
-                lead = "\(activeDays) active days with Antigravity (\(period))"
-            }
-            var parts: [String] = ["\(tokenStr) tokens in motion"]
-            if hasSaved {
-                if isPartialPricing {
-                    parts.append("\(savedStr) saved on priced subset (\(pctStr) priced) via prompt caching")
-                } else {
-                    parts.append("\(savedStr) saved via prompt caching")
-                }
-            } else {
-                parts.append("\(hitStr) prompt cache hit rate")
-            }
-            if !topModel.isEmpty { parts.append("led by \(topModel)") }
-            let personaPart: String
-            if archetype.isEmpty {
-                personaPart = ""
-            } else if isAllTime {
-                personaPart = " My persona: \(archetype)."
-            } else if let y = yearNum {
-                personaPart = " My \(y) persona: \(archetype)."
-            } else {
-                personaPart = " My persona: \(archetype)."
-            }
-            return "\(lead) — \(parts.joined(separator: ", ")).\(personaPart) #GravityBox"
-        }
-
-        let leadZh: String
-        if isAllTime {
-            leadZh = "全历史和 Antigravity 并肩编码 \(activeDays) 天"
-        } else if isRolling365 {
-            leadZh = "近 365 天和 Antigravity 并肩编码 \(activeDays) 天"
-        } else if let y = yearNum {
-            leadZh = "\(y)年和 Antigravity 并肩编码 \(activeDays) 天"
-        } else {
-            leadZh = "\(period)和 Antigravity 并肩编码 \(activeDays) 天"
-        }
-        var partsZh: [String] = ["\(tokenStr) 算力流转"]
-        if hasSaved {
-            if isPartialPricing {
-                partsZh.append("已计价部分（覆盖 \(pctStr)）缓存省下 \(savedStr)")
-            } else {
-                partsZh.append("上下文缓存省下 \(savedStr)")
-            }
-        } else {
-            partsZh.append("缓存综合命中率 \(hitStr)")
-        }
-        if !topModel.isEmpty { partsZh.append("主力引擎 \(topModel)") }
-        let personaZh: String
-        if archetype.isEmpty {
-            personaZh = ""
-        } else if isAllTime {
-            personaZh = "——我的工程师画像是「\(archetype)」"
-        } else {
-            personaZh = "——我的年度画像是「\(archetype)」"
-        }
-        return "\(leadZh)，\(partsZh.joined(separator: "，"))\(personaZh)。#GravityBox"
-    }
-
-    @objc private func copyShareCaption() {
-        guard hasData else { return }
-        let caption = buildZeroPiiShareCaption()
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(caption, forType: .string)
-        showToast(L10n.t("annual_report.ui.copied_share_caption", fallback: "已复制零隐私分享文案到剪贴板"))
-    }
-
     @objc private func showShareMenu() {
         guard hasData, !exporting else { return }
         let menu = NSMenu()
-        let entries: [(String, Selector, String, Bool, String)] = [
-            (L10n.t("annual_report.ui.share_current_system", fallback: "系统分享当前页…"), #selector(shareCurrentPosterViaSystem), "square.and.arrow.up", false, ""),
-            (L10n.t("annual_report.ui.copy_image", fallback: "复制图片"), #selector(copyCurrentPosterImage), "doc.on.doc", false, "c"),
-            (L10n.t("annual_report.ui.export_current_png", fallback: "保存当前页 PNG…"), #selector(exportCurrentSlidePng), "photo", true, ""),
-            (L10n.t("annual_report.ui.export_all_pngs", fallback: "批量保存全部 6 张 PNG…"), #selector(exportAllSlidesPngBatch), "square.grid.2x2", false, ""),
-            (L10n.t("annual_report.ui.export_long", fallback: "整年拼接长图 PNG…"), #selector(exportLongPng), "photo.stack", false, ""),
-            (L10n.t("annual_report.ui.export_pdf", fallback: "完整报告 PDF（6 页）…"), #selector(exportPdf), "doc.richtext", false, ""),
-            (L10n.t("annual_report.ui.copy_share_caption", fallback: "复制分享文案"), #selector(copyShareCaption), "text.quote", true, "")
-        ]
-        for entry in entries {
-            if entry.3 { menu.addItem(.separator()) }
-            let item = NSMenuItem(title: entry.0, action: entry.1, keyEquivalent: entry.4)
-            if !entry.4.isEmpty { item.keyEquivalentModifierMask = .command }
+        func addSectionHeader(_ title: String) {
+            if #available(macOS 14.0, *) {
+                menu.addItem(.sectionHeader(title: title))
+            } else {
+                let header = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                header.isEnabled = false
+                menu.addItem(header)
+            }
+        }
+        func addAction(_ title: String, _ action: Selector, _ symbol: String, key: String = "") {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            if !key.isEmpty { item.keyEquivalentModifierMask = .command }
             item.target = self
-            if let img = NSImage(systemSymbolName: entry.2, accessibilityDescription: nil) {
+            if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
                 img.isTemplate = true
                 item.image = img
             }
             menu.addItem(item)
         }
+        addSectionHeader(L10n.t("annual_report.ui.share_section_current", fallback: "当前页"))
+        addAction(L10n.t("annual_report.ui.copy_image", fallback: "复制图片"), #selector(copyCurrentPosterImage), "doc.on.doc", key: "c")
+        addAction(L10n.t("annual_report.ui.export_current_png", fallback: "保存图片…"), #selector(exportCurrentSlidePng), "photo")
+        addAction(L10n.t("annual_report.ui.share_current_system", fallback: "系统分享…"), #selector(shareCurrentPosterViaSystem), "square.and.arrow.up")
+        menu.addItem(.separator())
+        addSectionHeader(L10n.t("annual_report.ui.share_section_full", fallback: "整份回顾"))
+        addAction(L10n.t("annual_report.ui.export_all_pngs", fallback: "保存全部 6 张…"), #selector(exportAllSlidesPngBatch), "square.grid.2x2")
+        addAction(L10n.t("annual_report.ui.export_long", fallback: "保存年度长图…"), #selector(exportLongPng), "photo.stack")
+        addAction(L10n.t("annual_report.ui.export_pdf", fallback: "导出 PDF…"), #selector(exportPdf), "doc.richtext")
         Design.popUpMenu(menu, below: shareButton, spacing: 4)
     }
 
@@ -1927,7 +1818,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                     "environmentId": self.environmentId,
                     "theme": self.activePosterTheme(),
                     "locale": self.activePosterLocale(),
-                    "hideEquivalentCost": self.isHideEquivalentCostEnabled(),
+                    "hideEquivalentCost": true,
                     "aspect": "3:4",
                     "nickname": validNickname,
                     "snapshotId": activeSnapId
@@ -2031,7 +1922,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
             "environmentId": environmentId,
             "theme": activePosterTheme(),
             "locale": activePosterLocale(),
-            "hideEquivalentCost": isHideEquivalentCostEnabled(),
+            "hideEquivalentCost": true,
             "aspect": "3:4",
             "nickname": validNickname,
             "snapshotId": activeSnapId

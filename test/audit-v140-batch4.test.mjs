@@ -795,19 +795,18 @@ test('B04-08: quota_value sets scope_ignores_env_filter under non-all env and su
   }
 });
 
-test('B04-09: Annual Report share captions on macOS & Windows qualify partial pricing savings with priced_token_pct or fall back to cache hit rate', async () => {
+test('B04-09: Annual Report UI on macOS & Windows omits API-cost toggles and share captions while grouping share actions', async () => {
   const [macSheet, winModal] = await Promise.all([
     readFile(new URL('../native/AnnualReportSheet.swift', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/sheets/AnnualReportModal.tsx', import.meta.url), 'utf8'),
   ]);
 
-  assert.ok(macSheet.includes('priced_token_pct'));
-  assert.ok(macSheet.includes('pricingCoverage == "partial"'));
-  assert.ok(macSheet.includes('saved on priced subset'));
-  assert.ok(macSheet.includes('已计价部分（覆盖'));
-
-  assert.ok(winModal.includes('priced_token_pct'));
-  assert.ok(winModal.includes("pricingCoverage === 'partial'"));
-  assert.ok(winModal.includes('saved on priced subset'));
-  assert.ok(winModal.includes('已计价部分（覆盖'));
+  for (const src of [macSheet, winModal]) {
+    assert.ok(src.includes('annual_report.ui.share_section_current'));
+    assert.ok(src.includes('annual_report.ui.share_section_full'));
+    assert.ok(!src.includes('annual-hide-cost-switch'));
+    assert.ok(!src.includes('saved on priced subset'));
+    assert.ok(!src.includes('已计价部分（覆盖'));
+    assert.ok(!src.includes('copy_share_caption'));
+  }
 });

@@ -188,3 +188,27 @@ test('Every standalone Orbit export pairs Antigravity header with GravityBox cre
   const allTimeCover = render(samples['all-time-en'], 'cover');
   assert.match(allTimeCover, /\d{4}\.\d\d\.\d\d — \d{4}\.\d\d\.\d\d/);
 });
+
+test('Orbit passport reasons express long-thread, late-night and remote habits as percentages with clean fallbacks', () => {
+  const annual = structuredClone(samples['rich-zh']);
+  const rhythmSlide = annual.slides.find(s => s.id === 'rhythm_and_depth');
+  rhythmSlide.data.distribution = [
+    { min_turns: 1, max_turns: 5, sessions: 100 },
+    { min_turns: 6, max_turns: 20, sessions: 173 },
+    { min_turns: 21, max_turns: 50, sessions: 500 },
+    { min_turns: 51, max_turns: null, sessions: 224 },
+  ];
+  annual.profile.archetype_id = 'marathon_debugger';
+  assert.match(render(annual, 'dev_profile'), /难题从不浅尝辄止，72\.6% 的对话超过 20 步/);
+
+  rhythmSlide.data.hourly_requests = Array.from({ length: 24 }, (_, h) => (h === 23 ? 385 : h === 14 ? 615 : 0));
+  annual.profile.archetype_id = 'night_builder';
+  assert.match(render(annual, 'dev_profile'), /你把 38\.5% 的对话，留给了寂静深夜/);
+
+  rhythmSlide.data.environment_share = { has_ssh: true, ssh_share_pct: 42.5 };
+  annual.profile.archetype_id = 'multi_host_engineer';
+  assert.match(render(annual, 'dev_profile'), /本机与远端并肩，42\.5% 的算力跑在远端/);
+
+  rhythmSlide.data.environment_share = { has_ssh: false, ssh_share_pct: 0 };
+  assert.match(render(annual, 'dev_profile'), /本机与远端并肩，在多台环境持续交付/);
+});

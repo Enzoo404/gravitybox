@@ -391,26 +391,48 @@ export function renderOrbit(
   function profileReason() {
     const depth = annual.slides.find((row) => row.id === 'rhythm_and_depth')?.data ?? {};
     const modelData = annual.slides.find((row) => row.id === 'model_journey')?.data ?? {};
-    const longCount = Array.isArray(depth.distribution)
-      ? depth.distribution.reduce((count, row) => count + (row.min_turns >= 21 ? row.sessions : 0), 0)
+    const profileData = annual.slides.find((row) => row.id === 'dev_profile')?.data ?? {};
+    const distRows = Array.isArray(depth.distribution) ? depth.distribution : null;
+    const longCount = distRows
+      ? distRows.reduce((count, row) => count + (row.min_turns >= 21 ? row.sessions : 0), 0)
       : 0;
+    const distTotal = distRows ? distRows.reduce((sum, row) => sum + (row.sessions > 0 ? row.sessions : 0), 0) : 0;
+    const sessionDenom = distTotal > 0 ? distTotal : totals.total_sessions;
+    const deepThreadPct =
+      distRows && sessionDenom > 0 && longCount > 0
+        ? Math.min(100, Math.round((longCount / sessionDenom) * 1000) / 10)
+        : null;
     const reasoning = modelData.deep_thinking_share_pct;
     const model = leader();
     const fallback = localize(
       '并肩走过 ' + days + ' 天 · 留下 ' + fmt(totals.total_sessions) + ' 场对话',
       days + ' days together · ' + fmt(totals.total_sessions) + ' conversations',
     );
-    const nightCount = rhythm()
-      .h.filter((_, i) => i >= 23 || i < 5)
-      .reduce((a, b) => a + b, 0);
+    const hourly = rhythm().h;
+    const nightCount = hourly.filter((_, i) => i >= 23 || i < 5).reduce((a, b) => a + b, 0);
+    const hourlyTotal = hourly.reduce((a, b) => a + (b > 0 ? b : 0), 0);
+    const nightDenom = hourlyTotal > 0 ? hourlyTotal : totals.total_requests;
+    const nightSharePct =
+      nightDenom > 0 && nightCount > 0
+        ? Math.min(100, Math.round((nightCount / nightDenom) * 1000) / 10)
+        : null;
+    const envShare = (depth.environment_share ?? profileData.environment_share) as
+      | { has_ssh?: boolean; ssh_share_pct?: number }
+      | undefined;
+    const rawSshShare = envShare?.ssh_share_pct;
+    const sshSharePct =
+      typeof rawSshShare === 'number' && Number.isFinite(rawSshShare) && rawSshShare > 0
+        ? Math.min(100, Math.round(rawSshShare * 10) / 10)
+        : null;
     const avgDaily = Math.round(totals.total_requests / Math.max(1, days));
     const reasons: Record<string, string> = {
-      marathon_debugger: !Array.isArray(depth.distribution)
-        ? fallback
-        : localize(
-            '难题从不浅尝辄止，' + fmt(longCount) + ' 场对话超过 20 步',
-            'Never stopping halfway · ' + fmt(longCount) + ' sessions past 20 turns',
-          ),
+      marathon_debugger:
+        deepThreadPct === null
+          ? fallback
+          : localize(
+              '难题从不浅尝辄止，' + formatPct(deepThreadPct) + '% 的对话超过 20 步',
+              'Never stopping halfway · ' + formatPct(deepThreadPct) + '% of sessions past 20 turns',
+            ),
       deep_reasoner: !Number.isFinite(reasoning)
         ? fallback
         : localize(
@@ -435,14 +457,23 @@ export function renderOrbit(
         '节奏飞快，每个编码日推进 ' + avgDaily + ' 次对话',
         'Fast-paced craft · ' + avgDaily + ' exchanges every active day',
       ),
-      night_builder: localize(
-        '夜深人静时，留下 ' + fmt(nightCount) + ' 次深夜对话',
-        fmt(nightCount) + ' late-night exchanges while the world slept',
-      ),
-      multi_host_engineer: localize(
-        '本机与远端并肩，在多台环境持续交付',
-        'Shipping seamlessly across local and remote worlds',
-      ),
+      night_builder:
+        nightSharePct === null
+          ? fallback
+          : localize(
+              '你把 ' + formatPct(nightSharePct) + '% 的对话，留给了寂静深夜',
+              formatPct(nightSharePct) + '% of your exchanges happened late at night',
+            ),
+      multi_host_engineer:
+        sshSharePct === null
+          ? localize(
+              '本机与远端并肩，在多台环境持续交付',
+              'Shipping seamlessly across local and remote worlds',
+            )
+          : localize(
+              '本机与远端并肩，' + formatPct(sshSharePct) + '% 的算力跑在远端',
+              formatPct(sshSharePct) + '% of your tokens ran remotely across environments',
+            ),
       steady_craftsman: !annual.longest_streak_range
         ? fallback
         : localize(
