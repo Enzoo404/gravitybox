@@ -1362,7 +1362,10 @@ test('v1.2.2 Windows 细节修复回归: EXDEV rmSync 重试参数、detachedOnl
   assert.equal((maintModalText.match(/closeOutcome\.reason\s*===\s*'uipi_access_denied'/g) ?? []).length, 2, 'MaintenanceModal 清理与还原均必须处理 uipi_access_denied');
 
   // 3. AddAccountModal 内联错误与状态文案必须经过 maskEmailsInText 脱敏
-  const addModalText = await readFile(new URL('../windows/app/src/sheets/AddAccountModal.tsx', import.meta.url), 'utf8');
+  const addModalText =
+    (await readFile(new URL('../windows/app/src/sheets/AddAccountModal.tsx', import.meta.url), 'utf8')) +
+    '\n' +
+    (await readFile(new URL('../windows/app/src/sheets/add-account/AddAccountOAuthAndExport.tsx', import.meta.url), 'utf8'));
   assert.match(
     addModalText,
     /maskEmailsInText\(\s*errorMsg\s*\|\|\s*statusMsg|maskText\(\s*errorMsg\s*\|\|\s*statusMsg\s*\)/,
@@ -1500,7 +1503,9 @@ test('Windows 批次修复回归 (W-01..W-05前半 & B-10前半): 会话隔离�
     readFile(new URL('../windows/app/src/lib/tauri.ts', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/context/AppContext.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/windows/TrayWindow.tsx', import.meta.url), 'utf8'),
-    readFile(new URL('../windows/app/src/pages/SettingsPage.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../windows/app/src/pages/SettingsPage.tsx', import.meta.url), 'utf8').then(async (a) =>
+      a + '\n' + (await readFile(new URL('../windows/app/src/pages/settings/SettingsEnhancementsAndSync.tsx', import.meta.url), 'utf8')),
+    ),
     readFile(new URL('../tools/gravitybox-win.nsi', import.meta.url), 'utf8'),
     readFile(new URL('../assets/model-catalog.json', import.meta.url), 'utf8'),
     readFile(new URL('../assets/pricing-feed.json', import.meta.url), 'utf8'),
@@ -1748,7 +1753,10 @@ test('windows/app smoke-ui: i18n 漏译检出、跨平台浏览器解析、Mock 
   const pricingModalSrc = await readFile(new URL('../windows/app/src/sheets/PricingSyncModal.tsx', import.meta.url), 'utf8');
   assert.equal(pricingModalSrc.includes("toFixed(4).replace(/\\.?0+$/, '')"), true, 'fmtRate 必须去除小数点与尾零，避免整数费率渲染成 $10.');
 
-  const settingsPageSrc = await readFile(new URL('../windows/app/src/pages/SettingsPage.tsx', import.meta.url), 'utf8');
+  const settingsPageSrc =
+    (await readFile(new URL('../windows/app/src/pages/SettingsPage.tsx', import.meta.url), 'utf8')) +
+    '\n' +
+    (await readFile(new URL('../windows/app/src/pages/settings/SettingsEnhancementsAndSync.tsx', import.meta.url), 'utf8'));
   assert.equal(settingsPageSrc.includes("t('settings.section.general')"), true, 'Windows 设置页第一分组标题必须与 macOS 同步为 settings.section.general');
   assert.equal(settingsPageSrc.includes("t('settings.section.system_storage')"), false, 'Windows 设置页不应再使用旧的 settings.section.system_storage 标题');
   assert.equal(settingsPageSrc.includes("t('settings.section.refresh_sync')"), true, 'Windows 设置页第三分组标题必须与 macOS 同步为 settings.section.refresh_sync');

@@ -2274,7 +2274,10 @@ describeContractGroup("HUD 契约 · popover-geometry & privacy-mask & composer-
     assert.match(swiftSshSrc, /static func displayHostLabel\(/);
     const swiftUsageCardSrc = await readFile(path.join(rootDir, 'native/UsageEventCard.swift'), 'utf8');
     assert.match(swiftUsageCardSrc, /SshEnvironmentResolver\.displayHostLabel\(/);
-    const winUsageLogSrc = await readFile(path.join(rootDir, 'windows/app/src/sheets/UsageLogModal.tsx'), 'utf8');
+    const winUsageLogSrc =
+      (await readFile(path.join(rootDir, 'windows/app/src/sheets/UsageLogModal.tsx'), 'utf8')) +
+      '\n' +
+      (await readFile(path.join(rootDir, 'windows/app/src/sheets/usage-log/UsageLogEventList.tsx'), 'utf8'));
     assert.match(winUsageLogSrc, /displaySshHostLabel\(/);
   });
 

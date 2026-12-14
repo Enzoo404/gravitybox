@@ -1,3 +1,5 @@
+import { hasRedactedProxyPlaceholder, stripProxyCredentials, validateManualProxyInput } from './settings/proxy-helpers';
+import { SettingsEnhancementsAndSync } from './settings/SettingsEnhancementsAndSync';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
@@ -43,91 +45,6 @@ const REFRESH_OPTIONS = [
   { value: 30, key: 'settings.refresh.30m' },
   { value: 60, key: 'settings.refresh.60m' },
 ];
-
-const DISALLOWED_BARE_PROXY_SCHEMES = /^(?:socks5h?|socks4a?|socks|https?|ftp|file):/i;
-
-function decodeProxyUserInfoSafe(raw: string): string {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return raw;
-  }
-}
-
-function hasRedactedProxyPlaceholder(raw: string): boolean {
-  const trimmed = raw.trim();
-  if (!trimmed) return false;
-  const schemeIdx = trimmed.indexOf('://');
-  const rest = schemeIdx >= 0 ? trimmed.slice(schemeIdx + 3) : trimmed;
-  const delimIdx = rest.search(/[/?#]/);
-  const authority = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest;
-  const atIdx = authority.lastIndexOf('@');
-  if (atIdx < 0) return false;
-  const userInfo = authority.slice(0, atIdx);
-  const lower = userInfo.toLowerCase();
-  return (
-    lower.includes('[redacted]') ||
-    lower.includes('%5bredacted%5d') ||
-    decodeProxyUserInfoSafe(userInfo).toLowerCase().includes('[redacted]')
-  );
-}
-
-/**
- * Strip embedded userinfo from a proxy URL so UI draft fields never display or resubmit redacted placeholders.
- */
-function stripProxyCredentials(raw?: string | null): string {
-  if (!raw) return '';
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  const schemeIdx = trimmed.indexOf('://');
-  const schemePrefix = schemeIdx >= 0 ? `${trimmed.slice(0, schemeIdx).toLowerCase()}://` : '';
-  const rest = schemeIdx >= 0 ? trimmed.slice(schemeIdx + 3) : trimmed;
-  const delimIdx = rest.search(/[/?#]/);
-  const authority = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest;
-  const atIdx = authority.lastIndexOf('@');
-  if (atIdx < 0) return `${schemePrefix}${authority}`;
-  return `${schemePrefix}${authority.slice(atIdx + 1)}`;
-}
-
-function validateManualProxyInput(raw: string): boolean {
-  const trimmed = raw.trim();
-  if (!trimmed || /[\s\x00-\x1f\x7f]/.test(trimmed)) return false;
-  let candidate: string;
-  if (trimmed.includes('://')) {
-    const schemeMatch = trimmed.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//);
-    if (!schemeMatch || !schemeMatch[1]) return false;
-    const scheme = schemeMatch[1].toLowerCase();
-    if (scheme !== 'http' && scheme !== 'https') return false;
-    candidate = trimmed;
-  } else {
-    if (DISALLOWED_BARE_PROXY_SCHEMES.test(trimmed)) return false;
-    candidate = `http://${trimmed}`;
-  }
-  if (hasRedactedProxyPlaceholder(candidate)) return false;
-  try {
-    const parsed = new URL(candidate);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-    if (!parsed.hostname) return false;
-    if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) return false;
-    const decodedUser = decodeProxyUserInfoSafe(parsed.username).toLowerCase();
-    const decodedPass = decodeProxyUserInfoSafe(parsed.password).toLowerCase();
-    if (decodedUser.includes('[redacted]') || decodedPass.includes('[redacted]')) return false;
-    const afterScheme = candidate.slice(candidate.indexOf('://') + 3);
-    const authority = afterScheme.split('/')[0] ?? '';
-    const hostPort = authority.includes('@') ? authority.slice(authority.lastIndexOf('@') + 1) : authority;
-    const portMatch = hostPort.startsWith('[')
-      ? hostPort.match(/^\[[^\]]+\]:(\d+)$/)
-      : hostPort.match(/^([^:]+):(\d+)$/);
-    if (!portMatch) return false;
-    const rawHostPart = hostPort.startsWith('[') ? hostPort.slice(0, hostPort.lastIndexOf(':')) : portMatch[1];
-    const rawPortPart = hostPort.startsWith('[') ? portMatch[1] : portMatch[2];
-    if (!rawHostPart || !rawPortPart) return false;
-    const port = Number.parseInt(rawPortPart, 10);
-    return Number.isInteger(port) && port >= 1 && port <= 65535;
-  } catch {
-    return false;
-  }
-}
 
 export function SettingsPage() {
   const {
@@ -757,387 +674,53 @@ export function SettingsPage() {
         </div>
       </div>
 
-      {/* Section 2: Antigravity Enhancements */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', paddingLeft: 2 }}>
-          {t('settings.section.enhance')}
-        </div>
-        <div className="gb-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 13 }}>
-          {/* Interface Localization Toggle */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div className="gb-icon-badge gb-icon-well gb-icon-well--blue">
-              <Languages size={14} />
-            </div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.translation.title')}</div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                {isNativeUpstream
-                  ? t('settings.translation.native_upstream', { locale: status.upstreamLocale || 'zh' })
-                  : isEnglishUI
-                  ? t('settings.translation.english_locale')
-                  : t('settings.translation.subtitle')}
-              </div>
-            </div>
-            <ToggleSwitch
-              checked={translationOn}
-              disabled={!reachable || isNativeUpstream || isEnglishUI || status.mode === 'unsupported'}
-              onChange={(next) => void toggleLocalization(next)}
-              ariaLabel={t('settings.translation.title')}
-            />
-          </div>
-
-          <div className="gb-divider" />
-
-          {/* Session HUD */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div className="gb-icon-badge gb-icon-well gb-icon-well--indigo">
-              <BarChart3 size={14} />
-            </div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.hud.title')}</div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                {t('settings.hud.subtitle')}
-              </div>
-            </div>
-            <ToggleSwitch
-              checked={hudOn}
-              disabled={!reachable}
-              onChange={(next) => void toggleHud(next)}
-              ariaLabel={t('settings.hud.title')}
-            />
-          </div>
-
-          <div className="gb-divider" />
-
-          {/* Proxy Forwarding (No TUN) - v1.2.0 */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-              <div className="gb-icon-badge gb-icon-well gb-icon-well--blue">
-                <Network size={14} />
-              </div>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.proxy.title')}</div>
-                <div
-                  style={{
-                    fontSize: 11,
-                    color:
-                      proxyStatus.tone === 'warning'
-                        ? 'var(--warning)'
-                        : proxyStatus.tone === 'active'
-                        ? 'var(--blue)'
-                        : 'var(--text-secondary)',
-                    marginTop: 2,
-                    lineHeight: 1.45,
-                  }}
-                >
-                  {proxyStatus.text}
-                </div>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                {proxyStatus.showRelaunch && (
-                  <button
-                    type="button"
-                    className="gb-btn gb-btn-primary gb-btn-sm"
-                    disabled={relaunching || proxyBusy}
-                    onClick={() => {
-                      setProxyDirtyRelaunch(false);
-                      void triggerSafeRelaunch();
-                    }}
-                  >
-                    <RotateCw size={11.5} className={relaunching ? 'gb-spin' : undefined} />
-                    <span>{t('settings.proxy.relaunch_btn')}</span>
-                  </button>
-                )}
-                <select
-                  className="gb-select"
-                  style={{ minWidth: 128 }}
-                  aria-label={t('settings.proxy.title')}
-                  disabled={!reachable || proxyBusy}
-                  value={proxyModeDraft}
-                  onChange={(e) => void handleProxyModeChange(e.target.value as ProxyMode)}
-                >
-                  <option value="off">{t('settings.proxy.mode.off')}</option>
-                  <option value="system">{t('settings.proxy.mode.system')}</option>
-                  <option value="manual">{t('settings.proxy.mode.manual')}</option>
-                </select>
-              </div>
-            </div>
-
-            {proxyModeDraft === 'manual' && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 40 }}>
-                <input
-                  type="text"
-                  className="gb-input"
-                  style={{ flex: 1 }}
-                  aria-label={t('settings.proxy.manual_url_a11y')}
-                  placeholder="http://127.0.0.1:7890"
-                  disabled={!reachable || proxyBusy}
-                  value={proxyManualInput}
-                  onChange={(e) => {
-                    setProxyManualDirtySynced(true);
-                    setProxyManualInput(e.target.value);
-                    if (proxyError) setProxyError('');
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') void handleApplyManualProxy();
-                  }}
-                />
-                <button
-                  type="button"
-                  className="gb-btn gb-btn-sm"
-                  disabled={!reachable || proxyBusy || !proxyManualInput.trim()}
-                  onClick={() => void handleApplyManualProxy()}
-                >
-                  {t('settings.proxy.apply_btn')}
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Section 3: Refresh & Sync */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', paddingLeft: 2 }}>
-          {t('settings.section.refresh_sync')}
-        </div>
-        <div className="gb-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 13 }}>
-          {/* Quota Refresh Interval */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div className="gb-icon-badge gb-icon-well gb-icon-well--blue">
-              <RotateCw size={14} />
-            </div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.refresh.title')}</div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                {t('settings.refresh.subtitle')}
-              </div>
-            </div>
-            <select
-              className="gb-select"
-              style={{ minWidth: 128 }}
-              aria-label={t('settings.refresh.title')}
-              value={[0, 5, 10, 15, 30, 60].includes(config.quotaRefreshMinutes) ? config.quotaRefreshMinutes : 0}
-              onChange={(e) => {
-                const parsed = Number(e.target.value);
-                const next = [0, 5, 10, 15, 30, 60].includes(parsed) ? parsed : 0;
-                void updateConfig({ quotaRefreshMinutes: next }).then(() => {
-                  void refreshAll(false);
-                });
-              }}
-            >
-              {REFRESH_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {t(opt.key)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="gb-divider" />
-
-          {/* Auto-Sync Pricing Feed */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div className="gb-icon-badge gb-icon-well gb-icon-well--teal">
-              <DollarSign size={14} />
-            </div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.pricing_sync.title')}</div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                {t('settings.pricing_sync.subtitle')}
-              </div>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <button
-                type="button"
-                className="gb-btn gb-btn-sm"
-                disabled={!reachable || pricingChecking}
-                onClick={() => void handleCheckPricingNow()}
-              >
-                <RotateCw size={12} className={pricingChecking ? 'gb-spin' : undefined} />
-                <span>{t('settings.pricing_sync.check_now')}</span>
-              </button>
-              <ToggleSwitch
-                checked={config.autoPricingSyncEnabled}
-                disabled={!reachable || pricingBusy}
-                onChange={(next) => void handleTogglePricingSync(next)}
-                ariaLabel={t('settings.pricing_sync.title')}
-              />
-            </div>
-          </div>
-
-          {!hideDictionarySyncRow && (
-            <>
-              <div className="gb-divider" />
-
-              {/* Auto-Sync Localization Dictionary */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <div className="gb-icon-badge gb-icon-well gb-icon-well--emerald">
-                  <BookOpen size={14} />
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 13, fontWeight: 600 }}>{t('settings.dictionary_sync.title')}</div>
-                  <div
-                    style={{
-                      fontSize: 11,
-                      color: isNativeUpstream
-                        ? 'var(--text-secondary)'
-                        : dictSyncStatusSummary.tone === 'warning'
-                        ? 'var(--warning)'
-                        : dictSyncStatusSummary.tone === 'active'
-                        ? 'var(--blue)'
-                        : 'var(--text-secondary)',
-                      marginTop: 2,
-                      lineHeight: 1.45,
-                    }}
-                  >
-                    {isNativeUpstream ? t('settings.dictionary_sync.paused_native') : dictSyncStatusSummary.text}
-                  </div>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                  {dictSyncStatus?.active && (
-                    <button
-                      type="button"
-                      className="gb-btn gb-btn-sm"
-                      aria-label={t('settings.dictionary_sync.restore_a11y')}
-                      disabled={!reachable || isNativeUpstream || dictRestoring || dictChecking}
-                      onClick={() => void handleRestoreBuiltinDictionary()}
-                    >
-                      <span>{t('settings.dictionary_sync.restore_builtin')}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="gb-btn gb-btn-sm"
-                    aria-label={t('settings.dictionary_sync.check_a11y')}
-                    disabled={!reachable || isNativeUpstream || dictChecking || dictRestoring}
-                    onClick={() => void handleCheckDictionaryNow()}
-                  >
-                    <RotateCw size={12} className={dictChecking ? 'gb-spin' : undefined} />
-                    <span>{t('settings.dictionary_sync.check_now')}</span>
-                  </button>
-                  <ToggleSwitch
-                    checked={dictAutoSyncOn}
-                    disabled={!reachable || isNativeUpstream || dictSyncBusy}
-                    onChange={(next) => void handleToggleDictionarySync(next)}
-                    ariaLabel={t('settings.dictionary_sync.title')}
-                  />
-                </div>
-              </div>
-            </>
-          )}
-
-          <div className="gb-divider" />
-
-          {/* SSH Remote Environments & Sync - v1.2.0 */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-              <div
-                className={`gb-icon-badge gb-icon-well ${onlineSshCount > 0 ? 'gb-icon-well--emerald' : 'gb-icon-well--slate'}`}
-              >
-                <Server size={14} />
-              </div>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: 13, fontWeight: 600 }}>
-                    {t('settings.ssh.title')}
-                  </span>
-                  <span className={`gb-pill ${onlineSshCount > 0 ? 'gb-pill-success' : 'gb-pill-neutral'}`}>
-                    {onlineSshCount > 0
-                      ? t('ssh.context.all_online_badge', { count: onlineSshCount })
-                      : t('ssh.context.local_scope_badge')}
-                  </span>
-                </div>
-                <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2, lineHeight: 1.45 }}>
-                  {normalizedSshHosts.length > 0
-                    ? t('ssh.context.accounts_local_only_note')
-                    : t('settings.ssh.subtitle')}
-                </div>
-              </div>
-              <button
-                type="button"
-                className="gb-btn gb-btn-sm"
-                disabled={!reachable || remoteSyncing}
-                onClick={() => void refreshRemoteEnvironments()}
-              >
-                <RotateCw size={12} className={remoteSyncing ? 'gb-spin' : undefined} />
-                <span>{t('settings.ssh.sync_now')}</span>
-              </button>
-            </div>
-
-            {normalizedSshHosts.length > 0 && (
-              <div style={{ paddingLeft: 40, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {normalizedSshHosts.map((host) => (
-                  <div
-                    key={host.id || host.hostLabel}
-                    className="gb-subcard"
-                    style={{
-                      padding: '8px 11px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 10,
-                    }}
-                  >
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: 12, fontWeight: 600 }}>{host.hostLabel}</span>
-                        <span className={`gb-pill ${sshStatePillClass(host.state)}`}>
-                          {t(sshStateI18nKey(host.state))}
-                        </span>
-                        {host.windowCount > 0 && (
-                          <span style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
-                            {t('accounts.ssh.remote_window_count', { count: host.windowCount })}
-                          </span>
-                        )}
-                      </div>
-                      <div
-                        className="tabular"
-                        style={{
-                          fontSize: 10.5,
-                          color: 'var(--text-secondary)',
-                          marginTop: 2,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {[
-                          host.email
-                            ? displayAccountIdentity(
-                                host.name,
-                                host.email,
-                                locale,
-                                Boolean(config.privacyMaskAccounts),
-                              ).email
-                            : t('ssh.context.remote_readonly_badge'),
-                          host.lastUsageSyncedAt > 0
-                            ? t('common.updated_at', { time: formatShortDateTime(host.lastUsageSyncedAt) })
-                            : host.quotaLastUpdated > 0
-                            ? t('common.updated_at', { time: formatShortDateTime(host.quotaLastUpdated) })
-                            : '',
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="gb-btn gb-btn-ghost gb-btn-sm"
-                      disabled={!reachable || remoteSyncing}
-                      title={t('common.refresh')}
-                      aria-label={`${t('common.refresh')} ${host.hostLabel}`}
-                      onClick={() => void refreshRemoteEnvironments(host.id)}
-                    >
-                      <RotateCw size={11} className={remoteSyncing ? 'gb-spin' : undefined} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
+      <SettingsEnhancementsAndSync
+        t={t}
+        locale={locale}
+        config={config}
+        status={status}
+        reachable={reachable}
+        relaunching={relaunching}
+        remoteSyncing={remoteSyncing}
+        isNativeUpstream={isNativeUpstream}
+        isEnglishUI={isEnglishUI}
+        translationOn={translationOn}
+        hudOn={hudOn}
+        hideDictionarySyncRow={hideDictionarySyncRow}
+        proxyStatus={proxyStatus}
+        proxyBusy={proxyBusy}
+        proxyModeDraft={proxyModeDraft}
+        proxyManualInput={proxyManualInput}
+        proxyError={proxyError}
+        setProxyDirtyRelaunch={setProxyDirtyRelaunch}
+        setProxyManualDirtySynced={setProxyManualDirtySynced}
+        setProxyManualInput={setProxyManualInput}
+        setProxyError={setProxyError}
+        handleProxyModeChange={handleProxyModeChange}
+        handleApplyManualProxy={handleApplyManualProxy}
+        refreshOptions={REFRESH_OPTIONS}
+        pricingChecking={pricingChecking}
+        pricingBusy={pricingBusy}
+        handleCheckPricingNow={handleCheckPricingNow}
+        handleTogglePricingSync={handleTogglePricingSync}
+        dictSyncStatus={dictSyncStatus}
+        dictSyncStatusSummary={dictSyncStatusSummary}
+        dictAutoSyncOn={dictAutoSyncOn}
+        dictSyncBusy={dictSyncBusy}
+        dictChecking={dictChecking}
+        dictRestoring={dictRestoring}
+        handleRestoreBuiltinDictionary={handleRestoreBuiltinDictionary}
+        handleCheckDictionaryNow={handleCheckDictionaryNow}
+        handleToggleDictionarySync={handleToggleDictionarySync}
+        normalizedSshHosts={normalizedSshHosts}
+        onlineSshCount={onlineSshCount}
+        toggleLocalization={toggleLocalization}
+        toggleHud={toggleHud}
+        triggerSafeRelaunch={triggerSafeRelaunch}
+        updateConfig={updateConfig}
+        refreshAll={refreshAll}
+        refreshRemoteEnvironments={refreshRemoteEnvironments}
+      />
 
       <PricingSyncModal
         open={pricingOpen}

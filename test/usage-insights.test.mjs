@@ -1783,7 +1783,11 @@ test('D03: dual-platform client scope binding contract (A success -> B pending -
   const swiftAnnual = readFileSync(join(root, 'native/AnnualReportSheet.swift'), 'utf8');
   const winAnnual = readFileSync(join(root, 'windows/app/src/sheets/AnnualReportModal.tsx'), 'utf8');
   const swiftDetail = readFileSync(join(root, 'native/InsightDetailSheet.swift'), 'utf8');
-  const winDetail = readFileSync(join(root, 'windows/app/src/sheets/InsightDetailModal.tsx'), 'utf8');
+  const winDetail = [
+    readFileSync(join(root, 'windows/app/src/sheets/InsightDetailModal.tsx'), 'utf8'),
+    readFileSync(join(root, 'windows/app/src/sheets/insight-detail/card-charts-primary.tsx'), 'utf8'),
+    readFileSync(join(root, 'windows/app/src/sheets/insight-detail/card-charts-secondary.tsx'), 'utf8'),
+  ].join('\n');
   assert.match(swiftInsights, /struct CommittedInsightsScope/);
   assert.match(swiftInsights, /let scope = committedScope/);
   assert.match(winInsights, /const \[committedReport, setCommittedReport\]/);

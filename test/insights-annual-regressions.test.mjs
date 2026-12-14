@@ -812,29 +812,33 @@ test('B04-08: quota_value sets scope_ignores_env_filter under non-all env and su
   const svgCollecting = renderInsightCardPosterSvg(collectingReport, 'quota_value', { theme: 'dark' }).svg ?? '';
   assert.ok(svgCollecting.includes('All Environments (Account)'));
 
-  const [macPage, macPageActions, macDetail, macDetailOps2, winPage, winDetail] = await Promise.all([
+  const [macPage, macTileCard, macPageActions, macDetail, macDetailOps2, winPage, winCard, winDetail, winDetailHero] = await Promise.all([
     readFile(new URL('../native/InsightsPage.swift', import.meta.url), 'utf8'),
+    readFile(new URL('../native/Pages/InsightTileCardView.swift', import.meta.url), 'utf8'),
     readFile(new URL('../native/Pages/InsightsPageActions.swift', import.meta.url), 'utf8'),
     readFile(new URL('../native/InsightDetailSheet.swift', import.meta.url), 'utf8'),
     readFile(new URL('../native/Sheets/InsightDetail/InsightDetailControllerOps2.swift', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/pages/InsightsPage.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../windows/app/src/pages/insights/InsightBentoCard.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/sheets/InsightDetailModal.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../windows/app/src/sheets/insight-detail/detail-hero.ts', import.meta.url), 'utf8'),
   ]);
-  for (const src of [macPage + '\n' + macPageActions, macDetail + '\n' + macDetailOps2, winPage, winDetail]) {
+  for (const src of [macPage + '\n' + macTileCard + '\n' + macPageActions, macDetail + '\n' + macDetailOps2, winPage + '\n' + winCard, winDetail + '\n' + winDetailHero]) {
     assert.ok(src.includes('scope_ignores_env_filter'));
     assert.ok(src.includes('insights.quota_value.scope_all_env_badge'));
   }
 });
 
 test('B04-09: Annual Report UI on macOS & Windows omits API-cost toggles and share captions while grouping share actions', async () => {
-  const [macSheet, macSheetActions1, macSheetActions2, winModal] = await Promise.all([
+  const [macSheet, macSheetActions1, macSheetActions2, winModal, winTopBar] = await Promise.all([
     readFile(new URL('../native/AnnualReportSheet.swift', import.meta.url), 'utf8'),
     readFile(new URL('../native/Sheets/AnnualReportActions1.swift', import.meta.url), 'utf8'),
     readFile(new URL('../native/Sheets/AnnualReportActions2.swift', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/sheets/AnnualReportModal.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../windows/app/src/sheets/annual-report/AnnualReportTopBar.tsx', import.meta.url), 'utf8'),
   ]);
 
-  for (const src of [macSheet + '\n' + macSheetActions1 + '\n' + macSheetActions2, winModal]) {
+  for (const src of [macSheet + '\n' + macSheetActions1 + '\n' + macSheetActions2, winModal + '\n' + winTopBar]) {
     assert.ok(src.includes('annual_report.ui.share_section_current'));
     assert.ok(src.includes('annual_report.ui.share_section_full'));
     assert.ok(!src.includes('annual-hide-cost-switch'));
@@ -1011,7 +1015,10 @@ test('A4-01: 导出快照强绑定合约与双端客户端防无快照回退守�
   ).join('\n');
   assert.match(annualSwift, /guard let activeSnapId = reportSnapshotId, !activeSnapId\.isEmpty else/);
 
-  const annualTsx = await readFile(join(rootDir, 'windows/app/src/sheets/AnnualReportModal.tsx'), 'utf8');
+  const annualTsx =
+    (await readFile(join(rootDir, 'windows/app/src/sheets/AnnualReportModal.tsx'), 'utf8')) +
+    '\n' +
+    (await readFile(join(rootDir, 'windows/app/src/sheets/annual-report/useAnnualReportExport.ts'), 'utf8'));
   assert.match(annualTsx, /if \(!committedSnapshotId\)/);
 });
 
