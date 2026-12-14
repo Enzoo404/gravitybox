@@ -9,15 +9,6 @@
     "model-catalog"
   ],
   "checkRuntimeJs": true,
-  "fileLineLimits": {
-    "windows/app/src-tauri/src/antigravity.rs": 2049,
-    "windows/app/src-tauri/src/backend.rs": 853,
-    "windows/app/src-tauri/src/commands.rs": 2010,
-    "windows/app/src-tauri/src/config.rs": 809,
-    "windows/app/src-tauri/src/ipc_pipe.rs": 1491,
-    "windows/app/src-tauri/src/updater.rs": 1248,
-    "windows/win-helper/src/pipe.rs": 823,
-    "windows/win-helper/src/process/graceful.rs": 1338
-  },
+  "fileLineLimits": {},
   "explicitAnyLimits": {}
 }

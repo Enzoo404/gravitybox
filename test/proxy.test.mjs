@@ -1140,10 +1140,10 @@ test('B02-02 & B02-08: 后端拒绝脱敏占位符凭据并保留已有凭据，
     assert.equal(restored.mode, 'manual');
     assert.equal(restored.manualUrl, 'http://alice:secret@127.0.0.1:7890');
 
-    const settingsSource = await readFile(
-      join(root, 'windows', 'app', 'src', 'pages', 'SettingsPage.tsx'),
-      'utf8'
-    );
+    const settingsSource =
+      (await readFile(join(root, 'windows', 'app', 'src', 'pages', 'SettingsPage.tsx'), 'utf8')) +
+      '\n' +
+      (await readFile(join(root, 'windows', 'app', 'src', 'pages', 'settings', 'proxy-helpers.ts'), 'utf8'));
     assert.match(settingsSource, /hasRedactedProxyPlaceholder/);
     assert.match(settingsSource, /stripProxyCredentials/);
     assert.match(settingsSource, /hostPort\.match\(\/\^\\\[/);

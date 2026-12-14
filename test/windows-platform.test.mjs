@@ -2196,7 +2196,10 @@ test('A5-01: Windows 导航 5→6 迁移覆盖 1.3.2 首次升级、二次启动
     page: 'about', lastPage: 5, lastPageKey: 'about', navigationVersion: 6, migrated: true,
   });
 
-  const configRs = await readFile(join(repoRoot, 'windows/app/src-tauri/src/config.rs'), 'utf8');
+  const configRs =
+    (await readFile(join(repoRoot, 'windows/app/src-tauri/src/config.rs'), 'utf8')) +
+    '\n' +
+    (await readFile(join(repoRoot, 'windows/app/src-tauri/src/config/tests.rs'), 'utf8'));
   assert.match(configRs, /const CURRENT_NAVIGATION_VERSION: u32 = 6;/);
   assert.match(configRs, /fn migrate_navigation\(cfg: &mut UiConfig\)/);
   assert.match(configRs, /fn migrates_legacy_five_page_navigation_to_six_pages_once\(/);
