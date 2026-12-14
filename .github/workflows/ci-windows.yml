@@ -98,6 +98,9 @@ jobs:
       - name: Run privacy gate
         run: npm run check:privacy
 
+      - name: Run architecture gate
+        run: npm run check:arch
+
       - name: Run Win32 helper Rust tests
         working-directory: windows/win-helper
         run: cargo test

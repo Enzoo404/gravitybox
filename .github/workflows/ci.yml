@@ -120,6 +120,9 @@ jobs:
       - name: Privacy Gate
         run: node tools/check-privacy.mjs
 
+      - name: Architecture Gate
+        run: npm run check:arch
+
       - name: Release & Workflow Security Contracts
         run: node --test test/release-contracts.test.mjs
 

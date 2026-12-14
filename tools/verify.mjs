@@ -229,6 +229,10 @@ async function main() {
     ? Promise.resolve()
     : step('隐私门禁', process.execPath, [join(root, 'tools/check-privacy.mjs')]);
 
+  const archPromise = dictOnly
+    ? Promise.resolve()
+    : step('架构门禁', process.execPath, [join(root, 'tools/check-arch.mjs')]);
+
   let swiftPromise = null;
   if (!dictOnly && isMac) {
     await mkdir(join(root, '.cache'), { recursive: true });
@@ -394,6 +398,7 @@ async function main() {
     };
     const parallelChecks = [
       privacyPromise,
+      archPromise,
       step('单元与集成', process.execPath, [join(root, 'tools/run-tests.mjs')], { env: unitTestEnv }),
       runDictionaryGates(),
     ];
