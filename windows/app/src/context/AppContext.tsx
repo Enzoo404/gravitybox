@@ -216,6 +216,7 @@ export function AppProvider({
   const configRef = useRef<UiConfig>(config);
   const configRevisionRef = useRef(0);
   const statusFingerprintRef = useRef('');
+  const statusEtagRef = useRef<{ etag: string; includeAccounts: boolean } | null>(null);
   const statusReqSeqRef = useRef(0);
   const dashboardReqSeqRef = useRef(0);
   const accountsReqSeqRef = useRef(0);
@@ -517,6 +518,7 @@ export function AppProvider({
 
   const mergePartialStatus = useCallback((patch: Partial<LiveStatus>) => {
     statusFingerprintRef.current = '';
+    statusEtagRef.current = null;
     setStatus((prev) => ({ ...prev, ...patch }));
   }, []);
 
@@ -527,11 +529,15 @@ export function AppProvider({
       const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
       const includeAccounts = opts?.includeAccounts ?? visible;
       const envMeta = lastStatusEnvRef.current;
-      const res = await backendRequest<{ ok?: boolean; status?: LiveStatus }>({
+      const prevEtag = statusEtagRef.current;
+      const res = await backendRequest<{ ok?: boolean; notModified?: boolean; statusEtag?: string; status?: LiveStatus }>({
         command: 'status',
         includeTasks: false,
         includeAccounts,
         skipLiveQuotaProbe: quotaRefreshMinutesRef.current === 0,
+        ...(prevEtag && prevEtag.includeAccounts === includeAccounts
+          ? { statusEtagSince: prevEtag.etag }
+          : {}),
         ...(envMeta.revision !== undefined && envMeta.instanceId
           ? {
               environmentsSince: envMeta.revision,
@@ -541,6 +547,12 @@ export function AppProvider({
       });
       if (!mountedRef.current || reqSeq !== statusReqSeqRef.current) return true;
       commitReachability(reachToken, true);
+      if (typeof res?.statusEtag === 'string' && res.statusEtag.length > 0) {
+        statusEtagRef.current = { etag: res.statusEtag, includeAccounts };
+      }
+      if (res?.notModified === true) {
+        return true;
+      }
       if (res?.status) {
         const incoming = res.status;
         const latestEnvMeta = lastStatusEnvRef.current;
@@ -588,7 +600,10 @@ export function AppProvider({
       }
       return true;
     } catch {
-      if (mountedRef.current && reqSeq === statusReqSeqRef.current) commitReachability(reachToken, false);
+      if (mountedRef.current && reqSeq === statusReqSeqRef.current) {
+        statusEtagRef.current = null;
+        commitReachability(reachToken, false);
+      }
       return false;
     }
   }, [commitReachability]);
@@ -1913,7 +1928,7 @@ export function AppProvider({
     const startDataTimerIfVisible = () => {
       clearDataTimer();
       if (!active || document.visibilityState !== 'visible') return;
-      // 定期数据刷新不再每 20s 轮询 proxy_get（避免每 20s 派生 win-helper.exe），代理状态改为设置页/启动前按需探测
+      // 定期数据刷新不再每 20s 轮询 proxy_get（避免派生 win-helper.exe），配合 ETag 放宽至 45s 稳态兜底
       dataTimer = window.setInterval(() => {
         if (!active || document.visibilityState !== 'visible') {
           clearDataTimer();
@@ -1922,7 +1937,7 @@ export function AppProvider({
         void fetchDashboard(false);
         void fetchAccounts();
         void fetchAutoSwitch();
-      }, 20_000);
+      }, 45_000);
     };
 
     const runSingleFlightPoll = (gen: number, kind: 'status' | 'refreshAll', includeAccounts: boolean) => {
@@ -1965,7 +1980,7 @@ export function AppProvider({
       if (!visible && windowRole === 'tray') {
         return; // Hidden tray pauses polling; wakes via visibilitychange / tray-opened
       }
-      const delay = visible ? 4000 : 15_000;
+      const delay = visible ? 12_000 : 45_000;
       statusTimer = window.setTimeout(() => {
         statusTimer = 0;
         if (!active || gen !== pollGeneration) return;

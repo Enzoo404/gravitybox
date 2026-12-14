@@ -267,6 +267,8 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     var isBreathing = false
     var breathingMotion: DesignMotion?
     var lastTaskRevision = -1
+    var lastStatusEtag = ""
+    var lastStatusIncludeAccounts = false
     var statusValue = LiveStatus()
     var taskRows: [[String: Any]] = []
     var reachable = false

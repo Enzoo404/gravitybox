@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { applicationChannel, detectInstalledChannels } from '../../application-target.js';
 import { cleanAndLocalizeRefreshError, getGoogleClientId, getGoogleClientSecret } from '../../accounts.js';
 import { bt } from '../../i18n.js';
@@ -199,36 +200,65 @@ export async function handleSystemReadCommand(
       parsed.environmentsSince,
       parsed.environmentsInstanceIdSince
     );
-    if (parsed.includeTasks !== false && parsed.tasksSince !== revision) ctx.ipcMetrics.taskPayloadReplies++;
+    const includeAccounts = parsed.includeAccounts !== false;
+    const includeTasks = parsed.includeTasks !== false && parsed.tasksSince !== revision;
+    const runningTasks = all.filter(t => t.state === 'running').length;
+    const fullStatusPayload = {
+      ...snap,
+      ...(omitEnvironments
+        ? {}
+        : {
+            remoteSessions: envSnapshot.remoteSessions,
+            environments: envSnapshot.environments,
+          }),
+      environmentsRevision: envSnapshot.environmentsRevision,
+      environmentsInstanceId: ctx.environmentRegistry.instanceId,
+      remoteSyncRevision: envSnapshot.remoteSyncRevision,
+      focusedEnvironmentId: envSnapshot.focusedEnvironmentId,
+      oauthClientConfigured: Boolean(getGoogleClientId() && getGoogleClientSecret()),
+      applicationChannel: ctx.channel,
+      applicationLabel: ctx.target.label,
+      accountSwitchSupported: ctx.target.supportsAccountSwitch,
+      bothApplicationsInstalled: installState.bothInstalled,
+      availableChannels: installState.channels,
+      pricingRevision: ctx.usageManager.getPricingRevision(),
+      ...(includeAccounts
+        ? { activeAccountEmail, activeFiveHourQuota, activeSubscriptionTier, liveAccountEmail, accountsRevision }
+        : {}),
+    };
+    const { updatedAt: _u, rssMB: _r, environments: _envs, remoteSessions: _remotes, ...meaningfulForEtag } = fullStatusPayload;
+    const statusEtag = createHash('sha1')
+      .update(
+        JSON.stringify({
+          includeAccounts,
+          taskRevision: revision,
+          runningTasks,
+          ...meaningfulForEtag,
+        })
+      )
+      .digest('hex')
+      .slice(0, 16);
+    const requestedEtag = optTrimmedString(parsed.statusEtagSince);
+    if (requestedEtag && requestedEtag === statusEtag && !includeTasks) {
+      reply({
+        ok: true,
+        notModified: true,
+        statusEtag,
+        ipc: { ...ctx.ipcMetrics },
+        taskRevision: revision,
+        runningTasks,
+      });
+      return true;
+    }
+    if (includeTasks) ctx.ipcMetrics.taskPayloadReplies++;
     reply({
       ok: true,
-      status: {
-        ...snap,
-        ...(omitEnvironments
-          ? {}
-          : {
-              remoteSessions: envSnapshot.remoteSessions,
-              environments: envSnapshot.environments,
-            }),
-        environmentsRevision: envSnapshot.environmentsRevision,
-        environmentsInstanceId: ctx.environmentRegistry.instanceId,
-        remoteSyncRevision: envSnapshot.remoteSyncRevision,
-        focusedEnvironmentId: envSnapshot.focusedEnvironmentId,
-        oauthClientConfigured: Boolean(getGoogleClientId() && getGoogleClientSecret()),
-        applicationChannel: ctx.channel,
-        applicationLabel: ctx.target.label,
-        accountSwitchSupported: ctx.target.supportsAccountSwitch,
-        bothApplicationsInstalled: installState.bothInstalled,
-        availableChannels: installState.channels,
-        pricingRevision: ctx.usageManager.getPricingRevision(),
-        ...(parsed.includeAccounts === false
-          ? {}
-          : { activeAccountEmail, activeFiveHourQuota, activeSubscriptionTier, liveAccountEmail, accountsRevision }),
-      },
+      statusEtag,
+      status: fullStatusPayload,
       ipc: { ...ctx.ipcMetrics },
       taskRevision: revision,
-      runningTasks: all.filter(t => t.state === 'running').length,
-      ...(parsed.includeTasks === false || parsed.tasksSince === revision ? {} : { tasks: all }),
+      runningTasks,
+      ...(includeTasks ? { tasks: all } : {}),
     });
     return true;
   }

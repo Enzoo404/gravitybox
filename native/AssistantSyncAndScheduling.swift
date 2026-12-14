@@ -217,11 +217,14 @@ extension Assistant {
     func configureRefreshTimer(){
         guard !quitting else { return }
         timer?.invalidate()
-        // 前台可见/菜单展开采用 3s；全隐藏驻留健康态靠 status.json 文件事件实时推送，轮询兜底放宽至 60s（不健康/任务中保持 12s）。
+        // 前台健康稳态已由 status.json 文件事件实时推送（~40ms），轮询降级为 15s ETag 轻量心跳；
+        // 仅在活跃任务/配额刷新期间保持 3s；全隐藏健康态放宽至 60s（不健康/任务中保持 12s）。
         let visible = menuTracking || contentVisible
-        let hiddenHealthy = !visible && reachable && !quotaRefreshing && pendingAccountTaskId == nil
-        let interval: TimeInterval = visible ? 3 : (hiddenHealthy ? 60 : 12)
-        let tolerance: TimeInterval = visible ? 0.5 : (hiddenHealthy ? 15 : 3)
+        let activeBusy = quotaRefreshing || pendingAccountTaskId != nil
+        let hiddenHealthy = !visible && reachable && !activeBusy
+        let visibleSteady = visible && reachable && !activeBusy
+        let interval: TimeInterval = visible ? (visibleSteady ? 15 : 3) : (hiddenHealthy ? 60 : 12)
+        let tolerance: TimeInterval = visible ? (visibleSteady ? 2.0 : 0.5) : (hiddenHealthy ? 15 : 3)
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in self?.refresh() }
         timer?.tolerance = tolerance
         if let timer { RunLoop.main.add(timer, forMode: .common) }
@@ -292,15 +295,36 @@ extension Assistant {
         if reachable, let instance = statusEnvironmentInstanceId {
             request["environmentsInstanceIdSince"] = instance
         }
+        if reachable, !lastStatusEtag.isEmpty, lastStatusIncludeAccounts == includeAccounts {
+            request["statusEtagSince"] = lastStatusEtag
+        }
         bridge.send(request) { [weak self] result in guard let self else { return }; self.refreshInFlight = false
+            var shouldUpdateViews = true
             switch result {
             case .success(let value):
                 self.updateManager.cleanupAfterSuccessfulLaunch()
+                self.reachable = true; self.recoveryAttempts = 0; self.autoRestartAttempts = 0
+                if let incomingEtag = value["statusEtag"] as? String, !incomingEtag.isEmpty {
+                    self.lastStatusEtag = incomingEtag
+                    self.lastStatusIncludeAccounts = includeAccounts
+                }
+                if value["notModified"] as? Bool == true {
+                    shouldUpdateViews = false
+                    if includeAccounts {
+                        let periodicAccountRefreshDue = !self.accountListInFlight
+                            && (self.menuTracking || (self.contentVisible && self.currentPage == 1))
+                            && Date().timeIntervalSince(self.lastAccountListFetchAt) >= 45.0
+                        if (!self.hasLoadedAccountsOnce && !self.accountListInFlight) || periodicAccountRefreshDue {
+                            self.fetchAccountList(notifyPage: true)
+                        }
+                    }
+                    self.checkAndTriggerOverdueQuotaRefreshIfNeeded()
+                    break
+                }
                 let prevRemoteSyncRevision = self.statusValue.remoteSyncRevision
                 let prevEnvironmentsRevision = self.environmentsRevision
                 let prevEnvironmentInstanceId = self.statusEnvironmentInstanceId
                 let prevFocusedContextKey = self.statusValue.focusedContextKey
-                self.reachable = true; self.recoveryAttempts = 0; self.autoRestartAttempts = 0
                 var raw=value["status"] as? [String:Any] ?? [:]
                 raw["taskRevision"]=value["taskRevision"];raw["runningTasks"]=value["runningTasks"]
                 if raw["environments"] == nil, let topEnvs = value["environments"] { raw["environments"] = topEnvs }
@@ -362,6 +386,7 @@ extension Assistant {
                 self.handlePricingRevisionIfChanged()
             case .failure:
                 self.reachable = false
+                self.lastStatusEtag = ""
                 self.statusEnvironmentInstanceId = nil
                 self.statusEnvironmentRevision = -1
                 self.failPendingQuotaRefresh(L10n.t("assistant.service_disconnected_keep_quota", fallback: "本机服务连接中断，保留上次配额"))
@@ -375,7 +400,9 @@ extension Assistant {
                     }
                 }
             }
-            self.updateViews()
+            if shouldUpdateViews {
+                self.updateViews()
+            }
             if !self.quitting && (self.pendingRefreshRequested || self.pendingTaskPollRequested) {
                 let needsFull = self.pendingRefreshRequested
                 self.pendingRefreshRequested = false
@@ -532,6 +559,7 @@ extension Assistant {
                     let prevEnvironmentInstanceId = self.statusEnvironmentInstanceId
                     self.reachable = true
                     self.recoveryAttempts = 0
+                    self.lastStatusEtag = ""
                     self.statusValue = self.mergeStatusSnapshot(raw, previous: self.statusValue)
                     let incomingEnvInstanceId = (raw["environmentsInstanceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                     if let incomingEnvInstanceId, !incomingEnvInstanceId.isEmpty {

@@ -451,6 +451,32 @@ test('dist/main.js IPC 契约：status / dashboard_summary / remote_quota_refres
     assert.equal(fullStatusReset.ok, true);
     assert.equal(Array.isArray(fullStatusReset.status.environments), true, 'environmentsSince=-1 时应返回全量 environments');
     assert.equal(Array.isArray(fullStatusReset.status.remoteSessions), true, 'environmentsSince=-1 时应返回全量 remoteSessions');
+    assert.equal(typeof fullStatusReset.statusEtag, 'string', 'status 应返回非空 statusEtag');
+    assert.ok(fullStatusReset.statusEtag.length >= 12);
+
+    // 验证 statusEtagSince 命中时返回极简 notModified=true，零大对象序列化
+    const notModifiedStatus = JSON.parse((await exchange(dir, {
+      command: 'status',
+      includeTasks: false,
+      includeAccounts: false,
+      statusEtagSince: fullStatusReset.statusEtag,
+    })).split('\n')[0]);
+    assert.equal(notModifiedStatus.ok, true);
+    assert.equal(notModifiedStatus.notModified, true, '状态未变更且 statusEtagSince 命中时应返回 notModified=true');
+    assert.equal(notModifiedStatus.statusEtag, fullStatusReset.statusEtag);
+    assert.equal(Object.hasOwn(notModifiedStatus, 'status'), false, 'notModified 应省略整份 status 对象');
+
+    // 验证 statusEtagSince 不匹配或范围（includeAccounts）切换时返回完整 status
+    const etagMissStatus = JSON.parse((await exchange(dir, {
+      command: 'status',
+      includeTasks: false,
+      includeAccounts: true,
+      statusEtagSince: fullStatusReset.statusEtag,
+    })).split('\n')[0]);
+    assert.equal(etagMissStatus.ok, true);
+    assert.notEqual(etagMissStatus.notModified, true, 'includeAccounts 范围变化时不应误命中 notModified');
+    assert.equal(typeof etagMissStatus.status, 'object');
+    assert.notEqual(etagMissStatus.statusEtag, fullStatusReset.statusEtag);
 
     assert.equal(Array.isArray(dash.environments), true);
     assert.equal(dash.focusedEnvironmentId, 'local');

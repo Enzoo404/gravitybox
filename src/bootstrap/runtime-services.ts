@@ -97,6 +97,7 @@ export async function createControllerAndRemoteRuntime(deps: {
       remoteSessions: envSnapshot.remoteSessions,
       environments: envSnapshot.environments,
       environmentsRevision: envSnapshot.environmentsRevision,
+      environmentsInstanceId: environmentRegistry.instanceId,
       remoteSyncRevision: envSnapshot.remoteSyncRevision,
       focusedEnvironmentId: envSnapshot.focusedEnvironmentId,
       oauthClientConfigured,
