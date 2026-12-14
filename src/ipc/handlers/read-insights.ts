@@ -1,18 +1,14 @@
 import type { IpcHandlerContext, IpcReplyFn } from '../context.js';
 import type { IpcCommandPayload } from '../protocol.js';
 import { bt, normalizeLocale } from '../../i18n.js';
-import { INSIGHT_CARD_ORDER, type InsightCardId, type InsightsRangePreset } from '../../usage-insights.js';
-import { ANNUAL_SLIDE_ORDER, type AnnualReportPeriod, type AnnualSlideId } from '../../annual-report.js';
-import {
-  renderAnnualLongPosterSvg,
-  renderAnnualPdfPageSvgs,
-  renderAnnualSlidePosterSvg,
-  renderAnnualSummaryPosterSvg,
-  renderInsightCardPosterSvg,
-  type PosterAspect,
-  type PosterKind,
-  type PosterRenderOptions,
-  type PosterTheme,
+import { INSIGHT_CARD_ORDER } from '../../insights/constants.js';
+import type { InsightCardId, InsightsRangePreset } from '../../insights/types.js';
+import { ANNUAL_SLIDE_ORDER, type AnnualReportPeriod, type AnnualSlideId } from '../../insights/annual-types.js';
+import type {
+  PosterAspect,
+  PosterKind,
+  PosterRenderOptions,
+  PosterTheme,
 } from '../../insights-poster.js';
 
 const VALID_INSIGHTS_RANGES = new Set<InsightsRangePreset>(['30d', '90d', '365d', 'all']);
@@ -308,6 +304,7 @@ export async function handleInsightsReadCommand(
         }
       }
 
+      const { renderInsightCardPosterSvg } = await import('../../insights-poster.js');
       const poster = renderInsightCardPosterSvg(report, cardId, {
         theme,
         showQrCode,
@@ -359,6 +356,7 @@ export async function handleInsightsReadCommand(
         }
         slideId = parsed.slideId.trim() as AnnualSlideId;
       }
+      const { renderAnnualSlidePosterSvg } = await import('../../insights-poster.js');
       const poster = renderAnnualSlidePosterSvg(annual, slideId, {
         annualStyle: 'orbit',
         theme,
@@ -384,6 +382,11 @@ export async function handleInsightsReadCommand(
       ...(hideEquivalentCost ? { hideEquivalentCost: true } : {}),
       ...(forPdf ? { forPdf: true } : {}),
     };
+    const {
+      renderAnnualLongPosterSvg,
+      renderAnnualPdfPageSvgs,
+      renderAnnualSummaryPosterSvg,
+    } = await import('../../insights-poster.js');
     const poster = kind === 'annual_long'
       ? renderAnnualLongPosterSvg(annual, baseAnnualOptions)
       : kind === 'annual_pdf_pages'
