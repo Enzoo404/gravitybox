@@ -2932,7 +2932,7 @@ test('v1.3.1 final audit regressions: cursor fallback trim, revalue journal prot
   // P1-8: Windows proxy redaction must strip query/path/fragment suffixes and Rust helper must match known protocol prefixes only
   const winSshSrc = await readFile(join(process.cwd(), 'windows/app/src/lib/ssh.ts'), 'utf8');
   assert.doesNotMatch(winSshSrc, /const suffix = slashIdx/);
-  const rustProcSrc = await readFile(join(process.cwd(), 'windows/win-helper/src/process.rs'), 'utf8');
+  const rustProcSrc = await readFile(join(process.cwd(), 'windows/win-helper/src/process/redact.rs'), 'utf8');
   assert.match(rustProcSrc, /fn is_chromium_proxy_rule_scheme\(/);
   assert.match(rustProcSrc, /non_empty_segments\.iter\(\)\.all\(/);
   assert.match(rustProcSrc, /\.trim_end_matches\('\/'\)\s*\.contains\(\|c\| matches!\(c, '\/' \| '\?' \| '#'\)\)/);

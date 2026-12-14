@@ -223,7 +223,11 @@ test('P1-04: Windows Node CLI 走 sendAuthenticatedPipeRequest 单句柄通道�
 // P1-05: Rust win-helper 敏感命令行脱敏契约
 // ---------------------------------------------------------------------------
 test('P1-05: win-helper app_processes / process_tree / ls_inspect 必须脱敏命令行并清零原缓冲', async () => {
-  const processRs = await readFile(join(repoRoot, 'windows/win-helper/src/process.rs'), 'utf8');
+  const processRs = [
+    await readFile(join(repoRoot, 'windows/win-helper/src/process/redact.rs'), 'utf8'),
+    await readFile(join(repoRoot, 'windows/win-helper/src/process/peb.rs'), 'utf8'),
+    await readFile(join(repoRoot, 'windows/win-helper/src/process/inspect.rs'), 'utf8'),
+  ].join('\n');
   const networkRs = await readFile(join(repoRoot, 'windows/win-helper/src/network.rs'), 'utf8');
   const fsOwnerRs = await readFile(join(repoRoot, 'windows/win-helper/src/fs_owner.rs'), 'utf8');
   const winHelperTs = await readFile(join(repoRoot, 'src/platform/win32-helper.ts'), 'utf8');

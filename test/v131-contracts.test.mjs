@@ -178,7 +178,7 @@ test('[09] Windows 用量缓存剥离嵌套 periods 并支持失效，Scoop 清�
   assert.match(ps1, /\$release\.draft\s*-or\s*\$release\.prerelease/);
 
   const netRs = await readFile(new URL('../windows/win-helper/src/network.rs', import.meta.url), 'utf8');
-  const procRs = await readFile(new URL('../windows/win-helper/src/process.rs', import.meta.url), 'utf8');
+  const procRs = await readFile(new URL('../windows/win-helper/src/process/env_scan.rs', import.meta.url), 'utf8');
   assert.doesNotMatch(netRs, /#\[derive\([^\]]*Debug[^\]]*\)\]\s*(?:#\[[^\]]*\]\s*)*pub struct (?:LanguageServerProcess|LsInspectResponse)/);
   assert.doesNotMatch(procRs, /#\[derive\([^\]]*Debug[^\]]*\)\]\s*pub struct EnvCsrfScan/);
   assert.match(procRs, /impl Drop for EnvCsrfScan/);

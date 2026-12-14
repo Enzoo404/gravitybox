@@ -1487,7 +1487,7 @@ test('Windows 批次修复回归 (W-01..W-05前半 & B-10前半): 会话隔离�
     catalogJson,
     pricingJson,
   ] = await Promise.all([
-    readFile(new URL('../windows/win-helper/src/process.rs', import.meta.url), 'utf8'),
+    readFile(new URL('../windows/win-helper/src/process/inspect.rs', import.meta.url), 'utf8'),
     readFile(new URL('../windows/win-helper/src/network.rs', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src-tauri/src/config.rs', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src-tauri/src/tray.rs', import.meta.url), 'utf8'),
