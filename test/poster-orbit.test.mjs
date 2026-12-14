@@ -52,9 +52,9 @@ test('Orbit responds to sparse, one-month, historical and unpriced data without 
   assert.doesNotMatch(render(annual, 'compute_alchemy'), /\$/);
   annual.totals.pricing_coverage = 'full';
   annual.totals.total_cache_saved_usd = -18.9;
-  // Orbit singles focus on reuse. The long export owns the API estimate.
+  // Orbit posters keep a pure usage focus without dollar estimates.
   assert.doesNotMatch(render(annual, 'compute_alchemy'), /\$/);
-  assert.match(renderAnnualLongPosterSvg(annual, orbit).svg, /额外成本 \$18\.90/);
+  assert.doesNotMatch(renderAnnualLongPosterSvg(annual, orbit).svg, /\$/);
   assert.doesNotMatch(renderAnnualLongPosterSvg(annual, { ...orbit, hideEquivalentCost: true }).svg, /额外成本|\$/);
   assert.doesNotMatch(render(annual, 'compute_alchemy', { hideEquivalentCost: true }), /额外成本|\$/);
 });
@@ -95,7 +95,7 @@ test('Orbit long export uses the shared IPC route and preserves cost, attributio
   }
   assert.doesNotMatch(result.svg, /\$|rgba\(|undefined|NaN/);
   const normal = renderAnnualLongPosterSvg(annual, orbit);
-  assert.match(normal.svg, /等效节省/);
+  assert.doesNotMatch(normal.svg, /\$/);
   assert.equal(normal.svg, renderAnnualLongPosterSvg(annual, orbit).svg);
 });
 
@@ -171,11 +171,10 @@ test('Every standalone Orbit export pairs Antigravity header with GravityBox cre
         assert.equal(pages.length, kind === 'annual_pdf_pages' ? 6 : 1);
         for (const [idx, svg] of pages.entries()) {
           const labels = extractText(svg);
-          assert.equal(labels.filter(label => label === 'Antigravity').length, 1, kind);
+          assert.equal(labels.filter(label => label === 'Antigravity · GravityBox').length, 1, kind);
           assert.ok(labels.includes('REPLAY / 2026'), kind);
-          assert.ok(labels.includes('by GravityBox'), kind);
           assert.ok(labels.includes('@Replay'), kind);
-          assert.doesNotMatch(svg, /Antigravity 用量回顾|Antigravity Usage|github\.com/);
+          assert.doesNotMatch(svg, /Antigravity 用量回顾|Antigravity Usage|by GravityBox|github\.com/);
           if (kind === 'annual_long' || (kind === 'annual_pdf_pages' && idx === 0)) {
             assert.ok(labels.some(label => label.includes('01.01 — 12.21')), kind);
             assert.doesNotMatch(svg, /2026\.01\.01 — 2026\.12\.21/);

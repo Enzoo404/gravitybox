@@ -277,7 +277,7 @@ test('T3-08: Orbit 引擎修复 NaN 缓存命中、0 节省、23:00–00:00、�
 
   const longSvg = renderAnnualLongPosterSvg(annual, { annualStyle: 'orbit', nickname: '@' }).svg;
   assert.doesNotMatch(longSvg, /NaN%|节省 \$0\.00|saved \$0\.00|">@</);
-  assert.ok(longSvg.includes('1,234 场会话'), '长卷会话数应格式化千分位');
+  assert.ok(longSvg.includes('1,234 场对话'), '长卷对话数应格式化千分位');
   assert.ok(longSvg.includes('Segoe UI') && longSvg.includes('Microsoft YaHei'), '应包含 Windows 字体回退');
 
   const rhythmSvg = renderAnnualSlidePosterSvg(annual, 'rhythm_and_depth', { annualStyle: 'orbit' }).svg;
