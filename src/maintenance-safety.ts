@@ -1,0 +1,283 @@
+import { lstat, readdir, readFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import type { JournalMove, MaintenanceManifest } from './maintenance-journal.js';
+import {
+  hasAntigravityCommand,
+  hasBrowserProfileCommand,
+  isStrictSubpath,
+  normalizeProcessProbeState,
+  probeAntigravityRunning,
+  probeBrowserProfileRunning,
+  readProcessCommands,
+  type CacheMaintenanceOptions,
+  type ProcessProbeState,
+} from './maintenance-catalog.js';
+import { bt } from './i18n.js';
+import { pathsEqual } from './platform/index.js';
+import { SQLITE_SIDECAR_SUFFIXES } from './maintenance-discovery.js';
+
+export const FORBIDDEN_MAINTENANCE_SEGMENTS_LOWER = new Set([
+  'user',
+  'cookies',
+  'local storage',
+  'session storage',
+  'webstorage',
+  'network persistent state',
+  'conversation_summaries.db',
+  'state.vscdb',
+]);
+
+export interface ManifestSidecarRef {
+  suffix: string;
+  from: string;
+  to: string;
+}
+
+export interface ManifestMovedRecord {
+  entryName?: unknown;
+  from?: unknown;
+  to?: unknown;
+  sidecars?: unknown;
+}
+
+export function hasForbiddenRelativeSegment(ownerRoot: string, candidatePath: string): boolean {
+  const rel = relative(resolve(ownerRoot), resolve(candidatePath));
+  if (!rel || rel === '..' || rel.startsWith('..' + sep) || rel.startsWith('../') || isAbsolute(rel)) {
+    return true;
+  }
+  return rel.split(/[\\/]+/).some(seg => FORBIDDEN_MAINTENANCE_SEGMENTS_LOWER.has(seg.toLowerCase()));
+}
+
+export function isTrashPermissionError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'EPERM' || code === 'EACCES';
+}
+
+export function formatClearedBytesLabel(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(2)} GB`;
+  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
+  if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
+  return `${bytes} B`;
+}
+
+export async function assertSafeDirectoryChain(
+  rootDir: string,
+  targetPath: string,
+  options: { allowMissing?: boolean; boundaryError: string; rootError: string; segmentError: string }
+): Promise<void> {
+  const resolvedRoot = resolve(rootDir);
+  const resolvedTarget = resolve(targetPath);
+  if (!isStrictSubpath(resolvedRoot, resolvedTarget)) {
+    throw Error(options.boundaryError);
+  }
+  const rootStat = await lstat(resolvedRoot);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw Error(options.rootError);
+  }
+  let cursor = resolvedRoot;
+  for (const seg of relative(resolvedRoot, dirname(resolvedTarget)).split(sep).filter(Boolean)) {
+    cursor = join(cursor, seg);
+    const st = options.allowMissing
+      ? await lstat(cursor).catch(error => { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; })
+      : await lstat(cursor);
+    if (st && (st.isSymbolicLink() || !st.isDirectory())) {
+      throw Error(options.segmentError);
+    }
+  }
+}
+
+export async function ensureSafeAncestors(rootDir: string, targetPath: string): Promise<void> {
+  await assertSafeDirectoryChain(rootDir, targetPath, {
+    allowMissing: false,
+    boundaryError: bt('maintenance.err.out_of_bounds_skipped'),
+    rootError: bt('maintenance.err.path_link_skipped'),
+    segmentError: bt('maintenance.err.symlink_skipped'),
+  });
+}
+
+export function extractExpectedSidecars(
+  manifest: MaintenanceManifest,
+  movedItem: ManifestMovedRecord,
+): ManifestSidecarRef[] {
+  const toPath = typeof movedItem?.to === 'string' ? movedItem.to : '';
+  const fromPath = typeof movedItem?.from === 'string' ? movedItem.from : '';
+  if (!toPath) return [];
+  if (Array.isArray(movedItem.sidecars)) {
+    const result: ManifestSidecarRef[] = [];
+    for (const raw of movedItem.sidecars) {
+      const s = raw as Partial<ManifestSidecarRef> | null | undefined;
+      if (
+        s &&
+        typeof s.suffix === 'string' &&
+        (SQLITE_SIDECAR_SUFFIXES as readonly string[]).includes(s.suffix) &&
+        typeof s.to === 'string' &&
+        typeof s.from === 'string'
+      ) {
+        result.push({ suffix: s.suffix, from: s.from, to: s.to });
+      }
+    }
+    return result;
+  }
+  // Backward compatibility with legacy snapshots: inspect the original clear transaction moves.
+  const tx = manifest?.transaction;
+  if (tx?.purpose === 'clear' && Array.isArray(tx.moves)) {
+    const legacy: ManifestSidecarRef[] = [];
+    for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
+      const expectedTo = `${toPath}${suffix}`;
+      const matched = tx.moves.find((mv: JournalMove) => typeof mv?.to === 'string' && pathsEqual(mv.to, expectedTo));
+      if (matched && typeof matched.from === 'string') {
+        legacy.push({ suffix, from: matched.from, to: matched.to });
+      }
+    }
+    return legacy;
+  }
+  void fromPath;
+  return [];
+}
+
+export async function hasAllExpectedSidecarsPresent(
+  manifest: MaintenanceManifest,
+  movedItem: ManifestMovedRecord,
+): Promise<boolean> {
+  const expectedSidecars = extractExpectedSidecars(manifest, movedItem);
+  for (const sidecar of expectedSidecars) {
+    const st = await lstat(sidecar.to).catch(() => null);
+    if (!st || st.isSymbolicLink() || !st.isFile()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export async function collectSupersededFallbackSnapshots(
+  fallbackRoot: string,
+  currentSnapshotId: string,
+  keepLocalSnapshots = 1,
+): Promise<string[]> {
+  let names: string[];
+  try {
+    names = await readdir(fallbackRoot);
+  } catch {
+    return [];
+  }
+  const discovered: Array<{ id: string; numericTs: number }> = [];
+  for (const name of names) {
+    const m = name.match(/^GravityBox-缓存-(\d+)$/);
+    if (!m) continue;
+    discovered.push({ id: name, numericTs: Number(m[1]) || 0 });
+  }
+  discovered.sort((a, b) => b.numericTs - a.numericTs || b.id.localeCompare(a.id));
+
+  const maxKeep = Math.max(0, Math.min(8, Math.floor(keepLocalSnapshots)));
+  let keptRestorable = 0;
+  const superseded: string[] = [];
+
+  for (const { id } of discovered) {
+    const dir = resolve(join(fallbackRoot, id));
+    if (!isStrictSubpath(fallbackRoot, dir)) continue;
+    const st = await lstat(dir).catch(() => null);
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
+    try {
+      const manifestRaw = await readFile(join(dir, '恢复清单.json'), 'utf8');
+      const manifest = JSON.parse(manifestRaw) as MaintenanceManifest;
+      const phase = manifest?.transaction?.phase;
+      if (phase === 'prepared' || phase === 'recovery-required') {
+        continue;
+      }
+      const rolledBack = phase === 'rolled-back' && manifest?.transaction?.purpose !== 'restore';
+      const isRestorable = !rolledBack && !manifest?.interrupted && !manifest?.restoredAt;
+      if (id === currentSnapshotId && maxKeep >= 1) {
+        keptRestorable++;
+        continue;
+      }
+      if (isRestorable && keptRestorable < maxKeep) {
+        keptRestorable++;
+        continue;
+      }
+      superseded.push(dir);
+    } catch {
+      // 无法解析清单的目录保持不动，避免误触异常现场
+    }
+  }
+  return superseded;
+}
+
+export interface ProcessProbeHost {
+  readonly useDefaultRunningProbe: boolean;
+  readonly running: () => Promise<boolean | ProcessProbeState>;
+  readonly options: CacheMaintenanceOptions;
+  officialAgentDir(): string | undefined;
+}
+
+export async function probeHostStateForHost(host: ProcessProbeHost): Promise<ProcessProbeState> {
+  if (host.useDefaultRunningProbe) {
+    return await probeAntigravityRunning(host.options.appPath, host.options.processProbe ?? readProcessCommands);
+  }
+  try {
+    return normalizeProcessProbeState(await host.running());
+  } catch {
+    return 'unknown';
+  }
+}
+
+export async function probeBrowserStateForHost(host: ProcessProbeHost): Promise<ProcessProbeState> {
+  if (host.options.browserRunning) {
+    try {
+      return normalizeProcessProbeState(await host.options.browserRunning());
+    } catch {
+      return 'unknown';
+    }
+  }
+  const agentDir = host.officialAgentDir();
+  if (!agentDir) return 'stopped';
+  return await probeBrowserProfileRunning(join(agentDir, 'browser_profile'), host.options.processProbe ?? readProcessCommands);
+}
+
+export async function inspectProcessStateForHost(host: ProcessProbeHost): Promise<{
+  hostState: ProcessProbeState;
+  browserState: ProcessProbeState;
+  running: boolean;
+  browserBusy: boolean;
+  processProbeUnknown: boolean;
+}> {
+  const agentDir = host.officialAgentDir();
+  const browserProfileDir = agentDir ? join(agentDir, 'browser_profile') : '';
+  if (!host.useDefaultRunningProbe || host.options.browserRunning) {
+    const [hostState, browserState] = await Promise.all([
+      probeHostStateForHost(host),
+      probeBrowserStateForHost(host),
+    ]);
+    return {
+      hostState,
+      browserState,
+      running: hostState === 'running',
+      browserBusy: browserState === 'running',
+      processProbeUnknown: hostState === 'unknown',
+    };
+  }
+  let commands: string[] | null = null;
+  try {
+    commands = await (host.options.processProbe ?? readProcessCommands)();
+  } catch {
+    commands = null;
+  }
+  if (!commands) {
+    return {
+      hostState: 'unknown',
+      browserState: browserProfileDir ? 'unknown' : 'stopped',
+      running: false,
+      browserBusy: false,
+      processProbeUnknown: true,
+    };
+  }
+  const hostState: ProcessProbeState = hasAntigravityCommand(commands, host.options.appPath) ? 'running' : 'stopped';
+  const browserState: ProcessProbeState = browserProfileDir && hasBrowserProfileCommand(commands, browserProfileDir) ? 'running' : 'stopped';
+  return {
+    hostState,
+    browserState,
+    running: hostState === 'running',
+    browserBusy: browserState === 'running',
+    processProbeUnknown: false,
+  };
+}

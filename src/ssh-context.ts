@@ -116,14 +116,15 @@ export async function probeMainWorldSshRemote(
         timer = setTimeout(() => reject(new Error('ssh_probe_timeout')), timeoutMs);
       }),
     ]);
-    if (!raw || typeof raw !== 'object' || (raw as any).ready !== true) {
+    const rawObj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+    if (!rawObj || rawObj.ready !== true) {
       return { ready: false };
     }
     return {
       ready: true,
-      kind: typeof (raw as any).kind === 'string' ? (raw as any).kind : undefined,
-      currentHost: sanitizeHostLabel((raw as any).currentHost),
-      connectedCount: Number.isFinite((raw as any).connectedCount) ? Number((raw as any).connectedCount) : 0,
+      kind: typeof rawObj.kind === 'string' ? rawObj.kind : undefined,
+      currentHost: sanitizeHostLabel(rawObj.currentHost),
+      connectedCount: typeof rawObj.connectedCount === 'number' && Number.isFinite(rawObj.connectedCount) ? rawObj.connectedCount : 0,
     };
   } catch {
     return { ready: false };

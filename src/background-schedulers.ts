@@ -176,7 +176,7 @@ export interface QuotaRefreshSchedulerDeps {
   resolveActiveIdentityForIpc: () => Promise<ActiveIpcIdentity>;
   probeOverdueRemoteSessions: (overdueRemoteKeys: string[], shouldContinue?: () => boolean) => Promise<void>;
   startQuotaRefreshTask: (opts?: { shouldContinue?: () => boolean }) => unknown;
-  persistLiveIdeModelsIfPresent: (live: any) => Promise<void>;
+  persistLiveIdeModelsIfPresent: (live: Awaited<ReturnType<AccountsManager['probeLiveLanguageServer']>>) => Promise<void>;
   isStopping: () => boolean;
   isFixture: () => boolean;
   isAutoQuotaRefreshDisabled?: () => boolean;

@@ -2,7 +2,9 @@ import type { CDP } from '../cdp.js';
 import type { Endpoint } from '../discovery.js';
 import type { WindowSourceKind } from '../ssh-context.js';
 import type { SshRemoteRpcClient, RemoteRpcClientLike } from '../ssh-remote-rpc.js';
-import type { QuotaData } from '../accounts.js';
+import type { QuotaData, QuotaOverview } from '../accounts.js';
+
+export type RemoteQuotaOverview = QuotaOverview | Record<string, unknown> | null;
 
 export const WORLD = 'GRAVITYBOX-localization-v1';
 
@@ -24,7 +26,7 @@ export interface RemoteSessionState {
   accountType: 'consumer' | 'enterprise_vertex' | 'unknown';
   matchedLocalAccountId: string | null;
   quota: QuotaData | null;
-  quotaOverview: Record<string, unknown> | null;
+  quotaOverview: RemoteQuotaOverview;
   observedAt: number | null;
   initialProbeAttempted?: boolean;
   lastIdentityVerifiedAt: number | null;
@@ -155,8 +157,8 @@ export interface IsolatedSessionHost {
   activeAppPath(): string;
   checkPageService(url: string, appPath: string): Promise<boolean>;
   ensureIsolatedContext(session: PageSession, frameId: string): Promise<{ contextId: number; navGeneration: number } | undefined>;
-  evaluateInIsolatedWorld(session: PageSession, contextId: number, navGeneration: number, expression: string): Promise<any>;
-  invokeIsolatedEvaluate(cdp: CDP, expression: string, contextId: number): Promise<any>;
+  evaluateInIsolatedWorld(session: PageSession, contextId: number, navGeneration: number, expression: string): Promise<unknown>;
+  invokeIsolatedEvaluate(cdp: CDP, expression: string, contextId: number): Promise<unknown>;
   applyDocumentRegistration(session: PageSession): Promise<void>;
   scheduleSync(delayMs?: number): void;
   getActiveSshWindowsSummary(): { count: number; hosts: string[] };

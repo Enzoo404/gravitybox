@@ -75,7 +75,7 @@ export interface LocalizationCoordinatorDeps {
   activeAppPath: () => string;
   checkPageService: (url: string, appPath: string) => Promise<boolean>;
   ensureIsolatedContext: (session: PageSession, frameId: string) => Promise<{ contextId: number; navGeneration: number } | undefined>;
-  evaluateInIsolatedWorld: (session: PageSession, contextId: number, navGeneration: number, expression: string) => Promise<any>;
+  evaluateInIsolatedWorld: (session: PageSession, contextId: number, navGeneration: number, expression: string) => Promise<unknown>;
   applyDocumentRegistration: (session: PageSession) => Promise<void>;
   refreshRegistration: (session: PageSession) => Promise<void>;
   queueBootstrap: (session: PageSession, reportUnhandledError?: boolean) => Promise<void>;
@@ -249,17 +249,24 @@ export class LocalizationCoordinator {
     }
 
     session.url = frame.url;
-    let previous: any;
+    type EngineRuntimeState = {
+      active?: boolean;
+      runtimeId?: string;
+      version?: string;
+      languageMode?: string;
+      hudOnly?: boolean;
+    };
+    let previous: EngineRuntimeState | undefined;
     let navGeneration = session.navigationGeneration ?? 0;
     const existingContextId = session.contextId;
     if (isValidExecutionContextId(existingContextId)) {
       try {
-        previous = await this.deps.evaluateInIsolatedWorld(
+        previous = (await this.deps.evaluateInIsolatedWorld(
           session,
           existingContextId,
           navGeneration,
           'globalThis.__GRAVITYBOX_ENGINE_V1__?.state()'
-        );
+        )) as EngineRuntimeState | undefined;
       } catch (err) {
         if (err instanceof StaleExecutionContextError) {
           return undefined;
@@ -335,7 +342,9 @@ export class LocalizationCoordinator {
     }
     if (this.deps.isDormant() || this.deps.isStopped() || session.detaching) return undefined;
     assertContextFresh();
-    if (!previous?.active) previous = await evalIsolated('globalThis.__GRAVITYBOX_ENGINE_V1__?.state()');
+    if (!previous?.active) {
+      previous = (await evalIsolated('globalThis.__GRAVITYBOX_ENGINE_V1__?.state()')) as EngineRuntimeState | undefined;
+    }
     if (this.deps.isDormant() || this.deps.isStopped() || session.detaching) return undefined;
 
     const paused = this.deps.isPaused();
@@ -370,9 +379,9 @@ export class LocalizationCoordinator {
     }
 
     if (session.bootedConservative === undefined) session.bootedConservative = desiredConservative;
-    let state: any;
+    let state: EngineRuntimeState | undefined;
     for (let i = 0; i < 10; i++) {
-      state = await evalIsolated('globalThis.__GRAVITYBOX_ENGINE_V1__?.state()');
+      state = (await evalIsolated('globalThis.__GRAVITYBOX_ENGINE_V1__?.state()')) as EngineRuntimeState | undefined;
       if (state?.version === dictionary.version) break;
       await new Promise(r => setTimeout(r, 100));
     }

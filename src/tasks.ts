@@ -3,7 +3,7 @@ import { readFile, open, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomicJson, atomicText, sanitizeError } from './files.js';
 import { bt } from './i18n.js';
-export type Task = { id: string; kind: string; state: 'running' | 'succeeded' | 'partial' | 'failed' | 'cancelled' | 'interrupted'; title: string; createdAt: string; updatedAt: string; done?: number; total?: number; message?: string; cancellable?: boolean; result?: any; preset?: string };
+export type Task = { id: string; kind: string; state: 'running' | 'succeeded' | 'partial' | 'failed' | 'cancelled' | 'interrupted'; title: string; createdAt: string; updatedAt: string; done?: number; total?: number; message?: string; cancellable?: boolean; result?: unknown; preset?: string };
 export class Tasks {
   private rows: Task[] = [];
   revision=0;
@@ -43,7 +43,7 @@ export class Tasks {
     }
     this.changed();
   }
-  begin(kind: string, title: string, operation: (signal: AbortSignal, progress: (done: number, total: number) => void, commit: () => void) => Promise<any>, meta?: { preset?: string }): string {
+  begin(kind: string, title: string, operation: (signal: AbortSignal, progress: (done: number, total: number) => void, commit: () => void) => Promise<unknown>, meta?: { preset?: string }): string {
     if (this.current) throw new Error(bt('tasks.busy'));
     const task: Task = { id: randomUUID(), kind, state: 'running', title, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), preset: meta?.preset };
     this.rows.unshift(task);
@@ -57,8 +57,9 @@ export class Tasks {
         const result = await operation(current.abort.signal, (done, total) => { task.done = done; task.total = total; task.updatedAt = new Date().toISOString(); this.notify(); }, () => { current.abort.signal.throwIfAborted(); task.cancellable = false; task.message = bt('tasks.saving'); this.notify(); });
         current.abort.signal.throwIfAborted();
         task.result = result;
-        task.state = result?.ok === false ? (result?.partial || result?.acceptedCount > 0 ? 'partial' : 'failed') : 'succeeded';
-        task.message = result?.message ?? bt('tasks.completed');
+        const resObj = result && typeof result === 'object' ? (result as { ok?: unknown; partial?: unknown; acceptedCount?: unknown; message?: unknown }) : null;
+        task.state = resObj?.ok === false ? (resObj.partial || (typeof resObj.acceptedCount === 'number' && resObj.acceptedCount > 0) ? 'partial' : 'failed') : 'succeeded';
+        task.message = typeof resObj?.message === 'string' ? resObj.message : bt('tasks.completed');
       } catch (error) {
         const cancelled=current.abort.signal.aborted||(kind==='deep-scan'&&(error as Error).name==='UserIntervention');
         task.state = cancelled ? 'cancelled' : 'failed';

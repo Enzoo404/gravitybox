@@ -22,7 +22,7 @@ export interface HudCoordinatorDeps {
   activeAppPath: () => string;
   checkPageService: (url: string, appPath: string) => Promise<boolean>;
   ensureIsolatedContext: (session: PageSession, frameId: string) => Promise<{ contextId: number; navGeneration: number } | undefined>;
-  evaluateInIsolatedWorld: (session: PageSession, contextId: number, navGeneration: number, expression: string) => Promise<any>;
+  evaluateInIsolatedWorld: (session: PageSession, contextId: number, navGeneration: number, expression: string) => Promise<unknown>;
   scheduleSync: (delayMs?: number) => void;
   t: TranslateFn;
 }
@@ -129,12 +129,12 @@ export class HudCoordinator {
     const evalIsolated = (expression: string) =>
       this.deps.evaluateInIsolatedWorld(session, contextId, navGeneration, expression);
     const expectedHudRuntimeId = this.hudRuntimeId || 'runtime';
-    const currentHud = await evalIsolated(
+    const currentHud = (await evalIsolated(
       'globalThis.__GRAVITYBOX_HUD_V1__ ? { active: Boolean(globalThis.__GRAVITYBOX_HUD_V1__.active), runtimeId: globalThis.__GRAVITYBOX_HUD_V1__.runtimeId } : null'
     ).catch(err => {
       if (err instanceof StaleExecutionContextError) throw err;
       return null;
-    });
+    })) as { active?: boolean; runtimeId?: string } | null;
     if (!currentHud?.active || currentHud.runtimeId !== expectedHudRuntimeId) {
       const injectPromise = evalIsolated(this.bootHud(session.url, opts.standalone));
       if (opts.swallowNonStaleError) {
@@ -193,12 +193,12 @@ export class HudCoordinator {
     let existingHud: { active?: boolean; runtimeId?: string } | undefined;
     if (isValidExecutionContextId(existingContextId)) {
       try {
-        existingHud = await this.deps.evaluateInIsolatedWorld(
+        existingHud = (await this.deps.evaluateInIsolatedWorld(
           session,
           existingContextId,
           navGeneration,
           'globalThis.__GRAVITYBOX_HUD_V1__ ? { active: Boolean(globalThis.__GRAVITYBOX_HUD_V1__.active), runtimeId: globalThis.__GRAVITYBOX_HUD_V1__.runtimeId } : null'
-        );
+        )) as { active?: boolean; runtimeId?: string } | undefined;
       } catch (err) {
         if (err instanceof StaleExecutionContextError) {
           if (!session.detaching && !this.deps.isStopped()) this.deps.scheduleSync(300);

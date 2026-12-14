@@ -1,8 +1,8 @@
-import { lstat, readdir, mkdir, readFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstat, readdir } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { ReentrantMutex } from './mutex.js';
-import { executeMoves, reconcileMoves, readMaintenanceManifest, type JournalMove } from './maintenance-journal.js';
+import { reconcileMoves, readMaintenanceManifest, type JournalMove } from './maintenance-journal.js';
 import {
   ALL_ALLOWED_CACHE_NAMES,
   CACHE_NAMES,
@@ -10,17 +10,10 @@ import {
   HISTORY_SLIMMING_NAMES,
   STATEFUL_CACHE_NAMES,
   antigravityRunning,
-  getCacheMetadata,
-  hasAntigravityCommand,
-  hasBrowserProfileCommand,
   isStrictSubpath,
   namesForMaintenanceScopes,
   normalizeMaintenanceScopes,
-  normalizeProcessProbeState,
   normalizeRetentionDays,
-  probeAntigravityRunning,
-  probeBrowserProfileRunning,
-  readProcessCommands,
   type CacheMaintenanceOptions,
   type InspectedCacheEntry,
   type MaintenanceScope,
@@ -32,11 +25,8 @@ import {
   defaultGravityBoxCacheDir,
   defaultTrashDir,
   isWindows,
-  moveToSystemTrash,
-  pathsEqual,
 } from './platform/index.js';
 import {
-  SQLITE_SIDECAR_SUFFIXES,
   checkRunningConversation,
   collectAgentConversationTargets,
   collectBrowserProfileCandidates,
@@ -49,40 +39,22 @@ import {
   type AgentConversationTargetsResult,
   type MaintenanceDiscoveryContext,
 } from './maintenance-discovery.js';
+import {
+  assertSafeDirectoryChain,
+  ensureSafeAncestors,
+  inspectProcessStateForHost,
+  isTrashPermissionError,
+  probeBrowserStateForHost,
+  probeHostStateForHost,
+} from './maintenance-safety.js';
+import {
+  commitActiveRowsToVaultForHost,
+  listSnapshotHistory,
+  restoreSnapshotFromVaultForHost,
+  type MaintenanceVaultHost,
+} from './maintenance-vault.js';
 
 export * from './maintenance-catalog.js';
-
-const FORBIDDEN_MAINTENANCE_SEGMENTS_LOWER = new Set([
-  'user',
-  'cookies',
-  'local storage',
-  'session storage',
-  'webstorage',
-  'network persistent state',
-  'conversation_summaries.db',
-  'state.vscdb',
-]);
-
-function hasForbiddenRelativeSegment(ownerRoot: string, candidatePath: string): boolean {
-  const rel = relative(resolve(ownerRoot), resolve(candidatePath));
-  if (!rel || rel === '..' || rel.startsWith('..' + sep) || rel.startsWith('../') || isAbsolute(rel)) {
-    return true;
-  }
-  return rel.split(/[\\/]+/).some(seg => FORBIDDEN_MAINTENANCE_SEGMENTS_LOWER.has(seg.toLowerCase()));
-}
-
-function isTrashPermissionError(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  return code === 'EPERM' || code === 'EACCES';
-}
-
-function formatClearedBytesLabel(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(2)} GB`;
-  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
-  if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
-  return `${bytes} B`;
-}
 
 export class CacheMaintenance {
   private mutex = new ReentrantMutex();
@@ -161,59 +133,6 @@ export class CacheMaintenance {
     }
   }
 
-  private async collectSupersededFallbackSnapshots(
-    currentSnapshotId: string,
-    keepLocalSnapshots = 1,
-  ): Promise<string[]> {
-    const fallbackRoot = this.fallbackTrashDir();
-    let names: string[];
-    try {
-      names = await readdir(fallbackRoot);
-    } catch {
-      return [];
-    }
-    const discovered: Array<{ id: string; numericTs: number }> = [];
-    for (const name of names) {
-      const m = name.match(/^GravityBox-缓存-(\d+)$/);
-      if (!m) continue;
-      discovered.push({ id: name, numericTs: Number(m[1]) || 0 });
-    }
-    discovered.sort((a, b) => b.numericTs - a.numericTs || b.id.localeCompare(a.id));
-
-    const maxKeep = Math.max(0, Math.min(8, Math.floor(keepLocalSnapshots)));
-    let keptRestorable = 0;
-    const superseded: string[] = [];
-
-    for (const { id } of discovered) {
-      const dir = resolve(join(fallbackRoot, id));
-      if (!isStrictSubpath(fallbackRoot, dir)) continue;
-      const st = await lstat(dir).catch(() => null);
-      if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
-      try {
-        const manifestRaw = await readFile(join(dir, '恢复清单.json'), 'utf8');
-        const manifest = JSON.parse(manifestRaw);
-        const phase = manifest?.transaction?.phase;
-        if (phase === 'prepared' || phase === 'recovery-required') {
-          continue;
-        }
-        const rolledBack = phase === 'rolled-back' && manifest?.transaction?.purpose !== 'restore';
-        const isRestorable = !rolledBack && !manifest?.interrupted && !manifest?.restoredAt;
-        if (id === currentSnapshotId && maxKeep >= 1) {
-          keptRestorable++;
-          continue;
-        }
-        if (isRestorable && keptRestorable < maxKeep) {
-          keptRestorable++;
-          continue;
-        }
-        superseded.push(dir);
-      } catch {
-        // 无法解析清单的目录保持不动，避免误触异常现场
-      }
-    }
-    return superseded;
-  }
-
   private officialAgentDir(): string | undefined {
     if (!this.options.geminiDir) return undefined;
     return join(this.options.geminiDir, 'antigravity');
@@ -230,28 +149,21 @@ export class CacheMaintenance {
     return this.allowedRootDirs().find(root => isStrictSubpath(root, candidatePath));
   }
 
-  private async probeHostState(): Promise<ProcessProbeState> {
-    if (this.useDefaultRunningProbe) {
-      return await probeAntigravityRunning(this.options.appPath, this.options.processProbe ?? readProcessCommands);
-    }
-    try {
-      return normalizeProcessProbeState(await this.running());
-    } catch {
-      return 'unknown';
-    }
+  private probeHost() {
+    return {
+      useDefaultRunningProbe: this.useDefaultRunningProbe,
+      running: this.running,
+      options: this.options,
+      officialAgentDir: () => this.officialAgentDir(),
+    };
   }
 
-  private async probeBrowserState(): Promise<ProcessProbeState> {
-    if (this.options.browserRunning) {
-      try {
-        return normalizeProcessProbeState(await this.options.browserRunning());
-      } catch {
-        return 'unknown';
-      }
-    }
-    const agentDir = this.officialAgentDir();
-    if (!agentDir) return 'stopped';
-    return await probeBrowserProfileRunning(join(agentDir, 'browser_profile'), this.options.processProbe ?? readProcessCommands);
+  private probeHostState(): Promise<ProcessProbeState> {
+    return probeHostStateForHost(this.probeHost());
+  }
+
+  private probeBrowserState(): Promise<ProcessProbeState> {
+    return probeBrowserStateForHost(this.probeHost());
   }
 
   private async guardHostStoppedForMutation(runningErrorKey: 'maintenance.err.quit_before_clear' | 'maintenance.err.quit_before_restore' | 'maintenance.err.quit_before_recovery'): Promise<void> {
@@ -260,87 +172,13 @@ export class CacheMaintenance {
     if (state === 'unknown') throw Error(bt('maintenance.err.process_probe_unknown'));
   }
 
-  private async inspectProcessState(): Promise<{
-    hostState: ProcessProbeState;
-    browserState: ProcessProbeState;
-    running: boolean;
-    browserBusy: boolean;
-    processProbeUnknown: boolean;
-  }> {
-    const agentDir = this.officialAgentDir();
-    const browserProfileDir = agentDir ? join(agentDir, 'browser_profile') : '';
-    if (!this.useDefaultRunningProbe || this.options.browserRunning) {
-      const [hostState, browserState] = await Promise.all([
-        this.probeHostState(),
-        this.probeBrowserState(),
-      ]);
-      return {
-        hostState,
-        browserState,
-        running: hostState === 'running',
-        browserBusy: browserState === 'running',
-        processProbeUnknown: hostState === 'unknown',
-      };
-    }
-    let commands: string[] | null = null;
-    try {
-      commands = await (this.options.processProbe ?? readProcessCommands)();
-    } catch {
-      commands = null;
-    }
-    if (!commands) {
-      return {
-        hostState: 'unknown',
-        browserState: browserProfileDir ? 'unknown' : 'stopped',
-        running: false,
-        browserBusy: false,
-        processProbeUnknown: true,
-      };
-    }
-    const hostState: ProcessProbeState = hasAntigravityCommand(commands, this.options.appPath) ? 'running' : 'stopped';
-    const browserState: ProcessProbeState = browserProfileDir && hasBrowserProfileCommand(commands, browserProfileDir) ? 'running' : 'stopped';
-    return {
-      hostState,
-      browserState,
-      running: hostState === 'running',
-      browserBusy: browserState === 'running',
-      processProbeUnknown: false,
-    };
-  }
-
-  private async assertSafeDirectoryChain(
-    rootDir: string,
-    targetPath: string,
-    options: { allowMissing?: boolean; boundaryError: string; rootError: string; segmentError: string }
-  ): Promise<void> {
-    const resolvedRoot = resolve(rootDir);
-    const resolvedTarget = resolve(targetPath);
-    if (!isStrictSubpath(resolvedRoot, resolvedTarget)) {
-      throw Error(options.boundaryError);
-    }
-    const rootStat = await lstat(resolvedRoot);
-    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-      throw Error(options.rootError);
-    }
-    let cursor = resolvedRoot;
-    for (const seg of relative(resolvedRoot, dirname(resolvedTarget)).split(sep).filter(Boolean)) {
-      cursor = join(cursor, seg);
-      const st = options.allowMissing
-        ? await lstat(cursor).catch(error => { if (error.code === 'ENOENT') return null; throw error; })
-        : await lstat(cursor);
-      if (st && (st.isSymbolicLink() || !st.isDirectory())) {
-        throw Error(options.segmentError);
-      }
-    }
-  }
-
   private async guardJournalMove(snapshot: string, move: JournalMove): Promise<void> {
     await this.guardHostStoppedForMutation('maintenance.err.quit_before_recovery');
     for (const path of [move.from, move.to]) {
       const root = isStrictSubpath(snapshot, path) ? snapshot : this.allowedRootDirs().find(root => isStrictSubpath(root, path));
       if (!root) throw Error(bt('maintenance.err.tx_out_of_bounds'));
       // Reject symlink ancestors even when the last few destination directories do not exist yet.
-      await this.assertSafeDirectoryChain(root, path, {
+      await assertSafeDirectoryChain(root, path, {
         allowMissing: true,
         boundaryError: bt('maintenance.err.tx_out_of_bounds'),
         rootError: bt('maintenance.err.tx_root_mismatch'),
@@ -386,75 +224,30 @@ export class CacheMaintenance {
     }, { label: bt('maintenance.lock.clear') });
   }
 
-  private extractExpectedSidecars(
-    manifest: Record<string, any>,
-    movedItem: Record<string, any>,
-  ): Array<{ suffix: string; from: string; to: string }> {
-    const toPath = typeof movedItem?.to === 'string' ? movedItem.to : '';
-    const fromPath = typeof movedItem?.from === 'string' ? movedItem.from : '';
-    if (!toPath) return [];
-    if (Array.isArray(movedItem.sidecars)) {
-      const result: Array<{ suffix: string; from: string; to: string }> = [];
-      for (const s of movedItem.sidecars) {
-        if (
-          s &&
-          typeof s.suffix === 'string' &&
-          (SQLITE_SIDECAR_SUFFIXES as readonly string[]).includes(s.suffix) &&
-          typeof s.to === 'string' &&
-          typeof s.from === 'string'
-        ) {
-          result.push({ suffix: s.suffix, from: s.from, to: s.to });
-        }
-      }
-      return result;
-    }
-    // Backward compatibility with legacy snapshots: inspect the original clear transaction moves.
-    const tx = manifest?.transaction;
-    if (tx?.purpose === 'clear' && Array.isArray(tx.moves)) {
-      const legacy: Array<{ suffix: string; from: string; to: string }> = [];
-      for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
-        const expectedTo = `${toPath}${suffix}`;
-        const matched = tx.moves.find((mv: any) => typeof mv?.to === 'string' && pathsEqual(mv.to, expectedTo));
-        if (matched && typeof matched.from === 'string') {
-          legacy.push({ suffix, from: matched.from, to: matched.to });
-        }
-      }
-      return legacy;
-    }
-    void fromPath;
-    return [];
-  }
-
-  private async hasAllExpectedSidecarsPresent(
-    manifest: Record<string, any>,
-    movedItem: Record<string, any>,
-  ): Promise<boolean> {
-    const expectedSidecars = this.extractExpectedSidecars(manifest, movedItem);
-    for (const sidecar of expectedSidecars) {
-      const st = await lstat(sidecar.to).catch(() => null);
-      if (!st || st.isSymbolicLink() || !st.isFile()) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  private async ensureSafeAncestors(rootDir: string, targetPath: string): Promise<void> {
-    await this.assertSafeDirectoryChain(rootDir, targetPath, {
-      allowMissing: false,
-      boundaryError: bt('maintenance.err.out_of_bounds_skipped'),
-      rootError: bt('maintenance.err.path_link_skipped'),
-      segmentError: bt('maintenance.err.symlink_skipped'),
-    });
-  }
-
   private discoveryContext(): MaintenanceDiscoveryContext {
     return {
       profile: this.profile,
       options: this.options,
       officialAgentDir: () => this.officialAgentDir(),
       allowedRootDirs: () => this.allowedRootDirs(),
-      ensureSafeAncestors: (rootDir, targetPath) => this.ensureSafeAncestors(rootDir, targetPath),
+      ensureSafeAncestors: (rootDir, targetPath) => ensureSafeAncestors(rootDir, targetPath),
+    };
+  }
+
+  private vaultHost(): MaintenanceVaultHost {
+    return {
+      profile: this.profile,
+      trash: this.trash,
+      useSystemTrash: this.useSystemTrash,
+      options: this.options,
+      fallbackTrashDir: () => this.fallbackTrashDir(),
+      candidateTrashDirs: () => this.candidateTrashDirs(),
+      resolveAllowedOwnerRoot: candidatePath => this.resolveAllowedOwnerRoot(candidatePath),
+      guardHostStoppedForMutation: key => this.guardHostStoppedForMutation(key),
+      guardJournalMove: (snapshot, move) => this.guardJournalMove(snapshot, move),
+      inspectSingleProfileItem: name => this.inspectSingleProfileItem(name),
+      inspectMultiTargetItem: (name, candidates, opts) => this.inspectMultiTargetItem(name, candidates, opts),
+      clearCachedProtectedSummary: () => { this.cachedProtectedSummary = undefined; },
     };
   }
 
@@ -496,10 +289,6 @@ export class CacheMaintenance {
     cachedAgentTargets?: AgentConversationTargetsResult
   ): Promise<InspectedCacheEntry> {
     return inspectNamedEntry(this.discoveryContext(), name, retentionDays, cachedAgentTargets);
-  }
-
-  private inspectReadOnlyPaths(paths: string[], limitCount = 80000, budgetMs = 2800, excludePaths?: ReadonlySet<string>) {
-    return inspectReadOnlyPaths(paths, limitCount, budgetMs, excludePaths);
   }
 
   private cachedProtectedSummary?: {
@@ -582,7 +371,7 @@ export class CacheMaintenance {
         });
       }
       rawGroups = await Promise.all(groups.map(async group => {
-        const stats = await this.inspectReadOnlyPaths(group.paths, 80000, 2800, group.excludePaths);
+        const stats = await inspectReadOnlyPaths(group.paths, 80000, 2800, group.excludePaths);
         return {
           id: group.id,
           title: group.title,
@@ -614,97 +403,7 @@ export class CacheMaintenance {
     if (!options?.skipRecovery) {
       await this.recoverPendingSnapshots();
     }
-    const snapshots: Array<{
-      id: string;
-      at: string;
-      timestamp: number;
-      totalBytes: number;
-      fileCount: number;
-      items: string[];
-      itemTitles: string[];
-      movedCount: number;
-      restorable: boolean;
-      interrupted: boolean;
-      snapshotPath: string;
-      restoredAt?: string;
-    }> = [];
-
-    const discovered: Array<{ vaultRoot: string; id: string; numericTs: number }> = [];
-    const seenIds = new Set<string>();
-    for (const vaultRoot of this.candidateTrashDirs()) {
-      let names: string[];
-      try {
-        names = await readdir(vaultRoot);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT' || isTrashPermissionError(error)) continue;
-        throw error;
-      }
-      for (const name of names) {
-        const m = name.match(/^GravityBox-缓存-(\d+)$/);
-        if (!m || seenIds.has(name)) continue;
-        seenIds.add(name);
-        discovered.push({ vaultRoot, id: name, numericTs: Number(m[1]) || 0 });
-      }
-    }
-    discovered.sort((a, b) => b.numericTs - a.numericTs || b.id.localeCompare(a.id));
-
-    for (const { vaultRoot, id, numericTs } of discovered.slice(0, 8)) {
-      const dir = join(vaultRoot, id);
-      try {
-        const st = await lstat(dir);
-        if (st.isSymbolicLink() || !st.isDirectory()) continue;
-        const manifestRaw = await readFile(join(dir, '恢复清单.json'), 'utf8');
-        const manifest = JSON.parse(manifestRaw);
-        const pendingRecovery = ['prepared', 'recovery-required'].includes(manifest.transaction?.phase);
-        const rolledBack = manifest.transaction?.phase === 'rolled-back' && manifest.transaction.purpose !== 'restore';
-        const moved = Array.isArray(manifest.moved) ? manifest.moved : [];
-        const logicalSet = new Set<string>();
-        let restorableCount = 0;
-        let fallbackBytes = 0;
-        let fallbackFiles = 0;
-        for (const m of moved) {
-          const toPath = typeof m?.to === 'string' ? m.to : '';
-          const logicalName = typeof m?.entryName === 'string' && m.entryName
-            ? m.entryName
-            : (toPath ? basename(toPath) : '');
-          if (logicalName) logicalSet.add(logicalName);
-          if (toPath && !manifest.restoredAt) {
-            try {
-              const targetStat = await lstat(toPath);
-              if (!targetStat.isSymbolicLink() && (targetStat.isDirectory() || targetStat.isFile())) {
-                const sidecarsIntact = await this.hasAllExpectedSidecarsPresent(manifest, m);
-                if (sidecarsIntact) {
-                  restorableCount++;
-                }
-                if (typeof manifest.totalBytes !== 'number') {
-                  const stats = await this.inspectReadOnlyPaths([toPath], 10000, 600);
-                  fallbackBytes += stats.bytes;
-                  fallbackFiles += stats.fileCount;
-                }
-              }
-            } catch {}
-          }
-        }
-        const items = Array.from(logicalSet);
-        const itemTitles = items.map(k => getCacheMetadata(k)?.title ?? k);
-        const timestamp = numericTs || Date.parse(manifest.at || '') || 0;
-        snapshots.push({
-          id,
-          at: typeof manifest.at === 'string' ? manifest.at : new Date(timestamp).toISOString(),
-          timestamp: Math.floor(timestamp / 1000),
-          totalBytes: typeof manifest.totalBytes === 'number' ? manifest.totalBytes : fallbackBytes,
-          fileCount: typeof manifest.fileCount === 'number' ? manifest.fileCount : fallbackFiles,
-          items,
-          itemTitles,
-          movedCount: items.length || moved.length,
-          restorable: pendingRecovery || (!rolledBack && !manifest.interrupted && !manifest.restoredAt && restorableCount > 0 && restorableCount === moved.length),
-          interrupted: manifest.interrupted === true || pendingRecovery,
-          snapshotPath: dir,
-          ...(typeof manifest.restoredAt === 'string' ? { restoredAt: manifest.restoredAt } : {}),
-        });
-      } catch {}
-    }
-    return snapshots;
+    return listSnapshotHistory(this.vaultHost());
   }
 
   async scan(scanOptions?: { retentionDays?: unknown }) {
@@ -767,7 +466,7 @@ export class CacheMaintenance {
               itemCount: agentConvTargets.subagentCount,
             })
           : Promise.resolve(null),
-        this.inspectProcessState(),
+        inspectProcessStateForHost(this.probeHost()),
         this.scanProtectedSummary(retentionDays, {
           browserSpecs: browserCandidates,
           agentTargets: agentConvTargets,
@@ -880,233 +579,6 @@ export class CacheMaintenance {
     }, { label: bt('maintenance.lock.scan') });
   }
 
-  private async commitActiveRowsToVault(
-    activeRows: InspectedCacheEntry[],
-    scopeNames: string[],
-    skippedNames: string[],
-    options: { keepLocalSnapshots: number; simpleMessage: boolean },
-  ) {
-    // 前置钩子：在移动任何 Subagent / 孤儿 .db 之前，先固化本地 Token 用量事件与费率锁
-    const usageDbsToArchive = activeRows
-      .flatMap(entry => entry.subTargets)
-      .filter(sub => sub.isUsageDb)
-      .map(sub => sub.path);
-    if (usageDbsToArchive.length > 0) {
-      if (!this.options.archiveDatabases) throw Error(bt('maintenance.err.missing_archive_service'));
-      const archiveRes = await this.options.archiveDatabases(usageDbsToArchive);
-      const archivedPaths = Array.isArray(archiveRes?.archivedPaths)
-        ? archiveRes.archivedPaths.filter((p): p is string => typeof p === 'string' && p.length > 0)
-        : null;
-      const allArchived = Boolean(
-        archivedPaths &&
-        typeof archiveRes?.archivedCount === 'number' &&
-        archiveRes.archivedCount >= usageDbsToArchive.length &&
-        usageDbsToArchive.every(expected => archivedPaths.some(actual => pathsEqual(resolve(actual), resolve(expected))))
-      );
-      if (!allArchived) {
-        throw Error(bt('usage.err.archive_not_persisted'));
-      }
-    }
-
-    const usesMultiSchema = activeRows.some(row => !row.isSingleLegacyRoot);
-    let stamp = Date.now();
-    let snapshotFolderName = `GravityBox-缓存-${stamp}`;
-    const primaryRoot = this.useSystemTrash ? this.fallbackTrashDir() : resolve(this.trash);
-    let vaultRoot = primaryRoot;
-    let primaryUsable = true;
-    if (this.useSystemTrash) {
-      await mkdir(vaultRoot, { recursive: true, mode: 0o700 });
-    } else {
-      try {
-        await mkdir(primaryRoot, { recursive: true });
-        await readdir(primaryRoot);
-      } catch (error) {
-        if (isTrashPermissionError(error)) {
-          primaryUsable = false;
-        } else {
-          throw error;
-        }
-      }
-    }
-    const createUniqueSnapshotDir = async (rootDir: string): Promise<{ folderName: string; dirPath: string }> => {
-      for (let attempt = 0; attempt < 1000; attempt += 1) {
-        const candidateName = `GravityBox-缓存-${stamp}`;
-        const candidatePath = join(rootDir, candidateName);
-        try {
-          await mkdir(candidatePath, { mode: 0o700 });
-          return { folderName: candidateName, dirPath: candidatePath };
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-            stamp += 1;
-            continue;
-          }
-          throw error;
-        }
-      }
-      throw new Error('Failed to allocate unique maintenance snapshot directory');
-    };
-    let target = '';
-    if (primaryUsable) {
-      try {
-        const created = await createUniqueSnapshotDir(vaultRoot);
-        snapshotFolderName = created.folderName;
-        target = created.dirPath;
-      } catch (error) {
-        if (!this.useSystemTrash && isTrashPermissionError(error)) {
-          primaryUsable = false;
-        } else {
-          throw error;
-        }
-      }
-    }
-    if (!primaryUsable) {
-      vaultRoot = this.fallbackTrashDir();
-      await mkdir(vaultRoot, { recursive: true, mode: 0o700 });
-      const created = await createUniqueSnapshotDir(vaultRoot);
-      snapshotFolderName = created.folderName;
-      target = created.dirPath;
-    }
-
-    const moved: Array<{
-      entryName: string;
-      from: string;
-      to: string;
-      sidecars?: Array<{ suffix: string; from: string; to: string }>;
-    }> = [];
-    const operations: JournalMove[] = [];
-    let sequence = 0;
-    const needPostArchiveRecheck = usageDbsToArchive.length > 0;
-    for (const row of activeRows) {
-      if (needPostArchiveRecheck) {
-        const recheck = row.isSingleLegacyRoot
-          ? await this.inspectSingleProfileItem(row.name)
-          : await this.inspectMultiTargetItem(row.name, row.subTargets);
-        if (recheck.fingerprint !== row.fingerprint) throw Error(bt('maintenance.err.cache_changing_stop'));
-      }
-      for (const sub of row.subTargets) {
-        const ownerRoot = this.resolveAllowedOwnerRoot(sub.path);
-        if (!ownerRoot) throw Error(bt('maintenance.err.clear_out_of_bounds'));
-        if (hasForbiddenRelativeSegment(ownerRoot, sub.path)) {
-          throw Error(bt('maintenance.err.protected_path_hit'));
-        }
-        const to = row.isSingleLegacyRoot
-          ? join(target, row.name)
-          : join(target, 'items', row.name, `${++sequence}-${basename(sub.path)}`);
-        const movedEntry: {
-          entryName: string;
-          from: string;
-          to: string;
-          sidecars?: Array<{ suffix: string; from: string; to: string }>;
-        } = { entryName: row.name, from: sub.path, to };
-        moved.push(movedEntry);
-        operations.push({ from: sub.path, to });
-        const subStat = await lstat(sub.path).catch(() => null);
-        const isSqliteSidecarCandidate = Boolean(
-          subStat?.isFile() &&
-          (sub.isUsageDb || row.isSingleLegacyRoot)
-        );
-        if (isSqliteSidecarCandidate) {
-          const subDir = dirname(sub.path);
-          const recordedSidecars: Array<{ suffix: string; from: string; to: string }> = [];
-          for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
-            const sidecarPath = sub.path + suffix;
-            const sidecarRoot = this.resolveAllowedOwnerRoot(sidecarPath);
-            if (!sidecarRoot || !pathsEqual(sidecarRoot, ownerRoot) || !pathsEqual(dirname(sidecarPath), subDir)) {
-              throw Error(bt('maintenance.err.clear_out_of_bounds'));
-            }
-            if (hasForbiddenRelativeSegment(sidecarRoot, sidecarPath)) {
-              throw Error(bt('maintenance.err.protected_path_hit'));
-            }
-            const stat = await lstat(sidecarPath).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
-            if (stat) {
-              if (stat.isSymbolicLink() || !stat.isFile()) throw Error(bt('maintenance.err.wal_identity'));
-              const sidecarTo = to + suffix;
-              recordedSidecars.push({ suffix, from: sidecarPath, to: sidecarTo });
-              operations.push({ from: sidecarPath, to: sidecarTo });
-            }
-          }
-          if (recordedSidecars.length > 0) {
-            movedEntry.sidecars = recordedSidecars;
-          }
-        }
-      }
-    }
-
-    const clearedBytes = activeRows.reduce((sum, row) => sum + row.bytes, 0);
-    const clearedFiles = activeRows.reduce((sum, row) => sum + row.fileCount, 0);
-    const movedLogicalNames = new Set(moved.map(row => row.entryName));
-    const manifest = {
-      schema: usesMultiSchema ? 2 : 1,
-      at: new Date().toISOString(),
-      moved,
-      totalBytes: clearedBytes,
-      fileCount: clearedFiles,
-      scope: scopeNames,
-    };
-    await executeMoves(join(target, '恢复清单.json'), manifest, operations, move => this.guardJournalMove(target, move));
-    this.cachedProtectedSummary = undefined;
-
-    if (this.options.onMutated) {
-      await this.options.onMutated();
-    }
-
-    let movedToSystemTrash = false;
-    let usingFallbackTrash = vaultRoot !== primaryRoot;
-    let finalTrashDir = vaultRoot;
-    let finalRestorePath = target;
-    let restorableInApp = true;
-
-    if (this.useSystemTrash) {
-      const trashMover = this.options.moveToSystemTrash ?? moveToSystemTrash;
-      try {
-        const trashResult = await trashMover([target]) as { moved?: unknown } | undefined;
-        if (trashResult && typeof trashResult === 'object' && Array.isArray(trashResult.moved) && trashResult.moved.length === 0) {
-          throw new Error('Recycle Bin moved 0 items');
-        }
-        movedToSystemTrash = true;
-        usingFallbackTrash = false;
-        finalTrashDir = 'Recycle Bin';
-        finalRestorePath = '';
-        restorableInApp = false;
-      } catch {
-        // 系统回收站不可用时，保留已落盘的 fallbackTrashDir 快照与恢复清单，支持应用内可撤回恢复
-        movedToSystemTrash = false;
-        usingFallbackTrash = true;
-        finalTrashDir = vaultRoot;
-        finalRestorePath = target;
-        restorableInApp = true;
-      }
-    }
-
-    const supersededSnapshotPaths = usingFallbackTrash
-      ? await this.collectSupersededFallbackSnapshots(snapshotFolderName, options.keepLocalSnapshots)
-      : [];
-
-    const movedItemCount = movedLogicalNames.size;
-    const hasSkippedBrowser = skippedNames.includes('AgentBrowserCache');
-    const skipSuffix = hasSkippedBrowser ? bt('maintenance.clear.skip_browser_suffix') : '';
-    const message = options.simpleMessage
-      ? bt('maintenance.simple.cleared_msg', { size: formatClearedBytesLabel(clearedBytes), skipSuffix })
-      : bt('maintenance.clear.success', { count: movedItemCount, skipSuffix });
-
-    return {
-      ok: true,
-      message,
-      moved: movedItemCount,
-      movedPaths: moved.length,
-      skipped: skippedNames,
-      clearedBytes,
-      clearedFiles,
-      snapshotId: snapshotFolderName,
-      restorePath: finalRestorePath,
-      trashDir: finalTrashDir,
-      usingFallbackTrash,
-      movedToSystemTrash,
-      restorableInApp,
-      supersededSnapshotPaths,
-    };
-  }
-
   async smartClear(smartOptions?: {
     scopes?: unknown;
     retentionDays?: unknown;
@@ -1180,7 +652,8 @@ export class CacheMaintenance {
         };
       }
 
-      const committed = await this.commitActiveRowsToVault(
+      const committed = await commitActiveRowsToVaultForHost(
+        this.vaultHost(),
         activeRows,
         activeRows.map(r => r.name),
         skippedNames,
@@ -1267,7 +740,7 @@ export class CacheMaintenance {
         };
       }
 
-      return await this.commitActiveRowsToVault(activeRows, targetNames, skippedNames, {
+      return await commitActiveRowsToVaultForHost(this.vaultHost(), activeRows, targetNames, skippedNames, {
         keepLocalSnapshots: _options?.keepLocalSnapshots ?? 1,
         simpleMessage: false,
       });
@@ -1275,200 +748,9 @@ export class CacheMaintenance {
   }
 
   async restore(snapshotId: unknown) {
-    return this.mutex.run(async () => {
-      if (typeof snapshotId !== 'string' || !/^GravityBox-缓存-\d+$/.test(snapshotId)) {
-        throw Error(bt('maintenance.err.invalid_snapshot_id'));
-      }
-      await this.guardHostStoppedForMutation('maintenance.err.quit_before_restore');
-      let dir = '';
-      for (const vaultRoot of this.candidateTrashDirs()) {
-        const candidate = join(vaultRoot, snapshotId);
-        const st = await lstat(candidate).catch(error => {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT' || isTrashPermissionError(error)) return null;
-          throw error;
-        });
-        if (st && !st.isSymbolicLink() && st.isDirectory()) {
-          dir = candidate;
-          break;
-        }
-      }
-      if (!dir) {
-        throw Error(bt('maintenance.err.snapshot_not_found'));
-      }
-      const manifestPath = join(dir, '恢复清单.json');
-      let manifest: any;
-      try {
-        manifest = await readMaintenanceManifest(manifestPath);
-      } catch {
-        throw Error(bt('maintenance.err.manifest_corrupt'));
-      }
-      if (manifest.transaction && ['prepared', 'recovery-required'].includes(manifest.transaction.phase)) {
-        await reconcileMoves(manifestPath, manifest, move => this.guardJournalMove(dir, move));
-        this.cachedProtectedSummary = undefined;
-        await this.options.onMutated?.();
-        return { ok: true, restored: 0, items: [], displacedCount: 0, message: bt('maintenance.restore.reconciled') };
-      }
-      if (manifest.transaction?.phase === 'rolled-back' && manifest.transaction.purpose !== 'restore') throw Error(bt('maintenance.err.already_rolled_back'));
-      if (manifest.interrupted) throw Error(bt('maintenance.err.interrupted_snapshot'));
-      if (manifest.restoredAt) throw Error(bt('maintenance.err.already_restored'));
-      const moved = Array.isArray(manifest.moved) ? manifest.moved : [];
-      if (moved.length === 0) throw Error(bt('maintenance.err.snapshot_empty'));
-
-      const isSchemaV2 = manifest.schema === 2;
-      const allowedLegacySet = new Set<string>([
-        ...ALL_ALLOWED_CACHE_NAMES,
-        ...STATEFUL_CACHE_NAMES,
-      ]);
-
-      interface ValidatedMovePlan {
-        label: string;
-        entryName: string;
-        expectedFrom: string;
-        expectedTo: string;
-        ownerRoot: string;
-        requiredSidecars: Array<{ suffix: string; from: string; to: string }>;
-      }
-      const plans: ValidatedMovePlan[] = [];
-      const seenFromPaths = new Set<string>();
-      const seenToPaths = new Set<string>();
-
-      // === 阶段 1：全量预检 ===
-      for (const item of moved) {
-        const toPath = typeof item?.to === 'string' ? item.to : '';
-        const fromPath = typeof item?.from === 'string' ? item.from : '';
-        const requiredSidecars = this.extractExpectedSidecars(manifest, item);
-
-        if (!isSchemaV2) {
-          const name = basename(toPath);
-          if (!name || !allowedLegacySet.has(name)) throw Error(bt('maintenance.err.unauthorized_dir'));
-          if (seenToPaths.has(name)) throw Error(bt('maintenance.err.duplicate_item', { name }));
-          seenToPaths.add(name);
-          const expectedTo = join(dir, name);
-          const expectedFrom = join(this.profile, name);
-          if (!pathsEqual(toPath, expectedTo)) throw Error(bt('maintenance.err.snapshot_path_invalid'));
-          plans.push({
-            label: name,
-            entryName: name,
-            expectedFrom,
-            expectedTo,
-            ownerRoot: resolve(this.profile),
-            requiredSidecars,
-          });
-        } else {
-          const entryName = typeof item?.entryName === 'string' ? item.entryName : basename(toPath);
-          if (!entryName || !allowedLegacySet.has(entryName)) {
-            throw Error(bt('maintenance.err.unauthorized_dir'));
-          }
-          if (!toPath || !fromPath || !isStrictSubpath(dir, toPath)) {
-            throw Error(bt('maintenance.err.snapshot_path_invalid'));
-          }
-          const ownerRoot = this.resolveAllowedOwnerRoot(fromPath);
-          if (!ownerRoot) {
-            throw Error(bt('maintenance.err.snapshot_out_of_bounds'));
-          }
-          const normFrom = resolve(fromPath);
-          if (hasForbiddenRelativeSegment(ownerRoot, normFrom)) {
-            throw Error(bt('maintenance.err.protected_path_hit'));
-          }
-          const normTo = resolve(toPath);
-          if (seenFromPaths.has(normFrom) || seenToPaths.has(normTo)) {
-            throw Error(bt('maintenance.err.duplicate_item', { name: entryName }));
-          }
-          seenFromPaths.add(normFrom);
-          seenToPaths.add(normTo);
-          plans.push({
-            label: basename(normFrom),
-            entryName,
-            expectedFrom: normFrom,
-            expectedTo: normTo,
-            ownerRoot,
-            requiredSidecars,
-          });
-        }
-      }
-
-      for (const plan of plans) {
-        const toStat = await lstat(plan.expectedTo).catch(() => null);
-        if (!toStat || toStat.isSymbolicLink()) {
-          throw Error(bt('maintenance.err.snapshot_entry_missing', { label: plan.label }));
-        }
-        // 复用 assertSafeDirectoryChain 严格检查根目录与目标父目录链（含根目录 lstat 与 isDirectory）
-        await this.assertSafeDirectoryChain(plan.ownerRoot, plan.expectedFrom, {
-          allowMissing: true,
-          boundaryError: bt('maintenance.err.tx_out_of_bounds'),
-          rootError: bt('maintenance.err.tx_root_mismatch'),
-          segmentError: bt('maintenance.err.tx_parent_mismatch'),
-        });
-        const requiredSuffixSet = new Set(plan.requiredSidecars.map(s => s.suffix));
-        for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
-          const sideTo = `${plan.expectedTo}${suffix}`;
-          const sideStat = await lstat(sideTo).catch(() => null);
-          if (sideStat && sideStat.isSymbolicLink()) {
-            throw Error(bt('maintenance.err.snapshot_log_symlink', { label: plan.label, suffix }));
-          }
-          if (requiredSuffixSet.has(suffix) && (!sideStat || !sideStat.isFile())) {
-            throw Error(bt('maintenance.err.snapshot_entry_missing', { label: `${plan.label}${suffix}` }));
-          }
-          const sideExisting = await lstat(`${plan.expectedFrom}${suffix}`).catch(() => null);
-          if (sideExisting && sideExisting.isSymbolicLink()) {
-            throw Error(bt('maintenance.err.target_symlink', { path: `${plan.label}${suffix}` }));
-          }
-        }
-        const existingFrom = await lstat(plan.expectedFrom).catch(() => null);
-        if (existingFrom && existingFrom.isSymbolicLink()) {
-          throw Error(bt('maintenance.err.target_symlink', { path: plan.label }));
-        }
-      }
-
-      // Plan both displacement and restoration before the first rename. The reverse plan
-      // also restores regenerated caches if the process exits halfway through restoration.
-      const displacedDir = join(dir, 'displaced');
-      const displacedItems: Array<{ original: string; displaced: string; isSidecar?: boolean }> = [];
-      const operations: JournalMove[] = [];
-      let sequence = 0;
-      for (const plan of plans) {
-        for (const suffix of ['', '-journal', '-wal', '-shm']) {
-          const original = plan.expectedFrom + suffix;
-          const existing = await lstat(original).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
-          if (existing) {
-            const displaced = join(displacedDir, `${plan.label}${suffix}.displaced-${Date.now()}-${++sequence}-${randomUUID()}`);
-            displacedItems.push({ original, displaced, ...(suffix ? { isSidecar: true } : {}) });
-            operations.push({ from: original, to: displaced });
-          }
-        }
-      }
-      for (const plan of plans) {
-        for (const suffix of ['', '-journal', '-wal', '-shm']) {
-          const source = plan.expectedTo + suffix;
-          if (await lstat(source).catch(error => { if (error.code === 'ENOENT') return null; throw error; })) {
-            operations.push({ from: source, to: plan.expectedFrom + suffix });
-          }
-        }
-      }
-      const uniqueDisplacedCount = displacedItems.filter(item => !item.isSidecar).length;
-      await executeMoves(manifestPath, manifest, operations, move => this.guardJournalMove(dir, move), {
-        restoredAt: new Date().toISOString(), displacedCount: uniqueDisplacedCount,
-        displaced: displacedItems.map(item => ({ from: item.original, to: item.displaced })),
-      });
-      this.cachedProtectedSummary = undefined;
-      const restoredLogicalNames = new Set(plans.map(plan => plan.entryName));
-
-      if (this.options.onMutated) {
-        await this.options.onMutated();
-      }
-
-      const restoredNames = Array.from(restoredLogicalNames);
-      const restoredTitles = restoredNames.map(n => getCacheMetadata(n)?.title ?? n);
-      const titles = restoredTitles.join(bt('common.list_separator'));
-      return {
-        ok: true,
-        restored: restoredNames.length,
-        items: restoredNames,
-        displacedCount: uniqueDisplacedCount,
-        message: uniqueDisplacedCount > 0
-          ? bt('maintenance.restore.success_displaced', { titles, count: uniqueDisplacedCount })
-          : bt('maintenance.restore.success', { titles }),
-      };
-    }, { label: bt('maintenance.lock.restore') });
+    return this.mutex.run(
+      () => restoreSnapshotFromVaultForHost(this.vaultHost(), snapshotId),
+      { label: bt('maintenance.lock.restore') }
+    );
   }
 }

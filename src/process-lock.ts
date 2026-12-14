@@ -217,7 +217,10 @@ async function acquireProcessLeaseInternal(
               // Legacy half-created locks cannot have an owner after their descriptor is closed.
               let closed=false;
               try {await promisify(execFile)('/usr/sbin/lsof',['-t','--',path],{timeout:1500});}
-              catch(error) {closed=(error as any).code===1 && !(error as any).stdout && !(error as any).stderr;}
+              catch (error: unknown) {
+                const execErr = error && typeof error === 'object' ? (error as { code?: unknown; stdout?: unknown; stderr?: unknown }) : null;
+                closed = Boolean(execErr && execErr.code === 1 && !execErr.stdout && !execErr.stderr);
+              }
               const check=await statLockFile(path).catch(()=>null);
               if(closed&&check?.ino===info.ino&&check.dev===info.dev&&await readFile(path,'utf8').catch(()=>null)===text) {
                 try {

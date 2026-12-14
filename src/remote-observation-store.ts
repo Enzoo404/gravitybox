@@ -353,17 +353,19 @@ export class RemoteAccountObservationStore {
     try {
       const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as {
         version?: number;
-        environments?: Record<string, any>;
+        environments?: Record<string, unknown>;
       };
       if (!raw || raw.version !== 1 || !raw.environments || typeof raw.environments !== 'object') {
         return;
       }
-      for (const [envId, rawEnv] of Object.entries(raw.environments)) {
-        if (!envId || !rawEnv || typeof rawEnv !== 'object') continue;
+      for (const [envId, rawEnvUnknown] of Object.entries(raw.environments)) {
+        if (!envId || !rawEnvUnknown || typeof rawEnvUnknown !== 'object') continue;
+        const rawEnv = rawEnvUnknown as Record<string, unknown>;
         const segments: RemoteObservationSegment[] = [];
         if (Array.isArray(rawEnv.segments)) {
-          for (const item of rawEnv.segments) {
-            if (!item || typeof item !== 'object') continue;
+          for (const itemUnknown of rawEnv.segments) {
+            if (!itemUnknown || typeof itemUnknown !== 'object') continue;
+            const item = itemUnknown as Record<string, unknown>;
             const startedAt = normalizePositiveUnixSec(item.started_at);
             const lastObservedAt = Math.max(startedAt, normalizePositiveUnixSec(item.last_observed_at));
             if (startedAt <= 0) continue;
@@ -399,8 +401,10 @@ export class RemoteAccountObservationStore {
         if (resolvedFirst <= 0 && boundedSegments.length === 0) continue;
         const recentTrajectories: RemoteSyncedTrajectoryRecord[] = [];
         if (Array.isArray(rawEnv.recent_trajectories)) {
-          for (const tr of rawEnv.recent_trajectories) {
-            if (!tr || typeof tr !== 'object' || typeof tr.source_id !== 'string' || !tr.source_id) continue;
+          for (const trUnknown of rawEnv.recent_trajectories) {
+            if (!trUnknown || typeof trUnknown !== 'object') continue;
+            const tr = trUnknown as Record<string, unknown>;
+            if (typeof tr.source_id !== 'string' || !tr.source_id) continue;
             recentTrajectories.push({
               source_id: tr.source_id,
               last_modified_sec:

@@ -23,19 +23,59 @@ import { sanitizeFallbackTierLabel } from '../pricing.js';
 import { bt } from '../i18n.js';
 import { LS_RPC_METHODS } from './ls-protocol.js';
 
+interface RawUserTier {
+  id?: unknown;
+  name?: unknown;
+  description?: unknown;
+  usesGcpTos?: unknown;
+  userDefinedCloudaicompanionProject?: unknown;
+}
+
+interface RawPlanInfo {
+  planName?: unknown;
+  teamsTier?: unknown;
+}
+
+interface RawCascadeModelConfigData {
+  clientModelConfigs?: unknown;
+  client_model_configs?: unknown;
+  clientModelSorts?: unknown;
+  client_model_sorts?: unknown;
+}
+
+export interface RawUserStatusRecord {
+  email?: unknown;
+  name?: unknown;
+  userTier?: RawUserTier;
+  paidTier?: RawUserTier;
+  planStatus?: { planInfo?: RawPlanInfo };
+  g1Tier?: unknown;
+  g1_tier?: unknown;
+  cascadeModelConfigData?: RawCascadeModelConfigData;
+  cloudaicompanionProject?: unknown;
+  projectId?: unknown;
+  userStatus?: RawUserStatusRecord;
+}
+
+function asUserStatusRecord(value: unknown): RawUserStatusRecord | null {
+  if (!value || typeof value !== 'object') return null;
+  return value as RawUserStatusRecord;
+}
+
 /**
  * Antigravity 官方 GetUserStatus / RetrieveUserQuotaSummary 协议解码器。
  * 供本机 LS 探测 (src/account-probe.ts) 与 SSH 远端 RPC (src/ssh-remote-rpc.ts) 共享，
  * 隔离上游字段命名、Enterprise Vertex 判定与套餐等级归一规则。
  */
 
-export function isEnterpriseVertexUserStatus(userStatus: any): boolean {
-  const userTierId = typeof userStatus?.userTier?.id === 'string' ? userStatus.userTier.id : null;
-  const userTierName = typeof userStatus?.userTier?.name === 'string' ? userStatus.userTier.name : null;
+export function isEnterpriseVertexUserStatus(userStatus: unknown): boolean {
+  const rec = asUserStatusRecord(userStatus);
+  const userTierId = typeof rec?.userTier?.id === 'string' ? rec.userTier.id : null;
+  const userTierName = typeof rec?.userTier?.name === 'string' ? rec.userTier.name : null;
   return Boolean(
     userTierId === 'agy-business-paygo-tier' ||
-    userStatus?.userTier?.usesGcpTos === true ||
-    userStatus?.userTier?.userDefinedCloudaicompanionProject === true ||
+    rec?.userTier?.usesGcpTos === true ||
+    rec?.userTier?.userDefinedCloudaicompanionProject === true ||
     /agent platform|business|enterprise/i.test(userTierName || '')
   );
 }
@@ -69,32 +109,33 @@ export function isPaidSubscriptionTier(raw: unknown): boolean {
  * 真实 Ultra 身份位于 userStatus.userTier (id: "g1-ultra-tier", name: "Google AI Ultra") 或 g1Tier。
  */
 export function resolveProbeSubscriptionTier(
-  userStatus: any,
+  userStatus: unknown,
   isEnterpriseVertex = isEnterpriseVertexUserStatus(userStatus)
 ): string {
-  if (!userStatus || typeof userStatus !== 'object') return '';
+  const rec = asUserStatusRecord(userStatus);
+  if (!rec) return '';
   const primaryCandidates = isEnterpriseVertex
     ? [
-        userStatus.planStatus?.planInfo?.planName,
-        userStatus.planStatus?.planInfo?.teamsTier,
-        userStatus.paidTier?.id,
-        userStatus.paidTier?.name,
+        rec.planStatus?.planInfo?.planName,
+        rec.planStatus?.planInfo?.teamsTier,
+        rec.paidTier?.id,
+        rec.paidTier?.name,
       ]
     : [
-        userStatus.userTier?.id,
-        userStatus.userTier?.name,
-        userStatus.g1Tier,
-        userStatus.g1_tier,
-        userStatus.paidTier?.id,
-        userStatus.paidTier?.name,
+        rec.userTier?.id,
+        rec.userTier?.name,
+        rec.g1Tier,
+        rec.g1_tier,
+        rec.paidTier?.id,
+        rec.paidTier?.name,
       ];
   const fallbackCandidates = isEnterpriseVertex
     ? []
     : [
-        userStatus.planStatus?.planInfo?.planName,
-        userStatus.planStatus?.planInfo?.teamsTier,
+        rec.planStatus?.planInfo?.planName,
+        rec.planStatus?.planInfo?.teamsTier,
       ];
-  const lowConfidenceCandidates = isEnterpriseVertex ? [] : [userStatus.userTier?.description];
+  const lowConfidenceCandidates = isEnterpriseVertex ? [] : [rec.userTier?.description];
   if (primaryCandidates.some(v => typeof v === 'string' && /ultra/i.test(v))) {
     return 'ULTRA';
   }
@@ -116,12 +157,12 @@ export function resolveProbeSubscriptionTier(
   const rawFallbackCandidates = isEnterpriseVertex
     ? primaryCandidates
     : [
-        userStatus.userTier?.id,
-        userStatus.userTier?.name,
-        userStatus.g1Tier,
-        userStatus.g1_tier,
-        userStatus.paidTier?.id,
-        userStatus.paidTier?.name,
+        rec.userTier?.id,
+        rec.userTier?.name,
+        rec.g1Tier,
+        rec.g1_tier,
+        rec.paidTier?.id,
+        rec.paidTier?.name,
         ...fallbackCandidates,
       ];
   for (const candidate of rawFallbackCandidates) {
@@ -153,8 +194,8 @@ export function mergeSubscriptionTier(
 }
 
 export function buildLiveProbeResultFromRpc(
-  userStatusData: any,
-  quotaSummaryData: any,
+  userStatusData: unknown,
+  quotaSummaryData: unknown,
   mappers: {
     modelQuotaFromNormalized: (model: ReturnType<typeof applyFamilyWindows>[number]) => ModelQuota;
     groupToQuotaGroup: (group: ReturnType<typeof mergeGroupSets>[number]) => QuotaGroup;
@@ -162,7 +203,8 @@ export function buildLiveProbeResultFromRpc(
   options?: { sourcePrefix?: 'live' | 'remote_rpc'; quotaSummaryError?: string; projectId?: string | null }
 ): LiveLanguageServerStatus | null {
   try {
-    const userStatus = userStatusData?.userStatus ?? userStatusData;
+    const outer = asUserStatusRecord(userStatusData);
+    const userStatus = asUserStatusRecord(outer?.userStatus ?? outer);
     if (!userStatus?.email) return null;
     const prefix = options?.sourcePrefix ?? 'live';
     const email = String(userStatus.email);

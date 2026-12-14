@@ -7,7 +7,7 @@ export interface PreflightProbeDeps {
   getEndpoint: () => Endpoint | undefined;
   discoverEndpoint: () => Promise<Endpoint | undefined>;
   getActiveSshWindowsSummary: () => { count: number; hosts: string[] };
-  invokeIsolatedEvaluate: (cdp: CDP, expression: string, contextId: number) => Promise<any>;
+  invokeIsolatedEvaluate: (cdp: CDP, expression: string, contextId: number) => Promise<unknown>;
   t: TranslateFn;
 }
 
@@ -113,13 +113,13 @@ export class PreflightProbe {
       if (!isValidExecutionContextId(pageCtxId)) continue;
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const res = await Promise.race([
+        const res = (await Promise.race([
           this.deps.invokeIsolatedEvaluate(page.cdp, script, pageCtxId),
           new Promise<{ busy: boolean; checked: boolean }>(resolve => {
             timer = setTimeout(() => resolve({ busy: false, checked: false }), 600);
           }),
-        ]);
-        if (res?.busy) return res;
+        ])) as { busy?: boolean; checked?: boolean; reason?: string } | undefined;
+        if (res?.busy) return { busy: true, checked: res.checked, reason: res.reason };
         if (res?.checked) checkedPages++;
       } catch {
       } finally {
@@ -154,12 +154,12 @@ export class PreflightProbe {
       let timer: ReturnType<typeof setTimeout> | undefined;
       let state: { busy?: boolean } | undefined;
       try {
-        state = await Promise.race([
+        state = (await Promise.race([
           this.deps.invokeIsolatedEvaluate(page.cdp, MAINTENANCE_PREFLIGHT_PROBE_SCRIPT, pageCtxId),
           new Promise<undefined>(resolve => {
             timer = setTimeout(() => resolve(undefined), 1500);
           }),
-        ]);
+        ])) as { busy?: boolean } | undefined;
       } catch {
         continue;
       } finally {

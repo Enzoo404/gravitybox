@@ -19,7 +19,7 @@ interface MoveTransaction {
     purpose: 'clear' | 'restore';
     moves: JournalMove[];
 }
-export type MaintenanceManifest = Record<string, any> & {
+export type MaintenanceManifest = Record<string, unknown> & {
     transaction?: MoveTransaction;
 };
 export type JournalMoveFn = (from: string, to: string) => Promise<void>;

@@ -73,7 +73,8 @@ async function ensureDiskBundleCacheLoaded(): Promise<void> {
     const parsed = JSON.parse(await readFile(BUNDLE_DISK_CACHE_PATH, 'utf8'));
     if (!parsed || parsed.schema !== 1 || typeof parsed.entries !== 'object' || !parsed.entries) return;
     const now = Date.now();
-    for (const [k, raw] of Object.entries<any>(parsed.entries)) {
+    for (const [k, rawVal] of Object.entries<unknown>(parsed.entries as Record<string, unknown>)) {
+      const raw = rawVal && typeof rawVal === 'object' ? (rawVal as Partial<PersistedBundleEntry>) : null;
       if (
         raw?.value &&
         typeof raw.value.version === 'string' &&
@@ -82,7 +83,7 @@ async function ensureDiskBundleCacheLoaded(): Promise<void> {
         now - raw.verifiedAt < 24 * 3600_000
       ) {
         bundleCache.set(k, {
-          ...raw,
+          ...(raw as PersistedBundleEntry),
           expiresAt: 0,
           hardExpiresAt: raw.verifiedAt + 24 * 3600_000,
         });
@@ -477,9 +478,10 @@ export async function inspectPageService(url: string, appPath: string): Promise<
   let listeners = '';
   try {
     listeners = (await execute('/usr/sbin/lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpfn'])).stdout;
-  } catch (err: any) {
+  } catch (err: unknown) {
     // lsof exits with code 1 and empty stdout when no local process listens on that TCP port.
-    if (err && typeof err === 'object' && err.code === 1 && !String(err.stdout ?? '').trim()) {
+    const execErr = err && typeof err === 'object' ? (err as { code?: unknown; stdout?: unknown }) : null;
+    if (execErr && execErr.code === 1 && !String(execErr.stdout ?? '').trim()) {
       verifiedPortCache.delete(cacheKey);
       return 'unlisted';
     }

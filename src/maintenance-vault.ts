@@ -1,0 +1,573 @@
+import { lstat, readdir, mkdir, readFile } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import {
+  executeMoves,
+  reconcileMoves,
+  readMaintenanceManifest,
+  type JournalMove,
+  type MaintenanceManifest,
+} from './maintenance-journal.js';
+import {
+  ALL_ALLOWED_CACHE_NAMES,
+  STATEFUL_CACHE_NAMES,
+  getCacheMetadata,
+  isStrictSubpath,
+  type CacheMaintenanceOptions,
+  type InspectedCacheEntry,
+  type SubTargetSpec,
+} from './maintenance-catalog.js';
+import { bt } from './i18n.js';
+import { moveToSystemTrash, pathsEqual } from './platform/index.js';
+import { SQLITE_SIDECAR_SUFFIXES, inspectReadOnlyPaths } from './maintenance-discovery.js';
+import {
+  assertSafeDirectoryChain,
+  collectSupersededFallbackSnapshots,
+  extractExpectedSidecars,
+  formatClearedBytesLabel,
+  hasAllExpectedSidecarsPresent,
+  hasForbiddenRelativeSegment,
+  isTrashPermissionError,
+  type ManifestMovedRecord,
+  type ManifestSidecarRef,
+} from './maintenance-safety.js';
+
+export interface MaintenanceVaultHost {
+  readonly profile: string;
+  readonly trash: string;
+  readonly useSystemTrash: boolean;
+  readonly options: CacheMaintenanceOptions;
+  fallbackTrashDir(): string;
+  candidateTrashDirs(): string[];
+  resolveAllowedOwnerRoot(candidatePath: string): string | undefined;
+  guardHostStoppedForMutation(
+    runningErrorKey: 'maintenance.err.quit_before_clear' | 'maintenance.err.quit_before_restore' | 'maintenance.err.quit_before_recovery'
+  ): Promise<void>;
+  guardJournalMove(snapshot: string, move: JournalMove): Promise<void>;
+  inspectSingleProfileItem(name: string): Promise<InspectedCacheEntry>;
+  inspectMultiTargetItem(
+    name: string,
+    candidates: SubTargetSpec[],
+    options?: { dynamicSubtitle?: string; itemCount?: number }
+  ): Promise<InspectedCacheEntry>;
+  clearCachedProtectedSummary(): void;
+}
+
+export async function listSnapshotHistory(host: MaintenanceVaultHost) {
+  const snapshots: Array<{
+    id: string;
+    at: string;
+    timestamp: number;
+    totalBytes: number;
+    fileCount: number;
+    items: string[];
+    itemTitles: string[];
+    movedCount: number;
+    restorable: boolean;
+    interrupted: boolean;
+    snapshotPath: string;
+    restoredAt?: string;
+  }> = [];
+
+  const discovered: Array<{ vaultRoot: string; id: string; numericTs: number }> = [];
+  const seenIds = new Set<string>();
+  for (const vaultRoot of host.candidateTrashDirs()) {
+    let names: string[];
+    try {
+      names = await readdir(vaultRoot);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' || isTrashPermissionError(error)) continue;
+      throw error;
+    }
+    for (const name of names) {
+      const m = name.match(/^GravityBox-缓存-(\d+)$/);
+      if (!m || seenIds.has(name)) continue;
+      seenIds.add(name);
+      discovered.push({ vaultRoot, id: name, numericTs: Number(m[1]) || 0 });
+    }
+  }
+  discovered.sort((a, b) => b.numericTs - a.numericTs || b.id.localeCompare(a.id));
+
+  for (const { vaultRoot, id, numericTs } of discovered.slice(0, 8)) {
+    const dir = join(vaultRoot, id);
+    try {
+      const st = await lstat(dir);
+      if (st.isSymbolicLink() || !st.isDirectory()) continue;
+      const manifestRaw = await readFile(join(dir, '恢复清单.json'), 'utf8');
+      const manifest = JSON.parse(manifestRaw) as MaintenanceManifest;
+      const pendingRecovery = manifest.transaction ? ['prepared', 'recovery-required'].includes(manifest.transaction.phase) : false;
+      const rolledBack = manifest.transaction?.phase === 'rolled-back' && manifest.transaction.purpose !== 'restore';
+      const moved: ManifestMovedRecord[] = Array.isArray(manifest.moved) ? (manifest.moved as ManifestMovedRecord[]) : [];
+      const logicalSet = new Set<string>();
+      let restorableCount = 0;
+      let fallbackBytes = 0;
+      let fallbackFiles = 0;
+      for (const m of moved) {
+        const toPath = typeof m?.to === 'string' ? m.to : '';
+        const logicalName = typeof m?.entryName === 'string' && m.entryName
+          ? m.entryName
+          : (toPath ? basename(toPath) : '');
+        if (logicalName) logicalSet.add(logicalName);
+        if (toPath && !manifest.restoredAt) {
+          try {
+            const targetStat = await lstat(toPath);
+            if (!targetStat.isSymbolicLink() && (targetStat.isDirectory() || targetStat.isFile())) {
+              const sidecarsIntact = await hasAllExpectedSidecarsPresent(manifest, m);
+              if (sidecarsIntact) {
+                restorableCount++;
+              }
+              if (typeof manifest.totalBytes !== 'number') {
+                const stats = await inspectReadOnlyPaths([toPath], 10000, 600);
+                fallbackBytes += stats.bytes;
+                fallbackFiles += stats.fileCount;
+              }
+            }
+          } catch {}
+        }
+      }
+      const items = Array.from(logicalSet);
+      const itemTitles = items.map(k => getCacheMetadata(k)?.title ?? k);
+      const atStr = typeof manifest.at === 'string' ? manifest.at : '';
+      const timestamp = numericTs || Date.parse(atStr) || 0;
+      snapshots.push({
+        id,
+        at: atStr || new Date(timestamp).toISOString(),
+        timestamp: Math.floor(timestamp / 1000),
+        totalBytes: typeof manifest.totalBytes === 'number' ? manifest.totalBytes : fallbackBytes,
+        fileCount: typeof manifest.fileCount === 'number' ? manifest.fileCount : fallbackFiles,
+        items,
+        itemTitles,
+        movedCount: items.length || moved.length,
+        restorable: pendingRecovery || (!rolledBack && !manifest.interrupted && !manifest.restoredAt && restorableCount > 0 && restorableCount === moved.length),
+        interrupted: manifest.interrupted === true || pendingRecovery,
+        snapshotPath: dir,
+        ...(typeof manifest.restoredAt === 'string' ? { restoredAt: manifest.restoredAt } : {}),
+      });
+    } catch {}
+  }
+  return snapshots;
+}
+
+export async function commitActiveRowsToVaultForHost(
+  host: MaintenanceVaultHost,
+  activeRows: InspectedCacheEntry[],
+  scopeNames: string[],
+  skippedNames: string[],
+  options: { keepLocalSnapshots: number; simpleMessage: boolean },
+) {
+  // 前置钩子：在移动任何 Subagent / 孤儿 .db 之前，先固化本地 Token 用量事件与费率锁
+  const usageDbsToArchive = activeRows
+    .flatMap(entry => entry.subTargets)
+    .filter(sub => sub.isUsageDb)
+    .map(sub => sub.path);
+  if (usageDbsToArchive.length > 0) {
+    if (!host.options.archiveDatabases) throw Error(bt('maintenance.err.missing_archive_service'));
+    const archiveRes = await host.options.archiveDatabases(usageDbsToArchive);
+    const archivedPaths = Array.isArray(archiveRes?.archivedPaths)
+      ? archiveRes.archivedPaths.filter((p): p is string => typeof p === 'string' && p.length > 0)
+      : null;
+    const allArchived = Boolean(
+      archivedPaths &&
+      typeof archiveRes?.archivedCount === 'number' &&
+      archiveRes.archivedCount >= usageDbsToArchive.length &&
+      usageDbsToArchive.every(expected => archivedPaths.some(actual => pathsEqual(resolve(actual), resolve(expected))))
+    );
+    if (!allArchived) {
+      throw Error(bt('usage.err.archive_not_persisted'));
+    }
+  }
+
+  const usesMultiSchema = activeRows.some(row => !row.isSingleLegacyRoot);
+  let stamp = Date.now();
+  let snapshotFolderName = `GravityBox-缓存-${stamp}`;
+  const primaryRoot = host.useSystemTrash ? host.fallbackTrashDir() : resolve(host.trash);
+  let vaultRoot = primaryRoot;
+  let primaryUsable = true;
+  if (host.useSystemTrash) {
+    await mkdir(vaultRoot, { recursive: true, mode: 0o700 });
+  } else {
+    try {
+      await mkdir(primaryRoot, { recursive: true });
+      await readdir(primaryRoot);
+    } catch (error) {
+      if (isTrashPermissionError(error)) {
+        primaryUsable = false;
+      } else {
+        throw error;
+      }
+    }
+  }
+  const createUniqueSnapshotDir = async (rootDir: string): Promise<{ folderName: string; dirPath: string }> => {
+    for (let attempt = 0; attempt < 1000; attempt += 1) {
+      const candidateName = `GravityBox-缓存-${stamp}`;
+      const candidatePath = join(rootDir, candidateName);
+      try {
+        await mkdir(candidatePath, { mode: 0o700 });
+        return { folderName: candidateName, dirPath: candidatePath };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          stamp += 1;
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw new Error('Failed to allocate unique maintenance snapshot directory');
+  };
+  let target = '';
+  if (primaryUsable) {
+    try {
+      const created = await createUniqueSnapshotDir(vaultRoot);
+      snapshotFolderName = created.folderName;
+      target = created.dirPath;
+    } catch (error) {
+      if (!host.useSystemTrash && isTrashPermissionError(error)) {
+        primaryUsable = false;
+      } else {
+        throw error;
+      }
+    }
+  }
+  if (!primaryUsable) {
+    vaultRoot = host.fallbackTrashDir();
+    await mkdir(vaultRoot, { recursive: true, mode: 0o700 });
+    const created = await createUniqueSnapshotDir(vaultRoot);
+    snapshotFolderName = created.folderName;
+    target = created.dirPath;
+  }
+
+  const moved: Array<{
+    entryName: string;
+    from: string;
+    to: string;
+    sidecars?: ManifestSidecarRef[];
+  }> = [];
+  const operations: JournalMove[] = [];
+  let sequence = 0;
+  const needPostArchiveRecheck = usageDbsToArchive.length > 0;
+  for (const row of activeRows) {
+    if (needPostArchiveRecheck) {
+      const recheck = row.isSingleLegacyRoot
+        ? await host.inspectSingleProfileItem(row.name)
+        : await host.inspectMultiTargetItem(row.name, row.subTargets);
+      if (recheck.fingerprint !== row.fingerprint) throw Error(bt('maintenance.err.cache_changing_stop'));
+    }
+    for (const sub of row.subTargets) {
+      const ownerRoot = host.resolveAllowedOwnerRoot(sub.path);
+      if (!ownerRoot) throw Error(bt('maintenance.err.clear_out_of_bounds'));
+      if (hasForbiddenRelativeSegment(ownerRoot, sub.path)) {
+        throw Error(bt('maintenance.err.protected_path_hit'));
+      }
+      const to = row.isSingleLegacyRoot
+        ? join(target, row.name)
+        : join(target, 'items', row.name, `${++sequence}-${basename(sub.path)}`);
+      const movedEntry: {
+        entryName: string;
+        from: string;
+        to: string;
+        sidecars?: ManifestSidecarRef[];
+      } = { entryName: row.name, from: sub.path, to };
+      moved.push(movedEntry);
+      operations.push({ from: sub.path, to });
+      const subStat = await lstat(sub.path).catch(() => null);
+      const isSqliteSidecarCandidate = Boolean(
+        subStat?.isFile() &&
+        (sub.isUsageDb || row.isSingleLegacyRoot)
+      );
+      if (isSqliteSidecarCandidate) {
+        const subDir = dirname(sub.path);
+        const recordedSidecars: ManifestSidecarRef[] = [];
+        for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
+          const sidecarPath = sub.path + suffix;
+          const sidecarRoot = host.resolveAllowedOwnerRoot(sidecarPath);
+          if (!sidecarRoot || !pathsEqual(sidecarRoot, ownerRoot) || !pathsEqual(dirname(sidecarPath), subDir)) {
+            throw Error(bt('maintenance.err.clear_out_of_bounds'));
+          }
+          if (hasForbiddenRelativeSegment(sidecarRoot, sidecarPath)) {
+            throw Error(bt('maintenance.err.protected_path_hit'));
+          }
+          const stat = await lstat(sidecarPath).catch(error => { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; });
+          if (stat) {
+            if (stat.isSymbolicLink() || !stat.isFile()) throw Error(bt('maintenance.err.wal_identity'));
+            const sidecarTo = to + suffix;
+            recordedSidecars.push({ suffix, from: sidecarPath, to: sidecarTo });
+            operations.push({ from: sidecarPath, to: sidecarTo });
+          }
+        }
+        if (recordedSidecars.length > 0) {
+          movedEntry.sidecars = recordedSidecars;
+        }
+      }
+    }
+  }
+
+  const clearedBytes = activeRows.reduce((sum, row) => sum + row.bytes, 0);
+  const clearedFiles = activeRows.reduce((sum, row) => sum + row.fileCount, 0);
+  const movedLogicalNames = new Set(moved.map(row => row.entryName));
+  const manifest: MaintenanceManifest = {
+    schema: usesMultiSchema ? 2 : 1,
+    at: new Date().toISOString(),
+    moved,
+    totalBytes: clearedBytes,
+    fileCount: clearedFiles,
+    scope: scopeNames,
+  };
+  await executeMoves(join(target, '恢复清单.json'), manifest, operations, move => host.guardJournalMove(target, move));
+  host.clearCachedProtectedSummary();
+
+  if (host.options.onMutated) {
+    await host.options.onMutated();
+  }
+
+  let movedToSystemTrash = false;
+  let usingFallbackTrash = vaultRoot !== primaryRoot;
+  let finalTrashDir = vaultRoot;
+  let finalRestorePath = target;
+  let restorableInApp = true;
+
+  if (host.useSystemTrash) {
+    const trashMover = host.options.moveToSystemTrash ?? moveToSystemTrash;
+    try {
+      const trashResult = await trashMover([target]) as { moved?: unknown } | undefined;
+      if (trashResult && typeof trashResult === 'object' && Array.isArray(trashResult.moved) && trashResult.moved.length === 0) {
+        throw new Error('Recycle Bin moved 0 items');
+      }
+      movedToSystemTrash = true;
+      usingFallbackTrash = false;
+      finalTrashDir = 'Recycle Bin';
+      finalRestorePath = '';
+      restorableInApp = false;
+    } catch {
+      // 系统回收站不可用时，保留已落盘的 fallbackTrashDir 快照与恢复清单，支持应用内可撤回恢复
+      movedToSystemTrash = false;
+      usingFallbackTrash = true;
+      finalTrashDir = vaultRoot;
+      finalRestorePath = target;
+      restorableInApp = true;
+    }
+  }
+
+  const supersededSnapshotPaths = usingFallbackTrash
+    ? await collectSupersededFallbackSnapshots(host.fallbackTrashDir(), snapshotFolderName, options.keepLocalSnapshots)
+    : [];
+
+  const movedItemCount = movedLogicalNames.size;
+  const hasSkippedBrowser = skippedNames.includes('AgentBrowserCache');
+  const skipSuffix = hasSkippedBrowser ? bt('maintenance.clear.skip_browser_suffix') : '';
+  const message = options.simpleMessage
+    ? bt('maintenance.simple.cleared_msg', { size: formatClearedBytesLabel(clearedBytes), skipSuffix })
+    : bt('maintenance.clear.success', { count: movedItemCount, skipSuffix });
+
+  return {
+    ok: true,
+    message,
+    moved: movedItemCount,
+    movedPaths: moved.length,
+    skipped: skippedNames,
+    clearedBytes,
+    clearedFiles,
+    snapshotId: snapshotFolderName,
+    restorePath: finalRestorePath,
+    trashDir: finalTrashDir,
+    usingFallbackTrash,
+    movedToSystemTrash,
+    restorableInApp,
+    supersededSnapshotPaths,
+  };
+}
+
+export async function restoreSnapshotFromVaultForHost(
+  host: MaintenanceVaultHost,
+  snapshotId: unknown,
+) {
+  if (typeof snapshotId !== 'string' || !/^GravityBox-缓存-\d+$/.test(snapshotId)) {
+    throw Error(bt('maintenance.err.invalid_snapshot_id'));
+  }
+  await host.guardHostStoppedForMutation('maintenance.err.quit_before_restore');
+  let dir = '';
+  for (const vaultRoot of host.candidateTrashDirs()) {
+    const candidate = join(vaultRoot, snapshotId);
+    const st = await lstat(candidate).catch(error => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' || isTrashPermissionError(error)) return null;
+      throw error;
+    });
+    if (st && !st.isSymbolicLink() && st.isDirectory()) {
+      dir = candidate;
+      break;
+    }
+  }
+  if (!dir) {
+    throw Error(bt('maintenance.err.snapshot_not_found'));
+  }
+  const manifestPath = join(dir, '恢复清单.json');
+  let manifest: MaintenanceManifest;
+  try {
+    manifest = await readMaintenanceManifest(manifestPath);
+  } catch {
+    throw Error(bt('maintenance.err.manifest_corrupt'));
+  }
+  if (manifest.transaction && ['prepared', 'recovery-required'].includes(manifest.transaction.phase)) {
+    await reconcileMoves(manifestPath, manifest, move => host.guardJournalMove(dir, move));
+    host.clearCachedProtectedSummary();
+    await host.options.onMutated?.();
+    return { ok: true, restored: 0, items: [], displacedCount: 0, message: bt('maintenance.restore.reconciled') };
+  }
+  if (manifest.transaction?.phase === 'rolled-back' && manifest.transaction.purpose !== 'restore') throw Error(bt('maintenance.err.already_rolled_back'));
+  if (manifest.interrupted) throw Error(bt('maintenance.err.interrupted_snapshot'));
+  if (manifest.restoredAt) throw Error(bt('maintenance.err.already_restored'));
+  const moved: ManifestMovedRecord[] = Array.isArray(manifest.moved) ? (manifest.moved as ManifestMovedRecord[]) : [];
+  if (moved.length === 0) throw Error(bt('maintenance.err.snapshot_empty'));
+
+  const isSchemaV2 = manifest.schema === 2;
+  const allowedLegacySet = new Set<string>([
+    ...ALL_ALLOWED_CACHE_NAMES,
+    ...STATEFUL_CACHE_NAMES,
+  ]);
+
+  interface ValidatedMovePlan {
+    label: string;
+    entryName: string;
+    expectedFrom: string;
+    expectedTo: string;
+    ownerRoot: string;
+    requiredSidecars: ManifestSidecarRef[];
+  }
+  const plans: ValidatedMovePlan[] = [];
+  const seenFromPaths = new Set<string>();
+  const seenToPaths = new Set<string>();
+
+  // === 阶段 1：全量预检 ===
+  for (const item of moved) {
+    const toPath = typeof item?.to === 'string' ? item.to : '';
+    const fromPath = typeof item?.from === 'string' ? item.from : '';
+    const requiredSidecars = extractExpectedSidecars(manifest, item);
+
+    if (!isSchemaV2) {
+      const name = basename(toPath);
+      if (!name || !allowedLegacySet.has(name)) throw Error(bt('maintenance.err.unauthorized_dir'));
+      if (seenToPaths.has(name)) throw Error(bt('maintenance.err.duplicate_item', { name }));
+      seenToPaths.add(name);
+      const expectedTo = join(dir, name);
+      const expectedFrom = join(host.profile, name);
+      if (!pathsEqual(toPath, expectedTo)) throw Error(bt('maintenance.err.snapshot_path_invalid'));
+      plans.push({
+        label: name,
+        entryName: name,
+        expectedFrom,
+        expectedTo,
+        ownerRoot: resolve(host.profile),
+        requiredSidecars,
+      });
+    } else {
+      const entryName = typeof item?.entryName === 'string' ? item.entryName : basename(toPath);
+      if (!entryName || !allowedLegacySet.has(entryName)) {
+        throw Error(bt('maintenance.err.unauthorized_dir'));
+      }
+      if (!toPath || !fromPath || !isStrictSubpath(dir, toPath)) {
+        throw Error(bt('maintenance.err.snapshot_path_invalid'));
+      }
+      const ownerRoot = host.resolveAllowedOwnerRoot(fromPath);
+      if (!ownerRoot) {
+        throw Error(bt('maintenance.err.snapshot_out_of_bounds'));
+      }
+      const normFrom = resolve(fromPath);
+      if (hasForbiddenRelativeSegment(ownerRoot, normFrom)) {
+        throw Error(bt('maintenance.err.protected_path_hit'));
+      }
+      const normTo = resolve(toPath);
+      if (seenFromPaths.has(normFrom) || seenToPaths.has(normTo)) {
+        throw Error(bt('maintenance.err.duplicate_item', { name: entryName }));
+      }
+      seenFromPaths.add(normFrom);
+      seenToPaths.add(normTo);
+      plans.push({
+        label: basename(normFrom),
+        entryName,
+        expectedFrom: normFrom,
+        expectedTo: normTo,
+        ownerRoot,
+        requiredSidecars,
+      });
+    }
+  }
+
+  for (const plan of plans) {
+    const toStat = await lstat(plan.expectedTo).catch(() => null);
+    if (!toStat || toStat.isSymbolicLink()) {
+      throw Error(bt('maintenance.err.snapshot_entry_missing', { label: plan.label }));
+    }
+    await assertSafeDirectoryChain(plan.ownerRoot, plan.expectedFrom, {
+      allowMissing: true,
+      boundaryError: bt('maintenance.err.tx_out_of_bounds'),
+      rootError: bt('maintenance.err.tx_root_mismatch'),
+      segmentError: bt('maintenance.err.tx_parent_mismatch'),
+    });
+    const requiredSuffixSet = new Set(plan.requiredSidecars.map(s => s.suffix));
+    for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
+      const sideTo = `${plan.expectedTo}${suffix}`;
+      const sideStat = await lstat(sideTo).catch(() => null);
+      if (sideStat && sideStat.isSymbolicLink()) {
+        throw Error(bt('maintenance.err.snapshot_log_symlink', { label: plan.label, suffix }));
+      }
+      if (requiredSuffixSet.has(suffix) && (!sideStat || !sideStat.isFile())) {
+        throw Error(bt('maintenance.err.snapshot_entry_missing', { label: `${plan.label}${suffix}` }));
+      }
+      const sideExisting = await lstat(`${plan.expectedFrom}${suffix}`).catch(() => null);
+      if (sideExisting && sideExisting.isSymbolicLink()) {
+        throw Error(bt('maintenance.err.target_symlink', { path: `${plan.label}${suffix}` }));
+      }
+    }
+    const existingFrom = await lstat(plan.expectedFrom).catch(() => null);
+    if (existingFrom && existingFrom.isSymbolicLink()) {
+      throw Error(bt('maintenance.err.target_symlink', { path: plan.label }));
+    }
+  }
+
+  const displacedDir = join(dir, 'displaced');
+  const displacedItems: Array<{ original: string; displaced: string; isSidecar?: boolean }> = [];
+  const operations: JournalMove[] = [];
+  let sequence = 0;
+  for (const plan of plans) {
+    for (const suffix of ['', '-journal', '-wal', '-shm']) {
+      const original = plan.expectedFrom + suffix;
+      const existing = await lstat(original).catch(error => { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; });
+      if (existing) {
+        const displaced = join(displacedDir, `${plan.label}${suffix}.displaced-${Date.now()}-${++sequence}-${randomUUID()}`);
+        displacedItems.push({ original, displaced, ...(suffix ? { isSidecar: true } : {}) });
+        operations.push({ from: original, to: displaced });
+      }
+    }
+  }
+  for (const plan of plans) {
+    for (const suffix of ['', '-journal', '-wal', '-shm']) {
+      const source = plan.expectedTo + suffix;
+      if (await lstat(source).catch(error => { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; })) {
+        operations.push({ from: source, to: plan.expectedFrom + suffix });
+      }
+    }
+  }
+  const uniqueDisplacedCount = displacedItems.filter(item => !item.isSidecar).length;
+  await executeMoves(manifestPath, manifest, operations, move => host.guardJournalMove(dir, move), {
+    restoredAt: new Date().toISOString(), displacedCount: uniqueDisplacedCount,
+    displaced: displacedItems.map(item => ({ from: item.original, to: item.displaced })),
+  });
+  host.clearCachedProtectedSummary();
+  const restoredLogicalNames = new Set(plans.map(plan => plan.entryName));
+
+  if (host.options.onMutated) {
+    await host.options.onMutated();
+  }
+
+  const restoredNames = Array.from(restoredLogicalNames);
+  const restoredTitles = restoredNames.map(n => getCacheMetadata(n)?.title ?? n);
+  const titles = restoredTitles.join(bt('common.list_separator'));
+  return {
+    ok: true,
+    restored: restoredNames.length,
+    items: restoredNames,
+    displacedCount: uniqueDisplacedCount,
+    message: uniqueDisplacedCount > 0
+      ? bt('maintenance.restore.success_displaced', { titles, count: uniqueDisplacedCount })
+      : bt('maintenance.restore.success', { titles }),
+  };
+}

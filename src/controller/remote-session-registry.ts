@@ -3,7 +3,7 @@ import type { RemoteRpcClientLike } from '../ssh-remote-rpc.js';
 import { resolveSessionRemoteEnvironmentId } from '../remote-usage-sync.js';
 import { mergeLiveQuotaWithSaved } from '../ipc-projections.js';
 import type { LiveLanguageServerStatus, QuotaData } from '../accounts.js';
-import type { ConnectedRemoteRpcTarget, PageSession, RemoteSessionState } from './types.js';
+import type { ConnectedRemoteRpcTarget, PageSession, RemoteQuotaOverview, RemoteSessionState } from './types.js';
 
 export class RemoteSessionRegistry {
   public readonly remoteSessions = new Map<string, RemoteSessionState>();
@@ -357,7 +357,7 @@ export class RemoteSessionRegistry {
     observedAtMs?: number;
     quotaIncluded?: boolean;
     matchAccountId?: (email: string) => string | null;
-    getQuotaOverview?: (quota: QuotaData, nowMs: number) => any;
+    getQuotaOverview?: (quota: QuotaData, nowMs: number) => RemoteQuotaOverview;
   }): boolean {
     const observedAtMs = params.observedAtMs ?? Date.now();
     const quotaIncluded = params.quotaIncluded !== false;
@@ -441,7 +441,7 @@ export class RemoteSessionRegistry {
     environmentId?: string;
     nowMs?: number;
     matchAccountId?: (email: string) => string | null;
-    getQuotaOverview?: (quota: QuotaData, nowMs: number) => any;
+    getQuotaOverview?: (quota: QuotaData, nowMs: number) => RemoteQuotaOverview;
     shouldContinue?: () => boolean;
   }): Promise<RemoteSessionState[]> {
     const pages = this.getPages();

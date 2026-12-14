@@ -44,8 +44,8 @@ export class ReentrantMutex {
           current.catch(() => {}),
           new Promise<never>((_, reject) => {
             timer = setTimeout(() => {
-              const err = new Error(bt('mutex.timeout', { label }));
-              (err as any).code = 'ELOCKTIMEOUT';
+              const err: NodeJS.ErrnoException = new Error(bt('mutex.timeout', { label }));
+              err.code = 'ELOCKTIMEOUT';
               reject(err);
             }, timeoutMs);
           }),

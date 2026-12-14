@@ -2,143 +2,51 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defaultAntigravityInstallDirs, isPathUnder, normalizePathForCompare } from './paths.js';
+import {
+  Win32HelperError,
+  type Win32AppProcess,
+  type Win32AppProcessRole,
+  type Win32FileOwnerResult,
+  type Win32GracefulCloseOptions,
+  type Win32GracefulCloseReason,
+  type Win32GracefulCloseResult,
+  type Win32HelperOptions,
+  type Win32LsProcess,
+  type Win32PeVersion,
+  type Win32PipeRequestOptions,
+  type Win32PipeVerifyReason,
+  type Win32PortOwner,
+  type Win32ProcessTreeEntry,
+  type Win32VerifyPipeServerOptions,
+  type Win32VerifyPipeServerResult,
+  type WindowsDetachedDaemonKind,
+  type WindowsProcessClassification,
+} from './win32-helper-types.js';
+import { classifyWindowsProcesses } from './win32-process-classify.js';
 
-export interface Win32HelperOptions {
-  helperPath?: string;
-  timeoutMs?: number;
-  signal?: AbortSignal;
-}
-
-export interface Win32LsProcess {
-  pid: number;
-  exePath: string;
-  cmdLine: string;
-  ports: number[];
-  csrfToken: string | null;
-}
-
-export interface Win32PortOwner {
-  pid: number;
-  exePath: string;
-  localAddress: string;
-  port: number;
-}
-
-export type Win32AppProcessRole = 'ui' | 'detached_daemon' | 'crashpad' | 'other';
-
-export interface Win32AppProcess {
-  pid: number;
-  ppid?: number;
-  exePath: string;
-  cmdLine: string;
-  role?: Win32AppProcessRole;
-}
-
-export interface Win32ProcessTreeEntry {
-  pid: number;
-  ppid: number;
-  exeName: string;
-  exePath: string;
-  cmdLine: string;
-}
-
-export type WindowsDetachedDaemonKind = 'language_server' | 'sidecar';
-
-export interface WindowsProcessClassification {
-  uiRunning: boolean;
-  insidersRunning: boolean;
-  detachedDaemons: Array<{
-    pid: number;
-    ppid: number;
-    kind: WindowsDetachedDaemonKind;
-    exePath: string;
-    cmdLine: string;
-  }>;
-  detachedDaemonKinds: WindowsDetachedDaemonKind[];
-}
-
-export type Win32GracefulCloseReason =
-  | 'clean_exit'
-  | 'background_resident'
-  | 'background_terminated'
-  | 'visible_window_open'
-  | 'timeout'
-  | (string & {});
-
-export interface Win32GracefulCloseResult {
-  closed: boolean;
-  remainingPids: number[];
-  reason?: Win32GracefulCloseReason;
-}
-
-export interface Win32GracefulCloseOptions extends Win32HelperOptions {
-  closeTimeoutMs?: number;
-  /**
-   * Explicit user-confirmed opt-in to terminate headless/background processes
-   * remaining after all visible windows have closed (`--confirm-background-exit`).
-   * Default `false`: strictly graceful WM_CLOSE only, zero TerminateProcess.
-   */
-  confirmBackgroundExit?: boolean;
-  /**
-   * Explicit user-confirmed opt-in to also include detached background daemons
-   * (`language_server` / `sidecar`) when `confirmBackgroundExit` is `true`.
-   */
-  includeDetachedDaemons?: boolean;
-  graceMs?: number;
-}
-
-export type Win32PipeVerifyReason =
-  | 'pid_mismatch'
-  | 'sid_mismatch'
-  | 'integrity_mismatch'
-  | 'exe_mismatch'
-  | 'pipe_not_found'
-  | (string & {});
-
-export interface Win32VerifyPipeServerOptions extends Win32HelperOptions {
-  expectedPid?: number;
-  expectedExe?: string;
-}
-
-export interface Win32VerifyPipeServerResult {
-  verified: boolean;
-  pipeName: string;
-  serverPid: number | null;
-  sameUserSid: boolean;
-  exePath: string;
-  reason: Win32PipeVerifyReason | null;
-}
-
-export interface Win32FileOwnerResult {
-  ownedByCurrentUser: boolean;
-  isReparsePoint: boolean;
-  reason: string | null;
-}
-
-export interface Win32PipeRequestOptions extends Win32HelperOptions {
-  pipeName: string;
-  expectedPid: number;
-  expectedExe?: string;
-  requestPayload: Record<string, unknown>;
-}
-
-export interface Win32PeVersion {
-  fileVersion: string;
-  productVersion: string;
-  productName: string;
-  companyName: string;
-}
-
-export class Win32HelperError extends Error {
-  readonly code: string;
-
-  constructor(code: string, message: string) {
-    super(message);
-    this.name = 'Win32HelperError';
-    this.code = code;
-  }
-}
+export {
+  Win32HelperError,
+  classifyWindowsProcesses,
+};
+export type {
+  Win32HelperOptions,
+  Win32LsProcess,
+  Win32PortOwner,
+  Win32AppProcessRole,
+  Win32AppProcess,
+  Win32ProcessTreeEntry,
+  WindowsDetachedDaemonKind,
+  WindowsProcessClassification,
+  Win32GracefulCloseReason,
+  Win32GracefulCloseResult,
+  Win32GracefulCloseOptions,
+  Win32PipeVerifyReason,
+  Win32VerifyPipeServerOptions,
+  Win32VerifyPipeServerResult,
+  Win32FileOwnerResult,
+  Win32PipeRequestOptions,
+  Win32PeVersion,
+};
 
 const HELPER_BINARY_NAME = 'gravitybox-win-helper.exe';
 const MAX_HELPER_OUTPUT_BYTES = 4 * 1024 * 1024;
@@ -540,157 +448,6 @@ export async function processTree(
       cmdLine: typeof item.cmdLine === 'string' ? item.cmdLine : '',
     }))
     .filter((item) => item.pid > 0);
-}
-
-function windowsExeBasenameLower(exePath: string, cmdLine: string): string {
-  const norm = normalizePathForCompare(exePath || '', 'win32');
-  if (norm) {
-    const slash = norm.lastIndexOf('/');
-    return slash >= 0 ? norm.slice(slash + 1) : norm;
-  }
-  const trimmed = cmdLine.trim();
-  if (!trimmed) return '';
-  const firstToken = trimmed.startsWith('"')
-    ? trimmed.slice(1, Math.max(1, trimmed.indexOf('"', 1)))
-    : (trimmed.split(/\s+/)[0] ?? '');
-  const normTok = normalizePathForCompare(firstToken, 'win32');
-  const slash = normTok.lastIndexOf('/');
-  return slash >= 0 ? normTok.slice(slash + 1) : normTok;
-}
-
-const WINDOWS_INSIDERS_PATH_RE = /\/antigravity(?:\s*-\s*|\s+)insiders(?:\/|$)/i;
-const WINDOWS_INSIDERS_EXE_RE = /^antigravity(?:\s*-\s*|\s+)insiders\.exe$/i;
-
-/**
- * Classify Windows Antigravity processes using the same isolation contract as macOS:
- * - Excludes `chrome_crashpad_handler.exe`
- * - Flags any Insiders executable under Insiders roots
- * - Distinguishes live UI / browser helpers from detached background daemons (`language_server` / `sidecar`)
- */
-export function classifyWindowsProcesses(
-  processes: Win32AppProcess[],
-  stableAppPath: string,
-  installDirs: string[] = defaultAntigravityInstallDirs(),
-): WindowsProcessClassification {
-  const cleanDir = (dir: string) => dir.replace(/[\\/]+$/, '');
-  const stableRoots = Array.from(new Set([
-    stableAppPath,
-    ...installDirs.map((dir) => `${cleanDir(dir)}\\Antigravity`),
-  ].filter(Boolean)));
-  const insidersRoots = Array.from(new Set(
-    installDirs.flatMap((dir) => {
-      const base = cleanDir(dir);
-      return [
-        `${base}\\Antigravity - Insiders`,
-        `${base}\\Antigravity Insiders`,
-        `${base}\\Antigravity-Insiders`,
-      ];
-    }),
-  ));
-  const isInsidersProcess = (proc: Win32AppProcess, exeName: string): boolean => {
-    if (insidersRoots.some((root) => isPathUnder(proc.exePath, root, 'win32'))) return true;
-    const normExe = normalizePathForCompare(proc.exePath, 'win32');
-    return WINDOWS_INSIDERS_PATH_RE.test(normExe) || WINDOWS_INSIDERS_EXE_RE.test(exeName);
-  };
-
-  const byPid = new Map<number, Win32AppProcess>();
-  const uiRootPids = new Set<number>();
-  for (const proc of processes) {
-    byPid.set(proc.pid, proc);
-    const exeName = windowsExeBasenameLower(proc.exePath, proc.cmdLine);
-    if (proc.role === 'crashpad' || exeName === 'chrome_crashpad_handler.exe') continue;
-    if (isInsidersProcess(proc, exeName)) continue;
-    if (proc.role === 'ui' || (proc.role === undefined && exeName === 'antigravity.exe')) {
-      uiRootPids.add(proc.pid);
-    }
-  }
-
-  const hasUiAncestor = (proc: Win32AppProcess): boolean => {
-    if (typeof proc.ppid !== 'number' || proc.ppid <= 0) return false;
-    const visited = new Set<number>([proc.pid]);
-    let cur = proc.ppid;
-    while (cur > 0 && !visited.has(cur)) {
-      if (uiRootPids.has(cur)) return true;
-      visited.add(cur);
-      const parent = byPid.get(cur);
-      if (!parent || typeof parent.ppid !== 'number' || parent.ppid <= 0) break;
-      cur = parent.ppid;
-    }
-    return false;
-  };
-
-  let uiRunning = false;
-  let insidersRunning = false;
-  const detachedDaemons: WindowsProcessClassification['detachedDaemons'] = [];
-
-  for (const proc of processes) {
-    const exeName = windowsExeBasenameLower(proc.exePath, proc.cmdLine);
-    if (
-      proc.role === 'crashpad' ||
-      exeName === 'chrome_crashpad_handler.exe' ||
-      exeName === 'chrome_crashpad_handler'
-    ) {
-      continue;
-    }
-    if (isInsidersProcess(proc, exeName)) {
-      insidersRunning = true;
-      continue;
-    }
-    const matchesStable = stableRoots.some((root) => isPathUnder(proc.exePath, root, 'win32'));
-    if (!matchesStable && proc.role === undefined) {
-      continue;
-    }
-
-    if (proc.role === 'detached_daemon') {
-      const kind: WindowsDetachedDaemonKind = exeName.includes('language_server') ? 'language_server' : 'sidecar';
-      detachedDaemons.push({
-        pid: proc.pid,
-        ppid: proc.ppid ?? 0,
-        kind,
-        exePath: proc.exePath,
-        cmdLine: proc.cmdLine,
-      });
-      continue;
-    }
-
-    if (proc.role === 'ui') {
-      uiRunning = true;
-      continue;
-    }
-
-    const isLsExe = exeName.startsWith('language_server');
-    const isSidecarCmd =
-      proc.cmdLine.includes('sidecar_sdk') && !/--type=(renderer|gpu-process|utility|zygote|broker|ppapi)\b/i.test(proc.cmdLine);
-    if (proc.role === undefined && (isLsExe || isSidecarCmd)) {
-      const attachedToUi = typeof proc.ppid === 'number' && proc.ppid > 0
-        ? hasUiAncestor(proc)
-        : uiRootPids.size > 0;
-      if (!attachedToUi) {
-        detachedDaemons.push({
-          pid: proc.pid,
-          ppid: proc.ppid ?? 0,
-          kind: isLsExe ? 'language_server' : 'sidecar',
-          exePath: proc.exePath,
-          cmdLine: proc.cmdLine,
-        });
-        continue;
-      }
-    }
-
-    uiRunning = true;
-  }
-
-  const presentKinds = new Set(detachedDaemons.map((d) => d.kind));
-  const detachedDaemonKinds: WindowsDetachedDaemonKind[] = (['language_server', 'sidecar'] as const).filter((k) =>
-    presentKinds.has(k),
-  );
-
-  return {
-    uiRunning,
-    insidersRunning,
-    detachedDaemons,
-    detachedDaemonKinds,
-  };
 }
 
 /**

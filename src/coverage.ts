@@ -407,13 +407,20 @@ export function coverageMetricSnapshot(report?: CoverageReport): CoverageMetrics
   };
 }
 
-export function recordCoverageVisit(report: CoverageReport, route: string, audit: any) {
+export function recordCoverageVisit(report: CoverageReport, route: string, audit: unknown) {
   // A report may contain only keys already catalogued, even if a page returns an unexpected payload.
-  const observations = new Map<string,string>();
-  for (const row of Array.isArray(audit?.observations) ? audit.observations.slice(0,20000) : []) if (typeof row?.key === 'string' && ['verified','untranslated'].includes(row.state)) observations.set(normalize(row.key),row.state);
-  for (const entry of report.entries) { const state=observations.get(normalize(entry.key)); if(state && !['native','preserved'].includes(entry.status)) { entry.observed=state as 'verified'|'untranslated';entry.observations=(entry.observations??0)+1;entry.confidence='ui';if(entry.status==='review')entry.status='missing'; } }
-  report.visits.push({ at:new Date().toISOString(),route: /^\/(?:settings(?:\/[a-z-]+)?|history|customizations(?:\/[a-z-]+)?|automations|feeds(?:\/[a-z-]+)?)?$/.test(route)?route:'/other',observations:report.entries.filter(e=>e.status!=='native'&&observations.has(normalize(e.key))).length,unknownUiCount:Math.max(0,Number(audit?.unmatchedCount)||0),protectedCount:Math.max(0,Number(audit?.protectedCount)||0),truncated:!!audit?.truncated });
-  report.visits=report.visits.slice(-100);recountCoverage(report);
+  const auditObj = audit && typeof audit === 'object' ? (audit as Record<string, unknown>) : null;
+  const observations = new Map<string, string>();
+  const rawObs = Array.isArray(auditObj?.observations) ? auditObj.observations.slice(0, 20000) : [];
+  for (const item of rawObs) {
+    const row = item && typeof item === 'object' ? (item as Record<string, unknown>) : null;
+    if (typeof row?.key === 'string' && typeof row.state === 'string' && ['verified', 'untranslated'].includes(row.state)) {
+      observations.set(normalize(row.key), row.state);
+    }
+  }
+  for (const entry of report.entries) { const state = observations.get(normalize(entry.key)); if (state && !['native', 'preserved'].includes(entry.status)) { entry.observed = state as 'verified' | 'untranslated'; entry.observations = (entry.observations ?? 0) + 1; entry.confidence = 'ui'; if (entry.status === 'review') entry.status = 'missing'; } }
+  report.visits.push({ at: new Date().toISOString(), route: /^\/(?:settings(?:\/[a-z-]+)?|history|customizations(?:\/[a-z-]+)?|automations|feeds(?:\/[a-z-]+)?)?$/.test(route) ? route : '/other', observations: report.entries.filter(e => e.status !== 'native' && observations.has(normalize(e.key))).length, unknownUiCount: Math.max(0, Number(auditObj?.unmatchedCount) || 0), protectedCount: Math.max(0, Number(auditObj?.protectedCount) || 0), truncated: !!auditObj?.truncated });
+  report.visits = report.visits.slice(-100); recountCoverage(report);
 }
 const coverageStatusNames: Record<string,string> = { translated:'词典已覆盖', missing:'缺少译文', unchanged:'原样译文待确认', preserved:'保留名称',review:'候选需人工分类',dynamic:'动态片段待分类',native:'原生界面单独处理',verified:'实机已验证',untranslated:'实机仍为英文' };
 export function coverageMarkdown(report: CoverageReport) {
