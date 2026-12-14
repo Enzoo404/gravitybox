@@ -44,6 +44,13 @@ export type CliSnapshot = {
   afterDigest?: string;
   afterEmail?: string;
   afterRefreshDigest?: string;
+  deletedAfter?: boolean;
+};
+
+export type UnifiedFlagSnapshot = {
+  path: string;
+  existedBefore: boolean;
+  existsAfter: boolean;
 };
 
 export type Journal = {
@@ -59,6 +66,12 @@ export type Journal = {
   keychainBefore: string | null;
   keychainAfter: string;
   keychainAfterDigest?: string;
+  keychainSlot?: 'legacy' | 'unified';
+  legacyKeychainUntouched?: boolean;
+  unifiedKeychainBefore?: string | null;
+  unifiedKeychainAfter?: string | null;
+  unifiedKeychainAfterDigest?: string;
+  unifiedFlagSnapshots?: UnifiedFlagSnapshot[];
   at: string;
   clearedAt?: string;
   expiredAt?: string;
@@ -77,6 +90,10 @@ export type RollbackRecord = {
   cliWarnings?: string[];
   keychainBefore: string | null;
   keychainAfter: string | null;
+  legacyKeychainUntouched?: boolean;
+  unifiedKeychainBefore?: string | null;
+  unifiedKeychainAfter?: string | null;
+  unifiedFlagSnapshots?: UnifiedFlagSnapshot[];
   originalJournal: Journal;
 };
 

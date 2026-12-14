@@ -32,6 +32,7 @@ export interface TokenData {
   session_id?: string | null;
   is_gcp_tos: boolean;
   id_token?: string | null;
+  unified?: boolean;
 }
 
 export interface QuotaBucket {
@@ -254,6 +255,7 @@ export interface UpsertAccountInput {
     oauthClientKey?: string | null;
     isGcpTos?: boolean;
     idToken?: string | null;
+    unified?: boolean;
   };
   access_token?: string;
   accessToken?: string;
@@ -276,6 +278,7 @@ export interface UpsertAccountInput {
   isGcpTos?: boolean;
   id_token?: string | null;
   idToken?: string | null;
+  unified?: boolean;
   device_profile?: DeviceProfile | null;
   quota?: QuotaData | null;
   quota_refresh_error?: string | null;

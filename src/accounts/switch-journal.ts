@@ -122,7 +122,7 @@ export function valueContainsEmail(raw: unknown, emailLower: string): boolean {
 }
 
 export function journalReferencesAccount(
-  journal: Pick<Journal, 'before' | 'after' | 'files' | 'cliSnapshots' | 'keychainBefore'>,
+  journal: Pick<Journal, 'before' | 'after' | 'files' | 'cliSnapshots' | 'keychainBefore' | 'unifiedKeychainBefore'>,
   target: { id: string; email?: string | null }
 ): boolean {
   const id = target.id.trim();
@@ -155,6 +155,7 @@ export function journalReferencesAccount(
       if (valueContainsEmail(snap.before, emailLower)) return true;
     }
     if (valueContainsEmail(journal.keychainBefore, emailLower)) return true;
+    if (valueContainsEmail(journal.unifiedKeychainBefore, emailLower)) return true;
     for (const val of Object.values(journal.before || {})) {
       if (valueContainsEmail(val, emailLower)) return true;
     }
@@ -263,6 +264,9 @@ export function completedRollbackJournal(journal: Journal): Journal {
     keychainBefore: null,
     keychainAfter: '',
     keychainAfterDigest: undefined,
+    ...(journal.unifiedKeychainBefore !== undefined ? { unifiedKeychainBefore: null } : {}),
+    ...(journal.unifiedKeychainAfter !== undefined ? { unifiedKeychainAfter: null } : {}),
+    ...(journal.unifiedKeychainAfterDigest !== undefined ? { unifiedKeychainAfterDigest: undefined } : {}),
     status: 'rolled-back',
   };
 }
@@ -278,6 +282,9 @@ export function pendingCliRollbackJournal(journal: Journal, retryableSnapshots: 
     keychainBefore: null,
     keychainAfter: '',
     keychainAfterDigest: undefined,
+    ...(journal.unifiedKeychainBefore !== undefined ? { unifiedKeychainBefore: null } : {}),
+    ...(journal.unifiedKeychainAfter !== undefined ? { unifiedKeychainAfter: null } : {}),
+    ...(journal.unifiedKeychainAfterDigest !== undefined ? { unifiedKeychainAfterDigest: undefined } : {}),
     status: 'cli-rollback-pending',
   };
 }

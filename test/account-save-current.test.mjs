@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -480,4 +480,90 @@ test('refreshQuota: 当前桌面账号缺失 OAuth client 且 LS 不可用时抛
       );
     }
   }
+});
+
+test('saveCurrentAccount: Antigravity 2.40.0 Unified 槽位激活时优先读取 antigravity-unified 并持久化 unified=true', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'gb-save-unified-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const stateDir = join(root, 'state');
+  const appSupportDir = join(root, 'AppSupport');
+  const geminiDir = join(root, '.gemini');
+  await mkdir(geminiDir, { recursive: true });
+  await writeFile(join(geminiDir, 'antigravity-unified-session'), '', { mode: 0o600 });
+
+  // 旧 state.vscdb 与旧 legacy keychain 仍留有历史账号，不应干扰已激活的 Unified 槽位
+  const vscdbPath = join(appSupportDir, 'Antigravity', 'User', 'globalStorage', 'state.vscdb');
+  await createStateVscdb(vscdbPath, {
+    accessToken: 'stale-vscdb-access',
+    refreshToken: '1//stale-vscdb-rt',
+    expirySec: nowSec + 3000,
+    email: 'stale-legacy@example.invalid',
+  });
+
+  const keychain = new MockKeychainAdapter();
+  await keychain.writePassword(
+    'gemini',
+    'antigravity',
+    buildKeychainSecret({
+      access_token: 'stale-legacy-access',
+      refresh_token: '1//stale-legacy-rt',
+      expires_in: 3600,
+      expiry_timestamp: nowSec + 3000,
+      email: 'stale-legacy@example.invalid',
+    }, 'stale-legacy@example.invalid'),
+  );
+  await keychain.writePassword(
+    'gemini',
+    'antigravity-unified',
+    buildKeychainSecret({
+      access_token: 'fresh-unified-access',
+      refresh_token: '1//fresh-unified-rt',
+      expires_in: 3600,
+      expiry_timestamp: nowSec + 3500,
+      email: 'unified-user@example.invalid',
+    }, 'unified-user@example.invalid'),
+  );
+
+  const mgr = new AccountsManager(stateDir);
+  const saved = await mgr.saveCurrentAccount({
+    keychain,
+    homeDir: root,
+    appSupportDir,
+  });
+
+  assert.equal(saved.email, 'unified-user@example.invalid');
+  assert.equal(saved.token.refresh_token, '1//fresh-unified-rt');
+  assert.equal(saved.token.access_token, 'fresh-unified-access');
+  assert.equal(saved.token.unified, true, '从 antigravity-unified 槽位采集的账号必须标记 unified=true');
+
+  // 文件回退模式（jetski-standalone-oauth-token-unified-session + jetski-standalone-oauth-token-unified）
+  const rootFile = await mkdtemp(join(tmpdir(), 'gb-save-unified-file-'));
+  t.after(() => rm(rootFile, { recursive: true, force: true }));
+  const fileGeminiDir = join(rootFile, '.gemini');
+  await mkdir(fileGeminiDir, { recursive: true });
+  await writeFile(join(fileGeminiDir, 'jetski-standalone-oauth-token-unified-session'), '', { mode: 0o600 });
+  await writeFile(
+    join(fileGeminiDir, 'jetski-standalone-oauth-token-unified'),
+    JSON.stringify({
+      token: {
+        access_token: 'file-unified-access',
+        refresh_token: '1//file-unified-rt',
+        expiry: new Date((nowSec + 3600) * 1000).toISOString(),
+      },
+      id_token_email: 'file-unified@example.invalid',
+      unified: true,
+    }),
+    { mode: 0o600 },
+  );
+  const fileMgr = new AccountsManager(join(rootFile, 'state'));
+  const savedFile = await fileMgr.saveCurrentAccount({
+    keychain: new MockKeychainAdapter(),
+    homeDir: rootFile,
+    appSupportDir: join(rootFile, 'AppSupport'),
+  });
+  assert.equal(savedFile.email, 'file-unified@example.invalid');
+  assert.equal(savedFile.token.refresh_token, '1//file-unified-rt');
+  assert.equal(savedFile.token.unified, true);
 });

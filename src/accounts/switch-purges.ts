@@ -144,7 +144,7 @@ export async function readRecoveryInfo(ctx: SwitchPurgeContext) {
       pending,
       expired: !pending && (journal.status === 'expired' || !expiresAt || Date.parse(expiresAt) < ctx.nowMs()),
       digest: sha256(raw),
-      containsCredentials: interruptedUndo || hasBeforeCreds || hasFileCreds || !!journal.keychainBefore || hasCliCreds,
+      containsCredentials: interruptedUndo || hasBeforeCreds || hasFileCreds || !!journal.keychainBefore || !!journal.unifiedKeychainBefore || hasCliCreds,
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { available: false };

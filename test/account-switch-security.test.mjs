@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { AccountSwitchService, DatabaseTransaction } from '../dist/account-switch.js';
-import { AccountsManager, MockKeychainAdapter } from '../dist/accounts.js';
+import { AccountsManager, MockKeychainAdapter, decodeKeychainOauthPayload } from '../dist/accounts.js';
 import { sqliteExec, sqliteQueryAll } from './test-ipc.mjs';
 
 function makeAccount(id, email, opts = {}) {
@@ -707,6 +707,161 @@ test('P1-01: DatabaseTransaction 跨管道块读取超长多字节 UTF-8 不产�
     } finally {
       await tx.close();
     }
+  } finally {
+    await rm(env.root, { recursive: true, force: true });
+  }
+});
+
+test('Issue #66: Antigravity 2.40.0 Unified 槽位 -> Legacy 槽位切号清理 unified 标志与凭据，且可完整回滚', async () => {
+  const env = await setupSandbox();
+  try {
+    const geminiDir = join(env.root, '.gemini');
+    await mkdir(geminiDir, { recursive: true });
+    const unifiedFlagPath = join(geminiDir, 'antigravity-unified-session');
+    const unifiedTokenFilePath = join(geminiDir, 'jetski-standalone-oauth-token-unified');
+    await writeFile(unifiedFlagPath, '', { mode: 0o600 });
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const unifiedPayloadA = JSON.stringify({
+      token: {
+        access_token: 'ya29.unified-a-live',
+        token_type: 'Bearer',
+        refresh_token: '1//unified-a-rt',
+        expiry: new Date((nowSec + 3600) * 1000).toISOString(),
+        email: 'unified-a@example.test',
+      },
+      auth_method: 'consumer',
+      id_token_email: 'unified-a@example.test',
+      unified: true,
+    });
+    const unifiedKeychainA = `go-keyring-base64:${Buffer.from(unifiedPayloadA, 'utf8').toString('base64')}`;
+    await env.keychain.writePassword('gemini', 'antigravity-unified', unifiedKeychainA);
+    await writeFile(unifiedTokenFilePath, `${unifiedPayloadA}\n`, { mode: 0o600 });
+
+    // 账号 A 初始保存于旧版本（尚未标 unified），账号 B 为 Legacy 账号
+    const accA = await env.manager.upsertAccount(makeAccount('acc-a', 'unified-a@example.test'));
+    const accB = await env.manager.upsertAccount(makeAccount('acc-b', 'legacy-b@example.test'));
+    await env.manager.setCurrentAccount(accA.id);
+
+    const service = new AccountSwitchService(env.manager, {
+      stateDir: env.stateDir,
+      profile: env.profile,
+      keychain: env.keychain,
+      homeDir: env.root,
+      isRunning: async () => false,
+    });
+
+    // 1. 从 Unified A 切到 Legacy B
+    const res = await service.switchAccount(accB.id);
+    assert.equal(res.switchedTo, 'legacy-b@example.test');
+
+    // Legacy 槽位已写入 B，Unified 槽位与标志文件与回退文件均已清理
+    const legacyAfter = decodeKeychainOauthPayload(await env.keychain.readPassword('gemini', 'antigravity'));
+    assert.equal(JSON.parse(legacyAfter).id_token_email, 'legacy-b@example.test');
+    assert.equal(await env.keychain.readPassword('gemini', 'antigravity-unified'), null, '切到 Legacy 后必须清除 antigravity-unified');
+    await assert.rejects(access(unifiedFlagPath), { code: 'ENOENT' }, '切到 Legacy 后必须删除 antigravity-unified-session 标志');
+    await assert.rejects(access(unifiedTokenFilePath), { code: 'ENOENT' }, '切到 Legacy 后必须清除 jetski-standalone-oauth-token-unified');
+
+    // 切号前自动采集已将 A 补录为 unified=true，便于后续切回 A
+    const harvestedA = await env.manager.getAccount(accA.id);
+    assert.equal(harvestedA.token.unified, true, '切号前应自动采集出原账号 A 的 unified=true 槽位属性');
+    assert.equal(harvestedA.token.refresh_token, '1//unified-a-rt');
+
+    // 恢复信息识别包含 unified 凭据
+    const infoBeforeRb = await service.recoveryInfo();
+    assert.equal(infoBeforeRb.available, true);
+    assert.equal(infoBeforeRb.containsCredentials, true);
+
+    // 2. 撤销切号：应无损恢复到 Unified A（含 Keychain、标志文件、unified 回退文件）
+    await service.rollback();
+    assert.equal(await env.keychain.readPassword('gemini', 'antigravity-unified'), unifiedKeychainA);
+    assert.equal(await env.keychain.readPassword('gemini', 'antigravity'), 'initial-keychain-pass');
+    await access(unifiedFlagPath);
+    assert.equal(await readFile(unifiedTokenFilePath, 'utf8'), `${unifiedPayloadA}\n`);
+
+    const journalAfterRb = JSON.parse(await readFile(join(env.stateDir, 'account-switch-journal-stable.json'), 'utf8'));
+    assert.equal(journalAfterRb.status, 'rolled-back');
+    assert.equal(journalAfterRb.unifiedKeychainBefore, null, '回滚后必须清空 unifiedKeychainBefore');
+    assert.equal(journalAfterRb.unifiedKeychainAfter, null, '回滚后必须清空 unifiedKeychainAfter');
+  } finally {
+    await rm(env.root, { recursive: true, force: true });
+  }
+});
+
+test('Issue #66: Legacy -> Unified 与 Unified -> Unified 切号、回滚、删除清理及越界标志拦截', async () => {
+  const env = await setupSandbox();
+  try {
+    const geminiDir = join(env.root, '.gemini');
+    await mkdir(geminiDir, { recursive: true });
+    const unifiedFlagPath = join(geminiDir, 'antigravity-unified-session');
+    const unifiedTokenFilePath = join(geminiDir, 'jetski-standalone-oauth-token-unified');
+
+    const accLegacy = await env.manager.upsertAccount(makeAccount('leg-1', 'legacy-1@example.test'));
+    const accUni1 = await env.manager.upsertAccount({ ...makeAccount('uni-1', 'unified-1@example.test'), unified: true });
+    const accUni2 = await env.manager.upsertAccount({ ...makeAccount('uni-2', 'unified-2@example.test'), unified: true });
+    await env.manager.setCurrentAccount(accLegacy.id);
+
+    const service = new AccountSwitchService(env.manager, {
+      stateDir: env.stateDir,
+      profile: env.profile,
+      keychain: env.keychain,
+      homeDir: env.root,
+      isRunning: async () => false,
+    });
+
+    // 1. Legacy -> Unified 1
+    await service.switchAccount(accUni1.id);
+    await access(unifiedFlagPath);
+    const uni1Raw = decodeKeychainOauthPayload(await env.keychain.readPassword('gemini', 'antigravity-unified'));
+    const uni1Parsed = JSON.parse(uni1Raw);
+    assert.equal(uni1Parsed.id_token_email, 'unified-1@example.test');
+    assert.equal(uni1Parsed.unified, true);
+    assert.equal(
+      await env.keychain.readPassword('gemini', 'antigravity'),
+      'initial-keychain-pass',
+      '切到 Unified 槽位时不应无故破坏原 Legacy Keychain',
+    );
+
+    // 撤销回 Legacy
+    await service.rollback();
+    assert.equal(await env.keychain.readPassword('gemini', 'antigravity-unified'), null);
+    await assert.rejects(access(unifiedFlagPath), { code: 'ENOENT' });
+    assert.equal(await env.keychain.readPassword('gemini', 'antigravity'), 'initial-keychain-pass');
+
+    // 2. Unified 1 -> Unified 2（含 jetski-standalone-oauth-token-unified 文件同步）
+    await service.switchAccount(accUni1.id);
+    await writeFile(unifiedTokenFilePath, `${uni1Raw}\n`, { mode: 0o600 });
+    await service.switchAccount(accUni2.id);
+
+    await access(unifiedFlagPath);
+    const uni2Raw = decodeKeychainOauthPayload(await env.keychain.readPassword('gemini', 'antigravity-unified'));
+    assert.equal(JSON.parse(uni2Raw).id_token_email, 'unified-2@example.test');
+    assert.equal(JSON.parse(await readFile(unifiedTokenFilePath, 'utf8')).id_token_email, 'unified-2@example.test');
+
+    // 删除 Unified 1 时，应从 journal.unifiedKeychainBefore 识别并清除恢复记录
+    const purgeRes = await service.purgeRecoveryForDeletedAccount({ id: 'other-id', email: 'unified-1@example.test' });
+    assert.equal(purgeRes.cleared, true, '必须识别 unifiedKeychainBefore 中的已删账号邮箱并清除恢复记录');
+
+    // 3. 伪造越界 unifiedFlagSnapshots 的 .rollback.json 必须被 reconcileRollback 拒绝
+    const rollbackFile = join(env.stateDir, 'account-switch-journal-stable.json.rollback.json');
+    const currentJournal = JSON.parse(await readFile(join(env.stateDir, 'account-switch-journal-stable.json'), 'utf8'));
+    await writeFile(rollbackFile, JSON.stringify({
+      version: 1,
+      phase: 'prepared',
+      databasePath: env.db,
+      hadDatabase: true,
+      rowsBefore: {},
+      rowsAfter: {},
+      files: [],
+      keychainBefore: null,
+      keychainAfter: null,
+      legacyKeychainUntouched: true,
+      unifiedKeychainBefore: null,
+      unifiedKeychainAfter: null,
+      unifiedFlagSnapshots: [{ path: join(env.root, 'outside-flag'), existedBefore: false, existsAfter: true }],
+      originalJournal: currentJournal,
+    }));
+    await assert.rejects(service.switchAccount(accUni1.id), /身份|identity|非法|不一致/i);
   } finally {
     await rm(env.root, { recursive: true, force: true });
   }

@@ -278,6 +278,8 @@ export async function upsertAccountRecord(
           : (tokenObj?.id_token !== undefined ? tokenObj.id_token : tokenObj?.idToken)),
       32768
     );
+    const rawUnified = data.unified !== undefined ? data.unified : tokenObj?.unified;
+    const explicitUnified = typeof rawUnified === 'boolean' ? rawUnified : undefined;
     const tokenType = assertSafeString(data.token_type ?? data.tokenType ?? tokenObj?.token_type ?? tokenObj?.tokenType, 64) ?? undefined;
 
     if (existingSummary) {
@@ -349,6 +351,9 @@ export async function upsertAccountRecord(
           oauth_client_key: oauthClientKey !== undefined ? oauthClientKey : existing.token.oauth_client_key,
           is_gcp_tos: isGcpTos !== undefined ? Boolean(isGcpTos) : existing.token.is_gcp_tos,
           id_token: idToken !== undefined ? idToken : existing.token.id_token,
+          ...(explicitUnified !== undefined
+            ? (explicitUnified ? { unified: true } : { unified: undefined })
+            : (!refreshTokenChanged && existing.token.unified === true ? { unified: true } : { unified: undefined })),
         },
       };
     } else {
@@ -376,6 +381,7 @@ export async function upsertAccountRecord(
           oauth_client_key: oauthClientKey ?? null,
           is_gcp_tos: Boolean(isGcpTos ?? false),
           id_token: idToken ?? null,
+          ...(explicitUnified === true ? { unified: true } : {}),
         },
         device_profile: generateDeviceProfile(),
         quota: null,
