@@ -262,10 +262,10 @@ test('batch2 架构契约：强类型 Worker 协议集合一致性与模块收�
   assert.equal(USAGE_LEDGER_LONG_TIMEOUT_OPERATIONS.has('aggregate'), true);
 
   const readSrc = (rel) => readFileSync(join(REPO_ROOT, rel), 'utf8');
-  assert.match(readSrc('src/usage.ts'), /from '\.\/usage-event-merge\.js'/);
-  assert.match(readSrc('src/usage-ledger-worker.ts'), /from '\.\/usage-event-merge\.js'/);
-  assert.match(readSrc('src/usage-report.ts'), /from '\.\/usage-summary-builder\.js'/);
-  assert.match(readSrc('src/usage-aggregate.ts'), /from '\.\/usage-summary-builder\.js'/);
+  assert.match(readSrc('src/usage/manager-ledger-sync.ts'), /from '\.\.\/usage-event-merge\.js'/);
+  assert.match(readSrc('src/usage/worker-ops-save.ts'), /from '\.\.\/usage-event-merge\.js'/);
+  assert.match(readSrc('src/usage/report-builder.ts'), /from '\.\.\/usage-summary-builder\.js'/);
+  assert.match(readSrc('src/usage/aggregate-ledger.ts'), /from '\.\.\/usage-summary-builder\.js'/);
   assert.match(readSrc('src/accounts.ts'), /mergeLiveQuotaSnapshot/);
   assert.match(readSrc('src/hud/metrics-engine.ts'), /from '\.\.\/upstream\/generation-step-linker\.js'/);
   assert.match(readSrc('src/upstream/trajectory-mapper.ts'), /from '\.\/generation-step-linker\.js'/);
