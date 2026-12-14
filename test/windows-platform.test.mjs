@@ -1345,13 +1345,15 @@ test('v1.2.2 Windows 细节修复回归: EXDEV rmSync 重试参数、detachedOnl
   assert.equal(macRmCalls[0].opts.retryDelay, undefined);
 
   // 2. 前端 closeAntigravitySafely 透传 detachedOnly，并补全 user_cancelled 与 uipi_access_denied 分支
-  const [appCtxText, accountsPageText, maintModalText] = await Promise.all([
+  const [appCtxText, actionsHookText, accountsPageText, maintModalText] = await Promise.all([
     readFile(new URL('../windows/app/src/context/AppContext.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../windows/app/src/context/useAccountAndSystemActions.ts', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/pages/AccountsPage.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/sheets/MaintenanceModal.tsx', import.meta.url), 'utf8'),
   ]);
-  assert.match(appCtxText, /preConfirmedBackgroundExit\s*=\s*false/, 'AppContext closeAntigravitySafely 必须支持 preConfirmedBackgroundExit');
-  assert.match(appCtxText, /closeAntigravitySafely\(18_000,\s*'switch',\s*detachedOnly\)/, 'AppContext 切号必须透传 detachedOnly');
+  const appCtxAll = appCtxText + '\n' + actionsHookText;
+  assert.match(appCtxAll, /preConfirmedBackgroundExit\s*=\s*false/, 'AppContext closeAntigravitySafely 必须支持 preConfirmedBackgroundExit');
+  assert.match(appCtxAll, /closeAntigravitySafely\(18_000,\s*'switch',\s*detachedOnly\)/, 'AppContext 切号必须透传 detachedOnly');
   assert.match(accountsPageText, /closeAntigravitySafely\(18_000,\s*'switch',\s*detachedOnly\)/, 'AccountsPage 撤销必须透传 detachedOnly');
   assert.match(accountsPageText, /outcome\.reason\s*===\s*'user_cancelled'/, 'AccountsPage 撤销必须处理 user_cancelled');
   assert.match(accountsPageText, /outcome\.reason\s*===\s*'uipi_access_denied'/, 'AccountsPage 撤销必须处理 uipi_access_denied');
@@ -1494,7 +1496,7 @@ test('Windows 批次修复回归 (W-01..W-05前半 & B-10前半): 会话隔离�
     readFile(new URL('../windows/app/src-tauri/src/config.rs', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src-tauri/src/tray.rs', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src-tauri/src/commands.rs', import.meta.url), 'utf8'),
-    readFile(new URL('../windows/app/src/lib/types.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../windows/app/src/lib/types-core.ts', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/lib/tauri.ts', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/context/AppContext.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../windows/app/src/windows/TrayWindow.tsx', import.meta.url), 'utf8'),
@@ -1705,7 +1707,10 @@ test('smoke-test-win-package: 便携包布局、build-info 校验、Helper 解�
   assert.match(trashRs, /ancestor_cursor\.rfind\('\\\\'\)/, 'trash.rs 必须逐级校验中间父目录重解析点');
   const configRs = await readFile(new URL('../windows/app/src-tauri/src/config.rs', import.meta.url), 'utf8');
   assert.match(configRs, /!matches!\(cfg\.quota_refresh_minutes,\s*0\s*\|\s*5\s*\|\s*10\s*\|\s*15\s*\|\s*30\s*\|\s*60\)/, 'config.rs 必须对 quota_refresh_minutes 实施 6 档白名单归一');
-  const appContextTsx = await readFile(new URL('../windows/app/src/context/AppContext.tsx', import.meta.url), 'utf8');
+  const appContextTsx =
+    (await readFile(new URL('../windows/app/src/context/AppContext.tsx', import.meta.url), 'utf8')) +
+    '\n' +
+    (await readFile(new URL('../windows/app/src/context/useAppLifecycle.ts', import.meta.url), 'utf8'));
   assert.match(appContextTsx, /allowedIntervals\s*=\s*\[5,\s*10,\s*15,\s*30,\s*60\]/, 'AppContext 定时刷新必须校验 6 档白名单');
 });
 
@@ -2019,7 +2024,13 @@ test('B06-01: Windows backendRequest 将 ok:false 转为 BackendRequestError，�
   assert.match(addModalSrc, /command:\s*'account_export_backup'/);
   assert.match(addModalSrc, /if \(res\.ok === false \|\| \(typeof res\.count === 'number' && res\.count <= 0\)\)/);
 
-  const appCtxSrc = await readFile(join(repoRoot, 'windows/app/src/context/AppContext.tsx'), 'utf8');
+  const appCtxSrc = (
+    await Promise.all([
+      readFile(join(repoRoot, 'windows/app/src/context/AppContext.tsx'), 'utf8'),
+      readFile(join(repoRoot, 'windows/app/src/context/useReleaseUpdater.ts'), 'utf8'),
+      readFile(join(repoRoot, 'windows/app/src/context/useAccountAndSystemActions.ts'), 'utf8'),
+    ])
+  ).join('\n');
   assert.match(appCtxSrc, /await backendRequestRaw<ReleaseUpdateCheckReply>\(\{\s*command:\s*'release_update_check'/);
   assert.match(appCtxSrc, /await backendRequest<\{\s*message\?: string\s*\}>\(\{\s*command:\s*'account_switch'/);
 });
@@ -2116,7 +2127,10 @@ test('B06-05: 双端隐私开关写盘失败时开启立即保护并告警、关
   assert.match(swiftSrc, /accounts\.privacy\.save_failed_enabled/);
   assert.match(swiftSrc, /"command": "privacy_mask_set"/);
 
-  const winCtxSrc = await readFile(join(repoRoot, 'windows/app/src/context/AppContext.tsx'), 'utf8');
+  const winCtxSrc =
+    (await readFile(join(repoRoot, 'windows/app/src/context/AppContext.tsx'), 'utf8')) +
+    '\n' +
+    (await readFile(join(repoRoot, 'windows/app/src/context/useAppLifecycle.ts'), 'utf8'));
   assert.match(winCtxSrc, /accounts\.privacy\.save_failed_disable/);
   assert.match(winCtxSrc, /accounts\.privacy\.save_failed_enabled/);
   assert.match(winCtxSrc, /broadcastPrivacyMask\(true\)/);

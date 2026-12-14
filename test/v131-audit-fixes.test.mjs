@@ -2297,7 +2297,12 @@ test('Windows rejects stale force and Dashboard period replies, including after 
   assert.deepEqual(coord.commitDashboardPeriods(dashboard, { '7d': oldRow }, 1), {});
   const freshDashboard = coord.beginDashboardRequest();
   assert.equal(coord.commitDashboardPeriods(freshDashboard, { '7d': weekRow }, 3)['7d'], weekRow);
-  assert.match(await readFile(new URL('../windows/app/src/context/AppContext.tsx', import.meta.url), 'utf8'), /commitDashboardPeriods\(usageToken,/);
+  assert.match(
+    (await readFile(new URL('../windows/app/src/context/AppContext.tsx', import.meta.url), 'utf8')) +
+      '\n' +
+      (await readFile(new URL('../windows/app/src/context/useBackendQueries.ts', import.meta.url), 'utf8')),
+    /commitDashboardPeriods\(usageToken,/,
+  );
 });
 
 test('[01] SQLite v2 两列旧写入往返及过渡库别名序号保留', async t => {

@@ -17,10 +17,6 @@
     "windows/app/src-tauri/src/ipc_pipe.rs": 1491,
     "windows/app/src-tauri/src/updater.rs": 1248,
     "windows/app/src/components/DatePicker.tsx": 945,
-    "windows/app/src/context/AppContext.tsx": 2375,
-    "windows/app/src/lib/format.ts": 840,
-    "windows/app/src/lib/types.ts": 1244,
-    "windows/app/src/lib/usage-cycles.ts": 827,
     "windows/app/src/pages/AccountsPage.tsx": 1013,
     "windows/app/src/pages/InsightsPage.tsx": 1794,
     "windows/app/src/pages/OverviewPage.tsx": 897,
@@ -31,7 +27,6 @@
     "windows/app/src/sheets/InsightDetailModal.tsx": 3722,
     "windows/app/src/sheets/MaintenanceModal.tsx": 960,
     "windows/app/src/sheets/UsageLogModal.tsx": 1035,
-    "windows/app/src/styles/global.css": 2727,
     "windows/app/src/windows/TrayWindow.tsx": 1485,
     "windows/win-helper/src/pipe.rs": 823,
     "windows/win-helper/src/process/graceful.rs": 1338

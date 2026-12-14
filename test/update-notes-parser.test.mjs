@@ -92,7 +92,12 @@ test('v1.3.2 Windows formatReleaseNoteLines: 优先按语言读取隐藏注释�
 });
 
 test('Windows 更新弹窗契约：手动检查直达弹窗、静默检查不弹窗且弹窗内无 Star CTA', async () => {
-  const ctxSrc = await readFile(new URL('../windows/app/src/context/AppContext.tsx', import.meta.url), 'utf8');
+  const ctxSrc = (
+    await Promise.all([
+      readFile(new URL('../windows/app/src/context/AppContext.tsx', import.meta.url), 'utf8'),
+      readFile(new URL('../windows/app/src/context/useReleaseUpdater.ts', import.meta.url), 'utf8'),
+    ])
+  ).join('\n');
   assert.match(ctxSrc, /if\s*\(!opts\?\.silent\s*&&\s*hasApplicableWindowsUpdate\)\s*\{\s*setUpdateModalOpen\(true\);/);
 
   const mainWinSrc = await readFile(new URL('../windows/app/src/windows/MainWindow.tsx', import.meta.url), 'utf8');
