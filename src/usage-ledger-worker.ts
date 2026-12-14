@@ -144,29 +144,29 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
         if (operation === 'load-quota-snapshots') return handleLoadQuotaSnapshotsOp(db, version, options);
         if (operation === 'query-insights') return handleQueryInsightsOp(db, options);
         if (operation === 'query-annual-report') return handleQueryAnnualReportOp(db, options);
-        if (operation === 'ledger-state') return handleLedgerStateOp(db, options);
+        if (operation === 'ledger-state') return handleLedgerStateOp(db, options as Parameters<typeof handleLedgerStateOp>[1]);
         if ((version !== 0 && version !== 2) || (version === 0 && !isUninitializedOrPartialDb(db, version))) {
             throw Error(bt('ledger.err.unsupported_structure'));
         }
         if (operation === 'version') return handleVersionOp(db);
         if (operation === 'locks') return handleLocksOp(db, version);
         ensureLedgerSchemaInitialized(db, path, version);
-        if (operation === 'events') return ledgerEventPage(db, options);
-        if (operation === 'record-quota-snapshots') return handleRecordQuotaSnapshotsOp(db, path, options);
-        if (operation === 'backfill-index-step') return handleBackfillIndexStepOp(db, options);
-        if (operation === 'renew') return handleRenewOp(db, options);
+        if (operation === 'events') return ledgerEventPage(db, options as Parameters<typeof ledgerEventPage>[1]);
+        if (operation === 'record-quota-snapshots') return handleRecordQuotaSnapshotsOp(db, path, options as Parameters<typeof handleRecordQuotaSnapshotsOp>[2]);
+        if (operation === 'backfill-index-step') return handleBackfillIndexStepOp(db, options as Parameters<typeof handleBackfillIndexStepOp>[1]);
+        if (operation === 'renew') return handleRenewOp(db, options as Parameters<typeof handleRenewOp>[1]);
         const lastPrune = Number(db.prepare("SELECT last_run FROM ledger_maintenance WHERE key='revisions'").get()?.last_run ?? 0);
         if (operation === 'prune' || (operation === 'save' && Date.now() - lastPrune > 60000)) {
             runPruneMaintenance(db, operation);
             if (operation === 'prune') return { pruned: true };
         }
         if (operation === 'count') return handleCountOp(db, getLegacyEvents);
-        if (operation === 'purge-forked-clones') return handlePurgeForkedClonesOp(db, path, options);
-        if (operation === 'revalue') return handleRevalueOp(db, path, legacyPath, options, getLegacyEvents);
-        if (operation === 'save-locks') return handleSaveLocksOp(db, path, options);
+        if (operation === 'purge-forked-clones') return handlePurgeForkedClonesOp(db, path, options as Parameters<typeof handlePurgeForkedClonesOp>[2]);
+        if (operation === 'revalue') return handleRevalueOp(db, path, legacyPath, options as Parameters<typeof handleRevalueOp>[3], getLegacyEvents);
+        if (operation === 'save-locks') return handleSaveLocksOp(db, path, options as Parameters<typeof handleSaveLocksOp>[2]);
         if (operation === 'import-legacy-baseline') return handleImportLegacyBaselineOp(db, path, legacyPath, getLegacyEvents);
-        if (operation === 'aggregate') return handleAggregateOp(db, path, legacyPath, options, getLegacyEvents);
-        return handleSaveOp(db, path, events, options, getLegacyEvents);
+        if (operation === 'aggregate') return handleAggregateOp(db, path, legacyPath, options as Parameters<typeof handleAggregateOp>[3], getLegacyEvents);
+        return handleSaveOp(db, path, events, options as Parameters<typeof handleSaveOp>[3], getLegacyEvents);
     } catch (err) {
         failedDuringOp = true;
         throw err;

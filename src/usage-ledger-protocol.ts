@@ -76,7 +76,7 @@ export interface UsageLedgerWorkerRequestPayload {
   legacyPath: string;
   operation: UsageLedgerOperation;
   events?: LedgerEvent[];
-  options?: any;
+  options?: unknown;
 }
 
 export interface UsageLedgerWorkerMessage extends UsageLedgerWorkerRequestPayload {

@@ -13,7 +13,7 @@ import type {
 } from './quota-cycle-snapshots.js';
 import type { InsightsQueryOptions, InsightsReport } from './usage-insights.js';
 import type { AnnualReport, AnnualReportQueryOptions } from './annual-report.js';
-import type { AggregateOptions, LedgerSnapshot } from './usage-aggregate.js';
+import type { AggregateOptions, LedgerSnapshot, ledgerEventPage } from './usage-aggregate.js';
 import { bt, getActiveLocale } from './i18n.js';
 import {
     USAGE_LEDGER_CANCELLABLE_READ_OPERATIONS,
@@ -54,7 +54,7 @@ export class UsageLedger {
     private workerQueue: Promise<unknown> = Promise.resolve();
     private inflight: {
         id: string;
-        resolve: (value: any) => void;
+        resolve: (value: unknown) => void;
         reject: (reason: Error) => void;
         timer: NodeJS.Timeout;
     } | null = null;
@@ -389,7 +389,12 @@ export class UsageLedger {
                     this.destroyWorker(new Error(bt('ledger.err.timeout')));
                 }
             }, timeoutMs);
-            this.inflight = { id, resolve, reject, timer };
+            this.inflight = {
+                id,
+                resolve: (value: unknown) => resolve(value as T),
+                reject,
+                timer,
+            };
             const message: UsageLedgerWorkerMessage = {
                 id,
                 locale: getActiveLocale(),
@@ -404,10 +409,10 @@ export class UsageLedger {
     }
     load(control?: LedgerRequestControl): Promise<LedgerEvent[]> { return this.request('load', undefined, undefined, control); }
     async prune(): Promise<void> { await this.request('prune'); }
-    review(control?: LedgerRequestControl): Promise<Record<string, any>> { return this.request('review', undefined, undefined, control); }
+    review(control?: LedgerRequestControl): Promise<Record<string, unknown>> { return this.request('review', undefined, undefined, control); }
     locks(): Promise<Record<string, {
         usd: number;
-        price: any;
+        price: ApiPricing;
     }>> { return this.request('locks'); }
     receipts(options?: { scopedByEnvironment?: boolean }): Promise<Record<string, SyncReceipt>> {
         return this.request('receipts', undefined, options);
@@ -434,11 +439,23 @@ export class UsageLedger {
         });
     }
     revalue(options: AggregateOptions & {
+        action: 'apply';
+        mode?: 'force_all' | 'unpriced_only';
+        previewId?: string;
+        confirmed?: boolean;
+    }): Promise<{ before: number; after: number; message: string }>;
+    revalue(options: AggregateOptions & {
         action: 'preview' | 'apply' | 'restore';
         mode?: 'force_all' | 'unpriced_only';
         previewId?: string;
         confirmed?: boolean;
-    }): Promise<any> { return this.request('revalue', undefined, options); }
+    }): Promise<Record<string, unknown>>;
+    revalue(options: AggregateOptions & {
+        action: 'preview' | 'apply' | 'restore';
+        mode?: 'force_all' | 'unpriced_only';
+        previewId?: string;
+        confirmed?: boolean;
+    }): Promise<Record<string, unknown>> { return this.request('revalue', undefined, options); }
     version(): Promise<string> { return this.request('version'); }
     renew(snapshot: LedgerSnapshot): Promise<boolean> { return this.request('renew', undefined, snapshot); }
     count(): Promise<number> { return this.request('count'); }
@@ -472,14 +489,7 @@ export class UsageLedger {
         accountId?: string;
         environmentId?: string;
         customRange?: CustomDateRange;
-    }, control?: LedgerRequestControl): Promise<{
-        rows: any[];
-        total: number;
-        offset: number;
-        limit: number;
-        next_cursor: string | null;
-        has_more: boolean;
-    }> { return this.request('events', undefined, options, control); }
+    }, control?: LedgerRequestControl): Promise<ReturnType<typeof ledgerEventPage>> { return this.request('events', undefined, options, control); }
     async purgeForkedClones(
         targets: Array<{ dbFile: string; excludedGenIndices: number[] }>
     ): Promise<{ deleted: number }> {
