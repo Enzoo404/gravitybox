@@ -305,7 +305,7 @@ extension Assistant {
         configureQuotaRefreshTimer(preserveSchedule: true)
         updateQuotaRefreshControls(); fetchAccountList(notifyPage: true); overview?.update(force: true); menuPanelController?.syncFromAssistant(); refresh()
     }
-    func updateQuotaRefreshControls() {
+    func updateQuotaRefreshControls(forcePageUpdate: Bool = false) {
         let available = reachable && (pendingAccountTaskId == nil || quotaRefreshing)
         let overviewActiveId = ((overview?.lastSuccessfulSummary?["accounts"] as? [String: Any])?["currentAccountId"] as? String) ?? activeAccountId
         func apply(_ view: NSView) {
@@ -323,7 +323,7 @@ extension Assistant {
             }
             for child in view.subviews { apply(child) }
         }
-        if contentVisible {
+        if contentVisible || forcePageUpdate {
             apply(pageHost)
             if currentPage == 0 {
                 overview?.syncLiveQuotaRefreshStatus()

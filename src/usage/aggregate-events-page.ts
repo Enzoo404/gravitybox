@@ -625,6 +625,7 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             db_file: _dbFile,
             trajectory_id: _traj,
             execution: _exec,
+            alias_environment_ids: _aliasEnvs,
             thinking_effort: _rawEffort,
             ...publicEvent
         } = event;

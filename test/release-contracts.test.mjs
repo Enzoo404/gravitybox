@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { sourceDigest, vendorEvidence, includeSourceDigestPath, collectReleaseArtifacts, assertReleaseArtifacts } from "../tools/release-integrity.mjs";
+import { sourceDigest, windowsSourceDigest, vendorEvidence, includeSourceDigestPath, collectReleaseArtifacts, assertReleaseArtifacts } from "../tools/release-integrity.mjs";
 import {
   buildInfoPayload,
   describeValidationScope,
@@ -89,7 +89,16 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
     assert.notEqual(afterNotices, afterLicense);
 
     await writeFile(join(d, '.github/workflows/ci.yml'), 'name: ci-v2\n');
-    assert.notEqual(await sourceDigest(d), afterNotices);
+    const afterWorkflow = await sourceDigest(d);
+    assert.notEqual(afterWorkflow, afterNotices);
+
+    await writeFile(join(d, 'tsconfig.runtime.json'), '{"compilerOptions":{"strict":false}}\n');
+    const withRuntimeTsconfig = await sourceDigest(d);
+    const winWithRuntimeTsconfig = await windowsSourceDigest(d);
+    assert.notEqual(withRuntimeTsconfig, afterWorkflow);
+    await writeFile(join(d, 'tsconfig.runtime.json'), '{"compilerOptions":{"strict":true}}\n');
+    assert.notEqual(await sourceDigest(d), withRuntimeTsconfig, '修改 tsconfig.runtime.json 必须使核心 sourceDigest 失效');
+    assert.notEqual(await windowsSourceDigest(d), winWithRuntimeTsconfig, '修改 tsconfig.runtime.json 必须使 Windows sourceDigest 失效');
 
     assert.equal(includeSourceDigestPath('assets/screenshots/settings.png'), false);
     assert.equal(includeSourceDigestPath('src/.DS_Store'), false);

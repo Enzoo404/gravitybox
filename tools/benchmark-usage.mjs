@@ -11,8 +11,13 @@ export function parseBenchmarkArgs(argv = process.argv.slice(2)) {
   const counts = [];
   let outPath = null;
   let scenario = 'default';
+  let highCollision = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === '--high-collision') {
+      highCollision = true;
+      continue;
+    }
     if (arg === '--out') {
       const next = argv[i + 1];
       if (next === undefined || next === '' || next.startsWith('--')) {
@@ -61,11 +66,12 @@ export function parseBenchmarkArgs(argv = process.argv.slice(2)) {
     throw new Error(`无效的参数：${arg}`);
   }
   if (!counts.length) counts.push(10000, 100000, 1000000);
-  return scenario === 'default' ? { counts, outPath } : { counts, outPath, scenario };
+  const parsed = scenario === 'default' ? { counts, outPath } : { counts, outPath, scenario };
+  return highCollision ? { ...parsed, highCollision: true } : parsed;
 }
 
 async function main() {
-  const { counts, outPath, scenario = 'default' } = parseBenchmarkArgs(process.argv.slice(2));
+  const { counts, outPath, scenario = 'default', highCollision = false } = parseBenchmarkArgs(process.argv.slice(2));
   const results = [];
   for (const count of counts) {
     const directory = await mkdtemp(join(tmpdir(), 'gb-ledger-benchmark-'));
@@ -85,24 +91,42 @@ async function main() {
       const models = ['benchmark-model', 'benchmark-tiered', 'benchmark-zero'];
       const daySpanSec = 400 * 86400;
       const sessionCount = Math.max(100, Math.min(20000, Math.floor(count / 4)));
+      const maxTurnsPerSession = Math.max(1, Math.ceil(count / sessionCount));
+      const targetSpanSec = maxTurnsPerSession > 1 ? 140 * 86400 : 0;
+      const stepSec = maxTurnsPerSession > 1 ? Math.max(60, Math.floor(targetSpanSec / (maxTurnsPerSession - 1))) : 0;
+      const actualSpanSec = (maxTurnsPerSession - 1) * stepSec;
+      const minStartAgeSec = actualSpanSec + 60;
+      const maxStartAgeSec = Math.max(minStartAgeSec + 86400, 399 * 86400);
+      const anchorSpreadSec = Math.max(1, maxStartAgeSec - minStartAgeSec);
+      let expectedTotalTokens = 0;
+      const lastTsBySession = new Int32Array(sessionCount);
       delay.enable();
       const start = performance.now();
       for (let offset = 0; offset < count; offset += batchSize) {
         const batch = Array.from({ length: Math.min(batchSize, count - offset) }, (_, j) => {
           const index = offset + j;
           if (scenario !== 'realistic') {
+            expectedTotalTokens += 6;
             return { event_key: index.toString(16).padStart(64, '0'), source_id: 'benchmark', generation_index: index, model: 'benchmark-model', input_tokens: 1, output_tokens: 2, cached_tokens: 3, total_tokens: 6, timestamp_seconds: now - 3, account_confidence: 'unknown' };
           }
           const sessionIdx = index % sessionCount;
-          // Distribute across 400d so sessions naturally cross 30d/90d/year windows
-          const ts = now - Math.floor(((index % 1000) / 1000) * daySpanSec) - 60;
+          const genIdx = Math.floor(index / sessionCount);
+          // Scale per-turn step to keep total trajectory span bounded (~140d) at any scale
+          // (10k..1.24M+), guaranteeing strictly monotonic non-future timestamps crossing 30d/90d/year.
+          const startAgeSec = minStartAgeSec + (((sessionIdx * 397) % 365) * Math.floor(anchorSpreadSec / 365));
+          const ts = now - startAgeSec + genIdx * stepSec;
+          if (ts > now || (genIdx > 0 && ts <= lastTsBySession[sessionIdx])) {
+            throw Error(`Benchmark timestamp invariant failed (session=${sessionIdx}, gen=${genIdx}, ts=${ts}, prev=${lastTsBySession[sessionIdx]}, now=${now})`);
+          }
+          lastTsBySession[sessionIdx] = ts;
           const model = models[index % models.length];
           const cw = model === 'benchmark-tiered' ? 1 : 0;
+          expectedTotalTokens += 6 + cw;
           return {
             event_key: index.toString(16).padStart(64, '0'),
-            source_id: `bench-src-${sessionIdx % 64}`,
+            source_id: highCollision ? `bench-src-${sessionIdx % 64}` : `bench-src-${sessionIdx}`,
             trajectory_id: `traj-${sessionIdx}`,
-            generation_index: Math.floor(index / sessionCount),
+            generation_index: genIdx,
             model,
             input_tokens: 1,
             output_tokens: 2,
@@ -145,7 +169,7 @@ async function main() {
       const scanStart = performance.now(), report = await manager.getUsageSummary(true), summaryMs = performance.now() - scanStart;
       sampleRss();
       if (report.all_time.totals.request_count !== count) throw Error('Benchmark request count mismatch');
-      if (scenario !== 'realistic' && report.all_time.totals.total_tokens !== 6 * count) throw Error('Benchmark totals mismatch');
+      if (report.all_time.totals.total_tokens !== expectedTotalTokens) throw Error('Benchmark totals mismatch');
       const pageStart = performance.now(), page = await manager.getUsageEvents('all', '', 0, 500, report.snapshot_id), pageMs = performance.now() - pageStart;
       if (page.total !== count || page.rows.length !== Math.min(500, count)) throw Error('Benchmark pagination mismatch');
 
@@ -165,6 +189,7 @@ async function main() {
         annualMs = performance.now() - annStart;
         sampleRss();
         if (ann.totals.total_requests !== count) throw Error('Benchmark annual request count mismatch');
+        if (ann.totals.total_tokens !== expectedTotalTokens) throw Error('Benchmark annual tokens mismatch');
 
         const crStart = performance.now();
         await manager.getUsageSummary(false, 'all', 'all', parseCustomTimeRange({
@@ -182,6 +207,7 @@ async function main() {
         } catch (err) {
           cancelledReadOk = err?.name === 'AbortError';
         }
+        if (!cancelledReadOk) throw Error('Benchmark cancelled read did not abort');
       }
 
       const sizeBefore = (await stat(ledger.path)).size;
@@ -194,6 +220,7 @@ async function main() {
       const mem = process.memoryUsage();
       results.push({
         scenario,
+        highCollision,
         count,
         seededMs,
         summaryMs,

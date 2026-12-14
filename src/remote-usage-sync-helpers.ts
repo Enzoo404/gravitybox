@@ -26,6 +26,10 @@ import {
   isGenericRemoteHostLabel,
 } from './remote-observation-store.js';
 import {
+  mergeConfirmedAliasEnvironments,
+  shouldIncomingEventReplaceValues,
+} from './usage-event-merge.js';
+import {
   MAX_BACKFILL_CLOCK_ENTRIES,
   MAX_VALID_FORK_STEP_INDEX,
   ORPHAN_PARENT_NOT_FOUND_MAX_RETRIES,
@@ -595,9 +599,12 @@ export function aggregateRoundSyncResults(results: readonly SyncRemoteSessionUsa
       const compatIdx = bucket.findIndex((prev) => areSameKeyEventsCompatible(prev, ev));
       if (compatIdx >= 0) {
         const prev = bucket[compatIdx]!;
-        if ((ev.source_observed_at ?? 0) >= (prev.source_observed_at ?? 0)) {
-          bucket[compatIdx] = ev;
-        }
+        const incomingWins = shouldIncomingEventReplaceValues(prev, ev);
+        const winner: RemoteGenerationEvent = incomingWins ? { ...ev } : { ...prev };
+        const loser: RemoteGenerationEvent = incomingWins ? prev : ev;
+        // F08: 批内兼容去重时保留另一已证实别名的环境证据，避免同轮并发采集丢弃同机别名关联
+        mergeConfirmedAliasEnvironments(winner, [loser]);
+        bucket[compatIdx] = winner;
       } else {
         bucket.push(ev);
       }

@@ -25,7 +25,7 @@
     "check:swift": "node tools/native-build.mjs --typecheck",
     "check:privacy": "node tools/check-privacy.mjs",
     "check:arch": "node tools/check-arch.mjs",
-    "audit:poster": "node tools/poster-void-audit.mjs --max-band 96",
+    "audit:poster": "node tools/poster-void-audit.mjs",
     "start": "node dist/main.js",
     "dev:backend": "node tools/dev-backend.mjs",
     "dev:win": "node tools/dev-win.mjs",

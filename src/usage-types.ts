@@ -259,6 +259,8 @@ export interface GenerationEvent {
   environment_kind?: 'local' | 'ssh';
   environment_id?: string;
   environment_label?: string;
+  /** 仅限内部持久化：已通过相同非空显式 execution 证实共用主记录的同机别名环境 ID（对外 IPC 剥离）。 */
+  alias_environment_ids?: string[];
   trajectory_id?: string;
   execution?: string;
   model: string;
@@ -709,7 +711,13 @@ export function isFileCacheEntryReusable(
 
 export function ledgerEventsEqual(a: LedgerEvent, b: LedgerEvent): boolean {
   for (const key of Object.keys(a) as (keyof LedgerEvent)[]) {
-    if (a[key] !== b[key]) return false;
+    const va = a[key];
+    const vb = b[key];
+    if (va === vb) continue;
+    if (Array.isArray(va) && Array.isArray(vb) && va.length === vb.length && va.every((v, i) => v === vb[i])) {
+      continue;
+    }
+    return false;
   }
   for (const key of Object.keys(b) as (keyof LedgerEvent)[]) {
     if (!(key in a) && b[key] !== undefined) return false;

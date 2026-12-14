@@ -52,12 +52,18 @@ export function computeEmptyExecutionCandidateKeys(
   sourceId: string,
   generationIndex: number,
   environmentId?: string,
+  aliasEnvironmentIds?: ReadonlyArray<string>,
 ): string[] {
   const keys = [computeEmptyExecutionEventKey(sourceId, generationIndex)];
-  const cleanEnv = typeof environmentId === 'string' ? environmentId.trim() : '';
-  if (cleanEnv && cleanEnv !== 'local') {
-    const envKey = computeEmptyExecutionEventKey(sourceId, generationIndex, cleanEnv);
+  const appendEnv = (raw?: string) => {
+    const clean = typeof raw === 'string' ? raw.trim() : '';
+    if (!clean || clean === 'local') return;
+    const envKey = computeEmptyExecutionEventKey(sourceId, generationIndex, clean);
     if (!keys.includes(envKey)) keys.push(envKey);
+  };
+  appendEnv(environmentId);
+  if (Array.isArray(aliasEnvironmentIds)) {
+    for (const aliasEnv of aliasEnvironmentIds) appendEnv(aliasEnv);
   }
   return keys;
 }
@@ -83,6 +89,88 @@ export function isCompatibleExecutionBackfillMatch(withExec: LedgerEvent, withou
   return true;
 }
 
+const MAX_ALIAS_ENVIRONMENT_IDS = 16;
+
+function normalizedNonEmptyString(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * F09: 统一内存路径与 SQLite 路径对同一逻辑记录的观测优先级判定，消除同毫秒平局时的双路径漂移：
+ * 1) 严格更新的 `source_observed_at` 胜出；
+ * 2) 严格更旧的 `source_observed_at` 不得覆写业务数值（仅补缺失元数据）；
+ * 3) 同毫秒平局且仅一方携带显式 `execution` 时，优先保留具备显式执行 ID 的业务数值（与数组顺序无关）；
+ * 4) 同毫秒且执行 ID 证据对等时，允许后到观测更新，保持内存与 SQLite 完全一致。
+ */
+export function shouldIncomingEventReplaceValues(
+  existing: Pick<LedgerEvent, 'source_observed_at' | 'execution'>,
+  incoming: Pick<LedgerEvent, 'source_observed_at' | 'execution'>,
+  existingObservedAtOverride?: number,
+): boolean {
+  const extObs = existingObservedAtOverride !== undefined
+    ? existingObservedAtOverride
+    : Number(existing.source_observed_at ?? 0);
+  const incObs = Number(incoming.source_observed_at ?? 0);
+  if (incObs > extObs) return true;
+  if (incObs < extObs) return false;
+  const extHasExec = Boolean(normalizedNonEmptyString(existing.execution));
+  const incHasExec = Boolean(normalizedNonEmptyString(incoming.execution));
+  if (extHasExec !== incHasExec) {
+    return incHasExec;
+  }
+  return true;
+}
+
+/**
+ * 合并已证实共用同一主记录的同机别名环境 ID：
+ * 1) 始终继承 `sources` 中已经持久化/确认过的 `alias_environment_ids`；
+ * 2) 仅当 `target` 与某条 `source` 携带相同且非空的显式 `execution` 时，才允许把 `source.environment_id`
+ *    （或被替换掉的 `extraConfirmedEnvIds`）登记为 `target` 的已证实别名环境。
+ * 不同主机若从未通过相同显式 `execution` 证实共用主记录，绝不记录关联。
+ */
+export function mergeConfirmedAliasEnvironments(
+  target: LedgerEvent,
+  sources: ReadonlyArray<LedgerEvent | undefined | null>,
+  extraConfirmedEnvIds: ReadonlyArray<string | undefined> = [],
+): boolean {
+  const targetEnv = normalizedNonEmptyString(target.environment_id);
+  const targetExec = normalizedNonEmptyString(target.execution);
+  const existing = Array.isArray(target.alias_environment_ids)
+    ? target.alias_environment_ids.map(normalizedNonEmptyString).filter((id) => id && id !== targetEnv)
+    : [];
+  const merged = new Set<string>(existing);
+
+  for (const src of sources) {
+    if (!src) continue;
+    if (Array.isArray(src.alias_environment_ids)) {
+      for (const rawId of src.alias_environment_ids) {
+        const clean = normalizedNonEmptyString(rawId);
+        if (clean && clean !== targetEnv) merged.add(clean);
+      }
+    }
+    const srcExec = normalizedNonEmptyString(src.execution);
+    const srcEnv = normalizedNonEmptyString(src.environment_id);
+    if (targetExec && srcExec && targetExec === srcExec && srcEnv && srcEnv !== targetEnv) {
+      merged.add(srcEnv);
+    }
+  }
+  for (const rawExtra of extraConfirmedEnvIds) {
+    const clean = normalizedNonEmptyString(rawExtra);
+    if (clean && clean !== targetEnv) merged.add(clean);
+  }
+
+  const nextList = [...merged].sort().slice(0, MAX_ALIAS_ENVIRONMENT_IDS);
+  const prevList = Array.isArray(target.alias_environment_ids) ? target.alias_environment_ids : [];
+  const changed =
+    nextList.length !== prevList.length || nextList.some((id, idx) => id !== prevList[idx]);
+  if (nextList.length > 0) {
+    target.alias_environment_ids = nextList;
+  } else if ('alias_environment_ids' in target) {
+    delete target.alias_environment_ids;
+  }
+  return changed;
+}
+
 export function olderObservationEnrichesNewer(newer: LedgerEvent, older: LedgerEvent): boolean {
   if (newer.streaming_duration_seconds === undefined && older.streaming_duration_seconds !== undefined) return true;
   if (newer.ttft_seconds === undefined && older.ttft_seconds !== undefined) return true;
@@ -96,6 +184,21 @@ export function olderObservationEnrichesNewer(newer: LedgerEvent, older: LedgerE
   if (!newer.execution && Boolean(older.execution)) return true;
   if (!newer.trajectory_id && Boolean(older.trajectory_id)) return true;
   if (!newer.environment_kind && Boolean(older.environment_kind)) return true;
+  // 相同显式 execution 带来的新同机别名环境或已有别名表补全
+  const newerEnv = normalizedNonEmptyString(newer.environment_id);
+  const olderEnv = normalizedNonEmptyString(older.environment_id);
+  const newerExec = normalizedNonEmptyString(newer.execution);
+  const olderExec = normalizedNonEmptyString(older.execution);
+  const existingAliases = new Set(Array.isArray(newer.alias_environment_ids) ? newer.alias_environment_ids : []);
+  if (newerExec && olderExec && newerExec === olderExec && olderEnv && olderEnv !== newerEnv && !existingAliases.has(olderEnv)) {
+    return true;
+  }
+  if (Array.isArray(older.alias_environment_ids)) {
+    for (const aliasEnv of older.alias_environment_ids) {
+      const clean = normalizedNonEmptyString(aliasEnv);
+      if (clean && clean !== newerEnv && !existingAliases.has(clean)) return true;
+    }
+  }
   const newerRank = confidenceRank(newer.account_confidence);
   const olderRank = confidenceRank(older.account_confidence);
   const newerHasId = hasAccountIdentity(newer);
@@ -220,6 +323,10 @@ export function mergeOlderObservationInPlace(
     changed = true;
   }
 
+  const prevTargetEnv = normalizedNonEmptyString(target.environment_id);
+  const targetExecBefore = normalizedNonEmptyString(target.execution);
+  const olderExec = normalizedNonEmptyString(older.execution);
+  const sameExplicitExec = Boolean(targetExecBefore && olderExec && targetExecBefore === olderExec);
   const preserveEnv = options?.preserveTargetEnvironment !== false;
   if (preserveEnv) {
     if (!target.environment_kind && older.environment_kind) {
@@ -257,6 +364,10 @@ export function mergeOlderObservationInPlace(
       target.execution = older.execution;
       changed = true;
     }
+  }
+
+  if (mergeConfirmedAliasEnvironments(target, [older], sameExplicitExec ? [prevTargetEnv] : [])) {
+    changed = true;
   }
 
   return changed;

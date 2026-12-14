@@ -13,7 +13,7 @@ import { planSlide05Layout } from '../dist/poster/slides/slide-05-memorable-mome
 import { planSlide06Layout } from '../dist/poster/slides/slide-06-passport.js';
 import { planEmptyGuideLayout } from '../dist/poster/slides/slide-empty-guide.js';
 import { buildPosterAuditFixtures } from '../tools/poster-audit-fixtures.mjs';
-import { auditSvgTexts, findChrome, findEmptyRects } from '../tools/poster-void-audit.mjs';
+import { auditSvgTexts, effectiveMaxBandForItem, findChrome, findEmptyRects } from '../tools/poster-void-audit.mjs';
 
 const FOOTER_Y = 1440 - 46;
 const INNER_W = 1080 - 68 * 2;
@@ -166,4 +166,80 @@ test('G3 auditSvgTexts: catches manufactured overlap, column overflow, and card 
   assert.ok(b.overlaps.length >= 1, 'expected overlap to be detected');
   assert.ok(b.colOverflows.length >= 1, 'expected column overflow to be detected');
   assert.ok(b.cardOverflows.length >= 1, 'expected card overflow to be detected');
+
+  // P2 regression: dy-shifted <text> overlapping another line must still be caught
+  const dyOverlapSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="400" viewBox="0 0 1080 400"><text x="100" y="100" font-family="sans-serif" font-size="28" fill="#fff">Line A</text><text x="100" y="80" dy="20" font-family="sans-serif" font-size="28" fill="#fff">Line B</text></svg>`;
+  const dyRes = await auditSvgTexts(chrome, [{ name: 'dy-overlap', width: 1080, height: 400, svg: dyOverlapSvg }], workDir);
+  assert.ok(dyRes.get('dy-overlap').overlaps.length >= 1, 'expected dy-shifted text overlap to be detected');
+
+  // F03 regression: space-separated and comma-separated multi-coord y/dy & leading whitespace must behave identically
+  const multiCoordCases = [
+    {
+      name: 'y-space',
+      svg: `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="400" viewBox="0 0 1080 400"><text x="100" y="100" font-family="sans-serif" font-size="28" fill="#fff">FIRST</text><text x="100" y="200 100" font-family="sans-serif" font-size="28" fill="#fff">LABEL</text></svg>`,
+    },
+    {
+      name: 'y-comma',
+      svg: `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="400" viewBox="0 0 1080 400"><text x="100" y="100" font-family="sans-serif" font-size="28" fill="#fff">FIRST</text><text x="100" y="200,100" font-family="sans-serif" font-size="28" fill="#fff">LABEL</text></svg>`,
+    },
+    {
+      name: 'dy-space',
+      svg: `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="400" viewBox="0 0 1080 400"><text x="100" y="100" font-family="sans-serif" font-size="28" fill="#fff">FIRST</text><text x="100" y="200" dy="0 -100" font-family="sans-serif" font-size="28" fill="#fff">LABEL</text></svg>`,
+    },
+    {
+      name: 'leading-ws',
+      svg: `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="400" viewBox="0 0 1080 400"><text x="100" y="100" font-family="sans-serif" font-size="28" fill="#fff">FIRST</text><text x="100" y="80" dy="20" font-family="sans-serif" font-size="28" fill="#fff">  LABEL</text></svg>`,
+    },
+  ];
+  const multiRes = await auditSvgTexts(
+    chrome,
+    multiCoordCases.map((c) => ({ ...c, width: 1080, height: 400 })),
+    workDir,
+  );
+  for (const c of multiCoordCases) {
+    assert.ok(multiRes.get(c.name).overlaps.length >= 1, `${c.name}: expected real overlap to be detected`);
+  }
+
+  // P3 regression: --style both must keep editorial at 96px and orbit at 112px
+  assert.equal(effectiveMaxBandForItem({ annualStyle: 'editorial' }, { maxBand: 112, maxBandExplicit: false, long: false }), 96);
+  assert.equal(effectiveMaxBandForItem({ annualStyle: 'orbit' }, { maxBand: 112, maxBandExplicit: false, long: false }), 112);
+  assert.equal(effectiveMaxBandForItem({ annualStyle: 'editorial' }, { maxBand: 80, maxBandExplicit: true, long: false }), 80);
+});
+
+test('G3 auditSvgTexts: Orbit cover and chronicle posters pass tight glyph bounds without false-positive overlaps', async (t) => {
+  const chrome = findChrome();
+  if (!chrome) {
+    t.skip('No Chrome/Chromium installed');
+    return;
+  }
+  const { renderAnnualSlidePosterSvg, renderAnnualLongPosterSvg } = await import(
+    new URL('../dist/insights-poster.js', import.meta.url).href
+  );
+  const fixtures = buildPosterAuditFixtures();
+  const richEn = fixtures['rich-en'];
+  const richZh = fixtures['rich-zh'];
+  assert.ok(richEn && richZh);
+
+  const cover = renderAnnualSlidePosterSvg(richEn, 'cover', { annualStyle: 'orbit', theme: 'dark', nickname: 'Replay' });
+  const chronicle = renderAnnualLongPosterSvg(richZh, { annualStyle: 'orbit', theme: 'light', nickname: 'Replay' });
+
+  const workDir = mkdtempSync(join(tmpdir(), 'gb-g3-orbit-'));
+  t.after(() => rmSync(workDir, { recursive: true, force: true }));
+
+  const res = await auditSvgTexts(
+    chrome,
+    [
+      { name: 'orbit-cover', width: cover.width, height: cover.height, svg: cover.svg },
+      { name: 'orbit-chronicle', width: chronicle.width, height: chronicle.height, svg: chronicle.svg },
+    ],
+    workDir,
+    { colLeft: 60, colRight: 1020 },
+  );
+  for (const key of ['orbit-cover', 'orbit-chronicle']) {
+    const r = res.get(key);
+    assert.ok(r, `missing G3 audit result for ${key}`);
+    assert.deepEqual(r.overlaps, [], `${key}: unexpected text overlaps`);
+    assert.deepEqual(r.colOverflows, [], `${key}: unexpected column overflows`);
+    assert.deepEqual(r.cardOverflows, [], `${key}: unexpected card overflows`);
+  }
 });

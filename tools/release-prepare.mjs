@@ -202,6 +202,7 @@ export function renderReleaseNotes({ version, repo, prevTag, dmgSha, zipSha, exe
 }
 
 const MAX_UPDATE_BULLETS = 12;
+const MAX_RELEASE_NOTES_CHARS = 32_768;
 
 /** 平衡标签栈剥离包含中文摘要的最外层 `<details>...</details>`，避免嵌套 `<details>` 早截断。 */
 function stripChineseDetailsBlocks(text) {
@@ -266,6 +267,9 @@ export function lintReleaseNotes(text, { version, shas }) {
   if (!normalized.includes(`GravityBox-${version}-arm64.dmg`)) problems.push('缺少 DMG 文件名');
   if (!normalized.includes(`GravityBox-${version}-win-x64.zip`)) problems.push('缺少 Windows ZIP 文件名');
   if (!normalized.includes(`GravityBox-${version}-win-x64-setup.exe`)) problems.push('缺少 Windows 安装器文件名');
+  if (normalized.length > MAX_RELEASE_NOTES_CHARS) {
+    problems.push(`发布说明总长度超过上限（${normalized.length}/${MAX_RELEASE_NOTES_CHARS} 字符），请精简正文以避免触发更新说明截断`);
+  }
   return problems;
 }
 

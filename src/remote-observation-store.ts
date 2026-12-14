@@ -138,11 +138,15 @@ export function resolveConflictScopedEventKey(
 }
 
 export interface ConflictMatchEventLike {
+  source_id?: string;
+  generation_index?: number;
+  trajectory_id?: string;
   execution?: string;
   account_id?: string;
   account_email?: string;
   account_confidence?: string;
   environment_id?: string;
+  alias_environment_ids?: string[];
   model?: string;
   timestamp_seconds?: number;
   input_tokens?: number;
@@ -205,30 +209,8 @@ export function selectCompatibleConflictCandidate<T extends {
  * - 跨不同 `environment_id` 时，要求时间戳、已解析模型与 Token 计数一致才允许合并。
  */
 export function areSameKeyEventsCompatible(
-  a: {
-    account_id?: string;
-    account_email?: string;
-    account_confidence?: string;
-    environment_id?: string;
-    model?: string;
-    timestamp_seconds?: number;
-    input_tokens?: number;
-    output_tokens?: number;
-    cached_tokens?: number;
-    cache_write_tokens?: number;
-  },
-  b: {
-    account_id?: string;
-    account_email?: string;
-    account_confidence?: string;
-    environment_id?: string;
-    model?: string;
-    timestamp_seconds?: number;
-    input_tokens?: number;
-    output_tokens?: number;
-    cached_tokens?: number;
-    cache_write_tokens?: number;
-  }
+  a: ConflictMatchEventLike,
+  b: ConflictMatchEventLike,
 ): boolean {
   const isFirm = (c?: string) => c !== 'inferred' && c !== 'unknown' && c !== 'legacy';
   if (isFirm(a.account_confidence) && isFirm(b.account_confidence)) {
@@ -252,7 +234,39 @@ export function areSameKeyEventsCompatible(
     if (!isUnknownModel(a.model) && !isUnknownModel(b.model) && a.model !== b.model) return false;
     const tokA = [a.input_tokens ?? 0, a.output_tokens ?? 0, a.cached_tokens ?? 0, a.cache_write_tokens ?? 0];
     const tokB = [b.input_tokens ?? 0, b.output_tokens ?? 0, b.cached_tokens ?? 0, b.cache_write_tokens ?? 0];
-    if (tokA.some((v, i) => v !== tokB[i])) return false;
+    if (tokA.some((v, i) => v !== tokB[i])) {
+      // F06: 仅当双方已通过相同显式 execution 实证过同机别名关系，且来源/代次/轨迹/有效时间戳完全一致时，
+      // 允许已确认别名对同一笔记录执行流式用量修订（同时让旧观测回放走正常的观测时间防倒退逻辑）。
+      const execA = (a.execution ?? '').trim();
+      const execB = (b.execution ?? '').trim();
+      const aliasConfirmed = Boolean(
+        (Array.isArray(a.alias_environment_ids) && a.alias_environment_ids.includes(envB)) ||
+        (Array.isArray(b.alias_environment_ids) && b.alias_environment_ids.includes(envA))
+      );
+      const srcA = (a.source_id ?? '').trim();
+      const srcB = (b.source_id ?? '').trim();
+      const srcCompatible = !srcA || !srcB || srcA === srcB;
+      const genCompatible =
+        a.generation_index === undefined ||
+        b.generation_index === undefined ||
+        a.generation_index === b.generation_index;
+      const trajA = (a.trajectory_id ?? '').trim();
+      const trajB = (b.trajectory_id ?? '').trim();
+      const trajCompatible = !trajA || !trajB || trajA === trajB;
+      const confirmedAliasRevision = Boolean(
+        aliasConfirmed &&
+        execA &&
+        execB &&
+        execA === execB &&
+        tsA > 0 &&
+        tsB > 0 &&
+        tsA === tsB &&
+        srcCompatible &&
+        genCompatible &&
+        trajCompatible
+      );
+      if (!confirmedAliasRevision) return false;
+    }
   }
   return true;
 }

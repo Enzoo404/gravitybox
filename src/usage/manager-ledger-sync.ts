@@ -15,6 +15,7 @@ import {
   computeEmptyExecutionCandidateKeys as computeSharedEmptyExecutionCandidateKeys,
   confidenceRank as sharedConfidenceRank,
   isCompatibleExecutionBackfillMatch,
+  mergeConfirmedAliasEnvironments,
   mergeOlderObservationIntoNewer as mergeSharedOlderObservationIntoNewer,
 } from '../usage-event-merge.js';
 import type { LedgerEvent } from '../usage-ledger.js';
@@ -238,6 +239,7 @@ export function mergeLedgerEventRecord(
       if (previous.environment_id !== undefined) next.environment_id = previous.environment_id;
       if (previous.environment_label !== undefined) next.environment_label = previous.environment_label;
     }
+    mergeConfirmedAliasEnvironments(next, [previous, incoming]);
     if (previous.trajectory_id) {
       next.trajectory_id = previous.trajectory_id;
     }
@@ -416,21 +418,31 @@ export function upsertLedger(host: UsageManagerHost, event: LedgerEvent): Ledger
     }
   }
   if (event.execution && event.source_id && typeof event.generation_index === 'number') {
-    for (const emptyKey of computeSharedEmptyExecutionCandidateKeys(event.source_id, event.generation_index, event.environment_id)) {
+    const aliasEnvs = [...(event.alias_environment_ids ?? []), ...(previous?.alias_environment_ids ?? [])];
+    for (const emptyKey of computeSharedEmptyExecutionCandidateKeys(event.source_id, event.generation_index, event.environment_id, aliasEnvs)) {
       if (emptyKey === targetKey || migratedFromKeys.includes(emptyKey)) continue;
       const emptyPrev = host.usageLedgerEvents.get(emptyKey);
-      if (emptyPrev && isCompatibleExecutionBackfillMatch(event, emptyPrev)) {
-        migratedFromKeys.push(emptyKey);
-        host.deleteLedgerEventFromMap(emptyKey);
-        host.pendingLedgerEvents.delete(emptyKey);
-        if (host.rateLocks[emptyKey] && !host.rateLocks[targetKey]) {
-          host.rateLocks[targetKey] = host.rateLocks[emptyKey]!;
-          host.pendingRemovedLockKeys.delete(targetKey);
-          host.dirtyRateLockKeys.add(targetKey);
-          host.rateLocksDirty = true;
+      if (!emptyPrev || !isCompatibleExecutionBackfillMatch(event, emptyPrev)) continue;
+      let hasOtherCompatibleExec = false;
+      for (const [candKey, candEv] of host.usageLedgerEvents.entries()) {
+        if (candKey === targetKey || candKey === emptyKey) continue;
+        if (candEv.source_id !== event.source_id || candEv.generation_index !== event.generation_index) continue;
+        if (candEv.execution && candEv.execution !== event.execution && isCompatibleExecutionBackfillMatch(candEv, emptyPrev)) {
+          hasOtherCompatibleExec = true;
+          break;
         }
-        if (!previous) previous = emptyPrev;
       }
+      if (hasOtherCompatibleExec) continue;
+      migratedFromKeys.push(emptyKey);
+      host.deleteLedgerEventFromMap(emptyKey);
+      host.pendingLedgerEvents.delete(emptyKey);
+      if (host.rateLocks[emptyKey] && !host.rateLocks[targetKey]) {
+        host.rateLocks[targetKey] = host.rateLocks[emptyKey]!;
+        host.pendingRemovedLockKeys.delete(targetKey);
+        host.dirtyRateLockKeys.add(targetKey);
+        host.rateLocksDirty = true;
+      }
+      if (!previous) previous = emptyPrev;
     }
   } else if (!sameKeyPrev && !event.execution && event.source_id && typeof event.generation_index === 'number') {
     // P0-01 reverse arrival in local memory map: match Worker's unambiguous single-canonical merge

@@ -82,6 +82,60 @@ export const GITHUB_RELEASE_DOWNLOAD_HOSTS: ReadonlySet<string> = new Set([
 const MAX_RELEASE_CHECK_REDIRECTS = 3;
 const RELEASE_TAG_RE = /^[A-Za-z0-9._-]+$/;
 
+export const MAX_RELEASE_CHANGELOG_CHARS = 32_768;
+
+/**
+ * 按 UTF-16 代码单元上限安全截断字符串，避免切开非 BMP 字符（如 Emoji）的高低代理对
+ * 导致产出孤立代理项、进而被严格 UTF-8/JSON 解析器（如 Rust serde_json）拒绝。
+ */
+function safeSliceUtf16(str: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (str.length <= maxUnits) return str;
+  let end = maxUnits;
+  // 若截断点恰好落在高代理项（0xD800..0xDBFF）之后，回退 1 位避开拆散代理对
+  const lastCode = str.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return str.slice(0, end);
+}
+
+/**
+ * 在总长度上限内截断 GitHub Release 说明，优先完整保留文末的
+ * `<!-- app-update-en -->` / `<!-- app-update-zh -->` 专用双语要点块，
+ * 避免超长正文的头部截断丢失应用内更新弹窗要点。
+ */
+export function truncateReleaseChangelog(rawChangelog: string, maxChars = MAX_RELEASE_CHANGELOG_CHARS): string {
+  if (!rawChangelog || rawChangelog.length <= maxChars) return rawChangelog;
+  const enMatch = /<!--\s*app-update-en\r?\n[\s\S]*?-->/i.exec(rawChangelog);
+  const zhMatch = /<!--\s*app-update-zh\r?\n[\s\S]*?-->/i.exec(rawChangelog);
+  const preservedBlocks: string[] = [];
+  if (enMatch?.[0]) preservedBlocks.push(enMatch[0]);
+  if (zhMatch?.[0]) preservedBlocks.push(zhMatch[0]);
+  if (preservedBlocks.length === 0) {
+    return safeSliceUtf16(rawChangelog, maxChars);
+  }
+  const suffix = `\n${preservedBlocks.join('\n')}`;
+  if (suffix.length >= maxChars) {
+    // 极端兜底：仅注释块本身就超过上限时，优先按顺序保留能完整放下的块
+    let out = '';
+    for (const block of preservedBlocks) {
+      const candidate = out ? `${out}\n${block}` : block;
+      if (candidate.length <= maxChars) out = candidate;
+    }
+    return out || safeSliceUtf16(preservedBlocks[0]!, maxChars);
+  }
+  const firstBlockStart = Math.min(
+    enMatch?.index ?? rawChangelog.length,
+    zhMatch?.index ?? rawChangelog.length,
+  );
+  const bodyBudget = maxChars - suffix.length;
+  let head = safeSliceUtf16(rawChangelog, Math.min(bodyBudget, firstBlockStart));
+  // 清理尾部可能被截残的半个注释起始标签，避免干扰下游解析器
+  head = head.replace(/<!--(?:\s*app-update-[a-z-]*)?$/i, '').trimEnd();
+  return `${head}${suffix}`;
+}
+
 export function buildWindowsInstallerAssetNames(version: string): { setup: string; sha256: string } {
   const setup = `GravityBox-${version}-win-x64-setup.exe`;
   return { setup, sha256: `${setup}.sha256` };
@@ -492,7 +546,7 @@ export async function checkLatestGitHubRelease(options?: {
       const publishedAt =
         typeof body.published_at === 'string' && body.published_at.trim() ? body.published_at.trim() : null;
       const rawChangelog = typeof body.body === 'string' ? body.body.trim() : '';
-      const changelog = rawChangelog ? rawChangelog.slice(0, 32_768) : undefined;
+      const changelog = rawChangelog ? truncateReleaseChangelog(rawChangelog, MAX_RELEASE_CHANGELOG_CHARS) : undefined;
       const rawTag = typeof body.tag_name === 'string' && body.tag_name.trim() ? body.tag_name.trim() : `v${latestVersion}`;
       let windowsAssetAvailable: boolean | undefined;
       let windowsInstallerAvailable: boolean | undefined;

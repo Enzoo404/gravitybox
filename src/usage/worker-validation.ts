@@ -40,6 +40,7 @@ export function validLedgerEvent(event: unknown): event is LedgerEvent {
         && (row.turn_index === undefined || (typeof row.turn_index === 'number' && Number.isSafeInteger(row.turn_index) && row.turn_index > 0))
         && isValidOptionalDuration(row.turn_active_seconds)
         && (row.turn_tool_calls === undefined || (typeof row.turn_tool_calls === 'number' && Number.isSafeInteger(row.turn_tool_calls) && row.turn_tool_calls >= 0))
+        && (row.alias_environment_ids === undefined || (Array.isArray(row.alias_environment_ids) && row.alias_environment_ids.length <= 16 && row.alias_environment_ids.every(id => typeof id === 'string' && id.trim().length > 0)))
         && row.total_tokens === row.input_tokens + row.output_tokens + row.cached_tokens + (row.cache_write_tokens ?? 0);
 }
 

@@ -132,6 +132,11 @@ test('lintReleaseNotes：英文部分与英文折叠块提及禁用词、或英�
   const thirteen = Array.from({ length: 13 }, (_, i) => `- Item ${i + 1}`).join('\n');
   const tooManyEn = base.replace('<!-- app-update-en\n- Added a thing', `<!-- app-update-en\n${thirteen}`);
   assert.ok(lintReleaseNotes(tooManyEn, ctx).some((p) => p.includes('上限')));
+
+  // Exceeding 32,768 chars total must fail to prevent silent release-notes truncation
+  const oversized = `${'Extra detail line.\n'.repeat(1800)}\n${base}`;
+  assert.ok(oversized.length > 32_768);
+  assert.ok(lintReleaseNotes(oversized, ctx).some((p) => p.includes('总长度超过上限')));
 });
 
 test('lintReleaseNotes：缺少 SHA、Windows 文件名或更新弹窗块时报错', () => {

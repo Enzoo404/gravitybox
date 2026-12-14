@@ -199,10 +199,34 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
         renderNext(0)
     }
 
+    /// 统一解析目标或目录的真实物理路径：先纯词法折叠 `.`/`..`，再向上定位最近存在的祖先目录
+    /// 并经 POSIX `realpath` 消除 macOS `/tmp`↔`/private/tmp`、`/var`↔`/private/var` 与符号链接差异，
+    /// 避免 `URL.standardizedFileURL` 仅对已存在路径剥离 `/private` 导致的前缀不一致。
+    private static func canonicalPath(_ url: URL) -> String {
+        let clean = url.standardized
+        let fm = FileManager.default
+        var current = clean
+        var tail: [String] = []
+        while !fm.fileExists(atPath: current.path) {
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path { break }
+            tail.append(current.lastPathComponent)
+            current = parent
+        }
+        var resolvedBase = current.path
+        if let cResolved = realpath(current.path, nil) {
+            resolvedBase = String(cString: cResolved)
+            free(cResolved)
+        }
+        if tail.isEmpty { return resolvedBase }
+        let base = resolvedBase == "/" ? "" : resolvedBase
+        return base + "/" + tail.reversed().joined(separator: "/")
+    }
+
     static func isForbiddenDestination(_ url: URL, stateDir: URL?) -> Bool {
         guard let stateDir else { return false }
-        let targetPath = url.standardizedFileURL.resolvingSymlinksInPath().path
-        let forbiddenPath = stateDir.standardizedFileURL.resolvingSymlinksInPath().path
+        let targetPath = canonicalPath(url)
+        let forbiddenPath = canonicalPath(stateDir)
         return targetPath == forbiddenPath || targetPath.hasPrefix(forbiddenPath + "/")
     }
 

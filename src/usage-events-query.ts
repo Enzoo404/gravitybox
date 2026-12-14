@@ -191,6 +191,7 @@ export function queryInMemoryUsageEventsPage(input: InMemoryUsageEventsQueryInpu
       db_file: _dbFile,
       trajectory_id: _traj,
       execution: _exec,
+      alias_environment_ids: _aliasEnvs,
       thinking_effort: _rawEffort,
       ...publicEvent
     } = e as LedgerEvent;

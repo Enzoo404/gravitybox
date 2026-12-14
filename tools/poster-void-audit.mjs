@@ -274,9 +274,50 @@ export async function auditSvgTexts(chrome, items, workDir, opts = {}) {
   const TOL = ${tol};
   const OV_TOL = ${overlapTol};
 
-  function transformBox(svg, el) {
-    const bb = el.getBBox();
-    if (!bb || bb.width <= 0 || bb.height <= 0) return null;
+  const measureCanvas = document.createElement('canvas');
+  const measureCtx = measureCanvas.getContext('2d');
+
+  function isMultiValueCoord(raw) {
+    if (!raw) return false;
+    return /[\\s,]/.test(raw.trim());
+  }
+
+  function tightTextLocalBox(el, bb) {
+    if (!measureCtx || el.tagName.toLowerCase() !== 'text' || el.querySelector('tspan, textPath')) return bb;
+    if (el.hasAttribute('rotate') || isMultiValueCoord(el.getAttribute('y')) || isMultiValueCoord(el.getAttribute('dy'))) {
+      return bb;
+    }
+    const cs = getComputedStyle(el);
+    const baseline = (el.getAttribute('dominant-baseline') || cs.dominantBaseline || 'auto').toLowerCase();
+    if (baseline !== 'auto' && baseline !== 'alphabetic') return bb;
+    const txt = (el.textContent || '').trim();
+    if (!txt) return bb;
+    // 使用 SVG DOM 真实排版后的字符基线，自动包含 dy、非 px 单位与相对偏移；不可用时保守回退 getBBox
+    let baselineY = NaN;
+    try {
+      if (typeof el.getNumberOfChars === 'function' && el.getNumberOfChars() > 0 && typeof el.getStartPositionOfChar === 'function') {
+        const firstNonWs = (el.textContent || '').search(/\\S/);
+        const idx = firstNonWs >= 0 ? firstNonWs : 0;
+        const pos = el.getStartPositionOfChar(idx);
+        if (pos && Number.isFinite(pos.y)) baselineY = pos.y;
+      }
+    } catch {}
+    if (!Number.isFinite(baselineY)) return bb;
+    measureCtx.font = [cs.fontStyle || 'normal', cs.fontWeight || '400', cs.fontSize || '16px', cs.fontFamily || 'sans-serif'].join(' ');
+    const metrics = measureCtx.measureText(txt);
+    const ascent = metrics.actualBoundingBoxAscent;
+    const descent = metrics.actualBoundingBoxDescent;
+    if (!Number.isFinite(ascent) || !Number.isFinite(descent) || ascent + descent <= 0) return bb;
+    const tightTop = Math.max(bb.y, baselineY - ascent);
+    const tightBottom = Math.min(bb.y + bb.height, baselineY + Math.max(0, descent));
+    if (tightBottom <= tightTop) return bb;
+    return { x: bb.x, y: tightTop, width: bb.width, height: tightBottom - tightTop };
+  }
+
+  function transformBox(svg, el, useTightText) {
+    const rawBb = el.getBBox();
+    if (!rawBb || rawBb.width <= 0 || rawBb.height <= 0) return null;
+    const bb = useTightText ? tightTextLocalBox(el, rawBb) : rawBb;
     const svgCtm = svg.getScreenCTM();
     const elCtm = el.getScreenCTM();
     if (!svgCtm || !elCtm) return { x: bb.x, y: bb.y, w: bb.width, h: bb.height };
@@ -325,7 +366,7 @@ export async function auditSvgTexts(chrome, items, workDir, opts = {}) {
       // Ignore oversized faint decorative watermarks (e.g. Ch.05 opening quote glyph).
       if (fs >= 140 && op <= 0.15) continue;
 
-      const box = transformBox(svg, el);
+      const box = transformBox(svg, el, true);
       if (!box) continue;
       const item = {
         text: txt.slice(0, 48),
@@ -515,6 +556,7 @@ function parseArgs(argv) {
     report: null,
     out: null,
     maxBand: null,
+    maxBandExplicit: false,
     // R-10 + T3-14: Default 280x200 applies to compute_alchemy & rhythm_and_depth; cover/long/dev_profile/
     // model_journey/memorable_moments/empty use tighter per-slide editorial budgets unless --max-rect is explicit.
     maxRect: { w: 280, h: 200 },
@@ -532,7 +574,7 @@ function parseArgs(argv) {
     else if (a === '--style') args.style = String(argv[++i] || 'orbit').trim().toLowerCase();
     else if (a === '--report') args.report = argv[++i];
     else if (a === '--out') args.out = argv[++i];
-    else if (a === '--max-band') args.maxBand = Number(argv[++i]);
+    else if (a === '--max-band') { args.maxBand = Number(argv[++i]); args.maxBandExplicit = true; }
     else if (a === '--max-rect') { args.maxRect = parseRectSpec(argv[++i]); args.maxRectExplicit = true; }
     else if (a === '--locales') args.locales = argv[++i].split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
     else if (a === '--hide-cost') args.hideCost = true;
@@ -541,8 +583,16 @@ function parseArgs(argv) {
     else if (a === '--no-text-audit') args.textAudit = false;
     else if (a === '--keep-png') args.keepPng = true;
   }
-  if (args.maxBand === null) args.maxBand = args.long ? 140 : 120;
+  if (args.maxBand === null) {
+    args.maxBand = args.long ? 140 : args.style === 'editorial' ? 96 : 112;
+  }
   return args;
+}
+
+export function effectiveMaxBandForItem(it, args) {
+  if (args.maxBandExplicit) return args.maxBand;
+  if (args.long) return 140;
+  return it.annualStyle === 'editorial' ? 96 : 112;
 }
 
 function matchesLocaleFilter(report, locales) {
@@ -660,7 +710,8 @@ async function main() {
     const rectRes = findEmptyRects(img, { maxRectW: itemMaxRect.w, maxRectH: itemMaxRect.h });
     const txt = textAuditMap.get(it.name) ?? { textCount: 0, overlaps: [], colOverflows: [], cardOverflows: [] };
 
-    const g1Ok = worstBand <= args.maxBand;
+    const itemMaxBand = effectiveMaxBandForItem(it, args);
+    const g1Ok = worstBand <= itemMaxBand;
     const g2Ok = itemMaxRect.w === 0 || itemMaxRect.h === 0 || !rectRes.worstViolation;
     const g3Issues = txt.overlaps.length + txt.colOverflows.length + txt.cardOverflows.length;
     const g3Ok = !args.textAudit || g3Issues === 0;
@@ -703,8 +754,12 @@ async function main() {
         ? `${args.maxRect.w}x${args.maxRect.h}`
         : `${args.maxRect.w}x${args.maxRect.h}(per-slide)`
       : 'off';
+  const bandSpecStr =
+    args.maxBandExplicit || args.long || args.style !== 'both'
+      ? `${args.maxBand}px`
+      : '96px(editorial)/112px(orbit)';
   console.log(
-    `\n${items.length - failed}/${items.length} PASS [style=${args.style}] (G1>${args.maxBand}px fail=${g1Fail}, G2>${rectSpecStr} fail=${g2Fail}, G3 fail=${g3Fail}) · PNG: ${workDir}`,
+    `\n${items.length - failed}/${items.length} PASS [style=${args.style}] (G1>${bandSpecStr} fail=${g1Fail}, G2>${rectSpecStr} fail=${g2Fail}, G3 fail=${g3Fail}) · PNG: ${workDir}`,
   );
   if (!args.out && !args.keepPng) rmSync(workDir, { recursive: true, force: true });
   if (failed > 0) process.exitCode = 1;

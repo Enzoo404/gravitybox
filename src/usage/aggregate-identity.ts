@@ -394,8 +394,8 @@ export function matchesUsageAccountFilter(
 }
 
 export function isCompatibleLegacyEventMatch(
-    a: Pick<LedgerEvent, 'db_file' | 'timestamp_seconds' | 'account_id' | 'account_email' | 'account_confidence' | 'environment_id' | 'trajectory_id' | 'execution'>,
-    b: Pick<LedgerEvent, 'db_file' | 'timestamp_seconds' | 'account_id' | 'account_email' | 'account_confidence' | 'environment_id' | 'trajectory_id' | 'execution'>,
+    a: Pick<LedgerEvent, 'db_file' | 'timestamp_seconds' | 'account_id' | 'account_email' | 'account_confidence' | 'environment_id' | 'alias_environment_ids' | 'trajectory_id' | 'execution'>,
+    b: Pick<LedgerEvent, 'db_file' | 'timestamp_seconds' | 'account_id' | 'account_email' | 'account_confidence' | 'environment_id' | 'alias_environment_ids' | 'trajectory_id' | 'execution'>,
 ): boolean {
     const dbA = typeof a.db_file === 'string' ? a.db_file.trim() : '';
     const dbB = typeof b.db_file === 'string' ? b.db_file.trim() : '';
@@ -422,7 +422,11 @@ export function isCompatibleLegacyEventMatch(
 
     const envA = typeof a.environment_id === 'string' ? a.environment_id.trim() : '';
     const envB = typeof b.environment_id === 'string' ? b.environment_id.trim() : '';
-    if (envA && envB && envA !== envB) return false;
+    if (envA && envB && envA !== envB) {
+        const aliasMatchA = Array.isArray(a.alias_environment_ids) && a.alias_environment_ids.includes(envB);
+        const aliasMatchB = Array.isArray(b.alias_environment_ids) && b.alias_environment_ids.includes(envA);
+        if (!aliasMatchA && !aliasMatchB) return false;
+    }
 
     const trajA = typeof a.trajectory_id === 'string' ? a.trajectory_id.trim() : '';
     const trajB = typeof b.trajectory_id === 'string' ? b.trajectory_id.trim() : '';

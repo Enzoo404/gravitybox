@@ -1876,7 +1876,8 @@ test('P1-11, P1-12, P1-13 & P2-04: Set ownership transfer, SQL pushdown with zer
     },
   ], { billingPrices });
   await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 5000 });
-  const dayStr = new Date(nowSec * 1000).toISOString().slice(0, 10);
+  const localDate = new Date(nowSec * 1000);
+  const dayStr = `${localDate.getFullYear()}-${String(localDate.getMonth() + 1).padStart(2, '0')}-${String(localDate.getDate()).padStart(2, '0')}`;
   const agg = await ledger.aggregate({
     prices: billingPrices,
     accounts: [],
@@ -2236,7 +2237,8 @@ test('P1-02 R2, P1-04 R2, P1-05 R2, P1-07 R2 & P1-12 R2: same-sec quota MIN, per
     account_confidence: 'observed',
   }], { billingPrices: pricesInherit });
   await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 5000 });
-  const dayStr = new Date(nowSec * 1000).toISOString().slice(0, 10);
+  const localDate = new Date(nowSec * 1000);
+  const dayStr = `${localDate.getFullYear()}-${String(localDate.getMonth() + 1).padStart(2, '0')}-${String(localDate.getDate()).padStart(2, '0')}`;
   const aggInherit = await ledger.aggregate({
     prices: pricesInherit,
     accounts: [],

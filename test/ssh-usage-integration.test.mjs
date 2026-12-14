@@ -1281,3 +1281,798 @@ test('upstream/generation-step-linker: local 与 remote 共享 3 趟对齐（精
     assert.equal(res.genMetadata?.responseModel, 'claude-sonnet-4-6');
   }
 });
+
+test('P1-regression: 跨环境无 execution 兼容键在账号补全与 SSH 别名重放后重启不重复记账', async (t) => {
+  const src = buildRemoteTrajectorySourceId('traj-empty-exec-conflict');
+  const cases = [
+    { kind: 'legacy-upgrade', legacyKey: true, exec: '', aliasReplay: false, upgradeAccount: true, reverseOrder: false },
+    { kind: 'legacy-upgrade-reverse', legacyKey: true, exec: '', aliasReplay: false, upgradeAccount: true, reverseOrder: true },
+    { kind: 'legacy-alias', legacyKey: true, exec: '', aliasReplay: true, upgradeAccount: false, reverseOrder: false },
+    { kind: 'legacy-fixed', legacyKey: true, exec: '', aliasReplay: false, upgradeAccount: false, reverseOrder: false },
+    { kind: 'current-upgrade', legacyKey: false, exec: '', aliasReplay: false, upgradeAccount: true, reverseOrder: false },
+    { kind: 'current-exec', legacyKey: false, exec: 'exec-1', aliasReplay: false, upgradeAccount: true, reverseOrder: false },
+  ];
+
+  for (const c of cases) {
+    const { dir } = await createSandbox(t, `gb-p1-reopen-${c.kind}-`);
+    const makeEv = (env, amount, accountId, obsOffset) => ({
+      event_key: buildRemoteEventKey(src, 1, c.exec, c.legacyKey ? undefined : `ssh:${env}`),
+      source_id: src,
+      trajectory_id: 'traj-empty-exec-conflict',
+      generation_index: 1,
+      environment_kind: 'ssh',
+      environment_id: `ssh:${env}`,
+      source_observed_at: 1_770_100_000_000 + obsOffset,
+      timestamp_seconds: 1_770_100_000 + (env === 'A' ? 0 : 10),
+      account_confidence: accountId ? 'observed' : 'unknown',
+      ...(accountId ? { account_id: accountId } : {}),
+      model: 'claude-sonnet-4-6',
+      input_tokens: amount - 20,
+      output_tokens: 20,
+      cached_tokens: 0,
+      total_tokens: amount,
+      ...(c.exec ? { execution: c.exec } : {}),
+    });
+
+    const evA = makeEv('A', 120, 'a', c.reverseOrder ? 2000 : 1000);
+    const evB1 = makeEv('B', 320, c.upgradeAccount || c.exec ? null : 'b', c.reverseOrder ? 1000 : 2000);
+    const evB2 = makeEv(c.aliasReplay ? 'B2' : 'B', 320, 'b', 3000);
+    const seq = c.reverseOrder ? [evB1, evA, evB2] : [evA, evB1, evB2];
+
+    let manager = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'gemini') });
+    try {
+      for (const ev of seq) {
+        await manager.ingestRemoteUsageBatch([ev], []);
+      }
+      const beforeSummary = await manager.getUsageSummary(true);
+      assert.equal(beforeSummary.all_time.totals.request_count, 2, `${c.kind}: 重启前请求数应为 2`);
+      assert.equal(beforeSummary.all_time.totals.total_tokens, 440, `${c.kind}: 重启前 Token 应为 440`);
+
+      await manager.shutdown(5000);
+      manager = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'gemini') });
+      const afterSummary = await manager.getUsageSummary(true);
+      const afterInsights = await manager.getInsightsSummary({ range: 'all', force: true });
+      const afterAnnual = await manager.getAnnualReport({ year: 'all_time', force: true });
+
+      assert.equal(afterSummary.all_time.totals.request_count, 2, `${c.kind}: 重启后汇总请求数应保持 2`);
+      assert.equal(afterSummary.all_time.totals.total_tokens, 440, `${c.kind}: 重启后汇总 Token 应保持 440`);
+      assert.equal(afterInsights.meta.total_requests, 2, `${c.kind}: 重启后洞察请求数应保持 2`);
+      assert.equal(afterInsights.meta.total_tokens, 440, `${c.kind}: 重启后洞察 Token 应保持 440`);
+      assert.equal(afterAnnual.totals.total_requests, 2, `${c.kind}: 重启后年度请求数应保持 2`);
+      assert.equal(afterAnnual.totals.total_tokens, 440, `${c.kind}: 重启后年度 Token 应保持 440`);
+    } finally {
+      await manager.shutdown(5000);
+    }
+  }
+});
+
+test('F02: 旧共享空执行键在固定观测时间任意乱序到达时仍独立保留两环境记录（不影响 P0-03）', async (t) => {
+  const src = buildRemoteTrajectorySourceId('traj-fixed-order');
+  for (const kind of ['legacy-upgrade', 'legacy-fixed', 'current-upgrade', 'current-exec']) {
+    for (const perm of ['012', '102', '021', '120', '201', '210']) {
+      const { dir } = await createSandbox(t, `gb-f02-${kind}-${perm}-`);
+      const exec = kind === 'current-exec' ? 'exec-1' : '';
+      const makeEv = (env, amount, accountId, obsOffset) => ({
+        event_key: buildRemoteEventKey(src, 1, exec, kind.startsWith('legacy') ? undefined : `ssh:${env}`),
+        source_id: src,
+        trajectory_id: 'traj-fixed-order',
+        generation_index: 1,
+        environment_kind: 'ssh',
+        environment_id: `ssh:${env}`,
+        source_observed_at: 1_770_100_000_000 + obsOffset,
+        timestamp_seconds: 1_770_100_000 + (env === 'A' ? 0 : 10),
+        account_confidence: accountId ? 'observed' : 'unknown',
+        ...(accountId ? { account_id: accountId } : {}),
+        model: 'claude-sonnet-4-6',
+        input_tokens: amount - 20,
+        output_tokens: 20,
+        cached_tokens: 0,
+        total_tokens: amount,
+        ...(exec ? { execution: exec } : {}),
+      });
+      // 固定每条记录的观测时间，不随排列交换
+      const events = [
+        makeEv('A', 120, 'a', 1000),
+        makeEv('B', 320, kind.endsWith('upgrade') || exec ? null : 'b', 2000),
+        makeEv('B', 320, 'b', 3000),
+      ];
+      let manager = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'gemini') });
+      try {
+        for (const ch of perm) {
+          await manager.ingestRemoteUsageBatch([events[Number(ch)]], []);
+        }
+        const before = (await manager.getUsageSummary(true)).all_time.totals;
+        assert.deepEqual([before.request_count, before.total_tokens], [2, 440], `${kind}/${perm}: 重启前应为 [2, 440]`);
+        await manager.shutdown(5000);
+        manager = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'gemini') });
+        const after = (await manager.getUsageSummary(true)).all_time.totals;
+        const ins = await manager.getInsightsSummary({ range: 'all', force: true });
+        assert.deepEqual([after.request_count, after.total_tokens], [2, 440], `${kind}/${perm}: 重启后汇总应为 [2, 440]`);
+        assert.deepEqual([ins.meta.total_requests, ins.meta.total_tokens], [2, 440], `${kind}/${perm}: 重启后洞察应为 [2, 440]`);
+      } finally {
+        await manager.shutdown(5000);
+      }
+    }
+  }
+});
+
+test('F01: 同机多 SSH 别名缺失 executionId 零重复记账（含重启后再缺 ID、价格核对与独立主机隔离）', async (t) => {
+  const sec = 1_770_100_000;
+  // 1) 同机多别名 B/C（及独立主机 A）的 9 组排列，含重启后再次缺失 executionId
+  for (const order of ['CBb', 'BCc', 'CBbb', 'CBbB', 'CBbBCb', 'ACBb', 'BBb', 'BCb', 'BCcC']) {
+    const { dir } = await createSandbox(t, `gb-f01-${order}-`);
+    const mk = () => new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'gemini') });
+    let manager = mk();
+    let active = [];
+    let sync = new RemoteUsageSyncCoordinator({
+      stateDir: dir,
+      getTargets: () => active,
+      ledger: {
+        receipts: (o) => manager.getSyncReceipts(o),
+        save: (events, o) => manager.ingestRemoteUsageBatch(events, o?.receipts ?? []),
+      },
+      includeQuotaInIdentityProbe: false,
+    });
+    const runStep = async (letter, stepIdx) => {
+      const env = letter.toUpperCase();
+      const account = env === 'A' ? 'a' : 'b';
+      const hostLabel = `box-${env}`;
+      const environmentId = buildRemoteEnvironmentId(hostLabel);
+      const rpcClient = {
+        getUserStatus: async () => ({ ok: true, data: { email: `${account}@example.invalid` } }),
+        getAllCascadeTrajectories: async () => ({
+          ok: true,
+          data: [{ cascadeId: 'one', trajectoryId: 'same-copy', stepCount: 1, lastModifiedTime: { seconds: sec + stepIdx + 20 } }],
+        }),
+        getGeneratorMetadata: async (_cid, offset) => ({
+          ok: true,
+          data: offset
+            ? []
+            : [{
+                ...(letter === env ? { executionId: 'shared-X' } : {}),
+                stepIndices: [0],
+                createdAt: { seconds: sec + (env === 'A' ? 0 : 10) },
+                model: 'gemini-3.1-pro',
+                usage: { inputTokens: env === 'A' ? 100 : 300, outputTokens: 20 },
+              }],
+          complete: true,
+          nextOffset: 1,
+        }),
+        getTrajectorySteps: async () => ({ ok: true, data: [], complete: true, nextOffset: 0 }),
+      };
+      active = [{ environmentId, hostLabel, remoteKey: hostLabel, rpcClient, state: 'connected', email: `${account}@example.invalid` }];
+      const r = await sync.syncNow({ nowMs: (sec + 100 + 60 * stepIdx) * 1000 });
+      assert.equal(r.ok, true);
+      assert.equal(r.eventsSaved, 1);
+    };
+    try {
+      const expectedFinal = order.includes('A') ? 440 : 320;
+      const expectedReqs = order.includes('A') ? 2 : 1;
+      for (const [idx, letter] of Array.from(order).entries()) {
+        await runStep(letter, idx);
+        const cur = (await manager.getUsageSummary(true)).all_time.totals;
+        const expTokens = idx === 0 && letter === 'A' ? 120 : expectedFinal;
+        assert.deepEqual([cur.request_count, cur.total_tokens], [expTokens === 440 ? 2 : 1, expTokens], `${order}[${idx}]`);
+      }
+      const usdBefore = (await manager.getUsageSummary(true)).all_time.estimated_usd;
+      await sync.shutdown();
+      await manager.shutdown(5000);
+
+      // 重启后校验汇总、洞察、年度、金额与对外明细零内部字段泄露
+      manager = mk();
+      const afterSum = await manager.getUsageSummary(true);
+      const afterIns = await manager.getInsightsSummary({ range: 'all', force: true });
+      const afterAnn = await manager.getAnnualReport({ year: 'all_time', force: true });
+      const page = await manager.getUsageEvents('all', '', 0, 50, afterSum.snapshot_id);
+      assert.deepEqual([afterSum.all_time.totals.request_count, afterSum.all_time.totals.total_tokens], [expectedReqs, expectedFinal], `${order}: after reopen`);
+      assert.equal(afterIns.meta.total_tokens, expectedFinal);
+      assert.equal(afterAnn.totals.total_tokens, expectedFinal);
+      assert.equal(afterSum.all_time.estimated_usd, usdBefore, `${order}: 计价锁金额不得漂移`);
+      assert.equal(page.rows.every((row) => !('alias_environment_ids' in row)), true, '对外 IPC 明细不得泄露 alias_environment_ids');
+
+      // 重启后再缺失 executionId（以 B 别名重读）依然零重复记账
+      sync = new RemoteUsageSyncCoordinator({
+        stateDir: dir,
+        getTargets: () => active,
+        ledger: {
+          receipts: (o) => manager.getSyncReceipts(o),
+          save: (events, o) => manager.ingestRemoteUsageBatch(events, o?.receipts ?? []),
+        },
+        includeQuotaInIdentityProbe: false,
+      });
+      await runStep('b', order.length + 1);
+      const afterMissing = (await manager.getUsageSummary(true)).all_time.totals;
+      assert.deepEqual([afterMissing.request_count, afterMissing.total_tokens], [expectedReqs, expectedFinal], `${order}: 重启后再次缺失 executionId 仍须无重复`);
+    } finally {
+      await sync.shutdown();
+      await manager.shutdown(5000);
+    }
+  }
+
+  // 2) 负向隔离：从未通过相同 executionId 证实关联的独立主机 D 缺失 executionId 时，绝不可与 C 误合并
+  {
+    const { dir } = await createSandbox(t, 'gb-f01-isolation-');
+    const src = buildRemoteTrajectorySourceId('copied-traj-isolated');
+    const manager = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'gemini') });
+    try {
+      await manager.ingestRemoteUsageBatch([
+        {
+          event_key: buildRemoteEventKey(src, 0, 'exec-C'),
+          source_id: src,
+          trajectory_id: 'copied-traj-isolated',
+          generation_index: 0,
+          environment_kind: 'ssh',
+          environment_id: 'ssh:box-C',
+          source_observed_at: sec * 1000,
+          timestamp_seconds: sec,
+          account_confidence: 'observed',
+          account_email: 'b@example.invalid',
+          model: 'gemini-3.1-pro',
+          execution: 'exec-C',
+          input_tokens: 300,
+          output_tokens: 20,
+          cached_tokens: 0,
+          total_tokens: 320,
+        },
+      ], []);
+      await manager.ingestRemoteUsageBatch([
+        {
+          event_key: buildRemoteEventKey(src, 0, '', 'ssh:box-D'),
+          source_id: src,
+          trajectory_id: 'copied-traj-isolated',
+          generation_index: 0,
+          environment_kind: 'ssh',
+          environment_id: 'ssh:box-D',
+          source_observed_at: (sec + 60) * 1000,
+          timestamp_seconds: sec,
+          account_confidence: 'observed',
+          account_email: 'b@example.invalid',
+          model: 'gemini-3.1-pro',
+          input_tokens: 300,
+          output_tokens: 20,
+          cached_tokens: 0,
+          total_tokens: 320,
+        },
+      ], []);
+      const totals = (await manager.getUsageSummary(true)).all_time.totals;
+      assert.deepEqual([totals.request_count, totals.total_tokens], [2, 640], '未证实关联的独立主机 D 不得与 C 误合并');
+    } finally {
+      await manager.shutdown(5000);
+    }
+  }
+});
+
+test('F05 & F06: 执行 ID 缺失及已确认 SSH 别名用量修订后重启不回退、不双计，且独立主机与旧观测隔离严密', async (t) => {
+  const sec = 1_770_100_000;
+  // 1) 13 组最后一轮 output 20 -> 40 修订，验证重启前后汇总/明细/洞察/年度/金额一致且零内部字段泄露
+  for (const order of ['BBB', 'bbb', 'Bb', 'Bbb', 'Bbbb', 'CBb', 'CBbb', 'CBbbb', 'CBbB', 'CBB', 'BCC', 'CBC', 'BCB']) {
+    const { dir } = await createSandbox(t, `gb-f0506-${order}-`);
+    const mk = () => new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'gemini') });
+    let manager = mk();
+    let active = [];
+    const sync = new RemoteUsageSyncCoordinator({
+      stateDir: dir,
+      getTargets: () => active,
+      ledger: {
+        receipts: (o) => manager.getSyncReceipts(o),
+        save: (events, o) => manager.ingestRemoteUsageBatch(events, o?.receipts ?? []),
+      },
+      includeQuotaInIdentityProbe: false,
+    });
+    const readSnapshot = async () => {
+      const sum = await manager.getUsageSummary(true);
+      const page = await manager.getUsageEvents('all', '', 0, 50, sum.snapshot_id);
+      return {
+        n: sum.all_time.totals.request_count,
+        total: sum.all_time.totals.total_tokens,
+        usd: sum.all_time.estimated_usd,
+        pageTokens: page.rows.map((r) => r.total_tokens),
+        aliasExposed: page.rows.some((r) => 'alias_environment_ids' in r),
+      };
+    };
+    try {
+      let lastBefore = null;
+      for (const [idx, letter] of Array.from(order).entries()) {
+        const env = letter.toUpperCase();
+        const hostLabel = `box-${env}`;
+        const environmentId = buildRemoteEnvironmentId(hostLabel);
+        const isLast = idx === order.length - 1;
+        const rpcClient = {
+          getUserStatus: async () => ({ ok: true, data: { email: 'b@example.invalid' } }),
+          getAllCascadeTrajectories: async () => ({
+            ok: true,
+            data: [{ cascadeId: 'one', trajectoryId: 'same-copy', stepCount: 1, lastModifiedTime: { seconds: sec + idx + 20 } }],
+          }),
+          getGeneratorMetadata: async (_cid, offset) => ({
+            ok: true,
+            data: offset
+              ? []
+              : [{
+                  ...(letter === env ? { executionId: 'shared-X' } : {}),
+                  stepIndices: [0],
+                  createdAt: { seconds: sec + 10 },
+                  model: 'gemini-3.1-pro',
+                  usage: { inputTokens: 300, outputTokens: isLast ? 40 : 20 },
+                }],
+            complete: true,
+            nextOffset: 1,
+          }),
+          getTrajectorySteps: async () => ({ ok: true, data: [], complete: true, nextOffset: 0 }),
+        };
+        active = [{ environmentId, hostLabel, remoteKey: hostLabel, rpcClient, state: 'connected', email: 'b@example.invalid' }];
+        const r = await sync.syncNow({ nowMs: (sec + 100 + 60 * idx) * 1000 });
+        assert.equal(r.ok, true);
+        assert.equal(r.eventsSaved, 1);
+        const snap = await readSnapshot();
+        const expected = isLast ? 340 : 320;
+        assert.equal(snap.n, 1, `${order}[${idx}]: request_count`);
+        assert.equal(snap.total, expected, `${order}[${idx}]: total_tokens`);
+        assert.deepEqual(snap.pageTokens, [expected], `${order}[${idx}]: usage_events`);
+        assert.equal(snap.aliasExposed, false);
+        lastBefore = snap;
+      }
+      await sync.shutdown();
+      await manager.shutdown(5000);
+      manager = mk();
+      const after = await readSnapshot();
+      const ins = await manager.getInsightsSummary({ range: 'all', force: true });
+      const ann = await manager.getAnnualReport({ year: 'all_time', force: true });
+      assert.equal(after.n, 1, `${order}: reopen request_count`);
+      assert.equal(after.total, 340, `${order}: reopen total_tokens`);
+      assert.deepEqual(after.pageTokens, [340], `${order}: reopen page`);
+      assert.equal(after.usd, lastBefore.usd, `${order}: reopen estimated_usd must match`);
+      assert.equal(after.aliasExposed, false);
+      assert.equal(ins.meta.total_tokens, 340, `${order}: reopen insights`);
+      assert.equal(ann.totals.total_tokens, 340, `${order}: reopen annual`);
+    } finally {
+      await sync.shutdown();
+      await manager.shutdown(5000);
+    }
+  }
+
+  // 2) 7 组环境隔离与旧观测回放对照
+  const src = buildRemoteTrajectorySourceId('shared-iso');
+  for (const mode of ['other-environment', 'other-account', 'other-execution', 'other-time', 'other-source', 'older', 'second-slot']) {
+    const { dir } = await createSandbox(t, `gb-f06-iso-${mode}-`);
+    let manager = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'absent') });
+    try {
+      for (const i of [0, 1, 2]) {
+        const last = i === 2;
+        const env = `ssh:${i === 0 ? 'C' : (last && mode === 'other-environment' ? 'D' : 'B')}`;
+        const execution = last && mode === 'other-execution' ? 'Y' : 'X';
+        const gen = last && mode === 'second-slot' ? 2 : 1;
+        const source = last && mode === 'other-source' ? buildRemoteTrajectorySourceId('shared-iso-2') : src;
+        await manager.ingestRemoteUsageBatch([{
+          event_key: buildRemoteEventKey(source, gen, execution, env),
+          source_id: source,
+          trajectory_id: last && mode === 'other-source' ? 'shared-iso-2' : 'shared-iso',
+          generation_index: gen,
+          environment_kind: 'ssh',
+          environment_id: env,
+          source_observed_at: sec * 1000 + (last && mode === 'older' ? 0 : i + 1) * 1000,
+          timestamp_seconds: sec + (last && mode === 'other-time' ? 30 : 0),
+          account_confidence: 'observed',
+          account_id: last && mode === 'other-account' ? 'z' : 'b',
+          model: 'gemini-3.1-pro',
+          input_tokens: 300,
+          output_tokens: last ? 40 : 20,
+          cached_tokens: 0,
+          total_tokens: last ? 340 : 320,
+          execution,
+        }], []);
+      }
+      const expected = mode === 'older' ? [1, 320] : [2, 660];
+      const before = (await manager.getUsageSummary(true)).all_time.totals;
+      assert.deepEqual([before.request_count, before.total_tokens], expected, `${mode}: before reopen`);
+      await manager.shutdown(5000);
+      manager = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'absent') });
+      const after = (await manager.getUsageSummary(true)).all_time.totals;
+      assert.deepEqual([after.request_count, after.total_tokens], expected, `${mode}: after reopen`);
+    } finally {
+      await manager.shutdown(5000);
+    }
+  }
+});
+
+test('F08 & F09: 同轮多 SSH 别名去重保留关联（含三别名与轮间重启）及同毫秒观测内存/SQLite 重启一致', async (t) => {
+  const sec = 1_770_100_000;
+
+  // 1) F08: 同轮 2/3 个别名采集后，后续任意别名修订用量或缺失 executionId 均不重复记账
+  for (const [order, restartBetween] of [
+    ['BC+B', false],
+    ['BC+C', false],
+    ['CB+B', false],
+    ['CB+C', false],
+    ['BC+b', false],
+    ['BC+c', false],
+    ['CB+b', false],
+    ['CB+c', false],
+    ['BCD+b', false],
+    ['BC+B', true],
+    ['BC+b', true],
+  ]) {
+    const { dir } = await createSandbox(t, `gb-f08-${order}-${restartBetween ? 'r' : 'c'}-`);
+    const rounds = order.split('+');
+    let active = [];
+    let manager;
+    let sync;
+    const open = () => {
+      manager = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'empty') });
+      sync = new RemoteUsageSyncCoordinator({
+        stateDir: dir,
+        getTargets: () => active,
+        includeQuotaInIdentityProbe: false,
+        ledger: {
+          receipts: (o) => manager.getSyncReceipts(o),
+          save: (events, o) => manager.ingestRemoteUsageBatch(events, o?.receipts ?? []),
+        },
+      });
+    };
+    const close = async () => {
+      await sync.shutdown();
+      await manager.shutdown(5000);
+    };
+    const read = async () => {
+      const sum = await manager.getUsageSummary(true);
+      const page = await manager.getUsageEvents('all', '', 0, 50, sum.snapshot_id);
+      return {
+        n: sum.all_time.totals.request_count,
+        total: sum.all_time.totals.total_tokens,
+        usd: sum.all_time.estimated_usd,
+        pageTokens: page.rows.map((r) => r.total_tokens),
+      };
+    };
+    open();
+    try {
+      let lastBefore = null;
+      for (const [idx, round] of rounds.entries()) {
+        if (idx > 0 && restartBetween) {
+          await close();
+          open();
+        }
+        active = [...round].map((letter) => {
+          const env = letter.toUpperCase();
+          const hostLabel = `box-${env}`;
+          const environmentId = buildRemoteEnvironmentId(hostLabel);
+          const outputTokens = idx === rounds.length - 1 ? 40 : 20;
+          const rpcClient = {
+            getUserStatus: async () => ({ ok: true, data: { email: 'b@example.invalid' } }),
+            getAllCascadeTrajectories: async () => ({
+              ok: true,
+              data: [{ cascadeId: 'one', trajectoryId: 'same-copy', stepCount: 1, lastModifiedTime: { seconds: sec + idx + 20 } }],
+            }),
+            getGeneratorMetadata: async (_cid, offset) => ({
+              ok: true,
+              data: offset
+                ? []
+                : [{
+                    ...(letter === env ? { executionId: 'shared-X' } : {}),
+                    stepIndices: [0],
+                    createdAt: { seconds: sec + 10 },
+                    model: 'gemini-3.1-pro',
+                    usage: { inputTokens: 300, outputTokens },
+                  }],
+              complete: true,
+              nextOffset: 1,
+            }),
+            getTrajectorySteps: async () => ({ ok: true, data: [], complete: true, nextOffset: 0 }),
+          };
+          return { environmentId, hostLabel, remoteKey: hostLabel, rpcClient, state: 'connected', email: 'b@example.invalid' };
+        });
+        const r = await sync.syncNow({ nowMs: (sec + 100 + idx * 60) * 1000 });
+        assert.equal(r.ok, true);
+        assert.ok(r.eventsSaved >= 1);
+        const snap = await read();
+        const expected = idx === rounds.length - 1 ? 340 : 320;
+        assert.equal(snap.n, 1, `F08 ${order}[${idx}]: request_count`);
+        assert.equal(snap.total, expected, `F08 ${order}[${idx}]: total_tokens`);
+        assert.deepEqual(snap.pageTokens, [expected]);
+        lastBefore = snap;
+      }
+      await close();
+      open();
+      const after = await read();
+      const ins = await manager.getInsightsSummary({ range: 'all', force: true });
+      const ann = await manager.getAnnualReport({ year: 'all_time', force: true });
+      assert.equal(after.n, 1, `F08 ${order}: reopen request_count`);
+      assert.equal(after.total, 340, `F08 ${order}: reopen total_tokens`);
+      assert.equal(after.usd, lastBefore.usd, `F08 ${order}: reopen usd`);
+      assert.equal(ins.meta.total_tokens, 340);
+      assert.equal(ann.totals.total_tokens, 340);
+    } finally {
+      await close();
+    }
+  }
+
+  // 2) F09: 同毫秒混合到达（一方有 executionId、另一方缺 executionId），4 组顺序下重启前后数值/金额/明细/报表完全一致
+  for (const order of ['C+B+Cb', 'B+C+Bc', 'C+B+bC', 'B+C+cB']) {
+    const { dir } = await createSandbox(t, `gb-f09-${order}-`);
+    const rounds = order.split('+');
+    let active = [];
+    let manager;
+    let sync;
+    const open = () => {
+      manager = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'empty') });
+      sync = new RemoteUsageSyncCoordinator({
+        stateDir: dir,
+        getTargets: () => active,
+        includeQuotaInIdentityProbe: false,
+        ledger: {
+          receipts: (o) => manager.getSyncReceipts(o),
+          save: (events, o) => manager.ingestRemoteUsageBatch(events, o?.receipts ?? []),
+        },
+      });
+    };
+    const close = async () => {
+      await sync.shutdown();
+      await manager.shutdown(5000);
+    };
+    const read = async () => {
+      const sum = await manager.getUsageSummary(true);
+      const page = await manager.getUsageEvents('all', '', 0, 50, sum.snapshot_id);
+      return {
+        n: sum.all_time.totals.request_count,
+        total: sum.all_time.totals.total_tokens,
+        usd: sum.all_time.estimated_usd,
+        pageTokens: page.rows.map((r) => r.total_tokens),
+      };
+    };
+    open();
+    try {
+      let lastBefore = null;
+      for (const [idx, round] of rounds.entries()) {
+        active = [...round].map((letter) => {
+          const env = letter.toUpperCase();
+          const hostLabel = `box-${env}`;
+          const environmentId = buildRemoteEnvironmentId(hostLabel);
+          const outputTokens = letter !== env && idx === rounds.length - 1 ? 40 : 20;
+          const rpcClient = {
+            getUserStatus: async () => ({ ok: true, data: { email: 'b@example.invalid' } }),
+            getAllCascadeTrajectories: async () => ({
+              ok: true,
+              data: [{ cascadeId: 'one', trajectoryId: 'same-copy', stepCount: 1, lastModifiedTime: { seconds: sec + idx + 20 } }],
+            }),
+            getGeneratorMetadata: async (_cid, offset) => ({
+              ok: true,
+              data: offset
+                ? []
+                : [{
+                    ...(letter === env ? { executionId: 'shared-X' } : {}),
+                    stepIndices: [0],
+                    createdAt: { seconds: sec + 10 },
+                    model: 'gemini-3.1-pro',
+                    usage: { inputTokens: 300, outputTokens },
+                  }],
+              complete: true,
+              nextOffset: 1,
+            }),
+            getTrajectorySteps: async () => ({ ok: true, data: [], complete: true, nextOffset: 0 }),
+          };
+          return { environmentId, hostLabel, remoteKey: hostLabel, rpcClient, state: 'connected', email: 'b@example.invalid' };
+        });
+        const r = await sync.syncNow({ nowMs: (sec + 100 + idx * 60) * 1000 });
+        assert.equal(r.ok, true);
+        lastBefore = await read();
+        assert.equal(lastBefore.n, 1, `F09 ${order}[${idx}]: request_count`);
+      }
+      await close();
+      open();
+      const after = await read();
+      const ins = await manager.getInsightsSummary({ range: 'all', force: true });
+      const ann = await manager.getAnnualReport({ year: 'all_time', force: true });
+      assert.equal(after.n, 1, `F09 ${order}: reopen request_count`);
+      assert.equal(after.total, lastBefore.total, `F09 ${order}: reopen total must match before`);
+      assert.deepEqual(after.pageTokens, [lastBefore.total], `F09 ${order}: reopen page must match`);
+      assert.equal(after.usd, lastBefore.usd, `F09 ${order}: reopen usd must match`);
+      assert.equal(ins.meta.total_tokens, lastBefore.total);
+      assert.equal(ann.totals.total_tokens, lastBefore.total);
+    } finally {
+      await close();
+    }
+  }
+});
+
+test('F10 & F11: 先缺 executionId 后多别名同轮补齐零双计，及同槽位多执行候选歧义重启前后一致', async (t) => {
+  const sec = 1_770_100_000;
+
+  // 1) F10: 先缺 ID 后由 2/3 个别名同轮补齐（含轮间重启与恒定/修订用量）
+  for (const [order, restartBetween] of [
+    ['b+BC', false],
+    ['b+CB', false],
+    ['c+BC', false],
+    ['c+CB', false],
+    ['b+BCD', false],
+    ['d+BCD', false],
+    ['b+DCB', false],
+    ['b+BC+b', false],
+    ['b+BC', true],
+    ['d+BCD', true],
+  ]) {
+    const { dir } = await createSandbox(t, `gb-f10-${order}-${restartBetween ? 'r' : 'c'}-`);
+    const rounds = order.split('+');
+    let active = [];
+    let manager;
+    let sync;
+    const open = () => {
+      manager = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'empty') });
+      sync = new RemoteUsageSyncCoordinator({
+        stateDir: dir,
+        getTargets: () => active,
+        includeQuotaInIdentityProbe: false,
+        ledger: {
+          receipts: (o) => manager.getSyncReceipts(o),
+          save: (events, o) => manager.ingestRemoteUsageBatch(events, o?.receipts ?? []),
+        },
+      });
+    };
+    const close = async () => {
+      await sync.shutdown();
+      await manager.shutdown(5000);
+    };
+    const read = async () => {
+      const sum = await manager.getUsageSummary(true);
+      const page = await manager.getUsageEvents('all', '', 0, 50, sum.snapshot_id);
+      return {
+        n: sum.all_time.totals.request_count,
+        total: sum.all_time.totals.total_tokens,
+        usd: sum.all_time.estimated_usd,
+        pageTokens: page.rows.map((r) => r.total_tokens),
+      };
+    };
+    open();
+    try {
+      let lastBefore = null;
+      for (const [idx, round] of rounds.entries()) {
+        if (idx > 0 && restartBetween) {
+          await close();
+          open();
+        }
+        active = [...round].map((letter) => {
+          const env = letter.toUpperCase();
+          const hostLabel = `box-${env}`;
+          const environmentId = buildRemoteEnvironmentId(hostLabel);
+          const outputTokens = idx === rounds.length - 1 ? 40 : 20;
+          const rpcClient = {
+            getUserStatus: async () => ({ ok: true, data: { email: 'b@example.invalid' } }),
+            getAllCascadeTrajectories: async () => ({
+              ok: true,
+              data: [{ cascadeId: 'one', trajectoryId: 'same-copy', stepCount: 1, lastModifiedTime: { seconds: sec + idx + 20 } }],
+            }),
+            getGeneratorMetadata: async (_cid, offset) => ({
+              ok: true,
+              data: offset
+                ? []
+                : [{
+                    ...(letter === env ? { executionId: 'shared-X' } : {}),
+                    stepIndices: [0],
+                    createdAt: { seconds: sec + 10 },
+                    model: 'gemini-3.1-pro',
+                    usage: { inputTokens: 300, outputTokens },
+                  }],
+              complete: true,
+              nextOffset: 1,
+            }),
+            getTrajectorySteps: async () => ({ ok: true, data: [], complete: true, nextOffset: 0 }),
+          };
+          return { environmentId, hostLabel, remoteKey: hostLabel, rpcClient, state: 'connected', email: 'b@example.invalid' };
+        });
+        const r = await sync.syncNow({ nowMs: (sec + 100 + idx * 60) * 1000 });
+        assert.equal(r.ok, true);
+        const snap = await read();
+        const expected = idx === rounds.length - 1 ? 340 : 320;
+        assert.equal(snap.n, 1, `F10 ${order}[${idx}]: request_count`);
+        assert.equal(snap.total, expected, `F10 ${order}[${idx}]: total_tokens`);
+        assert.deepEqual(snap.pageTokens, [expected]);
+        lastBefore = snap;
+      }
+      await close();
+      open();
+      const after = await read();
+      const ins = await manager.getInsightsSummary({ range: 'all', force: true });
+      const ann = await manager.getAnnualReport({ year: 'all_time', force: true });
+      assert.equal(after.n, 1, `F10 ${order}: reopen request_count`);
+      assert.equal(after.total, 340, `F10 ${order}: reopen total_tokens`);
+      assert.equal(after.usd, lastBefore.usd, `F10 ${order}: reopen usd`);
+      assert.equal(ins.meta.total_tokens, 340);
+      assert.equal(ann.totals.total_tokens, 340);
+    } finally {
+      await close();
+    }
+  }
+
+  // 2) F11: 同槽位先后出现 X/Y 两个兼容执行 ID 后再缺失 ID，内存与 SQLite 重启前后严格一致且不污染明确执行
+  for (const [pattern, diffTime, restartBetween] of [
+    ['X_Y_', false, false],
+    ['Y_X_', false, false],
+    ['_XY_', false, false],
+    ['XY_', false, false],
+    ['X_YX_', false, false],
+    ['X_Y_X', false, false],
+    ['X_X_', false, false],
+    ['X_Y_', false, true],
+    ['X_Y_', true, false],
+  ]) {
+    const { dir } = await createSandbox(t, `gb-f11-${pattern}-${diffTime ? 'dt' : 'st'}-${restartBetween ? 'r' : 'c'}-`);
+    const rounds = [...pattern];
+    let active = [];
+    let manager;
+    let sync;
+    const open = () => {
+      manager = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'empty') });
+      sync = new RemoteUsageSyncCoordinator({
+        stateDir: dir,
+        getTargets: () => active,
+        includeQuotaInIdentityProbe: false,
+        ledger: {
+          receipts: (o) => manager.getSyncReceipts(o),
+          save: (events, o) => manager.ingestRemoteUsageBatch(events, o?.receipts ?? []),
+        },
+      });
+    };
+    const close = async () => {
+      await sync.shutdown();
+      await manager.shutdown(5000);
+    };
+    const read = async () => {
+      const sum = await manager.getUsageSummary(true);
+      const page = await manager.getUsageEvents('all', '', 0, 50, sum.snapshot_id);
+      return {
+        n: sum.all_time.totals.request_count,
+        total: sum.all_time.totals.total_tokens,
+        usd: sum.all_time.estimated_usd,
+        pageTokens: page.rows.map((r) => r.total_tokens),
+      };
+    };
+    open();
+    try {
+      let lastBefore = null;
+      for (const [idx, letter] of rounds.entries()) {
+        if (idx > 0 && restartBetween) {
+          await close();
+          open();
+        }
+        const hostLabel = 'box-B';
+        const environmentId = buildRemoteEnvironmentId(hostLabel);
+        const outputTokens = letter === 'X' ? 20 : letter === 'Y' ? 70 : idx === rounds.length - 1 ? 40 : 20;
+        const rpcClient = {
+          getUserStatus: async () => ({ ok: true, data: { email: 'b@example.invalid' } }),
+          getAllCascadeTrajectories: async () => ({
+            ok: true,
+            data: [{ cascadeId: 'one', trajectoryId: 'same-copy', stepCount: 1, lastModifiedTime: { seconds: sec + idx + 20 } }],
+          }),
+          getGeneratorMetadata: async (_cid, offset) => ({
+            ok: true,
+            data: offset
+              ? []
+              : [{
+                  ...(letter !== '_' ? { executionId: letter } : {}),
+                  stepIndices: [0],
+                  createdAt: { seconds: sec + 10 + (diffTime && letter === 'Y' ? 5 : 0) },
+                  model: 'gemini-3.1-pro',
+                  usage: { inputTokens: 300, outputTokens },
+                }],
+            complete: true,
+            nextOffset: 1,
+          }),
+          getTrajectorySteps: async () => ({ ok: true, data: [], complete: true, nextOffset: 0 }),
+        };
+        active = [{ environmentId, hostLabel, remoteKey: hostLabel, rpcClient, state: 'connected', email: 'b@example.invalid' }];
+        const r = await sync.syncNow({ nowMs: (sec + 100 + idx * 60) * 1000 });
+        assert.equal(r.ok, true);
+        lastBefore = await read();
+      }
+      await close();
+      open();
+      const after = await read();
+      const ins = await manager.getInsightsSummary({ range: 'all', force: true });
+      const ann = await manager.getAnnualReport({ year: 'all_time', force: true });
+      assert.equal(after.n, lastBefore.n, `F11 ${pattern}: reopen request_count must match`);
+      assert.equal(after.total, lastBefore.total, `F11 ${pattern}: reopen total_tokens must match`);
+      assert.equal(after.usd, lastBefore.usd, `F11 ${pattern}: reopen usd must match`);
+      assert.equal(ins.meta.total_tokens, lastBefore.total);
+      assert.equal(ann.totals.total_tokens, lastBefore.total);
+    } finally {
+      await close();
+    }
+  }
+});

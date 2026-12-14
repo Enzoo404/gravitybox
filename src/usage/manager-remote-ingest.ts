@@ -4,8 +4,10 @@ import type { ApiPricingEntry } from '../pricing.js';
 import { areSameKeyEventsCompatible } from '../remote-observation-store.js';
 import {
   computeEmptyExecutionCandidateKeys as computeSharedEmptyExecutionCandidateKeys,
+  computeEmptyExecutionEventKey as computeSharedEmptyExecutionEventKey,
   isCompatibleExecutionBackfillMatch,
   mergeOlderObservationIntoNewer as mergeSharedOlderObservationIntoNewer,
+  shouldIncomingEventReplaceValues,
 } from '../usage-event-merge.js';
 import type { LedgerEvent } from '../usage-ledger.js';
 import {
@@ -147,6 +149,14 @@ export async function ingestRemoteUsageBatch(
           !areSameKeyEventsCompatible(prev, ev)
         ) {
           const hasRemoteExecKeyCollision = Boolean(prev.execution || ev.execution);
+          const isLegacySharedEmptyExecKeyCollision = Boolean(
+            !prev.execution &&
+            !ev.execution &&
+            ev.source_id &&
+            typeof ev.generation_index === 'number' &&
+            Number.isSafeInteger(ev.generation_index) &&
+            key === computeSharedEmptyExecutionEventKey(ev.source_id, ev.generation_index),
+          );
           const isStaleSameSourceReplay = Boolean(
             prev.source_id &&
             ev.source_id &&
@@ -155,25 +165,36 @@ export async function ingestRemoteUsageBatch(
             (prev.source_observed_at ?? 0) > 0 &&
             (ev.source_observed_at ?? 0) < (prev.source_observed_at ?? 0),
           );
-          if (hasRemoteExecKeyCollision || !isStaleSameSourceReplay) {
+          if (hasRemoteExecKeyCollision || isLegacySharedEmptyExecKeyCollision || !isStaleSameSourceReplay) {
             const resolvedConflict = host.resolveInMemoryConflictTarget(key, ev);
             targetKey = resolvedConflict.targetKey;
             prev = resolvedConflict.prev;
           }
         }
-        // P0-01/P0-02 forward arrival in memory map: collapse matching empty-execution record into new execution key
+        // P0-01/P0-02/F10/F11 forward arrival in memory map: collapse matching empty-execution record
+        // into new execution key only when no other distinct compatible execution exists at the same slot.
         if (ev.execution && ev.source_id && typeof ev.generation_index === 'number') {
-          for (const emptyKey of computeSharedEmptyExecutionCandidateKeys(ev.source_id, ev.generation_index, ev.environment_id)) {
+          const aliasEnvs = [...(ev.alias_environment_ids ?? []), ...(prev?.alias_environment_ids ?? [])];
+          for (const emptyKey of computeSharedEmptyExecutionCandidateKeys(ev.source_id, ev.generation_index, ev.environment_id, aliasEnvs)) {
             if (emptyKey === targetKey) continue;
             const emptyPrev = host.usageLedgerEvents.get(emptyKey);
-            if (emptyPrev && isCompatibleExecutionBackfillMatch(ev, emptyPrev)) {
-              host.deleteLedgerEventFromMap(emptyKey);
-              host.pendingLedgerEvents.delete(emptyKey);
-              if (host.rateLocks[emptyKey] && !host.rateLocks[targetKey]) {
-                host.rateLocks[targetKey] = host.rateLocks[emptyKey]!;
+            if (!emptyPrev || !isCompatibleExecutionBackfillMatch(ev, emptyPrev)) continue;
+            let hasOtherCompatibleExec = false;
+            for (const [candKey, candEv] of host.usageLedgerEvents.entries()) {
+              if (candKey === targetKey || candKey === emptyKey) continue;
+              if (candEv.source_id !== ev.source_id || candEv.generation_index !== ev.generation_index) continue;
+              if (candEv.execution && candEv.execution !== ev.execution && isCompatibleExecutionBackfillMatch(candEv, emptyPrev)) {
+                hasOtherCompatibleExec = true;
+                break;
               }
-              if (!prev) prev = emptyPrev;
             }
+            if (hasOtherCompatibleExec) continue;
+            host.deleteLedgerEventFromMap(emptyKey);
+            host.pendingLedgerEvents.delete(emptyKey);
+            if (host.rateLocks[emptyKey] && !host.rateLocks[targetKey]) {
+              host.rateLocks[targetKey] = host.rateLocks[emptyKey]!;
+            }
+            if (!prev) prev = emptyPrev;
           }
         } else if (!prev && !ev.execution && ev.source_id && typeof ev.generation_index === 'number') {
           // P0-01 reverse arrival in memory map: merge into sole compatible canonical record with execution
@@ -194,7 +215,7 @@ export async function ingestRemoteUsageBatch(
             prev = soleMatch[1];
           }
         }
-        if (prev && (prev.source_observed_at ?? 0) > (ev.source_observed_at ?? 0)) {
+        if (prev && !shouldIncomingEventReplaceValues(prev, ev)) {
           const enriched = mergeSharedOlderObservationIntoNewer(prev, ev, { preserveTargetEnvironment: true });
           if (!enriched) continue;
           const preserved: LedgerEvent = {

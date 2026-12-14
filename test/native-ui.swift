@@ -1318,8 +1318,9 @@ import Cocoa
             let freeHost = makeHeadlessHostWindow(width: MenuPanelController.panelWidth, height: MenuPanelController.defaultPanelHeight)
             freeHost.appearance = NSAppearance(named: appearance)
             freeHost.contentViewController = freeMenuPanel
-            freeMenuPanel.selectTab(1, persist: false); freeMenuPanel.panelWillOpen(); pump()
+            freeMenuPanel.panelWillOpen(); freeMenuPanel.selectTab(1, persist: false); pump()
             freeHost.setContentSize(freeMenuPanel.preferredContentSize); freeHost.contentView?.layoutSubtreeIfNeeded(); pump()
+            check(freeMenuPanel.selectedTab == 1 && !freeMenuPanel.quotaRoot.isHidden && freeMenuPanel.usageRoot.isHidden, "FREE menu panel must stay on visible Quota tab when captured")
             check(freeMenuPanel.quotaEmailLabel.stringValue == "charlie@example.invalid", "Full email lost on MenuPanelController")
             check(freeMenuPanel.quotaGemini5h.titleLabel.stringValue == "模型配额" && freeMenuPanel.quotaGemini5h.valueLabel.stringValue == "100%", "Menu must show FREE model quota")
             check(freeMenuPanel.quotaClaude5h.resetLabel.stringValue.contains("6天23小时"), "Menu must preserve the real long model reset")
@@ -2615,7 +2616,14 @@ import Cocoa
         for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
             window.appearance = NSAppearance(named: appearance)
             for page in 0..<6 {
-                assistant.selectPage(page); pump(); window.contentView?.layoutSubtreeIfNeeded()
+                assistant.selectPage(page); pump()
+                if page == 3, let ip = assistant.insightsPage {
+                    waitUntil(timeout: 3.0, step: 0.02, description: "English InsightsPage cards to finish loading before capture") {
+                        !ip.loading && ip.latestReport != nil && !ip.tileCards.isEmpty && ip.tileCards.values.allSatisfy { !$0.isSkeleton }
+                    }
+                    pump()
+                }
+                window.contentView?.layoutSubtreeIfNeeded()
                 let capName = "en-\(theme)-880x580-\(page).png"
                 try capture(window.contentView!, output.appendingPathComponent(capName))
                 enCaptures.append(capName)
@@ -4054,12 +4062,20 @@ import Cocoa
             assistant.accountsPage!.fetch(["accounts": [ultraCardWithStamp, proCardWithStamp, singleWinFreeCardAcc], "activeId": "ultra-1"]); pump()
             window.contentView?.layoutSubtreeIfNeeded(); pump()
             try capture(window.contentView!, output.appendingPathComponent("verify-dark-accounts-3tiers.png"))
+            func collectQuotaRefreshButtons(_ view: NSView) -> [QuotaRefreshButton] {
+                (view as? QuotaRefreshButton).map { [$0] } ?? view.subviews.flatMap { collectQuotaRefreshButtons($0) }
+            }
+            let accountRefreshButtons = collectQuotaRefreshButtons(assistant.pageHost)
+            check(!accountRefreshButtons.isEmpty && accountRefreshButtons.allSatisfy { !$0.isActivitySpinning && $0.isEnabled }, "Accounts refresh buttons must start idle and enabled")
             assistant.quotaRefreshing = true
-            assistant.updateQuotaRefreshControls()
+            assistant.updateQuotaRefreshControls(forcePageUpdate: true)
             window.contentView?.layoutSubtreeIfNeeded(); pump()
+            check(accountRefreshButtons.allSatisfy { $0.isActivitySpinning && !$0.isEnabled }, "Accounts refresh buttons must render busy spinner and disabled state during quotaRefreshing")
             try capture(window.contentView!, output.appendingPathComponent("verify-dark-accounts-refreshing.png"))
             assistant.quotaRefreshing = false
-            assistant.updateQuotaRefreshControls()
+            assistant.updateQuotaRefreshControls(forcePageUpdate: true)
+            window.contentView?.layoutSubtreeIfNeeded(); pump()
+            check(accountRefreshButtons.allSatisfy { !$0.isActivitySpinning && $0.isEnabled }, "Accounts refresh buttons must reset to idle and enabled after quotaRefreshing completes")
             window.setFrame(NSRect(origin: window.frame.origin, size: prevWinSize), display: true)
 
             let dynAccountsHost = Assistant(state: state.appendingPathComponent("dyn-quota-groups"))
@@ -11797,6 +11813,18 @@ import Cocoa
             check(abs(PosterExportRenderer.effectivePngScale(height: 1440, requestedScale: 2.0) - 2.0) < 0.001, "Standard 3:4 PNG must keep 2.0x scale")
             check(PosterExportRenderer.effectivePngScale(height: 6000, requestedScale: 2.0) * 6000 <= 10000.1, "Long PNG pixel height must clamp to <= 10000")
             check(PosterExportRenderer.isForbiddenDestination(assistant.state.appendingPathComponent("poster.png"), stateDir: assistant.state), "PosterExportRenderer must forbid saving inside stateDir")
+            // F07 regression: /tmp vs /private/tmp equivalence for both existing and non-existent targets
+            let tmpGuardDirName = "gb-export-guard-\(UUID().uuidString)"
+            let tmpStateDir = URL(fileURLWithPath: "/tmp").appendingPathComponent(tmpGuardDirName, isDirectory: true)
+            let privateTmpStateDir = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(tmpGuardDirName, isDirectory: true)
+            try FileManager.default.createDirectory(at: privateTmpStateDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: privateTmpStateDir) }
+            let existingTarget = privateTmpStateDir.appendingPathComponent("existing.png")
+            try Data([0x89, 0x50, 0x4E, 0x47]).write(to: existingTarget)
+            check(PosterExportRenderer.isForbiddenDestination(privateTmpStateDir.appendingPathComponent("uncreated.png"), stateDir: tmpStateDir), "F07: /private/tmp uncreated file must be blocked against /tmp stateDir")
+            check(PosterExportRenderer.isForbiddenDestination(tmpStateDir.appendingPathComponent("nested/uncreated.png"), stateDir: privateTmpStateDir), "F07: /tmp nested uncreated file must be blocked against /private/tmp stateDir")
+            check(PosterExportRenderer.isForbiddenDestination(existingTarget, stateDir: tmpStateDir), "F07: existing file inside /private/tmp must be blocked against /tmp stateDir")
+            check(!PosterExportRenderer.isForbiddenDestination(URL(fileURLWithPath: "/tmp/\(tmpGuardDirName)-outside.png"), stateDir: privateTmpStateDir), "F07: sibling prefix outside stateDir must remain allowed")
             let offscreenHost = PosterExportRenderer.makeOffscreenHostWindow(size: NSSize(width: 1200, height: 760))
             check(offscreenHost.styleMask.contains(.nonactivatingPanel), "PosterExportRenderer offscreen host must be a non-activating panel")
             check(offscreenHost.level != .normal, "PosterExportRenderer offscreen host must stay off the normal window level to avoid Stage Manager capture")
