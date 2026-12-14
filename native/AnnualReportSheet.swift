@@ -791,8 +791,8 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         win.onCopyShortcut = { [weak self] in self?.copyCurrentPosterImage() }
         win.onEscape = { [weak self] in self?.handleEscapeKey() }
 
-        let isDarkApp = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        themeSegment.selectedSegment = isDarkApp ? 0 : 1
+        // Orbit 星轨主题默认以深色宇宙模式开场；浅色仍保留在样式菜单按需切换。
+        themeSegment.selectedSegment = 0
         themeSegment.target = self
         themeSegment.action = #selector(themeChanged)
 

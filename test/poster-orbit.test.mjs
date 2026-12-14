@@ -95,7 +95,7 @@ test('Orbit long export uses the shared IPC route and preserves cost, attributio
   }
   assert.doesNotMatch(result.svg, /\$|rgba\(|undefined|NaN/);
   const normal = renderAnnualLongPosterSvg(annual, orbit);
-  assert.match(normal.svg, /按 API 价格估算/);
+  assert.match(normal.svg, /等效节省/);
   assert.equal(normal.svg, renderAnnualLongPosterSvg(annual, orbit).svg);
 });
 

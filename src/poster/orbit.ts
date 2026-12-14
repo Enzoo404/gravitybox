@@ -121,8 +121,13 @@ export function renderOrbit(
     const fit = fitAndTruncate(str, maxWidth, size, Math.min(size, 32), wt);
     return `<text x="${x}" y="${y}" fill="${col}" font-size="${fit.fs}" font-weight="${wt}" text-anchor="${anchor}" letter-spacing="${ls}">${escapeXml(fit.text)}</text>`;
   };
-  const star = (x: number, y: number, r: number) =>
-    `<g transform="translate(${x} ${y}) scale(${r})"><path d="M0 -1 Q.04 -.05 .74 0 Q.04 .05 0 1 Q-.04 .05 -.74 0 Q-.04 -.05 0 -1" fill="${foreground}"/></g>`;
+  const spark = light ? primary : foreground;
+  const star = (x: number, y: number, r: number, col = spark) =>
+    `<g transform="translate(${x} ${y}) scale(${r})"><path d="M0 -1 Q.04 -.05 .74 0 Q.04 .05 0 1 Q-.04 .05 -.74 0 Q-.04 -.05 0 -1" fill="${col}"/></g>`;
+  const nodeDot = (x: number, y: number, r: number, bold = false) =>
+    light
+      ? `<circle cx="${x}" cy="${y}" r="${r}" fill="#ffffff" stroke="${ink}" stroke-width="${bold ? 4 : 2.6}"/>`
+      : dot(x, y, r, foreground);
   const polar = (r: number, t: number, y = 720): [number, number] => [
     fix(540 + r * sin(t)),
     fix(y - r * cos(t)),
@@ -136,8 +141,8 @@ export function renderOrbit(
       fix(rand() * 1080),
       fix(117 + rand() * (height - 400)),
       fix(rand() * 1.8 + 0.3),
-      foreground,
-      fix(rand() * (light ? 0.28 : 0.67)),
+      spark,
+      fix(rand() * (light ? 0.34 : 0.67)),
     ),
   );
   const glow = linear(primary, secondary, highlight, '#fff', highlight, primary),
@@ -175,7 +180,7 @@ export function renderOrbit(
         );
       }) + '</g>';
     artwork += repeatSvg(13, (i) => ellipse(540, 720, 316 - i, 316 - i, 'none', 0.42 * (1 - i / 13), ice, 1.5));
-    artwork += dot(386, 447, 127, haloFill('#e7faff', 0.64)) + star(386, 447, 46);
+    artwork += dot(386, 447, 127, haloFill('#e7faff', 0.64)) + star(386, 447, 46, '#ffffff');
     artwork += `<g transform="translate(540 720) rotate(${tilt})">`;
     artwork +=
       ellipse(0, 138, 800, 125, haloFill(secondary, 0.66)) +
@@ -204,13 +209,15 @@ export function renderOrbit(
       if (i >= 0 && i < 12) monthTotals[i] = monthTotals[i]! + row.month_tokens;
     }
     const brightest = Math.max(1, ...monthTotals),
-      halo = haloFill(highlight);
+      halo = haloFill(light ? primary : highlight, light ? 0.36 : 1);
     artwork += repeatSvg(12, (i) => {
       if (!monthTotals[i]) return '';
       const t = ((i + 0.5) * tau) / 12,
         r = 4 + 15 * sqrt(monthTotals[i]! / brightest),
         [x, y] = polar(365, t);
-      return dot(x, y, r * 3, halo) + dot(x, y, r, foreground);
+      return light
+        ? dot(x, y, r * 2.8, halo) + dot(x, y, r, primary) + dot(x, y, fix(r * 0.48), '#ffffff', 0.92)
+        : dot(x, y, r * 3, halo) + dot(x, y, r, foreground);
     });
     artwork += star(861, 907, 23);
     return artwork;
@@ -261,7 +268,7 @@ export function renderOrbit(
             0.81,
           );
         });
-        if (!j) artwork += star(540, cy, 45);
+        if (!j) artwork += star(540, cy, 45, '#ffffff');
       }
     } else if (arch === 'loyal_craftsman') {
       const vertices = Array.from({ length: 8 }, (_, i) => polar(254, (i * PI) / 4, y));
@@ -289,7 +296,7 @@ export function renderOrbit(
         0.9,
         background,
       );
-      artwork += star(540, y, 85);
+      artwork += star(540, y, 85, '#ffffff');
     } else if (arch === 'night_builder') {
       artwork += path('M613 409 A232 232 0 1 0 761 703 A204 204 0 0 1 613 409 Z', ice, 3, 1, ice);
       artwork += repeatSvg(10, (i) =>
@@ -378,28 +385,81 @@ export function renderOrbit(
       hh = (i: number) => String(i).padStart(2, '0');
     return { h, maximum, peak, hh };
   }
-  function cacheCost() {
-    const value = Number.isFinite(totals.total_cache_saved_usd) ? totals.total_cache_saved_usd : 0;
-    const cost = ctx.hideCost
-      ? ''
-      : totals.pricing_coverage === 'full' || totals.pricing_coverage === 'partial'
-        ? Math.abs(value) < 0.005
-          ? ''
-          : localize('按 API 价格估算', 'API estimate') +
-            (totals.pricing_coverage === 'partial' ? localize('（部分计价）', ' (partial)') : '') +
-            (value < 0 ? localize('，额外成本 ', ' · premium ') : localize('，节省 ', ' · saved ')) +
-            formatUsd(Math.abs(value))
-        : localize('未计价', 'Unpriced');
-    return cost;
-  }
   const fmt = (n: number) => (Number.isFinite(n) ? Math.round(n) : 0).toLocaleString('en-US');
   const safeCacheHitPct = Number.isFinite(totals.overall_cache_hit_pct)
     ? Math.max(0, Math.min(100, Math.round(totals.overall_cache_hit_pct * 10) / 10))
     : 0;
   const formatPct = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
+  function profileReason() {
+    const depth = annual.slides.find((row) => row.id === 'rhythm_and_depth')?.data ?? {};
+    const modelData = annual.slides.find((row) => row.id === 'model_journey')?.data ?? {};
+    const longCount = Array.isArray(depth.distribution)
+      ? depth.distribution.reduce((count, row) => count + (row.min_turns >= 21 ? row.sessions : 0), 0)
+      : 0;
+    const reasoning = modelData.deep_thinking_share_pct;
+    const model = leader();
+    const fallback = localize(
+      '活跃 ' + days + ' 天 · ' + fmt(totals.total_sessions) + ' 场会话',
+      days + ' active days · ' + fmt(totals.total_sessions) + ' sessions',
+    );
+    const nightCount = rhythm()
+      .h.filter((_, i) => i >= 23 || i < 5)
+      .reduce((a, b) => a + b, 0);
+    const avgDaily = Math.round(totals.total_requests / Math.max(1, days));
+    const reasons: Record<string, string> = {
+      marathon_debugger: !Array.isArray(depth.distribution)
+        ? fallback
+        : localize(
+            fmt(totals.total_sessions) + ' 场对话里，' + fmt(longCount) + ' 场推进超过 20 步',
+            fmt(longCount) + ' of ' + fmt(totals.total_sessions) + ' sessions went past 20 turns',
+          ),
+      deep_reasoner: !Number.isFinite(reasoning)
+        ? fallback
+        : localize(
+            reasoning + '% 的推理时刻，你都选择把问题想透',
+            'Deep reasoning on ' + reasoning + '% of tracked turns',
+          ),
+      loyal_craftsman: localize(
+        '你把 ' + model.share + ' 的算力，都交给了 ' + modelLabel(model.top?.display_name),
+        model.share + ' of your tokens went to ' + modelLabel(model.top?.display_name),
+      ),
+      cache_architect: localize(
+        formatPct(safeCacheHitPct) + '% 的上下文直接复用，无需重复铺垫',
+        formatPct(safeCacheHitPct) + '% cache hit rate · context carried forward',
+      ),
+      polyglot_orchestrator: !Number.isFinite(modelData.model_count)
+        ? fallback
+        : localize(
+            '穿梭在 ' + modelData.model_count + ' 款模型之间，主力占 ' + model.share,
+            modelData.model_count + ' models in rotation · ' + model.share + ' on lead',
+          ),
+      high_velocity_shipper: localize(
+        '每个编码日，平均推进 ' + avgDaily + ' 次对话',
+        avgDaily + ' exchanges per active day on average',
+      ),
+      night_builder: localize(
+        '夜深人静时，留下 ' + fmt(nightCount) + ' 次深夜对话',
+        fmt(nightCount) + ' late-night exchanges between 11 pm and 5 am',
+      ),
+      multi_host_engineer: localize(
+        '本机与远端并肩，在多台环境持续交付',
+        'Shipping seamlessly across multiple environments',
+      ),
+      steady_craftsman: !annual.longest_streak_range
+        ? fallback
+        : localize(
+            '走过 ' + days + ' 个编码日，最长连续 ' + annual.longest_streak_range.days + ' 天不断档',
+            days + ' active days · ' + annual.longest_streak_range.days + '-day longest streak',
+          ),
+    };
+    return (
+      reasons[arch] ??
+      localize('故事才刚开始，再多写几天就能看清你的节奏', 'Just getting started — more sessions will reveal your style')
+    );
+  }
 
   const left = (y: number, msg: string, size = 40, color = foreground, weight = 520) =>
-    text(78, y, msg, size, weight, color, 'start', 0, 918);
+    text(72, y, msg, size, weight, color, 'start', 0, 924);
 
   const center = (y: number, msg: string, size: number, weight = 650, color = foreground) =>
     text(540, y, msg, size, weight, color, 'middle', size > 70 ? -2 : 0, 924);
@@ -433,14 +493,14 @@ export function renderOrbit(
       : '';
 
   if (long) {
-    const section = (y: number, label: string) => text(80, y, label, 39, 550, accent, 'start');
+    const section = (y: number, label: string) => text(72, y, label, 39, 550, accent, 'start');
 
     const gold = light ? '#9b4216' : '#ffbf7a';
     const mint = light ? '#006653' : '#83efc9';
     const { top, share } = leader();
     const model = modelLabel(top?.display_name || annual.model_bond.top_model_display_name, '—');
     artwork += text(540, 248, period, 152, 720, foreground, 'middle', -5);
-    artwork += dateCaption(312, 26);
+    artwork += dateCaption(296, 26);
     artwork += '<g transform="translate(226.8 128) scale(.58)">' + planet() + '</g>';
     artwork += text(
       540,
@@ -465,41 +525,45 @@ export function renderOrbit(
     );
     artwork +=
       section(1106, localize('主力模型', 'Leading model')) +
-      text(1000, 1106, localize('Token 占比', 'Token share'), 39, 550, accent, 'end');
+      text(1008, 1106, localize('Token 占比', 'Token share'), 39, 550, accent, 'end');
     artwork +=
-      text(80, 1204, model, 71, 680, foreground, 'start', -2, 612) +
-      text(1000, 1204, share, 82, 700, gold, 'end', -3, 274);
+      text(72, 1204, model, 71, 680, foreground, 'start', -2, 628) +
+      text(1008, 1204, share, 82, 700, gold, 'end', -3, 274);
     const months = annual.monthly_top_models;
     const max = Math.max(1, ...months.map((row) => row.month_tokens));
-    const monthlyX = (i: number) => (months.length === 1 ? 540 : 110 + (i * 860) / (months.length - 1));
+    const monthlyX = (i: number) => (months.length === 1 ? 540 : 104 + (i * 872) / (months.length - 1));
     const interval = Math.max(1, Math.ceil(months.length / (annual.year ? 12 : 6)));
     const contour = months.map((month) => 1378 - (124 * month.month_tokens) / max);
     const wave = light ? linear(ink, gold, ink) : linear(secondary, gold, highlight);
-    artwork += monthlyContours(contour, 110, 860 / Math.max(1, months.length - 1), 1422, wave, 32);
+    artwork += monthlyContours(contour, 104, 872 / Math.max(1, months.length - 1), 1422, wave, 32);
     artwork += repeatSvg(months.length, (i) => {
       const month = months[i]!,
         x = monthlyX(i);
       const label = annual.year ? month.month.slice(-2) : month.month.slice(2).replace('-', '.');
       return (
-        dot(x, contour[i]!, month.month_tokens === max ? 10 : 5, foreground) +
+        nodeDot(x, contour[i]!, month.month_tokens === max ? 10 : 5, month.month_tokens === max) +
         (i % interval === 0 ? text(x, 1460, label, 36, 550) : '')
       );
     });
     const peakMonth = months.find((row) => row.month_tokens === max);
-    if (peakMonth)
+    if (peakMonth) {
+      const peakMonthText = annual.year
+        ? formatShortMonthLabel(peakMonth.month, en)
+        : peakMonth.month;
       artwork += text(
         540,
-        1536,
-        localize('月用量峰值', 'Peak monthly usage') +
+        1534,
+        localize('月用量峰值', 'Peak month') +
           '   ·   ' +
-          peakMonth.month +
+          peakMonthText +
           '   ·   ' +
           compactTokens(max) +
           ' Tokens',
-        38,
-        550,
+        35,
+        540,
         gold,
       );
+    }
     const { h, maximum, peak, hh } = rhythm();
     const pct = safeCacheHitPct;
     const dialY = 1876;
@@ -529,14 +593,27 @@ export function renderOrbit(
     artwork +=
       text(302, 2116, localize('最活跃时段', 'Peak hour'), 38, 600, gold) +
       text(778, 2116, localize('缓存命中率', 'Cache hit rate'), 38, 600, mint);
-    const cost = cacheCost();
-    artwork += text(
-      540,
-      2188,
-      cost || localize('累计缓存命中 ', 'Cached tokens · ') + compactTokens(totals.total_cached_tokens),
-      39,
-      500,
-    );
+    const savedUsd = Number.isFinite(totals.total_cache_saved_usd) ? totals.total_cache_saved_usd : 0;
+    const hasPricedCost =
+      !ctx.hideCost &&
+      (totals.pricing_coverage === 'full' || totals.pricing_coverage === 'partial') &&
+      Math.abs(savedUsd) >= 0.005;
+    const rightSub = hasPricedCost
+      ? (savedUsd < 0 ? localize('额外成本 ', 'API premium ') : localize('等效节省 ', 'Est. saved ')) +
+        formatUsd(Math.abs(savedUsd)) +
+        (totals.pricing_coverage === 'partial' ? localize('（部分计价）', ' (partial)') : '')
+      : localize(
+          '复用 ' + compactTokens(totals.total_cached_tokens) + ' Tokens',
+          compactTokens(totals.total_cached_tokens) + ' reused',
+        );
+    const leftSub = maximum
+      ? localize('共 ' + fmt(maximum) + ' 次对话', fmt(maximum) + ' exchanges')
+      : localize('暂无时段数据', 'No hourly data');
+    artwork +=
+      `<g opacity="${light ? '0.68' : '0.72'}">` +
+      text(302, 2168, leftSub, 29, 500, foreground, 'middle', 0, 400) +
+      text(778, 2168, rightSub, 29, 500, foreground, 'middle', 0, 430) +
+      '</g>';
     const cells = annual.daily_activity;
     // The shared heatmap displays at most 53 weeks, even on multi-year reports.
     const visible = groupDailyActivityToWeeks(cells)
@@ -545,7 +622,7 @@ export function renderOrbit(
     const first = visible[0]?.date,
       last = visible.at(-1)?.date;
     const recent = first && last && cells.some((cell) => cell.date < first);
-    const map = renderAdaptiveHeatmap(cells, 82, 2404, 916, ctx.atm, en, accent, 'mobile');
+    const map = renderAdaptiveHeatmap(cells, 72, 2404, 936, ctx.atm, en, accent, 'mobile');
     artwork += section(
       2368,
       recent ? first.slice(0, 7) + ' — ' + last.slice(0, 7) : localize('编码足迹', 'Daily activity'),
@@ -553,7 +630,7 @@ export function renderOrbit(
     const streak = annual.longest_streak_range?.days ?? 0;
     if (streak > 1)
       artwork += text(
-        1000,
+        1008,
         2368,
         localize('最长连续 ' + streak + ' 天', streak + '-day streak'),
         37,
@@ -565,20 +642,23 @@ export function renderOrbit(
       );
     artwork += map.svg;
     const spec = ARCHETYPE_THEMES[arch] ?? ARCHETYPE_THEMES.calibrating!;
-    artwork += '<g transform="translate(55 2644) scale(.386)">' + seal() + '</g>';
+    artwork += '<g transform="translate(47 2644) scale(.386)">' + seal() + '</g>';
     artwork +=
-      text(473, 2876, localize('开发者护照', 'Developer passport'), 39, 550, accent, 'start') +
+      text(456, 2826, localize('开发者护照', 'Developer passport'), 34, 550, accent, 'start') +
       text(
-        473,
-        2966,
+        456,
+        2906,
         localize(spec.fallbackTitleZh, spec.fallbackTitleEn),
-        70,
+        66,
         700,
         foreground,
         'start',
         -1,
-        518,
-      );
+        552,
+      ) +
+      `<g opacity="${light ? '0.68' : '0.72'}">` +
+      text(456, 2962, profileReason(), 28, 500, foreground, 'start', 0, 552) +
+      '</g>';
   } else if (chapter === 'cover') {
     artwork += aura(885, 376, 605, secondary, light ? 0.14 : 0.22);
     artwork += center(276, period, annual.year ? 196 : 142, 720);
@@ -586,18 +666,18 @@ export function renderOrbit(
     artwork += '<g transform="translate(64.8 70) scale(.88)">' + planet() + '</g>';
     artwork += center(1174, compactTokens(totals.total_tokens) + ' Tokens', 108, 710);
     artwork += note(
-      1284,
+      1280,
       localize(
         '活跃 ' + fmt(days) + ' 天   ·   ' + fmt(totals.total_sessions) + ' 场会话',
         fmt(days) + ' active days   ·   ' + fmt(totals.total_sessions) + ' sessions',
       ),
       accent,
-      48,
+      44,
     );
   } else if (chapter === 'model_journey') {
     const { top, share } = leader();
     artwork += text(
-      74,
+      72,
       253,
       modelLabel(top?.display_name || annual.model_bond.top_model_display_name, '—'),
       96,
@@ -606,18 +686,12 @@ export function renderOrbit(
       'start',
       -3,
     );
-    artwork += text(70, 418, share, 145, 720, accent, 'start', -5);
-    artwork += text(
-      share.length > 5 ? 580 : 520,
-      406,
-      localize('占总 Token 用量', 'of total tokens'),
-      43,
-      520,
-      foreground,
-      'start',
-      0,
-      414,
-    );
+    const shareTag = localize(annual.year ? '年度主力模型' : '最常用模型', 'Most-used model');
+    artwork +=
+      `<text x="70" y="418" text-anchor="start">` +
+      `<tspan fill="${accent}" font-size="145" font-weight="720" letter-spacing="-5">${escapeXml(share)}</tspan>` +
+      `<tspan dx="30" dy="-10" fill="${foreground}" font-size="42" font-weight="540" letter-spacing="0">${escapeXml(shareTag)}</tspan>` +
+      '</text>';
     const months = annual.monthly_top_models,
       maximum = Math.max(1, ...months.map((z) => z.month_tokens)),
       dx = (annual.year ? 892 : 864) / Math.max(1, months.length - 1),
@@ -641,18 +715,20 @@ export function renderOrbit(
         top = j === peakIndex;
       const label = annual.year ? row.month.slice(-2) : row.month.slice(2).replace('-', '.');
       return (
-        dot(x, y, top ? 13 : 6, foreground) +
+        nodeDot(x, y, top ? 13 : 6, top) +
         (j % interval === 0 ? text(x, 1140, label, 34) : '') +
         (top
-          ? text(
+          ? `<g opacity="${light ? '0.74' : '0.78'}">` +
+            text(
               x,
-              y - 40,
-              localize('月总量峰值 ', 'Peak · ') + compactTokens(maximum) + ' Tokens',
-              37,
-              700,
+              y - 34,
+              localize('峰值 ' + compactTokens(maximum), 'Peak · ' + compactTokens(maximum)),
+              29,
+              540,
               foreground,
-              x > 690 ? 'end' : x < 390 ? 'start' : 'middle',
-            )
+              x > 760 ? 'end' : x < 320 ? 'start' : 'middle',
+            ) +
+            '</g>'
           : '')
       );
     });
@@ -670,24 +746,27 @@ export function renderOrbit(
         after = modelLabel(change.to_display_name);
       const summary =
         before.length + after.length > 32
-          ? localize(label + '，' + after + ' 成为主力。', after + ' took the lead in ' + label)
+          ? localize(label + '，' + after + ' 接棒成为主力', after + ' took the lead in ' + label)
           : label + '  ·  ' + before + ' → ' + after;
-      artwork += note(1266, summary, foreground, 44);
+      artwork += note(1280, summary, accent, 44);
     } else if (months[peakIndex]) {
+      const peakMonthLabel = annual.year
+        ? formatShortMonthLabel(months[peakIndex]!.month, en)
+        : months[peakIndex]!.month;
       artwork += note(
-        1266,
+        1280,
         localize(
-          '月用量在 ' + months[peakIndex]!.month + ' 达到峰值',
-          'Monthly usage peaked in ' + months[peakIndex]!.month,
+          peakMonthLabel + (annual.year ? '，是这一年最密集的月份' : '，是全期最密集的月份'),
+          'Activity peaked in ' + peakMonthLabel,
         ),
-        foreground,
+        accent,
         44,
       );
     }
   } else if (chapter === 'compute_alchemy') {
-    artwork += center(231, localize('上下文复用', 'Context reuse'), 78, 660);
-    artwork += aura(754, 705, 770, primary, 0.3);
-    artwork += '<g transform="translate(27 26) scale(.95)">';
+    artwork += center(220, localize('不必从头说起', 'No need to repeat'), 76, 660);
+    artwork += aura(754, 725, 770, primary, 0.3);
+    artwork += '<g transform="translate(54 90) scale(.90)">';
     artwork += dot(540, 728, 510, haloFill(primary, 0.64));
     const pct = safeCacheHitPct,
       thread = light ? linear(ink, primary, ink) : ice;
@@ -707,19 +786,21 @@ export function renderOrbit(
         i * 1.5 + 25 + 30 * sin(t * 3),
       );
     });
-    artwork += '</g>' + text(540, 748, formatPct(pct) + '%', 116, 720, foreground, 'middle', -4);
-    artwork += text(540, 820, localize('输入缓存命中率', 'Cache hit rate'), 40, 570, foreground);
+    artwork += '</g>' + text(540, 754, formatPct(pct) + '%', 112, 720, foreground, 'middle', -4);
+    artwork += text(540, 818, localize('缓存命中率', 'Cache hit rate'), 36, 570, foreground);
     const amount = compactTokens(totals.total_cached_tokens);
-    artwork += note(
-      1272,
-      localize('共复用 ' + amount + ' 个输入 Token', amount + ' input tokens reused'),
-      accent,
-      52,
-    );
+    const cacheStory =
+      totals.total_cached_tokens > 0
+        ? localize(
+            amount + ' Tokens 的前文，它都替你记着',
+            amount + ' tokens remembered across your sessions',
+          )
+        : localize('每一次对话，都从全新上下文开始', 'Every session started with a fresh context');
+    artwork += note(1280, cacheStory, accent, 44);
   } else if (chapter === 'rhythm_and_depth') {
     const { h, maximum, peak, hh } = rhythm();
     const y = 712;
-    artwork += center(226, localize('你的编码高峰', 'Your peak hour'), 77);
+    artwork += center(220, localize('你的心流时刻', 'Your flow hour'), 76, 660);
     artwork += aura(286, 775, 660, secondary, light ? 0.09 : 0.2);
     artwork += '<g transform="translate(32.4 58) scale(.94)">';
     artwork += dot(540, y, 442, haloFill(primary, 0.43));
@@ -750,36 +831,42 @@ export function renderOrbit(
     });
     let [x, y1] = polar(354, (peak * tau) / 24, y);
     if (maximum)
-      artwork += dot(x, y1, 160, haloFill(secondary, 0.85)) + star(...polar(397, (peak * tau) / 24, y), 32);
+      artwork +=
+        dot(x, y1, 160, haloFill(secondary, 0.85)) +
+        star(...polar(397, (peak * tau) / 24, y), 32, light ? secondary : foreground);
     const windowLabel = hh(peak) + ':00–' + hh((peak + 1) % 24) + ':00';
     artwork += text(540, 739, maximum ? windowLabel : '—', 74, 700, foreground, 'middle', -2, 412);
     artwork += '</g>';
-    artwork += center(
-      1285,
+    artwork += note(
+      1280,
       maximum
-        ? localize(
-            '记录期内，这一时段共 ' + fmt(maximum) + ' 次请求',
-            fmt(maximum) + ' requests in your peak hour',
-          )
+        ? localize('此刻灵感最盛 · 共 ' + fmt(maximum) + ' 次对话', 'Peak focus · ' + fmt(maximum) + ' exchanges')
         : localize('暂无时段数据', 'No hourly data'),
-      50,
-      580,
       accent,
+      44,
     );
   } else if (chapter === 'memorable_moments') {
     const night = annual.night_moment,
       first = annual.daily_activity.find((row) => row.requests > 0)?.date || annual.coverage.start_date;
     const date = (iso: string | null) => formatShortDateLabel(iso, en, !annual.year);
     artwork += left(
-      235,
+      240,
       night
-        ? localize(date(night.date) + ' · 深夜请求', 'Late request · ' + date(night.date))
+        ? localize('最晚的一次对话', 'Latest night conversation')
         : localize('第一次相遇', 'First activity'),
-      56,
+      58,
       accent,
-      610,
+      600,
     );
-    artwork += text(66, 480, night ? night.time : date(first), 222, 720, foreground, 'start', night ? -8 : -2);
+    if (night) {
+      artwork +=
+        `<text x="68" y="452" text-anchor="start">` +
+        `<tspan fill="${foreground}" font-size="206" font-weight="720" letter-spacing="-8">${escapeXml(night.time)}</tspan>` +
+        `<tspan dx="28" dy="-10" fill="${foreground}" font-size="42" font-weight="540" letter-spacing="0">${escapeXml(date(night.date))}</tspan>` +
+        '</text>';
+    } else {
+      artwork += text(68, 452, date(first), 148, 720, foreground, 'start', -2);
+    }
     artwork +=
       aura(773, 777, 590, secondary, 0.83) +
       dot(773, 791, 161, grad([['#fff7cd'], [highlight], [secondary]], false, 90));
@@ -800,27 +887,23 @@ export function renderOrbit(
     });
     artwork += `<rect y="1030" width="1080" height="410" fill="${grad([[base, 0], [base], [base]], false, 90)}"/>`;
     artwork += '</g>';
-    const peak = annual.peak_day_story;
-    if (peak && peak.date !== (night?.date ?? first)) {
-      artwork += left(
-        1289,
-        localize(
-          date(peak.date) + '，单日用量最高，达 ' + compactTokens(peak.tokens) + ' Tokens',
-          date(peak.date) + ' · Peak day · ' + compactTokens(peak.tokens) + ' tokens',
-        ),
-        46,
-        foreground,
-        610,
+    if (night) {
+      const cleanedModel = modelLabel(night.model, '');
+      const companion = cleanedModel && cleanedModel !== '—' ? cleanedModel : 'Antigravity';
+      artwork += note(
+        1280,
+        localize('那晚，' + companion + ' 陪你熬过深夜', companion + ' kept you company that night'),
+        accent,
+        44,
       );
-    } else if (night) artwork += left(1289, modelLabel(night.model), 50, foreground, 610);
-    else
-      artwork += left(
-        1289,
-        localize('从这天起，活跃了 ' + days + ' 天', days + ' active days since then'),
-        48,
-        foreground,
-        610,
+    } else {
+      artwork += note(
+        1280,
+        localize('从这天起，并肩走过 ' + days + ' 天', days + ' active days since then'),
+        accent,
+        44,
       );
+    }
   } else {
     const spec = ARCHETYPE_THEMES[arch] ?? ARCHETYPE_THEMES.calibrating!;
     const title = localize(spec.fallbackTitleZh, spec.fallbackTitleEn);
@@ -828,69 +911,7 @@ export function renderOrbit(
     artwork += '<g transform="translate(81 51) scale(.85)">' + seal() + '</g>';
     artwork += passportLabel();
     artwork += center(1085, title, en ? 80 : 106, 700);
-    const depth = annual.slides.find((row) => row.id === 'rhythm_and_depth')?.data ?? {};
-    const modelData = annual.slides.find((row) => row.id === 'model_journey')?.data ?? {};
-    const longCount = Array.isArray(depth.distribution)
-      ? depth.distribution.reduce((count, row) => count + (row.min_turns >= 21 ? row.sessions : 0), 0)
-      : 0;
-    const reasoning = modelData.deep_thinking_share_pct;
-    const model = leader();
-    const fallback = localize(
-      '活跃 ' + days + ' 天 · ' + fmt(totals.total_sessions) + ' 场会话',
-      days + ' active days · ' + fmt(totals.total_sessions) + ' sessions',
-    );
-    const reasons: Record<string, string> = {
-      marathon_debugger: !Array.isArray(depth.distribution)
-        ? fallback
-        : localize(
-            fmt(totals.total_sessions) + ' 场会话中，' + fmt(longCount) + ' 场超过 20 步。',
-            fmt(longCount) + ' of ' + fmt(totals.total_sessions) + ' sessions went beyond 20 steps.',
-          ),
-      deep_reasoner: !Number.isFinite(reasoning)
-        ? fallback
-        : localize(
-            '已标记的请求中，' + reasoning + '% 使用高强度推理。',
-            reasoning + '% of tagged requests used high reasoning.',
-          ),
-      loyal_craftsman:
-        modelLabel(model.top?.display_name) +
-        localize(' 占了你 ' + model.share + ' 的用量。', ' accounted for ' + model.share + ' of tokens.'),
-      cache_architect:
-        localize('输入 Token 的缓存命中率为 ', 'Input token cache hit rate · ') +
-        formatPct(safeCacheHitPct) +
-        '%',
-      polyglot_orchestrator: !Number.isFinite(modelData.model_count)
-        ? fallback
-        : localize(
-            '共使用 ' + modelData.model_count + ' 款模型，主力占 ' + model.share + '。',
-            modelData.model_count + ' models · ' + model.share + ' on the leading model',
-          ),
-      high_velocity_shipper:
-        localize('每个活跃日平均发出 ', 'Requests per active day · ') +
-        Math.round(totals.total_requests / Math.max(1, days)) +
-        localize(' 次请求', ''),
-      night_builder:
-        localize('23 点到次日 5 点共发出 ', 'Requests between 11 pm and 5 am · ') +
-        fmt(
-          rhythm()
-            .h.filter((_, i) => i >= 23 || i < 5)
-            .reduce((a, b) => a + b, 0),
-        ) +
-        localize(' 次请求', ''),
-      multi_host_engineer: localize('你的会话分布在多个开发环境。', 'You worked across multiple environments.'),
-      steady_craftsman: !annual.longest_streak_range
-        ? fallback
-        : localize(
-            '共活跃 ' + days + ' 天，最长连续使用 ' + annual.longest_streak_range.days + ' 天。',
-            days + ' active days · ' + annual.longest_streak_range.days + '-day streak',
-          ),
-    };
-    artwork += note(
-      1206,
-      reasons[arch] ?? localize('记录还不够，暂时无法判断使用习惯。', 'More activity is needed for a profile.'),
-      accent,
-      44,
-    );
+    artwork += note(1206, profileReason(), accent, 44);
     artwork += star(540, 1320, 28);
   }
   // The subject and period travel with every shared image, independently of the app chrome.

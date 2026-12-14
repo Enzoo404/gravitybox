@@ -217,7 +217,7 @@ export function AnnualReportGallery({
   const [loadingReport, setLoadingReport] = useState(false);
   const [loadingPreview, setLoadingPreview] = useState(false);
 
-  const [posterTheme, setPosterTheme] = useState<'dark' | 'light'>(isDark ? 'dark' : 'light');
+  const [posterTheme, setPosterTheme] = useState<'dark' | 'light'>('dark');
   const [posterLocale, setPosterLocale] = useState<'zh-Hans' | 'en'>(locale);
   const [hideEquivalentCost, setHideEquivalentCost] = useState(false);
   const [appliedNickname, setAppliedNickname] = useState('');
@@ -280,13 +280,8 @@ export function AnnualReportGallery({
     };
   }, []);
 
-  // R-01: Keep theme / locale syncing decoupled from report state so toggling dark mode or
-  // refocusing the standalone #annual window never clears reportReadyKey into a permanent blank stage.
-  useEffect(() => {
-    if (!active) return;
-    setPosterTheme(isDark ? 'dark' : 'light');
-  }, [active, isDark]);
-
+  // R-01: Keep locale syncing decoupled from report state so refocusing or changing appearance
+  // never clears reportReadyKey; Orbit annual posters always open in dark mode by default.
   useEffect(() => {
     if (!active) return;
     setPosterLocale(locale);
@@ -306,7 +301,7 @@ export function AnnualReportGallery({
       const targetScopeBase = `${targetYear}|${accountId}|${environmentId}`;
       if (openingFromInactive || (standaloneScopeChanged && targetScopeBase !== scopeBaseSignature)) {
         setSelectedYear(targetYear);
-        setPosterTheme(isDark ? 'dark' : 'light');
+        setPosterTheme('dark');
         setPosterLocale(locale);
         setSlideIdx(0);
         setReport(null);
