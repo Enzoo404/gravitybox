@@ -93,7 +93,10 @@ export async function handleAccountsReadCommand(
       const bActive = b.id === effectiveActiveId ? 1 : 0;
       return bActive - aActive;
     });
-    const recovery = await ctx.switchService.recoveryInfo().catch(() => ({ available: true, pending: true, status: 'unreadable' }));
+    const recovery = await ctx
+      .getSwitchService()
+      .then(svc => svc.recoveryInfo())
+      .catch(() => ({ available: true, pending: true, status: 'unreadable' }));
     const pendingSwitch = 'pending' in recovery && recovery.pending === true;
     reply({
       ok: true,
@@ -196,7 +199,10 @@ export async function handleAccountsReadCommand(
       const sshSummary = ctx.controller.getActiveSshWindowsSummary();
       const targetId = optTrimmedString(parsed.id) ?? '';
       const preflightRecord = targetId
-        ? await ctx.switchService.issuePreflightToken(targetId).catch(() => null)
+        ? await ctx
+            .getSwitchService()
+            .then(svc => svc.issuePreflightToken(targetId))
+            .catch(() => null)
         : null;
       reply({
         ok: true,
@@ -340,7 +346,8 @@ export async function handleAccountsReadCommand(
   }
 
   if (command === 'account_recovery_info') {
-    reply({ ok: true, ...(await ctx.switchService.recoveryInfo()) });
+    const switchService = await ctx.getSwitchService();
+    reply({ ok: true, ...(await switchService.recoveryInfo()) });
     return true;
   }
 

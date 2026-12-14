@@ -1,5 +1,4 @@
 import { chmod, lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -103,7 +102,7 @@ export async function loadBootstrapCliConfig(
   let configuredAutoDictionarySync: unknown;
   let configuredPrivacyMaskAccounts: unknown;
   try {
-    const parsedCfg = JSON.parse(readFileSync(join(stateDir, 'config.json'), 'utf8')) as Record<string, unknown>;
+    const parsedCfg = JSON.parse(await readFile(join(stateDir, 'config.json'), 'utf8')) as Record<string, unknown>;
     configuredChannel = parsedCfg.applicationChannel;
     configuredHudEnabled = parsedCfg.hudEnabled;
     configuredTranslationEnabled = parsedCfg.translationEnabled;

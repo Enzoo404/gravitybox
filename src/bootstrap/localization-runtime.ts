@@ -190,14 +190,9 @@ export async function createLocalizationRuntime(
     }
   };
 
-  if (initiallyPaused) {
-    // 零词典冷启动：关汉化或英文模式启动不解析 dict/base.json、不建目录 fs.watch、不水合远端词典缓存
-    store.startDeferred(loadFallbackDictionary);
-  } else {
-    await ensureDictionaryFeedHydrated();
-    const fallback = await loadFallbackDictionary();
-    await store.start(fallback);
-  }
+  // 零词典冷启动：无论英文、关汉化还是中文空闲驻留，启动阶段均不阻塞解析 dict/base.json、
+  // 不建目录 fs.watch、不水合远端词典缓存；待首次连上目标窗口、启用汉化或请求词典能力时按需加载。
+  store.startDeferred(loadFallbackDictionary);
 
   const saveRuntimePreferences = async (patch: RuntimePreferencesPatch) => {
     const currentPrefs =

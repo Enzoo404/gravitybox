@@ -1,8 +1,9 @@
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { GoogleAccountLogin } from '../account-oauth.js';
+import type { GoogleAccountLogin } from '../account-oauth.js';
 import { validateAccountPolicy } from '../account-policy.js';
-import { AccountSwitchService } from '../account-switch.js';
+import type { AccountSwitchService } from '../account-switch.js';
 import {
   AccountsManager,
   getGoogleClientId,
@@ -13,7 +14,7 @@ import type { ActiveIpcIdentity } from '../background-schedulers.js';
 import { atomicJson, readOptionalJson } from '../files.js';
 import type { RecommendationPreviewResult } from '../ipc/context.js';
 import { projectAccountForIpcNormalized as projectAccountNormalizedWithManager } from '../ipc-projections.js';
-import { CacheMaintenance } from '../maintenance.js';
+import type { CacheMaintenance } from '../maintenance.js';
 import { getModelMappingEpoch } from '../model-catalog.js';
 import { isWindows } from '../platform/index.js';
 import {
@@ -28,10 +29,12 @@ import { UsageStatsManager } from '../usage.js';
 import type { BootstrapCliConfig } from './cli-config.js';
 
 export interface CoreDataServices {
-  cacheMaintenance: CacheMaintenance;
+  getCacheMaintenance: () => Promise<CacheMaintenance>;
   accountsManager: AccountsManager;
-  accountLogin: GoogleAccountLogin;
-  switchService: AccountSwitchService;
+  getAccountLogin: () => Promise<GoogleAccountLogin>;
+  closeAccountLoginIfLoaded: () => Promise<void>;
+  getSwitchService: () => Promise<AccountSwitchService>;
+  drainSwitchRecoveryIfPresent: () => void;
   usageManager: UsageStatsManager;
   liveIdeModelsPath: string;
   isAutoQuotaRefreshEnabled: () => boolean;
@@ -40,6 +43,10 @@ export interface CoreDataServices {
   getAccountSyncedAt: () => number;
   refreshCachedAccountIds: (accounts: ReadonlyArray<{ id?: string; email?: string }>) => void;
   matchCachedAccountId: (email: string) => string | null;
+  applyAccountSnapshotToUsageManager: (
+    liveEmail: string | null | undefined,
+    accounts: ReadonlyArray<{ id: string; email: string; name?: string | null }>
+  ) => void;
   syncActiveAccountToUsageManager: (forceSync?: boolean) => Promise<void>;
   buildPricingCatalogPayload: () => ReturnType<typeof buildPricingCatalogPayloadSnapshot>;
   syncActiveOfficialModelsToUsageManager: () => Promise<void>;
@@ -65,12 +72,30 @@ export function createCoreDataServices(deps: {
   const { config, maybeScheduleAutoPricingSync } = deps;
   const { stateDir, channelStateDir, geminiDir, homeDir, profile, channel, appPath, target, configuredAutoPricingSync } = config;
 
-  const cacheMaintenance = new CacheMaintenance(
-    profile,
-    isWindows() ? undefined : join(homedir(), '.Trash'),
-    undefined,
-    { stateDir: channelStateDir, geminiDir, appPath }
-  );
+  let cacheMaintenancePromise: Promise<CacheMaintenance> | null = null;
+  const getCacheMaintenance = (): Promise<CacheMaintenance> => {
+    if (!cacheMaintenancePromise) {
+      cacheMaintenancePromise = import('../maintenance.js')
+        .then(({ CacheMaintenance }) => {
+          const instance = new CacheMaintenance(
+            profile,
+            isWindows() ? undefined : join(homedir(), '.Trash'),
+            undefined,
+            { stateDir: channelStateDir, geminiDir, appPath }
+          );
+          instance.setHooks({
+            archiveDatabases: dbPaths => usageManager.archiveDatabasesBeforeClear(dbPaths),
+            onMutated: () => usageManager.invalidateCache(),
+          });
+          return instance;
+        })
+        .catch(err => {
+          cacheMaintenancePromise = null;
+          throw err;
+        });
+    }
+    return cacheMaintenancePromise;
+  };
   const accountsManager = new AccountsManager(stateDir, { target });
   const liveIdeModelsPath = join(stateDir, 'live-ide-models.json');
   let liveSnapshotWriteChain = Promise.resolve();
@@ -114,17 +139,56 @@ export function createCoreDataServices(deps: {
     return live;
   }
 
-  const accountLogin = new GoogleAccountLogin((token, signal, beforeCommit) =>
-    accountsManager.addAccountFromOAuth(token, signal, globalThis.fetch, { beforeCommit })
-  );
-  const switchService = new AccountSwitchService(accountsManager, { stateDir, profile, channel, homeDir, geminiDir });
-  void switchService.drainPendingRecoveryPurges().catch(() => {});
-  void switchService.pruneExpiredRecovery().catch(() => {});
+  let accountLoginPromise: Promise<GoogleAccountLogin> | null = null;
+  const getAccountLogin = (): Promise<GoogleAccountLogin> => {
+    if (!accountLoginPromise) {
+      accountLoginPromise = import('../account-oauth.js')
+        .then(({ GoogleAccountLogin }) =>
+          new GoogleAccountLogin((token, signal, beforeCommit) =>
+            accountsManager.addAccountFromOAuth(token, signal, globalThis.fetch, { beforeCommit })
+          )
+        )
+        .catch(err => {
+          accountLoginPromise = null;
+          throw err;
+        });
+    }
+    return accountLoginPromise;
+  };
+  const closeAccountLoginIfLoaded = async (): Promise<void> => {
+    if (!accountLoginPromise) return;
+    const instance = await accountLoginPromise.catch(() => null);
+    await instance?.close().catch(() => {});
+  };
 
-  cacheMaintenance.setHooks({
-    archiveDatabases: dbPaths => usageManager.archiveDatabasesBeforeClear(dbPaths),
-    onMutated: () => usageManager.invalidateCache(),
-  });
+  let switchServicePromise: Promise<AccountSwitchService> | null = null;
+  const getSwitchService = (): Promise<AccountSwitchService> => {
+    if (!switchServicePromise) {
+      switchServicePromise = import('../account-switch.js')
+        .then(({ AccountSwitchService }) =>
+          new AccountSwitchService(accountsManager, { stateDir, profile, channel, homeDir, geminiDir })
+        )
+        .catch(err => {
+          switchServicePromise = null;
+          throw err;
+        });
+    }
+    return switchServicePromise;
+  };
+  const drainSwitchRecoveryIfPresent = (): void => {
+    const journalPath = join(stateDir, 'account-switch-journal-stable.json');
+    const hasPendingFiles =
+      existsSync(join(stateDir, 'pending-recovery-purges.json')) ||
+      existsSync(journalPath) ||
+      existsSync(`${journalPath}.rollback.json`);
+    if (!hasPendingFiles) return;
+    void getSwitchService()
+      .then(svc => {
+        void svc.drainPendingRecoveryPurges().catch(() => {});
+        void svc.pruneExpiredRecovery().catch(() => {});
+      })
+      .catch(() => {});
+  };
 
   let accountSyncInFlight: Promise<void> | null = null;
   let accountSyncedAt = 0;
@@ -138,6 +202,31 @@ export function createCoreDataServices(deps: {
   const matchCachedAccountId = (email: string): string | null =>
     cachedAccountIdsByEmail.get(email.trim().toLowerCase()) ?? null;
 
+  function applyAccountSnapshotToUsageManager(
+    liveEmail: string | null | undefined,
+    accounts: ReadonlyArray<{ id: string; email: string; name?: string | null }>
+  ): void {
+    refreshCachedAccountIds(accounts);
+    usageManager.setKnownAccounts(
+      accounts.map(a => ({
+        id: a.id,
+        email: a.email,
+        name: a.name ?? null,
+      }))
+    );
+    const observedEmail = typeof liveEmail === 'string' && /^[^\s@]+@[^\s@]+$/.test(liveEmail) ? liveEmail : null;
+    if (observedEmail) {
+      const matched = accounts.find(account => account.email.toLowerCase() === observedEmail.toLowerCase());
+      usageManager.setCurrentAccountContext({
+        id: matched?.id ?? observedEmail,
+        email: observedEmail,
+      });
+    } else {
+      usageManager.setCurrentAccountContext(undefined);
+    }
+    accountSyncedAt = Date.now();
+  }
+
   async function syncActiveAccountToUsageManager(forceSync = false): Promise<void> {
     const now = Date.now();
     if (!forceSync && now - accountSyncedAt < 4500) return;
@@ -146,27 +235,7 @@ export function createCoreDataServices(deps: {
       try {
         const live = await probeLiveCached().catch(() => null);
         const listRes = await accountsManager.listAccounts({ liveEmailHint: live?.email ?? null }).catch(() => null);
-        if (listRes?.accounts) {
-          refreshCachedAccountIds(listRes.accounts);
-          usageManager.setKnownAccounts(
-            listRes.accounts.map(a => ({
-              id: a.id,
-              email: a.email,
-              name: a.name ?? null,
-            }))
-          );
-        }
-        const observedEmail = typeof live?.email === 'string' && /^[^\s@]+@[^\s@]+$/.test(live.email) ? live.email : null;
-        if (observedEmail) {
-          const matched = listRes?.accounts.find(account => account.email.toLowerCase() === observedEmail.toLowerCase());
-          usageManager.setCurrentAccountContext({
-            id: matched?.id ?? observedEmail,
-            email: observedEmail,
-          });
-        } else {
-          usageManager.setCurrentAccountContext(undefined);
-        }
-        accountSyncedAt = Date.now();
+        applyAccountSnapshotToUsageManager(live?.email, listRes?.accounts ?? []);
       } catch {}
     })().finally(() => {
       accountSyncInFlight = null;
@@ -199,21 +268,16 @@ export function createCoreDataServices(deps: {
     );
     if (pricePrefs) usageManager.setAutoRemotePricingSync(pricePrefs.enabled === true);
     else if (typeof configuredAutoPricingSync === 'boolean') usageManager.setAutoRemotePricingSync(configuredAutoPricingSync);
-    await usageManager.hydratePricingCatalog().catch(() => {});
-    await (async () => {
-      const startupLive = await probeLiveCached({ identityOnly: true }).catch(() => null);
-      const listRes = await accountsManager.listAccounts({ liveEmailHint: startupLive?.email ?? null }).catch(() => null);
-      for (const acc of listRes?.accounts ?? []) {
-        if (acc.quota?.models?.length) {
-          registerObservedModelsFromSource(acc.quota.models);
+    await Promise.all([
+      usageManager.hydratePricingCatalog().catch(() => {}),
+      (async () => {
+        const installedVer = await readInstalledAppBundleVersion(target.appPath).catch(() => '');
+        const snap = installedVer ? await readValidLiveIdeModelsSnapshot(liveIdeModelsPath, installedVer).catch(() => null) : null;
+        if (snap?.models?.length) {
+          registerObservedModelsFromSource(snap.models);
         }
-      }
-      const installedVer = await readInstalledAppBundleVersion(target.appPath).catch(() => '');
-      const snap = installedVer ? await readValidLiveIdeModelsSnapshot(liveIdeModelsPath, installedVer).catch(() => null) : null;
-      if (snap?.models?.length) {
-        registerObservedModelsFromSource(snap.models);
-      }
-    })().catch(() => {});
+      })().catch(() => {}),
+    ]);
   };
 
   function projectAccountForIpcNormalized(
@@ -262,10 +326,12 @@ export function createCoreDataServices(deps: {
   }
 
   return {
-    cacheMaintenance,
+    getCacheMaintenance,
     accountsManager,
-    accountLogin,
-    switchService,
+    getAccountLogin,
+    closeAccountLoginIfLoaded,
+    getSwitchService,
+    drainSwitchRecoveryIfPresent,
     usageManager,
     liveIdeModelsPath,
     isAutoQuotaRefreshEnabled,
@@ -274,6 +340,7 @@ export function createCoreDataServices(deps: {
     getAccountSyncedAt: () => accountSyncedAt,
     refreshCachedAccountIds,
     matchCachedAccountId,
+    applyAccountSnapshotToUsageManager,
     syncActiveAccountToUsageManager,
     buildPricingCatalogPayload,
     syncActiveOfficialModelsToUsageManager,

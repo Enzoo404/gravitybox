@@ -5,8 +5,8 @@ import type { SqliteQueryResult, SqliteQueryRow } from './sqlite/types.js';
 export type { HudWorkerScanRequest, HudWorkerScanResult, SummariesLookupRequest, SummariesLookupResult, UsageWorkerScanRequest, UsageWorkerScanResult, SqliteQueryResult, SqliteQueryRow };
 import { bt, getActiveLocale } from './i18n.js';
 
-const MAX_IDLE_WORKERS = 8;
-const IDLE_WORKER_TTL_MS = 35_000;
+const MAX_IDLE_WORKERS = 2;
+const IDLE_WORKER_TTL_MS = 15_000;
 const idleWorkers: Array<{ worker: Worker; timer: NodeJS.Timeout; cleanup: () => void }> = [];
 const noopWorkerErrorHandler = () => {};
 

@@ -31,6 +31,7 @@ export interface ControllerAndRemoteRuntime {
   remoteSyncCoordinator: RemoteUsageSyncCoordinator;
   remoteEnv: RemoteEnvCoordinator;
   tasks: Tasks;
+  setEnsureDictionaryReady: (fn: () => Promise<void>) => void;
   buildUnifiedEnvironmentSnapshot: (
     options?: Parameters<RemoteEnvCoordinator['buildUnifiedEnvironmentSnapshot']>[0]
   ) => ReturnType<RemoteEnvCoordinator['buildUnifiedEnvironmentSnapshot']>;
@@ -61,11 +62,12 @@ export async function createControllerAndRemoteRuntime(deps: {
     shortcutEnabled,
     configuredPrivacyMaskAccounts,
   } = config;
-  const { accountsManager, usageManager, isAutoQuotaRefreshEnabled, matchCachedAccountId, refreshCachedAccountIds, probeLiveCached } = services;
+  const { accountsManager, usageManager, isAutoQuotaRefreshEnabled, matchCachedAccountId, refreshCachedAccountIds, applyAccountSnapshotToUsageManager, probeLiveCached } = services;
   const { store, initialLang, initialDictInfo, initiallyPaused, hudEnabled, getApplyChain } = localization;
 
   let statusTasks: Tasks | undefined;
   let remoteEnvCoordinator: RemoteEnvCoordinator | undefined;
+  let ensureDictionaryReadyRef: (() => Promise<void>) | undefined;
   const environmentRegistry = new EnvironmentRegistry();
 
   const buildUnifiedEnvironmentSnapshot = (
@@ -164,12 +166,20 @@ export async function createControllerAndRemoteRuntime(deps: {
     dictionary: store.current!,
     stateDir: channelStateDir,
     selectDictionary: async version => {
-      const dictionary = await store.selectVersion(version);
+      let dictionary = await store.selectVersion(version);
+      if (controller.snapshot().translationEnabled === true && !store.isLoaded && ensureDictionaryReadyRef) {
+        await ensureDictionaryReadyRef();
+        dictionary = store.current ?? dictionary;
+      }
       await getApplyChain();
       return dictionary;
     },
     reloadDictionary: async () => {
-      await store.reload();
+      if (!store.isLoaded && ensureDictionaryReadyRef) {
+        await ensureDictionaryReadyRef();
+      } else {
+        await store.reload();
+      }
       await getApplyChain();
       if (store.lastError) throw new Error(store.lastError);
     },
@@ -281,11 +291,16 @@ export async function createControllerAndRemoteRuntime(deps: {
           remoteEnv.recordCommittedReceipts(Object.values(receipts ?? {}));
         })
         .catch(() => {}),
-      probeLiveCached({ identityOnly: true })
+      probeLiveCached()
         .catch(() => null)
-        .then(startupLive => accountsManager.listAccounts({ liveEmailHint: startupLive?.email ?? null }))
-        .then(listRes => {
-          refreshCachedAccountIds(listRes.accounts);
+        .then(async startupLive => {
+          const listRes = await accountsManager.listAccounts({ liveEmailHint: startupLive?.email ?? null });
+          applyAccountSnapshotToUsageManager(startupLive?.email, listRes.accounts);
+          for (const acc of listRes.accounts) {
+            if (acc.quota?.models?.length) {
+              registerObservedModelsFromSource(acc.quota.models);
+            }
+          }
           if (listRes.active_account) {
             const q = accountsManager.getAccountQuotaOverview(listRes.active_account);
             remoteEnv.setCachedLocalAccountSnapshot({
@@ -308,6 +323,9 @@ export async function createControllerAndRemoteRuntime(deps: {
     remoteSyncCoordinator,
     remoteEnv,
     tasks,
+    setEnsureDictionaryReady: fn => {
+      ensureDictionaryReadyRef = fn;
+    },
     buildUnifiedEnvironmentSnapshot,
     onStatus,
     cancelRunningDeepScan,

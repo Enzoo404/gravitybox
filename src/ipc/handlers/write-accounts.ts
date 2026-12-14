@@ -133,13 +133,14 @@ export async function handleAccountsWriteCommand(
       ? (await ctx.accountsManager.loadIndex().catch(() => null))?.accounts.find(item => item.id === deleteId)
       : undefined;
     const deletedEmail = existingAccount?.email ?? indexSummary?.email ?? null;
+    const switchService = await ctx.getSwitchService();
     // H-34: Ensure any pending rollback referencing this account is safely converged (or block deletion).
-    await ctx.switchService.guardAccountDeletion(deleteId);
+    await switchService.guardAccountDeletion(deleteId);
     // 03: Persist recovery-purge intent durably BEFORE deleting the account so a crash immediately
     // after deletion still replays cleanup on restart; abort deletion if intent cannot be persisted.
-    await ctx.switchService.preparePendingRecoveryPurge({ id: deleteId, email: deletedEmail });
+    await switchService.preparePendingRecoveryPurge({ id: deleteId, email: deletedEmail });
     await ctx.accountsManager.deleteAccount(deleteId);
-    const purgeResult = await ctx.switchService
+    const purgeResult = await switchService
       .purgeRecoveryForDeletedAccount({ id: deleteId, email: deletedEmail })
       .catch(() => ({ cleared: false, pending: true, reason: 'write_failed' as const }));
     const purgeStatus = purgeResult.pending
@@ -182,9 +183,10 @@ export async function handleAccountsWriteCommand(
   }
 
   if (command === 'account_switch') {
+    const switchService = await ctx.getSwitchService();
     const targetId = String(parsed.id || '');
     if (parsed.preflightToken !== undefined) {
-      await ctx.switchService.consumeAndVerifyPreflightToken(String(parsed.preflightToken ?? ''), targetId);
+      await switchService.consumeAndVerifyPreflightToken(String(parsed.preflightToken ?? ''), targetId);
     }
     if (parsed.autoRefreshToken === true && targetId) {
       const existing = await ctx.accountsManager.getAccount(targetId);
@@ -201,7 +203,7 @@ export async function handleAccountsWriteCommand(
     }
     await ctx.usageManager.captureCurrentActiveSessions().catch(() => {});
     const switchTarget = optString(parsed.target) || 'all';
-    const result = await ctx.switchService.switchAccount(targetId, switchTarget);
+    const result = await switchService.switchAccount(targetId, switchTarget);
     await ctx.syncActiveAccountToUsageManager(true).catch(() => {});
     ctx.usageManager.invalidateCache();
     reply({ ok: true, ...result });
@@ -210,12 +212,14 @@ export async function handleAccountsWriteCommand(
 
   if (command === 'account_recovery_clear') {
     if (parsed.confirm !== true) throw new Error(bt('main.recovery_clear_confirm'));
-    reply({ ok: true, ...(await ctx.switchService.clearRecovery(String(parsed.digest))) });
+    const switchService = await ctx.getSwitchService();
+    reply({ ok: true, ...(await switchService.clearRecovery(String(parsed.digest))) });
     return 'replied';
   }
 
   if (command === 'account_switch_rollback') {
-    const result = await ctx.switchService.rollback();
+    const switchService = await ctx.getSwitchService();
+    const result = await switchService.rollback();
     await ctx.syncActiveAccountToUsageManager(true).catch(() => {});
     ctx.usageManager.invalidateCache();
     reply({ ok: true, ...result });
@@ -223,17 +227,20 @@ export async function handleAccountsWriteCommand(
   }
 
   if (command === 'account_oauth_begin') {
-    reply({ ok: true, ...(await ctx.accountLogin.begin()) });
+    const accountLogin = await ctx.getAccountLogin();
+    reply({ ok: true, ...(await accountLogin.begin()) });
     return 'replied';
   }
 
   if (command === 'account_oauth_status') {
-    reply({ ok: true, ...ctx.accountLogin.status(String(parsed.id || '')) });
+    const accountLogin = await ctx.getAccountLogin();
+    reply({ ok: true, ...accountLogin.status(String(parsed.id || '')) });
     return 'replied';
   }
 
   if (command === 'account_oauth_cancel') {
-    reply({ ok: true, ...ctx.accountLogin.cancel(String(parsed.id || '')) });
+    const accountLogin = await ctx.getAccountLogin();
+    reply({ ok: true, ...accountLogin.cancel(String(parsed.id || '')) });
     return 'replied';
   }
 
@@ -296,8 +303,9 @@ export async function handleAccountsWriteCommand(
       reason: best.reason,
     };
     if (wantsExecute && best.shouldSwitch && best.bestCandidate) {
+      const switchService = await ctx.getSwitchService();
       await ctx.usageManager.captureCurrentActiveSessions().catch(() => {});
-      const result = await ctx.switchService.switchAccount(best.bestCandidate.id, 'all');
+      const result = await switchService.switchAccount(best.bestCandidate.id, 'all');
       await ctx.syncActiveAccountToUsageManager(true).catch(() => {});
       ctx.usageManager.invalidateCache();
       reply({

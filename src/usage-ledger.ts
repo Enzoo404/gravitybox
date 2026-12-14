@@ -25,7 +25,7 @@ import {
 } from './usage-ledger-protocol.js';
 export type { LedgerEvent };
 /** The legacy JSON is a read-only recovery baseline; only changed rows enter the indexed store. */
-const LEDGER_IDLE_TTL_MS = 300_000;
+const LEDGER_IDLE_TTL_MS = 60_000;
 
 export interface LedgerRequestControl {
     signal?: AbortSignal;
@@ -60,6 +60,19 @@ export class UsageLedger {
     } | null = null;
 
     constructor(readonly stateDir: string) { this.path = join(stateDir, 'usage-ledger-v2.sqlite'); }
+
+    private hasPersistedLedgerStore(includeRateLocks = false): boolean {
+        if (existsSync(this.path)) return true;
+        if (existsSync(join(this.stateDir, 'usage-ledger.json'))) return true;
+        if (includeRateLocks && existsSync(join(this.stateDir, 'usage-rate-locks.json'))) return true;
+        return false;
+    }
+
+    private canShortCircuitEmptyRead(control?: LedgerRequestControl, includeRateLocks = false): boolean {
+        if (this.closedAndDrained || this.worker || this.inflight) return false;
+        if (control?.signal?.aborted) return false;
+        return !this.hasPersistedLedgerStore(includeRateLocks);
+    }
 
     private destroyWorker(reason?: Error): void {
         if (this.idleTimer) {
@@ -407,17 +420,27 @@ export class UsageLedger {
             worker.postMessage(message);
         });
     }
-    load(control?: LedgerRequestControl): Promise<LedgerEvent[]> { return this.request('load', undefined, undefined, control); }
+    load(control?: LedgerRequestControl): Promise<LedgerEvent[]> {
+        if (this.canShortCircuitEmptyRead(control)) return Promise.resolve([]);
+        return this.request('load', undefined, undefined, control);
+    }
     async prune(): Promise<void> { await this.request('prune'); }
     review(control?: LedgerRequestControl): Promise<Record<string, unknown>> { return this.request('review', undefined, undefined, control); }
     locks(): Promise<Record<string, {
         usd: number;
         price: ApiPricing;
-    }>> { return this.request('locks'); }
+    }>> {
+        if (this.canShortCircuitEmptyRead(undefined, true)) return Promise.resolve({});
+        return this.request('locks');
+    }
     receipts(options?: { scopedByEnvironment?: boolean }): Promise<Record<string, SyncReceipt>> {
+        if (this.canShortCircuitEmptyRead()) return Promise.resolve({});
         return this.request('receipts', undefined, options);
     }
-    localSourceReceipts(): Promise<Record<string, LocalSourceReceipt>> { return this.request('local-source-receipts'); }
+    localSourceReceipts(): Promise<Record<string, LocalSourceReceipt>> {
+        if (this.canShortCircuitEmptyRead()) return Promise.resolve({});
+        return this.request('local-source-receipts');
+    }
     ledgerState(options?: { includeReceipts?: boolean }): Promise<{
         exists: boolean;
         instanceId: string | null;
@@ -425,7 +448,19 @@ export class UsageLedger {
         rateRevision: number;
         eventsCount: number;
         localSourceReceipts: Record<string, LocalSourceReceipt>;
-    }> { return this.request('ledger-state', undefined, options); }
+    }> {
+        if (this.canShortCircuitEmptyRead()) {
+            return Promise.resolve({
+                exists: false,
+                instanceId: null,
+                maxSeq: 0,
+                rateRevision: 0,
+                eventsCount: 0,
+                localSourceReceipts: {},
+            });
+        }
+        return this.request('ledger-state', undefined, options);
+    }
     async saveLocks(
         entries: Record<string, {
             usd: number;
@@ -458,7 +493,10 @@ export class UsageLedger {
     }): Promise<Record<string, unknown>> { return this.request('revalue', undefined, options); }
     version(): Promise<string> { return this.request('version'); }
     renew(snapshot: LedgerSnapshot): Promise<boolean> { return this.request('renew', undefined, snapshot); }
-    count(): Promise<number> { return this.request('count'); }
+    count(): Promise<number> {
+        if (this.canShortCircuitEmptyRead()) return Promise.resolve(0);
+        return this.request('count');
+    }
     aggregate(options: AggregateOptions, control?: LedgerRequestControl): Promise<TokenUsageSummary & {
         ledger_snapshot: LedgerSnapshot;
     }> { return this.request('aggregate', undefined, options, control); }
@@ -546,6 +584,9 @@ export class UsageLedger {
     loadQuotaCycleSnapshots(
         options?: QuotaCycleSnapshotQueryOptions
     ): Promise<QuotaCycleSnapshotRow[]> {
+        if (!this.closedAndDrained && !this.worker && !this.inflight && !existsSync(this.path)) {
+            return Promise.resolve([]);
+        }
         return this.request('load-quota-snapshots', undefined, options);
     }
     queryInsights(options?: InsightsQueryOptions, control?: LedgerRequestControl): Promise<InsightsReport> {

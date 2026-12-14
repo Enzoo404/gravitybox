@@ -454,7 +454,7 @@ describe('账号与切号回归 · 删号恢复队列与 IPC 暴露', { concurre
       },
       {
         accountsManager: manager,
-        switchService: service,
+        getSwitchService: async () => service,
         homeDir: dir,
         appSupportDir: dir,
         projectAccountForIpcNormalized: (a) => a,

@@ -54,10 +54,10 @@ export interface IpcHandlerContext {
   // Core services
   readonly controller: Controller;
   readonly accountsManager: AccountsManager;
-  readonly switchService: AccountSwitchService;
-  readonly accountLogin: GoogleAccountLogin;
+  getSwitchService: () => Promise<AccountSwitchService>;
+  getAccountLogin: () => Promise<GoogleAccountLogin>;
   readonly usageManager: UsageStatsManager;
-  readonly cacheMaintenance: CacheMaintenance;
+  getCacheMaintenance: () => Promise<CacheMaintenance>;
   readonly store: DictionaryStore;
   readonly dictionaryFeed: DictionaryFeedManager;
   readonly tasks: Tasks;

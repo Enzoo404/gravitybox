@@ -1,4 +1,5 @@
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import type { Server } from 'node:net';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -54,11 +55,11 @@ import {
 } from './release-update-checker.js';
 import {
   ReleaseUpdateDownloader,
-  defaultReleaseUpdateDownloader,
   parseSha256SidecarText,
   resolveWindowsUpdateCacheDir,
   type ReleaseUpdateDownloadStatus,
 } from './release-update-downloader.js';
+import { cancelReleaseUpdateDownloadIfLoaded } from './ipc/handlers/read-system.js';
 import { isAutoQuotaRefreshMinutes, toRemoteQuotaCandidates } from './remote-env-coordinator.js';
 import { closeSqliteReadPool } from './sqlite-read.js';
 
@@ -133,8 +134,8 @@ async function run() {
     try { serverHandle?.close(); } catch {}
     shutdownPromise = (async () => {
       try {
-        defaultReleaseUpdateDownloader.cancelDownload();
-        await servicesHandle?.accountLogin.close().catch(() => {});
+        await cancelReleaseUpdateDownloadIfLoaded().catch(() => {});
+        await servicesHandle?.closeAccountLoginIfLoaded().catch(() => {});
         await runtimeHandle?.tasks.stop().catch(() => {});
         try { localizationHandle?.store.close(); } catch {}
         await controllerHandle?.stop().catch(() => {});
@@ -212,6 +213,7 @@ async function run() {
       usageManager: services.usageManager,
       cancelRunningDeepScan: runtime.cancelRunningDeepScan,
     });
+    runtime.setEnsureDictionaryReady(ensureDictionaryReady);
 
     const startQuotaRefreshTask = createStartQuotaRefreshTask({
       tasks: runtime.tasks,
@@ -232,10 +234,10 @@ async function run() {
       fixture,
       controller: runtime.controller,
       accountsManager: services.accountsManager,
-      switchService: services.switchService,
-      accountLogin: services.accountLogin,
+      getSwitchService: services.getSwitchService,
+      getAccountLogin: services.getAccountLogin,
       usageManager: services.usageManager,
-      cacheMaintenance: services.cacheMaintenance,
+      getCacheMaintenance: services.getCacheMaintenance,
       store: localization.store,
       dictionaryFeed: localization.dictionaryFeed,
       tasks: runtime.tasks,
@@ -336,21 +338,37 @@ async function run() {
     });
 
     await runtime.hydrateStartupSnapshots();
+    services.drainSwitchRecoveryIfPresent();
     runtime.onStatus(runtime.controller.snapshot());
-    void services.usageManager
-      .getUsageSummary(false)
+    const hasStartupUsageSource = async (): Promise<boolean> => {
+      if (
+        existsSync(join(stateDir, 'usage-ledger-v2.sqlite')) ||
+        existsSync(join(stateDir, 'usage-ledger.json'))
+      ) {
+        return true;
+      }
+      try {
+        const convDir = join(geminiDir, 'antigravity', 'conversations');
+        const entries = await readdir(convDir);
+        return entries.length > 0;
+      } catch {
+        return false;
+      }
+    };
+    void hasStartupUsageSource()
+      .then(hasData => (hasData ? services.usageManager.getUsageSummary(false) : null))
       .then(summary => {
-        if (summary?.available_environments) {
+        if (!summary) return;
+        if (summary.available_environments) {
           runtime.remoteEnv.setCachedAvailableEnvironments(summary.available_environments);
         }
-        if (summary?.generated_at && summary.generated_at > 0) {
+        if (summary.generated_at && summary.generated_at > 0) {
           runtime.remoteEnv.setCachedLocalUsageSyncedAtSec(summary.generated_at);
         }
         if (!stopping) runtime.onStatus(runtime.controller.snapshot());
       })
       .catch(() => {});
     await runtime.controller.start();
-    void services.syncActiveAccountToUsageManager(true).catch(() => {});
   } catch (error) {
     await runShutdownCleanup({ releaseLease: true });
     throw error;

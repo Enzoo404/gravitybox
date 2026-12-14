@@ -108,7 +108,8 @@ test('batch1 架构与可靠性静态契约：切断层间倒挂、死代码清�
   assert.doesNotMatch(readSrc('src/poster/primitives.ts'), /function\s+renderGlassRect\b/);
 
   assert.match(readSrc('src/bootstrap/ipc-server.ts'), /'maintenance_smart_clear'/);
-  assert.match(readSrc('src/main.ts'), /defaultReleaseUpdateDownloader\.cancelDownload\(\)/);
+  assert.match(readSrc('src/main.ts'), /cancelReleaseUpdateDownloadIfLoaded\(\)/);
+  assert.match(readSrc('src/ipc/handlers/read-system.ts'), /defaultReleaseUpdateDownloader\.cancelDownload\(\)/);
   assert.match(readSrc('src/sqlite/summaries-lookup.ts'), /INTERRUPTED/);
 
   assert.match(readSrc('src/controller/cdp-session-manager.ts'), /__GRAVITYBOX_OBS_FOCUS_DISPOSE__/);
@@ -132,6 +133,43 @@ test('batch2 架构契约：强类型 Worker 协议集合一致性与模块收�
   assert.match(readSrc('src/accounts.ts'), /mergeLiveQuotaSnapshot/);
   assert.match(readSrc('src/hud/metrics-engine.ts'), /from '\.\.\/upstream\/generation-step-linker\.js'/);
   assert.match(readSrc('src/upstream/trajectory-mapper.ts'), /from '\.\/generation-step-linker\.js'/);
-  assert.match(readSrc('src/usage-ledger.ts'), /from '\.\/usage-ledger-protocol\.js'/);
+  assert.match(readSrc('src/usage-ledger.ts'), /from '\.\.\/usage-ledger-protocol\.js'|from '\.\/usage-ledger-protocol\.js'/);
   assert.match(readSrc('src/usage-ledger-worker.ts'), /from '\.\/usage-ledger-protocol\.js'/);
+});
+
+test('Phase 1A 性能契约：IPC 路由器按需懒加载冷门域，空账本只读操作零 Worker 启动', async (t) => {
+  const readSrc = (rel) => readFileSync(join(REPO_ROOT, rel), 'utf8');
+  const routerSrc = readSrc('src/ipc/router.ts');
+  assert.doesNotMatch(routerSrc, /^import\s+.*from\s+['"]\.\/handlers\/read-insights\.js['"]/m);
+  assert.doesNotMatch(routerSrc, /^import\s+.*from\s+['"]\.\/handlers\/write-accounts\.js['"]/m);
+  assert.doesNotMatch(routerSrc, /^import\s+.*from\s+['"]\.\/handlers\/write-system\.js['"]/m);
+
+  const { UsageLedger } = await import('../dist/usage-ledger.js');
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const dir = await mkdtemp(join(tmpdir(), 'gb-empty-ledger-fastpath-'));
+  const ledger = new UsageLedger(dir);
+  t.after(async () => {
+    await ledger.close().catch(() => {});
+  });
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  assert.equal(await ledger.count(), 0);
+  assert.deepEqual(await ledger.load(), []);
+  assert.deepEqual(await ledger.receipts(), {});
+  assert.deepEqual(await ledger.localSourceReceipts(), {});
+  assert.deepEqual(await ledger.locks(), {});
+  assert.deepEqual(await ledger.loadQuotaCycleSnapshots(), []);
+  assert.deepEqual(await ledger.ledgerState(), {
+    exists: false,
+    instanceId: null,
+    maxSeq: 0,
+    rateRevision: 0,
+    eventsCount: 0,
+    localSourceReceipts: {},
+  });
+  // 验证上述只读查询全程零 Worker 启动
+  assert.equal(ledger.worker, null);
 });

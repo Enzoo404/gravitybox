@@ -56,8 +56,9 @@ export async function handleSystemWriteCommand(
   }
 
   if (command === 'maintenance_smart_clear') {
+    const cacheMaintenance = await ctx.getCacheMaintenance();
     reply(
-      await ctx.cacheMaintenance.smartClear({
+      await cacheMaintenance.smartClear({
         scopes: parsed.scopes,
         retentionDays: parsed.retentionDays,
         keepLocalSnapshots: parsed.keepLocalSnapshots,
@@ -67,18 +68,21 @@ export async function handleSystemWriteCommand(
   }
 
   if (command === 'maintenance_clear') {
-    reply(await ctx.cacheMaintenance.clear(parsed.token, parsed.selectedNames));
+    const cacheMaintenance = await ctx.getCacheMaintenance();
+    reply(await cacheMaintenance.clear(parsed.token, parsed.selectedNames));
     return 'replied';
   }
 
   if (command === 'maintenance_restore') {
-    reply(await ctx.cacheMaintenance.restore(parsed.snapshotId ?? parsed.id));
+    const cacheMaintenance = await ctx.getCacheMaintenance();
+    reply(await cacheMaintenance.restore(parsed.snapshotId ?? parsed.id));
     return 'replied';
   }
 
   if (command === 'maintenance_preflight') {
     if (ctx.tasks.list().some(t => t.state === 'running')) throw new Error(bt('main.preflight_task_running'));
-    if (await ctx.cacheMaintenance.hasRunningConversation()) throw new Error(bt('main.preflight_agent_running'));
+    const cacheMaintenance = await ctx.getCacheMaintenance();
+    if (await cacheMaintenance.hasRunningConversation()) throw new Error(bt('main.preflight_agent_running'));
     reply(await ctx.controller.maintenancePreflight());
     return 'replied';
   }
