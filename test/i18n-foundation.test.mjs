@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sendBackendRpc, stopBackendChild } from './test-ipc.mjs';
+import { handleLocalizationWriteCommand } from '../dist/ipc/handlers/write-localization.js';
 import {
   bt,
   detectSystemLocales,
@@ -488,4 +489,75 @@ test('src/** 后端所有静态 i18n 调用必须命中对应命名空间，且�
   } finally {
     setActiveLocale(prevLocale);
   }
+});
+
+test('B06-08: Windows 启动后端始终传 --locale 与 --system-locales，英文系统首启解析为 en', async () => {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const rustBackendSrc = await readFile(join(repoRoot, 'windows/app/src-tauri/src/backend.rs'), 'utf8');
+  assert.match(rustBackendSrc, /fn GetUserPreferredUILanguages\(/);
+  assert.match(rustBackendSrc, /detect_system_preferred_locales\(/);
+  assert.match(rustBackendSrc, /\.unwrap_or\("system"\)/);
+  assert.match(rustBackendSrc, /cmd\.arg\("--system-locales"\)/);
+
+  const resolvedEn = resolveInitialRuntimeLanguage({
+    configuredLanguage: 'system',
+    systemLocales: ['en-US'],
+  });
+  assert.deepEqual(resolvedEn, { configuredLanguage: 'system', resolvedLocale: 'en' });
+
+  const resolvedZh = resolveInitialRuntimeLanguage({
+    configuredLanguage: 'system',
+    systemLocales: ['zh-CN', 'en-US'],
+  });
+  assert.deepEqual(resolvedZh, { configuredLanguage: 'system', resolvedLocale: 'zh-Hans' });
+});
+
+test('B06-09: 汉化命令绝不改写显示语言，且 main.ts 正确透传 applyLocalePreference 选项参数', async (t) => {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const prevLocale = getActiveLocale();
+  t.after(() => setActiveLocale(prevLocale));
+  setActiveLocale('en');
+
+  let localeMutated = false;
+  let prefSaved = false;
+  const replies = [];
+  const ctx = {
+    setExplicitTranslationPreference() {
+      localeMutated = true;
+    },
+    async ensureDictionaryReady() {},
+    async applyLocalePreference() {
+      localeMutated = true;
+    },
+    async saveRuntimePreferences() {
+      prefSaved = true;
+    },
+    cancelRunningDeepScan() {},
+    controller: { async pause() {}, async resume() {} },
+  };
+
+  for (const cmd of ['translation_set', 'resume', 'reapply']) {
+    const outcome = await handleLocalizationWriteCommand(
+      cmd,
+      cmd === 'translation_set' ? { command: cmd, enabled: true } : { command: cmd },
+      (r) => replies.push(r),
+      ctx,
+    );
+    assert.equal(outcome, 'replied');
+  }
+
+  assert.equal(localeMutated, false);
+  assert.equal(prefSaved, false);
+  assert.equal(replies.length, 3);
+  for (const r of replies) {
+    assert.equal(r.ok, false);
+    assert.equal(r.errorCode, 'translation_unavailable_in_english');
+    assert.match(r.error, /English/i);
+  }
+
+  const mainSrc = await readFile(join(repoRoot, 'src/main.ts'), 'utf8');
+  assert.match(
+    mainSrc,
+    /applyLocalePreference:\s*\(requested,\s*resolved,\s*options\)\s*=>\s*applyLocalePreference\(requested,\s*resolved,\s*options\)/,
+  );
 });

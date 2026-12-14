@@ -9,12 +9,19 @@ import { Controller } from "../dist/controller.js";
 import { dictionaryFromEntries } from "../dist/dictionary.js";
 import { isApplicationRunning } from "../dist/discovery.js";
 import { execFile, spawn } from "node:child_process";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { createHash } from "node:crypto";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { createConnection } from "node:net";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import vm from "node:vm";
+import { CDP } from "../dist/cdp.js";
+import { LocalizationCoordinator } from "../dist/controller/localization-coordinator.js";
+import { CdpSessionManager } from "../dist/controller/cdp-session-manager.js";
+import { buildRemoteEnvironmentId } from "../dist/remote-usage-sync.js";
+import { resolveHudBootContext } from "../runtime/hud-bootstrap.js";
 import { resolveOpensslBin, sendBackendRpc, stopBackendChild, waitForBackendReady } from "./test-ipc.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -1199,6 +1206,326 @@ describeContractGroup("连接与控制 · debug-port-missing", { concurrency: fa
       await stopBackendChild(child);
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describeContractGroup("连接与控制 · cdp-isolated-world & remote-origin", { concurrency: false }, () => {
+  const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
+
+  test('6-01: CDP 拒绝双参 undefined/非法 contextId，且导航清上下文后启动脚本绝不落入 Main World', async () => {
+    const cdp = new CDP('ws://127.0.0.1:9222/devtools/page/1');
+    let sentCalls = [];
+    cdp.send = async (method, params) => {
+      sentCalls.push({ method, params });
+      return { result: { value: true } };
+    };
+
+    await assert.rejects(
+      () => cdp.evaluate('globalThis.__TEST__ = 1', undefined),
+      /连接|closed|disconnect/i,
+      '显式双参传入 undefined contextId 必须被拒绝',
+    );
+    await assert.rejects(
+      () => cdp.evaluateIsolated('globalThis.__TEST__ = 1', 0),
+      /连接|closed|disconnect/i,
+      'evaluateIsolated 必须拒绝非正整数 contextId',
+    );
+    assert.equal(sentCalls.length, 0, '被拒绝的调用不得发出任何 Runtime.evaluate');
+
+    const mockCdp = new EventEmitter();
+    const evalCalls = [];
+    mockCdp.send = async (method, params = {}) => {
+      if (method === 'Page.getFrameTree') {
+        return { frameTree: { frame: { id: 'main-frame', url: 'http://127.0.0.1:43123/chat' } } };
+      }
+      if (method === 'Page.createIsolatedWorld') {
+        return { executionContextId: 42 };
+      }
+      if (method === 'Runtime.evaluate') {
+        evalCalls.push(params);
+        if (String(params.expression).includes('document.querySelector')) {
+          mockCdp.emit('Runtime.executionContextsCleared', {});
+          return { result: { value: true } };
+        }
+        return { result: { value: { active: false } } };
+      }
+      if (method === 'Page.addScriptToEvaluateOnNewDocument') {
+        return { identifier: 'reg-1' };
+      }
+      return {};
+    };
+    mockCdp.evaluateIsolated = async (expression, contextId) => {
+      if (typeof contextId !== 'number' || !Number.isSafeInteger(contextId) || contextId <= 0) {
+        throw new Error('invalid contextId');
+      }
+      const res = await mockCdp.send('Runtime.evaluate', { expression, contextId, returnByValue: true, awaitPromise: true });
+      return res.result?.value;
+    };
+    mockCdp.evaluate = mockCdp.evaluateIsolated;
+    mockCdp.close = () => {};
+
+    const controller = new Controller({
+      appPath: '/Applications/Antigravity.app',
+      profile: '/tmp/unused-profile',
+      stateDir: '/tmp/unused-state',
+      dictionary: { version: 'test-1', entries: {}, raw: {} },
+      fixture: { origin: 'http://127.0.0.1:43123' },
+    });
+    const session = {
+      cdp: mockCdp,
+      targetId: 'page-1',
+      navigationGeneration: 0,
+      url: 'http://127.0.0.1:43123/chat',
+      updateChain: Promise.resolve(),
+      verifiedBundle: false,
+    };
+    controller.pages.set('page-1', session);
+    mockCdp.on('Runtime.executionContextsCleared', () => {
+      session.navigationGeneration = (session.navigationGeneration ?? 0) + 1;
+      session.contextId = undefined;
+    });
+
+    await controller.queueBootstrap(session, false);
+    for (const params of evalCalls) {
+      assert.equal(typeof params.contextId, 'number', 'Runtime.evaluate 不得省略 contextId');
+      assert.ok(Number.isSafeInteger(params.contextId) && params.contextId > 0);
+    }
+    assert.equal(evalCalls.some(p => String(p.expression).includes('__GRAVITYBOX_BOOT__')), false);
+  });
+
+  test('B02-03: 预注册 bootEngine 默认 shellValidated=false，runtime/engine.js 与 hud-bootstrap.js 拒绝子 frame 且守卫非直注新文档', async () => {
+    const engineCode = await readFile(join(REPO_ROOT, 'runtime', 'engine.js'), 'utf8');
+
+    const coord = new LocalizationCoordinator({
+      getDictionary: () => ({ version: '1.0.0', entries: { Settings: '设置' } }),
+      getEffectiveHudLocale: () => 'zh-Hans',
+      getLocale: () => 'zh-Hans',
+      isPaused: () => false,
+      isHudEnabled: () => false,
+      isShortcutEnabled: () => false,
+      getEndpoint: () => undefined,
+      getStatus: () => ({ schema: 1, mode: 'connected', message: '', windows: 0, dictionaryVersion: '1.0.0', entries: 1, errors: [], rssMB: 0, updatedAt: '', pid: 1 }),
+      getFixture: () => undefined,
+      getPages: () => new Map(),
+      activeAppPath: () => '/Applications/Antigravity.app',
+      getStateDir: () => undefined,
+      isStopped: () => false,
+      isDormant: () => false,
+      checkPageService: async () => true,
+      ensureIsolatedContext: async () => undefined,
+      evaluateInIsolatedWorld: async () => undefined,
+      applyDocumentRegistration: async () => {},
+      publish: () => {},
+      t: k => k,
+    });
+
+    const preRegScript = coord.bootEngine('http://127.0.0.1:9222/');
+    assert.match(preRegScript, /"shellValidated":false/);
+
+    const directScript = coord.bootEngine('http://127.0.0.1:9222/', undefined, { shellValidated: true });
+    assert.match(directScript, /"shellValidated":true/);
+
+    const subFrameSandbox = {
+      globalThis: {},
+      URL,
+      CSS: { escape: s => s },
+      window: { self: { id: 'sub' }, top: { id: 'top' }, addEventListener() {} },
+      location: { origin: 'http://127.0.0.1:9222', pathname: '/', href: 'http://127.0.0.1:9222/' },
+      document: { body: { tagName: 'BODY' }, querySelector: () => null, querySelectorAll: () => [] },
+      MutationObserver: class { observe() {} disconnect() {} },
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+    };
+    subFrameSandbox.globalThis = subFrameSandbox;
+    vm.runInNewContext(
+      `globalThis.__GRAVITYBOX_BOOT__=${JSON.stringify({
+        origin: 'http://127.0.0.1:9222',
+        path: '/',
+        dictionary: { version: '1.0.0', entries: { Settings: '设置' } },
+        conservative: false,
+        runtimeId: 'r1',
+        shortcutEnabled: false,
+        hudEnabled: false,
+        translationEnabled: true,
+        languageMode: 'zh',
+        locale: 'zh-Hans',
+        shellValidated: true,
+      })};\n${engineCode}`,
+      subFrameSandbox
+    );
+    assert.equal(subFrameSandbox.__GRAVITYBOX_ENGINE_V1__, undefined, '子 frame 不得激活翻译引擎');
+
+    const unvalidatedSandbox = {
+      globalThis: {},
+      URL,
+      CSS: { escape: s => s },
+      window: null,
+      location: { origin: 'http://127.0.0.1:9222', pathname: '/', href: 'http://127.0.0.1:9222/' },
+      document: { body: { tagName: 'BODY' }, querySelector: () => null, querySelectorAll: () => [] },
+      MutationObserver: class { observe() {} disconnect() {} },
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      setInterval: () => 1,
+      clearInterval: () => {},
+    };
+    unvalidatedSandbox.window = unvalidatedSandbox;
+    unvalidatedSandbox.self = unvalidatedSandbox;
+    unvalidatedSandbox.top = unvalidatedSandbox;
+    unvalidatedSandbox.globalThis = unvalidatedSandbox;
+    vm.runInNewContext(
+      `globalThis.__GRAVITYBOX_BOOT__=${JSON.stringify({
+        origin: 'http://127.0.0.1:9222',
+        path: '/',
+        dictionary: { version: '1.0.0', entries: { Settings: '设置' } },
+        conservative: false,
+        runtimeId: 'r1',
+        shortcutEnabled: false,
+        hudEnabled: false,
+        translationEnabled: true,
+        languageMode: 'zh',
+        locale: 'zh-Hans',
+        shellValidated: false,
+      })};\n${engineCode}`,
+      unvalidatedSandbox
+    );
+    assert.equal(unvalidatedSandbox.__GRAVITYBOX_ENGINE_V1__, undefined, '未通过结构检查的预注册新文档不得安装引擎');
+    assert.ok(unvalidatedSandbox.__GRAVITYBOX_PENDING_BOOT__, '应进入 DOM 结构等待观察器');
+
+    const prevWindow = globalThis.window;
+    const prevLocation = globalThis.location;
+    try {
+      globalThis.window = { self: { id: 'sub' }, top: { id: 'top' } };
+      globalThis.location = { origin: 'http://127.0.0.1:9222', pathname: '/' };
+      const hudRes = resolveHudBootContext();
+      assert.equal(hudRes.allowed, false, 'hud-bootstrap.js 必须在子 frame 拒绝挂载');
+    } finally {
+      if (prevWindow === undefined) delete globalThis.window;
+      else globalThis.window = prevWindow;
+      if (prevLocation === undefined) delete globalThis.location;
+      else globalThis.location = prevLocation;
+    }
+  });
+
+  test('B02-04: SSH 窗口在同一 targetId 下换源时必须失效旧身份并重新验证生成新 remoteKey/hostLabel/environmentId', async () => {
+    let verifyCalls = 0;
+    const originChangedCalls = [];
+    const contextClearedCalls = [];
+    const queuedBootstraps = [];
+    let currentVerifyHost = 'alpha.example.internal';
+
+    const mgr = new CdpSessionManager({
+      appPath: '/Applications/Antigravity.app',
+      profile: '/tmp/profile',
+      verifyRemoteWindow: async ({ url }) => {
+        verifyCalls += 1;
+        const origin = new URL(url).origin;
+        return {
+          status: 'verified',
+          identity: {
+            kind: 'remote',
+            remoteKey: `ssh:${currentVerifyHost}@${origin}`,
+            hostLabel: currentVerifyHost,
+            origin,
+            verifiedBy: 'process',
+          },
+        };
+      },
+      getStatus: () => ({
+        schema: 1,
+        mode: 'connected',
+        message: '',
+        windows: 1,
+        dictionaryVersion: '1.0.0',
+        entries: 0,
+        errors: [],
+        rssMB: 0,
+        updatedAt: '',
+        pid: 1,
+      }),
+      isObserveOnly: () => false,
+      isDormant: () => false,
+      isHudEnabled: () => false,
+      getBootScript: () => '/*boot*/',
+      getRegistrationMeta: () => ({ verifiedBundle: true, fullTranslation: true }),
+      onEndpointConnected: async () => {},
+      onTargetAttached: async () => {},
+      onTargetDetached: () => {},
+      onTargetContextCleared: id => contextClearedCalls.push(id),
+      onTargetOriginChanged: (id, origin) => originChangedCalls.push({ id, origin }),
+      onLanguageChanged: () => {},
+      onHudBridgeBinding: () => {},
+      onQueueBootstrap: async s => {
+        queuedBootstraps.push({ url: s.url, remoteKey: s.remoteKey, hostLabel: s.hostLabel, environmentId: s.environmentId });
+      },
+      onSyncCompleted: () => {},
+      publish: () => {},
+      t: k => k,
+    });
+
+    mgr.endpoint = {
+      port: 9222,
+      pid: 12345,
+      appVersion: '2.38.0',
+      appPath: '/Applications/Antigravity.app',
+      browserURL: 'ws://127.0.0.1:9222/devtools/browser/mock',
+    };
+
+    const listeners = new Map();
+    const fakeCdp = {
+      send: async method => {
+        if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'reg-new' };
+        return {};
+      },
+      on: (evt, fn) => listeners.set(evt, fn),
+      close: () => {},
+    };
+
+    const session = {
+      cdp: fakeCdp,
+      targetId: 'target-ssh-1',
+      contextId: 101,
+      navigationGeneration: 0,
+      url: 'https://127.0.0.1:41001/',
+      updateChain: Promise.resolve(),
+      sourceKind: 'remote',
+      verifiedOrigin: 'https://127.0.0.1:41001',
+      remoteKey: 'ssh:alpha.example.internal@https://127.0.0.1:41001',
+      environmentId: 'ssh:alpha.example.internal',
+      hostLabel: 'alpha.example.internal',
+      lastFocusedAt: Date.now(),
+    };
+    mgr.pages.set('target-ssh-1', session);
+    mgr.remoteRegistry.upsertConnectedRemoteSession(session);
+
+    currentVerifyHost = 'beta.example.internal';
+    const reverified = await mgr.reverifyRemoteOriginChange(session, 'https://127.0.0.1:42002/');
+    assert.equal(reverified, true);
+    assert.equal(verifyCalls, 1);
+    assert.equal(session.verifiedOrigin, 'https://127.0.0.1:42002');
+    assert.equal(session.hostLabel, 'beta.example.internal');
+    assert.equal(session.remoteKey, 'ssh:beta.example.internal@https://127.0.0.1:42002');
+    assert.equal(session.environmentId, buildRemoteEnvironmentId('beta.example.internal'));
+    assert.notEqual(session.environmentId, buildRemoteEnvironmentId('alpha.example.internal'));
+    assert.equal(
+      mgr.remoteRegistry.remoteSessions.get('ssh:alpha.example.internal@https://127.0.0.1:41001')?.state,
+      'disconnected',
+      '旧主机身份必须立即标记为 disconnected'
+    );
+    assert.equal(
+      mgr.remoteRegistry.remoteSessions.get('ssh:beta.example.internal@https://127.0.0.1:42002')?.state,
+      'connected',
+      '新主机身份必须建立并处于 connected 状态'
+    );
+    assert.ok(originChangedCalls.some(c => c.origin === 'https://127.0.0.1:42002'));
+    assert.ok(contextClearedCalls.includes('target-ssh-1'));
+
+    mgr.deps.verifyRemoteWindow = async () => ({ status: 'rejected', reason: 'not_ssh_kind' });
+    const rejected = await mgr.reverifyRemoteOriginChange(session, 'https://127.0.0.1:43003/');
+    assert.equal(rejected, false);
+    assert.equal(mgr.pages.has('target-ssh-1'), false);
+    assert.equal(session.detaching, true);
   });
 });
 

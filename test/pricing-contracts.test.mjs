@@ -7,8 +7,17 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { UsageStatsManager } from "../dist/usage.js";
 import { ProtobufWriter as W } from "../dist/protobuf.js";
-import { matchPricingKeys, priceStatus, DEFAULT_API_PRICES, PRICING_METADATA, calculateEstimatedUsd, resolvePricingForTimestamp } from "../dist/pricing.js";
-import { CATALOG_PRICING_VERSION, CATALOG_PRICING_UPDATED_AT } from "../dist/model-catalog.js";
+import { matchPricingKeys, priceStatus, DEFAULT_API_PRICES, PRICING_METADATA, calculateEstimatedUsd, resolvePricingForTimestamp, validateRawPrices } from "../dist/pricing.js";
+import {
+  CATALOG_PRICING_VERSION,
+  CATALOG_PRICING_UPDATED_AT,
+  getEffectiveModelDisplayName,
+  getModelMappingEpoch,
+  getRemoteModelSpec,
+  resetAndRegisterRemoteModelMetadata,
+} from "../dist/model-catalog.js";
+import { executeRemotePricingSync } from "../dist/usage-pricing.js";
+import { createSandbox } from "./helpers/sandbox.mjs";
 
 // Fixture state and hooks are scoped to this group; child cases run serially.
 describeContractGroup("费率与价格 · optimization-20261022", { concurrency: false }, async () => {
@@ -57,4 +66,159 @@ test('阶段2验证 - R06: 内置价格表包含结构化审计元数据并与 c
 describeContractGroup("费率与价格 · repair-20261023", { concurrency: false }, async () => {
 async function fixture(t){const d=await mkdtemp(join(tmpdir(),'gb-repair-'));t.after(async()=>{try{await rm(d,{recursive:true,force:true,maxRetries:10,retryDelay:50});}catch{}});return d;}
 test('不凭等长步骤推断时间；精确价格覆盖优先、负价格拒绝',async t=>{const d=await fixture(t),dir=join(d,'antigravity','conversations');await mkdir(dir,{recursive:true});const db=new DatabaseSync(join(dir,'fixture.db'));db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB);CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,metadata BLOB)');db.prepare('INSERT INTO gen_metadata VALUES(0,?)').run(W.encodeLengthDelimited(1,Buffer.concat([W.encodeString(19,'gemini-3.8-flash-n'),W.encodeLengthDelimited(4,W.encodeVarintField(2,1000000))])));db.prepare('INSERT INTO steps VALUES(99,15,?)').run(W.encodeLengthDelimited(1,W.encodeVarintField(1,Math.floor(Date.now()/1000))));db.close();const m=new UsageStatsManager({geminiDir:d,stateDir:d});await assert.rejects(m.savePricingTable({x:{model:'x',input:-1,output:1,cached:1}}),/无效/);await m.savePricingTable({'gemini-3.8-flash-n':{model:'gemini-3.8-flash-n',input:2,output:3,cached:1}});const s=await m.getUsageSummary(true);assert.equal(s.unknown_time_records,1);assert.equal(s.all_time.estimated_usd,0);assert.equal(s.today.totals.total_tokens,0);assert.equal(matchPricingKeys('gemini-3.8-flash-n'),'gemini-3.8-flash-n');assert.throws(()=>calculateEstimatedUsd(-1,0,0,{model:'x',input:1,output:1,cached:1}),/无效/);});
+});
+
+describeContractGroup("费率与价格 · remote-sync & provenance-bounds", { concurrency: false }, () => {
+  test('4-01 & 4-02: 拒绝无日期版本定价表覆盖，且默认官方源拒绝重定向至非白名单域名', async (t) => {
+    const { dir } = await createSandbox(t, 'gb-401-');
+    const origFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({
+            schema: 1,
+            prices: { 'gemini-2.5-pro': { input: 1.25, output: 10, cachedInput: 0.125 } },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+
+      const state = {
+        lastRemoteSyncAt: 0,
+        lastSyncSuccess: false,
+        lastCheckAt: 0,
+        lastCheckSuccess: false,
+        nextAutoSyncAt: 0,
+        lastSyncError: null,
+        lastSyncedSourceUrl: '',
+        lastSyncedVersion: '2026-11-13',
+      };
+      const res1 = await executeRemotePricingSync({
+        candidateUrls: ['https://raw.githubusercontent.com/Enzoo404/gravitybox/main/assets/pricing-feed.json'],
+        remotePricingCachePath: join(dir, 'pricing-cache.json'),
+        pricingSyncStatePath: join(dir, 'pricing-state.json'),
+        state,
+        now: Date.now(),
+        force: true,
+      });
+      assert.equal(res1.synced, false, '缺少有效日期版本的定价表不得覆盖同步');
+
+      globalThis.fetch = async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: 'https://evil.example.invalid/pricing-feed.json' },
+        });
+      const res2 = await executeRemotePricingSync({
+        candidateUrls: ['https://raw.githubusercontent.com/Enzoo404/gravitybox/main/assets/pricing-feed.json'],
+        remotePricingCachePath: join(dir, 'pricing-cache.json'),
+        pricingSyncStatePath: join(dir, 'pricing-state.json'),
+        state,
+        now: Date.now(),
+        force: true,
+      });
+      assert.equal(res2.synced, false, '官方定价源重定向至第三方域必须被拒绝');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  test('B02-07 & B02-09: 定价缓存写盘失败不污染全局模型目录；无有效缓存的 304 不得报同步成功', async (t) => {
+    const { dir } = await createSandbox(t, 'gb-b02-07-09-');
+    const cacheAsDir = join(dir, 'remote_pricing.json');
+    const syncStatePath = join(dir, 'pricing-sync-status.json');
+    await mkdir(cacheAsDir, { recursive: true });
+
+    resetAndRegisterRemoteModelMetadata({
+      models: {
+        MODEL_BASE_ONLY: { displayName: 'Baseline Model' },
+      },
+    });
+    const epochBefore = getModelMappingEpoch();
+
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async () =>
+        new Response(
+          JSON.stringify({
+            schema: 1,
+            version: '2099-01-01',
+            updatedAt: '2099-01-01T00:00:00Z',
+            models: {
+              MODEL_GHOST_NEW: { displayName: 'Ghost Model Should Not Publish' },
+            },
+            prices: {
+              'claude-sonnet-4-5': { model: 'claude-sonnet-4-5', input: 3, output: 15, cached: 0.3, cacheWrite: 3.75 },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+
+      const state = {
+        lastRemoteSyncAt: 0,
+        lastSyncSuccess: false,
+        lastCheckAt: 0,
+        lastCheckSuccess: false,
+        nextAutoSyncAt: 0,
+        lastSyncError: null,
+        lastSyncedSourceUrl: '',
+        lastSyncedVersion: '',
+        lastSyncedUpdatedAt: '',
+        lastSyncedEtag: '',
+        lastSyncedSha256: '',
+      };
+
+      const failRes = await executeRemotePricingSync({
+        candidateUrls: ['http://127.0.0.1:19999/pricing.json'],
+        remotePricingCachePath: cacheAsDir,
+        pricingSyncStatePath: syncStatePath,
+        state,
+        now: Date.now(),
+        force: true,
+        allowLoopback: true,
+      });
+      assert.equal(failRes.synced, false);
+      assert.equal(getModelMappingEpoch(), epochBefore, '写盘失败后 modelMappingEpoch 不得变更');
+      assert.equal(getRemoteModelSpec('MODEL_GHOST_NEW'), undefined, '未落盘的远端模型规格不得泄漏至内存目录');
+      assert.equal(getEffectiveModelDisplayName('MODEL_BASE_ONLY'), 'Baseline Model', '原有模型目录应保持完好');
+
+      const missingCachePath = join(dir, 'nonexistent_remote_pricing.json');
+      globalThis.fetch = async () => new Response(null, { status: 304 });
+      const res304 = await executeRemotePricingSync({
+        candidateUrls: ['http://127.0.0.1:19999/pricing.json'],
+        remotePricingCachePath: missingCachePath,
+        pricingSyncStatePath: syncStatePath,
+        state: { ...state, lastSyncedEtag: '"stale-etag"' },
+        now: Date.now(),
+        force: false,
+        allowLoopback: true,
+      });
+      assert.equal(res304.synced, false, '无可用缓存时的 304 必须视为失败而非成功');
+    } finally {
+      globalThis.fetch = originalFetch;
+      resetAndRegisterRemoteModelMetadata({});
+    }
+  });
+
+  test('P0-04: single-entry top-level provenance validFrom/validUntil is enforced at billing time', () => {
+    const entry = {
+      model: 'promo-model',
+      input: 1,
+      output: 2,
+      cached: 0.1,
+      provenance: {
+        source: 'test',
+        verification: 'confirmed',
+        validFrom: '2026-01-01T00:00:00Z',
+        validUntil: '2026-02-01T00:00:00Z',
+      },
+    };
+    const beforeFrom = Math.floor(Date.parse('2025-12-31T23:59:59Z') / 1000);
+    const atFrom = Math.floor(Date.parse('2026-01-01T00:00:00Z') / 1000);
+    const atUntil = Math.floor(Date.parse('2026-02-01T00:00:00Z') / 1000);
+    assert.equal(resolvePricingForTimestamp(entry, beforeFrom), null);
+    assert.equal(resolvePricingForTimestamp(entry, atFrom)?.input, 1);
+    assert.equal(resolvePricingForTimestamp(entry, atUntil), null, 'expired top-level rate must not resolve');
+    assert.throws(() => validateRawPrices({
+      bad: { ...entry, provenance: { source: 'test', validFrom: 'not-a-date' } },
+    }));
+  });
 });

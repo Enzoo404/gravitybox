@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { syncRemoteSessionUsage } from '../dist/remote-usage-sync.js';
 import { buildLiveProbeResultFromRpc } from '../dist/account-probe.js';
 import { CdpHudBridge, buildConversationHudMetrics } from '../dist/hud.js';
 import {
@@ -1093,4 +1094,115 @@ test('D6-5: src/upstream/ 防腐层与 remote-observation-store 单向隔离、�
   assert.equal(codecMod.isPlannerStepType(15), true);
   assert.equal(codecMod.isPlannerStepType('CORTEX_STEP_TYPE_PLANNER_RESPONSE'), true);
   assert.equal(codecMod.isPlannerStepType('CORTEX_STEP_TYPE_USER_INPUT'), false);
+});
+
+test('A2-01: SSH getGeneratorMetadata 与 getTrajectorySteps 拒绝矛盾分页、未知嵌套与无效元素，且兼容合法 Proto3 空对象 {}', async () => {
+  const makeRpc = (responder) =>
+    new SshRemoteRpcClient({
+      getContextId: () => 1,
+      cdp: {
+        evaluate: async (expression) =>
+          vm.runInNewContext(expression, {
+            localStorage: { getItem: () => 'fixture' },
+            fetch: async (_url, init) => ({
+              ok: true,
+              status: 200,
+              json: async () => responder(JSON.parse(init.body)),
+            }),
+            AbortController,
+            setTimeout,
+            clearTimeout,
+          }),
+      },
+    });
+
+  const ts = Math.floor(Date.now() / 1000) - 60;
+  const emptyOk = await makeRpc(() => ({})).getGeneratorMetadata('sample', 0);
+  assert.equal(emptyOk.ok, true);
+  assert.equal(emptyOk.complete, true);
+
+  const invalidGenPayloads = [
+    { generatorMetadata: [], hasMore: true },
+    { generatorMetadata: [], nextOffset: 3 },
+    { unexpectedObject: { records: [{}] } },
+    { generatorMetadata: [null] },
+    { generatorMetadata: [{}], nextOffset: 3, totalCount: 3 },
+  ];
+  for (const payload of invalidGenPayloads) {
+    const reply = await makeRpc(() => payload).getGeneratorMetadata('sample', 0);
+    assert.equal(reply.ok, false, `异常载荷应返回 ok=false: ${JSON.stringify(payload)}`);
+    assert.equal(reply.reason, 'schema_mismatch');
+
+    let calls = 0;
+    const target = {
+      remoteKey: 'remote',
+      hostLabel: 'remote',
+      environmentId: 'ssh:remote',
+      state: 'connected',
+      email: 'test@example.invalid',
+      rpcClient: {
+        getUserStatus: async () => ({ ok: true, data: { email: 'test@example.invalid' } }),
+        getAllCascadeTrajectories: async () => ({
+          ok: true,
+          data: [{ cascadeId: 'sample', trajectoryId: 'sample', stepCount: 3, lastModifiedTime: { seconds: ts } }],
+        }),
+        getGeneratorMetadata: async () =>
+          ++calls === 1
+            ? reply
+            : {
+                ok: true,
+                data: [
+                  {
+                    stepIndices: [0],
+                    createdAt: { seconds: ts },
+                    model: 'gemini-3.1-pro',
+                    usage: { inputTokens: 100, outputTokens: 20 },
+                  },
+                ],
+                complete: true,
+                nextOffset: 1,
+              },
+        getTrajectorySteps: async () => ({ ok: true, data: [], complete: true }),
+      },
+    };
+    const first = await syncRemoteSessionUsage({ target });
+    assert.equal(first.receipts.length, 0, '异常响应不得落下完成回执');
+    const receipts = Object.fromEntries(first.receipts.map((v) => [`${v.environment_id}::${v.source_id}`, v]));
+    const normalRetry = await syncRemoteSessionUsage({ target, receipts });
+    assert.equal(normalRetry.events.length, 1, `下一轮普通同步应自动补采: ${JSON.stringify(payload)}`);
+  }
+
+  const emptyStepsOk = await makeRpc(() => ({})).getTrajectorySteps('sample', 0);
+  assert.equal(emptyStepsOk.ok, true);
+  assert.equal(emptyStepsOk.complete, true);
+
+  const invalidStepPayloads = [
+    { steps: [], hasMore: true },
+    { steps: [], nextStepOffset: 3 },
+    { unexpectedObject: { records: [{}] } },
+    { steps: [null] },
+    { steps: [{}], nextStepOffset: 3, totalSteps: 3 },
+  ];
+  for (const payload of invalidStepPayloads) {
+    const reply = await makeRpc(() => payload).getTrajectorySteps('sample', 0);
+    assert.equal(reply.ok, false, `异常步骤载荷应返回 ok=false: ${JSON.stringify(payload)}`);
+    assert.equal(reply.reason, 'schema_mismatch');
+  }
+
+  let pageCall = 0;
+  const partialGen = await makeRpc(() => {
+    pageCall++;
+    if (pageCall === 1) {
+      return {
+        generatorMetadata: [{ executionId: 'e1', stepIndices: [0], chatModel: { model: 'gemini-3.1-pro' } }],
+        nextOffset: 1,
+        hasMore: true,
+      };
+    }
+    return { generatorMetadata: [], nextOffset: 5 };
+  }).getGeneratorMetadata('sample-p2', 0);
+  assert.equal(partialGen.ok, true);
+  assert.equal(partialGen.complete, false);
+  assert.equal(partialGen.partialReason, 'schema_mismatch');
+  assert.equal(partialGen.nextOffset, 1);
 });

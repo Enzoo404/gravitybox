@@ -1,9 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  USAGE_LEDGER_CANCELLABLE_READ_OPERATIONS,
+  USAGE_LEDGER_LEASELESS_READ_OPERATIONS,
+  USAGE_LEDGER_LONG_TIMEOUT_OPERATIONS,
+} from '../dist/usage-ledger-protocol.js';
 import {
   analyzeTypeScriptFile,
   buildRatchetFromMetrics,
@@ -87,4 +93,45 @@ test('check-arch: 当前仓库通过架构门禁与基线校验', async () => {
   const metrics = scanArchitectureMetrics(REPO_ROOT);
   const res = evaluateArchitectureGate(metrics, ratchet, REPO_ROOT);
   assert.equal(res.ok, true, res.errors.join('\n'));
+});
+
+test('batch1 架构与可靠性静态契约：切断层间倒挂、死代码清理与运行时卫生', () => {
+  const readSrc = (rel) => readFileSync(join(REPO_ROOT, rel), 'utf8');
+
+  assert.doesNotMatch(readSrc('src/ssh-context.ts'), /from\s+['"]\.\/dictionary\.js['"]/);
+  assert.doesNotMatch(readSrc('src/release-update-checker.ts'), /from\s+['"]\.\/ipc\/utils\.js['"]/);
+  assert.doesNotMatch(readSrc('src/release-update-downloader.ts'), /from\s+['"]\.\/ipc\/utils\.js['"]/);
+  assert.doesNotMatch(readSrc('src/upstream/trajectory-mapper.ts'), /from\s+['"]\.\.\/hud\/cortex-status\.js['"]/);
+  assert.doesNotMatch(readSrc('src/background-schedulers.ts'), /from\s+['"]\.\/ipc\/context\.js['"]/);
+
+  assert.equal(existsSync(join(REPO_ROOT, 'src/poster/totems.ts')), false);
+  assert.doesNotMatch(readSrc('src/poster/primitives.ts'), /function\s+renderGlassRect\b/);
+
+  assert.match(readSrc('src/bootstrap/ipc-server.ts'), /'maintenance_smart_clear'/);
+  assert.match(readSrc('src/main.ts'), /defaultReleaseUpdateDownloader\.cancelDownload\(\)/);
+  assert.match(readSrc('src/sqlite/summaries-lookup.ts'), /INTERRUPTED/);
+
+  assert.match(readSrc('src/controller/cdp-session-manager.ts'), /__GRAVITYBOX_OBS_FOCUS_DISPOSE__/);
+  assert.match(readSrc('runtime/hud-bootstrap.js'), /__GRAVITYBOX_OBS_FOCUS_DISPOSE__/);
+  assert.match(readSrc('runtime/hud-bootstrap.js'), /document\.hidden/);
+  assert.match(readSrc('runtime/engine.js'), /__GRAVITYBOX_OBS_FOCUS_DISPOSE__/);
+});
+
+test('batch2 架构契约：强类型 Worker 协议集合一致性与模块收敛接线', () => {
+  for (const op of USAGE_LEDGER_LEASELESS_READ_OPERATIONS) {
+    assert.equal(USAGE_LEDGER_CANCELLABLE_READ_OPERATIONS.has(op), true, `${op} 应包含在可取消只读集合中`);
+  }
+  assert.equal(USAGE_LEDGER_LONG_TIMEOUT_OPERATIONS.has('save'), true);
+  assert.equal(USAGE_LEDGER_LONG_TIMEOUT_OPERATIONS.has('aggregate'), true);
+
+  const readSrc = (rel) => readFileSync(join(REPO_ROOT, rel), 'utf8');
+  assert.match(readSrc('src/usage/manager-ledger-sync.ts'), /from '\.\.\/usage-event-merge\.js'/);
+  assert.match(readSrc('src/usage/worker-ops-save.ts'), /from '\.\.\/usage-event-merge\.js'/);
+  assert.match(readSrc('src/usage/report-builder.ts'), /from '\.\.\/usage-summary-builder\.js'/);
+  assert.match(readSrc('src/usage/aggregate-ledger.ts'), /from '\.\.\/usage-summary-builder\.js'/);
+  assert.match(readSrc('src/accounts.ts'), /mergeLiveQuotaSnapshot/);
+  assert.match(readSrc('src/hud/metrics-engine.ts'), /from '\.\.\/upstream\/generation-step-linker\.js'/);
+  assert.match(readSrc('src/upstream/trajectory-mapper.ts'), /from '\.\/generation-step-linker\.js'/);
+  assert.match(readSrc('src/usage-ledger.ts'), /from '\.\/usage-ledger-protocol\.js'/);
+  assert.match(readSrc('src/usage-ledger-worker.ts'), /from '\.\/usage-ledger-protocol\.js'/);
 });

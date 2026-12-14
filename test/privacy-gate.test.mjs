@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -528,4 +528,45 @@ test('仓库现状隐私门禁：当前代码库不得存在非白名单邮箱�
   const result = await runPrivacyCheck({ repoRoot, staged: false });
   assert.ok(result.scannedCount > 50, '应扫描完整仓库文件');
   assert.deepEqual(result.issues, []);
+});
+
+test('10-02: 隐私扫描流式读取超 16 MiB 暂存文本不漏检，且读取失败显式报错不静默跳过', async () => {
+  const repo = await mkdtemp(join(tmpdir(), 'gb-1002-'));
+  try {
+    await execFileAsync('git', ['init', '-q'], { cwd: repo });
+    // 构造超过 16 MiB 的暂存文本并在末尾动态拼入合成私有路径（避免测试源文件触发静态隐私门禁）
+    const padding = '0123456789\n'.repeat(1_600_000);
+    const syntheticLeakedPath = ['/', 'Users', '/', 'real_owner_fixture', '/secret.txt'].join('');
+    const bigFile = join(repo, 'big-note.txt');
+    await writeFile(bigFile, `${padding}${syntheticLeakedPath}\n`);
+    await execFileAsync('git', ['add', 'big-note.txt'], { cwd: repo });
+
+    const stagedRes = await runPrivacyCheck({ repoRoot: repo, staged: true });
+    assert.equal(stagedRes.scannedCount, 1, '超 16 MiB 暂存文本必须被流式扫描而非静默跳过');
+    assert.ok(stagedRes.issues.length > 0, '超 16 MiB 暂存文本末尾的敏感路径必须被检出');
+
+    // 工作区存在不可读文本文件时，必须报告 UNREADABLE_WORKSPACE_FILE 而非静默忽略
+    const unreadable = join(repo, 'locked.txt');
+    await writeFile(unreadable, 'normal content');
+    try {
+      if (process.platform === 'win32') {
+        await execFileAsync('icacls', [unreadable, '/deny', '*S-1-1-0:(R)']);
+      } else {
+        await chmod(unreadable, 0o000);
+      }
+      const wsRes = await runPrivacyCheck({ repoRoot: repo, staged: false });
+      assert.ok(
+        wsRes.issues.some(i => i.code === 'UNREADABLE_WORKSPACE_FILE'),
+        '不可读文本文件必须显式计入扫描问题',
+      );
+    } finally {
+      if (process.platform === 'win32') {
+        await execFileAsync('icacls', [unreadable, '/remove:d', '*S-1-1-0']).catch(() => {});
+      } else {
+        await chmod(unreadable, 0o600).catch(() => {});
+      }
+    }
+  } finally {
+    await rm(repo, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  }
 });

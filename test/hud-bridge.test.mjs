@@ -847,3 +847,18 @@ test('SQLite WAL -shm 自刷新防死循环：零字节 WAL 或 WalIndexHdr 未�
   const entryB2 = engine.cache.get(dbActiveWal);
   assert.equal(entryB2?.steps, origStepsRef, 'WalIndexHdr 未变化时仅 -shm mtime 变动必须直接命中缓存、不触发 Worker 重扫');
 });
+
+test('P2-05: CdpHudBridge 排除带空格 SSH Host 并在驱逐后分配唯一递增脱敏索引', () => {
+  const bridge = new CdpHudBridge({ sendInIsolatedWorld: async () => {} });
+  const seen = new Set();
+  for (let i = 0; i < 135; i++) {
+    const idx = bridge.resolveRemoteMaskIndex({
+      hostLabel: 'SSH Host',
+      remoteKey: `rk-${i}`,
+      origin: `http://127.0.0.1:${30000 + i}`,
+    });
+    assert.ok(!seen.has(idx), `索引 ${idx} 不得在驱逐后碰撞`);
+    seen.add(idx);
+  }
+  assert.equal(seen.size, 135);
+});

@@ -23,11 +23,15 @@ import { RemoteEnvCoordinator } from '../dist/remote-env-coordinator.js';
 import { QuotaRefreshScheduler } from '../dist/background-schedulers.js';
 import { buildLiveProbeResultFromRpc } from '../dist/upstream/user-status-decoder.js';
 import { UsageLedger } from '../dist/usage-ledger.js';
+import { refreshStandbyAccountViaRemoteSsh } from '../dist/ipc/dashboard-aggregate.js';
+import { computeInsightsReport } from '../dist/usage-insights.js';
+import { createSandbox, rmRetry } from './helpers/sandbox.mjs';
+import { createTestLedger } from './helpers/ledger.mjs';
 
 const createdTmpDirs = [];
 after(async () => {
   for (const dir of createdTmpDirs) {
-    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
+    await rmRetry(dir, { maxRetries: 10, retryDelay: 50 }).catch(() => {});
   }
 });
 
@@ -1046,4 +1050,288 @@ test('H-65, H-67, H-69, H-71, H-72: 空本机不压过 SSH、SSH 概览按 nowMs
   await coordinator.probeOverdueRemoteSessions(['rk1', 'rk2', 'rk3']);
   assert.equal(recordedEnvIds.length, 3, 'H-72: 3 个逾期远端探测只应产生 3 次快照观测而非 O(N²)=9 次');
   assert.deepEqual([...recordedEnvIds].sort(), ['ssh:host-0', 'ssh:host-1', 'ssh:host-2']);
+});
+
+test('H-37, H-38, H-39, H-43: 配额防倒退、SSH 失败不伪报最新、批量刷新单账号隔离与单次探测单次回调', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'gb-b2a-quota-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const stateDir = join(root, 'state');
+  const mgr = new AccountsManager(stateDir);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const acc1 = await mgr.upsertAccount({ id: 'acc-q1', email: 'q1@example.invalid', name: 'Q1', refreshToken: 'r1', accessToken: 'a1' });
+  const acc2 = await mgr.upsertAccount({ id: 'acc-q2', email: 'q2@example.invalid', name: 'Q2', refreshToken: 'r2', accessToken: 'a2' });
+  await mgr.setCurrentAccount(acc1.id);
+
+  // H-37: 先写入较新 SSH 配额 (nowSec, 90%)，再落盘较旧本机刷新 (nowSec - 20, 20%)，磁盘必须保留 90%
+  const newerQuota = {
+    models: [{ name: 'gemini-3.8-flash', percentage: 90, percentage_known: true, reset_time: new Date((nowSec + 3600) * 1000).toISOString() }],
+    quota_groups: [],
+    last_updated: nowSec,
+    is_forbidden: false,
+    subscription_tier: 'PRO',
+    model_forwarding_rules: {},
+    source: 'live',
+  };
+  await mgr.syncRemoteObservedQuota(acc1.id, newerQuota, 'PRO');
+  const olderLocalAcc = await mgr.getAccount(acc1.id);
+  olderLocalAcc.quota = {
+    ...newerQuota,
+    models: [{ name: 'gemini-3.8-flash', percentage: 20, percentage_known: true, reset_time: new Date((nowSec + 3600) * 1000).toISOString() }],
+    last_updated: nowSec - 20,
+  };
+  await mgr.saveAccount(olderLocalAcc, { expectedRefreshToken: acc1.token.refresh_token, isRefreshUpdate: true });
+  const afterStaleWrite = await mgr.getAccount(acc1.id, { bypassCache: true });
+  assert.equal(afterStaleWrite?.quota?.models[0]?.percentage, 90, 'H-37: 旧本机配额不得覆盖更新的 SSH 配额');
+  assert.equal(afterStaleWrite?.quota?.last_updated, nowSec);
+
+  // H-38: 远程探测与持久化均失败时，refreshStandbyAccountViaRemoteSsh 不得伪报 partial=false 最新成功
+  const standby = await mgr.getAccount(acc2.id);
+  const remoteRes = await refreshStandbyAccountViaRemoteSsh({
+    targetAcc: standby,
+    targetIsLocalActive: false,
+    hasLocalOAuthClient: false,
+    nowMs: nowSec * 1000,
+    getRemoteSessionsSnapshot: () => [{
+      remoteKey: 'rk',
+      environmentId: 'env-1',
+      hostLabel: 'host',
+      origin: 'http://127.0.0.1:1',
+      targetId: 't1',
+      state: 'connected',
+      probing: false,
+      email: acc2.email,
+      name: 'Q2',
+      tier: 'PRO',
+      accountType: 'individual',
+      quota: newerQuota,
+      quotaOverview: null,
+      observedAt: (nowSec - 60) * 1000,
+      disconnectedAt: null,
+      lastFocusedAt: nowSec * 1000,
+      matchedLocalAccountId: acc2.id,
+      lastError: '',
+      needsIdentityVerify: false,
+    }],
+    probeRemoteByEnvironmentId: async () => { throw new Error('ssh timeout'); },
+    syncRemoteObservedQuota: async () => { throw new Error('disk EIO'); },
+    getAccount: id => mgr.getAccount(id),
+    toRemoteCandidates: () => [],
+    getAccountQuotaOverview: () => ({ fiveHourRemaining: 90, weeklyRemaining: null, subscriptionTier: 'PRO', models: [], quotaGroups: [], projectedQuotaGroups: [], staleGroups: [], lastUpdated: nowSec, refreshState: { complete: true } }),
+    projectAccount: a => a,
+    buildEnvironmentSnapshot: () => ({ remoteSessions: [], environments: [], environmentsRevision: 1, remoteSyncRevision: 1, focusedEnvironmentId: null }),
+    publishSnapshot: () => {},
+  });
+  assert.equal(remoteRes, null, 'H-38: 远程探测与同步均失败时应返回 null 交由上层错误处理，绝不伪报最新成功');
+
+  // H-43: refreshAllQuotas 对 1 在线 + 1 备用账号仅执行 1 次实时探测与 1 次观测回调
+  let probeCount = 0;
+  let observeCount = 0;
+  mgr.setOnLiveQuotaObserved(() => { observeCount += 1; });
+  mgr.probeLiveLanguageServer = async (_fetch, opts) => {
+    probeCount += 1;
+    const status = {
+      email: acc1.email,
+      name: 'Q1',
+      tier: 'PRO',
+      quota: {
+        ...newerQuota,
+        last_updated: nowSec + 10,
+      },
+    };
+    if (!opts?.skipObserveEmit) observeCount += 1;
+    return status;
+  };
+  const allRes = await mgr.refreshAllQuotas(globalThis.fetch);
+  assert.equal(allRes.accounts.length, 1);
+  assert.equal(allRes.skippedStandby, 1);
+  assert.equal(probeCount, 1, 'H-43: 全量刷新对同一在线账号只应执行 1 次实时探测');
+  assert.equal(observeCount, 1, 'H-43: 全量刷新只应触发 1 次观测回调');
+
+  // H-39: 单个账号 getAccount 失败进入 failures，不让其他 worker 成为脱离管控的后台孤儿
+  const origGet = mgr.getAccount.bind(mgr);
+  mgr.getAccount = async (id, opts) => {
+    if (id === acc2.id) throw new Error('read fault on acc2');
+    return origGet(id, opts);
+  };
+  const resWithFault = await mgr.refreshAllQuotas(globalThis.fetch);
+  assert.equal(resWithFault.accounts.length, 1);
+  assert.equal(resWithFault.failures.length, 1);
+  assert.equal(resWithFault.failures[0].id, acc2.id);
+});
+
+test('3-01: probeLiveLanguageServer 在 identityOnly=true 时跳过配额 RPC，仅手动模式零配额轮询', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-301-'));
+  try {
+    const manager = new AccountsManager(dir);
+    await manager.init();
+    const calls = [];
+    manager.probeLiveOnceOverride = async (_target, _fetchImpl, options) => {
+      calls.push({ forceRefresh: Boolean(options.forceRefresh), identityOnly: Boolean(options.identityOnly) });
+      return {
+        email: 'user@example.invalid',
+        name: 'User',
+        tier: 'PRO',
+        models: [],
+        groups: [],
+        quota: null,
+        observedAt: Date.now(),
+      };
+    };
+
+    const res1 = await manager.probeLiveLanguageServer(globalThis.fetch, { identityOnly: true });
+    assert.equal(res1?.email, 'user@example.invalid');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].identityOnly, true);
+    assert.equal(calls[0].forceRefresh, false);
+
+    // 模拟 30s 缓存过期后再次身份探测：仍为 identityOnly
+    manager.identityProbeCache = null;
+    await manager.probeLiveLanguageServer(globalThis.fetch, { identityOnly: true });
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].identityOnly, true);
+
+    // 手动强刷：identityOnly=false 且 forceRefresh=true
+    await manager.probeLiveLanguageServer(globalThis.fetch, { forceRefresh: true });
+    assert.equal(calls.length, 3);
+    assert.equal(calls[2].identityOnly, false);
+    assert.equal(calls[2].forceRefresh, true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('P0-08: request starting after quota peak is never attributed to earlier peak; only end-time fallback subtracts duration', () => {
+  const cycleStart = 1_770_000_000;
+  const peakAt = cycleStart + 3600;
+  const cycleReset = cycleStart + 18000;
+  const snap = {
+    snapshot_key: 'email:dev@example.invalid|claude|5h|' + cycleReset,
+    account_id: 'acc-1',
+    account_email: 'dev@example.invalid',
+    account_email_lower: 'dev@example.invalid',
+    subscription_tier: 'PRO',
+    environment_kind: 'local',
+    environment_id: 'local',
+    pool_key: 'claude',
+    pool_display_name: 'Claude',
+    is_standalone: false,
+    included_subfamilies: ['claude'],
+    excluded_subfamilies: [],
+    window_kind: '5h',
+    cycle_start_sec: cycleStart,
+    cycle_reset_sec: cycleReset,
+    cycle_bucket_sec: cycleReset,
+    min_remaining_pct: 50,
+    latest_remaining_pct: 50,
+    max_used_pct: 50,
+    first_observed_at: cycleStart + 60,
+    last_observed_at: peakAt,
+    peak_observed_at: peakAt,
+    observation_count: 2,
+    source: 'live',
+  };
+  const baseEvent = {
+    account_id: 'acc-1',
+    account_email_lower: 'dev@example.invalid',
+    env_kind: 'local',
+    env_id: 'local',
+    model: 'claude-sonnet-4-6',
+    thinking_effort: '',
+    input_tokens: 100,
+    output_tokens: 20,
+    cached_tokens: 0,
+    cache_write_tokens: 0,
+    total_tokens: 120,
+    streaming_duration_seconds: 60,
+    ttft_seconds: 1,
+    source_id: 's1',
+    db_file: 's1.db',
+    usd: 1.0,
+    priced: true,
+    cache_saved_usd: 0,
+  };
+
+  // Start timestamp 10s AFTER peakAt with 60s streaming duration must NOT be attributed to the earlier peak
+  const repStartAfter = computeInsightsReport(
+    [{ ...baseEvent, timestamp: peakAt + 10 }],
+    [snap],
+    { range: '30d', nowMs: (cycleReset + 3600) * 1000, locale: 'en' },
+  );
+  const pts1 = repStartAfter.cards.quota_value.data.series.flatMap(s => s.points);
+  assert.equal(pts1.length, 0, 'request starting after peak must not be credited to earlier peak');
+
+  // Explicit end-time fallback 10s after peakAt with 60s streaming duration started 50s before peakAt -> attributed
+  const repEndFallback = computeInsightsReport(
+    [{ ...baseEvent, timestamp: peakAt + 10, timestamp_kind: 'end' }],
+    [snap],
+    { range: '30d', nowMs: (cycleReset + 3600) * 1000, locale: 'en' },
+  );
+  const pts2 = repEndFallback.cards.quota_value.data.series.flatMap(s => s.points);
+  assert.equal(pts2.length, 1);
+  assert.equal(pts2[0].pool_tokens, 120);
+});
+
+test('P1-01 & P1-02: quota cycle folds id->email atomically and historical as-of survives later peak updates', async t => {
+  const { ledger } = await createTestLedger(t, { prefix: 'gb-p101-' });
+
+  const nowSec = 1_770_050_000;
+  const cycleStart = nowSec - 3600;
+  const cycleReset = nowSec + 14400;
+  const makeSnap = ({ key, email, rem, observedAt }) => ({
+    snapshot_key: key,
+    account_id: 'acc-merge',
+    account_email: email,
+    subscription_tier: 'PRO',
+    environment_kind: 'local',
+    environment_id: 'local',
+    pool_key: 'claude',
+    pool_display_name: 'Claude',
+    is_standalone: false,
+    included_subfamilies: ['claude'],
+    excluded_subfamilies: [],
+    window_kind: '5h',
+    cycle_start_sec: cycleStart,
+    cycle_reset_sec: cycleReset,
+    cycle_bucket_sec: cycleReset,
+    remaining_pct: rem,
+    used_pct: 100 - rem,
+    observed_at: observedAt,
+    source: 'live',
+  });
+
+  // P1-01: first record with ID only (70% remaining), then record with ID + email (60% remaining)
+  await ledger.recordQuotaCycleSnapshots([
+    makeSnap({ key: `id:acc-merge|claude|5h|${cycleReset}`, email: '', rem: 70, observedAt: nowSec }),
+  ]);
+  await ledger.recordQuotaCycleSnapshots([
+    makeSnap({ key: `email:merge@example.invalid|claude|5h|${cycleReset}`, email: 'merge@example.invalid', rem: 60, observedAt: nowSec + 60 }),
+  ]);
+  let rows = await ledger.loadQuotaCycleSnapshots({ accountId: 'acc-merge' });
+  assert.equal(rows.length, 1, 'id-only and email-enriched rows for same accountId must merge into 1 row');
+  assert.equal(rows[0].max_used_pct, 40);
+
+  // P1-02: query at as-of = nowSec + 120 -> sees 1 cycle with max_used_pct 40
+  const asOfCutoff = nowSec + 120;
+  const beforeLaterPeak = await ledger.loadQuotaCycleSnapshots({
+    accountId: 'acc-merge',
+    maxObservedAtSec: asOfCutoff,
+    maxPeakObservedAtSec: asOfCutoff,
+  });
+  assert.equal(beforeLaterPeak.length, 1);
+  assert.equal(beforeLaterPeak[0].max_used_pct, 40);
+
+  // Record a deeper usage peak AFTER asOfCutoff (remaining 20% -> used 80%)
+  await ledger.recordQuotaCycleSnapshots([
+    makeSnap({ key: `email:merge@example.invalid|claude|5h|${cycleReset}`, email: 'merge@example.invalid', rem: 20, observedAt: nowSec + 600 }),
+  ]);
+
+  // Re-query same historical as-of cutoff -> must still reconstruct the 1 cycle with max_used_pct 40
+  const afterLaterPeak = await ledger.loadQuotaCycleSnapshots({
+    accountId: 'acc-merge',
+    maxObservedAtSec: asOfCutoff,
+    maxPeakObservedAtSec: asOfCutoff,
+  });
+  assert.equal(afterLaterPeak.length, 1, 'later peak must not erase valid historical as-of cycle');
+  assert.equal(afterLaterPeak[0].max_used_pct, 40);
+  assert.equal(afterLaterPeak[0].peak_observed_at, nowSec + 60);
 });

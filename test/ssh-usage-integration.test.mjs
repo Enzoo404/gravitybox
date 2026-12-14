@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -13,7 +13,12 @@ import {
   buildRemoteEnvironmentId,
   buildRemoteEventKey,
   buildRemoteTrajectorySourceId,
+  syncRemoteSessionUsage,
 } from '../dist/remote-usage-sync.js';
+import { matchMainLogRemotePort } from '../dist/ssh-context.js';
+import { isAnySupportedBundleHash, listAllSupportedBundleVersions, SUPPORTED_BUNDLES } from '../dist/bundle.js';
+import { linkGenerationsToConversationSteps } from '../dist/upstream/generation-step-linker.js';
+import { createSandbox } from './helpers/sandbox.mjs';
 
 function sha256(text) {
   return createHash('sha256').update(text).digest('hex');
@@ -833,4 +838,446 @@ test('M2-E2E-6: SSH 未关联归属精确筛选、单账号提示计数透传与
   assert.equal(extraSave.saved, 1);
   const sumAfterExtra = await usageManager.getUsageSummary(false, 'all', 'all');
   assert.equal(sumAfterExtra.remote_sync_revision, initialRev + 1);
+});
+
+test('A1-01: SSH 同键冲突在归属已确认与归属未知两种模式下，同账本多轮换序、单机暂离再加入与重开 SQLite 均保持恒定', async (t) => {
+  for (const firmMode of [true, false]) {
+    const sandbox = await createSandbox(t, `gb-a1-order-${firmMode ? 'firm' : 'unknown'}-`);
+    const dir = sandbox.dir;
+    let ledger = new UsageLedger(dir);
+    let sync = null;
+    sandbox.register(async () => {
+      if (sync) await sync.shutdown();
+      if (ledger) await ledger.close(3000);
+    });
+
+    const sec = Math.floor(Date.now() / 1000) - 300;
+    const makeHost = (label, inputTokens, createdSec) => ({
+      remoteKey: label,
+      hostLabel: label,
+      environmentId: `ssh:${label}`,
+      state: 'connected',
+      email: `${label}@example.invalid`,
+      rpcClient: {
+        getUserStatus: async () => ({ ok: true, data: { email: `${label}@example.invalid` } }),
+        getAllCascadeTrajectories: async () => ({
+          ok: true,
+          data: [{ cascadeId: 'c1', trajectoryId: 'same-copy', stepCount: 1, lastModifiedTime: { seconds: sec - 10 } }],
+        }),
+        getGeneratorMetadata: async (_cid, off) => ({
+          ok: true,
+          data: off
+            ? []
+            : [
+                {
+                  executionId: 'copied-exec',
+                  stepIndices: [0],
+                  createdAt: { seconds: createdSec },
+                  model: 'gemini-3.1-pro',
+                  usage: { inputTokens, outputTokens: 20 },
+                },
+              ],
+          complete: true,
+          nextOffset: 1,
+        }),
+      },
+    });
+
+    const hostA = makeHost('a', 100, sec - 100);
+    const hostB = makeHost('b', 300, sec - 50);
+    let active = [hostA, hostB];
+    sync = new RemoteUsageSyncCoordinator({ stateDir: dir, ledger, getTargets: () => active });
+    if (firmMode) {
+      for (const h of [hostA, hostB]) {
+        sync.recordObservation({
+          environmentId: h.environmentId,
+          hostLabel: h.hostLabel,
+          email: h.email,
+          observedAtSec: sec - 150,
+        });
+      }
+    }
+
+    const rounds = [
+      [hostA, hostB],
+      [hostA, hostB],
+      [hostB, hostA],
+      [hostB],
+      [hostA],
+      [hostB, hostA],
+      [hostA, hostB],
+    ];
+    for (const [idx, hosts] of rounds.entries()) {
+      active = hosts;
+      await sync.syncNow({ nowMs: (sec + 60 * idx) * 1000, force: true });
+      const events = await ledger.load();
+      const annualAll = await ledger.queryAnnualReport({ year: 'all_time' });
+      const annualA = await ledger.queryAnnualReport({ year: 'all_time', environmentId: 'ssh:a' });
+      const annualB = await ledger.queryAnnualReport({ year: 'all_time', environmentId: 'ssh:b' });
+      const insights = await ledger.queryInsights({ range: 'all' });
+      assert.equal(events.length, 2, `firm=${firmMode} round=${idx} 实体数应恒定为 2`);
+      assert.equal(annualAll.totals.total_requests, 2);
+      assert.equal(annualAll.totals.total_tokens, 440);
+      assert.equal(annualA.totals.total_tokens, 120);
+      assert.equal(annualB.totals.total_tokens, 320);
+      assert.equal(insights.meta.total_requests, 2);
+    }
+
+    await sync.shutdown();
+    sync = null;
+    await ledger.close(3000);
+    ledger = new UsageLedger(dir);
+    const afterReopen = await ledger.queryAnnualReport({ year: 'all_time' });
+    assert.equal(afterReopen.totals.total_requests, 2);
+    assert.equal(afterReopen.totals.total_tokens, 440);
+  }
+});
+
+test('A1-02: 冲突状态下支持同一记录 Token 修订、同机多 SSH 别名去重、执行 ID 后补及内存/SQLite 重启一致', async (t) => {
+  const sandbox = await createSandbox(t, 'gb-a1-complex-');
+  const dir = sandbox.dir;
+  let manager = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'gemini') });
+  sandbox.register(async () => {
+    if (manager) await manager.shutdown(3000);
+  });
+
+  const nowSec = Math.floor(Date.now() / 1000) - 600;
+  const baseObserved = Date.now() - 10_000;
+  const srcId = 'remote-src-a1-complex';
+  const sharedKey = buildRemoteEventKey(srcId, 0, 'exec-shared-a1', 'ssh:host-a');
+  const emptyKeyA = buildRemoteEventKey(srcId, 0, '', 'ssh:host-a');
+
+  const evB = {
+    event_key: sharedKey,
+    source_id: srcId,
+    trajectory_id: 'traj-complex',
+    generation_index: 0,
+    execution: 'exec-shared-a1',
+    source_observed_at: baseObserved,
+    timestamp_seconds: nowSec,
+    environment_kind: 'ssh',
+    environment_id: 'ssh:host-b',
+    environment_label: 'host-b.example.invalid',
+    account_id: 'acc-b',
+    account_email: 'b@example.invalid',
+    account_confidence: 'observed',
+    model: 'claude-sonnet-4-6',
+    input_tokens: 300,
+    output_tokens: 20,
+    cached_tokens: 0,
+    cache_write_tokens: 0,
+    total_tokens: 320,
+  };
+  const evAEmpty = {
+    event_key: emptyKeyA,
+    source_id: srcId,
+    trajectory_id: 'traj-complex',
+    generation_index: 0,
+    source_observed_at: baseObserved + 500,
+    timestamp_seconds: nowSec - 30,
+    environment_kind: 'ssh',
+    environment_id: 'ssh:host-a',
+    environment_label: 'host-a.example.invalid',
+    account_id: 'acc-a',
+    account_email: 'a@example.invalid',
+    account_confidence: 'observed',
+    model: 'claude-sonnet-4-6',
+    input_tokens: 100,
+    output_tokens: 20,
+    cached_tokens: 0,
+    cache_write_tokens: 0,
+    total_tokens: 120,
+  };
+  await manager.ingestRemoteUsageBatch([evB, evAEmpty], []);
+
+  const evABackfilled = {
+    ...evAEmpty,
+    event_key: sharedKey,
+    execution: 'exec-shared-a1',
+    source_observed_at: baseObserved + 1000,
+  };
+  await manager.ingestRemoteUsageBatch([evABackfilled], []);
+
+  const evAAlias = {
+    ...evABackfilled,
+    environment_id: 'ssh:host-a-alias',
+    environment_label: 'host-a-alias.example.invalid',
+    source_observed_at: baseObserved + 1500,
+  };
+  await manager.ingestRemoteUsageBatch([evAAlias, evB, evABackfilled], []);
+
+  let sumAll = await manager.getUsageSummary(true);
+  let sumA = await manager.getUsageSummary(true, 'acc-a');
+  let sumB = await manager.getUsageSummary(true, 'acc-b');
+  assert.equal(sumAll.last_30_days.totals.total_tokens, 440);
+  assert.equal(sumA.last_30_days.totals.total_tokens, 120);
+  assert.equal(sumB.last_30_days.totals.total_tokens, 320);
+
+  const evARevised = {
+    ...evABackfilled,
+    input_tokens: 130,
+    output_tokens: 20,
+    total_tokens: 150,
+    source_observed_at: baseObserved + 2000,
+  };
+  await manager.ingestRemoteUsageBatch([evB, evARevised], []);
+  await manager.ingestRemoteUsageBatch([evARevised, evB], []);
+
+  sumAll = await manager.getUsageSummary(true);
+  sumA = await manager.getUsageSummary(true, 'acc-a');
+  sumB = await manager.getUsageSummary(true, 'acc-b');
+  assert.equal(sumAll.last_30_days.totals.total_tokens, 470, '修订后总额应为 150+320=470');
+  assert.equal(sumA.last_30_days.totals.total_tokens, 150);
+  assert.equal(sumB.last_30_days.totals.total_tokens, 320);
+
+  await manager.shutdown(3000);
+  manager = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'gemini') });
+  const reopenedSummary = await manager.getUsageSummary(true);
+  const reopenedInsights = await manager.getInsightsSummary({ range: 'all', force: true });
+  const reopenedAnnual = await manager.getAnnualReport({ year: 'all_time', force: true });
+  assert.equal(reopenedSummary.last_30_days.totals.total_tokens, 470);
+  assert.equal(reopenedInsights.meta.total_requests, 2);
+  assert.equal(reopenedAnnual.totals.total_requests, 2);
+  assert.equal(reopenedAnnual.totals.total_tokens, 470);
+});
+
+test('R-05: matchMainLogRemotePort 支持 SSH Host 回退按端口匹配且 isAnySupportedBundleHash 支持跨版本哈希', async (t) => {
+  const { dir } = await createSandbox(t, 'gb-r05-');
+  const logPath = join(dir, 'main.log');
+  const now = new Date();
+  const pad = (n, len = 2) => String(n).padStart(len, '0');
+  const nowLocal = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}.${pad(now.getMilliseconds(), 3)}`;
+  await writeFile(logPath, `${nowLocal} [info] [SSH] Connected to dev-box at https://127.0.0.1:43210/\n`, 'utf8');
+  assert.equal(await matchMainLogRemotePort('43210', 'SSH Host', { logPath, sinceMs: Date.now() - 60_000 }), true);
+  assert.equal(await matchMainLogRemotePort('43211', 'SSH Host', { logPath, sinceMs: Date.now() - 60_000 }), false);
+
+  const versions = listAllSupportedBundleVersions();
+  assert.ok(versions.length > 0);
+  const firstHash = SUPPORTED_BUNDLES.get(versions[0]);
+  assert.equal(isAnySupportedBundleHash(firstHash), true);
+  assert.equal(isAnySupportedBundleHash('0'.repeat(64)), false);
+});
+
+test('R-06: SSH duplicate_page 在 offset>0 时触发 offset=0 重扫以保留新增尾部记录且不标 incomplete', async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const remoteSourceId = buildRemoteTrajectorySourceId('traj-dup-1');
+  const genOffsets = [];
+  const stepOffsets = [];
+  const makeRec = (idx) => ({
+    model: 'gemini-3-pro-high',
+    usage: { inputTokens: 100 + idx, outputTokens: 20 + idx },
+    stepIndices: [idx],
+    createdAt: new Date((nowSec - 60 + idx) * 1000).toISOString(),
+  });
+  const fakeRpc = {
+    async getUserStatus() {
+      return { ok: true, data: { email: 'alice@example.test', subscriptionTier: 'PRO' } };
+    },
+    async getAllCascadeTrajectories() {
+      return {
+        ok: true,
+        data: [
+          {
+            cascadeId: 'cas-dup-1',
+            trajectoryId: 'traj-dup-1',
+            stepCount: 4,
+            lastModifiedTime: new Date(nowSec * 1000).toISOString(),
+          },
+        ],
+      };
+    },
+    async getGeneratorMetadata(_cascadeId, offset) {
+      genOffsets.push(offset);
+      if (offset > 0) {
+        return {
+          ok: true,
+          complete: false,
+          partialReason: 'duplicate_page',
+          data: [makeRec(0), makeRec(1)],
+          nextOffset: offset + 2,
+        };
+      }
+      return {
+        ok: true,
+        complete: false,
+        partialReason: 'duplicate_page',
+        data: [makeRec(0), makeRec(1), makeRec(2)],
+        nextOffset: 3,
+      };
+    },
+    async getTrajectorySteps(_cascadeId, offset) {
+      stepOffsets.push(offset);
+      return {
+        ok: true,
+        complete: false,
+        partialReason: 'duplicate_page',
+        data: [
+          { idx: 0, type: 'PLANNER', metadata: { createdAt: new Date((nowSec - 60) * 1000).toISOString() } },
+          { idx: 1, type: 'PLANNER', metadata: { createdAt: new Date((nowSec - 59) * 1000).toISOString() } },
+          { idx: 2, type: 'PLANNER', metadata: { createdAt: new Date((nowSec - 58) * 1000).toISOString() } },
+        ],
+      };
+    },
+  };
+  const res = await syncRemoteSessionUsage({
+    target: {
+      hostLabel: 'dev-box',
+      environmentId: 'ssh:dev-box',
+      rpcClient: fakeRpc,
+    },
+    receipts: {
+      [`ssh:dev-box::${remoteSourceId}`]: {
+        source_id: remoteSourceId,
+        environment_id: 'ssh:dev-box',
+        cursor_offset: 2,
+        step_offset: 2,
+        last_modified_sec: nowSec - 120,
+        step_count: 2,
+        committed_at: nowSec - 120,
+        incomplete: true,
+      },
+    },
+    nowMs: nowSec * 1000,
+  });
+  assert.deepEqual(genOffsets, [2, 0], 'offset>0 命中 duplicate_page 应触发一次 offset=0 重扫');
+  assert.equal(res.events.length, 3, '应完整保留尾部新增第 3 条记录');
+  assert.equal(res.receipts.length, 1);
+  assert.equal(res.receipts[0].incomplete, undefined, 'duplicate_page 收口后不应保留 incomplete 造成死循环');
+  assert.equal(res.receipts[0].step_count, 4);
+});
+
+test('T3-01: SSH genRes page_limit 不得被 stepsRes duplicate_page 误掩盖为已完成', async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const fakeRpc = {
+    async getUserStatus() {
+      return { ok: true, data: { email: 'alice@example.test', subscriptionTier: 'PRO' } };
+    },
+    async getAllCascadeTrajectories() {
+      return {
+        ok: true,
+        data: [
+          {
+            cascadeId: 'cas-page-limit',
+            trajectoryId: 'traj-page-limit',
+            stepCount: 10,
+            lastModifiedTime: new Date(nowSec * 1000).toISOString(),
+          },
+        ],
+      };
+    },
+    async getGeneratorMetadata() {
+      return {
+        ok: true,
+        complete: false,
+        partialReason: 'page_limit',
+        data: [
+          {
+            model: 'gemini-3-pro-high',
+            usage: { inputTokens: 100, outputTokens: 20 },
+            stepIndices: [0],
+            createdAt: new Date((nowSec - 30) * 1000).toISOString(),
+          },
+        ],
+        nextOffset: 1,
+      };
+    },
+    async getTrajectorySteps() {
+      return {
+        ok: true,
+        complete: false,
+        partialReason: 'duplicate_page',
+        data: [{ idx: 0, type: 'PLANNER', metadata: { createdAt: new Date((nowSec - 30) * 1000).toISOString() } }],
+      };
+    },
+  };
+  const res = await syncRemoteSessionUsage({
+    target: { hostLabel: 'dev-box', environmentId: 'ssh:dev-box', rpcClient: fakeRpc },
+    receipts: {},
+    nowMs: nowSec * 1000,
+  });
+  assert.equal(res.receipts.length, 1);
+  assert.equal(res.receipts[0].incomplete, true, 'genRes page_limit 必须保留 incomplete: true');
+  assert.equal(res.receipts[0].step_count, 0, '未完成分页不得提前推进 step_count 水位');
+});
+
+test('upstream/generation-step-linker: local 与 remote 共享 3 趟对齐（精确匹配、重试竞争仲裁与压缩步归属）', () => {
+  for (const mode of ['local', 'remote']) {
+    const steps = [
+      {
+        idx: 1,
+        stepType: 15,
+        status: 3,
+        executionId: 'exec-1',
+        hasUsage: false,
+        rawInputTokens: 0,
+        outputTokens: 0,
+        cachedReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        candidateTokens: 0,
+        startTimeSeconds: 1_770_000_010,
+      },
+      {
+        idx: 2,
+        stepType: 23,
+        status: 3,
+        executionId: 'exec-1',
+        hasUsage: false,
+        rawInputTokens: 0,
+        outputTokens: 0,
+        cachedReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        candidateTokens: 0,
+      },
+    ];
+    const gens = [
+      [
+        0,
+        {
+          executionId: 'exec-1',
+          stepIndices: [1, 2],
+          responseModel: 'claude-sonnet-4-6',
+          usage: {
+            rawInputTokens: 1000,
+            outputTokens: 0,
+            cachedReadTokens: 0,
+            cacheWriteTokens: 0,
+            reasoningTokens: 0,
+            candidateTokens: 0,
+          },
+        },
+      ],
+      [
+        1,
+        {
+          executionId: 'exec-1',
+          stepIndices: [1, 2],
+          responseModel: 'claude-sonnet-4-6',
+          streamingDurationSeconds: 2.5,
+          usage: {
+            rawInputTokens: 1000,
+            outputTokens: 320,
+            cachedReadTokens: 200,
+            cacheWriteTokens: 0,
+            reasoningTokens: 0,
+            candidateTokens: 0,
+          },
+        },
+      ],
+    ];
+    const res = linkGenerationsToConversationSteps({
+      baseSteps: steps,
+      sortedGenerations: gens,
+      mode,
+      summaryLastModifiedSeconds: 1_770_000_020,
+      isChildTrajectory: false,
+    });
+    assert.equal(steps[0].hasUsage, true, `${mode}: step 1 应回填成功响应 usage`);
+    assert.equal(steps[0].outputTokens, 320, `${mode}: 竞争仲裁应优先选择 outputTokens > 0 的最终响应`);
+    assert.equal(steps[0].generation?.streamingDurationSeconds, 2.5, `${mode}: 权威计时应保留`);
+    assert.equal(res.unmatchedUsageGenerations.length, 1, `${mode}: 失败重试应进入 unmatchedUsageGenerations`);
+    assert.equal(res.unmatchedUsageGenerations[0].generation.usage?.outputTokens, 0);
+    assert.equal(res.genMetadata?.responseModel, 'claude-sonnet-4-6');
+  }
 });

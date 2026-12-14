@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import * as http from 'node:http';
 import * as https from 'node:https';
@@ -9,14 +10,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import * as proxyBarrel from '../dist/proxy.js';
 import {
   clearSystemProxyCache,
+  containsRedactedProxyCredentials,
   createProxyFetch,
   fetchWithProxy,
   getRuntimeProxyConfig,
   loadProxyConfigFromStateDir,
   normalizeManualProxyUrl,
   parseScutilProxyOutput,
+  proxyUrlHasCredentials,
   readSystemProxySnapshot,
   redactProxyUrl,
   resolveEffectiveProxy,
@@ -24,6 +28,7 @@ import {
   setRuntimeProxyConfig,
   shouldBypassProxy,
 } from '../dist/proxy.js';
+import { safeDecodeComponent, unbracketHost } from '../dist/proxy/url.js';
 import { sanitizeError } from '../dist/files.js';
 import { getActiveLocale, setActiveLocale } from '../dist/i18n.js';
 import { resolveOpensslBin, sendBackendRpc, stopBackendChild } from './test-ipc.mjs';
@@ -1109,4 +1114,129 @@ test('P1-38 & P1-44: createProxyFetch blocks non-http(s) redirects, strips sensi
   } finally {
     await closeServer(proxyServer);
   }
+});
+
+test('B02-02 & B02-08: 后端拒绝脱敏占位符凭据并保留已有凭据，前端规则支持显式默认端口 :80/:443 与 IPv6', async () => {
+  const prev = getRuntimeProxyConfig();
+  try {
+    assert.equal(containsRedactedProxyCredentials('http://user:[REDACTED]@127.0.0.1:7890'), true);
+    assert.equal(containsRedactedProxyCredentials('http://user:%5BREDACTED%5D@127.0.0.1:7890'), true);
+    assert.equal(containsRedactedProxyCredentials('http://alice:secret@127.0.0.1:7890'), false);
+
+    assert.throws(() => normalizeManualProxyUrl('http://user:[REDACTED]@127.0.0.1:7890'));
+    assert.throws(() => normalizeManualProxyUrl('http://user:%5BREDACTED%5D@127.0.0.1:7890'));
+    assert.throws(() => normalizeManualProxyUrl('http://[REDACTED]@127.0.0.1:7890'));
+
+    assert.equal(normalizeManualProxyUrl('http://127.0.0.1:80'), 'http://127.0.0.1:80');
+    assert.equal(normalizeManualProxyUrl('https://proxy.example.com:443'), 'https://proxy.example.com:443');
+    assert.equal(normalizeManualProxyUrl('http://[::1]:7890'), 'http://[::1]:7890');
+
+    assert.equal(proxyUrlHasCredentials('http://alice:secret@127.0.0.1:7890'), true);
+    assert.equal(proxyUrlHasCredentials('http://127.0.0.1:7890'), false);
+
+    setRuntimeProxyConfig({ mode: 'manual', manualUrl: 'http://alice:secret@127.0.0.1:7890' });
+    setRuntimeProxyConfig({ mode: 'off' });
+    const restored = setRuntimeProxyConfig({ mode: 'manual' });
+    assert.equal(restored.mode, 'manual');
+    assert.equal(restored.manualUrl, 'http://alice:secret@127.0.0.1:7890');
+
+    const settingsSource = await readFile(
+      join(root, 'windows', 'app', 'src', 'pages', 'SettingsPage.tsx'),
+      'utf8'
+    );
+    assert.match(settingsSource, /hasRedactedProxyPlaceholder/);
+    assert.match(settingsSource, /stripProxyCredentials/);
+    assert.match(settingsSource, /hostPort\.match\(\/\^\\\[/);
+    assert.match(settingsSource, /const rawPortPart = hostPort\.startsWith\('\['\) \? portMatch\[1\] : portMatch\[2\]/);
+  } finally {
+    setRuntimeProxyConfig(prev);
+  }
+});
+
+test('P2-03: createProxyFetch 直连分支遵守 maxResponseBytes 且不覆盖 Request.signal', async () => {
+  let capturedSignal = null;
+  const fakeDirect = async (_input, init) => {
+    capturedSignal = init?.signal ?? null;
+    return new Response('x'.repeat(2048), {
+      status: 200,
+      headers: { 'content-length': '2048' },
+    });
+  };
+  const ac = new AbortController();
+  const proxyFetch = createProxyFetch({
+    resolveProxy: async () => ({ mode: 'off', httpUrl: null, httpsUrl: null, exceptions: [] }),
+    directFetch: fakeDirect,
+    maxResponseBytes: 512,
+    timeoutMs: 5000,
+  });
+  const req = new Request('https://example.test/big', { signal: ac.signal });
+  await assert.rejects(() => proxyFetch(req), /exceeds 512 bytes/);
+  assert.ok(capturedSignal, '直连请求必须携带合并后的 signal');
+  ac.abort(new Error('caller_aborted'));
+  assert.equal(capturedSignal.aborted, true, '调用方 Request.signal 触发取消必须透传');
+});
+
+test('T3-12: createProxyFetch 直连限流包装保留 Response.url 与 Response.redirected', async () => {
+  const fakeDirect = async () => {
+    const base = new Response('ok', { status: 200 });
+    Object.defineProperties(base, {
+      url: { value: 'https://example.test/final' },
+      redirected: { value: true },
+    });
+    return base;
+  };
+  const proxyFetch = createProxyFetch({
+    resolveProxy: async () => ({ mode: 'off', httpUrl: null, httpsUrl: null, exceptions: [] }),
+    directFetch: fakeDirect,
+    maxResponseBytes: 1024,
+  });
+  const resp = await proxyFetch('https://example.test/start');
+  assert.equal(resp.url, 'https://example.test/final');
+  assert.equal(resp.redirected, true);
+  assert.equal(await resp.text(), 'ok');
+});
+
+test('proxy 模块化拆解：薄 barrel 完整再导出、unbracketHost/safeDecodeComponent 行为正确且无反向依赖', () => {
+  const expectedExports = [
+    'containsRedactedProxyCredentials',
+    'normalizeManualProxyUrl',
+    'proxyUrlHasCredentials',
+    'redactProxyUrl',
+    'shouldBypassProxy',
+    'clearSystemProxyCache',
+    'parseEnvProxySnapshot',
+    'parseScutilProxyOutput',
+    'parseWindowsInternetSettingsOutput',
+    'readSystemProxySnapshot',
+    'resolveWindowsRegExePath',
+    'getRuntimeProxyConfig',
+    'loadProxyConfigFromStateDir',
+    'readMacProxyAuthFromKeychain',
+    'resolveEffectiveProxy',
+    'setRuntimeProxyConfig',
+    'createProxyFetch',
+    'downloadFileWithProxy',
+    'fetchWithProxy',
+    'isRedirectStatus',
+    'resolveOutboundFetch',
+  ];
+  for (const name of expectedExports) {
+    assert.ok(name in proxyBarrel, `dist/proxy.js 必须保留导出 ${name}`);
+  }
+
+  assert.equal(unbracketHost('[::1]'), '::1');
+  assert.equal(unbracketHost('example.test'), 'example.test');
+  assert.equal(safeDecodeComponent('a%20b'), 'a b');
+  assert.equal(safeDecodeComponent('%E0%A4%A'), '%E0%A4%A');
+  assert.equal(proxyBarrel.isRedirectStatus(302), true);
+  assert.equal(proxyBarrel.isRedirectStatus(200), false);
+
+  const readSrc = (rel) => readFileSync(join(root, rel), 'utf8');
+  assert.ok(readSrc('src/proxy.ts').split('\n').length < 60, 'src/proxy.ts 应保持为薄 barrel');
+  assert.doesNotMatch(readSrc('src/proxy/url.ts'), /from '\.\/(?:bypass|system-proxy|config|transport)\.js'/);
+  assert.doesNotMatch(readSrc('src/proxy/bypass.ts'), /from '\.\/(?:system-proxy|config|transport)\.js'/);
+  assert.doesNotMatch(readSrc('src/proxy/system-proxy.ts'), /from '\.\/(?:config|transport)\.js'/);
+  assert.doesNotMatch(readSrc('src/proxy/config.ts'), /from '\.\/transport\.js'/);
+  assert.match(readSrc('src/release-update-checker.ts'), /isRedirectStatus/);
+  assert.match(readSrc('src/release-update-downloader.ts'), /isRedirectStatus/);
 });

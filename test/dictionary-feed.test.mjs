@@ -27,7 +27,8 @@ import {
   sanitizeRemoteDictionaryEntries,
   sanitizeRemoteManifest,
 } from '../dist/dictionary-feed.js';
-import { sendBackendRpc, stopBackendChild } from './test-ipc.mjs';
+import { sendBackendRpc, stopBackendChild, createMockHttpServer } from './helpers/ipc.mjs';
+import { createSandbox } from './helpers/sandbox.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -1177,5 +1178,156 @@ describe('词典与指纹纯数据热同步 · dictionary-feed', { concurrency: 
       await new Promise(resolve => server.close(resolve));
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  test('6-02 & 6-03: 词典缓存落盘失败不得使新词典留在内存；remote-feed 为符号链接时不得删写目标目录', async (t) => {
+    const { dir: root } = await createSandbox(t, 'gb-603-');
+    const stateDir = join(root, 'state');
+    const outsideDir = join(root, 'outside');
+    await mkdir(stateDir, { recursive: true });
+    await mkdir(outsideDir, { recursive: true });
+    const outsideCache = join(outsideDir, 'dictionary-cache.json');
+    await writeFile(outsideCache, '{"sentinel":true}');
+    await symlink(outsideDir, join(stateDir, 'remote-feed'));
+
+    const mgr1 = new DictionaryFeedManager({
+      stateDir,
+      baseDir: process.cwd(),
+      onApplied: async () => {},
+    });
+    const hydrated = await mgr1.hydrateOnStartup(false);
+    assert.equal(hydrated.entries, null);
+    const untouched = await readFile(outsideCache, 'utf8');
+    assert.equal(untouched, '{"sentinel":true}', 'remote-feed 符号链接目标文件不得被 unlink 或修改');
+
+    const { dir: root2 } = await createSandbox(t, 'gb-602-');
+    const { url } = await createMockHttpServer(t, (req, res) => {
+      if (req.url?.includes('ui-extraction-manifest.json')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ latestVersion: '9.9.9', versions: { '9.9.9': { sha256: 'a'.repeat(64) } } }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ 'Test Key': '测试值' }));
+    });
+    const stateDir2 = join(root2, 'state');
+    await mkdir(join(stateDir2, 'remote-feed', 'dictionary-cache.json'), { recursive: true });
+    const appliedCalls = [];
+    const mgr2 = new DictionaryFeedManager({
+      stateDir: stateDir2,
+      baseDir: process.cwd(),
+      testBaseUrl: url,
+      onApplied: async (entries) => { appliedCalls.push(entries); },
+    });
+    const res = await mgr2.syncNow();
+    assert.equal(res.synced, false);
+    assert.equal(appliedCalls.length, 0, '缓存落盘失败时不得提前应用新版词典到内存');
+  });
+
+  test('B02-05: 未通过字节验收或与 base.json 错配的清单指纹不得提升，缺失 dictionaryBaseSha256 拒绝提升', async (t) => {
+    const sha256Hex = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
+    const makeSampleEntries = (count = 100) => {
+      const entries = {};
+      for (let i = 0; i < count; i += 1) entries[`Sample label ${i}`] = `示例标签 ${i}`;
+      return entries;
+    };
+    const builtinLatest = getLatestSupportedBundleVersion();
+    const unverifiedManifest = sanitizeRemoteManifest(
+      {
+        schema: 1,
+        versions: {
+          [builtinLatest]: {
+            bundleSha256: 'a'.repeat(64),
+            trust: 'explicit-byte-extraction',
+            byteVerifiedAt: '2026-12-01T00:00:00Z',
+          },
+          '99.99.0': {
+            bundleSha256: 'b'.repeat(64),
+            trust: 'reviewed-repository-snapshot',
+            byteVerifiedThisRun: false,
+            byteVerifiedAt: '2026-12-10T00:00:00Z',
+          },
+        },
+      },
+      builtinLatest
+    );
+    assert.equal(unverifiedManifest.latestVersion, builtinLatest);
+    assert.deepEqual({ ...unverifiedManifest.remoteOnlyBundles }, {});
+
+    const { dir } = await createSandbox(t, 'gb-b02-05-');
+    const baseDir = join(dir, 'dict');
+    const stateDir = join(dir, 'state');
+    await mkdir(baseDir, { recursive: true });
+    await mkdir(stateDir, { recursive: true });
+    const builtinEntries = makeSampleEntries(100);
+    await writeFile(join(baseDir, 'base.json'), JSON.stringify(builtinEntries));
+
+    const remoteDictBody = JSON.stringify({ ...builtinEntries, 'Mismatch Test': '错配测试' });
+    const fakeSha = sha256Hex('mismatch-bundle');
+    const { url } = await createMockHttpServer(t, (req, res) => {
+      if (req.url === '/assets/ui-extraction-manifest.json') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            schema: 1,
+            dictionaryBaseSha256: '0'.repeat(64),
+            versions: {
+              '99.77.0': {
+                bundleSha256: fakeSha,
+                trust: 'explicit-byte-extraction',
+                byteVerifiedAt: '2026-12-10T00:00:00Z',
+              },
+            },
+          })
+        );
+        return;
+      }
+      if (req.url === '/dict/base.json') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(remoteDictBody);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    try {
+      const mgr = new DictionaryFeedManager({
+        stateDir,
+        baseDir,
+        testBaseUrl: url,
+        onApplied: async () => {},
+      });
+      await mgr.hydrateOnStartup(false);
+      const res = await mgr.syncNow({ force: true });
+      assert.equal(res.synced, false);
+      assert.equal(isSupportedBundleHash('99.77.0', fakeSha), false, '快照摘要错配不得提升新指纹');
+    } finally {
+      clearRemoteBundleFingerprints();
+    }
+  });
+
+  test('B02-06: 词典同步开关写盘失败时不得改变内存 autoSyncEnabled 状态', async (t) => {
+    const makeSampleEntries = (count = 100) => {
+      const entries = {};
+      for (let i = 0; i < count; i += 1) entries[`Sample label ${i}`] = `示例标签 ${i}`;
+      return entries;
+    };
+    const { dir } = await createSandbox(t, 'gb-b02-06-');
+    const baseDir = join(dir, 'dict');
+    const stateDir = join(dir, 'state');
+    await mkdir(baseDir, { recursive: true });
+    await mkdir(join(stateDir, 'remote-feed', 'dictionary-preferences.json'), { recursive: true });
+    await writeFile(join(baseDir, 'base.json'), JSON.stringify(makeSampleEntries(100)));
+
+    const mgr = new DictionaryFeedManager({
+      stateDir,
+      baseDir,
+      onApplied: async () => {},
+    });
+    await mgr.hydrateOnStartup(false);
+    assert.equal(mgr.isAutoSyncEnabled(), false);
+    await assert.rejects(() => mgr.setAutoSyncEnabled(true));
+    assert.equal(mgr.isAutoSyncEnabled(), false, '写盘失败后内存状态必须维持原值 false');
+    assert.equal(mgr.isAutoSyncDue(), false, '写盘失败后不得触发到期调度');
   });
 });

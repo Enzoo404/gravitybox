@@ -9,6 +9,22 @@ import { UsageStatsManager } from "../dist/usage.js";
 import { ProtobufWriter as W, ProtobufWriter, ProtobufReader } from "../dist/protobuf.js";
 import { matchPricingKeys, DEFAULT_API_PRICES, calculateEstimatedUsd } from "../dist/pricing.js";
 import { SqliteReadSnapshot } from "../dist/sqlite-read.js";
+import { resolveScopedSessionKey } from "../dist/usage-insights.js";
+import { resolveCanonicalScopedSessionKey } from "../dist/usage-aggregate.js";
+import {
+  areAccountIdentitiesCompatible,
+  computeEmptyExecutionCandidateKeys,
+  confidenceRank,
+  mergeOlderObservationInPlace,
+  mergeOlderObservationIntoNewer,
+  olderObservationEnrichesNewer,
+} from "../dist/usage-event-merge.js";
+import {
+  createZeroDailyUsage,
+  fillCustomDailyUsageGaps,
+  fillDailyUsageGaps,
+  sortDailyUsageTrends,
+} from "../dist/usage-summary-builder.js";
 const execSql = (dbPath, sql) => { const d = new DatabaseSync(dbPath); try { d.exec(sql); } finally { d.close(); } };
 
 // Fixture state and hooks are scoped to this group; child cases run serially.
@@ -519,4 +535,111 @@ test('UsageStatsManager: Protobuf 解码、SQLite 扫描与 API 价格估算', a
     await rm(sandbox, { recursive: true, force: true });
   }
 });
+});
+
+describeContractGroup("用量与历史 · shared-merge-and-summary-builders", { concurrency: false }, () => {
+  function makeEvent(overrides = {}) {
+    return {
+      event_key: 'k1',
+      source_id: 'src-1',
+      generation_index: 0,
+      model: 'Gemini 3 Pro',
+      timestamp_seconds: 1_770_000_000,
+      input_tokens: 100,
+      output_tokens: 50,
+      cached_tokens: 0,
+      total_tokens: 150,
+      ...overrides,
+    };
+  }
+
+  test('usage-insights: resolveScopedSessionKey 与 resolveCanonicalScopedSessionKey 跨环境语义完全一致', () => {
+    const cases = [
+      { trajectory_id: 'sess-1', account_id: 'acc-1', env_kind: 'local', env_id: 'local' },
+      { trajectory_id: 'sess-1', account_id: 'acc-1', env_kind: undefined, env_id: 'ssh:prod-node-1' },
+      { trajectory_id: 'sess-2', account_email_lower: 'dev@example.test', env_kind: 'ssh', env_id: '  ssh:dev-box  ' },
+      { trajectory_id: 'sess-3', env_kind: 'ssh', env_id: '' },
+      { source_id: 'src-4', db_file: 'conv-4.pb' },
+    ];
+    for (const ev of cases) {
+      assert.equal(
+        resolveScopedSessionKey(ev),
+        resolveCanonicalScopedSessionKey(ev) || null,
+        `mismatch for ${JSON.stringify(ev)}`,
+      );
+    }
+    assert.equal(resolveScopedSessionKey({ env_kind: 'local', env_id: 'local' }), null);
+    const sshKey = resolveScopedSessionKey({ trajectory_id: 'sess-1', account_id: 'acc-1', env_id: 'ssh:node-a' });
+    assert.ok(sshKey && sshKey.includes('ssh:node-a'), '缺少 env_kind 但带 ssh: 前缀应按 SSH 环境作用域归一化');
+  });
+
+  test('usage-event-merge: 消除主线程与 Worker 漂移（无身份高置信度不降级写入 unknown，冲突身份绝不串号）', () => {
+    assert.ok(confidenceRank('observed') > confidenceRank('inferred'));
+    assert.ok(confidenceRank('inferred') > confidenceRank('unknown'));
+    assert.ok(confidenceRank('unknown') > confidenceRank('legacy'));
+    assert.ok(confidenceRank('legacy') > confidenceRank(undefined));
+
+    const target = makeEvent({ account_confidence: 'inferred', account_type: 'personal' });
+    const olderNoId = makeEvent({ account_confidence: 'observed', account_type: 'unknown' });
+    const changed = mergeOlderObservationInPlace(target, olderNoId, { preserveTargetEnvironment: true });
+    assert.equal(changed, false);
+    assert.equal(target.account_confidence, 'inferred');
+    assert.equal(target.account_type, 'personal');
+
+    const a = makeEvent({ account_id: 'acc-a', account_confidence: 'observed' });
+    const b = makeEvent({ account_id: 'acc-b', account_email: 'b@example.test', account_confidence: 'observed' });
+    assert.equal(areAccountIdentitiesCompatible(a, b), false);
+    assert.equal(olderObservationEnrichesNewer(a, b), false);
+    assert.equal(mergeOlderObservationIntoNewer(a, b), null);
+
+    const newer = makeEvent({
+      account_id: 'acc-a',
+      account_confidence: 'observed',
+      account_type: 'unknown',
+      environment_kind: 'local',
+      environment_id: 'local',
+    });
+    const olderCompat = makeEvent({
+      account_id: 'acc-a',
+      account_email: 'a@example.test',
+      account_confidence: 'observed',
+      account_type: 'enterprise_vertex',
+      environment_kind: 'ssh',
+      environment_id: 'ssh:node-1',
+      environment_label: 'node-1',
+    });
+    assert.equal(olderObservationEnrichesNewer(newer, olderCompat), true);
+    const merged = mergeOlderObservationIntoNewer(newer, olderCompat, { preserveTargetEnvironment: true });
+    assert.ok(merged);
+    assert.equal(merged.account_email, 'a@example.test');
+    assert.equal(merged.account_type, 'enterprise_vertex');
+    assert.equal(merged.environment_kind, 'local');
+    assert.equal(merged.environment_id, 'local');
+
+    const localKeys = computeEmptyExecutionCandidateKeys('src-1', 2, 'local');
+    const sshKeys = computeEmptyExecutionCandidateKeys('src-1', 2, 'ssh:prod-1');
+    assert.equal(localKeys.length, 1);
+    assert.equal(sshKeys.length, 2);
+    assert.equal(sshKeys[0], localKeys[0]);
+  });
+
+  test('usage-summary-builder: 零填充日桶统一带 cache_write_tokens: 0 并按 ASCII 升序排列', () => {
+    const map = new Map();
+    map.set('2026-04-03', { ...createZeroDailyUsage('2026-04-03'), total_tokens: 500, request_count: 2 });
+    const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    fillDailyUsageGaps(map, new Date(2026, 3, 1), new Date(2026, 3, 3), fmt);
+    const sorted = sortDailyUsageTrends(map);
+    assert.deepEqual(sorted.map((d) => d.date), ['2026-04-01', '2026-04-02', '2026-04-03']);
+    assert.equal(sorted[0].cache_write_tokens, 0);
+    assert.equal(sorted[1].cache_write_tokens, 0);
+
+    const customMap = new Map();
+    fillCustomDailyUsageGaps(
+      customMap,
+      { startDate: '2026-04-01', endDate: '2026-04-02', dayCount: 2, startSec: 0, endExclusiveSec: 172800 },
+      fmt,
+    );
+    assert.deepEqual(sortDailyUsageTrends(customMap).map((d) => d.date), ['2026-04-01', '2026-04-02']);
+    assert.equal(sortDailyUsageTrends(null).length, 0);
+  });
 });

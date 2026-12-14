@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,7 @@ import { isoLocal, parseTestCounts, parseBrowserLog, parseGateLog, parseCodesign
 import { checkDocs, collectDocFacts, lastClaim, formatIssues } from '../tools/check-docs.mjs';
 import { fileSha256, sourceDigest } from '../tools/release-integrity.mjs';
 import { releaseArchSuffix, releaseDmgName } from '../tools/native-target.mjs';
+import { rmRetry } from './helpers/sandbox.mjs';
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL('../', import.meta.url));
@@ -82,7 +83,7 @@ async function makeFixture({ stale = false } = {}) {
   return { root, dmg, dmgSHA256, installedApp, accountsPath, installedFiles };
 }
 
-async function cleanup(contexts) { for (const root of contexts) await rm(root, { recursive: true, force: true }); }
+async function cleanup(contexts) { for (const root of contexts) await rmRetry(root); }
 
 // ---------------- 计数解析 ----------------
 test('解析 node --test 计数与浏览器/门禁日志', () => {
@@ -124,7 +125,7 @@ test('collectAcceptance 汇总日志/DMG/build-info/签名，缺文件只警告�
       assert.equal(bare.digest, null);
       assert.equal(bare.dmgSHA256, null);
       assert.ok(bare.warnings.length >= 4, bare.warnings.join('；'));
-    } finally { await rm(empty, { recursive: true, force: true }); }
+    } finally { await rmRetry(empty); }
   } finally { await cleanup([root]); }
 });
 
@@ -214,7 +215,7 @@ test('checkDocs：缺文件不崩溃，返回明确错误清单', async () => {
     for (const expected of ['SUMMARY_MISSING', 'DOC_MISSING']) assert.ok(codes.has(expected), [...codes].join(','));
     // 不因缺 accounts.json / build-info 抛错
     assert.ok(Array.isArray(result.facts.accountEmails) && result.facts.accountEmails.length === 0);
-  } finally { await rm(empty, { recursive: true, force: true }); }
+  } finally { await rmRetry(empty); }
 });
 
 test('lastClaim 取最近一次声明与行号', () => {
@@ -257,7 +258,7 @@ test('check-docs CLI：差异 exit 1，一致 exit 0，--json 可解析', async 
 });
 
 test('P1-28: 分离 unit total/passed/skipped/fail 计数，且重编 DMG 后将旧人工验收标为 stale 并阻断 checkDocs', async () => {
-  const { root, dmg, installedApp, accountsPath } = await makeFixture();
+  const { root, installedApp, accountsPath } = await makeFixture();
   try {
     // 1) skipped 与 fail 分离统计：10 tests, 8 pass, 1 skipped, 1 fail
     const reportDir = join(root, '质检报告', '0.9.0-改造验收');

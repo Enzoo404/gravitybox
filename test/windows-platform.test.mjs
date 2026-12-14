@@ -7,7 +7,9 @@ import { access, copyFile, mkdtemp, mkdir, readFile, rm, utimes, writeFile } fro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { DatabaseSync } from 'node:sqlite';
+import ts from 'typescript';
 import {
   IPC_SESSION_FILENAME,
   Win32HelperError,
@@ -2002,4 +2004,178 @@ test('H-05/H-06/H-07/H-15: Helper 非法列表抛 HELPER_INVALID_RESPONSE、Wind
     const stillPresent = await readIpcSession(ipcDir);
     assert.equal(stillPresent?.pid, process.pid + 100, '读取失败时 cleanupIpcSession 不得误删其他实例的会话文件');
   }
+});
+
+test('B06-01: Windows backendRequest 将 ok:false 转为 BackendRequestError，且写操作不误报成功', async () => {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const tauriSrc = await readFile(join(repoRoot, 'windows/app/src/lib/tauri.ts'), 'utf8');
+  assert.match(tauriSrc, /export class BackendRequestError extends Error/);
+  assert.match(tauriSrc, /export async function backendRequestRaw/);
+  assert.match(tauriSrc, /if \(rec\.ok !== true\)/);
+  assert.match(tauriSrc, /throw new BackendRequestError\(message,\s*\{\s*errorCode,\s*payload:\s*rec\s*\}\)/);
+
+  const addModalSrc = await readFile(join(repoRoot, 'windows/app/src/sheets/AddAccountModal.tsx'), 'utf8');
+  assert.match(addModalSrc, /await backendRequest\(\{\s*command:\s*'account_save_current'\s*\}\)/);
+  assert.match(addModalSrc, /command:\s*'account_export_backup'/);
+  assert.match(addModalSrc, /if \(res\.ok === false \|\| \(typeof res\.count === 'number' && res\.count <= 0\)\)/);
+
+  const appCtxSrc = await readFile(join(repoRoot, 'windows/app/src/context/AppContext.tsx'), 'utf8');
+  assert.match(appCtxSrc, /await backendRequestRaw<ReleaseUpdateCheckReply>\(\{\s*command:\s*'release_update_check'/);
+  assert.match(appCtxSrc, /await backendRequest<\{\s*message\?: string\s*\}>\(\{\s*command:\s*'account_switch'/);
+});
+
+test('B06-03: Windows 共用异步任务轮询器严格区分 succeeded / partial / interrupted / missing', async () => {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const source = await readFile(join(repoRoot, 'windows/app/src/lib/task-polling.ts'), 'utf8');
+  const transpiled = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(transpiled, 'utf8').toString('base64')}`);
+  const { pollBackendTaskUntilDone } = mod;
+  const messages = {
+    incomplete: 'incomplete',
+    partialFallback: 'partial',
+    interruptedFallback: 'interrupted',
+    missing: 'missing',
+    timeout: 'timeout',
+  };
+  const noopSleep = async () => {};
+
+  const interrupted = await pollBackendTaskUntilDone({
+    taskId: 't-int',
+    fetchTaskList: async () => ({ tasks: [{ id: 't-int', state: 'interrupted', message: 'restarted' }] }),
+    isActive: () => true,
+    timeoutMs: 5000,
+    messages,
+    sleep: noopSleep,
+  });
+  assert.equal(interrupted.status, 'failed');
+  assert.equal(interrupted.state, 'interrupted');
+
+  const partial = await pollBackendTaskUntilDone({
+    taskId: 't-part',
+    fetchTaskList: async () => ({ tasks: [{ id: 't-part', state: 'partial', message: '1 failed' }] }),
+    isActive: () => true,
+    timeoutMs: 5000,
+    messages,
+    sleep: noopSleep,
+  });
+  assert.equal(partial.status, 'partial');
+  assert.equal(partial.message, '1 failed');
+
+  let missingPolls = 0;
+  const missing = await pollBackendTaskUntilDone({
+    taskId: 't-miss',
+    fetchTaskList: async () => {
+      missingPolls += 1;
+      return { tasks: [] };
+    },
+    isActive: () => true,
+    timeoutMs: 5000,
+    maxMissingPolls: 3,
+    messages,
+    sleep: noopSleep,
+  });
+  assert.equal(missing.status, 'missing');
+  assert.equal(missingPolls, 3);
+
+  let delayedPolls = 0;
+  const delayedSuccess = await pollBackendTaskUntilDone({
+    taskId: 't-ok',
+    fetchTaskList: async () => {
+      delayedPolls += 1;
+      if (delayedPolls < 2) return { tasks: [] };
+      return { tasks: [{ id: 't-ok', state: 'succeeded', message: 'done' }] };
+    },
+    isActive: () => true,
+    timeoutMs: 5000,
+    maxMissingPolls: 3,
+    messages,
+    sleep: noopSleep,
+  });
+  assert.equal(delayedSuccess.status, 'succeeded');
+  assert.equal(delayedSuccess.message, 'done');
+});
+
+test('B06-04: Windows AddAccountModal OAuth 轮询按代次与 sessionId 隔离，旧请求无法终止新会话', async () => {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const src = await readFile(join(repoRoot, 'windows/app/src/sheets/AddAccountModal.tsx'), 'utf8');
+  assert.match(src, /const oauthGenerationRef = useRef\(0\)/);
+  assert.match(src, /const activeOauthSessionIdRef = useRef<string \| null>\(null\)/);
+  assert.match(src, /const stopPolling = \(expectedTimerId\?: number\)/);
+  assert.match(src, /const gen = \+\+oauthGenerationRef\.current/);
+  assert.match(src, /oauthGenerationRef\.current === gen &&\s*activeOauthSessionIdRef\.current === id/);
+  assert.match(src, /stopPolling\(timerId\)/);
+});
+
+test('B06-05: 双端隐私开关写盘失败时开启立即保护并告警、关闭不撤销现有保护', async () => {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const swiftSrc = await readFile(join(repoRoot, 'native/Assistant.swift'), 'utf8');
+  assert.match(swiftSrc, /try configuration\.save\(\)/);
+  assert.match(swiftSrc, /accounts\.privacy\.save_failed_disable/);
+  assert.match(swiftSrc, /accounts\.privacy\.save_failed_enabled/);
+  assert.match(swiftSrc, /"command": "privacy_mask_set"/);
+
+  const winCtxSrc = await readFile(join(repoRoot, 'windows/app/src/context/AppContext.tsx'), 'utf8');
+  assert.match(winCtxSrc, /accounts\.privacy\.save_failed_disable/);
+  assert.match(winCtxSrc, /accounts\.privacy\.save_failed_enabled/);
+  assert.match(winCtxSrc, /broadcastPrivacyMask\(true\)/);
+  assert.match(winCtxSrc, /ui-privacy-mask-session/);
+
+  const rustCmdSrc = await readFile(join(repoRoot, 'windows/app/src-tauri/src/commands.rs'), 'utf8');
+  assert.match(rustCmdSrc, /pub fn broadcast_privacy_mask\(/);
+});
+
+test('A5-01: Windows 导航 5→6 迁移覆盖 1.3.2 首次升级、二次启动与 1.4.0 预览版配置', async () => {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  const navSrc = await readFile(join(repoRoot, 'windows/app/src/lib/navigation.ts'), 'utf8');
+  const stripped = navSrc
+    .replace(/import type[^;]+;\n?/g, '')
+    .replace(/export interface[\s\S]*?\n\}\n/g, '')
+    .replace(/: readonly PageKey\[\]/g, '')
+    .replace(/as readonly string\[\]/g, '')
+    .replace(/: PageKey\b/g, '')
+    .replace(/: unknown\b/g, '')
+    .replace(/: number\b/g, '')
+    .replace(/: Record<number, number>/g, '')
+    .replace(/: MigratedNavigationState/g, '')
+    .replace(/value is PageKey/g, 'boolean')
+    .replace(/:\s*boolean/g, '')
+    .replace(/cfg:\s*Pick<UiConfig,[^>]+>/g, 'cfg')
+    .replace(/\[rawLastPage\]!/g, '[rawLastPage]')
+    .replace(/legacyMap\[rawLastPage\]!/g, 'legacyMap[rawLastPage]')
+    .replace(/export const /g, 'const ')
+    .replace(/export function /g, 'function ');
+  const mod = runInNewContext(`${stripped}\n({ resolveMigratedNavigation, NAVIGATION_VERSION });`, {});
+
+  const runNav = (cfg) => ({ ...mod.resolveMigratedNavigation(cfg) });
+
+  assert.deepEqual(runNav({ lastPage: 0 }), {
+    page: 'overview', lastPage: 0, lastPageKey: 'overview', navigationVersion: 6, migrated: true,
+  });
+  assert.deepEqual(runNav({ lastPage: 2 }), {
+    page: 'usage', lastPage: 2, lastPageKey: 'usage', navigationVersion: 6, migrated: true,
+  });
+  assert.deepEqual(runNav({ lastPage: 3 }), {
+    page: 'settings', lastPage: 4, lastPageKey: 'settings', navigationVersion: 6, migrated: true,
+  });
+  assert.deepEqual(runNav({ lastPage: 4 }), {
+    page: 'about', lastPage: 5, lastPageKey: 'about', navigationVersion: 6, migrated: true,
+  });
+
+  assert.deepEqual(runNav({ lastPage: 3, lastPageKey: 'insights', navigationVersion: 6 }), {
+    page: 'insights', lastPage: 3, lastPageKey: 'insights', navigationVersion: 6, migrated: false,
+  });
+  assert.deepEqual(runNav({ lastPage: 4, lastPageKey: 'settings', navigationVersion: 6 }), {
+    page: 'settings', lastPage: 4, lastPageKey: 'settings', navigationVersion: 6, migrated: false,
+  });
+
+  assert.deepEqual(runNav({ lastPage: 5 }), {
+    page: 'about', lastPage: 5, lastPageKey: 'about', navigationVersion: 6, migrated: true,
+  });
+
+  const configRs = await readFile(join(repoRoot, 'windows/app/src-tauri/src/config.rs'), 'utf8');
+  assert.match(configRs, /const CURRENT_NAVIGATION_VERSION: u32 = 6;/);
+  assert.match(configRs, /fn migrate_navigation\(cfg: &mut UiConfig\)/);
+  assert.match(configRs, /fn migrates_legacy_five_page_navigation_to_six_pages_once\(/);
 });

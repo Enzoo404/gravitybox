@@ -189,3 +189,28 @@ test('Issue #38 标识符大小写防线：纯小写单英文标识符禁止折�
     assert.ok(obsSelectorMatch[2].includes(sel), `STATIC_PROTECTED_OBS_SELECTOR 缺少 ${sel}`);
   }
 });
+
+test('B06-07: runtime/engine.js 将显式 USER_CONTENT 提升为最高优先级绝对保护，早于相对时间与模型例外', async () => {
+  const engineSrc = await readFile(join(root, 'runtime/engine.js'), 'utf8');
+  assert.match(engineSrc, /function hasExplicitUserContentProtection\(element\)/);
+  assert.match(
+    engineSrc,
+    /function isRelativeTimeBadge\(element\) \{\s*if \([^)]*hasExplicitUserContentProtection\(element\)\) return false;/,
+  );
+  assert.match(
+    engineSrc,
+    /function modelUiLabel\(element\) \{\s*if \([^)]*hasExplicitUserContentProtection\(element\)/,
+  );
+
+  const blockedIdx = engineSrc.indexOf('function blocked(element, scan = 0)');
+  const blockedSlice = engineSrc.slice(blockedIdx, blockedIdx + 1200);
+  const explicitBlockedPos = blockedSlice.indexOf('hasExplicitUserContentProtection(element)');
+  const relTimeBlockedPos = blockedSlice.indexOf('isRelativeTimeBadge(element)');
+  assert.ok(explicitBlockedPos > 0 && relTimeBlockedPos > explicitBlockedPos, 'blocked() must check explicit USER_CONTENT before isRelativeTimeBadge');
+
+  const eligibleIdx = engineSrc.indexOf('function eligible(element, scan = 0)');
+  const eligibleSlice = engineSrc.slice(eligibleIdx, eligibleIdx + 600);
+  const explicitEligPos = eligibleSlice.indexOf('hasExplicitUserContentProtection(element)');
+  const relTimeEligPos = eligibleSlice.indexOf('isRelativeTimeBadge(element)');
+  assert.ok(explicitEligPos > 0 && relTimeEligPos > explicitEligPos, 'eligible() must check explicit USER_CONTENT before isRelativeTimeBadge');
+});

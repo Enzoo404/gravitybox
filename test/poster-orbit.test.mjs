@@ -2,6 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildPosterAuditFixtures } from '../tools/poster-audit-fixtures.mjs';
 import { renderAnnualLongPosterSvg, renderAnnualPdfPageSvgs, renderAnnualSlidePosterSvg } from '../dist/poster/annual-render.js';
+import {
+  renderAnnualSummaryPosterSvg,
+  sanitizePosterNickname,
+} from '../dist/insights-poster.js';
+import { computeAnnualReport } from '../dist/annual-report.js';
+import { sanitizePosterPublicModelLabel } from '../dist/poster/text-layout.js';
+import { getCanonicalTrustedPublicDisplayValue } from '../dist/model-catalog.js';
 import { ORBIT_LONG_HEIGHT } from '../dist/poster/orbit.js';
 import { ARCHETYPE_THEMES } from '../dist/poster/tokens.js';
 import { handleInsightsReadCommand } from '../dist/ipc/handlers/read-insights.js';
@@ -215,4 +222,126 @@ test('Orbit passport reasons express long-thread, late-night and remote habits a
 
   rhythmSlide.data.environment_share = { has_ssh: false, ssh_share_pct: 0 };
   assert.match(render(annual, 'dev_profile'), /本机与远端并肩，在多台环境持续交付/);
+});
+
+test('P1-07/08/09/10, P2-01 & 3:4 Chapter 03 layout: poster accuracy, Zero-PII nickname, and explicit showQrCode=false', async () => {
+  const samplePrivateIp = ['192', '168', '1', '10'].join('.');
+  assert.equal(sanitizePosterNickname(samplePrivateIp), '');
+  assert.equal(sanitizePosterNickname('fe80::1'), '');
+  assert.equal(sanitizePosterNickname('dev.internal'), '');
+  assert.equal(sanitizePosterNickname('ssh:prod'), '');
+  assert.equal(sanitizePosterNickname('Alice Dev'), 'Alice Dev');
+
+  const sampleList = [];
+  for (let m = 0; m < 16; m++) {
+    const year = 2025 + Math.floor(m / 12);
+    const month = (m % 12) + 1;
+    const ts = Math.floor(Date.UTC(year, month - 1, 10, 12, 0, 0) / 1000);
+    const model = m < 5 ? 'claude-sonnet-4-5' : m < 11 ? 'claude-opus-4-6' : 'gemini-3.1-pro';
+    const tokens = m === 0 ? 900_000 : (m === 10 ? 500_000 : 120_000 + m * 10_000);
+    sampleList.push({
+      timestamp: ts,
+      account_id: 'a1',
+      account_email_lower: 'dev@example.invalid',
+      env_kind: 'local',
+      env_id: 'local',
+      model,
+      thinking_effort: '',
+      input_tokens: Math.round(tokens * 0.4),
+      output_tokens: Math.round(tokens * 0.2),
+      cached_tokens: Math.round(tokens * 0.4),
+      cache_write_tokens: 0,
+      total_tokens: tokens,
+      streaming_duration_seconds: 5,
+      ttft_seconds: 1,
+      source_id: 's1',
+      db_file: 's1.db',
+      usd: 1.5,
+      priced: true,
+      cache_saved_usd: 0.5,
+    });
+  }
+  const repAll = computeAnnualReport(sampleList, { year: 'all_time', locale: 'zh-Hans', nowMs: Date.UTC(2026, 6, 1) });
+
+  const cover = renderAnnualSlidePosterSvg(repAll, 'cover', { aspect: '9:16', theme: 'light' });
+  assert.equal(cover.svg.includes('全年 '), false);
+  const passportAll = renderAnnualSlidePosterSvg(repAll, 'dev_profile', { aspect: '9:16', theme: 'light' });
+  assert.equal(passportAll.svg.includes('全历史编码热力图'), true);
+
+  const ch02 = renderAnnualSlidePosterSvg(repAll, 'model_journey', { aspect: '3:4', theme: 'dark' });
+  assert.equal(ch02.height, 1440);
+  assert.equal(ch02.suggestedFilename.includes('-3x4'), false);
+  assert.equal(ch02.svg.includes('★ '), true, 'visible 12-month window must highlight its own peak');
+  assert.equal(ch02.svg.includes('近 12 个活跃月'), true);
+  assert.equal(ch02.svg.includes('全年巅峰'), false);
+
+  const rep100k = computeAnnualReport([sampleList[2], sampleList[3]], { year: 2025, locale: 'zh-Hans', nowMs: Date.UTC(2025, 11, 20) });
+  const ch05 = renderAnnualSlidePosterSvg(rep100k, 'memorable_moments', { aspect: '3:4', theme: 'dark' });
+  assert.equal(ch05.height, 1440);
+  assert.equal(ch05.svg.includes('三帧值得记住的时间切片'), true);
+  assert.equal(ch05.svg.includes('年度荣耀勋章柜'), false);
+
+  const sumNoQr = renderAnnualSummaryPosterSvg(repAll, { showQrCode: false, qrOnAllPages: true });
+  assert.equal(sumNoQr.svg.includes('aria-label="QR Code"'), false);
+  assert.equal(sumNoQr.svg.includes('github.com/'), false);
+  const pdfNoQr = renderAnnualPdfPageSvgs(repAll, { showQrCode: false, qrOnAllPages: true });
+  assert.equal(pdfNoQr.pages.length, 6);
+  assert.equal(pdfNoQr.pages.every(p => !p.includes('aria-label="QR Code"') && !p.includes('github.com/')), true);
+  const longNoQr = renderAnnualLongPosterSvg(repAll, { showQrCode: false });
+  assert.equal(longNoQr.svg.includes('aria-label="QR Code"'), false);
+  assert.equal(longNoQr.svg.includes('github.com/'), false);
+
+  let ipcReply = null;
+  await handleInsightsReadCommand(
+    'insights_poster_svg',
+    { kind: 'annual_summary', year: 'all_time', showQrCode: false, locale: 'zh-Hans' },
+    val => { ipcReply = val; },
+    {
+      usageManager: {
+        getAnnualReport: async () => repAll,
+      },
+    }
+  );
+  assert.equal(ipcReply?.ok, true);
+  assert.equal(String(ipcReply?.svg ?? '').includes('aria-label="QR Code"'), false);
+});
+
+test('T3-07: sanitizePosterPublicModelLabel 与 getCanonicalTrustedPublicDisplayValue 统一规范美化 slug 与大小写', () => {
+  assert.equal(sanitizePosterPublicModelLabel('gemini-4-argon-trial'), 'Gemini 4 Argon Trial');
+  assert.equal(sanitizePosterPublicModelLabel('gemini pro'), 'Gemini Pro');
+  assert.equal(getCanonicalTrustedPublicDisplayValue('Gemini 4 Argon Trial'), 'Gemini 4 Argon Trial');
+});
+
+test('T3-08: Orbit 引擎修复 NaN 缓存命中、0 节省、23:00–00:00、裸 @ 昵称与 Windows 字体回退', () => {
+  const annual = structuredClone(samples['rich-zh']);
+  annual.totals.overall_cache_hit_pct = Number.NaN;
+  annual.totals.total_cache_saved_usd = 0;
+  annual.totals.total_sessions = 1234;
+  const rhythmSlide = annual.slides.find((s) => s.id === 'rhythm_and_depth');
+  rhythmSlide.data.hourly_requests = Array.from({ length: 24 }, (_, h) => (h === 23 ? 500 : 1));
+  annual.night_moment = null;
+
+  const longSvg = renderAnnualLongPosterSvg(annual, { annualStyle: 'orbit', nickname: '@' }).svg;
+  assert.doesNotMatch(longSvg, /NaN%|节省 \$0\.00|saved \$0\.00|">@</);
+  assert.ok(longSvg.includes('1,234 场对话'), '长卷对话数应格式化千分位');
+  assert.ok(longSvg.includes('Segoe UI') && longSvg.includes('Microsoft YaHei'), '应包含 Windows 字体回退');
+
+  const rhythmSvg = renderAnnualSlidePosterSvg(annual, 'rhythm_and_depth', { annualStyle: 'orbit' }).svg;
+  assert.ok(rhythmSvg.includes('23:00–00:00'), 'peak=23 应显示 23:00–00:00');
+  assert.ok(!rhythmSvg.includes('23:00–24:00'));
+
+  const momentsSvg = renderAnnualSlidePosterSvg(annual, 'memorable_moments', { annualStyle: 'orbit' }).svg;
+  assert.ok(!momentsSvg.includes('letter-spacing="-8"'), 'night_moment 缺失回退日期不得套用 letter-spacing="-8"');
+});
+
+test('poster/annual-render: Orbit 单页 SVG 输出规范化 rgba() 属性，零残留 rgba(', () => {
+  const annual = samples['rich-zh'];
+  for (const slideId of ['cover', 'year_in_numbers', 'model_journey', 'rhythm_and_depth', 'memorable_moments', 'dev_profile']) {
+    const { svg } = renderAnnualSlidePosterSvg(annual, slideId, { annualStyle: 'orbit', theme: 'dark' });
+    assert.doesNotMatch(
+      svg,
+      /\b(?:fill|stroke|stop-color|color)="rgba\(/,
+      `Orbit slide ${slideId} 不得在 SVG 属性中残留未规范化的 rgba(...)`,
+    );
+  }
 });

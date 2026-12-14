@@ -1,10 +1,11 @@
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import ts from 'typescript';
@@ -30,7 +31,35 @@ import {
 } from '../dist/insights-poster.js';
 import { UsageLedger } from '../dist/usage-ledger.js';
 import { UsageStatsManager } from '../dist/usage.js';
+import { handleInsightsReadCommand } from '../dist/ipc/handlers/read-insights.js';
+import { encodeLengthDelimited, encodeVarintField } from './helpers/protobuf.mjs';
 
+const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
+
+async function importTranspiledTs(relPath) {
+  const source = await readFile(join(rootDir, relPath), 'utf8');
+  const transpiled = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ES2022,
+    },
+  }).outputText;
+  return import(`data:text/javascript;base64,${Buffer.from(transpiled, 'utf8').toString('base64')}`);
+}
+
+function makeGenBlob({ model = 'gemini-3.1-pro', inputTokens = 100000, outputTokens = 20000, ts: tsSec, executionId }) {
+  const usage = encodeLengthDelimited(
+    1,
+    Buffer.concat([
+      encodeLengthDelimited(19, Buffer.from(model)),
+      encodeLengthDelimited(4, Buffer.concat([encodeVarintField(2, inputTokens), encodeVarintField(3, outputTokens)])),
+      encodeLengthDelimited(9, encodeLengthDelimited(4, encodeVarintField(1, tsSec))),
+    ]),
+  );
+  return executionId ? Buffer.concat([usage, encodeLengthDelimited(4, Buffer.from(executionId))]) : usage;
+}
+
+describe('洞察与年度回顾回归 · 隐私过滤/时区/降级/海报口径', { concurrency: false }, () => {
 const execFileAsync = promisify(execFile);
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 
@@ -809,4 +838,249 @@ test('B04-09: Annual Report UI on macOS & Windows omits API-cost toggles and sha
     assert.ok(!src.includes('已计价部分（覆盖'));
     assert.ok(!src.includes('copy_share_caption'));
   }
+});
+});
+
+describe('洞察与年度回顾回归 · 降级缓存失效/快照强绑定与脱敏导出', { concurrency: false }, () => {
+test('A3-01: 扫描降级后立即失效洞察与年度报告成功缓存、阻止早发并发回填，且恢复后正常切回 complete', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-a3-cache-'));
+  const root = join(dir, 'gemini');
+  const conv = join(root, 'antigravity', 'conversations');
+  await mkdir(conv, { recursive: true });
+  const manager = new UsageStatsManager({ stateDir: join(dir, 'state'), geminiDir: root });
+  t.after(async () => {
+    await manager.shutdown(3000);
+  });
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+
+  const ts = Math.floor(Date.now() / 1000) - 100;
+  const goodDbPath = join(conv, 'good.db');
+  const db = new DatabaseSync(goodDbPath);
+  db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,metadata BLOB)');
+  db.prepare('INSERT INTO gen_metadata VALUES(0,?)').run(makeGenBlob({ ts, executionId: 'a3-exec-1' }));
+  db.close();
+
+  // 1) 成功预热
+  const ins1 = await manager.getInsightsSummary({ range: '30d', locale: 'en', force: false });
+  const ann1 = await manager.getAnnualReport({ year: 'all_time', locale: 'en', force: false });
+  assert.equal(ins1.data_availability, 'complete');
+  assert.equal(ann1.data_availability, 'complete');
+
+  // 2) 放入不可读数据库，强刷降级并清除缓存
+  const badDbPath = join(conv, 'unreadable.db');
+  await writeFile(badDbPath, Buffer.alloc(8192, 7));
+  const insDegForce = await manager.getInsightsSummary({ range: '30d', locale: 'en', force: true });
+  const annDegForce = await manager.getAnnualReport({ year: 'all_time', locale: 'en', force: true });
+  assert.equal(insDegForce.data_availability, 'historical_only');
+  assert.equal(annDegForce.data_availability, 'historical_only');
+
+  // 3) 紧接着普通查询仍必须保持 historical_only，不得回命中旧成功缓存
+  const insDegNormal = await manager.getInsightsSummary({ range: '30d', locale: 'en', force: false });
+  const annDegNormal = await manager.getAnnualReport({ year: 'all_time', locale: 'en', force: false });
+  assert.equal(insDegNormal.data_availability, 'historical_only');
+  assert.equal(annDegNormal.data_availability, 'historical_only');
+
+  // 4) 并发防回填：较早启动的成功查询尚未结束期间触发降级，其完成时不得回填旧成功缓存
+  await rm(badDbPath, { force: true });
+  await manager.getInsightsSummary({ range: '30d', locale: 'en', force: true });
+  manager.insightsReportCache.clear();
+  const origQueryInsights = manager.ledger.queryInsights.bind(manager.ledger);
+  let releaseEarlyQuery;
+  let earlyEnteredQuery;
+  const earlyInQueryPromise = new Promise((r) => { earlyEnteredQuery = r; });
+  let interceptFirst = true;
+  manager.ledger.queryInsights = async (...args) => {
+    if (interceptFirst) {
+      interceptFirst = false;
+      earlyEnteredQuery();
+      await new Promise((r) => { releaseEarlyQuery = r; });
+    }
+    return origQueryInsights(...args);
+  };
+  try {
+    const earlyPromise = manager.getInsightsSummary({ range: '30d', locale: 'en', force: false });
+    await earlyInQueryPromise;
+    await writeFile(badDbPath, Buffer.alloc(8192, 7));
+    const degradedDuringRace = await manager.getInsightsSummary({ range: '30d', locale: 'en', force: true });
+    assert.equal(degradedDuringRace.data_availability, 'historical_only');
+    releaseEarlyQuery();
+    await earlyPromise;
+    assert.equal(manager.insightsReportCache.size, 0, '较早并发成功请求不得在降级后回填 insightsReportCache');
+    const afterRaceNormal = await manager.getInsightsSummary({ range: '30d', locale: 'en', force: false });
+    assert.equal(afterRaceNormal.data_availability, 'historical_only');
+  } finally {
+    manager.ledger.queryInsights = origQueryInsights;
+  }
+
+  // 5) 移除损坏库后强刷恢复为 complete
+  await rm(badDbPath, { force: true });
+  const insRec = await manager.getInsightsSummary({ range: '30d', locale: 'en', force: true });
+  const annRec = await manager.getAnnualReport({ year: 'all_time', locale: 'en', force: true });
+  assert.equal(insRec.data_availability, 'complete');
+  assert.equal(annRec.data_availability, 'complete');
+
+  // 6) 仅含未定价模型（历史价格未匹配但全部库可读）仍保持 complete
+  const unpricedDbPath = join(conv, 'unpriced-model.db');
+  const udb = new DatabaseSync(unpricedDbPath);
+  udb.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,metadata BLOB)');
+  udb.prepare('INSERT INTO gen_metadata VALUES(0,?)').run(
+    makeGenBlob({ model: 'synthetic-unpriced-model-x', ts: ts + 10, executionId: 'a3-unpriced-1' }),
+  );
+  udb.close();
+  const insUnpriced = await manager.getInsightsSummary({ range: '30d', locale: 'en', force: true });
+  assert.equal(insUnpriced.data_availability, 'complete', '仅价格未匹配不得降级为 historical_only');
+});
+
+test('A4-01: 导出快照强绑定合约与双端客户端防无快照回退守卫', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'gb-a4-snap-'));
+  const root = join(dir, 'gemini');
+  const conv = join(root, 'antigravity', 'conversations');
+  await mkdir(conv, { recursive: true });
+  const manager = new UsageStatsManager({ stateDir: join(dir, 'state'), geminiDir: root });
+  t.after(async () => {
+    await manager.shutdown(3000);
+  });
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+
+  const ts = Math.floor(Date.now() / 1000) - 100;
+  const dbPath = join(conv, 'snap.db');
+  let db = new DatabaseSync(dbPath);
+  db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,metadata BLOB)');
+  db.prepare('INSERT INTO gen_metadata VALUES(0,?)').run(makeGenBlob({ ts, executionId: 'a4-exec-1' }));
+  db.close();
+
+  const report1 = await manager.getInsightsSummary({ range: '30d', locale: 'en', force: false });
+  assert.ok(report1.snapshot_id);
+
+  // 后台新入账
+  db = new DatabaseSync(dbPath);
+  db.prepare('INSERT INTO gen_metadata VALUES(1,?)').run(makeGenBlob({ ts: ts + 5, executionId: 'a4-exec-2' }));
+  db.close();
+  await manager.getInsightsSummary({ range: '30d', locale: 'en', force: true });
+
+  // 绑定旧 snapshotId 仍严格导出旧预览金额，过期/不存在的 snapshotId 必须返回 snapshot_expired
+  let pinnedReply;
+  await handleInsightsReadCommand(
+    'insights_poster_svg',
+    { range: '30d', locale: 'en', kind: 'card', cardId: 'compute_value', showQrCode: false, snapshotId: report1.snapshot_id },
+    (res) => { pinnedReply = res; },
+    { usageManager: manager },
+  );
+  assert.equal(pinnedReply.ok, true);
+  assert.match(pinnedReply.svg, /\$0\.44/);
+
+  let expiredReply;
+  await handleInsightsReadCommand(
+    'insights_poster_svg',
+    { range: '30d', locale: 'en', kind: 'card', cardId: 'compute_value', showQrCode: false, snapshotId: 'ins_expired_nonexistent' },
+    (res) => { expiredReply = res; },
+    { usageManager: manager },
+  );
+  assert.equal(expiredReply.ok, false);
+  assert.equal(expiredReply.errorCode, 'snapshot_expired');
+
+  // 源码守卫：macOS InsightDetailSheet、AnnualReportSheet 与 Windows AnnualReportModal 均强制带 snapshotId，绝不省略回退重查
+  const detailSwift = await readFile(join(rootDir, 'native/InsightDetailSheet.swift'), 'utf8');
+  assert.match(detailSwift, /guard let boundSnapshotId = snapshotId, !boundSnapshotId\.isEmpty else/);
+  assert.match(detailSwift, /"snapshotId": boundSnapshotId/);
+  assert.match(detailSwift, /func syncFromCommittedReport\(/);
+
+  const pageSwift = await readFile(join(rootDir, 'native/InsightsPage.swift'), 'utf8');
+  assert.match(pageSwift, /sheet\.syncFromCommittedReport\(/);
+  assert.match(pageSwift, /sheet\.notifySnapshotRefreshFailed\(/);
+
+  const annualSwift = await readFile(join(rootDir, 'native/AnnualReportSheet.swift'), 'utf8');
+  assert.match(annualSwift, /guard let activeSnapId = reportSnapshotId, !activeSnapId\.isEmpty else/);
+
+  const annualTsx = await readFile(join(rootDir, 'windows/app/src/sheets/AnnualReportModal.tsx'), 'utf8');
+  assert.match(annualTsx, /if \(!committedSnapshotId\)/);
+});
+
+test('B07-02: 未登记离线无点 user@host SSH 历史明细在遮挡 JSON/CSV 最终字节中彻底消失，计数保持精确', async () => {
+  const csvMod = await importTranspiledTs('windows/app/src/lib/csv.ts');
+  const {
+    createUsageExportMask,
+    createUsageExportRedactionState,
+    redactUsageExport,
+    buildUsageEventsCsv,
+  } = csvMod;
+
+  // 注册列表中刻意不包含历史离线 SSH 身份和无点主机名
+  const maskText = createUsageExportMask(
+    [{ id: 'acc-known', email: 'known-active@example.invalid', name: 'KnownActive' }],
+    'all',
+  );
+
+  const syntheticUnregisteredRow = {
+    id: 'evt-unreg-ssh-1',
+    timestamp: '2026-11-28T08:15:00Z',
+    environment_id: 'ssh:offline999999',
+    environment_kind: 'ssh',
+    environment_label: 'sshdeploy@gpuhost',
+    hostLabel: 'sshdeploy@gpuhost',
+    account_id: 'acc-offline-9',
+    account_email: 'hidden-remote@example.invalid',
+    account_confidence: 'observed',
+    model: 'claude-sonnet-4-6',
+    displayName: 'Claude Sonnet 4.6',
+    input_tokens: 1000,
+    cached_tokens: 400,
+    cache_write_tokens: 100,
+    output_tokens: 250,
+    total_tokens: 1750,
+    estimated_usd: 0.0125,
+    priced: true,
+    trajectory_id: 'traj-secret-sshdeploy@gpuhost',
+  };
+
+  const state = createUsageExportRedactionState();
+  const redactedMeta = redactUsageExport(
+    {
+      period: '30d',
+      environmentId: 'ssh:offline999999',
+      accountId: 'acc-offline-9',
+      scope: 'sshdeploy@gpuhost · 近期请求明细',
+      scanScopeDescription: 'SSH host sshdeploy@gpuhost (/home/demo/work)',
+      total: 1,
+    },
+    maskText,
+    state,
+  );
+  const redactedRow = redactUsageExport(syntheticUnregisteredRow, maskText, state);
+  const jsonBytes = JSON.stringify({ ...redactedMeta, rows: [redactedRow] });
+  const parsedJson = JSON.parse(jsonBytes);
+
+  for (const forbidden of ['sshdeploy', 'gpuhost', 'hidden-remote@example.invalid', 'offline999999', 'acc-offline-9']) {
+    assert.ok(!jsonBytes.includes(forbidden), `JSON 导出字节泄露敏感标识 ${forbidden}: ${jsonBytes}`);
+  }
+  assert.equal(parsedJson.total, 1);
+  assert.equal(parsedJson.rows.length, 1);
+  assert.equal(parsedJson.rows[0].total_tokens, 1750);
+
+  const csvBytes = buildUsageEventsCsv({
+    rows: [syntheticUnregisteredRow],
+    period: '30d',
+    environmentId: 'ssh:offline999999',
+    accountId: 'acc-offline-9',
+    maskAccountText: maskText,
+  });
+  for (const forbidden of ['sshdeploy', 'gpuhost', 'hidden-remote@example.invalid', 'offline999999', 'acc-offline-9']) {
+    assert.ok(!csvBytes.includes(forbidden), `CSV 导出字节泄露敏感标识 ${forbidden}: ${csvBytes}`);
+  }
+  const csvLines = csvBytes.replace(/^\uFEFF/, '').trim().split(/\r?\n/);
+  assert.equal(csvLines.length, 2, 'CSV 必须包含表头与 1 条数据行');
+  assert.ok(csvLines[1].includes(',1000,400,100,250,1750,'), `CSV Token 计数应保持精确: ${csvLines[1]}`);
+
+  const swiftUsageLogSrc = await readFile(join(rootDir, 'native/UsageLog.swift'), 'utf8');
+  assert.match(swiftUsageLogSrc, /@\[A-Za-z0-9\]\[A-Za-z0-9\._-\]\*/, 'macOS UsageLog.swift 自由文本正则须同步覆盖无点 user@host');
+});
+
+test('R-03: sanitizePublicModelDisplayName 美化目录小写 slug 与大小写不规范公开展示名', async () => {
+  const { sanitizePublicModelDisplayName } = await import('../dist/usage-insights.js');
+  assert.equal(sanitizePublicModelDisplayName('gemini-4-argon-trial'), 'Gemini 4 Argon Trial');
+  assert.equal(sanitizePublicModelDisplayName('gemini-3.8-flash-n'), 'Gemini 3.8 Flash N');
+  assert.equal(sanitizePublicModelDisplayName('gemini-4-carbon-trial'), 'Gemini 4 Carbon Trial');
+  assert.equal(sanitizePublicModelDisplayName('gemini pro'), 'Gemini Pro');
+  assert.equal(sanitizePublicModelDisplayName('private-secret-codename-xyz'), 'Custom Model');
+});
 });

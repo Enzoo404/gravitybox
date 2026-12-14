@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import { readdir, readFile, mkdtemp, mkdir, copyFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { buildSanitizedTestEnv, selectTestFiles } from '../tools/run-tests.mjs';
+import { buildSanitizedTestEnv, parseRunTestArgs, selectTestFiles } from '../tools/run-tests.mjs';
+import { findChromeBinary, resolveChromeBinaryOrThrow } from '../tools/lib/chrome.mjs';
+import { isDirectEntry, SHA256_HEX_RE } from '../tools/lib/common.mjs';
 
 const run = promisify(execFile);
 
@@ -89,4 +92,40 @@ test('测试执行器与 pre-push 钩子隔离仓库级 Git 环境变量，防�
   delete env.NODE_TEST_CONTEXT;
   const res = await run(process.execPath, [runner], { env });
   assert.match(res.stdout, /no leaked GIT_DIR/);
+});
+
+test('tools/lib 与 run-tests: 共享 Chrome 探测、SHA256 正则、isDirectEntry 与单文件参数解析', () => {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  assert.equal(SHA256_HEX_RE.test('a'.repeat(64)), true);
+  assert.equal(SHA256_HEX_RE.test('A'.repeat(64)), false);
+  assert.equal(SHA256_HEX_RE.test('a'.repeat(63)), false);
+
+  const selfFilePath = fileURLToPath(import.meta.url);
+  const selfFileUrl = pathToFileURL(selfFilePath).href;
+  const otherFilePath = join(repoRoot, 'tools', 'run-tests.mjs');
+  assert.equal(isDirectEntry(selfFileUrl, selfFilePath), true);
+  assert.equal(isDirectEntry(selfFileUrl, otherFilePath), false);
+  assert.equal(isDirectEntry(selfFileUrl, ''), false);
+
+  const picked = findChromeBinary({
+    env: { CHROME_BIN: '/fake/chrome-bin' },
+    existsFn: (p) => p === '/fake/chrome-bin',
+    includeTestBrowser: false,
+  });
+  assert.equal(picked, '/fake/chrome-bin');
+  assert.throws(
+    () => resolveChromeBinaryOrThrow({ env: {}, existsFn: () => false, includeTestBrowser: false }),
+    /未找到可用的 Chrome/,
+  );
+
+  assert.deepEqual(parseRunTestArgs([]), { mode: 'all', files: [] });
+  assert.deepEqual(parseRunTestArgs(['--fast']), { mode: 'fast', files: [] });
+  assert.deepEqual(parseRunTestArgs(['--native']), { mode: 'native', files: [] });
+  assert.deepEqual(parseRunTestArgs(['test/a.test.mjs', 'test/b.test.mjs']), {
+    mode: 'explicit',
+    files: ['test/a.test.mjs', 'test/b.test.mjs'],
+  });
+  assert.throws(() => parseRunTestArgs(['--typo']), /用法/);
+  assert.throws(() => parseRunTestArgs(['--fast', '--native']), /用法/);
+  assert.throws(() => parseRunTestArgs(['--fast', 'test/a.test.mjs']), /用法/);
 });

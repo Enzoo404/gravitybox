@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import {
   assertPeX64,
+  fileSha256,
   PE_MACHINE_AMD64,
   PE_MACHINE_ARM64,
   PE_MACHINE_I386,
@@ -34,15 +34,16 @@ import {
   verifyAcceptedFiles,
   verifyDualPlatformCiSuccess,
 } from '../tools/release-control.mjs';
+import { updateHomebrewCask } from '../tools/update-homebrew-cask.mjs';
+import { updateScoopManifest } from '../tools/update-scoop-manifest.mjs';
 import { generateWindowsReleaseManifest } from '../windows/tools/release-manifest.mjs';
 import { nativeBuildArgs } from '../tools/native-build.mjs';
 import { NATIVE_TEST_TIMEOUT_MS, nativeTargetTriple } from '../tools/native-target.mjs';
-import {
-  buildWindowsInstallerAssetNames,
-} from '../dist/release-update-checker.js';
-import {
-  ReleaseUpdateDownloader,
-} from '../dist/release-update-downloader.js';
+import { checkLatestGitHubRelease } from '../dist/main.js';
+import { buildWindowsInstallerAssetNames } from '../dist/release-update-checker.js';
+import { ReleaseUpdateDownloader } from '../dist/release-update-downloader.js';
+import { loadProxyConfigFromStateDir } from '../dist/proxy.js';
+import { createSandbox } from './helpers/sandbox.mjs';
 
 const execFileAsync = promisify(execFile);
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -64,6 +65,263 @@ function buildSyntheticPe(machine, size = 1024) {
 function sha256Hex(buf) {
   return createHash('sha256').update(buf).digest('hex');
 }
+
+test('9-04: checkLatestGitHubRelease 区分仅含 macOS 资产与含完整 Windows x64 资产的 Release', async () => {
+  const macOnlyFetch = async () =>
+    new Response(
+      JSON.stringify({
+        tag_name: 'v9.9.9',
+        html_url: 'https://github.com/Enzoo404/gravitybox/releases/tag/v9.9.9',
+        published_at: '2026-12-01T00:00:00Z',
+        draft: false,
+        prerelease: false,
+        assets: [
+          { name: 'GravityBox-9.9.9-arm64.dmg' },
+          { name: 'GravityBox-9.9.9-arm64.dmg.sha256' },
+          { name: 'release-manifest.json' },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+
+  const macOnlyRes = await checkLatestGitHubRelease({ fetchImpl: macOnlyFetch, currentVersion: '1.3.1', webProbe: false });
+  assert.equal(macOnlyRes.ok, true);
+  assert.equal(macOnlyRes.hasUpdate, true);
+  assert.equal(macOnlyRes.windowsAssetAvailable, false, '仅有 macOS 资产时必须标记 windowsAssetAvailable=false');
+
+  const dualPlatformFetch = async () =>
+    new Response(
+      JSON.stringify({
+        tag_name: 'v9.9.9',
+        html_url: 'https://github.com/Enzoo404/gravitybox/releases/tag/v9.9.9',
+        published_at: '2026-12-01T00:00:00Z',
+        draft: false,
+        prerelease: false,
+        assets: [
+          { name: 'GravityBox-9.9.9-arm64.dmg' },
+          { name: 'GravityBox-9.9.9-arm64.dmg.sha256' },
+          { name: 'GravityBox-9.9.9-win-x64.zip' },
+          { name: 'GravityBox-9.9.9-win-x64.zip.sha256' },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+
+  const dualRes = await checkLatestGitHubRelease({ fetchImpl: dualPlatformFetch, currentVersion: '1.3.1', webProbe: false });
+  assert.equal(dualRes.ok, true);
+  assert.equal(dualRes.windowsAssetAvailable, true, '含配对 Windows ZIP 与 .sha256 时必须标记 windowsAssetAvailable=true');
+});
+
+test('9-03: NSIS 安装脚本先展开到同卷暂存目录并验哨兵再原子切换，绝不先删旧 resources', async () => {
+  const nsi = await readFile(new URL('../tools/gravitybox-win.nsi', import.meta.url), 'utf8');
+  const stageIdx = nsi.indexOf('CreateDirectory "$GB_STAGE_DIR"');
+  const backupIdx = nsi.indexOf('Rename "$INSTDIR\\resources" "$INSTDIR\\.gb-upgrade-backup\\resources"');
+  const promoteIdx = nsi.indexOf('Rename "$GB_STAGE_DIR\\resources" "$INSTDIR\\resources"');
+  assert.ok(stageIdx > 0, '必须先创建同卷暂存目录');
+  assert.ok(backupIdx > stageIdx, '必须先完成暂存展开与校验，再备份旧 resources');
+  assert.ok(promoteIdx > backupIdx, '必须在备份旧 resources 后再迁入新 resources');
+  assert.equal(nsi.includes('RMDir /r "$INSTDIR\\resources"\n  ${EndIf}\n\n  SetOutPath "$INSTDIR"'), false);
+});
+
+test('9-05: Windows starPrompt 在 localStorage 不可用时隐藏更新弹窗 Star 提示', async () => {
+  const src = await readFile(new URL('../windows/app/src/lib/starPrompt.ts', import.meta.url), 'utf8');
+  assert.ok(src.includes('isStarPromptStorageAvailable'));
+  assert.ok(src.includes('if (dismissed || !isStarPromptStorageAvailable()) return false;'));
+});
+
+test('11-01 & 11-02: 公开门禁强校验双端 CI 绿灯、Windows 冒烟通过标记与双端源码摘要一致', async (t) => {
+  const { dir } = await createSandbox(t, 'gb-1101-');
+  const version = '1.3.1';
+  const tag = `v${version}`;
+  const commit = 'a'.repeat(40);
+  const macDigest = 'b'.repeat(64);
+  const winDigest = 'c'.repeat(64);
+  const [dmg, dmgSha, macManifest] = releaseAssetNames(version);
+  const [zip, zipSha, installer, installerSha, winManifest] = optionalReleaseAssetNames(version);
+
+  await writeFile(join(dir, dmg), 'synthetic dmg');
+  const dmgHash = (await writeSha256Sidecar(join(dir, dmg))).hash;
+  await writeFile(join(dir, macManifest), JSON.stringify({
+    schema: 1, tag, version, commit, sourceDigest: macDigest,
+    dmg: { name: dmg, sha256: dmgHash },
+  }));
+
+  await writeFile(join(dir, zip), 'synthetic zip');
+  const zipHash = (await writeSha256Sidecar(join(dir, zip))).hash;
+  await writeFile(join(dir, installer), 'synthetic setup');
+  const installerHash = (await writeSha256Sidecar(join(dir, installer))).hash;
+  await writeFile(join(dir, winManifest), JSON.stringify({
+    schema: 1, version, commit, sourceDigest: macDigest, windowsDigest: winDigest, arch: 'x64',
+    smokeTest: { executed: false, installerSmokePassed: false },
+    assets: {
+      zip: { name: zip, sha256: zipHash },
+      installer: { name: installer, sha256: installerHash },
+    },
+  }));
+
+  const context = { tag, version, commit };
+
+  // 11-02: 源码摘要不匹配必须拒绝
+  await assert.rejects(
+    () => verifyAcceptedFiles(dir, context, dmgHash, {
+      expectedSourceDigests: { sourceDigest: '0'.repeat(64), windowsDigest: winDigest },
+    }),
+    /sourceDigest/,
+  );
+  await assert.rejects(
+    () => verifyAcceptedFiles(dir, context, dmgHash, {
+      expectedSourceDigests: { sourceDigest: macDigest, windowsDigest: '0'.repeat(64) },
+    }),
+    /windowsDigest/,
+  );
+
+  // 11-01: 未记录 Windows 安装器冒烟通过必须拒绝
+  await assert.rejects(
+    () => verifyAcceptedFiles(dir, context, dmgHash, {
+      expectedSourceDigests: { sourceDigest: macDigest, windowsDigest: winDigest },
+      requireWindowsSmoke: true,
+    }),
+    /installerSmokePassed/,
+  );
+
+  // 11-01: 双端 CI 缺任一工作流绿灯必须拒绝
+  await assert.rejects(
+    () => verifyDualPlatformCiSuccess(async path => {
+      if (path.startsWith('actions/runs/101/attempts/1/jobs')) {
+        return {
+          jobs: REQUIRED_RELEASE_CI_JOBS['.github/workflows/ci.yml'].map(name => ({
+            name,
+            status: 'completed',
+            conclusion: 'success',
+          })),
+        };
+      }
+      return {
+        workflow_runs: [
+          { id: 101, run_attempt: 1, head_sha: commit, path: '.github/workflows/ci.yml', conclusion: 'success' },
+        ],
+      };
+    }, commit),
+    /ci-windows\.yml/,
+  );
+
+  // 补全 installerSmokePassed=true 与双端 CI 绿灯后可通过公开
+  await writeFile(join(dir, winManifest), JSON.stringify({
+    schema: 1, version, commit, sourceDigest: macDigest, windowsDigest: winDigest, arch: 'x64',
+    smokeTest: {
+      executed: true,
+      zipSmokePassed: true,
+      installerSmokePassed: true,
+      peArchVerified: true,
+      zipSha256: zipHash,
+      installerSha256: installerHash,
+    },
+    assets: {
+      zip: { name: zip, sha256: zipHash },
+      installer: { name: installer, sha256: installerHash },
+    },
+  }));
+
+  const allNames = [dmg, dmgSha, macManifest, zip, zipSha, installer, installerSha, winManifest];
+  const assets = await Promise.all(allNames.map(async (name, idx) => ({
+    id: 100 + idx,
+    name,
+    state: 'uploaded',
+    size: (await readFile(join(dir, name))).length,
+    digest: `sha256:${await fileSha256(join(dir, name))}`,
+  })));
+  const draft = { id: 99, tag_name: tag, draft: true, prerelease: false, assets };
+  const api = async (path, opts) => {
+    if (path.startsWith('actions/runs?')) {
+      return {
+        workflow_runs: [
+          { id: 201, run_attempt: 1, head_sha: commit, path: '.github/workflows/ci.yml', conclusion: 'success' },
+          { id: 202, run_attempt: 1, head_sha: commit, path: '.github/workflows/ci-windows.yml', conclusion: 'success' },
+        ],
+      };
+    }
+    if (path.startsWith('actions/runs/201/attempts/1/jobs')) {
+      return {
+        jobs: REQUIRED_RELEASE_CI_JOBS['.github/workflows/ci.yml'].map(name => ({
+          name,
+          status: 'completed',
+          conclusion: 'success',
+        })),
+      };
+    }
+    if (path.startsWith('actions/runs/202/attempts/1/jobs')) {
+      return {
+        jobs: REQUIRED_RELEASE_CI_JOBS['.github/workflows/ci-windows.yml'].map(name => ({
+          name,
+          status: 'completed',
+          conclusion: 'success',
+        })),
+      };
+    }
+    if (path.startsWith('commits/')) return { sha: commit };
+    if (path.startsWith('releases?')) return [draft];
+    if (opts?.method === 'PATCH') return { ...draft, draft: false, html_url: 'https://github.com/Enzoo404/gravitybox/releases/tag/v1.3.1' };
+    return draft;
+  };
+
+  const published = await publishAcceptedDraft({
+    api,
+    directory: dir,
+    context,
+    expectedHash: dmgHash,
+    expectedSourceDigests: { sourceDigest: macDigest, windowsDigest: winDigest },
+    requireCiChecks: true,
+    requireWindowsSmoke: true,
+    expectedWinInstallerHash: installerHash,
+  });
+  assert.equal(published.sha256, dmgHash);
+});
+
+test('11-03 & 11-04: Homebrew Cask 与 Scoop manifest 拒绝版本降级，且工作流共享单并发组并校验缺失摘要', async (t) => {
+  const { dir } = await createSandbox(t, 'gb-1103-');
+  const caskOut = join(dir, 'gravitybox.rb');
+  await updateHomebrewCask({
+    version: '1.3.2',
+    sha256: 'a'.repeat(64),
+    outPath: caskOut,
+    allowVersionMismatch: true,
+  });
+  await assert.rejects(
+    () => updateHomebrewCask({
+      version: '1.3.1',
+      sha256: 'b'.repeat(64),
+      outPath: caskOut,
+      allowVersionMismatch: true,
+    }),
+    /降级/,
+    'Homebrew Cask 必须拒绝从 1.3.2 降级回 1.3.1',
+  );
+
+  const scoopOut = join(dir, 'gravitybox.json');
+  await updateScoopManifest({
+    version: '1.3.2',
+    sha256: 'a'.repeat(64),
+    outPath: scoopOut,
+    allowVersionMismatch: true,
+  });
+  await assert.rejects(
+    () => updateScoopManifest({
+      version: '1.3.1',
+      sha256: 'b'.repeat(64),
+      outPath: scoopOut,
+      allowVersionMismatch: true,
+    }),
+    /降级/,
+    'Scoop manifest 必须拒绝从 1.3.2 降级回 1.3.1',
+  );
+
+  const tapYml = await readFile(new URL('../.github/workflows/sync-homebrew-tap.yml', import.meta.url), 'utf8');
+  const scoopYml = await readFile(new URL('../.github/workflows/sync-scoop-bucket.yml', import.meta.url), 'utf8');
+  assert.match(tapYml, /group:\s*sync-homebrew-tap\s*\n/);
+  assert.match(scoopYml, /group:\s*sync-scoop-bucket\s*\n/);
+  assert.ok(tapYml.includes('actualHash !== sidecar'), 'Tap 同步缺失摘要时必须下载复算');
+  assert.ok(scoopYml.includes('actualHash !== sidecar'), 'Scoop 同步缺失摘要时必须下载复算');
+});
 
 test('B05-01 / B05-05 / B05-06 / B05-10 / B05-12: NSIS 安装与卸载安全门禁契约完整且顺序正确', async () => {
   const nsi = await readFile(join(repoRoot, 'tools/gravitybox-win.nsi'), 'utf8');
@@ -114,10 +372,7 @@ test('B05-01 / B05-05 / B05-06 / B05-10 / B05-12: NSIS 安装与卸载安全门�
 });
 
 test('B05-02 & B05-06: ReleaseUpdateDownloader 在 ready 时暴露权威 expectedSha256，并在取消/失败时清空', async t => {
-  const cacheDir = await mkdtemp(join(tmpdir(), 'gb-b0502-dl-'));
-  t.after(async () => {
-    await rm(cacheDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-  });
+  const { dir: cacheDir } = await createSandbox(t, 'gb-b0502-dl-');
 
   const version = '1.5.0';
   const { setup } = buildWindowsInstallerAssetNames(version);
@@ -166,7 +421,7 @@ test('B05-02 & B05-06: ReleaseUpdateDownloader 在 ready 时暴露权威 expecte
   assert.match(libRs, /mark_post_update_backend_failed/);
 });
 
-test('B05-03: macOS AppUpdateManager.stageAndVerifyDMGForMount 将 DMG 复制到 0700 私有目录并用已确认摘要验证同一副本', async () => {
+test('B05-03: macOS AppUpdateManager.stageAndVerifyDMGForMount 将 DMG 复制到 0700 私有目录并用已确认摘要验证同一副本', async (t) => {
   const hasMainGuard = (await readFile(join(repoRoot, 'native/Assistant.swift'), 'utf8')).includes('#if !NATIVE_UI_TEST');
   assert.equal(hasMainGuard, true, 'native/Assistant.swift 需要保留 #if !NATIVE_UI_TEST');
 
@@ -257,24 +512,20 @@ struct Batch5UpdateRunner {
 `;
 
   if (process.platform === 'darwin') {
-    const dir = await mkdtemp(join(tmpdir(), 'gb-b0503-swift-'));
-    try {
-      const runnerFile = join(dir, 'Batch5UpdateRunner.swift');
-      const outBin = join(dir, 'b0503-runner');
-      await writeFile(runnerFile, swiftSrc, 'utf8');
-      const baseArgs = await nativeBuildArgs(repoRoot, outBin, { optimize: false });
-      assert.ok(baseArgs.includes(nativeTargetTriple()));
-      const filtered = baseArgs.filter(a => a !== '-O' && a !== '-whole-module-optimization' && a !== '-DNATIVE_UI_TEST');
-      await execFileAsync('/usr/bin/swiftc', ['-DNATIVE_UI_TEST', ...filtered, runnerFile], {
-        cwd: repoRoot,
-        timeout: NATIVE_TEST_TIMEOUT_MS,
-        maxBuffer: 4e6,
-      });
-      const { stdout } = await execFileAsync(outBin, [dir], { timeout: 10000, maxBuffer: 2e6 });
-      assert.match(stdout, /OK_B05_03_SWIFT/);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+    const { dir } = await createSandbox(t, 'gb-b0503-swift-');
+    const runnerFile = join(dir, 'Batch5UpdateRunner.swift');
+    const outBin = join(dir, 'b0503-runner');
+    await writeFile(runnerFile, swiftSrc, 'utf8');
+    const baseArgs = await nativeBuildArgs(repoRoot, outBin, { optimize: false });
+    assert.ok(baseArgs.includes(nativeTargetTriple()));
+    const filtered = baseArgs.filter(a => a !== '-O' && a !== '-whole-module-optimization' && a !== '-DNATIVE_UI_TEST');
+    await execFileAsync('/usr/bin/swiftc', ['-DNATIVE_UI_TEST', ...filtered, runnerFile], {
+      cwd: repoRoot,
+      timeout: NATIVE_TEST_TIMEOUT_MS,
+      maxBuffer: 4e6,
+    });
+    const { stdout } = await execFileAsync(outBin, [dir], { timeout: 10000, maxBuffer: 2e6 });
+    assert.match(stdout, /OK_B05_03_SWIFT/);
   }
 
   const mgrSrc = await readFile(join(repoRoot, 'native/AppUpdateManager.swift'), 'utf8');
@@ -283,10 +534,7 @@ struct Batch5UpdateRunner {
 });
 
 test('B05-04: PE 架构校验精确识别 x64 并拒绝 arm64 / x86，构建脚本与工作流锁定 x86_64-pc-windows-msvc', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'gb-b0504-pe-'));
-  t.after(async () => {
-    await rm(dir, { recursive: true, force: true });
-  });
+  const { dir } = await createSandbox(t, 'gb-b0504-pe-');
 
   const x64Exe = join(dir, 'x64.exe');
   const arm64Exe = join(dir, 'arm64.exe');
@@ -407,12 +655,8 @@ test('B05-08 & B05-09: 强制绑定人工验收 Windows 安装器哈希与冒烟
   assert.match(publishYml, /EXPECTED_WIN_INSTALLER_SHA256/);
 
   // 临时 Git 工作区测试 generateWindowsReleaseManifest 与 verifyAcceptedFiles 全链绑定
-  const repo = await mkdtemp(join(tmpdir(), 'gb-b0509-manifest-'));
-  const distDir = await mkdtemp(join(tmpdir(), 'gb-b0509-dist-'));
-  t.after(async () => {
-    await rm(repo, { recursive: true, force: true });
-    await rm(distDir, { recursive: true, force: true });
-  });
+  const { dir: repo } = await createSandbox(t, 'gb-b0509-manifest-');
+  const { dir: distDir } = await createSandbox(t, 'gb-b0509-dist-');
 
   const version = '1.4.0';
   for (const dirName of ['src', 'runtime', 'native', 'tools', 'test', 'dict', 'ui-strings', 'assets', 'licenses', 'windows/app/src']) {
@@ -520,7 +764,7 @@ test('B05-08 & B05-09: 强制绑定人工验收 Windows 安装器哈希与冒烟
       name,
       state: 'uploaded',
       size: (await readFile(join(distDir, name))).length,
-      digest: `sha256:${await (await import('../tools/release-integrity.mjs')).fileSha256(join(distDir, name))}`,
+      digest: `sha256:${await fileSha256(join(distDir, name))}`,
     })),
   );
   const mockDraft = { id: 88, tag_name: tag, draft: true, prerelease: false, assets: draftAssets };
@@ -577,4 +821,40 @@ test('B05-11: verify.mjs 先完成 strict 发布一致性检查，失败时不�
   assert.ok(writeTmpIdx > strictThrowIdx, '必须在 strict 告警抛错之后再写出 verified-release 临时文件');
   assert.ok(renameIdx > writeTmpIdx, '必须在校验全数通过后再原子替换 .cache/verified-release.json');
   assert.equal(existsSync(join(repoRoot, 'tools/verify.mjs')), true);
+});
+
+test('01/08/09 contracts: Node proxy Keychain authRef loader, NSIS post-lock re-verify, and strict backendRequest ok===true', async (t) => {
+  const { dir } = await createSandbox(t, 'gb-01-proxy-');
+
+  // 01: Node startup loader assembles manualUrl from clean endpoint + Keychain ref without writing secrets to config.json.
+  const cfgPath = join(dir, 'config.json');
+  await writeFile(
+    cfgPath,
+    JSON.stringify({
+      antigravityProxyMode: 'manual',
+      antigravityProxyManualUrl: 'http://127.0.0.1:7890',
+      antigravityProxyAuthRef: 'manual-proxy-test-ref',
+    }),
+    'utf8',
+  );
+  const loaded = loadProxyConfigFromStateDir(dir, {
+    readKeychainAuth: (ref) => (ref === 'manual-proxy-test-ref' ? 'proxyuser:proxypass' : null),
+  });
+  assert.equal(loaded.mode, 'manual');
+  assert.equal(loaded.manualUrl, 'http://proxyuser:proxypass@127.0.0.1:7890');
+  const diskCfg = await readFile(cfgPath, 'utf8');
+  assert.equal(diskCfg.includes('proxypass'), false);
+
+  // 08: NSIS Uninstall section re-verifies target ownership AFTER acquiring install dir lock.
+  const nsi = await readFile(join(repoRoot, 'tools', 'gravitybox-win.nsi'), 'utf8');
+  const uninstallSection = nsi.slice(nsi.indexOf('Section "Uninstall"'));
+  const lockIdx = uninstallSection.indexOf('Call un.AcquireInstallDirLock');
+  const postLockVerifyIdx = uninstallSection.indexOf('Call un.VerifyUninstallTarget', lockIdx);
+  const firstDeleteIdx = uninstallSection.indexOf('RMDir /r "$INSTDIR\\resources"');
+  assert.ok(lockIdx > 0 && postLockVerifyIdx > lockIdx && postLockVerifyIdx < firstDeleteIdx, 'NSIS must re-verify target after lock and before deletion');
+
+  // 09: Windows backendRequest strictly requires ok === true (rejects malformed/missing ok).
+  const tauriTs = await readFile(join(repoRoot, 'windows', 'app', 'src', 'lib', 'tauri.ts'), 'utf8');
+  assert.match(tauriTs, /if \(!res \|\| typeof res !== 'object' \|\| Array\.isArray\(res\)\)/);
+  assert.match(tauriTs, /if \(rec\.ok !== true\)/);
 });

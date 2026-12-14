@@ -21,11 +21,12 @@ import { IdempotencyStore } from '../dist/ipc-idempotency.js';
 import { UsageStatsManager } from '../dist/usage.js';
 import { handleUsageWriteCommand } from '../dist/ipc/handlers/write-usage.js';
 import { parseCustomTimeRange } from '../dist/usage-speed.js';
+import { rmRetry } from './helpers/sandbox.mjs';
 
 const createdTempDirs = [];
-after(() => {
+after(async () => {
   for (const dir of createdTempDirs) {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    await rmRetry(dir, { maxRetries: 10, retryDelay: 50 }).catch(() => {});
   }
 });
 

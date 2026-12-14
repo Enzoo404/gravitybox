@@ -1,5 +1,6 @@
-import test from 'node:test';import assert from 'node:assert/strict';import{mkdtemp,writeFile,readFile,rm}from'node:fs/promises';import{tmpdir}from'node:os';import{join}from'node:path';import{execFile}from'node:child_process';import{promisify}from'node:util';
+import test from 'node:test';import assert from 'node:assert/strict';import{mkdir,mkdtemp,writeFile,readFile,rm}from'node:fs/promises';import{tmpdir}from'node:os';import{join}from'node:path';import{execFile}from'node:child_process';import{promisify}from'node:util';
 import{readMaintenanceManifest,reconcileMoves,executeMoves}from'../dist/maintenance-journal.js';import{atomicJson}from'../dist/files.js';
+import { createSandbox } from './helpers/sandbox.mjs';
 const run=promisify(execFile);
 test('F04: every clear/restore crash boundary retains an executable reverse plan, including the final commit write',async t=>{
  for(const purpose of ['clear','restore'])for(let crash=1;crash<=5;crash++){
@@ -117,4 +118,59 @@ test('H-04/H-16: 恢复事务在首次位移前中断时，同内容文件与超
   assert.equal(parsedB.transaction.phase, 'rolled-back');
   assert.equal((await readFile(join(origDir, 'big.bin')))[0], 1);
   assert.equal((await readFile(join(snapDir, 'big.bin')))[0], 2);
+});
+
+test('7-02: 跨盘移动复制成功但源目录部分删除失败时，维护日志必须保持 recovery-required 不得误标 rolled-back', async (t) => {
+  const { dir } = await createSandbox(t, 'gb-702-');
+  const srcDir = join(dir, 'src-cache');
+  const destDir = join(dir, 'vault', 'Cache');
+  const manifestPath = join(dir, 'vault', '恢复清单.json');
+  await mkdir(srcDir, { recursive: true });
+  await mkdir(join(dir, 'vault'), { recursive: true });
+  await writeFile(join(srcDir, 'a.bin'), 'file-a-content');
+  await writeFile(join(srcDir, 'b.bin'), 'file-b-content');
+
+  const manifest = { version: 1, items: ['Cache'] };
+  const moves = [{ from: srcDir, to: destDir }];
+
+  const partialCrossDeviceMove = async (from, to) => {
+    await mkdir(to, { recursive: true });
+    await writeFile(join(to, 'a.bin'), 'file-a-content');
+    await writeFile(join(to, 'b.bin'), 'file-b-content');
+    await rm(join(from, 'a.bin'));
+    const err = new Error('simulated EIO during source cleanup');
+    err.code = 'EIO';
+    throw err;
+  };
+
+  await assert.rejects(
+    () => executeMoves(manifestPath, manifest, moves, async () => {}, {}, undefined, partialCrossDeviceMove),
+    /恢复|recovery|incomplete/i,
+  );
+
+  const saved = JSON.parse(await readFile(manifestPath, 'utf8'));
+  assert.equal(saved.transaction?.phase, 'recovery-required', '源目录已残缺且目的副本存在时不得误标 rolled-back');
+  assert.equal(await readFile(join(destDir, 'a.bin'), 'utf8'), 'file-a-content', '目的完整副本必须保留');
+});
+
+test('P0-07: maintenance recovery rejects 6MiB substitute file altered outside 64KiB sample windows', async (t) => {
+  const { dir } = await createSandbox(t, 'gb-p007-');
+  const srcFile = join(dir, 'big.bin');
+  const dstFile = join(dir, 'backup.bin');
+  const manifestPath = join(dir, 'manifest.json');
+  const buf = Buffer.alloc(6 * 1024 * 1024, 0x33);
+  await writeFile(srcFile, buf);
+
+  const manifest = {};
+  await executeMoves(manifestPath, manifest, [{ from: srcFile, to: dstFile }], async () => {});
+
+  const altered = Buffer.from(buf);
+  altered[1_000_000] = 0x99;
+  await rm(dstFile, { force: true });
+  await writeFile(dstFile, altered);
+  manifest.transaction.phase = 'prepared';
+  delete manifest.transaction.moves[0].destIdentity;
+
+  await assert.rejects(() => reconcileMoves(manifestPath, manifest, async () => {}));
+  assert.equal(manifest.transaction.phase, 'recovery-required');
 });

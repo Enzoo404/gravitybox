@@ -1,14 +1,23 @@
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createConnection, createServer } from 'node:net';
-import { mkdtemp, mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { access, mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveClientIpcTarget } from '../dist/platform/index.js';
 import { sanitizeErrorMessage } from '../dist/ipc/utils.js';
-import { stopBackendChild } from './test-ipc.mjs';
+import { IdempotencyStore } from '../dist/ipc-idempotency.js';
+import { UsageLedger } from '../dist/usage-ledger.js';
+import { UsageStatsManager } from '../dist/usage.js';
+import { computeInsightsReport } from '../dist/usage-insights.js';
+import { getActiveLocale, setActiveLocale } from '../dist/i18n.js';
+import { handleInsightsReadCommand } from '../dist/ipc/handlers/read-insights.js';
+import { stopBackendChild } from './helpers/ipc.mjs';
+import { createSandbox } from './helpers/sandbox.mjs';
+import { createTestLedger } from './helpers/ledger.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -323,4 +332,211 @@ test('幂等键绑定业务账号，传输 requestId 不参与业务指纹，且
   } finally {
     await backend.cleanup();
   }
+});
+
+describe('IPC 幂等性、取消传播、快照错误码与上下文边界回归', { concurrency: false }, () => {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  async function fileExists(p) {
+    try { await access(p); return true; } catch { return false; }
+  }
+
+  test('S10: IdempotencyStore scrubs expired bytes on startup, honors persist:false, and enforces byte limits', async (t) => {
+    const { dir } = await createSandbox(t, 'gb-s10-');
+    const cachePath = join(dir, 'ipc-idempotency-cache.json');
+    await writeFile(
+      cachePath,
+      JSON.stringify({
+        version: 1,
+        entries: [{ key: 'expired-k', at: Date.now() - 120_000, fingerprint: 'fp1', result: { ok: true, secret: 'stale-bytes' } }],
+      }),
+      'utf8',
+    );
+    const store1 = new IdempotencyStore({ persistPath: cachePath, resultTtlMs: 60_000, maxEntryBytes: 512 });
+    assert.equal(await fileExists(cachePath), false, 'expired cache file should be unlinked on startup');
+
+    const res1 = store1.reserveWithToken('sensitive-k', 'fp-sens', () => {});
+    assert.equal(res1.state, 'owner');
+    store1.complete('sensitive-k', { ok: true, authUrl: 'https://accounts.google.com/example' }, res1.token, { persist: false });
+    assert.equal(await fileExists(cachePath), false, 'persist:false response must never be written to disk');
+
+    const resBig = store1.reserveWithToken('big-k', 'fp-big', () => {});
+    assert.equal(resBig.state, 'owner');
+    store1.complete('big-k', { ok: true, blob: 'x'.repeat(2048) }, resBig.token, { persist: true });
+    assert.equal(await fileExists(cachePath), false, 'oversized entry should not be persisted');
+
+    const resSmall = store1.reserveWithToken('small-k', 'fp-small', () => {});
+    assert.equal(resSmall.state, 'owner');
+    store1.complete('small-k', { ok: true, id: 'ok-1' }, resSmall.token, { persist: true });
+    assert.equal(await fileExists(cachePath), true);
+    const raw = await readFile(cachePath, 'utf8');
+    assert.match(raw, /ok-1/);
+    assert.equal(raw.includes('accounts.google.com'), false);
+  });
+
+  test('12-01: IdempotencyStore 超时后旧请求完成或失败不得污染新重试条目与等待者', async () => {
+    const store = new IdempotencyStore({ inFlightTimeoutMs: 40, maxInFlightHoldMs: 60, resultTtlMs: 60_000, allowStaleOwnerEviction: true });
+    const first = store.reserveWithToken('op-1', 'fp-1', () => {}, { ok: false, error: 'timeout' });
+    assert.equal(first.state, 'owner');
+
+    await new Promise(r => setTimeout(r, 70));
+
+    const second = store.reserveWithToken('op-1', 'fp-1', () => {}, { ok: false, error: 'timeout' });
+    assert.equal(second.state, 'owner');
+    assert.notEqual(second.token, first.token);
+
+    const waiterReplies = [];
+    const waiterRes = store.reserveWithToken('op-1', 'fp-1', r => waiterReplies.push(r), { ok: false, error: 'timeout' });
+    assert.equal(waiterRes.state, 'waiting');
+
+    assert.equal(store.complete('op-1', { ok: true, from: 'stale-first' }, first.token), false);
+    assert.equal(store.fail('op-1', { ok: false, from: 'stale-first' }, first.token), false);
+    assert.equal(waiterReplies.length, 0, '新等待者不得收到旧请求的结果');
+
+    assert.equal(store.complete('op-1', { ok: true, from: 'fresh-second' }, second.token), true);
+    assert.deepEqual(waiterReplies, [{ ok: true, from: 'fresh-second' }]);
+  });
+
+  test('P1-04: IdempotencyStore never evicts unexpired completed results under capacity pressure', () => {
+    const store = new IdempotencyStore({ maxEntries: 2, resultTtlMs: 60_000 });
+    const r1 = store.reserveWithToken('k1', 'fp1', () => {});
+    assert.equal(r1.state, 'owner');
+    store.complete('k1', { ok: true, id: 1 }, r1.token);
+
+    const r2 = store.reserveWithToken('k2', 'fp2', () => {});
+    assert.equal(r2.state, 'owner');
+    store.complete('k2', { ok: true, id: 2 }, r2.token);
+
+    const r3 = store.reserveWithToken('k3', 'fp3', () => {});
+    assert.equal(r3.state, 'full');
+
+    let replayed = null;
+    const r1Retry = store.reserveWithToken('k1', 'fp1', val => { replayed = val; });
+    assert.equal(r1Retry.state, 'waiting');
+    assert.deepEqual(replayed, { ok: true, id: 1 });
+  });
+
+  test('P1-05: aborted read skips worker queue and shared in-flight read survives single caller abort', async t => {
+    const { ledger, dir, sandbox } = await createTestLedger(t, { prefix: 'gb-p105-' });
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await assert.rejects(() => ledger.load({ signal: preAborted.signal }), err => err.name === 'AbortError');
+
+    const mgr = new UsageStatsManager({ stateDir: dir, geminiDir: join(dir, 'absent') });
+    sandbox.register(async () => { await mgr.shutdown?.(2000); });
+    let release = null;
+    let workerSignal = null;
+    mgr.ledger = {
+      queryInsights: async (_opts, control) => {
+        workerSignal = control?.signal ?? null;
+        await new Promise(resolve => { release = resolve; });
+        return computeInsightsReport([], [], { range: '30d', locale: 'en' });
+      },
+      close: async () => {},
+    };
+    const c1 = new AbortController();
+    const c2 = new AbortController();
+    const p1 = mgr.getInsightsSummary({ range: '30d', locale: 'en', signal: c1.signal });
+    const p2 = mgr.getInsightsSummary({ range: '30d', locale: 'en', signal: c2.signal });
+    while (!release) await new Promise(r => setTimeout(r, 5));
+    c1.abort();
+    await assert.rejects(() => p1, err => err.name === 'AbortError');
+    assert.equal(workerSignal?.aborted, false, 'shared worker request must remain active while caller 2 waits');
+    release();
+    const res2 = await p2;
+    assert.ok(res2.meta);
+  });
+
+  test('B06-10: 快照过期返回 errorCode:snapshot_expired 与本地化文案，双端支持自动清除并重载预览', async (t) => {
+    const prevLocale = getActiveLocale();
+    t.after(() => setActiveLocale(prevLocale));
+
+    const runExpiredQuery = async (locale, kind) => {
+      setActiveLocale(locale);
+      let replyPayload = null;
+      const handled = await handleInsightsReadCommand(
+        'insights_poster_svg',
+        {
+          command: 'insights_poster_svg',
+          kind,
+          ...(kind === 'card' ? { cardId: 'compute_value', range: '30d' } : { year: 2026 }),
+          snapshotId: 'ann_nonexistent_1234',
+        },
+        (payload) => {
+          replyPayload = payload;
+        },
+        {
+          usageManager: {
+            resolveInsightsSnapshot: () => null,
+            resolveAnnualSnapshot: () => null,
+          },
+        },
+      );
+      assert.equal(handled, true);
+      return replyPayload;
+    };
+
+    const zhAnnual = await runExpiredQuery('zh-Hans', 'annual_long');
+    assert.equal(zhAnnual.ok, false);
+    assert.equal(zhAnnual.errorCode, 'snapshot_expired');
+    assert.match(zhAnnual.error, /快照已失效/);
+
+    const enCard = await runExpiredQuery('en', 'card');
+    assert.equal(enCard.ok, false);
+    assert.equal(enCard.errorCode, 'snapshot_expired');
+    assert.match(enCard.error, /Preview snapshot expired/i);
+
+    const swiftBackendSrc = await readFile(join(repoRoot, 'native/Backend.swift'), 'utf8');
+    assert.match(swiftBackendSrc, /let errorCode: String\?/);
+    const swiftAnnualSrc = await readFile(join(repoRoot, 'native/AnnualReportSheet.swift'), 'utf8');
+    assert.match(swiftAnnualSrc, /errorCode == "snapshot_expired"/);
+    const winAnnualSrc = await readFile(join(repoRoot, 'windows/app/src/sheets/AnnualReportModal.tsx'), 'utf8');
+    assert.match(winAnnualSrc, /errorCode === 'snapshot_expired'/);
+  });
+
+  test('ipc-idempotency: 持久化原子写入且拒绝覆写软链目标', (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'gb-idem-batch1-'));
+    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }));
+
+    const normalPath = join(root, 'nested', 'idempotency.json');
+    const store = new IdempotencyStore({ persistPath: normalPath, ttlMs: 60_000 });
+    const r = store.reserveWithToken('key-1', 'fp-1', () => {});
+    assert.equal(r.state, 'owner');
+    assert.equal(store.complete('key-1', { ok: true, cleared: 3 }, r.token, { persist: true }), true);
+    assert.equal(existsSync(normalPath), true);
+
+    const reloaded = new IdempotencyStore({ persistPath: normalPath, ttlMs: 60_000 });
+    let replayed = null;
+    const r2 = reloaded.reserveWithToken('key-1', 'fp-1', (res) => { replayed = res; });
+    assert.equal(r2.state, 'waiting');
+    assert.deepEqual(replayed, { ok: true, cleared: 3 });
+
+    if (process.platform !== 'win32') {
+      const victim = join(root, 'victim.txt');
+      const linkPath = join(root, 'link-idem.json');
+      writeFileSync(victim, 'DO_NOT_OVERWRITE', 'utf8');
+      symlinkSync(victim, linkPath);
+      const symStore = new IdempotencyStore({ persistPath: linkPath, ttlMs: 60_000 });
+      const rs = symStore.reserveWithToken('key-sym', 'fp-sym', () => {});
+      assert.equal(symStore.complete('key-sym', { ok: true }, rs.token, { persist: true }), true);
+      assert.equal(readFileSync(victim, 'utf8'), 'DO_NOT_OVERWRITE');
+    }
+  });
+
+  test('ipc/context: WriteCommandOutcome 收口至 context.ts，消除兄弟写 handler 横向依赖及死字段', () => {
+    const readSrc = (rel) => readFileSync(join(repoRoot, rel), 'utf8');
+    const ctxSrc = readSrc('src/ipc/context.ts');
+    assert.match(ctxSrc, /export type WriteCommandOutcome\s*=/);
+    assert.doesNotMatch(ctxSrc, /\bgetBackendLease\b/);
+    assert.doesNotMatch(ctxSrc, /\bisStopping\b/);
+
+    for (const rel of [
+      'src/ipc/handlers/write-usage.ts',
+      'src/ipc/handlers/write-localization.ts',
+      'src/ipc/handlers/write-system.ts',
+      'src/ipc/router.ts',
+    ]) {
+      assert.doesNotMatch(readSrc(rel), /WriteCommandOutcome.*write-accounts\.js/);
+    }
+  });
 });
