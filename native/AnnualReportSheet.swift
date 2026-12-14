@@ -153,6 +153,8 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
     private var currentSlideIndex: Int = 0
     private var renderedSlideIndex: Int = 0
     private var scrollableSlideIndex: Int? = nil
+    private var deckSlideCount: Int = 0
+    private var pendingHydration: (svgs: [String], scrollableIndex: Int?)? = nil
     private(set) var hasLoadedContent = false
 
     override init(frame frameRect: NSRect) {
@@ -200,31 +202,79 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
         refreshBorderColor()
     }
 
-    func loadSlides(_ svgs: [String], initialIndex: Int, scrollableIndex: Int? = nil) {
+    /// 首帧分级加载：仅将当前激活页的 1 张 SVG 写入 WKWebView 立即渲染首帧，其余槽位留空待后台无闪烁补齐。
+    func loadProgressiveFirstFrame(totalCount: Int, activeIndex: Int, svg: String, scrollableIndex: Int? = nil) {
+        let trimmed = svg.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard totalCount > 0, !trimmed.isEmpty else { return }
+        let clamped = max(0, min(totalCount - 1, activeIndex))
+        var slots = Array(repeating: "", count: totalCount)
+        slots[clamped] = trimmed
+        loadSlidesInternal(slots, initialIndex: clamped, scrollableIndex: scrollableIndex, isPartial: true)
+    }
+
+    /// 后台无闪烁补齐剩余页面 SVG 到已就绪的 WKWebView 舞台；若舞台尚未初始化或页数不匹配则回退为整包载入。
+    func hydrateSlides(_ svgs: [String], activeIndex: Int, scrollableIndex: Int? = nil) {
         let cleaned = svgs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         guard !cleaned.isEmpty else { return }
+        if deckSlideCount != cleaned.count || lastDeckHash == 0 {
+            loadSlides(cleaned, initialIndex: activeIndex, scrollableIndex: scrollableIndex)
+            return
+        }
+        scrollableSlideIndex = scrollableIndex
         var hasher = Hasher()
         for s in cleaned { hasher.combine(s) }
         hasher.combine(scrollableIndex ?? -1)
+        lastDeckHash = hasher.finalize()
+        guard isDeckReady else {
+            pendingHydration = (cleaned, scrollableIndex)
+            return
+        }
+        applyHydrationJavaScript(cleaned, scrollableIndex: scrollableIndex)
+    }
+
+    private func applyHydrationJavaScript(_ svgs: [String], scrollableIndex: Int?) {
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: svgs),
+              let jsonStr = String(data: jsonData, encoding: .utf8) else {
+            return
+        }
+        let scrollArg = scrollableIndex.map(String.init) ?? "-1"
+        webView.evaluateJavaScript("window.__gbHydrateSlides && window.__gbHydrateSlides(\(jsonStr), \(scrollArg))", completionHandler: nil)
+    }
+
+    func loadSlides(_ svgs: [String], initialIndex: Int, scrollableIndex: Int? = nil) {
+        let cleaned = svgs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !cleaned.isEmpty else { return }
+        loadSlidesInternal(cleaned, initialIndex: initialIndex, scrollableIndex: scrollableIndex, isPartial: false)
+    }
+
+    private func loadSlidesInternal(_ slots: [String], initialIndex: Int, scrollableIndex: Int?, isPartial: Bool) {
+        guard !slots.isEmpty else { return }
+        var hasher = Hasher()
+        for s in slots { hasher.combine(s) }
+        hasher.combine(scrollableIndex ?? -1)
+        hasher.combine(isPartial)
         let h = hasher.finalize()
-        let clamped = max(0, min(cleaned.count - 1, initialIndex))
+        let clamped = max(0, min(slots.count - 1, initialIndex))
         scrollableSlideIndex = scrollableIndex
         if h == lastDeckHash && isDeckReady {
             showSlide(index: clamped, direction: 0)
             return
         }
         lastDeckHash = h
+        deckSlideCount = slots.count
+        pendingHydration = nil
         isDeckReady = false
         pendingSlideIndex = clamped
         pendingDirection = 0
         currentSlideIndex = clamped
         renderedSlideIndex = clamped
 
-        let sections = cleaned.enumerated().map { idx, svg in
+        let sections = slots.enumerated().map { idx, svg in
             let isScroll = scrollableIndex == idx
             var cls = isScroll ? "slide slide-scroll" : "slide"
             if idx == clamped { cls += " active" }
-            return "<section class=\"\(cls)\" data-idx=\"\(idx)\">\(svg)</section>"
+            let hydratedAttr = svg.isEmpty ? "0" : "1"
+            return "<section class=\"\(cls)\" data-idx=\"\(idx)\" data-hydrated=\"\(hydratedAttr)\">\(svg)</section>"
         }.joined()
         let html = """
         <!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';"><style>
@@ -273,6 +323,20 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
           var cur = \(clamped);
           var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
           function baseClass(el){ return el.classList.contains('slide-scroll') ? 'slide slide-scroll' : 'slide'; }
+          window.__gbHydrateSlides = function(svgList, scrollIdx) {
+            if (!Array.isArray(svgList)) return;
+            for (var i = 0; i < slides.length && i < svgList.length; i++) {
+              var el = slides[i];
+              if (i === scrollIdx && !el.classList.contains('slide-scroll')) {
+                el.classList.add('slide-scroll');
+              }
+              if (el.getAttribute('data-hydrated') === '1' && i === cur) continue;
+              if (el.getAttribute('data-hydrated') !== '1' && typeof svgList[i] === 'string' && svgList[i]) {
+                el.innerHTML = svgList[i];
+                el.setAttribute('data-hydrated', '1');
+              }
+            }
+          };
           window.__gbGoToSlide = function(nextIdx, dir, reduceMotion) {
             if (nextIdx < 0 || nextIdx >= slides.length || nextIdx === cur) return;
             var prevEl = slides[cur];
@@ -330,6 +394,10 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isDeckReady = true
         hasLoadedContent = lastDeckHash != 0
+        if let pending = pendingHydration {
+            pendingHydration = nil
+            applyHydrationJavaScript(pending.svgs, scrollableIndex: pending.scrollableIndex)
+        }
         if pendingSlideIndex != renderedSlideIndex {
             showSlide(index: pendingSlideIndex, direction: pendingDirection)
         }
@@ -337,6 +405,8 @@ private final class OfflinePosterStageView: NSView, WKNavigationDelegate {
 
     func clear() {
         lastDeckHash = 0
+        deckSlideCount = 0
+        pendingHydration = nil
         isDeckReady = false
         hasLoadedContent = false
         webView.stopLoading()
@@ -1575,11 +1645,58 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         if let snapId = reportSnapshotId, !snapId.isEmpty {
             basePayload["snapshotId"] = snapId
         }
+        let expectedTotal = max(1, totalGalleryPages)
+        let targetIdx = max(0, min(expectedTotal - 1, currentSlideIndex))
+        let isLongTarget = slides.count > 0 && targetIdx == slides.count
+        let longScrollIdx: Int? = slides.isEmpty ? nil : slides.count
+
         var slidesPayload = basePayload
         slidesPayload["kind"] = "annual_pdf_pages"
         var longPayload = basePayload
         longPayload["kind"] = "annual_long"
 
+        var fullDeckApplied = false
+        var firstFrameApplied = false
+        var expiredHandled = false
+
+        let handleExpired = { [weak self] in
+            guard let self, reqSeq == self.previewRequestSeq, !expiredHandled else { return }
+            expiredHandled = true
+            self.setLoadingOverlayVisible(false)
+            self.reportSnapshotId = nil
+            self.fetchAnnualReport(preserveSlideIndex: true)
+        }
+
+        // Stage 1: 首帧优先拉取当前激活页（单页 ~100KB），立即渲染并解除加载遮罩
+        if !isLongTarget, slides.indices.contains(targetIdx) {
+            var firstPayload = basePayload
+            firstPayload["kind"] = "annual_slide"
+            firstPayload["slideId"] = (slides[targetIdx]["id"] as? String) ?? "cover"
+            app.bridge.send(firstPayload) { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self, reqSeq == self.previewRequestSeq, !fullDeckApplied, !expiredHandled else { return }
+                    if case .failure(let err) = result, (err as? BackendFailure)?.errorCode == "snapshot_expired" {
+                        handleExpired()
+                        return
+                    }
+                    if case .success(let value) = result, let svg = value["svg"] as? String, !svg.isEmpty {
+                        firstFrameApplied = true
+                        var sparse = Array(repeating: "", count: expectedTotal)
+                        sparse[targetIdx] = svg
+                        self.previewPageSvgs = sparse
+                        self.posterStage.loadProgressiveFirstFrame(
+                            totalCount: expectedTotal,
+                            activeIndex: targetIdx,
+                            svg: svg,
+                            scrollableIndex: longScrollIdx
+                        )
+                        self.setLoadingOverlayVisible(false)
+                    }
+                }
+            }
+        }
+
+        // Stage 2: 后台并发补齐全部 6 页单页 + 第 7 页年度长卷并无闪烁注入舞台
         let group = DispatchGroup()
         var slideSvgs: [String] = []
         var longSvg: String? = nil
@@ -1606,7 +1723,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         }
 
         group.enter()
-        app.bridge.send(longPayload) { result in
+        app.bridge.send(longPayload) { [weak self] result in
             DispatchQueue.main.async {
                 defer { group.leave() }
                 if case .failure(let err) = result, (err as? BackendFailure)?.errorCode == "snapshot_expired" {
@@ -1615,18 +1732,31 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                 }
                 if case .success(let value) = result, let svg = value["svg"] as? String, !svg.isEmpty {
                     longSvg = svg
+                    if let self, isLongTarget, reqSeq == self.previewRequestSeq, !fullDeckApplied, !expiredHandled {
+                        firstFrameApplied = true
+                        var sparse = Array(repeating: "", count: expectedTotal)
+                        sparse[targetIdx] = svg
+                        self.previewPageSvgs = sparse
+                        self.posterStage.loadProgressiveFirstFrame(
+                            totalCount: expectedTotal,
+                            activeIndex: targetIdx,
+                            svg: svg,
+                            scrollableIndex: longScrollIdx
+                        )
+                        self.setLoadingOverlayVisible(false)
+                    }
                 }
             }
         }
 
         group.notify(queue: .main) { [weak self] in
             guard let self, reqSeq == self.previewRequestSeq else { return }
-            self.setLoadingOverlayVisible(false)
             if expired {
-                self.reportSnapshotId = nil
-                self.fetchAnnualReport(preserveSlideIndex: true)
+                handleExpired()
                 return
             }
+            fullDeckApplied = true
+            self.setLoadingOverlayVisible(false)
             var combined = slideSvgs
             var scrollIdx: Int? = nil
             if let longSvg {
@@ -1634,7 +1764,11 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
                 combined.append(longSvg)
             }
             self.previewPageSvgs = combined
-            self.posterStage.loadSlides(combined, initialIndex: self.currentSlideIndex, scrollableIndex: scrollIdx)
+            if firstFrameApplied {
+                self.posterStage.hydrateSlides(combined, activeIndex: self.currentSlideIndex, scrollableIndex: scrollIdx)
+            } else {
+                self.posterStage.loadSlides(combined, initialIndex: self.currentSlideIndex, scrollableIndex: scrollIdx)
+            }
         }
     }
 

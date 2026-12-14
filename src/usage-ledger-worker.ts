@@ -77,12 +77,16 @@ import {
 import {
     InsightsAccumulator,
     computeEventCacheMetrics,
+    matchesInsightEnvironmentFilter,
     normalizeInsightBaseModel,
     resolveInsightsWindowBounds,
     sanitizePublicModelDisplayName,
     type InsightEventSample,
     type InsightsPreloadedMeta,
     type InsightsQueryOptions,
+    type LedgerScopeRollup,
+    type LedgerScopeRollupAccount,
+    type LedgerScopeRollupEnvironment,
 } from './usage-insights.js';
 import {
     AnnualReportAccumulator,
@@ -899,6 +903,44 @@ function reconcileDuplicateLegacyAliases(db: DatabaseSync): void {
     }
 }
 
+// POSIX read-only SQLite connection pool: preserves SQLite's 64MB page cache across consecutive read queries
+// (e.g., switching Insights ranges or opening Annual Report) while releasing promptly on writes or after 2.5s idle.
+// Disabled on Windows to guarantee zero EBUSY contention when external processes/tests remove DB files.
+let pooledReadConn: { path: string; identity: string; db: DatabaseSync; timer: NodeJS.Timeout | null } | null = null;
+
+function closePooledReadConn(): void {
+    const entry = pooledReadConn;
+    pooledReadConn = null;
+    if (!entry) return;
+    if (entry.timer) {
+        clearTimeout(entry.timer);
+        entry.timer = null;
+    }
+    try {
+        entry.db.close();
+    } catch {
+        // ignore close errors
+    }
+}
+
+function getFileDevIno(filePath: string): string | null {
+    try {
+        const st = lstatSync(filePath);
+        return `${st.dev}:${st.ino}`;
+    } catch {
+        return null;
+    }
+}
+
+function schedulePooledReadClose(): void {
+    if (!pooledReadConn) return;
+    if (pooledReadConn.timer) clearTimeout(pooledReadConn.timer);
+    pooledReadConn.timer = setTimeout(() => {
+        closePooledReadConn();
+    }, 2500);
+    pooledReadConn.timer.unref?.();
+}
+
 function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
     if (typeof payload.locale === 'string' && payload.locale) {
         setActiveLocale(payload.locale);
@@ -981,23 +1023,54 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
     const noBackfill = { done: true, processed: 0, ready: false };
     if (backfillOnly && !existsSync(path)) return noBackfill;
     const isReadOnlyOp = ['load', 'locks', 'receipts', 'local-source-receipts', 'load-quota-snapshots', 'query-insights', 'query-annual-report', 'ledger-state', 'version'].includes(operation);
+    const canPoolReadOnly = isReadOnlyOp && process.platform !== 'win32' && !workerData;
     let db: DatabaseSync;
+    let reusedPooledRead = false;
+    let pooledIdentity: string | null = null;
+    if (!isReadOnlyOp) {
+        closePooledReadConn();
+    }
     try {
         if (existsSync(path)) regular(path);
         if (!isReadOnlyOp && !backfillOnly) {
             mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
             if (!existsSync(path)) writeFileSync(path, '', { flag: 'wx', mode: 0o600 });
         }
-        // SQLite URI mode=rw omits CREATE even if deletion races this open.
-        const openPath = backfillOnly ? `${pathToFileURL(path).href}?mode=rw` : path;
-        db = new DatabaseSync(openPath, { readOnly: isReadOnlyOp });
+        if (canPoolReadOnly) {
+            pooledIdentity = getFileDevIno(path);
+            if (pooledReadConn && pooledIdentity && pooledReadConn.path === path && pooledReadConn.identity === pooledIdentity) {
+                if (pooledReadConn.timer) {
+                    clearTimeout(pooledReadConn.timer);
+                    pooledReadConn.timer = null;
+                }
+                db = pooledReadConn.db;
+                reusedPooledRead = true;
+            } else {
+                closePooledReadConn();
+                db = new DatabaseSync(path, { readOnly: true });
+            }
+        } else {
+            // SQLite URI mode=rw omits CREATE even if deletion races this open.
+            const openPath = backfillOnly ? `${pathToFileURL(path).href}?mode=rw` : path;
+            db = new DatabaseSync(openPath, { readOnly: isReadOnlyOp });
+        }
     } catch (error) {
         if (backfillOnly && ((error as NodeJS.ErrnoException).code === 'ENOENT'
             || ((error as { errcode?: number }).errcode ?? 0) % 256 === 14)) return noBackfill;
         throw error;
     }
+    let failedDuringOp = false;
     try {
-        db.exec('PRAGMA busy_timeout=3000;');
+        if (!reusedPooledRead) {
+            db.exec('PRAGMA busy_timeout=3000; PRAGMA cache_size=-65536; PRAGMA temp_store=MEMORY;');
+            if (isReadOnlyOp && process.platform !== 'win32') {
+                try {
+                    db.exec('PRAGMA mmap_size=268435456;');
+                } catch {
+                    // ignore on filesystems/sandboxes that disallow mmap
+                }
+            }
+        }
         const isEmptyUninitializedDb = (conn: DatabaseSync, uv: number) =>
             uv === 0 && Number(conn.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").get()?.n ?? 0) === 0;
         const isUninitializedOrPartialDb = (conn: DatabaseSync, uv: number) =>
@@ -1624,52 +1697,213 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                 : 0;
             return isEventIndexCurrent(conn, currentRev);
         };
+        const ADAPTIVE_ORDERED_STREAM_ROW_THRESHOLD = 90_000;
+        const mergeScopeRollupRows = (
+            rows: Array<{
+                account_id?: unknown;
+                account_email_lower?: unknown;
+                env_kind?: unknown;
+                env_id?: unknown;
+                env_label?: unknown;
+                tok?: unknown;
+                req?: unknown;
+            }>,
+        ): LedgerScopeRollup => {
+            const accMap = new Map<string, LedgerScopeRollupAccount>();
+            const envMap = new Map<string, LedgerScopeRollupEnvironment>();
+            for (const row of rows) {
+                const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
+                const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
+                const tok = Math.max(0, Number(row.tok ?? 0));
+                const req = Math.max(0, Number(row.req ?? 0));
+                const accKey = `${aid}\0${aem}`;
+                const prevAcc = accMap.get(accKey);
+                if (prevAcc) {
+                    prevAcc.total_tokens += tok;
+                    prevAcc.request_count += req;
+                } else {
+                    accMap.set(accKey, { account_id: aid, account_email_lower: aem, total_tokens: tok, request_count: req });
+                }
+                const kind: 'local' | 'ssh' = String(row.env_kind) === 'ssh' ? 'ssh' : 'local';
+                const eid = kind === 'local' ? 'local' : String(row.env_id ?? '').trim();
+                const elabel = typeof row.env_label === 'string' ? row.env_label.trim() : '';
+                if (eid) {
+                    const prevEnv = envMap.get(eid);
+                    if (prevEnv) {
+                        prevEnv.total_tokens += tok;
+                        prevEnv.request_count += req;
+                        if (!prevEnv.env_label && elabel) prevEnv.env_label = elabel;
+                    } else {
+                        envMap.set(eid, { env_kind: kind, env_id: eid, env_label: elabel, total_tokens: tok, request_count: req });
+                    }
+                }
+            }
+            return {
+                accounts: [...accMap.values()],
+                environments: [...envMap.values()],
+            };
+        };
         const preloadInsightsMetaFromIndex = (
             conn: DatabaseSync,
             queryOpts: InsightsQueryOptions,
             windowStartSec: number | null,
             asOfExclusiveSec: number,
-        ): InsightsPreloadedMeta => {
+        ): { meta: InsightsPreloadedMeta; windowRowCount: number; scopeRollup?: LedgerScopeRollup } => {
             const fullFilt = buildIndexFilterWhere(queryOpts, '', conn);
-            const yearsWhere = ['is_synthetic = 0', 'timestamp > 0', 'timestamp < ?', ...fullFilt.clauses].join(' AND ');
-            const years = new Set<number>();
-            for (const row of conn.prepare(
-                `SELECT DISTINCT CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS y FROM event_index WHERE ${yearsWhere}`
-            ).all(asOfExclusiveSec, ...fullFilt.params) as Array<{ y?: unknown }>) {
-                const y = Number(row.y);
-                if (Number.isInteger(y) && y >= 2020 && y <= 2100) years.add(y);
-            }
-            // E01: Isolate has_ssh_data by account only (never filter by environmentId to avoid self-locking the env switcher)
             const accOnlyFilt = buildIndexFilterWhere({
                 accountId: queryOpts.accountId,
                 accountEmail: queryOpts.accountEmail,
             }, '', conn);
-            const sshWhere = ['is_synthetic = 0', 'timestamp > 0', 'timestamp < ?', "env_kind = 'ssh'", ...accOnlyFilt.clauses].join(' AND ');
-            const hasSsh = Boolean(
-                conn.prepare(`SELECT 1 AS ok FROM event_index WHERE ${sshWhere} LIMIT 1`).get(asOfExclusiveSec, ...accOnlyFilt.params)?.ok
-            );
-            const envWhereParts = ['is_synthetic = 0', 'timestamp > 0', 'timestamp < ?'];
-            const envParams: Array<string | number> = [asOfExclusiveSec];
-            if (windowStartSec !== null) {
-                envWhereParts.push('timestamp >= ?');
-                envParams.push(windowStartSec);
+            const filterEnvId = (queryOpts.environmentId ?? 'all').trim() || 'all';
+            const years = new Set<number>();
+            let hasSsh = false;
+            const envTotalsMap = new Map<string, { id: string; kind: 'local' | 'ssh'; total_tokens: number; request_count: number }>();
+            const pairKeySet = new Set<string>();
+            const accountIdentityPairs: Array<readonly [string, string]> = [];
+            let windowRowCount = 0;
+            let scopeRollup: LedgerScopeRollup | undefined;
+
+            const addEnvTotal = (kind: 'local' | 'ssh', id: string, tok: number, req: number) => {
+                if (!id) return;
+                const prev = envTotalsMap.get(id);
+                if (prev) {
+                    prev.total_tokens += tok;
+                    prev.request_count += req;
+                } else {
+                    envTotalsMap.set(id, { id, kind, total_tokens: tok, request_count: req });
+                }
+            };
+
+            if (accOnlyFilt.clauses.length === 0) {
+                // Single-pass merged rollup: computes years, hasSsh, envTotals, accountIdentityPairs, windowRowCount, and scopeRollup in ONE scan.
+                const inWinExpr = windowStartSec !== null ? 'CASE WHEN timestamp >= ? THEN 1 ELSE 0 END' : '1';
+                const sql = `SELECT env_kind, env_id, env_label, account_id, account_email_lower,
+                                    CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS y,
+                                    ${inWinExpr} AS in_win,
+                                    COALESCE(SUM(total_tokens), 0) AS tok,
+                                    COUNT(*) AS req
+                             FROM event_index
+                             WHERE is_synthetic = 0 AND timestamp > 0 AND timestamp < ?
+                             GROUP BY env_kind, env_id, env_label, account_id, account_email_lower, y, in_win`;
+                const rows = (windowStartSec !== null
+                    ? conn.prepare(sql).all(windowStartSec, asOfExclusiveSec)
+                    : conn.prepare(sql).all(asOfExclusiveSec)) as Array<{
+                        env_kind?: unknown;
+                        env_id?: unknown;
+                        env_label?: unknown;
+                        account_id?: unknown;
+                        account_email_lower?: unknown;
+                        y?: unknown;
+                        in_win?: unknown;
+                        tok?: unknown;
+                        req?: unknown;
+                    }>;
+                for (const row of rows) {
+                    const kind: 'local' | 'ssh' = String(row.env_kind) === 'ssh' ? 'ssh' : 'local';
+                    const eid = kind === 'local' ? 'local' : String(row.env_id ?? '').trim();
+                    const tok = Math.max(0, Number(row.tok ?? 0));
+                    const req = Math.max(0, Number(row.req ?? 0));
+                    const inWin = Number(row.in_win ?? 0) === 1;
+                    if (kind === 'ssh') hasSsh = true;
+                    const envMatches = matchesInsightEnvironmentFilter(kind, eid, filterEnvId);
+                    if (envMatches) {
+                        const y = Number(row.y);
+                        if (Number.isInteger(y) && y >= 2020 && y <= 2100) years.add(y);
+                        if (inWin) windowRowCount += req;
+                    }
+                    if (inWin && eid) {
+                        addEnvTotal(kind, eid, tok, req);
+                    }
+                    const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
+                    const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
+                    if (aid && aem) {
+                        const pk = `${aid}\0${aem}`;
+                        if (!pairKeySet.has(pk)) {
+                            pairKeySet.add(pk);
+                            accountIdentityPairs.push([aid, aem]);
+                        }
+                    }
+                }
+                if (queryOpts.includeScopeRollup) {
+                    scopeRollup = mergeScopeRollupRows(rows);
+                }
+            } else {
+                const inWinExpr = windowStartSec !== null ? 'CASE WHEN timestamp >= ? THEN 1 ELSE 0 END' : '1';
+                const accWhere = ['is_synthetic = 0', 'timestamp > 0', 'timestamp < ?', ...accOnlyFilt.clauses].join(' AND ');
+                const sql = `SELECT env_kind, env_id,
+                                    CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS y,
+                                    ${inWinExpr} AS in_win,
+                                    COALESCE(SUM(total_tokens), 0) AS tok,
+                                    COUNT(*) AS req
+                             FROM event_index
+                             WHERE ${accWhere}
+                             GROUP BY env_kind, env_id, y, in_win`;
+                const params: Array<string | number> = windowStartSec !== null
+                    ? [windowStartSec, asOfExclusiveSec, ...accOnlyFilt.params]
+                    : [asOfExclusiveSec, ...accOnlyFilt.params];
+                for (const row of conn.prepare(sql).all(...params) as Array<{
+                    env_kind?: unknown;
+                    env_id?: unknown;
+                    y?: unknown;
+                    in_win?: unknown;
+                    tok?: unknown;
+                    req?: unknown;
+                }>) {
+                    const kind: 'local' | 'ssh' = String(row.env_kind) === 'ssh' ? 'ssh' : 'local';
+                    const eid = kind === 'local' ? 'local' : String(row.env_id ?? '').trim();
+                    const tok = Math.max(0, Number(row.tok ?? 0));
+                    const req = Math.max(0, Number(row.req ?? 0));
+                    const inWin = Number(row.in_win ?? 0) === 1;
+                    if (kind === 'ssh') hasSsh = true;
+                    if (matchesInsightEnvironmentFilter(kind, eid, filterEnvId)) {
+                        const y = Number(row.y);
+                        if (Number.isInteger(y) && y >= 2020 && y <= 2100) years.add(y);
+                        if (inWin) windowRowCount += req;
+                    }
+                    if (inWin && eid) {
+                        addEnvTotal(kind, eid, tok, req);
+                    }
+                }
+                if (queryOpts.includeScopeRollup) {
+                    const globalRows = conn.prepare(
+                        `SELECT account_id, account_email_lower, env_kind, env_id, env_label,
+                                COALESCE(SUM(total_tokens), 0) AS tok, COUNT(*) AS req
+                         FROM event_index
+                         WHERE is_synthetic = 0 AND timestamp > 0 AND timestamp < ?
+                         GROUP BY account_id, account_email_lower, env_kind, env_id, env_label`
+                    ).all(asOfExclusiveSec) as Array<{
+                        account_id?: unknown;
+                        account_email_lower?: unknown;
+                        env_kind?: unknown;
+                        env_id?: unknown;
+                        env_label?: unknown;
+                        tok?: unknown;
+                        req?: unknown;
+                    }>;
+                    scopeRollup = mergeScopeRollupRows(globalRows);
+                    for (const row of globalRows) {
+                        const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
+                        const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
+                        if (aid && aem) {
+                            const pk = `${aid}\0${aem}`;
+                            if (!pairKeySet.has(pk)) {
+                                pairKeySet.add(pk);
+                                accountIdentityPairs.push([aid, aem]);
+                            }
+                        }
+                    }
+                } else {
+                    for (const row of conn.prepare(
+                        "SELECT DISTINCT account_id, account_email_lower FROM event_index WHERE is_synthetic = 0 AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower <> ''"
+                    ).all(asOfExclusiveSec) as Array<{ account_id?: unknown; account_email_lower?: unknown }>) {
+                        const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
+                        const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
+                        if (aid && aem) accountIdentityPairs.push([aid, aem]);
+                    }
+                }
             }
-            envWhereParts.push(...accOnlyFilt.clauses);
-            envParams.push(...accOnlyFilt.params);
-            const environmentTotals: Array<{ id: string; kind: 'local' | 'ssh'; total_tokens: number; request_count: number }> = [];
-            for (const row of conn.prepare(
-                `SELECT env_kind, env_id, COALESCE(SUM(total_tokens), 0) AS total_tokens, COUNT(*) AS request_count FROM event_index WHERE ${envWhereParts.join(' AND ')} GROUP BY env_kind, env_id`
-            ).all(...envParams) as Array<{ env_kind?: unknown; env_id?: unknown; total_tokens?: unknown; request_count?: unknown }>) {
-                const kind: 'local' | 'ssh' = String(row.env_kind) === 'ssh' ? 'ssh' : 'local';
-                const id = kind === 'local' ? 'local' : String(row.env_id ?? '').trim();
-                if (!id) continue;
-                environmentTotals.push({
-                    id,
-                    kind,
-                    total_tokens: Math.max(0, Number(row.total_tokens ?? 0)),
-                    request_count: Math.max(0, Number(row.request_count ?? 0)),
-                });
-            }
+
+            const environmentTotals = [...envTotalsMap.values()];
             const priorActiveDates = new Set<string>();
             const preWindowPromptSessionKeys = new Set<string>();
             if (windowStartSec !== null) {
@@ -1680,8 +1914,8 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                     if (typeof row.d === 'string' && row.d.length === 10) priorActiveDates.add(row.d);
                 }
                 // D14 & P0-05: Detect sessions that had prompt-bearing requests before windowStartSec AND also appear in window.
-                // Short-circuit when no pre-window prompt events exist, and use SQLite INTERSECT (disk-spillable temp B-tree)
-                // so V8 heap never allocates a 1M-entry Set of all in-window session keys.
+                // Pre-deduplicate raw session columns in C (SELECT DISTINCT) before invoking JS UDF gb_scoped_session_key
+                // so UDF callbacks scale with unique sessions (~hundreds) rather than raw events (~100k+).
                 const preSessWhere = [
                     'is_synthetic = 0',
                     'timestamp > 0',
@@ -1693,8 +1927,6 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                     conn.prepare(`SELECT 1 AS ok FROM event_index WHERE ${preSessWhere} LIMIT 1`).get(cutoff, ...fullFilt.params)?.ok
                 );
                 if (hasAnyPrePrompt) {
-                    // R3-Edge-1: Compute canonical scoped session keys inside SQLite before INTERSECT
-                    // so trajectory case folding & source_id changes match the fallback path bit-for-bit.
                     registerScopedSessionKeyFunction(conn);
                     const inWinWhere = [
                         'is_synthetic = 0',
@@ -1704,12 +1936,18 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                     ].join(' AND ');
                     const intersectSql = `
                         SELECT gb_scoped_session_key(account_id, account_email_lower, env_kind, env_id, env_label, trajectory_id, source_id, db_file) AS sk
-                        FROM event_index
-                        WHERE ${inWinWhere}
+                        FROM (
+                            SELECT DISTINCT account_id, account_email_lower, env_kind, env_id, env_label, trajectory_id, source_id, db_file
+                            FROM event_index
+                            WHERE ${inWinWhere}
+                        )
                         INTERSECT
                         SELECT gb_scoped_session_key(account_id, account_email_lower, env_kind, env_id, env_label, trajectory_id, source_id, db_file) AS sk
-                        FROM event_index
-                        WHERE ${preSessWhere}
+                        FROM (
+                            SELECT DISTINCT account_id, account_email_lower, env_kind, env_id, env_label, trajectory_id, source_id, db_file
+                            FROM event_index
+                            WHERE ${preSessWhere}
+                        )
                     `;
                     for (const row of conn.prepare(intersectSql).iterate(cutoff, asOfExclusiveSec, ...fullFilt.params, cutoff, ...fullFilt.params) as Iterable<{ sk?: unknown }>) {
                         if (typeof row.sk === 'string' && row.sk) {
@@ -1723,24 +1961,20 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                     }
                 }
             }
-            // E03/D23: Preload observed (account_id, account_email_lower) identity pairs up to asOfExclusiveSec
-            const accountIdentityPairs: Array<readonly [string, string]> = [];
-            for (const row of conn.prepare(
-                "SELECT DISTINCT account_id, account_email_lower FROM event_index WHERE is_synthetic = 0 AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower <> ''"
-            ).all(asOfExclusiveSec) as Array<{ account_id?: unknown; account_email_lower?: unknown }>) {
-                const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
-                const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
-                if (aid && aem) accountIdentityPairs.push([aid, aem]);
-            }
+            const useOrderedStream = windowRowCount > ADAPTIVE_ORDERED_STREAM_ROW_THRESHOLD;
             return {
-                availableYears: years,
-                hasAnySshData: hasSsh,
-                environmentTotals,
-                priorActiveDates,
-                preWindowPromptSessionKeys,
-                accountIdentityPairs,
-                accountIdentityPairsComplete: true,
-                streamOrderedBySessionGroup: true,
+                meta: {
+                    availableYears: years,
+                    hasAnySshData: hasSsh,
+                    environmentTotals,
+                    priorActiveDates,
+                    preWindowPromptSessionKeys,
+                    accountIdentityPairs,
+                    accountIdentityPairsComplete: true,
+                    streamOrderedBySessionGroup: useOrderedStream,
+                },
+                windowRowCount,
+                ...(scopeRollup ? { scopeRollup } : {}),
             };
         };
         const preloadAnnualMetaFromIndex = (
@@ -1748,21 +1982,126 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
             queryOpts: AnnualReportQueryOptions,
             bounds: ReturnType<typeof resolveAnnualReportBounds>,
             nowMs: number,
-        ): AnnualReportPreloadedMeta => {
+        ): { meta: AnnualReportPreloadedMeta; windowRowCount: number; scopeRollup?: LedgerScopeRollup } => {
             const asOfExclusiveSec = Math.floor(nowMs / 1000) + 1;
+            const effectiveEndExclusiveSec = Math.min(bounds.endExclusiveSec, asOfExclusiveSec);
             const filt = buildIndexFilterWhere(queryOpts, '', conn);
             const whereParts = ['is_synthetic = 0', 'timestamp > 0', 'timestamp < ?', ...filt.clauses];
             const whereSql = whereParts.join(' AND ');
             const baseParams: Array<string | number> = [asOfExclusiveSec, ...filt.params];
             const years = new Set<number>();
-            for (const row of conn.prepare(
-                `SELECT DISTINCT CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS y FROM event_index WHERE ${whereSql}`
-            ).all(...baseParams) as Array<{ y?: unknown }>) {
-                const y = Number(row.y);
-                if (Number.isInteger(y) && y >= 2020 && y <= 2100) years.add(y);
+            let minTs: number | null = null;
+            let windowRowCount = 0;
+            const pairKeySet = new Set<string>();
+            const accountIdentityPairs: Array<readonly [string, string]> = [];
+            let scopeRollup: LedgerScopeRollup | undefined;
+
+            const inWinExpr = bounds.startSec > 0
+                ? 'CASE WHEN timestamp >= ? AND timestamp < ? THEN 1 ELSE 0 END'
+                : 'CASE WHEN timestamp < ? THEN 1 ELSE 0 END';
+            const inWinParams: number[] = bounds.startSec > 0
+                ? [bounds.startSec, effectiveEndExclusiveSec]
+                : [effectiveEndExclusiveSec];
+
+            if (filt.clauses.length === 0) {
+                const sql = `SELECT account_id, account_email_lower, env_kind, env_id, env_label,
+                                    CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS y,
+                                    ${inWinExpr} AS in_win,
+                                    MIN(timestamp) AS min_ts,
+                                    COALESCE(SUM(total_tokens), 0) AS tok,
+                                    COUNT(*) AS req
+                             FROM event_index
+                             WHERE is_synthetic = 0 AND timestamp > 0 AND timestamp < ?
+                             GROUP BY account_id, account_email_lower, env_kind, env_id, env_label, y, in_win`;
+                const rows = conn.prepare(sql).all(...inWinParams, asOfExclusiveSec) as Array<{
+                    account_id?: unknown;
+                    account_email_lower?: unknown;
+                    env_kind?: unknown;
+                    env_id?: unknown;
+                    env_label?: unknown;
+                    y?: unknown;
+                    in_win?: unknown;
+                    min_ts?: unknown;
+                    tok?: unknown;
+                    req?: unknown;
+                }>;
+                for (const row of rows) {
+                    const y = Number(row.y);
+                    if (Number.isInteger(y) && y >= 2020 && y <= 2100) years.add(y);
+                    const mts = row.min_ts !== null && row.min_ts !== undefined ? Number(row.min_ts) : NaN;
+                    if (Number.isFinite(mts) && mts > 0 && (minTs === null || mts < minTs)) minTs = mts;
+                    if (Number(row.in_win ?? 0) === 1) windowRowCount += Math.max(0, Number(row.req ?? 0));
+                    const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
+                    const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
+                    if (aid && aem) {
+                        const pk = `${aid}\0${aem}`;
+                        if (!pairKeySet.has(pk)) {
+                            pairKeySet.add(pk);
+                            accountIdentityPairs.push([aid, aem]);
+                        }
+                    }
+                }
+                if (queryOpts.includeScopeRollup) {
+                    scopeRollup = mergeScopeRollupRows(rows);
+                }
+            } else {
+                const sql = `SELECT CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS y,
+                                    ${inWinExpr} AS in_win,
+                                    MIN(timestamp) AS min_ts,
+                                    COUNT(*) AS req
+                             FROM event_index
+                             WHERE ${whereSql}
+                             GROUP BY y, in_win`;
+                for (const row of conn.prepare(sql).all(...inWinParams, ...baseParams) as Array<{
+                    y?: unknown;
+                    in_win?: unknown;
+                    min_ts?: unknown;
+                    req?: unknown;
+                }>) {
+                    const y = Number(row.y);
+                    if (Number.isInteger(y) && y >= 2020 && y <= 2100) years.add(y);
+                    const mts = row.min_ts !== null && row.min_ts !== undefined ? Number(row.min_ts) : NaN;
+                    if (Number.isFinite(mts) && mts > 0 && (minTs === null || mts < minTs)) minTs = mts;
+                    if (Number(row.in_win ?? 0) === 1) windowRowCount += Math.max(0, Number(row.req ?? 0));
+                }
+                if (queryOpts.includeScopeRollup) {
+                    const globalRows = conn.prepare(
+                        `SELECT account_id, account_email_lower, env_kind, env_id, env_label,
+                                COALESCE(SUM(total_tokens), 0) AS tok, COUNT(*) AS req
+                         FROM event_index
+                         WHERE is_synthetic = 0 AND timestamp > 0 AND timestamp < ?
+                         GROUP BY account_id, account_email_lower, env_kind, env_id, env_label`
+                    ).all(asOfExclusiveSec) as Array<{
+                        account_id?: unknown;
+                        account_email_lower?: unknown;
+                        env_kind?: unknown;
+                        env_id?: unknown;
+                        env_label?: unknown;
+                        tok?: unknown;
+                        req?: unknown;
+                    }>;
+                    scopeRollup = mergeScopeRollupRows(globalRows);
+                    for (const row of globalRows) {
+                        const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
+                        const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
+                        if (aid && aem) {
+                            const pk = `${aid}\0${aem}`;
+                            if (!pairKeySet.has(pk)) {
+                                pairKeySet.add(pk);
+                                accountIdentityPairs.push([aid, aem]);
+                            }
+                        }
+                    }
+                } else {
+                    for (const row of conn.prepare(
+                        "SELECT DISTINCT account_id, account_email_lower FROM event_index WHERE is_synthetic = 0 AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower <> ''"
+                    ).all(asOfExclusiveSec) as Array<{ account_id?: unknown; account_email_lower?: unknown }>) {
+                        const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
+                        const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
+                        if (aid && aem) accountIdentityPairs.push([aid, aem]);
+                    }
+                }
             }
-            const minRow = conn.prepare(`SELECT MIN(timestamp) AS min_ts FROM event_index WHERE ${whereSql}`).get(...baseParams) as { min_ts?: unknown } | undefined;
-            const minTs = minRow?.min_ts !== null && minRow?.min_ts !== undefined ? Number(minRow.min_ts) : null;
 
             let prevYearSummary: AnnualReportPreloadedMeta['prevYearSummary'] = null;
             const prevBounds = resolveAnnualPrevYearBounds(bounds, nowMs);
@@ -1803,21 +2142,18 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                     };
                 }
             }
-            const accountIdentityPairs: Array<readonly [string, string]> = [];
-            for (const row of conn.prepare(
-                "SELECT DISTINCT account_id, account_email_lower FROM event_index WHERE is_synthetic = 0 AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower <> ''"
-            ).all(asOfExclusiveSec) as Array<{ account_id?: unknown; account_email_lower?: unknown }>) {
-                const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
-                const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
-                if (aid && aem) accountIdentityPairs.push([aid, aem]);
-            }
+            const useOrderedStream = windowRowCount > ADAPTIVE_ORDERED_STREAM_ROW_THRESHOLD;
             return {
-                availableYears: years,
-                firstEverTimestampSec: minTs && Number.isFinite(minTs) && minTs > 0 ? minTs : null,
-                prevYearSummary,
-                accountIdentityPairs,
-                accountIdentityPairsComplete: true,
-                streamOrderedBySessionGroup: true,
+                meta: {
+                    availableYears: years,
+                    firstEverTimestampSec: minTs && Number.isFinite(minTs) && minTs > 0 ? minTs : null,
+                    prevYearSummary,
+                    accountIdentityPairs,
+                    accountIdentityPairsComplete: true,
+                    streamOrderedBySessionGroup: useOrderedStream,
+                },
+                windowRowCount,
+                ...(scopeRollup ? { scopeRollup } : {}),
             };
         };
         const preloadFallbackAccountIdentityPairs = (
@@ -1865,13 +2201,32 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                 ? conn.prepare('SELECT usd, unit_price FROM rate_locks WHERE event_key = ?')
                 : null;
             const legacyLockVerifier = hasRateLocks ? createLegacyRateLockVerifier(conn) : null;
-            const priceParseCache = new Map<string, ApiPricing | null>();
-            const parseUnitPrice = (raw: unknown): ApiPricing | null => {
-                if (typeof raw !== 'string' || !raw) return null;
-                if (priceParseCache.has(raw)) return priceParseCache.get(raw) ?? null;
+            const priceParseCache = new Map<string, { price: ApiPricing | null; isUnpricedZero: boolean }>();
+            const parseUnitPrice = (raw: unknown): { price: ApiPricing | null; isUnpricedZero: boolean } => {
+                if (typeof raw !== 'string' || !raw) return { price: null, isUnpricedZero: false };
+                const cached = priceParseCache.get(raw);
+                if (cached !== undefined) return cached;
                 const parsed = parseValidRateLockPriceJson(raw);
-                if (priceParseCache.size < 2048) priceParseCache.set(raw, parsed);
-                return parsed;
+                const entry = { price: parsed, isUnpricedZero: parsed !== null && isUnpricedZeroSentinel(parsed) };
+                if (priceParseCache.size < 2048) priceParseCache.set(raw, entry);
+                return entry;
+            };
+            const hydratedModelCache = new Map<string, string>();
+            const resolveCachedModel = (rawModel: string): string => {
+                const cached = hydratedModelCache.get(rawModel);
+                if (cached !== undefined) return cached;
+                const hydrated = resolveDatabaseModelFullName(rawModel, null);
+                if (hydratedModelCache.size < 512) hydratedModelCache.set(rawModel, hydrated);
+                return hydrated;
+            };
+            const effortCache = new Map<string, string>();
+            const resolveCachedEffort = (rawEffort: string, rawModel: string): string => {
+                const key = rawEffort ? `${rawEffort}\0${rawModel}` : rawModel;
+                const cached = effortCache.get(key);
+                if (cached !== undefined) return cached;
+                const effort = normalizeThinkingEffort(rawEffort) ?? (rawModel ? extractThinkingEffort(rawModel) : undefined) ?? '';
+                if (effortCache.size < 512) effortCache.set(key, effort);
+                return effort;
             };
             const resolveLock = (
                 rawUsd: unknown,
@@ -1901,11 +2256,11 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                     }
                 }
                 const usdNum = typeof effectiveRawUsd === 'number' && Number.isFinite(effectiveRawUsd) && effectiveRawUsd >= 0 ? effectiveRawUsd : null;
-                const price = parseUnitPrice(effectiveRawPrice);
+                const { price, isUnpricedZero } = parseUnitPrice(effectiveRawPrice);
                 const promptTokens = Math.max(0, inputTokens) + Math.max(0, cachedTokens) + Math.max(0, cacheWriteTokens);
                 const priced = usdNum !== null
-                    && isValidRateLockPrice(price, cacheWriteTokens, promptTokens)
-                    && !isUnpricedZeroSentinel(price);
+                    && !isUnpricedZero
+                    && isValidRateLockPrice(price, cacheWriteTokens, promptTokens);
                 if (!priced) {
                     return {
                         usd: 0,
@@ -1948,8 +2303,8 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                 for (const row of conn.prepare(sql).iterate(...params)) {
                     const rawModel = String(row.model ?? '');
                     const rawEffort = typeof row.thinking_effort === 'string' ? row.thinking_effort : '';
-                    const hydratedModel = resolveDatabaseModelFullName(rawModel, null);
-                    const effort = normalizeThinkingEffort(rawEffort) ?? (rawModel ? extractThinkingEffort(rawModel) : undefined) ?? '';
+                    const hydratedModel = resolveCachedModel(rawModel);
+                    const effort = resolveCachedEffort(rawEffort, rawModel);
                     const inputTokens = Number(row.input_tokens ?? 0);
                     const outputTokens = Number(row.output_tokens ?? 0);
                     const cachedTokens = Number(row.cached_tokens ?? 0);
@@ -2054,8 +2409,8 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                 const env = normalizeEventEnvironment(ev);
                 const rawModel = String(ev.model ?? '');
                 const rawEffort = typeof ev.thinking_effort === 'string' ? ev.thinking_effort : '';
-                const hydratedModel = resolveDatabaseModelFullName(rawModel, null);
-                const effort = normalizeThinkingEffort(rawEffort) ?? (rawModel ? extractThinkingEffort(rawModel) : undefined) ?? '';
+                const hydratedModel = resolveCachedModel(rawModel);
+                const effort = resolveCachedEffort(rawEffort, rawModel);
                 const inputTokens = Number(ev.input_tokens ?? 0);
                 const outputTokens = Number(ev.output_tokens ?? 0);
                 const cachedTokens = Number(ev.cached_tokens ?? 0);
@@ -2129,7 +2484,7 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
             const acc = withReadTransaction(db, () => {
                 const txVersion = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
                 if (isUninitializedOrPartialDb(db, txVersion)) {
-                    return new InsightsAccumulator({ ...queryOpts, nowMs }, []);
+                    return { accumulator: new InsightsAccumulator({ ...queryOpts, nowMs }, []), scopeRollup: undefined };
                 }
                 if (txVersion !== 2)
                     throw Error(bt('ledger.err.unsupported_version'));
@@ -2165,7 +2520,8 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                 };
                 // E04: Count total & <10% idle snapshots in window before pushing down minUsedPct=10 + cursor scan
                 const quotaSnapshotCounts = countQuotaCycleSnapshots(db, snapshotBaseQuery, 10);
-                const indexMeta = useIndex ? preloadInsightsMetaFromIndex(db, resolvedOpts, bounds.startSec, asOfExclusiveSec) : undefined;
+                const preloadResult = useIndex ? preloadInsightsMetaFromIndex(db, resolvedOpts, bounds.startSec, asOfExclusiveSec) : undefined;
+                const indexMeta = preloadResult?.meta;
                 const fallbackPairs = useIndex ? undefined : preloadFallbackAccountIdentityPairs(db, asOfExclusiveSec);
                 const snapshots = readQuotaCycleSnapshotsForInsights(
                     db,
@@ -2178,6 +2534,7 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                     useIndex,
                     indexMeta?.accountIdentityPairs ?? fallbackPairs,
                 );
+                const useOrderedStream = useIndex ? (indexMeta?.streamOrderedBySessionGroup === true) : true;
                 const preloadedMeta: InsightsPreloadedMeta = {
                     ...(indexMeta ?? {
                         accountIdentityPairs: fallbackPairs,
@@ -2227,22 +2584,59 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                         ...(!hasQuotaMatchers ? { environmentId: resolvedOpts.environmentId } : {}),
                     }
                     : undefined;
+                const fallbackScopeAcc = !useIndex && queryOpts.includeScopeRollup
+                    ? new Map<string, LedgerScopeRollupAccount>()
+                    : null;
+                const fallbackScopeEnv = !useIndex && queryOpts.includeScopeRollup
+                    ? new Map<string, LedgerScopeRollupEnvironment>()
+                    : null;
                 streamInsightEventSamples(
                     db,
-                    sample => accumulator.addEvent(sample),
+                    sample => {
+                        if (fallbackScopeAcc && fallbackScopeEnv && sample.timestamp > 0 && sample.timestamp < asOfExclusiveSec) {
+                            const ak = `${sample.account_id}\0${sample.account_email_lower}`;
+                            const pa = fallbackScopeAcc.get(ak);
+                            if (pa) {
+                                pa.total_tokens += sample.total_tokens;
+                                pa.request_count += 1;
+                            } else {
+                                fallbackScopeAcc.set(ak, { account_id: sample.account_id, account_email_lower: sample.account_email_lower, total_tokens: sample.total_tokens, request_count: 1 });
+                            }
+                            const ek = sample.env_kind === 'ssh' ? sample.env_id : 'local';
+                            if (ek) {
+                                const pe = fallbackScopeEnv.get(ek);
+                                if (pe) {
+                                    pe.total_tokens += sample.total_tokens;
+                                    pe.request_count += 1;
+                                } else {
+                                    fallbackScopeEnv.set(ek, { env_kind: sample.env_kind, env_id: ek, env_label: sample.env_kind === 'ssh' ? ek : '', total_tokens: sample.total_tokens, request_count: 1 });
+                                }
+                            }
+                        }
+                        accumulator.addEvent(sample);
+                    },
                     useIndex
                         ? {
                             startSec: pushStart,
                             endExclusiveSec: effectiveEndExclusiveSec,
                             useIndex: true,
                             filter: insightsPushFilter,
-                            orderBySessionGroup: true,
+                            orderBySessionGroup: useOrderedStream,
                         }
                         : { useIndex: false, endExclusiveSec: asOfExclusiveSec, orderBySessionGroup: true },
                 );
-                return accumulator;
+                const resolvedScopeRollup: LedgerScopeRollup | undefined = preloadResult?.scopeRollup ?? (
+                    fallbackScopeAcc && fallbackScopeEnv
+                        ? { accounts: [...fallbackScopeAcc.values()], environments: [...fallbackScopeEnv.values()] }
+                        : undefined
+                );
+                return { accumulator, scopeRollup: resolvedScopeRollup };
             });
-            return acc.finalize();
+            const finalized = acc.accumulator.finalize();
+            if (acc.scopeRollup) {
+                return { ...finalized, _scope_rollup: acc.scopeRollup };
+            }
+            return finalized;
         }
         if (operation === 'query-annual-report') {
             const queryOpts = (options ?? {}) as AnnualReportQueryOptions;
@@ -2253,7 +2647,7 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
             const acc = withReadTransaction(db, () => {
                 const txVersion = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
                 if (isUninitializedOrPartialDb(db, txVersion)) {
-                    return new AnnualReportAccumulator({ ...queryOpts, nowMs });
+                    return { accumulator: new AnnualReportAccumulator({ ...queryOpts, nowMs }), scopeRollup: undefined };
                 }
                 if (txVersion !== 2)
                     throw Error(bt('ledger.err.unsupported_version'));
@@ -2276,17 +2670,47 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                     nowMs,
                     accountEmail: emailIsConflicting ? undefined : (rawFilterAccEmail || undefined),
                 };
-                const preloadedMeta = useIndex
+                const preloadResult = useIndex
                     ? preloadAnnualMetaFromIndex(db, resolvedOpts, bounds, nowMs)
-                    : {
-                        accountIdentityPairs: preloadFallbackAccountIdentityPairs(db, asOfExclusiveSec),
-                        accountIdentityPairsComplete: true,
-                        streamOrderedBySessionGroup: true,
-                    };
+                    : undefined;
+                const useOrderedStream = useIndex ? (preloadResult?.meta.streamOrderedBySessionGroup === true) : true;
+                const preloadedMeta: AnnualReportPreloadedMeta = preloadResult?.meta ?? {
+                    accountIdentityPairs: preloadFallbackAccountIdentityPairs(db, asOfExclusiveSec),
+                    accountIdentityPairsComplete: true,
+                    streamOrderedBySessionGroup: true,
+                };
                 const accumulator = new AnnualReportAccumulator(resolvedOpts, preloadedMeta);
+                const fallbackScopeAcc = !useIndex && queryOpts.includeScopeRollup
+                    ? new Map<string, LedgerScopeRollupAccount>()
+                    : null;
+                const fallbackScopeEnv = !useIndex && queryOpts.includeScopeRollup
+                    ? new Map<string, LedgerScopeRollupEnvironment>()
+                    : null;
                 streamInsightEventSamples(
                     db,
-                    sample => accumulator.addEvent(sample),
+                    sample => {
+                        if (fallbackScopeAcc && fallbackScopeEnv && sample.timestamp > 0 && sample.timestamp < asOfExclusiveSec) {
+                            const ak = `${sample.account_id}\0${sample.account_email_lower}`;
+                            const pa = fallbackScopeAcc.get(ak);
+                            if (pa) {
+                                pa.total_tokens += sample.total_tokens;
+                                pa.request_count += 1;
+                            } else {
+                                fallbackScopeAcc.set(ak, { account_id: sample.account_id, account_email_lower: sample.account_email_lower, total_tokens: sample.total_tokens, request_count: 1 });
+                            }
+                            const ek = sample.env_kind === 'ssh' ? sample.env_id : 'local';
+                            if (ek) {
+                                const pe = fallbackScopeEnv.get(ek);
+                                if (pe) {
+                                    pe.total_tokens += sample.total_tokens;
+                                    pe.request_count += 1;
+                                } else {
+                                    fallbackScopeEnv.set(ek, { env_kind: sample.env_kind, env_id: ek, env_label: sample.env_kind === 'ssh' ? ek : '', total_tokens: sample.total_tokens, request_count: 1 });
+                                }
+                            }
+                        }
+                        accumulator.addEvent(sample);
+                    },
                     useIndex
                         ? {
                             // E09: Look back 2h before Jan 1 00:00 so Jan 1 04:00-04:59 preserves Dec 31 22:00-23:59 continuity
@@ -2298,13 +2722,22 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                                 accountEmail: resolvedOpts.accountEmail,
                                 environmentId: resolvedOpts.environmentId,
                             },
-                            orderBySessionGroup: true,
+                            orderBySessionGroup: useOrderedStream,
                         }
                         : { useIndex: false, endExclusiveSec: asOfExclusiveSec, orderBySessionGroup: true },
                 );
-                return accumulator;
+                const resolvedScopeRollup: LedgerScopeRollup | undefined = preloadResult?.scopeRollup ?? (
+                    fallbackScopeAcc && fallbackScopeEnv
+                        ? { accounts: [...fallbackScopeAcc.values()], environments: [...fallbackScopeEnv.values()] }
+                        : undefined
+                );
+                return { accumulator, scopeRollup: resolvedScopeRollup };
             });
-            return acc.finalize();
+            const finalized = acc.accumulator.finalize();
+            if (acc.scopeRollup) {
+                return { ...finalized, _scope_rollup: acc.scopeRollup };
+            }
+            return finalized;
         }
         if (operation === 'ledger-state') {
             return withReadTransaction(db, () => {
@@ -3883,8 +4316,25 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
             },
         };
     }
+    catch (err) {
+        failedDuringOp = true;
+        throw err;
+    }
     finally {
-        db.close();
+        if (canPoolReadOnly && !failedDuringOp && pooledIdentity) {
+            pooledReadConn = { path, identity: pooledIdentity, db, timer: null };
+            schedulePooledReadClose();
+        } else {
+            if (reusedPooledRead) {
+                closePooledReadConn();
+            } else {
+                try {
+                    db.close();
+                } catch {
+                    // ignore close errors
+                }
+            }
+        }
     }
 }
 if (workerData && typeof workerData === 'object' && typeof workerData.operation === 'string') {

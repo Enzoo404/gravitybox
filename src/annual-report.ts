@@ -5,8 +5,6 @@ import {
   createReportPublicModelLabelResolver,
   matchesInsightAccountFilter,
   matchesInsightEnvironmentFilter,
-  normalizeInsightBaseModel,
-  resolveScopedSessionKey,
   sanitizePublicModelDisplayName,
   sanitizePublicModelId,
   type CodingMomentRecord,
@@ -16,13 +14,14 @@ import {
   type DevProfileCardData,
   type InsightEventSample,
   type InsightsLocale,
+  type LedgerScopeRollup,
   type ModelMixCardData,
   type ReportDataAvailability,
   type SessionDepthCardData,
   type SessionDepthTopTask,
   type StreakDateRange,
 } from './usage-insights.js';
-import { formatLocalDate, resolveCanonicalSessionGroupKey } from './usage-aggregate.js';
+import { formatLocalDate } from './usage-aggregate.js';
 
 export type AnnualReportPeriod = number | 'rolling_365' | 'all_time';
 
@@ -33,6 +32,8 @@ export interface AnnualReportQueryOptions {
   environmentId?: string;
   nowMs?: number;
   locale?: InsightsLocale;
+  /** Internal flag for UsageStatsManager to hydrate available_accounts/available_environments on large ledgers without running ledger.aggregate(). */
+  includeScopeRollup?: boolean;
 }
 
 export interface AnnualReportPrevYearSummary {
@@ -265,6 +266,8 @@ export interface AnnualReport {
   slides: AnnualReportSlide[];
   generated_at: number;
   locale: InsightsLocale;
+  /** Internal rollup attached by worker when includeScopeRollup=true; stripped by UsageStatsManager before public return. */
+  _scope_rollup?: LedgerScopeRollup;
 }
 
 function round1(v: number): number {
@@ -631,8 +634,8 @@ export class AnnualReportAccumulator {
       return;
     }
 
-    const d = new Date(ev.timestamp * 1000);
-    const y = d.getFullYear();
+    const dt = this.inner.resolveDateTimeParts(ev.timestamp);
+    const y = dt.year;
     if (y >= 2020 && y <= 2100) this.allYears.add(y);
     if (this.firstEverTimestampSec === null || ev.timestamp < this.firstEverTimestampSec) {
       this.firstEverTimestampSec = ev.timestamp;
@@ -646,8 +649,8 @@ export class AnnualReportAccumulator {
     ) {
       this.prevYearTokens += ev.total_tokens;
       this.prevYearRequests += 1;
-      this.prevYearActiveDays.add(formatLocalDate(d));
-      const pm = normalizeInsightBaseModel(ev.model);
+      this.prevYearActiveDays.add(dt.dayKey);
+      const pm = this.inner.resolveCachedBaseModel(ev.model);
       this.prevYearModelTokens.set(pm, (this.prevYearModelTokens.get(pm) ?? 0) + ev.total_tokens);
     }
     if (ev.timestamp < this.bounds.startSec) {
@@ -662,7 +665,7 @@ export class AnnualReportAccumulator {
     this.inner.addEvent(ev);
 
     // 每日活跃热力图与星期分布
-    const dayKey = formatLocalDate(d);
+    const dayKey = dt.dayKey;
     const prevDay = this.dailyActivityMap.get(dayKey);
     if (prevDay) {
       prevDay.tokens += ev.total_tokens;
@@ -670,7 +673,7 @@ export class AnnualReportAccumulator {
     } else {
       this.dailyActivityMap.set(dayKey, { tokens: ev.total_tokens, requests: 1 });
     }
-    const weekdayMon0 = (d.getDay() + 6) % 7;
+    const weekdayMon0 = (dt.dow + 6) % 7;
     this.byWeekdayRequests[weekdayMon0]! += 1;
 
     // D16+D17: Scoped session curve with permutation-invariant power-of-2 timestamp bucketing (<= 2048 buckets)
@@ -684,14 +687,18 @@ export class AnnualReportAccumulator {
       }
       ids.add(evAccId);
     }
-    const sKey = resolveScopedSessionKey(ev);
-    if (sKey) {
-      const firstNul = sKey.indexOf('\0');
-      const secondNul = firstNul >= 0 ? sKey.indexOf('\0', firstNul + 1) : -1;
-      const envScope = firstNul >= 0 && secondNul > firstNul ? sKey.slice(firstNul + 1, secondNul) : 'local';
-      const baseKey = secondNul >= 0 ? sKey.slice(secondNul + 1) : sKey;
+    const curveGroupKey = this.inner.resolveCachedSessionGroupKey(ev);
+    if (curveGroupKey) {
+      const nulIdx = curveGroupKey.indexOf('\0');
+      const envScope = nulIdx >= 0 ? curveGroupKey.slice(0, nulIdx) : 'local';
+      const baseKey = nulIdx >= 0 ? curveGroupKey.slice(nulIdx + 1) : curveGroupKey;
+      const accScope = evAccId
+        ? `id:${evAccId}`
+        : evEmailLower
+          ? `email:${evEmailLower}`
+          : 'anon';
+      const sKey = `${accScope}\0${curveGroupKey}`;
       if (this.streamOrderedBySessionGroup) {
-        const curveGroupKey = resolveCanonicalSessionGroupKey(ev);
         if (this.currentCurveGroupKey !== null && curveGroupKey !== this.currentCurveGroupKey) {
           this.flushSessionCurveGroup();
         }
@@ -728,7 +735,7 @@ export class AnnualReportAccumulator {
       }
     }
 
-    const monthKey = `${y}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const monthKey = dt.monthKey;
     let row = this.monthlyTokens.get(monthKey);
     if (!row) {
       row = {
@@ -765,7 +772,7 @@ export class AnnualReportAccumulator {
     row.cached += ev.cached_tokens;
     row.prompt += evPromptTokens;
 
-    const baseModel = normalizeInsightBaseModel(ev.model);
+    const baseModel = this.inner.resolveCachedBaseModel(ev.model);
     row.modelTokens.set(baseModel, (row.modelTokens.get(baseModel) ?? 0) + ev.total_tokens);
     row.modelRequests.set(baseModel, (row.modelRequests.get(baseModel) ?? 0) + 1);
   }

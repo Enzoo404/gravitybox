@@ -438,7 +438,7 @@ export function AnnualReportGallery({
   );
   const hasData = report === null ? true : report.has_data !== false && slides.length > 0;
 
-  // Step 2: Fetch canonical 3:4 WYSIWYG preview pages + Page 7 Annual Chronicle Long Scroll
+  // Step 2: Progressive WYSIWYG preview hydration — render active slide immediately, then hydrate full 6+1 deck in background
   useEffect(() => {
     if (!active || !reportReadyKey || reportReadyKey !== scopeSignature || !hasData || slides.length === 0) {
       setPreviewReadyKey('');
@@ -449,8 +449,13 @@ export function AnnualReportGallery({
     setPreviewReadyKey('');
     setLoadingPreview(true);
     const safeNickname = appliedNickname.trim() && !looksLikeEmail(appliedNickname) ? appliedNickname.trim() : undefined;
+    const totalExpected = slides.length + 1;
+    const targetIdx = Math.max(0, Math.min(totalExpected - 1, slideIdx));
+    const isLongTarget = targetIdx === slides.length;
 
     void (async () => {
+      let fullDeckDone = false;
+      let firstFrameSvg: string | null = null;
       try {
         const basePayload = {
           command: 'insights_poster_svg',
@@ -465,11 +470,44 @@ export function AnnualReportGallery({
           nickname: safeNickname,
           ...(report?.snapshot_id ? { snapshotId: report.snapshot_id } : {}),
         };
-        const [pagesReply, longReply] = await Promise.all([
-          backendRequest<PosterSvgReply>({ ...basePayload, kind: 'annual_pdf_pages' }),
-          backendRequest<PosterSvgReply>({ ...basePayload, kind: 'annual_long' }),
-        ]);
+        const pagesPromise = backendRequest<PosterSvgReply>({ ...basePayload, kind: 'annual_pdf_pages' });
+        const longPromise = backendRequest<PosterSvgReply>({ ...basePayload, kind: 'annual_long' });
+
+        // Stage 1: Prioritize active page for immediate first frame
+        const firstPromise = isLongTarget
+          ? longPromise
+          : backendRequest<PosterSvgReply>({
+              ...basePayload,
+              kind: 'annual_slide',
+              slideId: slides[targetIdx]?.id ?? 'cover',
+            });
+        void firstPromise
+          .then((firstReply) => {
+            if (fullDeckDone || seq !== previewSeqRef.current) return;
+            if (firstReply?.ok && typeof firstReply.svg === 'string' && firstReply.svg.trim()) {
+              firstFrameSvg = firstReply.svg;
+              const sparse: PosterSvgPage[] = Array.from({ length: totalExpected }, () => ({
+                width: 1080,
+                height: 1440,
+                svg: '',
+              }));
+              sparse[targetIdx] = {
+                width: firstReply.width ?? 1080,
+                height: firstReply.height ?? (isLongTarget ? 2400 : 1440),
+                svg: firstReply.svg,
+              };
+              setPreviewPages(sparse);
+              setLoadingPreview(false);
+            }
+          })
+          .catch(() => {
+            // Fall through to full deck hydration
+          });
+
+        // Stage 2: Background full 6-page + long scroll hydration
+        const [pagesReply, longReply] = await Promise.all([pagesPromise, longPromise]);
         if (seq !== previewSeqRef.current) return;
+        fullDeckDone = true;
         if (pagesReply?.ok) {
           const normalized = normalizePosterPages(
             pagesReply.pages,
@@ -484,6 +522,10 @@ export function AnnualReportGallery({
               svg: longReply.svg,
             });
           }
+          // Preserve exact SVG reference for already-painted active slide so SafeInlinePosterSvg skips re-parsing/re-animating
+          if (firstFrameSvg && normalized[targetIdx] && normalized[targetIdx].svg === firstFrameSvg) {
+            normalized[targetIdx] = { ...normalized[targetIdx], svg: firstFrameSvg };
+          }
           setPreviewPages(normalized);
           setPreviewReadyKey(reqPreviewKey);
         }
@@ -495,6 +537,7 @@ export function AnnualReportGallery({
         }
       }
     })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     active,
     reportReadyKey,

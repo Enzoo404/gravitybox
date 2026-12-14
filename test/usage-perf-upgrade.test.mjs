@@ -642,3 +642,129 @@ test('Phase 2 用量与计费降耗契约：loadRawPricingTable 零缓存雪崩�
   assert.equal(agg.custom?.totals.cache_write_tokens, 40_000);
   assert.ok(Math.abs((agg.custom?.estimated_usd ?? 0) - 0.765) < 1e-6, `Claude cacheWrite 费用应精确为 0.765，实得 ${agg.custom?.estimated_usd}`);
 });
+
+test('Phase 3 洞察与年度报告性能契约：大账本跳过 ledger.aggregate()、_scope_rollup 剥离与 5 分钟水位扫后缓存复用', async t => {
+  const { UsageStatsManager } = await import('../dist/usage.js');
+  const { DEFAULT_API_PRICES } = await import('../dist/pricing.js');
+
+  const sandbox = await createSandbox(t, 'gb-perf-p3-');
+  const stateDir = join(sandbox.dir, 'state');
+  const homeDir = join(sandbox.dir, 'home');
+  await mkdir(stateDir, { recursive: true });
+  await mkdir(join(homeDir, '.gemini', 'antigravity', 'conversations'), { recursive: true });
+
+  const mgr = new UsageStatsManager({
+    stateDir,
+    geminiDir: join(homeDir, '.gemini'),
+    cacheDir: join(sandbox.dir, 'cache'),
+  });
+  sandbox.defer(() => mgr.shutdown(1000));
+  mgr.setKnownAccounts([{ id: 'acc-p3', email: 'dev@example.com', name: 'Dev' }]);
+
+  const nowSec = Math.floor(Date.now() / 1000) - 300;
+  await mgr.ledger.save(
+    [
+      {
+        event_key: shaKey('p3-ins-ev-1'),
+        source_id: 'src-p3-1',
+        db_file: 'conv-p3-1.db',
+        trajectory_id: 'traj-p3-1',
+        model: 'claude-sonnet-4-6',
+        account_id: 'acc-p3',
+        account_email: 'dev@example.com',
+        account_confidence: 'observed',
+        environment_kind: 'local',
+        environment_id: 'local',
+        timestamp_seconds: nowSec,
+        input_tokens: 10_000,
+        output_tokens: 2_000,
+        cached_tokens: 30_000,
+        cache_write_tokens: 5_000,
+        total_tokens: 47_000,
+      },
+      {
+        event_key: shaKey('p3-ins-ev-2'),
+        source_id: 'src-p3-2',
+        db_file: 'conv-p3-2.db',
+        trajectory_id: 'traj-p3-2',
+        model: 'gemini-3-pro',
+        account_id: 'acc-p3',
+        account_email: 'dev@example.com',
+        account_confidence: 'observed',
+        environment_kind: 'ssh',
+        environment_id: 'ssh:prod-box',
+        environment_label: 'prod-box',
+        timestamp_seconds: nowSec + 60,
+        input_tokens: 8_000,
+        output_tokens: 1_500,
+        cached_tokens: 12_000,
+        cache_write_tokens: 0,
+        total_tokens: 21_500,
+      },
+    ],
+    { billingPrices: DEFAULT_API_PRICES },
+  );
+  // 完成 event_index 全部回填阶段（fill -> verify_missing -> verify_extra -> ready）
+  for (let i = 0; i < 10; i++) {
+    const step = await mgr.ledger.backfillEventIndexStep({ batchSize: 1000, timeBudgetMs: 100 });
+    if (step.ready) break;
+  }
+
+  // 模拟大账本模式，并监控 ledger.aggregate 与 queryInsights/queryAnnualReport 调用次数
+  await mgr.loadUsageLedger();
+  mgr.largeLedger = true;
+  mgr.largeLedgerBaselinePresent = true;
+
+  let aggregateCalls = 0;
+  let queryInsightsCalls = 0;
+  let queryAnnualCalls = 0;
+  const origAgg = mgr.ledger.aggregate.bind(mgr.ledger);
+  const origIns = mgr.ledger.queryInsights.bind(mgr.ledger);
+  const origAnn = mgr.ledger.queryAnnualReport.bind(mgr.ledger);
+  mgr.ledger.aggregate = async (...args) => {
+    aggregateCalls += 1;
+    return origAgg(...args);
+  };
+  mgr.ledger.queryInsights = async (...args) => {
+    queryInsightsCalls += 1;
+    return origIns(...args);
+  };
+  mgr.ledger.queryAnnualReport = async (...args) => {
+    queryAnnualCalls += 1;
+    return origAnn(...args);
+  };
+
+  // 1) 强制刷新与常规查询大账本洞察和年度报告均不得调用 ledger.aggregate()
+  const ins1 = await mgr.getInsightsSummary({ range: '90d', locale: 'en', force: true });
+  const ann1 = await mgr.getAnnualReport({ year: 'all_time', locale: 'en', force: true });
+  assert.equal(aggregateCalls, 0, '大账本洞察与年度强制刷新不得白跑 ledger.aggregate()');
+  assert.equal('_scope_rollup' in ins1, false, '公开洞察报告必须剥离内部 _scope_rollup');
+  assert.equal('_scope_rollup' in ann1, false, '公开年度报告必须剥离内部 _scope_rollup');
+  assert.ok(ins1.available_accounts?.some(a => a.id === 'acc-p3' && a.request_count === 2), '应从 _scope_rollup 精确构建 available_accounts');
+  assert.ok(ins1.available_environments?.some(e => e.id === 'ssh:prod-box' && e.request_count === 1), '应从 _scope_rollup 精确构建 SSH available_environments');
+  assert.ok(ann1.available_accounts?.some(a => a.id === 'acc-p3' && a.request_count === 2));
+
+  // 2) 非强制预热写入 5 分钟水位化缓存后，即使超过 30s 本地扫盘窗口且无新事件，扫后复核应直接命中缓存（0 次额外 Worker SQLite 查询）
+  const insCached1 = await mgr.getInsightsSummary({ range: '90d', locale: 'en', force: false });
+  const annCached1 = await mgr.getAnnualReport({ year: 'all_time', locale: 'en', force: false });
+  assert.equal(insCached1.meta.total_requests, 2);
+  assert.equal(annCached1.totals.total_requests, 2);
+  const insCallsAfterWarm = queryInsightsCalls;
+  const annCallsAfterWarm = queryAnnualCalls;
+
+  // 模拟静置 45 秒（超过 30s 扫盘窗口，但仍在 5 分钟水位化缓存 TTL 内）
+  mgr.lastLargeLedgerScanAtMs = Date.now() - 45_000;
+  for (const entry of mgr.insightsReportCache.values()) {
+    entry.cachedWallMs -= 45_000;
+  }
+  for (const entry of mgr.annualReportCache.values()) {
+    entry.cachedWallMs -= 45_000;
+  }
+  const insReused = await mgr.getInsightsSummary({ range: '90d', locale: 'en', force: false });
+  const annReused = await mgr.getAnnualReport({ year: 'all_time', locale: 'en', force: false });
+  assert.equal(aggregateCalls, 0, '扫后复用阶段同样不得触发 ledger.aggregate()');
+  assert.equal(queryInsightsCalls, insCallsAfterWarm, '账本水位未变时应直接命中 5 分钟水位化洞察缓存');
+  assert.equal(queryAnnualCalls, annCallsAfterWarm, '账本水位未变时应直接命中 5 分钟水位化年度缓存');
+  assert.equal(insReused.meta.total_requests, 2);
+  assert.equal(annReused.totals.total_requests, 2);
+});

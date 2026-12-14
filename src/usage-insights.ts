@@ -38,6 +38,26 @@ export interface InsightCardGroup {
   }>;
 }
 
+export interface LedgerScopeRollupAccount {
+  account_id: string;
+  account_email_lower: string;
+  total_tokens: number;
+  request_count: number;
+}
+
+export interface LedgerScopeRollupEnvironment {
+  env_kind: 'local' | 'ssh';
+  env_id: string;
+  env_label: string;
+  total_tokens: number;
+  request_count: number;
+}
+
+export interface LedgerScopeRollup {
+  accounts: LedgerScopeRollupAccount[];
+  environments: LedgerScopeRollupEnvironment[];
+}
+
 export interface InsightsQueryOptions {
   range?: InsightsRangePreset;
   accountId?: string;
@@ -50,6 +70,8 @@ export interface InsightsQueryOptions {
   locale?: InsightsLocale;
   /** Internal flag for UsageStatsManager to hydrate per-environment totals into available_environments before stripping from public breakdown. */
   includeEnvironmentTotals?: boolean;
+  /** Internal flag for UsageStatsManager to hydrate available_accounts/available_environments on large ledgers without running ledger.aggregate(). */
+  includeScopeRollup?: boolean;
 }
 
 export interface InsightsEnvironmentTotal {
@@ -833,6 +855,8 @@ export interface InsightsReport {
   };
   card_order: InsightCardId[];
   card_groups: InsightCardGroup[];
+  /** Internal rollup attached by worker when includeScopeRollup=true; stripped by UsageStatsManager before public return. */
+  _scope_rollup?: LedgerScopeRollup;
 }
 
 export const INSIGHT_CARD_ORDER: InsightCardId[] = [
@@ -1351,47 +1375,56 @@ interface LocalDateTimeParts {
 }
 
 function createQuarterDateTimeResolver() {
-  const cache = new Map<number, LocalDateTimeParts>();
-  return (sec: number): LocalDateTimeParts & { minute: number } => {
-    const q = Math.floor(sec / 900);
-    let base = cache.get(q);
-    if (!base) {
-      const qSec = q * 900;
-      const d = new Date(qSec * 1000);
-      const year = d.getFullYear();
-      const month = d.getMonth() + 1;
-      const day = d.getDate();
-      const dow = d.getDay();
-      const hour = d.getHours();
-      const dayKey = `${year}-${pad2(month)}-${pad2(day)}`;
-      const dayLabel = `${pad2(month)}-${pad2(day)}`;
-      const diffToMon = (dow + 6) % 7;
-      const monday = new Date(year, month - 1, day - diffToMon);
-      const weekKey = `${monday.getFullYear()}-${pad2(monday.getMonth() + 1)}-${pad2(monday.getDate())}`;
-      const weekLabel = `${pad2(monday.getMonth() + 1)}-${pad2(monday.getDate())}`;
-      const monthKey = `${year}-${pad2(month)}`;
-      base = {
-        year,
-        month,
-        day,
-        dow,
-        hour,
-        dayKey,
-        dayLabel,
-        weekKey,
-        weekLabel,
-        monthKey,
-        bucketStartMinute: d.getMinutes(),
-      };
-      if (cache.size >= 32_768) {
-        const oldest = cache.keys().next().value;
-        if (oldest !== undefined) cache.delete(oldest);
+    const cache = new Map<number, LocalDateTimeParts>();
+    let lastMinuteBucket = -1;
+    let lastMinuteResult: (LocalDateTimeParts & { minute: number }) | null = null;
+    return (sec: number): LocalDateTimeParts & { minute: number } => {
+      const mBucket = Math.floor(sec / 60);
+      if (mBucket === lastMinuteBucket && lastMinuteResult !== null) {
+        return lastMinuteResult;
       }
-      cache.set(q, base);
-    }
-    const offsetMin = Math.max(0, Math.min(14, Math.floor((sec - q * 900) / 60)));
-    return { ...base, minute: (base.bucketStartMinute + offsetMin) % 60 };
-  };
+      const q = Math.floor(sec / 900);
+      let base = cache.get(q);
+      if (!base) {
+        const qSec = q * 900;
+        const d = new Date(qSec * 1000);
+        const year = d.getFullYear();
+        const month = d.getMonth() + 1;
+        const day = d.getDate();
+        const dow = d.getDay();
+        const hour = d.getHours();
+        const dayKey = `${year}-${pad2(month)}-${pad2(day)}`;
+        const dayLabel = `${pad2(month)}-${pad2(day)}`;
+        const diffToMon = (dow + 6) % 7;
+        const monday = new Date(year, month - 1, day - diffToMon);
+        const weekKey = `${monday.getFullYear()}-${pad2(monday.getMonth() + 1)}-${pad2(monday.getDate())}`;
+        const weekLabel = `${pad2(monday.getMonth() + 1)}-${pad2(monday.getDate())}`;
+        const monthKey = `${year}-${pad2(month)}`;
+        base = {
+          year,
+          month,
+          day,
+          dow,
+          hour,
+          dayKey,
+          dayLabel,
+          weekKey,
+          weekLabel,
+          monthKey,
+          bucketStartMinute: d.getMinutes(),
+        };
+        if (cache.size >= 32_768) {
+          const oldest = cache.keys().next().value;
+          if (oldest !== undefined) cache.delete(oldest);
+        }
+        cache.set(q, base);
+      }
+      const offsetMin = Math.max(0, Math.min(14, Math.floor((sec - q * 900) / 60)));
+      const res = { ...base, minute: (base.bucketStartMinute + offsetMin) % 60 };
+      lastMinuteBucket = mBucket;
+      lastMinuteResult = res;
+      return res;
+    };
 }
 
 function dayKeyFromSec(sec: number): { key: string; label: string } {
@@ -1970,7 +2003,49 @@ export class InsightsAccumulator {
   private readonly granularity: 'day' | 'week' | 'month';
   private readonly trendGranularity: 'week' | 'month';
   private readonly resolveDateTime = createQuarterDateTimeResolver();
+  private readonly baseModelCache = new Map<string, string>();
+  private readonly thinkingEffortCache = new Map<string, ThinkingEffortLevel | null>();
+  private readonly sessionGroupKeyCache = new Map<string, string>();
   private reportModelLabelResolver: (baseModel: string) => string = sanitizePublicModelDisplayName;
+
+  /** Public wrapper exposing the 15-minute bucketed local date/time cache to AnnualReportAccumulator. */
+  public resolveDateTimeParts(timestampSec: number): LocalDateTimeParts & { minute: number } {
+    return this.resolveDateTime(timestampSec);
+  }
+
+  /** Instance-memoized session group key resolution (bounded to avoid O(N) memory on 1M-session ledgers). */
+  public resolveCachedSessionGroupKey(ev: InsightEventSample): string {
+    const rawCacheKey = `${ev.env_kind}\0${ev.env_id}\0${ev.trajectory_id ?? ''}\0${ev.source_id}\0${ev.db_file}`;
+    const cached = this.sessionGroupKeyCache.get(rawCacheKey);
+    if (cached !== undefined) return cached;
+    const resolved = resolveCanonicalSessionGroupKey(ev);
+    if (this.sessionGroupKeyCache.size < 4096) {
+      this.sessionGroupKeyCache.set(rawCacheKey, resolved);
+    }
+    return resolved;
+  }
+
+  /** Instance-memoized base model normalization (typically <=30 distinct models per ledger). */
+  public resolveCachedBaseModel(rawModel: string): string {
+    const cached = this.baseModelCache.get(rawModel);
+    if (cached !== undefined) return cached;
+    const normalized = normalizeInsightBaseModel(rawModel);
+    if (this.baseModelCache.size < 512) {
+      this.baseModelCache.set(rawModel, normalized);
+    }
+    return normalized;
+  }
+
+  private resolveCachedThinkingEffort(rawEffort: string | undefined, rawModel: string): ThinkingEffortLevel | null {
+    const key = rawEffort ? `${rawEffort}\0${rawModel}` : rawModel;
+    const cached = this.thinkingEffortCache.get(key);
+    if (cached !== undefined) return cached;
+    const resolved = resolveInsightThinkingEffort(rawEffort, rawModel);
+    if (this.thinkingEffortCache.size < 512) {
+      this.thinkingEffortCache.set(key, resolved);
+    }
+    return resolved;
+  }
 
   private readonly availableYears = new Set<number>();
   private hasAnySshData = false;
@@ -2778,8 +2853,8 @@ export class InsightsAccumulator {
     }
     if (ev.timestamp >= this.effectiveEndExclusiveSec) return;
 
-    const baseModel = normalizeInsightBaseModel(ev.model);
-    const effort = resolveInsightThinkingEffort(ev.thinking_effort, ev.model);
+    const baseModel = this.resolveCachedBaseModel(ev.model);
+    const effort = this.resolveCachedThinkingEffort(ev.thinking_effort, ev.model);
     const isDeepEffort = effort !== null && DEEP_THINKING_EFFORTS.has(effort);
 
     this.totalRequests += 1;
@@ -2939,32 +3014,33 @@ export class InsightsAccumulator {
 
     // Order-independent bitmask for late-night (23:00-04:59) & early-bird (05:00-07:59)
     this.dayHourMask.set(dt.dayKey, (this.dayHourMask.get(dt.dayKey) ?? 0) | (1 << hour));
-    const hhmm = `${pad2(hour)}:${pad2(dt.minute)}`;
-    const minOfDay = hour * 60 + dt.minute;
     if (hour === 23 || (hour >= 0 && hour <= 3)) {
       const offsetMin = ((hour - 5 + 24) % 24) * 60 + dt.minute;
       const prev = this.dayLateDirectCandidates.get(dt.dayKey);
       if (!prev || offsetMin > prev.offsetMin || (offsetMin === prev.offsetMin && baseModel.localeCompare(prev.model) < 0)) {
-        this.dayLateDirectCandidates.set(dt.dayKey, { offsetMin, time: hhmm, date: dt.dayKey, model: baseModel });
+        this.dayLateDirectCandidates.set(dt.dayKey, { offsetMin, time: `${pad2(hour)}:${pad2(dt.minute)}`, date: dt.dayKey, model: baseModel });
       }
     } else if (hour === 4) {
       const offsetMin = ((hour - 5 + 24) % 24) * 60 + dt.minute;
-      const entry = { offsetMin, minOfDay, time: hhmm, date: dt.dayKey, model: baseModel };
+      const minOfDay = hour * 60 + dt.minute;
       const prev = this.dayHour4Candidates.get(dt.dayKey);
       if (!prev) {
+        const entry = { offsetMin, minOfDay, time: `${pad2(hour)}:${pad2(dt.minute)}`, date: dt.dayKey, model: baseModel };
         this.dayHour4Candidates.set(dt.dayKey, { latest: entry, earliest: entry });
       } else {
-        if (offsetMin > prev.latest.offsetMin || (offsetMin === prev.latest.offsetMin && baseModel.localeCompare(prev.latest.model) < 0)) {
-          prev.latest = entry;
-        }
-        if (minOfDay < prev.earliest.minOfDay || (minOfDay === prev.earliest.minOfDay && baseModel.localeCompare(prev.earliest.model) < 0)) {
-          prev.earliest = entry;
+        const needLatest = offsetMin > prev.latest.offsetMin || (offsetMin === prev.latest.offsetMin && baseModel.localeCompare(prev.latest.model) < 0);
+        const needEarliest = minOfDay < prev.earliest.minOfDay || (minOfDay === prev.earliest.minOfDay && baseModel.localeCompare(prev.earliest.model) < 0);
+        if (needLatest || needEarliest) {
+          const entry = { offsetMin, minOfDay, time: `${pad2(hour)}:${pad2(dt.minute)}`, date: dt.dayKey, model: baseModel };
+          if (needLatest) prev.latest = entry;
+          if (needEarliest) prev.earliest = entry;
         }
       }
     } else if (EARLY_BIRD_HOURS.has(hour)) {
+      const minOfDay = hour * 60 + dt.minute;
       const prev = this.dayEarlyMorningCandidates.get(dt.dayKey);
       if (!prev || minOfDay < prev.minOfDay || (minOfDay === prev.minOfDay && baseModel.localeCompare(prev.model) < 0)) {
-        this.dayEarlyMorningCandidates.set(dt.dayKey, { minOfDay, time: hhmm, date: dt.dayKey, model: baseModel });
+        this.dayEarlyMorningCandidates.set(dt.dayKey, { minOfDay, time: `${pad2(hour)}:${pad2(dt.minute)}`, date: dt.dayKey, model: baseModel });
       }
     }
 
@@ -3105,12 +3181,18 @@ export class InsightsAccumulator {
     }
 
     // Session depth & multi-host footprint (strict account+env scoped key, zero cross-account collision)
-    const baseSessionKey = resolveSessionKey(ev);
-    const sessionKey = resolveScopedSessionKey(ev);
-    if (sessionKey && baseSessionKey) {
-      const envScope = ev.env_kind === 'ssh' ? `ssh:${(ev.env_id || 'remote').trim()}` : 'local';
+    const groupKey = this.resolveCachedSessionGroupKey(ev);
+    if (groupKey) {
+      const nulIdx = groupKey.indexOf('\0');
+      const envScope = nulIdx >= 0 ? groupKey.slice(0, nulIdx) : (ev.env_kind === 'ssh' ? `ssh:${(ev.env_id || 'remote').trim()}` : 'local');
+      const baseSessionKey = nulIdx >= 0 ? groupKey.slice(nulIdx + 1) : groupKey;
+      const accScope = rawEvAccId
+        ? `id:${rawEvAccId}`
+        : rawEvEmail
+          ? `email:${rawEvEmail}`
+          : 'anon';
+      const sessionKey = `${accScope}\0${groupKey}`;
       if (this.streamOrderedBySessionGroup) {
-        const groupKey = resolveCanonicalSessionGroupKey(ev);
         if (this.currentSessionGroupKey !== null && groupKey !== this.currentSessionGroupKey) {
           this.flushActiveSessions();
         }
