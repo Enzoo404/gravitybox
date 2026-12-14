@@ -10,6 +10,7 @@ import {
     normalizeEventEnvironment,
     resolveDatabaseModelFullName,
 } from '../usage-types.js';
+import { getModelMappingEpoch } from '../model-catalog.js';
 import {
     extractThinkingEffort,
     normalizeThinkingEffort,
@@ -372,17 +373,37 @@ export function createEmptyPeriod(): TokenUsagePeriod {
     };
 }
 
+let hydratedModelCacheEpoch = -1;
+const hydratedModelCache = new Map<string, { resolved: string; inferredEffort?: ThinkingEffortLevel }>();
+
+export function resolveHydratedModelInfo(rawModel: string): { resolved: string; inferredEffort?: ThinkingEffortLevel } {
+    const epoch = getModelMappingEpoch();
+    if (epoch !== hydratedModelCacheEpoch) {
+        hydratedModelCache.clear();
+        hydratedModelCacheEpoch = epoch;
+    }
+    const hit = hydratedModelCache.get(rawModel);
+    if (hit) return hit;
+    const entry = {
+        resolved: resolveDatabaseModelFullName(rawModel, null),
+        inferredEffort: rawModel ? extractThinkingEffort(rawModel) : undefined,
+    };
+    if (hydratedModelCache.size < 1024) {
+        hydratedModelCache.set(rawModel, entry);
+    }
+    return entry;
+}
+
 export function hydrateIndexedLedgerEvent(event: LedgerEvent): void {
     const rawModel = event.model;
-    const effort =
-        normalizeThinkingEffort(event.thinking_effort) ??
-        (rawModel ? extractThinkingEffort(rawModel) : undefined);
+    const info = resolveHydratedModelInfo(rawModel);
+    const effort = normalizeThinkingEffort(event.thinking_effort) ?? info.inferredEffort;
     if (effort) {
         event.thinking_effort = effort;
     } else if ('thinking_effort' in event && event.thinking_effort !== undefined) {
         delete event.thinking_effort;
     }
-    event.model = resolveDatabaseModelFullName(rawModel, null);
+    event.model = info.resolved;
 }
 
 export interface IndexedLedgerRow {

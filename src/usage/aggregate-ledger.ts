@@ -163,6 +163,17 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
     let changedRateMinSeq = Number.POSITIVE_INFINITY;
     let healedUnpricedCount = 0;
     const firstSequence = dryRunLocks ? null : db.prepare('SELECT MIN(seq) AS seq FROM event_revisions WHERE event_key=?');
+    const compactPriceCache = new WeakMap<ApiPricing, { compact: ApiPricing; json: string }>();
+    const getCompactPrice = (price: ApiPricing): { compact: ApiPricing; json: string } => {
+        let hit = compactPriceCache.get(price);
+        if (!hit) {
+            const { intervals: _intervals, ...compact } = price as ApiPricing & { intervals?: unknown };
+            const compactPrice = compact as ApiPricing;
+            hit = { compact: compactPrice, json: JSON.stringify(compactPrice) };
+            compactPriceCache.set(price, hit);
+        }
+        return hit;
+    };
     let writeTxOpened = false;
     const ensureWriteTx = () => {
         if (!dryRunLocks && !writeTxOpened) {
@@ -183,34 +194,38 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
         if (dryRunLocks) {
             const dry = dryRunLocks.get(event.event_key);
             if (dry) {
-                locked = JSON.parse(dry.unit_price) as ApiPricing;
+                locked = parseUnitPrice(dry.unit_price);
                 existingUsd = dry.usd;
                 hasRawLock = true;
             } else if (!options.ignoreLegacyRates && event.legacy_event_key && legacyLockVerifier.canInheritLegacyLock(event.event_key, event.legacy_event_key, event)) {
                 const legacyDry = dryRunLocks.get(event.legacy_event_key);
                 if (legacyDry) {
-                    locked = JSON.parse(legacyDry.unit_price) as ApiPricing;
+                    locked = parseUnitPrice(legacyDry.unit_price);
                     if (existingUsd === null && legacyDry.usd !== undefined) existingUsd = Number(legacyDry.usd);
                     hasLegacyDryLock = true;
                 }
             }
         }
         const key = event.model;
-        if (!priceEntries.has(key))
-            priceEntries.set(key, lookupPricingEntry(options.prices, key)?.entry);
+        let priceEntry = priceEntries.get(key);
+        if (priceEntry === undefined && !priceEntries.has(key)) {
+            priceEntry = lookupPricingEntry(options.prices, key)?.entry;
+            priceEntries.set(key, priceEntry);
+        }
         const zeroSentinel = isUnpricedZeroSentinel(locked);
         const cw = event.cache_write_tokens ?? 0;
+        const promptTokens = event.input_tokens + event.cached_tokens + cw;
+        const lockedEffective = locked && !zeroSentinel ? resolveContextTierPricing(locked, promptTokens) : null;
         const lockedMissingCw = Boolean(
-            locked &&
+            lockedEffective &&
             cw > 0 &&
-            (() => {
-                const eff = resolveContextTierPricing(locked, event.input_tokens + event.cached_tokens + cw);
-                return !Number.isFinite(eff.cacheWrite) || eff.cacheWrite! < 0;
-            })()
+            (!Number.isFinite(lockedEffective.cacheWrite) || lockedEffective.cacheWrite! < 0)
         );
         const canReuseLocked = Boolean(locked && !zeroSentinel && !lockedMissingCw);
-        const price = canReuseLocked ? locked : resolvePricingForTimestamp(priceEntries.get(key), event.timestamp_seconds, key);
-        const effectivePrice = price ? resolveContextTierPricing(price, event.input_tokens + event.cached_tokens + cw) : null;
+        const price = canReuseLocked ? locked : resolvePricingForTimestamp(priceEntry, event.timestamp_seconds, key);
+        const effectivePrice = canReuseLocked
+            ? lockedEffective
+            : (price ? resolveContextTierPricing(price, promptTokens) : null);
         if (
             !price ||
             (!canReuseLocked && isUnpricedZeroSentinel(price)) ||
@@ -223,17 +238,18 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             ? Number(existingUsd)
             : calculateEstimatedUsd(event.input_tokens, event.output_tokens, event.cached_tokens, price, cw);
         if (allowWriteLock && !(dryRunLocks && hasLegacyDryLock && canReuseLocked) && (!hasRawLock || zeroSentinel || lockedMissingCw || existingUsd === null || Number(existingUsd) !== cost)) {
-            const { intervals: _intervals, ...compactPrice } = price as ApiPricing & { intervals?: unknown };
-            const compactJson = JSON.stringify(compactPrice);
+            const { compact, json: compactJson } = getCompactPrice(price);
             if (dryRunLocks) {
                 dryRunLocks.set(event.event_key, { unit_price: compactJson, usd: cost });
             } else {
                 ensureWriteTx();
                 saveLock!.run(event.event_key, compactJson, cost);
                 rowItem.hasRawLock = true;
-                rowItem.lockedPrice = compactPrice as ApiPricing;
+                rowItem.lockedPrice = compact;
                 rowItem.lockedUsd = cost;
-                changedRateMinSeq = Math.min(changedRateMinSeq, Number(firstSequence!.get(event.event_key)?.seq ?? 0));
+                if (changedRateMinSeq > 1) {
+                    changedRateMinSeq = Math.min(changedRateMinSeq, Number(firstSequence!.get(event.event_key)?.seq ?? 0));
+                }
             }
             if (!canReuseLocked) healedUnpricedCount++;
         }
@@ -466,34 +482,38 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             const inToday = ts >= todayStartSeconds && ts < tomorrowStartSeconds;
             const inSeven = ts >= sevenStartSeconds && ts < tomorrowStartSeconds;
             const inThirty = ts >= thirtyStartSeconds && ts < tomorrowStartSeconds;
-            const flags = customRange
-                ? [inToday, inSeven, inThirty, true, inCustomRange]
-                : [inToday, inSeven, inThirty, true];
-            for (let index = 0; index < periodCount; index++)
-                if (flags[index]) {
-                    const result = periods[index]!;
-                    result.totals.input_tokens += event.input_tokens;
-                    result.totals.output_tokens += event.output_tokens;
-                    result.totals.cached_tokens += event.cached_tokens;
-                    result.totals.cache_write_tokens = (result.totals.cache_write_tokens ?? 0) + (event.cache_write_tokens ?? 0);
-                    result.totals.total_tokens += event.total_tokens;
-                    result.totals.request_count++;
-                    result.estimated_usd += cost ?? 0;
-                    periodSpeedTrackers[index]!.add(event);
-                    const envBucket = periodEnvCounters[index]!;
-                    if (evEnv.kind === 'ssh') {
-                        envBucket.sshTokens += event.total_tokens;
-                        envBucket.sshRequests += 1;
-                        envBucket.sshUsd += cost ?? 0;
-                    } else {
-                        envBucket.localTokens += event.total_tokens;
-                        envBucket.localRequests += 1;
-                        envBucket.localUsd += cost ?? 0;
-                    }
-                    addToAggModelMap(models[index]!, event, cost, event.model);
-                    const effort = event.thinking_effort;
-                    addToAggModelMap(effortModels[index]!, event, cost, `${event.model}\0${effort ?? ''}`, effort);
+            const effort = event.thinking_effort;
+            const effortBucketKey = effort ? `${event.model}\0${effort}` : `${event.model}\0`;
+            const costVal = cost ?? 0;
+            const cwVal = event.cache_write_tokens ?? 0;
+            const isSsh = evEnv.kind === 'ssh';
+            for (let index = 0; index < periodCount; index++) {
+                const matchesPeriod =
+                    index === 3 ||
+                    (index === 0 ? inToday : index === 1 ? inSeven : index === 2 ? inThirty : inCustomRange);
+                if (!matchesPeriod) continue;
+                const result = periods[index]!;
+                result.totals.input_tokens += event.input_tokens;
+                result.totals.output_tokens += event.output_tokens;
+                result.totals.cached_tokens += event.cached_tokens;
+                result.totals.cache_write_tokens = (result.totals.cache_write_tokens ?? 0) + cwVal;
+                result.totals.total_tokens += event.total_tokens;
+                result.totals.request_count++;
+                result.estimated_usd += costVal;
+                periodSpeedTrackers[index]!.add(event);
+                const envBucket = periodEnvCounters[index]!;
+                if (isSsh) {
+                    envBucket.sshTokens += event.total_tokens;
+                    envBucket.sshRequests += 1;
+                    envBucket.sshUsd += costVal;
+                } else {
+                    envBucket.localTokens += event.total_tokens;
+                    envBucket.localRequests += 1;
+                    envBucket.localUsd += costVal;
                 }
+                addToAggModelMap(models[index]!, event, cost, event.model);
+                addToAggModelMap(effortModels[index]!, event, cost, effortBucketKey, effort);
+            }
             if (ts <= 0) {
                 unknownCount++;
                 unknownTokens += event.total_tokens;

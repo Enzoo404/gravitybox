@@ -1,16 +1,15 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
     normalizeEventEnvironment,
-    resolveDatabaseModelFullName,
     type LedgerEvent,
 } from '../usage-types.js';
 import {
-    extractThinkingEffort,
     normalizeThinkingEffort,
 } from '../model-identity.js';
 import type { ApiPricing } from '../pricing.js';
 import {
     hydrateIndexedLedgerEvent,
+    resolveHydratedModelInfo,
     safeRollback,
     type IndexedLedgerRow,
 } from './aggregate-env-pricing.js';
@@ -400,10 +399,9 @@ export function hydrateIndexRowFromColumnar(
 ): IndexedLedgerRow {
     const rawModel = String(row.model ?? '');
     const rawEffort = typeof row.thinking_effort === 'string' && row.thinking_effort ? row.thinking_effort : undefined;
-    const effort =
-        normalizeThinkingEffort(rawEffort) ??
-        (rawModel ? extractThinkingEffort(rawModel) : undefined);
-    const resolvedModel = resolveDatabaseModelFullName(rawModel, null);
+    const modelInfo = resolveHydratedModelInfo(rawModel);
+    const effort = normalizeThinkingEffort(rawEffort) ?? modelInfo.inferredEffort;
+    const resolvedModel = modelInfo.resolved;
     const accId = typeof row.account_id === 'string' && row.account_id ? row.account_id : undefined;
     const accEmail = typeof row.account_email === 'string' && row.account_email ? row.account_email : undefined;
     const accEmailLower = typeof row.account_email_lower === 'string' ? row.account_email_lower : (accEmail ? accEmail.toLowerCase() : '');

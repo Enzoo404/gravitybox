@@ -51,7 +51,8 @@ export function ensureEventIndexSchema(db: DatabaseSync): void {
         "CREATE INDEX IF NOT EXISTS event_index_acc_time ON event_index(account_id, timestamp);",
         "CREATE INDEX IF NOT EXISTS event_index_synth_acc_time ON event_index(is_synthetic, account_id, timestamp);",
         "CREATE INDEX IF NOT EXISTS event_index_synth_email_time ON event_index(is_synthetic, account_email_lower, timestamp);",
-        "CREATE INDEX IF NOT EXISTS event_index_synth_time ON event_index(is_synthetic, timestamp);",
+        "CREATE INDEX IF NOT EXISTS event_index_synth_order ON event_index(is_synthetic, timestamp, last_seq, event_key);",
+        "DROP INDEX IF EXISTS event_index_synth_time;",
     ].join('\n'));
     const existingCols = new Set(
         (db.prepare('PRAGMA table_info(event_index)').all() as Array<{ name?: unknown }>).map(c => String(c.name ?? ''))

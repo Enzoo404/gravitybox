@@ -441,36 +441,43 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             });
         }
     } else {
-        const likeClauses = likePatterns.map(() => "json_extract(r.payload,'$.model') LIKE ? ESCAPE '\\'").join(' OR ');
-        let modelClause: string;
+        let modelClause = '1=1';
         const modelClauseParams: Array<string | number> = [];
-        if (requiresExactEffortPairs) {
-            if (exactModelEffortPairs.length === 0) {
-                modelClause = '1=0';
-            } else {
-                modelClause = `(${exactModelEffortPairs.map(() => "(lower(json_extract(r.payload,'$.model'))=? AND lower(COALESCE(json_extract(r.payload,'$.thinking_effort'),''))=?)").join(' OR ')})`;
-                for (const pair of exactModelEffortPairs) {
-                    modelClauseParams.push(pair.modelLower, pair.effortLower);
+        if (qLower) {
+            const likeClauses = likePatterns.map(() => "json_extract(r.payload,'$.model') LIKE ? ESCAPE '\\'").join(' OR ');
+            if (requiresExactEffortPairs) {
+                if (exactModelEffortPairs.length === 0) {
+                    modelClause = '1=0';
+                } else {
+                    modelClause = `(${exactModelEffortPairs.map(() => "(lower(json_extract(r.payload,'$.model'))=? AND lower(COALESCE(json_extract(r.payload,'$.thinking_effort'),''))=?)").join(' OR ')})`;
+                    for (const pair of exactModelEffortPairs) {
+                        modelClauseParams.push(pair.modelLower, pair.effortLower);
+                    }
                 }
+            } else {
+                const parts = [likeClauses];
+                modelClauseParams.push(...likePatterns);
+                if (aliasMatches.length > 0) {
+                    parts.push(`lower(json_extract(r.payload,'$.model')) IN (${aliasMatches.map(() => '?').join(',')})`);
+                    modelClauseParams.push(...aliasMatches);
+                }
+                modelClause = `(${parts.join(' OR ')})`;
             }
-        } else {
-            const parts = [likeClauses];
-            modelClauseParams.push(...likePatterns);
-            if (aliasMatches.length > 0) {
-                parts.push(`lower(json_extract(r.payload,'$.model')) IN (${aliasMatches.map(() => '?').join(',')})`);
-                modelClauseParams.push(...aliasMatches);
-            }
-            modelClause = `(${parts.join(' OR ')})`;
         }
-        const hasAliasSequences = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_alias_sequences'").get());
+        const hasAnyAliases = Boolean(db.prepare('SELECT 1 AS ok FROM event_aliases LIMIT 1').get()?.ok);
+        const hasAliasSequences = hasAnyAliases && Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_alias_sequences'").get());
         const conditions = [
             'r.seq<=?',
             'NOT EXISTS(SELECT 1 FROM event_revisions n WHERE n.event_key=r.event_key AND n.seq>r.seq AND n.seq<=?)',
-            hasAliasSequences
-                ? 'NOT EXISTS(SELECT 1 FROM event_aliases a LEFT JOIN event_alias_sequences seq ON seq.legacy_key=a.legacy_key WHERE a.legacy_key=r.event_key AND COALESCE(seq.created_seq,0)<=?)'
-                : 'NOT EXISTS(SELECT 1 FROM event_aliases a WHERE a.legacy_key=r.event_key)',
-            "COALESCE(json_extract(r.payload,'$.db_file'),'') NOT IN ('recovered_session.db','recovered_enterprise_session.db')",
-            modelClause,
+            ...(hasAnyAliases
+                ? [
+                    hasAliasSequences
+                        ? 'NOT EXISTS(SELECT 1 FROM event_aliases a LEFT JOIN event_alias_sequences seq ON seq.legacy_key=a.legacy_key WHERE a.legacy_key=r.event_key AND COALESCE(seq.created_seq,0)<=?)'
+                        : 'NOT EXISTS(SELECT 1 FROM event_aliases a WHERE a.legacy_key=r.event_key)',
+                ]
+                : []),
+            "(r.payload NOT LIKE '%recovered_%' OR COALESCE(json_extract(r.payload,'$.db_file'),'') NOT IN ('recovered_session.db','recovered_enterprise_session.db'))",
+            ...(modelClause === '1=1' ? [] : [modelClause]),
         ];
         const params: Array<string | number> = [
             snapshot.revision,
