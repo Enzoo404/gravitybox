@@ -98,7 +98,7 @@ export function extractGroupMemberLabels(description?: unknown): string[] {
 const GROUP_MEMBER_TIER_PAREN_RE =
   /\s*\((?:extra\s+high|extra\s+low|xhigh|extra|high|medium|low|minimal|max|thinking|disabled|trial|preview|exp|tiered|latest)\)\s*$/i;
 const GROUP_MEMBER_TIER_SUFFIX_RE =
-  /(?:[\s_-]+(?:extra[\s_-]+high|extra[\s_-]+low|xhigh|extra|high|medium|low|minimal|max|thinking|disabled|trial|preview|exp|tiered|latest))+$/i;
+  /[\s_-]+(?:extra[\s_-]+high|extra[\s_-]+low|xhigh|extra|high|medium|low|minimal|max|thinking|disabled|trial|preview|exp|tiered|latest)$/i;
 
 export function normalizeGroupMemberKey(raw: string): string {
   let text = raw.trim().toLowerCase();
