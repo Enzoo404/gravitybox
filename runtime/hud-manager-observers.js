@@ -24,6 +24,9 @@ function hudManagerIsUrgentChildElement(node) {
   ) {
     return true;
   }
+  if (typeof node.childElementCount === 'number' ? node.childElementCount === 0 : !node.firstElementChild) {
+    return false;
+  }
   return Boolean(node.querySelector?.(URGENT_CHILD_MUTATION_SELECTOR));
 }
 
@@ -134,7 +137,7 @@ export function hudManagerAttachDomObservers(manager, hooks = {}) {
       hasUrgent = true;
     }
 
-    const delayMs = hasUrgent ? 20 : hasContentChildList && !hasAttrMutation ? 140 : 60;
+    const delayMs = hasUrgent ? 20 : hasContentChildList && !hasAttrMutation ? 220 : 60;
     manager.reconcileTimer = setTimeout(() => {
       manager.reconcileTimer = null;
       manager.checkRoute();
@@ -222,7 +225,7 @@ export function hudManagerStartRouteTimer(manager, attachDomObservers) {
       }
     }
     const nowMs = Date.now();
-    if (!needsReconcile && nowMs - manager.lastSafetyReconcileAtMs >= 10_000) {
+    if (!needsReconcile && nowMs - manager.lastSafetyReconcileAtMs >= 30_000) {
       needsReconcile = true;
       for (const inst of manager.instances.values()) {
         inst.markThemeDirty?.();
@@ -247,7 +250,7 @@ export function hudManagerClearComposerObservers(manager) {
   manager.composerTextObservers.clear();
   for (const entry of manager.composerContextRingObservers.values()) {
     try {
-      entry.obs.disconnect();
+      entry?.obs?.disconnect?.();
     } catch {}
   }
   manager.composerContextRingObservers.clear();
@@ -337,7 +340,7 @@ export function hudManagerSyncComposerObservers(manager, composerToSlot) {
   for (const [composer, entry] of manager.composerContextRingObservers.entries()) {
     if (!canObserve || !composerToSlot.has(composer)) {
       try {
-        entry.obs.disconnect();
+        entry?.obs?.disconnect?.();
       } catch {}
       manager.composerContextRingObservers.delete(composer);
     } else if (isMap) {
@@ -350,33 +353,41 @@ export function hudManagerSyncComposerObservers(manager, composerToSlot) {
     ? [...composerToSlot.entries()]
     : [...composerToSlot].map((c) => [c, null]);
   for (const [composer, slotId] of entries) {
-    if (!manager.composerTextObservers.has(composer)) {
-      const obs = new MutationObserver((mutations) => manager.handleComposerTextMutations(mutations));
-      try {
-        obs.observe(composer, { characterData: true, subtree: true });
-        manager.composerTextObservers.set(composer, obs);
-      } catch {
+    const existingObs = manager.composerTextObservers.get(composer);
+    const existingRing = manager.composerContextRingObservers.get(composer);
+    // 合并每个 composer 的文本观察器与 context ring 属性观察器为单个 MutationObserver，将活跃观察器数减半
+    if (!existingObs || (slotId && !existingRing)) {
+      if (existingObs) {
         try {
-          obs.disconnect();
+          existingObs.disconnect();
         } catch {}
+        manager.composerTextObservers.delete(composer);
       }
-    }
-    if (slotId && !manager.composerContextRingObservers.has(composer)) {
-      const entry = { obs: null, slotId };
-      const ringObs = new MutationObserver((mutations) =>
-        manager.handleComposerContextRingMutations(mutations, entry.slotId)
-      );
-      entry.obs = ringObs;
+      const ringState = existingRing || (slotId ? { obs: null, slotId } : null);
+      if (ringState && slotId) ringState.slotId = slotId;
+      const unifiedObs = new MutationObserver((mutations) => {
+        manager.handleComposerTextMutations(mutations);
+        if (ringState?.slotId) {
+          manager.handleComposerContextRingMutations(mutations, ringState.slotId);
+        }
+      });
       try {
-        ringObs.observe(composer, {
-          attributes: true,
-          attributeFilter: ['stroke-dashoffset'],
-          subtree: true,
-        });
-        manager.composerContextRingObservers.set(composer, entry);
+        const observeOpts = ringState
+          ? {
+              characterData: true,
+              attributes: true,
+              attributeFilter: ['stroke-dashoffset'],
+              subtree: true,
+            }
+          : { characterData: true, subtree: true };
+        unifiedObs.observe(composer, observeOpts);
+        manager.composerTextObservers.set(composer, unifiedObs);
+        if (ringState) {
+          manager.composerContextRingObservers.set(composer, ringState);
+        }
       } catch {
         try {
-          ringObs.disconnect();
+          unifiedObs.disconnect();
         } catch {}
       }
     }

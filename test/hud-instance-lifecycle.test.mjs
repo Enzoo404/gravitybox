@@ -3399,13 +3399,19 @@ describe('HudInstance 与 AntigravityHudManager 生产模块生命周期、垂�
       assert.equal(bodySubtreeOpts.attributeFilter.includes('style'), false, 'document.body subtree observer 不得监听 style');
       assert.equal(bodySubtreeOpts.attributeFilter.includes('class'), false, 'document.body subtree observer 不得监听 class');
 
-      // 2. 验证 scoped composer observer 已挂载且仅对 composer 启用 characterData + subtree
+      // 2. 验证 scoped composer observer 已合并为单个 observer，对 composer 启用 characterData + stroke-dashoffset + subtree（无重复第二个 observer）
       const composerObs = manager.composerTextObservers.get(composer);
-      assert.ok(composerObs, '应为活跃 composer 创建 scoped characterData observer');
+      assert.ok(composerObs, '应为活跃 composer 创建 scoped unified observer');
       assert.deepEqual(composerObs.records[0], {
         target: composer,
-        opts: { characterData: true, subtree: true },
+        opts: {
+          characterData: true,
+          attributes: true,
+          attributeFilter: ['stroke-dashoffset'],
+          subtree: true,
+        },
       });
+      assert.equal(manager.composerContextRingObservers.get(composer)?.obs, null, 'context ring 应复用同一 composer observer，不得重复创建第二个 MutationObserver');
 
       let reconcileCallCount = 0;
       const origReconcile = manager.reconcileMounts.bind(manager);

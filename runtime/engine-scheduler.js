@@ -93,8 +93,16 @@ export function createEngineScheduler({
         if (node.hasAttribute(attr)) updateValue(node, attr, scan);
       const isConvoRow = matches(node, '[data-testid="conversation-row-sidebar"],[data-testid*="conversation-row"],a[href^="/c/"],a[href*="/c/"]');
       if (blocked(node, scan)) {
-        if (isConvoRow) for (const badge of node.querySelectorAll('span,time')) if (isRelativeTimeBadge(badge)) queue.add(badge);
-        if (isConvoRow) for (const control of node.querySelectorAll('button,[role="button"]')) queue.add(control);
+        if (isConvoRow) {
+          for (const el of node.querySelectorAll('span,time,button,[role="button"]')) {
+            const tag = el.tagName;
+            if (tag === 'BUTTON' || el.getAttribute?.('role') === 'button') {
+              queue.add(el);
+            } else if (isRelativeTimeBadge(el)) {
+              queue.add(el);
+            }
+          }
+        }
         if (node.closest('[data-testid*="model"]')) for (const label of node.querySelectorAll('span,p,h1,h2,h3,h4,div')) if (modelUiLabel(label)) queue.add(label);
         if ((matches(node, USER_NAME_ROW) || matches(node, USER_NAME_LEAF)) && !node.closest(USER_CONTENT)) {
           for (const control of node.querySelectorAll(`button,[role="button"],a[href],label,[role="menuitem"],${USER_NAMED_CONTROL_EXEMPT}`)) {
@@ -247,8 +255,33 @@ export function createEngineScheduler({
       const { staticRoot, inStaticProtected } = cachedProt;
       if (mutation.type === 'childList') {
         if (inStaticProtected) {
-          if (mutation.removedNodes.length && [...mutation.removedNodes].some(n => activeNodes.has(n))) reconcileRequested = true;
-          if (mutation.addedNodes.length && activeNodes.size > 0 && [...mutation.addedNodes].some(n => activeNodes.has(n) || (n.nodeType === Node.ELEMENT_NODE && (/** @type {Element} */ (n).hasAttribute('data-gravitybox-loc') || /** @type {Element} */ (n).querySelector?.('[data-gravitybox-loc="1"]'))))) reconcileRequested = true;
+          const removed = mutation.removedNodes;
+          for (let i = 0; i < removed.length; i++) {
+            if (activeNodes.has(removed[i])) {
+              reconcileRequested = true;
+              break;
+            }
+          }
+          if (!reconcileRequested && activeNodes.size > 0) {
+            const added = mutation.addedNodes;
+            for (let i = 0; i < added.length; i++) {
+              const n = added[i];
+              if (activeNodes.has(n)) {
+                reconcileRequested = true;
+                break;
+              }
+              if (n.nodeType === Node.ELEMENT_NODE) {
+                const el = /** @type {Element} */ (n);
+                if (
+                  el.hasAttribute('data-gravitybox-loc') ||
+                  (el.childElementCount > 0 && el.querySelector?.('[data-gravitybox-loc="1"]'))
+                ) {
+                  reconcileRequested = true;
+                  break;
+                }
+              }
+            }
+          }
           continue;
         }
         for (const node of mutation.addedNodes) { pending.add(node); hasAdded = true; }
@@ -286,17 +319,38 @@ export function createEngineScheduler({
         pending.add(mTarget);
       }
     }
-    const maybeSettings = uiHelpers?.getSettingsPaneCache?.() !== null || (hasAdded && [...pending].some(node => {
-      const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
-      if (!el) return false;
-      if (el.closest?.('[role="dialog"],[data-testid="settings-root"],[data-testid="settings-dialog"]')) return true;
-      if (INLINE_LEAF_TAGS.has(el.tagName)) return false;
-      return Boolean(el.querySelector?.('[role="dialog"],[data-testid="settings-root"],[data-testid="settings-dialog"]'));
-    }));
+    let maybeSettings = uiHelpers?.getSettingsPaneCache?.() !== null;
+    if (!maybeSettings && hasAdded) {
+      for (const node of pending) {
+        const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+        if (!el) continue;
+        if (el.closest?.('[role="dialog"],[data-testid="settings-root"],[data-testid="settings-dialog"]')) {
+          maybeSettings = true;
+          break;
+        }
+        if (INLINE_LEAF_TAGS.has(el.tagName)) continue;
+        if (
+          (typeof el.childElementCount === 'number' ? el.childElementCount > 0 : Boolean(el.firstElementChild)) &&
+          el.querySelector?.('[role="dialog"],[data-testid="settings-root"],[data-testid="settings-dialog"]')
+        ) {
+          maybeSettings = true;
+          break;
+        }
+      }
+    }
     if (maybeSettings) uiHelpers?.markSettingsLookupDirty();
     const settingsPane = maybeSettings ? (uiHelpers ? uiHelpers.systemSettingsPane() : null) : null;
     const settingsRoot = settingsPane ? uiHelpers?.getSettingsPaneCache?.()?.root : null;
-    const settingsChanged = (settingsRoot || settingsPane) && [...pending].some(node => (settingsRoot || settingsPane).contains(node));
+    const settingsContainer = settingsRoot || settingsPane;
+    let settingsChanged = false;
+    if (settingsContainer) {
+      for (const node of pending) {
+        if (settingsContainer.contains(node)) {
+          settingsChanged = true;
+          break;
+        }
+      }
+    }
     if ((settingsChanged || ((hasAdded || (pending.size > 0 && !reconcileRequested)) && pending.size <= 32)) && !scanning) {
       flush();
     } else if ((pending.size || reconcileRequested) && timer === null && !scanning) {
