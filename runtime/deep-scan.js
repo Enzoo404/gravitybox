@@ -30,9 +30,10 @@
   const visible=e=>!!e?.getClientRects().length&&getComputedStyle(e).visibility!=='hidden';
   const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   function hasDraft(){return engine.draftState().busy;}
-  async function editorHash(){const values=[...document.querySelectorAll('input,textarea,[contenteditable]:not([contenteditable="false"])')].map(e=>e.value??e.textContent??'');const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(values)));return [...new Uint8Array(hash)].map(n=>n.toString(16).padStart(2,'0')).join('');}
+  async function editorHash(){const values=[...document.querySelectorAll('input,textarea,[contenteditable]:not([contenteditable="false"])')].map(e=>/** @type {HTMLInputElement} */(e).value??e.textContent??'');const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(values)));return [...new Uint8Array(hash)].map(n=>n.toString(16).padStart(2,'0')).join('');}
   const route=()=>/^\/customizations(?:\/installed)?$/.test(location.pathname)?location.pathname:location.pathname==='/history'?'/history':location.pathname.startsWith('/settings')?'/settings':location.pathname==='/sidecars'?'/automations':(location.pathname==='/feeds'||location.pathname.startsWith('/feeds/'))?'/feeds':'/other';
-  function choose(selector,names,root=document){const labels=namesFor(names);const candidates=[...root.querySelectorAll(selector)].filter(e=>visible(e)&&!e.closest(blocked)&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&labels.includes(text(e)));return candidates.length===1?candidates[0]:null;}
+  /** @param {string} selector @param {string[]} names @param {ParentNode} [root] */
+  function choose(selector,names,root=document){const labels=namesFor(names);const candidates=[...root.querySelectorAll(selector)].filter(e=>visible(e)&&!e.closest(blocked)&&!/** @type {HTMLButtonElement} */(e).disabled&&e.getAttribute('aria-disabled')!=='true'&&labels.includes(text(e)));return candidates.length===1?/** @type {HTMLElement} */(candidates[0]):null;}
   function sidebar(){const labels=namesFor(['Sidebar','侧边栏']);return [...document.querySelectorAll('[aria-label]')].find(e=>labels.includes(e.getAttribute('aria-label'))&&visible(e));}
   function settingsNavigation(){const heading=[...document.querySelectorAll('h1')].find(e=>visible(e)&&namesFor(['Settings','设置']).includes(text(e)));let root=heading?.parentElement;for(let n=0;n<6&&root;n++,root=root.parentElement){const buttons=[...root.querySelectorAll('button')].map(text);if(namesFor(['General','通用']).some(s=>buttons.includes(s))&&namesFor(['Appearance','外观']).some(s=>buttons.includes(s)))return root;}return null;}
   function settingsVisible(){return [...document.querySelectorAll('h1,[role="heading"][aria-level="1"]')].some(e=>visible(e)&&namesFor(['Settings','设置']).includes(text(e)));}
@@ -77,8 +78,8 @@
     if(!trigger||!visible(trigger)||current?.intervened)return false;
     for(const type of ['pointerdown','mousedown','mouseup','click']){
       if(!isOpen()||!current||current.intervened)break;
-      const EventType=type==='pointerdown'?PointerEvent:MouseEvent;
-      trigger.dispatchEvent(new EventType(type,{bubbles:true,cancelable:true,button:0,buttons:type.endsWith('down')?1:0,pointerType:'mouse',isPrimary:true}));
+      const ev=type==='pointerdown'?new PointerEvent(type,{bubbles:true,cancelable:true,button:0,buttons:1,pointerType:'mouse',isPrimary:true}):new MouseEvent(type,{bubbles:true,cancelable:true,button:0,buttons:type.endsWith('down')?1:0});
+      trigger.dispatchEvent(ev);
       await wait(50);
     }
     return await waitClosed(isOpen);
@@ -138,6 +139,7 @@
       if(!guard())return{ok:false,userIntervened:true,message:msg('用户已接管界面','User took control of UI')};
       const saved=current;
       const test=fixture?document.querySelector(`[data-gravitybox-deep-step="${id}"]`):null;
+      /** @type {any} */
       let element;
       if(test)element=test;
       else if(['history','marketplace','installed'].includes(id)){

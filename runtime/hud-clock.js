@@ -1,4 +1,4 @@
-import { durationText } from '../dist/metric-format.js';
+import { durationText } from './hud-metric-format.js';
 import { isRawNumber, monotonicNowMs } from './hud-format.js';
 
 /**

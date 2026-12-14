@@ -1,4 +1,4 @@
-import { compactBarNumber, compactDecimal, compactNumber, compactPercent, compactRate, durationText } from '../dist/metric-format.js';
+import { compactBarNumber, compactDecimal, compactNumber, compactPercent, compactRate, durationText } from './hud-metric-format.js';
 
 /**
  * HUD 数值/Token/速率/时长格式化工具与默认空指标工厂。

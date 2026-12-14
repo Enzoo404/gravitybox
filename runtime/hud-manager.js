@@ -1,13 +1,11 @@
-import { normalizeHudLocale } from './hud-i18n.js';
+import { normalizeHudLocale, HUD_I18N } from './hud-i18n.js';
+import { HUD_STYLES_CSS } from './hud-styles.js';
 import { HudInstance } from './hud-instance.js';
 import { computeUpwardPopoverPosition } from './hud-popover.js';
 import { resolveHudBootContext, createHudStandaloneGuards } from './hud-bootstrap.js';
 import {
   ANTIGRAVITY_DOM_SELECTORS,
   RESTRICTED_HUD_ROUTE,
-  URGENT_CHILD_MUTATION_SELECTOR,
-  URGENT_TARGET_ANCESTOR_SELECTOR,
-  HUD_OBSERVED_ATTRIBUTES,
   isSubpaneVisibleInDom,
   isNodeVisibleInDom,
   findVisibleOrFirstInDom,
@@ -30,11 +28,20 @@ import {
   resolveSubagentStateFromDom,
   resolveActivityPhaseFromDom,
 } from './hud-dom-probe.js';
+import {
+  hudManagerAttachDomObservers,
+  hudManagerStartRouteTimer,
+  hudManagerClearComposerObservers,
+  hudManagerHandleContextRingMutations,
+  hudManagerHandleComposerTextMutations,
+  hudManagerSyncComposerObservers,
+} from './hud-manager-observers.js';
 
 /**
  * 分栏多会话 HUD 顶层生命周期管理器 (AntigravityHudManager v2.1)
- * 专注 MutationObserver 调度、路由安全守卫、多实例生命周期与 Bridge 分发；
- * 官方 DOM 选择器契约收口于 hud-dom-selectors.js，探测逻辑收口于 hud-dom-probe.js。
+ * 专注路由安全守卫、多实例生命周期与 Bridge 分发；
+ * DOM 观测器与定时器调度位于 hud-manager-observers.js，官方 DOM 选择器契约位于
+ * hud-dom-selectors.js，探测逻辑位于 hud-dom-probe.js。
  */
 
 export class AntigravityHudManager {
@@ -76,183 +83,15 @@ export class AntigravityHudManager {
     this.checkRoute();
 
     const attachDomObservers = () => {
-      if (!this.active || this.mutationObserver) return;
-      if (typeof document === 'undefined' || !document.body) return;
-      if (this.enabled && !this.routeExcluded) {
-        this.reconcileMounts();
-      }
-      if (typeof MutationObserver !== 'function') return;
-      const isUrgentChildElement = (node) => {
-        if (!node || node.nodeType !== 1) return false;
-        if (
-          node.hasAttribute?.('data-testid') ||
-          node.hasAttribute?.('data-cascade-id') ||
-          node.hasAttribute?.('data-conversation-id') ||
-          node.hasAttribute?.('data-subagent-id') ||
-          node.hasAttribute?.('data-media-drop-scope') ||
-          node.hasAttribute?.('data-model-id') ||
-          node.hasAttribute?.('data-context-window') ||
-          node.matches?.(URGENT_CHILD_MUTATION_SELECTOR)
-        ) {
-          return true;
-        }
-        return Boolean(node.querySelector?.(URGENT_CHILD_MUTATION_SELECTOR));
-      };
-      const isUrgentChildMutation = (m, t) => {
-        if (
-          !t ||
-          t === document.body ||
-          t === document.documentElement ||
-          t.hasAttribute?.('data-cascade-id') ||
-          t.hasAttribute?.('data-conversation-id') ||
-          t.hasAttribute?.('data-subagent-id') ||
-          t.hasAttribute?.('data-media-drop-scope') ||
-          t.closest?.(URGENT_TARGET_ANCESTOR_SELECTOR)
-        ) {
-          return true;
-        }
-        const lists = [m.addedNodes, m.removedNodes];
-        for (const list of lists) {
-          if (!list || !list.length) continue;
-          const limit = Math.min(list.length, 16);
-          for (let i = 0; i < limit; i++) {
-            if (isUrgentChildElement(list[i])) return true;
+      hudManagerAttachDomObservers(this, {
+        onNonAriaAttrMutation: (attr) => {
+          if (attr === 'data-theme') {
+            for (const inst of this.instances.values()) {
+              inst.markThemeDirty?.();
+            }
           }
-        }
-        return false;
-      };
-      this.mutationObserver = new MutationObserver((mutations) => {
-        if (!this.active || !this.enabled) return;
-        if (this.reconcileTimer !== null) return;
-        let hasUrgent = false;
-        let hasAttrMutation = false;
-        let hasContentChildList = false;
-        if (Array.isArray(mutations) && mutations.length > 0) {
-          let hasRelevant = false;
-          let childChecks = 0;
-          for (const m of mutations) {
-            const t = m?.target;
-            if (
-              t &&
-              (t.classList?.contains?.('__gravitybox_hud_host__') ||
-                t.closest?.('.__gravitybox_hud_host__'))
-            ) {
-              continue;
-            }
-            if (m?.type === 'childList') {
-              hasRelevant = true;
-              if (!hasUrgent && childChecks < 32) {
-                childChecks++;
-                if (isUrgentChildMutation(m, t)) hasUrgent = true;
-                else hasContentChildList = true;
-              } else {
-                hasContentChildList = true;
-              }
-              if (hasUrgent) break;
-              continue;
-            }
-            const attr = m?.attributeName || '';
-            // attributeFilter 仅监听 data-*、hidden 与 aria-label：非 aria-label 属性全部视为紧急状态变化
-            if (attr !== 'aria-label') {
-              if (attr === 'data-theme') {
-                for (const inst of this.instances.values()) {
-                  inst.markThemeDirty?.();
-                }
-              }
-              hasRelevant = true;
-              hasUrgent = true;
-              hasAttrMutation = true;
-              break;
-            }
-            if (
-              !t ||
-              t === document.body ||
-              t === document.documentElement ||
-              typeof t.matches !== 'function'
-            ) {
-              hasRelevant = true;
-              hasAttrMutation = true;
-              continue;
-            }
-            if (
-              t.tagName === 'BUTTON' ||
-              t.getAttribute?.('role') === 'button' ||
-              t.hasAttribute?.('data-testid') ||
-              t.hasAttribute?.('data-cascade-id') ||
-              t.hasAttribute?.('data-conversation-id') ||
-              t.hasAttribute?.('data-subagent-id') ||
-              t.hasAttribute?.('data-media-drop-scope') ||
-              t.matches(ANTIGRAVITY_DOM_SELECTORS.observer.ariaRelevantMatches) ||
-              t.closest?.(ANTIGRAVITY_DOM_SELECTORS.observer.ariaRelevantAncestors)
-            ) {
-              hasRelevant = true;
-              hasAttrMutation = true;
-              if (t.tagName === 'BUTTON' || attr === 'aria-label') hasUrgent = true;
-            }
-            if (hasRelevant && hasUrgent) break;
-          }
-          if (!hasRelevant) return;
-        } else {
-          hasUrgent = true;
-        }
-
-        const delayMs = hasUrgent ? 20 : hasContentChildList && !hasAttrMutation ? 140 : 60;
-        this.reconcileTimer = setTimeout(() => {
-          this.reconcileTimer = null;
-          this.checkRoute();
-          if (this.enabled && !this.routeExcluded) {
-            this.reconcileMounts();
-          }
-        }, delayMs);
+        },
       });
-      this.mutationObserver.observe(document.body, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: [...HUD_OBSERVED_ATTRIBUTES],
-      });
-      // 仅对根节点 (document.body / document.documentElement, subtree: false) 监听主题 class/style，避免流式光标/动画引发全子树回调风暴
-      this.themeObserver = new MutationObserver(() => {
-        if (!this.active || !this.enabled) return;
-        for (const inst of this.instances.values()) {
-          inst.markThemeDirty?.();
-        }
-        if (this.reconcileTimer !== null) return;
-        this.reconcileTimer = setTimeout(() => {
-          this.reconcileTimer = null;
-          this.checkRoute();
-          if (this.enabled && !this.routeExcluded) {
-            this.reconcileMounts();
-          }
-        }, 60);
-      });
-      try {
-        this.themeObserver.observe(document.body, {
-          attributes: true,
-          attributeFilter: ['class', 'data-theme', 'style', 'hidden'],
-        });
-      } catch {}
-      if (document.documentElement && typeof document.documentElement.nodeType === 'number') {
-        try {
-          this.themeObserver.observe(document.documentElement, {
-            attributes: true,
-            attributeFilter: ['class', 'data-theme', 'style', 'hidden'],
-          });
-        } catch {}
-      }
-      if (!this.visibilityHandler && typeof document.addEventListener === 'function') {
-        this.visibilityHandler = () => {
-          if (!this.active || document.hidden === true) return;
-          for (const inst of this.instances.values()) {
-            inst.markThemeDirty?.();
-          }
-          this.checkRoute();
-          if (this.enabled && !this.routeExcluded) {
-            this.reconcileMounts();
-          }
-        };
-        document.addEventListener('visibilitychange', this.visibilityHandler);
-      }
     };
 
     if (typeof document !== 'undefined' && document.body) {
@@ -269,48 +108,7 @@ export class AntigravityHudManager {
       );
     }
 
-    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      this.lastRoutePathname = typeof window.location?.pathname === 'string' ? window.location.pathname : '';
-      this.lastSafetyReconcileAtMs = Date.now();
-      this.routeTimer = setInterval(() => {
-        if (!this.active) return;
-        if (typeof document !== 'undefined' && document.hidden === true) return;
-        if (!this.mutationObserver && typeof document !== 'undefined' && document.body) {
-          attachDomObservers();
-          return;
-        }
-        const curPath = typeof window.location?.pathname === 'string' ? window.location.pathname : '';
-        const pathChanged = curPath !== this.lastRoutePathname;
-        if (pathChanged) {
-          this.lastRoutePathname = curPath;
-        }
-        this.checkRoute();
-        if (!this.enabled || this.routeExcluded) return;
-        let needsReconcile = pathChanged || this.instances.size === 0;
-        if (!needsReconcile) {
-          for (const inst of this.instances.values()) {
-            if (!inst.host?.isConnected || !inst.targetComposer?.isConnected) {
-              needsReconcile = true;
-              break;
-            }
-          }
-        }
-        const nowMs = Date.now();
-        if (!needsReconcile && nowMs - this.lastSafetyReconcileAtMs >= 10_000) {
-          needsReconcile = true;
-          for (const inst of this.instances.values()) {
-            inst.markThemeDirty?.();
-          }
-        }
-        if (needsReconcile) {
-          this.lastSafetyReconcileAtMs = nowMs;
-          this.reconcileMounts();
-        }
-      }, 2000);
-      if (typeof this.routeTimer?.unref === 'function') {
-        this.routeTimer.unref();
-      }
-    }
+    hudManagerStartRouteTimer(this, attachDomObservers);
   }
 
   setEnabled(enabled) {
@@ -390,146 +188,19 @@ export class AntigravityHudManager {
   }
 
   clearComposerTextObservers() {
-    for (const obs of this.composerTextObservers.values()) {
-      try {
-        obs.disconnect();
-      } catch {}
-    }
-    this.composerTextObservers.clear();
-    for (const entry of this.composerContextRingObservers.values()) {
-      try {
-        entry.obs.disconnect();
-      } catch {}
-    }
-    this.composerContextRingObservers.clear();
+    hudManagerClearComposerObservers(this);
   }
 
   handleComposerContextRingMutations(mutations, ownerSlotId) {
-    if (!this.active || !this.enabled || this.routeExcluded || !ownerSlotId) return;
-    if (!Array.isArray(mutations) || mutations.length === 0) return;
-    let hasContextRingWake = false;
-    for (const m of mutations) {
-      if (m?.type === 'attributes' && m.attributeName === 'stroke-dashoffset') {
-        const t = m.target;
-        if (
-          t &&
-          typeof t.closest === 'function' &&
-          !t.closest(ANTIGRAVITY_DOM_SELECTORS.observer.contextRingSpinnerBoundary)
-        ) {
-          hasContextRingWake = true;
-          break;
-        }
-      }
-    }
-    if (!hasContextRingWake) return;
-    const nowMs = Date.now();
-    const lastAt = this.lastContextWakeupAtBySlot.get(ownerSlotId) || 0;
-    if (nowMs - lastAt >= 200) {
-      this.lastContextWakeupAtBySlot.set(ownerSlotId, nowMs);
-      const inst = this.instances.get(ownerSlotId);
-      if (inst?.currentConvId) {
-        if (typeof inst.requestSoftWake === 'function') {
-          inst.requestSoftWake();
-        } else {
-          inst.requestRefresh?.({ softWake: true });
-        }
-      }
-    }
+    hudManagerHandleContextRingMutations(this, mutations, ownerSlotId);
   }
 
   handleComposerTextMutations(mutations) {
-    if (!this.active || !this.enabled || this.routeExcluded || this.reconcileTimer !== null) return;
-    if (!Array.isArray(mutations) || mutations.length === 0) return;
-
-    let hasRelevant = false;
-    for (const m of mutations) {
-      if (m?.type !== 'characterData') continue;
-      const parent = m.target?.parentElement || m.target?.parentNode;
-      if (!parent) continue;
-      if (
-        parent.classList?.contains?.('__gravitybox_hud_host__') ||
-        parent.closest?.('.__gravitybox_hud_host__')
-      ) {
-        continue;
-      }
-      if (parent.closest?.(ANTIGRAVITY_DOM_SELECTORS.composer.editableControl)) {
-        continue;
-      }
-      if (parent.closest?.(ANTIGRAVITY_DOM_SELECTORS.model.composerMutationTrigger)) {
-        hasRelevant = true;
-        break;
-      }
-    }
-    if (!hasRelevant) return;
-
-    this.reconcileTimer = setTimeout(() => {
-      this.reconcileTimer = null;
-      this.checkRoute();
-      if (this.active && this.enabled && !this.routeExcluded) {
-        this.reconcileMounts();
-      }
-    }, 20);
+    hudManagerHandleComposerTextMutations(this, mutations);
   }
 
   syncComposerTextObservers(composerToSlot) {
-    const canObserve =
-      typeof MutationObserver === 'function' && this.active && this.enabled && !this.routeExcluded;
-    const isMap = composerToSlot instanceof Map;
-    for (const [composer, obs] of this.composerTextObservers.entries()) {
-      if (!canObserve || !composerToSlot.has(composer)) {
-        try {
-          obs.disconnect();
-        } catch {}
-        this.composerTextObservers.delete(composer);
-      }
-    }
-    for (const [composer, entry] of this.composerContextRingObservers.entries()) {
-      if (!canObserve || !composerToSlot.has(composer)) {
-        try {
-          entry.obs.disconnect();
-        } catch {}
-        this.composerContextRingObservers.delete(composer);
-      } else if (isMap) {
-        entry.slotId = composerToSlot.get(composer) || entry.slotId;
-      }
-    }
-    if (!canObserve) return;
-
-    const entries = isMap
-      ? [...composerToSlot.entries()]
-      : [...composerToSlot].map((c) => [c, null]);
-    for (const [composer, slotId] of entries) {
-      if (!this.composerTextObservers.has(composer)) {
-        const obs = new MutationObserver((mutations) => this.handleComposerTextMutations(mutations));
-        try {
-          obs.observe(composer, { characterData: true, subtree: true });
-          this.composerTextObservers.set(composer, obs);
-        } catch {
-          try {
-            obs.disconnect();
-          } catch {}
-        }
-      }
-      if (slotId && !this.composerContextRingObservers.has(composer)) {
-        const entry = { obs: null, slotId };
-        const ringObs = new MutationObserver((mutations) =>
-          this.handleComposerContextRingMutations(mutations, entry.slotId)
-        );
-        entry.obs = ringObs;
-        try {
-          ringObs.observe(composer, {
-            attributes: true,
-            attributeFilter: ['stroke-dashoffset'],
-            subtree: true,
-          });
-          this.composerContextRingObservers.set(composer, entry);
-        } catch {
-          try {
-            ringObs.disconnect();
-          } catch {}
-        }
-      }
-    }
+    hudManagerSyncComposerObservers(this, composerToSlot);
   }
 
   /**

@@ -102,6 +102,8 @@ export function createHudStandaloneGuards(hudApi, initialBoot) {
     } catch {}
   }
 
+  const onRouteEvent = () => checkRoute(false);
+
   function start() {
     if (active) {
       checkRoute(true);
@@ -112,8 +114,8 @@ export function createHudStandaloneGuards(hudApi, initialBoot) {
       globalThis.__GRAVITYBOX_OBS_FOCUS_DISPOSE__?.();
       if (typeof window !== 'undefined') {
         window.addEventListener('focus', reportWindowFocus, true);
-        window.addEventListener('popstate', checkRoute);
-        window.addEventListener('hashchange', checkRoute);
+        window.addEventListener('popstate', onRouteEvent);
+        window.addEventListener('hashchange', onRouteEvent);
       }
       if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', handleVisibilityFocus, true);
@@ -137,8 +139,8 @@ export function createHudStandaloneGuards(hudApi, initialBoot) {
     try {
       if (typeof window !== 'undefined') {
         window.removeEventListener('focus', reportWindowFocus, true);
-        window.removeEventListener('popstate', checkRoute);
-        window.removeEventListener('hashchange', checkRoute);
+        window.removeEventListener('popstate', onRouteEvent);
+        window.removeEventListener('hashchange', onRouteEvent);
       }
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityFocus, true);

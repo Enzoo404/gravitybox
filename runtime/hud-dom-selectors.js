@@ -78,7 +78,7 @@ export const ANTIGRAVITY_DOM_SELECTORS = Object.freeze({
     editableControl: '[contenteditable="true"], textarea, input',
     toolbarButtons: '.surface-composer button, [data-testid="agent-input-box"] button',
     attachmentChipBoundary:
-      '[data-testid*="attachment"], [data-testid*="file-chip"], [data-testid*="context-chip"]',
+      '[data-testid*="attachment"], [data-testid*="file-chip"], [data-testid*="context-chip"], [data-testid="attached-context-pill"]',
     popupOverlayBoundary: '[role="menu"], [role="listbox"], [role="dialog"], [data-select-popup]',
   }),
   model: Object.freeze({

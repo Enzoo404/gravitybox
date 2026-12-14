@@ -8,7 +8,7 @@
  * 当右侧打开编辑器、Diff、Artifact、浏览器视图或 Overview 侧栏导致聊天区缩窄时，
  * 防止常驻 HUD 条与向上弹出卡片向右穿透分栏分隔线被右侧窗口（z-index: 10 或原生 WebContentsView）覆盖。
  * @param {HTMLElement | null | undefined} anchorEl
- * @param {Window | { innerWidth?: number } | null} [winOverride]
+ * @param {Window | { innerWidth?: number, innerHeight?: number, getComputedStyle?: typeof getComputedStyle } | null} [winOverride]
  * @returns {{ left: number, right: number, viewportWidth: number }}
  */
 export function resolveVisibleHorizontalBounds(anchorEl, winOverride = null) {
@@ -29,6 +29,7 @@ export function resolveVisibleHorizontalBounds(anchorEl, winOverride = null) {
   let lightAnchor = anchorEl;
   let rootGuard = 0;
   while (lightAnchor && typeof lightAnchor.getRootNode === 'function' && rootGuard++ < 6) {
+    /** @type {any} */
     const root = lightAnchor.getRootNode();
     if (root && root.host && root.host !== lightAnchor) {
       lightAnchor = root.host;
