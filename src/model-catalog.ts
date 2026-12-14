@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import type { ApiPricingEntry } from './pricing.js';
+import type { ApiPricingEntry } from './pricing-types.js';
 import { bt } from './i18n.js';
 import {
   normalizeModelId,

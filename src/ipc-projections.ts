@@ -26,7 +26,7 @@ import { localizePricingProvenance } from './pricing.js';
 import { bt, getActiveLocale } from './i18n.js';
 import { cleanHostLabel } from './ssh-context.js';
 import { buildRemoteEnvironmentId } from './remote-usage-sync.js';
-import type { RemoteSessionState } from './controller.js';
+import type { RemoteSessionState } from './controller/types.js';
 
 /** 套餐枚举统一收口；空值/未知值一律回落到“待确认”，空串不得穿透 IPC。 */
 export function normalizeSubscriptionTier(value: unknown): string {

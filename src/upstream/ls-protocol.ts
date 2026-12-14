@@ -1,4 +1,4 @@
-import type { LiveLanguageServerStatus } from '../accounts.js';
+import type { LiveLanguageServerStatus } from '../account-quota.js';
 import type { ParsedExecutorMetadata } from '../hud/types.js';
 
 /**

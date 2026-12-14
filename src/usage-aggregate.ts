@@ -1,4 +1,3 @@
-import type { LedgerEvent } from './usage-ledger.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, lstatSync } from 'node:fs';
@@ -18,6 +17,7 @@ import {
     type EnvironmentShareBreakdown,
     type HourlyTokenUsage,
     type KnownEnvironmentContext,
+    type LedgerEvent,
     type ModelTokenUsage,
     type TokenUsagePeriod,
     type TokenUsageSummary,

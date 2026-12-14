@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "maxFileLines": 800,
-  "maxCycles": 4,
+  "maxCycles": 0,
   "maxExplicitAny": 221,
   "barrelDomains": [
     "proxy"
@@ -22,7 +22,7 @@
     "src/controller.ts": 1154,
     "src/controller/cdp-session-manager.ts": 1022,
     "src/dictionary-feed.ts": 1292,
-    "src/dictionary.ts": 868,
+    "src/dictionary.ts": 857,
     "src/hud/context-stages.ts": 1408,
     "src/hud/hud-bridge.ts": 1687,
     "src/hud/metrics-builder.ts": 1174,
@@ -35,7 +35,7 @@
     "src/model-catalog.ts": 808,
     "src/platform/win32-helper.ts": 956,
     "src/poster/orbit.ts": 956,
-    "src/pricing.ts": 1528,
+    "src/pricing.ts": 1485,
     "src/proxy/transport.ts": 1028,
     "src/quota.ts": 1919,
     "src/remote-usage-sync.ts": 1900,

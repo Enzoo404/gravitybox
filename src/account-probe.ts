@@ -18,7 +18,7 @@ import {
   applyFamilyWindows,
   mergeGroupSets,
 } from './quota.js';
-import type { LiveLanguageServerStatus, ModelQuota, QuotaGroup } from './accounts.js';
+import type { LiveLanguageServerStatus, ModelQuota, QuotaGroup } from './account-quota.js';
 import { bt } from './i18n.js';
 import { LS_CSRF_HEADER, LS_RPC_METHODS, lsRpcPath } from './upstream/ls-protocol.js';
 import {

@@ -2,7 +2,7 @@ import { get as httpsGet } from 'node:https';
 import { get as httpGet } from 'node:http';
 import { createHash } from 'node:crypto';
 import { isValidExecutionContextId, type CDP } from './cdp.js';
-import type { Dictionary } from './dictionary.js';
+import type { Dictionary } from './dictionary-types.js';
 import { bt } from './i18n.js';
 
 /** 已收录的界面包指纹清单；不代表当前构建逐版本完成实机验收。 */

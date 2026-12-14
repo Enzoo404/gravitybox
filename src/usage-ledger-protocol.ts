@@ -1,4 +1,4 @@
-import type { LedgerEvent } from './usage-ledger.js';
+import type { LedgerEvent } from './usage-types.js';
 
 /**
  * UsageLedger 主进程 ↔ Worker 强类型协议契约，消除散落的裸字符串操作名与未类型化消息载荷。

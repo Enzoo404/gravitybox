@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { withProcessLease } from './process-lock.js';
-import type { CustomDateRange, GenerationEvent, LocalSourceReceipt, SyncReceipt, TokenUsageSummary } from './usage-types.js';
+import type { CustomDateRange, LedgerEvent, LocalSourceReceipt, SyncReceipt, TokenUsageSummary } from './usage-types.js';
 import type { ApiPricing, ApiPricingEntry } from './pricing.js';
 import type {
     QuotaCycleSnapshotInput,
@@ -23,10 +23,7 @@ import {
     type UsageLedgerWorkerMessage,
     type UsageLedgerWorkerResponse,
 } from './usage-ledger-protocol.js';
-export type LedgerEvent = GenerationEvent & {
-    db_file?: string;
-    ingested_at?: string;
-};
+export type { LedgerEvent };
 /** The legacy JSON is a read-only recovery baseline; only changed rows enter the indexed store. */
 const LEDGER_IDLE_TTL_MS = 300_000;
 

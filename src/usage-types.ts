@@ -1,4 +1,4 @@
-import type { ApiPricing } from './pricing.js';
+import type { ApiPricing } from './pricing-types.js';
 import {
   normalizeModelId,
   stripModelProviderPrefix,
@@ -14,7 +14,6 @@ import {
   resolveObservedModelByEnum,
   resolveObservedModelByIdOrAlias,
 } from './model-catalog.js';
-import type { LedgerEvent } from './usage-ledger.js';
 import { USAGE_PROJECTION_VERSION } from './protobuf-projection.js';
 import { bt } from './i18n.js';
 
@@ -285,6 +284,11 @@ export interface GenerationEvent {
   account_type?: 'consumer' | 'enterprise_vertex' | 'unknown';
   project_id?: string;
 }
+
+export type LedgerEvent = GenerationEvent & {
+  db_file?: string;
+  ingested_at?: string;
+};
 
 /**
  * 归一化事件的执行环境标签；未携带 `environment_kind` 的 1.1.3 本地历史记录
