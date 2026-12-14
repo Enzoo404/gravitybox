@@ -1,10 +1,11 @@
 import { parseCustomTimeRange } from '../../usage-speed.js';
 import { projectUsagePeriodSummary } from '../../ipc-projections.js';
 import type { IpcHandlerContext, IpcReplyFn } from '../context.js';
+import { optString, optTrimmedString, type IpcCommandPayload } from '../protocol.js';
 
 export async function handleUsageReadCommand(
   command: string,
-  parsed: any,
+  parsed: IpcCommandPayload,
   reply: IpcReplyFn,
   ctx: IpcHandlerContext
 ): Promise<boolean> {
@@ -33,7 +34,7 @@ export async function handleUsageReadCommand(
 
   if (command === 'usage_events') {
     const period = ['today', '7d', '30d', 'all', 'custom'].includes(String(parsed.period)) ? String(parsed.period) : 'today';
-    const hasSnapshotId = typeof parsed.snapshotId === 'string' && parsed.snapshotId.trim().length > 0;
+    const hasSnapshotId = optTrimmedString(parsed.snapshotId) !== undefined;
     const hasExplicitDates =
       parsed.startDate !== undefined ||
       parsed.endDate !== undefined ||
@@ -52,9 +53,8 @@ export async function handleUsageReadCommand(
           })
         : undefined;
     const force = Boolean(parsed.force);
-    const targetAccountId = typeof parsed.accountId === 'string' && parsed.accountId ? parsed.accountId : undefined;
-    const targetEnvironmentId =
-      typeof parsed.environmentId === 'string' && parsed.environmentId ? parsed.environmentId : undefined;
+    const targetAccountId = optString(parsed.accountId) || undefined;
+    const targetEnvironmentId = optString(parsed.environmentId) || undefined;
     if (force || ctx.getAccountSyncedAt() === 0) {
       await ctx.syncActiveAccountToUsageManager().catch(() => {});
     } else {
@@ -73,13 +73,13 @@ export async function handleUsageReadCommand(
         String(parsed.query ?? ''),
         Number(parsed.offset),
         Number(parsed.limit),
-        typeof parsed.snapshotId === 'string' ? parsed.snapshotId : undefined,
+        optString(parsed.snapshotId),
         parsed.pinSnapshot === true,
         force,
         targetAccountId,
         targetEnvironmentId,
         customRange,
-        typeof parsed.cursor === 'string' && parsed.cursor.trim() ? parsed.cursor.trim() : undefined,
+        optTrimmedString(parsed.cursor),
         ctx.signal
       )),
     });
@@ -101,9 +101,8 @@ export async function handleUsageReadCommand(
             cycleResetTime: parsed.cycleResetTime,
           })
         : undefined;
-    const targetAccountId = typeof parsed.accountId === 'string' && parsed.accountId ? parsed.accountId : undefined;
-    const targetEnvironmentId =
-      typeof parsed.environmentId === 'string' && parsed.environmentId ? parsed.environmentId : undefined;
+    const targetAccountId = optString(parsed.accountId) || undefined;
+    const targetEnvironmentId = optString(parsed.environmentId) || undefined;
     if (force || ctx.getAccountSyncedAt() === 0) {
       await ctx.syncActiveAccountToUsageManager().catch(() => {});
     } else {

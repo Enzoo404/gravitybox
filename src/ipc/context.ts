@@ -1,7 +1,7 @@
 import type { ApplicationChannel, ApplicationTarget } from '../application-target.js';
 import type { GoogleAccountLogin } from '../account-oauth.js';
 import type { AccountSwitchService } from '../account-switch.js';
-import type { AccountsManager, Account, AccountSummary, QuotaData } from '../accounts.js';
+import type { AccountsManager, Account, AccountSummary, LiveLanguageServerStatus, QuotaData } from '../accounts.js';
 import type { UsageStatsManager } from '../usage.js';
 import type { CacheMaintenance } from '../maintenance.js';
 import type { DictionaryStore } from '../dictionary.js';
@@ -12,6 +12,7 @@ import type { Tasks } from '../tasks.js';
 import type {
   EnvironmentRegistry,
   EnvironmentRegistryLocalAccountInput,
+  ProjectAccountIpcOptions,
   RemoteQuotaCandidate,
 } from '../ipc-projections.js';
 import type { buildPricingCatalogPayloadSnapshot } from '../pricing-catalog-runtime.js';
@@ -22,6 +23,13 @@ import type { ActiveIpcIdentity } from '../background-schedulers.js';
 export type IpcReplyFn = (value: unknown, onFlushed?: () => void) => void;
 export type WriteCommandOutcome = 'replied' | 'status' | 'unhandled';
 export type { ActiveIpcIdentity };
+
+export interface RecommendationPreviewResult {
+  currentAccount: Account | null;
+  bestCandidate: Account | null;
+  shouldSwitch: boolean;
+  reason: string;
+}
 
 export interface UnifiedEnvironmentSnapshot {
   remoteSessions: Record<string, unknown>[];
@@ -68,11 +76,14 @@ export interface IpcHandlerContext {
     bothInstalled: boolean;
     effectiveChannel: ApplicationChannel;
   };
-  probeLiveCached: (options?: { identityOnly?: boolean }) => Promise<any>;
+  probeLiveCached: (options?: { identityOnly?: boolean }) => Promise<LiveLanguageServerStatus | null>;
   hasLocalOAuthClientConfigured: () => boolean;
   resolveActiveIdentityForIpc: () => Promise<ActiveIpcIdentity>;
   isIdentityActiveAccount: (identity: ActiveIpcIdentity, acc: { id?: string; email?: string } | null | undefined) => boolean;
-  projectAccountForIpcNormalized: (acc: Account | AccountSummary | null | undefined, opts?: any) => any;
+  projectAccountForIpcNormalized: (
+    acc: Account | AccountSummary | null | undefined,
+    opts?: ProjectAccountIpcOptions,
+  ) => Record<string, unknown> | null;
   toRemoteQuotaCandidates: (sessions: RemoteSessionState[]) => RemoteQuotaCandidate[];
   scheduleExpiredQuotaCorrection: (targetId: string | null, quota: QuotaData | null | undefined, nowMs?: number) => void;
   refreshRemoteSessionsSnapshot: (options?: {
@@ -102,7 +113,7 @@ export interface IpcHandlerContext {
   runBoundedRemoteSyncForDemand: (maxWaitMs?: number, signal?: AbortSignal) => Promise<void>;
   buildPricingCatalogPayload: () => ReturnType<typeof buildPricingCatalogPayloadSnapshot>;
   startQuotaRefreshTask: (taskOptions?: { shouldContinue?: () => boolean }) => string;
-  recommendationPreview: (config: any, cached: boolean) => Promise<any>;
+  recommendationPreview: (config: unknown, cached: boolean) => Promise<RecommendationPreviewResult | null>;
   saveRuntimePreferences: (patch: { language?: string; translationEnabled?: boolean; hudEnabled?: boolean; persistTranslationPreference?: boolean }) => Promise<void>;
   applyLocalePreference: (requested: string, resolved: ReturnType<typeof resolveLocale>, options?: { persistTranslationPreference?: boolean }) => Promise<unknown>;
   ensureDictionaryReady: () => Promise<void>;

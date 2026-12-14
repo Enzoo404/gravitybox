@@ -1,7 +1,8 @@
 import { Worker } from 'node:worker_threads';
 import { randomUUID } from 'node:crypto';
 import type { HudWorkerScanRequest, HudWorkerScanResult, SummariesLookupRequest, SummariesLookupResult, UsageWorkerScanRequest, UsageWorkerScanResult } from './sqlite-worker.js';
-export type { HudWorkerScanRequest, HudWorkerScanResult, SummariesLookupRequest, SummariesLookupResult, UsageWorkerScanRequest, UsageWorkerScanResult };
+import type { SqliteQueryResult, SqliteQueryRow } from './sqlite/types.js';
+export type { HudWorkerScanRequest, HudWorkerScanResult, SummariesLookupRequest, SummariesLookupResult, UsageWorkerScanRequest, UsageWorkerScanResult, SqliteQueryResult, SqliteQueryRow };
 import { bt, getActiveLocale } from './i18n.js';
 
 const MAX_IDLE_WORKERS = 8;
@@ -70,17 +71,26 @@ function releasePooledWorker(worker: Worker) {
   idleWorkers.push({ worker, timer, cleanup: removeIdle });
 }
 
+interface SqliteSnapshotWorkerMessage {
+  id?: string;
+  ok?: boolean;
+  rows?: SqliteQueryRow[];
+  error?: string;
+  startupError?: string;
+  closed?: boolean;
+}
+
 /** Bounded read-only statements; no transaction is retained while the caller parses batches. */
 export class SqliteReadSnapshot {
   private worker?: Worker;
   private failure?: string;
   private ended = false;
   private tainted = false;
-  private pending?: { id: string; resolve: (value: any) => void; timer: NodeJS.Timeout };
+  private pending?: { id: string; resolve: (value: SqliteQueryResult) => void; timer: NodeJS.Timeout };
   private closeWaiter?: { id: string; resolve: () => void };
   private onExit: () => void;
   private onError: (error: Error) => void;
-  private onMessage: (result: any) => void;
+  private onMessage: (result: SqliteSnapshotWorkerMessage) => void;
 
   constructor(path: string, private signal?: AbortSignal) {
     this.onExit = () => {
@@ -93,7 +103,7 @@ export class SqliteReadSnapshot {
       this.tainted = true;
       this.fail(error.message);
     };
-    this.onMessage = (result: any) => {
+    this.onMessage = (result: SqliteSnapshotWorkerMessage) => {
       if (result.startupError) { this.fail(result.startupError); return; }
       if (result.closed && result.id === this.closeWaiter?.id) {
         const waiter = this.closeWaiter;
@@ -105,7 +115,11 @@ export class SqliteReadSnapshot {
       const pending = this.pending!;
       this.pending = undefined;
       clearTimeout(pending.timer);
-      pending.resolve(result);
+      pending.resolve({
+        ok: result.ok === true,
+        rows: Array.isArray(result.rows) ? result.rows : [],
+        ...(result.error !== undefined ? { error: result.error } : {}),
+      });
     };
     if (signal?.aborted) {
       this.ended = true;
@@ -133,14 +147,14 @@ export class SqliteReadSnapshot {
       p.resolve({ ok: false, rows: [], error: message });
     }
   }
-  async query(sql: string): Promise<{ok:boolean;rows:any[];error?:string}> {
+  async query(sql: string): Promise<SqliteQueryResult> {
     return this.request({sql});
   }
   async verifyUnchanged(): Promise<boolean> { return (await this.request({ verify: true })).ok; }
-  async projectBlob(table:'gen_metadata'|'steps', column:'data'|'metadata', idx:number): Promise<{ok:boolean;rows:any[];error?:string}> {
+  async projectBlob(table:'gen_metadata'|'steps', column:'data'|'metadata', idx:number): Promise<SqliteQueryResult> {
     return this.request({projection:{table,column,idx}});
   }
-  private async request(payload: object): Promise<{ok:boolean;rows:any[];error?:string}> {
+  private async request(payload: object): Promise<SqliteQueryResult> {
     if(this.signal?.aborted)return{ok:false,rows:[],error:String(this.signal.reason?.message??bt('sqlite.err.read_cancelled'))};
     if(this.ended||this.failure||!this.worker)return{ok:false,rows:[],error:this.failure||bt('sqlite.err.connection_closed')};
     if(this.pending)return{ok:false,rows:[],error:bt('sqlite.err.concurrent_query')};

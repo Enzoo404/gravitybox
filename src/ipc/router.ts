@@ -1,4 +1,5 @@
 import type { IpcHandlerContext, IpcReplyFn, WriteCommandOutcome } from './context.js';
+import type { IpcCommandPayload } from './protocol.js';
 import { tryHandleSyncSystemCommand, handleSystemReadCommand } from './handlers/read-system.js';
 import { handleAccountsReadCommand } from './handlers/read-accounts.js';
 import { handleUsageReadCommand } from './handlers/read-usage.js';
@@ -38,7 +39,7 @@ export const CONCURRENT_ASYNC_READ_COMMANDS = new Set<string>([
   'release_update_download_cancel',
 ]);
 
-export function isConcurrentReadCommand(command: string, parsed: any): boolean {
+export function isConcurrentReadCommand(command: string, parsed: IpcCommandPayload): boolean {
   return CONCURRENT_ASYNC_READ_COMMANDS.has(command) || (command === 'auto_switch_best' && parsed?.execute !== true);
 }
 
@@ -46,7 +47,7 @@ export { tryHandleSyncSystemCommand };
 
 export async function dispatchConcurrentReadCommand(
   command: string,
-  parsed: any,
+  parsed: IpcCommandPayload,
   reply: IpcReplyFn,
   ctx: IpcHandlerContext
 ): Promise<boolean> {
@@ -59,7 +60,7 @@ export async function dispatchConcurrentReadCommand(
 
 export async function dispatchSerializedWriteCommand(
   command: string,
-  parsed: any,
+  parsed: IpcCommandPayload,
   reply: IpcReplyFn,
   ctx: IpcHandlerContext
 ): Promise<WriteCommandOutcome> {

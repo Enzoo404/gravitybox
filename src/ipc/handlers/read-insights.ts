@@ -1,4 +1,5 @@
 import type { IpcHandlerContext, IpcReplyFn } from '../context.js';
+import type { IpcCommandPayload } from '../protocol.js';
 import { bt, normalizeLocale } from '../../i18n.js';
 import { INSIGHT_CARD_ORDER, type InsightCardId, type InsightsRangePreset } from '../../usage-insights.js';
 import { ANNUAL_SLIDE_ORDER, type AnnualReportPeriod, type AnnualSlideId } from '../../annual-report.js';
@@ -117,7 +118,7 @@ function parsePosterAspect(raw: unknown): PosterAspect | undefined {
 
 export async function handleInsightsReadCommand(
   command: string,
-  parsed: any,
+  parsed: IpcCommandPayload,
   reply: IpcReplyFn,
   ctx: IpcHandlerContext,
 ): Promise<boolean> {
@@ -255,13 +256,14 @@ export async function handleInsightsReadCommand(
 
       const range = rangeRes.value;
       const hasExplicitSubMode = parsed?.subMode !== undefined && parsed?.subMode !== null;
+      let subMode = 0;
       if (hasExplicitSubMode) {
         if (typeof parsed.subMode !== 'number' || !Number.isSafeInteger(parsed.subMode) || parsed.subMode < 0) {
           reply({ ok: false, error: 'INVALID_SUB_MODE: subMode must be a non-negative integer' });
           return true;
         }
+        subMode = parsed.subMode;
       }
-      const subMode = hasExplicitSubMode ? parsed.subMode : 0;
       const seriesId = seriesRes.value;
 
       let report;

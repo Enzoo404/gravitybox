@@ -2940,12 +2940,12 @@ test('v1.3.1 final audit regressions: cursor fallback trim, revalue journal prot
   assert.doesNotMatch(rustProcSrc, /if trimmed\.contains\('='\)/);
 
   // P1-7: background refresh & auto quota task must propagate shouldContinue guard into local refreshAllQuotas too
-  const mainSrc = await readFile(join(process.cwd(), 'src/main.ts'), 'utf8');
+  const bootstrapSchedulersSrc = await readFile(join(process.cwd(), 'src/bootstrap/schedulers.ts'), 'utf8');
   const remoteEnvSrc = await readFile(join(process.cwd(), 'src/remote-env-coordinator.ts'), 'utf8');
   const schedulersSrc = await readFile(join(process.cwd(), 'src/background-schedulers.ts'), 'utf8');
   assert.match(remoteEnvSrc, /const isAllowedToProbeQuota = \(\) =>/);
   assert.match(schedulersSrc, /startQuotaRefreshTask\(\{ shouldContinue: isAutoRefreshStillValid \}\)/);
-  assert.match(mainSrc, /refreshAllQuotas\(globalThis\.fetch,\s*\{\s*signal,\s*\.\.\.\(guard \? \{ shouldContinue: guard \} : \{\}\),/s);
+  assert.match(bootstrapSchedulersSrc, /refreshAllQuotas\(globalThis\.fetch,\s*\{\s*signal,\s*\.\.\.\(guard \? \{ shouldContinue: guard \} : \{\}\),/s);
 
   // P1-7 behavioral test: switching to manual-only during outer loadIndex OR nested refreshQuota loadIndex must trigger 0 probes
   const dirRace = await createSandbox(t, 'gb-v131-local-race-');

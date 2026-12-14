@@ -1,13 +1,15 @@
 import type { Account } from '../../accounts.js';
+import { validateAccountPolicy } from '../../account-policy.js';
 import { bt } from '../../i18n.js';
 import { registerObservedModelsFromSource } from '../../pricing-catalog-runtime.js';
 import { fuseAccountQuotaAcrossEnvironments } from '../../ipc-projections.js';
 import type { IpcHandlerContext, IpcReplyFn, WriteCommandOutcome } from '../context.js';
+import { optRecord, optString, optStringArray, type IpcCommandPayload } from '../protocol.js';
 export type { WriteCommandOutcome };
 
 export async function handleAccountsWriteCommand(
   command: string,
-  parsed: any,
+  parsed: IpcCommandPayload,
   reply: IpcReplyFn,
   ctx: IpcHandlerContext
 ): Promise<WriteCommandOutcome> {
@@ -67,10 +69,11 @@ export async function handleAccountsWriteCommand(
   if (command === 'account_export_backup') {
     let accountIds: string[] | undefined;
     if (parsed.accountIds !== undefined) {
-      if (!Array.isArray(parsed.accountIds) || parsed.accountIds.some((id: unknown) => typeof id !== 'string')) {
+      const parsedIds = optStringArray(parsed.accountIds);
+      if (!parsedIds) {
         throw new Error(bt('accounts.export.err.no_accounts'));
       }
-      accountIds = parsed.accountIds;
+      accountIds = parsedIds;
     }
     const res = await ctx.accountsManager.exportAccountsBackup(
       String(parsed.path ?? ''),
@@ -101,6 +104,9 @@ export async function handleAccountsWriteCommand(
   }
 
   if (command === 'account_rename') {
+    if (typeof parsed.name !== 'string') {
+      throw new Error(bt('accounts.err.name_too_long'));
+    }
     const acc = await ctx.accountsManager.renameAccount(String(parsed.id ?? ''), parsed.name);
     const identity = await ctx.resolveActiveIdentityForIpc();
     const isActive = ctx.isIdentityActiveAccount(identity, acc);
@@ -156,10 +162,11 @@ export async function handleAccountsWriteCommand(
   }
 
   if (command === 'account_reorder') {
-    if (!Array.isArray(parsed.ids) || parsed.ids.some((item: unknown) => typeof item !== 'string')) {
+    const ids = optStringArray(parsed.ids);
+    if (!ids) {
       throw new Error(bt('main.request_invalid_format'));
     }
-    const index = await ctx.accountsManager.reorderAccounts(parsed.ids);
+    const index = await ctx.accountsManager.reorderAccounts(ids);
     const identity = await ctx.resolveActiveIdentityForIpc();
     const hasLocalOAuthClient = ctx.hasLocalOAuthClientConfigured();
     const reordered = await Promise.all(
@@ -193,7 +200,8 @@ export async function handleAccountsWriteCommand(
       }
     }
     await ctx.usageManager.captureCurrentActiveSessions().catch(() => {});
-    const result = await ctx.switchService.switchAccount(targetId, parsed.target || 'all');
+    const switchTarget = optString(parsed.target) || 'all';
+    const result = await ctx.switchService.switchAccount(targetId, switchTarget);
     await ctx.syncActiveAccountToUsageManager(true).catch(() => {});
     ctx.usageManager.invalidateCache();
     reply({ ok: true, ...result });
@@ -244,7 +252,12 @@ export async function handleAccountsWriteCommand(
   }
 
   if (command === 'auto_switch_set') {
-    reply({ ok: true, config: await ctx.accountsManager.setAutoSwitchConfig(parsed.config ?? {}) });
+    const rawConfig = parsed.config ?? {};
+    validateAccountPolicy(rawConfig);
+    reply({
+      ok: true,
+      config: await ctx.accountsManager.setAutoSwitchConfig(rawConfig as Record<string, unknown>),
+    });
     return 'replied';
   }
 
@@ -345,9 +358,12 @@ export async function handleAccountsWriteCommand(
       failures: result.failures,
       skippedStandby: (result as { skippedStandby?: number }).skippedStandby ?? 0,
       partial:
-        (result.failures.length > 0 || accounts.some((account: any) => account?.refreshState?.complete === false)) &&
+        (result.failures.length > 0 || accounts.some((account) => optRecord(account?.refreshState)?.complete === false)) &&
         accounts.length > 0,
-      staleAccounts: accounts.filter((account: any) => (account?.quota?.stale_groups?.length ?? 0) > 0).length,
+      staleAccounts: accounts.filter((account) => {
+        const quota = optRecord(account?.quota);
+        return Array.isArray(quota?.stale_groups) && quota.stale_groups.length > 0;
+      }).length,
     });
     return 'replied';
   }

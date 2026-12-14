@@ -27,9 +27,9 @@ interface IdempotencyEntry {
   at: number;
   fingerprint: string;
   token: symbol;
-  result?: any;
+  result?: unknown;
   persistable?: boolean;
-  waiters: ((result: any) => void)[];
+  waiters: ((result: unknown) => void)[];
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -185,7 +185,7 @@ export class IdempotencyStore {
   reserve(
     key: string,
     fingerprint: string,
-    reply: (result: any) => void,
+    reply: (result: unknown) => void,
     timeoutResult: unknown = { ok: false, error: 'Request timed out' },
   ): IdempotencyReserveState {
     return this.reserveWithToken(key, fingerprint, reply, timeoutResult).state;
@@ -194,7 +194,7 @@ export class IdempotencyStore {
   reserveWithToken(
     key: string,
     fingerprint: string,
-    reply: (result: any) => void,
+    reply: (result: unknown) => void,
     timeoutResult: unknown = { ok: false, error: 'Request timed out' },
   ): IdempotencyReservation {
     const now = Date.now();
@@ -262,7 +262,7 @@ export class IdempotencyStore {
     return { state: 'owner', token };
   }
 
-  complete(key: string, result: any, ownerToken?: symbol, options?: { persist?: boolean }): boolean {
+  complete(key: string, result: unknown, ownerToken?: symbol, options?: { persist?: boolean }): boolean {
     const hit = this.map.get(key);
     if (!hit) return false;
     if (ownerToken !== undefined && hit.token !== ownerToken) return false;
@@ -280,7 +280,7 @@ export class IdempotencyStore {
     return true;
   }
 
-  fail(key: string, result: any, ownerToken?: symbol): boolean {
+  fail(key: string, result: unknown, ownerToken?: symbol): boolean {
     const hit = this.map.get(key);
     if (!hit) return false;
     if (ownerToken !== undefined && hit.token !== ownerToken) return false;
@@ -293,10 +293,11 @@ export class IdempotencyStore {
     return true;
   }
 }
-export function canonicalPayload(value: any, topLevel = true): any {
+export function canonicalPayload(value: unknown, topLevel = true): unknown {
   if (Array.isArray(value)) return value.map(item => canonicalPayload(item, false));
   if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.keys(value)
+  const record = value as Record<string, unknown>;
+  return Object.fromEntries(Object.keys(record)
     .filter(key => !topLevel || !['requestId', 'idempotencyKey', 'authToken'].includes(key))
-    .sort().map(key => [key, canonicalPayload(value[key], false)]));
+    .sort().map(key => [key, canonicalPayload(record[key], false)]));
 }

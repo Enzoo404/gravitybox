@@ -449,10 +449,13 @@ test('P1-10/11/12: 轮询单飞世代、三端 config.json.lock 跨进程锁与 
   assert.match(appCtx, /let pollGeneration = 0;/);
   assert.match(appCtx, /if \(!active \|\| gen !== pollGeneration\) return;/);
 
-  const mainTs = await readFile(join(repoRoot, 'src/main.ts'), 'utf8');
+  const bootstrapConfigTs =
+    (await readFile(join(repoRoot, 'src/bootstrap/cli-config.ts'), 'utf8')) +
+    '\n' +
+    (await readFile(join(repoRoot, 'src/bootstrap/localization-runtime.ts'), 'utf8'));
   const swiftCfg = await readFile(join(repoRoot, 'native/Configuration.swift'), 'utf8');
   const rustCfg = await readFile(join(repoRoot, 'windows/app/src-tauri/src/config.rs'), 'utf8');
-  assert.ok((mainTs.match(/config\.json\.lock/g) ?? []).length >= 2, 'src/main.ts 两处 config.json 写入均需加锁');
+  assert.ok((bootstrapConfigTs.match(/config\.json\.lock/g) ?? []).length >= 2, 'bootstrap 两处 config.json 写入均需加锁');
   assert.match(swiftCfg, /config\.json\.lock/);
   assert.match(rustCfg, /config\.json\.lock/);
 
@@ -614,10 +617,11 @@ test('P2-04: checkLatestGitHubRelease 对超 512 KiB 的响应体在读取阶段
 // ---------------------------------------------------------------------------
 // P2-05: 同时提供 --app 与 --profile 时跳过默认官方应用探测
 // ---------------------------------------------------------------------------
-test('P2-05: src/main.ts 在显式指定 --app 与 --profile 时跳过 detectInstalledChannels 宿主探测', async () => {
-  const mainSrc = await readFile(join(repoRoot, 'src/main.ts'), 'utf8');
-  assert.match(mainSrc, /const hasExplicitAppAndProfile = Boolean\(explicitAppArg && explicitProfileArg\);/);
-  assert.match(mainSrc, /const installState = explicitInstallState \?\? detectInstalledChannels\(channel\);/);
+test('P2-05: src/bootstrap 在显式指定 --app 与 --profile 时跳过 detectInstalledChannels 宿主探测', async () => {
+  const cliConfigSrc = await readFile(join(repoRoot, 'src/bootstrap/cli-config.ts'), 'utf8');
+  const runtimeServicesSrc = await readFile(join(repoRoot, 'src/bootstrap/runtime-services.ts'), 'utf8');
+  assert.match(cliConfigSrc, /const hasExplicitAppAndProfile = Boolean\(explicitAppArg && explicitProfileArg\);/);
+  assert.match(runtimeServicesSrc, /const installState = explicitInstallState \?\? detectInstalledChannels\(channel\);/);
 });
 
 // ---------------------------------------------------------------------------

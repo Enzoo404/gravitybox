@@ -24,14 +24,14 @@ export function sendIpcRequestToEndpoint(
   endpoint: string,
   requestPayload: Record<string, unknown>,
   timeoutMs: number
-): Promise<any> {
+): Promise<unknown> {
   return new Promise((resolveReply, reject) => {
     const client = createConnection(endpoint);
     let buffer = '';
     let received = 0;
     let settled = false;
     const decoder = new StringDecoder('utf8');
-    const finishResolve = (value: any) => {
+    const finishResolve = (value: unknown) => {
       if (!settled) {
         settled = true;
         resolveReply(value);
@@ -89,7 +89,7 @@ export function sendIpcRequestToEndpoint(
   });
 }
 
-export async function request(command: string, deps: IpcClientRequestDeps = {}): Promise<any> {
+export async function request(command: string, deps: IpcClientRequestDeps = {}): Promise<unknown> {
   const argv = process.argv.slice(2);
   const targetStateDir = resolve(deps.stateDir ?? cliOption(argv, '--state-dir', defaultGravityBoxStateDir()));
   const platform = deps.platform ?? process.platform;

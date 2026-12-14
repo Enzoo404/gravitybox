@@ -1,7 +1,14 @@
-import { cleanAndLocalizeRefreshError, type Account, type QuotaData } from '../accounts.js';
+import {
+  cleanAndLocalizeRefreshError,
+  type Account,
+  type AccountSummary,
+  type LiveLanguageServerStatus,
+  type QuotaData,
+  type QuotaOverview,
+} from '../accounts.js';
 import { bt } from '../i18n.js';
 import type { RemoteSessionState } from '../controller.js';
-import type { TokenUsageSummary } from '../usage-types.js';
+import type { AvailableEnvironmentUsageOption, EnvironmentNode, TokenUsageSummary } from '../usage-types.js';
 import {
   fuseAccountQuotaAcrossEnvironments,
   mergeLiveQuotaWithSaved,
@@ -10,6 +17,7 @@ import {
   projectAllUsagePeriodSummaries,
   projectSingleUsagePeriod,
   projectDatabaseDiagnostics,
+  type ProjectAccountIpcOptions,
   type RemoteQuotaCandidate,
 } from '../ipc-projections.js';
 import { formatResetTime, sanitizeErrorMessage } from './utils.js';
@@ -34,18 +42,53 @@ export function resolveUnsavedLiveSubscriptionTier(
   return normalizeSubscriptionTier(bt('quota.tier.pending'));
 }
 
+export type DashboardAccountSource =
+  | Account
+  | AccountSummary
+  | {
+      email?: string;
+      name?: string;
+      quota?: QuotaData | null;
+      quota_refresh_error?: string | null;
+    };
+
 export type DashboardAggregateDeps = {
-  listAccounts: () => Promise<any>;
-  getAutoSwitchConfig: () => Promise<any>;
-  probeLiveLanguageServer: () => Promise<any>;
-  getAccount: (id: string) => Promise<any>;
-  getAccountQuotaOverview: (account: any, options?: any) => any;
-  getUsageSummary: () => Promise<any>;
-  getPricingTable: () => Promise<any>;
+  listAccounts: () => Promise<{
+    revision: string;
+    accounts: AccountSummary[];
+    active_account: Account | null;
+    active_account_id: string | null;
+  }>;
+  getAutoSwitchConfig: () => Promise<{ enabled: boolean }>;
+  probeLiveLanguageServer: () => Promise<LiveLanguageServerStatus | null>;
+  getAccount: (id: string) => Promise<Account | null>;
+  getAccountQuotaOverview: (
+    account: DashboardAccountSource,
+    options?: { nowMs?: number; staleAfterSeconds?: number },
+  ) => QuotaOverview;
+  getUsageSummary: () => Promise<TokenUsageSummary>;
+  getPricingTable: () => Promise<Record<string, unknown>>;
   getRemoteSessions?: () => RemoteQuotaCandidate[];
 };
 
-export type DashboardAggregate = { accounts: any; usage: any; accountsError: string; usageError: string };
+export type DashboardAccountsSummary = Record<string, unknown> & {
+  revision: string;
+};
+
+export type DashboardUsageSummary = Record<string, unknown> & {
+  availableEnvironments: AvailableEnvironmentUsageOption[];
+  environments?: EnvironmentNode[];
+  environmentsRevision?: number;
+  remoteSyncRevision?: number;
+  focusedEnvironmentId?: string;
+};
+
+export type DashboardAggregate = {
+  accounts: DashboardAccountsSummary | null;
+  usage: DashboardUsageSummary | null;
+  accountsError: string;
+  usageError: string;
+};
 
 /**
  * 若本机非活跃账号正在任意在线 SSH 会话中登录，优先强制通过该 SSH 只读通道实时探测并回写配额展示快照；
@@ -61,8 +104,8 @@ export async function refreshStandbyAccountViaRemoteSsh(deps: {
   syncRemoteObservedQuota: (accountId: string, quota: QuotaData, tier?: string | null) => Promise<Account | null>;
   getAccount: (accountId: string) => Promise<Account | null>;
   toRemoteCandidates: (sessions: RemoteSessionState[]) => RemoteQuotaCandidate[];
-  getAccountQuotaOverview: (account: Account, options: { nowMs: number }) => any;
-  projectAccount: (account: Account, opts: any) => any;
+  getAccountQuotaOverview: (account: Account, options: { nowMs: number }) => QuotaOverview;
+  projectAccount: (account: Account, opts: ProjectAccountIpcOptions) => Record<string, unknown> | null;
   buildEnvironmentSnapshot: (opts: { nowMs: number }) => {
     remoteSessions: Record<string, unknown>[];
     environments: unknown[];
@@ -165,8 +208,8 @@ export async function refreshStandbyAccountViaRemoteSsh(deps: {
  * 失败段返回 null + 脱敏短错误，成功段照常返回可用数据；整体仍由调用方回 ok:true。
  */
 export async function buildDashboardAggregate(deps: DashboardAggregateDeps): Promise<DashboardAggregate> {
-  let accounts: any = null;
-  let usage: any = null;
+  let accounts: DashboardAccountsSummary | null = null;
+  let usage: DashboardUsageSummary | null = null;
   let accountsError = '';
   let usageError = '';
   await Promise.all([
@@ -181,12 +224,12 @@ export async function buildDashboardAggregate(deps: DashboardAggregateDeps): Pro
         ]);
         const activeAcc = listRes.active_account;
         const liveAccountEmail = liveLs?.email ?? null;
-        let sourceAcc: any = activeAcc;
+        let sourceAcc: DashboardAccountSource | null = activeAcc;
         let currentAccountId: string | null = listRes.active_account_id;
         let activeEmail = activeAcc?.email ?? '';
         let activeName = activeAcc?.name ?? '';
         let isLiveVerified = false;
-        let quotaRefreshError = cleanAndLocalizeRefreshError((activeAcc as any)?.quota_refresh_error) ?? '';
+        let quotaRefreshError = cleanAndLocalizeRefreshError(activeAcc?.quota_refresh_error) ?? '';
 
         // 同一载荷的顶层/模型/分组/英文描述倒计时统一由 reset_time 按同一参考时刻现算。
         const dashboardNowMs = Date.now();
@@ -194,7 +237,7 @@ export async function buildDashboardAggregate(deps: DashboardAggregateDeps): Pro
         let savedQuotaForFusion: QuotaData | null | undefined = activeAcc?.quota ?? null;
         let liveQuotaForFusion: QuotaData | null | undefined = null;
         if (liveAccountEmail) {
-          const matchedSummary = listRes.accounts.find((a: any) => a.email.toLowerCase() === liveAccountEmail.toLowerCase());
+          const matchedSummary = listRes.accounts.find((a) => a.email.toLowerCase() === liveAccountEmail.toLowerCase());
           const matchedSaved = matchedSummary ? await deps.getAccount(matchedSummary.id) : null;
           if (matchedSaved) {
             savedQuotaForFusion = matchedSaved.quota ?? null;
@@ -266,7 +309,7 @@ export async function buildDashboardAggregate(deps: DashboardAggregateDeps): Pro
           quotaLastUpdated: sourceAcc?.quota?.last_updated ?? null,
           quotaSourceEnvironmentId: fusedDashboardQuota.quotaSourceEnvironmentId,
           activeRemoteEnvIds: fusedDashboardQuota.activeRemoteEnvIds,
-          readyCount: listRes.accounts.filter((a: any) => !a.disabled).length,
+          readyCount: listRes.accounts.filter((a) => !a.disabled).length,
           autoSwitchEnabled: autoCfg.enabled,
           fiveHourRemaining: quotaOverview?.fiveHourRemaining ?? null,
           weeklyRemaining: quotaOverview?.weeklyRemaining ?? null,

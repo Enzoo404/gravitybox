@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { atomicJson } from '../../files.js';
 import { bt } from '../../i18n.js';
 import type { IpcHandlerContext, IpcReplyFn, WriteCommandOutcome } from '../context.js';
+import type { IpcCommandPayload } from '../protocol.js';
 
 function parseSupportedRevalueMode(raw: unknown): 'force_all' | 'unpriced_only' {
   if (raw === undefined || raw === null || raw === '') return 'force_all';
@@ -11,7 +12,7 @@ function parseSupportedRevalueMode(raw: unknown): 'force_all' | 'unpriced_only' 
 
 export async function handleUsageWriteCommand(
   command: string,
-  parsed: any,
+  parsed: IpcCommandPayload,
   reply: IpcReplyFn,
   ctx: IpcHandlerContext
 ): Promise<WriteCommandOutcome> {

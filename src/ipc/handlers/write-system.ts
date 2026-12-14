@@ -6,10 +6,11 @@ import {
   setRuntimeProxyConfig,
 } from '../../proxy.js';
 import type { IpcHandlerContext, IpcReplyFn, WriteCommandOutcome } from '../context.js';
+import type { IpcCommandPayload } from '../protocol.js';
 
 export async function handleSystemWriteCommand(
   command: string,
-  parsed: any,
+  parsed: IpcCommandPayload,
   reply: IpcReplyFn,
   ctx: IpcHandlerContext
 ): Promise<WriteCommandOutcome> {

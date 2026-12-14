@@ -114,9 +114,9 @@ test('batch1 架构与可靠性静态契约：切断层间倒挂、死代码清�
   assert.doesNotMatch(readSrc('src/poster/primitives.ts'), /function\s+renderGlassRect\b/);
 
   // 3. 生产写命令幂等白名单 + 关停取消下载 + sqlite INTERRUPTED 终态
-  assert.match(readSrc('src/main.ts'), /'maintenance_smart_clear'/);
+  assert.match(readSrc('src/bootstrap/ipc-server.ts'), /'maintenance_smart_clear'/);
   assert.match(readSrc('src/main.ts'), /defaultReleaseUpdateDownloader\.cancelDownload\(\)/);
-  assert.match(readSrc('src/sqlite-worker.ts'), /INTERRUPTED/);
+  assert.match(readSrc('src/sqlite/summaries-lookup.ts'), /INTERRUPTED/);
 
   // 4. 运行时 observe-only 焦点监听卸载与后台休眠守卫
   assert.match(readSrc('src/controller/cdp-session-manager.ts'), /__GRAVITYBOX_OBS_FOCUS_DISPOSE__/);

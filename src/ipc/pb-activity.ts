@@ -1,3 +1,4 @@
+import type { Dirent } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ALLOWED_DATA_DIRECTORY_NAMES } from '../application-target.js';
@@ -17,7 +18,7 @@ export async function detectActivePbConversationWrite(
   const sampleDelayMs = Math.max(20, Math.min(500, Math.floor(options.sampleDelayMs ?? 150)));
   const allowedDataDirs = new Set<string>(ALLOWED_DATA_DIRECTORY_NAMES);
   try {
-    const entries = await readdir(geminiDir, { withFileTypes: true }).catch(() => [] as any[]);
+    const entries: Dirent[] = await readdir(geminiDir, { withFileTypes: true }).catch((): Dirent[] => []);
     const candidates: Array<{ filePath: string; mtimeMs: number; size: number }> = [];
     for (const entry of entries) {
       if (!entry.isDirectory() || !allowedDataDirs.has(entry.name)) continue;

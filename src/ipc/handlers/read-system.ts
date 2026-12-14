@@ -14,10 +14,11 @@ import type { AvailableEnvironmentUsageOption } from '../../usage-types.js';
 import { buildDashboardAggregate, resolveUnsavedLiveSubscriptionTier } from '../dashboard-aggregate.js';
 import { sanitizeErrorMessage } from '../utils.js';
 import type { IpcHandlerContext, IpcReplyFn } from '../context.js';
+import { optString, optTrimmedString, type IpcCommandPayload } from '../protocol.js';
 
 export function tryHandleSyncSystemCommand(
   command: string,
-  parsed: any,
+  parsed: IpcCommandPayload,
   reply: IpcReplyFn,
   ctx: IpcHandlerContext
 ): boolean {
@@ -53,7 +54,8 @@ export function tryHandleSyncSystemCommand(
     return true;
   }
   if (command === 'task_cancel') {
-    const cancelled = ctx.tasks.cancel(parsed.id);
+    const taskId = parsed.id === undefined ? undefined : String(parsed.id);
+    const cancelled = ctx.tasks.cancel(taskId);
     reply(cancelled ? { ok: true } : { ok: false, error: bt('main.task_not_cancellable') });
     return true;
   }
@@ -62,7 +64,7 @@ export function tryHandleSyncSystemCommand(
 
 export async function handleSystemReadCommand(
   command: string,
-  parsed: any,
+  parsed: IpcCommandPayload,
   reply: IpcReplyFn,
   ctx: IpcHandlerContext
 ): Promise<boolean> {
@@ -218,8 +220,7 @@ export async function handleSystemReadCommand(
   }
 
   if (command === 'dashboard_summary') {
-    const targetEnvironmentId =
-      typeof parsed.environmentId === 'string' && parsed.environmentId.trim() ? parsed.environmentId.trim() : undefined;
+    const targetEnvironmentId = optTrimmedString(parsed.environmentId);
     const counts = ctx.store.layerCounts;
     const dictTotal = (counts?.builtin ?? 0) + (counts?.incremental ?? 0) + (counts?.personal ?? 0);
     const livePromise = ctx.probeLiveCached({ identityOnly: parsed.skipLiveQuotaProbe === true }).catch(() => null);
@@ -237,7 +238,7 @@ export async function handleSystemReadCommand(
         getAutoSwitchConfig: () => ctx.accountsManager.getAutoSwitchConfig(),
         probeLiveLanguageServer: () => livePromise,
         getAccount: (id: string) => ctx.accountsManager.getAccount(id),
-        getAccountQuotaOverview: (account: any, options?: any) => ctx.accountsManager.getAccountQuotaOverview(account, options),
+        getAccountQuotaOverview: (account, options) => ctx.accountsManager.getAccountQuotaOverview(account, options),
         getUsageSummary: () => {
           ctx.syncRemoteTargetStateAndMaybeTriggerSync();
           return ctx.usageManager.getUsageSummary(false, undefined, targetEnvironmentId);
@@ -305,10 +306,10 @@ export async function handleSystemReadCommand(
 
   if (command === 'release_update_download_start') {
     const result = defaultReleaseUpdateDownloader.startDownload({
-      version: typeof parsed.version === 'string' ? parsed.version : '',
-      tagName: typeof parsed.tagName === 'string' ? parsed.tagName : null,
-      installerUrl: typeof parsed.installerUrl === 'string' ? parsed.installerUrl : null,
-      sha256Url: typeof parsed.sha256Url === 'string' ? parsed.sha256Url : null,
+      version: optString(parsed.version) ?? '',
+      tagName: optString(parsed.tagName) ?? null,
+      installerUrl: optString(parsed.installerUrl) ?? null,
+      sha256Url: optString(parsed.sha256Url) ?? null,
       silent: parsed.silent === true,
     });
     reply(result);
