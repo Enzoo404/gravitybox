@@ -20,6 +20,15 @@ import { normalizeThinkingEffort } from '../model-identity.js';
 import type { LocalSourceReceipt, SyncReceipt } from '../usage-types.js';
 import { compareFeedFreshness } from '../usage-pricing.js';
 import { bt } from '../i18n.js';
+import {
+    EVENT_ALIASES_COMPACT_TABLE_SQL,
+    EVENT_ALIAS_SEQUENCES_COMPACT_TABLE_SQL,
+    RATE_LOCKS_COMPACT_TABLE_SQL,
+    RATE_PROFILES_TABLE_SQL,
+    STORAGE_COMPACTION_VERSION,
+    ensureEventSeqColumns,
+    isTableWithoutRowid,
+} from './ledger-storage.js';
 
 function isValidOptionalDuration(value: unknown): boolean {
     return value === undefined || (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 86400);
@@ -281,7 +290,9 @@ const KNOWN_LEDGER_INIT_TABLES = new Set([
     'events',
     'event_revisions',
     'rate_locks',
+    'rate_profiles',
     'event_aliases',
+    'event_alias_sequences',
     'rate_changes',
     'snapshot_pins',
     'ledger_maintenance',
@@ -352,12 +363,12 @@ export function withReadTransaction<T>(conn: DatabaseSync, fn: () => T): T {
 }
 
 export function ensureAliasSequenceSchema(db: DatabaseSync): void {
-    db.exec('CREATE TABLE IF NOT EXISTS event_alias_sequences(legacy_key TEXT PRIMARY KEY, created_seq INTEGER NOT NULL DEFAULT 0)');
+    db.exec(EVENT_ALIAS_SEQUENCES_COMPACT_TABLE_SQL);
     const columns = db.prepare('PRAGMA table_info(event_aliases)').all();
     if (columns.some(column => column.name === 'created_seq')) {
         db.exec(`
             INSERT OR IGNORE INTO event_alias_sequences SELECT legacy_key, COALESCE(created_seq,0) FROM event_aliases;
-            CREATE TABLE event_aliases_two_columns(legacy_key TEXT PRIMARY KEY,event_key TEXT NOT NULL);
+            CREATE TABLE event_aliases_two_columns(legacy_key TEXT PRIMARY KEY,event_key TEXT NOT NULL) WITHOUT ROWID;
             INSERT INTO event_aliases_two_columns SELECT legacy_key,event_key FROM event_aliases;
             DROP TABLE event_aliases;
             ALTER TABLE event_aliases_two_columns RENAME TO event_aliases;
@@ -471,15 +482,16 @@ export function ensureLedgerSchemaInitialized(db: DatabaseSync, dbPath: string, 
         db.exec([
             "CREATE TABLE IF NOT EXISTS events(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, account_id TEXT, model TEXT NOT NULL, payload TEXT NOT NULL);",
             "CREATE INDEX IF NOT EXISTS events_time ON events(timestamp);",
-            "CREATE INDEX IF NOT EXISTS events_account_time ON events(account_id,timestamp);",
+            "DROP INDEX IF EXISTS events_account_time;",
             "CREATE INDEX IF NOT EXISTS events_legacy_key ON events(json_extract(payload,'$.legacy_event_key'));",
             "CREATE INDEX IF NOT EXISTS events_source_gen ON events(json_extract(payload,'$.source_id'), json_extract(payload,'$.generation_index')) WHERE json_extract(payload,'$.source_id') IS NOT NULL;",
             "CREATE TABLE IF NOT EXISTS event_revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT,event_key TEXT NOT NULL,timestamp INTEGER NOT NULL,payload TEXT NOT NULL);",
             "CREATE INDEX IF NOT EXISTS revisions_key ON event_revisions(event_key,seq);",
             "CREATE INDEX IF NOT EXISTS revisions_time_order ON event_revisions(timestamp,seq,event_key);",
             "DROP INDEX IF EXISTS revisions_time;",
-            "CREATE TABLE IF NOT EXISTS rate_locks(event_key TEXT PRIMARY KEY,unit_price TEXT NOT NULL,usd REAL NOT NULL);",
-            "CREATE TABLE IF NOT EXISTS event_aliases(legacy_key TEXT PRIMARY KEY,event_key TEXT NOT NULL);",
+            RATE_PROFILES_TABLE_SQL,
+            RATE_LOCKS_COMPACT_TABLE_SQL,
+            EVENT_ALIASES_COMPACT_TABLE_SQL,
             "CREATE TABLE IF NOT EXISTS rate_changes(version INTEGER PRIMARY KEY,min_event_seq INTEGER NOT NULL);",
             "CREATE TABLE IF NOT EXISTS snapshot_pins(snapshot_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,expires INTEGER NOT NULL);",
             "CREATE TABLE IF NOT EXISTS ledger_maintenance(key TEXT PRIMARY KEY,last_run INTEGER NOT NULL);",
@@ -500,8 +512,16 @@ export function ensureLedgerSchemaInitialized(db: DatabaseSync, dbPath: string, 
         if (!syncReceiptCols.has('incomplete')) db.exec('ALTER TABLE sync_receipts ADD COLUMN incomplete INTEGER NOT NULL DEFAULT 0');
         if (!syncReceiptCols.has('unresolved_ts_offset')) db.exec('ALTER TABLE sync_receipts ADD COLUMN unresolved_ts_offset INTEGER NOT NULL DEFAULT -1');
         if (!(db.prepare('PRAGMA table_info(events)').all() as Array<{ name: string }>).some(column => column.name === 'observed_at')) db.exec('ALTER TABLE events ADD COLUMN observed_at REAL NOT NULL DEFAULT 0');
-        db.exec('INSERT INTO event_revisions(event_key,timestamp,payload) SELECT event_key,timestamp,payload FROM events WHERE NOT EXISTS(SELECT 1 FROM event_revisions LIMIT 1);');
+        ensureEventSeqColumns(db);
+        db.exec('INSERT INTO event_revisions(event_key,timestamp,payload) SELECT event_key,timestamp,payload FROM events WHERE updated_seq = 0 AND NOT EXISTS(SELECT 1 FROM event_revisions LIMIT 1);');
         ensureEventIndexSchema(db);
+        if (
+            isTableWithoutRowid(db, 'rate_locks') &&
+            isTableWithoutRowid(db, 'event_aliases') &&
+            isTableWithoutRowid(db, 'event_alias_sequences')
+        ) {
+            db.prepare("INSERT OR IGNORE INTO ledger_meta(key,value) VALUES('storage_compaction_v', ?)").run(STORAGE_COMPACTION_VERSION);
+        }
         db.prepare("INSERT OR IGNORE INTO ledger_meta(key,value) VALUES('ledger_instance_id', ?)").run(randomUUID());
         assignedInstance = String((db.prepare("SELECT value FROM ledger_meta WHERE key='ledger_instance_id'").get() as { value?: unknown } | undefined)?.value ?? '');
         db.exec('PRAGMA user_version=2;');

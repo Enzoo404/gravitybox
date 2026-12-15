@@ -37,6 +37,13 @@ import {
     hasLegacyEmailOnlyIndexRows,
     isEventIndexCurrent,
 } from './aggregate-index-query.js';
+import {
+    buildPinnedRevisionCte,
+    hasRateProfilesTable,
+    rateProfilesLeftJoinSql,
+    resolvedRatePriceExpr,
+    selectRateLockByKeyStmt,
+} from './ledger-storage.js';
 
 function parseModelQueryEffort(rawQuery: string): {
     qLower: string;
@@ -218,6 +225,10 @@ export function ledgerEventPage(db: DatabaseSync, options: {
     const useColumnarIndex = decodedCursor
         ? (decodedCursor.k === 'idx' && canUseColumnarIndex)
         : canUseColumnarIndex;
+    const pinnedCte = useColumnarIndex ? null : buildPinnedRevisionCte(db, snapshot.revision);
+    const hasProfiles = hasRateProfilesTable(db);
+    const profileJoin = rateProfilesLeftJoinSql('l', 'rp', hasProfiles);
+    const priceExpr = resolvedRatePriceExpr('l', 'rp', hasProfiles);
 
     const rawQuery = options.query ?? '';
     const { qLower, qCleanNorm, standaloneEffort, explicitEffort } = parseModelQueryEffort(rawQuery);
@@ -243,7 +254,11 @@ export function ledgerEventPage(db: DatabaseSync, options: {
         }
         const distinctModelRows = useColumnarIndex
             ? db.prepare('SELECT DISTINCT model AS m, thinking_effort AS eff FROM event_index').all()
-            : db.prepare("SELECT DISTINCT json_extract(payload,'$.model') AS m, COALESCE(json_extract(payload,'$.thinking_effort'), '') AS eff FROM event_revisions WHERE seq<=?").all(snapshot.revision);
+            : db.prepare(
+                `${pinnedCte!.cteSql}
+                 SELECT DISTINCT json_extract(r.payload,'$.model') AS m, COALESCE(json_extract(r.payload,'$.thinking_effort'), '') AS eff
+                 FROM _pinned_revs r`
+            ).all(...pinnedCte!.cteParams);
         for (const row of distinctModelRows) {
             if (typeof row.m !== 'string' || !row.m) continue;
             const rawEff = typeof row.eff === 'string' ? row.eff : '';
@@ -406,10 +421,11 @@ export function ledgerEventPage(db: DatabaseSync, options: {
         if (decodedCursor) {
             const pageWhere = `${where} AND (ei.timestamp < ? OR (ei.timestamp = ? AND (ei.last_seq < ? OR (ei.last_seq = ? AND ei.event_key < ?))))`;
             const fetched = db.prepare(
-                `SELECT e.payload, l.unit_price, l.usd, ei.timestamp AS _cur_ts, ei.last_seq AS _cur_seq, ei.event_key AS _cur_key
+                `SELECT e.payload, ${priceExpr} AS unit_price, l.usd, ei.timestamp AS _cur_ts, ei.last_seq AS _cur_seq, ei.event_key AS _cur_key
                  FROM event_index ei
                  JOIN events e ON e.event_key=ei.event_key
                  LEFT JOIN rate_locks l ON l.event_key=ei.event_key
+                 ${profileJoin}
                  WHERE ${pageWhere}
                  ORDER BY ei.timestamp DESC, ei.last_seq DESC, ei.event_key DESC
                  LIMIT ?`
@@ -418,10 +434,11 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             rawPageRows = hasMore ? fetched.slice(0, options.limit) : fetched;
         } else {
             const fetched = db.prepare(
-                `SELECT e.payload, l.unit_price, l.usd, ei.timestamp AS _cur_ts, ei.last_seq AS _cur_seq, ei.event_key AS _cur_key
+                `SELECT e.payload, ${priceExpr} AS unit_price, l.usd, ei.timestamp AS _cur_ts, ei.last_seq AS _cur_seq, ei.event_key AS _cur_key
                  FROM event_index ei
                  JOIN events e ON e.event_key=ei.event_key
                  LEFT JOIN rate_locks l ON l.event_key=ei.event_key
+                 ${profileJoin}
                  WHERE ${where}
                  ORDER BY ei.timestamp DESC, ei.last_seq DESC, ei.event_key DESC
                  LIMIT ? OFFSET ?`
@@ -467,8 +484,6 @@ export function ledgerEventPage(db: DatabaseSync, options: {
         const hasAnyAliases = Boolean(db.prepare('SELECT 1 AS ok FROM event_aliases LIMIT 1').get()?.ok);
         const hasAliasSequences = hasAnyAliases && Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_alias_sequences'").get());
         const conditions = [
-            'r.seq<=?',
-            'NOT EXISTS(SELECT 1 FROM event_revisions n WHERE n.event_key=r.event_key AND n.seq>r.seq AND n.seq<=?)',
             ...(hasAnyAliases
                 ? [
                     hasAliasSequences
@@ -480,8 +495,7 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             ...(modelClause === '1=1' ? [] : [modelClause]),
         ];
         const params: Array<string | number> = [
-            snapshot.revision,
-            snapshot.revision,
+            ...pinnedCte!.cteParams,
             ...(hasAliasSequences ? [snapshot.revision] : []),
             ...modelClauseParams,
         ];
@@ -531,13 +545,15 @@ export function ledgerEventPage(db: DatabaseSync, options: {
         const where = conditions.join(' AND ');
         total = reusableCursorTotal !== null
             ? reusableCursorTotal
-            : Number(db.prepare(`SELECT COUNT(*) AS count FROM event_revisions r WHERE ${where}`).get(...params)?.count ?? 0);
+            : Number(db.prepare(`${pinnedCte!.cteSql} SELECT COUNT(*) AS count FROM _pinned_revs r WHERE ${where}`).get(...params)?.count ?? 0);
         if (decodedCursor) {
             const pageWhere = `${where} AND (r.timestamp < ? OR (r.timestamp = ? AND (r.seq < ? OR (r.seq = ? AND r.event_key < ?))))`;
             const fetched = db.prepare(
-                `SELECT r.payload,l.unit_price,l.usd,r.timestamp AS _cur_ts,r.seq AS _cur_seq,r.event_key AS _cur_key
-                 FROM event_revisions r
+                `${pinnedCte!.cteSql}
+                 SELECT r.payload,${priceExpr} AS unit_price,l.usd,r.timestamp AS _cur_ts,r.seq AS _cur_seq,r.event_key AS _cur_key
+                 FROM _pinned_revs r
                  LEFT JOIN rate_locks l ON l.event_key=r.event_key
+                 ${profileJoin}
                  WHERE ${pageWhere}
                  ORDER BY r.timestamp DESC,r.seq DESC,r.event_key DESC
                  LIMIT ?`
@@ -546,9 +562,11 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             rawPageRows = hasMore ? fetched.slice(0, options.limit) : fetched;
         } else {
             const fetched = db.prepare(
-                `SELECT r.payload,l.unit_price,l.usd,r.timestamp AS _cur_ts,r.seq AS _cur_seq,r.event_key AS _cur_key
-                 FROM event_revisions r
+                `${pinnedCte!.cteSql}
+                 SELECT r.payload,${priceExpr} AS unit_price,l.usd,r.timestamp AS _cur_ts,r.seq AS _cur_seq,r.event_key AS _cur_key
+                 FROM _pinned_revs r
                  LEFT JOIN rate_locks l ON l.event_key=r.event_key
+                 ${profileJoin}
                  WHERE ${where}
                  ORDER BY r.timestamp DESC,r.seq DESC,r.event_key DESC
                  LIMIT ? OFFSET ?`
@@ -568,7 +586,7 @@ export function ledgerEventPage(db: DatabaseSync, options: {
             });
         }
     }
-    const selectLegacyLock = db.prepare('SELECT unit_price, usd FROM rate_locks WHERE event_key=?');
+    const selectLegacyLock = selectRateLockByKeyStmt(db, hasProfiles);
     const priceJsonCache = new Map<string, ApiPricing | null>();
     const parseUnitPriceCached = (raw: string): ApiPricing | null => {
         if (priceJsonCache.has(raw)) return priceJsonCache.get(raw) ?? null;

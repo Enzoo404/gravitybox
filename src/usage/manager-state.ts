@@ -100,6 +100,7 @@ export class UsageManagerStateBase {
   public totalCachedEvents = 0;
   public lastScanMappingEpoch = getModelMappingEpoch();
   public archivedLedgerFlushedStamp = '';
+  public committedArchivedFileStamp: string | null = null;
   public rateLocksRevision = 0;
 
   public persistCachePath?: string;
@@ -325,6 +326,7 @@ export class UsageManagerStateBase {
     this.lastSmallScanCache = null;
     if (options?.resetArchivedFlush) {
       this.archivedLedgerFlushedStamp = '';
+      this.committedArchivedFileStamp = null;
     }
   }
 

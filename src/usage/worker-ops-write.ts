@@ -34,6 +34,15 @@ import {
     reconcileDuplicateLegacyAliases,
     repairConflictingLegacyAliases,
 } from './worker-legacy-migration.js';
+import {
+    createRateProfileEncoder,
+    hasEventSeqColumns,
+    hasRateProfilesTable,
+    rateProfilesLeftJoinSql,
+    resolvedRatePriceExpr,
+    selectFirstEventSeq,
+    selectRateLockByKeyStmt,
+} from './ledger-storage.js';
 
 export function handleRecordQuotaSnapshotsOp(
     db: DatabaseSync,
@@ -499,8 +508,14 @@ export function handlePurgeForkedClonesOp(
         }
 
         const upsertEventIndex = db.prepare(UPSERT_EVENT_INDEX_SQL);
-        const selectMaxSeqByKey = db.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM event_revisions WHERE event_key = ?');
+        const hasSeqCols = hasEventSeqColumns(db);
+        const selectMaxSeqByKey = hasSeqCols
+            ? db.prepare('SELECT MAX(COALESCE((SELECT updated_seq FROM events WHERE event_key = ?), 0), COALESCE((SELECT MAX(seq) FROM event_revisions WHERE event_key = ?), 0)) AS seq')
+            : db.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM event_revisions WHERE event_key = ?');
         const insertRev = db.prepare('INSERT INTO event_revisions(event_key,timestamp,payload) VALUES(?,?,?)');
+        const setEventSeq = hasSeqCols
+            ? db.prepare('UPDATE events SET created_seq=CASE WHEN created_seq>0 THEN created_seq ELSE ? END, updated_seq=? WHERE event_key=?')
+            : null;
         let indexRepairIncomplete = false;
         for (const [legacyKey, targetKey] of aliasPairsToUnbind) {
             deleteAliasPair.run(legacyKey, targetKey);
@@ -510,10 +525,16 @@ export function handlePurgeForkedClonesOp(
                 if (revivedRow?.payload) {
                     try {
                         const revivedEvent = JSON.parse(String(revivedRow.payload)) as LedgerEvent;
-                        let revivedSeq = Number((selectMaxSeqByKey.get(legacyKey) as { seq?: unknown } | undefined)?.seq ?? 0);
+                        const maxSeqRow = hasSeqCols
+                            ? (selectMaxSeqByKey.get(legacyKey, legacyKey) as { seq?: unknown } | undefined)
+                            : (selectMaxSeqByKey.get(legacyKey) as { seq?: unknown } | undefined);
+                        let revivedSeq = Number(maxSeqRow?.seq ?? 0);
                         if (revivedSeq <= 0) {
                             const revInfo = insertRev.run(legacyKey, Number(revivedEvent.timestamp_seconds ?? 0), String(revivedRow.payload));
                             revivedSeq = Number(revInfo.lastInsertRowid ?? 0);
+                            if (setEventSeq && revivedSeq > 0) {
+                                setEventSeq.run(revivedSeq, revivedSeq, legacyKey);
+                            }
                         }
                         runUpsertEventIndex(upsertEventIndex, { ...revivedEvent, event_key: legacyKey }, revivedSeq);
                     } catch {
@@ -592,7 +613,11 @@ export function handleSaveLocksOp(
     path: string,
     options: { entries: Record<string, unknown>; removeKeys?: string[] }
 ): { saved: number } {
+    const hasSeqCols = hasEventSeqColumns(db);
+    const hasProfiles = hasRateProfilesTable(db);
+    const rateEncoder = createRateProfileEncoder(db);
     const sequence = db.prepare('SELECT MIN(seq) AS seq FROM event_revisions WHERE event_key=?');
+    const sequenceFromEvents = hasSeqCols ? db.prepare('SELECT created_seq AS seq FROM events WHERE event_key=?') : null;
     const put = db.prepare('INSERT INTO rate_locks VALUES(?,?,?) ON CONFLICT(event_key) DO UPDATE SET unit_price=excluded.unit_price,usd=excluded.usd');
     const remove = db.prepare('DELETE FROM rate_locks WHERE event_key=?');
     let minSeq = Number.POSITIVE_INFINITY;
@@ -603,11 +628,13 @@ export function handleSaveLocksOp(
         const removeKeys: string[] = Array.isArray(options?.removeKeys) ? options.removeKeys : [];
         const usePointLookup = entryList.length + removeKeys.length <= 512;
         const selectOneLock = usePointLookup
-            ? db.prepare('SELECT unit_price,usd FROM rate_locks WHERE event_key=?')
+            ? selectRateLockByKeyStmt(db, hasProfiles)
             : null;
         const existing = usePointLookup ? null : new Map<string, { unit_price: string; usd: number }>();
         if (existing) {
-            for (const row of db.prepare('SELECT event_key,unit_price,usd FROM rate_locks').iterate() as Iterable<{ event_key?: unknown; unit_price?: unknown; usd?: unknown }>) {
+            const joinSql = rateProfilesLeftJoinSql('l', 'rp', hasProfiles);
+            const priceExpr = resolvedRatePriceExpr('l', 'rp', hasProfiles);
+            for (const row of db.prepare(`SELECT l.event_key,${priceExpr} AS unit_price,l.usd FROM rate_locks l ${joinSql}`).iterate() as Iterable<{ event_key?: unknown; unit_price?: unknown; usd?: unknown }>) {
                 existing.set(String(row.event_key), { unit_price: String(row.unit_price), usd: Number(row.usd) });
             }
         }
@@ -631,17 +658,23 @@ export function handleSaveLocksOp(
             const prev = getPrevLock(key);
             if (!prev || prev.unit_price !== price || prev.usd !== Number(entry.usd)) {
                 changed = true;
-                const seq = sequence.get(key)?.seq;
+                const seq = selectFirstEventSeq(db, key, {
+                    fromEvents: sequenceFromEvents,
+                    fromRevisions: sequence,
+                });
                 if (typeof seq === 'number')
                     minSeq = Math.min(minSeq, seq);
-                put.run(key, price, entry.usd);
+                put.run(key, rateEncoder.encode(price), entry.usd);
             }
         }
         for (const key of removeKeys) {
             if (!Object.hasOwn(options.entries, key) && getPrevLock(key)) {
                 remove.run(key);
                 changed = true;
-                const seq = sequence.get(key)?.seq;
+                const seq = selectFirstEventSeq(db, key, {
+                    fromEvents: sequenceFromEvents,
+                    fromRevisions: sequence,
+                });
                 if (typeof seq === 'number')
                     minSeq = Math.min(minSeq, seq);
             }

@@ -7,6 +7,11 @@ import {
     isCompatibleLegacyEventMatch,
     registerSessionGroupKeyFunction,
 } from './aggregate-identity.js';
+import {
+    hasRateProfilesTable,
+    rateProfilesLeftJoinSql,
+    resolvedRatePriceExpr,
+} from './ledger-storage.js';
 
 export const EVENT_INDEX_SCHEMA_VERSION = '2';
 
@@ -46,9 +51,9 @@ export function ensureEventIndexSchema(db: DatabaseSync): void {
             turn_active_seconds REAL,
             turn_tool_calls INTEGER
         );`,
-        "CREATE INDEX IF NOT EXISTS event_index_time ON event_index(timestamp, last_seq, event_key);",
+        "DROP INDEX IF EXISTS event_index_time;",
         "CREATE INDEX IF NOT EXISTS event_index_env_time ON event_index(env_id, timestamp);",
-        "CREATE INDEX IF NOT EXISTS event_index_acc_time ON event_index(account_id, timestamp);",
+        "DROP INDEX IF EXISTS event_index_acc_time;",
         "CREATE INDEX IF NOT EXISTS event_index_synth_acc_time ON event_index(is_synthetic, account_id, timestamp);",
         "CREATE INDEX IF NOT EXISTS event_index_synth_email_time ON event_index(is_synthetic, account_email_lower, timestamp);",
         "CREATE INDEX IF NOT EXISTS event_index_synth_order ON event_index(is_synthetic, timestamp, last_seq, event_key);",
@@ -218,14 +223,18 @@ export function buildInsightEventIndexSelectQuery(options: {
         hasTurnActiveCol ? 'ei.turn_active_seconds' : 'NULL AS turn_active_seconds',
         hasTurnToolCallsCol ? 'ei.turn_tool_calls' : 'NULL AS turn_tool_calls',
     ].join(', ');
+    const hasRateProfiles = Boolean(options.hasRateLocks && options.conn && hasRateProfilesTable(options.conn));
+    const rateProfileJoin = rateProfilesLeftJoinSql('rl', 'rp', hasRateProfiles);
+    const ratePriceExpr = resolvedRatePriceExpr('rl', 'rp', hasRateProfiles);
     const selectCols = options.hasRateLocks
         ? `SELECT ei.event_key, ei.timestamp, ei.account_id, ei.account_email_lower, ei.account_confidence, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort,
                   ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
                   ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
                   ${extColsSelect}, ${tsKindSelect}, ${turnColsSelect},
-                  rl.usd AS lock_usd, rl.unit_price AS lock_unit_price
+                  rl.usd AS lock_usd, ${ratePriceExpr} AS lock_unit_price
            FROM event_index ei
-           LEFT JOIN rate_locks rl ON rl.event_key = ei.event_key`
+           LEFT JOIN rate_locks rl ON rl.event_key = ei.event_key
+           ${rateProfileJoin}`
         : `SELECT ei.event_key, ei.timestamp, ei.account_id, ei.account_email_lower, ei.account_confidence, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort,
                   ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
                   ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,

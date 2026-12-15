@@ -22,6 +22,7 @@ import {
     runUpsertEventIndex,
     type LegacyRateLockVerifier,
 } from './aggregate-index-query.js';
+import { hasEventSeqColumns } from './ledger-storage.js';
 
 const BACKFILL_META_KEYS_SQL = [
     "'event_index_backfill_cursor'",
@@ -133,10 +134,14 @@ export function stepEventIndexBackfill(
         }
 
         if (phase === 'fill') {
+            const hasSeqCols = hasEventSeqColumns(db);
+            const maxSeqExpr = hasSeqCols
+                ? 'MAX(COALESCE(e.updated_seq, 0), COALESCE((SELECT MAX(r.seq) FROM event_revisions r WHERE r.event_key=e.event_key), 0))'
+                : 'COALESCE((SELECT MAX(r.seq) FROM event_revisions r WHERE r.event_key=e.event_key), 0)';
             const upsertStmt = db.prepare(UPSERT_EVENT_INDEX_SQL);
             const selectBatch = db.prepare(
                 `SELECT e.event_key, e.payload,
-                        COALESCE((SELECT MAX(r.seq) FROM event_revisions r WHERE r.event_key=e.event_key), 0) AS max_seq
+                        ${maxSeqExpr} AS max_seq
                  FROM events e
                  LEFT JOIN event_aliases a ON a.legacy_key=e.event_key
                  WHERE a.legacy_key IS NULL AND e.event_key > ?
@@ -202,11 +207,13 @@ export function stepEventIndexBackfill(
 
         if (phase === 'verify_missing') {
             let activeN = readIntMeta('event_index_backfill_active_n', 0);
+            const hasSeqCols = hasEventSeqColumns(db);
+            const expectedSeqExpr = hasSeqCols
+                ? 'MAX(COALESCE(e.updated_seq, 0), COALESCE((SELECT MAX(r.seq) FROM event_revisions r WHERE r.event_key=e.event_key), 0))'
+                : 'COALESCE((SELECT MAX(r.seq) FROM event_revisions r WHERE r.event_key=e.event_key), 0)';
             const selectMissingBatch = db.prepare(
                 `SELECT e.event_key,
-                        (CASE WHEN ei.event_key IS NULL OR ei.last_seq <> COALESCE(
-                            (SELECT MAX(r.seq) FROM event_revisions r WHERE r.event_key=e.event_key), 0
-                        ) THEN 1 ELSE 0 END) AS is_missing
+                        (CASE WHEN ei.event_key IS NULL OR ei.last_seq <> ${expectedSeqExpr} THEN 1 ELSE 0 END) AS is_missing
                  FROM events e
                  LEFT JOIN event_aliases a ON a.legacy_key=e.event_key
                  LEFT JOIN event_index ei ON ei.event_key=e.event_key

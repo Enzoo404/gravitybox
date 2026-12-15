@@ -53,6 +53,15 @@ import {
     handleSaveLocksOp,
 } from './usage/worker-ops-write.js';
 import { handleSaveOp } from './usage/worker-ops-save.js';
+import {
+    getActivePinBounds,
+} from './usage/ledger-storage.js';
+import {
+    compactLedgerFileWithRollback,
+    isLedgerStorageCompacted,
+} from './usage/ledger-compact.js';
+import { invalidateAggregateIndexCache } from './usage-aggregate.js';
+import { getDbIdentity } from './usage/worker-validation.js';
 
 export { validLedgerEvent, validSyncReceipt, validLocalSourceReceipt };
 
@@ -70,7 +79,7 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
         'locks', 'receipts', 'local-source-receipts', 'load-quota-snapshots',
         'query-insights', 'query-annual-report', 'ledger-state', 'version',
         'backfill-index-step', 'record-quota-snapshots', 'renew', 'events',
-        'save-locks', 'purge-forked-clones', 'prune',
+        'save-locks', 'purge-forked-clones', 'prune', 'compact',
     ].includes(operation);
     if (!isReadOnlyWithoutLegacy && operation !== 'load' && operation !== 'review' && !existsSync(path)) {
         if (operation === 'import-legacy-baseline') {
@@ -99,6 +108,14 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
             return [...out.values()];
         }
         if (operation === 'purge-forked-clones') return { deleted: 0 };
+        if (operation === 'compact') {
+            return {
+                compacted: false,
+                alreadyCompacted: true,
+                backupPath: null,
+                keptBackup: false,
+            };
+        }
         if (operation === 'backfill-index-step') return { done: true, processed: 0, ready: false };
     }
     const backfillOnly = operation === 'backfill-index-step';
@@ -155,10 +172,47 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
         if (operation === 'record-quota-snapshots') return handleRecordQuotaSnapshotsOp(db, path, options as Parameters<typeof handleRecordQuotaSnapshotsOp>[2]);
         if (operation === 'backfill-index-step') return handleBackfillIndexStepOp(db, options as Parameters<typeof handleBackfillIndexStepOp>[1]);
         if (operation === 'renew') return handleRenewOp(db, options as Parameters<typeof handleRenewOp>[1]);
+        if (operation === 'compact') {
+            db.close();
+            const compactOpts = (options && typeof options === 'object')
+                ? (options as { force?: boolean; keepBackup?: boolean; backupPath?: string })
+                : undefined;
+            const res = compactLedgerFileWithRollback(path, p => new DatabaseSync(p), compactOpts);
+            if (res.compacted) {
+                invalidateAggregateIndexCache(getDbIdentity(path));
+            }
+            return res;
+        }
         const lastPrune = Number(db.prepare("SELECT last_run FROM ledger_maintenance WHERE key='revisions'").get()?.last_run ?? 0);
         if (operation === 'prune' || (operation === 'save' && Date.now() - lastPrune > 60000)) {
-            runPruneMaintenance(db, operation);
-            if (operation === 'prune') return { pruned: true };
+            const needsOneTimeCompact = !isLedgerStorageCompacted(db) && (
+                operation === 'prune' ||
+                (!getActivePinBounds(db).hasActivePins &&
+                    Date.now() - Number(db.prepare("SELECT last_run FROM ledger_maintenance WHERE key='alias_dead_rows'").get()?.last_run ?? 0) > 3600 * 1000)
+            );
+            if (needsOneTimeCompact) {
+                db.close();
+                let compactedOk = false;
+                try {
+                    const compactRes = compactLedgerFileWithRollback(path, p => new DatabaseSync(p));
+                    compactedOk = true;
+                    if (compactRes.compacted) {
+                        invalidateAggregateIndexCache(getDbIdentity(path));
+                    }
+                } catch {
+                    // Rollback already restored pre-compaction file; fall through to standard maintenance without blocking writes.
+                }
+                db = new DatabaseSync(path);
+                db.exec('PRAGMA busy_timeout=3000; PRAGMA cache_size=-65536; PRAGMA temp_store=MEMORY; PRAGMA synchronous=FULL;');
+                if (operation === 'prune') {
+                    if (!compactedOk) runPruneMaintenance(db, operation);
+                    return { pruned: true };
+                }
+            }
+            if (!needsOneTimeCompact) {
+                runPruneMaintenance(db, operation);
+                if (operation === 'prune') return { pruned: true };
+            }
         }
         if (operation === 'count') return handleCountOp(db, getLegacyEvents);
         if (operation === 'purge-forked-clones') return handlePurgeForkedClonesOp(db, path, options as Parameters<typeof handlePurgeForkedClonesOp>[2]);

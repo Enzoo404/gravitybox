@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { lstat, readFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
+import { warnThrottled } from '../diag-log.js';
 import { atomicJson, atomicText } from '../files.js';
 import { bt } from '../i18n.js';
 import { extractThinkingEffort, normalizeThinkingEffort } from '../model-identity.js';
@@ -113,6 +114,32 @@ async function loadRateLocksOnce(host: UsageManagerHost): Promise<void> {
     if (host.ledgerUnavailable || host.archivedUnavailable) host.rateLocksUnavailable = true;
     return;
   }
+
+  // Query authoritative SQLite rate_locks FIRST so ledgers > 50,000 locks switch to largeLedger
+  // immediately without wasting disk I/O and JSON parsing on a frozen 16MB+ usage-rate-locks.json mirror.
+  let indexed: Record<string, { usd: number; price: ApiPricing }> | null = null;
+  try {
+    indexed = await host.ledger.locks();
+  } catch (error) {
+    const msg = (error as Error)?.message ?? String(error);
+    if (msg.includes('RATE_LOCKS_EXCEED_MEMORY_LIMIT')) {
+      // rate_locks 超出 50,000 内存安全上限：自动切入大账本索引聚合模式，绝不截断写回销毁历史锁
+      host.largeLedger = true;
+      host.largeLedgerBaselinePresent = true;
+      host.rateLocks = Object.create(null);
+      host.pendingRemovedLockKeys.clear();
+      host.dirtyRateLockKeys.clear();
+      host.rateLocksFullSyncNeeded = false;
+      host.rateLocksDirty = false;
+      host.rateLocksUnavailable = false;
+      host.rateLocksLoaded = true;
+      return;
+    }
+    // 瞬时超时/工作线程退避失败：保持 rateLocksLoaded = false 允许下轮重试，并暂禁覆盖写盘防止删空历史锁
+    host.rateLocksUnavailable = true;
+    return;
+  }
+
   let localFileFatal = false;
   try {
     const data = JSON.parse(await readFile(host.rateLocksPath, 'utf8')) as RawRateLocksFile;
@@ -147,41 +174,20 @@ async function loadRateLocksOnce(host: UsageManagerHost): Promise<void> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       localFileFatal = true;
-      host.rateLocksLoaded = true;
-      host.rateLocksUnavailable = true;
       host.rateLocksFileFatal = true;
       host.pricingWarnings.push(bt('usage.warn.rate_ledger_unreadable_stop'));
     }
   }
 
-  if (!localFileFatal) {
-    try {
-      const indexed = await host.ledger.locks();
-      for (const [key, value] of Object.entries(indexed)) {
-        host.rateLocks[key] = { usd: value.usd, price: host.cachedPriceRef(value.price) };
-        host.pendingRemovedLockKeys.delete(key);
-      }
-      host.rateLocksUnavailable = false;
-      host.rateLocksLoaded = true;
-    } catch (error) {
-      const msg = (error as Error)?.message ?? String(error);
-      if (msg.includes('RATE_LOCKS_EXCEED_MEMORY_LIMIT')) {
-        // rate_locks 超出 50,000 内存安全上限：自动切入大账本索引聚合模式，绝不截断写回销毁历史锁
-        host.largeLedger = true;
-        host.largeLedgerBaselinePresent = true;
-        host.rateLocks = Object.create(null);
-        host.pendingRemovedLockKeys.clear();
-        host.dirtyRateLockKeys.clear();
-        host.rateLocksFullSyncNeeded = false;
-        host.rateLocksDirty = false;
-        host.rateLocksUnavailable = false;
-        host.rateLocksLoaded = true;
-      } else {
-        // 瞬时超时/工作线程退避失败：保持 rateLocksLoaded = false 允许下轮重试，并暂禁覆盖写盘防止删空历史锁
-        host.rateLocksUnavailable = true;
-      }
-    }
+  const dbEntries = Object.entries(indexed);
+  for (const [key, value] of dbEntries) {
+    host.rateLocks[key] = { usd: value.usd, price: host.cachedPriceRef(value.price) };
+    host.pendingRemovedLockKeys.delete(key);
   }
+  // If SQLite already holds authoritative locks, a corrupt legacy mirror file must NOT block reads
+  // (writes to the mirror remain fenced via rateLocksFileFatal). Only block pricing when DB itself has no locks yet.
+  host.rateLocksUnavailable = localFileFatal && dbEntries.length === 0;
+  host.rateLocksLoaded = true;
 }
 
 export async function saveRateLocks(host: UsageManagerHost): Promise<void> {
@@ -216,7 +222,9 @@ export async function saveRateLocks(host: UsageManagerHost): Promise<void> {
     entriesToSend = host.rateLocks;
   }
   await host.ledger.saveLocks(entriesToSend, removeKeys.length > 0 ? { removeKeys } : undefined);
-  await atomicText(host.rateLocksPath, JSON.stringify(payload) + '\n');
+  if (!host.rateLocksFileFatal) {
+    await atomicText(host.rateLocksPath, JSON.stringify(payload) + '\n');
+  }
   for (const key of removeKeys) {
     host.pendingRemovedLockKeys.delete(key);
   }
@@ -299,7 +307,9 @@ export async function refreshCommittedLocalSourceReceipts(host: UsageManagerHost
     );
     if (identityChanged || revisionRegressed) {
       host.resetInMemoryLedgerForExternalRestore(fileIdentity);
-      await host.ledger.recycleWorker(1000).catch(() => {});
+      await host.ledger.recycleWorker(1000).catch((error) => {
+        warnThrottled('usage-ledger', 'worker recycle after external restore failed', error);
+      });
     } else {
       host.loadedLedgerFileIdentity = fileIdentity;
       if (state.instanceId) host.loadedLedgerInstanceId = state.instanceId;
@@ -339,7 +349,9 @@ export async function loadPersistentFileCache(host: UsageManagerHost): Promise<v
         }
       }
     }
-  } catch {}
+  } catch (error) {
+    warnThrottled('usage-cache', 'load file cache failed', error, { ignoreMissing: true });
+  }
 }
 
 export function savePersistentFileCache(host: UsageManagerHost): Promise<void> {
@@ -352,11 +364,47 @@ export function savePersistentFileCache(host: UsageManagerHost): Promise<void> {
   const targetPath = host.persistCachePath;
   host.persistSaveChain = host.persistSaveChain
     .catch(() => {})
-    .then(() => atomicJson(targetPath, { version: 3, entries }, undefined, { durability: 'relaxed' }))
-    .catch(() => {
+    .then(() => atomicJson(targetPath, { version: 3, entries }, undefined, { durability: 'relaxed', compact: true }))
+    .catch((error) => {
       host.fileCacheDirty = true;
+      warnThrottled('usage-cache', 'save file cache failed', error);
     });
   return host.persistSaveChain;
+}
+
+export async function computeArchivedEventsFileStamp(archivedPath: string): Promise<string | null> {
+  try {
+    const st = await lstat(archivedPath);
+    if (!st.isFile() || st.isSymbolicLink()) return null;
+    return `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * In largeLedger mode, skip re-reading and parsing multi-MB usage-archived-events.json on startup
+ * when its file fingerprint matches the stamp already committed into SQLite ledger_meta.
+ */
+export async function canSkipArchivedEventsParse(host: UsageManagerHost): Promise<boolean> {
+  if (!host.largeLedger || host.ledgerUnavailable || !host.largeLedgerBaselinePresent || host.archivedEventsLoaded) {
+    return false;
+  }
+  if (!host.committedArchivedFileStamp) return false;
+  const currentStamp = await computeArchivedEventsFileStamp(host.archivedEventsPath);
+  return currentStamp !== null && currentStamp === host.committedArchivedFileStamp;
+}
+
+export async function persistCommittedArchivedFileStamp(host: UsageManagerHost): Promise<void> {
+  if (host.ledgerUnavailable) return;
+  const stamp = await computeArchivedEventsFileStamp(host.archivedEventsPath);
+  if (!stamp || stamp === host.committedArchivedFileStamp) return;
+  try {
+    await host.ledger.save([], { archivedFileStamp: stamp });
+    host.committedArchivedFileStamp = stamp;
+  } catch {
+    // Non-fatal: next startup will re-verify archived events safely
+  }
 }
 
 export function loadArchivedEvents(host: UsageManagerHost): Promise<void> {
@@ -418,7 +466,9 @@ export function ensureObservationTimelineLoaded(host: UsageManagerHost): void {
           .slice(-500);
       }
     }
-  } catch {}
+  } catch (error) {
+    warnThrottled('usage-cache', 'load observation timeline failed', error, { ignoreMissing: true });
+  }
 }
 
 export async function loadObservationTimeline(host: UsageManagerHost): Promise<void> {
@@ -434,8 +484,10 @@ function saveObservationTimeline(host: UsageManagerHost): void {
   const targetPath = host.observationsPath;
   host.persistSaveChain = host.persistSaveChain
     .catch(() => {})
-    .then(() => atomicJson(targetPath, payload, undefined, { durability: 'relaxed' }))
-    .catch(() => {});
+    .then(() => atomicJson(targetPath, payload, undefined, { durability: 'relaxed', compact: true }))
+    .catch((error) => {
+      warnThrottled('usage-cache', 'save observation timeline failed', error);
+    });
 }
 
 export function lookupObservedContext(
@@ -547,7 +599,9 @@ export async function shutdownManager(host: UsageManagerHost, timeoutMs = 3000):
   } finally {
     if (timer) clearTimeout(timer);
   }
-  await host.ledger.close(Math.min(2000, waitMs)).catch(() => {});
+  await host.ledger.close(Math.min(2000, waitMs)).catch((error) => {
+    warnThrottled('usage-ledger', 'close ledger worker failed', error);
+  });
 }
 
 /**
@@ -630,11 +684,12 @@ export async function archiveDatabasesBeforeClear(
       version: 1,
       updatedAt: new Date().toISOString(),
       databases: Object.fromEntries(host.archivedByDb.entries()),
-    });
+    }, undefined, { compact: true });
     const persisted = JSON.parse(await readFile(host.archivedEventsPath, 'utf8')) as RawArchivedEventsFile;
     if (JSON.stringify(persisted.databases) !== JSON.stringify(Object.fromEntries(host.archivedByDb))) {
       throw Error(bt('usage.err.archive_verify_failed'));
     }
+    await persistCommittedArchivedFileStamp(host);
     host.invalidateCache();
   }
   return { archivedCount, eventCount, archivedPaths };

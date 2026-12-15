@@ -50,6 +50,11 @@ import {
 } from './aggregate-cache.js';
 import { matchesUsageAccountFilter } from './aggregate-identity.js';
 import { hasLegacyEmailOnlyIndexRows } from './aggregate-index-query.js';
+import {
+    hasRateProfilesTable,
+    rateProfilesLeftJoinSql,
+    resolvedRatePriceExpr,
+} from './ledger-storage.js';
 
 export function finalizeAggModelMap(
     map: Map<string, AggModelBucket>,
@@ -364,23 +369,27 @@ export function runCustomRangeFastPath(ctx: CustomRangeFastPathParams): TokenUsa
             }
         }
         const whereSql = conds.join(' AND ');
+        const hasProfiles = hasRateProfilesTable(db);
+        const profileJoin = rateProfilesLeftJoinSql('l', 'rp', hasProfiles);
+        const priceExpr = resolvedRatePriceExpr('l', 'rp', hasProfiles);
         // P1-12: Allow SQL pushdown for verified zero-price locks (provenance.verification IN ('user','confirmed')
         // or zero-token rows) and for contextTiers locks where top-level cacheWrite is valid non-negative and
         // no tier explicitly overrides cacheWrite with a negative value (omitted tier cacheWrite inherits top-level per resolveContextTierPricing).
         const needsPerRowPricing = db.prepare(
             `SELECT 1 AS hit FROM event_index ei
              LEFT JOIN rate_locks l ON l.event_key=ei.event_key
+             ${profileJoin}
              WHERE ${whereSql} AND (
                l.event_key IS NULL OR
                l.usd < 0 OR
-               (l.usd = 0 AND ei.total_tokens > 0 AND COALESCE(json_extract(l.unit_price, '$.provenance.verification'), '') NOT IN ('user', 'confirmed')) OR
+               (l.usd = 0 AND ei.total_tokens > 0 AND COALESCE(json_extract(${priceExpr}, '$.provenance.verification'), '') NOT IN ('user', 'confirmed')) OR
                (ei.cache_write_tokens > 0 AND (
-                 json_extract(l.unit_price, '$.cacheWrite') IS NULL OR
-                 json_extract(l.unit_price, '$.cacheWrite') < 0 OR
+                 json_extract(${priceExpr}, '$.cacheWrite') IS NULL OR
+                 json_extract(${priceExpr}, '$.cacheWrite') < 0 OR
                  (
-                   json_extract(l.unit_price, '$.contextTiers') IS NOT NULL AND
+                   json_extract(${priceExpr}, '$.contextTiers') IS NOT NULL AND
                    EXISTS (
-                     SELECT 1 FROM json_each(l.unit_price, '$.contextTiers') jt
+                     SELECT 1 FROM json_each(${priceExpr}, '$.contextTiers') jt
                      WHERE json_extract(jt.value, '$.cacheWrite') IS NOT NULL
                        AND json_extract(jt.value, '$.cacheWrite') < 0
                    )

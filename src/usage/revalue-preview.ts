@@ -37,6 +37,7 @@ import {
     type RevalueReceipt,
 } from './revalue-mirror.js';
 import { inspectConflictingLegacyRateLocks } from './revalue-audit.js';
+import { hasRateProfilesTable } from './ledger-storage.js';
 
 interface LegacyRateMirrorEntry {
     price?: unknown;
@@ -158,7 +159,11 @@ export function runRevaluePreview(
 
         db.exec(`ATTACH DATABASE '${backup.replace(/'/g, "''")}' AS rev_before`);
         try {
-            db.exec('BEGIN IMMEDIATE; INSERT OR IGNORE INTO rev_before.rate_locks SELECT event_key,unit_price,usd FROM main.rate_locks; COMMIT;');
+            const hasMainProfiles = hasRateProfilesTable(db);
+            const copySql = hasMainProfiles
+                ? 'BEGIN IMMEDIATE; INSERT OR IGNORE INTO rev_before.rate_locks SELECT l.event_key, COALESCE(rp.unit_price, l.unit_price), l.usd FROM main.rate_locks l LEFT JOIN main.rate_profiles rp ON rp.ref = l.unit_price; COMMIT;'
+                : 'BEGIN IMMEDIATE; INSERT OR IGNORE INTO rev_before.rate_locks SELECT event_key,unit_price,usd FROM main.rate_locks; COMMIT;';
+            db.exec(copySql);
         } catch (err) {
             safeRollback(db);
             throw err;

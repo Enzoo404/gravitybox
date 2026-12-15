@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { warnThrottled } from '../diag-log.js';
 import { bt } from '../i18n.js';
 import { extractThinkingEffort, normalizeThinkingEffort } from '../model-identity.js';
 import type { ApiPricingEntry } from '../pricing.js';
@@ -21,6 +22,10 @@ import {
 import type { LedgerEvent } from '../usage-ledger.js';
 import { ledgerEventsEqual, resolveDatabaseModelFullName } from '../usage-types.js';
 import type { RateLockValue, UsageManagerHost } from './manager-types.js';
+import {
+  canSkipArchivedEventsParse,
+  persistCommittedArchivedFileStamp,
+} from './manager-persistence.js';
 
 export async function syncLoadedLedgerWatermarks(host: UsageManagerHost): Promise<void> {
   if (!host.usageLedgerLoaded || !host.loadedLedgerInstanceId) return;
@@ -35,9 +40,10 @@ export async function syncLoadedLedgerWatermarks(host: UsageManagerHost): Promis
       host.loadedLedgerMaxSeq = state.maxSeq;
       host.loadedLedgerRateRevision = state.rateRevision;
       host.loadedLedgerEventsCount = state.eventsCount;
+      host.committedArchivedFileStamp = state.archivedFileStamp ?? null;
     }
-  } catch {
-    // ignore transient watermark refresh failures
+  } catch (error) {
+    warnThrottled('usage-ledger', 'watermark sync failed', error);
   }
 }
 
@@ -105,6 +111,7 @@ async function loadUsageLedgerOnce(host: UsageManagerHost): Promise<void> {
       host.loadedLedgerMaxSeq = state.maxSeq;
       host.loadedLedgerRateRevision = state.rateRevision;
       host.loadedLedgerEventsCount = state.eventsCount;
+      host.committedArchivedFileStamp = state.archivedFileStamp ?? null;
       host.committedLocalSourceReceipts.clear();
       for (const [k, v] of Object.entries(state.localSourceReceipts ?? {})) {
         if (k && v) host.committedLocalSourceReceipts.set(k, v);
@@ -140,9 +147,15 @@ async function loadUsageLedgerOnce(host: UsageManagerHost): Promise<void> {
       host.storageWarnings.add(bt('usage.warn.ledger_unreadable'));
     }
   }
-  await host.loadArchivedEvents();
-  for (const [key, archive] of host.archivedByDb) {
-    for (const event of archive.events) host.upsertLedger({ ...event, db_file: basename(key) });
+  const skipArchivedParse = await canSkipArchivedEventsParse(host);
+  if (!skipArchivedParse) {
+    await host.loadArchivedEvents();
+    for (const [key, archive] of host.archivedByDb) {
+      for (const event of archive.events) host.upsertLedger({ ...event, db_file: basename(key) });
+    }
+    if (host.largeLedger && !host.ledgerUnavailable && !host.archivedUnavailable && host.archivedByDb.size === 0) {
+      await persistCommittedArchivedFileStamp(host);
+    }
   }
 }
 
@@ -626,8 +639,11 @@ export async function purgePendingForkedClones(host: UsageManagerHost): Promise<
         host.loadedLedgerMaxSeq = st.maxSeq;
         host.loadedLedgerRateRevision = st.rateRevision;
         host.loadedLedgerEventsCount = st.eventsCount;
-      } catch {}
-    } catch {
+      } catch (stateError) {
+        warnThrottled('usage-ledger', 'post-purge state read failed', stateError);
+      }
+    } catch (error) {
+      warnThrottled('usage-ledger', 'purge forked clones failed', error);
       host.storageWarnings.add(bt('usage.warn.ledger_save_failed'));
       host.ledgerUnavailable = true;
     }
@@ -637,15 +653,18 @@ export async function purgePendingForkedClones(host: UsageManagerHost): Promise<
 export async function saveUsageLedger(
   host: UsageManagerHost,
   billingPricesOverride?: Record<string, ApiPricingEntry>,
+  archivedFileStamp?: string,
 ): Promise<void> {
-  if (!host.usageLedgerDirty && host.pendingLocalSourceReceipts.size === 0) return;
+  const hasArchivedStamp = Boolean(archivedFileStamp && archivedFileStamp !== host.committedArchivedFileStamp);
+  if (!host.usageLedgerDirty && host.pendingLocalSourceReceipts.size === 0 && !hasArchivedStamp) return;
   if (host.ledgerUnavailable || host.archivedUnavailable) return;
   await host.runSerializedLedgerSave(async () => {
-    if (!host.usageLedgerDirty && host.pendingLocalSourceReceipts.size === 0) return;
+    const commitStamp = Boolean(archivedFileStamp && archivedFileStamp !== host.committedArchivedFileStamp);
+    if (!host.usageLedgerDirty && host.pendingLocalSourceReceipts.size === 0 && !commitStamp) return;
     if (host.ledgerUnavailable || host.archivedUnavailable) return;
     const pending = [...host.pendingLedgerEvents.values()];
     const pendingReceipts = [...host.pendingLocalSourceReceipts.values()];
-    if (pending.length === 0 && pendingReceipts.length === 0) {
+    if (pending.length === 0 && pendingReceipts.length === 0 && !commitStamp) {
       host.usageLedgerDirty = false;
       return;
     }
@@ -655,13 +674,17 @@ export async function saveUsageLedger(
         ?? (!host.rateLocksUnavailable ? await host.getBillingPricingTable() : undefined);
       const res = await host.ledger.save(
         pending,
-        (billingPrices || pendingReceipts.length > 0)
+        (billingPrices || pendingReceipts.length > 0 || commitStamp)
           ? {
               ...(billingPrices ? { billingPrices } : {}),
               ...(pendingReceipts.length > 0 ? { localSourceReceipts: pendingReceipts } : {}),
+              ...(commitStamp ? { archivedFileStamp } : {}),
             }
           : undefined,
       );
+      if (commitStamp && archivedFileStamp) {
+        host.committedArchivedFileStamp = archivedFileStamp;
+      }
       for (const event of pending) {
         if (host.pendingLedgerEvents.get(event.event_key!) === event) host.pendingLedgerEvents.delete(event.event_key!);
       }
@@ -684,7 +707,9 @@ export async function saveUsageLedger(
           host.loadedLedgerMaxSeq = st.maxSeq;
           host.loadedLedgerRateRevision = st.rateRevision;
           host.loadedLedgerEventsCount = st.eventsCount;
-        } catch {}
+        } catch (stateError) {
+          warnThrottled('usage-ledger', 'post-save state read failed', stateError);
+        }
       }
       host.usageLedgerDirty = host.pendingLedgerEvents.size > 0 || host.pendingLocalSourceReceipts.size > 0;
       if ((res.locksWritten ?? 0) > 0 && host.rateLocksLoaded && !host.rateLocksUnavailable && !host.largeLedger) {
@@ -694,7 +719,8 @@ export async function saveUsageLedger(
           await host.syncInMemoryRateLocks();
         }
       }
-    } catch {
+    } catch (error) {
+      warnThrottled('usage-ledger', 'ledger save failed', error);
       host.storageWarnings.add(bt('usage.warn.ledger_save_failed'));
       host.ledgerUnavailable = true;
     }

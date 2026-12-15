@@ -186,8 +186,8 @@ export class UsageStatsManager extends UsageManagerStateBase implements UsageMan
     return ledgerSync.purgePendingForkedClones(this);
   }
 
-  saveUsageLedger(billingPricesOverride?: Record<string, ApiPricingEntry>): Promise<void> {
-    return ledgerSync.saveUsageLedger(this, billingPricesOverride);
+  saveUsageLedger(billingPricesOverride?: Record<string, ApiPricingEntry>, archivedFileStamp?: string): Promise<void> {
+    return ledgerSync.saveUsageLedger(this, billingPricesOverride, archivedFileStamp);
   }
 
   captureCurrentActiveSessions(accountContext?: { id?: string; email?: string }): Promise<{ captured: number }> {

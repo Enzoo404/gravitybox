@@ -4,6 +4,7 @@ import {
     normalizeEventEnvironment,
     type LedgerEvent,
 } from '../usage-types.js';
+import { buildPinnedRevisionCte } from './ledger-storage.js';
 
 const SESSION_UUID_DB_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(?:db|pb)$/i;
 
@@ -289,11 +290,12 @@ export function isEmailSharedAcrossMultipleIds(
                     ? 'AND NOT EXISTS(SELECT 1 FROM event_aliases a LEFT JOIN event_alias_sequences seq ON seq.legacy_key=a.legacy_key WHERE a.legacy_key=r.event_key AND COALESCE(seq.created_seq,0)<=?)'
                     : 'AND NOT EXISTS(SELECT 1 FROM event_aliases a WHERE a.legacy_key=r.event_key)';
             const tsFilter = asOf !== null ? 'AND r.timestamp > 0 AND r.timestamp < ?' : '';
+            const pinnedCte = buildPinnedRevisionCte(conn, maxRev);
             const sql = `
+                ${pinnedCte.cteSql}
                 SELECT DISTINCT trim(COALESCE(json_extract(r.payload, '$.account_id'), '')) AS account_id
-                FROM event_revisions r
-                WHERE r.seq <= ?
-                  AND NOT EXISTS(SELECT 1 FROM event_revisions n WHERE n.event_key = r.event_key AND n.seq > r.seq AND n.seq <= ?)
+                FROM _pinned_revs r
+                WHERE 1=1
                   ${aliasFilter}
                   ${tsFilter}
                   AND COALESCE(json_extract(r.payload, '$.db_file'), '') NOT IN ('recovered_session.db', 'recovered_enterprise_session.db')
@@ -302,8 +304,7 @@ export function isEmailSharedAcrossMultipleIds(
                 LIMIT 2
             `;
             const params: Array<string | number> = [
-                maxRev,
-                maxRev,
+                ...pinnedCte.cteParams,
                 ...(hasAliasSeq ? [maxRev] : []),
                 ...(asOf !== null ? [asOf] : []),
                 cleanEmail,

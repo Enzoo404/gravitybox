@@ -18,6 +18,12 @@ import {
 } from '../usage-insights.js';
 import { isSyntheticRecoveredDb } from './worker-validation.js';
 import { isEventIndexReadyForInsights } from './worker-insights-preload.js';
+import {
+    hasRateProfilesTable,
+    rateProfilesLeftJoinSql,
+    resolvedRatePriceExpr,
+    selectRateLockByKeyStmt,
+} from './ledger-storage.js';
 
 export function streamInsightEventSamples(
     conn: DatabaseSync,
@@ -25,9 +31,10 @@ export function streamInsightEventSamples(
     pushdown?: { startSec?: number | null; endExclusiveSec?: number | null; useIndex?: boolean; filter?: EventIndexFilter; orderBySessionGroup?: boolean },
 ): void {
     const hasRateLocks = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='rate_locks'").get()?.ok);
+    const hasProfiles = hasRateLocks && hasRateProfilesTable(conn);
     const useEventIndex = pushdown?.useIndex !== undefined ? pushdown.useIndex : isEventIndexReadyForInsights(conn);
     const selectLockByKey = hasRateLocks
-        ? conn.prepare('SELECT usd, unit_price FROM rate_locks WHERE event_key = ?')
+        ? selectRateLockByKeyStmt(conn, hasProfiles)
         : null;
     const legacyLockVerifier = hasRateLocks ? createLegacyRateLockVerifier(conn) : null;
     const priceParseCache = new Map<string, { price: ApiPricing | null; isUnpricedZero: boolean }>();
@@ -220,12 +227,14 @@ export function streamInsightEventSamples(
     const fallbackOrderSql = pushdown?.orderBySessionGroup
         ? ` ORDER BY gb_session_group_key(COALESCE(json_extract(${aliasTbl}.payload,'$.environment_kind'),'local'), COALESCE(json_extract(${aliasTbl}.payload,'$.environment_id'),''), COALESCE(json_extract(${aliasTbl}.payload,'$.environment_label'),''), COALESCE(json_extract(${aliasTbl}.payload,'$.trajectory_id'),''), COALESCE(json_extract(${aliasTbl}.payload,'$.source_id'),''), COALESCE(json_extract(${aliasTbl}.payload,'$.db_file'),'')), ${aliasTbl}.timestamp`
         : '';
+    const rateProfileJoin = rateProfilesLeftJoinSql('rl', 'rp', hasProfiles);
+    const ratePriceExpr = resolvedRatePriceExpr('rl', 'rp', hasProfiles);
     const fallbackSql = hasAliases
         ? (hasRateLocks
-            ? `SELECT e.event_key, e.payload, rl.usd AS lock_usd, rl.unit_price AS lock_unit_price FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key LEFT JOIN rate_locks rl ON rl.event_key=e.event_key${fallbackWhereSql}${fallbackOrderSql}`
+            ? `SELECT e.event_key, e.payload, rl.usd AS lock_usd, ${ratePriceExpr} AS lock_unit_price FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key LEFT JOIN rate_locks rl ON rl.event_key=e.event_key ${rateProfileJoin}${fallbackWhereSql}${fallbackOrderSql}`
             : `SELECT e.event_key, e.payload, NULL AS lock_usd, NULL AS lock_unit_price FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key${fallbackWhereSql}${fallbackOrderSql}`)
         : (hasRateLocks
-            ? `SELECT events.event_key, events.payload, rl.usd AS lock_usd, rl.unit_price AS lock_unit_price FROM events LEFT JOIN rate_locks rl ON rl.event_key=events.event_key${fallbackWhereSql}${fallbackOrderSql}`
+            ? `SELECT events.event_key, events.payload, rl.usd AS lock_usd, ${ratePriceExpr} AS lock_unit_price FROM events LEFT JOIN rate_locks rl ON rl.event_key=events.event_key ${rateProfileJoin}${fallbackWhereSql}${fallbackOrderSql}`
             : `SELECT events.event_key, events.payload, NULL AS lock_usd, NULL AS lock_unit_price FROM events${fallbackWhereSql}${fallbackOrderSql}`);
     for (const row of conn.prepare(fallbackSql).iterate(...fallbackParams)) {
         let ev: LedgerEvent;

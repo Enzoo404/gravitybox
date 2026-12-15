@@ -1,0 +1,479 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, existsSync, copyFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { UsageLedger } from '../dist/usage-ledger.js';
+import {
+  compactLedgerFileWithRollback,
+  captureLedgerVerificationSnapshot,
+} from '../dist/usage/ledger-compact.js';
+
+function makeTempDir(prefix) {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+function makeLongPrice(model, input, output, cached) {
+  return {
+    model,
+    input,
+    output,
+    cached,
+    cacheWrite: 0,
+    provenance: {
+      sourceUrl: 'https://cloud.google.com/model-garden/pricing?hl=en',
+      platform: 'Google Cloud Standard Global API',
+      conditions: 'Long pricing provenance text repeated verbatim across hundreds of thousands of rows in legacy ledgers to simulate real 400-byte unit_price inflation.',
+      checkedAt: '2026-11-02',
+      validUntil: '2026-12-31T23:59:59Z',
+      verification: 'confirmed',
+    },
+  };
+}
+
+function sha256File(filePath) {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+}
+
+test('Ledger compaction: rate_profiles normalization, zero placeholder aliases, and legacy replay dedup', async (t) => {
+  const dir = makeTempDir('gb-compact-new-');
+  const ledger = new UsageLedger(dir);
+  t.after(async () => {
+    await ledger.close(1000);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  const now = Math.floor(Date.now() / 1000);
+  const priceA = makeLongPrice('gemini-4-neon', 3, 15, 0.15);
+  const priceB = makeLongPrice('gemini-3.8-flash', 0.75, 3.75, 0.075);
+  const prices = {
+    'gemini-4-neon': priceA,
+    'gemini-3.8-flash': priceB,
+  };
+
+  const events = [];
+  for (let i = 0; i < 40; i++) {
+    const model = i % 2 === 0 ? 'gemini-4-neon' : 'gemini-3.8-flash';
+    events.push({
+      event_key: `canon_key_${String(i).padStart(4, '0')}`.padEnd(64, 'a'),
+      legacy_event_key: `legacy_sig_${String(i).padStart(4, '0')}`.padEnd(64, 'b'),
+      source_id: `src_${i % 4}`.padEnd(64, 'c'),
+      generation_index: i,
+      db_file: 'conv-new.db',
+      model,
+      input_tokens: 1000 * (i + 1),
+      output_tokens: 200 * (i + 1),
+      cached_tokens: 500 * (i + 1),
+      total_tokens: 1700 * (i + 1),
+      timestamp_seconds: now - 3600 + i * 10,
+      source_observed_at: 10_000 + i,
+      account_id: 'acc-1',
+      account_email: 'user@example.invalid',
+      account_confidence: 'observed',
+    });
+  }
+
+  await ledger.save(events, { billingPrices: prices });
+
+  const db = new DatabaseSync(ledger.path, { readOnly: true });
+  try {
+    assert.equal(Number(db.prepare('PRAGMA user_version').get().user_version), 2);
+    assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM rate_profiles').get().n), 2, 'only 2 distinct price profiles should be stored');
+    assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM rate_locks').get().n), 40);
+    const sampleLock = db.prepare('SELECT unit_price FROM rate_locks LIMIT 1').get();
+    assert.match(String(sampleLock.unit_price), /^@[1-9]\d*$/, 'rate_locks.unit_price should store compact @id reference');
+    assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM event_aliases').get().n), 0, 'brand new events must not pre-populate placeholder event_aliases');
+    assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM event_alias_sequences').get().n), 0);
+  } finally {
+    db.close();
+  }
+
+  // Locks API transparently expands @id back to full ApiPricing object
+  const locks = await ledger.locks();
+  assert.equal(Object.keys(locks).length, 40);
+  assert.equal(locks[events[0].event_key].price.input, 3);
+  assert.equal(locks[events[1].event_key].price.input, 0.75);
+
+  const aggBeforeReplay = await ledger.aggregate({ prices, accounts: [], now });
+  assert.equal(aggBeforeReplay.all_time.totals.request_count, 40);
+
+  // Replay an old-format event whose event_key equals events[0].legacy_event_key:
+  // must merge into events[0] via events_legacy_key fallback without double-counting!
+  await ledger.save([
+    {
+      event_key: events[0].legacy_event_key,
+      db_file: 'conv-new.db',
+      model: events[0].model,
+      input_tokens: events[0].input_tokens,
+      output_tokens: events[0].output_tokens,
+      cached_tokens: events[0].cached_tokens,
+      total_tokens: events[0].total_tokens,
+      timestamp_seconds: events[0].timestamp_seconds,
+      source_observed_at: 5000,
+    },
+  ], { billingPrices: prices });
+
+  const aggAfterReplay = await ledger.aggregate({ prices, accounts: [], now });
+  assert.equal(aggAfterReplay.all_time.totals.request_count, 40, 'legacy replay must deduplicate via events_legacy_key fallback');
+  assert.equal(aggAfterReplay.all_time.totals.total_tokens, aggBeforeReplay.all_time.totals.total_tokens);
+  assert.ok(Math.abs(aggAfterReplay.all_time.estimated_usd - aggBeforeReplay.all_time.estimated_usd) < 1e-8);
+
+  // Full revalue preview -> apply -> restore roundtrip with normalized rate_profiles
+  const doubledPrices = {
+    'gemini-4-neon': makeLongPrice('gemini-4-neon', 6, 30, 0.3),
+    'gemini-3.8-flash': makeLongPrice('gemini-3.8-flash', 1.5, 7.5, 0.15),
+  };
+  const preview = await ledger.revalue({ action: 'preview', mode: 'force_all', prices: doubledPrices, accounts: [], now });
+  assert.ok(Math.abs(Number(preview.after) - Number(preview.before) * 2) < 1e-6);
+  await ledger.revalue({ action: 'apply', mode: 'force_all', previewId: String(preview.previewId), confirmed: true, prices: doubledPrices, accounts: [], now });
+  const aggApplied = await ledger.aggregate({ prices: doubledPrices, accounts: [], now });
+  assert.ok(Math.abs(aggApplied.all_time.estimated_usd - aggBeforeReplay.all_time.estimated_usd * 2) < 1e-6);
+  await ledger.revalue({ action: 'restore', previewId: String(preview.previewId), confirmed: true, prices: doubledPrices, accounts: [], now });
+  const aggRestored = await ledger.aggregate({ prices, accounts: [], now });
+  assert.ok(Math.abs(aggRestored.all_time.estimated_usd - aggBeforeReplay.all_time.estimated_usd) < 1e-6);
+});
+
+test('Ledger compaction: on-demand event_revisions undo preserves snapshot_pins MVCC visibility across prune and overwrite', async (t) => {
+  const dir = makeTempDir('gb-compact-mvcc-');
+  const ledger = new UsageLedger(dir);
+  t.after(async () => {
+    await ledger.close(1000);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  const now = Math.floor(Date.now() / 1000);
+  const prices = { 'gemini-4-neon': makeLongPrice('gemini-4-neon', 3, 15, 0.15) };
+
+  await ledger.save([
+    {
+      event_key: 'ev_a',
+      source_id: 's1',
+      db_file: 'mvcc.db',
+      model: 'gemini-4-neon',
+      input_tokens: 100,
+      output_tokens: 50,
+      cached_tokens: 0,
+      total_tokens: 150,
+      timestamp_seconds: now - 300,
+      source_observed_at: 1000,
+    },
+    {
+      event_key: 'ev_b',
+      source_id: 's1',
+      db_file: 'mvcc.db',
+      model: 'gemini-4-neon',
+      input_tokens: 200,
+      output_tokens: 50,
+      cached_tokens: 0,
+      total_tokens: 250,
+      timestamp_seconds: now - 200,
+      source_observed_at: 1000,
+    },
+    {
+      event_key: 'ev_c',
+      source_id: 's1',
+      db_file: 'mvcc.db',
+      model: 'gemini-4-neon',
+      input_tokens: 300,
+      output_tokens: 50,
+      cached_tokens: 0,
+      total_tokens: 350,
+      timestamp_seconds: now - 100,
+      source_observed_at: 1000,
+    },
+  ], { billingPrices: prices });
+
+  // Prune with no active snapshot_pins: event_revisions collapses to 1 watermark anchor row!
+  await ledger.prune();
+  let revBeforePin = 0;
+  {
+    const db = new DatabaseSync(ledger.path, { readOnly: true });
+    try {
+      assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM event_revisions').get().n), 1, 'event_revisions should shrink to 1 anchor row when no pins exist');
+      revBeforePin = Number(db.prepare('SELECT MAX(seq) AS n FROM event_revisions').get().n);
+      assert.equal(revBeforePin, 3, 'MAX(seq) watermark must be preserved');
+    } finally {
+      db.close();
+    }
+  }
+
+  // Create an active snapshot pin at revision 3
+  const aggPin = await ledger.aggregate({ prices, accounts: [], now });
+  const pinSnapshot = aggPin.ledger_snapshot;
+  assert.equal(pinSnapshot.revision, 3);
+
+  // While pin is active:
+  // 1) Overwrite ev_a (whose revision was already pruned!) without mutating its rate_lock (e.g., streaming_duration_seconds / ttft_seconds / tokens without billingPrices)
+  // 2) Insert brand-new ev_d
+  await ledger.save([
+    {
+      event_key: 'ev_a',
+      source_id: 's1',
+      db_file: 'mvcc.db',
+      model: 'gemini-4-neon',
+      input_tokens: 999,
+      output_tokens: 1,
+      cached_tokens: 0,
+      total_tokens: 1000,
+      ttft_seconds: 1.5,
+      streaming_duration_seconds: 4.0,
+      timestamp_seconds: now - 300,
+      source_observed_at: 2000,
+    },
+    {
+      event_key: 'ev_d',
+      source_id: 's1',
+      db_file: 'mvcc.db',
+      model: 'gemini-4-neon',
+      input_tokens: 400,
+      output_tokens: 50,
+      cached_tokens: 0,
+      total_tokens: 450,
+      timestamp_seconds: now - 50,
+      source_observed_at: 2000,
+    },
+  ]);
+
+  // Even if prune runs while pin is still active, before-image of ev_a MUST be preserved!
+  await ledger.prune();
+
+  const pinnedPage = await ledger.events({
+    snapshot: pinSnapshot,
+    period: 'all',
+    query: '',
+    offset: 0,
+    limit: 20,
+  });
+  assert.equal(pinnedPage.total, 3, 'pinned snapshot must still see exactly the 3 original events (excluding ev_d)');
+  const tokensAtPin = pinnedPage.rows.map(r => r.total_tokens).sort((a, b) => a - b);
+  assert.deepEqual(tokensAtPin, [150, 250, 350], 'pinned snapshot must still see pre-overwrite tokens for ev_a (150, not 1000)');
+
+  // Expire snapshot_pins and prune again -> event_revisions collapses back to 1 anchor row
+  {
+    const db = new DatabaseSync(ledger.path);
+    try {
+      db.exec('DELETE FROM snapshot_pins');
+    } finally {
+      db.close();
+    }
+  }
+  await ledger.prune();
+  {
+    const db = new DatabaseSync(ledger.path, { readOnly: true });
+    try {
+      assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM event_revisions').get().n), 1);
+      assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM event_alias_sequences').get().n), 0);
+    } finally {
+      db.close();
+    }
+  }
+});
+
+test('Ledger compaction: legacy bloated DB migrates cleanly with huge size reduction, exact parity, and atomic rollback on failure', async (t) => {
+  const dir = makeTempDir('gb-compact-legacy-');
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+  const now = Math.floor(Date.now() / 1000);
+  const priceJsonA = JSON.stringify(makeLongPrice('gemini-4-neon', 3, 15, 0.15));
+  const priceJsonB = JSON.stringify(makeLongPrice('gemini-3.8-flash', 0.75, 3.75, 0.075));
+
+  // Build a realistic bloated pre-fix legacy v2 SQLite database:
+  // - rowid rate_locks with repeated 400B unit_price JSON + 2x dead alias locks + 15 orphan receipt locks
+  // - full duplicate event_revisions
+  // - bloated event_aliases (placeholder legacy_event_key aliases + real merged aliases) & event_alias_sequences
+  // - redundant overlapping indexes (event_index_time, event_index_acc_time, events_account_time)
+  {
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      PRAGMA journal_mode=WAL;
+      CREATE TABLE events(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, account_id TEXT, model TEXT NOT NULL, payload TEXT NOT NULL, observed_at REAL NOT NULL DEFAULT 0);
+      CREATE INDEX events_time ON events(timestamp);
+      CREATE INDEX events_account_time ON events(account_id, timestamp);
+      CREATE INDEX events_legacy_key ON events(json_extract(payload,'$.legacy_event_key'));
+      CREATE INDEX events_source_gen ON events(json_extract(payload,'$.source_id'), json_extract(payload,'$.generation_index')) WHERE json_extract(payload,'$.source_id') IS NOT NULL;
+      CREATE TABLE event_revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT,event_key TEXT NOT NULL,timestamp INTEGER NOT NULL,payload TEXT NOT NULL);
+      CREATE INDEX revisions_key ON event_revisions(event_key,seq);
+      CREATE INDEX revisions_time_order ON event_revisions(timestamp,seq,event_key);
+      CREATE TABLE rate_locks(event_key TEXT PRIMARY KEY,unit_price TEXT NOT NULL,usd REAL NOT NULL);
+      CREATE TABLE event_aliases(legacy_key TEXT PRIMARY KEY,event_key TEXT NOT NULL);
+      CREATE INDEX aliases_event_key ON event_aliases(event_key);
+      CREATE TABLE event_alias_sequences(legacy_key TEXT PRIMARY KEY, created_seq INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE rate_changes(version INTEGER PRIMARY KEY,min_event_seq INTEGER NOT NULL);
+      CREATE TABLE snapshot_pins(snapshot_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,expires INTEGER NOT NULL);
+      CREATE TABLE ledger_maintenance(key TEXT PRIMARY KEY,last_run INTEGER NOT NULL);
+      CREATE TABLE ledger_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+      CREATE TABLE event_index(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, last_seq INTEGER NOT NULL DEFAULT 0, account_id TEXT NOT NULL DEFAULT '', account_email TEXT NOT NULL DEFAULT '', account_email_lower TEXT NOT NULL DEFAULT '', account_confidence TEXT NOT NULL DEFAULT 'unknown', env_kind TEXT NOT NULL DEFAULT 'local', env_id TEXT NOT NULL DEFAULT 'local', env_label TEXT NOT NULL DEFAULT '', model TEXT NOT NULL, thinking_effort TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cached_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0, total_tokens INTEGER NOT NULL DEFAULT 0, streaming_duration_seconds REAL, ttft_seconds REAL, source_id TEXT NOT NULL DEFAULT '', db_file TEXT NOT NULL DEFAULT '', legacy_event_key TEXT NOT NULL DEFAULT '', is_synthetic INTEGER NOT NULL DEFAULT 0, trajectory_id TEXT NOT NULL DEFAULT '', generation_index INTEGER, execution TEXT NOT NULL DEFAULT '', account_type TEXT NOT NULL DEFAULT 'unknown', timestamp_kind TEXT NOT NULL DEFAULT '', turn_index INTEGER, turn_active_seconds REAL, turn_tool_calls INTEGER);
+      CREATE INDEX event_index_time ON event_index(timestamp, last_seq, event_key);
+      CREATE INDEX event_index_acc_time ON event_index(account_id, timestamp);
+      CREATE INDEX event_index_synth_acc_time ON event_index(is_synthetic, account_id, timestamp);
+      CREATE INDEX event_index_synth_email_time ON event_index(is_synthetic, account_email_lower, timestamp);
+      CREATE INDEX event_index_synth_order ON event_index(is_synthetic, timestamp, last_seq, event_key);
+      CREATE INDEX event_index_env_time ON event_index(env_id, timestamp);
+      INSERT INTO ledger_meta VALUES('ledger_instance_id', 'test-legacy-instance');
+      PRAGMA user_version = 2;
+    `);
+
+    const insEv = db.prepare('INSERT INTO events VALUES(?,?,?,?,?,?)');
+    const insRev = db.prepare('INSERT INTO event_revisions(event_key,timestamp,payload) VALUES(?,?,?)');
+    const insLock = db.prepare('INSERT INTO rate_locks VALUES(?,?,?)');
+    const insAlias = db.prepare('INSERT INTO event_aliases VALUES(?,?)');
+    const insSeq = db.prepare('INSERT INTO event_alias_sequences VALUES(?,?)');
+
+    db.exec('BEGIN IMMEDIATE');
+    const N = 600;
+    for (let i = 0; i < N; i++) {
+      const k = createHash('sha256').update(`canon-${i}`).digest('hex');
+      const legField = createHash('sha256').update(`leg-field-${i}`).digest('hex');
+      const oldMerged1 = createHash('sha256').update(`old-merged-1-${i}`).digest('hex');
+      const oldMerged2 = createHash('sha256').update(`old-merged-2-${i}`).digest('hex');
+      const isA = i % 2 === 0;
+      const model = isA ? 'gemini-4-neon' : 'gemini-3.8-flash';
+      const priceJson = isA ? priceJsonA : priceJsonB;
+      const usd = isA ? 0.018 : 0.0045;
+      const ts = now - 86400 * 5 + i * 60;
+      const payloadObj = {
+        event_key: k,
+        legacy_event_key: legField,
+        source_id: createHash('sha256').update(`src-${i % 10}`).digest('hex'),
+        generation_index: i,
+        db_file: 'legacy-session.db',
+        model,
+        input_tokens: 1000,
+        output_tokens: 1000,
+        cached_tokens: 0,
+        total_tokens: 2000,
+        timestamp_seconds: ts,
+        source_observed_at: 1000 + i,
+        account_id: 'acc-legacy',
+        account_email: 'legacy@example.invalid',
+        account_confidence: 'observed',
+        environment_kind: 'local',
+        environment_id: 'local',
+        environment_label: 'Local',
+      };
+      const payload = JSON.stringify(payloadObj);
+      insEv.run(k, ts, 'acc-legacy', model, payload, 1000 + i);
+      insRev.run(k, ts, payload);
+      // Active lock + 3 duplicate alias dead locks!
+      insLock.run(k, priceJson, usd);
+      insLock.run(legField, priceJson, usd);
+      insLock.run(oldMerged1, priceJson, usd);
+      insLock.run(oldMerged2, priceJson, usd);
+      // 1 placeholder alias + 2 real historical merged aliases
+      insAlias.run(legField, k);
+      insAlias.run(oldMerged1, k);
+      insAlias.run(oldMerged2, k);
+      insSeq.run(legField, 0);
+      insSeq.run(oldMerged1, 0);
+      insSeq.run(oldMerged2, 0);
+    }
+    // Add 15 completely orphan receipt locks (must be preserved for historical_amount_receipts!)
+    for (let j = 0; j < 15; j++) {
+      const ok = createHash('sha256').update(`orphan-${j}`).digest('hex');
+      insLock.run(ok, priceJsonA, 0.25);
+    }
+    db.exec('COMMIT; PRAGMA wal_checkpoint(TRUNCATE);');
+    db.close();
+  }
+
+  // Test rollback safety on a cloned copy when compaction fails mid-flight (simulated via failing trigger on rate_profiles)
+  const rollbackPath = join(dir, 'rollback-check.sqlite');
+  copyFileSync(dbPath, rollbackPath);
+  {
+    const dbBad = new DatabaseSync(rollbackPath);
+    // Inject a trigger that aborts right when ledger_meta records storage_compaction_v
+    dbBad.exec(`
+      CREATE TRIGGER fail_compaction_test BEFORE INSERT ON ledger_meta
+      WHEN NEW.key = 'storage_compaction_v'
+      BEGIN SELECT RAISE(ABORT, 'SIMULATED_COMPACTION_CRASH'); END;
+      PRAGMA wal_checkpoint(TRUNCATE);
+    `);
+    dbBad.close();
+  }
+  const hashBeforeFail = sha256File(rollbackPath);
+  assert.throws(
+    () => compactLedgerFileWithRollback(rollbackPath, p => new DatabaseSync(p)),
+    /SIMULATED_COMPACTION_CRASH/,
+    'compaction failure must propagate'
+  );
+  assert.equal(sha256File(rollbackPath), hashBeforeFail, 'failed compaction must atomically restore exact original file');
+  assert.equal(existsSync(`${rollbackPath}.pre-compact-backup.sqlite`), false, 'backup file should be restored into place');
+
+  // Capture pre-migration metrics via UsageLedger APIs
+  const ledger = new UsageLedger(dir);
+  t.after(() => ledger.close(1000));
+  const prices = {
+    'gemini-4-neon': makeLongPrice('gemini-4-neon', 3, 15, 0.15),
+    'gemini-3.8-flash': makeLongPrice('gemini-3.8-flash', 0.75, 3.75, 0.075),
+  };
+  const aggBefore = await ledger.aggregate({ prices, accounts: [], now });
+  const insightsBefore = await ledger.queryInsights({ range: 'all', nowSec: now });
+  const annualBefore = await ledger.queryAnnualReport({ year: new Date(now * 1000).getFullYear(), nowSec: now });
+
+  const compactRes = await ledger.compact({ keepBackup: true });
+  assert.equal(compactRes.compacted, true);
+  assert.ok(compactRes.backupPath && existsSync(compactRes.backupPath), 'keepBackup=true should preserve rollback backup');
+  assert.equal(compactRes.stats.deadAliasLocksRemoved, 1800, 'all 1800 superseded alias dead locks removed');
+  assert.equal(compactRes.stats.redundantLegacyAliasesRemoved, 600, 'all 600 placeholder legacy_event_key aliases removed');
+  assert.equal(compactRes.stats.prunedRevisionsRemoved, 599, '599 duplicate revision rows pruned, 1 anchor kept');
+  assert.equal(compactRes.stats.prunedAliasSequencesRemoved, 1800, 'all 1800 expired alias sequences removed');
+  assert.equal(compactRes.stats.rateProfilesCount, 2);
+  assert.ok(
+    compactRes.stats.pageCountAfter < compactRes.stats.pageCountBefore * 0.45,
+    `expected >55% page reduction, before=${compactRes.stats.pageCountBefore} after=${compactRes.stats.pageCountAfter}`
+  );
+
+  // Verify post-migration DB state & exact API parity
+  {
+    const dbAfter = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      assert.equal(Number(dbAfter.prepare('PRAGMA user_version').get().user_version), 2);
+      const snapAfter = captureLedgerVerificationSnapshot(dbAfter);
+      assert.equal(snapAfter.activeEventCount, 600);
+      assert.equal(snapAfter.unmatchedReceiptCount, 15, 'orphan receipts must stay intact');
+      assert.ok(Math.abs(snapAfter.unmatchedReceiptUsd - 3.75) < 1e-6);
+      assert.equal(Number(dbAfter.prepare('SELECT COUNT(*) AS n FROM rate_locks').get().n), 615, '600 active + 15 orphan locks');
+      assert.equal(Number(dbAfter.prepare('SELECT COUNT(*) AS n FROM event_aliases').get().n), 1200, '1200 real historical merged aliases preserved');
+      assert.equal(Number(dbAfter.prepare('SELECT COUNT(*) AS n FROM event_revisions').get().n), 1);
+      assert.equal(Number(dbAfter.prepare('SELECT COUNT(*) AS n FROM event_alias_sequences').get().n), 0);
+      const indexes = dbAfter.prepare("SELECT name FROM sqlite_master WHERE type='index'").all().map(r => r.name);
+      assert.equal(indexes.includes('event_index_time'), false);
+      assert.equal(indexes.includes('event_index_acc_time'), false);
+      assert.equal(indexes.includes('events_account_time'), false);
+    } finally {
+      dbAfter.close();
+    }
+  }
+
+  const aggAfter = await ledger.aggregate({ prices, accounts: [], now });
+  const insightsAfter = await ledger.queryInsights({ range: 'all', nowSec: now });
+  const annualAfter = await ledger.queryAnnualReport({ year: new Date(now * 1000).getFullYear(), nowSec: now });
+
+  assert.equal(aggAfter.all_time.totals.request_count, aggBefore.all_time.totals.request_count);
+  assert.equal(aggAfter.all_time.totals.total_tokens, aggBefore.all_time.totals.total_tokens);
+  assert.ok(Math.abs(aggAfter.all_time.estimated_usd - aggBefore.all_time.estimated_usd) < 1e-8);
+  assert.deepEqual(aggAfter.historical_amount_receipts, aggBefore.historical_amount_receipts);
+  assert.equal(insightsAfter.meta.total_tokens, insightsBefore.meta.total_tokens);
+  assert.equal(insightsAfter.meta.total_requests, insightsBefore.meta.total_requests);
+  assert.ok(Math.abs(insightsAfter.meta.total_usd - insightsBefore.meta.total_usd) < 1e-6);
+  assert.deepEqual(
+    { ...insightsAfter, meta: { ...insightsAfter.meta, generated_at: 0 } },
+    { ...insightsBefore, meta: { ...insightsBefore.meta, generated_at: 0 } },
+    'full InsightsReport must be identical before and after compaction'
+  );
+  assert.deepEqual(
+    { ...annualAfter, generated_at: 0, meta: annualAfter.meta ? { ...annualAfter.meta, generated_at: 0 } : annualAfter.meta },
+    { ...annualBefore, generated_at: 0, meta: annualBefore.meta ? { ...annualBefore.meta, generated_at: 0 } : annualBefore.meta },
+    'full AnnualReport must be identical before and after compaction'
+  );
+
+  // Second compact call is an idempotent no-op
+  const compactAgain = await ledger.compact();
+  assert.equal(compactAgain.compacted, false);
+  assert.equal(compactAgain.alreadyCompacted, true);
+});

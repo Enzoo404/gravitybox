@@ -24,6 +24,11 @@ import {
     validLedgerEvent,
     writeLedgerMeta,
 } from './worker-validation.js';
+import {
+    createRateProfileEncoder,
+    createRevisionUndoHelper,
+    hasEventSeqColumns,
+} from './ledger-storage.js';
 
 interface LegacyBaselineCache {
     path: string;
@@ -67,6 +72,7 @@ export function ensureImportedLegacyRates(db: DatabaseSync, dbPath: string): voi
     let insertedCount = 0;
     if (entries.length > 0) {
         const insertRate = db.prepare('INSERT OR IGNORE INTO rate_locks VALUES(?,?,?)');
+        const rateEncoder = createRateProfileEncoder(db);
         db.exec('BEGIN IMMEDIATE');
         try {
             for (const [key, item] of entries) {
@@ -74,7 +80,7 @@ export function ensureImportedLegacyRates(db: DatabaseSync, dbPath: string): voi
                 const price = compactUnitPrice(rawPrice);
                 if (!price || typeof item?.usd !== 'number' || !Number.isFinite(item.usd) || item.usd < 0)
                     throw Error(bt('ledger.err.legacy_rate_entry_invalid'));
-                insertedCount += Number(insertRate.run(key, JSON.stringify(price), item.usd).changes ?? 0);
+                insertedCount += Number(insertRate.run(key, rateEncoder.encode(JSON.stringify(price)), item.usd).changes ?? 0);
             }
             if (insertedCount > 0) {
                 db.prepare('INSERT INTO rate_changes VALUES((SELECT COALESCE(MAX(version),0)+1 FROM rate_changes),0)').run();
@@ -113,14 +119,22 @@ export function ensureImportedLegacyBaseline(
         const importable = legacyEvents.filter(event => !isSyntheticRecoveredDb(event.db_file));
         let insertedLegacy = 0;
         if (importable.length > 0) {
+            const hasSeqCols = hasEventSeqColumns(db);
             const insert = db.prepare('INSERT OR IGNORE INTO events(event_key,timestamp,account_id,model,payload) VALUES(?,?,?,?,?)');
             const revision = db.prepare('INSERT INTO event_revisions(event_key,timestamp,payload) VALUES(?,?,?)');
+            const setEventSeq = hasSeqCols
+                ? db.prepare('UPDATE events SET created_seq=CASE WHEN created_seq>0 THEN created_seq ELSE ? END, updated_seq=? WHERE event_key=?')
+                : null;
             db.exec('BEGIN IMMEDIATE');
             try {
                 for (const event of importable) {
                     const payload = JSON.stringify({ ...event, account_id: undefined, account_email: undefined, account_confidence: 'legacy' });
                     if (insert.run(event.event_key!, event.timestamp_seconds, null, event.model, payload).changes) {
-                        revision.run(event.event_key!, event.timestamp_seconds, payload);
+                        const revInfo = revision.run(event.event_key!, event.timestamp_seconds, payload);
+                        const seq = Number(revInfo.lastInsertRowid ?? 0);
+                        if (setEventSeq && seq > 0) {
+                            setEventSeq.run(seq, seq, event.event_key!);
+                        }
                         insertedLegacy++;
                     }
                 }
@@ -245,12 +259,18 @@ export function findMatchingLegacyRows(
 const DEDUP_MAINTENANCE_KEY = 'dedup_legacy_aliases_v1';
 const REPAIR_CONFLICTING_ALIASES_KEY = 'repair_conflicting_legacy_aliases_v1';
 
-export function prepareAliasWrite(db: DatabaseSync) {
+export function prepareAliasWrite(
+    db: DatabaseSync,
+    options?: { shouldRecordSequence?: (createdSeq: number) => boolean }
+) {
     const writeAlias = db.prepare('INSERT OR REPLACE INTO event_aliases VALUES(?,?)');
     const writeSequence = db.prepare('INSERT OR REPLACE INTO event_alias_sequences VALUES(?,?)');
+    const shouldRecord = options?.shouldRecordSequence;
     return (legacyKey: string, eventKey: string, createdSeq: number) => {
         const result = writeAlias.run(legacyKey, eventKey);
-        writeSequence.run(legacyKey, createdSeq);
+        if (!shouldRecord || shouldRecord(createdSeq)) {
+            writeSequence.run(legacyKey, createdSeq);
+        }
         return result;
     };
 }
@@ -303,12 +323,20 @@ export function repairConflictingLegacyAliases(db: DatabaseSync): void {
     db.exec('BEGIN IMMEDIATE');
     try {
         if (toUnbind.length > 0) {
+            const hasSeqCols = hasEventSeqColumns(db);
             const deleteAlias = db.prepare('DELETE FROM event_aliases WHERE legacy_key=?');
             const insertRevision = db.prepare('INSERT INTO event_revisions(event_key,timestamp,payload) VALUES(?,?,?)');
+            const setEventSeq = hasSeqCols
+                ? db.prepare('UPDATE events SET created_seq=CASE WHEN created_seq>0 THEN created_seq ELSE ? END, updated_seq=? WHERE event_key=?')
+                : null;
             const hasCanonicalEvent = db.prepare('SELECT 1 AS ok FROM events WHERE event_key=?');
             for (const item of toUnbind) {
                 deleteAlias.run(item.legacy_key);
-                insertRevision.run(item.legacy_key, item.src_ts, item.src_payload);
+                const revInfo = insertRevision.run(item.legacy_key, item.src_ts, item.src_payload);
+                const seq = Number(revInfo.lastInsertRowid ?? 0);
+                if (setEventSeq && seq > 0) {
+                    setEventSeq.run(seq, seq, item.legacy_key);
+                }
                 if (item.ambiguous_legacy_key && !hasCanonicalEvent.get(item.ambiguous_legacy_key)) {
                     deleteAlias.run(item.ambiguous_legacy_key);
                 }
@@ -369,11 +397,19 @@ export function reconcileDuplicateLegacyAliases(db: DatabaseSync): void {
         }
     }
 
-    const alias = prepareAliasWrite(db);
+    const hasSeqCols = hasEventSeqColumns(db);
+    const revisionUndo = createRevisionUndoHelper(db);
+    const alias = prepareAliasWrite(db, {
+        shouldRecordSequence: seq => revisionUndo.shouldRecordAliasSequence(seq),
+    });
     const redirectAlias = db.prepare('UPDATE event_aliases SET event_key=? WHERE event_key=?');
     const deleteSelfAlias = db.prepare('DELETE FROM event_aliases WHERE legacy_key=?');
     const copyLock = db.prepare('INSERT OR IGNORE INTO rate_locks(event_key,unit_price,usd) SELECT ?,unit_price,usd FROM rate_locks WHERE event_key=?');
     const updateWinner = db.prepare('UPDATE events SET timestamp=?,account_id=?,payload=?,observed_at=? WHERE event_key=?');
+    const selectWinnerSeq = hasSeqCols ? db.prepare('SELECT updated_seq FROM events WHERE event_key=?') : null;
+    const setEventSeq = hasSeqCols
+        ? db.prepare('UPDATE events SET created_seq=CASE WHEN created_seq>0 THEN created_seq ELSE ? END, updated_seq=? WHERE event_key=?')
+        : null;
     const insertRevision = db.prepare('INSERT INTO event_revisions(event_key,timestamp,payload) VALUES(?,?,?)');
 
     const scoreCandidate = (item: { event_key: string; timestamp: number; observed_at: number; parsed: LedgerEvent }): [number, number, number, number] => [
@@ -453,10 +489,17 @@ export function reconcileDuplicateLegacyAliases(db: DatabaseSync): void {
                 const nextPayload = JSON.stringify(merged);
                 const nextTs = merged.timestamp_seconds || winner.timestamp;
                 if (nextPayload !== winner.payload || nextTs !== winner.timestamp || maxObserved !== winner.observed_at) {
+                    if (selectWinnerSeq) {
+                        const prevSeq = Number((selectWinnerSeq.get(winner.event_key) as { updated_seq?: unknown } | undefined)?.updated_seq ?? 0);
+                        revisionUndo.preserveBeforeOverwrite(winner.event_key, winner.timestamp, winner.payload, prevSeq);
+                    }
                     updateWinner.run(nextTs, merged.account_id ?? null, nextPayload, maxObserved, winner.event_key);
                 }
                 const revInfo = insertRevision.run(winner.event_key, nextTs, nextPayload);
                 const aliasSeq = Number(revInfo.lastInsertRowid ?? 0);
+                if (setEventSeq && aliasSeq > 0) {
+                    setEventSeq.run(aliasSeq, aliasSeq, winner.event_key);
+                }
                 revisionsInserted++;
                 lastWinner = { event_key: winner.event_key, timestamp: nextTs, payload: nextPayload };
                 for (let i = 1; i < cluster.length; i++) {

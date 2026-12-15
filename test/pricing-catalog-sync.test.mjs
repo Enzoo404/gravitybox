@@ -1538,7 +1538,9 @@ test('P0-06 & P1-14: gpt-oss-120b 新事件保持未定价且旧锁价保留原�
   const { DatabaseSync } = await import('node:sqlite');
   const dbCheck = new DatabaseSync(ledger.path, { readOnly: true });
   try {
-    const row = dbCheck.prepare('SELECT unit_price, usd FROM rate_locks WHERE event_key = ?').get('ev-oss-legacy-lock');
+    const row = dbCheck.prepare(
+      'SELECT COALESCE(rp.unit_price, rl.unit_price) AS unit_price, rl.usd FROM rate_locks rl LEFT JOIN rate_profiles rp ON rp.ref = rl.unit_price WHERE rl.event_key = ?'
+    ).get('ev-oss-legacy-lock');
     assert.ok(row);
     const unitPrice = JSON.parse(row.unit_price);
     assert.equal(unitPrice.input, 0.15);

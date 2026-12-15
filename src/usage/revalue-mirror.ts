@@ -15,6 +15,11 @@ import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AggregateOptions } from '../usage-aggregate.js';
 import { bt } from '../i18n.js';
+import {
+    hasRateProfilesTable,
+    rateProfilesLeftJoinSql,
+    resolvedRatePriceExpr,
+} from './ledger-storage.js';
 
 export type RevalueMode = 'force_all' | 'unpriced_only' | 'conflicting_legacy_only';
 
@@ -88,7 +93,10 @@ export function revalueDigest(value: unknown): string {
 
 export function feesDigest(db: DatabaseSync): string {
     const hash = createHash('sha256');
-    for (const row of db.prepare('SELECT event_key,unit_price,usd FROM rate_locks ORDER BY event_key').iterate()) {
+    const hasProfiles = hasRateProfilesTable(db);
+    const joinSql = rateProfilesLeftJoinSql('l', 'rp', hasProfiles);
+    const priceExpr = resolvedRatePriceExpr('l', 'rp', hasProfiles);
+    for (const row of db.prepare(`SELECT l.event_key,${priceExpr} AS unit_price,l.usd FROM rate_locks l ${joinSql} ORDER BY l.event_key`).iterate()) {
         hash.update(JSON.stringify([row.event_key, row.unit_price, row.usd])).update('\n');
     }
     return hash.digest('hex');
@@ -147,7 +155,10 @@ export function serializeRateLocks(db: DatabaseSync): Buffer {
     const profiles: unknown[] = [];
     const profileMap = new Map<string, number>();
     const entries: Record<string, { usd: number; p: number }> = Object.create(null);
-    for (const row of db.prepare('SELECT event_key, unit_price, usd FROM rate_locks ORDER BY event_key').iterate() as Iterable<{ event_key?: unknown; unit_price?: unknown; usd?: unknown }>) {
+    const hasProfiles = hasRateProfilesTable(db);
+    const joinSql = rateProfilesLeftJoinSql('l', 'rp', hasProfiles);
+    const priceExpr = resolvedRatePriceExpr('l', 'rp', hasProfiles);
+    for (const row of db.prepare(`SELECT l.event_key, ${priceExpr} AS unit_price, l.usd FROM rate_locks l ${joinSql} ORDER BY l.event_key`).iterate() as Iterable<{ event_key?: unknown; unit_price?: unknown; usd?: unknown }>) {
         const unitRaw = String(row.unit_price);
         let idx = profileMap.get(unitRaw);
         if (idx === undefined) {
@@ -210,10 +221,14 @@ export function verifyDbLocksMatchSnapshot(
         db.exec(`ATTACH DATABASE '${companionDeletePath!.replace(/'/g, "''")}' AS ${bkAlias}`);
     }
     try {
+        const hasMainProfiles = hasRateProfilesTable(db);
+        const mainJoin = hasMainProfiles ? 'LEFT JOIN main.rate_profiles mrp ON mrp.ref = m.unit_price' : '';
+        const mainPrice = hasMainProfiles ? 'COALESCE(mrp.unit_price, m.unit_price)' : 'm.unit_price';
         const mismatch = db.prepare(`
             SELECT 1 AS hit FROM ${alias}.rate_locks s
             LEFT JOIN main.rate_locks m ON m.event_key = s.event_key
-            WHERE m.event_key IS NULL OR m.usd <> s.usd OR m.unit_price <> s.unit_price
+            ${mainJoin}
+            WHERE m.event_key IS NULL OR m.usd <> s.usd OR ${mainPrice} <> s.unit_price
             LIMIT 1
         `).get() as { hit?: unknown } | undefined;
         if (mismatch?.hit) return false;

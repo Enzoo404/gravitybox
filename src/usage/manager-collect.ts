@@ -21,6 +21,10 @@ import type {
   DatabaseScanResult,
   UsageManagerHost,
 } from './manager-types.js';
+import {
+  canSkipArchivedEventsParse,
+  computeArchivedEventsFileStamp,
+} from './manager-persistence.js';
 
 export interface CollectScanPhaseContext {
   currentMappingEpoch: number;
@@ -376,8 +380,10 @@ export async function runCollectScanPhase(
         });
       }
 
-      await host.loadArchivedEvents();
       await host.loadUsageLedger();
+      if (!(await canSkipArchivedEventsParse(host))) {
+        await host.loadArchivedEvents();
+      }
       await host.purgePendingForkedClones();
 
       if (host.archivedByDb.size > 0) {
@@ -426,7 +432,10 @@ export async function runCollectScanPhase(
       // 大账本模式下在释放 scanInFlight 前完成增量入库与基线快照更新，使并发筛选请求立刻复用本次扫描结果
       if (host.largeLedger && !host.ledgerUnavailable) {
         for (const event of allEvents) host.upsertLedger(event);
-        await host.saveUsageLedger();
+        const pendingArchivedFileStamp = shouldFlushArchivedToLargeLedger && archivedStamp
+          ? (await computeArchivedEventsFileStamp(host.archivedEventsPath)) ?? undefined
+          : undefined;
+        await host.saveUsageLedger(undefined, pendingArchivedFileStamp);
         if (!host.ledgerUnavailable) {
           host.largeLedgerBaselinePresent = true;
           host.compactFileCacheForLargeLedger();
@@ -500,7 +509,10 @@ export async function runCollectScanPhase(
     if (!reuseRecentLargeScan && !host.lastLargeLedgerScanMeta) {
       void host.savePersistentFileCache();
       for (const event of allEvents) host.upsertLedger(event);
-      await host.saveUsageLedger();
+      const pendingArchivedFileStamp = shouldFlushArchivedToLargeLedger && archivedStamp
+        ? (await computeArchivedEventsFileStamp(host.archivedEventsPath)) ?? undefined
+        : undefined;
+      await host.saveUsageLedger(undefined, pendingArchivedFileStamp);
       if (host.ledgerUnavailable) {
         const existingKeys = new Set(allEvents.map(ev => ev.event_key).filter(Boolean));
         for (const ev of host.pendingLedgerEvents.values()) {

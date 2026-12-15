@@ -13,6 +13,7 @@ import {
     type ApiPricing,
 } from '../pricing.js';
 import { resolveDatabaseModelFullName, type LedgerEvent } from '../usage-types.js';
+import { selectRateLockByKeyStmt } from './ledger-storage.js';
 
 export interface SuspiciousLegacyRateLockItem {
     event_key: string;
@@ -58,7 +59,7 @@ export function inspectConflictingLegacyRateLocks(
     }
     const hasAliases = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_aliases'").get()?.ok);
     const legacyLockVerifier = createLegacyRateLockVerifier(db);
-    const selectLock = locksConn.prepare('SELECT unit_price, usd FROM rate_locks WHERE event_key = ?');
+    const selectLock = selectRateLockByKeyStmt(locksConn);
     const selectPeerKeys = db.prepare(
         hasAliases
             ? "SELECT e.event_key, e.payload FROM events e LEFT JOIN event_aliases a ON a.legacy_key = e.event_key WHERE a.legacy_key IS NULL AND (e.event_key = ? OR json_extract(e.payload, '$.legacy_event_key') = ?)"

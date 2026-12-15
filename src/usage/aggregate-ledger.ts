@@ -75,6 +75,15 @@ import {
     loadReceiptSyncTimes,
     runCustomRangeFastPath,
 } from './aggregate-ledger-fastpath.js';
+import {
+    createRateProfileEncoder,
+    hasEventSeqColumns,
+    hasRateProfilesTable,
+    rateProfilesLeftJoinSql,
+    resolvedRatePriceExpr,
+    selectFirstEventSeq,
+    selectRateLockByKeyStmt,
+} from './ledger-storage.js';
 
 /** Streams indexed ledger rows on the worker. No full-history array reaches the UI process. */
 export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): TokenUsageSummary & {
@@ -135,6 +144,8 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
     let unknownCount = 0, unknownTokens = 0, unattributedRequests = 0, unattributedTokens = 0;
     const extraPriceKeys = Object.keys(options.prices);
     const priceEntries = new Map<string, ApiPricingEntry | undefined>();
+    const hasRateProfiles = !dryRunLocks && hasRateProfilesTable(db);
+    const rateEncoder = dryRunLocks ? null : createRateProfileEncoder(db);
     const saveLock = dryRunLocks ? null : db.prepare('INSERT INTO rate_locks(event_key,unit_price,usd) VALUES(?,?,?) ON CONFLICT(event_key) DO UPDATE SET usd=excluded.usd,unit_price=excluded.unit_price');
     const liveFileSet = options.liveFiles ? new Set(options.liveFiles) : null;
     const knownById = new Map(options.accounts.map(acc => [acc.id, acc]));
@@ -163,6 +174,9 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
     let changedRateMinSeq = Number.POSITIVE_INFINITY;
     let healedUnpricedCount = 0;
     const firstSequence = dryRunLocks ? null : db.prepare('SELECT MIN(seq) AS seq FROM event_revisions WHERE event_key=?');
+    const firstSequenceFromEvents = !dryRunLocks && hasEventSeqColumns(db)
+        ? db.prepare('SELECT created_seq AS seq FROM events WHERE event_key=?')
+        : null;
     const compactPriceCache = new WeakMap<ApiPricing, { compact: ApiPricing; json: string }>();
     const getCompactPrice = (price: ApiPricing): { compact: ApiPricing; json: string } => {
         let hit = compactPriceCache.get(price);
@@ -243,12 +257,16 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                 dryRunLocks.set(event.event_key, { unit_price: compactJson, usd: cost });
             } else {
                 ensureWriteTx();
-                saveLock!.run(event.event_key, compactJson, cost);
+                saveLock!.run(event.event_key, rateEncoder!.encode(compactJson), cost);
                 rowItem.hasRawLock = true;
                 rowItem.lockedPrice = compact;
                 rowItem.lockedUsd = cost;
                 if (changedRateMinSeq > 1) {
-                    changedRateMinSeq = Math.min(changedRateMinSeq, Number(firstSequence!.get(event.event_key)?.seq ?? 0));
+                    const firstSeq = selectFirstEventSeq(db, event.event_key, {
+                        fromEvents: firstSequenceFromEvents,
+                        fromRevisions: firstSequence!,
+                    });
+                    changedRateMinSeq = Math.min(changedRateMinSeq, Number(firstSeq ?? 0));
                 }
             }
             if (!canReuseLocked) healedUnpricedCount++;
@@ -269,7 +287,9 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
         if (priceJsonCache.size < 2048) priceJsonCache.set(raw, parsed);
         return parsed;
     };
-    const selectLock = dryRunLocks ? null : db.prepare('SELECT unit_price,usd FROM rate_locks WHERE event_key=?');
+    const selectLock = dryRunLocks ? null : selectRateLockByKeyStmt(db, hasRateProfiles);
+    const rateProfileJoin = rateProfilesLeftJoinSql('l', 'rp', hasRateProfiles);
+    const ratePriceExpr = resolvedRatePriceExpr('l', 'rp', hasRateProfiles);
     const resolveLocalDateParts = createLocalDatePartsResolver();
     const ignoreLegacyRates = Boolean(options.ignoreLegacyRates);
 
@@ -303,9 +323,10 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                             ei.env_kind,ei.env_id,ei.env_label,ei.model,ei.thinking_effort,
                             ei.input_tokens,ei.output_tokens,ei.cached_tokens,ei.cache_write_tokens,ei.total_tokens,
                             ei.streaming_duration_seconds,ei.ttft_seconds,ei.source_id,ei.db_file,ei.legacy_event_key,ei.is_synthetic,
-                            l.unit_price,l.usd
+                            ${ratePriceExpr} AS unit_price,l.usd
                      FROM event_index ei
                      LEFT JOIN rate_locks l ON l.event_key=ei.event_key
+                     ${rateProfileJoin}
                      WHERE ${conds.join(' AND ')}`
                 );
                 for (const row of stmt.iterate(...params) as Iterable<Record<string, unknown>>) {
@@ -315,7 +336,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             }
             const stmt = dryRunLocks
                 ? db.prepare('SELECT e.payload FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL AND e.timestamp>=? AND e.timestamp<?')
-                : db.prepare('SELECT e.payload,l.unit_price,l.usd FROM events e LEFT JOIN rate_locks l ON l.event_key=e.event_key LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL AND e.timestamp>=? AND e.timestamp<?');
+                : db.prepare(`SELECT e.payload,${ratePriceExpr} AS unit_price,l.usd FROM events e LEFT JOIN rate_locks l ON l.event_key=e.event_key ${rateProfileJoin} LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL AND e.timestamp>=? AND e.timestamp<?`);
             for (const row of stmt.iterate(Math.max(1, range.startSec), range.endExclusiveSec) as Iterable<Record<string, unknown>>) {
                 yield hydrateIndexRowFromPayload(row, ignoreLegacyRates, selectLock, legacyLockVerifier, dryRunLocks, parseUnitPrice, resolveLocalDateParts);
             }
@@ -324,7 +345,7 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
         // Full-ledger single-pass stream: reading 3 columns (payload + rate_lock) avoids 24-column N-API boxing overhead.
         const stmt = dryRunLocks
             ? db.prepare('SELECT e.payload FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL')
-            : db.prepare('SELECT e.payload,l.unit_price,l.usd FROM events e LEFT JOIN rate_locks l ON l.event_key=e.event_key LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL');
+            : db.prepare(`SELECT e.payload,${ratePriceExpr} AS unit_price,l.usd FROM events e LEFT JOIN rate_locks l ON l.event_key=e.event_key ${rateProfileJoin} LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL`);
         for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
             yield hydrateIndexRowFromPayload(row, ignoreLegacyRates, selectLock, legacyLockVerifier, dryRunLocks, parseUnitPrice, resolveLocalDateParts);
         }

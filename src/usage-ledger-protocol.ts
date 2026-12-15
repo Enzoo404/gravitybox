@@ -24,6 +24,7 @@ export type UsageLedgerWriteOperation =
   | 'revalue'
   | 'renew'
   | 'prune'
+  | 'compact'
   | 'purge-forked-clones'
   | 'import-legacy-baseline'
   | 'backfill-index-step'
@@ -51,6 +52,8 @@ export const USAGE_LEDGER_LONG_TIMEOUT_OPERATIONS: ReadonlySet<UsageLedgerOperat
   'save',
   'aggregate',
   'revalue',
+  'compact',
+  'prune',
   'purge-forked-clones',
   'query-insights',
   'query-annual-report',

@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { warnThrottled } from '../diag-log.js';
 import { safeRollback } from '../usage-aggregate.js';
 import { bt } from '../i18n.js';
 import {
@@ -21,6 +22,10 @@ import {
     type RevalueReceipt,
 } from './revalue-mirror.js';
 import { runRevaluePreview } from './revalue-preview.js';
+import {
+    createRateProfileEncoder,
+    hasRateProfilesTable,
+} from './ledger-storage.js';
 
 export function settlePendingRevalueJournal(
     db: DatabaseSync,
@@ -110,7 +115,9 @@ export function revalueLedger(db: DatabaseSync, path: string, options: RevalueLe
             savedJournal = saved as RevalueJournal;
             if (savedJournal.previewId === previewId) journal = savedJournal;
         }
-    } catch {}
+    } catch (error) {
+        warnThrottled('usage-revalue', 'read pending revalue journal failed', error);
+    }
 
     const applying = options.action === 'apply';
     if (applying && options.mode !== undefined && receipt.mode && options.mode !== receipt.mode) {
@@ -220,7 +227,9 @@ export function revalueLedger(db: DatabaseSync, path: string, options: RevalueLe
                     journal = savedJournal;
                 }
             }
-        } catch {}
+        } catch (error) {
+            warnThrottled('usage-revalue', 'settle pending revalue journal failed', error);
+        }
     }
     const postPreviewEventAdded = typeof receipt.sourceRevision === 'number' && currentRev > receipt.sourceRevision;
     if (receipt.sourceRevision !== currentRev && !postPreviewEventAdded) {
@@ -278,7 +287,15 @@ export function revalueLedger(db: DatabaseSync, path: string, options: RevalueLe
             db.exec(
                 'DELETE FROM rate_locks WHERE event_key IN (SELECT c.event_key FROM cand.rate_locks c LEFT JOIN bk.rate_locks b ON b.event_key=c.event_key WHERE b.event_key IS NULL);'
             );
-            db.exec('INSERT OR REPLACE INTO rate_locks SELECT * FROM bk.rate_locks;');
+            if (hasRateProfilesTable(db)) {
+                const encoder = createRateProfileEncoder(db);
+                const upsertLock = db.prepare('INSERT OR REPLACE INTO rate_locks(event_key,unit_price,usd) VALUES(?,?,?)');
+                for (const row of db.prepare('SELECT event_key,unit_price,usd FROM bk.rate_locks').iterate() as Iterable<{ event_key?: unknown; unit_price?: unknown; usd?: unknown }>) {
+                    upsertLock.run(String(row.event_key), encoder.encode(String(row.unit_price)), Number(row.usd));
+                }
+            } else {
+                db.exec('INSERT OR REPLACE INTO rate_locks SELECT * FROM bk.rate_locks;');
+            }
             db.exec(
                 "INSERT INTO rate_changes VALUES((SELECT COALESCE(MAX(version),0)+1 FROM rate_changes),0); DELETE FROM ledger_meta WHERE key='rates_reconciled_rev';"
             );
@@ -375,10 +392,13 @@ export function revalueLedger(db: DatabaseSync, path: string, options: RevalueLe
         db.exec(`ATTACH DATABASE '${selected.replace(/'/g, "''")}' AS reviewed`);
         try {
             const expectedReviewedDigest = applying ? receipt.candidateFeesDigest : receipt.sourceFeesDigest;
+            const hasMainProfiles = hasRateProfilesTable(db);
+            const mainJoin = hasMainProfiles ? 'LEFT JOIN main.rate_profiles mrp ON mrp.ref = m.unit_price' : '';
+            const mainPrice = hasMainProfiles ? 'COALESCE(mrp.unit_price, m.unit_price)' : 'm.unit_price';
             const diffCountRow = db.prepare(`
                 SELECT (
-                    SELECT COUNT(*) FROM main.rate_locks m LEFT JOIN reviewed.rate_locks r ON r.event_key=m.event_key
-                    WHERE r.event_key IS NULL OR r.usd <> m.usd OR r.unit_price <> m.unit_price
+                    SELECT COUNT(*) FROM main.rate_locks m ${mainJoin} LEFT JOIN reviewed.rate_locks r ON r.event_key=m.event_key
+                    WHERE r.event_key IS NULL OR r.usd <> m.usd OR r.unit_price <> ${mainPrice}
                 ) + (
                     SELECT COUNT(*) FROM reviewed.rate_locks r LEFT JOIN main.rate_locks m ON m.event_key=r.event_key
                     WHERE m.event_key IS NULL
@@ -388,7 +408,17 @@ export function revalueLedger(db: DatabaseSync, path: string, options: RevalueLe
 
             db.exec('BEGIN IMMEDIATE;');
             if (hasRateLockDiff) {
-                db.exec("DELETE FROM rate_locks; INSERT INTO rate_locks SELECT * FROM reviewed.rate_locks; INSERT INTO rate_changes VALUES((SELECT COALESCE(MAX(version),0)+1 FROM rate_changes),0); DELETE FROM ledger_meta WHERE key='rates_reconciled_rev';");
+                db.exec('DELETE FROM rate_locks;');
+                if (hasMainProfiles) {
+                    const encoder = createRateProfileEncoder(db);
+                    const insLock = db.prepare('INSERT INTO rate_locks(event_key,unit_price,usd) VALUES(?,?,?)');
+                    for (const row of db.prepare('SELECT event_key,unit_price,usd FROM reviewed.rate_locks').iterate() as Iterable<{ event_key?: unknown; unit_price?: unknown; usd?: unknown }>) {
+                        insLock.run(String(row.event_key), encoder.encode(String(row.unit_price)), Number(row.usd));
+                    }
+                } else {
+                    db.exec('INSERT INTO rate_locks SELECT * FROM reviewed.rate_locks;');
+                }
+                db.exec("INSERT INTO rate_changes VALUES((SELECT COALESCE(MAX(version),0)+1 FROM rate_changes),0); DELETE FROM ledger_meta WHERE key='rates_reconciled_rev';");
             }
             const appliedFeesDigest = hasRateLockDiff ? feesDigest(db) : currentFeesDigest;
             if (typeof expectedReviewedDigest === 'string' && expectedReviewedDigest.length > 0 && appliedFeesDigest !== expectedReviewedDigest) {

@@ -14,6 +14,7 @@ import type {
 import type { InsightsQueryOptions, InsightsReport } from './usage-insights.js';
 import type { AnnualReport, AnnualReportQueryOptions } from './annual-report.js';
 import type { AggregateOptions, LedgerSnapshot, ledgerEventPage } from './usage-aggregate.js';
+import type { CompactLedgerResult } from './usage/ledger-compact.js';
 import { bt, getActiveLocale } from './i18n.js';
 import {
     USAGE_LEDGER_CANCELLABLE_READ_OPERATIONS,
@@ -425,6 +426,9 @@ export class UsageLedger {
         return this.request('load', undefined, undefined, control);
     }
     async prune(): Promise<void> { await this.request('prune'); }
+    compact(options?: { force?: boolean; keepBackup?: boolean; backupPath?: string }): Promise<CompactLedgerResult> {
+        return this.request('compact', undefined, options);
+    }
     review(control?: LedgerRequestControl): Promise<Record<string, unknown>> { return this.request('review', undefined, undefined, control); }
     locks(): Promise<Record<string, {
         usd: number;
@@ -447,6 +451,7 @@ export class UsageLedger {
         maxSeq: number;
         rateRevision: number;
         eventsCount: number;
+        archivedFileStamp?: string;
         localSourceReceipts: Record<string, LocalSourceReceipt>;
     }> {
         if (this.canShortCircuitEmptyRead()) {
@@ -552,6 +557,7 @@ export class UsageLedger {
             billingPrices?: Record<string, ApiPricingEntry>;
             receipts?: SyncReceipt[];
             localSourceReceipts?: LocalSourceReceipt[];
+            archivedFileStamp?: string;
         }
     ): Promise<{
         saved: number;
@@ -569,7 +575,8 @@ export class UsageLedger {
         const eventList = Array.isArray(events) ? events : [];
         const receiptList = Array.isArray(options?.receipts) ? options.receipts : [];
         const localSourceReceiptList = Array.isArray(options?.localSourceReceipts) ? options.localSourceReceipts : [];
-        if (eventList.length === 0 && receiptList.length === 0 && localSourceReceiptList.length === 0) {
+        const hasArchivedStamp = typeof options?.archivedFileStamp === 'string' && options.archivedFileStamp.length > 0;
+        if (eventList.length === 0 && receiptList.length === 0 && localSourceReceiptList.length === 0 && !hasArchivedStamp) {
             return { saved: 0, locksWritten: 0, receiptsWritten: 0, localSourceReceiptsWritten: 0 };
         }
         return this.request('save', eventList, options);

@@ -27,6 +27,16 @@ import {
     reconcileDuplicateLegacyAliases,
     repairConflictingLegacyAliases,
 } from './worker-legacy-migration.js';
+import {
+    deleteSupersededAliasRateLocks,
+    ensureEventSeqColumns,
+    getActivePinBounds,
+    hasEventSeqColumns,
+    hasRateProfilesTable,
+    hasTable,
+    rateProfilesLeftJoinSql,
+    resolvedRatePriceExpr,
+} from './ledger-storage.js';
 
 export function handleReviewOp(legacyPath: string, getLegacyEvents: () => LedgerEvent[]) {
     const legacyEvents = getLegacyEvents();
@@ -187,6 +197,9 @@ export function handleLedgerStateOp(db: DatabaseSync, options: { includeReceipts
         const instanceId = hasMeta
             ? ((db.prepare("SELECT value FROM ledger_meta WHERE key='ledger_instance_id'").get() as { value?: unknown } | undefined)?.value as string | undefined) ?? null
             : null;
+        const archivedFileStamp = hasMeta
+            ? ((db.prepare("SELECT value FROM ledger_meta WHERE key='imported_archived_file_stamp'").get() as { value?: unknown } | undefined)?.value as string | undefined) ?? null
+            : null;
         const maxSeq = hasRevisions ? Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0) : 0;
         const rateRevision = hasRateChanges ? Number(db.prepare('SELECT COALESCE(MAX(version),0) AS n FROM rate_changes').get()?.n ?? 0) : 0;
         const eventsCount = hasEvents ? Number(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n ?? 0) : 0;
@@ -206,7 +219,15 @@ export function handleLedgerStateOp(db: DatabaseSync, options: { includeReceipts
                 ])
             )
             : {};
-        return { exists: true, instanceId, maxSeq, rateRevision, eventsCount, localSourceReceipts };
+        return {
+            exists: true,
+            instanceId,
+            maxSeq,
+            rateRevision,
+            eventsCount,
+            ...(archivedFileStamp ? { archivedFileStamp } : {}),
+            localSourceReceipts,
+        };
     });
 }
 
@@ -223,7 +244,10 @@ export function handleLocksOp(db: DatabaseSync, version: number) {
     if (version !== 2) {
         throw Error(bt('ledger.err.rate_index_unsupported'));
     }
-    const lockRows = db.prepare('SELECT event_key,usd,unit_price FROM rate_locks LIMIT 50001').all();
+    const hasProfiles = hasRateProfilesTable(db);
+    const joinSql = rateProfilesLeftJoinSql('l', 'rp', hasProfiles);
+    const priceExpr = resolvedRatePriceExpr('l', 'rp', hasProfiles);
+    const lockRows = db.prepare(`SELECT l.event_key,l.usd,${priceExpr} AS unit_price FROM rate_locks l ${joinSql} LIMIT 50001`).all();
     if (lockRows.length > 50000) {
         throw Error('RATE_LOCKS_EXCEED_MEMORY_LIMIT');
     }
@@ -267,12 +291,34 @@ export function runPruneMaintenance(db: DatabaseSync, operation: string): void {
     db.prepare('DELETE FROM snapshot_pins WHERE expires<?').run(Date.now());
     const currentRevBeforePrune = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
     const indexWasCurrentBeforePrune = isEventIndexCurrent(db, currentRevBeforePrune);
-    const cutoff = Number(db.prepare('SELECT COALESCE(MIN(revision),(SELECT COALESCE(MAX(seq),0) FROM event_revisions)) AS revision FROM snapshot_pins').get()?.revision);
+    const pinBounds = getActivePinBounds(db);
+    const cutoff = pinBounds.hasActivePins && pinBounds.minPinRevision !== null
+        ? pinBounds.minPinRevision
+        : currentRevBeforePrune;
     const lastDeadRowCompaction = Number(db.prepare("SELECT last_run FROM ledger_maintenance WHERE key='alias_dead_rows'").get()?.last_run ?? 0);
     const shouldCompactAliasedDeadRows = operation === 'prune' || (Date.now() - lastDeadRowCompaction > 3600 * 1000);
     db.exec('BEGIN IMMEDIATE');
     try {
-        db.prepare('DELETE FROM event_revisions WHERE seq<? AND seq<>(SELECT MAX(n.seq) FROM event_revisions n WHERE n.event_key=event_revisions.event_key AND n.seq<=?)').run(cutoff, cutoff);
+        ensureEventSeqColumns(db);
+        const hasSeqCols = hasEventSeqColumns(db);
+        if (hasSeqCols && currentRevBeforePrune > 0) {
+            // Backfill missing created_seq/updated_seq from event_revisions before pruning unchanged revisions
+            // so pinned MVCC queries and event_index backfill always reconstruct exact event versions.
+            if (db.prepare('SELECT 1 AS hit FROM events WHERE updated_seq = 0 LIMIT 1').get()?.hit) {
+                db.exec(`
+                    UPDATE events
+                    SET created_seq = CASE
+                            WHEN created_seq > 0 THEN created_seq
+                            ELSE COALESCE((SELECT MIN(r.seq) FROM event_revisions r WHERE r.event_key = events.event_key), 0)
+                        END,
+                        updated_seq = CASE
+                            WHEN updated_seq > 0 THEN MAX(updated_seq, COALESCE((SELECT MAX(r.seq) FROM event_revisions r WHERE r.event_key = events.event_key), 0))
+                            ELSE COALESCE((SELECT MAX(r.seq) FROM event_revisions r WHERE r.event_key = events.event_key), 0)
+                        END
+                    WHERE created_seq = 0 OR updated_seq = 0
+                `);
+            }
+        }
         if (shouldCompactAliasedDeadRows) {
             // Preserve all historical locked rates on canonical keys before compacting superseded alias payload rows.
             db.exec(`INSERT OR IGNORE INTO rate_locks(event_key, unit_price, usd)
@@ -284,6 +330,7 @@ export function runPruneMaintenance(db: DatabaseSync, operation: string): void {
             // Remove historical revision payloads belonging strictly to aliases already superseded at or before the active pin cutoff.
             db.prepare(`DELETE FROM event_revisions
                         WHERE seq < ?
+                          AND seq <> ?
                           AND EXISTS (
                               SELECT 1 FROM event_aliases a
                               JOIN events ce ON ce.event_key = a.event_key
@@ -291,7 +338,7 @@ export function runPruneMaintenance(db: DatabaseSync, operation: string): void {
                               WHERE a.legacy_key = event_revisions.event_key
                                 AND a.legacy_key <> a.event_key
                                 AND COALESCE(seq.created_seq,0) <= ?
-                          )`).run(cutoff, cutoff);
+                          )`).run(cutoff, currentRevBeforePrune, cutoff);
             // Remove superseded alias payload rows from events when no active pinned revision still references them.
             db.prepare(`DELETE FROM events
                         WHERE EXISTS (
@@ -302,13 +349,44 @@ export function runPruneMaintenance(db: DatabaseSync, operation: string): void {
                               AND a.legacy_key <> a.event_key
                               AND COALESCE(seq.created_seq,0) <= ?
                         )
+                        AND (events.updated_seq = 0 OR events.updated_seq < ?)
                         AND NOT EXISTS (
                             SELECT 1 FROM event_revisions r
                             WHERE r.event_key = events.event_key
                               AND r.seq >= ?
-                        )`).run(cutoff, cutoff);
+                        )`).run(cutoff, cutoff, cutoff);
+            // Remove superseded alias rate_locks whose canonical target is already locked and legacy key has no remaining rows.
+            deleteSupersededAliasRateLocks(db, cutoff);
             db.prepare("INSERT OR REPLACE INTO ledger_maintenance VALUES('alias_dead_rows',?)").run(Date.now());
         }
+        // Prune redundant event_revisions rows while always keeping:
+        //   - the single global maxSeq anchor row (preserves MAX(seq) watermark),
+        //   - any row with seq >= cutoff (visible to or newer than active pins),
+        //   - when active pins exist, the latest <= cutoff before-image for events mutated or deleted after cutoff.
+        if (currentRevBeforePrune > 0) {
+            if (!pinBounds.hasActivePins) {
+                db.prepare('DELETE FROM event_revisions WHERE seq < ?').run(currentRevBeforePrune);
+            } else {
+                db.prepare(`DELETE FROM event_revisions
+                            WHERE seq < ?
+                              AND seq <> ?
+                              AND (
+                                  seq <> COALESCE((SELECT MAX(n.seq) FROM event_revisions n WHERE n.event_key = event_revisions.event_key AND n.seq <= ?), -1)
+                                  OR EXISTS (
+                                      SELECT 1 FROM events e
+                                      WHERE e.event_key = event_revisions.event_key
+                                        AND e.updated_seq > 0
+                                        AND e.updated_seq <= ?
+                                  )
+                              )`).run(cutoff, currentRevBeforePrune, cutoff, cutoff);
+            }
+        }
+        // Any alias sequence <= cutoff is already visible to all active and future pins (identical to COALESCE(created_seq, 0) <= pin).
+        if (hasTable(db, 'event_alias_sequences')) {
+            db.prepare('DELETE FROM event_alias_sequences WHERE created_seq <= ?').run(cutoff);
+        }
+        // Drop superseded overlapping secondary indexes if still present on upgraded ledgers.
+        db.exec('DROP INDEX IF EXISTS event_index_time; DROP INDEX IF EXISTS event_index_acc_time; DROP INDEX IF EXISTS events_account_time;');
         if (indexWasCurrentBeforePrune) {
             const currentRevAfterPrune = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
             markEventIndexSynced(db, currentRevAfterPrune, { skipCounts: true });
@@ -348,11 +426,11 @@ export function handleCountOp(db: DatabaseSync, getLegacyEvents: () => LedgerEve
     if (hasCompletedLegacyImport(db)) return dbCount;
     const legacyEvents = getLegacyEvents();
     if (legacyEvents.length === 0) return dbCount;
-    const checkExists = db.prepare('SELECT 1 AS ok FROM events WHERE event_key=? UNION ALL SELECT 1 AS ok FROM event_aliases WHERE legacy_key=? LIMIT 1');
+    const checkExists = db.prepare("SELECT 1 AS ok FROM events WHERE event_key=? UNION ALL SELECT 1 AS ok FROM event_aliases WHERE legacy_key=? UNION ALL SELECT 1 AS ok FROM events WHERE json_extract(payload,'$.legacy_event_key')=? LIMIT 1");
     let unimported = 0;
     for (const ev of legacyEvents) {
         if (isSyntheticRecoveredDb(ev.db_file) || !ev.event_key) continue;
-        if (!checkExists.get(ev.event_key, ev.event_key)) unimported++;
+        if (!checkExists.get(ev.event_key, ev.event_key, ev.event_key)) unimported++;
     }
     return dbCount + unimported;
 }

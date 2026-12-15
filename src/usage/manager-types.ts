@@ -259,6 +259,7 @@ export interface UsageManagerHost {
   totalCachedEvents: number;
   lastScanMappingEpoch: number;
   archivedLedgerFlushedStamp: string;
+  committedArchivedFileStamp: string | null;
   rateLocksRevision: number;
   persistCachePath?: string;
   persistLoaded: boolean;
@@ -411,7 +412,7 @@ export interface UsageManagerHost {
   upsertLedger(event: LedgerEvent): LedgerEvent | undefined;
   recordExcludedForkedClones(dbPath: string, excludedGenIndices?: number[]): void;
   purgePendingForkedClones(): Promise<void>;
-  saveUsageLedger(billingPricesOverride?: Record<string, ApiPricingEntry>): Promise<void>;
+  saveUsageLedger(billingPricesOverride?: Record<string, ApiPricingEntry>, archivedFileStamp?: string): Promise<void>;
   getSyncReceipts(options?: { force?: boolean; scopedByEnvironment?: boolean }): Promise<Record<string, SyncReceipt>>;
   ensureSyncStateLoaded(): Promise<void>;
   getRawPricingCatalog(): Promise<{ raw: Record<string, ApiPricingEntry>; publicKeys: Set<string> }>;
