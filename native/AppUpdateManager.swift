@@ -49,6 +49,7 @@ final class AppUpdateManager {
     var downloadTotalBytes: Int64 = 0
     var downloadIsSilent: Bool = false
     var downloadVerifying: Bool = false
+    var downloadCancelling: Bool = false
     var onStateChanged: (() -> Void)?
     #if NATIVE_UI_TEST
     var checkTransport: CheckTransport?
@@ -168,6 +169,7 @@ final class AppUpdateManager {
         downloadProgressPercent = nil
         downloadIsSilent = false
         downloadVerifying = false
+        downloadCancelling = false
         if let release {
             state = .updateAvailable(release)
         } else {
@@ -185,6 +187,7 @@ final class AppUpdateManager {
         downloadTotalBytes = totalBytes
         downloadIsSilent = silent
         downloadVerifying = verifying
+        downloadCancelling = false
         state = .downloading(release)
         app.syncUpdatePromptControls()
         onStateChanged?()
@@ -198,6 +201,7 @@ final class AppUpdateManager {
         downloadTotalBytes = 0
         downloadIsSilent = false
         downloadVerifying = false
+        downloadCancelling = false
         state = .readyToInstall(release, dmgURL)
         app.syncUpdatePromptControls()
         onStateChanged?()
@@ -207,6 +211,7 @@ final class AppUpdateManager {
         downloadProgressPercent = nil
         downloadIsSilent = false
         downloadVerifying = false
+        downloadCancelling = false
         checkFailureKind = nil
         state = .failed(message)
         app.syncUpdatePromptControls()
@@ -217,6 +222,7 @@ final class AppUpdateManager {
         downloadProgressPercent = nil
         downloadIsSilent = false
         downloadVerifying = false
+        downloadCancelling = false
         checkFailureKind = kind
         rateLimitedUntil = until
         state = .failed(message)
@@ -230,6 +236,7 @@ final class AppUpdateManager {
         downloadProgressPercent = nil
         downloadIsSilent = false
         downloadVerifying = false
+        downloadCancelling = false
         state = .installing(release)
         app.syncUpdatePromptControls()
         onStateChanged?()

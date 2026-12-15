@@ -9,6 +9,7 @@ extension AppUpdateManager {
         downloadInFlight = true
         downloadIsSilent = silent
         downloadVerifying = false
+        downloadCancelling = false
         downloadedDMGURL = nil
         downloadProgressPercent = nil
         downloadCompletedBytes = 0
@@ -151,6 +152,7 @@ extension AppUpdateManager {
                 self.downloadInFlight = false
                 self.downloadIsSilent = false
                 self.downloadVerifying = false
+                self.downloadCancelling = false
                 self.downloadProgressPercent = nil
                 self.downloadCompletedBytes = 0
                 self.downloadTotalBytes = 0
@@ -203,11 +205,17 @@ extension AppUpdateManager {
     func cancelDownload() {
         pendingInstallAfterDownload = false
         downloadIsSilent = false
-        downloadVerifying = false
-        downloadProgressPercent = nil
-        downloadCompletedBytes = 0
-        downloadTotalBytes = 0
+        if downloadInFlight {
+            downloadCancelling = true
+        } else {
+            downloadVerifying = false
+            downloadProgressPercent = nil
+            downloadCompletedBytes = 0
+            downloadTotalBytes = 0
+        }
         downloadTask?.cancel()
+        app.syncUpdatePromptControls()
+        onStateChanged?()
     }
 
     func demoteDownloadToBackground() {

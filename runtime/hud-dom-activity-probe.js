@@ -282,6 +282,7 @@ export function resolveActivityPhaseFromDom(view, precomputedSubagentState = nul
     if (buttons && typeof buttons.forEach === 'function') {
       buttons.forEach((btn) => {
         if (hasForegroundTurn) return;
+        if (isInsideFloatingComposerInDom(btn)) return;
         if (!isSubpane && isInsideNestedSubpaneInDom(view, btn)) return;
         if (typeof btn?.closest === 'function') {
           if (btn.closest(ANTIGRAVITY_DOM_SELECTORS.composer.popupOverlayBoundary)) return;
@@ -316,6 +317,8 @@ export function resolveActivityPhaseFromDom(view, precomputedSubagentState = nul
       const viewButtons = options?.buttons ?? view.querySelectorAll(as.interactiveButtons);
       if (viewButtons && typeof viewButtons.forEach === 'function') {
         viewButtons.forEach((btn) => {
+          if (hasForegroundTurn) return;
+          if (isInsideFloatingComposerInDom(btn)) return;
           const label = (
             btn.getAttribute?.('aria-label') ||
             btn.getAttribute?.('title') ||

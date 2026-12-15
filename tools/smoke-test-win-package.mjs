@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { appendFile, copyFile, lstat, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -911,8 +911,14 @@ async function main() {
           clearTimeout(releaseTimer);
           await lockHandle.close().catch(() => {});
         }
-        if (existsSync(join(spacedDir, '.gb-upgrade-stage')) || existsSync(join(spacedDir, '.gb-upgrade-backup'))) {
-          throw new Error('NSIS 静默覆盖升级完成后存在残留临时/备份目录');
+        const leftoverUpgradeDirs = readdirSync(spacedDir).filter(
+          (name) =>
+            name === '.gb-upgrade-stage' ||
+            name.startsWith('.gb-upgrade-stage-') ||
+            name === '.gb-upgrade-backup',
+        );
+        if (leftoverUpgradeDirs.length > 0) {
+          throw new Error(`NSIS 静默覆盖升级完成后存在残留临时/备份目录: ${leftoverUpgradeDirs.join(', ')}`);
         }
         if (!existsSync(targetExe) || !existsSync(join(spacedDir, 'resources', 'core', 'dist', 'main.js'))) {
           throw new Error('NSIS 静默覆盖升级完成后核心文件缺失');

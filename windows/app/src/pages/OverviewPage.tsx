@@ -368,7 +368,7 @@ export function OverviewPage() {
               title={t('settings.translation.subtitle')}
             >
               <Languages size={12} />
-              <span>{translationOn ? '汉化已开' : '汉化已关'}</span>
+              <span>{t(translationOn ? 'overview.quick.localization_on' : 'overview.quick.localization_off')}</span>
             </button>
           )}
 

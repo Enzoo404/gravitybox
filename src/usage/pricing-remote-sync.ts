@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { atomicJson } from '../files.js';
+import { atomicJson, sanitizeError } from '../files.js';
 import { APP_VERSION } from '../version.js';
 import {
   resetAndRegisterRemoteModelMetadata,
@@ -408,7 +408,7 @@ export async function executeRemotePricingSync(options: {
   state.lastCheckAt = now;
   state.lastSyncSuccess = false;
   state.lastCheckSuccess = false;
-  state.lastSyncError = lastError instanceof Error ? lastError.message : String(lastError);
+  state.lastSyncError = sanitizeError(lastError instanceof Error ? lastError.message : String(lastError));
   await persistPricingSyncStatus(pricingSyncStatePath, state);
   return { synced: false, error: state.lastSyncError ?? undefined };
 }

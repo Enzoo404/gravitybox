@@ -3,6 +3,16 @@ import QuartzCore
 
 class DesignPopUpButton: NSPopUpButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { needsDisplay = true }
+        return ok
+    }
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { needsDisplay = true }
+        return ok
+    }
 }
 
 class DesignInlineButton: NSButton {
@@ -97,6 +107,18 @@ class DesignButton: NSButton {
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { needsDisplay = true }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { needsDisplay = true }
+        return ok
+    }
 
     override func accessibilityLabel() -> String? {
         if let explicit = super.accessibilityLabel(), !explicit.isEmpty {

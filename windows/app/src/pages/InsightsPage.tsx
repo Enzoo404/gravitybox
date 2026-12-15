@@ -392,7 +392,7 @@ export function InsightsPage({
       }
       return parts.join(' · ');
     },
-    [mergedAccountOptions, normalizedSshHosts, t],
+    [locale, mergedAccountOptions, normalizedSshHosts, privacyMaskAccounts, t],
   );
 
   const detailScopeLabel = useMemo(

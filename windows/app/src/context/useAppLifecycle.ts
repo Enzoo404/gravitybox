@@ -137,14 +137,19 @@ export function useAppLifecycle({
     let mounted = true;
     (async () => {
       const bootRev = configRevisionRef.current;
-      const [cfg, info] = await Promise.all([loadUiConfig(), getAppInfo()]);
+      const [cfg, info] = await Promise.all([
+        loadUiConfig().catch(() => configRef.current),
+        getAppInfo().catch(() => null),
+      ]);
       if (!mounted) return;
-      if (configRevisionRef.current === bootRev) {
+      if (configRevisionRef.current === bootRev && cfg) {
         configRef.current = cfg;
         setConfig(cfg);
       }
       setConfigLoaded(true);
-      setAppInfo(info);
+      if (info) {
+        setAppInfo(info);
+      }
       const effectiveCfg = configRef.current;
       if (windowRole === 'main') {
         const nav = resolveMigratedNavigation(effectiveCfg);

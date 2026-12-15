@@ -339,7 +339,7 @@ pub(super) fn open_export_stream_checked(path: &str, format: &str, state_dir: &P
         }
     };
 
-    let io_arc = {
+    {
         let mut map = match export_stream_registry().lock() {
             Ok(guard) => guard,
             Err(_) => {
@@ -348,30 +348,34 @@ pub(super) fn open_export_stream_checked(path: &str, format: &str, state_dir: &P
                 return Err("导出会话锁异常".to_string());
             }
         };
+        let mut file_opt = Some(file);
+        let mut lock_failed = false;
+        let mut cancelled = false;
+        let mut missing = false;
         if let Some(slot) = map.get_mut(&session_id) {
             if slot.cancelled.load(Ordering::Acquire) {
-                map.remove(&session_id);
-                drop(map);
-                drop(file);
-                let _ = std::fs::remove_file(&tmp);
-                return Err("导出会话已被取消".to_string());
+                cancelled = true;
+            } else if let Ok(mut io_guard) = slot.io.lock() {
+                *io_guard = file_opt.take();
+                slot.temp_path = tmp.clone();
+                slot.expires_at = export_stream_deadline();
+            } else {
+                lock_failed = true;
             }
-            slot.temp_path = tmp.clone();
-            slot.expires_at = export_stream_deadline();
-            Arc::clone(&slot.io)
         } else {
-            drop(map);
-            drop(file);
-            let _ = std::fs::remove_file(&tmp);
-            return Err("导出会话已被取消".to_string());
+            missing = true;
         }
-    };
-    if let Ok(mut guard) = io_arc.lock() {
-        *guard = Some(file);
-    } else {
-        abort_export_stream_checked(&session_id);
-        let _ = std::fs::remove_file(&tmp);
-        return Err("导出文件句柄锁异常".to_string());
+        if cancelled || lock_failed || missing {
+            map.remove(&session_id);
+            drop(map);
+            drop(file_opt);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(if lock_failed {
+                "导出文件句柄锁异常".to_string()
+            } else {
+                "导出会话已被取消".to_string()
+            });
+        }
     }
     Ok(session_id)
 }

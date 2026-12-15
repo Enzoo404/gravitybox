@@ -1,5 +1,4 @@
 import { UsageLogEventList } from './usage-log/UsageLogEventList';
-import { listen } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createUsageExportMask } from '../lib/csv';
 import { Copy, Download, Info, RotateCw, Search } from 'lucide-react';
@@ -21,6 +20,7 @@ import {
   abortExportStream,
   backendRequest,
   commitExportStream,
+  listenEvent,
   openExportStream,
   pickSaveCsvPath,
   pickSaveJsonPath,
@@ -140,7 +140,7 @@ export function UsageLogModal({
 
   useEffect(() => {
     let active = true;
-    const unlisten = listen('main-window-hidden', () => {
+    const unlisten = listenEvent('main-window-hidden', () => {
       if (active) exportAbortRef.current?.abort();
     }).catch(() => undefined);
     return () => {

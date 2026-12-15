@@ -4,7 +4,7 @@ use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND,
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND,
     ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND,
     ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     WAIT_TIMEOUT,
@@ -546,6 +546,9 @@ fn read_line_overlapped(
                 }
                 if wait != WAIT_OBJECT_0 {
                     cancel_and_drain_overlapped(pipe, &ov);
+                    if ov_err == ERROR_BROKEN_PIPE && !reply.is_empty() {
+                        break;
+                    }
                     return Err(PipeError {
                         message: "后台响应无效或连接已中断".to_string(),
                         retryable: false,
@@ -569,6 +572,9 @@ fn read_line_overlapped(
                             break;
                         }
                         continue;
+                    }
+                    if ov_err == ERROR_BROKEN_PIPE && !reply.is_empty() {
+                        break;
                     }
                     return Err(PipeError {
                         message: "后台响应无效或连接已中断".to_string(),

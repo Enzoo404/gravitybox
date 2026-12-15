@@ -527,20 +527,29 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         toastHideWorkItem?.cancel()
         toastView.configure(message: app.maskSensitiveText(message), isError: isError)
         toastView.isHidden = false
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.16
-            toastView.animator().alphaValue = 1
+        if Design.shouldAnimate(in: toastView) {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                toastView.animator().alphaValue = 1
+            }
+        } else {
+            toastView.alphaValue = 1
         }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.22
-                self.toastView.animator().alphaValue = 0
-            }, completionHandler: {
-                if self.toastView.alphaValue <= 0.01 {
-                    self.toastView.isHidden = true
-                }
-            })
+            if Design.shouldAnimate(in: self.toastView) {
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.22
+                    self.toastView.animator().alphaValue = 0
+                }, completionHandler: {
+                    if self.toastView.alphaValue <= 0.01 {
+                        self.toastView.isHidden = true
+                    }
+                })
+            } else {
+                self.toastView.alphaValue = 0
+                self.toastView.isHidden = true
+            }
         }
         toastHideWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)

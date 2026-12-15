@@ -506,7 +506,7 @@ export function TrayWindow() {
                     }}
                   >
                     <Languages size={13} />
-                    <span>{translationOn ? '暂停界面汉化' : '恢复界面汉化'}</span>
+                    <span>{t(translationOn ? 'menu.pause_localization' : 'menu.resume_localization')}</span>
                   </button>
                 )}
                 <button

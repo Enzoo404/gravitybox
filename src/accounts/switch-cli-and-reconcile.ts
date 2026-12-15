@@ -112,6 +112,21 @@ export function getCliCredentialPaths(
   ];
 }
 
+export function isAllowedCliCredentialPath(
+  ctx: Pick<SwitchCliReconcileContext, 'stateDir' | 'homeDir' | 'geminiDir'>,
+  filePath: string,
+): boolean {
+  if (typeof filePath !== 'string' || !filePath.trim()) return false;
+  const allowed = new Set([
+    ...getCliCredentialPaths(ctx, { targetUnified: false }),
+    ...getCliCredentialPaths(ctx, { targetUnified: true }),
+  ]);
+  for (const candidate of allowed) {
+    if (pathsEqual(filePath, candidate)) return true;
+  }
+  return false;
+}
+
 function getStaleUnifiedTokenFilePath(
   ctx: Pick<SwitchCliReconcileContext, 'stateDir' | 'homeDir' | 'geminiDir'>,
 ): string | null {
@@ -322,6 +337,12 @@ export async function restoreCliSnapshots(
   const retryableSnapshots: CliSnapshot[] = [];
   const externalConflictPaths: string[] = [];
   for (const snap of snapshots) {
+    if (!snap || typeof snap.path !== 'string' || !isAllowedCliCredentialPath(ctx, snap.path)) {
+      const badPath = typeof snap?.path === 'string' ? snap.path : '<invalid>';
+      externalConflictPaths.push(badPath);
+      warnings.push(`${badPath}: skipped restore (disallowed CLI credential path)`);
+      continue;
+    }
     if (!snap.existedBefore || snap.before === null || snap.before === '[REDACTED_CLI]') continue;
     try {
       const info = await lstat(snap.path).catch((err: NodeJS.ErrnoException) => {
@@ -414,13 +435,23 @@ export async function reconcileRollbackTransaction(
       )
     )
   );
+  const hasInvalidCliSnapshots = (list: unknown): boolean => Boolean(
+    list !== undefined && (
+      !Array.isArray(list) ||
+      list.some(snap =>
+        !snap || typeof (snap as CliSnapshot).path !== 'string' || !isAllowedCliCredentialPath(ctx, (snap as CliSnapshot).path)
+      )
+    )
+  );
   if (
     record.version !== 1 ||
     !['prepared', 'committed'].includes(record.phase) ||
     !pathsEqual(record.databasePath, dbPath) ||
     !Array.isArray(record.files) ||
     record.files.some(f => !isAllowedRollbackFile(f.path)) ||
-    hasInvalidUnifiedFlags
+    hasInvalidUnifiedFlags ||
+    hasInvalidCliSnapshots(record.cliSnapshots) ||
+    hasInvalidCliSnapshots(record.originalJournal?.cliSnapshots)
   ) {
     throw new Error(bt('switch.err.rollback_identity'));
   }

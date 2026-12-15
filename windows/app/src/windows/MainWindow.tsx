@@ -12,6 +12,7 @@ import {
   Users,
 } from 'lucide-react';
 import { BrandMark } from '../components/BrandMark';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import { Modal } from '../components/Modal';
 import { PageSkeleton } from '../components/PageSkeleton';
 import { ToastBanner } from '../components/Toast';
@@ -259,25 +260,27 @@ export function MainWindow() {
       {/* Main Scrollable Content Pane */}
       <main className="gb-main-area">
         <div ref={pageScrollRef} className="gb-page-scroll" onScroll={syncPageScrollEdge}>
-          <Suspense fallback={<PageSkeleton />}>
-            {activePage === 'overview' && <OverviewPage />}
-            {activePage === 'accounts' && <AccountsPage />}
-            {activePage === 'usage' && <UsagePage />}
-            {activePage === 'insights' && (
-              <InsightsPage
-                range={insightsFilter.range}
-                accountId={insightsFilter.accountId}
-                environmentId={insightsFilter.environmentId}
-                cachedSession={insightsSessionCache}
-                onRangeChange={(range) => setInsightsFilter((prev) => ({ ...prev, range }))}
-                onAccountChange={(accountId) => setInsightsFilter((prev) => ({ ...prev, accountId }))}
-                onEnvironmentChange={(environmentId) => setInsightsFilter((prev) => ({ ...prev, environmentId }))}
-                onCacheReport={setInsightsSessionCache}
-              />
-            )}
-            {activePage === 'settings' && <SettingsPage />}
-            {activePage === 'about' && <AboutPage />}
-          </Suspense>
+          <ErrorBoundary key={activePage}>
+            <Suspense fallback={<PageSkeleton />}>
+              {activePage === 'overview' && <OverviewPage />}
+              {activePage === 'accounts' && <AccountsPage />}
+              {activePage === 'usage' && <UsagePage />}
+              {activePage === 'insights' && (
+                <InsightsPage
+                  range={insightsFilter.range}
+                  accountId={insightsFilter.accountId}
+                  environmentId={insightsFilter.environmentId}
+                  cachedSession={insightsSessionCache}
+                  onRangeChange={(range) => setInsightsFilter((prev) => ({ ...prev, range }))}
+                  onAccountChange={(accountId) => setInsightsFilter((prev) => ({ ...prev, accountId }))}
+                  onEnvironmentChange={(environmentId) => setInsightsFilter((prev) => ({ ...prev, environmentId }))}
+                  onCacheReport={setInsightsSessionCache}
+                />
+              )}
+              {activePage === 'settings' && <SettingsPage />}
+              {activePage === 'about' && <AboutPage />}
+            </Suspense>
+          </ErrorBoundary>
         </div>
       </main>
 

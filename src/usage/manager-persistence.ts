@@ -427,8 +427,15 @@ export async function loadObservationTimeline(host: UsageManagerHost): Promise<v
 
 function saveObservationTimeline(host: UsageManagerHost): void {
   if (host.observationTimeline.length === 0) return;
-  const payload = { version: 1, entries: host.observationTimeline.slice(-500) };
-  void atomicJson(host.observationsPath, payload, undefined, { durability: 'relaxed' }).catch(() => {});
+  const payload = {
+    version: 1,
+    entries: host.observationTimeline.slice(-500).map((entry) => ({ ...entry })),
+  };
+  const targetPath = host.observationsPath;
+  host.persistSaveChain = host.persistSaveChain
+    .catch(() => {})
+    .then(() => atomicJson(targetPath, payload, undefined, { durability: 'relaxed' }))
+    .catch(() => {});
 }
 
 export function lookupObservedContext(

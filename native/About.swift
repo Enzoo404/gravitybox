@@ -21,6 +21,10 @@ final class AboutPage: NSObject {
     private let heroActions = horizontal([], spacing: 8)
     private var rateLimitRefreshTimer: Timer?
 
+    deinit {
+        rateLimitRefreshTimer?.invalidate()
+    }
+
     init(app: Assistant) {
         self.app = app
         let ver = app.updateManager.currentVersion

@@ -176,6 +176,8 @@ class PosixSqliteCliTransaction implements DatabaseTransactionBackend {
         response,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
+            this.failed = true;
+            this.pending = undefined;
             this.child.kill();
             reject(new Error(bt('switch.err.db_busy')));
           }, 6000);

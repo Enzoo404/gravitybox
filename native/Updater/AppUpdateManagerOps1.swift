@@ -324,10 +324,21 @@ extension AppUpdateManager {
         guard cleanExpected.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else {
             throw UpdatePackageIntegrity.failure(L10n.t("update.error.sha_read_failed", fallback: "更新校验摘要缺失或无效，已停止安装。"))
         }
-        let attrs = try fm.attributesOfItem(atPath: sourceDMG.path)
-        if (attrs[.type] as? FileAttributeType) == .typeSymbolicLink {
-            throw UpdatePackageIntegrity.failure(L10n.t("update.error.save_failed", fallback: "安装包路径无效（符号链接），已停止更新。"))
+        let srcFd = open(sourceDMG.path, O_RDONLY | O_NOFOLLOW)
+        guard srcFd >= 0 else {
+            let err = errno
+            if err == ELOOP {
+                throw UpdatePackageIntegrity.failure(L10n.t("update.error.save_failed", fallback: "安装包路径无效（符号链接），已停止更新。"))
+            }
+            throw UpdatePackageIntegrity.failure(L10n.t("update.error.save_failed", fallback: "无法读取待安装更新包，已停止更新。"))
         }
+        defer { close(srcFd) }
+
+        var srcStat = stat()
+        guard fstat(srcFd, &srcStat) == 0, (srcStat.st_mode & S_IFMT) == S_IFREG else {
+            throw UpdatePackageIntegrity.failure(L10n.t("update.error.save_failed", fallback: "安装包路径无效（非常规文件），已停止更新。"))
+        }
+
         try fm.createDirectory(at: workDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: workDir.path)
 
@@ -335,8 +346,47 @@ extension AppUpdateManager {
         if fm.fileExists(atPath: stagedDMG.path) {
             try fm.removeItem(at: stagedDMG)
         }
-        try fm.copyItem(at: sourceDMG, to: stagedDMG)
-        try UpdatePackageIntegrity.verify(stagedDMG, expected: cleanExpected)
+        let dstFd = open(stagedDMG.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard dstFd >= 0 else {
+            throw UpdatePackageIntegrity.failure(L10n.t("update.error.save_failed", fallback: "无法创建安装包暂存副本，已停止更新。"))
+        }
+        var copySucceeded = false
+        defer {
+            close(dstFd)
+            if !copySucceeded {
+                try? fm.removeItem(at: stagedDMG)
+            }
+        }
+
+        var hasher = SHA256()
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let bytesRead = read(srcFd, &buffer, buffer.count)
+            if bytesRead < 0 {
+                if errno == EINTR { continue }
+                throw UpdatePackageIntegrity.failure(L10n.t("update.error.save_failed", fallback: "读取待安装更新包失败，已停止更新。"))
+            }
+            if bytesRead == 0 { break }
+            hasher.update(data: buffer[..<bytesRead])
+            var written = 0
+            while written < bytesRead {
+                let n = buffer.withUnsafeBytes { rawBuf -> Int in
+                    guard let base = rawBuf.baseAddress else { return -1 }
+                    return write(dstFd, base.advanced(by: written), bytesRead - written)
+                }
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    throw UpdatePackageIntegrity.failure(L10n.t("update.error.save_failed", fallback: "写入安装包暂存副本失败，已停止更新。"))
+                }
+                written += n
+            }
+        }
+
+        let actualHash = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        guard actualHash == cleanExpected else {
+            throw UpdatePackageIntegrity.failure(L10n.t("update.error.sha_mismatch", fallback: "安装包 SHA-256 校验失败，已停止安装。"))
+        }
+        copySucceeded = true
         return stagedDMG
     }
 

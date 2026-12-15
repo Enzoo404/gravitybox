@@ -411,6 +411,7 @@ export function createEngineSettingsAndPluginHelpers({
         settingsPaneCache = null;
         settingsScope = null;
         settingsScopeScan = -1;
+        settingsHeadingsCache = null;
       }
       if (!/^\/customizations(?:\/installed)?$/.test(location.pathname)) {
         pluginCards = [];
@@ -423,6 +424,7 @@ export function createEngineSettingsAndPluginHelpers({
       settingsPaneCache = null;
       settingsScope = null;
       settingsScopeScan = -1;
+      settingsHeadingsCache = null;
     },
   };
 }

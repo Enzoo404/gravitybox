@@ -117,7 +117,12 @@ final class FloatingCircleNavButton: NSButton {
     private var hovered = false {
         didSet {
             if oldValue != hovered {
-                animator().alphaValue = hovered ? 0.98 : 0.62
+                let targetAlpha: CGFloat = hovered ? 0.98 : 0.62
+                if Design.shouldAnimate(in: self) {
+                    animator().alphaValue = targetAlpha
+                } else {
+                    alphaValue = targetAlpha
+                }
                 needsDisplay = true
             }
         }

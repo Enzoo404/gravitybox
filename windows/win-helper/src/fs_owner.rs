@@ -14,8 +14,9 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_TYPE_DISK, GetFileAttributesW, GetFileInformationByHandle, GetFileType,
+    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, GetFileAttributesW,
+    GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW, GetLongPathNameW,
     INVALID_FILE_ATTRIBUTES, OPEN_EXISTING, READ_CONTROL, ReadFile,
 };
 
@@ -109,6 +110,98 @@ fn verify_ancestors_no_reparse_point(target: &str) -> Result<(), HelperError> {
         cur = dir.parent();
     }
     Ok(())
+}
+
+fn normalize_local_win_path_for_compare(raw: &str) -> String {
+    let mut s = raw.trim().replace('/', "\\");
+    if let Some(stripped) = s.strip_prefix("\\\\?\\") {
+        s = stripped.to_string();
+    }
+    // Collapse redundant backslashes while preserving drive prefix like `C:\`
+    let mut out = String::with_capacity(s.len());
+    let mut prev_slash = false;
+    for ch in s.chars() {
+        if ch == '\\' {
+            if !prev_slash {
+                out.push('\\');
+                prev_slash = true;
+            }
+        } else {
+            out.push(ch);
+            prev_slash = false;
+        }
+    }
+    // Drop standalone `.` segments (e.g. `C:\a\.\b` -> `C:\a\b`)
+    let mut parts: Vec<&str> = Vec::new();
+    for (idx, seg) in out.split('\\').enumerate() {
+        if idx > 0 && seg == "." {
+            continue;
+        }
+        parts.push(seg);
+    }
+    let mut normalized = parts.join("\\");
+    while normalized.len() > 3 && normalized.ends_with('\\') {
+        normalized.pop();
+    }
+    if normalized.len() == 2 && normalized.as_bytes().get(1) == Some(&b':') {
+        normalized.push('\\');
+    }
+    normalized.to_lowercase()
+}
+
+fn expand_long_path_without_following_links(target: &str) -> String {
+    let target_w = to_wide_null(target);
+    let needed = unsafe { GetLongPathNameW(target_w.as_ptr(), ptr::null_mut(), 0) };
+    if needed == 0 || needed > 32_768 {
+        return target.to_string();
+    }
+    let mut buf = vec![0u16; needed as usize + 1];
+    let written = unsafe { GetLongPathNameW(target_w.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+    if written == 0 || written as usize >= buf.len() {
+        return target.to_string();
+    }
+    String::from_utf16_lossy(&buf[..written as usize])
+}
+
+/// Post-open verification: resolve the exact opened handle's normalized path via `GetFinalPathNameByHandleW`
+/// and assert it matches the requested local path (with 8.3 short-name expansion only), closing any TOCTOU
+/// window where an ancestor directory was swapped for a junction/symlink before `CreateFileW`.
+fn verify_handle_final_path_matches(handle: &OwnedHandle, expected_path: &str) -> Result<(), HelperError> {
+    let needed = unsafe {
+        GetFinalPathNameByHandleW(handle.as_raw(), ptr::null_mut(), 0, FILE_NAME_NORMALIZED)
+    };
+    if needed == 0 || needed > 32_768 {
+        let err = unsafe { GetLastError() };
+        return Err(HelperError::win32("GetFinalPathNameByHandleW", err));
+    }
+    let mut buf = vec![0u16; needed as usize + 1];
+    let written = unsafe {
+        GetFinalPathNameByHandleW(
+            handle.as_raw(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            FILE_NAME_NORMALIZED,
+        )
+    };
+    if written == 0 || written as usize >= buf.len() {
+        let err = unsafe { GetLastError() };
+        return Err(HelperError::win32("GetFinalPathNameByHandleW", err));
+    }
+    let final_raw = String::from_utf16_lossy(&buf[..written as usize]);
+    let final_norm = normalize_local_win_path_for_compare(&final_raw);
+    let expected_norm = normalize_local_win_path_for_compare(expected_path);
+    if final_norm == expected_norm {
+        return Ok(());
+    }
+    let expanded_expected = expand_long_path_without_following_links(expected_path);
+    let expanded_norm = normalize_local_win_path_for_compare(&expanded_expected);
+    if final_norm == expanded_norm {
+        return Ok(());
+    }
+    Err(HelperError::new(
+        "UNSAFE_FILE",
+        "resolved handle path diverges from target path (possible ancestor reparse point)",
+    ))
 }
 
 fn verify_handle_owned_by_current_user(handle: &OwnedHandle) -> Result<bool, HelperError> {
@@ -292,6 +385,7 @@ pub fn read_safe_file(path: &str, max_bytes: usize) -> Result<ReadSafeFileRespon
             "target is a reparse point or directory",
         ));
     }
+    verify_handle_final_path_matches(&handle, trimmed)?;
     let file_size = ((file_info.nFileSizeHigh as u64) << 32) | (file_info.nFileSizeLow as u64);
     if file_size > max_bytes as u64 {
         return Err(HelperError::new("FILE_TOO_LARGE", "file exceeds maxBytes limit"));
@@ -415,6 +509,7 @@ pub fn check_file_owner(path: &str) -> Result<CheckFileOwnerResponse, HelperErro
             reason: Some("reparse_point".to_string()),
         });
     }
+    verify_handle_final_path_matches(&handle, trimmed)?;
 
     let same_owner = verify_handle_owned_by_current_user(&handle)?;
     Ok(CheckFileOwnerResponse {

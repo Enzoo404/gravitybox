@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
-import { atomicJson, readOptionalJson } from '../files.js';
+import { atomicJson, readOptionalJson, sanitizeError } from '../files.js';
 import {
   FEED_MODEL_KEYS,
   resetAndRegisterRemoteModelMetadata,
@@ -360,8 +360,10 @@ export async function loadPricingSyncState(
     if (typeof checkData.lastCheckSuccess === 'boolean') {
       state.lastCheckSuccess = checkData.lastCheckSuccess;
     }
-    if (typeof checkData.lastSyncError === 'string' || checkData.lastSyncError === null) {
-      state.lastSyncError = checkData.lastSyncError;
+    if (typeof checkData.lastSyncError === 'string') {
+      state.lastSyncError = sanitizeError(checkData.lastSyncError);
+    } else if (checkData.lastSyncError === null) {
+      state.lastSyncError = null;
     }
     if (trustedCheckSource) {
       if (!state.lastSyncedVersion && typeof checkData.lastSyncedVersion === 'string') {

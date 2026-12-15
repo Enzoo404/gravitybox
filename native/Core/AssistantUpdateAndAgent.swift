@@ -267,10 +267,12 @@ extension Assistant {
         #else
         bridge.forceStop(timeout: 2.0) { [weak self] in
             self?.backendStopCompleted = true
-            self?.stateWatchWorkItem?.cancel()
-            self?.stateWatchWorkItem = nil
             self?.directorySource?.cancel()
             self?.directorySource = nil
+            self?.stateWatchQueue.async { [weak self] in
+                self?.stateWatchWorkItem?.cancel()
+                self?.stateWatchWorkItem = nil
+            }
             NSApp.terminate(nil)
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.35) {
                 Darwin._exit(0)
@@ -282,10 +284,12 @@ extension Assistant {
     func finishTerminate(allow: Bool) {
         if allow {
             backendStopCompleted = true
-            stateWatchWorkItem?.cancel()
-            stateWatchWorkItem = nil
             directorySource?.cancel()
             directorySource = nil
+            stateWatchQueue.async { [weak self] in
+                self?.stateWatchWorkItem?.cancel()
+                self?.stateWatchWorkItem = nil
+            }
         } else {
             backendStopCompleted = false
             quitting = false

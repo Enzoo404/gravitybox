@@ -2,6 +2,7 @@
  * 向上展开 Popover 详情卡片全向防裁切与微指示三角圆角避障几何算法
  * 遵循 GRAVITYBOX-SPEC-HUD-001 第 3.5 节
  */
+import { ANTIGRAVITY_DOM_SELECTORS } from './hud-dom-selectors.js';
 
 /**
  * 解析当前聊天分栏在视口中的无遮挡水平可见边界 [left, right]：
@@ -62,7 +63,7 @@ export function resolveVisibleHorizontalBounds(anchorEl, winOverride = null) {
     right = Math.min(right, pRight);
   };
 
-  const layoutSel = globalThis.__GRAVITYBOX_HUD_DOM_SELECTORS__?.ANTIGRAVITY_DOM_SELECTORS?.layout;
+  const layoutSel = ANTIGRAVITY_DOM_SELECTORS?.layout;
   const popoverPaneBoundary =
     layoutSel?.popoverPaneBoundary ||
     '[data-testid="conversation-view"], [data-media-drop-scope="subpane"], [data-testid="subagent-tab-conversation"], [data-testid="subagent-tab-content"], [data-testid="side-question-tab-conversation"], [data-testid="side-question-tab-content"]';

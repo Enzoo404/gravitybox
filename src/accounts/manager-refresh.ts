@@ -387,11 +387,16 @@ export async function refreshQuotaFromProviderRecord(
     try {
       const harvested = await ctx.harvestActiveSessionTokenIfMatched(account.email);
       const currentExp = Number.isFinite(account.token?.expiry_timestamp) ? account.token.expiry_timestamp : 0;
+      const harvestedUnified = harvested?.token?.unified === true;
+      const currentUnified = account.token?.unified === true;
+      const slotChanged = Boolean(harvested && harvestedUnified !== currentUnified);
       if (
         harvested
         && harvested.token.refresh_token
-        && Number.isFinite(harvested.token.expiry_timestamp)
-        && harvested.token.expiry_timestamp > currentExp + 60
+        && (
+          slotChanged
+          || (Number.isFinite(harvested.token.expiry_timestamp) && harvested.token.expiry_timestamp > currentExp + 60)
+        )
       ) {
         account.token = {
           ...account.token,
@@ -400,6 +405,7 @@ export async function refreshQuotaFromProviderRecord(
           project_id: harvested.token.project_id ?? account.token.project_id ?? null,
           oauth_client_key: harvested.token.oauth_client_key ?? account.token.oauth_client_key ?? null,
           id_token: harvested.token.id_token ?? account.token.id_token ?? null,
+          unified: harvestedUnified ? true : undefined,
         };
       }
     } catch {}

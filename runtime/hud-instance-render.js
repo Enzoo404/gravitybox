@@ -346,14 +346,18 @@ export function hudInstanceApplyMetricsToDom(inst, metrics) {
       const ts = isRemoteStale
         ? (metrics.lastSuccessAt ?? metrics.observedAt)
         : metrics.observedAt;
-      const obs = ts
-        ? new Date(ts).toLocaleTimeString(obsLocale, {
+      let obs = '';
+      if (ts !== null && ts !== undefined && ts !== '') {
+        const obsDate = new Date(ts);
+        if (Number.isFinite(obsDate.getTime())) {
+          obs = obsDate.toLocaleTimeString(obsLocale, {
             hour: '2-digit',
             minute: '2-digit',
             second: '2-digit',
             hour12: false,
-          })
-        : '';
+          });
+        }
+      }
       const baseNote = isRemoteStale
         ? inst.t('remoteStaleNote')
         : metrics.availability === 'cached'
@@ -414,11 +418,12 @@ export function hudInstanceApplyMetricsToDom(inst, metrics) {
   const cacheWriteRow = q('#row-cache-write');
   setTxt('#lbl-cache-write', inst.t('lblCacheWrite'));
   if (cacheWriteRow) {
-    if (Number(t.cacheWriteTokens) > 0) {
+    const cacheWriteNum = Number(t.cacheWriteTokens);
+    if (Number.isFinite(cacheWriteNum) && cacheWriteNum > 0) {
       cacheWriteRow.removeAttribute('hidden');
       setTxt(
         '#val-cache-write',
-        formatTokenCount(t.cacheWriteTokens, t.cacheWriteFormatted)
+        formatTokenCount(cacheWriteNum, t.cacheWriteFormatted)
       );
     } else {
       cacheWriteRow.setAttribute('hidden', '');
@@ -431,11 +436,13 @@ export function hudInstanceApplyMetricsToDom(inst, metrics) {
   const reasoningRow = q('#row-reasoning-tok');
   setTxt('#lbl-reasoning-tok', inst.t('lblReasoningTok'));
   if (reasoningRow) {
-    if (Number(t.reasoningTokens) > 0) {
+    const reasoningNum = Number(t.reasoningTokens);
+    const candidateNum = Number(t.candidateTokens);
+    if (Number.isFinite(reasoningNum) && reasoningNum > 0) {
       reasoningRow.removeAttribute('hidden');
       setTxt(
         '#val-reasoning-tok',
-        `${formatDetailCompactNumber(t.reasoningTokens)} / ${formatDetailCompactNumber(t.candidateTokens || 0)} tok`
+        `${formatDetailCompactNumber(reasoningNum)} / ${formatDetailCompactNumber(Number.isFinite(candidateNum) && candidateNum > 0 ? candidateNum : 0)} tok`
       );
     } else {
       reasoningRow.setAttribute('hidden', '');
@@ -510,8 +517,12 @@ export function hudInstanceApplyMetricsToDom(inst, metrics) {
   const segSysEl = q('#seg-sys');
   const segToolEl = q('#seg-tool');
   const segMsgEl = q('#seg-msg');
-  const wSys = hasContextUsage ? Math.max(0, Number(b.cachedContextRatio ?? b.systemRatio) || 0) : 0;
-  const wTool = hasContextUsage ? Math.max(0, Number(b.uncachedContextRatio ?? b.toolRatio) || 0) : 0;
+  const clampPct = (val) => {
+    const n = Number(val);
+    return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0;
+  };
+  const wSys = hasContextUsage ? clampPct(b.cachedContextRatio ?? b.systemRatio) : 0;
+  const wTool = hasContextUsage ? clampPct(b.uncachedContextRatio ?? b.toolRatio) : 0;
   if (segSysEl) segSysEl.style.width = `${wSys.toFixed(3)}%`;
   if (segToolEl) segToolEl.style.width = `${wTool.toFixed(3)}%`;
   if (segMsgEl) segMsgEl.style.width = '0%';
@@ -661,6 +672,11 @@ export function hudInstanceApplyMetricsToDom(inst, metrics) {
     );
   }
 
+  const finiteNonNeg = (val) => {
+    const n = Number(val);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const finiteInt = (val) => Math.floor(finiteNonNeg(val));
   const popSession = q('#hud-popover-session');
   const popTokens = q('#hud-popover-tokens');
   const popContext = q('#hud-popover-context');
@@ -668,21 +684,21 @@ export function hudInstanceApplyMetricsToDom(inst, metrics) {
     popSession.setAttribute('aria-label', inst.t('popoverSessionAria'));
     popSession.setAttribute(
       'data-exact-summary',
-      `turns=${rawTurns}; steps=${rawSteps}; modelSec=${Number(liveModelSec || 0).toFixed(2)}; toolSec=${Number(liveToolSec || 0).toFixed(2)}; ttftSec=${Number(s.averageTtftSeconds || 0).toFixed(2)}; tps=${Number(s.outputTps || 0).toFixed(2)}; compactions=${sessionCompCount}`
+      `turns=${finiteInt(rawTurns)}; steps=${finiteInt(rawSteps)}; modelSec=${finiteNonNeg(liveModelSec).toFixed(2)}; toolSec=${finiteNonNeg(liveToolSec).toFixed(2)}; ttftSec=${finiteNonNeg(s.averageTtftSeconds).toFixed(2)}; tps=${finiteNonNeg(s.outputTps).toFixed(2)}; compactions=${finiteInt(sessionCompCount)}`
     );
   }
   if (popTokens) {
     popTokens.setAttribute('aria-label', inst.t('popoverTokensAria'));
     popTokens.setAttribute(
       'data-exact-summary',
-      `total=${Math.floor(Number(t.totalTokens) || 0)}; uncachedInput=${Math.floor(Number(t.uncachedInputTokens) || 0)}; cachedRead=${Math.floor(Number(t.cachedReadTokens) || 0)}; cacheWrite=${Math.floor(Number(t.cacheWriteTokens) || 0)}; output=${Math.floor(Number(t.outputTokens) || 0)}; reasoning=${Math.floor(Number(t.reasoningTokens) || 0)}; reply=${Math.floor(Number(t.candidateTokens) || 0)}`
+      `total=${finiteInt(t.totalTokens)}; uncachedInput=${finiteInt(t.uncachedInputTokens)}; cachedRead=${finiteInt(t.cachedReadTokens)}; cacheWrite=${finiteInt(t.cacheWriteTokens)}; output=${finiteInt(t.outputTokens)}; reasoning=${finiteInt(t.reasoningTokens)}; reply=${finiteInt(t.candidateTokens)}`
     );
   }
   if (popContext) {
     popContext.setAttribute('aria-label', inst.t('popoverContextAria'));
     popContext.setAttribute(
       'data-exact-summary',
-      `used=${Math.floor(Number(c.usedTokens) || 0)}; capacity=${Math.floor(Number(c.capacityTokens) || 0)}; peak=${Math.floor(Number(c.peakContextTokens ?? c.usedTokens) || 0)}; compactions=${sessionCompCount}; modelCompactions=${effectivePeakCompCount}; model=${c.modelDisplayName || c.modelId || ''}`
+      `used=${finiteInt(c.usedTokens)}; capacity=${finiteInt(c.capacityTokens)}; peak=${finiteInt(c.peakContextTokens ?? c.usedTokens)}; compactions=${finiteInt(sessionCompCount)}; modelCompactions=${finiteInt(effectivePeakCompCount)}; model=${c.modelDisplayName || c.modelId || ''}`
     );
   }
 

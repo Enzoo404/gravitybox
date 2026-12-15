@@ -90,7 +90,11 @@ extension AnnualReportSheetController {
                                 }
                                 return
                             }
-                            if let anchor = toSystemShareAnchor, let img = NSImage(data: data) {
+                            if let anchor = toSystemShareAnchor {
+                                guard let img = NSImage(data: data) else {
+                                    self.finishExport(error: L10n.t("insights.ui.export.err_render", fallback: "海报 SVG 渲染失败"))
+                                    return
+                                }
                                 self.finishExport(message: nil)
                                 let picker = NSSharingServicePicker(items: [img])
                                 picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)

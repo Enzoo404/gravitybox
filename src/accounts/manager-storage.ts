@@ -575,6 +575,7 @@ export async function saveAccountToDisk(
         token: {
           ...diskAccount.token,
           ...account.token,
+          ...(account.token.unified === true ? { unified: true } : { unified: undefined }),
         },
         custom_label: diskAccount.custom_label,
         disabled: diskAccount.disabled,

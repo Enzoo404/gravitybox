@@ -231,7 +231,13 @@ export async function importAccountsFromJsonWithHost(
       }
       const tokenObj = asRecord(data.token);
       const email = String(data.email ?? tokenObj?.email ?? data.id_token_email ?? '').trim().toLowerCase();
-      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.endsWith('@antigravity.user')) {
+      if (
+        !email ||
+        email.length > 320 ||
+        /[\r\n\x00-\x1f\x7f]/.test(email) ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+        email.endsWith('@antigravity.user')
+      ) {
         skipped.push({ source, reason: bt('accounts.import.err.invalid_email') });
         continue;
       }
@@ -276,6 +282,8 @@ export async function importAccountsFromJsonWithHost(
         data.idToken !== undefined ? data.idToken : (data.id_token !== undefined ? data.id_token : (tokenObj?.id_token !== undefined ? tokenObj.id_token : tokenObj?.idToken)),
         16384
       );
+      const rawUnified = data.unified !== undefined ? data.unified : tokenObj?.unified;
+      const explicitUnified = typeof rawUnified === 'boolean' ? rawUnified : undefined;
       const tokenType = data.token_type ?? data.tokenType ?? tokenObj?.token_type ?? tokenObj?.tokenType;
 
       const emailKey = email.toLowerCase();
@@ -360,6 +368,9 @@ export async function importAccountsFromJsonWithHost(
             oauth_client_key: oauthClientKey !== undefined ? oauthClientKey : existing.token.oauth_client_key,
             is_gcp_tos: isGcpTos !== undefined ? Boolean(isGcpTos) : existing.token.is_gcp_tos,
             id_token: idToken !== undefined ? idToken : existing.token.id_token,
+            ...(explicitUnified !== undefined
+              ? (explicitUnified ? { unified: true } : { unified: undefined })
+              : (!refreshTokenChanged && existing.token.unified === true ? { unified: true } : { unified: undefined })),
           },
         };
         updated += 1;
@@ -387,6 +398,7 @@ export async function importAccountsFromJsonWithHost(
             oauth_client_key: oauthClientKey ?? null,
             is_gcp_tos: Boolean(isGcpTos ?? false),
             id_token: idToken ?? null,
+            ...(explicitUnified === true ? { unified: true } : {}),
           },
           device_profile: generateDeviceProfile(),
           quota: null,
@@ -608,6 +620,7 @@ export async function exportAccountsBackupWithHost(
           oauth_client_key: acc.token.oauth_client_key ?? null,
           is_gcp_tos: Boolean(acc.token.is_gcp_tos),
           id_token: acc.token.id_token ?? null,
+          ...(acc.token.unified === true ? { unified: true } : {}),
         },
       });
     }

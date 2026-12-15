@@ -253,7 +253,7 @@ jobs:
           path: |
             .cache/GravityBox-native-verified
             .cache/GravityBox-native-verified.meta.json
-          key: ${{ runner.os }}-${{ runner.arch }}-swift-verified-${{ hashFiles('native/*.swift', 'tools/native-build.mjs', 'tools/native-target.mjs') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-swift-verified-${{ hashFiles('native/**/*.swift', 'tools/native-build.mjs', 'tools/native-target.mjs') }}
 
       - name: Release-Mode Swift (-O) Build Check
         run: |

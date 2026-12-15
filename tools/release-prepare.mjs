@@ -67,14 +67,32 @@ export function verifyWindowsAssets(dir, version, opts = {}) {
   if (manifest.schema !== 1 || manifest.version !== version) {
     throw new Error(`${manifestName} schema 或 version 不匹配（期望 schema=1, version=${version}）`);
   }
+  if (manifest.arch !== 'x64') {
+    throw new Error(`${manifestName} 架构必须为 x64（收到 ${manifest.arch ?? '<empty>'}）`);
+  }
   if (opts.expectedCommit && manifest.commit !== opts.expectedCommit) {
     throw new Error(`${manifestName} 构建提交 ${manifest.commit ?? '<empty>'} 与标签提交 ${opts.expectedCommit} 不一致`);
   }
   if (!/^[0-9a-f]{40}$/i.test(String(manifest.commit ?? ''))) {
     throw new Error(`${manifestName} 缺少有效的 40 位构建 commit`);
   }
+  if (!/^[0-9a-f]{64}$/.test(String(manifest.windowsDigest ?? ''))) {
+    throw new Error(`${manifestName} 缺少有效的 windowsDigest`);
+  }
+  if (!/^[0-9a-f]{64}$/.test(String(manifest.sourceDigest ?? ''))) {
+    throw new Error(`${manifestName} 缺少有效的 sourceDigest`);
+  }
   if (manifest.smokeTest?.executed !== true || manifest.smokeTest?.installerSmokePassed !== true || manifest.smokeTest?.zipSmokePassed !== true) {
     throw new Error(`${manifestName} 未记录完整的双包冒烟通过证据（executed / zipSmokePassed / installerSmokePassed !== true）`);
+  }
+  if (manifest.smokeTest?.peArchVerified !== true) {
+    throw new Error(`${manifestName} 未记录 x64 PE 架构校验通过证据（peArchVerified !== true）`);
+  }
+  if (manifest.smokeTest?.zipSha256 !== result.zip) {
+    throw new Error(`${manifestName} 记录的 smokeTest.zipSha256 与实际 ZIP 附件不一致`);
+  }
+  if (manifest.smokeTest?.installerSha256 !== result.exe) {
+    throw new Error(`${manifestName} 记录的 smokeTest.installerSha256 与实际安装器附件不一致`);
   }
   if (manifest.assets?.zip?.name !== zipName || manifest.assets?.zip?.sha256 !== result.zip) {
     throw new Error(`${manifestName} 记录的 zip 文件名或 SHA-256 与实际附件不一致`);

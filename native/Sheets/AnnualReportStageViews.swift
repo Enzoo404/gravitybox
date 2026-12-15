@@ -155,12 +155,14 @@ final class OfflinePosterStageView: NSView, WKNavigationDelegate {
     private var renderedSlideIndex: Int = 0
     private var scrollableSlideIndex: Int? = nil
     private var deckSlideCount: Int = 0
+    private var pendingInitialSlots: [String] = []
     private var pendingHydration: (svgs: [String], scrollableIndex: Int?)? = nil
     private(set) var hasLoadedContent = false
 
     override init(frame frameRect: NSRect) {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .nonPersistent()
+        cfg.defaultWebpagePreferences.allowsContentJavaScript = false
         cfg.suppressesIncrementalRendering = true
         self.webView = WKWebView(frame: frameRect, configuration: cfg)
         super.init(frame: frameRect)
@@ -233,13 +235,54 @@ final class OfflinePosterStageView: NSView, WKNavigationDelegate {
         applyHydrationJavaScript(cleaned, scrollableIndex: scrollableIndex)
     }
 
-    private func applyHydrationJavaScript(_ svgs: [String], scrollableIndex: Int?) {
+    private func applyHydrationJavaScript(_ svgs: [String], scrollableIndex: Int?, replaceExisting: Bool = false) {
         guard let jsonData = try? JSONSerialization.data(withJSONObject: svgs),
               let jsonStr = String(data: jsonData, encoding: .utf8) else {
             return
         }
         let scrollArg = scrollableIndex.map(String.init) ?? "-1"
-        webView.evaluateJavaScript("window.__gbHydrateSlides && window.__gbHydrateSlides(\(jsonStr), \(scrollArg))", completionHandler: nil)
+        let replaceFlag = replaceExisting ? "true" : "false"
+        let script = """
+        (function(svgList, scrollIdx, curIdx, forceReplace) {
+          if (!Array.isArray(svgList)) return;
+          var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+          var parser = new DOMParser();
+          function mountSvg(container, rawSvg) {
+            var doc = parser.parseFromString(rawSvg, 'image/svg+xml');
+            if (!doc || doc.querySelector('parsererror')) return false;
+            var root = doc.documentElement;
+            if (!root || String(root.nodeName).toLowerCase() !== 'svg') return false;
+            var blocked = root.querySelectorAll('script, foreignObject, iframe, object, embed');
+            for (var b = 0; b < blocked.length; b++) { blocked[b].remove(); }
+            var allEls = [root].concat(Array.prototype.slice.call(root.querySelectorAll('*')));
+            for (var k = 0; k < allEls.length; k++) {
+              var attrs = Array.prototype.slice.call(allEls[k].attributes || []);
+              for (var a = 0; a < attrs.length; a++) {
+                var name = String(attrs[a].name || '').toLowerCase();
+                var val = String(attrs[a].value || '').trim().toLowerCase();
+                if (name.indexOf('on') === 0 || val.indexOf('javascript:') === 0) {
+                  allEls[k].removeAttribute(attrs[a].name);
+                }
+              }
+            }
+            container.replaceChildren(document.importNode(root, true));
+            return true;
+          }
+          for (var i = 0; i < slides.length && i < svgList.length; i++) {
+            var el = slides[i];
+            if (i === scrollIdx && !el.classList.contains('slide-scroll')) {
+              el.classList.add('slide-scroll');
+            }
+            if (!forceReplace && el.getAttribute('data-hydrated') === '1' && i === curIdx) continue;
+            if ((forceReplace || el.getAttribute('data-hydrated') !== '1') && typeof svgList[i] === 'string' && svgList[i]) {
+              if (mountSvg(el, svgList[i])) {
+                el.setAttribute('data-hydrated', '1');
+              }
+            }
+          }
+        })(\(jsonStr), \(scrollArg), \(currentSlideIndex), \(replaceFlag));
+        """
+        webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
     func loadSlides(_ svgs: [String], initialIndex: Int, scrollableIndex: Int? = nil) {
@@ -263,6 +306,7 @@ final class OfflinePosterStageView: NSView, WKNavigationDelegate {
         }
         lastDeckHash = h
         deckSlideCount = slots.count
+        pendingInitialSlots = slots
         pendingHydration = nil
         isDeckReady = false
         pendingSlideIndex = clamped
@@ -270,15 +314,14 @@ final class OfflinePosterStageView: NSView, WKNavigationDelegate {
         currentSlideIndex = clamped
         renderedSlideIndex = clamped
 
-        let sections = slots.enumerated().map { idx, svg in
+        let sections = slots.indices.map { idx in
             let isScroll = scrollableIndex == idx
             var cls = isScroll ? "slide slide-scroll" : "slide"
             if idx == clamped { cls += " active" }
-            let hydratedAttr = svg.isEmpty ? "0" : "1"
-            return "<section class=\"\(cls)\" data-idx=\"\(idx)\" data-hydrated=\"\(hydratedAttr)\">\(svg)</section>"
+            return "<section class=\"\(cls)\" data-idx=\"\(idx)\" data-hydrated=\"0\"></section>"
         }.joined()
         let html = """
-        <!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';"><style>
+        <!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'none';"><style>
         html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;}
         #deck{position:relative;width:100%;height:100%;overflow:hidden;}
         .slide{position:absolute;inset:0;opacity:0;transform:translate3d(0,0,0) scale(0.985);pointer-events:none;will-change:transform,opacity;display:flex;align-items:center;justify-content:center;}
@@ -318,59 +361,13 @@ final class OfflinePosterStageView: NSView, WKNavigationDelegate {
           .gb-stage-animated .slide .gb-anim-pop,
           .gb-stage-animated .slide .gb-totem-orbit{animation:none !important;opacity:1 !important;transform:none !important;stroke-dashoffset:0 !important;}
         }
-        </style></head><body><div id="deck" class="gb-stage-animated">\(sections)</div>
-        <script>
-        (function(){
-          var cur = \(clamped);
-          var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
-          function baseClass(el){ return el.classList.contains('slide-scroll') ? 'slide slide-scroll' : 'slide'; }
-          window.__gbHydrateSlides = function(svgList, scrollIdx) {
-            if (!Array.isArray(svgList)) return;
-            for (var i = 0; i < slides.length && i < svgList.length; i++) {
-              var el = slides[i];
-              if (i === scrollIdx && !el.classList.contains('slide-scroll')) {
-                el.classList.add('slide-scroll');
-              }
-              if (el.getAttribute('data-hydrated') === '1' && i === cur) continue;
-              if (el.getAttribute('data-hydrated') !== '1' && typeof svgList[i] === 'string' && svgList[i]) {
-                el.innerHTML = svgList[i];
-                el.setAttribute('data-hydrated', '1');
-              }
-            }
-          };
-          window.__gbGoToSlide = function(nextIdx, dir, reduceMotion) {
-            if (nextIdx < 0 || nextIdx >= slides.length || nextIdx === cur) return;
-            var prevEl = slides[cur];
-            var nextEl = slides[nextIdx];
-            cur = nextIdx;
-            if (nextEl.classList.contains('slide-scroll')) { nextEl.scrollTop = 0; }
-            if (reduceMotion) {
-              slides.forEach(function(el, i){
-                el.className = baseClass(el) + (i === nextIdx ? ' anim-fade active' : ' anim-fade');
-                el.style.transform = 'translate3d(0,0,0)';
-              });
-              return;
-            }
-            var enterX = dir < 0 ? '-6%' : '6%';
-            var exitX = dir < 0 ? '4%' : '-4%';
-            nextEl.className = baseClass(nextEl);
-            nextEl.style.transform = 'translate3d(' + enterX + ',0,0) scale(0.99)';
-            nextEl.style.opacity = '0';
-            void nextEl.offsetWidth;
-            prevEl.className = baseClass(prevEl) + ' anim';
-            prevEl.style.transform = 'translate3d(' + exitX + ',0,0) scale(0.985)';
-            prevEl.style.opacity = '0';
-            nextEl.className = baseClass(nextEl) + ' anim active';
-            nextEl.style.transform = 'translate3d(0,0,0) scale(1)';
-            nextEl.style.opacity = '1';
-          };
-        })();
-        </script></body></html>
+        </style></head><body><div id="deck" class="gb-stage-animated">\(sections)</div></body></html>
         """
         webView.loadHTMLString(html, baseURL: nil)
     }
 
     func showSlide(index: Int, direction: Int) {
+        let prevIdx = renderedSlideIndex
         let dir = direction != 0 ? direction : (index >= currentSlideIndex ? 1 : -1)
         currentSlideIndex = index
         pendingSlideIndex = index
@@ -378,7 +375,38 @@ final class OfflinePosterStageView: NSView, WKNavigationDelegate {
         guard isDeckReady else { return }
         renderedSlideIndex = index
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        webView.evaluateJavaScript("window.__gbGoToSlide(\(index), \(dir), \(reduceMotion ? "true" : "false"))", completionHandler: nil)
+        let script = """
+        (function(prevIdx, nextIdx, dir, reduceMotion) {
+          var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+          function baseClass(el){ return el.classList.contains('slide-scroll') ? 'slide slide-scroll' : 'slide'; }
+          if (nextIdx < 0 || nextIdx >= slides.length || nextIdx === prevIdx) return;
+          var prevEl = slides[prevIdx];
+          var nextEl = slides[nextIdx];
+          if (!nextEl) return;
+          if (nextEl.classList.contains('slide-scroll')) { nextEl.scrollTop = 0; }
+          if (reduceMotion || !prevEl) {
+            slides.forEach(function(el, i){
+              el.className = baseClass(el) + (i === nextIdx ? ' anim-fade active' : ' anim-fade');
+              el.style.transform = 'translate3d(0,0,0)';
+              el.style.opacity = '';
+            });
+            return;
+          }
+          var enterX = dir < 0 ? '-6%' : '6%';
+          var exitX = dir < 0 ? '4%' : '-4%';
+          nextEl.className = baseClass(nextEl);
+          nextEl.style.transform = 'translate3d(' + enterX + ',0,0) scale(0.99)';
+          nextEl.style.opacity = '0';
+          void nextEl.offsetWidth;
+          prevEl.className = baseClass(prevEl) + ' anim';
+          prevEl.style.transform = 'translate3d(' + exitX + ',0,0) scale(0.985)';
+          prevEl.style.opacity = '0';
+          nextEl.className = baseClass(nextEl) + ' anim active';
+          nextEl.style.transform = 'translate3d(0,0,0) scale(1)';
+          nextEl.style.opacity = '1';
+        })(\(prevIdx), \(index), \(dir), \(reduceMotion ? "true" : "false"));
+        """
+        webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
     func webView(
@@ -395,6 +423,11 @@ final class OfflinePosterStageView: NSView, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isDeckReady = true
         hasLoadedContent = lastDeckHash != 0
+        if !pendingInitialSlots.isEmpty {
+            let initial = pendingInitialSlots
+            pendingInitialSlots = []
+            applyHydrationJavaScript(initial, scrollableIndex: scrollableSlideIndex, replaceExisting: true)
+        }
         if let pending = pendingHydration {
             pendingHydration = nil
             applyHydrationJavaScript(pending.svgs, scrollableIndex: pending.scrollableIndex)
@@ -407,6 +440,7 @@ final class OfflinePosterStageView: NSView, WKNavigationDelegate {
     func clear() {
         lastDeckHash = 0
         deckSlideCount = 0
+        pendingInitialSlots = []
         pendingHydration = nil
         isDeckReady = false
         hasLoadedContent = false
@@ -416,6 +450,8 @@ final class OfflinePosterStageView: NSView, WKNavigationDelegate {
 
     func reset() {
         lastDeckHash = 0
+        pendingInitialSlots = []
+        pendingHydration = nil
         isDeckReady = false
         hasLoadedContent = false
         webView.stopLoading()

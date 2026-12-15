@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { maskDisplayName, maskEmailsInText } from '../lib/format';
 import { normalizeLanguageSetting, resolveLocale, translate, type ResolvedLocale } from '../lib/i18n';
 import {
+  backendRequest,
   broadcastPrivacyMask,
   closeAnnualReportWindow,
   listenEvent,
@@ -131,10 +132,20 @@ export function AnnualReportWindow() {
       applyUiConfig(payload);
     });
 
-    const unlistenPrivacyPromise = listenEvent<{ masked?: boolean }>('ui-privacy-mask-session', (payload) => {
-      if (!alive || !payload || typeof payload.masked !== 'boolean') return;
-      setPrivacyMasked(payload.masked);
-    });
+    const unlistenPrivacyPromise = listenEvent<{ privacyMaskAccounts?: boolean; masked?: boolean }>(
+      'ui-privacy-mask-session',
+      (payload) => {
+        if (!alive || !payload) return;
+        const nextMasked =
+          typeof payload.privacyMaskAccounts === 'boolean'
+            ? payload.privacyMaskAccounts
+            : typeof payload.masked === 'boolean'
+              ? payload.masked
+              : null;
+        if (nextMasked === null) return;
+        setPrivacyMasked(nextMasked);
+      },
+    );
 
     return () => {
       alive = false;
@@ -158,12 +169,32 @@ export function AnnualReportWindow() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTextInput = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable),
+      );
+      if (isTextInput) return;
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'm') {
         e.preventDefault();
         const nextMasked = !privacyMasked;
-        setPrivacyMasked(nextMasked);
-        void broadcastPrivacyMask(nextMasked);
-        void saveUiConfig({ privacyMaskAccounts: nextMasked }).catch(() => {});
+        if (!nextMasked) {
+          void saveUiConfig({ privacyMaskAccounts: false })
+            .then(() => {
+              setPrivacyMasked(false);
+              void broadcastPrivacyMask(false);
+              void backendRequest({ command: 'privacy_mask_set', enabled: false }).catch(() => {});
+            })
+            .catch(() => {});
+        } else {
+          setPrivacyMasked(true);
+          void broadcastPrivacyMask(true);
+          void backendRequest({ command: 'privacy_mask_set', enabled: true }).catch(() => {});
+          void saveUiConfig({ privacyMaskAccounts: true }).catch(() => {});
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);

@@ -258,6 +258,12 @@ pub fn verify_cached_installer_with_expected(
         return Err("目标版本不高于当前版本，已停止更新。".to_string());
     }
 
+    let cache_meta = fs::symlink_metadata(cache_dir)
+        .map_err(|_| "更新缓存目录不可访问，请重新下载更新。".to_string())?;
+    if !cache_meta.file_type().is_dir() || is_reparse_point(cache_dir) {
+        return Err("更新缓存目录无效（重解析点或非目录），已停止安装。".to_string());
+    }
+
     let exe_name = installer_file_name(&clean_ver);
     let sha_name = format!("{}.sha256", exe_name);
     let exe_path = cache_dir.join(&exe_name);
@@ -299,11 +305,18 @@ pub fn verify_cached_installer_with_expected(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tx_dir = cache_dir
-        .join("transactions")
-        .join(format!("install-{}-{}", std::process::id(), stamp));
+    let tx_root = cache_dir.join("transactions");
+    let tx_dir = tx_root.join(format!("install-{}-{}", std::process::id(), stamp));
     fs::create_dir_all(&tx_dir)
         .map_err(|e| format!("无法创建安装事务暂存目录：{}", e))?;
+    if is_reparse_point(&tx_root) || is_reparse_point(&tx_dir) {
+        let _ = fs::remove_dir_all(&tx_dir);
+        return Err("安装事务暂存目录无效（重解析点），已停止安装。".to_string());
+    }
+    if is_reparse_point(&exe_path) {
+        let _ = fs::remove_dir_all(&tx_dir);
+        return Err("缓存安装包文件无效（重解析点），已停止安装。".to_string());
+    }
     let staged_exe = tx_dir.join(&exe_name);
     if let Err(e) = fs::copy(&exe_path, &staged_exe) {
         let _ = fs::remove_dir_all(&tx_dir);
@@ -636,9 +649,22 @@ pub fn mark_post_update_backend_failed(state_dir: &Path, current_version: &str) 
         return;
     }
     if let Some(ref p) = pending {
-        let backup = Path::new(p.install_dir.trim()).join(".gb-upgrade-backup");
+        let install_dir = Path::new(p.install_dir.trim());
+        if !install_dir.is_dir() || is_reparse_point(install_dir) {
+            return;
+        }
+        let backup = install_dir.join(".gb-upgrade-backup");
         if backup.is_dir() && !is_reparse_point(&backup) {
             let marker = backup.join("recovery-required.txt");
+            match fs::symlink_metadata(&marker) {
+                Ok(meta) => {
+                    if !meta.file_type().is_file() || is_reparse_point(&marker) {
+                        return;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return,
+            }
             let msg = format!(
                 "GravityBox {} backend startup check failed during post-update handshake.\r\n\
                  Previous installation files remain preserved in .gb-upgrade-backup.\r\n",

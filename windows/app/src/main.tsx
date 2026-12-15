@@ -2,6 +2,7 @@ import { StrictMode, Suspense, lazy } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles/tokens.css';
 import './styles/global.css';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppProvider } from './context/AppContext';
 
 const MainWindow = lazy(() => import('./windows/MainWindow').then((m) => ({ default: m.MainWindow })));
@@ -36,16 +37,18 @@ const role = resolveWindowRole();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {role === 'annual' ? (
-      <Suspense fallback={<div style={{ width: '100%', height: '100%', background: 'var(--bg)' }} />}>
-        <AnnualReportWindow />
-      </Suspense>
-    ) : (
-      <AppProvider windowRole={role}>
+    <ErrorBoundary>
+      {role === 'annual' ? (
         <Suspense fallback={<div style={{ width: '100%', height: '100%', background: 'var(--bg)' }} />}>
-          {role === 'tray' ? <TrayWindow /> : <MainWindow />}
+          <AnnualReportWindow />
         </Suspense>
-      </AppProvider>
-    )}
+      ) : (
+        <AppProvider windowRole={role}>
+          <Suspense fallback={<div style={{ width: '100%', height: '100%', background: 'var(--bg)' }} />}>
+            {role === 'tray' ? <TrayWindow /> : <MainWindow />}
+          </Suspense>
+        </AppProvider>
+      )}
+    </ErrorBoundary>
   </StrictMode>,
 );

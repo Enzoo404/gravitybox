@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { isOwnedByCurrentUser } from './platform/index.js';
 
 export interface IdempotencyStoreOptions {
   resultTtlMs?: number;
@@ -61,8 +62,22 @@ export class IdempotencyStore {
     }
   }
 
+  private isSafePersistFile(filePath: string): boolean {
+    try {
+      const parentStat = lstatSync(dirname(filePath));
+      if (parentStat.isSymbolicLink() || !parentStat.isDirectory() || !isOwnedByCurrentUser(parentStat)) {
+        return false;
+      }
+      const stat = lstatSync(filePath);
+      return stat.isFile() && !stat.isSymbolicLink() && isOwnedByCurrentUser(stat);
+    } catch {
+      return false;
+    }
+  }
+
   private hydrateFromDisk(): void {
     if (!this.persistPath || !existsSync(this.persistPath)) return;
+    if (!this.isSafePersistFile(this.persistPath)) return;
     let shouldRewrite = false;
     try {
       const parsed = JSON.parse(readFileSync(this.persistPath, 'utf8')) as {
@@ -70,7 +85,9 @@ export class IdempotencyStore {
         entries?: Array<{ key?: unknown; at?: unknown; fingerprint?: unknown; result?: unknown }>;
       };
       if (parsed?.version !== 1 || !Array.isArray(parsed.entries)) {
-        try { unlinkSync(this.persistPath); } catch {}
+        if (this.isSafePersistFile(this.persistPath)) {
+          try { unlinkSync(this.persistPath); } catch {}
+        }
         return;
       }
       const now = Date.now();
@@ -106,7 +123,9 @@ export class IdempotencyStore {
       }
     } catch {
       // Corrupt or unreadable cache never blocks startup; remove stale unreadable bytes best-effort.
-      try { unlinkSync(this.persistPath); } catch {}
+      if (this.isSafePersistFile(this.persistPath)) {
+        try { unlinkSync(this.persistPath); } catch {}
+      }
     }
   }
 
@@ -125,9 +144,9 @@ export class IdempotencyStore {
       }
     }
     if (candidates.length === 0) {
-      try {
-        if (existsSync(this.persistPath)) unlinkSync(this.persistPath);
-      } catch {}
+      if (this.isSafePersistFile(this.persistPath)) {
+        try { unlinkSync(this.persistPath); } catch {}
+      }
       return;
     }
     candidates.sort((a, b) => b.at - a.at);
@@ -139,9 +158,9 @@ export class IdempotencyStore {
       entries.push({ key: item.key, at: item.at, fingerprint: item.fingerprint, result: item.result });
     }
     if (entries.length === 0) {
-      try {
-        if (existsSync(this.persistPath)) unlinkSync(this.persistPath);
-      } catch {}
+      if (this.isSafePersistFile(this.persistPath)) {
+        try { unlinkSync(this.persistPath); } catch {}
+      }
       return;
     }
     const persistPath = this.persistPath;

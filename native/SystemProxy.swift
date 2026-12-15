@@ -55,9 +55,17 @@ final class KeychainProxyCredentialStore: ProxyCredentialStoring {
             if addStatus == errSecSuccess {
                 return
             }
-            throw BackendFailure(message: "Unable to save proxy credentials to Keychain (OSStatus \(addStatus))")
+            throw BackendFailure(message: L10n.t(
+                "settings.proxy.keychain_save_failed",
+                ["status": "\(addStatus)"],
+                fallback: "无法将代理凭据保存至钥匙串（OSStatus \(addStatus)）"
+            ))
         }
-        throw BackendFailure(message: "Unable to update proxy credentials in Keychain (OSStatus \(updateStatus))")
+        throw BackendFailure(message: L10n.t(
+            "settings.proxy.keychain_update_failed",
+            ["status": "\(updateStatus)"],
+            fallback: "无法更新钥匙串中的代理凭据（OSStatus \(updateStatus)）"
+        ))
     }
 
     func delete(account: String) {

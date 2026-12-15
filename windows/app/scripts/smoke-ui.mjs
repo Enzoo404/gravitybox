@@ -2597,7 +2597,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
         return true;
       })()`);
       assert.equal(openedAnnual, true, '洞察页未找到年度回顾入口按钮');
-      await waitUntil(async () => main.evaluate(`Boolean(document.getElementById('gb-annual-report-title')) && document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-slide-index') === '0'`), 5000, 'annual report modal opened slide 0');
+      await waitUntil(async () => main.evaluate(`Boolean(document.getElementById('gb-annual-report-title')) && document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-slide-index') === '0' && Boolean(document.querySelector('[data-testid="annual-next-btn"]')) && Boolean(document.querySelector('[data-testid="annual-poster-stage"] svg'))`), 5000, 'annual report modal opened slide 0');
       const noRedundantChrome = await main.evaluate(`!document.body.innerText.includes('← 上一页') && !document.body.innerText.includes('下一页 →') && !document.querySelector('[data-testid="annual-slide-counter"]') && !document.querySelector('[data-testid="annual-finale-bar"]')`);
       assert.equal(noRedundantChrome, true, '年度回顾精简顶栏不应包含文字箭头、页码计数器或遮挡底栏的末页悬浮条');
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
@@ -3024,13 +3024,13 @@ async function runSmoke({ screenshotDir = null } = {}) {
       const stillHasSvgAfterSameYear = await annualStandalone.evaluate(`Boolean(document.querySelector('[data-testid="annual-poster-stage"] svg'))`);
       assert.equal(stillHasSvgAfterSameYear, true, 'T3-03: 独立 #annual 窗口切至 2025 后收到同年份聚焦事件不得白屏');
       // 4) T3-04: Privacy mask toggle masks AND cleanly unmasks SSH host & nickname segments in standalone scopeLabel
-      await annualStandalone.evaluate(`window.__GB_SMOKE_EMIT__('ui-privacy-mask-session', { masked: true })`);
+      await annualStandalone.evaluate(`window.__GB_SMOKE_EMIT__('ui-privacy-mask-session', { privacyMaskAccounts: true })`);
       await waitUntil(
         async () => annualStandalone.evaluate(`!document.body.innerText.includes('dev-box.example.test') && !document.body.innerText.includes('Alice Demo')`),
         4000,
         'standalone #annual privacy masks host and nickname'
       );
-      await annualStandalone.evaluate(`window.__GB_SMOKE_EMIT__('ui-privacy-mask-session', { masked: false })`);
+      await annualStandalone.evaluate(`window.__GB_SMOKE_EMIT__('ui-privacy-mask-session', { privacyMaskAccounts: false })`);
       await waitUntil(
         async () => annualStandalone.evaluate(`document.body.innerText.includes('dev-box.example.test') && document.body.innerText.includes('Alice Demo')`),
         4000,

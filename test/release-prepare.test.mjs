@@ -50,12 +50,22 @@ test('verifyWindowsAssets 检出缺失、哈希不一致与 release-manifest-win
     const validManifest = {
       schema: 1,
       version: v,
+      arch: 'x64',
       commit: COMMIT,
+      sourceDigest: A,
+      windowsDigest: B,
       assets: {
         zip: { name: zip, sha256: zipSha },
         installer: { name: exe, sha256: exeSha },
       },
-      smokeTest: { executed: true, zipSmokePassed: true, installerSmokePassed: true },
+      smokeTest: {
+        executed: true,
+        zipSmokePassed: true,
+        installerSmokePassed: true,
+        peArchVerified: true,
+        zipSha256: zipSha,
+        installerSha256: exeSha,
+      },
     };
     assert.throws(() => verifyWindowsAssets(dir, v), /缺少产物/);
     writeFileSync(join(dir, zip), 'zip-bytes');
@@ -65,7 +75,19 @@ test('verifyWindowsAssets 检出缺失、哈希不一致与 release-manifest-win
     writeFileSync(join(dir, exeSum), `${exeSha}  ${exe}\n`);
     assert.deepEqual(verifyWindowsAssets(dir, v, { expectedCommit: COMMIT }), { zip: zipSha, exe: exeSha });
     assert.throws(() => verifyWindowsAssets(dir, v, { expectedCommit: '2'.repeat(40) }), /构建提交/);
-    writeFileSync(join(dir, manifest), JSON.stringify({ ...validManifest, smokeTest: { executed: true, zipSmokePassed: true, installerSmokePassed: false } }));
+    writeFileSync(join(dir, manifest), JSON.stringify({ ...validManifest, arch: 'arm64' }));
+    assert.throws(() => verifyWindowsAssets(dir, v), /架构必须为 x64/);
+    writeFileSync(join(dir, manifest), JSON.stringify({ ...validManifest, sourceDigest: 'bad' }));
+    assert.throws(() => verifyWindowsAssets(dir, v), /sourceDigest/);
+    writeFileSync(join(dir, manifest), JSON.stringify({ ...validManifest, windowsDigest: 'bad' }));
+    assert.throws(() => verifyWindowsAssets(dir, v), /windowsDigest/);
+    writeFileSync(join(dir, manifest), JSON.stringify({ ...validManifest, smokeTest: { ...validManifest.smokeTest, peArchVerified: false } }));
+    assert.throws(() => verifyWindowsAssets(dir, v), /PE 架构校验/);
+    writeFileSync(join(dir, manifest), JSON.stringify({ ...validManifest, smokeTest: { ...validManifest.smokeTest, zipSha256: C } }));
+    assert.throws(() => verifyWindowsAssets(dir, v), /smokeTest\.zipSha256/);
+    writeFileSync(join(dir, manifest), JSON.stringify({ ...validManifest, smokeTest: { ...validManifest.smokeTest, installerSha256: C } }));
+    assert.throws(() => verifyWindowsAssets(dir, v), /smokeTest\.installerSha256/);
+    writeFileSync(join(dir, manifest), JSON.stringify({ ...validManifest, smokeTest: { ...validManifest.smokeTest, installerSmokePassed: false } }));
     assert.throws(() => verifyWindowsAssets(dir, v), /冒烟通过证据/);
     writeFileSync(join(dir, manifest), JSON.stringify(validManifest));
     writeFileSync(join(dir, exeSum), `${A}  ${exe}\n`);

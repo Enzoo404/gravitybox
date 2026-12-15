@@ -2271,7 +2271,7 @@ test('Windows aborts a pending commit and rejects missing first/subsequent snaps
     assert.equal(row.total_tokens, 1);
   }
   assert.match(await readFile(new URL('../windows/app/src/sheets/UsageLogModal.tsx', import.meta.url), 'utf8'),
-    /listen\('main-window-hidden',[\s\S]{0,140}exportAbortRef\.current\?\.abort/);
+    /listenEvent\('main-window-hidden',[\s\S]{0,140}exportAbortRef\.current\?\.abort/);
 });
 
 test('Windows rejects stale force and Dashboard period replies, including after fixed-period eviction', async () => {

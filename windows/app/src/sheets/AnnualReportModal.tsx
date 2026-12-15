@@ -200,6 +200,7 @@ export function AnnualReportGallery({
       const targetYear = String(initialYear ?? availableYears[0] ?? new Date().getFullYear());
       const targetScopeBase = `${targetYear}|${accountId}|${environmentId}`;
       if (openingFromInactive || (standaloneScopeChanged && targetScopeBase !== scopeBaseSignature)) {
+        const hadPriorOpen = prevScopeBaseRef.current !== '';
         setSelectedYear(targetYear);
         setPosterTheme('dark');
         setPosterLocale(locale);
@@ -211,7 +212,7 @@ export function AnnualReportGallery({
         setExportMenuOpen(false);
         setExportProgress('');
         setSlideDir(0);
-        if (targetScopeBase === scopeBaseSignature) {
+        if (hadPriorOpen && targetScopeBase === scopeBaseSignature) {
           setReloadNonce((n) => n + 1);
         }
       } else if (standaloneScopeChanged) {
