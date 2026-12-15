@@ -260,7 +260,7 @@ export function MainWindow() {
       {/* Main Scrollable Content Pane */}
       <main className="gb-main-area">
         <div ref={pageScrollRef} className="gb-page-scroll" onScroll={syncPageScrollEdge}>
-          <ErrorBoundary key={activePage}>
+          <ErrorBoundary key={activePage} locale={locale}>
             <Suspense fallback={<PageSkeleton />}>
               {activePage === 'overview' && <OverviewPage />}
               {activePage === 'accounts' && <AccountsPage />}

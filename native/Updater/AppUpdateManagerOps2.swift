@@ -79,6 +79,10 @@ extension AppUpdateManager {
                             throw URLError(.badServerResponse)
                         }
                         shaText = decoded
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch let urlErr as URLError where urlErr.code == .cancelled {
+                        throw urlErr
                     } catch {
                         throw UpdatePackageIntegrity.failure(L10n.t("update.error.sha_read_failed", fallback: "无法读取 SHA-256 校验文件，已停止更新，请稍后重试。"))
                     }

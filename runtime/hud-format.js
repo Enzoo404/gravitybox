@@ -8,6 +8,15 @@ export function isRawNumber(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
+export function finiteNonNeg(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+export function finiteInt(value) {
+  return Math.floor(finiteNonNeg(value));
+}
+
 /**
  * HR-11: 单调时钟毫秒值，隔离系统墙钟 NTP 校时或手动回拨/前跳对前端走表增量的干扰。
  */

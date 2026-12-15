@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AccountsManager } from '../dist/accounts.js';
@@ -10,6 +10,7 @@ import { executeRemotePricingSync } from '../dist/usage/pricing-remote-sync.js';
 import { loadPricingSyncState } from '../dist/usage/pricing-local.js';
 import { MockKeychainAdapter } from '../dist/accounts.js';
 import { hudInstanceApplyMetricsToDom } from '../runtime/hud-instance-render.js';
+import { tickTurnClockStep } from '../runtime/hud-clock.js';
 import { resolveActivityPhaseFromDom } from '../runtime/hud-dom-activity-probe.js';
 
 const RM_OPTS = { recursive: true, force: true, maxRetries: 5, retryDelay: 50 };
@@ -155,21 +156,31 @@ test('M1: 远程定价同步失败错误脱敏落盘与水合，不泄露带账�
     lastSyncedVersion: '',
   };
   const leakedSecret = 'super-secret-proxy-pass';
+  const originalFetch = globalThis.fetch;
+  let fetchCalled = 0;
+  globalThis.fetch = async () => {
+    fetchCalled += 1;
+    throw new Error(`connect failed via http://alice:${leakedSecret}@127.0.0.1:7890/proxy`);
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const now = Date.now();
   const result = await executeRemotePricingSync({
     candidateUrls: ['https://raw.githubusercontent.com/Enzoo404/gravitybox/main/pricing.json'],
-    remotePricingUrl: 'https://raw.githubusercontent.com/Enzoo404/gravitybox/main/pricing.json',
     state,
     remotePricingCachePath: cachePath,
     pricingSyncStatePath: statePath,
-    applyRemotePricing: () => {},
-    fetchFn: async () => {
-      throw new Error(`connect failed via http://alice:${leakedSecret}@127.0.0.1:7890/proxy`);
-    },
+    now,
   });
+  assert.equal(fetchCalled, 1, '应通过本地 stub fetch 执行而不发真实外网请求');
   assert.equal(result.synced, false);
   assert.ok(result.error && !result.error.includes(leakedSecret), 'IPC 返回错误不得包含代理密码');
+  assert.ok(result.error.includes('REDACTED') || result.error.includes('***'), `应命中脱敏逻辑: ${result.error}`);
   const persisted = await readFile(statePath, 'utf8');
   assert.ok(!persisted.includes(leakedSecret), '落盘 pricing-sync-state.json 不得包含代理密码');
+  assert.ok(persisted.includes('REDACTED') || persisted.includes('***'), `落盘错误应为脱敏文本: ${persisted}`);
 
   // 水合历史残留未脱敏错误时同样脱敏
   await writeFile(statePath, JSON.stringify({
@@ -208,6 +219,7 @@ test('M2: 切号回滚与 restoreCliSnapshots 强制校验 cliSnapshots[].path �
   };
 
   assert.equal(isAllowedCliCredentialPath(ctx, evilTarget), false);
+  assert.equal(isAllowedCliCredentialPath(ctx, `${geminiDir}/evil-symlink/../antigravity-cli/antigravity-oauth-token`), false);
   assert.equal(isAllowedCliCredentialPath(ctx, join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token')), true);
 
   // 1) restoreCliSnapshots 跳过非法路径，绝不创建外部文件
@@ -236,19 +248,32 @@ test('M2: 切号回滚与 restoreCliSnapshots 强制校验 cliSnapshots[].path �
   await assert.rejects(() => reconcileRollbackTransaction(ctx));
 });
 
-test('L5: IdempotencyStore 拒绝从符号链接 hydrate 或删除目标文件', async (t) => {
+test('L5: IdempotencyStore 拒绝从符号链接 hydrate 或删除符号链接', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'gb-audit-l5-'));
   t.after(() => rm(root, RM_OPTS));
 
   const realTarget = join(root, 'victim.json');
   const linkPath = join(root, 'idempotency-link.json');
-  await writeFile(realTarget, 'not-valid-json-for-idempotency');
+  await writeFile(realTarget, JSON.stringify({
+    version: 1,
+    entries: [{
+      key: 'injected-key',
+      at: Date.now(),
+      fingerprint: 'fp-1',
+      result: { ok: true, injected: true },
+    }],
+  }));
   await symlink(realTarget, linkPath);
 
   const store = new IdempotencyStore({ persistPath: linkPath });
-  assert.ok(store);
-  // 符号链接指向的真实文件必须安然无恙（未被 unlink）
-  assert.equal(await readFile(realTarget, 'utf8'), 'not-valid-json-for-idempotency');
+  // 1) 符号链接本身不得被 unlink，且真实文件完好
+  const linkStat = await lstat(linkPath);
+  assert.equal(linkStat.isSymbolicLink(), true, '符号链接不应被静默删除');
+  // 2) 不得从符号链接水合任何条目（必须作为新 owner 而非 replay）
+  let replayed = false;
+  const reservedState = store.reserve('injected-key', 'fp-1', () => { replayed = true; });
+  assert.equal(reservedState, 'owner', '不得通过符号链接水合幂等缓存');
+  assert.equal(replayed, false);
 });
 
 test('L12: HUD 渲染边界（Infinity/负值/非法时间戳）与浮动输入框按钮隔离', () => {
@@ -315,8 +340,9 @@ test('L12: HUD 渲染边界（Infinity/负值/非法时间戳）与浮动输入�
     session: {
       turns: -3,
       steps: Infinity,
-      modelSeconds: Infinity,
-      toolSeconds: -5,
+      compactionCount: Infinity,
+      modelDurationSeconds: Infinity,
+      toolDurationSeconds: -5,
       averageTtftSeconds: Infinity,
       outputTps: -99,
     },
@@ -345,6 +371,48 @@ test('L12: HUD 渲染边界（Infinity/负值/非法时间戳）与浮动输入�
   const exactTokens = attrs.get('#hud-popover-tokens@data-exact-summary') || '';
   assert.ok(!/Infinity|NaN|-\d/.test(exactSession), `session exact summary 不得含异常数: ${exactSession}`);
   assert.ok(!/Infinity|NaN|-\d/.test(exactTokens), `tokens exact summary 不得含异常数: ${exactTokens}`);
+
+  // observedAt: 0 哨兵值不得渲染 1970-01-01 Epoch 时间
+  hudInstanceApplyMetricsToDom(inst, {
+    availability: 'cached',
+    observedAt: 0,
+    session: { turns: 1, steps: 1 },
+    tokens: { totalTokens: 10 },
+    context: { usedTokens: 10, capacityTokens: 100, usedRatio: 0.1 },
+  });
+  const zeroTsNote = els.get('#hud-session-status-note')?.textContent || '';
+  assert.ok(!zeroTsNote.includes('noteTimeParen'), `observedAt: 0 不得渲染时间戳: ${zeroTsNote}`);
+
+  // hud-clock.js tickTurnClockStep 同样防护 Infinity 与负值
+  const clockInst = {
+    ...inst,
+    isStreaming: true,
+    hasActiveWork: true,
+    host: { hasAttribute: () => false },
+    hostMountedInDom: false,
+    turnClockAnchor: { baseSeconds: 1, anchorMs: 0, turns: 1 },
+    modelClockAnchor: { baseSeconds: 2.5, anchorMs: 0 },
+    toolClockAnchor: null,
+    lastMetrics: {
+      session: {
+        turns: -2,
+        steps: Infinity,
+        compactionCount: Infinity,
+        modelDurationSeconds: 2.5,
+        toolDurationSeconds: -5,
+        averageTtftSeconds: Infinity,
+        outputTps: -99,
+      },
+    },
+    stopTurnClock: () => {},
+    updateSubClockDom: () => true,
+    getLiveClockSeconds: () => 2.5,
+    turnHighWaterMark: null,
+  };
+  tickTurnClockStep(clockInst);
+  const clockExactSession = attrs.get('#hud-popover-session@data-exact-summary') || '';
+  assert.ok(clockExactSession.includes('modelSec=2.50'), `hud-clock 应写入精确摘要: ${clockExactSession}`);
+  assert.ok(!/Infinity|NaN|-\d/.test(clockExactSession), `hud-clock exact summary 不得含异常数: ${clockExactSession}`);
 
   // 浮动输入框里的 Stop 按钮不得触发前台生成态
   const floatingStopBtn = {

@@ -306,6 +306,17 @@ pub fn verify_cached_installer_with_expected(
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let tx_root = cache_dir.join("transactions");
+    match fs::symlink_metadata(&tx_root) {
+        Ok(meta) => {
+            if !meta.file_type().is_dir() || is_reparse_point(&tx_root) {
+                return Err("安装事务暂存目录无效（重解析点），已停止安装。".to_string());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!("无法检查安装事务暂存目录：{}", e));
+        }
+    }
     let tx_dir = tx_root.join(format!("install-{}-{}", std::process::id(), stamp));
     fs::create_dir_all(&tx_dir)
         .map_err(|e| format!("无法创建安装事务暂存目录：{}", e))?;

@@ -577,10 +577,12 @@ extension AnnualReportSheetController {
                                     DispatchQueue.global(qos: .userInitiated).async {
                                         var writeError: Error?
                                         do {
-                                            for (fileUrl, pngData) in writePlan {
+                                            for (fileUrl, _) in writePlan {
                                                 if PosterExportRenderer.isForbiddenDestination(fileUrl, stateDir: stateDir) {
                                                     throw PosterExportRenderer.ExportError.blockedDestination
                                                 }
+                                            }
+                                            for (fileUrl, pngData) in writePlan {
                                                 try pngData.write(to: fileUrl, options: .atomic)
                                             }
                                         } catch {

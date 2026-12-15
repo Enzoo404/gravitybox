@@ -8,7 +8,7 @@ import {
   setRemoteBundleFingerprints,
 } from './bundle.js';
 import { validateEntries } from './dictionary.js';
-import { atomicJson } from './files.js';
+import { atomicJson, sanitizeError } from './files.js';
 import { isOwnedByCurrentUser } from './platform/index.js';
 import {
   DEFAULT_DICTIONARY_BASE_URLS,
@@ -315,8 +315,10 @@ export class DictionaryFeedManager {
       }
       if (typeof savedState.lastSyncSuccess === 'boolean') s.lastSyncSuccess = savedState.lastSyncSuccess;
       if (typeof savedState.lastCheckSuccess === 'boolean') s.lastCheckSuccess = savedState.lastCheckSuccess;
-      if (typeof savedState.lastSyncError === 'string' || savedState.lastSyncError === null) {
-        s.lastSyncError = savedState.lastSyncError;
+      if (typeof savedState.lastSyncError === 'string') {
+        s.lastSyncError = sanitizeError(savedState.lastSyncError);
+      } else if (savedState.lastSyncError === null) {
+        s.lastSyncError = null;
       }
       if (typeof savedState.lastSyncedSourceUrl === 'string' && savedState.lastSyncedSourceUrl) {
         s.lastSyncedSourceUrl = savedState.lastSyncedSourceUrl;

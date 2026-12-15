@@ -378,6 +378,9 @@ extension AppUpdateManager {
                     if errno == EINTR { continue }
                     throw UpdatePackageIntegrity.failure(L10n.t("update.error.save_failed", fallback: "写入安装包暂存副本失败，已停止更新。"))
                 }
+                guard n > 0 else {
+                    throw UpdatePackageIntegrity.failure(L10n.t("update.error.save_failed", fallback: "写入安装包暂存副本失败，已停止更新。"))
+                }
                 written += n
             }
         }

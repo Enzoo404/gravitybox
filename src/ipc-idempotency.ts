@@ -170,10 +170,10 @@ export class IdempotencyStore {
       const parentDir = dirname(persistPath);
       mkdirSync(parentDir, { recursive: true, mode: 0o700 });
       const parentStat = lstatSync(parentDir);
-      if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return;
+      if (parentStat.isSymbolicLink() || !parentStat.isDirectory() || !isOwnedByCurrentUser(parentStat)) return;
       try {
         const destStat = lstatSync(persistPath);
-        if (destStat.isSymbolicLink()) return;
+        if (destStat.isSymbolicLink() || !destStat.isFile() || !isOwnedByCurrentUser(destStat)) return;
       } catch (err) {
         if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') return;
       }

@@ -1,5 +1,5 @@
 import { durationText } from './hud-metric-format.js';
-import { isRawNumber, monotonicNowMs } from './hud-format.js';
+import { isRawNumber, finiteNonNeg, finiteInt, monotonicNowMs } from './hud-format.js';
 
 /**
  * HUD 单调时钟与流式/Post-Idle 防倒退状态机。
@@ -509,22 +509,26 @@ export function tickTurnClockStep(inst) {
   const toolAdvanced = inst.updateSubClockDom(inst.toolClockAnchor, '#val-tool-dur', inst.locale, nowMs);
   if (modelAdvanced || toolAdvanced) {
     const s = inst.lastMetrics?.session || {};
-    const rawTurns = isRawNumber(s.turns) ? s.turns : 0;
-    const rawSteps = isRawNumber(s.steps) ? s.steps : 0;
-    const sessionCompCount = Math.max(0, Math.floor(Number(s.compactionCount) || 0));
-    const liveModel = inst.modelClockAnchor ? inst.getLiveClockSeconds(inst.modelClockAnchor, nowMs) : Number(s.modelDurationSeconds || 0);
-    const liveTool = inst.toolClockAnchor ? inst.getLiveClockSeconds(inst.toolClockAnchor, nowMs) : Number(s.toolDurationSeconds || 0);
+    const rawTurns = finiteInt(s.turns);
+    const rawSteps = finiteInt(s.steps);
+    const sessionCompCount = finiteInt(s.compactionCount);
+    const liveModel = finiteNonNeg(
+      inst.modelClockAnchor ? inst.getLiveClockSeconds(inst.modelClockAnchor, nowMs) : s.modelDurationSeconds
+    );
+    const liveTool = finiteNonNeg(
+      inst.toolClockAnchor ? inst.getLiveClockSeconds(inst.toolClockAnchor, nowMs) : s.toolDurationSeconds
+    );
     const popSession = inst.getShadowEl('#hud-popover-session');
     if (popSession) {
       popSession.setAttribute(
         'data-exact-summary',
-        `turns=${rawTurns}; steps=${rawSteps}; modelSec=${liveModel.toFixed(2)}; toolSec=${liveTool.toFixed(2)}; ttftSec=${Number(s.averageTtftSeconds || 0).toFixed(2)}; tps=${Number(s.outputTps || 0).toFixed(2)}; compactions=${sessionCompCount}`
+        `turns=${rawTurns}; steps=${rawSteps}; modelSec=${liveModel.toFixed(2)}; toolSec=${liveTool.toFixed(2)}; ttftSec=${finiteNonNeg(s.averageTtftSeconds).toFixed(2)}; tps=${finiteNonNeg(s.outputTps).toFixed(2)}; compactions=${sessionCompCount}`
       );
     }
-    const baseModelSnap = Number(s.modelDurationSeconds || 0) + Number(s.inFlightModelDurationSeconds || 0);
-    const baseToolSnap = Number(s.toolDurationSeconds || 0) + Number(s.inFlightToolDurationSeconds || 0);
-    const liveTurnModel = Math.max(0, Number(s.currentTurnModelDurationSeconds || 0) + Math.max(0, liveModel - baseModelSnap));
-    const liveTurnTool = Math.max(0, Number(s.currentTurnToolDurationSeconds || 0) + Math.max(0, liveTool - baseToolSnap));
+    const baseModelSnap = finiteNonNeg(s.modelDurationSeconds) + finiteNonNeg(s.inFlightModelDurationSeconds);
+    const baseToolSnap = finiteNonNeg(s.toolDurationSeconds) + finiteNonNeg(s.inFlightToolDurationSeconds);
+    const liveTurnModel = finiteNonNeg(finiteNonNeg(s.currentTurnModelDurationSeconds) + Math.max(0, liveModel - baseModelSnap));
+    const liveTurnTool = finiteNonNeg(finiteNonNeg(s.currentTurnToolDurationSeconds) + Math.max(0, liveTool - baseToolSnap));
     inst.getShadowEl('#val-turn-dur')?.setAttribute(
       'aria-description',
       inst.t('turnBreakdownDesc', {

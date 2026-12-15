@@ -3,6 +3,8 @@ import { normalizeHudLocale } from './hud-i18n.js';
 import { computeContextProgressColor } from './hud-color-theme.js';
 import {
   isRawNumber,
+  finiteNonNeg,
+  finiteInt,
   monotonicNowMs,
   formatDetailCompactNumber,
   formatBarCompactCount,
@@ -53,16 +55,16 @@ export function hudInstanceApplyMetricsToDom(inst, metrics) {
   const subagentRunning = Boolean(
     metrics.isSubagentRunning ||
       inst.isSubagentRunning ||
-      (Number(s.runningSubagentCount) || 0) > 0 ||
-      inst.runningSubagentCount > 0
+      finiteInt(s.runningSubagentCount) > 0 ||
+      finiteInt(inst.runningSubagentCount) > 0
   );
   const activeSubagents = Math.max(
-    Number(metrics.runningSubagentCount) || 0,
-    Number(s.runningSubagentCount) || 0,
-    inst.runningSubagentCount,
+    finiteInt(metrics.runningSubagentCount),
+    finiteInt(s.runningSubagentCount),
+    finiteInt(inst.runningSubagentCount),
     subagentRunning ? 1 : 0
   );
-  const totalSubagents = Math.max(Number(s.subagentCount) || 0, activeSubagents);
+  const totalSubagents = Math.max(finiteInt(s.subagentCount), activeSubagents);
 
   // 1. 更新分段 1 (会话统计 + 子智能体实时工作状态 - 采用紧凑数字表示法)
   const turnsEl = q('#hud-txt-session .hud-turns');
@@ -173,19 +175,14 @@ export function hudInstanceApplyMetricsToDom(inst, metrics) {
       : '';
   const showMultiModel = hasTelemetry && Boolean(c.isMultiModel && visibleStages.length > 0 && validShortLabel);
   const activeStageObj = stages.find((st) => st && st.isActive);
-  const sessionCompCount = !hasTelemetry ? 0 : Math.max(0, Math.floor(Number(s.compactionCount) || 0));
+  const sessionCompCount = !hasTelemetry ? 0 : finiteInt(s.compactionCount);
   const hasPerModelCompaction =
     isRawNumber(c.activeModelCompactionCount) ||
     stages.some((st) => st && isRawNumber(st.compactionCount));
   const effectiveModelCompCount = !hasTelemetry
     ? 0
     : showMultiModel && hasPerModelCompaction
-    ? Math.max(
-        0,
-        Math.floor(
-          Number(c.activeModelCompactionCount ?? activeStageObj?.compactionCount) || 0
-        )
-      )
+    ? finiteInt(c.activeModelCompactionCount ?? activeStageObj?.compactionCount)
     : sessionCompCount;
   const compCount = effectiveModelCompCount;
   if (compBadgeEl) {
@@ -347,9 +344,12 @@ export function hudInstanceApplyMetricsToDom(inst, metrics) {
         ? (metrics.lastSuccessAt ?? metrics.observedAt)
         : metrics.observedAt;
       let obs = '';
-      if (ts !== null && ts !== undefined && ts !== '') {
+      const hasTs =
+        (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) ||
+        (typeof ts === 'string' && ts.trim().length > 0);
+      if (hasTs) {
         const obsDate = new Date(ts);
-        if (Number.isFinite(obsDate.getTime())) {
+        if (Number.isFinite(obsDate.getTime()) && obsDate.getTime() > 0) {
           obs = obsDate.toLocaleTimeString(obsLocale, {
             hour: '2-digit',
             minute: '2-digit',
@@ -378,7 +378,7 @@ export function hudInstanceApplyMetricsToDom(inst, metrics) {
 
   const subagentRow = q('#row-subagent-status');
   setTxt('#lbl-subagent-status', inst.t('lblSubagentStatus'));
-  const subStepsCount = Math.max(0, Number(s.subagentSteps) || 0);
+  const subStepsCount = finiteInt(s.subagentSteps);
   const subStepsPop = formatDetailCompactNumber(subStepsCount);
   const activeSubagentsPop = formatDetailCompactNumber(activeSubagents);
   const totalSubagentsPop = formatDetailCompactNumber(totalSubagents);
@@ -672,11 +672,6 @@ export function hudInstanceApplyMetricsToDom(inst, metrics) {
     );
   }
 
-  const finiteNonNeg = (val) => {
-    const n = Number(val);
-    return Number.isFinite(n) && n > 0 ? n : 0;
-  };
-  const finiteInt = (val) => Math.floor(finiteNonNeg(val));
   const popSession = q('#hud-popover-session');
   const popTokens = q('#hud-popover-tokens');
   const popContext = q('#hud-popover-context');

@@ -2,6 +2,7 @@ import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
+  locale?: 'zh-Hans' | 'en';
   fallbackTitle?: string;
   fallbackDescription?: string;
   reloadLabel?: string;
@@ -38,14 +39,16 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     if (!this.state.hasError) {
       return this.props.children;
     }
-    const isEn = typeof navigator !== 'undefined' && /^en\b/i.test(navigator.language || '');
-    const title = this.props.fallbackTitle ?? (isEn ? 'Something went wrong' : '界面渲染异常');
+    const isZh = this.props.locale
+      ? this.props.locale === 'zh-Hans'
+      : typeof navigator !== 'undefined' && /^zh\b/i.test(navigator.language || '');
+    const title = this.props.fallbackTitle ?? (isZh ? '界面渲染异常' : 'Something went wrong');
     const description =
       this.props.fallbackDescription ??
-      (isEn
-        ? 'An unexpected error occurred while rendering this view. Reload to recover.'
-        : '渲染当前视图时发生意外错误，可重新加载以恢复。');
-    const reloadLabel = this.props.reloadLabel ?? (isEn ? 'Reload' : '重新加载');
+      (isZh
+        ? '渲染当前视图时发生意外错误，可重新加载以恢复。'
+        : 'An unexpected error occurred while rendering this view. Reload to recover.');
+    const reloadLabel = this.props.reloadLabel ?? (isZh ? '重新加载' : 'Reload');
 
     return (
       <div

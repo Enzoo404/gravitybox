@@ -470,6 +470,7 @@ final class UpdateSheetController: NSObject, NSWindowDelegate {
                 progressBar.indeterminate = false
                 progressBar.progress = 1.0
                 progressBackToNotesBtn.title = L10n.t("update.sheet.view_notes", fallback: "查看更新内容")
+                progressBackToNotesBtn.isEnabled = true
                 progressBackToNotesBtn.isHidden = false
                 progressSecondaryBtn.title = L10n.t("update.sheet.later", fallback: "稍后再说")
                 progressSecondaryBtn.isEnabled = true
