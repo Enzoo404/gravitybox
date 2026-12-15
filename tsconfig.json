@@ -4,7 +4,8 @@
     "strict": true, "noUnusedLocals": true, "noUnusedParameters": true, "allowUnreachableCode": false,
     "outDir": "dist", "rootDir": "src", "types": ["node"],
     "lib": ["ES2022", "DOM"], "noUncheckedIndexedAccess": true,
-    "forceConsistentCasingInFileNames": true, "skipLibCheck": true
+    "forceConsistentCasingInFileNames": true, "skipLibCheck": true,
+    "incremental": true, "tsBuildInfoFile": ".cache/tsconfig.tsbuildinfo"
   },
   "include": ["src/**/*.ts"]
 }

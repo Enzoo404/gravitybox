@@ -175,7 +175,10 @@ async function createCompositor(browserCdp, port, brandIconDataUrl) {
       roundedRectPath(ctx, 1, 1, W - 2, H - 2, R);
       ctx.stroke();
 
-      return canvas.toDataURL('image/png').split(',')[1];
+      const out = canvas.toDataURL('image/png').split(',')[1];
+      canvas.width = 0;
+      canvas.height = 0;
+      return out;
     };
 
     window.frameRoundedCard = async (contentB64, isDark, radius = 10) => {
@@ -196,7 +199,10 @@ async function createCompositor(browserCdp, port, brandIconDataUrl) {
       ctx.lineWidth = 2;
       roundedRectPath(ctx, 1, 1, W - 2, H - 2, R);
       ctx.stroke();
-      return { b64: canvas.toDataURL('image/png').split(',')[1], width: W, height: H };
+      const out = canvas.toDataURL('image/png').split(',')[1];
+      canvas.width = 0;
+      canvas.height = 0;
+      return { b64: out, width: W, height: H };
     };
 
     window.composeHero = async (mainB64, trayB64, isDark) => {
@@ -268,7 +274,10 @@ async function createCompositor(browserCdp, port, brandIconDataUrl) {
       ctx.drawImage(trayImg, trayX, trayY, trayW, trayH);
       ctx.restore();
 
-      return canvas.toDataURL('image/png').split(',')[1];
+      const out = canvas.toDataURL('image/png').split(',')[1];
+      canvas.width = 0;
+      canvas.height = 0;
+      return out;
     };
   </script></body></html>`;
 

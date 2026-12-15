@@ -250,6 +250,11 @@ final class AboutPage: NSObject {
 
     private func resolvedAntigravityDisplay() -> String {
         let liveVer = app.statusValue.appVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        #if NATIVE_UI_TEST
+        if Assistant.headlessOffscreenUI, !liveVer.isEmpty, liveVer != "fixture" {
+            return "Antigravity \(liveVer)"
+        }
+        #endif
         let now = Date()
         let bundleVer: String
         if let cached = cachedAntigravityBundleVersion,

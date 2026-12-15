@@ -1,6 +1,22 @@
 name: Package Windows (Artifact Only)
 
 on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Release tag (vX.Y.Z) or full commit SHA.'
+        required: true
+        type: string
+      include_installer:
+        description: 'Build user-level NSIS installer (.exe) alongside portable .zip'
+        required: false
+        type: boolean
+        default: true
+      run_smoke_test:
+        description: 'Run post-package runtime, Named Pipe IPC, and installer smoke test'
+        required: false
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       ref:

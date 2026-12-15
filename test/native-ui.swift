@@ -1,4 +1,7 @@
 import Cocoa
+#if canImport(GravityBoxCore)
+@testable import GravityBoxCore
+#endif
 
 @main struct NativeUIFixture {
     static var assertionCount = 0
@@ -82,8 +85,16 @@ import Cocoa
         check(satisfied, "Timed out waiting for \(description) after \(timeout)s")
         return satisfied
     }
+    static let captureScreenshotsEnabled: Bool = {
+        if CommandLine.arguments.contains("--capture") || CommandLine.arguments.contains("--screenshots") {
+            return true
+        }
+        let raw = ProcessInfo.processInfo.environment["GRAVITYBOX_CAPTURE_SCREENSHOTS"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return raw == "1" || raw.lowercased() == "true"
+    }()
     static func capture(_ view: NSView, _ url: URL) throws {
         view.layoutSubtreeIfNeeded()
+        guard captureScreenshotsEnabled else { return }
         guard let rep = view.bitmapImageRepForCachingDisplay(in:view.bounds) else { fatalError("No bitmap") }
         view.cacheDisplay(in:view.bounds,to:rep)
         try rep.representation(using:.png,properties:[:])!.write(to:url)
@@ -318,7 +329,7 @@ import Cocoa
         assistant.configuration.value.appLanguage = "zh-Hans"
         assistant.bridge = BackendBridge(resources:state,state:state)
         assistant.reachable = true
-        var fixtureStatus: [String:Any] = ["mode":"adaptive","windows":1,"entries":4300,"appVersion":"2.25.0","liveAccountEmail":"alex@example.invalid","activeAccountEmail":"alex@example.invalid","accountsRevision":"fixture","pid":-1,"configuredLanguage":"zh-Hans","locale":"zh-Hans","translationEnabled":true]
+        var fixtureStatus: [String:Any] = ["mode":"adaptive","windows":1,"entries":4300,"appVersion":"2.41.1","liveAccountEmail":"alex@example.invalid","activeAccountEmail":"alex@example.invalid","accountsRevision":"fixture","pid":-1,"configuredLanguage":"zh-Hans","locale":"zh-Hans","translationEnabled":true]
         let status = fixtureStatus
         assistant.statusValue = LiveStatus(fixtureStatus)
         func bucket(_ percent: Double, reset: String = "2小时后重置") -> [String:Any] {
@@ -378,9 +389,9 @@ import Cocoa
                 return ["ok":true,"period":period,"snapshotId":"fixture-snapshot","summary":totals,"byModel":models,"todayHourly":todayHourly,"dailyTrends":[]]
             case "usage_events":
                 let eventRows: [[String: Any]] = [
-                    ["model": "gemini-3.8-flash-n", "timestamp_seconds": 1761544267, "input_tokens": 8290, "output_tokens": 374, "cached_tokens": 344104, "cache_write_tokens": 0],
-                    ["model": "claude-opus-5-5-medium", "timestamp_seconds": 1761544259, "input_tokens": 6420, "output_tokens": 428, "cached_tokens": 343720, "cache_write_tokens": 0],
-                    ["model": "gpt-5-turbo", "timestamp_seconds": 1761544255, "input_tokens": 5180, "output_tokens": 306, "cached_tokens": 240500, "cache_write_tokens": 0]
+                    ["model": "gemini-3.8-flash-n", "timestamp_seconds": 1797227467, "input_tokens": 8290, "output_tokens": 374, "cached_tokens": 344104, "cache_write_tokens": 0],
+                    ["model": "claude-opus-5-5-medium", "timestamp_seconds": 1797227459, "input_tokens": 6420, "output_tokens": 428, "cached_tokens": 343720, "cache_write_tokens": 0],
+                    ["model": "gpt-5-turbo", "timestamp_seconds": 1797227455, "input_tokens": 5180, "output_tokens": 306, "cached_tokens": 240500, "cache_write_tokens": 0]
                 ]
                 return ["ok":true,"snapshot_id":"fixture-snapshot","rows":eventRows,"total":129,"scope":"全部 344 个会话数据库"]
             case "insights_summary":
@@ -752,14 +763,23 @@ import Cocoa
             case "insights_poster_svg":
                 let isLightPoster = (payload["theme"] as? String) == "light"
                 let isLongPoster = (payload["kind"] as? String) == "annual_long"
+                let isEnPoster = (payload["locale"] as? String) == "en"
                 let posterH = isLongPoster ? 2400 : 1440
-                let bg = isLightPoster ? "#F7F4EE" : "#111214"
-                let card = isLightPoster ? "#F0ECE3" : "#1B1D21"
-                let accent = isLightPoster ? "#2454A6" : "#6B9CF2"
-                let accentAlt = isLightPoster ? "#1E6B52" : "#56B896"
-                let fg = isLightPoster ? "#141413" : "#F4F0E8"
-                let muted = isLightPoster ? "#6B6860" : "#9E998E"
-                let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1080\" height=\"\(posterH)\" viewBox=\"0 0 1080 \(posterH)\"><rect width=\"1080\" height=\"\(posterH)\" fill=\"\(bg)\"/><text x=\"68\" y=\"100\" fill=\"\(accent)\" font-family=\"-apple-system,sans-serif\" font-size=\"24\" font-weight=\"700\">ANTIGRAVITY REPLAY '26</text><text x=\"68\" y=\"188\" fill=\"\(fg)\" font-family=\"-apple-system,sans-serif\" font-size=\"62\" font-weight=\"800\">675.47M Tokens</text><rect x=\"68\" y=\"250\" width=\"944\" height=\"320\" rx=\"24\" fill=\"\(card)\" stroke=\"\(accent)\" stroke-opacity=\"0.28\" stroke-width=\"2\"/><text x=\"540\" y=\"432\" text-anchor=\"middle\" fill=\"\(fg)\" font-family=\"ui-monospace,monospace\" font-size=\"76\" font-weight=\"800\">675.47M</text><rect x=\"68\" y=\"620\" width=\"456\" height=\"260\" rx=\"20\" fill=\"\(card)\"/><text x=\"104\" y=\"760\" fill=\"\(accent)\" font-family=\"-apple-system,sans-serif\" font-size=\"44\" font-weight=\"800\">Opus 4.6</text><rect x=\"556\" y=\"620\" width=\"456\" height=\"260\" rx=\"20\" fill=\"\(card)\"/><text x=\"592\" y=\"760\" fill=\"\(accentAlt)\" font-family=\"ui-monospace,monospace\" font-size=\"48\" font-weight=\"800\">$6,399</text><rect x=\"68\" y=\"920\" width=\"944\" height=\"380\" rx=\"20\" fill=\"\(card)\"/><rect x=\"104\" y=\"1000\" width=\"240\" height=\"220\" rx=\"12\" fill=\"\(accent)\" fill-opacity=\"0.82\"/><rect x=\"380\" y=\"1000\" width=\"260\" height=\"220\" rx=\"12\" fill=\"\(accentAlt)\" fill-opacity=\"0.78\"/><rect x=\"676\" y=\"1000\" width=\"296\" height=\"220\" rx=\"12\" fill=\"\(accent)\" fill-opacity=\"0.42\"/><text x=\"68\" y=\"\(posterH - 46)\" fill=\"\(muted)\" font-family=\"ui-monospace,monospace\" font-size=\"20\">GravityBox</text></svg>"
+                let bgTop = isLightPoster ? "#F7F4EC" : "#0B101D"
+                let bgBottom = isLightPoster ? "#EDE7D9" : "#070B14"
+                let surface = isLightPoster ? "#FFFFFF" : "#121A2C"
+                let border = isLightPoster ? "rgba(18,24,38,0.10)" : "rgba(148,184,255,0.16)"
+                let accent = isLightPoster ? "#2454A6" : "#7BA8FF"
+                let gold = isLightPoster ? "#9B4216" : "#FFBF7A"
+                let mint = isLightPoster ? "#0F766E" : "#6EE7C8"
+                let fg = isLightPoster ? "#141821" : "#F4F6FB"
+                let muted = isLightPoster ? "#5E6675" : "#8FA0BD"
+                let subtitle = isEnPoster ? "42 days together · 186 conversations" : "并肩 42 天 · 共 186 场对话"
+                let leadLabel = isEnPoster ? "LEADING MODEL" : "主力模型"
+                let cacheLabel = isEnPoster ? "CACHE EFFICIENCY" : "上下文缓存复用"
+                let rhythmLabel = isEnPoster ? "PEAK FLOW" : "深夜心流峰值"
+                let footerLabel = isEnPoster ? "GravityBox · 100% Local Annual Replay" : "GravityBox · 本地零遥测年度回顾"
+                let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1080\" height=\"\(posterH)\" viewBox=\"0 0 1080 \(posterH)\"><defs><linearGradient id=\"bg\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0%\" stop-color=\"\(bgTop)\"/><stop offset=\"100%\" stop-color=\"\(bgBottom)\"/></linearGradient><radialGradient id=\"orb\" cx=\"50%\" cy=\"42%\" r=\"46%\"><stop offset=\"0%\" stop-color=\"\(accent)\" stop-opacity=\"0.34\"/><stop offset=\"55%\" stop-color=\"\(gold)\" stop-opacity=\"0.14\"/><stop offset=\"100%\" stop-color=\"\(accent)\" stop-opacity=\"0\"/></radialGradient></defs><rect width=\"1080\" height=\"\(posterH)\" fill=\"url(#bg)\"/><circle cx=\"540\" cy=\"470\" r=\"320\" fill=\"url(#orb)\"/><ellipse cx=\"540\" cy=\"470\" rx=\"260\" ry=\"96\" transform=\"rotate(-18 540 470)\" fill=\"none\" stroke=\"\(accent)\" stroke-opacity=\"0.42\" stroke-width=\"2.5\"/><ellipse cx=\"540\" cy=\"470\" rx=\"192\" ry=\"68\" transform=\"rotate(14 540 470)\" fill=\"none\" stroke=\"\(gold)\" stroke-opacity=\"0.45\" stroke-width=\"2\"/><circle cx=\"540\" cy=\"470\" r=\"82\" fill=\"\(surface)\" stroke=\"\(accent)\" stroke-opacity=\"0.55\" stroke-width=\"3\"/><circle cx=\"752\" cy=\"398\" r=\"10\" fill=\"\(gold)\"/><circle cx=\"360\" cy=\"526\" r=\"8\" fill=\"\(mint)\"/><text x=\"540\" y=\"132\" text-anchor=\"middle\" fill=\"\(accent)\" font-family=\"-apple-system,sans-serif\" font-size=\"24\" font-weight=\"700\" letter-spacing=\"4\">ANTIGRAVITY REPLAY &apos;26</text><text x=\"540\" y=\"256\" text-anchor=\"middle\" fill=\"\(fg)\" font-family=\"-apple-system,sans-serif\" font-size=\"118\" font-weight=\"800\">2026</text><text x=\"540\" y=\"678\" text-anchor=\"middle\" fill=\"\(fg)\" font-family=\"-apple-system,sans-serif\" font-size=\"78\" font-weight=\"800\">128.0M Tokens</text><text x=\"540\" y=\"738\" text-anchor=\"middle\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"30\" font-weight=\"500\">\(subtitle)</text><rect x=\"72\" y=\"812\" width=\"936\" height=\"210\" rx=\"28\" fill=\"\(surface)\" stroke=\"\(border)\" stroke-width=\"2\"/><text x=\"112\" y=\"868\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"24\" font-weight=\"600\">\(leadLabel)</text><text x=\"112\" y=\"942\" fill=\"\(fg)\" font-family=\"-apple-system,sans-serif\" font-size=\"52\" font-weight=\"800\">Claude Opus 4.6</text><text x=\"968\" y=\"942\" text-anchor=\"end\" fill=\"\(gold)\" font-family=\"ui-monospace,monospace\" font-size=\"56\" font-weight=\"800\">54%</text><path d=\"M112 988 C260 976, 360 956, 510 968 C670 980, 780 946, 968 954\" fill=\"none\" stroke=\"\(accent)\" stroke-width=\"4\" stroke-linecap=\"round\"/><rect x=\"72\" y=\"1050\" width=\"452\" height=\"240\" rx=\"28\" fill=\"\(surface)\" stroke=\"\(border)\" stroke-width=\"2\"/><text x=\"112\" y=\"1108\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"24\" font-weight=\"600\">\(cacheLabel)</text><text x=\"112\" y=\"1192\" fill=\"\(mint)\" font-family=\"ui-monospace,monospace\" font-size=\"64\" font-weight=\"800\">82.4%</text><text x=\"112\" y=\"1246\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"26\">$410.25 · Saved $184</text><rect x=\"556\" y=\"1050\" width=\"452\" height=\"240\" rx=\"28\" fill=\"\(surface)\" stroke=\"\(border)\" stroke-width=\"2\"/><text x=\"596\" y=\"1108\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"24\" font-weight=\"600\">\(rhythmLabel)</text><text x=\"596\" y=\"1192\" fill=\"\(accent)\" font-family=\"ui-monospace,monospace\" font-size=\"64\" font-weight=\"800\">22:00</text><text x=\"596\" y=\"1246\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"26\">148.6 tok/s · 96 steps</text><text x=\"540\" y=\"\(posterH - 52)\" text-anchor=\"middle\" fill=\"\(muted)\" font-family=\"-apple-system,sans-serif\" font-size=\"22\" font-weight=\"500\">\(footerLabel)</text></svg>"
                 if isLongPoster {
                     return ["ok": true, "width": 1080, "height": posterH, "svg": svg]
                 }
@@ -1989,13 +2009,13 @@ import Cocoa
             "status": [
                 "autoSyncEnabled": false,
                 "active": true,
-                "entryCount": 5800,
-                "latestAntigravityVersion": "2.36.0",
-                "builtinAntigravityVersion": "2.35.2"
+                "entryCount": 6840,
+                "latestAntigravityVersion": "2.42.0",
+                "builtinAntigravityVersion": "2.41.1"
             ]
         ])
         pump()
-        check(stableSettings.dictionarySyncClearBtn.isHidden == false && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("2.36.0"), "applyDictionarySyncStatus(active=true) must show clear button and remote version")
+        check(stableSettings.dictionarySyncClearBtn.isHidden == false && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("2.42.0"), "applyDictionarySyncStatus(active=true) must show clear button and remote version")
         do {
             let savedDictFixtureReply = assistant.bridge.fixtureReply
             defer { assistant.bridge.fixtureReply = savedDictFixtureReply }
@@ -2014,18 +2034,18 @@ import Cocoa
                             "upToDateWithBuiltin": true,
                             "builtinNewerThanRemote": true,
                             "active": false,
-                            "entryCount": 5757,
-                            "latestAntigravityVersion": "2.35.2",
-                            "builtinAntigravityVersion": "2.35.2",
+                            "entryCount": 6812,
+                            "latestAntigravityVersion": "2.41.1",
+                            "builtinAntigravityVersion": "2.41.1",
                             "remoteBundleCount": 0,
                             "status": [
                                 "autoSyncEnabled": false,
                                 "active": false,
                                 "lastCheckAt": 1795755509044.0,
                                 "lastCheckSuccess": true,
-                                "entryCount": 5757,
-                                "latestAntigravityVersion": "2.35.2",
-                                "builtinAntigravityVersion": "2.35.2",
+                                "entryCount": 6812,
+                                "latestAntigravityVersion": "2.41.1",
+                                "builtinAntigravityVersion": "2.41.1",
                                 "remoteBundleCount": 0
                             ]
                         ]
@@ -2034,16 +2054,16 @@ import Cocoa
                         "ok": true,
                         "synced": true,
                         "active": true,
-                        "entryCount": 5810,
-                        "latestAntigravityVersion": "2.36.1",
-                        "builtinAntigravityVersion": "2.35.2",
+                        "entryCount": 6860,
+                        "latestAntigravityVersion": "2.42.1",
+                        "builtinAntigravityVersion": "2.41.1",
                         "remoteBundleCount": 1,
                         "status": [
                             "autoSyncEnabled": false,
                             "active": true,
-                            "entryCount": 5810,
-                            "latestAntigravityVersion": "2.36.1",
-                            "builtinAntigravityVersion": "2.35.2",
+                            "entryCount": 6860,
+                            "latestAntigravityVersion": "2.42.1",
+                            "builtinAntigravityVersion": "2.41.1",
                             "remoteBundleCount": 1
                         ]
                     ]
@@ -2053,9 +2073,9 @@ import Cocoa
                         "status": [
                             "autoSyncEnabled": false,
                             "active": false,
-                            "entryCount": 5757,
-                            "latestAntigravityVersion": "2.35.2",
-                            "builtinAntigravityVersion": "2.35.2",
+                            "entryCount": 6812,
+                            "latestAntigravityVersion": "2.41.1",
+                            "builtinAntigravityVersion": "2.41.1",
                             "remoteBundleCount": 0
                         ]
                     ]
@@ -2065,9 +2085,9 @@ import Cocoa
                         "status": [
                             "autoSyncEnabled": false,
                             "active": false,
-                            "entryCount": 5757,
-                            "latestAntigravityVersion": "2.35.2",
-                            "builtinAntigravityVersion": "2.35.2",
+                            "entryCount": 6812,
+                            "latestAntigravityVersion": "2.41.1",
+                            "builtinAntigravityVersion": "2.41.1",
                             "remoteBundleCount": 0
                         ]
                     ]
@@ -2081,14 +2101,14 @@ import Cocoa
             check(stableSettings.dictionarySyncClearBtn.isHidden == true, "upToDateWithBuiltin reply must keep clear button hidden")
             check(
                 stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("当前内置词典已是最新")
-                    && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("2.35.2")
-                    && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("5757"),
+                    && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("2.41.1")
+                    && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("6812"),
                 "upToDateWithBuiltin reply must update inline subtitle with version and count: \(stableSettings.dictionarySyncSubtitleLabel.stringValue)"
             )
 
             dictCheckMode = "remote_active"
             stableSettings.checkDictionarySync(); pump()
-            check(stableSettings.dictionarySyncClearBtn.isHidden == false && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("2.36.1"), "checkDictionarySync reply must show clear button and updated version")
+            check(stableSettings.dictionarySyncClearBtn.isHidden == false && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("2.42.1"), "checkDictionarySync reply must show clear button and updated version")
 
             stableSettings.clearDictionarySync(); pump()
             check(seenDictCommands.contains("dictionary_sync_clear"), "clearDictionarySync must send dictionary_sync_clear command")
@@ -2096,8 +2116,8 @@ import Cocoa
             check(stableSettings.dictionarySyncClearBtn.isHidden == true, "clearDictionarySync reply must hide remote clear button")
             check(
                 stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("已恢复内置词典")
-                    && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("2.35.2")
-                    && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("5757"),
+                    && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("2.41.1")
+                    && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("6812"),
                 "clearDictionarySync reply must update inline subtitle with restored details: \(stableSettings.dictionarySyncSubtitleLabel.stringValue)"
             )
         }
@@ -2108,7 +2128,7 @@ import Cocoa
         check(enDictTitle != zhDictTitle && allTextValues(stableSettings.view).contains(enDictTitle), "Dictionary sync title must localize on English switch")
         check(allTextValues(stableSettings.view).contains("Refresh & Sync"), "English settings view must localize section title to Refresh & Sync")
         check(
-            stableSettings.dictionarySyncSubtitleLabel.stringValue == "Restored built-in dictionary · up to 2.35.2 (5757 entries)",
+            stableSettings.dictionarySyncSubtitleLabel.stringValue == "Restored built-in dictionary · up to 2.41.1 (6812 entries)",
             "English switch must localize dictionary sync inline feedback: \(stableSettings.dictionarySyncSubtitleLabel.stringValue)"
         )
         check(stableSettings.dictionarySyncCheckBtn.title == "Check Now" && stableSettings.dictionarySyncClearBtn.title == "Use Built-in", "Dictionary sync action buttons must localize in English")
@@ -2442,7 +2462,8 @@ import Cocoa
         check(assistant.overview!.todayPeakBadge.stringValue == "24 小时分布" && assistant.overview!.rightBentoCountBadge.stringValue == "暂无调用", "Overview idle labels must show 24 小时分布 and 暂无调用")
         for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
             window.appearance = NSAppearance(named: appearance)
-            window.contentView?.layoutSubtreeIfNeeded()
+            assistant.overview?.updateReadinessMatrix()
+            window.contentView?.layoutSubtreeIfNeeded(); pump()
             try capture(window.contentView!, output.appendingPathComponent("\(theme)-overview-idle-pills.png"))
         }
         assistant.cachedUsageReportsByPeriod["today"] = [

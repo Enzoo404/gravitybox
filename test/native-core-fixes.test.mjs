@@ -6,8 +6,8 @@ import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { NATIVE_TEST_TIMEOUT_MS, nativeTargetTriple } from '../tools/native-target.mjs';
-import { collectNativeSwiftSources } from '../tools/native-build.mjs';
+import { NATIVE_TEST_TIMEOUT_MS } from '../tools/native-target.mjs';
+import { compileAgainstSwiftCore } from '../tools/swift-incremental.mjs';
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -25,6 +25,7 @@ import CFNetwork
 import CryptoKit
 import Darwin
 import Foundation
+@testable import GravityBoxCore
 
 @main
 struct NativeCoreFixesDriver {
@@ -893,18 +894,13 @@ struct NativeCoreFixesDriver {
 
   await writeFile(driverPath, swiftDriver, 'utf8');
 
-  const nativeSources = (await collectNativeSwiftSources(root)).map((item) => item.abs);
-
-  await run('/usr/bin/swiftc', [
-    '-Onone',
-    '-D', 'NATIVE_UI_TEST',
-    '-parse-as-library',
-    '-target', nativeTargetTriple(),
-    ...['Cocoa', 'ServiceManagement', 'Security', 'ApplicationServices', 'CFNetwork', 'CryptoKit'].flatMap((name) => ['-framework', name]),
-    ...nativeSources,
-    driverPath,
-    '-o', binaryPath,
-  ], { cwd: root, maxBuffer: 8e6 });
+  await compileAgainstSwiftCore(root, {
+    sources: [driverPath],
+    output: binaryPath,
+    uiTest: true,
+    optimize: false,
+    timeout: NATIVE_TEST_TIMEOUT_MS,
+  });
 
   const { stdout } = await run(binaryPath, [join(temp, 'work'), join(root, 'assets/i18n')], {
     cwd: root,

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { cpus } from 'node:os';
 import { promisify } from 'node:util';
@@ -43,7 +44,7 @@ export async function nativeBuildArgs(root, output, { uiTest = false, typecheck 
     ...modeFlags,
     ...(uiTest ? ['-D', 'NATIVE_UI_TEST'] : []),
     '-parse-as-library', '-target', nativeTargetTriple(),
-    ...['Cocoa', 'ServiceManagement', 'Security', 'ApplicationServices', 'CFNetwork', 'WebKit', 'PDFKit'].flatMap(name => ['-framework', name]),
+    ...['Cocoa', 'ServiceManagement', 'Security', 'ApplicationServices', 'CFNetwork', 'WebKit'].flatMap(name => ['-framework', name]),
     ...sources,
     ...(uiTest ? [join(root, 'test/native-ui.swift')] : []),
     ...(typecheck || !output ? [] : ['-o', output]),
@@ -83,17 +84,49 @@ export async function computeUiTestSwiftInputsDigest(root, { optimize = false } 
   return hash.digest('hex');
 }
 
-const entryPath = process.argv[1];
-if (entryPath && import.meta.url === pathToFileURL(entryPath).href) {
+async function runCli() {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const uiTest = process.argv.includes('--ui-test');
   const typecheck = process.argv.includes('--typecheck');
+  const force = process.argv.includes('--force') || process.env.GRAVITYBOX_FORCE_SWIFT === '1';
   if (!typecheck) {
-    console.error('用法: node tools/native-build.mjs --typecheck [--ui-test]');
+    console.error('用法: node tools/native-build.mjs --typecheck [--ui-test] [--force]');
     process.exit(1);
   }
   const started = performance.now();
-  const args = await nativeBuildArgs(root, undefined, { typecheck: true, uiTest });
-  await run('/usr/bin/swiftc', args, { cwd: root, maxBuffer: 4e6 });
+  const cacheDir = join(root, '.cache');
+  const cacheFile = join(cacheDir, uiTest ? 'swift-typecheck-uitest.meta.json' : 'swift-typecheck.meta.json');
+  const digest = uiTest ? await computeUiTestSwiftInputsDigest(root, { optimize: false }) : await computeSwiftInputsDigest(root);
+  if (!force && existsSync(cacheFile)) {
+    try {
+      const meta = JSON.parse(await readFile(cacheFile, 'utf8'));
+      if (meta?.digest === digest) {
+        console.log(`Swift 类型检查通过（源码未变更，复用缓存，${((performance.now() - started) / 1000).toFixed(2)} 秒）`);
+        return;
+      }
+    } catch {}
+  }
+  if (uiTest) {
+    const { compileAgainstSwiftCore } = await import('./swift-incremental.mjs');
+    await compileAgainstSwiftCore(root, {
+      sources: [join(root, 'test/native-ui.swift')],
+      uiTest: true,
+      optimize: false,
+      typecheck: true,
+    });
+  } else {
+    const args = await nativeBuildArgs(root, undefined, { typecheck: true, uiTest: false });
+    await run('/usr/bin/swiftc', args, { cwd: root, maxBuffer: 4e6 });
+  }
+  await mkdir(cacheDir, { recursive: true });
+  await writeFile(cacheFile, JSON.stringify({ digest, uiTest, at: new Date().toISOString() }, null, 2) + '\n', 'utf8');
   console.log(`Swift 类型检查通过（${((performance.now() - started) / 1000).toFixed(2)} 秒）`);
+}
+
+const entryPath = process.argv[1];
+if (entryPath && import.meta.url === pathToFileURL(entryPath).href) {
+  runCli().catch((err) => {
+    console.error(err?.stderr || err?.message || err);
+    process.exitCode = 1;
+  });
 }

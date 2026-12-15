@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { nativeBuildArgs } from '../tools/native-build.mjs';
+import { compileAgainstSwiftCore } from '../tools/swift-incremental.mjs';
 import { NATIVE_TEST_TIMEOUT_MS, nativeTargetTriple } from '../tools/native-target.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -16,6 +17,7 @@ test('[02][03][05] macOS 导出最终字节隐私、受保护目录拒绝与双�
   if (process.platform !== 'darwin') return;
   const swiftSrc = `
 import Foundation
+@testable import GravityBoxCore
 @main struct Runner {
   static func main() throws {
     // 1. CSV 公式注入防护与 RFC 4180 转义
@@ -327,20 +329,16 @@ import Foundation
     const baseArgs = await nativeBuildArgs(repoRoot, outBin, { optimize: false });
     const targetTriple = nativeTargetTriple();
     assert.ok(baseArgs.includes(targetTriple), `nativeBuildArgs 必须包含当前架构目标三元组 ${targetTriple}`);
-    // 用测试入口替换 native/Assistant.swift 顶层 @main 冲突：直接编译全部 native 文件并定义 -DNATIVE_UI_TEST 避免 @main 重复
-    const filtered = baseArgs.filter(
-      a => a !== '-O' && a !== '-whole-module-optimization' && a !== '-DNATIVE_UI_TEST',
-    );
-    const finalArgs = ['-DNATIVE_UI_TEST', ...filtered];
-    // Assistant.swift 通过 @main 仅在无 NATIVE_UI_TEST 时启入口，确认能否直接编译执行
     const hasMainGuard = (await readFile(join(repoRoot, 'native/Assistant.swift'), 'utf8')).includes('#if !NATIVE_UI_TEST');
     if (!hasMainGuard) {
       return;
     }
-    await execFileAsync('/usr/bin/swiftc', [...finalArgs, runnerFile], {
-      cwd: repoRoot,
+    await compileAgainstSwiftCore(repoRoot, {
+      sources: [runnerFile],
+      output: outBin,
+      uiTest: true,
+      optimize: false,
       timeout: NATIVE_TEST_TIMEOUT_MS,
-      maxBuffer: 4e6,
     });
     const { stdout } = await execFileAsync(outBin, [dir], { timeout: 10000, maxBuffer: 2e6 });
     assert.match(stdout, /OK_V131_NATIVE/);

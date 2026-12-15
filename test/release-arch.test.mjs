@@ -38,10 +38,14 @@ test('构建脚本与原生测试夹具复用统一的架构来源，不再写�
   const fixtures = (await readdir(join(root, 'test')))
     .filter(name => name.startsWith('native-') && name.endsWith('.test.mjs'))
     .sort();
-  const files = ['tools/native-build.mjs', ...fixtures.map(name => join('test', name))];
+  const files = ['tools/native-build.mjs', 'tools/swift-incremental.mjs', ...fixtures.map(name => join('test', name))];
   for (const file of files) {
     const text = await readFile(join(root, file), 'utf8');
     assert.doesNotMatch(text, /['"`](?:arm64|x86_64)-apple-macosx/, `${file} 仍写死了 swiftc 目标三元组`);
-    assert.match(text, /nativeTargetTriple\(\)/, `${file} 未使用 native-target.mjs 的目标三元组`);
+    const usesSharedIncremental = file.startsWith('test/') && /compileAgainstSwiftCore/.test(text);
+    assert.ok(
+      /nativeTargetTriple\(\)/.test(text) || usesSharedIncremental,
+      `${file} 未使用 native-target.mjs 的目标三元组`,
+    );
   }
 });

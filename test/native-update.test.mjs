@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { nativeBuildArgs } from '../tools/native-build.mjs';
+import { compileAgainstSwiftCore } from '../tools/swift-incremental.mjs';
 import { NATIVE_TEST_TIMEOUT_MS, nativeTargetTriple } from '../tools/native-target.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -26,6 +27,7 @@ test('B05-03: macOS AppUpdateManager.stageAndVerifyDMGForMount 将 DMG 复制到
   assert.equal(hasMainGuard, true, 'native/Assistant.swift 需要保留 #if !NATIVE_UI_TEST');
 
   const swiftSrc = `import Foundation
+@testable import GravityBoxCore
 
 @main
 struct Batch5UpdateRunner {
@@ -118,11 +120,12 @@ struct Batch5UpdateRunner {
   await writeFile(runnerFile, swiftSrc, 'utf8');
   const baseArgs = await nativeBuildArgs(repoRoot, outBin, { optimize: false });
   assert.ok(baseArgs.includes(nativeTargetTriple()));
-  const filtered = baseArgs.filter(a => a !== '-O' && a !== '-whole-module-optimization' && a !== '-DNATIVE_UI_TEST');
-  await run('/usr/bin/swiftc', ['-DNATIVE_UI_TEST', ...filtered, runnerFile], {
-    cwd: repoRoot,
+  await compileAgainstSwiftCore(repoRoot, {
+    sources: [runnerFile],
+    output: outBin,
+    uiTest: true,
+    optimize: false,
     timeout: NATIVE_TEST_TIMEOUT_MS,
-    maxBuffer: 4e6,
   });
   const { stdout } = await run(outBin, [dir], { timeout: 10000, maxBuffer: 2e6 });
   assert.match(stdout, /OK_B05_03_SWIFT/);

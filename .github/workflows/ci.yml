@@ -123,6 +123,9 @@ jobs:
       - name: Architecture Gate
         run: npm run check:arch
 
+      - name: Biome Lint Gate
+        run: npm run lint
+
       - name: Release & Workflow Security Contracts
         run: node --test test/release-contracts.test.mjs
 
@@ -247,13 +250,17 @@ jobs:
       - name: Native UI Harness Typecheck
         run: node tools/native-build.mjs --typecheck --ui-test
 
-      - name: Cache Verified Native Swift Binary
+      - name: Cache Verified Native Swift Binary & Core Module
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             .cache/GravityBox-native-verified
             .cache/GravityBox-native-verified.meta.json
-          key: ${{ runner.os }}-${{ runner.arch }}-swift-verified-${{ hashFiles('native/**/*.swift', 'tools/native-build.mjs', 'tools/native-target.mjs') }}
+            .cache/swift-core-*
+            .cache/swift-typecheck*.meta.json
+          key: ${{ runner.os }}-${{ runner.arch }}-swift-verified-${{ hashFiles('native/**/*.swift', 'tools/native-build.mjs', 'tools/native-target.mjs', 'tools/swift-incremental.mjs') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-swift-verified-
 
       - name: Release-Mode Swift (-O) Build Check
         run: |

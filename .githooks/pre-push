@@ -51,7 +51,7 @@ if [ "$is_main_or_release" -eq 1 ]; then
   npm run verify
   exit $?
 else
-  echo "⚡ [pre-push] 检测到推送到特性/日常分支，执行轻量快速门禁 (npm run test:unit)..."
-  npm run test:unit
+  echo "⚡ [pre-push] 检测到推送到特性/日常分支，执行变更感知智能门禁..."
+  node tools/pre-push-gate.mjs
   exit $?
 fi

@@ -1,6 +1,6 @@
 # Conversation Status HUD 指标与展示合同
 
-适用分支：main / 1.4.0（兼容 1.2.0+）。更新日期：2026-12-12。
+适用分支：main / 1.4.0（兼容 1.2.0+，受支持官方正式版 `2.23.0`–`2.41.1`）。更新日期：2026-12-15。
 
 ## 统计范围
 
@@ -50,7 +50,7 @@ Token 账本仅从步骤用量累计一次。生成记录用于匹配计时和�
 
 ## 数据读取与验证边界
 
-只读 SQLite，使用 DB/WAL 变化检查、并发同库单飞、有界 LRU 和超大 BLOB 字段投影（`USAGE_PROJECTION_VERSION = 2`、`USAGE_PROTO_LIMITS` 支持 16MB 读取预算与 16KB 分块投影，HUD 步级元数据通过 `HUD_STEP_METADATA_PROJECTION` 隔离提取）。每条数据库语句结束后释放读取状态；不持有长期快照。跨库统计不是全库同一时刻的原子快照。数据库替换、步骤缩减和父关联补写须使相应缓存失效。
+只读 SQLite，使用 DB/WAL 变化检查（含双层按需 `fs.watch` 与 96 字节双份 `WalIndexHdr` 一致校验防 `-shm` 自触发环）、并发同库单飞、有界 LRU 和超大 BLOB 字段投影（`USAGE_PROJECTION_VERSION = 7`，`USAGE_PROTO_LIMITS` 支持 `24 MiB` 读取预算 / `200,000` 字段 / `12s` 限时与 `16 KiB` 分块投影，`HUD_GEN_PROTO_LIMITS` 支持 `24 MiB` / `150,000` 字段 / `4s` 限时，HUD 步级元数据通过 `HUD_STEP_METADATA_PROJECTION` 隔离提取）。每条数据库语句结束后释放读取状态；不持有长期快照。跨库统计不是全库同一时刻的原子快照。数据库替换、步骤缩减和父关联补写须使相应缓存失效。
 
 回归包括真实列名的合成 SQLite、请求关联与计时配对、嵌套归属及循环、缺失与零值、缓存更新、整数/两位展示和窄屏布局。合成测试不代替实机验收。
 
@@ -88,7 +88,8 @@ Token 账本仅从步骤用量累计一次。生成记录用于匹配计时和�
   - `buildSig` 纳入 `runtimeId`，开启汉化时平滑替换 HUD-only 占位引擎；隔离隐藏子标签页并保持 BTW 兄弟输入框探测与有界 MutationObserver 扫描。
 - **Antigravity `2.36.0` 浮动输入宿主与子代理面板隔离**：`runtime/hud-manager.js` 显式排除 `[data-testid="aux-pane-floating-composer"]` 与 `[data-testid="aux-pane-floating-composer-host"]` 浮动输入宿主，并将 `[data-testid="subagent-tab-content"]` 纳入子分栏识别与嵌套选择器，避免主对话 HUD 误挂到辅助浮动输入层。
 
-## v1.4.0 双协议回环兼容与单轮任务耗时对齐
+## v1.4.0+ 双协议回环兼容、单轮任务耗时对齐与 2.41.1 适配
 
 - **Antigravity `2.40.0` `http/https` 回环双协议**：本机与 SSH 远端 CDP 探测同步兼容 `http://127.0.0.1:<port>` 与 `https://127.0.0.1:<port>`，对已钉 `https` 窗口禁止盲目降级并仍强制经进程属主与三联验真拦截非官方回环服务。
 - **单轮任务耗时口径对齐（`src/turn-task.ts`）**：洞察页「会话深度与单轮任务耗时」复用与 HUD 同口径的 `USER_INPUT`（`step_type=14`）轮次边界与模型/工具并集活跃耗时（排除人工等待与 `swarm_wait` 非运行步）。
+- **模块化运行时与 `2.41.1` 官中探测对齐**：浏览器侧 HUD 运行时按职责拆分为 `runtime/hud-bootstrap.js`、`hud-manager*.js`、`hud-instance*.js`、`hud-dom-*.js`、`hud-styles*.js` 等独立模块并整体纳入 `tsconfig.runtime.json` 的 `checkJs` 类型门禁；在 Antigravity `2.41.1+` 场景下，官中避让优先读取主世界 `chrome.i18n.getUILanguage()` 并在触发 `native_upstream` 时保持独立纯 HUD 通道运行。

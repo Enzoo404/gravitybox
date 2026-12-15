@@ -8,13 +8,13 @@
 
 ```bash
 node tools/update-scoop-manifest.mjs \
-  --version 1.3.1 \
-  --sidecar 成品/GravityBox-1.3.1-win-x64.zip.sha256 \
+  --version <version> \
+  --sidecar 成品/GravityBox-<version>-win-x64.zip.sha256 \
   --out build/scoop/gravitybox.json
 
 node tools/update-scoop-manifest.mjs \
-  --version 1.3.1 \
-  --sidecar 成品/GravityBox-1.3.1-win-x64.zip.sha256 \
+  --version <version> \
+  --sidecar 成品/GravityBox-<version>-win-x64.zip.sha256 \
   --out build/scoop/gravitybox.json \
   --check
 ```

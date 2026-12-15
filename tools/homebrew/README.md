@@ -11,14 +11,14 @@
    ```bash
    node tools/update-homebrew-cask.mjs \
      --manifest 成品/release-manifest.json \
-     --sidecar 成品/GravityBox-1.3.0-arm64.dmg.sha256 \
+     --sidecar 成品/GravityBox-<version>-arm64.dmg.sha256 \
      --out /path/to/homebrew-tap/Casks/gravitybox.rb
    ```
 3. 在 `homebrew-tap` 仓库提交并推送 `Casks/gravitybox.rb`：
    ```bash
    cd /path/to/homebrew-tap
    git add Casks/gravitybox.rb
-   git commit -m "feat(gravitybox): add 1.3.0 cask"
+   git commit -m "feat(gravitybox): add <version> cask"
    git push origin main
    ```
 4. 本机验证 Tap 语法与安装：

@@ -55,12 +55,12 @@ jobs:
         run: node tools/release-control.mjs inspect --require-all-platforms
 
   build-draft:
-    name: Verify & Prepare Draft DMG
+    name: Verify & Package macOS DMG
     if: ${{ github.event_name == 'push' || !inputs.inspect_only }}
     runs-on: macos-15
     timeout-minutes: 25
     permissions:
-      contents: write
+      contents: read
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -109,18 +109,16 @@ jobs:
           node tools/smoke-test-mac-package.mjs
           node tools/release-control.mjs manifest
 
-      - name: Create Draft Without Replacing Assets
-        shell: bash
-        run: |
-          node tools/release-control.mjs preflight
-          DMG="成品/GravityBox-${RELEASE_TAG#v}-arm64.dmg"
-          gh release create "$RELEASE_TAG" "$DMG" "$DMG.sha256" 成品/release-manifest.json \
-            --draft --verify-tag --title "GravityBox $RELEASE_TAG" --generate-notes
-          echo '草稿已生成。下载并验收此 DMG 后，通过 Publish Accepted Release 手动发布；不要重新构建。' >> "$GITHUB_STEP_SUMMARY"
-          cat "$DMG.sha256" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Verify Uploaded Draft Metadata
-        run: node tools/release-control.mjs inspect
+      - name: Upload macOS Release Assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gravitybox-macos-arm64
+          path: |
+            成品/GravityBox-*-arm64.dmg
+            成品/GravityBox-*-arm64.dmg.sha256
+            成品/release-manifest.json
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Preserve Verification Reports
         if: always()
@@ -130,3 +128,74 @@ jobs:
           path: 质检报告/
           retention-days: 7
           if-no-files-found: ignore
+
+  build-windows:
+    name: Verify & Package Windows x64
+    if: ${{ github.event_name == 'push' || !inputs.inspect_only }}
+    uses: ./.github/workflows/package-windows.yml
+    with:
+      ref: ${{ inputs.tag || github.ref_name }}
+      include_installer: true
+      run_smoke_test: true
+
+  assemble-draft:
+    name: Assemble Dual-Platform Draft Release
+    needs: [build-draft, build-windows]
+    if: ${{ github.event_name == 'push' || !inputs.inspect_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Checkout Tagged Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Download Dual-Platform Artifacts from Current Run
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/draft-assets"
+          mkdir -p "$STAGE/mac" "$STAGE/win"
+          gh run download "$GITHUB_RUN_ID" -n gravitybox-macos-arm64 -D "$STAGE/mac"
+          gh run download "$GITHUB_RUN_ID" -n gravitybox-windows-x64 -D "$STAGE/win"
+          echo "DRAFT_STAGE=$STAGE" >> "$GITHUB_ENV"
+
+      - name: Create Complete Dual-Platform Draft Without Replacing Assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          node tools/release-control.mjs preflight
+          VER="${RELEASE_TAG#v}"
+          MAC_DMG="$DRAFT_STAGE/mac/GravityBox-${VER}-arm64.dmg"
+          WIN_ZIP="$DRAFT_STAGE/win/GravityBox-${VER}-win-x64.zip"
+          WIN_EXE="$DRAFT_STAGE/win/GravityBox-${VER}-win-x64-setup.exe"
+          gh release create "$RELEASE_TAG" \
+            "$MAC_DMG" "$MAC_DMG.sha256" "$DRAFT_STAGE/mac/release-manifest.json" \
+            "$WIN_ZIP" "$WIN_ZIP.sha256" "$WIN_EXE" "$WIN_EXE.sha256" "$DRAFT_STAGE/win/release-manifest-win.json" \
+            --draft --verify-tag --title "GravityBox $RELEASE_TAG" --generate-notes
+          {
+            echo "## ✅ 双端 8 附件草稿已自动汇聚完成 ($RELEASE_TAG)"
+            echo ""
+            echo "下载并实机验收 DMG 与 Windows 安装器后，通过 **Publish Accepted Release** 手动公开；严禁重新构建。"
+            echo ""
+            echo '```text'
+            cat "$MAC_DMG.sha256"
+            cat "$WIN_ZIP.sha256"
+            cat "$WIN_EXE.sha256"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify Uploaded Dual-Platform Draft Metadata
+        run: node tools/release-control.mjs inspect --require-all-platforms

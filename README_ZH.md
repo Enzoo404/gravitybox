@@ -90,7 +90,7 @@
     </tr>
     <tr>
       <td><b>零改包汉化</b></td>
-      <td>独立 <b>「Antigravity 界面汉化」</b> 开关与显示语言解耦，运行时零重启切换（内置 <code>2.23.0</code>–<code>2.41.1</code> 已验证词典，可选纯数据词典热同步），不改写 <code>app.asar</code>；关闭后自动进入零词典纯 HUD 轻量模式，检测到官方原生中文时亦自动避让，对话正文、提示词、代码块、Diff 与终端全程受保护。</td>
+      <td>独立 <b>「Antigravity 界面汉化」</b> 开关与显示语言解耦，运行时零重启切换（内置 <code>2.23.0</code>–<code>2.41.1</code> 已验证词典，<code>2.41.1+</code> 兼容官方 <code>chrome.i18n</code> 目录并支持运行时直读官方 <code>zh-CN</code> 叠层，可选纯数据词典热同步），不改写 <code>app.asar</code>；关闭后自动进入零词典纯 HUD 轻量模式，检测到官方原生中文时亦自动避让，对话正文、提示词、代码块、Diff 与终端全程受保护。</td>
     </tr>
     <tr>
       <td><b>双周期配额</b></td>
@@ -105,8 +105,8 @@
       <td>对官方源库只读投影并写入 GravityBox 自有 SQLite 账本（覆盖桌面端与同源 <code>agy</code> CLI 会话，<code>#49</code>），核算等效 API 费用（可选同步公开定价表），支持区间加权输出速率（<code>tok/s</code>）、<b>「按模型｜按思考档」</b> 模型明细切换、官方 <b>5h / 本周配额周期</b> 筛选与 <b>100% 满额等效估算</b>、自然日历预设及 JSON/CSV 请求明细导出（<code>#35</code>）。</td>
     </tr>
     <tr>
-      <td><b>本地洞察</b></td>
-      <td>主控制台独立第 6 页「洞察」，提供 8 张 Bento 卡片（<b>开发画像</b>、<b>模型偏好</b>、<b>算力账单</b>、<b>缓存效率</b>、<b>额度价值</b>、<b>编码节律</b>、<b>会话深度与单轮耗时</b>、<b>生成速度</b>）、交互详情弹窗及单卡离线 PNG / PDF 导出（全程本地 Zero-PII 核算）。</td>
+      <td><b>本地洞察与年度回顾</b></td>
+      <td>主控制台独立第 6 页「洞察」，提供 8 张 Bento 卡片（<b>开发画像</b>、<b>模型偏好</b>、<b>算力账单</b>、<b>缓存效率</b>、<b>额度价值</b>、<b>编码节律</b>、<b>会话深度与单轮耗时</b>、<b>生成速度</b>）、交互详情弹窗与统一「分享」菜单（离线 PNG 导出与剪贴板复制），以及基于本地 Orbit 海报引擎的 <b>年度回顾</b> 3:4 纵向画廊与 6 幕全景长卷（全程本地 Zero-PII 核算）。</td>
     </tr>
     <tr>
       <td><b>免 TUN 代理</b></td>
@@ -379,7 +379,8 @@ flowchart LR
 ```bash
 git clone https://github.com/Enzoo404/gravitybox.git && cd gravitybox && npm ci
 npm test                # 编译 TS、校验价格资产并运行单元/集成测试
-npm run verify          # 全量发布门禁（TS + 单测 + 无头浏览器 E2E + Swift -O + 词典门禁）
+npm run check:arch      # 架构棘轮门禁（0 循环依赖、0 显式 any、单文件 <=800 行、runtime checkJs）
+npm run verify          # 全量发布门禁（隐私 + 架构 + TS + 单测 + 无头浏览器 E2E + Swift -O + 词典门禁）
 npm run package:mac     # 按本机 macOS 架构（arm64 / x86_64）构建 .app 与 .dmg
 npm run test:win        # 运行后端快测 + Win32 助手与 Tauri Rust 测试（Windows）
 npm run package:win     # 构建 Windows 自包含 .zip（附加 --installer 生成 NSIS .exe）
@@ -387,15 +388,15 @@ npm run package:win     # 构建 Windows 自包含 .zip（附加 --installer 生
 
 ```text
 gravitybox/
-├── native/       # Swift 6 / AppKit 主控制台、MenuFloatingPanel、双语运行时与更新器（macOS）
-├── src/          # Node 22 / TypeScript 核心引擎（IPC、双语、四阶段切号、配额、SQLite 账本、HUD、platform/）
+├── native/       # Swift 6 / AppKit 六页主控制台、MenuFloatingPanel、年度回顾、双语运行时与更新器（macOS）
+├── src/          # 模块化 Node 22 / TypeScript 核心引擎（accounts/、controller/、hud/、insights/、ipc/、poster/、usage/、platform/、upstream/）
 ├── windows/      # 同仓隔离的 Windows x64 客户端（win-helper Rust Win32 助手 + Tauri 2 / React 桌面端）
-├── runtime/      # CDP 注入脚本（DOM 增量翻译、保护守卫与双语 Telemetry HUD）
+├── runtime/      # CDP 注入脚本（DOM 增量翻译、保护守卫与双语 Telemetry HUD，受 checkJs 约束）
 ├── dict/         # 分层词典与本地覆盖配置
 ├── ui-strings/   # 各受支持正式版官方界面文案快照（2.23.0 – 2.41.1）
 ├── assets/       # 图标、i18n 语言包、模型目录、时序价格表与 Retina 实机截图
-├── test/         # 单元/集成、无头 Chromium 回归、跨平台隔离及原生 Swift UI 测试套件
-└── tools/        # 发布完整性校验、隐私/文档检查、打包脚本、冒烟测试与安装器脚本
+├── test/         # 按领域整合的单元/集成、无头 Chromium 回归、跨平台隔离及原生 Swift UI 测试套件
+└── tools/        # 完整性、架构/隐私/文档/海报审计门禁、打包冒烟与发版准备脚本
 ```
 
 </details>

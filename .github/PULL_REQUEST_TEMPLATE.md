@@ -16,7 +16,7 @@
 
 Before submitting, please confirm:
 
-- [ ] Ran `npm test` locally (and `npm run verify` for runtime, dictionary, native, or release-impacting changes; `npm run test:native-ui` when updating native UI; `npm run test:win` on Windows when changing `src/platform/` or `windows/`, verifying macOS `sourceDigest` isolation)
+- [ ] Ran `npm test` and `npm run check:arch` locally (and `npm run verify` for runtime, dictionary, native, or release-impacting changes; `npm run test:native-ui` when updating native UI; `npm run audit:poster` when changing poster layouts; `npm run test:win` on Windows when changing `src/platform/` or `windows/`, verifying macOS `sourceDigest` isolation)
 - [ ] Privacy & copyright guardrails upheld: no upstream `vendor/` binaries, real emails, OAuth tokens, or local user paths committed
 - [ ] Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/)
 

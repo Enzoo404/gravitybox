@@ -3,10 +3,19 @@ name: Sync Homebrew Tap
 on:
   release:
     types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        description: '已公开的正式版本标签（如 v1.4.0）'
+        required: true
+        type: string
+    secrets:
+      HOMEBREW_TAP_TOKEN:
+        required: false
   workflow_dispatch:
     inputs:
       tag:
-        description: '已公开的正式版本标签（如 v1.3.1）'
+        description: '已公开的正式版本标签（如 v1.4.0）'
         required: true
         type: string
 
@@ -22,6 +31,7 @@ jobs:
     name: Update Enzoo404/homebrew-tap Cask
     if: >-
       github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'workflow_call' ||
       (github.event.release.draft == false && github.event.release.prerelease == false)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -31,6 +41,7 @@ jobs:
       RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
     steps:
       - name: Validate Tag & Token
+        id: guard
         shell: bash
         run: |
           set -euo pipefail
@@ -39,21 +50,30 @@ jobs:
             exit 1
           }
           if [ -z "$TAP_TOKEN" ]; then
-            echo "缺少 Secret HOMEBREW_TAP_TOKEN，无法推送至 Enzoo404/homebrew-tap" >&2
-            exit 1
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              echo "缺少 Secret HOMEBREW_TAP_TOKEN，无法推送至 Enzoo404/homebrew-tap" >&2
+              exit 1
+            fi
+            echo "::warning title=Homebrew Tap 同步已跳过::未配置 Secret HOMEBREW_TAP_TOKEN，已跳过 ${RELEASE_TAG} 的自动同步。"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
 
       - name: Checkout Main Repository
+        if: steps.guard.outputs.enabled == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: main-repo
 
       - name: Setup Node.js 22
+        if: steps.guard.outputs.enabled == 'true'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
 
       - name: Verify Published Release State & Download Assets
+        if: steps.guard.outputs.enabled == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -110,6 +130,7 @@ jobs:
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Checkout Homebrew Tap Repository
+        if: steps.guard.outputs.enabled == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: Enzoo404/homebrew-tap
@@ -117,6 +138,7 @@ jobs:
           path: tap-repo
 
       - name: Render & Verify Casks/gravitybox.rb
+        if: steps.guard.outputs.enabled == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -135,6 +157,7 @@ jobs:
             --check
 
       - name: Commit & Push Updated Cask
+        if: steps.guard.outputs.enabled == 'true'
         working-directory: tap-repo
         shell: bash
         run: |

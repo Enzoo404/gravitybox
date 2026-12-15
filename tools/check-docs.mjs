@@ -254,10 +254,29 @@ export async function checkDocs({
   await checkDocFile('README.md', readmePath);
   const readmeMainText = await readText(readmePath);
   checkSupportedBundleRange('README.md', readmeMainText);
+  if (existsSync(readmeMainText ? readmePath : '')) {
+    const forbiddenEnL10n = lastClaim(readmeMainText, /(?:汉化|词典热同步|dictionary\s+(?:hot\s+)?sync|native_upstream)/gi);
+    if (forbiddenEnL10n) {
+      add('error', 'DOC_EN_AUDIENCE_LEAK', 'README.md', forbiddenEnL10n.line, `英文 README.md 不得包含面向中文受众的汉化/词典热同步表述：${forbiddenEnL10n.text}`);
+    }
+  }
+  const checkRetiredPdfExport = (file, text) => {
+    if (!text) return;
+    const pdfClaim = lastClaim(text, /(?:PNG\s*\/\s*PDF|PDF\s+card\s+export|离线单卡\s*PNG\s*\/\s*PDF)/gi);
+    if (pdfClaim) {
+      add('error', 'DOC_RETIRED_FEATURE_STALE', file, pdfClaim.line, `文档仍提及已移除的 PDF 导出能力：${pdfClaim.text}`);
+    }
+  };
+  checkRetiredPdfExport('README.md', readmeMainText);
+  const hudArchPath = join(root, 'docs', 'CONVERSATION_STATUS_HUD_ARCHITECTURE.md');
+  if (existsSync(hudArchPath)) {
+    checkSupportedBundleRange('docs/CONVERSATION_STATUS_HUD_ARCHITECTURE.md', await readText(hudArchPath));
+  }
   if (existsSync(readmeZhPath)) {
     await checkDocFile('README_ZH.md', readmeZhPath);
     const readmeZhText = await readText(readmeZhPath);
     checkSupportedBundleRange('README_ZH.md', readmeZhText);
+    checkRetiredPdfExport('README_ZH.md', readmeZhText);
     if (readmeMainText && readmeZhText && !existsSync(readmeEnPath)) {
       verify(
         'error',
@@ -320,6 +339,7 @@ export async function checkDocs({
         verify('error', 'DOC_VERSION_MISSING', 'PROJECT.md', null, `PROJECT.md 未声明当前版本 ${facts.version}`, false);
       }
       checkSupportedBundleRange('PROJECT.md', projectText);
+      checkRetiredPdfExport('PROJECT.md', projectText);
     }
   }
 

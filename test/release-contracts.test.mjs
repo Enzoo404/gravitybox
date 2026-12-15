@@ -255,7 +255,12 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
         if (!line || line.startsWith('#')) continue;
         const match = /^(?:-\s*)?uses:\s*([^\s#]+)/.exec(line);
         if (match) {
-          assert.match(match[1], shaUsesRe, `${name} 存在未使用 40 位 commit SHA 锁定的 Action：${match[1]}`);
+          const ref = match[1];
+          if (/^\.\/\.github\/workflows\/[A-Za-z0-9_.-]+\.yml$/.test(ref)) {
+            assert.ok(files.includes(ref.split('/').pop()), `${name} 引用的本地可复用工作流不存在：${ref}`);
+            continue;
+          }
+          assert.match(ref, shaUsesRe, `${name} 存在未使用 40 位 commit SHA 锁定的 Action：${ref}`);
         }
       }
     }

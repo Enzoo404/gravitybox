@@ -643,8 +643,8 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
 }
 
 #if !NATIVE_UI_TEST
-@main struct GravityBoxMain {
-    static func main() {
+public enum GravityBoxEntrypoint {
+    public static func run() {
         if let i = CommandLine.arguments.firstIndex(of: "--install-update"), i + 1 < CommandLine.arguments.count {
             if let envLang = ProcessInfo.processInfo.environment["GRAVITYBOX_LANGUAGE"]?.trimmingCharacters(in: .whitespacesAndNewlines),
                !envLang.isEmpty {
@@ -666,5 +666,4 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         withExtendedLifetime(delegate) { app.run() }
     }
 }
-
 #endif

@@ -53,7 +53,14 @@ async function override(entries, atomic = false) {
   if (atomic) { await writeFile(file + '.tmp', JSON.stringify(entries)); await rename(file + '.tmp', file); }
   else await writeFile(file, JSON.stringify(entries));
 }
+const browserFilter = (() => {
+  const idx = process.argv.indexOf('--filter');
+  return idx >= 0 && process.argv[idx + 1] ? process.argv[idx + 1].toLowerCase() : '';
+})();
 async function check(name, fn) {
+  if (browserFilter && !name.toLowerCase().includes(browserFilter)) {
+    return;
+  }
   try {
     await fn();
     checks.push({ name, passed: true });

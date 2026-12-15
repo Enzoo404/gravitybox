@@ -101,6 +101,10 @@ jobs:
       - name: Run architecture gate
         run: npm run check:arch
 
+      - name: Run Win32 helper Rust lint (clippy)
+        working-directory: windows/win-helper
+        run: cargo clippy --all-targets
+
       - name: Run Win32 helper Rust tests
         working-directory: windows/win-helper
         run: cargo test

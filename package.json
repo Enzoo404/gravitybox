@@ -16,12 +16,20 @@
   "homepage": "https://github.com/Enzoo404/gravitybox#readme",
   "scripts": {
     "build": "node tools/clean-dist.mjs && tsc && node tools/copy-runtime.mjs",
+    "lint": "biome lint",
+    "format": "biome format --write",
     "test": "npm run build && node tools/sync-pricing-feed.mjs && node tools/run-tests.mjs",
     "test:unit": "npm run build && node tools/run-tests.mjs",
     "test:fast": "npm run build && node tools/run-tests.mjs --fast",
+    "test:changed": "node tools/pre-push-gate.mjs",
     "test:native": "npm run build && node tools/run-tests.mjs --native",
     "test:native-ui": "node --test test/native-ui.mjs",
     "test:browser": "npm run build && node test/browser.mjs",
+    "screenshots:mac": "GRAVITYBOX_CAPTURE_SCREENSHOTS=1 npm run test:native-ui && swift tools/generate-screenshots.swift",
+    "screenshots:win": "npm --prefix windows/app run build && npm --prefix windows/app run screenshots",
+    "screenshots:hud": "npm run build && node tools/capture-hud-screenshots.mjs",
+    "screenshots": "npm run screenshots:mac && npm run screenshots:win && npm run screenshots:hud",
+    "release:bump": "node tools/release-bump.mjs",
     "check:swift": "node tools/native-build.mjs --typecheck",
     "check:privacy": "node tools/check-privacy.mjs",
     "check:arch": "node tools/check-arch.mjs",
@@ -62,7 +70,8 @@
     "node": ">=22.15.0 <23"
   },
   "devDependencies": {
-    "typescript": "5.9.3",
-    "@types/node": "22.20.5"
+    "@biomejs/biome": "2.6.11",
+    "@types/node": "22.20.5",
+    "typescript": "5.9.3"
   }
 }

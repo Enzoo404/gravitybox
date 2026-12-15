@@ -60,7 +60,7 @@
 | **In-IDE Telemetry HUD** | Embeds a native-themed 3-capsule toolbar below every chat composer (including BTW side panes) displaying turn duration, `tok/s`, total tokens, KV cache hit rate, compactions, and live context fill—with upward breakdown popovers. |
 | **5h &amp; Weekly Quota Clarity** | Reads real-time **5-Hour**, **Weekly**, and standalone high-tier pools directly from local or SSH `language_server` processes (zero cloud API polling), with **Manual Only** zero-background mode and **Standby Advisor**. |
 | **API Cost, Speed &amp; Effort Analytics** | Read-only SQLite ledger (covering both Antigravity desktop &amp; same-origin `agy` CLI sessions, `#49`) tracks **Est. API Cost** (plus optional live pricing sync), weighted **Output Speed** (`tok/s`), **By Model \| By Effort** breakdowns, official **5h / Weekly Quota Cycle** filters, **100% Quota Value** estimates, natural calendar presets, and JSON/CSV exportable **Request Logs** (`#35`). |
-| **Local Coding Insights** | Dedicated **Insights** page with 8 Bento cards (**Developer Profile**, **Model Mix**, **Compute Value**, **Cache Hit**, **Quota Value**, **Coding Rhythm**, **Session Depth &amp; Turn Duration**, **Token Velocity**), interactive detail sheets, and offline PNG/PDF card exports—all computed locally with Zero-PII. |
+| **Local Coding Insights &amp; Annual Replay** | Dedicated **Insights** page with 8 Bento cards (**Developer Profile**, **Model Mix**, **Compute Value**, **Cache Hit**, **Quota Value**, **Coding Rhythm**, **Session Depth &amp; Turn Duration**, **Token Velocity**), interactive detail sheets with unified **Share** menu (offline PNG export &amp; clipboard copy), and the **Annual Replay** 3:4 vertical poster gallery powered by the local Orbit SVG engine (6 chapters + panoramic year scroll)—all computed locally with Zero-PII. |
 | **Safe Account Switching &amp; Masking** | Capture live sessions, batch-import/export JSON or auto-scan local third-party Antigravity tool credentials (`#51`; Windows also offers optional browser OAuth sign-in when configured), sync `agy` CLI tokens, redact names, emails, and SSH host labels with one hotkey (`⇧⌘M` / `Ctrl+Shift+M`), and switch cleanly via a 4-phase atomic transaction with rollback safeguards. |
 | **Proxy Forwarding (No TUN) &amp; Storage Trim** | Inject system or manual `http(s)://` proxies into Antigravity without TUN mode (plus shell-override alerts), and move allowlisted runtime caches safely to macOS Trash or Windows Recycle Bin (restorable from OS Trash/Recycle Bin; Windows falls back to an in-app `maintenance-trash` folder with in-app undo only if Recycle Bin is unavailable). |
 | **SSH Remote &amp; Unified Ledger** | Extends the live HUD, read-only per-host quotas, and incremental usage sync to Antigravity `2.33.0+` SSH remote windows over local CDP—without spawning external `ssh` processes. |
@@ -305,7 +305,8 @@ Requires **Node.js `>=22.15.0 <23`**, **Xcode Command Line Tools** on macOS (plu
 ```bash
 git clone https://github.com/Enzoo404/gravitybox.git && cd gravitybox && npm ci
 npm test                # Build TS, verify pricing parity, and run unit/integration suites
-npm run verify          # Full gate: TS, tests, headless Chromium E2E, Swift -O (macOS)
+npm run check:arch      # Architecture ratchet gate (0 cycles, 0 explicit any, <=800 lines, runtime checkJs)
+npm run verify          # Full gate: privacy, arch, TS, tests, headless Chromium E2E, Swift -O (macOS)
 npm run package:mac     # Build .app and .dmg for local macOS architecture (arm64 / x86_64)
 npm run test:win        # Backend fast tests + Win32 helper & Tauri Rust tests (Windows)
 npm run package:win     # Self-contained Windows .zip (pass --installer for NSIS .exe)
@@ -313,13 +314,13 @@ npm run package:win     # Self-contained Windows .zip (pass --installer for NSIS
 
 ```text
 gravitybox/
-├── native/       # Swift 6 / AppKit console, MenuFloatingPanel, updater (macOS)
-├── src/          # Node 22 / TypeScript core (IPC, 4-phase switch, quota, SQLite ledger, HUD, platform/)
+├── native/       # Swift 6 / AppKit 6-page console, MenuFloatingPanel, Annual Replay & updater (macOS)
+├── src/          # Modular Node 22 / TypeScript core (accounts/, controller/, hud/, insights/, ipc/, poster/, usage/, platform/, upstream/)
 ├── windows/      # Co-located Windows x64 client (win-helper Rust Win32 helper + Tauri 2 / React app)
-├── runtime/      # CDP isolated-world scripts (In-IDE Telemetry HUD & theme sync)
+├── runtime/      # CDP isolated-world scripts (In-IDE Telemetry HUD & theme sync, checkJs verified)
 ├── assets/       # Icons, model catalog, pricing feed, Retina screenshots
-├── test/         # Unit, integration, headless Chromium E2E, cross-platform & Swift UI tests
-└── tools/        # Integrity, privacy/docs checks, packaging, smoke tests, installer scripts
+├── test/         # Domain-consolidated unit/integration, headless Chromium E2E, cross-platform & Swift UI tests
+└── tools/        # Integrity, architecture/privacy/docs/poster gates, packaging, smoke tests & release tooling
 ```
 
 </details>
