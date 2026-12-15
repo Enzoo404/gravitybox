@@ -21,16 +21,11 @@ export function renderSecondaryCardChart(
   prims: CartesianPrimitives & SpecializedPrimitives & AdvancedPrimitives,
 ): ReactNode {
   const {
-    W,
-    H,
     card,
     detail,
-    subMode,
     subTabId,
     emptyLabel,
     t,
-    hoverIdx,
-    setHoverIdx,
     hoverCell,
     setHoverCell,
     onHoverChange,

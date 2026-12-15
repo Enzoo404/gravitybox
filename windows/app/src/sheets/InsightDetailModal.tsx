@@ -16,12 +16,10 @@ import {
 } from '../lib/posterExport';
 import { backendRequest, isBackendRequestError } from '../lib/tauri';
 import type {
-  ComputeCostBreakdown,
   DevProfileHighlight,
   InsightCardPayload,
   InsightMetricPill,
   InsightsRangeId,
-  ModelHandoffPair,
   PosterSvgReply,
   QuotaValueSeriesSummary,
 } from '../lib/types';

@@ -6,7 +6,6 @@ import type {
 import {
   CHART_PALETTE,
   arr,
-  fmtUsd,
   num,
   optNum,
   str,

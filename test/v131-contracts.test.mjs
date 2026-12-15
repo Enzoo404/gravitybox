@@ -103,7 +103,7 @@ test('[02] Windows 汇总和流式明细 JSON/CSV 最终文件隐去完整账号
 });
 
 test('[08] 隐私导出兜底脱敏无 email 历史账号、保留全部账号哨兵，并拦截换行与特殊空白公式注入', async t => {
-  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { mkdtemp, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const ts = (await import('typescript')).default;

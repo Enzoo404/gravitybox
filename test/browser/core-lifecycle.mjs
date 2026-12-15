@@ -6,10 +6,7 @@ import { DEEP_STEPS } from '../../dist/deep-scan.js';
 
 export async function runCoreLifecycleChecks(ctx) {
   const {
-    main, state, origin, port, temp, root, chrome,
-    initialDictionaryVersion,
-    check, until, command, text, status, override,
-    documentReady, normalizePage, openIsolatedPage, collectUntranslatedFull, browserCommand,
+    main, state, origin, port, initialDictionaryVersion, check, until, command, text, status, override, documentReady, normalizePage, collectUntranslatedFull, browserCommand,
   } = ctx;
   await check('基础翻译与属性翻译', async () => {
     await until(async () => await text(main, '#settings') === '设置');
@@ -224,12 +221,7 @@ export async function runCoreLifecycleChecks(ctx) {
 }
 
 export async function runExitCheck(ctx) {
-  const {
-    main, state, origin, port, temp, root, chrome,
-    initialDictionaryVersion,
-    check, until, command, text, status, override,
-    documentReady, normalizePage, openIsolatedPage, collectUntranslatedFull, browserCommand,
-  } = ctx;
+  const { main, chrome, check, until, command, text } = ctx;
   const { finalStatus } = await ctx.captureMetrics();
   await check('退出助手撤销翻译且不退出浏览器', async () => {
     await command('stop'); await until(async () => ctx.backend.exitCode === 0);

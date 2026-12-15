@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { join, resolve } from 'node:path';
+import { join, } from 'node:path';
 import { TEST_CHROME_PATH } from './setup-test-browser.mjs';
 import { resolveChromeBinaryOrThrow } from './lib/chrome.mjs';
 import { isDirectEntry } from './lib/common.mjs';

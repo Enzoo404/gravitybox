@@ -3,7 +3,6 @@ import { Activity, ChevronRight, Sparkles, X } from 'lucide-react';
 import type {
   DevProfileDimension,
   DevProfileModifier,
-  InsightCardId,
   InsightCardPayload,
 } from '../../lib/types';
 import {

@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, } from 'node:path';
 import {
   WIN_RELEASE_BUILD_META_REL,
   sourceDigest,

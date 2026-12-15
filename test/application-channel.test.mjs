@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { spawn } from 'node:child_process';
-import { createConnection } from 'node:net';
 import { once } from 'node:events';
 import {
   ALLOWED_DATA_DIRECTORY_NAMES,

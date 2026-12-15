@@ -4,10 +4,7 @@ import { join } from 'node:path';
 
 export async function runModernVersionsChecks(ctx) {
   const {
-    main, state, origin, port, temp, root, chrome,
-    initialDictionaryVersion,
-    check, until, command, text, status, override,
-    documentReady, normalizePage, openIsolatedPage, collectUntranslatedFull, browserCommand,
+    main, origin, root, check, until, command, text, status, openIsolatedPage, collectUntranslatedFull, browserCommand,
   } = ctx;
   await check('Issue #38 全局防误汉化：文件树/面包屑/编辑器标签页/目录视图/分支/终端/搜索/下载/标识符大小写保护', async () => {
     const tree = await main.send('Page.getFrameTree');

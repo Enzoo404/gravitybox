@@ -245,7 +245,7 @@ export async function rendererSources(origin: string, main: string, signal: Abor
       const source = buffer.toString('utf8'); bytes += buffer.length;
       resources.push({ id: url.pathname, scope: 'renderer', source });
       for (const ref of staticReferences(source)) queue.push(new URL(ref, url).pathname);
-    } catch (error) { signal.throwIfAborted(); skipped.push({ id: url.pathname, reason: bt('coverage.skip.read_failed') }); }
+    } catch (_error) { signal.throwIfAborted(); skipped.push({ id: url.pathname, reason: bt('coverage.skip.read_failed') }); }
     progress(resources.length, resources.length + queue.length);
   }
   return { resources, skipped };

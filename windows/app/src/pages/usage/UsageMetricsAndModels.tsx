@@ -2,16 +2,9 @@ import type { Dispatch, SetStateAction } from 'react';
 import {
   BarChart2,
   ChevronRight,
-  Clock,
-  DollarSign,
   FileText,
   Gauge,
-  Info,
-  Layers,
-  List,
-  Scale,
   Tag,
-  Zap,
 } from 'lucide-react';
 import { DonutChart, type DonutSlice } from '../../components/DonutChart';
 import { BrandIcons } from '../../components/ModelIcon';

@@ -685,7 +685,7 @@ test('P2-17 ~ P2-22: 语言包补齐、HUD 三方同步、template 上下文、s
 });
 
 test('模板规则双向隔离、实体槽位收紧、全量语料碰撞门禁与 JSX 内联组提取校验', async () => {
-  const [engineSrc, ui234Raw, ui235Raw, ui236Raw, ui238Raw, dictRaw] = await Promise.all([
+  const [_engineSrc, ui234Raw, ui235Raw, ui236Raw, ui238Raw, dictRaw] = await Promise.all([
     readFile(fileURLToPath(new URL('../dist/engine.js', import.meta.url)), 'utf8'),
     readFile(fileURLToPath(new URL('../ui-strings/2.34.0.json', import.meta.url)), 'utf8'),
     readFile(fileURLToPath(new URL('../ui-strings/2.35.2.json', import.meta.url)), 'utf8'),
@@ -831,7 +831,7 @@ test('模板规则双向隔离、实体槽位收紧、全量语料碰撞门禁�
 });
 
 test('Antigravity 2.38.0 新增词条、专名保留与动态模板规则完整登记', async () => {
-  const [dictRaw, engineSrc, bundleSrc] = await Promise.all([
+  const [dictRaw, _engineSrc, bundleSrc] = await Promise.all([
     readFile(fileURLToPath(new URL('../dict/base.json', import.meta.url)), 'utf8'),
     readFile(fileURLToPath(new URL('../dist/engine.js', import.meta.url)), 'utf8'),
     readFile(fileURLToPath(new URL('../src/bundle.ts', import.meta.url)), 'utf8'),
@@ -997,7 +997,7 @@ test('Antigravity 2.38.0 新增词条、专名保留与动态模板规则完整�
 });
 
 test('Antigravity 2.36.0 新增词条、专名保留与动态模板规则完整登记', async () => {
-  const [dictRaw, engineSrc, bundleSrc] = await Promise.all([
+  const [dictRaw, _engineSrc, bundleSrc] = await Promise.all([
     readFile(fileURLToPath(new URL('../dict/base.json', import.meta.url)), 'utf8'),
     readFile(fileURLToPath(new URL('../dist/engine.js', import.meta.url)), 'utf8'),
     readFile(fileURLToPath(new URL('../src/bundle.ts', import.meta.url)), 'utf8'),

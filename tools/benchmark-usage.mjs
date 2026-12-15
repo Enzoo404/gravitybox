@@ -89,7 +89,7 @@ async function main() {
       ledger = new UsageLedger(directory);
       const now = Math.floor(Date.now() / 1000), batchSize = 5000;
       const models = ['benchmark-model', 'benchmark-tiered', 'benchmark-zero'];
-      const daySpanSec = 400 * 86400;
+      const _daySpanSec = 400 * 86400;
       const sessionCount = Math.max(100, Math.min(20000, Math.floor(count / 4)));
       const maxTurnsPerSession = Math.max(1, Math.ceil(count / sessionCount));
       const targetSpanSec = maxTurnsPerSession > 1 ? 140 * 86400 : 0;

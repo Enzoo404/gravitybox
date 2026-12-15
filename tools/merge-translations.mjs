@@ -26,7 +26,7 @@
 import { readFile, mkdir } from 'node:fs/promises';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { SUPPORTED_BUNDLES, normalizeText as normalize } from '../dist/bundle.js';
+import { normalizeText as normalize } from '../dist/bundle.js';
 import { validateEntries } from '../dist/dictionary.js';
 import { atomicJson } from '../dist/files.js';
 import { preservedIdentifier, PROPER_NOUNS, GLOSSARY_RULES } from '../dist/coverage.js';

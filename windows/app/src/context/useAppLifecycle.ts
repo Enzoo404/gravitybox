@@ -18,7 +18,6 @@ import {
   getAppInfo,
   listenEvent,
   loadUiConfig,
-  quitAntigravityAndWait,
   safeRelaunchAntigravity,
 } from '../lib/tauri';
 import type {
@@ -30,8 +29,6 @@ import type {
   PageKey,
   PostUpdateNotice,
   UiConfig,
-  UsagePeriodKey,
-  UsageSummaryReply,
 } from '../lib/types';
 import type { UsageCacheCoordinator } from '../lib/usage-cache-state';
 import type { AppContextValue, UpdateCheckState } from './app-context-types';

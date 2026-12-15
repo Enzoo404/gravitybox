@@ -1,28 +1,20 @@
 import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from 'react';
 import {
-  AlertCircle,
   AlertTriangle,
   Calendar,
   Check,
   ChevronDown,
   CircleUserRound,
   Download,
-  FileJson,
-  FileSpreadsheet,
   Layers,
   RotateCw,
-  Server,
-  SlidersHorizontal,
   Timer,
 } from 'lucide-react';
 import { UsageCustomRangePopover } from '../../components/UsageCustomRangePopover';
-import { formatShortTime } from '../../lib/format';
 import type { CustomDatePreset } from '../../lib/date';
 import type { ResolvedLocale } from '../../lib/i18n';
 import {
-  normalizeSshEnvironment,
   sshStateI18nKey,
-  sshStatePillClass,
   type NormalizedSshEnv,
 } from '../../lib/ssh';
 import type {

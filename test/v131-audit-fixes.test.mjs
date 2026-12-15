@@ -15,7 +15,6 @@ import { UsageStatsManager } from '../dist/usage.js';
 import {
   aggregateLedger,
   ensureEventIndexSynced,
-  invalidateAggregateIndexCache,
   isEventIndexCurrent,
   ledgerEventPage,
   resetEventIndexBackfillState,
@@ -599,8 +598,7 @@ test('P1-1: 首次聚合不阻塞全量建索引，分批可中断可续跑补�
 });
 
 test('P1-2 & P2-2: Windows 流式导出（100,001 条/短页/空页/总数变化/取消/写入失败）与缓存乱序防覆盖', async () => {
-  // 通过 TypeScript 转译或 esbuild 验证真实 Windows 模块逻辑
-  const { build } = await import('esbuild').catch(() => ({ build: null }));
+  // 通过 TypeScript 转译验证真实 Windows 模块逻辑
   const winExportModPath = join(process.cwd(), 'windows/app/src/lib/usage-log-export.ts');
   const winCacheModPath = join(process.cwd(), 'windows/app/src/lib/usage-cache-state.ts');
   const st1 = await stat(winExportModPath);

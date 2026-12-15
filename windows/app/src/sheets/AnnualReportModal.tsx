@@ -10,25 +10,9 @@ export { canReuseAnnualPreviewPage };
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import {
-  ChevronLeft,
-  ChevronRight,
-  Copy,
-  Download,
-  FolderDown,
-  Image as ImageIcon,
-  RotateCw,
-  SlidersHorizontal,
-  Sparkles,
-  X,
-} from 'lucide-react';
 import { Modal } from '../components/Modal';
 import { useAppShell } from '../context/AppContext';
 import {
-  copyPosterPngToClipboard,
-  exportPosterPng,
-  exportPosterPngBatch,
-  extractFileName,
   looksLikeEmail,
 } from '../lib/posterExport';
 import { backendRequest, isBackendRequestError } from '../lib/tauri';

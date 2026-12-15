@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { AccountsManager } from '../dist/accounts.js';
 import { commitAccountAndIndex } from '../dist/files.js';
 
-function makeAccount(id, email, label = null) {
+function _makeAccount(id, email, label = null) {
   const now = Math.floor(Date.now() / 1000);
   return {
     id,

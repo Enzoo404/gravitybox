@@ -17,7 +17,7 @@ import { replaceTopicRow } from '../dist/account-state.js';
 import { bt, getActiveLocale, setActiveLocale } from '../dist/i18n.js';
 import { ProtobufWriter as Writer } from '../dist/protobuf.js';
 
-const execFileAsync = promisify(execFile);
+const _execFileAsync = promisify(execFile);
 
 function buildKeychainSecret(tokenObj, idTokenEmail) {
   const payload = JSON.stringify({

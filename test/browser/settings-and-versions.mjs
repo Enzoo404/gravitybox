@@ -6,10 +6,7 @@ import { CDP } from '../../dist/cdp.js';
 export async function runSettingsAndVersionsChecks(ctx) {
   let main = ctx.main;
   const {
-    page, state, origin, port, temp, root, chrome,
-    initialDictionaryVersion,
-    check, until, command, text, status, override,
-    documentReady, normalizePage, openIsolatedPage, collectUntranslatedFull, browserCommand,
+    page, origin, port, root, check, until, command, text, status, override, documentReady, openIsolatedPage, collectUntranslatedFull, browserCommand,
   } = ctx;
   await check('动态规则和内联模板记录真实命中，英文对照不被报告为漏译',async()=>{
     const tree=await main.send('Page.getFrameTree'),ctx=await main.send('Page.createIsolatedWorld',{frameId:tree.frameTree.frame.id,worldName:'GRAVITYBOX-localization-v1'});

@@ -356,7 +356,6 @@ export async function executeDictionaryFeedSyncNow(
         }
       }
       lastError = error;
-      continue;
     } finally {
       clearTimeout(timer);
     }

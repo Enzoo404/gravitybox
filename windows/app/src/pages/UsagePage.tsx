@@ -6,7 +6,6 @@ import {
   formatCompactCount,
   formatCompactTokens,
   formatInteger,
-  formatOutputTps,
   usageScopeText,
 } from '../lib/format';
 import {
@@ -15,8 +14,6 @@ import {
 } from '../lib/ssh';
 import type {
   AvailableAccountUsageOption,
-  EnvironmentNode,
-  FixedUsagePeriodKey,
   UsagePeriodKey,
   UsageSummaryReply,
 } from '../lib/types';
@@ -409,8 +406,6 @@ export function UsagePage() {
       : undefined;
 
   const {
-    foldedModelRows,
-    effortModelRows,
     hasThinkingEffortVariants,
     showEffortSplit,
     modelRows,

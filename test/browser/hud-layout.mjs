@@ -2,10 +2,7 @@ import assert from 'node:assert/strict';
 
 export async function runHudLayoutChecks(ctx) {
   const {
-    main, state, origin, port, temp, root, chrome,
-    initialDictionaryVersion,
-    check, until, command, text, status, override,
-    documentReady, normalizePage, openIsolatedPage, collectUntranslatedFull, browserCommand,
+    main, check, until,
   } = ctx;
   await check('HUD 独立挂载不覆盖输入区、窄屏单行、向上弹出及输入框零焦点争夺', async () => {
     await main.send('Page.bringToFront');

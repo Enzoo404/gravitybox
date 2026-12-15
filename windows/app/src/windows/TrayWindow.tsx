@@ -5,57 +5,37 @@ import { TrayAccountsTab } from './tray/TrayAccountsTab';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Circle,
   ExternalLink,
-  Eye,
-  EyeOff,
   Globe,
   Languages,
   Moon,
   MoreHorizontal,
   Power,
   RotateCw,
-  Server,
   Settings,
   Sun,
 } from 'lucide-react';
 import { BrandMark } from '../components/BrandMark';
 import { DebugPortBanner } from '../components/DebugPortBanner';
 import { Modal } from '../components/Modal';
-import { BrandIcons } from '../components/ModelIcon';
-import { QuotaMeterRow } from '../components/QuotaBar';
-import { TierBadge } from '../components/TierBadge';
 import { ToastBanner } from '../components/Toast';
-import { TrendChart, type TrendBarPoint } from '../components/TrendChart';
+import { type TrendBarPoint } from '../components/TrendChart';
 import { useApp } from '../context/AppContext';
 import {
   bucketDailyTrends,
-  displayAccountIdentity,
   foldThinkingVariants,
-  formatCompactTokens,
-  formatInteger,
-  formatShortTime,
-  formatUsd,
-  localizedModelLabel,
-  normalizeTier,
   parseHourIndex,
   sortModelsByUsage,
 } from '../lib/format';
-import { formatBarTitleParts, parseQuotaContract } from '../lib/quota';
+import { parseQuotaContract } from '../lib/quota';
 import {
   fuseAccountWithSshHosts,
   normalizeSshEnvironment,
-  sshStateI18nKey,
-  sshStatePillClass,
   sshStateSortOrder,
-  toEpochMs,
   type NormalizedSshEnv,
 } from '../lib/ssh';
 import { hideTrayWindow, quitApp, setTrayAutohideSuppressed, showMainWindow } from '../lib/tauri';
-import type { FixedUsagePeriodKey, LanguageSetting, UsageSummaryReply } from '../lib/types';
+import type { LanguageSetting, UsageSummaryReply } from '../lib/types';
 
 export function TrayWindow() {
   const {

@@ -394,7 +394,6 @@ export async function executeRemotePricingSync(options: {
       return await finalizeWrite();
     } catch (err: unknown) {
       lastError = err;
-      continue;
     } finally {
       clearTimeout(timer);
     }

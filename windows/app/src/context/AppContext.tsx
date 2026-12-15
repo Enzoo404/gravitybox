@@ -9,7 +9,6 @@ import {
 } from 'react';
 import { maskEmailsInText } from '../lib/format';
 import {
-  getSystemLocales,
   normalizeLanguageSetting,
   resolveLocale,
   translate,
@@ -17,7 +16,6 @@ import {
 } from '../lib/i18n';
 import {
   NAVIGATION_VERSION,
-  PAGE_INDEX_MAP,
   pageKeyToIndex,
 } from '../lib/navigation';
 import {
@@ -31,7 +29,6 @@ import {
 import type {
   AppInfo,
   EnvironmentNode,
-  LanguageSetting,
   PageKey,
   ThemeMode,
   UiConfig,

@@ -43,7 +43,7 @@ export async function readPluginCatalog(root: string, signal: AbortSignal): Prom
       if(stat.ino!==info.ino||stat.dev!==info.dev||stat.size>262144)throw new Error();
       const buffer=Buffer.alloc(stat.size+1);const {bytesRead}=await handle.read(buffer,0,buffer.length,0);if(bytesRead>262144)throw new Error();signal.throwIfAborted();
       catalog.inspectedFiles++;const value=pluginDisplay(JSON.parse(buffer.subarray(0,bytesRead).toString()),entry.name);if(value)catalog.entries.push(value);else catalog.skipped++;
-    }catch(error){signal.throwIfAborted();catalog.skipped++;}finally{await handle?.close();}
+    }catch(_error){signal.throwIfAborted();catalog.skipped++;}finally{await handle?.close();}
   }
   catalog.limited=names.length>500;return catalog;
 }

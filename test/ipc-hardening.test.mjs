@@ -10,7 +10,6 @@ import { fileURLToPath } from 'node:url';
 import { resolveClientIpcTarget } from '../dist/platform/index.js';
 import { sanitizeErrorMessage } from '../dist/ipc/utils.js';
 import { IdempotencyStore } from '../dist/ipc-idempotency.js';
-import { UsageLedger } from '../dist/usage-ledger.js';
 import { UsageStatsManager } from '../dist/usage.js';
 import { computeInsightsReport } from '../dist/usage-insights.js';
 import { getActiveLocale, setActiveLocale } from '../dist/i18n.js';

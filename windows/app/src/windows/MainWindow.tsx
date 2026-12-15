@@ -73,7 +73,7 @@ export function MainWindow() {
         updateCheck.status,
       ),
   );
-  const latestTag = updateCheck.latestVersion
+  const _latestTag = updateCheck.latestVersion
     ? (updateCheck.latestVersion.startsWith('v') ? updateCheck.latestVersion : `v${updateCheck.latestVersion}`)
     : '';
 

@@ -2,7 +2,6 @@ import { useEffect, useMemo, type MutableRefObject } from 'react';
 import { formatLocalIsoDate } from '../../lib/format';
 import type { ResolvedLocale } from '../../lib/i18n';
 import { parseQuotaContract } from '../../lib/quota';
-import { fuseAccountWithSshHosts, normalizeSshEnvironment } from '../../lib/ssh';
 import type {
   AccountRecord,
   DashboardSummaryReply,

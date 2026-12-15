@@ -2,27 +2,18 @@ import { hasRedactedProxyPlaceholder, stripProxyCredentials, validateManualProxy
 import { SettingsEnhancementsAndSync } from './settings/SettingsEnhancementsAndSync';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BarChart3,
-  BookOpen,
-  DollarSign,
   Globe,
   HardDrive,
-  Languages,
-  Network,
   Power,
   Rocket,
-  RotateCw,
-  Server,
   SunMoon,
 } from 'lucide-react';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import { useAppActions, useAppShell, useLiveStatus } from '../context/AppContext';
-import { displayAccountIdentity, formatBytes, formatShortDateTime } from '../lib/format';
+import { formatBytes, } from '../lib/format';
 import {
   normalizeSshEnvironment,
   redactProxyUrl,
-  sshStateI18nKey,
-  sshStatePillClass,
   sshStateSortOrder,
 } from '../lib/ssh';
 import { backendRequest, getAutostart, setAutostart } from '../lib/tauri';

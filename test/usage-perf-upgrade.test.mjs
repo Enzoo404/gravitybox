@@ -355,7 +355,6 @@ test('Stage2B: largeLedger 下 fileCache 瘦身为轻量指纹壳且重启后仍
   await mkdir(convDir, { recursive: true });
 
   // 构造一个最小合法会话 .db（含 1 条有效 gen_metadata）
-  const { ProtobufWriter: W } = await import('./helpers/protobuf-writer.mjs').catch(() => ({ ProtobufWriter: null }));
   const dbPath = join(convDir, 'conv-compact-test.db');
   const now = Math.floor(Date.now() / 1000) - 60;
   const encodeVarint = (n) => {

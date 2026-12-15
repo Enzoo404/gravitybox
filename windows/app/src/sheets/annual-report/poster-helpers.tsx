@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import type { PosterSvgPage, PosterSvgReply } from '../../lib/types';
+import type { PosterSvgPage, } from '../../lib/types';
 
 export type ExportKind = 'slide' | 'batch' | 'long' | 'copy';
 

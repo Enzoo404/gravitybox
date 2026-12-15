@@ -1,44 +1,30 @@
 import { AccountsListSection } from './accounts/AccountsListSection';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
   ChevronDown,
   ChevronUp,
   Eye,
   EyeOff,
   Gauge,
-  MoreHorizontal,
-  Pencil,
   RefreshCw,
   RotateCcw,
   RotateCw,
   Server,
   SlidersHorizontal,
-  Trash2,
-  UserPlus,
 } from 'lucide-react';
-import { QuotaGroupsGrid } from '../components/QuotaBar';
-import { TierBadge } from '../components/TierBadge';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import { useAccountsState, useAppActions, useAppShell, useLiveStatus } from '../context/AppContext';
 import {
   displayAccountIdentity,
   formatDetachedDaemonKinds,
-  formatShortDateTime,
   maskEmailsInText,
-  normalizeTier,
 } from '../lib/format';
 import {
-  formatCollapsedQuotaSummary,
   monitoredModelDisplayName,
-  parseQuotaContract,
 } from '../lib/quota';
 import {
   fuseAccountWithSshHosts,
   normalizeSshEnvironment,
-  sshStateI18nKey,
-  sshStatePillClass,
   sshStateSortOrder,
 } from '../lib/ssh';
 import { backendRequest, getAntigravityRunning, launchAntigravity } from '../lib/tauri';

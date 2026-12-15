@@ -1,20 +1,12 @@
 import { UsageLogEventList } from './usage-log/UsageLogEventList';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, } from 'react';
 import { createUsageExportMask } from '../lib/csv';
-import { Copy, Download, Info, RotateCw, Search } from 'lucide-react';
+import { Download, RotateCw, Search } from 'lucide-react';
 import { Modal } from '../components/Modal';
-import { BrandIcons } from '../components/ModelIcon';
 import { useApp } from '../context/AppContext';
 import {
   formatAccountOptionLabel,
-  formatCompactTokens,
-  formatFullDateTime,
   formatInteger,
-  formatOutputTps,
-  formatUsd,
-  localizedModelLabel,
-  maskEmail,
-  thinkingEffortDisplayLabel,
 } from '../lib/format';
 import {
   abortExportStream,
@@ -27,7 +19,7 @@ import {
   writeExportStream,
 } from '../lib/tauri';
 import { USAGE_EXPORT_PAGE_SIZE, exportUsageEventsStream } from '../lib/usage-log-export';
-import { displaySshHostLabel, normalizeSshEnvironment } from '../lib/ssh';
+import { normalizeSshEnvironment } from '../lib/ssh';
 import type {
   AvailableAccountUsageOption,
   FixedUsagePeriodKey,

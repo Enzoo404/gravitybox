@@ -6,10 +6,7 @@ import { ProtobufWriter as HudWriter } from '../../dist/protobuf.js';
 
 export async function runHudIsolationChecks(ctx) {
   const {
-    main, state, origin, port, temp, root, chrome,
-    initialDictionaryVersion,
-    check, until, command, text, status, override,
-    documentReady, normalizePage, openIsolatedPage, collectUntranslatedFull, browserCommand,
+    main, temp, root, check, until, command, text, collectUntranslatedFull,
   } = ctx;
   await check('真实 HUD binding→Worker SQLite→分栏投递；同会话双栏、A→B→A 与英文独立运行', async () => {
     const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];

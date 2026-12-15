@@ -297,7 +297,7 @@ test('P1-45: IdempotencyStore 超时淘汰未完成条目时同步唤醒 waiters
 
 // Fixture state and hooks are scoped to this group; child cases run serially.
 describeContractGroup("IPC 契约 · v090-engines", { concurrency: false }, async () => {
-const execFileAsync = promisify(execFile);
+const _execFileAsync = promisify(execFile);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function until(fn, timeoutMs = 6000) {

@@ -538,7 +538,9 @@ test('B05-07: verifyDualPlatformCiSuccess 按同一 run attempt 校验所有必�
   assert.equal(ok.commit, commit);
 
   const ciYml = await readFile(join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
-  assert.match(ciYml, /\|\|\s*\[\s*"\$\{\{\s*github\.event_name\s*\}\}"\s*=\s*"push"\s*\]/);
+  const changeScopeSrc = await readFile(join(repoRoot, 'tools/change-scope.mjs'), 'utf8');
+  assert.match(ciYml, /node tools\/change-scope\.mjs --ci/);
+  assert.match(changeScopeSrc, /eventName === 'workflow_dispatch' \|\| eventName === 'push'/);
 });
 
 test('B05-08 & B05-09: 强制绑定人工验收 Windows 安装器哈希与冒烟-清单-附件全链证据', async t => {

@@ -25,7 +25,7 @@ import { buildLiveProbeResultFromRpc } from '../dist/upstream/user-status-decode
 import { UsageLedger } from '../dist/usage-ledger.js';
 import { refreshStandbyAccountViaRemoteSsh } from '../dist/ipc/dashboard-aggregate.js';
 import { computeInsightsReport } from '../dist/usage-insights.js';
-import { createSandbox, rmRetry } from './helpers/sandbox.mjs';
+import { rmRetry } from './helpers/sandbox.mjs';
 import { createTestLedger } from './helpers/ledger.mjs';
 
 const createdTmpDirs = [];

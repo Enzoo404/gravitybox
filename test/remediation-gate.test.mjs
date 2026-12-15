@@ -31,7 +31,7 @@ test('F11: old attach and detach events cannot replace or remove a newer physica
  event('new',10);event('old',9);assert.equal(bridge.getActivePanes()[0].conversationId,'new');event('old',9,'SESSION_DETACHED');assert.equal(bridge.getActivePanes().length,1);event('new',10,'SESSION_DETACHED');assert.equal(bridge.getActivePanes().length,0);bridge.dispose();
 });
 test('P0-Batch1: 单账号下钻时请求明细保持严格时间倒序且 HUD 增量追加与上下文压缩结果精确一致',async t=>{
- const {mkdtemp,mkdir,rm,utimes}=await import('node:fs/promises');
+ const {mkdtemp,mkdir,utimes}=await import('node:fs/promises');
  const {tmpdir}=await import('node:os');
  const {join}=await import('node:path');
  const {DatabaseSync}=await import('node:sqlite');
@@ -119,7 +119,7 @@ test('P0-Batch1: 单账号下钻时请求明细保持严格时间倒序且 HUD �
  hudDb.close();
 });
 test('P1-Batch2: 归档容量裁剪、只读 StateDb、四档套餐权重与基础词典完整性验证',async t=>{
- const {mkdtemp,rm,readdir}=await import('node:fs/promises');
+ const {mkdtemp,readdir}=await import('node:fs/promises');
  const {tmpdir}=await import('node:os');
  const {join}=await import('node:path');
  const {DatabaseSync}=await import('node:sqlite');
@@ -228,7 +228,7 @@ test('P2-Batch3: Protobuf 超长损毁 varint 安全保护、JSX 运行时 AST �
 });
 
 test('Release-Audit-P0: 费率重估同步 JSON 锁、HUD 编排器模型消歧、移除账号凭据脱敏与 AST v2 对账',async t=>{
- const {mkdtemp,mkdir,rm,readdir}=await import('node:fs/promises');
+ const {mkdtemp,mkdir,readdir}=await import('node:fs/promises');
  const {tmpdir}=await import('node:os');
  const {join}=await import('node:path');
  const {DatabaseSync}=await import('node:sqlite');
@@ -337,7 +337,7 @@ test('Release-Audit-P0: 费率重估同步 JSON 锁、HUD 编排器模型消歧�
 });
 
 test('Release-Audit-P1: 大账本模型归一化搜索、starter 套餐映射、OAuth 未配置提示、日志脱敏与价格源白名单',async t=>{
- const {mkdtemp,mkdir,writeFile,rm}=await import('node:fs/promises');
+ const {mkdtemp,mkdir,writeFile}=await import('node:fs/promises');
  const {tmpdir}=await import('node:os');
  const {join}=await import('node:path');
  const {DatabaseSync}=await import('node:sqlite');
@@ -457,7 +457,7 @@ test('Release-Audit-P1: 大账本模型归一化搜索、starter 套餐映射、
 });
 
 test('Release-1.1.1-Final-Audit: P0→P1→P2 全量审计修复项端到端回归核验',async t=>{
- const {mkdtemp,mkdir,rm}=await import('node:fs/promises');
+ const {mkdtemp,mkdir}=await import('node:fs/promises');
  const {tmpdir}=await import('node:os');
  const {join}=await import('node:path');
  const {DatabaseSync}=await import('node:sqlite');

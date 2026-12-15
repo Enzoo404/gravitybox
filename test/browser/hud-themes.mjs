@@ -2,10 +2,7 @@ import assert from 'node:assert/strict';
 
 export async function runHudThemesChecks(ctx) {
   const {
-    main, state, origin, port, temp, root, chrome,
-    initialDictionaryVersion,
-    check, until, command, text, status, override,
-    documentReady, normalizePage, openIsolatedPage, collectUntranslatedFull, browserCommand,
+    main, check, until,
   } = ctx;
   await check('HR-02 & HR-10 (CE-13): 真实 Chromium Shadow DOM 分栏防遮挡与 html.dark + body.theme-light 显式浅色 CSS 覆写', async () => {
     const tree = await main.send('Page.getFrameTree');

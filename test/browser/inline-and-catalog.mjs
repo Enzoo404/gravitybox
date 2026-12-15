@@ -1,12 +1,8 @@
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
 
 export async function runInlineAndCatalogChecks(ctx) {
   const {
-    main, state, origin, port, temp, root, chrome,
-    initialDictionaryVersion,
-    check, until, command, text, status, override,
-    documentReady, normalizePage, openIsolatedPage, collectUntranslatedFull, browserCommand,
+    main, check, until, text, override, collectUntranslatedFull,
   } = ctx;
   await check('一键中英双语热切换（Toggle）、CSS Micro-Patch 及 data-gravitybox-loc 生效验证', async () => {
     const hasStyle = await main.evaluate('!!document.getElementById("__gravitybox_micro_patch__")');

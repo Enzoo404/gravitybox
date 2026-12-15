@@ -2679,7 +2679,7 @@ export async function runAutoUpdatePricing(options = {}) {
         !ownedKey && enrichedItem.catalogKey && catalog.prices?.[enrichedItem.catalogKey]
           ? enrichedItem.catalogKey
           : null;
-      const matchedKey = ownedKey ?? fallbackCatalogKey;
+      const _matchedKey = ownedKey ?? fallbackCatalogKey;
 
       const canonicalNewKey = canonicalCatalogKeyForNewModel(normName) || normName;
       if (ownedKey) {

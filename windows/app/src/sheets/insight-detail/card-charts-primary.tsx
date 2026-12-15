@@ -26,7 +26,6 @@ export function renderPrimaryCardChart(
   const { card, detail, subMode, subTabId, emptyLabel, t, renderEmpty } = ctx;
   const {
     renderLine,
-    renderBars,
     renderStackedBars,
     renderStackedArea,
     renderDistributionBars,

@@ -1,21 +1,17 @@
-import type { CSSProperties } from 'react';
+
 import {
-  Activity,
   Clock,
   Cpu,
   DollarSign,
-  Flame,
   Gauge,
   Layers,
   Scale,
-  Sparkles,
   UserCheck,
   Zap,
 } from 'lucide-react';
 import type {
   DevProfileDimension,
   InsightCardGroup,
-  InsightCardId,
   InsightCardPayload,
   InsightsRangeId,
 } from '../../lib/types';

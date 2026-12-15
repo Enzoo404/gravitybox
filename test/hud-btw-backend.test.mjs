@@ -7,7 +7,6 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   CdpHudBridge,
   ConversationMetricsEngine,
-  buildConversationHudMetrics,
 } from '../dist/hud.js';
 import {
   runHudDbScanInWorker,

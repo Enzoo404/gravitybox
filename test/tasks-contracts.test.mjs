@@ -1,14 +1,13 @@
 import test from "node:test";
 import { describe as describeContractGroup } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, mkdir, writeFile, readFile, access } from "node:fs/promises";
+import { mkdtemp, rm, mkdir, writeFile, readFile, } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Tasks } from "../dist/tasks.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { pathToFileURL } from "node:url";
-import { createConnection } from "node:net";
 import { sendBackendRpc, stopBackendChild, waitForBackendReady } from "./test-ipc.mjs";
 
 // Fixture state and hooks are scoped to this group; child cases run serially.

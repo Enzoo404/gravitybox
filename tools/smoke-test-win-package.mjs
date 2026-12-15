@@ -1,11 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
-import { appendFile, copyFile, lstat, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, lstat, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, } from 'node:url';
 import { promisify } from 'node:util';
 import {
   assertPeX64,
@@ -472,7 +472,7 @@ async function main() {
   const steps = [];
   let desktopChild = null;
   let desktopExit = null;
-  let desktopStdout = '';
+  let _desktopStdout = '';
   let desktopStderr = '';
   let nodePid = null;
   let overallOk = false;
@@ -650,7 +650,7 @@ async function main() {
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      desktopChild.stdout?.on('data', chunk => { desktopStdout += chunk.toString('utf8'); });
+      desktopChild.stdout?.on('data', chunk => { _desktopStdout += chunk.toString('utf8'); });
       desktopChild.stderr?.on('data', chunk => { desktopStderr += chunk.toString('utf8'); });
       desktopChild.once('exit', (code, signal) => { desktopExit = { code, signal }; });
 

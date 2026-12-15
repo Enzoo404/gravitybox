@@ -1,18 +1,12 @@
 import { MaintenanceScopeAndFooter } from './maintenance/MaintenanceScopeAndFooter';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Clock,
-  FolderOpen,
   Info,
-  RotateCcw,
   RotateCw,
-  ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
 import { Modal } from '../components/Modal';
-import { ToggleSwitch } from '../components/ToggleSwitch';
 import { useApp } from '../context/AppContext';
-import { formatBytes, formatDetachedDaemonKinds, formatInteger, formatShortDateTime } from '../lib/format';
+import { formatBytes, formatDetachedDaemonKinds, formatInteger, } from '../lib/format';
 import {
   backendRequest,
   getAntigravityRunning,

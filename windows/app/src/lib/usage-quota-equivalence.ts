@@ -1,6 +1,5 @@
-import { translate, type ResolvedLocale } from './i18n';
-import { baseModelKey, foldThinkingVariants } from './format';
-import type { ModelUsageRaw, UsagePeriodSummaryData } from './types';
+
+import type { ModelUsageRaw, } from './types';
 
 const CLAUDE_POOL_OPENAI_O_SERIES_RE = /(?:^|[^a-z0-9])o[134](?:$|[^a-z0-9])/;
 const ORCHESTRATOR_META_RE = /(?:^|[^a-z0-9])(orchestrator|coordinator)(?:$|[^a-z0-9])/;
@@ -73,8 +72,8 @@ export interface QuotaPoolEstimate {
   readonly matchedModelCount: number;
 }
 
-const FIVE_HOUR_SEC = 5 * 3600;
-const WEEKLY_SEC = 7 * 86_400;
+const _FIVE_HOUR_SEC = 5 * 3600;
+const _WEEKLY_SEC = 7 * 86_400;
 
 
 function matchesWordBoundedToken(token: string, haystack: string): boolean {

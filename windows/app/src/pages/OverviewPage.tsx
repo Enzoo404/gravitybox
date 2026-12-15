@@ -1,7 +1,6 @@
 import { OverviewUsageBentoRow } from './overview/OverviewUsageBentoRow';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChevronRight,
   Eye,
   EyeOff,
   HardDrive,
@@ -12,20 +11,15 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { DebugPortBanner } from '../components/DebugPortBanner';
-import { BrandIcons } from '../components/ModelIcon';
 import { QuotaGroupsGrid } from '../components/QuotaBar';
 import { TierBadge } from '../components/TierBadge';
-import { TrendChart, type TrendBarPoint } from '../components/TrendChart';
+import { type TrendBarPoint } from '../components/TrendChart';
 import { useApp } from '../context/AppContext';
 import {
   displayAccountIdentity,
   foldThinkingVariants,
   formatBytes,
-  formatCompactTokens,
-  formatInteger,
   formatShortDateTime,
-  formatUsd,
-  localizedModelLabel,
   maskEmail,
   normalizeTier,
   parseHourIndex,
@@ -53,7 +47,6 @@ export function OverviewPage() {
     reachable,
     status,
     dashboard,
-    accounts,
     usageByPeriod,
     maintenanceScan,
     sshEnvironments,

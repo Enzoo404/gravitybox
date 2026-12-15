@@ -64,7 +64,6 @@ import {
   readMaintenanceManifest,
   reconcileMoves,
 } from '../dist/maintenance-journal.js';
-import { Win32HelperError } from '../dist/platform/index.js';
 import { atomicJson } from '../dist/files.js';
 
 const require = createRequire(import.meta.url);

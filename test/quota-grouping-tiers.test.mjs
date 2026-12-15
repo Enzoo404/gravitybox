@@ -846,7 +846,7 @@ test('1.1.1 终审回归: computeAccountRemaining 含 Argon 别名对齐与云�
   assert.equal(partialRefreshed.quota?.subscription_tier, 'PRO', '不完整探测不得把已存 PRO 误降级为 FREE');
 });
 
-test('新代号模型归入 Gemini 池（不再凭代号硬踢为 other）、编排器元模型识别与跨套餐动态兜底', async t => {
+test('新代号模型归入 Gemini 池（不再凭代号硬踢为 other）、编排器元模型识别与跨套餐动态兜底', async _t => {
   const { classifyFamily, isOrchestratorMetaModel } = await import('../dist/quota.js');
   assert.equal(classifyFamily({ modelId: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }), 'gemini');
   assert.equal(classifyFamily({ modelId: 'gemini-5-nova', displayName: 'Gemini 5 Nova' }), 'gemini');

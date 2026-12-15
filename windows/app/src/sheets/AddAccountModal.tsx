@@ -1,17 +1,6 @@
 import { AddAccountBackupAndOAuth, ExportAccountPickerModal } from './add-account/AddAccountOAuthAndExport';
 import { useEffect, useRef, useState } from 'react';
 import {
-  Check,
-  ChevronDown,
-  Copy,
-  Download,
-  ExternalLink,
-  FilePlus2,
-  FolderOpen,
-  Globe,
-  KeyRound,
-  Loader2,
-  Search,
   UserCheck,
   UserPlus,
 } from 'lucide-react';

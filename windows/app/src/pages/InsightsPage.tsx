@@ -3,7 +3,6 @@ import {
   FALLBACK_CARD_GROUPS,
   SkeletonCard,
   clipText,
-  num,
   readSeasonalYearKey,
   shortAccountTriggerLabel,
   writeSeasonalYearKey,
@@ -12,39 +11,20 @@ import { InsightBentoCard, InsightYearEndCard } from './insights/InsightBentoCar
 import { InsightsHeaderBar } from './insights/InsightsHeaderBar';
 export { CARD_META };
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, } from 'react';
 import {
-  Activity,
   AlertTriangle,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  CircleUserRound,
-  Clock,
-  Cpu,
-  DollarSign,
-  Gauge,
-  Layers,
-  RotateCw,
-  Scale,
-  Sparkles,
-  UserCheck,
-  X,
-  Zap,
 } from 'lucide-react';
 import { useAccountsState, useAppShell, useLiveStatus } from '../context/AppContext';
 import { formatAccountOptionLabel } from '../lib/format';
 import {
   displaySshHostLabel,
   normalizeSshEnvironment,
-  sshStateI18nKey,
   sshStateSortOrder,
 } from '../lib/ssh';
 import { backendRequest, isTauriRuntime, openAnnualReportWindow } from '../lib/tauri';
 import type {
   AvailableAccountUsageOption,
-  DevProfileDimension,
-  DevProfileModifier,
   InsightCardGroup,
   InsightCardPayload,
   InsightsRangeId,

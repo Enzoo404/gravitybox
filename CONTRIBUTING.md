@@ -103,7 +103,7 @@ npm run test:browser
 
 Launches headless Chromium via CDP to verify runtime injection, Shadow DOM traversal, live toggling, HUD rendering, and protected-element guards.
 
-macOS dev and CI environments use an architecture-matched pinned Chrome Headless Shell (`mac-arm64` or `mac-x64`) cached under `.cache/` with archive and binary SHA-256 verification (maintained in `tools/setup-test-browser.mjs`). You may override the binary with `CHROME_BIN`; test browsers are never bundled into the application.
+macOS dev and CI environments (as well as Linux x64 CI runners) use an architecture-matched pinned Chrome Headless Shell (`mac-arm64`, `mac-x64`, or `linux64`) cached under `.cache/` with archive and binary SHA-256 verification (maintained in `tools/setup-test-browser.mjs`). You may override the binary with `CHROME_BIN`; test browsers are never bundled into the application. Use `--suite <core|settings|hud|modern>` or `--filter <name>` with `node test/browser.mjs` to run a focused subset.
 
 ### Full Release Gate
 
@@ -115,8 +115,10 @@ Runs privacy checks (`npm run check:privacy`), architecture ratchet checks (`npm
 
 Additional commands:
 
-- `npm run lint` / `npm run format` — Biome fast static lint and formatting across TS/JS/TSX (`biome.json`)
-- `npm run test:changed` — change-aware local gate based on `git diff` (also used by `.githooks/pre-push` on topic branches)
+- `npm run dev:mac` — build and launch an incremental `-Onone` `.cache/GravityBox-dev.app` (symlinks `dist/`, `dict/`, `assets/`, defaults to sandboxed `.cache/dev-mac-state`; pass `-- --live` for real user state, `-- --watch` for auto-rebuild, or `-- --build-only`)
+- `npm run lint` / `npm run format` — Biome fast static lint (including unused imports/variables across `src/`, `runtime/`, `tools/`, `test/`, and `windows/app/`) and formatting (`biome.json`); `.githooks/pre-commit` also runs staged Biome lint
+- `npm run test:changed` — dependency-graph-aware local gate (`tools/change-scope.mjs` + `tools/pre-push-gate.mjs`) that runs only impacted tests for focused changes and falls back to `test:fast` on foundation/high-fanout edits (pass `-- --all` to force full `test:fast`)
+- `GRAVITYBOX_UI_SUITE=<suite> npm run test:native-ui` — run a single native AppKit UI suite (`core`, `accounts`, `ssh-usage`, `ssh-privacy`, `usage-quota`, `insights-annual`) in seconds; default runs all 6 suites in parallel
 - `npm run verify:strict` — strict release gate
 - `npm run check:arch` — zero-debt architecture ratchet gate (`tools/arch-ratchet.json`)
 - `npm run audit:poster` — render annual posters with headless Chrome (Orbit engine by default) and fail on G1 horizontal empty bands, G2 2D empty rectangles, or G3 SVG text collisions/overflows (after `npm run build`)

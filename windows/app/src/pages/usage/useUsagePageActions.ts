@@ -13,7 +13,6 @@ import { getCustomDatePresetRange, type CustomDatePreset } from '../../lib/date'
 import {
   formatAccountOptionLabel,
   formatLocalIsoDate,
-  formatShortDateTime,
 } from '../../lib/format';
 import type { ResolvedLocale } from '../../lib/i18n';
 import {
@@ -37,7 +36,6 @@ import type { UsageQuotaCycleOption } from '../../lib/usage-cycles';
 import type { AppContextValue } from '../../context/AppContext';
 import {
   FIXED_PERIODS,
-  clipScopeLabel,
   scopeAccountShortLabel,
   scopeEnvironmentShortLabel,
 } from './usage-derivations';

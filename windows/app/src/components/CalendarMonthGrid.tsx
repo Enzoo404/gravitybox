@@ -1,19 +1,15 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react';
-import { createPortal } from 'react-dom';
-import { Calendar as CalendarIcon, ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react';
 import {
   addDaysToIso,
-  addMonthsToIso,
   buildMonthGrid,
   formatCalendarMonthTitle,
   getSystemFirstWeekday,
@@ -54,8 +50,8 @@ function getYearPageStart(year: number): number {
 
 const EN_SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-const POPOVER_WIDTH = 248;
-const POPOVER_EST_HEIGHT = 252;
+const _POPOVER_WIDTH = 248;
+const _POPOVER_EST_HEIGHT = 252;
 const VIEWPORT_PAD = 12;
 
 export function computeFixedPopoverPosition(

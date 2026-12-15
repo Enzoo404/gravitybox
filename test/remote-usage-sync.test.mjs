@@ -1372,6 +1372,7 @@ test('P0-5: 远端无 forkStepIndex 时，SIDE_QUESTION(22) 降级按父会话 e
                 parentReferences: [
                   { parentCascadeId: 'conv-normal-bad-ref', forkStepIndex: 5 },
                   { parentCascadeId: 'conv-other', forkStepIndex: -1 },
+                  // biome-ignore lint/correctness/noPrecisionLoss: intentional uint64 overflow fixture
                   { parentCascadeId: 'conv-other', forkStepIndex: 18446744073709551615 },
                 ],
                 lastModifiedTime: '2026-11-22T10:57:00Z',

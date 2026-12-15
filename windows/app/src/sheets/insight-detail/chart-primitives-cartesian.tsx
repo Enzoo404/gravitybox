@@ -1,7 +1,4 @@
 import {
-  fmtTokens,
-  fmtUsd,
-  fmtUsdAxis,
   smoothPath,
   type ChartDrawBase,
   type HoverPayload,
@@ -12,7 +9,6 @@ export function createCartesianPrimitives(ctx: ChartDrawBase) {
     W,
     H,
     padL,
-    padR,
     padT,
     padB,
     plotW,

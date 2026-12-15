@@ -10,8 +10,10 @@
       "src/**/*.ts",
       "runtime/**/*.js",
       "tools/**/*.mjs",
+      "test/**/*.mjs",
       "windows/app/src/**/*.ts",
-      "windows/app/src/**/*.tsx"
+      "windows/app/src/**/*.tsx",
+      "windows/app/scripts/**/*.mjs"
     ]
   },
   "formatter": {
@@ -48,6 +50,8 @@
         "noUnreachableSuper": "error",
         "noUnsafeFinally": "error",
         "noUnsafeOptionalChaining": "error",
+        "noUnusedImports": "error",
+        "noUnusedVariables": "error",
         "useIsNan": "error",
         "useValidForDirection": "error",
         "useValidTypeof": "error"
@@ -67,6 +71,9 @@
         "noSparseArray": "error",
         "noUnsafeNegation": "error",
         "useGetterReturn": "error"
+      },
+      "complexity": {
+        "noUselessContinue": "error"
       }
     }
   }

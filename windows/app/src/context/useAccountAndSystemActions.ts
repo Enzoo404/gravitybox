@@ -12,7 +12,7 @@ import {
   formatDetachedDaemonKinds,
   maskEmailsInText,
 } from '../lib/format';
-import { getSystemLocales, normalizeLanguageSetting, type ResolvedLocale } from '../lib/i18n';
+import { getSystemLocales, type ResolvedLocale } from '../lib/i18n';
 import { pollBackendTaskUntilDone, type BackendTaskItem } from '../lib/task-polling';
 import {
   backendRequest,
@@ -22,7 +22,6 @@ import {
   quitAntigravityAndWait,
   restartBackend,
   safeRelaunchAntigravity,
-  syncTrayLanguage,
 } from '../lib/tauri';
 import type {
   AccountRecord,
@@ -36,8 +35,6 @@ import type {
   SwitchPreflightReply,
   ThemeMode,
   UiConfig,
-  UsagePeriodKey,
-  UsageSummaryReply,
 } from '../lib/types';
 import type { AppContextValue, ConfirmDialogState } from './app-context-types';
 

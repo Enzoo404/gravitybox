@@ -30,13 +30,11 @@ import {
 import { revalueLedger } from '../dist/usage-revalue.js';
 import { GENERATION_PROJECTION, USAGE_PROTO_LIMITS, projectProtobuf } from '../dist/protobuf-projection.js';
 import { computeInsightsReport, InsightsAccumulator } from '../dist/usage-insights.js';
-import { computeAnnualReport } from '../dist/annual-report.js';
 import { IdempotencyStore } from '../dist/ipc-idempotency.js';
-import { handleInsightsReadCommand } from '../dist/ipc/handlers/read-insights.js';
 import { parseBenchmarkArgs } from '../tools/benchmark-usage.mjs';
 import { resolveAnnualSpanTone } from '../dist/poster/text-layout.js';
 import { rmRetry } from './helpers/sandbox.mjs';
-import { encodeVarint, encodeVarintField, encodeLengthDelimited } from './helpers/protobuf.mjs';
+import { encodeVarintField, encodeLengthDelimited } from './helpers/protobuf.mjs';
 
 describe('用量与账本回归 · batch3 健壮性与 DST/精度边界', { concurrency: false }, () => {
 const execFileAsync = promisify(execFile);
@@ -1758,7 +1756,7 @@ test('P0-05: usage sub-projection extracts billing fields from oversized usage m
 });
 
 test('P1-06: SSH sync rejects schema_mismatch without advancing receipt while allowing legal empty {} page', async t => {
-  const dir = await makeTmpDir(t, 'gb-p106-');
+  const _dir = await makeTmpDir(t, 'gb-p106-');
   const envId = buildRemoteEnvironmentId('schema-host');
   const nowSec = 1_770_060_000;
   const resMismatch = await syncRemoteSessionUsage({
