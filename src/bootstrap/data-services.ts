@@ -122,7 +122,7 @@ export function createCoreDataServices(deps: {
     lastLiveSnapshotDedupKey = dedupKey;
     liveSnapshotWriteChain = liveSnapshotWriteChain
       .catch(() => {})
-      .then(() => atomicJson(liveIdeModelsPath, snapshot))
+      .then(() => atomicJson(liveIdeModelsPath, snapshot, undefined, { compact: true }))
       .catch(() => {});
     await liveSnapshotWriteChain;
   }

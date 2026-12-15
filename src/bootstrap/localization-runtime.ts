@@ -254,7 +254,7 @@ export async function createLocalizationRuntime(
     const value = store.current;
     cacheChain = cacheChain
       .catch(() => {})
-      .then(() => atomicJson(join(channelStateDir, 'last-valid-dictionary.json'), value));
+      .then(() => atomicJson(join(channelStateDir, 'last-valid-dictionary.json'), value, undefined, { compact: true }));
     cacheChain.catch(() => {});
   };
 

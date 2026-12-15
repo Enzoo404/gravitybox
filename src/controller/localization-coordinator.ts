@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { BundleCache } from '../bundle-cache.js';
 import { scopedKey, describeContext, type PendingItem } from '../candidates.js';
 import { atomicJson, atomicText } from '../files.js';
+import { pruneReportsDirectory } from '../state-dir-retention.js';
 import {
   nativeSources,
   createCoverage,
@@ -437,7 +438,7 @@ export class LocalizationCoordinator {
             extractedAt: new Date().toISOString(),
             counts: { total: extracted.length, ...byKind },
             strings: extracted,
-          }).catch(() => {});
+          }, undefined, { compact: true }).catch(() => {});
         }
         if (this.trustedCandidates.length > 0) {
           const pendingPath = join(reportsDir, `pending-${appVersion}.json`);
@@ -445,6 +446,7 @@ export class LocalizationCoordinator {
           await atomicJson(pendingPath, pendingPayload);
           status.pendingListPath = pendingPath;
         }
+        await pruneReportsDirectory(reportsDir, { currentVersion: appVersion }).catch(() => {});
       }
 
       if (this.deps.isStopped() || this.deps.isPaused()) return;

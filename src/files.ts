@@ -7,6 +7,7 @@ import { atomicRenameWithRetry, isOwnedByCurrentUser, isWindows, pathsEqual, unl
 
 export interface AtomicWriteOptions {
   durability?: 'strict' | 'relaxed';
+  compact?: boolean;
 }
 
 /** Write completely before committing; cancellation and rename share one event-loop turn. */
@@ -41,7 +42,8 @@ export async function atomicText(path: string, text: string, signal?: AbortSigna
 }
 
 export async function atomicJson(path: string, value: unknown, signal?: AbortSignal, options?: AtomicWriteOptions): Promise<void> {
-  await atomicText(path, JSON.stringify(value, null, 2) + '\n', signal, options);
+  const text = (options?.compact ? JSON.stringify(value) : JSON.stringify(value, null, 2)) + '\n';
+  await atomicText(path, text, signal, options);
 }
 
 /** Read an optional JSON file; returns null silently on ENOENT, warns on corrupt/unreadable content. */
@@ -186,7 +188,7 @@ export async function commitAccountAndIndex(accountPath:string,accountData:unkno
     catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
   }
   const journalPath=indexPath+'.commit.json';
-  const record:AccountCommit={accountPath,indexPath,phase:'committing',beforeAccount:await readOptional(accountPath),beforeIndex:await readOptional(indexPath),afterAccount:JSON.stringify(accountData,null,2)+'\n',afterIndex:JSON.stringify(indexData,null,2)+'\n'};
+  const record:AccountCommit={accountPath,indexPath,phase:'committing',beforeAccount:await readOptional(accountPath),beforeIndex:await readOptional(indexPath),afterAccount:JSON.stringify(accountData,null,2)+'\n',afterIndex:JSON.stringify(indexData)+'\n'};
   signal?.throwIfAborted();await atomicJson(journalPath,record,signal);
   try {
     signal?.throwIfAborted();await atomicText(accountPath,record.afterAccount);await atomicText(indexPath,record.afterIndex);await unlinkWithRetry(journalPath);

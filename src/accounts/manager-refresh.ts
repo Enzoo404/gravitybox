@@ -2,10 +2,10 @@
  * 账号配额刷新编排：in-flight 去重、取消隔离、本地官方进程探测合并与池级批量刷新。
  */
 
-import { readdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { bt } from '../i18n.js';
 import { atomicJson, sanitizeError } from '../files.js';
+import { pruneQuotaRejectedDirectory } from '../state-dir-retention.js';
 import { CloudQuotaAuthorityError, mergeSubscriptionTier } from '../account-probe.js';
 import {
   CodedAccountError,
@@ -240,16 +240,15 @@ export async function refreshQuotaForAccount(
               at: new Date().toISOString(),
               accountId: account.id,
               reason: error.message,
-              quota: account.quota,
-            });
-            try {
-              const files = (await readdir(rejectedDir)).filter(f => f.endsWith('.json')).sort();
-              if (files.length > 20) {
-                for (const old of files.slice(0, files.length - 20)) {
-                  await unlink(join(rejectedDir, old)).catch(() => {});
-                }
-              }
-            } catch {}
+              quotaSummary: {
+                source: account.quota.source ?? 'unknown',
+                subscription_tier: account.quota.subscription_tier ?? null,
+                last_updated: account.quota.last_updated ?? 0,
+                model_count: account.quota.models?.length ?? 0,
+                group_count: account.quota.quota_groups?.length ?? 0,
+              },
+            }, undefined, { compact: true });
+            await pruneQuotaRejectedDirectory(rejectedDir).catch(() => {});
           }
           account.quota = {
             models: [],

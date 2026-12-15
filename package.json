@@ -52,6 +52,7 @@
     "bench:startup": "npm run build && node tools/benchmark-startup.mjs",
     "icons:gen": "node tools/generate-icons.mjs",
     "doctor": "node tools/doctor.mjs",
+    "clean:artifacts": "node tools/clean-artifacts.mjs",
     "setup:dev": "node tools/doctor.mjs --setup",
     "prestart": "npm run build",
     "prebuild": "node tools/doctor.mjs --install",

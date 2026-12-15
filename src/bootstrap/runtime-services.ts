@@ -125,7 +125,7 @@ export async function createControllerAndRemoteRuntime(deps: {
             while (pendingStatus) {
               const current = pendingStatus;
               pendingStatus = undefined;
-              await atomicJson(join(stateDir, 'status.json'), current, undefined, { durability: 'relaxed' });
+              await atomicJson(join(stateDir, 'status.json'), current, undefined, { durability: 'relaxed', compact: true });
             }
           } finally {
             writingStatus = false;
