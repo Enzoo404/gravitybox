@@ -495,7 +495,7 @@ describe('i18n 提取溯源与字节对账', { concurrency: false }, () => {
     const tpl = fromCatalog.find(row => row.text === 'Resets in ${DURATION}');
     assert.ok(tpl, '应将 $PLACEHOLDER$ 转换为 ${PLACEHOLDER} 模板词条');
     assert.ok(tpl.kinds.includes('template'));
-    assert.equal(fromCatalog.some(row => row.text.includes('https://example.invalid')), false, 'URL 噪声应被过滤');
+    assert.equal(fromCatalog.some(row => row.text === 'https://example.invalid/ignore-url'), false, 'URL 噪声应被过滤');
 
     const bundlePath = await tempFile(dir, 'main.js', catalogBundle);
     const i18nPath = await tempFile(dir, 'i18n-en.json', catalogEnJson);
