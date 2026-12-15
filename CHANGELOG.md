@@ -7,18 +7,21 @@
 ## [Unreleased]
 
 ### Added
-- **Antigravity `2.41.1` `chrome.i18n` 目录与实时官方 `zh-CN` 叠层适配（PR `#81`）**：登记并验证 `2.41.1` 官方界面包与 `i18n-catalog-v1` 快照（内置覆盖 `2.23.0`～`2.41.1`），支持 `chrome.i18n.getUILanguage()` 优先官中探测、运行时并行直读同源 `/i18n/en.json` + `/i18n/zh-CN.json` 官方语言包叠层（官方优先、自研兜底），同步更新提取器与覆盖率门禁。
-- **双端「年度回顾」正式入口与 Orbit 海报引擎（PR `#63`）**：正式开放洞察页顶栏年度回顾入口与邀请横幅，上线基于 Orbit 视觉语言引擎的独立 3:4 纵向年度回顾画廊（macOS 独立窗口 / Windows 独立 `#annual` 窗口与弹窗，含 6 章交互画廊、6 幕全景长卷及批量 PNG 导出）。
-- **零负债架构棘轮门禁与现代化开发发布流水线（PR `#61`、`#64`、`#74`、`#79` 等）**：新增 `tools/check-arch.mjs`（`tools/arch-ratchet.json` 锁定单文件 `<= 800` 行、`0` 循环依赖、`0` 显式 `any`、`runtime/` `checkJs` 类型门禁）、`tools/swift-incremental.mjs`（共享 `GravityBoxCore` 文件级增量编译模块，驱动原生单测、`check:swift` 与 `dev:mac` 秒级迭代）、`tools/dev-mac.mjs`（`npm run dev:mac` 默认沙盒状态目录增量拉起 macOS 开发包，支持 `--live`/`--watch`/`--build-only`）、TypeScript 增量构建、共享变更分类与静态依赖图精准测试（`tools/change-scope.mjs`、`tools/pre-push-gate.mjs` / `npm run test:changed`）、`biome.json` 全仓高信噪比静态 Lint（`npm run lint` 并接入 `.githooks/pre-commit` 暂存拦截）、`check-privacy` 多线程哈希缓存加速、LPT 并行测试调度、4 路并行浏览器回归（`test/browser/*.mjs`）与 6 路并行原生 UI 套件（`test/native-ui/*.swift`，支持 `GRAVITYBOX_UI_SUITE` 单套件秒验）、`ci.yml` 平台无关作业迁移至 `ubuntu-latest`（配 `linux64` 测试浏览器 SHA-256 锁定）、Windows CI `cargo clippy`、`tools/release-bump.mjs` 一键升版脚本（`npm run release:bump`）、推 tag 云端双端自动汇聚 8 附件草稿与公开后自动衔接 Homebrew/Scoop 同步、断言/截图解耦（`npm run screenshots`）、`tools/benchmark-startup.mjs`、`tools/release-prepare.mjs`、`tools/clean-artifacts.mjs`（`npm run clean:artifacts`），以及关键路径脱敏诊断日志与状态目录保留清理（`src/state-dir-retention.ts`）。
+- **Antigravity `2.41.1` `chrome.i18n` 与实时官方 `zh-CN` 叠层（PR `#81`）**：验证 `2.41.1` 指纹与 `i18n-catalog-v1` 快照（内置覆盖 `2.23.0`～`2.41.1`），支持 `chrome.i18n.getUILanguage()` 官中探测及运行时直读同源官方语言包叠层（官方优先、自研兜底），同步更新提取器与覆盖率门禁。
+- **双端「年度回顾」正式入口与 Orbit 海报引擎（PR `#63`）**：开放洞察页年度回顾入口与邀请横幅，上线 Orbit 独立 3:4 纵向年度回顾画廊（macOS 独立窗口 / Windows `#annual` 窗口，含 6 章画廊、6 幕全景长卷与批量 PNG 导出）。
+- **零负债架构棘轮与现代化开发发布流水线（PR `#61`、`#64`、`#74`、`#79` 等）**：
+  - 静态与架构护栏：`tools/check-arch.mjs`（`<= 800` 行、`0` 循环依赖、`0` 显式 `any`、`runtime/` `checkJs`）、`biome.json` 全仓静态 Lint（接入 `pre-commit`）、`check-privacy` 多线程哈希缓存、Windows CI `cargo clippy` 与状态目录保留策略（`src/state-dir-retention.ts`）。
+  - 本地提速与并行测试：`tools/swift-incremental.mjs` 共享 `GravityBoxCore` 增量编译、`npm run dev:mac` 默认沙盒增量开发包、`tools/change-scope.mjs` 依赖图精准 `npm run test:changed`、LPT 并行单测、4 路并行浏览器回归（`test/browser/*.mjs`）、6 路并行原生 UI 套件（`test/native-ui/*.swift`，`GRAVITYBOX_UI_SUITE` 单套秒验）与断言/截图解耦（`npm run screenshots`）。
+  - CI 与发布自动化：`ci.yml` 平台无关作业迁至 `ubuntu-latest`（配 `linux64` Chrome SHA-256 锁定）、`npm run release:bump` 一键双端升版、推 tag 自动并行构建并汇聚 8 附件草稿与公开后自动同步 Homebrew/Scoop，新增 `benchmark-startup`/`release-prepare`/`clean:artifacts`。
 
 ### Changed
-- **移除 PDF 导出并统一「分享」菜单与图表/海报精修（PR `#80`）**：双端洞察详情与年度回顾彻底移除 PDF 导出，统一收敛为极简「分享」菜单（离线单卡/批量/长卷 PNG 导出与剪贴板复制），同步打磨洞察详情图表与卡片海报排版。
-- **全栈零负债模块化重构与性能优化（PR `#65`–`#77`）**：打破全部 4 个循环依赖 SCC、清零显式 `any`，完成 `src/`、`native/`、`runtime/`、`windows/win-helper/src/process/` 与测试套件（`test/helpers/` 合并 30 份历史审计测试为领域套件）的全面模块化拆分，并落地海报渲染懒加载、SQLite 账本自动压缩与大账本启动优化、全栈效能与 Apple HIG 细节精修。
-- **主干开发工作流与 Git 钩子收口（PR `#58`、`#59`、`#62`）**：Push CI 收敛至 `main` 与 `release/**`，移除 `pre-push` 旧版版本号分支匹配，并为 `pricing-watch` 自动 PR 接入 `CI Gate` 自动触发。
+- **移除 PDF 导出并统一「分享」菜单与排版精修（PR `#80`）**：双端洞察详情与年度回顾移除 PDF 导出，统一收敛为极简「分享」菜单（离线单卡/批量/长卷 PNG 与剪贴板复制），同步打磨详情图表与海报排版。
+- **全栈零负债模块化重构与性能优化（PR `#65`–`#77`）**：清零 4 个循环依赖 SCC 与显式 `any`，拆分 `src/`、`native/`、`runtime/`、`windows/win-helper/src/process/` 及测试套件（`test/helpers/` 整合历史审计测试），落地海报懒加载、SQLite 账本自动压缩与大账本启动优化。
+- **主干开发工作流收口（PR `#58`、`#59`、`#62`）**：Push CI 收敛至 `main`/`release/**`，移除 `pre-push` 旧版本号分支匹配，`pricing-watch` 自动 PR 接入 `CI Gate`。
 
 ### Fixed
-- **Antigravity `2.40.0+` Unified / Legacy 双槽位切号支持（PR `#76`）**：兼容 `2.40` Unified 凭据槽位读取、切号与跨槽位完整原子回滚，避免残留旧槽位状态。
-- **SSH 别名账本合并、更新说明截断、海报审计与发版前多轮体检修复（PR `#78`、`#79`）**：加固 SSH 主机别名账本合账、Release Notes 截断与 `poster-void-audit` 审计边界、macOS 导出路径防 `stateDir` 逃逸（含 `/tmp` 与 `/private/tmp` 等价性）、SQLite 连接池空闲定时清理及双端 UI 边界修复（含 Windows `ErrorBoundary`）。
+- **Antigravity `2.40.0+` Unified / Legacy 双槽位切号（PR `#76`）**：兼容 `2.40` Unified 凭据读写、切号与跨槽位完整原子回滚。
+- **SSH 别名合账与多轮体检修复（PR `#78`、`#79`）**：加固 SSH 别名合账、更新说明截断、`poster-void-audit` 边界、macOS 导出防 `stateDir` 逃逸（含 `/tmp` 与 `/private/tmp`）、SQLite 连接池空闲清理及双端 UI 边界（含 Windows `ErrorBoundary`）。
 
 ## [1.4.0] - 2026-12-12
 

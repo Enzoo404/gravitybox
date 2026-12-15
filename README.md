@@ -36,34 +36,34 @@
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/en-hero-dark.png" />
     <img src="assets/screenshots/macos/en-hero.png" alt="GravityBox Native Console and Menu Bar Floating Panel" width="100%" />
   </picture>
-  <sub><em>macOS native 6-page console &amp; menu bar panel (Swift 6 / AppKit, Light &amp; Dark) — Windows x64 (Preview) ships a Tauri 2 / React console &amp; tray panel covering shared core workflows (plus optional browser OAuth sign-in when configured)</em><br /><a href="#install--platforms">Install: Homebrew · Scoop · Releases ↓</a></sub>
+  <sub><em>macOS native 6-page console &amp; menu bar panel (Swift 6 / AppKit, Light &amp; Dark) · Windows x64 (Preview) ships a Tauri 2 / React console &amp; tray panel for shared workflows (plus optional browser OAuth)</em><br /><a href="#install--platforms">Install: Homebrew · Scoop · Releases ↓</a></sub>
 </div>
 
 ---
 
 ## Features
 
-> **100% local · Zero telemetry · Zero binary patches · No API proxy · Open source (MIT)**
+> **100% local · Zero telemetry · Zero binary patches · No API proxy · MIT**
 
-**GravityBox** brings real-time observability, quota clarity, API cost analytics, insights, and multi-account control to the official stable release of **Google Antigravity**. Across three surfaces—an **In-IDE HUD** beneath each chat composer, a **Menu Bar / System Tray Panel** (`⌘1/2/3`), and a **6-Page Desktop Console** (Overview, Accounts, Usage, Insights, Settings, About)—everything runs locally over loopback CDP and read-only usage analytics without ever touching the official Antigravity application bundle (official login records are written only when you explicitly confirm an account switch).
+**GravityBox** adds telemetry, quota visibility, API cost analytics, insights, and safe multi-account control to official **Google Antigravity** stable via three surfaces—an **In-IDE HUD**, a **Menu Bar / System Tray Panel** (`⌘1/2/3`), and a **6-Page Desktop Console** (Overview, Accounts, Usage, Insights, Settings, About)—over loopback CDP and read-only analytics without touching the official bundle.
 
 ### Why Zero-Patch?
 
 | Dimension | Typical Workarounds | GravityBox |
 | :--- | :--- | :--- |
-| **Official Bundle** | Unpack or patch `app.asar` (breaks on every Antigravity update) | **Loopback CDP isolated world** — official bundle untouched |
-| **Quota &amp; Risk** | Cloud API polling or reverse proxies carry account risk | **Reads local/SSH `language_server` only** + Manual-Only zero-polling mode |
-| **Footprint** | Juggling separate tools for HUD telemetry, quota tracking, account switching &amp; proxy forwarding | **One native app** (macOS Swift 6 / Windows Tauri 2) covering all four |
+| **Official Bundle** | Patch `app.asar` (breaks every Antigravity update) | **Loopback CDP isolated world** — official bundle untouched |
+| **Quota &amp; Risk** | Cloud API polling or reverse proxies | **Local/SSH `language_server` only** + Manual-Only zero-polling |
+| **Footprint** | Separate tools for HUD, quotas, accounts &amp; proxy | **One native app** (macOS Swift 6 / Windows Tauri 2) |
 
-| Feature | What It Gives You |
+| Feature | Highlights |
 | :--- | :--- |
-| **In-IDE Telemetry HUD** | Embeds a native-themed 3-capsule toolbar below every chat composer (including BTW side panes) displaying turn duration, `tok/s`, total tokens, KV cache hit rate, compactions, and live context fill—with upward breakdown popovers. |
-| **5h &amp; Weekly Quota Clarity** | Reads real-time **5-Hour**, **Weekly**, and standalone high-tier pools directly from local or SSH `language_server` processes (zero cloud API polling), with **Manual Only** zero-background mode and **Standby Advisor**. |
-| **API Cost, Speed &amp; Effort Analytics** | Read-only SQLite ledger (covering both Antigravity desktop &amp; same-origin `agy` CLI sessions, `#49`) tracks **Est. API Cost** (plus optional live pricing sync), weighted **Output Speed** (`tok/s`), **By Model \| By Effort** breakdowns, official **5h / Weekly Quota Cycle** filters, **100% Quota Value** estimates, natural calendar presets, and JSON/CSV exportable **Request Logs** (`#35`). |
-| **Local Coding Insights &amp; Annual Replay** | Dedicated **Insights** page with 8 Bento cards (**Developer Profile**, **Model Mix**, **Compute Value**, **Cache Hit**, **Quota Value**, **Coding Rhythm**, **Session Depth &amp; Turn Duration**, **Token Velocity**), interactive detail sheets with unified **Share** menu (offline PNG export &amp; clipboard copy), and the **Annual Replay** 3:4 vertical poster gallery powered by the local Orbit SVG engine (6 chapters + panoramic year scroll)—all computed locally with Zero-PII. |
-| **Safe Account Switching &amp; Masking** | Capture live sessions, batch-import/export JSON or auto-scan local third-party Antigravity tool credentials (`#51`; Windows also offers optional browser OAuth sign-in when configured), sync `agy` CLI tokens, redact names, emails, and SSH host labels with one hotkey (`⇧⌘M` / `Ctrl+Shift+M`), and switch cleanly via a 4-phase atomic transaction with rollback safeguards. |
-| **Proxy Forwarding (No TUN) &amp; Storage Trim** | Inject system or manual `http(s)://` proxies into Antigravity without TUN mode (plus shell-override alerts), and move allowlisted runtime caches safely to macOS Trash or Windows Recycle Bin (restorable from OS Trash/Recycle Bin; Windows falls back to an in-app `maintenance-trash` folder with in-app undo only if Recycle Bin is unavailable). |
-| **SSH Remote &amp; Unified Ledger** | Extends the live HUD, read-only per-host quotas, and incremental usage sync to Antigravity `2.33.0+` SSH remote windows over local CDP—without spawning external `ssh` processes. |
+| **In-IDE Telemetry HUD** | Native-themed 3-capsule toolbar under every chat composer (including BTW side panes): turn time, `tok/s`, total tokens, KV cache hit, compactions, and live context fill with upward breakdown popovers. |
+| **5h &amp; Weekly Quotas** | Real-time **5-Hour**, **Weekly**, and high-tier pools from local/SSH `language_server` (zero cloud polling), **Manual Only** zero-background mode, and **Standby Advisor**. |
+| **Cost, Speed &amp; Effort** | Read-only SQLite ledger (desktop + `agy` CLI, `#49`) with **Est. API Cost** (opt-in pricing sync), weighted `tok/s`, **By Model \| By Effort**, **5h / Weekly Quota Cycle** filters, **100% Quota Value**, calendar presets, and JSON/CSV **Request Logs** (`#35`). |
+| **Insights &amp; Annual Replay** | 8 Zero-PII Bento cards (**Developer Profile**, **Model Mix**, **Compute Value**, **Cache Hit**, **Quota Value**, **Coding Rhythm**, **Session Depth &amp; Turn Duration**, **Token Velocity**), detail sheets with **Share** (offline PNG &amp; clipboard), and local Orbit SVG **Annual Replay** (3:4 gallery, 6 chapters + panoramic scroll). |
+| **Accounts &amp; Masking** | Capture live sessions, JSON import/export, local third-party credential scan (`#51`; optional browser OAuth on Windows), `agy` CLI sync, 1-key privacy masking (`⇧⌘M` / `Ctrl+Shift+M`), and 4-phase atomic switching with rollback. |
+| **No-TUN Proxy &amp; Trim** | System or manual `http(s)://` proxy injection (with shell-override alerts) and allowlisted cache trim to macOS Trash / Windows Recycle Bin (fallback to in-app `maintenance-trash` with undo only if Recycle Bin is unavailable). |
+| **SSH Remote** | Extends HUD, per-host quotas, and unified ledger sync to Antigravity `2.33.0+` SSH windows over local CDP without spawning external `ssh`. |
 
 ---
 
@@ -85,13 +85,13 @@
   </picture>
 </div>
 
-| Capsule | Example Readout | What It Shows |
+| Capsule | Example | Meaning |
 | :--- | :--- | :--- |
-| **1. Session & Speed** | `Gray` / `Solid Blue` / `Breathing Blue` dot + `3T · Turn 18s · 90 tok/s · 2` | Foreground state (**Gray** idle/background-only, **Solid Blue** thinking/streaming, **Breathing Blue** tool call), user turns, turn elapsed time, output speed, and active subagents. |
-| **2. Tokens & Cache** | `58.6M tok · CacheHit 97%` | Cumulative session + subagent token volume and prompt cache reuse ratio. |
-| **3. Context Meter** | Badge (`1` / `2` / `3+`) + `Hydrogen` + Meter (`66%`) | Optional compaction count badge (appears once compacted), active model tag, and live context fill (`~` marks an estimate when capacity is omitted). |
+| **1. Session &amp; Speed** | `Gray` / `Solid Blue` / `Breathing Blue` + `3T · Turn 18s · 90 tok/s · 2` | Foreground state (idle/background, thinking/streaming, tool call), turns, turn elapsed, output speed, active subagents. |
+| **2. Tokens &amp; Cache** | `58.6M tok · CacheHit 97%` | Cumulative session + subagent tokens and prompt cache reuse ratio. |
+| **3. Context Meter** | Badge (`1`/`2`/`3+`) + `Hydrogen` + Meter (`66%`) | Compaction badge (when `≥ 1`), active model, live context fill (`~` = estimated capacity). |
 
-Hover or click any capsule to inspect its upward breakdown (`Esc` or click outside to dismiss):
+Hover or click any capsule for its upward popover (`Esc` or click outside to close):
 
 <table>
   <tr>
@@ -122,9 +122,9 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
 <details>
 <summary>Popover breakdown &amp; Orchestrator context tracking</summary>
 
-- **Session Stats**: Splits Model vs. Tool duration (concurrent tool intervals deduplicated), overall Avg TTFT/TPS, latest step TTFT/TPS, and subagent step counts.
-- **Token Usage**: Breaks down Uncached Input, Cached Read, Cache Write, and Output (`Reasoning / Reply` split when available), plus step-locked API dollar spend (`≥ $X` when an unpriced model is present) and Cache Saved.
-- **Current Context**: Single-line header with role pill (`Exec` / `Plan`), two-color fill bar (Cached vs. Uncached Input), step cache reuse, compactions, latest step output, model peak context, and a unified **Prior Model Context** list preserving historical Orchestrator roles across truncation.
+- **Session Stats**: Model vs. deduplicated Tool duration, overall &amp; latest TTFT/TPS, and subagent step counts.
+- **Token Usage**: Uncached Input, Cached Read, Cache Write, Output (`Reasoning / Reply` when available), step-locked API cost (`≥ $X` if unpriced models exist), and Cache Saved.
+- **Current Context**: Single-line header + role pill (`Exec` / `Plan`), two-color fill bar (Cached vs. Uncached), step cache reuse, compactions, latest output, model peak, and unified **Prior Model Context** preserving Orchestrator roles across truncation.
 
 </details>
 
@@ -132,7 +132,7 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
 
 ## Console Previews
 
-> *Screenshots show the verified macOS Swift 6 / AppKit primary edition. Windows x64 (Preview) ships a Tauri 2 / React 19 6-page console (`Overview · Accounts · Usage · Insights · Settings · About`) and system tray panel covering shared core workflows (see [`CHANGELOG.md`](./CHANGELOG.md) for per-release verification status).*
+> *Screenshots show verified macOS Swift 6 / AppKit. Windows x64 (Preview) ships a Tauri 2 / React 19 6-page console (`Overview · Accounts · Usage · Insights · Settings · About`) and tray panel (see [`CHANGELOG.md`](./CHANGELOG.md) for per-release verification).*
 
 <table>
   <tr>
@@ -228,15 +228,15 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
 
 ## Install & Platforms
 
-Requires the official stable **Antigravity** app (verified on `2.23.0`–`2.41.1`, with automatic compatibility fallback for newer builds; see [`CHANGELOG.md`](./CHANGELOG.md) for per-release Windows verification status).
+Requires official stable **Antigravity** (verified `2.23.0`–`2.41.1`, auto-fallback for newer builds; see [`CHANGELOG.md`](./CHANGELOG.md) for Windows status).
 
-**macOS 14+ (Apple Silicon)** — Homebrew Cask (or `arm64.dmg` on [Releases](https://github.com/Enzoo404/gravitybox/releases/latest); run `xattr -cr` once to clear Gatekeeper):
+**macOS 14+ (Apple Silicon)** — Homebrew (or `arm64.dmg` from [Releases](https://github.com/Enzoo404/gravitybox/releases/latest); clear Gatekeeper once):
 ```bash
 brew install --cask enzoo404/tap/gravitybox
 xattr -cr /Applications/GravityBox.app
 ```
 
-**Windows 10/11 (x64 · Preview)** — Scoop (or `-setup.exe` / `.zip` on [Releases](https://github.com/Enzoo404/gravitybox/releases/latest); requires WebView2):
+**Windows 10/11 (x64 · Preview)** — Scoop (or `-setup.exe` / `.zip` from [Releases](https://github.com/Enzoo404/gravitybox/releases/latest); requires WebView2):
 ```powershell
 scoop bucket add enzoo404 https://github.com/Enzoo404/scoop-bucket
 scoop install gravitybox
@@ -245,18 +245,18 @@ scoop install gravitybox
 <details>
 <summary>Alternative: PowerShell installer &amp; SmartScreen note</summary>
 
-Prefer inspecting before running? Download [`tools/install-win.ps1`](https://github.com/Enzoo404/gravitybox/blob/main/tools/install-win.ps1) first or grab a pinned `.zip` / `-setup.exe` with `.sha256` directly from [Releases](https://github.com/Enzoo404/gravitybox/releases/latest). To run the helper script directly:
+Prefer inspecting before running? Review [`tools/install-win.ps1`](https://github.com/Enzoo404/gravitybox/blob/main/tools/install-win.ps1) or download `.zip` / `-setup.exe` with `.sha256` from [Releases](https://github.com/Enzoo404/gravitybox/releases/latest):
 
 ```powershell
 irm https://raw.githubusercontent.com/Enzoo404/gravitybox/main/tools/install-win.ps1 | iex
 ```
 
-Open-source Windows builds are unsigned—if Windows Defender SmartScreen shows *"Windows protected your PC"*, click **More info → Run anyway**.
+Unsigned open-source builds trigger SmartScreen—click **More info → Run anyway**.
 
 </details>
 
-- **macOS (Intel `x86_64`)**: Local source build only — requires Node 22 & Xcode CLT (run `node tools/setup-test-browser.mjs` first if Chrome is missing), then `npm ci && npm run package:mac`.
-- **Connect, Upgrade & Uninstall**: Launch Antigravity from **GravityBox** (or click **Safe Relaunch to Connect** if already running without a debug port). Upgrades keep your local data (`~/Library/Application Support/GravityBox` · `%APPDATA%\GravityBox`); uninstalling never touches official Antigravity files.
+- **macOS Intel (`x86_64`)**: Local source build — Node 22 + Xcode CLT (`node tools/setup-test-browser.mjs` if Chrome is absent), then `npm ci && npm run package:mac`.
+- **Connect, Upgrade &amp; Uninstall**: Launch Antigravity from **GravityBox** (or click **Safe Relaunch to Connect**). Upgrades preserve `~/Library/Application Support/GravityBox` and `%APPDATA%\GravityBox`; uninstalling never touches Antigravity files.
 
 ---
 
@@ -264,10 +264,10 @@ Open-source Windows builds are unsigned—if Windows Defender SmartScreen shows 
 
 | Guarantee | Mechanism |
 | :--- | :--- |
-| **Zero Telemetry & Opt-In Outbound** | No analytics SDKs, cloud quota polling, or protocol bridges. **Remote pricing sync** and **update checks** default to **Off**: pricing sync is pure-data read-only and never fetches executable code; update checks fetch Release metadata only, and SHA-256-verified `.dmg` / `-setup.exe` downloads occur only when you initiate or enable updates. **Manual Only** quota mode performs zero background polling. |
-| **Untouched Official Bundle** | Operates strictly via loopback (`127.0.0.1`) CDP isolated worlds and read-only usage analytics against official sources; never unpacks, patches, or re-signs Antigravity. Official `state.vscdb` login rows and system credentials are modified only during an explicitly confirmed account switch. |
-| **Local Data & Credential Isolation** | Conversations and workspaces are never modified. Both macOS and Windows persist GravityBox's local account pool (`accounts/<id>.json`) under the user profile directory (`0600` on macOS; user-profile ACLs on Windows — filesystem permissions are not encryption), while macOS Keychain and Windows Credential Manager (`2560`-byte guard + zeroization) read/write the official Antigravity login state. Windows IPC uses a client-verified (PID/SID/integrity) Named Pipe with a 256-bit `authToken` validated by Node, plus a strict Tauri CSP. |
-| **Privacy Masking & Safe Cleanup** | One-click masking (`⇧⌘M` / `Ctrl+Shift+M`) redacts UI, alerts, SSH host labels, accessibility labels, and request-log exports (JSON/CSV); deleting an account scrubs completed matching recovery snapshots (and queues a retryable pending cleanup with a UI notice if blocked or failed); cache cleanup moves allowlisted caches to macOS Trash / Windows Recycle Bin (`IFileOperation`, with in-app fallback restore only if Recycle Bin is unavailable). See [`SECURITY.md`](./SECURITY.md). |
+| **Zero Telemetry &amp; Opt-In Outbound** | No analytics, cloud quota polling, or proxies. **Remote pricing sync** (pure-data read-only, never executes code) and **update checks** (Release metadata; SHA-256-verified `.dmg`/`-setup.exe` only when initiated or enabled) default to **Off**. **Manual Only** performs zero background polling. |
+| **Untouched Official Bundle** | Loopback (`127.0.0.1`) CDP isolated worlds + read-only analytics only; official `state.vscdb` login rows and OS credentials are modified only during an explicitly confirmed account switch. |
+| **Credential Isolation** | Conversations/workspaces stay untouched. Local pool (`accounts/<id>.json`) lives in user profile (`0600` macOS / profile ACLs Windows — not encryption); macOS Keychain &amp; Windows Credential Manager (`2560`-byte guard + zeroization) sync official login state. Windows IPC uses a client-verified (PID/SID/integrity) Named Pipe + 256-bit `authToken` and strict Tauri CSP. |
+| **Masking &amp; Safe Cleanup** | `⇧⌘M` / `Ctrl+Shift+M` redacts UI, alerts, SSH labels, accessibility labels, and request-log exports (JSON/CSV). Account deletion scrubs completed recovery snapshots (queuing retry + UI notice if blocked). Cache cleanup uses OS Trash / Recycle Bin (`IFileOperation`, `maintenance-trash` fallback only if unavailable). See [`SECURITY.md`](./SECURITY.md). |
 
 ---
 
@@ -293,30 +293,30 @@ flowchart LR
   <a href="https://github.com/Enzoo404/gravitybox/actions/workflows/ci-windows.yml"><img src="https://img.shields.io/github/actions/workflow/status/Enzoo404/gravitybox/ci-windows.yml?branch=main&style=flat-square&logo=github&label=Windows%20CI" alt="Windows CI Status"></a>
 </p>
 
-Requires **Node.js `>=22.15.0 <23`**, **Xcode Command Line Tools** on macOS (plus **Google Chrome** or `node tools/setup-test-browser.mjs` for `verify` / `package:mac` browser E2E), or **Rust + MSVC + WebView2** (plus NSIS for `-setup.exe`) on Windows. See [`CONTRIBUTING.md`](./CONTRIBUTING.md) and [`PROJECT.md`](./PROJECT.md) for full developer docs.
+Requires **Node.js `>=22.15.0 <23`**, **Xcode CLT** on macOS (+ Chrome or `node tools/setup-test-browser.mjs` for `verify`/`package:mac`), or **Rust + MSVC + WebView2** (+ NSIS for `.exe`) on Windows. See [`CONTRIBUTING.md`](./CONTRIBUTING.md) &amp; [`PROJECT.md`](./PROJECT.md).
 
 ```bash
 git clone https://github.com/Enzoo404/gravitybox.git && cd gravitybox && npm ci
-npm run dev:mac         # Incremental sandboxed macOS dev build (-- --watch / -- --live)
-npm run lint            # Fast Biome static lint across TS/JS/TSX
-npm run test:changed    # Dependency-graph-aware local gate for changed files
-npm test                # Build TS, verify pricing parity, and run unit/integration suites
-npm run check:arch      # Architecture ratchet gate (0 cycles, 0 explicit any, <=800 lines, runtime checkJs)
-npm run verify          # Full gate: privacy, arch, TS, tests, headless Chromium E2E, Swift -O (macOS)
-npm run package:mac     # Build .app and .dmg for local macOS architecture (arm64 / x86_64)
-npm run test:win        # Backend fast tests + Win32 helper & Tauri Rust tests (Windows)
-npm run package:win     # Self-contained Windows .zip (pass --installer for NSIS .exe)
+npm run dev:mac         # Incremental sandboxed macOS dev app (-- --watch / -- --live)
+npm run lint            # Fast Biome static lint
+npm run test:changed    # Dependency-graph local gate for changed files
+npm test                # Build TS, check pricing, run unit/integration tests
+npm run check:arch      # Zero-debt ratchet (0 cycles, 0 any, <=800 lines, runtime checkJs)
+npm run verify          # Full gate: privacy, arch, TS, tests, parallel Chromium E2E, Swift -O
+npm run package:mac     # Build .app & .dmg for host macOS arch (arm64 / x86_64)
+npm run test:win        # Fast backend + Win32 helper & Tauri Rust tests (Windows)
+npm run package:win     # Self-contained Windows .zip (--installer for NSIS .exe)
 ```
 
 ```text
 gravitybox/
 ├── native/       # Swift 6 / AppKit 6-page console, MenuFloatingPanel, Annual Replay & updater (macOS)
-├── src/          # Modular Node 22 / TypeScript core (accounts/, controller/, hud/, insights/, ipc/, poster/, usage/, platform/, upstream/)
-├── windows/      # Co-located Windows x64 client (win-helper Rust Win32 helper + Tauri 2 / React app)
-├── runtime/      # CDP isolated-world scripts (In-IDE Telemetry HUD & theme sync, checkJs verified)
+├── src/          # Node 22 / TS core (accounts/, controller/, hud/, insights/, ipc/, poster/, usage/, platform/, upstream/)
+├── windows/      # Co-located Windows x64 client (win-helper Rust Win32 + Tauri 2 / React)
+├── runtime/      # CDP isolated-world Telemetry HUD & theme sync (checkJs verified)
 ├── assets/       # Icons, model catalog, pricing feed, Retina screenshots
-├── test/         # Domain-consolidated unit/integration, parallel Chromium E2E (browser/), cross-platform & parallel Swift UI suites (native-ui/)
-└── tools/        # Incremental Swift/dev tooling, change-scope routing, architecture/privacy/docs/poster gates, packaging & release automation
+├── test/         # Domain unit/integration, parallel Chromium E2E (browser/), parallel Swift UI (native-ui/)
+└── tools/        # Incremental Swift/dev, change-scope routing, gates, packaging & release automation
 ```
 
 </details>
@@ -328,42 +328,42 @@ gravitybox/
 <details>
 <summary><b>Why must Antigravity be closed before switching accounts?</b></summary>
 
-Antigravity holds live `state.vscdb` SQLite and credential locks while running. GravityBox verifies a graceful exit first (never force-killing active windows in the background; on Windows, terminating an isolated windowless background process requires explicit user confirmation), then writes official login rows (`state.vscdb`), system credentials, and matching `agy` CLI config inside a 4-phase snapshot transaction. Clear pre-commit failures roll back automatically; if a commit outcome is ambiguous or external state changed, GravityBox halts and keeps the pending recovery record for manual inspection in the Accounts page rather than blindly overwriting.
+Running Antigravity locks `state.vscdb` and credentials. GravityBox verifies a graceful exit first (never force-killing active windows; on Windows, terminating an isolated windowless background process requires explicit user confirmation), then writes `state.vscdb`, OS credentials, and `agy` CLI config in a 4-phase snapshot transaction. Pre-commit failures auto-rollback; ambiguous commits halt and keep recovery data for manual review.
 
 </details>
 
 <details>
 <summary><b>How does GravityBox survive Antigravity 2.0 updates without patching <code>app.asar</code>?</b></summary>
 
-GravityBox attaches at runtime via a loopback (`127.0.0.1`) CDP isolated world and read-only SQLite, leaving official binaries and `app.asar` completely untouched—so Antigravity updates never require re-patching or re-signing.
+It attaches at runtime via loopback (`127.0.0.1`) CDP isolated worlds and read-only SQLite, leaving official binaries and `app.asar` untouched.
 
 </details>
 
 <details>
 <summary><b>Antigravity <code>2.33.0+</code> shows "Debug Port Missing" (<code>--remote-debugging-port=0</code>) — how do I fix it?</b></summary>
 
-Newer Antigravity releases no longer enable the local debug port when launched externally. Open Antigravity directly from **GravityBox** (or enable **Settings → Auto-Open Antigravity on Launch**), or click **Safe Relaunch to Connect** on the Overview banner for a graceful restart (never silently force-killing active windows; on Windows, ending a leftover windowless background process happens only if you explicitly confirm).
+Launch Antigravity from **GravityBox** (or enable **Settings → Auto-Open Antigravity on Launch**), or click **Safe Relaunch to Connect** on Overview for a graceful restart (never silently force-killing active windows; ending a leftover windowless process on Windows requires confirmation).
 
 </details>
 
 <details>
-<summary><b>How do I configure an HTTP/HTTPS proxy for Antigravity without TUN mode?</b></summary>
+<summary><b>How do I configure an HTTP/HTTPS proxy without TUN mode?</b></summary>
 
-Under **Settings → Proxy Forwarding (No TUN)**, choose **Follow System Proxy** or **Manual** (`http(s)://host:port`). GravityBox passes proxy environment variables directly to Antigravity and detects conflicting shell overrides—no system-wide TUN mode required.
-
-</details>
-
-<details>
-<summary><b>Does multi-account switching sync <code>agy</code> CLI tokens or poll cloud quota APIs?</b></summary>
-
-Yes for existing same-origin `agy` CLI OAuth files (while keeping `@google/gemini-cli` credentials strictly isolated). Direct `cloudcode-pa` cloud quota polling is completely retired—all quotas are read exclusively from running local or SSH `language_server` processes, with a true zero-background **Manual Only** mode.
+Go to **Settings → Proxy Forwarding (No TUN)** and pick **Follow System Proxy** or **Manual** (`http(s)://host:port`). GravityBox injects proxy env vars directly and warns on shell overrides.
 
 </details>
 
 <details>
-<summary><b>Why do macOS Gatekeeper (<code>xattr -cr</code>) or Windows Defender SmartScreen warn on first launch?</b></summary>
+<summary><b>Does account switching sync <code>agy</code> CLI tokens or poll cloud quota APIs?</b></summary>
 
-Open-source builds are ad-hoc signed / unsigned rather than commercially notarized. On macOS, run `xattr -cr /Applications/GravityBox.app` once after installation; on Windows, click **More info → Run anyway** in SmartScreen. Every release ships matching `.sha256` checksum files for verification.
+Yes for existing same-origin `agy` CLI OAuth files (`@google/gemini-cli` stays isolated). Direct `cloudcode-pa` polling is retired—quotas read solely from running local/SSH `language_server` processes, with zero-background **Manual Only** mode.
+
+</details>
+
+<details>
+<summary><b>Why do Gatekeeper (<code>xattr -cr</code>) or SmartScreen warn on first launch?</b></summary>
+
+Open-source builds are not commercially notarized/signed: run `xattr -cr /Applications/GravityBox.app` once on macOS, or click **More info → Run anyway** on Windows. Releases ship `.sha256` checksums.
 
 </details>
 
@@ -371,10 +371,10 @@ Open-source builds are ad-hoc signed / unsigned rather than commercially notariz
 
 ## Contributing, Acknowledgements & License
 
-See [`CONTRIBUTING.md`](./CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md), [`SECURITY.md`](./SECURITY.md), and [`CHANGELOG.md`](./CHANGELOG.md). Feedback is welcome via [GitHub Issues](https://github.com/Enzoo404/gravitybox/issues).
+See [`CONTRIBUTING.md`](./CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md), [`SECURITY.md`](./SECURITY.md), and [`CHANGELOG.md`](./CHANGELOG.md). Report issues on [GitHub Issues](https://github.com/Enzoo404/gravitybox/issues).
 
-**Acknowledgements**: Contributors `@Agonie0v0`, `@lvyandev`, `@dysonkai`, `@Allenbayern`, `@willingning-coder`, `@YangFuting`, `@MongoRolls`, `@CodingOX`, `@wjf2016`, `@huaxu0098`, and everyone in [`CHANGELOG.md`](./CHANGELOG.md) · Community support from [LINUX DO](https://linux.do/).
+**Acknowledgements**: `@Agonie0v0`, `@lvyandev`, `@dysonkai`, `@Allenbayern`, `@willingning-coder`, `@YangFuting`, `@MongoRolls`, `@CodingOX`, `@wjf2016`, `@huaxu0098`, everyone in [`CHANGELOG.md`](./CHANGELOG.md), and [LINUX DO](https://linux.do/).
 
 <p align="center">
-  <sub>Released under the <a href="./LICENSE">MIT License</a> · Third-party notices in <a href="./THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a> · Not affiliated with or endorsed by Google, Apple, or Microsoft.</sub>
+  <sub><a href="./LICENSE">MIT License</a> · Third-party notices: <a href="./THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a> · Not affiliated with or endorsed by Google, Apple, or Microsoft.</sub>
 </p>
