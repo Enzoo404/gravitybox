@@ -3,11 +3,17 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, utimesSync, readdirSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import {
   formatSanitizedDiagError,
   resetDiagLogThrottleForTest,
   warnThrottled,
 } from '../dist/diag-log.js';
+import {
+  SqliteReadSnapshot,
+  closeSqliteReadPool,
+  setIdleWorkerTtlForTest,
+} from '../dist/sqlite-read.js';
 import { atomicJson } from '../dist/files.js';
 import {
   pruneReportsDirectory,
@@ -288,4 +294,39 @@ test('diag-log ignoreMissing suppresses ENOENT/ENOTDIR without hiding real corru
   assert.equal(warnThrottled('usage-cache', 'load file cache failed', corrupt, { ignoreMissing: true, nowMs: 1_002 }), true);
   assert.equal(emitted.length, 1);
   assert.match(emitted[0], /\(SyntaxError\):/);
+});
+
+test('sqlite-read cancels idle TTL timer when a pooled worker is re-acquired so active queries are never killed', async (t) => {
+  const dir = makeTempDir('gb-sqlite-pool-ttl-');
+  const dbPath = join(dir, 'sample.sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec('CREATE TABLE items (id INTEGER PRIMARY KEY); INSERT INTO items VALUES (42);');
+  db.close();
+
+  await closeSqliteReadPool();
+  setIdleWorkerTtlForTest(80);
+  t.after(async () => {
+    setIdleWorkerTtlForTest();
+    await closeSqliteReadPool();
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+
+  // 1. Open and close a snapshot so its worker is parked in idleWorkers with an 80ms TTL timer.
+  const first = new SqliteReadSnapshot(dbPath);
+  const firstRes = await first.query('SELECT id FROM items');
+  assert.equal(firstRes.ok, true);
+  await first.close();
+
+  // 2. Immediately re-acquire the same pooled worker and hold it past the 80ms TTL window.
+  const second = new SqliteReadSnapshot(dbPath);
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 180));
+
+    // 3. The stale idle timer must have been cancelled; the active worker must remain alive and responsive.
+    const secondRes = await second.query('SELECT id FROM items');
+    assert.equal(secondRes.ok, true, `re-acquired pooled worker must not be terminated by stale idle TTL: ${secondRes.error ?? ''}`);
+    assert.equal(Number(secondRes.rows[0]?.id), 42);
+  } finally {
+    await second.close();
+  }
 });

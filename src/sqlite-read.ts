@@ -6,9 +6,15 @@ export type { HudWorkerScanRequest, HudWorkerScanResult, SummariesLookupRequest,
 import { bt, getActiveLocale } from './i18n.js';
 
 const MAX_IDLE_WORKERS = 2;
-const IDLE_WORKER_TTL_MS = 15_000;
+const DEFAULT_IDLE_WORKER_TTL_MS = 15_000;
+let idleWorkerTtlMs = DEFAULT_IDLE_WORKER_TTL_MS;
 const idleWorkers: Array<{ worker: Worker; timer: NodeJS.Timeout; cleanup: () => void }> = [];
 const noopWorkerErrorHandler = () => {};
+
+/** Test-only hook to override the pooled idle worker TTL for deterministic timer regression tests. */
+export function setIdleWorkerTtlForTest(ms?: number): void {
+  idleWorkerTtlMs = typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_IDLE_WORKER_TTL_MS;
+}
 
 function terminateWorkerSafely(worker: Worker): Promise<number | undefined> {
   if (!worker.listeners('error').includes(noopWorkerErrorHandler)) {
@@ -50,11 +56,17 @@ function releasePooledWorker(worker: Worker) {
     return;
   }
   worker.unref();
+  let inIdlePool = true;
+  let timer: NodeJS.Timeout | undefined;
   const removeIdle = () => {
+    inIdlePool = false;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
     const idx = idleWorkers.findIndex(item => item.worker === worker);
     if (idx >= 0) {
-      const [removed] = idleWorkers.splice(idx, 1);
-      clearTimeout(removed!.timer);
+      idleWorkers.splice(idx, 1);
     }
     worker.removeListener('exit', onIdleExit);
     worker.removeListener('error', onIdleError);
@@ -63,10 +75,11 @@ function releasePooledWorker(worker: Worker) {
   const onIdleError = () => { removeIdle(); void terminateWorkerSafely(worker); };
   worker.once('exit', onIdleExit);
   worker.once('error', onIdleError);
-  const timer = setTimeout(() => {
+  timer = setTimeout(() => {
+    if (!inIdlePool) return;
     removeIdle();
     void terminateWorkerSafely(worker);
-  }, IDLE_WORKER_TTL_MS);
+  }, idleWorkerTtlMs);
   timer.unref();
   idleWorkers.push({ worker, timer, cleanup: removeIdle });
 }
