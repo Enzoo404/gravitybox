@@ -1,5 +1,5 @@
 import { open, lstat, readFile, readdir, unlink, link, rename } from 'node:fs/promises';
-import { readFileSync, renameSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -215,8 +215,9 @@ async function acquireProcessLeaseInternal(
               }
             } else {
               // Legacy half-created locks cannot have an owner after their descriptor is closed.
+              const lsofBin = existsSync('/usr/sbin/lsof') ? '/usr/sbin/lsof' : '/usr/bin/lsof';
               let closed=false;
-              try {await promisify(execFile)('/usr/sbin/lsof',['-t','--',path],{timeout:1500});}
+              try {await promisify(execFile)(lsofBin,['-t','--',path],{timeout:1500});}
               catch (error: unknown) {
                 const execErr = error && typeof error === 'object' ? (error as { code?: unknown; stdout?: unknown; stderr?: unknown }) : null;
                 closed = Boolean(execErr && execErr.code === 1 && !execErr.stdout && !execErr.stderr);

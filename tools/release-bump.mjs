@@ -6,6 +6,7 @@ import { isDirectEntry } from './lib/common.mjs';
 
 const DEFAULT_ROOT = fileURLToPath(new URL('../', import.meta.url));
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)$/;
+const escapeRegExp = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export function parseStrictSemver(version) {
   const m = SEMVER_RE.exec(String(version ?? '').trim());
@@ -44,7 +45,7 @@ export function updateCargoTomlPackageVersion(text, nextVersion) {
 
 /** 仅替换 Cargo.lock 中指定自有 crate 名称对应 [[package]] 块的 version，绝不修改第三方依赖。 */
 export function updateCargoLockOwnCrateVersion(text, crateName, nextVersion) {
-  const escaped = crateName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escaped = escapeRegExp(crateName);
   const blockRe = new RegExp(`(\\[\\[package\\]\\]\\r?\\nname\\s*=\\s*"${escaped}"\\r?\\nversion\\s*=\\s*)"[^"]+"`, 'g');
   let count = 0;
   const updated = text.replace(blockRe, (_, prefix) => {
@@ -65,7 +66,7 @@ function updateJsonFileText(raw, mutator) {
 
 function updateChangelogText(raw, prevVersion, nextVersion, dateIso, seal) {
   let text = raw;
-  const escapedNext = nextVersion.replace(/\./g, '\\.');
+  const escapedNext = escapeRegExp(nextVersion);
   if (seal && !new RegExp(`^##\\s+\\[${escapedNext}\\]`, 'm').test(text)) {
     if (/^##\s+\[Unreleased\]/m.test(text)) {
       text = text.replace(/^##\s+\[Unreleased\]\s*$/m, `## [Unreleased]\n\n## [${nextVersion}] - ${dateIso}`);
@@ -94,7 +95,7 @@ function updateChangelogText(raw, prevVersion, nextVersion, dateIso, seal) {
 
 function updateSecurityMinorSeries(raw, nextSemver) {
   const minorSeries = `${nextSemver.major}.${nextSemver.minor}.x`;
-  const rowRe = new RegExp(`^\\|\\s*\`?${minorSeries.replace(/\./g, '\\.')}\`?\\s*\\|`, 'm');
+  const rowRe = new RegExp(`^\\|\\s*\`?${escapeRegExp(minorSeries)}\`?\\s*\\|`, 'm');
   if (rowRe.test(raw)) return raw;
   return raw.replace(
     /^(\|\s*Version\s*\|\s*Supported\s*\|\r?\n\|\s*:---[^\n]*\r?\n)/m,
@@ -115,7 +116,7 @@ export async function bumpProjectVersion({
   const parsed = parseStrictSemver(nextVersion);
   const pkgPath = join(root, 'package.json');
   const prevVersion = JSON.parse(await readFile(pkgPath, 'utf8')).version;
-  const escapedPrev = prevVersion.replace(/\./g, '\\.');
+  const escapedPrev = escapeRegExp(prevVersion);
 
   const updates = [];
   const planEdit = async (rel, transform) => {

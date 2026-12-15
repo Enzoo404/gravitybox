@@ -759,8 +759,9 @@ test('C1-09: maintenance-journal recovers cross-volume EXDEV moves via destIdent
     await writeFile(from1, 'original-content');
     const manifestPath = join(dir, 'manifest.json');
     const origStat = await lstat(from1);
-    await rm(from1);
+    // 先创建 to1 再删除 from1，防止 Linux ext4 复用刚释放的同一 dev:ino 导致误判为同卷原位重命名
     await writeFile(to1, 'tampered-different-content');
+    await rm(from1);
     await atomicJson(manifestPath, {
       transaction: {
         phase: 'prepared',
