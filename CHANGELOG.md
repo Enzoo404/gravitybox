@@ -6,13 +6,15 @@
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-15
+
 ### Added
 - **Antigravity `2.41.1` `chrome.i18n` 与实时官方 `zh-CN` 叠层（PR `#81`）**：验证 `2.41.1` 指纹与 `i18n-catalog-v1` 快照（内置覆盖 `2.23.0`～`2.41.1`），支持 `chrome.i18n.getUILanguage()` 官中探测及运行时直读同源官方语言包叠层（官方优先、自研兜底），同步更新提取器与覆盖率门禁。
 - **双端「年度回顾」正式入口与 Orbit 海报引擎（PR `#63`）**：开放洞察页年度回顾入口与邀请横幅，上线 Orbit 独立 3:4 纵向年度回顾画廊（macOS 独立窗口 / Windows `#annual` 窗口，含 6 章画廊、6 幕全景长卷与批量 PNG 导出）。
-- **零负债架构棘轮与现代化开发发布流水线（PR `#61`、`#64`、`#74`、`#79` 等）**：
+- **零负债架构棘轮与现代化开发发布流水线（PR `#61`、`#64`、`#74`、`#79`、`#82`、`#83`）**：
   - 静态与架构护栏：`tools/check-arch.mjs`（`<= 800` 行、`0` 循环依赖、`0` 显式 `any`、`runtime/` `checkJs`）、`biome.json` 全仓静态 Lint（接入 `pre-commit`）、`check-privacy` 多线程哈希缓存、Windows CI `cargo clippy` 与状态目录保留策略（`src/state-dir-retention.ts`）。
   - 本地提速与并行测试：`tools/swift-incremental.mjs` 共享 `GravityBoxCore` 增量编译、`npm run dev:mac` 默认沙盒增量开发包、`tools/change-scope.mjs` 依赖图精准 `npm run test:changed`、LPT 并行单测、4 路并行浏览器回归（`test/browser/*.mjs`）、6 路并行原生 UI 套件（`test/native-ui/*.swift`，`GRAVITYBOX_UI_SUITE` 单套秒验）与断言/截图解耦（`npm run screenshots`）。
-  - CI 与发布自动化：`ci.yml` 平台无关作业迁至 `ubuntu-latest`（配 `linux64` Chrome SHA-256 锁定）、`npm run release:bump` 一键双端升版、推 tag 自动并行构建并汇聚 8 附件草稿与公开后自动同步 Homebrew/Scoop，新增 `benchmark-startup`/`release-prepare`/`clean:artifacts`。
+  - CI 与发布自动化：`ci.yml` 平台无关作业迁至 `ubuntu-latest`（配 `linux64` Chrome SHA-256 锁定）、Swift 缓存前置与分级 `-O`、Windows CI 双作业并行与分仓 Cargo 缓存、`npm run release:bump` 一键双端升版、推 tag 自动并行构建并汇聚 8 附件草稿与公开后自动同步 Homebrew/Scoop，新增 `benchmark-startup`/`release-prepare`/`clean:artifacts`。
 
 ### Changed
 - **移除 PDF 导出并统一「分享」菜单与排版精修（PR `#80`）**：双端洞察详情与年度回顾移除 PDF 导出，统一收敛为极简「分享」菜单（离线单卡/批量/长卷 PNG 与剪贴板复制），同步打磨详情图表与海报排版。
@@ -391,7 +393,8 @@
 ### Fixed
 - **Native UI**：保持菜单栏状态图标在不同翻译开关状态下的不透明度一致（`b9921e8`，已包含于 1.0.0）。
 
-[Unreleased]: https://github.com/Enzoo404/gravitybox/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/Enzoo404/gravitybox/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/Enzoo404/gravitybox/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Enzoo404/gravitybox/compare/v1.3.2...v1.4.0
 [1.3.2]: https://github.com/Enzoo404/gravitybox/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/Enzoo404/gravitybox/compare/v1.3.0...v1.3.1

@@ -43,6 +43,7 @@ test('release-bump: Cargo.toml 与 Cargo.lock 仅更新自有 crate，绝不改�
 test('release-bump: 沙盒全量同步双端清单与封版 CHANGELOG，dry-run 零落盘', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-bump-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'native'), { recursive: true });
   await mkdir(join(dir, 'windows/app/src-tauri'), { recursive: true });
   await mkdir(join(dir, 'windows/win-helper'), { recursive: true });
   await mkdir(join(dir, 'assets/screenshots'), { recursive: true });
@@ -57,6 +58,7 @@ test('release-bump: 沙盒全量同步双端清单与封版 CHANGELOG，dry-run 
   await writeFile(join(dir, 'windows/win-helper/Cargo.toml'), '[package]\nname = "gravitybox-win-helper"\nversion = "1.4.0"\n');
   await writeFile(join(dir, 'windows/app/src-tauri/Cargo.lock'), '[[package]]\nname = "gravitybox-desktop"\nversion = "1.4.0"\n\n[[package]]\nname = "zcheapstr"\nversion = "1.4.0"\n');
   await writeFile(join(dir, 'windows/win-helper/Cargo.lock'), '[[package]]\nname = "gravitybox-win-helper"\nversion = "1.4.0"\n');
+  await writeFile(join(dir, 'native/AppUpdateManager.swift'), 'return "1.4.0"\nreturn buildStr.isEmpty ? "10400" : buildStr\n');
   await writeFile(join(dir, 'PROJECT.md'), 'GravityBox (`1.4.0`)\n');
   await writeFile(join(dir, 'SECURITY.md'), '| Version | Supported |\n| :--- | :--- |\n| `1.4.x` | :white_check_mark: Supported |\n');
   await writeFile(join(dir, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n\n### Added\n- Demo\n\n## [1.4.0] - 2026-12-12\n\n[Unreleased]: https://github.com/Enzoo404/gravitybox/compare/v1.4.0...HEAD\n');
@@ -78,4 +80,7 @@ test('release-bump: 沙盒全量同步双端清单与封版 CHANGELOG，dry-run 
   assert.match(changelogAfter, /\[1\.5\.0\]: https:\/\/github\.com\/Enzoo404\/gravitybox\/compare\/v1\.4\.0\.\.\.v1\.5\.0/);
   const secAfter = await readFile(join(dir, 'SECURITY.md'), 'utf8');
   assert.match(secAfter, /\| `1\.5\.x` \| :white_check_mark: Supported/);
+  const swiftAfter = await readFile(join(dir, 'native/AppUpdateManager.swift'), 'utf8');
+  assert.match(swiftAfter, /return "1\.5\.0"/);
+  assert.match(swiftAfter, /return buildStr\.isEmpty \? "10500" : buildStr/);
 });

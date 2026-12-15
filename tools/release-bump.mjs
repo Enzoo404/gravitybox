@@ -146,8 +146,14 @@ export async function bumpProjectVersion({
   await planEdit('windows/app/src-tauri/Cargo.lock', (raw) => updateCargoLockOwnCrateVersion(raw, 'gravitybox-desktop', parsed.text));
   await planEdit('windows/win-helper/Cargo.lock', (raw) => updateCargoLockOwnCrateVersion(raw, 'gravitybox-win-helper', parsed.text));
 
+  const nextBuildNumber = String(parsed.major * 10000 + parsed.minor * 100 + parsed.patch);
+  const prevParsed = parseStrictSemver(prevVersion);
+  const prevBuildNumber = String(prevParsed.major * 10000 + prevParsed.minor * 100 + prevParsed.patch);
+
   await planEdit('native/AppUpdateManager.swift', (raw) =>
-    raw.replace(new RegExp(`(return\\s+)"${escapedPrev}"`), `$1"${parsed.text}"`),
+    raw
+      .replace(new RegExp(`(return\\s+)"${escapedPrev}"`), `$1"${parsed.text}"`)
+      .replace(new RegExp(`(return\\s+buildStr\\.isEmpty\\s*\\?\\s*)"${escapeRegExp(prevBuildNumber)}"(\\s*:\\s*buildStr)`), `$1"${nextBuildNumber}"$2`),
   );
   await planEdit('windows/app/src/pages/AboutPage.tsx', (raw) =>
     raw.replace(new RegExp(`(__APP_VERSION__\\s*:\\s*)'${escapedPrev}'`), `$1'${parsed.text}'`),

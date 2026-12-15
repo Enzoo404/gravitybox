@@ -28,7 +28,7 @@ export const AboutPage = memo(function AboutPage() {
     showToast,
   } = useAppActions();
 
-  const version = appInfo?.version ?? (typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.4.0');
+  const version = appInfo?.version ?? (typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '1.4.1');
   const agVersion = appInfo?.antigravity?.version || (status.appVersion && status.appVersion !== 'fixture' ? status.appVersion : '');
   const targetAppDisplay = agVersion ? `Antigravity ${agVersion}` : t('about.antigravity_stable');
   const stateDir = appInfo?.stateDir ?? '';
