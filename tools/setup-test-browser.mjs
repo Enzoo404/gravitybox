@@ -20,22 +20,29 @@ const CHROME_ARCHIVES = {
     archiveHash: '79821745d0a72d2ba752d981284ed0a9e6fa320dad133596941a17dba6186de3',
     binaryHash: 'e7abbee846a4e06d6243f74ceb422e405d08d0685caf8f282aac79a121f2a9d1',
   },
+  'linux64': {
+    archiveHash: 'deafffa74660b34853a4119c361fd427ac8c9fcb62db51ddb8a797cd83a4ba2d',
+    binaryHash: '8e48f6ba1eefe1d41a143daa07115d099572a6239107808966af9143c59186d2',
+  },
 };
 const root = fileURLToPath(new URL('../', import.meta.url));
-const archDir = process.platform === 'darwin' && isSupportedMacArch() ? chromeArchDir() : null;
+const archDir = process.platform === 'darwin' && isSupportedMacArch()
+  ? chromeArchDir()
+  : (process.platform === 'linux' && process.arch === 'x64' ? 'linux64' : null);
 const destination = archDir ? join(root, '.cache', `test-chrome-${TEST_CHROME_VERSION}-${archDir}`) : null;
 const pinnedBinary = destination ? join(destination, 'chrome-headless-shell') : '';
 /** 未设置 CHROME_BIN 时的默认固定测试浏览器；设置了 override 时由调用方直接使用 CHROME_BIN。 */
 export const TEST_CHROME_PATH = process.env.CHROME_BIN || pinnedBinary;
 
 async function main() {
-  if (process.platform !== 'darwin') throw Error('固定测试浏览器目前支持 macOS (arm64 / x64)；其他环境请通过 CHROME_BIN 指定兼容的测试浏览器');
   if (process.env.CHROME_BIN) {
     if (!existsSync(process.env.CHROME_BIN)) throw Error(`CHROME_BIN 指向的文件不存在：${process.env.CHROME_BIN}`);
     console.log(`使用 CHROME_BIN 指定的测试浏览器：${process.env.CHROME_BIN}`);
     return;
   }
-  if (!isSupportedMacArch()) throw Error(`不支持的 macOS 架构：${process.arch}（仅支持 arm64 / x64）；可用 CHROME_BIN 指定兼容的测试浏览器`);
+  if (!archDir) {
+    throw Error(`固定测试浏览器目前支持 macOS (arm64 / x64) 与 Linux (x64)，当前 ${process.platform}/${process.arch}；请通过 CHROME_BIN 指定兼容的测试浏览器`);
+  }
   const { archiveHash, binaryHash } = CHROME_ARCHIVES[archDir];
   if (!existsSync(pinnedBinary)) {
     await mkdir(join(root, '.cache'), { recursive: true });
@@ -47,7 +54,8 @@ async function main() {
       if (!response.ok || !response.body) throw Error(`Chrome for Testing 下载失败 (${response.status})`);
       await pipeline(Readable.fromWeb(response.body), createWriteStream(archive));
       if (await fileSha256(archive) !== archiveHash) throw Error('测试浏览器压缩包 SHA-256 不符，已拒绝安装');
-      await promisify(execFile)('/usr/bin/unzip', ['-q', archive, '-d', stage]);
+      const unzipBin = existsSync('/usr/bin/unzip') ? '/usr/bin/unzip' : 'unzip';
+      await promisify(execFile)(unzipBin, ['-q', archive, '-d', stage]);
       if (await fileSha256(join(stage, `chrome-headless-shell-${archDir}/chrome-headless-shell`)) !== binaryHash) throw Error('测试浏览器二进制 SHA-256 不符');
       await rename(join(stage, `chrome-headless-shell-${archDir}`), destination);
     } finally { await rm(stage, { recursive: true, force: true }); }

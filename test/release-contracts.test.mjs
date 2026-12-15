@@ -266,13 +266,15 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
     }
 
     const ciYml = contentsByFile.get('ci.yml') ?? '';
-    assert.match(ciYml, /windows\/\*/);
-    assert.match(ciYml, /tools\/smoke-test-win-package\.mjs/);
+    const changeScopeSrc = await readFile(new URL('../tools/change-scope.mjs', import.meta.url), 'utf8');
+    assert.match(ciYml, /node tools\/change-scope\.mjs --ci/);
+    assert.match(changeScopeSrc, /windows\\\//);
+    assert.match(changeScopeSrc, /smoke-test-win-package\\\.mjs/);
     assert.match(ciYml, /unit_dict:/);
     assert.match(ciYml, /browser_e2e:/);
     assert.match(ciYml, /native_swift:/);
     assert.match(ciYml, /node --test test\/release-contracts\.test\.mjs/);
-    assert.match(ciYml, /assets\/ui-extraction-manifest\.json/);
+    assert.match(changeScopeSrc, /assets\\\/ui-extraction-manifest\\\.json/);
 
     const pkg = JSON.parse(await readFile(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8'));
     assert.equal(pkg.scripts['smoke:mac'], 'node tools/smoke-test-mac-package.mjs');
@@ -295,7 +297,7 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
     const releaseYml = contentsByFile.get('release.yml') ?? '';
     assert.match(releaseYml, /node tools\/smoke-test-mac-package\.mjs/);
 
-    assert.match(ciYml, /git diff --name-only "\$\{BASE\}\.\.\.HEAD"/, 'PR 变更路由必须使用三点 diff 防主分支推进误触发');
+    assert.match(changeScopeSrc, /\$\{baseSha\}\.\.\.HEAD/, 'PR 变更路由必须使用三点 diff 防主分支推进误触发');
     assert.equal(ciWinYml.includes("'tools/native-target.mjs'"), false, 'ci-windows.yml 不得忽略 release-integrity 静态依赖的 tools/native-target.mjs');
 
     const macSmokeSrc = await readFile(new URL('../tools/smoke-test-mac-package.mjs', import.meta.url), 'utf8');

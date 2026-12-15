@@ -37,67 +37,10 @@ jobs:
       - name: Classify Changed Files
         id: filter
         shell: bash
-        run: |
-          emit_all() {
-            echo "code=$1" >> "$GITHUB_OUTPUT"
-            echo "unit_dict=$2" >> "$GITHUB_OUTPUT"
-            echo "browser_e2e=$3" >> "$GITHUB_OUTPUT"
-            echo "native_swift=$4" >> "$GITHUB_OUTPUT"
-          }
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.event_name }}" = "push" ]; then
-            emit_all true true true true
-            exit 0
-          fi
-          BASE="${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}"
-          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
-            emit_all true true true true
-            exit 0
-          fi
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            CHANGED=$(git diff --name-only "${BASE}...HEAD")
-          else
-            CHANGED=$(git diff --name-only "$BASE" HEAD)
-          fi
-          if [ -z "$CHANGED" ]; then
-            emit_all true true true true
-            exit 0
-          fi
-
-          CODE=false
-          UNIT_DICT=false
-          BROWSER_E2E=false
-          NATIVE_SWIFT=false
-
-          while IFS= read -r file; do
-            [ -z "$file" ] && continue
-            case "$file" in
-              README.md|README_ZH.md|README.zh-CN.md|README_EN.md|CHANGELOG.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|PROJECT.md|SECURITY.md|AGENTS.md|docs/*|assets/screenshots/*|assets/model-icons/sources.json|.github/ISSUE_TEMPLATE/*|.github/PULL_REQUEST_TEMPLATE.md|windows/*|tools/package-win.mjs|tools/gravitybox-win.nsi|tools/dev-win.mjs|tools/smoke-test-win-package.mjs|tools/install-win.ps1|tools/scoop/*|tools/update-scoop-manifest.mjs|test/windows-platform.test.mjs|.github/workflows/ci-windows.yml|.github/workflows/package-windows.yml|.github/workflows/sync-scoop-bucket.yml|.github/workflows/dictionary-cdn-purge.yml|.github/workflows/pricing-watch.yml)
-                continue
-                ;;
-            esac
-
-            CODE=true
-            UNIT_DICT=true
-
-            case "$file" in
-              native/*|test/native-*.test.mjs|test/native-ui.*|tools/native-build.mjs|tools/generate-screenshots.swift|tools/package-mac.mjs|tools/smoke-test-mac-package.mjs|tools/release-control.mjs|tools/homebrew/*|tools/update-homebrew-cask.mjs|.github/workflows/release.yml|.github/workflows/publish-release.yml|.github/workflows/sync-homebrew-tap.yml)
-                ;;
-              *)
-                BROWSER_E2E=true
-                ;;
-            esac
-
-            case "$file" in
-              dict/*|ui-strings/*|assets/ui-extraction-manifest.json|runtime/*|tools/coverage-report.mjs|tools/extract-*|tools/merge-translations.mjs|tools/scan-ui.mjs|tools/setup-test-browser.mjs|test/browser.mjs|test/hud-*.test.mjs|test/dictionary-*.test.mjs|test/l10n-*.test.mjs)
-                ;;
-              *)
-                NATIVE_SWIFT=true
-                ;;
-            esac
-          done <<< "$CHANGED"
-
-          echo "Scope classification -> code=$CODE unit_dict=$UNIT_DICT browser_e2e=$BROWSER_E2E native_swift=$NATIVE_SWIFT"
-          emit_all "$CODE" "$UNIT_DICT" "$BROWSER_E2E" "$NATIVE_SWIFT"
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: node tools/change-scope.mjs --ci
 
   docs-check:
     name: Docs & Markdown Links
@@ -152,7 +95,7 @@ jobs:
     name: Unit Tests & Dictionary Gates
     needs: changes
     if: needs.changes.outputs.unit_dict == 'true'
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -191,7 +134,7 @@ jobs:
     name: Browser CDP E2E
     needs: changes
     if: needs.changes.outputs.browser_e2e == 'true'
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -296,6 +239,11 @@ jobs:
 
       - name: Native Swift Unit Tests
         run: node tools/run-tests.mjs --native
+
+      - name: Darwin Platform-Specific Unit Tests
+        run: |
+          npm run build
+          node tools/run-tests.mjs test/release-arch.test.mjs test/i18n-foundation.test.mjs test/fix-accounts-infra.test.mjs test/account-lifecycle.test.mjs
 
   ci-gate:
     name: CI Gate
