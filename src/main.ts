@@ -20,7 +20,9 @@ import {
   type BackgroundSchedulersHandle,
 } from './bootstrap/schedulers.js';
 import type { Controller } from './controller.js';
+import { warnThrottled } from './diag-log.js';
 import { sanitizeError } from './files.js';
+import { runStateDirRetentionMaintenance } from './state-dir-retention.js';
 import { bt } from './i18n.js';
 import { request, sendIpcRequestToEndpoint } from './ipc/client.js';
 import type { IpcHandlerContext } from './ipc/context.js';
@@ -369,6 +371,13 @@ async function run() {
       })
       .catch(() => {});
     await runtime.controller.start();
+    const retentionTimer = setTimeout(() => {
+      if (stopping) return;
+      void runStateDirRetentionMaintenance(stateDir).catch((error) => {
+        warnThrottled('maintenance', 'state dir retention maintenance failed', error);
+      });
+    }, 15_000);
+    retentionTimer.unref?.();
   } catch (error) {
     await runShutdownCleanup({ releaseLease: true });
     throw error;

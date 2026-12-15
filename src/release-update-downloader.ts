@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import { lstat, mkdir, open, readdir, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { warnThrottled } from './diag-log.js';
 import { sanitizeErrorMessage } from './errors.js';
 import { getActiveLocale, translate } from './i18n.js';
 import { atomicRenameWithRetry } from './platform/fs.js';
@@ -424,11 +425,17 @@ export class ReleaseUpdateDownloader {
         try {
           const st = await lstat(full);
           if (st.isFile() && !st.isSymbolicLink() && now - st.mtimeMs > STALE_PART_MAX_AGE_MS) {
-            await unlink(full).catch(() => {});
+            await unlink(full).catch((error) => {
+              warnThrottled('updater', 'cleanup stale download part failed', error, { ignoreMissing: true });
+            });
           }
-        } catch {}
+        } catch (error) {
+          warnThrottled('updater', 'inspect stale download part failed', error, { ignoreMissing: true });
+        }
       }
-    } catch {}
+    } catch (error) {
+      warnThrottled('updater', 'scan download cache dir failed', error, { ignoreMissing: true });
+    }
   }
 
   private async runDownload(ctx: {
@@ -621,6 +628,7 @@ export class ReleaseUpdateDownloader {
         error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
           ? (error as { code: string }).code
           : 'download_failed';
+      warnThrottled('updater', `release download failed (${errCode})`, error);
       this.status = {
         ...this.status,
         phase: 'failed',

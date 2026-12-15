@@ -1,4 +1,5 @@
 import { watch, type FSWatcher } from 'node:fs';
+import { warnThrottled } from './diag-log.js';
 import {
   accountCredentialReadiness,
   computeStandbyRefreshStatus,
@@ -60,7 +61,9 @@ export class PricingSyncScheduler {
           return;
         }
         await this.deps.usageManager.syncRemotePricing(undefined, forceForNewUnpriced);
-      } catch {}
+      } catch (error) {
+        warnThrottled('scheduler', 'auto remote pricing sync failed', error);
+      }
     })().finally(() => {
       this.inFlight = null;
     });
@@ -124,7 +127,9 @@ export class DictionarySyncScheduler {
     this.inFlight = (async () => {
       try {
         await this.deps.dictionaryFeed.syncNow({ force: false });
-      } catch {}
+      } catch (error) {
+        warnThrottled('scheduler', 'auto dictionary feed sync failed', error);
+      }
     })().finally(() => {
       this.inFlight = null;
     });

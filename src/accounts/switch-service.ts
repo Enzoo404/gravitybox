@@ -5,6 +5,7 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { warnThrottled } from '../diag-log.js';
 import { bt } from '../i18n.js';
 import { atomicJson, atomicText } from '../files.js';
 import { ReentrantMutex } from '../mutex.js';
@@ -290,7 +291,9 @@ export class AccountSwitchService {
           keychain: this.keychain,
           homeDir: this.options.homeDir,
           profileDir: this.options.profile,
-        }).catch(() => {});
+        }).catch((error) => {
+          warnThrottled('account-switch', 'pre-switch token harvest failed', error);
+        });
       }
       const db = join(this.options.profile, 'User', 'globalStorage', 'state.vscdb');
       const hasDb = await isOptionalRegularOwnedFile(db);
@@ -306,7 +309,9 @@ export class AccountSwitchService {
         activeCliPayload: ReturnType<typeof buildGoOauthPayload>,
       ) => {
         this.manager.invalidateRuntimeCaches?.();
-        await this.manager.recordAutoSwitchChoice(acc.id).catch(() => {});
+        await this.manager.recordAutoSwitchChoice(acc.id).catch((error) => {
+          warnThrottled('account-switch', 'record auto-switch choice failed', error);
+        });
         // P1-03: 先执行同源 agy CLI 凭据同步，再将事务日志置为 complete，防止中途中断导致终态失真。
         const cliSync = await this.syncExistingCliCredentials(activeCliPayload, {
           targetUnified: isUnifiedOauthAccount(acc),
@@ -431,7 +436,8 @@ export class AccountSwitchService {
                 // Database rows were identical before/after switch; files and keychain are already on after.
                 outcome = 'committed';
               }
-            } catch {
+            } catch (verifyError) {
+              warnThrottled('account-switch', 'post-commit state verification failed', verifyError);
               outcome = 'ambiguous';
             } finally {
               await verifyTx?.close().catch(() => {});
@@ -440,7 +446,8 @@ export class AccountSwitchService {
               committed = true;
               try {
                 return await finalizeCommittedSwitch(journal, switchAfter, switchFilesWithDigest, switchCliPayload!);
-              } catch {
+              } catch (finalizeError) {
+                warnThrottled('account-switch', 'finalize committed switch failed', finalizeError);
                 throw new Error(bt('switch.err.committed_journal_unsaved'));
               }
             }
@@ -449,7 +456,9 @@ export class AccountSwitchService {
               throw new Error(bt('switch.err.restore_blocked'));
             }
           } else {
-            await transaction?.finish(false).catch(() => {});
+            await transaction?.finish(false).catch((rollbackError) => {
+              warnThrottled('account-switch', 'abort uncommitted db transaction failed', rollbackError);
+            });
           }
           if (journal) {
             try {
@@ -461,7 +470,8 @@ export class AccountSwitchService {
                 journal,
               );
               await atomicJson(this.journalPath, this.completedRollback(journal));
-            } catch {
+            } catch (restoreError) {
+              warnThrottled('account-switch', 'restore switch files/keychain failed', restoreError);
               throw new Error(bt('switch.err.restore_blocked'));
             }
           }
@@ -682,7 +692,9 @@ export class AccountSwitchService {
           ...(cliSync.warnings.length ? { cliWarnings: cliSync.warnings } : {}),
         };
       } catch (error) {
-        await transaction?.finish(false).catch(() => {});
+        await transaction?.finish(false).catch((rollbackError) => {
+          warnThrottled('account-switch', 'abort undo db transaction failed', rollbackError);
+        });
         await transaction?.close();
         if (record) {
           try {
@@ -701,7 +713,8 @@ export class AccountSwitchService {
                 ...(latest.cliWarnings?.length ? { cliWarnings: latest.cliWarnings } : {}),
               };
             }
-          } catch {
+          } catch (reconcileError) {
+            warnThrottled('account-switch', 'reconcile rollback failed', reconcileError);
             throw new Error(bt('switch.err.rollback_blocked'));
           }
         }
@@ -710,7 +723,9 @@ export class AccountSwitchService {
         await transaction?.close();
       }
     });
-    await this.drainPendingRecoveryPurges().catch(() => {});
+    await this.drainPendingRecoveryPurges().catch((error) => {
+      warnThrottled('account-switch', 'drain pending recovery purges failed', error);
+    });
     return result;
   }
 }

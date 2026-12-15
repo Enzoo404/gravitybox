@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { lstat, mkdir, readFile, readdir, unlink } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { warnThrottled } from '../diag-log.js';
 import { bt } from '../i18n.js';
 import {
   atomicJson,
@@ -345,7 +346,7 @@ export async function loadAccountsIndex(ctx: AccountsStorageContext): Promise<Ac
 export async function saveAccountsIndex(ctx: AccountsStorageContext, index: AccountIndex): Promise<void> {
   await ctx.init();
   return ctx.withWriteLock(async () => {
-    await atomicJson(ctx.indexPath, index);
+    await atomicJson(ctx.indexPath, index, undefined, { compact: true });
     ctx.setIndexCache(null);
   });
 }
@@ -354,7 +355,11 @@ export async function rebuildAccountsIndex(ctx: AccountsStorageContext): Promise
   await ctx.init();
   return ctx.withWriteLock(async () => {
     let previous: Partial<AccountIndex> = {};
-    try { previous = JSON.parse(await readFile(ctx.indexPath, 'utf8')) as Partial<AccountIndex>; } catch {}
+    try {
+      previous = JSON.parse(await readFile(ctx.indexPath, 'utf8')) as Partial<AccountIndex>;
+    } catch (error) {
+      warnThrottled('accounts-storage', 'read previous accounts index during rebuild failed', error, { ignoreMissing: true });
+    }
     const previousById = new Map<string, AccountSummary>(
       (Array.isArray(previous.accounts) ? previous.accounts : [])
         .filter((a): a is AccountSummary => Boolean(a && typeof a.id === 'string'))
@@ -440,7 +445,7 @@ export async function rebuildAccountsIndex(ctx: AccountsStorageContext): Promise
       accounts: dedupedSummaries,
       current_account_id: dedupedSummaries.some(a => a.id === previous.current_account_id) ? previous.current_account_id! : dedupedSummaries[0]?.id ?? null,
     };
-    await atomicJson(ctx.indexPath, index);
+    await atomicJson(ctx.indexPath, index, undefined, { compact: true });
     ctx.setIndexCache(null);
     return index;
   });
