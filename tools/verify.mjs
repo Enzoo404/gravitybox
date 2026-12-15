@@ -397,20 +397,21 @@ async function main() {
       GRAVITYBOX_SKIP_REPO_PRIVACY_TEST: '1',
       ...(shouldVerifyLatestVendor ? { GRAVITYBOX_SKIP_VENDOR_PROVENANCE_TEST: '1' } : {}),
     };
+    const unitArgs = isMac
+      ? [join(root, 'tools/run-tests.mjs'), '--fast']
+      : [join(root, 'tools/run-tests.mjs')];
     const parallelChecks = [
       privacyPromise,
       archPromise,
-      step('单元与集成', process.execPath, [join(root, 'tools/run-tests.mjs')], { env: unitTestEnv }),
+      step('单元与集成', process.execPath, unitArgs, { env: unitTestEnv }),
       runDictionaryGates(),
     ];
 
-    let runMacBrowserAfterParallel = false;
+    let runMacPostParallel = false;
     if (isMac) {
-      parallelChecks.push(
-        swiftPromise,
-        step('UI测试类型检查', process.execPath, [join(root, 'tools/native-build.mjs'), '--typecheck', '--ui-test']),
-      );
-      runMacBrowserAfterParallel = true;
+      // 同一时间只允许单路 swiftc（-O）与非原生快测并行，避免低核 macOS runner 上三路 swiftc 互抢 CPU 与 GravityBoxCore 锁导致 180s 超时
+      parallelChecks.push(swiftPromise);
+      runMacPostParallel = true;
     } else if (isWin) {
       const winHelperManifest = join(root, 'windows', 'win-helper', 'Cargo.toml');
       const winAppDir = join(root, 'windows', 'app');
@@ -449,7 +450,10 @@ async function main() {
     const settled = await Promise.allSettled(parallelChecks);
     const failed = settled.find(item => item.status === 'rejected');
     if (failed) throw failed.reason;
-    if (runMacBrowserAfterParallel) {
+    if (runMacPostParallel) {
+      // 先独占 CPU 预热共享 GravityBoxCore 模块，再执行原生 Swift 单测（零争锁秒过），最后跑浏览器回归
+      await step('UI测试类型检查', process.execPath, [join(root, 'tools/native-build.mjs'), '--typecheck', '--ui-test']);
+      await step('原生单测', process.execPath, [join(root, 'tools/run-tests.mjs'), '--native'], { env: unitTestEnv });
       await step('浏览器回归', process.execPath, [join(root, 'test/browser.mjs')]);
     }
   }
