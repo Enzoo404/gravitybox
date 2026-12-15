@@ -117,8 +117,8 @@ pub(super) fn save_csv_file_checked(path: &str, content: &str, state_dir: &Path)
 pub(super) fn save_binary_file_checked(path: &str, bytes: &[u8], format: &str, state_dir: &Path) -> Result<(), String> {
     use std::io::Write;
     let normalized_ext = format.trim().to_ascii_lowercase();
-    if normalized_ext != "png" && normalized_ext != "pdf" {
-        return Err("仅允许导出 PNG 或 PDF 文件".to_string());
+    if normalized_ext != "png" {
+        return Err("仅允许导出 PNG 文件".to_string());
     }
     if bytes.is_empty() {
         return Err("导出内容为空".to_string());

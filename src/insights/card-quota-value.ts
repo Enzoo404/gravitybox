@@ -283,12 +283,27 @@ export function buildQuotaValueCard(state: InsightsAccumulatorState): InsightCar
     });
   }
 
+  // Group sibling windows of the same model pool together (e.g. Gemini 5h -> Gemini Weekly -> Claude 5h -> Claude Weekly),
+  // ordering pools by total observed samples descending so the primary pool leads cleanly.
+  const poolTotals = new Map<string, { totalPts: number; maxPts: number }>();
+  for (const item of rawSeriesList) {
+    const pk = `${item.first.pool_key}::${item.first.subscription_tier}`;
+    const prev = poolTotals.get(pk) ?? { totalPts: 0, maxPts: 0 };
+    prev.totalPts += item.pts.length;
+    if (item.pts.length > prev.maxPts) prev.maxPts = item.pts.length;
+    poolTotals.set(pk, prev);
+  }
+  const poolStats = (item: (typeof rawSeriesList)[number]) =>
+    poolTotals.get(`${item.first.pool_key}::${item.first.subscription_tier}`) ?? { totalPts: 0, maxPts: 0 };
+
   // Strict weak ordering comparator
   rawSeriesList.sort((a, b) =>
-    b.pts.length - a.pts.length ||
-    windowPriority(a.first.window_kind) - windowPriority(b.first.window_kind) ||
+    poolStats(b).totalPts - poolStats(a).totalPts ||
+    poolStats(b).maxPts - poolStats(a).maxPts ||
     a.first.pool_key.localeCompare(b.first.pool_key) ||
-    a.first.subscription_tier.localeCompare(b.first.subscription_tier),
+    a.first.subscription_tier.localeCompare(b.first.subscription_tier) ||
+    windowPriority(a.first.window_kind) - windowPriority(b.first.window_kind) ||
+    b.pts.length - a.pts.length,
   );
 
   const series: QuotaValueSeries[] = rawSeriesList.map(item => {

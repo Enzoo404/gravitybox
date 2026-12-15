@@ -37,8 +37,7 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
 
     let infoButton = DesignButton(title: "", target: nil, action: nil)
     var infoPopover: NSPopover?
-    var copyButton: DesignButton!
-    var exportButton: NSButton!
+    var shareButton: NSButton!
     var doneBtn: NSButton!
     let exportStatusLabel = text("", size: 11.5, color: Design.secondary)
 
@@ -258,33 +257,18 @@ final class InsightDetailSheetController: NSObject, NSWindowDelegate {
         let titleRow = horizontal(titleItems, spacing: 6)
         titleRow.alignment = .centerY
 
-        let cpBtn = DesignButton(
-            title: L10n.t("insights.ui.export.copy_card", fallback: "复制卡片图片"),
-            target: self,
-            action: #selector(copyCardImage)
-        )
-        cpBtn.bezelStyle = .rounded
-        cpBtn.isBordered = false
-        cpBtn.font = .systemFont(ofSize: 11.5, weight: .medium)
-        cpBtn.imagePosition = .imageLeading
-        if let img = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)?
+        shareButton = button(L10n.t("insights.ui.export.share_menu", fallback: "分享"), target: self, action: #selector(showShareMenu))
+        shareButton.imagePosition = .imageLeading
+        if let img = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)) {
             img.isTemplate = true
-            cpBtn.image = img
+            shareButton.image = img
         }
-        cpBtn.setContentHuggingPriority(.required, for: .horizontal)
-        cpBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
-        cpBtn.identifier = NSUserInterfaceItemIdentifier("insight-detail-copy-btn")
-        self.copyButton = cpBtn
+        shareButton.setContentHuggingPriority(.required, for: .horizontal)
+        shareButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        shareButton.identifier = NSUserInterfaceItemIdentifier("insight-detail-share-btn")
 
-        exportButton = button(L10n.t("usage.export_btn", fallback: "导出…"), target: self, action: #selector(showExportMenu))
-        exportButton.setContentHuggingPriority(.required, for: .horizontal)
-        exportButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        exportButton.identifier = NSUserInterfaceItemIdentifier("insight-detail-export-btn")
-
-        let headerActions = horizontal([cpBtn, exportButton], spacing: 8)
-        headerActions.alignment = .centerY
-        let headerRow = horizontal([titleRow, flexibleSpace(), headerActions], spacing: 12)
+        let headerRow = horizontal([titleRow, flexibleSpace(), shareButton], spacing: 12)
         headerRow.alignment = .centerY
 
         // 2. Body: Single Unified Focal Hero Canvas (fits 880x580 cleanly without scrolling)

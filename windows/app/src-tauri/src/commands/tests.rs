@@ -423,7 +423,7 @@ fn proxy_reply_enrichment_injects_running_state_and_actual_url() {
 }
 
 #[test]
-fn save_binary_file_allows_png_and_pdf_and_blocks_state_dir_and_bad_ext() {
+fn save_binary_file_allows_png_only_and_blocks_state_dir_and_bad_ext() {
     let base = strip_verbatim_prefix(&std::env::temp_dir())
         .join(format!("gb-bin-save-test-{}", std::process::id()));
     let state_dir = base.join("state");
@@ -439,7 +439,7 @@ fn save_binary_file_allows_png_and_pdf_and_blocks_state_dir_and_bad_ext() {
 
     assert!(save_binary_file_checked(&png_path.to_string_lossy(), &[137, 80, 78, 71], "png", &state_dir).is_ok());
     assert_eq!(std::fs::read(&png_path).unwrap(), vec![137, 80, 78, 71]);
-    assert!(save_binary_file_checked(&pdf_path.to_string_lossy(), b"%PDF-1.4\n", "pdf", &state_dir).is_ok());
+    assert!(save_binary_file_checked(&pdf_path.to_string_lossy(), b"%PDF-1.4\n", "pdf", &state_dir).is_err());
     assert!(save_binary_file_checked(&bad_state_path.to_string_lossy(), &[1, 2], "png", &state_dir).is_err());
     assert!(save_binary_file_checked(&bad_ext_path.to_string_lossy(), &[1, 2], "exe", &state_dir).is_err());
     assert!(save_binary_file_checked(&png_path.to_string_lossy(), &[], "png", &state_dir).is_err());

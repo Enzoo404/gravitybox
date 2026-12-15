@@ -314,7 +314,8 @@ test('all 8 card posters and all 6 annual chapters (3:4 + 9:16 + long + PDF) ren
       assert.ok(poster.svg.includes('width="80" height="80"'), 'card QR size must be 80px to survive 0.72x social JPEG compression');
       assert.ok(poster.svg.includes('@Dev&lt;Tag&gt;&amp;1'), 'nickname must be XML-escaped');
       assert.equal(poster.svg.includes('本地深度解读'), false, 'card export must omit legacy prose wall');
-      assert.ok(poster.svg.includes('由开源伴侣 GravityBox 纯本地核算 · 零上传'));
+      assert.ok(poster.svg.includes('aria-label="GravityBox Repository"'), 'card footer must show repository link below brand title');
+      assert.equal(poster.svg.includes('纯本地核算 · 零上传'), false, 'card footer must omit redundant trust line');
       assert.equal(poster.svg.includes('private-user@example.invalid'), false, 'email must never leak into poster');
       assert.equal(poster.svg.includes('secret-prod-server'), false, 'SSH hostname must never leak into poster');
     }

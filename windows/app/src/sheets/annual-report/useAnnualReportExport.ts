@@ -7,7 +7,6 @@ import {
 import type { ResolvedLocale } from '../../lib/i18n';
 import {
   copyPosterPngToClipboard,
-  exportPosterPdf,
   exportPosterPng,
   exportPosterPngBatch,
   extractFileName,
@@ -283,7 +282,7 @@ export function useAnnualReportExport({
     showFloatingToast(t('insights.ui.export.generating'), false, 15_000);
     try {
       const safeNickname = appliedNickname.trim() || undefined;
-      if (kind === 'pdf' || kind === 'batch') {
+      if (kind === 'batch') {
         const reply = await backendRequest<PosterSvgReply>({
           command: 'insights_poster_svg',
           kind: 'annual_pdf_pages',
@@ -294,7 +293,6 @@ export function useAnnualReportExport({
           locale: posterLocale,
           hideEquivalentCost: true,
           aspect: '3:4',
-          ...(kind === 'pdf' ? { forPdf: true } : {}),
           nickname: safeNickname,
           snapshotId: committedSnapshotId,
         });
@@ -311,32 +309,13 @@ export function useAnnualReportExport({
           showFloatingToast(t('usage_log.export.failed', { error: 'Empty pages' }), true, 3200);
           return;
         }
-        if (kind === 'batch') {
-          const yearSlug = selectedYear.replace(/_/g, '-');
-          const res = await exportPosterPngBatch({
-            pages: pages.map((p, idx) => ({
-              ...p,
-              fileName: `gravitybox-replay-${yearSlug}-${String(idx + 1).padStart(2, '0')}-${slides[idx]?.id ?? `page-${idx + 1}`}.png`,
-            })),
-            dialogTitle: t('annual_report.ui.export_all_dir_prompt'),
-            locale,
-            onProgress: (completed, total) => setExportProgress(`${completed}/${total}`),
-          });
-          if (res.canceled) {
-            setToastState(null);
-            return;
-          }
-          if (res.saved) {
-            showFloatingToast(
-              t('annual_report.ui.saved_all_pngs', { count: String(res.count), dir: res.dirName || '' }),
-            );
-          }
-          return;
-        }
-        const res = await exportPosterPdf({
-          pages,
-          defaultFileName: reply.suggestedFilename || `gravitybox-annual-${selectedYear}.pdf`,
-          dialogTitle: t('annual_report.ui.export_pdf'),
+        const yearSlug = selectedYear.replace(/_/g, '-');
+        const res = await exportPosterPngBatch({
+          pages: pages.map((p, idx) => ({
+            ...p,
+            fileName: `gravitybox-replay-${yearSlug}-${String(idx + 1).padStart(2, '0')}-${slides[idx]?.id ?? `page-${idx + 1}`}.png`,
+          })),
+          dialogTitle: t('annual_report.ui.export_all_dir_prompt'),
           locale,
           onProgress: (completed, total) => setExportProgress(`${completed}/${total}`),
         });
@@ -344,8 +323,10 @@ export function useAnnualReportExport({
           setToastState(null);
           return;
         }
-        if (res.saved && res.path) {
-          showFloatingToast(t('insights.ui.export.saved', { file: res.fileName || extractFileName(res.path, 'annual.pdf') }));
+        if (res.saved) {
+          showFloatingToast(
+            t('annual_report.ui.saved_all_pngs', { count: String(res.count), dir: res.dirName || '' }),
+          );
         }
         return;
       }

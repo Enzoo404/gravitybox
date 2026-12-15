@@ -95,34 +95,27 @@ extension InsightDetailSheetController {
         }
     }
 
-    @objc func showExportMenu() {
-        guard !exporting else { return }
+    func buildShareMenu() -> NSMenu {
         let menu = NSMenu()
-        let pngItem = NSMenuItem(
-            title: L10n.t("insights.ui.export.png_card", fallback: "导出卡片图片 (PNG)"),
-            action: #selector(exportPng),
-            keyEquivalent: ""
-        )
-        pngItem.target = self
-        if let img = NSImage(systemSymbolName: "photo", accessibilityDescription: nil) {
-            img.isTemplate = true
-            pngItem.image = img
+        func addAction(_ title: String, _ action: Selector, _ symbol: String, key: String = "") {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            if !key.isEmpty { item.keyEquivalentModifierMask = .command }
+            item.target = self
+            if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
+                img.isTemplate = true
+                item.image = img
+            }
+            menu.addItem(item)
         }
-        menu.addItem(pngItem)
+        addAction(L10n.t("insights.ui.export.copy_image", fallback: "复制图片"), #selector(copyCardImage), "doc.on.doc", key: "c")
+        addAction(L10n.t("insights.ui.export.save_image", fallback: "保存图片…"), #selector(exportPng), "photo")
+        addAction(L10n.t("insights.ui.export.share_system", fallback: "系统分享…"), #selector(shareCardViaSystem), "square.and.arrow.up")
+        return menu
+    }
 
-        let pdfItem = NSMenuItem(
-            title: L10n.t("insights.ui.export.pdf_card", fallback: "导出分析文档 (PDF)"),
-            action: #selector(exportPdf),
-            keyEquivalent: ""
-        )
-        pdfItem.target = self
-        if let img = NSImage(systemSymbolName: "doc.richtext", accessibilityDescription: nil) {
-            img.isTemplate = true
-            pdfItem.image = img
-        }
-        menu.addItem(pdfItem)
-
-        Design.popUpMenu(menu, below: exportButton, spacing: 4)
+    @objc func showShareMenu() {
+        guard !exporting else { return }
+        Design.popUpMenu(buildShareMenu(), below: shareButton, spacing: 4)
     }
 
     func activeAppTheme() -> String {

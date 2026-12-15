@@ -194,6 +194,9 @@ extension InsightDetailChartCanvasView {
             }
 
             let labelStep = max(1, Int(ceil(Double(points.count) / 6.0)))
+            let lastLabelSize = points.last.map { ($0.label as NSString).size(withAttributes: axisAttrs) } ?? .zero
+            let lastLabelLeftX = max(padL, padL + plotW - lastLabelSize.width)
+            var prevLabelRightX: CGFloat = -CGFloat.greatestFiniteMagnitude
             for (idx, pt) in points.enumerated() {
                 let c = coords[idx]
                 let isHov = hoveredIndex == idx
@@ -207,11 +210,19 @@ extension InsightDetailChartCanvasView {
                     tint.setFill(); dot.fill()
                     Design.card.setStroke(); dot.lineWidth = 1.3; dot.stroke()
                 }
-                if idx == 0 || idx == points.count - 1 || idx % labelStep == 0 {
+                let isFirst = idx == 0
+                let isLast = idx == points.count - 1
+                if isFirst || isLast || idx % labelStep == 0 {
                     let lbl = pt.label as NSString
                     let sz = lbl.size(withAttributes: axisAttrs)
                     let lx = max(padL, min(padL + plotW - sz.width, c.x - sz.width / 2))
+                    if !isFirst && !isLast {
+                        if lx < prevLabelRightX + 8 || lx + sz.width + 8 > lastLabelLeftX { continue }
+                    } else if isLast && !isFirst && lx < prevLabelRightX + 6 {
+                        continue
+                    }
                     lbl.draw(at: NSPoint(x: lx, y: 5), withAttributes: axisAttrs)
+                    prevLabelRightX = lx + sz.width
                 }
             }
 

@@ -434,7 +434,6 @@ extension AnnualReportSheetController {
         addSectionHeader(L10n.t("annual_report.ui.share_section_full", fallback: "整份回顾"))
         addAction(L10n.t("annual_report.ui.export_all_pngs", fallback: "保存全部 6 张…"), #selector(exportAllSlidesPngBatch), "square.grid.2x2")
         addAction(L10n.t("annual_report.ui.export_long", fallback: "保存年度长图…"), #selector(exportLongPng), "photo.stack")
-        addAction(L10n.t("annual_report.ui.export_pdf", fallback: "导出 PDF…"), #selector(exportPdf), "doc.richtext")
         Design.popUpMenu(menu, below: shareButton, spacing: 4)
     }
 
@@ -447,27 +446,27 @@ extension AnnualReportSheetController {
     @objc func shareCurrentPosterViaSystem() {
         guard hasData else { return }
         if isOnLongScrollPage {
-            runAnnualExport(kind: "annual_long", isPdf: false, toClipboard: false, toSystemShareAnchor: shareButton)
+            runAnnualExport(kind: "annual_long", toClipboard: false, toSystemShareAnchor: shareButton)
         } else {
-            runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: false, toSystemShareAnchor: shareButton, slideId: currentSlideId)
+            runAnnualExport(kind: "annual_slide", toClipboard: false, toSystemShareAnchor: shareButton, slideId: currentSlideId)
         }
     }
 
     @objc func copyCurrentPosterImage() {
         guard hasData else { return }
         if isOnLongScrollPage {
-            runAnnualExport(kind: "annual_long", isPdf: false, toClipboard: true)
+            runAnnualExport(kind: "annual_long", toClipboard: true)
         } else {
-            runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: true, slideId: currentSlideId)
+            runAnnualExport(kind: "annual_slide", toClipboard: true, slideId: currentSlideId)
         }
     }
 
     @objc func exportCurrentSlidePng() {
         guard hasData else { return }
         if isOnLongScrollPage {
-            runAnnualExport(kind: "annual_long", isPdf: false, toClipboard: false)
+            runAnnualExport(kind: "annual_long", toClipboard: false)
         } else {
-            runAnnualExport(kind: "annual_slide", isPdf: false, toClipboard: false, slideId: currentSlideId)
+            runAnnualExport(kind: "annual_slide", toClipboard: false, slideId: currentSlideId)
         }
     }
 
@@ -611,10 +610,6 @@ extension AnnualReportSheetController {
     }
 
     @objc func exportLongPng() {
-        runAnnualExport(kind: "annual_long", isPdf: false, toClipboard: false)
-    }
-
-    @objc func exportPdf() {
-        runAnnualExport(kind: "annual_pdf_pages", isPdf: true, toClipboard: false)
+        runAnnualExport(kind: "annual_long", toClipboard: false)
     }
 }

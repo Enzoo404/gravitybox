@@ -1,19 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Check,
   ChevronDown,
   Copy,
   Download,
-  FileText,
-  Image as ImageIcon,
   Info,
+  Share2,
 } from 'lucide-react';
 import { Modal } from '../components/Modal';
 import { useAppActions, useAppShell } from '../context/AppContext';
 import {
   copyPosterPngToClipboard,
-  exportPosterPdf,
   exportPosterPng,
   extractFileName,
 } from '../lib/posterExport';
@@ -70,8 +67,7 @@ export function InsightDetailModal({
   const [hoverPayload, setHoverPayload] = useState<HoverPayload | null>(null);
   const [infoOpen, setInfoOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
-  const [exporting, setExporting] = useState<'png' | 'pdf' | 'copy' | null>(null);
-  const [justCopied, setJustCopied] = useState(false);
+  const [exporting, setExporting] = useState<'png' | 'copy' | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const infoRef = useRef<HTMLDivElement | null>(null);
 
@@ -84,7 +80,6 @@ export function InsightDetailModal({
     setHoverPayload(null);
     setInfoOpen(false);
     setExportMenuOpen(false);
-    setJustCopied(false);
   }, [card?.id, card?.data?.default_sub_mode, open]);
   const safeSubMode = subTabs.length > 0 ? Math.min(subMode, subTabs.length - 1) : 0;
   const activeSubTabId = subTabs[safeSubMode]?.id ?? '';
@@ -181,7 +176,7 @@ export function InsightDetailModal({
     return Array.isArray(raw) ? (raw as DevProfileHighlight[]).slice(0, 3) : [];
   }, [card]);
 
-  const handleExport = async (kind: 'png' | 'pdf' | 'copy') => {
+  const handleExport = async (kind: 'png' | 'copy') => {
     if (!card || exporting) return;
     setExportMenuOpen(false);
     setExporting(kind);
@@ -213,35 +208,21 @@ export function InsightDetailModal({
 
       if (kind === 'copy') {
         await copyPosterPngToClipboard(reply.svg, w, h, locale);
-        setJustCopied(true);
         showToast(t('insights.ui.export.copied'));
-        window.setTimeout(() => setJustCopied(false), 1800);
         return;
       }
 
       const fallbackBase = `GravityBox-Insight-${card.id}-${range}`;
-      const suggested = reply.suggestedFilename
-        ? kind === 'pdf'
-          ? reply.suggestedFilename.replace(/\.png$/i, '.pdf')
-          : reply.suggestedFilename
-        : `${fallbackBase}.${kind}`;
+      const suggested = reply.suggestedFilename || `${fallbackBase}.png`;
 
-      const outcome =
-        kind === 'png'
-          ? await exportPosterPng({
-              svg: reply.svg,
-              width: w,
-              height: h,
-              defaultFileName: suggested,
-              dialogTitle: t('insights.ui.export.png_card'),
-              locale,
-            })
-          : await exportPosterPdf({
-              pages: [{ width: w, height: h, svg: reply.svg }],
-              defaultFileName: suggested,
-              dialogTitle: t('insights.ui.export.pdf_card'),
-              locale,
-            });
+      const outcome = await exportPosterPng({
+        svg: reply.svg,
+        width: w,
+        height: h,
+        defaultFileName: suggested,
+        dialogTitle: t('insights.ui.export.save_image'),
+        locale,
+      });
 
       if (outcome.saved) {
         // Privacy guard: show basename only, never full local OS path
@@ -361,57 +342,48 @@ export function InsightDetailModal({
               )}
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <div ref={exportMenuRef} style={{ position: 'relative', flexShrink: 0 }}>
               <button
                 type="button"
+                data-testid="insight-detail-share-btn"
                 className="gb-btn gb-btn-sm"
                 disabled={exporting !== null}
-                onClick={() => void handleExport('copy')}
+                onClick={() => setExportMenuOpen((prev) => !prev)}
+                aria-expanded={exportMenuOpen}
+                aria-haspopup="menu"
               >
-                {justCopied ? <Check size={13} style={{ color: 'var(--success)' }} /> : <Copy size={13} />}
-                <span>{justCopied ? t('insights.ui.export.copied') : t('insights.ui.export.copy_card')}</span>
+                <Share2 size={13} />
+                <span>{exporting !== null ? t('insights.ui.export.generating') : t('insights.ui.export.share_menu')}</span>
+                <ChevronDown size={12} style={{ opacity: 0.7 }} />
               </button>
-
-              <div ref={exportMenuRef} style={{ position: 'relative' }}>
-                <button
-                  type="button"
-                  className="gb-btn gb-btn-sm"
-                  disabled={exporting !== null}
-                  onClick={() => setExportMenuOpen((prev) => !prev)}
-                  aria-expanded={exportMenuOpen}
-                  aria-haspopup="menu"
+              {exportMenuOpen && (
+                <div
+                  role="menu"
+                  className="gb-dropdown"
+                  style={{ minWidth: 168, right: 0, left: 'auto' }}
                 >
-                  <Download size={13} />
-                  <span>{exporting === 'png' || exporting === 'pdf' ? t('insights.ui.export.generating') : t('usage.export_btn')}</span>
-                  <ChevronDown size={12} style={{ opacity: 0.7 }} />
-                </button>
-                {exportMenuOpen && (
-                  <div
-                    role="menu"
-                    className="gb-dropdown"
-                    style={{ minWidth: 196 }}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="insight-detail-copy-image"
+                    className="gb-dropdown-item"
+                    onClick={() => void handleExport('copy')}
                   >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="gb-dropdown-item"
-                      onClick={() => void handleExport('png')}
-                    >
-                      <ImageIcon size={13} />
-                      <span>{t('insights.ui.export.png_card')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="gb-dropdown-item"
-                      onClick={() => void handleExport('pdf')}
-                    >
-                      <FileText size={13} />
-                      <span>{t('insights.ui.export.pdf_card')}</span>
-                    </button>
-                  </div>
-                )}
-              </div>
+                    <Copy size={13} />
+                    <span>{t('insights.ui.export.copy_image')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="insight-detail-save-png"
+                    className="gb-dropdown-item"
+                    onClick={() => void handleExport('png')}
+                  >
+                    <Download size={13} />
+                    <span>{t('insights.ui.export.save_image')}</span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 

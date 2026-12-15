@@ -98,10 +98,15 @@ export function renderSecondaryCardChart(
                             height: 17,
                             borderRadius: 3.5,
                             background: lvl > 0 ? 'var(--icon-blue)' : 'var(--track)',
-                            opacity: HEATMAP_OPACITIES[lvl],
-                            outline: isHov ? '1.5px solid var(--text)' : 'none',
-                            outlineOffset: -0.5,
+                            opacity: hoverCell !== null && !isHov ? HEATMAP_OPACITIES[lvl] * 0.56 : HEATMAP_OPACITIES[lvl],
+                            position: isHov ? 'relative' : undefined,
+                            zIndex: isHov ? 4 : undefined,
+                            transform: isHov ? 'scale(1.12)' : undefined,
+                            boxShadow: isHov
+                              ? '0 0 0 1px var(--card), 0 0 0 2.6px color-mix(in srgb, var(--icon-blue) 78%, transparent), 0 3px 8px color-mix(in srgb, var(--icon-blue) 30%, transparent)'
+                              : 'none',
                             cursor: 'pointer',
+                            transition: 'transform 120ms ease, box-shadow 120ms ease, opacity 120ms ease',
                           }}
                         />
                       );
@@ -235,13 +240,18 @@ export function renderSecondaryCardChart(
                           alignItems: 'center',
                           justifyContent: 'center',
                           fontSize: tileH >= 28 ? 11.5 : 10,
-                          fontWeight: reqs > 0 ? 600 : 400,
+                          fontWeight: isHov ? 700 : reqs > 0 ? 600 : 400,
                           background: lvl > 0 ? `color-mix(in srgb, var(--icon-blue) ${Math.round(HEATMAP_OPACITIES[lvl] * 100)}%, transparent)` : 'var(--track)',
                           color: isDeep ? '#ffffff' : reqs > 0 ? 'var(--text)' : 'var(--text-tertiary)',
-                          outline: isHov ? '1.5px solid var(--text)' : 'none',
-                          outlineOffset: -0.5,
+                          opacity: hoverCell !== null && !isHov ? 0.56 : 1,
+                          position: isHov ? 'relative' : undefined,
+                          zIndex: isHov ? 4 : undefined,
+                          transform: isHov ? 'scale(1.045)' : undefined,
+                          boxShadow: isHov
+                            ? '0 0 0 1.2px var(--card), 0 0 0 3px color-mix(in srgb, var(--icon-blue) 78%, transparent), 0 4px 10px color-mix(in srgb, var(--icon-blue) 28%, transparent)'
+                            : 'none',
                           cursor: 'pointer',
-                          transition: 'outline-color 120ms ease',
+                          transition: 'transform 120ms ease, box-shadow 120ms ease, opacity 120ms ease',
                         }}
                       >
                         {dateLabel}
@@ -313,10 +323,19 @@ export function renderSecondaryCardChart(
                           height: 19,
                           borderRadius: 3.5,
                           background: cell.future ? 'transparent' : lvl > 0 ? 'var(--icon-blue)' : 'var(--track)',
-                          opacity: cell.future ? 0 : HEATMAP_OPACITIES[lvl],
-                          outline: isHov ? '1.5px solid var(--text)' : 'none',
-                          outlineOffset: -0.5,
+                          opacity: cell.future
+                            ? 0
+                            : hoverCell !== null && !isHov
+                              ? HEATMAP_OPACITIES[lvl] * 0.56
+                              : HEATMAP_OPACITIES[lvl],
+                          position: isHov ? 'relative' : undefined,
+                          zIndex: isHov ? 4 : undefined,
+                          transform: isHov ? 'scale(1.12)' : undefined,
+                          boxShadow: isHov
+                            ? '0 0 0 1px var(--card), 0 0 0 2.6px color-mix(in srgb, var(--icon-blue) 78%, transparent), 0 3px 8px color-mix(in srgb, var(--icon-blue) 30%, transparent)'
+                            : 'none',
                           cursor: cell.future ? 'default' : 'pointer',
+                          transition: 'transform 120ms ease, box-shadow 120ms ease, opacity 120ms ease',
                         }}
                       />
                     );

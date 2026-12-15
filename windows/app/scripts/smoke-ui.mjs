@@ -2571,6 +2571,10 @@ async function runSmoke({ screenshotDir = null } = {}) {
       await waitUntil(async () => main.evaluate(`Boolean(document.getElementById('gb-insight-detail-title')) && Boolean(document.querySelector('[data-testid="insight-detail-takeaway"]')) && Boolean(document.querySelector('[data-testid="dev-profile-highlights"]'))`), 5000, 'dev_profile detail takeaway & highlights');
       const hasLegacyHighlightsHeading = await main.evaluate(`document.body.innerText.includes('本地高光战绩')`);
       assert.equal(hasLegacyHighlightsHeading, false, '开发画像展开卡片不应再显示多余的「本地高光战绩」标题行');
+      // Verify unified single Share menu on InsightDetailModal (Copy Image / Save Image, zero PDF)
+      await main.evaluate(`document.querySelector('[data-testid="insight-detail-share-btn"]')?.click()`);
+      await waitUntil(async () => main.evaluate(`document.querySelectorAll('[role="menuitem"]').length === 2 && Boolean(document.querySelector('[data-testid="insight-detail-copy-image"]')) && Boolean(document.querySelector('[data-testid="insight-detail-save-png"]'))`), 5000, 'insight detail share menu has 2 PNG items without PDF');
+      await main.evaluate(`document.querySelector('[data-testid="insight-detail-share-btn"]')?.click()`);
       await assertViewHealthy(main, '洞察详情弹窗-开发画像', mainErrors);
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`!document.getElementById('gb-insight-detail-title')`), 5000, 'dev_profile detail closed');
@@ -2612,9 +2616,9 @@ async function runSmoke({ screenshotDir = null } = {}) {
       // Step directly to 7th page (Annual Long Scroll) via key '7'
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: '7', bubbles: true }))`);
       await waitUntil(async () => main.evaluate(`document.querySelector('[data-testid="annual-poster-stage"]')?.getAttribute('data-slide-index') === '6'`), 5000, 'annual report stepped to 7th slide (annual_long)');
-      // Verify unified Share menu (Current Page: Copy / Save Image; Full Replay: Save All 6 / Save Full Scroll / Export PDF)
+      // Verify unified Share menu (Current Page: Copy / Save Image; Full Replay: Save All 6 / Save Full Scroll; no PDF)
       await main.evaluate(`document.querySelector('[data-testid="annual-export-btn"]')?.click()`);
-      await waitUntil(async () => main.evaluate(`document.querySelectorAll('[role="menuitem"]').length === 5 && Boolean(document.querySelector('[data-testid="annual-export-all-pngs"]')) && Boolean(document.querySelector('[data-testid="annual-copy-image-item"]')) && !document.querySelector('[data-testid="annual-copy-share-caption"]')`), 5000, 'annual share menu has 5 grouped items without share caption');
+      await waitUntil(async () => main.evaluate(`document.querySelectorAll('[role="menuitem"]').length === 4 && Boolean(document.querySelector('[data-testid="annual-export-all-pngs"]')) && Boolean(document.querySelector('[data-testid="annual-copy-image-item"]')) && !document.querySelector('[data-testid="annual-export-pdf"]') && !document.querySelector('[data-testid="annual-copy-share-caption"]')`), 5000, 'annual share menu has 4 grouped items without PDF or share caption');
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       await assertViewHealthy(main, '年度回顾纵向画廊', mainErrors);
       await main.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { PosterSvgPage, PosterSvgReply } from '../../lib/types';
 
-export type ExportKind = 'slide' | 'batch' | 'long' | 'pdf' | 'copy';
+export type ExportKind = 'slide' | 'batch' | 'long' | 'copy';
 
 export function normalizePosterPages(
   rawPages: Array<string | PosterSvgPage> | undefined,

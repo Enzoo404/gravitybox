@@ -33,7 +33,6 @@ export function renderPrimaryCardChart(
     renderHorizontalBars,
     renderDonutBreakdown,
     renderHandoffFlow,
-    renderVerticalStackedColumns,
   } = prims;
 
     if (card.id === 'quota_value') {
@@ -381,16 +380,45 @@ export function renderPrimaryCardChart(
         const cLbl = t('insights.ui.micro.cached_read');
         const wLbl = t('insights.ui.micro.cache_write');
         const uLbl = t('insights.ui.chart.uncached_track');
-        return renderVerticalStackedColumns(
+        const geminiPal = ['#2F7CF6', '#0EA5E9', '#06B6D4'];
+        const claudePal = ['#D97757', '#8B5CF6', '#F59E0B'];
+        const openaiPal = ['#10B981', '#14B8A6'];
+        const otherPal = ['#6366F1', '#EC4899', '#12A594'];
+        const famSlot: Record<string, number> = {};
+        const pickModelColor = (raw: string, disp: string): string => {
+          const k = `${raw} ${disp}`.toLowerCase();
+          let fam = 'other';
+          let pal = otherPal;
+          if (k.includes('claude') || k.includes('opus') || k.includes('sonnet') || k.includes('haiku')) {
+            fam = 'claude';
+            pal = claudePal;
+          } else if (k.includes('gemini') || k.includes('neon') || k.includes('hydrogen') || k.includes('carbon')) {
+            fam = 'gemini';
+            pal = geminiPal;
+          } else if (k.includes('gpt') || k.includes('openai') || k.includes('o1') || k.includes('o3') || k.includes('o4')) {
+            fam = 'openai';
+            pal = openaiPal;
+          }
+          const slot = famSlot[fam] ?? 0;
+          famSlot[fam] = slot + 1;
+          return pal[slot % pal.length];
+        };
+        const overallHit = num(detail.overall_hit_rate_pct);
+        const isEnLocale = t('insights.ui.sub.prompt_size') === 'Context Size';
+        const refLine =
+          overallHit > 5 && overallHit < 99.5
+            ? { pct: overallHit, label: isEnLocale ? `Avg ${overallHit.toFixed(1)}%` : `均值 ${overallHit.toFixed(1)}%` }
+            : undefined;
+        return renderHorizontalBars(
           models.map((m) => {
+            const rawModel = str(m.model);
             const fullName = str(m.display_name || m.model);
-            const shortName = str(m.short_name) || fullName;
             const rate = Math.max(0, Math.min(100, num(m.hit_rate_pct)));
             const writePct = Math.max(0, Math.min(100 - rate, num(m.write_share_pct)));
             const uncachedPct = Math.max(0, Math.min(100 - rate - writePct, num(m.uncached_share_pct)));
             const reqs = num(m.requests);
-            const lowSample = Boolean(m.low_sample);
-            const segs: Array<{ pct: number; color: string; opacity?: number }> = [{ pct: rate, color: '#12A594' }];
+            const famColor = pickModelColor(rawModel, fullName);
+            const segs: Array<{ pct: number; color: string; opacity?: number }> = [{ pct: rate, color: famColor }];
             if (writePct >= 0.5) {
               segs.push({ pct: writePct, color: '#E59A3B', opacity: 0.86 });
             }
@@ -399,10 +427,11 @@ export function renderPrimaryCardChart(
               ? [`${cLbl} ${rate.toFixed(1)}%`, `${wLbl} ${writePct.toFixed(1)}%`, `${uLbl} ${uncachedPct.toFixed(1)}%`, reqPart]
               : [`${cLbl} ${rate.toFixed(1)}%`, `${uLbl} ${uncachedPct.toFixed(1)}%`, reqPart];
             return {
-              label: shortName,
-              topText: `${rate.toFixed(1)}%`,
+              label: fullName,
+              sharePct: rate,
+              rightText: `${rate.toFixed(1)}%`,
+              tint: famColor,
               segments: segs,
-              muted: lowSample,
               hover: {
                 primaryValue: `${rate.toFixed(1)}%`,
                 secondaryPill: fullName,
@@ -410,12 +439,13 @@ export function renderPrimaryCardChart(
               },
             };
           }),
+          refLine,
         );
       }
 
       if (subTabId === 'prompt_size') {
         const psBuckets = arr(detail.prompt_size_buckets);
-        const tints = ['rgba(18, 165, 148, 0.60)', 'rgba(18, 165, 148, 0.74)', 'rgba(18, 165, 148, 0.87)', '#12A594'];
+        const tints = ['#38BDF8', '#3B82F6', '#6366F1', '#8B5CF6'];
         const isEnLocale = t('insights.ui.sub.prompt_size') === 'Context Size';
         return renderDistributionBars(
           psBuckets.map((b, idx) => {

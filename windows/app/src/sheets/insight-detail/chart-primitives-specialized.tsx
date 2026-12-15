@@ -42,8 +42,11 @@ export function createSpecializedPrimitives(ctx: ChartDrawBase) {
               <span
                 style={{
                   position: 'absolute',
-                  left: `${verticalRef.pct}%`,
-                  transform: 'translateX(-50%)',
+                  ...(verticalRef.pct > 82
+                    ? { right: 0 }
+                    : verticalRef.pct < 18
+                      ? { left: 0 }
+                      : { left: `${verticalRef.pct}%`, transform: 'translateX(-50%)' }),
                   fontSize: 10,
                   fontWeight: 600,
                   color: 'var(--icon-emerald)',

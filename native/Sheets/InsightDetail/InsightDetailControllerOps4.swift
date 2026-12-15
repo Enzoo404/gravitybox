@@ -17,7 +17,13 @@ extension InsightDetailSheetController {
                     "100k_200k": "100–200K",
                     "gt_200k": ">200K"
                 ]
-                let psAlphas: [CGFloat] = [0.60, 0.74, 0.87, 0.98]
+                // Depth progression palette: light cyan-blue -> sky blue -> indigo -> deep violet
+                let psPalette: [NSColor] = [
+                    Design.color(0x38BDF8, 0x56CCF2),
+                    Design.color(0x3B82F6, 0x60A5FA),
+                    Design.color(0x6366F1, 0x818CF8),
+                    Design.color(0x8B5CF6, 0xA78BFA)
+                ]
                 let items: [(String, String?, Double, String, NSColor, InsightChartHoverPayload)] = psBuckets.enumerated().map { idx, b in
                     let id = b["id"] as? String ?? ""
                     let lbl = psLabels[id] ?? id
@@ -37,13 +43,12 @@ extension InsightDetailSheetController {
                         secondaryPill: "\(callsText) · \(String(format: "%.1f%%", share))",
                         contextLine: "\(lbl)\(tokPart)"
                     )
-                    let a = psAlphas[min(idx, psAlphas.count - 1)]
-                    let barColor = reqs > 0 ? Design.dynamicAlpha(freshMintTeal, a, min(1.0, a + 0.04)) : Design.track
+                    let barColor = reqs > 0 ? psPalette[min(idx, psPalette.count - 1)] : Design.track
                     return (lbl, shareSub, hitRate, topText, barColor, hover)
                 }
                 setChartLegend([(
                     L10n.t("insights.ui.chart.prompt_size_hit_hint", fallback: "按单次上下文输入长度统计缓存命中率"),
-                    freshMintTeal
+                    Design.color(0x6366F1, 0x818CF8)
                 )])
                 chartView.mode = items.isEmpty
                     ? .empty(message: L10n.t("insights.ui.empty_chart", fallback: "当前范围暂无图表数据"))
@@ -55,15 +60,59 @@ extension InsightDetailSheetController {
                 let uLbl = L10n.t("insights.ui.chart.uncached_track", fallback: "未命中输入")
                 let hasAnyWrite = byModel.contains { doubleVal($0, "write_share_pct") >= 0.5 }
                 let softAmber = Design.color(0xE59A3B, 0xF5B95B)
-                let items: [InsightDetailChartCanvasView.VerticalStackedColumnItem] = byModel.map { m in
-                    let fullName = m["display_name"] as? String ?? ""
-                    let shortName = (m["short_name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fullName
+                let geminiPalette: [NSColor] = [
+                    Design.color(0x2F7CF6, 0x5AA2FF),
+                    Design.color(0x0EA5E9, 0x38BDF8),
+                    Design.color(0x06B6D4, 0x22D3EE)
+                ]
+                let claudePalette: [NSColor] = [
+                    Design.color(0xD97757, 0xEC9678),
+                    Design.color(0x8B5CF6, 0xA78BFA),
+                    Design.color(0xF59E0B, 0xFBBF24)
+                ]
+                let openaiPalette: [NSColor] = [
+                    Design.color(0x10B981, 0x34D399),
+                    Design.color(0x14B8A6, 0x2DD4BF)
+                ]
+                let otherPalette: [NSColor] = [
+                    Design.color(0x6366F1, 0x818CF8),
+                    Design.color(0xEC4899, 0xF472B6),
+                    freshMintTeal
+                ]
+                var familySlot: [String: Int] = [:]
+                var seenFamilies: [String] = []
+                func modelFamilyColor(rawModel: String, displayName: String) -> NSColor {
+                    let key = "\(rawModel) \(displayName)".lowercased()
+                    let fam: String
+                    let pal: [NSColor]
+                    if key.contains("claude") || key.contains("opus") || key.contains("sonnet") || key.contains("haiku") {
+                        fam = "claude"
+                        pal = claudePalette
+                    } else if key.contains("gemini") || key.contains("neon") || key.contains("hydrogen") || key.contains("carbon") {
+                        fam = "gemini"
+                        pal = geminiPalette
+                    } else if key.contains("gpt") || key.contains("openai") || key.contains("o1") || key.contains("o3") || key.contains("o4") {
+                        fam = "openai"
+                        pal = openaiPalette
+                    } else {
+                        fam = "other"
+                        pal = otherPalette
+                    }
+                    let slot = familySlot[fam] ?? 0
+                    familySlot[fam] = slot + 1
+                    if !seenFamilies.contains(fam) { seenFamilies.append(fam) }
+                    return pal[slot % pal.count]
+                }
+                let items: [InsightDetailChartCanvasView.StackedHorizontalItem] = byModel.map { m in
+                    let rawModel = m["model"] as? String ?? ""
+                    let fullName = m["display_name"] as? String ?? rawModel
                     let rate = doubleVal(m, "hit_rate_pct")
                     let writePct = doubleVal(m, "write_share_pct")
                     let uncachedPct = doubleVal(m, "uncached_share_pct")
                     let reqs = intVal(m, "requests")
                     let lowSample = (m["low_sample"] as? Bool) == true
-                    var segs: [(Double, NSColor)] = [(rate, freshMintTeal)]
+                    let famColor = modelFamilyColor(rawModel: rawModel, displayName: fullName)
+                    var segs: [(pct: Double, color: NSColor)] = [(rate, famColor)]
                     if writePct >= 0.5 {
                         segs.append((writePct, softAmber.withAlphaComponent(0.86)))
                     }
@@ -79,23 +128,38 @@ extension InsightDetailSheetController {
                         secondaryPill: fullName,
                         contextLine: ctx
                     )
-                    return InsightDetailChartCanvasView.VerticalStackedColumnItem(
-                        label: shortName,
-                        topText: String(format: "%.1f%%", rate),
+                    return InsightDetailChartCanvasView.StackedHorizontalItem(
+                        label: fullName,
                         segments: segs,
+                        rightText: String(format: "%.1f%%", rate),
                         muted: lowSample,
                         hover: hover
                     )
                 }
-                var legendItems: [(String, NSColor)] = [(cLbl, freshMintTeal)]
+                var legendItems: [(String, NSColor)] = []
+                for fam in seenFamilies {
+                    switch fam {
+                    case "gemini": legendItems.append(("Gemini", geminiPalette[0]))
+                    case "claude": legendItems.append(("Claude", claudePalette[0]))
+                    case "openai": legendItems.append(("OpenAI", openaiPalette[0]))
+                    default: legendItems.append((cLbl, otherPalette[0]))
+                    }
+                }
+                if legendItems.isEmpty { legendItems.append((cLbl, freshMintTeal)) }
                 if hasAnyWrite {
                     legendItems.append((wLbl, softAmber))
                 }
                 legendItems.append((uLbl, Design.track))
                 setChartLegend(legendItems)
+                let overallHit = doubleVal(data, "overall_hit_rate_pct")
+                let refLine: (Double, String)? = (overallHit > 5.0 && overallHit < 99.5)
+                    ? (overallHit, L10n.shared.isEnglish
+                        ? String(format: "Avg %.1f%%", overallHit)
+                        : String(format: "均值 %.1f%%", overallHit))
+                    : nil
                 chartView.mode = items.isEmpty
                     ? .empty(message: L10n.t("insights.ui.empty_chart", fallback: "当前范围暂无图表数据"))
-                    : .verticalStackedColumns(items: items, refPct: nil)
+                    : .stackedHorizontalBars(items: items, verticalRefPct: refLine)
             } else {
                 let buckets = data["buckets"] as? [[String: Any]] ?? []
                 let hitLbl = L10n.t("insights.ui.chart.hit_rate", fallback: "命中率")

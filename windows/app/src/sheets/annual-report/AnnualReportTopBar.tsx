@@ -2,7 +2,6 @@ import type { Dispatch, RefObject, SetStateAction } from 'react';
 import {
   Copy,
   Download,
-  FileText,
   FolderDown,
   Image as ImageIcon,
   RotateCw,
@@ -390,16 +389,6 @@ export function AnnualReportTopBar({
                 >
                   <ImageIcon size={13} />
                   <span>{t('annual_report.ui.export_long')}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="annual-export-pdf"
-                  className="gb-dropdown-item"
-                  onClick={() => void handleExport('pdf')}
-                >
-                  <FileText size={13} />
-                  <span>{t('annual_report.ui.export_pdf')}</span>
                 </button>
               </div>
             )}

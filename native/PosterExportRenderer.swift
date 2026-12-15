@@ -1,10 +1,9 @@
 import Cocoa
 import WebKit
-import PDFKit
 import ImageIO
 import UniformTypeIdentifiers
 
-/// 离线将后端生成的纯矢量 SVG 海报精准渲染为标准 2x 高清 PNG 或 0.5x 逻辑页矢量 PDF（支持多页画册合成），
+/// 离线将后端生成的纯矢量 SVG 海报精准渲染为标准 2x 高清 PNG（支持批量多页导出），
 /// 严格禁用网络加载 (`baseURL: nil`) 且拒绝写入内部状态目录。
 /// 采用非激活离屏面板 + 复用 `WKWebView` 与后台 `CGImageDestination` 编码，
 /// 仅在执行导出渲染期间短暂上屏、空闲与预热后自动离屏，避免被台前调度（Stage Manager）捕获，
@@ -17,7 +16,6 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
     enum ExportError: LocalizedError {
         case invalidSvg
         case snapshotFailed(String)
-        case pdfFailed(String)
         case blockedDestination
         case timedOut
 
@@ -26,8 +24,6 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
             case .invalidSvg:
                 return L10n.t("insights.ui.export.err_invalid", fallback: "海报内容为空或格式无效")
             case .snapshotFailed(let detail):
-                return detail
-            case .pdfFailed(let detail):
                 return detail
             case .blockedDestination:
                 return L10n.t("insights.ui.export.err_blocked_dir", fallback: "不能保存到 GravityBox 内部状态目录")
@@ -38,19 +34,14 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
     }
 
     static let maxLongImagePixelHeight: CGFloat = 10000.0
-    static let pdfLogicalScale: CGFloat = 0.5
 
     private enum RenderMode {
         case png(width: CGFloat, height: CGFloat, scale: CGFloat)
-        case pdf(width: CGFloat, height: CGFloat)
 
         var webViewSize: NSSize {
             switch self {
             case .png(let w, let h, _):
                 return NSSize(width: w, height: h)
-            case .pdf(let w, let h):
-                return NSSize(width: max(1, w * PosterExportRenderer.pdfLogicalScale),
-                              height: max(1, h * PosterExportRenderer.pdfLogicalScale))
             }
         }
     }
@@ -143,60 +134,6 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
         DispatchQueue.main.async {
             shared.enqueue(RenderJob(svg: svg, mode: .png(width: width, height: height, scale: clampedScale), completion: completion))
         }
-    }
-
-    static func renderSvgToPdfData(
-        svg: String,
-        width: CGFloat,
-        height: CGFloat,
-        completion: @escaping (Result<Data, Error>) -> Void
-    ) {
-        DispatchQueue.main.async {
-            shared.enqueue(RenderJob(svg: svg, mode: .pdf(width: width, height: height), completion: completion))
-        }
-    }
-
-    static func renderPagesToMultiPagePdfData(
-        pages: [String],
-        width: CGFloat,
-        height: CGFloat,
-        completion: @escaping (Result<Data, Error>) -> Void
-    ) {
-        guard !pages.isEmpty else {
-            completion(.failure(ExportError.pdfFailed(
-                L10n.t("insights.ui.export.err_pdf_empty", fallback: "无可导出的 PDF 页面")
-            )))
-            return
-        }
-        let combined = PDFDocument()
-        func renderNext(_ index: Int) {
-            if index >= pages.count {
-                if let data = combined.dataRepresentation() {
-                    completion(.success(data))
-                } else {
-                    completion(.failure(ExportError.pdfFailed(
-                        L10n.t("insights.ui.export.err_pdf_serialize", fallback: "合并 PDF 文件失败")
-                    )))
-                }
-                return
-            }
-            renderSvgToPdfData(svg: pages[index], width: width, height: height) { result in
-                switch result {
-                case .success(let pageData):
-                    if let doc = PDFDocument(data: pageData) {
-                        for i in 0..<doc.pageCount {
-                            if let page = doc.page(at: i) {
-                                combined.insert(page, at: combined.pageCount)
-                            }
-                        }
-                    }
-                    renderNext(index + 1)
-                case .failure(let err):
-                    completion(.failure(err))
-                }
-            }
-        }
-        renderNext(0)
     }
 
     /// 统一解析目标或目录的真实物理路径：先纯词法折叠 `.`/`..`，再向上定位最近存在的祖先目录
@@ -504,19 +441,6 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
                             )))
                         }
                     }
-                }
-            }
-        case .pdf:
-            let logicalSize = job.mode.webViewSize
-            let cfg = WKPDFConfiguration()
-            cfg.rect = CGRect(origin: .zero, size: logicalSize)
-            webView.createPDF(configuration: cfg) { [weak self] result in
-                guard let self, self.jobToken == activeToken else { return }
-                switch result {
-                case .success(let data):
-                    self.finishCurrent(.success(data))
-                case .failure(let err):
-                    self.finishCurrent(.failure(ExportError.pdfFailed(err.localizedDescription)))
                 }
             }
         }

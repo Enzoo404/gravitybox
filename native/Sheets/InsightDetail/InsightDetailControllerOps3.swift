@@ -4,11 +4,16 @@ import UniformTypeIdentifiers
 extension InsightDetailSheetController {
 
     @objc func copyCardImage() {
-        runCardExport(asPdf: false, toClipboard: true)
+        runCardExport(toClipboard: true)
     }
 
-    @objc func exportPng() { runCardExport(asPdf: false, toClipboard: false) }
-    @objc func exportPdf() { runCardExport(asPdf: true, toClipboard: false) }
+    @objc func exportPng() {
+        runCardExport(toClipboard: false)
+    }
+
+    @objc func shareCardViaSystem() {
+        runCardExport(toClipboard: false, toSystemShareAnchor: shareButton)
+    }
 
     func syncFromCommittedReport(card updatedCard: [String: Any], snapshotId nextSnapshotId: String?) {
         let wasAwaitingRefresh = awaitingSnapshotRefresh
@@ -46,8 +51,7 @@ extension InsightDetailSheetController {
         if wasAwaitingRefresh {
             awaitingSnapshotRefresh = false
             if !exporting {
-                exportButton.isEnabled = true
-                copyButton.isEnabled = true
+                shareButton.isEnabled = true
             }
             if hasValidSnapshot {
                 exportStatusLabel.textColor = Design.GlassIconTone.emerald.color
@@ -66,21 +70,19 @@ extension InsightDetailSheetController {
         guard awaitingSnapshotRefresh else { return }
         awaitingSnapshotRefresh = false
         if !exporting {
-            exportButton.isEnabled = true
-            copyButton.isEnabled = true
+            shareButton.isEnabled = true
         }
         exportStatusLabel.textColor = accessibleWarningColor()
         exportStatusLabel.stringValue = errorMessage
     }
 
-    func runCardExport(asPdf: Bool, toClipboard: Bool) {
+    func runCardExport(toClipboard: Bool, toSystemShareAnchor: NSView? = nil) {
         guard !exporting, !awaitingSnapshotRefresh else { return }
-        // A4: Preview, Copy Image, PNG, and PDF must bind to the exact same committed snapshot.
+        // A4: Preview, Copy Image, Save PNG, and System Share must bind to the exact same committed snapshot.
         // Never fall back to an unbound live query when opened from bootstrap cache or after expiration.
         guard let boundSnapshotId = snapshotId, !boundSnapshotId.isEmpty else {
             awaitingSnapshotRefresh = true
-            exportButton.isEnabled = false
-            copyButton.isEnabled = false
+            shareButton.isEnabled = false
             exportStatusLabel.textColor = accessibleWarningColor()
             exportStatusLabel.stringValue = L10n.t(
                 "insights.ui.export.snapshot_expired_refreshing",
@@ -90,8 +92,7 @@ extension InsightDetailSheetController {
             return
         }
         exporting = true
-        exportButton.isEnabled = false
-        copyButton.isEnabled = false
+        shareButton.isEnabled = false
         exportStatusLabel.textColor = Design.secondary
         exportStatusLabel.stringValue = L10n.t("insights.ui.export.generating", fallback: "正在生成高清矢量海报…")
 
@@ -147,15 +148,8 @@ extension InsightDetailSheetController {
                     let h = CGFloat((value["height"] as? NSNumber)?.doubleValue ?? 760)
                     let baseName = (value["suggestedFilename"] as? String ?? "gravitybox-insight-\(self.cardId).png")
                         .replacingOccurrences(of: ".png", with: "")
-                    let fileName = asPdf ? "\(baseName).pdf" : "\(baseName).png"
-                    let renderBlock: (@escaping (Result<Data, Error>) -> Void) -> Void = { cb in
-                        if asPdf {
-                            PosterExportRenderer.renderSvgToPdfData(svg: svg, width: w, height: h, completion: cb)
-                        } else {
-                            PosterExportRenderer.renderSvgToPngData(svg: svg, width: w, height: h, scale: 2.0, completion: cb)
-                        }
-                    }
-                    renderBlock { [weak self] renderResult in
+                    let fileName = "\(baseName).png"
+                    PosterExportRenderer.renderSvgToPngData(svg: svg, width: w, height: h, scale: 2.0) { [weak self] renderResult in
                         guard let self, !self.isDismissed, self.sheet.isVisible else { return }
                         switch renderResult {
                         case .failure(let err):
@@ -169,10 +163,20 @@ extension InsightDetailSheetController {
                                 }
                                 return
                             }
+                            if let anchor = toSystemShareAnchor {
+                                guard let img = NSImage(data: data) else {
+                                    self.finishExport(error: L10n.t("insights.ui.export.err_render", fallback: "海报 SVG 渲染失败"))
+                                    return
+                                }
+                                self.finishExport(message: nil)
+                                let picker = NSSharingServicePicker(items: [img])
+                                picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+                                return
+                            }
                             PosterExportRenderer.presentSavePanel(
                                 window: self.sheet,
                                 suggestedFilename: fileName,
-                                contentType: asPdf ? .pdf : .png,
+                                contentType: .png,
                                 stateDir: self.app.state
                             ) { [weak self] saveResult in
                                 guard let self, !self.isDismissed else { return }
@@ -202,8 +206,7 @@ extension InsightDetailSheetController {
     func finishExport(message: String? = nil, error: String? = nil) {
         exporting = false
         let allowActions = !awaitingSnapshotRefresh
-        exportButton.isEnabled = allowActions
-        copyButton.isEnabled = allowActions
+        shareButton.isEnabled = allowActions
         if let error {
             exportStatusLabel.textColor = accessibleWarningColor()
             exportStatusLabel.stringValue = app.maskSensitiveText(error)

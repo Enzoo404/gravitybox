@@ -6,7 +6,6 @@ extension AnnualReportSheetController {
 
     func runAnnualExport(
         kind: String,
-        isPdf: Bool,
         toClipboard: Bool,
         toSystemShareAnchor: NSView? = nil,
         slideId: String? = nil
@@ -43,9 +42,6 @@ extension AnnualReportSheetController {
             "nickname": validNickname,
             "snapshotId": activeSnapId
         ]
-        if isPdf {
-            payload["forPdf"] = true
-        }
         if let slideId { payload["slideId"] = slideId }
 
         app.bridge.send(payload) { [weak self] result in
@@ -66,7 +62,7 @@ extension AnnualReportSheetController {
                 case .success(let value):
                     let w = CGFloat((value["width"] as? NSNumber)?.doubleValue ?? 1080)
                     let h = CGFloat((value["height"] as? NSNumber)?.doubleValue ?? 1440)
-                    let fileName = (value["suggestedFilename"] as? String) ?? (isPdf ? "gravitybox-annual.pdf" : "gravitybox-annual.png")
+                    let fileName = (value["suggestedFilename"] as? String) ?? "gravitybox-annual.png"
                     let handleRendered: (Result<Data, Error>) -> Void = { [weak self] r in
                         guard let self, !self.didInvokeDismiss, self.sheet.isVisible else { return }
                         switch r {
@@ -103,7 +99,7 @@ extension AnnualReportSheetController {
                             PosterExportRenderer.presentSavePanel(
                                 window: self.sheet,
                                 suggestedFilename: fileName,
-                                contentType: isPdf ? .pdf : .png,
+                                contentType: .png,
                                 stateDir: self.app.state
                             ) { [weak self] saveResult in
                                 guard let self, !self.didInvokeDismiss else { return }
@@ -122,18 +118,8 @@ extension AnnualReportSheetController {
                             }
                         }
                     }
-                    if isPdf {
-                        var pages: [String] = []
-                        if let rawStrings = value["pages"] as? [String] {
-                            pages = rawStrings
-                        } else if let rawObjs = value["pages"] as? [[String: Any]] {
-                            pages = rawObjs.compactMap { $0["svg"] as? String }
-                        }
-                        PosterExportRenderer.renderPagesToMultiPagePdfData(pages: pages, width: w, height: h, completion: handleRendered)
-                    } else {
-                        let svg = value["svg"] as? String ?? ""
-                        PosterExportRenderer.renderSvgToPngData(svg: svg, width: w, height: h, scale: 2.0, completion: handleRendered)
-                    }
+                    let svg = value["svg"] as? String ?? ""
+                    PosterExportRenderer.renderSvgToPngData(svg: svg, width: w, height: h, scale: 2.0, completion: handleRendered)
                 }
             }
         }

@@ -49,6 +49,28 @@ export function createCartesianPrimitives(ctx: ChartDrawBase) {
       const lineD = smoothPath(coords, padT, padT + plotH);
       const areaD = `${lineD} L${coords[coords.length - 1].x.toFixed(1)},${(padT + plotH).toFixed(1)} L${coords[0].x.toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
       const labelStep = Math.max(1, Math.ceil(coords.length / 6));
+      const estW = (lbl: string | undefined) => Math.max(22, String(lbl ?? '').length * 6.2);
+      const visibleXLabelIndices = new Set<number>();
+      if (coords.length > 0) {
+        const lastIdx = coords.length - 1;
+        const lastLw = estW(coords[lastIdx].label);
+        const lastLeftX = Math.max(padL, padL + plotW - lastLw);
+        let prevRightX = -Infinity;
+        for (let i = 0; i < coords.length; i++) {
+          const isFirst = i === 0;
+          const isLast = i === lastIdx;
+          if (!isFirst && !isLast && i % labelStep !== 0) continue;
+          const lw = estW(coords[i].label);
+          const lx = Math.max(padL, Math.min(padL + plotW - lw, coords[i].x - lw / 2));
+          if (!isFirst && !isLast) {
+            if (lx < prevRightX + 8 || lx + lw + 8 > lastLeftX) continue;
+          } else if (isLast && !isFirst && lx < prevRightX + 6) {
+            continue;
+          }
+          visibleXLabelIndices.add(i);
+          prevRightX = lx + lw;
+        }
+      }
       const hov = hoverIdx !== null && coords[hoverIdx] ? coords[hoverIdx] : null;
       const refY =
         refLine && refLine.value > 0
@@ -153,8 +175,14 @@ export function createCartesianPrimitives(ctx: ChartDrawBase) {
                     onHoverChange(null);
                   }}
                 />
-                {(i % labelStep === 0 || i === coords.length - 1) && (
-                  <text x={c.x} y={H - 6} textAnchor="middle" fontSize="10" fill="var(--text-tertiary)">
+                {visibleXLabelIndices.has(i) && (
+                  <text
+                    x={i === 0 ? padL : i === coords.length - 1 ? padL + plotW : c.x}
+                    y={H - 6}
+                    textAnchor={i === 0 ? 'start' : i === coords.length - 1 ? 'end' : 'middle'}
+                    fontSize="10"
+                    fill="var(--text-tertiary)"
+                  >
                     {c.label}
                   </text>
                 )}

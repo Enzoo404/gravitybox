@@ -15,7 +15,6 @@ import {
   ChevronRight,
   Copy,
   Download,
-  FileText,
   FolderDown,
   Image as ImageIcon,
   RotateCw,
@@ -27,7 +26,6 @@ import { Modal } from '../components/Modal';
 import { useAppShell } from '../context/AppContext';
 import {
   copyPosterPngToClipboard,
-  exportPosterPdf,
   exportPosterPng,
   exportPosterPngBatch,
   extractFileName,

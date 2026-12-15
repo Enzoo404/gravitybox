@@ -6,6 +6,7 @@ import {
   escapeXml,
   truncateVisual,
 } from './text-layout.js';
+import { GRAVITYBOX_APP_ICON_DATA_URI } from './brand-icon-data.js';
 
 export interface CardPosterPalette {
   bgTop: string;
@@ -163,7 +164,7 @@ export function renderGravityArchMark(options: {
   monoOpacity?: number;
   isDarkSurface?: boolean;
 }): string {
-  const { x, y, size, variant, uid, monoColor = '#FFFFFF', monoOpacity = 0.85, isDarkSurface = true } = options;
+  const { x, y, size, variant, monoColor = '#FFFFFF', monoOpacity = 0.85 } = options;
   if (variant === 'mono') {
     const scale = size / 100;
     return [
@@ -174,18 +175,14 @@ export function renderGravityArchMark(options: {
     ].join('');
   }
 
-  const r = Math.round(size * 0.24);
-  const inset = size * 0.10;
-  const innerSize = size - inset * 2;
-  const scale = innerSize / 100;
-  const strokeCol = isDarkSurface ? 'rgba(255,255,255,0.28)' : 'rgba(15,23,42,0.12)';
+  // Compensate subtle ~1.5% outer drop-shadow padding baked into the cropped official app icon so visual bounds match `size`.
+  const bleed = size * 0.03;
+  const imgX = x - bleed;
+  const imgY = y - bleed;
+  const imgSize = size + bleed * 2;
   return [
     `<g aria-label="GravityBox Icon">`,
-    `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${size}" height="${size}" rx="${r}" fill="url(#gb-squircle-bg-${uid})" stroke="${strokeCol}" stroke-width="1.2" />`,
-    `<g transform="translate(${(x + inset).toFixed(1)}, ${(y + inset).toFixed(1)}) scale(${scale.toFixed(4)})">`,
-    `<path d="${GRAVITY_ARCH_OUTER_PATH}" fill="url(#gb-arch-outer-${uid})" />`,
-    `<path d="${GRAVITY_ARCH_INNER_PATH}" fill="url(#gb-arch-inner-${uid})" />`,
-    `</g>`,
+    `<image x="${imgX.toFixed(1)}" y="${imgY.toFixed(1)}" width="${imgSize.toFixed(1)}" height="${imgSize.toFixed(1)}" href="${GRAVITYBOX_APP_ICON_DATA_URI}" preserveAspectRatio="xMidYMid meet" />`,
     `</g>`,
   ].join('');
 }
@@ -287,10 +284,31 @@ export function renderLineChartSvg(options: {
     : '';
 
   const labelStep = Math.max(1, Math.ceil(coords.length / 6));
-  const xLabels = coords
-    .filter((_, i) => i === 0 || i === coords.length - 1 || i % labelStep === 0)
-    .map(pt => `<text x="${pt.px.toFixed(1)}" y="${(y + h - 8).toFixed(1)}" text-anchor="middle" font-family="${MONO_FONT}" font-size="12.5" fill="${p.textMuted}">${escapeXml(pt.label)}</text>`)
-    .join('');
+  const estLabelWidth = (s: string | undefined) => Math.max(24, String(s ?? '').length * 7.6);
+  const lastCoord = coords[coords.length - 1];
+  const lastW = lastCoord ? estLabelWidth(lastCoord.label) : 0;
+  const lastLeftX = lastCoord
+    ? Math.max(x + padL, Math.min(x + padL + plotW - lastW, lastCoord.px - lastW / 2))
+    : x + padL + plotW;
+  let prevRightX = -Infinity;
+  const xLabelParts: string[] = [];
+  coords.forEach((pt, i) => {
+    const isFirst = i === 0;
+    const isLast = i === coords.length - 1;
+    if (!isFirst && !isLast && i % labelStep !== 0) return;
+    const lw = estLabelWidth(pt.label);
+    const lx = Math.max(x + padL, Math.min(x + padL + plotW - lw, pt.px - lw / 2));
+    if (!isFirst && !isLast) {
+      if (lx < prevRightX + 12 || lx + lw + 12 > lastLeftX) return;
+    } else if (isLast && !isFirst && lx < prevRightX + 8) {
+      return;
+    }
+    prevRightX = lx + lw;
+    const anchor = isFirst ? 'start' : isLast ? 'end' : 'middle';
+    const tx = isFirst ? x + padL : isLast ? x + padL + plotW : pt.px;
+    xLabelParts.push(`<text x="${tx.toFixed(1)}" y="${(y + h - 8).toFixed(1)}" text-anchor="${anchor}" font-family="${MONO_FONT}" font-size="12.5" fill="${p.textMuted}">${escapeXml(pt.label)}</text>`);
+  });
+  const xLabels = xLabelParts.join('');
 
   const dots = coords.length <= 24
     ? coords.map(pt => {

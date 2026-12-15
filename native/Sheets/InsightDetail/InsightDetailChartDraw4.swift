@@ -29,6 +29,8 @@ extension InsightDetailChartCanvasView {
             let thresholds = Self.quantileThresholds(positiveValues: matrix.flatMap { $0 })
             let lblAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular), .foregroundColor: Design.secondary]
 
+            let hasHover = hoveredIndex != nil
+            var focusedTile: (rect: NSRect, color: NSColor)? = nil
             for displayRow in 0..<7 {
                 let srcDow = rowOrder[displayRow]
                 guard matrix.indices.contains(srcDow) else { continue }
@@ -37,16 +39,15 @@ extension InsightDetailChartCanvasView {
                 for hr in 0..<min(24, matrix[srcDow].count) {
                     let x = padL + CGFloat(hr) * (cw + gap)
                     let val = matrix[srcDow][hr]
-                    let color = Self.quantileColor(value: val, thresholds: thresholds, tint: tint)
-                    color.setFill()
+                    let baseColor = Self.quantileColor(value: val, thresholds: thresholds, tint: tint)
                     let r = NSRect(x: x, y: y, width: cw, height: ch)
-                    NSBezierPath(roundedRect: r, xRadius: 3.5, yRadius: 3.5).fill()
                     let hitIdx = displayRow * 24 + hr
                     if hoveredIndex == hitIdx {
-                        NSColor.labelColor.withAlphaComponent(0.70).setStroke()
-                        let outline = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 3.5, yRadius: 3.5)
-                        outline.lineWidth = 1.25
-                        outline.stroke()
+                        focusedTile = (r, baseColor)
+                    } else {
+                        let fill = hasHover ? baseColor.withAlphaComponent(baseColor.alphaComponent * 0.56) : baseColor
+                        fill.setFill()
+                        NSBezierPath(roundedRect: r, xRadius: 3.5, yRadius: 3.5).fill()
                     }
                     let hover = InsightChartHoverPayload(
                         primaryValue: "\(val)",
@@ -61,6 +62,9 @@ extension InsightDetailChartCanvasView {
                         hover: hover
                     ))
                 }
+            }
+            if let f = focusedTile {
+                drawSpotlightHoverTile(rect: f.rect, radius: 3.5, fillColor: f.color, tint: tint, expand: 1.0, label: nil, labelAttrs: nil)
             }
             let xAxisY = max(2, bounds.height - topOffset - gridH - 16)
             for hr in [0, 4, 8, 12, 16, 20, 23] {
@@ -131,6 +135,8 @@ extension InsightDetailChartCanvasView {
 
                 var tileIdx = 0
                 var seenFirstValid = false
+                let hasHover = hoveredIndex != nil
+                var focusedCalTile: (rect: NSRect, fill: NSColor, text: String, attrs: [NSAttributedString.Key: Any])? = nil
                 for row in 0..<weekRows {
                     let y = topY - CGFloat(row + 1) * cellH - CGFloat(row) * gap
                     for col in 0..<7 {
@@ -144,21 +150,7 @@ extension InsightDetailChartCanvasView {
                         let toks = rec?.tokens ?? 0
 
                         let fillCol = Self.quantileColor(value: reqs, thresholds: thresholds, tint: tint)
-                        fillCol.setFill()
-                        let path = NSBezierPath(roundedRect: rect, xRadius: 6.5, yRadius: 6.5)
-                        path.fill()
-
                         let isHov = hoveredIndex == tileIdx
-                        if isHov {
-                            NSColor.labelColor.withAlphaComponent(0.75).setStroke()
-                            let outline = NSBezierPath(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), xRadius: 6.0, yRadius: 6.0)
-                            outline.lineWidth = 1.5
-                            outline.stroke()
-                        } else if reqs == 0 {
-                            designHairline(lightAlpha: 0.06, darkAlpha: 0.09).setStroke()
-                            path.lineWidth = 0.6
-                            path.stroke()
-                        }
 
                         // Crisp date numeral inside each calendar tile
                         let dayNum = cal.component(.day, from: date)
@@ -166,18 +158,38 @@ extension InsightDetailChartCanvasView {
                         let dateStr = (!seenFirstValid || dayNum == 1) ? "\(monthNum)/\(dayNum)" : "\(dayNum)"
                         seenFirstValid = true
                         let isDeep = reqs > 0 && Double(reqs) > thresholds[1]
-                        let textCol: NSColor = isDeep
+                        let baseTextCol: NSColor = isDeep
                             ? NSColor.white.withAlphaComponent(0.96)
                             : (reqs > 0 ? NSColor.labelColor.withAlphaComponent(0.88) : Design.secondary.withAlphaComponent(0.72))
                         let dPara = NSMutableParagraphStyle()
                         dPara.alignment = .center
-                        let dAttrs: [NSAttributedString.Key: Any] = [
-                            .font: NSFont.monospacedDigitSystemFont(ofSize: cellH >= 28 ? 11.5 : 10.0, weight: reqs > 0 ? .semibold : .regular),
-                            .foregroundColor: textCol,
-                            .paragraphStyle: dPara
-                        ]
-                        let dSz = (dateStr as NSString).size(withAttributes: dAttrs)
-                        (dateStr as NSString).draw(in: NSRect(x: x + 2, y: y + (cellH - dSz.height) / 2, width: cellW - 4, height: dSz.height + 1), withAttributes: dAttrs)
+                        let fontSize: CGFloat = cellH >= 28 ? 11.5 : 10.0
+
+                        if isHov {
+                            let hovAttrs: [NSAttributedString.Key: Any] = [
+                                .font: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .bold),
+                                .foregroundColor: isDeep ? NSColor.white : NSColor.labelColor,
+                                .paragraphStyle: dPara
+                            ]
+                            focusedCalTile = (rect, fillCol, dateStr, hovAttrs)
+                        } else {
+                            let dimFactor: CGFloat = hasHover ? 0.56 : 1.0
+                            fillCol.withAlphaComponent(fillCol.alphaComponent * dimFactor).setFill()
+                            let path = NSBezierPath(roundedRect: rect, xRadius: 6.5, yRadius: 6.5)
+                            path.fill()
+                            if reqs == 0 {
+                                designHairline(lightAlpha: 0.06 * dimFactor, darkAlpha: 0.09 * dimFactor).setStroke()
+                                path.lineWidth = 0.6
+                                path.stroke()
+                            }
+                            let dAttrs: [NSAttributedString.Key: Any] = [
+                                .font: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: reqs > 0 ? .semibold : .regular),
+                                .foregroundColor: baseTextCol.withAlphaComponent(baseTextCol.alphaComponent * (hasHover ? 0.68 : 1.0)),
+                                .paragraphStyle: dPara
+                            ]
+                            let dSz = (dateStr as NSString).size(withAttributes: dAttrs)
+                            (dateStr as NSString).draw(in: NSRect(x: x + 2, y: y + (cellH - dSz.height) / 2, width: cellW - 4, height: dSz.height + 1), withAttributes: dAttrs)
+                        }
 
                         let tokStr = toks > 0 ? " · \(Self.formatCompactTokensLocal(toks)) Tokens" : ""
                         let hover = InsightChartHoverPayload(
@@ -194,6 +206,9 @@ extension InsightDetailChartCanvasView {
                         ))
                         tileIdx += 1
                     }
+                }
+                if let f = focusedCalTile {
+                    drawSpotlightHoverTile(rect: f.rect, radius: 6.5, fillColor: f.fill, tint: tint, expand: 1.5, label: f.text, labelAttrs: f.attrs)
                 }
             } else {
                 // Long-range (>35 days) full-bleed GitHub contribution wall without dead gray padding weeks
@@ -233,6 +248,8 @@ extension InsightDetailChartCanvasView {
 
                 var lastDrawnMonth = -1
                 var tileIdx = 0
+                let hasHover = hoveredIndex != nil
+                var focusedWallTile: (rect: NSRect, fill: NSColor)? = nil
                 for week in 0..<neededWeeks {
                     let x = padL + CGFloat(week) * (cellW + gap)
                     for rowIdx in 0..<7 {
@@ -244,14 +261,14 @@ extension InsightDetailChartCanvasView {
                         let toks = rec?.tokens ?? 0
                         let y = bounds.height - topOffset - CGFloat(rowIdx + 1) * cellH - CGFloat(rowIdx) * gap
                         let rect = NSRect(x: x, y: y, width: cellW, height: cellH)
-                        Self.quantileColor(value: reqs, thresholds: thresholds, tint: tint).setFill()
-                        NSBezierPath(roundedRect: rect, xRadius: 3.5, yRadius: 3.5).fill()
+                        let baseColor = Self.quantileColor(value: reqs, thresholds: thresholds, tint: tint)
 
                         if hoveredIndex == tileIdx {
-                            NSColor.labelColor.withAlphaComponent(0.75).setStroke()
-                            let outline = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 3.5, yRadius: 3.5)
-                            outline.lineWidth = 1.25
-                            outline.stroke()
+                            focusedWallTile = (rect, baseColor)
+                        } else {
+                            let fill = hasHover ? baseColor.withAlphaComponent(baseColor.alphaComponent * 0.56) : baseColor
+                            fill.setFill()
+                            NSBezierPath(roundedRect: rect, xRadius: 3.5, yRadius: 3.5).fill()
                         }
                         let tokStr = toks > 0 ? " · \(Self.formatCompactTokensLocal(toks)) Tokens" : ""
                         let hover = InsightChartHoverPayload(
@@ -277,6 +294,9 @@ extension InsightDetailChartCanvasView {
                             }
                         }
                     }
+                }
+                if let f = focusedWallTile {
+                    drawSpotlightHoverTile(rect: f.rect, radius: 3.5, fillColor: f.fill, tint: tint, expand: 1.0, label: nil, labelAttrs: nil)
                 }
             }
 
@@ -411,5 +431,53 @@ extension InsightDetailChartCanvasView {
             return false
         }
         return true
+    }
+
+    /// Elevated Apple Calendar spotlight hover tile: soft tinted shadow, crisp inner light bevel, and tinted halo ring (zero harsh black outline).
+    func drawSpotlightHoverTile(
+        rect: NSRect,
+        radius: CGFloat,
+        fillColor: NSColor,
+        tint: NSColor,
+        expand: CGFloat,
+        label: String?,
+        labelAttrs: [NSAttributedString.Key: Any]?
+    ) {
+        let lifted = rect.insetBy(dx: -expand, dy: -expand)
+        let liftedRadius = radius + min(1.0, expand * 0.6)
+        let fillPath = NSBezierPath(roundedRect: lifted, xRadius: liftedRadius, yRadius: liftedRadius)
+
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = tint.withAlphaComponent(0.32)
+        shadow.shadowOffset = NSSize(width: 0, height: -2)
+        shadow.shadowBlurRadius = 7
+        shadow.set()
+        fillColor.setFill()
+        fillPath.fill()
+        NSGraphicsContext.restoreGraphicsState()
+
+        let outerRing = NSBezierPath(roundedRect: lifted.insetBy(dx: -1.0, dy: -1.0), xRadius: liftedRadius + 1.0, yRadius: liftedRadius + 1.0)
+        tint.withAlphaComponent(0.80).setStroke()
+        outerRing.lineWidth = 2.0
+        outerRing.stroke()
+
+        let innerBevel = NSBezierPath(roundedRect: lifted.insetBy(dx: 0.6, dy: 0.6), xRadius: max(2.0, liftedRadius - 0.5), yRadius: max(2.0, liftedRadius - 0.5))
+        Design.card.withAlphaComponent(0.92).setStroke()
+        innerBevel.lineWidth = 1.1
+        innerBevel.stroke()
+
+        if let label, let labelAttrs {
+            let sz = (label as NSString).size(withAttributes: labelAttrs)
+            (label as NSString).draw(
+                in: NSRect(
+                    x: lifted.minX + 2,
+                    y: lifted.minY + (lifted.height - sz.height) / 2,
+                    width: lifted.width - 4,
+                    height: sz.height + 1
+                ),
+                withAttributes: labelAttrs
+            )
+        }
     }
 }

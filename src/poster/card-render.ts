@@ -9,7 +9,6 @@ import {
 import {
   escapeXml,
   estimateTextWidthPx,
-  pt,
   sanitizePosterNickname,
   truncateVisual,
 } from './text-layout.js';
@@ -127,8 +126,8 @@ export function renderInsightCardPosterSvg(
   const cardX = padX;
   const cardY = 100;
   const cardW = width - padX * 2;
-  // Balanced card height (524px) gives generous footer clearance for an 80x80 social-compression-proof QR code
-  const cardH = 524;
+  // Expanded card height (550px) gives the chart extra breathing room while keeping a clean 110px centered footer band.
+  const cardH = 550;
   const innerPadX = 32;
   const innerX = cardX + innerPadX;
   const innerW = cardW - innerPadX * 2;
@@ -162,7 +161,7 @@ export function renderInsightCardPosterSvg(
       : (Array.isArray(card.metrics) ? card.metrics.slice(0, 3) : []);
   const hasMetrics = stripItems.length > 0;
   const chartY = 228;
-  const chartH = hasMetrics ? 260 : 366;
+  const chartH = hasMetrics ? 286 : 392;
 
   const visual = buildMinimalistCardVisual(cardId, report, effectiveSubMode, innerX, chartY, innerW, chartH, p, isDark, uid);
 
@@ -246,7 +245,7 @@ export function renderInsightCardPosterSvg(
   // Orthogonal 3-column metrics / highlights strip
   let metricsStripSvg = '';
   if (hasMetrics) {
-    const stripDivY = 504;
+    const stripDivY = 530;
     const colW = innerW / stripItems.length;
     const stripParts: string[] = [
       `<line x1="${innerX}" y1="${stripDivY}" x2="${innerX + innerW}" y2="${stripDivY}" stroke="${hairline}" stroke-width="1" />`,
@@ -264,21 +263,29 @@ export function renderInsightCardPosterSvg(
     metricsStripSvg = stripParts.join('');
   }
 
-  // Upgraded Brand Footer (Dual-Arch Color Mark + 80x80 social-compression-proof QR quiet=3 + i18n trust note)
-  const footerLineY = 644;
-  const baseFooterNote = pt(
-    report.meta.locale,
-    'insights.poster.card_trust_line',
-    isEn ? 'Computed locally by open-source GravityBox · Zero upload' : '由开源伴侣 GravityBox 纯本地核算 · 零上传',
-  );
-  const footerNote = report.data_availability === 'historical_only'
-    ? `${baseFooterNote} · ${isEn ? 'Persisted history only' : '仅含历史账本'}`
-    : baseFooterNote;
+  // Clean Centered Brand Footer (official icon + GravityBox title + GitHub repo directly underneath)
+  const footerTopY = cardY + cardH;
+  const footerCenterY = Math.round(footerTopY + (height - footerTopY) / 2);
   const qrSize = 80;
   const qrX = width - padX - qrSize;
-  const qrY = footerLineY + 18;
-  const rightMetaX = showQrCode ? qrX - 20 : width - padX;
-  const footerMeta = GRAVITYBOX_REPO_SHORT;
+  const qrY = footerCenterY - Math.round(qrSize / 2);
+  const footerMeta = report.data_availability === 'historical_only'
+    ? `${GRAVITYBOX_REPO_SHORT} · ${isEn ? 'Persisted history only' : '仅含历史账本'}`
+    : GRAVITYBOX_REPO_SHORT;
+  const repoIconSize = 13.5;
+  const repoIconGap = 6;
+  const githubMarkPath = 'M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z';
+  const repoIconScale = repoIconSize / 16;
+  const footerTextX = padX + 56;
+  const repoBaselineY = footerCenterY + 18.5;
+  const repoIconY = repoBaselineY - 11.2;
+  const repoTextX = footerTextX + repoIconSize + repoIconGap;
+  const repoMetaSvg = [
+    `<g aria-label="GravityBox Repository">`,
+    `<g transform="translate(${footerTextX.toFixed(1)}, ${repoIconY.toFixed(1)}) scale(${repoIconScale.toFixed(4)})"><path d="${githubMarkPath}" fill="${p.textMuted}" /></g>`,
+    `<text x="${repoTextX.toFixed(1)}" y="${repoBaselineY.toFixed(1)}" font-family="${SANS_FONT}" font-size="13" font-weight="500" letter-spacing="-0.1" fill="${p.textMuted}">${escapeXml(footerMeta)}</text>`,
+    `</g>`,
+  ].join('');
 
   const svg = [
     `<?xml version="1.0" encoding="UTF-8"?>`,
@@ -317,13 +324,10 @@ export function renderInsightCardPosterSvg(
     visual.chartSvg,
     metricsStripSvg,
 
-    // Refined Minimalist Colophon Footer (vertically centered against 80x80 QR)
-    `<line x1="${padX}" y1="${footerLineY}" x2="${width - padX}" y2="${footerLineY}" stroke="${hairline}" stroke-width="1" />`,
-    renderGravityArchMark({ x: padX, y: footerLineY + 34, size: 46, variant: 'color', uid, isDarkSurface: isDark }),
-    `<text x="${padX + 58}" y="${footerLineY + 52}" font-family="${SANS_FONT}" font-size="17" font-weight="700" fill="${p.textPrimary}">GravityBox</text>`,
-    `<circle cx="${padX + 62}" cy="${footerLineY + 72}" r="3.5" fill="${p.emerald}" />`,
-    `<text x="${padX + 72}" y="${footerLineY + 76}" font-family="${SANS_FONT}" font-size="13.5" font-weight="500" fill="${p.textMuted}">${escapeXml(footerNote)}</text>`,
-    `<text x="${rightMetaX}" y="${footerLineY + 62}" text-anchor="end" font-family="${MONO_FONT}" font-size="13" fill="${p.textMuted}">${escapeXml(footerMeta)}</text>`,
+    // Clean Centered Colophon Footer (vertically centered in the 110px band below the hero card)
+    renderGravityArchMark({ x: padX, y: footerCenterY - 22, size: 44, variant: 'color', uid, isDarkSurface: isDark }),
+    `<text x="${footerTextX}" y="${footerCenterY - 3}" font-family="${SANS_FONT}" font-size="16.5" font-weight="700" letter-spacing="-0.2" fill="${p.textPrimary}">GravityBox</text>`,
+    repoMetaSvg,
     showQrCode
       ? renderQrSvgGroup(GRAVITYBOX_REPO_URL, {
           x: qrX,
