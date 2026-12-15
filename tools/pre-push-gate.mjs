@@ -2,54 +2,35 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { classifyChangedFiles, resolveImpactedTestFiles } from './change-scope.mjs';
 import { isDirectEntry } from './lib/common.mjs';
+
+export { classifyChangedFiles };
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
-const DOC_ONLY_RE = /^(?:README(?:_ZH|_EN|\.zh-CN)?\.md|CHANGELOG\.md|CODE_OF_CONDUCT\.md|CONTRIBUTING\.md|PROJECT\.md|SECURITY\.md|AGENTS\.md|docs\/|assets\/screenshots\/|\.github\/(?:ISSUE_TEMPLATE|PULL_REQUEST_TEMPLATE\.md))/;
-
-export function classifyChangedFiles(files) {
-  const scope = {
-    docs: false,
-    coreTs: false,
-    runtime: false,
-    native: false,
-    windows: false,
-    dict: false,
-    toolsOrTests: false,
-    unknown: false,
-  };
-  for (const raw of files) {
-    const file = String(raw || '').trim().replaceAll('\\', '/');
-    if (!file) continue;
-    if (DOC_ONLY_RE.test(file)) {
-      scope.docs = true;
-    } else if (file.startsWith('native/') || file.startsWith('test/native-')) {
-      scope.native = true;
-    } else if (file.startsWith('windows/')) {
-      scope.windows = true;
-    } else if (file.startsWith('runtime/')) {
-      scope.runtime = true;
-    } else if (file.startsWith('dict/') || file.startsWith('ui-strings/')) {
-      scope.dict = true;
-    } else if (file.startsWith('src/') || file === 'tsconfig.json' || file === 'package.json' || file === 'package-lock.json') {
-      scope.coreTs = true;
-    } else if (file.startsWith('tools/') || file.startsWith('test/') || file.startsWith('assets/')) {
-      scope.toolsOrTests = true;
-    } else {
-      scope.unknown = true;
-    }
-  }
-  return scope;
-}
-
 function detectChangedFiles() {
   try {
-    const base = execFileSync('git', ['merge-base', 'HEAD', 'origin/main'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const base = execFileSync('git', ['merge-base', 'HEAD', 'origin/main'], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
     if (base) {
-      const out = execFileSync('git', ['diff', '--name-only', `${base}...HEAD`], { cwd: root, encoding: 'utf8' });
-      const files = out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-      if (files.length > 0) return files;
+      const committed = execFileSync('git', ['diff', '--name-only', `${base}...HEAD`], { cwd: root, encoding: 'utf8' })
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const working = execFileSync('git', ['diff', '--name-only'], { cwd: root, encoding: 'utf8' })
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const staged = execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: root, encoding: 'utf8' })
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const merged = [...new Set([...committed, ...working, ...staged])];
+      if (merged.length > 0) return merged;
     }
   } catch {}
   try {
@@ -71,6 +52,7 @@ function runCmd(cmd, args, label) {
 }
 
 function main() {
+  const forceAll = process.argv.includes('--all') || process.env.GRAVITYBOX_TEST_CHANGED_ALL === '1';
   const changed = detectChangedFiles();
   if (changed.length === 0) {
     runCmd('npm', ['run', 'test:fast'], '未检测到差异基线，执行快速单元与集成测试');
@@ -78,7 +60,15 @@ function main() {
   }
 
   const scope = classifyChangedFiles(changed);
-  const onlyDocs = scope.docs && !scope.coreTs && !scope.runtime && !scope.native && !scope.windows && !scope.dict && !scope.toolsOrTests && !scope.unknown;
+  const onlyDocs =
+    scope.docs &&
+    !scope.coreTs &&
+    !scope.runtime &&
+    !scope.native &&
+    !scope.windows &&
+    !scope.dict &&
+    !scope.toolsOrTests &&
+    !scope.unknown;
 
   runCmd(process.execPath, [join(root, 'tools/check-privacy.mjs')], '隐私门禁');
 
@@ -87,10 +77,26 @@ function main() {
     return;
   }
 
+  runCmd('npm', ['run', 'lint'], 'Biome 静态 Lint');
   runCmd(process.execPath, [join(root, 'tools/check-arch.mjs')], '架构棘轮门禁');
 
   if (scope.coreTs || scope.runtime || scope.dict || scope.toolsOrTests || scope.unknown) {
-    runCmd('npm', ['run', 'test:fast'], '快速后端/运行时单元与集成测试');
+    if (forceAll) {
+      runCmd('npm', ['run', 'test:fast'], '快速后端/运行时单元与集成测试 (--all)');
+    } else {
+      const impacted = resolveImpactedTestFiles(root, changed);
+      if (impacted.fallbackToAll) {
+        process.stdout.write(`ℹ️  [pre-push] ${impacted.reason}\n`);
+        runCmd('npm', ['run', 'test:fast'], '快速后端/运行时单元与集成测试');
+      } else if (impacted.tests.length > 0) {
+        runCmd('npm', ['run', 'build'], '增量 TypeScript/Runtime 构建');
+        runCmd(
+          process.execPath,
+          [join(root, 'tools/run-tests.mjs'), ...impacted.tests],
+          `精准受影响单测（${impacted.tests.length} 文件：${impacted.tests.slice(0, 4).join(', ')}${impacted.tests.length > 4 ? ' ...' : ''}）`,
+        );
+      }
+    }
   }
 
   if (scope.native && process.platform === 'darwin') {

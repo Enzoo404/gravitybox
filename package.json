@@ -36,6 +36,7 @@
     "audit:poster": "node tools/poster-void-audit.mjs",
     "start": "node dist/main.js",
     "dev:backend": "node tools/dev-backend.mjs",
+    "dev:mac": "node tools/dev-mac.mjs",
     "dev:win": "node tools/dev-win.mjs",
     "build:win-helper": "cd windows/win-helper && cargo build --release",
     "build:win-app": "npm --prefix windows/app run build && cargo build --release --manifest-path windows/app/src-tauri/Cargo.toml",
