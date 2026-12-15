@@ -105,8 +105,10 @@ jobs:
           restore-keys: |
             cargo-win-tauri-
 
-      - name: Install Windows frontend dependencies
-        run: npm --prefix windows/app ci --ignore-scripts --no-audit --no-fund
+      - name: Install Node dependencies
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm --prefix windows/app ci --ignore-scripts --no-audit --no-fund
 
       - name: Run Win32 helper Rust lint (clippy)
         working-directory: windows/win-helper

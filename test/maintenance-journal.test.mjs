@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import{mkdir,mkdtemp,writeFile,readFile,rm}from'node:fs/promises';import{tmpdir}from'node:os';import{join}from'node:path';import{execFile}from'node:child_process';import{promisify}from'node:util';
+import test from 'node:test';import assert from 'node:assert/strict';import{mkdir,mkdtemp,writeFile,readFile,rename,rm}from'node:fs/promises';import{tmpdir}from'node:os';import{join}from'node:path';import{execFile}from'node:child_process';import{promisify}from'node:util';
 import{readMaintenanceManifest,reconcileMoves,executeMoves}from'../dist/maintenance-journal.js';import{atomicJson}from'../dist/files.js';
 import { createSandbox } from './helpers/sandbox.mjs';
 const run=promisify(execFile);
@@ -166,8 +166,11 @@ test('P0-07: maintenance recovery rejects 6MiB substitute file altered outside 6
 
   const altered = Buffer.from(buf);
   altered[1_000_000] = 0x99;
+  const altTmp = join(dir, 'backup-alt.bin');
+  // 先写入独立临时文件确保拿到不同 inode，避免 Linux ext4 复用已删 inode 误判同文件
+  await writeFile(altTmp, altered);
   await rm(dstFile, { force: true });
-  await writeFile(dstFile, altered);
+  await rename(altTmp, dstFile);
   manifest.transaction.phase = 'prepared';
   delete manifest.transaction.moves[0].destIdentity;
 
