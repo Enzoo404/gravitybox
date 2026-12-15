@@ -1035,6 +1035,7 @@ try {
 test('R2-2: 导入旧 usage-rate-locks.json 后热汇总、冷聚合与分页明细费用完全一致', async (t) => {
   const dir = await createSandbox(t, 'gb-r2-rates-');
   const now = Math.floor(Date.now() / 1000);
+  const eventTs = now - 3600;
   const prices = { 'gemini-4-neon': { model: 'gemini-4-neon', input: 2, output: 12, cached: 0.2 } };
   const accounts = [{ id: 'acc-1', email: 'acc1@example.invalid', name: 'A1' }];
 
@@ -1048,7 +1049,7 @@ test('R2-2: 导入旧 usage-rate-locks.json 后热汇总、冷聚合与分页明
       output_tokens: 0,
       cached_tokens: 0,
       total_tokens: 500,
-      timestamp_seconds: now - 3600,
+      timestamp_seconds: eventTs,
       account_id: 'acc-1',
       account_email: 'acc1@example.invalid',
       account_confidence: 'observed',
@@ -1083,7 +1084,7 @@ test('R2-2: 导入旧 usage-rate-locks.json 后热汇总、冷聚合与分页明
 
   const ledger2 = new UsageLedger(dir);
   t.after(async () => { await ledger2.close(5000); });
-  const day = fmtLocalDay(now);
+  const day = fmtLocalDay(eventTs);
   const customRange = parseLocalDateRange(day, day);
 
   // 未全量对账前先查热区间 + 冷全量 + 分页明细
