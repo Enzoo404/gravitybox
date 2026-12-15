@@ -31,9 +31,26 @@ export async function collectNativeSwiftSources(root) {
   return results;
 }
 
+/** 收集 `test/native-ui/` 下的全部 Swift UI 夹具源文件（按相对 POSIX 路径确定性排序）。 */
+export async function collectNativeUiTestSources(root) {
+  const uiDir = join(root, 'test', 'native-ui');
+  if (existsSync(uiDir)) {
+    const entries = await readdir(uiDir, { withFileTypes: true });
+    return entries
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.swift'))
+      .map((entry) => ({
+        abs: join(uiDir, entry.name),
+        rel: `test/native-ui/${entry.name}`,
+      }))
+      .sort((a, b) => a.rel.localeCompare(b.rel));
+  }
+  return [{ abs: join(root, 'test/native-ui.swift'), rel: 'test/native-ui.swift' }];
+}
+
 /** Release builds use -O -whole-module-optimization; UI harness defaults to -Onone for fast iteration. */
 export async function nativeBuildArgs(root, output, { uiTest = false, typecheck = false, optimize = !uiTest } = {}) {
   const sources = (await collectNativeSwiftSources(root)).map(item => item.abs);
+  const uiSources = uiTest ? (await collectNativeUiTestSources(root)).map(item => item.abs) : [];
   const threads = String(Math.max(2, Math.min(16, cpus().length || 4)));
   const modeFlags = typecheck
     ? ['-typecheck']
@@ -46,7 +63,7 @@ export async function nativeBuildArgs(root, output, { uiTest = false, typecheck 
     '-parse-as-library', '-target', nativeTargetTriple(),
     ...['Cocoa', 'ServiceManagement', 'Security', 'ApplicationServices', 'CFNetwork', 'WebKit'].flatMap(name => ['-framework', name]),
     ...sources,
-    ...(uiTest ? [join(root, 'test/native-ui.swift')] : []),
+    ...uiSources,
     ...(typecheck || !output ? [] : ['-o', output]),
   ];
 }
@@ -75,12 +92,14 @@ export async function computeSwiftInputsDigest(root) {
   return hash.digest('hex');
 }
 
-/** 计算原生 UI 夹具（含 test/native-ui.swift）的编译输入指纹，支持区分 uiTest-Onone / uiTest-O。 */
+/** 计算原生 UI 夹具（含 test/native-ui/*.swift）的编译输入指纹，支持区分 uiTest-Onone / uiTest-O。 */
 export async function computeUiTestSwiftInputsDigest(root, { optimize = false } = {}) {
   const hash = createHash('sha256');
   hash.update(`mode:${optimize ? 'uiTest-O' : 'uiTest-Onone'}\n`);
   await hashCommonSwiftInputs(hash, root);
-  hash.update('test/native-ui.swift\0').update(await readFile(join(root, 'test/native-ui.swift')));
+  for (const item of await collectNativeUiTestSources(root)) {
+    hash.update(`${item.rel}\0`).update(await readFile(item.abs));
+  }
   return hash.digest('hex');
 }
 
@@ -108,8 +127,9 @@ async function runCli() {
   }
   const { compileAgainstSwiftCore } = await import('./swift-incremental.mjs');
   if (uiTest) {
+    const uiSources = (await collectNativeUiTestSources(root)).map((item) => item.abs);
     await compileAgainstSwiftCore(root, {
-      sources: [join(root, 'test/native-ui.swift')],
+      sources: uiSources,
       uiTest: true,
       optimize: false,
       typecheck: true,

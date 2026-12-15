@@ -1,0 +1,382 @@
+import { createServer } from 'node:http';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdtemp, readFile, mkdir, writeFile, rename, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createConnection } from 'node:net';
+import { existsSync } from 'node:fs';
+import { TEST_CHROME_PATH } from '../../tools/setup-test-browser.mjs';
+import { CDP } from '../../dist/cdp.js';
+
+export const execute = promisify(execFile);
+export const root = fileURLToPath(new URL('../../', import.meta.url));
+const fixtureBuffer = await readFile(new URL('../fixture.html', import.meta.url));
+
+export function resolveBrowserChromeBin() {
+  const candidates = [
+    process.env.CHROME_BIN,
+    process.env.CHROME_PATH,
+    process.env.PUPPETEER_EXECUTABLE_PATH,
+    TEST_CHROME_PATH,
+    ...(process.platform === 'darwin'
+      ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
+      : process.platform === 'linux'
+        ? ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser']
+        : []),
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  const primary = candidates[0] || TEST_CHROME_PATH || 'chrome';
+  throw new Error(
+    `未找到可用的测试浏览器：${primary}\n` +
+    '请先运行 `node tools/setup-test-browser.mjs` 下载固定版本无头测试浏览器，' +
+    '或安装 Google Chrome（/Applications/Google Chrome.app），也可通过 CHROME_BIN 指定兼容浏览器路径。',
+  );
+}
+
+export async function runBrowserWorkerSession({
+  suiteName,
+  chromeBin,
+  filter = '',
+  runSuite,
+}) {
+  const temp = await mkdtemp(join(tmpdir(), `gravitybox-browser-${suiteName}-`));
+  const profile = join(temp, 'chrome');
+  const state = join(temp, 'state');
+  const server = createServer((req, res) => {
+    if (req.url === '/fixture') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(fixtureBuffer);
+    } else {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<title>External page</title><button>Settings</button>');
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  let chrome;
+  let backend;
+  let browserEndpoint;
+  let port;
+  let main;
+  let second;
+  let backendErrors = '';
+  let chromeErrors = '';
+  let updateDuration;
+  let backendResources;
+  let finalStatus;
+  let finalHeap;
+  const checks = [];
+
+  async function until(fn, timeout = 8000, label = '') {
+    const deadline = Date.now() + timeout;
+    let last;
+    while (Date.now() < deadline) {
+      try {
+        const result = await fn();
+        if (result) return result;
+      } catch (error) {
+        last = error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    const hint = label ? ` [${label}]` : '';
+    throw new Error(`等待条件超时${hint}${last ? `: ${last.message}` : ''}`);
+  }
+
+  async function command(cmd) {
+    return new Promise((resolve, reject) => {
+      const socket = createConnection(join(state, 'control.sock'));
+      let buffer = '';
+      socket.setTimeout(10000, () => {
+        socket.destroy();
+        reject(new Error('命令超时'));
+      });
+      socket.on('connect', () =>
+        socket.write(`${JSON.stringify(typeof cmd === 'object' ? cmd : { command: cmd })}\n`),
+      );
+      socket.on('error', reject);
+      socket.on('data', (chunk) => {
+        buffer += chunk;
+        if (buffer.includes('\n')) {
+          socket.end();
+          resolve(JSON.parse(buffer.split('\n')[0]));
+        }
+      });
+    });
+  }
+
+  async function text(cdp, selector) {
+    return cdp.evaluate(`document.querySelector(${JSON.stringify(selector)})?.textContent`);
+  }
+
+  async function status() {
+    return JSON.parse(await readFile(join(state, 'status.json'), 'utf8'));
+  }
+
+  async function override(entries, atomic = false) {
+    const file = join(state, '词典', '个人覆盖.json');
+    if (atomic) {
+      await writeFile(`${file}.tmp`, JSON.stringify(entries));
+      await rename(`${file}.tmp`, file);
+    } else {
+      await writeFile(file, JSON.stringify(entries));
+    }
+  }
+
+  async function check(name, fn) {
+    if (filter && !name.toLowerCase().includes(filter)) {
+      return;
+    }
+    try {
+      await fn();
+      checks.push({ name, passed: true });
+      console.log('PASS', name);
+    } catch (error) {
+      const diagParts = [`FAIL [${suiteName}] ${name}: ${error?.message || error}`];
+      if (backendErrors.trim()) diagParts.push(`backendErrors(tail): ${backendErrors.trim().slice(-600)}`);
+      if (chromeErrors.trim()) diagParts.push(`chromeErrors(tail): ${chromeErrors.trim().slice(-600)}`);
+      console.error(diagParts.join('\n'));
+      throw Object.assign(error instanceof Error ? error : new Error(String(error)), {
+        suiteDiagnostics: {
+          suiteName,
+          checks,
+          backendErrors,
+          chromeErrors,
+          browserEndpoint,
+          chromeExit: { code: chrome?.exitCode, signal: chrome?.signalCode },
+        },
+      });
+    }
+  }
+
+  async function documentReady(cdp) {
+    await until(
+      async () =>
+        cdp
+          .evaluate(
+            `document.readyState === 'complete' && !!document.body && location.origin === ${JSON.stringify(origin)}`,
+          )
+          .catch(() => false),
+      8000,
+      'documentReady',
+    );
+  }
+
+  async function normalizePage(cdp, { width = 1280, height = 800 } = {}) {
+    await cdp.send('Page.enable').catch(() => {});
+    await cdp
+      .send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
+      .catch(() => {});
+    await cdp.send('Page.bringToFront').catch(() => {});
+    await cdp
+      .send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+      })
+      .catch(() => {});
+  }
+
+  async function browserCommand(method, params) {
+    const control = new CDP(browserEndpoint);
+    try {
+      await control.connect();
+      return await control.send(method, params);
+    } finally {
+      control.close();
+    }
+  }
+
+  async function openIsolatedPage(path = '/', viewport = {}) {
+    const target = await browserCommand('Target.createTarget', { url: origin + path });
+    const page = await until(
+      async () =>
+        (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(
+          (t) => t.id === target.targetId,
+        ),
+      8000,
+      `target ${path}`,
+    );
+    const cdp = new CDP(page.webSocketDebuggerUrl);
+    await cdp.connect();
+    await normalizePage(cdp, viewport);
+    await documentReady(cdp);
+    return { target, cdp };
+  }
+
+  async function collectUntranslatedFull(cdp, executionContextId) {
+    const evalExpr = (expr) =>
+      executionContextId !== undefined ? cdp.evaluate(expr, executionContextId) : cdp.evaluate(expr);
+    await until(
+      async () =>
+        (await evalExpr('globalThis.__GRAVITYBOX_ENGINE_V1__?.state?.()?.pending ?? 0').catch(() => 0)) === 0,
+      8000,
+      'engine pending === 0',
+    );
+    return evalExpr('globalThis.__GRAVITYBOX_ENGINE_V1__.collectUntranslated({ fullScan: true })');
+  }
+
+  function spawnBackend() {
+    const child = spawn(
+      process.execPath,
+      [
+        '--max-old-space-size=48',
+        '--max-semi-space-size=2',
+        join(root, 'dist/main.js'),
+        '--state-dir',
+        state,
+        '--fixture-port',
+        String(port),
+        '--fixture-origin',
+        origin,
+        '--home-dir',
+        temp,
+        '--app-support-dir',
+        temp,
+        '--gemini-dir',
+        join(temp, 'gemini'),
+      ],
+      {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        env: { ...process.env, GRAVITYBOX_PROBE_LS: 'false' },
+      },
+    );
+    child.stderr.on('data', (chunk) => {
+      backendErrors += chunk.toString();
+    });
+    return child;
+  }
+
+  try {
+    await mkdir(profile);
+    const chromeArgs = [
+      '--headless=new',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      `--user-data-dir=${profile}`,
+      '--remote-debugging-port=0',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-background-networking',
+      '--disable-extensions',
+      ...(process.platform === 'linux' && process.env.CI ? ['--no-sandbox'] : []),
+      `${origin}/fixture`,
+    ];
+    chrome = spawn(chromeBin, chromeArgs, { stdio: ['ignore', 'ignore', 'pipe'] });
+    chrome.stderr.on('data', (chunk) => {
+      chromeErrors = (chromeErrors + chunk.toString()).slice(-16000);
+    });
+    port = await until(async () => {
+      if (chrome.exitCode !== null) {
+        throw new Error(`测试浏览器提前退出 (${chrome.exitCode}): ${chromeErrors.slice(-600)}`);
+      }
+      return Number((await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
+    }, 20000);
+    const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+    browserEndpoint = version.webSocketDebuggerUrl;
+    const page = await until(async () =>
+      (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(
+        (target) => target.url === `${origin}/fixture`,
+      ),
+    );
+    main = new CDP(page.webSocketDebuggerUrl);
+    await main.connect();
+    await normalizePage(main);
+    await documentReady(main);
+    const initialHeap = await main.send('Runtime.getHeapUsage');
+    backend = spawnBackend();
+    await until(async () => (await status()).mode === 'connected');
+    const initialDictionaryVersion = (await status()).dictionaryVersion;
+
+    const ctx = {
+      root,
+      temp,
+      state,
+      origin,
+      port,
+      chrome,
+      page,
+      get main() {
+        return main;
+      },
+      set main(val) {
+        main = val;
+      },
+      initialHeap,
+      initialDictionaryVersion,
+      checks,
+      check,
+      until,
+      command,
+      text,
+      status,
+      override,
+      documentReady,
+      normalizePage,
+      openIsolatedPage,
+      collectUntranslatedFull,
+      browserCommand,
+      execute,
+      spawnBackend,
+      get backend() {
+        return backend;
+      },
+      set backend(val) {
+        backend = val;
+      },
+      get second() {
+        return second;
+      },
+      set second(val) {
+        second = val;
+      },
+      get backendErrors() {
+        return backendErrors;
+      },
+      appendBackendErrors(textChunk) {
+        backendErrors += textChunk;
+      },
+      setUpdateDuration(ms) {
+        updateDuration = ms;
+      },
+      async captureMetrics() {
+        backendResources = (
+          await execute('/bin/ps', ['-p', String(backend.pid), '-o', 'rss=,%cpu=,time='])
+        ).stdout.trim();
+        finalStatus = await status();
+        finalHeap = await main.send('Runtime.getHeapUsage');
+        return { backendResources, finalStatus, finalHeap };
+      },
+    };
+
+    await runSuite(ctx);
+
+    return {
+      suiteName,
+      browser: version.Browser,
+      checks,
+      updateDurationMs: updateDuration,
+      backendResources,
+      finalStatus,
+      initialHeap,
+      finalHeap,
+      warnings: backendErrors,
+    };
+  } finally {
+    if (backend?.exitCode === null) {
+      try {
+        await command('stop');
+      } catch {
+        backend.kill('SIGTERM');
+      }
+    }
+    main?.close();
+    second?.close();
+    chrome?.kill('SIGTERM');
+    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await rm(temp, { recursive: true, force: true });
+  }
+}
