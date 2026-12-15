@@ -90,6 +90,17 @@ jobs:
       - name: Check Development Environment
         run: npm run doctor
 
+      - name: Cache Swift Incremental Core Module
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .cache/swift-core-*
+            .cache/swift-typecheck*.meta.json
+          key: ${{ runner.os }}-${{ runner.arch }}-swift-release-core-${{ hashFiles('native/**/*.swift', 'tools/native-build.mjs', 'tools/native-target.mjs', 'tools/swift-incremental.mjs') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-swift-release-core-
+            ${{ runner.os }}-${{ runner.arch }}-swift-verified-
+
       - name: Cache Pinned Test Browser
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:

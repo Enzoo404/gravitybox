@@ -25,6 +25,7 @@ test('change-scope: 原生 Swift、词典/runtime 与核心 TS 变更精确路�
   assert.equal(swiftOnly.native, true);
   assert.equal(swiftOnly.ci.unit_dict, true);
   assert.equal(swiftOnly.ci.native_swift, true);
+  assert.equal(swiftOnly.ci.native_release_opt, true);
   assert.equal(swiftOnly.ci.browser_e2e, false);
 
   const dictOnly = classifyChangedFiles(['dict/base.json', 'test/browser/hud-layout.mjs']);
@@ -32,12 +33,19 @@ test('change-scope: 原生 Swift、词典/runtime 与核心 TS 变更精确路�
   assert.equal(dictOnly.ci.unit_dict, true);
   assert.equal(dictOnly.ci.browser_e2e, true);
   assert.equal(dictOnly.ci.native_swift, false);
+  assert.equal(dictOnly.ci.native_release_opt, false);
+
+  const crossPlatformOnly = classifyChangedFiles(['src/poster/orbit.ts', 'tools/release-bump.mjs']);
+  assert.equal(crossPlatformOnly.ci.unit_dict, true);
+  assert.equal(crossPlatformOnly.ci.native_swift, false);
+  assert.equal(crossPlatformOnly.ci.native_release_opt, false);
 
   const coreTs = classifyChangedFiles(['src/proxy.ts']);
   assert.equal(coreTs.coreTs, true);
   assert.equal(coreTs.ci.unit_dict, true);
   assert.equal(coreTs.ci.browser_e2e, true);
   assert.equal(coreTs.ci.native_swift, true);
+  assert.equal(coreTs.ci.native_release_opt, false);
 });
 
 test('change-scope: 静态依赖图精准映射小范围改动，高扇出或基座改动安全回退全量', () => {

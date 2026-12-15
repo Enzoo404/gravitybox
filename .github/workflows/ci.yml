@@ -29,6 +29,7 @@ jobs:
       unit_dict: ${{ steps.filter.outputs.unit_dict }}
       browser_e2e: ${{ steps.filter.outputs.browser_e2e }}
       native_swift: ${{ steps.filter.outputs.native_swift }}
+      native_release_opt: ${{ steps.filter.outputs.native_release_opt }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -190,9 +191,6 @@ jobs:
       - name: Check Development Environment
         run: node tools/doctor.mjs
 
-      - name: Native UI Harness Typecheck
-        run: node tools/native-build.mjs --typecheck --ui-test
-
       - name: Cache Verified Native Swift Binary & Core Module
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -205,7 +203,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-swift-verified-
 
+      - name: Native UI Harness Typecheck
+        run: node tools/native-build.mjs --typecheck --ui-test
+
       - name: Release-Mode Swift (-O) Build Check
+        if: needs.changes.outputs.native_release_opt == 'true'
         run: |
           mkdir -p .cache
           node --input-type=module -e "

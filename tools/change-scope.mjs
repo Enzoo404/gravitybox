@@ -20,7 +20,10 @@ const SKIP_BROWSER_E2E_RE =
   /^(?:native\/|test\/native-.*\.test\.mjs$|test\/native-ui(?:\/|\.)|tools\/(?:native-build\.mjs|swift-incremental\.mjs|dev-mac\.mjs|generate-screenshots\.swift|package-mac\.mjs|smoke-test-mac-package\.mjs|release-control\.mjs|release-bump\.mjs|homebrew\/|update-homebrew-cask\.mjs)|\.github\/workflows\/(?:release\.yml|publish-release\.yml|sync-homebrew-tap\.yml)$)/;
 
 const SKIP_NATIVE_SWIFT_RE =
-  /^(?:dict\/|ui-strings\/|assets\/ui-extraction-manifest\.json$|runtime\/|tools\/(?:coverage-report\.mjs|extract-.*|merge-translations\.mjs|scan-ui\.mjs|setup-test-browser\.mjs)|test\/browser(?:\.mjs$|\/)|test\/(?:hud|dictionary|l10n)-.*\.test\.mjs$)/;
+  /^(?:dict\/|ui-strings\/|assets\/ui-extraction-manifest\.json$|runtime\/|src\/(?:poster|insights|pricing|model-catalog|hud|usage)\/|tools\/(?:coverage-report\.mjs|extract-.*|merge-translations\.mjs|scan-ui\.mjs|setup-test-browser\.mjs|check-docs\.mjs|check-privacy\.mjs|check-arch\.mjs|release-bump\.mjs|release-prepare\.mjs|release-control\.mjs|sync-pricing-feed\.mjs|clean-artifacts\.mjs|benchmark-.*|poster-void-audit\.mjs|capture-hud-screenshots\.mjs|pre-push-gate\.mjs)|test\/browser(?:\.mjs$|\/)|test\/(?:hud|dictionary|l10n|poster|usage|pricing|insights|release-bump|change-scope|quota|turn-task)-.*\.test\.mjs$)/;
+
+const NATIVE_RELEASE_OPT_RE =
+  /^(?:native\/|tools\/(?:native-build\.mjs|native-target\.mjs|swift-incremental\.mjs)$)/;
 
 const BROAD_FOUNDATION_RE =
   /^(?:package\.json|package-lock\.json|tsconfig\.json|biome\.json|dict\/|ui-strings\/|assets\/|tools\/(?:verify\.mjs|run-tests\.mjs|clean-dist\.mjs|copy-runtime\.mjs|check-arch\.mjs|check-privacy\.mjs|release-integrity\.mjs|change-scope\.mjs)|src\/(?:main\.ts|types\.ts|platform\/)|test\/helpers\/)/;
@@ -42,6 +45,7 @@ export function classifyChangedFiles(files) {
       unit_dict: false,
       browser_e2e: false,
       native_swift: false,
+      native_release_opt: false,
     },
   };
 
@@ -88,6 +92,9 @@ export function classifyChangedFiles(files) {
     }
     if (!SKIP_NATIVE_SWIFT_RE.test(file)) {
       scope.ci.native_swift = true;
+    }
+    if (NATIVE_RELEASE_OPT_RE.test(file)) {
+      scope.ci.native_release_opt = true;
     }
   }
 
@@ -241,6 +248,7 @@ function runCiCli() {
       `unit_dict=${ci.unit_dict}`,
       `browser_e2e=${ci.browser_e2e}`,
       `native_swift=${ci.native_swift}`,
+      `native_release_opt=${ci.native_release_opt}`,
     ];
     process.stdout.write(`Scope classification -> ${lines.join(' ')}\n`);
     if (outputPath) {
@@ -249,7 +257,7 @@ function runCiCli() {
   };
 
   if (eventName === 'workflow_dispatch' || eventName === 'push') {
-    emit({ code: true, unit_dict: true, browser_e2e: true, native_swift: true });
+    emit({ code: true, unit_dict: true, browser_e2e: true, native_swift: true, native_release_opt: true });
     return;
   }
 
@@ -264,7 +272,7 @@ function runCiCli() {
     }
   }
   if (!hasBase) {
-    emit({ code: true, unit_dict: true, browser_e2e: true, native_swift: true });
+    emit({ code: true, unit_dict: true, browser_e2e: true, native_swift: true, native_release_opt: true });
     return;
   }
 
@@ -275,7 +283,7 @@ function runCiCli() {
     .filter(Boolean);
 
   if (changed.length === 0) {
-    emit({ code: true, unit_dict: true, browser_e2e: true, native_swift: true });
+    emit({ code: true, unit_dict: true, browser_e2e: true, native_swift: true, native_release_opt: true });
     return;
   }
 

@@ -24,12 +24,19 @@ on:
       - 'native/**'
       - 'tools/package-mac.mjs'
       - 'tools/native-build.mjs'
+      - 'tools/swift-incremental.mjs'
+      - 'tools/dev-mac.mjs'
+      - 'tools/capture-hud-screenshots.mjs'
+      - 'tools/poster-void-audit.mjs'
       - 'tools/generate-screenshots.swift'
       - 'tools/smoke-test-mac-package.mjs'
       - 'tools/homebrew/**'
       - 'tools/update-homebrew-cask.mjs'
       - 'test/native-*.test.mjs'
       - 'test/native-ui.*'
+      - 'test/native-ui/**'
+      - 'test/browser.mjs'
+      - 'test/browser/**'
       - '.github/workflows/release.yml'
       - '.github/workflows/publish-release.yml'
       - '.github/workflows/sync-homebrew-tap.yml'
@@ -51,10 +58,10 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    name: Build, Privacy, Rust & Unit Tests (Windows x64)
+  rust-and-ui:
+    name: Build & Rust Checks (Windows x64)
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     defaults:
       run:
         shell: pwsh
@@ -71,35 +78,35 @@ jobs:
             package-lock.json
             windows/app/package-lock.json
 
-      - name: Cache Cargo registry & build outputs
+      - name: Cache Cargo registry
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            windows/win-helper/target
-            windows/app/src-tauri/target
-          key: cargo-win-${{ hashFiles('windows/win-helper/Cargo.lock', 'windows/app/src-tauri/Cargo.lock') }}
+          key: cargo-win-reg-${{ hashFiles('windows/win-helper/Cargo.lock', 'windows/app/src-tauri/Cargo.lock') }}
           restore-keys: |
-            cargo-win-
+            cargo-win-reg-
 
-      - name: Install Node dependencies
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm --prefix windows/app ci --ignore-scripts --no-audit --no-fund
+      - name: Cache win-helper build target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: windows/win-helper/target
+          key: cargo-win-helper-${{ hashFiles('windows/win-helper/Cargo.lock') }}
+          restore-keys: |
+            cargo-win-helper-
 
-      - name: Build TypeScript backend
-        run: npm run build
+      - name: Cache Tauri build target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: windows/app/src-tauri/target
+          key: cargo-win-tauri-${{ hashFiles('windows/app/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            cargo-win-tauri-
 
-      - name: Verify pricing feed parity
-        run: node tools/sync-pricing-feed.mjs
-
-      - name: Run privacy gate
-        run: npm run check:privacy
-
-      - name: Run architecture gate
-        run: npm run check:arch
+      - name: Install Windows frontend dependencies
+        run: npm --prefix windows/app ci --ignore-scripts --no-audit --no-fund
 
       - name: Run Win32 helper Rust lint (clippy)
         working-directory: windows/win-helper
@@ -122,6 +129,38 @@ jobs:
       - name: Run Windows desktop Tauri Rust tests
         working-directory: windows/app/src-tauri
         run: cargo test
+
+  unit-tests:
+    name: Unit & Integration Tests (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install root Node dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build TypeScript backend
+        run: npm run build
+
+      - name: Verify pricing feed parity
+        run: node tools/sync-pricing-feed.mjs
+
+      - name: Run privacy gate
+        run: npm run check:privacy
+
+      - name: Run architecture gate
+        run: npm run check:arch
 
       - name: Run unit & integration tests
         env:
