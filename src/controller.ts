@@ -276,12 +276,27 @@ export class Controller {
     const ctxId = session.contextId;
     if (!isValidExecutionContextId(ctxId)) return;
     try {
-      const raw = await this.sessions.evaluateInIsolatedWorld(
-        session,
-        ctxId,
-        session.navigationGeneration ?? 0,
-        "(() => { try { const l = document.documentElement?.getAttribute?.('lang'); return typeof l === 'string' ? l.trim() : ''; } catch { return ''; } })()"
-      );
+      // Antigravity 2.41.1+ exposes its active official locale via main-world chrome.i18n.getUILanguage()
+      // while leaving <html lang="en"> unchanged. Probe main world first, then fall back to isolated-world <html lang>.
+      let raw: unknown = '';
+      if (typeof session.cdp.evaluate === 'function') {
+        try {
+          const mainLang: unknown = await session.cdp.evaluate(
+            "(() => { try { const u = globalThis.chrome?.i18n?.getUILanguage?.(); return typeof u === 'string' ? u.trim() : ''; } catch { return ''; } })()"
+          );
+          if (typeof mainLang === 'string' && mainLang.trim()) {
+            raw = mainLang.trim();
+          }
+        } catch {}
+      }
+      if (!raw) {
+        raw = await this.sessions.evaluateInIsolatedWorld(
+          session,
+          ctxId,
+          session.navigationGeneration ?? 0,
+          "(() => { try { const l = document.documentElement?.getAttribute?.('lang'); return typeof l === 'string' ? l.trim() : ''; } catch { return ''; } })()"
+        );
+      }
       const normalized = normalizeUpstreamLocaleTag(raw);
       if (normalized) {
         session.upstreamLocale = normalized;

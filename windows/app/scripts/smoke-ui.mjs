@@ -237,8 +237,8 @@ export function buildTauriMockInitScript({ version = '1.4.0', initialLanguage = 
       dictionarySync: {
         autoSyncEnabled: false,
         active: false,
-        builtinAntigravityVersion: '2.40.0',
-        latestAntigravityVersion: '2.40.0',
+        builtinAntigravityVersion: '2.41.1',
+        latestAntigravityVersion: '2.41.1',
         entryCount: 1420,
         lastCheckAt: nowSec - 1800,
         lastCheckSuccess: true,
@@ -776,7 +776,7 @@ export function buildTauriMockInitScript({ version = '1.4.0', initialLanguage = 
             ok: true,
             status: {
               mode: 'connected',
-              appVersion: '2.40.0',
+              appVersion: '2.41.1',
               locale: state.uiConfig.appLanguage === 'en' ? 'en' : 'zh-Hans',
               configuredLanguage: state.uiConfig.appLanguage || 'system',
               translationEnabled: true,
@@ -1585,7 +1585,7 @@ export function buildTauriMockInitScript({ version = '1.4.0', initialLanguage = 
                 installDir: 'C:\\\\Users\\\\demo\\\\AppData\\\\Local\\\\Programs\\\\Antigravity',
                 exePath: 'C:\\\\Users\\\\demo\\\\AppData\\\\Local\\\\Programs\\\\Antigravity\\\\Antigravity.exe',
                 installed: true,
-                version: '2.40.0',
+                version: '2.41.1',
                 running: true,
                 debugPortReady: true,
               },
@@ -2627,7 +2627,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
 
     await runCheck('主窗口-设置页、词典热同步交互与中英实时切换', async () => {
       await main.evaluate(`document.querySelectorAll('.gb-nav-item')[4]?.click()`);
-      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('刷新与同步') && document.body.innerText.includes('2.40.0')`), 8000, 'settings loaded');
+      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('刷新与同步') && document.body.innerText.includes('2.41.1')`), 8000, 'settings loaded');
       await assertViewHealthy(main, '设置页-中文', mainErrors);
       await captureShot(main, screenshotDir, '07-settings-zh.png');
 
@@ -2729,7 +2729,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
 
     await runCheck('主窗口-关于页与受控更新检查', async () => {
       await main.evaluate(`document.querySelectorAll('.gb-nav-item')[5]?.click()`);
-      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('v${version}') && document.body.innerText.includes('Antigravity 2.40.0')`), 8000, 'about loaded');
+      await waitUntil(async () => main.evaluate(`document.body.innerText.includes('v${version}') && document.body.innerText.includes('Antigravity 2.41.1')`), 8000, 'about loaded');
       await main.evaluate(`(() => {
         const btn = Array.from(document.querySelectorAll('button')).find(b => /检查更新|Check for Updates/i.test(b.textContent || ''));
         btn?.click();

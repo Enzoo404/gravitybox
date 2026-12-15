@@ -31,7 +31,16 @@ import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { loadDictionaryLayers, compareLayers } from '../dist/dictionary.js';
-import { SUPPORTED_BUNDLES, allowsFoldedDictionaryLookup, extractUiStrings, foldDictionaryKey, normalizeText as normalized } from '../dist/bundle.js';
+import {
+  SUPPORTED_BUNDLES,
+  allowsFoldedDictionaryLookup,
+  extractUiStrings,
+  extractUiStringsFromI18nCatalog,
+  mergeExtractedUiStrings,
+  buildUpstreamI18nDictionary,
+  foldDictionaryKey,
+  normalizeText as normalized,
+} from '../dist/bundle.js';
 import { verifyExtractionSnapshot } from './extraction-snapshot.mjs';
 import { extractUiStringsAst } from './extract-ui-ast.mjs';
 import { extractInlineGroupsAst, inlineSlotViolations, resolveInlineGroupCoverage } from './extract-inline-groups-ast.mjs';
@@ -62,16 +71,38 @@ const canonicalKinds = kinds => [...new Set(Array.isArray(kinds) ? kinds.map(Str
  * 让 reconcile() 跳过这些行，从而绕过“待补译条数”门禁。kinds 采用排序后的集合比较，count 必须逐条一致；
  * 若存在 counts 汇总，也核对 total 与各 kind 分布。
  */
-export function reconcileExtraction(uiStrings, source) {
+export function reconcileExtraction(uiStrings, source, i18nSourceText, i18nZhSourceText) {
   const rows = Array.isArray(uiStrings?.strings) ? uiStrings.strings : undefined;
   if (!rows) return { ok: false, reason: '提取结果缺少 strings 数组，无法与界面包字节对账' };
-  const actual = uiStrings.extractor === 'typescript-ast-v3'
-    ? extractUiStringsAst(source, { includeJsxRuntime: true, resolveLocalVars: true, allowPlusPrefix: true })
-    : uiStrings.extractor === 'typescript-ast-v2'
-      ? extractUiStringsAst(source, { includeJsxRuntime: true })
-      : uiStrings.extractor === 'typescript-ast-v1'
-        ? extractUiStringsAst(source)
-        : extractUiStrings(source);
+  let actual;
+  let expectedUpstreamZh;
+  const requiresUpstreamZhCheck =
+    Boolean(uiStrings.i18nZhSource || uiStrings.i18nZhSha256) ||
+    rows.some(row => row && row.upstreamZh !== undefined);
+  if (uiStrings.extractor === 'i18n-catalog-v1') {
+    if (typeof i18nSourceText !== 'string' || !i18nSourceText.trim()) {
+      return { ok: false, reason: 'i18n-catalog-v1 提取结果缺少可核验的 i18n-en.json 字节' };
+    }
+    const astStrings = extractUiStringsAst(source, { includeJsxRuntime: true, resolveLocalVars: true, allowPlusPrefix: true });
+    actual = mergeExtractedUiStrings(astStrings, extractUiStringsFromI18nCatalog(i18nSourceText));
+    if (requiresUpstreamZhCheck) {
+      if (typeof i18nZhSourceText !== 'string' || !i18nZhSourceText.trim()) {
+        return { ok: false, reason: 'i18n-catalog-v1 提取结果声明了官方中文覆盖，但缺少可核验的 i18n-zh-CN.json 字节' };
+      }
+      expectedUpstreamZh = buildUpstreamI18nDictionary(i18nSourceText, i18nZhSourceText);
+    }
+  } else {
+    if (requiresUpstreamZhCheck) {
+      return { ok: false, reason: `提取器 ${uiStrings.extractor ?? 'legacy-regex'} 不允许携带 upstreamZh 标记` };
+    }
+    actual = uiStrings.extractor === 'typescript-ast-v3'
+      ? extractUiStringsAst(source, { includeJsxRuntime: true, resolveLocalVars: true, allowPlusPrefix: true })
+      : uiStrings.extractor === 'typescript-ast-v2'
+        ? extractUiStringsAst(source, { includeJsxRuntime: true })
+        : uiStrings.extractor === 'typescript-ast-v1'
+          ? extractUiStringsAst(source)
+          : extractUiStrings(source);
+  }
   if (rows.length !== actual.length) return { ok: false, reason: `提取结果条数 ${rows.length} 与按界面包字节重新提取的 ${actual.length} 不一致（可能伪造或过期）` };
   const committed = new Map();
   for (const [index, row] of rows.entries()) {
@@ -80,7 +111,10 @@ export function reconcileExtraction(uiStrings, source) {
     if (!Array.isArray(row.kinds) || row.kinds.some(kind => typeof kind !== 'string')) return { ok: false, reason: `提取结果 ${JSON.stringify(row.text)} 的 kinds 不是字符串数组` };
     const count = Number(row.count);
     if (!Number.isInteger(count) || count < 1) return { ok: false, reason: `提取结果 ${JSON.stringify(row.text)} 的 count 非法：${JSON.stringify(row.count)}` };
-    committed.set(row.text, { kinds: canonicalKinds(row.kinds).join('|'), count });
+    if (row.upstreamZh !== undefined && typeof row.upstreamZh !== 'boolean') {
+      return { ok: false, reason: `提取结果 ${JSON.stringify(row.text)} 的 upstreamZh 不是布尔值` };
+    }
+    committed.set(row.text, { kinds: canonicalKinds(row.kinds).join('|'), count, upstreamZh: row.upstreamZh === true });
   }
   for (const item of actual) {
     const row = committed.get(item.text);
@@ -88,6 +122,15 @@ export function reconcileExtraction(uiStrings, source) {
     const kinds = canonicalKinds(item.kinds).join('|');
     if (row.kinds !== kinds) return { ok: false, reason: `提取结果 ${JSON.stringify(item.text)} 的 kinds 被改动：记录 [${row.kinds}] vs 实际 [${kinds}]` };
     if (row.count !== Number(item.count)) return { ok: false, reason: `提取结果 ${JSON.stringify(item.text)} 的 count 被改动：记录 ${row.count} vs 实际 ${item.count}` };
+    if (expectedUpstreamZh) {
+      const actualUpstreamZh =
+        !item.kinds.includes('template') &&
+        !item.kinds.includes('fragment') &&
+        Object.hasOwn(expectedUpstreamZh, normalized(item.text));
+      if (row.upstreamZh !== actualUpstreamZh) {
+        return { ok: false, reason: `提取结果 ${JSON.stringify(item.text)} 的 upstreamZh 被改动：记录 ${row.upstreamZh} vs 实际 ${actualUpstreamZh}` };
+      }
+    }
   }
   if (uiStrings.counts && typeof uiStrings.counts === 'object') {
     const declared = uiStrings.counts;
@@ -158,7 +201,34 @@ export async function verifyBundleSource(uiStrings, { bundlePath, expectSha256, 
   if (actual !== declared) return fail(`${origin} 哈希 ${actual} 与提取记录 ${declared} 不一致`);
   if (actual !== supported) return fail(`${origin} 哈希 ${actual} 不是 ${appVersion} 的官方指纹 ${supported}`);
   if (reconcile) {
-    const reconciled = reconcileExtraction(uiStrings, buffer.toString('utf8'));
+    let i18nText;
+    let i18nZhText;
+    if (uiStrings.extractor === 'i18n-catalog-v1') {
+      const i18nPath = resolveRecordedSource(uiStrings.i18nSource);
+      if (!i18nPath) return fail('i18n-catalog-v1 提取结果缺少有效的 i18nSource 文件路径');
+      let i18nBuf;
+      try { i18nBuf = await readFile(i18nPath); } catch (error) { return fail(`无法读取 i18nSource ${i18nPath}：${error.message}`); }
+      const actualI18nSha = sha256(i18nBuf);
+      if (uiStrings.i18nSha256 && actualI18nSha !== uiStrings.i18nSha256) {
+        return fail(`i18nSource 哈希 ${actualI18nSha} 与提取记录 ${uiStrings.i18nSha256} 不一致`);
+      }
+      i18nText = i18nBuf.toString('utf8');
+      const needsZh =
+        Boolean(uiStrings.i18nZhSource || uiStrings.i18nZhSha256) ||
+        (Array.isArray(uiStrings.strings) && uiStrings.strings.some(row => row?.upstreamZh === true));
+      if (needsZh) {
+        const i18nZhPath = resolveRecordedSource(uiStrings.i18nZhSource);
+        if (!i18nZhPath) return fail('i18n-catalog-v1 提取结果缺少有效的 i18nZhSource 文件路径');
+        let i18nZhBuf;
+        try { i18nZhBuf = await readFile(i18nZhPath); } catch (error) { return fail(`无法读取 i18nZhSource ${i18nZhPath}：${error.message}`); }
+        const actualI18nZhSha = sha256(i18nZhBuf);
+        if (uiStrings.i18nZhSha256 && actualI18nZhSha !== uiStrings.i18nZhSha256) {
+          return fail(`i18nZhSource 哈希 ${actualI18nZhSha} 与提取记录 ${uiStrings.i18nZhSha256} 不一致`);
+        }
+        i18nZhText = i18nZhBuf.toString('utf8');
+      }
+    }
+    const reconciled = reconcileExtraction(uiStrings, buffer.toString('utf8'), i18nText, i18nZhText);
     if (!reconciled.ok) return fail(`提取结果未通过界面包字节对账：${reconciled.reason}`);
     return { verified: true, byteVerified: true, reason: `已从${origin}重算哈希并逐条对账 ${reconciled.extractedCount} 条提取结果，匹配官方指纹`, expectedSha256: supported, actualSha256: actual, bundleSource: path, extractedCount: reconciled.extractedCount };
   }
@@ -217,7 +287,7 @@ export function properNounViolations(entries) {
  * 因此不作为门禁失败项，只在报告里单列。
  */
 export function reconcile(uiStrings, entries, bundleSource) {
-  const covered = [], missing = [], caseOnly = [], templates = [], fragments = [];
+  const covered = [], upstreamCovered = [], missing = [], caseOnly = [], templates = [], fragments = [];
   const foldedEntries = new Map();
   const scopedExact = new Set();
   for (const candidate of entries.keys()) {
@@ -240,6 +310,7 @@ export function reconcile(uiStrings, entries, bundleSource) {
        否则待译清单里永远躺着几条翻不了的半句话，门禁也就永远过不去。 */
     if (item.kinds?.includes('fragment')) { fragments.push({ text: item.text, count: item.count }); continue; }
     if (entries.has(key) || scopedExact.has(key)) { covered.push(key); continue; }
+    if (item.upstreamZh === true) { covered.push(key); upstreamCovered.push(key); continue; }
     // 大小写/结尾标点不同：引擎对非纯小写单英文标识符按小写折叠查表，纯小写标识符必须精确匹配
     const foldedHit = allowsFoldedDictionaryLookup(key) ? foldedEntries.get(foldDictionaryKey(key)) : undefined;
     if (foldedHit !== undefined) {
@@ -263,7 +334,7 @@ export function reconcile(uiStrings, entries, bundleSource) {
     if (bundleSource && (bundleSource.includes(key) || (rawKey !== key && bundleSource.includes(rawKey)))) notExtracted.push({ key, value: meta.value, file: meta.file });
     else obsolete.push({ key, value: meta.value, file: meta.file });
   }
-  return { covered, missing, caseOnly, templates, fragments, obsolete, notExtracted };
+  return { covered, upstreamCovered, missing, caseOnly, templates, fragments, obsolete, notExtracted };
 }
 
 /**
@@ -361,7 +432,7 @@ export async function runCoverageReport({
       try { bundleSource = await readFile(resolvedBundlePath, 'utf8'); } catch { bundleSource = undefined; }
     }
   }
-  const { covered, missing, caseOnly, templates, fragments, obsolete, notExtracted } = reconcile(uiStrings, entries, bundleSource);
+  const { covered, upstreamCovered, missing, caseOnly, templates, fragments, obsolete, notExtracted } = reconcile(uiStrings, entries, bundleSource);
   const violations = preloadedDict?.violations ? [...preloadedDict.violations] : properNounViolations(entries);
   const slotViolations = preloadedDict?.slotViolations ? [...preloadedDict.slotViolations] : inlineSlotViolations(entries);
 
@@ -407,6 +478,7 @@ export async function runCoverageReport({
     dictFiles: perFile,
     uiStrings: (uiStrings.strings ?? []).length,
     covered: covered.length,
+    ...(upstreamCovered.length > 0 ? { upstreamCovered: upstreamCovered.length } : {}),
     caseOnly: caseOnly.length,
     missing: missing.length,
     obsolete: obsolete.length,

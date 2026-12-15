@@ -1527,5 +1527,294 @@ describeContractGroup("连接与控制 · cdp-isolated-world & remote-origin", {
     assert.equal(mgr.pages.has('target-ssh-1'), false);
     assert.equal(session.detaching, true);
   });
+
+  test('2.41.1 官中探测：主世界 chrome.i18n.getUILanguage() 优先于 <html lang="en">，切回英文后自动恢复', async () => {
+    const ctrl = new Controller({
+      appPath: '/tmp/gb-2411-nonexistent.app',
+      profile: '/tmp/gb-2411-profile',
+      dictionary: dictionaryFromEntries({ Settings: '设置' }),
+      locale: 'zh-Hans',
+      hasTargetDictionary: true,
+      initiallyPaused: false,
+      hudEnabled: true,
+      fixture: { port: 19997, origin: 'http://127.0.0.1:19997' },
+      discoverEndpoint: async () => undefined,
+      isAppRunning: async () => false,
+      onStatus: () => {},
+    });
+    ctrl.engine = '/*__ENGINE_MARKER__*/';
+    ctrl.runtimeId = 'eng-2411';
+    ctrl.hudRuntime = '/*__HUD_RUNTIME_MARKER__*/';
+    ctrl.hudRuntimeId = 'hud-2411';
+
+    let mainWorldUiLang = 'zh-CN';
+    let htmlLangAttr = 'en';
+    let hudOnlyBootCount = 0;
+    let locBootCount = 0;
+    ctrl.hud.bootstrapHudOnlySession = async (session) => {
+      hudOnlyBootCount += 1;
+      session.contextId = 77;
+    };
+    ctrl.hud.attachBridge = async () => {};
+    ctrl.hud.ensureMounted = async () => {};
+    ctrl.localization.bootstrapSession = async (session) => {
+      locBootCount += 1;
+      session.contextId = 77;
+      return { contextId: 77, navGeneration: 0 };
+    };
+
+    const session = {
+      targetId: 't-2411',
+      url: 'http://127.0.0.1:19997/fixture',
+      contextId: 77,
+      navigationGeneration: 0,
+      sourceKind: 'local',
+      updateChain: Promise.resolve(),
+      cdp: {
+        send: async (method) => {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main', url: 'http://127.0.0.1:19997/fixture' } } };
+          if (method === 'Page.createIsolatedWorld') return { executionContextId: 77 };
+          return {};
+        },
+        evaluate: async (expr, contextId) => {
+          if (contextId === undefined && expr.includes('getUILanguage')) return mainWorldUiLang;
+          if (expr.includes("getAttribute?.('lang')")) return htmlLangAttr;
+          return undefined;
+        },
+        on: () => {},
+        close: () => {},
+      },
+    };
+    try {
+      ctrl.pages.set('t-2411', session);
+      // 1) Antigravity 2.41.1：html lang 仍为 en，但主世界 chrome.i18n.getUILanguage() 返回 zh-CN -> 必须触发官中避让
+      await ctrl.queueBootstrap(session, false);
+      assert.equal(session.upstreamLocale, 'zh-CN');
+      assert.equal(session.upstreamNativeLocalized, true);
+      assert.equal(locBootCount, 0);
+      assert.equal(hudOnlyBootCount, 1);
+      ctrl.publish('connected', 'ok');
+      assert.equal(ctrl.snapshot().localizationState, 'native_upstream');
+
+      // 2) 主世界切回 en -> 解除避让并恢复汉化引导
+      mainWorldUiLang = 'en';
+      await ctrl.queueBootstrap(session, false);
+      assert.equal(session.upstreamLocale, 'en');
+      assert.equal(session.upstreamNativeLocalized, false);
+      assert.equal(locBootCount, 1);
+
+      // 3) 旧版本无 chrome.i18n（主世界返回 null）时回退读取 <html lang>
+      mainWorldUiLang = null;
+      htmlLangAttr = 'zh-Hans';
+      await ctrl.queueBootstrap(session, false);
+      assert.equal(session.upstreamLocale, 'zh-Hans');
+      assert.equal(session.upstreamNativeLocalized, true);
+    } finally {
+      ctrl.pages.clear();
+      await ctrl.stop();
+    }
+  });
+
+  test('2.41.1 后台扫描：遇到 chrome.i18n bundle 自动抓取同源 /i18n/en.json 并合并待译词条', async () => {
+    let i18nRequested = 0;
+    const server = createHttpServer((req, res) => {
+      if (req.url === '/i18n/en.json') {
+        i18nRequested += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          '1001': { message: 'Known Setting' },
+          '1002': { message: 'Brand New Catalog Button' },
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    try {
+      const status = {
+        schema: 1,
+        mode: 'connected',
+        message: '',
+        windows: 1,
+        dictionaryVersion: 'test-v1',
+        entries: 1,
+        errors: [],
+        rssMB: 0,
+        updatedAt: '',
+        pid: 1,
+      };
+      const coordinator = new LocalizationCoordinator({
+        getAppPath: () => '/Applications/Antigravity.app',
+        activeAppPath: () => '/Applications/Antigravity.app',
+        getProfile: () => '/tmp/unused',
+        getStateDir: () => undefined,
+        getFixture: () => undefined,
+        getEndpoint: () => undefined,
+        getStatus: () => status,
+        getDictionary: () => dictionaryFromEntries({ 'Known Setting': '已知设置' }),
+        getLocale: () => 'zh-Hans',
+        getConfiguredLanguage: () => 'zh-Hans',
+        hasTargetDictionary: () => true,
+        isStopped: () => false,
+        isPaused: () => false,
+        isObserveOnly: () => false,
+        isHudEnabled: () => false,
+        getPages: () => new Map(),
+        clearSharedBootCache: () => {},
+        publish: () => {},
+        ensureIsolatedContext: async () => undefined,
+        evaluateInIsolatedWorld: async () => undefined,
+        onAdaptiveTrustUpgrade: async () => {},
+        t: k => k,
+      });
+
+      const bundleSource = 'const a = chrome.i18n.getMessage("1001"); const b = chrome.i18n.getMessage("1002");';
+      await coordinator.inspectBundleInBackground(`http://127.0.0.1:${port}`, '2.42.0-future', bundleSource);
+      assert.ok(i18nRequested >= 1, '检测到 chrome.i18n.getMessage 时必须拉取同源 /i18n/en.json');
+      assert.equal(status.newStringsCount, 1, '应识别出目录中未译的新词条 Brand New Catalog Button');
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
+
+  test('方案 B1 运行时直读官方语言包：2.40.0 零请求不变；2.41.1+ 官方优先且自研兜底；异常静默降级', async () => {
+    const { UpstreamI18nOverlayStore } = await import('../dist/controller/upstream-i18n-overlay.js');
+    let enHits = 0;
+    let zhHits = 0;
+    let failZh = false;
+    const server = createHttpServer((req, res) => {
+      if (req.url === '/i18n/en.json') {
+        enHits += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          '1': { message: 'Settings' },
+          '2': { message: 'Official Only Feature' },
+          '3': { message: 'Fallback Only Label' },
+        }));
+        return;
+      }
+      if (req.url === '/i18n/zh-CN.json') {
+        zhHits += 1;
+        if (failZh) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          '1': { message: '官方设置' },
+          '2': { message: '官方新功能' },
+          '3': { message: 'Fallback Only Label' },
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const origin = `http://127.0.0.1:${port}`;
+    try {
+      const store = new UpstreamI18nOverlayStore();
+      const baseDict = dictionaryFromEntries(
+        { Settings: '自研设置', 'Fallback Only Label': '自研兜底标签' },
+        [{ key: 'Resets in ${duration}', pattern: '^Resets in (.+)$', replacement: '$1 后重置' }]
+      );
+
+      // 1) 未升级至 2.41.1（例如 2.40.0）：绝不发起任何 /i18n 请求，原样返回 baseDict
+      const legacyUpdated = await store.ensureForOrigin(origin, 'sha-legacy-240', {
+        bundleSource: 'const x = { label: "Settings" };',
+        appVersion: '2.40.0',
+      });
+      assert.equal(legacyUpdated, false);
+      assert.equal(enHits, 0);
+      assert.equal(zhHits, 0);
+      assert.equal(store.resolveEffectiveDictionary(baseDict, 'sha-legacy-240', true), baseDict);
+
+      // 2) 2.41.1+：并行直读 /i18n/en.json + /i18n/zh-CN.json，官方优先且保留自研兜底与模板规则
+      const modernSource = 'const a = chrome.i18n.getMessage("1");';
+      const modernUpdated = await store.ensureForOrigin(origin, 'sha-2411', {
+        bundleSource: modernSource,
+        appVersion: '2.41.1',
+      });
+      assert.equal(modernUpdated, true);
+      assert.equal(enHits, 1);
+      assert.equal(zhHits, 1);
+
+      const merged = store.resolveEffectiveDictionary(baseDict, 'sha-2411', true);
+      assert.notEqual(merged.version, baseDict.version);
+      assert.equal(merged.entries.Settings, '官方设置', '官方译文应优先覆盖同键');
+      assert.equal(merged.entries['Official Only Feature'], '官方新功能', '官方新增词条应动态生效');
+      assert.equal(merged.entries['Fallback Only Label'], '自研兜底标签', '官方未译词条必须保留自研兜底');
+      assert.equal(merged.templateRules?.length, 1, '既有模板规则必须完整保留');
+
+      // 同 sha 二次调用命中缓存，不重复请求；禁用（非中文/暂停）时返回原 baseDict
+      assert.equal(await store.ensureForOrigin(origin, 'sha-2411', { bundleSource: modernSource, appVersion: '2.41.1' }), false);
+      assert.equal(enHits, 1);
+      assert.equal(store.resolveEffectiveDictionary(baseDict, 'sha-2411', false), baseDict);
+
+      // 3) 若 /i18n/zh-CN.json 不可读（404），静默降级回 baseDict
+      failZh = true;
+      const degraded = await store.ensureForOrigin(origin, 'sha-degraded', {
+        bundleSource: modernSource,
+        appVersion: '2.41.1',
+      });
+      assert.equal(degraded, false);
+      assert.equal(store.resolveEffectiveDictionary(baseDict, 'sha-degraded', true), baseDict);
+
+      // 4) LocalizationCoordinator 后台扫描同步认领官方本机包覆盖，不把官方已译词条误报为待译新词
+      failZh = false;
+      const status = {
+        schema: 1,
+        mode: 'connected',
+        message: '',
+        windows: 1,
+        dictionaryVersion: baseDict.version,
+        entries: Object.keys(baseDict.entries).length,
+        errors: [],
+        rssMB: 0,
+        updatedAt: '',
+        pid: 1,
+      };
+      const coordinator = new LocalizationCoordinator({
+        getAppPath: () => '/Applications/Antigravity.app',
+        activeAppPath: () => '/Applications/Antigravity.app',
+        getProfile: () => '/tmp/unused',
+        getStateDir: () => undefined,
+        getFixture: () => undefined,
+        getEndpoint: () => undefined,
+        getStatus: () => status,
+        getDictionary: () => baseDict,
+        getLocale: () => 'zh-Hans',
+        getEffectiveHudLocale: () => 'zh-Hans',
+        isPaused: () => false,
+        isStopped: () => false,
+        isDormant: () => false,
+        isHudEnabled: () => false,
+        isShortcutEnabled: () => true,
+        setShortcutEnabled: () => {},
+        setDictionary: () => {},
+        getPages: () => new Map(),
+        checkPageService: async () => true,
+        ensureIsolatedContext: async () => undefined,
+        evaluateInIsolatedWorld: async () => undefined,
+        applyDocumentRegistration: async () => {},
+        refreshRegistration: async () => {},
+        queueBootstrap: async () => {},
+        clearSharedBootCache: () => {},
+        publish: () => {},
+        t: k => k,
+      });
+      await coordinator.inspectBundleInBackground(origin, '2.41.1', modernSource);
+      assert.equal(status.newStringsCount, 0, '官方本机语言包已翻译项 + 自研兜底项合计应实现 0 待译');
+      const eff = coordinator.effectiveDictionary(undefined, status.bundleSha256);
+      assert.equal(eff.entries['Official Only Feature'], '官方新功能');
+      assert.equal(eff.entries['Fallback Only Label'], '自研兜底标签');
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
 });
 

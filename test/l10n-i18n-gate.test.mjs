@@ -7,7 +7,14 @@ import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { extractUiStrings, SUPPORTED_BUNDLES } from '../dist/bundle.js';
+import {
+  buildUpstreamI18nDictionary,
+  extractUiStrings,
+  extractUiStringsFromI18nCatalog,
+  hasChromeI18nCatalog,
+  mergeExtractedUiStrings,
+  SUPPORTED_BUNDLES,
+} from '../dist/bundle.js';
 import { validateTranslations } from '../tools/merge-translations.mjs';
 import { evaluateGate, reconcileExtraction, verifyBundleSource } from '../tools/coverage-report.mjs';
 import { createSandbox } from './helpers/sandbox.mjs';
@@ -389,7 +396,11 @@ describe('i18n 提取溯源与字节对账', { concurrency: false }, () => {
       const version = available.at(-1);
       const uiStrings = JSON.parse(await readFile(join(root, 'ui-strings', `${version}.json`), 'utf8'));
       const source = await readFile(join(root, 'vendor', 'antigravity', version, 'main.js'), 'utf8');
-      const result = reconcileExtraction(uiStrings, source);
+      const i18nPath = join(root, 'vendor', 'antigravity', version, 'i18n-en.json');
+      const i18nSource = existsSync(i18nPath) ? await readFile(i18nPath, 'utf8') : undefined;
+      const i18nZhPath = join(root, 'vendor', 'antigravity', version, 'i18n-zh-CN.json');
+      const i18nZhSource = existsSync(i18nZhPath) ? await readFile(i18nZhPath, 'utf8') : undefined;
+      const result = reconcileExtraction(uiStrings, source, i18nSource, i18nZhSource);
       assert.equal(result.ok, true, `${version}: ${result.reason}`);
       assert.equal(result.extractedCount, uiStrings.strings.length);
       return;
@@ -457,5 +468,134 @@ describe('i18n 提取溯源与字节对账', { concurrency: false }, () => {
     const report2 = JSON.parse(await readFile(join(dir, 'r2.json'), 'utf8'));
     assert.equal(report2.summary.sourceVerified, false);
     assert.match(report2.sourceVerification.reason, /不一致|不是 2\.24\.0 的官方指纹/);
+  });
+
+  test('2.41.1 i18n-catalog-v1：chrome.i18n 目录提取、合并、字节对账与篡改 fail-closed', async (t) => {
+    const { dir } = await createSandbox(t, 'gb-i18n-catalog-');
+    const catalogBundle = [
+      'const msg1 = chrome.i18n.getMessage("1001");',
+      'const msg2 = chrome.i18n.getMessage("1002");',
+      'const extra = { label: "Static Fallback Label" };',
+    ].join('\n');
+    const catalogEnJson = JSON.stringify({
+      '1001': { message: 'Background Task' },
+      '1002': { message: 'Resets in $DURATION$', placeholders: { duration: { content: '$1' } } },
+      '1003': { message: 'Background Task' },
+      '1004': { message: 'https://example.invalid/ignore-url' },
+    });
+
+    assert.equal(hasChromeI18nCatalog(catalogBundle), true);
+    assert.equal(hasChromeI18nCatalog('const plain = { label: "Hello" };'), false);
+
+    const fromCatalog = extractUiStringsFromI18nCatalog(catalogEnJson);
+    const bgTask = fromCatalog.find(row => row.text === 'Background Task');
+    assert.ok(bgTask, '应提取静态 catalog 词条');
+    assert.deepEqual(bgTask.kinds, ['catalog']);
+    assert.equal(bgTask.count, 2, '重复消息应聚合 count');
+    const tpl = fromCatalog.find(row => row.text === 'Resets in ${DURATION}');
+    assert.ok(tpl, '应将 $PLACEHOLDER$ 转换为 ${PLACEHOLDER} 模板词条');
+    assert.ok(tpl.kinds.includes('template'));
+    assert.equal(fromCatalog.some(row => row.text.includes('https://example.invalid')), false, 'URL 噪声应被过滤');
+
+    const bundlePath = await tempFile(dir, 'main.js', catalogBundle);
+    const i18nPath = await tempFile(dir, 'i18n-en.json', catalogEnJson);
+    const bundleSha = createHash('sha256').update(catalogBundle).digest('hex');
+    const i18nSha = createHash('sha256').update(catalogEnJson).digest('hex');
+    const { extractUiStringsAst } = await import('../tools/extract-ui-ast.mjs');
+    const merged = mergeExtractedUiStrings(extractUiStringsAst(catalogBundle), fromCatalog);
+    const counts = { total: merged.length };
+    for (const row of merged) {
+      for (const kind of row.kinds) counts[kind] = (counts[kind] ?? 0) + 1;
+    }
+
+    const uiStrings = {
+      schema: 1,
+      appVersion: '2.41.1',
+      extractor: 'i18n-catalog-v1',
+      source: bundlePath,
+      i18nSource: i18nPath,
+      bundleSha256: bundleSha,
+      i18nSha256: i18nSha,
+      bundleBytes: Buffer.byteLength(catalogBundle),
+      extractedAt: '2026-12-15T00:00:00.000Z',
+      counts,
+      strings: merged,
+    };
+    const officialMap = new Map([['2.41.1', bundleSha]]);
+
+    const okRes = await verifyBundleSource(uiStrings, { bundlePath, officialBundles: officialMap });
+    assert.equal(okRes.verified, true, okRes.reason);
+    assert.equal(reconcileExtraction(uiStrings, catalogBundle, catalogEnJson).ok, true);
+
+    // 缺少 i18n-en.json 字节时必须 fail-closed
+    const missingCatalog = reconcileExtraction(uiStrings, catalogBundle, undefined);
+    assert.equal(missingCatalog.ok, false);
+    assert.match(missingCatalog.reason, /i18n-en\.json/);
+
+    // 篡改 i18n-en.json 字节必须 fail-closed
+    await writeFile(i18nPath, JSON.stringify({ '1001': { message: 'Tampered Label' } }));
+    const tamperedCatalog = await verifyBundleSource(uiStrings, { bundlePath, officialBundles: officialMap });
+    assert.equal(tamperedCatalog.verified, false);
+    assert.match(tamperedCatalog.reason, /i18n|哈希|不一致/);
+
+    // 方案 B1：buildUpstreamI18nDictionary + upstreamZh 字节对账与伪造拦截
+    await writeFile(i18nPath, catalogEnJson);
+    const catalogZhJson = JSON.stringify({
+      '1001': { message: '后台任务' },
+      '1002': { message: '将在 $DURATION$ 后重置' },
+      '1003': { message: '后台任务' },
+      '1004': { message: 'https://example.invalid/ignore-url' },
+    });
+    const upstreamDict = buildUpstreamI18nDictionary(catalogEnJson, catalogZhJson);
+    assert.deepEqual(upstreamDict, { 'Background Task': '后台任务' }, '应仅提取静态有效官方中文，过滤模板与 URL');
+
+    // 同英文多译法按频次确定性取最优，未译英文原样跳过
+    const multiEn = JSON.stringify({
+      '1': { message: 'Open' },
+      '2': { message: 'Open' },
+      '3': { message: 'Open' },
+      '4': { message: 'Untranslated Feature' },
+    });
+    const multiZh = JSON.stringify({
+      '1': { message: '已打开' },
+      '2': { message: '打开' },
+      '3': { message: '打开' },
+      '4': { message: 'Untranslated Feature' },
+    });
+    const multiDict = buildUpstreamI18nDictionary(multiEn, multiZh);
+    assert.equal(multiDict.Open, '打开', '同英文多译法必须按频次降序取最优');
+    assert.equal(Object.hasOwn(multiDict, 'Untranslated Feature'), false, '官方未译英文原样必须跳过留给自研兜底');
+
+    const i18nZhPath = await tempFile(dir, 'i18n-zh-CN.json', catalogZhJson);
+    const i18nZhSha = createHash('sha256').update(catalogZhJson).digest('hex');
+    const markedStrings = merged.map(row => (
+      !row.kinds.includes('template') && !row.kinds.includes('fragment') && Object.hasOwn(upstreamDict, row.text)
+        ? { ...row, upstreamZh: true }
+        : row
+    ));
+    const b1UiStrings = {
+      ...uiStrings,
+      i18nZhSource: i18nZhPath,
+      i18nZhSha256: i18nZhSha,
+      strings: markedStrings,
+    };
+    const b1Ok = await verifyBundleSource(b1UiStrings, { bundlePath, officialBundles: officialMap });
+    assert.equal(b1Ok.verified, true, b1Ok.reason);
+    assert.equal(reconcileExtraction(b1UiStrings, catalogBundle, catalogEnJson, catalogZhJson).ok, true);
+
+    // 伪造 upstreamZh: true 到官方未译词条上必须 fail-closed
+    const forgedUpstream = {
+      ...b1UiStrings,
+      strings: markedStrings.map(row => row.text === 'Static Fallback Label' ? { ...row, upstreamZh: true } : row),
+    };
+    const forgedRes = reconcileExtraction(forgedUpstream, catalogBundle, catalogEnJson, catalogZhJson);
+    assert.equal(forgedRes.ok, false);
+    assert.match(forgedRes.reason, /upstreamZh/);
+
+    // 篡改 i18n-zh-CN.json 字节必须 fail-closed
+    await writeFile(i18nZhPath, JSON.stringify({ '1001': { message: '篡改译文' } }));
+    const tamperedZh = await verifyBundleSource(b1UiStrings, { bundlePath, officialBundles: officialMap });
+    assert.equal(tamperedZh.verified, false);
+    assert.match(tamperedZh.reason, /i18nZhSource|哈希|不一致/);
   });
 });

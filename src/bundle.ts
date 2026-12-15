@@ -26,6 +26,7 @@ export const SUPPORTED_BUNDLES = new Map([
   ['2.36.0', '8308222d320d1fc27088a886e94e10ff5866ac0ecffd3a4cef07c3c2837eeb55'],
   ['2.38.0', '5c455c02c5337713c3985d452f9b6bf7a476c07af6baf57f826097d41ea4dbd3'],
   ['2.40.0', 'a6b3efbc4b393dcf85219a31d66e27cedc233cfc83312e1e9765db76b4fb37e8'],
+  ['2.41.1', '2247c7df07f9863acd02d892f42d6f7510dca8bd547743c2d544a5f427185565'],
 ]);
 export const VERIFIED_VERSIONS = new Set(SUPPORTED_BUNDLES.keys());
 export const ADDITIONAL_REMOTE_BUNDLES = new Map<string, Set<string>>();
@@ -568,8 +569,181 @@ export async function fetchRemoteBundleHashViaCdp(
   };
 }
 
+/** 判断前端界面包是否采用 2.41.1+ 官方 chrome.i18n 数字 ID 消息表架构。 */
+export function hasChromeI18nCatalog(source: string): boolean {
+  return typeof source === 'string' && source.includes('chrome.i18n.getMessage(');
+}
+
+/**
+ * 解析 Antigravity 2.41.1+ 官方 /i18n/en.json 消息表为标准 ExtractedString 列表。
+ * 含 $PLACEHOLDER$ / $1 的动态消息统一折算为 template，纯静态英文串归为 i18n（片段附带 fragment）。
+ */
+export function extractUiStringsFromI18nCatalog(catalogJsonText: string): ExtractedString[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(catalogJsonText);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+  const found = new Map<string, { text: string; kinds: Set<string>; count: number }>();
+  for (const rawEntry of Object.values(parsed as Record<string, unknown>)) {
+    const rawMsg =
+      rawEntry && typeof rawEntry === 'object' && typeof (rawEntry as { message?: unknown }).message === 'string'
+        ? (rawEntry as { message: string }).message
+        : typeof rawEntry === 'string'
+          ? rawEntry
+          : '';
+    if (!rawMsg) continue;
+    const hasPlaceholder = /\$[A-Za-z0-9_]+\$|\$\d+/.test(rawMsg);
+    const text = hasPlaceholder
+      ? rawMsg.replace(/\$([A-Za-z0-9_]+)\$/g, '${$1}').replace(/\$(\d+)/g, '${$1}')
+      : rawMsg;
+    const probe = hasPlaceholder ? text.replace(/\$\{[^}]+\}/g, 'variable') : text;
+    if (!isEnglishSource(probe)) continue;
+    const entry = found.get(text) ?? { text, kinds: new Set<string>(), count: 0 };
+    entry.kinds.add(hasPlaceholder ? 'template' : 'catalog');
+    if (isFragmentLiteral(text)) entry.kinds.add('fragment');
+    entry.count += 1;
+    found.set(text, entry);
+  }
+  return [...found.values()]
+    .map(row => ({ text: row.text, kinds: [...row.kinds].sort(), count: row.count }))
+    .sort((a, b) => a.text.localeCompare(b.text));
+}
+
+/** 合并 main.js 与 /i18n/en.json 两路提取结果，按原文精确去重并汇总 kinds 与 count。 */
+export function mergeExtractedUiStrings(
+  primary: ExtractedString[],
+  secondary: ExtractedString[]
+): ExtractedString[] {
+  const merged = new Map<string, { text: string; kinds: Set<string>; count: number }>();
+  for (const list of [primary, secondary]) {
+    for (const item of list) {
+      const existing = merged.get(item.text);
+      if (existing) {
+        for (const k of item.kinds) existing.kinds.add(k);
+        existing.count += item.count;
+      } else {
+        merged.set(item.text, { text: item.text, kinds: new Set(item.kinds), count: item.count });
+      }
+    }
+  }
+  return [...merged.values()]
+    .map(row => ({ text: row.text, kinds: [...row.kinds].sort(), count: row.count }))
+    .sort((a, b) => a.text.localeCompare(b.text));
+}
+
+/** 从同源本机回环服务拉取 /i18n/<locale>.json；若服务端回退 HTML 或无该文件则返回 undefined。 */
+export async function fetchI18nCatalogFromOrigin(
+  origin: string,
+  locale = 'en',
+  timeout = 6000
+): Promise<string | undefined> {
+  if (!/^[A-Za-z0-9-]+$/.test(locale)) return undefined;
+  try {
+    const url = new URL(`/i18n/${encodeURIComponent(locale)}.json`, origin);
+    const { buffer } = await fetchLoopbackBytes(url.href, timeout, {
+      withHash: false,
+      originError: bt('bundle.resource_origin_only'),
+      sizeError: bt('bundle.resource_too_large'),
+      timeoutError: bt('bundle.resource_timeout'),
+    });
+    const text = buffer.toString('utf8').trimStart();
+    if (!text.startsWith('{')) return undefined;
+    return buffer.toString('utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 从运行中 Antigravity 本机回环提供的 /i18n/en.json 与 /i18n/zh-CN.json 动态配对合成
+ * 静态「英文 -> 官方简体中文」映射表（仅在内存中运行期使用，不落盘第三方文案）。
+ *
+ * 过滤规则：
+ * - 仅处理静态消息（跳过含 $PLACEHOLDER$ / $1 占位符的动态模板，交由既有模板规则兜底）；
+ * - 跳过官方未译项（译文与英文相同或不含中文字符），保留给 GravityBox 自研词典兜底；
+ * - 跳过噪声文本（URL、纯标识符等）；
+ * - 同一英文对应多条官方译文时，按出现频次降序（同频次按首次出现顺序）确定性选取。
+ */
+export function buildUpstreamI18nDictionary(
+  enCatalogText: string,
+  zhCatalogText: string
+): Record<string, string> {
+  let enParsed: unknown;
+  let zhParsed: unknown;
+  try {
+    enParsed = JSON.parse(enCatalogText);
+    zhParsed = JSON.parse(zhCatalogText);
+  } catch {
+    return {};
+  }
+  if (
+    !enParsed || typeof enParsed !== 'object' || Array.isArray(enParsed) ||
+    !zhParsed || typeof zhParsed !== 'object' || Array.isArray(zhParsed)
+  ) {
+    return {};
+  }
+  const enObj = enParsed as Record<string, unknown>;
+  const zhObj = zhParsed as Record<string, unknown>;
+  const readMsg = (raw: unknown): string =>
+    raw && typeof raw === 'object' && typeof (raw as { message?: unknown }).message === 'string'
+      ? (raw as { message: string }).message
+      : typeof raw === 'string'
+        ? raw
+        : '';
+
+  const candidates = new Map<string, Map<string, number>>();
+  for (const [id, enEntry] of Object.entries(enObj)) {
+    const rawEn = readMsg(enEntry);
+    const rawZh = readMsg(zhObj[id]);
+    if (!rawEn || !rawZh) continue;
+    if (/\$[A-Za-z0-9_]+\$|\$\d+/.test(rawEn)) continue;
+    const key = normalizeText(rawEn);
+    const zh = rawZh.trim();
+    if (!key || !zh) continue;
+    if (key === zh || !/[\u3400-\u9fff]/.test(zh)) continue;
+    if (looksLikeNoise(key) || isFragmentLiteral(key)) continue;
+    let counts = candidates.get(key);
+    if (!counts) {
+      counts = new Map<string, number>();
+      candidates.set(key, counts);
+    }
+    counts.set(zh, (counts.get(zh) ?? 0) + 1);
+  }
+
+  const result: Record<string, string> = {};
+  for (const [key, counts] of candidates.entries()) {
+    let bestZh = '';
+    let bestCount = -1;
+    for (const [zh, count] of counts.entries()) {
+      if (count > bestCount) {
+        bestZh = zh;
+        bestCount = count;
+      }
+    }
+    if (bestZh) result[key] = bestZh;
+  }
+  return result;
+}
+
+/** 从同源本机回环服务并行拉取 /i18n/en.json 与 /i18n/zh-CN.json 并合成运行期官方中文映射表。 */
+export async function fetchUpstreamI18nDictionaryFromOrigin(
+  origin: string,
+  timeout = 4000
+): Promise<Record<string, string> | undefined> {
+  const [enText, zhText] = await Promise.all([
+    fetchI18nCatalogFromOrigin(origin, 'en', timeout),
+    fetchI18nCatalogFromOrigin(origin, 'zh-CN', timeout),
+  ]);
+  if (!enText || !zhText) return undefined;
+  const entries = buildUpstreamI18nDictionary(enText, zhText);
+  return Object.keys(entries).length > 0 ? entries : undefined;
+}
+
 /** Keep extractor evidence; generic text is a label, never invent a button role. */
 export function extractedKind(kinds: string[] = []): string | undefined {
-  const mapping: Record<string,string> = {button:'button',buttonText:'button',primaryLabel:'button',secondaryLabel:'button',confirmLabel:'button',cancelLabel:'button',heading:'heading',header:'heading',title:'heading',subtitle:'heading',placeholder:'placeholder',tooltip:'tooltip',tooltipText:'tooltip',hint:'tooltip',label:'label',labelText:'label',ariaLabel:'attribute','aria-label':'attribute',text:'label',description:'description',message:'toast'};
+  const mapping: Record<string,string> = {button:'button',buttonText:'button',primaryLabel:'button',secondaryLabel:'button',confirmLabel:'button',cancelLabel:'button',heading:'heading',header:'heading',title:'heading',subtitle:'heading',placeholder:'placeholder',tooltip:'tooltip',tooltipText:'tooltip',hint:'tooltip',label:'label',labelText:'label',ariaLabel:'attribute','aria-label':'attribute',text:'label',catalog:'label',description:'description',message:'toast'};
   for (const kind of kinds) if (mapping[kind]) return mapping[kind]; return undefined;
 }

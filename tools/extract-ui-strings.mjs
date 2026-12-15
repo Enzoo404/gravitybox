@@ -5,7 +5,19 @@ import { promisify } from 'node:util';
 import { homedir } from 'node:os';
 import { join, dirname, resolve, relative, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isEnglishSource, isFragmentLiteral, CODE_ONLY_WORDS, fetchBuffer, computeBundleSha256 } from '../dist/bundle.js';
+import {
+  isEnglishSource,
+  isFragmentLiteral,
+  CODE_ONLY_WORDS,
+  fetchBuffer,
+  computeBundleSha256,
+  hasChromeI18nCatalog,
+  fetchI18nCatalogFromOrigin,
+  extractUiStringsFromI18nCatalog,
+  mergeExtractedUiStrings,
+  buildUpstreamI18nDictionary,
+  normalizeText,
+} from '../dist/bundle.js';
 import { discover, allowedTarget, verifyPageService } from '../dist/discovery.js';
 import { compareVersions } from './release-scope.mjs';
 import { extractUiStringsAst as extractUiStrings } from './extract-ui-ast.mjs';
@@ -103,15 +115,41 @@ export async function extractFromRunningApp({ app = DEFAULT_APP, profile = DEFAU
   const bundleFile = join(projectRoot, bundleRelative);
   await mkdir(dirname(bundleFile), { recursive: true });
   await writeFile(bundleFile, source);
-  const strings = extractUiStrings(source, { includeJsxRuntime: true, resolveLocalVars: true, allowPlusPrefix: true }), byKind = {};
+  let i18nSourceName, i18nText, i18nZhSourceName, i18nZhText;
+  if (hasChromeI18nCatalog(source)) {
+    i18nText = await fetchI18nCatalogFromOrigin(origin, 'en', 6000);
+    if (i18nText) {
+      i18nSourceName = join('vendor', 'antigravity', version, 'i18n-en.json');
+      await writeFile(join(projectRoot, i18nSourceName), i18nText);
+      i18nZhText = await fetchI18nCatalogFromOrigin(origin, 'zh-CN', 6000);
+      if (i18nZhText) {
+        i18nZhSourceName = join('vendor', 'antigravity', version, 'i18n-zh-CN.json');
+        await writeFile(join(projectRoot, i18nZhSourceName), i18nZhText);
+      }
+    }
+  }
+  const astStrings = extractUiStrings(source, { includeJsxRuntime: true, resolveLocalVars: true, allowPlusPrefix: true });
+  const rawStrings = i18nText ? mergeExtractedUiStrings(astStrings, extractUiStringsFromI18nCatalog(i18nText)) : astStrings;
+  const upstreamZhDict = i18nText && i18nZhText ? buildUpstreamI18nDictionary(i18nText, i18nZhText) : undefined;
+  const strings = upstreamZhDict
+    ? rawStrings.map(row => (
+        !row.kinds.includes('template') && !row.kinds.includes('fragment') && Object.hasOwn(upstreamZhDict, normalizeText(row.text))
+          ? { ...row, upstreamZh: true }
+          : row
+      ))
+    : rawStrings;
+  const byKind = {};
   for (const entry of strings) for (const kind of entry.kinds) byKind[kind] = (byKind[kind] ?? 0) + 1;
   const bundleSha256 = computeBundleSha256(source);
   const value = {
-    schema: 1, extractor: 'typescript-ast-v3',
+    schema: 1,
+    extractor: i18nText ? 'i18n-catalog-v1' : 'typescript-ast-v3',
     appVersion: version,
     source: bundleRelative,
     bundleSha256,
     bundleBytes: Buffer.byteLength(source),
+    ...(i18nText ? { i18nSource: i18nSourceName, i18nSha256: computeBundleSha256(i18nText) } : {}),
+    ...(i18nZhText ? { i18nZhSource: i18nZhSourceName, i18nZhSha256: computeBundleSha256(i18nZhText) } : {}),
     extractedAt: new Date().toISOString(),
     counts: { total: strings.length, ...byKind },
     strings,
@@ -130,12 +168,26 @@ async function main() {
   const version = option('--version') ?? await appVersion(APP);
   if (!version || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error('请明确指定目标应用版本');
   const bundle = option('--bundle');
-  let source, sourceName;
+  const i18nFlag = option('--i18n');
+  const i18nZhFlag = option('--i18n-zh');
+  let source, sourceName, i18nText, i18nSourceName, i18nZhText, i18nZhSourceName;
   if (bundle) {
     /* 若文件在项目根目录下则写相对路径，避免把本机用户目录绝对路径带入公开提取清单。 */
     const loaded = await readBundleFile(bundle); source = loaded.text;
     const rel = relative(root, loaded.source);
     sourceName = rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel.replace(/\\/g, '/') : loaded.source;
+    if (i18nFlag) {
+      const loadedI18n = await readBundleFile(i18nFlag);
+      i18nText = loadedI18n.text;
+      const relI18n = relative(root, loadedI18n.source);
+      i18nSourceName = relI18n && !relI18n.startsWith('..') && !isAbsolute(relI18n) ? relI18n.replace(/\\/g, '/') : loadedI18n.source;
+    }
+    if (i18nZhFlag) {
+      const loadedI18nZh = await readBundleFile(i18nZhFlag);
+      i18nZhText = loadedI18nZh.text;
+      const relI18nZh = relative(root, loadedI18nZh.source);
+      i18nZhSourceName = relI18nZh && !relI18nZh.startsWith('..') && !isAbsolute(relI18nZh) ? relI18nZh.replace(/\\/g, '/') : loadedI18nZh.source;
+    }
   } else {
     const endpoint = await discover(APP, PROFILE);
     if (!endpoint || endpoint.appVersion !== version) throw new Error('应用未运行或版本不匹配；离线重跑请指定 --bundle');
@@ -148,12 +200,46 @@ async function main() {
     const bundleRelative = join('vendor', 'antigravity', version, 'main.js');
     const bundleFile = join(root, bundleRelative); await mkdir(dirname(bundleFile), { recursive: true }); await writeFile(bundleFile, source);
     sourceName = bundleRelative;
+    if (hasChromeI18nCatalog(source)) {
+      i18nText = await fetchI18nCatalogFromOrigin(origin, 'en', 6000);
+      if (i18nText) {
+        i18nSourceName = join('vendor', 'antigravity', version, 'i18n-en.json');
+        await writeFile(join(root, i18nSourceName), i18nText);
+        i18nZhText = await fetchI18nCatalogFromOrigin(origin, 'zh-CN', 6000);
+        if (i18nZhText) {
+          i18nZhSourceName = join('vendor', 'antigravity', version, 'i18n-zh-CN.json');
+          await writeFile(join(root, i18nZhSourceName), i18nZhText);
+        }
+      }
+    }
   }
-  const strings = extractUiStrings(source, { includeJsxRuntime: true, resolveLocalVars: true, allowPlusPrefix: true }), byKind = {};
+  const astStrings = extractUiStrings(source, { includeJsxRuntime: true, resolveLocalVars: true, allowPlusPrefix: true });
+  const rawStrings = i18nText ? mergeExtractedUiStrings(astStrings, extractUiStringsFromI18nCatalog(i18nText)) : astStrings;
+  const upstreamZhDict = i18nText && i18nZhText ? buildUpstreamI18nDictionary(i18nText, i18nZhText) : undefined;
+  const strings = upstreamZhDict
+    ? rawStrings.map(row => (
+        !row.kinds.includes('template') && !row.kinds.includes('fragment') && Object.hasOwn(upstreamZhDict, normalizeText(row.text))
+          ? { ...row, upstreamZh: true }
+          : row
+      ))
+    : rawStrings;
+  const byKind = {};
   for (const entry of strings) for (const kind of entry.kinds) byKind[kind] = (byKind[kind] ?? 0) + 1;
   const bundleSha256 = computeBundleSha256(source);
   /* schema 保持不变；只保证 source 对 --bundle 路径是可回溯的绝对路径。 */
-  const value = { schema: 1, extractor: 'typescript-ast-v3', appVersion: version, source: sourceName, bundleSha256, bundleBytes: Buffer.byteLength(source), extractedAt: new Date().toISOString(), counts: { total: strings.length, ...byKind }, strings };
+  const value = {
+    schema: 1,
+    extractor: i18nText ? 'i18n-catalog-v1' : 'typescript-ast-v3',
+    appVersion: version,
+    source: sourceName,
+    bundleSha256,
+    bundleBytes: Buffer.byteLength(source),
+    ...(i18nText ? { i18nSource: i18nSourceName, i18nSha256: computeBundleSha256(i18nText) } : {}),
+    ...(i18nZhText ? { i18nZhSource: i18nZhSourceName, i18nZhSha256: computeBundleSha256(i18nZhText) } : {}),
+    extractedAt: new Date().toISOString(),
+    counts: { total: strings.length, ...byKind },
+    strings,
+  };
   if (args.includes('--stdout')) { process.stdout.write(JSON.stringify(value, null, 1) + '\n'); return; }
   const out = option('--out', join(root, 'ui-strings', `${version}.json`)); await mkdir(dirname(out), { recursive: true }); await writeFile(out, JSON.stringify(value, null, 1) + '\n');
   const shouldRegister = args.includes('--register-bundle');

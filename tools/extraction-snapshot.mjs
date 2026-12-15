@@ -7,10 +7,16 @@ export function snapshotDigest(value) {
   const strings = value.strings.map(row => {
     if (!row || typeof row.text !== 'string' || !row.text.trim() || seen.has(row.text) || !Array.isArray(row.kinds) || !row.kinds.length
       || row.kinds.some(kind => typeof kind !== 'string' || !/^[a-zA-Z][a-zA-Z-]*$/.test(kind)) || new Set(row.kinds).size !== row.kinds.length
-      || !Number.isSafeInteger(row.count) || row.count < 1) throw Error('提取结果条目结构、唯一性或计数无效');
+      || !Number.isSafeInteger(row.count) || row.count < 1
+      || (row.upstreamZh !== undefined && typeof row.upstreamZh !== 'boolean')) throw Error('提取结果条目结构、唯一性或计数无效');
     seen.add(row.text);
     for (const kind of row.kinds) counts[kind] = (counts[kind] ?? 0) + 1;
-    return { text: row.text, kinds: [...row.kinds].sort(), count: row.count };
+    return {
+      text: row.text,
+      kinds: [...row.kinds].sort(),
+      count: row.count,
+      ...(row.upstreamZh === true ? { upstreamZh: true } : {}),
+    };
   }).sort((a, b) => a.text < b.text ? -1 : a.text > b.text ? 1 : 0);
   if (value.counts) for (const [key, count] of Object.entries(value.counts)) {
     if (count !== (key === 'total' ? strings.length : counts[key] ?? 0)) throw Error('提取结果汇总计数不一致');

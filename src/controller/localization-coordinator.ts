@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { BundleCache } from '../bundle-cache.js';
+import { UpstreamI18nOverlayStore } from './upstream-i18n-overlay.js';
 import { scopedKey, describeContext, type PendingItem } from '../candidates.js';
 import { atomicJson, atomicText } from '../files.js';
 import { pruneReportsDirectory } from '../state-dir-retention.js';
@@ -30,6 +31,10 @@ import {
   fetchRemoteBundleHashViaCdp,
   computeBundleSha256,
   extractUiStrings,
+  hasChromeI18nCatalog,
+  fetchI18nCatalogFromOrigin,
+  extractUiStringsFromI18nCatalog,
+  mergeExtractedUiStrings,
   extractedKind,
   createPendingList,
   computeBundleDictionaryCoverage,
@@ -89,6 +94,7 @@ export class LocalizationCoordinator {
   public engine = '';
   public runtimeId = '';
   public bundleCache = new BundleCache();
+  public readonly upstreamI18n = new UpstreamI18nOverlayStore();
   public initialBundle?: string;
   private readonly engineBootCache = new Map<string, string>();
   private lastInspectedSha?: string;
@@ -164,13 +170,19 @@ export class LocalizationCoordinator {
     return [...pages.values()].every(s => this.verifiedBundle(s));
   }
 
+  public effectiveDictionary(session?: PageSession, bundleSha?: string): Dictionary {
+    const sha = bundleSha ?? session?.bundleSha256 ?? this.deps.getStatus().bundleSha256;
+    const enabled = !this.deps.isPaused() && this.deps.getLocale() === 'zh-Hans';
+    return this.upstreamI18n.resolveEffectiveDictionary(this.deps.getDictionary(), sha, enabled);
+  }
+
   public bootEngine(url: string, session?: PageSession, opts?: { shellValidated?: boolean }): string {
     const page = new URL(url);
     const effectiveHudLocale = this.deps.getEffectiveHudLocale();
     const paused = this.deps.isPaused();
     const locale = this.deps.getLocale();
     const hudEnabled = this.deps.isHudEnabled();
-    const dictionary = this.deps.getDictionary();
+    const dictionary = this.effectiveDictionary(session);
     const languageMode = paused ? 'en' : (locale === 'zh-Hans' ? 'zh' : locale);
     const fullTranslation = this.shouldUseFullTranslation(session);
     const conservative = !fullTranslation;
@@ -247,6 +259,16 @@ export class LocalizationCoordinator {
       status.bundleCacheHit = bundle.cacheHit;
       status.unverifiedVersion = !this.effectiveVerifiedStatus();
       if (bundle.source) this.initialBundle = bundle.source;
+      if (!this.deps.isPaused() && this.deps.getLocale() === 'zh-Hans') {
+        const updated = await this.upstreamI18n.ensureForOrigin(new URL(frame.url).origin, bundle.hash, {
+          bundleSource: bundle.source,
+          appVersion: endpoint.appVersion,
+        });
+        if (updated) {
+          this.clearBootCache();
+          this.deps.clearSharedBootCache();
+        }
+      }
     }
 
     session.url = frame.url;
@@ -350,7 +372,7 @@ export class LocalizationCoordinator {
 
     const paused = this.deps.isPaused();
     const hudEnabled = this.deps.isHudEnabled();
-    const dictionary = this.deps.getDictionary();
+    const dictionary = this.effectiveDictionary(session);
     const locale = this.deps.getLocale();
     const preservedManualEn = !paused && session.languageMode === 'en';
     const conservativeModeChanged = session.bootedConservative !== undefined && session.bootedConservative !== desiredConservative;
@@ -405,13 +427,31 @@ export class LocalizationCoordinator {
       if (this.lastInspectedSha === sha && this.lastInspectedDictVersion === dictionary.version) return;
       this.lastInspectedSha = sha;
 
-      const extracted =
-        this.lastInspectedBundle?.sha === sha
-          ? this.lastInspectedBundle.extracted
-          : extractUiStrings(source, { includeJsxRuntime: true });
+      let extracted: ExtractedString[];
+      if (this.lastInspectedBundle?.sha === sha) {
+        extracted = this.lastInspectedBundle.extracted;
+      } else {
+        const baseExtracted = extractUiStrings(source, { includeJsxRuntime: true });
+        if (hasChromeI18nCatalog(source)) {
+          const i18nCatalogText = await fetchI18nCatalogFromOrigin(origin, 'en', 6000);
+          extracted = i18nCatalogText
+            ? mergeExtractedUiStrings(baseExtracted, extractUiStringsFromI18nCatalog(i18nCatalogText))
+            : baseExtracted;
+        } else {
+          extracted = baseExtracted;
+        }
+      }
       this.lastInspectedBundle = { sha, extracted };
       this.lastInspectedDictVersion = dictionary.version;
-      const bundleCoverage = computeBundleDictionaryCoverage(extracted, dictionary);
+      if (hasChromeI18nCatalog(source) && !this.deps.isPaused() && this.deps.getLocale() === 'zh-Hans') {
+        const updated = await this.upstreamI18n.ensureForOrigin(origin, sha, { bundleSource: source, appVersion });
+        if (updated) {
+          this.clearBootCache();
+          this.deps.clearSharedBootCache();
+        }
+      }
+      const effectiveDict = this.effectiveDictionary(undefined, sha);
+      const bundleCoverage = computeBundleDictionaryCoverage(extracted, effectiveDict);
       const missing = bundleCoverage.missing;
       const highConfidenceAdaptive =
         bundleCoverage.total >= ADAPTIVE_FULL_TRANSLATION_MIN_STRINGS &&
@@ -540,7 +580,8 @@ export class LocalizationCoordinator {
     this.deps.setDictionary(dictionary);
     this.recomputeSessionVerifications();
     if (this.lastInspectedBundle) {
-      const bundleCoverage = computeBundleDictionaryCoverage(this.lastInspectedBundle.extracted, dictionary);
+      const effectiveDict = this.effectiveDictionary(undefined, this.lastInspectedBundle.sha);
+      const bundleCoverage = computeBundleDictionaryCoverage(this.lastInspectedBundle.extracted, effectiveDict);
       const highConfidenceAdaptive =
         bundleCoverage.total >= ADAPTIVE_FULL_TRANSLATION_MIN_STRINGS &&
         bundleCoverage.coverage >= ADAPTIVE_FULL_TRANSLATION_MIN_COVERAGE;
