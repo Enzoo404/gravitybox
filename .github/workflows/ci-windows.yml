@@ -58,8 +58,8 @@ permissions:
   contents: read
 
 jobs:
-  rust-and-ui:
-    name: Build & Rust Checks (Windows x64)
+  tauri-and-ui:
+    name: Build & Tauri Checks (Windows x64)
     runs-on: windows-latest
     timeout-minutes: 20
     defaults:
@@ -89,14 +89,6 @@ jobs:
           restore-keys: |
             cargo-win-reg-
 
-      - name: Cache win-helper build target
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: windows/win-helper/target
-          key: cargo-win-helper-${{ hashFiles('windows/win-helper/Cargo.lock') }}
-          restore-keys: |
-            cargo-win-helper-
-
       - name: Cache Tauri build target
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -110,18 +102,6 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm --prefix windows/app ci --ignore-scripts --no-audit --no-fund
 
-      - name: Run Win32 helper Rust lint (clippy)
-        working-directory: windows/win-helper
-        run: cargo clippy --all-targets
-
-      - name: Run Win32 helper Rust tests
-        working-directory: windows/win-helper
-        run: cargo test
-
-      - name: Build Win32 helper release binary
-        working-directory: windows/win-helper
-        run: cargo build --release --target x86_64-pc-windows-msvc
-
       - name: Build Windows desktop frontend
         run: npm --prefix windows/app run build
 
@@ -132,8 +112,8 @@ jobs:
         working-directory: windows/app/src-tauri
         run: cargo test
 
-  unit-tests:
-    name: Unit & Integration Tests (Windows x64)
+  helper-and-unit:
+    name: Win-Helper & Unit Tests (Windows x64)
     runs-on: windows-latest
     timeout-minutes: 20
     defaults:
@@ -149,6 +129,25 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
+      - name: Cache Cargo registry
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-win-reg-${{ hashFiles('windows/win-helper/Cargo.lock', 'windows/app/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            cargo-win-reg-
+
+      - name: Cache win-helper build target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: windows/win-helper/target
+          key: cargo-win-helper-${{ hashFiles('windows/win-helper/Cargo.lock') }}
+          restore-keys: |
+            cargo-win-helper-
+
       - name: Install root Node dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
 
@@ -163,6 +162,18 @@ jobs:
 
       - name: Run architecture gate
         run: npm run check:arch
+
+      - name: Run Win32 helper Rust lint (clippy)
+        working-directory: windows/win-helper
+        run: cargo clippy --all-targets
+
+      - name: Run Win32 helper Rust tests
+        working-directory: windows/win-helper
+        run: cargo test
+
+      - name: Build Win32 helper release binary
+        working-directory: windows/win-helper
+        run: cargo build --release --target x86_64-pc-windows-msvc
 
       - name: Run unit & integration tests
         env:

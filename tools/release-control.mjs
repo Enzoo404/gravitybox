@@ -106,8 +106,8 @@ export const REQUIRED_RELEASE_CI_JOBS = {
     'CI Gate',
   ],
   '.github/workflows/ci-windows.yml': [
-    'Build & Rust Checks (Windows x64)',
-    'Unit & Integration Tests (Windows x64)',
+    'Build & Tauri Checks (Windows x64)',
+    'Win-Helper & Unit Tests (Windows x64)',
   ],
 };
 
