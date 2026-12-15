@@ -186,7 +186,7 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
 </table>
 
 <details>
-<summary>More previews: Menu Bar Floating Panel, Storage Maintenance, and About</summary>
+<summary>More previews: Menu Bar Floating Panel and Storage Maintenance</summary>
 <br />
 <table>
   <tr>
@@ -213,18 +213,11 @@ Hover or click any capsule to inspect its upward breakdown (`Esc` or click outsi
     </td>
   </tr>
   <tr>
-    <td colspan="2" align="center">
+    <td colspan="3" align="center">
       <b>Storage &amp; Maintenance (Trash + Undo)</b><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/en-dark-maintenance.png" />
-        <img src="assets/screenshots/macos/en-maintenance.png" alt="Storage Maintenance" width="90%" />
-      </picture>
-    </td>
-    <td align="center">
-      <b>About &amp; Updates</b><br /><br />
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/en-dark-about.png" />
-        <img src="assets/screenshots/macos/en-about.png" alt="About GravityBox" width="100%" />
+        <img src="assets/screenshots/macos/en-maintenance.png" alt="Storage Maintenance" width="68%" />
       </picture>
     </td>
   </tr>
@@ -304,6 +297,9 @@ Requires **Node.js `>=22.15.0 <23`**, **Xcode Command Line Tools** on macOS (plu
 
 ```bash
 git clone https://github.com/Enzoo404/gravitybox.git && cd gravitybox && npm ci
+npm run dev:mac         # Incremental sandboxed macOS dev build (-- --watch / -- --live)
+npm run lint            # Fast Biome static lint across TS/JS/TSX
+npm run test:changed    # Dependency-graph-aware local gate for changed files
 npm test                # Build TS, verify pricing parity, and run unit/integration suites
 npm run check:arch      # Architecture ratchet gate (0 cycles, 0 explicit any, <=800 lines, runtime checkJs)
 npm run verify          # Full gate: privacy, arch, TS, tests, headless Chromium E2E, Swift -O (macOS)
@@ -319,8 +315,8 @@ gravitybox/
 ├── windows/      # Co-located Windows x64 client (win-helper Rust Win32 helper + Tauri 2 / React app)
 ├── runtime/      # CDP isolated-world scripts (In-IDE Telemetry HUD & theme sync, checkJs verified)
 ├── assets/       # Icons, model catalog, pricing feed, Retina screenshots
-├── test/         # Domain-consolidated unit/integration, headless Chromium E2E, cross-platform & Swift UI tests
-└── tools/        # Integrity, architecture/privacy/docs/poster gates, packaging, smoke tests & release tooling
+├── test/         # Domain-consolidated unit/integration, parallel Chromium E2E (browser/), cross-platform & parallel Swift UI suites (native-ui/)
+└── tools/        # Incremental Swift/dev tooling, change-scope routing, architecture/privacy/docs/poster gates, packaging & release automation
 ```
 
 </details>

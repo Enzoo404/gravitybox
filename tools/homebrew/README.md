@@ -38,7 +38,7 @@
    - **Permissions**：`Contents` → `Read and write`（其余全部保持 `No access`）。
 2. 在主仓 `Enzoo404/gravitybox` 的 **Settings → Secrets and variables → Actions** 中新增 Secret：`HOMEBREW_TAP_TOKEN`。
 3. 确认主仓 `.github/workflows/sync-homebrew-tap.yml` 已在默认分支启用。
-4. 使用 `Publish Accepted Release` 公开后，从主仓 Actions 手动运行 **Sync Homebrew Tap**，传入已公开正式版的 `tag`。公开流程使用仓库的 `GITHUB_TOKEN`，该事件不会触发下游工作流。由其他授权身份公开正式版时，`release: published` 可以自动触发。同步会对照 `release-manifest.json` 和 DMG 的 SHA-256 文件，再更新 Tap 的 Cask。
+4. 使用 `Publish Accepted Release`（`.github/workflows/publish-release.yml`）公开正式版后，工作流会自动通过 `workflow_call` 衔接运行 **Sync Homebrew Tap**（若未配置 `HOMEBREW_TAP_TOKEN` 会友好告警跳过而不阻断主发布）。同步过程会交叉校验 `release-manifest.json` 与 DMG `.sha256` 摘要，再更新 Tap 的 Cask；如需补跑或重试，亦可随时从主仓 Actions 手动触发 `workflow_dispatch` 传入正式版 `tag`。
 
 ---
 

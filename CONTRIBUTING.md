@@ -43,14 +43,17 @@ npm run doctor
 git clone https://github.com/Enzoo404/gravitybox.git
 cd gravitybox
 
-# 2. Install dependencies and initialize local dev environment
+# 2. Install dependencies and initialize local dev environment (enables .githooks)
 npm ci
 npm run setup:dev
 
-# 3. Build TypeScript and run unit/integration tests
-npm test
+# 3. Fast daily iteration (macOS sandboxed incremental app, lint & impacted tests)
+npm run dev:mac         # Optional: -- --watch for auto-rebuild, -- --live for real user state
+npm run lint
+npm run test:changed
 
-# 4. Run the full release gate (browser regression, Swift -O check, and coverage gates)
+# 4. Run full unit/integration tests or the full release gate
+npm test
 npm run verify
 ```
 
@@ -92,7 +95,13 @@ npm run test:unit
 
 Covers concurrent account transactions, 5-hour/weekly quota fusion, Protobuf/SQLite decoding, usage & cost calculations, and lightweight native behavior checks. Use `npm run test:fast` to run non-native tests only, or `npm run test:native` for lightweight native tests only (partial runs do not emit a release verification stamp).
 
-Contract tests are consolidated by domain under `*-contracts.test.mjs` with isolated scopes, clocks, and filesystem fixtures. Full synthetic native UI fixtures (`npm run test:native-ui`) are excluded from default CI and release gates; run them on demand when changing native UI, and always validate real appearance and interaction manually on an installed build.
+Contract tests are consolidated by domain under `*-contracts.test.mjs` with isolated scopes, clocks, and filesystem fixtures, scheduled via LPT (largest/heaviest suites first) in `tools/run-tests.mjs`. Full synthetic native UI fixtures (`npm run test:native-ui`, split into 6 parallel Swift suites under `test/native-ui/*.swift`) are excluded from default CI and release gates; run them on demand when changing native UI, and always validate real appearance and interaction manually on an installed build.
+
+Git hooks configured by `npm run setup:dev` (`.githooks/`):
+- `pre-commit`: runs staged privacy scanning (`tools/check-privacy.mjs --staged`) and read-only staged Biome lint.
+- `pre-push`: runs `npm run test:changed` (`tools/pre-push-gate.mjs` + `tools/change-scope.mjs`) on topic branches, mapping focused edits via the static dependency graph to impacted tests and falling back to full `test:fast` for foundation/high-fanout changes.
+
+CI (`.github/workflows/ci.yml`) shares `tools/change-scope.mjs --ci` for path routing, running platform-independent `unit-and-dict` and `browser-e2e` on `ubuntu-latest` while keeping `native-swift` (Swift `-O`, `test:native`, and Darwin-specific unit tests) on `macos-15`.
 
 ### Headless Browser Regression
 
@@ -165,7 +174,7 @@ We follow [Conventional Commits](https://www.conventionalcommits.org/):
 1. Fork the repository to your GitHub account (maintainers may use topic branches directly).
 2. Create a branch from `main` (e.g., `feat/your-feature-name`).
 3. Implement your changes with matching unit, integration, or browser tests.
-4. Run `npm test` (and `npm run verify` for runtime, dictionary, native, or release-impacting changes; `npm run test:win` on Windows for `src/platform/` or `windows/` changes).
+4. Run `npm run lint` and `npm run test:changed` (plus `npm test` / `npm run verify` for runtime, dictionary, native, or release-impacting changes; `npm run test:win` on Windows for `src/platform/` or `windows/` changes).
 5. Push your branch and open a Pull Request against `Enzoo404/gravitybox:main`.
 6. Maintainers will review and merge once CI passes.
 

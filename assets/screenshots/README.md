@@ -15,9 +15,11 @@ All accounts, emails, paths, quotas, and token metrics are generated from isolat
 
 ## Generation Pipeline
 
-- **macOS Native AppKit (`macos/`, 44 PNGs)**: captured via `npm run test:native-ui` in headless isolation and composited with macOS window framing and Studio Hero backdrops by `swift tools/generate-screenshots.swift`.
-- **Windows x64 Tauri / React (`windows/`, 44 PNGs)**: rendered from the production `windows/app/dist` bundle with the isolated mock IPC bridge inside headless Chromium at `deviceScaleFactor: 2` and composited with Windows 11 window chrome and Studio Hero backdrops via `npm --prefix windows/app run screenshots`.
-- **In-IDE Telemetry HUD (`hud/`, 20 PNGs)**: rendered with the real compiled `dist/hud-runtime.js` (`runtime/hud-*.js`) inside headless Chromium at `deviceScaleFactor: 2` via `node tools/capture-hud-screenshots.mjs`.
+Run `npm run screenshots` to regenerate all 108 Retina PNGs in one command, or run each surface independently:
+
+- **macOS Native AppKit (`macos/`, 44 PNGs)**: run `npm run screenshots:mac` (sets `GRAVITYBOX_CAPTURE_SCREENSHOTS=1` for `npm run test:native-ui` to capture isolated offscreen layouts and composites macOS window framing and Studio Hero backdrops via `swift tools/generate-screenshots.swift`). Default `npm run test:native-ui` runs fast assertions only without writing PNGs.
+- **Windows x64 Tauri / React (`windows/`, 44 PNGs)**: run `npm run screenshots:win` (builds `windows/app/dist`, renders with the isolated mock IPC bridge inside headless Chromium at `deviceScaleFactor: 2`, and composites Windows 11 window chrome and Studio Hero backdrops).
+- **In-IDE Telemetry HUD (`hud/`, 20 PNGs)**: run `npm run screenshots:hud` (builds `dist/hud-runtime.js` and captures all 20 HUD PNGs inside headless Chromium at `deviceScaleFactor: 2` via `node tools/capture-hud-screenshots.mjs`).
 
 ## Asset Index
 

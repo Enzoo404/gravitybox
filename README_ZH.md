@@ -240,7 +240,7 @@
 </table>
 
 <details>
-<summary>展开更多截图：常驻菜单栏浮窗、存储与维护、关于页面</summary>
+<summary>展开更多截图：常驻菜单栏浮窗、存储与维护</summary>
 <br />
 <table>
   <tr>
@@ -267,18 +267,11 @@
     </td>
   </tr>
   <tr>
-    <td colspan="2" align="center">
+    <td colspan="3" align="center">
       <b>存储与维护（废纸篓清理与原位还原）</b><br /><br />
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/dark-maintenance.png" />
-        <img src="assets/screenshots/macos/maintenance.png" alt="存储与维护弹窗" width="90%" />
-      </picture>
-    </td>
-    <td align="center">
-      <b>关于与更新</b><br /><br />
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/macos/dark-about.png" />
-        <img src="assets/screenshots/macos/about.png" alt="关于与更新" width="100%" />
+        <img src="assets/screenshots/macos/maintenance.png" alt="存储与维护弹窗" width="68%" />
       </picture>
     </td>
   </tr>
@@ -378,9 +371,12 @@ flowchart LR
 
 ```bash
 git clone https://github.com/Enzoo404/gravitybox.git && cd gravitybox && npm ci
+npm run dev:mac         # macOS 沙盒增量编译启动（支持 -- --watch / -- --live）
+npm run lint            # Biome 毫秒级全仓静态 Lint
+npm run test:changed    # 基于静态依赖图的变更精准门禁
 npm test                # 编译 TS、校验价格资产并运行单元/集成测试
 npm run check:arch      # 架构棘轮门禁（0 循环依赖、0 显式 any、单文件 <=800 行、runtime checkJs）
-npm run verify          # 全量发布门禁（隐私 + 架构 + TS + 单测 + 无头浏览器 E2E + Swift -O + 词典门禁）
+npm run verify          # 全量发布门禁（隐私 + 架构 + TS + 单测 + 并行浏览器 E2E + Swift -O + 词典门禁）
 npm run package:mac     # 按本机 macOS 架构（arm64 / x86_64）构建 .app 与 .dmg
 npm run test:win        # 运行后端快测 + Win32 助手与 Tauri Rust 测试（Windows）
 npm run package:win     # 构建 Windows 自包含 .zip（附加 --installer 生成 NSIS .exe）
@@ -395,8 +391,8 @@ gravitybox/
 ├── dict/         # 分层词典与本地覆盖配置
 ├── ui-strings/   # 各受支持正式版官方界面文案快照（2.23.0 – 2.41.1）
 ├── assets/       # 图标、i18n 语言包、模型目录、时序价格表与 Retina 实机截图
-├── test/         # 按领域整合的单元/集成、无头 Chromium 回归、跨平台隔离及原生 Swift UI 测试套件
-└── tools/        # 完整性、架构/隐私/文档/海报审计门禁、打包冒烟与发版准备脚本
+├── test/         # 按领域整合的单元/集成、4 路并行 Chromium 回归（browser/）、跨平台隔离及 6 路并行原生 Swift UI 套件（native-ui/）
+└── tools/        # Swift 增量/开发脚本、变更路由、完整性、架构/隐私/文档/海报审计门禁、打包冒烟与一键发版工具
 ```
 
 </details>
