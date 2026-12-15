@@ -1,6 +1,7 @@
-import { readdir, realpath } from 'node:fs/promises';
+import { readdir, realpath, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import { availableParallelism } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -36,6 +37,26 @@ export function selectTestFiles(entries, mode = 'all') {
   return entries.filter(name => name.endsWith('.test.mjs'))
     .filter(name => mode === 'all' || name.startsWith('native-') === (mode === 'native'))
     .sort().map(name => join('test', name));
+}
+
+/** 按文件体积降序调度（LPT 装箱），让重型集成测试先占 worker，减少并行尾部空转。 */
+export async function orderTestFilesForParallelism(projectRoot, files) {
+  if (files.length <= 2) return files;
+  const weighted = await Promise.all(
+    files.map(async (file) => {
+      let size = 0;
+      try {
+        size = (await stat(resolve(projectRoot, file))).size;
+      } catch {}
+      // 含浏览器/原生编译的高耗时套件给与额外权重，优先起跑
+      const boost = /(?:poster-layout|ssh-usage|usage-ledger|v131-audit|windows-platform|native-core|privacy-gate)/.test(file)
+        ? 500_000
+        : 0;
+      return { file, weight: size + boost };
+    }),
+  );
+  weighted.sort((a, b) => b.weight - a.weight || a.file.localeCompare(b.file));
+  return weighted.map((item) => item.file);
 }
 
 export function parseRunTestArgs(args) {
@@ -84,7 +105,20 @@ async function main() {
     }
   }
 
-  const child = spawn(process.execPath, ['--test', ...selected], {
+  const ordered = parsed.mode === 'explicit'
+    ? selected
+    : await orderTestFilesForParallelism(root, selected);
+
+  const envConcurrency = Number(process.env.GRAVITYBOX_TEST_CONCURRENCY);
+  const defaultConcurrency = Math.max(4, Math.min(16, (availableParallelism?.() ?? 4) + 4));
+  const concurrency = Number.isInteger(envConcurrency) && envConcurrency > 0 ? envConcurrency : defaultConcurrency;
+  const nodeArgs = ['--test'];
+  if (ordered.length > 1) {
+    nodeArgs.push(`--test-concurrency=${Math.min(concurrency, ordered.length)}`);
+  }
+  nodeArgs.push(...ordered);
+
+  const child = spawn(process.execPath, nodeArgs, {
     cwd: root,
     stdio: 'inherit',
     env: buildSanitizedTestEnv(process.env),

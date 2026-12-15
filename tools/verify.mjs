@@ -234,13 +234,14 @@ async function main() {
     : step('架构门禁', process.execPath, [join(root, 'tools/check-arch.mjs')]);
 
   let swiftPromise = null;
+  let swiftCacheHit = true;
   if (!dictOnly && isMac) {
     await mkdir(join(root, '.cache'), { recursive: true });
     const swiftBinaryPath = join(root, '.cache/GravityBox-native-verified');
     const swiftMetaPath = join(root, '.cache/GravityBox-native-verified.meta.json');
     const forceSwift = argv.includes('--force-swift') || process.env.GRAVITYBOX_FORCE_SWIFT === '1';
     const swiftInputsDigest = await computeSwiftInputsDigest(root);
-    let swiftCacheHit = false;
+    swiftCacheHit = false;
     if (!forceSwift && existsSync(swiftBinaryPath) && existsSync(swiftMetaPath)) {
       try {
         const meta = JSON.parse(await readFile(swiftMetaPath, 'utf8'));

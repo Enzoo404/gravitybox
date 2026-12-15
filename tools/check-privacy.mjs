@@ -2,9 +2,11 @@ import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
+import { cpus } from 'node:os';
 import { extname, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 
 const execFileAsync = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -181,6 +183,32 @@ function sha256Hex(text) {
   return createHash('sha256').update(text).digest('hex');
 }
 
+const MAX_SAFE_CACHE_SIZE = 250_000;
+const SAFE_HASH_CACHES = new WeakMap();
+
+function getSafeHashCache(hashSet, slot = 'default') {
+  let slots = SAFE_HASH_CACHES.get(hashSet);
+  if (!slots) {
+    slots = Object.create(null);
+    SAFE_HASH_CACHES.set(hashSet, slots);
+  }
+  let cache = slots[slot];
+  if (!cache) {
+    cache = new Set();
+    slots[slot] = cache;
+  }
+  return cache;
+}
+
+function matchesBannedHash(value, hashSet, safeCache) {
+  if (safeCache.has(value)) return false;
+  if (hashSet.has(sha256Hex(value))) return true;
+  if (safeCache.size < MAX_SAFE_CACHE_SIZE) {
+    safeCache.add(value);
+  }
+  return false;
+}
+
 export function isExcludedPrivacyPath(filePath, { includeBuildOutputs = false } = {}) {
   const rel = filePath.replaceAll('\\', '/').replace(/^\.\//, '');
   if (!rel) return true;
@@ -256,21 +284,24 @@ export function scanContentForPrivacy(content, filePath, options = {}) {
   const quotedAliasHashes = options.quotedAliasHashes ?? BANNED_QUOTED_ALIAS_HASHES;
   const issues = [];
 
-  for (const match of content.matchAll(EMAIL_RE)) {
-    const [, localPart, domain] = match;
-    if (RETINA_ASSET_RE.test(domain)) continue;
-    const normalizedDomain = domain.toLowerCase();
-    if (!allowedDomains.has(normalizedDomain)) {
-      issues.push({
-        code: 'DISALLOWED_EMAIL_DOMAIN',
-        file: rel,
-        line: lineNumberAt(content, match.index ?? 0),
-        detail: `发现非测试占位邮箱 ${redactLocalPart(localPart)}@${normalizedDomain}（请改用 *.example.invalid 或 *.example.test）`,
-      });
+  if (content.includes('@')) {
+    for (const match of content.matchAll(EMAIL_RE)) {
+      const [, localPart, domain] = match;
+      if (RETINA_ASSET_RE.test(domain)) continue;
+      const normalizedDomain = domain.toLowerCase();
+      if (!allowedDomains.has(normalizedDomain)) {
+        issues.push({
+          code: 'DISALLOWED_EMAIL_DOMAIN',
+          file: rel,
+          line: lineNumberAt(content, match.index ?? 0),
+          detail: `发现非测试占位邮箱 ${redactLocalPart(localPart)}@${normalizedDomain}（请改用 *.example.invalid 或 *.example.test）`,
+        });
+      }
     }
   }
 
   for (const { label, re, marker } of LOCAL_HOME_PATH_PATTERNS) {
+    if (marker === 'Users' ? !/users/i.test(content) : !content.includes(marker)) continue;
     for (const match of content.matchAll(re)) {
       const username = match[1];
       if (!allowedHomeUsers.has(username.toLowerCase())) {
@@ -299,79 +330,95 @@ export function scanContentForPrivacy(content, filePath, options = {}) {
     }
   }
 
-  for (const match of content.matchAll(SSH_KEY_PATH_RE)) {
-    const rawPath = match[0];
-    if (isSafeSshKeyPath(rawPath, allowedHomeUsers)) continue;
-    issues.push({
-      code: 'DISALLOWED_SSH_CONFIG',
-      file: rel,
-      line: lineNumberAt(content, match.index ?? 0),
-      detail: '发现疑似非占位路径下的 SSH 私钥文件名（请改用 /Users/demo 或 example 占位路径）',
-    });
-  }
-
-  for (const match of content.matchAll(SSH_HOSTNAME_DIRECTIVE_RE)) {
-    const keyword = match[1] ?? 'HostName';
-    const quoted = match[2] ?? match[3];
-    const unquoted = match[4];
-    const value = (quoted ?? unquoted ?? '').trim();
-    if (!value) continue;
-    if (unquoted && keyword === keyword.toLowerCase() && SSH_HOSTNAME_STOPWORDS.has(value.toLowerCase())) continue;
-    if (isSafeSshHostValue(value)) continue;
-    const directiveOffset = match[0].toLowerCase().indexOf('hostname');
-    const pos = (match.index ?? 0) + Math.max(0, directiveOffset);
-    issues.push({
-      code: 'DISALLOWED_SSH_CONFIG',
-      file: rel,
-      line: lineNumberAt(content, pos),
-      detail: '发现疑似 SSH HostName 指令指向非示例主机（请改用 demo-ssh-host 或 *.example.invalid）',
-    });
-  }
-
-  for (const match of content.matchAll(SSH_IDENTITY_FILE_DIRECTIVE_RE)) {
-    const value = (match[1] ?? match[2] ?? match[3] ?? '').trim();
-    if (!value || value.toLowerCase() === 'none' || /%[a-z]/i.test(value)) continue;
-    if (isSafeSshKeyPath(value, allowedHomeUsers)) continue;
-    const directiveOffset = match[0].toLowerCase().indexOf('identityfile');
-    const pos = (match.index ?? 0) + Math.max(0, directiveOffset);
-    issues.push({
-      code: 'DISALLOWED_SSH_CONFIG',
-      file: rel,
-      line: lineNumberAt(content, pos),
-      detail: '发现疑似 SSH IdentityFile 指令指向非占位私钥路径（请改用 /Users/demo 或 example 占位路径）',
-    });
-  }
-
-  for (const match of content.matchAll(PRIVATE_IPV4_RE)) {
-    const rawIp = match[1];
-    const idx = match.index ?? 0;
-    const lineStart = content.lastIndexOf('\n', idx - 1) + 1;
-    const rawLineEnd = content.indexOf('\n', idx);
-    const lineEnd = rawLineEnd === -1 ? content.length : rawLineEnd;
-    const lineText = content.slice(lineStart, lineEnd);
-    const beforeOnLine = content.slice(lineStart, idx);
-    const afterOnLine = content.slice(idx + rawIp.length, lineEnd);
-
-    if (/^[-+][A-Za-z0-9._-]+/.test(afterOnLine)) continue;
-    if (VERSION_CONTEXT_BEFORE_RE.test(beforeOnLine) || TIMESTAMP_CONTEXT_BEFORE_RE.test(beforeOnLine)) continue;
-    if (/^(?:10\.0\.0\.0\/8|172\.16\.0\.0\/12|192\.168\.0\.0\/16)(?:[^0-9]|$)/.test(`${rawIp}${afterOnLine}`)) {
-      continue;
+  if (/\.ssh/i.test(content)) {
+    for (const match of content.matchAll(SSH_KEY_PATH_RE)) {
+      const rawPath = match[0];
+      if (isSafeSshKeyPath(rawPath, allowedHomeUsers)) continue;
+      issues.push({
+        code: 'DISALLOWED_SSH_CONFIG',
+        file: rel,
+        line: lineNumberAt(content, match.index ?? 0),
+        detail: '发现疑似非占位路径下的 SSH 私钥文件名（请改用 /Users/demo 或 example 占位路径）',
+      });
     }
-    if (isSyntheticPrivateIpContext(lineText)) continue;
-
-    issues.push({
-      code: 'DISALLOWED_PRIVATE_IP',
-      file: rel,
-      line: lineNumberAt(content, idx),
-      detail: `发现疑似非保留私网 IPv4 地址 ${redactPrivateIp(rawIp)}（请改用 127.0.0.1 或显式示例占位上下文）`,
-    });
   }
 
-  const asciiTokens = [];
+  if (/hostname/i.test(content)) {
+    for (const match of content.matchAll(SSH_HOSTNAME_DIRECTIVE_RE)) {
+      const keyword = match[1] ?? 'HostName';
+      const quoted = match[2] ?? match[3];
+      const unquoted = match[4];
+      const value = (quoted ?? unquoted ?? '').trim();
+      if (!value) continue;
+      if (unquoted && keyword === keyword.toLowerCase() && SSH_HOSTNAME_STOPWORDS.has(value.toLowerCase())) continue;
+      if (isSafeSshHostValue(value)) continue;
+      const directiveOffset = match[0].toLowerCase().indexOf('hostname');
+      const pos = (match.index ?? 0) + Math.max(0, directiveOffset);
+      issues.push({
+        code: 'DISALLOWED_SSH_CONFIG',
+        file: rel,
+        line: lineNumberAt(content, pos),
+        detail: '发现疑似 SSH HostName 指令指向非示例主机（请改用 demo-ssh-host 或 *.example.invalid）',
+      });
+    }
+  }
+
+  if (/identityfile/i.test(content)) {
+    for (const match of content.matchAll(SSH_IDENTITY_FILE_DIRECTIVE_RE)) {
+      const value = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+      if (!value || value.toLowerCase() === 'none' || /%[a-z]/i.test(value)) continue;
+      if (isSafeSshKeyPath(value, allowedHomeUsers)) continue;
+      const directiveOffset = match[0].toLowerCase().indexOf('identityfile');
+      const pos = (match.index ?? 0) + Math.max(0, directiveOffset);
+      issues.push({
+        code: 'DISALLOWED_SSH_CONFIG',
+        file: rel,
+        line: lineNumberAt(content, pos),
+        detail: '发现疑似 SSH IdentityFile 指令指向非占位私钥路径（请改用 /Users/demo 或 example 占位路径）',
+      });
+    }
+  }
+
+  if (content.includes('10.') || content.includes('172.') || content.includes('192.168.')) {
+    for (const match of content.matchAll(PRIVATE_IPV4_RE)) {
+      const rawIp = match[1];
+      const idx = match.index ?? 0;
+      const lineStart = content.lastIndexOf('\n', idx - 1) + 1;
+      const rawLineEnd = content.indexOf('\n', idx);
+      const lineEnd = rawLineEnd === -1 ? content.length : rawLineEnd;
+      const lineText = content.slice(lineStart, lineEnd);
+      const beforeOnLine = content.slice(lineStart, idx);
+      const afterOnLine = content.slice(idx + rawIp.length, lineEnd);
+
+      if (/^[-+][A-Za-z0-9._-]+/.test(afterOnLine)) continue;
+      if (VERSION_CONTEXT_BEFORE_RE.test(beforeOnLine) || TIMESTAMP_CONTEXT_BEFORE_RE.test(beforeOnLine)) continue;
+      if (/^(?:10\.0\.0\.0\/8|172\.16\.0\.0\/12|192\.168\.0\.0\/16)(?:[^0-9]|$)/.test(`${rawIp}${afterOnLine}`)) {
+        continue;
+      }
+      if (isSyntheticPrivateIpContext(lineText)) continue;
+
+      issues.push({
+        code: 'DISALLOWED_PRIVATE_IP',
+        file: rel,
+        line: lineNumberAt(content, idx),
+        detail: `发现疑似非保留私网 IPv4 地址 ${redactPrivateIp(rawIp)}（请改用 127.0.0.1 或显式示例占位上下文）`,
+      });
+    }
+  }
+
+  const safeTokenCache = getSafeHashCache(tokenHashes, 'token');
+  const safeTrigramCache = getSafeHashCache(tokenHashes, 'trigram');
+  const safeCjkBigramCache = getSafeHashCache(cjkBigramHashes, 'cjk');
+  const safeQuotedAliasCache = getSafeHashCache(quotedAliasHashes, 'alias');
+  let prev2Lower = '';
+  let prev2Index = 0;
+  let prev1Lower = '';
+  let prev1Index = 0;
+  let tokenCount = 0;
   for (const match of content.matchAll(ASCII_TOKEN_RE)) {
     const lower = match[0].toLowerCase();
     const index = match.index ?? 0;
-    if (tokenHashes.has(sha256Hex(lower))) {
+    if (matchesBannedHash(lower, tokenHashes, safeTokenCache)) {
       issues.push({
         code: 'SENSITIVE_TOKEN_MATCH',
         file: rel,
@@ -379,20 +426,21 @@ export function scanContentForPrivacy(content, filePath, options = {}) {
         detail: '命中已禁止提交的个人敏感标识指纹',
       });
     }
-    asciiTokens.push({ lower, index });
-    if (asciiTokens.length >= 3) {
-      const a = asciiTokens[asciiTokens.length - 3];
-      const b = asciiTokens[asciiTokens.length - 2];
-      const c = asciiTokens[asciiTokens.length - 1];
-      if (tokenHashes.has(sha256Hex(`${a.lower} ${b.lower} ${c.lower}`))) {
+    tokenCount++;
+    if (tokenCount >= 3) {
+      if (matchesBannedHash(`${prev2Lower} ${prev1Lower} ${lower}`, tokenHashes, safeTrigramCache)) {
         issues.push({
           code: 'SENSITIVE_NAME_MATCH',
           file: rel,
-          line: lineNumberAt(content, a.index),
+          line: lineNumberAt(content, prev2Index),
           detail: '命中已禁止提交的个人姓名指纹',
         });
       }
     }
+    prev2Lower = prev1Lower;
+    prev2Index = prev1Index;
+    prev1Lower = lower;
+    prev1Index = index;
   }
 
   for (const match of content.matchAll(CJK_RUN_RE)) {
@@ -400,7 +448,7 @@ export function scanContentForPrivacy(content, filePath, options = {}) {
     const baseIndex = match.index ?? 0;
     for (let i = 0; i <= run.length - 2; i++) {
       const bigram = run.slice(i, i + 2);
-      if (cjkBigramHashes.has(sha256Hex(bigram))) {
+      if (matchesBannedHash(bigram, cjkBigramHashes, safeCjkBigramCache)) {
         issues.push({
           code: 'SENSITIVE_CJK_NAME_MATCH',
           file: rel,
@@ -414,7 +462,7 @@ export function scanContentForPrivacy(content, filePath, options = {}) {
   if (!isBundledDictionaryPath(rel)) {
     for (const match of content.matchAll(QUOTED_LITERAL_RE)) {
       const literal = match[2].trim();
-      if (literal && quotedAliasHashes.has(sha256Hex(literal))) {
+      if (literal && matchesBannedHash(literal, quotedAliasHashes, safeQuotedAliasCache)) {
         issues.push({
           code: 'SENSITIVE_ALIAS_MATCH',
           file: rel,
@@ -475,6 +523,72 @@ function readStagedGitObjectText(repoRoot, rel) {
   });
 }
 
+async function scanWorkspaceFileBatch(repoRoot, files) {
+  const issues = [];
+  let scannedCount = 0;
+  const BATCH_SIZE = 24;
+  for (let i = 0; i < files.length; i += BATCH_SIZE) {
+    const batch = files.slice(i, i + BATCH_SIZE);
+    const loaded = await Promise.all(
+      batch.map(async rel => {
+        try {
+          return { rel, content: await readFile(join(repoRoot, rel), 'utf8'), err: null };
+        } catch (err) {
+          return { rel, content: null, err };
+        }
+      }),
+    );
+    for (const { rel, content, err } of loaded) {
+      if (err) {
+        if (err.code === 'ENOENT') continue;
+        issues.push({
+          code: 'UNREADABLE_WORKSPACE_FILE',
+          file: rel,
+          line: 1,
+          detail: `无法读取工作区文本文件（门禁拒绝静默跳过）：${err?.message ?? err}`,
+        });
+        continue;
+      }
+      scannedCount++;
+      issues.push(...scanContentForPrivacy(content, rel));
+    }
+  }
+  return { scannedCount, issues };
+}
+
+function runWorkerScan(repoRoot, files) {
+  return new Promise((resolveDone, rejectDone) => {
+    const worker = new Worker(new URL(import.meta.url), {
+      workerData: { repoRoot, files },
+    });
+    let settled = false;
+    worker.once('message', (payload) => {
+      settled = true;
+      resolveDone(payload);
+    });
+    worker.once('error', (err) => {
+      if (!settled) {
+        settled = true;
+        rejectDone(err);
+      }
+    });
+    worker.once('exit', (code) => {
+      if (!settled && code !== 0) {
+        settled = true;
+        rejectDone(new Error(`privacy worker exited with code ${code}`));
+      }
+    });
+  });
+}
+
+if (!isMainThread && parentPort && workerData?.files) {
+  scanWorkspaceFileBatch(workerData.repoRoot, workerData.files)
+    .then((result) => parentPort.postMessage(result))
+    .catch((err) => {
+      setImmediate(() => { throw err; });
+    });
+}
+
 export async function runPrivacyCheck({ repoRoot = root, staged = false } = {}) {
   const issues = [];
   let scannedCount = 0;
@@ -510,22 +624,22 @@ export async function runPrivacyCheck({ repoRoot = root, staged = false } = {}) 
     files = await walkDirectory(repoRoot, repoRoot);
   }
 
-  for (const rel of files) {
-    let content;
-    try {
-      content = await readFile(join(repoRoot, rel), 'utf8');
-    } catch (err) {
-      if (err && err.code === 'ENOENT') continue;
-      issues.push({
-        code: 'UNREADABLE_WORKSPACE_FILE',
-        file: rel,
-        line: 1,
-        detail: `无法读取工作区文本文件（门禁拒绝静默跳过）：${err?.message ?? err}`,
-      });
-      continue;
-    }
-    scannedCount++;
-    issues.push(...scanContentForPrivacy(content, rel));
+  const workerCount = isMainThread && files.length >= 120
+    ? Math.max(1, Math.min(6, Math.floor((cpus().length || 2) / 2) || 2))
+    : 1;
+
+  if (workerCount <= 1) {
+    return scanWorkspaceFileBatch(repoRoot, files);
+  }
+
+  const buckets = Array.from({ length: workerCount }, () => []);
+  for (let i = 0; i < files.length; i++) {
+    buckets[i % workerCount].push(files[i]);
+  }
+  const partials = await Promise.all(buckets.map((bucket) => runWorkerScan(repoRoot, bucket)));
+  for (const part of partials) {
+    scannedCount += part.scannedCount;
+    issues.push(...part.issues);
   }
 
   return { scannedCount, issues };
@@ -579,7 +693,7 @@ const isDirectPrivacyEntry =
     ? resolve(process.argv[1]).toLowerCase() === resolve(fileURLToPath(import.meta.url)).toLowerCase()
     : import.meta.url === pathToFileURL(process.argv[1]).href);
 
-if (isDirectPrivacyEntry) {
+if (isMainThread && isDirectPrivacyEntry) {
   main().catch(error => {
     process.stderr.write(`[privacy-gate] 检查异常: ${error?.message || String(error)}\n`);
     process.exitCode = 1;

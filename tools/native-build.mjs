@@ -106,8 +106,8 @@ async function runCli() {
       }
     } catch {}
   }
+  const { compileAgainstSwiftCore } = await import('./swift-incremental.mjs');
   if (uiTest) {
-    const { compileAgainstSwiftCore } = await import('./swift-incremental.mjs');
     await compileAgainstSwiftCore(root, {
       sources: [join(root, 'test/native-ui.swift')],
       uiTest: true,
@@ -115,8 +115,15 @@ async function runCli() {
       typecheck: true,
     });
   } else {
-    const args = await nativeBuildArgs(root, undefined, { typecheck: true, uiTest: false });
-    await run('/usr/bin/swiftc', args, { cwd: root, maxBuffer: 4e6 });
+    const appEntrySources = (await collectNativeSwiftSources(root))
+      .filter((item) => item.rel.startsWith('AppEntry/'))
+      .map((item) => item.abs);
+    await compileAgainstSwiftCore(root, {
+      sources: appEntrySources,
+      uiTest: false,
+      optimize: false,
+      typecheck: true,
+    });
   }
   await mkdir(cacheDir, { recursive: true });
   await writeFile(cacheFile, JSON.stringify({ digest, uiTest, at: new Date().toISOString() }, null, 2) + '\n', 'utf8');
