@@ -233,6 +233,18 @@ extension UsageLogController {
             }
             let loopState = ExportLoopState(snapshotID: self.snapshotID)
 
+            let setExportStatusText: (String) -> Void = { [weak self] text in
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        self?.status.stringValue = text
+                    }
+                } else {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.status.stringValue = text
+                    }
+                }
+            }
+
             func finishExport(errorMsg: String? = nil, abortStream: Bool = false) {
                 if abortStream, let writer {
                     writer.requestCancel()
@@ -466,10 +478,10 @@ extension UsageLogController {
                         } else {
                             loopState.collectedForTestHook += batch
                             loopState.writtenCount = nextCount
-                            self.status.stringValue = L10n.t("usage_log.export.progress", [
+                            setExportStatusText(L10n.t("usage_log.export.progress", [
                                 "loaded": InterfaceText.formatInteger(loopState.writtenCount),
                                 "total": InterfaceText.formatInteger(lockedTotal)
-                            ])
+                            ]))
                             if !isFinalPage {
                                 readPage()
                             } else {
@@ -493,12 +505,12 @@ extension UsageLogController {
                                     guard let self, !self.closed else { return }
                                     finishExport()
                                     if saved {
-                                        self.status.stringValue = L10n.t("usage_log.export.saved", [
+                                        setExportStatusText(L10n.t("usage_log.export.saved", [
                                             "count": InterfaceText.formatInteger(exportedCount),
                                             "scope": fallbackScope
-                                        ])
+                                        ]))
                                     } else {
-                                        self.status.stringValue = self.pageStatus()
+                                        setExportStatusText(self.pageStatus())
                                     }
                                 }
                                 switch format {
