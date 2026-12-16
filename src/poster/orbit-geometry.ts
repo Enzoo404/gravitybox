@@ -99,7 +99,8 @@ export function createOrbitCanvas(
     : annual.is_rolling_365
       ? '365D'
       : localize('全历史', 'ALL TIME');
-  const days = annual.coverage.active_days;
+  const rawDays = annual.coverage.active_days;
+  const days = typeof rawDays === 'number' && Number.isFinite(rawDays) && rawDays >= 0 ? Math.round(rawDays) : 0;
   const totals = annual.totals;
   const arch = annual.profile.archetype_id;
   let seed = 137 + days;
@@ -228,7 +229,10 @@ export function createOrbitCanvas(
   }
   function rhythm() {
     const hours = annual.slides.find((row) => row.id === 'rhythm_and_depth')?.data.hourly_requests;
-    const h = Array.from({ length: 24 }, (_, i) => (Array.isArray(hours) ? Number(hours[i]) || 0 : 0));
+    const h = Array.from({ length: 24 }, (_, i) => {
+      const raw = Array.isArray(hours) ? Number(hours[i]) : 0;
+      return Number.isFinite(raw) && raw > 0 ? raw : 0;
+    });
     const maximum = Math.max(...h);
     const peak = h.indexOf(maximum);
     const hh = (i: number) => String(i).padStart(2, '0');
@@ -274,12 +278,25 @@ export function createOrbitCanvas(
       typeof rawSshShare === 'number' && Number.isFinite(rawSshShare) && rawSshShare > 0
         ? Math.min(100, Math.round(rawSshShare * 10) / 10)
         : null;
-    const avgDaily = Math.round(totals.total_requests / Math.max(1, days));
+    const rawRequests = totals.total_requests;
+    const safeRequests = Number.isFinite(rawRequests) && rawRequests > 0 ? rawRequests : 0;
+    const avgDaily = safeRequests > 0 ? Math.round(safeRequests / Math.max(1, days)) : 0;
     const reasoningPct =
       typeof reasoning === 'number' && Number.isFinite(reasoning) && reasoning > 0
         ? Math.min(100, Math.round(reasoning * 10) / 10)
         : null;
-    const streakDays = annual.longest_streak_range?.days ?? 0;
+    const rawStreakDays = annual.longest_streak_range?.days ?? 0;
+    const streakDays = Number.isFinite(rawStreakDays) && rawStreakDays > 1 ? Math.round(rawStreakDays) : 0;
+    const rawModelCount = modelData.model_count;
+    const modelCount =
+      typeof rawModelCount === 'number' && Number.isFinite(rawModelCount) && rawModelCount > 1
+        ? Math.round(rawModelCount)
+        : 0;
+    const leadSharePct =
+      typeof model.top?.share_pct === 'number' && Number.isFinite(model.top.share_pct) && model.top.share_pct > 0
+        ? model.top.share_pct
+        : 0;
+    const leadModelName = modelLabel(model.top?.display_name || annual.model_bond.top_model_display_name);
     const reasons: Record<string, string> = {
       marathon_debugger:
         deepThreadPct === null
@@ -296,27 +313,33 @@ export function createOrbitCanvas(
               'Deep reasoning on ' + formatPct(reasoningPct) + '% of tracked turns',
             ),
       loyal_craftsman:
-        model.share === '—'
+        leadSharePct <= 0 || model.share === '—'
           ? fallback
           : localize(
-              '你把 ' + model.share + ' 的算力，都交给了 ' + modelLabel(model.top?.display_name),
-              model.share + ' of your tokens trusted to ' + modelLabel(model.top?.display_name),
+              '你把 ' + model.share + ' 的算力，都交给了 ' + leadModelName,
+              model.share + ' of your tokens trusted to ' + leadModelName,
             ),
-      cache_architect: localize(
-        formatPct(safeCacheHitPct) + '% 的前文自然延续，从不重复铺垫',
-        formatPct(safeCacheHitPct) + '% context carried forward without repeating',
-      ),
+      cache_architect:
+        safeCacheHitPct <= 0
+          ? fallback
+          : localize(
+              formatPct(safeCacheHitPct) + '% 的前文自然延续，从不重复铺垫',
+              formatPct(safeCacheHitPct) + '% context carried forward without repeating',
+            ),
       polyglot_orchestrator:
-        !Number.isFinite(modelData.model_count) || model.share === '—'
+        modelCount <= 1 || leadSharePct <= 0 || model.share === '—'
           ? fallback
           : localize(
-              '在 ' + modelData.model_count + ' 款模型间自如切换，主力占 ' + model.share,
-              'Switching across ' + modelData.model_count + ' models · ' + model.share + ' on lead',
+              '在 ' + fmt(modelCount) + ' 款模型间自如切换，主力占 ' + model.share,
+              'Switching across ' + fmt(modelCount) + ' models · ' + model.share + ' on lead',
             ),
-      high_velocity_shipper: localize(
-        '节奏飞快，每个编码日推进 ' + fmt(avgDaily) + ' 次调用',
-        'Fast-paced craft · ' + fmt(avgDaily) + (avgDaily === 1 ? ' exchange' : ' exchanges') + ' every active day',
-      ),
+      high_velocity_shipper:
+        avgDaily <= 0
+          ? fallback
+          : localize(
+              '节奏飞快，每个编码日推进 ' + fmt(avgDaily) + ' 次调用',
+              'Fast-paced craft · ' + fmt(avgDaily) + (avgDaily === 1 ? ' exchange' : ' exchanges') + ' every active day',
+            ),
       night_builder:
         nightSharePct === null
           ? fallback
@@ -496,7 +519,8 @@ export function renderOrbitPlanet(c: OrbitCanvas): string {
   const monthTotals = Array<number>(12).fill(0);
   for (const row of annual.monthly_top_models) {
     const i = Number(row.month.slice(-2)) - 1;
-    if (i >= 0 && i < 12) monthTotals[i] = monthTotals[i]! + row.month_tokens;
+    const tok = Number.isFinite(row.month_tokens) && row.month_tokens > 0 ? row.month_tokens : 0;
+    if (i >= 0 && i < 12 && tok > 0) monthTotals[i] = monthTotals[i]! + tok;
   }
   const brightest = Math.max(1, ...monthTotals);
   const halo = haloFill(light ? primary : highlight, light ? 0.36 : 1);

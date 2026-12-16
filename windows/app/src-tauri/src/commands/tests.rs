@@ -446,3 +446,67 @@ fn save_binary_file_allows_png_only_and_blocks_state_dir_and_bad_ext() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn png_batch_session_creates_unique_folders_blocks_reserved_names_and_cleans_staging_on_abort() {
+    use super::png_batch::{
+        abort_png_batch_checked, commit_png_batch_checked, is_safe_single_segment_name,
+        open_png_batch_checked, write_png_batch_file_checked,
+    };
+
+    // DOS reserved device names & case-insensitive duplicates must be rejected
+    for reserved in ["CON", "nul", "PRN.png", "COM1.png", "LPT9.png", "NUL .png", "CONIN$.png"] {
+        assert!(!is_safe_single_segment_name(reserved, None), "reserved name should be rejected: {}", reserved);
+    }
+
+    let base = strip_verbatim_prefix(&std::env::temp_dir())
+        .join(format!("gb-png-batch-test-{}", std::process::id()));
+    let state_dir = base.join("state");
+    let export_dir = base.join("exports");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::create_dir_all(&export_dir).unwrap();
+
+    // First batch commit
+    let sid1 = open_png_batch_checked(&export_dir.to_string_lossy(), "GravityBox-Replay-2026", &state_dir)
+        .expect("first open should succeed");
+    write_png_batch_file_checked(&sid1, "01-cover.png", &[137, 80, 78, 71, 1]).unwrap();
+    write_png_batch_file_checked(&sid1, "02-model.png", &[137, 80, 78, 71, 2]).unwrap();
+    let dir1 = commit_png_batch_checked(&sid1).expect("first commit should succeed");
+    assert_eq!(dir1, "GravityBox-Replay-2026");
+
+    // Second batch commit to same parent gets sibling folder without overwriting
+    let sid2 = open_png_batch_checked(&export_dir.to_string_lossy(), "GravityBox-Replay-2026", &state_dir)
+        .expect("second open should succeed");
+    write_png_batch_file_checked(&sid2, "01-cover.png", &[137, 80, 78, 71, 9]).unwrap();
+    // Case-insensitive duplicate must fail
+    assert!(write_png_batch_file_checked(&sid2, "01-COVER.png", &[137, 80, 78, 71, 8]).is_err());
+    let dir2 = commit_png_batch_checked(&sid2).expect("second commit should succeed");
+    assert_eq!(dir2, "GravityBox-Replay-2026-2");
+
+    assert_eq!(
+        std::fs::read(export_dir.join(&dir1).join("01-cover.png")).unwrap(),
+        vec![137, 80, 78, 71, 1]
+    );
+    assert_eq!(
+        std::fs::read(export_dir.join(&dir2).join("01-cover.png")).unwrap(),
+        vec![137, 80, 78, 71, 9]
+    );
+
+    // Mid-batch failure after real file writes + abort must remove staging dir completely
+    let sid3 = open_png_batch_checked(&export_dir.to_string_lossy(), "GravityBox-Replay-2026", &state_dir)
+        .expect("third open should succeed");
+    write_png_batch_file_checked(&sid3, "01-cover.png", &[137, 80, 78, 71, 3]).unwrap();
+    assert!(write_png_batch_file_checked(&sid3, "NUL.png", &[137, 80, 78, 71]).is_err());
+    abort_png_batch_checked(&sid3);
+    let entries: Vec<String> = std::fs::read_dir(&export_dir)
+        .unwrap()
+        .filter_map(|e| e.ok().and_then(|x| x.file_name().into_string().ok()))
+        .collect();
+    assert_eq!(entries.len(), 2, "staging dir must be completely removed after abort: {:?}", entries);
+
+    // State dir parent must be blocked
+    assert!(open_png_batch_checked(&state_dir.to_string_lossy(), "GravityBox-Replay-2026", &state_dir).is_err());
+
+    let _ = std::fs::remove_dir_all(&base);
+}

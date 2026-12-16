@@ -315,6 +315,7 @@ export function useAnnualReportExport({
             ...p,
             fileName: `gravitybox-replay-${yearSlug}-${String(idx + 1).padStart(2, '0')}-${slides[idx]?.id ?? `page-${idx + 1}`}.png`,
           })),
+          folderBaseName: `GravityBox-Replay-${yearSlug}`,
           dialogTitle: t('annual_report.ui.export_all_dir_prompt'),
           locale,
           onProgress: (completed, total) => setExportProgress(`${completed}/${total}`),

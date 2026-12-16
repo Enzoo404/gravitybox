@@ -311,6 +311,34 @@ export async function saveBinaryFile(path: string, bytes: Uint8Array, format: 'p
   await invoke('save_binary_file', { path, bytes: Array.from(bytes), format });
 }
 
+export async function pngBatchOpen(parentDir: string, folderBaseName: string): Promise<string> {
+  if (!isTauriRuntime()) {
+    throw new Error('Not running inside GravityBox desktop runtime');
+  }
+  return invoke<string>('png_batch_open', { parentDir, folderBaseName });
+}
+
+export async function pngBatchWrite(sessionId: string, fileName: string, bytes: Uint8Array): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke('png_batch_write', { sessionId, fileName, bytes: Array.from(bytes) });
+}
+
+export async function pngBatchCommit(sessionId: string): Promise<string> {
+  if (!isTauriRuntime()) {
+    throw new Error('Not running inside GravityBox desktop runtime');
+  }
+  return invoke<string>('png_batch_commit', { sessionId });
+}
+
+export async function pngBatchAbort(sessionId: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke('png_batch_abort', { sessionId });
+  } catch {
+    // Best-effort cleanup
+  }
+}
+
 export async function openExportStream(path: string, format: 'json' | 'csv'): Promise<string> {
   if (!isTauriRuntime()) {
     throw new Error('Not running inside GravityBox desktop runtime');

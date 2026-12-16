@@ -167,6 +167,102 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
         return targetPath == forbiddenPath || targetPath.hasPrefix(forbiddenPath + "/")
     }
 
+    private static func isSafeSingleSegmentFilename(_ name: String, requiredExtension: String? = nil) -> Bool {
+        guard !name.isEmpty, name.count <= 128, name != ".", name != ".." else { return false }
+        if name.contains("/") || name.contains("\\") || name.contains("\0") { return false }
+        if name.hasPrefix(".") { return false }
+        if let ext = requiredExtension {
+            return name.lowercased().hasSuffix(".\(ext.lowercased())") && name.count > ext.count + 1
+        }
+        return true
+    }
+
+    /// 原子批量导出 PNG 到用户选定目录下的独立不冲突子目录（如 `GravityBox-Replay-2026` / `-2`）。
+    /// 先写入同目录隐藏 staging 目录，全部校验并写完后再经 `moveItem`（无覆盖语义）一次交付；
+    /// 任一文件校验或写入失败自动清理 staging，确保既不静默覆盖既有文件也不残留半成品。
+    static func writePngBatchToUniqueDirectory(
+        parentDir: URL,
+        baseFolderName: String,
+        files: [(fileName: String, data: Data)],
+        stateDir: URL?,
+        beforeFileWrite: ((Int, URL) throws -> Void)? = nil
+    ) throws -> URL {
+        guard !files.isEmpty else { throw ExportError.invalidSvg }
+        let cleanBase = baseFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isSafeSingleSegmentFilename(cleanBase) else { throw ExportError.invalidSvg }
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: parentDir.path, isDirectory: &isDir), isDir.boolValue else {
+            throw ExportError.snapshotFailed(L10n.shared.isEnglish ? "Invalid export folder" : "保存目录无效")
+        }
+        if isForbiddenDestination(parentDir, stateDir: stateDir) {
+            throw ExportError.blockedDestination
+        }
+
+        var seenNames = Set<String>()
+        for item in files {
+            guard isSafeSingleSegmentFilename(item.fileName, requiredExtension: "png"), !item.data.isEmpty else {
+                throw ExportError.invalidSvg
+            }
+            let key = item.fileName.lowercased()
+            guard !seenNames.contains(key) else { throw ExportError.invalidSvg }
+            seenNames.insert(key)
+        }
+
+        let stagingUrl = parentDir.appendingPathComponent(".gravitybox-export-staging-\(UUID().uuidString)", isDirectory: true)
+        if isForbiddenDestination(stagingUrl, stateDir: stateDir) {
+            throw ExportError.blockedDestination
+        }
+        try fm.createDirectory(at: stagingUrl, withIntermediateDirectories: false, attributes: nil)
+        var committed = false
+        defer {
+            if !committed {
+                try? fm.removeItem(at: stagingUrl)
+            }
+        }
+
+        for (idx, item) in files.enumerated() {
+            let fileUrl = stagingUrl.appendingPathComponent(item.fileName)
+            if isForbiddenDestination(fileUrl, stateDir: stateDir) {
+                throw ExportError.blockedDestination
+            }
+            if let hook = beforeFileWrite {
+                try hook(idx, fileUrl)
+            }
+            try item.data.write(to: fileUrl, options: .withoutOverwriting)
+        }
+
+        if isForbiddenDestination(parentDir, stateDir: stateDir) {
+            throw ExportError.blockedDestination
+        }
+
+        for suffix in 1...999 {
+            let folderName = suffix == 1 ? cleanBase : "\(cleanBase)-\(suffix)"
+            let candidate = parentDir.appendingPathComponent(folderName, isDirectory: true)
+            if isForbiddenDestination(candidate, stateDir: stateDir) {
+                throw ExportError.blockedDestination
+            }
+            // 内核级排他重命名（RENAME_EXCL）：即使目标为已存在空目录也原子返回 EEXIST，彻底消除 TOCTOU 覆盖
+            let rc = renamex_np(stagingUrl.path, candidate.path, UInt32(RENAME_EXCL))
+            if rc == 0 {
+                committed = true
+                return candidate
+            }
+            let errCode = errno
+            if errCode == EEXIST || errCode == ENOTEMPTY {
+                continue
+            }
+            throw NSError(
+                domain: NSPOSIXErrorDomain,
+                code: Int(errCode),
+                userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(errCode))]
+            )
+        }
+        throw ExportError.snapshotFailed(
+            L10n.shared.isEnglish ? "Unable to create a unique export folder" : "无法创建不冲突的导出目录"
+        )
+    }
+
     static func presentSavePanel(
         window: NSWindow?,
         suggestedFilename: String,

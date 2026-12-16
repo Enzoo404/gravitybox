@@ -16,6 +16,7 @@ import {
 
 export const LOCAL_IDLE_FALLBACK_POLL_WITH_WATCHER_MS = 4000;
 const LOCAL_FS_WATCH_DEBOUNCE_MS = 60;
+const DIR_WATCH_RETRY_BACKOFF_MS = 5000;
 const MAX_LOCAL_FILE_WATCHERS = 32;
 const CONVERSATION_DB_FILE_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.db(?:-wal|-shm)?$/i;
 
@@ -38,12 +39,19 @@ export interface HudFsWatchHooks {
   getConversationsDir: () => string;
   listLocalPanes: () => LocalPaneWatchDescriptor[];
   onMatchedLocalPanes: (matchedPaneKeys: string[], totalLocalPanes: number) => void;
+  watchImpl?: (
+    path: string,
+    listener: (eventType: string, filename: string | Buffer | null) => void,
+  ) => FSWatcher;
 }
 
 export class HudFsWatchController {
   private conversationsWatcher: FSWatcher | null = null;
   private conversationsWatcherDir = '';
+  private activeFilesDir = '';
   private lastWatchedLocalConvKey = '';
+  private allDesiredFileWatchersAttached = false;
+  private dirWatchRetryAfterMs = 0;
   private readonly conversationFileWatchers = new Map<string, FSWatcher>();
   private fsWatchDebounceTimer: NodeJS.Timeout | null = null;
   private readonly pendingFsWatchConvIds = new Set<string>();
@@ -51,7 +59,18 @@ export class HudFsWatchController {
   constructor(private readonly hooks: HudFsWatchHooks) {}
 
   public isActive(): boolean {
-    return this.conversationsWatcher !== null;
+    if (this.conversationsWatcher !== null) return true;
+    return this.allDesiredFileWatchersAttached && this.conversationFileWatchers.size > 0;
+  }
+
+  private closeConversationsWatcher(): void {
+    if (this.conversationsWatcher) {
+      try {
+        this.conversationsWatcher.close();
+      } catch {}
+      this.conversationsWatcher = null;
+      this.conversationsWatcherDir = '';
+    }
   }
 
   public close(): void {
@@ -60,20 +79,17 @@ export class HudFsWatchController {
       this.fsWatchDebounceTimer = null;
     }
     this.pendingFsWatchConvIds.clear();
-    if (this.conversationsWatcher) {
-      try {
-        this.conversationsWatcher.close();
-      } catch {}
-      this.conversationsWatcher = null;
-      this.conversationsWatcherDir = '';
-    }
+    this.closeConversationsWatcher();
     for (const watcher of this.conversationFileWatchers.values()) {
       try {
         watcher.close();
       } catch {}
     }
     this.conversationFileWatchers.clear();
+    this.activeFilesDir = '';
     this.lastWatchedLocalConvKey = '';
+    this.allDesiredFileWatchersAttached = false;
+    this.dirWatchRetryAfterMs = 0;
   }
 
   private collectActiveLocalConversationIds(): Set<string> {
@@ -117,20 +133,22 @@ export class HudFsWatchController {
         this.conversationFileWatchers.delete(filePath);
       }
     }
+    const watchFn = this.hooks.watchImpl ?? watch;
     let allDesiredAttached = true;
     for (const [filePath, convId] of desiredPaths.entries()) {
       if (this.conversationFileWatchers.has(filePath)) continue;
       try {
-        const fileWatcher = watch(filePath, (eventType) => {
-          if (this.hooks.isDisposed()) return;
+        const fileWatcher = watchFn(filePath, (eventType) => {
+          if (this.hooks.isDisposed() || this.conversationFileWatchers.get(filePath) !== fileWatcher) return;
           this.pendingFsWatchConvIds.add(convId);
           this.scheduleFsWatchFlush();
-          if (eventType === 'rename' && this.conversationFileWatchers.get(filePath) === fileWatcher) {
+          if (eventType === 'rename') {
             try {
               fileWatcher.close();
             } catch {}
             this.conversationFileWatchers.delete(filePath);
             this.lastWatchedLocalConvKey = '';
+            this.allDesiredFileWatchersAttached = false;
           }
         });
         fileWatcher.on('error', () => {
@@ -140,6 +158,7 @@ export class HudFsWatchController {
             } catch {}
             this.conversationFileWatchers.delete(filePath);
             this.lastWatchedLocalConvKey = '';
+            this.allDesiredFileWatchersAttached = false;
           }
         });
         fileWatcher.unref?.();
@@ -149,6 +168,7 @@ export class HudFsWatchController {
         allDesiredAttached = false;
       }
     }
+    this.allDesiredFileWatchersAttached = desiredPaths.size > 0 && allDesiredAttached;
     this.lastWatchedLocalConvKey = allDesiredAttached ? convKey : '';
   }
 
@@ -159,12 +179,21 @@ export class HudFsWatchController {
       return;
     }
     const dir = this.hooks.getConversationsDir();
-    if (!dir) return;
-    if (!this.conversationsWatcher || this.conversationsWatcherDir !== dir) {
+    if (!dir) {
       this.close();
+      return;
+    }
+    const prevDir = this.conversationsWatcherDir || this.activeFilesDir;
+    if (prevDir && prevDir !== dir) {
+      this.close();
+    }
+    const now = Date.now();
+    if ((!this.conversationsWatcher || this.conversationsWatcherDir !== dir) && now >= this.dirWatchRetryAfterMs) {
+      this.closeConversationsWatcher();
+      const watchFn = this.hooks.watchImpl ?? watch;
       try {
-        const watcher = watch(dir, (eventType, filename) => {
-          if (this.hooks.isDisposed()) return;
+        const watcher = watchFn(dir, (eventType, filename) => {
+          if (this.hooks.isDisposed() || this.conversationsWatcher !== watcher) return;
           // 忽略纯 -shm 目录事件：SQLite 只读打开 WAL 库本身会刷新 -shm mtime，
           // 否则会与 sqlite-worker 形成自触发死循环；真实数据写入总会触发 .db 或 .db-wal 事件。
           if (typeof filename === 'string' && filename.trim().toLowerCase().endsWith('.db-shm')) {
@@ -173,31 +202,37 @@ export class HudFsWatchController {
           const convId = extractConversationIdFromDbFilename(filename);
           if (!convId) return;
           this.pendingFsWatchConvIds.add(convId);
-          const cleanId = convId.replace(/[^a-zA-Z0-9_-]/g, '');
-          const missingFileWatcher =
-            process.platform !== 'win32' &&
-            Boolean(cleanId) &&
-            (!this.conversationFileWatchers.has(join(dir, `${cleanId}.db-wal`)) ||
-              !this.conversationFileWatchers.has(join(dir, `${cleanId}.db`)));
-          if (eventType === 'rename' || missingFileWatcher) {
-            this.syncConversationFileWatchers(dir, true);
+          const activeIds = this.collectActiveLocalConversationIds();
+          if (activeIds.has(convId)) {
+            const cleanId = convId.replace(/[^a-zA-Z0-9_-]/g, '');
+            const missingFileWatcher =
+              process.platform !== 'win32' &&
+              Boolean(cleanId) &&
+              (!this.conversationFileWatchers.has(join(dir, `${cleanId}.db-wal`)) ||
+                !this.conversationFileWatchers.has(join(dir, `${cleanId}.db`)));
+            if (eventType === 'rename' || missingFileWatcher) {
+              this.syncConversationFileWatchers(dir, true);
+            }
           }
           this.scheduleFsWatchFlush();
         });
         watcher.on('error', () => {
+          // 仅关闭失效的目录 watcher，保留已挂载的单文件 watcher，避免误降级全量文件实时推送
           if (this.conversationsWatcher === watcher) {
-            this.close();
+            this.closeConversationsWatcher();
+            this.dirWatchRetryAfterMs = Date.now() + DIR_WATCH_RETRY_BACKOFF_MS;
           }
         });
         watcher.unref?.();
         this.conversationsWatcher = watcher;
         this.conversationsWatcherDir = dir;
+        this.dirWatchRetryAfterMs = 0;
       } catch {
-        this.conversationsWatcher = null;
-        this.conversationsWatcherDir = '';
-        return;
+        this.closeConversationsWatcher();
+        this.dirWatchRetryAfterMs = now + DIR_WATCH_RETRY_BACKOFF_MS;
       }
     }
+    this.activeFilesDir = dir;
     this.syncConversationFileWatchers(dir);
   }
 

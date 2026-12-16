@@ -66,15 +66,17 @@ export function renderOrbitChronicleChapter(c: OrbitCanvas): string {
     text(72, 1204, model, 71, 680, foreground, 'start', -2, 628) +
     text(1008, 1204, share, 82, 700, gold, 'end', -3, 274);
   const months = annual.monthly_top_models;
-  const max = Math.max(1, ...months.map((row) => row.month_tokens));
+  const safeMonthTok = (v: number) => (Number.isFinite(v) && v > 0 ? v : 0);
+  const max = Math.max(1, ...months.map((row) => safeMonthTok(row.month_tokens)));
   const monthlyX = (i: number) => (months.length === 1 ? 540 : 104 + (i * 872) / (months.length - 1));
-  const contour = months.map((month) => 1410 - (134 * month.month_tokens) / max);
+  const contour = months.map((month) => 1410 - (134 * safeMonthTok(month.month_tokens)) / max);
   const wave = light ? linear(ink, gold, ink) : linear(secondary, gold, highlight);
   artwork += renderOrbitMonthlyContours(c, contour, 104, 872 / Math.max(1, months.length - 1), 1456, wave, 32);
   artwork += repeatSvg(months.length, (i) => {
     const month = months[i]!;
     const x = monthlyX(i);
-    return nodeDot(x, contour[i]!, month.month_tokens === max ? 10 : 5, month.month_tokens === max);
+    const isPeak = safeMonthTok(month.month_tokens) === max;
+    return nodeDot(x, contour[i]!, isPeak ? 10 : 5, isPeak);
   });
   const rawLeadTokens = top?.tokens;
   const rawLeadRequests = top?.requests;
@@ -161,12 +163,13 @@ export function renderOrbitChronicleChapter(c: OrbitCanvas): string {
     2292,
     recent ? first.slice(0, 7) + ' — ' + last.slice(0, 7) : localize('编码足迹', 'Daily activity'),
   );
-  const streak = annual.longest_streak_range?.days ?? 0;
+  const rawStreak = annual.longest_streak_range?.days ?? 0;
+  const streak = Number.isFinite(rawStreak) && rawStreak > 1 ? Math.round(rawStreak) : 0;
   if (streak > 1)
     artwork += text(
       1008,
       2292,
-      localize('最长连续 ' + streak + ' 天', streak + '-day streak'),
+      localize('最长连续 ' + fmt(streak) + ' 天', fmt(streak) + '-day streak'),
       37,
       550,
       foreground,
@@ -239,19 +242,20 @@ export function renderOrbitModelJourneyChapter(c: OrbitCanvas): string {
     'start',
     -3,
   );
-  const shareTag = localize(annual.year ? '年度主力模型' : '最常用模型', 'Most-used model');
+  const shareTag = localize(annual.year ? '年度主力模型' : '主力模型', 'Leading model');
   artwork +=
     `<text x="70" y="418" text-anchor="start">` +
     `<tspan fill="${accent}" font-size="145" font-weight="720" letter-spacing="-5">${escapeXml(share)}</tspan>` +
     `<tspan dx="30" dy="-10" fill="${foreground}" font-size="42" font-weight="540" letter-spacing="0">${escapeXml(shareTag)}</tspan>` +
     '</text>';
   const months = annual.monthly_top_models;
-  const maximum = Math.max(1, ...months.map((z) => z.month_tokens));
+  const safeMonthTok = (v: number) => (Number.isFinite(v) && v > 0 ? v : 0);
+  const maximum = Math.max(1, ...months.map((z) => safeMonthTok(z.month_tokens)));
   const dx = (annual.year ? 892 : 864) / Math.max(1, months.length - 1);
   const start = months.length === 1 ? 540 : annual.year ? 94 : 108;
-  const curveY = months.map((z) => 1027 - 401 * (z.month_tokens / maximum));
+  const curveY = months.map((z) => 1027 - 401 * (safeMonthTok(z.month_tokens) / maximum));
   const wave = light ? linear(ink, primary, ink) : glow;
-  const peakIndex = months.findIndex((row) => row.month_tokens === maximum);
+  const peakIndex = months.findIndex((row) => safeMonthTok(row.month_tokens) === maximum);
   if (months.length > 1 && peakIndex >= 0) {
     const marker = start + peakIndex * dx;
     artwork += path(`M${marker} ${curveY[peakIndex]! + 20} V1152`, accent, 2, 0.76);
@@ -356,9 +360,13 @@ export function renderOrbitComputeAlchemyChapter(c: OrbitCanvas): string {
   });
   artwork += '</g>' + text(540, 754, formatPct(pct) + '%', 112, 720, foreground, 'middle', -4);
   artwork += text(540, 818, localize('缓存命中率', 'Cache hit rate'), 36, 570, foreground);
-  const amount = compactTokens(totals.total_cached_tokens);
+  const safeCachedTokens =
+    Number.isFinite(totals.total_cached_tokens) && totals.total_cached_tokens > 0
+      ? totals.total_cached_tokens
+      : 0;
+  const amount = compactTokens(safeCachedTokens);
   const cacheStory =
-    totals.total_cached_tokens > 0
+    safeCachedTokens > 0
       ? localize(
           amount + ' Tokens 的前文，它都替你记着',
           amount + ' tokens remembered across your sessions',

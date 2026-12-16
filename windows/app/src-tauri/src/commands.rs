@@ -456,7 +456,9 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
 
 mod path_and_shell;
 mod export_streams;
+pub mod png_batch;
 pub use export_streams::cleanup_all_export_streams;
+pub use png_batch::cleanup_all_png_batches;
 use export_streams::{
     abort_export_stream_checked, commit_export_stream_checked, open_export_stream_checked,
     save_binary_file_checked, save_csv_file_checked, save_json_file_checked,

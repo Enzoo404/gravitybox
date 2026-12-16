@@ -70,6 +70,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     var exporting = false
     var reportRequestSeq = 0
     var previewRequestSeq = 0
+    var snapshotExpiredRetryCount = 0
     var appliedNickname: String = ""
     var didInvokeDismiss = false
 
@@ -506,6 +507,8 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
     }
 
     func cleanupAndNotifyDismiss(closeWindow: Bool) {
+        reportRequestSeq += 1
+        previewRequestSeq += 1
         toastHideWorkItem?.cancel()
         stylePopover?.performClose(nil)
         posterStage.reset()

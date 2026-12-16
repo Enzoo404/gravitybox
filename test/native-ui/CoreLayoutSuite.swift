@@ -1671,6 +1671,16 @@ extension FixtureContext {
         let enMoreTitles = enMoreMenu.items.map(\.title)
         check(enMoreTitles.contains("Display Language") && enMoreTitles.contains("Session HUD") && enMoreTitles.contains("Settings…"), "More menu must hot-switch to English: \(enMoreTitles)")
 
+        // Reset UsagePage back to Today before capturing English minimum-window screenshots so prior all-time assertions do not leave an empty trend chart
+        if let resetUsage = assistant.usagePage {
+            resetUsage.periodSegment.selectedSegment = 0
+            resetUsage.periodChanged(resetUsage.periodSegment)
+            resetUsage.fetch(force: true, interruptInFlight: true)
+            pump()
+            waitUntil(step: 0.01, description: "English 880x580 UsagePage today trend points to populate") {
+                !resetUsage.loading && resetUsage.trendChart.points.contains(where: { $0.tokens > 0 })
+            }
+        }
         window.setContentSize(enFontWindowSize)
         for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {
             window.appearance = NSAppearance(named: appearance)

@@ -46,7 +46,7 @@ extension AnnualReportSheetController {
 
         app.bridge.send(payload) { [weak self] result in
             DispatchQueue.main.async {
-                guard let self, !self.didInvokeDismiss, self.sheet.isVisible else { return }
+                guard let self, !self.didInvokeDismiss else { return }
                 switch result {
                 case .failure(let err):
                     if (err as? BackendFailure)?.errorCode == "snapshot_expired" {
@@ -64,7 +64,7 @@ extension AnnualReportSheetController {
                     let h = CGFloat((value["height"] as? NSNumber)?.doubleValue ?? 1440)
                     let fileName = (value["suggestedFilename"] as? String) ?? "gravitybox-annual.png"
                     let handleRendered: (Result<Data, Error>) -> Void = { [weak self] r in
-                        guard let self, !self.didInvokeDismiss, self.sheet.isVisible else { return }
+                        guard let self, !self.didInvokeDismiss else { return }
                         switch r {
                         case .failure(let err):
                             if (err as? BackendFailure)?.errorCode == "snapshot_expired" {
@@ -92,8 +92,10 @@ extension AnnualReportSheetController {
                                     return
                                 }
                                 self.finishExport(message: nil)
-                                let picker = NSSharingServicePicker(items: [img])
-                                picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+                                if self.sheet.isVisible {
+                                    let picker = NSSharingServicePicker(items: [img])
+                                    picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+                                }
                                 return
                             }
                             PosterExportRenderer.presentSavePanel(

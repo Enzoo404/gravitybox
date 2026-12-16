@@ -87,6 +87,11 @@ extension AnnualReportSheetController {
 
     func fetchAnnualReport(preserveSlideIndex: Bool = false) {
         reportRequestSeq += 1
+        previewRequestSeq += 1
+        if !preserveSlideIndex {
+            reportSnapshotId = nil
+            snapshotExpiredRetryCount = 0
+        }
         let reqSeq = reportRequestSeq
         setLoadingOverlayVisible(true)
 
@@ -99,7 +104,7 @@ extension AnnualReportSheetController {
         ]
         app.bridge.send(payload) { [weak self] result in
             DispatchQueue.main.async {
-                guard let self, reqSeq == self.reportRequestSeq else { return }
+                guard let self, !self.didInvokeDismiss, reqSeq == self.reportRequestSeq else { return }
                 switch result {
                 case .failure(let err):
                     self.setLoadingOverlayVisible(false)
@@ -128,9 +133,13 @@ extension AnnualReportSheetController {
                         self.currentSlideIndex = preserveSlideIndex
                             ? max(0, min(pageCount - 1, self.currentSlideIndex))
                             : 0
+                        if !preserveSlideIndex {
+                            self.previewPageSvgs = []
+                        }
                         self.renderCurrentSlide(direction: 0)
                         self.fetchPreviewSvgs()
                     } else {
+                        self.previewPageSvgs = []
                         self.posterStage.clear()
                         self.setLoadingOverlayVisible(false)
                         self.rebuildEmptyActions()
@@ -224,11 +233,19 @@ extension AnnualReportSheetController {
         var expiredHandled = false
 
         let handleExpired = { [weak self] in
-            guard let self, reqSeq == self.previewRequestSeq, !expiredHandled else { return }
+            guard let self, !self.didInvokeDismiss, reqSeq == self.previewRequestSeq, !expiredHandled else { return }
             expiredHandled = true
             self.setLoadingOverlayVisible(false)
             self.reportSnapshotId = nil
-            self.fetchAnnualReport(preserveSlideIndex: true)
+            if self.snapshotExpiredRetryCount < 2 {
+                self.snapshotExpiredRetryCount += 1
+                self.fetchAnnualReport(preserveSlideIndex: true)
+            } else {
+                self.showToast(
+                    L10n.t("insights.ui.export.snapshot_expired_refreshing", fallback: "当前预览快照已失效，请稍后重试"),
+                    isError: true
+                )
+            }
         }
 
         // Stage 1: 首帧优先拉取当前激活页（单页 ~100KB），立即渲染并解除加载遮罩
@@ -238,7 +255,7 @@ extension AnnualReportSheetController {
             firstPayload["slideId"] = (slides[targetIdx]["id"] as? String) ?? "cover"
             app.bridge.send(firstPayload) { [weak self] result in
                 DispatchQueue.main.async {
-                    guard let self, reqSeq == self.previewRequestSeq, !fullDeckApplied, !expiredHandled else { return }
+                    guard let self, !self.didInvokeDismiss, reqSeq == self.previewRequestSeq, !fullDeckApplied, !expiredHandled else { return }
                     if case .failure(let err) = result, (err as? BackendFailure)?.errorCode == "snapshot_expired" {
                         handleExpired()
                         return
@@ -296,7 +313,7 @@ extension AnnualReportSheetController {
                 }
                 if case .success(let value) = result, let svg = value["svg"] as? String, !svg.isEmpty {
                     longSvg = svg
-                    if let self, isLongTarget, reqSeq == self.previewRequestSeq, !fullDeckApplied, !expiredHandled {
+                    if let self, !self.didInvokeDismiss, isLongTarget, reqSeq == self.previewRequestSeq, !fullDeckApplied, !expiredHandled {
                         firstFrameApplied = true
                         var sparse = Array(repeating: "", count: expectedTotal)
                         sparse[targetIdx] = svg
@@ -314,18 +331,34 @@ extension AnnualReportSheetController {
         }
 
         group.notify(queue: .main) { [weak self] in
-            guard let self, reqSeq == self.previewRequestSeq else { return }
+            guard let self, !self.didInvokeDismiss, reqSeq == self.previewRequestSeq else { return }
             if expired {
                 handleExpired()
                 return
             }
             fullDeckApplied = true
             self.setLoadingOverlayVisible(false)
-            var combined = slideSvgs
+            guard !slideSvgs.isEmpty || longSvg != nil else { return }
+            self.snapshotExpiredRetryCount = 0
+            // 若 6 页单页请求失败但长卷成功，保留既有单页槽位避免 7 页舞台坍缩为 1 页
+            var combined: [String]
             var scrollIdx: Int? = nil
-            if let longSvg {
-                scrollIdx = combined.count
-                combined.append(longSvg)
+            if !slideSvgs.isEmpty {
+                combined = slideSvgs
+                if let longSvg {
+                    scrollIdx = combined.count
+                    combined.append(longSvg)
+                }
+            } else if let longSvg {
+                combined = Array(repeating: "", count: max(1, expectedTotal))
+                let slot = min(combined.count - 1, max(0, self.slides.count))
+                if self.previewPageSvgs.count == combined.count {
+                    combined = self.previewPageSvgs
+                }
+                combined[slot] = longSvg
+                scrollIdx = slot
+            } else {
+                return
             }
             self.previewPageSvgs = combined
             if firstFrameApplied {
@@ -490,12 +523,13 @@ extension AnnualReportSheetController {
             prompt: L10n.t("annual_report.ui.export_all_dir_prompt", fallback: "选择保存 6 张年度海报的文件夹"),
             stateDir: app.state
         ) { [weak self] folderResult in
-            guard let self, !self.didInvokeDismiss, self.sheet.isVisible else { return }
+            guard let self, !self.didInvokeDismiss else { return }
             switch folderResult {
             case .failure(let err):
                 self.finishExport(error: err.localizedDescription)
             case .success(let folderUrl):
                 guard let folderUrl else { return }
+                guard self.hasData, !self.exporting else { return }
                 guard let activeSnapId = self.reportSnapshotId, !activeSnapId.isEmpty else {
                     self.finishExport(error: L10n.t(
                         "insights.ui.export.snapshot_expired_refreshing",
@@ -507,6 +541,11 @@ extension AnnualReportSheetController {
                 self.exporting = true
                 self.shareButton.isEnabled = false
                 self.showToast(L10n.t("insights.ui.export.generating", fallback: "正在生成高清矢量海报…"), duration: 30.0)
+                // 快照本次导出对应的年份与章节 ID，避免用户在渲染期间切年导致新旧年份文件名错位
+                let exportYearToken = self.selectedYearToken
+                let exportSlideIds: [String] = self.slides.enumerated().map { idx, slide in
+                    (slide["id"] as? String) ?? "page-\(idx + 1)"
+                }
                 let payload: [String: Any] = [
                     "command": "insights_poster_svg",
                     "kind": "annual_pdf_pages",
@@ -522,7 +561,7 @@ extension AnnualReportSheetController {
                 ]
                 self.app.bridge.send(payload) { [weak self] result in
                     DispatchQueue.main.async {
-                        guard let self, !self.didInvokeDismiss, self.sheet.isVisible else { return }
+                        guard let self, !self.didInvokeDismiss else { return }
                         switch result {
                         case .failure(let err):
                             if (err as? BackendFailure)?.errorCode == "snapshot_expired" {
@@ -545,7 +584,7 @@ extension AnnualReportSheetController {
                                 pages = rawObjs.compactMap { $0["svg"] as? String }
                             }
                             PosterExportRenderer.renderPagesToPngDataList(pages: pages, width: w, height: h, scale: 2.0) { [weak self] renderRes in
-                                guard let self, !self.didInvokeDismiss, self.sheet.isVisible else { return }
+                                guard let self, !self.didInvokeDismiss else { return }
                                 switch renderRes {
                                 case .failure(let err):
                                     self.finishExport(error: err.localizedDescription)
@@ -563,39 +602,38 @@ extension AnnualReportSheetController {
                                             .trimmingCharacters(in: CharacterSet(charactersIn: "-_"))
                                         return collapsed.isEmpty ? fallback : String(collapsed.prefix(48))
                                     }
-                                    let yearSlug = sanitizeSlug(self.selectedYearToken.replacingOccurrences(of: "_", with: "-"), "year")
+                                    let yearSlug = sanitizeSlug(exportYearToken.replacingOccurrences(of: "_", with: "-"), "year")
                                     let stateDir = self.app.state
-                                    let writePlan: [(URL, Data)] = pngList.enumerated().map { idx, pngData in
-                                        let rawId = self.slides.indices.contains(idx)
-                                            ? ((self.slides[idx]["id"] as? String) ?? "page-\(idx + 1)")
-                                            : "page-\(idx + 1)"
+                                    let batchBaseFolder = "GravityBox-Replay-\(yearSlug)"
+                                    let batchFiles: [(fileName: String, data: Data)] = pngList.enumerated().map { idx, pngData in
+                                        let rawId = exportSlideIds.indices.contains(idx) ? exportSlideIds[idx] : "page-\(idx + 1)"
                                         let slideSlug = sanitizeSlug(rawId, "page-\(idx + 1)")
                                         let fileName = String(format: "gravitybox-replay-%@-%02d-%@.png", yearSlug, idx + 1, slideSlug)
-                                        return (folderUrl.appendingPathComponent(fileName), pngData)
+                                        return (fileName: fileName, data: pngData)
                                     }
                                     DispatchQueue.global(qos: .userInitiated).async {
+                                        var exportedDir: URL?
                                         var writeError: Error?
                                         do {
-                                            for (fileUrl, _) in writePlan {
-                                                if PosterExportRenderer.isForbiddenDestination(fileUrl, stateDir: stateDir) {
-                                                    throw PosterExportRenderer.ExportError.blockedDestination
-                                                }
-                                            }
-                                            for (fileUrl, pngData) in writePlan {
-                                                try pngData.write(to: fileUrl, options: .atomic)
-                                            }
+                                            exportedDir = try PosterExportRenderer.writePngBatchToUniqueDirectory(
+                                                parentDir: folderUrl,
+                                                baseFolderName: batchBaseFolder,
+                                                files: batchFiles,
+                                                stateDir: stateDir
+                                            )
                                         } catch {
                                             writeError = error
                                         }
                                         DispatchQueue.main.async { [weak self] in
-                                            guard let self, !self.didInvokeDismiss, self.sheet.isVisible else { return }
+                                            guard let self, !self.didInvokeDismiss else { return }
                                             if let writeError {
                                                 self.finishExport(error: writeError.localizedDescription)
                                             } else {
+                                                let dirName = exportedDir?.lastPathComponent ?? batchBaseFolder
                                                 self.finishExport(message: L10n.t(
                                                     "annual_report.ui.saved_all_pngs",
-                                                    ["count": "\(writePlan.count)", "dir": folderUrl.lastPathComponent],
-                                                    fallback: "已导出全部 \(writePlan.count) 张海报至 \(folderUrl.lastPathComponent)"
+                                                    ["count": "\(batchFiles.count)", "dir": dirName],
+                                                    fallback: "已导出全部 \(batchFiles.count) 张海报至 \(dirName)"
                                                 ))
                                             }
                                         }

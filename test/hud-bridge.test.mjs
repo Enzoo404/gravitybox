@@ -862,3 +862,85 @@ test('P2-05: CdpHudBridge 排除带空格 SSH Host 并在驱逐后分配唯一�
   }
   assert.equal(seen.size, 135);
 });
+
+test('HudFsWatchController: 目录监听抛错或触发 error 时保留并继续挂载单文件监听（非 Windows）', async () => {
+  if (process.platform === 'win32') return;
+  const { EventEmitter } = await import('node:events');
+  const { HudFsWatchController } = await import('../dist/hud/hud-bridge-fs-watch.js');
+
+  const convId = '11111111-2222-4333-8444-555555555555';
+  const dir = '/tmp/fake-conversations';
+  const createStubWatcher = (listener) => {
+    const emitter = new EventEmitter();
+    emitter.closed = false;
+    emitter.close = () => {
+      emitter.closed = true;
+    };
+    emitter.unref = () => emitter;
+    emitter.trigger = (eventType, filename) => listener(eventType, filename);
+    return emitter;
+  };
+
+  // 场景 1：目录 watch(dir) 同步抛错时，依然挂载单文件 watcher 并保持事件驱动活跃
+  const matched1 = [];
+  const fileWatchers1 = new Map();
+  const ctrl1 = new HudFsWatchController({
+    isDisposed: () => false,
+    getBasePollIntervalMs: () => 2000,
+    getConversationsDir: () => dir,
+    listLocalPanes: () => [{ paneKey: 'local::main', conversationId: convId, childConversationIds: [] }],
+    onMatchedLocalPanes: (keys) => matched1.push(...keys),
+    watchImpl: (targetPath, listener) => {
+      if (targetPath === dir) throw new Error('EMFILE dir watch');
+      const stub = createStubWatcher(listener);
+      fileWatchers1.set(targetPath, stub);
+      return stub;
+    },
+  });
+  ctrl1.sync();
+  assert.equal(ctrl1.isActive(), true, '目录监听失败但单文件监听挂载成功时 isActive 应为 true');
+  assert.equal(fileWatchers1.size, 2, '应继续挂载 .db 与 .db-wal 单文件 watcher');
+  const walWatcher1 = [...fileWatchers1.entries()].find(([p]) => p.endsWith('.db-wal'))?.[1];
+  walWatcher1.trigger('change', null);
+  await new Promise((r) => setTimeout(r, 90));
+  assert.deepEqual(matched1, ['local::main']);
+  ctrl1.close();
+
+  // 场景 2：目录 watcher 后续发出 error 事件时，仅关闭目录 watcher，不连带关闭已挂载的单文件 watcher
+  const matched2 = [];
+  let dirWatcher2 = null;
+  const fileWatchers2 = new Map();
+  const ctrl2 = new HudFsWatchController({
+    isDisposed: () => false,
+    getBasePollIntervalMs: () => 2000,
+    getConversationsDir: () => dir,
+    listLocalPanes: () => [{ paneKey: 'local::main', conversationId: convId, childConversationIds: [] }],
+    onMatchedLocalPanes: (keys) => matched2.push(...keys),
+    watchImpl: (targetPath, listener) => {
+      const stub = createStubWatcher(listener);
+      if (targetPath === dir) {
+        dirWatcher2 = stub;
+      } else {
+        fileWatchers2.set(targetPath, stub);
+      }
+      return stub;
+    },
+  });
+  ctrl2.sync();
+  assert.ok(dirWatcher2 && !dirWatcher2.closed);
+  assert.equal(fileWatchers2.size, 2);
+  dirWatcher2.emit('error', new Error('dir watch reset'));
+  assert.equal(dirWatcher2.closed, true, '失效的目录 watcher 应被关闭');
+  assert.equal([...fileWatchers2.values()].every((w) => !w.closed), true, '单文件 watcher 不得被目录 error 连带关闭');
+  assert.equal(ctrl2.isActive(), true);
+  const walWatcher2 = [...fileWatchers2.entries()].find(([p]) => p.endsWith('.db-wal'))?.[1];
+  walWatcher2.trigger('change', null);
+  await new Promise((r) => setTimeout(r, 90));
+  assert.deepEqual(matched2, ['local::main']);
+  // 旧目录 watcher 若在 error/close 后晚到回调，不得影响状态
+  dirWatcher2.trigger('rename', `${convId}.db`);
+  // 当无目录 watcher 且 .db-wal 触发 rename 卸载时，isActive 应降回 false 以恢复快速轮询自愈
+  walWatcher2.trigger('rename', null);
+  assert.equal(ctrl2.isActive(), false, '目录 watcher 失效且文件 watcher 残缺时应退回快速轮询');
+  ctrl2.close();
+});

@@ -144,6 +144,8 @@ test('Orbit journey focuses footer copy on the leading model and aligns the star
   assert.ok(Number(marker(movedLast)) > firstPeakX);
 
   const enJourney = render(samples['rich-en'], 'model_journey');
+  assert.match(enJourney, /Leading model/);
+  assert.doesNotMatch(enJourney, /Most-used model/);
   assert.match(enJourney, /Peak month · [\d.]+[KMB]?/);
   assert.match(enJourney, /[\d.]+[KMB]? tokens · [\d,]+ exchanges with you/);
   assert.doesNotMatch(enJourney, /took the lead|Model change|→/);

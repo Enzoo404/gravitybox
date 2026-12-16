@@ -1,5 +1,14 @@
 import { translate, type ResolvedLocale } from './i18n';
-import { isTauriRuntime, pickSaveFolderPath, pickSavePngPath, saveBinaryFile } from './tauri';
+import {
+  isTauriRuntime,
+  pickSaveFolderPath,
+  pickSavePngPath,
+  pngBatchAbort,
+  pngBatchCommit,
+  pngBatchOpen,
+  pngBatchWrite,
+  saveBinaryFile,
+} from './tauri';
 import type { PosterSvgPage } from './types';
 
 function errMsg(locale: ResolvedLocale, key: string): string {
@@ -161,6 +170,7 @@ export async function exportPosterPng(options: {
 
 export async function exportPosterPngBatch(options: {
   pages: Array<PosterSvgPage & { fileName: string }>;
+  folderBaseName?: string;
   dialogTitle: string;
   locale?: ResolvedLocale;
   onProgress?: (current: number, total: number) => void;
@@ -178,19 +188,30 @@ export async function exportPosterPngBatch(options: {
   }
   const folder = await pickSaveFolderPath(options.dialogTitle);
   if (!folder) return { saved: false, canceled: true, count: 0 };
-  const sep = folder.includes('\\') ? '\\' : '/';
-  const cleanFolder = folder.replace(/[/\\]+$/, '');
-  for (let i = 0; i < options.pages.length; i++) {
-    const p = options.pages[i]!;
-    const bytes = await renderSvgToPngBytes(p.svg, p.width, p.height, 2, locale);
-    await saveBinaryFile(`${cleanFolder}${sep}${p.fileName}`, bytes, 'png');
-    options.onProgress?.(i + 1, options.pages.length);
+  // Preserve Windows drive-root slash (e.g. `D:\`) while trimming redundant trailing separators on subdirectories.
+  const trimmedFolder = folder.trim();
+  const driveRootMatch = /^([A-Za-z]:)[/\\]+$/.exec(trimmedFolder);
+  const cleanFolder = driveRootMatch ? `${driveRootMatch[1]}\\` : trimmedFolder.replace(/[/\\]+$/, '');
+  const rawBase = (options.folderBaseName || 'GravityBox-Replay').trim();
+  const safeBase = rawBase.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'GravityBox-Replay';
+  const sessionId = await pngBatchOpen(cleanFolder, safeBase);
+  try {
+    for (let i = 0; i < options.pages.length; i++) {
+      const p = options.pages[i]!;
+      const bytes = await renderSvgToPngBytes(p.svg, p.width, p.height, 2, locale);
+      await pngBatchWrite(sessionId, p.fileName, bytes);
+      options.onProgress?.(i + 1, options.pages.length);
+    }
+    const dirName = await pngBatchCommit(sessionId);
+    return {
+      saved: true,
+      dirName: dirName || safeBase,
+      count: options.pages.length,
+    };
+  } catch (err) {
+    await pngBatchAbort(sessionId);
+    throw err;
   }
-  return {
-    saved: true,
-    dirName: extractFileName(cleanFolder, cleanFolder),
-    count: options.pages.length,
-  };
 }
 
 export function looksLikeEmail(value: string): boolean {

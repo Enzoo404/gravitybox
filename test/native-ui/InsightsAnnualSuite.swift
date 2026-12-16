@@ -1088,6 +1088,94 @@ extension FixtureContext {
             check(offscreenHost.collectionBehavior.contains([.transient, .ignoresCycle, .stationary, .canJoinAllSpaces, .fullScreenAuxiliary]), "PosterExportRenderer offscreen host must opt out of window switching and Stage Manager")
             check(!offscreenHost.isVisible, "PosterExportRenderer offscreen host must not order on screen until rendering")
             check(looksLikeEmailHandle("dev@example.com") && !looksLikeEmailHandle("night_coder"), "Email handle guard must reject email addresses and allow nicknames")
+
+            // v1.4.2 regression: batch PNG export must create non-overlapping directories atomically and roll back staging on mid-batch failure
+            let batchRoot = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("gb-batch-export-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: batchRoot, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: batchRoot) }
+            let firstBatch: [(fileName: String, data: Data)] = (1...6).map { idx in
+                (fileName: String(format: "gravitybox-replay-2026-%02d-slide.png", idx), data: Data([0x89, 0x50, 0x4E, 0x47, UInt8(idx)]))
+            }
+            let secondBatch: [(fileName: String, data: Data)] = (1...6).map { idx in
+                (fileName: String(format: "gravitybox-replay-2026-%02d-slide.png", idx), data: Data([0x89, 0x50, 0x4E, 0x47, UInt8(idx + 100)]))
+            }
+            let exportedDir1 = try PosterExportRenderer.writePngBatchToUniqueDirectory(
+                parentDir: batchRoot,
+                baseFolderName: "GravityBox-Replay-2026",
+                files: firstBatch,
+                stateDir: assistant.state
+            )
+            let exportedDir2 = try PosterExportRenderer.writePngBatchToUniqueDirectory(
+                parentDir: batchRoot,
+                baseFolderName: "GravityBox-Replay-2026",
+                files: secondBatch,
+                stateDir: assistant.state
+            )
+            check(exportedDir1.lastPathComponent == "GravityBox-Replay-2026", "First batch export must use clean base folder name (got \(exportedDir1.lastPathComponent))")
+            check(exportedDir2.lastPathComponent == "GravityBox-Replay-2026-2", "Second batch export to same parent must allocate unique sibling folder instead of overwriting (got \(exportedDir2.lastPathComponent))")
+            let preserved1 = try Data(contentsOf: exportedDir1.appendingPathComponent("gravitybox-replay-2026-01-slide.png"))
+            let written2 = try Data(contentsOf: exportedDir2.appendingPathComponent("gravitybox-replay-2026-01-slide.png"))
+            check(preserved1 == Data([0x89, 0x50, 0x4E, 0x47, 1]) && written2 == Data([0x89, 0x50, 0x4E, 0x47, 101]), "Repeated batch exports must preserve all original files untouched")
+            // Pre-existing empty directory at target name must NOT be overwritten (RENAME_EXCL)
+            let preExistingEmpty = batchRoot.appendingPathComponent("GravityBox-Replay-2026-3", isDirectory: true)
+            try FileManager.default.createDirectory(at: preExistingEmpty, withIntermediateDirectories: false)
+            let exportedDir4 = try PosterExportRenderer.writePngBatchToUniqueDirectory(
+                parentDir: batchRoot,
+                baseFolderName: "GravityBox-Replay-2026",
+                files: secondBatch,
+                stateDir: assistant.state
+            )
+            check(exportedDir4.lastPathComponent == "GravityBox-Replay-2026-4", "Batch export must skip pre-existing empty directory via RENAME_EXCL (got \(exportedDir4.lastPathComponent))")
+            check((try FileManager.default.contentsOfDirectory(atPath: preExistingEmpty.path)).isEmpty, "Pre-existing empty directory must stay untouched")
+
+            var failedMidBatch = false
+            do {
+                _ = try PosterExportRenderer.writePngBatchToUniqueDirectory(
+                    parentDir: batchRoot,
+                    baseFolderName: "GravityBox-Replay-2026",
+                    files: secondBatch,
+                    stateDir: assistant.state,
+                    beforeFileWrite: { idx, _ in
+                        if idx == 3 {
+                            throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC), userInfo: [NSLocalizedDescriptionKey: "Simulated write failure on 4th slide"])
+                        }
+                    }
+                )
+            } catch {
+                failedMidBatch = true
+            }
+            check(failedMidBatch, "Mid-batch failure on 4th slide must throw")
+            let remainingEntries = try FileManager.default.contentsOfDirectory(atPath: batchRoot.path)
+            check(Set(remainingEntries) == Set(["GravityBox-Replay-2026", "GravityBox-Replay-2026-2", "GravityBox-Replay-2026-3", "GravityBox-Replay-2026-4"]), "Mid-batch failure must clean up staging directory and leave zero partial folders (got \(remainingEntries))")
+            var blockedBatchStateDir = false
+            do {
+                _ = try PosterExportRenderer.writePngBatchToUniqueDirectory(
+                    parentDir: assistant.state,
+                    baseFolderName: "GravityBox-Replay-2026",
+                    files: firstBatch,
+                    stateDir: assistant.state
+                )
+            } catch {
+                blockedBatchStateDir = true
+            }
+            check(blockedBatchStateDir, "Batch export must forbid writing inside stateDir")
+
+            // v1.4.2 regression: switching year via fetchAnnualReport must invalidate in-flight previewRequestSeq and stale snapshotId immediately
+            let raceSheet = AnnualReportSheetController(
+                app: assistant,
+                availableYears: [2026, 2025],
+                accountId: "all",
+                environmentId: "all",
+                initialYear: 2026,
+                scopeLabel: nil
+            )
+            raceSheet.reportSnapshotId = "snap-2026"
+            raceSheet.previewPageSvgs = ["<svg>stale-2026</svg>"]
+            let prevPreviewSeq = raceSheet.previewRequestSeq
+            raceSheet.selectedYearToken = "2025"
+            raceSheet.fetchAnnualReport(preserveSlideIndex: false)
+            check(raceSheet.previewRequestSeq > prevPreviewSeq, "fetchAnnualReport must bump previewRequestSeq so in-flight preview SVGs from prior year cannot overwrite new year")
+            check(raceSheet.reportSnapshotId == nil, "fetchAnnualReport without preserveSlideIndex must clear stale reportSnapshotId immediately")
         }
     }
 }

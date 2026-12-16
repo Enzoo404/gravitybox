@@ -1499,8 +1499,16 @@ export function buildTauriMockInitScript({ version = '1.4.1', initialLanguage = 
           case 'save_json_file':
           case 'save_csv_file':
           case 'save_binary_file':
+          case 'png_batch_write':
+          case 'png_batch_abort':
           case 'quit_app':
             return null;
+          case 'png_batch_open':
+            return 'mock-png-batch-1';
+          case 'png_batch_commit':
+            return 'GravityBox-Replay-2026';
+          case 'plugin:dialog|open':
+            return state.nextOpenFolderPath || null;
           case 'plugin:dialog|save':
             return state.nextSaveDialogPath || null;
           case 'safe_relaunch_antigravity_cmd':
