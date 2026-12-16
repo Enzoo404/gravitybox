@@ -246,7 +246,10 @@ export function detectFatalBackendLogLines(logText) {
 export function renderWinSmokeSummaryMarkdown(report) {
   const steps = Array.isArray(report?.steps) ? report.steps : [];
   const statusBadge = report?.ok ? '✅ 通过' : '❌ 失败';
-  const escapeCell = (value) => String(value ?? '').replace(/\|/g, '\\|');
+  const escapeCell = (value) =>
+    String(value ?? '')
+      .replace(/\\/g, '\\\\')
+      .replace(/\|/g, '\\|');
   const lines = [
     `## ${report?.ok ? '✅' : '❌'} Windows 打包产物实运行冒烟测试 (v${report?.version ?? 'unknown'})`,
     '',

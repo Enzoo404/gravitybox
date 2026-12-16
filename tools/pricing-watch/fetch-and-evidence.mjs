@@ -11,19 +11,23 @@ import {
   ratesClose,
 } from './constants.mjs';
 
+const HTML_NAMED_ENTITIES = {
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  '#39': "'",
+  '#36': '$',
+};
+
 export function decodeHtmlEntities(text) {
-  return text
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#36;/g, '$')
-    .replace(/&#(\d+);/g, (_, n) => {
-      const code = Number.parseInt(n, 10);
-      return Number.isFinite(code) && code >= 32 && code < 127 ? String.fromCharCode(code) : ' ';
-    });
+  return text.replace(/&(?:(nbsp|amp|lt|gt|quot|apos|#39|#36)|#(\d+));/gi, (_, named, dec) => {
+    if (named) return HTML_NAMED_ENTITIES[named.toLowerCase()] ?? ' ';
+    const code = Number.parseInt(dec, 10);
+    return Number.isFinite(code) && code >= 32 && code < 127 ? String.fromCharCode(code) : ' ';
+  });
 }
 
 /**
@@ -287,15 +291,15 @@ export function parseAntigravityHostModels(modelsMd, enterpriseMd = '') {
     const enterpriseActive = enterpriseCol.includes('✅');
     const idRaw = String(cells[entIdIdx] ?? '').replace(/\\([*_`])/g, '$1');
     const idMatch = idRaw.match(/`([^`]+)`/);
-    const cleanedId = idMatch?.[1]
-      ? idMatch[1]
-          .replace(
-            /(?:-(?:<level>|tiered|extra-high|extra-low|extrahigh|extralow|x-high|x-low|xhigh|xlow|extra|high|medium|low|minimal|max|thinking))+$/i,
-            '',
-          )
-          .replace(/-preview$/i, '')
-          .trim()
-      : '';
+    let cleanedId = idMatch?.[1] ?? '';
+    if (cleanedId) {
+      const trailingEffortSuffixRe =
+        /-(?:<level>|tiered|extra-high|extra-low|extrahigh|extralow|x-high|x-low|xhigh|xlow|extra|high|medium|low|minimal|max|thinking)$/i;
+      while (trailingEffortSuffixRe.test(cleanedId)) {
+        cleanedId = cleanedId.replace(trailingEffortSuffixRe, '');
+      }
+      cleanedId = cleanedId.replace(/-preview$/i, '').trim();
+    }
     const existing =
       hostModels.get(canonicalCatalogKeyForNewModel(normalizeUpstreamModelKey(label))) ??
       (cleanedId ? hostModels.get(canonicalCatalogKeyForNewModel(normalizeUpstreamModelKey(cleanedId))) : undefined);

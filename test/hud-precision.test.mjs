@@ -20,7 +20,7 @@ import {
   clearObservedIdeModelsForTest,
   registerObservedIdeModels,
 } from '../dist/model-catalog.js';
-import { runHudDbScanInWorker } from '../dist/sqlite-read.js';
+import { closeSqliteReadPool, runHudDbScanInWorker } from '../dist/sqlite-read.js';
 
 const { DatabaseSync } = await import('node:sqlite');
 
@@ -3542,14 +3542,18 @@ test('P1-7 回归：超过 128 个终态历史子库时自动降级轻量缓存�
 
 test('HUD 流式期 DB 未变化时复用静态缓存仅刷新走表，新 step 写入后立即失效重算', async (t) => {
   const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-hud-live-cache-'));
-  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const convDir = path.join(baseDir, 'antigravity', 'conversations');
   fs.mkdirSync(convDir, { recursive: true });
 
   const convId = '11111111-2222-4333-8444-555555555555';
   const dbPath = path.join(convDir, `${convId}.db`);
   const db = new DatabaseSync(dbPath);
-  t.after(() => { try { db.close(); } catch {} });
+  // t.after() 为 FIFO：必须在单个清理回调中先关 SQLite 句柄与只读 Worker 池，最后再删临时目录，防 Windows EBUSY。
+  t.after(async () => {
+    try { db.close(); } catch {}
+    await closeSqliteReadPool().catch(() => {});
+    fs.rmSync(baseDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
   db.exec(`
     CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
     CREATE TABLE trajectory_meta (key TEXT PRIMARY KEY, value BLOB);
