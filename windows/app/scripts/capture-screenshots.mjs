@@ -288,7 +288,7 @@ async function createCompositor(browserCdp, port, brandIconDataUrl) {
 
 async function run() {
   const pkg = JSON.parse(await readFile(join(appRoot, 'package.json'), 'utf8'));
-  const version = pkg.version || '1.4.1';
+  const version = pkg.version || '1.4.2';
   if (!existsSync(join(distDir, 'index.html'))) {
     throw new Error(`未找到 Windows 前端构建产物：${join(distDir, 'index.html')}，请先运行 npm --prefix windows/app run build`);
   }

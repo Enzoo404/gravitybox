@@ -6,6 +6,17 @@
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-16
+
+### Changed
+- **Orbit 年度回顾第 2 章与全景长卷视觉、口径统一（PR `#86`）**：移除月度波形下方 `01..12` 月份数字坐标轴，将曲线峰值星标对齐至月用量峰值（标注为「月峰值 / Peak month」），并将第 2 章与长卷第 2 段底部结语统一聚焦于年度主力模型累计量级（Token 与调用次数）；统一主力模型短标签为 `主力模型` / `Leading model`，修正第 4 章「心流时刻」与第 6 章「高频冲刺手」的「场对话 vs 次调用」口径混用，并加固极端非有限/零值边界防护。
+
+### Fixed
+- **双端年度回顾批量导出防覆盖与原子提交（PR `#86`）**：
+  - **macOS**：批量导出 6 张海报改为先写入同目录隐藏 staging 目录，全部写完后经 Darwin `renamex_np(..., RENAME_EXCL)` 原子提交至不冲突独立子目录（`GravityBox-Replay-<period>` / `-2`），中途失败自动清理零残留；同步快照导出年份与章节 ID 避免途中切年串目录，并解除 `Cmd+H` 隐藏窗口对导出收尾与 `exporting` 状态复位的误阻断。
+  - **Windows**：新增独立会话模块 `windows/app/src-tauri/src/commands/png_batch.rs`（`png_batch_open` / `write` / `commit` / `abort` 及退出兜底清理），改为逐张流式写入紧凑 staging 目录后经 `MoveFileExW(..., 0)` 退避重试原子提交至不冲突子目录，同步支持盘符根目录导出（`D:\`）、拒绝 Windows DOS 保留设备名并抵御杀软/OneDrive 瞬时句柄锁。
+- **macOS 年度回顾切年旧预览竞态与 HUD 文件监听解耦降级（PR `#86`）**：`fetchAnnualReport()` 同步递增 `previewRequestSeq` 并清理旧 `reportSnapshotId`、补充窗口关闭/过期重试上限与部分失败舞台保护，防止切年时旧年份在途预览回填；`HudFsWatchController` 拆离目录与单文件 watcher 生命周期，目录监听失败或报错时保留 `.db`/`.db-wal` 单文件监听并补充旧回调守卫、失败退避与精确 `isActive()` 语义。
+
 ## [1.4.1] - 2026-12-15
 
 ### Added
@@ -393,7 +404,8 @@
 ### Fixed
 - **Native UI**：保持菜单栏状态图标在不同翻译开关状态下的不透明度一致（`b9921e8`，已包含于 1.0.0）。
 
-[Unreleased]: https://github.com/Enzoo404/gravitybox/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/Enzoo404/gravitybox/compare/v1.4.2...HEAD
+[1.4.2]: https://github.com/Enzoo404/gravitybox/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/Enzoo404/gravitybox/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Enzoo404/gravitybox/compare/v1.3.2...v1.4.0
 [1.3.2]: https://github.com/Enzoo404/gravitybox/compare/v1.3.1...v1.3.2
