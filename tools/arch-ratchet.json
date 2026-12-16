@@ -11,9 +11,6 @@
   "checkRuntimeJs": true,
   "checkCrossLayer": true,
   "checkI18nParity": true,
-  "fileLineLimits": {
-    "tools/auto-update-pricing.mjs": 3037,
-    "tools/smoke-test-win-package.mjs": 985
-  },
+  "fileLineLimits": {},
   "explicitAnyLimits": {}
 }

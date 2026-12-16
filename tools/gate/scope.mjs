@@ -26,7 +26,7 @@ const DOC_ONLY_RE =
   /^(?:README(?:_ZH|_EN|\.zh-CN)?\.md|CHANGELOG\.md|CODE_OF_CONDUCT\.md|CONTRIBUTING\.md|PROJECT\.md|SECURITY\.md|AGENTS\.md|docs\/|assets\/screenshots\/|assets\/model-icons\/sources\.json$|\.github\/(?:ISSUE_TEMPLATE\/|PULL_REQUEST_TEMPLATE\.md$))/;
 
 const WINDOWS_ONLY_RE =
-  /^(?:windows\/|tools\/(?:package-win\.mjs|gravitybox-win\.nsi|dev-win\.mjs|smoke-test-win-package\.mjs|install-win\.ps1|scoop\/|update-scoop-manifest\.mjs)|test\/windows-platform\.test\.mjs|\.github\/workflows\/(?:ci-windows\.yml|package-windows\.yml|sync-scoop-bucket\.yml)$)/;
+  /^(?:windows\/|tools\/(?:package-win\.mjs|gravitybox-win\.nsi|dev-win\.mjs|smoke-test-win-package\.mjs|lib\/win-smoke-contracts\.mjs|install-win\.ps1|scoop\/|update-scoop-manifest\.mjs)|test\/windows-platform\.test\.mjs|\.github\/workflows\/(?:ci-windows\.yml|package-windows\.yml|sync-scoop-bucket\.yml)$)/;
 
 const MAC_ONLY_FOR_WINDOWS_RE =
   /^(?:native\/|tools\/(?:package-mac\.mjs|native-build\.mjs|swift-incremental\.mjs|dev-mac\.mjs|capture-hud-screenshots\.mjs|poster-void-audit\.mjs|generate-screenshots\.swift|smoke-test-mac-package\.mjs|homebrew\/|update-homebrew-cask\.mjs)|test\/native-.*\.test\.mjs$|test\/native-ui(?:\.|\/)|test\/browser(?:\.mjs$|\/)|\.github\/workflows\/(?:release\.yml|publish-release\.yml|sync-homebrew-tap\.yml|dictionary-cdn-purge\.yml|pricing-watch\.yml)$)/;
