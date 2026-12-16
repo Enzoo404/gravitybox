@@ -271,21 +271,17 @@ struct NativeCoreFixesDriver {
 
             // HTTPS-only redirect delegate
             let redirectDelegate = AppUpdateManager.HttpsOnlyRedirectDelegate()
-            let dummySession = URLSession(configuration: .ephemeral)
-            defer { dummySession.invalidateAndCancel() }
-            let dummyTask = dummySession.dataTask(with: URL(string: "https://example.invalid")!)
-            let dummyResp = HTTPURLResponse(url: URL(string: "https://example.invalid")!, statusCode: 302, httpVersion: nil, headerFields: nil)!
-            var downgradedReq: URLRequest? = URLRequest(url: URL(string: "https://sentinel.invalid")!)
-            redirectDelegate.urlSession(dummySession, task: dummyTask, willPerformHTTPRedirection: dummyResp, newRequest: URLRequest(url: URL(string: "http://evil.invalid/a.dmg")!)) { downgradedReq = $0 }
+            check(
+                redirectDelegate.responds(to: #selector(URLSessionTaskDelegate.urlSession(_:task:willPerformHTTPRedirection:newRequest:completionHandler:))),
+                "VC-P1-04: delegate must bridge async redirect handler to Obj-C URLSession selector"
+            )
+            let downgradedReq = redirectDelegate.resolveRedirect(URLRequest(url: URL(string: "http://evil.invalid/a.dmg")!))
             check(downgradedReq == nil, "VC-P1-04: HTTP downgrade redirect must be blocked")
-            var thirdPartyHttpsReq: URLRequest? = URLRequest(url: URL(string: "https://sentinel.invalid")!)
-            redirectDelegate.urlSession(dummySession, task: dummyTask, willPerformHTTPRedirection: dummyResp, newRequest: URLRequest(url: URL(string: "https://ok.invalid/a.dmg")!)) { thirdPartyHttpsReq = $0 }
+            let thirdPartyHttpsReq = redirectDelegate.resolveRedirect(URLRequest(url: URL(string: "https://ok.invalid/a.dmg")!))
             check(thirdPartyHttpsReq == nil, "P1-12: non-allowlisted third-party HTTPS redirect must be blocked")
-            var httpsReq: URLRequest? = nil
-            redirectDelegate.urlSession(dummySession, task: dummyTask, willPerformHTTPRedirection: dummyResp, newRequest: URLRequest(url: URL(string: "https://objects.githubusercontent.com/github-production-release-asset/a.dmg")!)) { httpsReq = $0 }
+            let httpsReq = redirectDelegate.resolveRedirect(URLRequest(url: URL(string: "https://objects.githubusercontent.com/github-production-release-asset/a.dmg")!))
             check(httpsReq?.url?.scheme == "https", "VC-P1-04 & P1-12: allowlisted GitHub HTTPS redirect must be allowed")
-            var badPortReq: URLRequest? = URLRequest(url: URL(string: "https://sentinel.invalid")!)
-            redirectDelegate.urlSession(dummySession, task: dummyTask, willPerformHTTPRedirection: dummyResp, newRequest: URLRequest(url: URL(string: "https://objects.githubusercontent.com:8443/a.dmg")!)) { badPortReq = $0 }
+            let badPortReq = redirectDelegate.resolveRedirect(URLRequest(url: URL(string: "https://objects.githubusercontent.com:8443/a.dmg")!))
             check(badPortReq == nil, "P1-12: explicit non-443 port redirect must be blocked")
             check(AppUpdateManager.isAllowedInitialReleaseAssetURL(URL(string: "https://github.com/Enzoo404/gravitybox/releases/download/v1.3.2/GravityBox-1.3.2-arm64.dmg")!, expectedTag: "v1.3.2", expectedAssetName: "GravityBox-1.3.2-arm64.dmg"), "P1-12: exact tag + asset URL must be accepted")
             check(!AppUpdateManager.isAllowedInitialReleaseAssetURL(URL(string: "https://github.com/Enzoo404/gravitybox/releases/download/v1.3.1/GravityBox-1.3.2-arm64.dmg")!, expectedTag: "v1.3.2", expectedAssetName: "GravityBox-1.3.2-arm64.dmg"), "P1-12: mismatched tag must be rejected")
@@ -789,12 +785,12 @@ struct NativeCoreFixesDriver {
                 error: nil,
                 sender: sender
             )
-            var gotProxyDisp: URLSession.AuthChallengeDisposition?
-            var gotProxyCred: URLCredential?
-            authDelegate.urlSession(URLSession.shared, task: dummyTask, didReceive: proxyChallenge) { disp, cred in
-                gotProxyDisp = disp
-                gotProxyCred = cred
-            }
+            check(
+                authDelegate.responds(to: #selector(URLSessionTaskDelegate.urlSession(_:task:didReceive:completionHandler:))),
+                "M-03: delegate must bridge async didReceive challenge to Obj-C URLSession selector"
+            )
+            _ = dummyTask
+            let (gotProxyDisp, gotProxyCred) = authDelegate.resolveAuthChallenge(proxyChallenge)
             check(gotProxyDisp == .useCredential && gotProxyCred?.user == "alice@corp" && gotProxyCred?.password == "p@ss#1", "M-03: must provide percent-decoded proxy credentials for matching isProxy challenge")
 
             let retryChallenge = URLAuthenticationChallenge(
@@ -805,12 +801,7 @@ struct NativeCoreFixesDriver {
                 error: nil,
                 sender: sender
             )
-            var gotRetryDisp: URLSession.AuthChallengeDisposition?
-            var gotRetryCred: URLCredential?
-            authDelegate.urlSession(URLSession.shared, task: dummyTask, didReceive: retryChallenge) { disp, cred in
-                gotRetryDisp = disp
-                gotRetryCred = cred
-            }
+            let (gotRetryDisp, gotRetryCred) = authDelegate.resolveAuthChallenge(retryChallenge)
             check(gotRetryDisp == .performDefaultHandling && gotRetryCred == nil, "M-03: must not retry proxy credentials when previousFailureCount > 0")
 
             let originSpace = URLProtectionSpace(
@@ -828,12 +819,7 @@ struct NativeCoreFixesDriver {
                 error: nil,
                 sender: sender
             )
-            var gotOriginDisp: URLSession.AuthChallengeDisposition?
-            var gotOriginCred: URLCredential?
-            authDelegate.urlSession(URLSession.shared, task: dummyTask, didReceive: originChallenge) { disp, cred in
-                gotOriginDisp = disp
-                gotOriginCred = cred
-            }
+            let (gotOriginDisp, gotOriginCred) = authDelegate.resolveAuthChallenge(originChallenge)
             check(gotOriginDisp == .performDefaultHandling && gotOriginCred == nil, "M-03: must never send proxy credentials to origin server challenges")
         }
 

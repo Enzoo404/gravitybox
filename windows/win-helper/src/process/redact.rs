@@ -357,7 +357,7 @@ pub struct CliProxyServerScan {
 }
 
 /// Extract and redact `--proxy-server` value from a process command line (if present).
-#[cfg(test)]
+#[allow(dead_code)]
 pub fn extract_cli_proxy_server(cmd_line: &str) -> Option<String> {
     scan_cli_proxy_server(cmd_line).value
 }

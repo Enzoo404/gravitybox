@@ -499,32 +499,30 @@ extension AppUpdateManager {
             super.init()
         }
 
-        func urlSession(
-            _ session: URLSession,
-            task: URLSessionTask,
-            willPerformHTTPRedirection response: HTTPURLResponse,
-            newRequest request: URLRequest,
-            completionHandler: @escaping @Sendable (URLRequest?) -> Void
-        ) {
+        func resolveRedirect(_ request: URLRequest) -> URLRequest? {
             // followRedirects=false：把 3xx 原样交给调用方解析 Location，绝不跟随。
             guard followRedirects else {
-                completionHandler(nil)
-                return
+                return nil
             }
             guard let targetURL = request.url,
                   AppUpdateManager.hasAllowedHttpsOrigin(targetURL, allowedHosts: allowedHosts) else {
-                completionHandler(nil)
-                return
+                return nil
             }
-            completionHandler(request)
+            return request
         }
 
         func urlSession(
             _ session: URLSession,
             task: URLSessionTask,
-            didReceive challenge: URLAuthenticationChallenge,
-            completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-        ) {
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest
+        ) async -> URLRequest? {
+            resolveRedirect(request)
+        }
+
+        func resolveAuthChallenge(
+            _ challenge: URLAuthenticationChallenge
+        ) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
             let space = challenge.protectionSpace
             let method = space.authenticationMethod
             let allowedMethod = method == NSURLAuthenticationMethodHTTPBasic
@@ -534,16 +532,24 @@ extension AppUpdateManager {
                   challenge.previousFailureCount == 0,
                   allowedMethod,
                   !proxyCredentials.isEmpty else {
-                completionHandler(.performDefaultHandling, nil)
-                return
+                return (.performDefaultHandling, nil)
             }
             let host = space.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard let matched = proxyCredentials.first(where: { $0.host == host && $0.port == space.port }) else {
-                completionHandler(.performDefaultHandling, nil)
-                return
+                return (.performDefaultHandling, nil)
             }
             let credential = URLCredential(user: matched.user, password: matched.password, persistence: .forSession)
-            completionHandler(.useCredential, credential)
+            return (.useCredential, credential)
+        }
+
+        // 使用 Swift async 委托签名以规避 Xcode 16 / macOS 15 SDK 与 macOS 26+ SDK 在
+        // completionHandler (@MainActor @Sendable vs @Sendable) 上的声明差异，运行时自动桥接至同名 Obj-C selector。
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            didReceive challenge: URLAuthenticationChallenge
+        ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+            resolveAuthChallenge(challenge)
         }
     }
 

@@ -2939,7 +2939,7 @@ test('v1.3.1 final audit regressions: cursor fallback trim, revalue journal prot
   const rustProcSrc = await readFile(join(process.cwd(), 'windows/win-helper/src/process/redact.rs'), 'utf8');
   assert.match(rustProcSrc, /fn is_chromium_proxy_rule_scheme\(/);
   assert.match(rustProcSrc, /non_empty_segments\.iter\(\)\.all\(/);
-  assert.match(rustProcSrc, /\.trim_end_matches\('\/'\)\s*\.contains\(\|c\| matches!\(c, '\/' \| '\?' \| '#'\)\)/);
+  assert.match(rustProcSrc, /\.trim_end_matches\('\/'\)\s*\.contains\(\['\/',\s*'\?',\s*'#'\]\)/);
   assert.match(rustProcSrc, /if has_ambiguous_suffix && idx \+ 1 < total_segments \{\s*return None;\s*\}/);
   assert.doesNotMatch(rustProcSrc, /if trimmed\.contains\('='\)/);
 
