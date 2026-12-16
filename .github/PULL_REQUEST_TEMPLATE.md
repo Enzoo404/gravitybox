@@ -14,7 +14,7 @@
 
 ## Checklist / 自检清单
 
-- [ ] Ran `npm run lint`, `npm run test:changed` (or `npm test`), and `npm run check:arch` (+ `npm run verify` for runtime/dict/native/release changes; `test:native-ui` for native UI; `audit:poster` for poster layouts; `test:win` on Windows for `src/platform/` or `windows/` with `sourceDigest` isolation)
+- [ ] Ran `npm run gate -- push` (or `npm run gate -- pr`; use `npm run gate -- release` before packaging; `test:native-ui` for native UI; `audit:poster` for poster layouts; `test:win` on Windows for `src/platform/` or `windows/` with `sourceDigest` isolation)
 - [ ] Privacy & copyright clean: no upstream `vendor/` binaries, real emails, OAuth tokens, or local paths
 - [ ] Conventional Commits followed
 

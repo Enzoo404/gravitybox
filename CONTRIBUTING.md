@@ -16,10 +16,10 @@ npm ci
 npm run doctor          # Verify local toolchain
 npm run setup:dev       # Enable .githooks (pre-commit privacy + Biome; pre-push test:changed)
 
-# Fast daily loop (macOS sandboxed incremental app, lint & impacted tests)
+# Fast daily loop (macOS sandboxed incremental app & unified gate)
 npm run dev:mac         # Flags: -- --watch | -- --live | -- --build-only
-npm run lint
-npm run test:changed    # Pass -- --all to force full test:fast
+npm run gate -- push    # Change-aware parallel gate (AST impacted tests + incremental Swift; pass --all for full fast)
+npm run gate -- --fix   # Auto-format new TS/JS + changed Rust, tighten ratchets, prune stale cache
 ```
 
 ## 2. Core Engineering Boundaries
@@ -34,29 +34,31 @@ npm run test:changed    # Pass -- --all to force full test:fast
 
 | Command | Scope |
 | :--- | :--- |
+| `npm run gate -- commit` | Staged pre-commit gate (`<0.5s`: privacy + Biome lint/new-file format + staged JSON syntax) |
+| `npm run gate -- push` | Change-aware parallel DAG gate (`tools/gate/scope.mjs` AST dependency graph + incremental Swift + Rust/frontend checks) |
+| `npm run gate` (`pr`) | Full PR gate with `.cache/gate/` content-addressed cache: privacy v2 (high-entropy), Biome, arch-ratchet v2, three-stack IPC & security invariants, workflow & dependency audits, docs/contracts, LPT unit tests, SQLite persistence migration, core coverage ratchet, dictionary gates, headless browser E2E, poster visual audit, incremental native Swift tests |
+| `npm run gate -- release` | Zero-cache (`--no-cache`) full release gate + Swift `-O -whole-module-optimization` + strict consistency check + `.cache/gate/verified-release.json` stamp (single version via `--target-app-version <x.y.z>`) |
+| `npm run gate -- --explain` / `--fix` / `--failed-first` / `--sarif` | Dry-run DAG & cache preview / auto-fix formats & ratchets / prioritize last-failed suites / export SARIF 2.1.0 |
 | `npm run dev:mac` | Incremental `-Onone` `.cache/GravityBox-dev.app` (symlinks `dist/`/`dict/`/`assets/`, sandbox `.cache/dev-mac-state`) |
-| `npm run lint` / `format` | Biome static lint (unused imports/vars across `src/`/`runtime/`/`tools/`/`test/`/`windows/app/`) & formatting |
-| `npm run test:changed` | Dependency-graph gate (`tools/change-scope.mjs` + `pre-push-gate.mjs`); auto-falls back to `test:fast` on core edits |
-| `npm run test:unit` / `test:fast` / `test:native` | Full unit+native, non-native fast, or lightweight native tests (LPT-scheduled in `tools/run-tests.mjs`; partial runs skip release stamp) |
-| `npm run test:native-ui` | 6 parallel AppKit UI suites (`test/native-ui/*.swift`); single suite via `GRAVITYBOX_UI_SUITE=<core\|accounts\|ssh-usage\|ssh-privacy\|usage-quota\|insights-annual>` (excluded from default CI; always verify real UI manually) |
+| `npm run lint` / `format` | Biome static lint (correctness, security, React 19 hooks) & formatting |
+| `npm run test:unit` / `test:fast` / `test:native` | Full unit+native, non-native fast, or lightweight native tests (historical-timing LPT-scheduled in `tools/run-tests.mjs`) |
+| `npm run test:native-ui` | 6 parallel AppKit UI suites (`test/native-ui/*.swift`); single suite via `GRAVITYBOX_UI_SUITE=<core\|accounts\|ssh-usage\|ssh-privacy\|usage-quota\|insights-annual>` |
 | `npm run test:browser` | 4-way parallel headless Chromium CDP regression (`node tools/setup-test-browser.mjs` pins `mac-arm64`/`mac-x64`/`linux64` with archive+binary SHA-256; filter via `--suite <core\|settings\|hud\|modern>` or `--filter <name>`) |
-| `npm run check:arch` / `check:privacy` | Zero-debt ratchet (`<= 800` lines/file, `0` cycles, `0` explicit `any`, `runtime/` `checkJs`) & privacy scan |
-| `npm run audit:poster` | Headless Chrome audit for Orbit annual posters (fails on G1/G2 empty regions or G3 text overlaps; run after `build`) |
+| `npm run audit:poster` | Headless Chrome audit for Orbit annual posters (fails on G1/G2 empty regions or G3 text overlaps; integrated into `browser-e2e` CI) |
 | `node tools/check-docs.mjs --source-only` | Doc sync, audience isolation (`README.md` EN-only), and cross-platform manifest version check |
-| `npm run verify` / `verify:strict` | Full release gate (privacy, arch, clean, build, pricing, unit/native, browser, Swift `-O`, dictionary coverage); single version via `node tools/verify.mjs --target-app-version <x.y.z>` |
 | `npm run screenshots` | Regenerate 2x Retina assets (`screenshots:mac` 44 / `screenshots:win` 44 / `screenshots:hud` 20); `test:native-ui` only writes PNGs with `GRAVITYBOX_CAPTURE_SCREENSHOTS=1` |
-| `npm run package:mac` / `smoke:mac` / `package:mac:full` | Build `.app`/`.dmg` and verify hash, signature, bundled Node 22, and UDS IPC loop |
-| `npm run test:win` / `package:win` / `smoke:win` | Windows backend+Rust tests, `.zip` (pass `--installer` for user-level NSIS `.exe`), and Named Pipe IPC smoke test |
+| `npm run package:mac` / `smoke:mac` / `package:mac:full` | Build `.app`/`.dmg`, run artifact forensics (`tools/gate/artifact-forensics.mjs`), and verify hash, signature, bundled Node 22, and UDS IPC loop |
+| `npm run test:win` / `package:win` / `smoke:win` | Windows backend+Rust tests (`cargo fmt --check` + `cargo clippy --all-targets -- -D warnings`), `.zip`/`-setup.exe`, and Named Pipe IPC smoke test |
 | `npm run release:bump -- <X.Y.Z> [--seal] [--dry-run]` | Atomically sync all dual-platform manifests & own Rust crates (untouched third-party `Cargo.lock`) |
 | `npm run clean:artifacts` | Preview cleanable local build/DMG/Rust caches (pass `-- --apply` to delete) |
 
-**Git Hooks & CI**: `.githooks/pre-commit` runs staged privacy + Biome lint; `pre-push` runs `test:changed` on topic branches. `.github/workflows/ci.yml` shares `tools/change-scope.mjs --ci`, running `unit-and-dict` and `browser-e2e` on `ubuntu-latest` and `native-swift` (Swift `-O`, `test:native`, Darwin unit tests) on `macos-15`. Windows CI (`ci-windows.yml`) and packaging (`package-windows.yml`) run independently on `windows-latest`.
+**Git Hooks & CI**: `.githooks/pre-commit` runs `gate commit`; `pre-push` runs `gate push` on topic branches and `gate release` on `main`/`release/*`/tags. Both `.github/workflows/ci.yml` and `.github/workflows/ci-windows.yml` share the single routing source of truth `tools/gate/scope.mjs --ci`, running static/security/SARIF gates, `unit-and-dict`, `browser-e2e` (+ `poster-audit`), `native-swift` (+ core coverage ratchet), and Windows `fmt`/`clippy -D warnings`/Tauri checks. Weekly security & dependency audits run via `.github/workflows/security-audit.yml`; `release.yml` attests SLSA Build Provenance for macOS DMG and Windows ZIP/EXE artifacts.
 
 ## 4. Branching, Commits & PR Workflow
 
 - **Trunk-Based**: `main` is the sole releasable branch (`CI Gate` required). Use short-lived topic branches (`feat/`, `fix/`, `docs/`, `chore/`); unfinished work stays off `main`. CI triggers on PRs and `main`/`release/**` pushes (open a draft PR for early CI). Cut releases from `main`; create temporary `release/x.y.x` only to patch older releases while `main` has unreleased commits.
 - **Conventional Commits**: `feat(scope): ...`, `fix(scope): ...`, `style(native-ui): ...`, `refactor(scope): ...`, `test(scope): ...`, `docs(scope): ...`.
-- **PR Steps**: Fork (or branch from `main`) → implement with tests → run `npm run lint` + `npm run test:changed` (plus `npm test`/`verify` for runtime, dict, native, or release changes; `npm run test:win` on Windows for `src/platform/` or `windows/`) → open PR against `Enzoo404/gravitybox:main`.
+- **PR Steps**: Fork (or branch from `main`) → implement with tests → run `npm run gate -- push` (or `npm run gate -- pr` for runtime, dict, native, or release changes; `npm run test:win` on Windows for `src/platform/` or `windows/`) → open PR against `Enzoo404/gravitybox:main`.
 
 ## 5. Maintenance & Release Process
 

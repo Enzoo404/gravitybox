@@ -328,6 +328,7 @@ export function buildGateRegistry() {
       label: '单元与集成测试',
       profiles: ['push', 'pr', 'release'],
       dependsOn: ['build-ts'],
+      exclusiveSlot: 'heavy-test',
       priority: 30,
       cacheable: false,
       when: (ctx) => {
@@ -414,6 +415,7 @@ export function buildGateRegistry() {
       label: '无头浏览器 CDP 回归',
       profiles: ['pr', 'release'],
       dependsOn: ['build-ts'],
+      exclusiveSlot: 'heavy-test',
       priority: 35,
       cacheable: true,
       when: (ctx) => {
@@ -445,6 +447,7 @@ export function buildGateRegistry() {
       label: '海报视觉空洞与文本碰撞审计 (G1/G2/G3)',
       profiles: ['pr', 'release'],
       dependsOn: ['build-ts'],
+      exclusiveSlot: 'heavy-test',
       priority: 36,
       cacheable: true,
       when: (ctx) => {
@@ -470,6 +473,7 @@ export function buildGateRegistry() {
       label: '高风险核心域覆盖率棘轮',
       profiles: ['pr', 'release'],
       dependsOn: ['build-ts'],
+      exclusiveSlot: 'heavy-test',
       priority: 37,
       cacheable: true,
       inputs: async () => ({
