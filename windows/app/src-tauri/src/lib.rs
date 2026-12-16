@@ -45,15 +45,8 @@ fn read_personalize_dword(value_name: &str) -> Option<u32> {
         .chain(Some(0))
         .collect();
     let mut hkey: HKEY = null_mut();
-    let open_res = unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            subkey.as_ptr(),
-            0,
-            KEY_QUERY_VALUE,
-            &mut hkey,
-        )
-    };
+    let open_res =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_QUERY_VALUE, &mut hkey) };
     if open_res != ERROR_SUCCESS || hkey.is_null() {
         return None;
     }
@@ -85,10 +78,7 @@ fn is_transparency_enabled_from_reg(enable_transparency: Option<u32>) -> bool {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-fn resolve_initial_is_dark_with_system(
-    theme_mode: &str,
-    system_apps_use_light_theme: Option<u32>,
-) -> bool {
+fn resolve_initial_is_dark_with_system(theme_mode: &str, system_apps_use_light_theme: Option<u32>) -> bool {
     match theme_mode.trim().to_ascii_lowercase().as_str() {
         "dark" => true,
         "light" => false,
@@ -99,10 +89,10 @@ fn resolve_initial_is_dark_with_system(
 #[cfg_attr(not(windows), allow(dead_code))]
 fn solid_backdrop_rgba(is_tray: bool, is_dark: bool) -> (u8, u8, u8, u8) {
     match (is_tray, is_dark) {
-        (false, true) => (29, 30, 34, 255),    // #1d1e22 (--shell-bg dark)
+        (false, true) => (29, 30, 34, 255),     // #1d1e22 (--shell-bg dark)
         (false, false) => (243, 245, 249, 255), // #f3f5f9 (--shell-bg light)
-        (true, true) => (32, 32, 38, 255),     // #202026 (--tray-bg dark)
-        (true, false) => (238, 240, 245, 255), // #eef0f5 (--tray-bg light)
+        (true, true) => (32, 32, 38, 255),      // #202026 (--tray-bg dark)
+        (true, false) => (238, 240, 245, 255),  // #eef0f5 (--tray-bg light)
     }
 }
 
@@ -116,10 +106,7 @@ fn resolve_initial_is_dark(theme_mode: &str) -> bool {
     match theme_mode.trim().to_ascii_lowercase().as_str() {
         "dark" => true,
         "light" => false,
-        _ => resolve_initial_is_dark_with_system(
-            theme_mode,
-            read_personalize_dword("AppsUseLightTheme"),
-        ),
+        _ => resolve_initial_is_dark_with_system(theme_mode, read_personalize_dword("AppsUseLightTheme")),
     }
 }
 
@@ -214,8 +201,7 @@ fn detect_windows_ui_locale() -> Option<String> {
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{
-        RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, REG_MULTI_SZ,
-        REG_SZ,
+        RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, REG_MULTI_SZ, REG_SZ,
     };
 
     fn read_first_wide_reg_string(
@@ -226,15 +212,8 @@ fn detect_windows_ui_locale() -> Option<String> {
     ) -> Option<String> {
         let subkey: Vec<u16> = OsStr::new(subkey_path).encode_wide().chain(Some(0)).collect();
         let mut hkey: HKEY = null_mut();
-        let open_res = unsafe {
-            RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                subkey.as_ptr(),
-                0,
-                KEY_QUERY_VALUE,
-                &mut hkey,
-            )
-        };
+        let open_res =
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_QUERY_VALUE, &mut hkey) };
         if open_res != ERROR_SUCCESS || hkey.is_null() {
             return None;
         }
@@ -287,14 +266,7 @@ fn detect_windows_ui_locale() -> Option<String> {
         REG_MULTI_SZ,
         512,
     )
-    .or_else(|| {
-        read_first_wide_reg_string(
-            r"Control Panel\International",
-            "LocaleName",
-            REG_SZ,
-            256,
-        )
-    })
+    .or_else(|| read_first_wide_reg_string(r"Control Panel\International", "LocaleName", REG_SZ, 256))
 }
 
 #[cfg(not(windows))]
@@ -401,7 +373,11 @@ pub fn run() {
                                     env!("CARGO_PKG_VERSION"),
                                 ) {
                                     updater::store_post_update_notice(Some(committed.clone()));
-                                    let _ = tauri::Emitter::emit(&app_handle_boot, "post-update-notice", &committed);
+                                    let _ = tauri::Emitter::emit(
+                                        &app_handle_boot,
+                                        "post-update-notice",
+                                        &committed,
+                                    );
                                 }
                             } else {
                                 updater::mark_post_update_backend_failed(
@@ -474,19 +450,17 @@ pub fn run() {
                 }
 
                 let handle = app.handle().clone();
-                tray_win.on_window_event(move |event| {
-                    match event {
-                        WindowEvent::CloseRequested { api, .. } => {
-                            api.prevent_close();
+                tray_win.on_window_event(move |event| match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        hide_tray_window(&handle);
+                    }
+                    WindowEvent::Focused(false) => {
+                        if !is_within_tray_show_grace() && !is_tray_autohide_suppressed() {
                             hide_tray_window(&handle);
                         }
-                        WindowEvent::Focused(false) => {
-                            if !is_within_tray_show_grace() && !is_tray_autohide_suppressed() {
-                                hide_tray_window(&handle);
-                            }
-                        }
-                        _ => {}
                     }
+                    _ => {}
                 });
 
                 if start_tray {
@@ -565,17 +539,35 @@ mod tests {
 
     #[test]
     fn explicit_language_overrides_system_locale() {
-        assert!(resolve_initial_tray_is_english_with_locale(Some("en"), Some("zh-CN")));
-        assert!(!resolve_initial_tray_is_english_with_locale(Some("zh-Hans"), Some("en-US")));
+        assert!(resolve_initial_tray_is_english_with_locale(
+            Some("en"),
+            Some("zh-CN")
+        ));
+        assert!(!resolve_initial_tray_is_english_with_locale(
+            Some("zh-Hans"),
+            Some("en-US")
+        ));
     }
 
     #[test]
     fn system_language_uses_windows_ui_locale() {
         assert!(resolve_initial_tray_is_english_with_locale(None, Some("en-US")));
-        assert!(resolve_initial_tray_is_english_with_locale(Some("system"), Some("en-GB")));
-        assert!(resolve_initial_tray_is_english_with_locale(Some("system"), Some("ja-JP")));
-        assert!(!resolve_initial_tray_is_english_with_locale(Some("system"), Some("zh-CN")));
-        assert!(!resolve_initial_tray_is_english_with_locale(Some("system"), Some("zh-TW")));
+        assert!(resolve_initial_tray_is_english_with_locale(
+            Some("system"),
+            Some("en-GB")
+        ));
+        assert!(resolve_initial_tray_is_english_with_locale(
+            Some("system"),
+            Some("ja-JP")
+        ));
+        assert!(!resolve_initial_tray_is_english_with_locale(
+            Some("system"),
+            Some("zh-CN")
+        ));
+        assert!(!resolve_initial_tray_is_english_with_locale(
+            Some("system"),
+            Some("zh-TW")
+        ));
         assert!(!resolve_initial_tray_is_english_with_locale(None, None));
     }
 

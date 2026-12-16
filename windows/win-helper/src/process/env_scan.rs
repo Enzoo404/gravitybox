@@ -58,7 +58,11 @@ fn parse_port_from_ls_address(raw: &str) -> Option<u16> {
     let trimmed = raw.trim().trim_end_matches('/');
     let (_, port_part) = trimmed.rsplit_once(':')?;
     let port: u16 = port_part.parse().ok()?;
-    if port > 0 { Some(port) } else { None }
+    if port > 0 {
+        Some(port)
+    } else {
+        None
+    }
 }
 
 /// Scan a UTF-16LE Windows environment block (`KEY=VAL\0KEY2=VAL2\0\0`) for:
@@ -182,7 +186,7 @@ pub fn scan_env_utf16_for_proxy(words: &[u16]) -> EnvProxyScan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process::{ProxyProcessInfo, extract_cli_proxy_server};
+    use crate::process::{extract_cli_proxy_server, ProxyProcessInfo};
 
     #[test]
     fn parses_csrf_token_from_utf16_env_block() {

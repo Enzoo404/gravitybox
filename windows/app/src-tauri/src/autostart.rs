@@ -41,15 +41,8 @@ mod win_autostart {
         let subkey = to_wide_null(RUN_KEY_PATH);
         let value_name = to_wide_null(VALUE_NAME);
         let mut hkey: HKEY = null_mut();
-        let status = unsafe {
-            RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                subkey.as_ptr(),
-                0,
-                KEY_QUERY_VALUE,
-                &mut hkey,
-            )
-        };
+        let status =
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_QUERY_VALUE, &mut hkey) };
         if status != ERROR_SUCCESS {
             return Ok(false);
         }
@@ -73,22 +66,14 @@ mod win_autostart {
         let subkey = to_wide_null(RUN_KEY_PATH);
         let value_name = to_wide_null(VALUE_NAME);
         let mut hkey: HKEY = null_mut();
-        let status = unsafe {
-            RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                subkey.as_ptr(),
-                0,
-                KEY_SET_VALUE,
-                &mut hkey,
-            )
-        };
+        let status =
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_SET_VALUE, &mut hkey) };
         if status != ERROR_SUCCESS {
             return Err(format!("无法打开 Windows 启动项注册表键 (error {})", status));
         }
         let guard = RegKeyGuard(hkey);
         if enabled {
-            let exe = std::env::current_exe()
-                .map_err(|e| format!("无法获取当前可执行文件路径: {}", e))?;
+            let exe = std::env::current_exe().map_err(|e| format!("无法获取当前可执行文件路径: {}", e))?;
             let clean_exe = normalize_run_exe_path(&exe);
             let command = format!("\"{}\" --minimized", clean_exe);
             let wide_cmd = to_wide_null(&command);

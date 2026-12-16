@@ -21,7 +21,9 @@ fn graceful_close_args_never_force_kill_by_default_and_require_explicit_confirm(
             "2500",
         ]
     );
-    assert!(!default_args.iter().any(|a| a.contains("confirm-background-exit") || a.contains("terminate-background")));
+    assert!(!default_args
+        .iter()
+        .any(|a| a.contains("confirm-background-exit") || a.contains("terminate-background")));
 
     let ignored_detached_without_confirm = build_graceful_close_args(
         r"C:\Program Files\Antigravity",
@@ -65,8 +67,8 @@ fn graceful_close_args_never_force_kill_by_default_and_require_explicit_confirm(
 
 #[test]
 fn remove_stale_devtools_port_removes_regular_file_only() {
-    let tmp = strip_verbatim_prefix(&std::env::temp_dir())
-        .join(format!("gb-dtp-test-{}", std::process::id()));
+    let tmp =
+        strip_verbatim_prefix(&std::env::temp_dir()).join(format!("gb-dtp-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
 
@@ -120,11 +122,8 @@ fn proxy_url_and_override_validation_rejects_injection_and_non_http_schemes() {
     assert_eq!(np, "127.0.0.1,localhost,::1,*.corp.local,10.*");
 
     // VC-P2-31: Semicolon-delimited ProxyServer strings with surrounding spaces must parse
-    let (h2, hs2, _) = parse_windows_proxy_server_value(
-        "http=127.0.0.1:7890; https=127.0.0.1:7891",
-        "",
-    )
-    .expect("proxy server with spaces after semicolon must parse");
+    let (h2, hs2, _) = parse_windows_proxy_server_value("http=127.0.0.1:7890; https=127.0.0.1:7891", "")
+        .expect("proxy server with spaces after semicolon must parse");
     assert_eq!(h2, "http://127.0.0.1:7890");
     assert_eq!(hs2, "http://127.0.0.1:7891");
 
@@ -408,7 +407,10 @@ fn classify_running_proxy_processes_covers_all_runtime_states() {
         ],
     );
     assert_eq!(main_mismatch_ls_match.running_state, "mismatch");
-    assert_eq!(main_mismatch_ls_match.actual_url.as_deref(), Some("http://127.0.0.1:9999"));
+    assert_eq!(
+        main_mismatch_ls_match.actual_url.as_deref(),
+        Some("http://127.0.0.1:9999")
+    );
 
     // 10. 9-02: Chromium --proxy-server mismatch detected even when env matches
     let cli_mismatch = classify_running_proxy_processes(

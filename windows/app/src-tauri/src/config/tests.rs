@@ -35,7 +35,10 @@ fn ui_config_patch_updates_auto_dictionary_sync_enabled() {
     assert!(loaded.auto_dictionary_sync_enabled);
 
     let serialized = serde_json::to_value(&loaded).expect("serialize UiConfig");
-    assert_eq!(serialized.get("autoDictionarySyncEnabled"), Some(&Value::Bool(true)));
+    assert_eq!(
+        serialized.get("autoDictionarySyncEnabled"),
+        Some(&Value::Bool(true))
+    );
     assert!(serialized.get("auto_dictionary_sync_enabled").is_none());
 
     let _ = fs::remove_dir_all(&dir);
@@ -79,8 +82,7 @@ fn load_config_backward_compatible_when_privacy_mask_accounts_omitted() {
     let reloaded = load_config(&dir);
     assert!(reloaded.privacy_mask_accounts);
 
-    let raw: Value =
-        serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+    let raw: Value = serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
     assert_eq!(raw.get("privacyMaskAccounts"), Some(&Value::Bool(true)));
     assert_eq!(
         raw.get("externalCustomKey"),
@@ -127,8 +129,7 @@ fn save_config_patch_merges_partial_fields_concurrently_without_lost_updates() {
     assert!(cleared.app_language.is_none());
     assert_eq!(cleared.theme_mode, "dark");
 
-    let raw: Value =
-        serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+    let raw: Value = serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
     assert_eq!(
         raw.get("externalCustomKey"),
         Some(&Value::String("keep-me".to_string()))

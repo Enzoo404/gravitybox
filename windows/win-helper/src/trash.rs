@@ -7,20 +7,19 @@ use std::ptr;
 use serde::{Deserialize, Serialize};
 use windows_sys::core::{GUID, PCWSTR};
 use windows_sys::Win32::Foundation::{
-    BOOL, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GetLastError, HWND, S_FALSE, S_OK,
+    GetLastError, BOOL, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, HWND, S_FALSE, S_OK,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW, GetFileAttributesW, GetFullPathNameW,
-    GetVolumePathNameW, INVALID_FILE_ATTRIBUTES,
+    GetDriveTypeW, GetFileAttributesW, GetFullPathNameW, GetVolumePathNameW, FILE_ATTRIBUTE_REPARSE_POINT,
+    INVALID_FILE_ATTRIBUTES,
 };
 use windows_sys::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-    CoUninitialize,
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows_sys::Win32::UI::Shell::{
-    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOFX_RECYCLEONDELETE,
-    FileOperation, SHCreateItemFromParsingName, SHQUERYRBINFO, SHQueryRecycleBinW,
+    FileOperation, SHCreateItemFromParsingName, SHQueryRecycleBinW, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO,
+    FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHQUERYRBINFO,
 };
 
 use crate::error::HelperError;
@@ -40,8 +39,7 @@ const IID_ISHELL_ITEM: GUID = GUID::from_u128(0x43826d1e_e718_42ee_bc55_a1e261c3
 /// Minimal `IUnknown` vtable prefix (slots 0..=2) for RAII `Release()`.
 #[repr(C)]
 struct IUnknownVtbl {
-    query_interface:
-        unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
+    query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
     add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
     release: unsafe extern "system" fn(*mut c_void) -> u32,
 }
@@ -50,50 +48,29 @@ struct IUnknownVtbl {
 #[repr(C)]
 struct IFileOperationVtbl {
     // IUnknown (slots 0..=2)
-    query_interface:
-        unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
+    query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
     add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
     release: unsafe extern "system" fn(*mut c_void) -> u32,
     // IFileOperation (slots 3..=22)
     advise: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut u32) -> i32, // 3
-    unadvise: unsafe extern "system" fn(*mut c_void, u32) -> i32,                  // 4
-    set_operation_flags: unsafe extern "system" fn(*mut c_void, u32) -> i32,       // 5
-    set_progress_message: unsafe extern "system" fn(*mut c_void, PCWSTR) -> i32,   // 6
+    unadvise: unsafe extern "system" fn(*mut c_void, u32) -> i32,                 // 4
+    set_operation_flags: unsafe extern "system" fn(*mut c_void, u32) -> i32,      // 5
+    set_progress_message: unsafe extern "system" fn(*mut c_void, PCWSTR) -> i32,  // 6
     set_progress_dialog: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32, // 7
-    set_properties: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32,    // 8
-    set_owner_window: unsafe extern "system" fn(*mut c_void, HWND) -> i32,         // 9
+    set_properties: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32,   // 8
+    set_owner_window: unsafe extern "system" fn(*mut c_void, HWND) -> i32,        // 9
     apply_properties_to_item: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32, // 10
     apply_properties_to_items: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32, // 11
-    rename_item:
-        unsafe extern "system" fn(*mut c_void, *mut c_void, PCWSTR, *mut c_void) -> i32, // 12
+    rename_item: unsafe extern "system" fn(*mut c_void, *mut c_void, PCWSTR, *mut c_void) -> i32, // 12
     rename_items: unsafe extern "system" fn(*mut c_void, *mut c_void, PCWSTR) -> i32, // 13
-    move_item: unsafe extern "system" fn(
-        *mut c_void,
-        *mut c_void,
-        *mut c_void,
-        PCWSTR,
-        *mut c_void,
-    ) -> i32, // 14
+    move_item: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void, PCWSTR, *mut c_void) -> i32, // 14
     move_items: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) -> i32, // 15
-    copy_item: unsafe extern "system" fn(
-        *mut c_void,
-        *mut c_void,
-        *mut c_void,
-        PCWSTR,
-        *mut c_void,
-    ) -> i32, // 16
+    copy_item: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void, PCWSTR, *mut c_void) -> i32, // 16
     copy_items: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) -> i32, // 17
     delete_item: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void) -> i32, // 18
-    delete_items: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32,      // 19
-    new_item: unsafe extern "system" fn(
-        *mut c_void,
-        *mut c_void,
-        u32,
-        PCWSTR,
-        PCWSTR,
-        *mut c_void,
-    ) -> i32, // 20
-    perform_operations: unsafe extern "system" fn(*mut c_void) -> i32,             // 21
+    delete_items: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32,            // 19
+    new_item: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, PCWSTR, PCWSTR, *mut c_void) -> i32, // 20
+    perform_operations: unsafe extern "system" fn(*mut c_void) -> i32, // 21
     get_any_operations_aborted: unsafe extern "system" fn(*mut c_void, *mut BOOL) -> i32, // 22
 }
 
@@ -102,7 +79,11 @@ struct ComObject(*mut c_void);
 
 impl ComObject {
     fn new(ptr: *mut c_void) -> Option<Self> {
-        if ptr.is_null() { None } else { Some(Self(ptr)) }
+        if ptr.is_null() {
+            None
+        } else {
+            Some(Self(ptr))
+        }
     }
 
     fn as_ptr(&self) -> *mut c_void {
@@ -129,9 +110,7 @@ impl ComStaGuard {
     fn init() -> Result<Self, HelperError> {
         let hr = unsafe { CoInitializeEx(ptr::null_mut(), COINIT_APARTMENTTHREADED as u32) };
         if hr == S_OK || hr == S_FALSE {
-            Ok(Self {
-                should_uninit: true,
-            })
+            Ok(Self { should_uninit: true })
         } else {
             Err(HelperError::new(
                 "COM_INIT_FAILED",
@@ -274,14 +253,8 @@ fn resolve_full_path_for_shell(raw: &str) -> Result<(String, String), HelperErro
     let mut cap: usize = 512;
     let normalized = loop {
         let mut buf = vec![0u16; cap];
-        let written = unsafe {
-            GetFullPathNameW(
-                wide.as_ptr(),
-                buf.len() as u32,
-                buf.as_mut_ptr(),
-                ptr::null_mut(),
-            )
-        };
+        let written =
+            unsafe { GetFullPathNameW(wide.as_ptr(), buf.len() as u32, buf.as_mut_ptr(), ptr::null_mut()) };
         if written == 0 {
             let err = unsafe { GetLastError() };
             return Err(HelperError::win32("GetFullPathNameW", err));
@@ -365,9 +338,7 @@ fn resolve_full_path_for_shell(raw: &str) -> Result<(String, String), HelperErro
     }
 
     let mut vol_buf = vec![0u16; norm_w.len().max(512)];
-    let vol_ok = unsafe {
-        GetVolumePathNameW(norm_w.as_ptr(), vol_buf.as_mut_ptr(), vol_buf.len() as u32)
-    };
+    let vol_ok = unsafe { GetVolumePathNameW(norm_w.as_ptr(), vol_buf.as_mut_ptr(), vol_buf.len() as u32) };
     if vol_ok == 0 {
         let err = unsafe { GetLastError() };
         return Err(HelperError::win32("GetVolumePathNameW", err));
@@ -410,9 +381,8 @@ fn move_paths_via_ifile_operation(resolved: &[(String, String)]) -> Result<Vec<S
             ),
         ));
     }
-    let op = ComObject::new(op_raw).ok_or_else(|| {
-        HelperError::new("TRASH_FAILED", "CoCreateInstance(FileOperation) returned null")
-    })?;
+    let op = ComObject::new(op_raw)
+        .ok_or_else(|| HelperError::new("TRASH_FAILED", "CoCreateInstance(FileOperation) returned null"))?;
     let vtbl = unsafe { &**(op.as_ptr() as *const *const IFileOperationVtbl) };
 
     // FOFX_RECYCLEONDELETE enforces fail-closed Recycle Bin deletion on Windows 8+
@@ -438,12 +408,7 @@ fn move_paths_via_ifile_operation(resolved: &[(String, String)]) -> Result<Vec<S
         let full_w = to_wide_null(full);
         let mut item_raw: *mut c_void = ptr::null_mut();
         let hr_item = unsafe {
-            SHCreateItemFromParsingName(
-                full_w.as_ptr(),
-                ptr::null_mut(),
-                &IID_ISHELL_ITEM,
-                &mut item_raw,
-            )
+            SHCreateItemFromParsingName(full_w.as_ptr(), ptr::null_mut(), &IID_ISHELL_ITEM, &mut item_raw)
         };
         if hr_item < 0 {
             return Err(HelperError::new(
@@ -454,9 +419,8 @@ fn move_paths_via_ifile_operation(resolved: &[(String, String)]) -> Result<Vec<S
                 ),
             ));
         }
-        let item = ComObject::new(item_raw).ok_or_else(|| {
-            HelperError::new("TRASH_FAILED", "SHCreateItemFromParsingName returned null")
-        })?;
+        let item = ComObject::new(item_raw)
+            .ok_or_else(|| HelperError::new("TRASH_FAILED", "SHCreateItemFromParsingName returned null"))?;
 
         let hr_del = unsafe { (vtbl.delete_item)(op.as_ptr(), item.as_ptr(), ptr::null_mut()) };
         if hr_del < 0 {
@@ -529,8 +493,7 @@ pub fn trash_move_from_stdin() -> Result<TrashMoveResponse, HelperError> {
     let mut raw = read_stdin_bounded()?;
     let parse_res: Result<TrashMoveInput, _> = serde_json::from_slice(&raw);
     zeroize_bytes(&mut raw);
-    let input = parse_res
-        .map_err(|_| HelperError::invalid_input("invalid JSON payload for trash-move"))?;
+    let input = parse_res.map_err(|_| HelperError::invalid_input("invalid JSON payload for trash-move"))?;
     trash_move_paths(&input.paths)
 }
 
@@ -626,10 +589,7 @@ mod tests {
 
     #[test]
     fn moves_temp_file_to_recycle_bin_via_ifile_operation() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let temp_path = std::env::temp_dir().join(format!("gravitybox-trash-unit-{nanos}.tmp"));
         fs::write(&temp_path, b"gravitybox IFileOperation recycle bin unit test").unwrap();
         assert!(temp_path.exists());

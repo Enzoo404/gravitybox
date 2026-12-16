@@ -22,7 +22,7 @@ fn is_process_alive(pid: u32) -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::{
-            CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, INVALID_HANDLE_VALUE,
+            CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE,
         };
         use windows_sys::Win32::System::Threading::{
             GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -126,7 +126,11 @@ impl ConfigFileLockGuard {
                             // P1-05: Coordinate stale lock reclaim through the shared atomic `.reclaim` lock
                             // (matching Node & macOS Swift) so concurrent reclaimers cannot unlink a new owner's lock.
                             let reclaim_path = PathBuf::from(format!("{}.reclaim", lock_path.display()));
-                            match fs::OpenOptions::new().write(true).create_new(true).open(&reclaim_path) {
+                            match fs::OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .open(&reclaim_path)
+                            {
                                 Ok(mut rf) => {
                                     let rpayload = format!(
                                         "{{\"pid\":{},\"nonce\":\"{}\"}}\n",
@@ -144,7 +148,9 @@ impl ConfigFileLockGuard {
                                     let same_content = match &owner_nonce {
                                         Some(n) => serde_json::from_str::<Value>(&latest_raw)
                                             .ok()
-                                            .and_then(|v| v.get("nonce").and_then(|x| x.as_str()).map(|s| s == n))
+                                            .and_then(|v| {
+                                                v.get("nonce").and_then(|x| x.as_str()).map(|s| s == n)
+                                            })
                                             .unwrap_or(false),
                                         None => latest_raw == raw_lock,
                                     };
@@ -168,19 +174,29 @@ impl ConfigFileLockGuard {
                                                 .and_then(|v| v.get("pid").and_then(|p| p.as_u64()))
                                                 .and_then(|p| u32::try_from(p).ok())
                                                 .filter(|&p| p > 0);
-                                            let rnonce = serde_json::from_str::<Value>(&rraw)
-                                                .ok()
-                                                .and_then(|v| v.get("nonce").and_then(|n| n.as_str()).map(|s| s.to_string()));
+                                            let rnonce =
+                                                serde_json::from_str::<Value>(&rraw).ok().and_then(|v| {
+                                                    v.get("nonce")
+                                                        .and_then(|n| n.as_str())
+                                                        .map(|s| s.to_string())
+                                                });
                                             let rdead = match rpid {
-                                                Some(pid) => !is_process_alive(pid) && rage >= CONFIG_LOCK_DEAD_GRACE,
+                                                Some(pid) => {
+                                                    !is_process_alive(pid) && rage >= CONFIG_LOCK_DEAD_GRACE
+                                                }
                                                 None => rage >= CONFIG_LOCK_CORRUPT_STALE_AGE,
                                             };
                                             if rdead {
-                                                let rlatest = fs::read_to_string(&reclaim_path).unwrap_or_default();
+                                                let rlatest =
+                                                    fs::read_to_string(&reclaim_path).unwrap_or_default();
                                                 let rsame = match &rnonce {
                                                     Some(n) => serde_json::from_str::<Value>(&rlatest)
                                                         .ok()
-                                                        .and_then(|v| v.get("nonce").and_then(|x| x.as_str()).map(|s| s == n))
+                                                        .and_then(|v| {
+                                                            v.get("nonce")
+                                                                .and_then(|x| x.as_str())
+                                                                .map(|s| s == n)
+                                                        })
                                                         .unwrap_or(false),
                                                     None => rlatest == rraw,
                                                 };
@@ -325,20 +341,10 @@ impl Default for UiConfig {
 
 const MAX_CONFIG_BYTES: u64 = 1_048_576;
 const CURRENT_NAVIGATION_VERSION: u32 = 6;
-const VALID_PAGE_KEYS: [&str; 6] = [
-    "overview",
-    "accounts",
-    "usage",
-    "insights",
-    "settings",
-    "about",
-];
+const VALID_PAGE_KEYS: [&str; 6] = ["overview", "accounts", "usage", "insights", "settings", "about"];
 
 fn page_key_to_index(key: &str) -> Option<u32> {
-    VALID_PAGE_KEYS
-        .iter()
-        .position(|k| *k == key)
-        .map(|i| i as u32)
+    VALID_PAGE_KEYS.iter().position(|k| *k == key).map(|i| i as u32)
 }
 
 fn index_to_page_key(idx: u32) -> &'static str {
@@ -421,8 +427,7 @@ pub fn load_config(state_dir: &Path) -> UiConfig {
         Ok(m) => m,
         Err(_) => return UiConfig::default(),
     };
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > MAX_CONFIG_BYTES
-    {
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > MAX_CONFIG_BYTES {
         return UiConfig::default();
     }
     let raw = match fs::read_to_string(&config_path) {
@@ -507,8 +512,8 @@ fn write_config_locked(
         }
     }
 
-    let payload = serde_json::to_string_pretty(&Value::Object(merged))
-        .map_err(|e| format!("配置格式化失败: {}", e))?;
+    let payload =
+        serde_json::to_string_pretty(&Value::Object(merged)).map_err(|e| format!("配置格式化失败: {}", e))?;
 
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -584,8 +589,8 @@ pub fn save_config_patch(state_dir: &Path, patch: Value) -> Result<UiConfig, Str
         }
     }
 
-    let merged_cfg: UiConfig = serde_json::from_value(Value::Object(known_map))
-        .map_err(|e| format!("配置字段格式无效: {}", e))?;
+    let merged_cfg: UiConfig =
+        serde_json::from_value(Value::Object(known_map)).map_err(|e| format!("配置字段格式无效: {}", e))?;
     let clean = normalize_ui_config(merged_cfg);
     write_config_locked(state_dir, &config_path, disk_map, clean)
 }

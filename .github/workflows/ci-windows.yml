@@ -108,6 +108,12 @@ jobs:
       - name: Run Windows desktop UI smoke test
         run: npm --prefix windows/app run smoke:ui
 
+      - name: Run Windows desktop Tauri Rust format & lint checks
+        working-directory: windows/app/src-tauri
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+
       - name: Run Windows desktop Tauri Rust tests
         working-directory: windows/app/src-tauri
         run: cargo test
@@ -163,9 +169,11 @@ jobs:
       - name: Run architecture gate
         run: node tools/check-arch.mjs
 
-      - name: Run Win32 helper Rust lint (clippy)
+      - name: Run Win32 helper Rust format & lint (clippy)
         working-directory: windows/win-helper
-        run: cargo clippy --all-targets
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
 
       - name: Run Win32 helper Rust tests
         working-directory: windows/win-helper

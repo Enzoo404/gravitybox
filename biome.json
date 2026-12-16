@@ -52,9 +52,14 @@
         "noUnsafeOptionalChaining": "error",
         "noUnusedImports": "error",
         "noUnusedVariables": "error",
+        "useHookAtTopLevel": "error",
         "useIsNan": "error",
         "useValidForDirection": "error",
         "useValidTypeof": "error"
+      },
+      "security": {
+        "noGlobalEval": "error",
+        "noDangerouslySetInnerHtml": "error"
       },
       "suspicious": {
         "noAsyncPromiseExecutor": "error",
@@ -63,13 +68,18 @@
         "noCompareNegZero": "error",
         "noDuplicateCase": "error",
         "noDuplicateClassMembers": "error",
+        "noDuplicateElseIf": "error",
         "noDuplicateObjectKeys": "error",
         "noDuplicateParameters": "error",
         "noFunctionAssign": "error",
         "noImportAssign": "error",
+        "noLabelVar": "error",
+        "noRedeclare": "error",
+        "noSelfCompare": "error",
         "noShadowRestrictedNames": "error",
         "noSparseArray": "error",
         "noUnsafeNegation": "error",
+        "noWith": "error",
         "useGetterReturn": "error"
       },
       "complexity": {

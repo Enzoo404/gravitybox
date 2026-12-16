@@ -18,8 +18,7 @@ use crate::error::HelperError;
 
 fn emit_json<T: Serialize>(value: &T) {
     let line = serde_json::to_string(value).unwrap_or_else(|_| {
-        r#"{"ok":false,"code":"SERIALIZE_ERROR","error":"failed to serialize response"}"#
-            .to_string()
+        r#"{"ok":false,"code":"SERIALIZE_ERROR","error":"failed to serialize response"}"#.to_string()
     });
     let stdout = io::stdout();
     let mut handle = stdout.lock();
@@ -30,8 +29,7 @@ fn emit_json<T: Serialize>(value: &T) {
 
 fn emit_json_sensitive<T: Serialize>(value: &T) {
     let line = serde_json::to_string(value).unwrap_or_else(|_| {
-        r#"{"ok":false,"code":"SERIALIZE_ERROR","error":"failed to serialize response"}"#
-            .to_string()
+        r#"{"ok":false,"code":"SERIALIZE_ERROR","error":"failed to serialize response"}"#.to_string()
     });
     let stdout = io::stdout();
     let mut handle = stdout.lock();
@@ -170,9 +168,7 @@ fn dispatch(mut args: Vec<String>) -> Result<(), HelperError> {
                         prefixes.push(v);
                     }
                 } else {
-                    return Err(HelperError::invalid_args(
-                        "unknown argument for app-processes",
-                    ));
+                    return Err(HelperError::invalid_args("unknown argument for app-processes"));
                 }
             }
             let resp = process::app_processes(&prefixes)?;
@@ -188,9 +184,7 @@ fn dispatch(mut args: Vec<String>) -> Result<(), HelperError> {
                         prefixes.push(v);
                     }
                 } else {
-                    return Err(HelperError::invalid_args(
-                        "unknown argument for proxy-inspect",
-                    ));
+                    return Err(HelperError::invalid_args("unknown argument for proxy-inspect"));
                 }
             }
             if prefixes.is_empty() {
@@ -203,9 +197,7 @@ fn dispatch(mut args: Vec<String>) -> Result<(), HelperError> {
 
         "process-tree" => {
             if iter.peek().is_some() {
-                return Err(HelperError::invalid_args(
-                    "process-tree accepts no CLI arguments",
-                ));
+                return Err(HelperError::invalid_args("process-tree accepts no CLI arguments"));
             }
             let resp = process::process_tree()?;
             emit_json(&resp);
@@ -229,15 +221,11 @@ fn dispatch(mut args: Vec<String>) -> Result<(), HelperError> {
                     grace_ms = v.parse().map_err(|_| {
                         HelperError::invalid_args("invalid --grace-ms (expected integer >= 0)")
                     })?;
-                } else if arg == "--confirm-background-exit"
-                    || arg == "--confirm-background-exit=true"
-                {
+                } else if arg == "--confirm-background-exit" || arg == "--confirm-background-exit=true" {
                     confirm_background_exit = true;
                 } else if arg == "--confirm-background-exit=false" {
                     confirm_background_exit = false;
-                } else if arg == "--include-detached-daemons"
-                    || arg == "--include-detached-daemons=true"
-                {
+                } else if arg == "--include-detached-daemons" || arg == "--include-detached-daemons=true" {
                     include_detached_daemons = true;
                 } else if arg == "--include-detached-daemons=false" {
                     include_detached_daemons = false;
@@ -282,11 +270,7 @@ fn dispatch(mut args: Vec<String>) -> Result<(), HelperError> {
                 }
             }
             let pipe_name = pipe_name.ok_or_else(|| HelperError::invalid_args("missing --pipe"))?;
-            let resp = pipe::verify_pipe_server(
-                &pipe_name,
-                expected_pid,
-                expected_exe.as_deref(),
-            )?;
+            let resp = pipe::verify_pipe_server(&pipe_name, expected_pid, expected_exe.as_deref())?;
             emit_json(&resp);
             Ok(())
         }
@@ -308,9 +292,7 @@ fn dispatch(mut args: Vec<String>) -> Result<(), HelperError> {
                 if let Some(v) = parse_flag_value("--path", &arg, &mut iter)? {
                     path = Some(v);
                 } else {
-                    return Err(HelperError::invalid_args(
-                        "unknown argument for check-file-owner",
-                    ));
+                    return Err(HelperError::invalid_args("unknown argument for check-file-owner"));
                 }
             }
             let path = path.ok_or_else(|| HelperError::invalid_args("missing --path"))?;
@@ -330,9 +312,7 @@ fn dispatch(mut args: Vec<String>) -> Result<(), HelperError> {
                         HelperError::invalid_args("invalid --max-bytes (expected positive integer)")
                     })?;
                 } else {
-                    return Err(HelperError::invalid_args(
-                        "unknown argument for read-safe-file",
-                    ));
+                    return Err(HelperError::invalid_args("unknown argument for read-safe-file"));
                 }
             }
             let path = path.ok_or_else(|| HelperError::invalid_args("missing --path"))?;

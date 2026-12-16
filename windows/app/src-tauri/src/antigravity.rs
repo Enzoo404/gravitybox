@@ -175,9 +175,7 @@ fn run_win_helper_with_timeout(
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("无法执行 win-helper: {}", e))?;
+    let mut child = cmd.spawn().map_err(|e| format!("无法执行 win-helper: {}", e))?;
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
     let out_reader = std::thread::spawn(move || {
@@ -226,17 +224,15 @@ fn run_win_helper_with_timeout(
     if first_line.is_empty() {
         return Err("win-helper 未返回有效响应".to_string());
     }
-    let val: Value = serde_json::from_str(first_line)
-        .map_err(|e| format!("win-helper JSON 解析失败: {}", e))?;
+    let val: Value =
+        serde_json::from_str(first_line).map_err(|e| format!("win-helper JSON 解析失败: {}", e))?;
     if val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
         let code = val.get("code").and_then(|v| v.as_str()).unwrap_or("");
         let err = val
             .get("error")
             .and_then(|v| v.as_str())
             .unwrap_or("win-helper 执行失败");
-        if code.eq_ignore_ascii_case("ACCESS_DENIED")
-            && !err.to_ascii_lowercase().contains("access denied")
-        {
+        if code.eq_ignore_ascii_case("ACCESS_DENIED") && !err.to_ascii_lowercase().contains("access denied") {
             return Err(format!("ACCESS_DENIED: {}", err));
         }
         return Err(err.to_string());
@@ -286,11 +282,7 @@ fn is_crashpad_entry(item: &Value) -> bool {
     if item.get("role").and_then(|v| v.as_str()) == Some("crashpad") {
         return true;
     }
-    let exe = item
-        .get("exePath")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
+    let exe = item.get("exePath").and_then(|v| v.as_str()).unwrap_or("").trim();
     let exe_name = exe
         .rsplit(|c| c == '\\' || c == '/')
         .next()
@@ -445,19 +437,19 @@ pub fn get_antigravity_info(resource_dir: Option<&Path>) -> AntigravityInfo {
     }
 }
 
-mod proxy_plan;
 mod proxy_inspect;
-pub use proxy_plan::RunningProxyInspection;
+mod proxy_plan;
+pub use proxy_inspect::inspect_running_antigravity_proxy;
+#[cfg(test)]
+use proxy_inspect::{classify_running_proxy_processes, redact_proxy_url_for_compare};
 pub(crate) use proxy_plan::resolve_launch_proxy_plan;
+pub use proxy_plan::RunningProxyInspection;
 use proxy_plan::{build_chromium_proxy_args, proxy_plan_to_env_pairs};
 #[cfg(test)]
 use proxy_plan::{
     normalize_and_validate_http_proxy_url, parse_env_proxy_from, parse_windows_proxy_server_value,
     InspectedProxyProcess, LaunchProxyPlan,
 };
-pub use proxy_inspect::inspect_running_antigravity_proxy;
-#[cfg(test)]
-use proxy_inspect::{classify_running_proxy_processes, redact_proxy_url_for_compare};
 
 pub fn launch_antigravity(state_dir: Option<&Path>) -> Result<(), String> {
     let exe = resolve_antigravity_exe();
@@ -482,8 +474,7 @@ pub fn launch_antigravity(state_dir: Option<&Path>) -> Result<(), String> {
             cmd.arg(arg);
         }
     }
-    cmd.spawn()
-        .map_err(|e| format!("无法启动 Antigravity：{}", e))?;
+    cmd.spawn().map_err(|e| format!("无法启动 Antigravity：{}", e))?;
     Ok(())
 }
 
@@ -584,7 +575,11 @@ pub fn quit_antigravity_detailed(
     let val = run_win_helper_with_timeout(
         &helper,
         &arg_refs,
-        Duration::from_millis(timeout_ms.saturating_add(SAFE_CLOSE_GRACE_MS).saturating_add(8000)),
+        Duration::from_millis(
+            timeout_ms
+                .saturating_add(SAFE_CLOSE_GRACE_MS)
+                .saturating_add(8000),
+        ),
     )?;
     let closed = val.get("closed").and_then(|v| v.as_bool()).unwrap_or(false);
     let reason = val

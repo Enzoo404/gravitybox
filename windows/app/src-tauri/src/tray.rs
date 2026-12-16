@@ -104,12 +104,7 @@ fn get_cursor_pos() -> Option<(i32, i32)> {
     None
 }
 
-fn resolve_target_monitor_scale(
-    win: &WebviewWindow,
-    pt_x: i32,
-    pt_y: i32,
-    fallback: f64,
-) -> f64 {
+fn resolve_target_monitor_scale(win: &WebviewWindow, pt_x: i32, pt_y: i32, fallback: f64) -> f64 {
     if let Ok(monitors) = win.available_monitors() {
         for m in monitors {
             let pos = m.position();
@@ -169,7 +164,10 @@ fn compute_tray_popup_position(
 
     // Center horizontally on cursor, then clamp inside monitor work area
     let mut x = pt.x - popup_w / 2;
-    x = x.clamp(work.left + margin, (work.right - popup_w - margin).max(work.left + margin));
+    x = x.clamp(
+        work.left + margin,
+        (work.right - popup_w - margin).max(work.left + margin),
+    );
 
     // Determine taskbar edge relative to monitor vs work area
     let taskbar_top = work.top > mon.top;
@@ -185,7 +183,10 @@ fn compute_tray_popup_position(
         work.bottom - popup_h - margin
     };
 
-    y = y.clamp(work.top + margin, (work.bottom - popup_h - margin).max(work.top + margin));
+    y = y.clamp(
+        work.top + margin,
+        (work.bottom - popup_h - margin).max(work.top + margin),
+    );
     (x, y)
 }
 
@@ -257,21 +258,33 @@ pub fn build_tray_menu(app: &AppHandle, is_english: bool) -> tauri::Result<Menu<
     let open_main = MenuItem::with_id(
         app,
         "open_main",
-        if is_english { "Open GravityBox" } else { "打开主界面" },
+        if is_english {
+            "Open GravityBox"
+        } else {
+            "打开主界面"
+        },
         true,
         None::<&str>,
     )?;
     let toggle_loc = MenuItem::with_id(
         app,
         "toggle_localization",
-        if is_english { "Toggle Localization" } else { "切换汉化" },
+        if is_english {
+            "Toggle Localization"
+        } else {
+            "切换汉化"
+        },
         true,
         None::<&str>,
     )?;
     let open_ag = MenuItem::with_id(
         app,
         "open_antigravity",
-        if is_english { "Open Antigravity" } else { "打开 Antigravity" },
+        if is_english {
+            "Open Antigravity"
+        } else {
+            "打开 Antigravity"
+        },
         true,
         None::<&str>,
     )?;
@@ -291,7 +304,11 @@ pub fn build_tray_menu(app: &AppHandle, is_english: bool) -> tauri::Result<Menu<
     let quit = MenuItem::with_id(
         app,
         "quit",
-        if is_english { "Quit GravityBox" } else { "退出 GravityBox" },
+        if is_english {
+            "Quit GravityBox"
+        } else {
+            "退出 GravityBox"
+        },
         true,
         None::<&str>,
     )?;
@@ -343,8 +360,7 @@ pub fn setup_tray(app: &AppHandle, backend: Arc<BackendManager>, is_english: boo
                             .get_webview_window("tray")
                             .and_then(|w| w.is_visible().ok())
                             .unwrap_or(false);
-                        WAS_VISIBLE_ON_TRAY_DOWN
-                            .store(visible || is_recently_hidden(), Ordering::SeqCst);
+                        WAS_VISIBLE_ON_TRAY_DOWN.store(visible || is_recently_hidden(), Ordering::SeqCst);
                     }
                     MouseButtonState::Up => {
                         if WAS_VISIBLE_ON_TRAY_DOWN.swap(false, Ordering::SeqCst) {
@@ -366,7 +382,9 @@ pub fn setup_tray(app: &AppHandle, backend: Arc<BackendManager>, is_english: boo
                 let handle = app.clone();
                 std::thread::spawn(move || {
                     let status_val = mgr
-                        .request(json!({ "command": "status", "includeAccounts": false, "includeTasks": false }))
+                        .request(
+                            json!({ "command": "status", "includeAccounts": false, "includeTasks": false }),
+                        )
                         .ok();
                     let status_obj = status_val.as_ref().and_then(|v| v.get("status"));
                     let loc_state = status_obj
@@ -378,7 +396,10 @@ pub fn setup_tray(app: &AppHandle, backend: Arc<BackendManager>, is_english: boo
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
                     // 英文界面或官方原生中文避让态下忽略托盘右键切换汉化，防止破坏语言解耦与原生中文避让
-                    if loc_state == "native_upstream" || loc_state == "disabled_by_locale" || active_locale == "en" {
+                    if loc_state == "native_upstream"
+                        || loc_state == "disabled_by_locale"
+                        || active_locale == "en"
+                    {
                         return;
                     }
                     let currently_enabled = status_obj
@@ -416,10 +437,7 @@ pub fn setup_tray(app: &AppHandle, backend: Arc<BackendManager>, is_english: boo
                 let handle = app.clone();
                 std::thread::spawn(move || {
                     if let Err(err) = launch_antigravity(Some(state_dir.as_path())) {
-                        let _ = handle.emit(
-                            "toast-message",
-                            json!({ "message": err, "error": true }),
-                        );
+                        let _ = handle.emit("toast-message", json!({ "message": err, "error": true }));
                     }
                 });
             }
@@ -440,7 +458,10 @@ pub fn setup_tray(app: &AppHandle, backend: Arc<BackendManager>, is_english: boo
                             );
                         }
                         Ok(res) => {
-                            let _ = handle.emit("toast-message", json!({ "message": res.message, "error": !res.ok }));
+                            let _ = handle.emit(
+                                "toast-message",
+                                json!({ "message": res.message, "error": !res.ok }),
+                            );
                         }
                         Err(err) => {
                             let _ = handle.emit("toast-message", json!({ "message": err, "error": true }));

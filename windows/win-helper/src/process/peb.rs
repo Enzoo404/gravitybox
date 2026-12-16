@@ -1,22 +1,20 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
-use std::mem::{MaybeUninit, size_of};
+use std::mem::{size_of, MaybeUninit};
 
 use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQueryEx,
+    VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_GUARD, PAGE_NOACCESS,
 };
 use windows_sys::Win32::System::Threading::{PEB, PROCESS_BASIC_INFORMATION};
 
-use crate::util::{
-    process_has_same_user_sid, query_process_creation_time, zeroize_bytes, zeroize_u16,
-};
+use crate::util::{process_has_same_user_sid, query_process_creation_time, zeroize_bytes, zeroize_u16};
 
-use super::env_scan::{EnvCsrfScan, scan_env_utf16_for_csrf};
+use super::env_scan::{scan_env_utf16_for_csrf, EnvCsrfScan};
 use super::redact::extract_csrf_token_from_cmdline;
-use super::{ProcessSnapshotEntry, open_process_for_inspect};
+use super::{open_process_for_inspect, ProcessSnapshotEntry};
 
 /// Upper bound when reading remote process CommandLine (64 KiB).
 const MAX_CMDLINE_BYTES: usize = 64 * 1024;
@@ -218,13 +216,8 @@ where
     result
 }
 
-fn read_remote_env_csrf(
-    handle: HANDLE,
-    env_addr: u64,
-    hint_env_size: Option<usize>,
-) -> EnvCsrfScan {
-    read_remote_env_utf16_with(handle, env_addr, hint_env_size, scan_env_utf16_for_csrf)
-        .unwrap_or_default()
+fn read_remote_env_csrf(handle: HANDLE, env_addr: u64, hint_env_size: Option<usize>) -> EnvCsrfScan {
+    read_remote_env_utf16_with(handle, env_addr, hint_env_size, scan_env_utf16_for_csrf).unwrap_or_default()
 }
 
 pub(super) fn read_peb_process_params(handle: HANDLE) -> Option<(u64, RtlUserProcessParametersHead)> {
@@ -258,13 +251,8 @@ pub(super) fn read_hint_env_size(
     head: &RtlUserProcessParametersHead,
 ) -> Option<usize> {
     if (head.length as u64) >= RTL_PARAMS_ENV_SIZE_OFFSET + 8 {
-        unsafe {
-            read_remote_struct::<u64>(
-                handle,
-                params_addr.saturating_add(RTL_PARAMS_ENV_SIZE_OFFSET),
-            )
-        }
-        .and_then(|v| usize::try_from(v).ok())
+        unsafe { read_remote_struct::<u64>(handle, params_addr.saturating_add(RTL_PARAMS_ENV_SIZE_OFFSET)) }
+            .and_then(|v| usize::try_from(v).ok())
     } else {
         None
     }
@@ -272,10 +260,7 @@ pub(super) fn read_hint_env_size(
 
 pub(super) fn read_peb_command_line(handle: HANDLE, head: &RtlUserProcessParametersHead) -> String {
     let len_bytes = head.command_line.length as usize;
-    if len_bytes > 0
-        && len_bytes % 2 == 0
-        && len_bytes <= MAX_CMDLINE_BYTES
-        && head.command_line.buffer != 0
+    if len_bytes > 0 && len_bytes % 2 == 0 && len_bytes <= MAX_CMDLINE_BYTES && head.command_line.buffer != 0
     {
         let mut raw = vec![0u8; len_bytes];
         if let Some(read_n) = read_remote_bytes(handle, head.command_line.buffer, &mut raw) {

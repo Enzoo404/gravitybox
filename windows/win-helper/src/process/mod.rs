@@ -9,36 +9,34 @@ mod redact;
 
 use std::mem::size_of;
 
-use windows_sys::Win32::Foundation::{
-    ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, GetLastError, HANDLE,
-};
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, HANDLE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, QueryFullProcessImageNameW,
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
 };
 
 use crate::error::HelperError;
-use crate::util::{OwnedHandle, from_wide_null};
+use crate::util::{from_wide_null, OwnedHandle};
 
 #[allow(unused_imports)]
-pub use env_scan::{EnvCsrfScan, EnvProxyScan, scan_env_utf16_for_csrf, scan_env_utf16_for_proxy};
-#[allow(unused_imports)]
-pub use graceful::{GracefulCloseOptions, GracefulCloseResponse, app_graceful_close};
+pub use env_scan::{scan_env_utf16_for_csrf, scan_env_utf16_for_proxy, EnvCsrfScan, EnvProxyScan};
 #[allow(unused_imports)]
 pub(crate) use graceful::validate_close_prefix;
 #[allow(unused_imports)]
+pub use graceful::{app_graceful_close, GracefulCloseOptions, GracefulCloseResponse};
+#[allow(unused_imports)]
 pub use inspect::{
-    AppProcessInfo, AppProcessesResponse, ProcessTreeEntry, ProcessTreeResponse,
-    ProxyInspectResponse, ProxyProcessInfo, app_processes, process_tree, proxy_inspect,
+    app_processes, process_tree, proxy_inspect, AppProcessInfo, AppProcessesResponse, ProcessTreeEntry,
+    ProcessTreeResponse, ProxyInspectResponse, ProxyProcessInfo,
 };
 #[allow(unused_imports)]
-pub use peb::{ZeroizingString, read_peb_cmdline_and_csrf, resolve_descendant_csrf_token};
+pub use peb::{read_peb_cmdline_and_csrf, resolve_descendant_csrf_token, ZeroizingString};
 #[allow(unused_imports)]
 pub use redact::{
-    CliProxyServerScan, extract_cli_proxy_server, extract_csrf_token_from_cmdline,
-    redact_proxy_url_credentials, redact_sensitive_cmd_line, scan_cli_proxy_server,
+    extract_cli_proxy_server, extract_csrf_token_from_cmdline, redact_proxy_url_credentials,
+    redact_sensitive_cmd_line, scan_cli_proxy_server, CliProxyServerScan,
 };
 
 #[derive(Debug, Clone)]
@@ -110,9 +108,9 @@ pub fn open_process_for_inspect_checked(pid: u32) -> Result<(OwnedHandle, bool),
     if pid == 0 {
         return Err(0);
     }
-    if let Some(h) = OwnedHandle::new(unsafe {
-        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid)
-    }) {
+    if let Some(h) =
+        OwnedHandle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid) })
+    {
         return Ok((h, true));
     }
     if let Some(h) = OwnedHandle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) }) {
@@ -129,7 +127,7 @@ pub fn open_process_for_inspect(pid: u32) -> Option<(OwnedHandle, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::{TokenUserBuffer, process_has_same_user_sid};
+    use crate::util::{process_has_same_user_sid, TokenUserBuffer};
 
     #[test]
     fn same_user_sid_matches_current_process() {

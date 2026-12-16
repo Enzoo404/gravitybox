@@ -1,17 +1,10 @@
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
-};
-use windows_sys::Win32::System::Pipes::{
-    CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
-};
+use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
+use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT};
 
 fn unique_test_pipe_name(tag: &str) -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     format!(r"\\.\pipe\gravitybox-unit-{tag}-{}-{nanos}", std::process::id())
 }
 
@@ -61,15 +54,9 @@ fn exe_matches_filter_prevents_directory_name_spoofing() {
         "NODE.EXE"
     ));
     // Directory-name spoofing MUST be rejected
-    assert!(!exe_matches_filter(
-        r"C:\evil\node.exe\malware.exe",
-        "node.exe"
-    ));
+    assert!(!exe_matches_filter(r"C:\evil\node.exe\malware.exe", "node.exe"));
     // Substring / partial filename MUST be rejected
-    assert!(!exe_matches_filter(
-        r"C:\Program Files\nodejs\node.exe",
-        "node"
-    ));
+    assert!(!exe_matches_filter(r"C:\Program Files\nodejs\node.exe", "node"));
     assert!(!exe_matches_filter(
         r"C:\Program Files\nodejs\fake-node.exe",
         "node.exe"
@@ -126,8 +113,8 @@ fn verifies_in_process_named_pipe_server_identity() {
     let pipe_pid = unique_test_pipe_name("self-pid");
     let _server_pid = create_test_pipe(&pipe_pid);
     let wrong_pid = self_pid.saturating_add(1);
-    let pid_mismatch = verify_pipe_server(&pipe_pid, Some(wrong_pid), None)
-        .expect("verify_pipe_server pid_mismatch");
+    let pid_mismatch =
+        verify_pipe_server(&pipe_pid, Some(wrong_pid), None).expect("verify_pipe_server pid_mismatch");
     assert!(pid_mismatch.ok);
     assert!(!pid_mismatch.verified);
     assert!(pid_mismatch.same_user_sid);
@@ -137,9 +124,8 @@ fn verifies_in_process_named_pipe_server_identity() {
     // 4. Mismatched expected exe (including non-exact substring)
     let pipe_exe = unique_test_pipe_name("self-exe");
     let _server_exe = create_test_pipe(&pipe_exe);
-    let exe_mismatch =
-        verify_pipe_server(&pipe_exe, Some(self_pid), Some("gravitybox_win_helper"))
-            .expect("verify_pipe_server exe_mismatch");
+    let exe_mismatch = verify_pipe_server(&pipe_exe, Some(self_pid), Some("gravitybox_win_helper"))
+        .expect("verify_pipe_server exe_mismatch");
     assert!(exe_mismatch.ok);
     assert!(!exe_mismatch.verified);
     assert!(exe_mismatch.same_user_sid);

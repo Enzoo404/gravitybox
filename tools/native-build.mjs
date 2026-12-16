@@ -59,6 +59,7 @@ export async function nativeBuildArgs(root, output, { uiTest = false, typecheck 
       : ['-Onone', '-num-threads', threads]);
   return [
     ...modeFlags,
+    '-warnings-as-errors',
     ...(uiTest ? ['-D', 'NATIVE_UI_TEST'] : []),
     '-parse-as-library', '-target', nativeTargetTriple(),
     ...['Cocoa', 'ServiceManagement', 'Security', 'ApplicationServices', 'CFNetwork', 'WebKit'].flatMap(name => ['-framework', name]),

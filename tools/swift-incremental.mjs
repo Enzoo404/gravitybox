@@ -143,6 +143,7 @@ export async function ensureSwiftCoreModule(root, { uiTest = true, optimize = fa
       '-incremental',
       '-enable-testing',
       '-parse-as-library',
+      '-warnings-as-errors',
       '-module-name', CORE_MODULE_NAME,
       optimize ? '-O' : '-Onone',
       '-j', threads,
@@ -200,6 +201,7 @@ export async function compileAgainstSwiftCore(
   const frameworks = [...new Set([...NATIVE_FRAMEWORKS, ...extraFrameworks])];
   const args = [
     ...(typecheck ? ['-typecheck'] : [optimize ? '-O' : '-Onone']),
+    '-warnings-as-errors',
     '-parse-as-library',
     ...(uiTest ? ['-D', 'NATIVE_UI_TEST'] : []),
     '-target', nativeTargetTriple(),

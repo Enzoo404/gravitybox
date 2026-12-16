@@ -221,13 +221,17 @@ extension UsageLogController {
             let exportPageSize = 500
             let maskPrivacy = AccountIdentity.isPrivacyMaskEnabled
             let privacy = maskPrivacy ? UsageExportPrivacy(accounts: availableAccounts + currentApp.cachedAccounts + currentApp.remoteSessions, accountId: chosenAcc) : nil
-            var collectedForTestHook: [[String: Any]] = []
-            var writtenCount = 0
-            var expectedTotal: Int?
-            var generation: Int?
-            var snapshotID: String? = self.snapshotID
-            var nextCursor: String?
-            var scope = ""
+            final class ExportLoopState: @unchecked Sendable {
+                var collectedForTestHook: [[String: Any]] = []
+                var writtenCount = 0
+                var expectedTotal: Int?
+                var generation: Int?
+                var snapshotID: String?
+                var nextCursor: String?
+                var scope = ""
+                init(snapshotID: String?) { self.snapshotID = snapshotID }
+            }
+            let loopState = ExportLoopState(snapshotID: self.snapshotID)
 
             func finishExport(errorMsg: String? = nil, abortStream: Bool = false) {
                 if abortStream, let writer {
@@ -277,10 +281,10 @@ extension UsageLogController {
                     "query": query,
                     "environmentId": chosenEnv,
                     "accountId": chosenAcc,
-                    "offset": writtenCount,
+                    "offset": loopState.writtenCount,
                     "limit": exportPageSize
                 ]
-                if let cursor = nextCursor, !cursor.isEmpty {
+                if let cursor = loopState.nextCursor, !cursor.isEmpty {
                     payload["cursor"] = cursor
                 }
                 if chosenCustom {
@@ -292,7 +296,7 @@ extension UsageLogController {
                         payload["endDate"] = e
                     }
                 }
-                if let snapshotID { payload["snapshotId"] = snapshotID }
+                if let snapshotID = loopState.snapshotID { payload["snapshotId"] = snapshotID }
                 let writeQueue = self.exportWriteQueue
                 activeApp.bridge.send(payload) { [weak self] result in
                     guard let self else {
@@ -328,22 +332,22 @@ extension UsageLogController {
                             return
                         }
                         let returnedID = value["snapshot_id"] as? String
-                        guard let returnedID, !returnedID.isEmpty, snapshotID == nil || snapshotID == returnedID else {
+                        guard let returnedID, !returnedID.isEmpty, loopState.snapshotID == nil || loopState.snapshotID == returnedID else {
                             finishExport(errorMsg: L10n.t("usage_log.export.snapshot_changed"), abortStream: true)
                             return
                         }
-                        snapshotID = returnedID
+                        loopState.snapshotID = returnedID
                         let stamp = intVal(value, "generated_at")
-                        if let old = generation, old != stamp {
+                        if let old = loopState.generation, old != stamp {
                             finishExport(errorMsg: L10n.t("usage_log.export.records_updated"), abortStream: true)
                             return
                         }
-                        generation = stamp
+                        loopState.generation = stamp
                         if let retScope = value["scope"] as? String, !retScope.isEmpty {
-                            scope = retScope
+                            loopState.scope = retScope
                         }
                         let pageTotal = intVal(value, "total")
-                        if let locked = expectedTotal {
+                        if let locked = loopState.expectedTotal {
                             if pageTotal != locked {
                                 finishExport(errorMsg: L10n.t("usage_log.export.snapshot_changed"), abortStream: true)
                                 return
@@ -353,19 +357,19 @@ extension UsageLogController {
                                 finishExport(errorMsg: L10n.t("usage_log.export.snapshot_changed"), abortStream: true)
                                 return
                             }
-                            expectedTotal = pageTotal
+                            loopState.expectedTotal = pageTotal
                         }
-                        let lockedTotal = expectedTotal ?? 0
+                        let lockedTotal = loopState.expectedTotal ?? 0
                         let batch = value["rows"] as? [[String: Any]] ?? []
-                        let nextCount = writtenCount + batch.count
+                        let nextCount = loopState.writtenCount + batch.count
                         if nextCount > lockedTotal {
                             finishExport(errorMsg: L10n.t("usage_log.export.snapshot_changed"), abortStream: true)
                             return
                         }
-                        if lockedTotal > 0 && batch.isEmpty && writtenCount < lockedTotal {
+                        if lockedTotal > 0 && batch.isEmpty && loopState.writtenCount < lockedTotal {
                             finishExport(
                                 errorMsg: L10n.t("usage_log.export.incomplete", [
-                                    "loaded": InterfaceText.formatInteger(writtenCount),
+                                    "loaded": InterfaceText.formatInteger(loopState.writtenCount),
                                     "total": InterfaceText.formatInteger(lockedTotal)
                                 ]),
                                 abortStream: true
@@ -382,19 +386,19 @@ extension UsageLogController {
                             )
                             return
                         }
-                        nextCursor = (value["next_cursor"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        loopState.nextCursor = (value["next_cursor"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
                         let isFinalPage = nextCount == lockedTotal
-                        let fallbackScope = scope.isEmpty ? L10n.t("usage_log.scope.default") : scope
+                        let fallbackScope = loopState.scope.isEmpty ? L10n.t("usage_log.scope.default") : loopState.scope
 
                         if let writer {
                             let startStr = chosenCustom ? customStartDate : nil
                             let endStr = chosenCustom ? customEndDate : nil
                             let sSecCopy = chosenCustom ? customStartSec : nil
                             let eSecCopy = chosenCustom ? customEndExclusiveSec : nil
-                            let snapStr = snapshotID ?? ""
-                            let scopeCopy = scope
-                            exportWriteQueue.async {
+                            let snapStr = loopState.snapshotID ?? ""
+                            let scopeCopy = loopState.scope
+                            exportWriteQueue.async { [weak self] in
                                 let writeResult = Result {
                                     try writer.writeHeaderIfNeeded(
                                         period: chosenPeriod,
@@ -441,16 +445,16 @@ extension UsageLogController {
                                         let safeErr = liveApp.maskSensitiveText(err.localizedDescription)
                                         finishExport(errorMsg: L10n.t("usage_log.export.failed", ["error": safeErr]), abortStream: true)
                                     case .success:
-                                        writtenCount = nextCount
+                                        loopState.writtenCount = nextCount
                                         self.status.stringValue = L10n.t("usage_log.export.progress", [
-                                            "loaded": InterfaceText.formatInteger(writtenCount),
+                                            "loaded": InterfaceText.formatInteger(loopState.writtenCount),
                                             "total": InterfaceText.formatInteger(lockedTotal)
                                         ])
                                         if isFinalPage {
                                             finishExport()
                                             liveApp.showMessage(L10n.t("usage_log.export.done"))
                                             self.status.stringValue = L10n.t("usage_log.export.saved", [
-                                                "count": InterfaceText.formatInteger(writtenCount),
+                                                "count": InterfaceText.formatInteger(loopState.writtenCount),
                                                 "scope": fallbackScope
                                             ])
                                         } else {
@@ -460,26 +464,26 @@ extension UsageLogController {
                                 }
                             }
                         } else {
-                            collectedForTestHook += batch
-                            writtenCount = nextCount
+                            loopState.collectedForTestHook += batch
+                            loopState.writtenCount = nextCount
                             self.status.stringValue = L10n.t("usage_log.export.progress", [
-                                "loaded": InterfaceText.formatInteger(writtenCount),
+                                "loaded": InterfaceText.formatInteger(loopState.writtenCount),
                                 "total": InterfaceText.formatInteger(lockedTotal)
                             ])
                             if !isFinalPage {
                                 readPage()
                             } else {
-                                let exportedCount = collectedForTestHook.count
+                                let exportedCount = loopState.collectedForTestHook.count
                                 var exportDoc: [String: Any] = [
                                     "period": chosenPeriod,
                                     "query": query,
                                     "environmentId": chosenEnv,
                                     "accountId": chosenAcc,
-                                    "scope": scope,
+                                    "scope": loopState.scope,
                                     "generatedAt": stamp,
-                                    "snapshotId": snapshotID ?? "",
+                                    "snapshotId": loopState.snapshotID ?? "",
                                     "total": exportedCount,
-                                    "rows": collectedForTestHook
+                                    "rows": loopState.collectedForTestHook
                                 ]
                                 if chosenCustom, let s = customStartDate, let e = customEndDate {
                                     exportDoc["startDate"] = s
@@ -502,7 +506,7 @@ extension UsageLogController {
                                     saveUsageJSON(privacy?.record(exportDoc) ?? exportDoc, name: defaultFilename, window: self.sheet, app: liveApp, onCompletion: onSaveDone)
                                 case .csv:
                                     let csv = UsageCsvExporter.buildUsageEventsCsv(
-                                        rows: collectedForTestHook,
+                                        rows: loopState.collectedForTestHook,
                                         period: chosenPeriod,
                                         environmentId: chosenEnv,
                                         accountId: chosenAcc,

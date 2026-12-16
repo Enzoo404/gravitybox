@@ -25,9 +25,7 @@ pub(crate) fn redact_proxy_url_for_compare(raw: &str) -> String {
         return String::new();
     }
     let (scheme_prefix, rest) = split_proxy_url_scheme(trimmed);
-    let auth_end = rest
-        .find(|c| matches!(c, '/' | '?' | '#'))
-        .unwrap_or(rest.len());
+    let auth_end = rest.find(|c| matches!(c, '/' | '?' | '#')).unwrap_or(rest.len());
     let authority = &rest[..auth_end];
     let host_port = match authority.rfind('@') {
         Some(at_idx) => &authority[at_idx + 1..],
@@ -231,12 +229,9 @@ pub(crate) fn classify_running_proxy_processes(
         };
     }
 
-    let main_procs: Vec<&InspectedProxyProcess> =
-        processes.iter().filter(|p| p.kind == "main").collect();
-    let ls_procs: Vec<&InspectedProxyProcess> = processes
-        .iter()
-        .filter(|p| p.kind == "language_server")
-        .collect();
+    let main_procs: Vec<&InspectedProxyProcess> = processes.iter().filter(|p| p.kind == "main").collect();
+    let ls_procs: Vec<&InspectedProxyProcess> =
+        processes.iter().filter(|p| p.kind == "language_server").collect();
 
     let mut main_mismatch: Option<String> = None;
     let mut main_matched_url: Option<String> = None;
@@ -260,8 +255,7 @@ pub(crate) fn classify_running_proxy_processes(
         }
     }
 
-    let app_matches =
-        !main_procs.is_empty() && main_mismatch.is_none() && !main_missing && !main_unreadable;
+    let app_matches = !main_procs.is_empty() && main_mismatch.is_none() && !main_missing && !main_unreadable;
 
     if !ls_procs.is_empty() {
         let mut ls_mismatch: Option<String> = None;
@@ -374,10 +368,8 @@ pub fn inspect_running_antigravity_proxy(
                     arr.iter()
                         .filter_map(|item| {
                             let kind = item.get("kind").and_then(|v| v.as_str())?.to_string();
-                            let env_readable = item
-                                .get("envReadable")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(false);
+                            let env_readable =
+                                item.get("envReadable").and_then(|v| v.as_bool()).unwrap_or(false);
                             let read_opt = |k: &str| {
                                 item.get(k)
                                     .and_then(|v| v.as_str())

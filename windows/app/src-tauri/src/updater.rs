@@ -78,7 +78,11 @@ pub fn parse_strict_semver(raw: &str) -> Option<(u64, u64, u64)> {
             return None;
         }
     }
-    Some((major_s.parse().ok()?, minor_s.parse().ok()?, patch_s.parse().ok()?))
+    Some((
+        major_s.parse().ok()?,
+        minor_s.parse().ok()?,
+        patch_s.parse().ok()?,
+    ))
 }
 
 pub fn is_newer_semver(remote: &str, current: &str) -> bool {
@@ -115,11 +119,7 @@ pub fn installer_file_name(version: &str) -> String {
 }
 
 pub fn parse_sha256_sidecar(raw: &str, expected_file_name: &str) -> Result<String, String> {
-    let lines: Vec<&str> = raw
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
+    let lines: Vec<&str> = raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     if lines.len() != 1 {
         return Err("SHA-256 校验文件格式无效，已停止更新。".to_string());
     }
@@ -162,8 +162,7 @@ fn is_reparse_point(path: &Path) -> bool {
 }
 
 pub fn compute_file_sha256(path: &Path) -> Result<(String, u64), String> {
-    let meta = fs::symlink_metadata(path)
-        .map_err(|e| format!("无法读取安装包文件信息：{}", e))?;
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("无法读取安装包文件信息：{}", e))?;
     if !meta.file_type().is_file() || is_reparse_point(path) {
         return Err("安装包路径无效或为符号链接，已停止更新。".to_string());
     }
@@ -188,9 +187,9 @@ pub fn compute_file_sha256(path: &Path) -> Result<(String, u64), String> {
 }
 
 mod pe_env;
+pub use pe_env::{detect_current_install_environment, inspect_pe_installer_metadata};
 #[cfg(test)]
 use pe_env::{detect_install_environment_in, encode_utf16le_bytes};
-pub use pe_env::{detect_current_install_environment, inspect_pe_installer_metadata};
 
 /// 构造 NSIS 静默升级命令行（使用 `CommandExt::raw_arg` 传入）：
 /// NSIS 规范要求 `/D=` 必须位于命令行最末尾且绝对不可带双引号（即便路径包含空格）。
@@ -200,16 +199,13 @@ pub fn build_nsis_silent_upgrade_raw_args(wait_pid: u32, install_dir: &str) -> R
     }
     let dir = install_dir.trim_end_matches(['\\', '/']);
     let bytes = dir.as_bytes();
-    if bytes.len() <= 3
-        || !bytes[0].is_ascii_alphabetic()
-        || bytes[1] != b':'
-        || bytes[2] != b'\\'
-    {
+    if bytes.len() <= 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
         return Err("安装目录格式无效，已停止静默更新。".to_string());
     }
-    if dir.chars().any(|c| {
-        c.is_control() || matches!(c, '"' | '%' | '&' | '|' | '<' | '>' | '^' | '\0')
-    }) {
+    if dir
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '"' | '%' | '&' | '|' | '<' | '>' | '^' | '\0'))
+    {
         return Err("安装目录包含不安全字符，已停止静默更新。".to_string());
     }
     if dir.split('\\').any(|seg| seg == ".." || seg == ".") {
@@ -226,7 +222,11 @@ fn normalize_expected_sha256(raw: &str) -> Result<String, String> {
     Ok(trimmed)
 }
 
-fn verify_pe_installer_strict(path: &Path, target_ver: (u64, u64, u64), clean_ver: &str) -> Result<(), String> {
+fn verify_pe_installer_strict(
+    path: &Path,
+    target_ver: (u64, u64, u64),
+    clean_ver: &str,
+) -> Result<(), String> {
     let pe_meta = inspect_pe_installer_metadata(path)?;
     let Some((maj, min, pat, _)) = pe_meta.version else {
         return Err("安装包缺少有效的 PE 版本资源（VS_FIXEDFILEINFO），已停止安装。".to_string());
@@ -251,15 +251,15 @@ pub fn verify_cached_installer_with_expected(
     require_pe: bool,
     expected_sha256: Option<&str>,
 ) -> Result<PathBuf, String> {
-    let target_ver = parse_strict_semver(version)
-        .ok_or_else(|| "更新版本号无效，已停止更新。".to_string())?;
+    let target_ver =
+        parse_strict_semver(version).ok_or_else(|| "更新版本号无效，已停止更新。".to_string())?;
     let clean_ver = format!("{}.{}.{}", target_ver.0, target_ver.1, target_ver.2);
     if !is_newer_semver(&clean_ver, current_version) {
         return Err("目标版本不高于当前版本，已停止更新。".to_string());
     }
 
-    let cache_meta = fs::symlink_metadata(cache_dir)
-        .map_err(|_| "更新缓存目录不可访问，请重新下载更新。".to_string())?;
+    let cache_meta =
+        fs::symlink_metadata(cache_dir).map_err(|_| "更新缓存目录不可访问，请重新下载更新。".to_string())?;
     if !cache_meta.file_type().is_dir() || is_reparse_point(cache_dir) {
         return Err("更新缓存目录无效（重解析点或非目录），已停止安装。".to_string());
     }
@@ -274,8 +274,7 @@ pub fn verify_cached_installer_with_expected(
     if !sha_meta.file_type().is_file() || is_reparse_point(&sha_path) || sha_meta.len() > MAX_SIDECAR_BYTES {
         return Err("安装包哈希文件无效，请重新下载更新。".to_string());
     }
-    let sha_raw = fs::read_to_string(&sha_path)
-        .map_err(|e| format!("无法读取安装包哈希文件：{}", e))?;
+    let sha_raw = fs::read_to_string(&sha_path).map_err(|e| format!("无法读取安装包哈希文件：{}", e))?;
     let sidecar_sha = parse_sha256_sidecar(&sha_raw, &exe_name)?;
 
     let authoritative_sha = if let Some(exp) = expected_sha256 {
@@ -318,8 +317,7 @@ pub fn verify_cached_installer_with_expected(
         }
     }
     let tx_dir = tx_root.join(format!("install-{}-{}", std::process::id(), stamp));
-    fs::create_dir_all(&tx_dir)
-        .map_err(|e| format!("无法创建安装事务暂存目录：{}", e))?;
+    fs::create_dir_all(&tx_dir).map_err(|e| format!("无法创建安装事务暂存目录：{}", e))?;
     if is_reparse_point(&tx_root) || is_reparse_point(&tx_dir) {
         let _ = fs::remove_dir_all(&tx_dir);
         return Err("安装事务暂存目录无效（重解析点），已停止安装。".to_string());
@@ -363,14 +361,7 @@ pub fn verify_cached_installer(
     min_bytes: u64,
     require_pe: bool,
 ) -> Result<PathBuf, String> {
-    verify_cached_installer_with_expected(
-        cache_dir,
-        version,
-        current_version,
-        min_bytes,
-        require_pe,
-        None,
-    )
+    verify_cached_installer_with_expected(cache_dir, version, current_version, min_bytes, require_pe, None)
 }
 
 pub fn write_pending_receipt(
@@ -392,8 +383,7 @@ pub fn write_pending_receipt(
         install_dir: install_dir.to_string(),
         started_at_secs: now_secs,
     };
-    let bytes = serde_json::to_vec_pretty(&receipt)
-        .map_err(|e| format!("序列化更新事务失败：{}", e))?;
+    let bytes = serde_json::to_vec_pretty(&receipt).map_err(|e| format!("序列化更新事务失败：{}", e))?;
     let dest = state_dir.join("update-pending.json");
     let tmp = state_dir.join(format!("update-pending.{}.tmp", std::process::id()));
     fs::write(&tmp, &bytes).map_err(|e| format!("写入更新事务临时文件失败：{}", e))?;
@@ -498,7 +488,12 @@ fn cleanup_verified_upgrade_backup_dir(install_dir: &str) {
         return;
     }
     if !root_path.join("GravityBox.exe").is_file()
-        || !root_path.join("resources").join("core").join("dist").join("main.js").is_file()
+        || !root_path
+            .join("resources")
+            .join("core")
+            .join("dist")
+            .join("main.js")
+            .is_file()
     {
         return;
     }

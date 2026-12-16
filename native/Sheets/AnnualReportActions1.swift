@@ -611,7 +611,7 @@ extension AnnualReportSheetController {
                                         let fileName = String(format: "gravitybox-replay-%@-%02d-%@.png", yearSlug, idx + 1, slideSlug)
                                         return (fileName: fileName, data: pngData)
                                     }
-                                    DispatchQueue.global(qos: .userInitiated).async {
+                                    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                                         var exportedDir: URL?
                                         var writeError: Error?
                                         do {

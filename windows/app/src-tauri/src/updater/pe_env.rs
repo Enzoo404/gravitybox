@@ -20,7 +20,9 @@ pub(super) fn encode_utf16le_bytes(text: &str) -> Vec<u8> {
 }
 
 fn contains_bytes_subslice(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && haystack.len() >= needle.len() && haystack.windows(needle.len()).any(|w| w == needle)
+    !needle.is_empty()
+        && haystack.len() >= needle.len()
+        && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 /// 轻量纯 Rust PE 魔数、`VS_FIXEDFILEINFO` 版本及 `ProductName=GravityBox` 资源扫描：
@@ -56,9 +58,7 @@ pub fn inspect_pe_installer_metadata(path: &Path) -> Result<PeInstallerMetadata,
 
     let num_sections = u16::from_le_bytes([pe_hdr[6], pe_hdr[7]]) as usize;
     let opt_hdr_size = u16::from_le_bytes([pe_hdr[20], pe_hdr[21]]) as u64;
-    let sec_table_offset = pe_offset
-        .saturating_add(24)
-        .saturating_add(opt_hdr_size);
+    let sec_table_offset = pe_offset.saturating_add(24).saturating_add(opt_hdr_size);
     if num_sections == 0 || num_sections > 96 {
         return Ok(PeInstallerMetadata {
             version: None,
@@ -147,24 +147,18 @@ fn read_nsis_registry_install_dir() -> Option<PathBuf> {
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
-        REG_SZ,
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, REG_SZ,
     };
 
     let subkey: Vec<u16> = OsStr::new(r"Software\GravityBox")
         .encode_wide()
         .chain(Some(0))
         .collect();
-    let val_name: Vec<u16> = OsStr::new("InstallDir")
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
+    let val_name: Vec<u16> = OsStr::new("InstallDir").encode_wide().chain(Some(0)).collect();
 
     unsafe {
         let mut hkey: HKEY = null_mut();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_QUERY_VALUE, &mut hkey)
-            != ERROR_SUCCESS
-        {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_QUERY_VALUE, &mut hkey) != ERROR_SUCCESS {
             return None;
         }
         let mut reg_type: u32 = 0;
@@ -245,15 +239,25 @@ pub fn detect_install_environment_in(
     }
 
     // 必须具备打包态核心哨兵，排除 cargo/dev 运行目录
-    if !clean_dir.join("resources").join("core").join("dist").join("main.js").is_file() {
+    if !clean_dir
+        .join("resources")
+        .join("core")
+        .join("dist")
+        .join("main.js")
+        .is_file()
+    {
         return portable;
     }
 
     // Scoop 特征：路径位于 \scoop\apps\gravitybox\ 下或同级存在 manifest.json + install.json
-    let lowered_path = clean_dir.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    let lowered_path = clean_dir
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
     let is_scoop_path = lowered_path.contains("\\scoop\\apps\\gravitybox\\")
         || lowered_path.ends_with("\\scoop\\apps\\gravitybox");
-    let has_scoop_meta = clean_dir.join("manifest.json").is_file() && clean_dir.join("install.json").is_file();
+    let has_scoop_meta =
+        clean_dir.join("manifest.json").is_file() && clean_dir.join("install.json").is_file();
     if is_scoop_path || has_scoop_meta {
         return InstallEnvironment {
             install_mode: "scoop".to_string(),

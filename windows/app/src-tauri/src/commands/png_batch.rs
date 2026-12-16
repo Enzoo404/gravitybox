@@ -1,7 +1,5 @@
 use super::export_streams::{EXPORT_STREAM_SEQ, MAX_EXPORT_STREAM_BYTES, MAX_SINGLE_SAVE_BYTES};
-use super::path_and_shell::{
-    is_path_within_state_dir, is_safe_local_windows_path, validate_dir_path,
-};
+use super::path_and_shell::{is_path_within_state_dir, is_safe_local_windows_path, validate_dir_path};
 use crate::backend::BackendManager;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -78,12 +76,7 @@ pub(super) fn is_safe_single_segment_name(raw: &str, required_ext: Option<&str>)
         return false;
     }
     if trimmed.bytes().any(|b| {
-        b < 0x20
-            || b == 0x7f
-            || matches!(
-                b,
-                b'/' | b'\\' | b':' | b'*' | b'?' | b'"' | b'<' | b'>' | b'|'
-            )
+        b < 0x20 || b == 0x7f || matches!(b, b'/' | b'\\' | b':' | b'*' | b'?' | b'"' | b'<' | b'>' | b'|')
     }) {
         return false;
     }
@@ -135,17 +128,11 @@ fn rename_dir_no_overwrite_with_retry(src: &Path, dst: &Path) -> std::io::Result
             last_err = std::io::Error::last_os_error();
             let raw = last_err.raw_os_error().unwrap_or(0);
             if raw == 183 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    last_err,
-                ));
+                return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, last_err));
             }
             if matches!(raw, 5 | 32 | 33) {
                 if std::fs::symlink_metadata(dst).is_ok() {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::AlreadyExists,
-                        last_err,
-                    ));
+                    return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, last_err));
                 }
                 std::thread::sleep(Duration::from_millis((20 * (1u64 << attempt.min(3))).min(200)));
                 continue;
@@ -313,7 +300,10 @@ pub(super) fn write_png_batch_file_checked(
             .get_mut(session_id)
             .ok_or_else(|| "批量导出会话不存在或已过期".to_string())?;
         if session.file_count >= MAX_PNG_BATCH_FILES {
-            return Err(format!("批量导出文件数超出上限（最多 {} 张）", MAX_PNG_BATCH_FILES));
+            return Err(format!(
+                "批量导出文件数超出上限（最多 {} 张）",
+                MAX_PNG_BATCH_FILES
+            ));
         }
         let next_total = session.total_bytes.saturating_add(bytes.len() as u64);
         if next_total > MAX_EXPORT_STREAM_BYTES {
@@ -419,11 +409,7 @@ pub async fn png_batch_open(
 }
 
 #[tauri::command]
-pub async fn png_batch_write(
-    session_id: String,
-    file_name: String,
-    bytes: Vec<u8>,
-) -> Result<(), String> {
+pub async fn png_batch_write(session_id: String, file_name: String, bytes: Vec<u8>) -> Result<(), String> {
     tokio::task::spawn_blocking(move || write_png_batch_file_checked(&session_id, &file_name, &bytes))
         .await
         .map_err(|e| format!("写入批量导出文件失败: {}", e))?

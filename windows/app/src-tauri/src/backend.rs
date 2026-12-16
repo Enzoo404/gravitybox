@@ -1,8 +1,7 @@
 use crate::antigravity::resolve_win_helper_exe;
 use crate::config::load_config;
 use crate::ipc_pipe::{
-    read_ipc_session, resolve_log_dir, send_session_ndjson_request, strip_verbatim_prefix,
-    PipeError,
+    read_ipc_session, resolve_log_dir, send_session_ndjson_request, strip_verbatim_prefix, PipeError,
 };
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
@@ -69,12 +68,7 @@ pub(crate) fn detect_system_preferred_locales() -> Vec<String> {
         if ok_size != 0 && buf_len > 1 && buf_len <= 4096 {
             let mut buf: Vec<u16> = vec![0; buf_len as usize];
             let ok_read = unsafe {
-                GetUserPreferredUILanguages(
-                    MUI_LANGUAGE_NAME,
-                    &mut num_langs,
-                    buf.as_mut_ptr(),
-                    &mut buf_len,
-                )
+                GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut num_langs, buf.as_mut_ptr(), &mut buf_len)
             };
             if ok_read != 0 {
                 let mut start = 0usize;
@@ -208,11 +202,7 @@ pub struct BackendManager {
 }
 
 impl BackendManager {
-    pub fn new_with_options(
-        state_dir: PathBuf,
-        resource_dir: Option<PathBuf>,
-        isolated_logs: bool,
-    ) -> Self {
+    pub fn new_with_options(state_dir: PathBuf, resource_dir: Option<PathBuf>, isolated_logs: bool) -> Self {
         let state_dir = strip_verbatim_prefix(&state_dir);
         let resource_dir = resource_dir.map(|p| strip_verbatim_prefix(&p));
         Self {
@@ -311,10 +301,7 @@ impl BackendManager {
                     .join("app")
                     .join("src-tauri")
                     .join("tauri.conf.json");
-                if candidate_main.is_file()
-                    && candidate_pkg.is_file()
-                    && candidate_tauri_conf.is_file()
-                {
+                if candidate_main.is_file() && candidate_pkg.is_file() && candidate_tauri_conf.is_file() {
                     let node_exe = std::env::var("GRAVITYBOX_NODE_PATH")
                         .ok()
                         .filter(|s| !s.trim().is_empty())
@@ -352,11 +339,7 @@ impl BackendManager {
                 let _ = fs::rename(&log_path, &archive_path);
             }
         }
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-            .ok()
+        OpenOptions::new().create(true).append(true).open(&log_path).ok()
     }
 
     pub fn ping(&self) -> bool {
@@ -369,18 +352,14 @@ impl BackendManager {
     }
 
     fn consume_restart_budget(&self) -> Result<u32, String> {
-        let mut budget = self
-            .restart_budget
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut budget = self.restart_budget.lock().unwrap_or_else(|e| e.into_inner());
         if budget.window_start.elapsed() > RESTART_BUDGET_WINDOW {
             budget.window_start = Instant::now();
             budget.count = 0;
         }
         if budget.count >= MAX_RESTARTS_PER_WINDOW {
             return Err(
-                "后端在 60 秒内重启次数已达上限，已暂停自动重启。请排查日志后点击「重新连接」。"
-                    .to_string(),
+                "后端在 60 秒内重启次数已达上限，已暂停自动重启。请排查日志后点击「重新连接」。".to_string(),
             );
         }
         budget.count += 1;
@@ -388,19 +367,13 @@ impl BackendManager {
     }
 
     fn reset_restart_budget(&self) {
-        let mut budget = self
-            .restart_budget
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut budget = self.restart_budget.lock().unwrap_or_else(|e| e.into_inner());
         budget.window_start = Instant::now();
         budget.count = 0;
     }
 
     fn peek_restart_count_in_window(&self) -> u32 {
-        let mut budget = self
-            .restart_budget
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut budget = self.restart_budget.lock().unwrap_or_else(|e| e.into_inner());
         if budget.window_start.elapsed() > RESTART_BUDGET_WINDOW {
             budget.window_start = Instant::now();
             budget.count = 0;
@@ -444,8 +417,7 @@ impl BackendManager {
             "未找到 GravityBox Node 后端 (dist/main.js)。请先运行根目录 `npm run build` 或重新安装完整包。".to_string()
         })?;
 
-        fs::create_dir_all(&self.state_dir)
-            .map_err(|e| format!("无法创建 GravityBox 数据目录: {}", e))?;
+        fs::create_dir_all(&self.state_dir).map_err(|e| format!("无法创建 GravityBox 数据目录: {}", e))?;
 
         let cfg = load_config(&self.state_dir);
 
@@ -491,7 +463,11 @@ impl BackendManager {
         self.is_booting.store(true, Ordering::SeqCst);
         let child_proc = cmd.spawn().map_err(|e| {
             self.is_booting.store(false, Ordering::SeqCst);
-            format!("无法启动 GravityBox Node 后端 ({}): {}", target.node_exe.display(), e)
+            format!(
+                "无法启动 GravityBox Node 后端 ({}): {}",
+                target.node_exe.display(),
+                e
+            )
         })?;
 
         #[cfg(windows)]
@@ -576,9 +552,7 @@ impl BackendManager {
     pub(crate) fn command_timeout(command: &str) -> Duration {
         match command {
             "stop" => Duration::from_secs(30),
-            "account_switch" | "account_switch_rollback" | "auto_switch_execute" => {
-                Duration::from_secs(65)
-            }
+            "account_switch" | "account_switch_rollback" | "auto_switch_execute" => Duration::from_secs(65),
             "status" | "ping" | "task_list" => Duration::from_secs(8),
             _ => Duration::from_secs(45),
         }
@@ -586,10 +560,7 @@ impl BackendManager {
 
     /// Send an NDJSON command over the Windows Named Pipe with retry/backoff matching `native/Backend.swift`.
     pub fn request(&self, payload: Value) -> Result<Value, String> {
-        let command = payload
-            .get("command")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+        let command = payload.get("command").and_then(|v| v.as_str()).unwrap_or("");
         let timeout = Self::command_timeout(command);
 
         let booting = self.is_booting.load(Ordering::SeqCst) || self.owns_process.load(Ordering::SeqCst);

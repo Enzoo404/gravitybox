@@ -3,9 +3,9 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 #[cfg(windows)]
 use std::time::Instant;
-use std::time::Duration;
 
 #[cfg(windows)]
 const MAX_REPLY_BYTES: usize = 4_000_000;
@@ -272,10 +272,7 @@ fn exe_file_name_matches(exe_path: &str, expected_exe: &str) -> bool {
     if trimmed_path.is_empty() || trimmed_exp.is_empty() {
         return false;
     }
-    let file_name = trimmed_path
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or(trimmed_path);
+    let file_name = trimmed_path.rsplit(['\\', '/']).next().unwrap_or(trimmed_path);
     file_name.eq_ignore_ascii_case(trimmed_exp)
 }
 

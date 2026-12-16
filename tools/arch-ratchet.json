@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "maxFileLines": 800,
   "maxCycles": 0,
   "maxExplicitAny": 0,
@@ -9,6 +9,11 @@
     "model-catalog"
   ],
   "checkRuntimeJs": true,
-  "fileLineLimits": {},
+  "checkCrossLayer": true,
+  "checkI18nParity": true,
+  "fileLineLimits": {
+    "tools/auto-update-pricing.mjs": 3037,
+    "tools/smoke-test-win-package.mjs": 985
+  },
   "explicitAnyLimits": {}
 }

@@ -1,8 +1,8 @@
 use crate::error::HelperError;
 use crate::process::inspect::classify_app_process_role;
 use crate::util::{
-    has_absolute_local_drive_prefix, has_parent_dir_segment, is_verbatim_unc_path,
-    normalize_win_path, path_file_name_lower, path_matches_prefix,
+    has_absolute_local_drive_prefix, has_parent_dir_segment, is_verbatim_unc_path, normalize_win_path,
+    path_file_name_lower, path_matches_prefix,
 };
 use std::collections::HashMap;
 

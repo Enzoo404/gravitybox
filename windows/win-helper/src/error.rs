@@ -45,7 +45,8 @@ impl HelperError {
             code: self.code,
             error: &self.message,
         };
-        serde_json::to_string(&resp)
-            .unwrap_or_else(|_| r#"{"ok":false,"code":"SERIALIZE_ERROR","error":"failed to serialize error"}"#.to_string())
+        serde_json::to_string(&resp).unwrap_or_else(|_| {
+            r#"{"ok":false,"code":"SERIALIZE_ERROR","error":"failed to serialize error"}"#.to_string()
+        })
     }
 }

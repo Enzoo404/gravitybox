@@ -412,11 +412,10 @@ extension AccountsPage {
         let inspection = Assistant.isAntigravityRunning()
             ? AntigravityProcessInspection(uiRoles: ["registered-app"], detachedDaemons: [])
             : Assistant.inspectLiveAntigravityProcesses()
-        let hasDetachedOnly = !inspection.hasUiProcesses && !inspection.detachedDaemons.isEmpty
         #else
         let inspection = AntigravityProcessInspection(uiRoles: [], detachedDaemons: [])
-        let hasDetachedOnly = false
         #endif
+        let hasDetachedOnly = !inspection.hasUiProcesses && !inspection.detachedDaemons.isEmpty
         let alert = NSAlert()
         alert.messageText = L10n.t("accounts.rollback.confirm_title")
         if hasDetachedOnly {

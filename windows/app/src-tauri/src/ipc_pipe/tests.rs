@@ -65,9 +65,15 @@ fn strip_verbatim_and_cli_state_dir_work() {
     assert!(!is_compatible_integrity_rid(0x1000, 0x2000)); // Low < Medium
     assert!(is_compatible_integrity_rid(0x2000, 0x2000)); // Medium >= Medium
     assert!(is_compatible_integrity_rid(0x3000, 0x2000)); // High >= Medium
-    assert!(exe_file_name_matches(r"C:\Program Files\nodejs\node.exe", "node.exe"));
+    assert!(exe_file_name_matches(
+        r"C:\Program Files\nodejs\node.exe",
+        "node.exe"
+    ));
     assert!(exe_file_name_matches(r"C:\App\NODE.EXE", "node.exe"));
-    assert!(!exe_file_name_matches(r"C:\evil\node.exe\malware.exe", "node.exe"));
+    assert!(!exe_file_name_matches(
+        r"C:\evil\node.exe\malware.exe",
+        "node.exe"
+    ));
     assert!(!exe_file_name_matches(r"C:\App\fake-node.exe", "node.exe"));
 
     let args1 = vec![
@@ -96,8 +102,11 @@ fn ipc_session_parsing_validates_fields_and_redacts_debug() {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let dir = strip_verbatim_prefix(&std::env::temp_dir())
-        .join(format!("gb-session-parse-{}-{}", std::process::id(), stamp));
+    let dir = strip_verbatim_prefix(&std::env::temp_dir()).join(format!(
+        "gb-session-parse-{}-{}",
+        std::process::id(),
+        stamp
+    ));
     fs::create_dir_all(&dir).unwrap();
 
     let hash16 = compute_windows_state_hash16(&dir);
@@ -176,20 +185,22 @@ fn verified_pipe_passes_same_user_and_rejects_pid_mismatch_before_sending_token(
     use std::sync::Arc;
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_PIPE_CONNECTED};
     use windows_sys::Win32::Storage::FileSystem::{
-        FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_ACCESS_DUPLEX,
+        FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
     };
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-        PIPE_TYPE_BYTE, PIPE_WAIT,
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
+        PIPE_WAIT,
     };
 
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let dir = strip_verbatim_prefix(&std::env::temp_dir())
-        .join(format!("gb-pipe-auth-{}-{}", std::process::id(), stamp));
+    let dir = strip_verbatim_prefix(&std::env::temp_dir()).join(format!(
+        "gb-pipe-auth-{}-{}",
+        std::process::id(),
+        stamp
+    ));
     fs::create_dir_all(&dir).unwrap();
 
     let hash16 = compute_windows_state_hash16(&dir);
@@ -221,7 +232,17 @@ fn verified_pipe_passes_same_user_and_rejects_pid_mismatch_before_sending_token(
         assert!(connected != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED);
         let mut buf = [0u8; 2048];
         let mut n: u32 = 0;
-        assert!(unsafe { ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut n, std::ptr::null_mut()) } != 0);
+        assert!(
+            unsafe {
+                ReadFile(
+                    h,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                    &mut n,
+                    std::ptr::null_mut(),
+                )
+            } != 0
+        );
         let req: Value = serde_json::from_slice(&buf[..n as usize]).unwrap();
         assert_eq!(req.get("command").and_then(|v| v.as_str()), Some("ping"));
         assert_eq!(
@@ -231,7 +252,13 @@ fn verified_pipe_passes_same_user_and_rejects_pid_mismatch_before_sending_token(
         let reply = b"{\"ok\":true,\"verified\":true}\n";
         let mut wn: u32 = 0;
         unsafe {
-            WriteFile(h, reply.as_ptr(), reply.len() as u32, &mut wn, std::ptr::null_mut());
+            WriteFile(
+                h,
+                reply.as_ptr(),
+                reply.len() as u32,
+                &mut wn,
+                std::ptr::null_mut(),
+            );
             FlushFileBuffers(h);
             DisconnectNamedPipe(h);
         }
@@ -250,18 +277,17 @@ fn verified_pipe_passes_same_user_and_rejects_pid_mismatch_before_sending_token(
     )
     .unwrap();
 
-    let resp = send_session_ndjson_request(
-        &dir,
-        &json!({ "command": "ping" }),
-        Duration::from_secs(3),
-    )
-    .expect("verified same-user pipe request must succeed");
+    let resp = send_session_ndjson_request(&dir, &json!({ "command": "ping" }), Duration::from_secs(3))
+        .expect("verified same-user pipe request must succeed");
     assert_eq!(resp.get("verified").and_then(|v| v.as_bool()), Some(true));
     srv_thread.join().unwrap();
     drop(ok_srv);
 
     // Case 2: Mismatched session PID must reject immediately BEFORE writing any bytes (zero token leak)
-    let bad_rand = format!("{:016x}", ((stamp ^ 0x55aa_55aa_55aa_55aa) & 0xffff_ffff_ffff_ffff) as u64);
+    let bad_rand = format!(
+        "{:016x}",
+        ((stamp ^ 0x55aa_55aa_55aa_55aa) & 0xffff_ffff_ffff_ffff) as u64
+    );
     let bad_pipe_name = format!(r"\\.\pipe\gravitybox-{}-{}", hash16, bad_rand);
     let bad_pipe_w = win_impl::to_wide_null(&bad_pipe_name);
     let raw_bad_srv = unsafe {
@@ -286,7 +312,15 @@ fn verified_pipe_passes_same_user_and_rejects_pid_mismatch_before_sending_token(
         if connected != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED {
             let mut buf = [0u8; 256];
             let mut n: u32 = 0;
-            let ok = unsafe { ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut n, std::ptr::null_mut()) };
+            let ok = unsafe {
+                ReadFile(
+                    h,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                    &mut n,
+                    std::ptr::null_mut(),
+                )
+            };
             if ok != 0 && n > 0 {
                 received_flag.store(true, Ordering::SeqCst);
             }
@@ -309,12 +343,8 @@ fn verified_pipe_passes_same_user_and_rejects_pid_mismatch_before_sending_token(
     )
     .unwrap();
 
-    let err = send_session_ndjson_request(
-        &dir,
-        &json!({ "command": "ping" }),
-        Duration::from_secs(3),
-    )
-    .expect_err("mismatched PID must be rejected");
+    let err = send_session_ndjson_request(&dir, &json!({ "command": "ping" }), Duration::from_secs(3))
+        .expect_err("mismatched PID must be rejected");
     assert!(!err.retryable);
     assert!(!err.message.contains(&token));
     bad_thread.join().unwrap();
@@ -325,7 +355,10 @@ fn verified_pipe_passes_same_user_and_rejects_pid_mismatch_before_sending_token(
     drop(bad_srv);
 
     // Case 3 (VC-P1-22): Mismatched expected executable image must reject BEFORE sending authToken
-    let exe_rand = format!("{:016x}", ((stamp ^ 0xa55a_a55a_a55a_a55a) & 0xffff_ffff_ffff_ffff) as u64);
+    let exe_rand = format!(
+        "{:016x}",
+        ((stamp ^ 0xa55a_a55a_a55a_a55a) & 0xffff_ffff_ffff_ffff) as u64
+    );
     let exe_pipe_name = format!(r"\\.\pipe\gravitybox-{}-{}", hash16, exe_rand);
     let exe_pipe_w = win_impl::to_wide_null(&exe_pipe_name);
     let raw_exe_srv = unsafe {
@@ -350,7 +383,15 @@ fn verified_pipe_passes_same_user_and_rejects_pid_mismatch_before_sending_token(
         if connected != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED {
             let mut buf = [0u8; 256];
             let mut n: u32 = 0;
-            let ok = unsafe { ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut n, std::ptr::null_mut()) };
+            let ok = unsafe {
+                ReadFile(
+                    h,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                    &mut n,
+                    std::ptr::null_mut(),
+                )
+            };
             if ok != 0 && n > 0 {
                 exe_received_flag.store(true, Ordering::SeqCst);
             }

@@ -5,22 +5,21 @@ use std::os::windows::ffi::OsStrExt;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND,
-    ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND,
-    ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, ERROR_PIPE_BUSY,
+    GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
-    IsValidSid, TokenIntegrityLevel, TokenUser, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
+    EqualSid, GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid,
+    TokenIntegrityLevel, TokenUser, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
-    SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+    CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, SECURITY_IDENTIFICATION,
+    SECURITY_SQOS_PRESENT,
 };
 use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
-    ResetEvent, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, ResetEvent,
+    WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
 
@@ -63,9 +62,7 @@ impl TokenUserBuffer {
         let token = OwnedHandle::new(token_raw).ok_or(0u32)?;
 
         let mut needed: u32 = 0;
-        let probe_ok = unsafe {
-            GetTokenInformation(token.0, TokenUser, null_mut(), 0, &mut needed)
-        };
+        let probe_ok = unsafe { GetTokenInformation(token.0, TokenUser, null_mut(), 0, &mut needed) };
         if probe_ok != 0 {
             return Err(0);
         }
@@ -139,9 +136,7 @@ fn process_integrity_rid(process_handle: HANDLE) -> Option<u32> {
     let token = OwnedHandle::new(token_raw)?;
 
     let mut needed: u32 = 0;
-    let probe_ok = unsafe {
-        GetTokenInformation(token.0, TokenIntegrityLevel, null_mut(), 0, &mut needed)
-    };
+    let probe_ok = unsafe { GetTokenInformation(token.0, TokenIntegrityLevel, null_mut(), 0, &mut needed) };
     if probe_ok != 0 || unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER {
         return None;
     }
@@ -218,19 +213,16 @@ fn query_process_exe_path(handle: HANDLE) -> Option<String> {
     }
 }
 
-fn verify_pipe_server_identity(
-    server_pid: u32,
-    expected_exe: Option<&str>,
-) -> Result<(), &'static str> {
+fn verify_pipe_server_identity(server_pid: u32, expected_exe: Option<&str>) -> Result<(), &'static str> {
     let self_proc = unsafe { GetCurrentProcess() };
-    let self_user = TokenUserBuffer::from_process(self_proc)
-        .map_err(|_| "无法验证本机管道服务端用户身份，已拒绝连接")?;
+    let self_user =
+        TokenUserBuffer::from_process(self_proc).map_err(|_| "无法验证本机管道服务端用户身份，已拒绝连接")?;
     let Some(self_sid) = self_user.sid_ptr() else {
         return Err("无法验证本机管道服务端用户身份，已拒绝连接");
     };
-    let Some(server_proc) = OwnedHandle::new(unsafe {
-        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, server_pid)
-    }) else {
+    let Some(server_proc) =
+        OwnedHandle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, server_pid) })
+    else {
         return Err("无法验证本机管道服务端进程身份，已拒绝连接");
     };
 
@@ -411,15 +403,7 @@ fn write_all_overlapped(
         let mut written: u32 = 0;
         let chunk = &data[offset..];
         let to_write = chunk.len().min(u32::MAX as usize) as u32;
-        let ok = unsafe {
-            WriteFile(
-                pipe.0,
-                chunk.as_ptr(),
-                to_write,
-                &mut written,
-                &mut ov,
-            )
-        };
+        let ok = unsafe { WriteFile(pipe.0, chunk.as_ptr(), to_write, &mut written, &mut ov) };
         if ok != 0 {
             if written == 0 {
                 return Err(PipeError {
@@ -641,10 +625,7 @@ pub(super) fn send_authenticated_request_with_exe(
             retryable: false,
         });
     };
-    map.insert(
-        "authToken".to_string(),
-        Value::String(session.auth_token.clone()),
-    );
+    map.insert("authToken".to_string(), Value::String(session.auth_token.clone()));
 
     let encoded_res = serde_json::to_vec(&authed);
     if let Some(Value::String(tok)) = authed.as_object_mut().and_then(|m| m.remove("authToken")) {

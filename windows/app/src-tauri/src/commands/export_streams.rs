@@ -15,11 +15,13 @@ pub(super) fn save_json_file_checked(path: &str, content: Value, state_dir: &Pat
         .ok_or_else(|| "保存路径缺少有效父目录".to_string())?;
     std::fs::create_dir_all(parent).map_err(|e| format!("无法创建目标目录: {}", e))?;
 
-    let mut pretty = serde_json::to_string_pretty(&content)
-        .map_err(|e| format!("JSON 序列化失败: {}", e))?;
+    let mut pretty = serde_json::to_string_pretty(&content).map_err(|e| format!("JSON 序列化失败: {}", e))?;
     pretty.push('\n');
     if pretty.len() > MAX_SINGLE_SAVE_BYTES {
-        return Err(format!("导出内容超出单次保存上限（{} MiB）", MAX_SINGLE_SAVE_BYTES / (1024 * 1024)));
+        return Err(format!(
+            "导出内容超出单次保存上限（{} MiB）",
+            MAX_SINGLE_SAVE_BYTES / (1024 * 1024)
+        ));
     }
 
     let seq = EXPORT_STREAM_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -31,7 +33,13 @@ pub(super) fn save_json_file_checked(path: &str, content: Value, state_dir: &Pat
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("export.json");
-    let tmp = parent.join(format!(".{}.tmp.{}.{}.{}", file_name, std::process::id(), stamp, seq));
+    let tmp = parent.join(format!(
+        ".{}.tmp.{}.{}.{}",
+        file_name,
+        std::process::id(),
+        stamp,
+        seq
+    ));
 
     let write_res = (|| -> std::io::Result<()> {
         let mut f = std::fs::OpenOptions::new()
@@ -61,11 +69,13 @@ pub(super) fn save_json_file_checked(path: &str, content: Value, state_dir: &Pat
     Ok(())
 }
 
-
 pub(super) fn save_csv_file_checked(path: &str, content: &str, state_dir: &Path) -> Result<(), String> {
     use std::io::Write;
     if content.len() > MAX_SINGLE_SAVE_BYTES {
-        return Err(format!("导出内容超出单次保存上限（{} MiB）", MAX_SINGLE_SAVE_BYTES / (1024 * 1024)));
+        return Err(format!(
+            "导出内容超出单次保存上限（{} MiB）",
+            MAX_SINGLE_SAVE_BYTES / (1024 * 1024)
+        ));
     }
     let target = validate_export_save_path(path, state_dir, "csv")?;
     let parent = target
@@ -83,7 +93,13 @@ pub(super) fn save_csv_file_checked(path: &str, content: &str, state_dir: &Path)
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("export.csv");
-    let tmp = parent.join(format!(".{}.tmp.{}.{}.{}", file_name, std::process::id(), stamp, seq));
+    let tmp = parent.join(format!(
+        ".{}.tmp.{}.{}.{}",
+        file_name,
+        std::process::id(),
+        stamp,
+        seq
+    ));
 
     let write_res = (|| -> std::io::Result<()> {
         let mut f = std::fs::OpenOptions::new()
@@ -113,8 +129,12 @@ pub(super) fn save_csv_file_checked(path: &str, content: &str, state_dir: &Path)
     Ok(())
 }
 
-
-pub(super) fn save_binary_file_checked(path: &str, bytes: &[u8], format: &str, state_dir: &Path) -> Result<(), String> {
+pub(super) fn save_binary_file_checked(
+    path: &str,
+    bytes: &[u8],
+    format: &str,
+    state_dir: &Path,
+) -> Result<(), String> {
     use std::io::Write;
     let normalized_ext = format.trim().to_ascii_lowercase();
     if normalized_ext != "png" {
@@ -124,7 +144,10 @@ pub(super) fn save_binary_file_checked(path: &str, bytes: &[u8], format: &str, s
         return Err("导出内容为空".to_string());
     }
     if bytes.len() > MAX_SINGLE_SAVE_BYTES {
-        return Err(format!("导出内容超出单次保存上限（{} MiB）", MAX_SINGLE_SAVE_BYTES / (1024 * 1024)));
+        return Err(format!(
+            "导出内容超出单次保存上限（{} MiB）",
+            MAX_SINGLE_SAVE_BYTES / (1024 * 1024)
+        ));
     }
     let target = validate_export_save_path(path, state_dir, &normalized_ext)?;
     let parent = target
@@ -142,7 +165,13 @@ pub(super) fn save_binary_file_checked(path: &str, bytes: &[u8], format: &str, s
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("export.bin");
-    let tmp = parent.join(format!(".{}.tmp.{}.{}.{}", file_name, std::process::id(), stamp, seq));
+    let tmp = parent.join(format!(
+        ".{}.tmp.{}.{}.{}",
+        file_name,
+        std::process::id(),
+        stamp,
+        seq
+    ));
 
     let write_res = (|| -> std::io::Result<()> {
         let mut f = std::fs::OpenOptions::new()
@@ -171,7 +200,6 @@ pub(super) fn save_binary_file_checked(path: &str, bytes: &[u8], format: &str, s
     }
     Ok(())
 }
-
 
 pub(super) struct ExportStreamSession {
     io: Arc<Mutex<Option<std::fs::File>>>,
@@ -254,7 +282,9 @@ pub(super) fn export_stream_deadline() -> std::time::Instant {
     std::time::Instant::now() + std::time::Duration::from_secs(EXPORT_STREAM_IDLE_TTL_SECS)
 }
 
-pub(super) fn collect_stale_export_streams(map: &mut HashMap<String, ExportStreamSession>) -> Vec<DroppedExportCleanup> {
+pub(super) fn collect_stale_export_streams(
+    map: &mut HashMap<String, ExportStreamSession>,
+) -> Vec<DroppedExportCleanup> {
     let now = std::time::Instant::now();
     let stale_ids: Vec<String> = map
         .iter()
@@ -267,7 +297,11 @@ pub(super) fn collect_stale_export_streams(map: &mut HashMap<String, ExportStrea
         .collect()
 }
 
-pub(super) fn open_export_stream_checked(path: &str, format: &str, state_dir: &Path) -> Result<String, String> {
+pub(super) fn open_export_stream_checked(
+    path: &str,
+    format: &str,
+    state_dir: &Path,
+) -> Result<String, String> {
     let ext = match format.trim().to_ascii_lowercase().as_str() {
         "csv" => "csv",
         "json" => "json",
@@ -324,7 +358,13 @@ pub(super) fn open_export_stream_checked(path: &str, format: &str, state_dir: &P
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("export.tmp");
-    let tmp = parent.join(format!(".{}.tmp.{}.{}.{}", file_name, std::process::id(), stamp, seq));
+    let tmp = parent.join(format!(
+        ".{}.tmp.{}.{}.{}",
+        file_name,
+        std::process::id(),
+        stamp,
+        seq
+    ));
     let file = match std::fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -397,7 +437,10 @@ pub(super) fn write_export_stream_chunk(session_id: &str, chunk: &str) -> Result
             for item in deferred_cleanups {
                 item.cleanup();
             }
-            return Err(format!("单次导出分片超出上限（{} MiB）", MAX_EXPORT_CHUNK_BYTES / (1024 * 1024)));
+            return Err(format!(
+                "单次导出分片超出上限（{} MiB）",
+                MAX_EXPORT_CHUNK_BYTES / (1024 * 1024)
+            ));
         }
         let total_active_bytes: u64 = map.values().map(|s| s.written_bytes).sum();
         let next_total_bytes = total_active_bytes.saturating_add(chunk_bytes as u64);
@@ -452,9 +495,7 @@ pub(super) fn write_export_stream_chunk(session_id: &str, chunk: &str) -> Result
         if cancelled.load(Ordering::Acquire) {
             return Err("导出会话已被取消".to_string());
         }
-        let file = guard
-            .as_mut()
-            .ok_or_else(|| "导出文件句柄尚未就绪".to_string())?;
+        let file = guard.as_mut().ok_or_else(|| "导出文件句柄尚未就绪".to_string())?;
         file.write_all(chunk.as_bytes())
             .map_err(|err| format!("文件写入失败: {}", err))
     })();
@@ -524,18 +565,13 @@ pub(super) fn commit_export_stream_with_sync(
         if cancelled.load(Ordering::Acquire) {
             return Err("导出会话已被取消".to_string());
         }
-        let target = validate_export_save_path(
-            &target_path.to_string_lossy(),
-            &state_dir,
-            &format,
-        )?;
+        let target = validate_export_save_path(&target_path.to_string_lossy(), &state_dir, &format)?;
         // Hold per-session io lock across replacement while keeping the global registry lock free.
         let _io_guard = io_arc.lock().map_err(|_| "导出文件句柄锁异常".to_string())?;
         if cancelled.load(Ordering::Acquire) {
             return Err("导出会话已被取消".to_string());
         }
-        atomic_replace_file(&temp_path, &target)
-            .map_err(|err| format!("文件保存失败: {}", err))
+        atomic_replace_file(&temp_path, &target).map_err(|err| format!("文件保存失败: {}", err))
     })();
 
     if let Ok(mut map) = export_stream_registry().lock() {

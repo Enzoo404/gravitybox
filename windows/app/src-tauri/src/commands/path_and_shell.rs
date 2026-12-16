@@ -123,7 +123,11 @@ pub(super) fn validate_dir_path(raw: &str) -> Result<PathBuf, String> {
     Ok(p)
 }
 
-pub(super) fn validate_export_save_path(raw: &str, state_dir: &Path, expected_ext: &str) -> Result<PathBuf, String> {
+pub(super) fn validate_export_save_path(
+    raw: &str,
+    state_dir: &Path,
+    expected_ext: &str,
+) -> Result<PathBuf, String> {
     let p = is_safe_local_windows_path(raw).ok_or_else(|| "保存路径无效".to_string())?;
     if is_path_within_state_dir(&p, state_dir) {
         return Err("不允许将导出文件覆盖写入 GravityBox 数据目录内部".to_string());

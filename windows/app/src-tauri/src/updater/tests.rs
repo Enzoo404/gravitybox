@@ -5,8 +5,12 @@ fn temp_test_dir(tag: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let dir = strip_verbatim_prefix(&std::env::temp_dir())
-        .join(format!("gb-updater-test-{}-{}-{}", tag, std::process::id(), stamp));
+    let dir = strip_verbatim_prefix(&std::env::temp_dir()).join(format!(
+        "gb-updater-test-{}-{}-{}",
+        tag,
+        std::process::id(),
+        stamp
+    ));
     fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -48,7 +52,11 @@ fn build_minimal_pe_with_version_and_identity(
         data[v + 12..v + 16].copy_from_slice(&ls.to_le_bytes());
     }
     if include_identity {
-        let id_bytes = [encode_utf16le_bytes("ProductName"), encode_utf16le_bytes("GravityBox")].concat();
+        let id_bytes = [
+            encode_utf16le_bytes("ProductName"),
+            encode_utf16le_bytes("GravityBox"),
+        ]
+        .concat();
         let dst = (rsrc_ptr as usize) + 200;
         data[dst..dst + id_bytes.len()].copy_from_slice(&id_bytes);
     }
@@ -63,10 +71,7 @@ fn build_minimal_pe_with_version(major: u16, minor: u16, patch: u16) -> Vec<u8> 
 fn raw_args_preserve_spaces_without_quoting_d_flag_and_reject_unsafe_paths() {
     let ok = build_nsis_silent_upgrade_raw_args(4321, r"C:\Apps Dir\GravityBox Preview\")
         .expect("path with spaces must succeed");
-    assert_eq!(
-        ok,
-        r"/S /WAITPID=4321 /LAUNCH /D=C:\Apps Dir\GravityBox Preview"
-    );
+    assert_eq!(ok, r"/S /WAITPID=4321 /LAUNCH /D=C:\Apps Dir\GravityBox Preview");
     assert!(build_nsis_silent_upgrade_raw_args(0, r"C:\GravityBox").is_err());
     assert!(build_nsis_silent_upgrade_raw_args(123, r"C:\").is_err());
     assert!(build_nsis_silent_upgrade_raw_args(123, r"\\server\share\GravityBox").is_err());
@@ -79,14 +84,22 @@ fn install_mode_detection_distinguishes_nsis_scoop_and_portable() {
     let root = temp_test_dir("modes");
     let core_main = |d: &Path| {
         fs::create_dir_all(d.join("resources").join("core").join("dist")).unwrap();
-        fs::write(d.join("resources").join("core").join("dist").join("main.js"), b"//").unwrap();
+        fs::write(
+            d.join("resources").join("core").join("dist").join("main.js"),
+            b"//",
+        )
+        .unwrap();
     };
 
     // 1. NSIS
     let nsis_dir = root.join("nsis-app");
     core_main(&nsis_dir);
     fs::write(nsis_dir.join("Uninstall.exe"), b"uninst").unwrap();
-    fs::write(nsis_dir.join(".gb-install-manifest.txt"), "product=GravityBox\nversion=1.4.0\n").unwrap();
+    fs::write(
+        nsis_dir.join(".gb-install-manifest.txt"),
+        "product=GravityBox\nversion=1.4.0\n",
+    )
+    .unwrap();
     let env_nsis = detect_install_environment_in(&nsis_dir, false, Some(&nsis_dir));
     assert_eq!(env_nsis.install_mode, "nsis");
     assert!(env_nsis.install_dir.is_some());
@@ -126,7 +139,10 @@ fn verify_cached_installer_checks_semver_sha256_and_pe_version() {
     fs::write(&sha_path, format!("{}  {}\n", digest, exe_name)).unwrap();
 
     let verified = verify_cached_installer(&dir, ver, "1.4.0", 512, true).expect("valid installer must pass");
-    assert!(verified.starts_with(dir.join("transactions")), "must verify and return private transaction copy");
+    assert!(
+        verified.starts_with(dir.join("transactions")),
+        "must verify and return private transaction copy"
+    );
     assert_ne!(verified, exe_path);
 
     // Downgrade / same version rejected
@@ -134,13 +150,9 @@ fn verify_cached_installer_checks_semver_sha256_and_pe_version() {
 
     // Mismatched authoritative expected_sha256 rejected (even if sidecar matches file)
     assert!(
-        verify_cached_installer_with_expected(&dir, ver, "1.4.0", 512, true, Some(&"f".repeat(64)))
-            .is_err()
+        verify_cached_installer_with_expected(&dir, ver, "1.4.0", 512, true, Some(&"f".repeat(64))).is_err()
     );
-    assert!(
-        verify_cached_installer_with_expected(&dir, ver, "1.4.0", 512, true, Some(&digest))
-            .is_ok()
-    );
+    assert!(verify_cached_installer_with_expected(&dir, ver, "1.4.0", 512, true, Some(&digest)).is_ok());
 
     // Tampered hash rejected
     fs::write(&sha_path, format!("{}  {}\n", "0".repeat(64), exe_name)).unwrap();
@@ -152,8 +164,7 @@ fn verify_cached_installer_checks_semver_sha256_and_pe_version() {
     let (no_ver_digest, _) = compute_file_sha256(&exe_path).unwrap();
     fs::write(&sha_path, format!("{}  {}\n", no_ver_digest, exe_name)).unwrap();
     assert!(
-        verify_cached_installer_with_expected(&dir, ver, "1.4.0", 512, true, Some(&no_ver_digest))
-            .is_err()
+        verify_cached_installer_with_expected(&dir, ver, "1.4.0", 512, true, Some(&no_ver_digest)).is_err()
     );
 
     // B05-02: Missing GravityBox ProductName identity must fail when require_pe = true
@@ -162,8 +173,7 @@ fn verify_cached_installer_checks_semver_sha256_and_pe_version() {
     let (no_id_digest, _) = compute_file_sha256(&exe_path).unwrap();
     fs::write(&sha_path, format!("{}  {}\n", no_id_digest, exe_name)).unwrap();
     assert!(
-        verify_cached_installer_with_expected(&dir, ver, "1.4.0", 512, true, Some(&no_id_digest))
-            .is_err()
+        verify_cached_installer_with_expected(&dir, ver, "1.4.0", 512, true, Some(&no_id_digest)).is_err()
     );
 
     // Mismatched PE version rejected
@@ -188,7 +198,15 @@ fn reconcile_post_update_reports_success_and_rollback_and_cleans_obsolete_cache(
     fs::create_dir_all(install_dir.join("resources").join("core").join("dist")).unwrap();
     fs::create_dir_all(&backup_dir).unwrap();
     fs::write(install_dir.join("GravityBox.exe"), b"exe").unwrap();
-    fs::write(install_dir.join("resources").join("core").join("dist").join("main.js"), b"//").unwrap();
+    fs::write(
+        install_dir
+            .join("resources")
+            .join("core")
+            .join("dist")
+            .join("main.js"),
+        b"//",
+    )
+    .unwrap();
     fs::write(backup_dir.join("GravityBox.exe"), b"old-exe").unwrap();
 
     // Obsolete 1.4.0 cached installer should be cleaned; future 1.5.0 preserved
@@ -205,12 +223,21 @@ fn reconcile_post_update_reports_success_and_rollback_and_cleans_obsolete_cache(
     )
     .unwrap();
     assert!(reconcile_post_update(&state, &cache, "1.5.0").is_none());
-    assert!(backup_dir.exists(), "backup must stay intact before backend handshake");
+    assert!(
+        backup_dir.exists(),
+        "backup must stay intact before backend handshake"
+    );
     let committed = commit_post_update_after_backend_ready(&state, &cache, "1.5.0")
         .expect("commit after backend ready should return succeeded notice");
     assert_eq!(committed.status, "succeeded");
-    assert!(!backup_dir.exists(), "backup should be removed after backend ready commit");
-    assert!(!new_exe.exists(), "installed 1.5.0 cache should be cleaned after commit");
+    assert!(
+        !backup_dir.exists(),
+        "backup should be removed after backend ready commit"
+    );
+    assert!(
+        !new_exe.exists(),
+        "installed 1.5.0 cache should be cleaned after commit"
+    );
 
     // Rolled back result notice
     fs::write(&new_exe, b"new").unwrap();
@@ -230,7 +257,10 @@ fn reconcile_post_update_reports_success_and_rollback_and_cleans_obsolete_cache(
     let ok_notice = reconcile_post_update(&state, &cache, "1.5.0").expect("should report success");
     assert_eq!(ok_notice.status, "succeeded");
     assert_eq!(ok_notice.version, "1.5.0");
-    assert!(!new_exe.exists(), "installed 1.5.0 cache should be cleaned after upgrade");
+    assert!(
+        !new_exe.exists(),
+        "installed 1.5.0 cache should be cleaned after upgrade"
+    );
 
     let _ = fs::remove_dir_all(&root);
 }

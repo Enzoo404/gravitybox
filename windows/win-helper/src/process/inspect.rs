@@ -7,15 +7,13 @@ use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESS_INFORMATION;
 
 use crate::error::HelperError;
-use crate::util::{
-    TokenUserBuffer, path_file_name_lower, path_matches_prefix, process_has_same_user_sid,
-};
+use crate::util::{path_file_name_lower, path_matches_prefix, process_has_same_user_sid, TokenUserBuffer};
 
-use super::env_scan::{EnvProxyScan, scan_env_utf16_for_proxy};
+use super::env_scan::{scan_env_utf16_for_proxy, EnvProxyScan};
 use super::graceful::validate_close_prefix;
 use super::peb::{
-    ZeroizingString, read_hint_env_size, read_peb_command_line, read_peb_process_params,
-    read_remote_env_utf16_with,
+    read_hint_env_size, read_peb_command_line, read_peb_process_params, read_remote_env_utf16_with,
+    ZeroizingString,
 };
 use super::redact::{redact_sensitive_cmd_line, scan_cli_proxy_server};
 use super::{open_process_for_inspect_checked, query_process_exe_path, snapshot_processes};
@@ -101,9 +99,7 @@ fn is_antigravity_core_exe_name(exe_name: &str) -> bool {
 
 pub(super) fn is_antigravity_related_exe_name(exe_name: &str) -> bool {
     let lower = exe_name.trim().to_ascii_lowercase();
-    is_antigravity_core_exe_name(&lower)
-        || lower == "agy.exe"
-        || lower == "agy-tunnel.exe"
+    is_antigravity_core_exe_name(&lower) || lower == "agy.exe" || lower == "agy-tunnel.exe"
 }
 
 fn should_fail_on_access_denied(prefixes: &[String], err: u32, exe_name: &str) -> bool {
@@ -156,9 +152,7 @@ pub(super) fn snapshot_process_sessions() -> HashMap<u32, u32> {
         let mut offset = 0usize;
         while offset.saturating_add(size_of::<SYSTEM_PROCESS_INFORMATION>()) <= valid_bytes {
             let info = unsafe {
-                std::ptr::read_unaligned(
-                    base_ptr.add(offset) as *const SYSTEM_PROCESS_INFORMATION,
-                )
+                std::ptr::read_unaligned(base_ptr.add(offset) as *const SYSTEM_PROCESS_INFORMATION)
             };
             let pid_raw = info.UniqueProcessId as usize;
             if let Ok(pid) = u32::try_from(pid_raw) {
@@ -170,9 +164,7 @@ pub(super) fn snapshot_process_sessions() -> HashMap<u32, u32> {
                 break;
             }
             let step = info.NextEntryOffset as usize;
-            if step < size_of::<SYSTEM_PROCESS_INFORMATION>()
-                || offset.saturating_add(step) > valid_bytes
-            {
+            if step < size_of::<SYSTEM_PROCESS_INFORMATION>() || offset.saturating_add(step) > valid_bytes {
                 break;
             }
             offset += step;
@@ -305,15 +297,13 @@ pub fn app_processes(prefixes: &[String]) -> Result<AppProcessesResponse, Helper
         let (handle, has_vm_read) = match open_process_for_inspect_checked(pid) {
             Ok(pair) => pair,
             Err(err) => {
-                if should_fail_on_access_denied_for_session(
-                    prefixes,
-                    err,
-                    &entry.exe_name,
-                    other_session,
-                ) {
+                if should_fail_on_access_denied_for_session(prefixes, err, &entry.exe_name, other_session) {
                     return Err(HelperError::new(
                         "ACCESS_DENIED",
-                        format!("access denied opening matching process pid {pid} ({})", entry.exe_name),
+                        format!(
+                            "access denied opening matching process pid {pid} ({})",
+                            entry.exe_name
+                        ),
                     ));
                 }
                 continue;
@@ -337,13 +327,8 @@ pub fn app_processes(prefixes: &[String]) -> Result<AppProcessesResponse, Helper
         } else {
             String::new()
         });
-        let role = classify_app_process_role(
-            pid,
-            &exe_path,
-            raw_cmd_line.as_str(),
-            &parent_map,
-            &exe_name_map,
-        );
+        let role =
+            classify_app_process_role(pid, &exe_path, raw_cmd_line.as_str(), &parent_map, &exe_name_map);
         let cmd_line = redact_sensitive_cmd_line(raw_cmd_line.as_str());
         drop(raw_cmd_line);
         processes.push(AppProcessInfo {
@@ -356,10 +341,7 @@ pub fn app_processes(prefixes: &[String]) -> Result<AppProcessesResponse, Helper
     }
 
     processes.sort_by_key(|p| p.pid);
-    Ok(AppProcessesResponse {
-        ok: true,
-        processes,
-    })
+    Ok(AppProcessesResponse { ok: true, processes })
 }
 
 fn classify_proxy_inspect_kind(
@@ -482,13 +464,9 @@ pub fn proxy_inspect(prefixes: &[String]) -> Result<ProxyInspectResponse, Helper
                 .unwrap_or_default(),
         );
 
-        let Some(kind) = classify_proxy_inspect_kind(
-            pid,
-            &exe_path,
-            cmd_line.as_str(),
-            &parent_map,
-            &exe_name_map,
-        ) else {
+        let Some(kind) =
+            classify_proxy_inspect_kind(pid, &exe_path, cmd_line.as_str(), &parent_map, &exe_name_map)
+        else {
             continue;
         };
 
@@ -528,10 +506,7 @@ pub fn proxy_inspect(prefixes: &[String]) -> Result<ProxyInspectResponse, Helper
     }
 
     processes.sort_by_key(|p| p.pid);
-    Ok(ProxyInspectResponse {
-        ok: true,
-        processes,
-    })
+    Ok(ProxyInspectResponse { ok: true, processes })
 }
 
 /// Enumerate current-user running processes (`pid`, `ppid`, `exeName`, `exePath`, `cmdLine`) for tunnel/tree inspection.
@@ -577,10 +552,7 @@ pub fn process_tree() -> Result<ProcessTreeResponse, HelperError> {
         });
     }
     processes.sort_by_key(|p| p.pid);
-    Ok(ProcessTreeResponse {
-        ok: true,
-        processes,
-    })
+    Ok(ProcessTreeResponse { ok: true, processes })
 }
 
 #[cfg(test)]
@@ -602,16 +574,36 @@ mod tests {
         let empty: Vec<String> = Vec::new();
         let scoped = vec![r"C:\Program Files\Antigravity".to_string()];
 
-        assert!(should_fail_on_access_denied(&empty, ERROR_ACCESS_DENIED, "Antigravity.exe"));
-        assert!(should_fail_on_access_denied(&empty, ERROR_ACCESS_DENIED, "antigravity.exe"));
+        assert!(should_fail_on_access_denied(
+            &empty,
+            ERROR_ACCESS_DENIED,
+            "Antigravity.exe"
+        ));
+        assert!(should_fail_on_access_denied(
+            &empty,
+            ERROR_ACCESS_DENIED,
+            "antigravity.exe"
+        ));
         assert!(should_fail_on_access_denied(
             &empty,
             ERROR_ACCESS_DENIED,
             "language_server_windows_x64.exe"
         ));
-        assert!(!should_fail_on_access_denied(&empty, ERROR_ACCESS_DENIED, "agy.exe"));
-        assert!(should_fail_on_access_denied(&scoped, ERROR_ACCESS_DENIED, "agy.exe"));
-        assert!(!should_fail_on_access_denied(&scoped, ERROR_ACCESS_DENIED, "svchost.exe"));
+        assert!(!should_fail_on_access_denied(
+            &empty,
+            ERROR_ACCESS_DENIED,
+            "agy.exe"
+        ));
+        assert!(should_fail_on_access_denied(
+            &scoped,
+            ERROR_ACCESS_DENIED,
+            "agy.exe"
+        ));
+        assert!(!should_fail_on_access_denied(
+            &scoped,
+            ERROR_ACCESS_DENIED,
+            "svchost.exe"
+        ));
         assert!(!should_fail_on_access_denied(&empty, 0, "Antigravity.exe"));
     }
 
@@ -689,23 +681,11 @@ mod tests {
             None
         );
         assert_eq!(
-            classify_proxy_inspect_kind(
-                11,
-                r"C:\Antigravity\Antigravity.exe",
-                "",
-                &parents,
-                &names
-            ),
+            classify_proxy_inspect_kind(11, r"C:\Antigravity\Antigravity.exe", "", &parents, &names),
             None
         );
         assert_eq!(
-            classify_proxy_inspect_kind(
-                10,
-                r"C:\Antigravity\Antigravity.exe",
-                "",
-                &parents,
-                &names
-            ),
+            classify_proxy_inspect_kind(10, r"C:\Antigravity\Antigravity.exe", "", &parents, &names),
             Some("main")
         );
         assert_eq!(

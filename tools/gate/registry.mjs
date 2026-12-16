@@ -637,6 +637,17 @@ export function buildGateRegistry() {
         if (isWin) {
           const winHelperDir = join(ctx.root, 'windows', 'win-helper');
           if (existsSync(join(winHelperDir, 'Cargo.toml'))) {
+            await runProcessStep(ctx.root, ctx.reportDir, 'WinHelper-Rust格式', 'cargo', ['fmt', '--check'], {
+              cwd: winHelperDir,
+            });
+            await runProcessStep(
+              ctx.root,
+              ctx.reportDir,
+              'WinHelper-Clippy',
+              'cargo',
+              ['clippy', '--all-targets', '--', '-D', 'warnings'],
+              { cwd: winHelperDir },
+            );
             await runProcessStep(ctx.root, ctx.reportDir, 'WinHelper-Cargo测试', 'cargo', ['test'], {
               cwd: winHelperDir,
             });
@@ -652,6 +663,17 @@ export function buildGateRegistry() {
           }
           const tauriDir = join(winAppDir, 'src-tauri');
           if (existsSync(join(tauriDir, 'Cargo.toml'))) {
+            await runProcessStep(ctx.root, ctx.reportDir, 'Windows桌面端-Rust格式', 'cargo', ['fmt', '--check'], {
+              cwd: tauriDir,
+            });
+            await runProcessStep(
+              ctx.root,
+              ctx.reportDir,
+              'Windows桌面端-Clippy',
+              'cargo',
+              ['clippy', '--all-targets', '--', '-D', 'warnings'],
+              { cwd: tauriDir },
+            );
             await runProcessStep(ctx.root, ctx.reportDir, 'Windows桌面端-Cargo测试', 'cargo', ['test'], {
               cwd: tauriDir,
             });

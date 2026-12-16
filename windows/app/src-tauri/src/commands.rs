@@ -1,8 +1,7 @@
 use crate::antigravity::{
-    get_antigravity_info, inspect_running_antigravity_proxy, is_antigravity_running,
-    launch_antigravity, quit_antigravity_detailed, resolve_launch_proxy_plan,
-    safe_relaunch_antigravity, AntigravityInfo, GracefulCloseOutcome, RunningProxyInspection,
-    SafeRelaunchResult,
+    get_antigravity_info, inspect_running_antigravity_proxy, is_antigravity_running, launch_antigravity,
+    quit_antigravity_detailed, resolve_launch_proxy_plan, safe_relaunch_antigravity, AntigravityInfo,
+    GracefulCloseOutcome, RunningProxyInspection, SafeRelaunchResult,
 };
 use crate::autostart;
 use crate::backend::BackendManager;
@@ -105,7 +104,11 @@ fn is_backend_mutating_command(payload: &Value) -> Option<&str> {
         || (cmd.starts_with("dictionary_sync_") && cmd != "dictionary_sync_status")
         || (cmd.starts_with("usage_revalue") && !cmd.ends_with("_preview"));
 
-    if is_mutating { Some(cmd) } else { None }
+    if is_mutating {
+        Some(cmd)
+    } else {
+        None
+    }
 }
 
 fn enrich_proxy_reply_with<F>(reply: &mut Value, state_dir: &Path, inspect_fn: F)
@@ -118,10 +121,7 @@ where
     let Some(proxy_obj) = reply.get_mut("proxy").and_then(|v| v.as_object_mut()) else {
         return;
     };
-    let mode = proxy_obj
-        .get("mode")
-        .and_then(|v| v.as_str())
-        .unwrap_or("off");
+    let mode = proxy_obj.get("mode").and_then(|v| v.as_str()).unwrap_or("off");
     let effective = proxy_obj
         .get("effectiveUrl")
         .and_then(|v| v.as_str())
@@ -154,10 +154,7 @@ where
     };
 
     let inspected = inspect_fn(&expected_http, &expected_https);
-    proxy_obj.insert(
-        "runningState".to_string(),
-        Value::String(inspected.running_state),
-    );
+    proxy_obj.insert("runningState".to_string(), Value::String(inspected.running_state));
     match inspected.actual_url {
         Some(url) if !url.is_empty() => {
             proxy_obj.insert("runningActualUrl".to_string(), Value::String(url));
@@ -168,11 +165,7 @@ where
     }
 }
 
-fn enrich_proxy_reply_with_running_state(
-    reply: &mut Value,
-    resource_dir: Option<&Path>,
-    state_dir: &Path,
-) {
+fn enrich_proxy_reply_with_running_state(reply: &mut Value, resource_dir: Option<&Path>, state_dir: &Path) {
     enrich_proxy_reply_with(reply, state_dir, |expected_http, expected_https| {
         inspect_running_antigravity_proxy(resource_dir, expected_http, expected_https)
     });
@@ -193,11 +186,7 @@ pub async fn backend_request(
     let res = tokio::task::spawn_blocking(move || {
         let mut reply = mgr.request(payload)?;
         if matches!(cmd_name.as_deref(), Some("proxy_get" | "proxy_set")) {
-            enrich_proxy_reply_with_running_state(
-                &mut reply,
-                mgr.resource_dir(),
-                mgr.state_dir.as_path(),
-            );
+            enrich_proxy_reply_with_running_state(&mut reply, mgr.resource_dir(), mgr.state_dir.as_path());
         }
         Ok::<Value, String>(reply)
     })
@@ -205,10 +194,7 @@ pub async fn backend_request(
     .map_err(|e| format!("后台任务调度失败: {}", e))??;
     if let Some(cmd) = mutating_cmd {
         if res.get("ok").and_then(|v| v.as_bool()) != Some(false) {
-            let _ = app.emit(
-                "backend-data-changed",
-                serde_json::json!({ "command": cmd }),
-            );
+            let _ = app.emit("backend-data-changed", serde_json::json!({ "command": cmd }));
         }
     }
     Ok(res)
@@ -284,7 +270,11 @@ pub async fn install_windows_update(
             .and_then(|v| v.as_object())
             .ok_or_else(|| "下载状态缺失，请先重新下载并校验更新包。".to_string())?;
         let phase = state_obj.get("phase").and_then(|v| v.as_str()).unwrap_or("");
-        let dl_ver = state_obj.get("version").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let dl_ver = state_obj
+            .get("version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
         let backend_expected = state_obj
             .get("expectedSha256")
             .and_then(|v| v.as_str())
@@ -302,7 +292,12 @@ pub async fn install_windows_update(
         let cache_dir = resolve_update_cache_dir();
         let installer_path =
             verify_cached_installer_production(&cache_dir, &clean_version, &backend_expected)?;
-        write_pending_receipt(&state_dir, env!("CARGO_PKG_VERSION"), &clean_version, &install_dir)?;
+        write_pending_receipt(
+            &state_dir,
+            env!("CARGO_PKG_VERSION"),
+            &clean_version,
+            &install_dir,
+        )?;
         // 先优雅停止随附 Node 后端，避免 NSIS 遇到 resources\runtime\node.exe 文件锁。
         mgr.graceful_stop();
         if let Err(err) = launch_detached_nsis_upgrade(&installer_path, std::process::id(), &install_dir) {
@@ -322,9 +317,7 @@ pub async fn install_windows_update(
 }
 
 #[tauri::command]
-pub async fn launch_antigravity_cmd(
-    backend: State<'_, Arc<BackendManager>>,
-) -> Result<(), String> {
+pub async fn launch_antigravity_cmd(backend: State<'_, Arc<BackendManager>>) -> Result<(), String> {
     let state_dir = backend.state_dir.clone();
     tokio::task::spawn_blocking(move || launch_antigravity(Some(state_dir.as_path())))
         .await
@@ -365,9 +358,7 @@ pub async fn quit_antigravity_and_wait_cmd(
 }
 
 #[tauri::command]
-pub async fn get_antigravity_running(
-    backend: State<'_, Arc<BackendManager>>,
-) -> Result<bool, String> {
+pub async fn get_antigravity_running(backend: State<'_, Arc<BackendManager>>) -> Result<bool, String> {
     let res_dir = backend.resource_dir().map(|p| p.to_path_buf());
     tokio::task::spawn_blocking(move || is_antigravity_running(res_dir.as_deref()))
         .await
@@ -454,20 +445,17 @@ pub async fn open_external_url(url: String) -> Result<(), String> {
         .map_err(|e| format!("打开外部链接任务失败: {}", e))?
 }
 
-mod path_and_shell;
 mod export_streams;
+mod path_and_shell;
 pub mod png_batch;
 pub use export_streams::cleanup_all_export_streams;
-pub use png_batch::cleanup_all_png_batches;
 use export_streams::{
     abort_export_stream_checked, commit_export_stream_checked, open_export_stream_checked,
-    save_binary_file_checked, save_csv_file_checked, save_json_file_checked,
-    write_export_stream_chunk,
+    save_binary_file_checked, save_csv_file_checked, save_json_file_checked, write_export_stream_chunk,
 };
 #[cfg(test)]
 use export_streams::{
-    commit_export_stream_with_sync, export_stream_registry, MAX_ACTIVE_EXPORT_STREAMS,
-    MAX_EXPORT_CHUNK_BYTES,
+    commit_export_stream_with_sync, export_stream_registry, MAX_ACTIVE_EXPORT_STREAMS, MAX_EXPORT_CHUNK_BYTES,
 };
 use path_and_shell::{
     compute_annual_window_logical_size, open_folder_sync, open_recycle_bin_sync,
@@ -477,6 +465,7 @@ use path_and_shell::{
 use path_and_shell::{
     is_path_within_state_dir, resolve_explorer_exe, validate_dir_path, validate_json_save_path,
 };
+pub use png_batch::cleanup_all_png_batches;
 
 #[tauri::command]
 pub async fn open_folder(path: String) -> Result<(), String> {
@@ -500,11 +489,7 @@ pub async fn open_recycle_bin() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn set_tray_autohide_suppressed(
-    app: AppHandle,
-    suppressed: bool,
-    ensure_visible: Option<bool>,
-) {
+pub fn set_tray_autohide_suppressed(app: AppHandle, suppressed: bool, ensure_visible: Option<bool>) {
     set_tray_autohide_flag(suppressed);
     if suppressed && ensure_visible.unwrap_or(false) {
         ensure_tray_visible_and_focused(&app);
@@ -581,11 +566,19 @@ pub fn open_annual_report_window(
 ) -> Result<bool, String> {
     let safe_account = {
         let v = sanitize_query_token(account_id.as_deref().unwrap_or("all"), 96);
-        if v.is_empty() { "all".to_string() } else { v }
+        if v.is_empty() {
+            "all".to_string()
+        } else {
+            v
+        }
     };
     let safe_env = {
         let v = sanitize_query_token(environment_id.as_deref().unwrap_or("all"), 96);
-        if v.is_empty() { "all".to_string() } else { v }
+        if v.is_empty() {
+            "all".to_string()
+        } else {
+            v
+        }
     };
     let safe_scope = scope_label
         .as_deref()
@@ -632,15 +625,17 @@ pub fn open_annual_report_window(
         qs_parts.push(format!("year={}", y));
     }
     if !years.is_empty() {
-        let joined = years
-            .iter()
-            .map(|y| y.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
+        let joined = years.iter().map(|y| y.to_string()).collect::<Vec<_>>().join(",");
         qs_parts.push(format!("years={}", joined));
     }
-    qs_parts.push(format!("accountId={}", percent_encode_query_component(&safe_account)));
-    qs_parts.push(format!("environmentId={}", percent_encode_query_component(&safe_env)));
+    qs_parts.push(format!(
+        "accountId={}",
+        percent_encode_query_component(&safe_account)
+    ));
+    qs_parts.push(format!(
+        "environmentId={}",
+        percent_encode_query_component(&safe_env)
+    ));
     if let Some(scope) = safe_scope {
         qs_parts.push(format!("scope={}", percent_encode_query_component(&scope)));
     }

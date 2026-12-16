@@ -7,20 +7,19 @@ use std::ptr;
 use serde::Serialize;
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    GetExtendedTcpTable, MIB_TCP_STATE_LISTEN, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID,
-    MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+    GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
+    MIB_TCPTABLE_OWNER_PID, MIB_TCP_STATE_LISTEN, TCP_TABLE_OWNER_PID_LISTENER,
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 
 use crate::error::HelperError;
 use crate::process::{
-    ZeroizingString, open_process_for_inspect, query_pid_exe_path, query_process_exe_path,
-    read_peb_cmdline_and_csrf, redact_sensitive_cmd_line, resolve_descendant_csrf_token,
-    snapshot_processes,
+    open_process_for_inspect, query_pid_exe_path, query_process_exe_path, read_peb_cmdline_and_csrf,
+    redact_sensitive_cmd_line, resolve_descendant_csrf_token, snapshot_processes, ZeroizingString,
 };
 use crate::util::{
-    TokenUserBuffer, exe_matches_filter, path_file_name_lower, process_has_same_user_sid,
-    query_process_creation_time, zeroize_bytes,
+    exe_matches_filter, path_file_name_lower, process_has_same_user_sid, query_process_creation_time,
+    zeroize_bytes, TokenUserBuffer,
 };
 
 #[derive(Serialize)]
@@ -79,16 +78,8 @@ const MAX_TCP_TABLE_BYTES: usize = 32 * 1024 * 1024;
 
 fn query_extended_tcp_table_raw(af: u32) -> Result<(Vec<u32>, usize), HelperError> {
     let mut size: u32 = 0;
-    let first = unsafe {
-        GetExtendedTcpTable(
-            ptr::null_mut(),
-            &mut size,
-            0,
-            af,
-            TCP_TABLE_OWNER_PID_LISTENER,
-            0,
-        )
-    };
+    let first =
+        unsafe { GetExtendedTcpTable(ptr::null_mut(), &mut size, 0, af, TCP_TABLE_OWNER_PID_LISTENER, 0) };
     if first != ERROR_INSUFFICIENT_BUFFER && first != NO_ERROR {
         return Err(HelperError::win32("GetExtendedTcpTable(size)", first));
     }
@@ -173,8 +164,7 @@ fn query_ipv4_listeners() -> Result<Vec<TcpListenRow>, HelperError> {
     let mut rows = Vec::with_capacity(count);
     for i in 0..count {
         let row_ptr = unsafe {
-            base_ptr.add(table_offset + i * size_of::<MIB_TCPROW_OWNER_PID>())
-                as *const MIB_TCPROW_OWNER_PID
+            base_ptr.add(table_offset + i * size_of::<MIB_TCPROW_OWNER_PID>()) as *const MIB_TCPROW_OWNER_PID
         };
         let row = unsafe { ptr::read_unaligned(row_ptr) };
         if row.dwState != MIB_TCP_STATE_LISTEN as u32 {
@@ -271,9 +261,7 @@ pub fn ls_inspect(exe_filter: Option<&str>) -> Result<LsInspectResponse, HelperE
     for row in tcp_rows {
         let exact_v4_loopback =
             row.local_address == "127.0.0.1" || row.local_address.eq_ignore_ascii_case("::ffff:127.0.0.1");
-        let unique_pid = pids_by_port
-            .get(&row.port)
-            .is_some_and(|set| set.len() == 1);
+        let unique_pid = pids_by_port.get(&row.port).is_some_and(|set| set.len() == 1);
         if exact_v4_loopback && unique_pid && !unsafe_ports.contains(&row.port) {
             loopback_ports_by_pid.entry(row.pid).or_default().push(row.port);
         }
@@ -325,13 +313,7 @@ pub fn ls_inspect(exe_filter: Option<&str>) -> Result<LsInspectResponse, HelperE
         drop(raw_cmd_line);
         if csrf_token.is_none() {
             let ls_creation_time = query_process_creation_time(handle.as_raw());
-            csrf_token = resolve_descendant_csrf_token(
-                pid,
-                &ports,
-                &entries,
-                self_sid,
-                ls_creation_time,
-            );
+            csrf_token = resolve_descendant_csrf_token(pid, &ports, &entries, self_sid, ls_creation_time);
         }
 
         processes.push(LanguageServerProcess {
@@ -344,10 +326,7 @@ pub fn ls_inspect(exe_filter: Option<&str>) -> Result<LsInspectResponse, HelperE
     }
 
     processes.sort_by_key(|p| p.pid);
-    Ok(LsInspectResponse {
-        ok: true,
-        processes,
-    })
+    Ok(LsInspectResponse { ok: true, processes })
 }
 
 pub fn port_owner(port: u16) -> Result<PortOwnerResponse, HelperError> {
@@ -467,9 +446,15 @@ mod tests {
     #[test]
     fn default_language_server_exe_name_covers_windows_arch_variants() {
         assert!(is_default_language_server_exe_name("language_server.exe"));
-        assert!(is_default_language_server_exe_name("language_server_windows_x64.exe"));
-        assert!(is_default_language_server_exe_name("LANGUAGE_SERVER_WINDOWS_ARM64.EXE"));
-        assert!(!is_default_language_server_exe_name("language_server_windows_.exe"));
+        assert!(is_default_language_server_exe_name(
+            "language_server_windows_x64.exe"
+        ));
+        assert!(is_default_language_server_exe_name(
+            "LANGUAGE_SERVER_WINDOWS_ARM64.EXE"
+        ));
+        assert!(!is_default_language_server_exe_name(
+            "language_server_windows_.exe"
+        ));
         assert!(!is_default_language_server_exe_name("antigravity.exe"));
     }
 }

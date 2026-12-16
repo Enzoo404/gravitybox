@@ -6,7 +6,7 @@ use std::ptr;
 use serde::Serialize;
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
 };
 
 use crate::error::HelperError;
@@ -152,14 +152,20 @@ pub fn pe_version(path: &str) -> Result<PeVersionResponse, HelperError> {
         return Err(HelperError::invalid_args("invalid PE path"));
     }
     if is_verbatim_unc_path(trimmed) {
-        return Err(HelperError::invalid_args("UNC paths are not supported for pe-version"));
+        return Err(HelperError::invalid_args(
+            "UNC paths are not supported for pe-version",
+        ));
     }
     let cleaned = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
     if cleaned.starts_with(r"\\") || cleaned.starts_with("//") {
-        return Err(HelperError::invalid_args("UNC and device paths are not supported for pe-version"));
+        return Err(HelperError::invalid_args(
+            "UNC and device paths are not supported for pe-version",
+        ));
     }
     if !has_absolute_local_drive_prefix(cleaned) || has_parent_dir_segment(cleaned) {
-        return Err(HelperError::invalid_args("pe-version requires a local drive absolute path without '..'"));
+        return Err(HelperError::invalid_args(
+            "pe-version requires a local drive absolute path without '..'",
+        ));
     }
     if !Path::new(cleaned).exists() {
         return Err(HelperError::not_found(format!("file not found: {path}")));
@@ -183,14 +189,7 @@ pub fn pe_version(path: &str) -> Result<PeVersionResponse, HelperError> {
     }
 
     let mut buf = vec![0u8; size as usize];
-    let ok = unsafe {
-        GetFileVersionInfoW(
-            path_w.as_ptr(),
-            0,
-            size,
-            buf.as_mut_ptr() as *mut c_void,
-        )
-    };
+    let ok = unsafe { GetFileVersionInfoW(path_w.as_ptr(), 0, size, buf.as_mut_ptr() as *mut c_void) };
     if ok == 0 {
         let err = unsafe { GetLastError() };
         return Err(HelperError::win32("GetFileVersionInfoW", err));

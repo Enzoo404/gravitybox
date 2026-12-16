@@ -1,16 +1,15 @@
-use std::ffi::{OsStr, c_void};
+use std::ffi::{c_void, OsStr};
 use std::io::{self, Read};
 use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
-    IsValidSid, TOKEN_MANDATORY_LABEL, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel,
-    TokenOwner, TokenUser,
+    EqualSid, GetLengthSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid,
+    TokenIntegrityLevel, TokenOwner, TokenUser, TOKEN_MANDATORY_LABEL, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, OpenProcessToken};
 
@@ -38,9 +37,8 @@ impl TokenUserBuffer {
         let token = OwnedHandle::new(token_raw).ok_or(0u32)?;
 
         let mut needed: u32 = 0;
-        let probe_ok = unsafe {
-            GetTokenInformation(token.as_raw(), TokenUser, ptr::null_mut(), 0, &mut needed)
-        };
+        let probe_ok =
+            unsafe { GetTokenInformation(token.as_raw(), TokenUser, ptr::null_mut(), 0, &mut needed) };
         if probe_ok != 0 {
             return Err(0);
         }
@@ -129,9 +127,8 @@ impl TokenOwnerBuffer {
         let token = OwnedHandle::new(token_raw).ok_or(0u32)?;
 
         let mut needed: u32 = 0;
-        let probe_ok = unsafe {
-            GetTokenInformation(token.as_raw(), TokenOwner, ptr::null_mut(), 0, &mut needed)
-        };
+        let probe_ok =
+            unsafe { GetTokenInformation(token.as_raw(), TokenOwner, ptr::null_mut(), 0, &mut needed) };
         if probe_ok != 0 {
             return Err(0);
         }
@@ -291,19 +288,23 @@ pub fn process_has_compatible_integrity(process_handle: HANDLE) -> bool {
 
 /// Query a process's Win32 creation timestamp (`FILETIME` packed as `u64`) to guard against PID-reuse races.
 pub fn query_process_creation_time(process_handle: HANDLE) -> Option<u64> {
-    let mut creation = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
-    let mut exit = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
-    let mut kernel = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
-    let mut user = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
-    let ok = unsafe {
-        GetProcessTimes(
-            process_handle,
-            &mut creation,
-            &mut exit,
-            &mut kernel,
-            &mut user,
-        )
+    let mut creation = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
     };
+    let mut exit = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let mut kernel = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let mut user = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let ok = unsafe { GetProcessTimes(process_handle, &mut creation, &mut exit, &mut kernel, &mut user) };
     if ok == 0 {
         return None;
     }
@@ -490,8 +491,7 @@ pub fn path_matches_prefix(exe_path: &str, prefix: &str) -> bool {
     if norm_prefix.ends_with('\\') {
         norm_exe.starts_with(&norm_prefix)
     } else {
-        norm_exe.starts_with(&norm_prefix)
-            && norm_exe.as_bytes().get(norm_prefix.len()) == Some(&b'\\')
+        norm_exe.starts_with(&norm_prefix) && norm_exe.as_bytes().get(norm_prefix.len()) == Some(&b'\\')
     }
 }
 

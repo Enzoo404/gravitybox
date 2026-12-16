@@ -3,25 +3,25 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING,
-    ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE,
-    GetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    GetLastError, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING,
+    ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    OPEN_EXISTING, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
+    CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
-use windows_sys::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, ResetEvent, WaitForSingleObject,
+    CreateEventW, OpenProcess, ResetEvent, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows_sys::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
 
 use crate::error::HelperError;
 use crate::process::query_process_exe_path;
 use crate::util::{
-    OwnedHandle, TokenUserBuffer, exe_matches_filter, process_has_compatible_integrity,
-    process_has_same_user_sid, read_stdin_bounded, to_wide_null, zeroize_bytes,
+    exe_matches_filter, process_has_compatible_integrity, process_has_same_user_sid, read_stdin_bounded,
+    to_wide_null, zeroize_bytes, OwnedHandle, TokenUserBuffer,
 };
 
 const REQUIRED_PIPE_PREFIX: &str = r"\\.\pipe\gravitybox-";
@@ -170,9 +170,8 @@ pub fn verify_pipe_server(
 
     // Open the server process handle while still holding the live pipe handle to eliminate the
     // micro-TOCTOU window where the server exits and its PID is recycled before OpenProcess.
-    let server_proc = OwnedHandle::new(unsafe {
-        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, server_pid)
-    });
+    let server_proc =
+        OwnedHandle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, server_pid) });
 
     // Release the pipe handle immediately after acquiring the server process handle.
     drop(pipe_handle);
@@ -390,9 +389,9 @@ fn open_duplex_pipe_verified(
         ));
     }
 
-    let Some(server_proc) = OwnedHandle::new(unsafe {
-        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, server_pid)
-    }) else {
+    let Some(server_proc) =
+        OwnedHandle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, server_pid) })
+    else {
         return Err(HelperError::new(
             "PIPE_IDENTITY_MISMATCH",
             "failed to open named pipe server process for identity check",
@@ -455,15 +454,7 @@ fn write_all_overlapped(
         let mut written: u32 = 0;
         let chunk = &data[offset..];
         let to_write = chunk.len().min(u32::MAX as usize) as u32;
-        let ok = unsafe {
-            WriteFile(
-                pipe.as_raw(),
-                chunk.as_ptr(),
-                to_write,
-                &mut written,
-                &mut ov,
-            )
-        };
+        let ok = unsafe { WriteFile(pipe.as_raw(), chunk.as_ptr(), to_write, &mut written, &mut ov) };
         if ok != 0 {
             if written == 0 {
                 return Err(HelperError::new("PIPE_IO_ERROR", "named pipe wrote 0 bytes"));
@@ -480,10 +471,7 @@ fn write_all_overlapped(
             }
             if wait != WAIT_OBJECT_0 {
                 cancel_and_drain_overlapped(pipe, &ov);
-                return Err(HelperError::new(
-                    "PIPE_IO_ERROR",
-                    "named pipe write wait failed",
-                ));
+                return Err(HelperError::new("PIPE_IO_ERROR", "named pipe write wait failed"));
             }
             let res = unsafe { GetOverlappedResult(pipe.as_raw(), &ov, &mut written, 1) };
             if res == 0 || written == 0 {
@@ -536,10 +524,7 @@ fn read_line_overlapped(
                 }
                 if wait != WAIT_OBJECT_0 {
                     cancel_and_drain_overlapped(pipe, &ov);
-                    break Err(HelperError::new(
-                        "PIPE_IO_ERROR",
-                        "named pipe read wait failed",
-                    ));
+                    break Err(HelperError::new("PIPE_IO_ERROR", "named pipe read wait failed"));
                 }
                 let res = unsafe { GetOverlappedResult(pipe.as_raw(), &ov, &mut read_bytes, 1) };
                 if res == 0 {

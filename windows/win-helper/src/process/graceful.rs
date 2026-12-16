@@ -4,26 +4,22 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use windows_sys::Win32::Foundation::{BOOL, ERROR_ACCESS_DENIED, GetLastError, HWND, LPARAM};
+use windows_sys::Win32::Foundation::{GetLastError, BOOL, ERROR_ACCESS_DENIED, HWND, LPARAM};
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
-    TerminateProcess,
+    OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
-    WM_CLOSE,
+    EnumWindows, GetWindow, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, GW_OWNER, WM_CLOSE,
 };
 
 use crate::error::HelperError;
 use crate::util::{
-    OwnedHandle, TokenUserBuffer, normalize_win_path, path_file_name_lower, path_matches_prefix,
-    process_has_same_user_sid, query_process_creation_time,
+    normalize_win_path, path_file_name_lower, path_matches_prefix, process_has_same_user_sid,
+    query_process_creation_time, OwnedHandle, TokenUserBuffer,
 };
 
-use super::inspect::{
-    is_antigravity_related_exe_name, is_other_session, snapshot_process_sessions,
-};
-use super::peb::{ZeroizingString, read_peb_cmdline_and_csrf};
+use super::inspect::{is_antigravity_related_exe_name, is_other_session, snapshot_process_sessions};
+use super::peb::{read_peb_cmdline_and_csrf, ZeroizingString};
 use super::{open_process_for_inspect_checked, query_process_exe_path, snapshot_processes};
 
 #[derive(Debug, Clone, Copy)]
@@ -68,8 +64,7 @@ fn compute_close_timing(opts: GracefulCloseOptions) -> (Duration, Duration, Dura
     let clamped_grace_ms = opts.grace_ms.min(MAX_CLOSE_GRACE_MS);
     let stage1_timeout = Duration::from_millis(clamped_timeout_ms);
     let stage2_grace = Duration::from_millis(clamped_grace_ms);
-    let stable_duration =
-        ZERO_VISIBLE_STABLE_DURATION.min(Duration::from_millis(clamped_timeout_ms / 2));
+    let stable_duration = ZERO_VISIBLE_STABLE_DURATION.min(Duration::from_millis(clamped_timeout_ms / 2));
     (stage1_timeout, stage2_grace, stable_duration)
 }
 
@@ -81,10 +76,10 @@ struct MatchedProcess {
 }
 
 mod policy;
-pub(crate) use policy::validate_close_prefix;
-use policy::should_include_process_for_close;
 #[cfg(test)]
 use policy::is_terminable_antigravity_role;
+use policy::should_include_process_for_close;
+pub(crate) use policy::validate_close_prefix;
 
 fn find_matching_processes(
     prefixes: &[String],
@@ -124,7 +119,10 @@ fn find_matching_processes(
                 {
                     return Err(HelperError::new(
                         "ACCESS_DENIED",
-                        format!("access denied opening matching process pid {pid} ({})", entry.exe_name),
+                        format!(
+                            "access denied opening matching process pid {pid} ({})",
+                            entry.exe_name
+                        ),
                     ));
                 }
                 continue;
@@ -676,10 +674,8 @@ pub fn app_graceful_close(
         });
     }
 
-    let stage3_ct: HashMap<u32, Option<u64>> = stage3_matched
-        .iter()
-        .map(|m| (m.pid, m.creation_time))
-        .collect();
+    let stage3_ct: HashMap<u32, Option<u64>> =
+        stage3_matched.iter().map(|m| (m.pid, m.creation_time)).collect();
     for root_pid in select_root_pids(&stage3_matched) {
         let ct = stage3_ct.get(&root_pid).copied().flatten();
         terminate_matching_pid(root_pid, ct, &validated_prefixes, self_sid, include_detached);

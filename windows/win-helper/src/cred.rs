@@ -2,10 +2,9 @@ use std::ffi::c_void;
 use std::ptr;
 
 use serde::{Deserialize, Serialize};
-use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, FILETIME, GetLastError};
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND, FILETIME};
 use windows_sys::Win32::Security::Credentials::{
-    CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CredDeleteW, CredFree, CredReadW,
-    CredWriteW,
+    CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
 };
 
 use crate::error::HelperError;
@@ -68,9 +67,7 @@ pub struct CredDeleteResponse {
 
 fn target_name(service: &str, account: &str) -> Result<String, HelperError> {
     if service.is_empty() || account.is_empty() {
-        return Err(HelperError::invalid_args(
-            "service and account must be non-empty",
-        ));
+        return Err(HelperError::invalid_args("service and account must be non-empty"));
     }
     if service.contains('\0') || account.contains('\0') {
         return Err(HelperError::invalid_args(
@@ -119,9 +116,12 @@ pub(crate) fn decode_credential_blob(bytes: &[u8]) -> Result<String, HelperError
     }
 
     // Final fallback: raw UTF-8 even if containing NUL bytes
-    std::str::from_utf8(bytes)
-        .map(|s| s.to_owned())
-        .map_err(|_| HelperError::new("INVALID_ENCODING", "credential blob is not valid UTF-8 or UTF-16LE"))
+    std::str::from_utf8(bytes).map(|s| s.to_owned()).map_err(|_| {
+        HelperError::new(
+            "INVALID_ENCODING",
+            "credential blob is not valid UTF-8 or UTF-16LE",
+        )
+    })
 }
 
 pub fn cred_read(service: &str, account: &str) -> Result<CredReadResponse, HelperError> {
@@ -211,8 +211,8 @@ pub fn cred_write_from_stdin() -> Result<CredWriteResponse, HelperError> {
     let parse_res: Result<CredWriteInput, _> = serde_json::from_slice(&raw);
     zeroize_bytes(&mut raw);
 
-    let mut input = parse_res
-        .map_err(|_| HelperError::invalid_input("invalid JSON payload for cred-write"))?;
+    let mut input =
+        parse_res.map_err(|_| HelperError::invalid_input("invalid JSON payload for cred-write"))?;
     let res = cred_write_raw(&input.service, &input.account, &input.value);
     let mut secret_bytes = std::mem::take(&mut input.value).into_bytes();
     zeroize_bytes(&mut secret_bytes);

@@ -24,7 +24,7 @@ extension FixtureContext {
                 uiWin.contentView = uiUsage.view
                 uiWin.contentView?.layoutSubtreeIfNeeded()
 
-                check(uiUsage.requestDetailsButton is DesignDisclosureButton && uiUsage.quotaEstimateButton is DesignDisclosureButton, "UI-Polish#1 (\(locale)): requestDetailsButton and quotaEstimateButton must share DesignDisclosureButton")
+                check(type(of: uiUsage.requestDetailsButton) == DesignDisclosureButton.self && type(of: uiUsage.quotaEstimateButton) == DesignDisclosureButton.self, "UI-Polish#1 (\(locale)): requestDetailsButton and quotaEstimateButton must share DesignDisclosureButton")
                 check(abs(uiUsage.requestDetailsButton.bounds.height - DesignDisclosureButton.pillHeight) <= 0.5 && abs(uiUsage.quotaEstimateButton.bounds.height - DesignDisclosureButton.pillHeight) <= 0.5, "UI-Polish#1 (\(locale)): both disclosure pills must keep \(DesignDisclosureButton.pillHeight)pt height (req=\(uiUsage.requestDetailsButton.bounds.height), est=\(uiUsage.quotaEstimateButton.bounds.height))")
                 let expectedReqTitle = locale == "en" ? "Request Log" : "请求明细"
                 check(uiUsage.requestDetailsButton.title == expectedReqTitle && !uiUsage.requestDetailsButton.title.contains("…"), "UI-Polish#1 (\(locale)): requestDetailsButton title must match '\(expectedReqTitle)' without ellipsis (got '\(uiUsage.requestDetailsButton.title)')")
@@ -572,11 +572,12 @@ extension FixtureContext {
             let lingeringMaintSheet = MaintenanceSheetController(app: lifeHost!)
             let lingeringUpdateSheet = UpdateSheetController(app: lifeHost!)
 
-            weak var deadLifeHost = lifeHost
+            final class WeakHostBox { weak var value: Assistant?; init(_ v: Assistant?) { value = v } }
+            let deadLifeHostBox = WeakHostBox(lifeHost)
             lifeHost?.window = nil
             lifeHost = nil
             pump(0.02)
-            check(deadLifeHost == nil, "Lifecycle P0: short-lived Assistant host must deallocate while sheet controllers remain alive")
+            check(deadLifeHostBox.value == nil, "Lifecycle P0: short-lived Assistant host must deallocate while sheet controllers remain alive")
 
             _ = L10n.shared.setLanguage("en", notify: true)
             NotificationCenter.default.post(name: Assistant.privacyMaskDidChangeNotification, object: nil)

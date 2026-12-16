@@ -30,16 +30,12 @@ fn validate_close_prefix_rejects_dangerous_inputs() {
     ] {
         let err = validate_close_prefix(bad).unwrap_err();
         assert_eq!(err.code, "INVALID_ARGS", "expected INVALID_ARGS for {bad}");
-        let close_err = app_graceful_close(&[bad.to_string()], GracefulCloseOptions::default())
-            .unwrap_err();
+        let close_err = app_graceful_close(&[bad.to_string()], GracefulCloseOptions::default()).unwrap_err();
         assert_eq!(close_err.code, "INVALID_ARGS");
     }
 
     if let Ok(sys_root) = std::env::var("SystemRoot") {
-        assert_eq!(
-            validate_close_prefix(&sys_root).unwrap_err().code,
-            "INVALID_ARGS"
-        );
+        assert_eq!(validate_close_prefix(&sys_root).unwrap_err().code, "INVALID_ARGS");
         assert_eq!(
             validate_close_prefix(&format!(r"{sys_root}\System32"))
                 .unwrap_err()
@@ -50,25 +46,47 @@ fn validate_close_prefix_rejects_dangerous_inputs() {
 
     // Valid local application directories must pass
     assert!(validate_close_prefix(r"C:\Program Files\Antigravity").is_ok());
-    assert!(
-        validate_close_prefix(r"C:\Users\demo\AppData\Local\Programs\Antigravity").is_ok()
-    );
+    assert!(validate_close_prefix(r"C:\Users\demo\AppData\Local\Programs\Antigravity").is_ok());
 }
 
 #[test]
 fn select_root_pids_identifies_tree_roots() {
     let tree = vec![
-        MatchedProcess { pid: 100, parent_pid: 1, creation_time: None },
-        MatchedProcess { pid: 101, parent_pid: 100, creation_time: None },
-        MatchedProcess { pid: 102, parent_pid: 101, creation_time: None },
-        MatchedProcess { pid: 200, parent_pid: 55, creation_time: None },
+        MatchedProcess {
+            pid: 100,
+            parent_pid: 1,
+            creation_time: None,
+        },
+        MatchedProcess {
+            pid: 101,
+            parent_pid: 100,
+            creation_time: None,
+        },
+        MatchedProcess {
+            pid: 102,
+            parent_pid: 101,
+            creation_time: None,
+        },
+        MatchedProcess {
+            pid: 200,
+            parent_pid: 55,
+            creation_time: None,
+        },
     ];
     assert_eq!(select_root_pids(&tree), vec![100, 200]);
 
     // Degenerate cycle fallback returns all matched PIDs
     let cycle = vec![
-        MatchedProcess { pid: 10, parent_pid: 20, creation_time: None },
-        MatchedProcess { pid: 20, parent_pid: 10, creation_time: None },
+        MatchedProcess {
+            pid: 10,
+            parent_pid: 20,
+            creation_time: None,
+        },
+        MatchedProcess {
+            pid: 20,
+            parent_pid: 10,
+            creation_time: None,
+        },
     ];
     assert_eq!(select_root_pids(&cycle), vec![10, 20]);
 }
@@ -125,10 +143,7 @@ struct TempDummyHarness {
 impl TempDummyHarness {
     fn new(tag: &str) -> Self {
         use std::time::{SystemTime, UNIX_EPOCH};
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!(
             "gravitybox-close-test-{tag}-{}-{nanos}",
             std::process::id()

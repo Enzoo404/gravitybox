@@ -4,24 +4,21 @@ use std::ptr;
 
 use serde::Serialize;
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND,
-    GetLastError,
+    GetLastError, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, GetKernelObjectSecurity, GetSecurityDescriptorOwner, IsValidSid,
-    OWNER_SECURITY_INFORMATION,
+    EqualSid, GetKernelObjectSecurity, GetSecurityDescriptorOwner, IsValidSid, OWNER_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
+    CreateFileW, GetFileAttributesW, GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW,
+    GetLongPathNameW, ReadFile, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, GetFileAttributesW,
-    GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW, GetLongPathNameW,
-    INVALID_FILE_ATTRIBUTES, OPEN_EXISTING, READ_CONTROL, ReadFile,
+    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_TYPE_DISK, INVALID_FILE_ATTRIBUTES, OPEN_EXISTING, READ_CONTROL,
 };
 
 use crate::error::HelperError;
-use crate::util::{OwnedHandle, TokenOwnerBuffer, TokenUserBuffer, to_wide_null, zeroize_bytes};
+use crate::util::{to_wide_null, zeroize_bytes, OwnedHandle, TokenOwnerBuffer, TokenUserBuffer};
 
 const MAX_SECURITY_DESCRIPTOR_BYTES: usize = 64 * 1024;
 const MAX_SAFE_READ_BYTES: usize = 16 * 1024 * 1024;
@@ -167,9 +164,8 @@ fn expand_long_path_without_following_links(target: &str) -> String {
 /// and assert it matches the requested local path (with 8.3 short-name expansion only), closing any TOCTOU
 /// window where an ancestor directory was swapped for a junction/symlink before `CreateFileW`.
 fn verify_handle_final_path_matches(handle: &OwnedHandle, expected_path: &str) -> Result<(), HelperError> {
-    let needed = unsafe {
-        GetFinalPathNameByHandleW(handle.as_raw(), ptr::null_mut(), 0, FILE_NAME_NORMALIZED)
-    };
+    let needed =
+        unsafe { GetFinalPathNameByHandleW(handle.as_raw(), ptr::null_mut(), 0, FILE_NAME_NORMALIZED) };
     if needed == 0 || needed > 32_768 {
         let err = unsafe { GetLastError() };
         return Err(HelperError::win32("GetFinalPathNameByHandleW", err));
@@ -533,22 +529,13 @@ mod tests {
     fn rejects_empty_and_nul_paths() {
         assert_eq!(check_file_owner("").unwrap_err().code, "INVALID_ARGS");
         assert_eq!(check_file_owner("   ").unwrap_err().code, "INVALID_ARGS");
-        assert_eq!(
-            check_file_owner("C:\\foo\0bar").unwrap_err().code,
-            "INVALID_ARGS"
-        );
+        assert_eq!(check_file_owner("C:\\foo\0bar").unwrap_err().code, "INVALID_ARGS");
     }
 
     #[test]
     fn verifies_newly_created_temp_file_owned_by_current_user() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "gb-owner-test-{}-{nanos}.json",
-            std::process::id()
-        ));
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("gb-owner-test-{}-{nanos}.json", std::process::id()));
         std::fs::write(&path, b"{}").expect("write temp file");
         let res = check_file_owner(&path.to_string_lossy()).expect("check_file_owner");
         let _ = std::fs::remove_file(&path);
@@ -560,14 +547,9 @@ mod tests {
 
     #[test]
     fn read_safe_file_reads_newly_created_temp_file() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "gb-safe-read-test-{}-{nanos}.json",
-            std::process::id()
-        ));
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("gb-safe-read-test-{}-{nanos}.json", std::process::id()));
         let payload = br#"{"hello":"world"}"#;
         std::fs::write(&path, payload).expect("write temp file");
         let res = read_safe_file(&path.to_string_lossy(), 1024).expect("read_safe_file");
