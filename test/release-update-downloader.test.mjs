@@ -210,6 +210,10 @@ test('ReleaseUpdateDownloader 拒绝哈希篡改、非法 PE 头，并支持随�
 
   // 3) 主动取消下载：立即进入 cancelled 并触发 AbortSignal
   let aborted = false;
+  let resolveStreamEntered;
+  const streamEntered = new Promise((resolve) => {
+    resolveStreamEntered = resolve;
+  });
   const cancelDl = new ReleaseUpdateDownloader({
     currentVersion: '1.4.0',
     cacheDir,
@@ -217,6 +221,12 @@ test('ReleaseUpdateDownloader 拒绝哈希篡改、非法 PE 头，并支持随�
     fetchImpl: async () => new Response(`${sha256Hex(fakeExe)}  ${setup}\n`, { status: 200 }),
     streamDownloadImpl: async (opts) =>
       await new Promise((_resolve, reject) => {
+        resolveStreamEntered();
+        if (opts.signal?.aborted) {
+          aborted = true;
+          reject(new Error('CANCELLED'));
+          return;
+        }
         opts.signal?.addEventListener('abort', () => {
           aborted = true;
           reject(new Error('CANCELLED'));
@@ -227,7 +237,7 @@ test('ReleaseUpdateDownloader 拒绝哈希篡改、非法 PE 头，并支持随�
   // 同版本显式重入必须将 silent 升级为 false
   cancelDl.startDownload({ version, silent: false });
   assert.equal(cancelDl.getStatus().silent, false);
-  await new Promise(r => setTimeout(r, 20));
+  await streamEntered;
   cancelDl.cancelDownload();
   await cancelDl.waitForIdle();
   assert.equal(aborted, true);
