@@ -12,6 +12,7 @@ import {
   extractUiStrings,
   extractUiStringsFromI18nCatalog,
   hasChromeI18nCatalog,
+  isEnglishSource,
   mergeExtractedUiStrings,
   SUPPORTED_BUNDLES,
 } from '../dist/bundle.js';
@@ -597,5 +598,37 @@ describe('i18n 提取溯源与字节对账', { concurrency: false }, () => {
     const tamperedZh = await verifyBundleSource(b1UiStrings, { bundlePath, officialBundles: officialMap });
     assert.equal(tamperedZh.verified, false);
     assert.match(tamperedZh.reason, /i18nZhSource|哈希|不一致/);
+  });
+
+  test('语义降噪：拦截 2.41.1 非自然语言噪音且保留真实英文界面提示', () => {
+    const noises = [
+      'gap-1 -my-1',
+      'scaleX(0)',
+      'max(12px, calc(env(safe-area-inset-top, 0px) + 12px))',
+      'clipboard-read; clipboard-write; microphone; fullscreen; bluetooth; autoplay; display-capture; publickey-credentials-get *',
+      'Backquote',
+      'Backslash',
+      'Comma',
+      'Equal',
+      'Minus',
+      'Period',
+      'Semicolon',
+      'Slash',
+      's are',
+    ];
+    for (const sample of noises) {
+      assert.equal(isEnglishSource(sample), false, `应过滤非自然语言噪音：${sample}`);
+    }
+
+    const realUi = [
+      'Audio transcription connection timed out before session was ready',
+      'AudioWorklet and ScriptProcessorNode are unavailable',
+      'Settings',
+      'Save changes',
+      'Keyboard Shortcuts',
+    ];
+    for (const sample of realUi) {
+      assert.equal(isEnglishSource(sample), true, `不得误杀真实界面文案：${sample}`);
+    }
   });
 });

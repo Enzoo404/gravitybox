@@ -285,14 +285,14 @@ export function looksLikeNoise(text: string): boolean {
   if (/^Invalid \w+ type\b/i.test(text)) return true;
   if (/^[A-Za-z]+_[A-Z0-9]+$/.test(text)) return true;
   if (/^[A-Z][a-z]+(?:[A-Z][a-z]+)+$/.test(text) && text.length < 26) return true;
-  if (/\s/.test(text) && text.trim().split(/\s+/).every(part => /^(?:[a-z0-9-/]+:)*[a-z][a-z0-9]*(?:-[a-z0-9./%[\]]+)*$/.test(part) && /-|:/.test(part))) return true;
+  if (/\s/.test(text) && text.trim().split(/\s+/).every(part => /^(?:[a-z0-9-/]+:)*-?[a-z][a-z0-9]*(?:-[a-z0-9./%[\]]+)*$/.test(part) && /-|:/.test(part))) return true;
   if (/^[),;\]]/.test(text) && /[(){}[\]]|\.(?:createElement|push|map)\b/.test(text)) return true;
   if (/createElement\(|\.prototype|\.startsWith\(|\.slice\(/.test(text)) return true;
   if (/^\[[A-Za-z][\w.]*\]$/.test(text)) return true;
   if (/^!?[a-z-]+(?:-[a-z0-9./%[\]]+)*\s/.test(text) && /\s[a-z-]+:/.test(text)) return true;
   if ((/^\./.test(text) || (/^\+/.test(text) && !/^\+\s+[A-Z][A-Za-z0-9]*(?:\s+[A-Za-z][A-Za-z0-9-]*)*$/.test(text))) || /this\.|style\[/.test(text)) return true;
   if (/^(?:solid|dashed|dotted|double|groove|ridge|inset|outset|none|hidden)$/i.test(text)) return true;
-  if (/^(?:translate|scale|rotate|skew|matrix|blur|grayscale|opacity|hue-rotate|rgba?|hsla?|url|linear-gradient|radial-gradient|calc|clamp|var|repeat|drop-shadow)\(/.test(text)) return true;
+  if (/^(?:(?:translate|scale|rotate|skew)(?:[XYZ]|3d)?|matrix(?:3d)?|blur|grayscale|opacity|hue-rotate|rgba?|hsla?|url|linear-gradient|radial-gradient|calc|clamp|min|max|env|var|repeat|drop-shadow)\(/.test(text)) return true;
   if (/^-?\d+(?:\.\d+)?(?:deg|rad|turn|s|ms)?$/.test(text)) return true;
   if (/^[A-Za-z]+\d+[-_][A-Za-z0-9-]+$/.test(text)) return true;
   if (/^\[object [A-Za-z]+\]$/.test(text)) return true;
@@ -338,6 +338,18 @@ export function looksLikeNoise(text: string): boolean {
   if (/^`[^`]*`$/.test(text.trim())) return true;
   if (/^[a-z_][a-z0-9_]*\s+in\s+\[[^\]]*\]$/.test(text.trim())) return true;
   if (/^,\s*[a-zA-Z_][\w]*=$/.test(text.trim())) return true;
+  /* 7. HTML Permissions-Policy / iframe allow 指令串、W3C 标点 KeyboardEvent.code 与 JSX 复数拼接碎片 */
+  if (text.includes(';')) {
+    const policyParts = text.split(';').map(s => s.trim()).filter(Boolean);
+    if (
+      policyParts.length >= 3 &&
+      policyParts.every(part => /^[a-z][a-z0-9-]*(?:\s+(?:\*|self|none|'self'|'none'|\([^)]*\)))?$/.test(part))
+    ) {
+      return true;
+    }
+  }
+  if (/^(?:Backquote|Backslash|BracketLeft|BracketRight|Comma|Equal|IntlBackslash|Minus|Period|Quote|Semicolon|Slash)$/.test(text)) return true;
+  if (/^s\s+(?:are|is|was|were|have|has|will|can|may|with|in|on|of|for|to)\b/.test(text)) return true;
   return false;
 }
 
