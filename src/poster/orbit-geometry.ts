@@ -76,7 +76,10 @@ export interface OrbitCanvas {
   fmt: (n: number) => string;
   safeCacheHitPct: number;
   formatPct: (v: number) => string;
-  leader: () => { top: { display_name?: string; share_pct?: number } | null; share: string };
+  leader: () => {
+    top: { display_name?: string; share_pct?: number; tokens?: number; requests?: number } | null;
+    share: string;
+  };
   rhythm: () => { h: number[]; maximum: number; peak: number; hh: (i: number) => string };
   profileReason: () => string;
 }
@@ -248,8 +251,12 @@ export function createOrbitCanvas(
     const reasoning = modelData.deep_thinking_share_pct;
     const model = leader();
     const fallback = localize(
-      '并肩走过 ' + days + ' 天 · 留下 ' + fmt(totals.total_sessions) + ' 场对话',
-      days + ' days together · ' + fmt(totals.total_sessions) + ' conversations',
+      '并肩走过 ' + fmt(days) + ' 天 · 留下 ' + fmt(totals.total_sessions) + ' 场对话',
+      fmt(days) +
+        (days === 1 ? ' day' : ' days') +
+        ' together · ' +
+        fmt(totals.total_sessions) +
+        (totals.total_sessions === 1 ? ' conversation' : ' conversations'),
     );
     const hourly = rhythm().h;
     const nightCount = hourly.filter((_, i) => i >= 23 || i < 5).reduce((a, b) => a + b, 0);
@@ -268,6 +275,11 @@ export function createOrbitCanvas(
         ? Math.min(100, Math.round(rawSshShare * 10) / 10)
         : null;
     const avgDaily = Math.round(totals.total_requests / Math.max(1, days));
+    const reasoningPct =
+      typeof reasoning === 'number' && Number.isFinite(reasoning) && reasoning > 0
+        ? Math.min(100, Math.round(reasoning * 10) / 10)
+        : null;
+    const streakDays = annual.longest_streak_range?.days ?? 0;
     const reasons: Record<string, string> = {
       marathon_debugger:
         deepThreadPct === null
@@ -276,29 +288,34 @@ export function createOrbitCanvas(
               '难题从不浅尝辄止，' + formatPct(deepThreadPct) + '% 的对话超过 20 步',
               'Never stopping halfway · ' + formatPct(deepThreadPct) + '% of sessions past 20 turns',
             ),
-      deep_reasoner: !Number.isFinite(reasoning)
-        ? fallback
-        : localize(
-            reasoning + '% 的推理时刻，你都选择把问题想透',
-            'Deep reasoning on ' + reasoning + '% of tracked turns',
-          ),
-      loyal_craftsman: localize(
-        '你把 ' + model.share + ' 的算力，都交给了 ' + modelLabel(model.top?.display_name),
-        model.share + ' of your tokens trusted to ' + modelLabel(model.top?.display_name),
-      ),
+      deep_reasoner:
+        reasoningPct === null
+          ? fallback
+          : localize(
+              formatPct(reasoningPct) + '% 的推理时刻，你都选择把问题想透',
+              'Deep reasoning on ' + formatPct(reasoningPct) + '% of tracked turns',
+            ),
+      loyal_craftsman:
+        model.share === '—'
+          ? fallback
+          : localize(
+              '你把 ' + model.share + ' 的算力，都交给了 ' + modelLabel(model.top?.display_name),
+              model.share + ' of your tokens trusted to ' + modelLabel(model.top?.display_name),
+            ),
       cache_architect: localize(
         formatPct(safeCacheHitPct) + '% 的前文自然延续，从不重复铺垫',
         formatPct(safeCacheHitPct) + '% context carried forward without repeating',
       ),
-      polyglot_orchestrator: !Number.isFinite(modelData.model_count)
-        ? fallback
-        : localize(
-            '在 ' + modelData.model_count + ' 款模型间自如切换，主力占 ' + model.share,
-            'Switching across ' + modelData.model_count + ' models · ' + model.share + ' on lead',
-          ),
+      polyglot_orchestrator:
+        !Number.isFinite(modelData.model_count) || model.share === '—'
+          ? fallback
+          : localize(
+              '在 ' + modelData.model_count + ' 款模型间自如切换，主力占 ' + model.share,
+              'Switching across ' + modelData.model_count + ' models · ' + model.share + ' on lead',
+            ),
       high_velocity_shipper: localize(
-        '节奏飞快，每个编码日推进 ' + avgDaily + ' 次对话',
-        'Fast-paced craft · ' + avgDaily + ' exchanges every active day',
+        '节奏飞快，每个编码日推进 ' + fmt(avgDaily) + ' 次调用',
+        'Fast-paced craft · ' + fmt(avgDaily) + (avgDaily === 1 ? ' exchange' : ' exchanges') + ' every active day',
       ),
       night_builder:
         nightSharePct === null
@@ -317,12 +334,13 @@ export function createOrbitCanvas(
               '本机与远端并肩，' + formatPct(sshSharePct) + '% 的算力跑在远端',
               formatPct(sshSharePct) + '% of your tokens ran remotely across environments',
             ),
-      steady_craftsman: !annual.longest_streak_range
-        ? fallback
-        : localize(
-            '并肩 ' + days + ' 个编码日，最长连续 ' + annual.longest_streak_range.days + ' 天不断档',
-            days + ' active days · a ' + annual.longest_streak_range.days + '-day unbroken streak',
-          ),
+      steady_craftsman:
+        streakDays <= 1
+          ? fallback
+          : localize(
+              '并肩 ' + fmt(days) + ' 个编码日，最长连续 ' + fmt(streakDays) + ' 天不断档',
+              fmt(days) + ' active days · a ' + fmt(streakDays) + '-day unbroken streak',
+            ),
     };
     return (
       reasons[arch] ??

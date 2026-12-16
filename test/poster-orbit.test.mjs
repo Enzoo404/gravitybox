@@ -124,31 +124,52 @@ test('Orbit long export handles multi-year, private, sparse and empty activity',
   assert.match(all.svg, /\d{4}-\d\d — \d{4}-\d\d/);
 });
 
-test('Orbit journey aligns the switch with its month and never infers one from a single model', () => {
+test('Orbit journey focuses footer copy on the leading model and aligns the star with the peak month', () => {
   const a = structuredClone(samples['rich-zh']);
-  const change = a.model_bond.transition_moment;
   const journey = render(a, 'model_journey');
-  assert.match(journey, /6月\s+·\s+Claude Sonnet 4\.6 → Claude Opus 4\.6/);
-  const marker = svg => svg.match(/<g aria-label="主力模型切换"><circle cx="([^"]+)"/)?.[1];
-  assert.ok(marker(journey));
-  change.month = '2026-10';
-  const moved = render(a, 'model_journey');
-  assert.ok(Number(marker(moved)) > Number(marker(journey)));
-  assert.match(moved, /10月\s+·\s+Claude Sonnet 4\.6 → Claude Opus 4\.6/);
-  for (const key of ['sparse-zh', 'solo-full-zh']) {
-    const solo = render(samples[key], 'model_journey');
-    assert.doesNotMatch(solo, /主力模型切换|→/);
-    assert.equal(marker(solo), undefined);
-  }
+  assert.match(journey, /累计陪你走过 [\d.]+[KMB]? Tokens · [\d,]+ 次调用/);
+  assert.doesNotMatch(journey, /接棒成为主力|主力模型切换|→/);
+  const marker = svg => svg.match(/<g aria-label="月用量峰值"><circle cx="([^"]+)"/)?.[1];
+  const initialPeakX = Number(marker(journey));
+  assert.ok(Number.isFinite(initialPeakX));
+  // 将峰值月移到首月，星标横坐标应随之左移
+  for (const row of a.monthly_top_models) row.month_tokens = 100;
+  a.monthly_top_models[0].month_tokens = 999_999;
+  const movedFirst = render(a, 'model_journey');
+  const firstPeakX = Number(marker(movedFirst));
+  // 将峰值月移到末月，星标横坐标应随之右移
+  a.monthly_top_models[0].month_tokens = 100;
+  a.monthly_top_models.at(-1).month_tokens = 999_999;
+  const movedLast = render(a, 'model_journey');
+  assert.ok(Number(marker(movedLast)) > firstPeakX);
+
+  const enJourney = render(samples['rich-en'], 'model_journey');
+  assert.match(enJourney, /Peak month · [\d.]+[KMB]?/);
+  assert.match(enJourney, /[\d.]+[KMB]? tokens · [\d,]+ exchanges with you/);
+  assert.doesNotMatch(enJourney, /took the lead|Model change|→/);
+
+  // 年度长卷第 2 段与单页保持一致：聚焦主力模型累计量级且不显示月份数字坐标轴
+  const longZh = renderAnnualLongPosterSvg(samples['rich-zh'], orbit).svg;
+  assert.match(longZh, /累计陪你走过 [\d.]+[KMB]? Tokens · [\d,]+ 次调用/);
+  assert.doesNotMatch(longZh, /font-size="36"[^>]*>06<\/text>/);
+
+  // 第 4 章心流时刻统一使用「次调用」，不与第 1 章「场对话」混用
+  assert.match(render(samples['rich-zh'], 'rhythm_and_depth'), /此刻灵感最盛 · 共 [\d,]+ 次调用/);
+
+  // 单月场景不应叠画多月峰值星标
+  const singleMonth = structuredClone(samples['sparse-zh']);
+  singleMonth.monthly_top_models = singleMonth.monthly_top_models.slice(0, 1);
+  assert.equal(marker(render(singleMonth, 'model_journey')), undefined);
 });
 
-test('Orbit keeps the larger calendar and monthly labels without altering the editorial heatmap', () => {
+test('Orbit omits raw month-number ticks under monthly waves while keeping heatmap labels', () => {
   const annual = samples['rich-zh'];
   const mobile = renderAnnualLongPosterSvg(annual, orbit).svg;
   const editorial = renderAnnualLongPosterSvg(annual).svg;
   assert.match(mobile, /font-size="34"[^>]*>1月<\/text>/);
   assert.match(editorial, /font-size="16"[^>]*>1月<\/text>/);
-  assert.match(render(annual, 'model_journey'), /font-size="34"[^>]*>06<\/text>/);
+  assert.doesNotMatch(render(annual, 'model_journey'), /font-size="34"[^>]*>06<\/text>/);
+  assert.doesNotMatch(mobile, /font-size="36"[^>]*>06<\/text>/);
 });
 
 test('Every standalone Orbit export pairs Antigravity header with GravityBox credit', async () => {
@@ -222,6 +243,18 @@ test('Orbit passport reasons express long-thread, late-night and remote habits a
 
   rhythmSlide.data.environment_share = { has_ssh: false, ssh_share_pct: 0 };
   assert.match(render(annual, 'dev_profile'), /本机与远端并肩，在多台环境持续交付/);
+
+  // 口径统一与零值/单天边界守卫
+  annual.profile.archetype_id = 'high_velocity_shipper';
+  assert.match(render(annual, 'dev_profile'), /每个编码日推进 [\d,]+ 次调用/);
+
+  annual.slides.find(s => s.id === 'model_journey').data.deep_thinking_share_pct = 0;
+  annual.profile.archetype_id = 'deep_reasoner';
+  assert.doesNotMatch(render(annual, 'dev_profile'), /0% 的推理时刻/);
+
+  annual.longest_streak_range = { days: 1, start: '2026-01-01', end: '2026-01-01' };
+  annual.profile.archetype_id = 'steady_craftsman';
+  assert.doesNotMatch(render(annual, 'dev_profile'), /最长连续 1 天不断档/);
 });
 
 test('P1-07/08/09/10, P2-01 & 3:4 Chapter 03 layout: poster accuracy, Zero-PII nickname, and explicit showQrCode=false', async () => {
