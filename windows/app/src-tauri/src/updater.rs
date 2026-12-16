@@ -605,9 +605,7 @@ pub fn commit_post_update_after_backend_ready(
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok());
 
-    let Some(res) = last_result else {
-        return None;
-    };
+    let res = last_result?;
     if res.status != "staged_relaunch" && res.status != "ok" {
         return None;
     }

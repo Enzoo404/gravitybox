@@ -118,7 +118,7 @@ fn rename_dir_no_overwrite_with_retry(src: &Path, dst: &Path) -> std::io::Result
         }
         let src_w: Vec<u16> = src.as_os_str().encode_wide().chain(Some(0)).collect();
         let dst_w: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
-        let mut last_err = std::io::Error::new(std::io::ErrorKind::Other, "MoveFileExW failed");
+        let mut last_err = std::io::Error::other("MoveFileExW failed");
         for attempt in 0..8u64 {
             // dwFlags = 0: strict non-overwriting atomic rename on the same NTFS volume
             let ok = unsafe { MoveFileExW(src_w.as_ptr(), dst_w.as_ptr(), 0) };

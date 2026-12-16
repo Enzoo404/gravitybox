@@ -455,10 +455,10 @@ pub fn run() {
                         api.prevent_close();
                         hide_tray_window(&handle);
                     }
-                    WindowEvent::Focused(false) => {
-                        if !is_within_tray_show_grace() && !is_tray_autohide_suppressed() {
-                            hide_tray_window(&handle);
-                        }
+                    WindowEvent::Focused(false)
+                        if !is_within_tray_show_grace() && !is_tray_autohide_suppressed() =>
+                    {
+                        hide_tray_window(&handle);
                     }
                     _ => {}
                 });

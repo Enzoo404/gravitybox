@@ -283,11 +283,7 @@ fn is_crashpad_entry(item: &Value) -> bool {
         return true;
     }
     let exe = item.get("exePath").and_then(|v| v.as_str()).unwrap_or("").trim();
-    let exe_name = exe
-        .rsplit(|c| c == '\\' || c == '/')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let exe_name = exe.rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase();
     if !exe_name.is_empty() {
         return exe_name == "chrome_crashpad_handler.exe" || exe_name == "chrome_crashpad_handler";
     }
@@ -309,7 +305,7 @@ fn is_crashpad_entry(item: &Value) -> bool {
         cmd.split_whitespace().next().unwrap_or("")
     };
     let cmd_exe_name = first_tok
-        .rsplit(|c| c == '\\' || c == '/')
+        .rsplit(['\\', '/'])
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();

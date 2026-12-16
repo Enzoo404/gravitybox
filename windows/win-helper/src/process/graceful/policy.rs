@@ -95,9 +95,9 @@ pub(super) fn should_include_process_for_close(
     if exe_lower == "chrome_crashpad_handler.exe" {
         return false;
     }
-    if !has_vm_read
-        && !exe_lower.starts_with("antigravity")
-        && !(include_detached_daemons && exe_lower.starts_with("language_server"))
+    if !(has_vm_read
+        || exe_lower.starts_with("antigravity")
+        || include_detached_daemons && exe_lower.starts_with("language_server"))
     {
         // Without VM_READ we cannot verify whether a non-Antigravity executable (e.g., sidecar/node)
         // belongs to the UI process tree or is a detached daemon; conservatively exclude it unless

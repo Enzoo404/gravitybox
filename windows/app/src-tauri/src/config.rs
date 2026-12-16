@@ -154,10 +154,11 @@ impl ConfigFileLockGuard {
                                             .unwrap_or(false),
                                         None => latest_raw == raw_lock,
                                     };
-                                    if same_content && fs::remove_file(&lock_path).is_ok() {
-                                        if Instant::now() < deadline {
-                                            continue;
-                                        }
+                                    if same_content
+                                        && fs::remove_file(&lock_path).is_ok()
+                                        && Instant::now() < deadline
+                                    {
+                                        continue;
                                     }
                                 }
                                 Err(rerr) if rerr.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -447,7 +448,7 @@ pub(crate) fn atomic_replace_file(tmp: &Path, dest: &Path) -> std::io::Result<()
         };
         let src_w: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
         let dst_w: Vec<u16> = dest.as_os_str().encode_wide().chain(Some(0)).collect();
-        let mut last_err = std::io::Error::new(std::io::ErrorKind::Other, "MoveFileExW failed");
+        let mut last_err = std::io::Error::other("MoveFileExW failed");
         for attempt in 0..8u64 {
             let ok = unsafe {
                 MoveFileExW(

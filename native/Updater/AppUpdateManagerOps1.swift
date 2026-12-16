@@ -504,7 +504,7 @@ extension AppUpdateManager {
             task: URLSessionTask,
             willPerformHTTPRedirection response: HTTPURLResponse,
             newRequest request: URLRequest,
-            completionHandler: @escaping (URLRequest?) -> Void
+            completionHandler: @escaping @Sendable (URLRequest?) -> Void
         ) {
             // followRedirects=false：把 3xx 原样交给调用方解析 Location，绝不跟随。
             guard followRedirects else {
@@ -523,7 +523,7 @@ extension AppUpdateManager {
             _ session: URLSession,
             task: URLSessionTask,
             didReceive challenge: URLAuthenticationChallenge,
-            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+            completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
         ) {
             let space = challenge.protectionSpace
             let method = space.authenticationMethod

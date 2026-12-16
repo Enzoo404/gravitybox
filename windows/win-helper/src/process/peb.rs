@@ -260,7 +260,10 @@ pub(super) fn read_hint_env_size(
 
 pub(super) fn read_peb_command_line(handle: HANDLE, head: &RtlUserProcessParametersHead) -> String {
     let len_bytes = head.command_line.length as usize;
-    if len_bytes > 0 && len_bytes % 2 == 0 && len_bytes <= MAX_CMDLINE_BYTES && head.command_line.buffer != 0
+    if len_bytes > 0
+        && len_bytes.is_multiple_of(2)
+        && len_bytes <= MAX_CMDLINE_BYTES
+        && head.command_line.buffer != 0
     {
         let mut raw = vec![0u8; len_bytes];
         if let Some(read_n) = read_remote_bytes(handle, head.command_line.buffer, &mut raw) {
@@ -347,7 +350,7 @@ pub fn resolve_descendant_csrf_token(
         }
         if let Some(ls_ct) = ls_creation_time {
             let child_ct = query_process_creation_time(handle.as_raw());
-            if !child_ct.is_some_and(|ct| ct >= ls_ct) {
+            if child_ct.is_none_or(|ct| ct < ls_ct) {
                 continue;
             }
         }

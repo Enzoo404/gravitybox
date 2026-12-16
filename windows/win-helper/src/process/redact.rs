@@ -131,7 +131,7 @@ fn find_closing_quote(after_q: &str, quote_byte: u8) -> Option<usize> {
                 backslashes += 1;
                 back -= 1;
             }
-            if backslashes % 2 == 0 {
+            if backslashes.is_multiple_of(2) {
                 return Some(idx);
             }
         }
@@ -279,7 +279,7 @@ pub fn redact_proxy_url_credentials(raw: &str) -> Option<String> {
     }
 
     let (scheme_prefix, rest) = split_proxy_url_scheme(trimmed);
-    let auth_end = rest.find(|c| matches!(c, '/' | '?' | '#')).unwrap_or(rest.len());
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..auth_end];
     let host_port = match authority.rfind('@') {
         Some(at_idx) => &authority[at_idx + 1..],
@@ -329,9 +329,7 @@ fn redact_proxy_entry_or_rules(raw: &str) -> Option<String> {
                 // Any non-empty path, query, or fragment followed by more semicolon segments is ambiguous
                 // (e.g. `/p;https=secret` or `?a=1;https=secret`): fail closed (`None`) so downstream
                 // never leaks query/path secrets and never misclassifies a truncated rule list as `Matched`.
-                let has_ambiguous_suffix = target_rest
-                    .trim_end_matches('/')
-                    .contains(|c| matches!(c, '/' | '?' | '#'));
+                let has_ambiguous_suffix = target_rest.trim_end_matches('/').contains(['/', '?', '#']);
                 if has_ambiguous_suffix && idx + 1 < total_segments {
                     return None;
                 }
@@ -359,6 +357,7 @@ pub struct CliProxyServerScan {
 }
 
 /// Extract and redact `--proxy-server` value from a process command line (if present).
+#[cfg(test)]
 pub fn extract_cli_proxy_server(cmd_line: &str) -> Option<String> {
     scan_cli_proxy_server(cmd_line).value
 }

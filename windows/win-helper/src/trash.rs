@@ -595,7 +595,7 @@ mod tests {
         assert!(temp_path.exists());
 
         let path_str = temp_path.to_string_lossy().to_string();
-        let res = trash_move_paths(&[path_str.clone()]).expect("trash_move_paths");
+        let res = trash_move_paths(std::slice::from_ref(&path_str)).expect("trash_move_paths");
         assert!(res.ok);
         assert_eq!(res.moved, vec![path_str]);
         assert!(!temp_path.exists());

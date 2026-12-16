@@ -96,7 +96,7 @@ pub(crate) fn decode_credential_blob(bytes: &[u8]) -> Result<String, HelperError
     }
 
     // Secondary path: UTF-16LE fallback (e.g. entries written by Windows Credential UI)
-    if bytes.len() % 2 == 0 {
+    if bytes.len().is_multiple_of(2) {
         let mut units: Vec<u16> = bytes
             .chunks_exact(2)
             .map(|c| u16::from_le_bytes([c[0], c[1]]))

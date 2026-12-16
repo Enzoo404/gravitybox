@@ -25,7 +25,7 @@ pub(crate) fn redact_proxy_url_for_compare(raw: &str) -> String {
         return String::new();
     }
     let (scheme_prefix, rest) = split_proxy_url_scheme(trimmed);
-    let auth_end = rest.find(|c| matches!(c, '/' | '?' | '#')).unwrap_or(rest.len());
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..auth_end];
     let host_port = match authority.rfind('@') {
         Some(at_idx) => &authority[at_idx + 1..],

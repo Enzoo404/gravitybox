@@ -14,8 +14,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::error::HelperError;
 use crate::util::{
-    normalize_win_path, path_file_name_lower, path_matches_prefix, process_has_same_user_sid,
-    query_process_creation_time, OwnedHandle, TokenUserBuffer,
+    path_matches_prefix, process_has_same_user_sid, query_process_creation_time, OwnedHandle, TokenUserBuffer,
 };
 
 use super::inspect::{is_antigravity_related_exe_name, is_other_session, snapshot_process_sessions};
@@ -495,15 +494,16 @@ pub fn app_graceful_close(
             {
                 retried_visible_close = true;
                 // Only retry on unowned main windows when no owned modal dialog (e.g. Save prompt) is visible.
-                if !windows.visible_unowned.is_empty() && windows.visible_owned.is_empty() {
-                    if post_wm_close_all(&windows.visible_unowned).is_err() {
-                        return Ok(GracefulCloseResponse {
-                            ok: true,
-                            closed: false,
-                            remaining_pids: sorted_pids(&matched),
-                            reason: Some("uipi_access_denied".to_string()),
-                        });
-                    }
+                if !windows.visible_unowned.is_empty()
+                    && windows.visible_owned.is_empty()
+                    && post_wm_close_all(&windows.visible_unowned).is_err()
+                {
+                    return Ok(GracefulCloseResponse {
+                        ok: true,
+                        closed: false,
+                        remaining_pids: sorted_pids(&matched),
+                        reason: Some("uipi_access_denied".to_string()),
+                    });
                 }
             }
 

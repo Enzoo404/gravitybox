@@ -171,11 +171,11 @@ fn read_nsis_registry_install_dir() -> Option<PathBuf> {
             null_mut(),
             &mut byte_len,
         );
-        if status != ERROR_SUCCESS || reg_type != REG_SZ || byte_len < 2 || byte_len > 65536 {
+        if status != ERROR_SUCCESS || reg_type != REG_SZ || !(2..=65536).contains(&byte_len) {
             RegCloseKey(hkey);
             return None;
         }
-        let mut buf = vec![0u16; (byte_len as usize + 1) / 2];
+        let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
         let mut read_bytes = byte_len;
         let ok = RegQueryValueExW(
             hkey,

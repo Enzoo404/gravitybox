@@ -217,7 +217,7 @@ pub(crate) fn parse_windows_proxy_server_value(
     }
 
     let final_http = http_url.clone().or_else(|| https_url.clone())?;
-    let final_https = https_url.or_else(|| http_url)?;
+    let final_https = https_url.or(http_url)?;
     Some((final_http, final_https, sanitize_no_proxy_list(raw_override)))
 }
 
@@ -293,8 +293,7 @@ pub(super) fn read_windows_system_proxy_env() -> Option<(String, String, String)
         };
         if probe != ERROR_SUCCESS
             || (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ)
-            || len < 2
-            || len > 32_768
+            || !(2..=32_768).contains(&len)
         {
             return None;
         }
@@ -363,7 +362,7 @@ where
     }
 
     let final_http = http_url.clone().or_else(|| https_url.clone())?;
-    let final_https = https_url.or_else(|| http_url)?;
+    let final_https = https_url.or(http_url)?;
     Some(LaunchProxyPlan {
         http_url: final_http,
         https_url: final_https,
@@ -409,7 +408,7 @@ pub(super) fn proxy_url_has_userinfo(url: &str) -> bool {
         Some(idx) => &url[idx + 3..],
         None => url,
     };
-    let auth_end = rest.find(|c| matches!(c, '/' | '?' | '#')).unwrap_or(rest.len());
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     rest[..auth_end].contains('@')
 }
 

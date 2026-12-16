@@ -451,10 +451,7 @@ pub fn normalize_win_path(raw: &str) -> String {
     let mut prev_sep = false;
     for (idx, ch) in s.chars().enumerate() {
         if ch == '\\' {
-            if is_unc && idx < 2 {
-                collapsed.push('\\');
-                prev_sep = true;
-            } else if !prev_sep {
+            if (is_unc && idx < 2) || !prev_sep {
                 collapsed.push('\\');
                 prev_sep = true;
             }
