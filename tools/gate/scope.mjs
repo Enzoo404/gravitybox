@@ -1,9 +1,24 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join, normalize, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
 import { isDirectEntry } from '../lib/common.mjs';
+
+const require = createRequire(import.meta.url);
+let cachedTs;
+function loadTypeScript() {
+  if (cachedTs !== undefined) return cachedTs;
+  try {
+    cachedTs = require('typescript');
+  } catch {
+    cachedTs = null;
+  }
+  return cachedTs;
+}
+
+const IMPORT_SPEC_FALLBACK_RE =
+  /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
 
 const DEFAULT_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -151,6 +166,15 @@ function walkSourceFiles(root, relDir, exts, out) {
 }
 
 function extractRelativeSpecifiersAst(relPath, content) {
+  const ts = loadTypeScript();
+  if (!ts) {
+    const fallback = new Set();
+    for (const m of content.matchAll(IMPORT_SPEC_FALLBACK_RE)) {
+      const spec = m[1] || m[2];
+      if (spec?.startsWith('.')) fallback.add(spec);
+    }
+    return [...fallback];
+  }
   const scriptKind = relPath.endsWith('.tsx')
     ? ts.ScriptKind.TSX
     : relPath.endsWith('.ts')
