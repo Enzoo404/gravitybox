@@ -182,11 +182,6 @@ extension UsageLogController {
             ? L10n.t("usage_log.export.csv_filename", ["period": exportPeriodSlug])
             : L10n.t("usage_log.export.filename", ["period": exportPeriodSlug])
 
-        var useTestHook = false
-        #if NATIVE_UI_TEST
-        useTestHook = (format == .json && saveUsageJSONTestHook != nil) || (format == .csv && saveUsageCSVTestHook != nil)
-        #endif
-
         func startExport(targetURL: URL?) {
             guard !self.closed, !self.exporting, let currentApp = self.app else { return }
             let writer: UsageStreamingExportWriter?
@@ -535,10 +530,13 @@ extension UsageLogController {
             readPage()
         }
 
+        #if NATIVE_UI_TEST
+        let useTestHook = (format == .json && saveUsageJSONTestHook != nil) || (format == .csv && saveUsageCSVTestHook != nil)
         if useTestHook {
             startExport(targetURL: nil)
             return
         }
+        #endif
         let panel = NSSavePanel()
         panel.allowedContentTypes = format == .csv ? [.commaSeparatedText] : [.json]
         panel.nameFieldStringValue = defaultFilename
