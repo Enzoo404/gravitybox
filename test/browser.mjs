@@ -1,7 +1,12 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { resolveBrowserChromeBin, root, runBrowserWorkerSession } from './browser/harness.mjs';
+import {
+  resolveBrowserChromeBin,
+  root,
+  runBrowserWorkerSession,
+  sweepOrphanedBrowserBackends,
+} from './browser/harness.mjs';
 import { runCoreLifecycleChecks, runExitCheck } from './browser/core-lifecycle.mjs';
 import { runInlineAndCatalogChecks } from './browser/inline-and-catalog.mjs';
 import { runSettingsAndVersionsChecks } from './browser/settings-and-versions.mjs';
@@ -81,6 +86,11 @@ if (!existsSync(chromeBin)) {
     `未找到可用的测试浏览器：${chromeBin}\n` +
     '请先运行 `node tools/setup-test-browser.mjs` 下载固定版本无头测试浏览器，或通过 CHROME_BIN 指定兼容浏览器路径。',
   );
+}
+
+const sweptOrphans = await sweepOrphanedBrowserBackends();
+if (sweptOrphans.length > 0) {
+  console.warn(`[browser] 已回收 ${sweptOrphans.length} 个历史中断遗留的孤儿后端进程`);
 }
 
 const concurrency = (() => {

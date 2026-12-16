@@ -6,13 +6,89 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createConnection } from 'node:net';
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { TEST_CHROME_PATH } from '../../tools/setup-test-browser.mjs';
 import { CDP } from '../../dist/cdp.js';
 
 export const execute = promisify(execFile);
 export const root = fileURLToPath(new URL('../../', import.meta.url));
 const fixtureBuffer = await readFile(new URL('../fixture.html', import.meta.url));
+
+// 浏览器回归会拉起后端与无头 Chrome；父进程被中断（Ctrl-C/工具取消/终端关闭）时 finally 不会执行，
+// 必须在进程级信号与 exit 钩子里强制回收，否则后端会成为 ppid=1 的孤儿长期驻留。
+const liveChildren = new Set();
+const liveTempDirs = new Set();
+let childCleanupInstalled = false;
+
+function killTrackedChildren() {
+  for (const child of liveChildren) {
+    try {
+      child.kill('SIGKILL');
+    } catch {}
+  }
+  liveChildren.clear();
+  for (const dir of liveTempDirs) {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    } catch {}
+  }
+  liveTempDirs.clear();
+}
+
+function trackChild(child) {
+  liveChildren.add(child);
+  child.once('exit', () => liveChildren.delete(child));
+  if (!childCleanupInstalled) {
+    childCleanupInstalled = true;
+    process.once('exit', killTrackedChildren);
+    for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+      process.once(signal, () => {
+        killTrackedChildren();
+        process.exit(code);
+      });
+    }
+  }
+  return child;
+}
+
+function waitForExit(child, timeoutMs) {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      child.removeListener('exit', onExit);
+      resolve(false);
+    }, timeoutMs);
+    const onExit = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    child.once('exit', onExit);
+  });
+}
+
+/** 回收历史中断运行遗留的孤儿后端：仅匹配 ppid=1 且 state 位于本机临时目录 gravitybox-browser-* 的 dist/main.js。 */
+export async function sweepOrphanedBrowserBackends() {
+  if (process.platform === 'win32') return [];
+  let listing = '';
+  try {
+    listing = (await execute('/bin/ps', ['-axo', 'pid=,ppid=,command='], { maxBuffer: 16 * 1024 * 1024 })).stdout;
+  } catch {
+    return [];
+  }
+  const marker = `--state-dir ${join(tmpdir(), 'gravitybox-browser-')}`;
+  const swept = [];
+  for (const line of listing.split('\n')) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (!match || match[2] !== '1') continue;
+    const command = match[3];
+    if (!command.includes(join('dist', 'main.js')) || !command.includes(marker)) continue;
+    try {
+      process.kill(Number(match[1]), 'SIGKILL');
+      swept.push(Number(match[1]));
+    } catch {}
+  }
+  return swept;
+}
 
 export function resolveBrowserChromeBin() {
   const candidates = [
@@ -44,6 +120,7 @@ export async function runBrowserWorkerSession({
   runSuite,
 }) {
   const temp = await mkdtemp(join(tmpdir(), `gravitybox-browser-${suiteName}-`));
+  liveTempDirs.add(temp);
   const profile = join(temp, 'chrome');
   const state = join(temp, 'state');
   const server = createServer((req, res) => {
@@ -243,6 +320,7 @@ export async function runBrowserWorkerSession({
         env: { ...process.env, GRAVITYBOX_PROBE_LS: 'false' },
       },
     );
+    trackChild(child);
     child.stderr.on('data', (chunk) => {
       backendErrors += chunk.toString();
     });
@@ -264,7 +342,7 @@ export async function runBrowserWorkerSession({
       ...(process.platform === 'linux' && process.env.CI ? ['--no-sandbox'] : []),
       `${origin}/fixture`,
     ];
-    chrome = spawn(chromeBin, chromeArgs, { stdio: ['ignore', 'ignore', 'pipe'] });
+    chrome = trackChild(spawn(chromeBin, chromeArgs, { stdio: ['ignore', 'ignore', 'pipe'] }));
     chrome.stderr.on('data', (chunk) => {
       chromeErrors = (chromeErrors + chunk.toString()).slice(-16000);
     });
@@ -371,12 +449,19 @@ export async function runBrowserWorkerSession({
       } catch {
         backend.kill('SIGTERM');
       }
+      // stop 仅代表命令已受理；必须等到进程真正退出，超时则强杀，避免删除临时目录后仍有后端驻留。
+      if (!(await waitForExit(backend, 5000))) {
+        backend.kill('SIGKILL');
+        await waitForExit(backend, 2000);
+      }
     }
     main?.close();
     second?.close();
     chrome?.kill('SIGTERM');
+    if (chrome && !(await waitForExit(chrome, 3000))) chrome.kill('SIGKILL');
     await new Promise((resolve) => server.close(resolve));
     await new Promise((resolve) => setTimeout(resolve, 150));
     await rm(temp, { recursive: true, force: true });
+    liveTempDirs.delete(temp);
   }
 }
