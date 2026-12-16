@@ -7,12 +7,19 @@ import {
   getEffectiveActiveModelKeys,
   getEffectiveFeedModelKeys,
   getEffectiveModelPriceAlias,
+  getModelMappingEpoch,
+  getRemoteRegistryRevision,
 } from '../model-catalog.js';
 import { resolvePricingForTimestamp } from './temporal-pricing.js';
 import { DEFAULT_API_PRICES, type ApiPricing, type ApiPricingEntry } from './types.js';
 
 const SORTED_DEFAULT_PRICE_KEYS = Object.keys(DEFAULT_API_PRICES).sort((a, b) => b.length - a.length);
 const PRICING_TABLE_SORTED_KEYS_CACHE = new WeakMap<object, readonly string[]>();
+const PRICING_LOOKUP_CACHE = new WeakMap<
+  object,
+  { stamp: string; entries: Map<string, { key: string; entry: ApiPricingEntry } | null> }
+>();
+const MAX_PRICING_LOOKUP_CACHE_ENTRIES = 512;
 const EXTRA_KEYS_SORTED_CACHE = new WeakMap<object, { size: number; keys: readonly string[] }>();
 
 const SUFFIX_VARIANT_RE = new RegExp(
@@ -97,6 +104,27 @@ export function lookupPricingEntry(
   if (!modelName || modelName.includes('未知模型') || modelName.toLowerCase().includes('unknown')) {
     return null;
   }
+  const stamp = `${getModelMappingEpoch()}:${getRemoteRegistryRevision()}`;
+  let bucket = PRICING_LOOKUP_CACHE.get(pricingTable);
+  if (!bucket || bucket.stamp !== stamp) {
+    bucket = { stamp, entries: new Map() };
+    PRICING_LOOKUP_CACHE.set(pricingTable, bucket);
+  }
+  if (bucket.entries.has(modelName)) {
+    return bucket.entries.get(modelName) ?? null;
+  }
+  const resolved = computePricingEntry(pricingTable, modelName);
+  if (bucket.entries.size >= MAX_PRICING_LOOKUP_CACHE_ENTRIES) {
+    bucket.entries.clear();
+  }
+  bucket.entries.set(modelName, resolved);
+  return resolved;
+}
+
+function computePricingEntry(
+  pricingTable: Record<string, ApiPricingEntry>,
+  modelName: string
+): { key: string; entry: ApiPricingEntry } | null {
   if (Object.hasOwn(pricingTable, modelName)) {
     const direct = pricingTable[modelName];
     if (direct) return { key: modelName, entry: direct };

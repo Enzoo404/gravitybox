@@ -18,6 +18,7 @@ export {
 } from './pricing/types.js';
 export {
   computeActivePricingWindowSignature,
+  getIntervalBoundsMs,
   isTemporalPricingEntry,
   resolveContextTierPricing,
   resolvePricingForTimestamp,

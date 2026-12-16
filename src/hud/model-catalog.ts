@@ -5,14 +5,16 @@ import {
 } from '../model-identity.js';
 import {
   getEffectiveModelPriceAlias,
+  getModelMappingEpoch,
   getRemoteModelSpec,
+  getRemoteRegistryRevision,
   MODEL_CAPACITIES,
   MODEL_NAMES,
   resolveObservedModelByEnum,
   resolveObservedModelByIdOrAlias,
 } from '../model-catalog.js';
 import { resolveDatabaseModelFullName } from '../usage-types.js';
-import { bt } from '../i18n.js';
+import { bt, getActiveLocale } from '../i18n.js';
 /**
  * Antigravity 模型有效上下文窗口阈值映射目录
  * 严格对齐 Antigravity 官方运行时与 assets/model-catalog.json 标准上下文阈值 (<=200K / 256K / 128K)
@@ -223,6 +225,20 @@ export function stripOrchestratorWrapper(raw: string): {
   return { isOrchestrator: false, inner: cleaned, isParenForm: false, isTrailingSuffix: false };
 }
 
+const MAX_MODEL_SPEC_CACHE_ENTRIES = 512;
+let modelSpecCacheStamp = '';
+const resolvedCapacityCache = new Map<string, ModelCapacitySpec>();
+const resolvedEnumSpecCache = new Map<number, ModelCapacitySpec | null>();
+
+function ensureModelSpecCacheFresh(): void {
+  const stamp = `${getModelMappingEpoch()}:${getRemoteRegistryRevision()}:${getActiveLocale()}`;
+  if (stamp !== modelSpecCacheStamp) {
+    modelSpecCacheStamp = stamp;
+    resolvedCapacityCache.clear();
+    resolvedEnumSpecCache.clear();
+  }
+}
+
 /**
  * 依据运行时动态观察注册表与目录别名，将数字 modelEnum (如 1532 -> Gemini 4 Neon (High))
  * 映射为标准 ModelCapacitySpec；未命中时返回 null，绝不硬编码伪造。
@@ -231,6 +247,20 @@ export function resolveObservedModelSpecByEnum(modelEnum?: number | null): Model
   if (typeof modelEnum !== 'number' || !Number.isSafeInteger(modelEnum) || modelEnum <= 0) {
     return null;
   }
+  ensureModelSpecCacheFresh();
+  if (resolvedEnumSpecCache.has(modelEnum)) {
+    const cached = resolvedEnumSpecCache.get(modelEnum) ?? null;
+    return cached ? { ...cached } : null;
+  }
+  const computed = computeObservedModelSpecByEnum(modelEnum);
+  if (resolvedEnumSpecCache.size >= MAX_MODEL_SPEC_CACHE_ENTRIES) {
+    resolvedEnumSpecCache.clear();
+  }
+  resolvedEnumSpecCache.set(modelEnum, computed);
+  return computed ? { ...computed } : null;
+}
+
+function computeObservedModelSpecByEnum(modelEnum: number): ModelCapacitySpec | null {
   const observed = resolveObservedModelByEnum(modelEnum);
   if (observed) {
     const primaryRef = observed.modelId || observed.displayName || observed.modelOrAlias || '';
@@ -280,6 +310,21 @@ export function resolveModelCapacity(rawModelInput?: string | null, depth = 0): 
       isFallback: true,
     };
   }
+  if (depth === 0) {
+    ensureModelSpecCacheFresh();
+    const cached = resolvedCapacityCache.get(raw);
+    if (cached) return { ...cached };
+    const computed = computeModelCapacity(raw, 0);
+    if (resolvedCapacityCache.size >= MAX_MODEL_SPEC_CACHE_ENTRIES) {
+      resolvedCapacityCache.clear();
+    }
+    resolvedCapacityCache.set(raw, computed);
+    return { ...computed };
+  }
+  return computeModelCapacity(raw, depth);
+}
+
+function computeModelCapacity(raw: string, depth: number): ModelCapacitySpec {
 
   // 清理 API 前缀、前端按钮可能附带的加号及下拉箭头（保留括号以便先剥离 Orchestrator 包装）
   const decoratedStripped = stripButtonDecorations(raw);

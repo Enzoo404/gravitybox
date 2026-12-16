@@ -10,6 +10,7 @@ export {
   getModelMappingEpoch,
 } from './model-catalog/bundled.js';
 export {
+  getRemoteRegistryRevision,
   sanitizeRemoteModelMetadata,
   registerRemoteModelMetadata,
   resetAndRegisterRemoteModelMetadata,

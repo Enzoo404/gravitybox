@@ -451,6 +451,8 @@ export function acquirePooledReadConn(path: string): { db: DatabaseSync; reused:
 }
 
 export function parkPooledReadConn(path: string, identity: string, db: DatabaseSync): void {
+    // 挂起前主动释放 SQLite 私有页缓存，避免只读池在空闲窗口继续捏住数十 MB malloc 页。
+    try { db.exec('PRAGMA shrink_memory;'); } catch {}
     pooledReadConn = { path, identity, db, timer: null };
     pooledReadConn.timer = setTimeout(() => {
         closePooledReadConn();

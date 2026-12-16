@@ -149,7 +149,8 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
     let failedDuringOp = false;
     try {
         if (!reusedPooledRead) {
-            db.exec('PRAGMA busy_timeout=3000; PRAGMA cache_size=-65536; PRAGMA temp_store=MEMORY;');
+            // 8 MB 页缓存配合 OS Page Cache 已足覆盖热索引；此前 64 MB 会在控制台查询后长期占用 ~70 MB 私有 malloc。
+            db.exec('PRAGMA busy_timeout=3000; PRAGMA cache_size=-8192; PRAGMA temp_store=MEMORY;');
             if (isReadOnlyOp && process.platform !== 'win32') {
                 try { db.exec('PRAGMA mmap_size=268435456;'); } catch {}
             }
@@ -203,7 +204,7 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                     // Rollback already restored pre-compaction file; fall through to standard maintenance without blocking writes.
                 }
                 db = new DatabaseSync(path);
-                db.exec('PRAGMA busy_timeout=3000; PRAGMA cache_size=-65536; PRAGMA temp_store=MEMORY; PRAGMA synchronous=FULL;');
+                db.exec('PRAGMA busy_timeout=3000; PRAGMA cache_size=-8192; PRAGMA temp_store=MEMORY; PRAGMA synchronous=FULL;');
                 if (operation === 'prune') {
                     if (!compactedOk) runPruneMaintenance(db, operation);
                     return { pruned: true };

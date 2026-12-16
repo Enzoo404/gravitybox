@@ -377,6 +377,14 @@ export type ExtractedString = { text: string; kinds: string[]; count: number };
 
 const PROP_PATTERN = new RegExp(String.raw`(?:^|[\s,{;(])(?:${UI_PROPERTIES.map(p => p.replace(/-/g, '\\-')).join('|')}):"`, 'g');
 
+/**
+ * 切断 V8 SlicedString 对整份大体积 bundle / catalog 母字符串的隐式 parent 引用，
+ * 避免长期缓存几百个小字符串时把 ~15 MB 官方前端源码整块钉死在主线程堆里。
+ */
+function detachExtractedString(value: string): string {
+  return value.length > 0 ? Buffer.from(value, 'utf8').toString('utf8') : '';
+}
+
 export function extractUiStrings(source: string, options?: { includeJsxRuntime?: boolean }): ExtractedString[] {
   const found = new Map<string, { text: string; kinds: Set<string>; count: number }>();
   const record = (text: string | null, kind: string) => {
@@ -444,7 +452,11 @@ export function extractUiStrings(source: string, options?: { includeJsxRuntime?:
   }
 
   return [...found.values()]
-    .map(e => ({ text: e.text, kinds: [...e.kinds], count: e.count }))
+    .map(e => ({
+      text: detachExtractedString(e.text),
+      kinds: [...e.kinds].map(detachExtractedString),
+      count: e.count,
+    }))
     .sort((a, b) => a.text.localeCompare(b.text));
 }
 
@@ -608,7 +620,11 @@ export function extractUiStringsFromI18nCatalog(catalogJsonText: string): Extrac
     found.set(text, entry);
   }
   return [...found.values()]
-    .map(row => ({ text: row.text, kinds: [...row.kinds].sort(), count: row.count }))
+    .map(row => ({
+      text: detachExtractedString(row.text),
+      kinds: [...row.kinds].map(detachExtractedString).sort(),
+      count: row.count,
+    }))
     .sort((a, b) => a.text.localeCompare(b.text));
 }
 

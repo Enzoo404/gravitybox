@@ -7,11 +7,13 @@ import type {
 } from './types.js';
 import {
   DEFAULT_API_PRICES,
+  getIntervalBoundsMs,
   isTemporalPricingEntry,
   lookupPricingEntry,
   resolveContextTierPricing,
-  resolvePricingFromTable,
+  resolvePricingForTimestamp,
   calculateEstimatedUsd,
+  type ApiPricingEntry,
 } from '../pricing.js';
 import { resolveDatabaseModelFullName } from '../usage-types.js';
 import {
@@ -43,6 +45,32 @@ import {
 } from './metrics-turn-duration.js';
 
 export type { ComputeHudMetricsInput };
+
+function hasTemporalBoundaryWithinDay(entry: ApiPricingEntry, dayStartSec: number): boolean {
+  const dayStartMs = dayStartSec * 1000;
+  // 包含 1000ms 区间接缝桥接窗口（见 temporal-pricing.ts findAdjacentGapIntervalIndex）
+  const dayEndMs = (dayStartSec + 86_400) * 1000 + 1000;
+  const intervals = Array.isArray(entry)
+    ? entry
+    : Array.isArray(entry.intervals) && entry.intervals.length > 0
+      ? entry.intervals
+      : null;
+  if (intervals) {
+    for (const iv of intervals) {
+      const { fromMs, untilMs } = getIntervalBoundsMs(iv);
+      if (Number.isFinite(fromMs) && fromMs >= dayStartMs && fromMs <= dayEndMs) return true;
+      if (Number.isFinite(untilMs) && untilMs >= dayStartMs && untilMs <= dayEndMs) return true;
+    }
+    return false;
+  }
+  if (!Array.isArray(entry) && entry.provenance) {
+    const fromMs = entry.provenance.validFrom ? Date.parse(entry.provenance.validFrom) : Number.NEGATIVE_INFINITY;
+    const untilMs = entry.provenance.validUntil ? Date.parse(entry.provenance.validUntil) : Number.POSITIVE_INFINITY;
+    if (Number.isFinite(fromMs) && fromMs >= dayStartMs && fromMs <= dayEndMs) return true;
+    if (Number.isFinite(untilMs) && untilMs >= dayStartMs && untilMs <= dayEndMs) return true;
+  }
+  return false;
+}
 
 export function buildConversationHudMetrics(input: ComputeHudMetricsInput): ConversationHudMetrics {
   const steps = input.steps || [];
@@ -434,7 +462,12 @@ export function buildConversationHudMetrics(input: ComputeHudMetricsInput): Conv
   }
   let lastExplicitMainStepModel = '';
   const pricingLookupMemo = new Map<string, ReturnType<typeof lookupPricingEntry>>();
-  const resolvedPriceMemo = new Map<string, ReturnType<typeof resolvePricingFromTable>>();
+  const resolvedPriceMemo = new Map<string, ReturnType<typeof resolvePricingForTimestamp>>();
+  // 时序定价按 UTC 天桶缓存：仅当当天起止 [dayStart, dayEnd] 定价完全一致时复用整天，跨界日精确按秒求解。
+  const temporalDayPriceMemo = new Map<
+    string,
+    { uniform: boolean; price: ReturnType<typeof resolvePricingForTimestamp> }
+  >();
   for (const item of usageStepsForCost) {
     const step = item.step;
     const explicitStepModel = resolveExplicitStepModel(step);
@@ -473,20 +506,45 @@ export function buildConversationHudMetrics(input: ComputeHudMetricsInput): Conv
         pricingLookupMemo.set(stepModel, rawPricingEntry);
       }
     }
-    let price: ReturnType<typeof resolvePricingFromTable> = null;
+    let price: ReturnType<typeof resolvePricingForTimestamp> = null;
     if (stepModel && rawPricingEntry) {
       const isTemporal = isTemporalPricingEntry(rawPricingEntry.entry);
       if (stepTs || !isTemporal) {
         const effectiveTs = stepTs ?? defaultPriceTsSeconds;
-        // 静态定价按模型名直接缓存；时序定价按天桶缓存（价格表生效边界为日期粒度），并在跨界日精准回退
-        const memoKey = isTemporal
-          ? `${stepModel}@${Math.floor(effectiveTs / 86_400)}:${effectiveTs}`
-          : `${stepModel}@static`;
-        if (resolvedPriceMemo.has(memoKey)) {
-          price = resolvedPriceMemo.get(memoKey) ?? null;
+        if (!isTemporal) {
+          const staticKey = rawPricingEntry.key;
+          if (resolvedPriceMemo.has(staticKey)) {
+            price = resolvedPriceMemo.get(staticKey) ?? null;
+          } else {
+            price = resolvePricingForTimestamp(rawPricingEntry.entry, effectiveTs, rawPricingEntry.key);
+            resolvedPriceMemo.set(staticKey, price);
+          }
         } else {
-          price = resolvePricingFromTable(pricingTable, stepModel, effectiveTs);
-          resolvedPriceMemo.set(memoKey, price);
+          const dayBucket = Math.floor(effectiveTs / 86_400);
+          const dayKey = `${rawPricingEntry.key}@${dayBucket}`;
+          let dayEntry = temporalDayPriceMemo.get(dayKey);
+          if (!dayEntry) {
+            const dayStart = dayBucket * 86_400;
+            const uniform = !hasTemporalBoundaryWithinDay(rawPricingEntry.entry, dayStart);
+            // Unix Epoch 第 0 天（如单测使用小时间戳 100s）dayStart === 0 会触发 <= 0 保护，用 Math.max(1, dayStart) 探测。
+            const probeTs = dayStart > 0 ? dayStart : effectiveTs;
+            dayEntry = {
+              uniform,
+              price: uniform ? resolvePricingForTimestamp(rawPricingEntry.entry, probeTs, rawPricingEntry.key) : null,
+            };
+            temporalDayPriceMemo.set(dayKey, dayEntry);
+          }
+          if (dayEntry.uniform) {
+            price = dayEntry.price;
+          } else {
+            const exactKey = `${dayKey}:${effectiveTs}`;
+            if (resolvedPriceMemo.has(exactKey)) {
+              price = resolvedPriceMemo.get(exactKey) ?? null;
+            } else {
+              price = resolvePricingForTimestamp(rawPricingEntry.entry, effectiveTs, rawPricingEntry.key);
+              resolvedPriceMemo.set(exactKey, price);
+            }
+          }
         }
       }
     }
