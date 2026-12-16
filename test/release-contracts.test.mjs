@@ -284,13 +284,12 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
     assert.match(pkg.scripts['package:mac:full'], /tools\/smoke-test-mac-package\.mjs/);
 
     const ciWinYml = contentsByFile.get('ci-windows.yml') ?? '';
-    assert.match(ciWinYml, /paths-ignore:/);
-    assert.match(ciWinYml, /native\/\*\*/);
-    const ciWinPushSection = ciWinYml.split(/\r?\n\s*pull_request:/)[0] ?? '';
+    assert.match(ciWinYml, /node tools\/gate\/scope\.mjs --ci/, 'ci-windows.yml 必须共享单一路由真源 tools/gate/scope.mjs');
+    assert.match(ciWinYml, /needs\.changes\.outputs\.windows == 'true'/);
     assert.equal(
-      /paths-ignore:/.test(ciWinPushSection),
+      /paths-ignore:/.test(ciWinYml),
       false,
-      'ci-windows.yml 的 on.push 不得配置 paths-ignore，避免 main 合入跳过 Windows CI 阻塞 verifyDualPlatformCiSuccess',
+      'ci-windows.yml 不得维护易漂移的手工 paths-ignore，改由 tools/gate/scope.mjs 统一路由且 push 强制全量',
     );
 
     const pkgWinYml = contentsByFile.get('package-windows.yml') ?? '';

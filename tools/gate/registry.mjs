@@ -441,6 +441,60 @@ export function buildGateRegistry() {
       },
     },
     {
+      id: 'poster-audit',
+      label: '海报视觉空洞与文本碰撞审计 (G1/G2/G3)',
+      profiles: ['pr', 'release'],
+      dependsOn: ['build-ts'],
+      priority: 36,
+      cacheable: true,
+      when: (ctx) => {
+        if (ctx.profile === 'pr' && !ctx.scope.poster && process.env.CI !== 'true') {
+          return { run: false, reason: '未涉及海报或洞察模块' };
+        }
+        return true;
+      },
+      inputs: async () => ({
+        dirs: ['src/poster', 'src/insights'],
+        files: ['src/annual-report.ts', 'tools/poster-void-audit.mjs', 'tools/poster-audit-fixtures.mjs'],
+        extra: { chromeBin: process.env.CHROME_BIN || 'default' },
+      }),
+      run: async (ctx) => {
+        await runProcessStep(ctx.root, ctx.reportDir, '海报视觉审计', process.execPath, [
+          join(ctx.root, 'tools/poster-void-audit.mjs'),
+        ]);
+        return { note: 'G1/G2/G3 视觉审计通过' };
+      },
+    },
+    {
+      id: 'coverage-gate',
+      label: '高风险核心域覆盖率棘轮',
+      profiles: ['pr', 'release'],
+      dependsOn: ['build-ts'],
+      priority: 37,
+      cacheable: true,
+      inputs: async () => ({
+        files: [
+          'tools/coverage-ratchet.json',
+          'tools/gate/coverage-gate.mjs',
+          'tools/release-integrity.mjs',
+          'tools/release-scope.mjs',
+          'tools/gate/invariants.mjs',
+          'tools/gate/workflow-audit.mjs',
+          'tools/gate/dep-audit.mjs',
+          'src/usage-ledger.ts',
+          'src/usage-ledger-protocol.ts',
+          'test/persistence-migration.test.mjs',
+          'test/gate-meta.test.mjs',
+        ],
+      }),
+      run: async (ctx) => {
+        await runProcessStep(ctx.root, ctx.reportDir, '核心域覆盖率棘轮', process.execPath, [
+          join(ctx.root, 'tools/gate/coverage-gate.mjs'),
+        ]);
+        return { note: '核心域覆盖率达标' };
+      },
+    },
+    {
       id: 'swift-ui-typecheck',
       label: 'Swift 增量核心与 UI 夹具类型检查',
       profiles: ['push', 'pr', 'release'],

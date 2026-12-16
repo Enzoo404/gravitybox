@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "tolerancePct": 1,
+  "domains": {
+    "gate-security": {
+      "label": "领域安全红线与门禁内核",
+      "minLinePct": 62,
+      "minBranchPct": 51
+    },
+    "release-integrity": {
+      "label": "发布与范围完整性",
+      "minLinePct": 84,
+      "minBranchPct": 76
+    },
+    "usage-ledger": {
+      "label": "SQLite 统一账本与迁移",
+      "minLinePct": 79,
+      "minBranchPct": 75
+    }
+  }
+}

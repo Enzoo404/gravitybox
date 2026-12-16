@@ -61,8 +61,16 @@ jobs:
       - name: Install Dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
 
-      - name: Static Docs, Privacy, Architecture & Lint Gates
-        run: node tools/gate.mjs pr --only docs-source,privacy,arch,biome,release-contracts --no-cache
+      - name: Static Docs, Privacy, Architecture, Invariants & Security Gates
+        run: node tools/gate.mjs pr --only docs-source,privacy,arch,biome,invariants,workflow-sec,dep-audit,release-contracts --no-cache --sarif
+
+      - name: Upload Static Gate SARIF Report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: static-gate-sarif
+          path: .cache/gate/reports/*/gate.sarif
+          if-no-files-found: ignore
 
   unit-and-dict:
     name: Unit Tests & Dictionary Gates
@@ -135,6 +143,10 @@ jobs:
       - name: Headless Browser Regression Suite
         run: node test/browser.mjs
 
+      - name: Poster Layout & Visual-Void Audit (G1/G2/G3)
+        if: needs.changes.outputs.poster_audit == 'true'
+        run: node tools/poster-void-audit.mjs
+
       - name: Upload Browser Regression Reports on Failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -189,6 +201,9 @@ jobs:
         run: |
           npm run build
           node tools/run-tests.mjs test/release-arch.test.mjs test/i18n-foundation.test.mjs test/fix-accounts-infra.test.mjs test/account-lifecycle.test.mjs
+
+      - name: Core High-Risk Coverage Ratchet
+        run: node tools/gate/coverage-gate.mjs
 
   ci-gate:
     name: CI Gate
