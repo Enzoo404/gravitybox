@@ -719,12 +719,12 @@ test('B05-08 & B05-09: 强制绑定人工验收 Windows 安装器哈希与冒烟
   );
 });
 
-test('B05-11: gate registry 先完成 strict 发布一致性检查，失败时不刷新 .cache/gate/verified-release.json', async () => {
-  const registrySrc = await readFile(join(repoRoot, 'tools/gate/registry.mjs'), 'utf8');
-  const strictCheckIdx = registrySrc.indexOf('const release = await checkReleaseConsistency({ root, digest, strict });');
-  const strictThrowIdx = registrySrc.indexOf('if (strict && release.warnings.length)');
-  const writeTmpIdx = registrySrc.indexOf('await writeFile(tempVerifiedPath');
-  const renameIdx = registrySrc.indexOf('await rename(tempVerifiedPath, verifiedPath)');
+test('B05-11: gate release-stamp 先完成 strict 发布一致性检查，失败时不刷新 .cache/gate/verified-release.json', async () => {
+  const stampSrc = await readFile(join(repoRoot, 'tools/gate/release-stamp.mjs'), 'utf8');
+  const strictCheckIdx = stampSrc.indexOf('const release = await checkReleaseConsistency({ root, digest, strict });');
+  const strictThrowIdx = stampSrc.indexOf('if (strict && release.warnings.length)');
+  const writeTmpIdx = stampSrc.indexOf('await writeFile(tempVerifiedPath');
+  const renameIdx = stampSrc.indexOf('await rename(tempVerifiedPath, verifiedPath)');
   assert.ok(strictCheckIdx > 0 && strictThrowIdx > strictCheckIdx);
   assert.ok(writeTmpIdx > strictThrowIdx, '必须在 strict 告警抛错之后再写出 verified-release 临时文件');
   assert.ok(renameIdx > writeTmpIdx, '必须在校验全数通过后再原子替换 .cache/gate/verified-release.json');

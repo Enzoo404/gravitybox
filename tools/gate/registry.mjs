@@ -1,28 +1,16 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { cpus } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { computeSwiftInputsDigest, nativeBuildArgs } from '../native-build.mjs';
-import {
-  checkReleaseConsistency,
-  collectReleaseArtifacts,
-  renderReleaseConsistency,
-  sourceDigest,
-  vendorEvidence,
-  windowsSourceDigest,
-} from '../release-integrity.mjs';
-import {
-  describeValidationScope,
-  recordedScopeFields,
-  resolveValidationScope,
-  VALIDATION_SCOPE_TARGETED,
-} from '../release-scope.mjs';
-import { resolveVerifiedWinBinaryHashes, verifiedReleasePath } from './paths.mjs';
+import { resolveValidationScope, VALIDATION_SCOPE_TARGETED } from '../release-scope.mjs';
 import { classifyChangedFiles, resolveImpactedTestFiles } from './scope.mjs';
+
+export { finalizeReleaseStamp } from './release-stamp.mjs';
 
 const runExec = promisify(execFile);
 const MANAGED_JS_RE = /^(?:src|runtime|tools|test|windows\/app\/src|windows\/app\/scripts)\/.*\.(?:ts|tsx|js|mjs)$/;
@@ -333,6 +321,41 @@ export function buildGateRegistry() {
       },
     },
     {
+      id: 'invariants',
+      label: '领域安全红线与三端 IPC 契约',
+      profiles: ['push', 'pr', 'release'],
+      priority: 19,
+      cacheable: true,
+      when: (ctx) => (ctx.profile === 'push' && ctx.onlyDocs ? { run: false, reason: '纯文档变更' } : true),
+      inputs: async () => ({
+        dirs: [
+          'src/ipc',
+          'runtime',
+          'native',
+          'windows/app/src',
+          'windows/app/src-tauri/src',
+          'windows/app/src-tauri/capabilities',
+          'windows/win-helper/src',
+        ],
+        files: ['windows/app/src-tauri/tauri.conf.json', 'tools/gate/invariants.mjs'],
+      }),
+      run: async (ctx) => {
+        const { evaluateSecurityInvariants } = await import('./invariants.mjs');
+        const res = evaluateSecurityInvariants(ctx.root);
+        const sarifRun = { toolName: 'GravityBox Invariants', findings: res.findings };
+        if (!res.ok) {
+          const err = new Error(`领域安全红线门禁未通过（${res.findings.length} 项违规）`);
+          err.detail = res.findings.map((f) => `[${f.ruleId}] ${f.file}:${f.line} — ${f.message}`).join('\n');
+          err.sarifRun = sarifRun;
+          throw err;
+        }
+        return {
+          note: `IPC=${res.summary.backendCommandCount}/${res.summary.tauriCommandCount}, 0 违规`,
+          sarifRun,
+        };
+      },
+    },
+    {
       id: 'docs-source',
       label: '源码文档与媒体链接一致性',
       profiles: ['push', 'pr', 'release'],
@@ -471,6 +494,25 @@ export function buildGateRegistry() {
         }
         await runProcessStep(ctx.root, ctx.reportDir, '单元与集成', process.execPath, args, { env });
         return { note };
+      },
+    },
+    {
+      id: 'persistence-migration',
+      label: 'SQLite 持久化迁移防破坏门禁',
+      profiles: ['pr', 'release'],
+      dependsOn: ['build-ts'],
+      priority: 31,
+      cacheable: true,
+      inputs: async () => ({
+        dirs: ['src/sqlite', 'src/usage'],
+        files: ['src/usage-ledger.ts', 'src/usage-ledger-worker.ts', 'test/persistence-migration.test.mjs'],
+      }),
+      run: async (ctx) => {
+        await runProcessStep(ctx.root, ctx.reportDir, '持久化迁移门禁', process.execPath, [
+          '--test',
+          join(ctx.root, 'test/persistence-migration.test.mjs'),
+        ]);
+        return { note: 'v2 守恒与失败关闭通过' };
       },
     },
     {
@@ -688,90 +730,6 @@ export function buildGateRegistry() {
       },
     },
   ];
-}
-
-/**
- * B05-11 强契约：macOS 必须在写入 `.cache/gate/verified-release.json` 之前先执行一致性校验（尤其是 `--strict`）；
- * strict 失败时立刻抛错中止，绝不写入或刷新旧验证凭证。
- */
-export async function finalizeReleaseStamp({ root, version, initialDigest, initialWinDigest, strict, scope }) {
-  const isWin = process.platform === 'win32';
-  const isMac = process.platform === 'darwin';
-
-  const digest = await sourceDigest(root);
-  if (digest !== initialDigest) throw new Error('验证期间源码发生变化，请重新检查');
-  const winDigest = isWin ? await windowsSourceDigest(root) : null;
-  if (isWin && winDigest !== initialWinDigest) throw new Error('验证期间 Windows 源码发生变化，请重新检查');
-
-  const verifiedPath = verifiedReleasePath(root);
-  await mkdir(join(root, '.cache', 'gate'), { recursive: true });
-  const tempVerifiedPath = join(root, '.cache', 'gate', `verified-release.${process.pid}.tmp`);
-
-  let verifiedPayload;
-  if (isWin) {
-    const { winHelperSha256, desktopBinarySha256 } = await resolveVerifiedWinBinaryHashes(root, winDigest);
-    verifiedPayload = {
-      platform: 'win32',
-      arch: 'x64',
-      digest,
-      windowsDigest: winDigest,
-      vendorEvidence: await vendorEvidence(root),
-      artifacts: await collectReleaseArtifacts(root),
-      winHelperSha256,
-      desktopBinarySha256,
-      strictConsistency: strict,
-      at: new Date().toISOString(),
-      version,
-      ...recordedScopeFields(scope),
-    };
-  } else if (isMac) {
-    verifiedPayload = {
-      digest,
-      vendorEvidence: await vendorEvidence(root),
-      artifacts: await collectReleaseArtifacts(root),
-      nativeBinarySha256: createHash('sha256')
-        .update(await readFile(join(root, '.cache/GravityBox-native-verified')))
-        .digest('hex'),
-      strictConsistency: strict,
-      at: new Date().toISOString(),
-      version,
-      nativeUi: { included: false, command: 'npm run test:native-ui' },
-      ...recordedScopeFields(scope),
-    };
-  } else {
-    verifiedPayload = {
-      platform: process.platform,
-      arch: process.arch,
-      digest,
-      vendorEvidence: await vendorEvidence(root),
-      artifacts: await collectReleaseArtifacts(root),
-      strictConsistency: strict,
-      at: new Date().toISOString(),
-      version,
-      ...recordedScopeFields(scope),
-    };
-  }
-
-  if (isMac) {
-    const release = await checkReleaseConsistency({ root, digest, strict });
-    for (const line of renderReleaseConsistency(release)) process.stdout.write(`${line}\n`);
-    if (strict && release.warnings.length) {
-      throw new Error(`发布一致性检查未通过（--strict，${release.warnings.length} 项警告），已拒绝写入或刷新验证凭证`);
-    }
-  } else if (isWin) {
-    process.stdout.write('[gate] Windows 平台跳过 macOS DMG 发布一致性检查\n');
-  } else {
-    process.stdout.write(`[gate] ${process.platform} 平台跳过 macOS DMG 发布一致性检查\n`);
-  }
-
-  await writeFile(tempVerifiedPath, `${JSON.stringify(verifiedPayload, null, 2)}\n`, 'utf8');
-  await rename(tempVerifiedPath, verifiedPath);
-  if (scope.mode === VALIDATION_SCOPE_TARGETED) {
-    process.stdout.write(
-      `[gate] 发布通过仅覆盖 ${scope.targetAppVersions.join('、')}；${scope.historicalUnverified.join('、') || '无历史版本'} 本轮未验证，不得宣称通过。\n`,
-    );
-  }
-  return { digest, winDigest, verifiedPath, scopeDesc: describeValidationScope(scope) };
 }
 
 export function buildPushContext(root, changedFiles, { addedFiles = [], checkDiffFormat = false } = {}) {
