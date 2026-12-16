@@ -1,0 +1,35 @@
+name: Weekly Security & Supply Chain Audit
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workflow-and-deps:
+    name: Workflow & Dependency Security Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Audit GitHub Workflows
+        run: node tools/gate/workflow-audit.mjs
+
+      - name: Audit Node Dependencies & Security Allowlist
+        run: node tools/gate/dep-audit.mjs --online --strict
+
+      - name: Verify Privacy Gate
+        run: node tools/check-privacy.mjs

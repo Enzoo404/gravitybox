@@ -106,6 +106,36 @@ const PRIVATE_IP_EXEMPT_WORDS = new Set([
 ]);
 const PRIVATE_IP_EXEMPT_CONTEXT_RE = /(?:示例|样例|演示|\brfc\s*1918\b)/i;
 
+const SECRET_ASSIGNMENT_RE =
+  /(?:^|[\s,({;])(?:api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|webhook[_-]?secret)["'`]?\s*[:=]\s*["'`]([A-Za-z0-9+/=._-]{24,128})["'`]/gi;
+
+export function shannonEntropy(str) {
+  if (!str) return 0;
+  const freq = new Map();
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    freq.set(ch, (freq.get(ch) ?? 0) + 1);
+  }
+  let entropy = 0;
+  for (const count of freq.values()) {
+    const p = count / str.length;
+    entropy -= p * Math.log2(p);
+  }
+  return entropy;
+}
+
+function isHighEntropyUnknownSecret(candidate) {
+  if (!candidate || candidate.length < 24) return false;
+  if (/^[0-9a-f]{32,64}$/i.test(candidate)) return false; // 排除纯十六进制 SHA/MD5 摘要
+  if (/^(?:https?:|\/|[A-Za-z0-9_.-]+\.[A-Za-z]{2,})/.test(candidate)) return false;
+  if (isSyntheticSecretLiteral(candidate)) return false;
+  const hasUpper = /[A-Z]/.test(candidate);
+  const hasLower = /[a-z]/.test(candidate);
+  const hasDigit = /\d/.test(candidate);
+  if (!((hasUpper && hasLower) || (hasDigit && (hasUpper || hasLower)))) return false;
+  return shannonEntropy(candidate) >= 4.2;
+}
+
 function extractPrivacyIdentifierWords(text) {
   return text
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
@@ -326,6 +356,20 @@ export function scanContentForPrivacy(content, filePath, options = {}) {
         file: rel,
         line: lineNumberAt(content, match.index ?? 0),
         detail: `发现疑似明文 ${name} 凭据（请改用环境变量或显式测试占位串）`,
+      });
+    }
+  }
+
+  if (/(?:secret|token|key)/i.test(content) && !isBundledDictionaryPath(rel)) {
+    SECRET_ASSIGNMENT_RE.lastIndex = 0;
+    for (const match of content.matchAll(SECRET_ASSIGNMENT_RE)) {
+      const candidate = match[1] ?? '';
+      if (!isHighEntropyUnknownSecret(candidate)) continue;
+      issues.push({
+        code: 'DISALLOWED_HIGH_ENTROPY_SECRET',
+        file: rel,
+        line: lineNumberAt(content, match.index ?? 0),
+        detail: `发现疑似高熵未知凭据字面量（entropy=${shannonEntropy(candidate).toFixed(2)}，请改用环境变量或显式占位串）`,
       });
     }
   }
@@ -589,9 +633,15 @@ if (!isMainThread && parentPort && workerData?.files) {
     });
 }
 
-export async function runPrivacyCheck({ repoRoot = root, staged = false } = {}) {
+export async function runPrivacyCheck({ repoRoot = root, staged = false, range = '' } = {}) {
   const issues = [];
   let scannedCount = 0;
+
+  if (range) {
+    const rangeFiles = (await listGitFiles(repoRoot, ['diff', '--name-only', '--diff-filter=ACMR', range, '-z']))
+      .filter((file) => !isExcludedPrivacyPath(file));
+    return scanWorkspaceFileBatch(repoRoot, rangeFiles);
+  }
 
   if (staged) {
     const stagedFiles = (await listGitFiles(repoRoot, ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z']))
@@ -674,8 +724,17 @@ export async function scanDirectoryForPrivacy(targetDir, { excludePrefixes = [],
 }
 
 async function main() {
-  const staged = process.argv.includes('--staged');
-  const result = await runPrivacyCheck({ repoRoot: root, staged });
+  const argv = process.argv.slice(2);
+  const staged = argv.includes('--staged');
+  const jsonMode = argv.includes('--json');
+  const rangeIdx = argv.indexOf('--range');
+  const range = rangeIdx >= 0 ? String(argv[rangeIdx + 1] ?? '').trim() : '';
+  const result = await runPrivacyCheck({ repoRoot: root, staged, range });
+  if (jsonMode) {
+    process.stdout.write(`${JSON.stringify({ ok: result.issues.length === 0, ...result }, null, 2)}\n`);
+    if (result.issues.length > 0) process.exitCode = 1;
+    return;
+  }
   if (result.issues.length > 0) {
     process.stderr.write(`❌ [privacy-gate] 检测到 ${result.issues.length} 处疑似真实邮箱或个人敏感标识（已扫描 ${result.scannedCount} 个文件）：\n`);
     for (const issue of result.issues) {
@@ -684,7 +743,7 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  process.stdout.write(`✅ [privacy-gate] 隐私检查通过（已扫描 ${result.scannedCount} 个${staged ? '暂存' : '仓库'}文件，未发现真实邮箱或敏感标识）\n`);
+  process.stdout.write(`✅ [privacy-gate] 隐私检查通过（已扫描 ${result.scannedCount} 个${staged ? '暂存' : range ? `区间(${range})` : '仓库'}文件，未发现真实邮箱或敏感标识）\n`);
 }
 
 const isDirectPrivacyEntry =

@@ -116,6 +116,7 @@ jobs:
         run: |
           node tools/gate.mjs release --no-vendor
           node tools/package-mac.mjs
+          node tools/gate/artifact-forensics.mjs build/dmg-stage/GravityBox.app --arch arm64
           node tools/smoke-test-mac-package.mjs
           node tools/release-control.mjs manifest
 
@@ -157,6 +158,8 @@ jobs:
     permissions:
       contents: write
       actions: read
+      id-token: write
+      attestations: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -206,6 +209,14 @@ jobs:
             cat "$WIN_EXE.sha256"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest SLSA Build Provenance for Dual-Platform Artifacts
+        uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+        with:
+          subject-path: |
+            ${{ env.DRAFT_STAGE }}/mac/GravityBox-*-arm64.dmg
+            ${{ env.DRAFT_STAGE }}/win/GravityBox-*-win-x64.zip
+            ${{ env.DRAFT_STAGE }}/win/GravityBox-*-win-x64-setup.exe
 
       - name: Verify Uploaded Dual-Platform Draft Metadata
         run: node tools/release-control.mjs inspect --require-all-platforms
