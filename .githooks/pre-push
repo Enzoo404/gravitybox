@@ -1,9 +1,8 @@
 #!/bin/sh
-# GravityBox 分级 pre-push 门禁钩子
-# 依据推送目标分支实施分层门禁：
+# GravityBox 分级 pre-push 统一门禁钩子
 # 1. 删除分支/标签直接放行
-# 2. 推送到主干 (main/master) 或发布分支 (release/*) 时，执行全量门禁 (npm run verify)
-# 3. 推送普通特性/修复分支时，执行轻量构建与单元/集成测试 (npm run test:unit)
+# 2. 推送到主干 (main/master) 或发布分支/标签 (release/*, tags/*) 时，执行 release 全量无缓存门禁
+# 3. 推送普通特性/修复分支时，执行变更感知并行 push 门禁
 
 if [ "$GRAVITYBOX_SKIP_PRE_PUSH" = "1" ]; then
   exit 0
@@ -22,7 +21,6 @@ is_main_or_release=0
 has_real_push=0
 
 while read -r local_ref local_sha remote_ref remote_sha; do
-  # 若 local_sha 为 40/64 个 0、为空或 local_ref 为 (delete)，说明是删除远程分支/标签，不计为真实推送
   case "$local_sha" in
     ""|0000000000000000000000000000000000000000|0000000000000000000000000000000000000000000000000000000000000000)
       continue
@@ -47,11 +45,11 @@ if [ "$has_real_push" -eq 0 ]; then
 fi
 
 if [ "$is_main_or_release" -eq 1 ]; then
-  echo "🛡️  [pre-push] 检测到推送到主干或发布分支/标签，执行全量发布门禁 (npm run verify)..."
-  npm run verify
+  echo "🛡️  [pre-push] 检测到推送到主干或发布分支/标签，执行全量发布门禁 (npm run gate -- release)..."
+  npm run gate -- release
   exit $?
 else
-  echo "⚡ [pre-push] 检测到推送到特性/日常分支，执行变更感知智能门禁..."
-  node tools/pre-push-gate.mjs
+  echo "⚡ [pre-push] 检测到推送到特性/日常分支，执行变更感知并行门禁 (npm run gate -- push)..."
+  npm run gate -- push
   exit $?
 fi

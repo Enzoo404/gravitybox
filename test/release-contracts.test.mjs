@@ -37,8 +37,8 @@ describeContractGroup("发行完整性 · optimization-20261022", { concurrency:
 const fixture=async fn=>{const dir=await mkdtemp(join(tmpdir(),'gb-opt-'));try{return await fn(dir);}finally{await rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:50});}};
 
 test('文档检查重算源码摘要，旧stamp不能掩盖当前修改',()=>fixture(async dir=>{
- for(const name of ['src','runtime','native','tools','test','dict','ui-strings','assets','licenses','.cache'])await mkdir(join(dir,name));
- for(const name of ['package-lock.json','tsconfig.json','README.md','THIRD_PARTY_NOTICES.md'])await writeFile(join(dir,name),'fixture');await writeFile(join(dir,'package.json'),'{"version":"0.9.0"}');const digest=await sourceDigest(dir);await writeFile(join(dir,'.cache','verified-release.json'),JSON.stringify({digest}));await writeFile(join(dir,'src','change.ts'),'changed');const result=await checkDocs({root:dir,installedApp:join(dir,'missing'),accountsPath:join(dir,'missing.json')});assert.ok(result.issues.some(i=>i.code==='SOURCE_NOT_VERIFIED'));
+ for(const name of ['src','runtime','native','tools','test','dict','ui-strings','assets','licenses','.cache/gate'])await mkdir(join(dir,name),{recursive:true});
+ for(const name of ['package-lock.json','tsconfig.json','README.md','THIRD_PARTY_NOTICES.md'])await writeFile(join(dir,name),'fixture');await writeFile(join(dir,'package.json'),'{"version":"0.9.0"}');const digest=await sourceDigest(dir);await writeFile(join(dir,'.cache','gate','verified-release.json'),JSON.stringify({digest}));await writeFile(join(dir,'src','change.ts'),'changed');const result=await checkDocs({root:dir,installedApp:join(dir,'missing'),accountsPath:join(dir,'missing.json')});assert.ok(result.issues.some(i=>i.code==='SOURCE_NOT_VERIFIED'));
 }));
 });
 
@@ -266,14 +266,16 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
     }
 
     const ciYml = contentsByFile.get('ci.yml') ?? '';
-    const changeScopeSrc = await readFile(new URL('../tools/change-scope.mjs', import.meta.url), 'utf8');
-    assert.match(ciYml, /node tools\/change-scope\.mjs --ci/);
+    const changeScopeSrc = await readFile(new URL('../tools/gate/scope.mjs', import.meta.url), 'utf8');
+    assert.match(ciYml, /node tools\/gate\/scope\.mjs --ci/);
     assert.match(changeScopeSrc, /windows\\\//);
     assert.match(changeScopeSrc, /smoke-test-win-package\\\.mjs/);
     assert.match(ciYml, /unit_dict:/);
     assert.match(ciYml, /browser_e2e:/);
     assert.match(ciYml, /native_swift:/);
-    assert.match(ciYml, /node --test test\/release-contracts\.test\.mjs/);
+    const gateRegistrySrc = await readFile(new URL('../tools/gate/registry.mjs', import.meta.url), 'utf8');
+    assert.match(ciYml, /node tools\/gate\.mjs pr --only[^\n]*release-contracts/);
+    assert.match(gateRegistrySrc, /test\/release-contracts\.test\.mjs/);
     assert.match(changeScopeSrc, /assets\\\/ui-extraction-manifest\\\.json/);
 
     const pkg = JSON.parse(await readFile(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8'));
@@ -572,10 +574,10 @@ describeContractGroup("发行范围与文档对齐 · release-scope & docs", { c
     assert.throws(() => buildInfoPayload({ version: '0.9.0', verification: FULL_RECORD }), /需要发布范围/);
   });
 
-  test('release scope：verify/package-mac 顶层不执行，可安全 import（脚本只在直接运行时生效）', async () => {
-    const verifyModule = await import('../tools/verify.mjs');
+  test('release scope：gate/package-mac 顶层不执行，可安全 import（脚本只在直接运行时生效）', async () => {
+    const gateModule = await import('../tools/gate.mjs');
     const packageModule = await import('../tools/package-mac.mjs');
-    assert.equal(typeof verifyModule, 'object');
+    assert.equal(typeof gateModule, 'object');
     assert.equal(typeof packageModule, 'object');
   });
 

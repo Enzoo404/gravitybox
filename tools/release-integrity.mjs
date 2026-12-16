@@ -56,8 +56,8 @@ export function includeWindowsSourceDigestPath(relativePath) {
  * 源码摘要：macOS 与跨平台核心发布门禁的唯一真源（严格排除 `windows/`，与 Windows 发行指纹解耦）。
  * 排除不进入安装包的纯仓库文档（`README*.md`、`CHANGELOG.md`、`PROJECT.md`、`SECURITY.md`），
  * 仅保留实际随包分发的 `LICENSE` 与 `THIRD_PARTY_NOTICES.md`。
- * 注意：tools/ 与 test/ 也计入，修改发布脚本本身同样会让旧 .cache/verified-release.json 失效，
- * 必须重新执行 `npm run verify` 才能再次打包（失败关闭，而不是静默放行）。
+ * 注意：tools/ 与 test/ 也计入，修改发布脚本本身同样会让旧 .cache/gate/verified-release.json 失效，
+ * 必须重新执行 `npm run gate -- release` 才能再次打包（失败关闭，而不是静默放行）。
  */
 export async function sourceDigest(root) {
   const files = [];
@@ -116,7 +116,7 @@ export async function windowsSourceDigest(root) {
 
 /**
  * 本地官方包证据指纹（与源码发布摘要 sourceDigest 解耦）：
- * 仅在本地存在 `vendor/` 时汇总其确定性 SHA-256 与分版本文件校验和，记录到 `.cache/verified-release.json`。
+ * 仅在本地存在 `vendor/` 时汇总其确定性 SHA-256 与分版本文件校验和，记录到 `.cache/gate/verified-release.json`。
  */
 export async function vendorEvidence(root) {
   if (!(await exists(join(root, 'vendor')))) {
@@ -242,12 +242,12 @@ export async function checkReleaseConsistency({
     } else warn('SIDECAR_MISSING', `缺少 ${basename(sidecar)}，用户无法校验发布包（打包时 package-mac 会自动生成）`);
   }
 
-  const verifiedPath = join(root, '.cache/verified-release.json');
+  const verifiedPath = join(root, '.cache/gate/verified-release.json');
   let verified = null;
-  try { verified = JSON.parse(await readFile(verifiedPath, 'utf8')); } catch { warn('VERIFIED_MISSING', '缺少 .cache/verified-release.json：请先执行 npm run verify 再打包'); }
+  try { verified = JSON.parse(await readFile(verifiedPath, 'utf8')); } catch { warn('VERIFIED_MISSING', '缺少 .cache/gate/verified-release.json：请先执行 npm run gate -- release 再打包'); }
   if (verified) {
     if (verified.version !== version) warn('VERIFIED_VERSION_MISMATCH', `已验证记录版本 ${verified.version} 与当前 package.json ${version} 不一致`);
-    if (verified.digest !== currentDigest) warn('VERIFIED_STALE', `已验证记录 digest ${String(verified.digest).slice(0, 12)}… 与当前源码 digest ${currentDigest.slice(0, 12)}… 不一致：源码在验证后发生变化，需重新 npm run verify`);
+    if (verified.digest !== currentDigest) warn('VERIFIED_STALE', `已验证记录 digest ${String(verified.digest).slice(0, 12)}… 与当前源码 digest ${currentDigest.slice(0, 12)}… 不一致：源码在验证后发生变化，需重新 npm run gate -- release`);
   }
 
   let summary = null;
@@ -265,7 +265,7 @@ export async function checkReleaseConsistency({
     let info = null;
     try { info = JSON.parse(await readFile(buildInfoPath, 'utf8')); } catch (error) { warn('BUILD_INFO_INVALID', `${label} build-info.json 无法解析：${error.message}`); continue; }
     if (!verified) continue;
-    if (info.sourceDigest !== verified.digest) warn('BUILD_INFO_DIGEST_MISMATCH', `${label} build-info.sourceDigest ${String(info.sourceDigest).slice(0, 12)}… 与 .cache/verified-release.json ${String(verified.digest).slice(0, 12)}… 不一致`);
+    if (info.sourceDigest !== verified.digest) warn('BUILD_INFO_DIGEST_MISMATCH', `${label} build-info.sourceDigest ${String(info.sourceDigest).slice(0, 12)}… 与 .cache/gate/verified-release.json ${String(verified.digest).slice(0, 12)}… 不一致`);
     if (info.revision !== String(verified.digest).slice(0, 8)) warn('BUILD_INFO_REVISION_MISMATCH', `${label} build-info.revision ${info.revision} 与已验证记录 revision ${String(verified.digest).slice(0, 8)} 不一致`);
     if (info.version !== verified.version) warn('BUILD_INFO_VERSION_MISMATCH', `${label} build-info.version ${info.version} 与已验证记录版本 ${verified.version} 不一致`);
   }

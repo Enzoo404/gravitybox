@@ -23,9 +23,9 @@ async function writeJson(path, value) { await mkdir(join(path, '..'), { recursiv
 async function makeFixture({ stale = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'gb-acceptance-'));
   await writeJson(join(root, 'package.json'), { name: 'gravitybox', version: '0.9.0' });
-  await writeJson(join(root, '.cache/verified-release.json'), { digest: DIGEST, nativeBinarySha256: 'b'.repeat(64), at: '2026-10-21T12:00:00.000Z', version: '0.9.0' });
+  await writeJson(join(root, '.cache/gate/verified-release.json'), { digest: DIGEST, nativeBinarySha256: 'b'.repeat(64), at: '2026-10-21T12:00:00.000Z', version: '0.9.0' });
 
-  const reportDir = join(root, '质检报告', '0.9.0-改造验收');
+  const reportDir = join(root, '.cache', 'gate', 'reports', '0.9.0');
   await mkdir(reportDir, { recursive: true });
   await writeFile(join(reportDir, '单元与集成.log'), '# tests 12\n# pass 12\n# fail 0\n# cancelled 0\n# duration_ms 1234.5\n');
   await writeFile(join(reportDir, '浏览器回归.log'), 'PASS 场景一\nPASS 场景二\n{"passed":5,"updateDurationMs":12}\n');
@@ -234,7 +234,7 @@ test('check-docs CLI：差异 exit 1，一致 exit 0，--json 可解析', async 
     for(const name of ['package-lock.json','tsconfig.json','THIRD_PARTY_NOTICES.md'])await writeFile(join(consistent.root,name),'fixture');
     const currentDigest=await sourceDigest(consistent.root);
     const summaryPath=join(consistent.root,'文档/当前版本验收摘要.json');const currentSummary=JSON.parse(await readFile(summaryPath,'utf8'));currentSummary.sourceDigest=currentDigest;currentSummary.revision=currentDigest.slice(0,8);await writeJson(summaryPath,currentSummary);
-    await writeJson(join(consistent.root,'.cache/verified-release.json'),{digest:currentDigest});
+    await writeJson(join(consistent.root,'.cache/gate/verified-release.json'),{digest:currentDigest});
     const okRun = await run(process.execPath, [join(repo, 'tools/check-docs.mjs'), '--root', consistent.root, '--installed', consistent.installedApp, '--accounts', consistent.accountsPath], { cwd: repo });
     assert.match(okRun.stdout, /发现 0 处不一致/);
 
@@ -261,7 +261,7 @@ test('P1-28: 分离 unit total/passed/skipped/fail 计数，且重编 DMG 后将
   const { root, installedApp, accountsPath } = await makeFixture();
   try {
     // 1) skipped 与 fail 分离统计：10 tests, 8 pass, 1 skipped, 1 fail
-    const reportDir = join(root, '质检报告', '0.9.0-改造验收');
+    const reportDir = join(root, '.cache', 'gate', 'reports', '0.9.0');
     await writeFile(join(reportDir, '单元与集成.log'), '# tests 10\n# pass 8\n# fail 1\n# cancelled 0\n# skipped 1\n# duration_ms 100.0\n');
     const collected = await collectAcceptance({ root, installedApp, stagingApp: join(root, 'none'), signatureProbe: FAKE_SIGNATURE });
     assert.equal(collected.automated.unitIntegrationTotal, 10);

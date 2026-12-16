@@ -6,7 +6,7 @@
  * `--target-app-version <x.y.z>` 才进入定向范围；package-mac 对定向记录必须收到匹配的 CLI 参数，
  * 不能把单版本 stamp 当全版本通过。
  *
- * 本模块无副作用，供 tools/verify.mjs、tools/package-mac.mjs 与测试共用。
+ * 本模块无副作用，供 tools/gate.mjs、tools/package-mac.mjs 与测试共用。
  */
 
 export const VALIDATION_SCOPE_ALL = 'all';
@@ -82,12 +82,12 @@ export function recordedScopeFields(scope) {
 }
 
 /**
- * 读取并规范化 `.cache/verified-release.json` 里的范围。
+ * 读取并规范化 `.cache/gate/verified-release.json` 里的范围。
  * 旧记录若没有范围字段，视为“全部受支持版本”的旧式全量验证记录（旧 verify 只有全量门禁全过才写记录）；
  * 但定向记录缺失/损坏时绝不降级为全量。
  */
 export function readRecordedScope(verification, supportedVersions) {
-  if (!verification || typeof verification !== 'object') throw new Error('缺少可用的 .cache/verified-release.json 验证记录');
+  if (!verification || typeof verification !== 'object') throw new Error('缺少可用的 .cache/gate/verified-release.json 验证记录');
   const supported = assertKnownVersions(supportedVersions).sort(compareVersions);
   const declaredScope = verification.validationScope;
   const declaredTargets = verification.targetAppVersions;

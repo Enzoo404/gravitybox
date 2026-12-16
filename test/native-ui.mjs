@@ -36,7 +36,7 @@ test('当前六页原生布局、菜单完整身份、部分计价与真实切�
   const cachedBinary = join(cacheDir, 'GravityBox-native-ui-test');
   const cachedMeta = join(cacheDir, 'GravityBox-native-ui-test.meta.json');
   const version = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version;
-  const output = join(root, '质检报告', `${version}-改造验收`, '原生布局');
+  const output = join(root, '.cache', 'gate', 'reports', version, '原生布局');
   await mkdir(output, { recursive: true });
   await rm(join(output, 'failure.log'), { force: true });
 

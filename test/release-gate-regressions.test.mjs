@@ -538,8 +538,8 @@ test('B05-07: verifyDualPlatformCiSuccess 按同一 run attempt 校验所有必�
   assert.equal(ok.commit, commit);
 
   const ciYml = await readFile(join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
-  const changeScopeSrc = await readFile(join(repoRoot, 'tools/change-scope.mjs'), 'utf8');
-  assert.match(ciYml, /node tools\/change-scope\.mjs --ci/);
+  const changeScopeSrc = await readFile(join(repoRoot, 'tools/gate/scope.mjs'), 'utf8');
+  assert.match(ciYml, /node tools\/gate\/scope\.mjs --ci/);
   assert.match(changeScopeSrc, /eventName === 'workflow_dispatch' \|\| eventName === 'push'/);
 });
 
@@ -571,7 +571,7 @@ test('B05-08 & B05-09: 强制绑定人工验收 Windows 安装器哈希与冒烟
     await mkdir(join(repo, dirName), { recursive: true });
   }
   await mkdir(join(repo, '成品'), { recursive: true });
-  await mkdir(join(repo, '质检报告', `${version}-改造验收`), { recursive: true });
+  await mkdir(join(repo, '.cache', 'gate', 'reports', version), { recursive: true });
   await writeFile(join(repo, 'package.json'), JSON.stringify({ name: 'gravitybox', version }, null, 2));
   await writeFile(join(repo, 'package-lock.json'), JSON.stringify({ name: 'gravitybox', version, lockfileVersion: 3, packages: { '': { version } } }, null, 2));
   await writeFile(join(repo, 'tsconfig.json'), '{}\n');
@@ -601,7 +601,7 @@ test('B05-08 & B05-09: 强制绑定人工验收 Windows 安装器哈希与冒烟
 
   const macDigest = await sourceDigest(repo);
   const winDigest = await windowsSourceDigest(repo);
-  const smokeReportPath = join(repo, '质检报告', `${version}-改造验收`, 'win-package-smoke.json');
+  const smokeReportPath = join(repo, '.cache', 'gate', 'reports', version, 'win-package-smoke.json');
   await writeFile(smokeReportPath, JSON.stringify({
     ok: true,
     version,
@@ -719,16 +719,16 @@ test('B05-08 & B05-09: 强制绑定人工验收 Windows 安装器哈希与冒烟
   );
 });
 
-test('B05-11: verify.mjs 先完成 strict 发布一致性检查，失败时不刷新 .cache/verified-release.json', async () => {
-  const verifySrc = await readFile(join(repoRoot, 'tools/verify.mjs'), 'utf8');
-  const strictCheckIdx = verifySrc.indexOf('const release = await checkReleaseConsistency({ root, digest, strict });');
-  const strictThrowIdx = verifySrc.indexOf('if (strict && release.warnings.length)');
-  const writeTmpIdx = verifySrc.indexOf('await writeFile(tempVerifiedPath');
-  const renameIdx = verifySrc.indexOf('await rename(tempVerifiedPath, verifiedPath)');
+test('B05-11: gate registry 先完成 strict 发布一致性检查，失败时不刷新 .cache/gate/verified-release.json', async () => {
+  const registrySrc = await readFile(join(repoRoot, 'tools/gate/registry.mjs'), 'utf8');
+  const strictCheckIdx = registrySrc.indexOf('const release = await checkReleaseConsistency({ root, digest, strict });');
+  const strictThrowIdx = registrySrc.indexOf('if (strict && release.warnings.length)');
+  const writeTmpIdx = registrySrc.indexOf('await writeFile(tempVerifiedPath');
+  const renameIdx = registrySrc.indexOf('await rename(tempVerifiedPath, verifiedPath)');
   assert.ok(strictCheckIdx > 0 && strictThrowIdx > strictCheckIdx);
   assert.ok(writeTmpIdx > strictThrowIdx, '必须在 strict 告警抛错之后再写出 verified-release 临时文件');
-  assert.ok(renameIdx > writeTmpIdx, '必须在校验全数通过后再原子替换 .cache/verified-release.json');
-  assert.equal(existsSync(join(repoRoot, 'tools/verify.mjs')), true);
+  assert.ok(renameIdx > writeTmpIdx, '必须在校验全数通过后再原子替换 .cache/gate/verified-release.json');
+  assert.equal(existsSync(join(repoRoot, 'tools/gate.mjs')), true);
 });
 
 test('01/08/09 contracts: Node proxy Keychain authRef loader, NSIS post-lock re-verify, and strict backendRequest ok===true', async (t) => {

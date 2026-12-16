@@ -112,7 +112,7 @@ try {
     if (sample + 1 < sampleCount) await new Promise(resolve => setTimeout(resolve, 1000));
   }
   const version=JSON.parse(await readFile(join(root,'package.json'))).version;
-  const out = join(root, `质检报告/${version}-改造验收/实机`); await mkdir(out, { recursive: true });
+  const out = join(root, '.cache', 'gate', 'reports', version, '实机'); await mkdir(out, { recursive: true });
   const comparison=baseline?(()=>{
     const previous=baseline.snapshots?.at(-1)?.pages??[],current=snapshots.at(-1)?.pages??[];
     const sameTargets=previous.length>0&&previous.length===current.length&&previous.every(p=>current.some(c=>c.id===p.id));

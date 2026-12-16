@@ -36,11 +36,15 @@ if (install && !existsSync(join(root, 'node_modules/typescript/bin/tsc'))) {
 
 let ready = true;
 const requiredFiles = [
+  '.nvmrc',
   'package-lock.json',
   'node_modules/typescript/bin/tsc',
   'runtime/engine.js',
   'runtime/hud-bootstrap.js',
+  'tools/gate.mjs',
+  'tools/gate/tool-versions.json',
   ...(isMac ? ['native/Assistant.swift'] : []),
+  ...(isWin ? ['windows/rust-toolchain.toml'] : []),
 ];
 for (const file of requiredFiles) {
   if (!existsSync(join(root, file))) {
@@ -128,9 +132,27 @@ const extraInfo = isWin && hasWinRustProjects
   ? (winHelperPresent ? '；win-helper 二进制已就绪' : '；提示：运行 cargo build --release --manifest-path windows/win-helper/Cargo.toml 构建 Win32 Helper')
   : '';
 
+// 检测可选外部安全 CLI 就绪情况（actionlint / zizmor / cargo-deny）
+let securityCliHint = '';
+try {
+  const tv = JSON.parse(await readFile(join(root, 'tools/gate/tool-versions.json'), 'utf8'));
+  const missingClis = [];
+  for (const [name, meta] of Object.entries(tv?.externalSecurityClis ?? {})) {
+    try {
+      execFileSync(meta.binary || name, ['--version'], { stdio: 'pipe', windowsHide: true });
+    } catch {
+      missingClis.push(`${name} (${meta.installHint})`);
+    }
+  }
+  if (missingClis.length > 0 && !install) {
+    securityCliHint = `；可选安全 CLI 未安装：${missingClis.join(' / ')}`;
+  }
+} catch {}
+
 process.stdout.write(
   `GravityBox ${version} (${process.platform}/${process.arch}) 开发环境已就绪`
   + `${existsSync(join(root, 'dist/main.js')) ? '，编译输出存在' : '；运行 npm run build 生成编译输出'}`
   + extraInfo
+  + securityCliHint
   + `${hooksConfigured ? '；Git 门禁钩子已就绪' : '；提示：运行 npm run setup:dev 可自动启用 Git pre-commit / pre-push 门禁钩子'}。\n`
 );

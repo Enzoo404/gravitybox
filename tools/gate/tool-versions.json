@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "node": "22",
+  "rust": "1.95.0",
+  "externalSecurityClis": {
+    "actionlint": {
+      "version": "1.7.7",
+      "repo": "rhysd/actionlint",
+      "binary": "actionlint",
+      "installHint": "brew install actionlint"
+    },
+    "zizmor": {
+      "version": "1.7.0",
+      "repo": "zizmorcore/zizmor",
+      "binary": "zizmor",
+      "installHint": "brew install zizmor"
+    },
+    "cargo-deny": {
+      "version": "0.18.2",
+      "repo": "EmbarkStudios/cargo-deny",
+      "binary": "cargo-deny",
+      "installHint": "cargo install --locked cargo-deny"
+    }
+  }
+}

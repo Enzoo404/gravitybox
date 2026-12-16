@@ -39,7 +39,7 @@ export async function generateWindowsReleaseManifest({
 
   const resolvedSmokePath = smokeReportPath
     ? resolve(smokeReportPath)
-    : join(root, '质检报告', `${version}-改造验收`, 'win-package-smoke.json');
+    : join(root, '.cache', 'gate', 'reports', version, 'win-package-smoke.json');
 
   let smokeTest = {
     executed: false,

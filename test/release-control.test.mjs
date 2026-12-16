@@ -189,10 +189,10 @@ test('发布上下文读取标签对应的版本，拒绝脏工作区和远端�
 test('生成清单要求包内版本、验证记录及实际源码一致', async () => {
   const root = await mkdtemp(join(tmpdir(), 'gravitybox-release-manifest-'));
   try {
-    for (const dir of ['src', 'runtime', 'native', 'tools', 'test', 'dict', 'ui-strings', 'assets', 'licenses', '.cache', '成品', 'build/dmg-stage/GravityBox.app/Contents/Resources']) await mkdir(join(root, dir), { recursive: true });
+    for (const dir of ['src', 'runtime', 'native', 'tools', 'test', 'dict', 'ui-strings', 'assets', 'licenses', '.cache/gate', '成品', 'build/dmg-stage/GravityBox.app/Contents/Resources']) await mkdir(join(root, dir), { recursive: true });
     for (const name of ['package.json', 'package-lock.json', 'tsconfig.json', 'README.md', 'THIRD_PARTY_NOTICES.md']) await writeFile(join(root, name), '{}');
     const digest = await sourceDigest(root);
-    await writeFile(join(root, '.cache/verified-release.json'), JSON.stringify({ version, digest }));
+    await writeFile(join(root, '.cache/gate/verified-release.json'), JSON.stringify({ version, digest }));
     const infoPath = join(root, 'build/dmg-stage/GravityBox.app/Contents/Resources/build-info.json');
     await writeFile(infoPath, JSON.stringify({ version, sourceDigest: digest }));
     const dmg = join(root, '成品', releaseAssetNames(version)[0]);

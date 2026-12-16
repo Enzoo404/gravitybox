@@ -28,8 +28,11 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
       unit_dict: ${{ steps.filter.outputs.unit_dict }}
       browser_e2e: ${{ steps.filter.outputs.browser_e2e }}
+      poster_audit: ${{ steps.filter.outputs.poster_audit }}
       native_swift: ${{ steps.filter.outputs.native_swift }}
       native_release_opt: ${{ steps.filter.outputs.native_release_opt }}
+      workflow_sec: ${{ steps.filter.outputs.workflow_sec }}
+      dep_audit: ${{ steps.filter.outputs.dep_audit }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -41,7 +44,7 @@ jobs:
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-        run: node tools/change-scope.mjs --ci
+        run: node tools/gate/scope.mjs --ci
 
   docs-check:
     name: Docs & Markdown Links
@@ -58,39 +61,8 @@ jobs:
       - name: Install Dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
 
-      - name: Source Docs Consistency Check
-        run: node tools/check-docs.mjs --source-only
-
-      - name: Privacy Gate
-        run: node tools/check-privacy.mjs
-
-      - name: Architecture Gate
-        run: npm run check:arch
-
-      - name: Biome Lint Gate
-        run: npm run lint
-
-      - name: Release & Workflow Security Contracts
-        run: node --test test/release-contracts.test.mjs
-
-      - name: Verify Markdown Local Media Links
-        run: |
-          node -e "
-            const fs = require('node:fs');
-            const path = require('node:path');
-            for (const doc of ['README.md', 'README_ZH.md', 'README.zh-CN.md', 'README_EN.md']) {
-              if (!fs.existsSync(doc)) continue;
-              const text = fs.readFileSync(doc, 'utf8');
-              for (const m of text.matchAll(/(?:src=|srcset=|!\[[^\]]*\]\()([\"']?)(?:\.\/)?(assets\/[^\"')\s>#]+)/g)) {
-                const target = m[2];
-                if (!fs.existsSync(path.resolve(target))) {
-                  console.error('Missing asset referenced in ' + doc + ': ' + target);
-                  process.exit(1);
-                }
-              }
-            }
-            console.log('Markdown media links verified.');
-          "
+      - name: Static Docs, Privacy, Architecture & Lint Gates
+        run: node tools/gate.mjs pr --only docs-source,privacy,arch,biome,release-contracts --no-cache
 
   unit-and-dict:
     name: Unit Tests & Dictionary Gates
@@ -121,14 +93,14 @@ jobs:
         run: node tools/run-tests.mjs --fast
 
       - name: Supported Dictionary Gates
-        run: node tools/verify.mjs --dict-only --no-vendor --skip-build --skip-privacy
+        run: node tools/gate.mjs pr --only dict-gates --no-vendor --skip-build --no-cache
 
       - name: Upload Dictionary Gate Reports on Failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: unit-dict-logs
-          path: 质检报告/
+          path: .cache/gate/reports/
           if-no-files-found: ignore
 
   browser-e2e:
@@ -168,7 +140,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: browser-e2e-logs
-          path: 质检报告/
+          path: .cache/gate/reports/
           if-no-files-found: ignore
 
   native-swift:
@@ -208,36 +180,7 @@ jobs:
 
       - name: Release-Mode Swift (-O) Build Check
         if: needs.changes.outputs.native_release_opt == 'true'
-        run: |
-          mkdir -p .cache
-          node --input-type=module -e "
-            import { createHash } from 'node:crypto';
-            import { existsSync } from 'node:fs';
-            import { readFile, writeFile } from 'node:fs/promises';
-            import { execFileSync } from 'node:child_process';
-            import { computeSwiftInputsDigest, nativeBuildArgs } from './tools/native-build.mjs';
-
-            const binPath = '.cache/GravityBox-native-verified';
-            const metaPath = '.cache/GravityBox-native-verified.meta.json';
-            const digest = await computeSwiftInputsDigest(process.cwd());
-            let hit = false;
-            if (existsSync(binPath) && existsSync(metaPath)) {
-              try {
-                const meta = JSON.parse(await readFile(metaPath, 'utf8'));
-                if (meta?.swiftInputsDigest === digest && typeof meta?.binarySha256 === 'string') {
-                  const actualSha = createHash('sha256').update(await readFile(binPath)).digest('hex');
-                  hit = actualSha === meta.binarySha256;
-                }
-              } catch { hit = false; }
-            }
-            if (hit) {
-              console.log('Release Swift (-O) cache hit (digest ' + digest.slice(0, 12) + '...), skipping full recompile.');
-            } else {
-              execFileSync('/usr/bin/swiftc', await nativeBuildArgs(process.cwd(), binPath), { stdio: 'inherit', maxBuffer: 4e6 });
-              const binarySha256 = createHash('sha256').update(await readFile(binPath)).digest('hex');
-              await writeFile(metaPath, JSON.stringify({ swiftInputsDigest: digest, binarySha256, at: new Date().toISOString() }, null, 2) + '\n');
-            }
-          "
+        run: node tools/gate.mjs release --only swift-release-opt
 
       - name: Native Swift Unit Tests
         run: node tools/run-tests.mjs --native

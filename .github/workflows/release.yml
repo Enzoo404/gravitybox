@@ -114,8 +114,7 @@ jobs:
         env:
           GRAVITYBOX_CI_HEADLESS: '1'
         run: |
-          node tools/check-docs.mjs --source-only
-          node tools/verify.mjs --no-vendor
+          node tools/gate.mjs release --no-vendor
           node tools/package-mac.mjs
           node tools/smoke-test-mac-package.mjs
           node tools/release-control.mjs manifest
@@ -136,7 +135,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-verification-${{ github.run_id }}
-          path: 质检报告/
+          path: .cache/gate/reports/
           retention-days: 7
           if-no-files-found: ignore
 

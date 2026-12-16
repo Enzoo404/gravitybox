@@ -9,7 +9,7 @@ import { releaseArchSuffix, releaseDmgName } from './native-target.mjs';
 
 /**
  * 验收摘要生成/更新工具。
- * 数据来源（全部只读）：.cache/verified-release.json、质检报告/<version>-改造验收/*.log、
+ * 数据来源（全部只读）：.cache/gate/verified-release.json、.cache/gate/reports/<version>/*.log、
  * 成品/GravityBox-<version>-<arch>.dmg 实际 sha256、已安装/暂存 build-info、codesign 签名状态、现有摘要。
  * 只写 `文档/当前版本验收摘要.json`（或用 --out 指定），绝不触碰词典/账号/成品等用户数据。
  * `--dry-run` 只打印差异，不落盘。
@@ -110,19 +110,19 @@ export async function collectAcceptance({
   const pkg = await readJson(join(root, 'package.json'));
   const version = pkg?.version ?? '0.0.0';
   if (!pkg) warnings.push('缺少 package.json，无法确定版本号');
-  const verified = await readJson(join(root, '.cache/verified-release.json'));
-  if (!verified) warnings.push('缺少 .cache/verified-release.json：请先运行 npm run verify');
+  const verified = await readJson(join(root, '.cache/gate/verified-release.json'));
+  if (!verified) warnings.push('缺少 .cache/gate/verified-release.json：请先运行 npm run gate -- release');
   const installedInfo = await readJson(join(installedApp, 'Contents/Resources/build-info.json'));
   const stagingInfo = await readJson(join(stagingApp, 'Contents/Resources/build-info.json'));
   const digest = verified?.digest ?? installedInfo?.sourceDigest ?? null;
 
-  const reportDir = join(root, '质检报告', `${version}-改造验收`);
+  const reportDir = join(root, '.cache', 'gate', 'reports', version);
   const unitText = await readText(join(reportDir, '单元与集成.log'));
   const unit = unitText === null ? null : parseTestCounts(unitText);
-  if (unit === null) warnings.push(`缺少 质检报告/${version}-改造验收/单元与集成.log`);
+  if (unit === null) warnings.push(`缺少 .cache/gate/reports/${version}/单元与集成.log`);
   const browserText = await readText(join(reportDir, '浏览器回归.log'));
   const browser = browserText === null ? null : parseBrowserLog(browserText);
-  if (browser === null) warnings.push(`缺少 质检报告/${version}-改造验收/浏览器回归.log`);
+  if (browser === null) warnings.push(`缺少 .cache/gate/reports/${version}/浏览器回归.log`);
   const gateNames = existsSync(reportDir) ? (await readdir(reportDir)).filter(name => /^词典门禁-.+\.log$/.test(name)).sort() : [];
   const gates = [];
   for (const name of gateNames) {

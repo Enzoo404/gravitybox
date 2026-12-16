@@ -17,6 +17,6 @@ if(SUPPORTED_BUNDLES.get(endpoint.appVersion)!==hash)throw new Error('未知应�
 const resources=await rendererSources(origin,source,new AbortController().signal,()=>{});resources.resources.push(...await nativeSources(app));
 const dictionary=await loadDictionary(join(root,'dict'),join(homedir(),'Library/Application Support/GravityBox/词典'));
 const report=createCoverage(resources.resources,dictionary,endpoint.appVersion,hash,resources.skipped);
-const version=JSON.parse(await readFile(join(root,'package.json'))).version;const out=join(root,'质检报告',`${version}-改造验收`,'全面扫描');await mkdir(out,{recursive:true});
+const version=JSON.parse(await readFile(join(root,'package.json'))).version;const out=join(root,'.cache','gate','reports',version,'全面扫描');await mkdir(out,{recursive:true});
 await writeFile(join(out,'静态资源清单.json'),JSON.stringify(report,null,2));await writeFile(join(out,'静态覆盖清单.md'),coverageMarkdown(report));
 console.log(JSON.stringify({resources:report.resources.length,entries:report.entries.length,counts:report.counts,skipped:report.skipped,out}));

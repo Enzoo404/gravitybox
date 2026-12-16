@@ -1,7 +1,5 @@
 #!/bin/sh
-# GravityBox pre-commit 隐私安全与毫秒静态护栏钩子
-# 1) 拦截暂存区中的真实私人邮箱及个人敏感账号标识，防止意外提交至 Git 历史；
-# 2) 对暂存的受管 TS/JS/MJS 文件执行只读 Biome lint（~150ms），提交前即拦截明显静态缺陷。
+# GravityBox pre-commit 统一门禁钩子（commit 档：<0.5s 暂存区隐私、Biome 与 JSON 校验）
 
 if [ "$GRAVITYBOX_SKIP_PRE_COMMIT" = "1" ]; then
   exit 0
@@ -10,13 +8,5 @@ fi
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$REPO_ROOT" || exit 1
 
-node tools/check-privacy.mjs --staged || exit $?
-
-if [ -x "$REPO_ROOT/node_modules/.bin/biome" ]; then
-  STAGED_JS=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '^(src|runtime|tools|test|windows/app/src|windows/app/scripts)/.*\.(ts|tsx|js|mjs)$' || true)
-  if [ -n "$STAGED_JS" ]; then
-    printf '%s\n' "$STAGED_JS" | xargs "$REPO_ROOT/node_modules/.bin/biome" lint --no-errors-on-unmatched || exit $?
-  fi
-fi
-
-exit 0
+node tools/gate.mjs commit
+exit $?

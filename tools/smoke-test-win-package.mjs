@@ -455,7 +455,7 @@ async function main() {
   const defaultPaths = resolveWindowsPackagePaths({ projectRoot: root, version, arch: WINDOWS_TARGET_ARCH });
   const zipPath = resolve(cliFlagValue(argv, '--zip') ?? defaultPaths.zipPath);
   const installerPath = resolve(cliFlagValue(argv, '--setup') ?? defaultPaths.installerPath);
-  const reportDir = join(root, '质检报告', `${version}-改造验收`);
+  const reportDir = join(root, '.cache', 'gate', 'reports', version);
   await mkdir(reportDir, { recursive: true });
 
   const spaceFreeBase = await resolveSpaceFreeTempBase(root);

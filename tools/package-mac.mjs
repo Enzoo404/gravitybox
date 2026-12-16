@@ -86,14 +86,14 @@ export function validateLocalizations(codes) {
 }
 
 /**
- * 打包。默认要求 `.cache/verified-release.json` 是**全量**验证记录；若记录为定向（targeted）范围，
+ * 打包。默认要求 `.cache/gate/verified-release.json` 是**全量**验证记录；若记录为定向（targeted）范围，
  * 必须显式传 `--target-app-version <x.y.z>` 且与记录一致，否则拒绝打包——
  * 不能把单版本验证 stamp 当全版本通过。build-info.json 始终写入 validationScope 供发布一致性核对。
  */
 async function main() {
   const pkg = JSON.parse(await readFile(join(root, 'package.json'))), version = pkg.version;
-  const verification = JSON.parse(await readFile(join(root, '.cache/verified-release.json')));
-  if (verification.digest !== await sourceDigest(root) || verification.version !== version) throw new Error('源码已变化或未通过检查，请先运行 npm run verify');
+  const verification = JSON.parse(await readFile(join(root, '.cache/gate/verified-release.json')));
+  if (verification.digest !== await sourceDigest(root) || verification.version !== version) throw new Error('源码已变化或未通过检查，请先运行 npm run gate -- release');
   await assertReleaseArtifacts(root,verification.artifacts);
   const { SUPPORTED_BUNDLES } = await import(pathToFileURL(join(root, 'dist', 'bundle.js')).href);
   const supportedVersions = [...SUPPORTED_BUNDLES.keys()];

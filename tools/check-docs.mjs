@@ -10,8 +10,8 @@ import { parseTestCounts, parseBrowserLog, parseGateLog, countFiles } from './up
 /**
  * 文档一致性检查（只读，供最终发版前运行）：
  * 对比 文档/当前版本验收摘要.json、AGENTS.md、README.md 中的
- * revision / sourceDigest / 测试数 / DMG 路径与哈希 / 账号示例，与当前产物（.cache/verified-release.json、
- * 质检报告日志、成品/*.dmg、已安装 build-info、accounts.json 当前账号）是否一致。
+ * revision / sourceDigest / 测试数 / DMG 路径与哈希 / 账号示例，与当前产物（.cache/gate/verified-release.json、
+ * .cache/gate/reports 日志、成品/*.dmg、已安装 build-info、accounts.json 当前账号）是否一致。
  * 有差异时 exit 1，无差异 exit 0。
  */
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -75,10 +75,10 @@ export async function collectDocFacts({
 } = {}) {
   const pkg = await readJson(join(root, 'package.json'));
   const version = pkg?.version ?? null;
-  const verified = sourceOnly ? null : await readJson(join(root, '.cache/verified-release.json'));
+  const verified = sourceOnly ? null : await readJson(join(root, '.cache/gate/verified-release.json'));
   const digest = await sourceDigest(root).catch(() => null);
   const verifiedDigest = verified?.digest ?? null;
-  const reportDir = (!sourceOnly && version) ? join(root, '质检报告', `${version}-改造验收`) : null;
+  const reportDir = (!sourceOnly && version) ? join(root, '.cache', 'gate', 'reports', version) : null;
   const unitText = reportDir ? await readText(join(reportDir, '单元与集成.log')) : null;
   const browserText = reportDir ? await readText(join(reportDir, '浏览器回归.log')) : null;
   const unit = unitText === null ? null : parseTestCounts(unitText);

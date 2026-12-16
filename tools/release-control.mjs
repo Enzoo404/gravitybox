@@ -247,7 +247,7 @@ export async function releaseContext(root, tag, api, { requireHead = false } = {
 
 export async function writeReleaseManifest(root, context) {
   const { version, commit, tag } = context;
-  const stamp = JSON.parse(await readFile(join(root, '.cache/verified-release.json')));
+  const stamp = JSON.parse(await readFile(join(root, '.cache/gate/verified-release.json')));
   const buildInfo = JSON.parse(await readFile(join(root, 'build/dmg-stage/GravityBox.app/Contents/Resources/build-info.json')));
   const digest = await sourceDigest(root);
   if (stamp.version !== version || stamp.digest !== digest || buildInfo.version !== version || buildInfo.sourceDigest !== digest) throw Error('包内版本、验证记录或源码摘要不一致，禁止生成发布清单');

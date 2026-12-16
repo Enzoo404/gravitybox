@@ -11,7 +11,7 @@ import { runHudThemesChecks } from './browser/hud-themes.mjs';
 import { runModernVersionsChecks } from './browser/modern-versions.mjs';
 
 const releaseVersion = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version;
-const evidenceDir = join(root, '质检报告', `${releaseVersion}-改造验收`, '浏览器');
+const evidenceDir = join(root, '.cache', 'gate', 'reports', releaseVersion, '浏览器');
 await mkdir(evidenceDir, { recursive: true });
 
 function readCliOption(flag) {

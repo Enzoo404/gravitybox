@@ -158,10 +158,10 @@ jobs:
         run: node tools/sync-pricing-feed.mjs
 
       - name: Run privacy gate
-        run: npm run check:privacy
+        run: node tools/check-privacy.mjs
 
       - name: Run architecture gate
-        run: npm run check:arch
+        run: node tools/check-arch.mjs
 
       - name: Run Win32 helper Rust lint (clippy)
         working-directory: windows/win-helper
@@ -185,6 +185,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-ci-logs
-          path: 质检报告/
+          path: .cache/gate/reports/
           retention-days: 7
           if-no-files-found: ignore

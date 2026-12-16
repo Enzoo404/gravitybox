@@ -120,7 +120,7 @@ jobs:
         run: cargo build --release --target x86_64-pc-windows-msvc
 
       - name: Run full Windows verification gate
-        run: npm run verify
+        run: npm run gate -- release
 
       - name: Ensure NSIS compiler is available
         env:
@@ -233,6 +233,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-package-failure-logs
-          path: 质检报告/
+          path: .cache/gate/reports/
           retention-days: 7
           if-no-files-found: ignore

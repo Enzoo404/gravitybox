@@ -14,7 +14,7 @@ let appVersion: String = {
     }
     return "1.4.2"
 }()
-let sourceDir = root.appendingPathComponent("质检报告/\(appVersion)-改造验收/原生布局")
+let sourceDir = root.appendingPathComponent(".cache/gate/reports/\(appVersion)/原生布局")
 let targetDir = root.appendingPathComponent("assets/screenshots/macos")
 
 try? FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)

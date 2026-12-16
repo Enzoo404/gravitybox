@@ -142,7 +142,7 @@ async function main() {
   const explicitAppFlag = cliFlagValue(argv, '--app');
   let appDir = resolve(explicitAppFlag ?? join(root, 'build', 'dmg-stage', 'GravityBox.app'));
   const dmgPath = resolve(cliFlagValue(argv, '--dmg') ?? join(root, '成品', releaseDmgName(version)));
-  const reportDir = join(root, '质检报告', `${version}-改造验收`);
+  const reportDir = join(root, '.cache', 'gate', 'reports', version);
   await mkdir(reportDir, { recursive: true });
 
   const smokeTag = `gb-mac-smoke-${randomBytes(4).toString('hex')}`;

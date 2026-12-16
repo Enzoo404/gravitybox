@@ -110,7 +110,7 @@ export async function verifyWinSkipBuildBinaries({
     actualWinHelperSha256 !== verification.winHelperSha256
   ) {
     throw new Error(
-      '--skip-build Win32 Helper 哈希与 .cache/verified-release.json 记录不符，拒绝标记 verified: true'
+      '--skip-build Win32 Helper 哈希与 .cache/gate/verified-release.json 记录不符，拒绝标记 verified: true'
     );
   }
   if (
@@ -118,7 +118,7 @@ export async function verifyWinSkipBuildBinaries({
     actualDesktopSha256 !== verification.desktopBinarySha256
   ) {
     throw new Error(
-      '--skip-build Windows 桌面端二进制哈希与 .cache/verified-release.json 记录不符，拒绝标记 verified: true'
+      '--skip-build Windows 桌面端二进制哈希与 .cache/gate/verified-release.json 记录不符，拒绝标记 verified: true'
     );
   }
   return {
@@ -335,9 +335,9 @@ async function main() {
       historicalUnverified: [],
     };
   } else {
-    const verifiedPath = join(root, '.cache/verified-release.json');
+    const verifiedPath = join(root, '.cache/gate/verified-release.json');
     if (!existsSync(verifiedPath)) {
-      throw new Error('未找到 .cache/verified-release.json，请先运行 npm run verify');
+      throw new Error('未找到 .cache/gate/verified-release.json，请先运行 npm run gate -- release');
     }
     verification = JSON.parse(await readFile(verifiedPath, 'utf8'));
     if (
@@ -345,7 +345,7 @@ async function main() {
       verification.windowsDigest !== currentWindowsDigest ||
       verification.version !== version
     ) {
-      throw new Error('源码已变化或未通过检查，请先运行 npm run verify');
+      throw new Error('源码已变化或未通过检查，请先运行 npm run gate -- release');
     }
     await assertReleaseArtifacts(root, verification.artifacts);
     scope = resolvePackagingScope({ verification, argv, supportedVersions });

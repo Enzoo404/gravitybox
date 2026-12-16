@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { classifyChangedFiles, resolveImpactedTestFiles } from '../tools/change-scope.mjs';
+import { classifyChangedFiles, resolveImpactedTestFiles } from '../tools/gate/scope.mjs';
 import { parseDevMacArgs } from '../tools/dev-mac.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
