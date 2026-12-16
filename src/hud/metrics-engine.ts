@@ -9,6 +9,7 @@ import type {
   ParsedGenMetadata,
 } from './types.js';
 import type { ApiPricingEntry } from '../pricing.js';
+import { getModelMappingEpoch, getRemoteRegistryRevision } from '../model-catalog.js';
 import { linkGenerationsToConversationSteps } from '../upstream/generation-step-linker.js';
 import { TERMINAL_ABORTED_STEP_STATUSES } from './cortex-status.js';
 import {
@@ -16,6 +17,10 @@ import {
   findLastSubstantiveStep,
 } from './step-parser.js';
 import { buildConversationHudMetrics } from './metrics-builder.js';
+import {
+  refreshLiveMetricsTurnDuration,
+  type LiveTurnDurationBaseParams,
+} from './metrics-turn-duration.js';
 import {
   ACTIVE_DB_RECENCY_MS,
   MAX_BUILT_METRICS_CACHE_ENTRIES,
@@ -68,7 +73,14 @@ export class ConversationMetricsEngine {
   public hasLoadedRemotePricing = false;
   public cacheGeneration = 0;
   public pricingGeneration = 0;
-  private readonly builtMetricsCache = new Map<string, { sig: string; metrics: ConversationHudMetrics }>();
+  private readonly builtMetricsCache = new Map<
+    string,
+    {
+      sig: string;
+      metrics: ConversationHudMetrics;
+      turnDurationBase: LiveTurnDurationBaseParams | null;
+    }
+  >();
   public readonly cache = new Map<string, CachedConversationState>();
   public readonly terminalChildCache = new Map<string, CachedConversationState>();
   public readonly protectedMainDbPaths = new Map<string, number>();
@@ -404,27 +416,35 @@ export class ConversationMetricsEngine {
     );
     const allowActiveInference = mainIsRecent || isStreaming || effectiveSubagentRunning || selfSummaryRunning;
     const canLookupBuiltMetricsCache =
-      !resolvedStreaming &&
-      !effectiveSubagentRunning &&
-      !selfSummaryRunning &&
       !mainState.fromErrorFallback &&
       this.cacheGeneration === callCacheGen;
-    let idleMetricsSig = '';
+    let metricsSig = '';
     if (canLookupBuiltMetricsCache) {
       const pricingKey = this.cachedPricingTable?.key ?? 'default';
       const activeLocale = getActiveLocale();
+      const utcDay = Math.floor(nowMs / 86_400_000);
+      // 仅纳入真实内容指纹（不含随零变化 WAL 复查更新的 lastScannedAtMs），
+      // 使稳态与流式/活跃走表态在 DB 未变化时均可命中，流式期仅刷新走表字段。
       const childPart = verifiedChildIds.size > 0
         ? [...verifiedChildIds].sort().map((cid) => {
             const cPath = this.resolveDbPath(cid);
             const st = this.cache.get(cPath) ?? this.terminalChildCache.get(cPath);
             return st
-              ? `${cid}:${st.fileId}:${st.mtimeMs}:${st.walMtimeMs}:${st.walSize}:${st.lastStepIdx}:${st.lastGenIdx}:${st.lastScannedAtMs}:${st.shmHeaderHex ?? ''}:${st.observedAt}`
+              ? `${cid}:${st.fileId}:${st.mtimeMs}:${st.walMtimeMs}:${st.walSize}:${st.lastStepIdx}:${st.lastGenIdx}:${st.shmHeaderHex ?? ''}:${st.observedAt}`
               : cid;
           }).join(',')
         : '';
-      idleMetricsSig = `${callCacheGen}|${this.pricingGeneration}|${pricingKey}|${activeLocale}|${allowActiveInference ? 1 : 0}|${mainState.fileId}:${mainState.mtimeMs}:${mainState.size}:${mainState.walMtimeMs}:${mainState.walSize}:${mainState.lastStepIdx}:${mainState.lastGenIdx}:${mainState.lastScannedAtMs}:${mainState.shmHeaderHex ?? ''}:${mainState.observedAt}|${failedChildCount}|${totalSubagentSteps}|${modelId ?? ''}|${modelCapacity ?? ''}|${activityPhase ?? ''}|${dbPathOverride ?? ''}|${childPart}`;
+      metricsSig = `${callCacheGen}|${this.pricingGeneration}|${pricingKey}|${getModelMappingEpoch()}:${getRemoteRegistryRevision()}|${activeLocale}|${utcDay}|${allowActiveInference ? 1 : 0}|${resolvedStreaming ? 1 : 0}|${effectiveSubagentRunning ? 1 : 0}|${effectiveRunningSubagents}|${isSubagentTrajectory ? 1 : 0}|${isBtwTrajectory ? 1 : 0}|${availability}|${hasForkSlice ? 1 : 0}|${mainState.fileId}:${mainState.mtimeMs}:${mainState.size}:${mainState.walMtimeMs}:${mainState.walSize}:${mainState.lastStepIdx}:${mainState.lastGenIdx}:${mainState.shmHeaderHex ?? ''}:${mainState.observedAt}|${failedChildCount}|${totalSubagentSteps}|${modelId ?? ''}|${modelCapacity ?? ''}|${activityPhase ?? ''}|${dbPathOverride ?? ''}|${childPart}`;
       const hit = this.builtMetricsCache.get(conversationId);
-      if (hit && hit.sig === idleMetricsSig) {
+      if (hit && hit.sig === metricsSig) {
+        if (hit.turnDurationBase) {
+          return refreshLiveMetricsTurnDuration(hit.metrics, hit.turnDurationBase, {
+            paneSlotId,
+            sessionRevision,
+            metricsSequence,
+            nowMs: Date.now(),
+          });
+        }
         return {
           ...hit.metrics,
           paneSlotId,
@@ -434,61 +454,68 @@ export class ConversationMetricsEngine {
       }
     }
 
-    const metrics = buildConversationHudMetrics({
-      conversationId,
-      paneSlotId,
-      sessionRevision,
-      metricsSequence,
-      availability,
-      observedAt: mainState.observedAt,
-      lastSuccessAt: mainState.lastSuccessAt,
-      failedChildCount,
-      // 传入前台流式信号（分屏子智能体无独立停止按钮时结合 summaries.db 实锤 RUNNING 且末步未完结信号保活）
-      isStreaming: resolvedStreaming,
-      activityPhase,
-      isSubagentRunning: effectiveSubagentRunning,
-      runningSubagentCount: effectiveRunningSubagents,
-      subagentCount: dbPathOverride ? undefined : verifiedChildIds.size,
-      subagentSteps: totalSubagentSteps,
-      totalStepsOverride: ownSteps.length + totalSubagentSteps,
-      allowDbActiveStepInference: allowActiveInference,
-      isSubagentTrajectory,
-      isBtwTrajectory,
-      inheritedContextStep,
-      inheritedGenMetadata,
-      modelId,
-      modelCapacity,
-      pricingTable,
-      genMetadata: effectiveGenMetadata,
-      executorMetadata: mainState.executorMetadata,
-      extraUsageGenerations: [
-        ...ownUnmatchedGens.map(item => ({
-          generation: item.generation,
-          isChildStep: false,
-          timestampSeconds: item.timestampSeconds,
-        })),
-        ...(dbPathOverride ? [] : childUnmatchedGenerations),
-      ],
-      contextSteps: normalizedContextSteps,
-      steps: combinedSteps,
-    });
+    let capturedTurnDurationBase: LiveTurnDurationBaseParams | null = null;
+    const metrics = buildConversationHudMetrics(
+      {
+        conversationId,
+        paneSlotId,
+        sessionRevision,
+        metricsSequence,
+        availability,
+        observedAt: mainState.observedAt,
+        lastSuccessAt: mainState.lastSuccessAt,
+        failedChildCount,
+        // 传入前台流式信号（分屏子智能体无独立停止按钮时结合 summaries.db 实锤 RUNNING 且末步未完结信号保活）
+        isStreaming: resolvedStreaming,
+        activityPhase,
+        isSubagentRunning: effectiveSubagentRunning,
+        runningSubagentCount: effectiveRunningSubagents,
+        subagentCount: dbPathOverride ? undefined : verifiedChildIds.size,
+        subagentSteps: totalSubagentSteps,
+        totalStepsOverride: ownSteps.length + totalSubagentSteps,
+        allowDbActiveStepInference: allowActiveInference,
+        isSubagentTrajectory,
+        isBtwTrajectory,
+        inheritedContextStep,
+        inheritedGenMetadata,
+        modelId,
+        modelCapacity,
+        pricingTable,
+        genMetadata: effectiveGenMetadata,
+        executorMetadata: mainState.executorMetadata,
+        extraUsageGenerations: [
+          ...ownUnmatchedGens.map(item => ({
+            generation: item.generation,
+            isChildStep: false,
+            timestampSeconds: item.timestampSeconds,
+          })),
+          ...(dbPathOverride ? [] : childUnmatchedGenerations),
+        ],
+        contextSteps: normalizedContextSteps,
+        steps: combinedSteps,
+      },
+      (base) => {
+        capturedTurnDurationBase = base;
+      }
+    );
 
-    // 仅当计算结果已完全终结（无进行中的流式/子代理/在途耗时，不依赖 Date.now() 走表）时写入构建缓存
-    const canStoreBuiltMetricsCache =
-      canLookupBuiltMetricsCache &&
-      Boolean(idleMetricsSig) &&
-      !metrics.isStreaming &&
-      !metrics.isSubagentRunning &&
-      !(Number(metrics.session.inFlightModelDurationSeconds) > 0) &&
-      !(Number(metrics.session.inFlightToolDurationSeconds) > 0);
-    if (canStoreBuiltMetricsCache) {
+    if (canLookupBuiltMetricsCache && Boolean(metricsSig)) {
+      const needsLiveTick =
+        metrics.isStreaming ||
+        metrics.isSubagentRunning ||
+        Number(metrics.session.inFlightModelDurationSeconds) > 0 ||
+        Number(metrics.session.inFlightToolDurationSeconds) > 0;
       if (this.builtMetricsCache.has(conversationId)) {
         this.builtMetricsCache.delete(conversationId);
       } else if (this.builtMetricsCache.size >= MAX_BUILT_METRICS_CACHE_ENTRIES) {
         const oldest = this.builtMetricsCache.keys().next().value;
         if (oldest !== undefined) this.builtMetricsCache.delete(oldest);
       }
-      this.builtMetricsCache.set(conversationId, { sig: idleMetricsSig, metrics });
+      this.builtMetricsCache.set(conversationId, {
+        sig: metricsSig,
+        metrics,
+        turnDurationBase: needsLiveTick ? capturedTurnDurationBase : null,
+      });
     }
 
     return metrics;

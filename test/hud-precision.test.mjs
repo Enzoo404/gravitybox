@@ -3540,5 +3540,86 @@ test('P1-7 回归：超过 128 个终态历史子库时自动降级轻量缓存�
   assert.equal(engine.terminalChildCache.size, childCount);
 });
 
+test('HUD 流式期 DB 未变化时复用静态缓存仅刷新走表，新 step 写入后立即失效重算', async (t) => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-hud-live-cache-'));
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  const convDir = path.join(baseDir, 'antigravity', 'conversations');
+  fs.mkdirSync(convDir, { recursive: true });
+
+  const convId = '11111111-2222-4333-8444-555555555555';
+  const dbPath = path.join(convDir, `${convId}.db`);
+  const db = new DatabaseSync(dbPath);
+  t.after(() => { try { db.close(); } catch {} });
+  db.exec(`
+    CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+    CREATE TABLE trajectory_meta (key TEXT PRIMARY KEY, value BLOB);
+  `);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const meta1 = Buffer.from([
+    ...seconds(1, nowSec - 10),
+    ...seconds(6, nowSec - 9),
+    ...seconds(7, nowSec - 6),
+    ...message(9, usageBytes({ rawInputTokens: 1000, cachedReadTokens: 2000, cacheWriteTokens: 0, outputTokens: 250, reasoningTokens: 0, candidateTokens: 250 })),
+  ]);
+  const metaRunning = Buffer.from([...seconds(1, nowSec - 3)]);
+  db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (0, 14, 3, ?)').run(Buffer.from(seconds(1, nowSec - 11)));
+  db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (1, 15, 3, ?)').run(meta1);
+  db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (2, 15, 2, ?)').run(metaRunning);
+
+  const engine = new ConversationMetricsEngine({ geminiDir: baseDir });
+  const m1 = await engine.getConversationMetrics({
+    conversationId: convId,
+    paneSlotId: 'main',
+    sessionRevision: 1,
+    metricsSequence: 1,
+    modelId: 'gemini-3.8-flash',
+    isStreaming: true,
+    activityPhase: 'generating',
+  });
+  assert.equal(m1.isStreaming, true);
+  assert.equal(m1.tokens.outputTokens, 250);
+  assert.ok(m1.session.inFlightModelDurationSeconds > 0);
+
+  await new Promise((r) => setTimeout(r, 80));
+  const m2 = await engine.getConversationMetrics({
+    conversationId: convId,
+    paneSlotId: 'main',
+    sessionRevision: 1,
+    metricsSequence: 2,
+    modelId: 'gemini-3.8-flash',
+    isStreaming: true,
+    activityPhase: 'generating',
+  });
+  assert.equal(m2.metricsSequence, 2);
+  assert.equal(m2.tokens.totalTokens, m1.tokens.totalTokens);
+  assert.equal(m2.tokens.estimatedCostUsd, m1.tokens.estimatedCostUsd);
+  assert.equal(m2.context.usedTokens, m1.context.usedTokens);
+  assert.ok(
+    m2.session.inFlightModelDurationSeconds > m1.session.inFlightModelDurationSeconds,
+    '流式快路径必须继续推进在途模型计时'
+  );
+
+  // 写入新步骤后（同时推进 mtime 确保文件签名变更），缓存必须立即失效并反映新增输出 token
+  const meta2 = Buffer.from([
+    ...seconds(1, nowSec - 3),
+    ...seconds(6, nowSec - 2),
+    ...seconds(7, nowSec - 1),
+    ...message(9, usageBytes({ rawInputTokens: 500, cachedReadTokens: 3000, cacheWriteTokens: 0, outputTokens: 400, reasoningTokens: 0, candidateTokens: 400 })),
+  ]);
+  db.prepare('UPDATE steps SET status = 3, metadata = ? WHERE idx = 2').run(meta2);
+  const bump = new Date(Date.now() + 2000);
+  fs.utimesSync(dbPath, bump, bump);
+  const m3 = await engine.getConversationMetrics({
+    conversationId: convId,
+    paneSlotId: 'main',
+    sessionRevision: 1,
+    metricsSequence: 3,
+    modelId: 'gemini-3.8-flash',
+    isStreaming: false,
+    activityPhase: 'idle',
+  });
+  assert.equal(m3.tokens.outputTokens, 650);
+});
+
 
 

@@ -1,6 +1,6 @@
 import { formatTurnDurationCompact } from '../metric-format.js';
 import { bt } from '../i18n.js';
-import type { ComputeHudMetricsInput, HudActivityPhase } from './types.js';
+import type { ComputeHudMetricsInput, ConversationHudMetrics, HudActivityPhase } from './types.js';
 import {
   CORTEX_STEP_STATUS,
   ACTIVE_STEP_STATUSES,
@@ -605,4 +605,69 @@ export function computeTurnDurationMetrics(params: ComputeTurnDurationParams): T
     inFlightToolDurationSeconds,
     activeToolStepCount,
   };
+}
+
+export type LiveTurnDurationBaseParams = Omit<ComputeTurnDurationParams, 'referenceNowMs'>;
+
+/**
+ * 流式/活跃期在 DB 内容签名未变时，仅按最新时钟重算当前轮次与在途耗时字段，
+ * 跳过全部历史 steps 汇总、上下文阶段分类与定价循环，结果与全量重建逐字段等价。
+ */
+export function refreshLiveMetricsTurnDuration(
+  base: ConversationHudMetrics,
+  turnParams: LiveTurnDurationBaseParams,
+  overrides: {
+    paneSlotId?: string;
+    sessionRevision: number;
+    metricsSequence?: number;
+    nowMs: number;
+  }
+): ConversationHudMetrics {
+  const referenceNowMs =
+    turnParams.isFrozenSnapshot &&
+    typeof base.lastSuccessAt === 'number' &&
+    Number.isFinite(base.lastSuccessAt)
+      ? base.lastSuccessAt
+      : overrides.nowMs;
+  const live = computeTurnDurationMetrics({
+    ...turnParams,
+    referenceNowMs,
+  });
+  const nextSession: ConversationHudMetrics['session'] = {
+    ...base.session,
+    hasSubagentInTurn: live.hasSubagentInTurn,
+    currentTurnOutputTps: live.currentTurnOutputTps,
+    currentTurnOutputTpsFormatted: live.currentTurnOutputTpsFormatted,
+    currentTurnOutputTpsPending: live.currentTurnOutputTpsPending,
+    currentTurnTimedSamples: live.currentTurnTimedSamples,
+    currentTurnDurationSeconds: live.currentTurnDurationSeconds,
+    currentTurnDurationFormatted: live.currentTurnDurationFormatted,
+    currentTurnDurationFormattedEn: live.currentTurnDurationFormattedEn,
+    currentTurnDurationCompactZh: live.currentTurnDurationCompactZh,
+    currentTurnDurationCompactEn: live.currentTurnDurationCompactEn,
+    currentTurnModelDurationSeconds: live.currentTurnModelDurationSeconds,
+    currentTurnToolDurationSeconds: live.currentTurnToolDurationSeconds,
+    inFlightModelDurationSeconds: live.inFlightModelDurationSeconds,
+    activeModelStepCount: live.activeModelStepCount,
+    inFlightToolDurationSeconds: live.inFlightToolDurationSeconds,
+    activeToolStepCount: live.activeToolStepCount,
+  };
+  if (live.lastTurnStepAborted) nextSession.turnAborted = true;
+  else delete nextSession.turnAborted;
+  if (live.lastTurnStepAbortedMissingEnd) nextSession.turnAbortedMissingEnd = true;
+  else delete nextSession.turnAbortedMissingEnd;
+  if (live.awaitingFirstTurnStep) nextSession.awaitingFirstTurnStep = true;
+  else delete nextSession.awaitingFirstTurnStep;
+
+  const next: ConversationHudMetrics = {
+    ...base,
+    sessionRevision: overrides.sessionRevision,
+    updatedAt: base.observedAt ?? overrides.nowMs,
+    session: nextSession,
+  };
+  if (overrides.paneSlotId) next.paneSlotId = overrides.paneSlotId;
+  else delete next.paneSlotId;
+  if (typeof overrides.metricsSequence === 'number') next.metricsSequence = overrides.metricsSequence;
+  else delete next.metricsSequence;
+  return next;
 }

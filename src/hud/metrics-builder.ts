@@ -42,6 +42,7 @@ import {
   mergeDurationIntervals,
   inferActiveForegroundState,
   computeTurnDurationMetrics,
+  type LiveTurnDurationBaseParams,
 } from './metrics-turn-duration.js';
 
 export type { ComputeHudMetricsInput };
@@ -72,7 +73,10 @@ function hasTemporalBoundaryWithinDay(entry: ApiPricingEntry, dayStartSec: numbe
   return false;
 }
 
-export function buildConversationHudMetrics(input: ComputeHudMetricsInput): ConversationHudMetrics {
+export function buildConversationHudMetrics(
+  input: ComputeHudMetricsInput,
+  onTurnDurationBase?: (params: LiveTurnDurationBaseParams) => void
+): ConversationHudMetrics {
   const steps = input.steps || [];
   const contextSteps = input.contextSteps ?? steps;
   const contextStepSet = input.contextSteps ? new Set(contextSteps) : null;
@@ -576,6 +580,21 @@ export function buildConversationHudMetrics(input: ComputeHudMetricsInput): Conv
       ? '—'
       : activeStage.modelDisplayName;
 
+  const turnDurationBase: LiveTurnDurationBaseParams = {
+    input,
+    steps,
+    contextSteps,
+    contextStepSet,
+    turns,
+    isStreaming,
+    isSubagentRunning,
+    isFrozenSnapshot,
+    allCompletedModelIntervals,
+    allCompletedAnchoredTotal,
+    completedToolIntervals,
+    toolDurationSeconds,
+  };
+  onTurnDurationBase?.(turnDurationBase);
   const {
     hasSubagentInTurn,
     lastTurnStepAborted,
@@ -597,19 +616,8 @@ export function buildConversationHudMetrics(input: ComputeHudMetricsInput): Conv
     inFlightToolDurationSeconds,
     activeToolStepCount,
   } = computeTurnDurationMetrics({
-    input,
-    steps,
-    contextSteps,
-    contextStepSet,
-    turns,
-    isStreaming,
-    isSubagentRunning,
-    isFrozenSnapshot,
+    ...turnDurationBase,
     referenceNowMs,
-    allCompletedModelIntervals,
-    allCompletedAnchoredTotal,
-    completedToolIntervals,
-    toolDurationSeconds,
   });
 
   const resolvedSubagentSteps =
