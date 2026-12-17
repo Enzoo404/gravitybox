@@ -247,6 +247,68 @@ export function auditTauriSecurityConfig(rootDir) {
 }
 
 /**
+ * 从 `struct` 声明所在行向上线性回溯紧邻的属性块（`#[...]`）与注释行，返回其中派生了 `Debug` 的行号。
+ * 采用逐行线性扫描避免嵌套量词正则的指数回溯（ReDoS）。
+ */
+function findAdjacentDeriveDebugLine(lines, structLineIdx) {
+  let i = structLineIdx - 1;
+  let inBlockComment = false;
+  while (i >= 0) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) {
+      i -= 1;
+      continue;
+    }
+    if (inBlockComment) {
+      if (trimmed.includes('/*')) inBlockComment = false;
+      i -= 1;
+      continue;
+    }
+    if (trimmed.endsWith('*/')) {
+      if (!trimmed.includes('/*')) inBlockComment = true;
+      i -= 1;
+      continue;
+    }
+    if (trimmed.startsWith('//')) {
+      i -= 1;
+      continue;
+    }
+    if (trimmed.startsWith('#[') && trimmed.endsWith(']')) {
+      if (/^#\[derive\([^)]*\bDebug\b[^)]*\)\]$/.test(trimmed)) {
+        return i + 1;
+      }
+      i -= 1;
+      continue;
+    }
+    // 支持跨行属性（从末行 `)]` 向上收集到 `#[`）
+    if (trimmed.endsWith(']')) {
+      const parts = [trimmed];
+      let j = i - 1;
+      let foundStart = false;
+      while (j >= 0 && i - j <= 32) {
+        const prev = lines[j].trim();
+        parts.unshift(prev);
+        if (prev.startsWith('#[')) {
+          foundStart = true;
+          break;
+        }
+        j -= 1;
+      }
+      if (foundStart) {
+        const joined = parts.join(' ');
+        if (/^#\[derive\([^)]*\bDebug\b[^)]*\)\]$/.test(joined)) {
+          return j + 1;
+        }
+        i = j - 1;
+        continue;
+      }
+    }
+    break;
+  }
+  return null;
+}
+
+/**
  * 校验 Rust 凭据结构体严禁派生 Debug，防止日志/panic 意外打印明文凭据。
  */
 export function auditRustCredentialStructs(rootDir) {
@@ -255,17 +317,15 @@ export function auditRustCredentialStructs(rootDir) {
     ...walkFiles(rootDir, 'windows/win-helper/src', ['.rs']),
     ...walkFiles(rootDir, 'windows/app/src-tauri/src', ['.rs']),
   ];
-  // 允许 #[derive(...)] 与 struct 之间夹杂其他 #[...] 属性或文档注释
-  const structBlockRe =
-    /(#\[derive\([^\]]*\)\])(?:\s*(?:#\[[^\]]*\]|\/\/[^\n]*))*\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z0-9_]+)\s*\{([^}]*)\}/g;
+  const structDeclRe = /(?:^|\n)\s*(?:pub(?:\([^)\n]*\))?\s+)?struct\s+([A-Za-z0-9_]+)\s*\{([^}]*)\}/g;
 
   for (const file of rustFiles) {
     if (file.rel.endsWith('/tests.rs')) continue;
     const text = readFileSync(file.abs, 'utf8');
-    for (const m of text.matchAll(structBlockRe)) {
-      const deriveAttr = m[1];
-      const structName = m[2];
-      const body = m[3];
+    const lines = text.split('\n');
+    for (const m of text.matchAll(structDeclRe)) {
+      const structName = m[1];
+      const body = m[2];
       const isCredFile = /(?:cred|secret|token|auth)/i.test(file.rel);
       const hasStrongSecretField =
         /\b(?:secret|password|credential|access_token|refresh_token|oauth_token|auth_token|api_key)\s*:\s*(?:Option<)?String\b/.test(
@@ -273,11 +333,16 @@ export function auditRustCredentialStructs(rootDir) {
         );
       const hasFileScopedSecretField =
         isCredFile && /\b(?:value|token)\s*:\s*(?:Option<)?String\b/.test(body);
-      if ((hasStrongSecretField || hasFileScopedSecretField) && /\bDebug\b/.test(deriveAttr)) {
+      if (!hasStrongSecretField && !hasFileScopedSecretField) continue;
+
+      const matchStart = m.index + (m[0].startsWith('\n') ? 1 : 0);
+      const structLineIdx = lineNumberAt(text, matchStart) - 1;
+      const deriveDebugLine = findAdjacentDeriveDebugLine(lines, structLineIdx);
+      if (deriveDebugLine !== null) {
         findings.push({
           ruleId: 'invariants/rust-credential-no-debug',
           file: file.rel,
-          line: lineNumberAt(text, m.index),
+          line: deriveDebugLine,
           level: 'error',
           message: `Rust 凭据结构体 ${structName} 严禁派生 Debug（防止敏感值泄漏）`,
         });
