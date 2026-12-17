@@ -7,6 +7,7 @@ import { atomicRenameWithRetry, isOwnedByCurrentUser, pathsEqual } from './platf
 export interface JournalMove {
     from: string;
     to: string;
+    kind?: 'file' | 'directory';
     identity?: string;
     destIdentity?: string;
     initialDestIdentity?: string;
@@ -21,6 +22,7 @@ interface MoveTransaction {
 }
 export type MaintenanceManifest = Record<string, unknown> & {
     transaction?: MoveTransaction;
+    clearEvidence?: { moves: JournalMove[] };
 };
 export type JournalMoveFn = (from: string, to: string) => Promise<void>;
 
@@ -63,7 +65,7 @@ async function hashFileContent(filePath: string, size: number): Promise<string> 
     return hash.digest('hex');
 }
 
-async function computePathFingerprint(targetPath: string): Promise<{ size: number; digest: string; precision: 'full' | 'partial' } | null> {
+export async function computePathFingerprint(targetPath: string): Promise<{ size: number; digest: string; precision: 'full' | 'partial'; kind: 'file' | 'directory' } | null> {
     let rootStat;
     try {
         rootStat = await lstat(targetPath);
@@ -79,6 +81,7 @@ async function computePathFingerprint(targetPath: string): Promise<{ size: numbe
             size: rootStat.size,
             digest: await hashFileContent(targetPath, rootStat.size),
             precision: 'full',
+            kind: 'file',
         };
     }
     if (!rootStat.isDirectory()) {
@@ -126,7 +129,7 @@ async function computePathFingerprint(targetPath: string): Promise<{ size: numbe
     for (const line of entries) {
         hash.update(line).update('\n');
     }
-    return { size: totalBytes, digest: hash.digest('hex'), precision: isPartial ? 'partial' : 'full' };
+    return { size: totalBytes, digest: hash.digest('hex'), precision: isPartial ? 'partial' : 'full', kind: 'directory' };
 }
 
 async function identity(path: string): Promise<string | null> {
@@ -306,6 +309,7 @@ export async function executeMoves(
         }
         const fp = await computePathFingerprint(move.from);
         if (fp) {
+            move.kind = fp.kind;
             move.size = fp.size;
             move.digest = fp.digest;
             move.digestPrecision = fp.precision;
@@ -313,7 +317,13 @@ export async function executeMoves(
         simulated.set(move.from, null);
         simulated.set(move.to, source);
     }
-    manifest.transaction = { phase: 'prepared', purpose: committedPatch.restoredAt ? 'restore' : 'clear', moves };
+    const purpose: 'clear' | 'restore' = committedPatch.restoredAt ? 'restore' : 'clear';
+    if (purpose === 'clear') {
+        manifest.clearEvidence = { moves: moves.map(m => ({ ...m })) };
+    } else if (!manifest.clearEvidence && manifest.transaction?.purpose === 'clear' && manifest.transaction.phase === 'committed') {
+        manifest.clearEvidence = { moves: manifest.transaction.moves.map(m => ({ ...m })) };
+    }
+    manifest.transaction = { phase: 'prepared', purpose, moves };
     // Durable write-ahead plan covers crashes after rename but before the next status write.
     await persist(path, manifest);
     try {
@@ -347,16 +357,23 @@ export async function readMaintenanceManifest(path: string): Promise<Maintenance
     if (!stat.isFile() || stat.isSymbolicLink() || !isOwnedByCurrentUser(stat))
         throw Error(bt('maintenance.journal.err.manifest_identity'));
     const manifest = JSON.parse(await readFile(path, 'utf8')) as MaintenanceManifest;
-    if (manifest.transaction && (!Array.isArray(manifest.transaction.moves) || !['prepared', 'committed', 'rolled-back', 'recovery-required'].includes(manifest.transaction.phase)
-        || manifest.transaction.moves.some(move =>
-            typeof move.from !== 'string'
-            || typeof move.to !== 'string'
-            || !/^\d+:\d+$/.test(move.identity ?? '')
-            || (move.destIdentity !== undefined && (typeof move.destIdentity !== 'string' || !/^\d+:\d+$/.test(move.destIdentity)))
-            || (move.initialDestIdentity !== undefined && (typeof move.initialDestIdentity !== 'string' || !/^\d+:\d+$/.test(move.initialDestIdentity)))
-            || (move.size !== undefined && (typeof move.size !== 'number' || !Number.isSafeInteger(move.size) || move.size < 0))
-            || (move.digest !== undefined && (typeof move.digest !== 'string' || !/^[a-f0-9]{64}$/.test(move.digest)))
-        )))
+    const validateMoves = (rawMoves: unknown): boolean =>
+        Array.isArray(rawMoves) &&
+        !rawMoves.some(move =>
+            !move ||
+            typeof move !== 'object' ||
+            typeof (move as JournalMove).from !== 'string' ||
+            typeof (move as JournalMove).to !== 'string' ||
+            !/^\d+:\d+$/.test((move as JournalMove).identity ?? '') ||
+            ((move as JournalMove).kind !== undefined && (move as JournalMove).kind !== 'file' && (move as JournalMove).kind !== 'directory') ||
+            ((move as JournalMove).destIdentity !== undefined && (typeof (move as JournalMove).destIdentity !== 'string' || !/^\d+:\d+$/.test((move as JournalMove).destIdentity!))) ||
+            ((move as JournalMove).initialDestIdentity !== undefined && (typeof (move as JournalMove).initialDestIdentity !== 'string' || !/^\d+:\d+$/.test((move as JournalMove).initialDestIdentity!))) ||
+            ((move as JournalMove).size !== undefined && (typeof (move as JournalMove).size !== 'number' || !Number.isSafeInteger((move as JournalMove).size) || (move as JournalMove).size! < 0)) ||
+            ((move as JournalMove).digest !== undefined && (typeof (move as JournalMove).digest !== 'string' || !/^[a-f0-9]{64}$/.test((move as JournalMove).digest!)))
+        );
+    if (manifest.transaction && (!['prepared', 'committed', 'rolled-back', 'recovery-required'].includes(manifest.transaction.phase) || !validateMoves(manifest.transaction.moves)))
+        throw Error(bt('maintenance.journal.err.manifest_invalid'));
+    if (manifest.clearEvidence !== undefined && (!manifest.clearEvidence || typeof manifest.clearEvidence !== 'object' || !validateMoves(manifest.clearEvidence.moves)))
         throw Error(bt('maintenance.journal.err.manifest_invalid'));
     return manifest;
 }

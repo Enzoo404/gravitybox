@@ -193,38 +193,62 @@ export async function guardAccountDeletionWithRollback(ctx: SwitchPurgeContext, 
   if (!targetId) return;
   await ctx.locked(async () => {
     const rollbackPath = ctx.getRollbackPath();
-    if (!(await isOptionalRegularOwnedFile(rollbackPath))) return;
-    let canReconcile = false;
-    try {
-      await ctx.guardStopped();
-      canReconcile = true;
-    } catch {
-      canReconcile = false;
-    }
-    if (canReconcile) {
+    const journalPath = ctx.getJournalPath();
+    const targetAccountFile = join(ctx.stateDir, 'accounts', `${targetId}.json`);
+
+    if (await isOptionalRegularOwnedFile(rollbackPath)) {
+      let canReconcile = false;
       try {
-        await ctx.reconcileRollback();
-        if (!(await isOptionalRegularOwnedFile(rollbackPath))) {
-          return;
+        await ctx.guardStopped();
+        canReconcile = true;
+      } catch {
+        canReconcile = false;
+      }
+      if (canReconcile) {
+        try {
+          await ctx.reconcileRollback();
+        } catch {
+          // Fall through to dependency check below.
+        }
+      }
+      if (await isOptionalRegularOwnedFile(rollbackPath)) {
+        let dependsOnAccount = true;
+        try {
+          const record = JSON.parse(await readFile(rollbackPath, 'utf8')) as RollbackRecord;
+          if (Array.isArray(record?.files)) {
+            dependsOnAccount = record.files.some(
+              file => typeof file?.path === 'string' && pathsEqual(file.path, targetAccountFile)
+            );
+          }
+        } catch {
+          dependsOnAccount = true;
+        }
+        if (dependsOnAccount) {
+          throw new Error(bt('switch.err.rollback_unfinished_clear'));
+        }
+      }
+    }
+
+    // 即使不存在 .rollback.json，若存在未完成（pending / rolling-back 等）切号日志且依赖目标账号文件，
+    // 也必须阻断删除，避免后续 switch / rollback / clear 陷入三重死锁。
+    if (await isOptionalRegularOwnedFile(journalPath)) {
+      const terminalStatuses = new Set(['complete', 'rolled-back', 'cleared', 'expired']);
+      let journalBlocksDelete = true;
+      try {
+        const journal = JSON.parse(await readFile(journalPath, 'utf8')) as Journal;
+        if (journal && typeof journal.status === 'string' && terminalStatuses.has(journal.status)) {
+          journalBlocksDelete = false;
+        } else if (journal && Array.isArray(journal.files)) {
+          journalBlocksDelete =
+            journal.files.some(file => typeof file?.path === 'string' && pathsEqual(file.path, targetAccountFile)) ||
+            journalReferencesAccount(journal, { id: targetId });
         }
       } catch {
-        // Fall through to dependency check below.
+        journalBlocksDelete = true;
       }
-    }
-    const targetAccountFile = join(ctx.stateDir, 'accounts', `${targetId}.json`);
-    let dependsOnAccount = true;
-    try {
-      const record = JSON.parse(await readFile(rollbackPath, 'utf8')) as RollbackRecord;
-      if (Array.isArray(record?.files)) {
-        dependsOnAccount = record.files.some(
-          file => typeof file?.path === 'string' && pathsEqual(file.path, targetAccountFile)
-        );
+      if (journalBlocksDelete) {
+        throw new Error(bt('switch.err.rollback_unfinished_clear'));
       }
-    } catch {
-      dependsOnAccount = true;
-    }
-    if (dependsOnAccount) {
-      throw new Error(bt('switch.err.rollback_unfinished_clear'));
     }
   });
 }

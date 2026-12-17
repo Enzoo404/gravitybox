@@ -548,6 +548,24 @@ export function handlePurgeForkedClonesOp(
             deleteEventIndex.run(eventKey);
             deleteRevision.run(eventKey);
         }
+        // 锚点保护：若恰好删掉 prune 后仅存的 maxSeq event_revisions 锚点行，但 events 仍有历史行，
+        // 必须从剩余 events 中按最大 updated_seq 补回锚点，防止 MAX(seq) 倒退回 0 导致 pinned 快照归零。
+        let revAfterPurge = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
+        if (hasSeqCols) {
+            const maxEventRow = db.prepare(
+                'SELECT event_key, timestamp, payload, updated_seq FROM events WHERE updated_seq > ? ORDER BY updated_seq DESC LIMIT 1',
+            ).get(revAfterPurge) as { event_key?: unknown; timestamp?: unknown; payload?: unknown; updated_seq?: unknown } | undefined;
+            const anchorSeq = Number(maxEventRow?.updated_seq ?? 0);
+            if (maxEventRow && anchorSeq > revAfterPurge && typeof maxEventRow.event_key === 'string') {
+                db.prepare('INSERT OR IGNORE INTO event_revisions(seq, event_key, timestamp, payload) VALUES(?, ?, ?, ?)').run(
+                    anchorSeq,
+                    maxEventRow.event_key,
+                    Number(maxEventRow.timestamp ?? 0),
+                    String(maxEventRow.payload ?? '{}'),
+                );
+                revAfterPurge = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? revAfterPurge);
+            }
+        }
         for (const key of allCleanupKeys) {
             deleteEventIndex.run(key);
             deleteRateLock.run(key);
@@ -558,7 +576,6 @@ export function handlePurgeForkedClonesOp(
             db.prepare('INSERT INTO rate_changes VALUES((SELECT COALESCE(MAX(version),0)+1 FROM rate_changes),?)').run(0);
         }
         if (indexWasCurrentBeforePurge && !indexRepairIncomplete) {
-            const revAfterPurge = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
             markEventIndexSynced(db, revAfterPurge, { skipCounts: true });
         } else if (deleted > 0 || indexRepairIncomplete) {
             resetEventIndexBackfillState(db);

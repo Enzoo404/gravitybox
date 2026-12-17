@@ -278,7 +278,7 @@ pub fn detect_install_environment_in(
     if let Some(reg_dir) = registry_install_dir {
         let reg_norm = normalize_windows_path(&strip_verbatim_prefix(reg_dir));
         let exe_norm = normalize_windows_path(&clean_dir);
-        if !reg_norm.is_empty() && reg_norm != exe_norm {
+        if !reg_norm.is_empty() && !reg_norm.eq_ignore_ascii_case(&exe_norm) {
             return portable;
         }
     }

@@ -319,7 +319,13 @@ describeContractGroup("连接与控制 · debug-port-missing", { concurrency: fa
       };
       await writeFile(join(profileDir, 'DevToolsActivePort'), `${port}\n/devtools/browser/mock\n`);
       for (let i = 0; i < 200; i++) {
-        if (mockServer.receivedMethods.includes('Target.setDiscoverTargets') && ctrl.status.windows === 1) break;
+        if (
+          mockServer.receivedMethods.includes('Target.setDiscoverTargets') &&
+          ctrl.status.windows === 1 &&
+          ['connected', 'adaptive'].includes(ctrl.status.mode)
+        ) {
+          break;
+        }
         await new Promise((r) => setTimeout(r, 30));
       }
       assert.equal(mockServer.receivedMethods.includes('Target.setDiscoverTargets'), true);

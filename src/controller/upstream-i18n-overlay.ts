@@ -10,10 +10,13 @@ import type { Dictionary } from '../dictionary.js';
 interface CachedUpstreamOverlay {
   entries: Record<string, string>;
   versionSuffix: string;
+  failedAtMs?: number;
 }
 
 const MAX_OVERLAY_CACHE = 8;
 const MAX_MERGED_DICT_CACHE = 16;
+/** 瞬时回环超时/读取失败的负缓存冷却时长（45s），避免单次启动繁忙永久锁死官中叠层。 */
+const NEGATIVE_CACHE_TTL_MS = 45_000;
 
 /**
  * 运行期官方本地语言包（/i18n/en.json + /i18n/zh-CN.json）按 bundleSha256 缓存与叠合器。
@@ -49,7 +52,14 @@ export class UpstreamI18nOverlayStore {
     }
   ): Promise<boolean> {
     if (!origin || !bundleSha) return false;
-    if (this.overlayBySha.has(bundleSha)) return false;
+    const cached = this.overlayBySha.get(bundleSha);
+    if (cached) {
+      if (cached.versionSuffix.length > 0) return false;
+      if (cached.failedAtMs !== undefined && Date.now() - cached.failedAtMs < NEGATIVE_CACHE_TTL_MS) {
+        return false;
+      }
+      this.overlayBySha.delete(bundleSha);
+    }
     if (!this.shouldProbe(opts?.bundleSource, opts?.appVersion)) return false;
 
     const existing = this.inflightBySha.get(bundleSha);
@@ -68,10 +78,15 @@ export class UpstreamI18nOverlayStore {
           const oldest = this.overlayBySha.keys().next().value;
           if (oldest !== undefined) this.overlayBySha.delete(oldest);
         }
-        this.overlayBySha.set(bundleSha, { entries: normalized, versionSuffix });
+        this.overlayBySha.set(
+          bundleSha,
+          versionSuffix.length > 0
+            ? { entries: normalized, versionSuffix }
+            : { entries: {}, versionSuffix: '', failedAtMs: Date.now() }
+        );
         return versionSuffix.length > 0;
       } catch {
-        this.overlayBySha.set(bundleSha, { entries: {}, versionSuffix: '' });
+        this.overlayBySha.set(bundleSha, { entries: {}, versionSuffix: '', failedAtMs: Date.now() });
         return false;
       } finally {
         this.inflightBySha.delete(bundleSha);

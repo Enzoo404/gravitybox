@@ -172,6 +172,10 @@ export async function recoverAccountCommit(indexPath:string):Promise<void> {
     typeof record.indexPath !== 'string' ||
     typeof record.accountPath !== 'string' ||
     (record.phase !== undefined && record.phase !== 'committing' && record.phase !== 'rolling-back') ||
+    (record.beforeAccount !== null && typeof record.beforeAccount !== 'string') ||
+    (record.beforeIndex !== null && typeof record.beforeIndex !== 'string') ||
+    typeof record.afterAccount !== 'string' ||
+    typeof record.afterIndex !== 'string' ||
     !pathsEqual(record.indexPath, indexPath) ||
     !pathsEqual(dirname(record.accountPath), join(dirname(indexPath), 'accounts')) ||
     !record.accountPath.toLowerCase().endsWith('.json')
@@ -217,6 +221,17 @@ export function sanitizeError(msg: string, secrets: (string | undefined | null)[
   unique.forEach((secret, index) => { cleaned = cleaned.split(secret).join(SECRET_SENTINEL(index)); });
   cleaned = cleaned.replace(/\b((?:proxy-)?authorization\s*[:=]\s*)(?:bearer|basic|digest|token)\s+[^\s,;]+/gi, `$1${REDACTED_TOKEN}`);
   cleaned = cleaned.replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi, `$1 ${REDACTED_TOKEN}`);
+  cleaned = cleaned.replace(
+    /\b((?:https?|socks4a?|socks5h?|socks):\/\/)([^\s"'<>()\[\]{},;]+)@((?:\[[^\]]+\]|[^\s/"'<>()\[\]{},;:@]+):\d{1,5})/gi,
+    (_full, scheme: string, userInfo: string, hostPort: string) => {
+      const colonIdx = userInfo.indexOf(':');
+      const hasExplicitPassword = colonIdx >= 0 && colonIdx < userInfo.length - 1;
+      if (hasExplicitPassword && !userInfo.slice(0, colonIdx).includes('@')) {
+        return `${scheme}${userInfo.slice(0, colonIdx)}:${REDACTED_KEY}@${hostPort}`;
+      }
+      return `${scheme}${REDACTED_KEY}@${hostPort}`;
+    },
+  );
   cleaned = cleaned.replace(/\b((?:https?|socks4a?|socks5h?|socks):\/\/)([^\s/"'<>()\[\]{},;]+)/gi, (full, scheme: string, authority: string) => {
     const atIdx = authority.lastIndexOf('@');
     if (atIdx < 0) return full;
@@ -231,7 +246,7 @@ export function sanitizeError(msg: string, secrets: (string | undefined | null)[
     }
     return `${scheme}${REDACTED_KEY}@${hostPort}`;
   });
-  cleaned = cleaned.replace(/\b(?:sk-[A-Za-z0-9_-]{4,}|AIza[A-Za-z0-9_-]{4,}|ya29\.[A-Za-z0-9._-]+|gh[pousr]_[A-Za-z0-9]{4,}|xox[baprs]-[A-Za-z0-9-]{4,}|AKIA[0-9A-Z]{8,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/g, REDACTED_KEY);
+  cleaned = cleaned.replace(/(?<![A-Za-z0-9_-])(?:1\/\/[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{4,}|AIza[A-Za-z0-9_-]{4,}|ya29\.[A-Za-z0-9._-]+|gh[pousr]_[A-Za-z0-9]{4,}|xox[baprs]-[A-Za-z0-9-]{4,}|AKIA[0-9A-Z]{8,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/g, REDACTED_KEY);
   cleaned = cleaned.replace(/\u0000(\d+)\u0000/g, REDACTED_KEY);
   return cleaned.length > 300 ? `${cleaned.slice(0, 300)}...` : cleaned;
 }

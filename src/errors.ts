@@ -9,7 +9,7 @@ export function sanitizeErrorMessage(err: unknown): string {
   const msg = err.message || '';
   const redacted = sanitizeError(msg);
   const sanitized = redacted
-    .replace(/\/(?:Users|private|var|tmp|Volumes)\/[^\s'"]+/g, bt('common.path_token'))
+    .replace(/\/(?:Users|home|private|var|tmp|Volumes)\/[^\s'"]+/g, bt('common.path_token'))
     .replace(/[A-Za-z]:\\(?:Users|ProgramData|Windows\\Temp)\\[^\s'"]+/gi, bt('common.path_token'));
   return sanitized.slice(0, 200);
 }

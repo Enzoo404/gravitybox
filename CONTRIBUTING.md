@@ -8,13 +8,13 @@ Participation is governed by our [Code of Conduct](./CODE_OF_CONDUCT.md). **Neve
 
 - **OS**: macOS 14+ (`arm64` official prebuilt; `x86_64` local source build) or Windows 10/11 x64.
 - **Toolchains**: Node.js `>=22.15.0 <23` (arch-matched on macOS); Xcode CLI Tools (`swiftc`) on macOS; Rust (`cargo`/`rustc`), WebView2, MSVC Build Tools (plus NSIS for `-setup.exe`) on Windows.
-- **Test Browser** (for `test:browser` / `verify`): Google Chrome (`/Applications/Google Chrome.app`), or run `node tools/setup-test-browser.mjs` (or set `CHROME_BIN`).
+- **Test Browser** (for `test:browser` / `gate`): Google Chrome (`/Applications/Google Chrome.app`), or run `node tools/setup-test-browser.mjs` (or set `CHROME_BIN`).
 
 ```bash
 git clone https://github.com/Enzoo404/gravitybox.git && cd gravitybox
 npm ci
 npm run doctor          # Verify local toolchain
-npm run setup:dev       # Enable .githooks (pre-commit privacy + Biome; pre-push test:changed)
+npm run setup:dev       # Enable .githooks (pre-commit: gate commit; pre-push: gate push / release)
 
 # Fast daily loop (macOS sandboxed incremental app & unified gate)
 npm run dev:mac         # Flags: -- --watch | -- --live | -- --build-only
@@ -64,7 +64,7 @@ npm run gate -- --fix   # Auto-format new TS/JS + changed Rust, tighten ratchets
 
 Test dev builds under a separate macOS user account—renaming `.app` does not isolate production accounts, Keychain, or app data.
 
-1. **Bump & Pre-Release PR**: Run `npm run release:bump -- X.Y.Z --seal` to sync all manifests (`package*.json`, `windows/app/package*.json`, `tauri.conf.json`, own Rust `Cargo.toml`/`Cargo.lock`, fallbacks, `CHANGELOG.md`, `PROJECT.md`, `SECURITY.md`, `AGENTS.md`, `assets/screenshots/README.md`, `bug_report.yml`), verify with `check-docs.mjs --source-only`, `lint`, and `check:privacy` (`README*.md` stays version-decoupled via `releases/latest`), credit contributors, merge to `main`, and ensure both `ci.yml` and `ci-windows.yml` pass.
+1. **Bump & Pre-Release PR**: Run `npm run release:bump -- X.Y.Z --seal` to sync all manifests (`package*.json`, `windows/app/package*.json`, `tauri.conf.json`, own Rust `Cargo.toml`/`Cargo.lock`, fallbacks, `CHANGELOG.md`, `PROJECT.md`, `SECURITY.md`, `AGENTS.md`, `assets/screenshots/README.md`, `bug_report.yml`), verify with `node tools/check-docs.mjs --source-only`, `npm run lint`, and `node tools/check-privacy.mjs` (`README*.md` stays version-decoupled via `releases/latest`), credit contributors, merge to `main`, and ensure both `ci.yml` and `ci-windows.yml` pass.
 2. **Tag & Dual-Platform Draft**: Push annotated tag `vX.Y.Z` (numeric semver, `minor`/`patch <= 99`) to trigger `release.yml`, which builds/smokes macOS (`macos-15`) and Windows (`windows-latest` via `package-windows.yml`) in parallel and assembles all 8 artifacts (DMG, `.zip`, `-setup.exe`, checksums, provenance manifests) into a single **draft Release** without auto-publishing or clobbering.
 3. **Notes & Inspection**: Write bilingual draft notes, lint via `node tools/release-prepare.mjs lint` (use `release-prepare.mjs` without `--clobber` if manually re-attaching a Windows re-run), and verify via `node tools/release-control.mjs inspect --require-all-platforms`.
 4. **Acceptance, Publish & Sync**: Verify downloaded SHA-256 digests, fresh install, upgrade, and data retention. Run `publish-release.yml` from `main` with verified hashes—it re-verifies dual-platform CI, source digests, all 8 assets, and smoke records, publishes the exact draft **without rebuilding**, and chains `sync-homebrew-tap.yml` + `sync-scoop-bucket.yml`.

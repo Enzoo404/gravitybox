@@ -100,6 +100,42 @@ export function containsRedactedProxyCredentials(raw: string): boolean {
   return lowerDecoded.includes(REDACTED_MARKER);
 }
 
+const HOST_PORT_RE = /^(?:\[[^\]]+\]|[^:@/?#]+):\d{1,5}$/;
+
+/**
+ * Split authority and optional embedded userInfo from the post-scheme remainder of a proxy URL.
+ * Handles unencoded `/`, `?`, `#` inside passwords when an explicit `@host:port` suffix follows.
+ */
+function splitProxyAuthority(rest: string): {
+  authority: string;
+  delimIdx: number;
+  atIdx: number;
+} {
+  const delimIdx = rest.search(/[/?#]/);
+  const beforeDelim = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest;
+  const atInBefore = beforeDelim.lastIndexOf('@');
+  if (atInBefore >= 0) {
+    return { authority: beforeDelim, delimIdx, atIdx: atInBefore };
+  }
+  if (delimIdx >= 0) {
+    const lastAt = rest.lastIndexOf('@');
+    if (lastAt > delimIdx) {
+      const afterAt = rest.slice(lastAt + 1);
+      const afterDelim = afterAt.search(/[/?#]/);
+      const candidateHostPort = afterDelim >= 0 ? afterAt.slice(0, afterDelim) : afterAt;
+      if (HOST_PORT_RE.test(candidateHostPort)) {
+        const effectiveDelim = afterDelim >= 0 ? lastAt + 1 + afterDelim : -1;
+        return {
+          authority: `${rest.slice(0, lastAt)}@${candidateHostPort}`,
+          delimIdx: effectiveDelim,
+          atIdx: lastAt,
+        };
+      }
+    }
+  }
+  return { authority: beforeDelim, delimIdx, atIdx: -1 };
+}
+
 /**
  * Check whether a proxy URL contains embedded authentication credentials in its authority.
  */
@@ -108,9 +144,7 @@ export function proxyUrlHasCredentials(raw: string | null | undefined): boolean 
   const trimmed = raw.trim();
   if (!trimmed) return false;
   const { rest } = splitProxyScheme(trimmed);
-  const delimIdx = rest.search(/[/?#]/);
-  const authority = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest;
-  const atIdx = authority.lastIndexOf('@');
+  const { atIdx } = splitProxyAuthority(rest);
   return atIdx > 0;
 }
 
@@ -214,9 +248,7 @@ export function redactProxyUrl(raw: string | null): string | null {
 
   const { hasScheme, schemePrefix, rest } = splitProxyScheme(trimmed);
 
-  const delimIdx = rest.search(/[/?#]/);
-  const authority = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest;
-  const atIdx = authority.lastIndexOf('@');
+  const { authority, delimIdx, atIdx } = splitProxyAuthority(rest);
   if (atIdx < 0) {
     if (delimIdx < 0) return trimmed === raw ? raw : trimmed;
     return hasScheme ? `${schemePrefix}${authority}` : authority;

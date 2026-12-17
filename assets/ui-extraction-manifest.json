@@ -142,6 +142,13 @@
       "extractor": "i18n-catalog-v1",
       "trust": "explicit-byte-extraction",
       "byteVerifiedAt": "2026-12-15T07:00:08.624Z"
+    },
+    "2.41.2": {
+      "bundleSha256": "2247c7df07f9863acd02d892f42d6f7510dca8bd547743c2d544a5f427185565",
+      "snapshotSha256": "920f64414ea9ad06e5c243527d78eceaafe1e35f04e37a7ec007a9c2fd91b2a9",
+      "extractor": "i18n-catalog-v1",
+      "trust": "explicit-byte-extraction",
+      "byteVerifiedAt": "2026-12-17T03:37:34.892Z"
     }
   }
 }

@@ -107,6 +107,12 @@ extension Assistant {
         var args = ["-a", launchPath]
         for key in environment.keys.sorted() {
             if let value = environment[key] {
+                // 严禁把含明文账密的代理 URL 暴露在 /usr/bin/open 进程 argv 中（ps aux / KERN_PROCARGS2 可读）。
+                let upper = key.uppercased()
+                if (upper == "HTTP_PROXY" || upper == "HTTPS_PROXY" || upper == "ALL_PROXY"),
+                   SystemProxyResolver.hasEmbeddedCredentials(value) {
+                    continue
+                }
                 args.append(contentsOf: ["--env", "\(key)=\(value)"])
             }
         }

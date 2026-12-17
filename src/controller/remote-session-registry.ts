@@ -340,7 +340,7 @@ export class RemoteSessionRegistry {
           matchedLocalAccountId: entry?.matchedLocalAccountId ?? null,
           state: entry?.state ?? 'connected',
           windowCount: windowCounts.get(environmentId) ?? 1,
-          lastIdentityVerifiedAt: entry?.lastIdentityVerifiedAt ?? entry?.observedAt ?? 0,
+          lastIdentityVerifiedAt: entry?.lastIdentityVerifiedAt ?? 0,
           reconnected: Boolean(entry?.needsIdentityVerify),
         },
       });

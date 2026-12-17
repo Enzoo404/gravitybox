@@ -154,7 +154,10 @@ extension AppUpdateManager {
                 guard attach.terminationStatus == 0 else {
                     throw NSError(domain: "GravityBoxUpdate", code: 4, userInfo: [NSLocalizedDescriptionKey: L10n.t("update.error.mount_failed", fallback: "无法挂载更新镜像，安装包已保留，请重试或重新下载。")])
                 }
-                defer {
+                var mounted = true
+                let detachIfMounted = {
+                    guard mounted else { return }
+                    mounted = false
                     let detach = Process()
                     detach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
                     detach.arguments = ["detach", mountDir.path, "-force", "-quiet"]
@@ -162,12 +165,18 @@ extension AppUpdateManager {
                     try? detach.run()
                     detach.waitUntilExit()
                 }
+                defer {
+                    detachIfMounted()
+                }
 
                 let mountedApp = mountDir.appendingPathComponent("GravityBox.app")
                 guard fm.fileExists(atPath: mountedApp.appendingPathComponent("Contents/MacOS/GravityBox").path) else {
                     throw NSError(domain: "GravityBoxUpdate", code: 5, userInfo: [NSLocalizedDescriptionKey: L10n.t("update.error.app_not_found", fallback: "更新镜像内未找到有效的 GravityBox.app。")])
                 }
                 try fm.copyItem(at: mountedApp, to: stagedApp)
+                // 拷贝完成后立刻同步卸载挂载点并删除临时 package.dmg，避免与 quitForUpdate() 竞态导致挂载点/DMG 永久残留。
+                detachIfMounted()
+                try? fm.removeItem(at: stagedDMG)
 
                 let xattrProc = Process()
                 xattrProc.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")

@@ -363,7 +363,11 @@ pub fn run() {
                     Ok(()) => {
                         if !is_isolated {
                             let ipc_ok = backend_boot
-                                .request(serde_json::json!({ "command": "live_status" }))
+                                .request(serde_json::json!({
+                                    "command": "status",
+                                    "includeAccounts": false,
+                                    "includeTasks": false,
+                                }))
                                 .map(|v| v.get("ok").and_then(|b| b.as_bool()) != Some(false))
                                 .unwrap_or(false);
                             if ipc_ok {

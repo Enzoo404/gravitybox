@@ -1,6 +1,18 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { chmodSync, copyFileSync, existsSync, renameSync, unlinkSync } from 'node:fs';
+import { chmodSync, existsSync } from 'node:fs';
 import { safeRollback } from './aggregate-env-pricing.js';
+import {
+    LedgerCompactionError,
+    type LedgerCommitWatermark,
+    type LedgerCompactionPhase,
+    type LedgerRecoveryStatus,
+    type LedgerVerificationSnapshot,
+    captureLedgerCommitWatermark,
+    coordinateCompactionRecovery,
+    createVerifiedConsistentBackup,
+    removeFileQuietly,
+    verifyDatabaseIntegrity,
+} from './ledger-compact-backup.js';
 import {
     RATE_PROFILES_TABLE_SQL,
     STORAGE_COMPACTION_VERSION,
@@ -16,20 +28,15 @@ import {
     resolvedRatePriceExpr,
 } from './ledger-storage.js';
 
-export interface LedgerVerificationSnapshot {
-    activeEventCount: number;
-    totalEventsRows: number;
-    totalInputTokens: number;
-    totalOutputTokens: number;
-    totalCachedTokens: number;
-    totalCacheWriteTokens: number;
-    totalTokens: number;
-    activeLockedCount: number;
-    activeLockedUsd: number;
-    unmatchedReceiptCount: number;
-    unmatchedReceiptUsd: number;
-    maxSeq: number;
-}
+export {
+    LedgerCompactionError,
+    captureLedgerCommitWatermark,
+    verifyDatabaseIntegrity,
+    type LedgerCommitWatermark,
+    type LedgerCompactionPhase,
+    type LedgerRecoveryStatus,
+    type LedgerVerificationSnapshot,
+};
 
 export function captureLedgerVerificationSnapshot(db: DatabaseSync): LedgerVerificationSnapshot {
     const hasAliases = hasTable(db, 'event_aliases');
@@ -147,28 +154,16 @@ export interface CompactLedgerResult {
     };
 }
 
-function removeFileQuietly(target: string): void {
-    try {
-        if (existsSync(target)) unlinkSync(target);
-    } catch {
-        // ignore cleanup error
-    }
-}
-
-function restoreBackupFiles(dbPath: string, backupPath: string): void {
-    removeFileQuietly(`${dbPath}-wal`);
-    removeFileQuietly(`${dbPath}-shm`);
-    if (existsSync(backupPath)) {
-        try {
-            renameSync(backupPath, dbPath);
-        } catch {
-            copyFileSync(backupPath, dbPath);
-            removeFileQuietly(backupPath);
-        }
-        if (process.platform !== 'win32') {
-            try { chmodSync(dbPath, 0o600); } catch {}
-        }
-    }
+export interface CompactLedgerOptions {
+    force?: boolean;
+    keepBackup?: boolean;
+    backupPath?: string;
+    hooks?: {
+        afterBackup?: () => void;
+        afterTxCommitBeforeVacuum?: () => void;
+        afterVacuumBeforeVerify?: () => void;
+        beforeRecoverySwitch?: () => void;
+    };
 }
 
 export function isLedgerStorageCompacted(db: DatabaseSync): boolean {
@@ -193,7 +188,15 @@ export function isLedgerStorageCompacted(db: DatabaseSync): boolean {
  */
 export function compactLedgerInTransaction(
     db: DatabaseSync,
-    options?: { force?: boolean; vacuum?: boolean }
+    options?: {
+        force?: boolean;
+        vacuum?: boolean;
+        hooks?: {
+            afterTxCommitBeforeVacuum?: () => void;
+            afterVacuumBeforeVerify?: () => void;
+        };
+        onTxCommitted?: () => void;
+    }
 ): Omit<CompactLedgerResult, 'backupPath' | 'keptBackup'> {
     const before = captureLedgerVerificationSnapshot(db);
     const pageSize = Number(db.prepare('PRAGMA page_size').get()?.page_size ?? 4096);
@@ -426,15 +429,27 @@ export function compactLedgerInTransaction(
         }
 
         db.exec('COMMIT');
+        options?.onTxCommitted?.();
     } catch (error) {
         safeRollback(db);
         throw error;
     }
 
+    options?.hooks?.afterTxCommitBeforeVacuum?.();
+
     if (options?.vacuum !== false) {
-        db.exec('VACUUM; PRAGMA wal_checkpoint(TRUNCATE);');
+        db.exec('VACUUM;');
+        // Best-effort WAL truncate; if a concurrent reader holds an older WAL frame,
+        // the committed compacted state remains fully readable and durable in WAL.
+        try {
+            db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+        } catch {
+            // ignore checkpoint busy when readers are active
+        }
         db.prepare("INSERT OR REPLACE INTO ledger_maintenance VALUES('vacuum', ?)").run(Date.now());
     }
+
+    options?.hooks?.afterVacuumBeforeVerify?.();
 
     const after = captureLedgerVerificationSnapshot(db);
     const finalDiffs = diffVerificationSnapshots(before, after);
@@ -464,37 +479,66 @@ export function compactLedgerInTransaction(
 export function compactLedgerFileWithRollback(
     dbPath: string,
     openDb: (path: string) => DatabaseSync,
-    options?: { force?: boolean; keepBackup?: boolean; backupPath?: string }
+    options?: CompactLedgerOptions
 ): CompactLedgerResult {
     const backupPath = options?.backupPath ?? `${dbPath}.pre-compact-backup.sqlite`;
-    let db = openDb(dbPath);
+    const keepBackup = Boolean(options?.keepBackup);
+    let db: DatabaseSync | null = null;
     let backupCreated = false;
+    let backupWatermark: LedgerCommitWatermark | null = null;
+    let compactionCommitted = false;
+    let phase: LedgerCompactionPhase = 'prepare';
+
     try {
+        db = openDb(dbPath);
         db.exec('PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;');
         if (!options?.force && isLedgerStorageCompacted(db)) {
             const res = compactLedgerInTransaction(db, { force: false, vacuum: false });
             db.close();
+            db = null;
             return { ...res, backupPath: null, keptBackup: false };
         }
-        db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-        db.close();
 
-        removeFileQuietly(backupPath);
-        copyFileSync(dbPath, backupPath);
-        if (process.platform !== 'win32') {
-            try { chmodSync(backupPath, 0o600); } catch {}
-        }
+        phase = 'backup';
+        const backup = createVerifiedConsistentBackup({
+            db,
+            backupPath,
+            captureSnapshot: captureLedgerVerificationSnapshot,
+            diffSnapshots: diffVerificationSnapshots,
+        });
+        backupWatermark = backup.watermark;
         backupCreated = true;
 
+        db.close();
+        db = null;
+
+        options?.hooks?.afterBackup?.();
+
+        phase = 'reopen';
         db = openDb(dbPath);
         db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
-        const res = compactLedgerInTransaction(db, { force: options?.force, vacuum: true });
+
+        phase = 'compact';
+        const res = compactLedgerInTransaction(db, {
+            force: options?.force,
+            vacuum: true,
+            hooks: options?.hooks,
+            onTxCommitted: () => {
+                compactionCommitted = true;
+            },
+        });
+
+        phase = 'verify';
+        const integrity = verifyDatabaseIntegrity(db);
+        if (!integrity.ok) {
+            throw new Error(`LEDGER_COMPACT_POST_VERIFY_INTEGRITY_FAILED: ${integrity.detail}`);
+        }
         db.close();
+        db = null;
         if (process.platform !== 'win32') {
             try { chmodSync(dbPath, 0o600); } catch {}
         }
 
-        const keepBackup = Boolean(options?.keepBackup);
         if (!keepBackup) {
             removeFileQuietly(backupPath);
         }
@@ -504,10 +548,53 @@ export function compactLedgerFileWithRollback(
             keptBackup: keepBackup,
         };
     } catch (error) {
-        try { db.close(); } catch {}
-        if (backupCreated) {
-            restoreBackupFiles(dbPath, backupPath);
+        if (db) {
+            try { db.close(); } catch {}
+            db = null;
         }
-        throw error;
+        if (error instanceof LedgerCompactionError && !backupCreated) {
+            throw error;
+        }
+        if (!backupCreated || !backupWatermark) {
+            const msg = error instanceof Error ? error.message : String(error);
+            const isBusy = /locked|busy/i.test(msg);
+            throw new LedgerCompactionError({
+                code: isBusy ? 'LEDGER_COMPACT_DEFERRED_BUSY' : 'LEDGER_COMPACT_PREPARE_FAILED',
+                message: msg,
+                phase,
+                recoveryStatus: 'not_needed',
+                safeToContinueWrites: isBusy,
+                backupPath: null,
+                cause: error,
+            });
+        }
+
+        const recovery = coordinateCompactionRecovery({
+            dbPath,
+            backupPath,
+            backupWatermark,
+            compactionCommitted,
+            keepBackup,
+            captureSnapshot: captureLedgerVerificationSnapshot,
+            diffSnapshots: diffVerificationSnapshots,
+            beforeSwitch: options?.hooks?.beforeRecoverySwitch,
+        });
+        const origMsg = error instanceof Error ? error.message : String(error);
+        const code = recovery.recoveryStatus === 'deferred_busy'
+            ? 'LEDGER_COMPACT_RECOVERY_DEFERRED'
+            : recovery.recoveryStatus === 'failed'
+                ? 'LEDGER_COMPACT_RECOVERY_FAILED'
+                : recovery.recoveryStatus === 'preserved_live_newer_data'
+                    ? 'LEDGER_COMPACT_RECOVERY_PRESERVED_NEWER_DATA'
+                    : 'LEDGER_COMPACT_FAILED_RECOVERED';
+        throw new LedgerCompactionError({
+            code,
+            message: `${origMsg} [recovery=${recovery.recoveryStatus}: ${recovery.detail}]`,
+            phase,
+            recoveryStatus: recovery.recoveryStatus,
+            safeToContinueWrites: recovery.safeToContinueWrites,
+            backupPath: recovery.backupRetained && existsSync(backupPath) ? backupPath : null,
+            cause: error,
+        });
     }
 }

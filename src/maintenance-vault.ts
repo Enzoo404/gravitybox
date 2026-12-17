@@ -19,6 +19,12 @@ import {
 } from './maintenance-catalog.js';
 import { bt } from './i18n.js';
 import { moveToSystemTrash, pathsEqual } from './platform/index.js';
+import {
+  reverifySnapshotSourceBeforeMove,
+  verifySnapshotIntegrity,
+  type SnapshotIntegrityStatus,
+  type SnapshotIntegrityTarget,
+} from './maintenance-integrity.js';
 import { SQLITE_SIDECAR_SUFFIXES, inspectReadOnlyPaths } from './maintenance-discovery.js';
 import {
   assertSafeDirectoryChain,
@@ -27,6 +33,7 @@ import {
   formatClearedBytesLabel,
   hasAllExpectedSidecarsPresent,
   hasForbiddenRelativeSegment,
+  isSqliteSidecarTarget,
   isTrashPermissionError,
   type ManifestMovedRecord,
   type ManifestSidecarRef,
@@ -64,6 +71,8 @@ export async function listSnapshotHistory(host: MaintenanceVaultHost) {
     itemTitles: string[];
     movedCount: number;
     restorable: boolean;
+    integrityStatus?: SnapshotIntegrityStatus;
+    integrityReason?: string;
     interrupted: boolean;
     snapshotPath: string;
     restoredAt?: string;
@@ -99,16 +108,23 @@ export async function listSnapshotHistory(host: MaintenanceVaultHost) {
       const rolledBack = manifest.transaction?.phase === 'rolled-back' && manifest.transaction.purpose !== 'restore';
       const moved: ManifestMovedRecord[] = Array.isArray(manifest.moved) ? (manifest.moved as ManifestMovedRecord[]) : [];
       const logicalSet = new Set<string>();
+      const integrityTargets: SnapshotIntegrityTarget[] = [];
       let restorableCount = 0;
       let fallbackBytes = 0;
       let fallbackFiles = 0;
       for (const m of moved) {
         const toPath = typeof m?.to === 'string' ? m.to : '';
+        const fromPath = typeof m?.from === 'string' ? m.from : '';
         const logicalName = typeof m?.entryName === 'string' && m.entryName
           ? m.entryName
           : (toPath ? basename(toPath) : '');
         if (logicalName) logicalSet.add(logicalName);
         if (toPath && !manifest.restoredAt) {
+          integrityTargets.push({
+            from: fromPath,
+            to: toPath,
+            requiredSidecars: extractExpectedSidecars(manifest, m),
+          });
           try {
             const targetStat = await lstat(toPath);
             if (!targetStat.isSymbolicLink() && (targetStat.isDirectory() || targetStat.isFile())) {
@@ -125,6 +141,14 @@ export async function listSnapshotHistory(host: MaintenanceVaultHost) {
           } catch {}
         }
       }
+      let integrityStatus: SnapshotIntegrityStatus | undefined;
+      let integrityReason: string | undefined;
+      const structurallyRestorable = !rolledBack && !manifest.interrupted && !manifest.restoredAt && restorableCount > 0 && restorableCount === moved.length;
+      if (!pendingRecovery && structurallyRestorable) {
+        const report = await verifySnapshotIntegrity(manifest, integrityTargets);
+        integrityStatus = report.status;
+        integrityReason = report.reason;
+      }
       const items = Array.from(logicalSet);
       const itemTitles = items.map(k => getCacheMetadata(k)?.title ?? k);
       const atStr = typeof manifest.at === 'string' ? manifest.at : '';
@@ -138,7 +162,9 @@ export async function listSnapshotHistory(host: MaintenanceVaultHost) {
         items,
         itemTitles,
         movedCount: items.length || moved.length,
-        restorable: pendingRecovery || (!rolledBack && !manifest.interrupted && !manifest.restoredAt && restorableCount > 0 && restorableCount === moved.length),
+        restorable: pendingRecovery || (structurallyRestorable && integrityStatus === 'verified'),
+        ...(integrityStatus ? { integrityStatus } : {}),
+        ...(integrityReason ? { integrityReason } : {}),
         interrupted: manifest.interrupted === true || pendingRecovery,
         snapshotPath: dir,
         ...(typeof manifest.restoredAt === 'string' ? { restoredAt: manifest.restoredAt } : {}),
@@ -240,6 +266,8 @@ export async function commitActiveRowsToVaultForHost(
     entryName: string;
     from: string;
     to: string;
+    kind?: 'file' | 'directory';
+    isSqliteTarget?: boolean;
     sidecars?: ManifestSidecarRef[];
   }> = [];
   const operations: JournalMove[] = [];
@@ -261,19 +289,33 @@ export async function commitActiveRowsToVaultForHost(
       const to = row.isSingleLegacyRoot
         ? join(target, row.name)
         : join(target, 'items', row.name, `${++sequence}-${basename(sub.path)}`);
+      const subStat = await lstat(sub.path).catch(() => null);
+      const entryKind: 'file' | 'directory' | undefined = subStat?.isDirectory()
+        ? 'directory'
+        : (subStat?.isFile() ? 'file' : undefined);
+      const isSqliteSidecarCandidate = entryKind
+        ? isSqliteSidecarTarget(entryKind, {
+            isUsageDb: sub.isUsageDb,
+            isSingleLegacyRoot: row.isSingleLegacyRoot,
+            filePath: sub.path,
+          })
+        : false;
       const movedEntry: {
         entryName: string;
         from: string;
         to: string;
+        kind?: 'file' | 'directory';
+        isSqliteTarget?: boolean;
         sidecars?: ManifestSidecarRef[];
-      } = { entryName: row.name, from: sub.path, to };
+      } = {
+        entryName: row.name,
+        from: sub.path,
+        to,
+        ...(entryKind ? { kind: entryKind } : {}),
+        isSqliteTarget: isSqliteSidecarCandidate,
+      };
       moved.push(movedEntry);
       operations.push({ from: sub.path, to });
-      const subStat = await lstat(sub.path).catch(() => null);
-      const isSqliteSidecarCandidate = Boolean(
-        subStat?.isFile() &&
-        (sub.isUsageDb || row.isSingleLegacyRoot)
-      );
       if (isSqliteSidecarCandidate) {
         const subDir = dirname(sub.path);
         const recordedSidecars: ManifestSidecarRef[] = [];
@@ -431,6 +473,8 @@ export async function restoreSnapshotFromVaultForHost(
     expectedTo: string;
     ownerRoot: string;
     requiredSidecars: ManifestSidecarRef[];
+    explicitSqliteFlag?: boolean;
+    isSqliteTarget: boolean;
   }
   const plans: ValidatedMovePlan[] = [];
   const seenFromPaths = new Set<string>();
@@ -440,7 +484,8 @@ export async function restoreSnapshotFromVaultForHost(
   for (const item of moved) {
     const toPath = typeof item?.to === 'string' ? item.to : '';
     const fromPath = typeof item?.from === 'string' ? item.from : '';
-    const requiredSidecars = extractExpectedSidecars(manifest, item);
+    const requiredSidecars = extractExpectedSidecars(manifest, item, { strict: true });
+    const explicitSqliteFlag = typeof item?.isSqliteTarget === 'boolean' ? item.isSqliteTarget : undefined;
 
     if (!isSchemaV2) {
       const name = basename(toPath);
@@ -457,6 +502,8 @@ export async function restoreSnapshotFromVaultForHost(
         expectedTo,
         ownerRoot: resolve(host.profile),
         requiredSidecars,
+        explicitSqliteFlag,
+        isSqliteTarget: false,
       });
     } else {
       const entryName = typeof item?.entryName === 'string' ? item.entryName : basename(toPath);
@@ -487,34 +534,48 @@ export async function restoreSnapshotFromVaultForHost(
         expectedTo: normTo,
         ownerRoot,
         requiredSidecars,
+        explicitSqliteFlag,
+        isSqliteTarget: false,
       });
     }
   }
 
   for (const plan of plans) {
     const toStat = await lstat(plan.expectedTo).catch(() => null);
-    if (!toStat || toStat.isSymbolicLink()) {
+    if (!toStat || toStat.isSymbolicLink() || (!toStat.isFile() && !toStat.isDirectory())) {
       throw Error(bt('maintenance.err.snapshot_entry_missing', { label: plan.label }));
     }
+    const planKind: 'file' | 'directory' = toStat.isDirectory() ? 'directory' : 'file';
+    if (planKind === 'directory' && plan.requiredSidecars.length > 0) {
+      throw Error(`SNAPSHOT_SIDECAR_PATH_MISMATCH: directory target ${plan.label} cannot declare SQLite sidecars`);
+    }
+    plan.isSqliteTarget = isSqliteSidecarTarget(planKind, {
+      explicitFlag: plan.explicitSqliteFlag,
+      isSingleLegacyRoot: !isSchemaV2,
+      filePath: plan.expectedFrom,
+      hasRecordedSidecars: plan.requiredSidecars.length > 0,
+    });
     await assertSafeDirectoryChain(plan.ownerRoot, plan.expectedFrom, {
       allowMissing: true,
       boundaryError: bt('maintenance.err.tx_out_of_bounds'),
       rootError: bt('maintenance.err.tx_root_mismatch'),
       segmentError: bt('maintenance.err.tx_parent_mismatch'),
     });
-    const requiredSuffixSet = new Set(plan.requiredSidecars.map(s => s.suffix));
-    for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
-      const sideTo = `${plan.expectedTo}${suffix}`;
-      const sideStat = await lstat(sideTo).catch(() => null);
-      if (sideStat && sideStat.isSymbolicLink()) {
-        throw Error(bt('maintenance.err.snapshot_log_symlink', { label: plan.label, suffix }));
-      }
-      if (requiredSuffixSet.has(suffix) && (!sideStat || !sideStat.isFile())) {
-        throw Error(bt('maintenance.err.snapshot_entry_missing', { label: `${plan.label}${suffix}` }));
-      }
-      const sideExisting = await lstat(`${plan.expectedFrom}${suffix}`).catch(() => null);
-      if (sideExisting && sideExisting.isSymbolicLink()) {
-        throw Error(bt('maintenance.err.target_symlink', { path: `${plan.label}${suffix}` }));
+    if (plan.isSqliteTarget) {
+      const requiredSuffixSet = new Set(plan.requiredSidecars.map(s => s.suffix));
+      for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
+        const sideTo = `${plan.expectedTo}${suffix}`;
+        const sideStat = await lstat(sideTo).catch(() => null);
+        if (sideStat && sideStat.isSymbolicLink()) {
+          throw Error(bt('maintenance.err.snapshot_log_symlink', { label: plan.label, suffix }));
+        }
+        if (requiredSuffixSet.has(suffix) && (!sideStat || !sideStat.isFile())) {
+          throw Error(bt('maintenance.err.snapshot_entry_missing', { label: `${plan.label}${suffix}` }));
+        }
+        const sideExisting = await lstat(`${plan.expectedFrom}${suffix}`).catch(() => null);
+        if (sideExisting && sideExisting.isSymbolicLink()) {
+          throw Error(bt('maintenance.err.target_symlink', { path: `${plan.label}${suffix}` }));
+        }
       }
     }
     const existingFrom = await lstat(plan.expectedFrom).catch(() => null);
@@ -523,12 +584,31 @@ export async function restoreSnapshotFromVaultForHost(
     }
   }
 
+  // === 阶段 1.5：基于原始清理证据的全量快照完整性预检 ===
+  const integrityReport = await verifySnapshotIntegrity(
+    manifest,
+    plans.map(plan => ({
+      from: plan.expectedFrom,
+      to: plan.expectedTo,
+      requiredSidecars: plan.requiredSidecars,
+    })),
+  );
+  if (integrityReport.status === 'corrupted') {
+    throw Error(`SNAPSHOT_CORRUPTED: ${integrityReport.reason ?? 'snapshot integrity check failed'}`);
+  }
+  if (integrityReport.status === 'unverified') {
+    throw Error(`SNAPSHOT_UNVERIFIED: ${integrityReport.reason ?? 'snapshot could not be fully verified'}`);
+  }
+
   const displacedDir = join(dir, 'displaced');
   const displacedItems: Array<{ original: string; displaced: string; isSidecar?: boolean }> = [];
   const operations: JournalMove[] = [];
   let sequence = 0;
   for (const plan of plans) {
-    for (const suffix of ['', '-journal', '-wal', '-shm']) {
+    // 非数据库目标（普通目录/普通文件）只处理自身，绝不触碰相邻同名 -journal/-wal/-shm 文件；
+    // 数据库目标则同时移走目标处现存的旧侧文件，防止旧 WAL 污染还原后的数据库。
+    const targetSuffixes = plan.isSqliteTarget ? ['', ...SQLITE_SIDECAR_SUFFIXES] : [''];
+    for (const suffix of targetSuffixes) {
       const original = plan.expectedFrom + suffix;
       const existing = await lstat(original).catch(error => { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; });
       if (existing) {
@@ -539,18 +619,42 @@ export async function restoreSnapshotFromVaultForHost(
     }
   }
   for (const plan of plans) {
-    for (const suffix of ['', '-journal', '-wal', '-shm']) {
-      const source = plan.expectedTo + suffix;
-      if (await lstat(source).catch(error => { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; })) {
-        operations.push({ from: source, to: plan.expectedFrom + suffix });
+    // 源侧严格只还原主项及已通过 03 完整性校验清单记录的侧文件
+    operations.push({ from: plan.expectedTo, to: plan.expectedFrom });
+    if (plan.isSqliteTarget) {
+      for (const sc of plan.requiredSidecars) {
+        operations.push({ from: sc.to, to: sc.from });
       }
     }
   }
+
+  // 执行前二次复核全部快照源（防预检与执行之间的替换竞争）
+  await host.options.beforeRestoreExecute?.();
+  for (const [verifiedPath, expectedRecord] of integrityReport.verifiedPaths.entries()) {
+    await reverifySnapshotSourceBeforeMove(verifiedPath, expectedRecord);
+  }
+
   const uniqueDisplacedCount = displacedItems.filter(item => !item.isSidecar).length;
-  await executeMoves(manifestPath, manifest, operations, move => host.guardJournalMove(dir, move), {
-    restoredAt: new Date().toISOString(), displacedCount: uniqueDisplacedCount,
-    displaced: displacedItems.map(item => ({ from: item.original, to: item.displaced })),
-  });
+  const displacedSidecarCount = displacedItems.filter(item => Boolean(item.isSidecar)).length;
+  await executeMoves(
+    manifestPath,
+    manifest,
+    operations,
+    async move => {
+      await host.guardJournalMove(dir, move);
+      const expectedRecord = integrityReport.verifiedPaths.get(move.from);
+      if (expectedRecord) {
+        await reverifySnapshotSourceBeforeMove(move.from, expectedRecord);
+      }
+    },
+    {
+      restoredAt: new Date().toISOString(),
+      displacedCount: uniqueDisplacedCount,
+      displacedFilesCount: displacedItems.length,
+      displacedSidecarCount,
+      displaced: displacedItems.map(item => ({ from: item.original, to: item.displaced, isSidecar: Boolean(item.isSidecar) })),
+    },
+  );
   host.clearCachedProtectedSummary();
   const restoredLogicalNames = new Set(plans.map(plan => plan.entryName));
 
@@ -566,6 +670,13 @@ export async function restoreSnapshotFromVaultForHost(
     restored: restoredNames.length,
     items: restoredNames,
     displacedCount: uniqueDisplacedCount,
+    displacedFilesCount: displacedItems.length,
+    displacedSidecarCount,
+    displacedDetails: displacedItems.map(item => ({
+      from: item.original,
+      to: item.displaced,
+      isSidecar: Boolean(item.isSidecar),
+    })),
     message: uniqueDisplacedCount > 0
       ? bt('maintenance.restore.success_displaced', { titles, count: uniqueDisplacedCount })
       : bt('maintenance.restore.success', { titles }),

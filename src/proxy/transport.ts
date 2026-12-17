@@ -3,8 +3,13 @@ import * as https from 'node:https';
 import type * as tls from 'node:tls';
 import type { ProxyFetchFactoryOptions } from './types.js';
 import { unbracketHost } from './url.js';
-import { isMandatoryLoopbackHost, shouldBypassProxy } from './bypass.js';
-import { getRuntimeProxyConfig, resolveEffectiveProxy } from './config.js';
+import { isMandatoryLoopbackHost } from './bypass.js';
+import {
+  ProxyConfigurationError,
+  decideProxyRoute,
+  getRuntimeProxyConfig,
+  resolveEffectiveProxy,
+} from './config.js';
 import {
   DEFAULT_MAX_RESPONSE_BYTES,
   DEFAULT_PROXY_TIMEOUT_MS,
@@ -312,12 +317,12 @@ export function createProxyFetch(options?: ProxyFetchFactoryOptions): typeof glo
     };
 
     const resolved = await resolveProxyFn();
-    const initialProxyStr = currentUrl.protocol === 'https:' ? resolved.httpsUrl : resolved.httpUrl;
-    if (
-      resolved.mode === 'off' ||
-      !initialProxyStr ||
-      shouldBypassProxy(currentUrl, resolved.exceptions)
-    ) {
+    const initialDecision = decideProxyRoute(currentUrl, resolved);
+    if (initialDecision.action === 'block') {
+      throw new ProxyConfigurationError(initialDecision.code, initialDecision.message);
+    }
+    const mustInspectEveryRedirectHop = resolved.mode === 'manual';
+    if (initialDecision.action === 'direct' && !mustInspectEveryRedirectHop) {
       return enforceDirectMaxBytes(await getDirectFetch()(input, withDirectTimeout(init, signal)));
     }
 
@@ -332,10 +337,13 @@ export function createProxyFetch(options?: ProxyFetchFactoryOptions): typeof glo
         throw getAbortReason(signal);
       }
 
-      const hopProxyStr = currentUrl.protocol === 'https:' ? resolved.httpsUrl : resolved.httpUrl;
+      const hopDecision = decideProxyRoute(currentUrl, resolved);
+      if (hopDecision.action === 'block') {
+        throw new ProxyConfigurationError(hopDecision.code, hopDecision.message);
+      }
       let response: Response;
 
-      if (!hopProxyStr || shouldBypassProxy(currentUrl, resolved.exceptions)) {
+      if (hopDecision.action === 'direct') {
         const directInit: RequestInit = {
           method: currentMethod,
           headers: currentHeaders,
@@ -347,7 +355,7 @@ export function createProxyFetch(options?: ProxyFetchFactoryOptions): typeof glo
           await getDirectFetch()(currentUrl.href, withDirectTimeout(directInit, signal)),
         );
       } else {
-        const proxyUrl = new URL(hopProxyStr);
+        const proxyUrl = new URL(hopDecision.proxyUrl);
         response = await sendSingleProxiedHttpRequest({
           targetUrl: currentUrl,
           proxyUrl,

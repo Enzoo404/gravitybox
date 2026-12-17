@@ -448,6 +448,14 @@ export class LocalizationCoordinator {
         if (updated) {
           this.clearBootCache();
           this.deps.clearSharedBootCache();
+          // 后台补拉官中叠层成功后，向已挂载且匹配该 bundleSha 的活跃会话热推更新，避免需重启才生效。
+          for (const session of this.deps.getPages().values()) {
+            if (session.detaching || session.upstreamNativeLocalized) continue;
+            if (session.bundleSha256 && session.bundleSha256 !== sha) continue;
+            void this.deps.refreshRegistration(session)
+              .then(() => this.deps.queueBootstrap(session, false))
+              .catch(() => {});
+          }
         }
       }
       const effectiveDict = this.effectiveDictionary(undefined, sha);

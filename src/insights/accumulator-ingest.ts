@@ -74,8 +74,8 @@ export function addEventToState(state: InsightsAccumulatorState, ev: InsightEven
       cache_write_tokens: ev.cache_write_tokens,
       priced: ev.priced,
       usd: ev.usd,
-      readSaved: evReadSaved,
-      writePremium: evWritePremium,
+      readSaved: evReadSaved + evWriteSaved,
+      writePremium: evWritePremium + evReadPremium,
     };
     if (state.hasIncompleteIdentitySnapshots) {
       // D23: Only buffer events that could plausibly match an incomplete-identity snapshot (avoid O(N) buffering of unrelated accounts)
@@ -239,8 +239,8 @@ export function addEventToState(state: InsightsAccumulatorState, ev: InsightEven
   }
   if (ev.priced) {
     cb.usd += ev.usd;
-    cb.cacheReadSavedUsd += evReadSaved;
-    cb.cacheWritePremiumUsd += evWritePremium;
+    cb.cacheReadSavedUsd += evReadSaved + evWriteSaved;
+    cb.cacheWritePremiumUsd += evWritePremium + evReadPremium;
     cb.pricedTokens += ev.total_tokens;
     cb.pricedRequests += 1;
   }

@@ -1,0 +1,377 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
+
+test('P0-01: hud-scan projectedGenBlobCache 经 postMessage transfer 后二次扫描仍保持完整数据', async () => {
+  const { executeHudScan } = await import('../dist/sqlite/hud-scan.js');
+  const dir = await mkdtemp(join(tmpdir(), 'gb-audit-p0-01-'));
+  const dbPath = join(dir, 'conv.sqlite');
+  try {
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE steps (
+        idx INTEGER PRIMARY KEY,
+        step_type INTEGER,
+        status INTEGER,
+        metadata BLOB,
+        data BLOB,
+        render_info BLOB,
+        step_payload BLOB
+      );
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE chat_turn (idx INTEGER PRIMARY KEY, data BLOB);
+    `);
+    // 构造 > 64KB 的 protobuf gen_metadata 行：顶层保留字段 2 (0x12) + 大填充未知字段 99
+    const modelBytes = Buffer.from('gemini-3.8-pro', 'utf8');
+    const field2 = Buffer.concat([Buffer.from([0x12, modelBytes.length]), modelBytes]);
+    const paddingLen = 70_000;
+    const varintLen = [];
+    let v = paddingLen;
+    while (v >= 0x80) {
+      varintLen.push((v & 0x7f) | 0x80);
+      v >>>= 7;
+    }
+    varintLen.push(v);
+    // field 99 wire type 2 => (99 << 3) | 2 = 794 => varint [0x9a, 0x06]
+    const field99 = Buffer.concat([Buffer.from([0x9a, 0x06, ...varintLen]), Buffer.alloc(paddingLen, 0x41)]);
+    const bigBlob = Buffer.concat([field2, field99]);
+    db.prepare('INSERT INTO gen_metadata(idx, data) VALUES(?, ?)').run(0, bigBlob);
+    db.close();
+
+    // 第一次扫描 + 模拟 sqlite-worker postMessage transfer 转移所有权
+    const out1 = executeHudScan({ dbPath, genMode: 'full', maxGenBytes: 1024 * 1024 });
+    assert.equal(out1.result.genBlobs.length, 1);
+    assert.ok(out1.result.genBlobs[0].data.byteLength > 0);
+    const { port1, port2 } = new MessageChannel();
+    port1.postMessage({ res: out1.result }, out1.transfers);
+    port1.close();
+    port2.close();
+
+    // 第二次扫描命中同一常驻 projectedGenBlobCache：不得因前次 transfer 变成 0 字节僵尸缓存
+    const out2 = executeHudScan({ dbPath, genMode: 'full', maxGenBytes: 1024 * 1024 });
+    assert.equal(out2.result.genBlobs.length, 1);
+    assert.ok(out2.result.genBlobs[0].data.byteLength > 0, '二次扫描命中的缓存数据不得被抽空为 0 字节');
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('P0-02 & P1-25: invariants 拦截 Windows Rust 宿主调用未注册 IPC 命令与注释隔断的凭据 Debug', async () => {
+  const { evaluateSecurityInvariants } = await import('../tools/gate/invariants.mjs');
+  const tmp = await mkdtemp(join(tmpdir(), 'gb-audit-inv-'));
+  try {
+    await mkdir(join(tmp, 'src/ipc'), { recursive: true });
+    await mkdir(join(tmp, 'windows/app/src-tauri/src'), { recursive: true });
+    await mkdir(join(tmp, 'windows/win-helper/src'), { recursive: true });
+    await writeFile(
+      join(tmp, 'src/ipc/router.ts'),
+      "export const READ_COMMANDS = new Set(['ping', 'status']);\n",
+      'utf8',
+    );
+    await writeFile(
+      join(tmp, 'windows/app/src-tauri/src/lib.rs'),
+      'fn boot() { let _ = backend.request(serde_json::json!({ "command": "live_status" })); }\n',
+      'utf8',
+    );
+    await writeFile(
+      join(tmp, 'windows/win-helper/src/account_misc.rs'),
+      '#[derive(Debug)]\n/// doc comment between derive and struct\n#[allow(dead_code)]\npub struct Leak { pub access_token: String }\n',
+      'utf8',
+    );
+    const res = evaluateSecurityInvariants(tmp);
+    assert.equal(res.ok, false);
+    assert.ok(
+      res.findings.some((f) => f.ruleId === 'invariants/ipc-backend-contract' && f.message.includes('live_status')),
+      '应拦截 Rust 宿主未注册 IPC 命令 live_status',
+    );
+    assert.ok(
+      res.findings.some((f) => f.ruleId === 'invariants/rust-credential-no-debug' && f.message.includes('Leak')),
+      '应拦截非 cred 文件名且被注释/属性隔断的 Rust 凭据 Debug 派生',
+    );
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('P0-03: smoke-test-win-package.mjs 的 validateIpcSessionRecord 可正常校验会话并无 ReferenceError', async () => {
+  const { validateIpcSessionRecord } = await import('../tools/smoke-test-win-package.mjs');
+  const stateDir = resolve(tmpdir(), 'gb-win-smoke-state');
+  const hash16 = createHash('sha256').update(stateDir.toLowerCase(), 'utf8').digest('hex').slice(0, 16);
+  const valid = validateIpcSessionRecord(
+    {
+      schema: 1,
+      pipeName: `\\\\.\\pipe\\gravitybox-${hash16}-0123456789abcdef`,
+      authToken: 'a'.repeat(64),
+      pid: 4242,
+    },
+    stateDir,
+  );
+  assert.ok(valid);
+  assert.equal(valid.pid, 4242);
+  assert.equal(
+    validateIpcSessionRecord(
+      {
+        schema: 1,
+        pipeName: `\\\\.\\pipe\\gravitybox-${hash16}-0123456789abcdef`,
+        authToken: 'not-a-hex-token',
+        pid: 4242,
+      },
+      stateDir,
+    ),
+    null,
+  );
+});
+
+test('P0-04 & P0-05: Gate 缓存键完备性与 release --skip-build 拦截', async () => {
+  const { buildGateRegistry } = await import('../tools/gate/registry.mjs');
+  const { runGateCli } = await import('../tools/gate.mjs');
+  const gates = new Map(buildGateRegistry().map((g) => [g.id, g]));
+
+  const privacyInputs = await gates.get('privacy').inputs({ profile: 'pr', options: {} });
+  assert.ok(privacyInputs.dirs.includes('windows'));
+  assert.ok(privacyInputs.dirs.includes('site'));
+
+  const invInputs = await gates.get('invariants').inputs({ profile: 'pr', options: {} });
+  assert.ok(invInputs.dirs.includes('src'));
+
+  const archInputs = await gates.get('arch').inputs({ profile: 'pr', options: {} });
+  assert.ok(archInputs.dirs.includes('tools'));
+
+  const depInputs = await gates.get('dep-audit').inputs({ profile: 'pr', options: { strict: true } });
+  assert.ok(depInputs.files.includes('windows/win-helper/Cargo.lock'));
+  assert.equal(depInputs.extra.strict, true);
+  assert.match(depInputs.extra.utcDay, /^\d{4}-\d{2}-\d{2}$/);
+
+  await assert.rejects(() => runGateCli(['release', '--skip-build'], ROOT), /release 档禁止使用 --skip-build/);
+});
+
+test('P1-01 & P2-01: 代理密码含 /?# 完整脱敏且 sanitizeError 拦截 Google refresh_token 与 /home 路径', async () => {
+  const { redactProxyUrl, proxyUrlHasCredentials } = await import('../dist/proxy/url.js');
+  const { sanitizeError } = await import('../dist/files.js');
+  const { sanitizeErrorMessage } = await import('../dist/errors.js');
+
+  assert.equal(redactProxyUrl('http://alice:sec/ret@127.0.0.1:7890'), 'http://alice:[REDACTED]@127.0.0.1:7890');
+  assert.equal(redactProxyUrl('http://secretpass/123@127.0.0.1:7890'), 'http://[REDACTED]@127.0.0.1:7890');
+  assert.equal(redactProxyUrl('http://127.0.0.1:7890/path?email=a@example.test'), 'http://127.0.0.1:7890');
+  assert.equal(proxyUrlHasCredentials('http://alice:sec/ret@127.0.0.1:7890'), true);
+
+  const errSlash = sanitizeError('connect failed via http://alice:sec/ret@127.0.0.1:7890');
+  assert.ok(!errSlash.includes('sec/ret'), `不应泄露密码：${errSlash}`);
+  assert.ok(errSlash.includes('[REDACTED_API_KEY]@127.0.0.1:7890'));
+
+  const errRefresh = sanitizeError('oauth err token=1//0gAbCdEfGhIjKlMnOpQrStUvWxYz1234567890');
+  assert.ok(!errRefresh.includes('1//0gAbCdEf'), `不应泄露 refresh_token：${errRefresh}`);
+
+  const errHome = sanitizeErrorMessage(new Error('cannot read /home/alice/secret.json'));
+  assert.ok(!errHome.includes('/home/alice'), `不应泄露 /home 路径：${errHome}`);
+});
+
+test('P1-05: canonicalPayload 限制嵌套深度，不触发栈溢出', async () => {
+  const { canonicalPayload } = await import('../dist/ipc-idempotency.js');
+  let deep = 1;
+  for (let i = 0; i < 200; i++) deep = [deep];
+  assert.throws(() => canonicalPayload({ command: 'ping', a: deep }), /nesting depth exceeded/);
+});
+
+test('P1-06: guardAccountDeletionWithRollback 拦截 pending 态无 .rollback.json 时的目标账号删除', async () => {
+  const { guardAccountDeletionWithRollback } = await import('../dist/accounts/switch-purges.js');
+  const { ReentrantMutex } = await import('../dist/mutex.js');
+  const dir = await mkdtemp(join(tmpdir(), 'gb-audit-p1-06-'));
+  try {
+    const journalPath = join(dir, 'account-switch-journal-stable.json');
+    const rollbackPath = join(dir, 'account-switch-journal-stable.rollback.json');
+    const accPath = join(dir, 'accounts', 'acc-target.json');
+    await writeFile(
+      journalPath,
+      JSON.stringify({
+        status: 'pending',
+        targetAccountId: 'acc-target',
+        files: [{ path: accPath }],
+      }),
+      'utf8',
+    );
+    await assert.rejects(
+      () =>
+        guardAccountDeletionWithRollback(
+          {
+            stateDir: dir,
+            getJournalPath: () => journalPath,
+            getRollbackPath: () => rollbackPath,
+            purgeQueueMutex: new ReentrantMutex(),
+            nowMs: () => Date.now(),
+            locked: async (op) => op(),
+            guardStopped: async () => {},
+            reconcileRollback: async () => 'none',
+            getAccount: async () => null,
+          },
+          'acc-target',
+        ),
+      /回滚|未完成|unfinished|rollback/i,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('P1-09: finalizeDeferredQuotaAttribution 不清零已归因的完整周期快照', async () => {
+  const { computeInsightsReport } = await import('../dist/usage-insights.js');
+  const baseTs = Math.floor(Date.parse('2026-12-10T00:00:00Z') / 1000);
+  const events = [
+    {
+      timestamp: baseTs + 600,
+      account_id: 'acc-a',
+      account_email_lower: 'a@example.com',
+      env_kind: 'local',
+      env_id: 'local',
+      model: 'claude-sonnet-4-6',
+      thinking_effort: '',
+      input_tokens: 1000,
+      output_tokens: 500,
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      total_tokens: 1500,
+      streaming_duration_seconds: null,
+      ttft_seconds: null,
+      source_id: 's1',
+      db_file: 'c1.sqlite',
+      trajectory_id: 't1',
+      generation_index: 0,
+      execution: 'e1',
+      account_type: 'consumer',
+      usd: 1.25,
+      priced: true,
+    },
+    {
+      timestamp: baseTs + 7200,
+      account_id: 'acc-b',
+      account_email_lower: 'b@example.com',
+      env_kind: 'local',
+      env_id: 'local',
+      model: 'claude-sonnet-4-6',
+      thinking_effort: '',
+      input_tokens: 2000,
+      output_tokens: 500,
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      total_tokens: 2500,
+      streaming_duration_seconds: null,
+      ttft_seconds: null,
+      source_id: 's2',
+      db_file: 'c2.sqlite',
+      trajectory_id: 't2',
+      generation_index: 0,
+      execution: 'e2',
+      account_type: 'consumer',
+      usd: 2.5,
+      priced: true,
+    },
+  ];
+  const snapshots = [
+    {
+      snapshot_key: 'snap-a',
+      account_id: 'acc-a',
+      account_email: 'a@example.com',
+      account_email_lower: 'a@example.com',
+      pool_key: 'claude',
+      window_kind: '5h',
+      cycle_start_sec: baseTs,
+      cycle_reset_sec: baseTs + 3600,
+      first_observed_at: baseTs + 100,
+      last_observed_at: baseTs + 1200,
+      peak_observed_at: baseTs + 1200,
+      min_remaining_pct: 50,
+      max_used_pct: 50,
+      latest_remaining_pct: 50,
+      observation_count: 2,
+    },
+    {
+      // 不完整身份快照（缺少 account_id）触发 hasIncompleteIdentitySnapshots = true
+      snapshot_key: 'snap-b',
+      account_id: '',
+      account_email: 'b@example.com',
+      account_email_lower: 'b@example.com',
+      pool_key: 'claude',
+      window_kind: '5h',
+      cycle_start_sec: baseTs + 5000,
+      cycle_reset_sec: baseTs + 9000,
+      first_observed_at: baseTs + 5100,
+      last_observed_at: baseTs + 8000,
+      peak_observed_at: baseTs + 8000,
+      min_remaining_pct: 50,
+      max_used_pct: 50,
+      latest_remaining_pct: 50,
+      observation_count: 2,
+    },
+  ];
+  const report = computeInsightsReport(events, snapshots, {
+    period: 'all',
+    asOfSeconds: baseTs + 10_000,
+    preferredQuotaAccountId: 'acc-a',
+  });
+  const quotaCard = report.cards.quota_value;
+  assert.equal(quotaCard.data.multi_account_isolated, true, 'acc-a 与 acc-b 两个账号的有效周期应全部保留');
+  assert.equal(quotaCard.data.observed_account_count, 2, '完整周期 acc-a 不应被 finalizeDeferredQuotaAttribution 清零');
+  assert.ok(quotaCard.data.valid_cycle_count >= 1, 'acc-a 至少应有 1 个非零周期点');
+});
+
+test('P1-11(F06核实): gemini-2.5-flash 维持 F06 既有本地核价边界契约', async () => {
+  const { resolvePricingForTimestamp } = await import('../dist/pricing/temporal-pricing.js');
+  const { readFileSync } = await import('node:fs');
+  const catalog = JSON.parse(readFileSync(join(ROOT, 'assets/model-catalog.json'), 'utf8'));
+  const before = resolvePricingForTimestamp(
+    catalog.prices['gemini-2.5-flash'],
+    Math.floor(Date.parse('2026-11-01T12:00:00Z') / 1000),
+  );
+  const after = resolvePricingForTimestamp(
+    catalog.prices['gemini-2.5-flash'],
+    Math.floor(Date.parse('2026-11-12T12:00:00Z') / 1000),
+  );
+  assert.equal(before, null);
+  assert.ok(after !== null);
+  assert.equal(after.input, 0.3);
+});
+
+test('P1-17: UpstreamI18nOverlayStore 瞬时超时失败后冷却过期可重试恢复', async () => {
+  const { UpstreamI18nOverlayStore } = await import('../dist/controller/upstream-i18n-overlay.js');
+  const store = new UpstreamI18nOverlayStore();
+  let calls = 0;
+  const ok1 = await store.ensureForOrigin('http://127.0.0.1:9999', 'sha-test-1', {
+    appVersion: '2.41.1',
+    fetcher: async () => {
+      calls += 1;
+      throw new Error('timeout');
+    },
+  });
+  assert.equal(ok1, false);
+  assert.equal(calls, 1);
+
+  // 模拟冷却时间已过（修改内部 failedAtMs）后再次调用应重试并成功
+  const cached = store.overlayBySha.get('sha-test-1');
+  assert.ok(cached && typeof cached.failedAtMs === 'number');
+  cached.failedAtMs = Date.now() - 60_000;
+  const ok2 = await store.ensureForOrigin('http://127.0.0.1:9999', 'sha-test-1', {
+    appVersion: '2.41.1',
+    fetcher: async () => {
+      calls += 1;
+      return { Settings: '设置' };
+    },
+  });
+  assert.equal(ok2, true);
+  assert.equal(calls, 2);
+});
+
+test('P1-23: scope.mjs 识别动态 URL 导入，改动 src/poster/orbit.ts 命中 test/poster-layout.test.mjs', async () => {
+  const { resolveImpactedTestFiles } = await import('../tools/gate/scope.mjs');
+  const impacted = resolveImpactedTestFiles(ROOT, ['src/poster/orbit.ts']);
+  assert.ok(
+    impacted.fallbackToAll || impacted.tests.includes('test/poster-layout.test.mjs'),
+    `应命中 test/poster-layout.test.mjs，实际：${impacted.tests.join(', ')}`,
+  );
+});

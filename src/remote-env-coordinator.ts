@@ -224,14 +224,27 @@ export class RemoteEnvCoordinator {
         if (!prev || prev.state !== t.state || prev.email !== t.email) {
           shouldTriggerSync = true;
         }
-        if (t.email && (!prev || prev.state !== t.state || prev.email !== t.email || heartbeatDue)) {
+        if (heartbeatDue) {
           this.lastRemoteHeartbeatAtMs.set(t.environmentId, nowMs);
+          this.deps.remoteSyncCoordinator.observationStore.recordConnectionHeartbeat(
+            t.environmentId,
+            t.hostLabel,
+            Math.floor(nowMs / 1000)
+          );
+        }
+        const verifiedAtMs =
+          typeof t.lastIdentityVerifiedAt === 'number' && Number.isFinite(t.lastIdentityVerifiedAt) && t.lastIdentityVerifiedAt > 0
+            ? t.lastIdentityVerifiedAt
+            : 0;
+        const identityVerified = !t.reconnected && t.state === 'connected' && Boolean(t.email) && verifiedAtMs > 0;
+        if (identityVerified && (!prev || prev.state !== t.state || prev.email !== t.email)) {
           this.deps.remoteSyncCoordinator.recordObservation({
             hostLabel: t.hostLabel,
             environmentId: t.environmentId,
             email: t.email,
             matchedLocalAccountId: t.matchedLocalAccountId ?? this.deps.matchCachedAccountId(t.email) ?? null,
             accountType: t.accountType,
+            observedAtSec: Math.floor(verifiedAtMs / 1000),
           });
         }
       }

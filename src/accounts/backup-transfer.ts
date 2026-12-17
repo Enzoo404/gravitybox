@@ -547,63 +547,132 @@ export async function exportAccountsBackupWithHost(
   if (isInsideStateDir(resolvedPath, resolvedStateDir)) {
     throw new Error(bt('accounts.export.err.invalid_path'));
   }
-  const parentDir = dirname(resolvedPath);
-  const parentInfo = await lstat(parentDir).catch(() => null);
-  if (
-    !parentInfo ||
-    !parentInfo.isDirectory() ||
-    parentInfo.isSymbolicLink() ||
-    !isOwnedByCurrentUser(parentInfo) ||
-    !(await verifyWindowsEntryOwned(parentDir))
-  ) {
-    throw new Error(bt('accounts.export.err.invalid_parent'));
-  }
-  let realParentDir: string;
-  try {
-    realParentDir = await realpath(parentDir);
-  } catch {
-    throw new Error(bt('accounts.export.err.invalid_parent'));
-  }
-  const canonicalTarget = join(realParentDir, basename(resolvedPath));
-  const realStateDir = await realpath(resolvedStateDir).catch((err: NodeJS.ErrnoException) => {
-    if (err?.code === 'ENOENT') return resolvedStateDir;
-    throw new Error(bt('accounts.export.err.invalid_path'));
-  });
-  if (isInsideStateDir(canonicalTarget, realStateDir)) {
-    throw new Error(bt('accounts.export.err.invalid_path'));
-  }
-  const existingInfo = await lstat(resolvedPath).catch((err: NodeJS.ErrnoException) => {
-    if (err?.code === 'ENOENT') return null;
-    throw err;
-  });
-  if (
-    existingInfo &&
-    (!existingInfo.isFile() ||
-      existingInfo.isSymbolicLink() ||
-      !isOwnedByCurrentUser(existingInfo) ||
-      !(await verifyWindowsEntryOwned(resolvedPath)))
-  ) {
-    throw new Error(bt('files.refuse_non_user_file'));
-  }
-
   await host.init();
   return host.withWriteLock(async () => {
+    const parentDir = dirname(resolvedPath);
+    const parentInfo = await lstat(parentDir).catch(() => null);
+    if (
+      !parentInfo ||
+      !parentInfo.isDirectory() ||
+      parentInfo.isSymbolicLink() ||
+      !isOwnedByCurrentUser(parentInfo) ||
+      !(await verifyWindowsEntryOwned(parentDir))
+    ) {
+      throw new Error(bt('accounts.export.err.invalid_parent'));
+    }
+    let realParentDir: string;
+    try {
+      realParentDir = await realpath(parentDir);
+    } catch {
+      throw new Error(bt('accounts.export.err.invalid_parent'));
+    }
+    const canonicalTarget = join(realParentDir, basename(resolvedPath));
+    const realStateDir = await realpath(resolvedStateDir).catch((err: NodeJS.ErrnoException) => {
+      if (err?.code === 'ENOENT') return resolvedStateDir;
+      throw new Error(bt('accounts.export.err.invalid_path'));
+    });
+    if (isInsideStateDir(canonicalTarget, realStateDir)) {
+      throw new Error(bt('accounts.export.err.invalid_path'));
+    }
+    const existingInfo = await lstat(canonicalTarget).catch((err: NodeJS.ErrnoException) => {
+      if (err?.code === 'ENOENT') return null;
+      throw err;
+    });
+    if (
+      existingInfo &&
+      (!existingInfo.isFile() ||
+        existingInfo.isSymbolicLink() ||
+        !isOwnedByCurrentUser(existingInfo) ||
+        !(await verifyWindowsEntryOwned(canonicalTarget)))
+    ) {
+      throw new Error(bt('files.refuse_non_user_file'));
+    }
+
     const index = await host.loadIndex();
+    const indexAccounts = Array.isArray(index?.accounts) ? index.accounts : [];
+    const seenIndexIds = new Set<string>();
+    const duplicateIndexIds = new Set<string>();
+    for (const summary of indexAccounts) {
+      const id = typeof summary?.id === 'string' ? summary.id.trim() : '';
+      if (!id) continue;
+      if (seenIndexIds.has(id)) {
+        duplicateIndexIds.add(id);
+      } else {
+        seenIndexIds.add(id);
+      }
+    }
+
+    const expectedIds: string[] = [];
+    if (selectedIds !== null) {
+      for (const id of selectedIds) {
+        expectedIds.push(id);
+      }
+    } else {
+      for (const summary of indexAccounts) {
+        const id = typeof summary?.id === 'string' ? summary.id.trim() : '';
+        if (!id) {
+          throw new Error('ACCOUNTS_BACKUP_INCOMPLETE: invalid empty account id in index');
+        }
+        expectedIds.push(id);
+      }
+    }
+
+    if (expectedIds.length === 0) {
+      throw new Error(bt('accounts.export.err.no_accounts'));
+    }
+
+    const expectedSet = new Set(expectedIds);
+    const conflictingDuplicates = [...duplicateIndexIds].filter(id => expectedSet.has(id));
+    if (conflictingDuplicates.length > 0) {
+      throw new Error(
+        `ACCOUNTS_BACKUP_INCOMPLETE: duplicate account index entries detected (${conflictingDuplicates.length})`
+      );
+    }
+
     const exportedAccounts: Array<Record<string, unknown>> = [];
     const exportedIds = new Set<string>();
-    for (const summary of index.accounts) {
-      if (selectedIds !== null && !selectedIds.has(summary.id)) continue;
-      let acc: Account | null;
-      try {
-        acc = await host.getAccount(summary.id);
-      } catch (err) {
-        if (selectedIds !== null) throw err;
+    const seenEmailsLower = new Set<string>();
+    let unreadableCount = 0;
+    let missingCount = 0;
+    let missingCredentialsCount = 0;
+    let invalidReimportCount = 0;
+    let duplicateEmailCount = 0;
+
+    for (const id of expectedSet) {
+      if (!seenIndexIds.has(id)) {
+        missingCount += 1;
         continue;
       }
-      if (!acc || !acc.token?.refresh_token) continue;
-      exportedIds.add(summary.id);
+      let acc: Account | null;
+      try {
+        acc = await host.getAccount(id);
+      } catch {
+        unreadableCount += 1;
+        continue;
+      }
+      if (!acc) {
+        missingCount += 1;
+        continue;
+      }
+      const email = typeof acc.email === 'string' ? acc.email.trim() : '';
+      const refreshToken = typeof acc.token?.refresh_token === 'string' ? acc.token.refresh_token.trim() : '';
+      if (!refreshToken) {
+        missingCredentialsCount += 1;
+        continue;
+      }
+      if (!email) {
+        invalidReimportCount += 1;
+        continue;
+      }
+      const emailLower = email.toLowerCase();
+      if (seenEmailsLower.has(emailLower)) {
+        duplicateEmailCount += 1;
+        continue;
+      }
+      seenEmailsLower.add(emailLower);
+      exportedIds.add(id);
       exportedAccounts.push({
-        email: acc.email,
+        email,
         name: acc.name ?? null,
         custom_label: acc.custom_label ?? null,
         protected_models: acc.protected_models ?? [],
@@ -611,11 +680,11 @@ export async function exportAccountsBackupWithHost(
         last_used: acc.last_used,
         token: {
           access_token: acc.token.access_token,
-          refresh_token: acc.token.refresh_token,
+          refresh_token: refreshToken,
           token_type: acc.token.token_type || 'Bearer',
           expires_in: acc.token.expires_in,
           expiry_timestamp: acc.token.expiry_timestamp,
-          email: acc.token.email ?? acc.email,
+          email: acc.token.email ?? email,
           project_id: acc.token.project_id ?? null,
           oauth_client_key: acc.token.oauth_client_key ?? null,
           is_gcp_tos: Boolean(acc.token.is_gcp_tos),
@@ -624,15 +693,22 @@ export async function exportAccountsBackupWithHost(
         },
       });
     }
-    if (exportedAccounts.length === 0) {
+
+    const failedTotal =
+      unreadableCount + missingCount + missingCredentialsCount + invalidReimportCount + duplicateEmailCount;
+    if (exportedAccounts.length === 0 && failedTotal === missingCount) {
       throw new Error(bt('accounts.export.err.no_accounts'));
     }
-    // H-36: When explicit accountIds were requested, never silently drop missing/unreadable accounts.
-    if (selectedIds !== null) {
-      const missingIds = [...selectedIds].filter(id => !exportedIds.has(id));
-      if (missingIds.length > 0) {
-        throw new Error(bt('accounts.err.not_found_by_id', { id: missingIds.join(', ') }));
-      }
+    if (failedTotal > 0 || exportedIds.size !== expectedSet.size) {
+      const reasons: string[] = [];
+      if (unreadableCount > 0) reasons.push(`unreadable=${unreadableCount}`);
+      if (missingCount > 0) reasons.push(`not found/missing=${missingCount}`);
+      if (missingCredentialsCount > 0) reasons.push(`missing_credentials=${missingCredentialsCount}`);
+      if (invalidReimportCount > 0) reasons.push(`invalid_record=${invalidReimportCount}`);
+      if (duplicateEmailCount > 0) reasons.push(`duplicate_email=${duplicateEmailCount}`);
+      throw new Error(
+        `ACCOUNTS_BACKUP_INCOMPLETE: requested=${expectedSet.size}, failed=${failedTotal} (${reasons.join(', ')})`
+      );
     }
     // H-35: Enforce symmetrical count & byte limits so every exported GravityBox backup can be re-imported completely.
     if (exportedAccounts.length > MAX_GRAVITYBOX_BACKUP_ACCOUNTS) {
@@ -650,7 +726,7 @@ export async function exportAccountsBackupWithHost(
     if (serializedBytes > MAX_GRAVITYBOX_BACKUP_BYTES) {
       throw new Error(bt('accounts.import.err.file_too_large'));
     }
-    await atomicJson(resolvedPath, payload);
+    await atomicJson(canonicalTarget, payload);
     return { path: resolvedPath, count: exportedAccounts.length };
   });
 }

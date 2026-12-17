@@ -57,8 +57,10 @@ import {
     getActivePinBounds,
 } from './usage/ledger-storage.js';
 import {
+    LedgerCompactionError,
     compactLedgerFileWithRollback,
     isLedgerStorageCompacted,
+    verifyDatabaseIntegrity,
 } from './usage/ledger-compact.js';
 import { invalidateAggregateIndexCache } from './usage-aggregate.js';
 import { getDbIdentity } from './usage/worker-validation.js';
@@ -200,11 +202,33 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                     if (compactRes.compacted) {
                         invalidateAggregateIndexCache(getDbIdentity(path));
                     }
-                } catch {
-                    // Rollback already restored pre-compaction file; fall through to standard maintenance without blocking writes.
+                } catch (compactErr) {
+                    const canSafelyContinue =
+                        compactErr instanceof LedgerCompactionError &&
+                        compactErr.safeToContinueWrites &&
+                        (compactErr.recoveryStatus === 'not_needed' ||
+                            compactErr.recoveryStatus === 'restored' ||
+                            compactErr.recoveryStatus === 'preserved_live' ||
+                            compactErr.recoveryStatus === 'preserved_live_newer_data');
+                    if (!canSafelyContinue) {
+                        throw compactErr;
+                    }
                 }
                 db = new DatabaseSync(path);
                 db.exec('PRAGMA busy_timeout=3000; PRAGMA cache_size=-8192; PRAGMA temp_store=MEMORY; PRAGMA synchronous=FULL;');
+                if (!compactedOk) {
+                    const integrity = verifyDatabaseIntegrity(db);
+                    if (!integrity.ok) {
+                        throw new LedgerCompactionError({
+                            code: 'LEDGER_COMPACT_POST_RECOVERY_UNHEALTHY',
+                            message: `Refusing to continue ledger write after compaction failure: ${integrity.detail}`,
+                            phase: 'recovery',
+                            recoveryStatus: 'failed',
+                            safeToContinueWrites: false,
+                            backupPath: null,
+                        });
+                    }
+                }
                 if (operation === 'prune') {
                     if (!compactedOk) runPruneMaintenance(db, operation);
                     return { pruned: true };

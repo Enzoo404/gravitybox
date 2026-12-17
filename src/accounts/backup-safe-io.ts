@@ -50,8 +50,8 @@ export async function readSafeLocalFile(
 ): Promise<Buffer> {
   // P1-02: Windows production path reads on a single Win32 handle inside win-helper
   // (verifies ancestor reparse points, leaf non-reparse/regular file, Owner SID, and bounded bytes atomically).
+  let fallbackToNodeHandle = false;
   if (isWindows() && !windowsFileOwnerCheckerHook) {
-    let fallbackToNodeHandle = false;
     try {
       const { readSafeFile, Win32HelperError } = await import('../platform/win32-helper.js');
       try {
@@ -89,7 +89,7 @@ export async function readSafeLocalFile(
   if (entrySt.isSymbolicLink() || !entrySt.isFile() || !isOwnedByCurrentUser(entrySt)) {
     throw new SafeLocalFileReadError('unsafe_file');
   }
-  if (!(await verifyWindowsEntryOwned(filePath))) {
+  if (!fallbackToNodeHandle && !(await verifyWindowsEntryOwned(filePath))) {
     throw new SafeLocalFileReadError('unsafe_file');
   }
 

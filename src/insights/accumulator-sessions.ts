@@ -57,6 +57,29 @@ export function reconcileEmailOnlySessions(state: InsightsAccumulatorState): voi
     for (const [m, tok] of fromSess.modelTokens.entries()) {
       existing.modelTokens.set(m, (existing.modelTokens.get(m) ?? 0) + tok);
     }
+    if (fromSess.turnTasks && fromSess.turnTasks.size > 0) {
+      if (!existing.turnTasks) existing.turnTasks = new Map();
+      for (const [turnIdx, srcTask] of fromSess.turnTasks.entries()) {
+        const dstTask = existing.turnTasks.get(turnIdx);
+        if (!dstTask) {
+          existing.turnTasks.set(turnIdx, {
+            ...srcTask,
+            modelTokens: new Map(srcTask.modelTokens),
+          });
+        } else {
+          dstTask.activeSec = Math.max(dstTask.activeSec, srcTask.activeSec);
+          dstTask.fallbackModelSec += srcTask.fallbackModelSec;
+          dstTask.llmSteps += srcTask.llmSteps;
+          dstTask.toolCalls = Math.max(dstTask.toolCalls, srcTask.toolCalls);
+          dstTask.tokens += srcTask.tokens;
+          dstTask.usd += srcTask.usd;
+          dstTask.lastTs = Math.max(dstTask.lastTs, srcTask.lastTs);
+          for (const [m, tok] of srcTask.modelTokens.entries()) {
+            dstTask.modelTokens.set(m, (dstTask.modelTokens.get(m) ?? 0) + tok);
+          }
+        }
+      }
+    }
     if (existing.eventsTruncated || fromSess.eventsTruncated || existing.events.length + fromSess.events.length > MAX_STORED_EVENTS_PER_SESSION) {
       existing.eventsTruncated = true;
       existing.events.length = 0;

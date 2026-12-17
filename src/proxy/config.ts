@@ -9,8 +9,63 @@ import {
   type ProxyRuntimeConfig,
   type SystemProxySnapshot,
 } from './types.js';
-import { normalizeManualProxyUrl, proxyUrlHasCredentials } from './url.js';
+import { normalizeManualProxyUrl, proxyUrlHasCredentials, unbracketHost } from './url.js';
+import { isMandatoryLoopbackHost, shouldBypassProxy } from './bypass.js';
 import { clearSystemProxyCache, readSystemProxySnapshot } from './system-proxy.js';
+
+export type ProxyRouteDecision =
+  | { action: 'direct'; reason: 'off' | 'loopback' | 'bypass' | 'system_direct' }
+  | { action: 'proxy'; proxyUrl: string; source: 'manual' | 'system' }
+  | { action: 'block'; code: 'PROXY_MANUAL_CONFIG_INVALID'; message: string };
+
+export class ProxyConfigurationError extends Error {
+  readonly code: 'PROXY_MANUAL_CONFIG_INVALID';
+
+  constructor(code: 'PROXY_MANUAL_CONFIG_INVALID', message: string) {
+    super(message);
+    this.name = 'ProxyConfigurationError';
+    this.code = code;
+  }
+}
+
+/**
+ * 普通 fetch 与流式下载共用的代理路由决策：
+ * - 受信任本机回环直连；
+ * - 显式关闭代理直连；
+ * - 无效手动代理访问外部地址时直接阻断（绝不静默回退直连，且不打印完整代理地址或凭据）；
+ * - 有效手动/系统代理返回规范化代理地址，系统代理遵守例外列表。
+ */
+export function decideProxyRoute(
+  targetUrl: URL,
+  resolved: EffectiveProxyResolution,
+): ProxyRouteDecision {
+  const host = unbracketHost(targetUrl.hostname.toLowerCase());
+  if (isMandatoryLoopbackHost(host)) {
+    return { action: 'direct', reason: 'loopback' };
+  }
+  if (resolved.mode === 'off' || resolved.source === 'off') {
+    return { action: 'direct', reason: 'off' };
+  }
+  if (resolved.mode === 'manual') {
+    const proxyStr = targetUrl.protocol === 'https:' ? resolved.httpsUrl : resolved.httpUrl;
+    if (resolved.source === 'invalid_manual' || !proxyStr) {
+      return {
+        action: 'block',
+        code: 'PROXY_MANUAL_CONFIG_INVALID',
+        message: 'Manual proxy configuration is invalid; external request blocked without direct fallback.',
+      };
+    }
+    return { action: 'proxy', proxyUrl: proxyStr, source: 'manual' };
+  }
+  if (shouldBypassProxy(targetUrl, resolved.exceptions)) {
+    return { action: 'direct', reason: 'bypass' };
+  }
+  const sysProxyStr = targetUrl.protocol === 'https:' ? resolved.httpsUrl : resolved.httpUrl;
+  if (!sysProxyStr) {
+    return { action: 'direct', reason: 'system_direct' };
+  }
+  return { action: 'proxy', proxyUrl: sysProxyStr, source: 'system' };
+}
 
 let runtimeProxyConfig: ProxyRuntimeConfig = {
   mode: 'off',
@@ -103,7 +158,19 @@ export function loadProxyConfigFromStateDir(
         const userInfo = reader(rawAuthRef);
         const schemeIdx = manualUrl.indexOf('://');
         if (userInfo && schemeIdx > 0) {
-          const assembled = `${manualUrl.slice(0, schemeIdx + 3)}${userInfo}@${manualUrl.slice(schemeIdx + 3)}`;
+          const encodePart = (part: string): string => {
+            if (!/[@:/?#\[\]]/.test(part)) {
+              try {
+                if (encodeURIComponent(decodeURIComponent(part)) === part) return part;
+              } catch {}
+            }
+            return encodeURIComponent(part);
+          };
+          const colonIdx = userInfo.indexOf(':');
+          const encodedUserInfo = colonIdx >= 0
+            ? `${encodePart(userInfo.slice(0, colonIdx))}:${encodePart(userInfo.slice(colonIdx + 1))}`
+            : encodePart(userInfo);
+          const assembled = `${manualUrl.slice(0, schemeIdx + 3)}${encodedUserInfo}@${manualUrl.slice(schemeIdx + 3)}`;
           try {
             manualUrl = normalizeManualProxyUrl(assembled);
           } catch {}

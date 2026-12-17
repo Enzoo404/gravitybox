@@ -308,7 +308,7 @@ enum UsageCsvExporter {
     ) -> String {
         let redactor = privacy ?? (maskPrivacy ? UsageExportPrivacy(accounts: UsageFilterSupport.extractAvailableAccounts(from: report), accountId: accountId) : nil)
         let report = redactor?.record(report) ?? report
-        let environmentId = redactor?.text(environmentId) ?? environmentId
+        let environmentId = redactor?.environmentId(environmentId) ?? environmentId
         let periodCell = UsageStreamingExportWriter.formatExactPeriodCell(
             period: period,
             startSec: startSec,

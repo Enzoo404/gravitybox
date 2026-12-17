@@ -236,6 +236,22 @@ export class Controller {
           void this.inspectBundleInBackground(origin, this.sessions.endpoint!.appVersion, initialBundle);
         } catch {}
       }
+      // 低频复探 2.41.1+ SPA 无刷新切换官方语言：仅对支持 chrome.i18n 的 2.41.0+ 版本生效，且仅在翻转时重引导。
+      const activeAppVer = this.sessions.endpoint?.appVersion ?? '';
+      const mayHaveUpstreamChromeI18n = /^2\.(?:4[1-9]|[5-9]\d)\.|^[3-9]\./.test(activeAppVer);
+      if (!this.paused && this.locale === 'zh-Hans' && mayHaveUpstreamChromeI18n) {
+        for (const session of this.sessions.pages.values()) {
+          if (session.detaching || !isValidExecutionContextId(session.contextId)) continue;
+          const prevNative = Boolean(session.upstreamNativeLocalized);
+          void this.probeSessionUpstreamLocale(session).then(() => {
+            if (session.detaching || this.sessions.stopped) return;
+            const nextNative = isUpstreamNativeChinese(session.upstreamLocale);
+            if (nextNative !== prevNative) {
+              void this.queueBootstrap(session, false).catch(() => {});
+            }
+          }).catch(() => {});
+        }
+      }
     } finally {
       this.localization.initialBundle = undefined;
     }
@@ -278,31 +294,25 @@ export class Controller {
     try {
       // Antigravity 2.41.1+ exposes its active official locale via main-world chrome.i18n.getUILanguage()
       // while leaving <html lang="en"> unchanged. Probe main world first, then fall back to isolated-world <html lang>.
-      let raw: unknown = '';
+      let normalized: string | null = null;
       if (typeof session.cdp.evaluate === 'function') {
         try {
           const mainLang: unknown = await session.cdp.evaluate(
             "(() => { try { const u = globalThis.chrome?.i18n?.getUILanguage?.(); return typeof u === 'string' ? u.trim() : ''; } catch { return ''; } })()"
           );
-          if (typeof mainLang === 'string' && mainLang.trim()) {
-            raw = mainLang.trim();
-          }
+          normalized = normalizeUpstreamLocaleTag(mainLang);
         } catch {}
       }
-      if (!raw) {
-        raw = await this.sessions.evaluateInIsolatedWorld(
+      if (!normalized) {
+        const htmlLang: unknown = await this.sessions.evaluateInIsolatedWorld(
           session,
           ctxId,
           session.navigationGeneration ?? 0,
           "(() => { try { const l = document.documentElement?.getAttribute?.('lang'); return typeof l === 'string' ? l.trim() : ''; } catch { return ''; } })()"
         );
+        normalized = normalizeUpstreamLocaleTag(htmlLang);
       }
-      const normalized = normalizeUpstreamLocaleTag(raw);
-      if (normalized) {
-        session.upstreamLocale = normalized;
-      } else if (typeof raw === 'string' && raw.trim() === '') {
-        session.upstreamLocale = null;
-      }
+      session.upstreamLocale = normalized;
     } catch {}
   }
 

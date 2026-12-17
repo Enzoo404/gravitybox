@@ -129,6 +129,12 @@ pub(super) fn validate_export_save_path(
     expected_ext: &str,
 ) -> Result<PathBuf, String> {
     let p = is_safe_local_windows_path(raw).ok_or_else(|| "保存路径无效".to_string())?;
+    if let Some(canon) = canonicalize_with_missing_tail(&p) {
+        let canon_str = canon.to_string_lossy();
+        if is_safe_local_windows_path(&canon_str).is_none() {
+            return Err("保存路径解析后非本地磁盘路径，已拒绝".to_string());
+        }
+    }
     if is_path_within_state_dir(&p, state_dir) {
         return Err("不允许将导出文件覆盖写入 GravityBox 数据目录内部".to_string());
     }

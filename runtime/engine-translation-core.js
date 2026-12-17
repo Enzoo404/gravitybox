@@ -297,8 +297,8 @@ export function createEngineTranslationCore({
         && (original.includes('\n') || /^.+\s+reported:\s*/i.test(key) || /^[A-Z][A-Z0-9_]{2,}:\s+/.test(key))) {
       return translateSshErrorText(original, el);
     }
-    if (!key || !/[A-Za-z]/.test(key) || /(?:https?:\/\/|^(?:\/|~\/|[A-Za-z]:\\))/.test(key)) return original;
-    if (/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/.test(key)) {
+    if (!key || !/[A-Za-z]/.test(key) || /^(?:https?:\/\/|\/|~\/|[A-Za-z]:\\)/.test(key)) return original;
+    if (/https?:\/\/|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/.test(key)) {
       const templated = matchTemplate(key, el);
       if (templated !== undefined) return original.match(/^\s*/)[0] + templated + original.match(/\s*$/)[0];
       return original;

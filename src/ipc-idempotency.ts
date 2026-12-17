@@ -312,11 +312,16 @@ export class IdempotencyStore {
     return true;
   }
 }
-export function canonicalPayload(value: unknown, topLevel = true): unknown {
-  if (Array.isArray(value)) return value.map(item => canonicalPayload(item, false));
+const MAX_CANONICAL_PAYLOAD_DEPTH = 64;
+
+export function canonicalPayload(value: unknown, topLevel = true, depth = 0): unknown {
+  if (depth > MAX_CANONICAL_PAYLOAD_DEPTH) {
+    throw new RangeError('IPC payload nesting depth exceeded');
+  }
+  if (Array.isArray(value)) return value.map(item => canonicalPayload(item, false, depth + 1));
   if (!value || typeof value !== 'object') return value;
   const record = value as Record<string, unknown>;
   return Object.fromEntries(Object.keys(record)
     .filter(key => !topLevel || !['requestId', 'idempotencyKey', 'authToken'].includes(key))
-    .sort().map(key => [key, canonicalPayload(record[key], false)]));
+    .sort().map(key => [key, canonicalPayload(record[key], false, depth + 1)]));
 }

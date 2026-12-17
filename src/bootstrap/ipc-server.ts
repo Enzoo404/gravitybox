@@ -178,7 +178,13 @@ export function createIpcServer(deps: {
           reply({ ok: false, error: bt('main.idempotency_invalid') });
           return;
         }
-        const fingerprint = createHash('sha256').update(JSON.stringify(canonicalPayload(payload))).digest('hex');
+        let fingerprint: string;
+        try {
+          fingerprint = createHash('sha256').update(JSON.stringify(canonicalPayload(payload))).digest('hex');
+        } catch {
+          reply({ ok: false, error: bt('main.request_invalid_format') });
+          return;
+        }
         const reservation = idempotencyStore.reserveWithToken(
           payload.idempotencyKey,
           fingerprint,

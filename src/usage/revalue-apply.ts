@@ -123,6 +123,8 @@ export function revalueLedger(db: DatabaseSync, path: string, options: RevalueLe
     if (applying && options.mode !== undefined && receipt.mode && options.mode !== receipt.mode) {
         throw Error(`Revalue mode mismatch: requested ${String(options.mode)}, preview was ${String(receipt.mode)}`);
     }
+    const expectedCandidatePath = join(reviews, previewId + '-candidate.sqlite');
+    const expectedBackupPath = join(reviews, previewId + '-before.sqlite');
     if (applying && receipt.mode === 'conflicting_legacy_only') {
         if (!Array.isArray(receipt.approvedTargetKeys)) {
             throw Error('Selective revaluation receipt is missing approvedTargetKeys');
@@ -144,9 +146,12 @@ export function revalueLedger(db: DatabaseSync, path: string, options: RevalueLe
                 }
             }
         }
-        const verifyDiffDb = new DatabaseSync(String(receipt.candidate), { readOnly: true });
+        if (receipt.candidate !== expectedCandidatePath || receipt.backup !== expectedBackupPath) {
+            throw Error('Selective revaluation receipt paths do not match expected stateDir snapshot paths');
+        }
+        const verifyDiffDb = new DatabaseSync(expectedCandidatePath, { readOnly: true });
         try {
-            verifyDiffDb.exec(`ATTACH DATABASE '${String(receipt.backup).replace(/'/g, "''")}' AS bk`);
+            verifyDiffDb.exec(`ATTACH DATABASE '${expectedBackupPath.replace(/'/g, "''")}' AS bk`);
             const diffRows = verifyDiffDb.prepare(`
                 SELECT c.event_key AS key
                 FROM main.rate_locks c
@@ -207,8 +212,6 @@ export function revalueLedger(db: DatabaseSync, path: string, options: RevalueLe
         throw Error(bt('revalue.err.changed_after_preview'));
     }
 
-    const expectedCandidatePath = join(reviews, previewId + '-candidate.sqlite');
-    const expectedBackupPath = join(reviews, previewId + '-before.sqlite');
     if (
         savedJournal &&
         savedJournal.previewId === previewId &&

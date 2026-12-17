@@ -507,7 +507,7 @@ export function executeHudScan(req: HudWorkerScanRequest): { result: HudWorkerSc
         if (dataTail && dataTail.byteLength > 0) keyHasher.update(dataTail);
         const cacheKey = keyHasher.digest('hex');
         const cached = getCachedProjectedGenBlob(cacheKey);
-        if (cached !== undefined) return cached;
+        if (cached !== undefined) return cached ? Uint8Array.from(cached) : null;
         try {
           const projected = projectProtobuf(
             dataLen,
@@ -520,9 +520,11 @@ export function executeHudScan(req: HudWorkerScanRequest): { result: HudWorkerSc
             HUD_GEN_METADATA_PROJECTION,
             HUD_GEN_PROTO_LIMITS
           );
-          const resultBuf = Uint8Array.from(projected.data);
-          setCachedProjectedGenBlob(cacheKey, resultBuf);
-          return resultBuf;
+          const cachedBuf = Uint8Array.from(projected.data);
+          setCachedProjectedGenBlob(cacheKey, cachedBuf);
+          // 必须返回独立副本：调用方经 detachBuf() 会把底层 ArrayBuffer 放入 postMessage transferList，
+          // 若直接返回 cachedBuf 会将常驻 Worker 缓存抽空为 0 字节僵尸缓冲区。
+          return Uint8Array.from(cachedBuf);
         } catch {
           // 单行生成元数据投影异常就地降级，避免阻断整库读取
           return null;

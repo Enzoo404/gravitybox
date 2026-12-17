@@ -481,11 +481,15 @@ final class BackendBridge {
         let pid = targetChild?.processIdentifier ?? 0
         let lock = NSLock()
         var completed = false
+        var timeoutItem: DispatchWorkItem?
         let finish: () -> Void = {
             lock.lock()
             let shouldRun = !completed
             completed = true
+            let pendingTimeout = timeoutItem
+            timeoutItem = nil
             lock.unlock()
+            pendingTimeout?.cancel()
             if shouldRun {
                 DispatchQueue.main.async {
                     self.isRestarting = false
@@ -493,13 +497,20 @@ final class BackendBridge {
                 }
             }
         }
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeout + 0.4) {
-            if let targetChild, targetChild.isRunning {
-                targetChild.terminate()
-                if pid > 0 { _ = Darwin.kill(pid, SIGKILL) }
+        let watchdog = DispatchWorkItem {
+            lock.lock()
+            let alreadyDone = completed
+            lock.unlock()
+            if !alreadyDone, pid > 0 {
+                _ = Darwin.kill(pid, SIGTERM)
+                _ = Darwin.kill(pid, SIGKILL)
             }
             finish()
         }
+        lock.lock()
+        timeoutItem = watchdog
+        lock.unlock()
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeout + 0.4, execute: watchdog)
         controlQueue.async { [self] in
             if let targetChild, targetChild.isRunning {
                 let stopDeadline = Date().addingTimeInterval(min(1.2, max(0.3, timeout * 0.6)))

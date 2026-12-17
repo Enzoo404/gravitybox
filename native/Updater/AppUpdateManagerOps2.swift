@@ -250,11 +250,11 @@ extension AppUpdateManager {
             transition(.downloading(release))
             return
         }
-        installationInFlight = true
         let cached = cachedDMGPath(for: release.version)
         if FileManager.default.fileExists(atPath: cached.path),
            FileManager.default.fileExists(atPath: cached.appendingPathExtension("sha256").path),
            matchesVerifiedCacheRecord(for: release, file: cached) {
+            installationInFlight = true
             let confirmedHash = verifiedCacheRecord?.expectedHash ?? Self.readVerifiedMetadataHash(
                 for: cached,
                 expectedVersion: release.version,
@@ -264,17 +264,24 @@ extension AppUpdateManager {
             return
         }
         // The cached path must pass the same validation as a newly downloaded package.
+        // 下载期间保持 installationInFlight = false（仅标记 pendingInstallAfterDownload），避免阻塞交互与状态失同步。
+        pendingInstallAfterDownload = true
         preDownloadRelease(release, silent: false) { [weak self] result in
             switch result {
             case .success(let file):
                 guard let self else { return }
+                guard self.pendingInstallAfterDownload, !self.installationInFlight else { return }
+                self.pendingInstallAfterDownload = false
+                self.installationInFlight = true
                 let confirmedHash = self.verifiedCacheRecord?.expectedHash ?? Self.readVerifiedMetadataHash(
                     for: file,
                     expectedVersion: release.version,
                     expectedTagName: release.tagName
                 )
                 self.executeInstall(release: release, dmgFile: file, expectedHash: confirmedHash)
-            case .failure: self?.installationInFlight = false
+            case .failure:
+                self?.pendingInstallAfterDownload = false
+                self?.installationInFlight = false
             }
         }
     }
@@ -394,7 +401,7 @@ extension AppUpdateManager {
             if receipt.phase == "confirmed" {
                 confirmedCount += 1
                 if confirmedCount > 1 { return true }
-                for stagedName in ["GravityBox.app", "installer", "mount", "i18n"] {
+                for stagedName in ["GravityBox.app", "installer", "mount", "i18n", "package.dmg"] {
                     if fileManager.fileExists(atPath: txURL.appendingPathComponent(stagedName).path) {
                         return true
                     }
@@ -503,7 +510,7 @@ extension AppUpdateManager {
                             if let rData = try? Data(contentsOf: receiptURL),
                                let receipt = try? JSONDecoder().decode(UpdateInstallReceipt.self, from: rData) {
                                 if receipt.phase == "confirmed" {
-                                    for stagedName in ["GravityBox.app", "installer", "mount", "i18n"] {
+                                    for stagedName in ["GravityBox.app", "installer", "mount", "i18n", "package.dmg"] {
                                         let stagedItem = txURL.appendingPathComponent(stagedName)
                                         if fm.fileExists(atPath: stagedItem.path), (try? fm.removeItem(at: stagedItem)) != nil {
                                             cleanedCount += 1
@@ -576,7 +583,9 @@ extension AppUpdateManager {
                                 let backupURL = URL(fileURLWithPath: obsolete.receipt.backupPath)
                                 let targetURL = URL(fileURLWithPath: obsolete.receipt.targetPath)
                                 let backupResolved = backupURL.resolvingSymlinksInPath().standardizedFileURL.path
-                                if backupURL != targetURL,
+                                let backupIsSymlink = (try? backupURL.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
+                                if !backupIsSymlink,
+                                   backupURL != targetURL,
                                    backupResolved != currentBundlePath,
                                    backupURL.deletingLastPathComponent() == targetURL.deletingLastPathComponent(),
                                    backupURL.lastPathComponent.hasPrefix(".GravityBox-backup-"),

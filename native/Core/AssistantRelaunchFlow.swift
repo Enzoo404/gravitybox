@@ -294,9 +294,12 @@ extension Assistant {
         performSafeRelaunchAfterConfirm(key: key)
         #else
         if statusValue.sshWindowsCount > 0 {
+            let masked = privacyMaskAccounts
             let hostsSummary = statusValue.activeSshHosts.isEmpty
                 ? "SSH"
-                : statusValue.activeSshHosts.joined(separator: L10n.shared.isEnglish ? ", " : "、")
+                : statusValue.activeSshHosts
+                    .map { SshEnvironmentResolver.displayHostLabel($0, masked: masked) }
+                    .joined(separator: L10n.shared.isEnglish ? ", " : "、")
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = L10n.t("ssh.relaunch.confirm_title", fallback: "确认安全重启 Antigravity？")
@@ -521,7 +524,8 @@ extension Assistant {
         suppressLifecycleAutoQuit(seconds: 30.0)
         let launchPath = DesktopApplicationTarget.preferredLaunchPath(fallbackChannel: Self.applicationChannel)
         let launchEnv = currentAntigravityLaunchEnvironment()
-        if attemptsRemaining <= 1 {
+        let hasCredentialProxy = launchEnv.values.contains { SystemProxyResolver.hasEmbeddedCredentials($0) }
+        if attemptsRemaining <= 1 && !hasCredentialProxy {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")

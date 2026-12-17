@@ -29,11 +29,14 @@ export {
   resolveWindowsRegExePath,
 } from './proxy/system-proxy.js';
 export {
+  ProxyConfigurationError,
+  decideProxyRoute,
   getRuntimeProxyConfig,
   loadProxyConfigFromStateDir,
   readMacProxyAuthFromKeychain,
   resolveEffectiveProxy,
   setRuntimeProxyConfig,
+  type ProxyRouteDecision,
 } from './proxy/config.js';
 export {
   createProxyFetch,

@@ -202,7 +202,6 @@ export async function createControllerAndRemoteRuntime(deps: {
           (options?.receipts ?? []) as SyncReceipt[],
           options?.billingPrices ? { billingPrices: options.billingPrices as Record<string, ApiPricingEntry> } : undefined
         );
-        remoteEnvCoordinator?.recordCommittedReceipts(options?.receipts);
         return res;
       },
     },
@@ -246,7 +245,10 @@ export async function createControllerAndRemoteRuntime(deps: {
         onStatus(controller.snapshot());
       }
     },
-    onCommitted: () => {
+    onCommitted: info => {
+      if (info.committedReceipts && info.committedReceipts.length > 0) {
+        remoteEnvCoordinator?.recordCommittedReceipts(info.committedReceipts);
+      }
       remoteEnvCoordinator?.syncRemoteTargetStateAndMaybeTriggerSync();
       if (!isStopping()) {
         onStatus(controller.snapshot());

@@ -228,7 +228,7 @@ Hover or click any capsule for its upward popover (`Esc` or click outside to clo
 
 ## Install & Platforms
 
-Requires official stable **Antigravity** (verified `2.23.0`–`2.41.1`, auto-fallback for newer builds; see [`CHANGELOG.md`](./CHANGELOG.md) for Windows status).
+Requires official stable **Antigravity** (verified `2.23.0`–`2.41.2`, auto-fallback for newer builds; see [`CHANGELOG.md`](./CHANGELOG.md) for Windows status).
 
 **macOS 14+ (Apple Silicon)** — Homebrew (or `arm64.dmg` from [Releases](https://github.com/Enzoo404/gravitybox/releases/latest); clear Gatekeeper once):
 ```bash
@@ -293,16 +293,16 @@ flowchart LR
   <a href="https://github.com/Enzoo404/gravitybox/actions/workflows/ci-windows.yml"><img src="https://img.shields.io/github/actions/workflow/status/Enzoo404/gravitybox/ci-windows.yml?branch=main&style=flat-square&logo=github&label=Windows%20CI" alt="Windows CI Status"></a>
 </p>
 
-Requires **Node.js `>=22.15.0 <23`**, **Xcode CLT** on macOS (+ Chrome or `node tools/setup-test-browser.mjs` for `verify`/`package:mac`), or **Rust + MSVC + WebView2** (+ NSIS for `.exe`) on Windows. See [`CONTRIBUTING.md`](./CONTRIBUTING.md) &amp; [`PROJECT.md`](./PROJECT.md).
+Requires **Node.js `>=22.15.0 <23`**, **Xcode CLT** on macOS (+ Chrome or `node tools/setup-test-browser.mjs` for `gate`/`package:mac`), or **Rust + MSVC + WebView2** (+ NSIS for `.exe`) on Windows. See [`CONTRIBUTING.md`](./CONTRIBUTING.md) &amp; [`PROJECT.md`](./PROJECT.md).
 
 ```bash
 git clone https://github.com/Enzoo404/gravitybox.git && cd gravitybox && npm ci
 npm run dev:mac         # Incremental sandboxed macOS dev app (-- --watch / -- --live)
 npm run lint            # Fast Biome static lint
-npm run test:changed    # Dependency-graph local gate for changed files
+npm run gate -- push    # Change-aware parallel DAG gate (AST impacted tests + incremental Swift)
 npm test                # Build TS, check pricing, run unit/integration tests
-npm run check:arch      # Zero-debt ratchet (0 cycles, 0 any, <=800 lines, runtime checkJs)
-npm run verify          # Full gate: privacy, arch, TS, tests, parallel Chromium E2E, Swift -O
+npm run gate -- pr      # Full PR gate: privacy, arch ratchet, invariants, tests, browser E2E, native Swift
+npm run gate -- release # Zero-cache release gate + Swift -O + release verification stamp
 npm run package:mac     # Build .app & .dmg for host macOS arch (arm64 / x86_64)
 npm run test:win        # Fast backend + Win32 helper & Tauri Rust tests (Windows)
 npm run package:win     # Self-contained Windows .zip (--installer for NSIS .exe)

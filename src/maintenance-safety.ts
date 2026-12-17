@@ -37,7 +37,35 @@ export interface ManifestMovedRecord {
   entryName?: unknown;
   from?: unknown;
   to?: unknown;
+  kind?: unknown;
+  isSqliteTarget?: unknown;
   sidecars?: unknown;
+}
+
+const SQLITE_FILE_EXT_RE = /\.(?:db|sqlite|sqlite3|vscdb)$/i;
+
+/**
+ * 清理与恢复共享的数据库侧文件资格判定：
+ * - 普通目录永远返回 false（绝不触碰相邻同名 -wal/-shm/-journal）；
+ * - 仅对文件目标且属于数据库/单根文件或清单已合法记录侧文件时返回 true。
+ */
+export function isSqliteSidecarTarget(
+  entryKind: 'file' | 'directory',
+  options?: {
+    explicitFlag?: unknown;
+    isUsageDb?: boolean;
+    isSingleLegacyRoot?: boolean;
+    filePath?: string;
+    hasRecordedSidecars?: boolean;
+  },
+): boolean {
+  if (entryKind !== 'file') return false;
+  if (typeof options?.explicitFlag === 'boolean') return options.explicitFlag;
+  if (options?.hasRecordedSidecars) return true;
+  if (options?.isUsageDb) return true;
+  if (options?.isSingleLegacyRoot) return true;
+  if (typeof options?.filePath === 'string' && SQLITE_FILE_EXT_RE.test(options.filePath)) return true;
+  return false;
 }
 
 export function hasForbiddenRelativeSegment(ownerRoot: string, candidatePath: string): boolean {
@@ -99,40 +127,68 @@ export async function ensureSafeAncestors(rootDir: string, targetPath: string): 
 export function extractExpectedSidecars(
   manifest: MaintenanceManifest,
   movedItem: ManifestMovedRecord,
+  options?: { strict?: boolean },
 ): ManifestSidecarRef[] {
+  const strict = options?.strict === true;
   const toPath = typeof movedItem?.to === 'string' ? movedItem.to : '';
   const fromPath = typeof movedItem?.from === 'string' ? movedItem.from : '';
   if (!toPath) return [];
+
+  const isSidecarAligned = (suffix: string, scFrom: string, scTo: string): boolean => {
+    if (!(SQLITE_SIDECAR_SUFFIXES as readonly string[]).includes(suffix)) return false;
+    if (!pathsEqual(scTo, `${toPath}${suffix}`)) return false;
+    if (!pathsEqual(dirname(scTo), dirname(toPath))) return false;
+    if (fromPath) {
+      if (!pathsEqual(scFrom, `${fromPath}${suffix}`)) return false;
+      if (!pathsEqual(dirname(scFrom), dirname(fromPath))) return false;
+    }
+    return true;
+  };
+
   if (Array.isArray(movedItem.sidecars)) {
     const result: ManifestSidecarRef[] = [];
+    const seenSuffix = new Set<string>();
     for (const raw of movedItem.sidecars) {
       const s = raw as Partial<ManifestSidecarRef> | null | undefined;
-      if (
+      const validShape = Boolean(
         s &&
         typeof s.suffix === 'string' &&
-        (SQLITE_SIDECAR_SUFFIXES as readonly string[]).includes(s.suffix) &&
         typeof s.to === 'string' &&
         typeof s.from === 'string'
-      ) {
-        result.push({ suffix: s.suffix, from: s.from, to: s.to });
+      );
+      if (!validShape || !isSidecarAligned(s!.suffix!, s!.from!, s!.to!) || seenSuffix.has(s!.suffix!)) {
+        if (strict) {
+          throw Error(`SNAPSHOT_SIDECAR_PATH_MISMATCH: invalid sidecar entry for ${toPath}`);
+        }
+        continue;
       }
+      seenSuffix.add(s!.suffix!);
+      result.push({ suffix: s!.suffix!, from: s!.from!, to: s!.to! });
     }
     return result;
   }
   // Backward compatibility with legacy snapshots: inspect the original clear transaction moves.
-  const tx = manifest?.transaction;
-  if (tx?.purpose === 'clear' && Array.isArray(tx.moves)) {
+  const clearEvidence = manifest?.clearEvidence as { moves?: unknown } | undefined;
+  const sourceMoves = Array.isArray(clearEvidence?.moves)
+    ? (clearEvidence.moves as JournalMove[])
+    : (manifest?.transaction?.purpose === 'clear' && Array.isArray(manifest.transaction.moves)
+        ? manifest.transaction.moves
+        : null);
+  if (sourceMoves) {
     const legacy: ManifestSidecarRef[] = [];
     for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
       const expectedTo = `${toPath}${suffix}`;
-      const matched = tx.moves.find((mv: JournalMove) => typeof mv?.to === 'string' && pathsEqual(mv.to, expectedTo));
+      const matched = sourceMoves.find((mv: JournalMove) => typeof mv?.to === 'string' && pathsEqual(mv.to, expectedTo));
       if (matched && typeof matched.from === 'string') {
-        legacy.push({ suffix, from: matched.from, to: matched.to });
+        if (isSidecarAligned(suffix, matched.from, matched.to)) {
+          legacy.push({ suffix, from: matched.from, to: matched.to });
+        } else if (strict) {
+          throw Error(`SNAPSHOT_SIDECAR_PATH_MISMATCH: legacy transaction sidecar mismatch for ${toPath}${suffix}`);
+        }
       }
     }
     return legacy;
   }
-  void fromPath;
   return [];
 }
 

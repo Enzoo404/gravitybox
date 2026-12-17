@@ -1049,7 +1049,7 @@ extension FixtureContext {
                 "active": true,
                 "entryCount": 6840,
                 "latestAntigravityVersion": "2.42.0",
-                "builtinAntigravityVersion": "2.41.1"
+                "builtinAntigravityVersion": "2.41.2"
             ]
         ])
         pump()
@@ -1073,8 +1073,8 @@ extension FixtureContext {
                             "builtinNewerThanRemote": true,
                             "active": false,
                             "entryCount": 6812,
-                            "latestAntigravityVersion": "2.41.1",
-                            "builtinAntigravityVersion": "2.41.1",
+                            "latestAntigravityVersion": "2.41.2",
+                            "builtinAntigravityVersion": "2.41.2",
                             "remoteBundleCount": 0,
                             "status": [
                                 "autoSyncEnabled": false,
@@ -1082,8 +1082,8 @@ extension FixtureContext {
                                 "lastCheckAt": 1795755509044.0,
                                 "lastCheckSuccess": true,
                                 "entryCount": 6812,
-                                "latestAntigravityVersion": "2.41.1",
-                                "builtinAntigravityVersion": "2.41.1",
+                                "latestAntigravityVersion": "2.41.2",
+                                "builtinAntigravityVersion": "2.41.2",
                                 "remoteBundleCount": 0
                             ]
                         ]
@@ -1094,14 +1094,14 @@ extension FixtureContext {
                         "active": true,
                         "entryCount": 6860,
                         "latestAntigravityVersion": "2.42.1",
-                        "builtinAntigravityVersion": "2.41.1",
+                        "builtinAntigravityVersion": "2.41.2",
                         "remoteBundleCount": 1,
                         "status": [
                             "autoSyncEnabled": false,
                             "active": true,
                             "entryCount": 6860,
                             "latestAntigravityVersion": "2.42.1",
-                            "builtinAntigravityVersion": "2.41.1",
+                            "builtinAntigravityVersion": "2.41.2",
                             "remoteBundleCount": 1
                         ]
                     ]
@@ -1112,8 +1112,8 @@ extension FixtureContext {
                             "autoSyncEnabled": false,
                             "active": false,
                             "entryCount": 6812,
-                            "latestAntigravityVersion": "2.41.1",
-                            "builtinAntigravityVersion": "2.41.1",
+                            "latestAntigravityVersion": "2.41.2",
+                            "builtinAntigravityVersion": "2.41.2",
                             "remoteBundleCount": 0
                         ]
                     ]
@@ -1124,8 +1124,8 @@ extension FixtureContext {
                             "autoSyncEnabled": false,
                             "active": false,
                             "entryCount": 6812,
-                            "latestAntigravityVersion": "2.41.1",
-                            "builtinAntigravityVersion": "2.41.1",
+                            "latestAntigravityVersion": "2.41.2",
+                            "builtinAntigravityVersion": "2.41.2",
                             "remoteBundleCount": 0
                         ]
                     ]
@@ -1139,7 +1139,7 @@ extension FixtureContext {
             check(stableSettings.dictionarySyncClearBtn.isHidden == true, "upToDateWithBuiltin reply must keep clear button hidden")
             check(
                 stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("当前内置词典已是最新")
-                    && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("2.41.1")
+                    && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("2.41.2")
                     && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("6812"),
                 "upToDateWithBuiltin reply must update inline subtitle with version and count: \(stableSettings.dictionarySyncSubtitleLabel.stringValue)"
             )
@@ -1154,7 +1154,7 @@ extension FixtureContext {
             check(stableSettings.dictionarySyncClearBtn.isHidden == true, "clearDictionarySync reply must hide remote clear button")
             check(
                 stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("已恢复内置词典")
-                    && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("2.41.1")
+                    && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("2.41.2")
                     && stableSettings.dictionarySyncSubtitleLabel.stringValue.contains("6812"),
                 "clearDictionarySync reply must update inline subtitle with restored details: \(stableSettings.dictionarySyncSubtitleLabel.stringValue)"
             )
@@ -1166,7 +1166,7 @@ extension FixtureContext {
         check(enDictTitle != zhDictTitle && allTextValues(stableSettings.view).contains(enDictTitle), "Dictionary sync title must localize on English switch")
         check(allTextValues(stableSettings.view).contains("Refresh & Sync"), "English settings view must localize section title to Refresh & Sync")
         check(
-            stableSettings.dictionarySyncSubtitleLabel.stringValue == "Restored built-in dictionary · up to 2.41.1 (6812 entries)",
+            stableSettings.dictionarySyncSubtitleLabel.stringValue == "Restored built-in dictionary · up to 2.41.2 (6812 entries)",
             "English switch must localize dictionary sync inline feedback: \(stableSettings.dictionarySyncSubtitleLabel.stringValue)"
         )
         check(stableSettings.dictionarySyncCheckBtn.title == "Check Now" && stableSettings.dictionarySyncClearBtn.title == "Use Built-in", "Dictionary sync action buttons must localize in English")

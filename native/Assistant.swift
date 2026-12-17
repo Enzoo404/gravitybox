@@ -645,6 +645,11 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
 #if !NATIVE_UI_TEST
 public enum GravityBoxEntrypoint {
     public static func run() {
+        if CommandLine.arguments.contains("--print-version") {
+            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
+            print("GravityBox \(ver)")
+            exit(0)
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--install-update"), i + 1 < CommandLine.arguments.count {
             if let envLang = ProcessInfo.processInfo.environment["GRAVITYBOX_LANGUAGE"]?.trimmingCharacters(in: .whitespacesAndNewlines),
                !envLang.isEmpty {

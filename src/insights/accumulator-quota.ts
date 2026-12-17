@@ -383,13 +383,14 @@ export function attributeEventToQuotaMatchers(state: InsightsAccumulatorState, e
 
 export function finalizeDeferredQuotaAttribution(state: InsightsAccumulatorState): void {
   if (!state.hasIncompleteIdentitySnapshots || state.cycleMatchers.length === 0) return;
+  const previousMatchers = state.cycleMatchers;
   // Re-merge fragment snapshots using full 1:1 identity pairs learned across the event stream
-  const reMergedSnaps = mergeAdjacentFragmentSnapshots(state, state.cycleMatchers.map(m => m.snapshot));
-  const mergedDropCount = state.cycleMatchers.length - reMergedSnaps.length;
+  const reMergedSnaps = mergeAdjacentFragmentSnapshots(state, previousMatchers.map(m => m.snapshot));
+  const mergedDropCount = previousMatchers.length - reMergedSnaps.length;
   if (!state.hasPreloadedQuotaCounts && mergedDropCount > 0) {
     state.totalSnapshotCount = Math.max(0, state.totalSnapshotCount - mergedDropCount);
   }
-  state.cycleMatchers = reMergedSnaps.map(snap => {
+  const rebuiltMatchers: ActiveCycleMatcher[] = reMergedSnaps.map(snap => {
     const resolved = resolveCanonicalQuotaAccount(state, snap.account_id, snap.account_email_lower);
     return {
       snapshot: snap,
@@ -408,6 +409,30 @@ export function finalizeDeferredQuotaAttribution(state: InsightsAccumulatorState
       hasPriced: false,
     };
   });
+  // Preserve already-attributed stats from events that bypassed deferredQuotaEvents (strictly disjoint from deferred).
+  for (const prev of previousMatchers) {
+    if (prev.poolTokens <= 0 && !prev.hasPriced && !prev.hasUnpriced) continue;
+    const prevResolved = resolveCanonicalQuotaAccount(state, prev.snapshot.account_id, prev.snapshot.account_email_lower);
+    const target = rebuiltMatchers.find(next =>
+      next.accountScopeKey === prevResolved.scopeKey &&
+      next.snapshot.pool_key === prev.snapshot.pool_key &&
+      next.snapshot.window_kind === prev.snapshot.window_kind &&
+      next.snapshot.cycle_start_sec <= prev.snapshot.cycle_start_sec &&
+      next.snapshot.cycle_reset_sec >= prev.snapshot.cycle_reset_sec,
+    );
+    if (!target) continue;
+    target.poolUsd += prev.poolUsd;
+    target.poolCacheReadSavedUsd += prev.poolCacheReadSavedUsd;
+    target.poolCacheWritePremiumUsd += prev.poolCacheWritePremiumUsd;
+    target.poolTokens += prev.poolTokens;
+    target.poolPricedTokens += prev.poolPricedTokens;
+    target.poolInputTokens += prev.poolInputTokens;
+    target.poolCacheReadTokens += prev.poolCacheReadTokens;
+    target.poolCacheWriteTokens += prev.poolCacheWriteTokens;
+    target.hasUnpriced = target.hasUnpriced || prev.hasUnpriced;
+    target.hasPriced = target.hasPriced || prev.hasPriced;
+  }
+  state.cycleMatchers = rebuiltMatchers;
   rebuildQuotaMatcherIndexes(state);
   for (const deferred of state.deferredQuotaEvents) {
     attributeEventToQuotaMatchers(state, deferred);

@@ -297,12 +297,14 @@ export function createEngineScheduler({
       } else if (mutation.type === 'characterData') {
         if (inStaticProtected && !nodeSlots.has(mTarget)) continue;
         const slot = nodeSlots.get(mTarget)?.get('');
-        if (slot && getValue(mTarget, '') === slot.last) continue;
+        const expected = getLanguageMode() === 'en' ? slot?.original : slot?.last;
+        if (slot && getValue(mTarget, '') === expected) continue;
         pending.add(mTarget);
       } else {
         const attr = mutation.attributeName || '';
         const slot = nodeSlots.get(mTarget)?.get(attr);
-        if (slot && getValue(mTarget, attr) === slot.last) continue;
+        const expected = getLanguageMode() === 'en' ? slot?.original : slot?.last;
+        if (slot && getValue(mTarget, attr) === expected) continue;
         if (attr === 'href' && mTarget.tagName !== 'A') continue;
         if (inStaticProtected && staticRoot !== mTarget && !nodeSlots.has(mTarget)) continue;
         if (PROTECTION_ATTR_SET.has(attr)) {
@@ -407,8 +409,6 @@ export function createEngineScheduler({
       else { requeueDocument = true; schedule(document); }
     };
     updateSlice();
-    requeueDocument = true;
-    schedule(document);
   }
 
   function flushIfIdle() {

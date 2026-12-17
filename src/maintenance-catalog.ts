@@ -419,6 +419,8 @@ export interface CacheMaintenanceOptions {
   onMutated?: () => void | Promise<void>;
   /** Optional override for tests verifying Windows Recycle Bin vs fallback behavior. */
   moveToSystemTrash?: (paths: string[]) => Promise<unknown>;
+  /** Optional hook invoked right before executing restore moves (for TOCTOU precheck tests). */
+  beforeRestoreExecute?: () => void | Promise<void>;
 }
 
 export interface SubTargetSpec {

@@ -137,7 +137,12 @@ export interface RemoteUsageSyncCoordinatorOptions {
   identityVerifyCooldownMs?: number;
   includeQuotaInIdentityProbe?: boolean | (() => boolean);
   onIdentityObserved?: (info: RemoteIdentityObservedInfo) => void;
-  onCommitted?: (info: { revision: number; eventsSaved: number; receiptsUpdated: number }) => void;
+  onCommitted?: (info: {
+    revision: number;
+    eventsSaved: number;
+    receiptsUpdated: number;
+    committedReceipts?: RemoteUsageSyncReceipt[];
+  }) => void;
 }
 
 export interface RemoteSyncRoundResult {

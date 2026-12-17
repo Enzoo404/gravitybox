@@ -269,12 +269,55 @@ pub(super) fn classify_app_process_role(
     "other".to_string()
 }
 
+fn resolve_current_user_sid_with<T, F, P>(
+    fetch_token: F,
+    extract_sid: P,
+) -> Result<(T, *mut c_void), HelperError>
+where
+    F: FnOnce() -> Result<T, u32>,
+    P: FnOnce(&T) -> Option<*mut c_void>,
+{
+    let self_user = fetch_token().map_err(|err| HelperError::win32("GetTokenInformation(self)", err))?;
+    let sid_ptr = extract_sid(&self_user)
+        .filter(|ptr| !ptr.is_null())
+        .ok_or_else(|| HelperError::new("TOKEN_SID_FAILED", "failed to resolve current user SID"))?;
+    Ok((self_user, sid_ptr))
+}
+
+fn resolve_current_user_sid() -> Result<(TokenUserBuffer, *mut c_void), HelperError> {
+    resolve_current_user_sid_with(TokenUserBuffer::from_current_process, TokenUserBuffer::sid_ptr)
+}
+
+fn should_include_process_for_current_user(
+    open_result: Result<(crate::util::OwnedHandle, bool), u32>,
+    prefixes: &[String],
+    exe_name: &str,
+    other_session: bool,
+    sid_ptr: *mut c_void,
+) -> Result<Option<(crate::util::OwnedHandle, bool)>, HelperError> {
+    let (handle, has_vm_read) = match open_result {
+        Ok(pair) => pair,
+        Err(err) => {
+            if should_fail_on_access_denied_for_session(prefixes, err, exe_name, other_session) {
+                return Err(HelperError::new(
+                    "ACCESS_DENIED",
+                    format!("access denied opening matching process ({exe_name})"),
+                ));
+            }
+            return Ok(None);
+        }
+    };
+    if !process_has_same_user_sid(handle.as_raw(), sid_ptr) {
+        return Ok(None);
+    }
+    Ok(Some((handle, has_vm_read)))
+}
+
 pub fn app_processes(prefixes: &[String]) -> Result<AppProcessesResponse, HelperError> {
     let entries = snapshot_processes()?;
     let process_sessions = snapshot_process_sessions();
     let current_session_id = process_sessions.get(&std::process::id()).copied();
-    let self_user = TokenUserBuffer::from_current_process().ok();
-    let self_sid = self_user.as_ref().and_then(|user| user.sid_ptr());
+    let (self_user, sid_ptr) = resolve_current_user_sid()?;
     let mut parent_map: HashMap<u32, u32> = HashMap::with_capacity(entries.len());
     let mut exe_name_map: HashMap<u32, String> = HashMap::with_capacity(entries.len());
     for entry in &entries {
@@ -294,26 +337,29 @@ pub fn app_processes(prefixes: &[String]) -> Result<AppProcessesResponse, Helper
         if other_session {
             continue;
         }
-        let (handle, has_vm_read) = match open_process_for_inspect_checked(pid) {
-            Ok(pair) => pair,
-            Err(err) => {
-                if should_fail_on_access_denied_for_session(prefixes, err, &entry.exe_name, other_session) {
-                    return Err(HelperError::new(
-                        "ACCESS_DENIED",
-                        format!(
-                            "access denied opening matching process pid {pid} ({})",
-                            entry.exe_name
-                        ),
-                    ));
-                }
-                continue;
+        let Some((handle, has_vm_read)) = should_include_process_for_current_user(
+            open_process_for_inspect_checked(pid),
+            prefixes,
+            &entry.exe_name,
+            other_session,
+            sid_ptr,
+        )
+        .map_err(|err| {
+            if err.code == "ACCESS_DENIED" {
+                HelperError::new(
+                    "ACCESS_DENIED",
+                    format!(
+                        "access denied opening matching process pid {pid} ({})",
+                        entry.exe_name
+                    ),
+                )
+            } else {
+                err
             }
+        })?
+        else {
+            continue;
         };
-        if let Some(sid_ptr) = self_sid {
-            if !process_has_same_user_sid(handle.as_raw(), sid_ptr) {
-                continue;
-            }
-        }
         let Some(exe_path) = query_process_exe_path(handle.as_raw()) else {
             continue;
         };
@@ -340,6 +386,7 @@ pub fn app_processes(prefixes: &[String]) -> Result<AppProcessesResponse, Helper
         });
     }
 
+    drop(self_user);
     processes.sort_by_key(|p| p.pid);
     Ok(AppProcessesResponse { ok: true, processes })
 }
@@ -387,11 +434,7 @@ pub fn proxy_inspect(prefixes: &[String]) -> Result<ProxyInspectResponse, Helper
         .map(|p| validate_close_prefix(p))
         .collect::<Result<Vec<_>, _>>()?;
 
-    let self_user = TokenUserBuffer::from_current_process()
-        .map_err(|err| HelperError::win32("GetTokenInformation(self)", err))?;
-    let self_sid = self_user
-        .sid_ptr()
-        .ok_or_else(|| HelperError::new("WIN32_ERROR", "failed to resolve current user SID"))?;
+    let (self_user, sid_ptr) = resolve_current_user_sid()?;
 
     let entries = snapshot_processes()?;
     let process_sessions = snapshot_process_sessions();
@@ -415,29 +458,29 @@ pub fn proxy_inspect(prefixes: &[String]) -> Result<ProxyInspectResponse, Helper
         if other_session {
             continue;
         }
-        let (handle, has_vm_read) = match open_process_for_inspect_checked(pid) {
-            Ok(pair) => pair,
-            Err(err) => {
-                if should_fail_on_access_denied_for_session(
-                    &validated_prefixes,
-                    err,
-                    &entry.exe_name,
-                    other_session,
-                ) {
-                    return Err(HelperError::new(
-                        "ACCESS_DENIED",
-                        format!(
-                            "access denied opening matching process pid {pid} ({})",
-                            entry.exe_name
-                        ),
-                    ));
-                }
-                continue;
+        let Some((handle, has_vm_read)) = should_include_process_for_current_user(
+            open_process_for_inspect_checked(pid),
+            &validated_prefixes,
+            &entry.exe_name,
+            other_session,
+            sid_ptr,
+        )
+        .map_err(|err| {
+            if err.code == "ACCESS_DENIED" {
+                HelperError::new(
+                    "ACCESS_DENIED",
+                    format!(
+                        "access denied opening matching process pid {pid} ({})",
+                        entry.exe_name
+                    ),
+                )
+            } else {
+                err
             }
-        };
-        if !process_has_same_user_sid(handle.as_raw(), self_sid) {
+        })?
+        else {
             continue;
-        }
+        };
         let Some(exe_path) = query_process_exe_path(handle.as_raw()) else {
             continue;
         };
@@ -505,6 +548,7 @@ pub fn proxy_inspect(prefixes: &[String]) -> Result<ProxyInspectResponse, Helper
         });
     }
 
+    drop(self_user);
     processes.sort_by_key(|p| p.pid);
     Ok(ProxyInspectResponse { ok: true, processes })
 }
@@ -512,11 +556,7 @@ pub fn proxy_inspect(prefixes: &[String]) -> Result<ProxyInspectResponse, Helper
 /// Enumerate current-user running processes (`pid`, `ppid`, `exeName`, `exePath`, `cmdLine`) for tunnel/tree inspection.
 pub fn process_tree() -> Result<ProcessTreeResponse, HelperError> {
     const MAX_TREE_ENTRIES: usize = 4096;
-    let self_user = TokenUserBuffer::from_current_process()
-        .map_err(|err| HelperError::win32("GetTokenInformation(self)", err))?;
-    let self_sid = self_user
-        .sid_ptr()
-        .ok_or_else(|| HelperError::new("WIN32_ERROR", "failed to resolve current user SID"))?;
+    let (self_user, sid_ptr) = resolve_current_user_sid()?;
 
     let entries = snapshot_processes()?;
     let mut processes = Vec::new();
@@ -530,7 +570,7 @@ pub fn process_tree() -> Result<ProcessTreeResponse, HelperError> {
         let Ok((handle, has_vm_read)) = open_process_for_inspect_checked(entry.pid) else {
             continue;
         };
-        if !process_has_same_user_sid(handle.as_raw(), self_sid) {
+        if !process_has_same_user_sid(handle.as_raw(), sid_ptr) {
             continue;
         }
         let exe_path = query_process_exe_path(handle.as_raw()).unwrap_or_default();
@@ -551,198 +591,11 @@ pub fn process_tree() -> Result<ProcessTreeResponse, HelperError> {
             cmd_line,
         });
     }
+    drop(self_user);
     processes.sort_by_key(|p| p.pid);
     Ok(ProcessTreeResponse { ok: true, processes })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn app_processes_finds_current_test_process() {
-        let exe = std::env::current_exe().expect("current_exe");
-        let dir = exe.parent().expect("parent").to_string_lossy().to_string();
-        let res = app_processes(&[dir]).expect("app_processes");
-        assert!(res.ok);
-        let self_pid = std::process::id();
-        assert!(res.processes.iter().any(|p| p.pid == self_pid));
-    }
-
-    #[test]
-    fn app_processes_access_denied_policy_enforces_core_exes_even_without_prefixes() {
-        let empty: Vec<String> = Vec::new();
-        let scoped = vec![r"C:\Program Files\Antigravity".to_string()];
-
-        assert!(should_fail_on_access_denied(
-            &empty,
-            ERROR_ACCESS_DENIED,
-            "Antigravity.exe"
-        ));
-        assert!(should_fail_on_access_denied(
-            &empty,
-            ERROR_ACCESS_DENIED,
-            "antigravity.exe"
-        ));
-        assert!(should_fail_on_access_denied(
-            &empty,
-            ERROR_ACCESS_DENIED,
-            "language_server_windows_x64.exe"
-        ));
-        assert!(!should_fail_on_access_denied(
-            &empty,
-            ERROR_ACCESS_DENIED,
-            "agy.exe"
-        ));
-        assert!(should_fail_on_access_denied(
-            &scoped,
-            ERROR_ACCESS_DENIED,
-            "agy.exe"
-        ));
-        assert!(!should_fail_on_access_denied(
-            &scoped,
-            ERROR_ACCESS_DENIED,
-            "svchost.exe"
-        ));
-        assert!(!should_fail_on_access_denied(&empty, 0, "Antigravity.exe"));
-    }
-
-    #[test]
-    fn session_filter_skips_other_sessions_but_fails_closed_for_same_or_unknown_session() {
-        let mut sessions = HashMap::new();
-        sessions.insert(100, 1);
-        sessions.insert(200, 1);
-        sessions.insert(300, 2);
-
-        assert!(!is_other_session(&sessions, Some(1), 200));
-        assert!(is_other_session(&sessions, Some(1), 300));
-        assert!(!is_other_session(&sessions, Some(1), 999));
-        assert!(!is_other_session(&sessions, None, 300));
-
-        assert!(!should_fail_on_access_denied_for_session(
-            &[],
-            ERROR_ACCESS_DENIED,
-            "Antigravity.exe",
-            true
-        ));
-        assert!(should_fail_on_access_denied_for_session(
-            &[],
-            ERROR_ACCESS_DENIED,
-            "Antigravity.exe",
-            false
-        ));
-        assert!(should_fail_on_access_denied_for_session(
-            &[],
-            ERROR_ACCESS_DENIED,
-            "language_server_windows_x64.exe",
-            false
-        ));
-    }
-
-    #[test]
-    fn snapshot_process_sessions_records_current_process() {
-        let sessions = snapshot_process_sessions();
-        assert!(
-            sessions.contains_key(&std::process::id()),
-            "expected NtQuerySystemInformation to include current test pid"
-        );
-    }
-
-    #[test]
-    fn classify_proxy_inspect_kind_selects_main_and_language_server_only() {
-        let mut parents = HashMap::new();
-        let mut names = HashMap::new();
-        parents.insert(10, 1);
-        parents.insert(11, 10);
-        parents.insert(12, 10);
-        names.insert(1, "explorer.exe".to_string());
-        names.insert(10, "Antigravity.exe".to_string());
-        names.insert(11, "Antigravity.exe".to_string());
-        names.insert(12, "language_server_windows_x64.exe".to_string());
-
-        assert_eq!(
-            classify_proxy_inspect_kind(
-                10,
-                r"C:\Antigravity\Antigravity.exe",
-                r#""C:\Antigravity\Antigravity.exe" --remote-debugging-port=0"#,
-                &parents,
-                &names
-            ),
-            Some("main")
-        );
-        assert_eq!(
-            classify_proxy_inspect_kind(
-                11,
-                r"C:\Antigravity\Antigravity.exe",
-                r#""C:\Antigravity\Antigravity.exe" --type=renderer"#,
-                &parents,
-                &names
-            ),
-            None
-        );
-        assert_eq!(
-            classify_proxy_inspect_kind(11, r"C:\Antigravity\Antigravity.exe", "", &parents, &names),
-            None
-        );
-        assert_eq!(
-            classify_proxy_inspect_kind(10, r"C:\Antigravity\Antigravity.exe", "", &parents, &names),
-            Some("main")
-        );
-        assert_eq!(
-            classify_proxy_inspect_kind(
-                12,
-                r"C:\Antigravity\resources\language_server_windows_x64.exe",
-                "",
-                &parents,
-                &names
-            ),
-            Some("language_server")
-        );
-        assert_eq!(
-            classify_proxy_inspect_kind(
-                13,
-                r"C:\Antigravity\chrome_crashpad_handler.exe",
-                "",
-                &parents,
-                &names
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn classify_app_process_role_ignores_crashpad_substring_in_ordinary_args() {
-        let parents = HashMap::new();
-        let names = HashMap::new();
-        assert_eq!(
-            classify_app_process_role(
-                100,
-                r"C:\Antigravity\Antigravity.exe",
-                r#""C:\Antigravity\Antigravity.exe" C:\workspace\chrome_crashpad_handler.rs"#,
-                &parents,
-                &names
-            ),
-            "ui"
-        );
-        assert_eq!(
-            classify_app_process_role(
-                101,
-                r"C:\Antigravity\chrome_crashpad_handler.exe",
-                r#""C:\Antigravity\chrome_crashpad_handler.exe" --monitor-self"#,
-                &parents,
-                &names
-            ),
-            "crashpad"
-        );
-        assert_eq!(
-            classify_app_process_role(
-                102,
-                "",
-                r#""C:\Antigravity\chrome_crashpad_handler.exe" --monitor-self"#,
-                &parents,
-                &names
-            ),
-            "crashpad"
-        );
-    }
-}
+#[path = "inspect_tests.rs"]
+mod tests;

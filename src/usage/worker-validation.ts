@@ -219,7 +219,7 @@ export function syncWorkerRemoteMetadata(ledgerPath: string): void {
             { version: remoteVer, updatedAt: remoteUpdatedAt },
             { version: PRICING_METADATA.version, updatedAt: PRICING_METADATA.updatedAt }
         );
-        const isOlderDatedFeed = verCmp !== null && verCmp < 0;
+        const isOlderDatedFeed = verCmp === null || verCmp < 0;
         resetAndRegisterRemoteModelMetadata(parsed, {
             onlyNewEntries: isOlderDatedFeed,
             authoritativeSnapshot: !isOlderDatedFeed,

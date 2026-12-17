@@ -207,7 +207,12 @@ extension Assistant {
             let sshCount = payload["activeSshWindowsCount"] as? Int ?? 0
             let sshHostsList = payload["activeSshHosts"] as? [String] ?? []
             let sep = L10n.shared.isEnglish ? ", " : "、"
-            let sshHostsSummary = sshHostsList.isEmpty ? "SSH" : sshHostsList.joined(separator: sep)
+            let maskedForPrompt = self.privacyMaskAccounts
+            let sshHostsSummary = sshHostsList.isEmpty
+                ? "SSH"
+                : sshHostsList
+                    .map { SshEnvironmentResolver.displayHostLabel($0, masked: maskedForPrompt) }
+                    .joined(separator: sep)
             var sshWarningSuffix = sshCount > 0
                 ? "\n\n" + L10n.t("ssh.preflight.active_windows_warning", ["count": sshCount, "hosts": sshHostsSummary])
                 : ""
@@ -216,7 +221,9 @@ extension Assistant {
                 hosts: self.canonicalRemoteHosts()
             ).filter { $0.state.isOnlineOrAuthExpired }
             if !sharedRemoteHosts.isEmpty {
-                let sharedHostsSummary = sharedRemoteHosts.map(\.hostLabel).joined(separator: sep)
+                let sharedHostsSummary = sharedRemoteHosts
+                    .map { SshEnvironmentResolver.displayHostLabel($0.hostLabel, environmentId: $0.environmentId, masked: maskedForPrompt) }
+                    .joined(separator: sep)
                 sshWarningSuffix += "\n\n" + L10n.t(
                     "accounts.ssh.shared_switch_confirm_note",
                     ["hosts": sharedHostsSummary],

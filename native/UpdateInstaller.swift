@@ -189,6 +189,18 @@ enum UpdateInstaller {
         try verifyCodeSignature(app)
     }
 
+    /// 回滚专用轻校验：在字节级 oldAppHash 已核验通过后，仅校验 Bundle ID 与主可执行文件存在，
+    /// 避免未来签名策略/Team ID 变化导致旧版本无法自动回滚。
+    static func validateRollbackBundle(_ app: URL, appHash: String) throws {
+        let info = try Data(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
+        guard let plist = try PropertyListSerialization.propertyList(from: info, format: nil) as? [String: Any],
+              plist["CFBundleIdentifier"] as? String == "local.gravitybox.app",
+              FileManager.default.fileExists(atPath: executable(app).path),
+              try UpdatePackageIntegrity.appHash(app) == appHash else {
+            throw UpdatePackageIntegrity.failure(L10n.t("update.error.backup_changed", fallback: "旧版本恢复副本已变化。"))
+        }
+    }
+
     /// Copy onto the target volume before quitting; the existing app is untouched on any error.
     static func prepare(stagedApp: URL, target: URL, work: URL, version: String, dmg: URL, validate: (URL, String, String) throws -> Void = validateApp) throws -> URL {
         let fm = FileManager.default
@@ -249,6 +261,7 @@ enum UpdateInstaller {
     static func run(receiptURL: URL,
                     exchange: (URL, URL) throws -> Void = swap,
                     validate: (URL, String, String) throws -> Void = validateApp,
+                    validateRollback: ((URL, String) throws -> Void)? = nil,
                     openApp: (URL, URL?, String) throws -> Void = launch,
                     awaitReady: (URL, String) -> Bool = { waitForReady($0, token: $1) },
                     stopApp: (URL) throws -> Void = stopNewApp) throws {
@@ -302,7 +315,7 @@ enum UpdateInstaller {
                     guard currentHash(target) == receipt.newAppHash else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.target_changed_abort", fallback: "目标应用已变化，停止覆盖。")) }
                     if let oldHash = receipt.oldAppHash {
                         guard currentHash(backup) == oldHash else { throw UpdatePackageIntegrity.failure(L10n.t("update.error.backup_changed", fallback: "旧版本恢复副本已变化。")) }
-                        try validate(backup, version(backup), oldHash)
+                        try (validateRollback ?? validateRollbackBundle)(backup, oldHash)
                         try exchange(backup, target)
                     } else { try fm.moveItem(at: target, to: backup) }
                     receipt.phase = "rolled-back"; try receipt.save(to: receiptURL)

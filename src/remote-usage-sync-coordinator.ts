@@ -113,36 +113,66 @@ export async function syncRemoteSessionUsage(
   let effectiveLocalAccountId = target.matchedLocalAccountId ?? null;
 
   const hasTimedIdentity = typeof target.lastIdentityVerifiedAt === 'number';
+  const trustedBoundarySec =
+    hasTimedIdentity && target.lastIdentityVerifiedAt! > 0
+      ? Math.floor(target.lastIdentityVerifiedAt! / 1000)
+      : undefined;
   const identityCooldownElapsed = hasTimedIdentity && (nowMs - target.lastIdentityVerifiedAt!) >= identityCooldownMs;
-  const shouldVerifyIdentity =
+  const requiresFreshIdentity =
     Boolean(target.reconnected) ||
     identityCooldownElapsed ||
+    target.state === 'unverified';
+  const shouldVerifyIdentity =
+    requiresFreshIdentity ||
     (!effectiveEmail && Boolean(observationStore));
 
   const remainingBudgetMs = (): number => Math.max(0, deadlineAt - Date.now());
+  let identityFreshlyVerified = false;
 
-  if (shouldVerifyIdentity && typeof target.rpcClient.probeUserAndQuota === 'function') {
-    const includeQuota = options.includeQuotaInIdentityProbe !== false;
-    const probeBudgetMs = remainingBudgetMs();
-    if (probeBudgetMs <= 0 || options.signal?.aborted) {
-      return emptyFailure(false, true, 'aborted_by_budget');
-    }
-    const probeRaced = await raceWithRemainingBudget(
-      target.rpcClient.probeUserAndQuota({ includeQuota, budgetMs: probeBudgetMs })
-    );
-    if (probeRaced.timedOut) {
-      return emptyFailure(false, true, 'aborted_by_budget');
-    }
-    const probeRes = probeRaced.value;
-    if (isAuthExpiredResult(probeRes)) {
-      return emptyFailure(true, false, 'auth_expired');
-    }
-    if (probeRes.ok) {
-      effectiveEmail = probeRes.data.email.trim();
-      effectiveAccountType = normalizeRemoteAccountType(probeRes.data.accountType);
-      if (effectiveEmail && options.resolveMatchedLocalAccountId) {
-        effectiveLocalAccountId = options.resolveMatchedLocalAccountId(effectiveEmail);
+  if (shouldVerifyIdentity) {
+    if (typeof target.rpcClient.probeUserAndQuota !== 'function') {
+      observationStore?.closeAtTrustedBoundary(environmentId, trustedBoundarySec);
+      if (target.reconnected || target.state === 'unverified' || (identityCooldownElapsed && Boolean(observationStore))) {
+        return emptyFailure(false, false, 'identity_probe_unavailable');
       }
+    } else {
+      const includeQuota = options.includeQuotaInIdentityProbe !== false;
+      const probeBudgetMs = remainingBudgetMs();
+      if (probeBudgetMs <= 0 || options.signal?.aborted) {
+        observationStore?.closeAtTrustedBoundary(environmentId, trustedBoundarySec);
+        return emptyFailure(false, true, 'aborted_by_budget');
+      }
+      const probeRaced = await raceWithRemainingBudget(
+        target.rpcClient.probeUserAndQuota({ includeQuota, budgetMs: probeBudgetMs })
+      );
+      if (probeRaced.timedOut) {
+        observationStore?.closeAtTrustedBoundary(environmentId, trustedBoundarySec);
+        return emptyFailure(false, true, 'aborted_by_budget');
+      }
+      const probeRes = probeRaced.value;
+      if (isAuthExpiredResult(probeRes)) {
+        observationStore?.closeAtTrustedBoundary(environmentId, trustedBoundarySec);
+        return emptyFailure(true, false, 'auth_expired');
+      }
+      if (!probeRes.ok) {
+        observationStore?.closeAtTrustedBoundary(environmentId, trustedBoundarySec);
+        return emptyFailure(
+          false,
+          false,
+          probeRes.reason || probeRes.error || 'identity_verify_failed'
+        );
+      }
+      const verifiedEmail = typeof probeRes.data?.email === 'string' ? probeRes.data.email.trim() : '';
+      if (!verifiedEmail) {
+        observationStore?.closeAtTrustedBoundary(environmentId, trustedBoundarySec);
+        return emptyFailure(false, false, 'identity_verify_empty');
+      }
+      identityFreshlyVerified = true;
+      effectiveEmail = verifiedEmail;
+      effectiveAccountType = normalizeRemoteAccountType(probeRes.data.accountType);
+      effectiveLocalAccountId = options.resolveMatchedLocalAccountId
+        ? options.resolveMatchedLocalAccountId(effectiveEmail)
+        : null;
       options.onIdentityObserved?.({
         environmentId,
         remoteKey: target.remoteKey,
@@ -173,13 +203,16 @@ export async function syncRemoteSessionUsage(
   }
 
   if (observationStore && (effectiveEmail || effectiveLocalAccountId)) {
+    const observationTimestampSec = identityFreshlyVerified
+      ? nowSec
+      : (trustedBoundarySec ?? nowSec);
     observationStore.recordObservation({
       environmentId,
       hostLabel,
       email: effectiveEmail || undefined,
       matchedLocalAccountId: effectiveLocalAccountId,
       accountType: effectiveAccountType,
-      observedAtSec: nowSec,
+      observedAtSec: observationTimestampSec,
     });
   }
 
@@ -437,18 +470,6 @@ export async function syncRemoteSessionUsage(
     options.onParentExecutionIdsObserved?.(newlyObservedNonSideQuestionExecIds);
   }
 
-  if (observationStore && finalizedOut.nextReceipts.length > 0) {
-    observationStore.recordSyncedTrajectories(
-      environmentId,
-      hostLabel,
-      finalizedOut.nextReceipts.map(r => ({
-        source_id: r.source_id,
-        last_modified_sec: r.last_modified_sec,
-        synced_at_sec: r.committed_at,
-      }))
-    );
-  }
-
   return {
     ok: !authExpired && !abortedByBudget && trajectoriesFailed === 0,
     environmentId,
@@ -481,7 +502,12 @@ export class RemoteUsageSyncCoordinator {
   private readonly identityVerifyCooldownMs: number;
   private readonly includeQuotaInIdentityProbe: boolean | (() => boolean);
   private readonly onIdentityObserved?: (info: RemoteIdentityObservedInfo) => void;
-  private readonly onCommitted?: (info: { revision: number; eventsSaved: number; receiptsUpdated: number }) => void;
+  private readonly onCommitted?: (info: {
+    revision: number;
+    eventsSaved: number;
+    receiptsUpdated: number;
+    committedReceipts: RemoteUsageSyncReceipt[];
+  }) => void;
   private readonly lastIdentityVerifiedAtByEnv = new Map<string, number>();
   private readonly knownExecutionIdsByEnv = new Map<string, Set<string>>();
   private readonly orphanParentNotFoundCountsByEnv = new Map<string, Map<string, number>>();
@@ -714,6 +740,15 @@ export class RemoteUsageSyncCoordinator {
     const { allEvents, allReceipts, authExpiredTargets, errors, abortedByBudget } =
       aggregateRoundSyncResults(results);
 
+    const attemptSec = Math.floor((options?.nowMs ?? Date.now()) / 1000);
+    const hostLabelsByEnv = new Map<string, string>();
+    for (const r of results) {
+      if (r?.environmentId) {
+        hostLabelsByEnv.set(r.environmentId, r.hostLabel);
+        this.observationStore.recordSyncAttempt(r.environmentId, r.hostLabel, attemptSec);
+      }
+    }
+
     if (this.ledger && (allEvents.length > 0 || allReceipts.length > 0)) {
       const billingPrices = this.getBillingPrices ? await this.getBillingPrices() : undefined;
       await this.ledger.save(allEvents, {
@@ -722,7 +757,16 @@ export class RemoteUsageSyncCoordinator {
       });
     }
 
-    await this.observationStore.flush();
+    // 仅在账本提交确认之后统一发布已提交回执的同步时间（失败时绝不提前落盘 lastSyncedAt）
+    if (allReceipts.length > 0) {
+      this.observationStore.reconcileFromCommittedReceipts(allReceipts, hostLabelsByEnv);
+    }
+
+    try {
+      await this.observationStore.flush();
+    } catch {
+      // 账本已提交，观察缓存刷盘失败不回滚已提交账本；重启后由账本回执重建同步时间且不重计费
+    }
 
     if (allEvents.length > 0 || allReceipts.length > 0) {
       this.revision++;
@@ -730,6 +774,7 @@ export class RemoteUsageSyncCoordinator {
         revision: this.revision,
         eventsSaved: allEvents.length,
         receiptsUpdated: allReceipts.length,
+        committedReceipts: allReceipts,
       });
     }
 

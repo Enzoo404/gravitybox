@@ -11,7 +11,8 @@ extension Assistant {
         suppressLifecycleAutoQuit(seconds: 30.0)
         let launchPath = DesktopApplicationTarget.preferredLaunchPath(fallbackChannel: Self.applicationChannel)
         let launchEnv = currentAntigravityLaunchEnvironment()
-        if attemptsRemaining <= 1 {
+        let hasCredentialProxy = launchEnv.values.contains { SystemProxyResolver.hasEmbeddedCredentials($0) }
+        if attemptsRemaining <= 1 && !hasCredentialProxy {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
@@ -302,12 +303,26 @@ extension Assistant {
         }
     }
 
+    private func isUpdateInstallLocked() -> Bool {
+        if updateManager.installationInFlight { return true }
+        if case .installing = updateManager.state { return true }
+        return false
+    }
+
     func performQuit() {
         guard !quitting else { return }
+        if isUpdateInstallLocked() {
+            NSSound.beep()
+            return
+        }
         stopBackendAndQuit()
     }
     func stopBackendAndQuit() {
         guard !quitting else { return }
+        if isUpdateInstallLocked() {
+            NSSound.beep()
+            return
+        }
         quitting = true
         backendStopCompleted = false
         timer?.invalidate(); timer = nil
@@ -349,6 +364,10 @@ extension Assistant {
         if quitting {
             pendingTerminateReply = true
             return .terminateLater
+        }
+        if isUpdateInstallLocked() {
+            NSSound.beep()
+            return .terminateCancel
         }
         pendingTerminateReply = true
         stopBackendAndQuit()

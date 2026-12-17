@@ -9,8 +9,8 @@ import type {
   ProxyStreamDownloadResult,
 } from './types.js';
 import { unbracketHost } from './url.js';
-import { isMandatoryLoopbackHost, shouldBypassProxy } from './bypass.js';
-import { resolveEffectiveProxy } from './config.js';
+import { isMandatoryLoopbackHost } from './bypass.js';
+import { ProxyConfigurationError, decideProxyRoute, resolveEffectiveProxy } from './config.js';
 import {
   DEFAULT_PROXY_TIMEOUT_MS,
   MAX_REDIRECT_HOPS,
@@ -86,8 +86,12 @@ export async function downloadFileWithProxy(
     if (signal?.aborted) {
       throw getAbortReason(signal);
     }
-    const hopProxyStr = resolved.mode === 'off' ? null : resolved.httpsUrl;
-    const useProxy = Boolean(hopProxyStr && !shouldBypassProxy(targetUrl, resolved.exceptions));
+    const hopDecision = decideProxyRoute(targetUrl, resolved);
+    if (hopDecision.action === 'block') {
+      throw new ProxyConfigurationError(hopDecision.code, hopDecision.message);
+    }
+    const useProxy = hopDecision.action === 'proxy';
+    const hopProxyStr = hopDecision.action === 'proxy' ? hopDecision.proxyUrl : null;
     const reqHeaders: Record<string, string> = { ...headers };
     if (!hasHeaderCaseInsensitive(reqHeaders, 'host')) {
       reqHeaders['Host'] = targetUrl.host;

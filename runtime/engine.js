@@ -44,8 +44,11 @@
   if(options.path!=='/fixture'&&(options.shellValidated===false||(options.conservative&&!options.shellValidated))){
     const ready=()=>!!document.body&&(!!systemSettingsPane()||(!!document.querySelector('[aria-label*="Sidebar" i],[aria-label*="侧边栏"],[data-testid*="sidebar" i],[data-testid="agent-input-box"]')&&!!document.querySelector('[data-testid="model-selector-trigger"],a[href="/history"],a[href="/customizations"],[data-testid="agent-input-box"],textarea,input'))||(/^\/(?:settings(?:\/[^?#]*)?|settings-standalone)$/.test(location.pathname)&&!!document.querySelector('[role="dialog"][aria-label="Settings"],[role="dialog"][aria-label="设置"],[data-testid*="settings"]')&&!!document.querySelector('[role="tablist"],nav,[role="navigation"]'))||(location.pathname==='/terminal-standalone'&&!!document.querySelector('.xterm,.monaco-editor,[data-testid*="terminal"]')));
     if(!ready()){
-      globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel();let stopped=false;const watcher=new MutationObserver(()=>{if(!stopped&&ready()){cancel();options.shellValidated=true;bootstrapRuntime();}});const timeout=setTimeout(()=>cancel(),5000);
-      function cancel(){stopped=true;watcher.disconnect();clearTimeout(timeout);delete globalThis.__GRAVITYBOX_PENDING_BOOT__;}
+      globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel();let stopped=false;let checkTimer=null;
+      const runCheck=()=>{checkTimer=null;if(!stopped&&ready()){cancel();options.shellValidated=true;bootstrapRuntime();}};
+      const watcher=new MutationObserver(()=>{if(!stopped&&checkTimer===null){checkTimer=setTimeout(runCheck,60);}});
+      const timeout=setTimeout(()=>cancel(),5000);
+      function cancel(){stopped=true;watcher.disconnect();if(checkTimer!==null){clearTimeout(checkTimer);checkTimer=null;}clearTimeout(timeout);delete globalThis.__GRAVITYBOX_PENDING_BOOT__;}
       globalThis.__GRAVITYBOX_PENDING_BOOT__={cancel};watcher.observe(document,{childList:true,subtree:true});return;
     }options.shellValidated=true;
   }
@@ -63,6 +66,7 @@
       }
       try { globalThis[KEY].dispose?.({ keepHud: true }); } catch {}
     }
+    try { globalThis.__GRAVITYBOX_OBS_FOCUS_DISPOSE__?.(); } catch {}
     focusCtrl.install();
     // HUD-only connection: expose the lifecycle contract without installing
     // translators, project markers, mutation observers or scan collectors.
@@ -600,6 +604,7 @@
     if(routeExcluded||restrictedAdaptiveRoute())return false;
     if (!TRANSLATABLE_ATTRS.includes(attribute)) return false;
     if (!element || element.nodeType !== Node.ELEMENT_NODE) return false;
+    if (hasExplicitUserContentProtection(element)) return false;
     const original = nodeSlots.get(element)?.get(attribute)?.original ?? element.getAttribute(attribute) ?? '';
     const row = element.closest('[data-testid="conversation-row-sidebar"]');
     if (row && element.matches('button,[role="button"]') && ['More options','Pin conversation','Unpin conversation','Archive conversation','Unarchive conversation','Delete conversation'].includes(normalize(original))) {

@@ -12,6 +12,7 @@ import {
 
 function hudManagerIsUrgentChildElement(node) {
   if (!node || node.nodeType !== 1) return false;
+  if (node.classList?.contains?.('__gravitybox_hud_host__')) return false;
   if (
     node.hasAttribute?.('data-testid') ||
     node.hasAttribute?.('data-cascade-id') ||
@@ -65,9 +66,23 @@ export function hudManagerAttachDomObservers(manager, hooks = {}) {
   const onNonAriaAttrMutation =
     typeof hooks.onNonAriaAttrMutation === 'function' ? hooks.onNonAriaAttrMutation : null;
 
+  let timerUrgent = false;
+
   manager.mutationObserver = new MutationObserver((mutations) => {
     if (!manager.active || !manager.enabled) return;
-    if (manager.reconcileTimer !== null) return;
+    const hasPendingTimer = manager.reconcileTimer !== null;
+    if (hasPendingTimer && timerUrgent) {
+      // 即使已排定紧急定时器，仍须捕获非根节点 data-theme 变更，避免 skipThemeCheck 漏刷长达 30s。
+      if (onNonAriaAttrMutation && Array.isArray(mutations)) {
+        for (const m of mutations) {
+          if (m?.type === 'attributes' && m.attributeName === 'data-theme') {
+            onNonAriaAttrMutation('data-theme');
+            break;
+          }
+        }
+      }
+      return;
+    }
     let hasUrgent = false;
     let hasAttrMutation = false;
     let hasContentChildList = false;
@@ -137,9 +152,18 @@ export function hudManagerAttachDomObservers(manager, hooks = {}) {
       hasUrgent = true;
     }
 
+    if (hasPendingTimer) {
+      // 仅当新到紧急变更时抢占取消原有 60ms/140ms 慢定时器并缩短至 20ms。
+      if (!hasUrgent) return;
+      clearTimeout(manager.reconcileTimer);
+      manager.reconcileTimer = null;
+    }
+
     const delayMs = hasUrgent ? 20 : hasContentChildList && !hasAttrMutation ? 140 : 60;
+    timerUrgent = hasUrgent;
     manager.reconcileTimer = setTimeout(() => {
       manager.reconcileTimer = null;
+      timerUrgent = false;
       manager.checkRoute();
       if (manager.enabled && !manager.routeExcluded) {
         manager.reconcileMounts();

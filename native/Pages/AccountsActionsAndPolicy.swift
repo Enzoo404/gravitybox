@@ -576,7 +576,8 @@ extension AccountsPage {
 
         let limitHint = text("", size: 11, color: accessibleWarningColor())
         limitHint.isHidden = true
-        handler.observer = NotificationCenter.default.addObserver(forName: NSControl.textDidChangeNotification, object: field, queue: .main) { _ in
+        handler.observer = NotificationCenter.default.addObserver(forName: NSControl.textDidChangeNotification, object: field, queue: .main) { [weak handler] _ in
+            guard let handler else { return }
             handler.isDirty = true
             let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let tooLong = name.count > 80
@@ -588,8 +589,8 @@ extension AccountsPage {
             forName: Assistant.privacyMaskDidChangeNotification,
             object: nil,
             queue: .main
-        ) { [weak app = self.app] _ in
-            guard let app else { return }
+        ) { [weak app = self.app, weak handler] _ in
+            guard let app, let handler else { return }
             let maskedNow = app.privacyMaskAccounts
             subLabel.stringValue = AccountIdentity.displayEmail(email, masked: maskedNow)
             if !handler.isDirty {
@@ -608,7 +609,10 @@ extension AccountsPage {
         pin(stack, to: surface, inset: 20)
 
         app.presentRetainedSheet(controller: handler, sheet: sheet, in: window) { [weak self] resp in
-            if let obs = handler.observer { NotificationCenter.default.removeObserver(obs) }
+            if let obs = handler.observer {
+                NotificationCenter.default.removeObserver(obs)
+                handler.observer = nil
+            }
             NotificationCenter.default.removeObserver(privacyObs)
             guard resp == .OK else { return }
             let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)

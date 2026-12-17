@@ -386,15 +386,18 @@ pub fn setup_tray(app: &AppHandle, backend: Arc<BackendManager>, is_english: boo
                             json!({ "command": "status", "includeAccounts": false, "includeTasks": false }),
                         )
                         .ok();
-                    let status_obj = status_val.as_ref().and_then(|v| v.get("status"));
+                    let Some(status_obj) = status_val.as_ref().and_then(|v| v.get("status")) else {
+                        let _ = handle.emit(
+                            "toast-message",
+                            json!({ "message": "无法获取当前状态，请稍后重试", "error": true }),
+                        );
+                        return;
+                    };
                     let loc_state = status_obj
-                        .and_then(|s| s.get("localizationState"))
+                        .get("localizationState")
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
-                    let active_locale = status_obj
-                        .and_then(|s| s.get("locale"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
+                    let active_locale = status_obj.get("locale").and_then(|v| v.as_str()).unwrap_or("");
                     // 英文界面或官方原生中文避让态下忽略托盘右键切换汉化，防止破坏语言解耦与原生中文避让
                     if loc_state == "native_upstream"
                         || loc_state == "disabled_by_locale"
@@ -402,10 +405,15 @@ pub fn setup_tray(app: &AppHandle, backend: Arc<BackendManager>, is_english: boo
                     {
                         return;
                     }
-                    let currently_enabled = status_obj
-                        .and_then(|s| s.get("translationEnabled"))
-                        .and_then(|b| b.as_bool())
-                        .unwrap_or(true);
+                    let Some(currently_enabled) =
+                        status_obj.get("translationEnabled").and_then(|b| b.as_bool())
+                    else {
+                        let _ = handle.emit(
+                            "toast-message",
+                            json!({ "message": "无法读取当前汉化开关状态，请稍后重试", "error": true }),
+                        );
+                        return;
+                    };
                     let next_enabled = !currently_enabled;
                     let cmd = if currently_enabled { "pause" } else { "resume" };
                     match mgr.request(json!({ "command": cmd })) {

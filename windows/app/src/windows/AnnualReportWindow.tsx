@@ -121,7 +121,12 @@ export function AnnualReportWindow() {
               typeof payload.environmentId === 'string' && payload.environmentId
                 ? payload.environmentId
                 : prev.environmentId,
-            scopeLabel: typeof payload.scopeLabel === 'string' && payload.scopeLabel ? payload.scopeLabel : prev.scopeLabel,
+            scopeLabel:
+              'scopeLabel' in payload
+                ? typeof payload.scopeLabel === 'string' && payload.scopeLabel
+                  ? payload.scopeLabel
+                  : undefined
+                : prev.scopeLabel,
           };
         });
       },
