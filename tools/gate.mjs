@@ -244,8 +244,16 @@ export async function runGateCli(argv = process.argv.slice(2), root = ROOT) {
     return { ok: true, fixed: true };
   }
 
-  if (options.profile === 'release' && options.skip.length > 0) {
-    throw new Error('release 档禁止使用 --skip 跳过门禁');
+  if (options.profile === 'release') {
+    if (options.skip.length > 0) {
+      throw new Error('release 档禁止使用 --skip 跳过门禁');
+    }
+    if (options.skipBuild) {
+      throw new Error('release 档禁止使用 --skip-build 跳过构建（防止未编译源码与陈旧 dist 签发发布凭证）');
+    }
+    if (options.rerunFailed) {
+      throw new Error('release 档禁止使用 --rerun-failed 局部复跑签发发布凭证');
+    }
   }
 
   const startedAt = performance.now();

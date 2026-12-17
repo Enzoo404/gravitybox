@@ -51,6 +51,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          package-manager-cache: false
       - name: Inspect Uploaded Draft Metadata
         run: node tools/release-control.mjs inspect --require-all-platforms
 
@@ -79,7 +80,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-          cache: 'npm'
+          package-manager-cache: false
 
       - name: Check Version, Commit & Existing Release
         run: node tools/release-control.mjs preflight
@@ -90,23 +91,6 @@ jobs:
       - name: Check Development Environment
         run: npm run doctor
 
-      - name: Cache Swift Incremental Core Module
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .cache/swift-core-*
-            .cache/swift-typecheck*.meta.json
-          key: ${{ runner.os }}-${{ runner.arch }}-swift-release-core-${{ hashFiles('native/**/*.swift', 'tools/native-build.mjs', 'tools/native-target.mjs', 'tools/swift-incremental.mjs') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-swift-release-core-
-            ${{ runner.os }}-${{ runner.arch }}-swift-verified-
-
-      - name: Cache Pinned Test Browser
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/test-chrome-*
-          key: ${{ runner.os }}-${{ runner.arch }}-chrome-${{ hashFiles('tools/setup-test-browser.mjs') }}
-
       - name: Setup Pinned Test Browser
         run: node tools/setup-test-browser.mjs
 
@@ -116,7 +100,9 @@ jobs:
         run: |
           node tools/gate.mjs release --no-vendor
           node tools/package-mac.mjs
-          node tools/gate/artifact-forensics.mjs build/dmg-stage/GravityBox.app --arch arm64
+          VER="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
+          DIGEST="$(node --input-type=module -e "import { sourceDigest } from './tools/release-integrity.mjs'; console.log(await sourceDigest(process.cwd()));")"
+          node tools/gate/artifact-forensics.mjs build/dmg-stage/GravityBox.app --arch arm64 --version "$VER" --source-digest "$DIGEST"
           node tools/smoke-test-mac-package.mjs
           node tools/release-control.mjs manifest
 
@@ -174,6 +160,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          package-manager-cache: false
 
       - name: Download Dual-Platform Artifacts from Current Run
         shell: bash

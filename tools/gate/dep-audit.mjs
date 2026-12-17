@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,6 +6,11 @@ import { isDirectEntry } from '../lib/common.mjs';
 
 const DEFAULT_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const MAX_ALLOWLIST_WINDOW_DAYS = 35;
+const SUPPORTED_NPM_AUDIT_REPORT_VERSIONS = new Set([2]);
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
 
 /**
  * 校验 `.github/security-allowlist.json` 豁免清单合法性与过期日期（离线强校验）。
@@ -14,7 +19,7 @@ export function validateSecurityAllowlist(rootDir, nowMs = Date.now()) {
   const rel = '.github/security-allowlist.json';
   const abs = join(rootDir, rel);
   if (!existsSync(abs)) {
-    return { ok: true, activeIds: new Set(), findings: [] };
+    return { ok: true, activeIds: new Set(), activeEntries: [], findings: [] };
   }
 
   let data;
@@ -24,6 +29,7 @@ export function validateSecurityAllowlist(rootDir, nowMs = Date.now()) {
     return {
       ok: false,
       activeIds: new Set(),
+      activeEntries: [],
       findings: [
         {
           ruleId: 'dep-audit/invalid-allowlist',
@@ -38,6 +44,7 @@ export function validateSecurityAllowlist(rootDir, nowMs = Date.now()) {
 
   const findings = [];
   const activeIds = new Set();
+  const activeEntries = [];
   const entries = Array.isArray(data?.allowlist) ? data.allowlist : [];
   for (const entry of entries) {
     const id = String(entry?.id ?? '').trim();
@@ -86,121 +93,384 @@ export function validateSecurityAllowlist(rootDir, nowMs = Date.now()) {
       continue;
     }
     activeIds.add(id);
+    activeEntries.push({ id, package: pkg, reason, expiresAt });
   }
 
-  return { ok: findings.length === 0, activeIds, findings };
+  return { ok: findings.length === 0, activeIds, activeEntries, findings };
 }
 
-function hasBinary(cmd) {
-  try {
-    execFileSync(cmd, ['--version'], { stdio: 'ignore', windowsHide: true });
-    return true;
-  } catch {
+function probeBinaryVersion(cmd, args = ['--version']) {
+  const res = spawnSync(cmd, args, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 10_000,
+    windowsHide: true,
+  });
+  if (res.error) {
+    return { available: false, version: null, error: res.error.code || res.error.message };
+  }
+  if (res.status !== 0) {
+    return { available: false, version: null, error: `exit ${res.status}` };
+  }
+  const line = `${res.stdout ?? ''}\n${res.stderr ?? ''}`.trim().split(/\r?\n/)[0] || '';
+  return { available: true, version: line || 'unknown', error: null };
+}
+
+function extractAdvisoryIdentifiers(viaEntry) {
+  const ids = new Set();
+  if (typeof viaEntry === 'string') {
+    const trimmed = viaEntry.trim();
+    if (trimmed) ids.add(trimmed);
+    return ids;
+  }
+  if (!isPlainObject(viaEntry)) return ids;
+  if (viaEntry.source !== undefined && viaEntry.source !== null && String(viaEntry.source).trim()) {
+    ids.add(String(viaEntry.source).trim());
+  }
+  if (typeof viaEntry.url === 'string' && viaEntry.url.trim()) {
+    const url = viaEntry.url.trim();
+    ids.add(url);
+    const ghsaMatch = /\b(GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4})\b/i.exec(url);
+    if (ghsaMatch) ids.add(ghsaMatch[1]);
+    const cveMatch = /\b(CVE-\d{4}-\d{4,})\b/i.exec(url);
+    if (cveMatch) ids.add(cveMatch[1]);
+  }
+  if (typeof viaEntry.cwe === 'string' && viaEntry.cwe.trim()) {
+    ids.add(viaEntry.cwe.trim());
+  }
+  if (typeof viaEntry.title === 'string' && viaEntry.title.trim() && ids.size === 0) {
+    ids.add(viaEntry.title.trim());
+  }
+  return ids;
+}
+
+function isAdvisoryExempt(pkgName, identifiers, activeEntries) {
+  if (!Array.isArray(activeEntries) || activeEntries.length === 0 || identifiers.size === 0) {
     return false;
   }
+  const normalizedIds = new Set([...identifiers].map((x) => x.toLowerCase()));
+  return activeEntries.some(
+    (entry) => entry.package === pkgName && normalizedIds.has(entry.id.toLowerCase())
+  );
 }
 
-function runNpmAuditForDir(dirAbs, relManifest, activeAllowlistIds, { requireNetwork = false } = {}) {
+/**
+ * 校验单目录 npm audit JSON 报告并严格区分：
+ * - `completed_clean`：检查完整完成且符合策略（0 未豁免 high/critical）
+ * - `findings_detected`：检查完整完成但发现未豁免 high/critical 漏洞（即使退出码非零也保留明细）
+ * - `incomplete`：命令错误、超时、信号中断、JSON 截断、error 字段、不支持的 auditReportVersion 或结构残缺
+ */
+export function runNpmAuditForDir(
+  dirAbs,
+  relManifest,
+  activeAllowlistEntries,
+  { requireComplete = false, timeoutMs = 30_000, spawnImpl = spawnSync } = {},
+) {
   const findings = [];
   const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  let stdout = '';
-  try {
-    stdout = execFileSync(npmBin, ['audit', '--json', '--audit-level=high'], {
-      cwd: dirAbs,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 30_000,
-    });
-  } catch (err) {
-    stdout = String(err?.stdout ?? '');
-    if (!stdout.trim().startsWith('{')) {
-      if (requireNetwork) {
-        findings.push({
-          ruleId: 'dep-audit/npm-audit-unavailable',
-          file: relManifest,
-          line: 1,
-          level: 'error',
-          message: `npm audit 执行失败（网络或 registry 不可达）：${String(err?.stderr ?? err?.message ?? '').slice(0, 300)}`,
-        });
-      }
-      return { findings, skippedOffline: !requireNetwork };
-    }
-  }
+  const proc = spawnImpl(npmBin, ['audit', '--json', '--audit-level=high'], {
+    cwd: dirAbs,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: timeoutMs,
+    windowsHide: true,
+  });
 
-  try {
-    const parsed = JSON.parse(stdout);
-    const vulns = parsed?.vulnerabilities ?? {};
-    for (const [pkgName, info] of Object.entries(vulns)) {
-      const sev = String(info?.severity ?? '').toLowerCase();
-      if (sev !== 'high' && sev !== 'critical') continue;
-      const via = Array.isArray(info?.via) ? info.via : [];
-      const advisoryIds = via
-        .map((v) => (typeof v === 'object' && v ? String(v.source ?? v.url ?? v.title ?? '') : String(v)))
-        .filter(Boolean);
-      const isExempt = advisoryIds.some((id) => activeAllowlistIds.has(id)) || activeAllowlistIds.has(pkgName);
-      if (isExempt) continue;
+  const makeIncomplete = (reason) => {
+    if (requireComplete) {
       findings.push({
-        ruleId: `dep-audit/npm-${sev}`,
+        ruleId: 'dep-audit/npm-audit-incomplete',
         file: relManifest,
         line: 1,
         level: 'error',
-        message: `npm ${sev.toUpperCase()} 漏洞：${pkgName}（${advisoryIds.slice(0, 2).join(', ') || 'see npm audit'}）`,
+        message: `npm audit 检查未完成（${reason}）`,
       });
     }
-  } catch {
-    // non-JSON output handled above
+    return {
+      manifest: relManifest,
+      status: 'incomplete',
+      exitCode: proc?.status ?? null,
+      signal: proc?.signal ?? null,
+      reason,
+      findings,
+      skippedOffline: !requireComplete,
+    };
+  };
+
+  if (proc?.error) {
+    const code = proc.error.code ? `${proc.error.code}: ` : '';
+    return makeIncomplete(`${code}${proc.error.message || String(proc.error)}`.slice(0, 300));
   }
-  return { findings, skippedOffline: false };
-}
+  if (proc?.signal) {
+    return makeIncomplete(`terminated by signal ${proc.signal}`);
+  }
 
-export function runDependencyAudit(rootDir = DEFAULT_ROOT, { online = false, strict = false } = {}) {
-  const allow = validateSecurityAllowlist(rootDir);
-  const findings = [...allow.findings];
-  const notes = [];
+  const stdout = String(proc?.stdout ?? '').trim();
+  const stderr = String(proc?.stderr ?? '').trim();
+  if (!stdout) {
+    return makeIncomplete(`empty stdout (exit ${proc?.status ?? 'null'}${stderr ? `: ${stderr.slice(0, 200)}` : ''})`);
+  }
 
-  if (online) {
-    const rootRes = runNpmAuditForDir(rootDir, 'package-lock.json', allow.activeIds, { requireNetwork: strict });
-    findings.push(...rootRes.findings);
-    notes.push(rootRes.skippedOffline ? 'root-npm(offline-skip)' : 'root-npm');
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch (err) {
+    return makeIncomplete(`invalid or truncated JSON: ${err instanceof Error ? err.message : String(err)}`);
+  }
 
-    const winAppDir = join(rootDir, 'windows', 'app');
-    if (existsSync(join(winAppDir, 'package-lock.json'))) {
-      const winRes = runNpmAuditForDir(winAppDir, 'windows/app/package-lock.json', allow.activeIds, {
-        requireNetwork: strict,
-      });
-      findings.push(...winRes.findings);
-      notes.push(winRes.skippedOffline ? 'win-npm(offline-skip)' : 'win-npm');
+  if (!isPlainObject(parsed)) {
+    return makeIncomplete('report root is not a JSON object');
+  }
+  if (parsed.error !== undefined && parsed.error !== null) {
+    const errDetail = isPlainObject(parsed.error)
+      ? `${parsed.error.code ?? 'ERR'}: ${parsed.error.summary ?? parsed.error.detail ?? 'npm error'}`
+      : String(parsed.error);
+    return makeIncomplete(`npm reported error: ${errDetail.slice(0, 250)}`);
+  }
+  if (
+    typeof parsed.auditReportVersion !== 'number' ||
+    !SUPPORTED_NPM_AUDIT_REPORT_VERSIONS.has(parsed.auditReportVersion)
+  ) {
+    return makeIncomplete(`missing or unsupported auditReportVersion (${String(parsed.auditReportVersion)})`);
+  }
+  if (!isPlainObject(parsed.vulnerabilities)) {
+    return makeIncomplete('missing or invalid vulnerabilities object');
+  }
+  const metaVulns = parsed.metadata?.vulnerabilities;
+  if (!isPlainObject(metaVulns)) {
+    return makeIncomplete('missing or invalid metadata.vulnerabilities summary');
+  }
+  const numericCountsValid = ['high', 'critical'].every(
+    (k) => typeof metaVulns[k] === 'number' && Number.isFinite(metaVulns[k]) && metaVulns[k] >= 0
+  );
+  if (!numericCountsValid) {
+    return makeIncomplete('metadata.vulnerabilities missing finite high/critical counts');
+  }
+
+  // 解析完整合法报告中的逐条高危/严重公告（豁免按包名+公告ID逐条匹配）
+  for (const [pkgName, info] of Object.entries(parsed.vulnerabilities)) {
+    if (!isPlainObject(info)) {
+      return makeIncomplete(`malformed vulnerability entry for package "${pkgName}"`);
     }
-  } else {
-    notes.push('allowlist-offline');
-  }
+    const pkgSev = String(info.severity ?? '').toLowerCase();
+    const via = Array.isArray(info.via) ? info.via : [];
+    const directAdvisories = via.filter((v) => isPlainObject(v));
 
-  const denyConfig = join(rootDir, 'windows', 'deny.toml');
-  if (existsSync(denyConfig) && hasBinary('cargo-deny')) {
-    for (const crateRel of ['windows/win-helper', 'windows/app/src-tauri']) {
-      const crateDir = join(rootDir, crateRel);
-      if (!existsSync(join(crateDir, 'Cargo.toml'))) continue;
-      try {
-        execFileSync('cargo', ['deny', '--config', denyConfig, 'check', 'advisories', 'licenses', 'bans'], {
-          cwd: crateDir,
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'pipe'],
-        });
-        notes.push(`cargo-deny(${crateRel.split('/').pop()})`);
-      } catch (err) {
-        const out = `${err?.stdout ?? ''}${err?.stderr ?? ''}`.trim();
+    if (directAdvisories.length > 0) {
+      for (const adv of directAdvisories) {
+        const advSev = String(adv.severity ?? pkgSev).toLowerCase();
+        if (advSev !== 'high' && advSev !== 'critical') continue;
+        const identifiers = extractAdvisoryIdentifiers(adv);
+        if (isAdvisoryExempt(pkgName, identifiers, activeAllowlistEntries)) {
+          continue;
+        }
+        const label = [...identifiers].slice(0, 2).join(', ') || String(adv.title ?? 'see npm audit');
         findings.push({
-          ruleId: 'dep-audit/cargo-deny',
-          file: `${crateRel}/Cargo.lock`,
+          ruleId: `dep-audit/npm-${advSev}`,
+          file: relManifest,
           line: 1,
           level: 'error',
-          message: `cargo-deny 未通过（${crateRel}）：${out.slice(0, 600)}`,
+          message: `npm ${advSev.toUpperCase()} 漏洞：${pkgName}（${label}）`,
+        });
+      }
+    } else if (pkgSev === 'high' || pkgSev === 'critical') {
+      // Transitive-only vulnerability entry (via contains only dependency names):
+      // report unless every referenced advisory chain is explicitly exempted for this package.
+      const refs = new Set(via.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim()));
+      const exempt = refs.size > 0 && [...refs].every((ref) => isAdvisoryExempt(pkgName, new Set([ref]), activeAllowlistEntries));
+      if (!exempt) {
+        findings.push({
+          ruleId: `dep-audit/npm-${pkgSev}`,
+          file: relManifest,
+          line: 1,
+          level: 'error',
+          message: `npm ${pkgSev.toUpperCase()} 漏洞：${pkgName}（${[...refs].slice(0, 2).join(', ') || 'see npm audit'}）`,
         });
       }
     }
   }
 
-  return { ok: findings.length === 0, findings, notes };
+  // 若进程返回非零退出码、metadata 标明有 high/critical 但解析未产出任何 finding 且没有任何有效豁免，
+  // 说明报告可能自相矛盾或截断，视为不完整而非静默通过。
+  const reportedHighCrit = Number(metaVulns.high) + Number(metaVulns.critical);
+  if (proc.status !== 0 && findings.length === 0) {
+    const hasActiveAllowlist = Array.isArray(activeAllowlistEntries) && activeAllowlistEntries.length > 0;
+    if (reportedHighCrit === 0 || !hasActiveAllowlist) {
+      return makeIncomplete(`npm exited with ${proc.status} without matching high/critical findings in report`);
+    }
+  }
+
+  return {
+    manifest: relManifest,
+    status: findings.length > 0 ? 'findings_detected' : 'completed_clean',
+    exitCode: proc.status ?? 0,
+    signal: null,
+    summary: {
+      high: Number(metaVulns.high),
+      critical: Number(metaVulns.critical),
+      total: Number(metaVulns.total ?? 0),
+    },
+    findings,
+    skippedOffline: false,
+  };
+}
+
+function runCargoDenyForCrate(crateDir, crateRel, denyConfig, version, { spawnImpl = spawnSync } = {}) {
+  const args = ['--config', denyConfig, 'check', 'advisories', 'licenses', 'bans', 'sources'];
+  const proc = spawnImpl('cargo-deny', args, {
+    cwd: crateDir,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 120_000,
+    windowsHide: true,
+  });
+
+  if (proc.error || proc.signal) {
+    return {
+      crate: crateRel,
+      version,
+      scope: 'advisories,licenses,bans,sources',
+      exitCode: proc.status ?? null,
+      status: 'tool_error',
+      finding: {
+        ruleId: 'dep-audit/cargo-deny-tool-error',
+        file: `${crateRel}/Cargo.lock`,
+        line: 1,
+        level: 'error',
+        message: `cargo-deny 执行异常（${crateRel}）：${proc.error?.message || `signal ${proc.signal}`}`,
+      },
+    };
+  }
+  if (proc.status === 0) {
+    return {
+      crate: crateRel,
+      version,
+      scope: 'advisories,licenses,bans,sources',
+      exitCode: 0,
+      status: 'passed',
+      finding: null,
+    };
+  }
+
+  const out = `${proc.stdout ?? ''}${proc.stderr ?? ''}`.trim();
+  const isToolOrDbError =
+    /unexpected argument|unrecognized subcommand|unsupported CVSS|failed to parse|failed to fetch|unable to load advisory/i.test(
+      out
+    ) && !/RUSTSEC-\d{4}-\d+|error\[A\d+\]|advisories FAILED|licenses FAILED|bans FAILED|sources FAILED/i.test(out);
+
+  return {
+    crate: crateRel,
+    version,
+    scope: 'advisories,licenses,bans,sources',
+    exitCode: proc.status,
+    status: isToolOrDbError ? 'tool_error' : 'findings_detected',
+    finding: {
+      ruleId: isToolOrDbError ? 'dep-audit/cargo-deny-tool-error' : 'dep-audit/cargo-deny',
+      file: `${crateRel}/Cargo.lock`,
+      line: 1,
+      level: 'error',
+      message: isToolOrDbError
+        ? `cargo-deny 工具或公告库故障（${crateRel}）：${out.slice(0, 600)}`
+        : `cargo-deny 未通过（${crateRel}）：${out.slice(0, 600)}`,
+    },
+  };
+}
+
+export function runDependencyAudit(
+  rootDir = DEFAULT_ROOT,
+  { online = false, strict = false, requireExternal = false, spawnImpl = spawnSync } = {},
+) {
+  const allow = validateSecurityAllowlist(rootDir);
+  const findings = [...allow.findings];
+  const notes = [];
+  const npmReports = [];
+  const rustReports = [];
+
+  if (online) {
+    const rootRes = runNpmAuditForDir(rootDir, 'package-lock.json', allow.activeEntries, {
+      requireComplete: strict || requireExternal,
+      spawnImpl,
+    });
+    npmReports.push({
+      manifest: rootRes.manifest,
+      status: rootRes.status,
+      exitCode: rootRes.exitCode,
+      findingsCount: rootRes.findings.length,
+      ...(rootRes.reason ? { reason: rootRes.reason } : {}),
+    });
+    findings.push(...rootRes.findings);
+    notes.push(`root-npm(${rootRes.status})`);
+
+    const winAppDir = join(rootDir, 'windows', 'app');
+    if (existsSync(join(winAppDir, 'package-lock.json'))) {
+      const winRes = runNpmAuditForDir(winAppDir, 'windows/app/package-lock.json', allow.activeEntries, {
+        requireComplete: strict || requireExternal,
+        spawnImpl,
+      });
+      npmReports.push({
+        manifest: winRes.manifest,
+        status: winRes.status,
+        exitCode: winRes.exitCode,
+        findingsCount: winRes.findings.length,
+        ...(winRes.reason ? { reason: winRes.reason } : {}),
+      });
+      findings.push(...winRes.findings);
+      notes.push(`win-npm(${winRes.status})`);
+    }
+  } else {
+    notes.push('offline(allowlist-only)');
+  }
+
+  const denyConfig = join(rootDir, 'windows', 'deny.toml');
+  if (existsSync(denyConfig)) {
+    const denyProbe = probeBinaryVersion('cargo-deny', ['--version']);
+    if (denyProbe.available) {
+      for (const crateRel of ['windows/win-helper', 'windows/app/src-tauri']) {
+        const crateDir = join(rootDir, crateRel);
+        if (!existsSync(join(crateDir, 'Cargo.toml'))) continue;
+        const crateRes = runCargoDenyForCrate(crateDir, crateRel, denyConfig, denyProbe.version, { spawnImpl });
+        rustReports.push({
+          crate: crateRes.crate,
+          version: crateRes.version,
+          scope: crateRes.scope,
+          exitCode: crateRes.exitCode,
+          status: crateRes.status,
+        });
+        if (crateRes.finding) {
+          findings.push(crateRes.finding);
+        }
+        notes.push(`cargo-deny(${crateRel.split('/').pop()}:${crateRes.status})`);
+      }
+    } else {
+      rustReports.push({
+        crate: 'windows/*',
+        version: null,
+        scope: 'advisories,licenses,bans,sources',
+        exitCode: null,
+        status: 'missing',
+      });
+      if (requireExternal) {
+        findings.push({
+          ruleId: 'dep-audit/cargo-deny-missing',
+          file: 'windows/deny.toml',
+          line: 1,
+          level: 'error',
+          message: `已启用 --require-external，但环境中未安装或无法运行 cargo-deny（${denyProbe.error}），Rust 供应链审计未执行`,
+        });
+      } else {
+        notes.push('cargo-deny(not-installed)');
+      }
+    }
+  }
+
+  return {
+    ok: findings.length === 0,
+    mode: online ? 'online' : 'offline',
+    findings,
+    notes,
+    npmReports,
+    rustReports,
+  };
 }
 
 function main() {
@@ -209,21 +479,22 @@ function main() {
   const rootDir = rootIdx >= 0 && argv[rootIdx + 1] ? resolve(argv[rootIdx + 1]) : resolve(DEFAULT_ROOT);
   const online = argv.includes('--online') || process.env.CI === 'true';
   const strict = argv.includes('--strict');
-  const res = runDependencyAudit(rootDir, { online, strict });
+  const requireExternal = argv.includes('--require-external');
+  const res = runDependencyAudit(rootDir, { online, strict, requireExternal });
   if (argv.includes('--json')) {
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
     if (!res.ok) process.exitCode = 1;
     return;
   }
   if (!res.ok) {
-    process.stderr.write(`❌ [dep-audit] 依赖安全审计未通过（${res.findings.length} 项）：\n`);
+    process.stderr.write(`❌ [dep-audit] 依赖安全审计未通过（mode=${res.mode}, ${res.findings.length} 项）：\n`);
     for (const f of res.findings) {
       process.stderr.write(`  • [${f.ruleId}] ${f.file} — ${f.message}\n`);
     }
     process.exitCode = 1;
     return;
   }
-  process.stdout.write(`✅ [dep-audit] 依赖安全与豁免审计通过（${res.notes.join(', ')}）\n`);
+  process.stdout.write(`✅ [dep-audit] 依赖安全与豁免审计通过（mode=${res.mode}: ${res.notes.join(', ')}）\n`);
 }
 
 if (isDirectEntry(import.meta.url)) {

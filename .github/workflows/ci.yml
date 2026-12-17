@@ -53,7 +53,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # zizmor: ignore[cache-poisoning] (v7.2.0) read-only CI (contents: read), publishes no release artifacts
         with:
           node-version: 22
           cache: 'npm'
@@ -81,7 +81,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # zizmor: ignore[cache-poisoning] (v7.2.0) read-only CI (contents: read), publishes no release artifacts
         with:
           node-version: 22
           cache: 'npm'
@@ -103,6 +103,9 @@ jobs:
       - name: Supported Dictionary Gates
         run: node tools/gate.mjs pr --only dict-gates --no-vendor --skip-build --no-cache
 
+      - name: Core High-Risk Coverage Ratchet
+        run: node tools/gate/coverage-gate.mjs
+
       - name: Upload Dictionary Gate Reports on Failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -120,7 +123,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # zizmor: ignore[cache-poisoning] (v7.2.0) read-only CI (contents: read), publishes no release artifacts
         with:
           node-version: 22
           cache: 'npm'
@@ -132,7 +135,7 @@ jobs:
         run: npm run build
 
       - name: Cache Pinned Test Browser
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # zizmor: ignore[cache-poisoning] (v6.1.0) read-only CI (contents: read), publishes no release artifacts
         with:
           path: .cache/test-chrome-*
           key: ${{ runner.os }}-${{ runner.arch }}-chrome-${{ hashFiles('tools/setup-test-browser.mjs') }}
@@ -164,7 +167,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # zizmor: ignore[cache-poisoning] (v7.2.0) read-only CI (contents: read), publishes no release artifacts
         with:
           node-version: 22
           cache: 'npm'
@@ -176,7 +179,7 @@ jobs:
         run: node tools/doctor.mjs
 
       - name: Cache Verified Native Swift Binary & Core Module
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # zizmor: ignore[cache-poisoning] (v6.1.0) read-only CI (contents: read), publishes no release artifacts
         with:
           path: |
             .cache/GravityBox-native-verified
@@ -201,9 +204,6 @@ jobs:
         run: |
           npm run build
           node tools/run-tests.mjs test/release-arch.test.mjs test/i18n-foundation.test.mjs test/fix-accounts-infra.test.mjs test/account-lifecycle.test.mjs
-
-      - name: Core High-Risk Coverage Ratchet
-        run: node tools/gate/coverage-gate.mjs
 
   ci-gate:
     name: CI Gate

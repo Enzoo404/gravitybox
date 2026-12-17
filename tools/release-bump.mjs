@@ -158,6 +158,9 @@ export async function bumpProjectVersion({
   await planEdit('windows/app/src/pages/AboutPage.tsx', (raw) =>
     raw.replace(new RegExp(`(__APP_VERSION__\\s*:\\s*)'${escapedPrev}'`), `$1'${parsed.text}'`),
   );
+  await planEdit('windows/app/src/lib/tauri.ts', (raw) =>
+    raw.replace(new RegExp(`(__APP_VERSION__\\s*:\\s*)'${escapedPrev}'`), `$1'${parsed.text}'`),
+  );
   await planEdit('tools/generate-screenshots.swift', (raw) =>
     raw.replace(new RegExp(`(return\\s+)"${escapedPrev}"`), `$1"${parsed.text}"`),
   );

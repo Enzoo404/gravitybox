@@ -15,7 +15,7 @@ const AUDITED_RUNTIME_INNER_HTML_ALLOWLIST = new Set([
 const BANNED_DOMAIN_PATTERNS = [
   {
     ruleId: 'invariants/no-retired-cloud-quota',
-    re: /v1internal:(?:fetchAvailableModels|loadCodeAssist|retrieveUserQuota|streamGenerateContent)|fetch\s*\([^)]*cloudcode-pa\.googleapis\.com/g,
+    re: /v1internal:(?:fetchAvailableModels|loadCodeAssist|retrieveUserQuota|streamGenerateContent)|fetch\s*\([^)]*cloudcode-pa\.googleapis\.com|https?:\/\/[^\s'"]*cloudcode-pa\.googleapis\.com\/v1/g,
     message: '禁止回流已退役的云端配额直连 RPC（cloudcode-pa / v1internal:*）',
   },
   {
@@ -25,8 +25,13 @@ const BANNED_DOMAIN_PATTERNS = [
   },
   {
     ruleId: 'invariants/no-external-ssh-spawn',
-    re: /\b(?:execFile|execFileSync|spawn|spawnSync)\s*\(\s*['"]ssh['"]|Command::new\(\s*"ssh"\s*\)/g,
+    re: /\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync)\s*\(\s*['"](?:\/usr\/bin\/)?ssh(?:\.exe)?['"]|Command::new\(\s*"(?:\/usr\/bin\/)?ssh(?:\.exe)?"\s*\)/g,
     message: '禁止拉起外部 ssh 子进程（须走内置/受控通道）',
+  },
+  {
+    ruleId: 'invariants/no-telemetry-sdk',
+    re: /https?:\/\/[^\s'"]*(?:sentry\.io|posthog\.com|api\.mixpanel\.com|api\.segment\.io|google-analytics\.com|googletagmanager\.com|api\.amplitude\.com|datadoghq\.com)/gi,
+    message: '零遥测红线：禁止引入或外联第三方遥测/埋点服务',
   },
 ];
 
@@ -118,6 +123,15 @@ export function extractClientIpcInvocations(rootDir) {
     }
   }
 
+  for (const file of walkFiles(rootDir, 'windows/app/src-tauri/src', ['.rs'])) {
+    if (file.rel.endsWith('/tests.rs')) continue;
+    const text = readFileSync(file.abs, 'utf8');
+    // 扫描 Rust 宿主发往 Node 后端的 request(...) / send_session_ndjson_request(...) 中的 "command": "..."
+    for (const m of text.matchAll(/(?:\.request|send_session_ndjson_request)\s*\([\s\S]{0,160}?"command"\s*:\s*"([a-z0-9_]+)"/g)) {
+      calls.push({ client: 'windows-tauri-rust', file: file.rel, line: lineNumberAt(text, m.index), command: m[1] });
+    }
+  }
+
   return calls;
 }
 
@@ -134,22 +148,24 @@ export function auditTauriCommandParity(rootDir) {
   const handlerMatch = /tauri::generate_handler!\s*\[([\s\S]*?)\]/.exec(libSrc);
   const registered = new Set();
   if (handlerMatch) {
-    for (const m of handlerMatch[1].matchAll(/(?:[a-z0-9_]+::)*([a-z0-9_]+)\s*,/g)) {
+    for (const m of handlerMatch[1].matchAll(/(?:[a-z0-9_]+::)*([a-z0-9_]+)\s*(?:,|$)/gm)) {
       registered.add(m[1]);
     }
   }
 
-  const tsSrc = readFileSync(tauriTsPath, 'utf8');
-  for (const m of tsSrc.matchAll(/\binvoke(?:<[^>]+>)?\(\s*['"]([a-z0-9_]+)['"]/g)) {
-    const cmd = m[1];
-    if (!registered.has(cmd)) {
-      findings.push({
-        ruleId: 'invariants/tauri-command-contract',
-        file: 'windows/app/src/lib/tauri.ts',
-        line: lineNumberAt(tsSrc, m.index),
-        level: 'error',
-        message: `Windows 前端调用了未在 Rust generate_handler! 注册的 Tauri 命令：${cmd}`,
-      });
+  for (const file of walkFiles(rootDir, 'windows/app/src', ['.ts', '.tsx'])) {
+    const tsSrc = readFileSync(file.abs, 'utf8');
+    for (const m of tsSrc.matchAll(/\binvoke(?:<[^>]+>)?\(\s*['"]([a-z0-9_]+)['"]/g)) {
+      const cmd = m[1];
+      if (!registered.has(cmd)) {
+        findings.push({
+          ruleId: 'invariants/tauri-command-contract',
+          file: file.rel,
+          line: lineNumberAt(tsSrc, m.index),
+          level: 'error',
+          message: `Windows 前端调用了未在 Rust generate_handler! 注册的 Tauri 命令：${cmd}`,
+        });
+      }
     }
   }
 
@@ -174,13 +190,14 @@ export function auditTauriSecurityConfig(rootDir) {
       });
     }
     const csp = String(conf?.app?.security?.csp ?? '');
-    if (!csp || /unsafe-eval|\*/.test(csp)) {
+    const scriptDirective = /(?:^|;)\s*script-src\s+([^;]+)/i.exec(csp)?.[1] ?? '';
+    if (!csp || /unsafe-eval|\*/.test(csp) || /unsafe-inline/i.test(scriptDirective) || !/object-src\s+'none'/i.test(csp)) {
       findings.push({
         ruleId: 'invariants/tauri-csp',
         file: 'windows/app/src-tauri/tauri.conf.json',
         line: 1,
         level: 'error',
-        message: 'tauri.conf.json CSP 缺失或包含禁止的 unsafe-eval / 通配符 *',
+        message: "tauri.conf.json CSP 缺失、包含禁止的 unsafe-eval / script unsafe-inline / 通配符 * 或缺少 object-src 'none'",
       });
     }
     const mainWin = (conf?.app?.windows ?? []).find((w) => w.label === 'main');
@@ -197,7 +214,16 @@ export function auditTauriSecurityConfig(rootDir) {
 
   const capDir = join(rootDir, 'windows/app/src-tauri/capabilities');
   if (existsSync(capDir)) {
-    const forbiddenPerms = [/shell:allow-execute/, /fs:allow-write/, /http:default/, /\*/];
+    const forbiddenPerms = [
+      /shell:allow-execute/,
+      /shell:allow-spawn/,
+      /shell:default/,
+      /fs:allow-write/,
+      /fs:allow-remove/,
+      /fs:default/,
+      /http:default/,
+      /\*/,
+    ];
     for (const entry of readdirSync(capDir)) {
       if (!entry.endsWith('.json')) continue;
       const rel = `windows/app/src-tauri/capabilities/${entry}`;
@@ -229,18 +255,25 @@ export function auditRustCredentialStructs(rootDir) {
     ...walkFiles(rootDir, 'windows/win-helper/src', ['.rs']),
     ...walkFiles(rootDir, 'windows/app/src-tauri/src', ['.rs']),
   ];
-  const structBlockRe = /(#\[derive\([^\]]*\)\]\s*)(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z0-9_]+)\s*\{([^}]*)\}/g;
+  // 允许 #[derive(...)] 与 struct 之间夹杂其他 #[...] 属性或文档注释
+  const structBlockRe =
+    /(#\[derive\([^\]]*\)\])(?:\s*(?:#\[[^\]]*\]|\/\/[^\n]*))*\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z0-9_]+)\s*\{([^}]*)\}/g;
 
   for (const file of rustFiles) {
-    const isCredFile = /(?:cred|secret|token|auth)/i.test(file.rel);
-    if (!isCredFile) continue;
+    if (file.rel.endsWith('/tests.rs')) continue;
     const text = readFileSync(file.abs, 'utf8');
     for (const m of text.matchAll(structBlockRe)) {
       const deriveAttr = m[1];
       const structName = m[2];
       const body = m[3];
-      const hasSecretField = /\b(?:value|secret|token|password|credential)\s*:\s*(?:Option<)?String\b/.test(body);
-      if (hasSecretField && /\bDebug\b/.test(deriveAttr)) {
+      const isCredFile = /(?:cred|secret|token|auth)/i.test(file.rel);
+      const hasStrongSecretField =
+        /\b(?:secret|password|credential|access_token|refresh_token|oauth_token|auth_token|api_key)\s*:\s*(?:Option<)?String\b/.test(
+          body,
+        );
+      const hasFileScopedSecretField =
+        isCredFile && /\b(?:value|token)\s*:\s*(?:Option<)?String\b/.test(body);
+      if ((hasStrongSecretField || hasFileScopedSecretField) && /\bDebug\b/.test(deriveAttr)) {
         findings.push({
           ruleId: 'invariants/rust-credential-no-debug',
           file: file.rel,
@@ -268,6 +301,15 @@ export function auditRuntimeCdpSafety(rootDir) {
         line: lineNumberAt(text, m.index),
         level: 'error',
         message: `CDP 运行时 ${file.rel} 禁止使用 eval / new Function`,
+      });
+    }
+    for (const m of text.matchAll(/\bcreateElement\s*\(\s*['"]script['"]\s*\)|\.insertAdjacentHTML\s*\(|\bdocument\.write(?:ln)?\s*\(/g)) {
+      findings.push({
+        ruleId: 'invariants/runtime-no-script-injection',
+        file: file.rel,
+        line: lineNumberAt(text, m.index),
+        level: 'error',
+        message: `CDP 运行时 ${file.rel} 禁止动态脚本或危险 HTML 注入（${m[0]}）`,
       });
     }
     for (const m of text.matchAll(/\.(?:innerHTML|outerHTML)\s*=\s*([^\n;]+)/g)) {

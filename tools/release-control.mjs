@@ -5,6 +5,25 @@ import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fileSha256, parseSha256Sidecar, sourceDigest, verifySha256Sidecar, windowsSourceDigest } from './release-integrity.mjs';
+import {
+  assetSnapshot,
+  REQUIRED_RELEASE_CI_JOBS,
+  REQUIRED_RELEASE_CI_WORKFLOWS,
+  TRUSTED_RELEASE_CI_EVENTS,
+  validateDraftReleaseNotes,
+  verifyArtifactProvenanceAttestations,
+  verifyDualPlatformCiSuccess,
+} from './release-publish-checks.mjs';
+
+export {
+  assetSnapshot,
+  REQUIRED_RELEASE_CI_JOBS,
+  REQUIRED_RELEASE_CI_WORKFLOWS,
+  TRUSTED_RELEASE_CI_EVENTS,
+  validateDraftReleaseNotes,
+  verifyArtifactProvenanceAttestations,
+  verifyDualPlatformCiSuccess,
+};
 
 const run = promisify(execFile);
 
@@ -92,87 +111,6 @@ export function requireAcceptance(
   return expectedHash.toLowerCase();
 }
 
-export const REQUIRED_RELEASE_CI_WORKFLOWS = [
-  '.github/workflows/ci.yml',
-  '.github/workflows/ci-windows.yml',
-];
-
-export const REQUIRED_RELEASE_CI_JOBS = {
-  '.github/workflows/ci.yml': [
-    'Docs & Markdown Links',
-    'Unit Tests & Dictionary Gates',
-    'Browser CDP E2E',
-    'Native Swift Compile & Tests',
-    'CI Gate',
-  ],
-  '.github/workflows/ci-windows.yml': [
-    'Build & Tauri Checks (Windows x64)',
-    'Win-Helper & Unit Tests (Windows x64)',
-  ],
-};
-
-async function fetchWorkflowRunAttemptJobs(api, runId, attempt) {
-  const jobs = [];
-  for (let page = 1; page <= 10; page++) {
-    const query = page === 1 ? 'per_page=100' : `per_page=100&page=${page}`;
-    const payload = await api(`actions/runs/${runId}/attempts/${attempt}/jobs?${query}`);
-    const pageJobs = Array.isArray(payload?.jobs) ? payload.jobs : [];
-    jobs.push(...pageJobs);
-    if (pageJobs.length < 100) return jobs;
-  }
-  throw Error(`CI 运行 ${runId} 作业列表超出查询上限`);
-}
-
-/**
- * 11-01 / B05-07: Verify that both macOS/core CI and Windows CI actually ran and passed all required jobs on the exact release commit.
- */
-export async function verifyDualPlatformCiSuccess(api, commit) {
-  if (!/^[0-9a-f]{40}$/.test(commit ?? '')) {
-    throw Error('发布提交 SHA 无效，无法核验双端 CI 结论');
-  }
-  const payload = await api(`actions/runs?head_sha=${encodeURIComponent(commit)}&status=completed&per_page=100`);
-  const runs = Array.isArray(payload?.workflow_runs) ? payload.workflow_runs : [];
-  const missing = [];
-  for (const wfPath of REQUIRED_RELEASE_CI_WORKFLOWS) {
-    const candidateRuns = runs
-      .filter(run => run?.head_sha === commit && run?.path === wfPath && run?.conclusion === 'success')
-      .sort((a, b) => Number(b?.run_attempt ?? 1) - Number(a?.run_attempt ?? 1));
-    const requiredJobs = REQUIRED_RELEASE_CI_JOBS[wfPath] ?? [];
-    let verified = false;
-    const failureReasons = [];
-    for (const run of candidateRuns) {
-      if (!Number.isSafeInteger(run?.id) || run.id <= 0) {
-        failureReasons.push('缺少 run.id，无法核验必跑作业');
-        continue;
-      }
-      const attempt = Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0 ? run.run_attempt : 1;
-      const jobs = await fetchWorkflowRunAttemptJobs(api, run.id, attempt);
-      const jobByName = new Map(jobs.map(job => [job?.name, job]));
-      const unmet = [];
-      for (const jobName of requiredJobs) {
-        const job = jobByName.get(jobName);
-        if (!job) {
-          unmet.push(`${jobName}:missing`);
-        } else if (job.status !== 'completed' || job.conclusion !== 'success') {
-          unmet.push(`${jobName}:${job.conclusion ?? job.status}`);
-        }
-      }
-      if (unmet.length === 0) {
-        verified = true;
-        break;
-      }
-      failureReasons.push(unmet.join(', '));
-    }
-    if (!verified) {
-      missing.push(failureReasons.length > 0 ? `${wfPath} (${failureReasons[0]})` : wfPath);
-    }
-  }
-  if (missing.length > 0) {
-    throw Error(`标签提交 ${commit.slice(0, 12)} 缺少同提交双端全量 CI 成功结论（必跑作业未执行或未通过）：${missing.join('; ')}`);
-  }
-  return { commit, verifiedWorkflows: [...REQUIRED_RELEASE_CI_WORKFLOWS] };
-}
-
 /**
  * 11-02: Materialize the exact clean git tree of `commit` into a temporary directory and recompute
  * both macOS/core `sourceDigest` and Windows `windowsSourceDigest`.
@@ -231,7 +169,6 @@ export function githubClient(repository, token, fetchImpl = fetch) {
 async function git(root, ...args) { return (await run('git', args, { cwd: root })).stdout.trim(); }
 
 export async function releaseContext(root, tag, api, { requireHead = false } = {}) {
-  // Validate the ref before using it in git or API calls.
   validateVersion(tag, { version: tag.slice(1) }, { version: tag.slice(1), packages: { '': { version: tag.slice(1) } } });
   const commit = await git(root, 'rev-parse', '--verify', `refs/tags/${tag}^{commit}`);
   if (requireHead && commit !== await git(root, 'rev-parse', 'HEAD')) throw Error('当前工作区不是标签对应的提交');
@@ -352,14 +289,64 @@ export async function verifyAcceptedFiles(
   return actual;
 }
 
-function assetSnapshot(release) {
-  return JSON.stringify({ id: release.id, tag: release.tag_name, assets: release.assets.map(a => ({ id: a.id, name: a.name, size: a.size, digest: a.digest, updated_at: a.updated_at })).sort((a, b) => a.name.localeCompare(b.name)) });
+export function extractDraftPackageShas(draft, version) {
+  const dmgName = releaseAssetNames(version)[0];
+  const [zipName, , exeName] = optionalReleaseAssetNames(version);
+  const assets = Array.isArray(draft?.assets) ? draft.assets : [];
+  const readSha = (name) => {
+    const item = assets.find((a) => a?.name === name);
+    const m = /^sha256:([0-9a-f]{64})$/.exec(String(item?.digest ?? ''));
+    if (!m) throw Error(`草稿缺少附件或有效 SHA-256 摘要：${name}`);
+    return m[1];
+  };
+  return {
+    dmg: readSha(dmgName),
+    zip: readSha(zipName),
+    exe: readSha(exeName),
+  };
 }
 
 async function verifyDraftAssetDigests(draft, directory) {
   for (const asset of draft.assets) {
     if (asset.digest !== `sha256:${await fileSha256(join(directory, asset.name))}`) throw Error('GitHub 草稿附件与下载验收文件的摘要不一致或缺失');
   }
+}
+
+/**
+ * Audit-14 & Audit-15: prepublish 与 publish 共用的公开前草稿校验。
+ */
+export async function verifyPrepublishReadiness({
+  api,
+  context,
+  repository = '',
+  expectedHash = '',
+  expectedWinInstallerHash = '',
+  requireCiChecks = true,
+  requireNotesLint = true,
+  requireAttestations = true,
+  strictCiMetadata = false,
+  allowedCiBranches = null,
+}) {
+  const draft = validateDraft(await findReleaseByTag(api, context.tag), context.tag, { requireAllPlatforms: true });
+  const shas = extractDraftPackageShas(draft, context.version);
+  if (expectedHash && shas.dmg !== expectedHash.toLowerCase()) {
+    throw Error('人工录入的 DMG 验收 SHA-256 与 GitHub 草稿摘要不一致');
+  }
+  if (expectedWinInstallerHash && shas.exe !== expectedWinInstallerHash.toLowerCase()) {
+    throw Error('人工录入的 Windows 安装器验收 SHA-256 与 GitHub 草稿摘要不一致');
+  }
+  const notes = requireNotesLint ? validateDraftReleaseNotes(draft, context, shas) : null;
+  const attestations = requireAttestations
+    ? await verifyArtifactProvenanceAttestations({ api, context, expectedShas: shas, repository })
+    : null;
+  const ci = requireCiChecks
+    ? await verifyDualPlatformCiSuccess(api, context.commit, {
+        repository,
+        allowedBranches: allowedCiBranches,
+        strictMetadata: strictCiMetadata,
+      })
+    : null;
+  return { draft, shas, notes, attestations, ci };
 }
 
 export async function publishAcceptedDraft({
@@ -372,10 +359,33 @@ export async function publishAcceptedDraft({
   requireWindowsSmoke = false,
   expectedWinInstallerHash = '',
   requireWinInstallerHash = false,
+  requireNotesLint = false,
+  requireAttestations = false,
+  repository = '',
+  strictCiMetadata = false,
+  allowedCiBranches = null,
 }) {
   const draft = validateDraft(await findReleaseByTag(api, context.tag), context.tag, { requireAllPlatforms: true });
+  const shas = extractDraftPackageShas(draft, context.version);
+  if (requireNotesLint) {
+    validateDraftReleaseNotes(draft, context, shas);
+  }
+  let attestations = null;
+  if (requireAttestations) {
+    attestations = await verifyArtifactProvenanceAttestations({
+      api,
+      context,
+      expectedShas: shas,
+      repository,
+    });
+  }
+  let ci = null;
   if (requireCiChecks) {
-    await verifyDualPlatformCiSuccess(api, context.commit);
+    ci = await verifyDualPlatformCiSuccess(api, context.commit, {
+      repository,
+      allowedBranches: allowedCiBranches,
+      strictMetadata: strictCiMetadata,
+    });
   }
   const hash = await verifyAcceptedFiles(directory, context, expectedHash, {
     expectedSourceDigests,
@@ -384,21 +394,28 @@ export async function publishAcceptedDraft({
     requireWinInstallerHash,
   });
   await verifyDraftAssetDigests(draft, directory);
-  // Detect replacement/removal while the downloaded files were being verified.
   const current = validateDraft(await api(`releases/${draft.id}`), context.tag, { requireAllPlatforms: true });
-  if (assetSnapshot(current) !== assetSnapshot(draft)) throw Error('草稿附件在验收校验期间发生变化，已中止发布');
+  if (assetSnapshot(current) !== assetSnapshot(draft)) throw Error('草稿正文或附件在验收校验期间发生变化，已中止发布');
   const remote = await api(`commits/${encodeURIComponent(context.tag)}`);
   if (remote.sha !== context.commit) throw Error('远端标签提交发生变化，已中止');
+  if (requireCiChecks) {
+    ci = await verifyDualPlatformCiSuccess(api, context.commit, {
+      repository,
+      allowedBranches: allowedCiBranches,
+      strictMetadata: strictCiMetadata,
+    });
+  }
   const published = await api(`releases/${draft.id}`, { method: 'PATCH', body: { draft: false, make_latest: 'true' } });
   if (published.draft !== false || published.tag_name !== context.tag) throw Error('发布响应不符合预期，请检查 Release 状态');
-  return { url: published.html_url, sha256: hash };
+  return { url: published.html_url, sha256: hash, attestations, ci };
 }
 
 async function main() {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const mode = process.argv[2], tag = process.env.RELEASE_TAG ?? '';
+  const repository = process.env.GITHUB_REPOSITORY ?? '';
   const requireAllPlatforms = process.argv.slice(3).includes('--require-all-platforms');
-  const api = githubClient(process.env.GITHUB_REPOSITORY ?? '', process.env.GH_TOKEN);
+  const api = githubClient(repository, process.env.GH_TOKEN);
   if (!['preflight', 'manifest', 'inspect', 'prepublish', 'publish'].includes(mode)) throw Error('使用 preflight / manifest / inspect / prepublish / publish');
   const expectedWinInstallerHash = (process.env.EXPECTED_WIN_INSTALLER_SHA256 ?? '').trim().toLowerCase();
   const expectedHash = ['prepublish', 'publish'].includes(mode)
@@ -421,7 +438,7 @@ async function main() {
       const expectedSourceDigests = await computeTagSourceDigests(root, context.commit);
       const directory = await mkdtemp(join(tmpdir(), 'gravitybox-inspect-'));
       try {
-        await run('gh', ['release', 'download', tag, '--repo', process.env.GITHUB_REPOSITORY, '--dir', directory]);
+        await run('gh', ['release', 'download', tag, '--repo', repository, '--dir', directory]);
         const [dmgName, sidecarName] = releaseAssetNames(context.version);
         const sidecar = parseSha256Sidecar(await readFile(join(directory, sidecarName), 'utf8'), dmgName);
         await verifyAcceptedFiles(directory, context, sidecar.hash, {
@@ -435,9 +452,24 @@ async function main() {
     }
     console.log(JSON.stringify({ releaseId: draft.id, tag, commit: context.commit, draft: true, assets: draft.assets.map(a => ({ name: a.name, digest: a.digest })) }));
   } else if (mode === 'prepublish') {
-    validateDraft(await findReleaseByTag(api, tag), tag, { requireAllPlatforms: true });
-    await verifyDualPlatformCiSuccess(api, context.commit);
-    console.log(`草稿与双端 CI 检查通过：${tag}；仍需校验实际下载的附件`);
+    const readiness = await verifyPrepublishReadiness({
+      api,
+      context,
+      repository,
+      expectedHash,
+      expectedWinInstallerHash,
+      requireCiChecks: true,
+      requireNotesLint: true,
+      requireAttestations: true,
+      strictCiMetadata: true,
+    });
+    console.log(JSON.stringify({
+      ok: true,
+      tag,
+      commit: context.commit,
+      ci: readiness.ci?.selectedRuns ?? [],
+      attestations: readiness.attestations,
+    }));
   } else {
     if (!process.env.RELEASE_DOWNLOAD_DIR) throw Error('缺少草稿附件下载目录');
     const expectedSourceDigests = await computeTagSourceDigests(root, context.commit);
@@ -447,7 +479,11 @@ async function main() {
       context,
       expectedHash,
       expectedSourceDigests,
+      repository,
       requireCiChecks: true,
+      requireNotesLint: true,
+      requireAttestations: true,
+      strictCiMetadata: true,
       requireWindowsSmoke: true,
       requireWinInstallerHash: true,
       expectedWinInstallerHash,

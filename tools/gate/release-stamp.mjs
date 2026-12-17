@@ -41,6 +41,8 @@ export async function finalizeReleaseStamp({ root, version, initialDigest, initi
       artifacts: await collectReleaseArtifacts(root),
       winHelperSha256,
       desktopBinarySha256,
+      stage: strict ? 'final_verified' : 'build_verified',
+      manualAcceptanceVerified: Boolean(strict),
       strictConsistency: strict,
       at: new Date().toISOString(),
       version,
@@ -54,6 +56,8 @@ export async function finalizeReleaseStamp({ root, version, initialDigest, initi
       nativeBinarySha256: createHash('sha256')
         .update(await readFile(join(root, '.cache/GravityBox-native-verified')))
         .digest('hex'),
+      stage: strict ? 'final_verified' : 'build_verified',
+      manualAcceptanceVerified: Boolean(strict),
       strictConsistency: strict,
       at: new Date().toISOString(),
       version,
@@ -67,6 +71,8 @@ export async function finalizeReleaseStamp({ root, version, initialDigest, initi
       digest,
       vendorEvidence: await vendorEvidence(root),
       artifacts: await collectReleaseArtifacts(root),
+      stage: strict ? 'final_verified' : 'build_verified',
+      manualAcceptanceVerified: Boolean(strict),
       strictConsistency: strict,
       at: new Date().toISOString(),
       version,

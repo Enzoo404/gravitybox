@@ -57,19 +57,34 @@ export async function auditPackagedArtifact(
     }
   }
 
-  const privacy = await scanDirectoryForPrivacy(absDir);
+  const privacy = await scanDirectoryForPrivacy(absDir, {
+    excludePrefixes: [
+      'Contents/Resources/runtime/LICENSE',
+      'Contents/Resources/licenses/',
+      'resources/runtime/LICENSE',
+      'resources/licenses/',
+      'NODE-LICENSE',
+      'licenses/',
+    ],
+  });
   for (const issue of privacy.issues) {
     errors.push(`成品隐私复检失败 ${issue.file}:${issue.line} [${issue.code}] ${issue.detail}`);
   }
 
-  // 若为 macOS .app 包，核验 build-info.json 与原生主二进制架构
-  const buildInfoPath = join(absDir, 'Contents', 'Resources', 'build-info.json');
-  if (existsSync(buildInfoPath)) {
+  // 若为 macOS .app 或 Windows 便携目录，核验 build-info.json 版本与源码摘要一致性
+  const buildInfoCandidates = [
+    join(absDir, 'Contents', 'Resources', 'build-info.json'),
+    join(absDir, 'resources', 'build-info.json'),
+    join(absDir, 'build-info.json'),
+  ];
+  const buildInfoPath = buildInfoCandidates.find((p) => existsSync(p));
+  if (buildInfoPath) {
     const info = JSON.parse(await readFile(buildInfoPath, 'utf8'));
     if (expectedVersion && info.version !== expectedVersion) {
       errors.push(`build-info.json 版本不匹配：期望 ${expectedVersion}，实际 ${info.version}`);
     }
-    if (expectedSourceDigest && info.sourceDigest !== expectedSourceDigest) {
+    const actualDigest = info.sourceDigest ?? info.windowsSourceDigest;
+    if (expectedSourceDigest && actualDigest !== expectedSourceDigest) {
       errors.push('build-info.json sourceDigest 与当前源码不一致');
     }
   }
@@ -109,12 +124,17 @@ async function main() {
   const argv = process.argv.slice(2);
   const target = argv.find((a) => !a.startsWith('-'));
   if (!target) {
-    console.error('用法：node tools/gate/artifact-forensics.mjs <unpacked-app-or-dir> [--arch arm64]');
+    console.error('用法：node tools/gate/artifact-forensics.mjs <unpacked-app-or-dir> [--arch arm64] [--version X.Y.Z] [--source-digest <hex>]');
     process.exit(1);
   }
-  const archIdx = argv.indexOf('--arch');
-  const expectedArch = archIdx >= 0 ? argv[archIdx + 1] : null;
-  const res = await auditPackagedArtifact(target, { expectedArch });
+  const flagValue = (flag) => {
+    const idx = argv.indexOf(flag);
+    return idx >= 0 && argv[idx + 1] ? argv[idx + 1] : null;
+  };
+  const expectedArch = flagValue('--arch');
+  const expectedVersion = flagValue('--version');
+  const expectedSourceDigest = flagValue('--source-digest');
+  const res = await auditPackagedArtifact(target, { expectedArch, expectedVersion, expectedSourceDigest });
   for (const w of res.warnings) process.stdout.write(`⚠️  [forensics] ${w}\n`);
   if (!res.ok) {
     process.stderr.write(`❌ [forensics] 分发产物取证未通过（${res.errors.length} 项）：\n`);

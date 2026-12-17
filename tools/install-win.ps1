@@ -23,7 +23,7 @@ if (-not [Environment]::Is64BitOperatingSystem) {
   throw 'GravityBox Windows 仅支持 64 位 (x64) 操作系统。'
 }
 
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 $repo = 'Enzoo404/gravitybox'
 $downloadPrefix = "https://github.com/$repo/releases/download/"

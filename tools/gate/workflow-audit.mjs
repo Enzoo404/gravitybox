@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,28 +8,41 @@ const DEFAULT_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const SHA_USES_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}$/;
 const LOCAL_WORKFLOW_RE = /^\.\/\.github\/workflows\/[A-Za-z0-9_.-]+\.yml$/;
 const UNTRUSTED_EXPR_RE =
-  /\$\{\{\s*github\.event\.(?:issue\.(?:title|body)|pull_request\.(?:title|body|head\.ref|head\.label)|comment\.body|review\.body|head_commit\.message|commits\[[^\]]+\]\.message)\s*\}\}/g;
+  /\$\{\{\s*(?:github\.head_ref|github\.ref_name|inputs\.[A-Za-z0-9_.-]+|github\.event\.(?:inputs\.[A-Za-z0-9_.-]+|repository\.default_branch|issue\.(?:title|body)|pull_request\.(?:title|body|head\.ref|head\.label)|comment\.body|review\.body|release\.body|workflow_run\.head_branch|head_commit\.message|commits\[[^\]]+\]\.message))\s*\}\}/g;
 
-function hasBinary(cmd) {
-  try {
-    execFileSync(cmd, ['--version'], { stdio: 'ignore', windowsHide: true });
-    return true;
-  } catch {
-    return false;
+function probeBinaryVersion(cmd, versionArgs = ['--version']) {
+  const res = spawnSync(cmd, versionArgs, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 10_000,
+    windowsHide: true,
+  });
+  if (res.error) {
+    if (res.error.code === 'ENOENT') return { available: false, version: null, error: 'ENOENT' };
+    return { available: false, version: null, error: res.error.message };
   }
+  if (res.status !== 0) {
+    return {
+      available: false,
+      version: null,
+      error: `${cmd} ${versionArgs.join(' ')} exited with ${res.status}`,
+    };
+  }
+  const line = `${res.stdout ?? ''}\n${res.stderr ?? ''}`.trim().split(/\r?\n/)[0] || '';
+  return { available: true, version: line || 'unknown', error: null };
 }
 
 /**
  * 确定性内置 GitHub Actions 安全审计（零外部依赖，随时可跑并输出 SARIF findings）：
  * 1) 第三方 Action 强制 40 位 commit SHA 锁定；
  * 2) 顶层必须声明最小 `permissions:`，禁止 `write-all`；
- * 3) 拦截 `run:` 块内直接插值不可信 GitHub 事件表达式（防命令注入）；
- * 4) 若本机/CI 已安装 `actionlint` / `zizmor`，自动联动执行深度审计。
+ * 3) 拦截 `run:` 块内直接插值不可信或分支类 GitHub 表达式（防命令注入）；
+ * 4) 若本机/CI 已安装 `actionlint` / `zizmor`，自动联动执行并记录版本、范围与退出码。
  */
-export function auditWorkflows(rootDir = DEFAULT_ROOT, { runExternal = true } = {}) {
+export function auditWorkflows(rootDir = DEFAULT_ROOT, { runExternal = true, requireExternal = false } = {}) {
   const workflowsDir = join(rootDir, '.github', 'workflows');
   if (!existsSync(workflowsDir)) {
-    return { ok: true, findings: [], externalRan: [], fileCount: 0 };
+    return { ok: true, findings: [], externalRan: [], externalDetails: [], fileCount: 0 };
   }
 
   const files = readdirSync(workflowsDir)
@@ -60,6 +73,15 @@ export function auditWorkflows(rootDir = DEFAULT_ROOT, { runExternal = true } = 
         message: `${name} 禁止使用 permissions: write-all`,
       });
     }
+    if (/^\s*pull_request_target\s*:|^\s*on\s*:\s*(?:\[[^\]]*\b)?pull_request_target\b/m.test(text)) {
+      findings.push({
+        ruleId: 'workflow/no-pull-request-target',
+        file: rel,
+        line: 1,
+        level: 'error',
+        message: `${name} 禁止使用高危触发器 pull_request_target`,
+      });
+    }
 
     let inRunBlock = false;
     let runIndent = 0;
@@ -71,7 +93,7 @@ export function auditWorkflows(rootDir = DEFAULT_ROOT, { runExternal = true } = 
       if (!trimmed || trimmed.startsWith('#')) continue;
 
       const indent = raw.length - raw.trimStart().length;
-      if (inRunBlock && indent <= runIndent && !trimmed.startsWith('-')) {
+      if (inRunBlock && indent <= runIndent) {
         inRunBlock = false;
       }
 
@@ -110,7 +132,7 @@ export function auditWorkflows(rootDir = DEFAULT_ROOT, { runExternal = true } = 
             file: rel,
             line: lineNo,
             level: 'error',
-            message: `run 命令中禁止直接插值不可信事件表达式（请改经 env: 传参）：${m[0]}`,
+            message: `run 命令中禁止直接插值不可信/分支表达式（请改经 env: 传参）：${m[0]}`,
           });
         }
       } else if (inRunBlock) {
@@ -121,7 +143,7 @@ export function auditWorkflows(rootDir = DEFAULT_ROOT, { runExternal = true } = 
             file: rel,
             line: lineNo,
             level: 'error',
-            message: `run 脚本块中禁止直接插值不可信事件表达式（请改经 env: 传参）：${m[0]}`,
+            message: `run 脚本块中禁止直接插值不可信/分支表达式（请改经 env: 传参）：${m[0]}`,
           });
         }
       }
@@ -129,43 +151,163 @@ export function auditWorkflows(rootDir = DEFAULT_ROOT, { runExternal = true } = 
   }
 
   const externalRan = [];
-  if (runExternal && hasBinary('actionlint')) {
-    externalRan.push('actionlint');
-    try {
-      execFileSync('actionlint', [], { cwd: rootDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    } catch (err) {
-      const out = `${err?.stdout ?? ''}${err?.stderr ?? ''}`.trim();
-      for (const line of out.split(/\r?\n/).filter(Boolean)) {
-        const m = /^([^:]+):(\d+):(\d+):\s*(.+)$/.exec(line);
-        findings.push({
-          ruleId: 'actionlint/error',
-          file: m ? m[1] : '.github/workflows',
-          line: m ? Number(m[2]) : 1,
-          column: m ? Number(m[3]) : 1,
-          level: 'error',
-          message: m ? m[4] : line,
-        });
-      }
-    }
-  }
+  const externalDetails = [];
 
-  if (runExternal && hasBinary('zizmor')) {
-    externalRan.push('zizmor');
-    try {
-      execFileSync('zizmor', ['--min-severity', 'high', '--persona', 'regular', '.github/workflows'], {
+  if (runExternal) {
+    const actionlintProbe = probeBinaryVersion('actionlint', ['-version']);
+    if (actionlintProbe.available) {
+      externalRan.push('actionlint');
+      const run = spawnSync('actionlint', [], {
         cwd: rootDir,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 60_000,
+        windowsHide: true,
       });
-    } catch (err) {
-      const out = `${err?.stdout ?? ''}${err?.stderr ?? ''}`.trim();
-      findings.push({
-        ruleId: 'zizmor/high-severity',
-        file: '.github/workflows',
-        line: 1,
-        level: 'error',
-        message: out.slice(0, 1200) || 'zizmor 检出高危工作流安全风险',
+      const out = `${run.stdout ?? ''}${run.stderr ?? ''}`.trim();
+      if (run.error || run.signal) {
+        externalDetails.push({
+          tool: 'actionlint',
+          version: actionlintProbe.version,
+          scope: '.github/workflows',
+          exitCode: run.status,
+          status: 'tool_error',
+        });
+        findings.push({
+          ruleId: 'actionlint/tool-error',
+          file: '.github/workflows',
+          line: 1,
+          level: 'error',
+          message: `actionlint 执行异常：${run.error?.message || `signal ${run.signal}`}`,
+        });
+      } else if (run.status !== 0) {
+        externalDetails.push({
+          tool: 'actionlint',
+          version: actionlintProbe.version,
+          scope: '.github/workflows',
+          exitCode: run.status,
+          status: 'findings',
+        });
+        const outLines = out.split(/\r?\n/).filter(Boolean);
+        if (outLines.length === 0) {
+          findings.push({
+            ruleId: 'actionlint/tool-error',
+            file: '.github/workflows',
+            line: 1,
+            level: 'error',
+            message: `actionlint 非零退出（exit ${run.status}）且无诊断输出`,
+          });
+        } else {
+          for (const line of outLines) {
+            const m = /^([^:]+):(\d+):(\d+):\s*(.+)$/.exec(line);
+            findings.push({
+              ruleId: 'actionlint/error',
+              file: m ? m[1] : '.github/workflows',
+              line: m ? Number(m[2]) : 1,
+              column: m ? Number(m[3]) : 1,
+              level: 'error',
+              message: m ? m[4] : line,
+            });
+          }
+        }
+      } else {
+        externalDetails.push({
+          tool: 'actionlint',
+          version: actionlintProbe.version,
+          scope: '.github/workflows',
+          exitCode: 0,
+          status: 'passed',
+        });
+      }
+    } else {
+      externalDetails.push({
+        tool: 'actionlint',
+        version: null,
+        scope: '.github/workflows',
+        exitCode: null,
+        status: 'missing',
       });
+      if (requireExternal) {
+        findings.push({
+          ruleId: 'workflow/actionlint-missing',
+          file: '.github/workflows',
+          line: 1,
+          level: 'error',
+          message: `已启用 --require-external，但环境中未安装或无法运行 actionlint（${actionlintProbe.error}）`,
+        });
+      }
+    }
+
+    const zizmorProbe = probeBinaryVersion('zizmor', ['--version']);
+    if (zizmorProbe.available) {
+      externalRan.push('zizmor');
+      const zizmorArgs = ['--offline', '--min-severity', 'high', '--persona', 'regular', '.github/workflows'];
+      const run = spawnSync('zizmor', zizmorArgs, {
+        cwd: rootDir,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 60_000,
+        windowsHide: true,
+      });
+      const out = `${run.stdout ?? ''}${run.stderr ?? ''}`.trim();
+      if (run.error || run.signal) {
+        externalDetails.push({
+          tool: 'zizmor',
+          version: zizmorProbe.version,
+          scope: zizmorArgs.join(' '),
+          exitCode: run.status,
+          status: 'tool_error',
+        });
+        findings.push({
+          ruleId: 'zizmor/tool-error',
+          file: '.github/workflows',
+          line: 1,
+          level: 'error',
+          message: `zizmor 执行异常：${run.error?.message || `signal ${run.signal}`}`,
+        });
+      } else if (run.status !== 0) {
+        // zizmor exits 10..14 when findings are present; exit 1/2 with usage/parse error is a tool error.
+        const isFindingExit = typeof run.status === 'number' && run.status >= 10 && run.status <= 19;
+        externalDetails.push({
+          tool: 'zizmor',
+          version: zizmorProbe.version,
+          scope: zizmorArgs.join(' '),
+          exitCode: run.status,
+          status: isFindingExit ? 'findings' : 'tool_error',
+        });
+        findings.push({
+          ruleId: isFindingExit ? 'zizmor/high-severity' : 'zizmor/tool-error',
+          file: '.github/workflows',
+          line: 1,
+          level: 'error',
+          message: out.slice(0, 1200) || `zizmor 退出异常（exit ${run.status}）`,
+        });
+      } else {
+        externalDetails.push({
+          tool: 'zizmor',
+          version: zizmorProbe.version,
+          scope: zizmorArgs.join(' '),
+          exitCode: 0,
+          status: 'passed',
+        });
+      }
+    } else {
+      externalDetails.push({
+        tool: 'zizmor',
+        version: null,
+        scope: '.github/workflows',
+        exitCode: null,
+        status: 'missing',
+      });
+      if (requireExternal) {
+        findings.push({
+          ruleId: 'workflow/zizmor-missing',
+          file: '.github/workflows',
+          line: 1,
+          level: 'error',
+          message: `已启用 --require-external，但环境中未安装或无法运行 zizmor（${zizmorProbe.error}）`,
+        });
+      }
     }
   }
 
@@ -173,6 +315,7 @@ export function auditWorkflows(rootDir = DEFAULT_ROOT, { runExternal = true } = 
     ok: findings.length === 0,
     findings,
     externalRan,
+    externalDetails,
     fileCount: files.length,
   };
 }
@@ -181,7 +324,10 @@ function main() {
   const argv = process.argv.slice(2);
   const rootIdx = argv.indexOf('--root');
   const rootDir = rootIdx >= 0 && argv[rootIdx + 1] ? resolve(argv[rootIdx + 1]) : resolve(DEFAULT_ROOT);
-  const res = auditWorkflows(rootDir, { runExternal: !argv.includes('--builtin-only') });
+  const res = auditWorkflows(rootDir, {
+    runExternal: !argv.includes('--builtin-only'),
+    requireExternal: argv.includes('--require-external'),
+  });
   if (argv.includes('--json')) {
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
     if (!res.ok) process.exitCode = 1;
@@ -195,7 +341,10 @@ function main() {
     process.exitCode = 1;
     return;
   }
-  const ext = res.externalRan.length > 0 ? `, external=[${res.externalRan.join(',')}]` : ', builtin';
+  const ext =
+    res.externalDetails.length > 0
+      ? `, external=[${res.externalDetails.map((d) => `${d.tool}:${d.status}${d.version ? `(${d.version})` : ''}`).join(', ')}]`
+      : ', builtin-only';
   process.stdout.write(`✅ [workflow-sec] ${res.fileCount} 个工作流安全审计通过（0 违规${ext}）\n`);
 }
 

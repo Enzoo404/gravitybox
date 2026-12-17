@@ -94,9 +94,15 @@ export async function probeSignature(appPath, runner = run) {
   return { available: true, strictVerified, identity };
 }
 
-function omitNulls(object) {
-  return Object.fromEntries(Object.entries(object).filter(([, value]) => value !== null && value !== undefined));
-}
+const AUTOMATED_OWNED_KEYS = [
+  'unitIntegrationTotal',
+  'unitIntegrationPassed',
+  'unitIntegrationFailed',
+  'unitIntegrationSkipped',
+  'browserPassed',
+  'dictionaryGates',
+  'dictionaryGateFailed',
+];
 
 /** 采集验收事实（只读）；任何缺失都记录到 warnings，不抛错。 */
 export async function collectAcceptance({
@@ -141,6 +147,19 @@ export async function collectAcceptance({
   else warnings.push(`未找到已安装应用：${installedApp}`);
 
   const signatures = { GravityBox: await signatureProbe(installedApp), Antigravity: await signatureProbe('/Applications/Antigravity.app') };
+  const validationScope = verified && typeof verified.validationScope === 'object' && verified.validationScope !== null
+    ? verified.validationScope
+    : (verified?.validationScopeMode === 'targeted'
+        ? {
+            mode: 'targeted',
+            targetAppVersions: Array.isArray(verified.targetAppVersions) ? verified.targetAppVersions : [],
+            historicalUnverified: Array.isArray(verified.historicalUnverified) ? verified.historicalUnverified : [],
+          }
+        : {
+            mode: 'full',
+            targetAppVersions: Array.isArray(verified?.targetAppVersions) ? verified.targetAppVersions : [],
+            historicalUnverified: Array.isArray(verified?.historicalUnverified) ? verified.historicalUnverified : [],
+          });
 
   return {
     at: isoLocal(now),
@@ -151,6 +170,7 @@ export async function collectAcceptance({
     dmgSHA256,
     installed: installedApp,
     installedFilesVerified,
+    validationScope,
     automated: {
       unitIntegrationTotal: unit?.tests ?? null,
       unitIntegrationPassed: unit?.pass ?? null,
@@ -166,10 +186,22 @@ export async function collectAcceptance({
   };
 }
 
-/** 以现有摘要为底，覆盖可自动验证的字段；人工证据原样保留并与对应 DMG SHA-256 绑定以识别陈旧。 */
+/** 以现有摘要为底，覆盖可自动验证的字段（自动字段绝不沿用旧运行的成功记录）；人工证据原样保留并与对应 DMG SHA-256 绑定以识别陈旧。 */
 export function buildSummary(existing, collected) {
-  const base = existing && typeof existing === 'object' ? existing : {};
-  const automated = { ...(base.automated ?? {}), ...omitNulls(collected.automated) };
+  const base = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {};
+  const preservedExtraAutomated = {};
+  if (base.automated && typeof base.automated === 'object' && !Array.isArray(base.automated)) {
+    for (const [key, value] of Object.entries(base.automated)) {
+      if (!AUTOMATED_OWNED_KEYS.includes(key)) {
+        preservedExtraAutomated[key] = value;
+      }
+    }
+  }
+  const freshAutomated = {};
+  for (const key of AUTOMATED_OWNED_KEYS) {
+    freshAutomated[key] = collected.automated?.[key] ?? null;
+  }
+  const automated = { ...preservedExtraAutomated, ...freshAutomated };
   const hasManualEvidence = Boolean(base.liveAcceptance || base.preservation || base.rollback);
   const priorManualDmgHash =
     base.manualAcceptanceDmgSHA256 ?? (hasManualEvidence ? (base.dmgSHA256 ?? null) : null);
@@ -192,14 +224,29 @@ export function buildSummary(existing, collected) {
         manualAcceptanceStatus: base.manualAcceptanceStatus ?? 'unverified_dmg',
       };
     }
+  } else if (hasManualEvidence) {
+    manualAcceptanceFields = {
+      manualAcceptanceDmgSHA256: null,
+      manualAcceptanceStatus: 'unverified_dmg',
+    };
   }
+  const acceptanceStage =
+    manualAcceptanceFields.manualAcceptanceStatus === 'verified'
+      ? 'final_manual_verified'
+      : manualAcceptanceFields.manualAcceptanceStatus === 'stale'
+        ? 'manual_stale'
+        : nextDmgHash
+          ? 'package_verified'
+          : 'build_incomplete';
   return {
     ...base,
     at: collected.at,
+    acceptanceStage,
     version: collected.version,
     revision: collected.digest ? collected.digest.slice(0, 8) : null,
     sourceDigest: collected.digest,
     verifiedAt: collected.verifiedAt,
+    validationScope: collected.validationScope ?? { mode: 'full', targetAppVersions: [], historicalUnverified: [] },
     dmg: collected.dmg,
     dmgSHA256: collected.dmgSHA256,
     ...manualAcceptanceFields,

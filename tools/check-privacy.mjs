@@ -107,7 +107,7 @@ const PRIVATE_IP_EXEMPT_WORDS = new Set([
 const PRIVATE_IP_EXEMPT_CONTEXT_RE = /(?:示例|样例|演示|\brfc\s*1918\b)/i;
 
 const SECRET_ASSIGNMENT_RE =
-  /(?:^|[\s,({;])(?:api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|webhook[_-]?secret)["'`]?\s*[:=]\s*["'`]([A-Za-z0-9+/=._-]{24,128})["'`]/gi;
+  /(?:^|[\s,({;])(?:api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|oauth[_-]?token|private[_-]?key|secret[_-]?key|signing[_-]?key|webhook[_-]?secret|aws[_-]?secret[_-]?access[_-]?key|password|passwd)["'`]?\s*[:=]\s*["'`]([A-Za-z0-9+/=._-]{24,128})["'`]/gi;
 
 export function shannonEntropy(str) {
   if (!str) return 0;
@@ -242,7 +242,7 @@ function matchesBannedHash(value, hashSet, safeCache) {
 export function isExcludedPrivacyPath(filePath, { includeBuildOutputs = false } = {}) {
   const rel = filePath.replaceAll('\\', '/').replace(/^\.\//, '');
   if (!rel) return true;
-  if (rel === 'AGENTS.md' || rel.startsWith('licenses/')) return true;
+  if (rel.startsWith('licenses/')) return true;
   const skippedDirs = includeBuildOutputs ? PACKAGE_SKIPPED_DIRS : SKIPPED_DIRS;
   const segments = rel.split('/');
   if (segments.some(seg => skippedDirs.has(seg))) return true;

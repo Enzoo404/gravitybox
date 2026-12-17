@@ -152,6 +152,11 @@ jobs:
           } else {
             node tools/package-win.mjs
           }
+          $ver = node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version"
+          $winStage = "build/win-stage/GravityBox-$ver-win-x64"
+          if (Test-Path $winStage) {
+            node tools/gate/artifact-forensics.mjs $winStage --version $ver
+          }
 
       - name: Run packaged Windows smoke test
         env:

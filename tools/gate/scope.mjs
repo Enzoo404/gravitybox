@@ -183,6 +183,40 @@ function extractRelativeSpecifiersAst(relPath, content) {
   const sf = ts.createSourceFile(relPath, content, ts.ScriptTarget.ES2022, false, scriptKind);
   const specifiers = new Set();
 
+  function extractDynamicSpecifier(expr) {
+    if (!expr) return null;
+    if (ts.isStringLiteral(expr)) return expr.text;
+    // 支持 new URL('../dist/foo.js', import.meta.url) 或 new URL(...).href
+    const unwrapped =
+      ts.isPropertyAccessExpression(expr) && expr.name.text === 'href' ? expr.expression : expr;
+    if (
+      ts.isNewExpression(unwrapped) &&
+      ts.isIdentifier(unwrapped.expression) &&
+      unwrapped.expression.text === 'URL' &&
+      unwrapped.arguments?.length &&
+      ts.isStringLiteral(unwrapped.arguments[0])
+    ) {
+      return unwrapped.arguments[0].text;
+    }
+    // 支持 pathToFileURL(join(..., 'dist', 'foo.js')).href / join(root, 'dist/foo.js')
+    if (ts.isCallExpression(unwrapped) && ts.isIdentifier(unwrapped.expression)) {
+      const fn = unwrapped.expression.text;
+      if (fn === 'pathToFileURL' && unwrapped.arguments.length === 1) {
+        return extractDynamicSpecifier(unwrapped.arguments[0]);
+      }
+      if ((fn === 'join' || fn === 'resolve') && unwrapped.arguments.length >= 2) {
+        const parts = unwrapped.arguments.slice(1).filter(ts.isStringLiteral).map((a) => a.text);
+        if (parts.length > 0 && parts.length === unwrapped.arguments.length - 1) {
+          const joined = parts.join('/').replaceAll('\\', '/').replace(/^\/+/, '');
+          if (joined.startsWith('dist/') || joined.startsWith('src/') || joined.startsWith('tools/') || joined.startsWith('runtime/')) {
+            return `../${joined}`;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
   function visit(node) {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       specifiers.add(node.moduleSpecifier.text);
@@ -191,8 +225,17 @@ function extractRelativeSpecifiersAst(relPath, content) {
     } else if (
       ts.isCallExpression(node) &&
       node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-      node.arguments.length === 1 &&
-      ts.isStringLiteral(node.arguments[0])
+      node.arguments.length === 1
+    ) {
+      const dyn = extractDynamicSpecifier(node.arguments[0]);
+      if (dyn) specifiers.add(dyn);
+    } else if (
+      ts.isNewExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'URL' &&
+      node.arguments?.length === 2 &&
+      ts.isStringLiteral(node.arguments[0]) &&
+      node.arguments[0].text.startsWith('.')
     ) {
       specifiers.add(node.arguments[0].text);
     }

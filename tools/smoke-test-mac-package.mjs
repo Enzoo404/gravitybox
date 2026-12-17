@@ -222,7 +222,15 @@ async function main() {
       const nodeVerRes = await run(bundledNode, ['-v'], { timeout: 10_000 });
       const nodeVer = nodeVerRes.stdout.trim();
       if (!nodeVer.startsWith('v22.')) throw new Error(`内置 Node 版本异常：${nodeVer}`);
-      return `codesign=ok, node=${nodeVer}, files=${REQUIRED_MAC_BUNDLE_FILES.length}`;
+
+      // 实际启动被 strip -x 与 codesign 处理后的 Swift 主程序做无 GUI 版本探针，验证 dyld 装载与运行态正常。
+      const macMainBin = join(appDir, 'Contents', 'MacOS', 'GravityBox');
+      const mainProbeRes = await run(macMainBin, ['--print-version'], { timeout: 10_000 });
+      const mainProbeOut = mainProbeRes.stdout.trim();
+      if (mainProbeOut !== `GravityBox ${version}`) {
+        throw new Error(`Swift 主程序探针输出异常：期望 "GravityBox ${version}"，实际 "${mainProbeOut}"`);
+      }
+      return `codesign=ok, swift=${mainProbeOut}, node=${nodeVer}, files=${REQUIRED_MAC_BUNDLE_FILES.length}`;
     });
 
     await runStage('内置 Node 22 启动与 Unix Socket IPC 闭环', async () => {

@@ -7,6 +7,50 @@
       "minLinePct": 62,
       "minBranchPct": 51
     },
+    "ledger-compaction-save": {
+      "label": "账本压缩、一致性备份、保存与旧库迁移",
+      "minLinePct": 68,
+      "minBranchPct": 49,
+      "minFuncPct": 70,
+      "files": {
+        "dist/usage/ledger-compact.js": {
+          "minLinePct": 88,
+          "minBranchPct": 50,
+          "minFuncPct": 95
+        },
+        "dist/usage/ledger-compact-backup.js": {
+          "minLinePct": 74,
+          "minBranchPct": 46,
+          "minFuncPct": 95
+        },
+        "dist/usage/worker-ops-save.js": {
+          "minLinePct": 70,
+          "minBranchPct": 48
+        },
+        "dist/usage/worker-legacy-migration.js": {
+          "minLinePct": 35,
+          "minBranchPct": 50
+        }
+      }
+    },
+    "proxy-stream-download": {
+      "label": "代理配置决策与流式更新下载",
+      "minLinePct": 76,
+      "minBranchPct": 63,
+      "minFuncPct": 72,
+      "files": {
+        "dist/proxy/stream-download.js": {
+          "minLinePct": 74,
+          "minBranchPct": 54,
+          "minFuncPct": 70
+        },
+        "dist/proxy/config.js": {
+          "minLinePct": 78,
+          "minBranchPct": 76,
+          "minFuncPct": 74
+        }
+      }
+    },
     "release-integrity": {
       "label": "发布与范围完整性",
       "minLinePct": 84,

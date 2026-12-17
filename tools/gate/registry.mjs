@@ -35,8 +35,19 @@ export function buildGateRegistry() {
         ctx.profile === 'commit'
           ? null
           : {
-              dirs: ['src', 'runtime', 'native', 'tools', 'test', 'dict', 'assets', 'docs', '.github'],
-              files: ['package.json', 'README.md', 'README_ZH.md', 'AGENTS.md', 'SECURITY.md', 'CHANGELOG.md'],
+              dirs: ['src', 'runtime', 'native', 'tools', 'test', 'dict', 'assets', 'docs', '.github', '.githooks', 'windows', 'site'],
+              files: [
+                'package.json',
+                'README.md',
+                'README_ZH.md',
+                'AGENTS.md',
+                'SECURITY.md',
+                'CHANGELOG.md',
+                'CONTRIBUTING.md',
+                'PROJECT.md',
+                'THIRD_PARTY_NOTICES.md',
+                'CODE_OF_CONDUCT.md',
+              ],
             },
       run: async (ctx) => {
         const args = [join(ctx.root, 'tools/check-privacy.mjs')];
@@ -114,12 +125,13 @@ export function buildGateRegistry() {
           'src',
           'runtime',
           'native',
+          'tools',
           'windows/app/src',
           'windows/app/src-tauri/src',
           'windows/win-helper/src',
           'assets/i18n',
         ],
-        files: ['tools/check-arch.mjs', 'tools/arch-ratchet.json', 'tsconfig.runtime.json'],
+        files: ['tsconfig.runtime.json'],
       }),
       run: async (ctx) => {
         await runProcessStep(ctx.root, ctx.reportDir, '架构门禁', process.execPath, [
@@ -137,7 +149,7 @@ export function buildGateRegistry() {
       when: (ctx) => (ctx.profile === 'push' && ctx.onlyDocs ? { run: false, reason: '纯文档变更' } : true),
       inputs: async () => ({
         dirs: [
-          'src/ipc',
+          'src',
           'runtime',
           'native',
           'windows/app/src',
@@ -174,6 +186,7 @@ export function buildGateRegistry() {
           ? { run: false, reason: '未涉及文档或版本清单' }
           : true,
       inputs: async () => ({
+        dirs: ['assets/screenshots', '.github/ISSUE_TEMPLATE'],
         files: [
           'package.json',
           'package-lock.json',
@@ -185,10 +198,12 @@ export function buildGateRegistry() {
           'CHANGELOG.md',
           'PROJECT.md',
           'SECURITY.md',
+          'CONTRIBUTING.md',
           'AGENTS.md',
-          'assets/screenshots/README.md',
+          'docs/CONVERSATION_STATUS_HUD_ARCHITECTURE.md',
           'windows/app/package.json',
           'windows/app/package-lock.json',
+          'windows/app/src/lib/tauri.ts',
           'windows/app/src-tauri/tauri.conf.json',
           'windows/app/src-tauri/Cargo.toml',
           'windows/win-helper/Cargo.toml',
@@ -226,7 +241,7 @@ export function buildGateRegistry() {
           throw err;
         }
         return {
-          note: `${res.fileCount} 工作流通过${res.externalRan.length ? ` (${res.externalRan.join('+')})` : ''}`,
+          note: `${res.fileCount} 工作流通过（${res.externalRan.length ? `内置+${res.externalRan.join('+')}` : '仅内置离线校验，未跑外部 actionlint/zizmor'}）`,
           sarifRun,
         };
       },
@@ -238,15 +253,21 @@ export function buildGateRegistry() {
       priority: 21,
       cacheable: true,
       when: (ctx) => (ctx.profile === 'push' && !ctx.scope.deps ? { run: false, reason: '未修改依赖清单' } : true),
-      inputs: async () => ({
+      inputs: async (ctx) => ({
         files: [
           'package-lock.json',
           'windows/app/package-lock.json',
+          'windows/win-helper/Cargo.lock',
+          'windows/app/src-tauri/Cargo.lock',
           'windows/deny.toml',
           '.github/security-allowlist.json',
           'tools/gate/dep-audit.mjs',
         ],
-        extra: { online: process.env.CI === 'true' },
+        extra: {
+          online: process.env.CI === 'true',
+          strict: Boolean(ctx.options.strict),
+          utcDay: new Date().toISOString().slice(0, 10),
+        },
       }),
       run: async (ctx) => {
         const { runDependencyAudit } = await import('./dep-audit.mjs');
@@ -261,7 +282,10 @@ export function buildGateRegistry() {
           err.sarifRun = sarifRun;
           throw err;
         }
-        return { note: res.notes.join(', '), sarifRun };
+        return {
+          note: `${res.mode === 'online' ? '在线扫描' : '仅离线豁免校验'}：${res.notes.join(', ')}`,
+          sarifRun,
+        };
       },
     },
     {
@@ -431,9 +455,9 @@ export function buildGateRegistry() {
         return true;
       },
       inputs: async () => ({
-        dirs: ['runtime', 'dict', 'test/browser', 'assets/i18n'],
-        files: ['test/browser.mjs', 'test/fixture.html', 'src/bundle.ts', 'src/controller.ts'],
-        extra: { chromeBin: process.env.CHROME_BIN || 'default' },
+        dirs: ['runtime', 'dict', 'test/browser', 'assets/i18n', 'src/controller'],
+        files: ['test/browser.mjs', 'test/fixture.html', 'src/bundle.ts', 'src/controller.ts', 'src/dictionary.ts', 'tools/lib/chrome.mjs'],
+        extra: { chromeBin: process.env.CHROME_BIN || process.env.GRAVITYBOX_CHROME || 'default' },
       }),
       run: async (ctx) => {
         await runProcessStep(ctx.root, ctx.reportDir, '浏览器回归', process.execPath, [
@@ -458,12 +482,19 @@ export function buildGateRegistry() {
       },
       inputs: async () => ({
         dirs: ['src/poster', 'src/insights'],
-        files: ['src/annual-report.ts', 'tools/poster-void-audit.mjs', 'tools/poster-audit-fixtures.mjs'],
-        extra: { chromeBin: process.env.CHROME_BIN || 'default' },
+        files: [
+          'src/annual-report.ts',
+          'src/usage-insights.ts',
+          'tools/poster-void-audit.mjs',
+          'tools/poster-audit-fixtures.mjs',
+          'tools/lib/chrome.mjs',
+        ],
+        extra: { chromeBin: process.env.CHROME_BIN || process.env.GRAVITYBOX_CHROME || 'default' },
       }),
       run: async (ctx) => {
         await runProcessStep(ctx.root, ctx.reportDir, '海报视觉审计', process.execPath, [
           join(ctx.root, 'tools/poster-void-audit.mjs'),
+          '--require-chrome',
         ]);
         return { note: 'G1/G2/G3 视觉审计通过' };
       },
@@ -477,6 +508,7 @@ export function buildGateRegistry() {
       priority: 37,
       cacheable: true,
       inputs: async () => ({
+        dirs: ['src/usage', 'src/sqlite', 'src/proxy'],
         files: [
           'tools/coverage-ratchet.json',
           'tools/gate/coverage-gate.mjs',
@@ -487,7 +519,24 @@ export function buildGateRegistry() {
           'tools/gate/dep-audit.mjs',
           'src/usage-ledger.ts',
           'src/usage-ledger-protocol.ts',
+          'src/usage/ledger-compact.ts',
+          'src/usage/ledger-compact-backup.ts',
+          'src/usage/worker-ops-save.ts',
+          'src/usage/worker-legacy-migration.ts',
+          'src/proxy/stream-download.ts',
+          'src/proxy/config.ts',
           'test/persistence-migration.test.mjs',
+          'test/fix-usage-ledger.test.mjs',
+          'test/usage-ledger-compaction.test.mjs',
+          'test/audit-batch1-ledger-compact.test.mjs',
+          'test/audit-batch6-proxy-and-backup.test.mjs',
+          'test/release-update-downloader.test.mjs',
+          'test/proxy.test.mjs',
+          'test/release-contracts.test.mjs',
+          'test/release-gate-regressions.test.mjs',
+          'test/release-acceptance.test.mjs',
+          'test/audit-batch3-supply-chain.test.mjs',
+          'test/audit-batch4-release-consistency.test.mjs',
           'test/gate-meta.test.mjs',
         ],
       }),
@@ -516,7 +565,11 @@ export function buildGateRegistry() {
           '--typecheck',
           '--ui-test',
         ]);
-        return { note: '增量 GravityBoxCore 就绪' };
+        await runProcessStep(ctx.root, ctx.reportDir, '主程序入口类型检查', process.execPath, [
+          join(ctx.root, 'tools/native-build.mjs'),
+          '--typecheck',
+        ]);
+        return { note: '增量 GravityBoxCore + AppEntry 就绪' };
       },
     },
     {
@@ -652,7 +705,9 @@ export function buildGateRegistry() {
         await runProcessStep(ctx.root, ctx.reportDir, 'Windows前端构建', npmBuild.binary, npmBuild.args, {
           cwd: winAppDir,
         });
-        return { note: 'Windows 前端类型与构建通过' };
+        return {
+          note: '仅完成 Windows 前端构建（非 Windows 宿主未校验 win-helper 与 src-tauri 的 Rust 编译/Clippy/单测，须在 Windows x64 独立验收）',
+        };
       },
     },
   ];

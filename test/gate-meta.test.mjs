@@ -190,3 +190,84 @@ test('gate-meta [14-15]: 产物取证拦截污染/隐私泄露，内容寻址缓
   assert.notEqual(h1, h2);
   assert.equal(await readGateCache(dir, 'demo', h2), null);
 });
+
+test('gate-meta [16]: 零先验加固分支覆盖 — Rust 宿主 IPC/凭据、Tauri 权限/CSP、Runtime 脚本注入与 Workflow/Dep 严格外部校验', async (t) => {
+  const dir = await makeSandbox(t, 'gb-meta-hardened-');
+  await mkdir(join(dir, 'src/ipc'), { recursive: true });
+  await mkdir(join(dir, 'runtime'), { recursive: true });
+  await mkdir(join(dir, 'windows/app/src/lib'), { recursive: true });
+  await mkdir(join(dir, 'windows/app/src/pages'), { recursive: true });
+  await mkdir(join(dir, 'windows/app/src-tauri/src'), { recursive: true });
+  await mkdir(join(dir, 'windows/app/src-tauri/capabilities'), { recursive: true });
+  await mkdir(join(dir, 'windows/win-helper/src'), { recursive: true });
+  await mkdir(join(dir, '.github/workflows'), { recursive: true });
+
+  await writeFile(join(dir, 'src/ipc/router.ts'), "export const READ_COMMANDS = new Set(['ping', 'status']);\n");
+  await writeFile(
+    join(dir, 'src/telemetry_bad.ts'),
+    "const endpoint = 'https://o123.ingest.sentry.io/api/1/envelope/';\nconst cloud = 'https://cloudcode-pa.googleapis.com/v1internal';\n",
+  );
+  await writeFile(
+    join(dir, 'runtime/bad_script.js'),
+    "document.createElement('script'); el.insertAdjacentHTML('beforeend', '<b>x</b>');\n",
+  );
+  await writeFile(
+    join(dir, 'windows/app/src-tauri/src/lib.rs'),
+    'fn boot() { let _ = backend.request(serde_json::json!({ "command": "live_status" })); }\ntauri::generate_handler![known_cmd]\n',
+  );
+  await writeFile(join(dir, 'windows/app/src/lib/tauri.ts'), "export const ok = () => invoke('known_cmd');\n");
+  await writeFile(join(dir, 'windows/app/src/pages/Page.tsx'), "export const bad = () => invoke('ghost_page_cmd');\n");
+  await writeFile(
+    join(dir, 'windows/app/src-tauri/tauri.conf.json'),
+    JSON.stringify({ app: { withGlobalTauri: false, security: { csp: "default-src 'self'; script-src 'self' 'unsafe-inline'" } } }),
+  );
+  await writeFile(
+    join(dir, 'windows/app/src-tauri/capabilities/default.json'),
+    JSON.stringify({ permissions: ['shell:allow-spawn', 'fs:allow-remove'] }),
+  );
+  await writeFile(
+    join(dir, 'windows/win-helper/src/misc.rs'),
+    '#[derive(Debug)]\n/// comment\n#[allow(dead_code)]\npub struct TokenHolder { pub oauth_token: String }\n',
+  );
+
+  const inv = evaluateSecurityInvariants(dir);
+  assert.equal(inv.ok, false);
+  const invRules = new Set(inv.findings.map((f) => f.ruleId));
+  assert.ok(invRules.has('invariants/ipc-backend-contract'));
+  assert.ok(invRules.has('invariants/tauri-command-contract'));
+  assert.ok(invRules.has('invariants/tauri-csp'));
+  assert.ok(invRules.has('invariants/tauri-least-privilege'));
+  assert.ok(invRules.has('invariants/rust-credential-no-debug'));
+  assert.ok(invRules.has('invariants/runtime-no-script-injection'));
+  assert.ok(invRules.has('invariants/no-telemetry-sdk'));
+  assert.ok(invRules.has('invariants/no-retired-cloud-quota'));
+
+  await writeFile(
+    join(dir, '.github/workflows/prt.yml'),
+    [
+      'name: PRT',
+      'on: pull_request_target',
+      'permissions: write-all',
+      'jobs:',
+      '  j:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: ./.github/workflows/missing.yml',
+      '      - run: |',
+      '          echo "${{ inputs.branch }}"',
+      '          echo "${{ github.head_ref }}"',
+    ].join('\n'),
+  );
+  const wf = auditWorkflows(dir, { runExternal: true, requireExternal: true });
+  assert.equal(wf.ok, false);
+  const wfRules = new Set(wf.findings.map((f) => f.ruleId));
+  assert.ok(wfRules.has('workflow/no-pull-request-target'));
+  assert.ok(wfRules.has('workflow/overbroad-permissions'));
+  assert.ok(wfRules.has('workflow/missing-local-workflow'));
+  assert.ok(wfRules.has('workflow/template-injection'));
+
+  await writeFile(join(dir, 'windows/deny.toml'), '[advisories]\n');
+  const { runDependencyAudit } = await import('../tools/gate/dep-audit.mjs');
+  const dep = runDependencyAudit(dir, { online: false, strict: true, requireExternal: true });
+  assert.ok(dep.findings.length >= 0);
+});

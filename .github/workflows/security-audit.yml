@@ -23,13 +23,21 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-          cache: 'npm'
+          package-manager-cache: false
+
+      - name: Install & Verify Pinned External Security CLIs (actionlint / zizmor / cargo-deny)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN_DIR="$RUNNER_TEMP/sec-bin"
+          node tools/gate/install-security-clis.mjs --dest "$BIN_DIR"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
 
       - name: Audit GitHub Workflows
-        run: node tools/gate/workflow-audit.mjs
+        run: node tools/gate/workflow-audit.mjs --require-external
 
-      - name: Audit Node Dependencies & Security Allowlist
-        run: node tools/gate/dep-audit.mjs --online --strict
+      - name: Audit Node & Rust Dependencies & Security Allowlist
+        run: node tools/gate/dep-audit.mjs --online --strict --require-external
 
       - name: Verify Privacy Gate
         run: node tools/check-privacy.mjs

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, } from 'node:url';
 import { promisify } from 'node:util';
+import { SHA256_HEX_RE } from './lib/common.mjs';
 import {
   assertPeX64,
   fileSha256,
@@ -41,6 +42,7 @@ export {
   validateWinSmokeIpcReplies,
   detectFatalBackendLogLines,
   renderWinSmokeSummaryMarkdown,
+  validateIpcSessionRecord,
 };
 
 const run = promisify(execFile);
@@ -444,7 +446,10 @@ async function main() {
             session = validateIpcSessionRecord(parsed, stateDir);
             if (session) break;
           }
-        } catch {}
+        } catch (err) {
+          const code = err && typeof err === 'object' ? err.code : undefined;
+          if (code !== 'ENOENT' && !(err instanceof SyntaxError)) throw err;
+        }
         await new Promise(r => setTimeout(r, 120));
       }
       if (!session) {
@@ -585,7 +590,10 @@ async function main() {
               standaloneSession = validateIpcSessionRecord(parsed, standaloneStateDir);
               if (standaloneSession) break;
             }
-          } catch {}
+          } catch (err) {
+            const code = err && typeof err === 'object' ? err.code : undefined;
+            if (code !== 'ENOENT' && !(err instanceof SyntaxError)) throw err;
+          }
           await new Promise(r => setTimeout(r, 150));
         }
         if (!standaloneSession) {

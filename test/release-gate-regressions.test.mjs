@@ -414,7 +414,8 @@ test('B05-02 & B05-06: ReleaseUpdateDownloader 在 ready 时暴露权威 expecte
   const libRs = await readFile(join(repoRoot, 'windows/app/src-tauri/src/lib.rs'), 'utf8');
   assert.match(commandsRs, /release_update_download_status/);
   assert.match(commandsRs, /verify_cached_installer_production/);
-  assert.match(libRs, /live_status/);
+  assert.match(libRs, /"command"\s*:\s*"status"/);
+  assert.doesNotMatch(libRs, /live_status/);
   assert.match(libRs, /commit_post_update_after_backend_ready/);
   assert.match(libRs, /mark_post_update_backend_failed/);
 });

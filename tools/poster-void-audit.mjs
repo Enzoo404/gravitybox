@@ -229,7 +229,7 @@ export function findEmptyRects(img, opts = {}) {
 }
 
 export function findChrome() {
-  return findChromeBinary({ includeTestBrowser: false });
+  return findChromeBinary({ includeTestBrowser: true });
 }
 
 function unescapeHtmlEntities(str) {
@@ -567,6 +567,7 @@ function parseArgs(argv) {
     long: false,
     textAudit: true,
     keepPng: false,
+    requireChrome: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -582,6 +583,7 @@ function parseArgs(argv) {
     else if (a === '--long') args.long = true;
     else if (a === '--no-text-audit') args.textAudit = false;
     else if (a === '--keep-png') args.keepPng = true;
+    else if (a === '--require-chrome') args.requireChrome = true;
   }
   if (args.maxBand === null) {
     args.maxBand = args.long ? 140 : args.style === 'editorial' ? 96 : 112;
@@ -605,6 +607,9 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const chrome = findChrome();
   if (!chrome) {
+    if (args.requireChrome || process.env.CI === 'true') {
+      throw new Error('poster-void-audit: no Chrome/Chromium found (install Chrome, run `node tools/setup-test-browser.mjs`, or set GRAVITYBOX_CHROME).');
+    }
     console.log('poster-void-audit: no Chrome/Chromium found (set GRAVITYBOX_CHROME); skipped.');
     return;
   }

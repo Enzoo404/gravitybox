@@ -255,7 +255,7 @@ export async function checkDocs({
   const readmeMainText = await readText(readmePath);
   checkSupportedBundleRange('README.md', readmeMainText);
   if (existsSync(readmeMainText ? readmePath : '')) {
-    const forbiddenEnL10n = lastClaim(readmeMainText, /(?:汉化|词典热同步|dictionary\s+(?:hot\s+)?sync|native_upstream)/gi);
+    const forbiddenEnL10n = lastClaim(readmeMainText, /(?:汉化|词典热同步|dictionary\s+(?:hot\s+)?sync|native_upstream|localization\s+dictionary)/gi);
     if (forbiddenEnL10n) {
       add('error', 'DOC_EN_AUDIENCE_LEAK', 'README.md', forbiddenEnL10n.line, `英文 README.md 不得包含面向中文受众的汉化/词典热同步表述：${forbiddenEnL10n.text}`);
     }
@@ -451,6 +451,40 @@ export async function checkDocs({
         actual ? `版本 ${actual} ≠ 实际 ${facts.version}` : `无法解析 [package].version（期望 ${facts.version}）`,
         actual === facts.version,
       );
+    }
+
+    const winFallbackChecks = [
+      'windows/app/src/pages/AboutPage.tsx',
+      'windows/app/src/lib/tauri.ts',
+    ];
+    for (const rel of winFallbackChecks) {
+      const fullPath = join(root, ...rel.split('/'));
+      if (!existsSync(fullPath)) continue;
+      const content = await readText(fullPath);
+      const m = content?.match(/__APP_VERSION__\s*:\s*'(\d+\.\d+\.\d+)'/);
+      if (m) {
+        verify(
+          'error',
+          'WIN_MANIFEST_VERSION_MISMATCH',
+          rel,
+          null,
+          `前端 fallback 版本 ${m[1]} ≠ 实际 ${facts.version}`,
+          m[1] === facts.version,
+        );
+      }
+    }
+
+    const pkgScripts = new Set(Object.keys((await readJson(join(root, 'package.json')))?.scripts ?? {}));
+    for (const docRel of ['README.md', 'README_ZH.md', 'CONTRIBUTING.md']) {
+      const docText = await readText(join(root, docRel));
+      if (!docText) continue;
+      for (const m of docText.matchAll(/\bnpm\s+run\s+([a-zA-Z0-9:_-]+)/g)) {
+        const scriptName = m[1];
+        if (!pkgScripts.has(scriptName)) {
+          const line = docText.slice(0, m.index).split('\n').length;
+          add('error', 'DOC_NPM_SCRIPT_MISSING', docRel, line, `文档引用的脚本 npm run ${scriptName} 在 package.json 中不存在`);
+        }
+      }
     }
   }
 
