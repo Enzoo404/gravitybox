@@ -5,6 +5,7 @@ import Carbon
 extension Assistant {
     @objc func showPanel() {
         guard !quitting else { return }
+        cancelIdleWindowRelease()
         if isMenuPanelShown {
             closeMenuPopover(animated: false)
         }
@@ -393,6 +394,86 @@ extension Assistant {
             menuPanel?.contentView = nil
         }
         updateViews()
+    }
+
+    func cancelIdleWindowRelease() {
+        idleWindowReleaseWorkItem?.cancel()
+        idleWindowReleaseWorkItem = nil
+    }
+
+    /// 仅当主窗口处于隐藏且无活跃 Sheet、清理任务、年度回顾或切号事务时允许闲置卸载重型视图树。
+    func canReleaseMainWindowIfIdle() -> Bool {
+        guard !quitting, let win = window else { return false }
+        if win.isVisible || win.isMiniaturized { return false }
+        if win.activeSheetWindow != nil { return false }
+        if !activeSheetControllers.isEmpty { return false }
+        if insightsPage?.annualSheet != nil { return false }
+        if cachePage?.busy == true { return false }
+        if preferencesController?.maintenanceSheet != nil || preferencesController?.pricingSheet != nil {
+            return false
+        }
+        if accountSwitchInFlight || pendingAccountTaskId != nil { return false }
+        return true
+    }
+
+    func scheduleIdleWindowRelease() {
+        #if !NATIVE_UI_TEST
+        cancelIdleWindowRelease()
+        guard canReleaseMainWindowIfIdle() else { return }
+        let delay = max(1.0, idleWindowReleaseDelaySeconds)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.idleWindowReleaseWorkItem = nil
+            _ = self.releaseMainWindowIfIdleNow()
+        }
+        idleWindowReleaseWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        #endif
+    }
+
+    /// 卸载已关闭且闲置的主窗口及 6 页重型视图树，保留导航索引、筛选条件与菜单栏轻量状态。
+    @discardableResult
+    func releaseMainWindowIfIdleNow() -> Bool {
+        cancelIdleWindowRelease()
+        guard canReleaseMainWindowIfIdle(), let win = window else { return false }
+
+        if let usagePage {
+            usageSelectedPeriod = usagePage.selectedPeriodIndex
+            usageSelectedEnvironment = usagePage.environmentIdBeforeQuotaCycle ?? usagePage.selectedEnvironmentId
+            usageSelectedAccount = usagePage.accountIdBeforeQuotaCycle ?? usagePage.selectedAccountId
+            if let scroll = usagePage.view as? NSScrollView {
+                usageScrollOrigin = scroll.contentView.bounds.origin
+            }
+        }
+        if let insightsPage {
+            insightsSelectedRangeIndex = insightsPage.selectedRangeIndex
+            insightsSelectedAccount = insightsPage.selectedAccountId
+            insightsSelectedEnvironment = insightsPage.selectedEnvironmentId
+        }
+
+        pillSelectionView.removeFromSuperview()
+        serviceFootnoteLabel.removeFromSuperview()
+        sidebar.dataSource = nil
+        sidebar.delegate = nil
+        sidebar = NSTableView()
+        pageHost.subviews.forEach { $0.removeFromSuperview() }
+        pageHost = NSView()
+
+        overview = nil
+        accountsPage = nil
+        usagePage = nil
+        insightsPage = nil
+        cachePage = nil
+        preferencesController = nil
+        aboutPage = nil
+        updateSheetController = nil
+        cachedInsightsBootstrapReports.removeAll()
+
+        win.delegate = nil
+        win.contentViewController = nil
+        window = nil
+        PosterExportRenderer.releaseOffscreenWebViewIfIdleNow()
+        return true
     }
 
     func selectPage(_ index: Int) {

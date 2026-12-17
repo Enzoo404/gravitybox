@@ -59,7 +59,10 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
     private var pendingJobs: [RenderJob] = []
     private var currentJob: RenderJob?
     private var timeoutWorkItem: DispatchWorkItem?
+    private var idleReleaseWorkItem: DispatchWorkItem?
     private var jobToken: UInt64 = 0
+    static var idleReleaseDelaySeconds: TimeInterval = 30.0
+    static var hasWarmWebViewForTest: Bool { shared.webView != nil }
 
     /// 打开详情弹窗或年度报告时静默预热离屏 WebView，避免首次点击导出时冷启动 WebContent 进程卡顿。
     /// 预热不将离屏面板上屏，避免在台前调度或窗口管理器中产生孤立图标。
@@ -67,19 +70,35 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
         #if !NATIVE_UI_TEST
         DispatchQueue.main.async {
             guard shared.currentJob == nil, shared.pendingJobs.isEmpty else { return }
+            shared.cancelIdleRelease()
             let existed = shared.webView != nil
             let wv = shared.ensureWebView(size: NSSize(width: 1200, height: 760), orderOnScreen: false)
             if !existed {
                 wv.loadHTMLString("<!doctype html><html><body></body></html>", baseURL: nil)
             }
+            shared.scheduleIdleRelease()
         }
         #endif
     }
 
-    /// 主窗口关闭或界面收起时确保空闲的离屏宿主面板处于离屏状态。
+    /// 主窗口关闭或界面收起时确保空闲的离屏宿主面板处于离屏状态，并在短延迟后释放 WKWebView/WebKit XPC 进程。
     static func hideOffscreenHostIfIdle() {
         DispatchQueue.main.async {
             shared.hideHostIfIdle()
+        }
+    }
+
+    /// 立即在空闲时释放离屏 WKWebView 与宿主面板（供主窗口闲置卸载与测试调用）。
+    static func releaseOffscreenWebViewIfIdleNow() {
+        let releaseBlock = {
+            shared.cancelIdleRelease()
+            guard shared.currentJob == nil, shared.pendingJobs.isEmpty else { return }
+            shared.resetWebView()
+        }
+        if Thread.isMainThread {
+            releaseBlock()
+        } else {
+            DispatchQueue.main.async(execute: releaseBlock)
         }
     }
 
@@ -361,11 +380,32 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
             job.completion(.failure(ExportError.invalidSvg))
             return
         }
+        cancelIdleRelease()
         pendingJobs.append(job)
         pumpNextIfIdle()
     }
 
+    private func cancelIdleRelease() {
+        idleReleaseWorkItem?.cancel()
+        idleReleaseWorkItem = nil
+    }
+
+    private func scheduleIdleRelease() {
+        cancelIdleRelease()
+        guard currentJob == nil, pendingJobs.isEmpty, (webView != nil || offscreenWindow != nil) else { return }
+        let delay = max(0.05, Self.idleReleaseDelaySeconds)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.idleReleaseWorkItem = nil
+            guard self.currentJob == nil, self.pendingJobs.isEmpty else { return }
+            self.resetWebView()
+        }
+        idleReleaseWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
     private func resetWebView() {
+        cancelIdleRelease()
         webView?.navigationDelegate = nil
         webView?.removeFromSuperview()
         webView = nil
@@ -376,6 +416,7 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
     private func hideHostIfIdle() {
         guard currentJob == nil, pendingJobs.isEmpty else { return }
         offscreenWindow?.orderOut(nil)
+        scheduleIdleRelease()
     }
 
     @discardableResult

@@ -151,11 +151,13 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
     let failedDuringOp = false;
     try {
         if (!reusedPooledRead) {
-            // 8 MB 页缓存配合 OS Page Cache 已足覆盖热索引；此前 64 MB 会在控制台查询后长期占用 ~70 MB 私有 malloc。
+            // 8 MB 页缓存 + 32 MB 只读 mmap 上限（此前 256 MB 会将整份大账本映射到进程地址空间，拉高冷启动峰值至 300+ MB）。
             db.exec('PRAGMA busy_timeout=3000; PRAGMA cache_size=-8192; PRAGMA temp_store=MEMORY;');
             if (isReadOnlyOp && process.platform !== 'win32') {
-                try { db.exec('PRAGMA mmap_size=268435456;'); } catch {}
+                try { db.exec('PRAGMA mmap_size=33554432;'); } catch {}
             }
+        } else if (isReadOnlyOp && process.platform !== 'win32') {
+            try { db.exec('PRAGMA mmap_size=33554432;'); } catch {}
         }
         if (operation === 'load') return handleLoadOp(db, getLegacyEvents);
         const version = Number(db.prepare('PRAGMA user_version').get()?.user_version);

@@ -5,7 +5,7 @@ import type { SqliteQueryResult, SqliteQueryRow } from './sqlite/types.js';
 export type { HudWorkerScanRequest, HudWorkerScanResult, SummariesLookupRequest, SummariesLookupResult, UsageWorkerScanRequest, UsageWorkerScanResult, SqliteQueryResult, SqliteQueryRow };
 import { bt, getActiveLocale } from './i18n.js';
 
-const MAX_IDLE_WORKERS = 2;
+const MAX_IDLE_WORKERS = 1;
 const DEFAULT_IDLE_WORKER_TTL_MS = 15_000;
 let idleWorkerTtlMs = DEFAULT_IDLE_WORKER_TTL_MS;
 const idleWorkers: Array<{ worker: Worker; timer: NodeJS.Timeout; cleanup: () => void }> = [];
@@ -14,6 +14,11 @@ const noopWorkerErrorHandler = () => {};
 /** Test-only hook to override the pooled idle worker TTL for deterministic timer regression tests. */
 export function setIdleWorkerTtlForTest(ms?: number): void {
   idleWorkerTtlMs = typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_IDLE_WORKER_TTL_MS;
+}
+
+/** Test-only probe for pooled idle SQLite workers. */
+export function getIdleSqliteWorkerCountForTest(): number {
+  return idleWorkers.length;
 }
 
 function terminateWorkerSafely(worker: Worker): Promise<number | undefined> {

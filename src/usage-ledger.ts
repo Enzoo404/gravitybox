@@ -26,7 +26,13 @@ import {
 } from './usage-ledger-protocol.js';
 export type { LedgerEvent };
 /** The legacy JSON is a read-only recovery baseline; only changed rows enter the indexed store. */
-const LEDGER_IDLE_TTL_MS = 60_000;
+const DEFAULT_LEDGER_IDLE_TTL_MS = 20_000;
+let ledgerIdleTtlMs = DEFAULT_LEDGER_IDLE_TTL_MS;
+
+/** Test-only hook to override UsageLedger worker idle TTL for deterministic regression tests. */
+export function setLedgerWorkerIdleTtlForTest(ms?: number): void {
+    ledgerIdleTtlMs = typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_LEDGER_IDLE_TTL_MS;
+}
 
 export interface LedgerRequestControl {
     signal?: AbortSignal;
@@ -99,6 +105,10 @@ export class UsageLedger {
         }
     }
 
+    hasActiveWorkerForTest(): boolean {
+        return Boolean(this.worker && this.worker.threadId >= 0);
+    }
+
     private ensureWorker(): Worker {
         if (this.idleTimer) {
             clearTimeout(this.idleTimer);
@@ -110,7 +120,7 @@ export class UsageLedger {
         }
         const worker = new Worker(new URL('./usage-ledger-worker.js', import.meta.url), {
             execArgv: ['--disable-warning=ExperimentalWarning'],
-            resourceLimits: { maxOldGenerationSizeMb: 256 },
+            resourceLimits: { maxOldGenerationSizeMb: 192 },
         });
         worker.on('message', (result: UsageLedgerWorkerResponse) => {
             const active = this.inflight;
@@ -140,7 +150,7 @@ export class UsageLedger {
         if (this.idleTimer) clearTimeout(this.idleTimer);
         this.idleTimer = setTimeout(() => {
             if (!this.inflight) this.destroyWorker();
-        }, LEDGER_IDLE_TTL_MS);
+        }, ledgerIdleTtlMs);
         this.idleTimer.unref();
     }
 

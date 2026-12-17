@@ -248,12 +248,13 @@ extension Assistant {
         #endif
     }
 
-    func windowWillClose(_ notification:Notification){DispatchQueue.main.async{[weak self]in guard let self else{return};PosterExportRenderer.hideOffscreenHostIfIdle();self.configureRefreshTimer();self.syncActivationPolicy()}}
-    func windowDidMiniaturize(_ notification:Notification){configureRefreshTimer();syncActivationPolicy()}
-    func windowDidDeminiaturize(_ notification:Notification){configureRefreshTimer();syncActivationPolicy();refresh()}
+    func windowWillClose(_ notification:Notification){DispatchQueue.main.async{[weak self]in guard let self else{return};PosterExportRenderer.hideOffscreenHostIfIdle();self.scheduleIdleWindowRelease();self.configureRefreshTimer();self.syncActivationPolicy()}}
+    func windowDidMiniaturize(_ notification:Notification){cancelIdleWindowRelease();configureRefreshTimer();syncActivationPolicy()}
+    func windowDidDeminiaturize(_ notification:Notification){cancelIdleWindowRelease();configureRefreshTimer();syncActivationPolicy();refresh()}
     func windowDidChangeOcclusionState(_ notification:Notification){
         configureRefreshTimer()
         if contentVisible {
+            cancelIdleWindowRelease()
             updateViews()
             refresh()
         }

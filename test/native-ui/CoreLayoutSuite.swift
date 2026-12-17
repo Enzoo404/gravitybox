@@ -1868,5 +1868,24 @@ extension FixtureContext {
 
         Assistant.applicationChannel = "stable"
         assistant.configuration.value.applicationChannel = "stable"
+
+        // B1/B2: 主窗口闲置卸载安全守卫与重建完整性回归
+        assistant.selectPage(2); pump()
+        assistant.selectPage(3); pump()
+        assistant.cachedInsightsBootstrapReports["perf-probe"] = ["ok": true]
+        check(!assistant.releaseMainWindowIfIdleNow(), "可见主窗口绝不得触发闲置卸载")
+        if let activeWin = assistant.window {
+            activeWin.orderOut(nil); pump()
+        }
+        check(assistant.releaseMainWindowIfIdleNow(), "隐藏且无活跃 Sheet/任务的主窗口必须允许闲置卸载")
+        check(assistant.window == nil, "闲置卸载后 window 必须置空")
+        check(assistant.overview == nil && assistant.usagePage == nil && assistant.insightsPage == nil, "闲置卸载后重型页面控制器必须释放")
+        check(assistant.cachedInsightsBootstrapReports.isEmpty, "闲置卸载后洞察大缓存应清空")
+        check(!PosterExportRenderer.hasWarmWebViewForTest, "闲置卸载后离屏 WKWebView 必须释放")
+        // 再次打开主窗口必须干净重建且无重复侧栏列
+        assistant.showPanel(); pump()
+        check(assistant.window != nil, "闲置卸载后再次 showPanel 必须重建主窗口")
+        check(assistant.sidebar.numberOfColumns == 1, "重建主窗口后侧边栏列数必须保持唯一 (actual=\(assistant.sidebar.numberOfColumns))")
+        check(assistant.currentPage == 3, "重建主窗口后应保留关闭前的导航页签 (actual=\(assistant.currentPage))")
     }
 }

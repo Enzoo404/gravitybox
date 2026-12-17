@@ -165,6 +165,8 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     var menuPanelController: MenuPanelController?
     var activeSheetControllers: [ObjectIdentifier: AnyObject] = [:]
     var window: NSWindow?
+    var idleWindowReleaseWorkItem: DispatchWorkItem?
+    var idleWindowReleaseDelaySeconds: TimeInterval = 60.0
     var sidebar = NSTableView()
     let pillSelectionView = PillSelectionView()
     var pageHost = NSView()
