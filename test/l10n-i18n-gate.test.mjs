@@ -16,7 +16,7 @@ import {
   mergeExtractedUiStrings,
   SUPPORTED_BUNDLES,
 } from '../dist/bundle.js';
-import { validateTranslations } from '../tools/merge-translations.mjs';
+import { syncManifestDictionaryBaseSha256, validateTranslations } from '../tools/merge-translations.mjs';
 import { evaluateGate, reconcileExtraction, verifyBundleSource } from '../tools/coverage-report.mjs';
 import { createSandbox } from './helpers/sandbox.mjs';
 
@@ -160,6 +160,26 @@ describe('i18n 门禁与翻译合并校验', { concurrency: false }, () => {
     const parsed = JSON.parse(result.stdout);
     assert.equal(parsed.accepted, 0);
     assert.equal(parsed.rejected, 1);
+  });
+
+  test('I02b merge-translations：syncManifestDictionaryBaseSha256 自动同步词典摘要至清单', async (t) => {
+    const { dir } = await createSandbox(t, 'gb-audit-merge-manifest-');
+    const basePath = join(dir, 'base.json');
+    const manifestPath = join(dir, 'ui-extraction-manifest.json');
+    const dictBody = JSON.stringify({ Save: '保存' }, null, 2) + '\n';
+    const expectedSha = createHash('sha256').update(dictBody, 'utf8').digest('hex');
+
+    await writeFile(basePath, dictBody);
+    await writeFile(
+      manifestPath,
+      JSON.stringify({ schema: 1, dictionaryBaseSha256: SHA_ZERO, versions: {} }, null, 2) + '\n',
+    );
+
+    const syncedSha = await syncManifestDictionaryBaseSha256(basePath, manifestPath);
+    assert.equal(syncedSha, expectedSha);
+    const updatedManifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    assert.equal(updatedManifest.dictionaryBaseSha256, expectedSha);
+    assert.equal(await syncManifestDictionaryBaseSha256(basePath, join(dir, 'absent.json')), null);
   });
 
   test('I03 extract-ui-strings：缺失/空/非 UTF-8 明确失败，--bundle 记录绝对 source', async (t) => {

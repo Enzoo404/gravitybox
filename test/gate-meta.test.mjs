@@ -384,3 +384,48 @@ test('gate-meta [16]: 零先验加固分支覆盖 — Rust 宿主 IPC/凭据、T
   const dep = runDependencyAudit(dir, { online: false, strict: true, requireExternal: true });
   assert.ok(dep.findings.length >= 0);
 });
+
+test('invariants 门禁校验 assets/ui-extraction-manifest.json 与 dict/base.json 摘要一致性', async (t) => {
+  const { createHash } = await import('node:crypto');
+  const { auditDictionaryManifestDigest } = await import('../tools/gate/invariants.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'gb-gate-manifest-digest-'));
+  t.after(async () => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+
+  await mkdir(join(dir, 'assets'), { recursive: true });
+  await mkdir(join(dir, 'dict'), { recursive: true });
+  const dictBody = JSON.stringify({ Save: '保存' }, null, 2) + '\n';
+  const actualSha = createHash('sha256').update(dictBody, 'utf8').digest('hex');
+  await writeFile(join(dir, 'dict/base.json'), dictBody);
+
+  // 1. 摘要一致 -> 通过
+  await writeFile(
+    join(dir, 'assets/ui-extraction-manifest.json'),
+    JSON.stringify({ schema: 1, dictionaryBaseSha256: actualSha, versions: {} }, null, 2) + '\n',
+  );
+  assert.deepEqual(auditDictionaryManifestDigest(dir), []);
+
+  // 2. 摘要错配 -> 拦截
+  await writeFile(
+    join(dir, 'assets/ui-extraction-manifest.json'),
+    JSON.stringify({ schema: 1, dictionaryBaseSha256: '0'.repeat(64), versions: {} }, null, 2) + '\n',
+  );
+  const mismatch = auditDictionaryManifestDigest(dir);
+  assert.equal(mismatch.length, 1);
+  assert.equal(mismatch[0].ruleId, 'invariants/dictionary-manifest-digest');
+  assert.match(mismatch[0].message, new RegExp(actualSha));
+
+  // 3. 缺少 dictionaryBaseSha256 -> 拦截
+  await writeFile(
+    join(dir, 'assets/ui-extraction-manifest.json'),
+    JSON.stringify({ schema: 1, versions: {} }, null, 2) + '\n',
+  );
+  const missing = auditDictionaryManifestDigest(dir);
+  assert.equal(missing.length, 1);
+  assert.equal(missing[0].ruleId, 'invariants/dictionary-manifest-digest');
+
+  // 4. 清单 JSON 损坏 -> 拦截
+  await writeFile(join(dir, 'assets/ui-extraction-manifest.json'), '{bad json');
+  const corrupt = auditDictionaryManifestDigest(dir);
+  assert.equal(corrupt.length, 1);
+  assert.equal(corrupt[0].ruleId, 'invariants/dictionary-manifest-digest');
+});

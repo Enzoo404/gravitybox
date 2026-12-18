@@ -547,6 +547,8 @@ ${engine}`,auth.executionContextId);assert.equal(await cdp.evaluate('!!globalThi
                       <span id="v242-fiveh-title">Five Hour Limit Remaining</span>
                       <span id="v242-fiveh-desc">You have used some of your 5-hour limit, it will fully refresh in 3 hours, 51 minutes.</span>
                       <span id="v242-claude-group">Claude and GPT models</span>
+                      <span id="v242-claude-weekly-hit">You have hit your weekly limit, it refreshes in 2 days, 13 hours. If on a supported paid plan, you can use AI credits in the interim or upgrade to a higher tier.</span>
+                      <span id="v242-claude-fiveh-na">You have hit your weekly limit, the 5-hour limit does not currently apply. Your weekly limit will fully refresh in 2 days, 13 hours.</span>
                     </div>
                   </div>
                 </div>
@@ -607,6 +609,14 @@ ${engine}`,auth.executionContextId);assert.equal(await cdp.evaluate('!!globalThi
       assert.ok(switchFrames.every(Boolean), 'Switching to Models tab exposed English or blocked quota/orchestrator sections: ' + JSON.stringify(switchFrames));
       assert.equal(await text(cdp, '#v242-weekly-desc'), '您已使用了部分每周限额，将在 1天 21小时 后完全刷新。');
       assert.equal(await text(cdp, '#v242-fiveh-desc'), '您已使用了部分5小时限额，将在 3小时 51分钟 后完全刷新。');
+      assert.equal(
+        await text(cdp, '#v242-claude-weekly-hit'),
+        '您已达到每周限额，将在 2天 13小时 后刷新。如果您使用的是支持的付费套餐，在此期间可以使用 AI 额度，或升级至更高层级。',
+      );
+      assert.equal(
+        await text(cdp, '#v242-claude-fiveh-na'),
+        '您已达到每周限额，5小时限额当前不适用。您的每周限额将在 2天 13小时 后完全刷新。',
+      );
       assert.equal(await text(cdp, '#v242-orch-btn'), 'Gemini 4 Neon High');
       assert.equal(await text(cdp, '#v242-exec-btn'), 'Settings', 'agy-select-trigger inside orchestrator-executor-model must remain protected');
       // Credentials (Environments) URL screen must remain recognized as system settings.

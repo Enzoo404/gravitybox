@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -425,6 +426,65 @@ export function auditBannedDomainPatterns(rootDir) {
   return findings;
 }
 
+/**
+ * 校验 `assets/ui-extraction-manifest.json` 中的 `dictionaryBaseSha256` 与 `dict/base.json` 实际 SHA-256 严格一致，
+ * 防止改词典后漏刷清单导致全网客户端热同步触发 `dictionary_feed.err.manifest_invalid`。
+ */
+export function auditDictionaryManifestDigest(rootDir) {
+  const findings = [];
+  const manifestRel = 'assets/ui-extraction-manifest.json';
+  const baseRel = 'dict/base.json';
+  const manifestPath = join(rootDir, manifestRel);
+  const basePath = join(rootDir, baseRel);
+  if (!existsSync(manifestPath) || !existsSync(basePath)) {
+    return findings;
+  }
+
+  const manifestText = readFileSync(manifestPath, 'utf8');
+  let manifest;
+  try {
+    manifest = JSON.parse(manifestText);
+  } catch (error) {
+    findings.push({
+      ruleId: 'invariants/dictionary-manifest-digest',
+      file: manifestRel,
+      line: 1,
+      level: 'error',
+      message: `无法解析 ${manifestRel}：${error instanceof Error ? error.message : String(error)}`,
+    });
+    return findings;
+  }
+
+  const actualSha256 = createHash('sha256').update(readFileSync(basePath)).digest('hex');
+  const declaredSha256 =
+    manifest && typeof manifest === 'object' && !Array.isArray(manifest) ? manifest.dictionaryBaseSha256 : undefined;
+  const keyMatch = /"dictionaryBaseSha256"\s*:/.exec(manifestText);
+  const line = keyMatch ? lineNumberAt(manifestText, keyMatch.index) : 1;
+
+  if (typeof declaredSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(declaredSha256)) {
+    findings.push({
+      ruleId: 'invariants/dictionary-manifest-digest',
+      file: manifestRel,
+      line,
+      level: 'error',
+      message: `${manifestRel} 缺少合法的 64 位十六进制 dictionaryBaseSha256（当前 ${baseRel} 摘要为 ${actualSha256}）`,
+    });
+    return findings;
+  }
+
+  if (declaredSha256 !== actualSha256) {
+    findings.push({
+      ruleId: 'invariants/dictionary-manifest-digest',
+      file: manifestRel,
+      line,
+      level: 'error',
+      message: `${manifestRel} 的 dictionaryBaseSha256 (${declaredSha256}) 与 ${baseRel} 实际 SHA-256 (${actualSha256}) 不一致`,
+    });
+  }
+
+  return findings;
+}
+
 export function evaluateSecurityInvariants(rootDir = DEFAULT_ROOT) {
   const findings = [];
 
@@ -460,6 +520,9 @@ export function evaluateSecurityInvariants(rootDir = DEFAULT_ROOT) {
 
   // 6. 退役 API / 零遥测 / 禁外部 ssh 拉起
   findings.push(...auditBannedDomainPatterns(rootDir));
+
+  // 7. 词典清单与 dict/base.json 摘要一致性
+  findings.push(...auditDictionaryManifestDigest(rootDir));
 
   return {
     ok: findings.length === 0,

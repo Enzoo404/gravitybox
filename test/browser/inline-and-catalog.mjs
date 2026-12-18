@@ -205,6 +205,21 @@ export async function runInlineAndCatalogChecks(ctx) {
         <h4 id="claude-header">Claude and GPT models</h4>
         <p id="quota-weekly">You have used some of your weekly limit, it will fully refresh in 20 hours, 52 minutes.</p>
         <p id="quota-5h">You have used some of your 5-hour limit, it will fully refresh in 54 minutes.</p>
+        <p id="quota-weekly-hit">You have hit your weekly limit, it refreshes in 2 days, 13 hours. If on a supported paid plan, you can use AI credits in the interim or upgrade to a higher tier.</p>
+        <p id="quota-5h-na">You have hit your weekly limit, the 5-hour limit does not currently apply. Your weekly limit will fully refresh in 2 days, 13 hours.</p>
+        <p id="quota-5h-hit">You have hit your 5-hour limit, it refreshes in 2 hours, 15 minutes. If on a supported paid plan, you can use AI credits in the interim or upgrade to a higher tier.</p>
+        <p id="quota-out-reset">Out of quota · resets in 2h 15m</p>
+        <p id="quota-model-reached">Your quota for Gemini 4 Pro has been reached.</p>
+        <p id="quota-model-resets">Your quota for this model resets at 3:00 PM.</p>
+        <p id="quota-5h-reached">Your 5-hour usage limit has been reached. It will refresh on 5:00 PM.</p>
+        <p id="quota-banked-avail">2 banked resets available</p>
+        <p id="v242-allow-min">Allow for 15 minutes</p>
+        <p id="v242-standalone-app">Always isn't offered for helper-cli: it runs as a standalone executable without an app bundle.</p>
+        <p id="v242-computer-use">Using computer · Chrome · Thinking (12s)…</p>
+        <p id="v242-cookie-import">Imported 3 cookies for github.com from Chrome Work and reloaded github.com.</p>
+        <p id="v242-voice-net">Your network blocked voice dictation. Ask your admin to exempt api.example.com from TLS inspection.</p>
+        <p id="v242-browser-sub">Allow, ask, or block websites the agent can visit in the browser or read directly (same list as Permissions). Browser subagent requires <a href="#chrome">Google Chrome</a>.</p>
+        <p id="v242-delete-data">Delete All Antigravity Data?</p>
       </div>
     `;
     await main.evaluate(`document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(quotaHtml)})`);
@@ -212,6 +227,42 @@ export async function runInlineAndCatalogChecks(ctx) {
     assert.equal(await text(main, '#claude-header'), 'Claude 与 GPT 系列模型');
     assert.equal(await text(main, '#quota-weekly'), '您已使用了部分每周限额，将在 20小时 52分钟 后完全刷新。');
     assert.equal(await text(main, '#quota-5h'), '您已使用了部分5小时限额，将在 54分钟 后完全刷新。');
+    assert.equal(
+      await text(main, '#quota-weekly-hit'),
+      '您已达到每周限额，将在 2天 13小时 后刷新。如果您使用的是支持的付费套餐，在此期间可以使用 AI 额度，或升级至更高层级。',
+    );
+    assert.equal(
+      await text(main, '#quota-5h-na'),
+      '您已达到每周限额，5小时限额当前不适用。您的每周限额将在 2天 13小时 后完全刷新。',
+    );
+    assert.equal(
+      await text(main, '#quota-5h-hit'),
+      '您已达到5小时限额，将在 2小时 15分钟 后刷新。如果您使用的是支持的付费套餐，在此期间可以使用 AI 额度，或升级至更高层级。',
+    );
+    assert.equal(await text(main, '#quota-out-reset'), '配额已用完 · 2小时15分后重置');
+    assert.equal(await text(main, '#quota-model-reached'), '您使用 Gemini 4 Pro 的配额已用完。');
+    assert.equal(await text(main, '#quota-model-resets'), '您使用此模型的配额将于 3:00 PM 重置。');
+    assert.equal(await text(main, '#quota-5h-reached'), '您已达到 5 小时用量限额。限额将于 5:00 PM 刷新。');
+    assert.equal(await text(main, '#quota-banked-avail'), '2 次备用重置可用');
+    assert.equal(await text(main, '#v242-allow-min'), '允许 15 分钟');
+    assert.equal(
+      await text(main, '#v242-standalone-app'),
+      '不支持对 helper-cli 设为“始终”：它以独立可执行文件运行，不包含应用包。',
+    );
+    assert.equal(await text(main, '#v242-computer-use'), '正在操作电脑 · Chrome · 思考中 (12秒)…');
+    assert.equal(
+      await text(main, '#v242-cookie-import'),
+      '已从 Chrome（Work）为 github.com 导入 3 个 Cookie，并重新加载了 github.com。',
+    );
+    assert.equal(
+      await text(main, '#v242-voice-net'),
+      '您的网络阻止了语音听写。请联系管理员将 api.example.com 从 TLS 检测中豁免。',
+    );
+    assert.equal(
+      await text(main, '#v242-browser-sub'),
+      '允许、询问或阻止智能体在浏览器中访问或直接读取的网站（与权限共用同一列表）。浏览器子智能体需要安装 Google Chrome。',
+    );
+    assert.equal(await text(main, '#v242-delete-data'), '确定要删除所有 Antigravity 数据吗？');
   });
   await check('真实模型容器仅放行固定标签，动态重置时间和命令展示汉化，模型与正文保持原样', async () => {
     await main.evaluate(`document.body.insertAdjacentHTML('beforeend', '<div id="actual-model-menu" role="menu"><div data-testid="model-selector-panel"><h4 id="actual-model-label">Model</h4><div data-testid="model-option"><span id="actual-model-name">Settings</span><span id="actual-new">New</span></div><div role="menuitem"><span id="actual-usage">View Usage</span></div><div><span id="actual-weekly">Weekly Limit Remaining</span><span id="actual-reset">Resets in 6d 17h</span></div><div data-gravitybox-protect><span id="protected-quota">Weekly Limit Remaining</span></div></div></div><div role="option"><span id="compact-name">compact</span><span id="compact-description">Compact the conversation now (summarize history to free up the context window).</span><span id="teamwork-name">teamwork-preview</span></div>')`);

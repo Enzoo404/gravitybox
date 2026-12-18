@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "dictionaryBaseSha256": "02379535ec6e1f95bfda0c47f0211831b159947d9d345eaa9864d13ea99ee255",
+  "dictionaryBaseSha256": "cc6f16f1caca519da256104127a9d79902c3b2f9787b5a66bf756f2548d320e0",
   "note": "历史快照的结构和完整性基准；不能替代原始官方字节或历史AST重提取证据",
   "versions": {
     "2.23.0": {

@@ -203,7 +203,12 @@ export function buildGateRegistry() {
           'windows/app/src-tauri/capabilities',
           'windows/win-helper/src',
         ],
-        files: ['windows/app/src-tauri/tauri.conf.json', 'tools/gate/invariants.mjs'],
+        files: [
+          'windows/app/src-tauri/tauri.conf.json',
+          'tools/gate/invariants.mjs',
+          'dict/base.json',
+          'assets/ui-extraction-manifest.json',
+        ],
       }),
       run: async (ctx) => {
         const { evaluateSecurityInvariants } = await import('./invariants.mjs');

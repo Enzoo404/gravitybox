@@ -1330,4 +1330,51 @@ describe('词典与指纹纯数据热同步 · dictionary-feed', { concurrency: 
     assert.equal(mgr.isAutoSyncEnabled(), false, '写盘失败后内存状态必须维持原值 false');
     assert.equal(mgr.isAutoSyncDue(), false, '写盘失败后不得触发到期调度');
   });
+
+  test('仓库真实 assets/ui-extraction-manifest.json 与 dict/base.json 摘要一致且可直接通过热同步校验', async (t) => {
+    const manifestBytes = await readFile(join(REPO_ROOT, 'assets', 'ui-extraction-manifest.json'));
+    const baseBytes = await readFile(join(REPO_ROOT, 'dict', 'base.json'));
+    const manifest = JSON.parse(manifestBytes.toString('utf8'));
+    const actualBaseSha256 = createHash('sha256').update(baseBytes).digest('hex');
+
+    assert.equal(
+      manifest.dictionaryBaseSha256,
+      actualBaseSha256,
+      'assets/ui-extraction-manifest.json 的 dictionaryBaseSha256 必须与 dict/base.json 实际 SHA-256 严格一致'
+    );
+
+    const builtinLatest = getLatestSupportedBundleVersion();
+    const sanitized = sanitizeRemoteManifest(manifest, builtinLatest);
+    assert.equal(sanitized.dictionaryBaseSha256, actualBaseSha256);
+
+    const { dir } = await createSandbox(t, 'gb-real-manifest-sync-');
+    const stateDir = join(dir, 'state');
+    await mkdir(stateDir, { recursive: true });
+    const { url } = await createMockHttpServer(t, (req, res) => {
+      if (req.url === '/assets/ui-extraction-manifest.json') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(manifestBytes);
+        return;
+      }
+      if (req.url === '/dict/base.json') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(baseBytes);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const mgr = new DictionaryFeedManager({
+      stateDir,
+      baseDir: join(REPO_ROOT, 'dict'),
+      testBaseUrl: url,
+      onApplied: async () => {},
+    });
+    await mgr.hydrateOnStartup(false);
+    const res = await mgr.syncNow({ force: true });
+    assert.equal(res.synced, true, `真实清单与词典热同步应成功，实际错误：${res.error ?? 'none'}`);
+    assert.equal(res.upToDateWithBuiltin, true);
+    assert.equal(res.error, undefined);
+  });
 });
