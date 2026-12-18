@@ -112,6 +112,26 @@ extension DashboardPage {
         }
     }
 
+    /// 当轻量 `account_list` 快路径先于重型 `dashboard_summary` 返回时，立刻将最新账号配额同步到总览英雄卡，
+    /// 避免用户盯着旧缓存的「过期」状态干等账本聚合完成。
+    func applyFreshAccountsBootstrapIfNeeded() {
+        guard app.selectedOverviewRemoteSession() == nil else { return }
+        guard let boot = app.cachedDashboardBootstrapSummary, boot["accounts"] != nil else { return }
+        let envId = currentOverviewEnvironmentId()
+        if let existing = cachedSummariesByEnv[envId] ?? lastSuccessfulSummary,
+           let existingUsage = existing["usage"] as? [String: Any],
+           boot["usage"] == nil {
+            var merged = existing
+            merged["accounts"] = boot["accounts"]
+            merged.removeValue(forKey: "accountsError")
+            merged.removeValue(forKey: "accounts_error")
+            merged["usage"] = existingUsage
+            renderSummary(merged, isStaleFallback: false, isBootstrapPreview: metricsLoading)
+        } else {
+            renderSummary(boot, isStaleFallback: false, isBootstrapPreview: metricsLoading)
+        }
+    }
+
     func fetch() {
         update(force: true)
     }
@@ -147,6 +167,11 @@ extension DashboardPage {
 
         let currentKey = "\(app.activeAccountId)_\(status.accountsRevision)_\(status.activeAccountEmail)_\(status.activeFiveHourQuota ?? -1)_\(status.liveAccountEmail)_\(status.remoteObservedVersion)_\(status.remoteSyncRevision)_\(requestedEnvId)_\(app.privacyMaskAccounts)"
         if !force && !timeExpired && currentKey == metricsKey { return }
+        if requestedEnvId == "all",
+           !app.accountListInFlight,
+           (!app.hasLoadedAccountsOnce || now.timeIntervalSince(app.lastAccountListFetchAt) >= 30.0) {
+            app.fetchAccountList(notifyPage: false)
+        }
         metricsLoading = true
         activeRequestEnvId = requestedEnvId
         requestGeneration += 1
@@ -169,6 +194,9 @@ extension DashboardPage {
             switch response {
             case .failure(let error):
                 guard isCurrentReq else { return }
+                if !self.app.reachable && self.app.bridge.isOwnedProcessRunning {
+                    return
+                }
                 let failedAt = Date()
                 self.lastMetricsFetchTime = failedAt
                 self.cachedSummaryFetchTimeByEnv[requestedEnvId] = failedAt

@@ -15,6 +15,7 @@ import type {
   TokenUsageSummary,
 } from '../usage-types.js';
 import { runCollectScanPhase } from './manager-collect.js';
+import { computeSummaryDiskFingerprint } from './summary-disk-fingerprint.js';
 import {
   awaitSharedInFlight,
   createAbortError,
@@ -623,7 +624,16 @@ export async function collectUsage(
   } else {
     host.lastAggregationKeysByAccount.delete(cacheKey);
   }
-  host.setSummaryCacheEntry(cacheKey, summary, Date.now() + ((failedDatabasesCount > 0 || incompleteLargeFallback) ? 2000 : 30000), customRange);
+  const smallDiskFp = !incompleteLargeFallback && failedDatabasesCount === 0 && host.discoveryErrors.length === 0
+    ? await computeSummaryDiskFingerprint(host, dbPaths, currentMappingEpoch)
+    : undefined;
+  host.setSummaryCacheEntry(
+    cacheKey,
+    summary,
+    Date.now() + ((failedDatabasesCount > 0 || incompleteLargeFallback) ? 2000 : 30000),
+    customRange,
+    smallDiskFp ? { diskFingerprint: smallDiskFp, pinnedAtMs: Date.now() } : undefined,
+  );
   if (!host.snapshots.has(summary.snapshot_id!)) {
     host.snapshots.set(summary.snapshot_id!, {
       events: allEvents,

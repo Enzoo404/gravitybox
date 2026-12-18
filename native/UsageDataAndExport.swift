@@ -49,6 +49,13 @@ extension UsagePage {
                 return
             }
         }
+        // 启动阶段后端尚在拉起中：先展示缓存并安静等待连接就绪，避免首屏弹出“后台尚未连接”并锁死 15s 退避。
+        if !app.reachable && app.bridge.isOwnedProcessRunning {
+            loading = false
+            readErrorBannerBox.isHidden = true
+            refreshButton.setBusy(true, available: false)
+            return
+        }
         requestGeneration += 1
         let gen = requestGeneration
         loading = true
@@ -88,6 +95,11 @@ extension UsagePage {
             }
             switch response {
             case .failure(let error):
+                if !self.app.reachable && self.app.bridge.isOwnedProcessRunning {
+                    self.readErrorBannerBox.isHidden = true
+                    self.refreshButton.setBusy(true, available: false)
+                    return
+                }
                 // 失败同样进入 15s 退避，避免每个 3s tick 反复请求。
                 self.metricsKey = requestKey
                 let sameScope = self.latestReportIdentity?.environmentId == requestedEnv

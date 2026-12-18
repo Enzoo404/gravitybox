@@ -25,6 +25,8 @@ final class BackendBridge {
     private var _isRestarting = false
     private var _preferredLocale: String?
     private let queue = DispatchQueue(label: "local.gravitybox.bridge", qos: .userInitiated)
+    private let fastReadQueue = DispatchQueue(label: "local.gravitybox.fast-read", qos: .userInitiated, attributes: .concurrent)
+    private let fastReadSemaphore = DispatchSemaphore(value: 8)
     private let controlQueue = DispatchQueue(label:"local.gravitybox.control",qos:.userInitiated,attributes:.concurrent)
     private let controlSemaphore = DispatchSemaphore(value: 8)
     private static let maxReplyBytes = 4_000_000
@@ -316,21 +318,26 @@ final class BackendBridge {
     }
 
     static let urgentControlCommands: Set<String> = ["stop", "ping", "task_cancel", "usage_cancel"]
-    static let readOnlyCommands: Set<String> = [
+    /// 轻量心跳与账号/状态查询独立通道，绝不被重型用量/洞察/维护扫描挤占信号量导致误判断连或响应繁忙。
+    static let fastReadOnlyCommands: Set<String> = [
         "status", "task_list",
-        "dashboard_summary", "account_list", "account_get", "account_switch_preflight",
+        "account_list", "account_get", "account_switch_preflight",
+        "auto_switch_get", "account_recovery_info",
+        "api_pricing_get", "pricing_sync_status", "dictionary_sync_status",
+        "proxy_get"
+    ]
+    static let readOnlyCommands: Set<String> = [
+        "dashboard_summary",
         "maintenance_preflight",
         "maintenance_scan", "maintenance_history", "usage_summary", "usage_events",
         "usage_snapshot_release", "usage_ledger_review",
         "insights_summary", "annual_report", "insights_poster_svg",
-        "auto_switch_get",
-        "account_recovery_info", "api_pricing_get", "pricing_sync_status", "dictionary_sync_status",
-        "quota_refresh", "quota_refresh_start", "remote_quota_refresh",
-        "proxy_get"
+        "quota_refresh", "quota_refresh_start", "remote_quota_refresh"
     ]
 
     enum CommandChannel {
         case urgentControl
+        case fastReadOnly
         case throttledReadOnly
         case serialWrite
     }
@@ -338,6 +345,7 @@ final class BackendBridge {
     static func commandChannel(for payload: [String: Any]) -> CommandChannel {
         let command = payload["command"] as? String ?? ""
         if urgentControlCommands.contains(command) { return .urgentControl }
+        if fastReadOnlyCommands.contains(command) { return .fastReadOnly }
         let isReadOnlyAutoSwitch = command == "auto_switch_best" && (payload["execute"] as? Bool != true)
         if readOnlyCommands.contains(command) || isReadOnlyAutoSwitch { return .throttledReadOnly }
         return .serialWrite
@@ -350,11 +358,25 @@ final class BackendBridge {
         if let fixtureReply { let reply = fixtureReply(payload); DispatchQueue.main.async { if reply["ok"] as? Bool == false { completion(.failure(BackendFailure(message: reply["error"] as? String ?? L10n.t("assistant.action_incomplete", fallback: "操作未完成")))) } else { completion(.success(reply)) } }; return }
         #endif
         let route = Self.commandChannel(for: payload)
-        let useControlThrottle = route == .throttledReadOnly
-        let channel = (route == .urgentControl || useControlThrottle) ? controlQueue : queue
+        let semaphore: DispatchSemaphore?
+        let channel: DispatchQueue
+        switch route {
+        case .urgentControl:
+            semaphore = nil
+            channel = controlQueue
+        case .fastReadOnly:
+            semaphore = fastReadSemaphore
+            channel = fastReadQueue
+        case .throttledReadOnly:
+            semaphore = controlSemaphore
+            channel = controlQueue
+        case .serialWrite:
+            semaphore = nil
+            channel = queue
+        }
         channel.async { [self] in
-            if useControlThrottle {
-                let waitResult = controlSemaphore.wait(timeout: .now() + 8.0)
+            if let semaphore {
+                let waitResult = semaphore.wait(timeout: .now() + 8.0)
                 if waitResult == .timedOut {
                     DispatchQueue.main.async {
                         completion(.failure(BackendFailure(message: L10n.t("backend.error.busy", fallback: "后台响应繁忙，请稍候重试。"), retryable: true)))
@@ -362,7 +384,7 @@ final class BackendBridge {
                     return
                 }
             }
-            defer { if useControlThrottle { controlSemaphore.signal() } }
+            defer { semaphore?.signal() }
             let result = Result { try request(payload) }
             DispatchQueue.main.async {
                 guard requestGeneration == self.generation else {
@@ -377,8 +399,8 @@ final class BackendBridge {
     func request(_ payload: [String: Any]) throws -> [String: Any] {
         var last: BackendFailure?
         let isBooting = isOwnedProcessRunning
-        let maxAttempts = isBooting ? 12 : 3
-        let delays: [useconds_t] = [18_000, 25_000, 35_000, 50_000, 70_000, 95_000, 130_000, 170_000, 220_000]
+        let maxAttempts = isBooting ? 16 : 3
+        let delays: [useconds_t] = [18_000, 25_000, 35_000, 50_000, 70_000, 95_000, 130_000, 170_000, 220_000, 280_000, 350_000]
         for attempt in 0..<maxAttempts {
             do { return try performRequest(payload) }
             catch let failure as BackendFailure {

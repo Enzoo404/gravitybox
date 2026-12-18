@@ -67,6 +67,11 @@ extension Assistant {
         usageFetchErrorsByPeriod.removeAll()
         bootstrappedUsagePeriods.removeAll()
         cachedInsightsBootstrapReports.removeAll()
+        if var dash = cachedDashboardBootstrapSummary {
+            dash.removeValue(forKey: "usage")
+            dash["usagePendingSync"] = true
+            cachedDashboardBootstrapSummary = dash
+        }
         scheduleUIBootstrapSave(clearInsightsOnDisk: true)
         overview?.metricsKey = ""
         usagePage?.metricsKey = ""
@@ -414,9 +419,14 @@ extension Assistant {
                     }
                 }
                 self.hasLoadedAccountsOnce = true
+                let dashAccountsUpdated = self.syncDashboardBootstrapAccountsFromCache()
                 self.scheduleUIBootstrapSave()
                 self.updateQuotaRefreshControls()
                 self.menuPanelController?.syncFromAssistant()
+                if dashAccountsUpdated, let dash = self.overview, self.currentPage == 0,
+                   dash.metricsLoading || dash.lastSuccessfulSummary == nil {
+                    dash.applyFreshAccountsBootstrapIfNeeded()
+                }
                 if shouldNotifyPage { self.accountsPage?.fetch(val) }
                 self.refreshRecommendedAccountIfNeeded()
                 self.checkAndTriggerOverdueQuotaRefreshIfNeeded()
@@ -463,6 +473,83 @@ extension Assistant {
             }
         }
     }
+    /// 将内存中最新的活跃账号配额同步回填至 `cachedDashboardBootstrapSummary["accounts"]`，
+    /// 避免主窗口闲置卸载后重开时首帧仍渲染数小时前的陈旧总览快照而闪现「已过期」。
+    @discardableResult
+    func syncDashboardBootstrapAccountsFromCache() -> Bool {
+        guard let rawActive = resolvedActiveAccount() else { return false }
+        let active = canonicalRemoteHosts().isEmpty ? rawActive : fusedAccount(rawActive)
+        let activeEmail = (active["email"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !activeEmail.isEmpty else { return false }
+        let rawActiveStamp = QuotaPresentation.number(active["quotaLastUpdated"])
+            ?? QuotaPresentation.number(active["quota_last_updated"])
+            ?? QuotaPresentation.number((active["quota"] as? [String: Any])?["last_updated"])
+            ?? 0
+        let activeStampSec = rawActiveStamp > 10_000_000_000 ? rawActiveStamp / 1000.0 : rawActiveStamp
+
+        var dash = cachedDashboardBootstrapSummary ?? ["usagePendingSync": true]
+        let existingAcc = dash["accounts"] as? [String: Any]
+        let existingEmail = (existingAcc?["activeEmail"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawExistingStamp = QuotaPresentation.number(existingAcc?["quotaLastUpdated"])
+            ?? QuotaPresentation.number((existingAcc?["quota"] as? [String: Any])?["last_updated"])
+            ?? 0
+        let existingStampSec = rawExistingStamp > 10_000_000_000 ? rawExistingStamp / 1000.0 : rawExistingStamp
+
+        let emailChanged = existingEmail.caseInsensitiveCompare(activeEmail) != .orderedSame
+        let hasNewerQuota = activeStampSec > 0 && activeStampSec > existingStampSec
+        guard existingAcc == nil || emailChanged || hasNewerQuota else { return false }
+
+        var mergedAcc = existingAcc ?? [:]
+        mergedAcc["currentAccountId"] = (active["id"] as? String) ?? activeAccountId
+        mergedAcc["activeEmail"] = activeEmail
+        mergedAcc["currentEmail"] = activeEmail
+        mergedAcc["activeName"] = (active["name"] as? String) ?? ""
+        if let tier = active["subscription_tier"] as? String, !tier.isEmpty {
+            mergedAcc["activeTier"] = tier
+        }
+        if !statusValue.liveAccountEmail.isEmpty {
+            mergedAcc["liveAccountEmail"] = statusValue.liveAccountEmail
+            mergedAcc["isLiveVerified"] = statusValue.liveAccountEmail.caseInsensitiveCompare(activeEmail) == .orderedSame
+        }
+        if activeStampSec > 0 {
+            mergedAcc["quotaLastUpdated"] = activeStampSec
+            mergedAcc["lastUpdated"] = activeStampSec
+            let ageSec = max(0, Date().timeIntervalSince1970 - activeStampSec)
+            mergedAcc["isStale"] = ageSec > quotaStaleThresholdSeconds
+            mergedAcc["staleHours"] = Int(ageSec / 3600.0)
+        }
+        let refreshErr = (active["quota_refresh_error"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        mergedAcc["quotaRefreshError"] = refreshErr
+
+        let copyKeys = [
+            "quotaSourceEnvironmentId", "activeRemoteEnvIds",
+            "fiveHourRemaining", "weeklyRemaining",
+            "geminiFiveHourRemaining", "geminiWeeklyRemaining",
+            "geminiFiveHourResetCountdown", "geminiWeeklyResetCountdown", "geminiResetCountdown",
+            "claudeFiveHourRemaining", "claudeWeeklyRemaining",
+            "claudeFiveHourResetCountdown", "claudeWeeklyResetCountdown", "claudeResetCountdown",
+            "argonWeeklyRemaining", "argonWeeklyResetCountdown", "argonResetCountdown",
+            "carbonWeeklyRemaining", "carbonWeeklyResetCountdown", "carbonResetCountdown",
+            "resetTime", "resetCountdown",
+            "staleGroups", "stale_groups", "models", "quota",
+            "familyWindows", "argonStatus", "carbonStatus",
+            "standaloneModels", "projectedQuotaGroups",
+            "refreshState", "quotaWarnings", "quotaWarningCodes"
+        ]
+        for key in copyKeys {
+            if let val = active[key] {
+                mergedAcc[key] = val
+            } else {
+                mergedAcc.removeValue(forKey: key)
+            }
+        }
+        dash["accounts"] = mergedAcc
+        dash.removeValue(forKey: "accountsError")
+        dash.removeValue(forKey: "accounts_error")
+        cachedDashboardBootstrapSummary = dash
+        return true
+    }
+
     func failPendingQuotaRefresh(_ message: String, cancelBackendTask: Bool = false) {
         guard quotaRefreshing || pendingAccountTaskId != nil else { return }
         let staleTaskId = pendingAccountTaskId

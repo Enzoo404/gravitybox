@@ -127,6 +127,7 @@ export interface ReportInFlightEntry<T> extends SharedInFlightHandle<T> {
 
 export interface LargeLedgerScanMeta {
   dbPathsCount: number;
+  dbPaths?: string[];
   archivedDbCount: number;
   generationsScanned: number;
   skippedLargeRecords: number;
@@ -134,6 +135,13 @@ export interface LargeLedgerScanMeta {
   diagnostics: NonNullable<TokenUsageSummary['database_diagnostics']>;
   liveFiles: string[];
   lastDiscoveredDatabaseCount: number;
+}
+
+export interface SummaryCacheEntry {
+  data: TokenUsageSummary;
+  expiresAt: number;
+  diskFingerprint?: string;
+  pinnedAtMs?: number;
 }
 
 export interface SmallScanCacheEntry {
@@ -289,7 +297,7 @@ export interface UsageManagerHost {
   ledgerCorrupt: boolean;
   archivedUnavailable: boolean;
   storageWarnings: Set<string>;
-  cachedSummariesByAccount: Map<string, { data: TokenUsageSummary; expiresAt: number }>;
+  cachedSummariesByAccount: Map<string, SummaryCacheEntry>;
   quotaSnapshotRevision: number;
   insightsReportCache: Map<string, ReportCacheEntry<InsightsReportWithScope>>;
   insightsSnapshotCache: Map<string, InsightsSnapshotCacheEntry>;
@@ -354,7 +362,13 @@ export interface UsageManagerHost {
   buildReportCacheKey(parts: readonly string[]): string;
   clearSummaryCache(): void;
   invalidateScanBaselines(options?: { resetArchivedFlush?: boolean }): void;
-  setSummaryCacheEntry(cacheKey: string, data: TokenUsageSummary, expiresAt: number, customRange?: CustomDateRange): void;
+  setSummaryCacheEntry(
+    cacheKey: string,
+    data: TokenUsageSummary,
+    expiresAt: number,
+    customRange?: CustomDateRange,
+    meta?: { diskFingerprint?: string; pinnedAtMs?: number },
+  ): void;
   touchCustomSummaryCacheOrder(cacheKey: string): void;
   buildLargeLedgerAggregationKey(
     revision: string,

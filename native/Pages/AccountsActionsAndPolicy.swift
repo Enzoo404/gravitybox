@@ -55,6 +55,9 @@ extension AccountsPage {
             guard let self else { return }
             switch response {
             case .failure(let error):
+                if !self.app.reachable && self.app.bridge.isOwnedProcessRunning {
+                    return
+                }
                 let safeErr = AccountIdentity.maskEmailsInText(
                     error.localizedDescription,
                     knownEmails: [],
@@ -107,7 +110,16 @@ extension AccountsPage {
                 self.applyCardRefreshState()
             }
         }
-        if let snapshot { receive(.success(snapshot)) } else { app.fetchAccountList(notifyPage: false, completion: receive) }
+        if let snapshot {
+            receive(.success(snapshot))
+        } else if !app.reachable && app.bridge.isOwnedProcessRunning {
+            accountReadError = nil
+            if let bootPayload = app.cachedAccountsBootstrapPayload, accounts.isEmpty {
+                receive(.success(bootPayload))
+            }
+        } else {
+            app.fetchAccountList(notifyPage: false, completion: receive)
+        }
     }
 
 
@@ -181,6 +193,7 @@ extension AccountsPage {
 
     func fetchPolicy() {
         guard !policyInFlight else { return }
+        guard app.reachable || !app.bridge.isOwnedProcessRunning else { return }
         policyInFlight = true
         app.bridge.send(["command": "auto_switch_get"]) { [weak self] response in
             guard let self else { return }

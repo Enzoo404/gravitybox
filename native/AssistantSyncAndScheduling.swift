@@ -303,14 +303,19 @@ extension Assistant {
             var shouldUpdateViews = true
             switch result {
             case .success(let value):
+                let wasReachable = self.reachable
                 self.updateManager.cleanupAfterSuccessfulLaunch()
                 self.reachable = true; self.recoveryAttempts = 0; self.autoRestartAttempts = 0
+                if !wasReachable {
+                    self.usageFetchErrorsByPeriod.removeAll()
+                    self.usageNextRetryAtByPeriod.removeAll()
+                }
                 if let incomingEtag = value["statusEtag"] as? String, !incomingEtag.isEmpty {
                     self.lastStatusEtag = incomingEtag
                     self.lastStatusIncludeAccounts = includeAccounts
                 }
                 if value["notModified"] as? Bool == true {
-                    shouldUpdateViews = false
+                    shouldUpdateViews = !wasReachable
                     if includeAccounts {
                         let periodicAccountRefreshDue = !self.accountListInFlight
                             && (self.menuTracking || (self.contentVisible && self.currentPage == 1))
@@ -318,6 +323,9 @@ extension Assistant {
                         if (!self.hasLoadedAccountsOnce && !self.accountListInFlight) || periodicAccountRefreshDue {
                             self.fetchAccountList(notifyPage: true)
                         }
+                    }
+                    if !wasReachable {
+                        self.triggerActivePageRefreshAfterReconnect()
                     }
                     self.checkAndTriggerOverdueQuotaRefreshIfNeeded()
                     break
@@ -385,6 +393,9 @@ extension Assistant {
                 }
                 self.checkAndTriggerOverdueQuotaRefreshIfNeeded()
                 self.handlePricingRevisionIfChanged()
+                if !wasReachable {
+                    self.triggerActivePageRefreshAfterReconnect()
+                }
             case .failure:
                 self.reachable = false
                 self.lastStatusEtag = ""
@@ -462,6 +473,28 @@ extension Assistant {
                 guard let self, !self.quitting, !Design.isTrackingPopUpMenu else { return }
                 self.updateViews()
             }
+        }
+    }
+
+    /// 当后端从启动/断连态恢复为 reachable 时，立即唤醒当前活跃页面拉取实时数据，消除启动期报错残留或 15s 退避等待。
+    func triggerActivePageRefreshAfterReconnect() {
+        guard reachable, !quitting else { return }
+        if contentVisible || window?.isVisible == true {
+            switch currentPage {
+            case 0:
+                overview?.update(force: true)
+            case 1:
+                accountsPage?.update()
+            case 2:
+                usagePage?.update(force: true)
+            case 3:
+                insightsPage?.update()
+            default:
+                break
+            }
+        }
+        if isMenuPanelShown || menuTracking {
+            menuPanelController?.syncFromAssistant()
         }
     }
 
@@ -580,6 +613,11 @@ extension Assistant {
                     }
                     self.handlePricingRevisionIfChanged()
                     self.updateViews()
+                    if !wasReachable {
+                        self.usageFetchErrorsByPeriod.removeAll()
+                        self.usageNextRetryAtByPeriod.removeAll()
+                        self.triggerActivePageRefreshAfterReconnect()
+                    }
                     if !wasReachable || (taskChanged && (self.pendingAccountTaskId != nil || self.quotaRefreshing)) {
                         self.refresh()
                     }

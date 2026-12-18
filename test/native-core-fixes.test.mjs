@@ -119,10 +119,14 @@ struct NativeCoreFixesDriver {
         check(!BackendBridge.isStaleGravityBoxBackend(args: ["node", "/app/dist/main.js", "--state-dir", otherState.path], stateDir: expectedState), "VC-P1-01: mismatched --state-dir must be rejected")
         check(BackendBridge.isStaleGravityBoxBackend(args: ["node", "/app/core/dist/main.js", "--state-dir", expectedState.path], stateDir: expectedState), "VC-P1-01: exact --state-dir match must succeed")
 
-        // 2. VC-P1-02: urgentControlCommands 与只读/写命令路由分离
+        // 2. VC-P1-02: urgentControlCommands、fastReadOnly 与重型只读/写命令路由分离
         for cmd in ["stop", "ping", "task_cancel", "usage_cancel"] {
             check(BackendBridge.commandChannel(for: ["command": cmd]) == .urgentControl, "VC-P1-02: \\(cmd) must route to urgentControl")
         }
+        for cmd in ["status", "task_list", "account_list", "auto_switch_get"] {
+            check(BackendBridge.commandChannel(for: ["command": cmd]) == .fastReadOnly, "VC-P1-02: \\(cmd) must route to fastReadOnly")
+        }
+        check(BackendBridge.commandChannel(for: ["command": "dashboard_summary"]) == .throttledReadOnly, "VC-P1-02: dashboard_summary must route to throttledReadOnly")
         check(BackendBridge.commandChannel(for: ["command": "usage_summary"]) == .throttledReadOnly, "VC-P1-02: usage_summary must route to throttledReadOnly")
         check(BackendBridge.commandChannel(for: ["command": "auto_switch_best", "execute": false]) == .throttledReadOnly, "VC-P1-02: preview auto_switch_best is readOnly")
         check(BackendBridge.commandChannel(for: ["command": "auto_switch_best", "execute": true]) == .serialWrite, "VC-P1-02: execute auto_switch_best is serialWrite")

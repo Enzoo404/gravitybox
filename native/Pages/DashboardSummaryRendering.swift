@@ -236,15 +236,15 @@ extension DashboardPage {
         return formatter
     }()
 
-    func renderSummary(_ result: [String: Any], isStaleFallback: Bool) {
-        if !isStaleFallback {
+    func renderSummary(_ result: [String: Any], isStaleFallback: Bool, isBootstrapPreview: Bool = false) {
+        if !isStaleFallback && !isBootstrapPreview {
             lastRenderedSummary = result
         }
         let signpost = PerformanceSignpost.begin("DashboardRenderSummary")
         defer { PerformanceSignpost.end("DashboardRenderSummary", signpost) }
         let resultEnvId = summaryEnvironmentId(result)
         let incomingUsageDict = result["usage"] as? [String: Any]
-        if !isStaleFallback && (incomingUsageDict?["allTimePending"] as? Bool) != true {
+        if !isStaleFallback && !isBootstrapPreview && incomingUsageDict != nil && (incomingUsageDict?["allTimePending"] as? Bool) != true {
             cachedSummariesByEnv[resultEnvId] = result
         }
         animateContextTransitionIfNeeded()
@@ -259,8 +259,9 @@ extension DashboardPage {
         let usageDict = result["usage"] as? [String: Any]
         let accountsErrorRaw = Self.summaryError(result, ["accountsError", "accounts_error"])
         let usageErrorRaw = Self.summaryError(result, ["usageError", "usage_error"])
+        let usagePendingSync = (result["usagePendingSync"] as? Bool == true) && usageDict == nil && usageErrorRaw.isEmpty
         let accountsFailed = accountsDict == nil || !accountsErrorRaw.isEmpty
-        let usageFailed = usageDict == nil || !usageErrorRaw.isEmpty
+        let usageFailed = !usagePendingSync && (usageDict == nil || !usageErrorRaw.isEmpty)
         let accountsError = accountsErrorRaw.isEmpty ? (accountsFailed ? L10n.t("overview.status.accounts_read_failed") : "") : accountsErrorRaw
         let usageError = usageErrorRaw.isEmpty ? (usageFailed ? L10n.t("overview.status.usage_read_failed") : "") : usageErrorRaw
         let fetchKey = L10n.t("overview.status.fetch_key", ["time": fetchTimeStr])
@@ -347,7 +348,7 @@ extension DashboardPage {
                 if !refreshErr.isEmpty {
                     badgeTint = accessibleWarningColor()
                     statusText = InterfaceText.quotaMessage(refreshErr)
-                } else if isStale {
+                } else if isStale && !isBootstrapPreview {
                     badgeTint = accessibleWarningColor()
                     statusText = L10n.t("overview.account.status_expired")
                 } else if isConnected {
@@ -488,13 +489,17 @@ extension DashboardPage {
             self.tokenMetricCard?.refreshAccessibility()
             self.costMetricCard?.refreshAccessibility()
             self.requestsMetricCard?.refreshAccessibility()
-        } else if resultEnvId != currentEnvId && !usageFailed {
+        } else if usagePendingSync || (resultEnvId != currentEnvId && !usageFailed) {
+            self.usageQualityLabel.isHidden = true
             self.todayTokensMetric.stringValue = "—"
+            self.todayTokensDetail.textColor = Design.secondary
             self.todayTokensDetail.stringValue = L10n.t("overview.metric.total_tokens_placeholder")
             self.usageMetric.stringValue = "—"
             self.costMetricCard?.setStatusBadge(nil)
+            self.usageDetail.textColor = Design.secondary
             self.usageDetail.stringValue = L10n.t("overview.metric.total_cost_placeholder")
             self.todayRequestsMetric.stringValue = "—"
+            self.todayRequestsDetail.textColor = Design.secondary
             self.todayRequestsDetail.stringValue = L10n.t("overview.metric.total_requests_placeholder")
         } else {
             self.renderUsageError(usageError)

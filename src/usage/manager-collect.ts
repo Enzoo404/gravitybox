@@ -26,6 +26,7 @@ import {
   computeArchivedEventsFileStamp,
 } from './manager-persistence.js';
 import { hydrateLoadedLedgerEvents } from './manager-ledger-sync.js';
+import { computeSummaryDiskFingerprint, SUMMARY_DISK_REUSE_WINDOW_MS } from './summary-disk-fingerprint.js';
 
 export interface CollectScanPhaseContext {
   currentMappingEpoch: number;
@@ -151,6 +152,38 @@ export async function runCollectScanPhase(
   ) {
     host.touchCustomSummaryCacheOrder(cacheKey);
     return { kind: 'summary', summary: cachedByAcc.data };
+  }
+  const existingSnapForDiskReuse = cachedByAcc?.data.snapshot_id
+    ? host.snapshots.get(cachedByAcc.data.snapshot_id)
+    : undefined;
+  if (
+    !forceRefresh &&
+    !reportIngestionOnly &&
+    cachedByAcc?.diskFingerprint &&
+    cachedByAcc.pinnedAtMs &&
+    nowMs - cachedByAcc.pinnedAtMs < SUMMARY_DISK_REUSE_WINDOW_MS &&
+    existingSnapForDiskReuse &&
+    existingSnapForDiskReuse.expires > nowMs + 60_000 &&
+    host.periodKey === host.calendarKey() &&
+    cachedByAcc.data.failed_databases_count === 0 &&
+    !host.ledgerUnavailable &&
+    !host.ledgerCorrupt &&
+    !host.usageLedgerDirty &&
+    host.pendingLedgerEvents.size === 0 &&
+    !host.scanInFlight &&
+    (cachedByAcc.data.remote_sync_revision ?? 0) === host.remoteSyncRevision
+  ) {
+    const probePaths = await discoverDatabaseFiles(host);
+    const probeFp = await computeSummaryDiskFingerprint(host, probePaths, currentMappingEpoch);
+    if (probeFp === cachedByAcc.diskFingerprint) {
+      cachedByAcc.expiresAt = Date.now() + 30_000;
+      host.touchCustomSummaryCacheOrder(cacheKey);
+      return { kind: 'summary', summary: cachedByAcc.data };
+    }
+    host.invalidateScanBaselines();
+    if (!host.largeLedger && !host.usageLedgerDirty && host.pendingLedgerEvents.size === 0) {
+      host.usageLedgerLoaded = false;
+    }
   }
 
   await host.loadPersistentFileCache();
@@ -446,6 +479,7 @@ export async function runCollectScanPhase(
           host.lastLargeLedgerScanAtMs = Date.now();
           host.lastLargeLedgerScanMeta = {
             dbPathsCount: dbPaths.length,
+            dbPaths,
             archivedDbCount,
             generationsScanned,
             skippedLargeRecords,
@@ -527,6 +561,7 @@ export async function runCollectScanPhase(
       host.lastLargeLedgerScanAtMs = Date.now();
       host.lastLargeLedgerScanMeta = {
         dbPathsCount: dbPaths.length,
+        dbPaths,
         archivedDbCount,
         generationsScanned,
         skippedLargeRecords,
@@ -594,7 +629,17 @@ export async function runCollectScanPhase(
       };
       existingSnapshot.expires = Date.now() + 600000;
       existingSnapshot.summary = reused;
-      host.setSummaryCacheEntry(cacheKey, reused, Date.now() + (failedDatabasesCount > 0 ? 2000 : 30000), customRange);
+      const activeDbPaths = reuseRecentLargeScan ? (host.lastLargeLedgerScanMeta?.dbPaths ?? dbPaths) : dbPaths;
+      const reuseFp = failedDatabasesCount === 0 && host.discoveryErrors.length === 0
+        ? await computeSummaryDiskFingerprint(host, activeDbPaths, currentMappingEpoch)
+        : undefined;
+      host.setSummaryCacheEntry(
+        cacheKey,
+        reused,
+        Date.now() + (failedDatabasesCount > 0 ? 2000 : 30000),
+        customRange,
+        reuseFp ? { diskFingerprint: reuseFp, pinnedAtMs: Date.now() } : undefined,
+      );
       return reused;
     }
     const aggregated = await host.ledger.aggregate({
@@ -673,7 +718,17 @@ export async function runCollectScanPhase(
       ),
     );
     await host.syncLoadedLedgerWatermarks();
-    host.setSummaryCacheEntry(cacheKey, result, Date.now() + (failedDatabasesCount > 0 ? 2000 : 30000), customRange);
+    const activeDbPaths = reuseRecentLargeScan ? (host.lastLargeLedgerScanMeta?.dbPaths ?? dbPaths) : dbPaths;
+    const diskFp = failedDatabasesCount === 0 && host.discoveryErrors.length === 0
+      ? await computeSummaryDiskFingerprint(host, activeDbPaths, currentMappingEpoch)
+      : undefined;
+    host.setSummaryCacheEntry(
+      cacheKey,
+      result,
+      Date.now() + (failedDatabasesCount > 0 ? 2000 : 30000),
+      customRange,
+      diskFp ? { diskFingerprint: diskFp, pinnedAtMs: Date.now() } : undefined,
+    );
     host.periodKey = host.calendarKey();
     host.clearLedgerEventsMap();
     host.pruneSnapshots();

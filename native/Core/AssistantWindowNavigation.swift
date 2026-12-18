@@ -450,6 +450,7 @@ extension Assistant {
             insightsSelectedAccount = insightsPage.selectedAccountId
             insightsSelectedEnvironment = insightsPage.selectedEnvironmentId
         }
+        _ = syncDashboardBootstrapAccountsFromCache()
 
         pillSelectionView.removeFromSuperview()
         serviceFootnoteLabel.removeFromSuperview()
@@ -506,6 +507,7 @@ extension Assistant {
             insightsSelectedAccount = insightsPage.selectedAccountId
             insightsSelectedEnvironment = insightsPage.selectedEnvironmentId
         }
+        _ = syncDashboardBootstrapAccountsFromCache()
         currentPage = index
         if configuration.value.lastPage != index {
             configuration.value.lastPage = index

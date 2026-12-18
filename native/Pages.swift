@@ -572,9 +572,12 @@ final class DashboardPage: NSObject {
             self?.app.selectOverviewEnvironment(scope.overviewKey)
         }
         safeRelaunchButton.setAccessibilityLabel(L10n.t("assistant.safe_relaunch_btn", fallback: "安全重启 Antigravity 以连接"))
+        _ = app.syncDashboardBootstrapAccountsFromCache()
         if let boot = app.cachedDashboardBootstrapSummary {
-            lastSuccessfulSummary = boot
-            renderSummary(boot, isStaleFallback: false)
+            if boot["usage"] != nil {
+                lastSuccessfulSummary = boot
+            }
+            renderSummary(boot, isStaleFallback: false, isBootstrapPreview: true)
         }
         update()
     }

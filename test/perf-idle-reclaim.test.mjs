@@ -10,7 +10,12 @@ import {
   SqliteReadSnapshot,
   setIdleWorkerTtlForTest,
 } from '../dist/sqlite-read.js';
-import { setLedgerWorkerIdleTtlForTest, UsageLedger } from '../dist/usage-ledger.js';
+import {
+  DEFAULT_LEDGER_IDLE_TTL_MS,
+  setLedgerWorkerIdleTtlForTest,
+  UsageLedger,
+} from '../dist/usage-ledger.js';
+import { UsageStatsManager } from '../dist/usage.js';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -111,4 +116,80 @@ test('A2: sqlite-read 空闲池上限收紧为 1，并在空闲 TTL 后自动回
   assert.equal(r3.ok, true);
   assert.equal(r3.rows[0]?.n, 1);
   await s3.close();
+});
+
+test('A3: 磁盘与账本指纹未变化时，即使 UsageLedger Worker 已回收且 30s TTL 过期仍零唤醒复用摘要，有新写入立即失效', async (t) => {
+  assert.equal(DEFAULT_LEDGER_IDLE_TTL_MS, 90_000, '默认 UsageLedger Worker 空闲 TTL 应覆盖 30s 摘要与 60s 后台周期');
+
+  const root = await mkdtemp(join(tmpdir(), 'gb-perf-disk-reuse-'));
+  const stateDir = join(root, 'state');
+  const geminiDir = join(root, 'gemini');
+  setLedgerWorkerIdleTtlForTest(80);
+  const manager = new UsageStatsManager({ stateDir, geminiDir });
+  manager.autoRemotePricingSync = false;
+  t.after(async () => {
+    setLedgerWorkerIdleTtlForTest();
+    await manager.shutdown();
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  await manager.ledger.save([
+    {
+      event_key: 'reuse-evt-1',
+      timestamp_seconds: nowSec,
+      model: 'gemini-3-flash',
+      input_tokens: 400,
+      output_tokens: 100,
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      total_tokens: 500,
+      source_id: 'src-reuse',
+      generation_index: 0,
+    },
+  ]);
+
+  const first = await manager.getUsageSummary(false);
+  assert.equal(first.all_time.totals.total_tokens, 500);
+  assert.equal(first.all_time.totals.request_count, 1);
+
+  const workerExited = await waitFor(() => !manager.ledger.hasActiveWorkerForTest(), 3000);
+  assert.equal(workerExited, true, '空闲超过测试 TTL 后 UsageLedger Worker 应已回收');
+
+  // 模拟 30s 内存热缓存过期，但磁盘与状态指纹保持完全一致
+  for (const entry of manager.cachedSummariesByAccount.values()) {
+    entry.expiresAt = 0;
+  }
+
+  const reused = await manager.getUsageSummary(false);
+  assert.equal(reused.all_time.totals.total_tokens, 500);
+  assert.equal(reused.all_time.totals.request_count, 1);
+  assert.equal(
+    manager.ledger.hasActiveWorkerForTest(),
+    false,
+    '磁盘与账本指纹未变更时，二次 getUsageSummary(false) 不得唤醒已销毁的 UsageLedger Worker',
+  );
+
+  // 向账本追加新记录（模拟新对话/远端同步写入）后，磁盘指纹改变，必须重新唤醒 Worker 拉取最新用量
+  await manager.ledger.save([
+    {
+      event_key: 'reuse-evt-2',
+      timestamp_seconds: nowSec + 1,
+      model: 'gemini-3-flash',
+      input_tokens: 200,
+      output_tokens: 100,
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      total_tokens: 300,
+      source_id: 'src-reuse',
+      generation_index: 1,
+    },
+  ]);
+  for (const entry of manager.cachedSummariesByAccount.values()) {
+    entry.expiresAt = 0;
+  }
+
+  const refreshed = await manager.getUsageSummary(false);
+  assert.equal(refreshed.all_time.totals.total_tokens, 800, '账本写入变更后必须失效旧指纹并返回最新汇总');
+  assert.equal(refreshed.all_time.totals.request_count, 2);
 });

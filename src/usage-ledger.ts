@@ -26,7 +26,7 @@ import {
 } from './usage-ledger-protocol.js';
 export type { LedgerEvent };
 /** The legacy JSON is a read-only recovery baseline; only changed rows enter the indexed store. */
-const DEFAULT_LEDGER_IDLE_TTL_MS = 20_000;
+export const DEFAULT_LEDGER_IDLE_TTL_MS = 90_000;
 let ledgerIdleTtlMs = DEFAULT_LEDGER_IDLE_TTL_MS;
 
 /** Test-only hook to override UsageLedger worker idle TTL for deterministic regression tests. */

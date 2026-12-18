@@ -1892,5 +1892,48 @@ extension FixtureContext {
         check(assistant.currentPage == 3, "重建主窗口后应保留关闭前的导航页签 (actual=\(assistant.currentPage))")
         check(assistant.insightsPage?.latestReport != nil, "闲置重建洞察页必须立即命中首帧快照而非回到骨架态")
         check(assistant.insightsPage?.tileCards.values.allSatisfy { !$0.isSkeleton } == true, "闲置重建洞察页所有卡片必须直接渲染非骨架内容")
+
+        // B3: 总览首帧缓存与最新 cachedAccounts 自动对齐 + invalidateUsageReportCache 占位态防误报回归
+        let nowSec = Date().timeIntervalSince1970
+        let staleYesterdaySec = nowSec - 86400
+        assistant.cachedDashboardBootstrapSummary = [
+            "accounts": [
+                "currentAccountId": "acc-fresh",
+                "activeEmail": "fresh@example.com",
+                "activeName": "Fresh User",
+                "activeTier": "PRO",
+                "quotaLastUpdated": staleYesterdaySec,
+                "isStale": true,
+                "geminiFiveHourRemaining": 10
+            ],
+            "usage": [
+                "todayTokens": 999,
+                "totalTokens": 999,
+                "estimatedUsd": 1.0,
+                "requestCount": 1
+            ]
+        ]
+        assistant.activeAccountId = "acc-fresh"
+        assistant.cachedAccounts = [[
+            "id": "acc-fresh",
+            "email": "fresh@example.com",
+            "name": "Fresh User",
+            "subscription_tier": "PRO",
+            "quotaLastUpdated": nowSec,
+            "geminiFiveHourRemaining": 96,
+            "geminiWeeklyRemaining": 88,
+            "claudeFiveHourRemaining": 100,
+            "claudeWeeklyRemaining": 90
+        ]]
+        let syncedAccounts = assistant.syncDashboardBootstrapAccountsFromCache()
+        check(syncedAccounts, "当 cachedAccounts 配额时间戳更新时，必须同步回填 cachedDashboardBootstrapSummary")
+        let syncedDashAcc = assistant.cachedDashboardBootstrapSummary?["accounts"] as? [String: Any]
+        check((syncedDashAcc?["geminiFiveHourRemaining"] as? Int) == 96, "同步后的总览首帧快照必须包含最新 5h 配额")
+        check((syncedDashAcc?["isStale"] as? Bool) == false, "同步后的最新配额快照不得继续标记 isStale=true")
+
+        assistant.invalidateUsageReportCache()
+        check(assistant.cachedDashboardBootstrapSummary?["usage"] == nil, "invalidateUsageReportCache 必须清除陈旧的 dashboard usage 段")
+        check((assistant.cachedDashboardBootstrapSummary?["usagePendingSync"] as? Bool) == true, "invalidateUsageReportCache 必须标记 usagePendingSync=true 以避免重开误报用量读取失败")
+        check(assistant.cachedDashboardBootstrapSummary?["accounts"] != nil, "invalidateUsageReportCache 必须保留同步后的最新 accounts 配额")
     }
 }

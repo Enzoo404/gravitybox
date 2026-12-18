@@ -62,6 +62,7 @@ import {
   type ReportInFlightEntry,
   type SharedInFlightHandle,
   type SmallScanCacheEntry,
+  type SummaryCacheEntry,
   type UsageManagerOptions,
   type UsageSnapshotEntry,
 } from './manager-types.js';
@@ -131,7 +132,7 @@ export class UsageManagerStateBase {
   public ledgerCorrupt = false;
   public archivedUnavailable = false;
   public storageWarnings = new Set<string>();
-  public cachedSummariesByAccount = new Map<string, { data: TokenUsageSummary; expiresAt: number }>();
+  public cachedSummariesByAccount = new Map<string, SummaryCacheEntry>();
   public quotaSnapshotRevision = 0;
   public insightsReportCache = new Map<string, ReportCacheEntry<InsightsReportWithScope>>();
   public insightsSnapshotCache = new Map<string, InsightsSnapshotCacheEntry>();
@@ -335,8 +336,14 @@ export class UsageManagerStateBase {
     data: TokenUsageSummary,
     expiresAt: number,
     customRange?: CustomDateRange,
+    meta?: { diskFingerprint?: string; pinnedAtMs?: number },
   ): void {
-    this.cachedSummariesByAccount.set(cacheKey, { data, expiresAt });
+    this.cachedSummariesByAccount.set(cacheKey, {
+      data,
+      expiresAt,
+      ...(meta?.diskFingerprint ? { diskFingerprint: meta.diskFingerprint } : {}),
+      ...(meta?.pinnedAtMs ? { pinnedAtMs: meta.pinnedAtMs } : {}),
+    });
     if (customRange || cacheKey.includes('|custom:')) {
       this.customSummaryKeysOrder = this.customSummaryKeysOrder.filter(k => k !== cacheKey);
       this.customSummaryKeysOrder.push(cacheKey);
