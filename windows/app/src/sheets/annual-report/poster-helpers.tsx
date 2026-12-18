@@ -69,25 +69,51 @@ export function SafeInlinePosterSvg({
     host.replaceChildren();
     if (!svg.trim()) return;
     try {
+      const SVG_NS = 'http://www.w3.org/2000/svg';
       const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml');
       const root = parsed.documentElement;
-      if (!root || root.tagName.toLowerCase() !== 'svg') return;
-      root
-        .querySelectorAll('script, foreignObject, iframe, object, embed, animate, animateTransform, animateMotion, set')
-        .forEach((node) => node.remove());
+      if (!root || root.localName.toLowerCase() !== 'svg' || (root.namespaceURI && root.namespaceURI !== SVG_NS)) {
+        return;
+      }
+      const forbiddenTags = new Set([
+        'script',
+        'foreignobject',
+        'iframe',
+        'object',
+        'embed',
+        'animate',
+        'animatetransform',
+        'animatemotion',
+        'set',
+        'style',
+        'link',
+        'meta',
+        'image',
+      ]);
+      const toRemove: Element[] = [];
       const walker = parsed.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
       let el = walker.currentNode as Element | null;
       while (el) {
-        for (const attr of Array.from(el.attributes)) {
-          const name = attr.name.toLowerCase();
-          const localName = (attr.localName || attr.name).toLowerCase();
-          const isHref = localName === 'href' || name === 'href' || name === 'xlink:href';
-          if (name.startsWith('on') || (isHref && !attr.value.trim().startsWith('#'))) {
-            el.removeAttribute(attr.name);
+        const tag = (el.localName || el.tagName).toLowerCase();
+        if ((el.namespaceURI && el.namespaceURI !== SVG_NS) || forbiddenTags.has(tag)) {
+          toRemove.push(el);
+        } else {
+          for (const attr of Array.from(el.attributes)) {
+            const name = attr.name.toLowerCase();
+            const localName = (attr.localName || attr.name).toLowerCase();
+            const val = attr.value.trim();
+            const isHref = localName === 'href' || name === 'href' || name === 'xlink:href';
+            const isDangerAttr = localName === 'src' || localName === 'srcdoc' || localName === 'action' || localName === 'formaction';
+            const hasExternalStyleUrl =
+              localName === 'style' && /(?:@import|url\s*\(\s*['"]?(?!#))/i.test(val);
+            if (name.startsWith('on') || isDangerAttr || (isHref && !val.startsWith('#')) || hasExternalStyleUrl) {
+              el.removeAttribute(attr.name);
+            }
           }
         }
         el = walker.nextNode() as Element | null;
       }
+      for (const node of toRemove) node.remove();
       const imported = document.importNode(root, true);
       imported.style.width = '100%';
       imported.style.height = scrollable ? 'auto' : '100%';

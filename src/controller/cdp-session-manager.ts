@@ -1,5 +1,5 @@
 import { watch, type FSWatcher } from 'node:fs';
-import { CDP, assertLoopback, isValidExecutionContextId } from '../cdp.js';
+import { CDP, assertLoopback, isStaleCdpContextError, isValidExecutionContextId } from '../cdp.js';
 import {
   discover,
   inspectBundle,
@@ -281,6 +281,7 @@ export class CdpSessionManager {
         this.scheduleSync();
       });
       browser.on('disconnected', () => {
+        if (this.browser !== browser) return;
         void this.disconnectPages();
         this.browser = undefined;
         this.pendingRemoteTargets.clear();
@@ -444,7 +445,15 @@ export class CdpSessionManager {
     ) {
       throw new StaleExecutionContextError();
     }
-    const result = await this.invokeIsolatedEvaluate(session.cdp, expression, contextId);
+    let result: unknown;
+    try {
+      result = await this.invokeIsolatedEvaluate(session.cdp, expression, contextId);
+    } catch (error) {
+      if (isStaleCdpContextError(error)) {
+        throw new StaleExecutionContextError();
+      }
+      throw error;
+    }
     if (
       this.stopped ||
       session.detaching ||
@@ -461,7 +470,15 @@ export class CdpSessionManager {
     frameId: string
   ): Promise<{ contextId: number; navGeneration: number } | undefined> {
     const navGeneration = session.navigationGeneration ?? 0;
-    const context = await session.cdp.send('Page.createIsolatedWorld', { frameId, worldName: WORLD });
+    let context: { executionContextId?: number };
+    try {
+      context = await session.cdp.send('Page.createIsolatedWorld', { frameId, worldName: WORLD });
+    } catch (error) {
+      if (isStaleCdpContextError(error)) {
+        throw new StaleExecutionContextError();
+      }
+      throw error;
+    }
     if ((session.navigationGeneration ?? 0) !== navGeneration || session.detaching || this.stopped) {
       return undefined;
     }

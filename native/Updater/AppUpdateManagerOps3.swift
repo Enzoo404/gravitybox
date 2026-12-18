@@ -147,7 +147,7 @@ extension AppUpdateManager {
                 try fm.createDirectory(at: mountDir, withIntermediateDirectories: true)
                 let attach = Process()
                 attach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-                attach.arguments = ["attach", "-nobrowse", "-readonly", "-quiet", "-mountpoint", mountDir.path, stagedDMG.path]
+                attach.arguments = ["attach", "-nobrowse", "-readonly", "-noautoopen", "-noautofsck", "-owners", "off", "-quiet", "-mountpoint", mountDir.path, stagedDMG.path]
                 Self.configureSilentProcess(attach)
                 try attach.run()
                 attach.waitUntilExit()
@@ -162,15 +162,19 @@ extension AppUpdateManager {
                     detach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
                     detach.arguments = ["detach", mountDir.path, "-force", "-quiet"]
                     Self.configureSilentProcess(detach)
-                    try? detach.run()
-                    detach.waitUntilExit()
+                    if (try? detach.run()) != nil {
+                        detach.waitUntilExit()
+                    }
                 }
                 defer {
                     detachIfMounted()
                 }
 
                 let mountedApp = mountDir.appendingPathComponent("GravityBox.app")
-                guard fm.fileExists(atPath: mountedApp.appendingPathComponent("Contents/MacOS/GravityBox").path) else {
+                var mountedAppStat = Darwin.stat()
+                guard lstat(mountedApp.path, &mountedAppStat) == 0,
+                      (mountedAppStat.st_mode & S_IFMT) == S_IFDIR,
+                      fm.fileExists(atPath: mountedApp.appendingPathComponent("Contents/MacOS/GravityBox").path) else {
                     throw NSError(domain: "GravityBoxUpdate", code: 5, userInfo: [NSLocalizedDescriptionKey: L10n.t("update.error.app_not_found", fallback: "更新镜像内未找到有效的 GravityBox.app。")])
                 }
                 try fm.copyItem(at: mountedApp, to: stagedApp)
@@ -182,8 +186,9 @@ extension AppUpdateManager {
                 xattrProc.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
                 xattrProc.arguments = ["-dr", "com.apple.quarantine", stagedApp.path]
                 Self.configureSilentProcess(xattrProc)
-                try? xattrProc.run()
-                xattrProc.waitUntilExit()
+                if (try? xattrProc.run()) != nil {
+                    xattrProc.waitUntilExit()
+                }
 
                 try UpdateInstaller.verifyCodeSignature(
                     stagedApp,

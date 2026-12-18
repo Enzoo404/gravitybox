@@ -28,16 +28,19 @@ fn emit_json<T: Serialize>(value: &T) {
 }
 
 fn emit_json_sensitive<T: Serialize>(value: &T) {
-    let line = serde_json::to_string(value).unwrap_or_else(|_| {
-        r#"{"ok":false,"code":"SERIALIZE_ERROR","error":"failed to serialize response"}"#.to_string()
-    });
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+    if serde_json::to_writer(&mut buf, value).is_err() {
+        buf.clear();
+        buf.extend_from_slice(
+            br#"{"ok":false,"code":"SERIALIZE_ERROR","error":"failed to serialize response"}"#,
+        );
+    }
+    buf.push(b'\n');
     let stdout = io::stdout();
     let mut handle = stdout.lock();
-    let _ = handle.write_all(line.as_bytes());
-    let _ = handle.write_all(b"\n");
+    let _ = handle.write_all(&buf);
     let _ = handle.flush();
-    let mut bytes = line.into_bytes();
-    util::zeroize_bytes(&mut bytes);
+    util::zeroize_bytes(&mut buf);
 }
 
 fn emit_error(err: &HelperError) {

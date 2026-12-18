@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
@@ -5,10 +6,42 @@ import { join, resolve } from 'node:path';
 import { scanDirectoryForPrivacy } from '../check-privacy.mjs';
 import { isDirectEntry } from '../lib/common.mjs';
 
+function assertPeX64Buffer(buf, relPath) {
+  if (buf.length < 0x40 || buf[0] !== 0x4d || buf[1] !== 0x5a) {
+    return `${relPath} 不是有效的 PE 二进制（缺少 MZ 头）`;
+  }
+  const peOffset = buf.readUInt32LE(0x3c);
+  if (peOffset + 6 > buf.length || buf.toString('ascii', peOffset, peOffset + 4) !== 'PE\0\0') {
+    return `${relPath} PE 签名无效`;
+  }
+  const machine = buf.readUInt16LE(peOffset + 4);
+  if (machine !== 0x8664) {
+    return `${relPath} PE 架构不匹配：期望 x64 (0x8664)，实际 0x${machine.toString(16)}`;
+  }
+  return null;
+}
+
 const FORBIDDEN_PACKAGED_RE = /(?:^|\/)(?:\.DS_Store|Thumbs\.db|.*\.map|.*\.pdb|vendor|screenshots|__tests__)(?:\/|$)/i;
+
+const REQUIRED_MACOS_FILES = [
+  'Contents/Info.plist',
+  'Contents/MacOS/GravityBox',
+  'Contents/Resources/build-info.json',
+  'Contents/Resources/runtime/node',
+  'Contents/Resources/core/dist/main.js',
+];
+
+const REQUIRED_WINDOWS_FILES = [
+  'GravityBox.exe',
+  'resources/gravitybox-win-helper.exe',
+  'resources/runtime/node.exe',
+  'resources/build-info.json',
+  'resources/core/dist/main.js',
+];
 
 async function walkPackagedTree(rootDir) {
   const files = [];
+  const symlinks = [];
   let totalBytes = 0;
 
   async function walk(rel) {
@@ -17,7 +50,9 @@ async function walkPackagedTree(rootDir) {
     for (const entry of entries) {
       const nextRel = rel ? `${rel}/${entry.name}` : entry.name;
       const nextAbs = join(rootDir, nextRel);
-      if (entry.isDirectory()) {
+      if (entry.isSymbolicLink()) {
+        symlinks.push(nextRel.replaceAll('\\', '/'));
+      } else if (entry.isDirectory()) {
         await walk(nextRel);
       } else if (entry.isFile()) {
         const st = await stat(nextAbs);
@@ -28,19 +63,40 @@ async function walkPackagedTree(rootDir) {
   }
 
   await walk('');
-  return { files, totalBytes };
+  return { files, symlinks, totalBytes };
+}
+
+function inferArtifactPlatform(absDir, fileMap, { expectedPlatform, expectedArch }) {
+  if (expectedPlatform === 'darwin' || expectedPlatform === 'win32') return expectedPlatform;
+  if (absDir.endsWith('.app') || fileMap.has('Contents/Info.plist') || fileMap.has('Contents/MacOS/GravityBox')) {
+    return 'darwin';
+  }
+  if (fileMap.has('GravityBox.exe') || fileMap.has('resources/gravitybox-win-helper.exe')) {
+    return 'win32';
+  }
+  if (expectedArch === 'arm64') return 'darwin';
+  if (expectedArch === 'x64') return 'win32';
+  return null;
 }
 
 /**
  * 打包产物深度取证门禁：
- * 1) 递归审计解包目录树，阻断 .DS_Store / Thumbs.db / *.map / *.pdb / vendor / screenshots 污染；
- * 2) 对成品内部文本执行 includeBuildOutputs=true 隐私复检；
- * 3) macOS .app 核验 Mach-O 架构与 build-info.json 一致性；
- * 4) 包体体积软预算提醒（对比基准增长 >15% 给出告警提示）。
+ * 1) 阻断空目录、缺失必需核心文件或空文件；
+ * 2) 递归审计解包目录树，阻断 .DS_Store / Thumbs.db / *.map / *.pdb / vendor / screenshots 污染；
+ * 3) 对成品内部文本执行隐私复检；
+ * 4) 强制核验 build-info.json（版本、核心源码摘要、Windows 源码摘要、脚本清单完整性）与原生架构；
+ * 5) 包体体积软预算提醒（对比基准增长 >15% 给出告警提示）。
  */
 export async function auditPackagedArtifact(
   targetDir,
-  { expectedVersion = null, expectedSourceDigest = null, baselineBytes = null, expectedArch = null } = {},
+  {
+    expectedVersion = null,
+    expectedSourceDigest = null,
+    expectedWindowsSourceDigest = null,
+    expectedPlatform = null,
+    baselineBytes = null,
+    expectedArch = null,
+  } = {},
 ) {
   const absDir = resolve(targetDir);
   if (!existsSync(absDir)) {
@@ -49,11 +105,46 @@ export async function auditPackagedArtifact(
 
   const errors = [];
   const warnings = [];
-  const { files, totalBytes } = await walkPackagedTree(absDir);
+  const { files, symlinks, totalBytes } = await walkPackagedTree(absDir);
+  const fileMap = new Map(files.map((f) => [f.rel, f.bytes]));
+
+  for (const linkRel of symlinks) {
+    errors.push(`产物包含未授权符号链接：${linkRel}`);
+  }
+
+  if (files.length === 0) {
+    errors.push(`产物取证目录为空（0 个文件）：${absDir}`);
+  }
 
   for (const f of files) {
     if (FORBIDDEN_PACKAGED_RE.test(f.rel)) {
       errors.push(`产物包含禁止随包分发的污染文件：${f.rel}`);
+    }
+  }
+
+  const strictArtifactRequested = Boolean(
+    expectedVersion ||
+      expectedSourceDigest ||
+      expectedWindowsSourceDigest ||
+      expectedArch ||
+      expectedPlatform,
+  );
+  const inferredPlatform = inferArtifactPlatform(absDir, fileMap, { expectedPlatform, expectedArch });
+
+  if (strictArtifactRequested || inferredPlatform === 'darwin' || inferredPlatform === 'win32') {
+    const requiredFiles =
+      inferredPlatform === 'darwin'
+        ? REQUIRED_MACOS_FILES
+        : inferredPlatform === 'win32'
+          ? REQUIRED_WINDOWS_FILES
+          : [];
+    for (const rel of requiredFiles) {
+      const size = fileMap.get(rel);
+      if (size === undefined) {
+        errors.push(`缺少必需产物文件：${rel}`);
+      } else if (size <= 0) {
+        errors.push(`必需产物文件为空（0 字节）：${rel}`);
+      }
     }
   }
 
@@ -71,33 +162,95 @@ export async function auditPackagedArtifact(
     errors.push(`成品隐私复检失败 ${issue.file}:${issue.line} [${issue.code}] ${issue.detail}`);
   }
 
-  // 若为 macOS .app 或 Windows 便携目录，核验 build-info.json 版本与源码摘要一致性
+  // 核验 build-info.json 版本、源码摘要与脚本清单完整性（要求严格取证时缺失即报错）
   const buildInfoCandidates = [
     join(absDir, 'Contents', 'Resources', 'build-info.json'),
     join(absDir, 'resources', 'build-info.json'),
     join(absDir, 'build-info.json'),
   ];
   const buildInfoPath = buildInfoCandidates.find((p) => existsSync(p));
-  if (buildInfoPath) {
-    const info = JSON.parse(await readFile(buildInfoPath, 'utf8'));
-    if (expectedVersion && info.version !== expectedVersion) {
-      errors.push(`build-info.json 版本不匹配：期望 ${expectedVersion}，实际 ${info.version}`);
+  if (!buildInfoPath) {
+    if (strictArtifactRequested) {
+      errors.push('缺少强制构建元数据 build-info.json');
     }
-    const actualDigest = info.sourceDigest ?? info.windowsSourceDigest;
-    if (expectedSourceDigest && actualDigest !== expectedSourceDigest) {
-      errors.push('build-info.json sourceDigest 与当前源码不一致');
+  } else {
+    let info = null;
+    try {
+      info = JSON.parse(await readFile(buildInfoPath, 'utf8'));
+    } catch (err) {
+      errors.push(`build-info.json 解析失败：${err?.message ?? err}`);
+    }
+    if (info && typeof info === 'object') {
+      if (expectedVersion && info.version !== expectedVersion) {
+        errors.push(`build-info.json 版本不匹配：期望 ${expectedVersion}，实际 ${info.version}`);
+      }
+      if (expectedSourceDigest && info.sourceDigest !== expectedSourceDigest) {
+        errors.push('build-info.json sourceDigest 与当前核心源码不一致');
+      }
+      if (expectedWindowsSourceDigest && info.windowsSourceDigest !== expectedWindowsSourceDigest) {
+        errors.push('build-info.json windowsSourceDigest 与当前 Windows 源码不一致');
+      }
+      if (expectedArch && info.arch && info.arch !== expectedArch) {
+        errors.push(`build-info.json 架构不匹配：期望 ${expectedArch}，实际 ${info.arch}`);
+      }
+      if (info.scriptManifest && typeof info.scriptManifest === 'object' && !Array.isArray(info.scriptManifest)) {
+        const distPrefix =
+          inferredPlatform === 'darwin'
+            ? 'Contents/Resources/core/dist/'
+            : inferredPlatform === 'win32'
+              ? 'resources/core/dist/'
+              : null;
+        if (distPrefix) {
+          const expectedDistFiles = new Set();
+          for (const [relScript, expectedSha] of Object.entries(info.scriptManifest)) {
+            const fullRel = `${distPrefix}${relScript.replaceAll('\\', '/')}`;
+            expectedDistFiles.add(fullRel);
+            const size = fileMap.get(fullRel);
+            if (size === undefined || size <= 0) {
+              errors.push(`脚本清单缺失或为空：${fullRel}`);
+            } else if (typeof expectedSha !== 'string' || !/^[0-9a-f]{64}$/i.test(expectedSha)) {
+              errors.push(`脚本清单摘要格式无效：${fullRel}`);
+            } else {
+              const actualSha = createHash('sha256')
+                .update(await readFile(join(absDir, fullRel)))
+                .digest('hex');
+              if (actualSha !== expectedSha.toLowerCase()) {
+                errors.push(`脚本清单 SHA-256 不匹配：${fullRel}`);
+              }
+            }
+          }
+          for (const f of files) {
+            if (f.rel.startsWith(distPrefix) && f.rel.endsWith('.js') && !expectedDistFiles.has(f.rel)) {
+              errors.push(`产物 dist 存在未登记于 scriptManifest 的多余脚本：${f.rel}`);
+            }
+          }
+        }
+      } else if (strictArtifactRequested && inferredPlatform) {
+        errors.push('build-info.json 缺少有效的 scriptManifest');
+      }
     }
   }
 
   const macBin = join(absDir, 'Contents', 'MacOS', 'GravityBox');
-  if (process.platform === 'darwin' && expectedArch && existsSync(macBin)) {
-    try {
-      const lipoOut = execFileSync('/usr/bin/lipo', ['-info', macBin], { encoding: 'utf8' });
-      if (!lipoOut.includes(expectedArch)) {
-        errors.push(`macOS 原生二进制架构不匹配：期望 ${expectedArch}，实际 ${lipoOut.trim()}`);
+  if (inferredPlatform === 'darwin' && expectedArch) {
+    if (!existsSync(macBin)) {
+      errors.push(`缺少 macOS 主程序二进制，无法核验架构 ${expectedArch}`);
+    } else if (process.platform === 'darwin') {
+      try {
+        const lipoOut = execFileSync('/usr/bin/lipo', ['-info', macBin], { encoding: 'utf8' });
+        if (!lipoOut.includes(expectedArch)) {
+          errors.push(`macOS 原生二进制架构不匹配：期望 ${expectedArch}，实际 ${lipoOut.trim()}`);
+        }
+      } catch (e) {
+        errors.push(`lipo 架构检查失败：${e.message}`);
       }
-    } catch (e) {
-      errors.push(`lipo 架构检查失败：${e.message}`);
+    }
+  } else if (inferredPlatform === 'win32' && expectedArch === 'x64') {
+    for (const peRel of ['GravityBox.exe', 'resources/gravitybox-win-helper.exe', 'resources/runtime/node.exe']) {
+      const peAbs = join(absDir, peRel);
+      if (!existsSync(peAbs)) continue;
+      const peErr = assertPeX64Buffer(await readFile(peAbs), peRel);
+      if (peErr) errors.push(peErr);
     }
   }
 
@@ -124,17 +277,27 @@ async function main() {
   const argv = process.argv.slice(2);
   const target = argv.find((a) => !a.startsWith('-'));
   if (!target) {
-    console.error('用法：node tools/gate/artifact-forensics.mjs <unpacked-app-or-dir> [--arch arm64] [--version X.Y.Z] [--source-digest <hex>]');
+    console.error(
+      '用法：node tools/gate/artifact-forensics.mjs <unpacked-app-or-dir> [--platform darwin|win32] [--arch arm64|x64] [--version X.Y.Z] [--source-digest <hex>] [--windows-source-digest <hex>]',
+    );
     process.exit(1);
   }
   const flagValue = (flag) => {
     const idx = argv.indexOf(flag);
     return idx >= 0 && argv[idx + 1] ? argv[idx + 1] : null;
   };
+  const expectedPlatform = flagValue('--platform');
   const expectedArch = flagValue('--arch');
   const expectedVersion = flagValue('--version');
   const expectedSourceDigest = flagValue('--source-digest');
-  const res = await auditPackagedArtifact(target, { expectedArch, expectedVersion, expectedSourceDigest });
+  const expectedWindowsSourceDigest = flagValue('--windows-source-digest');
+  const res = await auditPackagedArtifact(target, {
+    expectedPlatform,
+    expectedArch,
+    expectedVersion,
+    expectedSourceDigest,
+    expectedWindowsSourceDigest,
+  });
   for (const w of res.warnings) process.stdout.write(`⚠️  [forensics] ${w}\n`);
   if (!res.ok) {
     process.stderr.write(`❌ [forensics] 分发产物取证未通过（${res.errors.length} 项）：\n`);

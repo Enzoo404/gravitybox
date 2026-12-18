@@ -248,6 +248,8 @@ export function handleLedgerStateOp(db: DatabaseSync, options: { includeReceipts
             maxSeq,
             rateRevision,
             eventsCount,
+            schemaVersion: txVersion,
+            legacyImportCompleted: hasCompletedLegacyImport(db),
             ...(archivedFileStamp ? { archivedFileStamp } : {}),
             localSourceReceipts,
         };
@@ -285,7 +287,7 @@ export function handleLocksOp(db: DatabaseSync, version: number) {
 
 export function handleBackfillIndexStepOp(db: DatabaseSync, options: { batchSize?: number; timeBudgetMs?: number } | undefined) {
     if (hasV3EventsTable(db)) {
-        return { done: true, processed: 0, ready: true, progressed: true };
+        return { done: true, processed: 0, ready: true, progressed: true, schemaVersion: 3 };
     }
     const currentRev = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
     return stepEventIndexBackfill(db, currentRev, {
@@ -492,8 +494,9 @@ export function handleAggregateOp(
     options: AggregateOptions,
     getLegacyEvents: () => LedgerEvent[]
 ) {
+    const isV3 = hasV3EventsTable(db);
     let legacyEvents: LedgerEvent[] = [];
-    if (!hasCompletedLegacyImport(db)) {
+    if (isV3 && !hasCompletedLegacyImport(db)) {
         legacyEvents = getLegacyEvents();
         ensureImportedLegacyBaseline(db, path, legacyPath, legacyEvents);
     } else {
@@ -503,10 +506,14 @@ export function handleAggregateOp(
             legacyEvents = [];
         }
     }
-    reconcileDuplicateLegacyAliases(db);
-    repairConflictingLegacyAliases(db);
+    if (isV3) {
+        reconcileDuplicateLegacyAliases(db);
+        repairConflictingLegacyAliases(db);
+    }
+    const aggregated = aggregateLedger(db, { ...options, cacheKey: getDbRuntimeIdentity(db, path) });
     return {
-        ...aggregateLedger(db, { ...options, cacheKey: getDbRuntimeIdentity(db, path) }),
+        ...aggregated,
+        legacy_import_pending: !isV3 && !hasCompletedLegacyImport(db) && legacyEvents.length > 0,
         ledger_review_records: legacyEvents.filter(event => !event.source_id || isSyntheticRecoveredDb(event.db_file)).length,
     };
 }

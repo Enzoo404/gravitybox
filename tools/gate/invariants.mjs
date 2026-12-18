@@ -25,8 +25,8 @@ const BANNED_DOMAIN_PATTERNS = [
   },
   {
     ruleId: 'invariants/no-external-ssh-spawn',
-    re: /\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync)\s*\(\s*['"](?:\/usr\/bin\/)?ssh(?:\.exe)?['"]|Command::new\(\s*"(?:\/usr\/bin\/)?ssh(?:\.exe)?"\s*\)/g,
-    message: '禁止拉起外部 ssh 子进程（须走内置/受控通道）',
+    re: /\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync)\s*\(\s*['"`](?:\/usr\/bin\/)?(?:ssh|scp|sftp)(?:\.exe)?(?:\s|['"`])|Command::new\(\s*"(?:\/usr\/bin\/)?(?:ssh|scp|sftp)(?:\.exe)?"\s*\)/g,
+    message: '禁止拉起外部 ssh/scp/sftp 子进程（须走内置/受控通道）',
   },
   {
     ruleId: 'invariants/no-telemetry-sdk',
@@ -274,7 +274,7 @@ function findAdjacentDeriveDebugLine(lines, structLineIdx) {
       continue;
     }
     if (trimmed.startsWith('#[') && trimmed.endsWith(']')) {
-      if (/^#\[derive\([^)]*\bDebug\b[^)]*\)\]$/.test(trimmed)) {
+      if (/^#\[(?:cfg_attr\([^,]+,\s*)?derive\([^)]*\bDebug\b[^)]*\)\)?\]$/.test(trimmed)) {
         return i + 1;
       }
       i -= 1;
@@ -296,7 +296,7 @@ function findAdjacentDeriveDebugLine(lines, structLineIdx) {
       }
       if (foundStart) {
         const joined = parts.join(' ');
-        if (/^#\[derive\([^)]*\bDebug\b[^)]*\)\]$/.test(joined)) {
+        if (/^#\[(?:cfg_attr\([^,]+,\s*)?derive\([^)]*\bDebug\b[^)]*\)\)?\]$/.test(joined)) {
           return j + 1;
         }
         i = j - 1;
@@ -326,13 +326,13 @@ export function auditRustCredentialStructs(rootDir) {
     for (const m of text.matchAll(structDeclRe)) {
       const structName = m[1];
       const body = m[2];
-      const isCredFile = /(?:cred|secret|token|auth)/i.test(file.rel);
+      const isCredFile = /(?:cred|secret|token|auth|proxy)/i.test(file.rel);
       const hasStrongSecretField =
-        /\b(?:secret|password|credential|access_token|refresh_token|oauth_token|auth_token|api_key)\s*:\s*(?:Option<)?String\b/.test(
+        /\b(?:secret|password|credential|access_token|refresh_token|oauth_token|auth_token|api_key|cookie|antigravity_proxy_manual_url|cli_proxy_server|https_proxy|http_proxy|all_proxy)\s*:\s*(?:Option<)?String\b/.test(
           body,
         );
       const hasFileScopedSecretField =
-        isCredFile && /\b(?:value|token)\s*:\s*(?:Option<)?String\b/.test(body);
+        isCredFile && /\b(?:value|token|http_url|https_url)\s*:\s*(?:Option<)?String\b/.test(body);
       if (!hasStrongSecretField && !hasFileScopedSecretField) continue;
 
       const matchStart = m.index + (m[0].startsWith('\n') ? 1 : 0);

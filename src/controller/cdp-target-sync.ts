@@ -302,7 +302,12 @@ export async function syncBrowserTargets(host: CdpTargetSyncHost): Promise<void>
               return;
             }
           }
-          void host.onQueueBootstrap(session).catch(() => host.scheduleSync(1500));
+          void host.onQueueBootstrap(session).catch(() => {
+            if (!session.detaching && !host.stopped) {
+              session.contextId = undefined;
+              host.scheduleSync(300);
+            }
+          });
         }
       });
       cdp.on('Page.navigatedWithinDocument', () => host.scheduleSync());

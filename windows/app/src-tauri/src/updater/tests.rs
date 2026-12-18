@@ -252,11 +252,55 @@ fn reconcile_post_update_reports_success_and_rollback_and_cleans_obsolete_cache(
     assert!(!old_exe.exists(), "obsolete <= current installer must be removed");
     assert!(new_exe.exists(), "newer installer must remain cached for retry");
 
-    // Success reconciliation once running 1.5.0 with direct pending receipt
+    // Audit-#11: Missing or truncated update-last-result.json MUST NOT delete backup or claim success
+    fs::create_dir_all(&backup_dir).unwrap();
+    fs::write(backup_dir.join("GravityBox.exe"), b"old-exe").unwrap();
     write_pending_receipt(&state, "1.4.0", "1.5.0", &install_dir.to_string_lossy()).unwrap();
-    let ok_notice = reconcile_post_update(&state, &cache, "1.5.0").expect("should report success");
+    assert!(
+        reconcile_post_update(&state, &cache, "1.5.0").is_none(),
+        "missing result file must not declare success before handshake"
+    );
+    assert!(
+        backup_dir.exists(),
+        "missing result file must preserve .gb-upgrade-backup"
+    );
+    assert!(
+        state.join("update-pending.json").exists(),
+        "missing result file must keep pending receipt for recovery"
+    );
+    assert!(
+        commit_post_update_after_backend_ready(&state, &cache, "1.5.0").is_none(),
+        "commit without explicit result file must stay in recovery protection"
+    );
+    assert!(backup_dir.exists());
+
+    // Truncated / malformed result JSON must also preserve backup and receipts
+    fs::write(state.join("update-last-result.json"), b"{\"status\":\"staged").unwrap();
+    assert!(reconcile_post_update(&state, &cache, "1.5.0").is_none());
+    assert!(commit_post_update_after_backend_ready(&state, &cache, "1.5.0").is_none());
+    assert!(backup_dir.exists());
+    mark_post_update_backend_failed(&state, "1.5.0");
+    assert!(
+        backup_dir.join("recovery-required.txt").is_file(),
+        "backend failure with corrupt result must write recovery-required marker"
+    );
+
+    // Explicit ok result commits cleanly only after backend handshake with matching targetVersion
+    fs::write(
+        state.join("update-last-result.json"),
+        r#"{"status":"ok","targetVersion":"1.5.0"}"#,
+    )
+    .unwrap();
+    assert!(
+        reconcile_post_update(&state, &cache, "1.5.0").is_none(),
+        "reconcile_post_update must defer backup cleanup until backend handshake"
+    );
+    assert!(backup_dir.exists());
+    let ok_notice = commit_post_update_after_backend_ready(&state, &cache, "1.5.0")
+        .expect("commit with explicit ok result should report success");
     assert_eq!(ok_notice.status, "succeeded");
     assert_eq!(ok_notice.version, "1.5.0");
+    assert!(!backup_dir.exists());
     assert!(
         !new_exe.exists(),
         "installed 1.5.0 cache should be cleaned after upgrade"

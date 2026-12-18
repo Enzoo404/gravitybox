@@ -57,6 +57,15 @@ extension Assistant {
         "\(range)|acc=\(accountId)|env=\(environmentId)|loc=\(locale)"
     }
 
+    func activeInsightsBootstrapCacheKey(locale: String = L10n.shared.currentLocale) -> String {
+        let rangeIdx = max(0, min(InsightsPage.ranges.count - 1, insightsSelectedRangeIndex))
+        let range = InsightsPage.ranges[rangeIdx]
+        let accountId = insightsSelectedAccount.isEmpty ? "all" : insightsSelectedAccount
+        let trimmedEnv = insightsSelectedEnvironment.trimmingCharacters(in: .whitespacesAndNewlines)
+        let envId = (trimmedEnv.isEmpty || trimmedEnv == "ssh") ? "all" : trimmedEnv
+        return insightsBootstrapCacheKey(range: range, accountId: accountId, environmentId: envId, locale: locale)
+    }
+
     func cachedInsightsBootstrapReport(
         range: String,
         accountId: String,
@@ -77,9 +86,10 @@ extension Assistant {
         let key = insightsBootstrapCacheKey(range: range, accountId: accountId, environmentId: environmentId, locale: locale)
         cachedInsightsBootstrapReports[key] = report
         if cachedInsightsBootstrapReports.count > 8 {
+            let activeKey = activeInsightsBootstrapCacheKey(locale: locale)
             let preferredSuffix = "|acc=all|env=all|loc=\(locale)"
             let removable = cachedInsightsBootstrapReports.keys
-                .filter { $0 != key }
+                .filter { $0 != key && $0 != activeKey }
                 .sorted { lhs, rhs in
                     let lKeep = lhs.hasSuffix(preferredSuffix)
                     let rKeep = rhs.hasSuffix(preferredSuffix)
@@ -90,19 +100,26 @@ extension Assistant {
                 cachedInsightsBootstrapReports.removeValue(forKey: k)
             }
         }
-        if accountId == "all" && environmentId == "all" && ["30d", "90d", "365d", "all"].contains(range) {
+        if ["30d", "90d", "365d", "all"].contains(range) {
             scheduleUIBootstrapSave()
         }
     }
 
-    func scheduleUIBootstrapSave() {
+    func scheduleUIBootstrapSave(clearInsightsOnDisk: Bool = false) {
+        if clearInsightsOnDisk {
+            pendingClearInsightsOnDisk = true
+        }
         #if !NATIVE_UI_TEST
         uiBootstrapSaveWorkItem?.cancel()
+        let shouldClearInsightsOnDisk = pendingClearInsightsOnDisk
         let dashSnap = cachedDashboardBootstrapSummary
         let accSnap = cachedAccountsBootstrapPayload
         let usageSnap = cachedUsageReportsByPeriod
         let insightsSnap = cachedInsightsBootstrapReports
-        let activeLocaleSuffix = "|acc=all|env=all|loc=\(L10n.shared.currentLocale)"
+        let activeLocale = L10n.shared.currentLocale
+        let activeLocaleTag = "|loc=\(activeLocale)"
+        let activeLocaleAllSuffix = "|acc=all|env=all|loc=\(activeLocale)"
+        let activeInsightsKey = activeInsightsBootstrapCacheKey(locale: activeLocale)
         let targetURL = state.appendingPathComponent("ui-bootstrap-cache-v1.json")
         let work = DispatchWorkItem { [weak self] in
             guard self != nil else { return }
@@ -120,9 +137,30 @@ extension Assistant {
             if !validUsage.isEmpty {
                 doc["usageByPeriod"] = validUsage
             }
+            let prioritizedKeys = insightsSnap.keys
+                .filter { $0.hasSuffix(activeLocaleTag) }
+                .sorted { lhs, rhs in
+                    if lhs == activeInsightsKey { return true }
+                    if rhs == activeInsightsKey { return false }
+                    let lAll = lhs.hasSuffix(activeLocaleAllSuffix)
+                    let rAll = rhs.hasSuffix(activeLocaleAllSuffix)
+                    if lAll != rAll { return lAll }
+                    return lhs < rhs
+                }
             var validInsights: [String: Any] = [:]
-            for (k, v) in insightsSnap where k.hasSuffix(activeLocaleSuffix) && JSONSerialization.isValidJSONObject(v) {
-                validInsights[k] = v
+            for k in prioritizedKeys.prefix(4) {
+                if let v = insightsSnap[k], JSONSerialization.isValidJSONObject(v) {
+                    validInsights[k] = v
+                }
+            }
+            if validInsights.isEmpty && !shouldClearInsightsOnDisk,
+               let existingData = try? Data(contentsOf: targetURL),
+               let existingRaw = (try? JSONSerialization.jsonObject(with: existingData)) as? [String: Any],
+               (existingRaw["schema"] as? Int) == Self.uiBootstrapCacheSchemaVersion,
+               let existingInsights = existingRaw["insightsByKey"] as? [String: [String: Any]] {
+                for (k, v) in existingInsights where k.hasSuffix(activeLocaleTag) && v["cards"] is [String: Any] && JSONSerialization.isValidJSONObject(v) {
+                    validInsights[k] = v
+                }
             }
             if !validInsights.isEmpty {
                 doc["insightsByKey"] = validInsights
@@ -131,6 +169,11 @@ extension Assistant {
                   let bytes = try? JSONSerialization.data(withJSONObject: doc) else { return }
             try? bytes.write(to: targetURL, options: .atomic)
             chmod(targetURL.path, 0o600)
+            if shouldClearInsightsOnDisk {
+                DispatchQueue.main.async { [weak self] in
+                    self?.pendingClearInsightsOnDisk = false
+                }
+            }
         }
         uiBootstrapSaveWorkItem = work
         uiBootstrapQueue.asyncAfter(deadline: .now() + 0.35, execute: work)

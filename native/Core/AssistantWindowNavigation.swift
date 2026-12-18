@@ -467,7 +467,12 @@ extension Assistant {
         preferencesController = nil
         aboutPage = nil
         updateSheetController = nil
-        cachedInsightsBootstrapReports.removeAll()
+        let activeInsightsKey = activeInsightsBootstrapCacheKey()
+        if let activeReport = cachedInsightsBootstrapReports[activeInsightsKey] {
+            cachedInsightsBootstrapReports = [activeInsightsKey: activeReport]
+        } else {
+            cachedInsightsBootstrapReports.removeAll()
+        }
 
         win.delegate = nil
         win.contentViewController = nil

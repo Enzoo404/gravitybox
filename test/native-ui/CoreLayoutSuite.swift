@@ -1869,9 +1869,10 @@ extension FixtureContext {
         Assistant.applicationChannel = "stable"
         assistant.configuration.value.applicationChannel = "stable"
 
-        // B1/B2: 主窗口闲置卸载安全守卫与重建完整性回归
+        // B1/B2: 主窗口闲置卸载安全守卫、活跃洞察首帧缓存保留与重建完整性回归
         assistant.selectPage(2); pump()
         assistant.selectPage(3); pump()
+        let activeInsightsKey = assistant.activeInsightsBootstrapCacheKey()
         assistant.cachedInsightsBootstrapReports["perf-probe"] = ["ok": true]
         check(!assistant.releaseMainWindowIfIdleNow(), "可见主窗口绝不得触发闲置卸载")
         if let activeWin = assistant.window {
@@ -1880,12 +1881,16 @@ extension FixtureContext {
         check(assistant.releaseMainWindowIfIdleNow(), "隐藏且无活跃 Sheet/任务的主窗口必须允许闲置卸载")
         check(assistant.window == nil, "闲置卸载后 window 必须置空")
         check(assistant.overview == nil && assistant.usagePage == nil && assistant.insightsPage == nil, "闲置卸载后重型页面控制器必须释放")
-        check(assistant.cachedInsightsBootstrapReports.isEmpty, "闲置卸载后洞察大缓存应清空")
+        check(assistant.cachedInsightsBootstrapReports["perf-probe"] == nil, "闲置卸载后非活跃洞察冗余缓存必须裁剪")
+        check(assistant.cachedInsightsBootstrapReports.count <= 1, "闲置卸载后洞察内存缓存最多保留 1 份活跃作用域快照 (actual=\(assistant.cachedInsightsBootstrapReports.count))")
+        check(assistant.cachedInsightsBootstrapReports[activeInsightsKey] != nil, "闲置卸载后必须保留当前活跃作用域洞察首帧快照以避免重开闪骨架")
         check(!PosterExportRenderer.hasWarmWebViewForTest, "闲置卸载后离屏 WKWebView 必须释放")
-        // 再次打开主窗口必须干净重建且无重复侧栏列
+        // 再次打开主窗口必须干净重建、无重复侧栏列且洞察页零骨架直出
         assistant.showPanel(); pump()
         check(assistant.window != nil, "闲置卸载后再次 showPanel 必须重建主窗口")
         check(assistant.sidebar.numberOfColumns == 1, "重建主窗口后侧边栏列数必须保持唯一 (actual=\(assistant.sidebar.numberOfColumns))")
         check(assistant.currentPage == 3, "重建主窗口后应保留关闭前的导航页签 (actual=\(assistant.currentPage))")
+        check(assistant.insightsPage?.latestReport != nil, "闲置重建洞察页必须立即命中首帧快照而非回到骨架态")
+        check(assistant.insightsPage?.tileCards.values.allSatisfy { !$0.isSkeleton } == true, "闲置重建洞察页所有卡片必须直接渲染非骨架内容")
     }
 }

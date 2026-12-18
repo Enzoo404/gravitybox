@@ -327,6 +327,7 @@
     "assistant_account.switched_to": "已切换至账号：{email}",
     "assistant_account.target_fallback": "目标账号",
     "assistant_account.unknown_account": "未知账号",
+    "backend.error.busy": "后台响应繁忙，请稍候重试。",
     "backend.error.not_connected": "后台尚未连接。请稍候，或点击重新连接。",
     "backend.error.reply_invalid": "后台响应无效或连接已中断",
     "backend.error.reply_timeout": "后台响应超时，请稍后重试",

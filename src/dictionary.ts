@@ -225,6 +225,7 @@ export async function loadDictionaryLayers(baseDir: string, userDir?: string,tar
   const overrode: { key: string; from: string; to: string }[] = [];
   const files: string[] = [];
   const personalGlobals=new Set<string>();
+  const userOverrideEntries: Record<string, string> = Object.create(null);
   const sources: Record<string, string> = Object.create(null);
   for (const dir of userDir ? [baseDir, userDir] : [baseDir]) {
     const checkOwner = Boolean(userDir && dir === userDir);
@@ -280,6 +281,9 @@ export async function loadDictionaryLayers(baseDir: string, userDir?: string,tar
         }
         sources[key] = `${dir === baseDir ? bt('dictionary.source.builtin') : bt('dictionary.source.personal')} · ${file}`;
         entries[key] = value;
+        if (userDir && dir === userDir) {
+          userOverrideEntries[key] = value;
+        }
         owner.set(key, { file, dir });
       }
       files.push(file);
@@ -302,7 +306,14 @@ export async function loadDictionaryLayers(baseDir: string, userDir?: string,tar
   }
   for(const key of Object.keys(entries)){const context=decodeScopedKey(key);if(context&&personalGlobals.has(context.key.toLowerCase())&&!sources[key]?.endsWith('个人覆盖.json')){delete entries[key];delete sources[key];}}
   const mergedRules = templateRuleByKey.size > 0 ? [...templateRuleByKey.values()] : undefined;
-  return { dictionary: dictionaryFromEntries(entries, mergedRules), overrode, files, sources };
+  const dictionary = dictionaryFromEntries(entries, mergedRules);
+  if (Object.keys(userOverrideEntries).length > 0) {
+    dictionary.userOverrideEntries = userOverrideEntries;
+  }
+  if (personalGlobals.size > 0) {
+    dictionary.personalGlobalKeys = [...personalGlobals];
+  }
+  return { dictionary, overrode, files, sources };
 }
 
 export async function resolveDictionaryForLocale(baseDir: string, locale: string): Promise<{ baseDir: string; hasTargetDictionary: boolean }> {

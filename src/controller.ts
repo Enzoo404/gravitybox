@@ -1,5 +1,5 @@
 import type { CoverageReport } from './coverage.js';
-import { isValidExecutionContextId, type CDP } from './cdp.js';
+import { isStaleCdpContextError, isValidExecutionContextId, type CDP } from './cdp.js';
 import { allowedTarget, type Endpoint } from './discovery.js';
 import type { Dictionary } from './dictionary.js';
 import { normalizeLocale, translate } from './i18n.js';
@@ -414,9 +414,11 @@ export class Controller {
           // D10-1: 汉化引擎引导失败（例如上游改版致 /main.js 404 或 DOM 契约失效）时硬隔离故障边界，
           // 确保独立 HUD 仍可零中断挂载运行；若此时晚水合出官方原生中文，按官中退让收口避免误报汉化错误。
           if (localizationError !== null) {
+            let hudFallbackMounted = false;
             if (this.hudEnabled) {
               try {
                 await this.hud.bootstrapHudOnlySession(session, frame);
+                hudFallbackMounted = true;
                 await this.probeSessionUpstreamLocale(session);
               } catch {}
             } else {
@@ -438,6 +440,18 @@ export class Controller {
               await this.sessions.applyDocumentRegistration(session).catch(() => {});
               if (!this.hudEnabled) {
                 await this.sessions.installObserveFocusListener(session).catch(() => {});
+              }
+              this.publish();
+              return;
+            }
+            if (hudFallbackMounted) {
+              const errMsg =
+                localizationError instanceof Error &&
+                localizationError.message === this.t('controller.err.unrecognized_structure')
+                  ? localizationError.message
+                  : this.t('controller.err.window_inject_failed');
+              if (!this.status.errors.includes(errMsg)) {
+                this.status.errors.push(errMsg);
               }
               this.publish();
               return;
@@ -486,8 +500,13 @@ export class Controller {
             this.publish();
           }
         } catch (err) {
-          if (err instanceof StaleExecutionContextError) {
-            if (!session.detaching && !this.sessions.stopped) this.sessions.scheduleSync(300);
+          const isStaleContextErr =
+            err instanceof StaleExecutionContextError || isStaleCdpContextError(err);
+          if (isStaleContextErr) {
+            if (!session.detaching && !this.sessions.stopped) {
+              session.contextId = undefined;
+              this.sessions.scheduleSync(300);
+            }
             return;
           }
           throw err;

@@ -8,11 +8,18 @@ export function decodeProxyUserInfoSafe(raw: string): string {
   }
 }
 
+const RFC3986_SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//;
+
+function splitAnchoredScheme(trimmed: string): { schemePrefix: string; rest: string } {
+  const m = trimmed.match(RFC3986_SCHEME_RE);
+  if (!m || !m[1]) return { schemePrefix: '', rest: trimmed };
+  return { schemePrefix: `${m[1].toLowerCase()}://`, rest: trimmed.slice(m[0].length) };
+}
+
 export function hasRedactedProxyPlaceholder(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
-  const schemeIdx = trimmed.indexOf('://');
-  const rest = schemeIdx >= 0 ? trimmed.slice(schemeIdx + 3) : trimmed;
+  const { rest } = splitAnchoredScheme(trimmed);
   const delimIdx = rest.search(/[/?#]/);
   const authority = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest;
   const atIdx = authority.lastIndexOf('@');
@@ -33,10 +40,16 @@ export function stripProxyCredentials(raw?: string | null): string {
   if (!raw) return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  const schemeIdx = trimmed.indexOf('://');
-  const schemePrefix = schemeIdx >= 0 ? `${trimmed.slice(0, schemeIdx).toLowerCase()}://` : '';
-  const rest = schemeIdx >= 0 ? trimmed.slice(schemeIdx + 3) : trimmed;
+  const { schemePrefix, rest } = splitAnchoredScheme(trimmed);
   const delimIdx = rest.search(/[/?#]/);
+  // Fail-closed: if `@` appears after `/`/`?`/`#`, an unencoded char inside credentials truncated authority
+  if (delimIdx >= 0 && rest.slice(delimIdx).includes('@')) {
+    const lastAt = rest.lastIndexOf('@');
+    const afterAt = rest.slice(lastAt + 1);
+    const cleanEnd = afterAt.search(/[/?#]/);
+    const hostPort = cleanEnd >= 0 ? afterAt.slice(0, cleanEnd) : afterAt;
+    return hostPort ? `${schemePrefix}${hostPort}` : '';
+  }
   const authority = delimIdx >= 0 ? rest.slice(0, delimIdx) : rest;
   const atIdx = authority.lastIndexOf('@');
   if (atIdx < 0) return `${schemePrefix}${authority}`;

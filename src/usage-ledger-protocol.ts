@@ -80,6 +80,8 @@ export interface UsageLedgerWorkerRequestPayload {
   operation: UsageLedgerOperation;
   events?: LedgerEvent[];
   options?: unknown;
+  /** True when caller holds the cross-process ledger lease (`path + '.lock'`). */
+  hasProcessLease?: boolean;
 }
 
 export interface UsageLedgerWorkerMessage extends UsageLedgerWorkerRequestPayload {

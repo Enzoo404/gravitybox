@@ -188,11 +188,19 @@ extension InsightDetailSheetController {
                                         self.finishExport(message: nil)
                                         return
                                     }
-                                    do {
-                                        try data.write(to: url, options: .atomic)
-                                        self.finishExport(message: L10n.t("insights.ui.export.saved", ["file": url.lastPathComponent], fallback: "已导出：\(url.lastPathComponent)"))
-                                    } catch {
-                                        self.finishExport(error: error.localizedDescription)
+                                    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                                        do {
+                                            try data.write(to: url, options: .atomic)
+                                            DispatchQueue.main.async {
+                                                guard let self, !self.isDismissed else { return }
+                                                self.finishExport(message: L10n.t("insights.ui.export.saved", ["file": url.lastPathComponent], fallback: "已导出：\(url.lastPathComponent)"))
+                                            }
+                                        } catch {
+                                            DispatchQueue.main.async {
+                                                guard let self, !self.isDismissed else { return }
+                                                self.finishExport(error: error.localizedDescription)
+                                            }
+                                        }
                                     }
                                 }
                             }

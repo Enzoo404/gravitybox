@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSTextFieldDelegate {
     weak var app: Assistant?
-    let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 540), styleMask: [.titled], backing: .buffered, defer: false)
+    let sheet = SheetWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 540), styleMask: [.titled], backing: .buffered, defer: false)
     let search: NSSearchField = BorderlessSearchField()
     let searchSpinner = NSProgressIndicator()
     let table = NSTableView()
@@ -244,7 +244,7 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
             pageNumber.widthAnchor.constraint(equalToConstant: 46),
             pageNumber.heightAnchor.constraint(equalToConstant: 28)
         ])
-        let close = button(L10n.t("usage_log.done"), target: self, action: #selector(closeSheet)); close.bezelColor = Design.blue; close.keyEquivalent = "\u{1b}"
+        let close = button(L10n.t("usage_log.done"), target: self, action: #selector(closeSheet)); close.bezelColor = Design.blue; close.keyEquivalent = "\r"
         closeButtonRef = close
         searchSpinner.style = .spinning; searchSpinner.controlSize = .small; searchSpinner.isDisplayedWhenStopped = false
         searchSpinner.translatesAutoresizingMaskIntoConstraints = false; searchSpinner.isHidden = true
@@ -263,6 +263,7 @@ final class UsageLogController: NSObject, NSTableViewDataSource, NSTableViewDele
         ], spacing: 12)
         root.detachesHiddenViews = true
         let surface = SheetVisualEffectView(); sheet.isOpaque = false; sheet.backgroundColor = .clear; sheet.contentView = surface
+        sheet.onCancelOperation = { [weak self] in self?.closeSheet() }
         let content = fixedPage(root); surface.addSubview(content); pin(content, to: surface); Design.applyControls(surface)
         syncFilterControls()
         languageObserver = NotificationCenter.default.addObserver(

@@ -381,7 +381,6 @@ export function AnnualReportGallery({
                 svg: firstReply.svg,
               };
               setPreviewPages(sparse);
-              setLoadingPreview(false);
             }
           })
           .catch(() => {
@@ -413,8 +412,10 @@ export function AnnualReportGallery({
           setPreviewPages(normalized);
           setPreviewReadyKey(reqPreviewKey);
         }
-      } catch {
-        // Non-fatal fallback
+      } catch (err) {
+        if (seq === previewSeqRef.current && isSnapshotExpiredFailure(err)) {
+          setReloadNonce((n) => n + 1);
+        }
       } finally {
         if (seq === previewSeqRef.current) {
           setLoadingPreview(false);

@@ -199,5 +199,15 @@ export async function runDictGates(ctx) {
   };
 
   await Promise.all([runNoVendor(), runVendor()]);
-  return { note: `${scope.targetAppVersions.length} 个版本（vendor=${vendorTasks.length}）` };
+  const vendorVersions = vendorTasks.map((t) => t.targetVersion);
+  const snapshotOnlyVersions = noVendorTasks.map((t) => t.targetVersion);
+  const summaryLines = [
+    `[dict-gate] 支持范围=${scope.targetAppVersions.length} 个版本`,
+    `官方字节核验(${vendorVersions.length}): ${vendorVersions.join(', ') || '无'}`,
+    `快照核验/缺源(${snapshotOnlyVersions.length}): ${snapshotOnlyVersions.join(', ') || '无'}`,
+  ];
+  process.stdout.write(`${summaryLines.join(' | ')}\n`);
+  return {
+    note: `${scope.targetAppVersions.length} 个版本（字节核验=${vendorVersions.length}, 快照核验=${snapshotOnlyVersions.length}）`,
+  };
 }

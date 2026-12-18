@@ -237,7 +237,7 @@ impl Drop for ConfigFileLockGuard {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiConfig {
     #[serde(default = "default_schema")]
@@ -286,6 +286,37 @@ pub struct UiConfig {
     pub antigravity_proxy_manual_url: String,
     #[serde(default)]
     pub privacy_mask_accounts: bool,
+}
+
+impl std::fmt::Debug for UiConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UiConfig")
+            .field("schema", &self.schema)
+            .field("last_page", &self.last_page)
+            .field("last_page_key", &self.last_page_key)
+            .field("navigation_version", &self.navigation_version)
+            .field("quota_refresh_minutes", &self.quota_refresh_minutes)
+            .field("hud_enabled", &self.hud_enabled)
+            .field("translation_enabled", &self.translation_enabled)
+            .field("auto_pricing_sync_enabled", &self.auto_pricing_sync_enabled)
+            .field("auto_dictionary_sync_enabled", &self.auto_dictionary_sync_enabled)
+            .field("launch_antigravity_on_start", &self.launch_antigravity_on_start)
+            .field("sync_antigravity_lifecycle", &self.sync_antigravity_lifecycle)
+            .field("auto_update_enabled", &self.auto_update_enabled)
+            .field("app_language", &self.app_language)
+            .field("theme_mode", &self.theme_mode)
+            .field("antigravity_proxy_mode", &self.antigravity_proxy_mode)
+            .field(
+                "antigravity_proxy_manual_url",
+                &if self.antigravity_proxy_manual_url.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("privacy_mask_accounts", &self.privacy_mask_accounts)
+            .finish()
+    }
 }
 
 fn default_schema() -> u32 {

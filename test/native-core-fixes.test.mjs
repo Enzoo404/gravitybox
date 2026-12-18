@@ -873,6 +873,46 @@ struct NativeCoreFixesDriver {
             check(accJoined.contains(m4Assistant.maskSensitiveText("retry queued for alice@example.invalid")), "M-04: AccountsPage singleNotice must display masked text")
         }
 
+        // 14. R2-Regression: PosterExportRenderer.canonicalPath symlink cycle + dangling parent into stateDir, UsageLog Esc binding, and insights clear latch
+        do {
+            let r2Root = workRoot.appendingPathComponent("r2-regressions", isDirectory: true)
+            let r2State = r2Root.appendingPathComponent("state", isDirectory: true)
+            try fm.createDirectory(at: r2State, withIntermediateDirectories: true)
+
+            // 14a. 2-hop symlink cycle must terminate safely without stack overflow
+            let linkA = r2Root.appendingPathComponent("cycle-a")
+            let linkB = r2Root.appendingPathComponent("cycle-b")
+            try? fm.removeItem(at: linkA)
+            try? fm.removeItem(at: linkB)
+            try fm.createSymbolicLink(at: linkA, withDestinationURL: linkB)
+            try fm.createSymbolicLink(at: linkB, withDestinationURL: linkA)
+            let resolvedCycle = PosterExportRenderer.canonicalPath(linkA)
+            check(!resolvedCycle.isEmpty, "R2: 2-hop symlink cycle must resolve without crashing")
+
+            // 14b. Dangling parent symlink pointing into stateDir must be detected as forbidden destination
+            let danglingParent = r2Root.appendingPathComponent("dangling-into-state")
+            try? fm.removeItem(at: danglingParent)
+            try fm.createSymbolicLink(at: danglingParent, withDestinationURL: r2State.appendingPathComponent("nonexistent-sub"))
+            let escapedTarget = danglingParent.appendingPathComponent("poster.png")
+            check(
+                PosterExportRenderer.isForbiddenDestination(escapedTarget, stateDir: r2State),
+                "R2: dangling parent symlink pointing into stateDir must be blocked by isForbiddenDestination"
+            )
+
+            // 14c. UsageLogController must bind sheet.onCancelOperation for Esc key dismissal
+            let r2Assistant = Assistant(state: r2State)
+            r2Assistant.configuration = try ConfigurationStore(state: r2State)
+            r2Assistant.bridge = BackendBridge(resources: workRoot, state: r2State)
+            let r2Log = UsageLogController(app: r2Assistant, period: "today")
+            check(r2Log.sheet.onCancelOperation != nil, "R2: UsageLogController must bind sheet.onCancelOperation for Esc")
+
+            // 14d. pendingClearInsightsOnDisk latch must survive subsequent scheduleUIBootstrapSave(clearInsightsOnDisk: false)
+            r2Assistant.scheduleUIBootstrapSave(clearInsightsOnDisk: true)
+            check(r2Assistant.pendingClearInsightsOnDisk, "R2: clearInsightsOnDisk=true must latch pendingClearInsightsOnDisk")
+            r2Assistant.scheduleUIBootstrapSave(clearInsightsOnDisk: false)
+            check(r2Assistant.pendingClearInsightsOnDisk, "R2: follow-up save must not clear pendingClearInsightsOnDisk before disk write completes")
+        }
+
         print("NATIVE_CORE_FIXES_ALL_PASSED")
     }
 }

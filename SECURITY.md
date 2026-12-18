@@ -17,9 +17,8 @@ Security patches target the latest stable minor series only:
 
 ## 2. Reporting a Vulnerability
 
-**Do not report vulnerabilities via public GitHub Issues.** Use one of:
-1. **GitHub Private Vulnerability Reporting** (preferred): **Security → Advisories → Report a vulnerability**.
-2. **Private Email**: [enzoo404@users.noreply.github.com](mailto:enzoo404@users.noreply.github.com).
+**Do not report vulnerabilities via public GitHub Issues.** Submit private reports via:
+1. **GitHub Private Vulnerability Reporting** (only official encrypted channel): **Security → Advisories → Report a vulnerability**.
 
 Include vulnerability class, reproduction/PoC/environment, impact assessment, and suggested fix if available.
 

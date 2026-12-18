@@ -17,7 +17,7 @@ final class SourceLinkButton: NSButton {
         self.action = action
         isBordered = false
         bezelStyle = .inline
-        focusRingType = .none
+        focusRingType = .default
         setButtonType(.momentaryChange)
         translatesAutoresizingMaskIntoConstraints = false
         setAccessibilityElement(true)
@@ -83,7 +83,7 @@ final class RetiredToggleButton: NSButton {
         self.action = action
         bezelStyle = .inline
         isBordered = false
-        focusRingType = .none
+        focusRingType = .default
         alignment = .left
         font = labelFont
         setButtonType(.momentaryChange)

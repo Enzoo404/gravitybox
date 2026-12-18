@@ -17,6 +17,11 @@ on:
         required: false
         type: boolean
         default: true
+      enable_cache:
+        description: 'Enable read-only Cargo registry cache (must remain false for release builds)'
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       ref:
@@ -33,6 +38,11 @@ on:
         required: false
         type: boolean
         default: true
+      enable_cache:
+        description: 'Enable read-only Cargo registry cache (keep false for release builds)'
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: package-windows-${{ inputs.ref || github.ref }}
@@ -61,6 +71,7 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Verify checkout and record build commit
         env:
@@ -91,24 +102,17 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: |
-            package-lock.json
-            windows/app/package-lock.json
+          package-manager-cache: false
 
-      - name: Cache Cargo registry & build outputs
+      - name: Cache Cargo registry (read-only crates cache, disabled on release builds)
+        if: ${{ inputs.enable_cache == true }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            windows/win-helper/target
-            windows/app/src-tauri/target
-          key: cargo-win-pkg-${{ hashFiles('windows/win-helper/Cargo.lock', 'windows/app/src-tauri/Cargo.lock') }}
-          restore-keys: |
-            cargo-win-pkg-
-            cargo-win-
+          key: cargo-win-reg-${{ hashFiles('windows/win-helper/Cargo.lock', 'windows/app/src-tauri/Cargo.lock') }}
 
       - name: Install Node dependencies
         run: |
@@ -132,7 +136,7 @@ jobs:
             exit 0
           }
           if (-not (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe') -and -not (Test-Path 'C:\Program Files\NSIS\makensis.exe') -and -not (Get-Command makensis -ErrorAction SilentlyContinue)) {
-            choco install nsis -y --no-progress
+            throw 'Preinstalled NSIS (makensis.exe) is missing on runner; refusing unpinned runtime installation during release packaging.'
           }
           $makensis = @(
             'C:\Program Files (x86)\NSIS\makensis.exe',
@@ -153,9 +157,15 @@ jobs:
             node tools/package-win.mjs
           }
           $ver = node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version"
-          $winStage = "build/win-stage/GravityBox-$ver-win-x64"
-          if (Test-Path $winStage) {
-            node tools/gate/artifact-forensics.mjs $winStage --version $ver
+          $winStage = node --input-type=module -e "import { resolveWindowsPackagePaths } from './tools/package-win.mjs'; console.log(resolveWindowsPackagePaths({ version: process.argv[1], arch: 'x64' }).appDir);" $ver
+          if (-not (Test-Path -LiteralPath $winStage)) {
+            throw "Windows staging directory missing for artifact forensics: $winStage"
+          }
+          $coreDigest = node --input-type=module -e "import { sourceDigest } from './tools/release-integrity.mjs'; console.log(await sourceDigest(process.cwd()));"
+          $winDigest = node --input-type=module -e "import { windowsSourceDigest } from './tools/release-integrity.mjs'; console.log(await windowsSourceDigest(process.cwd()));"
+          node tools/gate/artifact-forensics.mjs $winStage --platform win32 --arch x64 --version $ver --source-digest $coreDigest --windows-source-digest $winDigest
+          if ($LASTEXITCODE -ne 0) {
+            throw "Windows artifact forensics failed with exit code $LASTEXITCODE"
           }
 
       - name: Run packaged Windows smoke test

@@ -441,7 +441,7 @@ export async function addAccountWithRefreshTokenFlow(
   if (!identityReply.ok) throw new CodedAccountError('identity_verify_failed', bt('accounts.err.identity_verify_failed'));
   const identity = (await identityReply.json()) as GoogleUserInfoResponse | null;
   signal?.throwIfAborted();
-  if (!identity || typeof identity.email !== 'string' || !/^[^\s@]+@[^\s@]+$/.test(identity.email) || identity.verified_email === false) {
+  if (!identity || typeof identity.email !== 'string' || !/^[^\s@]+@[^\s@]+$/.test(identity.email) || identity.verified_email !== true) {
     throw new CodedAccountError('email_unverified', bt('accounts.err.email_unverified'));
   }
   const verifiedEmail = identity.email;

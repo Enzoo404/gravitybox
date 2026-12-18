@@ -523,6 +523,7 @@ final class AnnualReportSheetController: NSObject, NSWindowDelegate, NSTextField
         let hostApp = app
         DispatchQueue.main.async {
             hostApp.syncActivationPolicy()
+            hostApp.scheduleIdleWindowRelease()
         }
     }
 

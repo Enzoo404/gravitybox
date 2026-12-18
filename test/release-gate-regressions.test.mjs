@@ -722,7 +722,7 @@ test('B05-08 & B05-09: 强制绑定人工验收 Windows 安装器哈希与冒烟
 
 test('B05-11: gate release-stamp 先完成 strict 发布一致性检查，失败时不刷新 .cache/gate/verified-release.json', async () => {
   const stampSrc = await readFile(join(repoRoot, 'tools/gate/release-stamp.mjs'), 'utf8');
-  const strictCheckIdx = stampSrc.indexOf('const release = await checkReleaseConsistency({ root, digest, strict });');
+  const strictCheckIdx = stampSrc.indexOf('const release = await checkReleaseConsistency({ root, digest, strict');
   const strictThrowIdx = stampSrc.indexOf('if (strict && release.warnings.length)');
   const writeTmpIdx = stampSrc.indexOf('await writeFile(tempVerifiedPath');
   const renameIdx = stampSrc.indexOf('await rename(tempVerifiedPath, verifiedPath)');

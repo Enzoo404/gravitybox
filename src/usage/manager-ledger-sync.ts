@@ -61,6 +61,26 @@ export function runSerializedLedgerSave<T>(
   return run;
 }
 
+export function hydrateLoadedLedgerEvents(
+  host: UsageManagerHost,
+  events: Awaited<ReturnType<UsageManagerHost['ledger']['load']>>,
+): void {
+  for (const event of events) {
+    if (event.db_file === 'recovered_session.db' || event.db_file === 'recovered_enterprise_session.db') {
+      host.storageWarnings.add(bt('usage.warn.legacy_synthetic'));
+      continue;
+    }
+    if (event.account_confidence === 'legacy') host.storageWarnings.add(bt('usage.warn.legacy_account_confidence'));
+    const rawModel = event.model;
+    const inferredEffort =
+      normalizeThinkingEffort(event.thinking_effort) ??
+      (rawModel ? extractThinkingEffort(rawModel) : undefined);
+    if (inferredEffort) event.thinking_effort = inferredEffort;
+    event.model = resolveDatabaseModelFullName(rawModel, null);
+    if (event.event_key) host.setLedgerEventInMap(event.event_key, event);
+  }
+}
+
 export function loadUsageLedger(host: UsageManagerHost): Promise<void> {
   if (host.usageLedgerLoading) return host.usageLedgerLoading;
   if (host.usageLedgerLoaded) return Promise.resolve();
@@ -79,20 +99,7 @@ async function loadUsageLedgerOnce(host: UsageManagerHost): Promise<void> {
     const totalCount = await host.ledger.count();
     if (totalCount > 50_000) host.largeLedger = true;
     host.largeLedgerBaselinePresent = totalCount > 0;
-    for (const event of host.largeLedger ? [] : await host.ledger.load()) {
-      if (event.db_file === 'recovered_session.db' || event.db_file === 'recovered_enterprise_session.db') {
-        host.storageWarnings.add(bt('usage.warn.legacy_synthetic'));
-        continue;
-      }
-      if (event.account_confidence === 'legacy') host.storageWarnings.add(bt('usage.warn.legacy_account_confidence'));
-      const rawModel = event.model;
-      const inferredEffort =
-        normalizeThinkingEffort(event.thinking_effort) ??
-        (rawModel ? extractThinkingEffort(rawModel) : undefined);
-      if (inferredEffort) event.thinking_effort = inferredEffort;
-      event.model = resolveDatabaseModelFullName(rawModel, null);
-      host.setLedgerEventInMap(event.event_key!, event);
-    }
+    if (!host.largeLedger) hydrateLoadedLedgerEvents(host, await host.ledger.load());
     host.loadedLedgerFileIdentity = await host.readCurrentLedgerFileIdentity();
     // E02: Sync validated legacy JSON baseline & rate locks into SQLite for small/medium ledgers
     // so read-only Insights & Annual Replay queries see pre-upgrade history without ever reading legacy JSON directly.
@@ -116,13 +123,18 @@ async function loadUsageLedgerOnce(host: UsageManagerHost): Promise<void> {
       for (const [k, v] of Object.entries(state.localSourceReceipts ?? {})) {
         if (k && v) host.committedLocalSourceReceipts.set(k, v);
       }
+      // Frozen v2 SQLite cannot import legacy JSON during read-only aggregate; fall back to full load so pre-upgrade history is never dropped.
+      if (host.largeLedger && existsSync(legacyJsonPath) && state.exists && state.schemaVersion === 2 && state.legacyImportCompleted === false) {
+        host.largeLedger = false;
+        hydrateLoadedLedgerEvents(host, await host.ledger.load());
+      }
     } catch {
       host.committedLocalSourceReceipts.clear();
     }
     host.usageLedgerLoaded = true;
   } catch (error) {
     const msg = (error as Error)?.message ?? String(error);
-    const isTransient = /SQLITE_BUSY|timeout|timed out|超时|exited|退出/i.test(msg);
+    const isTransient = /SQLITE_BUSY|timeout|timed out|超时|exited|退出|MIGRATION_DEFERRED|UPDATE_PENDING/i.test(msg);
     host.ledgerUnavailable = true;
     if (isTransient) {
       // 瞬时超时/退出不标记永久损坏，允许下轮自动自愈重试
@@ -599,6 +611,11 @@ function removeForkedClonesFromMemory(
   return removedAny;
 }
 
+function isDeferredV3MigrationError(error: unknown): boolean {
+  const msg = (error as Error)?.message ?? String(error ?? '');
+  return /LEDGER_V3_MIGRATION_DEFERRED_UPDATE_PENDING|MIGRATION_DEFERRED|UPDATE_PENDING/i.test(msg);
+}
+
 export async function purgePendingForkedClones(host: UsageManagerHost): Promise<void> {
   if (host.pendingForkedClonePurges.size === 0) return;
   if (host.ledgerUnavailable || host.archivedUnavailable || host.ledgerCorrupt) return;
@@ -643,6 +660,10 @@ export async function purgePendingForkedClones(host: UsageManagerHost): Promise<
         warnThrottled('usage-ledger', 'post-purge state read failed', stateError);
       }
     } catch (error) {
+      if (isDeferredV3MigrationError(error)) {
+        // 更新事务待确认期良性推迟：保留 pendingForkedClonePurges 待下轮自动重试，绝不锁死 ledgerUnavailable
+        return;
+      }
       warnThrottled('usage-ledger', 'purge forked clones failed', error);
       host.storageWarnings.add(bt('usage.warn.ledger_save_failed'));
       host.ledgerUnavailable = true;
@@ -720,6 +741,11 @@ export async function saveUsageLedger(
         }
       }
     } catch (error) {
+      if (isDeferredV3MigrationError(error)) {
+        // 更新事务待确认期良性推迟：保持 usageLedgerDirty = true 与待写队列，待更新收据核销后下轮自动落盘
+        host.usageLedgerDirty = true;
+        return;
+      }
       warnThrottled('usage-ledger', 'ledger save failed', error);
       host.storageWarnings.add(bt('usage.warn.ledger_save_failed'));
       host.ledgerUnavailable = true;

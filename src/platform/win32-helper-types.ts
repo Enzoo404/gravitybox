@@ -17,6 +17,7 @@ export interface Win32PortOwner {
   exePath: string;
   localAddress: string;
   port: number;
+  sameUserSid?: boolean;
 }
 
 export type Win32AppProcessRole = 'ui' | 'detached_daemon' | 'crashpad' | 'other';

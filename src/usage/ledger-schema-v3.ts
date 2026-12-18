@@ -354,6 +354,51 @@ export type V3EventBindParams = [
   string | null, // extra_json
 ];
 
+const FORBIDDEN_EXTRA_JSON_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * 唯一真源：将 v2 `events` 表的原始行（含 JSON `payload`）归一化为待写入 v3 的标准 `LedgerEvent`。
+ * 同时供迁移拷贝（`copyEventsTable`）与跨版本业务摘要（`computeLedgerBusinessDigest`）复用，
+ * 保证两处字段规整口径 100% 一致。
+ */
+export function normalizeV2EventRowForV3(row: Record<string, unknown>): LedgerEvent {
+  const eventKey = String(row.event_key ?? '');
+  let parsedRaw: Partial<LedgerEvent> | null = null;
+  try {
+    const raw = JSON.parse(String(row.payload ?? '{}'));
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      parsedRaw = raw as Partial<LedgerEvent>;
+    }
+  } catch {
+    parsedRaw = null;
+  }
+  const base: Partial<LedgerEvent> = parsedRaw ?? {};
+  const inputTokens = Number(base.input_tokens ?? 0);
+  const outputTokens = Number(base.output_tokens ?? 0);
+  const cachedTokens = Number(base.cached_tokens ?? 0);
+  const rawCacheWrite = Number(base.cache_write_tokens ?? 0);
+  const cacheWriteTokens = Number.isFinite(rawCacheWrite) && rawCacheWrite > 0 ? rawCacheWrite : 0;
+  const totalTokens = Number(base.total_tokens ?? inputTokens + outputTokens + cachedTokens + cacheWriteTokens);
+  const resolvedAccountId =
+    typeof base.account_id === 'string'
+      ? base.account_id
+      : base.account_id === undefined && typeof row.account_id === 'string' && row.account_id.length > 0
+        ? row.account_id
+        : undefined;
+  return {
+    ...(base as LedgerEvent),
+    event_key: eventKey,
+    timestamp_seconds: Number(row.timestamp ?? base.timestamp_seconds ?? 0),
+    model: typeof base.model === 'string' && base.model.length > 0 ? base.model : String(row.model ?? ''),
+    account_id: resolvedAccountId,
+    input_tokens: inputTokens,
+    output_tokens: outputTokens,
+    cached_tokens: cachedTokens,
+    cache_write_tokens: cacheWriteTokens > 0 ? cacheWriteTokens : undefined,
+    total_tokens: totalTokens,
+  };
+}
+
 export function ledgerEventToV3BindParams(
   event: LedgerEvent,
   meta?: {
@@ -547,6 +592,9 @@ export function v3RowToLedgerEvent(
           }
           if (k === '__explicit_env_label') {
             if (typeof v === 'string') event.environment_label = v;
+            continue;
+          }
+          if (FORBIDDEN_EXTRA_JSON_KEYS.has(k) || KNOWN_V3_EVENT_KEYS.has(k)) {
             continue;
           }
           target[k] = v;

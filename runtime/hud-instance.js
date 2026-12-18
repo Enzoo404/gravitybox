@@ -391,8 +391,8 @@ export class HudInstance {
     this.getShadowEl('#hud-popover-context')?.setAttribute?.('data-layout-width', 'compact');
     const stagesListEl = this.getShadowEl('#hud-ctx-stages-list');
     if (stagesListEl) {
+      if (typeof stagesListEl.replaceChildren === 'function') stagesListEl.replaceChildren();
       stagesListEl.textContent = '';
-      stagesListEl.innerHTML = '';
     }
     this.getShadowEl('#row-ctx-model')?.removeAttribute?.('hidden');
     this.getShadowEl('#row-ctx-compactions')?.removeAttribute?.('hidden');

@@ -118,6 +118,9 @@ export function generateIcons({
     execFileSyncImpl(chromeBin, [
       '--headless=new',
       '--disable-gpu',
+      '--use-mock-keychain',
+      '--password-store=basic',
+      `--user-data-dir=${join(workDir, 'chrome-profile-master')}`,
       `--screenshot=${masterPngPath}`,
       '--window-size=1024,1024',
       '--default-background-color=00000000',
@@ -145,6 +148,9 @@ export function generateIcons({
       execFileSyncImpl(chromeBin, [
         '--headless=new',
         '--disable-gpu',
+        '--use-mock-keychain',
+        '--password-store=basic',
+        `--user-data-dir=${join(workDir, `chrome-profile-${statusKey}`)}`,
         `--screenshot=${trayPngPath}`,
         '--window-size=44,44',
         '--default-background-color=00000000',

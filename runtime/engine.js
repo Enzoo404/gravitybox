@@ -42,7 +42,7 @@
   const pluginCatalog = uiHelpers ? uiHelpers.pluginCatalog : (() => []);
 
   if(options.path!=='/fixture'&&(options.shellValidated===false||(options.conservative&&!options.shellValidated))){
-    const ready=()=>!!document.body&&(!!systemSettingsPane()||(!!document.querySelector('[aria-label*="Sidebar" i],[aria-label*="侧边栏"],[data-testid*="sidebar" i],[data-testid="agent-input-box"]')&&!!document.querySelector('[data-testid="model-selector-trigger"],a[href="/history"],a[href="/customizations"],[data-testid="agent-input-box"],textarea,input'))||(/^\/(?:settings(?:\/[^?#]*)?|settings-standalone)$/.test(location.pathname)&&!!document.querySelector('[role="dialog"][aria-label="Settings"],[role="dialog"][aria-label="设置"],[data-testid*="settings"]')&&!!document.querySelector('[role="tablist"],nav,[role="navigation"]'))||(location.pathname==='/terminal-standalone'&&!!document.querySelector('.xterm,.monaco-editor,[data-testid*="terminal"]')));
+    const ready=()=>!!document.body&&(!!systemSettingsPane()||(!!document.querySelector('[aria-label*="Sidebar" i],[aria-label*="侧边栏"],[aria-label*="边栏"],[data-testid*="sidebar" i],[data-testid="agent-input-box"]')&&!!document.querySelector('[data-testid="model-selector-trigger"],a[href="/history"],a[href="/customizations"],[data-testid="agent-input-box"],textarea,input'))||(/^\/(?:settings(?:\/[^?#]*)?|settings-standalone)$/.test(location.pathname)&&!!document.querySelector('[role="dialog"][aria-label="Settings"],[role="dialog"][aria-label="设置"],[data-testid*="settings"]')&&!!document.querySelector('[role="tablist"],nav,[role="navigation"],[data-testid="settings-sidebar"],[data-testid="settings-main-scroller"]'))||(location.pathname==='/terminal-standalone'&&!!document.querySelector('.xterm,.monaco-editor,[data-testid*="terminal"]')));
     if(!ready()){
       globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel();let stopped=false;let checkTimer=null;
       const runCheck=()=>{checkTimer=null;if(!stopped&&ready()){cancel();options.shellValidated=true;bootstrapRuntime();}};
@@ -50,7 +50,11 @@
       const timeout=setTimeout(()=>cancel(),5000);
       function cancel(){stopped=true;watcher.disconnect();if(checkTimer!==null){clearTimeout(checkTimer);checkTimer=null;}clearTimeout(timeout);delete globalThis.__GRAVITYBOX_PENDING_BOOT__;}
       globalThis.__GRAVITYBOX_PENDING_BOOT__={cancel};watcher.observe(document,{childList:true,subtree:true});return;
-    }options.shellValidated=true;
+    }
+    globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel?.();
+    options.shellValidated=true;
+  } else if (options.shellValidated === true) {
+    globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel?.();
   }
 
   const KEY = '__GRAVITYBOX_ENGINE_V1__';
@@ -77,6 +81,7 @@
       state, getLanguageMode: () => 'en', refresh() {},
       update(next) { dictionary = next; }, setShortcutEnabled() {},
       dispose(opts) {
+        globalThis.__GRAVITYBOX_PENDING_BOOT__?.cancel?.();
         focusCtrl.remove();
         if (!opts?.keepHud) { try { globalThis.__GRAVITYBOX_HUD_V1__?.dispose?.(); } catch {} }
         delete globalThis[KEY];
@@ -157,7 +162,7 @@
   const scopeRoute = (el = null) => {
     if (inSystemSettings(el, scanCount)) return '/settings';
     const panel = el?.closest('[role="dialog"],[data-testid*="settings"],[data-testid*="preferences"]');
-    if (panel && ((panel.getAttribute('data-testid') || '').match(/settings|preferences/) || /^(Settings|设置)$/i.test(panel.getAttribute('aria-label') || '') || /^(Settings|设置)$/.test(panel.querySelector('h1,[role="heading"]')?.textContent?.trim() ?? ''))) return '/settings';
+    if (panel && ((panel.getAttribute('data-testid') || '').match(/settings|preferences/) || /^(Settings|设置)$/i.test(panel.getAttribute('aria-label') || '') || Boolean(panel.querySelector('[data-testid="settings-sidebar"],[data-testid="settings-main-scroller"]')) || /^(Settings|设置)$/.test(panel.querySelector('h1,[role="heading"]')?.textContent?.trim() ?? ''))) return '/settings';
     return location.pathname === '/fixture' ? '/fixture' : /^\/customizations(?:\/installed)?$/.test(location.pathname) ? location.pathname : location.pathname.startsWith('/feeds') ? '/feeds' : location.pathname.startsWith('/settings') ? '/settings' : location.pathname.startsWith('/automations') ? '/automations' : location.pathname.startsWith('/sidecars') ? '/sidecars' : ['/', '/history'].includes(location.pathname) ? location.pathname : '/other';
   };
   const scopeKey = (key, kind, route = scopeRoute()) => `@ui:${route}|${kind}|${key}`;
@@ -362,7 +367,17 @@
     // Explicit J01 user-content markers and their descendants are unconditionally protected before any exceptions.
     if (hasExplicitUserContentProtection(element)) {
       isProt = true;
-    } else if (inSystemSettings(element,scan)&&ancestors(element).some(el=>el.classList?.contains('font-mono')&&/^(pre|pre-wrap|break-spaces)$/.test(el.style.whiteSpace))) {
+    } else if (
+      inSystemSettings(element, scan) &&
+      ancestors(element).some(
+        el =>
+          el.classList?.contains('font-mono') &&
+          (/^(pre|pre-wrap|break-spaces)$/.test(el.style.whiteSpace) ||
+            el.classList.contains('whitespace-pre') ||
+            el.classList.contains('whitespace-pre-wrap') ||
+            el.classList.contains('whitespace-break-spaces')),
+      )
+    ) {
       isProt = true;
     } else if (isRelativeTimeBadge(element) || modelUiLabel(element)) {
       isProt = false;
@@ -416,7 +431,7 @@
       isElig = true;
     } else if (isDialogPromptParagraph(element)) {
       isElig = !blocked(element, scan);
-    } else if (conservative&&(!element||!element.closest('button,[role="button"],[role="tab"],[role="menuitem"],[role="tooltip"],[role="alert"],[role="status"],label,h1,h2,h3,h4,a[href],[role="navigation"],[data-testid*="card"],[data-testid="cascade-system-message-toolbar"],[contenteditable="true"][role="combobox"]+p,[data-select-popup],[role="menu"],[role="listbox"],[role="option"],[data-testid*="empty"],[data-testid*="sidecar"],[data-testid*="trigger"],[data-testid*="modal"],[data-testid="toast-notification"],[data-testid="ssh-connect-progress"],[data-testid="ssh-connect-error"],[data-testid="ssh-config-file"],[data-testid="ssh-machine-switcher-status"]'))&&!pluginDescription(element)&&!inSystemSettings(element,scan)) {
+    } else if (conservative&&(!element||!element.closest('button,[role="button"],[role="tab"],[role="menuitem"],[role="tooltip"],[role="alert"],[role="status"],label,h1,h2,h3,h4,a[href],[role="navigation"],[data-testid*="card"],[data-testid="cascade-system-message-toolbar"],[contenteditable="true"][role="combobox"]+p,[data-select-popup],[role="menu"],[role="listbox"],[role="option"],[data-testid*="empty"],[data-testid*="sidecar"],[data-testid*="trigger"],[data-testid*="modal"],[data-testid="toast-notification"],[data-testid="ssh-connect-progress"],[data-testid="ssh-connect-error"],[data-testid="ssh-config-file"],[data-testid="ssh-machine-switcher-status"],[data-testid="settings-title-bar-text"]'))&&!pluginDescription(element)&&!inSystemSettings(element,scan)) {
       isElig = false;
     } else {
       isElig = !blocked(element, scan) && (hasUiContext(element, UI, UI_WITHOUT_REGION) || pluginDescription(element) || inSystemSettings(element,scan));
@@ -467,7 +482,15 @@
   function syncElementLocFlag(el) {
     if (!el || el.nodeType !== Node.ELEMENT_NODE) return;
     if (languageMode === 'zh' && elementHasActiveTranslation(el)) {
-      el.dataset.gravityboxLoc = '1';
+      const isCardRoleButton =
+        el.getAttribute?.('role') === 'button' &&
+        (Boolean(el.querySelector?.('p,div,ul,ol,h1,h2,h3,h4,h5,h6')) ||
+          (!inlineGroups.has(el) && !Array.from(el.childNodes).some(c => c.nodeType === Node.TEXT_NODE && nodeSlots.get(c)?.has(''))));
+      if (isCardRoleButton) {
+        delete el.dataset.gravityboxLoc;
+      } else {
+        el.dataset.gravityboxLoc = '1';
+      }
     } else {
       delete el.dataset.gravityboxLoc;
     }

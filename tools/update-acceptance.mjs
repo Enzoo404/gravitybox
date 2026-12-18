@@ -4,7 +4,8 @@ import { readdir, readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
-import { fileSha256 } from './release-integrity.mjs';
+import { evaluateManualAcceptanceEvidence, fileSha256 } from './release-integrity.mjs';
+import { normalizeRecordedValidationScope } from './release-scope.mjs';
 import { releaseArchSuffix, releaseDmgName } from './native-target.mjs';
 
 /**
@@ -147,19 +148,20 @@ export async function collectAcceptance({
   else warnings.push(`未找到已安装应用：${installedApp}`);
 
   const signatures = { GravityBox: await signatureProbe(installedApp), Antigravity: await signatureProbe('/Applications/Antigravity.app') };
-  const validationScope = verified && typeof verified.validationScope === 'object' && verified.validationScope !== null
-    ? verified.validationScope
-    : (verified?.validationScopeMode === 'targeted'
-        ? {
-            mode: 'targeted',
-            targetAppVersions: Array.isArray(verified.targetAppVersions) ? verified.targetAppVersions : [],
-            historicalUnverified: Array.isArray(verified.historicalUnverified) ? verified.historicalUnverified : [],
-          }
-        : {
-            mode: 'full',
-            targetAppVersions: Array.isArray(verified?.targetAppVersions) ? verified.targetAppVersions : [],
-            historicalUnverified: Array.isArray(verified?.historicalUnverified) ? verified.historicalUnverified : [],
-          });
+  let validationScope = { mode: 'full', targetAppVersions: [], historicalUnverified: [] };
+  if (verified) {
+    const parsedScope = normalizeRecordedValidationScope(verified, { allowLegacyOmitted: true });
+    if (parsedScope.valid) {
+      validationScope = {
+        mode: parsedScope.mode,
+        targetAppVersions: parsedScope.targetAppVersions,
+        historicalUnverified: parsedScope.historicalUnverified,
+      };
+    } else {
+      warnings.push(`已验证凭证中的 validationScope 无效：${parsedScope.reason}`);
+      validationScope = { mode: 'invalid', targetAppVersions: [], historicalUnverified: [] };
+    }
+  }
 
   return {
     at: isoLocal(now),
@@ -202,42 +204,52 @@ export function buildSummary(existing, collected) {
     freshAutomated[key] = collected.automated?.[key] ?? null;
   }
   const automated = { ...preservedExtraAutomated, ...freshAutomated };
-  const hasManualEvidence = Boolean(base.liveAcceptance || base.preservation || base.rollback);
+  const manualEvidence = evaluateManualAcceptanceEvidence(base);
   const priorManualDmgHash =
-    base.manualAcceptanceDmgSHA256 ?? (hasManualEvidence ? (base.dmgSHA256 ?? null) : null);
+    base.manualAcceptanceDmgSHA256 ?? (manualEvidence.hasEvidence || manualEvidence.failed ? (base.dmgSHA256 ?? null) : null);
   const nextDmgHash = collected.dmgSHA256 ?? null;
+  const priorStatus = typeof base.manualAcceptanceStatus === 'string' ? base.manualAcceptanceStatus : null;
   let manualAcceptanceFields = {};
-  if (hasManualEvidence && priorManualDmgHash) {
+  if (manualEvidence.failed || priorStatus === 'failed') {
+    manualAcceptanceFields = {
+      manualAcceptanceDmgSHA256: priorManualDmgHash,
+      manualAcceptanceStatus: 'failed',
+    };
+  } else if (manualEvidence.hasEvidence && priorManualDmgHash) {
     if (nextDmgHash && String(priorManualDmgHash).toLowerCase() !== String(nextDmgHash).toLowerCase()) {
       manualAcceptanceFields = {
         manualAcceptanceDmgSHA256: priorManualDmgHash,
         manualAcceptanceStatus: 'stale',
       };
     } else if (nextDmgHash) {
+      // 自动采集只维持或降级状态，绝不把 pending / 未确认的人工记录自动提升为 verified
+      const nextStatus = priorStatus === 'verified' ? 'verified' : (priorStatus === 'stale' ? 'stale' : 'pending');
       manualAcceptanceFields = {
         manualAcceptanceDmgSHA256: priorManualDmgHash,
-        manualAcceptanceStatus: base.manualAcceptanceStatus === 'stale' ? 'stale' : 'verified',
+        manualAcceptanceStatus: nextStatus,
       };
     } else {
       manualAcceptanceFields = {
         manualAcceptanceDmgSHA256: priorManualDmgHash,
-        manualAcceptanceStatus: base.manualAcceptanceStatus ?? 'unverified_dmg',
+        manualAcceptanceStatus: priorStatus === 'stale' ? 'stale' : 'unverified_dmg',
       };
     }
-  } else if (hasManualEvidence) {
+  } else if (manualEvidence.hasEvidence) {
     manualAcceptanceFields = {
       manualAcceptanceDmgSHA256: null,
       manualAcceptanceStatus: 'unverified_dmg',
     };
   }
   const acceptanceStage =
-    manualAcceptanceFields.manualAcceptanceStatus === 'verified'
-      ? 'final_manual_verified'
-      : manualAcceptanceFields.manualAcceptanceStatus === 'stale'
-        ? 'manual_stale'
-        : nextDmgHash
-          ? 'package_verified'
-          : 'build_incomplete';
+    manualAcceptanceFields.manualAcceptanceStatus === 'failed'
+      ? 'manual_failed'
+      : manualAcceptanceFields.manualAcceptanceStatus === 'verified'
+        ? 'final_manual_verified'
+        : manualAcceptanceFields.manualAcceptanceStatus === 'stale'
+          ? 'manual_stale'
+          : nextDmgHash
+            ? 'package_verified'
+            : 'build_incomplete';
   return {
     ...base,
     at: collected.at,

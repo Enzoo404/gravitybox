@@ -161,17 +161,12 @@ fn is_reparse_point(path: &Path) -> bool {
         .unwrap_or(true)
 }
 
-pub fn compute_file_sha256(path: &Path) -> Result<(String, u64), String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| format!("无法读取安装包文件信息：{}", e))?;
-    if !meta.file_type().is_file() || is_reparse_point(path) {
-        return Err("安装包路径无效或为符号链接，已停止更新。".to_string());
-    }
-    let mut file = File::open(path).map_err(|e| format!("无法打开安装包：{}", e))?;
+pub fn compute_reader_sha256<R: Read>(reader: &mut R) -> Result<(String, u64), String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     let mut total: u64 = 0;
     loop {
-        let n = file
+        let n = reader
             .read(&mut buf)
             .map_err(|e| format!("读取安装包失败：{}", e))?;
         if n == 0 {
@@ -184,6 +179,15 @@ pub fn compute_file_sha256(path: &Path) -> Result<(String, u64), String> {
         hasher.update(&buf[..n]);
     }
     Ok((format!("{:x}", hasher.finalize()), total))
+}
+
+pub fn compute_file_sha256(path: &Path) -> Result<(String, u64), String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("无法读取安装包文件信息：{}", e))?;
+    if !meta.file_type().is_file() || is_reparse_point(path) {
+        return Err("安装包路径无效或为符号链接，已停止更新。".to_string());
+    }
+    let mut file = File::open(path).map_err(|e| format!("无法打开安装包：{}", e))?;
+    compute_reader_sha256(&mut file)
 }
 
 mod pe_env;
@@ -503,8 +507,50 @@ fn cleanup_verified_upgrade_backup_dir(install_dir: &str) {
     }
 }
 
+enum ResultFileState {
+    Missing,
+    CorruptOrUnreadable,
+    Valid(SilentUpdateResultFile),
+}
+
+fn read_silent_update_result_file(result_path: &Path) -> ResultFileState {
+    match fs::read_to_string(result_path) {
+        Ok(raw) => match serde_json::from_str::<SilentUpdateResultFile>(&raw) {
+            Ok(parsed) => ResultFileState::Valid(parsed),
+            Err(_) => ResultFileState::CorruptOrUnreadable,
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => ResultFileState::Missing,
+        Err(_) => ResultFileState::CorruptOrUnreadable,
+    }
+}
+
+fn pending_commit_matches_target(install_dir: &str, expected_target: &str) -> bool {
+    let trimmed = install_dir.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let marker = Path::new(trimmed)
+        .join(".gb-upgrade-backup")
+        .join("pending-commit.json");
+    let raw = match fs::read_to_string(&marker) {
+        Ok(s) => s,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    let target = val
+        .get("targetVersion")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    target.is_empty() || target == expected_target.trim()
+}
+
 /// 启动时核销 `update-pending.json` 与 `update-last-result.json`，并清理已过期缓存安装包。
-/// 对于 `staged_relaunch` 状态（新版尚未完成 Node 后端 IPC 握手），保留收据与 `.gb-upgrade-backup` 待就绪后提交。
+/// 成功态（`staged_relaunch` / `ok`）以及结果文件缺失或损坏的场景一律保留收据与 `.gb-upgrade-backup`，
+/// 等待新版 Node 后端完成 IPC 握手（明确返回 `ok=true`）后再由 `commit_post_update_after_backend_ready` 核销。
 pub fn reconcile_post_update(
     state_dir: &Path,
     cache_dir: &Path,
@@ -517,9 +563,7 @@ pub fn reconcile_post_update(
     let pending: Option<UpdatePendingReceipt> = fs::read_to_string(&pending_path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok());
-    let last_result: Option<SilentUpdateResultFile> = fs::read_to_string(&result_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok());
+    let last_result_state = read_silent_update_result_file(&result_path);
 
     let cur_sem = parse_strict_semver(current_version);
     let now_secs = SystemTime::now()
@@ -527,68 +571,58 @@ pub fn reconcile_post_update(
         .map(|d| d.as_secs())
         .unwrap_or(0);
 
-    // 1) 优先处理 NSIS 写入的明确结果回执
-    if let Some(res) = last_result {
-        if res.status == "staged_relaunch" {
-            // B05-06: 保留 pending 收据、result 文件及 .gb-upgrade-backup，等待 Node 后端 IPC 就绪握手后再提交
-            return None;
+    match last_result_state {
+        ResultFileState::CorruptOrUnreadable => {
+            // 结果文件存在但不可读/截断/JSON 损坏：进入待恢复保护态，绝不在启动期删备份或清收据
+            None
         }
-        let _ = fs::remove_file(&result_path);
-        let _ = fs::remove_file(&pending_path);
-        let target_ver = if !res.target_version.trim().is_empty() {
-            res.target_version.trim().to_string()
-        } else {
-            pending
-                .as_ref()
-                .map(|p| p.to_version.clone())
-                .unwrap_or_else(|| current_version.to_string())
-        };
-        if res.status == "ok" {
-            if let (Some(c), Some(t)) = (cur_sem, parse_strict_semver(&target_ver)) {
-                if c >= t {
-                    if let Some(ref p) = pending {
-                        cleanup_verified_upgrade_backup_dir(&p.install_dir);
-                    }
-                    return Some(PostUpdateNotice {
-                        status: "succeeded".to_string(),
-                        version: current_version.to_string(),
-                    });
+        ResultFileState::Valid(res) => {
+            if res.status == "staged_relaunch" || res.status == "ok" {
+                // B05-06 / Audit-#11: 成功态统一延后至 Node 后端 IPC 就绪握手返回 ok=true 后再提交与清理备份
+                return None;
+            }
+            let _ = fs::remove_file(&result_path);
+            let _ = fs::remove_file(&pending_path);
+            let target_ver = if !res.target_version.trim().is_empty() {
+                res.target_version.trim().to_string()
+            } else {
+                pending
+                    .as_ref()
+                    .map(|p| p.to_version.clone())
+                    .unwrap_or_else(|| current_version.to_string())
+            };
+            if matches!(
+                res.status.as_str(),
+                "locked" | "rolled_back" | "rollback_failed" | "downgrade_blocked"
+            ) {
+                Some(PostUpdateNotice {
+                    status: res.status,
+                    version: target_ver,
+                })
+            } else {
+                None
+            }
+        }
+        ResultFileState::Missing => {
+            // Audit-#11: 无 last-result 但有 pending 且版本已升至目标时，绝不提前删备份；
+            // 仅在版本未升上去且超过 TTL 时回收陈旧 pending 收据。
+            if let Some(p) = pending {
+                let reached_target = match (cur_sem, parse_strict_semver(&p.to_version)) {
+                    (Some(c), Some(t)) => c >= t,
+                    _ => false,
+                };
+                if !reached_target && now_secs.saturating_sub(p.started_at_secs) > PENDING_RECEIPT_TTL_SECS {
+                    let _ = fs::remove_file(&pending_path);
                 }
             }
-            return None;
-        }
-        if matches!(
-            res.status.as_str(),
-            "locked" | "rolled_back" | "rollback_failed" | "downgrade_blocked"
-        ) {
-            return Some(PostUpdateNotice {
-                status: res.status,
-                version: target_ver,
-            });
-        }
-        return None;
-    }
-
-    // 2) 无 last-result 但有 pending：检查当前版本是否已升至目标版本
-    if let Some(p) = pending {
-        if let (Some(c), Some(t)) = (cur_sem, parse_strict_semver(&p.to_version)) {
-            if c >= t {
-                let _ = fs::remove_file(&pending_path);
-                cleanup_verified_upgrade_backup_dir(&p.install_dir);
-                return Some(PostUpdateNotice {
-                    status: "succeeded".to_string(),
-                    version: current_version.to_string(),
-                });
-            }
-        }
-        if now_secs.saturating_sub(p.started_at_secs) > PENDING_RECEIPT_TTL_SECS {
-            let _ = fs::remove_file(&pending_path);
+            None
         }
     }
-    None
 }
 
-/// B05-06: 新版 Node 后端启动并完成 IPC 握手后正式提交更新成功，随后安全清理 `.gb-upgrade-backup`。
+/// B05-06 / Audit-#11: 仅在新版 Node 后端启动并完成 IPC 握手（明确返回 `ok=true`），
+/// 且存在完整可读的 `update-last-result.json` 与目标版本一致时，正式提交更新成功并安全清理 `.gb-upgrade-backup`。
+/// 若结果文件缺失、截断或版本不匹配，保留 `.gb-upgrade-backup` 与收据处于待恢复状态。
 pub fn commit_post_update_after_backend_ready(
     state_dir: &Path,
     cache_dir: &Path,
@@ -601,25 +635,44 @@ pub fn commit_post_update_after_backend_ready(
     let pending: Option<UpdatePendingReceipt> = fs::read_to_string(&pending_path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok());
-    let last_result: Option<SilentUpdateResultFile> = fs::read_to_string(&result_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok());
+    let cur_sem = parse_strict_semver(current_version)?;
+    let res = match read_silent_update_result_file(&result_path) {
+        ResultFileState::Valid(parsed) => parsed,
+        ResultFileState::Missing | ResultFileState::CorruptOrUnreadable => {
+            // 回执缺失/损坏但已达目标且后端握手成功，超 10 分钟宽限期后收敛，防 24h 停写与备份孤儿化
+            let p = pending.as_ref()?;
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+            if cur_sem >= parse_strict_semver(&p.to_version)? && now.saturating_sub(p.started_at_secs) >= 600
+            {
+                let _ = fs::remove_file(&result_path);
+                let _ = fs::remove_file(&pending_path);
+                cleanup_verified_upgrade_backup_dir(&p.install_dir);
+                return Some(PostUpdateNotice {
+                    status: "succeeded".into(),
+                    version: current_version.into(),
+                });
+            }
+            return None;
+        }
+    };
 
-    let res = last_result?;
     if res.status != "staged_relaunch" && res.status != "ok" {
         return None;
     }
 
-    let cur_sem = parse_strict_semver(current_version)?;
-    let target_ver = if !res.target_version.trim().is_empty() {
-        res.target_version.trim().to_string()
-    } else {
-        pending
-            .as_ref()
-            .map(|p| p.to_version.clone())
-            .unwrap_or_else(|| current_version.to_string())
-    };
-    let target_sem = parse_strict_semver(&target_ver)?;
+    let result_target = res.target_version.trim();
+    if result_target.is_empty() {
+        return None;
+    }
+    if let Some(ref p) = pending {
+        if !p.to_version.trim().is_empty() && p.to_version.trim() != result_target {
+            return None;
+        }
+        if !pending_commit_matches_target(&p.install_dir, result_target) {
+            return None;
+        }
+    }
+    let target_sem = parse_strict_semver(result_target)?;
     if cur_sem < target_sem {
         return None;
     }
@@ -635,21 +688,19 @@ pub fn commit_post_update_after_backend_ready(
     })
 }
 
-/// B05-06: 若新版 Node 后端就绪失败，保留 `.gb-upgrade-backup` 完整并在其中留下恢复说明。
+/// B05-06 / Audit-#11: 若新版 Node 后端就绪失败，保留 `.gb-upgrade-backup` 完整并在其中留下恢复说明
+/// （无论结果文件是 `staged_relaunch`、缺失还是损坏，只要存在对应升级上下文即加以保护）。
 pub fn mark_post_update_backend_failed(state_dir: &Path, current_version: &str) {
     let pending_path = state_dir.join("update-pending.json");
     let result_path = state_dir.join("update-last-result.json");
     let pending: Option<UpdatePendingReceipt> = fs::read_to_string(&pending_path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok());
-    let last_result: Option<SilentUpdateResultFile> = fs::read_to_string(&result_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok());
-
-    let Some(res) = last_result else {
-        return;
+    let should_mark = match read_silent_update_result_file(&result_path) {
+        ResultFileState::Valid(res) => res.status == "staged_relaunch" || res.status == "ok",
+        ResultFileState::Missing | ResultFileState::CorruptOrUnreadable => pending.is_some(),
     };
-    if res.status != "staged_relaunch" {
+    if !should_mark {
         return;
     }
     if let Some(ref p) = pending {
@@ -694,8 +745,13 @@ pub fn launch_detached_nsis_upgrade(
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
     let raw_args = build_nsis_silent_upgrade_raw_args(wait_pid, install_dir)?;
+    let safe_cwd =
+        PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join("System32");
     let spawn_with_flags = |flags: u32| {
         let mut cmd = Command::new(installer_path);
+        if safe_cwd.is_dir() {
+            cmd.current_dir(&safe_cwd);
+        }
         cmd.raw_arg(&raw_args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

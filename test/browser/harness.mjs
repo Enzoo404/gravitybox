@@ -333,6 +333,8 @@ export async function runBrowserWorkerSession({
       '--headless=new',
       '--disable-gpu',
       '--disable-dev-shm-usage',
+      '--use-mock-keychain',
+      '--password-store=basic',
       `--user-data-dir=${profile}`,
       '--remote-debugging-port=0',
       '--no-first-run',

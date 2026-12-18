@@ -203,7 +203,7 @@ export async function downloadFileWithProxy(
         }
 
         cleanupFile = true;
-        const ws = createWriteStream(destinationPath, { flags: 'w', mode: 0o600 });
+        const ws = createWriteStream(destinationPath, { flags: 'wx', mode: 0o600 });
         writeStream = ws;
         const hash = createHash('sha256');
         let bytesWritten = 0;

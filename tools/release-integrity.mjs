@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { releaseDmgName } from './native-target.mjs';
+import { normalizeRecordedValidationScope } from './release-scope.mjs';
 import { GENERATED_DIST_FILES } from './copy-runtime.mjs';
 
 /** Dictionary maintenance files are neither release inputs nor packaged resources. */
@@ -218,6 +219,62 @@ function isPlainRecord(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+const MANUAL_EVIDENCE_SLOTS = ['liveAcceptance', 'preservation', 'rollback'];
+
+function isNonEmptyEvidenceValue(value) {
+  if (value === null || value === undefined) return false;
+  if (typeof value === 'string') return value.trim().length > 0;
+  if (typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === 'object') return Object.keys(value).length > 0;
+  return false;
+}
+
+/**
+ * 校验人工实机验收证据块（liveAcceptance / preservation / rollback）：
+ * - 空对象 `{}` 不计为有效证据；
+ * - 任意块中出现 `passed: false` / `ok: false` / `status: "failed" | "rejected"` 即判失败，绝不得提升或通过。
+ */
+export function evaluateManualAcceptanceEvidence(record) {
+  if (!isPlainRecord(record)) {
+    return { hasEvidence: false, failed: false, validSlots: [], failedReasons: [] };
+  }
+  const validSlots = [];
+  const failedReasons = [];
+  for (const slot of MANUAL_EVIDENCE_SLOTS) {
+    const block = record[slot];
+    if (block === undefined || block === null) continue;
+    if (!isPlainRecord(block)) {
+      failedReasons.push(`${slot} 必须为非空对象`);
+      continue;
+    }
+    const entries = Object.entries(block);
+    if (entries.length === 0) {
+      continue;
+    }
+    if (block.passed === false || block.ok === false) {
+      failedReasons.push(`${slot} 明确标记为未通过（passed/ok=false）`);
+      continue;
+    }
+    const rawStatus = typeof block.status === 'string' ? block.status.trim().toLowerCase() : '';
+    if (rawStatus === 'failed' || rawStatus === 'fail' || rawStatus === 'rejected' || rawStatus === 'error') {
+      failedReasons.push(`${slot}.status=${rawStatus}`);
+      continue;
+    }
+    const hasSubstantiveField = entries.some(([k, v]) => k !== 'notes' && isNonEmptyEvidenceValue(v));
+    if (hasSubstantiveField) {
+      validSlots.push(slot);
+    }
+  }
+  return {
+    hasEvidence: validSlots.length > 0,
+    failed: failedReasons.length > 0,
+    validSlots,
+    failedReasons,
+  };
+}
+
 /**
  * 强校验验收摘要对象与当前候选的一致性（拒绝非对象、空对象、缺必填字段、类型错误、陈旧/缺失人工证据与范围漂移）。
  */
@@ -293,33 +350,53 @@ export function validateAcceptanceSummary(summary, { version, currentDigest, dmg
     }
   }
 
-  const summaryScope = summary.validationScope;
-  if (!isPlainRecord(summaryScope) || (summaryScope.mode !== 'full' && summaryScope.mode !== 'targeted')) {
-    warn('SUMMARY_SCOPE_MISSING', '验收摘要缺少有效的 validationScope（mode 须为 full 或 targeted）');
+  const parsedSummaryScope = normalizeRecordedValidationScope(summary, { allowLegacyOmitted: false });
+  if (!parsedSummaryScope.valid) {
+    warn('SUMMARY_SCOPE_MISSING', `验收摘要缺少有效的 validationScope：${parsedSummaryScope.reason}`);
   } else if (isPlainRecord(verified)) {
-    const verifiedMode =
-      isPlainRecord(verified.validationScope)
-        ? verified.validationScope.mode
-        : (verified.validationScopeMode ?? 'full');
-    if (verifiedMode && summaryScope.mode !== verifiedMode) {
-      warn('SUMMARY_SCOPE_MISMATCH', `验收摘要验收范围 (${summaryScope.mode}) 与已验证凭证范围 (${verifiedMode}) 不一致`);
-    }
-    if (summaryScope.mode === 'targeted') {
-      const summaryTargets = Array.isArray(summaryScope.targetAppVersions) ? [...summaryScope.targetAppVersions].sort() : [];
-      const verifiedTargets = Array.isArray(verified.targetAppVersions)
-        ? [...verified.targetAppVersions].sort()
-        : (Array.isArray(verified.validationScope?.targetAppVersions) ? [...verified.validationScope.targetAppVersions].sort() : []);
-      if (JSON.stringify(summaryTargets) !== JSON.stringify(verifiedTargets)) {
-        warn('SUMMARY_SCOPE_MISMATCH', `验收摘要定向目标版本 (${summaryTargets.join(',')}) 与已验证凭证 (${verifiedTargets.join(',')}) 不一致`);
+    const parsedVerifiedScope = normalizeRecordedValidationScope(verified, { allowLegacyOmitted: true });
+    if (!parsedVerifiedScope.valid) {
+      warn('SUMMARY_SCOPE_MISMATCH', `已验证凭证中的 validationScope 无效：${parsedVerifiedScope.reason}`);
+    } else {
+      if (parsedSummaryScope.mode !== parsedVerifiedScope.mode) {
+        warn(
+          'SUMMARY_SCOPE_MISMATCH',
+          `验收摘要验收范围 (${parsedSummaryScope.mode}) 与已验证凭证范围 (${parsedVerifiedScope.mode}) 不一致`,
+        );
+      }
+      if (parsedSummaryScope.mode === 'targeted' || parsedVerifiedScope.mode === 'targeted') {
+        if (
+          JSON.stringify(parsedSummaryScope.targetAppVersions) !==
+          JSON.stringify(parsedVerifiedScope.targetAppVersions)
+        ) {
+          warn(
+            'SUMMARY_SCOPE_MISMATCH',
+            `验收摘要定向目标版本 (${parsedSummaryScope.targetAppVersions.join(',')}) 与已验证凭证 (${parsedVerifiedScope.targetAppVersions.join(',')}) 不一致`,
+          );
+        }
+        if (
+          JSON.stringify(parsedSummaryScope.historicalUnverified) !==
+          JSON.stringify(parsedVerifiedScope.historicalUnverified)
+        ) {
+          warn(
+            'SUMMARY_SCOPE_MISMATCH',
+            `验收摘要未验证历史版本 (${parsedSummaryScope.historicalUnverified.join(',')}) 与已验证凭证 (${parsedVerifiedScope.historicalUnverified.join(',')}) 不一致`,
+          );
+        }
       }
     }
   }
 
-  const hasManualEvidence = Boolean(summary.liveAcceptance || summary.preservation || summary.rollback);
+  const manualEvidence = evaluateManualAcceptanceEvidence(summary);
   const manualStatus = summary.manualAcceptanceStatus;
   const manualDmg = summary.manualAcceptanceDmgSHA256;
-  if (!hasManualEvidence) {
-    warn('SUMMARY_MANUAL_ACCEPTANCE_MISSING', '验收摘要缺少人工实机验收证据（liveAcceptance/preservation/rollback），构建摘要不得替代人工验收');
+  if (manualEvidence.failed || manualStatus === 'failed') {
+    warn(
+      'SUMMARY_MANUAL_ACCEPTANCE_FAILED',
+      `验收摘要人工实机验收存在失败项（${manualEvidence.failedReasons.join('；') || 'manualAcceptanceStatus=failed'}），禁止放行`,
+    );
+  } else if (!manualEvidence.hasEvidence) {
+    warn('SUMMARY_MANUAL_ACCEPTANCE_MISSING', '验收摘要缺少有效的人工实机验收证据（liveAcceptance/preservation/rollback 非空且未失败），构建摘要不得替代人工验收');
   } else if (manualStatus === 'stale') {
     warn('SUMMARY_MANUAL_ACCEPTANCE_STALE', '验收摘要中人工验收记录已标记为 stale（对应旧安装包），须对当前候选包重新完成人工验收');
   } else if (typeof manualDmg !== 'string' || !SHA256_HEX_RE.test(manualDmg)) {

@@ -529,14 +529,15 @@ export function useAppLifecycle({
     const mins = config.quotaRefreshMinutes;
     if (!allowedIntervals.includes(mins) || windowRole !== 'main' || !reachable) return;
     const intervalMs = mins * 60_000;
-    const guardThresholdMs = Math.max(60_000, intervalMs - 60_000);
+    const guardThresholdMs = Math.max(30_000, intervalMs - 30_000);
     const id = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
       if (quotaRefreshLockRef.current || switchingAccountRef.current) return;
       const eligible = accountsRef.current.filter((a) => {
         if (a.disabled || a.validation_blocked) return false;
         if (a.credentialReadiness?.state === 'needs_authorization') return false;
         const standbyMode = a.standbyRefreshStatus?.mode;
-        if (standbyMode === 'snapshot_cooling' || standbyMode === 'snapshot_cooldown_elapsed') {
+        if (standbyMode && standbyMode !== 'live_active') {
           return false;
         }
         return true;

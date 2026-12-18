@@ -107,7 +107,7 @@ const PRIVATE_IP_EXEMPT_WORDS = new Set([
 const PRIVATE_IP_EXEMPT_CONTEXT_RE = /(?:示例|样例|演示|\brfc\s*1918\b)/i;
 
 const SECRET_ASSIGNMENT_RE =
-  /(?:^|[\s,({;])(?:api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|oauth[_-]?token|private[_-]?key|secret[_-]?key|signing[_-]?key|webhook[_-]?secret|aws[_-]?secret[_-]?access[_-]?key|password|passwd)["'`]?\s*[:=]\s*["'`]([A-Za-z0-9+/=._-]{24,128})["'`]/gi;
+  /(?:^|[\s,({;])(?:[A-Za-z0-9_]*?(?:api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|oauth[_-]?token|private[_-]?key|secret[_-]?key|signing[_-]?key|webhook[_-]?secret|aws[_-]?secret[_-]?access[_-]?key|password|passwd))["'`]?\s*[:=]\s*["'`]([A-Za-z0-9+/=._-]{24,2048})["'`]/gi;
 
 export function shannonEntropy(str) {
   if (!str) return 0;
@@ -147,8 +147,20 @@ function extractPrivacyIdentifierWords(text) {
 
 function isSyntheticSecretLiteral(raw) {
   if (SECRET_SYNTHETIC_COMPOUND_RE.test(raw)) return true;
-  const words = extractPrivacyIdentifierWords(raw);
-  return words.some(w => SECRET_SYNTHETIC_EXEMPT_WORDS.has(w) || SECRET_SYNTHETIC_EXEMPT_WORDS.has(w.replace(/\d+$/, '')));
+  // 1) 显式分隔符（- _ . /）切出的词直接匹配占位词
+  const delimWords = raw
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map(w => w.toLowerCase());
+  if (delimWords.some(w => SECRET_SYNTHETIC_EXEMPT_WORDS.has(w) || SECRET_SYNTHETIC_EXEMPT_WORDS.has(w.replace(/\d+$/, '')))) {
+    return true;
+  }
+  // 2) 驼峰切词仅对明显非随机低熵占位串（如 superSecretAccessToken123456）放行，防止高熵随机密钥偶含短词（如 Test9）被误豁免
+  if (shannonEntropy(raw) < 4.3) {
+    const camelWords = extractPrivacyIdentifierWords(raw);
+    return camelWords.some(w => w.length >= 5 && SECRET_SYNTHETIC_EXEMPT_WORDS.has(w));
+  }
+  return false;
 }
 
 function isSyntheticPrivateIpContext(lineText) {
@@ -192,6 +204,8 @@ const SECRET_PATTERNS = [
   { name: 'SSH 公钥', re: /\b(?:ssh-rsa|ssh-ed25519|ssh-ecdsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)[ \t]+[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])/g, allowSynthetic: true },
   { name: 'Google API Key', re: /\bAIza[0-9A-Za-z\-_]{35}\b/g, allowSynthetic: true },
   { name: 'Google OAuth Token', re: /\bya29\.[0-9A-Za-z\-_.]{24,}\b/g, allowSynthetic: true },
+  { name: 'Google OAuth Refresh Token', re: /(?<![A-Za-z0-9_\/-])1\/\/0[0-9A-Za-z\-_]{30,}\b/g, allowSynthetic: true },
+  { name: 'JWT Token', re: /\beyJ[A-Za-z0-9\-_]{10,}\.eyJ[A-Za-z0-9\-_]{10,}\.[A-Za-z0-9\-_]{16,}\b/g, allowSynthetic: true },
   { name: 'Google OAuth Client Secret', re: /\bGOCSPX-[0-9A-Za-z\-_]{20,}\b/g, allowSynthetic: true },
   { name: 'Google OAuth Client ID', re: /\b\d{10,}-[0-9a-z]{20,}\.apps\.googleusercontent\.com\b/gi, allowSynthetic: true },
   { name: 'GitHub Token', re: /\b(?:gh[pousr]_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{30,})\b/g, allowSynthetic: true },
@@ -360,7 +374,7 @@ export function scanContentForPrivacy(content, filePath, options = {}) {
     }
   }
 
-  if (/(?:secret|token|key)/i.test(content) && !isBundledDictionaryPath(rel)) {
+  if (/(?:secret|token|key|passw)/i.test(content) && !isBundledDictionaryPath(rel)) {
     SECRET_ASSIGNMENT_RE.lastIndex = 0;
     for (const match of content.matchAll(SECRET_ASSIGNMENT_RE)) {
       const candidate = match[1] ?? '';
@@ -638,9 +652,26 @@ export async function runPrivacyCheck({ repoRoot = root, staged = false, range =
   let scannedCount = 0;
 
   if (range) {
-    const rangeFiles = (await listGitFiles(repoRoot, ['diff', '--name-only', '--diff-filter=ACMR', range, '-z']))
-      .filter((file) => !isExcludedPrivacyPath(file));
-    return scanWorkspaceFileBatch(repoRoot, rangeFiles);
+    const execGitText = (args) =>
+      new Promise((res, rej) => execFile('git', args, { cwd: repoRoot, maxBuffer: 16 * 1024 * 1024 }, (e, out) => (e ? rej(e) : res(out))));
+    const commits = (await execGitText(['rev-list', range])).split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    const rangeIssues = [];
+    let rangeScanned = 0;
+    const seenBlobs = new Set();
+    for (const commit of commits) {
+      const changed = (await listGitFiles(repoRoot, ['diff-tree', '--root', '--no-commit-id', '--name-only', '-r', '--diff-filter=ACMR', commit, '-z']))
+        .filter(file => !isExcludedPrivacyPath(file));
+      for (const rel of changed) {
+        const oid = (await execGitText(['rev-parse', `${commit}:${rel}`]).catch(() => '')).trim();
+        if (!oid || seenBlobs.has(oid)) continue;
+        seenBlobs.add(oid);
+        const content = await execGitText(['cat-file', '-p', oid]);
+        if (content.includes('\0')) continue;
+        rangeScanned++;
+        rangeIssues.push(...scanContentForPrivacy(content, `${rel}@${commit.slice(0, 8)}`));
+      }
+    }
+    return { scannedCount: rangeScanned, issues: rangeIssues };
   }
 
   if (staged) {

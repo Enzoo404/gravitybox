@@ -209,7 +209,9 @@ function extractRelativeSpecifiersAst(relPath, content) {
         if (parts.length > 0 && parts.length === unwrapped.arguments.length - 1) {
           const joined = parts.join('/').replaceAll('\\', '/').replace(/^\/+/, '');
           if (joined.startsWith('dist/') || joined.startsWith('src/') || joined.startsWith('tools/') || joined.startsWith('runtime/')) {
-            return `../${joined}`;
+            const depth = relPath.split('/').length - 1;
+            const prefix = depth > 0 ? '../'.repeat(depth) : './';
+            return `${prefix}${joined}`;
           }
         }
       }

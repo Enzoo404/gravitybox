@@ -161,3 +161,98 @@ export function describeValidationScope(scope) {
   if (scope.mode === VALIDATION_SCOPE_ALL) return `验证范围：全部受支持版本（${scope.targetAppVersions.join('、')}）`;
   return `验证范围：定向 ${scope.targetAppVersions.join('、')}；本轮未验证历史版本：${scope.historicalUnverified.length ? scope.historicalUnverified.join('、') : '无'}`;
 }
+
+function normalizeScopeModeToken(raw) {
+  if (raw === VALIDATION_SCOPE_ALL || raw === 'full') return 'full';
+  if (raw === VALIDATION_SCOPE_TARGETED) return VALIDATION_SCOPE_TARGETED;
+  return null;
+}
+
+function normalizeVersionList(value) {
+  if (!Array.isArray(value)) return null;
+  const out = [];
+  for (const item of value) {
+    if (typeof item !== 'string' || !SEMVER.test(item)) return null;
+    out.push(item);
+  }
+  return [...new Set(out)].sort(compareVersions);
+}
+
+/**
+ * 统一解析 verified-release.json / 当前版本验收摘要.json / build-info.json 中的发布验证范围。
+ * 拒绝未知模式或自相矛盾的定向/全量声明，绝不把字符串 `validationScope: "targeted"` 静默回退为 `full`。
+ */
+export function normalizeRecordedValidationScope(record, { allowLegacyOmitted = false } = {}) {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) {
+    return { valid: false, reason: '缺少有效的范围记录对象' };
+  }
+  const rawScope = record.validationScope;
+  const rawModeField = record.validationScopeMode;
+
+  if (rawScope === undefined && rawModeField === undefined) {
+    if (allowLegacyOmitted && record.targetAppVersions === undefined && record.historicalUnverified === undefined) {
+      return {
+        valid: true,
+        legacy: true,
+        mode: 'full',
+        targetAppVersions: [],
+        historicalUnverified: [],
+      };
+    }
+    return { valid: false, reason: '缺少 validationScope 声明' };
+  }
+
+  let mode = null;
+  let rawTargets;
+  let rawHistorical;
+
+  if (typeof rawScope === 'string') {
+    mode = normalizeScopeModeToken(rawScope);
+    if (!mode) {
+      return { valid: false, reason: `未知 validationScope 模式：${JSON.stringify(rawScope)}` };
+    }
+    rawTargets = record.targetAppVersions;
+    rawHistorical = record.historicalUnverified;
+  } else if (rawScope && typeof rawScope === 'object' && !Array.isArray(rawScope)) {
+    const token = rawScope.mode ?? rawScope.scope;
+    mode = normalizeScopeModeToken(token);
+    if (!mode) {
+      return { valid: false, reason: `未知 validationScope 对象模式：${JSON.stringify(token)}` };
+    }
+    rawTargets = rawScope.targetAppVersions ?? record.targetAppVersions;
+    rawHistorical = rawScope.historicalUnverified ?? record.historicalUnverified;
+  } else if (rawScope === undefined && typeof rawModeField === 'string') {
+    mode = normalizeScopeModeToken(rawModeField);
+    if (!mode) {
+      return { valid: false, reason: `未知 validationScopeMode 模式：${JSON.stringify(rawModeField)}` };
+    }
+    rawTargets = record.targetAppVersions;
+    rawHistorical = record.historicalUnverified;
+  } else {
+    return { valid: false, reason: `validationScope 格式无效：${typeof rawScope}` };
+  }
+
+  const targetAppVersions = rawTargets === undefined ? [] : normalizeVersionList(rawTargets);
+  if (targetAppVersions === null) {
+    return { valid: false, reason: 'targetAppVersions 必须为合法版本号字符串数组' };
+  }
+  const historicalUnverified = rawHistorical === undefined ? [] : normalizeVersionList(rawHistorical);
+  if (historicalUnverified === null) {
+    return { valid: false, reason: 'historicalUnverified 必须为合法版本号字符串数组' };
+  }
+
+  if (mode === VALIDATION_SCOPE_TARGETED && targetAppVersions.length === 0) {
+    return { valid: false, reason: '定向验证范围（targeted）必须列出非空 targetAppVersions' };
+  }
+  if (mode === 'full' && historicalUnverified.length > 0) {
+    return { valid: false, reason: '全量验证范围（full）不得包含未验证的历史版本 historicalUnverified' };
+  }
+
+  return {
+    valid: true,
+    legacy: false,
+    mode,
+    targetAppVersions,
+    historicalUnverified,
+  };
+}

@@ -3,7 +3,7 @@ import { lstat, mkdir, readFile, readdir, open } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { atomicJson } from './files.js';
 import { bt } from './i18n.js';
-import { atomicRenameWithRetry, isOwnedByCurrentUser, pathsEqual } from './platform/index.js';
+import { atomicRenameWithRetry, isOwnedByCurrentUser, pathsEqual, safeOpenFlagsNoFollow } from './platform/index.js';
 export interface JournalMove {
     from: string;
     to: string;
@@ -35,22 +35,22 @@ async function defaultMovePath(from: string, to: string): Promise<void> {
 }
 
 /** Stream full SHA-256 over the entire file in bounded chunks so large files never suffer blind spots outside sample windows. */
-async function hashFileContent(filePath: string, size: number): Promise<string> {
+async function hashFileContent(filePath: string, size: number, expectedIdentity?: { dev: number; ino: number }): Promise<string> {
     const hash = createHash('sha256');
     hash.update(`file:${size}:`);
     if (size === 0) {
         return hash.digest('hex');
     }
-    if (size <= MAX_FULL_HASH_BYTES) {
-        hash.update(await readFile(filePath));
-        return hash.digest('hex');
-    }
-    const fh = await open(filePath, 'r');
+    const fh = await open(filePath, safeOpenFlagsNoFollow());
     try {
-        const chunkBuf = Buffer.allocUnsafe(STREAM_HASH_CHUNK_BYTES);
+        const fst = await fh.stat();
+        if (!fst.isFile() || (expectedIdentity && (fst.dev !== expectedIdentity.dev || fst.ino !== expectedIdentity.ino))) {
+            throw Error(bt('maintenance.journal.err.path_changed_during'));
+        }
+        const chunkBuf = Buffer.allocUnsafe(Math.min(STREAM_HASH_CHUNK_BYTES, size));
         let offset = 0;
         while (offset < size) {
-            const toRead = Math.min(STREAM_HASH_CHUNK_BYTES, size - offset);
+            const toRead = Math.min(chunkBuf.length, size - offset);
             const { bytesRead } = await fh.read(chunkBuf, 0, toRead, offset);
             if (bytesRead <= 0) break;
             hash.update(chunkBuf.subarray(0, bytesRead));
@@ -79,7 +79,7 @@ export async function computePathFingerprint(targetPath: string): Promise<{ size
     if (rootStat.isFile()) {
         return {
             size: rootStat.size,
-            digest: await hashFileContent(targetPath, rootStat.size),
+            digest: await hashFileContent(targetPath, rootStat.size, { dev: rootStat.dev, ino: rootStat.ino }),
             precision: 'full',
             kind: 'file',
         };
@@ -111,7 +111,7 @@ export async function computePathFingerprint(targetPath: string): Promise<{ size
                 let filePart = '';
                 if (hashedBytes + st.size <= MAX_FULL_HASH_BYTES) {
                     hashedBytes += st.size;
-                    filePart = `:${await hashFileContent(full, st.size)}`;
+                    filePart = `:${await hashFileContent(full, st.size, { dev: st.dev, ino: st.ino })}`;
                 } else {
                     isPartial = true;
                 }

@@ -270,7 +270,7 @@ export class CdpHudBridge implements ICdpHudBridge {
    * 处理来自隔离世界 `window.__gravityboxHudBridge(jsonPayload)` 的事件
    */
   public handleRawBindingPayload(targetId: string, rawPayload: string): void {
-    if (this.disposed || typeof rawPayload !== 'string') return;
+    if (this.disposed || typeof rawPayload !== 'string' || rawPayload.length > 32_768) return;
     let parsed: HudClientEvent;
     try {
       parsed = JSON.parse(rawPayload) as HudClientEvent;
@@ -279,22 +279,30 @@ export class CdpHudBridge implements ICdpHudBridge {
     }
     if (!parsed || typeof parsed !== 'object' || !['SESSION_ATTACHED', 'MODEL_CHANGED', 'STREAMING_CHANGED', 'REQUEST_REFRESH', 'SESSION_DETACHED'].includes(parsed.type)) return;
 
+    const cascadeId = String(parsed.cascadeId || 'default-pane');
+    const paneSlotId = String(parsed.paneSlotId || cascadeId);
+    const conversationId = String(parsed.conversationId || '');
+    const revision = parsed.sessionRevision;
+    if (!conversationId || typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) return;
+
+    const paneKey = `${targetId}::${paneSlotId}`;
+    const existing = this.activePanes.get(paneKey);
+    if (existing && (revision < existing.sessionRevision || revision === existing.sessionRevision && conversationId !== existing.conversationId)) return;
+
+    if (!existing) {
+      let targetPaneCount = 0;
+      const prefix = `${targetId}::`;
+      for (const key of this.activePanes.keys()) {
+        if (key.startsWith(prefix)) targetPaneCount += 1;
+      }
+      if (targetPaneCount >= 16) return;
+    }
+
     for (const handler of this.clientEventHandlers) {
       try {
         handler(parsed);
       } catch {}
     }
-
-    const cascadeId = String(parsed.cascadeId || 'default-pane');
-    const paneSlotId = String(parsed.paneSlotId || cascadeId);
-    const conversationId = String(parsed.conversationId || '');
-    if (!conversationId) return;
-
-    const paneKey = `${targetId}::${paneSlotId}`;
-    const existing = this.activePanes.get(paneKey);
-    const revision = parsed.sessionRevision;
-    if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) return;
-    if (existing && (revision < existing.sessionRevision || revision === existing.sessionRevision && conversationId !== existing.conversationId)) return;
 
     if (parsed.type === 'SESSION_DETACHED') {
       if (!existing || revision !== existing.sessionRevision || conversationId !== existing.conversationId) return;

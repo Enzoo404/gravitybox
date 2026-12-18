@@ -15,8 +15,8 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, 
 
 use crate::error::HelperError;
 
-/// Maximum bytes accepted on stdin (1 MiB) to guard against unbounded allocation.
-pub const MAX_STDIN_BYTES: usize = 1024 * 1024;
+/// Maximum bytes accepted on stdin (4 MiB + framing headroom) matching backend IPC frame limit.
+pub const MAX_STDIN_BYTES: usize = 4 * 1024 * 1024 + 65_536;
 
 /// Maximum bytes allocated for a `TOKEN_USER` query (64 KiB).
 const MAX_TOKEN_USER_BYTES: usize = 64 * 1024;

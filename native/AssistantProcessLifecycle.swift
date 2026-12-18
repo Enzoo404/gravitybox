@@ -556,8 +556,9 @@ enum AntigravityLifecycleAgent {
             task.arguments = args
             task.standardOutput = FileHandle.nullDevice
             task.standardError = FileHandle.nullDevice
-            try? task.run()
-            task.waitUntilExit()
+            if (try? task.run()) != nil {
+                task.waitUntilExit()
+            }
         }
         if hadPlist {
             runLaunchctl(["bootout", "gui/\(uid)", plistURL.path])

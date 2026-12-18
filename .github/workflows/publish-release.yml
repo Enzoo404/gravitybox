@@ -59,6 +59,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node.js 22
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -77,6 +78,20 @@ jobs:
           mkdir -p "$RELEASE_DOWNLOAD_DIR"
           gh release download "$RELEASE_TAG" --dir "$RELEASE_DOWNLOAD_DIR"
 
+      - name: Cryptographically Verify SLSA Provenance via gh attestation verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${RELEASE_TAG#v}"
+          for asset in \
+            "GravityBox-${VER}-arm64.dmg" \
+            "GravityBox-${VER}-win-x64.zip" \
+            "GravityBox-${VER}-win-x64-setup.exe"; do
+            gh attestation verify "$RELEASE_DOWNLOAD_DIR/$asset" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml"
+          done
+
       - name: Verify Accepted Hash & Publish Without Rebuilding
         run: node tools/release-control.mjs publish
 
@@ -86,6 +101,7 @@ jobs:
     uses: ./.github/workflows/sync-homebrew-tap.yml
     with:
       tag: ${{ inputs.tag }}
+      allow_skip_missing_token: true
     secrets:
       HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
 
@@ -95,5 +111,6 @@ jobs:
     uses: ./.github/workflows/sync-scoop-bucket.yml
     with:
       tag: ${{ inputs.tag }}
+      allow_skip_missing_token: true
     secrets:
       SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}

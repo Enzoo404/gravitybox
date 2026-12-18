@@ -327,6 +327,7 @@
     "assistant_account.switched_to": "Switched to account: {email}",
     "assistant_account.target_fallback": "target account",
     "assistant_account.unknown_account": "Unknown Account",
+    "backend.error.busy": "Backend is busy; please retry shortly.",
     "backend.error.not_connected": "Backend not connected yet. Wait a moment or reconnect.",
     "backend.error.reply_invalid": "Invalid backend reply or connection lost",
     "backend.error.reply_timeout": "Backend response timed out; please retry",

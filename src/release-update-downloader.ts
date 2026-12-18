@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { warnThrottled } from './diag-log.js';
 import { sanitizeErrorMessage } from './errors.js';
 import { getActiveLocale, translate } from './i18n.js';
-import { atomicRenameWithRetry } from './platform/fs.js';
+import { atomicRenameWithRetry, isOwnedByCurrentUser } from './platform/fs.js';
 
 function appText(
   key: string,
@@ -162,7 +162,7 @@ async function hasPeHeader(filePath: string): Promise<boolean> {
 async function atomicWriteUtf8(targetPath: string, content: string, signal?: AbortSignal): Promise<void> {
   const tmpPath = `${targetPath}.${randomUUID()}.tmp`;
   try {
-    await writeFile(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+    await writeFile(tmpPath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     await atomicRenameWithRetry(tmpPath, targetPath, { signal });
   } catch (error) {
     await unlink(tmpPath).catch(() => {});
@@ -457,7 +457,7 @@ export class ReleaseUpdateDownloader {
     try {
       await mkdir(this.cacheDir, { recursive: true, mode: 0o700 });
       const dirStat = await lstat(this.cacheDir);
-      if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+      if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || !isOwnedByCurrentUser(dirStat)) {
         throw Object.assign(new Error(appText('update.error.save_failed')), { code: 'cache_dir_invalid' });
       }
       await this.cleanupStaleParts();

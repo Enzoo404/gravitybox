@@ -37,13 +37,25 @@ impl Drop for EnvCsrfScan {
 
 /// Redacted proxy environment variables extracted from a process's PEB environment block.
 /// Any `user:pass@` authority credentials are stripped immediately before storing here.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct EnvProxyScan {
     pub https_proxy: Option<String>,
     pub http_proxy: Option<String>,
     pub all_proxy: Option<String>,
     pub no_proxy: Option<String>,
     pub node_use_env_proxy: Option<String>,
+}
+
+impl std::fmt::Debug for EnvProxyScan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EnvProxyScan")
+            .field("https_proxy", &self.https_proxy.as_deref().map(|_| "[REDACTED]"))
+            .field("http_proxy", &self.http_proxy.as_deref().map(|_| "[REDACTED]"))
+            .field("all_proxy", &self.all_proxy.as_deref().map(|_| "[REDACTED]"))
+            .field("no_proxy", &self.no_proxy)
+            .field("node_use_env_proxy", &self.node_use_env_proxy)
+            .finish()
+    }
 }
 
 fn utf16_key_eq_ascii_ignore_case(slice: &[u16], expected: &str) -> bool {
@@ -92,14 +104,26 @@ pub fn scan_env_utf16_for_csrf(words: &[u16]) -> EnvCsrfScan {
             let val_slice = &entry[eq_idx + 1..];
             if !val_slice.is_empty() {
                 if utf16_key_eq_ascii_ignore_case(key, SERVER_CSRF_ENV_KEY) {
-                    let val = String::from_utf16_lossy(val_slice).trim().to_string();
-                    if !val.is_empty() {
-                        server_csrf = Some(val);
+                    let mut raw = String::from_utf16_lossy(val_slice);
+                    let trimmed = raw.trim().to_string();
+                    let mut raw_bytes = std::mem::take(&mut raw).into_bytes();
+                    crate::util::zeroize_bytes(&mut raw_bytes);
+                    if !trimmed.is_empty() {
+                        if let Some(prev) = server_csrf.replace(trimmed) {
+                            let mut pb = prev.into_bytes();
+                            crate::util::zeroize_bytes(&mut pb);
+                        }
                     }
                 } else if utf16_key_eq_ascii_ignore_case(key, SIDECAR_CSRF_ENV_KEY) {
-                    let val = String::from_utf16_lossy(val_slice).trim().to_string();
-                    if !val.is_empty() {
-                        sidecar_csrf = Some(val);
+                    let mut raw = String::from_utf16_lossy(val_slice);
+                    let trimmed = raw.trim().to_string();
+                    let mut raw_bytes = std::mem::take(&mut raw).into_bytes();
+                    crate::util::zeroize_bytes(&mut raw_bytes);
+                    if !trimmed.is_empty() {
+                        if let Some(prev) = sidecar_csrf.replace(trimmed) {
+                            let mut pb = prev.into_bytes();
+                            crate::util::zeroize_bytes(&mut pb);
+                        }
                     }
                 } else if utf16_key_eq_ascii_ignore_case(key, LS_ADDRESS_ENV_KEY) {
                     let val = String::from_utf16_lossy(val_slice);
@@ -114,10 +138,17 @@ pub fn scan_env_utf16_for_csrf(words: &[u16]) -> EnvCsrfScan {
         pos = end + 1;
     }
 
-    EnvCsrfScan {
-        csrf_token: server_csrf.or(sidecar_csrf),
-        ls_port,
-    }
+    let csrf_token = if let Some(s) = server_csrf {
+        if let Some(unused) = sidecar_csrf {
+            let mut b = unused.into_bytes();
+            crate::util::zeroize_bytes(&mut b);
+        }
+        Some(s)
+    } else {
+        sidecar_csrf
+    };
+
+    EnvCsrfScan { csrf_token, ls_port }
 }
 
 /// Scan a UTF-16LE Windows environment block (`KEY=VAL\0KEY2=VAL2\0\0`) for proxy settings only.

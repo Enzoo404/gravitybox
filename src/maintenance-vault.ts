@@ -1,4 +1,4 @@
-import { lstat, readdir, mkdir, readFile } from 'node:fs/promises';
+import { lstat, open, readdir, mkdir } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
@@ -18,7 +18,7 @@ import {
   type SubTargetSpec,
 } from './maintenance-catalog.js';
 import { bt } from './i18n.js';
-import { moveToSystemTrash, pathsEqual } from './platform/index.js';
+import { isOwnedByCurrentUser, moveToSystemTrash, pathsEqual, safeOpenFlagsNoFollow } from './platform/index.js';
 import {
   reverifySnapshotSourceBeforeMove,
   verifySnapshotIntegrity,
@@ -101,8 +101,16 @@ export async function listSnapshotHistory(host: MaintenanceVaultHost) {
     const dir = join(vaultRoot, id);
     try {
       const st = await lstat(dir);
-      if (st.isSymbolicLink() || !st.isDirectory()) continue;
-      const manifestRaw = await readFile(join(dir, '恢复清单.json'), 'utf8');
+      if (st.isSymbolicLink() || !st.isDirectory() || !isOwnedByCurrentUser(st)) continue;
+      let manifestRaw: string;
+      const mfh = await open(join(dir, '恢复清单.json'), safeOpenFlagsNoFollow());
+      try {
+        const mst = await mfh.stat();
+        if (!mst.isFile() || !isOwnedByCurrentUser(mst) || mst.size > 2 * 1024 * 1024) continue;
+        manifestRaw = (await mfh.readFile()).toString('utf8');
+      } finally {
+        await mfh.close().catch(() => {});
+      }
       const manifest = JSON.parse(manifestRaw) as MaintenanceManifest;
       const pendingRecovery = manifest.transaction ? ['prepared', 'recovery-required'].includes(manifest.transaction.phase) : false;
       const rolledBack = manifest.transaction?.phase === 'rolled-back' && manifest.transaction.purpose !== 'restore';
@@ -112,6 +120,7 @@ export async function listSnapshotHistory(host: MaintenanceVaultHost) {
       let restorableCount = 0;
       let fallbackBytes = 0;
       let fallbackFiles = 0;
+      let hasOutOfBoundsTarget = false;
       for (const m of moved) {
         const toPath = typeof m?.to === 'string' ? m.to : '';
         const fromPath = typeof m?.from === 'string' ? m.from : '';
@@ -120,14 +129,20 @@ export async function listSnapshotHistory(host: MaintenanceVaultHost) {
           : (toPath ? basename(toPath) : '');
         if (logicalName) logicalSet.add(logicalName);
         if (toPath && !manifest.restoredAt) {
+          const expectedSidecars = extractExpectedSidecars(manifest, m);
+          const sidecarOutOfBounds = expectedSidecars.some(sc => !isStrictSubpath(dir, sc.to));
+          if (!isStrictSubpath(dir, toPath) || sidecarOutOfBounds) {
+            hasOutOfBoundsTarget = true;
+            continue;
+          }
           integrityTargets.push({
             from: fromPath,
             to: toPath,
-            requiredSidecars: extractExpectedSidecars(manifest, m),
+            requiredSidecars: expectedSidecars,
           });
           try {
             const targetStat = await lstat(toPath);
-            if (!targetStat.isSymbolicLink() && (targetStat.isDirectory() || targetStat.isFile())) {
+            if (!targetStat.isSymbolicLink() && isOwnedByCurrentUser(targetStat) && (targetStat.isDirectory() || targetStat.isFile())) {
               const sidecarsIntact = await hasAllExpectedSidecarsPresent(manifest, m);
               if (sidecarsIntact) {
                 restorableCount++;
@@ -143,8 +158,11 @@ export async function listSnapshotHistory(host: MaintenanceVaultHost) {
       }
       let integrityStatus: SnapshotIntegrityStatus | undefined;
       let integrityReason: string | undefined;
-      const structurallyRestorable = !rolledBack && !manifest.interrupted && !manifest.restoredAt && restorableCount > 0 && restorableCount === moved.length;
-      if (!pendingRecovery && structurallyRestorable) {
+      const structurallyRestorable = !hasOutOfBoundsTarget && !rolledBack && !manifest.interrupted && !manifest.restoredAt && restorableCount > 0 && restorableCount === moved.length;
+      if (hasOutOfBoundsTarget) {
+        integrityStatus = 'corrupted';
+        integrityReason = 'snapshot target path escapes snapshot directory';
+      } else if (!pendingRecovery && structurallyRestorable) {
         const report = await verifySnapshotIntegrity(manifest, integrityTargets);
         integrityStatus = report.status;
         integrityReason = report.reason;

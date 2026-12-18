@@ -54,6 +54,17 @@ struct CredWriteInput {
     value: String,
 }
 
+impl Drop for CredWriteInput {
+    fn drop(&mut self) {
+        let mut s = std::mem::take(&mut self.service).into_bytes();
+        zeroize_bytes(&mut s);
+        let mut a = std::mem::take(&mut self.account).into_bytes();
+        zeroize_bytes(&mut a);
+        let mut v = std::mem::take(&mut self.value).into_bytes();
+        zeroize_bytes(&mut v);
+    }
+}
+
 #[derive(Serialize, Debug)]
 pub struct CredWriteResponse {
     pub ok: bool,

@@ -16,7 +16,15 @@ import { resolveVerifiedWinBinaryHashes, verifiedReleasePath } from './paths.mjs
  * B05-11 强契约：macOS 必须在写入 `.cache/gate/verified-release.json` 之前先执行一致性校验（尤其是 `--strict`）；
  * strict 失败时立刻抛错中止，绝不写入或刷新旧验证凭证。
  */
-export async function finalizeReleaseStamp({ root, version, initialDigest, initialWinDigest, strict, scope }) {
+export async function finalizeReleaseStamp({
+  root,
+  version,
+  initialDigest,
+  initialWinDigest,
+  strict,
+  scope,
+  installedApp = '/Applications/GravityBox.app',
+}) {
   const isWin = process.platform === 'win32';
   const isMac = process.platform === 'darwin';
 
@@ -41,9 +49,9 @@ export async function finalizeReleaseStamp({ root, version, initialDigest, initi
       artifacts: await collectReleaseArtifacts(root),
       winHelperSha256,
       desktopBinarySha256,
-      stage: strict ? 'final_verified' : 'build_verified',
-      manualAcceptanceVerified: Boolean(strict),
-      strictConsistency: strict,
+      stage: 'build_verified',
+      manualAcceptanceVerified: false,
+      strictConsistency: false,
       at: new Date().toISOString(),
       version,
       ...recordedScopeFields(scope),
@@ -71,9 +79,9 @@ export async function finalizeReleaseStamp({ root, version, initialDigest, initi
       digest,
       vendorEvidence: await vendorEvidence(root),
       artifacts: await collectReleaseArtifacts(root),
-      stage: strict ? 'final_verified' : 'build_verified',
-      manualAcceptanceVerified: Boolean(strict),
-      strictConsistency: strict,
+      stage: 'build_verified',
+      manualAcceptanceVerified: false,
+      strictConsistency: false,
       at: new Date().toISOString(),
       version,
       ...recordedScopeFields(scope),
@@ -81,15 +89,15 @@ export async function finalizeReleaseStamp({ root, version, initialDigest, initi
   }
 
   if (isMac) {
-    const release = await checkReleaseConsistency({ root, digest, strict });
+    const release = await checkReleaseConsistency({ root, digest, strict, installedApp });
     for (const line of renderReleaseConsistency(release)) process.stdout.write(`${line}\n`);
     if (strict && release.warnings.length) {
       throw new Error(`发布一致性检查未通过（--strict，${release.warnings.length} 项警告），已拒绝写入或刷新验证凭证`);
     }
   } else if (isWin) {
-    process.stdout.write('[gate] Windows 平台跳过 macOS DMG 发布一致性检查\n');
+    process.stdout.write('[gate] Windows 平台跳过 macOS DMG 发布一致性检查（manualAcceptanceVerified=false）\n');
   } else {
-    process.stdout.write(`[gate] ${process.platform} 平台跳过 macOS DMG 发布一致性检查\n`);
+    process.stdout.write(`[gate] ${process.platform} 平台跳过 macOS DMG 发布一致性检查（manualAcceptanceVerified=false）\n`);
   }
 
   await writeFile(tempVerifiedPath, `${JSON.stringify(verifiedPayload, null, 2)}\n`, 'utf8');

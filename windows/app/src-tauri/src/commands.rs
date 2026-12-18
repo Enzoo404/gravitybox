@@ -292,6 +292,33 @@ pub async fn install_windows_update(
         let cache_dir = resolve_update_cache_dir();
         let installer_path =
             verify_cached_installer_production(&cache_dir, &clean_version, &backend_expected)?;
+        // Windows TOCTOU 防护：以 FILE_SHARE_READ | FILE_FLAG_OPEN_REPARSE_POINT 单句柄锁定 staged_exe，
+        // 直接在已锁定句柄上校验非重解析点并流式复算 SHA-256，彻底关闭停止后端期间的替换窗口。
+        #[cfg(windows)]
+        let _staged_read_lock = {
+            use crate::updater::compute_reader_sha256;
+            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+            const FILE_SHARE_READ: u32 = 0x0000_0001;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            let mut lock_file = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&installer_path)
+                .map_err(|e| format!("无法锁定已校验安装包以防篡改：{}", e))?;
+            let meta = lock_file
+                .metadata()
+                .map_err(|e| format!("无法读取已锁定安装包属性：{}", e))?;
+            if !meta.is_file() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                return Err("安装包路径无效或为符号链接，已停止更新。".to_string());
+            }
+            let (locked_sha, _) = compute_reader_sha256(&mut lock_file)?;
+            if locked_sha != backend_expected {
+                return Err("安装包持锁复核摘要不一致，已停止安装。".to_string());
+            }
+            lock_file
+        };
         write_pending_receipt(
             &state_dir,
             env!("CARGO_PKG_VERSION"),
@@ -305,6 +332,8 @@ pub async fn install_windows_update(
             mgr.resume_after_aborted_shutdown();
             return Err(err);
         }
+        #[cfg(windows)]
+        drop(_staged_read_lock);
         Ok((installer_path, install_dir))
     })
     .await

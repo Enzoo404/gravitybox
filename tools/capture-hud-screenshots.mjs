@@ -442,6 +442,8 @@ export async function captureHudScreenshots({ outDir = defaultOutDir } = {}) {
       [
         '--headless=new',
         '--disable-gpu',
+        '--use-mock-keychain',
+        '--password-store=basic',
         `--user-data-dir=${profileDir}`,
         '--remote-debugging-port=0',
         '--no-first-run',

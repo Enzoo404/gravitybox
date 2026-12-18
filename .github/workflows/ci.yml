@@ -37,6 +37,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Classify Changed Files
         id: filter
@@ -52,6 +53,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # zizmor: ignore[cache-poisoning] (v7.2.0) read-only CI (contents: read), publishes no release artifacts
         with:
@@ -62,7 +65,7 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Static Docs, Privacy, Architecture, Invariants & Security Gates
-        run: node tools/gate.mjs pr --only docs-source,privacy,arch,biome,invariants,workflow-sec,dep-audit,release-contracts --no-cache --sarif
+        run: node tools/gate.mjs pr --only docs-source,privacy,arch,biome,invariants,workflow-sec,dep-audit,release-contracts --no-cache --strict --sarif
 
       - name: Upload Static Gate SARIF Report
         if: always()
@@ -80,6 +83,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # zizmor: ignore[cache-poisoning] (v7.2.0) read-only CI (contents: read), publishes no release artifacts
         with:
@@ -122,6 +127,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # zizmor: ignore[cache-poisoning] (v7.2.0) read-only CI (contents: read), publishes no release artifacts
         with:
@@ -166,6 +173,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # zizmor: ignore[cache-poisoning] (v7.2.0) read-only CI (contents: read), publishes no release artifacts
         with:

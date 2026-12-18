@@ -134,6 +134,20 @@ final class InsightsPage: NSObject {
             self.selectedEnvironmentId = nextId
             self.app.insightsSelectedEnvironment = nextId
             self.syncScopeButton()
+            if let cached = self.app.cachedInsightsBootstrapReport(
+                range: self.currentRangeKey,
+                accountId: self.selectedAccountId,
+                environmentId: self.selectedEnvironmentId
+            ) {
+                self.latestReport = cached
+                self.committedScope = CommittedInsightsScope(
+                    range: self.currentRangeKey,
+                    accountId: self.selectedAccountId,
+                    environmentId: self.selectedEnvironmentId,
+                    snapshotId: nil
+                )
+                self.applyReport(cached)
+            }
             self.fetch(force: false)
         }
         rebuildEnvironmentPill(breakdown: nil, hasSshFlag: false)

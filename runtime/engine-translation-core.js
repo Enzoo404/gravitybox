@@ -246,23 +246,36 @@ export function createEngineTranslationCore({
     return undefined;
   }
 
+  function splitOuterWhitespace(str) {
+    let start = 0;
+    const len = str.length;
+    while (start < len && /\s/.test(str[start])) start++;
+    let end = len;
+    while (end > start && /\s/.test(str[end - 1])) end--;
+    return [str.slice(0, start), str.slice(end)];
+  }
+
   function translateSshErrorText(original, el) {
     lastMatchedKeys = [];
+    if (String(original).length > 8000) return original;
     const lines = String(original).split('\n');
     let changed = false;
     const out = lines.map((rawLine) => {
-      const lead = rawLine.match(/^\s*/)[0];
-      const tail = rawLine.match(/\s*$/)[0];
+      const [lead, tail] = splitOuterWhitespace(rawLine);
       const trimmed = rawLine.trim();
       if (!trimmed || /^Logs:\s+\S+/i.test(trimmed)) return rawLine;
       const codeMatch = trimmed.match(/^([A-Z][A-Z0-9_]{2,}:\s+)([\s\S]+)$/);
       const codePrefix = codeMatch ? codeMatch[1] : '';
       const body = codeMatch ? codeMatch[2] : trimmed;
-      const reportedMatch = body.match(/^(.+?)\s+reported:\s*([\s\S]*)$/);
-      if (reportedMatch) {
-        lastMatchedKeys.push('{host} reported: {detail}');
-        changed = true;
-        return `${lead}${codePrefix}${reportedMatch[1]} 返回：${reportedMatch[2]}${tail}`;
+      const reportedIdx = body.indexOf(' reported:');
+      if (reportedIdx > 0) {
+        const hostPart = body.slice(0, reportedIdx).trim();
+        const detailPart = body.slice(reportedIdx + ' reported:'.length).trimStart();
+        if (hostPart) {
+          lastMatchedKeys.push('{host} reported: {detail}');
+          changed = true;
+          return `${lead}${codePrefix}${hostPart} 返回：${detailPart}${tail}`;
+        }
       }
       const normBody = normalize(body);
       if (!normBody || /(?:https?:\/\/|^(?:\/|~\/|[A-Za-z]:\\))/.test(normBody)) return rawLine;
@@ -283,6 +296,12 @@ export function createEngineTranslationCore({
 
   function translation(original, el, kind = undefined) {
     lastMatchedKeys = [];
+    if (typeof original !== 'string' || original.length === 0) return original;
+    const isSshErrEl = Boolean(
+      el?.closest?.('[data-testid="ssh-connect-error"],[data-testid="toast-notification"][data-notification-tag="ssh-connect-failed"]'),
+    );
+    if (!isSshErrEl && original.length > 2400) return original;
+    if (isSshErrEl && original.length > 8000) return original;
     const key = normalize(original);
     if (el?.closest?.('[data-testid="ssh-config-file-name"],[data-testid="ssh-config-file"]') && /\s+\(default\)$/i.test(key)) {
       const localized = original.replace(/\s+\(default\)(\s*)$/i, '（默认）$1');
@@ -291,16 +310,19 @@ export function createEngineTranslationCore({
     const permissionPresetLabel = resolvePermissionPresetLabel(key, el);
     if (permissionPresetLabel !== undefined) {
       lastMatchedKeys = [key];
-      return original.match(/^\s*/)[0] + permissionPresetLabel + original.match(/\s*$/)[0];
+      const [lead, tail] = splitOuterWhitespace(original);
+      return lead + permissionPresetLabel + tail;
     }
-    if (el?.closest?.('[data-testid="ssh-connect-error"],[data-testid="toast-notification"][data-notification-tag="ssh-connect-failed"]')
-        && (original.includes('\n') || /^.+\s+reported:\s*/i.test(key) || /^[A-Z][A-Z0-9_]{2,}:\s+/.test(key))) {
+    if (isSshErrEl && (original.includes('\n') || key.toLowerCase().includes(' reported:') || /^[A-Z][A-Z0-9_]{2,}:\s+/.test(key))) {
       return translateSshErrorText(original, el);
     }
     if (!key || !/[A-Za-z]/.test(key) || /^(?:https?:\/\/|\/|~\/|[A-Za-z]:\\)/.test(key)) return original;
-    if (/https?:\/\/|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/.test(key)) {
+    if ((key.includes('://') || key.includes('@')) && /https?:\/\/|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/.test(key)) {
       const templated = matchTemplate(key, el);
-      if (templated !== undefined) return original.match(/^\s*/)[0] + templated + original.match(/\s*$/)[0];
+      if (templated !== undefined) {
+        const [lead, tail] = splitOuterWhitespace(original);
+        return lead + templated + tail;
+      }
       return original;
     }
     if (isBrandName(key)) return original;

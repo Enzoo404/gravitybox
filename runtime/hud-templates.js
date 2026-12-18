@@ -303,7 +303,6 @@ export function renderModelStagesListInto({ listEl, host, stages, isDark, locale
     listEl.__gbStagesSig = '';
     if (typeof listEl.replaceChildren === 'function') listEl.replaceChildren();
     listEl.textContent = '';
-    listEl.innerHTML = '';
     return;
   }
   const sigParts = [`${isDark ? 1 : 0}|${locale || ''}`];

@@ -1,6 +1,10 @@
 import {
   chmodSync,
+  closeSync,
   existsSync,
+  fsyncSync,
+  lstatSync,
+  openSync,
   readFileSync,
   renameSync,
   statfsSync,
@@ -8,7 +12,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   type LedgerVerificationSnapshot,
@@ -17,13 +21,22 @@ import {
 } from './ledger-compact-backup.js';
 import { copyV2DataIntoV3Stage } from './ledger-migrate-v3-copy.js';
 import {
+  captureParityFingerprint,
+  captureUnifiedVerificationSnapshot,
+  diffParityFingerprints,
+  hasPendingAppUpdateTransaction,
+  isValidParityFingerprint,
+  type ParityFingerprint,
+} from './ledger-migrate-v3-verify.js';
+import {
   createV3BaseTables,
   getLedgerUserVersion,
   hasV3EventsTable,
   LEDGER_SCHEMA_VERSION_V2,
   LEDGER_SCHEMA_VERSION_V3,
 } from './ledger-schema-v3.js';
-import { hasRateProfilesTable, hasTable, rateProfilesLeftJoinSql, resolvedRatePriceExpr } from './ledger-storage.js';
+
+export { captureUnifiedVerificationSnapshot, hasPendingAppUpdateTransaction };
 
 export interface LedgerV3MigrationResult {
   migrated: boolean;
@@ -46,32 +59,15 @@ export interface LedgerV3MigrationOptions {
   };
 }
 
-interface ParityFingerprint {
-  instanceId: string | null;
-  snapshot: LedgerVerificationSnapshot;
-  tableCounts: Record<string, number>;
-}
-
 interface SwapJournalPayload {
-  backupPath: string;
-  stagePath: string;
+  version?: number;
+  dbPath?: string;
+  backupPath?: string;
+  stagePath?: string;
+  sourceInstanceId?: string | null;
+  expectedFingerprint?: ParityFingerprint;
   createdAt: number;
 }
-
-const SECONDARY_COUNT_TABLES = [
-  'event_revisions',
-  'event_aliases',
-  'event_alias_sequences',
-  'rate_locks',
-  'rate_changes',
-  'snapshot_pins',
-  'sync_receipts',
-  'sync_receipts_by_env',
-  'local_source_receipts',
-  'quota_cycle_snapshots',
-  'quota_cycle_snapshot_observations',
-  'quota_cycle_snapshot_legacy_bounds',
-] as const;
 
 export function getV3MigrationPaths(dbPath: string): {
   stagePath: string;
@@ -85,10 +81,32 @@ export function getV3MigrationPaths(dbPath: string): {
   };
 }
 
+export function hasPendingV3MigrationArtifacts(dbPath: string): boolean {
+  const { backupPath, journalPath } = getV3MigrationPaths(dbPath);
+  if (existsSync(journalPath)) return true;
+  if (!existsSync(dbPath) && existsSync(backupPath)) return true;
+  return false;
+}
+
+function isSymlinkPath(targetPath: string): boolean {
+  try {
+    return lstatSync(targetPath).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function assertNotSymlinkPath(targetPath: string, label: string): void {
+  if (isSymlinkPath(targetPath)) {
+    throw new Error(`Refusing ledger migration operation on symbolic link (${label}): ${targetPath}`);
+  }
+}
+
 function removeDbWithSidecars(targetPath: string): void {
+  if (isSymlinkPath(targetPath)) return;
   removeFileQuietly(targetPath);
-  removeFileQuietly(`${targetPath}-wal`);
-  removeFileQuietly(`${targetPath}-shm`);
+  if (!isSymlinkPath(`${targetPath}-wal`)) removeFileQuietly(`${targetPath}-wal`);
+  if (!isSymlinkPath(`${targetPath}-shm`)) removeFileQuietly(`${targetPath}-shm`);
 }
 
 function renameSyncWithRetry(fromPath: string, toPath: string): void {
@@ -110,21 +128,71 @@ function renameSyncWithRetry(fromPath: string, toPath: string): void {
   throw lastError;
 }
 
+function fsyncFileBestEffort(filePath: string): void {
+  let fd: number | null = null;
+  try {
+    try {
+      // Windows FlushFileBuffers requires write access ('r+'); fall back to 'r' for read-only POSIX files.
+      fd = openSync(filePath, 'r+');
+    } catch (openErr) {
+      const openCode = (openErr as NodeJS.ErrnoException | undefined)?.code;
+      if (process.platform === 'win32' || (openCode !== 'EACCES' && openCode !== 'EROFS' && openCode !== 'EPERM')) {
+        throw openErr;
+      }
+      fd = openSync(filePath, 'r');
+    }
+    fsyncSync(fd);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'EBADF' && code !== 'EPERM' && code !== 'EACCES') {
+      throw error;
+    }
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+function fsyncDirBestEffort(dirPath: string): void {
+  if (process.platform === 'win32') return;
+  let fd: number | null = null;
+  try {
+    fd = openSync(dirPath, 'r');
+    fsyncSync(fd);
+  } catch {
+    // Some filesystems do not support fsync on directories (EINVAL/ENOTSUP)
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
 function unlinkSyncWithRetry(targetPath: string): void {
-  if (!existsSync(targetPath)) return;
-  const maxAttempts = process.platform === 'win32' ? 8 : 2;
+  if (!existsSync(targetPath) || isSymlinkPath(targetPath)) return;
+  const maxAttempts = process.platform === 'win32' ? 8 : 3;
+  let lastError: unknown = null;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
       unlinkSync(targetPath);
       return;
     } catch (error) {
+      lastError = error;
       const code = (error as NodeJS.ErrnoException | undefined)?.code;
       if (code === 'ENOENT') return;
-      if (process.platform !== 'win32' || (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES')) {
-        return;
+      if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') {
+        throw error;
       }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1));
     }
+  }
+  if (existsSync(targetPath)) {
+    throw lastError ?? new Error(`Failed to unlink sidecar file: ${targetPath}`);
   }
 }
 
@@ -137,14 +205,14 @@ function setPosixPrivateMode(filePath: string): void {
   }
 }
 
-function probeDbHealthyV3(filePath: string): boolean {
-  if (!existsSync(filePath)) return false;
+function probeDbHealthyV2(filePath: string): boolean {
+  if (!existsSync(filePath) || isSymlinkPath(filePath)) return false;
   let conn: DatabaseSync | null = null;
   try {
     conn = new DatabaseSync(filePath, { readOnly: true });
-    if (getLedgerUserVersion(conn) !== LEDGER_SCHEMA_VERSION_V3) return false;
-    if (!hasV3EventsTable(conn)) return false;
-    return verifyDatabaseIntegrity(conn).ok;
+    if (getLedgerUserVersion(conn) !== LEDGER_SCHEMA_VERSION_V2) return false;
+    const quick = conn.prepare('PRAGMA quick_check(1)').get() as { quick_check?: unknown } | undefined;
+    return String(quick?.quick_check ?? '') === 'ok';
   } catch {
     return false;
   } finally {
@@ -154,225 +222,184 @@ function probeDbHealthyV3(filePath: string): boolean {
   }
 }
 
+function readFingerprintFromReadOnlyDb(filePath: string, expectedVersion: number): ParityFingerprint | null {
+  if (!existsSync(filePath) || isSymlinkPath(filePath)) return null;
+  let conn: DatabaseSync | null = null;
+  try {
+    conn = new DatabaseSync(filePath, { readOnly: true });
+    if (getLedgerUserVersion(conn) !== expectedVersion) return null;
+    if (expectedVersion === LEDGER_SCHEMA_VERSION_V3) {
+      if (!hasV3EventsTable(conn)) return null;
+      if (!verifyDatabaseIntegrity(conn).ok) return null;
+    } else {
+      const quick = conn.prepare('PRAGMA quick_check(1)').get() as { quick_check?: unknown } | undefined;
+      if (String(quick?.quick_check ?? '') !== 'ok') return null;
+    }
+    return captureParityFingerprint(conn);
+  } catch {
+    return null;
+  } finally {
+    try {
+      conn?.close();
+    } catch {}
+  }
+}
+
+function verifyV3CandidateMatchesBaseline(
+  candidatePath: string,
+  expectedFromJournal: ParityFingerprint | null,
+  localBackupPath: string,
+): boolean {
+  const candidateFp = readFingerprintFromReadOnlyDb(candidatePath, LEDGER_SCHEMA_VERSION_V3);
+  if (!candidateFp) return false;
+
+  const hasLocalBackup = existsSync(localBackupPath);
+  if (hasLocalBackup) {
+    const backupFp = readFingerprintFromReadOnlyDb(localBackupPath, LEDGER_SCHEMA_VERSION_V2);
+    if (!backupFp) {
+      // Backup exists on disk but cannot be verified as intact v2 — refuse to declare candidate verified & delete backup.
+      return false;
+    }
+    if (expectedFromJournal && diffParityFingerprints(expectedFromJournal, backupFp).length > 0) {
+      return false;
+    }
+    return diffParityFingerprints(backupFp, candidateFp).length === 0;
+  }
+
+  if (!expectedFromJournal) {
+    // Neither an intact local v2 backup nor a valid expected business fingerprint is available.
+    return false;
+  }
+  return diffParityFingerprints(expectedFromJournal, candidateFp).length === 0;
+}
+
 /**
  * Recovers from a crash that occurred during the two-step rename swap of a v2 -> v3 migration,
  * and cleans up any orphaned `.v3-stage.tmp` files.
+ *
+ * Security & data-integrity invariants:
+ * - Caller MUST hold the cross-process ledger lease (`dbPath + '.lock'`).
+ * - Always derives fixed sibling paths from `dbPath`; NEVER deletes or renames paths read from journal JSON.
+ * - Rejects symbolic links and stale journals copied from another directory.
+ * - Never deletes `backupPath` unless the live v3 DB matches the full business fingerprint of the source v2 DB.
  */
 export function recoverInterruptedV3MigrationIfNeeded(dbPath: string): boolean {
   const { stagePath, backupPath, journalPath } = getV3MigrationPaths(dbPath);
+  assertNotSymlinkPath(dbPath, 'dbPath');
+  assertNotSymlinkPath(stagePath, 'stagePath');
+  assertNotSymlinkPath(backupPath, 'backupPath');
+  assertNotSymlinkPath(journalPath, 'journalPath');
+
   if (!existsSync(journalPath)) {
+    // If primary is missing while a healthy sibling v2 backup remains, restore it immediately.
+    if (!existsSync(dbPath) && existsSync(backupPath) && probeDbHealthyV2(backupPath)) {
+      removeFileQuietly(`${dbPath}-wal`);
+      removeFileQuietly(`${dbPath}-shm`);
+      renameSyncWithRetry(backupPath, dbPath);
+      removeDbWithSidecars(stagePath);
+      return true;
+    }
     if (existsSync(stagePath)) {
       removeDbWithSidecars(stagePath);
     }
     return false;
   }
 
-  let journal: SwapJournalPayload | null = null;
+  const resolvedDb = resolve(dbPath);
+  const resolvedBackup = resolve(backupPath);
+  const resolvedStage = resolve(stagePath);
+
+  let journalExpectedFp: ParityFingerprint | null = null;
+  let journalPathMismatch = false;
   try {
     const parsed = JSON.parse(readFileSync(journalPath, 'utf8')) as Partial<SwapJournalPayload>;
-    if (typeof parsed?.backupPath === 'string' && typeof parsed?.stagePath === 'string') {
-      journal = {
-        backupPath: parsed.backupPath,
-        stagePath: parsed.stagePath,
-        createdAt: Number(parsed.createdAt ?? 0),
-      };
+    if (typeof parsed?.dbPath === 'string' && resolve(parsed.dbPath) !== resolvedDb) {
+      journalPathMismatch = true;
+    }
+    if (typeof parsed?.backupPath === 'string' && resolve(parsed.backupPath) !== resolvedBackup) {
+      journalPathMismatch = true;
+    }
+    if (typeof parsed?.stagePath === 'string' && resolve(parsed.stagePath) !== resolvedStage) {
+      journalPathMismatch = true;
+    }
+    if (!journalPathMismatch && isValidParityFingerprint(parsed?.expectedFingerprint)) {
+      journalExpectedFp = parsed.expectedFingerprint;
     }
   } catch {
-    journal = null;
+    journalExpectedFp = null;
   }
 
-  const effectiveBackup = journal?.backupPath ?? backupPath;
-  const effectiveStage = journal?.stagePath ?? stagePath;
+  // If the journal came from another directory (e.g. copied state dir), never touch the external paths
+  // and refuse to auto-delete local backup unless verified against local files.
+  if (journalPathMismatch) {
+    if (existsSync(dbPath) && !existsSync(backupPath)) {
+      removeDbWithSidecars(stagePath);
+      removeFileQuietly(journalPath);
+      return false;
+    }
+    if (!existsSync(dbPath) && existsSync(backupPath) && probeDbHealthyV2(backupPath)) {
+      removeFileQuietly(`${dbPath}-wal`);
+      removeFileQuietly(`${dbPath}-shm`);
+      renameSyncWithRetry(backupPath, dbPath);
+      removeDbWithSidecars(stagePath);
+      removeFileQuietly(journalPath);
+      return true;
+    }
+    // Keep both dbPath and backupPath untouched when a relocated journal is ambiguous.
+    return false;
+  }
 
   if (existsSync(dbPath)) {
-    if (probeDbHealthyV3(dbPath)) {
-      removeDbWithSidecars(effectiveBackup);
-      removeDbWithSidecars(effectiveStage);
+    // Case A: Crash happened after writing journal but before moving original v2 -> backupPath.
+    if (!existsSync(backupPath) && probeDbHealthyV2(dbPath)) {
+      removeDbWithSidecars(stagePath);
       removeFileQuietly(journalPath);
       return true;
     }
-    if (existsSync(effectiveBackup)) {
+    // Case B: Live DB is v3 and matches the exact source business fingerprint -> safe to finalize & drop backup.
+    if (verifyV3CandidateMatchesBaseline(dbPath, journalExpectedFp, backupPath)) {
+      removeDbWithSidecars(backupPath);
+      removeDbWithSidecars(stagePath);
+      removeFileQuietly(journalPath);
+      return true;
+    }
+    // Case C: Live DB failed parity/integrity (e.g. truncated/missing rows/tampered) -> roll back to intact local v2 backup.
+    if (existsSync(backupPath) && probeDbHealthyV2(backupPath)) {
       removeDbWithSidecars(dbPath);
-      renameSyncWithRetry(effectiveBackup, dbPath);
-      removeDbWithSidecars(effectiveStage);
+      renameSyncWithRetry(backupPath, dbPath);
+      removeDbWithSidecars(stagePath);
       removeFileQuietly(journalPath);
       return true;
     }
-    removeFileQuietly(journalPath);
+    // Neither live DB nor local backup can be verified safely — preserve all files and refuse destructive cleanup.
     return false;
   }
 
   // Primary path missing because crash landed right after moving dbPath -> backupPath.
-  if (existsSync(effectiveStage) && probeDbHealthyV3(effectiveStage)) {
+  if (existsSync(stagePath) && verifyV3CandidateMatchesBaseline(stagePath, journalExpectedFp, backupPath)) {
     removeFileQuietly(`${dbPath}-wal`);
     removeFileQuietly(`${dbPath}-shm`);
-    renameSyncWithRetry(effectiveStage, dbPath);
+    renameSyncWithRetry(stagePath, dbPath);
     setPosixPrivateMode(dbPath);
-    if (probeDbHealthyV3(dbPath)) {
-      removeDbWithSidecars(effectiveBackup);
+    if (verifyV3CandidateMatchesBaseline(dbPath, journalExpectedFp, backupPath)) {
+      removeDbWithSidecars(backupPath);
       removeFileQuietly(journalPath);
       return true;
     }
     removeDbWithSidecars(dbPath);
   }
 
-  if (existsSync(effectiveBackup)) {
+  if (existsSync(backupPath) && probeDbHealthyV2(backupPath)) {
     removeFileQuietly(`${dbPath}-wal`);
     removeFileQuietly(`${dbPath}-shm`);
-    renameSyncWithRetry(effectiveBackup, dbPath);
-    removeDbWithSidecars(effectiveStage);
+    renameSyncWithRetry(backupPath, dbPath);
+    removeDbWithSidecars(stagePath);
     removeFileQuietly(journalPath);
     return true;
   }
 
-  removeDbWithSidecars(effectiveStage);
-  removeFileQuietly(journalPath);
+  // Backup missing or unreadable — preserve remaining artifacts rather than deleting them blindly.
   return false;
-}
-
-export function captureUnifiedVerificationSnapshot(db: DatabaseSync): LedgerVerificationSnapshot {
-  const isV3 = hasV3EventsTable(db);
-  const hasAliases = hasTable(db, 'event_aliases');
-  const hasRateLocks = hasTable(db, 'rate_locks');
-  const hasRevisions = hasTable(db, 'event_revisions');
-  const hasProfiles = hasRateProfilesTable(db);
-  const aliasJoin = hasAliases ? 'LEFT JOIN event_aliases a ON a.legacy_key = e.event_key' : '';
-  const aliasWhere = hasAliases ? 'WHERE a.legacy_key IS NULL' : '';
-
-  const totalEventsRows = Number(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n ?? 0);
-  const evRow = isV3
-    ? (db
-        .prepare(
-          `SELECT COUNT(*) AS cnt,
-                  COALESCE(SUM(e.input_tokens), 0) AS in_tok,
-                  COALESCE(SUM(e.output_tokens), 0) AS out_tok,
-                  COALESCE(SUM(e.cached_tokens), 0) AS ca_tok,
-                  COALESCE(SUM(e.cache_write_tokens), 0) AS cw_tok,
-                  COALESCE(SUM(e.total_tokens), 0) AS tot_tok
-           FROM events e
-           ${aliasJoin}
-           ${aliasWhere}`,
-        )
-        .get() as Record<string, unknown>)
-    : (db
-        .prepare(
-          `SELECT COUNT(*) AS cnt,
-                  COALESCE(SUM(CAST(json_extract(e.payload, '$.input_tokens') AS INTEGER)), 0) AS in_tok,
-                  COALESCE(SUM(CAST(json_extract(e.payload, '$.output_tokens') AS INTEGER)), 0) AS out_tok,
-                  COALESCE(SUM(CAST(json_extract(e.payload, '$.cached_tokens') AS INTEGER)), 0) AS ca_tok,
-                  COALESCE(SUM(COALESCE(CAST(json_extract(e.payload, '$.cache_write_tokens') AS INTEGER), 0)), 0) AS cw_tok,
-                  COALESCE(SUM(CAST(json_extract(e.payload, '$.total_tokens') AS INTEGER)), 0) AS tot_tok
-           FROM events e
-           ${aliasJoin}
-           ${aliasWhere}`,
-        )
-        .get() as Record<string, unknown>);
-
-  let activeLockedCount = 0;
-  let activeLockedUsd = 0;
-  let unmatchedReceiptCount = 0;
-  let unmatchedReceiptUsd = 0;
-  if (hasRateLocks) {
-    const joinProfiles = rateProfilesLeftJoinSql('l', 'rp', hasProfiles);
-    const priceExpr = resolvedRatePriceExpr('l', 'rp', hasProfiles);
-    const lockRow = db
-      .prepare(
-        `SELECT COUNT(*) AS cnt, COALESCE(SUM(l.usd), 0) AS usd
-         FROM events e
-         ${aliasJoin}
-         JOIN rate_locks l ON l.event_key = e.event_key
-         ${joinProfiles}
-         ${aliasWhere ? `${aliasWhere} AND` : 'WHERE'} ${priceExpr} IS NOT NULL`,
-      )
-      .get() as { cnt?: unknown; usd?: unknown };
-    activeLockedCount = Number(lockRow?.cnt ?? 0);
-    activeLockedUsd = Number(lockRow?.usd ?? 0);
-
-    const unmatchedRow = db
-      .prepare(
-        hasAliases
-          ? 'SELECT COUNT(*) AS cnt, COALESCE(SUM(l.usd), 0) AS usd FROM rate_locks l LEFT JOIN events e ON e.event_key = l.event_key LEFT JOIN event_aliases a ON a.legacy_key = l.event_key WHERE e.event_key IS NULL AND a.legacy_key IS NULL'
-          : 'SELECT COUNT(*) AS cnt, COALESCE(SUM(l.usd), 0) AS usd FROM rate_locks l LEFT JOIN events e ON e.event_key = l.event_key WHERE e.event_key IS NULL',
-      )
-      .get() as { cnt?: unknown; usd?: unknown };
-    unmatchedReceiptCount = Number(unmatchedRow?.cnt ?? 0);
-    unmatchedReceiptUsd = Number(unmatchedRow?.usd ?? 0);
-  }
-
-  const maxSeq = hasRevisions
-    ? Number(db.prepare('SELECT COALESCE(MAX(seq), 0) AS n FROM event_revisions').get()?.n ?? 0)
-    : 0;
-
-  return {
-    activeEventCount: Number(evRow?.cnt ?? 0),
-    totalEventsRows,
-    totalInputTokens: Number(evRow?.in_tok ?? 0),
-    totalOutputTokens: Number(evRow?.out_tok ?? 0),
-    totalCachedTokens: Number(evRow?.ca_tok ?? 0),
-    totalCacheWriteTokens: Number(evRow?.cw_tok ?? 0),
-    totalTokens: Number(evRow?.tot_tok ?? 0),
-    activeLockedCount,
-    activeLockedUsd,
-    unmatchedReceiptCount,
-    unmatchedReceiptUsd,
-    maxSeq,
-  };
-}
-
-function captureParityFingerprint(db: DatabaseSync): ParityFingerprint {
-  let instanceId: string | null = null;
-  if (hasTable(db, 'ledger_meta')) {
-    const row = db.prepare("SELECT value FROM ledger_meta WHERE key = 'ledger_instance_id'").get() as
-      | { value?: unknown }
-      | undefined;
-    if (typeof row?.value === 'string' && row.value.length > 0) instanceId = row.value;
-  }
-  const tableCounts: Record<string, number> = {};
-  for (const tableName of SECONDARY_COUNT_TABLES) {
-    tableCounts[tableName] = hasTable(db, tableName)
-      ? Number(db.prepare(`SELECT COUNT(*) AS n FROM ${tableName}`).get()?.n ?? 0)
-      : 0;
-  }
-  return {
-    instanceId,
-    snapshot: captureUnifiedVerificationSnapshot(db),
-    tableCounts,
-  };
-}
-
-function diffParityFingerprints(before: ParityFingerprint, after: ParityFingerprint): string[] {
-  const diffs: string[] = [];
-  if (before.instanceId && before.instanceId !== after.instanceId) {
-    diffs.push(`instanceId: before=${before.instanceId} after=${after.instanceId}`);
-  }
-  const exactKeys: Array<keyof LedgerVerificationSnapshot> = [
-    'activeEventCount',
-    'totalEventsRows',
-    'totalInputTokens',
-    'totalOutputTokens',
-    'totalCachedTokens',
-    'totalCacheWriteTokens',
-    'totalTokens',
-    'activeLockedCount',
-    'unmatchedReceiptCount',
-    'maxSeq',
-  ];
-  for (const key of exactKeys) {
-    if (before.snapshot[key] !== after.snapshot[key]) {
-      diffs.push(`${key}: before=${before.snapshot[key]} after=${after.snapshot[key]}`);
-    }
-  }
-  for (const key of ['activeLockedUsd', 'unmatchedReceiptUsd'] as const) {
-    if (Math.abs(before.snapshot[key] - after.snapshot[key]) > 1e-6) {
-      diffs.push(`${key}: before=${before.snapshot[key]} after=${after.snapshot[key]}`);
-    }
-  }
-  for (const tableName of SECONDARY_COUNT_TABLES) {
-    if ((before.tableCounts[tableName] ?? 0) !== (after.tableCounts[tableName] ?? 0)) {
-      diffs.push(`table[${tableName}]: before=${before.tableCounts[tableName]} after=${after.tableCounts[tableName]}`);
-    }
-  }
-  return diffs;
 }
 
 function getDbFootprintBytes(dbPath: string): number {
@@ -406,7 +433,9 @@ function assertDiskSpaceHeadroom(dbPath: string, sourceBytes: number, minFreeByt
 /**
  * Out-of-place atomic migration from SQLite ledger user_version=2 to user_version=3.
  * Never mutates the original v2 file while building the clean v3 file, verifies 100% parity
- * before swapping, re-verifies after atomic rename, and removes the temporary v2 backup once verified.
+ * (including deterministic row-level business digest) before swapping, persists the fingerprint
+ * in the swap journal for crash recovery, re-verifies after atomic rename, and removes the
+ * temporary v2 backup only after full verification passes.
  */
 export function migrateLedgerV2ToV3(dbPath: string, options?: LedgerV3MigrationOptions): LedgerV3MigrationResult {
   const startedAt = Date.now();
@@ -496,16 +525,50 @@ export function migrateLedgerV2ToV3(dbPath: string, options?: LedgerV3MigrationO
     removeFileQuietly(`${stagePath}-wal`);
     removeFileQuietly(`${stagePath}-shm`);
     setPosixPrivateMode(stagePath);
+    fsyncFileBestEffort(stagePath);
 
-    // Release source lock, truncate WAL cleanly into main file, and close before atomic swap
-    srcDb.exec('COMMIT;');
-    try {
-      srcDb.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-    } catch {
-      // ignore if source wasn't in WAL mode
+    // Release source lock, truncate WAL cleanly into main file, and verify zero uncheckpointed WAL frames before swap
+    srcDb.exec('COMMIT; PRAGMA busy_timeout=500;');
+    let walTruncatedCleanly = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const cp = srcDb.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as
+          | { busy?: unknown; log?: unknown; checkpointed?: unknown }
+          | undefined;
+        const busy = Number(cp?.busy ?? 0);
+        const logFrames = Number(cp?.log ?? 0);
+        const checkpointed = Number(cp?.checkpointed ?? 0);
+        if (busy === 0 && (logFrames <= 0 || logFrames === checkpointed)) {
+          walTruncatedCleanly = true;
+          break;
+        }
+      } catch {
+        // Source may not be in WAL mode — verify on disk after close below
+        walTruncatedCleanly = true;
+        break;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30 * (attempt + 1));
     }
     srcDb.close();
     srcDb = null;
+
+    if (!walTruncatedCleanly) {
+      throw new Error('LEDGER_V3_MIGRATION_WAL_BUSY: source WAL could not be fully checkpointed before atomic swap');
+    }
+    const walPath = `${dbPath}-wal`;
+    if (existsSync(walPath) && !isSymlinkPath(walPath)) {
+      let walSize = 0;
+      try {
+        walSize = statSync(walPath).size;
+      } catch {
+        walSize = 0;
+      }
+      if (walSize > 0) {
+        throw new Error(
+          `LEDGER_V3_MIGRATION_WAL_NONEMPTY: refusing to swap while ${walSize}-byte unmerged WAL remains`,
+        );
+      }
+    }
   } catch (error) {
     try {
       stageDb?.close();
@@ -523,11 +586,16 @@ export function migrateLedgerV2ToV3(dbPath: string, options?: LedgerV3MigrationO
   // Phase 4: Minimal-window atomic swap with crash-recovery journal & post-swap reopen verification
   removeDbWithSidecars(backupPath);
   const journalPayload: SwapJournalPayload = {
-    backupPath,
-    stagePath,
+    version: 2,
+    dbPath: resolve(dbPath),
+    backupPath: resolve(backupPath),
+    stagePath: resolve(stagePath),
+    sourceInstanceId: beforeFp.instanceId,
+    expectedFingerprint: beforeFp,
     createdAt: Date.now(),
   };
-  writeFileSync(journalPath, JSON.stringify(journalPayload), { mode: 0o600 });
+  writeFileSync(journalPath, JSON.stringify(journalPayload), { mode: 0o600, flush: true });
+  fsyncDirBestEffort(dirname(dbPath));
 
   let movedOriginalToBackup = false;
   let movedStageToLive = false;
@@ -542,9 +610,10 @@ export function migrateLedgerV2ToV3(dbPath: string, options?: LedgerV3MigrationO
     renameSyncWithRetry(stagePath, dbPath);
     movedStageToLive = true;
     setPosixPrivateMode(dbPath);
+    fsyncDirBestEffort(dirname(dbPath));
     options?.hooks?.afterSwapBeforeReopenVerify?.({ dbPath, backupPath });
 
-    // Reopen fresh live DB to verify on-disk v3 integrity and parity before deleting temporary v2 backup
+    // Reopen fresh live DB to verify on-disk v3 integrity and full business parity before deleting temporary v2 backup
     const verifyDb = new DatabaseSync(dbPath, { readOnly: true });
     let reopenedFp: ParityFingerprint;
     try {

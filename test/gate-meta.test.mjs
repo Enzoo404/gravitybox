@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { buildRatchetFromMetrics, evaluateArchitectureGate, scanArchitectureMetrics } from '../tools/check-arch.mjs';
 import { scanContentForPrivacy, shannonEntropy } from '../tools/check-privacy.mjs';
 import { auditPackagedArtifact } from '../tools/gate/artifact-forensics.mjs';
@@ -28,8 +30,14 @@ test('gate-meta [1-4]: 架构棘轮 v2 故障注入拦截 windows/app any、跨�
   await writeFile(join(dir, 'src/ok.ts'), 'export const ok = 1;\n');
   await writeFile(join(dir, 'runtime/ok.js'), 'export const r = 1;\n');
   await writeFile(join(dir, 'windows/app/src/Ok.tsx'), 'export const Ok = () => null;\n');
-  await writeFile(join(dir, 'assets/i18n/en.json'), JSON.stringify({ 'app.hello': 'Hi {name}' }));
-  await writeFile(join(dir, 'assets/i18n/zh-Hans.json'), JSON.stringify({ 'app.hello': '你好 {name}' }));
+  await writeFile(
+    join(dir, 'assets/i18n/en.json'),
+    JSON.stringify({ meta: { locale: 'en' }, app: { greeting: { hello: 'Hi {name} (%.1f%%)' } }, backend: { ok: 'OK' } }),
+  );
+  await writeFile(
+    join(dir, 'assets/i18n/zh-Hans.json'),
+    JSON.stringify({ meta: { locale: 'zh-Hans', fallback: ['en'] }, app: { greeting: { hello: '你好 {name} (%.1f%%)' } }, backend: { ok: '正常' } }),
+  );
 
   const baseMetrics = scanArchitectureMetrics(dir);
   const ratchet = buildRatchetFromMetrics(baseMetrics);
@@ -42,7 +50,10 @@ test('gate-meta [1-4]: 架构棘轮 v2 故障注入拦截 windows/app any、跨�
     'import { bad } from "../windows/app/src/Bad.js";\nexport const x = bad;\n',
   );
   await writeFile(join(dir, 'runtime/bad.js'), 'import fs from "node:fs";\nexport const f = fs;\n');
-  await writeFile(join(dir, 'assets/i18n/zh-Hans.json'), JSON.stringify({ 'app.hello': '你好 {wrong}' }));
+  await writeFile(
+    join(dir, 'assets/i18n/zh-Hans.json'),
+    JSON.stringify({ meta: { locale: 'zh-Hans' }, app: { greeting: { hello: '你好 {wrong} (%.1f%%)' } }, backend: {} }),
+  );
 
   const res = evaluateArchitectureGate(scanArchitectureMetrics(dir), ratchet, dir);
   assert.equal(res.ok, false);
@@ -179,6 +190,79 @@ test('gate-meta [14-15]: 产物取证拦截污染/隐私泄露，内容寻址缓
   assert.ok(forensics.errors.some((e) => e.includes('app.js.map')));
   assert.ok(forensics.errors.some((e) => e.includes('DISALLOWED_EMAIL_DOMAIN')));
 
+  // Audit-#15: 空目录与缺失强制元数据/主程序/脚本清单必须被拦截
+  const emptyDir = join(dir, 'empty-pkg');
+  await mkdir(emptyDir, { recursive: true });
+  const emptyRes = await auditPackagedArtifact(emptyDir, {
+    expectedPlatform: 'darwin',
+    expectedArch: 'arm64',
+    expectedVersion: '1.4.2',
+    expectedSourceDigest: 'a'.repeat(64),
+  });
+  assert.equal(emptyRes.ok, false);
+  assert.ok(emptyRes.errors.some((e) => e.includes('为空')));
+  assert.ok(emptyRes.errors.some((e) => e.includes('build-info.json')));
+  assert.ok(emptyRes.errors.some((e) => e.includes('Contents/MacOS/GravityBox')));
+
+  // Audit-#14 & #15: Windows 打包目录完整校验与错摘要/空文件失败反例
+  const makeMinimalPeX64 = () => {
+    const buf = Buffer.alloc(0x88, 0);
+    buf[0] = 0x4d; // M
+    buf[1] = 0x5a; // Z
+    buf.writeUInt32LE(0x80, 0x3c);
+    buf.write('PE\0\0', 0x80, 'ascii');
+    buf.writeUInt16LE(0x8664, 0x84);
+    return buf;
+  };
+  const winPkg = join(dir, 'win-pkg');
+  await mkdir(join(winPkg, 'resources/runtime'), { recursive: true });
+  await mkdir(join(winPkg, 'resources/core/dist'), { recursive: true });
+  await writeFile(join(winPkg, 'GravityBox.exe'), makeMinimalPeX64());
+  await writeFile(join(winPkg, 'resources/gravitybox-win-helper.exe'), makeMinimalPeX64());
+  await writeFile(join(winPkg, 'resources/runtime/node.exe'), makeMinimalPeX64());
+  const mainJsBody = 'console.log(1);';
+  const mainJsSha = createHash('sha256').update(mainJsBody).digest('hex');
+  await writeFile(join(winPkg, 'resources/core/dist/main.js'), mainJsBody);
+  await writeFile(
+    join(winPkg, 'resources/build-info.json'),
+    JSON.stringify({
+      version: '1.4.2',
+      arch: 'x64',
+      sourceDigest: 'a'.repeat(64),
+      windowsSourceDigest: 'b'.repeat(64),
+      scriptManifest: { 'main.js': mainJsSha },
+    }),
+  );
+  const winOk = await auditPackagedArtifact(winPkg, {
+    expectedPlatform: 'win32',
+    expectedArch: 'x64',
+    expectedVersion: '1.4.2',
+    expectedSourceDigest: 'a'.repeat(64),
+    expectedWindowsSourceDigest: 'b'.repeat(64),
+  });
+  assert.equal(winOk.ok, true, winOk.errors.join('; '));
+
+  const winBadDigest = await auditPackagedArtifact(winPkg, {
+    expectedPlatform: 'win32',
+    expectedArch: 'x64',
+    expectedVersion: '1.4.2',
+    expectedSourceDigest: 'a'.repeat(64),
+    expectedWindowsSourceDigest: 'c'.repeat(64),
+  });
+  assert.equal(winBadDigest.ok, false);
+  assert.ok(winBadDigest.errors.some((e) => e.includes('windowsSourceDigest')));
+
+  await writeFile(join(winPkg, 'resources/core/dist/main.js'), '');
+  const winZeroFile = await auditPackagedArtifact(winPkg, {
+    expectedPlatform: 'win32',
+    expectedArch: 'x64',
+    expectedVersion: '1.4.2',
+    expectedSourceDigest: 'a'.repeat(64),
+    expectedWindowsSourceDigest: 'b'.repeat(64),
+  });
+  assert.equal(winZeroFile.ok, false);
+  assert.ok(winZeroFile.errors.some((e) => e.includes('0 字节') || e.includes('为空')));
+
   // 内容寻址缓存失效验证
   await writeFile(join(dir, 'input.txt'), 'v1');
   const h1 = await computeGateInputHash(dir, { gateId: 'demo', files: ['input.txt'] });
@@ -189,6 +273,35 @@ test('gate-meta [14-15]: 产物取证拦截污染/隐私泄露，内容寻址缓
   const h2 = await computeGateInputHash(dir, { gateId: 'demo', files: ['input.txt'] });
   assert.notEqual(h1, h2);
   assert.equal(await readGateCache(dir, 'demo', h2), null);
+});
+
+test('gate-meta [17]: Audit-#13 全仓无头 Chrome 启动入口统一启用模拟钥匙串与 basic 密码存储', async () => {
+  const repoRoot = fileURLToPath(new URL('../', import.meta.url));
+  const headlessLaunchFiles = [
+    'test/browser/harness.mjs',
+    'windows/app/scripts/smoke-ui.mjs',
+    'windows/app/scripts/capture-screenshots.mjs',
+    'tools/poster-void-audit.mjs',
+    'tools/generate-icons.mjs',
+    'tools/capture-hud-screenshots.mjs',
+  ];
+  for (const rel of headlessLaunchFiles) {
+    const src = await readFile(join(repoRoot, rel), 'utf8');
+    const headlessHits = (src.match(/--headless=new/g) ?? []).length;
+    const mockKeychainHits = (src.match(/--use-mock-keychain/g) ?? []).length;
+    const basicStoreHits = (src.match(/--password-store=basic/g) ?? []).length;
+    assert.ok(headlessHits > 0, `${rel} 应包含 --headless=new 启动配置`);
+    assert.equal(
+      mockKeychainHits,
+      headlessHits,
+      `${rel} 每一处 --headless=new 都必须配套 --use-mock-keychain（headless=${headlessHits}, mockKeychain=${mockKeychainHits}）`,
+    );
+    assert.equal(
+      basicStoreHits,
+      headlessHits,
+      `${rel} 每一处 --headless=new 都必须配套 --password-store=basic（headless=${headlessHits}, passwordStore=${basicStoreHits}）`,
+    );
+  }
 });
 
 test('gate-meta [16]: 零先验加固分支覆盖 — Rust 宿主 IPC/凭据、Tauri 权限/CSP、Runtime 脚本注入与 Workflow/Dep 严格外部校验', async (t) => {

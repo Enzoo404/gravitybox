@@ -103,6 +103,7 @@ export async function importAccountsFromJsonWithHost(
   }
 
   const MAX_FILE_BYTES = MAX_GRAVITYBOX_BACKUP_BYTES;
+  const MAX_DIRECTORY_JSON_FILES = 256;
   const skipped: Array<{ source: string; reason: string }> = [];
   const candidateFiles: Array<{ path: string; dev: number; ino: number }> = [];
   const seenFiles = new Set<string>();
@@ -126,7 +127,7 @@ export async function importAccountsFromJsonWithHost(
       const jsonEntries = entries
         .filter(e => e.name.toLowerCase().endsWith('.json') && e.name !== 'accounts.json' && e.name !== 'accounts-deleted.json' && e.name !== 'auto_switch.json')
         .sort((a, b) => a.name.localeCompare(b.name));
-      for (const entry of jsonEntries) {
+      for (const entry of jsonEntries.slice(0, MAX_DIRECTORY_JSON_FILES)) {
         const childPath = join(inputPath, entry.name);
         if (seenFiles.has(childPath)) continue;
         const childSt = await lstat(childPath).catch(() => null);
@@ -157,6 +158,10 @@ export async function importAccountsFromJsonWithHost(
 
   const rawRecords: Array<{ source: string; data: unknown }> = [];
   for (const candidate of candidateFiles) {
+    if (rawRecords.length >= MAX_GRAVITYBOX_BACKUP_ACCOUNTS) {
+      skipped.push({ source: candidate.path, reason: bt('accounts.import.err.limit_exceeded', { max: MAX_GRAVITYBOX_BACKUP_ACCOUNTS }) });
+      break;
+    }
     const filePath = candidate.path;
     let rawBuf: Buffer;
     try {
@@ -201,7 +206,7 @@ export async function importAccountsFromJsonWithHost(
     for (let i = 0; i < extracted.items.length; i++) {
       if (rawRecords.length >= recordLimit) {
         skipped.push({ source: `${filePath}#${i + 1}`, reason: bt('accounts.import.err.limit_exceeded', { max: recordLimit }) });
-        continue;
+        break;
       }
       rawRecords.push({
         source: extracted.items.length > 1 ? `${filePath}#${i + 1}` : filePath,

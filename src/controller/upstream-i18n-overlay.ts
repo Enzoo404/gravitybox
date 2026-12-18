@@ -4,6 +4,7 @@ import {
   hasChromeI18nCatalog,
 } from '../bundle.js';
 import { compareAppVersions } from '../semver.js';
+import { decodeScopedKey } from '../candidates.js';
 import { dictionaryFromEntries } from '../dictionary.js';
 import type { Dictionary } from '../dictionary.js';
 
@@ -106,10 +107,24 @@ export class UpstreamI18nOverlayStore {
     const cached = this.mergedByKey.get(cacheKey);
     if (cached) return cached;
 
-    const merged = dictionaryFromEntries(
-      { ...base.entries, ...overlay.entries },
-      base.templateRules
-    );
+    const combined: Record<string, string> = {
+      ...base.entries,
+      ...overlay.entries,
+      ...(base.userOverrideEntries ?? {}),
+    };
+    if (base.personalGlobalKeys && base.personalGlobalKeys.length > 0) {
+      const personalGlobals = new Set(base.personalGlobalKeys);
+      const userOverrides = base.userOverrideEntries ?? {};
+      for (const key of Object.keys(combined)) {
+        const ctx = decodeScopedKey(key);
+        if (ctx && personalGlobals.has(ctx.key.toLowerCase()) && !(key in userOverrides)) {
+          delete combined[key];
+        }
+      }
+    }
+    const merged = dictionaryFromEntries(combined, base.templateRules);
+    if (base.userOverrideEntries) merged.userOverrideEntries = base.userOverrideEntries;
+    if (base.personalGlobalKeys) merged.personalGlobalKeys = base.personalGlobalKeys;
     if (this.mergedByKey.size >= MAX_MERGED_DICT_CACHE) {
       const oldest = this.mergedByKey.keys().next().value;
       if (oldest !== undefined) this.mergedByKey.delete(oldest);

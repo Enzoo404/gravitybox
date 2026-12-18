@@ -420,7 +420,7 @@ export function extractUiStrings(source: string, options?: { includeJsxRuntime?:
   }
 
   // 2) createElement 文本子节点（及可选 React 18/19 jsx/jsxs children 字面量）
-  const childPattern = /\.createElement\(\s*(?:"[^"]{1,40}"|[A-Za-z_$][\w$.]*)\s*,\s*(?:\{[^{}]*\}|\([^()]*\)|\s*\[[^[\]]*\]|[^,(){}[\]])*?,\s*("(?:[^"\\\n]|\\.)*")/g;
+  const childPattern = /\.createElement\(\s*(?:"[^"]{1,40}"|[A-Za-z_$][\w$.]*)\s*,\s*(?:\{[^{}]*\}|\([^()]*\)|\[[^[\]]*\]|[^,(){}[\]\n]){0,400}?,\s*("(?:[^"\\\n]|\\.)*")/g;
   while ((match = childPattern.exec(source))) {
     const decoded = decodeLiteral(match[1]!);
     if (decoded) { const tag = match[0].match(/createElement\(\s*"([^"]+)"/)?.[1]; record(decoded, tag === 'button' ? 'button' : /^h[1-6]$/.test(tag ?? '') ? 'heading' : 'text'); }

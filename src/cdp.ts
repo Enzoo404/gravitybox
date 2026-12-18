@@ -15,6 +15,22 @@ export function isValidExecutionContextId(contextId: unknown): contextId is numb
 
 export type CdpRecord = Record<string, unknown>;
 
+export interface CdpProtocolError extends Error {
+  cdpCode?: number;
+  cdpMessage?: string;
+}
+
+export function isStaleCdpContextError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as CdpProtocolError;
+  if (e.name === 'StaleExecutionContextError') return true;
+  const diag = typeof e.cdpMessage === 'string' && e.cdpMessage.length > 0 ? e.cdpMessage : e.message;
+  if (/Execution context was destroyed|Cannot find context with specified id/i.test(String(diag ?? ''))) {
+    return true;
+  }
+  return false;
+}
+
 export class CDP extends EventEmitter {
   private socket?: WebSocket;
   private cancelConnect?: () => void;
@@ -38,7 +54,8 @@ export class CDP extends EventEmitter {
         reject(new Error(bt('cdp.connection_closed')));
       });
       this.cancelConnect = abortHandshake;
-      const timer = setTimeout(() => done(() => { socket.close(); reject(new Error(bt('cdp.connect_timeout'))); }), 4000);
+      const timer = setTimeout(() => done(() => { try { socket.close(); } catch {} reject(new Error(bt('cdp.connect_timeout'))); }), 4000);
+      timer.unref?.();
       socket.addEventListener('open', () => done(resolve), { once: true });
       socket.addEventListener('error', () => done(() => reject(new Error(bt('cdp.connect_failed')))), { once: true });
       socket.addEventListener('close', () => done(() => reject(new Error(bt('cdp.connection_closed')))), { once: true });
@@ -50,8 +67,12 @@ export class CDP extends EventEmitter {
           const waiter = this.pending.get(message.id);
           if (!waiter) return;
           this.pending.delete(message.id); clearTimeout(waiter.timer);
-          if (message.error) waiter.reject(new Error(bt('cdp.request_failed', { code: message.error.code })));
-          else waiter.resolve(message.result ?? {});
+          if (message.error) {
+            const cdpErr: CdpProtocolError = new Error(bt('cdp.request_failed', { code: message.error.code }));
+            if (typeof message.error.code === 'number') cdpErr.cdpCode = message.error.code;
+            if (typeof message.error.message === 'string') cdpErr.cdpMessage = message.error.message;
+            waiter.reject(cdpErr);
+          } else waiter.resolve(message.result ?? {});
         } else if (message.method) this.emit(message.method, message.params ?? {});
       } catch { this.emit('protocolWarning'); }
     });
@@ -68,6 +89,7 @@ export class CDP extends EventEmitter {
     const id = ++this.sequence;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(bt('cdp.request_timeout'))); }, effectiveTimeoutMs);
+      timer.unref?.();
       this.pending.set(id, { resolve: (res) => resolve(res as T), reject, timer });
       try { this.socket!.send(JSON.stringify({ id, method, params })); }
       catch { this.pending.delete(id); clearTimeout(timer); reject(new Error(bt('cdp.send_failed'))); }

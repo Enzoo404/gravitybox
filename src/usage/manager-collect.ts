@@ -25,6 +25,7 @@ import {
   canSkipArchivedEventsParse,
   computeArchivedEventsFileStamp,
 } from './manager-persistence.js';
+import { hydrateLoadedLedgerEvents } from './manager-ledger-sync.js';
 
 export interface CollectScanPhaseContext {
   currentMappingEpoch: number;
@@ -607,13 +608,25 @@ export async function runCollectScanPhase(
       now: Math.floor(Date.now() / 1000),
       ...(customRange ? { customRange } : {}),
     }, requestSignal ? { signal: requestSignal } : undefined);
+    if (aggregated.legacy_import_pending) {
+      host.largeLedger = false;
+      if (host.usageLedgerEvents.size === 0) {
+        try {
+          hydrateLoadedLedgerEvents(host, await host.ledger.load(requestSignal ? { signal: requestSignal } : undefined));
+        } catch {
+          // Non-fatal: continue to in-memory fallback path
+        }
+      }
+      return null;
+    }
     const largeStorageWarnings = new Set(host.storageWarnings);
     if (aggregated.ledger_review_records) largeStorageWarnings.add(bt('usage.warn.ledger_review_needed'));
     const largeWarnings = [...host.pricingWarnings, ...largeStorageWarnings];
     const availability = failedDatabasesCount > 0 || skippedLargeRecords > 0 || largeStorageWarnings.size > 0 || aggregated.unknown_time_records || aggregated.historical_amount_receipts?.unmatchedCount ? 'partial' : 'complete';
     const hasReadError = host.ledgerCorrupt || host.archivedUnavailable || failedDatabasesCount > 0 || skippedLargeRecords > 0 || (aggregated.unknown_time_records ?? 0) > 0;
-    const aggPublic: typeof aggregated & { healed_unpriced_count?: number } = { ...aggregated };
+    const aggPublic: typeof aggregated & { healed_unpriced_count?: number; legacy_import_pending?: boolean } = { ...aggregated };
     delete aggPublic.healed_unpriced_count;
+    delete aggPublic.legacy_import_pending;
     const result: TokenUsageSummary = {
       ...aggPublic,
       availability,

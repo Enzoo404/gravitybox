@@ -81,13 +81,24 @@ enum UpdateInstaller {
     }
 
     static func configuredExpectedTeamID() -> String? {
-        if let envTeam = ProcessInfo.processInfo.environment["GRAVITYBOX_EXPECTED_TEAM_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !envTeam.isEmpty {
-            return envTeam
-        }
+        // 1) 主 .app 包内置 Info.plist 优先且不可被环境变量覆写/降级
         if let plistTeam = (Bundle.main.object(forInfoDictionaryKey: "GravityBoxExpectedTeamID") as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !plistTeam.isEmpty {
+           !plistTeam.isEmpty,
+           plistTeam.lowercased() != "not set" {
             return plistTeam
+        }
+        // 2) 仅对无 .app 包的独立更新助手（workDir/installer）或 UI 测试夹具允许从受控环境读取有效 TeamID（严禁接受 "not set"）
+        let isStandaloneHelper = !Bundle.main.bundlePath.hasSuffix(".app")
+        #if NATIVE_UI_TEST
+        let allowEnvTeam = true
+        #else
+        let allowEnvTeam = isStandaloneHelper
+        #endif
+        if allowEnvTeam,
+           let envTeam = ProcessInfo.processInfo.environment["GRAVITYBOX_EXPECTED_TEAM_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !envTeam.isEmpty,
+           envTeam.lowercased() != "not set" {
+            return envTeam
         }
         return nil
     }

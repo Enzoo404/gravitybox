@@ -54,6 +54,9 @@ export function createEngineScheduler({
 }) {
   const QUEUE_LIMIT = 50000;
   const RECONCILE_BUDGET_MS = 4;
+  const DEFAULT_FLUSH_BUDGET_MS = 8;
+  const SETTINGS_FLUSH_BUDGET_MS = 24;
+  const SETTINGS_CANDIDATE_SELECTOR = '[role="dialog"],[data-testid="settings-root"],[data-testid="settings-dialog"],[data-testid="settings-sidebar"],[data-testid="settings-main-scroller"]';
   const INLINE_LEAF_TAGS = new Set(['SPAN', 'P', 'A', 'CODE', 'PRE', 'LI', 'STRONG', 'EM', 'B', 'I', 'SMALL', 'SVG', 'PATH', 'BR', 'HR']);
 
   let timer = null;
@@ -70,6 +73,48 @@ export function createEngineScheduler({
   let lastPruneAt = 0;
   let updateGeneration = 0;
   let updateTimer = null;
+  let observedTabHost = null;
+  let observedTabChildren = new WeakSet();
+
+  const settingsTabObserver = new MutationObserver(mutations => {
+    if (!getActive() || getRouteExcluded()) return;
+    let revealed = false;
+    for (const mutation of mutations) {
+      const target = /** @type {HTMLElement} */ (mutation.target);
+      if (!target?.isConnected || target.style?.display === 'none') continue;
+      const oldStyle = mutation.oldValue || '';
+      if (!/\bdisplay\s*:\s*none\b/i.test(oldStyle)) continue;
+      waiting.delete(target);
+      settingsWaiting.add(target);
+      revealed = true;
+    }
+    if (revealed && !scanning) flush();
+  });
+
+  function clearSettingsTabObserver() {
+    if (observedTabHost !== null) {
+      settingsTabObserver.disconnect();
+      observedTabHost = null;
+      observedTabChildren = new WeakSet();
+    }
+  }
+
+  function syncSettingsTabObserver(tabHost) {
+    if (!tabHost || !tabHost.isConnected) {
+      clearSettingsTabObserver();
+      return;
+    }
+    if (observedTabHost !== tabHost) {
+      clearSettingsTabObserver();
+      observedTabHost = tabHost;
+    }
+    for (const child of tabHost.children) {
+      if (!observedTabChildren.has(child)) {
+        observedTabChildren.add(child);
+        settingsTabObserver.observe(child, { attributes: true, attributeFilter: ['style'], attributeOldValue: true });
+      }
+    }
+  }
 
   const observerOptions = {
     subtree: true,
@@ -151,6 +196,7 @@ export function createEngineScheduler({
   function pruneActiveNodes() {
     lastPruneAt = performance.now();
     uiHelpers?.pruneSettingsAndPlugins();
+    if (!uiHelpers?.getSettingsPaneCache?.()?.tabHost?.isConnected) clearSettingsTabObserver();
     for (const ref of ownedProjectMarkers) if (!ref.deref()) ownedProjectMarkers.delete(ref);
     for (const node of activeNodes) if (!node.isConnected) activeNodes.delete(node);
     for (const el of inlineGroupContainers) if (!el.isConnected) inlineGroupContainers.delete(el);
@@ -185,11 +231,12 @@ export function createEngineScheduler({
     const settingsPane = uiHelpers ? uiHelpers.systemSettingsPane() : null;
     const settingsPaneCache = uiHelpers?.getSettingsPaneCache?.() ?? null;
     const settingsRoot = settingsPane ? settingsPaneCache?.root : null;
+    syncSettingsTabObserver(settingsPane ? settingsPaneCache?.tabHost ?? null : null);
     for (const node of pending) {
       if (settingsPane?.contains(node) || (settingsRoot?.contains(node) && node !== settingsRoot)) settingsWaiting.add(node);
       else {
         waiting.add(node);
-        if (settingsPane && node.contains?.(settingsPane)) {
+        if (settingsPane && (node === settingsRoot || node.contains?.(settingsPane))) {
           for (const element of settingsPaneCache.chrome) settingsWaiting.add(element);
           settingsWaiting.add(settingsPane);
         }
@@ -197,8 +244,11 @@ export function createEngineScheduler({
     }
     pending.clear();
     let work = 0;
-    while ((settingsWaiting.size || waiting.size) && work < 5000 && performance.now() - flushStarted < 8) {
-      const queue = settingsWaiting.size ? settingsWaiting : waiting;
+    while ((settingsWaiting.size || waiting.size) && work < 5000) {
+      const isSettingsQueue = settingsWaiting.size > 0;
+      const budgetMs = isSettingsQueue ? SETTINGS_FLUSH_BUDGET_MS : DEFAULT_FLUSH_BUDGET_MS;
+      if (performance.now() - flushStarted >= budgetMs) break;
+      const queue = isSettingsQueue ? settingsWaiting : waiting;
       const node = queue.values().next().value;
       queue.delete(node);
       pushTree(node, scan, queue);
@@ -217,10 +267,8 @@ export function createEngineScheduler({
     } else {
       requeueDocument = false;
       if (reconcileQueue || reconcileRequested) { reconcileRequested = false; reconcileRecords(); }
-      else {
-        cleanup();
-        if (performance.now() - lastPruneAt > 2000) pruneActiveNodes();
-      }
+      cleanup();
+      if (performance.now() - lastPruneAt > 2000) pruneActiveNodes();
       if (dictionaryToastPending) {
         dictionaryToastPending = false;
         if (getLanguageMode() === 'zh' && document.visibilityState === 'visible' && performance.now() - dictionaryToastLastAt > 2500) {
@@ -309,13 +357,13 @@ export function createEngineScheduler({
         if (inStaticProtected && staticRoot !== mTarget && !nodeSlots.has(mTarget)) continue;
         if (PROTECTION_ATTR_SET.has(attr)) {
           if (attr === 'role' || attr === 'data-testid') {
-            if (uiHelpers?.getSettingsPaneCache?.() !== null || targetEl?.closest?.('[role="dialog"],[data-testid="settings-root"],[data-testid="settings-dialog"]') || targetEl?.getAttribute?.('role') === 'dialog') {
+            if (uiHelpers?.getSettingsPaneCache?.() !== null || targetEl?.closest?.(SETTINGS_CANDIDATE_SELECTOR) || targetEl?.getAttribute?.('role') === 'dialog') {
               uiHelpers?.markSettingsLookupDirty();
             }
           }
           if (!protectionChanged(mTarget)) continue;
           reconcileRequested = true;
-        } else if (attr === 'aria-label' && (uiHelpers?.getSettingsPaneCache?.() !== null || targetEl?.getAttribute?.('role') === 'dialog' || targetEl?.closest?.('[role="dialog"],[data-testid="settings-root"],[data-testid="settings-dialog"]'))) {
+        } else if (attr === 'aria-label' && (uiHelpers?.getSettingsPaneCache?.() !== null || targetEl?.getAttribute?.('role') === 'dialog' || targetEl?.closest?.(SETTINGS_CANDIDATE_SELECTOR))) {
           uiHelpers?.markSettingsLookupDirty();
         }
         pending.add(mTarget);
@@ -326,14 +374,14 @@ export function createEngineScheduler({
       for (const node of pending) {
         const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
         if (!el) continue;
-        if (el.closest?.('[role="dialog"],[data-testid="settings-root"],[data-testid="settings-dialog"]')) {
+        if (el.closest?.(SETTINGS_CANDIDATE_SELECTOR)) {
           maybeSettings = true;
           break;
         }
         if (INLINE_LEAF_TAGS.has(el.tagName)) continue;
         if (
           (typeof el.childElementCount === 'number' ? el.childElementCount > 0 : Boolean(el.firstElementChild)) &&
-          el.querySelector?.('[role="dialog"],[data-testid="settings-root"],[data-testid="settings-dialog"]')
+          el.querySelector?.(SETTINGS_CANDIDATE_SELECTOR)
         ) {
           maybeSettings = true;
           break;
@@ -347,7 +395,7 @@ export function createEngineScheduler({
     let settingsChanged = false;
     if (settingsContainer) {
       for (const node of pending) {
-        if (settingsContainer.contains(node)) {
+        if (settingsContainer.contains(node) || node.contains?.(settingsContainer)) {
           settingsChanged = true;
           break;
         }
@@ -369,6 +417,7 @@ export function createEngineScheduler({
 
   function suspendForRouteExclusion() {
     if (timer !== null) { clearTimeout(timer); timer = null; }
+    clearSettingsTabObserver();
     pending.clear();
     waiting.clear();
     settingsWaiting.clear();
@@ -417,6 +466,7 @@ export function createEngineScheduler({
 
   function disposeScheduler() {
     observer.disconnect();
+    clearSettingsTabObserver();
     if (timer !== null) { clearTimeout(timer); timer = null; }
     reconcileQueue = null;
     ++updateGeneration;

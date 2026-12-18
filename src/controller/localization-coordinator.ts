@@ -141,9 +141,8 @@ export class LocalizationCoordinator {
       if (localBundleSha && remoteBundle.hash === localBundleSha) {
         return true;
       }
-      // 自适应新版或跨版本未收录远端：要求已通过独立上下文 + sshRemote + 隧道验真后，
-      // 再确认同源 /main.js 具备官方客户端体积与 RPC 服务契约特征，避免升级新版后永久拒绝真实 SSH 窗口。
-      return remoteBundle.hasAntigravitySignature === true;
+      // P1-8: 无 main.log 佐证（verifiedBy === 'process'）时严禁回退至可伪造的明文子串启发式，必须精确命中受支持指纹库或本机哈希。
+      return false;
     } catch {
       return false;
     }
@@ -191,7 +190,7 @@ export class LocalizationCoordinator {
     const key = `engine:${page.origin}${normalizedPath}:${dictionary.version}:${conservative}:${hudEnabled}:${paused}:${effectiveHudLocale}:${shellValidated}:${this.runtimeId}`;
     const cached = this.engineBootCache.get(key);
     if (cached) return cached;
-    const source = `delete globalThis.__GRAVITYBOX_ATTACH_DEEP_SCAN__;globalThis.__GRAVITYBOX_BOOT__=${JSON.stringify({
+    const source = `if(typeof window==='undefined'||window.self===window.top){delete globalThis.__GRAVITYBOX_ATTACH_DEEP_SCAN__;globalThis.__GRAVITYBOX_BOOT__=${JSON.stringify({
       origin: page.origin,
       path: normalizedPath,
       dictionary,
@@ -203,7 +202,7 @@ export class LocalizationCoordinator {
       languageMode,
       locale: effectiveHudLocale,
       shellValidated,
-    })};\n${this.engine}`;
+    })};\n${this.engine}\n}`;
     if (this.engineBootCache.size < 32) this.engineBootCache.set(key, source);
     return source;
   }
@@ -349,7 +348,7 @@ export class LocalizationCoordinator {
         throw new Error(this.deps.t('controller.err.onboarding_skipped'));
       }
       const contract = await evalIsolated(
-        `(async()=>{for(let i=0;i<30;i++){if(!!document.body&&((!!document.querySelector('[aria-label*="Sidebar" i],[aria-label*="侧边栏"],[data-testid*="sidebar" i],[data-testid="agent-input-box"]')&&!!document.querySelector('[data-testid="model-selector-trigger"],a[href="/history"],a[href="/customizations"],[data-testid="agent-input-box"],textarea,input'))||(/^\\/(?:settings(?:\\/[^?#]*)?|settings-standalone)$/.test(location.pathname)&&!!document.querySelector('[role="dialog"][aria-label="Settings"],[role="dialog"][aria-label="设置"],[data-testid*="settings"]')&&!!document.querySelector('[role="tablist"],nav,[role="navigation"]'))||(location.pathname==='/terminal-standalone'&&!!document.querySelector('.xterm,.monaco-editor,[data-testid*="terminal"]'))))return true;await new Promise(r=>setTimeout(r,100));}return false;})()`
+        `(async()=>{for(let i=0;i<30;i++){if(!!document.body&&((!!document.querySelector('[aria-label*="Sidebar" i],[aria-label*="侧边栏"],[aria-label*="边栏"],[data-testid*="sidebar" i],[data-testid="agent-input-box"]')&&!!document.querySelector('[data-testid="model-selector-trigger"],a[href="/history"],a[href="/customizations"],[data-testid="agent-input-box"],textarea,input'))||(/^\\/(?:settings(?:\\/[^?#]*)?|settings-standalone)$/.test(location.pathname)&&!!document.querySelector('[role="dialog"][aria-label="Settings"],[role="dialog"][aria-label="设置"],[data-testid*="settings"]')&&!!document.querySelector('[role="tablist"],nav,[role="navigation"],[data-testid="settings-sidebar"],[data-testid="settings-main-scroller"]'))||(location.pathname==='/terminal-standalone'&&!!document.querySelector('.xterm,.monaco-editor,[data-testid*="terminal"]'))))return true;await new Promise(r=>setTimeout(r,100));}return false;})()`
       );
       if (!contract) throw new Error(this.deps.t('controller.err.unrecognized_structure'));
       session.domContractPassed = true;
@@ -403,7 +402,8 @@ export class LocalizationCoordinator {
 
     if (session.bootedConservative === undefined) session.bootedConservative = desiredConservative;
     let state: EngineRuntimeState | undefined;
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 25; i++) {
+      assertContextFresh();
       state = (await evalIsolated('globalThis.__GRAVITYBOX_ENGINE_V1__?.state()')) as EngineRuntimeState | undefined;
       if (state?.version === dictionary.version) break;
       await new Promise(r => setTimeout(r, 100));
@@ -465,9 +465,10 @@ export class LocalizationCoordinator {
         bundleCoverage.total >= ADAPTIVE_FULL_TRANSLATION_MIN_STRINGS &&
         bundleCoverage.coverage >= ADAPTIVE_FULL_TRANSLATION_MIN_COVERAGE;
       this.adaptiveFullTranslationByBundle.set(`${sha}:${dictionary.version}`, highConfidenceAdaptive);
-      this.trustedCandidates = missing
-        .filter(isSafeCandidate)
-        .map(key => ({ key, kind: extractedKind(extracted.find(e => e.text === key)?.kinds), source: 'static' }));
+    const kindsByText = new Map(extracted.map(e => [e.text.replace(/\s+/g, ' ').trim(), e.kinds] as const));
+    this.trustedCandidates = missing
+      .filter(isSafeCandidate)
+      .map(key => ({ key, kind: extractedKind(kindsByText.get(key)), source: 'static' }));
       status.newStringsCount = this.trustedCandidates.length;
 
       const stateDir = this.deps.getStateDir();
@@ -663,7 +664,7 @@ export class LocalizationCoordinator {
   public async coverageReport(): Promise<CoverageReport | undefined> {
     const status = this.deps.getStatus();
     const stateDir = this.deps.getStateDir();
-    const dictionary = this.deps.getDictionary();
+    const dictionary = this.effectiveDictionary();
     if (this.coverage && (this.coverage.appVersion !== status.appVersion || this.coverage.bundleSha256 !== status.bundleSha256)) {
       this.coverage = undefined;
     }
@@ -716,7 +717,7 @@ export class LocalizationCoordinator {
     const scope = coverageScopes(entry)[0];
     const normalized = key.replace(/\s+/g, ' ').trim();
     const target = scope ? scopedKey(normalized, scope.kind, scope.route) : normalized;
-    const dictionary = this.deps.getDictionary();
+    const dictionary = this.effectiveDictionary();
     return {
       key: target,
       displayKey: key,
@@ -734,7 +735,7 @@ export class LocalizationCoordinator {
     if (!endpoint || endpoint.pid !== currentEndpoint?.pid || endpoint.appVersion !== status.appVersion) {
       throw new Error(this.deps.t('controller.scan.connect_app_first'));
     }
-    const dictionary = this.deps.getDictionary();
+    const dictionary = this.effectiveDictionary();
     const sources = await nativeSources(endpoint.appPath ?? this.deps.activeAppPath());
     const report = createCoverage(sources, dictionary, endpoint.appVersion, status.bundleSha256 ?? '');
     const defaults = [

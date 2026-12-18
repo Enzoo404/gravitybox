@@ -8,7 +8,7 @@ const DEFAULT_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const SHA_USES_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}$/;
 const LOCAL_WORKFLOW_RE = /^\.\/\.github\/workflows\/[A-Za-z0-9_.-]+\.yml$/;
 const UNTRUSTED_EXPR_RE =
-  /\$\{\{\s*(?:github\.head_ref|github\.ref_name|inputs\.[A-Za-z0-9_.-]+|github\.event\.(?:inputs\.[A-Za-z0-9_.-]+|repository\.default_branch|issue\.(?:title|body)|pull_request\.(?:title|body|head\.ref|head\.label)|comment\.body|review\.body|release\.body|workflow_run\.head_branch|head_commit\.message|commits\[[^\]]+\]\.message))\s*\}\}/g;
+  /\$\{\{[^}]*?\b(?:github\.head_ref|github\.ref_name|inputs\.[A-Za-z0-9_.-]+|github\.event\.(?:inputs\.[A-Za-z0-9_.-]+|repository\.default_branch|issue\.(?:title|body)|pull_request\.(?:title|body|head\.ref|head\.label|head\.repo\.full_name)|comment\.body|review\.body|discussion\.(?:title|body)|release\.body|workflow_run\.head_branch|head_commit\.(?:message|author\.[A-Za-z0-9_]+)|commits\[[^\]]+\]\.message))\b[^}]*?\}\}/g;
 
 function probeBinaryVersion(cmd, versionArgs = ['--version']) {
   const res = spawnSync(cmd, versionArgs, {

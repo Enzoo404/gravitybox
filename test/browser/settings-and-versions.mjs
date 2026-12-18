@@ -493,4 +493,252 @@ ${engine}`,auth.executionContextId);assert.equal(await cdp.evaluate('!!globalThi
       if (target?.targetId) await browserCommand('Target.closeTarget', { targetId: target.targetId }).catch(error => { chromeErrors += '\nTarget cleanup: ' + error.message; });
     }
   });
+  await check('Antigravity 2.42.0 无 h1 设置弹窗：Portal 首帧零闪烁、切屏抢占、Models & Usage 限额/编排器汉化与保护', async () => {
+    let target, cdp;
+    try {
+      ({ target, cdp } = await openIsolatedPage('/'));
+      const hiddenTabs = Array.from({ length: 12 }, (_, i) => {
+        const items = Array.from({ length: 45 }, (__, j) => `<div><span>Settings</span><span>Permission Preset ${i}-${j}</span></div>`).join('');
+        return `<div style="display: none" data-hidden-tab="${i}"><h2>Appearance</h2>${items}</div>`;
+      }).join('');
+      const portalHtml = `
+        <div data-base-ui-portal="">
+          <div class="settings-modal-backdrop">
+            <div role="dialog" aria-label="Settings" class="settings-modal-container">
+              <button aria-label="Close" id="v242-close">Close</button>
+              <div data-testid="settings-sidebar">
+                <input data-settings-search="true" id="v242-search" placeholder="Search settings" />
+                <h2>Preferences</h2>
+                <button data-testid="settings-nav-item-General" id="v242-nav-general"><span>General</span></button>
+                <button data-testid="settings-nav-item-Appearance" id="v242-nav-appearance"><span>Appearance</span></button>
+                <button data-testid="settings-nav-item-Models" id="v242-nav-models"><span>Models &amp; Usage</span></button>
+                <button data-testid="settings-nav-item-Credentials" id="v242-nav-env"><span>Environments</span></button>
+                <h2>Projects</h2>
+                <button data-testid="settings-nav-item-General" id="v242-project-name"><span>General</span></button>
+                <button data-testid="settings-nav-item-Provide Feedback" id="v242-feedback"><span>Give Feedback</span></button>
+              </div>
+              <div data-testid="settings-main-scroller">
+                <div class="grow w-full">
+                  <div id="v242-tab-general" style="display: block">
+                    <h2 id="v242-general-h2">General</h2>
+                    <span id="v242-general-desc">Configure your interface layout, chat input, application behavior, and workspace defaults.</span>
+                  </div>
+                  ${hiddenTabs}
+                  <div id="v242-tab-models" style="display: none">
+                    <h2 id="v242-models-h2">Models &amp; Usage</h2>
+                    <div id="models-orchestrator-model">
+                      <div data-testid="orchestrator-model">
+                        <span id="v242-orch-title">Orchestrator Model</span>
+                        <span id="v242-orch-desc">Plans the work, makes design decisions, and reviews the result. Pick a top-tier model. You can also pick one per conversation from the Orchestrator row in the model menu.</span>
+                        <button type="button" class="agy-select-trigger" id="v242-orch-btn"><span>Gemini 4 Neon High</span></button>
+                      </div>
+                    </div>
+                    <div id="models-executor-model">
+                      <div data-testid="orchestrator-executor-model">
+                        <span id="v242-exec-title">Executor Model</span>
+                        <span id="v242-exec-desc">Carries out the plan: searches, edits, builds, and tests. Pick a faster, cheaper model.</span>
+                        <button type="button" class="agy-select-trigger" id="v242-exec-btn"><span>Settings</span></button>
+                      </div>
+                    </div>
+                    <div id="models-quota" data-testid="models-quota-section">
+                      <span id="v242-gemini-group">Gemini Models</span>
+                      <span id="v242-weekly-title">Weekly Limit Remaining</span>
+                      <span id="v242-weekly-desc">You have used some of your weekly limit, it will fully refresh in 1 day, 21 hours.</span>
+                      <span id="v242-fiveh-title">Five Hour Limit Remaining</span>
+                      <span id="v242-fiveh-desc">You have used some of your 5-hour limit, it will fully refresh in 3 hours, 51 minutes.</span>
+                      <span id="v242-claude-group">Claude and GPT models</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+      const baseDict = JSON.parse(await readFile(join(root, 'dict/base.json'), 'utf8'));
+      const overlayDict = {
+        ...baseDict,
+        General: '常规',
+        'Models & Usage': '模型与用量',
+        Environments: '运行环境',
+        'Give Feedback': '提供反馈',
+        'Orchestrator Model': '编排器模型',
+        'Executor Model': '执行器模型',
+      };
+      await cdp.evaluate(`document.body.innerHTML='<nav aria-label="边栏"><a href="/history">History</a></nav><div id="v242-mount"></div>';globalThis.__V242_HTML__=${JSON.stringify(portalHtml)};`);
+      const engine = await readFile(join(root, 'dist/engine.js'), 'utf8');
+      await cdp.evaluate(`globalThis.__GRAVITYBOX_BOOT__=${JSON.stringify({ origin, path: '/', dictionary: { schema: 1, version: 'v242-settings-1', entries: overlayDict }, conservative: false })};\n${engine}`);
+      await until(async () => await cdp.evaluate('Boolean(globalThis.__GRAVITYBOX_ENGINE_V1__?.state?.().active)'));
+      const openFrames = await cdp.evaluate(`(async()=>{
+        document.querySelector('#v242-mount').innerHTML = globalThis.__V242_HTML__;
+        const frames = [];
+        for (let i = 0; i < 6; i++) {
+          await new Promise(requestAnimationFrame);
+          frames.push(
+            document.querySelector('#v242-search')?.getAttribute('placeholder') === '搜索设置' &&
+            document.querySelector('#v242-nav-general')?.textContent === '常规' &&
+            document.querySelector('#v242-general-h2')?.textContent === '常规' &&
+            document.querySelector('#v242-general-desc')?.textContent === '配置界面布局、对话输入、应用行为与工作区默认设置。'
+          );
+        }
+        return frames;
+      })()`);
+      assert.ok(openFrames.every(Boolean), '2.42.0 no-h1 settings portal exposed English on open: ' + JSON.stringify(openFrames));
+      assert.equal(await text(cdp, '#v242-project-name'), 'General', 'Project name in 2.42.0 settings sidebar must stay protected');
+      assert.equal(await text(cdp, '#v242-feedback'), '提供反馈', 'Built-in Give Feedback button below Projects must stay translatable');
+      const switchFrames = await cdp.evaluate(`(async()=>{
+        history.pushState({}, '', '/?settingsOpen=true&settingsScreen=Models');
+        document.querySelector('#v242-tab-general').style.display = 'none';
+        document.querySelector('#v242-tab-models').style.display = 'block';
+        const frames = [];
+        for (let i = 0; i < 4; i++) {
+          await new Promise(requestAnimationFrame);
+          frames.push(
+            document.querySelector('#v242-orch-title')?.textContent === '编排器模型' &&
+            document.querySelector('#v242-exec-title')?.textContent === '执行器模型' &&
+            document.querySelector('#v242-gemini-group')?.textContent === 'Gemini 系列模型' &&
+            document.querySelector('#v242-weekly-title')?.textContent === '每周剩余限额' &&
+            document.querySelector('#v242-fiveh-title')?.textContent === '5小时剩余限额' &&
+            document.querySelector('#v242-claude-group')?.textContent === 'Claude 与 GPT 系列模型'
+          );
+        }
+        return frames;
+      })()`);
+      assert.ok(switchFrames.every(Boolean), 'Switching to Models tab exposed English or blocked quota/orchestrator sections: ' + JSON.stringify(switchFrames));
+      assert.equal(await text(cdp, '#v242-weekly-desc'), '您已使用了部分每周限额，将在 1天 21小时 后完全刷新。');
+      assert.equal(await text(cdp, '#v242-fiveh-desc'), '您已使用了部分5小时限额，将在 3小时 51分钟 后完全刷新。');
+      assert.equal(await text(cdp, '#v242-orch-btn'), 'Gemini 4 Neon High');
+      assert.equal(await text(cdp, '#v242-exec-btn'), 'Settings', 'agy-select-trigger inside orchestrator-executor-model must remain protected');
+      // Credentials (Environments) URL screen must remain recognized as system settings.
+      await cdp.evaluate(`history.pushState({}, '', '/?settingsOpen=true&settingsScreen=Credentials'); globalThis.__GRAVITYBOX_ENGINE_V1__.refresh();`);
+      await until(async () => await text(cdp, '#v242-orch-title') === '编排器模型');
+      assert.equal(await text(cdp, '#v242-weekly-title'), '每周剩余限额');
+    } finally {
+      cdp?.close();
+      if (target?.targetId) await browserCommand('Target.closeTarget', { targetId: target.targetId }).catch(error => { chromeErrors += '\nTarget cleanup: ' + error.message; });
+    }
+  });
+  await check('Antigravity 2.42.0 /settings-standalone 无 dialog/nav 结构可正常启动并汉化', async () => {
+    let target, cdp;
+    try {
+      ({ target, cdp } = await openIsolatedPage('/settings-standalone'));
+      const html = `
+        <div id="standalone-shell">
+          <div data-testid="settings-title-bar-text" id="st-title">Settings</div>
+          <div data-testid="settings-sidebar">
+            <button data-testid="settings-nav-item-General" id="st-nav-general">General</button>
+            <button data-testid="settings-nav-item-Models" id="st-nav-models">Models &amp; Usage</button>
+          </div>
+          <div data-testid="settings-main-scroller">
+            <div data-testid="models-quota-section"><span id="st-quota">Weekly Limit Remaining</span></div>
+          </div>
+        </div>
+      `;
+      const baseDict = JSON.parse(await readFile(join(root, 'dict/base.json'), 'utf8'));
+      await cdp.evaluate(`document.body.innerHTML=${JSON.stringify(html)}`);
+      const engine = await readFile(join(root, 'dist/engine.js'), 'utf8');
+      await cdp.evaluate(`globalThis.__GRAVITYBOX_BOOT__=${JSON.stringify({ origin, path: '/', dictionary: { schema: 1, version: 'v242-standalone-1', entries: baseDict }, conservative: true, shellValidated: false })};\n${engine}`);
+      await until(async () => await text(cdp, '#st-quota') === '每周剩余限额');
+      assert.equal(await text(cdp, '#st-title'), '设置');
+      assert.equal(await text(cdp, '#st-nav-general'), '通用');
+      assert.equal(await text(cdp, '#st-nav-models'), '模型与使用量');
+    } finally {
+      cdp?.close();
+      if (target?.targetId) await browserCommand('Target.closeTarget', { targetId: target.targetId }).catch(error => { chromeErrors += '\nTarget cleanup: ' + error.message; });
+    }
+  });
+  await check('Audit-#12 真实控制器入口：2.42.0 设置页项目同名保护、切屏、隐藏标签、帧耗时、暂停还原与刷新恢复', async () => {
+    const portalHtml = `
+      <div id="e2e-v242-host" data-base-ui-portal="">
+        <div class="settings-modal-backdrop">
+          <div role="dialog" aria-label="Settings" class="settings-modal-container">
+            <div data-testid="settings-sidebar">
+              <input data-settings-search="true" id="e2e-v242-search" placeholder="Search settings" />
+              <h2>Preferences</h2>
+              <button data-testid="settings-nav-item-General" id="e2e-v242-nav-general"><span>General</span></button>
+              <button data-testid="settings-nav-item-Models" id="e2e-v242-nav-models"><span>Models &amp; Usage</span></button>
+              <h2>Projects</h2>
+              <button data-testid="settings-nav-item-General" id="e2e-v242-project"><span>General</span></button>
+            </div>
+            <div data-testid="settings-main-scroller">
+              <div id="e2e-v242-tab-general" style="display: block">
+                <h2 id="e2e-v242-general-h2">General</h2>
+                <span id="e2e-v242-general-desc">Configure your interface layout, chat input, application behavior, and workspace defaults.</span>
+              </div>
+              <div id="e2e-v242-hidden" style="display: none"><span>Settings</span></div>
+              <div id="e2e-v242-tab-models" style="display: none">
+                <div data-testid="models-quota-section">
+                  <span id="e2e-v242-weekly">Weekly Limit Remaining</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+    try {
+      await override({
+        'Search settings': '搜索设置',
+        General: '通用',
+        'Models & Usage': '模型与使用量',
+        'Weekly Limit Remaining': '每周剩余限额',
+        'Configure your interface layout, chat input, application behavior, and workspace defaults.':
+          '配置界面布局、对话输入、应用行为与工作区默认设置。',
+      });
+      await until(async () => (await status()).mode === 'connected');
+      const openProbe = await main.evaluate(`(async()=>{
+        document.querySelector('#e2e-v242-host')?.remove();
+        document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(portalHtml)});
+        const frames = [];
+        const frameDurations = [];
+        let last = performance.now();
+        for (let i = 0; i < 6; i++) {
+          await new Promise(requestAnimationFrame);
+          const now = performance.now();
+          frameDurations.push(Math.round((now - last) * 10) / 10);
+          last = now;
+          frames.push(
+            document.querySelector('#e2e-v242-search')?.getAttribute('placeholder') === '搜索设置' &&
+            document.querySelector('#e2e-v242-nav-general')?.textContent === '通用' &&
+            document.querySelector('#e2e-v242-general-h2')?.textContent === '通用' &&
+            document.querySelector('#e2e-v242-general-desc')?.textContent === '配置界面布局、对话输入、应用行为与工作区默认设置。'
+          );
+        }
+        return { frames, frameDurations };
+      })()`);
+      assert.ok(
+        openProbe.frames.every(Boolean),
+        `Real controller entry exposed English on 2.42.0 settings open: ${JSON.stringify(openProbe)}`,
+      );
+      assert.equal(await text(main, '#e2e-v242-project'), 'General', 'Project name matching General must stay protected');
+
+      // 切换隐藏标签 -> Models & Usage
+      const switchOk = await main.evaluate(`(async()=>{
+        document.querySelector('#e2e-v242-tab-general').style.display = 'none';
+        document.querySelector('#e2e-v242-tab-models').style.display = 'block';
+        const checks = [];
+        for (let i = 0; i < 4; i++) {
+          await new Promise(requestAnimationFrame);
+          checks.push(document.querySelector('#e2e-v242-weekly')?.textContent === '每周剩余限额');
+        }
+        return checks.every(Boolean);
+      })()`);
+      assert.equal(switchOk, true, 'Switching hidden Models tab via real controller must translate without flash');
+
+      // 暂停 -> 恢复英文原文；恢复 -> 重新汉化
+      assert.equal((await command('pause')).ok, true);
+      await until(async () => await text(main, '#e2e-v242-weekly') === 'Weekly Limit Remaining', 8000);
+      assert.equal(await text(main, '#e2e-v242-nav-general'), 'General');
+      assert.equal((await command('resume')).ok, true);
+      await until(async () => await text(main, '#e2e-v242-weekly') === '每周剩余限额', 8000);
+      assert.equal(await text(main, '#e2e-v242-project'), 'General');
+
+      // 刷新页面后经真实控制器自动恢复最新词典
+      await main.send('Page.reload');
+      await until(async () => await text(main, '#settings') === '设置', 8000);
+    } finally {
+      await main.evaluate('document.querySelector("#e2e-v242-host")?.remove()').catch(() => {});
+      await override({}).catch(() => {});
+    }
+  });
 }

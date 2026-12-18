@@ -3,10 +3,9 @@ import UniformTypeIdentifiers
 
 
 func canonicalPath(_ url: URL) -> URL {
-    let normalized = url.standardizedFileURL
-    // Resolve the existing parent even when the save destination does not exist yet.
-    let parent = normalized.deletingLastPathComponent().resolvingSymlinksInPath()
-    return parent.appendingPathComponent(normalized.lastPathComponent).resolvingSymlinksInPath().standardizedFileURL
+    // Do NOT call `.standardizedFileURL` here: on macOS it strips `/private` only for existing paths,
+    // which breaks prefix comparison between an existing protected directory and a non-existent target file.
+    URL(fileURLWithPath: PosterExportRenderer.canonicalPath(url))
 }
 
 

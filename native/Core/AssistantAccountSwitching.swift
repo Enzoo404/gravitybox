@@ -67,7 +67,7 @@ extension Assistant {
         usageFetchErrorsByPeriod.removeAll()
         bootstrappedUsagePeriods.removeAll()
         cachedInsightsBootstrapReports.removeAll()
-        scheduleUIBootstrapSave()
+        scheduleUIBootstrapSave(clearInsightsOnDisk: true)
         overview?.metricsKey = ""
         usagePage?.metricsKey = ""
         if contentVisible && currentPage == 2 {

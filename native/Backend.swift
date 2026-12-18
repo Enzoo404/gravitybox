@@ -19,6 +19,7 @@ final class BackendBridge {
     let resources: URL
     private let stateLock = NSLock()
     private var _child: Process?
+    private var _stdinLifelinePipe: Pipe?
     private var _generation = 0
     private var _isLaunching = false
     private var _isRestarting = false
@@ -103,6 +104,7 @@ final class BackendBridge {
     }
 
     func stop() {
+        closeStdinLifeline()
         if let child, child.isRunning {
             child.terminate()
             child.waitUntilExit()
@@ -136,8 +138,9 @@ final class BackendBridge {
                 proc.standardInput = FileHandle.nullDevice
                 proc.standardOutput = FileHandle.nullDevice
                 proc.standardError = FileHandle.nullDevice
-                try? proc.run()
-                proc.waitUntilExit()
+                if (try? proc.run()) != nil {
+                    proc.waitUntilExit()
+                }
             }
         }
 
@@ -171,8 +174,9 @@ final class BackendBridge {
         proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
-        try? proc.run()
-        proc.waitUntilExit()
+        if (try? proc.run()) != nil {
+            proc.waitUntilExit()
+        }
     }
 
     static func isStaleGravityBoxBackend(args: [String], stateDir: URL) -> Bool {
@@ -223,6 +227,15 @@ final class BackendBridge {
         }
     }
 
+    private func closeStdinLifeline() {
+        let pipe = stateLock.withLock { () -> Pipe? in
+            let current = _stdinLifelinePipe
+            _stdinLifelinePipe = nil
+            return current
+        }
+        try? pipe?.fileHandleForWriting.close()
+    }
+
     private func startChildProcess() throws {
         if child?.isRunning == true { return }
         let node = resources.appendingPathComponent("runtime/node")
@@ -260,7 +273,7 @@ final class BackendBridge {
         let handle = try FileHandle(forWritingTo: log)
         do { try handle.seekToEnd() } catch { try? handle.close(); throw error }
         let process = Process(); process.executableURL = node
-        var arguments = ["--max-old-space-size=256", resources.appendingPathComponent("core/dist/main.js").path, "--state-dir", state.path]
+        var arguments = ["--max-old-space-size=256", resources.appendingPathComponent("core/dist/main.js").path, "--state-dir", state.path, "--parent-stdin-lifeline"]
         if let preferredLocale, !preferredLocale.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             arguments.append(contentsOf: ["--locale", preferredLocale])
         }
@@ -271,21 +284,34 @@ final class BackendBridge {
             arguments.append(contentsOf: ["--system-locales", systemLocales.joined(separator: ",")])
         }
         process.arguments = arguments
+        let lifelinePipe = Pipe()
+        process.standardInput = lifelinePipe.fileHandleForReading
         process.standardOutput = FileHandle.nullDevice; process.standardError = handle
         process.terminationHandler = { [weak self] process in
+            self?.closeStdinLifeline()
             DispatchQueue.main.async {
                 guard let self, !self.isRestarting, self.child?.processIdentifier == process.processIdentifier else { return }
                 self.onExit?(L10n.t("backend.error.service_stopped", ["code": process.terminationStatus]))
             }
         }
         child = process
+        stateLock.withLock {
+            try? _stdinLifelinePipe?.fileHandleForWriting.close()
+            _stdinLifelinePipe = lifelinePipe
+        }
         do {
             try process.run()
         } catch {
             if child === process { child = nil }
+            stateLock.withLock {
+                if _stdinLifelinePipe === lifelinePipe { _stdinLifelinePipe = nil }
+            }
+            try? lifelinePipe.fileHandleForReading.close()
+            try? lifelinePipe.fileHandleForWriting.close()
             try? handle.close()
             throw error
         }
+        try? lifelinePipe.fileHandleForReading.close()
         try? handle.close()
     }
 
@@ -327,7 +353,15 @@ final class BackendBridge {
         let useControlThrottle = route == .throttledReadOnly
         let channel = (route == .urgentControl || useControlThrottle) ? controlQueue : queue
         channel.async { [self] in
-            if useControlThrottle { controlSemaphore.wait() }
+            if useControlThrottle {
+                let waitResult = controlSemaphore.wait(timeout: .now() + 8.0)
+                if waitResult == .timedOut {
+                    DispatchQueue.main.async {
+                        completion(.failure(BackendFailure(message: L10n.t("backend.error.busy", fallback: "后台响应繁忙，请稍候重试。"), retryable: true)))
+                    }
+                    return
+                }
+            }
             defer { if useControlThrottle { controlSemaphore.signal() } }
             let result = Result { try request(payload) }
             DispatchQueue.main.async {
@@ -410,6 +444,18 @@ final class BackendBridge {
             if ready <= 0 || getsockopt(fd, SOL_SOCKET, SO_ERROR, &socketError, &length) != 0 || socketError != 0 {
                 Darwin.close(fd); throw BackendFailure(message: L10n.t("backend.error.not_connected", fallback: "后台尚未连接。请稍候，或点击重新连接。"), retryable: true)
             }
+        }
+        // Verify Unix domain socket peer belongs to the current user (defense in depth alongside 0700 state dir).
+        var peerUid: uid_t = 0
+        var peerGid: gid_t = 0
+        let peerCheck = getpeereid(fd, &peerUid, &peerGid)
+        if peerCheck != 0 {
+            Darwin.close(fd)
+            throw BackendFailure(message: L10n.t("backend.error.not_connected", fallback: "后台尚未连接。请稍候，或点击重新连接。"), retryable: true)
+        }
+        guard peerUid == getuid() else {
+            Darwin.close(fd)
+            throw BackendFailure(message: L10n.t("backend.error.socket_open", fallback: "无法建立本机连接"), retryable: false)
         }
         // Keep nonblocking mode: send/recv deadlines must survive peer backpressure.
         return fd
@@ -497,14 +543,21 @@ final class BackendBridge {
                 }
             }
         }
-        let watchdog = DispatchWorkItem {
+        let watchdog = DispatchWorkItem { [weak self] in
             lock.lock()
             let alreadyDone = completed
             lock.unlock()
             if !alreadyDone, pid > 0 {
                 _ = Darwin.kill(pid, SIGTERM)
-                _ = Darwin.kill(pid, SIGKILL)
+                let graceDeadline = Date().addingTimeInterval(1.2)
+                while targetChild?.isRunning == true && Date() < graceDeadline {
+                    usleep(30_000)
+                }
+                if targetChild?.isRunning == true {
+                    _ = Darwin.kill(pid, SIGKILL)
+                }
             }
+            self?.closeStdinLifeline()
             finish()
         }
         lock.lock()
@@ -528,7 +581,7 @@ final class BackendBridge {
                 }
                 if targetChild.isRunning {
                     targetChild.terminate()
-                    let termDeadline = Date().addingTimeInterval(0.25)
+                    let termDeadline = Date().addingTimeInterval(1.2)
                     while targetChild.isRunning && Date() < termDeadline {
                         usleep(25_000)
                     }
@@ -537,6 +590,7 @@ final class BackendBridge {
                     }
                 }
             }
+            closeStdinLifeline()
             finish()
         }
         #endif

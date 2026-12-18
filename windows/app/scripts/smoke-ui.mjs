@@ -301,6 +301,8 @@ async function runSmoke({ screenshotDir = null } = {}) {
       [
         '--headless=new',
         '--disable-gpu',
+        '--use-mock-keychain',
+        '--password-store=basic',
         '--no-first-run',
         '--no-default-browser-check',
         '--disable-background-networking',

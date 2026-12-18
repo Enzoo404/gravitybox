@@ -118,11 +118,45 @@ pub(crate) fn normalize_and_validate_http_proxy_url(raw: &str) -> Option<String>
     ))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+fn redact_proxy_url_for_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(scheme_idx) = trimmed.find("://") {
+        let scheme = &trimmed[..scheme_idx + 3];
+        let rest = &trimmed[scheme_idx + 3..];
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let auth = &rest[..end];
+        if let Some(at_idx) = auth.rfind('@') {
+            return format!("{}[REDACTED]@{}", scheme, &auth[at_idx + 1..]);
+        }
+        if rest[end..].contains('@') {
+            return "[REDACTED]".to_string();
+        }
+        return format!("{}{}", scheme, auth);
+    }
+    if trimmed.contains('@') {
+        return "[REDACTED]".to_string();
+    }
+    trimmed.to_string()
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct LaunchProxyPlan {
     pub http_url: String,
     pub https_url: String,
     pub no_proxy: String,
+}
+
+impl std::fmt::Debug for LaunchProxyPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LaunchProxyPlan")
+            .field("http_url", &redact_proxy_url_for_display(&self.http_url))
+            .field("https_url", &redact_proxy_url_for_display(&self.https_url))
+            .field("no_proxy", &self.no_proxy)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -133,7 +167,7 @@ pub struct RunningProxyInspection {
     pub actual_url: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct InspectedProxyProcess {
     pub kind: String,
     pub env_readable: bool,
@@ -144,6 +178,32 @@ pub(crate) struct InspectedProxyProcess {
     /// Helper saw a `--proxy-server` flag but rejected its value as ambiguous/unsafe.
     /// Distinct from `cli_proxy_server == None` (no CLI rule): must fail closed to `unknown`.
     pub cli_proxy_server_rejected: bool,
+}
+
+impl std::fmt::Debug for InspectedProxyProcess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InspectedProxyProcess")
+            .field("kind", &self.kind)
+            .field("env_readable", &self.env_readable)
+            .field(
+                "https_proxy",
+                &self.https_proxy.as_deref().map(redact_proxy_url_for_display),
+            )
+            .field(
+                "http_proxy",
+                &self.http_proxy.as_deref().map(redact_proxy_url_for_display),
+            )
+            .field(
+                "all_proxy",
+                &self.all_proxy.as_deref().map(redact_proxy_url_for_display),
+            )
+            .field(
+                "cli_proxy_server",
+                &self.cli_proxy_server.as_deref().map(redact_proxy_url_for_display),
+            )
+            .field("cli_proxy_server_rejected", &self.cli_proxy_server_rejected)
+            .finish()
+    }
 }
 
 pub(crate) fn sanitize_no_proxy_list(raw_override: &str) -> String {

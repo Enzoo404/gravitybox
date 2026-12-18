@@ -1,5 +1,6 @@
 import { lstat, readdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isOwnedByCurrentUser } from './platform/index.js';
 
 export const DEFAULT_REPORTS_KEEP_VERSIONS = 3;
 export const DEFAULT_QUOTA_REJECTED_MAX_FILES = 10;
@@ -12,6 +13,14 @@ interface FileEntryMeta {
 }
 
 async function listRegularJsonFiles(dir: string, matcher: (name: string) => boolean): Promise<FileEntryMeta[]> {
+  try {
+    const dirSt = await lstat(dir);
+    if (!dirSt.isDirectory() || dirSt.isSymbolicLink() || !isOwnedByCurrentUser(dirSt)) {
+      return [];
+    }
+  } catch {
+    return [];
+  }
   let names: string[];
   try {
     names = await readdir(dir);
@@ -24,7 +33,7 @@ async function listRegularJsonFiles(dir: string, matcher: (name: string) => bool
     const fullPath = join(dir, name);
     try {
       const st = await lstat(fullPath);
-      if (!st.isFile() || st.isSymbolicLink()) continue;
+      if (!st.isFile() || st.isSymbolicLink() || !isOwnedByCurrentUser(st)) continue;
       entries.push({ name, path: fullPath, mtimeMs: st.mtimeMs });
     } catch {
       // ignore disappeared file

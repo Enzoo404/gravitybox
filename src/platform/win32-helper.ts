@@ -387,6 +387,7 @@ export async function portOwner(
       exePath: typeof item.exePath === 'string' ? item.exePath : '',
       localAddress: typeof item.localAddress === 'string' ? item.localAddress : '',
       port: Number(item.port) || port,
+      ...(typeof item.sameUserSid === 'boolean' ? { sameUserSid: item.sameUserSid } : {}),
     }))
     .filter((item) => item.pid > 0);
 }

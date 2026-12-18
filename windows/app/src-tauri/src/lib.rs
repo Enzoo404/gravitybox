@@ -368,7 +368,7 @@ pub fn run() {
                                     "includeAccounts": false,
                                     "includeTasks": false,
                                 }))
-                                .map(|v| v.get("ok").and_then(|b| b.as_bool()) != Some(false))
+                                .map(|v| v.get("ok").and_then(|b| b.as_bool()) == Some(true))
                                 .unwrap_or(false);
                             if ipc_ok {
                                 if let Some(committed) = updater::commit_post_update_after_backend_ready(

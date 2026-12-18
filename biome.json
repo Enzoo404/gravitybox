@@ -13,7 +13,8 @@
       "test/**/*.mjs",
       "windows/app/src/**/*.ts",
       "windows/app/src/**/*.tsx",
-      "windows/app/scripts/**/*.mjs"
+      "windows/app/scripts/**/*.mjs",
+      "windows/tools/**/*.mjs"
     ]
   },
   "formatter": {

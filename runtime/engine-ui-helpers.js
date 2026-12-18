@@ -238,12 +238,43 @@ export function createEngineSettingsAndPluginHelpers({
     return out;
   }
 
+  function findSettingsTabHost(pane) {
+    if (!pane || pane.nodeType !== Node.ELEMENT_NODE) return null;
+    const countDisplayChildren = (container) => {
+      let count = 0;
+      for (const child of container.children) {
+        const display = /** @type {HTMLElement} */ (child).style?.display;
+        if (display === 'none' || display === 'block') count++;
+      }
+      return count;
+    };
+    if (countDisplayChildren(pane) >= 2) return pane;
+    for (const child of pane.children) {
+      if (countDisplayChildren(child) >= 2) return child;
+    }
+    return null;
+  }
+
   function settingsDialogRoot(el) {
     const root = el?.closest?.('[role="dialog"],[data-testid="settings-root"],[data-testid="settings-dialog"]');
-    if (!root) return null;
-    const labels = ['Settings', '设置', options.dictionary?.entries?.Settings].filter(Boolean);
-    const hasHeader = [...root.querySelectorAll('h1')].some(e => labels.includes(normalize(originalText(e))) || labels.includes(normalize(e.textContent || '')));
-    return hasHeader ? root : null;
+    if (root) {
+      if (root.querySelector('[data-testid="settings-sidebar"],[data-testid="settings-main-scroller"]')) {
+        return root;
+      }
+      const labels = ['Settings', '设置', options.dictionary?.entries?.Settings].filter(Boolean);
+      const hasHeader = [...root.querySelectorAll('h1')].some(e => labels.includes(normalize(originalText(e))) || labels.includes(normalize(e.textContent || '')));
+      if (hasHeader) return root;
+    }
+    const sidebar = el?.closest?.('[data-testid="settings-sidebar"]');
+    if (sidebar) {
+      const scroller = document.querySelector('[data-testid="settings-main-scroller"]');
+      if (scroller && !scroller.contains(sidebar) && !sidebar.contains(scroller)) {
+        let common = sidebar.parentElement;
+        while (common && !common.contains(scroller)) common = common.parentElement;
+        if (common && common !== document.documentElement) return common;
+      }
+    }
+    return null;
   }
 
   function systemSettingsPane() {
@@ -262,8 +293,11 @@ export function createEngineSettingsAndPluginHelpers({
     // React can mount before updating the URL, and retain the dialog during its exit animation.
     // A validated, connected pane remains the same scope until it is replaced or detached.
     if (cached && cached.path === location.pathname && (!screen || screen === cached.screen)
-      && cached.root.isConnected && cached.pane.isConnected && cached.heading.isConnected
-      && cached.root.contains(cached.header) && cached.pane.contains(cached.heading) && !cached.pane.contains(cached.header)) return cached.pane;
+      && cached.root.isConnected && cached.pane.isConnected && cached.root.contains(cached.pane)) {
+      const modernValid = Boolean(cached.sidebar && cached.sidebar.isConnected && cached.root.contains(cached.sidebar) && !cached.pane.contains(cached.sidebar));
+      const legacyValid = Boolean(cached.header && cached.heading && cached.heading.isConnected && cached.root.contains(cached.header) && cached.pane.contains(cached.heading) && !cached.pane.contains(cached.header));
+      if (modernValid || legacyValid) return cached.pane;
+    }
     if (cached) settingsLookupDirty = true;
     settingsPaneCache = null;
     if (!settingsLookupDirty) return null;
@@ -271,6 +305,46 @@ export function createEngineSettingsAndPluginHelpers({
     const clean = e => (e?.textContent || '').replace(/\s+/g, ' ').trim();
     const rawLabel = e => normalize(originalText(e)) || clean(e);
     const isNavMatch = e => { const raw = rawLabel(e).toLowerCase(), cur = clean(e).toLowerCase(); return SETTINGS_NAV_SET.has(raw) || SETTINGS_NAV_SET.has(cur); };
+    // Antigravity 2.42.0+ settings layout: explicit settings-sidebar + settings-main-scroller
+    // without a mandatory <h1>Settings</h1> heading (supports both modal dialog and /settings-standalone).
+    const mainScroller = document.querySelector('[data-testid="settings-main-scroller"]');
+    if (mainScroller) {
+      const dialogRoot = mainScroller.closest('[role="dialog"],[data-testid="settings-root"],[data-testid="settings-dialog"]');
+      const searchRoot = dialogRoot || document;
+      const sidebar = searchRoot.querySelector('[data-testid="settings-sidebar"]');
+      if (sidebar && !mainScroller.contains(sidebar) && !sidebar.contains(mainScroller)) {
+        const navigationButtons = [...sidebar.querySelectorAll('button')].filter(
+          e => isNavMatch(e) || (e.getAttribute('data-testid') || '').startsWith('settings-nav-item-')
+        );
+        const names = new Set(navigationButtons.map(e => (e.getAttribute('data-testid') || rawLabel(e)).toLowerCase()));
+        if (names.size >= 2) {
+          let root = dialogRoot;
+          if (!root) {
+            let common = mainScroller.parentElement;
+            while (common && !common.contains(sidebar)) common = common.parentElement;
+            root = common && common !== document.documentElement ? common : (mainScroller.parentElement || mainScroller);
+          }
+          const close = root.querySelector('button[aria-label="Close"],button[aria-label="关闭"]');
+          const titleBar = root.querySelector('[data-testid="settings-title-bar-text"]');
+          const searchInputs = [...root.querySelectorAll('input[data-settings-search="true"],input[placeholder]')].filter(e => !mainScroller.contains(e));
+          const outerButtons = [...root.querySelectorAll('h1,h2,button')].filter(e => !mainScroller.contains(e) && !sidebar.contains(e));
+          const chrome = [...new Set([sidebar, ...outerButtons, ...searchInputs, ...(close ? [close] : []), ...(titleBar ? [titleBar] : [])])];
+          const tabHost = findSettingsTabHost(mainScroller);
+          settingsPaneCache = {
+            root,
+            pane: mainScroller,
+            sidebar,
+            header: null,
+            heading: null,
+            tabHost,
+            chrome,
+            path: location.pathname,
+            screen,
+          };
+          return mainScroller;
+        }
+      }
+    }
     const labels = ['Settings', '设置', options.dictionary?.entries?.Settings].filter(Boolean);
     const selectors = labels.map(label => '[role="dialog"][aria-label="' + CSS.escape(label) + '"]').concat('[data-testid="settings-root"]', '[data-testid="settings-dialog"]');
     for (const root of document.querySelectorAll(selectors.join(','))) {
@@ -287,8 +361,20 @@ export function createEngineSettingsAndPluginHelpers({
       while (pane.parentElement && root.contains(pane.parentElement) && !pane.parentElement.contains(header)) pane = pane.parentElement;
       if (pane !== root && pane.contains(heading) && !pane.contains(header)) {
         const close = root.querySelector('button[aria-label="Close"],button[aria-label="关闭"]');
+        const searchInputs = [...root.querySelectorAll('input[data-settings-search="true"],input[placeholder]')].filter(e => !pane.contains(e));
         const sidebarChrome = [...root.querySelectorAll('h1,h2,button')].filter(e => !pane.contains(e));
-        settingsPaneCache = { root, pane, header, heading, chrome: [...new Set([header, ...navigationButtons, ...sidebarChrome, ...(close ? [close] : [])])], path: location.pathname, screen };
+        const tabHost = findSettingsTabHost(pane);
+        settingsPaneCache = {
+          root,
+          pane,
+          sidebar: null,
+          header,
+          heading,
+          tabHost,
+          chrome: [...new Set([header, ...navigationButtons, ...sidebarChrome, ...searchInputs, ...(close ? [close] : [])])],
+          path: location.pathname,
+          screen,
+        };
         return pane;
       }
     }
@@ -310,6 +396,13 @@ export function createEngineSettingsAndPluginHelpers({
     const root = pane?.closest('[role="dialog"],[data-testid="settings-root"],[data-testid="settings-dialog"]') || settingsDialogRoot(button);
     if (!root?.contains(button)) return false;
     if (pane ? pane.contains(button) : Boolean(button.closest('main,[role="tabpanel"]'))) return false;
+    // Built-in footer/action controls below the project list are navigation, not project names.
+    const testid = button.getAttribute('data-testid') || '';
+    if (
+      testid === 'settings-nav-item-Provide Feedback' ||
+      testid === 'settings-nav-item-Give Feedback' ||
+      testid === 'settings-upload-debug-bundle-button'
+    ) return false;
     // The small standalone expansion control is built-in navigation, unlike project rows.
     const original = nodeSlots.get(button.firstChild)?.get('')?.original ?? button.textContent ?? '';
     if (button.matches('.mx-4.hover\\:underline:is(.text-xs,.text-sm)') && ['Show All', 'Show all', 'Show Less', 'Show less', '显示全部', 'Collapse', '收起'].includes(normalize(original))) return false;

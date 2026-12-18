@@ -57,6 +57,7 @@ pub struct PortOwnerEntry {
     pub exe_path: String,
     pub local_address: String,
     pub port: u16,
+    pub same_user_sid: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -340,14 +341,25 @@ pub fn port_owner(port: u16) -> Result<PortOwnerResponse, HelperError> {
         rows.extend(v6);
     }
 
+    let self_user = TokenUserBuffer::from_current_process()
+        .map_err(|err| HelperError::win32("GetTokenInformation(self)", err))?;
+    let self_sid = self_user
+        .sid_ptr()
+        .ok_or_else(|| HelperError::new("WIN32_ERROR", "failed to resolve current user SID"))?;
     let mut snap_names: Option<HashMap<u32, String>> = None;
     let mut exe_cache: HashMap<u32, String> = HashMap::new();
+    let mut sid_cache: HashMap<u32, bool> = HashMap::new();
     let mut dedup: BTreeSet<PortOwnerEntry> = BTreeSet::new();
 
     for row in rows {
         if row.port != port {
             continue;
         }
+        let same_user_sid = *sid_cache.entry(row.pid).or_insert_with(|| {
+            open_process_for_inspect(row.pid)
+                .map(|(handle, _)| process_has_same_user_sid(handle.as_raw(), self_sid))
+                .unwrap_or(false)
+        });
         let exe_path = exe_cache
             .entry(row.pid)
             .or_insert_with(|| {
@@ -371,6 +383,7 @@ pub fn port_owner(port: u16) -> Result<PortOwnerResponse, HelperError> {
             exe_path,
             local_address: row.local_address,
             port: row.port,
+            same_user_sid,
         });
     }
 
@@ -413,9 +426,10 @@ mod tests {
         assert!(res.ok);
         let self_pid = std::process::id();
         assert!(
-            res.owners
-                .iter()
-                .any(|o| o.pid == self_pid && o.port == port && o.local_address == "127.0.0.1"),
+            res.owners.iter().any(|o| o.pid == self_pid
+                && o.port == port
+                && o.local_address == "127.0.0.1"
+                && o.same_user_sid),
             "expected current test pid {self_pid} owning 127.0.0.1:{port}, got {:?}",
             res.owners
         );

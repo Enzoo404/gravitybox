@@ -7,7 +7,6 @@ import { isMandatoryLoopbackHost } from './bypass.js';
 import {
   ProxyConfigurationError,
   decideProxyRoute,
-  getRuntimeProxyConfig,
   resolveEffectiveProxy,
 } from './config.js';
 import {
@@ -321,10 +320,6 @@ export function createProxyFetch(options?: ProxyFetchFactoryOptions): typeof glo
     if (initialDecision.action === 'block') {
       throw new ProxyConfigurationError(initialDecision.code, initialDecision.message);
     }
-    const mustInspectEveryRedirectHop = resolved.mode === 'manual';
-    if (initialDecision.action === 'direct' && !mustInspectEveryRedirectHop) {
-      return enforceDirectMaxBytes(await getDirectFetch()(input, withDirectTimeout(init, signal)));
-    }
 
     const initialIsLoopback = isMandatoryLoopbackHost(unbracketHost(currentUrl.hostname.toLowerCase()));
 
@@ -427,7 +422,7 @@ export const fetchWithProxy: typeof globalThis.fetch = createProxyFetch();
 export function resolveOutboundFetch(
   fetchImpl: typeof globalThis.fetch = globalThis.fetch,
 ): typeof globalThis.fetch {
-  if (fetchImpl === globalThis.fetch && getRuntimeProxyConfig().mode !== 'off') {
+  if (fetchImpl === globalThis.fetch) {
     return fetchWithProxy;
   }
   return fetchImpl;

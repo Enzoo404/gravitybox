@@ -232,9 +232,9 @@ test('resolveEffectiveProxy, loadProxyConfigFromStateDir, and resolveOutboundFet
   const prev = getRuntimeProxyConfig();
   const tempDir = await mkdtemp(join(tmpdir(), 'gb-proxy-cfg-'));
   try {
-    // Missing config.json -> off
+    // Missing config.json -> off (resolveOutboundFetch still wraps globalThis.fetch for redirect/SSRF/size guards)
     assert.deepEqual(loadProxyConfigFromStateDir(tempDir), { mode: 'off', manualUrl: '' });
-    assert.equal(resolveOutboundFetch(globalThis.fetch), globalThis.fetch);
+    assert.equal(resolveOutboundFetch(globalThis.fetch), fetchWithProxy);
 
     // Valid config.json -> manual normalized
     await writeFile(

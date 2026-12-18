@@ -58,6 +58,7 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
     private var webView: WKWebView?
     private var pendingJobs: [RenderJob] = []
     private var currentJob: RenderJob?
+    private var activeNavigation: WKNavigation?
     private var timeoutWorkItem: DispatchWorkItem?
     private var idleReleaseWorkItem: DispatchWorkItem?
     private var jobToken: UInt64 = 0
@@ -155,22 +156,59 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
         }
     }
 
-    /// 统一解析目标或目录的真实物理路径：先纯词法折叠 `.`/`..`，再向上定位最近存在的祖先目录
-    /// 并经 POSIX `realpath` 消除 macOS `/tmp`↔`/private/tmp`、`/var`↔`/private/var` 与符号链接差异，
-    /// 避免 `URL.standardizedFileURL` 仅对已存在路径剥离 `/private` 导致的前缀不一致。
-    private static func canonicalPath(_ url: URL) -> String {
-        let clean = url.standardized
-        let fm = FileManager.default
-        var current = clean
-        var tail: [String] = []
-        while !fm.fileExists(atPath: current.path) {
-            let parent = current.deletingLastPathComponent()
-            if parent.path == current.path { break }
-            tail.append(current.lastPathComponent)
-            current = parent
+    /// 统一解析目标或目录的真实物理路径：逐层通过 `lstat` + `readlink` 展开任意中间或叶子符号链接（含悬空链接），
+    /// 配合 `visited` 与最大 16 跳上限防双跳/多跳环栈溢出，并经 POSIX `realpath` 消除 `/tmp`↔`/private/tmp` 差异。
+    static func canonicalPath(_ url: URL) -> String {
+        var current = url.standardized
+        var visited = Set<String>()
+        var hops = 0
+        while hops < 16 {
+            let path = current.path
+            if !visited.insert(path).inserted { break }
+            // 从左到右逐前缀检查每一层路径段是否为符号链接（含悬空父目录或悬空叶子）
+            let components = current.pathComponents
+            var rebuilt = ""
+            var expandedLink = false
+            for idx in components.indices {
+                let comp = components[idx]
+                if comp == "/" {
+                    rebuilt = "/"
+                } else {
+                    rebuilt = rebuilt == "/" ? "/\(comp)" : (rebuilt.isEmpty ? comp : "\(rebuilt)/\(comp)")
+                }
+                var st = Darwin.stat()
+                if lstat(rebuilt, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK {
+                    var linkBuf = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
+                    let len = readlink(rebuilt, &linkBuf, Int(PATH_MAX))
+                    if len > 0 {
+                        let rawTarget = String(cString: linkBuf)
+                        let baseDir = URL(fileURLWithPath: rebuilt).deletingLastPathComponent()
+                        var nextURL = rawTarget.hasPrefix("/")
+                            ? URL(fileURLWithPath: rawTarget)
+                            : baseDir.appendingPathComponent(rawTarget)
+                        for restIdx in (idx + 1)..<components.count {
+                            nextURL.appendPathComponent(components[restIdx])
+                        }
+                        current = nextURL.standardized
+                        hops += 1
+                        expandedLink = true
+                        break
+                    }
+                }
+            }
+            if !expandedLink { break }
         }
-        var resolvedBase = current.path
-        if let cResolved = realpath(current.path, nil) {
+        let fm = FileManager.default
+        var anchor = current
+        var tail: [String] = []
+        while !fm.fileExists(atPath: anchor.path) {
+            let parent = anchor.deletingLastPathComponent()
+            if parent.path == anchor.path { break }
+            tail.append(anchor.lastPathComponent)
+            anchor = parent
+        }
+        var resolvedBase = anchor.path
+        if let cResolved = realpath(anchor.path, nil) {
             resolvedBase = String(cString: cResolved)
             free(cResolved)
         }
@@ -481,12 +519,13 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
         svg{display:block;width:\(wPx)px;height:\(hPx)px;}
         </style></head><body>\(job.svg)</body></html>
         """
-        wv.loadHTMLString(html, baseURL: nil)
+        activeNavigation = wv.loadHTMLString(html, baseURL: nil)
     }
 
     private func finishCurrent(_ result: Result<Data, Error>) {
         timeoutWorkItem?.cancel()
         timeoutWorkItem = nil
+        activeNavigation = nil
         let finished = currentJob
         currentJob = nil
         DispatchQueue.main.async { [weak self] in
@@ -520,15 +559,17 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        if currentJob != nil {
-            finishCurrent(.failure(error))
-        }
+        guard currentJob != nil, activeNavigation == nil || navigation === activeNavigation else { return }
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+        finishCurrent(.failure(error))
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if currentJob != nil {
-            finishCurrent(.failure(error))
-        }
+        guard currentJob != nil, activeNavigation == nil || navigation === activeNavigation else { return }
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+        finishCurrent(.failure(error))
     }
 
     func webView(
@@ -543,7 +584,7 @@ final class PosterExportRenderer: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard let job = currentJob else { return }
+        guard let job = currentJob, activeNavigation == nil || navigation === activeNavigation else { return }
         let activeToken = jobToken
         switch job.mode {
         case .png(let w, let h, let scale):

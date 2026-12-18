@@ -117,6 +117,7 @@ pub fn resolve_win_helper_exe(resource_dir: Option<&Path>) -> Option<PathBuf> {
             candidates.push(dir.join("gravitybox-win-helper.exe"));
             candidates.push(dir.join("resources").join("gravitybox-win-helper.exe"));
             // Dev mode: walk ancestors looking for repo `windows/win-helper/target/{release,debug}`
+            #[cfg(debug_assertions)]
             for anc in dir.ancestors().take(8) {
                 candidates.push(
                     anc.join("windows")

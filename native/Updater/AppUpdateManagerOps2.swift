@@ -290,6 +290,7 @@ extension AppUpdateManager {
         let bundlePath = bundleURL.standardizedFileURL.path
         if bundlePath.hasSuffix(".app"),
            !bundlePath.hasPrefix("/Volumes/"),
+           !bundlePath.contains("/AppTranslocation/"),
            !bundlePath.contains("/build/dmg-stage/"),
            FileManager.default.isWritableFile(atPath: (bundlePath as NSString).deletingLastPathComponent) {
             return bundlePath
@@ -652,8 +653,9 @@ extension AppUpdateManager {
                         detach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
                         detach.arguments = ["detach", mountURL.path, "-force", "-quiet"]
                         Self.configureSilentProcess(detach)
-                        try? detach.run()
-                        detach.waitUntilExit()
+                        if (try? detach.run()) != nil {
+                            detach.waitUntilExit()
+                        }
                     }
                 }
             }

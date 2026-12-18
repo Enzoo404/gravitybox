@@ -425,6 +425,19 @@ function isCachedOwnerPidAlive(ownerPid: number | undefined): boolean {
 
 export type PageServiceKind = 'local' | 'unlisted' | 'foreign';
 
+export function isOfficialMacPageServiceBinary(binPath: string, appPath: string): boolean {
+  if (!binPath || !appPath) return false;
+  if (binPath.includes('Helper (Plugin)') || binPath.includes('ExtensionHost')) return false;
+  const mainAppBinPath = join(appPath, 'Contents', 'MacOS', 'Antigravity');
+  const contentsPrefix = appPath.endsWith('/') ? `${appPath}Contents/` : `${appPath}/Contents/`;
+  return (
+    isLanguageServerExecutableForApp(binPath, appPath, false) ||
+    binPath === mainAppBinPath ||
+    (binPath.startsWith(contentsPrefix) &&
+      (binPath.endsWith('/language_server_macos_arm') || binPath.endsWith('/language_server_macos_x64')))
+  );
+}
+
 export async function inspectPageService(url: string, appPath: string): Promise<PageServiceKind> {
   if (!allowedTarget({ type: 'page', url })) return 'foreign';
   const port = Number(new URL(url).port);
@@ -446,7 +459,7 @@ export async function inspectPageService(url: string, appPath: string): Promise<
         verifiedPortCache.delete(cacheKey);
         return 'unlisted';
       }
-      if (!owners.every((o) => isLoopbackAddress(o.localAddress))) {
+      if (!owners.every((o) => isLoopbackAddress(o.localAddress) && o.sameUserSid !== false)) {
         verifiedPortCache.delete(cacheKey);
         return 'foreign';
       }
@@ -455,8 +468,9 @@ export async function inspectPageService(url: string, appPath: string): Promise<
         verifiedPortCache.delete(cacheKey);
         return 'foreign';
       }
+      const mainExePath = join(appPath, 'Antigravity.exe');
       const valid = owners.some(
-        (o) => pathsEqual(o.exePath, layout.languageServerPath, 'win32') || isPathUnder(o.exePath, appPath, 'win32'),
+        (o) => pathsEqual(o.exePath, layout.languageServerPath, 'win32') || pathsEqual(o.exePath, mainExePath, 'win32'),
       );
       if (valid) {
         setBoundedDiscoveryCache(
@@ -501,12 +515,7 @@ export async function inspectPageService(url: string, appPath: string): Promise<
     }
     const executable = (await execute('/usr/sbin/lsof', ['-nP', '-a', '-p', String(owners[0]!.pid), '-d', 'txt', '-Fn'])).stdout;
     const lines = executable.split('\n');
-    const valid = lines.some(line => {
-      if (!line.startsWith('n')) return false;
-      const binPath = line.slice(1);
-      return binPath === join(appPath, 'Contents', 'Resources', 'bin', 'language_server') ||
-        binPath.startsWith(appPath + '/Contents/');
-    });
+    const valid = lines.some(line => line.startsWith('n') && isOfficialMacPageServiceBinary(line.slice(1), appPath));
     if (valid) {
       setBoundedDiscoveryCache(
         verifiedPortCache,

@@ -375,3 +375,64 @@ test('P1-23: scope.mjs 识别动态 URL 导入，改动 src/poster/orbit.ts 命�
     `应命中 test/poster-layout.test.mjs，实际：${impacted.tests.join(', ')}`,
   );
 });
+
+test('R2-Regression: macOS 进程属主严控 appPath/Contents、工作流显式参数化且隐私门禁拦截 JWT 与 Refresh Token', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { isOfficialMacPageServiceBinary } = await import('../dist/discovery.js');
+  const { scanContentForPrivacy } = await import('../tools/check-privacy.mjs');
+
+  const officialApp = '/Applications/Antigravity.app';
+  assert.equal(
+    isOfficialMacPageServiceBinary(
+      '/Applications/Antigravity.app/Contents/Resources/app/extensions/antigravity/bin/language_server_macos_arm',
+      officialApp,
+    ),
+    true,
+  );
+  assert.equal(
+    isOfficialMacPageServiceBinary('/Applications/Antigravity.app/Contents/Resources/bin/language_server', officialApp),
+    true,
+  );
+  assert.equal(
+    isOfficialMacPageServiceBinary('/Applications/Antigravity.app/Contents/MacOS/Antigravity', officialApp),
+    true,
+  );
+  assert.equal(
+    isOfficialMacPageServiceBinary(
+      '/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper (Plugin).app/Contents/MacOS/Antigravity Helper (Plugin)',
+      officialApp,
+    ),
+    false,
+  );
+  assert.equal(isOfficialMacPageServiceBinary('/tmp/language_server_macos_arm', officialApp), false);
+  assert.equal(
+    isOfficialMacPageServiceBinary(
+      '/Applications/Antigravity - Insiders.app/Contents/Resources/app/extensions/antigravity/bin/language_server_macos_arm',
+      officialApp,
+    ),
+    false,
+  );
+
+  // 合成高熵 JWT 与 Google OAuth Refresh Token 必须被 check-privacy 捕获（避免字面量污染本文件，使用拼接构造）
+  const fakeRefresh = ['1//0', 'gX9kLm2Pq7Rs4Tv8Wz1Yb5Cd6Ef3Gh0Jk9Mn2Pq4'].join('');
+  const fakeJwt = [
+    'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9',
+    'eyJzdWIiOiIxMjM0NTY3ODkwIiwiaWF0IjoxNzE2MjM5MDIyfQ',
+    'K7mN9pQ2rS5tU8vW1xY4zA7bC0dE3fG6hI9jK2lM5nO',
+  ].join('.');
+  const refreshIssues = scanContentForPrivacy(`const r = "${fakeRefresh}";\n`, 'src/fake.ts');
+  assert.ok(refreshIssues.some((i) => i.detail.includes('Google OAuth Refresh Token')));
+  const jwtIssues = scanContentForPrivacy(`const j = "${fakeJwt}";\n`, 'src/fake.ts');
+  assert.ok(jwtIssues.some((i) => i.detail.includes('JWT Token')));
+
+  const pkgWinYml = readFileSync(join(ROOT, '.github/workflows/package-windows.yml'), 'utf8');
+  assert.doesNotMatch(pkgWinYml, /github\.event_name\s*!=\s*['"]workflow_call['"]/);
+  assert.match(pkgWinYml, /inputs\.enable_cache\s*==\s*true/);
+
+  const syncTapYml = readFileSync(join(ROOT, '.github/workflows/sync-homebrew-tap.yml'), 'utf8');
+  const syncScoopYml = readFileSync(join(ROOT, '.github/workflows/sync-scoop-bucket.yml'), 'utf8');
+  assert.doesNotMatch(syncTapYml, /github\.event\.release/);
+  assert.doesNotMatch(syncScoopYml, /github\.event\.release/);
+  assert.match(syncTapYml, /allow_skip_missing_token/);
+  assert.match(syncScoopYml, /allow_skip_missing_token/);
+});

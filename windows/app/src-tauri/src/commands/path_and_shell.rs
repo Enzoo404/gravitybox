@@ -189,9 +189,10 @@ pub(super) fn reveal_in_explorer_sync(path: &str) -> Result<(), String> {
     {
         let explorer = resolve_explorer_exe();
         if p.is_file() {
+            use std::os::windows::process::CommandExt;
+            let raw = format!("/select,\"{}\"", p.display());
             Command::new(&explorer)
-                .arg("/select,")
-                .arg(&p)
+                .raw_arg(raw)
                 .spawn()
                 .map_err(|e| format!("无法在资源管理器中定位文件: {}", e))?;
             Ok(())

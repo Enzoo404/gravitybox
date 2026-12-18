@@ -340,23 +340,30 @@ extension Assistant {
             finishTerminate(allow: true)
             return
         }
-        bridge.send(["command":"stop"]) { [weak self] result in
-            guard let self else { return }
-            if case .success = result {
-                self.finishTerminate(allow: true)
-            } else if !self.bridge.isOwnedProcessRunning {
-                self.finishTerminate(allow: true)
-            } else {
-                self.backendStopCompleted = false
-                self.quitting = false
-                self.installQuotaScheduleObservers()
-                self.configureRefreshTimer()
-                self.configureQuotaRefreshTimer()
-                self.configureAutoUpdateTimer()
-                self.showPanel()
-                self.showMessage(L10n.t("assistant.quit_pending_restore"), error: true)
-                self.finishTerminate(allow: false)
+        let hasActiveWriteTransaction = accountSwitchInFlight || pendingAccountTaskId != nil || (cachePage?.busy == true)
+        if hasActiveWriteTransaction {
+            bridge.send(["command": "stop"]) { [weak self] result in
+                guard let self else { return }
+                if case .success = result {
+                    self.finishTerminate(allow: true)
+                } else if !self.bridge.isOwnedProcessRunning {
+                    self.finishTerminate(allow: true)
+                } else {
+                    self.backendStopCompleted = false
+                    self.quitting = false
+                    self.installQuotaScheduleObservers()
+                    self.configureRefreshTimer()
+                    self.configureQuotaRefreshTimer()
+                    self.configureAutoUpdateTimer()
+                    self.showPanel()
+                    self.showMessage(L10n.t("assistant.quit_pending_restore"), error: true)
+                    self.finishTerminate(allow: false)
+                }
             }
+            return
+        }
+        bridge.forceStop(timeout: 2.5) { [weak self] in
+            self?.finishTerminate(allow: true)
         }
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

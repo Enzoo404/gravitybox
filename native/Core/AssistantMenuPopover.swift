@@ -237,6 +237,7 @@ extension Assistant {
 
     func releaseSheetController(for sheetWindow: NSWindow) {
         activeSheetControllers.removeValue(forKey: ObjectIdentifier(sheetWindow))
+        scheduleIdleWindowRelease()
     }
 
     func presentRetainedSheet(

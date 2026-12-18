@@ -327,6 +327,11 @@ async function run() {
     process.off('SIGINT', earlySignalExit);
     process.on('SIGTERM', () => void stop());
     process.on('SIGINT', () => void stop());
+    if (process.argv.includes('--parent-stdin-lifeline')) {
+      process.stdin.resume();
+      process.stdin.once('end', () => void stop());
+      process.stdin.once('close', () => void stop());
+    }
     // A single bad payload must not take the whole localisation helper down; log it and keep serving.
     process.on('uncaughtException', error => {
       console.error(`[GravityBox] ${sanitizeError(error?.stack ?? error?.message ?? bt('main.uncaught_exception'))}`);

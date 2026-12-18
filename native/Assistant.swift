@@ -200,6 +200,7 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
     var lastMaintenanceScanAt: Date = .distantPast
     let uiBootstrapQueue = DispatchQueue(label: "local.gravitybox.ui-bootstrap", qos: .utility)
     var uiBootstrapSaveWorkItem: DispatchWorkItem?
+    var pendingClearInsightsOnDisk = false
     var cachedAccounts: [[String: Any]] = []
     var hasLoadedAccountsOnce = false
     var activeAccountId: String = ""
@@ -455,7 +456,6 @@ final class Assistant: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTabl
         configureRefreshTimer()
         if quotaRefreshTimer == nil { configureQuotaRefreshTimer() }
         configureAutoUpdateTimer()
-        refresh()
     }
     func resolveAndPersistInitialLanguage() -> String {
         let i18nDir = resources.appendingPathComponent("i18n", isDirectory: true)

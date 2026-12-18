@@ -1,14 +1,17 @@
 name: Sync Homebrew Tap
 
 on:
-  release:
-    types: [published]
   workflow_call:
     inputs:
       tag:
         description: '已公开的正式版本标签（如 v1.4.0）'
         required: true
         type: string
+      allow_skip_missing_token:
+        description: '缺少 HOMEBREW_TAP_TOKEN 时仅告警跳过（由 publish-release.yml 链式调用时启用）'
+        required: false
+        type: boolean
+        default: true
     secrets:
       HOMEBREW_TAP_TOKEN:
         required: false
@@ -29,16 +32,13 @@ concurrency:
 jobs:
   sync-cask:
     name: Update Enzoo404/homebrew-tap Cask
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'workflow_call' ||
-      (github.event.release.draft == false && github.event.release.prerelease == false)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-      RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      RELEASE_TAG: ${{ inputs.tag }}
+      ALLOW_SKIP_MISSING_TOKEN: ${{ inputs.allow_skip_missing_token == true }}
     steps:
       - name: Validate Tag & Token
         id: guard
@@ -50,7 +50,7 @@ jobs:
             exit 1
           }
           if [ -z "$TAP_TOKEN" ]; then
-            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "$ALLOW_SKIP_MISSING_TOKEN" != "true" ]; then
               echo "缺少 Secret HOMEBREW_TAP_TOKEN，无法推送至 Enzoo404/homebrew-tap" >&2
               exit 1
             fi
@@ -65,6 +65,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: main-repo
+          persist-credentials: false
 
       - name: Setup Node.js 22
         if: steps.guard.outputs.enabled == 'true'

@@ -193,11 +193,13 @@ fn match_inline_url_credentials(s: &str) -> Option<(usize, usize)> {
         .find(|&&p| sb.len() > p.len() && sb[..p.len()].eq_ignore_ascii_case(p))?
         .len();
     let rest = &s[prefix_len..];
-    let authority_end = rest
-        .find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\''))
+    let ws_end = rest
+        .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\''))
         .unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
-    let at_pos = authority.rfind('@')?;
+    let candidate = &rest[..ws_end];
+    let authority_end = candidate.find(['/', '?', '#']).unwrap_or(candidate.len());
+    let authority = &candidate[..authority_end];
+    let at_pos = authority.rfind('@').or_else(|| candidate.rfind('@'))?;
     Some((prefix_len, at_pos + 1))
 }
 
@@ -235,10 +237,10 @@ pub fn extract_csrf_token_from_cmdline(cmd: &str) -> Option<String> {
         }
 
         let token = if let Some(after_q) = val_start.strip_prefix('"') {
-            let end = after_q.find('"').unwrap_or(after_q.len());
+            let end = find_closing_quote(after_q, b'"').unwrap_or(after_q.len());
             &after_q[..end]
         } else if let Some(after_q) = val_start.strip_prefix('\'') {
-            let end = after_q.find('\'').unwrap_or(after_q.len());
+            let end = find_closing_quote(after_q, b'\'').unwrap_or(after_q.len());
             &after_q[..end]
         } else {
             let end = val_start
@@ -271,6 +273,42 @@ fn split_proxy_url_scheme(s: &str) -> (&str, &str) {
     ("", s)
 }
 
+/// Validate host[:port] so truncated credentials containing `#`/`?`/`/`/`\` can never leak as host_port.
+fn is_plausible_proxy_host_port(hp: &str) -> bool {
+    if hp.is_empty() || hp.contains('\\') || hp.contains('"') || hp.contains('\'') || hp.contains('@') {
+        return false;
+    }
+    if hp.starts_with('[') {
+        let Some(close) = hp.find(']') else { return false };
+        let inner = &hp[1..close];
+        if inner.is_empty()
+            || !inner
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+        {
+            return false;
+        }
+        let after = &hp[close + 1..];
+        return after.is_empty()
+            || after
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok())
+                .is_some_and(|p| p > 0);
+    }
+    if let Some((host, port_str)) = hp.rsplit_once(':') {
+        if host.is_empty() || host.contains(':') {
+            return false;
+        }
+        let valid_host = host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+        let valid_port = port_str.parse::<u16>().is_ok_and(|p| p > 0);
+        return valid_host && valid_port;
+    }
+    hp.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
 /// Strip `user:pass@` authority credentials from a proxy URL before storing or serializing.
 pub fn redact_proxy_url_credentials(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -280,12 +318,16 @@ pub fn redact_proxy_url_credentials(raw: &str) -> Option<String> {
 
     let (scheme_prefix, rest) = split_proxy_url_scheme(trimmed);
     let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    // Fail-closed: if `@` appears after `/`/`?`/`#`, an unencoded char inside a password truncated authority!
+    if rest[auth_end..].contains('@') {
+        return None;
+    }
     let authority = &rest[..auth_end];
     let host_port = match authority.rfind('@') {
         Some(at_idx) => &authority[at_idx + 1..],
         None => authority,
     };
-    if host_port.is_empty() {
+    if !is_plausible_proxy_host_port(host_port) {
         return None;
     }
     Some(format!("{scheme_prefix}{host_port}"))
@@ -393,10 +435,10 @@ pub fn scan_cli_proxy_server(cmd_line: &str) -> CliProxyServerScan {
             continue;
         }
         let raw_val = if let Some(after_q) = val_start.strip_prefix('"') {
-            let end = after_q.find('"').unwrap_or(after_q.len());
+            let end = find_closing_quote(after_q, b'"').unwrap_or(after_q.len());
             &after_q[..end]
         } else if let Some(after_q) = val_start.strip_prefix('\'') {
-            let end = after_q.find('\'').unwrap_or(after_q.len());
+            let end = find_closing_quote(after_q, b'\'').unwrap_or(after_q.len());
             &after_q[..end]
         } else {
             let end = val_start

@@ -34,9 +34,9 @@
   const route=()=>/^\/customizations(?:\/installed)?$/.test(location.pathname)?location.pathname:location.pathname==='/history'?'/history':location.pathname.startsWith('/settings')?'/settings':location.pathname==='/sidecars'?'/automations':(location.pathname==='/feeds'||location.pathname.startsWith('/feeds/'))?'/feeds':'/other';
   /** @param {string} selector @param {string[]} names @param {ParentNode} [root] */
   function choose(selector,names,root=document){const labels=namesFor(names);const candidates=[...root.querySelectorAll(selector)].filter(e=>visible(e)&&!e.closest(blocked)&&!/** @type {HTMLButtonElement} */(e).disabled&&e.getAttribute('aria-disabled')!=='true'&&labels.includes(text(e)));return candidates.length===1?/** @type {HTMLElement} */(candidates[0]):null;}
-  function sidebar(){const labels=namesFor(['Sidebar','侧边栏']);return [...document.querySelectorAll('[aria-label]')].find(e=>labels.includes(e.getAttribute('aria-label'))&&visible(e));}
-  function settingsNavigation(){const heading=[...document.querySelectorAll('h1')].find(e=>visible(e)&&namesFor(['Settings','设置']).includes(text(e)));let root=heading?.parentElement;for(let n=0;n<6&&root;n++,root=root.parentElement){const buttons=[...root.querySelectorAll('button')].map(text);if(namesFor(['General','通用']).some(s=>buttons.includes(s))&&namesFor(['Appearance','外观']).some(s=>buttons.includes(s)))return root;}return null;}
-  function settingsVisible(){return [...document.querySelectorAll('h1,[role="heading"][aria-level="1"]')].some(e=>visible(e)&&namesFor(['Settings','设置']).includes(text(e)));}
+  function sidebar(){const labels=namesFor(['Sidebar','侧边栏','边栏']);return [...document.querySelectorAll('[aria-label]')].find(e=>labels.includes(e.getAttribute('aria-label'))&&visible(e));}
+  function settingsNavigation(){const modern=document.querySelector('[data-testid="settings-sidebar"]');if(modern&&visible(modern))return modern;const heading=[...document.querySelectorAll('h1')].find(e=>visible(e)&&namesFor(['Settings','设置']).includes(text(e)));let root=heading?.parentElement;for(let n=0;n<6&&root;n++,root=root.parentElement){const buttons=[...root.querySelectorAll('button')].map(text);if(namesFor(['General','通用','常规']).some(s=>buttons.includes(s))&&namesFor(['Appearance','外观']).some(s=>buttons.includes(s)))return root;}return null;}
+  function settingsVisible(){if(visible(document.querySelector('[data-testid="settings-sidebar"]'))&&visible(document.querySelector('[data-testid="settings-main-scroller"]')))return true;if([...document.querySelectorAll('[role="dialog"][aria-label]')].some(e=>visible(e)&&namesFor(['Settings','设置']).includes(e.getAttribute('aria-label')||'')))return true;return [...document.querySelectorAll('h1,[role="heading"][aria-level="1"]')].some(e=>visible(e)&&namesFor(['Settings','设置']).includes(text(e)));}
   function scrollables(){return [document.scrollingElement,...document.querySelectorAll('div,main,section')].filter(e=>e&&visible(e)&&e.scrollHeight>e.clientHeight+4&&e.clientHeight>100&&!e.closest(blocked)&&e.getBoundingClientRect().width>innerWidth*.45&&(e===document.scrollingElement||/(auto|scroll)/.test(getComputedStyle(e).overflowY)));}
   function intercept(event){if(event.isTrusted&&current)current.intervened=true;}
   function guard(){if(!current)throw new Error(msg('尚未开始界面巡检','UI scan has not started'));if(current.intervened)return false;if(hasDraft()){current.intervened=true;return false;}return true;}
@@ -54,7 +54,7 @@
   async function closeSettings() {
     if(!current?.settingsOwned)return true;
     const navigation=settingsNavigation(),heading=[...document.querySelectorAll('h1,[role="heading"][aria-level="1"]')].find(e=>visible(e)&&namesFor(['Settings','设置']).includes(text(e)));
-    const root=heading?.closest('[data-testid="settings-root"],[data-testid="settings-dialog"],[role="dialog"]')||navigation;
+    const root=navigation?.closest('[data-testid="settings-root"],[data-testid="settings-dialog"],[role="dialog"]')||heading?.closest('[data-testid="settings-root"],[data-testid="settings-dialog"],[role="dialog"]')||navigation;
     const button=root&&choose('button,[role="button"]',['Close','关闭','Close settings','关闭设置','Back','返回','Done','完成'],root);
     if(button)button.click();else escapeOwned();
     if(await waitClosed(settingsVisible))return true;
@@ -89,7 +89,7 @@
     const paths={history:'/history',marketplace:'/customizations',installed:'/customizations/installed'};
     if(paths[id])return location.pathname===paths[id];
     if(id==='settings-open')return settingsVisible();
-    if(id.startsWith('settings-')){const patterns={'settings-general':/^(General|通用)$/,'settings-app':/^(App|Application|应用|应用设置)$/,'settings-appearance':/^(Appearance|外观)$/,'settings-models':/Models.*Usage|模型与(?:用量|使用量)/i,'settings-shortcuts':/Keyboard|Keybindings|快捷键/i};return settingsVisible()&&[...document.querySelectorAll('h2,[role="heading"][aria-level="2"]')].some(e=>visible(e)&&patterns[id]?.test(text(e)));}
+    if(id.startsWith('settings-')){const patterns={'settings-general':/^(General|通用|常规)$/,'settings-app':/^(App|Application|应用|应用设置)$/,'settings-appearance':/^(Appearance|外观)$/,'settings-models':/Models.*Usage|模型与(?:用量|使用量)/i,'settings-shortcuts':/Keyboard|Keybindings|快捷键/i};return settingsVisible()&&[...document.querySelectorAll('h2,[role="heading"][aria-level="2"]')].some(e=>visible(e)&&patterns[id]?.test(text(e)));}
     if(id==='automations')return [...document.querySelectorAll('h1,[role="heading"]')].some(e=>visible(e)&&['Automations','自动化'].includes(text(e)));
     if(id==='model-open')return visible(document.querySelector('[data-testid="model-selector-panel"]'));
     if(id==='model-usage')return /Weekly Limit Remaining|每周剩余限额/.test(document.querySelector('[data-testid="model-selector-panel"]')?.textContent??'');
@@ -150,7 +150,7 @@
       else if(id==='settings-close'){const ok=await closeSettings();if(ok&&current===saved)saved.settingsOwned=false;return{ok,message:ok?msg('设置已关闭','Settings closed'):msg('设置关闭入口不可用','Settings close control unavailable')};}
       else if(id.startsWith('settings-')){
         if(!saved.settingsOwned||!settingsVisible())return{ok:false,message:msg('设置未打开，已跳过','Settings not open; skipped')};
-        const labels={'settings-general':['General','通用'],'settings-app':['App','Application','应用','应用设置'],'settings-appearance':['Appearance','外观'],'settings-models':['Models','Models & Usage','模型','模型与使用量','模型与用量','驱动模型'],'settings-shortcuts':['Keyboard Shortcuts','Keyboard shortcuts','Keybindings','快捷键','键盘快捷键','键盘快捷方式']}[id];
+        const labels={'settings-general':['General','通用','常规'],'settings-app':['App','Application','应用','应用设置'],'settings-appearance':['Appearance','外观'],'settings-models':['Models','Models & Usage','模型','模型与使用量','模型与用量','驱动模型'],'settings-shortcuts':['Keyboard Shortcuts','Keyboard shortcuts','Keybindings','快捷键','键盘快捷键','键盘快捷方式']}[id];
         const navigation=settingsNavigation();if(labels&&navigation)element=choose('button',labels,navigation);
       }else if(id==='automations'){const side=sidebar();if(side)element=choose('button',['Automations','自动化'],side);}
       else if(id==='model-open'){element=document.querySelector('[data-testid="model-selector-trigger"]');if(element&&visible(element))saved.modelOwned=true;else element=null;}

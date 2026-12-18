@@ -42,7 +42,12 @@ test('连接缓存不保留源字符串，同实例复用；文件、进程、�
 });
 test('未知指纹仅使用保守页面策略，受验证版本保留完整规则',()=>{
   const c=new Controller({appPath:'/Applications/Antigravity.app',profile:'/tmp/unused',dictionary:dictionaryFromEntries({Settings:'设置'}),onStatus:()=>{}});
-  c.status.appVersion='2.23.2';c.status.bundleSha256='new';assert.equal(JSON.parse(c.boot('http://127.0.0.1:1234/').split('\n')[0].split('=')[1].slice(0,-1)).conservative,true);
+  c.status.appVersion='2.23.2';c.status.bundleSha256='new';
+  const bootSrc=c.boot('http://127.0.0.1:1234/');
+  const bootMatch=bootSrc.match(/globalThis\.__GRAVITYBOX_BOOT__=(\{[^\n]*\});/);
+  assert.ok(bootMatch,'boot 脚本应包含 __GRAVITYBOX_BOOT__ 载荷');
+  assert.equal(JSON.parse(bootMatch[1]).conservative,true);
+  assert.match(bootSrc,/^if\(typeof window==='undefined'\|\|window\.self===window\.top\)\{/,'boot 脚本应在子 iframe 中短路跳过词典驻留');
   c.status.appVersion='2.23.1';c.status.bundleSha256='ad12ecf66061edab6a3835d1360e1bad50787bc7b2f2c9d86568281360864696';assert.match(c.boot('http://127.0.0.1:1234/'),/"conservative":false/);
 });
 });
@@ -1121,11 +1126,12 @@ describeContractGroup("连接与控制 · debug-port-missing", { concurrency: fa
       assert.equal(mockSession.upstreamNativeLocalized, false, '宿主切回英文后必须解除官中避让');
       assert.equal(locBootCount, 1, '切回英文后应自动恢复汉化引擎引导');
 
-      // 3. D10-1: 汉化引导抛错时硬隔离故障，仍自动降级挂载纯 HUD 独立通道
+      // 3. D10-1: 汉化引导抛错时硬隔离故障，仍自动降级挂载纯 HUD 独立通道且不重抛拆毁会话
       locShouldThrow = true;
       const beforeHudFallback = hudOnlyBootCount;
-      await assert.rejects(() => ctrl.queueBootstrap(mockSession, false), /main\.js 404/);
+      await ctrl.queueBootstrap(mockSession, false);
       assert.equal(hudOnlyBootCount, beforeHudFallback + 1, '汉化引导失败时必须自动降级独立挂载 HUD');
+      assert.ok(ctrl.status.errors.length > 0, '独立 HUD 降级保留时仍应向状态面板去重上报汉化降级错误');
     } finally {
       ctrl.pages.clear();
       await ctrl.stop();
@@ -1820,6 +1826,35 @@ describeContractGroup("连接与控制 · cdp-isolated-world & remote-origin", {
     } finally {
       await new Promise(resolve => server.close(resolve));
     }
+  });
+
+  test('P0-5 & P1-10 regressions: CDP -32000 context error propagation, user personal overlay priority, and D10-1 HUD survival in syncBrowserTargets', async () => {
+    const { isStaleCdpContextError } = await import('../dist/cdp.js');
+    const { UpstreamI18nOverlayStore } = await import('../dist/controller/upstream-i18n-overlay.js');
+
+    // 1) P0-5: CDP protocol error diagnostic metadata recognized as stale context error
+    const err = Object.assign(new Error('调试请求失败 (-32000)'), {
+      cdpCode: -32000,
+      cdpMessage: 'Cannot find context with specified id',
+    });
+    assert.equal(isStaleCdpContextError(err), true);
+    assert.equal(isStaleCdpContextError(new Error('调试请求失败 (-32000)')), false);
+
+    // 2) P1-10: Official zh-CN overlay MUST NOT override user personal/incremental dictionary entries
+    const store = new UpstreamI18nOverlayStore();
+    await store.ensureForOrigin('http://127.0.0.1:1', 'sha-test-p110', {
+      appVersion: '2.42.0',
+      fetcher: async () => ({
+        Settings: '官方设置译文',
+        'Official Only': '仅官方译文',
+      }),
+    });
+    const baseDict = dictionaryFromEntries({ Settings: '用户自定义设置', 'Base Only': '内置译文' });
+    baseDict.userOverrideEntries = { Settings: '用户自定义设置' };
+    const effective = store.resolveEffectiveDictionary(baseDict, 'sha-test-p110', true);
+    assert.equal(effective.entries.Settings, '用户自定义设置', '个人覆盖必须高于官方实时 zh-CN 叠层');
+    assert.equal(effective.entries['Official Only'], '仅官方译文', '官方叠层仍应补充内置未译项');
+    assert.equal(effective.entries['Base Only'], '内置译文', '内置词典兜底应保留');
   });
 });
 

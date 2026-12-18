@@ -65,6 +65,7 @@ import {
 import { invalidateAggregateIndexCache } from './usage-aggregate.js';
 import { getDbIdentity, initializedDbIdentities } from './usage/worker-validation.js';
 import {
+    hasPendingAppUpdateTransaction,
     migrateLedgerV2ToV3,
     recoverInterruptedV3MigrationIfNeeded,
 } from './usage/ledger-migrate-v3.js';
@@ -101,7 +102,11 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
         }
     }
     if (operation === 'review') return handleReviewOp(legacyPath, getLegacyEvents);
-    recoverInterruptedV3MigrationIfNeeded(path);
+    // Only recover/clean up migration artifacts when the caller holds the cross-process ledger lease.
+    // Leaseless reads must never mutate the state directory or delete another process's active `.v3-stage.tmp`.
+    if (payload.hasProcessLease === true) {
+        recoverInterruptedV3MigrationIfNeeded(path);
+    }
     if (!existsSync(path)) {
         if (operation === 'count') return getLegacyEvents().length;
         if (operation === 'locks' || operation === 'receipts' || operation === 'local-source-receipts') return {};
@@ -185,8 +190,21 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
         if (operation === 'version') return handleVersionOp(db);
         if (operation === 'locks') return handleLocksOp(db, version);
         if (operation === 'count') return handleCountOp(db, version, getLegacyEvents);
-        // Seamless v2 -> v3 out-of-place atomic migration on first read-write access
+        // V2-compatible query/pin operations stay on v2 without triggering irreversible v2 -> v3 migration,
+        // keeping rollback to v1.4.2 safe when the user only inspects summaries/events or updates are pending.
+        const v2CompatibleNonMigratingOps = new Set(['aggregate', 'events', 'renew', 'backfill-index-step']);
+        if (version === LEDGER_SCHEMA_VERSION_V2 && v2CompatibleNonMigratingOps.has(operation)) {
+            db.exec('PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL;');
+            if (operation === 'events') return ledgerEventPage(db, options as Parameters<typeof ledgerEventPage>[1]);
+            if (operation === 'backfill-index-step') return handleBackfillIndexStepOp(db, options as Parameters<typeof handleBackfillIndexStepOp>[1]);
+            if (operation === 'renew') return handleRenewOp(db, options as Parameters<typeof handleRenewOp>[1]);
+            return handleAggregateOp(db, path, legacyPath, options as Parameters<typeof handleAggregateOp>[3], getLegacyEvents);
+        }
+        // Seamless v2 -> v3 out-of-place atomic migration on first real write access (deferred while an update tx is unconfirmed)
         if (version === LEDGER_SCHEMA_VERSION_V2) {
+            if (hasPendingAppUpdateTransaction(dirname(path))) {
+                throw new Error('LEDGER_V3_MIGRATION_DEFERRED_UPDATE_PENDING');
+            }
             db.close();
             closePooledReadConn();
             migrateLedgerV2ToV3(path);

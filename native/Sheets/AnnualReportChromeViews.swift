@@ -30,7 +30,7 @@ final class StoryProgressSegmentButton: NSButton {
         super.init(frame: frameRect)
         isBordered = false
         title = ""
-        focusRingType = .none
+        focusRingType = .default
         translatesAutoresizingMaskIntoConstraints = false
     }
 
@@ -137,7 +137,7 @@ final class FloatingCircleNavButton: NSButton {
         self.action = action
         isBordered = false
         title = ""
-        focusRingType = .none
+        focusRingType = .default
         wantsLayer = true
         alphaValue = 0.62
         translatesAutoresizingMaskIntoConstraints = false

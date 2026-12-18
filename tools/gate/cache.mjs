@@ -31,7 +31,7 @@ export async function computeGateInputHash(root, { gateId, files = [], dirs = []
     const clean = String(file || '')
       .replaceAll('\\', '/')
       .replace(/^\.\//, '');
-    if (clean && existsSync(join(root, clean))) relSet.add(clean);
+    if (clean) relSet.add(clean);
   }
   for (const dir of dirs) {
     const clean = String(dir || '')

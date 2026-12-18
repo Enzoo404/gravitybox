@@ -407,7 +407,7 @@ export function useUsagePageActions({
       label: accountShort ?? t('usage.scope.all_accounts_short'),
       active: accountId !== 'all',
     };
-  }, [accountId, environmentId, formattedAccountItems, hasSshEnvs, selectedSshHost, t]);
+  }, [accountId, config.privacyMaskAccounts, environmentId, formattedAccountItems, hasSshEnvs, locale, selectedSshHost, t]);
 
   const customButtonLabel =
     period === 'custom'

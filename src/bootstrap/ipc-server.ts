@@ -91,6 +91,8 @@ export function createIpcServer(deps: {
     persistPath: join(stateDir, 'ipc-idempotency-cache.json'),
   });
   let commandChain = Promise.resolve();
+  const MAX_CONCURRENT_READS = 16;
+  let activeConcurrentReads = 0;
 
   const server = createServer(client => {
     const connAbort = new AbortController();
@@ -211,6 +213,11 @@ export function createIpcServer(deps: {
       }
       // 只读及自管理锁的配额刷新命令直接并发响应，不阻塞在全局写锁 commandChain 队列后
       if (isConcurrentReadCommand(command, payload)) {
+        if (activeConcurrentReads >= MAX_CONCURRENT_READS) {
+          reply({ ok: false, error: bt('main.too_many_requests') });
+          return;
+        }
+        activeConcurrentReads += 1;
         const readCtx = { ...ipcCtx, signal: connAbort.signal };
         (async () => {
           try {
@@ -221,6 +228,7 @@ export function createIpcServer(deps: {
           } catch (error) {
             reply({ ok: false, error: sanitizeErrorMessage(error) });
           } finally {
+            activeConcurrentReads = Math.max(0, activeConcurrentReads - 1);
             if (idempotencyToken !== undefined) {
               reply({ ok: false, error: connAbort.signal.aborted ? 'aborted' : bt('main.request_timeout') });
             }

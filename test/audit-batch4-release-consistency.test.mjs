@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkReleaseConsistency } from '../tools/release-integrity.mjs';
-import { buildSummary, updateAcceptance } from '../tools/update-acceptance.mjs';
+import { checkReleaseConsistency, validateAcceptanceSummary } from '../tools/release-integrity.mjs';
+import { buildSummary, collectAcceptance, updateAcceptance } from '../tools/update-acceptance.mjs';
+import { normalizeRecordedValidationScope, recordedScopeFields } from '../tools/release-scope.mjs';
 import { finalizeReleaseStamp } from '../tools/gate/release-stamp.mjs';
 import { releaseDmgName } from '../tools/native-target.mjs';
 
@@ -339,7 +340,6 @@ test('08: automated fields never inherit prior pass results on failed/missing re
 });
 
 test('08: first-time build (strict=false) issues build_verified stamp without historical stamp, while strict=true refuses to issue/refresh', async (t) => {
-  if (process.platform !== 'darwin') return;
   const root = makeTempDir('gb-b4-08-firstbuild-');
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
@@ -360,7 +360,36 @@ test('08: first-time build (strict=false) issues build_verified stamp without hi
     writeFileSync(join(root, 'dist', relScript), '// synthetic');
   }
   const digest = await sourceDigest(root);
-  const scope = { mode: 'full', targetAppVersions: ['2.41.2'], historicalUnverified: [] };
+  const scope = { mode: 'all', targetAppVersions: ['2.41.2'], historicalUnverified: [] };
+  const isolatedInstalledApp = join(root, 'isolated-not-installed', 'GravityBox.app');
+
+  // Cross-platform release consistency check with isolated installedApp path (never reads host /Applications)
+  const preCheck = await checkReleaseConsistency({
+    root,
+    digest,
+    strict: true,
+    installedApp: isolatedInstalledApp,
+  });
+  assert.equal(preCheck.ok, false);
+  assert.ok(preCheck.warnings.some((w) => w.code === 'DMG_MISSING'));
+  assert.ok(preCheck.warnings.some((w) => w.code === 'SUMMARY_MISSING'));
+
+  if (process.platform !== 'darwin') {
+    const nonMacStamped = await finalizeReleaseStamp({
+      root,
+      version: '1.4.2',
+      initialDigest: digest,
+      initialWinDigest: null,
+      strict: true,
+      scope,
+      installedApp: isolatedInstalledApp,
+    });
+    const written = JSON.parse(readFileSync(nonMacStamped.verifiedPath, 'utf8'));
+    assert.equal(written.stage, 'build_verified', 'non-macOS platforms must never claim final_verified without DMG consistency');
+    assert.equal(written.manualAcceptanceVerified, false);
+    assert.equal(written.strictConsistency, false);
+    return;
+  }
 
   // 1) strict=true with no historical stamp/DMG/summary must fail and NOT write verified-release.json
   await assert.rejects(
@@ -372,6 +401,7 @@ test('08: first-time build (strict=false) issues build_verified stamp without hi
         initialWinDigest: null,
         strict: true,
         scope,
+        installedApp: isolatedInstalledApp,
       }),
     /发布一致性检查未通过/,
   );
@@ -389,6 +419,7 @@ test('08: first-time build (strict=false) issues build_verified stamp without hi
     initialWinDigest: null,
     strict: false,
     scope,
+    installedApp: isolatedInstalledApp,
   });
   assert.equal(existsSync(stamped.verifiedPath), true);
   const written = JSON.parse(readFileSync(stamped.verifiedPath, 'utf8'));
@@ -407,6 +438,7 @@ test('08: first-time build (strict=false) issues build_verified stamp without hi
         initialWinDigest: null,
         strict: true,
         scope,
+        installedApp: isolatedInstalledApp,
       }),
     /发布一致性检查未通过/,
   );
@@ -414,5 +446,136 @@ test('08: first-time build (strict=false) issues build_verified stamp without hi
     readFileSync(stamped.verifiedPath, 'utf8'),
     stampBeforeStrict,
     'strict failure must not refresh existing stamp',
+  );
+});
+
+test('09: Audit-#7 & #8 regressions — failed/empty manual evidence never promoted; string targeted scope never degraded to full', async (t) => {
+  const dmgSha = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+  const digest = 'b'.repeat(64);
+  const collected = {
+    at: '2026-12-18T12:00:00.000+08:00',
+    version: '1.4.2',
+    verifiedAt: '2026-12-18T11:50:00.000Z',
+    digest,
+    dmg: '/tmp/GravityBox-1.4.2-arm64.dmg',
+    dmgSHA256: dmgSha,
+    installed: '/tmp/GravityBox.app',
+    installedFilesVerified: 10,
+    validationScope: { mode: 'targeted', targetAppVersions: ['2.42.0'], historicalUnverified: ['2.41.2'] },
+    automated: {
+      unitIntegrationTotal: 10,
+      unitIntegrationPassed: 10,
+      unitIntegrationFailed: 0,
+      unitIntegrationSkipped: 0,
+      browserPassed: 46,
+      dictionaryGates: ['2.42.0'],
+      dictionaryGateFailed: [],
+    },
+    signatures: {},
+    buildInfo: { installed: null, staging: null },
+  };
+
+  // #7A: liveAcceptance.passed=false with pending status & matching DMG hash MUST become failed, never verified
+  const failedManual = buildSummary(
+    {
+      dmgSHA256: dmgSha,
+      manualAcceptanceDmgSHA256: dmgSha,
+      manualAcceptanceStatus: 'pending',
+      liveAcceptance: { passed: false, verifiedBy: 'qa' },
+    },
+    collected,
+  );
+  assert.equal(failedManual.manualAcceptanceStatus, 'failed');
+  assert.equal(failedManual.acceptanceStage, 'manual_failed');
+  const failedWarnings = validateAcceptanceSummary(failedManual, {
+    version: '1.4.2',
+    currentDigest: digest,
+    dmgHash: dmgSha,
+  });
+  assert.ok(failedWarnings.some((w) => w.code === 'SUMMARY_MANUAL_ACCEPTANCE_FAILED'));
+
+  // #7B: empty rollback {} object MUST NOT count as manual evidence or become verified
+  const emptyRollback = buildSummary(
+    {
+      dmgSHA256: dmgSha,
+      manualAcceptanceDmgSHA256: dmgSha,
+      manualAcceptanceStatus: 'pending',
+      rollback: {},
+    },
+    collected,
+  );
+  assert.notEqual(emptyRollback.manualAcceptanceStatus, 'verified');
+  assert.notEqual(emptyRollback.acceptanceStage, 'final_manual_verified');
+  const emptyWarnings = validateAcceptanceSummary(emptyRollback, {
+    version: '1.4.2',
+    currentDigest: digest,
+    dmgHash: dmgSha,
+  });
+  assert.ok(emptyWarnings.some((w) => w.code === 'SUMMARY_MANUAL_ACCEPTANCE_MISSING'));
+
+  // #7C: pending valid manual evidence with same DMG hash MUST stay pending (auto-collection never promotes)
+  const stillPending = buildSummary(
+    {
+      dmgSHA256: dmgSha,
+      manualAcceptanceDmgSHA256: dmgSha,
+      manualAcceptanceStatus: 'pending',
+      liveAcceptance: { passed: true, screenshots: ['ok.png'] },
+    },
+    collected,
+  );
+  assert.equal(stillPending.manualAcceptanceStatus, 'pending');
+  assert.equal(stillPending.acceptanceStage, 'package_verified');
+
+  // #8: string validationScope from recordedScopeFields('targeted') round-trips through collectAcceptance & validateAcceptanceSummary
+  const root = makeTempDir('gb-b4-09-scope-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, '.cache/gate'), { recursive: true });
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'gravitybox', version: '1.4.2' }));
+  const verifiedObj = {
+    version: '1.4.2',
+    digest,
+    at: '2026-12-18T11:50:00.000Z',
+    ...recordedScopeFields({
+      mode: 'targeted',
+      targetAppVersions: ['2.42.0'],
+      historicalUnverified: ['2.41.2'],
+    }),
+  };
+  writeFileSync(join(root, '.cache/gate/verified-release.json'), JSON.stringify(verifiedObj, null, 2));
+
+  const collectedTargeted = await collectAcceptance({
+    root,
+    installedApp: join(root, 'missing.app'),
+    stagingApp: join(root, 'missing-stage.app'),
+    signatureProbe: async () => ({ available: false, strictVerified: false, identity: [] }),
+  });
+  assert.equal(collectedTargeted.validationScope.mode, 'targeted');
+  assert.deepEqual(collectedTargeted.validationScope.targetAppVersions, ['2.42.0']);
+  assert.deepEqual(collectedTargeted.validationScope.historicalUnverified, ['2.41.2']);
+
+  // Claiming full summary against targeted verified-release.json MUST emit SUMMARY_SCOPE_MISMATCH
+  const mismatchWarnings = validateAcceptanceSummary(
+    {
+      version: '1.4.2',
+      sourceDigest: digest,
+      revision: digest.slice(0, 8),
+      dmgSHA256: dmgSha,
+      validationScope: { mode: 'full', targetAppVersions: ['2.42.0'], historicalUnverified: [] },
+      buildInfo: { installed: { version: '1.4.2', sourceDigest: digest, revision: digest.slice(0, 8) }, staging: null },
+      liveAcceptance: { passed: true, screenshots: ['ok.png'] },
+      manualAcceptanceDmgSHA256: dmgSha,
+      manualAcceptanceStatus: 'verified',
+    },
+    { version: '1.4.2', currentDigest: digest, dmgHash: dmgSha, verified: verifiedObj },
+  );
+  assert.ok(mismatchWarnings.some((w) => w.code === 'SUMMARY_SCOPE_MISMATCH'));
+
+  // Unknown scope format rejected by single parser
+  assert.equal(normalizeRecordedValidationScope({ validationScope: 'partial' }).valid, false);
+  assert.equal(
+    normalizeRecordedValidationScope({
+      validationScope: { mode: 'full', targetAppVersions: ['2.42.0'], historicalUnverified: ['2.41.2'] },
+    }).valid,
+    false,
   );
 });

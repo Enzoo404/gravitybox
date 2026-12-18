@@ -48,7 +48,7 @@ pub struct AppProcessesResponse {
     pub processes: Vec<AppProcessInfo>,
 }
 
-#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyProcessInfo {
     pub pid: u32,
@@ -66,6 +66,28 @@ pub struct ProxyProcessInfo {
     /// rule list, control chars, oversize, ...). Distinguishes "no CLI rule" from "CLI rule
     /// exists but cannot be trusted" so the consumer can fail closed to `unknown`.
     pub cli_proxy_server_rejected: bool,
+}
+
+impl std::fmt::Debug for ProxyProcessInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxyProcessInfo")
+            .field("pid", &self.pid)
+            .field("ppid", &self.ppid)
+            .field("kind", &self.kind)
+            .field("exe_path", &self.exe_path)
+            .field("env_readable", &self.env_readable)
+            .field("https_proxy", &self.https_proxy.as_deref().map(|_| "[REDACTED]"))
+            .field("http_proxy", &self.http_proxy.as_deref().map(|_| "[REDACTED]"))
+            .field("all_proxy", &self.all_proxy.as_deref().map(|_| "[REDACTED]"))
+            .field("no_proxy", &self.no_proxy)
+            .field("node_use_env_proxy", &self.node_use_env_proxy)
+            .field(
+                "cli_proxy_server",
+                &self.cli_proxy_server.as_deref().map(|_| "[REDACTED]"),
+            )
+            .field("cli_proxy_server_rejected", &self.cli_proxy_server_rejected)
+            .finish()
+    }
 }
 
 #[derive(Serialize, Debug)]

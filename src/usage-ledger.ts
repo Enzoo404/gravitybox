@@ -45,6 +45,12 @@ function createAbortError(): Error {
     return err;
 }
 
+function hasPendingV3MigrationArtifacts(dbPath: string): boolean {
+    if (existsSync(`${dbPath}.v3-swap.journal`)) return true;
+    if (!existsSync(dbPath) && existsSync(`${dbPath}.v2-pre-v3.bak`)) return true;
+    return false;
+}
+
 export class UsageLedger {
     readonly path: string;
     private worker: Worker | null = null;
@@ -55,6 +61,7 @@ export class UsageLedger {
     private backfillDeferredSinceMs: number | null = null;
     private backfillRetryDelayMs = 120;
     private backfillFailureCount = 0;
+    private knownV3 = false;
     private closed = false;
     private closedAndDrained = false;
     private pendingTerminate: Promise<void> | null = null;
@@ -70,6 +77,7 @@ export class UsageLedger {
 
     private hasPersistedLedgerStore(includeRateLocks = false): boolean {
         if (existsSync(this.path)) return true;
+        if (hasPendingV3MigrationArtifacts(this.path)) return true;
         if (existsSync(join(this.stateDir, 'usage-ledger.json'))) return true;
         if (includeRateLocks && existsSync(join(this.stateDir, 'usage-rate-locks.json'))) return true;
         return false;
@@ -181,6 +189,9 @@ export class UsageLedger {
                     this.backfillDeferredSinceMs = null;
                     return;
                 }
+                if ((step as { schemaVersion?: number }).schemaVersion === 3) {
+                    this.knownV3 = true;
+                }
                 if (step.ready) {
                     this.backfillPending = false;
                     this.backfillDeferredSinceMs = null;
@@ -253,7 +264,7 @@ export class UsageLedger {
         }
         let cancelledBeforeDispatch = false;
         let startedInWorker = false;
-        const runWithTerminateBarrier = async (): Promise<T> => {
+        const runWithTerminateBarrier = async (hasProcessLease: boolean): Promise<T> => {
             if (this.pendingTerminate) await this.pendingTerminate;
             if (signal?.aborted || cancelledBeforeDispatch) {
                 throw createAbortError();
@@ -266,7 +277,7 @@ export class UsageLedger {
                 : baseTimeoutMs;
             startedInWorker = true;
             try {
-                return await this.performRequest<T>(operation, events, options, remainingBudgetMs);
+                return await this.performRequest<T>(operation, events, options, remainingBudgetMs, hasProcessLease);
             } finally {
                 if (this.pendingTerminate) await this.pendingTerminate;
             }
@@ -280,12 +291,12 @@ export class UsageLedger {
             }
             if (operation === 'backfill-index-step') {
                 this.backfillDeferredSinceMs = null;
-                if (this.closed || !existsSync(this.stateDir) || !existsSync(this.path)) {
+                if (this.closed || !existsSync(this.stateDir) || (!existsSync(this.path) && !hasPendingV3MigrationArtifacts(this.path))) {
                     this.backfillPending = false;
                     return { done: true, processed: 0, ready: false, progressed: false } as unknown as T;
                 }
                 try {
-                    return await withProcessLease(this.path + '.lock', runWithTerminateBarrier);
+                    return await withProcessLease(this.path + '.lock', () => runWithTerminateBarrier(true));
                 } catch (error) {
                     if ((error as NodeJS.ErrnoException).code === 'ENOENT' && (!existsSync(this.stateDir) || !existsSync(this.path))) {
                         this.backfillPending = false;
@@ -294,15 +305,16 @@ export class UsageLedger {
                     throw error;
                 }
             }
-            if (!USAGE_LEDGER_LEASELESS_READ_OPERATIONS.has(operation)) {
+            const needsRecoveryLease = hasPendingV3MigrationArtifacts(this.path);
+            if (!USAGE_LEDGER_LEASELESS_READ_OPERATIONS.has(operation) || needsRecoveryLease) {
                 await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
-                return withProcessLease(this.path + '.lock', runWithTerminateBarrier);
+                return withProcessLease(this.path + '.lock', () => runWithTerminateBarrier(true));
             }
-            return runWithTerminateBarrier();
+            return runWithTerminateBarrier(false);
         };
         const next = this.workerQueue.catch(() => {}).then(execute);
         this.workerQueue = next.catch(() => {});
-        if (operation === 'aggregate' || operation === 'save' || operation === 'import-legacy-baseline') {
+        if (!this.knownV3 && (operation === 'aggregate' || operation === 'save' || operation === 'import-legacy-baseline')) {
             this.backfillPending = true;
             this.backfillFailureCount = 0;
             this.backfillRetryDelayMs = 300;
@@ -391,7 +403,7 @@ export class UsageLedger {
         });
     }
 
-    private performRequest<T>(operation: UsageLedgerOperation, events?: LedgerEvent[], options?: unknown, timeoutOverrideMs?: number): Promise<T> {
+    private performRequest<T>(operation: UsageLedgerOperation, events?: LedgerEvent[], options?: unknown, timeoutOverrideMs?: number, hasProcessLease = false): Promise<T> {
         if (this.closedAndDrained) {
             return Promise.reject(new Error('UsageLedger is closed'));
         }
@@ -427,6 +439,7 @@ export class UsageLedger {
                 operation,
                 events,
                 options,
+                hasProcessLease,
             };
             worker.postMessage(message);
         });
@@ -461,6 +474,8 @@ export class UsageLedger {
         maxSeq: number;
         rateRevision: number;
         eventsCount: number;
+        schemaVersion?: number;
+        legacyImportCompleted?: boolean;
         archivedFileStamp?: string;
         localSourceReceipts: Record<string, LocalSourceReceipt>;
     }> {
@@ -514,6 +529,7 @@ export class UsageLedger {
     }
     aggregate(options: AggregateOptions, control?: LedgerRequestControl): Promise<TokenUsageSummary & {
         ledger_snapshot: LedgerSnapshot;
+        legacy_import_pending?: boolean;
     }> { return this.request('aggregate', undefined, options, control); }
     importLegacyBaseline(): Promise<{
         imported: boolean;
@@ -601,7 +617,7 @@ export class UsageLedger {
     loadQuotaCycleSnapshots(
         options?: QuotaCycleSnapshotQueryOptions
     ): Promise<QuotaCycleSnapshotRow[]> {
-        if (!this.closedAndDrained && !this.worker && !this.inflight && !existsSync(this.path)) {
+        if (!this.closedAndDrained && !this.worker && !this.inflight && !existsSync(this.path) && !hasPendingV3MigrationArtifacts(this.path)) {
             return Promise.resolve([]);
         }
         return this.request('load-quota-snapshots', undefined, options);

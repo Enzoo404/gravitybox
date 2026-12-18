@@ -281,37 +281,39 @@ impl BackendManager {
         }
 
         // 2. Development mode: locate repo root containing `dist/main.js` and `package.json`
-        let mut search_starts: Vec<PathBuf> = Vec::new();
-        if let Ok(exe) = std::env::current_exe() {
-            let clean_exe = strip_verbatim_prefix(&exe);
-            if let Some(dir) = clean_exe.parent() {
-                search_starts.push(dir.to_path_buf());
-            }
-        }
         #[cfg(debug_assertions)]
-        if let Ok(cwd) = std::env::current_dir() {
-            search_starts.push(strip_verbatim_prefix(&cwd));
-        }
-        for start in search_starts {
-            for anc in start.ancestors().take(8) {
-                let candidate_main = strip_verbatim_prefix(&anc.join("dist").join("main.js"));
-                let candidate_pkg = anc.join("package.json");
-                let candidate_tauri_conf = anc
-                    .join("windows")
-                    .join("app")
-                    .join("src-tauri")
-                    .join("tauri.conf.json");
-                if candidate_main.is_file() && candidate_pkg.is_file() && candidate_tauri_conf.is_file() {
-                    let node_exe = std::env::var("GRAVITYBOX_NODE_PATH")
-                        .ok()
-                        .filter(|s| !s.trim().is_empty())
-                        .map(|s| strip_verbatim_prefix(Path::new(s.trim())))
-                        .unwrap_or_else(|| PathBuf::from("node"));
-                    return Some(RuntimeTarget {
-                        node_exe,
-                        main_js: candidate_main,
-                        working_dir: strip_verbatim_prefix(anc),
-                    });
+        {
+            let mut search_starts: Vec<PathBuf> = Vec::new();
+            if let Ok(exe) = std::env::current_exe() {
+                let clean_exe = strip_verbatim_prefix(&exe);
+                if let Some(dir) = clean_exe.parent() {
+                    search_starts.push(dir.to_path_buf());
+                }
+            }
+            if let Ok(cwd) = std::env::current_dir() {
+                search_starts.push(strip_verbatim_prefix(&cwd));
+            }
+            for start in search_starts {
+                for anc in start.ancestors().take(8) {
+                    let candidate_main = strip_verbatim_prefix(&anc.join("dist").join("main.js"));
+                    let candidate_pkg = anc.join("package.json");
+                    let candidate_tauri_conf = anc
+                        .join("windows")
+                        .join("app")
+                        .join("src-tauri")
+                        .join("tauri.conf.json");
+                    if candidate_main.is_file() && candidate_pkg.is_file() && candidate_tauri_conf.is_file() {
+                        let node_exe = std::env::var("GRAVITYBOX_NODE_PATH")
+                            .ok()
+                            .filter(|s| !s.trim().is_empty())
+                            .map(|s| strip_verbatim_prefix(Path::new(s.trim())))
+                            .unwrap_or_else(|| PathBuf::from("node"));
+                        return Some(RuntimeTarget {
+                            node_exe,
+                            main_js: candidate_main,
+                            working_dir: strip_verbatim_prefix(anc),
+                        });
+                    }
                 }
             }
         }

@@ -64,7 +64,7 @@ export class HudCoordinator {
       locale: effectiveHudLocale,
       standalone,
     };
-    const source = `delete globalThis.__GRAVITYBOX_ATTACH_HUD__;globalThis.__GRAVITYBOX_HUD_BOOT__=${JSON.stringify(hudBootPayload)};\n${this.hudRuntime}`;
+    const source = `if(typeof window==='undefined'||window.self===window.top){delete globalThis.__GRAVITYBOX_ATTACH_HUD__;globalThis.__GRAVITYBOX_HUD_BOOT__=${JSON.stringify(hudBootPayload)};\n${this.hudRuntime}\n}`;
     if (this.hudBootCache.size < 32) this.hudBootCache.set(key, source);
     return source;
   }

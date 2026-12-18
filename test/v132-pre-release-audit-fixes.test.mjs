@@ -1009,6 +1009,7 @@ test('R3-P2-01: 前一次观测写失败、紧接下一次成功时，已提交�
 
 test('P0-01 (三审收口): NSIS 原子 ?e 捕获 GetLastError 且入口强制校验本地盘符绝对路径', async () => {
   const nsi = await readFile(join(process.cwd(), 'tools', 'gravitybox-win.nsi'), 'utf8');
-  assert.match(nsi, /GetFileAttributesW\(w "\$INSTDIR"\) i \.r0 \?e/, '应使用 ?e 同次捕获 GetLastError');
+  assert.match(nsi, /StrCpy \$0 "\$INSTDIR"\r?\n\s*System::Call 'kernel32::GetFileAttributesW\(w r0\) i \.r0 \?e'/, '应通过寄存器安全传参并使用 ?e 同次捕获 GetLastError');
+  assert.doesNotMatch(nsi, /GetFileAttributesW\(w "\$INSTDIR"\)/, '不得将 $INSTDIR 直接拼入 System::Call 字符串');
   assert.match(nsi, /StrCpy \$0 "\$INSTDIR" 2 1/, '应校验本地盘符绝对路径前缀 X:\\');
 });

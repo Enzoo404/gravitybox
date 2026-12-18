@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { computeSwiftInputsDigest, nativeBuildArgs } from '../native-build.mjs';
+import { CORE_COVERAGE_SUITES } from './coverage-gate.mjs';
 import {
   biomeBinary,
   npmCommand,
@@ -15,7 +17,51 @@ import { classifyChangedFiles, resolveImpactedTestFiles } from './scope.mjs';
 
 export { finalizeReleaseStamp } from './release-stamp.mjs';
 
-const MANAGED_JS_RE = /^(?:src|runtime|tools|test|windows\/app\/src|windows\/app\/scripts)\/.*\.(?:ts|tsx|js|mjs)$/;
+const MANAGED_JS_RE = /^(?:src|runtime|tools|test|windows\/app\/src|windows\/app\/scripts|windows\/tools)\/.*\.(?:ts|tsx|js|mjs)$/;
+
+function probeCliVersionTag(cmd, args = ['--version']) {
+  const res = spawnSync(cmd, args, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 5000,
+    windowsHide: true,
+  });
+  if (res.error || res.status !== 0) return 'missing';
+  return `${res.stdout ?? ''}\n${res.stderr ?? ''}`.trim().split(/\r?\n/)[0] || 'present';
+}
+
+function listRepoPrivacyFiles(root) {
+  if (!root || !existsSync(join(root, '.git'))) return null;
+  try {
+    const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+      .split('\0')
+      .filter(Boolean);
+    const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '-z'], {
+      cwd: root,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+    })
+      .split('\0')
+      .filter(Boolean);
+    return [...new Set([...tracked, ...untracked])];
+  } catch {
+    return null;
+  }
+}
+
+function collectCoverageGateInputFiles() {
+  const files = new Set(['tools/coverage-ratchet.json', 'tools/gate/coverage-gate.mjs']);
+  for (const suite of CORE_COVERAGE_SUITES) {
+    for (const rel of suite.include ?? []) {
+      files.add(rel);
+      if (rel.startsWith('dist/') && rel.endsWith('.js')) {
+        files.add(`src/${rel.slice('dist/'.length, -3)}.ts`);
+      }
+    }
+    for (const rel of suite.tests ?? []) files.add(rel);
+  }
+  return [...files].sort();
+}
 
 /**
  * 声明式全仓门禁注册表（commit / push / pr / release 唯一真源）。
@@ -31,24 +77,32 @@ export function buildGateRegistry() {
       profiles: ['commit', 'push', 'pr', 'release'],
       priority: 10,
       cacheable: true,
-      inputs: async (ctx) =>
-        ctx.profile === 'commit'
-          ? null
-          : {
-              dirs: ['src', 'runtime', 'native', 'tools', 'test', 'dict', 'assets', 'docs', '.github', '.githooks', 'windows', 'site'],
-              files: [
-                'package.json',
-                'README.md',
-                'README_ZH.md',
-                'AGENTS.md',
-                'SECURITY.md',
-                'CHANGELOG.md',
-                'CONTRIBUTING.md',
-                'PROJECT.md',
-                'THIRD_PARTY_NOTICES.md',
-                'CODE_OF_CONDUCT.md',
-              ],
-            },
+      inputs: async (ctx) => {
+        if (ctx.profile === 'commit') return null;
+        const gitFiles = listRepoPrivacyFiles(ctx.root);
+        return {
+          dirs: ['src', 'runtime', 'native', 'tools', 'test', 'dict', 'ui-strings', 'assets', 'docs', '.github', '.githooks', 'windows', 'site', 'licenses'],
+          files:
+            gitFiles && gitFiles.length > 0
+              ? gitFiles
+              : [
+                  'package.json',
+                  'package-lock.json',
+                  'biome.json',
+                  'tsconfig.json',
+                  'tsconfig.runtime.json',
+                  'README.md',
+                  'README_ZH.md',
+                  'AGENTS.md',
+                  'SECURITY.md',
+                  'CHANGELOG.md',
+                  'CONTRIBUTING.md',
+                  'PROJECT.md',
+                  'THIRD_PARTY_NOTICES.md',
+                  'CODE_OF_CONDUCT.md',
+                ],
+        };
+      },
       run: async (ctx) => {
         const args = [join(ctx.root, 'tools/check-privacy.mjs')];
         if (ctx.profile === 'commit') args.push('--staged');
@@ -77,7 +131,7 @@ export function buildGateRegistry() {
         ctx.profile === 'commit'
           ? null
           : {
-              dirs: ['src', 'runtime', 'tools', 'test', 'windows/app/src', 'windows/app/scripts'],
+              dirs: ['src', 'runtime', 'tools', 'test', 'windows/app/src', 'windows/app/scripts', 'windows/tools'],
               files: ['biome.json', 'package-lock.json'],
               extra: { formatTargets: ctx.formatTargets },
             },
@@ -191,6 +245,7 @@ export function buildGateRegistry() {
           'package.json',
           'package-lock.json',
           'src/bundle.ts',
+          'assets/master-1024.png',
           'README.md',
           'README_ZH.md',
           'README.zh-CN.md',
@@ -203,11 +258,16 @@ export function buildGateRegistry() {
           'docs/CONVERSATION_STATUS_HUD_ARCHITECTURE.md',
           'windows/app/package.json',
           'windows/app/package-lock.json',
+          'windows/app/vite.config.ts',
           'windows/app/src/lib/tauri.ts',
+          'windows/app/src/pages/AboutPage.tsx',
           'windows/app/src-tauri/tauri.conf.json',
           'windows/app/src-tauri/Cargo.toml',
           'windows/win-helper/Cargo.toml',
           'tools/check-docs.mjs',
+          'tools/release-integrity.mjs',
+          'tools/native-target.mjs',
+          'tools/update-acceptance.mjs',
         ],
       }),
       run: async (ctx) => {
@@ -229,6 +289,10 @@ export function buildGateRegistry() {
       inputs: async () => ({
         dirs: ['.github/workflows'],
         files: ['tools/gate/workflow-audit.mjs', '.github/dependabot.yml'],
+        extra: {
+          actionlint: probeCliVersionTag('actionlint', ['-version']),
+          zizmor: probeCliVersionTag('zizmor', ['--version']),
+        },
       }),
       run: async (ctx) => {
         const { auditWorkflows } = await import('./workflow-audit.mjs');
@@ -267,6 +331,7 @@ export function buildGateRegistry() {
           online: process.env.CI === 'true',
           strict: Boolean(ctx.options.strict),
           utcDay: new Date().toISOString().slice(0, 10),
+          cargoDeny: probeCliVersionTag('cargo-deny', ['--version']),
         },
       }),
       run: async (ctx) => {
@@ -302,8 +367,13 @@ export function buildGateRegistry() {
           'tools/release-scope.mjs',
           'tools/check-docs.mjs',
           'tools/package-mac.mjs',
+          'tools/package-win.mjs',
+          'tools/gravitybox-win.nsi',
+          'tools/update-homebrew-cask.mjs',
+          'tools/update-scoop-manifest.mjs',
           'tools/smoke-test-mac-package.mjs',
           'tools/gate/scope.mjs',
+          'windows/app/src-tauri/tauri.conf.json',
           'package.json',
           'SECURITY.md',
           'README.md',
@@ -398,7 +468,14 @@ export function buildGateRegistry() {
       cacheable: true,
       inputs: async () => ({
         dirs: ['src/sqlite', 'src/usage'],
-        files: ['src/usage-ledger.ts', 'src/usage-ledger-worker.ts', 'test/persistence-migration.test.mjs'],
+        files: [
+          'src/usage-ledger.ts',
+          'src/usage-ledger-worker.ts',
+          'src/usage-ledger-protocol.ts',
+          'src/process-lock.ts',
+          'src/i18n.ts',
+          'test/persistence-migration.test.mjs',
+        ],
       }),
       run: async (ctx) => {
         await runProcessStep(ctx.root, ctx.reportDir, '持久化迁移门禁', process.execPath, [
@@ -455,8 +532,21 @@ export function buildGateRegistry() {
         return true;
       },
       inputs: async () => ({
-        dirs: ['runtime', 'dict', 'test/browser', 'assets/i18n', 'src/controller'],
-        files: ['test/browser.mjs', 'test/fixture.html', 'src/bundle.ts', 'src/controller.ts', 'src/dictionary.ts', 'tools/lib/chrome.mjs'],
+        dirs: ['runtime', 'dict', 'test/browser', 'assets/i18n', 'src/controller', 'src/hud', 'src/ipc'],
+        files: [
+          'package.json',
+          'test/browser.mjs',
+          'test/fixture.html',
+          'src/bundle.ts',
+          'src/cdp.ts',
+          'src/controller.ts',
+          'src/dictionary.ts',
+          'src/main.ts',
+          'src/metric-format.ts',
+          'tools/copy-runtime.mjs',
+          'tools/setup-test-browser.mjs',
+          'tools/lib/chrome.mjs',
+        ],
         extra: { chromeBin: process.env.CHROME_BIN || process.env.GRAVITYBOX_CHROME || 'default' },
       }),
       run: async (ctx) => {
@@ -510,34 +600,9 @@ export function buildGateRegistry() {
       inputs: async () => ({
         dirs: ['src/usage', 'src/sqlite', 'src/proxy'],
         files: [
-          'tools/coverage-ratchet.json',
-          'tools/gate/coverage-gate.mjs',
-          'tools/release-integrity.mjs',
-          'tools/release-scope.mjs',
-          'tools/gate/invariants.mjs',
-          'tools/gate/workflow-audit.mjs',
-          'tools/gate/dep-audit.mjs',
-          'src/usage-ledger.ts',
-          'src/usage-ledger-protocol.ts',
-          'src/usage/ledger-compact.ts',
-          'src/usage/ledger-compact-backup.ts',
-          'src/usage/worker-ops-save.ts',
-          'src/usage/worker-legacy-migration.ts',
-          'src/proxy/stream-download.ts',
-          'src/proxy/config.ts',
-          'test/persistence-migration.test.mjs',
-          'test/fix-usage-ledger.test.mjs',
-          'test/usage-ledger-compaction.test.mjs',
-          'test/audit-batch1-ledger-compact.test.mjs',
-          'test/audit-batch6-proxy-and-backup.test.mjs',
-          'test/release-update-downloader.test.mjs',
-          'test/proxy.test.mjs',
-          'test/release-contracts.test.mjs',
-          'test/release-gate-regressions.test.mjs',
-          'test/release-acceptance.test.mjs',
-          'test/audit-batch3-supply-chain.test.mjs',
-          'test/audit-batch4-release-consistency.test.mjs',
-          'test/gate-meta.test.mjs',
+          ...collectCoverageGateInputFiles(),
+          'src/usage-ledger-worker.ts',
+          'src/release-update-downloader.ts',
         ],
       }),
       run: async (ctx) => {

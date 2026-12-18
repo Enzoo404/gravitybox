@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import type { LedgerEvent } from '../usage-types.js';
 import {
   createV3IndexesAndTriggers,
   LEDGER_SCHEMA_VERSION_V3,
   ledgerEventToV3BindParams,
+  normalizeV2EventRowForV3,
   V3_EVENTS_COLUMNS_SQL,
 } from './ledger-schema-v3.js';
 import {
@@ -58,28 +58,8 @@ function copyEventsTable(srcDb: DatabaseSync, stageDb: DatabaseSync): void {
   }, ${hasSeqCols ? 'created_seq, updated_seq' : '0 AS created_seq, 0 AS updated_seq'} FROM events`;
 
   for (const row of srcDb.prepare(selectEventsSql).iterate() as Iterable<Record<string, unknown>>) {
-    const eventKey = String(row.event_key ?? '');
-    const parsedRaw = JSON.parse(String(row.payload ?? '{}')) as Partial<LedgerEvent> | null;
-    const base = parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw) ? parsedRaw : {};
-    const inputTokens = Number(base.input_tokens ?? 0);
-    const outputTokens = Number(base.output_tokens ?? 0);
-    const cachedTokens = Number(base.cached_tokens ?? 0);
-    const cacheWriteTokens = Number(base.cache_write_tokens ?? 0);
-    const totalTokens = Number(base.total_tokens ?? inputTokens + outputTokens + cachedTokens + cacheWriteTokens);
-    const merged: LedgerEvent = {
-      ...(base as LedgerEvent),
-      event_key: eventKey,
-      timestamp_seconds: Number(row.timestamp ?? base.timestamp_seconds ?? 0),
-      model: typeof base.model === 'string' && base.model.length > 0 ? base.model : String(row.model ?? ''),
-      ...(base.account_id === undefined && typeof row.account_id === 'string' && row.account_id.length > 0
-        ? { account_id: row.account_id }
-        : {}),
-      input_tokens: inputTokens,
-      output_tokens: outputTokens,
-      cached_tokens: cachedTokens,
-      ...(cacheWriteTokens > 0 ? { cache_write_tokens: cacheWriteTokens } : {}),
-      total_tokens: totalTokens,
-    };
+    const merged = normalizeV2EventRowForV3(row);
+    const eventKey = merged.event_key!;
     const bounds = revisionBounds.get(eventKey);
     const createdSeq = Number(row.created_seq ?? 0) || (bounds?.minSeq ?? 0);
     const updatedSeq = Number(row.updated_seq ?? 0) || (bounds?.maxSeq ?? 0);
@@ -156,6 +136,7 @@ function copyRevisionsRatesAndAliases(srcDb: DatabaseSync, stageDb: DatabaseSync
       .iterate() as Iterable<Record<string, unknown>>) {
       const legacyKey = String(row.legacy_key ?? '');
       const eventKey = String(row.event_key ?? '');
+      if (!legacyKey || !eventKey || legacyKey === eventKey) continue;
       insertAlias.run(legacyKey, eventKey);
       if (hasAliasCreatedSeq) {
         insertAliasSeq.run(legacyKey, Number(row.created_seq ?? 0));

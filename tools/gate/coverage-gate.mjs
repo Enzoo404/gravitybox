@@ -31,9 +31,20 @@ export const CORE_COVERAGE_SUITES = [
   },
   {
     id: 'usage-ledger',
-    label: 'SQLite 统一账本与迁移',
+    label: 'SQLite 统一账本协议与调度',
     include: ['dist/usage-ledger.js', 'dist/usage-ledger-protocol.js'],
     tests: ['test/persistence-migration.test.mjs', 'test/fix-usage-ledger.test.mjs'],
+  },
+  {
+    id: 'ledger-v3-migration',
+    label: '账本 v2→v3 原子迁移、指纹核验与恢复',
+    include: [
+      'dist/usage/ledger-migrate-v3.js',
+      'dist/usage/ledger-migrate-v3-copy.js',
+      'dist/usage/ledger-migrate-v3-verify.js',
+      'dist/usage/ledger-schema-v3.js',
+    ],
+    tests: ['test/ledger-v3-migration.test.mjs', 'test/persistence-migration.test.mjs'],
   },
   {
     id: 'ledger-compaction-save',

@@ -27,7 +27,8 @@ export const PREFLIGHT_ANTIGRAVITY_DOM_SELECTORS = Object.freeze({
   overlayAndRunningRowBoundary:
     '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-select-popup],[data-testid="running-row"],[data-testid="running-selection-bar"]',
   composerBoundary: '[data-testid="agent-input-box"],.surface-composer',
-  attachmentChipBoundary: '[data-testid*="attachment"],[data-testid*="file-chip"],[data-testid*="context-chip"],[data-testid="attached-context-pill"]',
+  attachmentChipBoundary:
+    '[data-testid*="attachment"],[data-testid*="file-chip"],[data-testid*="context-chip"],[data-testid="attached-context-pill"],[data-testid*="mention-chip"],[data-testid="entity-pill"],[data-testid="user-message-document-chip"],[data-testid="comment-pill"],.chat-mention-chip',
 } as const);
 
 export function buildRunningAgentTaskProbeScript(streamingBusyMsg: string, agentBusyMsg: string): string {

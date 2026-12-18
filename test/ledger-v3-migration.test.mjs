@@ -334,13 +334,28 @@ test('v2 -> v3: frozen v2 read-only calls never mutate DB; first RW op atomicall
     }
   }
 
-  // 2) First RW op triggers seamless atomic v2 -> v3 upgrade
+  // 2) aggregate() stays on v2 without triggering irreversible v2 -> v3 migration (rollback safety)
   const rwLedger = new UsageLedger(dir);
   t.after(() => rwLedger.close(1000));
   const agg = await rwLedger.aggregate({ prices: {}, accounts: [], now: nowSec + 60 });
   assert.equal(agg.all_time.totals.request_count, 3);
   assert.equal(agg.all_time.totals.total_tokens, 1650 + 3300 + 15);
   assert.equal(agg.historical_amount_receipts?.unmatchedCount, 1);
+  {
+    const checkStillV2 = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      assert.equal(
+        Number(checkStillV2.prepare('PRAGMA user_version').get().user_version),
+        2,
+        'aggregate() must keep v2 untouched so rollback to v1.4.2 remains readable',
+      );
+    } finally {
+      checkStillV2.close();
+    }
+  }
+
+  // 3) First real write op (saveLocks) triggers seamless atomic v2 -> v3 upgrade before prune runs
+  await rwLedger.saveLocks({});
 
   // Temporary v2 backup, stage file, and swap journal must be cleaned up immediately after verification
   const { stagePath, backupPath, journalPath } = getV3MigrationPaths(dbPath);
@@ -366,7 +381,8 @@ test('v2 -> v3: frozen v2 read-only calls never mutate DB; first RW op atomicall
   assert.equal(insightsAfter.meta.total_requests, insightsRo.meta.total_requests);
   assert.equal(insightsAfter.meta.total_tokens, insightsRo.meta.total_tokens);
 
-  const page = await rwLedger.events({ snapshot: agg.ledger_snapshot, period: 'all', query: '', offset: 0, limit: 10 });
+  const aggV3 = await rwLedger.aggregate({ prices: {}, accounts: [], now: nowSec + 60 });
+  const page = await rwLedger.events({ snapshot: aggV3.ledger_snapshot, period: 'all', query: '', offset: 0, limit: 10 });
   assert.equal(page.total, 3);
   assert.equal(page.rows.length, 3);
 
@@ -392,6 +408,7 @@ test('v2 -> v3: frozen v2 read-only calls never mutate DB; first RW op atomicall
     {
       event_key: shaKey('v3-post-mig-new'),
       source_id: shaKey('src-new'),
+      db_file: 'post-mig-new.db',
       model: 'gemini-3.1-pro',
       input_tokens: 50,
       output_tokens: 10,
@@ -582,5 +599,406 @@ test('v2 -> v3 fault injection: disk headroom, stage crash, parity tamper, mid-s
     assert.equal(existsSync(paths.backupPath), false);
     assert.equal(existsSync(paths.stagePath), false);
     assert.equal(existsSync(paths.journalPath), false);
+  }
+});
+
+test('v2 -> v3 audit regressions (#1-#6): business digest, recovery rollback, pending-update deferral, cold-start gap, leaseless read isolation, stale journal & inline alias sequences', async (t) => {
+  const nowSec = Math.floor(Date.now() / 1000) - 60;
+
+  // #1A: Recovery with structurally valid v3 missing rows MUST roll back to intact v2 backup instead of deleting backup
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-reg1a-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const v2Hash = sha256File(dbPath);
+    const paths = getV3MigrationPaths(dbPath);
+
+    let truncatedStageBytes = null;
+    assert.throws(() =>
+      migrateLedgerV2ToV3(dbPath, {
+        hooks: {
+          afterSwapBeforeReopenVerify: ({ dbPath: live }) => {
+            const db = new DatabaseSync(live);
+            try {
+              db.exec('DELETE FROM events;');
+            } finally {
+              db.close();
+            }
+            truncatedStageBytes = readFileSync(live);
+            throw new Error('SIMULATE_CRASH_WITH_EMPTY_V3');
+          },
+        },
+      }),
+    );
+
+    // Construct post-swap crash state: live dbPath is structurally valid v3 with 0 rows, v2 backup & journal remain
+    writeFileSync(paths.backupPath, readFileSync(dbPath));
+    writeFileSync(dbPath, truncatedStageBytes);
+    writeFileSync(
+      paths.journalPath,
+      JSON.stringify({ version: 2, dbPath, backupPath: paths.backupPath, stagePath: paths.stagePath, createdAt: Date.now() }),
+    );
+
+    const recovered = recoverInterruptedV3MigrationIfNeeded(dbPath);
+    assert.equal(recovered, true);
+    assert.equal(sha256File(dbPath), v2Hash, 'truncated v3 must roll back to intact original v2');
+    assert.equal(existsSync(paths.journalPath), false);
+  }
+
+  // #1B: Equal-total account_id swap or receipt mutation MUST fail parity check
+  for (const [label, sql] of [
+    ['account_id swap', "UPDATE events SET account_id = 'acc-tampered' WHERE account_id = 'acc-1'"],
+    ['receipt tamper', "UPDATE sync_receipts SET step_offset = step_offset + 7 WHERE source_id = 'remote-src-1'"],
+  ]) {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-reg1b-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const v2Hash = sha256File(dbPath);
+    assert.throws(
+      () =>
+        migrateLedgerV2ToV3(dbPath, {
+          hooks: {
+            afterStageBuild: (stagePath) => {
+              const db = new DatabaseSync(stagePath);
+              try {
+                db.exec(sql);
+              } finally {
+                db.close();
+              }
+            },
+          },
+        }),
+      /businessDigest/,
+      `${label} must be caught by businessDigest parity check`,
+    );
+    assert.equal(sha256File(dbPath), v2Hash);
+  }
+
+  // #2: Unconfirmed macOS/Windows update transaction defers irreversible v2 -> v3 migration until confirmed
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-reg2-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const pendingFile = join(dir, 'update-pending.json');
+    writeFileSync(pendingFile, JSON.stringify({ fromVersion: '1.4.2', toVersion: '1.4.3', startedAtSecs: nowSec }));
+
+    const ledger = new UsageLedger(dir);
+    t.after(() => ledger.close(1000));
+    await assert.rejects(
+      () =>
+        ledger.save([
+          {
+            event_key: shaKey('reg2-deferred-save'),
+            source_id: shaKey('src-reg2'),
+            db_file: 'reg2.db',
+            model: 'gemini-3.1-pro',
+            input_tokens: 10,
+            output_tokens: 5,
+            cached_tokens: 0,
+            total_tokens: 15,
+            timestamp_seconds: nowSec,
+          },
+        ]),
+      /LEDGER_V3_MIGRATION_DEFERRED_UPDATE_PENDING/,
+    );
+    {
+      const chk = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        assert.equal(Number(chk.prepare('PRAGMA user_version').get().user_version), 2);
+      } finally {
+        chk.close();
+      }
+    }
+    rmSync(pendingFile);
+    await ledger.save([
+      {
+        event_key: shaKey('reg2-confirmed-save'),
+        source_id: shaKey('src-reg2'),
+        db_file: 'reg2.db',
+        model: 'gemini-3.1-pro',
+        input_tokens: 10,
+        output_tokens: 5,
+        cached_tokens: 0,
+        total_tokens: 15,
+        timestamp_seconds: nowSec,
+      },
+    ]);
+    await ledger.close(1000);
+    {
+      const chk = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        assert.equal(Number(chk.prepare('PRAGMA user_version').get().user_version), 3);
+      } finally {
+        chk.close();
+      }
+    }
+  }
+
+  // #3: Cold-start public APIs (load/count/ledgerState/loadQuotaCycleSnapshots) must recover instead of short-circuiting empty
+  for (const mode of ['load', 'count', 'ledgerState', 'quota']) {
+    const dir = mkdtempSync(join(tmpdir(), `gb-v3-reg3-${mode}-`));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    const keys = createRealisticV2Ledger(dbPath, nowSec);
+    // Remove synthetic minimal-payload row without event_key/model so v2 handleLoadOp validates cleanly
+    const prep = new DatabaseSync(dbPath);
+    try {
+      prep.prepare('DELETE FROM events WHERE event_key = ?').run(keys.kMinimal);
+      prep.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } finally {
+      prep.close();
+    }
+    const paths = getV3MigrationPaths(dbPath);
+    writeFileSync(paths.backupPath, readFileSync(dbPath));
+    rmSync(dbPath);
+    writeFileSync(
+      paths.journalPath,
+      JSON.stringify({ version: 2, dbPath, backupPath: paths.backupPath, stagePath: paths.stagePath, createdAt: Date.now() }),
+    );
+
+    const cold = new UsageLedger(dir);
+    t.after(() => cold.close(1000));
+    if (mode === 'load') {
+      const evs = await cold.load();
+      assert.equal(evs.length, 2, 'cold load must recover from swap gap');
+    } else if (mode === 'count') {
+      assert.equal(await cold.count(), 2, 'cold count must recover from swap gap');
+    } else if (mode === 'ledgerState') {
+      const st = await cold.ledgerState();
+      assert.equal(st.exists, true, 'cold ledgerState must recover from swap gap');
+      assert.equal(st.eventsCount, 3);
+    } else {
+      const snaps = await cold.loadQuotaCycleSnapshots();
+      assert.equal(snaps.length, 1, 'cold loadQuotaCycleSnapshots must recover from swap gap');
+    }
+    await cold.close(1000);
+  }
+
+  // #4: Leaseless read (load) MUST NOT delete an in-flight `.v3-stage.tmp` owned by a concurrent writer
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-reg4-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    const keys = createRealisticV2Ledger(dbPath, nowSec);
+    const prep = new DatabaseSync(dbPath);
+    try {
+      prep.prepare('DELETE FROM events WHERE event_key = ?').run(keys.kMinimal);
+      prep.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } finally {
+      prep.close();
+    }
+    const paths = getV3MigrationPaths(dbPath);
+    writeFileSync(paths.stagePath, 'IN_FLIGHT_STAGE_MARKER');
+
+    const reader = new UsageLedger(dir);
+    t.after(() => reader.close(1000));
+    const events = await reader.load();
+    assert.equal(events.length, 2);
+    assert.equal(existsSync(paths.stagePath), true, 'leaseless load must not remove active stage file');
+    await reader.close(1000);
+  }
+
+  // #5: Stale journal pointing to another directory MUST NOT delete or rename files in that external directory
+  {
+    const extDir = mkdtempSync(join(tmpdir(), 'gb-v3-reg5-ext-'));
+    const curDir = mkdtempSync(join(tmpdir(), 'gb-v3-reg5-cur-'));
+    t.after(() => {
+      rmSync(extDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+      rmSync(curDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    });
+    const extBackup = join(extDir, 'usage-ledger-v2.sqlite.v2-pre-v3.bak');
+    const extStage = join(extDir, 'usage-ledger-v2.sqlite.v3-stage.tmp');
+    writeFileSync(extBackup, 'EXTERNAL_BACKUP_MUST_SURVIVE');
+    writeFileSync(extStage, 'EXTERNAL_STAGE_MUST_SURVIVE');
+
+    const dbPath = join(curDir, 'usage-ledger-v2.sqlite');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const paths = getV3MigrationPaths(dbPath);
+    writeFileSync(
+      paths.journalPath,
+      JSON.stringify({ backupPath: extBackup, stagePath: extStage, createdAt: Date.now() }),
+    );
+
+    recoverInterruptedV3MigrationIfNeeded(dbPath);
+    assert.equal(existsSync(extBackup), true, 'external backup path in stale journal must never be deleted');
+    assert.equal(existsSync(extStage), true, 'external stage path in stale journal must never be deleted');
+  }
+
+  // #6: Legacy v2 DB with inline event_aliases.created_seq and no event_alias_sequences table migrates cleanly
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-reg6-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`
+        DROP TABLE event_alias_sequences;
+        DROP TABLE event_aliases;
+        CREATE TABLE event_aliases(legacy_key TEXT PRIMARY KEY, event_key TEXT NOT NULL, created_seq INTEGER NOT NULL DEFAULT 0);
+        INSERT INTO event_aliases(legacy_key, event_key, created_seq) VALUES('${shaKey('v2-old-superseded')}', '${shaKey('v2-local-1')}', 7);
+      `);
+    } finally {
+      db.close();
+    }
+
+    const res = migrateLedgerV2ToV3(dbPath);
+    assert.equal(res.migrated, true);
+    const chk = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      assert.equal(Number(chk.prepare('PRAGMA user_version').get().user_version), 3);
+      assert.equal(Number(chk.prepare('SELECT COUNT(*) AS n FROM event_alias_sequences').get().n), 1);
+    } finally {
+      chk.close();
+    }
+  }
+});
+
+test('P0-1/P0-2/P0-3/P2-5 regressions: whitespace email/id parity, self-alias cleanup, WAL busy abort without unlinking -wal, and deferred save resilience', async (t) => {
+  const nowSec = Math.floor(Date.now() / 1000) - 60;
+
+  // 1) P0-2 + P2-5: Untrimmed account_email/account_id + self-alias (k, k) + extra_json __proto__/column overwrite protection
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-p02-trim-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    createRealisticV2Ledger(dbPath, nowSec);
+    const db = new DatabaseSync(dbPath);
+    try {
+      const k = shaKey('v2-trim-and-self-alias');
+      const payload = JSON.stringify({
+        event_key: k,
+        timestamp_seconds: nowSec - 5,
+        account_id: '  acc-space  ',
+        account_email: '  TrimUser@Example.COM  ',
+        model: 'Gemini 4 Neon',
+        input_tokens: 100,
+        output_tokens: 50,
+        cached_tokens: 0,
+        cache_write_tokens: -5,
+        total_tokens: 150,
+        db_file: 'trim.db',
+      });
+      db.prepare('INSERT INTO events(event_key, timestamp, account_id, model, payload) VALUES(?, ?, ?, ?, ?)').run(
+        k,
+        nowSec - 5,
+        '  acc-space  ',
+        'Gemini 4 Neon',
+        payload,
+      );
+      // Insert self-alias (k, k)
+      db.prepare('INSERT INTO event_aliases(legacy_key, event_key) VALUES(?, ?)').run(k, k);
+    } finally {
+      db.close();
+    }
+
+    const res = migrateLedgerV2ToV3(dbPath);
+    assert.equal(res.migrated, true, 'v2 with untrimmed account_email/id & self-alias must migrate without digest mismatch');
+    const chk = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const k = shaKey('v2-trim-and-self-alias');
+      const row = chk.prepare('SELECT account_id, account_email_lower, cache_write_tokens FROM events WHERE event_key = ?').get(k);
+      assert.equal(row.account_id, 'acc-space');
+      assert.equal(row.account_email_lower, 'trimuser@example.com');
+      assert.equal(row.cache_write_tokens, 0);
+      const selfAliasCnt = chk.prepare('SELECT COUNT(*) AS n FROM event_aliases WHERE legacy_key = event_key').get().n;
+      assert.equal(Number(selfAliasCnt), 0, 'self-alias (k, k) must be dropped on migration');
+    } finally {
+      chk.close();
+    }
+  }
+
+  // 2) P0-1: Concurrent WAL reader holding read snapshot -> migration MUST abort safely without unlinking non-empty -wal
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'gb-v3-p01-wal-busy-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    const dbPath = join(dir, 'usage-ledger-v2.sqlite');
+    createRealisticV2Ledger(dbPath, nowSec);
+
+    const reader = new DatabaseSync(dbPath, { readOnly: true });
+    let writer = null;
+    try {
+      // Open a read transaction so SQLite WAL cannot be truncated past the reader's snapshot
+      reader.exec('BEGIN DEFERRED; SELECT COUNT(*) FROM events;');
+      writer = new DatabaseSync(dbPath);
+      writer.exec('PRAGMA journal_mode=WAL;');
+      const walKey = shaKey('v2-wal-only-row');
+      writer
+        .prepare('INSERT INTO events(event_key, timestamp, account_id, model, payload) VALUES(?, ?, ?, ?, ?)')
+        .run(
+          walKey,
+          nowSec,
+          'acc-wal',
+          'Gemini 4 Neon',
+          JSON.stringify({ event_key: walKey, timestamp_seconds: nowSec, model: 'Gemini 4 Neon', input_tokens: 42, output_tokens: 8, cached_tokens: 0, total_tokens: 50 }),
+        );
+      writer.close();
+      writer = null;
+
+      assert.throws(() => migrateLedgerV2ToV3(dbPath), /WAL_BUSY|WAL_NONEMPTY/);
+      assert.equal(existsSync(`${dbPath}-wal`), true, 'non-empty -wal MUST be preserved when checkpoint is busy');
+    } finally {
+      try { writer?.close(); } catch {}
+      try { reader.exec('ROLLBACK;'); } catch {}
+      try { reader.close(); } catch {}
+    }
+
+    // After reader releases snapshot, retry migration succeeds with the WAL-only row 100% preserved
+    const retried = migrateLedgerV2ToV3(dbPath);
+    assert.equal(retried.migrated, true);
+    const verify = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const hit = verify.prepare('SELECT total_tokens FROM events WHERE event_key = ?').get(shaKey('v2-wal-only-row'));
+      assert.equal(Number(hit?.total_tokens), 50, 'WAL-only committed row must survive busy abort and subsequent migration');
+    } finally {
+      verify.close();
+    }
+  }
+
+  // 3) P0-3: saveUsageLedger hitting LEDGER_V3_MIGRATION_DEFERRED_UPDATE_PENDING must NOT latch ledgerUnavailable
+  {
+    const { saveUsageLedger } = await import('../dist/usage/manager-ledger-sync.js');
+    let saveCalls = 0;
+    const host = {
+      usageLedgerDirty: true,
+      pendingLocalSourceReceipts: new Map(),
+      committedArchivedFileStamp: null,
+      ledgerUnavailable: false,
+      archivedUnavailable: false,
+      pendingLedgerEvents: new Map([
+        ['k1', { event_key: 'k1', timestamp_seconds: nowSec, model: 'Gemini 4 Neon', input_tokens: 10, output_tokens: 5, cached_tokens: 0, total_tokens: 15 }],
+      ]),
+      storageWarnings: new Set(),
+      rateLocksUnavailable: true,
+      rateLocksLoaded: false,
+      largeLedger: false,
+      committedLocalSourceReceipts: new Map(),
+      runSerializedLedgerSave: async (fn) => fn(),
+      loadRateLocks: async () => {},
+      getBillingPricingTable: async () => undefined,
+      readCurrentLedgerFileIdentity: async () => null,
+      ledger: {
+        save: async () => {
+          saveCalls += 1;
+          if (saveCalls === 1) throw new Error('LEDGER_V3_MIGRATION_DEFERRED_UPDATE_PENDING');
+          return { saved: 1 };
+        },
+        ledgerState: async () => ({ instanceId: 'id-1', maxSeq: 1, rateRevision: 0, eventsCount: 1 }),
+      },
+    };
+    await saveUsageLedger(host);
+    assert.equal(host.ledgerUnavailable, false, 'deferred v3 migration must never latch ledgerUnavailable = true');
+    assert.equal(host.usageLedgerDirty, true, 'dirty flag must remain true for retry after update confirmation');
+    assert.equal(host.storageWarnings.size, 0, 'deferred migration must not emit corrupt storage warning');
+    assert.equal(host.pendingLedgerEvents.size, 1, 'pending events must remain queued');
+
+    // Once update receipt clears, next save commits normally
+    await saveUsageLedger(host);
+    assert.equal(saveCalls, 2);
+    assert.equal(host.pendingLedgerEvents.size, 0);
+    assert.equal(host.usageLedgerDirty, false);
   }
 });

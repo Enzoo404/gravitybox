@@ -303,7 +303,7 @@ export function resolveActivityPhaseFromDom(view, precomputedSubagentState = nul
           return;
         }
         if (
-          /^(?:Stop generating|Stop|Cancel generation|Cancel\s*[（(][^）)]+[）)]|停止生成|停止|中断|取消\s*[（(][^）)]+[）)])$/i.test(
+          /^(?:Stop generating|Stop|Cancel generation|Stop side question|Cancel\s*[（(][^）)]+[）)]|停止生成|取消生成|停止侧边提问|停止|中断|取消\s*[（(][^）)]+[）)])$/i.test(
             label
           ) ||
           (/(?:cancel|stop)/i.test(btnTestId) && /^(?:Cancel|取消)$/i.test(label)) ||
@@ -342,9 +342,9 @@ export function resolveActivityPhaseFromDom(view, precomputedSubagentState = nul
       if (!isSubpane && isInsideNestedSubpaneInDom(view, node)) return;
       const statusText = (node.textContent || '').replace(/\s+/g, ' ').trim();
       if (!statusText) return;
-      if (/(?:Waiting for your approval|等待您的批准)/i.test(statusText)) {
+      if (/(?:Waiting for (?:your )?(?:tool permission |computer app access )?approval|Needs your approval|等待您的批准|正在等待批准|需要您的批准|正在等待您确认敏感操作|等待用户输入)/i.test(statusText)) {
         hasApprovalWait = true;
-      } else if (/^(?:Thinking\b|Thought\b|Compacting\b|思考|正在思考|思维|压缩)/i.test(statusText)) {
+      } else if (/^(?:Thinking\b|Thought\b|Still thinking\b|Compacting\b|思考|正在思考|已思考|仍在思考|思维|压缩|正在压缩)/i.test(statusText)) {
         hasEphemeralThinking = true;
       } else {
         hasEphemeralToolRunning = true;
@@ -393,7 +393,7 @@ export function resolveActivityPhaseFromDom(view, precomputedSubagentState = nul
       const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
       if (
         parentTestId === 'agent-loading' ||
-        /^(?:Thinking\b|Thought\b|Compacting\b|思考|正在思考|思维|压缩)/i.test(text)
+        /^(?:Thinking\b|Thought\b|Still thinking\b|Compacting\b|思考|正在思考|已思考|仍在思考|思维|压缩|正在压缩)/i.test(text)
       ) {
         hasModelThinkingShimmer = true;
       } else if (text) {

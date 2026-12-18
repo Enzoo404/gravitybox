@@ -919,21 +919,20 @@ test('跨 source_id 三轮以上归并、存量重复自愈、稳定 source_id �
     const dirtyState = join(stateDir, 'dirty-ledger');
     await mkdir(dirtyState, { recursive: true });
     const dirtyDbPath = join(dirtyState, 'usage-ledger-v2.sqlite');
+    const {
+      createV3BaseTables,
+      createV3IndexesAndTriggers,
+      ledgerEventToV3BindParams,
+      V3_EVENTS_COLUMNS_SQL,
+    } = await import('../dist/usage/ledger-schema-v3.js');
     const rawDb = new DatabaseSync(dirtyDbPath);
-    rawDb.exec(`
-      CREATE TABLE events(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, account_id TEXT, model TEXT NOT NULL, payload TEXT NOT NULL, observed_at REAL NOT NULL DEFAULT 0);
-      CREATE TABLE event_revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT,event_key TEXT NOT NULL,timestamp INTEGER NOT NULL,payload TEXT NOT NULL);
-      CREATE TABLE rate_locks(event_key TEXT PRIMARY KEY,unit_price TEXT NOT NULL,usd REAL NOT NULL);
-      CREATE TABLE event_aliases(legacy_key TEXT PRIMARY KEY,event_key TEXT NOT NULL);
-      CREATE TABLE rate_changes(version INTEGER PRIMARY KEY,min_event_seq INTEGER NOT NULL);
-      CREATE TABLE snapshot_pins(snapshot_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,expires INTEGER NOT NULL);
-      CREATE TABLE ledger_maintenance(key TEXT PRIMARY KEY,last_run INTEGER NOT NULL);
-      PRAGMA user_version=2;
-    `);
+    createV3BaseTables(rawDb);
+    createV3IndexesAndTriggers(rawDb);
+    rawDb.exec('PRAGMA user_version=3;');
     const dupLegacy = createHash('sha256').update('legacy-corrupt-dup').digest('hex');
     const oldWin = '1'.repeat(64);
     const newDup = '2'.repeat(64);
-    const pOld = JSON.stringify({
+    const evOld = {
       event_key: oldWin,
       source_id: 'old-src',
       db_file: 'archived-conv.db',
@@ -950,8 +949,8 @@ test('跨 source_id 三轮以上归并、存量重复自愈、稳定 source_id �
       account_confidence: 'observed',
       source_observed_at: 1000,
       ingested_at: '2026-11-12T10:00:00.000Z',
-    });
-    const pNew = JSON.stringify({
+    };
+    const evNew = {
       event_key: newDup,
       source_id: 'new-src',
       db_file: 'archived-conv.db',
@@ -966,9 +965,12 @@ test('跨 source_id 三轮以上归并、存量重复自愈、稳定 source_id �
       account_confidence: 'unknown',
       source_observed_at: 2000,
       ingested_at: '2026-11-12T10:00:00.000Z',
-    });
-    rawDb.prepare('INSERT INTO events VALUES(?,?,?,?,?,?)').run(oldWin, now - 3600, 'acc-1', 'gemini-3.8-flash', pOld, 1000);
-    rawDb.prepare('INSERT INTO events VALUES(?,?,?,?,?,?)').run(newDup, now - 3600, null, 'gemini-3.8-flash', pNew, 2000);
+    };
+    const pOld = JSON.stringify(evOld);
+    const pNew = JSON.stringify(evNew);
+    const insV3 = rawDb.prepare(`INSERT INTO events(${V3_EVENTS_COLUMNS_SQL}) VALUES(${new Array(38).fill('?').join(',')})`);
+    insV3.run(...ledgerEventToV3BindParams(evOld, { observedAt: 1000, createdSeq: 1, updatedSeq: 1, isSuperseded: 0 }));
+    insV3.run(...ledgerEventToV3BindParams(evNew, { observedAt: 2000, createdSeq: 2, updatedSeq: 2, isSuperseded: 0 }));
     rawDb.prepare('INSERT INTO event_revisions(event_key,timestamp,payload) VALUES(?,?,?)').run(oldWin, now - 3600, pOld);
     rawDb.prepare('INSERT INTO event_revisions(event_key,timestamp,payload) VALUES(?,?,?)').run(newDup, now - 3600, pNew);
     rawDb.prepare('INSERT INTO rate_locks VALUES(?,?,?)').run(oldWin, JSON.stringify({ model: 'gemini-3.8-flash', input: 100, output: 200, cached: 1 }), 0.3);

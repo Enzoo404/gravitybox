@@ -461,6 +461,8 @@ export async function auditSvgTexts(chrome, items, workDir, opts = {}) {
           [
             '--headless=new',
             '--disable-gpu',
+            '--use-mock-keychain',
+            '--password-store=basic',
             '--hide-scrollbars',
             '--no-first-run',
             '--disable-extensions',
@@ -516,6 +518,8 @@ async function rasterize(chrome, items, workDir, concurrency = 4) {
           execFileAsync(chrome, [
             '--headless=new',
             '--disable-gpu',
+            '--use-mock-keychain',
+            '--password-store=basic',
             '--hide-scrollbars',
             '--no-first-run',
             '--disable-extensions',
