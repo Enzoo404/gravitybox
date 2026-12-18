@@ -19,6 +19,7 @@
 - **发版前全量体检深度安全与稳定性收口（PR `#96`、`#100`）**：
   - **后端与运行时**：修复 `src/bundle.ts` 指数级 ReDoS 与 `engine-translation-core.js` 超长文本卡顿、恢复用户个人词典高于 `2.41.1+` 官中叠层的优先级、修复 `D10-1` 降级独立 HUD 留存与 CDP `-32000` 诊断透传、收紧 macOS/Windows `inspectPageService` 进程属主与同用户 SID 校验、加固 `createProxyFetch` 全跳重定向/SSRF 拦截与缓存维护历史路径校验、补全 HUD `2.42` 附件胶囊与待批准状态探针。
   - **macOS 与 Windows 客户端**：macOS 增补 Node 子进程 `stdin` 生命线管道与在途切号/恢复退出护航、修复导出路径符号链接环/悬空父目录与 `/private` 前缀校验、恢复 `UsageLog` `Esc` 关闭与洞察缓存防复活闩锁；Windows 增补安装前单句柄 `FILE_SHARE_READ | FILE_FLAG_OPEN_REPARSE_POINT` 持锁复算 SHA-256、加固代理账密脱敏、`SafeInlinePosterSvg` 命名空间净化及 NSIS 卸载段寄存器传参与重解析点校验。
+- **主应用冷启动、闲置重开首帧与用量响应流畅度修复（PR `#110`）**：将 `status`/`account_list` 等轻量只读 IPC 与重型用量/洞察查询分通道隔离并放宽冷启动连接重试窗口，补齐冷启动期间各页连接中态守卫与重连自动刷新以消除误报「后台尚未连接」；将 `fetchAccountList()` 最新配额自动同步回填至总览首帧缓存并保护 `invalidateUsageReportCache()` 占位态，彻底消除闲置重开闪现「配额已过期」或误报读取失败；回调 `UsageLedger` 默认空闲 TTL 至 `90s` 并引入主线程纳秒级磁盘指纹校验，无新写入时零唤醒 Worker 秒出用量摘要。
 
 ## [1.4.2] - 2026-12-16
 
