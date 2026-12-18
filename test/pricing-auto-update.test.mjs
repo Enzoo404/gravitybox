@@ -3318,8 +3318,9 @@ test('无版本号独立 Gemini 代号模型（如 gemini-helium）：雷达识�
   );
 
   const mockFetch = async (url) => {
-    const target = String(url);
-    if (target.includes('antigravity.google/docs/models.md')) {
+    const parsedUrl = new URL(String(url));
+    const { hostname, pathname } = parsedUrl;
+    if (hostname === 'antigravity.google' && pathname === '/docs/models.md') {
       return new Response(
         [
           '# Models',
@@ -3332,12 +3333,12 @@ test('无版本号独立 Gemini 代号模型（如 gemini-helium）：雷达识�
         { status: 200 }
       );
     }
-    if (target.includes('antigravity.google/docs/enterprise.md')) {
+    if (hostname === 'antigravity.google' && pathname === '/docs/enterprise.md') {
       return new Response('# Enterprise\n## Supported models\n| Model | Identifier | Enterprise |\n| --- | --- | --- |\n', {
         status: 200,
       });
     }
-    if (target.includes('cloud.google.com')) {
+    if (hostname === 'cloud.google.com') {
       return new Response(
         '<html><body><h1>Gemini platform pricing</h1>' +
           '<p>Standard pay-as-you-go text token pricing on Google Cloud per 1 million tokens in USD for global endpoints.</p>' +
@@ -3347,7 +3348,7 @@ test('无版本号独立 Gemini 代号模型（如 gemini-helium）：雷达识�
         { status: 200 }
       );
     }
-    if (target.includes('generativelanguage.googleapis.com')) {
+    if (hostname === 'generativelanguage.googleapis.com') {
       return new Response(
         JSON.stringify({
           candidates: [
@@ -3389,12 +3390,12 @@ test('无版本号独立 Gemini 代号模型（如 gemini-helium）：雷达识�
         { status: 200 }
       );
     }
-    if (target.includes('litellm') || target.includes('openrouter.ai')) {
-      return new Response(target.includes('openrouter') ? JSON.stringify({ data: [] }) : JSON.stringify({}), {
+    if (hostname === 'raw.githubusercontent.com' || hostname === 'openrouter.ai') {
+      return new Response(hostname === 'openrouter.ai' ? JSON.stringify({ data: [] }) : JSON.stringify({}), {
         status: 200,
       });
     }
-    throw new Error(`Unexpected URL in mockFetch: ${target}`);
+    throw new Error(`Unexpected URL in mockFetch: ${parsedUrl.href}`);
   };
 
   const report = await runAutoUpdatePricing({
