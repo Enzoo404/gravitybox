@@ -282,7 +282,7 @@
 
 ## 安装与平台
 
-需官方正式版 **Antigravity**（已验证 `2.23.0`–`2.42.0`，更高版本自适应兼容；Windows 状态见 [`CHANGELOG.md`](./CHANGELOG.md)）。
+需官方正式版 **Antigravity**（已验证 `2.23.0`–`2.42.0`，更新的版本会尝试自适应回退，但不代表已验证；Windows 状态见 [`CHANGELOG.md`](./CHANGELOG.md)）。
 
 **macOS 14+ (Apple Silicon)** — Homebrew（或 [Releases](https://github.com/Enzoo404/gravitybox/releases/latest) `arm64.dmg`；首次运行前放行 Gatekeeper）：
 ```bash
@@ -326,7 +326,7 @@ irm https://raw.githubusercontent.com/Enzoo404/gravitybox/main/tools/install-win
   <tbody>
     <tr>
       <td><b>零遥测外联</b></td>
-      <td>无统计、云端配额直连或反代；<b>定价同步</b>与<b>词典热同步</b>默认关闭且仅拉纯数据（绝不下发代码）；<b>更新检查</b>默认关闭且仅读 Release 元数据，主动触发或开启自动下载时才下经 SHA-256 与 <b>SLSA Build Provenance</b> 校验的发布包；「仅手动」配额零后台轮询。</td>
+      <td>无统计、云端配额直连或反代；<b>定价同步</b>与<b>词典热同步</b>默认关闭且仅拉纯数据（绝不下发代码）；<b>更新检查</b>默认关闭且仅读 Release 元数据，主动触发或开启自动下载时才下载安装包，并校验 SHA-256；发布产物另提供 <b>SLSA Build Provenance</b> 构建证明，可独立核验；「仅手动」配额零后台轮询。</td>
     </tr>
     <tr>
       <td><b>不改官方包</b></td>
@@ -418,7 +418,7 @@ gravitybox/
 <details>
 <summary><b>Antigravity 2.0 升级后，为什么不用重打 <code>app.asar</code> 补丁？</b></summary>
 
-运行期经 `127.0.0.1` CDP 隔离世界注入，官方应用包零修改。内置覆盖 `2.23.0`–`2.42.0`，新版自动自适应兼容，也可开启 **设置 → 刷新与同步 → 自动同步汉化词典**（默认关闭）热更新纯数据词典。
+运行期经 `127.0.0.1` CDP 隔离世界注入，官方应用包零修改。内置覆盖 `2.23.0`–`2.42.0`，未验证的新版本会尝试自适应回退，也可开启 **设置 → 刷新与同步 → 自动同步汉化词典**（默认关闭）热更新纯数据词典。
 
 </details>
 
