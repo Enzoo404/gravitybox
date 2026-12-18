@@ -431,8 +431,25 @@ test('R2-Regression: macOS 进程属主严控 appPath/Contents、工作流显式
 
   const syncTapYml = readFileSync(join(ROOT, '.github/workflows/sync-homebrew-tap.yml'), 'utf8');
   const syncScoopYml = readFileSync(join(ROOT, '.github/workflows/sync-scoop-bucket.yml'), 'utf8');
-  assert.doesNotMatch(syncTapYml, /github\.event\.release/);
-  assert.doesNotMatch(syncScoopYml, /github\.event\.release/);
-  assert.match(syncTapYml, /allow_skip_missing_token/);
-  assert.match(syncScoopYml, /allow_skip_missing_token/);
+  for (const [label, yml] of [
+    ['sync-homebrew-tap.yml', syncTapYml],
+    ['sync-scoop-bucket.yml', syncScoopYml],
+  ]) {
+    assert.match(yml, /allow_skip_missing_token/, `${label} 必须显式参数化 allow_skip_missing_token`);
+    assert.doesNotMatch(
+      yml,
+      /github\.event_name.*workflow_dispatch|workflow_dispatch.*github\.event_name/,
+      `${label} 不得依赖 github.event_name 判断是否为手动派发（workflow_call 会继承调用方事件名）`,
+    );
+    assert.match(
+      yml,
+      /on:\s*\n\s*release:\s*\n\s*types:\s*\[published\]/,
+      `${label} 必须监听 release.published 以便 GitHub Releases 页面直接点 Publish release 时自动同步`,
+    );
+    assert.match(
+      yml,
+      /github\.event\.release\.draft\s*==\s*false\s*&&\s*github\.event\.release\.prerelease\s*==\s*false/,
+      `${label} 在 release 事件下必须拦截 draft 与 prerelease`,
+    );
+  }
 });

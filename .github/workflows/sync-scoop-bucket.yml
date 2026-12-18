@@ -1,6 +1,8 @@
 name: Sync Scoop Bucket
 
 on:
+  release:
+    types: [published]
   workflow_call:
     inputs:
       tag:
@@ -32,13 +34,16 @@ concurrency:
 jobs:
   sync-manifest:
     name: Update Enzoo404/scoop-bucket Manifest
+    if: >-
+      github.event_name != 'release' ||
+      (github.event.release.draft == false && github.event.release.prerelease == false)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
-      RELEASE_TAG: ${{ inputs.tag }}
-      ALLOW_SKIP_MISSING_TOKEN: ${{ inputs.allow_skip_missing_token == true }}
+      RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      ALLOW_SKIP_MISSING_TOKEN: ${{ inputs.allow_skip_missing_token == true || (github.event_name == 'release' && inputs.tag == '') }}
     steps:
       - name: Validate Tag & Token
         id: guard

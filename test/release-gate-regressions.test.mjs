@@ -319,6 +319,24 @@ test('11-03 & 11-04: Homebrew Cask 与 Scoop manifest 拒绝版本降级，且�
   assert.match(scoopYml, /group:\s*sync-scoop-bucket\s*\n/);
   assert.ok(tapYml.includes('actualHash !== sidecar'), 'Tap 同步缺失摘要时必须下载复算');
   assert.ok(scoopYml.includes('actualHash !== sidecar'), 'Scoop 同步缺失摘要时必须下载复算');
+  for (const [label, yml] of [
+    ['sync-homebrew-tap.yml', tapYml],
+    ['sync-scoop-bucket.yml', scoopYml],
+  ]) {
+    assert.match(yml, /release:\s*\n\s*types:\s*\[published\]/, `${label} 必须支持 GitHub Releases 页面发布自动触发`);
+    assert.match(yml, /workflow_call:/, `${label} 必须保留 publish-release.yml 链式调用`);
+    assert.match(yml, /workflow_dispatch:/, `${label} 必须保留手动派发补同步`);
+    assert.match(
+      yml,
+      /RELEASE_TAG:\s*\$\{\{\s*inputs\.tag\s*\|\|\s*github\.event\.release\.tag_name\s*\}\}/,
+      `${label} 必须经 env 安全接收 inputs.tag 或 release.tag_name`,
+    );
+    assert.match(
+      yml,
+      /ALLOW_SKIP_MISSING_TOKEN:\s*\$\{\{\s*inputs\.allow_skip_missing_token\s*==\s*true\s*\|\|\s*\(github\.event_name\s*==\s*'release'\s*&&\s*inputs\.tag\s*==\s*''\)\s*\}\}/,
+      `${label} 必须在 release 自动触发与显式 workflow_call 下允许缺 Token 跳过，且手动派发严格失败`,
+    );
+  }
 });
 
 test('B05-01 / B05-05 / B05-06 / B05-10 / B05-12: NSIS 安装与卸载安全门禁契约完整且顺序正确', async () => {
