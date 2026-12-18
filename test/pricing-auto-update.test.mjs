@@ -28,6 +28,7 @@ import {
   verifyOfficialPromoEvidence,
   verifyOfficialTierEvidence,
 } from '../tools/auto-update-pricing.mjs';
+import { MODERN_RADAR_MODEL_RE, UNVERSIONED_GEMINI_CODENAME_RE } from '../tools/pricing-watch/constants.mjs';
 import { buildPricingFeed } from '../tools/sync-pricing-feed.mjs';
 import * as pricingMod from '../dist/pricing.js';
 
@@ -3229,5 +3230,203 @@ test('2026-12-08 深度体检加固：动态表头与畸形 Key 熔断、通道�
   assert.equal(fallbackRes.pageParsedOk, true);
   assert.equal(fallbackRes.__usageMetadata?.model, 'gemini-3.8-flash');
   assert.deepEqual(seenModels, ['gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-3.8-flash']);
+});
+
+test('无版本号独立 Gemini 代号模型（如 gemini-helium）：雷达识别、泛用名过滤、衍生别名与宿主上线后自动入库', async (t) => {
+  // 1) 正则识别与泛用词/旧版/前缀碰撞边界
+  assert.equal(MODERN_RADAR_MODEL_RE.test('gemini-helium'), true);
+  assert.equal(MODERN_RADAR_MODEL_RE.test('gemini-promethium'), true);
+  assert.equal(MODERN_RADAR_MODEL_RE.test('gemini-4-helium'), true);
+  assert.equal(UNVERSIONED_GEMINI_CODENAME_RE.test('gemini-helium'), true);
+  for (const rejected of [
+    'gemini-pro',
+    'gemini-flash',
+    'gemini-ultra',
+    'gemini-nano',
+    'gemini-omni',
+    'gemini-live',
+    'gemini-lite',
+    'gemini-experimental',
+    'gemini-robotics',
+    'gemini-pro-default',
+    'gemini-pro-orchestrator-neon',
+    'gemini-helium-cyber-permissive',
+    'gemini-2.5-flash',
+    'gemini-3-pro',
+  ]) {
+    assert.equal(MODERN_RADAR_MODEL_RE.test(rejected), false, `${rejected} 不应进入新模型雷达`);
+    assert.equal(UNVERSIONED_GEMINI_CODENAME_RE.test(rejected), false, `${rejected} 不应被识别为无版本号代号`);
+  }
+
+  // 2) 自动衍生别名生成（不污染泛用系列名）
+  assert.deepEqual(buildAutoStagedAliases('gemini-helium'), {
+    'gemini-pro-orchestrator-helium': 'gemini-helium',
+    'orchestrator (helium)': 'gemini-helium',
+    'Orchestrator (Helium)': 'gemini-helium',
+    'gemini-helium-tiered': 'gemini-helium',
+    'gemini-helium-tiered-low': 'gemini-helium',
+    'gemini-helium-tiered-medium': 'gemini-helium',
+    'gemini-helium-tiered-high': 'gemini-helium',
+    'gemini-helium-tiered-xhigh': 'gemini-helium',
+    'gemini-helium-tiered-extra': 'gemini-helium',
+    'gemini-helium-tiered-extra-high': 'gemini-helium',
+  });
+  assert.deepEqual(buildAutoStagedAliases('gemini-pro'), {});
+  assert.deepEqual(buildAutoStagedAliases('gemini-flash'), {});
+
+  // 3) 端到端模拟：models.md 上线 Gemini Helium 后，凭官网原文自证自动预入库并提升为 activeModels
+  const dir = await mkdtemp(join(tmpdir(), 'gb-auto-pricing-helium-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const catalogPath = join(dir, 'model-catalog.json');
+  const feedPath = join(dir, 'pricing-feed.json');
+  const reportPath = join(dir, 'report.json');
+
+  await writeFile(
+    catalogPath,
+    JSON.stringify(
+      {
+        schema: 1,
+        names: { 'gemini-4-hydrogen': 'Gemini 4 Hydrogen' },
+        prices: {
+          'gemini-4-hydrogen': {
+            model: 'gemini-4-hydrogen',
+            input: 1.5,
+            output: 7.5,
+            cached: 0.075,
+            provenance: {
+              sourceUrl: 'https://cloud.google.com/model-garden/pricing?hl=en',
+              platform: 'Google Cloud 标准 Global API',
+              conditions: 'Standard Global API',
+              checkedAt: '2026-12-18',
+              validFrom: null,
+              validUntil: null,
+              verification: 'confirmed',
+            },
+          },
+        },
+        aliases: {},
+        activeModels: ['gemini-4-hydrogen'],
+        feedModels: ['gemini-4-hydrogen'],
+        capacities: { 'gemini-4-hydrogen': 200000 },
+        pricingVersion: '2026-12-18',
+        pricingUpdatedAt: '2026-12-18T00:00:00Z',
+      },
+      null,
+      2
+    ) + '\n',
+    'utf8'
+  );
+
+  const mockFetch = async (url) => {
+    const target = String(url);
+    if (target.includes('antigravity.google/docs/models.md')) {
+      return new Response(
+        [
+          '# Models',
+          '## Reasoning model',
+          '| Model | Free | Pro | Ultra | Enterprise |',
+          '| --- | --- | --- | --- | --- |',
+          '| ![](/assets/image/icons/models/gemini.png)[Gemini 4 Hydrogen](/blog/h) | ✅ | ✅ | ✅ | ✅ |',
+          '| ![](/assets/image/icons/models/gemini.png)[Gemini Helium](/blog/he) | ❌ | ✅ | ✅ | ✅ |',
+        ].join('\n'),
+        { status: 200 }
+      );
+    }
+    if (target.includes('antigravity.google/docs/enterprise.md')) {
+      return new Response('# Enterprise\n## Supported models\n| Model | Identifier | Enterprise |\n| --- | --- | --- |\n', {
+        status: 200,
+      });
+    }
+    if (target.includes('cloud.google.com')) {
+      return new Response(
+        '<html><body><h1>Gemini platform pricing</h1>' +
+          '<p>Standard pay-as-you-go text token pricing on Google Cloud per 1 million tokens in USD for global endpoints.</p>' +
+          '<table><tr><td>Gemini 4 Hydrogen</td><td>Global</td><td>$1.50</td><td>$7.50</td><td>$0.075</td></tr>' +
+          '<tr><td>Gemini Helium</td><td>Global</td><td>$1.50</td><td>$7.50</td><td>$0.075</td></tr></table>' +
+          '<p>All rates apply to global standard pay-as-you-go text endpoints in USD. Prices exclude regional premiums.</p></body></html>',
+        { status: 200 }
+      );
+    }
+    if (target.includes('generativelanguage.googleapis.com')) {
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      pageParsedOk: true,
+                      models: [
+                        {
+                          catalogKey: 'gemini-4-hydrogen',
+                          officialModelName: 'Gemini 4 Hydrogen',
+                          inputPer1M: 1.5,
+                          outputPer1M: 7.5,
+                          cachedPer1M: 0.075,
+                          hasContextTiers: false,
+                          confidence: 'high',
+                          evidenceQuote: 'Gemini 4 Hydrogen | Global | $1.50 | $7.50 | $0.075',
+                        },
+                        {
+                          catalogKey: '',
+                          officialModelName: 'Gemini Helium',
+                          inputPer1M: 1.5,
+                          outputPer1M: 7.5,
+                          cachedPer1M: 0.075,
+                          hasContextTiers: false,
+                          confidence: 'high',
+                          evidenceQuote: 'Gemini Helium | Global | $1.50 | $7.50 | $0.075',
+                        },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (target.includes('litellm') || target.includes('openrouter.ai')) {
+      return new Response(target.includes('openrouter') ? JSON.stringify({ data: [] }) : JSON.stringify({}), {
+        status: 200,
+      });
+    }
+    throw new Error(`Unexpected URL in mockFetch: ${target}`);
+  };
+
+  const report = await runAutoUpdatePricing({
+    write: true,
+    filterByAntigravityHost: true,
+    nowMs: Date.parse('2026-12-19T00:00:00Z'),
+    catalogPath,
+    feedPath,
+    reportPath,
+    geminiApiKey: 'test-fake-key',
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(report.decision, 'green_auto_merge');
+  assert.equal(report.filesModified, true);
+  assert.deepEqual(
+    report.stagedNewModels.map((m) => m.catalogKey),
+    ['gemini-helium']
+  );
+
+  const nextCatalog = JSON.parse(await readFile(catalogPath, 'utf8'));
+  assert.equal(nextCatalog.names['gemini-helium'], 'Gemini Helium');
+  assert.equal(nextCatalog.prices['gemini-helium'].input, 1.5);
+  assert.equal(nextCatalog.prices['gemini-helium'].output, 7.5);
+  assert.equal(nextCatalog.prices['gemini-helium'].cached, 0.075);
+  assert.equal(nextCatalog.aliases['orchestrator (helium)'], 'gemini-helium');
+  assert.equal(nextCatalog.aliases['gemini-helium-tiered-xhigh'], 'gemini-helium');
+  assert.ok(nextCatalog.activeModels.includes('gemini-helium'));
+  assert.ok(nextCatalog.feedModels.includes('gemini-helium'));
+
+  const nextFeed = JSON.parse(await readFile(feedPath, 'utf8'));
+  assert.equal(nextFeed.models['gemini-helium']?.displayName, 'Gemini Helium');
+  assert.equal(nextFeed.aliases['gemini-pro-orchestrator-helium'], 'gemini-helium');
 });
 

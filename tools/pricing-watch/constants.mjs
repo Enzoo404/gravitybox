@@ -68,9 +68,20 @@ export const VENDOR_CONTENT_ANCHORS = [
 export const INTERNAL_DERIVATIVE_RE =
   /(?:^|[-_])(?:trial|control|tiered|safety[-_]le|exp[-_][a-z0-9]+|n|a|default)(?:$|[-_])/i;
 
+// 无版本号的独立 Gemini 代号（如 gemini-helium），排除泛用系列名与非对话/功能词
+const NON_CODENAME_GEMINI_TOKENS_SRC =
+  'pro|flash|ultra|nano|omni|live|exp|experimental|latest|preview|trial|default|thinking|robotics|code|vision|chat|text|base|mini|lite|fast|plus|max|high|medium|low|extra|xhigh|xlow|tiered|control|batch|audio|realtime|image|video|tts|stt|transcribe|embed|search|moderation|computer|cyber|deep|grounding|learnlm|imagen|veo|lyria|gemma';
+
+export const UNVERSIONED_GEMINI_CODENAME_RE = new RegExp(
+  `^gemini-(?!(?:${NON_CODENAME_GEMINI_TOKENS_SRC})(?:$|-))([a-z]{3,20})$`,
+  'i',
+);
+
 // 仅作为新模型雷达候选的现代主流对话模型族，过滤老旧历史模型与非文本模态条目
-export const MODERN_RADAR_MODEL_RE =
-  /^(?:gemini-(?:3\.[5-9]|(?:[4-9]|[1-9]\d+)(?:\.\d+)?)|claude-(?:(?:sonnet|opus|haiku|[a-z]{3,16})-(?:[4-9]|[1-9]\d+)|(?:[4-9]|[1-9]\d+)(?:[-.]\d+)?-(?:sonnet|opus|haiku|[a-z]{3,16}))|gpt-(?:4\.[5-9]|(?:[5-9]|[1-9]\d+)(?:\.\d+)?)|o(?:[3-9]|[1-9]\d+)(?:-|$))/i;
+export const MODERN_RADAR_MODEL_RE = new RegExp(
+  `^(?:gemini-(?:3\\.[5-9]|(?:[4-9]|[1-9]\\d+)(?:\\.\\d+)?|(?!(?:${NON_CODENAME_GEMINI_TOKENS_SRC})(?:$|-))[a-z]{3,20}$)|claude-(?:(?:sonnet|opus|haiku|[a-z]{3,16})-(?:[4-9]|[1-9]\\d+)|(?:[4-9]|[1-9]\\d+)(?:[-.]\\d+)?-(?:sonnet|opus|haiku|[a-z]{3,16}))|gpt-(?:4\\.[5-9]|(?:[5-9]|[1-9]\\d+)(?:\\.\\d+)?)|o(?:[3-9]|[1-9]\\d+)(?:-|$))`,
+  'i',
+);
 
 export const IGNORED_RADAR_SUFFIX_RE =
   /(?:batch|audio|realtime|image|video|tts|stt|transcribe|embed|moderation|search|deep-research|computer-use|cyber-permissive|free|:free|:extended)/i;

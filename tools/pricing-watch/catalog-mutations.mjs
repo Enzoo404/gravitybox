@@ -1,6 +1,7 @@
 import {
   MAX_PROMO_POST_MULTIPLIER,
   MAX_SAFE_USD_PER_M,
+  UNVERSIONED_GEMINI_CODENAME_RE,
   canonicalCatalogKeyForNewModel,
   nextDayStartIso,
   normalizeIsoDateOnly,
@@ -73,9 +74,11 @@ export function buildAutoStagedAliases(modelId) {
   const clean = String(modelId ?? '')
     .trim()
     .toLowerCase();
-  const match = clean.match(/^gemini-((?:[4-9]|[1-9]\d+)(?:\.\d+)?)-([a-z][a-z0-9]*)$/);
+  const match =
+    clean.match(/^gemini-(?:[4-9]|[1-9]\d+)(?:\.\d+)?-([a-z][a-z0-9]*)$/) ??
+    clean.match(UNVERSIONED_GEMINI_CODENAME_RE);
   if (!match) return {};
-  const codename = match[2];
+  const codename = match[1];
   const cap = codename.charAt(0).toUpperCase() + codename.slice(1);
   return {
     [`gemini-pro-orchestrator-${codename}`]: clean,
