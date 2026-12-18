@@ -24,7 +24,19 @@ updates:
       day: monday
       time: "03:00"
       timezone: UTC
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 1
+    groups:
+      root-npm-minor-patch:
+        update-types:
+          - minor
+          - patch
+        patterns:
+          - "*"
+    ignore:
+      # Keep @types/node aligned with engines.node (>=22.15.0 <23) and avoid unvetted major bumps.
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
     commit-message:
       prefix: "chore(deps)"
     labels:
@@ -37,7 +49,18 @@ updates:
       day: monday
       time: "03:00"
       timezone: UTC
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 1
+    groups:
+      windows-app-npm-minor-patch:
+        update-types:
+          - minor
+          - patch
+        patterns:
+          - "*"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
     commit-message:
       prefix: "chore(deps)"
     labels:
@@ -50,7 +73,22 @@ updates:
       day: monday
       time: "03:00"
       timezone: UTC
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 1
+    groups:
+      win-helper-cargo-minor-patch:
+        update-types:
+          - minor
+          - patch
+        patterns:
+          - "*"
+    ignore:
+      # Cargo 0.x minor bumps (e.g. windows-sys 0.59 -> 0.61/0.101) are breaking; upgrade deliberately across both crates.
+      - dependency-name: "windows-sys"
+        update-types:
+          - version-update:semver-minor
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
     commit-message:
       prefix: "chore(deps)"
     labels:
@@ -63,7 +101,22 @@ updates:
       day: monday
       time: "03:00"
       timezone: UTC
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 1
+    groups:
+      tauri-cargo-minor-patch:
+        update-types:
+          - minor
+          - patch
+        patterns:
+          - "*"
+    ignore:
+      # Cargo 0.x minor bumps (e.g. windows-sys 0.59 -> 0.61/0.101) are breaking; upgrade deliberately across both crates.
+      - dependency-name: "windows-sys"
+        update-types:
+          - version-update:semver-minor
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
     commit-message:
       prefix: "chore(deps)"
     labels:

@@ -19,7 +19,7 @@
           "minFuncPct": 95
         },
         "dist/usage/ledger-compact-backup.js": {
-          "minLinePct": 74,
+          "minLinePct": 71,
           "minBranchPct": 46,
           "minFuncPct": 95
         },

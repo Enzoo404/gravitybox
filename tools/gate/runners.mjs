@@ -24,7 +24,25 @@ export function npmCommand(args) {
 }
 
 export function biomeBinary(root) {
-  return join(root, 'node_modules', '.bin', process.platform === 'win32' ? 'biome.cmd' : 'biome');
+  if (process.platform === 'win32') {
+    const nativeExe = join(root, 'node_modules', '@biomejs', `cli-win32-${process.arch}`, 'biome.exe');
+    if (existsSync(nativeExe)) return nativeExe;
+    const jsEntry = join(root, 'node_modules', '@biomejs', 'biome', 'bin', 'biome');
+    if (existsSync(jsEntry)) return jsEntry;
+  }
+  return join(root, 'node_modules', '.bin', 'biome');
+}
+
+export function biomeCommand(root, args) {
+  const jsEntry = join(root, 'node_modules', '@biomejs', 'biome', 'bin', 'biome');
+  if (process.platform === 'win32') {
+    const nativeExe = join(root, 'node_modules', '@biomejs', `cli-win32-${process.arch}`, 'biome.exe');
+    if (existsSync(nativeExe)) return { binary: nativeExe, args };
+    if (existsSync(jsEntry)) return { binary: process.execPath, args: [jsEntry, ...args] };
+  }
+  const bin = join(root, 'node_modules', '.bin', 'biome');
+  if (existsSync(bin)) return { binary: bin, args };
+  return { binary: process.execPath, args: [jsEntry, ...args] };
 }
 
 export async function runProcessStep(root, reportDir, logName, binary, args, { env, cwd } = {}) {

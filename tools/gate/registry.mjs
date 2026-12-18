@@ -7,6 +7,7 @@ import { computeSwiftInputsDigest, nativeBuildArgs } from '../native-build.mjs';
 import { CORE_COVERAGE_SUITES } from './coverage-gate.mjs';
 import {
   biomeBinary,
+  biomeCommand,
   npmCommand,
   runDictGates,
   runProcessStep,
@@ -136,31 +137,22 @@ export function buildGateRegistry() {
               extra: { formatTargets: ctx.formatTargets },
             },
       run: async (ctx) => {
-        const bin = biomeBinary(ctx.root);
-        if (!existsSync(bin)) throw new Error('缺少 Biome 二进制，请运行 npm ci');
+        if (!existsSync(biomeBinary(ctx.root))) throw new Error('缺少 Biome 二进制，请运行 npm ci');
+        const execBiome = (logName, args) => {
+          const cmd = biomeCommand(ctx.root, args);
+          return runProcessStep(ctx.root, ctx.reportDir, logName, cmd.binary, cmd.args);
+        };
         if (ctx.profile === 'commit') {
           if (ctx.changedManagedJs.length === 0) return { note: '无暂存 TS/JS 变更' };
-          await runProcessStep(ctx.root, ctx.reportDir, 'Biome检查', bin, [
-            'lint',
-            '--no-errors-on-unmatched',
-            ...ctx.changedManagedJs,
-          ]);
+          await execBiome('Biome检查', ['lint', '--no-errors-on-unmatched', ...ctx.changedManagedJs]);
           if (ctx.formatTargets.length > 0) {
-            await runProcessStep(ctx.root, ctx.reportDir, 'Biome格式检查', bin, [
-              'format',
-              '--no-errors-on-unmatched',
-              ...ctx.formatTargets,
-            ]);
+            await execBiome('Biome格式检查', ['format', '--no-errors-on-unmatched', ...ctx.formatTargets]);
           }
           return { note: `${ctx.changedManagedJs.length} 个暂存文件` };
         }
-        await runProcessStep(ctx.root, ctx.reportDir, 'Biome检查', bin, ['lint']);
+        await execBiome('Biome检查', ['lint']);
         if (ctx.formatTargets.length > 0) {
-          await runProcessStep(ctx.root, ctx.reportDir, 'Biome格式检查', bin, [
-            'format',
-            '--no-errors-on-unmatched',
-            ...ctx.formatTargets,
-          ]);
+          await execBiome('Biome格式检查', ['format', '--no-errors-on-unmatched', ...ctx.formatTargets]);
         }
         return {
           note: ctx.formatTargets.length > 0 ? `lint 零错 + ${ctx.formatTargets.length} 个新文件格式通过` : 'lint 零错',
