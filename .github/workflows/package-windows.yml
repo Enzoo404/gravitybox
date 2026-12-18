@@ -142,12 +142,15 @@ jobs:
           ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
           if (-not $makensis) {
             $nsisVersion = '3.11'
-            $nsisUrl = "https://downloads.sourceforge.net/project/nsis/NSIS%203/$nsisVersion/nsis-$nsisVersion.zip"
+            $nsisUrl = "https://github.com/tauri-apps/binary-releases/releases/download/nsis-$nsisVersion/nsis-$nsisVersion.zip"
             $expectedSha256 = 'c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1'
             $nsisZip = Join-Path $env:RUNNER_TEMP "nsis-$nsisVersion.zip"
             $nsisStage = Join-Path $env:RUNNER_TEMP "nsis-$nsisVersion-extract"
             Write-Host "Preinstalled NSIS not found; downloading SHA-256 pinned NSIS $nsisVersion..."
-            Invoke-WebRequest -Uri $nsisUrl -OutFile $nsisZip -UseBasicParsing
+            & curl.exe -fsSL --retry 3 --retry-delay 2 --max-time 120 -o $nsisZip $nsisUrl
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path $nsisZip)) {
+              throw "Failed to download pinned NSIS $nsisVersion from $nsisUrl (exit $LASTEXITCODE)"
+            }
             $actualSha256 = (Get-FileHash -Algorithm SHA256 -Path $nsisZip).Hash.ToLowerInvariant()
             if ($actualSha256 -ne $expectedSha256) {
               Remove-Item -LiteralPath $nsisZip -Force -ErrorAction SilentlyContinue
