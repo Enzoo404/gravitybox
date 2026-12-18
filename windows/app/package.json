@@ -16,7 +16,7 @@
     "tauri:build": "tauri build"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.5.0",
+    "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.2.0",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
