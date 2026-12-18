@@ -90,7 +90,7 @@
     </tr>
     <tr>
       <td><b>零改包汉化</b></td>
-      <td>独立 <b>「Antigravity 界面汉化」</b> 开关与显示语言解耦、零重启切换（内置 <code>2.23.0</code>–<code>2.41.2</code>，<code>2.41.1+</code> 兼容 <code>chrome.i18n</code> 与实时官方 <code>zh-CN</code> 叠层，可选纯数据热同步）；关闭后为零词典纯 HUD，遇官方中文自动避让，正文/代码块/Diff/终端全程受保护。</td>
+      <td>独立 <b>「Antigravity 界面汉化」</b> 开关与显示语言解耦、零重启切换（内置 <code>2.23.0</code>–<code>2.42.0</code>，<code>2.41.1+</code> 兼容 <code>chrome.i18n</code> 与实时官方 <code>zh-CN</code> 叠层，可选纯数据热同步）；关闭后为零词典纯 HUD，遇官方中文自动避让，正文/代码块/Diff/终端全程受保护。</td>
     </tr>
     <tr>
       <td><b>双周期配额</b></td>
@@ -282,7 +282,7 @@
 
 ## 安装与平台
 
-需官方正式版 **Antigravity**（已验证 `2.23.0`–`2.41.2`，更高版本自适应兼容；Windows 状态见 [`CHANGELOG.md`](./CHANGELOG.md)）。
+需官方正式版 **Antigravity**（已验证 `2.23.0`–`2.42.0`，更高版本自适应兼容；Windows 状态见 [`CHANGELOG.md`](./CHANGELOG.md)）。
 
 **macOS 14+ (Apple Silicon)** — Homebrew（或 [Releases](https://github.com/Enzoo404/gravitybox/releases/latest) `arm64.dmg`；首次运行前放行 Gatekeeper）：
 ```bash
@@ -389,7 +389,7 @@ gravitybox/
 ├── windows/      # 同仓隔离 Windows x64 客户端（win-helper Rust Win32 + Tauri 2 / React）
 ├── runtime/      # CDP 注入脚本（DOM 翻译、保护守卫与双语 HUD，checkJs 校验）
 ├── dict/         # 分层词典与覆盖配置
-├── ui-strings/   # 受支持正式版文案快照（2.23.0 – 2.41.2）
+├── ui-strings/   # 受支持正式版文案快照（2.23.0 – 2.42.0）
 ├── assets/       # 图标、i18n、模型/定价目录与 Retina 截图
 ├── test/         # 领域单测、4 路并行 Chromium E2E（browser/）、跨平台与 6 路并行 Swift UI（native-ui/）
 └── tools/        # Swift 增量/开发、变更路由、门禁与打包发版工具
@@ -418,7 +418,7 @@ gravitybox/
 <details>
 <summary><b>Antigravity 2.0 升级后，为什么不用重打 <code>app.asar</code> 补丁？</b></summary>
 
-运行期经 `127.0.0.1` CDP 隔离世界注入，官方应用包零修改。内置覆盖 `2.23.0`–`2.41.2`，新版自动自适应兼容，也可开启 **设置 → 刷新与同步 → 自动同步汉化词典**（默认关闭）热更新纯数据词典。
+运行期经 `127.0.0.1` CDP 隔离世界注入，官方应用包零修改。内置覆盖 `2.23.0`–`2.42.0`，新版自动自适应兼容，也可开启 **设置 → 刷新与同步 → 自动同步汉化词典**（默认关闭）热更新纯数据词典。
 
 </details>
 

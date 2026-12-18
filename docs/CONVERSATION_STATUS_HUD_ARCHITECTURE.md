@@ -1,6 +1,6 @@
 # Conversation Status HUD 指标与展示合同
 
-适用分支：`main` / `1.4.0`（兼容 `1.2.0+`，受支持官方正式版 `2.23.0`–`2.41.2`）。更新日期：2026-12-17。
+适用分支：`main` / `1.4.0`（兼容 `1.2.0+`，受支持官方正式版 `2.23.0`–`2.42.0`）。更新日期：2026-12-18。
 
 ## 1. 统计范围与请求关联
 
@@ -44,7 +44,7 @@
 - **SSH 远端（`2.33.0+`）**：仅经本机 CDP + 同源 RPC 获取指标（`sourceKind: 'remote'`、脱敏 `remoteHostLabel`），**严禁拉起外部 `ssh` 进程**；`HudDataAvailability` 显式区分 `remote_unbridged` 与 `remote_stale`，不用本机冒充远端。防部分远端失败/截断子轨迹污染缓存，采用令牌化轮询锁与会话切换解阻塞。
 - **汉化与 HUD 解耦**：独立开关；HUD-only 隔离世界不注册翻译器/项目名标记，`buildSig` 含 `runtimeId` 支持平滑切换；双关时断开连接。
 
-## 6. 自适应主题、HR-01～HR-14 加固与 `2.36.0`～`2.41.2` 兼容
+## 6. 自适应主题、HR-01～HR-14 加固与 `2.36.0`～`2.42.0` 兼容
 
 - **原生主题与极性保护**：动态采样宿主 Token（`body[style]` 入签名，过滤 `alpha <= 0.05`），输出 `data-theme="light"` 配合 `:host([data-theme=light])`；浅色弹层表面用 `90% --background + 10% --onyx-raised`（经 `.hud-theme-probe` 与 `evaluateNativeThemeSync` 校极性），保 Solarized/Everforest/Gruvbox/Catppuccin 色相并防切换瞬态暗色污染。
 - **HR-01～HR-14 加固**：穿透最多 6 层开放 `ShadowRoot.host` 算分栏边界，窄/短视口扣 `2px` 边框并捕获滚动重定位；挂载清陈旧弹层；走表统一用单调时钟 `performance.now()`；隔离隐藏子标签、保留 BTW 兄弟输入框探测与有界 `MutationObserver`。

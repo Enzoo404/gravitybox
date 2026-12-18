@@ -228,7 +228,7 @@ Hover or click any capsule for its upward popover (`Esc` or click outside to clo
 
 ## Install & Platforms
 
-Requires official stable **Antigravity** (verified `2.23.0`–`2.41.2`, auto-fallback for newer builds; see [`CHANGELOG.md`](./CHANGELOG.md) for Windows status).
+Requires official stable **Antigravity** (verified `2.23.0`–`2.42.0`, auto-fallback for newer builds; see [`CHANGELOG.md`](./CHANGELOG.md) for Windows status).
 
 **macOS 14+ (Apple Silicon)** — Homebrew (or `arm64.dmg` from [Releases](https://github.com/Enzoo404/gravitybox/releases/latest); clear Gatekeeper once):
 ```bash

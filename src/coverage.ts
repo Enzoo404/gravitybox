@@ -51,11 +51,11 @@ export const GLOSSARY_RULES: { en: RegExp; zh: string; forbid: string[]; note: s
 export const preservedIdentifier = (key: string) => [
   '!text-black','/abns/…','Alt','Android (main)','Aoede','Arlo','Ayu','Ayu Dark','Ayu Light','Ayu Mirage','BoN','Buganizer','Cascadia Code','Cascadia Mono','Catppuccin',
   'Catppuccin Frappe','Catppuccin Latte','Catppuccin Macchiato','Catppuccin Mocha','Charon','Chromium','Cleo','Cmd+Enter','Command+Enter','Consolas','Cookie','Courier New','Ctrl',
-  'Dracula','Enter','Extra','Extra High','Fenrir','Finn','Fira Code','Fira Mono','Flash','Fola','Gemini 2.5 Flash Image','Gemini 3 Pro Image','Gemini 3.1 Flash Image','Gemini Enterprise','Gero',
+  'Dracula','Enter','Extra','Extra High','Fenrir','Finn','Fira Code','Fira Mono','Flash','Fola','Gemini 2.5 Flash Image','Gemini 3 Pro Image','Gemini 3.1 Flash Image','Gemini Enterprise','Gero','Gerrit',
   'Google Antigravity SDK','Google Chat','Google Chrome','Google Sans','Google Sans Code','Google Sans Text','Google3',
   'Gruvbox','Gruvbox Dark','Gruvbox Light','Gruvbox Material','Hack','High','Inconsolata','Inter','items-start overflow-y-auto overflow-x-hidden [&>*]:my-auto','JetBrains Mono','Jetski','Kore','Leda','Linux','Lora','Low','MacOS',
   'Max','Medium','Menlo','Monaco','Monokai','Monokai Dimmed','Monokai Pro','my-gcp-project-id','Nano Banana','Neno','Neon Banana','Nord','Olin','One Dark','One Dark Pro','One Light','Orus','PID','PID ',
-  'Pro','Project 4K','Puck','Quiet Light','Roboto Mono','Sec-Fetch-Dest','SF Mono','Shift','Solarized','Solarized Dark','Solarized Light','Source Code Pro','Tari',
+  'Pro','Project 4K','Puck','Quiet Light','Roboto Mono','Sec-Fetch-Dest','SF Mono','Shift','Solarized','Solarized Dark','Solarized Light','Source Code Pro','Tab ↹','Tari',
   'Tokyo Night','Ubuntu Mono','Windows','Workspace_1','Workspace_2','Workspace_3','Zephyr'
 ].includes(key) || /^(?:Antigravity|GravityBox|Google|Gemini|Claude|GPT(?:-OSS)?|OpenAI|DeepSeek|Ollama|GitHub|OAuth|MCP|API|JSON|HTTP|HTTPS|URL|URI|SSH|SQL|HTML|CSS|JavaScript|TypeScript|Node\.js|macOS|Linux|Windows|Docker|VS Code)(?:$|\s+[\d.(])/.test(key);
 export function classifyCoverage(key: string, translation?: string, template = false): string {
