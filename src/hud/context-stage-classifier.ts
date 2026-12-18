@@ -59,38 +59,161 @@ const COMPACT_MODEL_LABEL_RULES: ReadonlyArray<readonly [RegExp, string, string]
   [/^gpt-oss/, 'GPT-OSS', 'G'],
 ];
 
+const MODEL_CODENAME_NOISE_WORDS = new Set([
+  'orchestrator',
+  'worker',
+  'coordinator',
+  'default',
+  'preview',
+  'trial',
+  'exp',
+  'experimental',
+  'thinking',
+  'latest',
+  'high',
+  'medium',
+  'low',
+  'minimal',
+  'max',
+  'extra',
+  'xhigh',
+  'xlow',
+  'extrahigh',
+  'extralow',
+  'tiered',
+  'control',
+  'safety',
+  'fast',
+  'batch',
+  'model',
+  'models',
+  'placeholder',
+]);
+
+const LEADING_PROVIDER_PREFIX_RE = /^(?:models|google|anthropic|openai|meta|xai|mistral|deepseek|alibaba|moonshot|zhipu)\//i;
+const TRAILING_EFFORT_PAREN_RE =
+  /\s*[（(]\s*(?:extra[\s-]?high|extra[\s-]?low|x[\s-]?high|x[\s-]?low|high|medium|low|minimal|max|extra|thinking|preview|trial|experimental|高|中|低|思考)\s*[）)]$/i;
+const TRAILING_EFFORT_WORD_RE =
+  /\s+(?:extra[\s-]?high|extra[\s-]?low|x[\s-]?high|x[\s-]?low|high|medium|low|minimal|max|thinking|preview|trial|experimental)$/i;
+
+function titleCaseToken(token: string): string {
+  if (!token) return token;
+  if (/^(?:gpt|oss|glm|vl|ai|xl)$/i.test(token)) return token.toUpperCase();
+  return token.charAt(0).toUpperCase() + token.slice(1).toLowerCase();
+}
+
+function cleanDisplayCandidate(raw: string): string {
+  let text = raw.trim();
+  if (!text) return '';
+  text = text
+    .replace(/^Orchestrator\s*[（(]\s*([^）)]+?)\s*[）)]$/i, '$1')
+    .replace(/^Orchestrator(?:\s*[:·•/-]\s*|\s+)/i, '')
+    .replace(/\s*[（(]\s*Orchestrator\s*[）)]$/i, '')
+    .trim();
+  for (let i = 0; i < 3; i += 1) {
+    const next = text.replace(TRAILING_EFFORT_PAREN_RE, '').replace(TRAILING_EFFORT_WORD_RE, '').trim();
+    if (!next || next === text) break;
+    text = next;
+  }
+  return text;
+}
+
+function extractGeminiCodename(rawId: string, cleanedDisplay: string): string | null {
+  const fromId = rawId.match(/^gemini-(?:[1-9]\d*(?:\.\d+)?-)?([a-z][a-z0-9]*)/);
+  if (fromId?.[1] && !MODEL_CODENAME_NOISE_WORDS.has(fromId[1])) {
+    return titleCaseToken(fromId[1]);
+  }
+  const fromDisplay = cleanedDisplay.match(/^gemini(?:\s+[1-9]\d*(?:\.\d+)?)?\s+([a-z][a-z0-9]*)\b/i);
+  if (fromDisplay?.[1] && !MODEL_CODENAME_NOISE_WORDS.has(fromDisplay[1].toLowerCase())) {
+    return titleCaseToken(fromDisplay[1]);
+  }
+  return null;
+}
+
+function extractClaudeTier(rawId: string, cleanedDisplay: string): string | null {
+  const fromId = rawId.match(/^claude-(?:[\d.]+-)?([a-z]{3,16})(?:-[\d.]+|-|$)/);
+  if (fromId?.[1] && !MODEL_CODENAME_NOISE_WORDS.has(fromId[1])) {
+    return titleCaseToken(fromId[1]);
+  }
+  const fromDisplay = cleanedDisplay.match(/^claude(?:\s+[\d.]+)?\s+([a-z]{3,16})\b/i);
+  if (fromDisplay?.[1] && !MODEL_CODENAME_NOISE_WORDS.has(fromDisplay[1].toLowerCase())) {
+    return titleCaseToken(fromDisplay[1]);
+  }
+  return null;
+}
+
+function fitWholeWords(text: string, maxChars = 14, maxSingleWord = 16): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  if (words.length <= 1) {
+    return trimmed.length <= maxSingleWord ? trimmed : `${trimmed.slice(0, maxSingleWord - 1)}…`;
+  }
+  let acc = '';
+  for (const w of words) {
+    const candidate = acc ? `${acc} ${w}` : w;
+    if (candidate.length <= maxChars) {
+      acc = candidate;
+    } else {
+      break;
+    }
+  }
+  if (acc) return acc;
+  const first = words[0]!;
+  return first.length <= maxSingleWord ? first : `${first.slice(0, maxSingleWord - 1)}…`;
+}
+
 export function buildCompactModelLabel(modelId: string, displayName: string): { shortLabel: string; compactLabel: string } {
-  const lower = modelId.toLowerCase();
+  const lower = modelId.trim().replace(LEADING_PROVIDER_PREFIX_RE, '').toLowerCase();
   for (const [pattern, shortLabel, compactLabel] of COMPACT_MODEL_LABEL_RULES) {
     if (pattern.test(lower)) return { shortLabel, compactLabel };
   }
-  const dynamicGemini = lower.match(/^gemini-(?:[4-9](?:\.\d+)?)-([a-z][a-z0-9]*)/);
-  if (dynamicGemini?.[1]) {
-    const code = dynamicGemini[1].charAt(0).toUpperCase() + dynamicGemini[1].slice(1);
-    return { shortLabel: code, compactLabel: code.charAt(0).toUpperCase() };
+  const cleanedDisplay = cleanDisplayCandidate(displayName);
+  const geminiCode = extractGeminiCodename(lower, cleanedDisplay);
+  if (geminiCode) {
+    return { shortLabel: geminiCode, compactLabel: geminiCode.charAt(0).toUpperCase() };
   }
-  const dynamicClaude = lower.match(/^claude-([a-z]{3,16})(?:-\d|$)/);
-  if (dynamicClaude?.[1]) {
-    const tier = dynamicClaude[1].charAt(0).toUpperCase() + dynamicClaude[1].slice(1);
-    return { shortLabel: tier, compactLabel: tier.charAt(0).toUpperCase() };
+  const claudeTier = extractClaudeTier(lower, cleanedDisplay);
+  if (claudeTier) {
+    return { shortLabel: claudeTier, compactLabel: claudeTier.charAt(0).toUpperCase() };
   }
-  const dynamicGpt = lower.match(/^gpt-([4-9](?:\.\d+)?)/);
+  const gptSource = lower || cleanedDisplay.toLowerCase();
+  const dynamicGpt = gptSource.match(/(?:^|[\s/])gpt-(oss|[4-9]\d*(?:\.\d+)?)/);
   if (dynamicGpt?.[1]) {
-    return { shortLabel: `GPT-${dynamicGpt[1]}`, compactLabel: 'G' };
+    const suffix = dynamicGpt[1] === 'oss' ? 'OSS' : dynamicGpt[1];
+    return { shortLabel: `GPT-${suffix}`, compactLabel: 'G' };
   }
-  const cleaned = displayName.trim() || modelId.trim() || 'Model';
-  const shortLabel = cleaned.length <= 10 ? cleaned : (cleaned.split(/\s+/).slice(0, 2).join(' ').slice(0, 10) || cleaned.slice(0, 10));
+  const dynamicOSeries =
+    lower.match(/^o([1-9]\d*)(?:-(mini|pro))?(?:-|$)/) ||
+    cleanedDisplay.toLowerCase().match(/^(?:openai\s+)?o([1-9]\d*)(?:[\s-]+(mini|pro))?\b/);
+  if (dynamicOSeries?.[1]) {
+    const variant = dynamicOSeries[2] ? `-${dynamicOSeries[2].toLowerCase()}` : '';
+    return { shortLabel: `o${dynamicOSeries[1]}${variant}`, compactLabel: 'O' };
+  }
+
+  let fallback = cleanedDisplay;
+  if (!fallback && lower) {
+    fallback = lower
+      .split(/[-_]+/)
+      .filter((p) => Boolean(p) && !MODEL_CODENAME_NOISE_WORDS.has(p))
+      .map(titleCaseToken)
+      .join(' ');
+  }
+  fallback = fallback
+    .replace(/^(?:OpenAI|Anthropic|Google|Meta|xAI|Mistral|Gemini|Claude)\s+(?=\S)/i, '')
+    .trim();
+  const shortLabel = fitWholeWords(fallback || cleanedDisplay || modelId.trim() || 'Model');
   const compactLabel = shortLabel.match(/[A-Za-z0-9]/)?.[0]?.toUpperCase() || 'M';
   return { shortLabel, compactLabel };
 }
 
 export function buildOrchestratorSlotKey(role: 'planner' | 'executor', modelId: string): string {
-  const lower = (modelId || '').toLowerCase();
-  const g4Match = lower.match(/^gemini-(?:[4-9](?:\.\d+)?)-([a-z][a-z0-9]*)/);
-  if (g4Match?.[1]) return `orchestrator:${g4Match[1]}`;
+  const lower = (modelId || '').trim().replace(LEADING_PROVIDER_PREFIX_RE, '').toLowerCase();
   if (lower === 'gemini-3.8-flash' || /^gemini-(?:[\d.]+-)?flash$/.test(lower)) {
     return 'orchestrator:flash';
   }
+  const geminiCode = extractGeminiCodename(lower, '');
+  if (geminiCode) return `orchestrator:${geminiCode.toLowerCase()}`;
   const slug = lower.replace(/[^a-z0-9.-]+/g, '-').replace(/^-+|-+$/g, '');
   return slug ? `orchestrator:${slug}` : `orchestrator:${role}`;
 }

@@ -2,9 +2,12 @@ import Foundation
 
 enum ModelDisplayName {
     private static let standaloneGeminiRegex = try? NSRegularExpression(
-        pattern: "^gemini-((?:3\\.[5-9]|[4-9](?:\\.[0-9]+)?))-([a-z][a-z0-9]*(?:-[a-z0-9]+)*)$",
+        pattern: "^gemini-(?:((?:3\\.[5-9]|[4-9](?:\\.[0-9]+)?))-)?([a-z][a-z0-9]*(?:-[a-z0-9]+)*)$",
         options: [.caseInsensitive]
     )
+    private static let unversionedGeminiExcludedSlugs: Set<String> = [
+        "pro", "flash", "orchestrator", "worker", "coordinator", "default"
+    ]
     private static let catalogNames: [String: String] = {
         var urls: [URL] = []
         if let resource = Bundle.main.resourceURL {
@@ -32,8 +35,16 @@ enum ModelDisplayName {
             return nil
         }
         let ns = strippedValue as NSString
-        let ver = ns.substring(with: match.range(at: 1))
+        let verRange = match.range(at: 1)
         let rawSlug = ns.substring(with: match.range(at: 2))
+        if verRange.location == NSNotFound {
+            // 无版本号代号仅匹配单一词干（如 gemini-helium），避免误格式化带未知后缀的内部 slug
+            if rawSlug.contains("-") || unversionedGeminiExcludedSlugs.contains(rawSlug.lowercased()) {
+                return nil
+            }
+            return "Gemini \(rawSlug.capitalized)"
+        }
+        let ver = ns.substring(with: verRange)
         let code = rawSlug.split(separator: "-").map { $0.capitalized }.joined(separator: " ")
         return "Gemini \(ver) \(code)"
     }

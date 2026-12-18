@@ -77,7 +77,7 @@ const MODEL_CAPACITY_RULES: readonly ModelFamilyRule[] = [
     defaultDisplayName: 'Gemini 4 Carbon',
   },
   {
-    pattern: /^gemini-[4-9](?:\.\d+)?-[a-z0-9]+/i,
+    pattern: /^gemini-(?:[4-9](?:\.\d+)?-)?[a-z][a-z0-9]+/i,
     capacityTokens: 200_000,
     capacityCompact: '200K',
     defaultDisplayName: 'Gemini',
@@ -128,14 +128,17 @@ function formatCompactCapacity(tokens: number): string {
 }
 
 function autoFormatDynamicModelName(normalizedId: string): string | null {
-  const geminiMatch = normalizedId.match(/^gemini-([4-9](?:\.\d+)?)-([a-z][a-z0-9]*?)(?:-(trial|preview|exp))?$/i);
+  const geminiMatch = normalizedId.match(/^gemini-(?:([4-9](?:\.\d+)?)-)?([a-z][a-z0-9]*?)(?:-(trial|preview|exp))?$/i);
   if (geminiMatch) {
-    const ver = geminiMatch[1]!;
-    const code = geminiMatch[2]!.charAt(0).toUpperCase() + geminiMatch[2]!.slice(1).toLowerCase();
-    const suffix = geminiMatch[3]
-      ? ` ${geminiMatch[3].charAt(0).toUpperCase() + geminiMatch[3].slice(1).toLowerCase()}`
-      : '';
-    return `Gemini ${ver} ${code}${suffix}`;
+    const rawCode = geminiMatch[2]!.toLowerCase();
+    if (!/^(?:orchestrator|worker|coordinator|default|pro|flash|model|models|placeholder)$/.test(rawCode)) {
+      const ver = geminiMatch[1];
+      const code = rawCode.charAt(0).toUpperCase() + rawCode.slice(1);
+      const suffix = geminiMatch[3]
+        ? ` ${geminiMatch[3].charAt(0).toUpperCase() + geminiMatch[3].slice(1).toLowerCase()}`
+        : '';
+      return ver ? `Gemini ${ver} ${code}${suffix}` : `Gemini ${code}${suffix}`;
+    }
   }
   const claudeMatch = normalizedId.match(
     /^claude-((?!thinking|preview|trial|latest|high|medium|low|max|minimal|xhigh|xlow|extrahigh|extralow|extra|tiered|fast|batch|exp)[a-z]{3,16})-(\d+)-(\d+)$/i

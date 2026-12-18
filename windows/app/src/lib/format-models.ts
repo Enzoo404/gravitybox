@@ -5,7 +5,8 @@ import { translate, type ResolvedLocale } from './i18n';
 const CATALOG_NAMES: Record<string, string> =
   ((modelCatalogJson as { names?: Record<string, string> })?.names) ?? {};
 
-const STANDALONE_GEMINI_RE = /^gemini-((?:3\.[5-9]|[4-9](?:\.[0-9]+)?))-([a-z][a-z0-9]*(?:-[a-z0-9]+)*)$/i;
+const STANDALONE_GEMINI_RE = /^gemini-(?:((?:3\.[5-9]|[4-9](?:\.[0-9]+)?))-)?([a-z][a-z0-9]*(?:-[a-z0-9]+)*)$/i;
+const UNVERSIONED_GEMINI_EXCLUDED = new Set(['pro', 'flash', 'orchestrator', 'worker', 'coordinator', 'default']);
 const THINKING_SUFFIX_RE =
   /(?:-(?:tiered|extra-high|extra-low|extrahigh|extralow|x-high|x-low|xhigh|xlow|extra|high|medium|low|minimal|thinking|max))+$/i;
 
@@ -19,7 +20,14 @@ function formatStandaloneGemini(stripped: string): string | null {
   const m = STANDALONE_GEMINI_RE.exec(stripped);
   if (!m) return null;
   const ver = m[1];
-  const code = m[2]
+  const rawSlug = m[2];
+  if (!ver) {
+    if (rawSlug.includes('-') || UNVERSIONED_GEMINI_EXCLUDED.has(rawSlug.toLowerCase())) {
+      return null;
+    }
+    return `Gemini ${rawSlug[0].toUpperCase()}${rawSlug.slice(1).toLowerCase()}`;
+  }
+  const code = rawSlug
     .split('-')
     .map((s) => (s ? s[0].toUpperCase() + s.slice(1) : s))
     .join(' ');
@@ -135,7 +143,8 @@ export function inferredBrands(title: string): Array<'gemini' | 'claude' | 'open
     lower.includes('argon') ||
     lower.includes('carbon') ||
     lower.includes('neon') ||
-    lower.includes('hydrogen')
+    lower.includes('hydrogen') ||
+    lower.includes('helium')
   ) {
     return ['gemini'];
   }

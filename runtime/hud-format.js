@@ -109,10 +109,12 @@ export function formatConciseStageModelName(rawName) {
     .replace(/\s*[（(]\s*Orchestrator\s*[）)]$/i, '')
     .trim();
   if (!text) return '—';
-  const g4Match = text.match(/^Gemini\s+4\s+(.+)$/i);
-  if (g4Match) return g4Match[1];
+  const gNextMatch = text.match(/^Gemini\s+[4-9](?:\.\d+)?\s+(.+)$/i);
+  if (gNextMatch) return gNextMatch[1];
   const gVerMatch = text.match(/^Gemini\s+(\d+(?:\.\d+)?\s+.+)$/i);
   if (gVerMatch) return gVerMatch[1];
+  const gNamedMatch = text.match(/^Gemini\s+([A-Za-z].+)$/i);
+  if (gNamedMatch) return gNamedMatch[1];
   const claudeMatch = text.match(/^Claude\s+(.+)$/i);
   if (claudeMatch) return claudeMatch[1];
   const vendorMatch = text.match(/^(?:OpenAI|Anthropic|Google|Meta|xAI|Mistral)\s+(.+)$/i);

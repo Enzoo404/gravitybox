@@ -3625,5 +3625,52 @@ test('HUD 流式期 DB 未变化时复用静态缓存仅刷新走表，新 step 
   assert.equal(m3.tokens.outputTokens, 650);
 });
 
+test('buildCompactModelLabel / buildOrchestratorSlotKey / formatConciseStageModelName 对 Helium 与未来任意新模型输出完整整词缩写', async () => {
+  const { buildCompactModelLabel, buildOrchestratorSlotKey } = await import('../dist/hud/context-stage-classifier.js');
+  const { formatConciseStageModelName } = await import('../runtime/hud-format.js');
+
+  // 1. 无版本号 Gemini 代号模型（如 Helium / Xenon / Krypton）不再被硬截断为 "Gemini Hel"
+  assert.deepEqual(buildCompactModelLabel('gemini-helium', 'Gemini Helium High'), { shortLabel: 'Helium', compactLabel: 'H' });
+  assert.deepEqual(buildCompactModelLabel('gemini-helium-high', 'Gemini Helium (High)'), { shortLabel: 'Helium', compactLabel: 'H' });
+  assert.deepEqual(buildCompactModelLabel('models/gemini-helium', ''), { shortLabel: 'Helium', compactLabel: 'H' });
+  assert.deepEqual(buildCompactModelLabel('MODEL_PLACEHOLDER_M99', 'Gemini Helium High'), { shortLabel: 'Helium', compactLabel: 'H' });
+  assert.deepEqual(buildCompactModelLabel('gemini-xenon', 'Gemini Xenon'), { shortLabel: 'Xenon', compactLabel: 'X' });
+  assert.deepEqual(buildCompactModelLabel('gemini-5-krypton-preview', 'Gemini 5 Krypton'), { shortLabel: 'Krypton', compactLabel: 'K' });
+  assert.deepEqual(buildCompactModelLabel('unknown', 'Orchestrator (Gemini Borealis High)'), { shortLabel: 'Borealis', compactLabel: 'B' });
+
+  // 2. 既有已知模型保持 100% 兼容
+  assert.deepEqual(buildCompactModelLabel('gemini-4-neon', 'Gemini 4 Neon (High)'), { shortLabel: 'Neon', compactLabel: 'N' });
+  assert.deepEqual(buildCompactModelLabel('gemini-4-hydrogen', 'Gemini 4 Hydrogen'), { shortLabel: 'Hydrogen', compactLabel: 'H' });
+  assert.deepEqual(buildCompactModelLabel('gemini-3.8-flash', 'Gemini 3.8 Flash'), { shortLabel: 'Flash', compactLabel: 'F' });
+  assert.deepEqual(buildCompactModelLabel('gemini-3.1-pro', 'Gemini 3.1 Pro'), { shortLabel: 'Pro', compactLabel: 'P' });
+
+  // 3. Claude / GPT / OpenAI o 系列未来模型
+  assert.deepEqual(buildCompactModelLabel('claude-mythos-5', 'Claude Mythos 5 (High)'), { shortLabel: 'Mythos', compactLabel: 'M' });
+  assert.deepEqual(buildCompactModelLabel('claude-5-fable', 'Claude 5 Fable'), { shortLabel: 'Fable', compactLabel: 'F' });
+  assert.deepEqual(buildCompactModelLabel('MODEL_PLACEHOLDER_M88', 'Claude Fable 5 (High)'), { shortLabel: 'Fable', compactLabel: 'F' });
+  assert.deepEqual(buildCompactModelLabel('gpt-5.2', 'OpenAI GPT-5.2'), { shortLabel: 'GPT-5.2', compactLabel: 'G' });
+  assert.deepEqual(buildCompactModelLabel('gpt-oss-120b', 'GPT-OSS 120B'), { shortLabel: 'GPT-OSS', compactLabel: 'G' });
+  assert.deepEqual(buildCompactModelLabel('o3-mini', 'OpenAI o3-mini'), { shortLabel: 'o3-mini', compactLabel: 'O' });
+  assert.deepEqual(buildCompactModelLabel('o4-pro', 'OpenAI o4 Pro'), { shortLabel: 'o4-pro', compactLabel: 'O' });
+
+  // 4. 任意未知新厂商/新模型：去厂商/档位噪声并按整词裁剪，绝不半词腰斩
+  assert.deepEqual(buildCompactModelLabel('deepseek-r2', 'DeepSeek R2 (High)'), { shortLabel: 'DeepSeek R2', compactLabel: 'D' });
+  assert.deepEqual(buildCompactModelLabel('qwen-3-coder', 'Qwen 3 Coder'), { shortLabel: 'Qwen 3 Coder', compactLabel: 'Q' });
+  assert.deepEqual(buildCompactModelLabel('unknown-slug', 'Acme Quantum Hyperion High'), { shortLabel: 'Acme Quantum', compactLabel: 'A' });
+  assert.deepEqual(buildCompactModelLabel('', 'Supercalifragilisticexpialidocious'), { shortLabel: 'Supercalifragil…', compactLabel: 'S' });
+
+  // 5. Orchestrator 槽位归一与 HUD 阶段名简洁格式化
+  assert.equal(buildOrchestratorSlotKey('planner', 'gemini-helium-high'), 'orchestrator:helium');
+  assert.equal(buildOrchestratorSlotKey('planner', 'gemini-4-neon-high'), 'orchestrator:neon');
+  assert.equal(buildOrchestratorSlotKey('executor', 'gemini-3.8-flash'), 'orchestrator:flash');
+
+  assert.equal(formatConciseStageModelName('Gemini Helium (High)'), 'Helium (High)');
+  assert.equal(formatConciseStageModelName('Gemini 4 Neon (High)'), 'Neon (High)');
+  assert.equal(formatConciseStageModelName('Gemini 5 Krypton (High)'), 'Krypton (High)');
+  assert.equal(formatConciseStageModelName('Gemini 3.1 Pro'), '3.1 Pro');
+  assert.equal(formatConciseStageModelName('Claude Mythos 5 (High)'), 'Mythos 5 (High)');
+});
+
+
 
 
