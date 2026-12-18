@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pruneGateCache } from './cache.mjs';
+import { biomeBinary, biomeCommand } from './runners.mjs';
 import { detectAddedManagedFiles, detectLocalChangedFiles } from './scope.mjs';
 
 const MANAGED_JS_RE = /^(?:src|runtime|tools|test|windows\/app\/src|windows\/app\/scripts)\/.*\.(?:ts|tsx|js|mjs)$/;
@@ -18,13 +19,14 @@ export async function runGateAutoFix(root) {
   const added = detectAddedManagedFiles(root);
   const actions = [];
 
-  const biomeBin = join(root, 'node_modules', '.bin', process.platform === 'win32' ? 'biome.cmd' : 'biome');
   const formatTargets = added.filter((f) => MANAGED_JS_RE.test(f) && existsSync(join(root, f)));
-  if (formatTargets.length > 0 && existsSync(biomeBin)) {
+  if (formatTargets.length > 0 && existsSync(biomeBinary(root))) {
     process.stdout.write(`🔧 [gate --fix] 格式化 ${formatTargets.length} 个新增 TS/JS 文件...\n`);
-    const res = spawnSync(biomeBin, ['format', '--write', '--no-errors-on-unmatched', ...formatTargets], {
+    const cmd = biomeCommand(root, ['format', '--write', '--no-errors-on-unmatched', ...formatTargets]);
+    const res = spawnSync(cmd.binary, cmd.args, {
       cwd: root,
       stdio: 'inherit',
+      windowsHide: true,
     });
     if (res.status !== 0) {
       throw new Error(`biome format --write 失败（exit ${res.status}）`);

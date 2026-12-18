@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDirectEntry } from '../lib/common.mjs';
+import { npmCommand } from './runners.mjs';
 
 const DEFAULT_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const MAX_ALLOWLIST_WINDOW_DAYS = 35;
@@ -167,8 +168,8 @@ export function runNpmAuditForDir(
   { requireComplete = false, timeoutMs = 30_000, spawnImpl = spawnSync } = {},
 ) {
   const findings = [];
-  const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const proc = spawnImpl(npmBin, ['audit', '--json', '--audit-level=high'], {
+  const cmd = npmCommand(['audit', '--json', '--audit-level=high']);
+  const proc = spawnImpl(cmd.binary, cmd.args, {
     cwd: dirAbs,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
