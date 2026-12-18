@@ -12,7 +12,7 @@ let appVersion: String = {
        let version = json["version"] as? String, !version.isEmpty {
         return version
     }
-    return "1.4.2"
+    return "1.4.3"
 }()
 let sourceDir = root.appendingPathComponent(".cache/gate/reports/\(appVersion)/原生布局")
 let targetDir = root.appendingPathComponent("assets/screenshots/macos")

@@ -189,7 +189,7 @@ async function waitUntil(fn, timeoutMs = 10000, label = 'condition') {
   throw new Error(`等待超时 [${label}]${lastErr ? ': ' + lastErr.message : ''}`);
 }
 
-export function startDistServer({ preview = false, version = '1.4.2' } = {}) {
+export function startDistServer({ preview = false, version = '1.4.3' } = {}) {
   const mockScript = preview ? buildTauriMockInitScript({ version }) : null;
   return new Promise((resolveSrv, rejectSrv) => {
     const server = createServer(async (req, res) => {
@@ -267,7 +267,7 @@ async function assertViewHealthy(cdp, label, errors) {
 
 async function runSmoke({ screenshotDir = null } = {}) {
   const pkg = JSON.parse(await readFile(join(appRoot, 'package.json'), 'utf8'));
-  const version = pkg.version || '1.4.2';
+  const version = pkg.version || '1.4.3';
   if (!existsSync(join(distDir, 'index.html'))) {
     throw new Error(`未找到生产前端构建产物：${join(distDir, 'index.html')}，请先运行 npm --prefix windows/app run build`);
   }
@@ -1786,7 +1786,7 @@ async function runSmoke({ screenshotDir = null } = {}) {
 
 async function runPreview() {
   const pkg = JSON.parse(await readFile(join(appRoot, 'package.json'), 'utf8'));
-  const version = pkg.version || '1.4.2';
+  const version = pkg.version || '1.4.3';
   if (!existsSync(join(distDir, 'index.html'))) {
     throw new Error(`未找到生产前端构建产物：${join(distDir, 'index.html')}，请先运行 npm --prefix windows/app run build`);
   }

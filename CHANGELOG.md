@@ -6,6 +6,20 @@
 
 ## [Unreleased]
 
+## [1.4.3] - 2026-12-18
+### Added
+- **Antigravity `2.42.0` 完整适配与设置页防闪烁优化（PR `#99`、`#100`）**：登记并验证 `2.42.0` 官方界面包指纹与冻结快照（内置覆盖 `2.23.0`～`2.42.0`），补齐 `2.42.0` 界面词条、设置标签页按需调度与首帧 chrome 覆盖，优化 `Give Feedback` 豁免、Tailwind `whitespace-pre*` 代码块保护及多行 `[role="button"]` 排版隔离。
+- **SQLite `user_version = 3` 单表统一账本与无损原子迁移（PR `#98`、`#100`）**：取消 `event_index` 双份冗余、升级为强类型单表 `events`，冻结 `v2` 只读兼容并在首次写入时自动执行异地原子迁移 `v2 → v3`（含忙碌 WAL 检查点保护、`fsync` 落盘屏障、统一业务指纹核验及更新待确认期无害推迟）。
+
+### Changed
+- **全链路性能减负与安装包瘦身（PR `#91`、`#95`、`#97`）**：优化实时 CPU/V8 内存占用与空闲 SQLite 读 mmap/工作线程 TTL，macOS 闲置自动回收主窗与离屏 `WKWebView` 并保留活跃洞察启动缓存，macOS DMG 改用 ULMO (LZMA) 压缩并剥离原生符号（安装包体积缩减约 25%）。
+- **统一 DAG 门禁引擎与双端供应链硬化（PR `#88`、`#96`、`#100`）**：落地声明式 Gate DAG 调度（`tools/gate.mjs`）、全量递归 i18n 双语对称校验、扩展隐私/产物取证门禁、SLSA Build Provenance 全 8 附件签发与 `gh attestation verify` 密码学验签，以及 `package-windows.yml` / `sync-*.yml` 显式参数化与最小凭据收口。
+
+### Fixed
+- **发版前全量体检深度安全与稳定性收口（PR `#96`、`#100`）**：
+  - **后端与运行时**：修复 `src/bundle.ts` 指数级 ReDoS 与 `engine-translation-core.js` 超长文本卡顿、恢复用户个人词典高于 `2.41.1+` 官中叠层的优先级、修复 `D10-1` 降级独立 HUD 留存与 CDP `-32000` 诊断透传、收紧 macOS/Windows `inspectPageService` 进程属主与同用户 SID 校验、加固 `createProxyFetch` 全跳重定向/SSRF 拦截与缓存维护历史路径校验、补全 HUD `2.42` 附件胶囊与待批准状态探针。
+  - **macOS 与 Windows 客户端**：macOS 增补 Node 子进程 `stdin` 生命线管道与在途切号/恢复退出护航、修复导出路径符号链接环/悬空父目录与 `/private` 前缀校验、恢复 `UsageLog` `Esc` 关闭与洞察缓存防复活闩锁；Windows 增补安装前单句柄 `FILE_SHARE_READ | FILE_FLAG_OPEN_REPARSE_POINT` 持锁复算 SHA-256、加固代理账密脱敏、`SafeInlinePosterSvg` 命名空间净化及 NSIS 卸载段寄存器传参与重解析点校验。
+
 ## [1.4.2] - 2026-12-16
 
 ### Changed
@@ -404,7 +418,8 @@
 ### Fixed
 - **Native UI**：保持菜单栏状态图标在不同翻译开关状态下的不透明度一致（`b9921e8`，已包含于 1.0.0）。
 
-[Unreleased]: https://github.com/Enzoo404/gravitybox/compare/v1.4.2...HEAD
+[Unreleased]: https://github.com/Enzoo404/gravitybox/compare/v1.4.3...HEAD
+[1.4.3]: https://github.com/Enzoo404/gravitybox/compare/v1.4.2...v1.4.3
 [1.4.2]: https://github.com/Enzoo404/gravitybox/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/Enzoo404/gravitybox/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Enzoo404/gravitybox/compare/v1.3.2...v1.4.0
