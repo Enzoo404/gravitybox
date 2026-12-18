@@ -37,6 +37,17 @@ import {
     rateProfilesLeftJoinSql,
     resolvedRatePriceExpr,
 } from './ledger-storage.js';
+import {
+    LEDGER_SCHEMA_VERSION_V2,
+    LEDGER_SCHEMA_VERSION_V3,
+    V3_EVENTS_SELECT_EVENT_COLS,
+    hasV3EventsTable,
+    v3RowToLedgerEvent,
+} from './ledger-schema-v3.js';
+
+function isSupportedLedgerVersion(version: number): boolean {
+    return version === LEDGER_SCHEMA_VERSION_V2 || version === LEDGER_SCHEMA_VERSION_V3;
+}
 
 export function handleReviewOp(legacyPath: string, getLegacyEvents: () => LedgerEvent[]) {
     const legacyEvents = getLegacyEvents();
@@ -73,7 +84,7 @@ export function handleLoadOp(db: DatabaseSync, getLegacyEvents: () => LedgerEven
             }
             return [...result.values()];
         }
-        if (uv !== 2) {
+        if (!isSupportedLedgerVersion(uv)) {
             throw Error(bt('ledger.err.unsupported_version'));
         }
         if (!hasCompletedLegacyImport(db)) {
@@ -82,6 +93,18 @@ export function handleLoadOp(db: DatabaseSync, getLegacyEvents: () => LedgerEven
                     ...event, account_id: undefined, account_email: undefined, account_confidence: 'legacy',
                 });
             }
+        }
+        if (hasV3EventsTable(db)) {
+            const cols = V3_EVENTS_SELECT_EVENT_COLS('e');
+            const loadSql = `SELECT ${cols} FROM events e WHERE e.is_superseded = 0 ORDER BY e.timestamp, e.event_key`;
+            for (const row of db.prepare(loadSql).iterate() as Iterable<Record<string, unknown>>) {
+                const event = v3RowToLedgerEvent(row, { applyObservedAtFallback: true });
+                if (!validLedgerEvent(event)) {
+                    throw Error(bt('ledger.err.corrupt_event_stop'));
+                }
+                result.set(event.event_key!, event);
+            }
+            return [...result.values()];
         }
         const hasAliases = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_aliases'").get()?.ok);
         const loadSql = hasAliases
@@ -103,7 +126,7 @@ export function handleReceiptsOp(db: DatabaseSync, version: number, options: unk
     if (isUninitializedOrPartialDb(db, version)) {
         return {};
     }
-    if (version !== 2) {
+    if (!isSupportedLedgerVersion(version)) {
         throw Error(bt('ledger.err.unsupported_version'));
     }
     const hasReceipts = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='sync_receipts'").get()?.ok);
@@ -158,7 +181,7 @@ export function handleLocalSourceReceiptsOp(db: DatabaseSync, version: number) {
     if (isUninitializedOrPartialDb(db, version)) {
         return {};
     }
-    if (version !== 2) {
+    if (!isSupportedLedgerVersion(version)) {
         throw Error(bt('ledger.err.unsupported_version'));
     }
     const hasLocalReceipts = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='local_source_receipts'").get()?.ok);
@@ -185,7 +208,7 @@ export function handleLedgerStateOp(db: DatabaseSync, options: { includeReceipts
         if (isUninitializedOrPartialDb(db, txVersion)) {
             return { exists: false, instanceId: null, maxSeq: 0, rateRevision: 0, eventsCount: 0, localSourceReceipts: {} };
         }
-        if (txVersion !== 2) {
+        if (!isSupportedLedgerVersion(txVersion)) {
             throw Error(bt('ledger.err.unsupported_version'));
         }
         const hasMeta = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='ledger_meta'").get()?.ok);
@@ -241,7 +264,7 @@ export function handleVersionOp(db: DatabaseSync) {
 
 export function handleLocksOp(db: DatabaseSync, version: number) {
     if (isUninitializedOrPartialDb(db, version)) return {};
-    if (version !== 2) {
+    if (!isSupportedLedgerVersion(version)) {
         throw Error(bt('ledger.err.rate_index_unsupported'));
     }
     const hasProfiles = hasRateProfilesTable(db);
@@ -261,6 +284,9 @@ export function handleLocksOp(db: DatabaseSync, version: number) {
 }
 
 export function handleBackfillIndexStepOp(db: DatabaseSync, options: { batchSize?: number; timeBudgetMs?: number } | undefined) {
+    if (hasV3EventsTable(db)) {
+        return { done: true, processed: 0, ready: true, progressed: true };
+    }
     const currentRev = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
     return stepEventIndexBackfill(db, currentRev, {
         batchSize: typeof options?.batchSize === 'number' ? options.batchSize : undefined,
@@ -385,11 +411,13 @@ export function runPruneMaintenance(db: DatabaseSync, operation: string): void {
         if (hasTable(db, 'event_alias_sequences')) {
             db.prepare('DELETE FROM event_alias_sequences WHERE created_seq <= ?').run(cutoff);
         }
-        // Drop superseded overlapping secondary indexes if still present on upgraded ledgers.
-        db.exec('DROP INDEX IF EXISTS event_index_time; DROP INDEX IF EXISTS event_index_acc_time; DROP INDEX IF EXISTS events_account_time;');
-        if (indexWasCurrentBeforePrune) {
-            const currentRevAfterPrune = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
-            markEventIndexSynced(db, currentRevAfterPrune, { skipCounts: true });
+        if (!hasV3EventsTable(db)) {
+            // Drop superseded overlapping secondary indexes if still present on upgraded ledgers.
+            db.exec('DROP INDEX IF EXISTS event_index_time; DROP INDEX IF EXISTS event_index_acc_time; DROP INDEX IF EXISTS events_account_time;');
+            if (indexWasCurrentBeforePrune) {
+                const currentRevAfterPrune = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
+                markEventIndexSynced(db, currentRevAfterPrune, { skipCounts: true });
+            }
         }
         db.prepare("INSERT OR REPLACE INTO ledger_maintenance VALUES('revisions',?)").run(Date.now());
         db.exec('COMMIT');
@@ -419,18 +447,40 @@ export function runPruneMaintenance(db: DatabaseSync, operation: string): void {
     }
 }
 
-export function handleCountOp(db: DatabaseSync, getLegacyEvents: () => LedgerEvent[]): number {
+export function handleCountOp(db: DatabaseSync, version: number, getLegacyEvents: () => LedgerEvent[]): number {
+    if (isUninitializedOrPartialDb(db, version)) {
+        return getLegacyEvents().length;
+    }
+    const isV3 = hasV3EventsTable(db);
+    const hasAliases = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_aliases'").get()?.ok);
     const dbCount = Number(
-        db.prepare('SELECT COUNT(*) AS count FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL').get()?.count ?? 0
+        (isV3
+            ? db.prepare('SELECT COUNT(*) AS count FROM events WHERE is_superseded = 0').get()
+            : hasAliases
+                ? db.prepare('SELECT COUNT(*) AS count FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL').get()
+                : db.prepare('SELECT COUNT(*) AS count FROM events').get())?.count ?? 0
     );
     if (hasCompletedLegacyImport(db)) return dbCount;
     const legacyEvents = getLegacyEvents();
     if (legacyEvents.length === 0) return dbCount;
-    const checkExists = db.prepare("SELECT 1 AS ok FROM events WHERE event_key=? UNION ALL SELECT 1 AS ok FROM event_aliases WHERE legacy_key=? UNION ALL SELECT 1 AS ok FROM events WHERE json_extract(payload,'$.legacy_event_key')=? LIMIT 1");
+    const checkExists = isV3
+        ? db.prepare(
+            hasAliases
+                ? 'SELECT 1 AS ok FROM events WHERE event_key=? UNION ALL SELECT 1 AS ok FROM event_aliases WHERE legacy_key=? UNION ALL SELECT 1 AS ok FROM events WHERE legacy_event_key=? LIMIT 1'
+                : 'SELECT 1 AS ok FROM events WHERE event_key=? UNION ALL SELECT 1 AS ok FROM events WHERE legacy_event_key=? LIMIT 1'
+        )
+        : db.prepare(
+            hasAliases
+                ? "SELECT 1 AS ok FROM events WHERE event_key=? UNION ALL SELECT 1 AS ok FROM event_aliases WHERE legacy_key=? UNION ALL SELECT 1 AS ok FROM events WHERE json_extract(payload,'$.legacy_event_key')=? LIMIT 1"
+                : "SELECT 1 AS ok FROM events WHERE event_key=? UNION ALL SELECT 1 AS ok FROM events WHERE json_extract(payload,'$.legacy_event_key')=? LIMIT 1"
+        );
     let unimported = 0;
     for (const ev of legacyEvents) {
         if (isSyntheticRecoveredDb(ev.db_file) || !ev.event_key) continue;
-        if (!checkExists.get(ev.event_key, ev.event_key, ev.event_key)) unimported++;
+        const hit = hasAliases
+            ? checkExists.get(ev.event_key, ev.event_key, ev.event_key)
+            : checkExists.get(ev.event_key, ev.event_key);
+        if (!hit) unimported++;
     }
     return dbCount + unimported;
 }

@@ -339,15 +339,19 @@ test('M2-E2E-2: 小账本与大账本双路径正交 environmentId × accountId 
   const db = new DatabaseSync(dbPath);
   try {
     db.exec('BEGIN IMMEDIATE');
-    const insEvt = db.prepare('INSERT INTO events(event_key,timestamp,account_id,model,payload,observed_at) VALUES(?,?,?,?,?,?)');
+    const insEvt = db.prepare(`INSERT INTO events(
+      event_key,timestamp,source_id,source_observed_at,account_id,account_email,account_email_lower,account_confidence,
+      model,input_tokens,output_tokens,cached_tokens,total_tokens,observed_at,is_synthetic,is_superseded
+    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0)`);
     const insRev = db.prepare('INSERT INTO event_revisions(event_key,timestamp,payload) VALUES(?,?,?)');
     for (let i = 0; i < 50_005; i++) {
       const ek = sha256(`lg-bulk:${i}`);
       const acc = i % 2 === 0 ? 'acc-a' : 'acc-b';
       const email = acc === 'acc-a' ? 'local-a@example.invalid' : 'remote-b@example.invalid';
+      const srcId = sha256(`lg-bulk-src:${i}`);
       const payload = JSON.stringify({
         event_key: ek,
-        source_id: sha256(`lg-bulk-src:${i}`),
+        source_id: srcId,
         source_observed_at: nowSec - 1000,
         model: 'claude-sonnet-4-5',
         input_tokens: 1,
@@ -359,7 +363,7 @@ test('M2-E2E-2: 小账本与大账本双路径正交 environmentId × accountId 
         account_email: email,
         account_confidence: 'observed',
       });
-      insEvt.run(ek, nowSec - 1000, acc, 'claude-sonnet-4-5', payload, nowSec - 1000);
+      insEvt.run(ek, nowSec - 1000, srcId, nowSec - 1000, acc, email, email.toLowerCase(), 'observed', 'claude-sonnet-4-5', 1, 0, 0, 1, nowSec - 1000);
       insRev.run(ek, nowSec - 1000, payload);
     }
     db.exec('COMMIT');

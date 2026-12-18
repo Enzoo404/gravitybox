@@ -28,7 +28,7 @@ function makeEvent(seed, overrides = {}) {
   };
 }
 
-test('persistence-migration: 冻结 v2 SQLite 账本在当前运行时无损读取且只读路径不破坏 user_version', async (t) => {
+test('persistence-migration: 冻结 v3 SQLite 账本在当前运行时无损读取且只读路径不破坏 user_version', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-mig-v2-'));
   const ledger = new UsageLedger(dir);
   t.after(async () => {
@@ -65,7 +65,7 @@ test('persistence-migration: 冻结 v2 SQLite 账本在当前运行时无损读�
   const dbCheck = new DatabaseSync(ledger.path, { readOnly: true });
   try {
     const ver = Number(dbCheck.prepare('PRAGMA user_version').get()?.user_version);
-    assert.equal(ver, 2, 'SQLite 账本必须严格保持 user_version = 2');
+    assert.equal(ver, 3, 'SQLite 账本必须严格保持 user_version = 3');
   } finally {
     dbCheck.close();
   }

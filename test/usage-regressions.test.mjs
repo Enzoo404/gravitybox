@@ -106,7 +106,7 @@ test('B03-01: 初始化中断停在 user_version=0 时仅可信部分建表可�
     const checkDb = new DatabaseSync(partialDbPath, { readOnly: true });
     try {
       const uv = Number(checkDb.prepare('PRAGMA user_version').get()?.user_version ?? 0);
-      assert.equal(uv, 2);
+      assert.equal(uv, 3);
       const tableNames = new Set(
         checkDb.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => String(r.name))
       );
@@ -1095,7 +1095,7 @@ test('3-02: SSH 分页回执的 incomplete 标记在 SQLite 写入与读回后�
     const db = new DatabaseSync(ledger.path);
     try {
       const ver = Number(db.prepare('PRAGMA user_version').get()?.user_version);
-      assert.equal(ver, 2, 'SQLite user_version 必须保持 2');
+      assert.equal(ver, 3, 'SQLite user_version 必须保持 3');
     } finally {
       db.close();
     }

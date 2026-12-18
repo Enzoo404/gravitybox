@@ -98,9 +98,9 @@ test('Stage1B+2A: customRange 二分切片快路径与全量聚合 100% 数值�
   sandbox.defer(() => db.close());
 
   const rev = Number(db.prepare('SELECT MAX(seq) AS n FROM event_revisions').get().n);
-  assert.equal(ensureEventIndexSynced(db, rev), true, 'event_index 应成功构建并同步');
-  const idxCount = Number(db.prepare('SELECT COUNT(*) AS n FROM event_index').get().n);
-  assert.equal(idxCount, events.length, 'event_index 行数必须与活跃事件完全一致');
+  assert.equal(ensureEventIndexSynced(db, rev), true, 'v3 单表结构应直接就绪');
+  const idxCount = Number(db.prepare('SELECT COUNT(*) AS n FROM events WHERE is_superseded = 0').get().n);
+  assert.equal(idxCount, events.length, 'events 活跃行数必须与写入事件完全一致');
 
   const accounts = [
     { id: 'acc-a', email: 'a@example.invalid', name: 'A' },

@@ -38,6 +38,11 @@ import {
 } from './revalue-mirror.js';
 import { inspectConflictingLegacyRateLocks } from './revalue-audit.js';
 import { hasRateProfilesTable } from './ledger-storage.js';
+import {
+    V3_EVENTS_SELECT_EVENT_COLS,
+    hasV3EventsTable,
+    v3RowToLedgerEvent,
+} from './ledger-schema-v3.js';
 
 interface LegacyRateMirrorEntry {
     price?: unknown;
@@ -274,8 +279,14 @@ export function runRevaluePreview(
                     return detected;
                 })()
                 : null;
-            for (const row of db.prepare('SELECT e.event_key,e.payload FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL').iterate() as Iterable<{ event_key?: unknown; payload?: unknown }>) {
-                const event = JSON.parse(String(row.payload)) as LedgerEvent;
+            const isV3Events = hasV3EventsTable(db);
+            const iterRows = isV3Events
+                ? db.prepare(`SELECT ${V3_EVENTS_SELECT_EVENT_COLS('e')} FROM events e WHERE e.is_superseded=0`).iterate()
+                : db.prepare('SELECT e.event_key,e.payload FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL').iterate();
+            for (const row of iterRows as Iterable<Record<string, unknown>>) {
+                const event = isV3Events
+                    ? v3RowToLedgerEvent(row)
+                    : (JSON.parse(String(row.payload)) as LedgerEvent);
                 if (event.db_file === 'recovered_session.db' || event.db_file === 'recovered_enterprise_session.db' || (!event.source_id && event.db_file && liveFileSet?.has(event.db_file))) {
                     continue;
                 }

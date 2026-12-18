@@ -79,7 +79,7 @@ test('Ledger compaction: rate_profiles normalization, zero placeholder aliases, 
 
   const db = new DatabaseSync(ledger.path, { readOnly: true });
   try {
-    assert.equal(Number(db.prepare('PRAGMA user_version').get().user_version), 2);
+    assert.equal(Number(db.prepare('PRAGMA user_version').get().user_version), 3);
     assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM rate_profiles').get().n), 2, 'only 2 distinct price profiles should be stored');
     assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM rate_locks').get().n), 40);
     const sampleLock = db.prepare('SELECT unit_price FROM rate_locks LIMIT 1').get();
@@ -404,6 +404,16 @@ test('Ledger compaction: legacy bloated DB migrates cleanly with huge size reduc
   assert.equal(sha256File(rollbackPath), hashBeforeFail, 'failed compaction must atomically restore exact original file');
   assert.equal(existsSync(`${rollbackPath}.pre-compact-backup.sqlite`), false, 'backup file should be restored into place');
 
+  // Capture pre-migration bloated page count before UsageLedger upgrades v2 -> v3
+  const bloatedPageCount = (() => {
+    const dbPre = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      return Number(dbPre.prepare('PRAGMA page_count').get().page_count);
+    } finally {
+      dbPre.close();
+    }
+  })();
+
   // Capture pre-migration metrics via UsageLedger APIs
   const ledger = new UsageLedger(dir);
   t.after(() => ledger.close(1000));
@@ -424,15 +434,15 @@ test('Ledger compaction: legacy bloated DB migrates cleanly with huge size reduc
   assert.equal(compactRes.stats.prunedAliasSequencesRemoved, 1800, 'all 1800 expired alias sequences removed');
   assert.equal(compactRes.stats.rateProfilesCount, 2);
   assert.ok(
-    compactRes.stats.pageCountAfter < compactRes.stats.pageCountBefore * 0.45,
-    `expected >55% page reduction, before=${compactRes.stats.pageCountBefore} after=${compactRes.stats.pageCountAfter}`
+    compactRes.stats.pageCountAfter < bloatedPageCount * 0.45,
+    `expected >55% total page reduction from bloated v2, before=${bloatedPageCount} after=${compactRes.stats.pageCountAfter}`
   );
 
   // Verify post-migration DB state & exact API parity
   {
     const dbAfter = new DatabaseSync(dbPath, { readOnly: true });
     try {
-      assert.equal(Number(dbAfter.prepare('PRAGMA user_version').get().user_version), 2);
+      assert.equal(Number(dbAfter.prepare('PRAGMA user_version').get().user_version), 3);
       const snapAfter = captureLedgerVerificationSnapshot(dbAfter);
       assert.equal(snapAfter.activeEventCount, 600);
       assert.equal(snapAfter.unmatchedReceiptCount, 15, 'orphan receipts must stay intact');

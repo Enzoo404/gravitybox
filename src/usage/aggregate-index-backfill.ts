@@ -23,6 +23,7 @@ import {
     type LegacyRateLockVerifier,
 } from './aggregate-index-query.js';
 import { hasEventSeqColumns } from './ledger-storage.js';
+import { hasV3EventsTable } from './ledger-schema-v3.js';
 
 const BACKFILL_META_KEYS_SQL = [
     "'event_index_backfill_cursor'",
@@ -84,7 +85,7 @@ export function stepEventIndexBackfill(
     revision: number,
     options?: { batchSize?: number; timeBudgetMs?: number }
 ): { done: boolean; processed: number; ready: boolean; progressed: boolean } {
-    if (isEventIndexCurrent(db, revision)) {
+    if (hasV3EventsTable(db) || isEventIndexCurrent(db, revision)) {
         return { done: true, processed: 0, ready: true, progressed: true };
     }
     const maxBatchRows = Math.max(100, Math.min(20_000, Math.floor(options?.batchSize ?? 2000)));
@@ -399,10 +400,11 @@ export function ensureEventIndexSynced(db: DatabaseSync, revision: number): bool
 export function hydrateIndexRowFromColumnar(
     row: Record<string, unknown>,
     ignoreLegacyRates: boolean,
-    selectLock: ReturnType<DatabaseSync['prepare']>,
+    selectLock: ReturnType<DatabaseSync['prepare']> | null,
     legacyLockVerifier: LegacyRateLockVerifier | null,
     parseUnitPrice: (raw: string) => ApiPricing | null,
-    resolveLocalDateParts: (ts: number) => AggLocalDateParts
+    resolveLocalDateParts: (ts: number) => AggLocalDateParts,
+    dryRunLocks?: Map<string, { unit_price: string; usd: number }>,
 ): IndexedLedgerRow {
     const rawModel = String(row.model ?? '');
     const rawEffort = typeof row.thinking_effort === 'string' && row.thinking_effort ? row.thinking_effort : undefined;
@@ -425,6 +427,9 @@ export function hydrateIndexRowFromColumnar(
     const sourceId = typeof row.source_id === 'string' && row.source_id ? row.source_id : undefined;
     const dbFile = typeof row.db_file === 'string' && row.db_file ? row.db_file : undefined;
     const legacyKey = typeof row.legacy_event_key === 'string' && row.legacy_event_key ? row.legacy_event_key : undefined;
+    const trajectoryId = typeof row.trajectory_id === 'string' && row.trajectory_id ? row.trajectory_id : undefined;
+    const execution = typeof row.execution === 'string' && row.execution ? row.execution : undefined;
+    const rawConf = typeof row.account_confidence === 'string' && row.account_confidence ? row.account_confidence : 'unknown';
     const ts = Number(row.timestamp ?? 0);
     const event: LedgerEvent = {
         event_key: String(row.event_key),
@@ -440,25 +445,44 @@ export function hydrateIndexRowFromColumnar(
         ...(ttft !== undefined ? { ttft_seconds: ttft } : {}),
         ...(accId ? { account_id: accId } : {}),
         ...(accEmail ? { account_email: accEmail } : {}),
-        account_confidence: (typeof row.account_confidence === 'string' ? row.account_confidence : 'unknown') as LedgerEvent['account_confidence'],
+        account_confidence: rawConf as LedgerEvent['account_confidence'],
         environment_kind: envKind,
         environment_id: envId,
         environment_label: envLabel,
         ...(sourceId ? { source_id: sourceId } : {}),
         ...(dbFile ? { db_file: dbFile } : {}),
         ...(legacyKey ? { legacy_event_key: legacyKey } : {}),
+        ...(trajectoryId ? { trajectory_id: trajectoryId } : {}),
+        ...(execution ? { execution } : {}),
     };
     const evEnv = { kind: envKind, id: envId, label: envLabel };
     const isSynthetic = Number(row.is_synthetic ?? 0) !== 0;
-    const hasRawLock = Boolean(row.unit_price);
-    let lockPriceStr: string | null = hasRawLock ? String(row.unit_price) : null;
-    let lockedUsd: number | null = hasRawLock && row.usd !== null && row.usd !== undefined ? Number(row.usd) : null;
-    if (!ignoreLegacyRates && !hasRawLock && legacyKey && (!legacyLockVerifier || legacyLockVerifier.canInheritLegacyLock(event.event_key!, legacyKey, event))) {
-        const legacyRow = selectLock.get(legacyKey);
-        if (legacyRow && legacyRow.unit_price !== null && legacyRow.unit_price !== undefined) {
-            lockPriceStr = String(legacyRow.unit_price);
-            if (lockedUsd === null && legacyRow.usd !== null && legacyRow.usd !== undefined) {
-                lockedUsd = Number(legacyRow.usd);
+    let hasRawLock = false;
+    let lockPriceStr: string | null = null;
+    let lockedUsd: number | null = null;
+    if (dryRunLocks) {
+        const dryEntry = event.event_key ? dryRunLocks.get(event.event_key) : undefined;
+        hasRawLock = Boolean(dryEntry);
+        lockPriceStr = dryEntry ? dryEntry.unit_price : null;
+        lockedUsd = dryEntry && dryEntry.usd !== null && dryEntry.usd !== undefined ? Number(dryEntry.usd) : null;
+        if (!lockPriceStr && !ignoreLegacyRates && legacyKey && (!legacyLockVerifier || legacyLockVerifier.canInheritLegacyLock(event.event_key!, legacyKey, event))) {
+            const lr = dryRunLocks.get(legacyKey);
+            if (lr?.unit_price) {
+                lockPriceStr = lr.unit_price;
+                if (lockedUsd === null && lr.usd !== null && lr.usd !== undefined) lockedUsd = Number(lr.usd);
+            }
+        }
+    } else {
+        hasRawLock = Boolean(row.unit_price);
+        lockPriceStr = hasRawLock ? String(row.unit_price) : null;
+        lockedUsd = hasRawLock && row.usd !== null && row.usd !== undefined ? Number(row.usd) : null;
+        if (!ignoreLegacyRates && !hasRawLock && legacyKey && selectLock && (!legacyLockVerifier || legacyLockVerifier.canInheritLegacyLock(event.event_key!, legacyKey, event))) {
+            const legacyRow = selectLock.get(legacyKey);
+            if (legacyRow && legacyRow.unit_price !== null && legacyRow.unit_price !== undefined) {
+                lockPriceStr = String(legacyRow.unit_price);
+                if (lockedUsd === null && legacyRow.usd !== null && legacyRow.usd !== undefined) {
+                    lockedUsd = Number(legacyRow.usd);
+                }
             }
         }
     }

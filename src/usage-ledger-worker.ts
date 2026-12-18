@@ -63,7 +63,15 @@ import {
     verifyDatabaseIntegrity,
 } from './usage/ledger-compact.js';
 import { invalidateAggregateIndexCache } from './usage-aggregate.js';
-import { getDbIdentity } from './usage/worker-validation.js';
+import { getDbIdentity, initializedDbIdentities } from './usage/worker-validation.js';
+import {
+    migrateLedgerV2ToV3,
+    recoverInterruptedV3MigrationIfNeeded,
+} from './usage/ledger-migrate-v3.js';
+import {
+    LEDGER_SCHEMA_VERSION_V2,
+    LEDGER_SCHEMA_VERSION_V3,
+} from './usage/ledger-schema-v3.js';
 
 export { validLedgerEvent, validSyncReceipt, validLocalSourceReceipt };
 
@@ -93,6 +101,7 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
         }
     }
     if (operation === 'review') return handleReviewOp(legacyPath, getLegacyEvents);
+    recoverInterruptedV3MigrationIfNeeded(path);
     if (!existsSync(path)) {
         if (operation === 'count') return getLegacyEvents().length;
         if (operation === 'locks' || operation === 'receipts' || operation === 'local-source-receipts') return {};
@@ -121,7 +130,7 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
         if (operation === 'backfill-index-step') return { done: true, processed: 0, ready: false };
     }
     const backfillOnly = operation === 'backfill-index-step';
-    const isReadOnlyOp = ['load', 'locks', 'receipts', 'local-source-receipts', 'load-quota-snapshots', 'query-insights', 'query-annual-report', 'ledger-state', 'version'].includes(operation);
+    const isReadOnlyOp = ['load', 'count', 'locks', 'receipts', 'local-source-receipts', 'load-quota-snapshots', 'query-insights', 'query-annual-report', 'ledger-state', 'version'].includes(operation);
     const canPoolReadOnly = isReadOnlyOp && process.platform !== 'win32' && !workerData;
     let db: DatabaseSync;
     let reusedPooledRead = false;
@@ -160,18 +169,33 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
             try { db.exec('PRAGMA mmap_size=33554432;'); } catch {}
         }
         if (operation === 'load') return handleLoadOp(db, getLegacyEvents);
-        const version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
+        let version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
         if (operation === 'receipts') return handleReceiptsOp(db, version, options);
         if (operation === 'local-source-receipts') return handleLocalSourceReceiptsOp(db, version);
         if (operation === 'load-quota-snapshots') return handleLoadQuotaSnapshotsOp(db, version, options);
         if (operation === 'query-insights') return handleQueryInsightsOp(db, options);
         if (operation === 'query-annual-report') return handleQueryAnnualReportOp(db, options);
         if (operation === 'ledger-state') return handleLedgerStateOp(db, options as Parameters<typeof handleLedgerStateOp>[1]);
-        if ((version !== 0 && version !== 2) || (version === 0 && !isUninitializedOrPartialDb(db, version))) {
+        if (
+            (version !== 0 && version !== LEDGER_SCHEMA_VERSION_V2 && version !== LEDGER_SCHEMA_VERSION_V3) ||
+            (version === 0 && !isUninitializedOrPartialDb(db, version))
+        ) {
             throw Error(bt('ledger.err.unsupported_structure'));
         }
         if (operation === 'version') return handleVersionOp(db);
         if (operation === 'locks') return handleLocksOp(db, version);
+        if (operation === 'count') return handleCountOp(db, version, getLegacyEvents);
+        // Seamless v2 -> v3 out-of-place atomic migration on first read-write access
+        if (version === LEDGER_SCHEMA_VERSION_V2) {
+            db.close();
+            closePooledReadConn();
+            migrateLedgerV2ToV3(path);
+            invalidateAggregateIndexCache(getDbIdentity(path));
+            initializedDbIdentities.clear();
+            db = new DatabaseSync(path);
+            db.exec('PRAGMA busy_timeout=3000; PRAGMA cache_size=-8192; PRAGMA temp_store=MEMORY;');
+            version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
+        }
         ensureLedgerSchemaInitialized(db, path, version);
         if (operation === 'events') return ledgerEventPage(db, options as Parameters<typeof ledgerEventPage>[1]);
         if (operation === 'record-quota-snapshots') return handleRecordQuotaSnapshotsOp(db, path, options as Parameters<typeof handleRecordQuotaSnapshotsOp>[2]);
@@ -241,7 +265,6 @@ function runRequest(payload: UsageLedgerWorkerRequestPayload): unknown {
                 if (operation === 'prune') return { pruned: true };
             }
         }
-        if (operation === 'count') return handleCountOp(db, getLegacyEvents);
         if (operation === 'purge-forked-clones') return handlePurgeForkedClonesOp(db, path, options as Parameters<typeof handlePurgeForkedClonesOp>[2]);
         if (operation === 'revalue') return handleRevalueOp(db, path, legacyPath, options as Parameters<typeof handleRevalueOp>[3], getLegacyEvents);
         if (operation === 'save-locks') return handleSaveLocksOp(db, path, options as Parameters<typeof handleSaveLocksOp>[2]);

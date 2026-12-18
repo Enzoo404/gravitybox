@@ -113,8 +113,8 @@ test('P0-01: purgeForkedClones preserves independent canonical event sharing the
   try {
     const remaining = db.prepare('SELECT event_key FROM events ORDER BY event_key').all();
     assert.deepEqual(remaining.map(r => r.event_key), [sharedLegacyKey]);
-    const remainingIdx = db.prepare('SELECT event_key FROM event_index ORDER BY event_key').all();
-    assert.deepEqual(remainingIdx.map(r => r.event_key), [sharedLegacyKey]);
+    const remainingActive = db.prepare('SELECT event_key FROM events WHERE is_superseded = 0 ORDER BY event_key').all();
+    assert.deepEqual(remainingActive.map(r => r.event_key), [sharedLegacyKey]);
     const remainingLock = db.prepare('SELECT usd FROM rate_locks WHERE event_key = ?').get(sharedLegacyKey);
     assert.ok(remainingLock && Math.abs(Number(remainingLock.usd) - 0.002) < 1e-9, 'independent event rate lock must remain intact');
   } finally {
@@ -581,7 +581,7 @@ test('P1-03: account+email filter keeps event_index_synth_acc_time composite ind
       conn: db,
     });
     const plan = db.prepare(`EXPLAIN QUERY PLAN ${q.sql}`).all(...q.params).map(r => String(r.detail ?? '')).join(' | ');
-    assert.match(plan, /USING INDEX event_index_synth_acc_time/, `expected composite account index scan, got: ${plan}`);
+    assert.match(plan, /USING INDEX events_active_acc_time/, `expected composite account index scan, got: ${plan}`);
   } finally {
     db.close();
   }
@@ -679,19 +679,19 @@ test('P0-05: streaming grouped insights & annual queries handle 50k distinct ses
   const db = new DatabaseSync(ledger.path);
   try {
     db.exec('PRAGMA synchronous=OFF; BEGIN IMMEDIATE;');
-    const insEv = db.prepare('INSERT INTO events(event_key, timestamp, account_id, model, payload, observed_at) VALUES (?, ?, ?, ?, ?, ?)');
-    const insRev = db.prepare('INSERT INTO event_revisions(event_key, timestamp, payload) VALUES (?, ?, ?)');
-    const insIdx = db.prepare(
-      `INSERT INTO event_index(
-        event_key, timestamp, last_seq, account_id, account_email, account_email_lower, account_confidence,
-        env_kind, env_id, env_label, model, thinking_effort,
+    const insEv = db.prepare(
+      `INSERT INTO events(
+        event_key, timestamp, source_id, source_observed_at, generation_index,
+        account_id, account_email, account_email_lower, account_confidence, account_type,
+        env_kind, env_id, env_label, trajectory_id, execution, model, thinking_effort,
         input_tokens, output_tokens, cached_tokens, cache_write_tokens, total_tokens,
-        streaming_duration_seconds, ttft_seconds, source_id, db_file, legacy_event_key,
-        is_synthetic, trajectory_id, generation_index, execution, account_type
-      ) VALUES (?, ?, ?, 'acc_hc', 'hc@example.invalid', 'hc@example.invalid', 'observed',
-        'local', 'local', 'Local', 'gemini-3-pro', '',
-        100, 20, 0, 0, 120, 1.0, 0.2, ?, 'hc.db', '', 0, ?, 0, '', 'consumer')`
+        streaming_duration_seconds, ttft_seconds, db_file, observed_at, created_seq, updated_seq,
+        is_synthetic, is_superseded
+      ) VALUES (?, ?, ?, ?, 0, 'acc_hc', 'hc@example.invalid', 'hc@example.invalid', 'observed', 'consumer',
+        'local', 'local', 'Local', ?, '', 'gemini-3-pro', '',
+        100, 20, 0, 0, 120, 1.0, 0.2, 'hc.db', ?, ?, ?, 0, 0)`
     );
+    const insRev = db.prepare('INSERT INTO event_revisions(event_key, timestamp, payload) VALUES (?, ?, ?)');
     for (let i = 1; i < TOTAL; i++) {
       const ts = baseTs + (i % 864000);
       const key = `hc_${i}`;
@@ -716,12 +716,10 @@ test('P0-05: streaming grouped insights & annual queries handle 50k distinct ses
         environment_kind: 'local',
         environment_id: 'local',
       });
-      insEv.run(key, ts, 'acc_hc', 'gemini-3-pro', payload, ts);
       const revInfo = insRev.run(key, ts, payload);
-      insIdx.run(key, ts, Number(revInfo.lastInsertRowid), `src_${i}`, `traj_${i}`);
+      const seq = Number(revInfo.lastInsertRowid);
+      insEv.run(key, ts, `src_${i}`, ts, `traj_${i}`, ts, seq, seq);
     }
-    const maxSeq = Number(db.prepare('SELECT MAX(seq) AS n FROM event_revisions').get().n);
-    db.prepare("INSERT OR REPLACE INTO ledger_meta(key, value) VALUES('event_index_rev', ?)").run(String(maxSeq));
     db.exec('COMMIT');
   } finally {
     db.close();
@@ -734,22 +732,6 @@ test('P0-05: streaming grouped insights & annual queries handle 50k distinct ses
   assert.equal(insightsIdx.meta.total_requests, TOTAL);
   assert.equal(insightsIdx.cards.session_depth.data.total_sessions, TOTAL);
   assert.equal(annualIdx.totals.total_requests, TOTAL);
-
-  // Disable index ready flag to verify main-table fallback also uses streaming session grouping without OOM or timeout
-  await ledger2.close(1000);
-  const dbOff = new DatabaseSync(ledger.path);
-  try {
-    dbOff.prepare("DELETE FROM ledger_meta WHERE key = 'event_index_rev'").run();
-  } finally {
-    dbOff.close();
-  }
-  const ledger3 = new UsageLedger(join(dir, 'ledger.sqlite'));
-  t.after(() => ledger3.close(1000));
-  const insightsFb = await ledger3.queryInsights({ range: '30d', accountId: 'acc_hc', nowMs, locale: 'en' });
-  const annualFb = await ledger3.queryAnnualReport({ year: 2026, accountId: 'acc_hc', nowMs, locale: 'en' });
-  assert.equal(insightsFb.meta.total_requests, TOTAL);
-  assert.equal(insightsFb.cards.session_depth.data.total_sessions, TOTAL);
-  assert.equal(annualFb.totals.total_requests, TOTAL);
   const rssMiB = process.memoryUsage().rss / 1048576;
   assert.ok(rssMiB < 512, `expected bounded RSS under 512 MiB, observed ${rssMiB.toFixed(1)} MiB`);
 });
@@ -905,11 +887,10 @@ test('R2-P0-C: purgeForkedClones re-indexes revived independent event when unbin
   while (!(await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 2000 })).ready) {}
   await ledger.close(1000);
 
-  // Simulate historical bug from previous version: event_aliases pointed legacy_indep_key -> canon_fork_key and removed it from event_index
+  // Simulate historical bug from previous version: event_aliases pointed legacy_indep_key -> canon_fork_key (trigger marks is_superseded=1)
   const dbW = new DatabaseSync(ledger.path);
   try {
     dbW.prepare("INSERT OR REPLACE INTO event_aliases(legacy_key, event_key) VALUES('legacy_indep_key', 'canon_fork_key')").run();
-    dbW.prepare("DELETE FROM event_index WHERE event_key = 'legacy_indep_key'").run();
   } finally {
     dbW.close();
   }
@@ -922,7 +903,7 @@ test('R2-P0-C: purgeForkedClones re-indexes revived independent event when unbin
   const dbR = new DatabaseSync(ledger.path, { readOnly: true });
   try {
     assert.equal(Number(dbR.prepare('SELECT COUNT(*) AS n FROM events').get().n), 1);
-    assert.equal(Number(dbR.prepare('SELECT COUNT(*) AS n FROM event_index').get().n), 1, 'revived independent event must be re-inserted into event_index');
+    assert.equal(Number(dbR.prepare('SELECT COUNT(*) AS n FROM events WHERE is_superseded = 0').get().n), 1, 'revived independent event must be active (is_superseded=0)');
   } finally {
     dbR.close();
   }
@@ -1057,8 +1038,8 @@ test('R2-P1-03: account+email query with existing email-only legacy rows uses UN
       conn: db,
     });
     const plan = db.prepare(`EXPLAIN QUERY PLAN ${q.sql}`).all(...q.params).map(r => String(r.detail ?? '')).join(' | ');
-    assert.match(plan, /USING INDEX event_index_synth_acc_time/, `expected acc_time index, got: ${plan}`);
-    assert.match(plan, /USING INDEX event_index_synth_email_time/, `expected email_time index, got: ${plan}`);
+    assert.match(plan, /USING INDEX events_active_acc_time/, `expected acc_time index, got: ${plan}`);
+    assert.match(plan, /USING INDEX events_active_email_time/, `expected email_time index, got: ${plan}`);
     const rows = db.prepare(q.sql).all(...q.params);
     assert.equal(rows.length, 2);
   } finally {

@@ -831,12 +831,12 @@ test('SQLite data foundation: event_index v2 columns keeping user_version=2, laz
     assert.equal(bf.ready, true);
     const db = new DatabaseSync(ledger.path, { readOnly: true });
     try {
-      assert.equal(Number(db.prepare('PRAGMA user_version').get()?.user_version), 2);
-      const cols = new Set(db.prepare('PRAGMA table_info(event_index)').all().map(r => r.name));
+      assert.equal(Number(db.prepare('PRAGMA user_version').get()?.user_version), 3);
+      const cols = new Set(db.prepare('PRAGMA table_info(events)').all().map(r => r.name));
       for (const col of ['trajectory_id', 'generation_index', 'execution', 'account_type']) {
-        assert.ok(cols.has(col), `event_index must have column ${col}`);
+        assert.ok(cols.has(col), `events must have column ${col}`);
       }
-      const row = db.prepare('SELECT trajectory_id, generation_index, execution, account_type FROM event_index WHERE event_key = ?').get('ev_1');
+      const row = db.prepare('SELECT trajectory_id, generation_index, execution, account_type FROM events WHERE event_key = ?').get('ev_1');
       assert.equal(row.trajectory_id, 'traj_uuid_1');
       assert.equal(row.generation_index, 3);
       assert.equal(row.execution, 'exec_01');
@@ -1334,10 +1334,10 @@ test('D01/D06/D09/D10/D11/D13/D14/D15/D26: SQLite Zero-PII, future cutoff, signe
     const afterFlood = await ledger.queryInsights({ range: '30d', accountId: 'q13@example.invalid', nowMs, locale: 'en' });
     assert.deepEqual(afterFlood.cards.quota_value, byEmail.cards.quota_value, 'future & other-account snapshots must not evict valid historical cycle');
 
-    // Verify PRAGMA user_version stays 2
+    // Verify PRAGMA user_version stays 3
     const checkDb = new DatabaseSync(ledger.path, { readOnly: true });
     try {
-      assert.equal(Number(checkDb.prepare('PRAGMA user_version').get()?.user_version), 2);
+      assert.equal(Number(checkDb.prepare('PRAGMA user_version').get()?.user_version), 3);
     } finally {
       checkDb.close();
     }

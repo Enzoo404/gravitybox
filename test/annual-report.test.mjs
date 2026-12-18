@@ -738,20 +738,21 @@ test('D08 & D26: SQLite index vs fallback normalized prev_top_model parity and a
         startSec: y26Start,
         endExclusiveSec: y26End,
         filter: { accountId: 'acc_a', environmentId: 'local' },
+        conn: db,
       });
       let decoded = 0;
       for (const _row of db.prepare(q.sql).iterate(...q.params)) decoded += 1;
       assert.equal(decoded, 1, 'indexed annual query must decode only 1 matching row out of 1,000');
       const plan = db.prepare(`EXPLAIN QUERY PLAN ${q.sql}`).all(...q.params).map(r => String(r.detail ?? '')).join(' | ');
-      assert.match(plan, /USING INDEX event_index_synth_acc_time/, `expected composite account index scan, got: ${plan}`);
+      assert.match(plan, /USING INDEX events_active_acc_time/, `expected composite account index scan, got: ${plan}`);
 
-      // Scale to 10,000 extra other-account rows in event_index -> decoded rows STILL 1
+      // Scale to 10,000 extra other-account rows in unified events table -> decoded rows STILL 1
       db.exec('BEGIN');
       const ins = db.prepare(
-        `INSERT INTO event_index(
-          event_key, timestamp, last_seq, account_id, account_email, account_email_lower,
-          env_kind, env_id, model, input_tokens, output_tokens, cached_tokens, cache_write_tokens, total_tokens, is_synthetic
-        ) VALUES (?, ?, 1, 'acc_b', 'b@example.invalid', 'b@example.invalid', 'ssh', 'ssh:other', 'gemini-3-pro', 90, 10, 0, 0, 100, 0)`,
+        `INSERT INTO events(
+          event_key, timestamp, updated_seq, account_id, account_email, account_email_lower,
+          env_kind, env_id, model, input_tokens, output_tokens, cached_tokens, cache_write_tokens, total_tokens, is_synthetic, is_superseded
+        ) VALUES (?, ?, 1, 'acc_b', 'b@example.invalid', 'b@example.invalid', 'ssh', 'ssh:other', 'gemini-3-pro', 90, 10, 0, 0, 100, 0, 0)`,
       );
       const baseOtherTs = Math.floor(Date.parse(localIso(2026, 7, 1, 0, 0)) / 1000);
       for (let i = 0; i < 10_000; i++) {

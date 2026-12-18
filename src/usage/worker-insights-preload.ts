@@ -21,10 +21,12 @@ import {
     type AnnualReportQueryOptions,
     type resolveAnnualReportBounds,
 } from '../annual-report.js';
+import { hasV3EventsTable, resolveActiveEventsSource } from './ledger-schema-v3.js';
 
 const ADAPTIVE_ORDERED_STREAM_ROW_THRESHOLD = 90_000;
 
 export function isEventIndexReadyForInsights(conn: DatabaseSync): boolean {
+    if (hasV3EventsTable(conn)) return true;
     const hasRevisions = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_revisions'").get()?.ok);
     const currentRev = hasRevisions
         ? Number(conn.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0)
@@ -84,6 +86,8 @@ export function preloadInsightsMetaFromIndex(
     windowStartSec: number | null,
     asOfExclusiveSec: number,
 ): { meta: InsightsPreloadedMeta; windowRowCount: number; scopeRollup?: LedgerScopeRollup } {
+    const src = resolveActiveEventsSource(conn);
+    const activeNonSynth = src.nonSyntheticActiveCond();
     const fullFilt = buildEventIndexFilterWhere(queryOpts, '', conn);
     const accOnlyFilt = buildEventIndexFilterWhere({
         accountId: queryOpts.accountId,
@@ -117,8 +121,8 @@ export function preloadInsightsMetaFromIndex(
                             ${inWinExpr} AS in_win,
                             COALESCE(SUM(total_tokens), 0) AS tok,
                             COUNT(*) AS req
-                     FROM event_index
-                     WHERE is_synthetic = 0 AND timestamp > 0 AND timestamp < ?
+                     FROM ${src.table}
+                     WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ?
                      GROUP BY env_kind, env_id, env_label, account_id, account_email_lower, y, in_win`;
         const rows = (windowStartSec !== null
             ? conn.prepare(sql).all(windowStartSec, asOfExclusiveSec)
@@ -164,13 +168,13 @@ export function preloadInsightsMetaFromIndex(
         }
     } else {
         const inWinExpr = windowStartSec !== null ? 'CASE WHEN timestamp >= ? THEN 1 ELSE 0 END' : '1';
-        const accWhere = ['is_synthetic = 0', 'timestamp > 0', 'timestamp < ?', ...accOnlyFilt.clauses].join(' AND ');
+        const accWhere = [activeNonSynth, 'timestamp > 0', 'timestamp < ?', ...accOnlyFilt.clauses].join(' AND ');
         const sql = `SELECT env_kind, env_id,
                             CAST(strftime('%Y', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS y,
                             ${inWinExpr} AS in_win,
                             COALESCE(SUM(total_tokens), 0) AS tok,
                             COUNT(*) AS req
-                     FROM event_index
+                     FROM ${src.table}
                      WHERE ${accWhere}
                      GROUP BY env_kind, env_id, y, in_win`;
         const params: Array<string | number> = windowStartSec !== null
@@ -203,8 +207,8 @@ export function preloadInsightsMetaFromIndex(
             const globalRows = conn.prepare(
                 `SELECT account_id, account_email_lower, env_kind, env_id, env_label,
                         COALESCE(SUM(total_tokens), 0) AS tok, COUNT(*) AS req
-                 FROM event_index
-                 WHERE is_synthetic = 0 AND timestamp > 0 AND timestamp < ?
+                 FROM ${src.table}
+                 WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ?
                  GROUP BY account_id, account_email_lower, env_kind, env_id, env_label`
             ).all(asOfExclusiveSec) as Array<{
                 account_id?: unknown;
@@ -229,7 +233,7 @@ export function preloadInsightsMetaFromIndex(
             }
         } else {
             for (const row of conn.prepare(
-                "SELECT DISTINCT account_id, account_email_lower FROM event_index WHERE is_synthetic = 0 AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower <> ''"
+                `SELECT DISTINCT account_id, account_email_lower FROM ${src.table} WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower <> ''`
             ).all(asOfExclusiveSec) as Array<{ account_id?: unknown; account_email_lower?: unknown }>) {
                 const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
                 const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
@@ -243,8 +247,8 @@ export function preloadInsightsMetaFromIndex(
     const preWindowPromptSessionKeys = new Set<string>();
     if (windowStartSec !== null) {
         const cutoff = Math.min(windowStartSec, asOfExclusiveSec);
-        const whereParts = ['is_synthetic = 0', 'timestamp > 0', 'timestamp < ?', ...fullFilt.clauses];
-        const sql = `SELECT DISTINCT strftime('%Y-%m-%d', timestamp, 'unixepoch', 'localtime') AS d FROM event_index WHERE ${whereParts.join(' AND ')}`;
+        const whereParts = [activeNonSynth, 'timestamp > 0', 'timestamp < ?', ...fullFilt.clauses];
+        const sql = `SELECT DISTINCT strftime('%Y-%m-%d', timestamp, 'unixepoch', 'localtime') AS d FROM ${src.table} WHERE ${whereParts.join(' AND ')}`;
         for (const row of conn.prepare(sql).all(cutoff, ...fullFilt.params) as Array<{ d?: unknown }>) {
             if (typeof row.d === 'string' && row.d.length === 10) priorActiveDates.add(row.d);
         }
@@ -252,19 +256,19 @@ export function preloadInsightsMetaFromIndex(
         // Pre-deduplicate raw session columns in C (SELECT DISTINCT) before invoking JS UDF gb_scoped_session_key
         // so UDF callbacks scale with unique sessions (~hundreds) rather than raw events (~100k+).
         const preSessWhere = [
-            'is_synthetic = 0',
+            activeNonSynth,
             'timestamp > 0',
             'timestamp < ?',
             '(input_tokens + cached_tokens + cache_write_tokens) > 0',
             ...fullFilt.clauses,
         ].join(' AND ');
         const hasAnyPrePrompt = Boolean(
-            conn.prepare(`SELECT 1 AS ok FROM event_index WHERE ${preSessWhere} LIMIT 1`).get(cutoff, ...fullFilt.params)?.ok
+            conn.prepare(`SELECT 1 AS ok FROM ${src.table} WHERE ${preSessWhere} LIMIT 1`).get(cutoff, ...fullFilt.params)?.ok
         );
         if (hasAnyPrePrompt) {
             registerScopedSessionKeyFunction(conn);
             const inWinWhere = [
-                'is_synthetic = 0',
+                activeNonSynth,
                 'timestamp >= ?',
                 'timestamp < ?',
                 ...fullFilt.clauses,
@@ -273,14 +277,14 @@ export function preloadInsightsMetaFromIndex(
                 SELECT gb_scoped_session_key(account_id, account_email_lower, env_kind, env_id, env_label, trajectory_id, source_id, db_file) AS sk
                 FROM (
                     SELECT DISTINCT account_id, account_email_lower, env_kind, env_id, env_label, trajectory_id, source_id, db_file
-                    FROM event_index
+                    FROM ${src.table}
                     WHERE ${inWinWhere}
                 )
                 INTERSECT
                 SELECT gb_scoped_session_key(account_id, account_email_lower, env_kind, env_id, env_label, trajectory_id, source_id, db_file) AS sk
                 FROM (
                     SELECT DISTINCT account_id, account_email_lower, env_kind, env_id, env_label, trajectory_id, source_id, db_file
-                    FROM event_index
+                    FROM ${src.table}
                     WHERE ${preSessWhere}
                 )
             `;
@@ -319,10 +323,12 @@ export function preloadAnnualMetaFromIndex(
     bounds: ReturnType<typeof resolveAnnualReportBounds>,
     nowMs: number,
 ): { meta: AnnualReportPreloadedMeta; windowRowCount: number; scopeRollup?: LedgerScopeRollup } {
+    const src = resolveActiveEventsSource(conn);
+    const activeNonSynth = src.nonSyntheticActiveCond();
     const asOfExclusiveSec = Math.floor(nowMs / 1000) + 1;
     const effectiveEndExclusiveSec = Math.min(bounds.endExclusiveSec, asOfExclusiveSec);
     const filt = buildEventIndexFilterWhere(queryOpts, '', conn);
-    const whereParts = ['is_synthetic = 0', 'timestamp > 0', 'timestamp < ?', ...filt.clauses];
+    const whereParts = [activeNonSynth, 'timestamp > 0', 'timestamp < ?', ...filt.clauses];
     const whereSql = whereParts.join(' AND ');
     const baseParams: Array<string | number> = [asOfExclusiveSec, ...filt.params];
     const years = new Set<number>();
@@ -346,8 +352,8 @@ export function preloadAnnualMetaFromIndex(
                             MIN(timestamp) AS min_ts,
                             COALESCE(SUM(total_tokens), 0) AS tok,
                             COUNT(*) AS req
-                     FROM event_index
-                     WHERE is_synthetic = 0 AND timestamp > 0 AND timestamp < ?
+                     FROM ${src.table}
+                     WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ?
                      GROUP BY account_id, account_email_lower, env_kind, env_id, env_label, y, in_win`;
         const rows = conn.prepare(sql).all(...inWinParams, asOfExclusiveSec) as Array<{
             account_id?: unknown;
@@ -385,7 +391,7 @@ export function preloadAnnualMetaFromIndex(
                             ${inWinExpr} AS in_win,
                             MIN(timestamp) AS min_ts,
                             COUNT(*) AS req
-                     FROM event_index
+                     FROM ${src.table}
                      WHERE ${whereSql}
                      GROUP BY y, in_win`;
         for (const row of conn.prepare(sql).all(...inWinParams, ...baseParams) as Array<{
@@ -404,8 +410,8 @@ export function preloadAnnualMetaFromIndex(
             const globalRows = conn.prepare(
                 `SELECT account_id, account_email_lower, env_kind, env_id, env_label,
                         COALESCE(SUM(total_tokens), 0) AS tok, COUNT(*) AS req
-                 FROM event_index
-                 WHERE is_synthetic = 0 AND timestamp > 0 AND timestamp < ?
+                 FROM ${src.table}
+                 WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ?
                  GROUP BY account_id, account_email_lower, env_kind, env_id, env_label`
             ).all(asOfExclusiveSec) as Array<{
                 account_id?: unknown;
@@ -430,7 +436,7 @@ export function preloadAnnualMetaFromIndex(
             }
         } else {
             for (const row of conn.prepare(
-                "SELECT DISTINCT account_id, account_email_lower FROM event_index WHERE is_synthetic = 0 AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower <> ''"
+                `SELECT DISTINCT account_id, account_email_lower FROM ${src.table} WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower <> ''`
             ).all(asOfExclusiveSec) as Array<{ account_id?: unknown; account_email_lower?: unknown }>) {
                 const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
                 const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
@@ -445,13 +451,13 @@ export function preloadAnnualMetaFromIndex(
         const prevWhere = `timestamp >= ? AND timestamp < ? AND ${whereSql}`;
         const prevParams: Array<string | number> = [prevBounds.startSec, prevBounds.endExclusiveSec, ...baseParams];
         const agg = conn.prepare(
-            `SELECT COUNT(*) AS reqs, COALESCE(SUM(total_tokens), 0) AS tokens, COUNT(DISTINCT strftime('%Y-%m-%d', timestamp, 'unixepoch', 'localtime')) AS active_days FROM event_index WHERE ${prevWhere}`
+            `SELECT COUNT(*) AS reqs, COALESCE(SUM(total_tokens), 0) AS tokens, COUNT(DISTINCT strftime('%Y-%m-%d', timestamp, 'unixepoch', 'localtime')) AS active_days FROM ${src.table} WHERE ${prevWhere}`
         ).get(...prevParams) as { reqs?: unknown; tokens?: unknown; active_days?: unknown } | undefined;
         const reqs = Number(agg?.reqs ?? 0);
         if (reqs > 0) {
             // D08: Aggregate by raw model in SQL, then normalize to base model in worker so index and fallback paths match identically
             const modelRows = conn.prepare(
-                `SELECT model, COALESCE(SUM(total_tokens), 0) AS tok FROM event_index WHERE ${prevWhere} GROUP BY model`
+                `SELECT model, COALESCE(SUM(total_tokens), 0) AS tok FROM ${src.table} WHERE ${prevWhere} GROUP BY model`
             ).all(...prevParams) as Array<{ model?: unknown; tok?: unknown }>;
             const normalizedTotals = new Map<string, number>();
             for (const r of modelRows) {
@@ -499,6 +505,17 @@ export function preloadFallbackAccountIdentityPairs(
 ): Array<readonly [string, string]> {
     const hasEvents = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='events'").get()?.ok);
     if (!hasEvents) return [];
+    if (hasV3EventsTable(conn)) {
+        const pairs: Array<readonly [string, string]> = [];
+        for (const row of conn.prepare(
+            "SELECT DISTINCT account_id, account_email_lower FROM events WHERE is_superseded = 0 AND is_synthetic = 0 AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower <> ''"
+        ).all(asOfExclusiveSec) as Array<{ account_id?: unknown; account_email_lower?: unknown }>) {
+            const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
+            const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
+            if (aid && aem) pairs.push([aid, aem]);
+        }
+        return pairs;
+    }
     const hasAliases = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_aliases'").get()?.ok);
     const sql = hasAliases
         ? `SELECT DISTINCT

@@ -6,7 +6,6 @@ import type { LedgerEvent } from '../usage-ledger.js';
 import { isOwnedByCurrentUser } from '../platform/index.js';
 import {
     bumpAggregateModelCatalogEpoch,
-    ensureEventIndexSchema,
     safeRollback,
 } from '../usage-aggregate.js';
 import { syncRateLocksJsonMirrorBounded } from '../usage-revalue.js';
@@ -21,14 +20,14 @@ import type { LocalSourceReceipt, SyncReceipt } from '../usage-types.js';
 import { compareFeedFreshness } from '../usage-pricing.js';
 import { bt } from '../i18n.js';
 import {
-    EVENT_ALIASES_COMPACT_TABLE_SQL,
     EVENT_ALIAS_SEQUENCES_COMPACT_TABLE_SQL,
-    RATE_LOCKS_COMPACT_TABLE_SQL,
-    RATE_PROFILES_TABLE_SQL,
     STORAGE_COMPACTION_VERSION,
-    ensureEventSeqColumns,
-    isTableWithoutRowid,
 } from './ledger-storage.js';
+import {
+    LEDGER_SCHEMA_VERSION_V3,
+    createV3BaseTables,
+    createV3IndexesAndTriggers,
+} from './ledger-schema-v3.js';
 
 function isValidOptionalDuration(value: unknown): boolean {
     return value === undefined || (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 86400);
@@ -326,7 +325,9 @@ export function isRecoverablePartialInitDb(conn: DatabaseSync, uv: number): bool
             const cols = new Set(
                 (conn.prepare('PRAGMA table_info(events)').all() as Array<{ name?: unknown }>).map(c => String(c.name ?? ''))
             );
-            if (!['event_key', 'timestamp', 'model', 'payload'].every(col => cols.has(col))) {
+            const hasV2Shape = ['event_key', 'timestamp', 'model', 'payload'].every(col => cols.has(col));
+            const hasV3Shape = ['event_key', 'timestamp', 'model', 'input_tokens'].every(col => cols.has(col));
+            if (!hasV2Shape && !hasV3Shape) {
                 return false;
             }
         }
@@ -367,6 +368,7 @@ export function ensureAliasSequenceSchema(db: DatabaseSync): void {
     const columns = db.prepare('PRAGMA table_info(event_aliases)').all();
     if (columns.some(column => column.name === 'created_seq')) {
         db.exec(`
+            DROP TRIGGER IF EXISTS v3_events_superseded_on_event_insert;
             INSERT OR IGNORE INTO event_alias_sequences SELECT legacy_key, COALESCE(created_seq,0) FROM event_aliases;
             CREATE TABLE event_aliases_two_columns(legacy_key TEXT PRIMARY KEY,event_key TEXT NOT NULL) WITHOUT ROWID;
             INSERT INTO event_aliases_two_columns SELECT legacy_key,event_key FROM event_aliases;
@@ -471,62 +473,38 @@ export function ensureLedgerSchemaInitialized(db: DatabaseSync, dbPath: string, 
         }
     })();
     const schemaCacheKey = currentInstanceId ? `${dbIdentity}|${currentInstanceId}` : '';
-    if (version === 2 && schemaCacheKey && initializedDbIdentities.has(schemaCacheKey)) {
+    if (version === LEDGER_SCHEMA_VERSION_V3 && schemaCacheKey && initializedDbIdentities.has(schemaCacheKey)) {
         db.exec('PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL;');
         return;
     }
     db.exec('PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
     let assignedInstance = '';
-    // B03-01: 将全套建表、索引、兼容补列、实例标识与最终 PRAGMA user_version=2 放入同一事务，
-    // 防止中断导致库停留在「有表但 user_version=0」或「user_version=2 但缺核心表」的半成品状态。
+    // B03-01: 将全套建表、索引、触发器、实例标识与最终 PRAGMA user_version=3 放入同一事务，
+    // 防止中断导致库停留在「有表但 user_version=0」或「user_version=3 但缺核心表」的半成品状态。
     db.exec('BEGIN IMMEDIATE;');
     try {
-        db.exec([
-            "CREATE TABLE IF NOT EXISTS events(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, account_id TEXT, model TEXT NOT NULL, payload TEXT NOT NULL);",
-            "CREATE INDEX IF NOT EXISTS events_time ON events(timestamp);",
-            "DROP INDEX IF EXISTS events_account_time;",
-            "CREATE INDEX IF NOT EXISTS events_legacy_key ON events(json_extract(payload,'$.legacy_event_key'));",
-            "CREATE INDEX IF NOT EXISTS events_source_gen ON events(json_extract(payload,'$.source_id'), json_extract(payload,'$.generation_index')) WHERE json_extract(payload,'$.source_id') IS NOT NULL;",
-            "CREATE TABLE IF NOT EXISTS event_revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT,event_key TEXT NOT NULL,timestamp INTEGER NOT NULL,payload TEXT NOT NULL);",
-            "CREATE INDEX IF NOT EXISTS revisions_key ON event_revisions(event_key,seq);",
-            "CREATE INDEX IF NOT EXISTS revisions_time_order ON event_revisions(timestamp,seq,event_key);",
-            "DROP INDEX IF EXISTS revisions_time;",
-            RATE_PROFILES_TABLE_SQL,
-            RATE_LOCKS_COMPACT_TABLE_SQL,
-            EVENT_ALIASES_COMPACT_TABLE_SQL,
-            "CREATE TABLE IF NOT EXISTS rate_changes(version INTEGER PRIMARY KEY,min_event_seq INTEGER NOT NULL);",
-            "CREATE TABLE IF NOT EXISTS snapshot_pins(snapshot_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,expires INTEGER NOT NULL);",
-            "CREATE TABLE IF NOT EXISTS ledger_maintenance(key TEXT PRIMARY KEY,last_run INTEGER NOT NULL);",
-            "CREATE TABLE IF NOT EXISTS ledger_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);",
-            "CREATE TABLE IF NOT EXISTS sync_receipts(source_id TEXT PRIMARY KEY, environment_id TEXT NOT NULL DEFAULT 'local', cursor_offset INTEGER NOT NULL DEFAULT 0, step_offset INTEGER NOT NULL DEFAULT 0, last_modified_sec REAL NOT NULL DEFAULT 0, step_count INTEGER NOT NULL DEFAULT 0, committed_at INTEGER NOT NULL DEFAULT 0, incomplete INTEGER NOT NULL DEFAULT 0, unresolved_ts_offset INTEGER NOT NULL DEFAULT -1);",
-            "CREATE TABLE IF NOT EXISTS sync_receipts_by_env(environment_id TEXT NOT NULL, source_id TEXT NOT NULL, cursor_offset INTEGER NOT NULL DEFAULT 0, step_offset INTEGER NOT NULL DEFAULT 0, last_modified_sec REAL NOT NULL DEFAULT 0, step_count INTEGER NOT NULL DEFAULT 0, committed_at INTEGER NOT NULL DEFAULT 0, incomplete INTEGER NOT NULL DEFAULT 0, unresolved_ts_offset INTEGER NOT NULL DEFAULT -1, PRIMARY KEY(environment_id, source_id));",
-            "CREATE TABLE IF NOT EXISTS local_source_receipts(source_id TEXT PRIMARY KEY, mtime_ms REAL NOT NULL DEFAULT 0, size INTEGER NOT NULL DEFAULT 0, wal_mtime_ms REAL NOT NULL DEFAULT 0, wal_size INTEGER NOT NULL DEFAULT 0, projection_version INTEGER NOT NULL DEFAULT 0, committed_at INTEGER NOT NULL DEFAULT 0);",
-            "CREATE TABLE IF NOT EXISTS quota_cycle_snapshots(snapshot_key TEXT PRIMARY KEY, account_id TEXT NOT NULL DEFAULT '', account_email TEXT NOT NULL DEFAULT '', account_email_lower TEXT NOT NULL DEFAULT '', subscription_tier TEXT NOT NULL DEFAULT '', environment_kind TEXT NOT NULL DEFAULT 'local', environment_id TEXT NOT NULL DEFAULT 'local', pool_key TEXT NOT NULL, pool_display_name TEXT NOT NULL DEFAULT '', is_standalone INTEGER NOT NULL DEFAULT 0, included_subfamilies TEXT NOT NULL DEFAULT '[]', excluded_subfamilies TEXT NOT NULL DEFAULT '[]', window_kind TEXT NOT NULL, cycle_start_sec INTEGER NOT NULL, cycle_reset_sec INTEGER NOT NULL, cycle_bucket_sec INTEGER NOT NULL, min_remaining_pct REAL NOT NULL, latest_remaining_pct REAL NOT NULL, max_used_pct REAL NOT NULL, first_observed_at INTEGER NOT NULL, last_observed_at INTEGER NOT NULL, peak_observed_at INTEGER NOT NULL, observation_count INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT 'live');",
-            "CREATE TABLE IF NOT EXISTS quota_cycle_snapshot_observations(snapshot_key TEXT NOT NULL, observed_at INTEGER NOT NULL, remaining_pct REAL NOT NULL, subscription_tier TEXT, environment_kind TEXT, environment_id TEXT, pool_display_name TEXT, is_standalone INTEGER, included_subfamilies TEXT, excluded_subfamilies TEXT, cycle_start_sec INTEGER, cycle_reset_sec INTEGER, has_meta INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(snapshot_key, observed_at));",
-            "CREATE TABLE IF NOT EXISTS quota_cycle_snapshot_legacy_bounds(snapshot_key TEXT PRIMARY KEY, legacy_first_observed_at INTEGER NOT NULL, legacy_last_observed_at INTEGER NOT NULL);",
-            "CREATE INDEX IF NOT EXISTS quota_cycle_snapshots_reset ON quota_cycle_snapshots(cycle_reset_sec, pool_key, window_kind);",
-            "CREATE INDEX IF NOT EXISTS quota_cycle_snapshots_acc_reset ON quota_cycle_snapshots(account_id, cycle_reset_sec);",
-            "CREATE INDEX IF NOT EXISTS quota_cycle_snapshots_email_reset ON quota_cycle_snapshots(account_email_lower, cycle_reset_sec);",
-        ].join('\n'));
+        // Recoverable empty partial v2 init (user_version=0, zero rows) gets cleanly replaced with v3 schema
+        if (version === 0) {
+            const existingEventsCols = new Set(
+                (db.prepare('PRAGMA table_info(events)').all() as Array<{ name?: unknown }>).map(c => String(c.name ?? '')),
+            );
+            if (existingEventsCols.has('payload')) {
+                db.exec('DROP TABLE IF EXISTS event_index; DROP TABLE IF EXISTS events;');
+            }
+        }
+        createV3BaseTables(db);
         ensureQuotaObsMetaColumns(db);
         ensureAliasSequenceSchema(db);
+        createV3IndexesAndTriggers(db);
         const syncReceiptCols = new Set((db.prepare('PRAGMA table_info(sync_receipts)').all() as Array<{ name: string }>).map(column => column.name));
         if (!syncReceiptCols.has('incomplete')) db.exec('ALTER TABLE sync_receipts ADD COLUMN incomplete INTEGER NOT NULL DEFAULT 0');
         if (!syncReceiptCols.has('unresolved_ts_offset')) db.exec('ALTER TABLE sync_receipts ADD COLUMN unresolved_ts_offset INTEGER NOT NULL DEFAULT -1');
-        if (!(db.prepare('PRAGMA table_info(events)').all() as Array<{ name: string }>).some(column => column.name === 'observed_at')) db.exec('ALTER TABLE events ADD COLUMN observed_at REAL NOT NULL DEFAULT 0');
-        ensureEventSeqColumns(db);
-        db.exec('INSERT INTO event_revisions(event_key,timestamp,payload) SELECT event_key,timestamp,payload FROM events WHERE updated_seq = 0 AND NOT EXISTS(SELECT 1 FROM event_revisions LIMIT 1);');
-        ensureEventIndexSchema(db);
-        if (
-            isTableWithoutRowid(db, 'rate_locks') &&
-            isTableWithoutRowid(db, 'event_aliases') &&
-            isTableWithoutRowid(db, 'event_alias_sequences')
-        ) {
+        if (version === 0) {
             db.prepare("INSERT OR IGNORE INTO ledger_meta(key,value) VALUES('storage_compaction_v', ?)").run(STORAGE_COMPACTION_VERSION);
         }
         db.prepare("INSERT OR IGNORE INTO ledger_meta(key,value) VALUES('ledger_instance_id', ?)").run(randomUUID());
         assignedInstance = String((db.prepare("SELECT value FROM ledger_meta WHERE key='ledger_instance_id'").get() as { value?: unknown } | undefined)?.value ?? '');
-        db.exec('PRAGMA user_version=2;');
+        db.exec(`PRAGMA user_version=${LEDGER_SCHEMA_VERSION_V3};`);
         db.exec('COMMIT;');
     } catch (error) {
         safeRollback(db);

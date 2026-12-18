@@ -12,6 +12,12 @@ import {
     rateProfilesLeftJoinSql,
     resolvedRatePriceExpr,
 } from './ledger-storage.js';
+import {
+    V3_EVENTS_SELECT_EVENT_COLS,
+    hasV3EventsTable,
+    resolveActiveEventsSource,
+    v3RowToLedgerEvent,
+} from './ledger-schema-v3.js';
 
 export const EVENT_INDEX_SCHEMA_VERSION = '2';
 
@@ -102,9 +108,10 @@ export function hasLegacyEmailOnlyIndexRows(conn: DatabaseSync, emailLower: stri
     const clean = typeof emailLower === 'string' ? emailLower.trim().toLowerCase() : '';
     if (!clean) return false;
     try {
+        const src = resolveActiveEventsSource(conn);
         return Boolean(
             conn.prepare(
-                "SELECT 1 AS ok FROM event_index WHERE is_synthetic = 0 AND account_id = '' AND account_email_lower = ? LIMIT 1"
+                `SELECT 1 AS ok FROM ${src.table} WHERE ${src.nonSyntheticActiveCond()} AND account_id = '' AND account_email_lower = ? LIMIT 1`
             ).get(clean)?.ok
         );
     } catch {
@@ -168,7 +175,14 @@ export function buildInsightEventIndexSelectQuery(options: {
     orderBySessionGroup?: boolean;
     conn?: DatabaseSync;
 }): { sql: string; params: Array<string | number> } {
-    const baseWhereParts = ['ei.is_synthetic = 0'];
+    const src = options.conn ? resolveActiveEventsSource(options.conn) : {
+        isV3: false,
+        table: 'event_index' as const,
+        activeCond: () => '1 = 1',
+        nonSyntheticActiveCond: (alias = '') => `${alias ? `${alias}.` : ''}is_synthetic = 0`,
+        seqCol: 'last_seq' as const,
+    };
+    const baseWhereParts = [src.nonSyntheticActiveCond('ei')];
     const baseParams: Array<string | number> = [];
     if (typeof options.startSec === 'number' && Number.isFinite(options.startSec) && options.startSec > 0) {
         baseWhereParts.push('ei.timestamp >= ?');
@@ -186,7 +200,7 @@ export function buildInsightEventIndexSelectQuery(options: {
     let hasTurnIndexCol = true;
     let hasTurnActiveCol = true;
     let hasTurnToolCallsCol = true;
-    if (options.conn) {
+    if (options.conn && !src.isV3) {
         try {
             const colNames = new Set(
                 (options.conn.prepare('PRAGMA table_info(event_index)').all() as Array<{ name?: unknown }>)
@@ -215,7 +229,7 @@ export function buildInsightEventIndexSelectQuery(options: {
         hasTrajectoryIdCol ? 'ei.trajectory_id' : "'' AS trajectory_id",
         hasGenerationIndexCol ? 'ei.generation_index' : 'NULL AS generation_index',
         hasExecutionCol ? 'ei.execution' : "'' AS execution",
-        hasAccountTypeCol ? 'ei.account_type' : "'unknown' AS account_type",
+        hasAccountTypeCol ? "COALESCE(NULLIF(ei.account_type, ''), 'unknown') AS account_type" : "'unknown' AS account_type",
     ].join(', ');
     const tsKindSelect = hasTimestampKindCol ? 'ei.timestamp_kind' : "'' AS timestamp_kind";
     const turnColsSelect = [
@@ -226,21 +240,22 @@ export function buildInsightEventIndexSelectQuery(options: {
     const hasRateProfiles = Boolean(options.hasRateLocks && options.conn && hasRateProfilesTable(options.conn));
     const rateProfileJoin = rateProfilesLeftJoinSql('rl', 'rp', hasRateProfiles);
     const ratePriceExpr = resolvedRatePriceExpr('rl', 'rp', hasRateProfiles);
+    const accConfExpr = src.isV3 ? "COALESCE(NULLIF(ei.account_confidence, ''), 'unknown') AS account_confidence" : 'ei.account_confidence';
     const selectCols = options.hasRateLocks
-        ? `SELECT ei.event_key, ei.timestamp, ei.account_id, ei.account_email_lower, ei.account_confidence, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort,
+        ? `SELECT ei.event_key, ei.timestamp, ei.account_id, ei.account_email_lower, ${accConfExpr}, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort,
                   ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
                   ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
                   ${extColsSelect}, ${tsKindSelect}, ${turnColsSelect},
                   rl.usd AS lock_usd, ${ratePriceExpr} AS lock_unit_price
-           FROM event_index ei
+           FROM ${src.table} ei
            LEFT JOIN rate_locks rl ON rl.event_key = ei.event_key
            ${rateProfileJoin}`
-        : `SELECT ei.event_key, ei.timestamp, ei.account_id, ei.account_email_lower, ei.account_confidence, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort,
+        : `SELECT ei.event_key, ei.timestamp, ei.account_id, ei.account_email_lower, ${accConfExpr}, ei.env_kind, ei.env_id, ei.env_label, ei.model, ei.thinking_effort,
                   ei.input_tokens, ei.output_tokens, ei.cached_tokens, ei.cache_write_tokens, ei.total_tokens,
                   ei.streaming_duration_seconds, ei.ttft_seconds, ei.source_id, ei.db_file, ei.legacy_event_key,
                   ${extColsSelect}, ${tsKindSelect}, ${turnColsSelect},
                   NULL AS lock_usd, NULL AS lock_unit_price
-           FROM event_index ei`;
+           FROM ${src.table} ei`;
     if (options.orderBySessionGroup && options.conn) {
         registerSessionGroupKeyFunction(options.conn);
     }
@@ -447,6 +462,9 @@ export function isEventIndexCurrent(
     revision: number,
     options?: { verifyCounts?: boolean },
 ): boolean {
+    if (hasV3EventsTable(db)) {
+        return true;
+    }
     try {
         const schemaRow = db.prepare("SELECT value FROM ledger_meta WHERE key='event_index_schema'").get() as { value?: unknown } | undefined;
         if (schemaRow?.value !== EVENT_INDEX_SCHEMA_VERSION) return false;
@@ -490,10 +508,11 @@ export function createLegacyRateLockVerifier(
     options?: { cacheResults?: boolean },
 ): LegacyRateLockVerifier {
     const cacheResults = options?.cacheResults !== false;
+    const isV3 = hasV3EventsTable(db);
     const hasAliases = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_aliases'").get()?.ok);
     const hasEvents = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='events'").get()?.ok);
-    const hasEventIndex = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_index'").get()?.ok);
-    const useIndexForSiblingCheck = cacheResults && hasEventIndex && (() => {
+    const hasEventIndex = !isV3 && Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_index'").get()?.ok);
+    const useIndexForSiblingCheck = !isV3 && cacheResults && hasEventIndex && (() => {
         try {
             const rev = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
             return isEventIndexCurrent(db, rev);
@@ -509,11 +528,15 @@ export function createLegacyRateLockVerifier(
         }
     };
     const selectAlias = hasAliases ? tryPrepare('SELECT event_key FROM event_aliases WHERE legacy_key = ?') : null;
-    const selectEventByKey = hasEvents ? tryPrepare('SELECT payload FROM events WHERE event_key = ?') : null;
-    const selectSiblingFromIndex = useIndexForSiblingCheck
-        ? tryPrepare('SELECT event_key FROM event_index WHERE legacy_event_key = ? AND event_key <> ? LIMIT 1')
+    const selectEventByKey = hasEvents
+        ? tryPrepare(isV3 ? `SELECT ${V3_EVENTS_SELECT_EVENT_COLS('e')} FROM events e WHERE e.event_key = ?` : 'SELECT payload FROM events WHERE event_key = ?')
         : null;
-    const selectSiblingFromEvents = !useIndexForSiblingCheck && hasEvents
+    const selectSiblingFromIndex = isV3
+        ? tryPrepare('SELECT event_key FROM events WHERE is_superseded = 0 AND legacy_event_key = ? AND event_key <> ? LIMIT 1')
+        : useIndexForSiblingCheck
+            ? tryPrepare('SELECT event_key FROM event_index WHERE legacy_event_key = ? AND event_key <> ? LIMIT 1')
+            : null;
+    const selectSiblingFromEvents = !isV3 && !useIndexForSiblingCheck && hasEvents
         ? tryPrepare(
             hasAliases
                 ? "SELECT e.event_key FROM events e LEFT JOIN event_aliases a ON a.legacy_key = e.event_key WHERE a.legacy_key IS NULL AND e.event_key <> ? AND json_extract(e.payload, '$.legacy_event_key') = ? LIMIT 1"
@@ -521,6 +544,19 @@ export function createLegacyRateLockVerifier(
         )
         : null;
     const cache = cacheResults ? new Map<string, boolean>() : null;
+
+    const decodeLegacyEventRow = (row: Record<string, unknown> | undefined): LedgerEvent | null => {
+        if (!row) return null;
+        if (isV3) {
+            return typeof row.event_key === 'string' && row.event_key ? v3RowToLedgerEvent(row) : null;
+        }
+        if (!row.payload) return null;
+        try {
+            return JSON.parse(String(row.payload)) as LedgerEvent;
+        } catch {
+            return null;
+        }
+    };
 
     const check = (
         eventKey: string,
@@ -532,28 +568,20 @@ export function createLegacyRateLockVerifier(
         if (aliasRow && typeof aliasRow.event_key === 'string' && aliasRow.event_key) {
             if (aliasRow.event_key !== eventKey) return false;
             if (selectEventByKey && eventMeta) {
-                const legacyEvRow = selectEventByKey.get(legacyKey) as { payload?: unknown } | undefined;
-                if (legacyEvRow?.payload) {
-                    try {
-                        const parsed = JSON.parse(String(legacyEvRow.payload)) as LedgerEvent;
-                        if (!isCompatibleLegacyEventMatch(eventMeta, parsed)) return false;
-                    } catch {
-                        return false;
-                    }
+                const legacyEvRow = selectEventByKey.get(legacyKey) as Record<string, unknown> | undefined;
+                if (legacyEvRow) {
+                    const parsed = decodeLegacyEventRow(legacyEvRow);
+                    if (!parsed || !isCompatibleLegacyEventMatch(eventMeta, parsed)) return false;
                 }
             }
             return true;
         }
         if (selectEventByKey) {
-            const legacyEvRow = selectEventByKey.get(legacyKey) as { payload?: unknown } | undefined;
-            if (legacyEvRow?.payload) {
+            const legacyEvRow = selectEventByKey.get(legacyKey) as Record<string, unknown> | undefined;
+            if (legacyEvRow && (isV3 ? Boolean(legacyEvRow.event_key) : Boolean(legacyEvRow.payload))) {
                 if (!eventMeta) return false;
-                try {
-                    const parsed = JSON.parse(String(legacyEvRow.payload)) as LedgerEvent;
-                    if (!isCompatibleLegacyEventMatch(eventMeta, parsed)) return false;
-                } catch {
-                    return false;
-                }
+                const parsed = decodeLegacyEventRow(legacyEvRow);
+                if (!parsed || !isCompatibleLegacyEventMatch(eventMeta, parsed)) return false;
             }
         }
         if (selectSiblingFromIndex) {

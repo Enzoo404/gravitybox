@@ -5,6 +5,7 @@ import {
     type LedgerEvent,
 } from '../usage-types.js';
 import { buildPinnedRevisionCte } from './ledger-storage.js';
+import { hasV3EventsTable, resolveActiveEventsSource } from './ledger-schema-v3.js';
 
 const SESSION_UUID_DB_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(?:db|pb)$/i;
 
@@ -314,10 +315,12 @@ export function isEmailSharedAcrossMultipleIds(
                 if (distinctIds.size > 1) return true;
             }
         }
-    } else if (options?.useIndex) {
+    } else if (options?.useIndex || hasV3EventsTable(conn)) {
+        const src = resolveActiveEventsSource(conn);
+        const baseCond = src.nonSyntheticActiveCond();
         const sql = asOf !== null
-            ? "SELECT DISTINCT account_id FROM event_index WHERE is_synthetic = 0 AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower = ? LIMIT 2"
-            : "SELECT DISTINCT account_id FROM event_index WHERE is_synthetic = 0 AND account_id <> '' AND account_email_lower = ? LIMIT 2";
+            ? `SELECT DISTINCT account_id FROM ${src.table} WHERE ${baseCond} AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower = ? LIMIT 2`
+            : `SELECT DISTINCT account_id FROM ${src.table} WHERE ${baseCond} AND account_id <> '' AND account_email_lower = ? LIMIT 2`;
         const rows = (asOf !== null
             ? conn.prepare(sql).all(asOf, cleanEmail)
             : conn.prepare(sql).all(cleanEmail)) as Array<{ account_id?: unknown }>;

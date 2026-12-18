@@ -1,3 +1,4 @@
+import { resolveActiveEventsSource } from './ledger-schema-v3.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type {
     QuotaCycleSnapshotQueryOptions,
@@ -425,24 +426,26 @@ export function readQuotaCycleSnapshotsForInsights(
         }
     }
 
+    const evSrc = resolveActiveEventsSource(conn);
+    const evBaseCond = evSrc.nonSyntheticActiveCond();
     const probeIndexByIdAndEmail = useIndex
         ? conn.prepare(
-            "SELECT 1 AS ok FROM event_index WHERE is_synthetic = 0 AND timestamp >= ? AND timestamp <= ? AND timestamp < ? AND (account_id = ? OR (account_id = '' AND account_email_lower = ?)) LIMIT 1"
+            `SELECT 1 AS ok FROM ${evSrc.table} WHERE ${evBaseCond} AND timestamp >= ? AND timestamp <= ? AND timestamp < ? AND (account_id = ? OR (account_id = '' AND account_email_lower = ?)) LIMIT 1`
         )
         : null;
     const probeIndexByIdOnly = useIndex
         ? conn.prepare(
-            'SELECT 1 AS ok FROM event_index WHERE is_synthetic = 0 AND timestamp >= ? AND timestamp <= ? AND timestamp < ? AND account_id = ? LIMIT 1'
+            `SELECT 1 AS ok FROM ${evSrc.table} WHERE ${evBaseCond} AND timestamp >= ? AND timestamp <= ? AND timestamp < ? AND account_id = ? LIMIT 1`
         )
         : null;
     const probeIndexByEmailOnly = useIndex
         ? conn.prepare(
-            'SELECT 1 AS ok FROM event_index WHERE is_synthetic = 0 AND timestamp >= ? AND timestamp <= ? AND timestamp < ? AND account_email_lower = ? LIMIT 1'
+            `SELECT 1 AS ok FROM ${evSrc.table} WHERE ${evBaseCond} AND timestamp >= ? AND timestamp <= ? AND timestamp < ? AND account_email_lower = ? LIMIT 1`
         )
         : null;
     const probeIndexAnon = useIndex
         ? conn.prepare(
-            "SELECT 1 AS ok FROM event_index WHERE is_synthetic = 0 AND timestamp >= ? AND timestamp <= ? AND timestamp < ? AND account_id = '' AND account_email_lower = '' LIMIT 1"
+            `SELECT 1 AS ok FROM ${evSrc.table} WHERE ${evBaseCond} AND timestamp >= ? AND timestamp <= ? AND timestamp < ? AND account_id = '' AND account_email_lower = '' LIMIT 1`
         )
         : null;
     const probeFallbackEventsTime = !useIndex

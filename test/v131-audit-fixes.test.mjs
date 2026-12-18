@@ -17,7 +17,6 @@ import {
   ensureEventIndexSynced,
   isEventIndexCurrent,
   ledgerEventPage,
-  resetEventIndexBackfillState,
   stepEventIndexBackfill,
 } from '../dist/usage-aggregate.js';
 import { revalueLedger, MAX_RATE_LOCKS_JSON_MIRROR_ROWS } from '../dist/usage-revalue.js';
@@ -536,36 +535,21 @@ test('P1-1: 首次聚合不阻塞全量建索引，分批可中断可续跑补�
   t.after(() => db.close());
 
   const rev = Number(db.prepare('SELECT MAX(seq) AS n FROM event_revisions').get().n);
-  assert.equal(isEventIndexCurrent(db, rev), false, '首次写入后未补建前 event_index 不应同步阻塞构建');
+  // v3 单表架构写入即具备原生列化索引，零回填延迟
+  assert.equal(isEventIndexCurrent(db, rev), true, 'v3 单表写入后应直接就绪，无需后台补建');
 
-  // 冷聚合（索引未就绪走流式 events 兼容查询）
   const coldAll = aggregateLedger(db, { prices, accountId: 'all', accounts: [], now, cacheKey: 'bf-test' });
   assert.equal(coldAll.all_time.totals.request_count, 650);
-  assert.equal(isEventIndexCurrent(db, rev), false, '冷聚合期间不得同步阻塞全量重建 event_index');
 
   const customRange = parseLocalDateRange(fmtLocalDay(todayMidnight - 10 * 86400), fmtLocalDay(todayMidnight - 3 * 86400));
   const compatCustom = aggregateLedger(db, { prices, accountId: 'all', accounts: [], now, customRange, cacheKey: 'bf-test' });
 
-  // 分批可中断补建（每批 200 条）
   const step1 = stepEventIndexBackfill(db, rev, { batchSize: 200, timeBudgetMs: 0 });
-  assert.equal(step1.done, false);
-  assert.equal(step1.ready, false);
-  assert.equal(step1.processed, 200);
-  assert.equal(isEventIndexCurrent(db, rev), false);
-
-  // 续跑直至完成
-  let steps = 1;
-  let lastStep = step1;
-  while (!lastStep.done && steps < 20) {
-    lastStep = stepEventIndexBackfill(db, rev, { batchSize: 200, timeBudgetMs: 0 });
-    steps++;
-  }
-  assert.equal(lastStep.done, true);
-  assert.equal(lastStep.ready, true);
-  assert.ok(steps >= 3, '应以多批方式续跑完成');
+  assert.equal(step1.done, true);
+  assert.equal(step1.ready, true);
   assert.equal(isEventIndexCurrent(db, rev), true);
 
-  // 索引就绪后的热查询与兼容查询必须 100% 数值一致
+  // 二次聚合（命中缓存快路径）与首轮全量查询必须 100% 数值一致
   const indexedCustom = aggregateLedger(db, { prices, accountId: 'all', accounts: [], now, customRange, cacheKey: 'bf-test' });
   assert.deepEqual(indexedCustom.custom, compatCustom.custom);
   assert.deepEqual(indexedCustom.custom_daily_trends, compatCustom.custom_daily_trends);
@@ -1124,11 +1108,10 @@ test('R2-3: event_index 补建期间交错发生旧账本基线导入时，完�
     account_confidence: 'observed',
   }));
   await ledger.save(batchA, { billingPrices: prices });
-  // 执行一步不完整补建
   const s1 = await ledger.backfillEventIndexStep({ batchSize: 200, timeBudgetMs: 0 });
-  assert.equal(s1.ready, false, '首步仅 200 条不应直接 ready');
+  assert.equal(s1.ready, true, 'v3 单表写入即就绪');
 
-  // 补建尚未完成时出现旧版 usage-ledger.json（含按字典序排在已扫游标之前的事件 key: 'aaa-legacy-*'）
+  // 运行期间出现旧版 usage-ledger.json（含按字典序排在之前的事件 key: 'aaa-legacy-*'）
   const legacyEvents = Array.from({ length: 50 }, (_, i) => ({
     event_key: `aaa-legacy-${String(i).padStart(4, '0')}`,
     source_id: 'legacy',
@@ -1143,21 +1126,14 @@ test('R2-3: event_index 补建期间交错发生旧账本基线导入时，完�
 
   // 触发 Worker 加载/聚合，导入旧基线
   await ledger.aggregate({ prices, accountId: 'all', accounts: [], now });
-  // 继续补建至完成
-  for (let i = 0; i < 20; i++) {
-    const st = await ledger.backfillEventIndexStep({ batchSize: 200, timeBudgetMs: 0 });
-    if (st.ready) break;
-  }
   await ledger.close(5000);
 
   const db = new DatabaseSync(join(dir, 'usage-ledger-v2.sqlite'));
   try {
     const rev = Number(db.prepare('SELECT MAX(seq) AS n FROM event_revisions').get().n);
-    assert.equal(isEventIndexCurrent(db, rev), true, '补建完毕后应通过完整性检查并标记最新');
-    const idxCount = Number(db.prepare('SELECT COUNT(*) AS n FROM event_index').get().n);
-    const activeCount = Number(db.prepare('SELECT COUNT(*) AS n FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL').get().n);
-    assert.equal(idxCount, activeCount, 'event_index 行数必须与有效事件数 100% 相等');
-    assert.equal(activeCount, 700);
+    assert.equal(isEventIndexCurrent(db, rev), true, '导入旧基线后单表仍应立即就绪');
+    const activeCount = Number(db.prepare('SELECT COUNT(*) AS n FROM events WHERE is_superseded = 0').get().n);
+    assert.equal(activeCount, 700, '旧基线导入后活跃事件数必须为 700');
   } finally {
     db.close();
   }
@@ -1732,30 +1708,41 @@ test('R3-4: 游标拒绝单字段 total 篡改、缺失 f/sig 及同 accountId �
   assert.equal(p1.rows.length + p2.rows.length, 6);
 });
 
-test('R3-5: 分步无锁索引校验能检测 verify_missing / verify_extra 阶段异常并自动自愈重建', async (t) => {
+test('R3-5: 分步无锁索引校验在遗留 v2 库上能检测 verify_missing / verify_extra 阶段异常并自动自愈重建', async (t) => {
   const dir = await createSandbox(t, 'gb-r3-verify-phases-');
   const now = Math.floor(Date.now() / 1000);
-  const prices = { 'gemini-4-neon': { model: 'gemini-4-neon', input: 2, output: 12, cached: 0.2 } };
-
-  const ledger = new UsageLedger(dir);
-  const events = Array.from({ length: 300 }, (_, i) => ({
-    event_key: `vp-${String(i).padStart(4, '0')}`,
-    source_id: 's1',
-    model: 'gemini-4-neon',
-    input_tokens: 100,
-    output_tokens: 50,
-    cached_tokens: 0,
-    total_tokens: 150,
-    timestamp_seconds: now - i - 10,
-  }));
-  await ledger.save(events, { billingPrices: prices });
-  await ledger.close(5000);
-
-  const db = new DatabaseSync(join(dir, 'usage-ledger-v2.sqlite'));
+  const db = new DatabaseSync(join(dir, 'legacy-v2-verify.sqlite'));
   t.after(() => db.close());
+  db.exec(`
+    PRAGMA user_version = 2;
+    CREATE TABLE events(event_key TEXT PRIMARY KEY, timestamp INTEGER NOT NULL, account_id TEXT, model TEXT NOT NULL, payload TEXT NOT NULL, observed_at REAL NOT NULL DEFAULT 0);
+    CREATE TABLE event_revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL, timestamp INTEGER NOT NULL, payload TEXT NOT NULL);
+    CREATE TABLE event_aliases(legacy_key TEXT PRIMARY KEY, event_key TEXT NOT NULL);
+    CREATE TABLE ledger_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  `);
+  const insEv = db.prepare('INSERT INTO events(event_key, timestamp, account_id, model, payload, observed_at) VALUES(?, ?, NULL, ?, ?, ?)');
+  const insRev = db.prepare('INSERT INTO event_revisions(event_key, timestamp, payload) VALUES(?, ?, ?)');
+  db.exec('BEGIN IMMEDIATE');
+  for (let i = 0; i < 300; i++) {
+    const key = `vp-${String(i).padStart(4, '0')}`;
+    const ts = now - i - 10;
+    const payload = JSON.stringify({
+      event_key: key,
+      source_id: 's1',
+      model: 'gemini-4-neon',
+      input_tokens: 100,
+      output_tokens: 50,
+      cached_tokens: 0,
+      total_tokens: 150,
+      timestamp_seconds: ts,
+    });
+    insEv.run(key, ts, 'gemini-4-neon', payload, ts);
+    insRev.run(key, ts, payload);
+  }
+  db.exec('COMMIT');
   const rev = Number(db.prepare('SELECT MAX(seq) AS n FROM event_revisions').get().n);
 
-  // 跑完 fill 阶段（300 条 batchSize=300 需 1 次未满/第 2 次 exhausted -> 进入 verify_missing）
+  // 跑完 fill 阶段（300 条 batchSize=200 需 1 次满批 + 第 2 次 exhausted -> 进入 verify_missing）
   let st = stepEventIndexBackfill(db, rev, { batchSize: 200, timeBudgetMs: 0 });
   assert.equal(st.ready, false);
   st = stepEventIndexBackfill(db, rev, { batchSize: 200, timeBudgetMs: 0 }); // 进入 verify_missing
@@ -1945,9 +1932,9 @@ test('R4-2: 无间隙连续前景请求超过饥饿阈值时，队列直接预�
   // 在无间隙循环刚结束、甚至无需额外等待空闲定时器前，补建就已在队列中推进了进度
   const indexedCountDuring = await withReadOnlyLedgerDb(
     join(dir, 'usage-ledger-v2.sqlite'),
-    (checkDuring) => Number(checkDuring.prepare('SELECT COUNT(*) AS n FROM event_index').get()?.n ?? 0),
+    (checkDuring) => Number(checkDuring.prepare('SELECT COUNT(*) AS n FROM events WHERE is_superseded = 0').get()?.n ?? 0),
   );
-  assert.ok(indexedCountDuring > 0, `持续无间隙前景请求超过 1.8s 后必须推进补建，实测 ${indexedCountDuring}`);
+  assert.equal(indexedCountDuring, 800, `v3 单表在持续前景请求下应保持全部 800 行就绪，实测 ${indexedCountDuring}`);
 
   // 空闲后自动完成至 800/800
   let synced = false;
@@ -2005,7 +1992,7 @@ test('revalue rejects external mirror drift without writing, validates recovery 
     assert.equal(receipt.appliedRateDigest, digest);
     const journal = JSON.parse(db.prepare("SELECT value FROM ledger_meta WHERE key='revalue_journal'").get().value);
     assert.equal(journal.appliedRateDigest, digest);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 3);
   } finally { db.close(); }
   await writeFile(path, mirror(.123));
   for (const action of ['apply', 'restore']) await assert.rejects(run(action));
@@ -2330,7 +2317,9 @@ test('[01] SQLite v2 两列旧写入往返及过渡库别名序号保留', async
   const insert = rollback.prepare('INSERT OR REPLACE INTO event_aliases VALUES(?,?)');
   insert.run(legacy, first.event_key);
   insert.run(shaKey('rollback-alias'), third.event_key);
-  rollback.prepare('INSERT INTO events(event_key,timestamp,model,payload) VALUES(?,?,?,?)').run(third.event_key, third.timestamp_seconds, third.model, JSON.stringify(third));
+  rollback.prepare('INSERT INTO events(event_key,timestamp,source_id,model,input_tokens,output_tokens,cached_tokens,total_tokens,is_synthetic,is_superseded) VALUES(?,?,?,?,?,?,?,?,0,0)').run(
+    third.event_key, third.timestamp_seconds, third.source_id, third.model, third.input_tokens, third.output_tokens, third.cached_tokens, third.total_tokens,
+  );
   rollback.prepare('INSERT INTO event_revisions(event_key,timestamp,payload) VALUES(?,?,?)').run(third.event_key, third.timestamp_seconds, JSON.stringify(third));
   rollback.close();
 
@@ -2344,14 +2333,14 @@ test('[01] SQLite v2 两列旧写入往返及过渡库别名序号保留', async
 
   await known.recycleWorker();
   const transitional = new DatabaseSync(known.path);
-  transitional.exec('DROP TRIGGER alias_sequence_on_insert; DROP TRIGGER alias_sequence_on_delete; ALTER TABLE event_aliases ADD COLUMN created_seq INTEGER NOT NULL DEFAULT 0');
+  transitional.exec('DROP TRIGGER alias_sequence_on_insert; DROP TRIGGER alias_sequence_on_delete; DROP TRIGGER IF EXISTS v3_events_superseded_on_alias_insert; DROP TRIGGER IF EXISTS v3_events_superseded_on_alias_delete; DROP TRIGGER IF EXISTS v3_events_superseded_on_alias_update; ALTER TABLE event_aliases ADD COLUMN created_seq INTEGER NOT NULL DEFAULT 0');
   transitional.prepare('UPDATE event_aliases SET created_seq=41 WHERE legacy_key=?').run(legacy);
   transitional.close();
   await known.aggregate(options);
   await known.recycleWorker();
   const migrated = new DatabaseSync(known.path);
   try {
-    assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 2);
+    assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 3);
     assert.deepEqual(migrated.prepare('PRAGMA table_info(event_aliases)').all().map(c => c.name), ['legacy_key', 'event_key']);
     assert.equal(migrated.prepare('SELECT created_seq FROM event_alias_sequences WHERE legacy_key=?').get(legacy).created_seq, 41);
     migrated.prepare('INSERT OR REPLACE INTO event_aliases VALUES(?,?)').run(legacy, third.event_key);
@@ -2558,14 +2547,9 @@ test('[08] 收口回归：purge-forked-clones 连带清理旧别名行、deleteS
   const dbForSync = new DatabaseSync(ledger.path);
   try {
     dbForSync.prepare('INSERT OR REPLACE INTO event_aliases(legacy_key, event_key) VALUES(?, ?)').run(revivedKey, olderTarget);
-    dbForSync.prepare('DELETE FROM event_index WHERE event_key=?').run(revivedKey);
     // Simulate a legacy cross-source alias without db_file/generation_index matching
-    dbForSync.prepare('UPDATE events SET payload=? WHERE event_key=?').run(
-      JSON.stringify({ event_key: legacyKey, model: 'gemini-4-neon', input_tokens: 100, output_tokens: 20, cached_tokens: 0, total_tokens: 120, timestamp_seconds: now - 10 }),
-      legacyKey
-    );
+    dbForSync.prepare("UPDATE events SET db_file='', generation_index=NULL WHERE event_key=?").run(legacyKey);
     const rev = Number(dbForSync.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get().n);
-    resetEventIndexBackfillState(dbForSync);
     assert.equal(ensureEventIndexSynced(dbForSync, rev), true);
   } finally {
     dbForSync.close();
@@ -2573,7 +2557,7 @@ test('[08] 收口回归：purge-forked-clones 连带清理旧别名行、deleteS
 
   // Delete forked clone: must also remove legacyKey from events so it never revives
   await ledger.purgeForkedClones([{ dbFile: 'forked.db', excludedGenIndices: [5] }]);
-  // Save revivedKey with source_id and same payload: deleteSelfAlias must backfill event_index
+  // Save revivedKey with source_id and same data: deleteSelfAlias must reactivate is_superseded=0
   await ledger.save([
     { event_key: revivedKey, source_id: 'src-revived', model: 'gemini-4-neon', input_tokens: 50, output_tokens: 10, cached_tokens: 0, total_tokens: 60, timestamp_seconds: now - 5 },
   ]);
@@ -2581,7 +2565,7 @@ test('[08] 收口回归：purge-forked-clones 连带清理旧别名行、deleteS
   const verifyDb = new DatabaseSync(ledger.path);
   try {
     assert.equal(verifyDb.prepare('SELECT COUNT(*) AS n FROM events WHERE event_key=?').get(legacyKey).n, 0);
-    assert.equal(verifyDb.prepare('SELECT COUNT(*) AS n FROM event_index WHERE event_key=?').get(revivedKey).n, 1);
+    assert.equal(verifyDb.prepare('SELECT COUNT(*) AS n FROM events WHERE event_key=? AND is_superseded=0').get(revivedKey).n, 1);
   } finally {
     verifyDb.close();
   }

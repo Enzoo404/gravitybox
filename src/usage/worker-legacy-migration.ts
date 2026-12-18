@@ -10,7 +10,6 @@ import { isOwnedByCurrentUser } from '../platform/index.js';
 import {
     invalidateAggregateIndexCache,
     isCompatibleLegacyEventMatch,
-    resetEventIndexBackfillState,
     safeRollback,
 } from '../usage-aggregate.js';
 import { readRateMirror } from '../usage-revalue.js';
@@ -29,6 +28,14 @@ import {
     createRevisionUndoHelper,
     hasEventSeqColumns,
 } from './ledger-storage.js';
+import {
+    V3_EVENTS_COLUMNS_SQL,
+    V3_EVENTS_SELECT_EVENT_COLS,
+    V3_UPSERT_EVENT_SQL,
+    areLedgerEventsEqualIgnoringObservedAt,
+    ledgerEventToV3BindParams,
+    v3RowToLedgerEvent,
+} from './ledger-schema-v3.js';
 
 interface LegacyBaselineCache {
     path: string;
@@ -120,7 +127,7 @@ export function ensureImportedLegacyBaseline(
         let insertedLegacy = 0;
         if (importable.length > 0) {
             const hasSeqCols = hasEventSeqColumns(db);
-            const insert = db.prepare('INSERT OR IGNORE INTO events(event_key,timestamp,account_id,model,payload) VALUES(?,?,?,?,?)');
+            const insert = db.prepare(`INSERT OR IGNORE INTO events(${V3_EVENTS_COLUMNS_SQL}) VALUES(${new Array(38).fill('?').join(',')})`);
             const revision = db.prepare('INSERT INTO event_revisions(event_key,timestamp,payload) VALUES(?,?,?)');
             const setEventSeq = hasSeqCols
                 ? db.prepare('UPDATE events SET created_seq=CASE WHEN created_seq>0 THEN created_seq ELSE ? END, updated_seq=? WHERE event_key=?')
@@ -128,18 +135,18 @@ export function ensureImportedLegacyBaseline(
             db.exec('BEGIN IMMEDIATE');
             try {
                 for (const event of importable) {
-                    const payload = JSON.stringify({ ...event, account_id: undefined, account_email: undefined, account_confidence: 'legacy' });
-                    if (insert.run(event.event_key!, event.timestamp_seconds, null, event.model, payload).changes) {
-                        const revInfo = revision.run(event.event_key!, event.timestamp_seconds, payload);
+                    const legacyEvent: LedgerEvent = { ...event, account_id: undefined, account_email: undefined, account_confidence: 'legacy' };
+                    const payload = JSON.stringify(legacyEvent);
+                    if (insert.run(...ledgerEventToV3BindParams(legacyEvent)).changes) {
+                        const revInfo = revision.run(legacyEvent.event_key!, legacyEvent.timestamp_seconds, payload);
                         const seq = Number(revInfo.lastInsertRowid ?? 0);
                         if (setEventSeq && seq > 0) {
-                            setEventSeq.run(seq, seq, event.event_key!);
+                            setEventSeq.run(seq, seq, legacyEvent.event_key!);
                         }
                         insertedLegacy++;
                     }
                 }
                 if (insertedLegacy > 0) {
-                    resetEventIndexBackfillState(db);
                     db.prepare("DELETE FROM ledger_meta WHERE key='rates_reconciled_rev'").run();
                 }
                 writeLedgerMeta(db, 'imported_legacy_stamp', legacyStamp);
@@ -204,7 +211,6 @@ export function mergeLegacyMetadataIntoEvent(
 
 export interface LegacyCandidateRow {
     event_key: string;
-    payload: string;
     observed_at: number;
     parsed: LedgerEvent;
 }
@@ -217,39 +223,34 @@ export function findMatchingLegacyRows(
     const legacyKey = incoming.legacy_event_key;
     const excludeKey = incoming.event_key!;
     if (!legacyKey) return { matched: [], hasConflict: false };
-    const rows = stmt.all(legacyKey, excludeKey) as Array<{ event_key: string; payload: string; observed_at: number }>;
+    const rows = stmt.all(legacyKey, excludeKey) as Array<Record<string, unknown>>;
     const matched: LegacyCandidateRow[] = [];
     const seenKeys = new Set<string>();
     let hasConflict = false;
-    const considerRow = (row: { event_key: string; payload: string; observed_at: number }, requireLegacyFieldMatch: boolean) => {
-        const rowKey = String(row.event_key);
+    const considerRow = (row: Record<string, unknown>, requireLegacyFieldMatch: boolean) => {
+        const rowKey = String(row.event_key ?? '');
         if (!rowKey || rowKey === excludeKey || seenKeys.has(rowKey)) return;
         seenKeys.add(rowKey);
-        try {
-            const parsed = JSON.parse(String(row.payload)) as LedgerEvent;
-            if (requireLegacyFieldMatch && parsed.legacy_event_key !== legacyKey) return;
-            // D01: Require conservative equivalence (db_file, timestamp, account, env, trajectory, execution)
-            if (isCompatibleLegacyEventMatch(incoming, parsed)) {
-                matched.push({
-                    event_key: rowKey,
-                    payload: String(row.payload),
-                    observed_at: Number(row.observed_at ?? 0),
-                    parsed,
-                });
-            } else {
-                hasConflict = true;
-            }
-        } catch {
-            // ignore unparseable historical row
+        const parsed = v3RowToLedgerEvent(row);
+        if (requireLegacyFieldMatch && parsed.legacy_event_key !== legacyKey) return;
+        // D01: Require conservative equivalence (db_file, timestamp, account, env, trajectory, execution)
+        if (isCompatibleLegacyEventMatch(incoming, parsed)) {
+            matched.push({
+                event_key: rowKey,
+                observed_at: Number(row.observed_at ?? 0),
+                parsed,
+            });
+        } else {
+            hasConflict = true;
         }
     };
     for (const row of rows) {
         considerRow(row, true);
     }
     if (selectByKey && legacyKey !== excludeKey) {
-        const directRow = selectByKey.get(legacyKey) as { payload?: string; observed_at?: number } | undefined;
-        if (directRow?.payload) {
-            considerRow({ event_key: legacyKey, payload: String(directRow.payload), observed_at: Number(directRow.observed_at ?? 0) }, false);
+        const directRow = selectByKey.get(legacyKey) as Record<string, unknown> | undefined;
+        if (directRow && typeof directRow.event_key === 'string') {
+            considerRow(directRow, false);
         }
     }
     matched.sort((a, b) => a.observed_at - b.observed_at);
@@ -283,40 +284,32 @@ export function repairConflictingLegacyAliases(db: DatabaseSync): void {
         db.prepare('INSERT OR REPLACE INTO ledger_maintenance VALUES(?,?)').run(REPAIR_CONFLICTING_ALIASES_KEY, Date.now());
         return;
     }
-    const rows = db.prepare(`
-        SELECT a.legacy_key, a.event_key AS target_key,
-               e1.payload AS src_payload, e1.timestamp AS src_ts,
-               e2.payload AS dst_payload
+    const pairRows = db.prepare(`
+        SELECT a.legacy_key, a.event_key AS target_key
         FROM event_aliases a
         JOIN events e1 ON e1.event_key = a.legacy_key
         JOIN events e2 ON e2.event_key = a.event_key
         WHERE a.legacy_key <> a.event_key
-    `).all() as Array<{
-        legacy_key: string;
-        target_key: string;
-        src_payload: string;
-        src_ts: number;
-        dst_payload: string;
-    }>;
+    `).all() as Array<{ legacy_key: string; target_key: string }>;
+    const selectEventByKey = db.prepare(`SELECT ${V3_EVENTS_SELECT_EVENT_COLS('e')} FROM events e WHERE e.event_key = ?`);
 
     const toUnbind: Array<{ legacy_key: string; src_ts: number; src_payload: string; ambiguous_legacy_key?: string }> = [];
-    for (const row of rows) {
-        try {
-            const srcParsed = JSON.parse(String(row.src_payload)) as LedgerEvent;
-            const dstParsed = JSON.parse(String(row.dst_payload)) as LedgerEvent;
-            // D01: Only unbind when both rows are distinct canonical events with explicit incompatible evidence
-            if (srcParsed.source_id && dstParsed.source_id && !isCompatibleLegacyEventMatch(srcParsed, dstParsed)) {
-                toUnbind.push({
-                    legacy_key: String(row.legacy_key),
-                    src_ts: Number(row.src_ts ?? srcParsed.timestamp_seconds ?? 0),
-                    src_payload: String(row.src_payload),
-                    ...(srcParsed.legacy_event_key && srcParsed.legacy_event_key === dstParsed.legacy_event_key
-                        ? { ambiguous_legacy_key: srcParsed.legacy_event_key }
-                        : {}),
-                });
-            }
-        } catch {
-            // ignore unparseable rows
+    for (const pair of pairRows) {
+        const srcRow = selectEventByKey.get(pair.legacy_key) as Record<string, unknown> | undefined;
+        const dstRow = selectEventByKey.get(pair.target_key) as Record<string, unknown> | undefined;
+        if (!srcRow || !dstRow) continue;
+        const srcParsed = v3RowToLedgerEvent(srcRow);
+        const dstParsed = v3RowToLedgerEvent(dstRow);
+        // D01: Only unbind when both rows are distinct canonical events with explicit incompatible evidence
+        if (srcParsed.source_id && dstParsed.source_id && !isCompatibleLegacyEventMatch(srcParsed, dstParsed)) {
+            toUnbind.push({
+                legacy_key: String(pair.legacy_key),
+                src_ts: Number(srcRow.timestamp ?? srcParsed.timestamp_seconds ?? 0),
+                src_payload: JSON.stringify(srcParsed),
+                ...(srcParsed.legacy_event_key && srcParsed.legacy_event_key === dstParsed.legacy_event_key
+                    ? { ambiguous_legacy_key: srcParsed.legacy_event_key }
+                    : {}),
+            });
         }
     }
 
@@ -341,7 +334,6 @@ export function repairConflictingLegacyAliases(db: DatabaseSync): void {
                     deleteAlias.run(item.ambiguous_legacy_key);
                 }
             }
-            resetEventIndexBackfillState(db);
         }
         db.prepare('INSERT OR REPLACE INTO ledger_maintenance VALUES(?,?)').run(REPAIR_CONFLICTING_ALIASES_KEY, Date.now());
         db.exec('COMMIT');
@@ -356,45 +348,39 @@ export function reconcileDuplicateLegacyAliases(db: DatabaseSync): void {
     if (done) return;
 
     const dupRows = db.prepare(`
-        SELECT e.event_key, e.timestamp, e.observed_at, e.payload,
-               json_extract(e.payload, '$.legacy_event_key') AS leg
+        SELECT ${V3_EVENTS_SELECT_EVENT_COLS('e')}, e.legacy_event_key AS leg
         FROM events e
         JOIN (
-            SELECT json_extract(e2.payload, '$.legacy_event_key') AS leg
+            SELECT e2.legacy_event_key AS leg
             FROM events e2
-            LEFT JOIN event_aliases a2 ON a2.legacy_key = e2.event_key
-            WHERE a2.legacy_key IS NULL
-              AND COALESCE(json_extract(e2.payload, '$.db_file'), '') NOT IN ('recovered_session.db', 'recovered_enterprise_session.db')
-              AND json_extract(e2.payload, '$.legacy_event_key') IS NOT NULL
-            GROUP BY leg
+            WHERE e2.is_superseded = 0
+              AND e2.is_synthetic = 0
+              AND e2.legacy_event_key <> ''
+            GROUP BY e2.legacy_event_key
             HAVING COUNT(*) > 1
-        ) d ON json_extract(e.payload, '$.legacy_event_key') = d.leg
-        LEFT JOIN event_aliases a ON a.legacy_key = e.event_key
-        WHERE a.legacy_key IS NULL
-          AND COALESCE(json_extract(e.payload, '$.db_file'), '') NOT IN ('recovered_session.db', 'recovered_enterprise_session.db')
-    `).all() as Array<{ event_key: string; timestamp: number; observed_at: number; payload: string; leg: string }>;
+        ) d ON e.legacy_event_key = d.leg
+        WHERE e.is_superseded = 0
+          AND e.is_synthetic = 0
+    `).all() as Array<Record<string, unknown>>;
 
     if (dupRows.length === 0) {
         db.prepare('INSERT OR REPLACE INTO ledger_maintenance VALUES(?,?)').run(DEDUP_MAINTENANCE_KEY, Date.now());
         return;
     }
 
-    const byLegacy = new Map<string, Array<{ event_key: string; timestamp: number; observed_at: number; payload: string; parsed: LedgerEvent }>>();
+    const byLegacy = new Map<string, Array<{ event_key: string; timestamp: number; observed_at: number; parsed: LedgerEvent }>>();
     for (const row of dupRows) {
-        try {
-            const parsed = JSON.parse(String(row.payload)) as LedgerEvent;
-            const arr = byLegacy.get(row.leg) ?? [];
-            arr.push({
-                event_key: String(row.event_key),
-                timestamp: Number(row.timestamp ?? 0),
-                observed_at: Number(row.observed_at ?? 0),
-                payload: String(row.payload),
-                parsed,
-            });
-            byLegacy.set(row.leg, arr);
-        } catch {
-            // ignore
-        }
+        const leg = String(row.leg ?? '');
+        if (!leg) continue;
+        const parsed = v3RowToLedgerEvent(row);
+        const arr = byLegacy.get(leg) ?? [];
+        arr.push({
+            event_key: String(row.event_key ?? ''),
+            timestamp: Number(row.timestamp ?? 0),
+            observed_at: Number(row.observed_at ?? 0),
+            parsed,
+        });
+        byLegacy.set(leg, arr);
     }
 
     const hasSeqCols = hasEventSeqColumns(db);
@@ -405,7 +391,7 @@ export function reconcileDuplicateLegacyAliases(db: DatabaseSync): void {
     const redirectAlias = db.prepare('UPDATE event_aliases SET event_key=? WHERE event_key=?');
     const deleteSelfAlias = db.prepare('DELETE FROM event_aliases WHERE legacy_key=?');
     const copyLock = db.prepare('INSERT OR IGNORE INTO rate_locks(event_key,unit_price,usd) SELECT ?,unit_price,usd FROM rate_locks WHERE event_key=?');
-    const updateWinner = db.prepare('UPDATE events SET timestamp=?,account_id=?,payload=?,observed_at=? WHERE event_key=?');
+    const upsertWinner = db.prepare(V3_UPSERT_EVENT_SQL);
     const selectWinnerSeq = hasSeqCols ? db.prepare('SELECT updated_seq FROM events WHERE event_key=?') : null;
     const setEventSeq = hasSeqCols
         ? db.prepare('UPDATE events SET created_seq=CASE WHEN created_seq>0 THEN created_seq ELSE ? END, updated_seq=? WHERE event_key=?')
@@ -488,12 +474,13 @@ export function reconcileDuplicateLegacyAliases(db: DatabaseSync): void {
                 }
                 const nextPayload = JSON.stringify(merged);
                 const nextTs = merged.timestamp_seconds || winner.timestamp;
-                if (nextPayload !== winner.payload || nextTs !== winner.timestamp || maxObserved !== winner.observed_at) {
+                merged.timestamp_seconds = nextTs;
+                if (!areLedgerEventsEqualIgnoringObservedAt(winner.parsed, merged) || nextTs !== winner.timestamp || maxObserved !== winner.observed_at) {
                     if (selectWinnerSeq) {
                         const prevSeq = Number((selectWinnerSeq.get(winner.event_key) as { updated_seq?: unknown } | undefined)?.updated_seq ?? 0);
-                        revisionUndo.preserveBeforeOverwrite(winner.event_key, winner.timestamp, winner.payload, prevSeq);
+                        revisionUndo.preserveBeforeOverwrite(winner.event_key, winner.timestamp, JSON.stringify(winner.parsed), prevSeq);
                     }
-                    updateWinner.run(nextTs, merged.account_id ?? null, nextPayload, maxObserved, winner.event_key);
+                    upsertWinner.run(...ledgerEventToV3BindParams(merged, { observedAt: maxObserved }));
                 }
                 const revInfo = insertRevision.run(winner.event_key, nextTs, nextPayload);
                 const aliasSeq = Number(revInfo.lastInsertRowid ?? 0);
@@ -517,9 +504,6 @@ export function reconcileDuplicateLegacyAliases(db: DatabaseSync): void {
         }
         if (reconciledGroups > 0 && revisionsInserted === 0 && lastWinner) {
             insertRevision.run(lastWinner.event_key, lastWinner.timestamp, lastWinner.payload);
-        }
-        if (reconciledGroups > 0) {
-            resetEventIndexBackfillState(db);
         }
         db.prepare('INSERT OR REPLACE INTO ledger_maintenance VALUES(?,?)').run(DEDUP_MAINTENANCE_KEY, Date.now());
         db.exec('COMMIT');

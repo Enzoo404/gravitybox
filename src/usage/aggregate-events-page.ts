@@ -44,6 +44,11 @@ import {
     resolvedRatePriceExpr,
     selectRateLockByKeyStmt,
 } from './ledger-storage.js';
+import {
+    V3_EVENTS_SELECT_EVENT_COLS,
+    resolveActiveEventsSource,
+    v3RowToLedgerEvent,
+} from './ledger-schema-v3.js';
 
 function parseModelQueryEffort(rawQuery: string): {
     qLower: string;
@@ -252,8 +257,9 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                 aliasMatchSet.add('unknown model');
             }
         }
+        const colSrc = resolveActiveEventsSource(db);
         const distinctModelRows = useColumnarIndex
-            ? db.prepare('SELECT DISTINCT model AS m, thinking_effort AS eff FROM event_index').all()
+            ? db.prepare(`SELECT DISTINCT model AS m, thinking_effort AS eff FROM ${colSrc.table} WHERE ${colSrc.activeCond()}`).all()
             : db.prepare(
                 `${pinnedCte!.cteSql}
                  SELECT DISTINCT json_extract(r.payload,'$.model') AS m, COALESCE(json_extract(r.payload,'$.thinking_effort'), '') AS eff
@@ -381,7 +387,8 @@ export function ledgerEventPage(db: DatabaseSync, options: {
                 modelClause = `(${parts.join(' OR ')})`;
             }
         }
-        const conditions = ['ei.is_synthetic=0', modelClause];
+        const colSrc = resolveActiveEventsSource(db);
+        const conditions = [colSrc.nonSyntheticActiveCond('ei'), modelClause];
         const params: Array<string | number> = [...modelClauseParams];
         if (effectiveLiveFiles.length > 0) {
             conditions.push(`(ei.source_id<>'' OR ei.db_file NOT IN (${effectiveLiveFiles.map(() => '?').join(',')}))`);
@@ -417,30 +424,33 @@ export function ledgerEventPage(db: DatabaseSync, options: {
         const where = conditions.join(' AND ');
         total = reusableCursorTotal !== null
             ? reusableCursorTotal
-            : Number(db.prepare(`SELECT COUNT(*) AS count FROM event_index ei WHERE ${where}`).get(...params)?.count ?? 0);
-        if (decodedCursor) {
-            const pageWhere = `${where} AND (ei.timestamp < ? OR (ei.timestamp = ? AND (ei.last_seq < ? OR (ei.last_seq = ? AND ei.event_key < ?))))`;
-            const fetched = db.prepare(
-                `SELECT e.payload, ${priceExpr} AS unit_price, l.usd, ei.timestamp AS _cur_ts, ei.last_seq AS _cur_seq, ei.event_key AS _cur_key
+            : Number(db.prepare(`SELECT COUNT(*) AS count FROM ${colSrc.table} ei WHERE ${where}`).get(...params)?.count ?? 0);
+        const seqCol = colSrc.seqCol;
+        const pageSelectSql = colSrc.isV3
+            ? `SELECT ${V3_EVENTS_SELECT_EVENT_COLS('ei')}, ${priceExpr} AS unit_price, l.usd, ei.timestamp AS _cur_ts, ei.${seqCol} AS _cur_seq, ei.event_key AS _cur_key
+                 FROM events ei
+                 LEFT JOIN rate_locks l ON l.event_key=ei.event_key
+                 ${profileJoin}`
+            : `SELECT e.payload, ${priceExpr} AS unit_price, l.usd, ei.timestamp AS _cur_ts, ei.${seqCol} AS _cur_seq, ei.event_key AS _cur_key
                  FROM event_index ei
                  JOIN events e ON e.event_key=ei.event_key
                  LEFT JOIN rate_locks l ON l.event_key=ei.event_key
-                 ${profileJoin}
+                 ${profileJoin}`;
+        if (decodedCursor) {
+            const pageWhere = `${where} AND (ei.timestamp < ? OR (ei.timestamp = ? AND (ei.${seqCol} < ? OR (ei.${seqCol} = ? AND ei.event_key < ?))))`;
+            const fetched = db.prepare(
+                `${pageSelectSql}
                  WHERE ${pageWhere}
-                 ORDER BY ei.timestamp DESC, ei.last_seq DESC, ei.event_key DESC
+                 ORDER BY ei.timestamp DESC, ei.${seqCol} DESC, ei.event_key DESC
                  LIMIT ?`
             ).all(...params, decodedCursor.ts, decodedCursor.ts, decodedCursor.seq, decodedCursor.seq, decodedCursor.key, options.limit + 1) as Array<Record<string, unknown>>;
             hasMore = fetched.length > options.limit;
             rawPageRows = hasMore ? fetched.slice(0, options.limit) : fetched;
         } else {
             const fetched = db.prepare(
-                `SELECT e.payload, ${priceExpr} AS unit_price, l.usd, ei.timestamp AS _cur_ts, ei.last_seq AS _cur_seq, ei.event_key AS _cur_key
-                 FROM event_index ei
-                 JOIN events e ON e.event_key=ei.event_key
-                 LEFT JOIN rate_locks l ON l.event_key=ei.event_key
-                 ${profileJoin}
+                `${pageSelectSql}
                  WHERE ${where}
-                 ORDER BY ei.timestamp DESC, ei.last_seq DESC, ei.event_key DESC
+                 ORDER BY ei.timestamp DESC, ei.${seqCol} DESC, ei.event_key DESC
                  LIMIT ? OFFSET ?`
             ).all(...params, options.limit + 1, options.offset) as Array<Record<string, unknown>>;
             hasMore = fetched.length > options.limit;
@@ -597,7 +607,9 @@ export function ledgerEventPage(db: DatabaseSync, options: {
     const legacyLockVerifier = createLegacyRateLockVerifier(db);
     const modelNameCache = new Map<string, string>();
     const rows = rawPageRows.map(row => {
-        const event = JSON.parse(String(row.payload)) as LedgerEvent;
+        const event = typeof row.payload === 'string'
+            ? (JSON.parse(row.payload) as LedgerEvent)
+            : v3RowToLedgerEvent(row);
         const rawModel = event.model;
         const thinkingEffort =
             normalizeThinkingEffort(event.thinking_effort) ??

@@ -24,6 +24,7 @@ import {
     resolvedRatePriceExpr,
     selectRateLockByKeyStmt,
 } from './ledger-storage.js';
+import { hasV3EventsTable } from './ledger-schema-v3.js';
 
 export function streamInsightEventSamples(
     conn: DatabaseSync,
@@ -32,7 +33,9 @@ export function streamInsightEventSamples(
 ): void {
     const hasRateLocks = Boolean(conn.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='rate_locks'").get()?.ok);
     const hasProfiles = hasRateLocks && hasRateProfilesTable(conn);
-    const useEventIndex = pushdown?.useIndex !== undefined ? pushdown.useIndex : isEventIndexReadyForInsights(conn);
+    const useEventIndex = hasV3EventsTable(conn)
+        ? true
+        : (pushdown?.useIndex !== undefined ? pushdown.useIndex : isEventIndexReadyForInsights(conn));
     const selectLockByKey = hasRateLocks
         ? selectRateLockByKeyStmt(conn, hasProfiles)
         : null;

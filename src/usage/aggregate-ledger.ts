@@ -84,6 +84,7 @@ import {
     selectFirstEventSeq,
     selectRateLockByKeyStmt,
 } from './ledger-storage.js';
+import { resolveActiveEventsSource } from './ledger-schema-v3.js';
 
 /** Streams indexed ledger rows on the worker. No full-history array reaches the UI process. */
 export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): TokenUsageSummary & {
@@ -294,9 +295,10 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
     const ignoreLegacyRates = Boolean(options.ignoreLegacyRates);
 
     function* streamLedgerRows(range?: { startSec: number; endExclusiveSec: number }): Generator<IndexedLedgerRow> {
+        const src = resolveActiveEventsSource(db);
         if (range) {
-            if (useColumnar) {
-                const conds = ['ei.is_synthetic=0', 'ei.timestamp>=?', 'ei.timestamp<?'];
+            if (useColumnar && !dryRunLocks) {
+                const conds = [src.nonSyntheticActiveCond('ei'), 'ei.timestamp>=?', 'ei.timestamp<?'];
                 const params: Array<string | number> = [Math.max(1, range.startSec), range.endExclusiveSec];
                 if (selectedEnvId === 'local') {
                     conds.push("ei.env_kind='local'");
@@ -323,14 +325,36 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
                             ei.env_kind,ei.env_id,ei.env_label,ei.model,ei.thinking_effort,
                             ei.input_tokens,ei.output_tokens,ei.cached_tokens,ei.cache_write_tokens,ei.total_tokens,
                             ei.streaming_duration_seconds,ei.ttft_seconds,ei.source_id,ei.db_file,ei.legacy_event_key,ei.is_synthetic,
+                            ei.trajectory_id,ei.execution,
                             ${ratePriceExpr} AS unit_price,l.usd
-                     FROM event_index ei
+                     FROM ${src.table} ei
                      LEFT JOIN rate_locks l ON l.event_key=ei.event_key
                      ${rateProfileJoin}
                      WHERE ${conds.join(' AND ')}`
                 );
                 for (const row of stmt.iterate(...params) as Iterable<Record<string, unknown>>) {
-                    yield hydrateIndexRowFromColumnar(row, ignoreLegacyRates, selectLock!, legacyLockVerifier, parseUnitPrice, resolveLocalDateParts);
+                    yield hydrateIndexRowFromColumnar(row, ignoreLegacyRates, selectLock, legacyLockVerifier, parseUnitPrice, resolveLocalDateParts);
+                }
+                return;
+            }
+            if (src.isV3) {
+                const stmt = dryRunLocks
+                    ? db.prepare(`SELECT e.event_key,e.timestamp,e.account_id,e.account_email,e.account_email_lower,e.account_confidence,
+                                         e.env_kind,e.env_id,e.env_label,e.model,e.thinking_effort,
+                                         e.input_tokens,e.output_tokens,e.cached_tokens,e.cache_write_tokens,e.total_tokens,
+                                         e.streaming_duration_seconds,e.ttft_seconds,e.source_id,e.db_file,e.legacy_event_key,e.is_synthetic,
+                                         e.trajectory_id,e.execution
+                                  FROM events e WHERE e.is_superseded=0 AND e.timestamp>=? AND e.timestamp<?`)
+                    : db.prepare(`SELECT e.event_key,e.timestamp,e.account_id,e.account_email,e.account_email_lower,e.account_confidence,
+                                         e.env_kind,e.env_id,e.env_label,e.model,e.thinking_effort,
+                                         e.input_tokens,e.output_tokens,e.cached_tokens,e.cache_write_tokens,e.total_tokens,
+                                         e.streaming_duration_seconds,e.ttft_seconds,e.source_id,e.db_file,e.legacy_event_key,e.is_synthetic,
+                                         e.trajectory_id,e.execution,
+                                         ${ratePriceExpr} AS unit_price,l.usd
+                                  FROM events e LEFT JOIN rate_locks l ON l.event_key=e.event_key ${rateProfileJoin}
+                                  WHERE e.is_superseded=0 AND e.timestamp>=? AND e.timestamp<?`);
+                for (const row of stmt.iterate(Math.max(1, range.startSec), range.endExclusiveSec) as Iterable<Record<string, unknown>>) {
+                    yield hydrateIndexRowFromColumnar(row, ignoreLegacyRates, selectLock, legacyLockVerifier, parseUnitPrice, resolveLocalDateParts, dryRunLocks);
                 }
                 return;
             }
@@ -342,7 +366,28 @@ export function aggregateLedger(db: DatabaseSync, options: AggregateOptions): To
             }
             return;
         }
-        // Full-ledger single-pass stream: reading 3 columns (payload + rate_lock) avoids 24-column N-API boxing overhead.
+        if (src.isV3) {
+            const stmt = dryRunLocks
+                ? db.prepare(`SELECT e.event_key,e.timestamp,e.account_id,e.account_email,e.account_email_lower,e.account_confidence,
+                                     e.env_kind,e.env_id,e.env_label,e.model,e.thinking_effort,
+                                     e.input_tokens,e.output_tokens,e.cached_tokens,e.cache_write_tokens,e.total_tokens,
+                                     e.streaming_duration_seconds,e.ttft_seconds,e.source_id,e.db_file,e.legacy_event_key,e.is_synthetic,
+                                     e.trajectory_id,e.execution
+                              FROM events e WHERE e.is_superseded=0`)
+                : db.prepare(`SELECT e.event_key,e.timestamp,e.account_id,e.account_email,e.account_email_lower,e.account_confidence,
+                                     e.env_kind,e.env_id,e.env_label,e.model,e.thinking_effort,
+                                     e.input_tokens,e.output_tokens,e.cached_tokens,e.cache_write_tokens,e.total_tokens,
+                                     e.streaming_duration_seconds,e.ttft_seconds,e.source_id,e.db_file,e.legacy_event_key,e.is_synthetic,
+                                     e.trajectory_id,e.execution,
+                                     ${ratePriceExpr} AS unit_price,l.usd
+                              FROM events e LEFT JOIN rate_locks l ON l.event_key=e.event_key ${rateProfileJoin}
+                              WHERE e.is_superseded=0`);
+            for (const row of stmt.iterate() as Iterable<Record<string, unknown>>) {
+                yield hydrateIndexRowFromColumnar(row, ignoreLegacyRates, selectLock, legacyLockVerifier, parseUnitPrice, resolveLocalDateParts, dryRunLocks);
+            }
+            return;
+        }
+        // Full-ledger single-pass stream (frozen v2 fallback)
         const stmt = dryRunLocks
             ? db.prepare('SELECT e.payload FROM events e LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL')
             : db.prepare(`SELECT e.payload,${ratePriceExpr} AS unit_price,l.usd FROM events e LEFT JOIN rate_locks l ON l.event_key=e.event_key ${rateProfileJoin} LEFT JOIN event_aliases a ON a.legacy_key=e.event_key WHERE a.legacy_key IS NULL`);

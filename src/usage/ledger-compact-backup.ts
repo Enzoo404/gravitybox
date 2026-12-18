@@ -224,7 +224,7 @@ export function createVerifiedConsistentBackup(options: {
 }): { watermark: LedgerCommitWatermark } {
   const { db, backupPath, captureSnapshot, diffSnapshots } = options;
   const beforeWatermark = captureLedgerCommitWatermark(db, captureSnapshot);
-  if (beforeWatermark.userVersion !== 2) {
+  if (beforeWatermark.userVersion !== 2 && beforeWatermark.userVersion !== 3) {
     throw new LedgerCompactionError({
       code: 'LEDGER_COMPACT_UNSUPPORTED_VERSION',
       message: `Unsupported ledger user_version=${beforeWatermark.userVersion} before backup`,
@@ -260,7 +260,7 @@ export function createVerifiedConsistentBackup(options: {
       verifyDb.close();
     }
 
-    if (backupWatermark.userVersion !== 2) {
+    if (backupWatermark.userVersion !== beforeWatermark.userVersion) {
       throw new Error(`backup user_version mismatch: ${backupWatermark.userVersion}`);
     }
     if (backupWatermark.instanceId !== beforeWatermark.instanceId) {
@@ -412,7 +412,7 @@ export function coordinateCompactionRecovery(options: {
   const liveInspection = inspectDatabaseReadOnly(dbPath, captureSnapshot);
   if (
     liveInspection.ok &&
-    liveInspection.watermark.userVersion === 2 &&
+    liveInspection.watermark.userVersion === backupWatermark.userVersion &&
     liveInspection.watermark.instanceId === backupWatermark.instanceId
   ) {
     if (hasNewerCommits(liveInspection.watermark, backupWatermark)) {
@@ -476,7 +476,7 @@ export function coordinateCompactionRecovery(options: {
   const preSwitchLive = inspectDatabaseReadOnly(dbPath, captureSnapshot);
   if (
     preSwitchLive.ok &&
-    preSwitchLive.watermark.userVersion === 2 &&
+    preSwitchLive.watermark.userVersion === backupWatermark.userVersion &&
     preSwitchLive.watermark.instanceId === backupWatermark.instanceId &&
     hasNewerCommits(preSwitchLive.watermark, backupWatermark)
   ) {

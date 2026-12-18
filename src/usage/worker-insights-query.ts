@@ -55,7 +55,7 @@ export function handleLoadQuotaSnapshotsOp(db: DatabaseSync, version: number, op
     if (isUninitializedOrPartialDb(db, version)) {
         return [];
     }
-    if (version !== 2) {
+    if (version !== 2 && version !== 3) {
         throw Error(bt('ledger.err.unsupported_version'));
     }
     return readQuotaCycleSnapshotRows(db, (options ?? {}) as QuotaCycleSnapshotQueryOptions);
@@ -72,7 +72,7 @@ export function handleQueryInsightsOp(db: DatabaseSync, options: unknown) {
         if (isUninitializedOrPartialDb(db, txVersion)) {
             return { accumulator: new InsightsAccumulator({ ...queryOpts, nowMs }, []), scopeRollup: undefined };
         }
-        if (txVersion !== 2) {
+        if (txVersion !== 2 && txVersion !== 3) {
             throw Error(bt('ledger.err.unsupported_version'));
         }
         const asOfExclusiveSec = Math.floor(nowMs / 1000) + 1;
@@ -237,7 +237,7 @@ export function handleQueryAnnualReportOp(db: DatabaseSync, options: unknown) {
         if (isUninitializedOrPartialDb(db, txVersion)) {
             return { accumulator: new AnnualReportAccumulator({ ...queryOpts, nowMs }), scopeRollup: undefined };
         }
-        if (txVersion !== 2) {
+        if (txVersion !== 2 && txVersion !== 3) {
             throw Error(bt('ledger.err.unsupported_version'));
         }
         const asOfExclusiveSec = Math.floor(nowMs / 1000) + 1;

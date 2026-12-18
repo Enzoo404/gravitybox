@@ -55,6 +55,7 @@ import {
     rateProfilesLeftJoinSql,
     resolvedRatePriceExpr,
 } from './ledger-storage.js';
+import { resolveActiveEventsSource } from './ledger-schema-v3.js';
 
 export function finalizeAggModelMap(
     map: Map<string, AggModelBucket>,
@@ -341,7 +342,8 @@ export function runCustomRangeFastPath(ctx: CustomRangeFastPathParams): TokenUsa
         }
     }
     if (useColumnar && !dryRunLocks && ratesReconciledForCurrentRev) {
-        const conds = ['ei.is_synthetic=0', 'ei.timestamp>=?', 'ei.timestamp<?'];
+        const src = resolveActiveEventsSource(db);
+        const conds = [src.nonSyntheticActiveCond('ei'), 'ei.timestamp>=?', 'ei.timestamp<?'];
         const params: Array<string | number> = [Math.max(1, customRange.startSec), customRange.endExclusiveSec];
         if (liveFileSet && liveFileSet.size > 0) {
             const liveList = [...liveFileSet];
@@ -376,7 +378,7 @@ export function runCustomRangeFastPath(ctx: CustomRangeFastPathParams): TokenUsa
         // or zero-token rows) and for contextTiers locks where top-level cacheWrite is valid non-negative and
         // no tier explicitly overrides cacheWrite with a negative value (omitted tier cacheWrite inherits top-level per resolveContextTierPricing).
         const needsPerRowPricing = db.prepare(
-            `SELECT 1 AS hit FROM event_index ei
+            `SELECT 1 AS hit FROM ${src.table} ei
              LEFT JOIN rate_locks l ON l.event_key=ei.event_key
              ${profileJoin}
              WHERE ${whereSql} AND (
@@ -413,7 +415,7 @@ export function runCustomRangeFastPath(ctx: CustomRangeFastPathParams): TokenUsa
                         TOTAL(CASE WHEN ei.output_tokens>=10 AND ei.streaming_duration_seconds>=0.1 THEN ei.output_tokens ELSE 0 END) AS spd_out,
                         TOTAL(CASE WHEN ei.output_tokens>=10 AND ei.streaming_duration_seconds>=0.1 THEN ei.streaming_duration_seconds ELSE 0 END) AS spd_dur,
                         TOTAL(CASE WHEN ei.output_tokens>=10 AND ei.streaming_duration_seconds>=0.1 THEN 1 ELSE 0 END) AS spd_cnt
-                 FROM event_index ei
+                 FROM ${src.table} ei
                  JOIN rate_locks l ON l.event_key=ei.event_key
                  WHERE ${whereSql}
                  GROUP BY ei.model, ei.thinking_effort, ei.env_kind`
@@ -512,7 +514,7 @@ export function runCustomRangeFastPath(ctx: CustomRangeFastPathParams): TokenUsa
                             TOTAL(ei.cached_tokens) AS ca_tok,
                             TOTAL(ei.cache_write_tokens) AS cw_tok,
                             TOTAL(ei.total_tokens) AS tot_tok
-                     FROM event_index ei
+                     FROM ${src.table} ei
                      WHERE ${whereSql}
                      GROUP BY q_bucket`
                 ).all(...params) as Array<Record<string, unknown>>;

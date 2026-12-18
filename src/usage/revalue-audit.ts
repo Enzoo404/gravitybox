@@ -14,6 +14,11 @@ import {
 } from '../pricing.js';
 import { resolveDatabaseModelFullName, type LedgerEvent } from '../usage-types.js';
 import { selectRateLockByKeyStmt } from './ledger-storage.js';
+import {
+    V3_EVENTS_SELECT_EVENT_COLS,
+    hasV3EventsTable,
+    v3RowToLedgerEvent,
+} from './ledger-schema-v3.js';
 
 export interface SuspiciousLegacyRateLockItem {
     event_key: string;
@@ -57,29 +62,41 @@ export function inspectConflictingLegacyRateLocks(
     if (!hasEvents || !hasLocks) {
         return { scanned: 0, conflictingKeyEvents: 0, suspiciousCount: 0, suspiciousEvents: [] };
     }
+    const isV3 = hasV3EventsTable(db);
     const hasAliases = Boolean(db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='event_aliases'").get()?.ok);
     const legacyLockVerifier = createLegacyRateLockVerifier(db);
     const selectLock = selectRateLockByKeyStmt(locksConn);
+    const selectCols = isV3 ? V3_EVENTS_SELECT_EVENT_COLS('e') : 'e.event_key, e.payload';
     const selectPeerKeys = db.prepare(
-        hasAliases
-            ? "SELECT e.event_key, e.payload FROM events e LEFT JOIN event_aliases a ON a.legacy_key = e.event_key WHERE a.legacy_key IS NULL AND (e.event_key = ? OR json_extract(e.payload, '$.legacy_event_key') = ?)"
-            : "SELECT event_key, payload FROM events WHERE event_key = ? OR json_extract(payload, '$.legacy_event_key') = ?"
+        isV3
+            ? `SELECT ${selectCols} FROM events e WHERE e.is_superseded = 0 AND (e.event_key = ? OR e.legacy_event_key = ?)`
+            : hasAliases
+                ? "SELECT e.event_key, e.payload FROM events e LEFT JOIN event_aliases a ON a.legacy_key = e.event_key WHERE a.legacy_key IS NULL AND (e.event_key = ? OR json_extract(e.payload, '$.legacy_event_key') = ?)"
+                : "SELECT event_key, payload FROM events WHERE event_key = ? OR json_extract(payload, '$.legacy_event_key') = ?"
     );
-    const iterSql = hasAliases
-        ? 'SELECT e.event_key, e.payload FROM events e LEFT JOIN event_aliases a ON a.legacy_key = e.event_key WHERE a.legacy_key IS NULL'
-        : 'SELECT event_key, payload FROM events';
+    const iterSql = isV3
+        ? `SELECT ${selectCols} FROM events e WHERE e.is_superseded = 0`
+        : hasAliases
+            ? 'SELECT e.event_key, e.payload FROM events e LEFT JOIN event_aliases a ON a.legacy_key = e.event_key WHERE a.legacy_key IS NULL'
+            : 'SELECT event_key, payload FROM events';
 
     let scanned = 0;
     let conflictingKeyEvents = 0;
     const suspiciousEvents: SuspiciousLegacyRateLockItem[] = [];
 
-    for (const row of db.prepare(iterSql).iterate() as Iterable<{ event_key?: unknown; payload?: unknown }>) {
-        let event: Partial<LedgerEvent> | null;
-        try {
-            event = JSON.parse(String(row.payload)) as Partial<LedgerEvent> | null;
-        } catch {
-            continue;
+    const decodeEventRow = (raw: Record<string, unknown>): Partial<LedgerEvent> | null => {
+        if (isV3) {
+            return typeof raw.event_key === 'string' && raw.event_key ? v3RowToLedgerEvent(raw) : null;
         }
+        try {
+            return JSON.parse(String(raw.payload)) as Partial<LedgerEvent> | null;
+        } catch {
+            return null;
+        }
+    };
+
+    for (const row of db.prepare(iterSql).iterate() as Iterable<Record<string, unknown>>) {
+        const event = decodeEventRow(row);
         if (!event || typeof event !== 'object' || event.db_file === 'recovered_session.db' || event.db_file === 'recovered_enterprise_session.db') {
             continue;
         }
@@ -130,7 +147,7 @@ export function inspectConflictingLegacyRateLocks(
         const lockedSig = canonicalPricingSignature(lockedPrice);
         const expectedSig = canonicalPricingSignature(expectedPrice);
         let matchedVerifiedConflictingPeer = false;
-        for (const peerRow of selectPeerKeys.all(legacyKey, legacyKey) as Array<{ event_key?: unknown; payload?: unknown }>) {
+        for (const peerRow of selectPeerKeys.all(legacyKey, legacyKey) as Array<Record<string, unknown>>) {
             const peerKey = typeof peerRow.event_key === 'string' ? peerRow.event_key : '';
             if (!peerKey || peerKey === eventKey) continue;
             const peerLock = selectLock.get(peerKey) as { unit_price?: unknown } | undefined;
@@ -143,12 +160,8 @@ export function inspectConflictingLegacyRateLocks(
             // (e.g., different model or different effective pricing window). Two independent events with the
             // same legitimate historical rate after an unversioned catalog price edit must not be flagged as
             // peer contamination.
-            let peerEvent: Partial<LedgerEvent> | null;
-            try {
-                peerEvent = JSON.parse(String(peerRow.payload ?? '')) as Partial<LedgerEvent> | null;
-            } catch {
-                continue;
-            }
+            const peerEvent = decodeEventRow(peerRow);
+            if (!peerEvent) continue;
             const peerTs = typeof peerEvent?.timestamp_seconds === 'number' && Number.isFinite(peerEvent.timestamp_seconds)
                 ? peerEvent.timestamp_seconds
                 : 0;

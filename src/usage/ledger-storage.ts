@@ -1,4 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
+import {
+    hasV3EventsTable,
+    registerV3EventJsonFunction,
+    v3EventJsonSqlExpr,
+} from './ledger-schema-v3.js';
 
 export const STORAGE_COMPACTION_VERSION = '1';
 
@@ -252,6 +257,11 @@ export function buildPinnedRevisionCte(
             cteParams: [revision, revision],
         };
     }
+    const isV3 = hasV3EventsTable(db);
+    if (isV3) {
+        registerV3EventJsonFunction(db);
+    }
+    const payloadExpr = isV3 ? `${v3EventJsonSqlExpr('e')} AS payload` : 'e.payload';
     return {
         cteSql: `WITH _pinned_revs AS (
             SELECT r.seq, r.event_key, r.timestamp, r.payload
@@ -259,7 +269,7 @@ export function buildPinnedRevisionCte(
             WHERE r.seq <= ?
               AND NOT EXISTS(SELECT 1 FROM event_revisions n WHERE n.event_key = r.event_key AND n.seq > r.seq AND n.seq <= ?)
             UNION ALL
-            SELECT e.updated_seq AS seq, e.event_key, e.timestamp, e.payload
+            SELECT e.updated_seq AS seq, e.event_key, e.timestamp, ${payloadExpr}
             FROM events e
             WHERE e.updated_seq > 0
               AND e.updated_seq <= ?

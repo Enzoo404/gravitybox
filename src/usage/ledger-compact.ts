@@ -27,6 +27,13 @@ import {
     rateProfilesLeftJoinSql,
     resolvedRatePriceExpr,
 } from './ledger-storage.js';
+import {
+    captureUnifiedVerificationSnapshot,
+} from './ledger-migrate-v3.js';
+import {
+    getLedgerUserVersion,
+    hasV3EventsTable,
+} from './ledger-schema-v3.js';
 
 export {
     LedgerCompactionError,
@@ -39,71 +46,7 @@ export {
 };
 
 export function captureLedgerVerificationSnapshot(db: DatabaseSync): LedgerVerificationSnapshot {
-    const hasAliases = hasTable(db, 'event_aliases');
-    const hasRateLocks = hasTable(db, 'rate_locks');
-    const hasRevisions = hasTable(db, 'event_revisions');
-    const hasProfiles = hasRateProfilesTable(db);
-    const aliasJoin = hasAliases ? 'LEFT JOIN event_aliases a ON a.legacy_key = e.event_key' : '';
-    const aliasWhere = hasAliases ? 'WHERE a.legacy_key IS NULL' : '';
-
-    const totalEventsRows = Number(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n ?? 0);
-    const evRow = db.prepare(`
-        SELECT COUNT(*) AS cnt,
-               COALESCE(SUM(CAST(json_extract(e.payload, '$.input_tokens') AS INTEGER)), 0) AS in_tok,
-               COALESCE(SUM(CAST(json_extract(e.payload, '$.output_tokens') AS INTEGER)), 0) AS out_tok,
-               COALESCE(SUM(CAST(json_extract(e.payload, '$.cached_tokens') AS INTEGER)), 0) AS ca_tok,
-               COALESCE(SUM(COALESCE(CAST(json_extract(e.payload, '$.cache_write_tokens') AS INTEGER), 0)), 0) AS cw_tok,
-               COALESCE(SUM(CAST(json_extract(e.payload, '$.total_tokens') AS INTEGER)), 0) AS tot_tok
-        FROM events e
-        ${aliasJoin}
-        ${aliasWhere}
-    `).get() as Record<string, unknown>;
-
-    let activeLockedCount = 0;
-    let activeLockedUsd = 0;
-    let unmatchedReceiptCount = 0;
-    let unmatchedReceiptUsd = 0;
-    if (hasRateLocks) {
-        const joinProfiles = rateProfilesLeftJoinSql('l', 'rp', hasProfiles);
-        const priceExpr = resolvedRatePriceExpr('l', 'rp', hasProfiles);
-        const lockRow = db.prepare(`
-            SELECT COUNT(*) AS cnt, COALESCE(SUM(l.usd), 0) AS usd
-            FROM events e
-            ${aliasJoin}
-            JOIN rate_locks l ON l.event_key = e.event_key
-            ${joinProfiles}
-            ${aliasWhere ? `${aliasWhere} AND` : 'WHERE'} ${priceExpr} IS NOT NULL
-        `).get() as { cnt?: unknown; usd?: unknown };
-        activeLockedCount = Number(lockRow?.cnt ?? 0);
-        activeLockedUsd = Number(lockRow?.usd ?? 0);
-
-        const unmatchedRow = db.prepare(
-            hasAliases
-                ? 'SELECT COUNT(*) AS cnt, COALESCE(SUM(l.usd), 0) AS usd FROM rate_locks l LEFT JOIN events e ON e.event_key = l.event_key LEFT JOIN event_aliases a ON a.legacy_key = l.event_key WHERE e.event_key IS NULL AND a.legacy_key IS NULL'
-                : 'SELECT COUNT(*) AS cnt, COALESCE(SUM(l.usd), 0) AS usd FROM rate_locks l LEFT JOIN events e ON e.event_key = l.event_key WHERE e.event_key IS NULL'
-        ).get() as { cnt?: unknown; usd?: unknown };
-        unmatchedReceiptCount = Number(unmatchedRow?.cnt ?? 0);
-        unmatchedReceiptUsd = Number(unmatchedRow?.usd ?? 0);
-    }
-
-    const maxSeq = hasRevisions
-        ? Number(db.prepare('SELECT COALESCE(MAX(seq), 0) AS n FROM event_revisions').get()?.n ?? 0)
-        : 0;
-
-    return {
-        activeEventCount: Number(evRow?.cnt ?? 0),
-        totalEventsRows,
-        totalInputTokens: Number(evRow?.in_tok ?? 0),
-        totalOutputTokens: Number(evRow?.out_tok ?? 0),
-        totalCachedTokens: Number(evRow?.ca_tok ?? 0),
-        totalCacheWriteTokens: Number(evRow?.cw_tok ?? 0),
-        totalTokens: Number(evRow?.tot_tok ?? 0),
-        activeLockedCount,
-        activeLockedUsd,
-        unmatchedReceiptCount,
-        unmatchedReceiptUsd,
-        maxSeq,
-    };
+    return captureUnifiedVerificationSnapshot(db);
 }
 
 export function diffVerificationSnapshots(
@@ -230,6 +173,8 @@ export function compactLedgerInTransaction(
     let prunedAliasSequencesRemoved = 0;
     let rateProfilesCount = 0;
 
+    const currentUserVersion = getLedgerUserVersion(db);
+    const isV3 = hasV3EventsTable(db);
     db.exec('BEGIN IMMEDIATE');
     try {
         db.prepare('DELETE FROM snapshot_pins WHERE expires < ?').run(Date.now());
@@ -360,13 +305,16 @@ export function compactLedgerInTransaction(
             }
             const seqJoin = hasAliasSeq ? 'LEFT JOIN event_alias_sequences seq ON seq.legacy_key = event_aliases.legacy_key' : '';
             const seqCond = hasAliasSeq ? 'AND COALESCE(seq.created_seq, 0) <= ?' : '';
+            const legacyKeyMatchExpr = isV3
+                ? 'ce.legacy_event_key = event_aliases.legacy_key'
+                : "json_extract(ce.payload, '$.legacy_event_key') = event_aliases.legacy_key";
             const delStmt = db.prepare(`
                 DELETE FROM event_aliases
                 WHERE EXISTS (
                     SELECT 1 FROM events ce
                     ${seqJoin}
                     WHERE ce.event_key = event_aliases.event_key
-                      AND json_extract(ce.payload, '$.legacy_event_key') = event_aliases.legacy_key
+                      AND ${legacyKeyMatchExpr}
                       ${seqCond}
                 )
                 AND NOT EXISTS (SELECT 1 FROM events le WHERE le.event_key = event_aliases.legacy_key)
@@ -402,25 +350,37 @@ export function compactLedgerInTransaction(
                 CREATE TRIGGER IF NOT EXISTS alias_sequence_on_delete AFTER DELETE ON event_aliases
                 BEGIN DELETE FROM event_alias_sequences WHERE legacy_key=OLD.legacy_key; END;
             `);
+            if (isV3) {
+                db.exec(`
+                    CREATE TRIGGER IF NOT EXISTS v3_events_superseded_on_alias_insert AFTER INSERT ON event_aliases
+                    BEGIN UPDATE events SET is_superseded = 1 WHERE event_key = NEW.legacy_key AND NEW.legacy_key <> NEW.event_key; END;
+                    CREATE TRIGGER IF NOT EXISTS v3_events_superseded_on_alias_delete AFTER DELETE ON event_aliases
+                    BEGIN UPDATE events SET is_superseded = 0 WHERE event_key = OLD.legacy_key; END;
+                    CREATE TRIGGER IF NOT EXISTS v3_events_superseded_on_alias_update AFTER UPDATE OF legacy_key, event_key ON event_aliases
+                    BEGIN UPDATE events SET is_superseded = 0 WHERE event_key = OLD.legacy_key; UPDATE events SET is_superseded = 1 WHERE event_key = NEW.legacy_key AND NEW.legacy_key <> NEW.event_key; END;
+                `);
+            }
         }
 
-        db.exec('DROP INDEX IF EXISTS event_index_time; DROP INDEX IF EXISTS event_index_acc_time; DROP INDEX IF EXISTS events_account_time;');
+        if (!isV3) {
+            db.exec('DROP INDEX IF EXISTS event_index_time; DROP INDEX IF EXISTS event_index_acc_time; DROP INDEX IF EXISTS events_account_time;');
 
-        const idxRevRow = db.prepare("SELECT value FROM ledger_meta WHERE key='event_index_rev'").get() as { value?: unknown } | undefined;
-        if (idxRevRow?.value === String(maxSeq)) {
-            const aliasCount = hasTable(db, 'event_aliases')
-                ? Number(db.prepare('SELECT COUNT(*) AS n FROM event_aliases').get()?.n ?? 0)
-                : 0;
-            const eventsCount = Number(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n ?? 0);
-            const putMeta = db.prepare('INSERT OR REPLACE INTO ledger_meta(key, value) VALUES(?, ?)');
-            putMeta.run('event_index_aliases', String(aliasCount));
-            putMeta.run('event_index_events_n', String(eventsCount));
+            const idxRevRow = db.prepare("SELECT value FROM ledger_meta WHERE key='event_index_rev'").get() as { value?: unknown } | undefined;
+            if (idxRevRow?.value === String(maxSeq)) {
+                const aliasCount = hasTable(db, 'event_aliases')
+                    ? Number(db.prepare('SELECT COUNT(*) AS n FROM event_aliases').get()?.n ?? 0)
+                    : 0;
+                const eventsCount = Number(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n ?? 0);
+                const putMeta = db.prepare('INSERT OR REPLACE INTO ledger_meta(key, value) VALUES(?, ?)');
+                putMeta.run('event_index_aliases', String(aliasCount));
+                putMeta.run('event_index_events_n', String(eventsCount));
+            }
         }
 
         db.prepare("INSERT OR REPLACE INTO ledger_meta(key, value) VALUES('storage_compaction_v', ?)").run(STORAGE_COMPACTION_VERSION);
         db.prepare("INSERT OR REPLACE INTO ledger_maintenance VALUES('alias_dead_rows', ?)").run(Date.now());
         db.prepare("INSERT OR REPLACE INTO ledger_maintenance VALUES('revisions', ?)").run(Date.now());
-        db.exec('PRAGMA user_version = 2;');
+        db.exec(`PRAGMA user_version = ${currentUserVersion === 3 || isV3 ? 3 : 2};`);
 
         const afterTx = captureLedgerVerificationSnapshot(db);
         const txDiffs = diffVerificationSnapshots(before, afterTx);

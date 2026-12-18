@@ -3,14 +3,9 @@ import { chmodSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { LedgerEvent } from '../usage-ledger.js';
 import {
-    UPSERT_EVENT_INDEX_SQL,
     invalidateAggregateIndexCache,
     isCompatibleLegacyEventMatch,
-    isEventIndexCurrent,
     isValidRateLockPrice,
-    markEventIndexSynced,
-    resetEventIndexBackfillState,
-    runUpsertEventIndex,
     safeRollback,
     type AggregateOptions,
 } from '../usage-aggregate.js';
@@ -43,6 +38,10 @@ import {
     selectFirstEventSeq,
     selectRateLockByKeyStmt,
 } from './ledger-storage.js';
+import {
+    V3_EVENTS_SELECT_EVENT_COLS,
+    v3RowToLedgerEvent,
+} from './ledger-schema-v3.js';
 
 export function handleRecordQuotaSnapshotsOp(
     db: DatabaseSync,
@@ -432,14 +431,14 @@ export function handlePurgeForkedClonesOp(
         return { deleted: 0 };
     }
 
+    const selectCols = V3_EVENTS_SELECT_EVENT_COLS('e');
     const selectByDb = db.prepare(
-        "SELECT event_key, payload, json_extract(payload, '$.generation_index') AS gen_idx, json_extract(payload, '$.legacy_event_key') AS legacy_event_key FROM events WHERE json_extract(payload, '$.db_file') = ? AND json_extract(payload, '$.generation_index') IS NOT NULL"
+        `SELECT ${selectCols} FROM events e WHERE e.db_file = ? AND e.generation_index IS NOT NULL`
     );
-    const selectEventByKey = db.prepare('SELECT payload FROM events WHERE event_key = ?');
+    const selectEventByKey = db.prepare(`SELECT ${selectCols} FROM events e WHERE e.event_key = ?`);
     const selectAliasByEvent = db.prepare('SELECT legacy_key FROM event_aliases WHERE event_key = ?');
     const selectAliasOwner = db.prepare('SELECT event_key FROM event_aliases WHERE legacy_key = ?');
     const deleteEvent = db.prepare('DELETE FROM events WHERE event_key = ?');
-    const deleteEventIndex = db.prepare('DELETE FROM event_index WHERE event_key = ?');
     const deleteRevision = db.prepare('DELETE FROM event_revisions WHERE event_key = ?');
     const deleteRateLock = db.prepare('DELETE FROM rate_locks WHERE event_key = ?');
     const deleteAlias = db.prepare('DELETE FROM event_aliases WHERE event_key = ? OR legacy_key = ?');
@@ -449,29 +448,17 @@ export function handlePurgeForkedClonesOp(
     const eventKeysToDelete = new Set<string>();
     const allCleanupKeys = new Set<string>();
     const aliasPairsToUnbind: Array<[string, string]> = [];
-    const revBeforePurge = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
-    const indexWasCurrentBeforePurge = isEventIndexCurrent(db, revBeforePurge);
 
     db.exec('BEGIN IMMEDIATE');
     try {
         for (const target of targets) {
-            const rows = selectByDb.all(target.dbFile) as Array<{
-                event_key: unknown;
-                payload: unknown;
-                gen_idx: unknown;
-                legacy_event_key: unknown;
-            }>;
+            const rows = selectByDb.all(target.dbFile) as Array<Record<string, unknown>>;
             for (const row of rows) {
-                const genIdx = typeof row.gen_idx === 'number' ? row.gen_idx : Number.NaN;
+                const genIdx = typeof row.generation_index === 'number' ? row.generation_index : Number.NaN;
                 if (!Number.isSafeInteger(genIdx) || !target.excludedSet.has(genIdx)) continue;
                 const eventKey = typeof row.event_key === 'string' ? row.event_key : '';
                 if (!eventKey) continue;
-                let targetParsed: LedgerEvent | null = null;
-                try {
-                    targetParsed = JSON.parse(String(row.payload)) as LedgerEvent;
-                } catch {
-                    targetParsed = null;
-                }
+                const targetParsed = v3RowToLedgerEvent(row);
                 eventKeysToDelete.add(eventKey);
                 allCleanupKeys.add(eventKey);
                 // P0-01: Only follow verified aliases pointing to this canonical eventKey; never unconditionally
@@ -479,18 +466,10 @@ export function handlePurgeForkedClonesOp(
                 for (const aliasRow of selectAliasByEvent.all(eventKey) as Array<{ legacy_key?: unknown }>) {
                     const legacyKey = typeof aliasRow.legacy_key === 'string' ? aliasRow.legacy_key : '';
                     if (!legacyKey || legacyKey === eventKey) continue;
-                    const legacyEvRow = selectEventByKey.get(legacyKey) as { payload?: unknown } | undefined;
-                    if (legacyEvRow?.payload) {
-                        let compatible = false;
-                        if (targetParsed) {
-                            try {
-                                const legacyParsed = JSON.parse(String(legacyEvRow.payload)) as LedgerEvent;
-                                compatible = isCompatibleLegacyEventMatch(targetParsed, legacyParsed);
-                            } catch {
-                                compatible = false;
-                            }
-                        }
-                        if (compatible) {
+                    const legacyEvRow = selectEventByKey.get(legacyKey) as Record<string, unknown> | undefined;
+                    if (legacyEvRow && typeof legacyEvRow.event_key === 'string') {
+                        const legacyParsed = v3RowToLedgerEvent(legacyEvRow);
+                        if (isCompatibleLegacyEventMatch(targetParsed, legacyParsed)) {
                             eventKeysToDelete.add(legacyKey);
                             allCleanupKeys.add(legacyKey);
                         } else {
@@ -507,7 +486,6 @@ export function handlePurgeForkedClonesOp(
             }
         }
 
-        const upsertEventIndex = db.prepare(UPSERT_EVENT_INDEX_SQL);
         const hasSeqCols = hasEventSeqColumns(db);
         const selectMaxSeqByKey = hasSeqCols
             ? db.prepare('SELECT MAX(COALESCE((SELECT updated_seq FROM events WHERE event_key = ?), 0), COALESCE((SELECT MAX(seq) FROM event_revisions WHERE event_key = ?), 0)) AS seq')
@@ -516,69 +494,54 @@ export function handlePurgeForkedClonesOp(
         const setEventSeq = hasSeqCols
             ? db.prepare('UPDATE events SET created_seq=CASE WHEN created_seq>0 THEN created_seq ELSE ? END, updated_seq=? WHERE event_key=?')
             : null;
-        let indexRepairIncomplete = false;
         for (const [legacyKey, targetKey] of aliasPairsToUnbind) {
             deleteAliasPair.run(legacyKey, targetKey);
-            // P0-C: Re-index revived independent event in the same transaction so event_index never misses it.
-            if (indexWasCurrentBeforePurge && !eventKeysToDelete.has(legacyKey)) {
-                const revivedRow = selectEventByKey.get(legacyKey) as { payload?: unknown } | undefined;
-                if (revivedRow?.payload) {
-                    try {
-                        const revivedEvent = JSON.parse(String(revivedRow.payload)) as LedgerEvent;
-                        const maxSeqRow = hasSeqCols
-                            ? (selectMaxSeqByKey.get(legacyKey, legacyKey) as { seq?: unknown } | undefined)
-                            : (selectMaxSeqByKey.get(legacyKey) as { seq?: unknown } | undefined);
-                        let revivedSeq = Number(maxSeqRow?.seq ?? 0);
-                        if (revivedSeq <= 0) {
-                            const revInfo = insertRev.run(legacyKey, Number(revivedEvent.timestamp_seconds ?? 0), String(revivedRow.payload));
-                            revivedSeq = Number(revInfo.lastInsertRowid ?? 0);
-                            if (setEventSeq && revivedSeq > 0) {
-                                setEventSeq.run(revivedSeq, revivedSeq, legacyKey);
-                            }
+            if (!eventKeysToDelete.has(legacyKey)) {
+                const revivedRow = selectEventByKey.get(legacyKey) as Record<string, unknown> | undefined;
+                if (revivedRow && typeof revivedRow.event_key === 'string') {
+                    const revivedEvent = v3RowToLedgerEvent(revivedRow);
+                    const maxSeqRow = hasSeqCols
+                        ? (selectMaxSeqByKey.get(legacyKey, legacyKey) as { seq?: unknown } | undefined)
+                        : (selectMaxSeqByKey.get(legacyKey) as { seq?: unknown } | undefined);
+                    let revivedSeq = Number(maxSeqRow?.seq ?? 0);
+                    if (revivedSeq <= 0) {
+                        const revInfo = insertRev.run(legacyKey, Number(revivedEvent.timestamp_seconds ?? 0), JSON.stringify(revivedEvent));
+                        revivedSeq = Number(revInfo.lastInsertRowid ?? 0);
+                        if (setEventSeq && revivedSeq > 0) {
+                            setEventSeq.run(revivedSeq, revivedSeq, legacyKey);
                         }
-                        runUpsertEventIndex(upsertEventIndex, { ...revivedEvent, event_key: legacyKey }, revivedSeq);
-                    } catch {
-                        indexRepairIncomplete = true;
                     }
                 }
             }
         }
         for (const eventKey of eventKeysToDelete) {
             deleted += Number(deleteEvent.run(eventKey).changes ?? 0);
-            deleteEventIndex.run(eventKey);
             deleteRevision.run(eventKey);
         }
         // 锚点保护：若恰好删掉 prune 后仅存的 maxSeq event_revisions 锚点行，但 events 仍有历史行，
         // 必须从剩余 events 中按最大 updated_seq 补回锚点，防止 MAX(seq) 倒退回 0 导致 pinned 快照归零。
-        let revAfterPurge = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
+        const revAfterPurge = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? 0);
         if (hasSeqCols) {
             const maxEventRow = db.prepare(
-                'SELECT event_key, timestamp, payload, updated_seq FROM events WHERE updated_seq > ? ORDER BY updated_seq DESC LIMIT 1',
-            ).get(revAfterPurge) as { event_key?: unknown; timestamp?: unknown; payload?: unknown; updated_seq?: unknown } | undefined;
+                `SELECT ${selectCols} FROM events e WHERE e.updated_seq > ? ORDER BY e.updated_seq DESC LIMIT 1`,
+            ).get(revAfterPurge) as Record<string, unknown> | undefined;
             const anchorSeq = Number(maxEventRow?.updated_seq ?? 0);
             if (maxEventRow && anchorSeq > revAfterPurge && typeof maxEventRow.event_key === 'string') {
                 db.prepare('INSERT OR IGNORE INTO event_revisions(seq, event_key, timestamp, payload) VALUES(?, ?, ?, ?)').run(
                     anchorSeq,
                     maxEventRow.event_key,
                     Number(maxEventRow.timestamp ?? 0),
-                    String(maxEventRow.payload ?? '{}'),
+                    JSON.stringify(v3RowToLedgerEvent(maxEventRow)),
                 );
-                revAfterPurge = Number(db.prepare('SELECT COALESCE(MAX(seq),0) AS n FROM event_revisions').get()?.n ?? revAfterPurge);
             }
         }
         for (const key of allCleanupKeys) {
-            deleteEventIndex.run(key);
             deleteRateLock.run(key);
             deleteAlias.run(key, key);
         }
 
         if (deleted > 0) {
             db.prepare('INSERT INTO rate_changes VALUES((SELECT COALESCE(MAX(version),0)+1 FROM rate_changes),?)').run(0);
-        }
-        if (indexWasCurrentBeforePurge && !indexRepairIncomplete) {
-            markEventIndexSynced(db, revAfterPurge, { skipCounts: true });
-        } else if (deleted > 0 || indexRepairIncomplete) {
-            resetEventIndexBackfillState(db);
         }
         db.exec('COMMIT');
     } catch (error) {

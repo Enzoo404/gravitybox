@@ -23,13 +23,25 @@ import {
     selectFirstEventSeq,
     type RateProfileEncoder,
 } from './ledger-storage.js';
+import { v3RowToLedgerEvent } from './ledger-schema-v3.js';
 
 export interface CanonicalCandidateRow {
     event_key: string;
     timestamp: number;
-    payload: string;
     observed_at: number;
     updated_seq: number;
+    parsed: LedgerEvent;
+}
+
+export function decodeStoredEventRow(row: Record<string, unknown> | undefined): CanonicalCandidateRow | undefined {
+    if (!row || typeof row.event_key !== 'string' || !row.event_key) return undefined;
+    return {
+        event_key: row.event_key,
+        timestamp: Number(row.timestamp ?? 0),
+        observed_at: Number(row.observed_at ?? 0),
+        updated_seq: Number(row.updated_seq ?? 0),
+        parsed: v3RowToLedgerEvent(row),
+    };
 }
 
 export function findLegacyCanonicalFallback(
@@ -37,19 +49,18 @@ export function findLegacyCanonicalFallback(
     byLegacyKey: ReturnType<DatabaseSync['prepare']>,
     selectExistingAlias: ReturnType<DatabaseSync['prepare']>,
 ): CanonicalCandidateRow | undefined {
-    const legacyCanonRows = byLegacyKey.all(event.event_key!, event.event_key!) as unknown as CanonicalCandidateRow[];
+    const legacyCanonRows = byLegacyKey.all(event.event_key!, event.event_key!) as Array<Record<string, unknown>>;
     const compatibleCanonRows: CanonicalCandidateRow[] = [];
-    for (const row of legacyCanonRows) {
+    for (const rawRow of legacyCanonRows) {
+        const row = decodeStoredEventRow(rawRow);
+        if (!row) continue;
         if (selectExistingAlias.get(row.event_key)) continue;
-        try {
-            const parsedRow = JSON.parse(String(row.payload)) as LedgerEvent;
-            if (parsedRow.legacy_event_key !== event.event_key) continue;
-            if (isCompatibleLegacyEventMatch(event, parsedRow)) {
-                compatibleCanonRows.push(row);
-            } else {
-                return undefined;
-            }
-        } catch {}
+        if (row.parsed.legacy_event_key !== event.event_key) continue;
+        if (isCompatibleLegacyEventMatch(event, row.parsed)) {
+            compatibleCanonRows.push(row);
+        } else {
+            return undefined;
+        }
     }
     return compatibleCanonRows.length === 1 ? compatibleCanonRows[0] : undefined;
 }
@@ -71,17 +82,16 @@ export function findReverseExecutionCanonical(
         event.source_id,
         event.generation_index,
         event.event_key!
-    ) as unknown as CanonicalCandidateRow[];
+    ) as Array<Record<string, unknown>>;
     const compatibleExecRows: CanonicalCandidateRow[] = [];
-    for (const row of slotRows) {
+    for (const rawRow of slotRows) {
+        const row = decodeStoredEventRow(rawRow);
+        if (!row) continue;
         if (selectExistingAlias.get(row.event_key)) continue;
-        try {
-            const parsedRow = JSON.parse(String(row.payload)) as LedgerEvent;
-            if (isCompatibleExecutionBackfillMatch(parsedRow, event)) {
-                compatibleExecRows.push(row);
-                if (compatibleExecRows.length > 1) break;
-            }
-        } catch {}
+        if (isCompatibleExecutionBackfillMatch(row.parsed, event)) {
+            compatibleExecRows.push(row);
+            if (compatibleExecRows.length > 1) break;
+        }
     }
     return compatibleExecRows.length === 1 ? compatibleExecRows[0] : undefined;
 }

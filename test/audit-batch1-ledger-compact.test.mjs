@@ -189,7 +189,7 @@ test('01: normal, pinnedReader, and heldWriter forced compaction matrix with ful
     const dbCheck = new DatabaseSync(ledger.path, { readOnly: true });
     try {
       assert.equal(verifyDatabaseIntegrity(dbCheck).ok, true);
-      assert.equal(Number(dbCheck.prepare('PRAGMA user_version').get().user_version), 2);
+      assert.equal(Number(dbCheck.prepare('PRAGMA user_version').get().user_version), 3);
       assert.deepEqual(
         dbCheck
           .prepare('SELECT event_key FROM events ORDER BY event_key')
@@ -235,7 +235,7 @@ test('01: reopen I/O failure after backup under pinnedReader preserves 1 committ
   const r = new DatabaseSync(dbPath);
   r.exec('BEGIN; SELECT * FROM events');
   w.exec(
-    'INSERT INTO events(event_key,timestamp,model,payload) VALUES (\'example\',123,\'demo\',\'{"input_tokens":10,"output_tokens":2,"cached_tokens":0,"total_tokens":12}\');',
+    "INSERT INTO events(event_key,timestamp,model,input_tokens,output_tokens,cached_tokens,total_tokens) VALUES ('example',123,'demo',10,2,0,12);",
   );
 
   let opens = 0;
@@ -285,8 +285,8 @@ test('01: new commit C after backup is never overwritten by rollback on subseque
   const initDb = new DatabaseSync(dbPath);
   ensureLedgerSchemaInitialized(initDb, dbPath, 0);
   initDb.exec(`
-    INSERT INTO events(event_key,timestamp,model,payload) VALUES ('a',100,'demo','{"input_tokens":10,"output_tokens":2,"cached_tokens":0,"total_tokens":12}');
-    INSERT INTO events(event_key,timestamp,model,payload) VALUES ('b',110,'demo','{"input_tokens":20,"output_tokens":2,"cached_tokens":0,"total_tokens":22}');
+    INSERT INTO events(event_key,timestamp,model,input_tokens,output_tokens,cached_tokens,total_tokens) VALUES ('a',100,'demo',10,2,0,12);
+    INSERT INTO events(event_key,timestamp,model,input_tokens,output_tokens,cached_tokens,total_tokens) VALUES ('b',110,'demo',20,2,0,22);
     INSERT INTO event_revisions(event_key,timestamp,payload) VALUES ('a',100,'{"input_tokens":10,"output_tokens":2,"cached_tokens":0,"total_tokens":12}');
     INSERT INTO event_revisions(event_key,timestamp,payload) VALUES ('b',110,'{"input_tokens":20,"output_tokens":2,"cached_tokens":0,"total_tokens":22}');
     PRAGMA wal_checkpoint(TRUNCATE);
@@ -302,7 +302,7 @@ test('01: new commit C after backup is never overwritten by rollback on subseque
         afterBackup: () => {
           const writer = new DatabaseSync(dbPath);
           writer.exec(`
-            INSERT INTO events(event_key,timestamp,model,payload) VALUES ('c',120,'demo','{"input_tokens":30,"output_tokens":2,"cached_tokens":0,"total_tokens":32}');
+            INSERT INTO events(event_key,timestamp,model,input_tokens,output_tokens,cached_tokens,total_tokens) VALUES ('c',120,'demo',30,2,0,32);
             INSERT INTO event_revisions(event_key,timestamp,payload) VALUES ('c',120,'{"input_tokens":30,"output_tokens":2,"cached_tokens":0,"total_tokens":32}');
           `);
           writer.close();
@@ -347,8 +347,8 @@ test('01: post-commit compaction failure triggers verified restore, and repeated
   const initDb = new DatabaseSync(dbPath);
   ensureLedgerSchemaInitialized(initDb, dbPath, 0);
   initDb.exec(`
-    INSERT INTO events(event_key,timestamp,model,payload) VALUES ('a',100,'demo','{"input_tokens":10,"output_tokens":2,"cached_tokens":0,"total_tokens":12}');
-    INSERT INTO events(event_key,timestamp,model,payload) VALUES ('b',110,'demo','{"input_tokens":20,"output_tokens":2,"cached_tokens":0,"total_tokens":22}');
+    INSERT INTO events(event_key,timestamp,model,input_tokens,output_tokens,cached_tokens,total_tokens) VALUES ('a',100,'demo',10,2,0,12);
+    INSERT INTO events(event_key,timestamp,model,input_tokens,output_tokens,cached_tokens,total_tokens) VALUES ('b',110,'demo',20,2,0,22);
     INSERT INTO event_revisions(event_key,timestamp,payload) VALUES ('a',100,'{"input_tokens":10,"output_tokens":2,"cached_tokens":0,"total_tokens":12}');
     INSERT INTO event_revisions(event_key,timestamp,payload) VALUES ('b',110,'{"input_tokens":20,"output_tokens":2,"cached_tokens":0,"total_tokens":22}');
     PRAGMA wal_checkpoint(TRUNCATE);
@@ -398,7 +398,7 @@ test('01: post-commit failure under active pinnedReader defers restore safely in
   const initDb = new DatabaseSync(dbPath);
   ensureLedgerSchemaInitialized(initDb, dbPath, 0);
   initDb.exec(`
-    INSERT INTO events(event_key,timestamp,model,payload) VALUES ('a',100,'demo','{"input_tokens":10,"output_tokens":2,"cached_tokens":0,"total_tokens":12}');
+    INSERT INTO events(event_key,timestamp,model,input_tokens,output_tokens,cached_tokens,total_tokens) VALUES ('a',100,'demo',10,2,0,12);
     INSERT INTO event_revisions(event_key,timestamp,payload) VALUES ('a',100,'{"input_tokens":10,"output_tokens":2,"cached_tokens":0,"total_tokens":12}');
     PRAGMA wal_checkpoint(TRUNCATE);
   `);
@@ -470,7 +470,7 @@ test('01: non-forced save and prune on uncompacted legacy DB run safe one-time m
     const dbCheck = new DatabaseSync(dbPath, { readOnly: true });
     try {
       assert.equal(verifyDatabaseIntegrity(dbCheck).ok, true);
-      assert.equal(Number(dbCheck.prepare('PRAGMA user_version').get().user_version), 2);
+      assert.equal(Number(dbCheck.prepare('PRAGMA user_version').get().user_version), 3);
       const count = Number(dbCheck.prepare('SELECT COUNT(*) AS n FROM events').get().n);
       assert.equal(count, op === 'save' ? 5 : 4);
       const receipt = dbCheck.prepare("SELECT cursor_offset FROM sync_receipts WHERE source_id='remote-src-1'").get();
@@ -492,7 +492,7 @@ test('01: recovery refuses corrupted backup instead of overwriting live DB', (t)
   const initDb = new DatabaseSync(dbPath);
   ensureLedgerSchemaInitialized(initDb, dbPath, 0);
   initDb.exec(`
-    INSERT INTO events(event_key,timestamp,model,payload) VALUES ('a',100,'demo','{"input_tokens":10,"output_tokens":2,"cached_tokens":0,"total_tokens":12}');
+    INSERT INTO events(event_key,timestamp,model,input_tokens,output_tokens,cached_tokens,total_tokens) VALUES ('a',100,'demo',10,2,0,12);
     INSERT INTO event_revisions(event_key,timestamp,payload) VALUES ('a',100,'{"input_tokens":10,"output_tokens":2,"cached_tokens":0,"total_tokens":12}');
     PRAGMA wal_checkpoint(TRUNCATE);
   `);
