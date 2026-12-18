@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile, stat as fsStat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { openAsarArchive } from './asar.js';
 import { assertLoopback } from './cdp.js';
 import { isLanguageServerExecutableForApp, resolveBundleLayout, targetForApp } from './application-target.js';
@@ -428,7 +428,7 @@ export type PageServiceKind = 'local' | 'unlisted' | 'foreign';
 export function isOfficialMacPageServiceBinary(binPath: string, appPath: string): boolean {
   if (!binPath || !appPath) return false;
   if (binPath.includes('Helper (Plugin)') || binPath.includes('ExtensionHost')) return false;
-  const mainAppBinPath = join(appPath, 'Contents', 'MacOS', 'Antigravity');
+  const mainAppBinPath = posix.join(appPath, 'Contents', 'MacOS', 'Antigravity');
   const contentsPrefix = appPath.endsWith('/') ? `${appPath}Contents/` : `${appPath}/Contents/`;
   return (
     isLanguageServerExecutableForApp(binPath, appPath, false) ||

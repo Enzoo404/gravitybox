@@ -354,7 +354,7 @@ test('08: first-time build (strict=false) issues build_verified stamp without hi
   mkdirSync(join(root, '.cache'), { recursive: true });
   writeFileSync(join(root, '.cache', 'GravityBox-native-verified'), 'fake-native-bin');
 
-  const { sourceDigest, listCompiledScripts } = await import('../tools/release-integrity.mjs');
+  const { sourceDigest, windowsSourceDigest, listCompiledScripts } = await import('../tools/release-integrity.mjs');
   for (const relScript of await listCompiledScripts(root)) {
     mkdirSync(join(root, 'dist', relScript, '..'), { recursive: true });
     writeFileSync(join(root, 'dist', relScript), '// synthetic');
@@ -375,11 +375,12 @@ test('08: first-time build (strict=false) issues build_verified stamp without hi
   assert.ok(preCheck.warnings.some((w) => w.code === 'SUMMARY_MISSING'));
 
   if (process.platform !== 'darwin') {
+    const initialWinDigest = process.platform === 'win32' ? await windowsSourceDigest(root) : null;
     const nonMacStamped = await finalizeReleaseStamp({
       root,
       version: '1.4.2',
       initialDigest: digest,
-      initialWinDigest: null,
+      initialWinDigest,
       strict: true,
       scope,
       installedApp: isolatedInstalledApp,
