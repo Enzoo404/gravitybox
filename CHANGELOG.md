@@ -8,18 +8,19 @@
 
 ## [1.4.3] - 2026-12-18
 ### Added
-- **Antigravity `2.42.0` 完整适配与设置页防闪烁优化（PR `#99`、`#100`、`#117`）**：登记并验证 `2.42.0` 官方界面包指纹与冻结快照（内置覆盖 `2.23.0`～`2.42.0`），补齐 `2.42.0` 界面词条（含运行环境 `${SURFACE_NAME}` 展开副标题与云端交付件提示）、设置标签页按需调度与首帧 chrome 覆盖，优化 `Give Feedback` 豁免、Tailwind `whitespace-pre*` 代码块保护及多行 `[role="button"]` 排版隔离。
-- **SQLite `user_version = 3` 单表统一账本与无损原子迁移（PR `#98`、`#100`）**：取消 `event_index` 双份冗余、升级为强类型单表 `events`，冻结 `v2` 只读兼容并在首次写入时自动执行异地原子迁移 `v2 → v3`（含忙碌 WAL 检查点保护、`fsync` 落盘屏障、统一业务指纹核验及更新待确认期无害推迟）。
+- **Antigravity `2.42.0` 完整适配**：登记并验证 `2.42.0` 官方界面包指纹与冻结快照（内置覆盖 `2.23.0`～`2.42.0`），补齐 `2.42.0` 界面与设置页中文词条，确保用户个人词典优先级高于 `2.41.1+` 官中叠层，同步扩展对话状态栏 HUD 对 `2.42` 附件胶囊与待批准状态的识别，并完善代码块与多行按钮排版保护。
+- **SQLite `user_version = 3` 单表统一账本与无损原子迁移**：取消 `event_index` 双份冗余、升级为强类型单表 `events`，冻结 `v2` 只读兼容以保障旧版安全回退，并在首次写入时自动执行异地原子迁移 `v2 → v3`（含忙碌 WAL 检查点保护、`fsync` 落盘屏障与业务指纹核验）。
 
 ### Changed
-- **全链路性能减负与安装包瘦身（PR `#91`、`#95`、`#97`）**：优化实时 CPU/V8 内存占用与空闲 SQLite 读 mmap/工作线程 TTL，macOS 闲置自动回收主窗与离屏 `WKWebView` 并保留活跃洞察启动缓存，macOS DMG 改用 ULMO (LZMA) 压缩并剥离原生符号（安装包体积缩减约 25%）。
-- **统一 DAG 门禁引擎与双端供应链硬化（PR `#88`、`#96`、`#100`、`#109`、`#114`、`#115`、`#117`）**：落地声明式 Gate DAG 调度（`tools/gate.mjs`）、全量递归 i18n 双语对称校验、扩展隐私/产物取证门禁、SLSA Build Provenance 全 8 附件签发与 `gh attestation verify` 密码学验签、Windows 发布门禁 `.cmd` 兼容及固定版本 SHA-256 验签 NSIS 3.11 下载源、`package-windows.yml` / `sync-*.yml` 显式参数化与最小凭据收口，并停用高频刷屏的常规 Dependabot PR。
+- **后台资源减负与 macOS DMG 瘦身约 25%**：降低后台实时 CPU 与 V8 内存占用（复用无变更 HUD 轮询指标、收紧 SQLite 读缓存与内存映射），支持 macOS 长时间闲置自动回收空闲主窗与离屏 `WKWebView`；macOS DMG 改用 ULMO (LZMA) 压缩并剥离原生符号。
+- **更流畅的启动连接与用量加载**：将 `status`/`account_list` 等轻量只读 IPC 与重型用量/洞察查询分通道隔离、放宽冷启动连接窗口并补齐连接中态守卫与重连自动刷新，同时引入主线程磁盘指纹校验，在无新对话写入时零唤醒 Worker 直接复用用量摘要缓存。
+- **可验证构建与统一门禁**：双端全部 8 个发布附件签发 **SLSA Build Provenance** 构建证明；落地声明式统一门禁引擎（`tools/gate.mjs`）与跨栈架构、隐私及双语对称校验。
 
 ### Fixed
-- **发版前全量体检深度安全与稳定性收口（PR `#96`、`#100`）**：
-  - **后端与运行时**：修复 `src/bundle.ts` 指数级 ReDoS 与 `engine-translation-core.js` 超长文本卡顿、恢复用户个人词典高于 `2.41.1+` 官中叠层的优先级、修复 `D10-1` 降级独立 HUD 留存与 CDP `-32000` 诊断透传、收紧 macOS/Windows `inspectPageService` 进程属主与同用户 SID 校验、加固 `createProxyFetch` 全跳重定向/SSRF 拦截与缓存维护历史路径校验、补全 HUD `2.42` 附件胶囊与待批准状态探针。
-  - **macOS 与 Windows 客户端**：macOS 增补 Node 子进程 `stdin` 生命线管道与在途切号/恢复退出护航、修复导出路径符号链接环/悬空父目录与 `/private` 前缀校验、恢复 `UsageLog` `Esc` 关闭与洞察缓存防复活闩锁；Windows 增补安装前单句柄 `FILE_SHARE_READ | FILE_FLAG_OPEN_REPARSE_POINT` 持锁复算 SHA-256、加固代理账密脱敏、`SafeInlinePosterSvg` 命名空间净化及 NSIS 卸载段寄存器传参与重解析点校验。
-- **主应用冷启动、闲置重开首帧与用量响应流畅度修复（PR `#110`）**：将 `status`/`account_list` 等轻量只读 IPC 与重型用量/洞察查询分通道隔离并放宽冷启动连接重试窗口，补齐冷启动期间各页连接中态守卫与重连自动刷新以消除误报「后台尚未连接」；将 `fetchAccountList()` 最新配额自动同步回填至总览首帧缓存并保护 `invalidateUsageReportCache()` 占位态，彻底消除闲置重开闪现「配额已过期」或误报读取失败；回调 `UsageLedger` 默认空闲 TTL 至 `90s` 并引入主线程纳秒级磁盘指纹校验，无新写入时零唤醒 Worker 秒出用量摘要。
+- **双端安全与稳定性修复**：
+  - **后端与运行时**：修复 `src/bundle.ts` 指数级正则回溯与超长文本处理卡顿，收紧 macOS/Windows `inspectPageService` 进程属主与同用户 SID 校验，加固 `createProxyFetch` 全跳重定向/SSRF 拦截与缓存维护历史路径校验，优化 CDP `-32000` 诊断透传。
+  - **macOS 客户端**：新增内嵌 Node 后端 `stdin` 生命线管道防异常退出孤儿驻留，退出时保护进行中的切号与恢复任务，修复导出路径符号链接环/悬空父目录与 `/private` 前缀校验，并修复用量日志弹窗按 `Esc` 无法关闭的问题。
+  - **Windows 客户端**：应用内更新执行安装器前改为单句柄持锁复算 SHA-256，强化代理凭据脱敏与内联 SVG 命名空间净化，并为 NSIS 卸载流程补充重解析点校验。
 
 ## [1.4.2] - 2026-12-16
 
