@@ -102,7 +102,7 @@
     </tr>
     <tr>
       <td><b>费用与速率</b></td>
-      <td>只读投影写入自有 SQLite 账本（含桌面端与同源 <code>agy</code> CLI，<code>#49</code>），核算等效 API 费用（可选定价同步）、加权 <code>tok/s</code>、<b>「按模型｜按思考档」</b>、<b>5h / 本周配额周期</b>筛选、<b>100% 满额等效估算</b>、自然日历预设与 JSON/CSV 请求明细导出（<code>#35</code>）。</td>
+      <td>只读投影写入单表统一 SQLite <code>v3</code> 账本（含桌面端与同源 <code>agy</code> CLI，<code>#49</code>；无新写入时零唤醒 Worker 秒出摘要），核算等效 API 费用（可选定价同步）、加权 <code>tok/s</code>、<b>「按模型｜按思考档」</b>、<b>5h / 本周配额周期</b>筛选、<b>100% 满额等效估算</b>、自然日历预设与 JSON/CSV 请求明细导出（<code>#35</code>）。</td>
     </tr>
     <tr>
       <td><b>洞察与年度回顾</b></td>
@@ -326,7 +326,7 @@ irm https://raw.githubusercontent.com/Enzoo404/gravitybox/main/tools/install-win
   <tbody>
     <tr>
       <td><b>零遥测外联</b></td>
-      <td>无统计、云端配额直连或反代；<b>定价同步</b>与<b>词典热同步</b>默认关闭且仅拉纯数据（绝不下发代码）；<b>更新检查</b>默认关闭且仅读 Release 元数据，主动触发或开启自动下载时才下 SHA-256 校验包；「仅手动」配额零后台轮询。</td>
+      <td>无统计、云端配额直连或反代；<b>定价同步</b>与<b>词典热同步</b>默认关闭且仅拉纯数据（绝不下发代码）；<b>更新检查</b>默认关闭且仅读 Release 元数据，主动触发或开启自动下载时才下经 SHA-256 与 <b>SLSA Build Provenance</b> 校验的发布包；「仅手动」配额零后台轮询。</td>
     </tr>
     <tr>
       <td><b>不改官方包</b></td>

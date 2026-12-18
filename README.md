@@ -59,7 +59,7 @@
 | :--- | :--- |
 | **In-IDE Telemetry HUD** | Native-themed 3-capsule toolbar under every chat composer (including BTW side panes): turn time, `tok/s`, total tokens, KV cache hit, compactions, and live context fill with upward breakdown popovers. |
 | **5h &amp; Weekly Quotas** | Real-time **5-Hour**, **Weekly**, and high-tier pools from local/SSH `language_server` (zero cloud polling), **Manual Only** zero-background mode, and **Standby Advisor**. |
-| **Cost, Speed &amp; Effort** | Read-only SQLite ledger (desktop + `agy` CLI, `#49`) with **Est. API Cost** (opt-in pricing sync), weighted `tok/s`, **By Model \| By Effort**, **5h / Weekly Quota Cycle** filters, **100% Quota Value**, calendar presets, and JSON/CSV **Request Logs** (`#35`). |
+| **Cost, Speed &amp; Effort** | Unified single-table SQLite ledger (desktop + `agy` CLI, `#49`) with zero-worker unchanged-disk summary reuse, **Est. API Cost** (opt-in pricing sync), weighted `tok/s`, **By Model \| By Effort**, **5h / Weekly Quota Cycle** filters, **100% Quota Value**, calendar presets, and JSON/CSV **Request Logs** (`#35`). |
 | **Insights &amp; Annual Replay** | 8 Zero-PII Bento cards (**Developer Profile**, **Model Mix**, **Compute Value**, **Cache Hit**, **Quota Value**, **Coding Rhythm**, **Session Depth &amp; Turn Duration**, **Token Velocity**), detail sheets with **Share** (offline PNG &amp; clipboard), and local Orbit SVG **Annual Replay** (3:4 gallery, 6 chapters + panoramic scroll). |
 | **Accounts &amp; Masking** | Capture live sessions, JSON import/export, local third-party credential scan (`#51`; optional browser OAuth on Windows), `agy` CLI sync, 1-key privacy masking (`⇧⌘M` / `Ctrl+Shift+M`), and 4-phase atomic switching with rollback. |
 | **No-TUN Proxy &amp; Trim** | System or manual `http(s)://` proxy injection (with shell-override alerts) and allowlisted cache trim to macOS Trash / Windows Recycle Bin (fallback to in-app `maintenance-trash` with undo only if Recycle Bin is unavailable). |
@@ -363,7 +363,7 @@ Yes for existing same-origin `agy` CLI OAuth files (`@google/gemini-cli` stays i
 <details>
 <summary><b>Why do Gatekeeper (<code>xattr -cr</code>) or SmartScreen warn on first launch?</b></summary>
 
-Open-source builds are not commercially notarized/signed: run `xattr -cr /Applications/GravityBox.app` once on macOS, or click **More info → Run anyway** on Windows. Releases ship `.sha256` checksums.
+Open-source builds are not commercially notarized/signed: run `xattr -cr /Applications/GravityBox.app` once on macOS, or click **More info → Run anyway** on Windows. Releases ship `.sha256` checksums and **SLSA Build Provenance** attestations.
 
 </details>
 

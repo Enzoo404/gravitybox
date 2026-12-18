@@ -8,12 +8,12 @@
 
 ## [1.4.3] - 2026-12-18
 ### Added
-- **Antigravity `2.42.0` 完整适配与设置页防闪烁优化（PR `#99`、`#100`）**：登记并验证 `2.42.0` 官方界面包指纹与冻结快照（内置覆盖 `2.23.0`～`2.42.0`），补齐 `2.42.0` 界面词条、设置标签页按需调度与首帧 chrome 覆盖，优化 `Give Feedback` 豁免、Tailwind `whitespace-pre*` 代码块保护及多行 `[role="button"]` 排版隔离。
+- **Antigravity `2.42.0` 完整适配与设置页防闪烁优化（PR `#99`、`#100`、`#117`）**：登记并验证 `2.42.0` 官方界面包指纹与冻结快照（内置覆盖 `2.23.0`～`2.42.0`），补齐 `2.42.0` 界面词条（含运行环境 `${SURFACE_NAME}` 展开副标题与云端交付件提示）、设置标签页按需调度与首帧 chrome 覆盖，优化 `Give Feedback` 豁免、Tailwind `whitespace-pre*` 代码块保护及多行 `[role="button"]` 排版隔离。
 - **SQLite `user_version = 3` 单表统一账本与无损原子迁移（PR `#98`、`#100`）**：取消 `event_index` 双份冗余、升级为强类型单表 `events`，冻结 `v2` 只读兼容并在首次写入时自动执行异地原子迁移 `v2 → v3`（含忙碌 WAL 检查点保护、`fsync` 落盘屏障、统一业务指纹核验及更新待确认期无害推迟）。
 
 ### Changed
 - **全链路性能减负与安装包瘦身（PR `#91`、`#95`、`#97`）**：优化实时 CPU/V8 内存占用与空闲 SQLite 读 mmap/工作线程 TTL，macOS 闲置自动回收主窗与离屏 `WKWebView` 并保留活跃洞察启动缓存，macOS DMG 改用 ULMO (LZMA) 压缩并剥离原生符号（安装包体积缩减约 25%）。
-- **统一 DAG 门禁引擎与双端供应链硬化（PR `#88`、`#96`、`#100`）**：落地声明式 Gate DAG 调度（`tools/gate.mjs`）、全量递归 i18n 双语对称校验、扩展隐私/产物取证门禁、SLSA Build Provenance 全 8 附件签发与 `gh attestation verify` 密码学验签，以及 `package-windows.yml` / `sync-*.yml` 显式参数化与最小凭据收口。
+- **统一 DAG 门禁引擎与双端供应链硬化（PR `#88`、`#96`、`#100`、`#109`、`#114`、`#115`、`#117`）**：落地声明式 Gate DAG 调度（`tools/gate.mjs`）、全量递归 i18n 双语对称校验、扩展隐私/产物取证门禁、SLSA Build Provenance 全 8 附件签发与 `gh attestation verify` 密码学验签、Windows 发布门禁 `.cmd` 兼容及固定版本 SHA-256 验签 NSIS 3.11 下载源、`package-windows.yml` / `sync-*.yml` 显式参数化与最小凭据收口，并停用高频刷屏的常规 Dependabot PR。
 
 ### Fixed
 - **发版前全量体检深度安全与稳定性收口（PR `#96`、`#100`）**：
