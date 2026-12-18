@@ -28,6 +28,7 @@ import {
   isAccountedByFutureInterval,
   isStaleExpiredPromoQuote,
   isTrackedCanonicalModel,
+  mergeLiveHostSnapshot,
   parseAntigravityHostModels,
   resolveCurrentRate,
   verifyOfficialEvidence,
@@ -76,6 +77,7 @@ export {
   isAccountedByFutureInterval,
   isStaleExpiredPromoQuote,
   isTrackedCanonicalModel,
+  mergeLiveHostSnapshot,
   parseAntigravityHostModels,
   resolveCurrentRate,
   verifyOfficialEvidence,
@@ -112,6 +114,8 @@ export async function runAutoUpdatePricing(options = {}) {
   const filterByAntigravityHost = Boolean(options.filterByAntigravityHost);
   const antigravityModelsUrl = options.antigravityModelsUrl ?? ANTIGRAVITY_MODELS_MD_URL;
   const antigravityEnterpriseUrl = options.antigravityEnterpriseUrl ?? ANTIGRAVITY_ENTERPRISE_MD_URL;
+  const hostSnapshotPath = options.hostSnapshotPath ?? '';
+  const autoStageGoogleWithoutHost = options.autoStageGoogleWithoutHost !== false;
   const cachePath = options.cachePath ?? process.env.PRICING_EXTRACT_CACHE_PATH ?? '';
   const bypassCache = Boolean(options.bypassCache);
   const fetchRetries = Number.isInteger(options.fetchRetries) ? options.fetchRetries : 1;
@@ -441,7 +445,10 @@ export async function runAutoUpdatePricing(options = {}) {
     }
   }
 
-  const antigravityHost = hostOut.antigravityHost;
+  let antigravityHost = hostOut.antigravityHost;
+  if (hostSnapshotPath) {
+    antigravityHost = mergeLiveHostSnapshot(antigravityHost, JSON.parse(await readFile(hostSnapshotPath, 'utf8')));
+  }
   probeRows.push(...hostOut.probeRows);
   pageAlerts.push(...hostOut.pageAlerts);
 
@@ -451,14 +458,8 @@ export async function runAutoUpdatePricing(options = {}) {
   const filteredNonHostModels = [];
   const seenNewModels = new Set();
   const geminiUsage = {
-    model: geminiModel,
-    calls: 0,
-    cacheHits: 0,
-    hasUsage: false,
-    promptTokens: 0,
-    thoughtsTokens: 0,
-    outputTokens: 0,
-    totalTokens: 0,
+    model: geminiModel, calls: 0, cacheHits: 0, hasUsage: false,
+    promptTokens: 0, thoughtsTokens: 0, outputTokens: 0, totalTokens: 0,
   };
   const knownAliasSet = new Set(
     [
@@ -541,16 +542,20 @@ export async function runAutoUpdatePricing(options = {}) {
       ) {
         seenNewModels.add(canonicalNewKey);
         if (filterByAntigravityHost) {
-          if (!antigravityHost) {
-            continue;
-          }
+          if (!antigravityHost) continue;
           const inHost = [...normVariants].some((v) => antigravityHost.keys.has(v));
           if (!inHost) {
-            filteredNonHostModels.push(normName);
+            const allowAggressiveGoogle =
+              autoStageGoogleWithoutHost && vr.vendor === 'Google' && /^gemini-/i.test(canonicalNewKey);
+            if (!allowAggressiveGoogle) {
+              filteredNonHostModels.push(normName);
+              continue;
+            }
+            discoveredOfficialNewModels.push({ vendor: vr.vendor, url: vr.url, item: enrichedItem, hostListed: false });
             continue;
           }
         }
-        discoveredOfficialNewModels.push({ vendor: vr.vendor, url: vr.url, item: enrichedItem });
+        discoveredOfficialNewModels.push({ vendor: vr.vendor, url: vr.url, item: enrichedItem, hostListed: true });
       }
     }
   }
@@ -600,6 +605,9 @@ export async function runAutoUpdatePricing(options = {}) {
     });
     if (staging.stageable) {
       stagedNewModels.push(staging);
+    } else if (filterByAntigravityHost && entry.hostListed === false) {
+      filteredNonHostModels.push(id);
+      continue;
     }
     if (filterByAntigravityHost && staging.stageable) {
       continue;
@@ -668,26 +676,21 @@ export async function runAutoUpdatePricing(options = {}) {
     ? syncActiveModelsWithHostCatalog(
         { ...catalog, activeModels: previewActiveList },
         antigravityHost,
-        { mutate: false }
+        { mutate: false, nowMs }
       )
     : { changed: false, added: [], removed: [] };
 
-  // 5. 执行增量写入
   let filesModified = false;
   if (writeMode && (greenUpdates.length > 0 || stagedNewModels.length > 0 || activeModelsSync.changed)) {
     const todayDate = new Date(nowMs).toISOString().slice(0, 10);
-    for (const item of greenUpdates) {
-      applyVerifiedPriceUpdate(catalog, item.key, item.proposed, nowMs, { bumpVersion: false });
-    }
+    for (const item of greenUpdates) applyVerifiedPriceUpdate(catalog, item.key, item.proposed, nowMs, { bumpVersion: false });
     if (stagedNewModels.length > 0) {
       applyStagedNewModels(catalog, stagedNewModels, nowMs, {
         bumpVersion: false,
         promoteActiveKeys: filterByAntigravityHost && antigravityHost ? antigravityHost.consumerKeys : null,
       });
     }
-    if (canSyncHostActiveModels) {
-      syncActiveModelsWithHostCatalog(catalog, antigravityHost, { mutate: true });
-    }
+    if (canSyncHostActiveModels) syncActiveModelsWithHostCatalog(catalog, antigravityHost, { mutate: true, nowMs });
     catalog.pricingVersion = bumpCatalogVersion(catalog.pricingVersion, todayDate);
     catalog.pricingUpdatedAt = new Date(nowMs).toISOString().replace(/\.\d{3}Z$/, 'Z');
     await writeFile(catalogPath, JSON.stringify(catalog, null, 2) + '\n', 'utf8');
@@ -726,20 +729,9 @@ export async function runAutoUpdatePricing(options = {}) {
   });
 
   const report = {
-    decision,
-    filesModified,
-    geminiEnabled: Boolean(geminiApiKey),
-    geminiUsage,
-    filterByAntigravityHost,
-    filteredNonHostModels,
-    greenUpdates,
-    stagedNewModels,
-    activeModelsSync,
-    yellowItems,
-    newModelsRadar,
-    expiring,
-    pageAlerts,
-    advisoryAlerts,
+    decision, filesModified, geminiEnabled: Boolean(geminiApiKey), geminiUsage,
+    filterByAntigravityHost, filteredNonHostModels, greenUpdates, stagedNewModels,
+    activeModelsSync, yellowItems, newModelsRadar, expiring, pageAlerts, advisoryAlerts,
     summaryMarkdown: summaryLines.join('\n'),
   };
 
@@ -757,10 +749,13 @@ async function main() {
   const bypassCache = args.includes('--bypass-cache');
   const cachePathIdx = args.indexOf('--cache-path');
   const cachePath = cachePathIdx >= 0 ? (args[cachePathIdx + 1] ?? '') : undefined;
+  const hostSnapIdx = args.indexOf('--host-snapshot');
+  const hostSnapshotPath = hostSnapIdx >= 0 ? (args[hostSnapIdx + 1] ?? '') : '';
   const report = await runAutoUpdatePricing({
     write,
     filterByAntigravityHost,
     ...(cachePath ? { cachePath } : {}),
+    ...(hostSnapshotPath ? { hostSnapshotPath } : {}),
     bypassCache,
   });
   console.log(report.summaryMarkdown);

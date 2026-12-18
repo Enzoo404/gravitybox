@@ -23,6 +23,8 @@ export const WARN_HORIZON_MS = 14 * 24 * 60 * 60 * 1000;
 
 export const RETIRED_EXPIRY_CUTOFF_MS = 30 * 24 * 60 * 60 * 1000;
 
+export const HOST_LAG_GRACE_MS = 45 * 24 * 60 * 60 * 1000;
+
 export const EXTRACTION_CACHE_VERSION = 1;
 
 export const EXTRACTION_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;

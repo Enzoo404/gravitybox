@@ -1,4 +1,5 @@
 import {
+  HOST_LAG_GRACE_MS,
   MAX_PROMO_POST_MULTIPLIER,
   MAX_SAFE_USD_PER_M,
   UNVERSIONED_GEMINI_CODENAME_RE,
@@ -477,7 +478,7 @@ export function applyStagedNewModels(catalog, stagedModels, nowMs = Date.now(), 
  * 为防官网表格解析异常误清空 activeModels，要求 consumerKeys 不少于 2 项且同步后列表不少于 2 项。
  */
 export function syncActiveModelsWithHostCatalog(catalog, antigravityHost, options = {}) {
-  const { mutate = true } = options;
+  const { mutate = true, nowMs = Date.now(), hostLagGraceMs = HOST_LAG_GRACE_MS } = options;
   if (
     !catalog ||
     !Array.isArray(catalog.activeModels) ||
@@ -495,8 +496,18 @@ export function syncActiveModelsWithHostCatalog(catalog, antigravityHost, option
   const currentActive = catalog.activeModels;
   const retained = [];
   const removed = [];
+  const isRecentlyCheckedUnlisted = (key) => {
+    if (antigravityHost.models instanceof Map && antigravityHost.models.has(key)) return false;
+    const entry = catalog.prices[key];
+    const current = resolveCurrentRate(entry, nowMs);
+    const checkedRaw = current?.provenance?.checkedAt ?? entry?.provenance?.checkedAt ?? '';
+    const checkedMs = typeof checkedRaw === 'string' && checkedRaw ? Date.parse(checkedRaw) : NaN;
+    if (!Number.isFinite(checkedMs)) return false;
+    const ageMs = nowMs - checkedMs;
+    return ageMs >= -86_400_000 && ageMs <= hostLagGraceMs;
+  };
   for (const key of currentActive) {
-    if (consumerKeys.has(key)) {
+    if (consumerKeys.has(key) || isRecentlyCheckedUnlisted(key)) {
       retained.push(key);
     } else {
       removed.push(key);

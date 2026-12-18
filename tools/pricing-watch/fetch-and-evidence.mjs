@@ -325,6 +325,56 @@ export function parseAntigravityHostModels(modelsMd, enterpriseMd = '') {
   return { models: hostModels, keys, consumerKeys, malformedKeys };
 }
 
+/**
+ * 将本地脱敏的 live-ide-models.json 快照并入 Antigravity 宿主清单，仅读取模型 id/display_name/disabled。
+ */
+export function mergeLiveHostSnapshot(antigravityHost, snapshot) {
+  const base = antigravityHost ?? {
+    models: new Map(),
+    keys: new Set(),
+    consumerKeys: new Set(),
+    malformedKeys: [],
+  };
+  const rawModels = Array.isArray(snapshot?.models)
+    ? snapshot.models
+    : Array.isArray(snapshot)
+      ? snapshot
+      : [];
+  const trailingEffortSuffixRe =
+    /-(?:<level>|tiered|extra-high|extra-low|extrahigh|extralow|x-high|x-low|xhigh|xlow|extra|high|medium|low|minimal|max|thinking)$/i;
+
+  for (const item of rawModels) {
+    if (!item || typeof item !== 'object' || item.disabled === true) continue;
+    const rawId = String(item.id ?? item.model_id ?? item.modelId ?? '').trim();
+    if (!rawId || /^MODEL_PLACEHOLDER_/i.test(rawId) || /^orchestrator\b/i.test(rawId)) continue;
+    let cleaned = rawId;
+    while (trailingEffortSuffixRe.test(cleaned)) {
+      cleaned = cleaned.replace(trailingEffortSuffixRe, '');
+    }
+    cleaned = cleaned.replace(/-preview$/i, '').trim();
+    const norm = normalizeUpstreamModelKey(cleaned);
+    if (!norm || /^orchestrator\b/i.test(norm) || /^gemini-pro-orchestrator\b/i.test(norm)) continue;
+    const canonical = canonicalCatalogKeyForNewModel(norm);
+    if (!VALID_HOST_MODEL_KEY_RE.test(canonical)) continue;
+    for (const variant of [norm, canonical, ...expandCanonicalVariants(norm), ...expandCanonicalVariants(canonical)]) {
+      if (variant) base.keys.add(variant);
+    }
+    base.consumerKeys.add(canonical);
+    if (!base.models.has(canonical)) {
+      const displayName = String(item.display_name ?? item.displayName ?? canonical)
+        .replace(/\s*\([^)]*\)\s*$/, '')
+        .trim();
+      base.models.set(canonical, {
+        key: canonical,
+        displayName: displayName || canonical,
+        consumerActive: true,
+        enterpriseActive: false,
+      });
+    }
+  }
+  return base;
+}
+
 export const MONTH_PATTERNS = [
   '(?:january|jan)',
   '(?:february|feb)',

@@ -461,6 +461,7 @@ function resolveOrchestratorCodename(
   if (explicitAlias) return explicitAlias;
 
   const versionedRe = new RegExp(`^gemini-(\\d+(?:\\.\\d+)?)-${codename}$`, 'i');
+  const unversionedRe = new RegExp(`^gemini-${codename}$`, 'i');
   if (siblingModelIds) {
     for (const raw of siblingModelIds) {
       const cleaned = stripModelProviderPrefix(String(raw ?? ''))
@@ -469,11 +470,13 @@ function resolveOrchestratorCodename(
         .replace(ORCHESTRATOR_THINKING_SUFFIX_RE, '');
       const m = cleaned.match(versionedRe);
       if (m) return `gemini-${m[1]}-${codename}`;
+      if (unversionedRe.test(cleaned)) return `gemini-${codename}`;
     }
   }
   for (const known of getEffectiveModelAliasKeys()) {
     const m = known.match(versionedRe);
     if (m) return `gemini-${m[1]}-${codename}`;
+    if (unversionedRe.test(known)) return `gemini-${codename}`;
   }
   return null;
 }

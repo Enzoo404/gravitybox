@@ -440,6 +440,49 @@ test('Gemini 4 Neon 定价、全档位/Orchestrator 别名映射、2027-01-12 �
   assert.equal(/[\u4e00-\u9fff]/.test(enAfter?.conditions ?? ''), false);
 });
 
+test('Gemini Helium 定价、全档位/Orchestrator 别名映射、2027-01-12 缓存写入生效及无版本号 Orchestrator 解析', () => {
+  for (const variant of [
+    'gemini-helium',
+    'gemini-helium-low',
+    'gemini-helium-medium',
+    'gemini-helium-high',
+    'gemini-helium-xhigh',
+    'Gemini Helium (High)',
+    'gemini-pro-orchestrator-helium',
+    'Orchestrator (Helium)',
+  ]) {
+    assert.equal(matchPricingKeys(variant), 'gemini-helium', `${variant} 应归并至 gemini-helium`);
+  }
+  assert.equal(resolveDatabaseModelFullName('gemini-pro-orchestrator-helium', 'Orchestrator (Helium)'), 'gemini-helium');
+  assert.equal(
+    resolveDatabaseModelFullName('gemini-pro-orchestrator-krypton', '', undefined, {
+      siblingModelIds: ['gemini-krypton-high', 'gemini-4-neon-high'],
+    }),
+    'gemini-krypton'
+  );
+
+  const helium = MODEL_PRICES['gemini-helium'];
+  assert.ok(helium && !Array.isArray(helium), 'gemini-helium 必须存在内置单价');
+  const beforeSec = Math.floor(Date.parse('2026-12-19T12:00:00Z') / 1000);
+  const afterSec = Math.floor(Date.parse('2027-01-12T12:00:00Z') / 1000);
+  const resolvedBefore = resolvePricingForTimestamp(helium, beforeSec, 'gemini-helium');
+  const resolvedAfter = resolvePricingForTimestamp(helium, afterSec, 'gemini-helium');
+
+  assert.equal(resolvedBefore?.input, 1.5);
+  assert.equal(resolvedBefore?.output, 7.5);
+  assert.equal(resolvedBefore?.cached, 0.075);
+  assert.equal(resolvedBefore?.cacheWrite, 0);
+  assert.equal(resolvedAfter?.cacheWrite, 1.875);
+  assert.equal(calculateEstimatedUsd(1_000_000, 100_000, 2_000_000, resolvedBefore, 500_000), 1.5 + 0.75 + 0.15);
+  assert.equal(calculateEstimatedUsd(1_000_000, 100_000, 2_000_000, resolvedAfter, 500_000), 1.5 + 0.75 + 0.15 + 0.9375);
+
+  const enBefore = localizePricingProvenance(resolvedBefore?.provenance, 'en');
+  const enAfter = localizePricingProvenance(resolvedAfter?.provenance, 'en');
+  assert.equal(/[\u4e00-\u9fff]/.test(enBefore?.platform ?? ''), false);
+  assert.equal(/[\u4e00-\u9fff]/.test(enBefore?.conditions ?? ''), false);
+  assert.equal(/[\u4e00-\u9fff]/.test(enAfter?.conditions ?? ''), false);
+});
+
 test('OPT-07/08/09：gemini-3.6-flash 时序费率、Sonnet 溯源、Claude Fable/Mythos 与 GPT-6+ 归一化及 minimal/max 剥离', async () => {
   const catalogRaw = JSON.parse(
     await readFile(new URL('../assets/model-catalog.json', import.meta.url), 'utf8')
