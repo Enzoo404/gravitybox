@@ -579,6 +579,135 @@ enum UsageFilterSupport {
         let offline = offlineSshHosts(environments: environments, breakdown: breakdown).joined(separator: ",")
         return "\(L10n.shared.currentLocale)|\(envSig)|\(hasSsh):\(localT):\(sshT):\(offline)"
     }
+
+    // MARK: - Merged Scope Pill Helpers (Environment · Account)
+
+    static func realAccountIds(in accountPopup: NSPopUpButton) -> Set<String> {
+        Set(
+            (accountPopup.menu?.items ?? [])
+                .compactMap { $0.representedObject as? String }
+                .filter { !$0.isEmpty && $0 != "all" && $0 != "unattributed" }
+        )
+    }
+
+    static func shouldShowAccountScope(in accountPopup: NSPopUpButton, selectedAccountId: String) -> Bool {
+        realAccountIds(in: accountPopup).count > 1 || selectedAccountId != "all"
+    }
+
+    /// 账号简称：取 @ 前本地部分按 . _ - 切分的第一段；与其他账号第一段重名时退回完整本地部分；最多 10 字符。
+    /// 基于账号菜单的显示标题计算，隐私遮挡开启时天然只用到已遮挡文本。
+    static func scopeAccountShortLabel(_ title: String, others: [String]) -> String {
+        func clip(_ t: String, _ n: Int) -> String { t.count <= n ? t : String(t.prefix(max(1, n - 1))) + "…" }
+        func local(_ t: String) -> String {
+            let trimmed = t.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let at = trimmed.firstIndex(of: "@") else { return trimmed }
+            return String(trimmed[..<at])
+        }
+        func firstToken(_ t: String) -> String {
+            let parts = t.split(whereSeparator: { ".-_".contains($0) })
+            return parts.first.map(String.init) ?? t
+        }
+        let selfLocal = local(title)
+        guard title.contains("@") else { return clip(selfLocal, 10) }
+        let token = firstToken(selfLocal)
+        let clash = others.contains { other in
+            other.contains("@") && firstToken(local(other)) == token && local(other) != selfLocal
+        }
+        return clip(clash || token.isEmpty ? selfLocal : token, 10)
+    }
+
+    static func scopeEnvironmentShortLabel(_ title: String) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.count <= 12 ? trimmed : String(trimmed.prefix(11)) + "…"
+    }
+
+    static func scopeAccountTitles(
+        in accountPopup: NSPopUpButton,
+        selectedAccountId: String
+    ) -> (selected: String?, others: [String]) {
+        let items = (accountPopup.menu?.items ?? []).filter { item in
+            guard let id = item.representedObject as? String else { return false }
+            return !id.isEmpty && id != "all" && id != "unattributed"
+        }
+        let selected = items.first { ($0.representedObject as? String) == selectedAccountId }?.title
+        let others = items.filter { ($0.representedObject as? String) != selectedAccountId }.map(\.title)
+        return (selected, others)
+    }
+
+    static func syncScopeButton(
+        _ scopeButton: UsageCustomTriggerButton,
+        environmentPill: EnvironmentContextPill,
+        accountPopup: NSPopUpButton,
+        envVisible: Bool,
+        selectedEnvironmentId: String,
+        selectedAccountId: String,
+        accessibilityLabel: String,
+        allAccountsTitle: String = L10n.t("usage.scope.all_accounts_short", fallback: "全部账号")
+    ) {
+        let titles = scopeAccountTitles(in: accountPopup, selectedAccountId: selectedAccountId)
+        let accountShort: String? = (selectedAccountId == "all") ? nil
+            : titles.selected.map { scopeAccountShortLabel($0, others: titles.others) }
+        let envActive = envVisible && !EnvironmentScope(rawEnvironmentId: selectedEnvironmentId).isAll
+        let nextTitle: String
+        if envVisible {
+            scopeButton.iconName = "square.3.layers.3d"
+            let envTitle = scopeEnvironmentShortLabel(environmentPill.displayTitle)
+            nextTitle = accountShort.map { "\(envTitle) · \($0)" } ?? envTitle
+        } else {
+            scopeButton.iconName = "person.crop.circle"
+            nextTitle = accountShort ?? allAccountsTitle
+        }
+        if scopeButton.title != nextTitle { scopeButton.title = nextTitle }
+        scopeButton.isActiveState = envActive || selectedAccountId != "all"
+        scopeButton.setAccessibilityLabel(accessibilityLabel)
+        scopeButton.setAccessibilityValue(nextTitle)
+    }
+
+    /// 分组原生菜单：「环境」（含各环境 Token 占比）+「账号」，各组当前项打勾。
+    static func buildScopeMenu(
+        environmentPill: EnvironmentContextPill,
+        accountPopup: NSPopUpButton,
+        envVisible: Bool,
+        accountVisible: Bool,
+        target: AnyObject?,
+        environmentAction: Selector,
+        accountAction: Selector
+    ) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        if envVisible {
+            if accountVisible {
+                menu.addItem(NSMenuItem.sectionHeader(title: L10n.t("usage.scope.section.environment", fallback: "环境")))
+            }
+            let envMenu = environmentPill.buildMenu()
+            let envItems = envMenu.items
+            envMenu.removeAllItems()
+            for item in envItems {
+                if item.representedObject is String {
+                    item.target = target
+                    item.action = environmentAction
+                    item.isEnabled = true
+                }
+                menu.addItem(item)
+            }
+        }
+        if accountVisible {
+            if envVisible {
+                menu.addItem(.separator())
+                menu.addItem(NSMenuItem.sectionHeader(title: L10n.t("usage.scope.section.account", fallback: "账号")))
+            }
+            for (idx, source) in (accountPopup.menu?.items ?? []).enumerated() where !source.isSeparatorItem {
+                let item = NSMenuItem(title: source.title, action: accountAction, keyEquivalent: "")
+                item.target = target
+                item.tag = idx
+                item.representedObject = source.representedObject
+                item.isEnabled = true
+                item.state = (accountPopup.indexOfSelectedItem == idx) ? .on : .off
+                menu.addItem(item)
+            }
+        }
+        return menu
+    }
 }
 
 typealias UsageCardActionPillButton = DesignDisclosureButton

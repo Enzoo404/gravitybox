@@ -533,7 +533,7 @@ final class InsightsPage: NSObject {
                     )
                 )
             } else if resolvedEnv == selectedEnvironmentId {
-                parts.append(UsagePage.scopeEnvironmentShortLabel(environmentPill.displayTitle))
+                parts.append(UsageFilterSupport.scopeEnvironmentShortLabel(environmentPill.displayTitle))
             } else {
                 parts.append(
                     SshEnvironmentResolver.displayHostLabel(

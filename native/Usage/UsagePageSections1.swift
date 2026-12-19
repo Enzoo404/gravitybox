@@ -110,13 +110,11 @@ extension UsagePage {
     }
 
     func syncContextBarVisibility() {
-        let realAccountIds = Set(
-            (accountPopup.menu?.items ?? [])
-                .compactMap { $0.representedObject as? String }
-                .filter { !$0.isEmpty && $0 != "all" && $0 != "unattributed" }
-        )
         let showEnvPill = !environmentPill.isHidden
-        let showAccountPopup = realAccountIds.count > 1 || selectedAccountId != "all"
+        let showAccountPopup = UsageFilterSupport.shouldShowAccountScope(
+            in: accountPopup,
+            selectedAccountId: selectedAccountId
+        )
         let showEffortToggle = hasThinkingEffortVariants
         accountPopup.isHidden = !showAccountPopup
         effortModeSegment.isHidden = !showEffortToggle
@@ -132,102 +130,29 @@ extension UsagePage {
 
     // MARK: - v1.3.1 合并作用域胶囊（环境 · 账号）
 
-    /// 账号简称：取 @ 前本地部分按 . _ - 切分的第一段；与其他账号第一段重名时退回完整本地部分；最多 10 字符。
-    /// 基于账号菜单的显示标题计算，隐私遮挡开启时天然只用到已遮挡文本。
-    static func scopeAccountShortLabel(_ title: String, others: [String]) -> String {
-        func clip(_ t: String, _ n: Int) -> String { t.count <= n ? t : String(t.prefix(max(1, n - 1))) + "…" }
-        func local(_ t: String) -> String {
-            let trimmed = t.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let at = trimmed.firstIndex(of: "@") else { return trimmed }
-            return String(trimmed[..<at])
-        }
-        func firstToken(_ t: String) -> String {
-            let parts = t.split(whereSeparator: { ".-_".contains($0) })
-            return parts.first.map(String.init) ?? t
-        }
-        let selfLocal = local(title)
-        guard title.contains("@") else { return clip(selfLocal, 10) }
-        let token = firstToken(selfLocal)
-        let clash = others.contains { other in
-            other.contains("@") && firstToken(local(other)) == token && local(other) != selfLocal
-        }
-        return clip(clash || token.isEmpty ? selfLocal : token, 10)
-    }
-
-    static func scopeEnvironmentShortLabel(_ title: String) -> String {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.count <= 12 ? trimmed : String(trimmed.prefix(11)) + "…"
-    }
-
-    func scopeAccountTitles() -> (selected: String?, others: [String]) {
-        let items = (accountPopup.menu?.items ?? []).filter { item in
-            guard let id = item.representedObject as? String else { return false }
-            return !id.isEmpty && id != "all" && id != "unattributed"
-        }
-        let selected = items.first { ($0.representedObject as? String) == selectedAccountId }?.title
-        let others = items.filter { ($0.representedObject as? String) != selectedAccountId }.map(\.title)
-        return (selected, others)
-    }
-
     func syncScopeButton() {
-        let envVisible = !environmentPill.isHidden
-        let titles = scopeAccountTitles()
-        let accountShort: String? = (selectedAccountId == "all") ? nil
-            : titles.selected.map { Self.scopeAccountShortLabel($0, others: titles.others) }
-        let envActive = envVisible && !EnvironmentScope(rawEnvironmentId: selectedEnvironmentId).isAll
-        let nextTitle: String
-        if envVisible {
-            scopeButton.iconName = "square.3.layers.3d"
-            let envTitle = Self.scopeEnvironmentShortLabel(environmentPill.displayTitle)
-            nextTitle = accountShort.map { "\(envTitle) · \($0)" } ?? envTitle
-        } else {
-            scopeButton.iconName = "person.crop.circle"
-            nextTitle = accountShort ?? L10n.t("usage.scope.all_accounts_short")
-        }
-        if scopeButton.title != nextTitle { scopeButton.title = nextTitle }
-        scopeButton.isActiveState = envActive || selectedAccountId != "all"
-        scopeButton.setAccessibilityLabel(L10n.t("usage.scope.a11y"))
-        scopeButton.setAccessibilityValue(nextTitle)
+        UsageFilterSupport.syncScopeButton(
+            scopeButton,
+            environmentPill: environmentPill,
+            accountPopup: accountPopup,
+            envVisible: !environmentPill.isHidden,
+            selectedEnvironmentId: selectedEnvironmentId,
+            selectedAccountId: selectedAccountId,
+            accessibilityLabel: L10n.t("usage.scope.a11y")
+        )
     }
 
     /// 分组原生菜单：「环境」（含各环境 Token 占比）+「账号」，各组当前项打勾。
     func buildScopeMenu() -> NSMenu {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        let envVisible = !environmentPill.isHidden
-        let accountVisible = !accountPopup.isHidden
-        if envVisible {
-            if accountVisible {
-                menu.addItem(NSMenuItem.sectionHeader(title: L10n.t("usage.scope.section.environment")))
-            }
-            let envMenu = environmentPill.buildMenu()
-            let envItems = envMenu.items
-            envMenu.removeAllItems()
-            for item in envItems {
-                if item.representedObject is String {
-                    item.target = self
-                    item.action = #selector(scopeEnvironmentItemSelected(_:))
-                    item.isEnabled = true
-                }
-                menu.addItem(item)
-            }
-        }
-        if accountVisible {
-            if envVisible {
-                menu.addItem(.separator())
-                menu.addItem(NSMenuItem.sectionHeader(title: L10n.t("usage.scope.section.account")))
-            }
-            for (idx, source) in (accountPopup.menu?.items ?? []).enumerated() where !source.isSeparatorItem {
-                let item = NSMenuItem(title: source.title, action: #selector(scopeAccountItemSelected(_:)), keyEquivalent: "")
-                item.target = self
-                item.tag = idx
-                item.representedObject = source.representedObject
-                item.isEnabled = true
-                item.state = (accountPopup.indexOfSelectedItem == idx) ? .on : .off
-                menu.addItem(item)
-            }
-        }
-        return menu
+        UsageFilterSupport.buildScopeMenu(
+            environmentPill: environmentPill,
+            accountPopup: accountPopup,
+            envVisible: !environmentPill.isHidden,
+            accountVisible: !accountPopup.isHidden,
+            target: self,
+            environmentAction: #selector(scopeEnvironmentItemSelected(_:)),
+            accountAction: #selector(scopeAccountItemSelected(_:))
+        )
     }
 
     @objc func showScopeMenu() {

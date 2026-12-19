@@ -832,10 +832,27 @@ extension FixtureContext {
             check(m2Usage.accountPopup.itemTitles.contains("remote@example.invalid"), "M2: accountPopup must list available accounts")
 
             // 作用域简称规则单测（第一段切分、重名回退、最长 10/12 字符、隐私遮挡兼容）
-            check(UsagePage.scopeAccountShortLabel("alex.chen@example.invalid", others: ["sam.lee@example.test"]) == "alex", "M2: scopeAccountShortLabel should take first token when unique")
-            check(UsagePage.scopeAccountShortLabel("alex.chen@example.invalid", others: ["alex.wu@example.test"]) == "alex.chen", "M2: scopeAccountShortLabel should fall back to full local part on first-token clash")
-            check(UsagePage.scopeAccountShortLabel("verylongaccountname@example.invalid", others: []).count == 10 && UsagePage.scopeAccountShortLabel("verylongaccountname@example.invalid", others: []).hasSuffix("…"), "M2: scopeAccountShortLabel must cap at 10 chars with ellipsis")
-            check(UsagePage.scopeEnvironmentShortLabel("demo-ssh-host") == "demo-ssh-ho…", "M2: scopeEnvironmentShortLabel must cap at 12 chars with ellipsis")
+            check(UsageFilterSupport.scopeAccountShortLabel("alex.chen@example.invalid", others: ["sam.lee@example.test"]) == "alex", "M2: scopeAccountShortLabel should take first token when unique")
+            check(UsageFilterSupport.scopeAccountShortLabel("alex.chen@example.invalid", others: ["alex.wu@example.test"]) == "alex.chen", "M2: scopeAccountShortLabel should fall back to full local part on first-token clash")
+            check(UsageFilterSupport.scopeAccountShortLabel("verylongaccountname@example.invalid", others: []).count == 10 && UsageFilterSupport.scopeAccountShortLabel("verylongaccountname@example.invalid", others: []).hasSuffix("…"), "M2: scopeAccountShortLabel must cap at 10 chars with ellipsis")
+            check(UsageFilterSupport.scopeEnvironmentShortLabel("demo-ssh-host") == "demo-ssh-ho…", "M2: scopeEnvironmentShortLabel must cap at 12 chars with ellipsis")
+
+            // 作用域账号去重与可见性规则单测（重复项、all/unattributed/空字符串排除）
+            do {
+                let dupPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+                for entry in [("全部", "all"), ("dup-a", "acc-dup"), ("dup-b", "acc-dup"), ("未关联", "unattributed"), ("空", "")] {
+                    let item = NSMenuItem(title: entry.0, action: nil, keyEquivalent: "")
+                    item.representedObject = entry.1
+                    dupPopup.menu?.addItem(item)
+                }
+                check(UsageFilterSupport.realAccountIds(in: dupPopup) == Set(["acc-dup"]), "M2: realAccountIds must deduplicate duplicate account IDs and exclude all/unattributed/empty")
+                check(!UsageFilterSupport.shouldShowAccountScope(in: dupPopup, selectedAccountId: "all"), "M2: shouldShowAccountScope must be false when only 1 distinct account exists and all is selected")
+                check(UsageFilterSupport.shouldShowAccountScope(in: dupPopup, selectedAccountId: "acc-dup"), "M2: shouldShowAccountScope must be true when a specific account is selected")
+                let secondAcc = NSMenuItem(title: "other", action: nil, keyEquivalent: "")
+                secondAcc.representedObject = "acc-other"
+                dupPopup.menu?.addItem(secondAcc)
+                check(UsageFilterSupport.shouldShowAccountScope(in: dupPopup, selectedAccountId: "all"), "M2: shouldShowAccountScope must be true when 2 distinct accounts exist")
+            }
 
             // 悬停柱状图回归断言：悬停仅更新柱顶胶囊（含完整日期与单位），不得新增外部行导致卡片高度或下方图表发生位移
             m2Window.contentView?.layoutSubtreeIfNeeded()
