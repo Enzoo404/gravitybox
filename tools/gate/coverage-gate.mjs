@@ -169,19 +169,6 @@ export function parseNodeCoverageReport(outputText) {
   };
 }
 
-/**
- * 解析 Node 22 `--experimental-test-coverage` 默认输出中的 `all files | line% | branch% | funcs%` 汇总行。
- */
-export function parseNodeCoverageSummary(outputText) {
-  const report = parseNodeCoverageReport(outputText);
-  if (!report) return null;
-  return {
-    linePct: report.linePct,
-    branchPct: report.branchPct,
-    funcPct: report.funcPct,
-  };
-}
-
 export function measureCoreCoverage(rootDir = DEFAULT_ROOT, suites = CORE_COVERAGE_SUITES) {
   if (!Array.isArray(suites) || suites.length === 0) {
     throw new Error('核心域覆盖率配置为空，拒绝跳过测量');

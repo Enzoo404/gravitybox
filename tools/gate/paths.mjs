@@ -5,17 +5,6 @@ import { join } from 'node:path';
 import { SHA256_HEX_RE } from '../lib/common.mjs';
 import { WIN_RELEASE_BUILD_META_REL, fileSha256 } from '../release-integrity.mjs';
 
-export const GATE_ROOT_REL = '.cache/gate';
-export const GATE_CACHE_REL = '.cache/gate/cache';
-export const VERIFIED_RELEASE_REL = '.cache/gate/verified-release.json';
-export const TEST_TIMINGS_REL = '.cache/gate/test-timings.json';
-export const LAST_FAILED_REL = '.cache/gate/last-failed.json';
-export const GATE_HEALTH_REL = '.cache/gate/health.json';
-
-export function gateRootDir(root) {
-  return join(root, '.cache', 'gate');
-}
-
 export function gateCacheDir(root) {
   return join(root, '.cache', 'gate', 'cache');
 }
