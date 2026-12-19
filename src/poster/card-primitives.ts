@@ -187,6 +187,28 @@ export function renderGravityArchMark(options: {
   ].join('');
 }
 
+export function buildSmoothCurvePath(
+  pts: ReadonlyArray<{ px: number; py: number }>,
+  minY: number,
+  maxY: number,
+): string {
+  if (pts.length === 0) return '';
+  if (pts.length === 1) return `M${pts[0]!.px.toFixed(1)} ${pts[0]!.py.toFixed(1)}`;
+  let d = `M${pts[0]!.px.toFixed(1)} ${pts[0]!.py.toFixed(1)}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)]!;
+    const p1 = pts[i]!;
+    const p2 = pts[i + 1]!;
+    const p3 = pts[Math.min(pts.length - 1, i + 2)]!;
+    const cp1x = p1.px + (p2.px - p0.px) / 6;
+    const cp1y = Math.max(minY, Math.min(maxY, p1.py + (p2.py - p0.py) / 6));
+    const cp2x = p2.px - (p3.px - p1.px) / 6;
+    const cp2y = Math.max(minY, Math.min(maxY, p2.py - (p3.py - p1.py) / 6));
+    d += ` C${cp1x.toFixed(1)} ${cp1y.toFixed(1)} ${cp2x.toFixed(1)} ${cp2y.toFixed(1)} ${p2.px.toFixed(1)} ${p2.py.toFixed(1)}`;
+  }
+  return d;
+}
+
 export function renderLineChartSvg(options: {
   x: number;
   y: number;
@@ -250,24 +272,7 @@ export function renderLineChartSvg(options: {
     gridLines.push(`<text x="${x + padL - 12}" y="${(gy + 4.5).toFixed(1)}" text-anchor="end" font-family="${MONO_FONT}" font-size="12.5" fill="${p.textMuted}">${escapeXml(valueFormatter(gv))}</text>`);
   }
 
-  const smoothCurvePath = (pts: Array<{ px: number; py: number }>): string => {
-    if (pts.length === 0) return '';
-    if (pts.length === 1) return `M${pts[0]!.px.toFixed(1)} ${pts[0]!.py.toFixed(1)}`;
-    let d = `M${pts[0]!.px.toFixed(1)} ${pts[0]!.py.toFixed(1)}`;
-    for (let i = 0; i < pts.length - 1; i++) {
-      const p0 = pts[Math.max(0, i - 1)]!;
-      const p1 = pts[i]!;
-      const p2 = pts[i + 1]!;
-      const p3 = pts[Math.min(pts.length - 1, i + 2)]!;
-      const cp1x = p1.px + (p2.px - p0.px) / 6;
-      const cp1y = Math.max(y + padT, Math.min(y + padT + plotH, p1.py + (p2.py - p0.py) / 6));
-      const cp2x = p2.px - (p3.px - p1.px) / 6;
-      const cp2y = Math.max(y + padT, Math.min(y + padT + plotH, p2.py - (p3.py - p1.py) / 6));
-      d += ` C${cp1x.toFixed(1)} ${cp1y.toFixed(1)} ${cp2x.toFixed(1)} ${cp2y.toFixed(1)} ${p2.px.toFixed(1)} ${p2.py.toFixed(1)}`;
-    }
-    return d;
-  };
-  const lineD = smoothCurvePath(coords);
+  const lineD = buildSmoothCurvePath(coords, y + padT, y + padT + plotH);
   const areaD = coords.length >= 2 && minVal <= 0
     ? `${lineD} L${coords[coords.length - 1]!.px.toFixed(1)} ${(y + padT + plotH).toFixed(1)} L${coords[0]!.px.toFixed(1)} ${(y + padT + plotH).toFixed(1)} Z`
     : '';

@@ -14,6 +14,7 @@ import {
   truncateVisual,
 } from './text-layout.js';
 import {
+  buildSmoothCurvePath,
   computeNiceAxisMax,
   formatPosterUsd,
   MONO_FONT,
@@ -288,22 +289,6 @@ export function buildModelMixVisual(
     }
 
     const stepX = buckets.length === 1 ? 0 : plotW / (buckets.length - 1);
-    const buildSmooth = (pts: Array<{ px: number; py: number }>) => {
-      if (pts.length === 0) return '';
-      let d = `M${pts[0]!.px.toFixed(1)} ${pts[0]!.py.toFixed(1)}`;
-      for (let i = 0; i < pts.length - 1; i++) {
-        const p0 = pts[Math.max(0, i - 1)]!;
-        const p1 = pts[i]!;
-        const p2 = pts[i + 1]!;
-        const p3 = pts[Math.min(pts.length - 1, i + 2)]!;
-        const cp1x = p1.px + (p2.px - p0.px) / 6;
-        const cp1y = Math.max(y + padT, Math.min(y + padT + plotH, p1.py + (p2.py - p0.py) / 6));
-        const cp2x = p2.px - (p3.px - p1.px) / 6;
-        const cp2y = Math.max(y + padT, Math.min(y + padT + plotH, p2.py - (p3.py - p1.py) / 6));
-        d += ` C${cp1x.toFixed(1)} ${cp1y.toFixed(1)} ${cp2x.toFixed(1)} ${cp2y.toFixed(1)} ${p2.px.toFixed(1)} ${p2.py.toFixed(1)}`;
-      }
-      return d;
-    };
 
     for (const s of [...seriesList].reverse()) {
       const coords = s.values.map((val, idx) => ({
@@ -311,7 +296,7 @@ export function buildModelMixVisual(
         py: y + padT + plotH - (Math.min(maxVal, Math.max(0, val)) / maxVal) * plotH,
       }));
       if (coords.length >= 2) {
-        parts.push(`<path d="${buildSmooth(coords)}" fill="none" stroke="${s.color}" stroke-width="${s.dashed ? 1.8 : 2.8}" stroke-linecap="round" stroke-linejoin="round"${s.dashed ? ' stroke-dasharray="5 5"' : ''} />`);
+        parts.push(`<path d="${buildSmoothCurvePath(coords, y + padT, y + padT + plotH)}" fill="none" stroke="${s.color}" stroke-width="${s.dashed ? 1.8 : 2.8}" stroke-linecap="round" stroke-linejoin="round"${s.dashed ? ' stroke-dasharray="5 5"' : ''} />`);
       }
       for (const pt of coords) {
         parts.push(`<circle cx="${pt.px.toFixed(1)}" cy="${pt.py.toFixed(1)}" r="${s.dashed ? 3.2 : 4.2}" fill="${s.color}" stroke="${p.surface}" stroke-width="1.6" />`);

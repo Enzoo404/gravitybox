@@ -1,5 +1,5 @@
 import { ORBIT_LONG_HEIGHT, renderOrbit } from './orbit.js';
-import type { AnnualMonthlyTopModel, AnnualReport, AnnualWeeklyRhythm } from '../annual-report.js';
+import type { AnnualReport, AnnualWeeklyRhythm } from '../annual-report.js';
 import type { AnnualSlideRenderContext, PosterRenderOptions, PosterRenderResult } from './types.js';
 import {
   ARCHETYPE_THEMES,
@@ -31,6 +31,8 @@ import {
   wrapEditorialLines,
 } from './text-layout.js';
 import {
+  buildChronologicalEras,
+  formatEraRangeLabel,
   renderAdaptiveHeatmap,
   renderAtmosphereShell,
   renderEditorialMasthead,
@@ -40,39 +42,6 @@ import {
   renderResonanceDotMatrix,
 } from './primitives.js';
 import { renderEmptyGuideBody } from './slides/slide-empty-guide.js';
-
-interface EraSpan {
-  startIdx: number;
-  endIdx: number;
-  startMonth: string;
-  endMonth: string;
-  model: string;
-  color: string;
-}
-
-function buildChronologicalEras(months: AnnualMonthlyTopModel[], isDark: boolean): EraSpan[] {
-  const out: EraSpan[] = [];
-  months.forEach((m, idx) => {
-    const label = sanitizePosterPublicModelLabel(m.display_name || m.model, 'Custom Model');
-    const col = getModelVisual(label, isDark, idx).color;
-    const prev = out[out.length - 1];
-    if (prev && prev.model === label) {
-      prev.endIdx = idx;
-      prev.endMonth = m.month;
-    } else {
-      out.push({ startIdx: idx, endIdx: idx, startMonth: m.month, endMonth: m.month, model: label, color: col });
-    }
-  });
-  return out;
-}
-
-function formatEraRangeLabel(startYyyyMm: string, endYyyyMm: string, isEn: boolean): string {
-  const s = formatShortMonthLabel(startYyyyMm, isEn, false);
-  const e = formatShortMonthLabel(endYyyyMm, isEn, false);
-  if (s === e) return s;
-  if (!isEn) return `${s.replace(/月$/, '')}–${e}`;
-  return `${s}–${e}`;
-}
 
 /**
  * Render the Editorial Annual Chronicle Long Scroll (1080 × content-measured height).

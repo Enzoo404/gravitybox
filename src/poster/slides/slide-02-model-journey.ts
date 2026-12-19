@@ -1,4 +1,4 @@
-import type { AnnualMonthlyTopModel, AnnualReport } from '../../annual-report.js';
+import type { AnnualReport } from '../../annual-report.js';
 import type { AnnualSlideRenderContext } from '../types.js';
 import { MONO_FONT, NUM_STYLE, SANS_FONT, SERIF_FONT, getModelVisual } from '../tokens.js';
 import {
@@ -11,6 +11,7 @@ import {
   sanitizePosterPublicModelLabel,
 } from '../text-layout.js';
 import { layoutFlexColumn, type FlexColumnResult } from '../layout.js';
+import { buildChronologicalEras, formatEraRangeLabel } from '../primitives.js';
 
 interface TopModelEntry {
   model: string;
@@ -52,42 +53,6 @@ export function planSlide02Layout(
     ],
   );
   return { isSolo, restCount, stack };
-}
-
-interface EraSpan {
-  startIdx: number;
-  endIdx: number;
-  startMonth: string;
-  endMonth: string;
-  model: string;
-  color: string;
-}
-
-function buildChronologicalEras(months: AnnualMonthlyTopModel[], isDark: boolean): EraSpan[] {
-  const out: EraSpan[] = [];
-  months.forEach((m, idx) => {
-    const label = sanitizePosterPublicModelLabel(m.display_name || m.model, 'Custom Model');
-    const col = getModelVisual(label, isDark, idx).color;
-    const prev = out[out.length - 1];
-    if (prev && prev.model === label) {
-      prev.endIdx = idx;
-      prev.endMonth = m.month;
-    } else {
-      out.push({ startIdx: idx, endIdx: idx, startMonth: m.month, endMonth: m.month, model: label, color: col });
-    }
-  });
-  return out;
-}
-
-function formatEraRangeLabel(startYyyyMm: string, endYyyyMm: string, isEn: boolean): string {
-  const s = formatShortMonthLabel(startYyyyMm, isEn, false);
-  const e = formatShortMonthLabel(endYyyyMm, isEn, false);
-  if (s === e) return s;
-  if (!isEn) {
-    const sNum = s.replace(/月$/, '');
-    return `${sNum}–${e}`;
-  }
-  return `${s}–${e}`;
 }
 
 export function renderSlide02ModelJourney(annual: AnnualReport, ctx: AnnualSlideRenderContext): string {

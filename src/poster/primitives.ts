@@ -1,8 +1,13 @@
-import type { AnnualDailyActivityCell } from '../annual-report.js';
+import type { AnnualDailyActivityCell, AnnualMonthlyTopModel } from '../annual-report.js';
 import type { SlideAtmosphere } from './types.js';
 import { GRAVITY_ARCH_INNER_PATH, GRAVITY_ARCH_OUTER_PATH } from './types.js';
-import { MONO_FONT, NUM_STYLE, SANS_FONT, buildHeatmapLevels } from './tokens.js';
-import { escapeXml, fitFontSize } from './text-layout.js';
+import { MONO_FONT, NUM_STYLE, SANS_FONT, buildHeatmapLevels, getModelVisual } from './tokens.js';
+import {
+  escapeXml,
+  fitFontSize,
+  formatShortMonthLabel,
+  sanitizePosterPublicModelLabel,
+} from './text-layout.js';
 
 export function renderArchMark(
   x: number,
@@ -436,4 +441,37 @@ export function renderAdaptiveHeatmap(
   </g>`;
 
   return { svg, height: Math.round(gridH + (mobile ? 105 : HEATMAP_LEGEND_BLOCK_H)) };
+}
+
+export interface EraSpan {
+  startIdx: number;
+  endIdx: number;
+  startMonth: string;
+  endMonth: string;
+  model: string;
+  color: string;
+}
+
+export function buildChronologicalEras(months: AnnualMonthlyTopModel[], isDark: boolean): EraSpan[] {
+  const out: EraSpan[] = [];
+  months.forEach((m, idx) => {
+    const label = sanitizePosterPublicModelLabel(m.display_name || m.model, 'Custom Model');
+    const col = getModelVisual(label, isDark, idx).color;
+    const prev = out[out.length - 1];
+    if (prev && prev.model === label) {
+      prev.endIdx = idx;
+      prev.endMonth = m.month;
+    } else {
+      out.push({ startIdx: idx, endIdx: idx, startMonth: m.month, endMonth: m.month, model: label, color: col });
+    }
+  });
+  return out;
+}
+
+export function formatEraRangeLabel(startYyyyMm: string, endYyyyMm: string, isEn: boolean): string {
+  const s = formatShortMonthLabel(startYyyyMm, isEn, false);
+  const e = formatShortMonthLabel(endYyyyMm, isEn, false);
+  if (s === e) return s;
+  if (!isEn) return `${s.replace(/月$/, '')}–${e}`;
+  return `${s}–${e}`;
 }
