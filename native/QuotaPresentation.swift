@@ -475,10 +475,6 @@ enum QuotaPresentation {
         return PrimaryWindow(window: fiveHour, label: L10n.t("common.period.5h", fallback: "5 小时"))
     }
 
-    static func missingWindowPlaceholder(otherPercentage: Int?) -> String {
-        L10n.t("common.unknown", fallback: "未知")
-    }
-
     // MARK: - Parsing
 
     static func dict(_ any: Any?) -> [String: Any]? { any as? [String: Any] }

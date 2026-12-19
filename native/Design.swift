@@ -17,7 +17,6 @@ enum Design {
     /// Density roles, not a mandate to make menu cards and full pages equally spacious.
     enum Spacing {
         static let standard: CGFloat = 12
-        static let roomy: CGFloat = 14
         static let page: CGFloat = 10
     }
     enum Radius {
@@ -28,7 +27,6 @@ enum Design {
         static let navItem: CGFloat = 10
         static let control: CGFloat = 8.0
         static let controlCompact: CGFloat = 7.5
-        static let controlInner: CGFloat = 6.0
         static let badge: CGFloat = 5.5
     }
     /// Low-saturation glass-tinted category icon palette (Apple HIG calm restraint).
@@ -150,17 +148,6 @@ enum Design {
             grad.draw(from: startPt, to: endPt, options: [])
         }
         ctx.restoreGState()
-    }
-    static func floatingShellShadow() -> NSShadow {
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor.black.withAlphaComponent(0.42)
-                : NSColor(srgbRed: 0.05, green: 0.08, blue: 0.18, alpha: 0.085)
-        }
-        shadow.shadowOffset = NSSize(width: 0, height: -2.5)
-        shadow.shadowBlurRadius = 12.0
-        return shadow
     }
     static func drawSpecularBevel(in rect: NSRect, cornerRadius: CGFloat, isDark: Bool) {
         let innerRect = rect.insetBy(dx: 0.5, dy: 0.5)

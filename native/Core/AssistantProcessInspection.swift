@@ -610,10 +610,4 @@ extension Assistant {
             pollStep(retriedTerminate: false, uiExitedAt: nil)
         }
     }
-
-    func quitAntigravityAndWait(completion: @escaping (Bool) -> Void) {
-        quitAntigravityAndWaitDetailed { result in
-            completion(result == .exited)
-        }
-    }
 }

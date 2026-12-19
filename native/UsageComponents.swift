@@ -582,4 +582,3 @@ enum UsageFilterSupport {
 }
 
 typealias UsageCardActionPillButton = DesignDisclosureButton
-typealias UsageQuotaEstimatePillButton = DesignDisclosureButton

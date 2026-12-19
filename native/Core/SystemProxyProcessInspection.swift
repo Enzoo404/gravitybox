@@ -315,15 +315,6 @@ extension SystemProxyResolver {
         }
     }
 
-    static func effectiveProxyValue(from env: [String: String]) -> String? {
-        for key in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
-            if let raw = env[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-                return raw
-            }
-        }
-        return nil
-    }
-
     static func normalizeForComparison(_ url: String) -> String {
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
         if case .success(let normalized) = normalizeManualProxyUrl(trimmed) {
@@ -332,12 +323,6 @@ extension SystemProxyResolver {
         var lowered = trimmed.lowercased()
         while lowered.hasSuffix("/") { lowered.removeLast() }
         return lowered
-    }
-
-    static func matchesExpected(_ actual: String, expectedHttp: String, expectedHttps: String) -> Bool {
-        let normalizedActual = normalizeForComparison(actual)
-        return normalizedActual == normalizeForComparison(expectedHttps)
-            || normalizedActual == normalizeForComparison(expectedHttp)
     }
 
     static func isEnabled(_ value: Any?) -> Bool {

@@ -67,10 +67,6 @@ extension Assistant {
     static var antigravityBundlePath: String { DesktopApplicationTarget.preferredLaunchPath(fallbackChannel: applicationChannel) }
     static let lifecycleAgentLabel = "local.gravitybox.lifecycle"
 
-    static func isAntigravityApp(_ app: NSRunningApplication) -> Bool {
-        DesktopApplicationTarget.matchesAny(app)
-    }
-
     #if NATIVE_UI_TEST
     static var isAntigravityRunningOverrideForTesting: (() -> Bool)? {
         get { isAntigravityRunningTestingOverride }

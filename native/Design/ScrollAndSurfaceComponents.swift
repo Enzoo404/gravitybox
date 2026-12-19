@@ -403,11 +403,6 @@ func metricValue() -> NSTextField {
     label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal); return label
 }
 
-final class SurfaceView: NSView {
-    override var isOpaque: Bool { true }
-    override func draw(_ rect: NSRect) { Design.background.setFill(); rect.fill() }
-}
-
 final class EmptyStateView: NSView {
     let iconView: NSImageView
     let titleLabel: NSTextField

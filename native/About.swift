@@ -498,10 +498,6 @@ final class AboutPage: NSObject {
         app.presentUpdateSheet()
     }
 
-    @objc func installAvailableUpdate() {
-        openUpdateSheet()
-    }
-
     @objc func cancelActiveDownload() {
         cancelDownloadBtn.isEnabled = false
         app.updateManager.cancelDownload()

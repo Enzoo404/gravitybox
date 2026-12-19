@@ -142,18 +142,6 @@ extension Assistant {
         return rawStored
     }
 
-    func hasStoredManualProxyCredentials() -> Bool {
-        guard let config = configuration?.value else { return false }
-        if SystemProxyResolver.hasEmbeddedCredentials(config.antigravityProxyManualUrl) {
-            return true
-        }
-        guard let ref = config.antigravityProxyAuthRef?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !ref.isEmpty else {
-            return false
-        }
-        return SystemProxyResolver.credentialStore.read(account: ref) != nil
-    }
-
     /// 01: 启动时无损迁移旧配置中的明文代理认证段至 macOS Keychain；若 Keychain 或配置落盘失败则保留原值供下次重试。
     @discardableResult
     func migrateLegacyProxyCredentialsIfNeeded() -> Bool {

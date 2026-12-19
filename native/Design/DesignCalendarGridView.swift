@@ -27,7 +27,7 @@ final class DesignCalendarGridView: NSView {
         let col: Int
     }
 
-    private var calendar: Calendar
+    private let calendar: Calendar
     private var monthStart: Date = Date()
     private var selectedDate: Date = Date()
     private var focusedDate: Date = Date()
@@ -62,12 +62,6 @@ final class DesignCalendarGridView: NSView {
 
     override var intrinsicContentSize: NSSize {
         NSSize(width: Self.gridWidth, height: Self.gridHeight)
-    }
-
-    func updateFirstWeekday(_ firstWeekday: Int) {
-        guard calendar.firstWeekday != firstWeekday else { return }
-        calendar.firstWeekday = firstWeekday
-        rebuildCells()
     }
 
     func configure(
