@@ -354,6 +354,12 @@ function runCargoDenyForCrate(crateDir, crateRel, denyConfig, version, { spawnIm
   }
 
   const out = `${proc.stdout ?? ''}${proc.stderr ?? ''}`.trim();
+  const summarizeDenyOutput = (raw) => {
+    const lines = raw.split(/\r?\n/);
+    const highlights = lines.filter((line) => /^\s*(?:error\[|RUSTSEC-\d{4}-\d+|advisories |licenses |bans |sources )/.test(line));
+    const focused = highlights.length > 0 ? highlights.join('\n') : raw;
+    return focused.slice(0, 600);
+  };
   const isToolOrDbError =
     /unexpected argument|unrecognized subcommand|unsupported CVSS|failed to parse|failed to fetch|unable to load advisory/i.test(
       out
@@ -371,8 +377,8 @@ function runCargoDenyForCrate(crateDir, crateRel, denyConfig, version, { spawnIm
       line: 1,
       level: 'error',
       message: isToolOrDbError
-        ? `cargo-deny 工具或公告库故障（${crateRel}）：${out.slice(0, 600)}`
-        : `cargo-deny 未通过（${crateRel}）：${out.slice(0, 600)}`,
+        ? `cargo-deny 工具或公告库故障（${crateRel}）：${summarizeDenyOutput(out)}`
+        : `cargo-deny 未通过（${crateRel}）：${summarizeDenyOutput(out)}`,
     },
   };
 }
