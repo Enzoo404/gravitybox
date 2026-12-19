@@ -273,6 +273,13 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
     assert.match(ciYml, /unit_dict:/);
     assert.match(ciYml, /browser_e2e:/);
     assert.match(ciYml, /native_swift:/);
+    assert.match(ciYml, /security-clis:/);
+    assert.match(ciYml, /needs\.changes\.outputs\.workflow_sec == 'true' \|\| needs\.changes\.outputs\.dep_audit == 'true'/);
+    assert.match(ciYml, /hashFiles\('tools\/gate\/tool-versions\.json'\)/);
+    assert.match(ciYml, /node tools\/gate\/install-security-clis\.mjs --dest "\$BIN_DIR"/);
+    assert.match(ciYml, /node tools\/gate\.mjs pr --only "\$ONLY" --no-cache --strict --require-external --sarif/);
+    assert.match(ciYml, /name:\s*security-cli-sarif/);
+    assert.match(ciYml, /check_required "security-clis"/);
     const gateRegistrySrc = await readFile(new URL('../tools/gate/registry.mjs', import.meta.url), 'utf8');
     assert.match(ciYml, /node tools\/gate\.mjs pr --only[^\n]*release-contracts/);
     assert.match(gateRegistrySrc, /test\/release-contracts\.test\.mjs/);

@@ -46,6 +46,50 @@ test('change-scope: 原生 Swift、词典/runtime 与核心 TS 变更精确路�
   assert.equal(coreTs.ci.browser_e2e, true);
   assert.equal(coreTs.ci.native_swift, true);
   assert.equal(coreTs.ci.native_release_opt, false);
+  assert.equal(coreTs.ci.workflow_sec, false);
+  assert.equal(coreTs.ci.dep_audit, false);
+});
+
+test('change-scope: 安全 CLI 清单与审计脚本变更精确触发 workflow_sec / dep_audit，无关文档与代码跳过', () => {
+  const toolVersions = classifyChangedFiles(['tools/gate/tool-versions.json']);
+  assert.equal(toolVersions.workflows, true);
+  assert.equal(toolVersions.deps, true);
+  assert.equal(toolVersions.ci.workflow_sec, true);
+  assert.equal(toolVersions.ci.dep_audit, true);
+
+  const installer = classifyChangedFiles(['tools/gate/install-security-clis.mjs']);
+  assert.equal(installer.workflows, true);
+  assert.equal(installer.deps, true);
+  assert.equal(installer.ci.workflow_sec, true);
+  assert.equal(installer.ci.dep_audit, true);
+
+  const wfAudit = classifyChangedFiles(['tools/gate/workflow-audit.mjs']);
+  assert.equal(wfAudit.workflows, true);
+  assert.equal(wfAudit.deps, false);
+  assert.equal(wfAudit.ci.workflow_sec, true);
+  assert.equal(wfAudit.ci.dep_audit, false);
+
+  const depAudit = classifyChangedFiles(['tools/gate/dep-audit.mjs']);
+  assert.equal(depAudit.workflows, false);
+  assert.equal(depAudit.deps, true);
+  assert.equal(depAudit.ci.workflow_sec, false);
+  assert.equal(depAudit.ci.dep_audit, true);
+
+  const wfFile = classifyChangedFiles(['.github/workflows/ci.yml']);
+  assert.equal(wfFile.ci.workflow_sec, true);
+  assert.equal(wfFile.ci.dep_audit, false);
+
+  for (const depFile of ['package-lock.json', 'windows/win-helper/Cargo.lock', 'windows/deny.toml']) {
+    const depScope = classifyChangedFiles([depFile]);
+    assert.equal(depScope.ci.dep_audit, true, `${depFile} 应触发 dep_audit`);
+    assert.equal(depScope.ci.workflow_sec, false, `${depFile} 不应触发 workflow_sec`);
+  }
+
+  for (const unrelated of ['README.md', 'src/main.ts']) {
+    const uScope = classifyChangedFiles([unrelated]);
+    assert.equal(uScope.ci.workflow_sec, false, `${unrelated} 不应触发 workflow_sec`);
+    assert.equal(uScope.ci.dep_audit, false, `${unrelated} 不应触发 dep_audit`);
+  }
 });
 
 test('change-scope: 静态依赖图精准映射小范围改动，高扇出或基座改动安全回退全量', () => {

@@ -44,10 +44,11 @@ const NATIVE_RELEASE_OPT_RE = /^(?:native\/|tools\/(?:native-build\.mjs|native-t
 const POSTER_AUDIT_RE =
   /^(?:src\/(?:poster|insights)\/|src\/usage-insights\.ts$|src\/annual-report\.ts$|tools\/poster-.*\.mjs$|test\/poster-.*\.test\.mjs$)/;
 
-const WORKFLOW_SEC_RE = /^\.github\/(?:workflows\/|dependabot\.yml$|security-allowlist\.json$)/;
+const WORKFLOW_SEC_RE =
+  /^(?:\.github\/(?:workflows\/|dependabot\.yml$|security-allowlist\.json$)|tools\/gate\/(?:tool-versions\.json|install-security-clis\.mjs|workflow-audit\.mjs)$)/;
 
 const DEP_AUDIT_RE =
-  /^(?:package\.json|package-lock\.json|windows\/app\/package\.json|windows\/app\/package-lock\.json|windows\/win-helper\/Cargo\.(?:toml|lock)|windows\/app\/src-tauri\/Cargo\.(?:toml|lock)|windows\/deny\.toml|\.github\/security-allowlist\.json)$/;
+  /^(?:package\.json|package-lock\.json|windows\/app\/package\.json|windows\/app\/package-lock\.json|windows\/win-helper\/Cargo\.(?:toml|lock)|windows\/app\/src-tauri\/Cargo\.(?:toml|lock)|windows\/deny\.toml|\.github\/security-allowlist\.json|tools\/gate\/(?:tool-versions\.json|install-security-clis\.mjs|dep-audit\.mjs))$/;
 
 const BROAD_FOUNDATION_RE =
   /^(?:package\.json|package-lock\.json|tsconfig\.json|tsconfig\.runtime\.json|biome\.json|dict\/|ui-strings\/|assets\/|tools\/(?:gate\.mjs|run-tests\.mjs|clean-dist\.mjs|copy-runtime\.mjs|check-arch\.mjs|check-privacy\.mjs|release-integrity\.mjs)|tools\/gate\/|src\/(?:main\.ts|types\.ts|platform\/)|test\/helpers\/)/;
