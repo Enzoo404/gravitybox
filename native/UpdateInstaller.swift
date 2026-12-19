@@ -124,7 +124,7 @@ enum UpdateInstaller {
             inspect.standardOutput = FileHandle.nullDevice
             inspect.standardError = errPipe
             try inspect.run()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = try errPipe.fileHandleForReading.readToEnd() ?? Data()
             inspect.waitUntilExit()
             let details = String(data: errData, encoding: .utf8) ?? ""
             let actualTeam = details
