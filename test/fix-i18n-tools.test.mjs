@@ -702,7 +702,9 @@ test('IT-15 & IT-17: dev watcher 监听 metric-format、verify 跨平台提示�
     readFile(join(repoRoot, 'tools/generate-screenshots.swift'), 'utf8'),
   ]);
   assert.equal(devBackendSrc.includes('metric-format.ts') && devBackendSrc.includes('metric-format.js'), true);
+  assert.equal(devBackendSrc.includes('regex-safety.ts') && devBackendSrc.includes('regex-safety.js'), true);
   assert.equal(devWinSrc.includes('metric-format.ts') && devWinSrc.includes('metric-format.js'), true);
+  assert.equal(devWinSrc.includes('regex-safety.ts') && devWinSrc.includes('regex-safety.js'), true);
   assert.equal(stampSrc.includes('else if (isMac)'), true);
   const pkgVersion = JSON.parse(await readFile(join(repoRoot, 'package.json'), 'utf8')).version;
   assert.equal(screenshotsSwiftSrc.includes(`return "${pkgVersion}"`), true);

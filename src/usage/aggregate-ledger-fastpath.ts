@@ -49,7 +49,7 @@ import {
     type CachedLedgerIndex,
 } from './aggregate-cache.js';
 import { matchesUsageAccountFilter } from './aggregate-identity.js';
-import { hasLegacyEmailOnlyIndexRows } from './aggregate-index-query.js';
+import { buildColumnarLedgerRangeWhere } from './aggregate-index-query.js';
 import {
     hasRateProfilesTable,
     rateProfilesLeftJoinSql,
@@ -343,34 +343,17 @@ export function runCustomRangeFastPath(ctx: CustomRangeFastPathParams): TokenUsa
     }
     if (useColumnar && !dryRunLocks && ratesReconciledForCurrentRev) {
         const src = resolveActiveEventsSource(db);
-        const conds = [src.nonSyntheticActiveCond('ei'), 'ei.timestamp>=?', 'ei.timestamp<?'];
-        const params: Array<string | number> = [Math.max(1, customRange.startSec), customRange.endExclusiveSec];
-        if (liveFileSet && liveFileSet.size > 0) {
-            const liveList = [...liveFileSet];
-            conds.push(`(ei.source_id<>'' OR ei.db_file NOT IN (${liveList.map(() => '?').join(',')}))`);
-            params.push(...liveList);
-        }
-        if (selectedEnvId === 'local') {
-            conds.push("ei.env_kind='local'");
-        } else if (selectedEnvId !== 'all') {
-            conds.push("ei.env_kind='ssh' AND ei.env_id=?");
-            params.push(selectedEnvId);
-        }
-        if (selectedAccountId === 'unattributed') {
-            conds.push("ei.account_id='' AND ei.account_email=''");
-        } else if (selectedAccountId !== 'all') {
-            if (selectedIsEmailForm) {
-                conds.push('(ei.account_id=? OR ei.account_email_lower=?)');
-                params.push(selectedAccountId, targetEmail || selectedAccountId.toLowerCase());
-            } else if (targetEmail && hasLegacyEmailOnlyIndexRows(db, targetEmail)) {
-                conds.push("(ei.account_id=? OR (ei.account_id='' AND ei.account_email_lower=?))");
-                params.push(selectedAccountId, targetEmail);
-            } else {
-                conds.push('ei.account_id=?');
-                params.push(selectedAccountId);
-            }
-        }
-        const whereSql = conds.join(' AND ');
+        const { whereSql, params } = buildColumnarLedgerRangeWhere({
+            db,
+            nonSyntheticActiveCond: src.nonSyntheticActiveCond('ei'),
+            startSec: customRange.startSec,
+            endExclusiveSec: customRange.endExclusiveSec,
+            selectedEnvId,
+            selectedAccountId,
+            selectedIsEmailForm,
+            targetEmail,
+            liveFileSet,
+        });
         const hasProfiles = hasRateProfilesTable(db);
         const profileJoin = rateProfilesLeftJoinSql('l', 'rp', hasProfiles);
         const priceExpr = resolvedRatePriceExpr('l', 'rp', hasProfiles);

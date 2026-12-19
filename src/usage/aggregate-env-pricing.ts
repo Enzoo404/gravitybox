@@ -294,6 +294,36 @@ export function isUnpricedZeroSentinel(price: ApiPricing | null | undefined): bo
     return true;
 }
 
+export function createCachedUnitPriceParser(maxSize: number): (raw: string) => ApiPricing | null;
+export function createCachedUnitPriceParser(
+    maxSize: number,
+    options: { includeUnpricedZero: true },
+): (raw: unknown) => { price: ApiPricing | null; isUnpricedZero: boolean };
+export function createCachedUnitPriceParser(
+    maxSize: number,
+    options?: { includeUnpricedZero?: boolean },
+): ((raw: string) => ApiPricing | null) | ((raw: unknown) => { price: ApiPricing | null; isUnpricedZero: boolean }) {
+    if (options?.includeUnpricedZero) {
+        const cache = new Map<string, { price: ApiPricing | null; isUnpricedZero: boolean }>();
+        return (raw: unknown): { price: ApiPricing | null; isUnpricedZero: boolean } => {
+            if (typeof raw !== 'string' || !raw) return { price: null, isUnpricedZero: false };
+            const cached = cache.get(raw);
+            if (cached !== undefined) return cached;
+            const parsed = parseValidRateLockPriceJson(raw);
+            const entry = { price: parsed, isUnpricedZero: parsed !== null && isUnpricedZeroSentinel(parsed) };
+            if (cache.size < maxSize) cache.set(raw, entry);
+            return entry;
+        };
+    }
+    const cache = new Map<string, ApiPricing | null>();
+    return (raw: string): ApiPricing | null => {
+        if (cache.has(raw)) return cache.get(raw) ?? null;
+        const parsed = parseValidRateLockPriceJson(raw);
+        if (cache.size < maxSize) cache.set(raw, parsed);
+        return parsed;
+    };
+}
+
 export function calculateLockedEventUsd(
     event: Pick<LedgerEvent, 'input_tokens' | 'output_tokens' | 'cached_tokens' | 'cache_write_tokens'>,
     price: ApiPricing | null | undefined

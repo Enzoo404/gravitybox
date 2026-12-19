@@ -80,6 +80,62 @@ export function mergeScopeRollupRows(
     };
 }
 
+function appendAccountIdentityPair(
+    row: { account_id?: unknown; account_email_lower?: unknown },
+    pairKeySet: Set<string>,
+    accountIdentityPairs: Array<readonly [string, string]>,
+): void {
+    const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
+    const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
+    if (!aid || !aem) return;
+    const pk = `${aid}\0${aem}`;
+    if (!pairKeySet.has(pk)) {
+        pairKeySet.add(pk);
+        accountIdentityPairs.push([aid, aem]);
+    }
+}
+
+function preloadGlobalScopeAndIdentityPairs(
+    conn: DatabaseSync,
+    table: string,
+    activeNonSynth: string,
+    asOfExclusiveSec: number,
+    includeScopeRollup: boolean,
+    pairKeySet: Set<string>,
+    accountIdentityPairs: Array<readonly [string, string]>,
+): LedgerScopeRollup | undefined {
+    if (includeScopeRollup) {
+        const globalRows = conn.prepare(
+            `SELECT account_id, account_email_lower, env_kind, env_id, env_label,
+                    COALESCE(SUM(total_tokens), 0) AS tok, COUNT(*) AS req
+             FROM ${table}
+             WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ?
+             GROUP BY account_id, account_email_lower, env_kind, env_id, env_label`
+        ).all(asOfExclusiveSec) as Array<{
+            account_id?: unknown;
+            account_email_lower?: unknown;
+            env_kind?: unknown;
+            env_id?: unknown;
+            env_label?: unknown;
+            tok?: unknown;
+            req?: unknown;
+        }>;
+        const scopeRollup = mergeScopeRollupRows(globalRows);
+        for (const row of globalRows) {
+            appendAccountIdentityPair(row, pairKeySet, accountIdentityPairs);
+        }
+        return scopeRollup;
+    }
+    for (const row of conn.prepare(
+        `SELECT DISTINCT account_id, account_email_lower FROM ${table} WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower <> ''`
+    ).all(asOfExclusiveSec) as Array<{ account_id?: unknown; account_email_lower?: unknown }>) {
+        const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
+        const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
+        if (aid && aem) accountIdentityPairs.push([aid, aem]);
+    }
+    return undefined;
+}
+
 export function preloadInsightsMetaFromIndex(
     conn: DatabaseSync,
     queryOpts: InsightsQueryOptions,
@@ -153,15 +209,7 @@ export function preloadInsightsMetaFromIndex(
             if (inWin && eid) {
                 addEnvTotal(kind, eid, tok, req);
             }
-            const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
-            const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
-            if (aid && aem) {
-                const pk = `${aid}\0${aem}`;
-                if (!pairKeySet.has(pk)) {
-                    pairKeySet.add(pk);
-                    accountIdentityPairs.push([aid, aem]);
-                }
-            }
+            appendAccountIdentityPair(row, pairKeySet, accountIdentityPairs);
         }
         if (queryOpts.includeScopeRollup) {
             scopeRollup = mergeScopeRollupRows(rows);
@@ -203,43 +251,15 @@ export function preloadInsightsMetaFromIndex(
                 addEnvTotal(kind, eid, tok, req);
             }
         }
-        if (queryOpts.includeScopeRollup) {
-            const globalRows = conn.prepare(
-                `SELECT account_id, account_email_lower, env_kind, env_id, env_label,
-                        COALESCE(SUM(total_tokens), 0) AS tok, COUNT(*) AS req
-                 FROM ${src.table}
-                 WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ?
-                 GROUP BY account_id, account_email_lower, env_kind, env_id, env_label`
-            ).all(asOfExclusiveSec) as Array<{
-                account_id?: unknown;
-                account_email_lower?: unknown;
-                env_kind?: unknown;
-                env_id?: unknown;
-                env_label?: unknown;
-                tok?: unknown;
-                req?: unknown;
-            }>;
-            scopeRollup = mergeScopeRollupRows(globalRows);
-            for (const row of globalRows) {
-                const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
-                const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
-                if (aid && aem) {
-                    const pk = `${aid}\0${aem}`;
-                    if (!pairKeySet.has(pk)) {
-                        pairKeySet.add(pk);
-                        accountIdentityPairs.push([aid, aem]);
-                    }
-                }
-            }
-        } else {
-            for (const row of conn.prepare(
-                `SELECT DISTINCT account_id, account_email_lower FROM ${src.table} WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower <> ''`
-            ).all(asOfExclusiveSec) as Array<{ account_id?: unknown; account_email_lower?: unknown }>) {
-                const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
-                const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
-                if (aid && aem) accountIdentityPairs.push([aid, aem]);
-            }
-        }
+        scopeRollup = preloadGlobalScopeAndIdentityPairs(
+            conn,
+            src.table,
+            activeNonSynth,
+            asOfExclusiveSec,
+            Boolean(queryOpts.includeScopeRollup),
+            pairKeySet,
+            accountIdentityPairs,
+        );
     }
 
     const environmentTotals = [...envTotalsMap.values()];
@@ -373,15 +393,7 @@ export function preloadAnnualMetaFromIndex(
             const mts = row.min_ts !== null && row.min_ts !== undefined ? Number(row.min_ts) : NaN;
             if (Number.isFinite(mts) && mts > 0 && (minTs === null || mts < minTs)) minTs = mts;
             if (Number(row.in_win ?? 0) === 1) windowRowCount += Math.max(0, Number(row.req ?? 0));
-            const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
-            const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
-            if (aid && aem) {
-                const pk = `${aid}\0${aem}`;
-                if (!pairKeySet.has(pk)) {
-                    pairKeySet.add(pk);
-                    accountIdentityPairs.push([aid, aem]);
-                }
-            }
+            appendAccountIdentityPair(row, pairKeySet, accountIdentityPairs);
         }
         if (queryOpts.includeScopeRollup) {
             scopeRollup = mergeScopeRollupRows(rows);
@@ -406,43 +418,15 @@ export function preloadAnnualMetaFromIndex(
             if (Number.isFinite(mts) && mts > 0 && (minTs === null || mts < minTs)) minTs = mts;
             if (Number(row.in_win ?? 0) === 1) windowRowCount += Math.max(0, Number(row.req ?? 0));
         }
-        if (queryOpts.includeScopeRollup) {
-            const globalRows = conn.prepare(
-                `SELECT account_id, account_email_lower, env_kind, env_id, env_label,
-                        COALESCE(SUM(total_tokens), 0) AS tok, COUNT(*) AS req
-                 FROM ${src.table}
-                 WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ?
-                 GROUP BY account_id, account_email_lower, env_kind, env_id, env_label`
-            ).all(asOfExclusiveSec) as Array<{
-                account_id?: unknown;
-                account_email_lower?: unknown;
-                env_kind?: unknown;
-                env_id?: unknown;
-                env_label?: unknown;
-                tok?: unknown;
-                req?: unknown;
-            }>;
-            scopeRollup = mergeScopeRollupRows(globalRows);
-            for (const row of globalRows) {
-                const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
-                const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
-                if (aid && aem) {
-                    const pk = `${aid}\0${aem}`;
-                    if (!pairKeySet.has(pk)) {
-                        pairKeySet.add(pk);
-                        accountIdentityPairs.push([aid, aem]);
-                    }
-                }
-            }
-        } else {
-            for (const row of conn.prepare(
-                `SELECT DISTINCT account_id, account_email_lower FROM ${src.table} WHERE ${activeNonSynth} AND timestamp > 0 AND timestamp < ? AND account_id <> '' AND account_email_lower <> ''`
-            ).all(asOfExclusiveSec) as Array<{ account_id?: unknown; account_email_lower?: unknown }>) {
-                const aid = typeof row.account_id === 'string' ? row.account_id.trim() : '';
-                const aem = typeof row.account_email_lower === 'string' ? row.account_email_lower.trim().toLowerCase() : '';
-                if (aid && aem) accountIdentityPairs.push([aid, aem]);
-            }
-        }
+        scopeRollup = preloadGlobalScopeAndIdentityPairs(
+            conn,
+            src.table,
+            activeNonSynth,
+            asOfExclusiveSec,
+            Boolean(queryOpts.includeScopeRollup),
+            pairKeySet,
+            accountIdentityPairs,
+        );
     }
 
     let prevYearSummary: AnnualReportPreloadedMeta['prevYearSummary'] = null;

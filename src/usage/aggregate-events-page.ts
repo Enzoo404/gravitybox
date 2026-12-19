@@ -22,13 +22,12 @@ import {
 import {
     DEFAULT_API_PRICES,
     resolveContextTierPricing,
-    type ApiPricing,
 } from '../pricing.js';
 import { bt } from '../i18n.js';
 import {
     calculateLockedEventUsd,
+    createCachedUnitPriceParser,
     isUnpricedZeroSentinel,
-    parseValidRateLockPriceJson,
     type LedgerSnapshot,
 } from './aggregate-env-pricing.js';
 import { isEmailSharedAcrossMultipleIds } from './aggregate-identity.js';
@@ -597,13 +596,7 @@ export function ledgerEventPage(db: DatabaseSync, options: {
         }
     }
     const selectLegacyLock = selectRateLockByKeyStmt(db, hasProfiles);
-    const priceJsonCache = new Map<string, ApiPricing | null>();
-    const parseUnitPriceCached = (raw: string): ApiPricing | null => {
-        if (priceJsonCache.has(raw)) return priceJsonCache.get(raw) ?? null;
-        const parsed = parseValidRateLockPriceJson(raw);
-        if (priceJsonCache.size < 256) priceJsonCache.set(raw, parsed);
-        return parsed;
-    };
+    const parseUnitPriceCached = createCachedUnitPriceParser(256);
     const legacyLockVerifier = createLegacyRateLockVerifier(db);
     const modelNameCache = new Map<string, string>();
     const rows = rawPageRows.map(row => {

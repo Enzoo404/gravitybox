@@ -2,19 +2,18 @@ import { basename } from 'node:path';
 import { bt } from '../i18n.js';
 import { computeActivePricingWindowSignature } from '../pricing.js';
 import {
-  collectConflictingEmailsFromEvents,
   isCompatibleLegacyEventMatch,
   matchesUsageAccountFilter,
 } from '../usage-aggregate.js';
 import { queryInMemoryUsageEventsPage } from '../usage-events-query.js';
 import { buildPricingWarningCodes, buildUsageSummaryReport } from '../usage-report.js';
 import type {
-  AvailableAccountUsageOption,
   CustomDateRange,
   GenerationEvent,
   TokenUsageSummary,
 } from '../usage-types.js';
 import { runCollectScanPhase } from './manager-collect.js';
+import { accumulateAccountScopeOptions } from './manager-quota-scope.js';
 import { computeSummaryDiskFingerprint } from './summary-disk-fingerprint.js';
 import {
   awaitSharedInFlight,
@@ -394,111 +393,17 @@ export async function collectUsage(
 
   // 汇总可用的账号列表 (available_accounts)
   // 规则：首项恒为“全部账号”，后续依次排列所有真实登录/保存过的具体账号（以邮箱呈现），杜绝“个人账号”或“企业 Vertex AI”等虚构分类
-  const accountMap = new Map<string, AvailableAccountUsageOption>();
-  accountMap.set('all', { id: 'all', label: bt('usage.all_accounts'), type: 'all', total_tokens: 0, request_count: 0 });
-
-  // 1. 先用 knownAccounts 预填充真实账号（保持用户在账号面板中看到的一致顺序）
-  for (const acc of host.knownAccounts) {
-    const key = acc.id || acc.email;
-    if (!key) continue;
-    if (!accountMap.has(key)) {
-      accountMap.set(key, {
-        id: key,
-        label: acc.email || acc.name || key,
-        email: acc.email,
-        name: acc.name,
-        type: 'account',
-        total_tokens: 0,
-        request_count: 0,
-      });
-    }
-  }
-
-  // 2. 若当前上下文账号不在 map 中，也追加
-  if (host.currentAccountContext?.id || host.currentAccountContext?.email) {
-    const curId = host.currentAccountContext.id || host.currentAccountContext.email!;
-    const curEmail = host.currentAccountContext.email;
-    let alreadyExists = false;
-    for (const [k, opt] of accountMap.entries()) {
-      if (k === 'all') continue;
-      if (k === curId || (curEmail && opt.email && opt.email.toLowerCase() === curEmail.toLowerCase())) {
-        alreadyExists = true;
-        break;
-      }
-    }
-    if (!alreadyExists) {
-      accountMap.set(curId, {
-        id: curId,
-        label: curEmail || curId,
-        email: curEmail,
-        type: 'account',
-        total_tokens: 0,
-        request_count: 0,
-      });
-    }
-  }
-
-  // 3. 单遍统计各账号与全部账号的 token / request / 未归属量与凭据键集合
   // P0-A: 与 SQLite D02 严格对齐：显式非空 account_id 优先，仅当 account_id 为空且邮箱不跨多 ID 冲突时才按邮箱归户。
-  const conflictingEmails = collectConflictingEmailsFromEvents(allEvents, host.knownAccounts);
-  const emailToAccountKey = new Map<string, string>();
-  for (const [k, opt] of accountMap.entries()) {
-    if (k !== 'all' && opt.email) {
-      const em = opt.email.toLowerCase();
-      if (!conflictingEmails.has(em) && !emailToAccountKey.has(em)) {
-        emailToAccountKey.set(em, k);
-      }
-    }
-  }
-  let unattributedRequests = 0;
-  let unattributedTokens = 0;
   const knownReceiptKeys = new Set<string>();
-  const allOpt = accountMap.get('all')!;
-  for (const ev of allEvents) {
+  const {
+    accountMap,
+    conflictingEmails,
+    unattributedRequests,
+    unattributedTokens,
+  } = accumulateAccountScopeOptions(host, allEvents, ev => {
     if (ev.event_key) knownReceiptKeys.add(ev.event_key);
     if (ev.legacy_event_key) knownReceiptKeys.add(ev.legacy_event_key);
-    allOpt.total_tokens = (allOpt.total_tokens ?? 0) + ev.total_tokens;
-    allOpt.request_count = (allOpt.request_count ?? 0) + 1;
-
-    if (!ev.account_id && !ev.account_email) {
-      unattributedRequests++;
-      unattributedTokens += ev.total_tokens;
-      continue;
-    }
-
-    const evAccId = typeof ev.account_id === 'string' ? ev.account_id.trim() : '';
-    const evEmailLower = typeof ev.account_email === 'string' ? ev.account_email.trim().toLowerCase() : '';
-    let targetKey: string | null = null;
-    if (evAccId) {
-      targetKey = accountMap.has(evAccId) ? evAccId : null;
-    } else if (evEmailLower && !conflictingEmails.has(evEmailLower)) {
-      targetKey = emailToAccountKey.get(evEmailLower) ?? null;
-    }
-
-    if (!targetKey) {
-      // 未在保存列表中的历史有效账号，追加在末尾
-      const newKey = evAccId || ev.account_email!;
-      const label = ev.account_email || evAccId;
-      if (!accountMap.has(newKey)) {
-        accountMap.set(newKey, {
-          id: newKey,
-          label,
-          email: ev.account_email,
-          type: 'account',
-          total_tokens: 0,
-          request_count: 0,
-        });
-      }
-      if (evEmailLower && !conflictingEmails.has(evEmailLower) && !emailToAccountKey.has(evEmailLower)) {
-        emailToAccountKey.set(evEmailLower, newKey);
-      }
-      targetKey = newKey;
-    }
-
-    const item = accountMap.get(targetKey)!;
-    item.total_tokens = (item.total_tokens ?? 0) + ev.total_tokens;
-    item.request_count = (item.request_count ?? 0) + 1;
-  }
+  });
 
   if (!reusedSmallScan) {
     allEvents.sort((a, b) => {

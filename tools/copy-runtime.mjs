@@ -114,8 +114,11 @@ export async function copyRuntime(distUrl = new URL('../dist/', import.meta.url)
       return stripEsmForClassicRuntime(synced);
     })
   );
-  const formatSource = stripEsmForClassicRuntime(await readFile(new URL('metric-format.js', distUrl), 'utf8'));
-  const engineBundle = `(function bootstrapGravityBoxEngineBundle() {\n'use strict';\n${engineModuleSources.join('\n')}\n${engineMainSource}\n})();\n${deepScanSource}`;
+  const [regexSafetySource, formatSource] = await Promise.all([
+    readFile(new URL('regex-safety.js', distUrl), 'utf8').then(stripEsmForClassicRuntime),
+    readFile(new URL('metric-format.js', distUrl), 'utf8').then(stripEsmForClassicRuntime),
+  ]);
+  const engineBundle = `(function bootstrapGravityBoxEngineBundle() {\n'use strict';\n${regexSafetySource}\n${engineModuleSources.join('\n')}\n${engineMainSource}\n})();\n${deepScanSource}`;
   const hudBundle = `(function bootstrapGravityBoxHud() {\n'use strict';\n${formatSource}\n${hudSources.join('\n')}\n})();`;
   new Script(engineBundle, { filename: 'GravityBox-engine.js' });
   new Script(hudBundle, { filename: 'GravityBox-hud-runtime.js' });

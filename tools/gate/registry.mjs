@@ -339,6 +339,7 @@ export function buildGateRegistry() {
           'tools/gravitybox-win.nsi',
           'tools/update-homebrew-cask.mjs',
           'tools/update-scoop-manifest.mjs',
+          'tools/lib/package-manifest.mjs',
           'tools/smoke-test-mac-package.mjs',
           'tools/gate/scope.mjs',
           'windows/app/src-tauri/tauri.conf.json',
@@ -465,6 +466,7 @@ export function buildGateRegistry() {
         files: [
           'src/bundle.ts',
           'src/dictionary.ts',
+          'src/regex-safety.ts',
           'src/coverage.ts',
           'tools/coverage-report.mjs',
           'tools/extract-ui-ast.mjs',
@@ -511,6 +513,7 @@ export function buildGateRegistry() {
           'src/dictionary.ts',
           'src/main.ts',
           'src/metric-format.ts',
+          'src/regex-safety.ts',
           'tools/copy-runtime.mjs',
           'tools/setup-test-browser.mjs',
           'tools/lib/chrome.mjs',
