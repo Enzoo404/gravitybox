@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
-import { UsageLedger } from '../dist/usage-ledger.js';
+import { UsageLedger, setLedgerWorkerIdleTtlForTest } from '../dist/usage-ledger.js';
+import { createSandbox } from './helpers/sandbox.mjs';
 import { UsageStatsManager } from '../dist/usage.js';
 import { revalueLedger } from '../dist/usage-revalue.js';
 import { aggregateLedger, ledgerEventPage } from '../dist/usage-aggregate.js';
@@ -1101,3 +1102,369 @@ test('1B-11: largeLedger 分批落盘中途失败时回灌 pendingLedgerEvents �
   assert.equal(summary.all_time.totals.request_count, 12000);
   assert.notEqual(summary.availability, 'complete');
 }));
+
+// ==================== UsageLedger branch coverage regressions ====================
+test('UsageLedger: pre-aborted/mid-queue AbortSignal, expired/queued deadlineMs, and closed-ledger guards', async t => {
+  const sandbox = await createSandbox(t, 'gb-ledger-ctrl-');
+  const ledger = new UsageLedger(sandbox.dir);
+  sandbox.register(() => ledger.close());
+
+  // 1) Pre-aborted signal bypasses empty-store short-circuit and rejects with AbortError
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await assert.rejects(
+    () => ledger.load({ signal: preAborted.signal }),
+    err => err?.name === 'AbortError'
+  );
+  assert.equal(ledger.hasActiveWorkerForTest(), false);
+
+  // 2) Expired deadlineMs rejects immediately before touching worker
+  await assert.rejects(
+    () => ledger.review({ deadlineMs: Date.now() - 10 }),
+    /timeout|超时/i
+  );
+
+  // Seed store so subsequent reads hit the worker
+  await ledger.save([makeSimpleEvent({ seed: 'ctrl-seed-1' })]);
+  assert.equal(ledger.hasActiveWorkerForTest(), true);
+
+  // Pre-aborted signal on non-empty store
+  await assert.rejects(
+    () => ledger.review({ signal: preAborted.signal }),
+    err => err?.name === 'AbortError'
+  );
+
+  // 3) Mid-queue AbortSignal cancels queued read without breaking earlier in-flight request
+  await ledger.recycleWorker();
+  const midAbort = new AbortController();
+  const firstInFlight = ledger.version();
+  const queuedAborted = ledger.review({ signal: midAbort.signal });
+  midAbort.abort();
+  await assert.rejects(() => queuedAborted, err => err?.name === 'AbortError');
+  assert.equal(typeof (await firstInFlight), 'string');
+
+  // 4) Queued deadlineMs expires before dispatch while earlier worker startup/request completes
+  await ledger.recycleWorker();
+  const blockingOp = ledger.version();
+  const queuedTimedOut = ledger.review({ deadlineMs: Date.now() + 2 });
+  await assert.rejects(() => queuedTimedOut, /timeout|超时/i);
+  assert.equal(typeof (await blockingOp), 'string');
+
+  // 5) close() rejects later requests and recycleWorker() after close() is a no-op
+  await ledger.close();
+  assert.equal(ledger.hasActiveWorkerForTest(), false);
+  await assert.rejects(() => ledger.version(), /UsageLedger is closed/);
+  await assert.rejects(() => ledger.load(), /UsageLedger is closed/);
+  await ledger.recycleWorker();
+});
+
+test('UsageLedger: worker idle reclaim via setLedgerWorkerIdleTtlForTest and recycleWorker() reuse', async t => {
+  const sandbox = await createSandbox(t, 'gb-ledger-idle-');
+  sandbox.register(() => setLedgerWorkerIdleTtlForTest());
+  const ledger = new UsageLedger(sandbox.dir);
+  sandbox.register(() => ledger.close());
+
+  // Reset/invalid TTL falls back cleanly; short positive TTL enables deterministic idle reclaim
+  setLedgerWorkerIdleTtlForTest(0);
+  setLedgerWorkerIdleTtlForTest(undefined);
+  setLedgerWorkerIdleTtlForTest(40);
+
+  assert.equal(ledger.hasActiveWorkerForTest(), false);
+  assert.equal(await ledger.version(), '[0,0]');
+  assert.equal(ledger.hasActiveWorkerForTest(), true);
+
+  const deadline = Date.now() + 2000;
+  while (ledger.hasActiveWorkerForTest() && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(ledger.hasActiveWorkerForTest(), false, 'idle timer should terminate inactive worker');
+
+  // Subsequent request respawns worker cleanly
+  await ledger.save([makeSimpleEvent({ seed: 'after-idle-reclaim' })]);
+  assert.equal(ledger.hasActiveWorkerForTest(), true);
+
+  // recycleWorker() terminates active worker while keeping instance usable
+  await ledger.recycleWorker();
+  assert.equal(ledger.hasActiveWorkerForTest(), false);
+  assert.equal(await ledger.count(), 1);
+  assert.equal(ledger.hasActiveWorkerForTest(), true);
+});
+
+test('UsageLedger: empty-store short-circuit reads and migration/legacy artifact detection', async t => {
+  const sandbox = await createSandbox(t, 'gb-ledger-empty-');
+
+  // 1) Completely empty store short-circuits reads without spawning a worker
+  const emptyDir = sandbox.join('empty');
+  await mkdir(emptyDir, { recursive: true });
+  const emptyLedger = new UsageLedger(emptyDir);
+  sandbox.register(() => emptyLedger.close());
+
+  assert.deepEqual(await emptyLedger.load(), []);
+  assert.deepEqual(await emptyLedger.locks(), {});
+  assert.deepEqual(await emptyLedger.receipts(), {});
+  assert.deepEqual(await emptyLedger.localSourceReceipts(), {});
+  assert.deepEqual(await emptyLedger.ledgerState(), {
+    exists: false,
+    instanceId: null,
+    maxSeq: 0,
+    rateRevision: 0,
+    eventsCount: 0,
+    localSourceReceipts: {},
+  });
+  assert.equal(await emptyLedger.count(), 0);
+  assert.deepEqual(await emptyLedger.loadQuotaCycleSnapshots(), []);
+  assert.equal(emptyLedger.hasActiveWorkerForTest(), false);
+
+  // backfillEventIndexStep on empty store exits early without spawning worker
+  const emptyBackfill = await emptyLedger.backfillEventIndexStep({ batchSize: 10, timeBudgetMs: 10 });
+  assert.deepEqual(emptyBackfill, { done: true, processed: 0, ready: false, progressed: false });
+  assert.equal(emptyLedger.hasActiveWorkerForTest(), false);
+
+  // 2) Synthetic .v3-swap.journal disables short-circuit and triggers worker dispatch
+  const journalDir = sandbox.join('journal');
+  await mkdir(journalDir, { recursive: true });
+  const journalLedger = new UsageLedger(journalDir);
+  sandbox.register(() => journalLedger.close());
+  await writeFile(`${journalLedger.path}.v3-swap.journal`, JSON.stringify({ state: 'pending' }));
+  await journalLedger.count().catch(() => {});
+  assert.equal(journalLedger.hasActiveWorkerForTest(), true);
+
+  // 3) Synthetic .v2-pre-v3.bak (without sqlite db) disables short-circuit and triggers worker dispatch
+  const bakDir = sandbox.join('bak');
+  await mkdir(bakDir, { recursive: true });
+  const bakLedger = new UsageLedger(bakDir);
+  sandbox.register(() => bakLedger.close());
+  await writeFile(`${bakLedger.path}.v2-pre-v3.bak`, '');
+  await bakLedger.count().catch(() => {});
+  assert.equal(bakLedger.hasActiveWorkerForTest(), true);
+
+  // 4) Legacy usage-ledger.json disables short-circuit and loads via worker
+  const legacyJsonDir = sandbox.join('legacy-json');
+  await mkdir(legacyJsonDir, { recursive: true });
+  const legacyEvent = makeSimpleEvent({ seed: 'legacy-json-detect' });
+  await writeFile(join(legacyJsonDir, 'usage-ledger.json'), JSON.stringify({ version: 2, events: [legacyEvent] }));
+  const legacyJsonLedger = new UsageLedger(legacyJsonDir);
+  sandbox.register(() => legacyJsonLedger.close());
+  const loadedLegacy = await legacyJsonLedger.load();
+  assert.equal(loadedLegacy.length, 1);
+  assert.equal(loadedLegacy[0].event_key, legacyEvent.event_key);
+  assert.equal(legacyJsonLedger.hasActiveWorkerForTest(), true);
+
+  const importRes = await legacyJsonLedger.importLegacyBaseline();
+  assert.equal(typeof importRes.imported, 'boolean');
+
+  // 5) Legacy usage-rate-locks.json disables locks() short-circuit and loads via worker
+  const locksJsonDir = sandbox.join('locks-json');
+  await mkdir(locksJsonDir, { recursive: true });
+  const lockKey = makeHashKey('legacy-rate-lock-detect');
+  await writeFile(
+    join(locksJsonDir, 'usage-rate-locks.json'),
+    JSON.stringify({
+      version: 1,
+      profiles: [{ input: 1, output: 2, cached: 0.1 }],
+      entries: { [lockKey]: { usd: 0.75, p: 0 } },
+    })
+  );
+  const locksJsonLedger = new UsageLedger(locksJsonDir);
+  sandbox.register(() => locksJsonLedger.close());
+  assert.deepEqual(await locksJsonLedger.locks(), {});
+  assert.equal(locksJsonLedger.hasActiveWorkerForTest(), true);
+  const importedLocks = await locksJsonLedger.importLegacyBaseline();
+  assert.equal(importedLocks.imported, true);
+  const loadedLocks = await locksJsonLedger.locks();
+  assert.equal(loadedLocks[lockKey]?.usd, 0.75);
+});
+
+test('UsageLedger: save() normalization and public facade methods', async t => {
+  const sandbox = await createSandbox(t, 'gb-ledger-facade-');
+  const ledger = new UsageLedger(sandbox.dir);
+  sandbox.register(() => ledger.close());
+
+  // 1) save() empty and non-array short-circuit paths without spawning worker
+  assert.deepEqual(await ledger.save([]), {
+    saved: 0,
+    locksWritten: 0,
+    receiptsWritten: 0,
+    localSourceReceiptsWritten: 0,
+  });
+  assert.deepEqual(
+    await ledger.save(null, {
+      receipts: 'invalid',
+      localSourceReceipts: 123,
+      archivedFileStamp: '',
+    }),
+    {
+      saved: 0,
+      locksWritten: 0,
+      receiptsWritten: 0,
+      localSourceReceiptsWritten: 0,
+    }
+  );
+  assert.equal(ledger.hasActiveWorkerForTest(), false);
+
+  // 2) save() with receipts, localSourceReceipts, and archivedFileStamp
+  const saveReceipts = await ledger.save([], {
+    receipts: [
+      {
+        source_id: 'remote-src-1',
+        environment_id: 'ssh:box',
+        cursor_offset: 3,
+        step_offset: 3,
+        last_modified_sec: 1_760_000_000,
+        step_count: 3,
+        committed_at: 1_760_000_100,
+      },
+    ],
+  });
+  assert.equal(saveReceipts.receiptsWritten, 1);
+  const receipts = await ledger.receipts({ scopedByEnvironment: true });
+  assert.ok(Object.keys(receipts).length >= 1);
+
+  const saveLocalReceipts = await ledger.save([], {
+    localSourceReceipts: [
+      {
+        source_id: 'local-conv-1',
+        mtime_ms: 1_760_000_000_000,
+        size: 4096,
+        wal_mtime_ms: 0,
+        wal_size: 0,
+        projection_version: 1,
+        committed_at: 1_760_000_200,
+      },
+    ],
+  });
+  assert.equal(saveLocalReceipts.localSourceReceiptsWritten, 1);
+  const localReceipts = await ledger.localSourceReceipts();
+  assert.equal(localReceipts['local-conv-1']?.size, 4096);
+
+  await ledger.save([], { archivedFileStamp: 'archive-stamp-v1' });
+  const state = await ledger.ledgerState({ includeReceipts: true });
+  assert.equal(state.exists, true);
+  assert.equal(state.archivedFileStamp, 'archive-stamp-v1');
+  assert.equal(state.localSourceReceipts['local-conv-1']?.size, 4096);
+
+  // 3) Seed events and exercise prune, compact, review, revalue, aggregate, renew, events, backfill
+  const mainEv = makeSimpleEvent({
+    seed: 'facade-main-ev',
+    db_file: 'main-conv.db',
+    generation_index: 0,
+    account_id: 'acc-facade',
+    account_email: 'facade@example.invalid',
+    timestamp_seconds: 1_760_000_000,
+  });
+  const cloneEv = makeSimpleEvent({
+    seed: 'facade-clone-ev',
+    db_file: 'fork-clone.db',
+    generation_index: 3,
+    account_id: 'acc-facade',
+    account_email: 'facade@example.invalid',
+    timestamp_seconds: 1_760_000_050,
+  });
+  await ledger.save([mainEv, cloneEv]);
+
+  const prices = {
+    'gemini-3.8-flash': { model: 'gemini-3.8-flash', input: 1, output: 2, cached: 0.1 },
+  };
+  await ledger.prune();
+  const compactRes = await ledger.compact({ force: true, keepBackup: false });
+  assert.equal(typeof compactRes.compacted, 'boolean');
+
+  const reviewRes = await ledger.review();
+  assert.equal(typeof reviewRes, 'object');
+
+  const revalueRes = await ledger.revalue({
+    action: 'preview',
+    mode: 'unpriced_only',
+    prices,
+    accounts: [],
+    now: 1_760_010_000,
+  });
+  assert.equal(typeof revalueRes, 'object');
+
+  const agg = await ledger.aggregate({
+    prices,
+    accountId: 'all',
+    environmentId: 'all',
+    accounts: [],
+    now: 1_760_010_000,
+  });
+  assert.equal(agg.all_time.totals.request_count, 2);
+
+  const renewed = await ledger.renew(agg.ledger_snapshot);
+  assert.equal(typeof renewed, 'boolean');
+
+  const eventPage = await ledger.events({
+    snapshot: agg.ledger_snapshot,
+    period: 'all',
+    query: '',
+    offset: 0,
+    limit: 10,
+  });
+  assert.equal(eventPage.total, 2);
+
+  const backfillRes = await ledger.backfillEventIndexStep({ batchSize: 100, timeBudgetMs: 25 });
+  assert.equal(typeof backfillRes.done, 'boolean');
+
+  // 4) purgeForkedClones() normalization and deletion
+  assert.deepEqual(await ledger.purgeForkedClones(null), { deleted: 0 });
+  assert.deepEqual(
+    await ledger.purgeForkedClones([
+      { dbFile: '   ', excludedGenIndices: [1] },
+      { dbFile: 'fork-clone.db', excludedGenIndices: [-1, 1.5, 'bad'] },
+      { dbFile: 'fork-clone.db', excludedGenIndices: null },
+    ]),
+    { deleted: 0 }
+  );
+  const purged = await ledger.purgeForkedClones([
+    { dbFile: ' fork-clone.db ', excludedGenIndices: [3, 3] },
+  ]);
+  assert.equal(purged.deleted, 1);
+  assert.equal(await ledger.count(), 1);
+
+  // 5) Quota cycle snapshots, insights, and annual report facades
+  assert.deepEqual(await ledger.recordQuotaCycleSnapshots(null), { recorded: 0 });
+  assert.deepEqual(await ledger.recordQuotaCycleSnapshots([]), { recorded: 0 });
+  const recorded = await ledger.recordQuotaCycleSnapshots([
+    {
+      snapshot_key: 'snap-facade-1',
+      account_id: 'acc-facade',
+      account_email: 'facade@example.invalid',
+      subscription_tier: 'pro',
+      environment_kind: 'local',
+      environment_id: 'local',
+      pool_key: 'gemini',
+      pool_display_name: 'Gemini',
+      is_standalone: false,
+      included_subfamilies: ['gemini-3.8-flash'],
+      excluded_subfamilies: [],
+      window_kind: '5h',
+      cycle_start_sec: 1_760_000_000,
+      cycle_reset_sec: 1_760_018_000,
+      cycle_bucket_sec: 1_760_000_000,
+      remaining_pct: 80,
+      used_pct: 20,
+      observed_at: 1_760_001_000,
+      source: 'live',
+    },
+  ]);
+  assert.equal(recorded.recorded, 1);
+  const snapshots = await ledger.loadQuotaCycleSnapshots({ accountId: 'acc-facade' });
+  assert.equal(snapshots.length, 1);
+  assert.equal(snapshots[0].snapshot_key, 'snap-facade-1');
+
+  const insights = await ledger.queryInsights({
+    range: 'all',
+    accountId: 'all',
+    nowMs: 1_760_010_000_000,
+    locale: 'en',
+  });
+  assert.equal(typeof insights, 'object');
+
+  const annual = await ledger.queryAnnualReport({
+    year: 2025,
+    accountId: 'all',
+    nowMs: 1_760_010_000_000,
+    locale: 'en',
+  });
+  assert.equal(typeof annual, 'object');
+});

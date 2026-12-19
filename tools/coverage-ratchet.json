@@ -58,8 +58,8 @@
     },
     "usage-ledger": {
       "label": "SQLite 统一账本协议与调度",
-      "minLinePct": 79,
-      "minBranchPct": 75
+      "minLinePct": 90,
+      "minBranchPct": 88
     },
     "ledger-v3-migration": {
       "label": "账本 v2→v3 原子迁移、指纹核验与恢复",
