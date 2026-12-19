@@ -296,7 +296,8 @@ flowchart LR
 Requires **Node.js `>=22.15.0 <23`**, **Xcode CLT** on macOS (+ Chrome or `node tools/setup-test-browser.mjs` for `gate`/`package:mac`), or **Rust + MSVC + WebView2** (+ NSIS for `.exe`) on Windows. See [`CONTRIBUTING.md`](./CONTRIBUTING.md) &amp; [`PROJECT.md`](./PROJECT.md).
 
 ```bash
-git clone https://github.com/Enzoo404/gravitybox.git && cd gravitybox && npm ci
+git clone https://github.com/Enzoo404/gravitybox.git && cd gravitybox && npm ci # Installs dependencies and configures .githooks automatically
+npm run setup:dev       # Verify toolchain and re-enable Git hooks manually if needed
 npm run dev:mac         # Incremental sandboxed macOS dev app (-- --watch / -- --live)
 npm run lint            # Fast Biome static lint
 npm run gate -- push    # Change-aware parallel DAG gate (AST impacted tests + incremental Swift)

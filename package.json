@@ -58,6 +58,7 @@
     "doctor": "node tools/doctor.mjs",
     "clean:artifacts": "node tools/clean-artifacts.mjs",
     "setup:dev": "node tools/doctor.mjs --setup",
+    "prepare": "node tools/doctor.mjs --setup-hooks",
     "prestart": "npm run build",
     "prebuild": "node tools/doctor.mjs --install",
     "pregate": "node tools/doctor.mjs --install"
