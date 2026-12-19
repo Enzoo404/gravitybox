@@ -161,7 +161,6 @@
   .gb-dropdown,
   .gb-modal-overlay,
   .gb-modal-panel,
-  .gb-calendar-popover,
   .gb-custom-range-popover,
   .gb-page-skeleton-bar {
     animation: none !important;
@@ -182,9 +181,6 @@
   .gb-switch-thumb,
   .gb-quota-fill,
   .gb-card,
-  .gb-datepicker,
-  .gb-datepicker-main,
-  .gb-datepicker-step-btn,
   .gb-calendar-day {
     transition: none !important;
   }

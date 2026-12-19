@@ -1,4 +1,4 @@
-/* Hybrid Custom Date Range Popover (Portal + shared DatePicker calendar grid) */
+/* Hybrid Custom Date Range Popover (Portal + shared CalendarMonthGrid) */
 .gb-custom-range-popover {
   position: fixed;
   z-index: 950;
