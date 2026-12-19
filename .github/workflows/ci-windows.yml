@@ -182,3 +182,27 @@ jobs:
           path: .cache/gate/reports/
           retention-days: 7
           if-no-files-found: ignore
+
+  ci-windows-gate:
+    name: Windows CI Gate
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [changes, tauri-and-ui, helper-and-unit]
+    steps:
+      - name: Evaluate Required Windows Gate Status
+        shell: bash
+        run: |
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "Changes check did not succeed: changes=${{ needs.changes.result }}"
+            exit 1
+          fi
+          check_required() {
+            local name="$1" enabled="$2" res="$3"
+            if [ "$enabled" = "true" ] && [ "$res" != "success" ]; then
+              echo "Required job '$name' did not succeed (result=$res)"
+              exit 1
+            fi
+          }
+          check_required "tauri-and-ui" "${{ needs.changes.outputs.windows }}" "${{ needs.tauri-and-ui.result }}"
+          check_required "helper-and-unit" "${{ needs.changes.outputs.windows }}" "${{ needs.helper-and-unit.result }}"
+          echo "All Windows CI gates passed (windows=${{ needs.changes.outputs.windows }})."

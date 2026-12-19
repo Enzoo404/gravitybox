@@ -56,7 +56,7 @@ npm run gate -- --fix   # Auto-format new TS/JS + changed Rust, tighten ratchets
 
 ## 4. Branching, Commits & PR Workflow
 
-- **Trunk-Based**: `main` is the sole releasable branch (`CI Gate` required). Use short-lived topic branches (`feat/`, `fix/`, `docs/`, `chore/`); unfinished work stays off `main`. CI triggers on PRs and `main`/`release/**` pushes (open a draft PR for early CI). Cut releases from `main`; create temporary `release/x.y.x` only to patch older releases while `main` has unreleased commits.
+- **Trunk-Based**: `main` is the sole releasable branch (`CI Gate` and `Windows CI Gate` required). Use short-lived topic branches (`feat/`, `fix/`, `docs/`, `chore/`); unfinished work stays off `main`. CI triggers on PRs and `main`/`release/**` pushes (open a draft PR for early CI). Cut releases from `main`; create temporary `release/x.y.x` only to patch older releases while `main` has unreleased commits.
 - **Conventional Commits**: `feat(scope): ...`, `fix(scope): ...`, `style(native-ui): ...`, `refactor(scope): ...`, `test(scope): ...`, `docs(scope): ...`.
 - **PR Steps**: Fork (or branch from `main`) → implement with tests → run `npm run gate -- push` (or `npm run gate -- pr` for runtime, dict, native, or release changes; `npm run test:win` on Windows for `src/platform/` or `windows/`) → open PR against `Enzoo404/gravitybox:main`.
 

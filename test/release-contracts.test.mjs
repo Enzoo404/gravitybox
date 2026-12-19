@@ -291,6 +291,15 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
       false,
       'ci-windows.yml 不得维护易漂移的手工 paths-ignore，改由 tools/gate/scope.mjs 统一路由且 push 强制全量',
     );
+    const winGateBlock = ciWinYml.match(/^ {2}ci-windows-gate:\r?\n(?:(?: {4}[^\r\n]*|)\r?\n)*(?: {4}[^\r\n]*)?/m)?.[0] ?? '';
+    assert.ok(winGateBlock, 'ci-windows.yml 必须定义始终上报的 ci-windows-gate 聚合门禁作业');
+    assert.match(winGateBlock, /^ {4}name:\s*Windows CI Gate$/m, 'ci-windows-gate 作业名称必须为 Windows CI Gate');
+    assert.match(winGateBlock, /^ {4}if:\s*always\(\)$/m, 'ci-windows-gate 必须声明 if: always() 以支持分支保护');
+    assert.match(
+      winGateBlock,
+      /^ {4}needs:\s*\[changes,\s*tauri-and-ui,\s*helper-and-unit\]$/m,
+      'ci-windows-gate 必须聚合 changes、tauri-and-ui 与 helper-and-unit',
+    );
 
     const pkgWinYml = contentsByFile.get('package-windows.yml') ?? '';
     assert.match(pkgWinYml, /node tools\/smoke-test-win-package\.mjs/);
