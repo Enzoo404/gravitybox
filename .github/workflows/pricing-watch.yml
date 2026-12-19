@@ -183,6 +183,7 @@ jobs:
           fi
 
           BODY_FILE="pricing-pr-body.md"
+          # shellcheck disable=SC2016
           node --input-type=module -e '
             import { readFile, writeFile } from "node:fs/promises";
             const report = JSON.parse(await readFile("pricing-watch-alert.json", "utf8"));
@@ -193,6 +194,7 @@ jobs:
 
           NEED_PUSH=true
           if [ "$HAS_REMOTE_BRANCH" = "true" ] && [ -n "$EXISTING_PR" ] && git merge-base --is-ancestor "$BASE_SHA" "origin/$BRANCH"; then
+            # shellcheck disable=SC2016
             SEMANTIC_CHANGED=$(node --input-type=module -e '
               import { execFileSync } from "node:child_process";
               import { readFileSync } from "node:fs";
