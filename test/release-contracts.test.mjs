@@ -297,6 +297,27 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
 
     const releaseYml = contentsByFile.get('release.yml') ?? '';
     assert.match(releaseYml, /node tools\/smoke-test-mac-package\.mjs/);
+    const getReleaseJobBlock = (jobId) => {
+      const m = new RegExp(`^  ${jobId}:\\r?\\n([\\s\\S]*?)(?=^  [a-z0-9_-]+:\\r?\\n|(?![\\s\\S]))`, 'm').exec(releaseYml);
+      assert.ok(m, `release.yml 缺少 ${jobId} job`);
+      return m[1];
+    };
+    const preflightJob = getReleaseJobBlock('preflight');
+    assert.match(preflightJob, /^\s+runs-on:\s*ubuntu-latest$/m, 'preflight job 必须运行在 ubuntu-latest');
+    assert.match(preflightJob, /^\s+permissions:\r?\n\s+contents:\s*write$/m, 'preflight job 必须使用 contents: write 以识别已有草稿');
+    assert.match(preflightJob, /node tools\/release-control\.mjs preflight/, 'preflight job 必须执行 release-control preflight');
+
+    const buildDraftJob = getReleaseJobBlock('build-draft');
+    assert.match(buildDraftJob, /^\s+needs:\s*\[preflight\]$/m, 'build-draft 必须依赖 preflight');
+    assert.match(buildDraftJob, /^\s+permissions:\r?\n\s+contents:\s*read$/m, 'build-draft 必须保持 contents: read');
+    assert.doesNotMatch(buildDraftJob, /node tools\/release-control\.mjs preflight/, 'build-draft 不应重复执行 contents: read 下的 preflight');
+
+    const buildWindowsJob = getReleaseJobBlock('build-windows');
+    assert.match(buildWindowsJob, /^\s+needs:\s*\[preflight\]$/m, 'build-windows 必须依赖 preflight');
+
+    const assembleDraftJob = getReleaseJobBlock('assemble-draft');
+    assert.match(assembleDraftJob, /^\s+permissions:\r?\n\s+contents:\s*write$/m, 'assemble-draft 必须保留 contents: write');
+    assert.match(assembleDraftJob, /node tools\/release-control\.mjs preflight/, 'assemble-draft 必须保留创建草稿前的第二次 preflight 检查');
 
     assert.match(changeScopeSrc, /\$\{baseSha\}\.\.\.HEAD/, 'PR 变更路由必须使用三点 diff 防主分支推进误触发');
     assert.equal(ciWinYml.includes("'tools/native-target.mjs'"), false, 'ci-windows.yml 不得忽略 release-integrity 静态依赖的 tools/native-target.mjs');
