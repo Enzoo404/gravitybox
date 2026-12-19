@@ -27,9 +27,9 @@
     },
     "ledger-compaction-save": {
       "label": "账本压缩、一致性备份、保存与旧库迁移",
-      "minLinePct": 68,
-      "minBranchPct": 71,
-      "minFuncPct": 70,
+      "minLinePct": 95,
+      "minBranchPct": 82,
+      "minFuncPct": 95,
       "files": {
         "dist/usage/ledger-compact.js": {
           "minLinePct": 88,
@@ -42,12 +42,14 @@
           "minFuncPct": 95
         },
         "dist/usage/worker-ops-save.js": {
-          "minLinePct": 70,
-          "minBranchPct": 48
+          "minLinePct": 96,
+          "minBranchPct": 88,
+          "minFuncPct": 88
         },
         "dist/usage/worker-legacy-migration.js": {
-          "minLinePct": 35,
-          "minBranchPct": 50
+          "minLinePct": 96,
+          "minBranchPct": 80,
+          "minFuncPct": 96
         }
       }
     },

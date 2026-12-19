@@ -42,6 +42,17 @@ import {
   RemoteUsageSyncCoordinator,
   syncRemoteSessionUsage,
 } from '../dist/remote-usage-sync.js';
+import {
+  buildConflictScopedEventKey,
+  resolveConflictScopedEventKey,
+} from '../dist/remote-observation-store.js';
+import { computeEmptyExecutionEventKey } from '../dist/usage-event-merge.js';
+import {
+  V3_EVENTS_COLUMNS_SQL,
+  ledgerEventToV3BindParams,
+} from '../dist/usage/ledger-schema-v3.js';
+import { handleSaveOp } from '../dist/usage/worker-ops-save.js';
+import { ensureLedgerSchemaInitialized, readLedgerMeta } from '../dist/usage/worker-validation.js';
 
 async function withTmpDir(fn) {
   const dir = await mkdtemp(join(tmpdir(), 'gb-fix-usage-'));
@@ -1468,3 +1479,537 @@ test('UsageLedger: save() normalization and public facade methods', async t => {
   });
   assert.equal(typeof annual, 'object');
 });
+
+// ==================== Direct handleSaveOp fault-injection & reconciliation tests ====================
+function openV3SaveFixture(sandbox, name = 'save-op.db') {
+  const dbPath = sandbox.join(name);
+  const db = new DatabaseSync(dbPath);
+  sandbox.register(() => db.close());
+  ensureLedgerSchemaInitialized(db, dbPath, 0);
+  return { db, dbPath };
+}
+
+function seedRawV3Event(db, event, meta = {}) {
+  const placeholders = new Array(38).fill('?').join(',');
+  db.prepare(`INSERT INTO events(${V3_EVENTS_COLUMNS_SQL}) VALUES(${placeholders})`).run(
+    ...ledgerEventToV3BindParams(event, meta),
+  );
+}
+
+test('handleSaveOp: input validation, corrupt usage-rate-locks.json fallback, and archivedFileStamp persistence', async t => {
+  const sandbox = await createSandbox(t, 'gb-saveop-valid-');
+  const { db, dbPath } = openV3SaveFixture(sandbox);
+
+  // 1) Malformed event, sync receipt, and local source receipt are rejected before DB writes
+  assert.throws(
+    () => handleSaveOp(db, dbPath, [{ ...makeSimpleEvent({ seed: 'bad-ev' }), total_tokens: 999999 }], undefined, () => []),
+    /非法|invalid|事件|event/i,
+  );
+  assert.throws(
+    () =>
+      handleSaveOp(
+        db,
+        dbPath,
+        [],
+        { receipts: [{ source_id: 's1', environment_id: 'local', cursor_offset: -1 }] },
+        () => [],
+      ),
+    /非法|invalid|事件|event/i,
+  );
+  assert.throws(
+    () =>
+      handleSaveOp(
+        db,
+        dbPath,
+        [],
+        { localSourceReceipts: [{ source_id: 'l1', mtime_ms: 1, size: -5 }] },
+        () => [],
+      ),
+    /非法|invalid|事件|event/i,
+  );
+  assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n), 0);
+
+  // 2) Corrupt usage-rate-locks.json when billingPrices is omitted logs warning and still commits event + archivedFileStamp
+  await writeFile(sandbox.join('usage-rate-locks.json'), '{not-valid-json');
+  const ev = makeSimpleEvent({ seed: 'corrupt-rates-fallback' });
+  const res = handleSaveOp(
+    db,
+    dbPath,
+    [ev],
+    {
+      receipts: [
+        {
+          source_id: 'remote-r1',
+          environment_id: 'ssh:host-1',
+          cursor_offset: 2,
+          step_offset: 2,
+          last_modified_sec: 1_760_000_000,
+          step_count: 2,
+          committed_at: 1_760_000_100,
+          incomplete: true,
+          unresolved_ts_offset: 1,
+        },
+      ],
+      localSourceReceipts: [
+        {
+          source_id: 'local-r1',
+          mtime_ms: 1_760_000_000_000,
+          size: 1024,
+          wal_mtime_ms: 0,
+          wal_size: 0,
+          projection_version: 1,
+          committed_at: 1_760_000_100,
+        },
+      ],
+      archivedFileStamp: 'archive-stamp-direct-v1',
+    },
+    () => [],
+  );
+
+  assert.equal(res.saved, 1);
+  assert.equal(res.receiptsWritten, 1);
+  assert.equal(res.localSourceReceiptsWritten, 1);
+  assert.equal(readLedgerMeta(db, 'imported_archived_file_stamp'), 'archive-stamp-direct-v1');
+  const receiptRow = db.prepare('SELECT incomplete, unresolved_ts_offset FROM sync_receipts WHERE source_id=?').get('remote-r1');
+  assert.equal(Number(receiptRow?.incomplete), 1);
+  assert.equal(Number(receiptRow?.unresolved_ts_offset), 1);
+});
+
+test('handleSaveOp: BEFORE INSERT trigger abort verifies safeRollback atomicity across events, receipts, and ledger_meta', async t => {
+  const sandbox = await createSandbox(t, 'gb-saveop-rollback-');
+  const { db, dbPath } = openV3SaveFixture(sandbox);
+
+  const okEvent = makeSimpleEvent({ seed: 'rb-ok-1' });
+  const abortEvent = makeSimpleEvent({ seed: 'rb-abort-2', generation_index: 1 });
+  db.exec(
+    `CREATE TRIGGER fail_save_on_abort_key BEFORE INSERT ON events WHEN NEW.event_key = '${abortEvent.event_key}' BEGIN SELECT RAISE(ABORT, 'injected_saveop_abort'); END;`,
+  );
+
+  assert.throws(
+    () =>
+      handleSaveOp(
+        db,
+        dbPath,
+        [okEvent, abortEvent],
+        {
+          receipts: [
+            {
+              source_id: 'rb-src',
+              environment_id: 'ssh:rb',
+              cursor_offset: 1,
+              step_offset: 1,
+              last_modified_sec: 1_760_000_000,
+              step_count: 1,
+              committed_at: 1_760_000_100,
+            },
+          ],
+          archivedFileStamp: 'should-rollback-stamp',
+        },
+        () => [],
+      ),
+    /injected_saveop_abort/,
+  );
+
+  assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n), 0);
+  assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM event_revisions').get()?.n), 0);
+  assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM sync_receipts').get()?.n), 0);
+  assert.equal(readLedgerMeta(db, 'imported_archived_file_stamp'), null);
+});
+
+test('handleSaveOp: writtenLocks returns entries within limit and truncates above 2048 unique locks', async t => {
+  const sandbox = await createSandbox(t, 'gb-saveop-locks-');
+  const { db, dbPath } = openV3SaveFixture(sandbox);
+  const billingPrices = {
+    'gemini-3.8-flash': { model: 'gemini-3.8-flash', input: 1, output: 2, cached: 0.1 },
+  };
+
+  // Below limit: writtenLocks is returned
+  const singleEv = makeSimpleEvent({ seed: 'locks-single-ev', generation_index: 0 });
+  const smallRes = handleSaveOp(db, dbPath, [singleEv], { billingPrices }, () => []);
+  assert.equal(smallRes.locksWritten, 1);
+  assert.ok(smallRes.writtenLocks && Object.hasOwn(smallRes.writtenLocks, singleEv.event_key));
+
+  // Above 2048 unique locks in a single save: writtenLocks is omitted due to truncation
+  const bulkEvents = Array.from({ length: 2049 }, (_, i) =>
+    makeSimpleEvent({
+      seed: `locks-bulk-${i}`,
+      generation_index: i + 1,
+      timestamp_seconds: 1_760_000_000 + i,
+    }),
+  );
+  const bulkRes = handleSaveOp(db, dbPath, bulkEvents, { billingPrices }, () => []);
+  assert.equal(bulkRes.saved, 2049);
+  assert.equal(bulkRes.locksWritten, 2049);
+  assert.equal(bulkRes.writtenLocks, undefined, 'writtenLocks must be omitted once unique locks exceed 2048');
+  assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM rate_locks').get()?.n), 2050);
+});
+
+test('handleSaveOp: reverse execution backfill, forward execution backfill, and ambiguous slot handling', async t => {
+  const sandbox = await createSandbox(t, 'gb-saveop-exec-backfill-');
+  const { db, dbPath } = openV3SaveFixture(sandbox);
+
+  // 1) Reverse execution backfill: empty-execution observation arrives after explicit execution
+  const revCanon = makeSimpleEvent({
+    seed: 'rev-canon',
+    source_id: 'src-rev-slot',
+    generation_index: 1,
+    execution: 'exec-rev-1',
+    input_tokens: 1000,
+    output_tokens: 500,
+    total_tokens: 1500,
+    source_observed_at: 2_000,
+  });
+  handleSaveOp(db, dbPath, [revCanon], undefined, () => []);
+
+  const revEmptyKey = computeEmptyExecutionEventKey('src-rev-slot', 1);
+  const revIncoming = makeSimpleEvent({
+    event_key: revEmptyKey,
+    source_id: 'src-rev-slot',
+    generation_index: 1,
+    input_tokens: 1200,
+    output_tokens: 600,
+    total_tokens: 1800,
+    streaming_duration_seconds: 2.25,
+    source_observed_at: 3_000,
+  });
+  handleSaveOp(db, dbPath, [revIncoming], undefined, () => []);
+
+  const revAlias = db.prepare('SELECT event_key FROM event_aliases WHERE legacy_key=?').get(revEmptyKey);
+  assert.equal(revAlias?.event_key, revCanon.event_key);
+  const revUpdated = db
+    .prepare('SELECT execution, input_tokens, streaming_duration_seconds FROM events WHERE event_key=?')
+    .get(revCanon.event_key);
+  assert.equal(revUpdated?.execution, 'exec-rev-1');
+  assert.equal(Number(revUpdated?.input_tokens), 1200);
+  assert.equal(Number(revUpdated?.streaming_duration_seconds), 2.25);
+
+  // 2) Reverse ambiguous slot (F11): pre-existing alias pointing to explicit execution is unbound when a second compatible execution exists
+  const ambigExecA = makeSimpleEvent({
+    seed: 'rev-ambig-a',
+    source_id: 'src-rev-ambig',
+    generation_index: 2,
+    execution: 'exec-ambig-a',
+    source_observed_at: 1_000,
+  });
+  const ambigExecB = makeSimpleEvent({
+    seed: 'rev-ambig-b',
+    source_id: 'src-rev-ambig',
+    generation_index: 2,
+    execution: 'exec-ambig-b',
+    source_observed_at: 1_500,
+  });
+  handleSaveOp(db, dbPath, [ambigExecA, ambigExecB], undefined, () => []);
+  const ambigEmptyKey = computeEmptyExecutionEventKey('src-rev-ambig', 2);
+  db.prepare('INSERT INTO event_aliases(legacy_key,event_key) VALUES(?,?)').run(ambigEmptyKey, ambigExecA.event_key);
+
+  const ambigEmptyEv = makeSimpleEvent({
+    event_key: ambigEmptyKey,
+    source_id: 'src-rev-ambig',
+    generation_index: 2,
+    source_observed_at: 2_000,
+  });
+  handleSaveOp(db, dbPath, [ambigEmptyEv], undefined, () => []);
+  assert.equal(db.prepare('SELECT event_key FROM event_aliases WHERE legacy_key=?').get(ambigEmptyKey), undefined);
+  assert.ok(db.prepare('SELECT event_key FROM events WHERE event_key=?').get(ambigEmptyKey));
+
+  // 3) Forward execution backfill: explicit execution arrives after empty-execution record and inherits its rate lock
+  const fwdEmptyKey = computeEmptyExecutionEventKey('src-fwd-slot', 3);
+  const fwdEmptyEv = makeSimpleEvent({
+    event_key: fwdEmptyKey,
+    source_id: 'src-fwd-slot',
+    generation_index: 3,
+    streaming_duration_seconds: 1.5,
+    source_observed_at: 1_000,
+  });
+  handleSaveOp(db, dbPath, [fwdEmptyEv], undefined, () => []);
+  db.prepare('INSERT INTO rate_locks(event_key,unit_price,usd) VALUES(?,?,?)').run(
+    fwdEmptyKey,
+    JSON.stringify({ input: 1, output: 2, cached: 0.1 }),
+    0.77,
+  );
+
+  const fwdExplicitEv = makeSimpleEvent({
+    seed: 'fwd-explicit',
+    source_id: 'src-fwd-slot',
+    generation_index: 3,
+    execution: 'exec-fwd-3',
+    source_observed_at: 2_000,
+  });
+  handleSaveOp(db, dbPath, [fwdExplicitEv], undefined, () => []);
+  assert.equal(
+    db.prepare('SELECT event_key FROM event_aliases WHERE legacy_key=?').get(fwdEmptyKey)?.event_key,
+    fwdExplicitEv.event_key,
+  );
+  assert.equal(
+    Number(db.prepare('SELECT usd FROM rate_locks WHERE event_key=?').get(fwdExplicitEv.event_key)?.usd),
+    0.77,
+  );
+
+  // 4) Forward ambiguous slot: another compatible explicit execution already exists at the same slot -> do NOT alias empty row
+  const fwdAmbigEmptyKey = computeEmptyExecutionEventKey('src-fwd-ambig', 4);
+  const fwdAmbigEmpty = makeSimpleEvent({
+    event_key: fwdAmbigEmptyKey,
+    source_id: 'src-fwd-ambig',
+    generation_index: 4,
+    source_observed_at: 1_000,
+  });
+  const fwdAmbigExisting = makeSimpleEvent({
+    seed: 'fwd-ambig-existing',
+    source_id: 'src-fwd-ambig',
+    generation_index: 4,
+    execution: 'exec-other-4',
+    source_observed_at: 1_200,
+  });
+  seedRawV3Event(db, fwdAmbigEmpty, { observedAt: 1_000 });
+  seedRawV3Event(db, fwdAmbigExisting, { observedAt: 1_200 });
+
+  const fwdAmbigNew = makeSimpleEvent({
+    seed: 'fwd-ambig-new',
+    source_id: 'src-fwd-ambig',
+    generation_index: 4,
+    execution: 'exec-new-4',
+    source_observed_at: 2_000,
+  });
+  handleSaveOp(db, dbPath, [fwdAmbigNew], undefined, () => []);
+  assert.equal(db.prepare('SELECT event_key FROM event_aliases WHERE legacy_key=?').get(fwdAmbigEmptyKey), undefined);
+});
+
+test('handleSaveOp: cross-environment same-key conflict scoping creates and reuses conflict-scoped keys', async t => {
+  const sandbox = await createSandbox(t, 'gb-saveop-xenv-');
+  const { db, dbPath } = openV3SaveFixture(sandbox);
+
+  const sharedKey = makeHashKey('xenv-shared-key');
+  const hostA = makeSimpleEvent({
+    event_key: sharedKey,
+    source_id: 'src-xenv',
+    generation_index: 5,
+    execution: 'exec-xenv',
+    environment_kind: 'ssh',
+    environment_id: 'ssh:host-a',
+    input_tokens: 1000,
+    output_tokens: 500,
+    total_tokens: 1500,
+    source_observed_at: 1_000,
+  });
+  handleSaveOp(db, dbPath, [hostA], undefined, () => []);
+
+  // Incompatible cross-environment event with same base key -> allocated under conflict-scoped key
+  const hostB = makeSimpleEvent({
+    event_key: sharedKey,
+    legacy_event_key: sharedKey,
+    source_id: 'src-xenv',
+    generation_index: 5,
+    execution: 'exec-xenv',
+    environment_kind: 'ssh',
+    environment_id: 'ssh:host-b',
+    input_tokens: 9000,
+    output_tokens: 500,
+    total_tokens: 9500,
+    source_observed_at: 2_000,
+  });
+  handleSaveOp(db, dbPath, [hostB], undefined, () => []);
+
+  const scopedKey = resolveConflictScopedEventKey(sharedKey, hostB);
+  assert.notEqual(scopedKey, sharedKey);
+  assert.ok(buildConflictScopedEventKey(sharedKey, 'ssh:host-b'));
+  const scopedRow = db.prepare('SELECT env_id, input_tokens, legacy_event_key FROM events WHERE event_key=?').get(scopedKey);
+  assert.equal(scopedRow?.env_id, 'ssh:host-b');
+  assert.equal(Number(scopedRow?.input_tokens), 9000);
+  assert.equal(scopedRow?.legacy_event_key, '', 'legacy_event_key matching colliding baseKey must be stripped');
+
+  // Subsequent compatible update for host-b reuses the existing conflict-scoped candidate instead of creating a 3rd row
+  const hostBUpdate = makeSimpleEvent({
+    event_key: sharedKey,
+    source_id: 'src-xenv',
+    generation_index: 5,
+    execution: 'exec-xenv',
+    environment_kind: 'ssh',
+    environment_id: 'ssh:host-b',
+    input_tokens: 9000,
+    output_tokens: 500,
+    total_tokens: 9500,
+    streaming_duration_seconds: 3.5,
+    source_observed_at: 3_000,
+  });
+  handleSaveOp(db, dbPath, [hostBUpdate], undefined, () => []);
+
+  assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM events').get()?.n), 2);
+  const updatedScoped = db.prepare('SELECT streaming_duration_seconds FROM events WHERE event_key=?').get(scopedKey);
+  assert.equal(Number(updatedScoped?.streaming_duration_seconds), 3.5);
+});
+
+test('handleSaveOp: legacy-match merges, older-observation preservation, canonical alias redirect, and bindAliases conflict cleanup', async t => {
+  const sandbox = await createSandbox(t, 'gb-saveop-legacy-merge-');
+  const { db, dbPath } = openV3SaveFixture(sandbox);
+
+  // 1) Legacy-match merge where stored legacy row is NEWER than incoming event
+  const legMerge = makeHashKey('leg-merge-newer');
+  const legOld = makeSimpleEvent({
+    seed: 'leg-merge-old',
+    legacy_event_key: legMerge,
+    input_tokens: 1000,
+    output_tokens: 500,
+    total_tokens: 1500,
+    streaming_duration_seconds: 4.2,
+    source_observed_at: 1_000,
+  });
+  const legNewer = makeSimpleEvent({
+    seed: 'leg-merge-new',
+    legacy_event_key: legMerge,
+    input_tokens: 2500,
+    output_tokens: 500,
+    total_tokens: 3000,
+    account_id: 'acc-leg',
+    account_confidence: 'observed',
+    source_observed_at: 5_000,
+  });
+  seedRawV3Event(db, legOld, { observedAt: 1_000 });
+  seedRawV3Event(db, legNewer, { observedAt: 5_000 });
+  db.prepare('INSERT INTO rate_locks(event_key,unit_price,usd) VALUES(?,?,?)').run(
+    legMerge,
+    JSON.stringify({ input: 1, output: 2, cached: 0.1 }),
+    0.25,
+  );
+  // Mark dedup maintenance done so handleSaveOp's own legacy-match merge path executes directly
+  db.prepare("INSERT OR REPLACE INTO ledger_maintenance VALUES('dedup_legacy_aliases_v1', ?)").run(Date.now());
+
+  const incomingCanon = makeSimpleEvent({
+    seed: 'leg-merge-canon',
+    legacy_event_key: legMerge,
+    execution: 'exec-leg-merge',
+    input_tokens: 1000,
+    output_tokens: 500,
+    total_tokens: 1500,
+    source_observed_at: 2_000,
+  });
+  handleSaveOp(db, dbPath, [incomingCanon], undefined, () => []);
+
+  const mergedCanon = db
+    .prepare('SELECT input_tokens, streaming_duration_seconds, observed_at, account_id FROM events WHERE event_key=?')
+    .get(incomingCanon.event_key);
+  assert.equal(Number(mergedCanon?.input_tokens), 2500);
+  assert.equal(Number(mergedCanon?.streaming_duration_seconds), 4.2);
+  assert.equal(Number(mergedCanon?.observed_at), 5_000);
+  assert.equal(mergedCanon?.account_id, 'acc-leg');
+  assert.equal(
+    db.prepare('SELECT event_key FROM event_aliases WHERE legacy_key=?').get(legNewer.event_key)?.event_key,
+    incomingCanon.event_key,
+  );
+  assert.equal(
+    db.prepare('SELECT event_key FROM event_aliases WHERE legacy_key=?').get(legOld.event_key)?.event_key,
+    incomingCanon.event_key,
+  );
+  assert.equal(
+    db.prepare('SELECT event_key FROM event_aliases WHERE legacy_key=?').get(legMerge)?.event_key,
+    incomingCanon.event_key,
+  );
+
+  // 2) Older incoming observation on existing sameKeyStored with an unaliased legacy match and no enrichment
+  const legSame = makeHashKey('leg-same-older');
+  const storedNewer = makeSimpleEvent({
+    seed: 'same-newer-1',
+    source_id: 'src-same-older',
+    generation_index: 10,
+    legacy_event_key: legSame,
+    input_tokens: 3000,
+    output_tokens: 500,
+    total_tokens: 3500,
+    streaming_duration_seconds: 1.1,
+    source_observed_at: 8_000,
+  });
+  handleSaveOp(db, dbPath, [storedNewer], undefined, () => []);
+  const orphanLegacy = makeSimpleEvent({
+    seed: 'same-orphan-leg',
+    source_id: 'src-same-older',
+    generation_index: 10,
+    legacy_event_key: legSame,
+    source_observed_at: 1_000,
+  });
+  seedRawV3Event(db, orphanLegacy, { observedAt: 1_000 });
+
+  const olderIncoming = makeSimpleEvent({
+    event_key: storedNewer.event_key,
+    source_id: 'src-same-older',
+    generation_index: 10,
+    legacy_event_key: legSame,
+    input_tokens: 1000,
+    output_tokens: 500,
+    total_tokens: 1500,
+    source_observed_at: 2_000,
+  });
+  handleSaveOp(db, dbPath, [olderIncoming], undefined, () => []);
+  assert.equal(
+    Number(db.prepare('SELECT input_tokens FROM events WHERE event_key=?').get(storedNewer.event_key)?.input_tokens),
+    3000,
+  );
+  assert.equal(
+    db.prepare('SELECT event_key FROM event_aliases WHERE legacy_key=?').get(orphanLegacy.event_key)?.event_key,
+    storedNewer.event_key,
+  );
+
+  // 3) bindAliases conflict cleanup: ambiguous non-canonical legacy_event_key alias is deleted on conflict
+  const legConflict = makeHashKey('leg-conflict-clean');
+  const conflictExisting = makeSimpleEvent({
+    seed: 'conflict-existing',
+    source_id: 'src-conflict-clean',
+    generation_index: 11,
+    legacy_event_key: legConflict,
+    timestamp_seconds: 1_760_000_000,
+  });
+  handleSaveOp(db, dbPath, [conflictExisting], undefined, () => []);
+  db.prepare('INSERT OR REPLACE INTO event_aliases(legacy_key,event_key) VALUES(?,?)').run(
+    legConflict,
+    conflictExisting.event_key,
+  );
+
+  const conflictIncoming = makeSimpleEvent({
+    seed: 'conflict-incoming',
+    source_id: 'src-conflict-clean',
+    generation_index: 11,
+    legacy_event_key: legConflict,
+    timestamp_seconds: 1_760_999_000,
+  });
+  handleSaveOp(db, dbPath, [conflictIncoming], undefined, () => []);
+  assert.equal(
+    db.prepare('SELECT event_key FROM event_aliases WHERE legacy_key=?').get(legConflict),
+    undefined,
+    'ambiguous legacy_event_key alias must be deleted when hasLegacyConflict is true',
+  );
+
+  // 4) Existing canonical via alias + redirectAlias on legacy_event_key
+  const canonTarget = makeSimpleEvent({
+    seed: 'alias-canon-target',
+    source_id: 'src-alias-canon',
+    generation_index: 12,
+    input_tokens: 1000,
+    output_tokens: 500,
+    total_tokens: 1500,
+    source_observed_at: 1_000,
+  });
+  handleSaveOp(db, dbPath, [canonTarget], undefined, () => []);
+  const aliasedKey = makeHashKey('alias-key-incoming');
+  const chainedLegacyKey = makeHashKey('alias-chained-legacy');
+  db.prepare('INSERT INTO event_aliases(legacy_key,event_key) VALUES(?,?)').run(aliasedKey, canonTarget.event_key);
+  db.prepare('INSERT INTO event_aliases(legacy_key,event_key) VALUES(?,?)').run(chainedLegacyKey, aliasedKey);
+
+  const viaAliasUpdate = makeSimpleEvent({
+    event_key: aliasedKey,
+    legacy_event_key: chainedLegacyKey,
+    source_id: 'src-alias-canon',
+    generation_index: 12,
+    input_tokens: 1800,
+    output_tokens: 500,
+    total_tokens: 2300,
+    source_observed_at: 4_000,
+  });
+  handleSaveOp(db, dbPath, [viaAliasUpdate], undefined, () => []);
+  assert.equal(
+    Number(db.prepare('SELECT input_tokens FROM events WHERE event_key=?').get(canonTarget.event_key)?.input_tokens),
+    1800,
+  );
+  assert.equal(
+    db.prepare('SELECT event_key FROM event_aliases WHERE legacy_key=?').get(chainedLegacyKey)?.event_key,
+    canonTarget.event_key,
+  );
+});
+
