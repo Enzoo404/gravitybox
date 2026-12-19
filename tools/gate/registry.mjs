@@ -368,6 +368,7 @@ export function buildGateRegistry() {
           'tools/gravitybox-win.nsi',
           'tools/update-homebrew-cask.mjs',
           'tools/update-scoop-manifest.mjs',
+          'tools/lib/package-manifest.mjs',
           'tools/smoke-test-mac-package.mjs',
           'tools/gate/scope.mjs',
           'windows/app/src-tauri/tauri.conf.json',
