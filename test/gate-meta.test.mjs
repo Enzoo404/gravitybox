@@ -497,3 +497,126 @@ test('gate-meta [18]: --require-external 参数解析与 workflow-sec / dep-audi
     else process.env.CI = prevCi;
   }
 });
+
+test('gate-meta [19]: invariants 与 workflow-audit 边界分支覆盖（多行 derive/块注释、windows-react IPC、对象权限、空 innerHTML、非对象清单与缺失工作流目录）', async (t) => {
+  const {
+    auditDictionaryManifestDigest,
+    auditRuntimeCdpSafety,
+    auditRustCredentialStructs,
+    auditTauriCommandParity,
+    auditTauriSecurityConfig,
+    extractClientIpcInvocations,
+  } = await import('../tools/gate/invariants.mjs');
+
+  // 1) Missing .github/workflows directory returns clean empty result
+  const emptyDir = await makeSandbox(t, 'gb-meta-empty-wf-');
+  const missingWf = auditWorkflows(emptyDir, { runExternal: false });
+  assert.equal(missingWf.ok, true);
+  assert.equal(missingWf.fileCount, 0);
+  assert.deepEqual(missingWf.findings, []);
+
+  // 2) Absent lib.rs / tauri.ts returns { checked: false, findings: [] }
+  const absentParity = auditTauriCommandParity(emptyDir);
+  assert.deepEqual(absentParity, { checked: false, findings: [] });
+
+  // 3) Synthetic repo for remaining invariants edge cases
+  const dir = await makeSandbox(t, 'gb-meta-inv-edge-');
+  await mkdir(join(dir, 'src/ipc'), { recursive: true });
+  await mkdir(join(dir, 'runtime'), { recursive: true });
+  await mkdir(join(dir, 'windows/app/src'), { recursive: true });
+  await mkdir(join(dir, 'windows/app/src-tauri/src'), { recursive: true });
+  await mkdir(join(dir, 'windows/app/src-tauri/capabilities'), { recursive: true });
+  await mkdir(join(dir, 'windows/win-helper/src'), { recursive: true });
+  await mkdir(join(dir, 'assets'), { recursive: true });
+  await mkdir(join(dir, 'dict'), { recursive: true });
+
+  // windows-react IPC extraction + /tests.rs skip in src-tauri
+  await writeFile(join(dir, 'src/ipc/router.ts'), "export const READ_COMMANDS = new Set(['status']);\n");
+  await writeFile(join(dir, 'windows/app/src/api.ts'), "export const req = { command: 'unknown_react_cmd' };\n");
+  await writeFile(
+    join(dir, 'windows/app/src-tauri/src/tests.rs'),
+    'fn t() { let _ = backend.request(json!({ "command": "ignored_test_cmd" })); }\n',
+  );
+  const clientCalls = extractClientIpcInvocations(dir);
+  assert.equal(clientCalls.length, 1);
+  assert.equal(clientCalls[0].client, 'windows-react');
+  assert.equal(clientCalls[0].command, 'unknown_react_cmd');
+
+  // Tauri security config: missing object-src 'none', minHeight < 580 with minWidth >= 880, non-json capability skipped, object permission
+  await writeFile(
+    join(dir, 'windows/app/src-tauri/tauri.conf.json'),
+    JSON.stringify({
+      app: {
+        withGlobalTauri: false,
+        windows: [{ label: 'main', minWidth: 900, minHeight: 500 }],
+        security: { csp: "default-src 'self'; script-src 'self'" },
+      },
+    }),
+  );
+  await writeFile(join(dir, 'windows/app/src-tauri/capabilities/README.txt'), 'ignored');
+  await writeFile(
+    join(dir, 'windows/app/src-tauri/capabilities/obj.json'),
+    JSON.stringify({ permissions: [{ identifier: 'fs:allow-write', allow: ['*'] }] }),
+  );
+  const secFindings = auditTauriSecurityConfig(dir);
+  const secRules = new Set(secFindings.map((f) => f.ruleId));
+  assert.ok(secRules.has('invariants/tauri-csp'));
+  assert.ok(secRules.has('invariants/window-min-size'));
+  assert.ok(secRules.has('invariants/tauri-least-privilege'));
+
+  // Rust credential structs: multi-line #[derive(Debug)], multi-line non-Debug attr, single/multi-line block comments, non-attr ], and /tests.rs skip
+  await writeFile(
+    join(dir, 'windows/win-helper/src/multiline_cred.rs'),
+    [
+      '#[derive(',
+      '  Clone,',
+      '  Debug,',
+      ')]',
+      '',
+      '/* single line block comment */',
+      '#[serde(',
+      '  rename_all = "camelCase"',
+      ')]',
+      '/*',
+      ' * multi-line block comment',
+      ' */',
+      'pub struct MultiLineSecret {',
+      '  pub api_key: String,',
+      '}',
+    ].join('\n'),
+  );
+  await writeFile(
+    join(dir, 'windows/win-helper/src/non_attr_bracket.rs'),
+    [
+      'const ARR: [u8; 1] = [0]',
+      'pub struct NonAttrBracket {',
+      '  pub api_key: String,',
+      '}',
+    ].join('\n'),
+  );
+  await writeFile(
+    join(dir, 'windows/win-helper/src/tests.rs'),
+    '#[derive(Debug)]\npub struct TestSecret { pub password: String }\n',
+  );
+  const rustFindings = auditRustCredentialStructs(dir);
+  assert.equal(rustFindings.length, 1);
+  assert.equal(rustFindings[0].ruleId, 'invariants/rust-credential-no-debug');
+  assert.equal(rustFindings[0].line, 1);
+
+  // Runtime CDP safety: empty innerHTML resets allowed; allowlisted file allowed
+  await writeFile(join(dir, 'runtime/reset-only.js'), "el.innerHTML = '';\nother.outerHTML = \"\";\n");
+  await writeFile(join(dir, 'runtime/hud-templates.js'), 'el.innerHTML = renderedHtml;\n');
+  assert.deepEqual(auditRuntimeCdpSafety(dir), []);
+
+  // Dictionary manifest digest: non-object JSON manifest ([]) rejected cleanly
+  await writeFile(join(dir, 'dict/base.json'), '{"Save":"保存"}\n');
+  await writeFile(join(dir, 'assets/ui-extraction-manifest.json'), '[]\n');
+  const nonObjManifest = auditDictionaryManifestDigest(dir);
+  assert.equal(nonObjManifest.length, 1);
+  assert.equal(nonObjManifest[0].ruleId, 'invariants/dictionary-manifest-digest');
+
+  // Full evaluateSecurityInvariants picks up windows-react IPC drift
+  const fullInv = evaluateSecurityInvariants(dir);
+  assert.equal(fullInv.ok, false);
+  assert.ok(fullInv.findings.some((f) => f.ruleId === 'invariants/ipc-backend-contract' && f.message.includes('windows-react')));
+});

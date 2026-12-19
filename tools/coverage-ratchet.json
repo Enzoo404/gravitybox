@@ -4,8 +4,26 @@
   "domains": {
     "gate-security": {
       "label": "领域安全红线与门禁内核",
-      "minLinePct": 62,
-      "minBranchPct": 51
+      "minLinePct": 92,
+      "minBranchPct": 88,
+      "minFuncPct": 91,
+      "files": {
+        "tools/gate/dep-audit.mjs": {
+          "minLinePct": 92,
+          "minBranchPct": 84,
+          "minFuncPct": 92
+        },
+        "tools/gate/invariants.mjs": {
+          "minLinePct": 92,
+          "minBranchPct": 90,
+          "minFuncPct": 92
+        },
+        "tools/gate/workflow-audit.mjs": {
+          "minLinePct": 91,
+          "minBranchPct": 93,
+          "minFuncPct": 88
+        }
+      }
     },
     "ledger-compaction-save": {
       "label": "账本压缩、一致性备份、保存与旧库迁移",

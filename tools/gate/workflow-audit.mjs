@@ -10,8 +10,8 @@ const LOCAL_WORKFLOW_RE = /^\.\/\.github\/workflows\/[A-Za-z0-9_.-]+\.yml$/;
 const UNTRUSTED_EXPR_RE =
   /\$\{\{[^}]*?\b(?:github\.head_ref|github\.ref_name|inputs\.[A-Za-z0-9_.-]+|github\.event\.(?:inputs\.[A-Za-z0-9_.-]+|repository\.default_branch|issue\.(?:title|body)|pull_request\.(?:title|body|head\.ref|head\.label|head\.repo\.full_name)|comment\.body|review\.body|discussion\.(?:title|body)|release\.body|workflow_run\.head_branch|head_commit\.(?:message|author\.[A-Za-z0-9_]+)|commits\[[^\]]+\]\.message))\b[^}]*?\}\}/g;
 
-function probeBinaryVersion(cmd, versionArgs = ['--version']) {
-  const res = spawnSync(cmd, versionArgs, {
+function probeBinaryVersion(cmd, versionArgs = ['--version'], { spawnImpl = spawnSync } = {}) {
+  const res = spawnImpl(cmd, versionArgs, {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 10_000,
@@ -40,7 +40,10 @@ function probeBinaryVersion(cmd, versionArgs = ['--version']) {
  * 4) 只读 `actions/checkout` 步骤必须显式设置 `persist-credentials: false`（除非传入显式 `token:`）；
  * 5) 若本机/CI 已安装 `actionlint` / `zizmor`，自动联动执行并记录版本、范围与退出码。
  */
-export function auditWorkflows(rootDir = DEFAULT_ROOT, { runExternal = true, requireExternal = false } = {}) {
+export function auditWorkflows(
+  rootDir = DEFAULT_ROOT,
+  { runExternal = true, requireExternal = false, spawnImpl = spawnSync } = {},
+) {
   const workflowsDir = join(rootDir, '.github', 'workflows');
   if (!existsSync(workflowsDir)) {
     return { ok: true, findings: [], externalRan: [], externalDetails: [], fileCount: 0 };
@@ -263,10 +266,10 @@ export function auditWorkflows(rootDir = DEFAULT_ROOT, { runExternal = true, req
   const externalDetails = [];
 
   if (runExternal) {
-    const actionlintProbe = probeBinaryVersion('actionlint', ['-version']);
+    const actionlintProbe = probeBinaryVersion('actionlint', ['-version'], { spawnImpl });
     if (actionlintProbe.available) {
       externalRan.push('actionlint');
-      const run = spawnSync('actionlint', [], {
+      const run = spawnImpl('actionlint', [], {
         cwd: rootDir,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -347,11 +350,11 @@ export function auditWorkflows(rootDir = DEFAULT_ROOT, { runExternal = true, req
       }
     }
 
-    const zizmorProbe = probeBinaryVersion('zizmor', ['--version']);
+    const zizmorProbe = probeBinaryVersion('zizmor', ['--version'], { spawnImpl });
     if (zizmorProbe.available) {
       externalRan.push('zizmor');
       const zizmorArgs = ['--offline', '--min-severity', 'high', '--persona', 'regular', '.github/workflows'];
-      const run = spawnSync('zizmor', zizmorArgs, {
+      const run = spawnImpl('zizmor', zizmorArgs, {
         cwd: rootDir,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],

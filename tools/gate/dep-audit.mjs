@@ -100,8 +100,8 @@ export function validateSecurityAllowlist(rootDir, nowMs = Date.now()) {
   return { ok: findings.length === 0, activeIds, activeEntries, findings };
 }
 
-function probeBinaryVersion(cmd, args = ['--version']) {
-  const res = spawnSync(cmd, args, {
+function probeBinaryVersion(cmd, args = ['--version'], { spawnImpl = spawnSync } = {}) {
+  const res = spawnImpl(cmd, args, {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 10_000,
@@ -430,7 +430,7 @@ export function runDependencyAudit(
 
   const denyConfig = join(rootDir, 'windows', 'deny.toml');
   if (existsSync(denyConfig)) {
-    const denyProbe = probeBinaryVersion('cargo-deny', ['--version']);
+    const denyProbe = probeBinaryVersion('cargo-deny', ['--version'], { spawnImpl });
     if (denyProbe.available) {
       for (const crateRel of ['windows/win-helper', 'windows/app/src-tauri']) {
         const crateDir = join(rootDir, crateRel);
