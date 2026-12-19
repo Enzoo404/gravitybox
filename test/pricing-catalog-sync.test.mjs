@@ -1229,7 +1229,15 @@ test('autoHealUnpricedHistory 仅计入实际获得有效新定价的记录，�
 
 test('P1-7 #3: syncRemotePricing 在 unchanged: true 时按 force/首次检查触发历史自愈，有补齐才刷新 revision 与 hook', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-sync-unchanged-heal-'));
+  let srv = null;
+  let mgrBeforeSync = null;
+  let mgrSeed = null;
+  let mgr = null;
   t.after(async () => {
+    if (mgr) await mgr.shutdown(1000);
+    if (mgrSeed) await mgrSeed.shutdown(1000);
+    if (mgrBeforeSync) await mgrBeforeSync.shutdown(1000);
+    if (srv) await new Promise((resolve) => srv.close(resolve));
     resetAndRegisterRemoteModelMetadata({});
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
@@ -1264,16 +1272,15 @@ test('P1-7 #3: syncRemotePricing 在 unchanged: true 时按 force/首次检查�
       'unpriced-future-gamma': { model: 'unpriced-future-gamma', input: 4.0, output: 16.0, cached: 0.4 },
     },
   };
-  const srv = createServer((_req, res) => {
+  srv = createServer((_req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json', ETag: '"etag-gamma-1"' });
     res.end(JSON.stringify(feedBody));
   });
   await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
   const feedUrl = `http://127.0.0.1:${srv.address().port}/feed.json`;
-  t.after(() => new Promise((resolve) => srv.close(resolve)));
 
   // 1) 先在无远端定价时扫描历史 DB，使账本存在 1 条未定价历史记录
-  const mgrBeforeSync = new UsageStatsManager({ geminiDir: dir, stateDir: dir, remotePricingUrl: feedUrl, fallbackPricingUrls: [] });
+  mgrBeforeSync = new UsageStatsManager({ geminiDir: dir, stateDir: dir, remotePricingUrl: feedUrl, fallbackPricingUrls: [] });
   const before = await mgrBeforeSync.getUsageSummary(true);
   assert.equal(before.all_time.estimated_usd, 0);
   assert.equal(before.all_time.unpriced_models, 1);
@@ -1282,7 +1289,7 @@ test('P1-7 #3: syncRemotePricing 在 unchanged: true 时按 force/首次检查�
   //    模拟“远端缓存与状态已同步、但历史账本尚未触发自愈”的边界场景（后续请求必命中 unchanged: true）
   const syncSeedDir = join(dir, 'sync-seed');
   await mkdir(syncSeedDir, { recursive: true });
-  const mgrSeed = new UsageStatsManager({ geminiDir: syncSeedDir, stateDir: syncSeedDir, remotePricingUrl: feedUrl, fallbackPricingUrls: [] });
+  mgrSeed = new UsageStatsManager({ geminiDir: syncSeedDir, stateDir: syncSeedDir, remotePricingUrl: feedUrl, fallbackPricingUrls: [] });
   const seedRes = await mgrSeed.syncRemotePricing(feedUrl, true);
   assert.equal(seedRes.synced, true);
   assert.equal(seedRes.unchanged, false);
@@ -1293,7 +1300,7 @@ test('P1-7 #3: syncRemotePricing 在 unchanged: true 时按 force/首次检查�
   syncStatus.lastCheckAt = Date.now() - 86_400_001;
   await writeFile(join(dir, 'pricing-sync-status.json'), JSON.stringify(syncStatus));
 
-  const mgr = new UsageStatsManager({ geminiDir: dir, stateDir: dir, remotePricingUrl: feedUrl, fallbackPricingUrls: [] });
+  mgr = new UsageStatsManager({ geminiDir: dir, stateDir: dir, remotePricingUrl: feedUrl, fallbackPricingUrls: [] });
   const hookEvents = [];
   mgr.setOnPricingUpdated((info) => hookEvents.push(info));
   const revBefore = mgr.getPricingRevision();
@@ -1346,7 +1353,11 @@ test('P1-7 #3: syncRemotePricing 在 unchanged: true 时按 force/首次检查�
 
 test('P1-11 & P1-15: 损坏远端价格缓存自动跳过 ETag/SHA-256 自愈重写；2 位数 Claude 版本、10M 容量与非四大族变体折叠', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-p1-11-cache-heal-'));
+  let srv = null;
+  let badSchemaSrv = null;
   t.after(async () => {
+    if (badSchemaSrv) await new Promise((resolve) => badSchemaSrv.close(resolve));
+    if (srv) await new Promise((resolve) => srv.close(resolve));
     resetAndRegisterRemoteModelMetadata({});
     await rm(dir, { recursive: true, force: true });
   });
@@ -1359,7 +1370,7 @@ test('P1-11 & P1-15: 损坏远端价格缓存自动跳过 ETag/SHA-256 自愈重
     },
   });
   const seenIfNoneMatch = [];
-  const srv = createServer((req, res) => {
+  srv = createServer((req, res) => {
     seenIfNoneMatch.push(req.headers['if-none-match'] ?? null);
     if (req.headers['if-none-match'] === '"v-heal"') {
       res.writeHead(304, { etag: '"v-heal"' });
@@ -1370,7 +1381,6 @@ test('P1-11 & P1-15: 损坏远端价格缓存自动跳过 ETag/SHA-256 自愈重
     res.end(feedBody);
   });
   await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise((resolve) => srv.close(resolve)));
   const port = srv.address().port;
   const feedUrl = `http://127.0.0.1:${port}/feed.json`;
 
@@ -1468,7 +1478,7 @@ test('P1-11 & P1-15: 损坏远端价格缓存自动跳过 ETag/SHA-256 自愈重
   assert.deepEqual(deepseekEntry.variants, ['Low', 'High']);
 
   // P2-5: 远端 pricing-feed.json 显式拒收不兼容 schema（如 schema: 2）
-  const badSchemaSrv = createServer((_req, res) => {
+  badSchemaSrv = createServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({
       schema: 2,
@@ -1477,7 +1487,6 @@ test('P1-11 & P1-15: 损坏远端价格缓存自动跳过 ETag/SHA-256 自愈重
     }));
   });
   await new Promise((resolve) => badSchemaSrv.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise((resolve) => badSchemaSrv.close(resolve)));
   const badSchemaRes = await executeRemotePricingSync({
     candidateUrls: [`http://127.0.0.1:${badSchemaSrv.address().port}/bad-schema.json`],
     remotePricingCachePath: join(dir, 'bad-schema-cache.json'),
@@ -1822,7 +1831,13 @@ test('Core-P1-1: assertAllowedPricingFeedUrl、executeRemotePricingSync 与 load
     loadPricingSyncState,
   } = await import('../dist/usage-pricing.js');
   const dir = await mkdtemp(join(tmpdir(), 'gb-pricing-whitelist-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  let externalServer = null;
+  let defaultMgr = null;
+  t.after(async () => {
+    if (defaultMgr) await defaultMgr.shutdown(1000);
+    if (externalServer) await new Promise((resolve) => externalServer.close(resolve));
+    await rm(dir, { recursive: true, force: true });
+  });
 
   assert.throws(
     () => assertAllowedPricingFeedUrl('https://evil.example/pricing-feed.json'),
@@ -1839,7 +1854,7 @@ test('Core-P1-1: assertAllowedPricingFeedUrl、executeRemotePricingSync 与 load
   );
 
   let externalHits = 0;
-  const externalServer = createServer((_req, res) => {
+  externalServer = createServer((_req, res) => {
     externalHits += 1;
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
@@ -1849,10 +1864,9 @@ test('Core-P1-1: assertAllowedPricingFeedUrl、executeRemotePricingSync 与 load
   });
   await new Promise((resolve) => externalServer.listen(0, '127.0.0.1', resolve));
   const extPort = externalServer.address().port;
-  t.after(() => new Promise((resolve) => externalServer.close(resolve)));
 
   // 默认未配置自定义覆盖的 UsageStatsManager 不得接受非官方或回环 URL
-  const defaultMgr = new UsageStatsManager({ geminiDir: dir, stateDir: dir });
+  defaultMgr = new UsageStatsManager({ geminiDir: dir, stateDir: dir });
   const deniedLoopback = await defaultMgr.syncRemotePricing(`http://127.0.0.1:${extPort}/feed.json`, true);
   assert.equal(deniedLoopback.synced, false);
   assert.equal(externalHits, 0);

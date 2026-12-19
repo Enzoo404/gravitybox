@@ -315,7 +315,13 @@ function createRealisticV2Ledger(dbPath, nowSec) {
 
 test('v2 -> v3: frozen v2 read-only calls never mutate DB; first RW op atomically migrates to v3 with 100% parity & deletes temp backup', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'gb-v3-mig-happy-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  let roLedger = null;
+  let rwLedger = null;
+  t.after(async () => {
+    if (rwLedger) await rwLedger.close(1000);
+    if (roLedger) await roLedger.close(1000);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
 
   const nowSec = Math.floor(Date.now() / 1000) - 60;
   const dbPath = join(dir, 'usage-ledger-v2.sqlite');
@@ -324,8 +330,7 @@ test('v2 -> v3: frozen v2 read-only calls never mutate DB; first RW op atomicall
   const v2SizeBefore = statSync(dbPath).size;
 
   // 1) Read-only calls on frozen v2 DB MUST succeed losslessly WITHOUT changing user_version or file bytes
-  const roLedger = new UsageLedger(dir);
-  t.after(() => roLedger.close(1000));
+  roLedger = new UsageLedger(dir);
   assert.equal(await roLedger.count(), 3, '3 active events (1 superseded excluded)');
   const stateRo = await roLedger.ledgerState();
   assert.equal(stateRo.exists, true);
@@ -354,8 +359,7 @@ test('v2 -> v3: frozen v2 read-only calls never mutate DB; first RW op atomicall
   }
 
   // 2) aggregate() stays on v2 without triggering irreversible v2 -> v3 migration (rollback safety)
-  const rwLedger = new UsageLedger(dir);
-  t.after(() => rwLedger.close(1000));
+  rwLedger = new UsageLedger(dir);
   const agg = await rwLedger.aggregate({ prices: {}, accounts: [], now: nowSec + 60 });
   assert.equal(agg.all_time.totals.request_count, 3);
   assert.equal(agg.all_time.totals.total_tokens, 1650 + 3300 + 15);
@@ -698,14 +702,17 @@ test('v2 -> v3 audit regressions (#1-#6): business digest, recovery rollback, pe
   // #2: Unconfirmed macOS/Windows update transaction defers irreversible v2 -> v3 migration until confirmed
   {
     const dir = mkdtempSync(join(tmpdir(), 'gb-v3-reg2-'));
-    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    let ledger = null;
+    t.after(async () => {
+      if (ledger) await ledger.close(1000);
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    });
     const dbPath = join(dir, 'usage-ledger-v2.sqlite');
     createRealisticV2Ledger(dbPath, nowSec);
     const pendingFile = join(dir, 'update-pending.json');
     writeFileSync(pendingFile, JSON.stringify({ fromVersion: '1.4.2', toVersion: '1.4.3', startedAtSecs: nowSec }));
 
-    const ledger = new UsageLedger(dir);
-    t.after(() => ledger.close(1000));
+    ledger = new UsageLedger(dir);
     await assert.rejects(
       () =>
         ledger.save([
@@ -759,7 +766,11 @@ test('v2 -> v3 audit regressions (#1-#6): business digest, recovery rollback, pe
   // #3: Cold-start public APIs (load/count/ledgerState/loadQuotaCycleSnapshots) must recover instead of short-circuiting empty
   for (const mode of ['load', 'count', 'ledgerState', 'quota']) {
     const dir = mkdtempSync(join(tmpdir(), `gb-v3-reg3-${mode}-`));
-    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    let cold = null;
+    t.after(async () => {
+      if (cold) await cold.close(1000);
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    });
     const dbPath = join(dir, 'usage-ledger-v2.sqlite');
     const keys = createRealisticV2Ledger(dbPath, nowSec);
     // Remove synthetic minimal-payload row without event_key/model so v2 handleLoadOp validates cleanly
@@ -778,8 +789,7 @@ test('v2 -> v3 audit regressions (#1-#6): business digest, recovery rollback, pe
       JSON.stringify({ version: 2, dbPath, backupPath: paths.backupPath, stagePath: paths.stagePath, createdAt: Date.now() }),
     );
 
-    const cold = new UsageLedger(dir);
-    t.after(() => cold.close(1000));
+    cold = new UsageLedger(dir);
     if (mode === 'load') {
       const evs = await cold.load();
       assert.equal(evs.length, 2, 'cold load must recover from swap gap');
@@ -799,7 +809,11 @@ test('v2 -> v3 audit regressions (#1-#6): business digest, recovery rollback, pe
   // #4: Leaseless read (load) MUST NOT delete an in-flight `.v3-stage.tmp` owned by a concurrent writer
   {
     const dir = mkdtempSync(join(tmpdir(), 'gb-v3-reg4-'));
-    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+    let reader = null;
+    t.after(async () => {
+      if (reader) await reader.close(1000);
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    });
     const dbPath = join(dir, 'usage-ledger-v2.sqlite');
     const keys = createRealisticV2Ledger(dbPath, nowSec);
     const prep = new DatabaseSync(dbPath);
@@ -812,8 +826,7 @@ test('v2 -> v3 audit regressions (#1-#6): business digest, recovery rollback, pe
     const paths = getV3MigrationPaths(dbPath);
     writeFileSync(paths.stagePath, 'IN_FLIGHT_STAGE_MARKER');
 
-    const reader = new UsageLedger(dir);
-    t.after(() => reader.close(1000));
+    reader = new UsageLedger(dir);
     const events = await reader.load();
     assert.equal(events.length, 2);
     assert.equal(existsSync(paths.stagePath), true, 'leaseless load must not remove active stage file');

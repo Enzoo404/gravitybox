@@ -439,7 +439,17 @@ function encodeWsTextFrame(text) {
 
 test('Controller 未收录高覆盖率版本（>=85%）自动启用全量翻译模式，同时保留 unverifiedVersion 与 pending 导出', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-adaptive-full-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  let httpsServer = null;
+  let cdpServer = null;
+  let ctrl = null;
+  const sockets = new Set();
+  t.after(async () => {
+    if (ctrl) await ctrl.stop();
+    for (const s of sockets) s.destroy();
+    if (cdpServer) await new Promise((resolve) => cdpServer.close(() => resolve()));
+    if (httpsServer) await new Promise((resolve) => httpsServer.close(() => resolve()));
+    await rm(dir, { recursive: true, force: true });
+  });
 
   const fakeAppDir = join(dir, 'Antigravity.app');
   await mkdir(join(fakeAppDir, 'Contents/Resources/bin'), { recursive: true });
@@ -473,7 +483,7 @@ test('Controller 未收录高覆盖率版本（>=85%）自动启用全量翻译�
     '-keyout', keyPath, '-out', certPath, '-days', '1', '-subj', '/CN=127.0.0.1',
   ]);
   const [key, cert] = await Promise.all([readFile(keyPath), readFile(certPath)]);
-  const httpsServer = createHttpsServer({ key, cert }, (req, res) => {
+  httpsServer = createHttpsServer({ key, cert }, (req, res) => {
     if (req.url === '/main.js') {
       res.writeHead(200, { 'Content-Type': 'application/javascript' });
       res.end(bundleSource);
@@ -483,12 +493,10 @@ test('Controller 未收录高覆盖率版本（>=85%）自动启用全量翻译�
     res.end('<!doctype html><html><body></body></html>');
   });
   await new Promise((resolve) => httpsServer.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise((resolve) => httpsServer.close(() => resolve())));
   const pageUrl = `https://127.0.0.1:${httpsServer.address().port}/`;
 
   const bootConfigs = [];
-  const sockets = new Set();
-  const cdpServer = createHttpServer((req, res) => {
+  cdpServer = createHttpServer((req, res) => {
     const port = cdpServer.address().port;
     if (req.url === '/json/version') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -565,13 +573,9 @@ test('Controller 未收录高覆盖率版本（>=85%）自动启用全量翻译�
     socket.on('close', () => sockets.delete(socket));
   });
   await new Promise((resolve) => cdpServer.listen(0, '127.0.0.1', resolve));
-  t.after(async () => {
-    for (const s of sockets) s.destroy();
-    await new Promise((resolve) => cdpServer.close(() => resolve()));
-  });
   const cdpPort = cdpServer.address().port;
 
-  const ctrl = new Controller({
+  ctrl = new Controller({
     appPath: fakeAppDir,
     profile: dir,
     stateDir: dir,
@@ -587,7 +591,6 @@ test('Controller 未收录高覆盖率版本（>=85%）自动启用全量翻译�
     verifyPage: async () => true,
     onStatus: () => {},
   });
-  t.after(() => ctrl.stop());
 
   await ctrl.start();
   // 等待后台 inspectBundleInBackground 完成并自动升级至全量模式 (conservative: false)

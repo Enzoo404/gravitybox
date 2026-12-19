@@ -273,7 +273,9 @@ test('Ledger compaction: on-demand event_revisions undo preserves snapshot_pins 
 
 test('Ledger compaction: legacy bloated DB migrates cleanly with huge size reduction, exact parity, and atomic rollback on failure', async (t) => {
   const dir = makeTempDir('gb-compact-legacy-');
-  t.after(() => {
+  let ledger = null;
+  t.after(async () => {
+    if (ledger) await ledger.close(1000);
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
@@ -415,8 +417,7 @@ test('Ledger compaction: legacy bloated DB migrates cleanly with huge size reduc
   })();
 
   // Capture pre-migration metrics via UsageLedger APIs
-  const ledger = new UsageLedger(dir);
-  t.after(() => ledger.close(1000));
+  ledger = new UsageLedger(dir);
   const prices = {
     'gemini-4-neon': makeLongPrice('gemini-4-neon', 3, 15, 0.15),
     'gemini-3.8-flash': makeLongPrice('gemini-3.8-flash', 0.75, 3.75, 0.075),

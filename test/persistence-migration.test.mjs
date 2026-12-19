@@ -31,7 +31,9 @@ function makeEvent(seed, overrides = {}) {
 test('persistence-migration: 冻结 v3 SQLite 账本在当前运行时无损读取且只读路径不破坏 user_version', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-mig-v2-'));
   const ledger = new UsageLedger(dir);
+  let reader = null;
   t.after(async () => {
+    if (reader) await reader.close().catch(() => {});
     await ledger.close().catch(() => {});
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
@@ -48,10 +50,7 @@ test('persistence-migration: 冻结 v3 SQLite 账本在当前运行时无损读�
   await ledger.close();
 
   const beforeStat = await stat(ledger.path);
-  const reader = new UsageLedger(dir);
-  t.after(async () => {
-    await reader.close().catch(() => {});
-  });
+  reader = new UsageLedger(dir);
 
   const count = await reader.count();
   const state = await reader.ledgerState();
@@ -76,7 +75,9 @@ test('persistence-migration: 冻结 v3 SQLite 账本在当前运行时无损读�
 test('persistence-migration: 未来或损坏的 SQLite user_version 必须失败关闭，绝不静默清空账本', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-mig-future-'));
   const ledger = new UsageLedger(dir);
+  let probe = null;
   t.after(async () => {
+    if (probe) await probe.close().catch(() => {});
     await ledger.close().catch(() => {});
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
@@ -88,10 +89,7 @@ test('persistence-migration: 未来或损坏的 SQLite user_version 必须失败
   db.exec('PRAGMA user_version=99;');
   db.close();
 
-  const probe = new UsageLedger(dir);
-  t.after(async () => {
-    await probe.close().catch(() => {});
-  });
+  probe = new UsageLedger(dir);
 
   await assert.rejects(() => probe.count(), /不支持|unsupported|结构|schema|version/i);
 

@@ -100,11 +100,6 @@ test('OPT-01: 子智能体分栏在步间 status=3 空档期借助 conversation_
   const childId = '22222222-bbbb-4222-8222-222222222222';
 
   const summariesDb = trackDb(t, new DatabaseSync(path.join(baseDir, 'conversation_summaries.db')));
-  t.after(() => {
-    try {
-      summariesDb.close();
-    } catch {}
-  });
   summariesDb.exec(`
     CREATE TABLE conversation_parents (child_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL);
     CREATE TABLE conversation_summaries (id TEXT PRIMARY KEY, status TEXT, updated_at INTEGER);

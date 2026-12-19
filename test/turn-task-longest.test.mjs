@@ -110,8 +110,10 @@ test('computeTurnTasksFromSteps isolates USER_INPUT turns, merges parallel inter
 test('scanDatabaseEvents + UsageLedger persist turn_index/turn_active_seconds/turn_tool_calls with index-vs-fallback parity and monotonic rescan updates', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-turn-task-'));
   const ledger = new UsageLedger(dir);
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
-  t.after(() => ledger.close(1000));
+  t.after(async () => {
+    await ledger.close(1000);
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
 
   const convDbPath = join(dir, '11111111-2222-3333-4444-555555555555.db');
   const baseTs = Math.floor(Date.UTC(2026, 9, 14, 14, 0, 0) / 1000);

@@ -696,16 +696,20 @@ test('1A-08: asar.ts 校验 headerSize/pickle 边界、fstatSync 截断、安全
 });
 
 test('1A-09: sendIpcRequestToEndpoint 在对端未发换行即关闭连接时立刻 reject，绝不挂起', async t => {
-  const dir = await makeTempDir(t, 'gb-ipc-eof-');
+  const dir = await mkdtemp(join(tmpdir(), 'gb-ipc-eof-'));
+  let srv = null;
+  t.after(async () => {
+    if (srv) await new Promise(resolve => srv.close(() => resolve()));
+    await rm(dir, { recursive: true, force: true });
+  });
   const endpoint = resolveIpcEndpoint(dir);
-  const srv = createServer(sock => {
+  srv = createServer(sock => {
     sock.once('data', () => sock.end());
   });
   await new Promise((resolve, reject) => {
     srv.once('error', reject);
     srv.listen(endpoint, resolve);
   });
-  t.after(() => new Promise(resolve => srv.close(() => resolve())));
 
   const start = Date.now();
   await assert.rejects(() => sendIpcRequestToEndpoint(endpoint, { command: 'ping' }, 5000));
@@ -1018,29 +1022,32 @@ test('1A-21 ~ 1A-26: P3 平台哈希、词典串行切版、CDP 握手提前关�
   assert.equal(computeWindowsStateHash16('\\\\?\\C:\\'), computeWindowsStateHash16('C:\\'));
 
   // 1A-22: 并发 reload() 与 selectVersion() 串行无竞态
-  const dir = await makeTempDir(t, 'gb-dict-race-');
+  const dir = await mkdtemp(join(tmpdir(), 'gb-dict-race-'));
+  let store = null;
+  const openSockets = new Set();
+  let hangingSrv = null;
+  t.after(async () => {
+    for (const s of openSockets) s.destroy();
+    if (hangingSrv) await new Promise(resolve => hangingSrv.close(() => resolve()));
+    if (store) store.close();
+    await rm(dir, { recursive: true, force: true });
+  });
   const baseDir = join(dir, 'base');
   await mkdir(baseDir, { recursive: true });
   await writeFile(join(baseDir, 'base.json'), JSON.stringify({ Open: '打开' }), 'utf8');
   await writeFile(join(baseDir, '2.34.0.json'), JSON.stringify({ Open: '打开-234' }), 'utf8');
-  const store = new DictionaryStore(baseDir);
+  store = new DictionaryStore(baseDir);
   await store.start();
-  t.after(() => store.close());
   const [, dict] = await Promise.all([store.reload(), store.selectVersion('2.34.0')]);
   assert.equal(store.targetVersion, '2.34.0');
   assert.equal(dict.entries.Open, '打开-234');
 
   // 1A-23: CDP 握手期间调用 close() 毫秒级 reject
-  const openSockets = new Set();
-  const hangingSrv = createServer(sock => {
+  hangingSrv = createServer(sock => {
     openSockets.add(sock);
     sock.once('close', () => openSockets.delete(sock));
   });
   await new Promise(resolve => hangingSrv.listen(0, '127.0.0.1', resolve));
-  t.after(async () => {
-    for (const s of openSockets) s.destroy();
-    await new Promise(resolve => hangingSrv.close(() => resolve()));
-  });
   const addr = hangingSrv.address();
   const cdp = new CDP(`ws://127.0.0.1:${addr.port}/devtools/browser/test`);
   const t0 = Date.now();
@@ -1077,7 +1084,17 @@ test('1A-21 ~ 1A-26: P3 平台哈希、词典串行切版、CDP 握手提前关�
 
 test('1A-02, 1A-03, 1A-10: 后端真实 IPC 集成验证（启动失败回收锁、stop 先释锁、account_rename/account_delete、usage_events snapshotId）', async t => {
   if (process.platform === 'win32') return;
-  const root = await makeTempDir(t, 'gb-main-e2e-');
+  const root = await mkdtemp(join(tmpdir(), 'gb-main-e2e-'));
+  let child1 = null;
+  let child2 = null;
+  t.after(async () => {
+    for (const child of [child2, child1]) {
+      if (child) {
+        try { child.kill('SIGKILL'); } catch {}
+      }
+    }
+    await rm(root, { recursive: true, force: true });
+  });
   const stateDir = join(root, 'state');
   const geminiDir = join(root, 'gemini');
   const fakeHome = join(root, 'home');
@@ -1213,8 +1230,7 @@ test('1A-02, 1A-03, 1A-10: 后端真实 IPC 集成验证（启动失败回收锁
     'utf8',
   );
 
-  const child1 = spawnBackend();
-  t.after(() => { try { child1.kill('SIGKILL'); } catch {} });
+  child1 = spawnBackend();
   await waitForSocket(sockPath);
 
   const listBefore = await sendUnixIpc(sockPath, { command: 'account_list' });
@@ -1253,8 +1269,7 @@ test('1A-02, 1A-03, 1A-10: 后端真实 IPC 集成验证（启动失败回收锁
   await child1Exit;
 
   // 紧接着立刻重启新实例，断言零 lock.busy 立即就绪
-  const child2 = spawnBackend();
-  t.after(() => { try { child2.kill('SIGKILL'); } catch {} });
+  child2 = spawnBackend();
   await waitForSocket(sockPath);
   const child2Exit = waitForExit(child2);
   const stopRes2 = await sendUnixIpc(sockPath, { command: 'stop' });

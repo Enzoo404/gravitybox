@@ -42,10 +42,41 @@ function fmtLocalDay(sec) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+const LIFO_AFTER_STACKS = new WeakMap();
+
+function ensureLifoAfter(t) {
+  let stack = LIFO_AFTER_STACKS.get(t);
+  if (stack) return stack;
+  stack = [];
+  LIFO_AFTER_STACKS.set(t, stack);
+  const origAfter = t.after.bind(t);
+  origAfter(async () => {
+    let firstErr;
+    while (stack.length > 0) {
+      const fn = stack.pop();
+      try {
+        await fn();
+      } catch (err) {
+        if (!firstErr) firstErr = err;
+      }
+    }
+    if (firstErr) throw firstErr;
+  });
+  t.after = (fn, options) => {
+    if (typeof fn === 'function' && options === undefined) {
+      stack.push(fn);
+      return;
+    }
+    return origAfter(fn, options);
+  };
+  return stack;
+}
+
 async function createSandbox(t, prefix = 'gb-v131-audit-') {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  t.after(async () => {
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  const stack = ensureLifoAfter(t);
+  stack.push(async () => {
+    await rm(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   });
   return dir;
 }

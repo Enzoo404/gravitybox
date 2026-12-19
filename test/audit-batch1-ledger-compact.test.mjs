@@ -117,7 +117,9 @@ test('01: normal, pinnedReader, and heldWriter forced compaction matrix with ful
   for (const scenario of ['normal', 'pinnedReader', 'heldWriter']) {
     const dir = makeTempDir(`gb-b1-${scenario}-`);
     const ledger = new UsageLedger(dir);
+    let reopened = null;
     t.after(async () => {
+      if (reopened) await reopened.close(1000);
       await ledger.close(1000);
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
@@ -201,8 +203,7 @@ test('01: normal, pinnedReader, and heldWriter forced compaction matrix with ful
       dbCheck.close();
     }
 
-    const reopened = new UsageLedger(dir);
-    t.after(() => reopened.close(1000));
+    reopened = new UsageLedger(dir);
     const afterAgg = await reopened.aggregate({ prices, accounts: [], now: nowSec });
     const afterLocks = await reopened.locks();
     const afterReceipts = await reopened.receipts();

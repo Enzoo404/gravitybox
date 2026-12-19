@@ -155,11 +155,15 @@ test('IPC：半包分片等待服务端正常结束后仍严格只有一条回�
 
   // 对照验证：若服务端在第二帧延迟再发一行，exchangeUntilClose 必须真实检出 2 行
   const tmpSockDir = await mkdtemp(join(tmpdir(), 'gb-ipc-dup-'));
-  t.after(() => rm(tmpSockDir, { recursive: true, force: true }));
+  let dupServer = null;
+  t.after(async () => {
+    if (dupServer) await new Promise(resolve => dupServer.close(() => resolve()));
+    await rm(tmpSockDir, { recursive: true, force: true });
+  });
   const dupEndpoint = process.platform === 'win32'
     ? `\\\\.\\pipe\\gb-dup-test-${process.pid}-${Date.now()}`
     : join(tmpSockDir, 'dup.sock');
-  const dupServer = createServer(sock => {
+  dupServer = createServer(sock => {
     sock.once('data', () => {
       sock.write('{"ok":true,"seq":1}\n');
       setTimeout(() => {
@@ -172,7 +176,6 @@ test('IPC：半包分片等待服务端正常结束后仍严格只有一条回�
     dupServer.once('error', reject);
     dupServer.listen(dupEndpoint, resolve);
   });
-  t.after(() => new Promise(resolve => dupServer.close(() => resolve())));
   const dupRaw = await exchangeUntilClose(dupEndpoint, ['{"command":"ping"}\n'], { rawEndpoint: true });
   assert.equal(dupRaw.split('\n').filter(Boolean).length, 2, '对照读取器必须能捕获延迟发出的第二条回复');
 });
@@ -186,7 +189,7 @@ test('IPC：超过 4MB 的请求收到明确拒绝而不是静默断连', async 
     const reply = JSON.parse(raw.split('\n')[0]);
     assert.equal(reply.ok, false);
     assert.match(reply.error, /请求过大/);
-  } finally { backend.child.kill(); }
+  } finally { await backend.cleanup(); }
 });
 
 test('IPC：并发请求各自收到自己的回复', async () => {
@@ -201,7 +204,7 @@ test('IPC：并发请求各自收到自己的回复', async () => {
     const second = JSON.parse(b.split('\n')[0]);
     assert.equal(second.ok, true);
     assert.ok(Array.isArray(second.tasks));
-  } finally { backend.child.kill(); }
+  } finally { await backend.cleanup(); }
 });
 
 test('IPC v2：requestId与幂等业务载荷分离，响应透传且重放一致', async () => {
@@ -220,7 +223,7 @@ test('IPC v2：requestId与幂等业务载荷分离，响应透传且重放一�
     const rep2 = JSON.parse(raw2.split('\n')[0]);
     assert.equal(rep2.ok, true);
     assert.equal(rep2.taskRevision, rep1.taskRevision, '幂等请求必须返回一致的响应数据');
-  } finally { backend.child.kill(); }
+  } finally { await backend.cleanup(); }
 });
 
 test('IPC v2：只读命令 dashboard_summary 支持立即应答且异常信息脱敏', async () => {

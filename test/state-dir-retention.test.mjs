@@ -125,15 +125,20 @@ test('atomicJson supports compact single-line mode while keeping default pretty-
 test('loadRateLocksOnce checks authoritative SQLite before reading mirror: skips corrupt mirror in largeLedger and does not block DB locks', async (t) => {
   const dir = makeTempDir('gb-rl-order-');
   const geminiDir = makeTempDir('gb-rl-order-gem-');
-  t.after(() => {
+  let dirB = null;
+  let mgrA = null;
+  let mgrB = null;
+  t.after(async () => {
+    if (mgrB) await mgrB.shutdown(1000);
+    if (dirB) rmSync(dirB, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    if (mgrA) await mgrA.shutdown(1000);
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     rmSync(geminiDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   // Case A: ledger.locks() throws RATE_LOCKS_EXCEED_MEMORY_LIMIT -> switches to largeLedger immediately even if mirror JSON is corrupt!
   writeFileSync(join(dir, 'usage-rate-locks.json'), '{broken-corrupt-mirror');
-  const mgrA = new UsageStatsManager({ stateDir: dir, geminiDir });
-  t.after(() => mgrA.shutdown(1000));
+  mgrA = new UsageStatsManager({ stateDir: dir, geminiDir });
   mgrA.ledger.locks = async () => {
     throw new Error('RATE_LOCKS_EXCEED_MEMORY_LIMIT');
   };
@@ -143,12 +148,10 @@ test('loadRateLocksOnce checks authoritative SQLite before reading mirror: skips
   assert.equal(mgrA.rateLocksUnavailable, false);
 
   // Case B: SQLite has authoritative locks, legacy mirror is corrupt -> DB locks still load, mirror is fenced against overwrite
-  const dirB = makeTempDir('gb-rl-order-b-');
-  t.after(() => rmSync(dirB, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  dirB = makeTempDir('gb-rl-order-b-');
   const corruptRaw = '{corrupt-mirror-do-not-overwrite';
   writeFileSync(join(dirB, 'usage-rate-locks.json'), corruptRaw);
-  const mgrB = new UsageStatsManager({ stateDir: dirB, geminiDir });
-  t.after(() => mgrB.shutdown(1000));
+  mgrB = new UsageStatsManager({ stateDir: dirB, geminiDir });
   const key = 'a'.repeat(64);
   const price = { model: 'gemini-4-neon', input: 3, output: 15, cached: 0.15 };
   await mgrB.ledger.saveLocks({ [key]: { usd: 0.42, price } });
@@ -169,7 +172,11 @@ test('loadRateLocksOnce checks authoritative SQLite before reading mirror: skips
 test('largeLedger skips re-parsing usage-archived-events.json when file stamp matches committed SQLite stamp', async (t) => {
   const dir = makeTempDir('gb-arch-skip-');
   const geminiDir = makeTempDir('gb-arch-skip-gem-');
-  t.after(() => {
+  let mgr = null;
+  let mgr2 = null;
+  t.after(async () => {
+    if (mgr2) await mgr2.shutdown(1000);
+    if (mgr) await mgr.shutdown(1000);
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     rmSync(geminiDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
@@ -195,8 +202,7 @@ test('largeLedger skips re-parsing usage-archived-events.json when file stamp ma
     },
   }));
 
-  const mgr = new UsageStatsManager({ stateDir: dir, geminiDir });
-  t.after(() => mgr.shutdown(1000));
+  mgr = new UsageStatsManager({ stateDir: dir, geminiDir });
   await mgr.ledger.save([{
     event_key: 'c'.repeat(64),
     model: 'gemini-4-neon',
@@ -211,8 +217,7 @@ test('largeLedger skips re-parsing usage-archived-events.json when file stamp ma
   assert.ok(stamp);
 
   // New manager in largeLedger mode reads committedArchivedFileStamp from ledgerState and skips parsing
-  const mgr2 = new UsageStatsManager({ stateDir: dir, geminiDir });
-  t.after(() => mgr2.shutdown(1000));
+  mgr2 = new UsageStatsManager({ stateDir: dir, geminiDir });
   const state = await mgr2.ledger.ledgerState();
   assert.equal(state.archivedFileStamp, stamp);
   mgr2.largeLedger = true;

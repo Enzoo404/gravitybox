@@ -3338,7 +3338,11 @@ test('P0-3 回归：主会话派发步 childConversationIds 混入主会话自�
   const baseDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'gb-hud-p03-'));
   const convDir = path.join(baseDir, 'antigravity', 'conversations');
   await fs.promises.mkdir(convDir, { recursive: true });
+  let mainDb = null;
+  let childDb = null;
   t.after(async () => {
+    try { mainDb?.close(); } catch {}
+    try { childDb?.close(); } catch {}
     await fs.promises.rm(baseDir, { recursive: true, force: true });
   });
 
@@ -3355,12 +3359,8 @@ test('P0-3 回归：主会话派发步 childConversationIds 混入主会话自�
     `);
   };
 
-  const mainDb = new DatabaseSync(path.join(convDir, `${mainId}.db`));
-  const childDb = new DatabaseSync(path.join(convDir, `${childId}.db`));
-  t.after(() => {
-    try { mainDb.close(); } catch {}
-    try { childDb.close(); } catch {}
-  });
+  mainDb = new DatabaseSync(path.join(convDir, `${mainId}.db`));
+  childDb = new DatabaseSync(path.join(convDir, `${childId}.db`));
   createSchema(mainDb);
   createSchema(childDb);
 
@@ -3406,15 +3406,14 @@ test('P1-5 回归：本机第 2 遍回填缺失内联 usage 的模型步时，�
   const baseDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'gb-hud-p15-'));
   const convDir = path.join(baseDir, 'antigravity', 'conversations');
   await fs.promises.mkdir(convDir, { recursive: true });
+  let db = null;
   t.after(async () => {
+    try { db?.close(); } catch {}
     await fs.promises.rm(baseDir, { recursive: true, force: true });
   });
 
   const mainId = 'f1111111-1111-4111-8111-111111111111';
-  const db = new DatabaseSync(path.join(convDir, `${mainId}.db`));
-  t.after(() => {
-    try { db.close(); } catch {}
-  });
+  db = new DatabaseSync(path.join(convDir, `${mainId}.db`));
   db.exec(`
     PRAGMA journal_mode = WAL;
     CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL, metadata BLOB);

@@ -1248,7 +1248,11 @@ test('B07-03: SSH 同键冲突观测（异账号异 Token）在 A→B 与 B→A 
 
 test('B07-05: 混合结构 event_index（新版 schema 标记但物理缺列）冷只读安全回退不改写主库，写端自动补齐列', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'gb-b0705-'));
-  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  let roLedger = null;
+  t.after(async () => {
+    if (roLedger) await roLedger.close(2000);
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
 
   const dbPath = join(dir, 'usage-ledger-v2.sqlite');
   const nowSec = Math.floor(Date.now() / 1000) - 3600;
@@ -1353,10 +1357,7 @@ test('B07-05: 混合结构 event_index（新版 schema 标记但物理缺列）�
 
   // 2) 冷只读 Insights 与 Annual Report 查询不报 no such column，且主库文件字节不被改写
   const bytesBefore = await readFile(dbPath);
-  const roLedger = new UsageLedger(dir);
-  t.after(async () => {
-    await roLedger.close(2000);
-  });
+  roLedger = new UsageLedger(dir);
   const insights = await roLedger.queryInsights({ range: '30d', locale: 'en' });
   assert.equal(insights.meta.total_requests, 1, '混合结构冷读 Insights 应安全回退成功');
   const annual = await roLedger.queryAnnualReport({ year: new Date(nowSec * 1000).getFullYear(), locale: 'en' });

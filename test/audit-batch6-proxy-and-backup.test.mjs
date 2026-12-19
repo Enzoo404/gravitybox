@@ -109,7 +109,14 @@ test('11: invalid manual proxy blocks external fetch, stream download, and cross
 
 test('11: valid proxy tunnels traffic, unreachable proxy never falls back to direct, explicit off & loopback TLS download work with full edge checks', async (t) => {
   const dir = makeTempDir('gb-b6-11-tls-');
+  let tlsServer = null;
+  let httpProxy = null;
   t.after(() => {
+    if (httpProxy) httpProxy.close();
+    if (tlsServer) {
+      tlsServer.closeAllConnections();
+      tlsServer.close();
+    }
     setRuntimeProxyConfig({ mode: 'off', manualUrl: '' });
     rmSync(dir, { recursive: true, force: true });
   });
@@ -142,7 +149,7 @@ test('11: valid proxy tunnels traffic, unreachable proxy never falls back to dir
   const body = Buffer.from('0123456789'.repeat(100_000));
   const bodySha = createHash('sha256').update(body).digest('hex');
 
-  const tlsServer = https.createServer({ key: readFileSync(keyPath), cert }, (req, res) => {
+  tlsServer = https.createServer({ key: readFileSync(keyPath), cert }, (req, res) => {
     if (req.url === '/out') {
       res.writeHead(302, { Location: 'https://example.invalid/' });
       res.end();
@@ -162,10 +169,6 @@ test('11: valid proxy tunnels traffic, unreachable proxy never falls back to dir
     res.end(body);
   });
   await new Promise((ok) => tlsServer.listen(0, '127.0.0.1', ok));
-  t.after(() => {
-    tlsServer.closeAllConnections();
-    tlsServer.close();
-  });
   const tlsPort = tlsServer.address().port;
 
   // A) Loopback TLS download matrix under explicit off
@@ -208,13 +211,12 @@ test('11: valid proxy tunnels traffic, unreachable proxy never falls back to dir
 
   // B) Valid HTTP proxy handles external request via proxy server (0 direct calls, 1 tunnel/proxy call)
   let proxyHits = 0;
-  const httpProxy = http.createServer((req, res) => {
+  httpProxy = http.createServer((req, res) => {
     proxyHits += 1;
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     res.end(`proxied:${req.url}`);
   });
   await new Promise((ok) => httpProxy.listen(0, '127.0.0.1', ok));
-  t.after(() => httpProxy.close());
   const proxyPort = httpProxy.address().port;
 
   let directCount = 0;

@@ -1366,11 +1366,6 @@ test('1.1.1 终审回归: conversation_summaries.db 10 子代理精确发现、�
 
   const summariesDbPath = path.join(baseDir, 'conversation_summaries.db');
   const summariesDb = trackDb(t, new DatabaseSync(summariesDbPath));
-  t.after(() => {
-    try {
-      summariesDb.close();
-    } catch {}
-  });
   summariesDb.exec(`
     PRAGMA journal_mode = WAL;
     CREATE TABLE conversation_parents (

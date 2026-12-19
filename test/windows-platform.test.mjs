@@ -271,7 +271,11 @@ test('platform/ipc: Windows 随机管道名、ipc-session.json 防抢注、timin
 
   // 随机防抢注会话生成与恒定时间 token 校验（双端纯逻辑均可验证）
   const stateDir = await mkdtemp(join(tmpdir(), 'gb-ipc-session-'));
-  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  let srv = null;
+  t.after(async () => {
+    if (srv) await new Promise((res) => srv.close(() => res()));
+    await rm(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
   const sess1 = createWindowsIpcSession(stateDir, process.pid);
   const sess2 = createWindowsIpcSession(stateDir, process.pid);
   assert.equal(isRandomWindowsPipeName(sess1.pipeName), true);
@@ -315,12 +319,11 @@ test('platform/ipc: Windows 随机管道名、ipc-session.json 防抢注、timin
 
   // Windows 真机 Named Pipe 监听 + 重复实例拒绝 + 清理
   const liveSession = await prepareWindowsIpcForListen(stateDir);
-  const srv = createServer((sock) => sock.end());
+  srv = createServer((sock) => sock.end());
   await new Promise((res, rej) => {
     srv.once('error', rej);
     srv.listen(liveSession.pipeName, res);
   });
-  t.after(() => new Promise((res) => srv.close(() => res())));
   await finalizeIpcEndpointAfterListen(liveSession.pipeName);
   await writeIpcSession(stateDir, liveSession);
   await validateIpcEndpointForClient(liveSession.pipeName);
@@ -336,20 +339,21 @@ test('main.ts IPC: Windows 随机 Named Pipe 强制校验 authToken、CLI 自动
     return;
   }
   const stateDir = await mkdtemp(join(tmpdir(), 'gb-win-main-ipc-'));
-  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  let child = null;
+  t.after(async () => {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      try { child.kill(); } catch {}
+    }
+    await rm(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
 
-  const child = spawn(process.execPath, ['dist/main.js', '--state-dir', stateDir], {
+  child = spawn(process.execPath, ['dist/main.js', '--state-dir', stateDir], {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env },
   });
   let stderr = '';
   child.stderr.on('data', (chunk) => {
     stderr += chunk.toString('utf8');
-  });
-  t.after(() => {
-    if (child.exitCode === null && child.signalCode === null) {
-      try { child.kill(); } catch {}
-    }
   });
 
   // 等待 ipc-session.json 原子落盘
@@ -915,15 +919,18 @@ test('win32-helper: verifyPipeServer 原生 SID/PID 鉴权与 resolveClientIpcTa
   }
 
   const stateDir = await mkdtemp(join(tmpdir(), 'gb-win-pipe-verify-'));
-  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  let srv = null;
+  t.after(async () => {
+    if (srv) await new Promise((res) => srv.close(() => res()));
+    await rm(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
 
   const session = await prepareWindowsIpcForListen(stateDir);
-  const srv = createServer((sock) => sock.end());
+  srv = createServer((sock) => sock.end());
   await new Promise((res, rej) => {
     srv.once('error', rej);
     srv.listen(session.pipeName, res);
   });
-  t.after(() => new Promise((res) => srv.close(() => res())));
   await writeIpcSession(stateDir, session);
 
   // 1. 真实 Node Named Pipe 服务端：同用户 SID + PID + 精确文件名 / 精确完整路径匹配通过
