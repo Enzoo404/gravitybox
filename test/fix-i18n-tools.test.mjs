@@ -675,6 +675,7 @@ test('IT-14: check-docs.mjs 校验 README_ZH.md 与 README_EN.md 受支持版本
     join(dir, 'src/bundle.ts'),
     `export const SUPPORTED_BUNDLES = new Map([\n  ['2.23.0', '${'a'.repeat(64)}'],\n  ['2.34.0', '${'b'.repeat(64)}'],\n]);\n`
   );
+  await writeFile(join(dir, 'AGENTS.md'), '# GravityBox (`v1.3.0`)\nSupported: `2.23.0`–`2.34.0`\n');
   await writeFile(join(dir, 'README.md'), '# GravityBox 1.3.0\n<a href="./README_ZH.md">简体中文</a>\nSupported: `2.23.0`–`2.34.0`\n');
   await writeFile(join(dir, 'README_ZH.md'), '# GravityBox 1.3.0\n范围 `2.23.0`–`2.33.0`\n');
 

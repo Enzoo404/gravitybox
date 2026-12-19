@@ -41,8 +41,7 @@
 /assets/screenshots/posters-*/
 /assets/screenshots/hud-adaptive-theme-*/
 
-# Local assistant instructions
-/AGENTS.md
+# Local assistant scratch directory
 /.agents/
 
 # Windows helper & desktop app build outputs

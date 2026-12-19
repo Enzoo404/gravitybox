@@ -357,6 +357,48 @@ describeContractGroup("发行完整性 · release-1.1.1-contracts", { concurrenc
     assert.equal(good.ok, true, `修正后不应再报错：${JSON.stringify(good.issues)}`);
   });
 
+  test('checkDocs --source-only 强制要求 AGENTS.md 存在并校验其中的 npm run 脚本', async t => {
+    const d = await makeFixture(t);
+    for (const dirName of [
+      'src', 'runtime', 'native', 'tools', 'test', 'dict', 'ui-strings', 'assets', 'licenses',
+    ]) {
+      await mkdir(join(d, dirName), { recursive: true });
+    }
+    for (const fileName of ['package-lock.json', 'tsconfig.json', 'THIRD_PARTY_NOTICES.md']) {
+      await writeFile(join(d, fileName), 'fixture');
+    }
+    await writeFile(join(d, 'package.json'), JSON.stringify({
+      version: '1.3.0',
+      scripts: { lint: 'biome lint', build: 'tsc' },
+    }));
+    await writeFile(join(d, 'README.md'), '# GravityBox 1.3.0\n');
+
+    const missingRes = await checkDocs({ root: d, sourceOnly: true });
+    assert.equal(missingRes.ok, false);
+    assert.ok(
+      missingRes.issues.some(i => i.code === 'DOC_MISSING' && i.file === 'AGENTS.md'),
+      `缺少 AGENTS.md 时应报 DOC_MISSING，实际：${JSON.stringify(missingRes.issues)}`,
+    );
+
+    await writeFile(
+      join(d, 'AGENTS.md'),
+      '# AGENTS.md — GravityBox (`v1.3.0`)\n\n```bash\nnpm run lint\nnpm run nonexistent-script\n```\n',
+    );
+    const badScriptRes = await checkDocs({ root: d, sourceOnly: true });
+    assert.equal(badScriptRes.ok, false);
+    assert.ok(
+      badScriptRes.issues.some(i => i.code === 'DOC_NPM_SCRIPT_MISSING' && i.file === 'AGENTS.md'),
+      `AGENTS.md 引用未知 npm run 脚本时应报 DOC_NPM_SCRIPT_MISSING，实际：${JSON.stringify(badScriptRes.issues)}`,
+    );
+
+    await writeFile(
+      join(d, 'AGENTS.md'),
+      '# AGENTS.md — GravityBox (`v1.3.0`)\n\n```bash\nnpm run lint\nnpm --prefix windows/app run smoke:ui\n```\n',
+    );
+    const okRes = await checkDocs({ root: d, sourceOnly: true });
+    assert.equal(okRes.ok, true, `修正后不应再报错：${JSON.stringify(okRes.issues)}`);
+  });
+
   test('Homebrew Cask 模板渲染、双重 SHA-256 交叉校验与同步 workflow 草案 SHA 锁定', async t => {
     const d = await makeFixture(t);
     const repoRoot = fileURLToPath(new URL('../', import.meta.url));

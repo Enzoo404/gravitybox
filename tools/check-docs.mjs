@@ -247,9 +247,10 @@ export async function checkDocs({
     }
   };
 
-  if (existsSync(agentsPath)) {
-    await checkDocFile('AGENTS.md', agentsPath);
-    checkSupportedBundleRange('AGENTS.md', await readText(agentsPath));
+  await checkDocFile('AGENTS.md', agentsPath);
+  const agentsText = await readText(agentsPath);
+  if (agentsText) {
+    checkSupportedBundleRange('AGENTS.md', agentsText);
   }
   await checkDocFile('README.md', readmePath);
   const readmeMainText = await readText(readmePath);
@@ -475,7 +476,7 @@ export async function checkDocs({
     }
 
     const pkgScripts = new Set(Object.keys((await readJson(join(root, 'package.json')))?.scripts ?? {}));
-    for (const docRel of ['README.md', 'README_ZH.md', 'CONTRIBUTING.md']) {
+    for (const docRel of ['README.md', 'README_ZH.md', 'CONTRIBUTING.md', 'AGENTS.md']) {
       const docText = await readText(join(root, docRel));
       if (!docText) continue;
       for (const m of docText.matchAll(/\bnpm\s+run\s+([a-zA-Z0-9:_-]+)/g)) {
