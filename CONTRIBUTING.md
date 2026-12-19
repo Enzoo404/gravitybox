@@ -18,8 +18,10 @@ npm run setup:dev       # Enable .githooks (pre-commit: gate commit; pre-push: g
 
 # Fast daily loop (macOS sandboxed incremental app & unified gate)
 npm run dev:mac         # Flags: -- --watch | -- --live | -- --build-only
+npm run gate -- commit  # Staged pre-commit check (privacy + Biome lint & diff-scoped format + staged JSON)
 npm run gate -- push    # Change-aware parallel gate (AST impacted tests + incremental Swift; pass --all for full fast)
-npm run gate -- --fix   # Auto-format new TS/JS + changed Rust, tighten ratchets, prune stale cache
+npm run gate -- --fix   # Auto-format modified & added TS/JS (incl. windows/tools) + changed Rust, tighten ratchets, prune stale cache
+npm run format:check    # Read-only Biome format check (pass file paths to verify specific files)
 ```
 
 ## 2. Core Engineering Boundaries
@@ -34,13 +36,13 @@ npm run gate -- --fix   # Auto-format new TS/JS + changed Rust, tighten ratchets
 
 | Command | Scope |
 | :--- | :--- |
-| `npm run gate -- commit` | Staged pre-commit gate (`<0.5s`: privacy + Biome lint/new-file format + staged JSON syntax) |
+| `npm run gate -- commit` | Staged pre-commit gate (`<0.5s`: privacy + Biome lint & diff-scoped format on staged modified/added files + staged JSON syntax) |
 | `npm run gate -- push` | Change-aware parallel DAG gate (`tools/gate/scope.mjs` AST dependency graph + incremental Swift + Rust/frontend checks) |
 | `npm run gate` (`pr`) | Full PR gate with `.cache/gate/` content-addressed cache: privacy v2 (high-entropy), Biome, arch-ratchet v2, three-stack IPC & security invariants, workflow & dependency audits, docs/contracts, LPT unit tests, SQLite persistence migration, core coverage ratchet, dictionary gates, headless browser E2E, poster visual audit, incremental native Swift tests |
 | `npm run gate -- release` | Zero-cache (`--no-cache`) full release gate + Swift `-O -whole-module-optimization` + strict consistency check + `.cache/gate/verified-release.json` stamp (single version via `--target-app-version <x.y.z>`) |
 | `npm run gate -- --explain` / `--fix` / `--failed-first` / `--sarif` | Dry-run DAG & cache preview / auto-fix formats & ratchets / prioritize last-failed suites / export SARIF 2.1.0 |
 | `npm run dev:mac` | Incremental `-Onone` `.cache/GravityBox-dev.app` (symlinks `dist/`/`dict/`/`assets/`, sandbox `.cache/dev-mac-state`) |
-| `npm run lint` / `format` | Biome static lint (correctness, security, React 19 hooks) & formatting |
+| `npm run lint` / `format` / `format:check` | Biome static lint (correctness, security, React 19 hooks), write-mode formatting, and read-only format verification (`biome format`) |
 | `npm run test:unit` / `test:fast` / `test:native` | Full unit+native, non-native fast, or lightweight native tests (historical-timing LPT-scheduled in `tools/run-tests.mjs`) |
 | `npm run test:native-ui` | 6 parallel AppKit UI suites (`test/native-ui/*.swift`); single suite via `GRAVITYBOX_UI_SUITE=<core\|accounts\|ssh-usage\|ssh-privacy\|usage-quota\|insights-annual>` |
 | `npm run test:browser` | 4-way parallel headless Chromium CDP regression (`node tools/setup-test-browser.mjs` pins `mac-arm64`/`mac-x64`/`linux64` with archive+binary SHA-256; filter via `--suite <core\|settings\|hud\|modern>` or `--filter <name>`) |

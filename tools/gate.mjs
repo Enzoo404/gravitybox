@@ -42,7 +42,7 @@ export function parseGateArgs(argv = []) {
   let skipBuild = false;
   let withBrowser = false;
   let forceAllTests = process.env.GRAVITYBOX_TEST_CHANGED_ALL === '1';
-  let checkDiffFormat = false;
+  let checkDiffFormat = true;
   const scopeArgv = [];
 
   for (let i = 0; i < argv.length; i++) {
@@ -265,13 +265,6 @@ export async function runGateCli(argv = process.argv.slice(2), root = ROOT) {
   const initialWinDigest =
     options.profile === 'release' && process.platform === 'win32' ? await windowsSourceDigest(root) : null;
 
-  const changedFiles = detectLocalChangedFiles(root, { stagedOnly: options.profile === 'commit' });
-  const addedFiles = detectAddedManagedFiles(root, { stagedOnly: options.profile === 'commit' });
-  const pushCtx = buildPushContext(root, changedFiles, {
-    addedFiles,
-    checkDiffFormat: options.checkDiffFormat,
-  });
-
   const allGates = buildGateRegistry();
   let requestedIds;
   if (options.rerunFailed) {
@@ -290,6 +283,18 @@ export async function runGateCli(argv = process.argv.slice(2), root = ROOT) {
   const skipSet = new Set(options.skip);
   requestedIds = requestedIds.filter((id) => !skipSet.has(id));
   const selectedGates = resolveDagSelection(allGates, requestedIds);
+
+  const needsDiffScope =
+    options.profile === 'commit' || options.profile === 'push' || selectedGates.some((g) => g.id === 'biome');
+  const changedFiles = detectLocalChangedFiles(root, {
+    stagedOnly: options.profile === 'commit',
+    strictCi: needsDiffScope,
+  });
+  const addedFiles = detectAddedManagedFiles(root, { stagedOnly: options.profile === 'commit' });
+  const pushCtx = buildPushContext(root, changedFiles, {
+    addedFiles,
+    checkDiffFormat: options.checkDiffFormat,
+  });
 
   const context = {
     root,

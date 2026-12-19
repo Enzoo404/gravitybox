@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -8,7 +7,9 @@ import { CORE_COVERAGE_SUITES } from './coverage-gate.mjs';
 import {
   biomeBinary,
   biomeCommand,
+  listRepoPrivacyFiles,
   npmCommand,
+  probeCliVersionTag,
   runDictGates,
   runProcessStep,
   verifyChangedJsonFiles,
@@ -18,37 +19,8 @@ import { classifyChangedFiles, resolveImpactedTestFiles } from './scope.mjs';
 
 export { finalizeReleaseStamp } from './release-stamp.mjs';
 
-const MANAGED_JS_RE = /^(?:src|runtime|tools|test|windows\/app\/src|windows\/app\/scripts|windows\/tools)\/.*\.(?:ts|tsx|js|mjs)$/;
-
-function probeCliVersionTag(cmd, args = ['--version']) {
-  const res = spawnSync(cmd, args, {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 5000,
-    windowsHide: true,
-  });
-  if (res.error || res.status !== 0) return 'missing';
-  return `${res.stdout ?? ''}\n${res.stderr ?? ''}`.trim().split(/\r?\n/)[0] || 'present';
-}
-
-function listRepoPrivacyFiles(root) {
-  if (!root || !existsSync(join(root, '.git'))) return null;
-  try {
-    const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
-      .split('\0')
-      .filter(Boolean);
-    const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '-z'], {
-      cwd: root,
-      encoding: 'utf8',
-      maxBuffer: 16 * 1024 * 1024,
-    })
-      .split('\0')
-      .filter(Boolean);
-    return [...new Set([...tracked, ...untracked])];
-  } catch {
-    return null;
-  }
-}
+const MANAGED_JS_RE =
+  /^(?:src|runtime|tools|test|windows\/app\/src|windows\/app\/scripts|windows\/tools)\/.*\.(?:ts|tsx|js|mjs)$/;
 
 function collectCoverageGateInputFiles() {
   const files = new Set(['tools/coverage-ratchet.json', 'tools/gate/coverage-gate.mjs']);
@@ -82,7 +54,22 @@ export function buildGateRegistry() {
         if (ctx.profile === 'commit') return null;
         const gitFiles = listRepoPrivacyFiles(ctx.root);
         return {
-          dirs: ['src', 'runtime', 'native', 'tools', 'test', 'dict', 'ui-strings', 'assets', 'docs', '.github', '.githooks', 'windows', 'site', 'licenses'],
+          dirs: [
+            'src',
+            'runtime',
+            'native',
+            'tools',
+            'test',
+            'dict',
+            'ui-strings',
+            'assets',
+            'docs',
+            '.github',
+            '.githooks',
+            'windows',
+            'site',
+            'licenses',
+          ],
           files:
             gitFiles && gitFiles.length > 0
               ? gitFiles
@@ -148,14 +135,20 @@ export function buildGateRegistry() {
           if (ctx.formatTargets.length > 0) {
             await execBiome('Biome格式检查', ['format', '--no-errors-on-unmatched', ...ctx.formatTargets]);
           }
-          return { note: `${ctx.changedManagedJs.length} 个暂存文件` };
+          return {
+            note:
+              ctx.formatTargets.length > 0
+                ? `${ctx.changedManagedJs.length} 个暂存文件 lint + ${ctx.formatTargets.length} 个变更文件格式通过`
+                : `${ctx.changedManagedJs.length} 个暂存文件`,
+          };
         }
         await execBiome('Biome检查', ['lint']);
         if (ctx.formatTargets.length > 0) {
           await execBiome('Biome格式检查', ['format', '--no-errors-on-unmatched', ...ctx.formatTargets]);
         }
         return {
-          note: ctx.formatTargets.length > 0 ? `lint 零错 + ${ctx.formatTargets.length} 个新文件格式通过` : 'lint 零错',
+          note:
+            ctx.formatTargets.length > 0 ? `lint 零错 + ${ctx.formatTargets.length} 个变更文件格式通过` : 'lint 零错',
         };
       },
     },
@@ -596,11 +589,7 @@ export function buildGateRegistry() {
       cacheable: true,
       inputs: async () => ({
         dirs: ['src/usage', 'src/sqlite', 'src/proxy'],
-        files: [
-          ...collectCoverageGateInputFiles(),
-          'src/usage-ledger-worker.ts',
-          'src/release-update-downloader.ts',
-        ],
+        files: [...collectCoverageGateInputFiles(), 'src/usage-ledger-worker.ts', 'src/release-update-downloader.ts'],
       }),
       run: async (ctx) => {
         await runProcessStep(ctx.root, ctx.reportDir, '核心域覆盖率棘轮', process.execPath, [
@@ -775,7 +764,7 @@ export function buildGateRegistry() {
   ];
 }
 
-export function buildPushContext(root, changedFiles, { addedFiles = [], checkDiffFormat = false } = {}) {
+export function buildPushContext(root, changedFiles, { addedFiles = [], checkDiffFormat = true } = {}) {
   const scope = classifyChangedFiles(changedFiles);
   const onlyDocs =
     scope.docs &&
@@ -791,6 +780,6 @@ export function buildPushContext(root, changedFiles, { addedFiles = [], checkDif
   );
   const changedManagedJs = changedFiles.filter((f) => MANAGED_JS_RE.test(f) && existsSync(join(root, f)));
   const addedManagedJs = addedFiles.filter((f) => MANAGED_JS_RE.test(f) && existsSync(join(root, f)));
-  const formatTargets = checkDiffFormat ? changedManagedJs : addedManagedJs;
+  const formatTargets = checkDiffFormat ? [...new Set([...changedManagedJs, ...addedManagedJs])] : addedManagedJs;
   return { scope, onlyDocs, needsBackendTests, changedManagedJs, addedManagedJs, formatTargets };
 }

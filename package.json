@@ -18,6 +18,7 @@
     "build": "node tools/clean-dist.mjs && tsc && node tools/copy-runtime.mjs",
     "lint": "biome lint",
     "format": "biome format --write",
+    "format:check": "biome format",
     "test": "npm run build && node tools/sync-pricing-feed.mjs && node tools/run-tests.mjs",
     "test:unit": "npm run build && node tools/run-tests.mjs",
     "test:fast": "npm run build && node tools/run-tests.mjs --fast",
