@@ -35,19 +35,19 @@
     },
     "proxy-stream-download": {
       "label": "代理配置决策与流式更新下载",
-      "minLinePct": 76,
-      "minBranchPct": 63,
-      "minFuncPct": 72,
+      "minLinePct": 91,
+      "minBranchPct": 81,
+      "minFuncPct": 90,
       "files": {
         "dist/proxy/stream-download.js": {
-          "minLinePct": 74,
-          "minBranchPct": 54,
-          "minFuncPct": 70
+          "minLinePct": 91,
+          "minBranchPct": 82,
+          "minFuncPct": 88
         },
         "dist/proxy/config.js": {
-          "minLinePct": 78,
-          "minBranchPct": 76,
-          "minFuncPct": 74
+          "minLinePct": 90,
+          "minBranchPct": 80,
+          "minFuncPct": 95
         }
       }
     },
