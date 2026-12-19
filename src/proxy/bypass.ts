@@ -40,8 +40,17 @@ function parseIpv4Cidr(pattern: string): { network: number; mask: number } | nul
   return { network: (network & mask) >>> 0, mask };
 }
 
+function stripTrailingDnsDots(host: string): string {
+  let end = host.length;
+  while (end > 0 && host.charCodeAt(end - 1) === 46) {
+    end -= 1;
+  }
+  return end === host.length ? host : host.slice(0, end);
+}
+
 export function isMandatoryLoopbackHost(unbracketedHost: string): boolean {
-  const host = unbracketedHost.toLowerCase();
+  const host = stripTrailingDnsDots(unbracketHost(unbracketedHost.trim()).toLowerCase());
+  if (!host) return false;
   if (
     host === 'localhost' ||
     host.endsWith('.localhost') ||
@@ -113,6 +122,7 @@ function matchesBypassPattern(
   if (patPort !== null && patPort !== targetPort) {
     return false;
   }
+  patHost = stripTrailingDnsDots(patHost);
   if (!patHost) return false;
 
   if (patHost.includes('*')) {
@@ -157,7 +167,7 @@ export function shouldBypassProxy(
     return true;
   }
 
-  const unbracketedHost = unbracketHost(parsed.hostname.toLowerCase());
+  const unbracketedHost = stripTrailingDnsDots(unbracketHost(parsed.hostname.toLowerCase()));
   if (isMandatoryLoopbackHost(unbracketedHost)) {
     return true;
   }

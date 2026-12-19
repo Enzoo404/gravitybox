@@ -1332,3 +1332,60 @@ test('loadProxyConfigFromStateDir injects Keychain credentials cleanly and readM
     await rm(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
+
+test('S1: trailing-dot DNS loopback hosts (localhost., sub.localhost., 127.0.0.1.) bypass proxy and are blocked on SSRF redirects', async (t) => {
+  const prevConfig = getRuntimeProxyConfig();
+  const { isMandatoryLoopbackHost } = await import('../dist/proxy/bypass.js');
+
+  for (const host of ['localhost.', 'LOCALHOST..', 'sub.localhost.', '127.0.0.1.', '0.0.0.0.', '[::1]']) {
+    assert.equal(isMandatoryLoopbackHost(host), true, `expected mandatory loopback for ${host}`);
+  }
+  assert.equal(isMandatoryLoopbackHost('.'), false);
+  assert.equal(isMandatoryLoopbackHost('example.com.'), false);
+
+  assert.equal(shouldBypassProxy('https://localhost./api'), true);
+  assert.equal(shouldBypassProxy('https://sub.localhost./api'), true);
+  assert.equal(shouldBypassProxy('https://127.0.0.1./api'), true);
+  assert.equal(shouldBypassProxy('https://corp.internal./api', ['corp.internal']), true);
+  assert.equal(shouldBypassProxy('https://corp.internal/api', ['corp.internal.']), true);
+  assert.equal(shouldBypassProxy('https://sub.corp.internal./api', ['.corp.internal.']), true);
+  assert.equal(shouldBypassProxy('https://example.com/', ['.']), false);
+
+  let localHits = 0;
+  const localVictim = http.createServer((_req, res) => {
+    localHits += 1;
+    res.writeHead(200);
+    res.end('leaked-local');
+  });
+  await new Promise((ok) => localVictim.listen(0, '127.0.0.1', ok));
+  const victimPort = localVictim.address().port;
+
+  let nextRedirectTarget = `http://localhost.:${victimPort}/secret`;
+  const fakeProxy = http.createServer((_req, res) => {
+    res.writeHead(302, { Location: nextRedirectTarget });
+    res.end();
+  });
+  await new Promise((ok) => fakeProxy.listen(0, '127.0.0.1', ok));
+  const proxyPort = fakeProxy.address().port;
+
+  t.after(async () => {
+    setRuntimeProxyConfig(prevConfig);
+    fakeProxy.closeAllConnections?.();
+    localVictim.closeAllConnections?.();
+    await new Promise((r) => fakeProxy.close(() => r()));
+    await new Promise((r) => localVictim.close(() => r()));
+  });
+
+  setRuntimeProxyConfig({ mode: 'manual', manualUrl: `http://127.0.0.1:${proxyPort}` });
+  const pf = createProxyFetch();
+
+  for (const target of [
+    `http://localhost.:${victimPort}/secret`,
+    `http://sub.localhost.:${victimPort}/secret`,
+    `http://127.0.0.1.:${victimPort}/secret`,
+  ]) {
+    nextRedirectTarget = target;
+    await assert.rejects(() => pf('http://external.example.invalid/start'), /Blocked redirect to loopback host/);
+  }
+  assert.equal(localHits, 0, 'loopback victim listener must receive zero requests');
+});

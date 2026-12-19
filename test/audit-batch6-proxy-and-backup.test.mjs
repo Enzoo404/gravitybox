@@ -480,6 +480,11 @@ test('downloadFileWithProxy tunnels HTTPS via CONNECT with Proxy-Authorization, 
       res.end();
       return;
     }
+    if (req.url === '/to-localhost-dot') {
+      res.writeHead(302, { Location: `https://localhost.:${tlsPort}/secret` });
+      res.end();
+      return;
+    }
     if (req.url === '/to-cdn') {
       res.writeHead(302, { Location: 'https://cdn.example.invalid/final.bin' });
       res.end();
@@ -587,7 +592,7 @@ test('downloadFileWithProxy tunnels HTTPS via CONNECT with Proxy-Authorization, 
   );
   await waitForFileRemoved(stallBodyDest);
 
-  // 4. Tunneled redirect from external host to loopback host is blocked (even if 127.0.0.1 is in allowedHosts)
+  // 4. Tunneled redirect from external host to loopback host is blocked (including trailing-dot localhost.)
   const ssrfDest = join(dir, 'ssrf.bin');
   await assert.rejects(
     () =>
@@ -602,6 +607,21 @@ test('downloadFileWithProxy tunnels HTTPS via CONNECT with Proxy-Authorization, 
     /Blocked redirect to loopback host: 127\.0\.0\.1/,
   );
   await waitForFileRemoved(ssrfDest);
+
+  const ssrfDotDest = join(dir, 'ssrf-dot.bin');
+  await assert.rejects(
+    () =>
+      downloadFileWithProxy({
+        url: 'https://dl.example.invalid/to-localhost-dot',
+        destinationPath: ssrfDotDest,
+        allowedHosts: new Set(['dl.example.invalid', 'localhost.']),
+        allowCustomPort: true,
+        tlsCa: cert,
+        timeoutMs: 5_000,
+      }),
+    /Blocked redirect to loopback host: localhost\./,
+  );
+  await waitForFileRemoved(ssrfDotDest);
 
   // 5. Cross-origin allowlisted redirect strips Authorization, Cookie, and Proxy-Authorization headers
   receivedHeadersByPath.clear();
