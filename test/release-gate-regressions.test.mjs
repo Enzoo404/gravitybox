@@ -121,12 +121,6 @@ test('9-03: NSIS 安装脚本先展开到同卷暂存目录并验哨兵再原子
   assert.equal(nsi.includes('RMDir /r "$INSTDIR\\resources"\n  ${EndIf}\n\n  SetOutPath "$INSTDIR"'), false);
 });
 
-test('9-05: Windows starPrompt 在 localStorage 不可用时隐藏更新弹窗 Star 提示', async () => {
-  const src = await readFile(new URL('../windows/app/src/lib/starPrompt.ts', import.meta.url), 'utf8');
-  assert.ok(src.includes('isStarPromptStorageAvailable'));
-  assert.ok(src.includes('if (dismissed || !isStarPromptStorageAvailable()) return false;'));
-});
-
 test('11-01 & 11-02: 公开门禁强校验双端 CI 绿灯、Windows 冒烟通过标记与双端源码摘要一致', async (t) => {
   const { dir } = await createSandbox(t, 'gb-1101-');
   const version = '1.3.1';

@@ -1,27 +1,4 @@
 const STAR_DISMISSED_KEY = 'gb.starPromptDismissed';
-const STAR_SHOWN_VERSIONS_KEY = 'gb.starPromptShownVersions';
-const STAR_STORAGE_PROBE_KEY = 'gb.starPromptStorageProbe';
-export const MAX_STAR_PROMPT_VERSIONS = 3;
-let starPromptWriteFailedInSession = false;
-
-export function isStarPromptStorageAvailable(): boolean {
-  try {
-    if (typeof localStorage === 'undefined') return false;
-    localStorage.setItem(STAR_STORAGE_PROBE_KEY, '1');
-    const ok = localStorage.getItem(STAR_STORAGE_PROBE_KEY) === '1';
-    localStorage.removeItem(STAR_STORAGE_PROBE_KEY);
-    return ok;
-  } catch {
-    return false;
-  }
-}
-
-function normalizeVersionKey(raw: string | null | undefined): string {
-  if (!raw) return '';
-  let cleaned = raw.trim();
-  if (/^v/i.test(cleaned)) cleaned = cleaned.slice(1).trim();
-  return cleaned;
-}
 
 export function readStarPromptDismissed(): boolean {
   try {
@@ -34,77 +11,8 @@ export function readStarPromptDismissed(): boolean {
 export function writeStarPromptDismissed(): void {
   try {
     localStorage.setItem(STAR_DISMISSED_KEY, '1');
-    if (localStorage.getItem(STAR_DISMISSED_KEY) !== '1') {
-      starPromptWriteFailedInSession = true;
-    }
   } catch {
-    starPromptWriteFailedInSession = true;
-  }
-}
-
-export function isStarPromptRecordCorrupted(): boolean {
-  try {
-    const rawDismissed = localStorage.getItem(STAR_DISMISSED_KEY);
-    if (rawDismissed !== null && rawDismissed !== '' && rawDismissed !== '0' && rawDismissed !== '1') {
-      return true;
-    }
-    const raw = localStorage.getItem(STAR_SHOWN_VERSIONS_KEY);
-    if (raw === null || raw === '') return false;
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return true;
-    return parsed.some((item) => typeof item !== 'string');
-  } catch {
-    return true;
-  }
-}
-
-export function readStarPromptShownVersions(): string[] {
-  try {
-    const raw = localStorage.getItem(STAR_SHOWN_VERSIONS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const out: string[] = [];
-    for (const item of parsed) {
-      if (typeof item !== 'string') continue;
-      const key = normalizeVersionKey(item);
-      if (key && !out.includes(key)) out.push(key);
-      if (out.length >= MAX_STAR_PROMPT_VERSIONS) break;
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
-
-export function shouldShowUpdateModalStar(version: string | null | undefined, dismissed = readStarPromptDismissed()): boolean {
-  if (dismissed || !isStarPromptStorageAvailable()) return false;
-  if (starPromptWriteFailedInSession || isStarPromptRecordCorrupted()) return false;
-  const key = normalizeVersionKey(version);
-  if (!key) return false;
-  const shown = readStarPromptShownVersions();
-  if (shown.includes(key)) return true;
-  return shown.length < MAX_STAR_PROMPT_VERSIONS;
-}
-
-export function recordUpdateModalStarShown(version: string | null | undefined): boolean {
-  if (!shouldShowUpdateModalStar(version)) return false;
-  const key = normalizeVersionKey(version);
-  if (!key) return false;
-  const shown = readStarPromptShownVersions();
-  if (shown.includes(key)) return true;
-  const next = [...shown, key].slice(0, MAX_STAR_PROMPT_VERSIONS);
-  const serialized = JSON.stringify(next);
-  try {
-    localStorage.setItem(STAR_SHOWN_VERSIONS_KEY, serialized);
-    if (localStorage.getItem(STAR_SHOWN_VERSIONS_KEY) !== serialized) {
-      starPromptWriteFailedInSession = true;
-      return false;
-    }
-    return true;
-  } catch {
-    starPromptWriteFailedInSession = true;
-    return false;
+    // Ignore storage errors in restricted environments
   }
 }
 
