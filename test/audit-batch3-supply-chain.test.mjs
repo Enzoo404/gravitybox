@@ -193,6 +193,59 @@ test('06: workflow-audit catches branch template interpolation and distinguishes
   }
 });
 
+test('06: workflow-audit enforces persist-credentials: false on read-only actions/checkout and allows explicit token', (t) => {
+  const repo = makeTempDir('gb-b3-06-checkout-');
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(join(repo, '.github', 'workflows'), { recursive: true });
+  const checkoutRef = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1';
+  const nodeRef = 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce';
+
+  writeFileSync(
+    join(repo, '.github', 'workflows', 'checkout-cases.yml'),
+    [
+      'name: Checkout Cases',
+      'on: workflow_dispatch',
+      'permissions:',
+      '  contents: read',
+      'jobs:',
+      '  audit:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      `      - uses: ${checkoutRef} # bare inline checkout`,
+      `      - uses: ${nodeRef}`,
+      '        with:',
+      '          persist-credentials: false',
+      '      - name: Named checkout missing persist-credentials',
+      `        uses: ${checkoutRef}`,
+      '        with: # only fetch-depth',
+      '          fetch-depth: 0',
+      '      - name: Safe read-only checkout',
+      `        uses: ${checkoutRef} # v7.0.1`,
+      '        with:',
+      '          fetch-depth: 0',
+      '          persist-credentials: false # disable token persistence',
+      '      - name: Intentional write checkout with explicit token',
+      `        uses: ${checkoutRef} # v7.0.1`,
+      '        with:',
+      '          repository: Enzoo404/homebrew-tap',
+      '          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}',
+      '          path: tap-repo',
+      `      - uses: ${checkoutRef}`,
+      '        with:',
+      '          persist-credentials: true',
+    ].join('\n'),
+  );
+
+  const res = auditWorkflows(repo, { runExternal: false });
+  assert.equal(res.ok, false);
+  const checkoutFindings = res.findings.filter((f) => f.ruleId === 'workflow/checkout-persist-credentials');
+  assert.deepEqual(
+    checkoutFindings.map((f) => f.line),
+    [9, 14, 28],
+    'must flag bare checkout, checkout missing persist-credentials, and persist-credentials: true without false positives on safe or token checkouts',
+  );
+});
+
 test('07: npm audit rejects all malformed/error/timeout reports, preserves valid high findings, enforces per-advisory allowlist & dual-dir completion', (t) => {
   const repo = makeTempDir('gb-b3-07-');
   t.after(() => rmSync(repo, { recursive: true, force: true }));

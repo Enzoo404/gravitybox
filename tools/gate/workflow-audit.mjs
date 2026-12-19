@@ -37,7 +37,8 @@ function probeBinaryVersion(cmd, versionArgs = ['--version']) {
  * 1) 第三方 Action 强制 40 位 commit SHA 锁定；
  * 2) 顶层必须声明最小 `permissions:`，禁止 `write-all`；
  * 3) 拦截 `run:` 块内直接插值不可信或分支类 GitHub 表达式（防命令注入）；
- * 4) 若本机/CI 已安装 `actionlint` / `zizmor`，自动联动执行并记录版本、范围与退出码。
+ * 4) 只读 `actions/checkout` 步骤必须显式设置 `persist-credentials: false`（除非传入显式 `token:`）；
+ * 5) 若本机/CI 已安装 `actionlint` / `zizmor`，自动联动执行并记录版本、范围与退出码。
  */
 export function auditWorkflows(rootDir = DEFAULT_ROOT, { runExternal = true, requireExternal = false } = {}) {
   const workflowsDir = join(rootDir, '.github', 'workflows');
@@ -85,6 +86,75 @@ export function auditWorkflows(rootDir = DEFAULT_ROOT, { runExternal = true, req
 
     let inRunBlock = false;
     let runIndent = 0;
+    let currentStep = null;
+
+    const stripYamlComment = (value) => value.replace(/\s+#.*$/, '').trim();
+    const unquoteYamlScalar = (value) => {
+      if (
+        (value.startsWith("'") && value.endsWith("'") && value.length >= 2) ||
+        (value.startsWith('"') && value.endsWith('"') && value.length >= 2)
+      ) {
+        return value.slice(1, -1).trim();
+      }
+      return value;
+    };
+    const recordWithInput = (step, key, rawVal) => {
+      const cleaned = unquoteYamlScalar(stripYamlComment(rawVal));
+      if (key === 'persist-credentials' && cleaned.toLowerCase() === 'false') {
+        step.hasPersistCredentialsFalse = true;
+      } else if (key === 'token' && cleaned.length > 0) {
+        step.hasExplicitToken = true;
+      }
+    };
+    const parseInlineWithMapping = (step, body) => {
+      const inner = body.slice(1, -1);
+      for (const part of inner.split(',')) {
+        const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(part.trim());
+        if (kv) recordWithInput(step, kv[1], kv[2]);
+      }
+    };
+    const finalizeStep = () => {
+      if (!currentStep) return;
+      if (
+        currentStep.checkoutLine !== null &&
+        !currentStep.hasPersistCredentialsFalse &&
+        !currentStep.hasExplicitToken
+      ) {
+        findings.push({
+          ruleId: 'workflow/checkout-persist-credentials',
+          file: rel,
+          line: currentStep.checkoutLine,
+          level: 'error',
+          message: 'actions/checkout 必须显式设置 persist-credentials: false（或在写场景显式传入 token:）',
+        });
+      }
+      currentStep = null;
+    };
+    const inspectStepProperty = (step, propText, propIndent, lineNo) => {
+      step.inWith = false;
+      step.withKeyIndent = null;
+
+      const stepUses = /^uses:\s*([^\s#]+)/.exec(propText);
+      if (stepUses) {
+        const ref = unquoteYamlScalar(stepUses[1]);
+        if (ref.startsWith('actions/checkout@')) {
+          step.checkoutLine = lineNo;
+        }
+        return;
+      }
+
+      const withMatch = /^with\s*:\s*(.*)$/.exec(propText);
+      if (withMatch) {
+        const rest = stripYamlComment(withMatch[1]);
+        if (rest.startsWith('{') && rest.endsWith('}')) {
+          parseInlineWithMapping(step, rest);
+        } else if (rest === '') {
+          step.inWith = true;
+          step.withIndent = propIndent;
+          step.withKeyIndent = null;
+        }
+      }
+    };
 
     for (let idx = 0; idx < lines.length; idx++) {
       const raw = lines[idx];
@@ -95,6 +165,44 @@ export function auditWorkflows(rootDir = DEFAULT_ROOT, { runExternal = true, req
       const indent = raw.length - raw.trimStart().length;
       if (inRunBlock && indent <= runIndent) {
         inRunBlock = false;
+      }
+
+      if (!inRunBlock) {
+        if (currentStep && indent <= currentStep.dashIndent) {
+          finalizeStep();
+        }
+
+        const dashMatch = /^(-\s+)(.*)$/.exec(trimmed);
+        if (dashMatch && !currentStep) {
+          const propIndent = indent + dashMatch[1].length;
+          currentStep = {
+            dashIndent: indent,
+            propIndent,
+            checkoutLine: null,
+            inWith: false,
+            withIndent: 0,
+            withKeyIndent: null,
+            hasPersistCredentialsFalse: false,
+            hasExplicitToken: false,
+          };
+          if (dashMatch[2]) {
+            inspectStepProperty(currentStep, dashMatch[2], propIndent, lineNo);
+          }
+        } else if (currentStep) {
+          if (indent === currentStep.propIndent) {
+            inspectStepProperty(currentStep, trimmed, indent, lineNo);
+          } else if (currentStep.inWith && indent > currentStep.withIndent) {
+            if (currentStep.withKeyIndent === null) {
+              currentStep.withKeyIndent = indent;
+            }
+            if (indent === currentStep.withKeyIndent) {
+              const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(trimmed);
+              if (kv) {
+                recordWithInput(currentStep, kv[1], kv[2]);
+              }
+            }
+          }
+        }
       }
 
       const usesMatch = /^(?:-\s*)?uses:\s*([^\s#]+)/.exec(trimmed);
@@ -148,6 +256,7 @@ export function auditWorkflows(rootDir = DEFAULT_ROOT, { runExternal = true, req
         }
       }
     }
+    finalizeStep();
   }
 
   const externalRan = [];
