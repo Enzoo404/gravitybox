@@ -1178,17 +1178,20 @@ test('UsageLedger: worker idle reclaim via setLedgerWorkerIdleTtlForTest and rec
   // Reset/invalid TTL falls back cleanly; short positive TTL enables deterministic idle reclaim
   setLedgerWorkerIdleTtlForTest(0);
   setLedgerWorkerIdleTtlForTest(undefined);
-  setLedgerWorkerIdleTtlForTest(40);
+  setLedgerWorkerIdleTtlForTest(150);
 
   assert.equal(ledger.hasActiveWorkerForTest(), false);
   assert.equal(await ledger.version(), '[0,0]');
   assert.equal(ledger.hasActiveWorkerForTest(), true);
 
-  const deadline = Date.now() + 2000;
+  const deadline = Date.now() + 3000;
   while (ledger.hasActiveWorkerForTest() && Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 20));
+    await new Promise(resolve => setTimeout(resolve, 25));
   }
   assert.equal(ledger.hasActiveWorkerForTest(), false, 'idle timer should terminate inactive worker');
+
+  // Restore default idle TTL so subsequent active-worker assertions cannot race under CI load
+  setLedgerWorkerIdleTtlForTest();
 
   // Subsequent request respawns worker cleanly
   await ledger.save([makeSimpleEvent({ seed: 'after-idle-reclaim' })]);
