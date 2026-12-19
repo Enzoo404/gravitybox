@@ -365,28 +365,48 @@ export function evaluateCoverageRatchet(measured, ratchet, suites = CORE_COVERAG
           errors.push(`核心域 [${id}] 目标文件 ${norm} 覆盖率数值非法或越界`);
         }
       }
-      if (floor.files && typeof floor.files === 'object') {
-        for (const [relPath, fileFloor] of Object.entries(floor.files)) {
-          const norm = normalizeRelPath(relPath);
-          const f = actualFiles[norm];
-          if (!f) {
-            errors.push(`核心域 [${id}] 缺少文件级基线目标：${norm}`);
-            continue;
-          }
-          if (fileFloor.minLinePct !== undefined && f.linePct + tolerance < Number(fileFloor.minLinePct)) {
-            errors.push(
-              `核心域 [${id}] 文件 ${norm} 行覆盖率退化：当前 ${f.linePct.toFixed(1)}% < 下限 ${Number(fileFloor.minLinePct).toFixed(1)}%（容差 ${tolerance}%）`,
-            );
-          }
-          if (fileFloor.minBranchPct !== undefined && f.branchPct + tolerance < Number(fileFloor.minBranchPct)) {
-            errors.push(
-              `核心域 [${id}] 文件 ${norm} 分支覆盖率退化：当前 ${f.branchPct.toFixed(1)}% < 下限 ${Number(fileFloor.minBranchPct).toFixed(1)}%（容差 ${tolerance}%）`,
-            );
-          }
-          if (fileFloor.minFuncPct !== undefined && f.funcPct + tolerance < Number(fileFloor.minFuncPct)) {
-            errors.push(
-              `核心域 [${id}] 文件 ${norm} 函数覆盖率退化：当前 ${f.funcPct.toFixed(1)}% < 下限 ${Number(fileFloor.minFuncPct).toFixed(1)}%（容差 ${tolerance}%）`,
-            );
+      if (floor.files !== undefined) {
+        if (!floor.files || typeof floor.files !== 'object' || Array.isArray(floor.files)) {
+          errors.push(`核心域 [${id}] 文件级基线配置 files 非法`);
+        } else {
+          for (const [relPath, fileFloor] of Object.entries(floor.files)) {
+            const norm = normalizeRelPath(relPath);
+            const f = actualFiles[norm];
+            if (!f) {
+              errors.push(`核心域 [${id}] 缺少文件级基线目标：${norm}`);
+              continue;
+            }
+            if (!fileFloor || typeof fileFloor !== 'object' || Array.isArray(fileFloor)) {
+              errors.push(`核心域 [${id}] 文件 ${norm} 基线配置非法`);
+              continue;
+            }
+            if (fileFloor.minLinePct !== undefined) {
+              if (!isValidPct(fileFloor.minLinePct)) {
+                errors.push(`核心域 [${id}] 文件 ${norm} 行覆盖率下限非法：${String(fileFloor.minLinePct)}`);
+              } else if (f.linePct + tolerance < fileFloor.minLinePct) {
+                errors.push(
+                  `核心域 [${id}] 文件 ${norm} 行覆盖率退化：当前 ${f.linePct.toFixed(1)}% < 下限 ${fileFloor.minLinePct.toFixed(1)}%（容差 ${tolerance}%）`,
+                );
+              }
+            }
+            if (fileFloor.minBranchPct !== undefined) {
+              if (!isValidPct(fileFloor.minBranchPct)) {
+                errors.push(`核心域 [${id}] 文件 ${norm} 分支覆盖率下限非法：${String(fileFloor.minBranchPct)}`);
+              } else if (f.branchPct + tolerance < fileFloor.minBranchPct) {
+                errors.push(
+                  `核心域 [${id}] 文件 ${norm} 分支覆盖率退化：当前 ${f.branchPct.toFixed(1)}% < 下限 ${fileFloor.minBranchPct.toFixed(1)}%（容差 ${tolerance}%）`,
+                );
+              }
+            }
+            if (fileFloor.minFuncPct !== undefined) {
+              if (!isValidPct(fileFloor.minFuncPct)) {
+                errors.push(`核心域 [${id}] 文件 ${norm} 函数覆盖率下限非法：${String(fileFloor.minFuncPct)}`);
+              } else if (f.funcPct + tolerance < fileFloor.minFuncPct) {
+                errors.push(
+                  `核心域 [${id}] 文件 ${norm} 函数覆盖率退化：当前 ${f.funcPct.toFixed(1)}% < 下限 ${fileFloor.minFuncPct.toFixed(1)}%（容差 ${tolerance}%）`,
+                );
+              }
+            }
           }
         }
       }
@@ -421,6 +441,9 @@ export function evaluateCoverageRatchet(measured, ratchet, suites = CORE_COVERAG
     }
     if (actual.linePct >= minLine + 2) {
       tightenHints.push(`[${id}] 行覆盖率已升至 ${actual.linePct.toFixed(1)}%（基线 ${floor.minLinePct}%），可收紧`);
+    }
+    if (actual.branchPct >= minBranch + 2) {
+      tightenHints.push(`[${id}] 分支覆盖率已升至 ${actual.branchPct.toFixed(1)}%（基线 ${floor.minBranchPct}%），可收紧`);
     }
   }
 
@@ -492,6 +515,9 @@ function main() {
     .map(([id, m]) => `${id}=${m.linePct.toFixed(1)}%/${m.branchPct.toFixed(1)}%`)
     .join(', ');
   process.stdout.write(`✅ [coverage-gate] 核心域覆盖率棘轮通过（${summary}）\n`);
+  for (const hint of evaluated.tightenHints) {
+    process.stdout.write(`💡 [coverage-gate] ${hint}\n`);
+  }
 }
 
 if (isDirectEntry(import.meta.url)) {

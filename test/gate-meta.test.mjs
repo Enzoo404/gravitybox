@@ -9,6 +9,7 @@ import { buildRatchetFromMetrics, evaluateArchitectureGate, scanArchitectureMetr
 import { scanContentForPrivacy, shannonEntropy } from '../tools/check-privacy.mjs';
 import { auditPackagedArtifact } from '../tools/gate/artifact-forensics.mjs';
 import { computeGateInputHash, readGateCache, writeGateCache } from '../tools/gate/cache.mjs';
+import { evaluateCoverageRatchet } from '../tools/gate/coverage-gate.mjs';
 import { validateSecurityAllowlist } from '../tools/gate/dep-audit.mjs';
 import { evaluateSecurityInvariants } from '../tools/gate/invariants.mjs';
 import { buildSarifLog } from '../tools/gate/reporter.mjs';
@@ -619,4 +620,94 @@ test('gate-meta [19]: invariants 与 workflow-audit 边界分支覆盖（多行 
   const fullInv = evaluateSecurityInvariants(dir);
   assert.equal(fullInv.ok, false);
   assert.ok(fullInv.findings.some((f) => f.ruleId === 'invariants/ipc-backend-contract' && f.message.includes('windows-react')));
+});
+
+test('gate-meta [20]: coverage-gate 文件级阈值失败关闭校验与行/分支收紧提示', () => {
+  const suites = [{ id: 'core', label: 'Core', include: ['dist/a.js'], tests: ['test/a.test.mjs'] }];
+  const makeMeasured = (linePct = 80, branchPct = 70, funcPct = 85) => ({
+    core: {
+      label: 'Core',
+      linePct,
+      branchPct,
+      funcPct,
+      tests: { total: 4, pass: 4, fail: 0, skipped: 0, cancelled: 0 },
+      files: {
+        'dist/a.js': { linePct, branchPct, funcPct },
+      },
+    },
+  });
+  const makeRatchet = (domainOverrides = {}) => ({
+    schemaVersion: 1,
+    tolerancePct: 1,
+    domains: {
+      core: {
+        label: 'Core',
+        minLinePct: 80,
+        minBranchPct: 70,
+        minFuncPct: 80,
+        files: {
+          'dist/a.js': { minLinePct: 75, minBranchPct: 65, minFuncPct: 80 },
+        },
+        ...domainOverrides,
+      },
+    },
+  });
+
+  // 1) Valid per-file floors pass with no tightenHints when slack < 2
+  const baseline = evaluateCoverageRatchet(makeMeasured(81.5, 71.5, 85), makeRatchet(), suites);
+  assert.equal(baseline.ok, true);
+  assert.deepEqual(baseline.errors, []);
+  assert.deepEqual(baseline.tightenHints, []);
+
+  // 2) Fail-closed on malformed per-file floor values across all three metrics
+  for (const field of ['minLinePct', 'minBranchPct', 'minFuncPct']) {
+    for (const badValue of ['55%', Number.NaN, -5, 105, null]) {
+      const ratchet = makeRatchet({
+        files: {
+          'dist/a.js': {
+            minLinePct: 75,
+            minBranchPct: 65,
+            minFuncPct: 80,
+            [field]: badValue,
+          },
+        },
+      });
+      const res = evaluateCoverageRatchet(makeMeasured(90, 90, 90), ratchet, suites);
+      assert.equal(res.ok, false, `files.*.${field}=${String(badValue)} should fail closed`);
+      assert.ok(
+        res.errors.some((e) => e.includes('dist/a.js') && e.includes('下限非法')),
+        `expected descriptive error for ${field}=${String(badValue)}, got: ${res.errors.join('; ')}`,
+      );
+    }
+  }
+
+  // 3) Fail-closed on non-object files or fileFloor entries
+  const badFilesMap = evaluateCoverageRatchet(makeMeasured(90, 90, 90), makeRatchet({ files: [] }), suites);
+  assert.equal(badFilesMap.ok, false);
+  assert.ok(badFilesMap.errors.some((e) => e.includes('files 非法')));
+
+  const badFileEntry = evaluateCoverageRatchet(
+    makeMeasured(90, 90, 90),
+    makeRatchet({ files: { 'dist/a.js': null } }),
+    suites,
+  );
+  assert.equal(badFileEntry.ok, false);
+  assert.ok(badFileEntry.errors.some((e) => e.includes('dist/a.js') && e.includes('基线配置非法')));
+
+  // 4) tightenHints for line-only, branch-only, and combined slack
+  const lineOnly = evaluateCoverageRatchet(makeMeasured(82, 71.9, 85), makeRatchet(), suites);
+  assert.equal(lineOnly.ok, true);
+  assert.equal(lineOnly.tightenHints.length, 1);
+  assert.ok(lineOnly.tightenHints[0].includes('行覆盖率'));
+
+  const branchOnly = evaluateCoverageRatchet(makeMeasured(81.9, 72, 85), makeRatchet(), suites);
+  assert.equal(branchOnly.ok, true);
+  assert.equal(branchOnly.tightenHints.length, 1);
+  assert.ok(branchOnly.tightenHints[0].includes('分支覆盖率'));
+
+  const bothSlack = evaluateCoverageRatchet(makeMeasured(90.24, 86.16, 90), makeRatchet(), suites);
+  assert.equal(bothSlack.ok, true);
+  assert.equal(bothSlack.tightenHints.length, 2);
+  assert.ok(bothSlack.tightenHints.some((h) => h.includes('行覆盖率')));
+  assert.ok(bothSlack.tightenHints.some((h) => h.includes('分支覆盖率')));
 });
